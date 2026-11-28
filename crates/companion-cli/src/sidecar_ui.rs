@@ -196,6 +196,9 @@ fn api_ok<T: serde::Serialize>(payload: &T) -> Response {
 async fn index_handler(State(state): State<SidecarUiState>) -> Response {
     match state.ui.load_ui_html().await {
         Ok(html) => {
+            if let Some(ref manager) = state.update_manager {
+                manager.acknowledge_panel_loaded();
+            }
             let mut resp = Response::new(Body::from(html));
             *resp.status_mut() = StatusCode::OK;
             let headers = resp.headers_mut();
@@ -1611,5 +1614,134 @@ mod tests {
 
         server.abort();
         reg_server.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn index_get_clears_converged_upgraded_status_on_panel_reload() {
+        use companion_core::{
+            LastUpgradeRecord, UpdateState, UpgradeOutcome, save_update_state, update_state_path,
+        };
+
+        let tmp = TempDir::new().expect("tmp");
+        let data_dir = tmp.path().join("data");
+        let cfg_path = tmp.path().join("config.json");
+        let state_path = update_state_path(&data_dir);
+
+        let now_ms = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+            .unwrap_or(0);
+        save_update_state(
+            &state_path,
+            &UpdateState {
+                schema_version: companion_core::UPDATE_STATE_SCHEMA_VERSION,
+                install_channel: InstallChannel::Npx,
+                checked_at_ms: Some(now_ms),
+                latest_version: Some("0.2.0".to_string()),
+                last_upgrade: Some(LastUpgradeRecord {
+                    target_version: "0.2.0".to_string(),
+                    started_at_ms: now_ms.saturating_sub(5_000),
+                    finished_at_ms: None,
+                    outcome: UpgradeOutcome::Upgrading,
+                    error: None,
+                }),
+            },
+        )
+        .expect("seed update state");
+
+        let mut upd_opts = UpdateManagerOptions::for_paths(cfg_path.clone(), data_dir);
+        upd_opts.current_version = "0.2.0".to_string();
+        upd_opts.disabled_by_env = Some(false);
+        upd_opts.executable_override = Some(Some(PathBuf::from("/usr/local/bin/npx")));
+        let upd_mgr = Arc::new(UpdateManager::new(upd_opts).expect("update manager"));
+
+        let upd_for_snap = Arc::clone(&upd_mgr);
+        let ui_opts = UiServerOptions {
+            ui_html_source: UiHtmlSource::Fixed(None),
+            env_api_key_fallback: false,
+            integration_options_override: Some(IntegrationOptions {
+                shell: None,
+                rc_file: Some(tmp.path().join(".zlogin")),
+                binary_path: Some(tmp.path().join("agy-companion")),
+                data_dir: Some(tmp.path().join("int-data")),
+                follow_rc_symlink: false,
+            }),
+            hybrid_active_override: Some(true),
+            update_status_provider: Some(Arc::new(move |cfg| {
+                Some(upd_for_snap.snapshot_for_config(cfg))
+            })),
+            ..UiServerOptions::default()
+        };
+        let ui = Arc::new(CompanionUiServer::with_options(cfg_path, ui_opts).expect("ui"));
+
+        let token = "reload-ack-tok";
+        let router = build_sidecar_ui_router_with_ls_and_update(
+            ui,
+            Some(token.to_string()),
+            None,
+            Some(upd_mgr),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ui");
+        let addr = listener.local_addr().expect("ui addr");
+        let server = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        tokio::task::yield_now().await;
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("client");
+
+        // Before GET /, both get_update_status and get_settings report "upgraded".
+        let before_status: serde_json::Value = client
+            .post(format!("http://{addr}/_api/get_update_status"))
+            .header(SIDECAR_TOKEN_HEADER, token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body("{}")
+            .send()
+            .await
+            .expect("before status")
+            .json()
+            .await
+            .expect("before status json");
+        assert_eq!(before_status["state"], "upgraded");
+
+        // GET / simulates the Aux Panel loading/reloading the upgraded UI HTML.
+        let index_resp = client
+            .get(format!("http://{addr}/"))
+            .send()
+            .await
+            .expect("get index");
+        assert_eq!(index_resp.status(), StatusCode::OK);
+
+        // After GET /, converged Upgraded has cleared to up_to_date.
+        let after_status: serde_json::Value = client
+            .post(format!("http://{addr}/_api/get_update_status"))
+            .header(SIDECAR_TOKEN_HEADER, token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body("{}")
+            .send()
+            .await
+            .expect("after status")
+            .json()
+            .await
+            .expect("after status json");
+        assert_eq!(after_status["state"], "up_to_date");
+
+        let after_settings: serde_json::Value = client
+            .post(format!("http://{addr}/_api/get_settings"))
+            .header(SIDECAR_TOKEN_HEADER, token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body("{}")
+            .send()
+            .await
+            .expect("after settings")
+            .json()
+            .await
+            .expect("after settings json");
+        assert_eq!(after_settings["update"]["state"], "up_to_date");
+
+        server.abort();
     }
 }

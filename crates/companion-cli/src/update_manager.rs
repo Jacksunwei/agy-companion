@@ -716,6 +716,20 @@ impl UpdateManager {
         self.build_snapshot_from_inner(&inner, disabled)
     }
 
+    pub fn acknowledge_panel_loaded(&self) {
+        let mut inner = self
+            .inner
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if inner.reconciled_upgraded
+            && inner.state.last_upgrade.as_ref().is_none_or(|last| {
+                version_reached_target(&self.options.current_version, &last.target_version)
+            })
+        {
+            inner.reconciled_upgraded = false;
+        }
+    }
+
     pub async fn check_update_manual(&self) -> UpdateStatusSnapshot {
         let _guard = self.check_mutex.lock().await;
         if self.load_config_disabled() {
@@ -1746,5 +1760,64 @@ mod tests {
         assert_eq!(after.state, UpdateLifecycleState::Available);
         assert_eq!(after.latest_version.as_deref(), Some("0.2.0"));
         assert_eq!(after.checked_at_ms, Some(1_000));
+    }
+
+    #[test]
+    fn acknowledge_panel_loaded_clears_converged_upgraded_and_preserves_unconverged() {
+        let tmp = TempDir::new().expect("tmp");
+        let data_dir = tmp.path().join("data");
+        let cfg_path = tmp.path().join("config.json");
+        let state_path = update_state_path(&data_dir);
+
+        // 1. Post-execve converged binary (current_version >= target_version):
+        //    starts in Upgraded, transitions to UpToDate after acknowledge_panel_loaded().
+        let upgrading_state = UpdateState {
+            schema_version: companion_core::UPDATE_STATE_SCHEMA_VERSION,
+            install_channel: InstallChannel::Npx,
+            checked_at_ms: Some(now_epoch_ms()),
+            latest_version: Some("0.2.0".to_string()),
+            last_upgrade: Some(LastUpgradeRecord {
+                target_version: "0.2.0".to_string(),
+                started_at_ms: now_epoch_ms().saturating_sub(5_000),
+                finished_at_ms: None,
+                outcome: UpgradeOutcome::Upgrading,
+                error: None,
+            }),
+        };
+        save_update_state(&state_path, &upgrading_state).unwrap();
+
+        let mut opts = UpdateManagerOptions::for_paths(cfg_path.clone(), data_dir.clone());
+        opts.current_version = "0.2.0".to_string();
+        opts.disabled_by_env = Some(false);
+        opts.executable_override = Some(Some(PathBuf::from("/usr/local/bin/npx")));
+
+        let mgr = UpdateManager::new(opts).expect("manager");
+        assert_eq!(mgr.get_status().state, UpdateLifecycleState::Upgraded);
+        mgr.acknowledge_panel_loaded();
+        assert_eq!(mgr.get_status().state, UpdateLifecycleState::UpToDate);
+
+        // 2. Unconverged binary (Windows-like current_version < target_version with
+        //    reconciled_upgraded = true): acknowledge_panel_loaded() preserves Upgraded.
+        let mut win_opts = UpdateManagerOptions::for_paths(cfg_path, data_dir);
+        win_opts.current_version = "0.1.0".to_string();
+        win_opts.disabled_by_env = Some(false);
+        win_opts.executable_override = Some(Some(PathBuf::from("/usr/local/bin/npx")));
+
+        let win_mgr = UpdateManager::new(win_opts).expect("win manager");
+        {
+            let mut inner = win_mgr.inner.write().unwrap();
+            inner.reconciled_upgraded = true;
+            inner.state.latest_version = Some("0.2.0".to_string());
+            inner.state.last_upgrade = Some(LastUpgradeRecord {
+                target_version: "0.2.0".to_string(),
+                started_at_ms: now_epoch_ms().saturating_sub(5_000),
+                finished_at_ms: Some(now_epoch_ms()),
+                outcome: UpgradeOutcome::Succeeded,
+                error: None,
+            });
+        }
+        assert_eq!(win_mgr.get_status().state, UpdateLifecycleState::Upgraded);
+        win_mgr.acknowledge_panel_loaded();
+        assert_eq!(win_mgr.get_status().state, UpdateLifecycleState::Upgraded);
     }
 }
