@@ -512,12 +512,12 @@ pub fn lookup_static_placeholder(raw: &str) -> Option<StaticPlaceholderMapping> 
             display_name: "Gemini 3.8 Flash",
         }),
         400..=402 => Some(StaticPlaceholderMapping {
-            provider: "vertex_claude",
+            provider: "antigravity",
             model_id: "claude-opus-5-5",
             display_name: "Claude Opus 5.5",
         }),
         403..=405 => Some(StaticPlaceholderMapping {
-            provider: "vertex_claude",
+            provider: "antigravity",
             model_id: "claude-sonnet-5-5",
             display_name: "Claude Sonnet 5.5",
         }),
@@ -1390,7 +1390,7 @@ mod tests {
         assert_eq!(
             lookup_static_placeholder("MODEL_PLACEHOLDER_M400"),
             Some(StaticPlaceholderMapping {
-                provider: "vertex_claude",
+                provider: "antigravity",
                 model_id: "claude-opus-5-5",
                 display_name: "Claude Opus 5.5",
             })
@@ -1398,7 +1398,7 @@ mod tests {
         assert_eq!(
             lookup_static_placeholder("MODEL_PLACEHOLDER_M405"),
             Some(StaticPlaceholderMapping {
-                provider: "vertex_claude",
+                provider: "antigravity",
                 model_id: "claude-sonnet-5-5",
                 display_name: "Claude Sonnet 5.5",
             })

@@ -195,10 +195,6 @@ ON CONFLICT(response_id) WHERE response_id IS NOT NULL DO UPDATE SET
     END,
     provider = CASE
         WHEN usage_events.telemetry_source = 'ls' AND excluded.telemetry_source = 'proxy'
-            AND excluded.source = 'proxy'
-            THEN excluded.provider
-        WHEN usage_events.telemetry_source = 'proxy' AND excluded.telemetry_source = 'ls'
-            AND usage_events.source = 'builtin' AND excluded.provider != 'antigravity'
             THEN excluded.provider
         ELSE usage_events.provider
     END,
@@ -671,6 +667,7 @@ impl SqliteUsageSink {
                             OR LOWER(model) LIKE 'companion/codex-%'
                         )
                     )
+                    OR provider IN ('vertex_claude', 'vertex_openai')
                     OR model LIKE 'MODEL_PLACEHOLDER_M%'
                     OR (model != '' AND model NOT GLOB '*[^0-9]*')
                     OR LOWER(model) LIKE '%-tiered'
@@ -679,6 +676,9 @@ impl SqliteUsageSink {
                     OR LOWER(model) LIKE '%-tiered-high'
                     OR LOWER(model) LIKE '%-tiered-xhigh'
                     OR LOWER(model) LIKE '%-tiered-max'
+                ) OR EXISTS(
+                    SELECT 1 FROM observed_models
+                    WHERE provider IN ('vertex_claude', 'vertex_openai')
                 )",
                 [],
                 |row| row.get::<_, i64>(0),
@@ -710,6 +710,41 @@ impl SqliteUsageSink {
             )
             .map_err(|err| self.db_error(err))?;
 
+        updated = updated.saturating_add(
+            tx.execute(
+                "UPDATE usage_events
+                 SET provider = 'antigravity'
+                 WHERE provider IN ('vertex_claude', 'vertex_openai')",
+                [],
+            )
+            .map_err(|err| self.db_error(err))?,
+        );
+
+        tx.execute(
+            "INSERT INTO observed_models (provider, model, compaction_limit_tokens, updated_at_utc)
+             SELECT 'antigravity', model, MAX(compaction_limit_tokens), MAX(updated_at_utc)
+             FROM observed_models
+             WHERE provider IN ('vertex_claude', 'vertex_openai')
+             GROUP BY model
+             ON CONFLICT(provider, model) DO UPDATE SET
+                 compaction_limit_tokens = CASE
+                     WHEN observed_models.compaction_limit_tokens IS NULL THEN excluded.compaction_limit_tokens
+                     WHEN excluded.compaction_limit_tokens IS NULL THEN observed_models.compaction_limit_tokens
+                     ELSE MAX(observed_models.compaction_limit_tokens, excluded.compaction_limit_tokens)
+                 END,
+                 updated_at_utc = MAX(observed_models.updated_at_utc, excluded.updated_at_utc)",
+            [],
+        )
+        .map_err(|err| self.db_error(err))?;
+        updated = updated.saturating_add(
+            tx.execute(
+                "DELETE FROM observed_models
+                 WHERE provider IN ('vertex_claude', 'vertex_openai')",
+                [],
+            )
+            .map_err(|err| self.db_error(err))?,
+        );
+
         let placeholder_models: Vec<String> = {
             let mut stmt = tx
                 .prepare(
@@ -733,23 +768,14 @@ impl SqliteUsageSink {
                 .prepare(
                     "UPDATE usage_events
                      SET model = ?1,
-                         model_display_name = COALESCE(model_display_name, ?2),
-                         provider = CASE
-                             WHEN provider = 'antigravity' AND ?3 != 'antigravity' THEN ?3
-                             ELSE provider
-                         END
-                     WHERE model = ?4",
+                         model_display_name = COALESCE(model_display_name, ?2)
+                     WHERE model = ?3",
                 )
                 .map_err(|err| self.db_error(err))?;
             for raw_model in placeholder_models {
                 if let Some(mapped) = lookup_static_placeholder(&raw_model) {
                     let count = update_stmt
-                        .execute(params![
-                            mapped.model_id,
-                            mapped.display_name,
-                            mapped.provider,
-                            raw_model
-                        ])
+                        .execute(params![mapped.model_id, mapped.display_name, raw_model])
                         .map_err(|err| self.db_error(err))?;
                     updated = updated.saturating_add(count);
                 }
@@ -2165,8 +2191,9 @@ mod tests {
         sink.record_checked(&p_2b).expect("2b proxy");
 
         // Case 2C (Proxy->LS) vs Case 2D (LS->Proxy): CloudCode builtin teed by proxy
-        // (`from_antigravity_builtin`) reconciled with LS Vertex Claude attribution must preserve
-        // `source = "builtin"` and `provider = "vertex_claude"` commutatively in both orders.
+        // (`from_antigravity_builtin`) reconciled with LS attribution must preserve
+        // `source = "builtin"` and `provider = "antigravity"` commutatively in both orders,
+        // even if a legacy LS event carries `vertex_claude`.
         let make_builtin_proxy_and_vertex_ls = |resp_id: &str, conv: &str| {
             let builtin_usage = super::super::GeminiUsageMetadata {
                 prompt_token_count: 1500,
@@ -2252,7 +2279,7 @@ mod tests {
         for (row, expected_conv) in [(r2c, "sub_conv_2c"), (r2d, "sub_conv_2d")] {
             assert_eq!(row.telemetry_source, TelemetrySource::Reconciled);
             assert_eq!(row.source, "builtin");
-            assert_eq!(row.provider, "vertex_claude");
+            assert_eq!(row.provider, "antigravity");
             assert_eq!(row.latency_ms, 1850);
             assert_eq!(row.conversation_id.as_deref(), Some(expected_conv));
             assert_eq!(
@@ -2837,19 +2864,30 @@ mod tests {
                 ('2026-11-26T10:02:00Z', 'ls:c1:3:0', 'gemini', 'gpt-6.2-sol', 700, 70, 300, 5, 180, 'proxy', 'r-codex-ls', 'GPT-6.2 Sol (Codex) (Medium)', 'ls'),
                 ('2026-11-26T10:03:00Z', 'ls:c1:4:0', 'gemini', 'codex-next', 300, 30, 0, 0, 120, 'proxy', 'r-codex-next', NULL, 'ls'),
                 ('2026-11-26T10:04:00Z', 'ls:c1:5:0', 'vertex_openai', 'gpt-5.2', 400, 40, 100, 0, 100, 'builtin', 'r-vertex-openai', NULL, 'ls'),
-                ('2026-11-26T10:05:00Z', 'ls:c1:6:0', 'gemini', 'gemini-4-neon', 600, 60, 400, 0, 90, 'proxy', 'r-gemini', NULL, 'ls')",
+                ('2026-11-26T10:05:00Z', 'ls:c1:6:0', 'gemini', 'gemini-4-neon', 600, 60, 400, 0, 90, 'proxy', 'r-gemini', NULL, 'ls'),
+                ('2026-11-26T10:06:00Z', 'ls:c1:7:0', 'vertex_claude', 'claude-sonnet-5-5', 900, 90, 500, 0, 110, 'builtin', 'r-vertex-claude', 'Claude Sonnet 5.5', 'reconciled')",
                 [],
             )
             .expect("seed historical rows");
+            conn.execute(
+                "INSERT INTO observed_models (provider, model, compaction_limit_tokens, updated_at_utc) VALUES
+                ('vertex_claude', 'claude-sonnet-5-5', 840000, '2026-11-26T10:06:00Z'),
+                ('antigravity', 'claude-sonnet-5-5', 400000, '2026-11-25T10:00:00Z'),
+                ('vertex_claude', 'claude-opus-5-5', 840000, '2026-11-26T10:07:00Z'),
+                ('vertex_openai', 'gpt-5.2', 256000, '2026-11-26T10:04:00Z'),
+                ('gemini', 'gemini-4-neon', 1000000, '2026-11-26T10:05:00Z')",
+                [],
+            )
+            .expect("seed historical observed_models");
         }
 
         let sink = SqliteUsageSink::new(&db_dir).expect("sink init");
         // Opening/normalizing fixes historical rows without altering token totals.
         let updated = sink.normalize_historical_rows().expect("normalize");
-        assert!(updated >= 4);
+        assert!(updated >= 6);
 
         let events = sink.read_all_events().expect("read all");
-        assert_eq!(events.len(), 6);
+        assert_eq!(events.len(), 7);
         let by_id: std::collections::HashMap<&str, &UsageEvent> =
             events.iter().map(|e| (e.request_id.as_str(), e)).collect();
 
@@ -2862,7 +2900,7 @@ mod tests {
         assert_eq!(by_id["ls:c1:1:0"].input_tokens, 1000);
 
         assert_eq!(by_id["ls:c1:2:0"].model, "claude-opus-5-5");
-        assert_eq!(by_id["ls:c1:2:0"].provider, "vertex_claude");
+        assert_eq!(by_id["ls:c1:2:0"].provider, "antigravity");
         assert_eq!(
             by_id["ls:c1:2:0"].model_display_name.as_deref(),
             Some("Claude Opus 5.5")
@@ -2872,8 +2910,39 @@ mod tests {
         assert_eq!(by_id["ls:c1:3:0"].model, "gpt-6.2-sol");
 
         assert_eq!(by_id["ls:c1:4:0"].provider, "openai-codex");
-        assert_eq!(by_id["ls:c1:5:0"].provider, "vertex_openai");
+        assert_eq!(by_id["ls:c1:5:0"].provider, "antigravity");
         assert_eq!(by_id["ls:c1:6:0"].provider, "gemini");
+        assert_eq!(by_id["ls:c1:7:0"].provider, "antigravity");
+
+        // observed_models must be migrated without PK collision and retain the merged limit.
+        let observed = sink.load_all_observed_models().expect("load observed");
+        assert!(
+            observed
+                .iter()
+                .all(|m| m.provider != "vertex_claude" && m.provider != "vertex_openai"),
+            "legacy vertex_* rows must be migrated: {observed:?}"
+        );
+        let sonnet_obs = observed
+            .iter()
+            .find(|m| m.provider == "antigravity" && m.model == "claude-sonnet-5-5")
+            .expect("merged claude-sonnet-5-5");
+        assert_eq!(sonnet_obs.compaction_limit_tokens, Some(840_000));
+        assert_eq!(sonnet_obs.updated_at_utc, "2026-11-26T10:06:00Z");
+        assert!(observed.iter().any(|m| {
+            m.provider == "antigravity"
+                && m.model == "claude-opus-5-5"
+                && m.compaction_limit_tokens == Some(840_000)
+        }));
+        assert!(observed.iter().any(|m| {
+            m.provider == "antigravity"
+                && m.model == "gpt-5.2"
+                && m.compaction_limit_tokens == Some(256_000)
+        }));
+        assert!(observed.iter().any(|m| {
+            m.provider == "gemini"
+                && m.model == "gemini-4-neon"
+                && m.compaction_limit_tokens == Some(1_000_000)
+        }));
 
         // Second run is a zero-row no-op (idempotent).
         assert_eq!(sink.normalize_historical_rows().expect("idempotent"), 0);

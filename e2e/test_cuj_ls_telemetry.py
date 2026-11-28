@@ -325,7 +325,7 @@ class TestCujLsTelemetry(E2ETestCase):
 
         claude_row = by_resp["resp-vertex-claude-001"]
         self.assertEqual(claude_row["telemetry_source"], "ls")
-        self.assertEqual(claude_row["provider"], "vertex_claude")
+        self.assertEqual(claude_row["provider"], "antigravity")
         self.assertEqual(claude_row["source"], "builtin")
         self.assertEqual(claude_row["model"], "claude-opus-5-5")
         self.assertEqual(claude_row["input_tokens"], 5_000)

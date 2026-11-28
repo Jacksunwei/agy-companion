@@ -443,11 +443,12 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.ok(getModelListPrice("gemini-4-hydrogen-tiered-high") !== null);
     assert.ok(getModelListPrice("MODEL_PLACEHOLDER_M530") !== null);
 
-    assert.equal(formatProviderBadge("vertex_claude", "builtin"), "Anthropic");
-    assert.equal(formatProviderBadge("vertex_claude", null), "Anthropic");
-    assert.equal(formatProviderBadge("vertex_openai", "builtin"), "OpenAI");
-    assert.equal(formatProviderBadge("vertex_openai", null), "OpenAI");
+    assert.equal(formatProviderBadge("vertex_claude", "builtin"), "Antigravity");
+    assert.equal(formatProviderBadge("vertex_claude", null), "Antigravity");
+    assert.equal(formatProviderBadge("vertex_openai", "builtin"), "Antigravity");
+    assert.equal(formatProviderBadge("vertex_openai", null), "Antigravity");
     assert.equal(formatProviderBadge("gemini", "direct"), "AI Studio (Direct)");
+    assert.equal(formatProviderBadge("antigravity", "builtin"), "Antigravity");
     assert.equal(formatProviderBadge("antigravity", null), "Antigravity");
     assert.equal(formatProviderBadge("gemini", "builtin"), "Antigravity");
     assert.equal(formatProviderBadge("", null), "Antigravity");
@@ -469,11 +470,15 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.equal(isBuiltinProvider("codex", "proxy"), false);
     assert.equal(isBuiltinProvider("", null), false);
 
-    assert.equal(formatProviderFullName("vertex_claude"), "Vertex Claude");
-    assert.equal(formatProviderFullName("vertex_openai"), "Vertex OpenAI");
+    assert.equal(formatProviderFullName("vertex_claude"), "Antigravity");
+    assert.equal(formatProviderFullName("vertex_claude", "builtin"), "Antigravity");
+    assert.equal(formatProviderFullName("vertex_openai"), "Antigravity");
+    assert.equal(formatProviderFullName("vertex_openai", "builtin"), "Antigravity");
+    assert.equal(formatProviderFullName("gemini", "builtin"), "Antigravity");
     assert.equal(formatProviderFullName("gemini", "direct"), "Google AI Studio (Direct)");
     assert.equal(formatProviderFullName("gemini", "proxy"), "Google AI Studio");
     assert.equal(formatProviderFullName("antigravity"), "Antigravity");
+    assert.equal(formatProviderFullName("antigravity", "builtin"), "Antigravity");
     assert.equal(formatProviderFullName(""), "Antigravity");
     assert.equal(formatProviderFullName("gemini"), "Google AI Studio");
     assert.equal(formatProviderFullName("openai-codex"), "OpenAI Codex");

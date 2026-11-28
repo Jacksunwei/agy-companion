@@ -609,10 +609,8 @@ export function formatModelLabel(
 export function formatProviderBadge(provider: string, source: string | null): string {
   const p = provider.trim().toLowerCase();
   const s = (source ?? "").trim().toLowerCase();
-  if (p === "vertex_claude") return "Anthropic";
-  if (p === "vertex_openai") return "OpenAI";
+  if (isBuiltinProvider(p, s)) return "Antigravity";
   if (p === "gemini" && s === "direct") return "AI Studio (Direct)";
-  if (p === "antigravity" || s === "builtin") return "Antigravity";
   if (p === "gemini") return "AI Studio";
   if (p === "openai-codex" || p === "codex") return "OpenAI Codex";
   if (!p) return "Antigravity";
@@ -633,10 +631,8 @@ export function isBuiltinProvider(provider: string, source: string | null): bool
 export function formatProviderFullName(provider: string, source?: string | null): string {
   const p = provider.trim().toLowerCase();
   const s = (source ?? "").trim().toLowerCase();
-  if (p === "vertex_claude") return "Vertex Claude";
-  if (p === "vertex_openai") return "Vertex OpenAI";
+  if (isBuiltinProvider(p, s)) return "Antigravity";
   if (p === "gemini" && s === "direct") return "Google AI Studio (Direct)";
-  if (p === "antigravity") return "Antigravity";
   if (p === "gemini") return "Google AI Studio";
   if (p === "openai-codex" || p === "codex") return "OpenAI Codex";
   if (!p) return "Antigravity";

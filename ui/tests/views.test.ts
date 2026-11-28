@@ -897,66 +897,74 @@ describe("buildMonitorView empty states & active mixed session", () => {
     assert.equal(host3.querySelectorAll(".tile").length, 0);
   });
 
-  it("renders Vertex Claude session with Anthropic builtin badge, 200K context window, and est. list price", () => {
+  it("renders built-in Claude Sonnet session with Antigravity badge (canonical and legacy vertex_claude), 200K context window, and est. list price", () => {
     const base = loadActiveSnapshot();
-    const claudeSnap: SettingsSnapshot = {
-      ...base,
-      ls_telemetry_active: true,
-      stats: {
-        usage: {
-          requests: 1,
-          prompt_tokens: 100_000,
-          cached_tokens: 80_000,
-          output_tokens: 2_000,
-          reasoning_tokens: 500,
-          cache_hit_ratio: 0.8,
-        },
-        proxy_rss_bytes: 25_165_824,
-        max_context_tokens: null,
-        recent_calls: [
-          {
-            timestamp_ms: 1747300200000,
-            provider: "vertex_claude",
-            source: "builtin",
-            model: "claude-sonnet-4-6-high",
-            input_tokens: 100_000,
-            cached_tokens: 80_000,
-            output_tokens: 2_000,
-            reasoning_tokens: 500,
-            latency_ms: 600,
-            cold_start: false,
-            cache_break: false,
-          },
-        ],
-        by_model: [
-          {
-            provider: "vertex_claude",
-            source: "builtin",
-            model: "claude-sonnet-4-6-high",
+    for (const provider of ["antigravity", "vertex_claude"] as const) {
+      const claudeSnap: SettingsSnapshot = {
+        ...base,
+        ls_telemetry_active: true,
+        stats: {
+          usage: {
             requests: 1,
-            input_tokens: 100_000,
+            prompt_tokens: 100_000,
             cached_tokens: 80_000,
             output_tokens: 2_000,
             reasoning_tokens: 500,
-            total_latency_ms: 600,
+            cache_hit_ratio: 0.8,
           },
-        ],
-      },
-    };
-    const host = env.document.createElement("div");
-    host.append(buildMonitorView(makeState({ snapshot: claudeSnap })) as unknown as FakeElement);
-    const hdrTag = host.querySelector(".mon-model-hdr .tag");
-    assert.equal(hdrTag?.textContent, "Anthropic");
-    assert.equal(hdrTag?.className, "tag");
-    assert.ok(host.textContent.includes("of 200K"));
-    assert.ok(host.textContent.includes("50%"));
-    const firstBarSegs = host.querySelector(".prop-bar")?.querySelectorAll(".prop-seg") ?? [];
-    assert.deepEqual(
-      firstBarSegs.map((s) => s.style.width),
-      ["40.0%", "10.0%", "1.0%"],
-    );
-    const costVal = host.querySelector(".cost-foot-val");
-    assert.ok(costVal && costVal.textContent.startsWith("\u2248 $"));
+          proxy_rss_bytes: 25_165_824,
+          max_context_tokens: null,
+          recent_calls: [
+            {
+              timestamp_ms: 1747300200000,
+              provider,
+              source: "builtin",
+              model: "claude-sonnet-4-6-high",
+              input_tokens: 100_000,
+              cached_tokens: 80_000,
+              output_tokens: 2_000,
+              reasoning_tokens: 500,
+              latency_ms: 600,
+              cold_start: false,
+              cache_break: false,
+            },
+          ],
+          by_model: [
+            {
+              provider,
+              source: "builtin",
+              model: "claude-sonnet-4-6-high",
+              model_display_name: "Claude Sonnet 4.6 (High)",
+              requests: 1,
+              input_tokens: 100_000,
+              cached_tokens: 80_000,
+              output_tokens: 2_000,
+              reasoning_tokens: 500,
+              total_latency_ms: 600,
+            },
+          ],
+        },
+      };
+      const host = env.document.createElement("div");
+      host.append(buildMonitorView(makeState({ snapshot: claudeSnap })) as unknown as FakeElement);
+      const hdrTag = host.querySelector(".mon-model-hdr .tag");
+      assert.equal(hdrTag?.textContent, "Antigravity");
+      assert.equal(hdrTag?.className, "tag");
+      const cards = host.querySelectorAll(".card");
+      const rowTag = cards[1]?.querySelector(".bk-name .tag");
+      assert.equal(rowTag?.textContent, "Antigravity");
+      assert.equal(rowTag?.className, "tag");
+      assert.equal(host.textContent.includes("Anthropic"), false);
+      assert.ok(host.textContent.includes("of 200K"));
+      assert.ok(host.textContent.includes("50%"));
+      const firstBarSegs = host.querySelector(".prop-bar")?.querySelectorAll(".prop-seg") ?? [];
+      assert.deepEqual(
+        firstBarSegs.map((s) => s.style.width),
+        ["40.0%", "10.0%", "1.0%"],
+      );
+      const costVal = host.querySelector(".cost-foot-val");
+      assert.ok(costVal && costVal.textContent.startsWith("\u2248 $"));
+    }
   });
 
   it("renders active mixed built-in + BYOM session with prompt hero, call dots, 3 tiles, list price, and breakdown", () => {
@@ -1886,12 +1894,63 @@ describe("buildUsageView filters, states & breakdowns", () => {
       .map((n) => n.textContent);
     assert.deepEqual(provNames, ["Google AI Studio", "Antigravity"]);
 
-    // Vertex Claude & Vertex OpenAI provider names
+    // Usage By model: built-in Antigravity (including Claude & legacy vertex_claude) vs proxy AI Studio & Codex
+    const mixedModelUsage: UsageSummary = {
+      ...usage,
+      by_model: [
+        {
+          ...usage.by_model[0],
+          key: "claude-sonnet-5-5-medium",
+          provider: "antigravity",
+          source: "builtin",
+          model_display_name: "Claude Sonnet 5.5 (Medium)",
+        },
+        {
+          ...usage.by_model[0],
+          key: "claude-opus-5-5",
+          provider: "vertex_claude",
+          source: "builtin",
+          model_display_name: "Claude Opus 5.5",
+        },
+        {
+          ...usage.by_model[0],
+          key: "gemini-4-neon",
+          provider: "gemini",
+          source: "proxy",
+        },
+        {
+          ...usage.by_model[0],
+          key: "gpt-6.2-sol",
+          provider: "openai-codex",
+          source: "proxy",
+        },
+      ],
+    };
+    const mixedModelHost = env.document.createElement("div");
+    mixedModelHost.append(
+      buildUsageView(
+        makeState({ usageRange: "7d", usageUnit: "tok", usageGroup: "model", usageSummary: mixedModelUsage }),
+        actions,
+      ) as unknown as FakeElement,
+    );
+    assert.deepEqual(
+      mixedModelHost.querySelectorAll(".breakdown-list .bk-name .tag").map((n) => n.textContent),
+      ["Antigravity", "Antigravity", "AI Studio", "OpenAI Codex"],
+    );
+    assert.deepEqual(
+      mixedModelHost.querySelectorAll(".breakdown-list .bk-name .tag").map((n) => n.className),
+      ["tag", "tag", "tag tag-brand", "tag tag-brand"],
+    );
+
+    // Usage By provider: Antigravity + legacy vertex_claude/vertex_openai map to Antigravity; proxy backends stay distinct
     const vertexUsage: UsageSummary = {
       ...usage,
       by_provider: [
+        { ...usage.by_provider[0], key: "antigravity", provider: "antigravity", source: "builtin" },
         { ...usage.by_provider[0], key: "vertex_claude", provider: "vertex_claude", source: null },
         { ...usage.by_provider[1], key: "vertex_openai", provider: "vertex_openai", source: null },
+        { ...usage.by_provider[0], key: "gemini", provider: "gemini", source: "proxy" },
+        { ...usage.by_provider[1], key: "openai-codex", provider: "openai-codex", source: "proxy" },
       ],
     };
     const vertexHost = env.document.createElement("div");
@@ -1903,7 +1962,7 @@ describe("buildUsageView filters, states & breakdowns", () => {
     );
     assert.deepEqual(
       vertexHost.querySelectorAll(".breakdown-list .bk-name").map((n) => n.textContent),
-      ["Vertex Claude", "Vertex OpenAI"],
+      ["Antigravity", "Antigravity", "Google AI Studio", "Antigravity", "OpenAI Codex"],
     );
   });
 

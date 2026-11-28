@@ -506,23 +506,22 @@ fn is_internal_byom_enum(model_enum: Option<&str>) -> bool {
     )
 }
 
-#[allow(clippy::too_many_arguments)]
 fn map_provider_from_api_provider(
     api_provider: Option<&str>,
     source: &str,
     model_enum: Option<&str>,
-    catalog_provider: Option<&str>,
-    info_model_provider: Option<&str>,
     raw_model_id: Option<&str>,
     display_name: Option<&str>,
     static_entry: Option<StaticPlaceholderMapping>,
 ) -> String {
     if let Some(ap) = api_provider {
         match ap {
-            "API_PROVIDER_ANTHROPIC_VERTEX" | "26" => return "vertex_claude".to_string(),
-            "API_PROVIDER_OPENAI_VERTEX" | "31" | "API_PROVIDER_OPENAI_RESPONSES_VERTEX" | "32" => {
-                return "vertex_openai".to_string();
-            }
+            "API_PROVIDER_ANTHROPIC_VERTEX"
+            | "26"
+            | "API_PROVIDER_OPENAI_VERTEX"
+            | "31"
+            | "API_PROVIDER_OPENAI_RESPONSES_VERTEX"
+            | "32" => return "antigravity".to_string(),
             "API_PROVIDER_GOOGLE_GEMINI" | "24" => {
                 return if source != "builtin" {
                     if is_codex_model_candidate(raw_model_id, display_name) {
@@ -559,31 +558,6 @@ fn map_provider_from_api_provider(
             return "openai-codex".to_string();
         }
         return "gemini".to_string();
-    }
-
-    for cp in catalog_provider.into_iter().chain(info_model_provider) {
-        let upper = cp.to_ascii_uppercase();
-        if upper.contains("ANTHROPIC") || upper.contains("CLAUDE") {
-            return "vertex_claude".to_string();
-        }
-        if upper.contains("OPENAI") {
-            return "vertex_openai".to_string();
-        }
-    }
-
-    if let Some(mid) = raw_model_id {
-        let lower = mid.trim().to_ascii_lowercase();
-        let bare = lower.strip_prefix("companion/").unwrap_or(&lower);
-        if bare.starts_with("claude") {
-            return "vertex_claude".to_string();
-        }
-        if bare.starts_with("gpt")
-            || bare.starts_with("o3")
-            || bare.starts_with("o4")
-            || bare.starts_with("codex")
-        {
-            return "vertex_openai".to_string();
-        }
     }
 
     if let Some(mapped) = static_entry {
@@ -704,11 +678,6 @@ pub fn resolve_attribution(
             .as_ref()
             .and_then(|i| i.api_provider.as_deref())
     });
-    let info_model_provider = meta
-        .model_info
-        .as_ref()
-        .and_then(|i| i.model_provider.as_deref());
-    let catalog_provider = catalog_entry.as_ref().and_then(|c| c.provider.as_deref());
 
     let provider = if is_companion_catalog {
         if is_codex_model_candidate(Some(&model), model_display_name.as_deref()) {
@@ -722,8 +691,6 @@ pub fn resolve_attribution(
                 api_provider,
                 &source,
                 model_enum,
-                catalog_provider,
-                info_model_provider,
                 Some(&model),
                 model_display_name.as_deref(),
                 static_entry,
@@ -734,8 +701,6 @@ pub fn resolve_attribution(
             api_provider,
             &source,
             model_enum,
-            catalog_provider,
-            info_model_provider,
             Some(&model),
             model_display_name.as_deref(),
             static_entry,
@@ -3394,7 +3359,7 @@ mod tests {
             &catalog,
         );
         assert_eq!(claude.source, "builtin");
-        assert_eq!(claude.provider, "vertex_claude");
+        assert_eq!(claude.provider, "antigravity");
         assert_eq!(claude.model, "claude-opus-5-5");
 
         // 3. Built-in Vertex OpenAI (31/32)
@@ -3414,8 +3379,34 @@ mod tests {
             &catalog,
         );
         assert_eq!(openai.source, "builtin");
-        assert_eq!(openai.provider, "vertex_openai");
+        assert_eq!(openai.provider, "antigravity");
         assert_eq!(openai.model, "gpt-5.2");
+
+        // 3b. Built-in Claude/OpenAI without api_provider (fallback via MODEL_PROVIDER_* / model name)
+        // must still resolve to antigravity/builtin.
+        let claude_no_ap = resolve_attribution(
+            &LsStepMetadata {
+                generator_model: Some("MODEL_PLACEHOLDER_M501".to_string()),
+                ..Default::default()
+            },
+            &LsModelUsage::default(),
+            &catalog,
+        );
+        assert_eq!(claude_no_ap.source, "builtin");
+        assert_eq!(claude_no_ap.provider, "antigravity");
+        assert_eq!(claude_no_ap.model, "claude-opus-5-5");
+
+        let openai_no_ap = resolve_attribution(
+            &LsStepMetadata {
+                generator_model: Some("MODEL_PLACEHOLDER_M601".to_string()),
+                ..Default::default()
+            },
+            &LsModelUsage::default(),
+            &catalog,
+        );
+        assert_eq!(openai_no_ap.source, "builtin");
+        assert_eq!(openai_no_ap.provider, "antigravity");
+        assert_eq!(openai_no_ap.model, "gpt-5.2");
 
         // 4. Consumer built-in: API_PROVIDER_GOOGLE_GEMINI (24) + capital sessionID -> builtin/antigravity!
         let consumer_builtin = resolve_attribution(
@@ -4977,7 +4968,7 @@ mod tests {
             Some(("openai-codex".to_string(), "gpt-6.2-astra".to_string()))
         );
 
-        // 4. Built-in Vertex OpenAI remains vertex_openai (not reclassified to openai-codex).
+        // 4. Built-in Vertex OpenAI resolves to antigravity/builtin (not reclassified to openai-codex).
         let vertex_openai_meta = LsStepMetadata {
             generator_model: Some("MODEL_PLACEHOLDER_M801".to_string()),
             ..Default::default()
@@ -4994,7 +4985,7 @@ mod tests {
                 vertex_openai_attr.source.as_str(),
                 vertex_openai_attr.model.as_str()
             ),
-            ("vertex_openai", "builtin", "gpt-5.2")
+            ("antigravity", "builtin", "gpt-5.2")
         );
     }
 
@@ -6211,7 +6202,7 @@ mod tests {
         );
         assert!(
             observed.iter().any(|m| {
-                m.provider == "vertex_claude"
+                m.provider == "antigravity"
                     && m.model == "claude-opus-5-5"
                     && m.compaction_limit_tokens == Some(400_000)
             }),
@@ -6309,7 +6300,7 @@ mod tests {
         assert_eq!(codex_uncat.source, "proxy");
         assert_eq!(codex_uncat.model, "gpt-6.2-astra");
 
-        // 3. Built-in Vertex OpenAI (gpt-5.2) remains vertex_openai, NOT openai-codex.
+        // 3. Built-in Vertex OpenAI (gpt-5.2) resolves to antigravity/builtin, NOT openai-codex.
         let vertex_openai = resolve_attribution(
             &LsStepMetadata {
                 generator_model: Some("MODEL_PLACEHOLDER_M601".to_string()),
@@ -6325,7 +6316,7 @@ mod tests {
             },
             &catalog,
         );
-        assert_eq!(vertex_openai.provider, "vertex_openai");
+        assert_eq!(vertex_openai.provider, "antigravity");
         assert_eq!(vertex_openai.source, "builtin");
         assert_eq!(vertex_openai.model, "gpt-5.2");
     }
@@ -6452,7 +6443,7 @@ mod tests {
             &LsModelUsage::default(),
             &catalog,
         );
-        assert_eq!(m400_static.provider, "vertex_claude");
+        assert_eq!(m400_static.provider, "antigravity");
         assert_eq!(m400_static.model, "claude-opus-5-5");
 
         // 2. Dynamic catalog overrides static fallback if M530 points elsewhere dynamically.
