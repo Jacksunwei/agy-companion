@@ -19,5 +19,5 @@
 - [ ] Version bumped across manifests (`python3 -B scripts/bump_version.py`, or `--release` for release-prep PRs)
 - [ ] Conventional commit messages answering *why* with zero AI attribution
 - [ ] Design / ADR docs updated in `docs/` if architecture or behavior changed
-- [ ] For UI changes: standalone Before / After PR comment with synthetic-data screenshots posted (`scripts/pr_screenshots.py`)
+- [ ] For UI changes: standalone Before / After PR comment with synthetic-data screenshots highlighting changed regions posted (`scripts/pr_screenshots.py`)
 - [ ] No secrets, `.env` files, or local/runtime artifacts tracked
