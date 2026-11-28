@@ -75,6 +75,7 @@ jobs:
           python -B scripts/test_check_plugin_logo.py
           python -B scripts/test_version_bump.py
           python -B scripts/test_release_packaging.py
+          python -B scripts/test_pr_screenshots.py
 
   build:
     name: Build (${{ matrix.npm_target }})

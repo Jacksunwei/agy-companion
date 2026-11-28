@@ -30,6 +30,7 @@ description: Product, UX, and model-catalog guardrails for agy-companion. Activa
 
 ## UI PR Before / After Evidence
 
-- **Mandatory PR comment:** Every UI change MUST include a standalone **Before / After** comparison posted as a **PR comment** — never inside the git commit message, and never by committing temporary screenshot files into the repo.
-- **Fake data only:** Capture both Before (`main`) and After (PR branch) strictly using **fake/synthetic data** (e.g., `ui/tests/fixtures/*.json` or isolated mock state) — never real user sessions, real usage DBs, real API keys, or personal config.
+- **Mandatory PR comment with screenshots:** Every UI change MUST include a standalone **Before / After** comparison comment with **embedded rendered screenshots** (side-by-side images, not text-only tables) — never inside the git commit message, and never by committing temporary screenshot files into the repo.
+- **Automated capture & unlisted Gist hosting:** Capture PNGs outside the repo and upload them to an unlisted (secret) GitHub Gist via `python3 -B scripts/pr_screenshots.py` (`capture` for standard tabs/themes, or `e2e/cdp_smoke.py`'s `UiCdpSession.capture_screenshot` + `upload --pair` for custom interactive states such as open popovers or error/upgrade states).
+- **Fake data only:** Capture both Before (`origin/main`) and After (PR branch) strictly using **fake/synthetic data** (e.g., `ui/tests/fixtures/*.json` or isolated mock state) — never real user sessions, real usage DBs, real API keys, or personal config.
 - **Cover affected states:** Show the changed views/states (and both Light and Dark themes when styling or contrast changes).
