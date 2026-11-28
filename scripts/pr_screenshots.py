@@ -45,6 +45,10 @@ _THEME_TITLES: dict[str, str] = {
 }
 _GIST_URL_RE = re.compile(r"https://gist\.github\.com/(?:[^/\s]+/)?([0-9a-fA-F]{8,64})(?:/|\s|$)")
 _SAFE_GIST_FILENAME_RE = re.compile(r"^[A-Za-z0-9._-]+\.png$")
+_HIGHLIGHT_OVERLAY_ID = "__agy_pr_highlight_overlay__"
+_CLEAR_HIGHLIGHT_OVERLAY_JS = (
+    f"(() => {{ document.getElementById({json.dumps(_HIGHLIGHT_OVERLAY_ID)})?.remove(); return true; }})()"
+)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -98,6 +102,97 @@ def parse_csv_choices(raw: str, allowed: Sequence[str]) -> list[str]:
     if not result:
         raise ValueError(f"at least one choice is required ({', '.join(allowed)})")
     return result
+
+
+def parse_highlight_specs(raw_specs: Sequence[str] | None) -> dict[str | None, list[str]]:
+    """Parse repeatable `--highlight` specs (`selector` or `tab:selector`)."""
+    grouped: dict[str | None, list[str]] = {}
+    for raw in raw_specs or []:
+        spec = (raw or "").strip()
+        if not spec:
+            raise ValueError("empty --highlight selector is not allowed")
+        tab_key: str | None = None
+        selector = spec
+        if ":" in spec:
+            prefix, rest = spec.split(":", 1)
+            candidate_tab = prefix.strip().lower()
+            if candidate_tab in _VALID_TABS:
+                tab_key = candidate_tab
+                selector = rest.strip()
+                if not selector:
+                    raise ValueError(f"--highlight spec {raw!r} is missing a CSS selector after '{candidate_tab}:'")
+        bucket = grouped.setdefault(tab_key, [])
+        if selector not in bucket:
+            bucket.append(selector)
+    return grouped
+
+
+def selectors_for_tab(highlights: dict[str | None, list[str]], tab: str) -> list[str]:
+    result: list[str] = []
+    for selector in (*highlights.get(None, ()), *highlights.get(tab, ())):
+        if selector not in result:
+            result.append(selector)
+    return result
+
+
+def build_highlight_overlay_js(selectors: Sequence[str], *, pad_px: int = 4) -> str:
+    """Build JS that draws non-intrusive high-contrast callout boxes around matched elements."""
+    sel_json = json.dumps(list(selectors))
+    overlay_id_json = json.dumps(_HIGHLIGHT_OVERLAY_ID)
+    pad = max(0, int(pad_px))
+    return (
+        "(() => {"
+        f" const overlayId = {overlay_id_json};"
+        " document.getElementById(overlayId)?.remove();"
+        f" const selectors = {sel_json};"
+        f" const pad = {pad};"
+        " const root = document.createElement('div');"
+        " root.id = overlayId;"
+        " root.style.cssText = 'position:fixed;inset:0;pointer-events:none;z-index:2147483647;overflow:visible;';"
+        " const seen = new Set();"
+        " let count = 0;"
+        " const vw = window.innerWidth || document.documentElement.clientWidth || 0;"
+        " const vh = window.innerHeight || document.documentElement.clientHeight || 0;"
+        " for (const sel of selectors) {"
+        "  for (const el of document.querySelectorAll(sel)) {"
+        "   if (seen.has(el)) continue;"
+        "   seen.add(el);"
+        "   const r = el.getBoundingClientRect();"
+        "   if (r.width <= 0 || r.height <= 0) continue;"
+        "   const left = Math.max(1, r.left - pad);"
+        "   const top = Math.max(1, r.top - pad);"
+        "   const right = vw > 0 ? Math.min(vw - 1, r.right + pad) : r.right + pad;"
+        "   const bottom = vh > 0 ? Math.min(vh - 1, r.bottom + pad) : r.bottom + pad;"
+        "   const width = Math.max(2, right - left);"
+        "   const height = Math.max(2, bottom - top);"
+        "   const box = document.createElement('div');"
+        "   box.style.cssText = 'position:fixed;box-sizing:border-box;pointer-events:none;'"
+        "    + `left:${left}px;top:${top}px;width:${width}px;height:${height}px;`"
+        "    + 'border:2.5px solid #ff3b5c;border-radius:8px;'"
+        "    + 'background:rgba(255,59,92,0.06);'"
+        "    + 'box-shadow:0 0 0 1.5px rgba(255,255,255,0.85),0 0 8px rgba(255,59,92,0.45);';"
+        "   root.appendChild(box);"
+        "   count += 1;"
+        "  }"
+        " }"
+        " if (count > 0 && document.body) { document.body.appendChild(root); }"
+        " return count;"
+        "})()"
+    )
+
+
+@contextlib.contextmanager
+def highlighted_elements(session: Any, selectors: Sequence[str], *, pad_px: int = 4):
+    """Temporarily draw callout boxes over matching DOM elements during screenshot capture."""
+    cleaned = [s.strip() for s in selectors if s and s.strip()]
+    if not cleaned:
+        yield 0
+        return
+    matched = session.eval_app(build_highlight_overlay_js(cleaned, pad_px=pad_px))
+    try:
+        yield matched
+    finally:
+        session.eval_app(_CLEAR_HIGHLIGHT_OVERLAY_JS)
 
 
 def ensure_outside_repo(out_dir: pathlib.Path, repo_root: pathlib.Path) -> pathlib.Path:
@@ -418,6 +513,7 @@ def _capture_variant_screenshots(
     scale: float,
     snapshot: dict[str, Any],
     usage_by_range: dict[str, Any],
+    highlights: dict[str | None, list[str]] | None = None,
     settle_secs: float = 0.15,
 ) -> dict[tuple[str, str], pathlib.Path]:
     e2e_dir = repo_root / "e2e"
@@ -456,7 +552,9 @@ def _capture_variant_screenshots(
                 if settle_secs > 0:
                     time.sleep(settle_secs)
                 out_path = out_dir / f"{prefix}-{tab}-{theme}.png"
-                session.capture_screenshot(out_path)
+                tab_selectors = selectors_for_tab(highlights or {}, tab)
+                with highlighted_elements(session, tab_selectors):
+                    session.capture_screenshot(out_path)
                 captured[(tab, theme)] = out_path
         session.assert_no_console_errors()
     return captured
@@ -467,6 +565,7 @@ def _cmd_capture(args: argparse.Namespace) -> int:
     viewport = parse_viewport(args.viewport)
     tabs = parse_csv_choices(args.tabs, _VALID_TABS)
     themes = parse_csv_choices(args.themes, _VALID_THEMES)
+    highlights = parse_highlight_specs(args.highlight)
     if args.scale <= 0 or args.scale > 4.0:
         raise ValueError(f"--scale must be in (0, 4.0], got {args.scale}")
 
@@ -508,6 +607,7 @@ def _cmd_capture(args: argparse.Namespace) -> int:
             scale=args.scale,
             snapshot=snapshot,
             usage_by_range=usage_by_range,
+            highlights=highlights,
         )
 
     if not args.before_only:
@@ -529,6 +629,7 @@ def _cmd_capture(args: argparse.Namespace) -> int:
             scale=args.scale,
             snapshot=snapshot,
             usage_by_range=usage_by_range,
+            highlights=highlights,
         )
 
     rows: list[dict[str, Any]] = []
@@ -551,6 +652,7 @@ def _cmd_capture(args: argparse.Namespace) -> int:
         "scale": args.scale,
         "tabs": tabs,
         "themes": themes,
+        "highlights": list(args.highlight or []),
         "rows": rows,
     }
     manifest_path = out_dir / "manifest.json"
@@ -657,6 +759,11 @@ def build_parser() -> argparse.ArgumentParser:
     cap.add_argument("--scale", type=float, default=2.0, help="Device scale factor (default: 2.0).")
     cap.add_argument("--snapshot", help="Optional custom synthetic settings snapshot JSON path.")
     cap.add_argument("--usage", help="Optional custom synthetic usage summary JSON path.")
+    cap.add_argument(
+        "--highlight",
+        action="append",
+        help="Repeatable CSS selector (or 'tab:selector') to highlight/circle changed UI regions in screenshots.",
+    )
     side = cap.add_mutually_exclusive_group()
     side.add_argument("--before-only", action="store_true", help="Capture only Before screenshots.")
     side.add_argument("--after-only", action="store_true", help="Capture only After screenshots.")

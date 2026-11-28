@@ -63,15 +63,19 @@ Close and reopen the **Antigravity Companion** aux pane to load the rebuilt bund
 
 ### Capturing & Posting Before / After UI PR Screenshots
 
-Every UI PR requires a standalone PR comment with **embedded Before / After screenshots** rendered strictly from synthetic fixtures (`ui/tests/fixtures/*.json`), hosted in an unlisted (secret) GitHub Gist so zero temporary PNGs touch the repo:
+Every UI PR requires a standalone PR comment with **embedded Before / After screenshots** that **visually highlight or circle the changed UI region(s)**, rendered strictly from synthetic fixtures (`ui/tests/fixtures/*.json`) and hosted in an unlisted (secret) GitHub Gist so zero temporary PNGs touch the repo:
 
 ```bash
 # 1. Capture Before (origin/main) and After (working ui/dist/index.html) outside the repo
+#    Pass repeatable --highlight '<selector>' or '<tab>:<selector>' flags to draw
+#    high-contrast callout boxes around the changed UI regions.
 TMP_SHOTS="$(mktemp -d)"
 python3 -B scripts/pr_screenshots.py capture \
   --out-dir "${TMP_SHOTS}" \
-  --tabs monitor,usage,settings \
-  --themes dark,light
+  --tabs usage \
+  --themes dark,light \
+  --highlight 'usage:.prop-bar' \
+  --highlight 'usage:.legend-row'
 
 # 2. Upload PNGs to an unlisted GitHub Gist and post the side-by-side table to the PR
 python3 -B scripts/pr_screenshots.py upload \
@@ -82,7 +86,8 @@ python3 -B scripts/pr_screenshots.py upload \
 rm -rf "${TMP_SHOTS}"
 ```
 
-- For custom interactive states (e.g., open popovers, upgrade/error states, or specific synthetic snapshots), capture Before/After PNGs into `${TMP_SHOTS}` with `UiCdpSession.capture_screenshot()` from `e2e/cdp_smoke.py` and pass repeatable `--pair "Label::${TMP_SHOTS}/before.png::${TMP_SHOTS}/after.png"` flags to `scripts/pr_screenshots.py upload --post-pr <N>`.
+- Always pass `--highlight` selectors targeting the modified elements (prefix with `monitor:`, `usage:`, or `settings:` to scope a highlight to one tab, or omit the prefix to apply across all captured tabs). Selectors that only exist in After (new elements) are safely skipped in Before.
+- For custom interactive states (e.g., open popovers, upgrade/error states, or specific synthetic snapshots), wrap `UiCdpSession.capture_screenshot()` from `e2e/cdp_smoke.py` in `pr_screenshots.highlighted_elements(session, selectors)` to draw the same high-contrast callout boxes before saving PNGs into `${TMP_SHOTS}`, then pass repeatable `--pair "Label::${TMP_SHOTS}/before.png::${TMP_SHOTS}/after.png"` flags to `scripts/pr_screenshots.py upload --post-pr <N>`.
 - Use `--dry-run` to validate PNGs and preview the Markdown locally without creating a Gist.
 
 ## 4. Reloading Config & Replacing a Stale Proxy Sidecar PID

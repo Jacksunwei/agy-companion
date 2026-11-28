@@ -292,6 +292,57 @@ class PrScreenshotsUnitTests(unittest.TestCase):
             self.assertIn("before-settings-light.png", text)
             self.assertIn("after-settings-light.png", text)
 
+    def test_parse_highlight_specs_handles_scoped_unscoped_and_pseudoclasses(self) -> None:
+        parsed = pr_screenshots.parse_highlight_specs(
+            [
+                "usage:.prop-bar",
+                "USAGE:.legend-row",
+                "button:first-child",
+                ".card:has(.prop-bar)",
+                "monitor:.session-bar",
+            ]
+        )
+        self.assertEqual(
+            pr_screenshots.selectors_for_tab(parsed, "usage"),
+            ["button:first-child", ".card:has(.prop-bar)", ".prop-bar", ".legend-row"],
+        )
+        self.assertEqual(
+            pr_screenshots.selectors_for_tab(parsed, "monitor"),
+            ["button:first-child", ".card:has(.prop-bar)", ".session-bar"],
+        )
+        self.assertEqual(
+            pr_screenshots.selectors_for_tab(parsed, "settings"),
+            ["button:first-child", ".card:has(.prop-bar)"],
+        )
+        for bad in ("", "   ", "usage:", "monitor:   "):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    pr_screenshots.parse_highlight_specs([bad])
+
+    def test_highlighted_elements_applies_and_clears_on_exit_and_error(self) -> None:
+        class FakeSession:
+            def __init__(self) -> None:
+                self.calls: list[str] = []
+
+            def eval_app(self, js: str) -> int:
+                self.calls.append(js)
+                return 2
+
+        session = FakeSession()
+        with pr_screenshots.highlighted_elements(session, [".prop-bar", ".legend-row"]):
+            self.assertEqual(len(session.calls), 1)
+            self.assertIn("__agy_pr_highlight_overlay__", session.calls[0])
+            self.assertIn(".prop-bar", session.calls[0])
+        self.assertEqual(len(session.calls), 2)
+        self.assertIn("remove()", session.calls[1])
+
+        session_err = FakeSession()
+        with self.assertRaises(RuntimeError):
+            with pr_screenshots.highlighted_elements(session_err, [".prop-bar"]):
+                raise RuntimeError("boom")
+        self.assertEqual(len(session_err.calls), 2)
+        self.assertIn("remove()", session_err.calls[1])
+
 
 if __name__ == "__main__":
     unittest.main()
