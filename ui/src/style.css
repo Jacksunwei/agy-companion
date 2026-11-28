@@ -2039,6 +2039,10 @@ legend.field-lbl {
 }
 
 @supports selector(:popover-open) {
+  [popover]:not(:popover-open) {
+    display: none;
+  }
+
   [popover] {
     opacity: 0;
     translate: 0 4px;

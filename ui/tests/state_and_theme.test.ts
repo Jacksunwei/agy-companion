@@ -688,6 +688,10 @@ describe("ui/src/style.css theme tokens & WCAG AA contrast", () => {
       /\.footer-popover\s*\{[^}]*\bcolor\s*:\s*var\(--fg\)\s*;/.test(css),
       ".footer-popover must declare color: var(--fg) to override UA [popover] CanvasText",
     );
+    assert.ok(
+      /\[popover\]:not\(:popover-open\)\s*\{[^}]*\bdisplay\s*:\s*none\s*;/.test(css),
+      "Closed [popover]:not(:popover-open) must enforce display: none so author display: flex on popovers (e.g. .hdr-popover) never intercepts pointer clicks",
+    );
   });
 
   it("uses relative rem typography with 1rem === 16px root and zero px font-size declarations", () => {
