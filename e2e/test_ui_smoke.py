@@ -823,17 +823,19 @@ class TestUiSmoke(E2ETestCase):
             self.assertEqual(opened["popPosition"], "fixed")
             self.assertEqual(opened["expanded"], "true")
             for required in (
-                "Endpoint",
+                "Companion",
+                "Live",
+                "Address",
                 f"127.0.0.1:{_MOCK_PROXY_PORT}",
-                "Antigravity plan",
-                "Auto (Organization)",
-                "Proxy / CLI",
-                "v0.1.0 / v0.1.0",
+                "Plan",
+                "Organization (Auto)",
+                "Version",
+                "v0.1.0",
                 "Memory",
-                "24 MB RAM",
+                "24 MB",
             ):
                 self.assertIn(required, opened["popText"])
-            for forbidden in ("Enabled models", "Session", "Platform", "Issue"):
+            for forbidden in ("Enabled models", "Session", "Platform", "Issue", "MB RAM"):
                 self.assertNotIn(forbidden, opened["popText"])
 
             # Focus trigger inside iframe and dismiss via real CDP Escape key.

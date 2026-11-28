@@ -1,6 +1,7 @@
 import {
   el,
   formatAccountPlanSummary,
+  formatMb,
   formatRamMb,
   quitReopenSentence,
   supportsNativePopover,
@@ -49,8 +50,8 @@ export function createFooterController(container: HTMLElement): FooterController
   }
 
   const popHdr = el("div", "pop-hdr");
-  const popTitle = el("span", null, "Local proxy live");
-  const popTag = el("span", "tag tag-ok", "Healthy");
+  const popTitle = el("span", null, "Companion");
+  const popTag = el("span", "tag tag-ok", "Live");
   popHdr.append(popTitle, popTag);
 
   const kvList = el("div", "kv-list");
@@ -64,9 +65,9 @@ export function createFooterController(container: HTMLElement): FooterController
     return { row, valueEl: v };
   };
 
-  const endpointRow = createKvRow("Endpoint", "mono num");
-  const planRow = createKvRow("Antigravity plan", "");
-  const versionRow = createKvRow("Proxy / CLI", "mono num");
+  const endpointRow = createKvRow("Address", "mono num");
+  const planRow = createKvRow("Plan", "");
+  const versionRow = createKvRow("Version", "mono num");
   const memoryRow = createKvRow("Memory", "mono num");
   const issueRow = createKvRow("Issue", "warn");
   issueRow.row.hidden = true;
@@ -273,7 +274,7 @@ export function createFooterController(container: HTMLElement): FooterController
     } else if (versionSkew) {
       trigger.className = "status-trigger is-warn";
       statusDot.className = "sdot warn";
-      statusLabel.textContent = "Update pending";
+      statusLabel.textContent = "Reopen needed";
     } else {
       trigger.className = "status-trigger";
       statusDot.className = "sdot ok";
@@ -291,46 +292,50 @@ export function createFooterController(container: HTMLElement): FooterController
     }
 
     // Popover header & strictly health-only rows
+    popTitle.textContent = "Companion";
     if (!snap) {
-      popTitle.textContent = state.standalone ? "Preview mode" : "Connecting to proxy";
       popTag.className = "tag";
-      popTag.textContent = state.standalone ? "Preview" : "Pending";
+      popTag.textContent = state.standalone ? "Preview" : "Connecting";
     } else if (!reachable) {
-      popTitle.textContent = "Proxy offline";
       popTag.className = "tag tag-warn";
-      popTag.textContent = "Retrying";
+      popTag.textContent = "Offline";
     } else if (isUnixDisabled) {
-      popTitle.textContent = "Local proxy disabled";
       popTag.className = "tag tag-warn";
       popTag.textContent = "Disabled";
     } else if (versionSkew) {
-      popTitle.textContent = "Update pending";
       popTag.className = "tag tag-warn";
-      popTag.textContent = "Version skew";
+      popTag.textContent = "Reopen needed";
     } else {
-      popTitle.textContent = "Local proxy live";
       popTag.className = "tag tag-ok";
-      popTag.textContent = "Healthy";
+      popTag.textContent = "Live";
     }
 
     endpointRow.valueEl.textContent = endpointText;
     planRow.valueEl.textContent = snap
       ? formatAccountPlanSummary(snap.account_plan)
-      : "Auto";
+      : "Auto-detect";
 
     const binVer = snap?.binary_version;
+    const pVer = snap?.proxy.version;
     if (!snap) {
       versionRow.valueEl.textContent = "\u2014";
     } else if (reachable) {
-      const pVer = snap.proxy.version ? `v${snap.proxy.version}` : "v?";
-      versionRow.valueEl.textContent = binVer ? `${pVer} / v${binVer}` : pVer;
+      if (pVer && binVer && pVer !== binVer) {
+        versionRow.valueEl.textContent = `v${pVer} (CLI v${binVer})`;
+      } else if (pVer) {
+        versionRow.valueEl.textContent = `v${pVer}`;
+      } else if (binVer) {
+        versionRow.valueEl.textContent = `v${binVer}`;
+      } else {
+        versionRow.valueEl.textContent = "\u2014";
+      }
     } else {
-      versionRow.valueEl.textContent = binVer ? `Offline / v${binVer}` : "Offline";
+      versionRow.valueEl.textContent = binVer ? `v${binVer}` : "\u2014";
     }
 
     memoryRow.valueEl.textContent =
       snap && reachable && rssBytes !== null && rssBytes > 0
-        ? formatRamMb(rssBytes)
+        ? formatMb(rssBytes)
         : "\u2014";
 
     // Issue row (ONLY shown when unhealthy / offline / version-skewed)
@@ -338,10 +343,11 @@ export function createFooterController(container: HTMLElement): FooterController
     if (snap && !reachable) {
       issueText =
         snap.proxy.error?.trim() ||
-        `Connection refused on ${endpointText} \u00b7 Auto-retrying`;
+        `Not responding on ${endpointText}. Retrying automatically.`;
     } else if (snap && versionSkew) {
-      const pVer = snap.proxy.version ? `v${snap.proxy.version}` : "unknown";
-      issueText = `Proxy ${pVer} differs from CLI v${binVer} \u00b7 ${quitReopenSentence(platform)}`;
+      const runningVer = pVer ? `v${pVer}` : "unknown";
+      const target = binVer ? ` to use v${binVer}` : "";
+      issueText = `Running ${runningVer} \u2014 ${quitReopenSentence(platform)}${target}.`;
     } else if (snap && snap.proxy.error?.trim()) {
       issueText = snap.proxy.error.trim();
     }
