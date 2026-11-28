@@ -3417,8 +3417,8 @@ mod tests {
         assert_eq!(openai.provider, "vertex_openai");
         assert_eq!(openai.model, "gpt-5.2");
 
-        // 4. Consumer AICode: API_PROVIDER_GOOGLE_GEMINI (24) + capital sessionID -> builtin/antigravity!
-        let aicode = resolve_attribution(
+        // 4. Consumer built-in: API_PROVIDER_GOOGLE_GEMINI (24) + capital sessionID -> builtin/antigravity!
+        let consumer_builtin = resolve_attribution(
             &LsStepMetadata {
                 generator_model: Some("MODEL_PLACEHOLDER_M467".to_string()),
                 ..Default::default()
@@ -3426,16 +3426,16 @@ mod tests {
             &LsModelUsage {
                 api_provider: Some("24".to_string()),
                 response_header: Some(LsResponseHeaderFingerprint {
-                    session_id_upper: Some("sess-aicode".to_string()),
+                    session_id_upper: Some("sess-consumer".to_string()),
                     ..Default::default()
                 }),
                 ..Default::default()
             },
             &catalog,
         );
-        assert_eq!(aicode.source, "builtin");
-        assert_eq!(aicode.provider, "antigravity");
-        assert_eq!(aicode.model, "gemini-4-neon");
+        assert_eq!(consumer_builtin.source, "builtin");
+        assert_eq!(consumer_builtin.provider, "antigravity");
+        assert_eq!(consumer_builtin.model, "gemini-4-neon");
 
         // 5. Direct public AI Studio: responseId + lowercase sessionId -> direct/gemini
         let direct = resolve_attribution(
