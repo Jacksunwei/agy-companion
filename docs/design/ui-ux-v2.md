@@ -114,7 +114,7 @@ Rendered above the active tab's content whenever attention is needed, in strict 
        - `Session cache`: overall cache hit % + `latest XX%`
        - `Input`: total session input tokens + `N calls`
        - `Output`: total session output tokens + `incl. XK think`
-     - **Session cost estimate footer:** `This session · est. list price` → `≈ $X.XX` + proportional cost bar (`read from cache` · `output` · `new input`).
+     - **Session cost estimate footer:** `This session · est. list price` → `≈ $X.XX` + proportional cost bar (`read from cache` · `new input` · `output`).
   2. **Usage by model Card (current session):**
      - Ranked list of models used in this session (provider tag, model name, `≈ $X.XX · YY%`, horizontal proportional cost-share bar, `N calls · X in (Y% cache) · Z out`), sorted by estimated USD cost descending (priced rows — including `$0.00` — before unpriced rows; ties break deterministically by total tokens `input + output` descending → calls descending → label/key/provider/source ascending). When a session mixes priced and unpriced models, unpriced rows sort last with a `0%` bar and plain token total (no bogus `%`); when all models in the session are unpriced, bars and `%` shares fall back to total tokens (`input + output`). Sorting never mutates `stats.by_model`, keeping the Live Session Card's `topModel` fallback unchanged.
 
@@ -126,7 +126,7 @@ Backed directly by `crates/companion-core/src/usage/sqlite.rs` (`usage_events` t
 2. **Summary & Daily Chart Card:**
    - Hero total (`≈ $38.40` `est. list price` or `142M` `total tokens`) + date anchor (`since Nov 19`).
    - Summary line: `142M tokens in · 2.1M out · 612 calls · 89% cached (≈ $29 saved)`.
-   - Proportional breakdown bar (`read from cache` · `output` · `new input`).
+   - Proportional breakdown bar (`read from cache` · `new input` · `output`).
    - **Stacked daily bar chart** with peak callout (`Peak Nov 23 · ≈ $8.20`) and date axis.
 3. **Breakdown Card:**
    - Segmented switcher (**`Model`** \| **`Provider`**).

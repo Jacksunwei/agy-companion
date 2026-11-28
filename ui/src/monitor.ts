@@ -289,20 +289,20 @@ export function buildMonitorView(
   );
   const costBar = el("div", "prop-bar");
   const cCache = el("div", "prop-seg seg-cache");
-  const cOut = el("div", "prop-seg seg-out");
   const cNew = el("div", "prop-seg seg-new");
+  const cOut = el("div", "prop-seg seg-out");
   if (sessionCosts.hasPricedModels && sessionCosts.totalUsd > 0) {
     setSegmentWidth(cCache, sessionCosts.cachedReadUsd, sessionCosts.totalUsd);
-    setSegmentWidth(cOut, sessionCosts.outputUsd, sessionCosts.totalUsd);
     setSegmentWidth(cNew, sessionCosts.newInputUsd, sessionCosts.totalUsd);
+    setSegmentWidth(cOut, sessionCosts.outputUsd, sessionCosts.totalUsd);
   } else {
     const totalNewIn = Math.max(0, usage.prompt_tokens - usage.cached_tokens);
-    const totalTok = usage.cached_tokens + usage.output_tokens + totalNewIn;
+    const totalTok = usage.cached_tokens + totalNewIn + usage.output_tokens;
     setSegmentWidth(cCache, usage.cached_tokens, totalTok);
-    setSegmentWidth(cOut, usage.output_tokens, totalTok);
     setSegmentWidth(cNew, totalNewIn, totalTok);
+    setSegmentWidth(cOut, usage.output_tokens, totalTok);
   }
-  costBar.append(cCache, cOut, cNew);
+  costBar.append(cCache, cNew, cOut);
   costFoot.append(costHdr, costBar);
   card.append(costFoot);
   frag.append(card);
