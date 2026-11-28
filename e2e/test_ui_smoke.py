@@ -587,6 +587,177 @@ class TestUiSmoke(E2ETestCase):
 
             session.assert_no_console_errors()
 
+    def test_ui_smoke_usage_time_filters_clickable_and_header_popovers_non_blocking(self) -> None:
+        """Usage tab Today / 7 days / 30 days buttons are hit-testable and clickable via real pointer events (closed header popovers must not intercept clicks)."""
+        chrome_bin = require_chrome_or_skip(self)
+        env = self.make_env()
+        html = self._load_dist_html()
+
+        usage_1d = {
+            **_make_usage_7d(),
+            "range": "1d",
+            "since_utc": "2026-05-15T00:00:00Z",
+            "totals": {
+                "label": "",
+                "requests": 1,
+                "input_tokens": 1_000,
+                "cached_tokens": 400,
+                "output_tokens": 200,
+                "reasoning_tokens": 50,
+            },
+        }
+        usage_30d = {
+            **_make_usage_7d(),
+            "range": "30d",
+            "since_utc": "2026-04-16T00:00:00Z",
+            "totals": {
+                "label": "",
+                "requests": 8,
+                "input_tokens": 9_000,
+                "cached_tokens": 5_000,
+                "output_tokens": 2_100,
+                "reasoning_tokens": 300,
+            },
+        }
+
+        boot = {
+            "theme": "dark",
+            "initialSnapshot": _make_snapshot(reachable=True, rss_bytes=25_165_824),
+            "initialUsage": {
+                "1d": usage_1d,
+                "7d": _make_usage_7d(),
+                "30d": usage_30d,
+            },
+        }
+
+        with UiCdpSession(
+            html,
+            chrome_bin=chrome_bin,
+            boot_config=boot,
+            viewport=(420, 760),
+            user_data_dir=env.root / "chrome-profile",
+        ) as session:
+            # Navigate to Usage tab and wait for initial 7d usage summary.
+            session.eval_app("document.getElementById('tab-usage').click();")
+            session.wait_for(
+                """(() => {
+                  const panel = document.getElementById('panel-usage');
+                  return Boolean(panel && !panel.hidden && /3 calls/.test(panel.innerText || ''));
+                })()""",
+                timeout=5.0,
+            )
+
+            # Closed header popovers must be display:none with zero layout rect so they cannot block top-left controls.
+            pop_check = session.eval_app(
+                """(() => {
+                  const popovers = ['version-popover', 'upgrade-popover'].map((id) => {
+                    const el = document.getElementById(id);
+                    const r = el ? el.getBoundingClientRect() : null;
+                    return {
+                      id,
+                      display: el ? getComputedStyle(el).display : null,
+                      width: r ? r.width : null,
+                      height: r ? r.height : null,
+                    };
+                  });
+                  const buttons = ['range:1d', 'range:7d', 'range:30d'].map((ctrl) => {
+                    const btn = document.querySelector(`button[data-usage-ctrl="${ctrl}"]`);
+                    const r = btn.getBoundingClientRect();
+                    const cx = r.left + r.width / 2;
+                    const cy = r.top + r.height / 2;
+                    const hit = document.elementFromPoint(cx, cy);
+                    return {
+                      ctrl,
+                      cx,
+                      cy,
+                      pressed: btn.getAttribute('aria-pressed'),
+                      hitIsButton: hit === btn || btn.contains(hit),
+                      hitId: hit ? hit.id : null,
+                      hitClass: hit ? hit.className : null,
+                    };
+                  });
+                  return { popovers, buttons };
+                })()"""
+            )
+            for pop in pop_check["popovers"]:
+                self.assertEqual(pop["display"], "none", f"Closed popover {pop['id']} must be display:none: {pop}")
+                self.assertEqual(pop["width"], 0, f"Closed popover {pop['id']} must have 0 width: {pop}")
+                self.assertEqual(pop["height"], 0, f"Closed popover {pop['id']} must have 0 height: {pop}")
+
+            by_ctrl = {b["ctrl"]: b for b in pop_check["buttons"]}
+            self.assertEqual(by_ctrl["range:7d"]["pressed"], "true")
+            for ctrl in ("range:1d", "range:7d", "range:30d"):
+                self.assertTrue(
+                    by_ctrl[ctrl]["hitIsButton"],
+                    f"Usage filter {ctrl} is occluded at ({by_ctrl[ctrl]['cx']}, {by_ctrl[ctrl]['cy']}): {by_ctrl[ctrl]}",
+                )
+
+            # Real CDP pointer click on "Today" switches active button and loads 1d usage.
+            session.click_point(by_ctrl["range:1d"]["cx"], by_ctrl["range:1d"]["cy"])
+            session.wait_for(
+                """(() => {
+                  const btn = document.querySelector('button[data-usage-ctrl="range:1d"]');
+                  const panel = document.getElementById('panel-usage');
+                  return Boolean(
+                    btn &&
+                    btn.getAttribute('aria-pressed') === 'true' &&
+                    panel &&
+                    /1 call\\b/.test(panel.innerText || '')
+                  );
+                })()""",
+                timeout=5.0,
+            )
+
+            # Real CDP pointer click on "30 days" switches active button and loads 30d usage.
+            btn_30d = session.eval_app(
+                """(() => {
+                  const btn = document.querySelector('button[data-usage-ctrl="range:30d"]');
+                  const r = btn.getBoundingClientRect();
+                  return { cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+                })()"""
+            )
+            session.click_point(btn_30d["cx"], btn_30d["cy"])
+            session.wait_for(
+                """(() => {
+                  const btn = document.querySelector('button[data-usage-ctrl="range:30d"]');
+                  const panel = document.getElementById('panel-usage');
+                  return Boolean(
+                    btn &&
+                    btn.getAttribute('aria-pressed') === 'true' &&
+                    panel &&
+                    /8 calls/.test(panel.innerText || '')
+                  );
+                })()""",
+                timeout=5.0,
+            )
+
+            # Verify header version popover still opens as display:flex and closes back to display:none.
+            ver_pt = session.eval_app(
+                """(() => {
+                  const btn = document.querySelector('button.hdr-ver');
+                  const r = btn.getBoundingClientRect();
+                  return { cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+                })()"""
+            )
+            session.click_point(ver_pt["cx"], ver_pt["cy"])
+            session.wait_for(
+                """(() => {
+                  const pop = document.getElementById('version-popover');
+                  return Boolean(pop && pop.matches(':popover-open') && getComputedStyle(pop).display === 'flex');
+                })()""",
+                timeout=3.0,
+            )
+            session.press_key("Escape")
+            session.wait_for(
+                """(() => {
+                  const pop = document.getElementById('version-popover');
+                  return Boolean(pop && !pop.matches(':popover-open') && getComputedStyle(pop).display === 'none');
+                })()""",
+                timeout=3.0,
+            )
+
+            session.assert_no_console_errors()
+
     def test_ui_smoke_footer_health_popover_and_ram_telemetry(self) -> None:
         """Footer shows `Live` (no port) + `24 MB RAM`, health-only popover with `Escape` close, and offline RAM hide + `Issue` row."""
         chrome_bin = require_chrome_or_skip(self)
