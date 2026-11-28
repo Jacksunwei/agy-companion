@@ -61,6 +61,30 @@ npm --prefix ui run build
 
 Close and reopen the **Antigravity Companion** aux pane to load the rebuilt bundle immediately. UI changes baked into the binary take effect after rebuilding `ui/` + `companion-cli` and restarting the proxy sidecar (see Section 4).
 
+### Capturing & Posting Before / After UI PR Screenshots
+
+Every UI PR requires a standalone PR comment with **embedded Before / After screenshots** rendered strictly from synthetic fixtures (`ui/tests/fixtures/*.json`), hosted in an unlisted (secret) GitHub Gist so zero temporary PNGs touch the repo:
+
+```bash
+# 1. Capture Before (origin/main) and After (working ui/dist/index.html) outside the repo
+TMP_SHOTS="$(mktemp -d)"
+python3 -B scripts/pr_screenshots.py capture \
+  --out-dir "${TMP_SHOTS}" \
+  --tabs monitor,usage,settings \
+  --themes dark,light
+
+# 2. Upload PNGs to an unlisted GitHub Gist and post the side-by-side table to the PR
+python3 -B scripts/pr_screenshots.py upload \
+  --manifest "${TMP_SHOTS}/manifest.json" \
+  --title "PR #<N>: Before / After UI comparison" \
+  --post-pr <N>
+
+rm -rf "${TMP_SHOTS}"
+```
+
+- For custom interactive states (e.g., open popovers, upgrade/error states, or specific synthetic snapshots), capture Before/After PNGs into `${TMP_SHOTS}` with `UiCdpSession.capture_screenshot()` from `e2e/cdp_smoke.py` and pass repeatable `--pair "Label::${TMP_SHOTS}/before.png::${TMP_SHOTS}/after.png"` flags to `scripts/pr_screenshots.py upload --post-pr <N>`.
+- Use `--dry-run` to validate PNGs and preview the Markdown locally without creating a Gist.
+
 ## 4. Reloading Config & Replacing a Stale Proxy Sidecar PID
 
 - `api_key` (persisted in sibling `0700`/`0600` `auth/gemini.json`), `base_url`, `default_model`, and `enabled_models` hot-reload in the running proxy via `config.json` and `auth/gemini.json` mtime without restarting the proxy.

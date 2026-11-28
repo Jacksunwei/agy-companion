@@ -441,16 +441,28 @@ class CdpClient:
         remote = res.get("result") or {}
         return None if remote.get("type") == "undefined" else remote.get("value")
 
-    def set_viewport(self, width: int, height: int) -> None:
+    def set_viewport(
+        self, width: int, height: int, *, device_scale_factor: float = 1.0
+    ) -> None:
         self.call(
             "Emulation.setDeviceMetricsOverride",
             {
                 "width": int(width),
                 "height": int(height),
-                "deviceScaleFactor": 1.0,
+                "deviceScaleFactor": float(device_scale_factor),
                 "mobile": False,
             },
         )
+
+    def capture_screenshot(self, *, fmt: str = "png", full_page: bool = False) -> bytes:
+        params: dict[str, Any] = {"format": fmt}
+        if full_page:
+            params["captureBeyondViewport"] = True
+        res = self.call("Page.captureScreenshot", params)
+        raw_b64 = res.get("data")
+        if not isinstance(raw_b64, str) or not raw_b64:
+            raise CdpError("CDP Page.captureScreenshot returned empty data")
+        return base64.b64decode(raw_b64)
 
     def press_key(self, key: str) -> None:
         code, kc = _KEY_DEFAULTS.get(key, (key, 0))
@@ -898,6 +910,7 @@ class UiCdpSession:
         chrome_bin: str | None = None,
         boot_config: dict[str, Any] | None = None,
         viewport: tuple[int, int] = (460, 760),
+        device_scale_factor: float = 1.0,
         user_data_dir: Path | None = None,
         timeout: float = 15.0,
     ) -> None:
@@ -907,6 +920,7 @@ class UiCdpSession:
             raise CdpError("No Chrome binary available for UiCdpSession")
         self._boot_config = boot_config or {}
         self._viewport = viewport
+        self._device_scale_factor = float(device_scale_factor)
         self._owns_profile = user_data_dir is None
         self._user_data_dir = (
             Path(tempfile.mkdtemp(prefix="agy-cdp-smoke-"))
@@ -932,7 +946,11 @@ class UiCdpSession:
             self._cdp.call("Page.enable")
             self._cdp.call("Runtime.enable")
             self._cdp.call("Log.enable")
-            self._cdp.set_viewport(self._viewport[0], self._viewport[1])
+            self._cdp.set_viewport(
+                self._viewport[0],
+                self._viewport[1],
+                device_scale_factor=self._device_scale_factor,
+            )
             boot_js = f"window.__MOCK_BOOT_CONFIG = {json.dumps(self._boot_config)};"
             self._cdp.call("Page.addScriptToEvaluateOnNewDocument", {"source": boot_js})
             self._cdp.call("Page.navigate", {"url": self._server.host_url})
@@ -981,10 +999,30 @@ class UiCdpSession:
             time.sleep(0.02)
         raise CdpError(f"wait_for timed out after {timeout}s (last={last!r}): {js_expr}")
 
-    def set_viewport(self, width: int, height: int) -> None:
+    def set_viewport(
+        self, width: int, height: int, *, device_scale_factor: float | None = None
+    ) -> None:
         assert self._cdp is not None
-        self._cdp.set_viewport(width, height)
+        scale = (
+            self._device_scale_factor
+            if device_scale_factor is None
+            else float(device_scale_factor)
+        )
+        self._device_scale_factor = scale
+        self._cdp.set_viewport(width, height, device_scale_factor=scale)
         self._flush_frames()
+
+    def capture_screenshot(
+        self, out_path: Path | None = None, *, full_page: bool = False
+    ) -> bytes:
+        assert self._cdp is not None
+        self._flush_frames()
+        png = self._cdp.capture_screenshot(fmt="png", full_page=full_page)
+        if out_path is not None:
+            target = Path(out_path)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(png)
+        return png
 
     def set_theme(self, theme: str) -> None:
         assert self._cdp is not None

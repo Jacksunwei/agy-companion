@@ -916,6 +916,7 @@ class CheckRunner:
             self.repo_root / "scripts" / "test_check_plugin_logo.py",
             self.repo_root / "scripts" / "test_version_bump.py",
             self.repo_root / "scripts" / "test_release_packaging.py",
+            self.repo_root / "scripts" / "test_pr_screenshots.py",
         )
         failed = False
         for test_script in test_scripts:
