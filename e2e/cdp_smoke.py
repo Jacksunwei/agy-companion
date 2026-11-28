@@ -746,7 +746,7 @@ class _ThreadingHttpServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
 
     def server_bind(self) -> None:
         # Skip HTTPServer's socket.getfqdn() reverse-DNS lookup on 127.0.0.1,
-        # which intermittently stalls 5-30s on macOS mDNSResponder / corp DNS.
+        # which intermittently stalls 5-30s on macOS mDNSResponder / local DNS.
         socketserver.TCPServer.server_bind(self)
         host, port = self.server_address[:2]
         self.server_name = host

@@ -64,8 +64,8 @@ impl CloudCodeClient {
         Ok(buffered_to_stream_response(buffered))
     }
 
-    /// Read-only metadata RPC: `/v1internal:listExperiments` carries Mendel feature flags
-    /// (including `enable-mcp-apps`). Mirror `fetchAvailableModels`' daily <-> prod fallback
+    /// Read-only metadata RPC: `/v1internal:listExperiments` carries feature experiment flags.
+    /// Mirror `fetchAvailableModels`' daily <-> prod fallback
     /// and Enterprise 403 retry so PayGo/Business accounts never fall back to disabled
     /// embedded defaults when daily rejects or returns empty flags.
     pub(super) async fn forward_list_experiments(
@@ -86,7 +86,7 @@ impl CloudCodeClient {
             } else {
                 // Never trust a speculative daily probe (e.g. fetchAvailableModels
                 // winning a startup race on a PayGo account): probe prod first so
-                // PayGo/Enterprise accounts receive official prod Mendel flags.
+                // PayGo/Enterprise accounts receive official prod experiment flags.
                 (true, route.strip_user_project, false)
             }
         } else if let Some(ua_prod) = detect_auth_method_from_headers(inbound_headers) {
@@ -95,10 +95,9 @@ impl CloudCodeClient {
             (last_prod, false, false)
         } else {
             // Personal Google AI Pro either populates `use_prod=false` via
-            // loadCodeAssist first or fetches flags from aicode.googleapis.com;
+            // loadCodeAssist first or fetches flags from the consumer endpoint;
             // PayGo/Enterprise needs prod (`cloudcode-pa.googleapis.com`) for
-            // Mendel flags (such as `enable-mcp-apps`), falling back to daily if
-            // prod rejects.
+            // experiment flags, falling back to daily if prod rejects.
             (true, false, false)
         };
 

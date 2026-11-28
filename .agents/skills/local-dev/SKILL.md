@@ -80,11 +80,11 @@ curl -s http://127.0.0.1:24141/health
 
 ## 5. Logs, CloudCode Routing Diagnostics & Standalone Proxy Run
 
-- **Proxy routing & request log (primary trace for CloudCode/Mendel debugging):**
+- **Proxy routing & request log (primary trace for CloudCode routing debugging):**
   ```bash
   tail -n 100 ~/.local/share/agy-companion/proxy.log
   ```
-  Check `proxy.log` to verify upstream CloudCode selection (`cloudcode-pa.googleapis.com` for PayGo/enterprise vs `daily-cloudcode-pa.googleapis.com` for consumer). Misrouted `POST /v1internal:listExperiments` calls can silently disable Mendel flags (including plugin UI visibility).
+  Check `proxy.log` to verify upstream CloudCode selection (`cloudcode-pa.googleapis.com` for PayGo/enterprise vs `daily-cloudcode-pa.googleapis.com` for consumer). Misrouted `POST /v1internal:listExperiments` calls can silently disable experiment flags (including plugin UI visibility).
 - **Antigravity App sidecar logs:**
   ```bash
   ls -la ~/.gemini/antigravity/sidecar_data/agy-companion/proxy/logs/
@@ -130,4 +130,5 @@ On the default port (`24141`), use `GOOGLE_GEMINI_BASE_URL="http://127.0.0.1:241
 ## 7. Safety & Secret Hygiene
 
 - **Never** commit, log, echo, or embed a real `GEMINI_API_KEY` (`AIza...`) in any repo file, test fixture, commit message, or PR body. `./scripts/agent_check.sh` scans tracked files, staged index, commit diffs, and commit messages for `AIza[0-9A-Za-z_-]{35}`.
+- **Never** include personal identifiers, real usernames/home paths, real emails, private project IDs, or non-public/employer-internal terminology anywhere in code, tests, fixtures, docs, screenshots, commit messages, or PR descriptions — always use synthetic placeholders (e.g., `alice`, `dev`, `example.com`, `sample-project`).
 - **Never** auto-mutate `~/.gemini/config/config.json` or `~/.gemini/antigravity-cli/settings.json` from repo scripts. Generate CLI model snippets via `agy-companion models --json` for explicit user review and copy/paste.

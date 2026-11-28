@@ -69,7 +69,7 @@ fn detects_prod_vs_daily_from_load_code_assist_response() {
     );
     // First-pass loadCodeAssist responses without paidTier/currentTier must not force daily.
     assert_eq!(
-        detect_prod_from_load_code_assist(br#"{"cloudaicompanionProject":"weisun-cai"}"#),
+        detect_prod_from_load_code_assist(br#"{"cloudaicompanionProject":"sample-project"}"#),
         None
     );
     assert_eq!(detect_prod_from_load_code_assist(br#"{}"#), None);
@@ -505,7 +505,7 @@ async fn fetch_available_models_routes_enterprise_entitlement_and_strips_user_pr
     );
     headers.insert(
         HeaderName::from_static("x-goog-user-project"),
-        HeaderValue::from_static("corp-project-1"),
+        HeaderValue::from_static("org-project-1"),
     );
 
     let resp = client
@@ -1016,7 +1016,7 @@ async fn enterprise_403_retries_once_without_user_project_on_metadata_rpcs_only_
     );
     lca_headers.insert(
         HeaderName::from_static("x-goog-user-project"),
-        HeaderValue::from_static("corp-lca-proj"),
+        HeaderValue::from_static("org-lca-proj"),
     );
     let lca_resp = client
         .forward_raw(
@@ -1421,12 +1421,12 @@ fn merge_available_models_assigns_deterministic_slots_independent_of_default_mod
 #[test]
 fn detect_auth_method_from_headers_routes_corp_and_paygo_to_prod_and_consumer_to_daily() {
     for ua in [
-        "antigravity/2.35.1 (aidev_client; auth_method=corp)",
-        "antigravity/2.35.1 (aidev_client; auth_method=gcp)",
-        "antigravity/2.35.1 (aidev_client; auth_method=adc)",
-        "antigravity/2.35.1 (aidev_client; auth_method=paygo)",
-        "antigravity/2.35.1 (aidev_client; auth_method=enterprise)",
-        "antigravity/2.35.1 (aidev_client; auth_method=business)",
+        "antigravity/2.35.1 (antigravity-client; auth_method=corp)",
+        "antigravity/2.35.1 (antigravity-client; auth_method=gcp)",
+        "antigravity/2.35.1 (antigravity-client; auth_method=adc)",
+        "antigravity/2.35.1 (antigravity-client; auth_method=paygo)",
+        "antigravity/2.35.1 (antigravity-client; auth_method=enterprise)",
+        "antigravity/2.35.1 (antigravity-client; auth_method=business)",
     ] {
         let mut h = HeaderMap::new();
         h.insert(header::USER_AGENT, HeaderValue::from_str(ua).unwrap());
@@ -1440,7 +1440,7 @@ fn detect_auth_method_from_headers_routes_corp_and_paygo_to_prod_and_consumer_to
     let mut h_consumer = HeaderMap::new();
     h_consumer.insert(
         header::USER_AGENT,
-        HeaderValue::from_static("antigravity/2.35.1 (aidev_client; auth_method=consumer)"),
+        HeaderValue::from_static("antigravity/2.35.1 (antigravity-client; auth_method=consumer)"),
     );
     assert_eq!(detect_auth_method_from_headers(&h_consumer), Some(false));
 }
@@ -1560,7 +1560,7 @@ async fn list_experiments_probes_prod_first_with_daily_fallback_and_caches_accou
                 hits.fetch_add(1, Ordering::SeqCst);
                 (
                     StatusCode::OK,
-                    r#"{"flags":[{"name":"enable-mcp-apps","boolValue":true}]}"#,
+                    r#"{"flags":[{"name":"sample-feature-flag","boolValue":true}]}"#,
                 )
             }
         }),
@@ -1583,7 +1583,7 @@ async fn list_experiments_probes_prod_first_with_daily_fallback_and_caches_accou
                     } else {
                         (
                             StatusCode::OK,
-                            r#"{"flags":[{"name":"enable-mcp-apps","boolValue":true}]}"#,
+                            r#"{"flags":[{"name":"sample-feature-flag","boolValue":true}]}"#,
                         )
                     }
                 }
@@ -1637,7 +1637,7 @@ async fn list_experiments_probes_prod_first_with_daily_fallback_and_caches_accou
             Method::POST,
             "/v1internal:listExperiments",
             &paygo_headers,
-            Bytes::from_static(br#"{"project":"weisun-cai"}"#),
+            Bytes::from_static(br#"{"project":"sample-project"}"#),
         )
         .await
         .unwrap();
@@ -1654,7 +1654,7 @@ async fn list_experiments_probes_prod_first_with_daily_fallback_and_caches_accou
         .forward_fetch_available_models(
             "/v1internal:fetchAvailableModels",
             &paygo_headers,
-            Bytes::from_static(br#"{"project":"weisun-cai"}"#),
+            Bytes::from_static(br#"{"project":"sample-project"}"#),
         )
         .await
         .unwrap();
@@ -1776,7 +1776,7 @@ async fn speculative_daily_fetch_models_never_downgrades_paygo_list_experiments(
                     hits.fetch_add(1, Ordering::SeqCst);
                     (
                         StatusCode::OK,
-                        r#"{"flags":[{"name":"enable-mcp-apps","boolValue":false}]}"#,
+                        r#"{"flags":[{"name":"sample-feature-flag","boolValue":false}]}"#,
                     )
                 }
             }),
@@ -1813,7 +1813,7 @@ async fn speculative_daily_fetch_models_never_downgrades_paygo_list_experiments(
                     hits.fetch_add(1, Ordering::SeqCst);
                     (
                         StatusCode::OK,
-                        r#"{"flags":[{"name":"enable-mcp-apps","boolValue":true}]}"#,
+                        r#"{"flags":[{"name":"sample-feature-flag","boolValue":true}]}"#,
                     )
                 }
             }),
@@ -1876,7 +1876,7 @@ async fn speculative_daily_fetch_models_never_downgrades_paygo_list_experiments(
             .forward_fetch_available_models(
                 "/v1internal:fetchAvailableModels",
                 &race_headers_clone,
-                Bytes::from_static(br#"{"project":"weisun-cai"}"#),
+                Bytes::from_static(br#"{"project":"sample-project"}"#),
             )
             .await
             .unwrap()
@@ -1888,7 +1888,7 @@ async fn speculative_daily_fetch_models_never_downgrades_paygo_list_experiments(
             Method::POST,
             "/v1internal:listExperiments",
             &race_headers,
-            Bytes::from_static(br#"{"project":"weisun-cai"}"#),
+            Bytes::from_static(br#"{"project":"sample-project"}"#),
         )
         .await
         .unwrap();
@@ -1905,7 +1905,7 @@ async fn speculative_daily_fetch_models_never_downgrades_paygo_list_experiments(
             Method::POST,
             "/v1internal:listExperiments",
             &race_headers,
-            Bytes::from_static(br#"{"project":"weisun-cai"}"#),
+            Bytes::from_static(br#"{"project":"sample-project"}"#),
         )
         .await
         .unwrap();
@@ -1919,7 +1919,7 @@ async fn speculative_daily_fetch_models_never_downgrades_paygo_list_experiments(
 
     // Case B: Reverse order — speculative daily fetchAvailableModels completes FIRST,
     // then listExperiments runs. listExperiments must ignore non-authoritative daily
-    // and still probe prod first so PayGo keeps official prod Mendel flags.
+    // and still probe prod first so PayGo keeps official prod experiment flags.
     let mut reverse_headers = HeaderMap::new();
     reverse_headers.insert(
         header::AUTHORIZATION,
@@ -1933,7 +1933,7 @@ async fn speculative_daily_fetch_models_never_downgrades_paygo_list_experiments(
         .forward_fetch_available_models(
             "/v1internal:fetchAvailableModels",
             &reverse_headers,
-            Bytes::from_static(br#"{"project":"weisun-cai"}"#),
+            Bytes::from_static(br#"{"project":"sample-project"}"#),
         )
         .await
         .unwrap();
@@ -1942,7 +1942,7 @@ async fn speculative_daily_fetch_models_never_downgrades_paygo_list_experiments(
             Method::POST,
             "/v1internal:listExperiments",
             &reverse_headers,
-            Bytes::from_static(br#"{"project":"weisun-cai"}"#),
+            Bytes::from_static(br#"{"project":"sample-project"}"#),
         )
         .await
         .unwrap();
