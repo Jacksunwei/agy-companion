@@ -390,6 +390,7 @@ export class FakeElement extends FakeNode {
   autocomplete: string;
   spellcheck: boolean;
   scrollTop: number;
+  clientWidth: number;
   style: Record<string, string> & {
     setProperty: (k: string, v: string) => void;
     getPropertyValue: (k: string) => string;
@@ -422,6 +423,7 @@ export class FakeElement extends FakeNode {
     this.autocomplete = "";
     this.spellcheck = false;
     this.scrollTop = 0;
+    this.clientWidth = 0;
     this.attrs = new Map();
     this._popoverOpen = false;
     this.rect = { left: 0, top: 0, right: 100, bottom: 30, width: 100, height: 30 };

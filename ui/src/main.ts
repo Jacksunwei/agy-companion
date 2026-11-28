@@ -10,7 +10,7 @@ import {
   quitReopenSentence,
 } from "./dom.ts";
 import { createFooterController } from "./footer.ts";
-import { buildMonitorView, computeMonitorSignature } from "./monitor.ts";
+import { createMonitorController } from "./monitor.ts";
 import { createSettingsView } from "./settings.ts";
 import {
   FEEDBACK_AUTO_DISMISS_MS,
@@ -126,7 +126,6 @@ async function main(): Promise<void> {
   const codexFeedbackTimer = createAutoDismissTimer();
   let lastPollCompletedAt = 0;
   let lastBannerSig: string | null = null;
-  let lastMonitorSig: string | null = null;
   let lastUsageSig: string | null = null;
   let checkingUpdate = false;
   let optimisticUpdate: UpdateStatusSnapshot | null = null;
@@ -247,6 +246,7 @@ async function main(): Promise<void> {
   root.replaceChildren(hdr, scroll);
 
   const tooltip = createTooltipController(root);
+  const monitorCtrl = createMonitorController(monitorPanel, tooltip);
   const settingsView = createSettingsView(
     {
       onOpenExternalUrl: (url, displayUrl) => {
@@ -473,12 +473,7 @@ async function main(): Promise<void> {
     settingsView.root.hidden = state.activeTab !== "settings";
 
     if (state.activeTab === "monitor") {
-      const monSig = computeMonitorSignature(state);
-      if (monSig !== lastMonitorSig) {
-        lastMonitorSig = monSig;
-        tooltip.hideIfInside(monitorPanel);
-        monitorPanel.replaceChildren(buildMonitorView(state, tooltip));
-      }
+      monitorCtrl.update(state);
     } else if (state.activeTab === "usage") {
       const usageSig = computeUsageSignature(state);
       if (usageSig !== lastUsageSig) {
@@ -534,6 +529,9 @@ async function main(): Promise<void> {
       state.tabPinnedByUser = true;
     }
     if (state.activeTab !== tab) {
+      if (state.activeTab === "monitor") {
+        monitorCtrl.clearPending();
+      }
       tooltip.hideNow();
       state.activeTab = tab;
       scroll.scrollTop = 0;
@@ -1313,6 +1311,7 @@ async function main(): Promise<void> {
     codexFeedbackTimer.cancel();
     toastCtrl.destroy();
     themeCtrl.destroy();
+    monitorCtrl.destroy();
     tooltip.destroy();
     updateHeaderCtrl.destroy();
     footerCtrl.destroy();

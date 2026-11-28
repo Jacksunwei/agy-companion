@@ -271,8 +271,11 @@ export async function copyTextWithFallback(text: string): Promise<boolean> {
   }
 }
 
+export type TooltipTitleTone = "ok" | "muted" | "warn";
+
 export interface TooltipContent {
   title: string;
+  titleTone?: TooltipTitleTone;
   badge?: string | null;
   desc: string;
   meta?: string | null;
@@ -281,6 +284,8 @@ export interface TooltipContent {
 export interface TooltipController {
   show: (anchorBtn: HTMLElement, model: CuratedModelInfo) => void;
   showInfo: (anchorBtn: HTMLElement, content: TooltipContent) => void;
+  isOpenInside: (ancestor: HTMLElement) => boolean;
+  onHide: (listener: () => void) => () => void;
   hideIfInside: (ancestor: HTMLElement) => void;
   scheduleHide: () => void;
   hideNow: () => void;
@@ -295,6 +300,7 @@ export function createTooltipController(container: HTMLElement): TooltipControll
 
   let hideTimer: number | null = null;
   let activeAnchor: HTMLElement | null = null;
+  const hideListeners = new Set<() => void>();
 
   const cancelHide = () => {
     if (hideTimer !== null) {
@@ -310,18 +316,27 @@ export function createTooltipController(container: HTMLElement): TooltipControll
     }
   };
 
-  const hideNow = () => {
-    cancelHide();
+  const commitHide = () => {
+    const wasOpen = activeAnchor !== null || tip.classList.contains("visible");
     clearActiveAnchor();
     tip.classList.remove("visible");
+    if (wasOpen) {
+      for (const listener of [...hideListeners]) {
+        listener();
+      }
+    }
+  };
+
+  const hideNow = () => {
+    cancelHide();
+    commitHide();
   };
 
   const scheduleHide = () => {
     cancelHide();
     hideTimer = window.setTimeout(() => {
       hideTimer = null;
-      clearActiveAnchor();
-      tip.classList.remove("visible");
+      commitHide();
     }, 120);
   };
 
@@ -336,15 +351,16 @@ export function createTooltipController(container: HTMLElement): TooltipControll
     activeAnchor = anchorBtn;
     anchorBtn.setAttribute("aria-describedby", "model-tooltip");
 
-    const titleRow = el("div", "tip-title");
+    const titleClass = content.titleTone ? `tip-title is-${content.titleTone}` : "tip-title";
+    const titleRow = el("div", titleClass);
     titleRow.append(el("span", null, content.title));
     if (content.badge) {
-      titleRow.append(el("span", "tip-id", content.badge));
+      titleRow.append(el("span", "tip-id num", content.badge));
     }
     const desc = el("p", "tip-desc", content.desc);
     const nodes: HTMLElement[] = [titleRow, desc];
     if (content.meta) {
-      nodes.push(el("div", "tip-meta", content.meta));
+      nodes.push(el("div", "tip-meta num", content.meta));
     }
     tip.replaceChildren(...nodes);
 
@@ -388,6 +404,16 @@ export function createTooltipController(container: HTMLElement): TooltipControll
     });
   };
 
+  const isOpenInside = (ancestor: HTMLElement): boolean =>
+    activeAnchor !== null && tip.classList.contains("visible") && ancestor.contains(activeAnchor);
+
+  const onHide = (listener: () => void): (() => void) => {
+    hideListeners.add(listener);
+    return () => {
+      hideListeners.delete(listener);
+    };
+  };
+
   const hideIfInside = (ancestor: HTMLElement) => {
     if (activeAnchor && ancestor.contains(activeAnchor)) {
       hideNow();
@@ -397,10 +423,12 @@ export function createTooltipController(container: HTMLElement): TooltipControll
   const destroy = () => {
     cancelHide();
     clearActiveAnchor();
+    tip.classList.remove("visible");
+    hideListeners.clear();
     tip.remove();
   };
 
-  return { show, showInfo, hideIfInside, scheduleHide, hideNow, destroy };
+  return { show, showInfo, isOpenInside, onHide, hideIfInside, scheduleHide, hideNow, destroy };
 }
 
 export type ThemeMode = "dark" | "light";

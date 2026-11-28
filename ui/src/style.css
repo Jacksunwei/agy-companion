@@ -38,9 +38,8 @@
   --err: light-dark(#b42318, #f6aea9);
   --err-fg: light-dark(#ffffff, #2b0a08);
   --seg-read: light-dark(#1e8e3e, #5bb974);
-  --seg-new: light-dark(#d98a00, #fbbc04);
+  --seg-new: light-dark(#8430ce, #c58af9);
   --seg-out: light-dark(#1558b0, #8ab4f8);
-  --seg-think: light-dark(#8e44c9, #c58af9);
 
   --radius: 10px;
   --radius-s: 6px;
@@ -989,25 +988,68 @@ input {
   color: var(--fg-3);
 }
 
+.call-strip-label {
+  white-space: nowrap;
+  flex: none;
+}
+
 .call-dots {
   display: inline-flex;
   align-items: center;
-  gap: 3px;
+  gap: 0;
   flex-wrap: nowrap;
   overflow: hidden;
-  flex: 1 1 auto;
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+.call-dots-more {
+  width: 12px;
+  flex: none;
+  text-align: center;
+  color: var(--fg-3);
+  line-height: 1;
+  user-select: none;
 }
 
 .cdot {
+  width: 11px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.cdot::before {
+  content: "";
   width: 8px;
   height: 5px;
   border-radius: 999px;
-  flex: none;
   background: var(--ok);
+  transition: height 0.12s ease;
 }
 
-.cdot.break {
+.cdot.cold::before {
+  background: var(--fg-3);
+}
+
+.cdot.break::before {
   background: var(--warn);
+}
+
+.cdot:hover::before,
+.cdot:focus-visible::before {
+  height: 8px;
+}
+
+.cdot:focus-visible {
+  outline-offset: 0;
+  border-radius: 3px;
 }
 
 .tile-grid {
@@ -1991,6 +2033,18 @@ legend.field-lbl {
   gap: 8px;
 }
 
+.tip-title.is-ok {
+  color: var(--ok);
+}
+
+.tip-title.is-muted {
+  color: var(--fg-2);
+}
+
+.tip-title.is-warn {
+  color: var(--warn);
+}
+
 .tip-id {
   font-family: var(--font-code);
   font-size: 0.65625rem;
@@ -2067,12 +2121,23 @@ legend.field-lbl {
   }
 }
 
+@media (prefers-contrast: more) {
+  .cdot::before {
+    outline: 1px solid var(--line-strong);
+  }
+
+  .model-tooltip {
+    border-color: var(--fg);
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   .icon-tab,
   .hdr-ver,
   .hdr-upgrade-pill,
   .banner-dismiss,
   .ctx-info-btn,
+  .cdot::before,
   .inp,
   .btn,
   .m-chip,

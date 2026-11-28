@@ -8,7 +8,13 @@ import {
   createTooltipController,
 } from "../src/dom.ts";
 import { createFooterController } from "../src/footer.ts";
-import { buildMonitorView, computeMonitorSignature } from "../src/monitor.ts";
+import {
+  applyVisibleCallWindow,
+  buildMonitorView,
+  computeMonitorSignature,
+  computeVisibleCallWindow,
+  createMonitorController,
+} from "../src/monitor.ts";
 import { createSettingsView, formatCodexStatusBadge } from "../src/settings.ts";
 import {
   CURATED_MODEL_CATALOG,
@@ -1064,14 +1070,24 @@ describe("buildMonitorView empty states & active mixed session", () => {
     assert.ok(segs.length >= 3);
     assert.ok(segs[0].style.width.endsWith("%"));
 
-    // Call strip dots: Cold prompt, Cache hit, Cache break -> 1 break + accessible summary
+    // Call strip dots: Cold prompt (.cold), Cache hit (.cdot), Cache break (.break) -> 1 break + accessible summary
     const dotsWrap = cards[0].querySelector(".call-dots")!;
-    assert.equal(dotsWrap.getAttribute("aria-hidden"), "true");
-    const dots = cards[0].querySelectorAll(".cdot");
+    assert.equal(dotsWrap.getAttribute("aria-hidden"), null);
+    assert.equal(dotsWrap.getAttribute("role"), "group");
+    assert.equal(dotsWrap.getAttribute("aria-label"), "Recent calls, oldest to newest");
+    const dots = cards[0].querySelectorAll("button.cdot");
+    assert.equal(dots.length, 3);
     assert.deepEqual(
-      dots.map((d) => d.title),
-      ["Cold prompt", "Cache hit", "Cache break"],
+      dots.map((d) => d.className),
+      ["cdot cold", "cdot", "cdot break"],
     );
+    assert.deepEqual(
+      dots.map((d) => d.getAttribute("title")),
+      [null, null, null],
+    );
+    assert.equal(dots[0].getAttribute("aria-label")?.startsWith("Cold prompt"), true);
+    assert.equal(dots[1].getAttribute("aria-label")?.startsWith("Cache hit"), true);
+    assert.equal(dots[2].getAttribute("aria-label")?.startsWith("Cache break"), true);
     const dotSummary = cards[0].querySelector(".call-strip-row .visually-hidden");
     assert.equal(dotSummary?.textContent, "1 cache hit, 1 cache break, 1 cold prompt");
     assert.ok(cards[0].querySelector(".call-strip-row")?.textContent.includes("1 break"));
@@ -2463,6 +2479,293 @@ describe("buildUsageView filters, states & breakdowns", () => {
         );
       }
     }
+  });
+});
+
+describe("Monitor call strip overflow, hover tooltips, keyboard nav & polling stability", () => {
+  function makeRecentCalls(count: number) {
+    return Array.from({ length: count }, (_, i) => ({
+      timestamp_ms: 1747300000000 + i * 60_000,
+      provider: i % 3 === 0 ? "gemini" : "antigravity",
+      source: i % 3 === 0 ? "proxy" : "builtin",
+      model: i % 3 === 0 ? "gemini-4-carbon" : "gemini-4-neon",
+      input_tokens: 10_000 + i * 1_000,
+      cached_tokens: i === 0 || i === count - 2 ? 0 : 8_000 + i * 500,
+      output_tokens: 400 + i * 10,
+      reasoning_tokens: i % 4 === 0 ? 150 : 0,
+      latency_ms: 300 + i * 25,
+      cold_start: i === 0,
+      cache_break: i === count - 2,
+    }));
+  }
+
+  function makeSnapWithCalls(calls: ReturnType<typeof makeRecentCalls>): SettingsSnapshot {
+    const base = loadActiveSnapshot();
+    return {
+      ...base,
+      stats: {
+        ...base.stats!,
+        usage: {
+          ...base.stats!.usage,
+          requests: Math.max(1, calls.length),
+        },
+        recent_calls: calls,
+      },
+    };
+  }
+
+  it("computeVisibleCallWindow handles 0, 1, 5, 32 calls across narrow, wide, and 0px fallback widths", () => {
+    assert.deepEqual(computeVisibleCallWindow(0, 0), { visibleCount: 0, truncated: false });
+    assert.deepEqual(computeVisibleCallWindow(0, 200), { visibleCount: 0, truncated: false });
+    assert.deepEqual(computeVisibleCallWindow(1, 0), { visibleCount: 1, truncated: false });
+    assert.deepEqual(computeVisibleCallWindow(1, 8), { visibleCount: 1, truncated: false });
+    assert.deepEqual(computeVisibleCallWindow(1, 11), { visibleCount: 1, truncated: false });
+    assert.deepEqual(computeVisibleCallWindow(5, 0), { visibleCount: 5, truncated: false });
+    assert.deepEqual(computeVisibleCallWindow(5, 55), { visibleCount: 5, truncated: false });
+    assert.deepEqual(computeVisibleCallWindow(5, 54), { visibleCount: 3, truncated: true });
+    assert.deepEqual(computeVisibleCallWindow(32, 0), { visibleCount: 32, truncated: false });
+    assert.deepEqual(computeVisibleCallWindow(32, 352), { visibleCount: 32, truncated: false });
+    assert.deepEqual(computeVisibleCallWindow(32, 500), { visibleCount: 32, truncated: false });
+    // Narrow Aux Panel (~120px for dots): floor((120 - 12) / 11) = 9
+    assert.deepEqual(computeVisibleCallWindow(32, 120), { visibleCount: 9, truncated: true });
+    // Extremely tight width still shows at least 1 latest pill
+    assert.deepEqual(computeVisibleCallWindow(32, 10), { visibleCount: 1, truncated: true });
+  });
+
+  it("tail-slices latest-first, toggles leading ellipsis, and repairs roving tabindex & tooltip on shrink", () => {
+    const container = env.document.createElement("div");
+    const panel = env.document.createElement("div");
+    container.append(panel);
+    env.document.body.append(container);
+    const tooltip = createTooltipController(container as unknown as HTMLElement);
+
+    const calls = makeRecentCalls(32);
+    panel.replaceChildren(
+      buildMonitorView(makeState({ snapshot: makeSnapWithCalls(calls) }), tooltip) as unknown as FakeElement,
+    );
+
+    const dotsWrap = panel.querySelector(".call-dots")!;
+    const moreEl = dotsWrap.querySelector(".call-dots-more")!;
+    const pills = dotsWrap.querySelectorAll("button.cdot");
+    assert.equal(pills.length, 32);
+    assert.equal(moreEl.getAttribute("aria-hidden"), "true");
+    assert.equal(moreEl.textContent, "\u2026");
+
+    // Default 0px fallback -> all 32 visible, ellipsis hidden, rightmost pill has tabindex="0"
+    applyVisibleCallWindow(dotsWrap as unknown as HTMLElement, tooltip);
+    assert.equal(moreEl.hidden, true);
+    assert.equal(pills.filter((p) => !p.hidden).length, 32);
+    assert.equal(pills[31].getAttribute("tabindex"), "0");
+    assert.equal(pills[0].getAttribute("tabindex"), "-1");
+
+    // Narrow to 120px -> 9 rightmost pills visible (indices 23..31), 0..22 hidden, leading … shown
+    dotsWrap.clientWidth = 120;
+    applyVisibleCallWindow(dotsWrap as unknown as HTMLElement, tooltip);
+    assert.equal(moreEl.hidden, false);
+    for (let i = 0; i < 32; i += 1) {
+      assert.equal(pills[i].hidden, i < 23, `pill ${i} hidden state at 120px`);
+    }
+
+    // Keyboard roving tabindex operates only across visible pills (23..31)
+    pills[31].focus();
+    const tipEl = container.querySelector("#model-tooltip")!;
+    assert.ok(tipEl.classList.contains("visible"));
+
+    dotsWrap.dispatchEvent(new FakeEvent("keydown", { bubbles: true, key: "Home" }));
+    assert.equal(env.document.activeElement, pills[23]);
+    assert.equal(pills[23].getAttribute("tabindex"), "0");
+    assert.equal(pills[31].getAttribute("tabindex"), "-1");
+
+    // ArrowLeft at leftmost visible pill stays clamped at 23 (never enters hidden 22)
+    dotsWrap.dispatchEvent(new FakeEvent("keydown", { bubbles: true, key: "ArrowLeft" }));
+    assert.equal(env.document.activeElement, pills[23]);
+
+    // ArrowRight steps to 24
+    dotsWrap.dispatchEvent(new FakeEvent("keydown", { bubbles: true, key: "ArrowRight" }));
+    assert.equal(env.document.activeElement, pills[24]);
+    assert.equal(pills[24].getAttribute("tabindex"), "0");
+
+    // Shrink further to 60px -> floor((60 - 12)/11) = 4 pills visible (indices 28..31)
+    // Active pill 24 becomes hidden -> tabindex="0" repaired onto pill 31, tooltip dismissed
+    dotsWrap.clientWidth = 60;
+    applyVisibleCallWindow(dotsWrap as unknown as HTMLElement, tooltip);
+    assert.equal(pills[24].hidden, true);
+    assert.equal(pills[24].getAttribute("tabindex"), "-1");
+    assert.equal(pills[31].getAttribute("tabindex"), "0");
+    assert.equal(tipEl.classList.contains("visible"), false);
+
+    // End key from rightmost visible pill stays on 31; wide width restores all 32 and hides …
+    dotsWrap.clientWidth = 400;
+    applyVisibleCallWindow(dotsWrap as unknown as HTMLElement, tooltip);
+    assert.equal(moreEl.hidden, true);
+    assert.equal(pills.filter((p) => !p.hidden).length, 32);
+
+    tooltip.destroy();
+  });
+
+  it("renders 3-line call tooltips with tones, BYOM suffix, zero-input/clamped-cache/reasoning/latency guards, Escape/blur dismissal & 280px clamping", () => {
+    const container = env.document.createElement("div");
+    container.rect = { left: 0, top: 0, right: 280, bottom: 500, width: 280, height: 500 };
+    const panel = env.document.createElement("div");
+    container.append(panel);
+    env.document.body.append(container);
+    const tooltip = createTooltipController(container as unknown as HTMLElement);
+    const tipEl = container.querySelector("#model-tooltip")!;
+    tipEl.rect = { left: 0, top: 0, right: 240, bottom: 72, width: 240, height: 72 };
+
+    const calls = [
+      // 0: Cache hit, built-in, cached > input (clamped to 100%), reasoning > 0, latency > 0
+      {
+        timestamp_ms: 1747300000000,
+        provider: "antigravity",
+        source: "builtin",
+        model: "gemini-4-neon",
+        input_tokens: 10_000,
+        cached_tokens: 12_500,
+        output_tokens: 500,
+        reasoning_tokens: 200,
+        latency_ms: 1450,
+        cold_start: false,
+        cache_break: false,
+      },
+      // 1: Cold prompt, BYOM proxy, input === 0 (no NaN% / omits % cache), latency === 0 (omitted), reasoning === 0
+      {
+        timestamp_ms: 1747300060000,
+        provider: "gemini",
+        source: "proxy",
+        model: "gemini-4-carbon",
+        input_tokens: 0,
+        cached_tokens: 0,
+        output_tokens: 250,
+        reasoning_tokens: 0,
+        latency_ms: 0,
+        cold_start: true,
+        cache_break: false,
+      },
+      // 2: Cache break, BYOM Codex, normal input/cached
+      {
+        timestamp_ms: 1747300120000,
+        provider: "openai-codex",
+        source: "proxy",
+        model: "gpt-6.2-sol",
+        input_tokens: 20_000,
+        cached_tokens: 0,
+        output_tokens: 1_200,
+        reasoning_tokens: 0,
+        latency_ms: 820,
+        cold_start: false,
+        cache_break: true,
+      },
+    ];
+
+    panel.replaceChildren(
+      buildMonitorView(makeState({ snapshot: makeSnapWithCalls(calls) }), tooltip) as unknown as FakeElement,
+    );
+    const pills = panel.querySelectorAll("button.cdot");
+    assert.deepEqual(
+      pills.map((p) => p.className),
+      ["cdot", "cdot cold", "cdot break"],
+    );
+
+    // 0: Cache hit (ok tone, built-in without provider suffix, clamped 100% cache, think, latency)
+    pills[0].rect = { left: 4, top: 180, right: 15, bottom: 198, width: 11, height: 18 };
+    pills[0].dispatchEvent(new FakeEvent("mouseenter"));
+    assert.ok(tipEl.classList.contains("visible"));
+    assert.equal(tipEl.querySelector(".tip-title")?.classList.contains("is-ok"), true);
+    assert.ok(tipEl.querySelector(".tip-title")?.textContent.includes("Cache hit"));
+    assert.match(tipEl.querySelector(".tip-id")?.textContent ?? "", /^\d{2}:\d{2}$/);
+    assert.equal(tipEl.querySelector(".tip-desc")?.textContent, "Gemini 4 Neon \u00b7 1.4s");
+    assert.equal(
+      tipEl.querySelector(".tip-meta")?.textContent,
+      "10K in (100% cache) \u00b7 500 out \u00b7 200 think",
+    );
+    // Clamped inside 280px container (left >= 10, left + 240 <= 270)
+    const left0 = Number.parseInt(tipEl.style.left, 10);
+    assert.ok(left0 >= 10 && left0 <= 30, `expected clamped left near 10px, got ${left0}`);
+
+    // 1: Cold prompt (muted tone, BYOM AI Studio suffix, latency omitted, input===0 omits % cache and has no NaN)
+    pills[1].dispatchEvent(new FakeEvent("mouseenter"));
+    assert.equal(tipEl.querySelector(".tip-title")?.classList.contains("is-muted"), true);
+    assert.ok(tipEl.querySelector(".tip-title")?.textContent.includes("Cold prompt"));
+    assert.equal(tipEl.querySelector(".tip-desc")?.textContent, "Gemini 4 Carbon (AI Studio)");
+    assert.equal(tipEl.querySelector(".tip-meta")?.textContent, "0 in \u00b7 250 out");
+    assert.equal(tipEl.textContent.includes("NaN"), false);
+
+    // 2: Cache break (warn tone, BYOM OpenAI Codex suffix, rightmost edge clamped in 280px frame)
+    pills[2].rect = { left: 265, top: 180, right: 276, bottom: 198, width: 11, height: 18 };
+    pills[2].focus();
+    assert.equal(tipEl.querySelector(".tip-title")?.classList.contains("is-warn"), true);
+    assert.ok(tipEl.querySelector(".tip-title")?.textContent.includes("Cache break"));
+    assert.equal(
+      tipEl.querySelector(".tip-desc")?.textContent,
+      "GPT-6.2 Sol (OpenAI Codex) \u00b7 820ms",
+    );
+    assert.equal(tipEl.querySelector(".tip-meta")?.textContent, "20K in (0% cache) \u00b7 1.2K out");
+    const left2 = Number.parseInt(tipEl.style.left, 10);
+    assert.ok(left2 >= 10 && left2 + 240 <= 270, `expected right-clamped left <= 30px, got ${left2}`);
+
+    // Escape dismisses tooltip
+    pills[2].dispatchEvent(new FakeEvent("keydown", { bubbles: true, key: "Escape" }));
+    assert.equal(tipEl.classList.contains("visible"), false);
+
+    // Focus then blur dismisses tooltip
+    pills[2].focus();
+    assert.equal(tipEl.classList.contains("visible"), true);
+    pills[2].blur();
+    assert.equal(tipEl.classList.contains("visible"), false);
+
+    tooltip.destroy();
+  });
+
+  it("MonitorController defers DOM commit while tooltip is open inside monitorPanel, flushes on hide, and clears pending on tab switch", () => {
+    const container = env.document.createElement("div");
+    const monitorPanel = env.document.createElement("div");
+    container.append(monitorPanel);
+    env.document.body.append(container);
+    const tooltip = createTooltipController(container as unknown as HTMLElement);
+    const ctrl = createMonitorController(monitorPanel as unknown as HTMLElement, tooltip);
+
+    const state1 = makeState({ snapshot: makeSnapWithCalls(makeRecentCalls(2)) });
+    ctrl.update(state1);
+    assert.equal(monitorPanel.querySelectorAll("button.cdot").length, 2);
+
+    // Hover a pill -> tooltip is open inside monitorPanel
+    const pill0 = monitorPanel.querySelectorAll("button.cdot")[0];
+    pill0.dispatchEvent(new FakeEvent("mouseenter"));
+    assert.equal(tooltip.isOpenInside(monitorPanel as unknown as HTMLElement), true);
+
+    // New poll snapshot arrives with 4 calls -> deferred, DOM stays at 2 pills and tooltip stays open
+    const state2 = makeState({ snapshot: makeSnapWithCalls(makeRecentCalls(4)) });
+    ctrl.update(state2);
+    assert.equal(monitorPanel.querySelectorAll("button.cdot").length, 2);
+    assert.equal(tooltip.isOpenInside(monitorPanel as unknown as HTMLElement), true);
+
+    // Mouseleave + timer flush -> tooltip hides -> onHide immediately commits state2 (4 pills)
+    pill0.dispatchEvent(new FakeEvent("mouseleave"));
+    env.flushTimers();
+    assert.equal(tooltip.isOpenInside(monitorPanel as unknown as HTMLElement), false);
+    assert.equal(monitorPanel.querySelectorAll("button.cdot").length, 4);
+
+    // Hover again, receive state3 (6 calls), then switch tab away (clearPending + hideIfInside + hidden=true)
+    const pill3 = monitorPanel.querySelectorAll("button.cdot")[3];
+    pill3.dispatchEvent(new FakeEvent("mouseenter"));
+    const state3 = makeState({ snapshot: makeSnapWithCalls(makeRecentCalls(6)) });
+    ctrl.update(state3);
+    assert.equal(monitorPanel.querySelectorAll("button.cdot").length, 4);
+
+    // Tab switch away: clearPending before hide prevents rebuild while leaving, and lastSig stays at state2
+    ctrl.clearPending();
+    tooltip.hideIfInside(monitorPanel as unknown as HTMLElement);
+    monitorPanel.hidden = true;
+    assert.equal(monitorPanel.querySelectorAll("button.cdot").length, 4);
+
+    // Returning to Monitor later commits state3 since lastSig was never advanced to state3
+    monitorPanel.hidden = false;
+    ctrl.update(state3);
+    assert.equal(monitorPanel.querySelectorAll("button.cdot").length, 6);
+
+    ctrl.destroy();
+    tooltip.destroy();
   });
 });
 

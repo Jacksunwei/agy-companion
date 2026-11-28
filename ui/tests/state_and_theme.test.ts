@@ -583,20 +583,23 @@ describe("ui/src/style.css theme tokens & WCAG AA contrast", () => {
     );
 
     const { light, dark } = extractLightDarkTokens(rootMatch[1]);
-    assert.equal(light.size, 18, `Expected 18 light-dark() hex color tokens, found ${light.size}`);
-    assert.equal(dark.size, 18, `Expected 18 light-dark() hex color tokens, found ${dark.size}`);
+    assert.equal(light.size, 17, `Expected 17 light-dark() hex color tokens, found ${light.size}`);
+    assert.equal(dark.size, 17, `Expected 17 light-dark() hex color tokens, found ${dark.size}`);
+    assert.equal(light.has("--seg-think"), false, "Dead unused --seg-think token must be removed");
 
     // Exact Light palette pins & WCAG AA contrast
     assert.equal(light.get("--bg"), "#ffffff");
     assert.equal(light.get("--surface"), "#f7f8fa");
     assert.equal(light.get("--brand"), "#1558b0");
     assert.equal(light.get("--brand-fg"), "#ffffff");
+    assert.equal(light.get("--seg-new"), "#8430ce");
 
     // Exact Dark palette pins & WCAG AA contrast
     assert.equal(dark.get("--bg"), "#1b1c1f");
     assert.equal(dark.get("--surface"), "#232428");
     assert.equal(dark.get("--brand"), "#8ab4f8");
     assert.equal(dark.get("--brand-fg"), "#0f1b2e");
+    assert.equal(dark.get("--seg-new"), "#c58af9");
 
     for (const [label, tokens] of [
       ["Light (light-dark())", light],
