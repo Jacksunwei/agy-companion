@@ -228,26 +228,26 @@ export function buildUsageView(
   // Proportional bar
   const pBar = el("div", "prop-bar");
   const psCache = el("div", "prop-seg seg-cache");
-  const psOut = el("div", "prop-seg seg-out");
   const psNew = el("div", "prop-seg seg-new");
+  const psOut = el("div", "prop-seg seg-out");
   if (state.usageUnit === "usd" && costs.hasPricedModels && costs.totalUsd > 0) {
     setSegmentWidth(psCache, costs.cachedReadUsd, costs.totalUsd);
-    setSegmentWidth(psOut, costs.outputUsd, costs.totalUsd);
     setSegmentWidth(psNew, costs.newInputUsd, costs.totalUsd);
+    setSegmentWidth(psOut, costs.outputUsd, costs.totalUsd);
   } else {
-    const segTotal = totalCached + totalOutput + totalNewIn;
+    const segTotal = totalCached + totalNewIn + totalOutput;
     setSegmentWidth(psCache, totalCached, segTotal);
-    setSegmentWidth(psOut, totalOutput, segTotal);
     setSegmentWidth(psNew, totalNewIn, segTotal);
+    setSegmentWidth(psOut, totalOutput, segTotal);
   }
-  pBar.append(psCache, psOut, psNew);
+  pBar.append(psCache, psNew, psOut);
   sumCard.append(pBar);
 
   const leg = el("div", "legend-row");
   for (const [cls, label] of [
     ["seg-cache", "read from cache"],
-    ["seg-out", "output"],
     ["seg-new", "new input"],
+    ["seg-out", "output"],
   ] as const) {
     const item = el("span", "legend-item");
     item.append(el("span", `ldot ${cls}`), el("span", null, label));
@@ -269,8 +269,8 @@ export function buildUsageView(
           bucket: b,
           total: bCost.totalUsd,
           segCache: bCost.cachedReadUsd,
-          segOut: bCost.outputUsd,
           segNew: bCost.newInputUsd,
+          segOut: bCost.outputUsd,
           displayVal: formatUsd(bCost.totalUsd),
         };
       }
@@ -279,8 +279,8 @@ export function buildUsageView(
         bucket: b,
         total: bTok,
         segCache: bCached,
-        segOut: bOut,
         segNew: bNew,
+        segOut: bOut,
         displayVal: formatCompactTokens(bTok),
       };
     });
@@ -322,13 +322,13 @@ export function buildUsageView(
       col.title = `${formatBucketLabel(m.bucket.label, summary.range)}: ${m.displayVal} (${m.bucket.requests} calls)`;
 
       const bCache = el("div", "seg-cache");
-      const bOut = el("div", "seg-out");
       const bNew = el("div", "seg-new");
-      const segTotal = m.segCache + m.segOut + m.segNew;
+      const bOut = el("div", "seg-out");
+      const segTotal = m.segCache + m.segNew + m.segOut;
       setSegmentHeight(bCache, m.segCache, segTotal);
-      setSegmentHeight(bOut, m.segOut, segTotal);
       setSegmentHeight(bNew, m.segNew, segTotal);
-      stack.append(bCache, bOut, bNew);
+      setSegmentHeight(bOut, m.segOut, segTotal);
+      stack.append(bCache, bNew, bOut);
       col.append(stack);
       barsWrap.append(col);
     }

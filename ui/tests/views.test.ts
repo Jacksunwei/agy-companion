@@ -1351,8 +1351,12 @@ describe("buildMonitorView empty states & active mixed session", () => {
       promptSegs1.map((s) => s.style.width),
       ["12.5%", "2.5%", "0.6%"],
     );
-    // costBar (second .prop-bar) stays 100%-normalized
+    // costBar (second .prop-bar) stays 100%-normalized and follows cache -> new input -> output order
     const costSegs1 = bars1[1].querySelectorAll(".prop-seg");
+    assert.deepEqual(
+      costSegs1.map((s) => s.className),
+      ["prop-seg seg-cache", "prop-seg seg-new", "prop-seg seg-out"],
+    );
     const costSum1 = costSegs1.reduce((acc, s) => acc + Number.parseFloat(s.style.width), 0);
     assert.ok(Math.abs(costSum1 - 100) <= 0.2, `expected costBar ~100%, got ${costSum1}`);
 
@@ -2339,6 +2343,72 @@ describe("buildUsageView filters, states & breakdowns", () => {
       tiedHost.querySelectorAll(".breakdown-list .bk-name .tag").map((t) => t.textContent),
       ["Antigravity", "AI Studio (Direct)", "AI Studio"],
     );
+  });
+
+  it("orders summary bar, legend, and vertical stacked bars as cache -> new input -> output in both $ and Tokens modes", () => {
+    const usage = loadUsage7d();
+    const { actions } = makeActions();
+
+    // Fixture totals: input=3500, cached=2000 -> new=1500, output=850 (sum=4350)
+    // Bucket 6 (2026-05-15): input=3000, cached=1900 -> new=1100, output=700 (sum=3700)
+    for (const unit of ["tok", "usd"] as const) {
+      const host = env.document.createElement("div");
+      host.append(
+        buildUsageView(
+          makeState({ usageRange: "7d", usageUnit: unit, usageGroup: "model", usageSummary: usage }),
+          actions,
+        ) as unknown as FakeElement,
+      );
+
+      // 1. Horizontal summary proportional bar: cache -> new input -> output
+      const summarySegs = host.querySelectorAll(".prop-bar .prop-seg");
+      assert.deepEqual(
+        summarySegs.map((s) => s.className),
+        ["prop-seg seg-cache", "prop-seg seg-new", "prop-seg seg-out"],
+        `summary bar class order in ${unit} mode`,
+      );
+      if (unit === "tok") {
+        // 2000/4350 = 46.0%, 1500/4350 = 34.5%, 850/4350 = 19.5%
+        assert.deepEqual(
+          summarySegs.map((s) => s.style.width),
+          ["46.0%", "34.5%", "19.5%"],
+        );
+      } else {
+        const sumPct = summarySegs.reduce((acc, s) => acc + Number.parseFloat(s.style.width), 0);
+        assert.ok(Math.abs(sumPct - 100) <= 0.2, `expected usd summary bar ~100%, got ${sumPct}`);
+      }
+
+      // 2. Legend: read from cache -> new input -> output
+      const legendItems = host.querySelectorAll(".legend-row .legend-item");
+      assert.deepEqual(
+        legendItems.map((item) => item.querySelector(".ldot")?.className),
+        ["ldot seg-cache", "ldot seg-new", "ldot seg-out"],
+        `legend dot order in ${unit} mode`,
+      );
+      assert.deepEqual(
+        legendItems.map((item) => item.textContent),
+        ["read from cache", "new input", "output"],
+        `legend label order in ${unit} mode`,
+      );
+
+      // 3. Vertical stacked bars: DOM order cache -> new -> output (bottom-to-top under column-reverse)
+      const stacks = host.querySelectorAll(".daily-bars .dbar-stack");
+      assert.equal(stacks.length, 7);
+      for (const stack of stacks) {
+        assert.deepEqual(
+          stack.children.map((c) => c.className),
+          ["seg-cache", "seg-new", "seg-out"],
+          `vertical stack order in ${unit} mode`,
+        );
+      }
+      if (unit === "tok") {
+        // Peak bucket (index 6): 1900/3700 = 51.4%, 1100/3700 = 29.7%, 700/3700 = 18.9%
+        assert.deepEqual(
+          stacks[6].children.map((c) => c.style.height),
+          ["51.4%", "29.7%", "18.9%"],
+        );
+      }
+    }
   });
 });
 
