@@ -5,6 +5,7 @@ import {
   formatAccountPlanSummary,
   formatCompactTokens,
   formatLatencyMs,
+  formatMb,
   formatRamMb,
   formatResolvedPlanLabel,
   formatShortDateUtc,
@@ -505,7 +506,13 @@ describe("dom.ts pure formatters", () => {
     assert.equal(formatCompactTokens(1_250_000_000), "1.3B");
   });
 
-  it("formats RAM MB with 1 MB floor and latency ms/s", () => {
+  it("formats MB and RAM MB with 1 MB floor and latency ms/s", () => {
+    assert.equal(formatMb(0), "1 MB");
+    assert.equal(formatMb(100), "1 MB");
+    assert.equal(formatMb(512_000), "1 MB");
+    assert.equal(formatMb(18_874_368), "18 MB");
+    assert.equal(formatMb(25_165_824), "24 MB");
+
     assert.equal(formatRamMb(0), "1 MB RAM");
     assert.equal(formatRamMb(100), "1 MB RAM");
     assert.equal(formatRamMb(512_000), "1 MB RAM");
@@ -567,13 +574,13 @@ describe("dom.ts pure formatters", () => {
 
     assert.equal(
       formatAccountPlanSummary({ mode: "auto", resolved: "organization" }),
-      "Auto (Organization)",
+      "Organization (Auto)",
     );
     assert.equal(
       formatAccountPlanSummary({ mode: "auto", resolved: "personal" }),
-      "Auto (Personal)",
+      "Personal (Auto)",
     );
-    assert.equal(formatAccountPlanSummary({ mode: "auto", resolved: null }), "Auto");
+    assert.equal(formatAccountPlanSummary({ mode: "auto", resolved: null }), "Auto-detect");
     assert.equal(formatAccountPlanSummary({ mode: "personal", resolved: null }), "Personal");
     assert.equal(formatAccountPlanSummary({ mode: "organization", resolved: null }), "Organization");
     assert.equal(formatAccountPlanSummary({ mode: "custom", resolved: null }), "Custom");

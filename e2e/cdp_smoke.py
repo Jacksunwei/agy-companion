@@ -957,7 +957,7 @@ class UiCdpSession:
             self.wait_for(
                 "Boolean(window.__mockHost && window.__mockHost.isInitialized()"
                 " && window.__mockHost.doc() && window.__mockHost.doc().querySelector('footer.status-bar')"
-                " && /Live|Proxy offline|Update pending/i.test(window.__mockHost.doc().body.innerText || ''))",
+                " && /Live|Proxy offline|Reopen needed|Proxy disabled/i.test(window.__mockHost.doc().body.innerText || ''))",
                 timeout=self._timeout,
                 in_app=False,
             )

@@ -939,22 +939,23 @@ describe("footer version-skew suppression during upgrading/upgraded", () => {
     env.teardown();
   });
 
-  it("suppresses Update pending / Version skew while update.state is upgrading or upgraded", () => {
+  it("suppresses Reopen needed while update.state is upgrading or upgraded", () => {
     const container = document.createElement("div") as unknown as HTMLElement;
     document.body.append(container);
     const footer = createFooterController(container);
 
-    // Normal version_skew without active upgrade -> shows Update pending / Version skew
+    // Normal version_skew without active upgrade -> shows Reopen needed
     const skewed = loadActiveSnapshot({
       version_skew: true,
       binary_version: "0.2.0",
       update: makeUpdate({ state: "up_to_date" }),
     });
     footer.update(makeAppState(skewed));
-    assert.match(footer.footer.textContent ?? "", /Update pending/);
-    assert.match(footer.popover.textContent ?? "", /Version skew/);
+    assert.match(footer.footer.textContent ?? "", /Reopen needed/);
+    assert.match(footer.popover.textContent ?? "", /Companion/);
+    assert.match(footer.popover.textContent ?? "", /Reopen needed/);
 
-    // During upgrading -> suppressed to Live / Healthy
+    // During upgrading -> suppressed to Live
     footer.update(
       makeAppState({
         ...skewed,
@@ -962,11 +963,11 @@ describe("footer version-skew suppression during upgrading/upgraded", () => {
       }),
     );
     assert.match(footer.footer.textContent ?? "", /Live/);
-    assert.doesNotMatch(footer.footer.textContent ?? "", /Update pending/);
-    assert.match(footer.popover.textContent ?? "", /Healthy/);
-    assert.doesNotMatch(footer.popover.textContent ?? "", /Version skew/);
+    assert.doesNotMatch(footer.footer.textContent ?? "", /Reopen needed/);
+    assert.match(footer.popover.textContent ?? "", /Live/);
+    assert.doesNotMatch(footer.popover.textContent ?? "", /Reopen needed/);
 
-    // During upgraded -> suppressed to Live / Healthy
+    // During upgraded -> suppressed to Live
     footer.update(
       makeAppState({
         ...skewed,
@@ -974,8 +975,9 @@ describe("footer version-skew suppression during upgrading/upgraded", () => {
       }),
     );
     assert.match(footer.footer.textContent ?? "", /Live/);
-    assert.doesNotMatch(footer.footer.textContent ?? "", /Update pending/);
-    assert.doesNotMatch(footer.popover.textContent ?? "", /Version skew/);
+    assert.doesNotMatch(footer.footer.textContent ?? "", /Reopen needed/);
+    assert.match(footer.popover.textContent ?? "", /Live/);
+    assert.doesNotMatch(footer.popover.textContent ?? "", /Reopen needed/);
 
     footer.destroy();
   });

@@ -124,9 +124,13 @@ export function formatCompactTokens(raw: number): string {
   return String(n);
 }
 
-export function formatRamMb(bytes: number): string {
+export function formatMb(bytes: number): string {
   const mb = Math.max(1, Math.round(bytes / (1024 * 1024)));
-  return `${mb} MB RAM`;
+  return `${mb} MB`;
+}
+
+export function formatRamMb(bytes: number): string {
+  return `${formatMb(bytes)} RAM`;
 }
 
 export function formatLatencyMs(rawMs: number): string {
@@ -216,9 +220,9 @@ export function formatCatalogRefreshCopy(
 
 export function formatAccountPlanSummary(plan: AccountPlanStatus): string {
   if (plan.mode === "auto") {
-    if (plan.resolved === "organization") return "Auto (Organization)";
-    if (plan.resolved === "personal") return "Auto (Personal)";
-    return "Auto";
+    if (plan.resolved === "organization") return "Organization (Auto)";
+    if (plan.resolved === "personal") return "Personal (Auto)";
+    return "Auto-detect";
   }
   if (plan.mode === "personal") return "Personal";
   if (plan.mode === "organization") return "Organization";

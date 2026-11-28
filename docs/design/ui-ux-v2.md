@@ -171,8 +171,8 @@ Closed by default; contains **only** two controls:
 ### 4.5 Pinned Footer (`36px`) & Automatic Sync
 - **Left status trigger (`<button aria-expanded aria-controls="status-popover">`):**
   - Healthy: green dot + **`Live`** (no port string, no `Auto → Workspace`).
-  - Unhealthy / disabled: amber dot + concise status (**`Proxy offline · Retrying…`**, **`Proxy disabled`**, or **`Update pending`**).
-  - Hover, keyboard focus, or click opens an anchored **Proxy health** popover (keeping keyboard focus stable without rebuilding the footer DOM) strictly focused on proxy health, showing ONLY: `Endpoint` (`127.0.0.1:<port>` read-only), `Antigravity plan` (`Auto (Organization)` / `Auto` / `Personal` / `Organization`), `Proxy / CLI` versions (`v0.1.0 / v0.1.0`), `Memory` (`XX MB RAM` or `—`), and `Issue` (only when unhealthy). Do **not** include `Enabled models`, `Session`, or `Platform` rows.
+  - Unhealthy / disabled: amber dot + concise status (**`Proxy offline · Retrying…`**, **`Proxy disabled`**, or **`Reopen needed`**).
+  - Hover, keyboard focus, or click opens an anchored **Proxy health** popover (keeping keyboard focus stable without rebuilding the footer DOM) with static header **`Companion`** + state badge (`Live` / `Connecting` / `Preview` / `Offline` / `Disabled` / `Reopen needed`) and strictly health-only rows: `Address` (`127.0.0.1:<port>` read-only), `Plan` (`Organization (Auto)` / `Personal (Auto)` / `Auto-detect` / `Personal` / `Organization`), `Version` (`v0.1.0` when matched or offline, `v0.1.0 (CLI v0.2.0)` on mismatch, or `—`), `Memory` (`XX MB` or `—`), and `Issue` (only when unhealthy). Do **not** include `Enabled models`, `Session`, or `Platform` rows.
 - **Right-side memory indicator:** Quiet `XX MB RAM` displayed on the right side of the pinned footer when the proxy is reachable and `proxy_rss_bytes` is available (hidden when offline).
 - **No Refresh button:** Replaced by mutation-returned snapshots + visibility-aware background polling (`10s` healthy while visible, paused while hidden, throttled re-check on focus/visibility, `3s → 5s → 10s` unhealthy backoff), preserving `snapshotEpoch` and write lockout.
 

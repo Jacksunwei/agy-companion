@@ -575,14 +575,23 @@ describe("createFooterController health-only popover, RAM indicator & interactio
     assert.equal(ram.hidden, false);
     assert.equal(ram.textContent, "24 MB RAM");
 
-    assert.ok(popover.textContent.includes("Local proxy live"));
-    assert.ok(popover.textContent.includes("Healthy"));
+    const popTitle = popover.querySelector(".pop-hdr")?.children[0];
+    const popTag = popover.querySelector(".pop-hdr .tag");
+    assert.equal(popTitle?.textContent, "Companion");
+    assert.equal(popTag?.textContent, "Live");
 
     const rows = popover.querySelectorAll(".kv-row");
     const visibleKeys = rows
       .filter((r) => !r.hidden)
       .map((r) => r.querySelector(".kv-k")?.textContent);
-    assert.deepEqual(visibleKeys, ["Endpoint", "Antigravity plan", "Proxy / CLI", "Memory"]);
+    assert.deepEqual(visibleKeys, ["Address", "Plan", "Version", "Memory"]);
+
+    const visibleValues = rows
+      .filter((r) => !r.hidden)
+      .map((r) => r.querySelector(".kv-v")?.textContent);
+    assert.equal(visibleValues[1], "Organization (Auto)");
+    assert.equal(visibleValues[2], "v0.1.0");
+    assert.equal(visibleValues[3], "24 MB");
 
     // Strictly health-only: never leaks settings/session/platform clutter into popover
     for (const forbidden of ["Enabled models", "Session", "Platform"]) {
@@ -592,13 +601,30 @@ describe("createFooterController health-only popover, RAM indicator & interactio
     ctrl.destroy();
   });
 
-  it("hides RAM when unreachable, null, or 0, and surfaces offline/disabled/version_skew states", () => {
+  it("hides RAM when unreachable, null, or 0, and surfaces connecting/preview/offline/disabled/version_skew states", () => {
     const container = env.document.createElement("div");
     env.document.body.append(container);
     const ctrl = createFooterController(container as unknown as HTMLElement);
     const footer = ctrl.footer as unknown as FakeElement;
     const popover = ctrl.popover as unknown as FakeElement;
     const base = loadActiveSnapshot();
+    const popTitle = () => popover.querySelector(".pop-hdr")?.children[0]?.textContent;
+    const popTag = () => popover.querySelector(".pop-hdr .tag")?.textContent;
+    const kvVal = (idx: number) => popover.querySelectorAll(".kv-row")[idx]?.querySelector(".kv-v")?.textContent;
+
+    // Connecting (!snap, !standalone) -> Connecting… pill, Companion | Connecting, Auto-detect, —
+    ctrl.update(makeState({ snapshot: null, standalone: false }));
+    assert.equal(footer.querySelector(".status-trigger")?.textContent, "Connecting\u2026");
+    assert.equal(popTitle(), "Companion");
+    assert.equal(popTag(), "Connecting");
+    assert.equal(kvVal(1), "Auto-detect");
+    assert.equal(kvVal(2), "\u2014");
+
+    // Preview (!snap, standalone) -> Preview pill, Companion | Preview
+    ctrl.update(makeState({ snapshot: null, standalone: true }));
+    assert.equal(footer.querySelector(".status-trigger")?.textContent, "Preview");
+    assert.equal(popTitle(), "Companion");
+    assert.equal(popTag(), "Preview");
 
     // proxy_rss_bytes: null -> RAM hidden, Memory shows em-dash
     ctrl.update(
@@ -625,15 +651,36 @@ describe("createFooterController health-only popover, RAM indicator & interactio
     );
     assert.equal(footer.querySelector(".footer-ram")?.hidden, true);
 
-    // Offline -> Proxy offline · Retrying…, RAM hidden, Issue row visible
+    // Offline -> Proxy offline · Retrying…, Companion | Offline, Version shows CLI version only, Issue visible
     ctrl.update(makeState({ snapshot: loadOfflineSnapshot() }));
     assert.equal(footer.querySelector(".status-trigger")?.textContent, "Proxy offline \u00b7 Retrying\u2026");
     assert.equal(footer.querySelector(".footer-ram")?.hidden, true);
+    assert.equal(popTitle(), "Companion");
+    assert.equal(popTag(), "Offline");
+    assert.equal(kvVal(2), `v${loadOfflineSnapshot().binary_version}`);
     const issueRow = popover.querySelectorAll(".kv-row")[4];
     assert.equal(issueRow.hidden, false);
     assert.ok(issueRow.textContent.includes("connection refused"));
 
-    // Unix disabled -> Proxy disabled
+    // Offline without explicit error -> friendly fallback issue copy
+    const offlineNoErr = loadOfflineSnapshot();
+    ctrl.update(
+      makeState({
+        snapshot: {
+          ...offlineNoErr,
+          binary_version: "",
+          proxy: { ...offlineNoErr.proxy, error: null },
+        },
+      }),
+    );
+    assert.equal(kvVal(2), "\u2014");
+    assert.equal(issueRow.hidden, false);
+    assert.equal(
+      kvVal(4),
+      `Not responding on ${offlineNoErr.config.proxy.host}:${offlineNoErr.config.proxy.port}. Retrying automatically.`,
+    );
+
+    // Unix disabled -> Proxy disabled, Companion | Disabled
     ctrl.update(
       makeState({
         snapshot: {
@@ -645,23 +692,30 @@ describe("createFooterController health-only popover, RAM indicator & interactio
       }),
     );
     assert.equal(footer.querySelector(".status-trigger")?.textContent, "Proxy disabled");
+    assert.equal(popTitle(), "Companion");
+    assert.equal(popTag(), "Disabled");
 
-    // Version skew -> Update pending / Version skew / Issue row with CLI & proxy versions
+    // Version skew -> Reopen needed pill & badge, Version shows both, Issue row uses platform reopen copy
     ctrl.update(
       makeState({
         snapshot: {
           ...base,
+          platform: "macos",
           binary_version: "0.2.0",
           version_skew: true,
           proxy: { ...base.proxy, version: "0.1.0" },
         },
       }),
     );
-    assert.equal(footer.querySelector(".status-trigger")?.textContent, "Update pending");
-    assert.ok(popover.textContent.includes("Version skew"));
+    assert.equal(footer.querySelector(".status-trigger")?.textContent, "Reopen needed");
+    assert.equal(popTitle(), "Companion");
+    assert.equal(popTag(), "Reopen needed");
+    assert.equal(kvVal(2), "v0.1.0 (CLI v0.2.0)");
     assert.equal(issueRow.hidden, false);
-    assert.ok(issueRow.textContent.includes("v0.1.0"));
-    assert.ok(issueRow.textContent.includes("v0.2.0"));
+    assert.equal(
+      kvVal(4),
+      "Running v0.1.0 \u2014 quit (\u2318Q) and reopen Antigravity to use v0.2.0.",
+    );
 
     ctrl.destroy();
   });
