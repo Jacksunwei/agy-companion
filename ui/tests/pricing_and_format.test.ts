@@ -26,6 +26,7 @@ import {
   getModelListPrice,
   isBuiltinProvider,
   sessionModelKey,
+  usageModelKey,
 } from "../src/pricing.ts";
 import {
   DEFAULT_MODEL_PRESETS,
@@ -255,6 +256,32 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
       cacheSavingsUsd: 0,
     });
 
+    // NaN and Infinity tokens clamp to 0 (never propagate NaN/Infinity into cost breakdown)
+    const nonFinite = estimateTokensCost("gemini-4-carbon", {
+      inputTokens: Number.NaN,
+      cachedTokens: Number.POSITIVE_INFINITY,
+      outputTokens: Number.NEGATIVE_INFINITY,
+      reasoningTokens: Number.NaN,
+    });
+    assert.deepEqual(nonFinite, {
+      totalUsd: 0,
+      cachedReadUsd: 0,
+      newInputUsd: 0,
+      outputUsd: 0,
+      cacheSavingsUsd: 0,
+    });
+
+    const partialNonFinite = estimateTokensCost("gemini-4-carbon", {
+      inputTokens: 1_000_000,
+      cachedTokens: Number.NaN,
+      outputTokens: Number.POSITIVE_INFINITY,
+      reasoningTokens: 0,
+    });
+    assert.ok(partialNonFinite !== null);
+    assert.ok(Math.abs(partialNonFinite.totalUsd - 4.0) < 1e-12);
+    assert.equal(partialNonFinite.cachedReadUsd, 0);
+    assert.equal(partialNonFinite.outputUsd, 0);
+
     assert.equal(
       estimateTokensCost("antigravity-builtin", {
         inputTokens: 1000,
@@ -300,7 +327,16 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.ok(Math.abs(mixed.totalUsd - carbonCost.totalUsd) < 1e-12);
   });
 
-  it("computes estimateUsageSummaryCosts on usage_summary_7d.json, all-unpriced, and mixed same-provider", () => {
+  it("computes usageModelKey and estimateUsageSummaryCosts on usage_summary_7d.json, all-unpriced, mixed same-provider, and non-finite inputs", () => {
+    assert.equal(
+      usageModelKey({ provider: "gemini", source: "proxy", key: "gemini-4-carbon" }),
+      "gemini:proxy:gemini-4-carbon",
+    );
+    assert.equal(
+      usageModelKey({ provider: "antigravity", source: null, key: "gemini-3.8-pro" }),
+      "antigravity::gemini-3.8-pro",
+    );
+
     const usage = parseUsageSummary(loadFixture("usage_summary_7d.json"));
     assert.ok(usage !== null);
 
@@ -354,6 +390,35 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     const mixedCosts = estimateUsageSummaryCosts(mixedSameProvider);
     assert.equal(mixedCosts.hasPricedModels, true);
     assert.ok(Math.abs((mixedCosts.byProviderKey.get("gemini") ?? 0) - carbon.totalUsd) < 1e-12);
+
+    // Non-finite inputs in by_model and buckets clamp to 0 without NaN propagation
+    const nonFiniteSummary: UsageSummary = {
+      ...usage,
+      by_model: [
+        {
+          ...usage.by_model[0],
+          input_tokens: 1_000_000,
+          cached_tokens: Number.NaN,
+          output_tokens: Number.POSITIVE_INFINITY,
+          reasoning_tokens: Number.NaN,
+        },
+      ],
+      buckets: [
+        {
+          ...usage.buckets[0],
+          input_tokens: Number.NaN,
+          cached_tokens: Number.POSITIVE_INFINITY,
+          output_tokens: -5,
+          reasoning_tokens: Number.NaN,
+        },
+      ],
+    };
+    const nonFiniteCosts = estimateUsageSummaryCosts(nonFiniteSummary);
+    assert.equal(nonFiniteCosts.hasPricedModels, true);
+    assert.ok(Number.isFinite(nonFiniteCosts.totalUsd));
+    assert.ok(Math.abs(nonFiniteCosts.totalUsd - 4.0) < 1e-12);
+    assert.ok(Number.isFinite(nonFiniteCosts.bucketCosts[0]?.totalUsd ?? Number.NaN));
+    assert.equal(nonFiniteCosts.bucketCosts[0]?.totalUsd, 0);
   });
 
   it("formats model labels and provider names/badges accurately", () => {

@@ -1,8 +1,10 @@
+import { safeNonNeg, safeNonNegSum } from "./breakdown.ts";
 import {
   CURATED_CODEX_MODEL_CATALOG,
   CURATED_MODEL_CATALOG,
   type ModelPreset,
   type ModelSessionStats,
+  type UsageBreakdownRow,
   type UsageBucket,
   type UsageSummary,
 } from "./types.ts";
@@ -408,10 +410,10 @@ export function estimateTokensCost(
   const rate = getModelListPrice(modelId);
   if (!rate) return null;
 
-  const input = Math.max(0, usage.inputTokens);
-  const cached = Math.min(input, Math.max(0, usage.cachedTokens));
+  const input = safeNonNeg(usage.inputTokens);
+  const cached = Math.min(input, safeNonNeg(usage.cachedTokens));
   const newInput = Math.max(0, input - cached);
-  const output = Math.max(0, usage.outputTokens) + Math.max(0, usage.reasoningTokens ?? 0);
+  const output = safeNonNegSum(usage.outputTokens, usage.reasoningTokens ?? 0);
 
   const cachedReadUsd = (cached / 1_000_000) * rate.cachedPerM;
   const newInputUsd = (newInput / 1_000_000) * rate.inputPerM;
@@ -430,6 +432,10 @@ export function estimateTokensCost(
 
 export function sessionModelKey(row: Pick<ModelSessionStats, "provider" | "source" | "model">): string {
   return `${row.provider}:${row.source}:${row.model}`;
+}
+
+export function usageModelKey(row: Pick<UsageBreakdownRow, "provider" | "source" | "key">): string {
+  return `${row.provider}:${row.source ?? ""}:${row.key}`;
 }
 
 export function estimateSessionSummary(
@@ -488,7 +494,7 @@ export function estimateUsageSummaryCosts(summary: UsageSummary): UsageCostSumma
   const byProviderKey = new Map<string, number | null>();
 
   for (const row of summary.by_model) {
-    const rowId = `${row.provider}:${row.source ?? ""}:${row.key}`;
+    const rowId = usageModelKey(row);
     const cost = estimateTokensCost(row.key, {
       inputTokens: row.input_tokens,
       cachedTokens: row.cached_tokens,
@@ -505,9 +511,10 @@ export function estimateUsageSummaryCosts(summary: UsageSummary): UsageCostSumma
       outputUsd += cost.outputUsd;
       cacheSavingsUsd += cost.cacheSavingsUsd;
 
-      const cached = Math.min(Math.max(0, row.input_tokens), Math.max(0, row.cached_tokens));
-      const newIn = Math.max(0, row.input_tokens - cached);
-      const out = Math.max(0, row.output_tokens) + Math.max(0, row.reasoning_tokens);
+      const input = safeNonNeg(row.input_tokens);
+      const cached = Math.min(input, safeNonNeg(row.cached_tokens));
+      const newIn = Math.max(0, input - cached);
+      const out = safeNonNegSum(row.output_tokens, row.reasoning_tokens);
       pricedCachedTokens += cached;
       pricedNewInputTokens += newIn;
       pricedOutputTokens += out;
@@ -526,10 +533,10 @@ export function estimateUsageSummaryCosts(summary: UsageSummary): UsageCostSumma
 
   const bucketCosts = summary.buckets.map((b: UsageBucket): CostBreakdown | null => {
     if (!hasPricedModels) return null;
-    const input = Math.max(0, b.input_tokens);
-    const cached = Math.min(input, Math.max(0, b.cached_tokens));
+    const input = safeNonNeg(b.input_tokens);
+    const cached = Math.min(input, safeNonNeg(b.cached_tokens));
     const newIn = Math.max(0, input - cached);
-    const out = Math.max(0, b.output_tokens) + Math.max(0, b.reasoning_tokens);
+    const out = safeNonNegSum(b.output_tokens, b.reasoning_tokens);
 
     const bCachedUsd = cached * effCachedRate;
     const bNewUsd = newIn * effNewRate;

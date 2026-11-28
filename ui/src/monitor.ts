@@ -1,3 +1,4 @@
+import { rankBreakdownRows, safeNonNeg, safeNonNegSum } from "./breakdown.ts";
 import {
   createIcon,
   el,
@@ -310,7 +311,7 @@ export function buildMonitorView(
   if (byModel.length > 0) {
     const byModelCard = el("section", "card");
     const bmHdr = el("div", "sec-h");
-    const hasAnySubagents = byModel.some((r) => (r.subagent?.requests ?? 0) > 0);
+    const hasAnySubagents = byModel.some((r) => safeNonNeg(r.subagent?.requests ?? 0) > 0);
     if (hasAnySubagents) {
       const bmLegend = el("span", "sec-right bk-legend");
       const mainLeg = el("span", "bk-legend-item");
@@ -333,49 +334,58 @@ export function buildMonitorView(
     }
     byModelCard.append(bmHdr);
 
-    const totalSessionTokens = byModel.reduce(
-      (acc, r) => acc + Math.max(0, r.input_tokens) + Math.max(0, r.output_tokens),
-      0,
-    );
-
     const fmtCalls = (n: number): string => (n === 1 ? "1 call" : `${n} calls`);
 
+    const rankedModels = rankBreakdownRows(
+      byModel.map((row) => {
+        const label = formatModelLabel(row.model, presets, row.model_display_name);
+        const c = sessionCosts.byModelKey.get(sessionModelKey(row)) ?? null;
+        return {
+          row: { row, label },
+          costUsd: c ? c.totalUsd : null,
+          inputTokens: row.input_tokens,
+          outputTokens: row.output_tokens,
+          requests: row.requests,
+          tieBreakKeys: [label.toLowerCase(), row.model, row.provider, row.source],
+        };
+      }),
+      { sortBy: "usd", scale: "share" },
+    );
+
     const list = el("div", "breakdown-list");
-    for (const row of byModel) {
-      const key = sessionModelKey(row);
-      const cost = sessionCosts.byModelKey.get(key) ?? null;
-      const rowTokens = Math.max(0, row.input_tokens) + Math.max(0, row.output_tokens);
+    for (const ranked of rankedModels) {
+      const { row, label } = ranked.row;
+      const costUsd = ranked.costUsd;
+      const rowTokens = ranked.totalTokens;
+      const clampedPct = ranked.barPct;
 
-      let pct = 0;
-      if (sessionCosts.hasPricedModels && sessionCosts.totalUsd > 0 && cost) {
-        pct = Math.round((cost.totalUsd / sessionCosts.totalUsd) * 100);
-      } else if (totalSessionTokens > 0) {
-        pct = Math.round((rowTokens / totalSessionTokens) * 100);
-      }
-      const clampedPct = Math.max(0, Math.min(100, pct));
+      const rightVal =
+        costUsd !== null
+          ? `${formatUsd(costUsd)} \u00b7 ${clampedPct}%`
+          : ranked.usesCostScale
+            ? formatCompactTokens(rowTokens)
+            : `${formatCompactTokens(rowTokens)} \u00b7 ${clampedPct}%`;
 
-      const rightVal = cost
-        ? `${formatUsd(cost.totalUsd)} \u00b7 ${clampedPct}%`
-        : `${formatCompactTokens(rowTokens)} \u00b7 ${clampedPct}%`;
+      const sub = row.subagent && safeNonNeg(row.subagent.requests) > 0 ? row.subagent : null;
+      const subRequests = sub ? Math.min(ranked.requests, safeNonNeg(sub.requests)) : 0;
+      const mainRequests = Math.max(0, ranked.requests - subRequests);
 
-      const sub = row.subagent && row.subagent.requests > 0 ? row.subagent : null;
-      const subRequests = sub ? Math.min(row.requests, Math.max(0, sub.requests)) : 0;
-      const mainRequests = Math.max(0, row.requests - subRequests);
-
+      const safeIn = safeNonNeg(row.input_tokens);
+      const safeCached = Math.min(safeIn, safeNonNeg(row.cached_tokens));
       const rowCachePct =
-        row.input_tokens > 0
-          ? Math.min(100, Math.round((row.cached_tokens / row.input_tokens) * 100))
+        safeIn > 0
+          ? Math.min(100, Math.round((safeCached / safeIn) * 100))
           : 0;
       let callsTxt: string;
       if (!sub) {
-        callsTxt = fmtCalls(row.requests);
+        callsTxt = fmtCalls(ranked.requests);
       } else if (mainRequests === 0) {
         callsTxt =
           subRequests === 1 ? "1 sub-agent call" : `${subRequests} sub-agent calls`;
       } else {
         const subPart =
           subRequests === 1 ? "1 sub-agent" : `${subRequests} sub-agents`;
-        callsTxt = `${row.requests} calls (${mainRequests} main \u00b7 ${subPart})`;
+        callsTxt = `${ranked.requests} calls (${mainRequests} main \u00b7 ${subPart})`;
       }
       const metaText = `${callsTxt} \u00b7 ${formatCompactTokens(row.input_tokens)} in (${rowCachePct}% cache) \u00b7 ${formatCompactTokens(row.output_tokens)} out`;
 
@@ -387,7 +397,7 @@ export function buildMonitorView(
         : "tag tag-brand";
       left.append(
         el("span", rowBadgeCls, formatProviderBadge(row.provider, row.source)),
-        el("span", "bk-name-text", formatModelLabel(row.model, presets, row.model_display_name)),
+        el("span", "bk-name-text", label),
       );
       top.append(left, el("span", "bk-val num", rightVal));
 
@@ -395,54 +405,58 @@ export function buildMonitorView(
       if (!sub) {
         const fill = el("div", "bk-bar-fill");
         fill.style.width = `${clampedPct}%`;
-        fill.title = cost
-          ? `Main: ${formatUsd(cost.totalUsd)} (${fmtCalls(row.requests)})`
-          : `Main: ${formatCompactTokens(rowTokens)} tokens (${fmtCalls(row.requests)})`;
+        fill.title =
+          costUsd !== null
+            ? `Main: ${formatUsd(costUsd)} (${fmtCalls(ranked.requests)})`
+            : `Main: ${formatCompactTokens(rowTokens)} tokens (${fmtCalls(ranked.requests)})`;
         bbar.append(fill);
       } else {
         const subTokens = Math.min(
           rowTokens,
-          Math.max(0, sub.input_tokens) + Math.max(0, sub.output_tokens),
+          safeNonNegSum(sub.input_tokens, sub.output_tokens),
         );
         const mainTokens = Math.max(0, rowTokens - subTokens);
-        const subCost = cost
-          ? estimateTokensCost(row.model, {
-              inputTokens: sub.input_tokens,
-              cachedTokens: sub.cached_tokens,
-              outputTokens: sub.output_tokens,
-              reasoningTokens: sub.reasoning_tokens,
-            })
-          : null;
-        const subUsd = cost ? Math.min(cost.totalUsd, Math.max(0, subCost?.totalUsd ?? 0)) : 0;
-        const mainUsd = cost ? Math.max(0, cost.totalUsd - subUsd) : 0;
+        const subCost =
+          costUsd !== null
+            ? estimateTokensCost(row.model, {
+                inputTokens: sub.input_tokens,
+                cachedTokens: sub.cached_tokens,
+                outputTokens: sub.output_tokens,
+                reasoningTokens: sub.reasoning_tokens,
+              })
+            : null;
+        const subUsd = costUsd !== null ? Math.min(costUsd, safeNonNeg(subCost?.totalUsd ?? 0)) : 0;
+        const mainUsd = costUsd !== null ? Math.max(0, costUsd - subUsd) : 0;
 
         if (mainRequests === 0) {
           const subFill = el("div", "bk-bar-sub");
           subFill.style.width = `${clampedPct}%`;
-          subFill.title = cost
-            ? `Sub-agents: ${formatUsd(cost.totalUsd)} (${fmtCalls(subRequests)})`
-            : `Sub-agents: ${formatCompactTokens(rowTokens)} tokens (${fmtCalls(subRequests)})`;
+          subFill.title =
+            costUsd !== null
+              ? `Sub-agents: ${formatUsd(costUsd)} (${fmtCalls(subRequests)})`
+              : `Sub-agents: ${formatCompactTokens(rowTokens)} tokens (${fmtCalls(subRequests)})`;
           bbar.append(subFill);
         } else {
           let mainPct = 0;
           let subPct = 0;
-          if (cost && cost.totalUsd > 0) {
-            mainPct = (mainUsd / cost.totalUsd) * clampedPct;
-            subPct = (subUsd / cost.totalUsd) * clampedPct;
+          if (costUsd !== null && costUsd > 0) {
+            mainPct = (mainUsd / costUsd) * clampedPct;
+            subPct = (subUsd / costUsd) * clampedPct;
           } else if (rowTokens > 0) {
             mainPct = (mainTokens / rowTokens) * clampedPct;
             subPct = (subTokens / rowTokens) * clampedPct;
-          } else if (row.requests > 0) {
-            mainPct = (mainRequests / row.requests) * clampedPct;
-            subPct = (subRequests / row.requests) * clampedPct;
+          } else if (ranked.requests > 0) {
+            mainPct = (mainRequests / ranked.requests) * clampedPct;
+            subPct = (subRequests / ranked.requests) * clampedPct;
           }
 
           if (mainPct > 0) {
             const mainFill = el("div", "bk-bar-fill");
             mainFill.style.width = `${mainPct.toFixed(1)}%`;
-            mainFill.title = cost
-              ? `Main: ${formatUsd(mainUsd)} (${fmtCalls(mainRequests)})`
-              : `Main: ${formatCompactTokens(mainTokens)} tokens (${fmtCalls(mainRequests)})`;
+            mainFill.title =
+              costUsd !== null
+                ? `Main: ${formatUsd(mainUsd)} (${fmtCalls(mainRequests)})`
+                : `Main: ${formatCompactTokens(mainTokens)} tokens (${fmtCalls(mainRequests)})`;
             bbar.append(mainFill);
           }
           if (mainPct > 0 && subPct > 0) {
@@ -451,9 +465,10 @@ export function buildMonitorView(
           if (subPct > 0) {
             const subFill = el("div", "bk-bar-sub");
             subFill.style.width = `${subPct.toFixed(1)}%`;
-            subFill.title = cost
-              ? `Sub-agents: ${formatUsd(subUsd)} (${fmtCalls(subRequests)})`
-              : `Sub-agents: ${formatCompactTokens(subTokens)} tokens (${fmtCalls(subRequests)})`;
+            subFill.title =
+              costUsd !== null
+                ? `Sub-agents: ${formatUsd(subUsd)} (${fmtCalls(subRequests)})`
+                : `Sub-agents: ${formatCompactTokens(subTokens)} tokens (${fmtCalls(subRequests)})`;
             bbar.append(subFill);
           }
         }

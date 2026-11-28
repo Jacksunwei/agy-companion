@@ -1,3 +1,4 @@
+import { rankBreakdownRows, safeNonNeg } from "./breakdown.ts";
 import {
   el,
   formatCompactTokens,
@@ -12,6 +13,7 @@ import {
   formatProviderBadge,
   formatProviderFullName,
   isBuiltinProvider,
+  usageModelKey,
 } from "./pricing.ts";
 import {
   DEFAULT_CODEX_MODEL_PRESETS,
@@ -391,39 +393,38 @@ export function buildUsageView(
 
   const bkList = el("div", "breakdown-list");
   if (state.usageGroup === "model") {
-    const maxTok = Math.max(
-      1,
-      ...summary.by_model.map((r) => Math.max(0, r.input_tokens) + Math.max(0, r.output_tokens)),
+    const rankedModels = rankBreakdownRows(
+      summary.by_model.map((row) => {
+        const label = formatModelLabel(row.key, presets, row.model_display_name);
+        const c = costs.byModelKey.get(usageModelKey(row)) ?? null;
+        return {
+          row: { row, label },
+          costUsd: c ? c.totalUsd : null,
+          inputTokens: row.input_tokens,
+          outputTokens: row.output_tokens,
+          requests: row.requests,
+          tieBreakKeys: [label.toLowerCase(), row.key, row.provider, row.source ?? ""],
+        };
+      }),
+      { sortBy: state.usageUnit, scale: "max" },
     );
-    let maxCost = 0;
-    for (const r of summary.by_model) {
-      const id = `${r.provider}:${r.source ?? ""}:${r.key}`;
-      const c = costs.byModelKey.get(id);
-      if (c && c.totalUsd > maxCost) maxCost = c.totalUsd;
-    }
 
-    for (const row of summary.by_model) {
-      const id = `${row.provider}:${row.source ?? ""}:${row.key}`;
-      const c = costs.byModelKey.get(id) ?? null;
-      const rowTok = Math.max(0, row.input_tokens) + Math.max(0, row.output_tokens);
-      const barPct =
-        state.usageUnit === "usd" && maxCost > 0 && c
-          ? Math.round((c.totalUsd / maxCost) * 100)
-          : Math.round((rowTok / maxTok) * 100);
-      const clampedPct = Math.max(0, Math.min(100, barPct));
-
+    for (const ranked of rankedModels) {
+      const { row, label } = ranked.row;
       const rightVal =
         state.usageUnit === "usd"
-          ? c
-            ? formatUsd(c.totalUsd)
+          ? ranked.costUsd !== null
+            ? formatUsd(ranked.costUsd)
             : "\u2014"
-          : formatCompactTokens(rowTok);
+          : formatCompactTokens(ranked.totalTokens);
 
+      const safeIn = safeNonNeg(row.input_tokens);
+      const safeCached = Math.min(safeIn, safeNonNeg(row.cached_tokens));
       const rCachePct =
-        row.input_tokens > 0
-          ? Math.min(100, Math.round((row.cached_tokens / row.input_tokens) * 100))
+        safeIn > 0
+          ? Math.min(100, Math.round((safeCached / safeIn) * 100))
           : 0;
-      const rCalls = row.requests === 1 ? "1 call" : `${row.requests} calls`;
+      const rCalls = ranked.requests === 1 ? "1 call" : `${ranked.requests} calls`;
       const meta = `${rCalls} \u00b7 ${rCachePct}% cached \u00b7 avg ${formatLatencyMs(row.avg_latency_ms)}`;
 
       const item = el("div");
@@ -434,64 +435,65 @@ export function buildUsageView(
         : "tag tag-brand";
       nameWrap.append(
         el("span", badgeCls, formatProviderBadge(row.provider, row.source)),
-        el("span", "bk-name-text", formatModelLabel(row.key, presets, row.model_display_name)),
+        el("span", "bk-name-text", label),
       );
       top.append(nameWrap, el("span", "bk-val num", rightVal));
 
       const bbar = el("div", "bk-bar");
       const fill = el("div", "bk-bar-fill");
-      fill.style.width = `${clampedPct}%`;
+      fill.style.width = `${ranked.barPct}%`;
       bbar.append(fill);
 
       item.append(top, bbar, el("div", "bk-meta num", meta));
       bkList.append(item);
     }
   } else {
-    const maxTok = Math.max(
-      1,
-      ...summary.by_provider.map((r) => Math.max(0, r.input_tokens) + Math.max(0, r.output_tokens)),
+    const rankedProviders = rankBreakdownRows(
+      summary.by_provider.map((row) => {
+        const label = formatProviderFullName(row.key, row.source);
+        const pc = costs.byProviderKey.get(row.provider) ?? null;
+        return {
+          row: { row, label },
+          costUsd: pc,
+          inputTokens: row.input_tokens,
+          outputTokens: row.output_tokens,
+          requests: row.requests,
+          tieBreakKeys: [label.toLowerCase(), row.key, row.provider, row.source ?? ""],
+        };
+      }),
+      { sortBy: state.usageUnit, scale: "max" },
     );
-    let maxCost = 0;
-    for (const r of summary.by_provider) {
-      const pc = costs.byProviderKey.get(r.provider) ?? null;
-      if (pc !== null && pc > maxCost) maxCost = pc;
-    }
 
-    for (const row of summary.by_provider) {
-      const pc = costs.byProviderKey.get(row.provider) ?? null;
-      const rowTok = Math.max(0, row.input_tokens) + Math.max(0, row.output_tokens);
-      const barPct =
-        state.usageUnit === "usd" && maxCost > 0 && pc !== null
-          ? Math.round((pc / maxCost) * 100)
-          : Math.round((rowTok / maxTok) * 100);
-      const clampedPct = Math.max(0, Math.min(100, barPct));
-
+    for (const ranked of rankedProviders) {
+      const { row, label } = ranked.row;
       const rightVal =
         state.usageUnit === "usd"
-          ? pc !== null
-            ? formatUsd(pc)
+          ? ranked.costUsd !== null
+            ? formatUsd(ranked.costUsd)
             : "\u2014"
-          : formatCompactTokens(rowTok);
+          : formatCompactTokens(ranked.totalTokens);
 
+      const safeIn = safeNonNeg(row.input_tokens);
+      const safeCached = Math.min(safeIn, safeNonNeg(row.cached_tokens));
       const rCachePct =
-        row.input_tokens > 0
-          ? Math.min(100, Math.round((row.cached_tokens / row.input_tokens) * 100))
+        safeIn > 0
+          ? Math.min(100, Math.round((safeCached / safeIn) * 100))
           : 0;
-      const rCalls = row.requests === 1 ? "1 call" : `${row.requests} calls`;
-      const modelCount = row.model_count ?? 0;
+      const rCalls = ranked.requests === 1 ? "1 call" : `${ranked.requests} calls`;
+      const modelCount = safeNonNeg(row.model_count ?? 0);
       const modelsTxt = modelCount === 1 ? "1 model" : `${modelCount} models`;
       const meta = `${rCalls} \u00b7 ${modelsTxt} \u00b7 ${rCachePct}% cached \u00b7 avg ${formatLatencyMs(row.avg_latency_ms)}`;
 
       const item = el("div");
       const top = el("div", "bk-row-top");
       top.append(
-        el("span", "bk-name", formatProviderFullName(row.key, row.source)),
+        el("span", "bk-name", label),
         el("span", "bk-val num", rightVal),
       );
 
       const bbar = el("div", "bk-bar");
       const fill = el("div", "bk-bar-fill");
-      fill.style.width = `${clampedPct}%`;
+      fill.style.width = `${ranked.barPct}%`;
       bbar.append(fill);
 
       item.append(top, bbar, el("div", "bk-meta num", meta));

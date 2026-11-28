@@ -1135,13 +1135,145 @@ describe("buildMonitorView empty states & active mixed session", () => {
     const cards = host.querySelectorAll(".card");
     const rowTags = cards[1].querySelectorAll(".bk-name .tag").map((el) => el.textContent);
     const rowNames = cards[1].querySelectorAll(".bk-name .bk-name-text").map((el) => el.textContent);
-    assert.deepEqual(rowTags, ["Antigravity", "AI Studio", "OpenAI Codex", "Antigravity"]);
+    const rowVals = cards[1].querySelectorAll(".bk-val").map((el) => el.textContent);
+    const rowWidths = cards[1].querySelectorAll(".bk-bar .bk-bar-fill").map((el) => el.style.width);
+    assert.deepEqual(rowTags, ["AI Studio", "Antigravity", "OpenAI Codex", "Antigravity"]);
     assert.deepEqual(rowNames, [
-      "Gemini 4 Hydrogen",
       "Gemini 4 Neon",
+      "Gemini 4 Hydrogen",
       "GPT-6.2 Sol",
       "Gemini 5 Nova (High)",
     ]);
+    assert.deepEqual(rowVals, [
+      "\u2248 $7.95 \u00b7 83%",
+      "\u2248 $1.57 \u00b7 16%",
+      "\u2248 $0.07 \u00b7 1%",
+      "1.1K",
+    ]);
+    assert.deepEqual(rowWidths, ["83%", "16%", "1%", "0%"]);
+  });
+
+  it("sorts Monitor Usage by model by cost desc, keeps unpriced rows last with 0% bar, preserves topModel when recent_calls is empty, and never mutates stats.by_model", () => {
+    const base = loadActiveSnapshot();
+    const frozenByModel = Object.freeze([
+      Object.freeze({
+        provider: "antigravity",
+        source: "builtin",
+        model: "antigravity-builtin",
+        requests: 40,
+        input_tokens: 50_000_000,
+        cached_tokens: 0,
+        output_tokens: 200_000,
+        reasoning_tokens: 0,
+        total_latency_ms: 10_000,
+      }),
+      Object.freeze({
+        provider: "gemini",
+        source: "proxy",
+        model: "gemini-4-hydrogen",
+        requests: 20,
+        input_tokens: 10_000_000,
+        cached_tokens: 9_000_000,
+        output_tokens: 10_000,
+        reasoning_tokens: 0,
+        total_latency_ms: 5_000,
+      }),
+      Object.freeze({
+        provider: "gemini",
+        source: "proxy",
+        model: "gemini-4-carbon",
+        requests: 5,
+        input_tokens: 1_000_000,
+        cached_tokens: 0,
+        output_tokens: 50_000,
+        reasoning_tokens: 250_000,
+        total_latency_ms: 3_000,
+      }),
+    ]);
+
+    const snap: SettingsSnapshot = {
+      ...base,
+      stats: {
+        ...base.stats!,
+        recent_calls: [],
+        by_model: frozenByModel as unknown as SettingsSnapshot["stats"] extends infer S
+          ? S extends { by_model: infer M }
+            ? M
+            : never
+          : never,
+      },
+    };
+
+    const host = env.document.createElement("div");
+    host.append(buildMonitorView(makeState({ snapshot: snap })) as unknown as FakeElement);
+    const cards = host.querySelectorAll(".card");
+
+    // Live Session Card topModel fallback still uses backend by_model[0] (unmutated)
+    assert.equal(cards[0].querySelector("h2.mon-model-name")?.textContent, "Antigravity Built-in");
+    assert.equal(frozenByModel[0].model, "antigravity-builtin");
+
+    // Usage by model sorts priced rows by billed cost (incl. reasoning_tokens) desc, then unpriced with 0% bar & plain token count
+    const rowNames = cards[1].querySelectorAll(".bk-name .bk-name-text").map((el) => el.textContent);
+    const rowVals = cards[1].querySelectorAll(".bk-val").map((el) => el.textContent);
+    const rowWidths = cards[1].querySelectorAll(".bk-bar .bk-bar-fill").map((el) => el.style.width);
+    assert.deepEqual(rowNames, ["Gemini 4 Carbon", "Gemini 4 Hydrogen", "Antigravity Built-in"]);
+    assert.ok(rowVals[0].startsWith("\u2248 $10.00 \u00b7 "));
+    assert.ok(rowVals[1].startsWith("\u2248 $2.25 \u00b7 "));
+    assert.equal(rowVals[2], "50.2M");
+    assert.equal(rowVals[2].includes("%"), false);
+    assert.deepEqual(rowWidths, ["82%", "18%", "0%"]);
+
+    // All-unpriced multi-model session falls back to totalTokens (input + output) desc with token-share %
+    const allUnpricedSnap: SettingsSnapshot = {
+      ...base,
+      stats: {
+        ...base.stats!,
+        recent_calls: [],
+        by_model: [
+          {
+            provider: "antigravity",
+            source: "builtin",
+            model: "unpriced-a",
+            model_display_name: "Unpriced A",
+            requests: 4,
+            input_tokens: 400_000,
+            cached_tokens: 0,
+            output_tokens: 100_000,
+            reasoning_tokens: 0,
+            total_latency_ms: 800,
+          },
+          {
+            provider: "antigravity",
+            source: "builtin",
+            model: "unpriced-b",
+            model_display_name: "Unpriced B",
+            requests: 2,
+            input_tokens: 300_000,
+            cached_tokens: 0,
+            output_tokens: 1_200_000,
+            reasoning_tokens: 0,
+            total_latency_ms: 500,
+          },
+        ],
+      },
+    };
+    const allUnpricedHost = env.document.createElement("div");
+    allUnpricedHost.append(
+      buildMonitorView(makeState({ snapshot: allUnpricedSnap })) as unknown as FakeElement,
+    );
+    const allUnpricedCard = allUnpricedHost.querySelectorAll(".card")[1];
+    assert.deepEqual(
+      allUnpricedCard.querySelectorAll(".bk-name .bk-name-text").map((el) => el.textContent),
+      ["Unpriced B", "Unpriced A"],
+    );
+    assert.deepEqual(
+      allUnpricedCard.querySelectorAll(".bk-val").map((el) => el.textContent),
+      ["1.5M \u00b7 75%", "500K \u00b7 25%"],
+    );
+    assert.deepEqual(
+      allUnpricedCard.querySelectorAll(".bk-bar .bk-bar-fill").map((el) => el.style.width),
+      ["75%", "25%"],
+    );
   });
 
   it("scales Latest prompt hero and bar to live compaction window with fallback, overflow, and zero-token guards", () => {
@@ -1587,6 +1719,10 @@ describe("buildMonitorView empty states & active mixed session", () => {
     const mixedMetas = mixedCard.querySelectorAll(".bk-meta").map((m) => m.textContent);
     assert.ok(mixedMetas[0].startsWith("68 calls (18 main \u00b7 50 sub-agents) \u00b7 "));
     assert.ok(mixedMetas[1].startsWith("2 calls (1 main \u00b7 1 sub-agent) \u00b7 "));
+    // Unpriced row in mixed session gets 0% bar (no spurious token segments) and plain token label
+    assert.equal(mixedBars[1].querySelectorAll(".bk-bar-fill, .bk-bar-sub").length, 0);
+    const mixedVals = mixedCard.querySelectorAll(".bk-val").map((v) => v.textContent);
+    assert.equal(mixedVals[1], "101K");
 
     // Unpriced-only mixed session splits by token share (50% / 50% of 100%)
     const unpricedMixedSnap: SettingsSnapshot = {
@@ -1768,6 +1904,381 @@ describe("buildUsageView filters, states & breakdowns", () => {
     assert.deepEqual(
       vertexHost.querySelectorAll(".breakdown-list .bk-name").map((n) => n.textContent),
       ["Vertex Claude", "Vertex OpenAI"],
+    );
+  });
+
+  it("sorts Usage Provider and Model breakdowns by cost desc in $ mode, total tokens desc in Tokens mode, and handles mixed/unpriced/missing/frozen edge cases", () => {
+    const base = loadUsage7d();
+    const { actions } = makeActions();
+
+    // 1. Screenshot cost-vs-token inversion + reasoning_tokens + missing-in-by_model provider + immutability
+    const byModel = Object.freeze([
+      // Antigravity: highest input_tokens (100M), 83% cached, cheaper Hydrogen model -> ~$35.33
+      Object.freeze({
+        key: "gemini-4-hydrogen",
+        provider: "antigravity",
+        source: "builtin",
+        model_count: null,
+        requests: 6709,
+        input_tokens: 100_000_000,
+        cached_tokens: 83_000_000,
+        output_tokens: 500_000,
+        reasoning_tokens: 0,
+        avg_latency_ms: 420,
+      }),
+      // Google AI Studio: lower input_tokens (40M), 46% cached, Carbon model + reasoning -> ~$121.08
+      Object.freeze({
+        key: "gemini-4-carbon",
+        provider: "gemini",
+        source: "proxy",
+        model_count: null,
+        requests: 2660,
+        input_tokens: 40_000_000,
+        cached_tokens: 18_400_000,
+        output_tokens: 1_000_000,
+        reasoning_tokens: 550_000,
+        avg_latency_ms: 850,
+      }),
+      // OpenAI Codex: low input (10M), 94% cached, GPT-6.2 Sol -> ~$2.64
+      Object.freeze({
+        key: "gpt-6.2-sol",
+        provider: "openai-codex",
+        source: "proxy",
+        model_count: null,
+        requests: 427,
+        input_tokens: 10_000_000,
+        cached_tokens: 9_400_000,
+        output_tokens: 50_000,
+        reasoning_tokens: 0,
+        avg_latency_ms: 510,
+      }),
+      // Unpriced model with huge tokens (60M in + 50M out = 110M total) -> sorts last in $ with 0% bar, first in Tokens!
+      Object.freeze({
+        key: "custom-unpriced-v1",
+        provider: "custom",
+        source: "proxy",
+        model_count: null,
+        requests: 12,
+        input_tokens: 60_000_000,
+        cached_tokens: 0,
+        output_tokens: 50_000_000,
+        reasoning_tokens: 0,
+        avg_latency_ms: 300,
+      }),
+      // Priced $0.00 row (0 tokens) -> sorts before unpriced in $ mode with 0% bar
+      Object.freeze({
+        key: "gemini-3.8-flash",
+        provider: "gemini",
+        source: "direct",
+        model_count: null,
+        requests: 1,
+        input_tokens: 0,
+        cached_tokens: 0,
+        output_tokens: 0,
+        reasoning_tokens: 0,
+        avg_latency_ms: 100,
+      }),
+    ]);
+
+    const byProvider = Object.freeze([
+      Object.freeze({
+        key: "antigravity",
+        provider: "antigravity",
+        source: null,
+        model_count: 6,
+        requests: 6709,
+        input_tokens: 100_000_000,
+        cached_tokens: 83_000_000,
+        output_tokens: 500_000,
+        reasoning_tokens: 0,
+        avg_latency_ms: 420,
+      }),
+      Object.freeze({
+        key: "custom",
+        provider: "custom",
+        source: null,
+        model_count: 1,
+        requests: 12,
+        input_tokens: 60_000_000,
+        cached_tokens: 0,
+        output_tokens: 50_000_000,
+        reasoning_tokens: 0,
+        avg_latency_ms: 300,
+      }),
+      Object.freeze({
+        key: "gemini",
+        provider: "gemini",
+        source: null,
+        model_count: 2,
+        requests: 2661,
+        input_tokens: 40_000_000,
+        cached_tokens: 18_400_000,
+        output_tokens: 1_000_000,
+        reasoning_tokens: 550_000,
+        avg_latency_ms: 850,
+      }),
+      Object.freeze({
+        key: "openai-codex",
+        provider: "openai-codex",
+        source: null,
+        model_count: 2,
+        requests: 427,
+        input_tokens: 10_000_000,
+        cached_tokens: 9_400_000,
+        output_tokens: 50_000,
+        reasoning_tokens: 0,
+        avg_latency_ms: 510,
+      }),
+      // Provider absent from by_model (e.g., MAX_BREAKDOWN_MODELS truncation)
+      Object.freeze({
+        key: "truncated-prov",
+        provider: "truncated-prov",
+        source: null,
+        model_count: 1,
+        requests: 9,
+        input_tokens: 5_000_000,
+        cached_tokens: 0,
+        output_tokens: 1_000_000,
+        reasoning_tokens: 0,
+        avg_latency_ms: 200,
+      }),
+    ]);
+
+    const summary: UsageSummary = {
+      ...base,
+      by_model: byModel as unknown as UsageSummary["by_model"],
+      by_provider: byProvider as unknown as UsageSummary["by_provider"],
+    };
+
+    // Provider in $ mode: Google AI Studio -> Antigravity -> OpenAI Codex -> Custom (unpriced, 0%) -> Truncated-prov (missing, 0%)
+    const provUsdHost = env.document.createElement("div");
+    provUsdHost.append(
+      buildUsageView(
+        makeState({ usageRange: "7d", usageUnit: "usd", usageGroup: "provider", usageSummary: summary }),
+        actions,
+      ) as unknown as FakeElement,
+    );
+    assert.deepEqual(
+      provUsdHost.querySelectorAll(".breakdown-list .bk-name").map((n) => n.textContent),
+      ["Google AI Studio", "Antigravity", "OpenAI Codex", "Custom", "Truncated-prov"],
+    );
+    const provUsdVals = provUsdHost.querySelectorAll(".breakdown-list .bk-val").map((v) => v.textContent);
+    const provUsdWidths = provUsdHost
+      .querySelectorAll(".breakdown-list .bk-bar-fill")
+      .map((f) => Number.parseInt(f.style.width, 10));
+    assert.ok(provUsdVals[0].startsWith("\u2248 $"));
+    assert.ok(provUsdVals[1].startsWith("\u2248 $"));
+    assert.ok(provUsdVals[2].startsWith("\u2248 $"));
+    assert.equal(provUsdVals[3], "\u2014");
+    assert.equal(provUsdVals[4], "\u2014");
+    assert.equal(provUsdWidths[0], 100);
+    assert.ok(provUsdWidths[1] > provUsdWidths[2] && provUsdWidths[2] > 0);
+    assert.equal(provUsdWidths[3], 0);
+    assert.equal(provUsdWidths[4], 0);
+    // Input arrays were never mutated
+    assert.equal(byProvider[0].provider, "antigravity");
+
+    // Provider in Tokens mode: Custom (60M+50M=110M) beats Antigravity (100.5M) despite lower input_tokens
+    const provTokHost = env.document.createElement("div");
+    provTokHost.append(
+      buildUsageView(
+        makeState({ usageRange: "7d", usageUnit: "tok", usageGroup: "provider", usageSummary: summary }),
+        actions,
+      ) as unknown as FakeElement,
+    );
+    assert.deepEqual(
+      provTokHost.querySelectorAll(".breakdown-list .bk-name").map((n) => n.textContent),
+      ["Custom", "Antigravity", "Google AI Studio", "OpenAI Codex", "Truncated-prov"],
+    );
+    assert.equal(
+      provTokHost.querySelectorAll(".breakdown-list .bk-bar-fill")[0]?.style.width,
+      "100%",
+    );
+
+    // Model in $ mode: Carbon -> Hydrogen -> GPT-6.2 Sol -> 3.8 Flash ($0.00, 0%) -> custom-unpriced-v1 (—, 0%)
+    const modUsdHost = env.document.createElement("div");
+    modUsdHost.append(
+      buildUsageView(
+        makeState({ usageRange: "7d", usageUnit: "usd", usageGroup: "model", usageSummary: summary }),
+        actions,
+      ) as unknown as FakeElement,
+    );
+    assert.deepEqual(
+      modUsdHost.querySelectorAll(".breakdown-list .bk-name-text").map((n) => n.textContent),
+      ["Gemini 4 Carbon", "Gemini 4 Hydrogen", "GPT-6.2 Sol", "Gemini 3.8 Flash", "custom-unpriced-v1"],
+    );
+    const modUsdVals = modUsdHost.querySelectorAll(".breakdown-list .bk-val").map((v) => v.textContent);
+    const modUsdWidths = modUsdHost
+      .querySelectorAll(".breakdown-list .bk-bar-fill")
+      .map((f) => f.style.width);
+    assert.equal(modUsdVals[3], "\u2248 $0.00");
+    assert.equal(modUsdVals[4], "\u2014");
+    assert.equal(modUsdWidths[0], "100%");
+    assert.equal(modUsdWidths[3], "0%");
+    assert.equal(modUsdWidths[4], "0%");
+    assert.equal(byModel[0].key, "gemini-4-hydrogen");
+
+    // Model in Tokens mode: custom-unpriced-v1 (110M) -> Hydrogen (100.5M) -> Carbon (41M; reasoning excluded from display/Tokens sort) -> Sol -> 3.8 Flash
+    const modTokHost = env.document.createElement("div");
+    modTokHost.append(
+      buildUsageView(
+        makeState({ usageRange: "7d", usageUnit: "tok", usageGroup: "model", usageSummary: summary }),
+        actions,
+      ) as unknown as FakeElement,
+    );
+    assert.deepEqual(
+      modTokHost.querySelectorAll(".breakdown-list .bk-name-text").map((n) => n.textContent),
+      ["custom-unpriced-v1", "Gemini 4 Hydrogen", "Gemini 4 Carbon", "GPT-6.2 Sol", "Gemini 3.8 Flash"],
+    );
+    assert.equal(
+      modTokHost.querySelectorAll(".breakdown-list .bk-bar-fill")[0]?.style.width,
+      "100%",
+    );
+
+    // All-unpriced Usage summary in $ mode falls back to token-scaled bars (matching daily chart)
+    const allUnpriced: UsageSummary = {
+      ...base,
+      by_model: [
+        {
+          key: "unknown-small",
+          provider: "antigravity",
+          source: "builtin",
+          model_count: null,
+          requests: 2,
+          input_tokens: 400_000,
+          cached_tokens: 0,
+          output_tokens: 100_000,
+          reasoning_tokens: 0,
+          avg_latency_ms: 200,
+        },
+        {
+          key: "unknown-large",
+          provider: "custom",
+          source: "proxy",
+          model_count: null,
+          requests: 3,
+          input_tokens: 200_000,
+          cached_tokens: 0,
+          output_tokens: 800_000,
+          reasoning_tokens: 0,
+          avg_latency_ms: 250,
+        },
+      ],
+      by_provider: [
+        {
+          key: "antigravity",
+          provider: "antigravity",
+          source: null,
+          model_count: 1,
+          requests: 2,
+          input_tokens: 400_000,
+          cached_tokens: 0,
+          output_tokens: 100_000,
+          reasoning_tokens: 0,
+          avg_latency_ms: 200,
+        },
+        {
+          key: "custom",
+          provider: "custom",
+          source: null,
+          model_count: 1,
+          requests: 3,
+          input_tokens: 200_000,
+          cached_tokens: 0,
+          output_tokens: 800_000,
+          reasoning_tokens: 0,
+          avg_latency_ms: 250,
+        },
+      ],
+    };
+    const allUnpricedModHost = env.document.createElement("div");
+    allUnpricedModHost.append(
+      buildUsageView(
+        makeState({ usageRange: "7d", usageUnit: "usd", usageGroup: "model", usageSummary: allUnpriced }),
+        actions,
+      ) as unknown as FakeElement,
+    );
+    assert.deepEqual(
+      allUnpricedModHost.querySelectorAll(".breakdown-list .bk-name-text").map((n) => n.textContent),
+      ["unknown-large", "unknown-small"],
+    );
+    assert.deepEqual(
+      allUnpricedModHost.querySelectorAll(".breakdown-list .bk-val").map((v) => v.textContent),
+      ["\u2014", "\u2014"],
+    );
+    assert.deepEqual(
+      allUnpricedModHost.querySelectorAll(".breakdown-list .bk-bar-fill").map((f) => f.style.width),
+      ["100%", "50%"],
+    );
+
+    const allUnpricedProvHost = env.document.createElement("div");
+    allUnpricedProvHost.append(
+      buildUsageView(
+        makeState({ usageRange: "7d", usageUnit: "usd", usageGroup: "provider", usageSummary: allUnpriced }),
+        actions,
+      ) as unknown as FakeElement,
+    );
+    assert.deepEqual(
+      allUnpricedProvHost.querySelectorAll(".breakdown-list .bk-name").map((n) => n.textContent),
+      ["Custom", "Antigravity"],
+    );
+    assert.deepEqual(
+      allUnpricedProvHost.querySelectorAll(".breakdown-list .bk-bar-fill").map((f) => f.style.width),
+      ["100%", "50%"],
+    );
+
+    // Same model across providers/sources with exact cost tie -> deterministic order
+    const tiedSummary: UsageSummary = {
+      ...base,
+      by_model: [
+        {
+          key: "gemini-4-carbon",
+          provider: "gemini",
+          source: "proxy",
+          model_count: null,
+          requests: 2,
+          input_tokens: 1_000_000,
+          cached_tokens: 0,
+          output_tokens: 100_000,
+          reasoning_tokens: 0,
+          avg_latency_ms: 400,
+        },
+        {
+          key: "gemini-4-carbon",
+          provider: "gemini",
+          source: "direct",
+          model_count: null,
+          requests: 2,
+          input_tokens: 1_000_000,
+          cached_tokens: 0,
+          output_tokens: 100_000,
+          reasoning_tokens: 0,
+          avg_latency_ms: 400,
+        },
+        {
+          key: "gemini-4-carbon",
+          provider: "antigravity",
+          source: "builtin",
+          model_count: null,
+          requests: 2,
+          input_tokens: 1_000_000,
+          cached_tokens: 0,
+          output_tokens: 100_000,
+          reasoning_tokens: 0,
+          avg_latency_ms: 400,
+        },
+      ],
+    };
+    const tiedHost = env.document.createElement("div");
+    tiedHost.append(
+      buildUsageView(
+        makeState({ usageRange: "7d", usageUnit: "usd", usageGroup: "model", usageSummary: tiedSummary }),
+        actions,
+      ) as unknown as FakeElement,
+    );
+    assert.deepEqual(
+      tiedHost.querySelectorAll(".breakdown-list .bk-name .tag").map((t) => t.textContent),
+      ["Antigravity", "AI Studio (Direct)", "AI Studio"],
     );
   });
 });
