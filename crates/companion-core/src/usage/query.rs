@@ -832,7 +832,7 @@ mod tests {
         let mut ls_offset = make_event(
             "2026-05-15T11:00:00.456-07:00",
             "ls:conv_q2:2:0",
-            "vertex_claude",
+            "antigravity",
             "builtin",
             "claude-sonnet-4-6",
             2000,
@@ -866,5 +866,134 @@ mod tests {
         assert_eq!(s7d.totals.requests, 2);
         let s30d = query_usage_summary_at(tmp.path(), UsageRange::Days30, now).expect("30d");
         assert_eq!(s30d.totals.requests, 2);
+    }
+
+    #[test]
+    fn query_by_model_and_provider_groups_all_builtin_models_under_antigravity_separately_from_proxy()
+     {
+        let tmp = TempDir::new().expect("tempdir");
+        let sink = SqliteUsageSink::new(tmp.path()).expect("sink");
+        let now = parse_utc("2026-05-15T18:00:00Z");
+
+        let events = vec![
+            make_event(
+                "2026-05-15T10:00:00Z",
+                "req-ag-gemini",
+                "antigravity",
+                "builtin",
+                "gemini-4-neon",
+                1000,
+                500,
+                100,
+                0,
+                200,
+            ),
+            make_event(
+                "2026-05-15T10:01:00Z",
+                "req-ag-claude",
+                "antigravity",
+                "builtin",
+                "claude-sonnet-5-5",
+                2000,
+                1500,
+                200,
+                0,
+                300,
+            ),
+            make_event(
+                "2026-05-15T10:02:00Z",
+                "req-ag-openai",
+                "antigravity",
+                "builtin",
+                "gpt-5.2",
+                500,
+                100,
+                50,
+                0,
+                250,
+            ),
+            make_event(
+                "2026-05-15T10:03:00Z",
+                "req-proxy-gemini",
+                "gemini",
+                "proxy",
+                "gemini-4-neon",
+                1200,
+                600,
+                120,
+                0,
+                180,
+            ),
+            make_event(
+                "2026-05-15T10:04:00Z",
+                "req-proxy-codex",
+                "openai-codex",
+                "proxy",
+                "gpt-6.2-sol",
+                800,
+                200,
+                80,
+                0,
+                220,
+            ),
+        ];
+        sink.record_batch_checked(&events, None).expect("record");
+
+        let summary = query_usage_summary_at(tmp.path(), UsageRange::Today, now).expect("summary");
+
+        // By provider: single "antigravity" row with all 3 built-in models, plus separate proxy rows.
+        assert_eq!(summary.by_provider.len(), 3);
+        let ag_prov = summary
+            .by_provider
+            .iter()
+            .find(|r| r.provider == "antigravity")
+            .expect("antigravity provider row");
+        assert_eq!(ag_prov.model_count, Some(3));
+        assert_eq!(ag_prov.requests, 3);
+        assert_eq!(ag_prov.input_tokens, 3500);
+
+        let gem_prov = summary
+            .by_provider
+            .iter()
+            .find(|r| r.provider == "gemini")
+            .expect("gemini provider row");
+        assert_eq!(gem_prov.model_count, Some(1));
+        assert_eq!(gem_prov.requests, 1);
+
+        let codex_prov = summary
+            .by_provider
+            .iter()
+            .find(|r| r.provider == "openai-codex")
+            .expect("openai-codex provider row");
+        assert_eq!(codex_prov.model_count, Some(1));
+        assert_eq!(codex_prov.requests, 1);
+
+        // By model: 5 distinct (provider, source, model) rows, keeping builtin vs proxy gemini-4-neon separate.
+        assert_eq!(summary.by_model.len(), 5);
+        assert!(summary.by_model.iter().any(|r| {
+            r.provider == "antigravity"
+                && r.source.as_deref() == Some("builtin")
+                && r.key == "claude-sonnet-5-5"
+        }));
+        assert!(summary.by_model.iter().any(|r| {
+            r.provider == "antigravity"
+                && r.source.as_deref() == Some("builtin")
+                && r.key == "gpt-5.2"
+        }));
+        assert!(summary.by_model.iter().any(|r| {
+            r.provider == "antigravity"
+                && r.source.as_deref() == Some("builtin")
+                && r.key == "gemini-4-neon"
+        }));
+        assert!(summary.by_model.iter().any(|r| {
+            r.provider == "gemini"
+                && r.source.as_deref() == Some("proxy")
+                && r.key == "gemini-4-neon"
+        }));
+        assert!(summary.by_model.iter().any(|r| {
+            r.provider == "openai-codex"
+                && r.source.as_deref() == Some("proxy")
+                && r.key == "gpt-6.2-sol"
+        }));
     }
 }
