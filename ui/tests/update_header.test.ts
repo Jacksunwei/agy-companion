@@ -13,10 +13,12 @@ import {
   type UpdateStatusSnapshot,
 } from "../src/types.ts";
 import {
+  RELOAD_PILL_AUTO_DISMISS_MS,
   UPGRADE_DISCONNECT_GRACE_MS,
   UPGRADE_POLL_INTERVAL_MS,
   createUpdateHeaderController,
   createUpgradePoller,
+  type UpdateHeaderOptions,
 } from "../src/update_header.ts";
 import { FakeElement, FakeEvent, installFakeDom, type FakeDomEnv } from "./fake_dom.ts";
 
@@ -175,7 +177,7 @@ describe("createUpdateHeaderController header pills & popovers", () => {
     env.teardown();
   });
 
-  function mountHeader() {
+  function mountHeader(options?: UpdateHeaderOptions) {
     const root = document.createElement("div") as unknown as HTMLElement;
     const brand = document.createElement("div") as unknown as HTMLElement;
     root.append(brand);
@@ -186,20 +188,25 @@ describe("createUpdateHeaderController header pills & popovers", () => {
     let reloadCalls = 0;
     const toasts: string[] = [];
 
-    const ctrl = createUpdateHeaderController(brand, root, {
-      onCheckUpdate: () => {
-        checkCalls += 1;
+    const ctrl = createUpdateHeaderController(
+      brand,
+      root,
+      {
+        onCheckUpdate: () => {
+          checkCalls += 1;
+        },
+        onStartUpgrade: () => {
+          upgradeCalls += 1;
+        },
+        onReloadPanel: () => {
+          reloadCalls += 1;
+        },
+        onToast: (msg) => {
+          toasts.push(msg);
+        },
       },
-      onStartUpgrade: () => {
-        upgradeCalls += 1;
-      },
-      onReloadPanel: () => {
-        reloadCalls += 1;
-      },
-      onToast: (msg) => {
-        toasts.push(msg);
-      },
-    });
+      options,
+    );
 
     return {
       ctrl,
@@ -498,6 +505,245 @@ describe("createUpdateHeaderController header pills & popovers", () => {
       optimisticUpdate: null,
     });
     assert.equal(h.ctrl.upgradePopover.querySelector(".hdr-pop-act-row button"), null);
+    h.ctrl.destroy();
+  });
+
+  it("hides Unix Reload panel immediately on fresh mount when binary_version >= latest_version", () => {
+    const h = mountHeader();
+    h.ctrl.update({
+      connected: true,
+      standalone: false,
+      snapshot: loadActiveSnapshot({
+        platform: "macos",
+        binary_version: "0.1.1",
+        update: makeUpdate({
+          state: "upgraded",
+          current_version: "0.1.1",
+          latest_version: "0.1.1",
+        }),
+      }),
+      checkingUpdate: false,
+      holdingUpgrading: false,
+      optimisticUpdate: null,
+    });
+
+    assert.equal(h.ctrl.upgradeBtn.hidden, true);
+    assert.equal(h.ctrl.upgradeBtn.textContent, "");
+    assert.match(h.ctrl.versionPopover.textContent ?? "", /Up to date/);
+    assert.doesNotMatch(h.ctrl.versionPopover.textContent ?? "", /Updated to/);
+    h.ctrl.destroy();
+  });
+
+  it("auto-dismisses Unix Reload panel after RELOAD_PILL_AUTO_DISMISS_MS, stays hidden across polls, and re-arms on new upgrade", () => {
+    let now = 1_000_000;
+    let nextId = 1;
+    const timers = new Map<number, { at: number; cb: () => void }>();
+    const scheduleFn = (cb: () => void, ms: number) => {
+      const id = nextId++;
+      timers.set(id, { at: now + ms, cb });
+      return id;
+    };
+    const clearFn = (id: number) => {
+      timers.delete(id);
+    };
+    const advance = (ms: number) => {
+      now += ms;
+      for (const [id, entry] of Array.from(timers.entries())) {
+        if (entry.at <= now) {
+          timers.delete(id);
+          entry.cb();
+        }
+      }
+    };
+
+    const h = mountHeader({ scheduleFn, clearFn });
+
+    // Panel initially opened on vOld (0.1.0)
+    h.ctrl.update({
+      connected: true,
+      standalone: false,
+      snapshot: loadActiveSnapshot({
+        platform: "macos",
+        binary_version: "0.1.0",
+        update: makeUpdate({
+          state: "up_to_date",
+          current_version: "0.1.0",
+          latest_version: "0.1.0",
+        }),
+      }),
+      checkingUpdate: false,
+      holdingUpgrading: false,
+      optimisticUpdate: null,
+    });
+    assert.equal(h.ctrl.upgradeBtn.hidden, true);
+
+    // Sidecar upgrades to 0.1.1 -> already-open vOld tab sees state: "upgraded"
+    const upgradedSnap = loadActiveSnapshot({
+      platform: "macos",
+      binary_version: "0.1.1",
+      update: makeUpdate({
+        state: "upgraded",
+        current_version: "0.1.1",
+        latest_version: "0.1.1",
+      }),
+    });
+    h.ctrl.update({
+      connected: true,
+      standalone: false,
+      snapshot: upgradedSnap,
+      checkingUpdate: false,
+      holdingUpgrading: false,
+      optimisticUpdate: null,
+    });
+    assert.equal(h.ctrl.upgradeBtn.hidden, false);
+    assert.equal(h.ctrl.upgradeBtn.textContent, "\u2713 Reload panel");
+    assert.equal(timers.size, 1);
+
+    // Still visible just before timeout
+    advance(RELOAD_PILL_AUTO_DISMISS_MS - 1);
+    assert.equal(h.ctrl.upgradeBtn.hidden, false);
+
+    // Auto-dismisses at RELOAD_PILL_AUTO_DISMISS_MS
+    advance(1);
+    assert.equal(h.ctrl.upgradeBtn.hidden, true);
+    assert.equal(timers.size, 0);
+
+    // Stays hidden on subsequent update() polls with state: "upgraded"
+    h.ctrl.update({
+      connected: true,
+      standalone: false,
+      snapshot: upgradedSnap,
+      checkingUpdate: false,
+      holdingUpgrading: false,
+      optimisticUpdate: null,
+    });
+    assert.equal(h.ctrl.upgradeBtn.hidden, true);
+    assert.equal(timers.size, 0);
+
+    // Leaving "upgraded" and entering a new upgrade cycle re-arms the pill + timer
+    h.ctrl.update({
+      connected: true,
+      standalone: false,
+      snapshot: loadActiveSnapshot({
+        platform: "macos",
+        binary_version: "0.1.1",
+        update: makeUpdate({
+          state: "available",
+          current_version: "0.1.1",
+          latest_version: "0.1.2",
+        }),
+      }),
+      checkingUpdate: false,
+      holdingUpgrading: false,
+      optimisticUpdate: null,
+    });
+    assert.equal(h.ctrl.upgradeBtn.hidden, false);
+    assert.equal(h.ctrl.upgradeBtn.textContent, "\u2191 Upgrade to 0.1.2");
+
+    h.ctrl.update({
+      connected: true,
+      standalone: false,
+      snapshot: loadActiveSnapshot({
+        platform: "macos",
+        binary_version: "0.1.2",
+        update: makeUpdate({
+          state: "upgraded",
+          current_version: "0.1.2",
+          latest_version: "0.1.2",
+        }),
+      }),
+      checkingUpdate: false,
+      holdingUpgrading: false,
+      optimisticUpdate: null,
+    });
+    assert.equal(h.ctrl.upgradeBtn.hidden, false);
+    assert.equal(h.ctrl.upgradeBtn.textContent, "\u2713 Reload panel");
+    assert.equal(timers.size, 1);
+
+    h.ctrl.destroy();
+    assert.equal(timers.size, 0);
+  });
+
+  it("cancels pending auto-dismiss timer cleanly on destroy()", () => {
+    let nextId = 1;
+    const timers = new Map<number, () => void>();
+    const cleared: number[] = [];
+
+    const h = mountHeader({
+      scheduleFn: (cb) => {
+        const id = nextId++;
+        timers.set(id, cb);
+        return id;
+      },
+      clearFn: (id) => {
+        cleared.push(id);
+        timers.delete(id);
+      },
+    });
+
+    h.ctrl.update({
+      connected: true,
+      standalone: false,
+      snapshot: loadActiveSnapshot({
+        platform: "linux",
+        binary_version: "0.1.0",
+        update: makeUpdate({
+          state: "upgraded",
+          current_version: "0.1.0",
+          latest_version: "0.1.1",
+        }),
+      }),
+      checkingUpdate: false,
+      holdingUpgrading: false,
+      optimisticUpdate: null,
+    });
+    assert.equal(timers.size, 1);
+
+    h.ctrl.destroy();
+    assert.equal(timers.size, 0);
+    assert.equal(cleared.length, 1);
+  });
+
+  it("keeps Windows Updated pill visible without auto-dismissing when binary_version < latest_version", () => {
+    let now = 1_000_000;
+    let nextId = 1;
+    const timers = new Map<number, { at: number; cb: () => void }>();
+
+    const h = mountHeader({
+      scheduleFn: (cb, ms) => {
+        const id = nextId++;
+        timers.set(id, { at: now + ms, cb });
+        return id;
+      },
+      clearFn: (id) => {
+        timers.delete(id);
+      },
+    });
+
+    h.ctrl.update({
+      connected: true,
+      standalone: false,
+      snapshot: loadActiveSnapshot({
+        platform: "windows",
+        binary_version: "0.1.3",
+        update: makeUpdate({
+          state: "upgraded",
+          current_version: "0.1.3",
+          latest_version: "0.2.0",
+        }),
+      }),
+      checkingUpdate: false,
+      holdingUpgrading: false,
+      optimisticUpdate: null,
+    });
+
+    assert.equal(h.ctrl.upgradeBtn.hidden, false);
+    assert.equal(h.ctrl.upgradeBtn.textContent, "\u2713 Updated to 0.2.0");
+    assert.equal(timers.size, 0);
+
+    now += RELOAD_PILL_AUTO_DISMISS_MS * 2;
+    assert.equal(h.ctrl.upgradeBtn.hidden, false);
+    assert.equal(h.ctrl.upgradeBtn.textContent, "\u2713 Updated to 0.2.0");
     h.ctrl.destroy();
   });
 });

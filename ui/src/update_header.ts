@@ -1,4 +1,5 @@
 import { copyTextWithFallback, el, supportsNativePopover } from "./dom.ts";
+import { createAutoDismissTimer } from "./state.ts";
 import {
   compareSemVer,
   type AppState,
@@ -9,12 +10,19 @@ import {
 
 export const UPGRADE_POLL_INTERVAL_MS = 2_000;
 export const UPGRADE_DISCONNECT_GRACE_MS = 10_000;
+export const RELOAD_PILL_AUTO_DISMISS_MS = 10_000;
 
 export interface UpdateHeaderActions {
   onCheckUpdate: () => void;
   onStartUpgrade: () => void;
   onReloadPanel: () => void;
   onToast: (message: string) => void;
+}
+
+export interface UpdateHeaderOptions {
+  scheduleFn?: (cb: () => void, ms: number) => number;
+  clearFn?: (id: number) => void;
+  reloadPillAutoDismissMs?: number;
 }
 
 export interface UpdateHeaderRenderState {
@@ -197,6 +205,7 @@ export function createUpdateHeaderController(
   brandEl: HTMLElement,
   rootEl: HTMLElement,
   actions: UpdateHeaderActions,
+  options?: UpdateHeaderOptions,
 ): UpdateHeaderController {
   // Clickable header version pill (replaces static span.hdr-ver)
   const versionBtn = el("button", "hdr-ver");
@@ -251,6 +260,23 @@ export function createUpdateHeaderController(
   let latestRenderState: UpdateHeaderRenderState | null = null;
   let lastEffectiveState: string | null = null;
   let lastUpgradePopoverSig: string | null = null;
+  let initialBinaryVersion: string | null = null;
+  let reloadPillDismissed = false;
+  let reloadTimerArmed = false;
+  let destroyed = false;
+
+  const reloadPillAutoDismissMs =
+    options?.reloadPillAutoDismissMs ?? RELOAD_PILL_AUTO_DISMISS_MS;
+  const reloadDismissTimer = createAutoDismissTimer(
+    options?.scheduleFn,
+    options?.clearFn,
+  );
+
+  const resetReloadDismissState = () => {
+    reloadDismissTimer.cancel();
+    reloadTimerArmed = false;
+    reloadPillDismissed = false;
+  };
 
   function resolveEffectiveUpdate(renderState: UpdateHeaderRenderState): UpdateStatusSnapshot | null {
     const base = renderState.optimisticUpdate ?? renderState.snapshot?.update ?? null;
@@ -385,6 +411,14 @@ export function createUpdateHeaderController(
     upgradePopover.replaceChildren();
   }
 
+  function hideUpgradePill(platform: HostPlatform, canInteract: boolean): void {
+    upgradeBtn.hidden = true;
+    upgradeBtn.replaceChildren();
+    upgradeBtn.title = "";
+    upgPopHandle.close();
+    renderUpgradePopover(null, platform, canInteract);
+  }
+
   function update(renderState: UpdateHeaderRenderState): void {
     latestRenderState = renderState;
     const snap = renderState.snapshot;
@@ -392,10 +426,22 @@ export function createUpdateHeaderController(
     const effective = resolveEffectiveUpdate(renderState);
     const canInteract = renderState.connected && !renderState.standalone;
 
+    const rawBinVer = snap?.binary_version?.trim() || "";
+    if (!initialBinaryVersion && rawBinVer) {
+      initialBinaryVersion = rawBinVer;
+    }
+
     // 1. Version pill
     const verText = snap?.binary_version || effective?.current_version || "";
     versionBtn.textContent = verText;
     versionBtn.hidden = !verText;
+
+    const convergedOnUnix =
+      platform !== "windows" &&
+      effective?.state === "upgraded" &&
+      verText.length > 0 &&
+      initialBinaryVersion === verText &&
+      versionReachedOrExceeded(verText, effective.latest_version);
 
     const channelLabel = effective?.channel ?? null;
     verPopTitle.textContent = verText
@@ -403,7 +449,9 @@ export function createUpdateHeaderController(
         ? `v${verText} \u00b7 ${channelLabel}`
         : `v${verText}`
       : "";
-    verPopStatus.textContent = formatVersionStatusLine(effective);
+    verPopStatus.textContent = convergedOnUnix
+      ? "Up to date"
+      : formatVersionStatusLine(effective);
 
     checkBtn.textContent = renderState.checkingUpdate ? "Checking\u2026" : "Check for updates";
     checkBtn.disabled =
@@ -411,24 +459,29 @@ export function createUpdateHeaderController(
 
     // 2. Contextual Upgrade Pill
     const prevEffectiveState = lastEffectiveState;
-    lastEffectiveState = effective?.state ?? null;
+    lastEffectiveState = convergedOnUnix ? "up_to_date" : (effective?.state ?? null);
+
+    if (
+      !effective ||
+      effective.state !== "upgraded" ||
+      platform === "windows" ||
+      convergedOnUnix
+    ) {
+      resetReloadDismissState();
+    }
 
     if (
       !effective ||
       effective.state === "up_to_date" ||
-      effective.state === "disabled"
+      effective.state === "disabled" ||
+      convergedOnUnix
     ) {
-      upgradeBtn.hidden = true;
-      upgradeBtn.replaceChildren();
-      upgradeBtn.title = "";
-      upgPopHandle.close();
-      renderUpgradePopover(null, platform, canInteract);
+      hideUpgradePill(platform, canInteract);
       return;
     }
 
-    upgradeBtn.hidden = false;
-
     if (effective.state === "available") {
+      upgradeBtn.hidden = false;
       upgradeBtn.className = "hdr-upgrade-pill is-available";
       upgradeBtn.disabled = !canInteract;
       const targetLabel = effective.latest_version
@@ -438,6 +491,7 @@ export function createUpdateHeaderController(
       upgradeBtn.title = effective.fallback_command;
       renderUpgradePopover(effective, platform, canInteract);
     } else if (effective.state === "upgrading") {
+      upgradeBtn.hidden = false;
       upgradeBtn.className = "hdr-upgrade-pill is-upgrading";
       upgradeBtn.disabled = true;
       const spinner = el("span", "hdr-spinner");
@@ -447,9 +501,10 @@ export function createUpdateHeaderController(
       upgPopHandle.close();
       renderUpgradePopover(null, platform, canInteract);
     } else if (effective.state === "upgraded") {
-      upgradeBtn.className = "hdr-upgrade-pill is-upgraded";
-      upgradeBtn.disabled = !canInteract;
       if (platform === "windows") {
+        upgradeBtn.hidden = false;
+        upgradeBtn.className = "hdr-upgrade-pill is-upgraded";
+        upgradeBtn.disabled = !canInteract;
         const label = effective.latest_version
           ? `\u2713 Updated to ${effective.latest_version}`
           : "\u2713 Updated";
@@ -458,13 +513,30 @@ export function createUpdateHeaderController(
           ? `Proxy updated to ${effective.latest_version}`
           : "Proxy updated";
         renderUpgradePopover(effective, platform, canInteract);
+      } else if (reloadPillDismissed) {
+        hideUpgradePill(platform, canInteract);
       } else {
+        upgradeBtn.hidden = false;
+        upgradeBtn.className = "hdr-upgrade-pill is-upgraded";
+        upgradeBtn.disabled = !canInteract;
         upgradeBtn.textContent = "\u2713 Reload panel";
         upgradeBtn.title = "Reload panel to load the updated version";
         upgPopHandle.close();
         renderUpgradePopover(null, platform, canInteract);
+        if (!reloadTimerArmed) {
+          reloadTimerArmed = true;
+          reloadDismissTimer.schedule(reloadPillAutoDismissMs, () => {
+            reloadTimerArmed = false;
+            if (destroyed) return;
+            reloadPillDismissed = true;
+            if (latestRenderState) {
+              update(latestRenderState);
+            }
+          });
+        }
       }
     } else if (effective.state === "failed") {
+      upgradeBtn.hidden = false;
       upgradeBtn.className = "hdr-upgrade-pill is-failed";
       upgradeBtn.disabled = false;
       upgradeBtn.textContent = "! Upgrade failed";
@@ -483,6 +555,8 @@ export function createUpdateHeaderController(
   };
 
   const destroy = () => {
+    destroyed = true;
+    resetReloadDismissState();
     verPopHandle.destroy();
     upgPopHandle.destroy();
     versionBtn.remove();
