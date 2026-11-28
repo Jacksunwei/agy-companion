@@ -116,7 +116,7 @@ Rendered above the active tab's content whenever attention is needed, in strict 
        - `Output`: total session output tokens + `incl. XK think`
      - **Session cost estimate footer:** `This session · est. list price` → `≈ $X.XX` + proportional cost bar (`read from cache` · `output` · `new input`).
   2. **Usage by model Card (current session):**
-     - Ranked list of models used in this session (provider tag, model name, `≈ $X.XX · YY%`, horizontal proportional bar, `N calls · X in (Y% cache) · Z out`).
+     - Ranked list of models used in this session (provider tag, model name, `≈ $X.XX · YY%`, horizontal proportional cost-share bar, `N calls · X in (Y% cache) · Z out`), sorted by estimated USD cost descending (priced rows — including `$0.00` — before unpriced rows; ties break deterministically by total tokens `input + output` descending → calls descending → label/key/provider/source ascending). When a session mixes priced and unpriced models, unpriced rows sort last with a `0%` bar and plain token total (no bogus `%`); when all models in the session are unpriced, bars and `%` shares fall back to total tokens (`input + output`). Sorting never mutates `stats.by_model`, keeping the Live Session Card's `topModel` fallback unchanged.
 
 ### 4.3 Tab 2 — Usage (Historical Analytics via SQLite `usage.db`)
 
@@ -130,7 +130,8 @@ Backed directly by `crates/companion-core/src/usage/sqlite.rs` (`usage_events` t
    - **Stacked daily bar chart** with peak callout (`Peak Nov 23 · ≈ $8.20`) and date axis.
 3. **Breakdown Card:**
    - Segmented switcher (**`Model`** \| **`Provider`**).
-   - Ranked rows with proportional horizontal bars, estimated cost or token total, calls, cache %, and average latency.
+   - Ranked rows with proportional horizontal bars (scaled to the top row), estimated cost or token total, calls, cache %, and average latency.
+   - **Ordering & mixed-priced bar rules:** In **`$`** mode, both Model and Provider breakdowns sort by estimated USD cost descending (priced rows — including `$0.00` — before unpriced `—` rows; ties break by total tokens `input + output` descending → calls descending → label/key/provider/source ascending). When any displayed row is priced, unpriced `—` rows render a `0%` bar rather than mixing a token-scaled bar into a dollar-scaled list; when no displayed rows are priced, bars fall back to total tokens (`input + output`) to match the daily chart. In **`Tokens`** mode, rows sort by displayed total tokens (`input + output`) descending.
 
 ### 4.4 Tab 3 — Settings
 
