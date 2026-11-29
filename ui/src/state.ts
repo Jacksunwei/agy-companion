@@ -4,6 +4,7 @@ import {
   type CatalogRefreshReminder,
   type CuratedModelInfo,
   type SettingsSnapshot,
+  type SidecarConnectionStatus,
 } from "./types.ts";
 
 export const HEALTHY_POLL_MS = 10_000;
@@ -11,7 +12,57 @@ export const CODEX_PENDING_POLL_MS = 2_000;
 export const UNHEALTHY_BACKOFF_MS: ReadonlyArray<number> = [3_000, 5_000, 10_000];
 export const CATALOG_POLL_INTERVAL_MS = 300_000;
 export const FEEDBACK_AUTO_DISMISS_MS = 4_000;
+export const TIMER_DRIFT_WAKE_THRESHOLD_MS = 30_000;
+export const SIDECAR_DISCONNECT_THRESHOLD = 3;
 const CATALOG_OVERDUE_GRACE_MS = 60_000;
+
+export function detectTimerDriftWake(
+  scheduledAtMs: number,
+  expectedDelayMs: number,
+  firedAtMs: number,
+  thresholdMs = TIMER_DRIFT_WAKE_THRESHOLD_MS,
+): boolean {
+  if (
+    !Number.isFinite(scheduledAtMs) ||
+    !Number.isFinite(expectedDelayMs) ||
+    !Number.isFinite(firedAtMs) ||
+    !Number.isFinite(thresholdMs)
+  ) {
+    return false;
+  }
+  return firedAtMs - scheduledAtMs > expectedDelayMs + thresholdMs;
+}
+
+export interface SidecarFailureInput {
+  status?: number;
+  networkError?: boolean;
+}
+
+export function nextSidecarFailureState(
+  currentStatus: SidecarConnectionStatus,
+  currentFailStreak: number,
+  failure: SidecarFailureInput,
+  holdingUpgrading: boolean,
+  threshold = SIDECAR_DISCONNECT_THRESHOLD,
+): { status: SidecarConnectionStatus; failStreak: number } {
+  if (failure.status === 401) {
+    return { status: "session_expired", failStreak: currentFailStreak + 1 };
+  }
+  if (currentStatus === "session_expired") {
+    return { status: "session_expired", failStreak: currentFailStreak };
+  }
+  const isTransportOrServerErr =
+    failure.networkError === true ||
+    (failure.status !== undefined && failure.status >= 500);
+  if (!isTransportOrServerErr || holdingUpgrading) {
+    return { status: currentStatus, failStreak: currentFailStreak };
+  }
+  const nextStreak = currentFailStreak + 1;
+  return {
+    status: nextStreak >= threshold ? "disconnected" : currentStatus,
+    failStreak: nextStreak,
+  };
+}
 
 export interface AutoDismissTimer {
   schedule: (delayMs: number, onDismiss: () => void) => void;

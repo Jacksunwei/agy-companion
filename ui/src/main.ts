@@ -18,8 +18,10 @@ import {
   chooseInitialTab,
   createAutoDismissTimer,
   createCatalogRefreshReminder,
+  detectTimerDriftWake,
   needsSettingsAttention,
   nextPollDelayMs,
+  nextSidecarFailureState,
   nextTabForKey,
   reconcileCatalogRefreshReminder,
   shouldApplyRefresh,
@@ -52,6 +54,7 @@ import {
   detectSidecarContext,
   inferThemeFromCssVars,
   isPluginHostProtocol,
+  type SidecarApiOutcome,
 } from "./transport.ts";
 import {
   buildUpdateHeaderRenderState,
@@ -62,9 +65,7 @@ import { buildUsageView, computeUsageSignature } from "./usage.ts";
 
 const FOCUS_RECHECK_MIN_GAP_MS = 2_000;
 
-type ToolOutcome<T> =
-  | { ok: true; data: T }
-  | { ok: false; error: string };
+type ToolOutcome<T> = SidecarApiOutcome<T>;
 
 async function main(): Promise<void> {
   const root = document.getElementById("app");
@@ -83,6 +84,8 @@ async function main(): Promise<void> {
     snapshot: null,
     snapshotEpoch: 0,
     loadError: null,
+    sidecarStatus: "connected",
+    sidecarFailStreak: 0,
 
     refreshing: false,
     saving: false,
@@ -339,6 +342,9 @@ async function main(): Promise<void> {
       onSelectAccountPlan: (plan) => {
         void handleSelectAccountPlan(plan);
       },
+      onToggleAutoCheckUpdates: (enabled) => {
+        void handleToggleAutoCheckUpdates(enabled);
+      },
       onToggleAdvOpen: (open) => {
         state.advOpen = open;
       },
@@ -457,6 +463,9 @@ async function main(): Promise<void> {
           renderBanner();
         },
         onToast: showToast,
+        onReloadPanel: () => {
+          window.location.reload();
+        },
       },
       nowMs,
     );
@@ -594,6 +603,30 @@ async function main(): Promise<void> {
     renderAll();
   }
 
+  function recordSidecarSuccess(): void {
+    state.sidecarFailStreak = 0;
+    if (state.sidecarStatus !== "connected") {
+      state.sidecarStatus = "connected";
+    }
+  }
+
+  function recordSidecarFailure(
+    outcome: { status?: number; networkError?: boolean },
+  ): void {
+    const next = nextSidecarFailureState(
+      state.sidecarStatus ?? "connected",
+      state.sidecarFailStreak ?? 0,
+      outcome,
+      upgradePoller.isHoldingUpgrading(),
+    );
+    state.sidecarStatus = next.status;
+    state.sidecarFailStreak = next.failStreak;
+    if (state.sidecarStatus === "session_expired") {
+      clearPollTimer();
+      upgradePoller.destroy();
+    }
+  }
+
   function applyUpdateStatus(status: UpdateStatusSnapshot): void {
     optimisticUpdate = status;
     if (state.snapshot) {
@@ -604,7 +637,15 @@ async function main(): Promise<void> {
   }
 
   async function handleCheckUpdate(): Promise<void> {
-    if (!state.connected || state.standalone || checkingUpdate) return;
+    if (
+      !state.connected ||
+      state.standalone ||
+      checkingUpdate ||
+      state.sidecarStatus === "session_expired"
+    ) {
+      return;
+    }
+    state.snapshotEpoch += 1;
     checkingUpdate = true;
     renderHeader();
 
@@ -612,18 +653,36 @@ async function main(): Promise<void> {
     checkingUpdate = false;
 
     if (outcome.ok) {
+      recordSidecarSuccess();
+      state.snapshotEpoch += 1;
       applyUpdateStatus(outcome.data);
-      if (outcome.data.state === "upgrading") {
+      const cooldown = outcome.data.manual_cooldown_remaining_secs;
+      const checkErr = outcome.data.check_error?.trim() || "";
+      if (cooldown !== null && cooldown !== undefined && cooldown > 0) {
+        showToast(`Checked just now \u2014 try again in ${cooldown}s`);
+      } else if (checkErr.length > 0) {
+        showToast(`Update check failed: ${checkErr}`);
+      } else if (outcome.data.state === "up_to_date") {
+        updateHeaderCtrl.notifyManualCheckUpToDate();
+      } else if (outcome.data.state === "upgrading") {
         upgradePoller.notifyUpgradeStarted(outcome.data);
       }
     } else {
+      recordSidecarFailure(outcome);
       showToast(outcome.error);
-      renderHeader();
+      renderAll();
     }
   }
 
   async function handleStartUpgrade(): Promise<void> {
-    if (!state.connected || state.standalone) return;
+    if (
+      !state.connected ||
+      state.standalone ||
+      state.sidecarStatus === "session_expired"
+    ) {
+      return;
+    }
+    state.snapshotEpoch += 1;
     const currentUpdate = optimisticUpdate ?? state.snapshot?.update ?? null;
     if (currentUpdate) {
       applyUpdateStatus({ ...currentUpdate, state: "upgrading", error: null });
@@ -631,9 +690,12 @@ async function main(): Promise<void> {
 
     const outcome = await callTool("start_upgrade", {}, parseUpdateStatusSnapshot);
     if (outcome.ok) {
+      recordSidecarSuccess();
+      state.snapshotEpoch += 1;
       applyUpdateStatus(outcome.data);
       upgradePoller.notifyUpgradeStarted(outcome.data);
     } else {
+      recordSidecarFailure(outcome);
       const base = currentUpdate ?? {
         state: "failed" as const,
         channel: "npx" as const,
@@ -649,6 +711,7 @@ async function main(): Promise<void> {
         state: "failed",
         error: outcome.error,
       });
+      renderBanner();
     }
   }
 
@@ -663,11 +726,20 @@ async function main(): Promise<void> {
     if (!sidecarCtx) {
       return { ok: false, error: "Sidecar Web UI transport unavailable." };
     }
-    return callSidecarApi(sidecarCtx, name, args, parser);
+    const outcome = await callSidecarApi(sidecarCtx, name, args, parser);
+    if (!outcome.ok && outcome.status === 401) {
+      recordSidecarFailure(outcome);
+      renderAll();
+    }
+    return outcome;
   }
 
-  async function refreshSettings(isBackgroundPoll: boolean): Promise<void> {
+  async function refreshSettings(
+    isBackgroundPoll: boolean,
+    wakeOpts?: { wake?: boolean; online?: boolean },
+  ): Promise<void> {
     if (!state.connected || state.standalone || state.refreshing) return;
+    if (isBackgroundPoll && state.sidecarStatus === "session_expired") return;
     if (isBackgroundPoll && isWriteInFlight()) return;
 
     const epoch = state.snapshotEpoch;
@@ -677,21 +749,33 @@ async function main(): Promise<void> {
       settingsView.update(state);
     }
 
-    const outcome = await callTool("get_settings", {}, parseSettingsSnapshot);
+    const args: Record<string, unknown> = {};
+    if (wakeOpts?.wake) {
+      args.wake = true;
+    }
+    if (wakeOpts?.online) {
+      args.online = true;
+    }
+
+    const outcome = await callTool("get_settings", args, parseSettingsSnapshot);
     state.refreshing = false;
     lastPollCompletedAt = Date.now();
 
     if (!shouldApplyRefresh(epoch, state.snapshotEpoch, isWriteInFlight())) {
-      scheduleNextPoll();
+      if (state.sidecarStatus !== "session_expired") {
+        scheduleNextPoll();
+      }
       return;
     }
 
     if (outcome.ok) {
+      recordSidecarSuccess();
       applySnapshot(outcome.data);
       if (state.activeTab === "usage") {
         void loadUsage(state.usageRange, true);
       }
     } else {
+      recordSidecarFailure(outcome);
       state.unhealthyStreak = Math.min(state.unhealthyStreak + 1, UNHEALTHY_BACKOFF_MS.length);
       if (!state.snapshot) {
         state.loadError = outcome.error;
@@ -699,7 +783,9 @@ async function main(): Promise<void> {
       renderAll();
     }
 
-    scheduleNextPoll();
+    if (state.sidecarStatus !== "session_expired") {
+      scheduleNextPoll();
+    }
   }
 
   async function loadUsage(range: UsageRange, silent: boolean): Promise<void> {
@@ -1219,6 +1305,41 @@ async function main(): Promise<void> {
       state.advFeedback = { tone: "ok", text: `Saved \u00b7 Antigravity plan set to ${label}` };
       applySnapshot(outcome.data);
     } else {
+      recordSidecarFailure(outcome);
+      state.advFeedback = { tone: "err", text: outcome.error };
+      renderAll();
+    }
+  }
+
+  async function handleToggleAutoCheckUpdates(enabled: boolean): Promise<void> {
+    if (
+      !state.connected ||
+      state.standalone ||
+      isWriteInFlight() ||
+      state.sidecarStatus === "session_expired"
+    ) {
+      return;
+    }
+    state.snapshotEpoch += 1;
+    state.saving = true;
+    state.advFeedback = null;
+    settingsView.update(state);
+
+    const args: SaveSettingsArgs = { check_for_updates: enabled };
+    const outcome = await callTool(
+      "save_settings",
+      args as unknown as Record<string, unknown>,
+      parseSettingsSnapshot,
+    );
+    state.saving = false;
+
+    if (outcome.ok) {
+      recordSidecarSuccess();
+      state.snapshotEpoch += 1;
+      showToast(enabled ? "Hourly auto-check enabled" : "Hourly auto-check off");
+      applySnapshot(outcome.data);
+    } else {
+      recordSidecarFailure(outcome);
       state.advFeedback = { tone: "err", text: outcome.error };
       renderAll();
     }
@@ -1269,24 +1390,42 @@ async function main(): Promise<void> {
 
   function scheduleNextPoll(): void {
     clearPollTimer();
-    if (!state.connected || state.standalone || document.hidden) return;
+    if (
+      !state.connected ||
+      state.standalone ||
+      document.hidden ||
+      state.sidecarStatus === "session_expired"
+    ) {
+      return;
+    }
     const reachable = state.snapshot?.proxy.reachable ?? true;
     const codexPending =
       state.snapshot?.codex_login_pending === true ||
       (state.codexAuthorizeUrl !== null &&
         state.snapshot?.config.providers.codex.authenticated !== true);
+    const delayMs = nextPollDelayMs(reachable, state.unhealthyStreak, codexPending);
+    const scheduledAtMs = Date.now();
     pollTimer = window.setTimeout(() => {
       pollTimer = null;
-      if (!document.hidden) {
-        void refreshSettings(true);
+      if (!document.hidden && state.sidecarStatus !== "session_expired") {
+        const drifted = detectTimerDriftWake(scheduledAtMs, delayMs, Date.now());
+        void refreshSettings(true, drifted ? { wake: true } : undefined);
       }
-    }, nextPollDelayMs(reachable, state.unhealthyStreak, codexPending));
+    }, delayMs);
   }
 
-  function triggerThrottledRecheck(): void {
-    if (!state.connected || state.standalone || document.hidden) return;
-    if (Date.now() - lastPollCompletedAt >= FOCUS_RECHECK_MIN_GAP_MS) {
-      void refreshSettings(true);
+  function triggerWakeRecheck(online = false): void {
+    if (
+      !state.connected ||
+      state.standalone ||
+      document.hidden ||
+      state.sidecarStatus === "session_expired"
+    ) {
+      return;
+    }
+    upgradePoller.onWake();
+    if (online || Date.now() - lastPollCompletedAt >= FOCUS_RECHECK_MIN_GAP_MS) {
+      void refreshSettings(true, online ? { wake: true, online: true } : { wake: true });
     } else {
       scheduleNextPoll();
     }
@@ -1296,16 +1435,23 @@ async function main(): Promise<void> {
     if (document.hidden) {
       clearPollTimer();
     } else {
-      triggerThrottledRecheck();
+      triggerWakeRecheck(false);
     }
   });
 
   window.addEventListener("focus", () => {
-    triggerThrottledRecheck();
+    triggerWakeRecheck(false);
   });
 
-  window.addEventListener("pagehide", () => {
+  window.addEventListener("online", () => {
+    triggerWakeRecheck(true);
+  });
+
+  window.addEventListener("pagehide", (event: PageTransitionEvent) => {
     clearPollTimer();
+    if (event.persisted) {
+      return;
+    }
     upgradePoller.destroy();
     keyFeedbackTimer.cancel();
     codexFeedbackTimer.cancel();
@@ -1315,6 +1461,12 @@ async function main(): Promise<void> {
     tooltip.destroy();
     updateHeaderCtrl.destroy();
     footerCtrl.destroy();
+  });
+
+  window.addEventListener("pageshow", (event: PageTransitionEvent) => {
+    if (event.persisted) {
+      triggerWakeRecheck(false);
+    }
   });
 
   document.addEventListener("keydown", (e: KeyboardEvent) => {

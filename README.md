@@ -68,7 +68,7 @@ uvx --refresh agy-companion install
 <details>
 <summary>Upgrade, Uninstall, Full Purge &amp; Troubleshooting</summary>
 
-- **Upgrade:** Click the **Upgrade** pill in the Antigravity Companion panel header when a newer version is available (or click the version pill to check for updates anytime; set `AGY_COMPANION_NO_UPDATE_CHECK=1` to disable background checks). You can also upgrade from the terminal with `npx -y agy-companion@latest install` or `uvx --refresh agy-companion install`.
+- **Upgrade:** Antigravity Companion checks for updates hourly while running (including after laptop sleep/wake) and shows **Update Available** in the panel header for one-click upgrades on `npx`/`uvx` installs. Click **Check for updates** (or the version pill) to check anytime, toggle **Settings → Advanced → Auto-check for updates** to turn off hourly background checks while keeping manual checks available, or set `AGY_COMPANION_NO_UPDATE_CHECK=1` to disable all update checks. You can also upgrade from the terminal with `npx -y agy-companion@latest install` or `uvx --refresh agy-companion install`.
 - **Uninstall (keeps your config and usage history):**
   ```bash
   npx -y agy-companion@latest uninstall

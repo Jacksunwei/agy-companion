@@ -8,13 +8,17 @@ import {
   CODEX_PENDING_POLL_MS,
   FEEDBACK_AUTO_DISMISS_MS,
   HEALTHY_POLL_MS,
+  SIDECAR_DISCONNECT_THRESHOLD,
+  TIMER_DRIFT_WAKE_THRESHOLD_MS,
   UNHEALTHY_BACKOFF_MS,
   chooseInitialTab,
   createAutoDismissTimer,
   createCatalogRefreshReminder,
+  detectTimerDriftWake,
   formatCatalogRefreshWaitHint,
   needsSettingsAttention,
   nextPollDelayMs,
+  nextSidecarFailureState,
   nextTabForKey,
   reconcileCatalogRefreshReminder,
   shouldApplyRefresh,
@@ -539,6 +543,52 @@ describe("ui/src/state.ts pure state helpers", () => {
       "Quit & reopen Antigravity, or wait up to ~5m for the model list to update.",
     );
   });
+
+  it("detectTimerDriftWake flags post-sleep timer drift > expected + 30s only", () => {
+    assert.equal(TIMER_DRIFT_WAKE_THRESHOLD_MS, 30_000);
+    const t0 = 1_760_000_000_000;
+    assert.equal(detectTimerDriftWake(t0, 10_000, t0 + 10_000), false);
+    assert.equal(detectTimerDriftWake(t0, 10_000, t0 + 40_000), false);
+    assert.equal(detectTimerDriftWake(t0, 10_000, t0 + 40_001), true);
+    assert.equal(detectTimerDriftWake(t0, 10_000, t0 + 3_600_000), true);
+    assert.equal(detectTimerDriftWake(Number.NaN, 10_000, t0 + 50_000), false);
+  });
+
+  it("nextSidecarFailureState handles 401 session_expired, 3x transport/5xx disconnect, and holdingUpgrading suppression", () => {
+    assert.equal(SIDECAR_DISCONNECT_THRESHOLD, 3);
+
+    // 401 immediately flips to session_expired even while holdingUpgrading
+    assert.deepEqual(
+      nextSidecarFailureState("connected", 0, { status: 401 }, true),
+      { status: "session_expired", failStreak: 1 },
+    );
+
+    // Transport errors suppressed during holdingUpgrading (Unix execve handoff)
+    assert.deepEqual(
+      nextSidecarFailureState("connected", 2, { networkError: true }, true),
+      { status: "connected", failStreak: 2 },
+    );
+
+    // 4xx (non-401) does not trip disconnect
+    assert.deepEqual(
+      nextSidecarFailureState("connected", 2, { status: 400 }, false),
+      { status: "connected", failStreak: 2 },
+    );
+
+    // 3 consecutive transport / 5xx failures flip connected -> disconnected
+    const f1 = nextSidecarFailureState("connected", 0, { networkError: true }, false);
+    assert.deepEqual(f1, { status: "connected", failStreak: 1 });
+    const f2 = nextSidecarFailureState(f1.status, f1.failStreak, { status: 503 }, false);
+    assert.deepEqual(f2, { status: "connected", failStreak: 2 });
+    const f3 = nextSidecarFailureState(f2.status, f2.failStreak, { networkError: true }, false);
+    assert.deepEqual(f3, { status: "disconnected", failStreak: 3 });
+
+    // Once session_expired, stays session_expired
+    assert.deepEqual(
+      nextSidecarFailureState("session_expired", 1, { networkError: true }, false),
+      { status: "session_expired", failStreak: 1 },
+    );
+  });
 });
 
 describe("ui/src/style.css theme tokens & WCAG AA contrast", () => {
@@ -695,6 +745,16 @@ describe("ui/src/style.css theme tokens & WCAG AA contrast", () => {
       /\[popover\]:not\(:popover-open\)\s*\{[^}]*\bdisplay\s*:\s*none\s*;/.test(css),
       "Closed [popover]:not(:popover-open) must enforce display: none so author display: flex on popovers (e.g. .hdr-popover) never intercepts pointer clicks",
     );
+
+    // 3-tier @container companion header breakpoints, CSS Anchor Positioning, and switch styles
+    assert.ok(css.includes("@container companion (max-width: 519px)"));
+    assert.ok(css.includes("@container companion (max-width: 439px)"));
+    assert.ok(css.includes("@container companion (max-width: 380px)"));
+    assert.ok(css.includes(".hdr:has(.hdr-action-pill.is-active:not([hidden]))"));
+    assert.ok(css.includes("@supports (anchor-name: --a)"));
+    assert.ok(css.includes(".ui-switch[aria-checked=\"true\"]"));
+    assert.ok(reducedBlock[1].includes(".hdr-action-pill"));
+    assert.ok(reducedBlock[1].includes(".ui-switch"));
   });
 
   it("uses relative rem typography with 1rem === 16px root and zero px font-size declarations", () => {

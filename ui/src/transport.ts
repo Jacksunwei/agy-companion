@@ -128,12 +128,16 @@ export function inferThemeFromCssVars(
   return lum < 0.5 ? "dark" : "light";
 }
 
+export type SidecarApiOutcome<T> =
+  | { ok: true; data: T }
+  | { ok: false; error: string; status?: number; networkError?: boolean };
+
 export async function callSidecarApi<T>(
   ctx: SidecarContext,
   toolName: string,
   args: Record<string, unknown>,
   parser: (raw: unknown) => T | null,
-): Promise<{ ok: true; data: T } | { ok: false; error: string }> {
+): Promise<SidecarApiOutcome<T>> {
   if (!ALLOWED_SIDECAR_TOOLS.has(toolName)) {
     return { ok: false, error: `Unsupported sidecar action: ${toolName}` };
   }
@@ -172,7 +176,7 @@ export async function callSidecarApi<T>(
         typeof (rawJson as { error?: unknown }).error === "string"
           ? (rawJson as { error: string }).error
           : `Request failed (HTTP ${resp.status})`;
-      return { ok: false, error: msg };
+      return { ok: false, error: msg, status: resp.status };
     }
 
     if (
@@ -183,15 +187,19 @@ export async function callSidecarApi<T>(
       "error" in rawJson &&
       typeof (rawJson as { error?: unknown }).error === "string"
     ) {
-      return { ok: false, error: (rawJson as { error: string }).error };
+      return {
+        ok: false,
+        error: (rawJson as { error: string }).error,
+        status: resp.status,
+      };
     }
 
     const parsed = parser(rawJson);
     if (parsed === null) {
-      return { ok: false, error: `Unexpected response from ${toolName}.` };
+      return { ok: false, error: `Unexpected response from ${toolName}.`, status: resp.status };
     }
     return { ok: true, data: parsed };
   } catch (err) {
-    return { ok: false, error: formatCaughtError(err) };
+    return { ok: false, error: formatCaughtError(err), networkError: true };
   }
 }

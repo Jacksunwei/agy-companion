@@ -13,11 +13,15 @@ import {
   type UpdateStatusSnapshot,
 } from "../src/types.ts";
 import {
+  FRESH_CONFIRM_AUTO_DISMISS_MS,
   RELOAD_PILL_AUTO_DISMISS_MS,
   UPGRADE_DISCONNECT_GRACE_MS,
+  UPGRADE_MIN_DISCONNECT_POLLS,
   UPGRADE_POLL_INTERVAL_MS,
   createUpdateHeaderController,
   createUpgradePoller,
+  formatChannelLabel,
+  formatRelativeAge,
   type UpdateHeaderOptions,
 } from "../src/update_header.ts";
 import { FakeElement, FakeEvent, installFakeDom, type FakeDomEnv } from "./fake_dom.ts";
@@ -32,6 +36,8 @@ function loadActiveSnapshot(overrides: Partial<SettingsSnapshot> = {}): Settings
   assert.ok(parsed !== null);
   return { ...parsed, ...overrides };
 }
+
+const FIXED_NOW_MS = 1_760_000_300_000; // 5m after 1_760_000_000_000
 
 function makeUpdate(overrides: Partial<UpdateStatusSnapshot> = {}): UpdateStatusSnapshot {
   return {
@@ -64,6 +70,8 @@ function makeAppState(snapshot: SettingsSnapshot): AppState {
     snapshot,
     snapshotEpoch: 1,
     loadError: null,
+    sidecarStatus: "connected",
+    sidecarFailStreak: 0,
     refreshing: false,
     saving: false,
     testing: false,
@@ -98,7 +106,7 @@ function makeAppState(snapshot: SettingsSnapshot): AppState {
   };
 }
 
-describe("update wire types, SemVer comparator, and transport allow-list", () => {
+describe("update wire types, SemVer comparator, formatters, and transport allow-list", () => {
   it("parses UpdateStatusSnapshot and embeds it in SettingsSnapshot", () => {
     const rawUpdate = makeUpdate({
       state: "available",
@@ -126,17 +134,32 @@ describe("update wire types, SemVer comparator, and transport allow-list", () =>
     assert.equal(withoutUpdate.update, null);
   });
 
-  it("compares SemVer 2.0.0 versions including prereleases accurately", () => {
+  it("compares SemVer 2.0.0 versions and formats relative ages and channel labels", () => {
     assert.equal(compareSemVer("0.1.2", "0.1.3"), -1);
     assert.equal(compareSemVer("0.1.3-dev.2", "0.1.3"), -1);
     assert.equal(compareSemVer("0.1.3-dev.2", "0.1.3-dev.10"), -1);
     assert.equal(compareSemVer("0.1.3", "0.1.3"), 0);
     assert.equal(compareSemVer("0.2.0", "0.1.9"), 1);
     assert.equal(compareSemVer("v0.1.3", "0.1.3"), null);
+
+    assert.equal(formatChannelLabel("npx"), "npx");
+    assert.equal(formatChannelLabel("uvx"), "uvx");
+    assert.equal(formatChannelLabel("direct"), "direct");
+    assert.equal(formatChannelLabel("local"), "local dev");
+
+    assert.equal(formatRelativeAge(FIXED_NOW_MS, FIXED_NOW_MS), "just now");
+    assert.equal(formatRelativeAge(FIXED_NOW_MS - 45_000, FIXED_NOW_MS), "just now");
+    assert.equal(formatRelativeAge(FIXED_NOW_MS - 300_000, FIXED_NOW_MS), "5m ago");
+    assert.equal(formatRelativeAge(FIXED_NOW_MS - 7_200_000, FIXED_NOW_MS), "2h ago");
+    assert.equal(formatRelativeAge(FIXED_NOW_MS - 172_800_000, FIXED_NOW_MS), "2d ago");
   });
 
   it("allows get_update_status, check_update, and start_upgrade without conversation_id", async () => {
-    const requests: Array<{ url: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
+    const requests: Array<{
+      url: string;
+      headers: Record<string, string>;
+      body: Record<string, unknown>;
+    }> = [];
     const origFetch = globalThis.fetch;
     globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
       const url = typeof input === "string" ? input : input.toString();
@@ -172,7 +195,7 @@ describe("update wire types, SemVer comparator, and transport allow-list", () =>
   });
 });
 
-describe("createUpdateHeaderController header pills & popovers", () => {
+describe("createUpdateHeaderController morphing action pill & honest popovers", () => {
   let env: FakeDomEnv;
 
   beforeEach(() => {
@@ -211,7 +234,7 @@ describe("createUpdateHeaderController header pills & popovers", () => {
           toasts.push(msg);
         },
       },
-      options,
+      { nowMs: () => FIXED_NOW_MS, ...options },
     );
 
     return {
@@ -229,8 +252,29 @@ describe("createUpdateHeaderController header pills & popovers", () => {
     };
   }
 
-  it("shows version pill popover with Check for updates and hides upgrade pill when up_to_date or disabled", () => {
-    const h = mountHeader();
+  it("renders quiet Check for updates pill when idle, handles manual Checking -> 2.5s Up to date, keeps hourly checks visually silent, and hides ONLY on env disable", () => {
+    let now = FIXED_NOW_MS;
+    let nextId = 1;
+    const timers = new Map<number, { at: number; cb: () => void }>();
+    const scheduleFn = (cb: () => void, ms: number) => {
+      const id = nextId++;
+      timers.set(id, { at: now + ms, cb });
+      return id;
+    };
+    const clearFn = (id: number) => {
+      timers.delete(id);
+    };
+    const advance = (ms: number) => {
+      now += ms;
+      for (const [id, entry] of Array.from(timers.entries())) {
+        if (entry.at <= now) {
+          timers.delete(id);
+          entry.cb();
+        }
+      }
+    };
+
+    const h = mountHeader({ scheduleFn, clearFn, nowMs: () => now });
     const snap = loadActiveSnapshot({
       binary_version: "0.1.3",
       update: makeUpdate({ state: "up_to_date", channel: "npx", current_version: "0.1.3" }),
@@ -247,24 +291,34 @@ describe("createUpdateHeaderController header pills & popovers", () => {
 
     assert.equal(h.ctrl.versionBtn.hidden, false);
     assert.equal(h.ctrl.versionBtn.textContent, "0.1.3");
-    assert.equal(h.ctrl.upgradeBtn.hidden, true);
-    assert.equal(h.ctrl.isVersionPopoverOpen(), false);
+    assert.equal(h.ctrl.upgradeBtn.hidden, false);
+    assert.equal(h.ctrl.upgradeBtn.className, "hdr-action-pill is-idle");
+    assert.equal(h.ctrl.upgradeBtn.textContent, "Check for updates");
+    assert.equal(h.ctrl.upgradeBtn.getAttribute("aria-expanded"), null);
+    assert.equal(h.ctrl.upgradeBtn.getAttribute("aria-controls"), null);
 
-    // Click version pill -> opens popover with version, channel, status, and Check for updates button
-    (h.ctrl.versionBtn as unknown as FakeElement).dispatchEvent(new FakeEvent("click"));
-    assert.equal(h.ctrl.isVersionPopoverOpen(), true);
-    assert.match(h.ctrl.versionPopover.textContent ?? "", /v0\.1\.3 · npx/);
-    assert.match(h.ctrl.versionPopover.textContent ?? "", /Up to date/);
-
-    const checkBtn = h.ctrl.versionPopover.querySelector("button") as unknown as FakeElement;
-    assert.ok(checkBtn);
-    assert.equal(checkBtn.textContent, "Check for updates");
-    assert.equal(checkBtn.disabled, false);
-
-    checkBtn.dispatchEvent(new FakeEvent("click"));
+    // Clicking idle header pill triggers onCheckUpdate directly
+    (h.ctrl.upgradeBtn as unknown as FakeElement).dispatchEvent(new FakeEvent("click"));
     assert.equal(h.checkCalls, 1);
 
-    // While checking, button disables with Checking...
+    // Silent hourly background check (effective.checking === true, checkingUpdate === false)
+    // keeps header pill quiet is-idle while #version-popover reflects Checking for updates…
+    h.ctrl.update({
+      connected: true,
+      standalone: false,
+      snapshot: loadActiveSnapshot({
+        binary_version: "0.1.3",
+        update: makeUpdate({ state: "up_to_date", checking: true }),
+      }),
+      checkingUpdate: false,
+      holdingUpgrading: false,
+      optimisticUpdate: null,
+    });
+    assert.equal(h.ctrl.upgradeBtn.className, "hdr-action-pill is-idle");
+    assert.equal(h.ctrl.upgradeBtn.textContent, "Check for updates");
+    assert.match(h.ctrl.versionPopover.textContent ?? "", /Checking for updates\u2026/);
+
+    // Manual check (checkingUpdate === true) transitions header pill to Checking… spinner
     h.ctrl.update({
       connected: true,
       standalone: false,
@@ -273,26 +327,142 @@ describe("createUpdateHeaderController header pills & popovers", () => {
       holdingUpgrading: false,
       optimisticUpdate: null,
     });
-    assert.equal(checkBtn.textContent, "Checking\u2026");
-    assert.equal(checkBtn.disabled, true);
+    assert.equal(h.ctrl.upgradeBtn.className, "hdr-action-pill is-checking is-active");
+    assert.equal(h.ctrl.upgradeBtn.disabled, true);
+    assert.ok(h.ctrl.upgradeBtn.querySelector(".hdr-spinner") !== null);
+    assert.match(h.ctrl.upgradeBtn.textContent ?? "", /Checking\u2026/);
 
-    // Disabled state also hides upgrade pill
+    // Manual check finishes up-to-date -> brief 2.5s ✓ Up to date -> returns to quiet Check for updates
+    h.ctrl.update({
+      connected: true,
+      standalone: false,
+      snapshot: snap,
+      checkingUpdate: false,
+      holdingUpgrading: false,
+      optimisticUpdate: null,
+    });
+    h.ctrl.notifyManualCheckUpToDate();
+    assert.equal(h.ctrl.upgradeBtn.className, "hdr-action-pill is-fresh");
+    assert.equal(h.ctrl.upgradeBtn.textContent, "\u2713 Up to date");
+    assert.equal(h.ctrl.upgradeBtn.disabled, true);
+
+    advance(FRESH_CONFIRM_AUTO_DISMISS_MS - 1);
+    assert.equal(h.ctrl.upgradeBtn.className, "hdr-action-pill is-fresh");
+    advance(1);
+    assert.equal(h.ctrl.upgradeBtn.className, "hdr-action-pill is-idle");
+    assert.equal(h.ctrl.upgradeBtn.textContent, "Check for updates");
+
+    // Env kill-switch hides action pill completely and disables popover Check button
     h.ctrl.update({
       connected: true,
       standalone: false,
       snapshot: loadActiveSnapshot({
         binary_version: "0.1.3",
-        update: makeUpdate({ state: "disabled" }),
+        update: makeUpdate({
+          state: "disabled",
+          auto_check_enabled: false,
+          auto_check_disabled_by_env: true,
+        }),
       }),
       checkingUpdate: false,
       holdingUpgrading: false,
       optimisticUpdate: null,
     });
     assert.equal(h.ctrl.upgradeBtn.hidden, true);
+    const checkBtn = h.ctrl.versionPopover.querySelector("button") as unknown as FakeElement;
+    assert.equal(checkBtn.disabled, true);
+    assert.match(h.ctrl.versionPopover.textContent ?? "", /Disabled by env/);
     h.ctrl.destroy();
   });
 
-  it("triggers direct 1-click upgrade with NO confirmation popover when available and can_one_click_upgrade is true", () => {
+  it("renders honest #version-popover states (Not checked yet, Check failed, Auto-check off with manual check enabled, Checked 5m ago)", () => {
+    const h = mountHeader();
+    const checkBtn = h.ctrl.versionPopover.querySelector("button") as unknown as FakeElement;
+
+    // 1. Unchecked (checked_at_ms === null) -> "Not checked yet", NEVER "Up to date"
+    h.ctrl.update({
+      connected: true,
+      standalone: false,
+      snapshot: loadActiveSnapshot({
+        binary_version: "0.1.3",
+        update: makeUpdate({ state: "up_to_date", checked_at_ms: null }),
+      }),
+      checkingUpdate: false,
+      holdingUpgrading: false,
+      optimisticUpdate: null,
+    });
+    assert.match(h.ctrl.versionPopover.textContent ?? "", /Not checked yet/);
+    assert.match(h.ctrl.versionPopover.textContent ?? "", /Checks hourly while running/);
+    assert.doesNotMatch(h.ctrl.versionPopover.textContent ?? "", /Up to date/);
+
+    // 2. Check failed (check_error !== null) -> "Check failed" + error + "Last checked 5m ago", NEVER "Up to date"
+    h.ctrl.update({
+      connected: true,
+      standalone: false,
+      snapshot: loadActiveSnapshot({
+        binary_version: "0.1.3",
+        update: makeUpdate({
+          state: "up_to_date",
+          checked_at_ms: FIXED_NOW_MS - 300_000,
+          check_error: "DNS lookup failed",
+        }),
+      }),
+      checkingUpdate: false,
+      holdingUpgrading: false,
+      optimisticUpdate: null,
+    });
+    assert.match(h.ctrl.versionPopover.textContent ?? "", /Check failed/);
+    assert.match(h.ctrl.versionPopover.textContent ?? "", /DNS lookup failed/);
+    assert.match(h.ctrl.versionPopover.textContent ?? "", /Last checked 5m ago/);
+    assert.doesNotMatch(h.ctrl.versionPopover.textContent ?? "", /Up to date/);
+
+    // 3. Auto-check off (not env disabled) -> "Auto-check off · Checked 5m ago", manual button stays enabled
+    h.ctrl.update({
+      connected: true,
+      standalone: false,
+      snapshot: loadActiveSnapshot({
+        binary_version: "0.1.3",
+        update: makeUpdate({
+          state: "up_to_date",
+          checked_at_ms: FIXED_NOW_MS - 300_000,
+          auto_check_enabled: false,
+          auto_check_disabled_by_env: false,
+        }),
+      }),
+      checkingUpdate: false,
+      holdingUpgrading: false,
+      optimisticUpdate: null,
+    });
+    assert.match(h.ctrl.versionPopover.textContent ?? "", /Up to date/);
+    assert.match(h.ctrl.versionPopover.textContent ?? "", /Auto-check off · Checked 5m ago/);
+    assert.equal(checkBtn.disabled, false);
+    assert.equal(h.ctrl.upgradeBtn.hidden, false);
+    checkBtn.dispatchEvent(new FakeEvent("click"));
+    assert.equal(h.checkCalls, 1);
+
+    // 4. Normal up_to_date with checked_at_ms -> "Up to date" + "Checked 5m ago"
+    h.ctrl.update({
+      connected: true,
+      standalone: false,
+      snapshot: loadActiveSnapshot({
+        binary_version: "0.1.3",
+        update: makeUpdate({
+          state: "up_to_date",
+          checked_at_ms: FIXED_NOW_MS - 300_000,
+          auto_check_enabled: true,
+        }),
+      }),
+      checkingUpdate: false,
+      holdingUpgrading: false,
+      optimisticUpdate: null,
+    });
+    assert.match(h.ctrl.versionPopover.textContent ?? "", /v0\.1\.3 · npx/);
+    assert.match(h.ctrl.versionPopover.textContent ?? "", /Up to date/);
+    assert.match(h.ctrl.versionPopover.textContent ?? "", /Checked 5m ago/);
+    h.ctrl.destroy();
+  });
+
+  it("shows Update Available / Update (NO version number in pill), triggers direct 1-click upgrade with NO confirmation popover, and announces via aria-live", () => {
     const h = mountHeader();
     const snap = loadActiveSnapshot({
       binary_version: "0.1.3",
@@ -315,9 +485,21 @@ describe("createUpdateHeaderController header pills & popovers", () => {
     });
 
     assert.equal(h.ctrl.upgradeBtn.hidden, false);
-    assert.equal(h.ctrl.upgradeBtn.textContent, "\u2191 Upgrade to 0.2.0");
-    assert.equal(h.ctrl.upgradeBtn.title, "npx -y agy-companion@latest install");
-    assert.equal(h.ctrl.upgradeBtn.disabled, false);
+    assert.equal(h.ctrl.upgradeBtn.className, "hdr-action-pill is-available is-active");
+    assert.equal(h.ctrl.upgradeBtn.querySelector(".lbl-full")?.textContent, "Update Available");
+    assert.equal(h.ctrl.upgradeBtn.querySelector(".lbl-compact")?.textContent, "Update");
+    assert.equal(h.ctrl.upgradeBtn.querySelector(".lbl-compact")?.getAttribute("aria-hidden"), "true");
+    // Explicit user decision: NO version number in the header pill text
+    assert.equal((h.ctrl.upgradeBtn.textContent ?? "").includes("0.2.0"), false);
+    // Target version lives in title tooltip and #version-popover
+    assert.match(h.ctrl.upgradeBtn.title, /v0\.2\.0/);
+    assert.match(h.ctrl.versionPopover.textContent ?? "", /v0\.2\.0 available/);
+    // Direct 1-click state omits popover ARIA attributes
+    assert.equal(h.ctrl.upgradeBtn.getAttribute("aria-expanded"), null);
+    assert.equal(h.ctrl.upgradeBtn.getAttribute("aria-controls"), null);
+    // Live region announces transition
+    assert.equal(h.ctrl.liveRegion.getAttribute("aria-live"), "polite");
+    assert.match(h.ctrl.liveRegion.textContent ?? "", /Update available.*v0\.2\.0/);
 
     (h.ctrl.upgradeBtn as unknown as FakeElement).dispatchEvent(new FakeEvent("click"));
     assert.equal(h.upgradeCalls, 1);
@@ -325,17 +507,17 @@ describe("createUpdateHeaderController header pills & popovers", () => {
     h.ctrl.destroy();
   });
 
-  it("opens copyable fallback command popover when available and can_one_click_upgrade is false", () => {
+  it("opens copyable fallback command popover with popover ARIA attributes when can_one_click_upgrade is false (local/direct/missing PATH)", () => {
     const h = mountHeader();
     const snap = loadActiveSnapshot({
       binary_version: "0.1.3",
       update: makeUpdate({
         state: "available",
-        channel: "uvx",
+        channel: "local",
         current_version: "0.1.3",
         latest_version: "0.2.0",
         can_one_click_upgrade: false,
-        fallback_command: "uvx --refresh agy-companion install",
+        fallback_command: "git pull && ./scripts/dev-install.sh",
       }),
     });
 
@@ -348,15 +530,20 @@ describe("createUpdateHeaderController header pills & popovers", () => {
       optimisticUpdate: null,
     });
 
+    assert.equal(h.ctrl.upgradeBtn.getAttribute("aria-controls"), "upgrade-popover");
+    assert.equal(h.ctrl.upgradeBtn.getAttribute("aria-expanded"), "false");
+
     (h.ctrl.upgradeBtn as unknown as FakeElement).dispatchEvent(new FakeEvent("click"));
     assert.equal(h.upgradeCalls, 0);
     assert.equal(h.ctrl.isUpgradePopoverOpen(), true);
+    assert.equal(h.ctrl.upgradeBtn.getAttribute("aria-expanded"), "true");
+    assert.match(h.ctrl.upgradePopover.textContent ?? "", /v0\.1\.3 \u2192 v0\.2\.0/);
     assert.match(
       h.ctrl.upgradePopover.textContent ?? "",
-      /uvx not found on PATH\. Run manually:/,
+      /Local dev build \u2014 update from your checkout:/,
     );
     const code = h.ctrl.upgradePopover.querySelector(".cmd code");
-    assert.equal(code?.textContent, "uvx --refresh agy-companion install");
+    assert.equal(code?.textContent, "git pull && ./scripts/dev-install.sh");
     const copyBtn = h.ctrl.upgradePopover.querySelector(".cmd button");
     assert.equal(copyBtn?.textContent, "Copy");
     h.ctrl.destroy();
@@ -383,7 +570,9 @@ describe("createUpdateHeaderController header pills & popovers", () => {
     });
 
     assert.equal(h.ctrl.upgradeBtn.hidden, false);
+    assert.equal(h.ctrl.upgradeBtn.className, "hdr-action-pill is-upgrading is-active");
     assert.equal(h.ctrl.upgradeBtn.disabled, true);
+    assert.equal(h.ctrl.upgradeBtn.getAttribute("aria-controls"), null);
     assert.ok(h.ctrl.upgradeBtn.querySelector(".hdr-spinner") !== null);
     assert.match(h.ctrl.upgradeBtn.textContent ?? "", /Upgrading\u2026/);
     const checkBtn = h.ctrl.versionPopover.querySelector("button") as unknown as FakeElement;
@@ -391,7 +580,7 @@ describe("createUpdateHeaderController header pills & popovers", () => {
     h.ctrl.destroy();
   });
 
-  it("renders Windows green Updated pill with info popover (no quit/reopen) and Unix Reload panel pill", () => {
+  it("renders Windows Updated pill with platform quitReopenCapitalized popover copy and Unix Reload panel pill", () => {
     const h = mountHeader();
 
     // Windows upgraded
@@ -412,12 +601,15 @@ describe("createUpdateHeaderController header pills & popovers", () => {
       optimisticUpdate: null,
     });
 
-    assert.equal(h.ctrl.upgradeBtn.textContent, "\u2713 Updated to 0.2.0");
+    assert.equal(h.ctrl.upgradeBtn.textContent, "\u2713 Updated");
+    assert.equal(h.ctrl.upgradeBtn.getAttribute("aria-controls"), "upgrade-popover");
     (h.ctrl.upgradeBtn as unknown as FakeElement).dispatchEvent(new FakeEvent("click"));
     assert.equal(h.ctrl.isUpgradePopoverOpen(), true);
     assert.equal(h.reloadCalls, 0);
-    assert.equal(h.ctrl.upgradePopover.textContent, "Proxy updated to v0.2.0.");
-    assert.doesNotMatch(h.ctrl.upgradePopover.textContent ?? "", /Quit|reopen/i);
+    assert.match(
+      h.ctrl.upgradePopover.textContent ?? "",
+      /Proxy updated to v0\.2\.0\. Close Antigravity and launch it from the "Antigravity \(Companion\)" Start Menu shortcut/,
+    );
 
     // Unix upgraded (seen without initiating from this tab)
     h.ctrl.update({
@@ -436,29 +628,52 @@ describe("createUpdateHeaderController header pills & popovers", () => {
       holdingUpgrading: false,
       optimisticUpdate: null,
     });
-    assert.equal(h.ctrl.upgradeBtn.textContent, "\u2713 Reload panel");
+    assert.equal(h.ctrl.upgradeBtn.querySelector(".lbl-full")?.textContent, "\u2713 Reload panel");
+    assert.equal(h.ctrl.upgradeBtn.querySelector(".lbl-compact")?.textContent, "\u2713 Reload");
+    assert.equal(h.ctrl.upgradeBtn.getAttribute("aria-controls"), null);
     (h.ctrl.upgradeBtn as unknown as FakeElement).dispatchEvent(new FakeEvent("click"));
     assert.equal(h.reloadCalls, 1);
     h.ctrl.destroy();
   });
 
-  it("auto-opens failed popover on transition to failed with error, fallback cmd, and conditional Retry", () => {
-    const h = mountHeader();
-    const baseSnap = loadActiveSnapshot({
-      binary_version: "0.1.3",
-      update: makeUpdate({ state: "upgrading", latest_version: "0.2.0" }),
+  it("auto-opens failed popover ONLY on live upgrading -> failed transition, NEVER on fresh mount/reopen", () => {
+    // 1. Fresh panel mount with pre-existing failed state must NOT auto-open popover
+    const hMount = mountHeader();
+    hMount.ctrl.update({
+      connected: true,
+      standalone: false,
+      snapshot: loadActiveSnapshot({
+        binary_version: "0.1.3",
+        update: makeUpdate({
+          state: "failed",
+          latest_version: "0.2.0",
+          error: "previous failure",
+        }),
+      }),
+      checkingUpdate: false,
+      holdingUpgrading: false,
+      optimisticUpdate: null,
     });
+    assert.equal(hMount.ctrl.upgradeBtn.querySelector(".lbl-full")?.textContent, "Upgrade failed");
+    assert.equal(hMount.ctrl.upgradeBtn.querySelector(".lbl-compact")?.textContent, "Failed");
+    assert.equal(hMount.ctrl.isUpgradePopoverOpen(), false);
+    hMount.ctrl.destroy();
+
+    // 2. Live transition upgrading -> failed auto-opens popover with error, fallback cmd, and conditional Retry
+    const h = mountHeader();
     h.ctrl.update({
       connected: true,
       standalone: false,
-      snapshot: baseSnap,
+      snapshot: loadActiveSnapshot({
+        binary_version: "0.1.3",
+        update: makeUpdate({ state: "upgrading", latest_version: "0.2.0" }),
+      }),
       checkingUpdate: false,
       holdingUpgrading: false,
       optimisticUpdate: null,
     });
     assert.equal(h.ctrl.isUpgradePopoverOpen(), false);
 
-    // Transition to failed with can_one_click_upgrade: true
     h.ctrl.update({
       connected: true,
       standalone: false,
@@ -477,8 +692,8 @@ describe("createUpdateHeaderController header pills & popovers", () => {
       optimisticUpdate: null,
     });
 
-    assert.equal(h.ctrl.upgradeBtn.textContent, "! Upgrade failed");
     assert.equal(h.ctrl.isUpgradePopoverOpen(), true);
+    assert.equal(h.ctrl.liveRegion.textContent, "Upgrade failed");
     assert.match(h.ctrl.upgradePopover.textContent ?? "", /npm exited with code 1/);
     assert.equal(
       h.ctrl.upgradePopover.querySelector(".cmd code")?.textContent,
@@ -514,7 +729,7 @@ describe("createUpdateHeaderController header pills & popovers", () => {
     h.ctrl.destroy();
   });
 
-  it("hides Unix Reload panel immediately on fresh mount when binary_version >= latest_version", () => {
+  it("converges immediately on Unix fresh mount when binary_version >= latest_version (preserves #118)", () => {
     const h = mountHeader();
     h.ctrl.update({
       connected: true,
@@ -533,14 +748,15 @@ describe("createUpdateHeaderController header pills & popovers", () => {
       optimisticUpdate: null,
     });
 
-    assert.equal(h.ctrl.upgradeBtn.hidden, true);
-    assert.equal(h.ctrl.upgradeBtn.textContent, "");
+    // Morphs directly to quiet idle pill (no Reload panel pill) and Up to date in popover
+    assert.equal(h.ctrl.upgradeBtn.className, "hdr-action-pill is-idle");
+    assert.equal(h.ctrl.upgradeBtn.textContent, "Check for updates");
     assert.match(h.ctrl.versionPopover.textContent ?? "", /Up to date/);
     assert.doesNotMatch(h.ctrl.versionPopover.textContent ?? "", /Updated to/);
     h.ctrl.destroy();
   });
 
-  it("auto-dismisses Unix Reload panel after RELOAD_PILL_AUTO_DISMISS_MS, stays hidden across polls, and re-arms on new upgrade", () => {
+  it("auto-dismisses Unix Reload panel after RELOAD_PILL_AUTO_DISMISS_MS back to quiet idle, stays dismissed across polls, and re-arms on new upgrade (#118)", () => {
     let now = 1_000_000;
     let nextId = 1;
     const timers = new Map<number, { at: number; cb: () => void }>();
@@ -581,7 +797,7 @@ describe("createUpdateHeaderController header pills & popovers", () => {
       holdingUpgrading: false,
       optimisticUpdate: null,
     });
-    assert.equal(h.ctrl.upgradeBtn.hidden, true);
+    assert.equal(h.ctrl.upgradeBtn.className, "hdr-action-pill is-idle");
 
     // Sidecar upgrades to 0.1.1 -> already-open vOld tab sees state: "upgraded"
     const upgradedSnap = loadActiveSnapshot({
@@ -601,20 +817,20 @@ describe("createUpdateHeaderController header pills & popovers", () => {
       holdingUpgrading: false,
       optimisticUpdate: null,
     });
-    assert.equal(h.ctrl.upgradeBtn.hidden, false);
-    assert.equal(h.ctrl.upgradeBtn.textContent, "\u2713 Reload panel");
+    assert.equal(h.ctrl.upgradeBtn.className, "hdr-action-pill is-upgraded is-active");
+    assert.equal(h.ctrl.upgradeBtn.querySelector(".lbl-full")?.textContent, "\u2713 Reload panel");
     assert.equal(timers.size, 1);
 
-    // Still visible just before timeout
+    // Still active just before timeout
     advance(RELOAD_PILL_AUTO_DISMISS_MS - 1);
-    assert.equal(h.ctrl.upgradeBtn.hidden, false);
+    assert.equal(h.ctrl.upgradeBtn.className, "hdr-action-pill is-upgraded is-active");
 
-    // Auto-dismisses at RELOAD_PILL_AUTO_DISMISS_MS
+    // Auto-dismisses at RELOAD_PILL_AUTO_DISMISS_MS back to quiet is-idle
     advance(1);
-    assert.equal(h.ctrl.upgradeBtn.hidden, true);
+    assert.equal(h.ctrl.upgradeBtn.className, "hdr-action-pill is-idle");
     assert.equal(timers.size, 0);
 
-    // Stays hidden on subsequent update() polls with state: "upgraded"
+    // Stays quiet on subsequent update() polls with state: "upgraded"
     h.ctrl.update({
       connected: true,
       standalone: false,
@@ -623,7 +839,7 @@ describe("createUpdateHeaderController header pills & popovers", () => {
       holdingUpgrading: false,
       optimisticUpdate: null,
     });
-    assert.equal(h.ctrl.upgradeBtn.hidden, true);
+    assert.equal(h.ctrl.upgradeBtn.className, "hdr-action-pill is-idle");
     assert.equal(timers.size, 0);
 
     // Leaving "upgraded" and entering a new upgrade cycle re-arms the pill + timer
@@ -643,8 +859,7 @@ describe("createUpdateHeaderController header pills & popovers", () => {
       holdingUpgrading: false,
       optimisticUpdate: null,
     });
-    assert.equal(h.ctrl.upgradeBtn.hidden, false);
-    assert.equal(h.ctrl.upgradeBtn.textContent, "\u2191 Upgrade to 0.1.2");
+    assert.equal(h.ctrl.upgradeBtn.className, "hdr-action-pill is-available is-active");
 
     h.ctrl.update({
       connected: true,
@@ -662,15 +877,15 @@ describe("createUpdateHeaderController header pills & popovers", () => {
       holdingUpgrading: false,
       optimisticUpdate: null,
     });
-    assert.equal(h.ctrl.upgradeBtn.hidden, false);
-    assert.equal(h.ctrl.upgradeBtn.textContent, "\u2713 Reload panel");
+    assert.equal(h.ctrl.upgradeBtn.className, "hdr-action-pill is-upgraded is-active");
+    assert.equal(h.ctrl.upgradeBtn.querySelector(".lbl-full")?.textContent, "\u2713 Reload panel");
     assert.equal(timers.size, 1);
 
     h.ctrl.destroy();
     assert.equal(timers.size, 0);
   });
 
-  it("cancels pending auto-dismiss timer cleanly on destroy()", () => {
+  it("cancels pending auto-dismiss timers cleanly on destroy()", () => {
     let nextId = 1;
     const timers = new Map<number, () => void>();
     const cleared: number[] = [];
@@ -744,17 +959,17 @@ describe("createUpdateHeaderController header pills & popovers", () => {
     });
 
     assert.equal(h.ctrl.upgradeBtn.hidden, false);
-    assert.equal(h.ctrl.upgradeBtn.textContent, "\u2713 Updated to 0.2.0");
+    assert.equal(h.ctrl.upgradeBtn.textContent, "\u2713 Updated");
     assert.equal(timers.size, 0);
 
     now += RELOAD_PILL_AUTO_DISMISS_MS * 2;
     assert.equal(h.ctrl.upgradeBtn.hidden, false);
-    assert.equal(h.ctrl.upgradeBtn.textContent, "\u2713 Updated to 0.2.0");
+    assert.equal(h.ctrl.upgradeBtn.textContent, "\u2713 Updated");
     h.ctrl.destroy();
   });
 });
 
-describe("createUpgradePoller 2s poll, disconnect grace, and Unix auto-reload once", () => {
+describe("createUpgradePoller sleep-safe disconnect grace, onWake(), and Unix auto-reload once", () => {
   function createFakeClock() {
     let now = 1_000_000;
     let nextId = 1;
@@ -762,6 +977,9 @@ describe("createUpgradePoller 2s poll, disconnect grace, and Unix auto-reload on
 
     return {
       nowMs: () => now,
+      jumpWallClock: (ms: number) => {
+        now += ms;
+      },
       scheduleFn: (cb: () => void, ms: number) => {
         const id = nextId++;
         timers.set(id, { at: now + ms, cb });
@@ -828,18 +1046,15 @@ describe("createUpgradePoller 2s poll, disconnect grace, and Unix auto-reload on
     assert.equal(poller.isHoldingUpgrading(), true);
     assert.equal(poller.isPolling(), true);
 
-    // 2s: transient disconnect #1 -> still holding Upgrading
     await clock.advance(UPGRADE_POLL_INTERVAL_MS);
     assert.equal(poller.isHoldingUpgrading(), true);
     assert.equal(reloadCount, 0);
     assert.equal(disconnectTimeouts, 0);
 
-    // 4s: transient disconnect #2 -> still holding Upgrading
     await clock.advance(UPGRADE_POLL_INTERVAL_MS);
     assert.equal(poller.isHoldingUpgrading(), true);
     assert.equal(reloadCount, 0);
 
-    // 6s: sidecar back after execve on 0.2.0 -> auto-reloads ONCE
     await clock.advance(UPGRADE_POLL_INTERVAL_MS);
     assert.equal(reloadCount, 1);
     assert.equal(poller.didAutoReload(), true);
@@ -851,14 +1066,81 @@ describe("createUpgradePoller 2s poll, disconnect grace, and Unix auto-reload on
       loadActiveSnapshot({
         platform: "macos",
         binary_version: "0.2.0",
-        update: makeUpdate({ state: "upgraded", current_version: "0.2.0", latest_version: "0.2.0" }),
+        update: makeUpdate({
+          state: "upgraded",
+          current_version: "0.2.0",
+          latest_version: "0.2.0",
+        }),
       }),
     );
     assert.equal(reloadCount, 1);
     poller.destroy();
   });
 
-  it("releases hold and invokes onDisconnectTimeout after >=10s disconnect grace", async () => {
+  it("requires BOTH >=10s AND >=5 consecutive disconnects, and onWake() resets disconnect counters and probes immediately", async () => {
+    const clock = createFakeClock();
+    assert.equal(UPGRADE_MIN_DISCONNECT_POLLS, 5);
+    let failMode = true;
+    let pollCount = 0;
+    let disconnectTimeouts = 0;
+    let reloadCount = 0;
+
+    const poller = createUpgradePoller({
+      pollUpdateStatus: async () => {
+        pollCount += 1;
+        if (failMode) {
+          return { ok: false, error: "connection refused" };
+        }
+        return {
+          ok: true,
+          data: makeUpdate({
+            state: "upgraded",
+            current_version: "0.2.0",
+            latest_version: "0.2.0",
+          }),
+        };
+      },
+      getPlatform: () => "linux",
+      onUpdateStatus: () => {},
+      onHoldingChange: () => {},
+      onDisconnectTimeout: () => {
+        disconnectTimeouts += 1;
+      },
+      reloadPage: () => {
+        reloadCount += 1;
+      },
+      nowMs: clock.nowMs,
+      scheduleFn: clock.scheduleFn,
+      clearFn: clock.clearFn,
+    });
+
+    poller.notifyUpgradeStarted(
+      makeUpdate({ state: "upgrading", current_version: "0.1.3", latest_version: "0.2.0" }),
+    );
+
+    // Poll #1 fails -> starts firstDisconnectAtMs, consecutiveDisconnects = 1
+    await clock.advance(UPGRADE_POLL_INTERVAL_MS);
+    assert.equal(disconnectTimeouts, 0);
+
+    // Simulate 60s OS sleep before poll #2 fires -> wall elapsed >= 10s, but only 2 polls (< 5) -> MUST NOT timeout!
+    clock.jumpWallClock(60_000);
+    await clock.advance(UPGRADE_POLL_INTERVAL_MS);
+    assert.equal(pollCount, 2);
+    assert.equal(disconnectTimeouts, 0);
+    assert.equal(poller.isHoldingUpgrading(), true);
+
+    // onWake() resets disconnect counters and fires immediate probe
+    failMode = false;
+    poller.onWake();
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(pollCount, 3);
+    assert.equal(disconnectTimeouts, 0);
+    assert.equal(reloadCount, 1);
+    poller.destroy();
+  });
+
+  it("releases hold and invokes onDisconnectTimeout only once BOTH >=10s AND >=5 consecutive disconnects elapse", async () => {
     const clock = createFakeClock();
     let disconnectTimeouts = 0;
 
@@ -882,8 +1164,12 @@ describe("createUpgradePoller 2s poll, disconnect grace, and Unix auto-reload on
       makeUpdate({ state: "upgrading", current_version: "0.1.3", latest_version: "0.2.0" }),
     );
 
-    // First failure at t+2s starts grace clock; after UPGRADE_DISCONNECT_GRACE_MS more, timeout fires
-    for (let elapsed = 0; elapsed <= UPGRADE_DISCONNECT_GRACE_MS + UPGRADE_POLL_INTERVAL_MS; elapsed += UPGRADE_POLL_INTERVAL_MS) {
+    // 6 polls over 12s -> poll #1 starts clock at t+2s, poll #6 at t+12s has elapsed=10s & count=6 (>=5)
+    for (
+      let elapsed = 0;
+      elapsed <= UPGRADE_DISCONNECT_GRACE_MS + UPGRADE_POLL_INTERVAL_MS;
+      elapsed += UPGRADE_POLL_INTERVAL_MS
+    ) {
       await clock.advance(UPGRADE_POLL_INTERVAL_MS);
     }
 
@@ -950,7 +1236,6 @@ describe("footer version-skew suppression during upgrading/upgraded", () => {
     document.body.append(container);
     const footer = createFooterController(container);
 
-    // Normal version_skew without active upgrade -> shows Reopen needed
     const skewed = loadActiveSnapshot({
       version_skew: true,
       binary_version: "0.2.0",
@@ -961,7 +1246,6 @@ describe("footer version-skew suppression during upgrading/upgraded", () => {
     assert.match(footer.popover.textContent ?? "", /Companion/);
     assert.match(footer.popover.textContent ?? "", /Reopen needed/);
 
-    // During upgrading -> suppressed to Live
     footer.update(
       makeAppState({
         ...skewed,
@@ -973,7 +1257,6 @@ describe("footer version-skew suppression during upgrading/upgraded", () => {
     assert.match(footer.popover.textContent ?? "", /Live/);
     assert.doesNotMatch(footer.popover.textContent ?? "", /Reopen needed/);
 
-    // During upgraded -> suppressed to Live
     footer.update(
       makeAppState({
         ...skewed,

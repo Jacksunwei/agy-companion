@@ -258,8 +258,20 @@ export function createFooterController(container: HTMLElement): FooterController
       li.state !== "manual_required" &&
       li.state !== "unsupported";
 
+    const sidecarStatus = state.sidecarStatus ?? "connected";
+    const sessionExpired = sidecarStatus === "session_expired";
+    const sidecarDisconnected = sidecarStatus === "disconnected";
+
     // Left trigger pill
-    if (!snap) {
+    if (sessionExpired) {
+      trigger.className = "status-trigger is-warn";
+      statusDot.className = "sdot warn";
+      statusLabel.textContent = "Session expired";
+    } else if (sidecarDisconnected) {
+      trigger.className = "status-trigger is-warn";
+      statusDot.className = "sdot warn";
+      statusLabel.textContent = "Disconnected";
+    } else if (!snap) {
       trigger.className = "status-trigger";
       statusDot.className = "sdot";
       statusLabel.textContent = state.standalone ? "Preview" : "Connecting\u2026";
@@ -281,9 +293,16 @@ export function createFooterController(container: HTMLElement): FooterController
       statusLabel.textContent = "Live";
     }
 
-    // Right side RAM indicator (visible ONLY when proxy reachable & rss known)
+    // Right side RAM indicator (visible ONLY when sidecar connected, proxy reachable & rss known)
     const rssBytes = snap?.proxy_rss_bytes ?? snap?.stats?.proxy_rss_bytes ?? null;
-    if (snap && reachable && rssBytes !== null && rssBytes > 0) {
+    if (
+      !sessionExpired &&
+      !sidecarDisconnected &&
+      snap &&
+      reachable &&
+      rssBytes !== null &&
+      rssBytes > 0
+    ) {
       ramEl.textContent = formatRamMb(rssBytes);
       ramEl.hidden = false;
     } else {
@@ -293,7 +312,13 @@ export function createFooterController(container: HTMLElement): FooterController
 
     // Popover header & strictly health-only rows
     popTitle.textContent = "Companion";
-    if (!snap) {
+    if (sessionExpired) {
+      popTag.className = "tag tag-warn";
+      popTag.textContent = "Session expired";
+    } else if (sidecarDisconnected) {
+      popTag.className = "tag tag-warn";
+      popTag.textContent = "Disconnected";
+    } else if (!snap) {
       popTag.className = "tag";
       popTag.textContent = state.standalone ? "Preview" : "Connecting";
     } else if (!reachable) {
@@ -338,9 +363,14 @@ export function createFooterController(container: HTMLElement): FooterController
         ? formatMb(rssBytes)
         : "\u2014";
 
-    // Issue row (ONLY shown when unhealthy / offline / version-skewed)
+    // Issue row (ONLY shown when unhealthy / offline / version-skewed / session expired / disconnected)
     let issueText: string | null = null;
-    if (snap && !reachable) {
+    if (sessionExpired) {
+      issueText =
+        "Close and reopen the Antigravity Companion panel to reconnect with a fresh session token.";
+    } else if (sidecarDisconnected) {
+      issueText = "Companion sidecar is unreachable. Retrying automatically.";
+    } else if (snap && !reachable) {
       issueText =
         snap.proxy.error?.trim() ||
         `Not responding on ${endpointText}. Retrying automatically.`;

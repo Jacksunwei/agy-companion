@@ -1,6 +1,6 @@
 # User Version Upgrades & Lifecycle
 
-> **Status:** Opt-in background update checks, header version & one-click upgrade pills, detached `npx`/`uvx` upgrades, and Unix `execve` + panel auto-reload are implemented. Remaining follow-ups are tracked below.
+> **Status:** Sleep-resilient hourly update detection, morphing header action pill (`Check for updates` → `Update Available` / `Update`), direct 1-click `npx`/`uvx` upgrades with Unix `execve` + panel auto-reload, live Settings → Advanced hourly opt-out, and sidecar disconnect/`401` recovery are implemented. Remaining follow-ups are tracked below.
 
 ## Problem Statement
 
@@ -13,7 +13,7 @@ Users have two coupled install surfaces that can drift out of sync:
 1. **Single version source of truth:** Workspace `Cargo.toml` version drives `plugin/plugin.json`, `packages/npm/agy-companion/package.json`, and `packages/python/pyproject.toml`, verified by `scripts/agent_check.sh`.
 2. **Versioned config:** Config file carries `schema_version = 1` from day 1 for safe forward migrations.
 3. **Skew detection:** `GET /health` returns `{ "version": "...", "protocol_version": 1 }`. `agy-companion doctor` and the Aux Panel Settings UI compare running proxy version against plugin manifest version and surface a clear warning on mismatch (suppressed during active in-panel upgrades).
-4. **Opt-in update checks & one-click upgrade:** Install channel (`npx`/`uvx`) persisted in `update-state.json`, rate-limited background + manual registry checks (`AGY_COMPANION_NO_UPDATE_CHECK=1` / `check_for_updates = false` opt-out), detached `npx`/`uvx` upgrade with `upgrade.lock`, header version & 1-click upgrade pills in the Aux Panel, and automatic panel reload after Unix sidecar `execve`.
+4. **Sleep-resilient update checks, morphing header UX & one-click upgrade:** Install channel (`npx`/`uvx`/`direct`/`local`) persisted in locked v2 `update-state.json` with `ETag`/`304` and dual-clock wake-jump detection (`1h ± 10%` jittered cadence, wake-grace & transient retry ladder, multi-window lock/merge); morphing Aux Panel header pill (`Check for updates` on wide panes → direct 1-click `Update Available` / `Update` on `npx`/`uvx`, copyable fallback command for `direct`/`local`), honest `#version-popover` freshness & failure copy, live **Settings → Advanced** `Auto-check for updates` toggle (`check_for_updates` keeps manual checks working, separate from `AGY_COMPANION_NO_UPDATE_CHECK=1` / `CI` hard-disable), detached upgrade with `start_token`-verified `upgrade.lock` and dual-clock timeout, Unix `execve` + sleep-safe panel auto-reload, and sidecar `401` / disconnect recovery banners.
 
 ## Remaining Follow-Ups
 

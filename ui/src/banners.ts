@@ -17,6 +17,7 @@ export interface BannerActions {
   onEnableProxy: () => void;
   onDismissCatalogReminder: () => void;
   onToast: (message: string) => void;
+  onReloadPanel?: () => void;
 }
 
 const DEFAULT_MANUAL_SNIPPET =
@@ -28,6 +29,14 @@ export function computeBannerSignature(
 ): string {
   if (state.standalone) {
     return "standalone";
+  }
+
+  if (state.sidecarStatus === "session_expired") {
+    return "session_expired";
+  }
+
+  if (state.sidecarStatus === "disconnected") {
+    return JSON.stringify(["sidecar_disconnected", state.refreshing]);
   }
 
   if (state.loadError && !state.snapshot) {
@@ -112,6 +121,61 @@ export function buildBannerNode(
       ),
     );
     b.append(ic, txt);
+    return b;
+  }
+
+  if (state.sidecarStatus === "session_expired") {
+    const b = el("div", "banner warn");
+    b.setAttribute("role", "alert");
+    const ic = el("span", "ic");
+    ic.append(createIcon("warn"));
+    const txt = el("div", "txt");
+    txt.append(
+      el("b", null, "Session expired"),
+      el(
+        "span",
+        "sub",
+        "Close and reopen the Antigravity Companion panel to reconnect with a fresh session token.",
+      ),
+    );
+    if (actions.onReloadPanel) {
+      const act = el("div", "b-act");
+      const row = el("div", "b-act-row");
+      const reloadBtn = el("button", "btn btn-sm", "Reload panel");
+      reloadBtn.type = "button";
+      reloadBtn.addEventListener("click", () => actions.onReloadPanel?.());
+      row.append(reloadBtn);
+      act.append(row);
+      b.append(ic, txt, act);
+    } else {
+      b.append(ic, txt);
+    }
+    return b;
+  }
+
+  if (state.sidecarStatus === "disconnected") {
+    const b = el("div", "banner warn");
+    b.setAttribute("role", "alert");
+    const ic = el("span", "ic");
+    ic.append(createIcon("warn"));
+    const txt = el("div", "txt");
+    txt.append(
+      el("b", null, "Companion sidecar unreachable"),
+      el(
+        "span",
+        "sub",
+        "Unable to reach the companion sidecar. Retrying in the background.",
+      ),
+    );
+    const act = el("div", "b-act");
+    const row = el("div", "b-act-row");
+    const retryBtn = el("button", "btn btn-sm", "Re-check");
+    retryBtn.type = "button";
+    retryBtn.disabled = state.refreshing;
+    retryBtn.addEventListener("click", () => actions.onRecheck());
+    row.append(retryBtn);
+    act.append(row);
+    b.append(ic, txt, act);
     return b;
   }
 

@@ -41,6 +41,7 @@ export interface SettingsViewActions {
   onToggleCodexModel: (modelId: string) => void;
   onRestoreDefaultCodexModels: () => void;
   onSelectAccountPlan: (plan: AccountPlanChoice) => void;
+  onToggleAutoCheckUpdates: (enabled: boolean) => void;
   onToggleAdvOpen: (open: boolean) => void;
   onRecheckIntegration: () => void;
   onOpenDisableProxyConfirm: () => void;
@@ -459,7 +460,7 @@ export function createSettingsView(
   providerStack.append(codexCard);
   root.append(providerStack);
 
-  // Section B: Collapsed Advanced Disclosure (ONLY Antigravity plan + Unix-only Local proxy)
+  // Section B: Collapsed Advanced Disclosure (Antigravity plan + Auto-check updates + Unix-only Local proxy)
   const advDetails = el("details", "adv-details");
   advDetails.open = false;
   advDetails.setAttribute("aria-label", "Advanced settings");
@@ -470,7 +471,7 @@ export function createSettingsView(
   const advSum = el("summary", "adv-sum");
   const advChev = createIcon("chev");
   advChev.setAttribute("class", "adv-chev");
-  const advHintEl = el("span", "adv-hint", "Plan \u00b7 Local proxy");
+  const advHintEl = el("span", "adv-hint", "Plan \u00b7 Updates \u00b7 Local proxy");
   advSum.append(advChev, el("span", "adv-title", "Advanced"), advHintEl);
   advDetails.append(advSum);
 
@@ -525,7 +526,32 @@ export function createSettingsView(
   planFieldset.append(prList);
   advBody.append(planFieldset);
 
-  // 2. Local proxy (Unix only — hidden on Windows)
+  // 2. Auto-check for updates toggle (all OSes including Windows)
+  const updatesWrap = el("div", "adv-sep updates-ctrl-wrap");
+  const updatesRow = el("div", "updates-ctrl-row");
+  const updatesInfo = el("div", "updates-ctrl-info");
+  updatesInfo.append(el("h3", "sec-t", "Auto-check for updates"));
+  const updatesSub = el("div", "opt-sub", "Checks hourly while running");
+  updatesInfo.append(updatesSub);
+
+  const updatesSwitch = el("button", "ui-switch");
+  updatesSwitch.type = "button";
+  updatesSwitch.setAttribute("role", "switch");
+  updatesSwitch.setAttribute("aria-label", "Auto-check for updates");
+  updatesSwitch.setAttribute("aria-checked", "true");
+  const updatesSwitchThumb = el("span", "ui-switch-thumb");
+  updatesSwitchThumb.setAttribute("aria-hidden", "true");
+  updatesSwitch.append(updatesSwitchThumb);
+  updatesSwitch.addEventListener("click", () => {
+    const currentlyOn = updatesSwitch.getAttribute("aria-checked") === "true";
+    actions.onToggleAutoCheckUpdates(!currentlyOn);
+  });
+
+  updatesRow.append(updatesInfo, updatesSwitch);
+  updatesWrap.append(updatesRow);
+  advBody.append(updatesWrap);
+
+  // 3. Local proxy (Unix only — hidden on Windows)
   const proxyWrap = el("div", "adv-sep");
   const proxyRow = el("div", "proxy-ctrl-row");
   const proxyInfo = el("div", "proxy-ctrl-info");
@@ -791,7 +817,10 @@ export function createSettingsView(
     if (advDetails.open !== state.advOpen) {
       advDetails.open = state.advOpen;
     }
-    advHintEl.textContent = platform === "windows" ? "Plan" : "Plan \u00b7 Local proxy";
+    advHintEl.textContent =
+      platform === "windows"
+        ? "Plan \u00b7 Updates"
+        : "Plan \u00b7 Updates \u00b7 Local proxy";
 
     // Antigravity plan radio cards
     const planMode = snap?.account_plan.mode ?? "auto";
@@ -809,6 +838,25 @@ export function createSettingsView(
         }
       }
     }
+
+    // Auto-check for updates toggle (all OSes)
+    const updateSnap = snap?.update ?? null;
+    const envDisabled =
+      updateSnap?.auto_check_disabled_by_env === true ||
+      updateSnap?.state === "disabled";
+    const autoCheckEnabled = envDisabled
+      ? false
+      : updateSnap?.auto_check_enabled !== undefined
+        ? updateSnap.auto_check_enabled
+        : snap?.config.check_for_updates !== undefined &&
+            snap.config.check_for_updates !== null
+          ? snap.config.check_for_updates
+          : true;
+    updatesSub.textContent = envDisabled
+      ? "Disabled by environment variable"
+      : "Checks hourly while running";
+    updatesSwitch.setAttribute("aria-checked", String(autoCheckEnabled));
+    updatesSwitch.disabled = !canCall || writeBusy || envDisabled;
 
     // Local proxy section (Unix only)
     const isWindows = platform === "windows";
