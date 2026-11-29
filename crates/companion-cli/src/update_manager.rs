@@ -81,6 +81,9 @@ const UVX_UPGRADE_ARGS: &[&str] = &["--refresh", "agy-companion", "install", "--
 const UNIX_STANDARD_SYSTEM_BIN_DIRS: &[&str] = &["/opt/homebrew/bin", "/usr/local/bin"];
 
 #[cfg(unix)]
+const UNIX_HOMEBREW_OPT_DIRS: &[&str] = &["/opt/homebrew/opt", "/usr/local/opt"];
+
+#[cfg(unix)]
 const UNIX_STANDARD_HOME_BIN_SUBDIRS: &[&str] = &[
     ".local/bin",
     ".cargo/bin",
@@ -292,10 +295,78 @@ fn channel_upgrade_args(channel: InstallChannel) -> &'static [&'static str] {
     }
 }
 
-pub fn resolve_upgrade_executable_with_env(
+#[cfg(unix)]
+fn collect_homebrew_keg_node_bin_dirs(homebrew_opt_dirs: &[&Path]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for opt_root in homebrew_opt_dirs {
+        if !opt_root.is_dir() || is_dir_world_writable(opt_root) {
+            continue;
+        }
+        let Ok(entries) = fs::read_dir(opt_root) else {
+            continue;
+        };
+        let mut kegs: Vec<(u64, PathBuf)> = Vec::new();
+        for entry in entries.flatten() {
+            let name = entry.file_name();
+            let Some(name_str) = name.to_str() else {
+                continue;
+            };
+            let Some(major_str) = name_str.strip_prefix("node@") else {
+                continue;
+            };
+            if major_str.is_empty() || !major_str.bytes().all(|b| b.is_ascii_digit()) {
+                continue;
+            }
+            let Ok(major) = major_str.parse::<u64>() else {
+                continue;
+            };
+            let keg_path = entry.path();
+            if !keg_path.is_dir() || is_dir_world_writable(&keg_path) {
+                continue;
+            }
+            kegs.push((major, keg_path.join("bin")));
+        }
+        kegs.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+        out.extend(kegs.into_iter().map(|(_, bin)| bin));
+    }
+    out
+}
+
+#[cfg(unix)]
+fn collect_nvm_node_bin_dirs(home_dir: &Path) -> Vec<PathBuf> {
+    let nvm_root = home_dir.join(".nvm/versions/node");
+    if !nvm_root.is_dir() || is_dir_world_writable(&nvm_root) {
+        return Vec::new();
+    }
+    let Ok(entries) = fs::read_dir(&nvm_root) else {
+        return Vec::new();
+    };
+    let mut versions: Vec<(SemVer, PathBuf)> = Vec::new();
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        let ver_str = name_str.strip_prefix('v').unwrap_or(name_str);
+        let Ok(semver) = SemVer::parse(ver_str) else {
+            continue;
+        };
+        let ver_path = entry.path();
+        if !ver_path.is_dir() || is_dir_world_writable(&ver_path) {
+            continue;
+        }
+        versions.push((semver, ver_path.join("bin")));
+    }
+    versions.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    versions.into_iter().map(|(_, bin)| bin).collect()
+}
+
+fn resolve_upgrade_executable_with_roots(
     channel: InstallChannel,
     path_env: Option<&OsStr>,
     home_dir: Option<&Path>,
+    system_bin_dirs: &[&Path],
+    homebrew_opt_dirs: &[&Path],
 ) -> Option<PathBuf> {
     let names = channel_executable_names(channel);
     if names.is_empty() {
@@ -321,8 +392,8 @@ pub fn resolve_upgrade_executable_with_env(
                 dirs.push(local_bin);
             }
         }
-        for sys_dir in UNIX_STANDARD_SYSTEM_BIN_DIRS {
-            let p = PathBuf::from(sys_dir);
+        for sys_dir in system_bin_dirs {
+            let p = sys_dir.to_path_buf();
             if seen.insert(p.clone()) {
                 dirs.push(p);
             }
@@ -335,9 +406,29 @@ pub fn resolve_upgrade_executable_with_env(
                 }
             }
         }
+        if channel == InstallChannel::Npx {
+            if let Some(home) = home_dir {
+                let fnm_bin = home.join(".fnm/aliases/default/bin");
+                if seen.insert(fnm_bin.clone()) {
+                    dirs.push(fnm_bin);
+                }
+            }
+            for keg_bin in collect_homebrew_keg_node_bin_dirs(homebrew_opt_dirs) {
+                if seen.insert(keg_bin.clone()) {
+                    dirs.push(keg_bin);
+                }
+            }
+            if let Some(home) = home_dir {
+                for nvm_bin in collect_nvm_node_bin_dirs(home) {
+                    if seen.insert(nvm_bin.clone()) {
+                        dirs.push(nvm_bin);
+                    }
+                }
+            }
+        }
     }
     #[cfg(not(unix))]
-    let _ = home_dir;
+    let _ = (home_dir, system_bin_dirs, homebrew_opt_dirs);
 
     for dir in dirs {
         if !dir.is_dir() || is_dir_world_writable(&dir) {
@@ -353,10 +444,84 @@ pub fn resolve_upgrade_executable_with_env(
     None
 }
 
+pub fn resolve_upgrade_executable_with_env(
+    channel: InstallChannel,
+    path_env: Option<&OsStr>,
+    home_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    #[cfg(unix)]
+    {
+        let sys_dirs: Vec<&Path> = UNIX_STANDARD_SYSTEM_BIN_DIRS
+            .iter()
+            .map(Path::new)
+            .collect();
+        let opt_dirs: Vec<&Path> = UNIX_HOMEBREW_OPT_DIRS.iter().map(Path::new).collect();
+        resolve_upgrade_executable_with_roots(channel, path_env, home_dir, &sys_dirs, &opt_dirs)
+    }
+    #[cfg(not(unix))]
+    {
+        resolve_upgrade_executable_with_roots(channel, path_env, home_dir, &[], &[])
+    }
+}
+
 pub fn resolve_upgrade_executable(channel: InstallChannel) -> Option<PathBuf> {
     let path_env = std::env::var_os("PATH");
     let home = fs_safe::default_home_dir();
     resolve_upgrade_executable_with_env(channel, path_env.as_deref(), home.as_deref())
+}
+
+#[cfg(test)]
+fn resolve_upgrade_plan_with_roots(
+    channel: InstallChannel,
+    path_env: Option<&OsStr>,
+    home_dir: Option<&Path>,
+    system_bin_dirs: &[&Path],
+    homebrew_opt_dirs: &[&Path],
+) -> Option<(InstallChannel, PathBuf)> {
+    for &runner in channel.preferred_upgrade_runners() {
+        if let Some(exe) = resolve_upgrade_executable_with_roots(
+            runner,
+            path_env,
+            home_dir,
+            system_bin_dirs,
+            homebrew_opt_dirs,
+        ) {
+            return Some((runner, exe));
+        }
+    }
+    None
+}
+
+pub fn resolve_upgrade_plan_with_env(
+    channel: InstallChannel,
+    path_env: Option<&OsStr>,
+    home_dir: Option<&Path>,
+) -> Option<(InstallChannel, PathBuf)> {
+    for &runner in channel.preferred_upgrade_runners() {
+        if let Some(exe) = resolve_upgrade_executable_with_env(runner, path_env, home_dir) {
+            return Some((runner, exe));
+        }
+    }
+    None
+}
+
+pub fn resolve_upgrade_plan(channel: InstallChannel) -> Option<(InstallChannel, PathBuf)> {
+    let path_env = std::env::var_os("PATH");
+    let home = fs_safe::default_home_dir();
+    resolve_upgrade_plan_with_env(channel, path_env.as_deref(), home.as_deref())
+}
+
+fn missing_upgrade_runners_label(channel: InstallChannel) -> String {
+    let runners = channel.preferred_upgrade_runners();
+    match runners {
+        [] => channel.as_str().to_string(),
+        [only] => only.as_str().to_string(),
+        many => many
+            .iter()
+            .map(|r| r.as_str())
+            .collect::<Vec<_>>()
+            .join(" or "),
+    }
 }
 
 pub fn build_child_path(resolved_exe: &Path, inherited_path: Option<&OsStr>) -> Option<OsString> {
@@ -1416,13 +1581,15 @@ impl UpdateManager {
         priority_to_trigger(raw)
     }
 
-    fn resolve_exe_for_channel(&self, channel: InstallChannel) -> Option<PathBuf> {
-        if !channel.supports_one_click() {
-            return None;
-        }
+    fn resolve_upgrade_plan_for_channel(
+        &self,
+        channel: InstallChannel,
+    ) -> Option<(InstallChannel, PathBuf)> {
+        let default_runner = *channel.preferred_upgrade_runners().first()?;
         match &self.options.executable_override {
-            Some(override_val) => override_val.clone(),
-            None => resolve_upgrade_executable(channel),
+            Some(Some(path)) => Some((default_runner, path.clone())),
+            Some(None) => None,
+            None => resolve_upgrade_plan(channel),
         }
     }
 
@@ -2401,21 +2568,14 @@ impl UpdateManager {
             }
         }
 
-        // Guard 1 & 2: Refuse non-one-click channels (Direct/Local) and missing/non-newer
-        // `latest_version` cleanly WITHOUT writing a bogus `LastUpgradeRecord`.
+        // Guard: Refuse missing/non-newer `latest_version` cleanly WITHOUT writing a
+        // bogus `LastUpgradeRecord`.
         let (channel, target_version) = {
             let inner = self
                 .inner
                 .read()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let ch = inner.state.install_channel;
-            if !ch.supports_one_click() {
-                let mut snap = self.build_snapshot_from_inner(&inner, false, config_auto, None);
-                snap.error = Some(sanitize_error_message(
-                    "One-click upgrade is unavailable for this install channel",
-                ));
-                return snap;
-            }
             let Some(latest) = inner
                 .state
                 .latest_version
@@ -2431,14 +2591,15 @@ impl UpdateManager {
             (ch, latest.to_string())
         };
 
-        let Some(resolved_exe) = self.resolve_exe_for_channel(channel) else {
+        let Some((runner_channel, resolved_exe)) = self.resolve_upgrade_plan_for_channel(channel)
+        else {
             return self
                 .record_upgrade_failure(
                     &target_version,
                     now_ms,
                     format!(
                         "one-click upgrade unavailable: {} not found on PATH",
-                        channel.as_str()
+                        missing_upgrade_runners_label(channel)
                     ),
                 )
                 .await;
@@ -2472,7 +2633,7 @@ impl UpdateManager {
         let inherited_path = std::env::var_os("PATH");
         let mut cmd = build_upgrade_command(
             &resolved_exe,
-            channel,
+            runner_channel,
             &self.options.config_path,
             inherited_path.as_deref(),
             std::env::vars_os(),
@@ -2603,11 +2764,13 @@ impl UpdateManager {
             match &outcome {
                 Ok(()) => tracing::info!(
                     channel = %channel,
+                    runner = %runner_channel,
                     target_version = %target_version,
                     "one-click upgrade command completed"
                 ),
                 Err(reason) => tracing::warn!(
                     channel = %channel,
+                    runner = %runner_channel,
                     target_version = %target_version,
                     error = %sanitize_error_message(reason),
                     "one-click upgrade command failed"
@@ -2663,7 +2826,7 @@ fn compute_can_one_click(
     }
     match executable_override {
         Some(override_val) => override_val.is_some(),
-        None => resolve_upgrade_executable(channel).is_some(),
+        None => resolve_upgrade_plan(channel).is_some(),
     }
 }
 
@@ -2991,7 +3154,7 @@ mod tests {
                 .expect("should skip world-writable dir and resolve symlinked npx");
         assert_eq!(resolved, symlink_npx);
 
-        // Direct and Local never resolve a one-click executable.
+        // Direct and Local are not standalone runner executables, but their upgrade plan resolves npx.
         assert_eq!(
             resolve_upgrade_executable_with_env(InstallChannel::Direct, Some(&path_env), None),
             None
@@ -3000,12 +3163,247 @@ mod tests {
             resolve_upgrade_executable_with_env(InstallChannel::Local, Some(&path_env), None),
             None
         );
+        assert_eq!(
+            resolve_upgrade_plan_with_env(InstallChannel::Direct, Some(&path_env), None),
+            Some((InstallChannel::Npx, symlink_npx.clone()))
+        );
+        assert_eq!(
+            resolve_upgrade_plan_with_env(InstallChannel::Local, Some(&path_env), None),
+            Some((InstallChannel::Npx, symlink_npx.clone()))
+        );
 
         let child_path =
             build_child_path(&resolved, Some(OsStr::new("/usr/bin"))).expect("child PATH");
         let parts: Vec<PathBuf> = std::env::split_paths(&child_path).collect();
         assert_eq!(parts.first(), Some(&safe_dir));
         assert!(parts.contains(&PathBuf::from("/usr/bin")));
+    }
+
+    #[test]
+    fn resolve_upgrade_plan_respects_channel_runner_matrix() {
+        let tmp = TempDir::new().expect("tmp");
+        let npx_dir = tmp.path().join("npx-bin");
+        let uvx_dir = tmp.path().join("uvx-bin");
+        let empty_dir = tmp.path().join("empty-bin");
+        fs::create_dir_all(&npx_dir).unwrap();
+        fs::create_dir_all(&uvx_dir).unwrap();
+        fs::create_dir_all(&empty_dir).unwrap();
+
+        #[cfg(windows)]
+        let (npx_name, uvx_name) = ("npx.cmd", "uvx.exe");
+        #[cfg(not(windows))]
+        let (npx_name, uvx_name) = ("npx", "uvx");
+
+        let fake_npx = npx_dir.join(npx_name);
+        let fake_uvx = uvx_dir.join(uvx_name);
+        fs::write(&fake_npx, "#!/bin/sh\nexit 0\n").unwrap();
+        fs::write(&fake_uvx, "#!/bin/sh\nexit 0\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&npx_dir, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::set_permissions(&uvx_dir, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::set_permissions(&empty_dir, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::set_permissions(&fake_npx, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::set_permissions(&fake_uvx, fs::Permissions::from_mode(0o755)).unwrap();
+        }
+
+        // Deliberately put uvx_dir before npx_dir on PATH to prove Direct/Local prioritize
+        // preferred_upgrade_runners order (npx before uvx), not raw PATH order.
+        let both_path = std::env::join_paths([&uvx_dir, &npx_dir]).unwrap();
+        let npx_only = std::env::join_paths([&npx_dir]).unwrap();
+        let uvx_only = std::env::join_paths([&uvx_dir]).unwrap();
+        let neither = std::env::join_paths([&empty_dir]).unwrap();
+
+        // Npx -> ONLY npx (never falls back to uvx).
+        assert_eq!(
+            resolve_upgrade_plan_with_roots(InstallChannel::Npx, Some(&both_path), None, &[], &[],),
+            Some((InstallChannel::Npx, fake_npx.clone()))
+        );
+        assert_eq!(
+            resolve_upgrade_plan_with_roots(InstallChannel::Npx, Some(&uvx_only), None, &[], &[],),
+            None
+        );
+
+        // Uvx -> ONLY uvx (never falls back to npx).
+        assert_eq!(
+            resolve_upgrade_plan_with_roots(InstallChannel::Uvx, Some(&both_path), None, &[], &[],),
+            Some((InstallChannel::Uvx, fake_uvx.clone()))
+        );
+        assert_eq!(
+            resolve_upgrade_plan_with_roots(InstallChannel::Uvx, Some(&npx_only), None, &[], &[],),
+            None
+        );
+
+        // Direct & Local -> npx first when both exist, uvx fallback when only uvx exists, None when neither exists.
+        for ch in [InstallChannel::Direct, InstallChannel::Local] {
+            assert_eq!(
+                resolve_upgrade_plan_with_roots(ch, Some(&both_path), None, &[], &[]),
+                Some((InstallChannel::Npx, fake_npx.clone())),
+                "{ch} must prefer npx when both npx and uvx exist"
+            );
+            assert_eq!(
+                resolve_upgrade_plan_with_roots(ch, Some(&uvx_only), None, &[], &[]),
+                Some((InstallChannel::Uvx, fake_uvx.clone())),
+                "{ch} must fall back to uvx when npx is absent"
+            );
+            assert_eq!(
+                resolve_upgrade_plan_with_roots(ch, Some(&neither), None, &[], &[]),
+                None,
+                "{ch} must return None when neither npx nor uvx exists"
+            );
+            // Also verify public `resolve_upgrade_plan_with_env` when found on PATH.
+            assert_eq!(
+                resolve_upgrade_plan_with_env(ch, Some(&both_path), None),
+                Some((InstallChannel::Npx, fake_npx.clone()))
+            );
+        }
+
+        assert_eq!(missing_upgrade_runners_label(InstallChannel::Npx), "npx");
+        assert_eq!(missing_upgrade_runners_label(InstallChannel::Uvx), "uvx");
+        assert_eq!(
+            missing_upgrade_runners_label(InstallChannel::Direct),
+            "npx or uvx"
+        );
+        assert_eq!(
+            missing_upgrade_runners_label(InstallChannel::Local),
+            "npx or uvx"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn unix_npx_lookup_scans_fnm_homebrew_kegs_and_nvm_descending_with_world_writable_guard() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let make_npx = |dir: &Path| -> PathBuf {
+            fs::create_dir_all(dir).unwrap();
+            fs::set_permissions(dir, fs::Permissions::from_mode(0o755)).unwrap();
+            let exe = dir.join("npx");
+            fs::write(&exe, "#!/bin/sh\nexit 0\n").unwrap();
+            fs::set_permissions(&exe, fs::Permissions::from_mode(0o755)).unwrap();
+            exe
+        };
+
+        // 1. Homebrew keg-only node@* sorted descending by numeric major version (26 > 24 > 8),
+        //    including symlinked keg dirs like real Homebrew `/opt/homebrew/opt/node@26`.
+        let tmp = TempDir::new().expect("tmp");
+        let opt_root = tmp.path().join("homebrew-opt");
+        let cellar_26 = tmp.path().join("Cellar/node@26/26.1.0");
+        fs::create_dir_all(&opt_root).unwrap();
+        fs::set_permissions(&opt_root, fs::Permissions::from_mode(0o755)).unwrap();
+        let npx_8 = make_npx(&opt_root.join("node@8/bin"));
+        let npx_24 = make_npx(&opt_root.join("node@24/bin"));
+        let _cellar_npx_26 = make_npx(&cellar_26.join("bin"));
+        symlink(&cellar_26, opt_root.join("node@26")).unwrap();
+        // Ignored non-node or non-numeric entries.
+        let _ignored = make_npx(&opt_root.join("node@beta/bin"));
+        let _ignored_other = make_npx(&opt_root.join("python@3.13/bin"));
+        assert!(npx_8.exists());
+
+        let resolved_26 = resolve_upgrade_executable_with_roots(
+            InstallChannel::Npx,
+            None,
+            None,
+            &[],
+            &[opt_root.as_path()],
+        )
+        .expect("should resolve node@26");
+        assert_eq!(resolved_26, opt_root.join("node@26/bin/npx"));
+
+        // Making node@26/bin world-writable must reject it and fall back to node@24/bin/npx.
+        fs::set_permissions(cellar_26.join("bin"), fs::Permissions::from_mode(0o777)).unwrap();
+        let resolved_24 = resolve_upgrade_executable_with_roots(
+            InstallChannel::Npx,
+            None,
+            None,
+            &[],
+            &[opt_root.as_path()],
+        )
+        .expect("should skip world-writable node@26/bin and fall back to node@24");
+        assert_eq!(resolved_24, npx_24);
+
+        // Uvx must NOT resolve executables placed in Homebrew node@* kegs.
+        let _uvx_in_keg = {
+            let p = opt_root.join("node@24/bin/uvx");
+            fs::write(&p, "#!/bin/sh\nexit 0\n").unwrap();
+            fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+            p
+        };
+        assert_eq!(
+            resolve_upgrade_executable_with_roots(
+                InstallChannel::Uvx,
+                None,
+                None,
+                &[],
+                &[opt_root.as_path()],
+            ),
+            None
+        );
+
+        // 2. ~/.nvm/versions/node/*/bin sorted descending by SemVer (v22.10.0 > v22.2.0 > v20.19.0),
+        //    with world-writable rejection.
+        let home_nvm = tmp.path().join("home-nvm");
+        let nvm_root = home_nvm.join(".nvm/versions/node");
+        fs::create_dir_all(&nvm_root).unwrap();
+        fs::set_permissions(&nvm_root, fs::Permissions::from_mode(0o755)).unwrap();
+        let _nvm_20 = make_npx(&nvm_root.join("v20.19.0/bin"));
+        let nvm_22_2 = make_npx(&nvm_root.join("v22.2.0/bin"));
+        let nvm_22_10 = make_npx(&nvm_root.join("v22.10.0/bin"));
+        let _nvm_invalid = make_npx(&nvm_root.join("current/bin"));
+
+        let resolved_nvm = resolve_upgrade_executable_with_roots(
+            InstallChannel::Npx,
+            None,
+            Some(home_nvm.as_path()),
+            &[],
+            &[],
+        )
+        .expect("should resolve highest SemVer nvm version");
+        assert_eq!(resolved_nvm, nvm_22_10);
+
+        fs::set_permissions(
+            nvm_root.join("v22.10.0/bin"),
+            fs::Permissions::from_mode(0o777),
+        )
+        .unwrap();
+        let resolved_nvm_fb = resolve_upgrade_executable_with_roots(
+            InstallChannel::Npx,
+            None,
+            Some(home_nvm.as_path()),
+            &[],
+            &[],
+        )
+        .expect("should skip world-writable v22.10.0/bin and fall back to v22.2.0");
+        assert_eq!(resolved_nvm_fb, nvm_22_2);
+
+        // 3. ~/.fnm/aliases/default/bin resolved ahead of ~/.nvm.
+        let fnm_npx = make_npx(&home_nvm.join(".fnm/aliases/default/bin"));
+        let resolved_fnm = resolve_upgrade_executable_with_roots(
+            InstallChannel::Npx,
+            None,
+            Some(home_nvm.as_path()),
+            &[],
+            &[],
+        )
+        .expect("should resolve .fnm/aliases/default/bin");
+        assert_eq!(resolved_fnm, fnm_npx);
+
+        // World-writable .fnm/aliases/default/bin is rejected and falls back to nvm.
+        fs::set_permissions(
+            home_nvm.join(".fnm/aliases/default/bin"),
+            fs::Permissions::from_mode(0o777),
+        )
+        .unwrap();
+        let resolved_after_fnm_ww = resolve_upgrade_executable_with_roots(
+            InstallChannel::Npx,
+            None,
+            Some(home_nvm.as_path()),
+            &[],
+            &[],
+        )
+        .expect("should skip world-writable fnm dir and fall back to nvm");
+        assert_eq!(resolved_after_fnm_ww, nvm_22_2);
     }
 
     #[test]
@@ -4118,22 +4516,83 @@ mod tests {
             "refusing latest_version==None must not persist bogus LastUpgradeRecord"
         );
 
-        // 2. Refuse cleanly for Direct / Local channels.
-        for non_one_click in [InstallChannel::Direct, InstallChannel::Local] {
-            let mut opts_ch = UpdateManagerOptions::for_paths(cfg_path.clone(), data_dir.clone());
+        // 2. Direct / Local channels support one-click upgrade when a runner is available,
+        //    spawning static npx argv, and fail cleanly without spawning when no runner exists.
+        for channel in [InstallChannel::Direct, InstallChannel::Local] {
+            let ch_dir = tmp.path().join(format!("data-{}-ok", channel.as_str()));
+            let ch_marker = tmp.path().join(format!("argv-{}.txt", channel.as_str()));
+            let ch_npx = tmp.path().join(format!("fake-npx-{}", channel.as_str()));
+            let ch_script = format!(
+                "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nexit 0\n",
+                ch_marker.display()
+            );
+            fs::write(&ch_npx, ch_script).unwrap();
+            fs::set_permissions(&ch_npx, fs::Permissions::from_mode(0o755)).unwrap();
+
+            let mut opts_ch = UpdateManagerOptions::for_paths(cfg_path.clone(), ch_dir.clone());
             opts_ch.current_version = "0.1.0".to_string();
             opts_ch.disabled_by_env = Some(false);
-            opts_ch.default_channel_override = Some(non_one_click);
-            opts_ch.executable_override = Some(Some(fake_npx.clone()));
+            opts_ch.default_channel_override = Some(channel);
+            opts_ch.executable_override = Some(Some(ch_npx));
             let mgr_ch = Arc::new(UpdateManager::new(opts_ch).expect("mgr_ch"));
             {
                 let mut inner = mgr_ch.inner.write().unwrap();
                 inner.state.latest_version = Some("0.2.0".to_string());
             }
-            let refused = mgr_ch.start_upgrade().await;
-            assert!(!refused.can_one_click_upgrade);
-            assert_eq!(refused.state, UpdateLifecycleState::Available);
-            assert!(refused.error.is_some());
+            let before = mgr_ch.get_status();
+            assert!(
+                before.can_one_click_upgrade,
+                "{channel} with resolved runner must advertise can_one_click_upgrade=true"
+            );
+            assert_eq!(
+                before.fallback_command,
+                "npx -y agy-companion@latest install"
+            );
+
+            let started = mgr_ch.start_upgrade().await;
+            assert_eq!(started.state, UpdateLifecycleState::Upgrading);
+            for _ in 0..80 {
+                if mgr_ch.get_status().state == UpdateLifecycleState::Upgraded {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(15)).await;
+            }
+            assert_eq!(mgr_ch.get_status().state, UpdateLifecycleState::Upgraded);
+            assert_eq!(
+                fs::read_to_string(&ch_marker).unwrap(),
+                "-y\nagy-companion@latest\ninstall\n--channel\nnpx\n",
+                "{channel} one-click upgrade must pass static npx runner argv"
+            );
+
+            // Without any runner on PATH: can_one_click_upgrade == false and fails cleanly without spawning.
+            let miss_dir = tmp
+                .path()
+                .join(format!("data-{}-missing", channel.as_str()));
+            let mut opts_miss = UpdateManagerOptions::for_paths(cfg_path.clone(), miss_dir);
+            opts_miss.current_version = "0.1.0".to_string();
+            opts_miss.disabled_by_env = Some(false);
+            opts_miss.default_channel_override = Some(channel);
+            opts_miss.executable_override = Some(None);
+            let mgr_miss = Arc::new(UpdateManager::new(opts_miss).expect("mgr_miss"));
+            {
+                let mut inner = mgr_miss.inner.write().unwrap();
+                inner.state.latest_version = Some("0.2.0".to_string());
+            }
+            assert!(
+                !mgr_miss.get_status().can_one_click_upgrade,
+                "{channel} with no runner must advertise can_one_click_upgrade=false"
+            );
+            let failed = mgr_miss.start_upgrade().await;
+            assert!(!failed.can_one_click_upgrade);
+            assert_eq!(failed.state, UpdateLifecycleState::Failed);
+            assert!(
+                failed
+                    .error
+                    .as_deref()
+                    .is_some_and(|e| e.contains("npx or uvx not found on PATH")),
+                "unexpected missing-runner error for {channel}: {:?}",
+                failed.error
+            );
         }
 
         // 3. Valid upgrade with newer latest_version: idempotent, writes 0600 log + start_token lock,
