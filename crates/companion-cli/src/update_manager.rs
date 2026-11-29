@@ -4550,7 +4550,19 @@ mod tests {
             );
 
             let started = mgr_ch.start_upgrade().await;
-            assert_eq!(started.state, UpdateLifecycleState::Upgrading);
+            assert!(
+                matches!(
+                    started.state,
+                    UpdateLifecycleState::Upgrading | UpdateLifecycleState::Upgraded
+                ),
+                "expected Upgrading or already-reaped Upgraded, got {:?}",
+                started.state
+            );
+            assert!(
+                started.error.is_none(),
+                "unexpected error: {:?}",
+                started.error
+            );
             for _ in 0..80 {
                 if mgr_ch.get_status().state == UpdateLifecycleState::Upgraded {
                     break;
