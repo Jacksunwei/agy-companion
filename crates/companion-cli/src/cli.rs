@@ -125,7 +125,7 @@ pub enum Commands {
         /// Overwrite an existing symlinked plugin directory (e.g. a legacy dev symlink).
         #[arg(long)]
         force: bool,
-        /// Installation channel used for update checks and upgrades (npx or uvx).
+        /// Installation channel used for update checks and upgrades (npx, uvx, direct, or local).
         #[arg(long, value_enum)]
         channel: Option<CliInstallChannel>,
         /// Emit machine-readable JSON install report to stdout.
@@ -156,6 +156,8 @@ pub enum Commands {
 pub enum CliInstallChannel {
     Npx,
     Uvx,
+    Direct,
+    Local,
 }
 
 impl From<CliInstallChannel> for companion_core::InstallChannel {
@@ -163,6 +165,8 @@ impl From<CliInstallChannel> for companion_core::InstallChannel {
         match value {
             CliInstallChannel::Npx => Self::Npx,
             CliInstallChannel::Uvx => Self::Uvx,
+            CliInstallChannel::Direct => Self::Direct,
+            CliInstallChannel::Local => Self::Local,
         }
     }
 }
@@ -470,6 +474,25 @@ mod tests {
             companion_core::InstallChannel::from(CliInstallChannel::Uvx),
             companion_core::InstallChannel::Uvx
         );
+        assert_eq!(
+            companion_core::InstallChannel::from(CliInstallChannel::Direct),
+            companion_core::InstallChannel::Direct
+        );
+        assert_eq!(
+            companion_core::InstallChannel::from(CliInstallChannel::Local),
+            companion_core::InstallChannel::Local
+        );
+        for (raw, expected) in [
+            ("direct", CliInstallChannel::Direct),
+            ("local", CliInstallChannel::Local),
+        ] {
+            let parsed = Cli::try_parse_from(["agy-companion", "install", "--channel", raw])
+                .expect("install channel variant");
+            assert!(matches!(
+                parsed.command,
+                Commands::Install { channel: Some(ch), .. } if ch == expected
+            ));
+        }
 
         assert_eq!(
             Cli::try_parse_from([

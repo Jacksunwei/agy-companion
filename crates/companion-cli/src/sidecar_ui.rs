@@ -1443,7 +1443,8 @@ mod tests {
         upd_opts.current_version = "0.1.0".to_string();
         upd_opts.npm_registry_url = format!("http://{reg_addr}/latest");
         upd_opts.disabled_by_env = Some(false);
-        upd_opts.manual_cooldown = Duration::from_secs(60);
+        upd_opts.default_channel_override = Some(InstallChannel::Npx);
+        upd_opts.scheduler_config.manual_cooldown = Duration::from_secs(60);
         upd_opts.executable_override = Some(fake_exe.clone());
         let upd_mgr = Arc::new(UpdateManager::new(upd_opts).expect("update manager"));
 
