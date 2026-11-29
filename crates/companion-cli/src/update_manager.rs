@@ -1430,6 +1430,8 @@ impl UpdateManager {
         &self,
         inner: &ManagerInner,
         env_disabled: bool,
+        config_auto_check_enabled: bool,
+        manual_cooldown_remaining_secs: Option<u64>,
     ) -> UpdateStatusSnapshot {
         let channel = inner.state.install_channel;
         let can_one_click = channel.supports_one_click() && inner.cached_can_one_click;
@@ -1437,6 +1439,7 @@ impl UpdateManager {
         let current_version = self.options.current_version.clone();
         let latest_version = inner.state.latest_version.clone();
         let checked_at_ms = inner.state.checked_at_ms;
+        let last_attempt_at_ms = inner.state.last_attempt_at_ms;
 
         if env_disabled {
             return UpdateStatusSnapshot {
@@ -1448,6 +1451,12 @@ impl UpdateManager {
                 fallback_command,
                 checked_at_ms,
                 error: None,
+                checking: false,
+                check_error: None,
+                last_attempt_at_ms,
+                manual_cooldown_remaining_secs: None,
+                auto_check_enabled: false,
+                auto_check_disabled_by_env: true,
             };
         }
 
@@ -1507,29 +1516,43 @@ impl UpdateManager {
             fallback_command,
             checked_at_ms,
             error,
+            checking: self.checking.load(Ordering::Acquire),
+            check_error: inner
+                .state
+                .last_check_error
+                .as_deref()
+                .map(sanitize_error_message),
+            last_attempt_at_ms,
+            manual_cooldown_remaining_secs,
+            auto_check_enabled: config_auto_check_enabled,
+            auto_check_disabled_by_env: false,
         }
     }
 
     /// Zero-I/O hot-path status snapshot synchronized with `cfg.updates_enabled()`.
     pub fn snapshot_for_config(&self, cfg: &Config) -> UpdateStatusSnapshot {
+        let config_auto = cfg.updates_enabled();
         self.cached_config_auto_check_enabled
-            .store(cfg.updates_enabled(), Ordering::Release);
+            .store(config_auto, Ordering::Release);
         let env_disabled = self.auto_check_disabled_by_env();
         let inner = self
             .inner
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        self.build_snapshot_from_inner(&inner, env_disabled)
+        self.build_snapshot_from_inner(&inner, env_disabled, config_auto, None)
     }
 
     /// Zero-I/O hot-path status snapshot from in-memory state.
     pub fn get_status(&self) -> UpdateStatusSnapshot {
         let env_disabled = self.auto_check_disabled_by_env();
+        let config_auto = self
+            .cached_config_auto_check_enabled
+            .load(Ordering::Acquire);
         let inner = self
             .inner
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        self.build_snapshot_from_inner(&inner, env_disabled)
+        self.build_snapshot_from_inner(&inner, env_disabled, config_auto, None)
     }
 
     /// Preserves `#118` convergence auto-dismiss behavior: clears `Upgraded` once the panel
@@ -1922,6 +1945,9 @@ impl UpdateManager {
         let wall_now_ms = self.clock.wall_now_ms();
         let mono_now = self.clock.mono_now();
 
+        let config_auto = self
+            .cached_config_auto_check_enabled
+            .load(Ordering::Acquire);
         let action = {
             let mut guard = self
                 .inner
@@ -1935,7 +1961,7 @@ impl UpdateManager {
                 .is_some_and(|u| u.outcome == UpgradeOutcome::Upgrading)
             {
                 inner.last_manual_cooldown_remaining_secs = None;
-                return self.build_snapshot_from_inner(inner, false);
+                return self.build_snapshot_from_inner(inner, false, config_auto, None);
             }
             let action = inner.scheduler.evaluate(
                 CheckTrigger::Manual,
@@ -1946,13 +1972,18 @@ impl UpdateManager {
             match action {
                 SchedulerAction::ManualCooldown { remaining_secs } => {
                     inner.last_manual_cooldown_remaining_secs = Some(remaining_secs);
-                    return self.build_snapshot_from_inner(inner, false);
+                    return self.build_snapshot_from_inner(
+                        inner,
+                        false,
+                        config_auto,
+                        Some(remaining_secs),
+                    );
                 }
                 SchedulerAction::RunCheck { is_manual: true } => {
                     inner.last_manual_cooldown_remaining_secs = None;
                     action
                 }
-                _ => return self.build_snapshot_from_inner(inner, false),
+                _ => return self.build_snapshot_from_inner(inner, false, config_auto, None),
             }
         };
         debug_assert!(matches!(
@@ -2330,6 +2361,9 @@ impl UpdateManager {
 
         // Idempotency: if already upgrading in-memory OR active cross-process lock exists,
         // return Upgrading and wake the background loop so Window B enters 2s fast-reconcile.
+        let config_auto = self
+            .cached_config_auto_check_enabled
+            .load(Ordering::Acquire);
         {
             let mut inner = self
                 .inner
@@ -2341,7 +2375,7 @@ impl UpdateManager {
                 .as_ref()
                 .is_some_and(|u| u.outcome == UpgradeOutcome::Upgrading)
             {
-                let snap = self.build_snapshot_from_inner(&inner, false);
+                let snap = self.build_snapshot_from_inner(&inner, false, config_auto, None);
                 drop(inner);
                 self.nudge_notify.notify_one();
                 return snap;
@@ -2360,7 +2394,7 @@ impl UpdateManager {
                     error: None,
                 });
                 inner.reconciled_upgraded = false;
-                let snap = self.build_snapshot_from_inner(&inner, false);
+                let snap = self.build_snapshot_from_inner(&inner, false, config_auto, None);
                 drop(inner);
                 self.nudge_notify.notify_one();
                 return snap;
@@ -2376,7 +2410,7 @@ impl UpdateManager {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             let ch = inner.state.install_channel;
             if !ch.supports_one_click() {
-                let mut snap = self.build_snapshot_from_inner(&inner, false);
+                let mut snap = self.build_snapshot_from_inner(&inner, false, config_auto, None);
                 snap.error = Some(sanitize_error_message(
                     "One-click upgrade is unavailable for this install channel",
                 ));
@@ -2388,7 +2422,7 @@ impl UpdateManager {
                 .as_deref()
                 .filter(|lv| version_is_newer(lv, &self.options.current_version))
             else {
-                let mut snap = self.build_snapshot_from_inner(&inner, false);
+                let mut snap = self.build_snapshot_from_inner(&inner, false, config_auto, None);
                 snap.error = Some(sanitize_error_message(
                     "No newer version available — check for updates first",
                 ));

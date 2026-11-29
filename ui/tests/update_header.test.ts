@@ -43,6 +43,12 @@ function makeUpdate(overrides: Partial<UpdateStatusSnapshot> = {}): UpdateStatus
     fallback_command: "npx -y agy-companion@latest install",
     checked_at_ms: 1_760_000_000_000,
     error: null,
+    checking: false,
+    check_error: null,
+    last_attempt_at_ms: null,
+    manual_cooldown_remaining_secs: null,
+    auto_check_enabled: true,
+    auto_check_disabled_by_env: false,
     ...overrides,
   };
 }

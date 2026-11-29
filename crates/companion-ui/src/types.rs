@@ -46,6 +46,10 @@ pub enum UpdateLifecycleState {
     Disabled,
 }
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UpdateStatusSnapshot {
     pub state: UpdateLifecycleState,
@@ -59,6 +63,18 @@ pub struct UpdateStatusSnapshot {
     pub checked_at_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<String>,
+    #[serde(default)]
+    pub checking: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_attempt_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_cooldown_remaining_secs: Option<u64>,
+    #[serde(default = "default_true")]
+    pub auto_check_enabled: bool,
+    #[serde(default)]
+    pub auto_check_disabled_by_env: bool,
 }
 
 #[derive(Clone)]
@@ -358,6 +374,8 @@ pub struct SaveSettingsArgs {
     pub cloudcode: Option<CloudCodeSettingsPatch>,
     pub providers: Option<ProvidersSettingsPatch>,
     pub account_plan: Option<AccountPlan>,
+    #[serde(default)]
+    pub check_for_updates: Option<bool>,
 }
 
 impl From<ProxySettingsPatch> for ProxyConfigPatch {
@@ -431,7 +449,8 @@ impl SaveSettingsArgs {
                 .and_then(|p| p.codex.as_ref())
                 .is_some_and(|c| {
                     c.base_url.is_some() || c.default_model.is_some() || c.enabled_models.is_some()
-                });
+                })
+            || self.check_for_updates.is_some();
 
         let config_patch = ConfigPatch::try_from(self)?;
         Ok((config_patch, api_key_patch, has_config_changes))
@@ -472,7 +491,7 @@ impl TryFrom<SaveSettingsArgs> for ConfigPatch {
             cloudcode,
             providers: args.providers.map(Into::into),
             launcher_auto_start: None,
-            check_for_updates: None,
+            check_for_updates: args.check_for_updates.map(Some),
         })
     }
 }

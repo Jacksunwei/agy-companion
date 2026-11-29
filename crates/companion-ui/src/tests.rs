@@ -1086,6 +1086,39 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
             .expect("roundtrip start_codex_login"),
         start_codex
     );
+
+    // 6. update_status_available.json
+    const UPDATE_STATUS_FIXTURE: &str =
+        include_str!("../../../ui/tests/fixtures/update_status_available.json");
+    let update_status = UpdateStatusSnapshot {
+        state: UpdateLifecycleState::Available,
+        channel: companion_core::InstallChannel::Npx,
+        current_version: "0.1.3-dev.2".to_string(),
+        latest_version: Some("0.2.0".to_string()),
+        can_one_click_upgrade: true,
+        fallback_command: companion_core::InstallChannel::Npx
+            .fallback_command()
+            .to_string(),
+        checked_at_ms: Some(1_760_000_000_000),
+        error: None,
+        checking: false,
+        check_error: None,
+        last_attempt_at_ms: Some(1_760_000_000_000),
+        manual_cooldown_remaining_secs: None,
+        auto_check_enabled: true,
+        auto_check_disabled_by_env: false,
+    };
+    let expected_update_status: Value =
+        serde_json::from_str(UPDATE_STATUS_FIXTURE).expect("parse update_status fixture");
+    assert_eq!(
+        serde_json::to_value(&update_status).expect("serialize update_status"),
+        expected_update_status
+    );
+    assert_eq!(
+        serde_json::from_str::<UpdateStatusSnapshot>(UPDATE_STATUS_FIXTURE)
+            .expect("roundtrip update_status"),
+        update_status
+    );
 }
 
 #[tokio::test]
@@ -2050,6 +2083,12 @@ async fn settings_snapshot_omits_update_when_none_and_includes_when_provider_set
             .to_string(),
         checked_at_ms: Some(1_760_000_000_000),
         error: None,
+        checking: false,
+        check_error: Some("registry request failed".to_string()),
+        last_attempt_at_ms: Some(1_760_000_060_000),
+        manual_cooldown_remaining_secs: Some(35),
+        auto_check_enabled: false,
+        auto_check_disabled_by_env: false,
     };
     let expected_clone = expected_update.clone();
     let provider_server = isolated_ui_server_with(&tmp, cfg_path, move |opts| {
@@ -2074,4 +2113,90 @@ async fn settings_snapshot_omits_update_when_none_and_includes_when_provider_set
     );
     assert_eq!(upd["checked_at_ms"], 1_760_000_000_000u64);
     assert!(upd.get("error").is_none());
+    assert_eq!(upd["checking"], false);
+    assert_eq!(upd["check_error"], "registry request failed");
+    assert_eq!(upd["last_attempt_at_ms"], 1_760_000_060_000u64);
+    assert_eq!(upd["manual_cooldown_remaining_secs"], 35u64);
+    assert_eq!(upd["auto_check_enabled"], false);
+    assert_eq!(upd["auto_check_disabled_by_env"], false);
+
+    // Backward-compatible deserialization when additive fields are omitted from legacy wire JSON.
+    let legacy_json = r#"{
+        "state": "up_to_date",
+        "channel": "direct",
+        "current_version": "0.2.0",
+        "can_one_click_upgrade": false,
+        "fallback_command": "https://github.com/Jacksunwei/agy-companion/releases/latest"
+    }"#;
+    let legacy: UpdateStatusSnapshot =
+        serde_json::from_str(legacy_json).expect("legacy update snapshot");
+    assert_eq!(legacy.channel, companion_core::InstallChannel::Direct);
+    assert!(!legacy.checking);
+    assert_eq!(legacy.check_error, None);
+    assert_eq!(legacy.last_attempt_at_ms, None);
+    assert_eq!(legacy.manual_cooldown_remaining_secs, None);
+    assert!(legacy.auto_check_enabled);
+    assert!(!legacy.auto_check_disabled_by_env);
+}
+
+#[tokio::test]
+async fn save_settings_check_for_updates_only_marks_config_changes_and_persists() {
+    let args = SaveSettingsArgs {
+        check_for_updates: Some(false),
+        ..Default::default()
+    };
+    let (patch, api_key_patch, has_config_changes) = args
+        .clone()
+        .into_config_and_auth_patches()
+        .expect("patch split");
+    assert!(
+        has_config_changes,
+        "SaveSettingsArgs with ONLY check_for_updates must mark has_config_changes == true"
+    );
+    assert!(api_key_patch.is_none());
+    assert_eq!(patch.check_for_updates, Some(Some(false)));
+
+    let tmp = TempDir::new().expect("tmp");
+    let cfg_path = tmp.path().join("config.json");
+    let server = isolated_ui_server(&tmp, cfg_path.clone());
+    assert!(!cfg_path.exists());
+
+    // Saving ONLY check_for_updates: false creates config.json (0600) and updates snapshot.
+    let disabled_snap = server
+        .save_settings_snapshot(args, None)
+        .await
+        .expect("save check_for_updates=false");
+    assert_eq!(disabled_snap.config.check_for_updates, Some(false));
+    assert!(
+        cfg_path.is_file(),
+        "saving ONLY check_for_updates must persist config.json"
+    );
+    #[cfg(unix)]
+    assert_eq!(
+        fs::metadata(&cfg_path)
+            .expect("cfg metadata")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+    let persisted = Config::load_or_default(&cfg_path).expect("reload config");
+    assert_eq!(persisted.check_for_updates, Some(false));
+    assert!(!persisted.updates_enabled());
+
+    // Saving ONLY check_for_updates: true re-enables and persists cleanly.
+    let reenabled_snap = server
+        .save_settings_snapshot(
+            SaveSettingsArgs {
+                check_for_updates: Some(true),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .expect("save check_for_updates=true");
+    assert_eq!(reenabled_snap.config.check_for_updates, Some(true));
+    let reloaded = Config::load_or_default(&cfg_path).expect("reload config after true");
+    assert_eq!(reloaded.check_for_updates, Some(true));
+    assert!(reloaded.updates_enabled());
 }
