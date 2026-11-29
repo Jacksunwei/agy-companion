@@ -4,6 +4,11 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-11-29
+
+### Fixed
+- **One-click upgrades across all install channels** — Clicking `Update Available` now runs the matching package installer directly for `npx`, `uvx`, `direct`, and `local` installs (falling back to `npx` or `uvx` for direct and local builds) and reliably locates Node on macOS setups using versioned Homebrew Node, `fnm`, or `nvm`.
+
 ## [0.1.2] - 2026-11-29
 
 ### Added
@@ -43,7 +48,8 @@ Initial public release.
 - **Monitor, Usage & Settings panel** — Native side panel showing live context window fill, prompt cache hit rate, session spend, and 7-day usage breakdowns, including automatic tracking for built-in Antigravity models with zero setup.
 - **One-command install & uninstall** — Install via `npx -y agy-companion@latest install` or `uvx --refresh agy-companion install` on macOS, Linux, and Windows, with automatic upgrades and clean uninstall (`uninstall [--purge]`).
 
-[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.2...HEAD
+[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.3...HEAD
+[0.1.3]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.2...v0.1.3
 [0.1.2]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/Jacksunwei/agy-companion/releases/tag/v0.1.0
