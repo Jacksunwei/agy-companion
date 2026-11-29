@@ -1025,8 +1025,6 @@ fn install_channel_precedence_persistence_and_output_contract() {
 
     // Seed cached check + last_upgrade on uvx channel, then re-run without flags/env -> preserves uvx + cache.
     let seeded = UpdateState {
-        schema_version: 1,
-        install_channel: InstallChannel::Uvx,
         checked_at_ms: Some(1_760_000_000_000),
         latest_version: Some("9.9.9".to_string()),
         last_upgrade: Some(LastUpgradeRecord {
@@ -1036,6 +1034,7 @@ fn install_channel_precedence_persistence_and_output_contract() {
             outcome: UpgradeOutcome::Succeeded,
             error: None,
         }),
+        ..UpdateState::new(InstallChannel::Uvx)
     };
     save_update_state(&state_path, &seeded).expect("seed state");
 

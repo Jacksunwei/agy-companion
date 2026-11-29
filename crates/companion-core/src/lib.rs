@@ -8,6 +8,7 @@ pub mod models;
 pub mod protocol;
 pub mod redaction;
 pub mod update;
+pub mod update_policy;
 pub mod usage;
 pub mod validation;
 
@@ -65,9 +66,26 @@ pub use redaction::{
     api_key_hint, mask_account_id, mask_api_key,
 };
 pub use update::{
-    INSTALL_CHANNEL_ENV_VAR, InstallChannel, LastUpgradeRecord, MAX_UPDATE_STATE_BYTES,
-    PrereleaseIdent, SemVer, UPDATE_STATE_FILENAME, UPDATE_STATE_SCHEMA_VERSION, UpdateState,
-    UpgradeOutcome, load_update_state, save_update_state, update_state_path,
+    CheckBackoffKind, INSTALL_CHANNEL_ENV_VAR, InstallChannel, LastUpgradeRecord, MAX_ETAG_BYTES,
+    MAX_UPDATE_STATE_BYTES, PrereleaseIdent, SemVer, UPDATE_CHECK_LOCK_FILENAME,
+    UPDATE_STATE_FILENAME, UPDATE_STATE_LOCK_FILENAME, UPDATE_STATE_SCHEMA_VERSION,
+    UpdateCheckLock, UpdateState, UpdateStateLock, UpgradeOutcome,
+    extract_install_channel_best_effort, infer_runtime_install_channel, load_update_state,
+    sanitize_etag, save_update_state, update_check_lock_path, update_state_lock_path,
+    update_state_path,
+};
+pub use update_policy::{
+    CheckErrorKind, CheckTrigger, Clock, ClockObservation, DEFAULT_BACKWARD_NTP_JUMP_THRESHOLD,
+    DEFAULT_CHECK_TTL, DEFAULT_CHECK_TTL_JITTER_PERCENT, DEFAULT_CLOCK_SKEW_TOLERANCE,
+    DEFAULT_HEARTBEAT_INTERVAL, DEFAULT_MANUAL_COOLDOWN, DEFAULT_MANUAL_ERROR_COOLDOWN,
+    DEFAULT_MIN_AUTO_ATTEMPT_GAP, DEFAULT_ONLINE_GRACE_CAP, DEFAULT_RATE_LIMIT_FALLBACK,
+    DEFAULT_RATE_LIMIT_MAX, DEFAULT_RATE_LIMIT_MIN, DEFAULT_RETRY_JITTER_PERCENT,
+    DEFAULT_S0IX_DUAL_JUMP_THRESHOLD, DEFAULT_TRANSIENT_OFFLINE_COOLDOWN,
+    DEFAULT_TRANSIENT_RETRY_LADDER, DEFAULT_UNIX_WAKE_DRIFT_THRESHOLD,
+    DEFAULT_UPSTREAM_BACKOFF_LADDER, DEFAULT_WAKE_EPISODE_COOLDOWN, DEFAULT_WAKE_GRACE_BASE,
+    DEFAULT_WAKE_GRACE_MAX_JITTER, FailureOutcome, FakeClock, JitterMode, MAX_CHECK_ERROR_CHARS,
+    SchedulerAction, SchedulerConfig, SystemClock, UpdateScheduler, conditional_etag_for_request,
+    merge_update_state, parse_rate_limit_delay, sanitize_check_error,
 };
 pub use usage::{
     GeminiUsageMetadata, LsSyncWatermark, MAX_CONVERSATION_ID_LEN, MAX_MODEL_DISPLAY_NAME_LEN,

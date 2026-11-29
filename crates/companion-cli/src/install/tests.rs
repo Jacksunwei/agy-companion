@@ -1369,8 +1369,6 @@ fn resolve_install_channel_follows_five_level_precedence_including_windows_uvx_p
 
     // next_update_state preserves cache on same channel, clears cache (keeping last_upgrade) on channel switch.
     let seeded = UpdateState {
-        schema_version: 1,
-        install_channel: InstallChannel::Uvx,
         checked_at_ms: Some(12345),
         latest_version: Some("0.2.0".to_string()),
         last_upgrade: Some(LastUpgradeRecord {
@@ -1380,6 +1378,7 @@ fn resolve_install_channel_follows_five_level_precedence_including_windows_uvx_p
             outcome: UpgradeOutcome::Succeeded,
             error: None,
         }),
+        ..UpdateState::new(InstallChannel::Uvx)
     };
     assert_eq!(
         next_update_state(Some(seeded.clone()), InstallChannel::Uvx),

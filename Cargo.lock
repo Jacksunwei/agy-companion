@@ -297,7 +297,7 @@ dependencies = [
 
 [[package]]
 name = "companion-cli"
-version = "0.1.2-dev.8"
+version = "0.1.2-dev.9"
 dependencies = [
  "axum",
  "chrono",
@@ -320,10 +320,11 @@ dependencies = [
 
 [[package]]
 name = "companion-core"
-version = "0.1.2-dev.8"
+version = "0.1.2-dev.9"
 dependencies = [
  "chrono",
  "dirs",
+ "getrandom 0.4.3",
  "rusqlite",
  "serde",
  "serde_json",
@@ -336,7 +337,7 @@ dependencies = [
 
 [[package]]
 name = "companion-providers"
-version = "0.1.2-dev.8"
+version = "0.1.2-dev.9"
 dependencies = [
  "axum",
  "base64",
@@ -359,7 +360,7 @@ dependencies = [
 
 [[package]]
 name = "companion-proxy"
-version = "0.1.2-dev.8"
+version = "0.1.2-dev.9"
 dependencies = [
  "axum",
  "bytes",
@@ -382,7 +383,7 @@ dependencies = [
 
 [[package]]
 name = "companion-ui"
-version = "0.1.2-dev.8"
+version = "0.1.2-dev.9"
 dependencies = [
  "axum",
  "companion-core",

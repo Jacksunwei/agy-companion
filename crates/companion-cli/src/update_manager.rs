@@ -235,6 +235,7 @@ fn channel_executable_names(channel: InstallChannel) -> &'static [&'static str] 
         match channel {
             InstallChannel::Npx => &["npx.cmd", "npx.exe"],
             InstallChannel::Uvx => &["uvx.exe"],
+            InstallChannel::Direct | InstallChannel::Local => &[],
         }
     }
     #[cfg(not(windows))]
@@ -242,6 +243,7 @@ fn channel_executable_names(channel: InstallChannel) -> &'static [&'static str] 
         match channel {
             InstallChannel::Npx => &["npx"],
             InstallChannel::Uvx => &["uvx"],
+            InstallChannel::Direct | InstallChannel::Local => &[],
         }
     }
 }
@@ -250,6 +252,7 @@ fn channel_upgrade_args(channel: InstallChannel) -> &'static [&'static str] {
     match channel {
         InstallChannel::Npx => NPX_UPGRADE_ARGS,
         InstallChannel::Uvx => UVX_UPGRADE_ARGS,
+        InstallChannel::Direct | InstallChannel::Local => &[],
     }
 }
 
@@ -517,14 +520,14 @@ impl UpdateManager {
         let lock_path = options.runtime_data_dir.join(UPGRADE_LOCK_FILENAME);
         let mut state = match load_update_state(&state_path) {
             Ok(Some(s)) => s,
-            Ok(None) => UpdateState::default(),
+            Ok(None) => UpdateState::new(InstallChannel::Npx),
             Err(err) => {
                 tracing::debug!(
                     error = %err,
                     path = %state_path.display(),
                     "failed to load update-state.json; falling back to default"
                 );
-                UpdateState::default()
+                UpdateState::new(InstallChannel::Npx)
             }
         };
 
@@ -865,6 +868,11 @@ impl UpdateManager {
         let (url, max_bytes) = match channel {
             InstallChannel::Npx => (&self.options.npm_registry_url, MAX_NPM_RESPONSE_BYTES),
             InstallChannel::Uvx => (&self.options.pypi_registry_url, MAX_PYPI_RESPONSE_BYTES),
+            InstallChannel::Direct | InstallChannel::Local => {
+                return Err(format!(
+                    "update check for channel '{channel}' is not enabled in this build"
+                ));
+            }
         };
         fetch_latest_version_from_url(&self.http_client, channel, url, max_bytes).await
     }
@@ -1205,6 +1213,11 @@ pub fn parse_registry_version(channel: InstallChannel, body: &[u8]) -> Result<St
             info.get("version")
                 .and_then(|v| v.as_str())
                 .ok_or_else(|| "missing PyPI .info.version string".to_string())?
+        }
+        InstallChannel::Direct | InstallChannel::Local => {
+            return Err(format!(
+                "registry version parser for channel '{channel}' is not enabled in this build"
+            ));
         }
     };
 
@@ -1578,8 +1591,6 @@ mod tests {
 
         // Case 1: execve landed on target version -> marks Succeeded, clears lock, surfaces Upgraded.
         let upgrading_state = UpdateState {
-            schema_version: companion_core::UPDATE_STATE_SCHEMA_VERSION,
-            install_channel: InstallChannel::Npx,
             checked_at_ms: Some(now_epoch_ms()),
             latest_version: Some("0.2.0".to_string()),
             last_upgrade: Some(LastUpgradeRecord {
@@ -1589,6 +1600,7 @@ mod tests {
                 outcome: UpgradeOutcome::Upgrading,
                 error: None,
             }),
+            ..UpdateState::new(InstallChannel::Npx)
         };
         save_update_state(&state_path, &upgrading_state).unwrap();
         write_upgrade_lock(
@@ -1740,11 +1752,9 @@ mod tests {
         save_update_state(
             &state_path,
             &UpdateState {
-                schema_version: companion_core::UPDATE_STATE_SCHEMA_VERSION,
-                install_channel: InstallChannel::Npx,
                 checked_at_ms: Some(1_000),
                 latest_version: Some("0.2.0".to_string()),
-                last_upgrade: None,
+                ..UpdateState::new(InstallChannel::Npx)
             },
         )
         .unwrap();
@@ -1772,8 +1782,6 @@ mod tests {
         // 1. Post-execve converged binary (current_version >= target_version):
         //    starts in Upgraded, transitions to UpToDate after acknowledge_panel_loaded().
         let upgrading_state = UpdateState {
-            schema_version: companion_core::UPDATE_STATE_SCHEMA_VERSION,
-            install_channel: InstallChannel::Npx,
             checked_at_ms: Some(now_epoch_ms()),
             latest_version: Some("0.2.0".to_string()),
             last_upgrade: Some(LastUpgradeRecord {
@@ -1783,6 +1791,7 @@ mod tests {
                 outcome: UpgradeOutcome::Upgrading,
                 error: None,
             }),
+            ..UpdateState::new(InstallChannel::Npx)
         };
         save_update_state(&state_path, &upgrading_state).unwrap();
 
