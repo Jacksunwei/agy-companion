@@ -974,12 +974,12 @@ fn doctor_offline_update_status_reports_channel_and_cached_update() {
             .expect("update_status check present")
     };
 
-    // 1. Missing update-state.json -> non-critical Info mentioning default npx channel.
+    // 1. Missing update-state.json -> non-critical Info mentioning default direct channel.
     let c_missing = run_doctor_json();
     assert_eq!(c_missing["status"], "info");
     assert_eq!(c_missing["critical"], false);
     assert!(
-        c_missing["message"].as_str().unwrap().contains("npx"),
+        c_missing["message"].as_str().unwrap().contains("direct"),
         "{c_missing}"
     );
 
@@ -988,11 +988,9 @@ fn doctor_offline_update_status_reports_channel_and_cached_update() {
     save_update_state(
         &state_path,
         &UpdateState {
-            schema_version: 1,
-            install_channel: InstallChannel::Uvx,
             checked_at_ms: Some(1_760_000_000_000),
             latest_version: Some("99.0.0".to_string()),
-            last_upgrade: None,
+            ..UpdateState::new(InstallChannel::Uvx)
         },
     )
     .expect("save state");
@@ -1011,11 +1009,9 @@ fn doctor_offline_update_status_reports_channel_and_cached_update() {
     save_update_state(
         &state_path,
         &UpdateState {
-            schema_version: 1,
-            install_channel: InstallChannel::Npx,
             checked_at_ms: Some(1_760_000_000_000),
             latest_version: Some("99.0.0-dev.0".to_string()),
-            last_upgrade: None,
+            ..UpdateState::new(InstallChannel::Npx)
         },
     )
     .expect("save prerelease state");

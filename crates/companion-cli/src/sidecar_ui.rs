@@ -1634,8 +1634,6 @@ mod tests {
         save_update_state(
             &state_path,
             &UpdateState {
-                schema_version: companion_core::UPDATE_STATE_SCHEMA_VERSION,
-                install_channel: InstallChannel::Npx,
                 checked_at_ms: Some(now_ms),
                 latest_version: Some("0.2.0".to_string()),
                 last_upgrade: Some(LastUpgradeRecord {
@@ -1645,6 +1643,7 @@ mod tests {
                     outcome: UpgradeOutcome::Upgrading,
                     error: None,
                 }),
+                ..UpdateState::new(InstallChannel::Npx)
             },
         )
         .expect("seed update state");
