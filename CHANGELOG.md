@@ -4,6 +4,21 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-11-29
+
+### Added
+- **Sleep-resilient update checks & morphing header action** — Checks for updates hourly across OS sleep/wake cycles and multiple windows, replaces the static header badge with a morphing `Check for updates` / `Update Available` pill, adds an `Auto-check for updates` toggle under Settings → Advanced, and supports `direct` and `local` install channels.
+- **Call-strip hover tooltips & newest-first overflow** — Shows per-call prompt token breakdowns on hover or keyboard focus and keeps the newest calls visible in narrow side panes.
+
+### Changed
+- **Consistent token breakdown order & palette** — Orders every token breakdown bar and legend as cached input, new input, and output, using purple for new input and reserving amber exclusively for cache breaks.
+- **Cleaner footer status popover** — Simplifies status badges (including `Reopen needed`) and row labels (`Address`, `Plan`, `Version`, `Memory`) without redundant version text.
+
+### Fixed
+- **Cost-sorted Usage & Monitor breakdowns** — Sorts model and provider breakdowns by estimated USD cost descending (or total tokens in Tokens mode) and prevents unpriced models from distorting bar widths.
+- **Built-in model attribution** — Attributes all built-in Antigravity models (including Vertex-routed Claude and OpenAI models) to the Antigravity backend and migrates legacy history automatically.
+- **Panel reload, wake recovery & filter clickability** — Auto-dismisses converged post-upgrade prompts on panel reload, surfaces expired-session and disconnect states accurately after sleep/wake, and keeps Usage time-filter buttons clickable when popovers are closed.
+
 ## [0.1.1] - 2026-11-28
 
 ### Added
@@ -28,6 +43,7 @@ Initial public release.
 - **Monitor, Usage & Settings panel** — Native side panel showing live context window fill, prompt cache hit rate, session spend, and 7-day usage breakdowns, including automatic tracking for built-in Antigravity models with zero setup.
 - **One-command install & uninstall** — Install via `npx -y agy-companion@latest install` or `uvx --refresh agy-companion install` on macOS, Linux, and Windows, with automatic upgrades and clean uninstall (`uninstall [--purge]`).
 
-[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.2...HEAD
+[0.1.2]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.1...v0.1.2
 [0.1.1]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/Jacksunwei/agy-companion/releases/tag/v0.1.0
