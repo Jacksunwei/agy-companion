@@ -16,8 +16,10 @@ import {
   parseSettingsSnapshot,
   parseStartCodexLoginPayload,
   parseTestConnectionPayload,
+  parseUpdateStatusSnapshot,
   parseUsageSummary,
   validateApiKey,
+  type InstallChannel,
 } from "../src/types.ts";
 
 function loadFixture(name: string): unknown {
@@ -194,6 +196,27 @@ describe("golden wire fixtures (Rust <-> TS parity)", () => {
     assert.equal(parseStartCodexLoginPayload({ authorize_url: "", callback_listening: true, manual_fallback: false }), null);
     assert.equal(parseStartCodexLoginPayload({ authorize_url: "https://auth.openai.com", callback_listening: "yes", manual_fallback: false }), null);
     assert.equal(parseStartCodexLoginPayload(null), null);
+  });
+
+  it("parses update_status_available.json golden fixture with all sleep-resilient fields", () => {
+    const raw = loadFixture("update_status_available.json");
+    const parsed = parseUpdateStatusSnapshot(raw);
+    assert.deepEqual(parsed, {
+      state: "available",
+      channel: "npx",
+      current_version: "0.1.3-dev.2",
+      latest_version: "0.2.0",
+      can_one_click_upgrade: true,
+      fallback_command: "npx -y agy-companion@latest install",
+      checked_at_ms: 1_760_000_000_000,
+      error: null,
+      checking: false,
+      check_error: null,
+      last_attempt_at_ms: 1_760_000_000_000,
+      manual_cooldown_remaining_secs: null,
+      auto_check_enabled: true,
+      auto_check_disabled_by_env: false,
+    });
   });
 });
 
@@ -615,6 +638,121 @@ describe("parseSettingsSnapshot defensive invariants", () => {
     const stringTs = cloneJson(activeBase);
     stringTs.last_catalog_refresh_at_ms = "1750000000000";
     assert.equal(parseSettingsSnapshot(stringTs)?.last_catalog_refresh_at_ms, null);
+  });
+
+  it("parses config.check_for_updates across true, false, null, omitted, and invalid inputs", () => {
+    const enabled = cloneJson(activeBase) as { config: Record<string, unknown> };
+    enabled.config.check_for_updates = true;
+    assert.equal(parseSettingsSnapshot(enabled)?.config.check_for_updates, true);
+
+    const disabled = cloneJson(activeBase) as { config: Record<string, unknown> };
+    disabled.config.check_for_updates = false;
+    assert.equal(parseSettingsSnapshot(disabled)?.config.check_for_updates, false);
+
+    const explicitNull = cloneJson(activeBase) as { config: Record<string, unknown> };
+    explicitNull.config.check_for_updates = null;
+    assert.equal(parseSettingsSnapshot(explicitNull)?.config.check_for_updates, null);
+
+    const omitted = cloneJson(activeBase) as { config: Record<string, unknown> };
+    delete omitted.config.check_for_updates;
+    assert.equal(parseSettingsSnapshot(omitted)?.config.check_for_updates, null);
+
+    const invalid = cloneJson(activeBase) as { config: Record<string, unknown> };
+    invalid.config.check_for_updates = "false";
+    assert.equal(parseSettingsSnapshot(invalid)?.config.check_for_updates, null);
+  });
+
+  it("parses parseUpdateStatusSnapshot channels (npx/uvx/direct/local) and all 6 additive fields with defensive defaults", () => {
+    const channels: InstallChannel[] = ["npx", "uvx", "direct", "local"];
+    for (const channel of channels) {
+      const parsed = parseUpdateStatusSnapshot({
+        state: "up_to_date",
+        channel,
+        current_version: "0.2.0",
+        can_one_click_upgrade: channel === "npx" || channel === "uvx",
+        fallback_command: "git pull && ./scripts/dev-install.sh",
+      });
+      assert.ok(parsed !== null, `channel ${channel} must parse`);
+      assert.equal(parsed.channel, channel);
+      // Defensive defaults when additive fields are omitted (backward compatibility)
+      assert.equal(parsed.latest_version, null);
+      assert.equal(parsed.checked_at_ms, null);
+      assert.equal(parsed.error, null);
+      assert.equal(parsed.checking, false);
+      assert.equal(parsed.check_error, null);
+      assert.equal(parsed.last_attempt_at_ms, null);
+      assert.equal(parsed.manual_cooldown_remaining_secs, null);
+      assert.equal(parsed.auto_check_enabled, true);
+      assert.equal(parsed.auto_check_disabled_by_env, false);
+    }
+
+    // Explicit additive fields populated
+    const full = parseUpdateStatusSnapshot({
+      state: "available",
+      channel: "direct",
+      current_version: "0.2.0",
+      latest_version: "0.3.0",
+      can_one_click_upgrade: false,
+      fallback_command: "https://github.com/Jacksunwei/agy-companion/releases/latest",
+      checked_at_ms: 1_760_000_000_000,
+      error: null,
+      checking: true,
+      check_error: "registry request failed: timed out",
+      last_attempt_at_ms: 1_760_000_060_000,
+      manual_cooldown_remaining_secs: 42,
+      auto_check_enabled: false,
+      auto_check_disabled_by_env: true,
+    });
+    assert.deepEqual(full, {
+      state: "available",
+      channel: "direct",
+      current_version: "0.2.0",
+      latest_version: "0.3.0",
+      can_one_click_upgrade: false,
+      fallback_command: "https://github.com/Jacksunwei/agy-companion/releases/latest",
+      checked_at_ms: 1_760_000_000_000,
+      error: null,
+      checking: true,
+      check_error: "registry request failed: timed out",
+      last_attempt_at_ms: 1_760_000_060_000,
+      manual_cooldown_remaining_secs: 42,
+      auto_check_enabled: false,
+      auto_check_disabled_by_env: true,
+    });
+
+    // Malformed additive field types fall back safely without rejecting the snapshot
+    const fallbackOnBadTypes = parseUpdateStatusSnapshot({
+      state: "up_to_date",
+      channel: "local",
+      current_version: "0.2.0",
+      can_one_click_upgrade: false,
+      fallback_command: "git pull && ./scripts/dev-install.sh",
+      checking: "yes",
+      check_error: 123,
+      last_attempt_at_ms: Number.NaN,
+      manual_cooldown_remaining_secs: "30",
+      auto_check_enabled: "no",
+      auto_check_disabled_by_env: 1,
+    });
+    assert.ok(fallbackOnBadTypes !== null);
+    assert.equal(fallbackOnBadTypes.checking, false);
+    assert.equal(fallbackOnBadTypes.check_error, null);
+    assert.equal(fallbackOnBadTypes.last_attempt_at_ms, null);
+    assert.equal(fallbackOnBadTypes.manual_cooldown_remaining_secs, null);
+    assert.equal(fallbackOnBadTypes.auto_check_enabled, true);
+    assert.equal(fallbackOnBadTypes.auto_check_disabled_by_env, false);
+
+    // Unknown channel still rejected
+    assert.equal(
+      parseUpdateStatusSnapshot({
+        state: "up_to_date",
+        channel: "homebrew",
+        current_version: "0.2.0",
+        can_one_click_upgrade: false,
+        fallback_command: "brew upgrade",
+      }),
+      null,
+    );
   });
 });
 

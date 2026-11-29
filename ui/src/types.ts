@@ -16,7 +16,7 @@ export type IntegrationState =
   | "disabled"
   | "unsupported";
 
-export type InstallChannel = "npx" | "uvx";
+export type InstallChannel = "npx" | "uvx" | "direct" | "local";
 
 export type UpdateLifecycleState =
   | "up_to_date"
@@ -35,6 +35,12 @@ export interface UpdateStatusSnapshot {
   fallback_command: string;
   checked_at_ms: number | null;
   error: string | null;
+  checking?: boolean;
+  check_error?: string | null;
+  last_attempt_at_ms?: number | null;
+  manual_cooldown_remaining_secs?: number | null;
+  auto_check_enabled?: boolean;
+  auto_check_disabled_by_env?: boolean;
 }
 
 export interface AccountPlanStatus {
@@ -75,6 +81,7 @@ export interface RedactedConfig {
     codex: RedactedCodexConfig;
   };
   launcher_auto_start: boolean | null;
+  check_for_updates?: boolean | null;
 }
 
 export interface ProxyHealthSummary {
@@ -226,6 +233,7 @@ export interface SaveSettingsArgs {
     codex?: CodexSettingsPatch;
   };
   account_plan?: AccountPlanChoice;
+  check_for_updates?: boolean;
 }
 
 export interface TestConnectionPayload {
@@ -467,6 +475,7 @@ export const DEFAULT_CONFIG: RedactedConfig = {
     },
   },
   launcher_auto_start: null,
+  check_for_updates: null,
 };
 
 function isRecord(v: unknown): v is Record<string, unknown> {
@@ -657,6 +666,7 @@ function parseRedactedConfig(raw: unknown): RedactedConfig | null {
       codex,
     },
     launcher_auto_start: asOptionalNullableBoolean(raw.launcher_auto_start),
+    check_for_updates: asOptionalNullableBoolean(raw.check_for_updates),
   };
 }
 
@@ -966,7 +976,7 @@ function asUpdateLifecycleState(raw: unknown): UpdateLifecycleState | null {
 }
 
 function asInstallChannel(raw: unknown): InstallChannel | null {
-  if (raw === "npx" || raw === "uvx") {
+  if (raw === "npx" || raw === "uvx" || raw === "direct" || raw === "local") {
     return raw;
   }
   return null;
@@ -999,6 +1009,12 @@ export function parseUpdateStatusSnapshot(raw: unknown): UpdateStatusSnapshot | 
     fallback_command: fallbackCommand,
     checked_at_ms: asOptionalNullableNumber(raw.checked_at_ms),
     error: asOptionalNullableString(raw.error),
+    checking: asBoolean(raw.checking) ?? false,
+    check_error: asOptionalNullableString(raw.check_error),
+    last_attempt_at_ms: asOptionalNullableNumber(raw.last_attempt_at_ms),
+    manual_cooldown_remaining_secs: asOptionalNullableNumber(raw.manual_cooldown_remaining_secs),
+    auto_check_enabled: asBoolean(raw.auto_check_enabled) ?? true,
+    auto_check_disabled_by_env: asBoolean(raw.auto_check_disabled_by_env) ?? false,
   };
 }
 
