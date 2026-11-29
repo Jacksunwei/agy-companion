@@ -4061,7 +4061,7 @@ mod tests {
         let marker = tmp.path().join("argv.txt");
 
         let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nsleep 0.15\necho 'upgrade ok'\nexit 0\n",
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nsleep 0.25\necho 'upgrade ok'\nexit 0\n",
             marker.display()
         );
         fs::write(&fake_npx, script).unwrap();
@@ -4104,21 +4104,25 @@ mod tests {
 
         // 3. Valid upgrade with newer latest_version: idempotent, writes 0600 log + start_token lock,
         //    and Window B fast-reconciles from Upgrading -> Upgraded!
+        let now_ms = SystemClock::new().wall_now_ms();
         save_update_state(
             &update_state_path(&data_dir),
             &UpdateState {
-                checked_at_ms: Some(T0),
+                checked_at_ms: Some(now_ms),
+                next_due_at_ms: Some(now_ms + 3_600 * 1_000),
                 latest_version: Some("0.2.0".to_string()),
                 ..UpdateState::new(InstallChannel::Npx)
             },
         )
         .unwrap();
 
+        let hermetic_fetcher = Arc::new(MockFetcher::new(vec![]));
         let mut opts_a = UpdateManagerOptions::for_paths(cfg_path.clone(), data_dir.clone());
         opts_a.current_version = "0.1.0".to_string();
         opts_a.disabled_by_env = Some(false);
         opts_a.executable_override = Some(Some(fake_npx.clone()));
         opts_a.upgrade_timeout = Duration::from_secs(10);
+        opts_a.fetcher = Some(hermetic_fetcher.clone());
         let mgr_a = Arc::new(UpdateManager::new(opts_a).expect("mgr_a"));
 
         let mut opts_b = UpdateManagerOptions::for_paths(cfg_path.clone(), data_dir.clone());
@@ -4127,6 +4131,7 @@ mod tests {
         opts_b.executable_override = Some(Some(fake_npx.clone()));
         opts_b.startup_delay = Duration::ZERO;
         opts_b.window_b_reconcile_interval = Duration::from_millis(40);
+        opts_b.fetcher = Some(hermetic_fetcher.clone());
         let mgr_b = Arc::new(UpdateManager::new(opts_b).expect("mgr_b"));
         let (tx_b, rx_b) = tokio::sync::watch::channel(false);
         let bg_b = mgr_b.spawn_background_loop(rx_b);
@@ -4155,7 +4160,7 @@ mod tests {
             UpdateLifecycleState::Upgrading
         );
 
-        for _ in 0..80 {
+        for _ in 0..120 {
             if mgr_a.get_status().state == UpdateLifecycleState::Upgraded
                 && mgr_b.get_status().state == UpdateLifecycleState::Upgraded
             {
@@ -4163,6 +4168,11 @@ mod tests {
             }
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
+        assert_eq!(
+            hermetic_fetcher.call_count(),
+            0,
+            "fresh cache must make 0 background fetches during upgrade test"
+        );
         assert_eq!(mgr_a.get_status().state, UpdateLifecycleState::Upgraded);
         assert_eq!(
             mgr_b.get_status().state,
