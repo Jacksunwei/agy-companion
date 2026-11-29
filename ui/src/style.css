@@ -96,7 +96,8 @@ input {
   display: none !important;
 }
 
-.visually-hidden {
+.visually-hidden,
+.sr-only {
   position: absolute;
   width: 1px;
   height: 1px;
@@ -151,6 +152,7 @@ input {
   align-items: center;
   gap: 8px;
   min-width: 0;
+  flex: 1 1 auto;
 }
 
 .brand-mark {
@@ -192,6 +194,8 @@ input {
   flex: none;
   cursor: pointer;
   white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
   transition: background 0.12s, color 0.12s, border-color 0.12s;
 }
 
@@ -202,65 +206,122 @@ input {
   border-color: var(--line-strong);
 }
 
-.hdr-upgrade-pill {
+/* Single Morphing Header Action Pill */
+.hdr-action-pill {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   font-size: 0.6875rem;
   font-weight: 500;
   line-height: 1.4;
-  padding: 2px 8px;
+  padding: 2px 9px;
   border-radius: 999px;
-  border: 1px solid transparent;
-  background: var(--surface-2);
-  color: var(--fg);
+  border: 1px solid var(--line);
+  background: transparent;
+  color: var(--fg-3);
   cursor: pointer;
   flex: none;
   white-space: nowrap;
   max-width: 170px;
   overflow: hidden;
   text-overflow: ellipsis;
-  transition: background 0.12s, color 0.12s, border-color 0.12s, opacity 0.12s;
+  transition: background 0.12s, color 0.12s, border-color 0.12s, filter 0.12s, opacity 0.12s;
 }
 
-.hdr-upgrade-pill:disabled {
+.hdr-action-pill:disabled {
   cursor: default;
+  opacity: 0.85;
 }
 
-.hdr-upgrade-pill.is-available {
+.hdr-action-pill.is-idle:hover:not(:disabled) {
+  background: var(--surface-2);
+  border-color: var(--brand);
+  color: var(--brand);
+}
+
+.hdr-action-pill.is-fresh {
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+  border-color: color-mix(in srgb, var(--ok) 42%, transparent);
+  color: var(--ok);
+}
+
+.hdr-action-pill.is-checking {
+  background: color-mix(in srgb, var(--brand) 12%, transparent);
+  border-color: color-mix(in srgb, var(--brand) 36%, transparent);
+  color: var(--brand);
+}
+
+.hdr-action-pill.is-available {
   background: var(--brand);
   border-color: var(--brand);
   color: var(--brand-fg);
 }
 
-.hdr-upgrade-pill.is-available:hover:not(:disabled) {
-  filter: brightness(1.06);
+.hdr-action-pill.is-available:hover:not(:disabled) {
+  filter: brightness(1.08);
 }
 
-.hdr-upgrade-pill.is-upgrading {
+.hdr-action-pill.is-upgrading {
   background: color-mix(in srgb, var(--brand) 14%, var(--surface-2));
-  border-color: color-mix(in srgb, var(--brand) 36%, transparent);
+  border-color: color-mix(in srgb, var(--brand) 38%, transparent);
   color: var(--brand);
 }
 
-.hdr-upgrade-pill.is-upgraded {
+.hdr-action-pill.is-upgraded {
   background: color-mix(in srgb, var(--ok) 15%, var(--surface-2));
   border-color: color-mix(in srgb, var(--ok) 40%, transparent);
   color: var(--ok);
 }
 
-.hdr-upgrade-pill.is-upgraded:hover:not(:disabled) {
+.hdr-action-pill.is-upgraded:hover:not(:disabled) {
   background: color-mix(in srgb, var(--ok) 22%, var(--surface-2));
 }
 
-.hdr-upgrade-pill.is-failed {
+.hdr-action-pill.is-failed {
   background: color-mix(in srgb, var(--warn) 15%, var(--surface-2));
   border-color: color-mix(in srgb, var(--warn) 45%, transparent);
   color: var(--warn);
 }
 
-.hdr-upgrade-pill.is-failed:hover:not(:disabled) {
+.hdr-action-pill.is-failed:hover:not(:disabled) {
   background: color-mix(in srgb, var(--warn) 22%, var(--surface-2));
+}
+
+.hdr-action-pill .lbl-compact {
+  display: none;
+}
+
+@container companion (max-width: 519px) {
+  .hdr-action-pill.is-idle,
+  .hdr-action-pill.is-fresh {
+    display: none;
+  }
+}
+
+@container companion (max-width: 439px) {
+  .hdr-action-pill .lbl-full {
+    display: none;
+  }
+
+  .hdr-action-pill .lbl-compact {
+    display: inline;
+  }
+}
+
+@container companion (max-width: 380px) {
+  .hdr:has(.hdr-action-pill.is-active:not([hidden])) {
+    padding: 0 8px;
+    gap: 5px;
+  }
+
+  .hdr:has(.hdr-action-pill.is-active:not([hidden])) .brand {
+    gap: 4px;
+  }
+
+  .hdr:has(.hdr-action-pill.is-active:not([hidden])) .hdr-ver {
+    max-width: 62px;
+    padding: 1px 5px;
+  }
 }
 
 .hdr-spinner {
@@ -306,6 +367,28 @@ input {
   left: 12px;
 }
 
+@supports (anchor-name: --a) {
+  .hdr-ver {
+    anchor-name: --hdr-ver-anchor;
+  }
+
+  .hdr-action-pill {
+    anchor-name: --hdr-action-anchor;
+  }
+
+  .hdr-ver-popover[popover] {
+    position-anchor: --hdr-ver-anchor;
+    top: calc(anchor(bottom) + 6px);
+    left: max(10px, min(anchor(left), calc(100vw - 308px)));
+  }
+
+  .hdr-upgrade-popover[popover] {
+    position-anchor: --hdr-action-anchor;
+    top: calc(anchor(bottom) + 6px);
+    left: max(10px, min(anchor(left), calc(100vw - 308px)));
+  }
+}
+
 .hdr-pop-meta {
   display: flex;
   align-items: baseline;
@@ -324,6 +407,29 @@ input {
   color: var(--fg-2);
   text-align: right;
   min-width: 0;
+}
+
+.hdr-pop-status.is-primary {
+  color: var(--brand);
+  font-weight: 500;
+}
+
+.hdr-pop-status.is-ok {
+  color: var(--ok);
+  font-weight: 500;
+}
+
+.hdr-pop-status.is-warn {
+  color: var(--warn);
+  font-weight: 500;
+}
+
+.hdr-pop-sub {
+  margin: 0;
+  font-size: 0.71875rem;
+  line-height: 1.38;
+  color: var(--fg-3);
+  overflow-wrap: anywhere;
 }
 
 .hdr-pop-action {
@@ -1842,6 +1948,61 @@ legend.field-lbl {
   padding-top: 11px;
 }
 
+.updates-ctrl-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.updates-ctrl-info {
+  min-width: 0;
+  flex: 1;
+}
+
+.updates-ctrl-info .sec-t {
+  margin-bottom: 2px;
+}
+
+.ui-switch {
+  position: relative;
+  width: 34px;
+  height: 20px;
+  border-radius: 999px;
+  border: 1px solid var(--line-strong);
+  background: var(--surface-2);
+  padding: 0;
+  flex: none;
+  cursor: pointer;
+  transition: background 0.14s ease, border-color 0.14s ease, opacity 0.14s ease;
+}
+
+.ui-switch[aria-checked="true"] {
+  background: var(--brand);
+  border-color: var(--brand);
+}
+
+.ui-switch:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.ui-switch-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  background: var(--fg);
+  transition: transform 0.14s ease, background 0.14s ease;
+}
+
+.ui-switch[aria-checked="true"] .ui-switch-thumb {
+  transform: translateX(14px);
+  background: var(--brand-fg);
+}
+
 .proxy-ctrl-row {
   display: flex;
   align-items: center;
@@ -2134,7 +2295,9 @@ legend.field-lbl {
 @media (prefers-reduced-motion: reduce) {
   .icon-tab,
   .hdr-ver,
-  .hdr-upgrade-pill,
+  .hdr-action-pill,
+  .ui-switch,
+  .ui-switch-thumb,
   .banner-dismiss,
   .ctx-info-btn,
   .cdot::before,

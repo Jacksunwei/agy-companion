@@ -113,7 +113,13 @@ afterEach(() => {
 
 describe("buildBannerNode priority queue & interactions", () => {
   const noopActions = () => {
-    const calls = { recheck: 0, enableProxy: 0, dismissCatalog: 0, toasts: [] as string[] };
+    const calls = {
+      recheck: 0,
+      enableProxy: 0,
+      dismissCatalog: 0,
+      reloadPanel: 0,
+      toasts: [] as string[],
+    };
     return {
       calls,
       actions: {
@@ -129,9 +135,62 @@ describe("buildBannerNode priority queue & interactions", () => {
         onToast: (msg: string) => {
           calls.toasts.push(msg);
         },
+        onReloadPanel: () => {
+          calls.reloadPanel += 1;
+        },
       },
     };
   };
+
+  it("enforces Priority 0 session_expired (401) and disconnected sidecar banners even when a pre-sleep snapshot exists", () => {
+    const { actions, calls } = noopActions();
+    const offline = loadOfflineSnapshot();
+
+    // Priority 0a: session_expired preempts manual_required & proxy_offline
+    const expired = buildBannerNode(
+      makeState({ snapshot: offline, sidecarStatus: "session_expired" }),
+      actions,
+    ) as unknown as FakeElement;
+    assert.ok(expired);
+    assert.equal(expired.className, "banner warn");
+    assert.equal(expired.getAttribute("role"), "alert");
+    assert.ok(expired.textContent.includes("Session expired"));
+    assert.ok(
+      expired.textContent.includes(
+        "Close and reopen the Antigravity Companion panel to reconnect with a fresh session token.",
+      ),
+    );
+    const reloadBtn = expired.querySelector("button");
+    assert.ok(reloadBtn);
+    assert.equal(reloadBtn.textContent, "Reload panel");
+    reloadBtn.click();
+    assert.equal(calls.reloadPanel, 1);
+    assert.equal(
+      computeBannerSignature(makeState({ snapshot: offline, sidecarStatus: "session_expired" })),
+      "session_expired",
+    );
+
+    // Priority 0b: disconnected preempts P1-P5 and wires Re-check
+    const disc = buildBannerNode(
+      makeState({ snapshot: offline, sidecarStatus: "disconnected", refreshing: false }),
+      actions,
+    ) as unknown as FakeElement;
+    assert.ok(disc);
+    assert.equal(disc.className, "banner warn");
+    assert.equal(disc.getAttribute("role"), "alert");
+    assert.ok(disc.textContent.includes("Companion sidecar unreachable"));
+    const recheckBtn = disc.querySelector("button");
+    assert.ok(recheckBtn);
+    assert.equal(recheckBtn.textContent, "Re-check");
+    assert.equal(recheckBtn.disabled, false);
+    recheckBtn.click();
+    assert.equal(calls.recheck, 1);
+
+    assert.notEqual(
+      computeBannerSignature(makeState({ sidecarStatus: "disconnected", refreshing: false })),
+      computeBannerSignature(makeState({ sidecarStatus: "disconnected", refreshing: true })),
+    );
+  });
 
   it("handles standalone, loadError + Re-check, and null snapshot", () => {
     const { actions, calls } = noopActions();
@@ -722,6 +781,22 @@ describe("createFooterController health-only popover, RAM indicator & interactio
       kvVal(4),
       "Running v0.1.0 \u2014 quit (\u2318Q) and reopen Antigravity to use v0.2.0.",
     );
+
+    // Sidecar 401 session_expired drops ● Live, hides RAM, and shows Session expired
+    ctrl.update(makeState({ snapshot: base, sidecarStatus: "session_expired" }));
+    assert.equal(footer.querySelector(".status-trigger")?.textContent, "Session expired");
+    assert.equal(footer.querySelector(".footer-ram")?.hidden, true);
+    assert.equal(popTag(), "Session expired");
+    assert.equal(issueRow.hidden, false);
+    assert.ok(kvVal(4)?.includes("Close and reopen"));
+
+    // Sidecar disconnected drops ● Live, hides RAM, and shows Disconnected
+    ctrl.update(makeState({ snapshot: base, sidecarStatus: "disconnected" }));
+    assert.equal(footer.querySelector(".status-trigger")?.textContent, "Disconnected");
+    assert.equal(footer.querySelector(".footer-ram")?.hidden, true);
+    assert.equal(popTag(), "Disconnected");
+    assert.equal(issueRow.hidden, false);
+    assert.ok(kvVal(4)?.includes("unreachable"));
 
     ctrl.destroy();
   });
@@ -2802,6 +2877,7 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
         onToggleCodexModel: (id) => calls.push(`codexToggleModel:${id}`),
         onRestoreDefaultCodexModels: () => calls.push("codexRestoreDefaults"),
         onSelectAccountPlan: (p) => calls.push(`plan:${p}`),
+        onToggleAutoCheckUpdates: (enabled) => calls.push(`autoCheckUpdates:${enabled}`),
         onToggleAdvOpen: (o) => calls.push(`advOpen:${o}`),
         onRecheckIntegration: () => calls.push("recheck"),
         onOpenDisableProxyConfirm: () => calls.push("openDisableConfirm"),
@@ -3015,14 +3091,17 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     tooltip.destroy();
   });
 
-  it("renders collapsed Advanced disclosure, Antigravity plan radio cards, Unix 2-click Disable/Re-enable/Re-check, and Windows hiding Local proxy", () => {
+  it("renders collapsed Advanced disclosure, Antigravity plan radio cards, Auto-check updates switch, Unix 2-click Disable/Re-enable/Re-check, and Windows hiding Local proxy", () => {
     const { view, root, calls, tooltip } = makeHarness();
     const active = loadActiveSnapshot();
 
     view.update(makeState({ snapshot: active }));
     const advDetails = root.querySelector("details.adv-details")!;
     assert.equal(advDetails.open, false);
-    assert.equal(root.querySelector(".adv-hint")?.textContent, "Plan \u00b7 Local proxy");
+    assert.equal(
+      root.querySelector(".adv-hint")?.textContent,
+      "Plan \u00b7 Updates \u00b7 Local proxy",
+    );
 
     // Toggle disclosure open
     advDetails.open = true;
@@ -3053,8 +3132,88 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     planRadios[1].dispatchEvent(new FakeEvent("change", { bubbles: true }));
     assert.equal(calls.at(-1), "plan:personal");
 
+    // Auto-check for updates single-row toggle switch (between Antigravity plan and Local proxy)
+    const updatesWrap = root.querySelector(".updates-ctrl-wrap")!;
+    assert.ok(updatesWrap);
+    assert.equal(updatesWrap.hidden, false);
+    assert.equal(updatesWrap.querySelector("h3.sec-t")?.textContent, "Auto-check for updates");
+    assert.equal(updatesWrap.querySelector(".opt-sub")?.textContent, "Checks hourly while running");
+    const autoSwitch = updatesWrap.querySelector('button[role="switch"]')!;
+    assert.ok(autoSwitch);
+    assert.equal(autoSwitch.getAttribute("aria-label"), "Auto-check for updates");
+    assert.equal(autoSwitch.getAttribute("aria-checked"), "true");
+    assert.equal(autoSwitch.disabled, false);
+    autoSwitch.click();
+    assert.equal(calls.at(-1), "autoCheckUpdates:false");
+
+    // User opt-out (auto_check_enabled: false, not env-disabled) flips switch off while keeping it interactive
+    view.update(
+      makeState({
+        snapshot: {
+          ...active,
+          config: { ...active.config, check_for_updates: false },
+          update: {
+            state: "up_to_date",
+            channel: "npx",
+            current_version: "0.1.0",
+            latest_version: "0.1.0",
+            can_one_click_upgrade: true,
+            fallback_command: "npx -y agy-companion@latest install",
+            checked_at_ms: 1_760_000_000_000,
+            error: null,
+            checking: false,
+            check_error: null,
+            last_attempt_at_ms: 1_760_000_000_000,
+            manual_cooldown_remaining_secs: null,
+            auto_check_enabled: false,
+            auto_check_disabled_by_env: false,
+          },
+        },
+      }),
+    );
+    assert.equal(autoSwitch.getAttribute("aria-checked"), "false");
+    assert.equal(autoSwitch.disabled, false);
+    assert.equal(updatesWrap.querySelector(".opt-sub")?.textContent, "Checks hourly while running");
+    autoSwitch.click();
+    assert.equal(calls.at(-1), "autoCheckUpdates:true");
+
+    // Env kill-switch locks switch disabled in off position with env subline
+    view.update(
+      makeState({
+        snapshot: {
+          ...active,
+          update: {
+            state: "disabled",
+            channel: "npx",
+            current_version: "0.1.0",
+            latest_version: null,
+            can_one_click_upgrade: true,
+            fallback_command: "npx -y agy-companion@latest install",
+            checked_at_ms: null,
+            error: null,
+            checking: false,
+            check_error: null,
+            last_attempt_at_ms: null,
+            manual_cooldown_remaining_secs: null,
+            auto_check_enabled: false,
+            auto_check_disabled_by_env: true,
+          },
+        },
+      }),
+    );
+    assert.equal(autoSwitch.getAttribute("aria-checked"), "false");
+    assert.equal(autoSwitch.disabled, true);
+    assert.equal(
+      updatesWrap.querySelector(".opt-sub")?.textContent,
+      "Disabled by environment variable",
+    );
+
+    // Restore active state for Local proxy checks
+    view.update(makeState({ snapshot: active }));
+
     // Unix Local proxy: semantic <h3>, Active -> 2-click Disable proxy -> Confirm / Cancel
-    const proxyWrap = root.querySelector(".adv-sep")!;
+    const advSeps = root.querySelectorAll(".adv-sep");
+    const proxyWrap = advSeps[1]!;
     assert.equal(proxyWrap.querySelector("h3.sec-t")?.textContent, "Local proxy");
     assert.equal(proxyWrap.hidden, false);
     assert.ok(proxyWrap.textContent.includes("Active"));
@@ -3137,10 +3296,11 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     recheckBtn.click();
     assert.equal(calls.at(-1), "recheck");
 
-    // Windows hides Local proxy section and updates hint to "Plan"
+    // Windows hides Local proxy section, keeps Auto-check switch visible, and updates hint to "Plan · Updates"
     view.update(makeState({ snapshot: { ...active, platform: "windows" } }));
+    assert.equal(updatesWrap.hidden, false);
     assert.equal(proxyWrap.hidden, true);
-    assert.equal(root.querySelector(".adv-hint")?.textContent, "Plan");
+    assert.equal(root.querySelector(".adv-hint")?.textContent, "Plan \u00b7 Updates");
 
     tooltip.destroy();
   });

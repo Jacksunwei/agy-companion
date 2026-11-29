@@ -4,6 +4,7 @@ export type UsageRange = "1d" | "7d" | "30d";
 export type UsageUnit = "usd" | "tok";
 export type UsageGroup = "model" | "provider";
 export type StatusTone = "ok" | "warn" | "err" | "info";
+export type SidecarConnectionStatus = "connected" | "session_expired" | "disconnected";
 
 export type AccountPlanMode = "auto" | "personal" | "organization" | "custom";
 export type ResolvedAccountPlan = "personal" | "organization";
@@ -290,6 +291,8 @@ export interface AppState {
   snapshot: SettingsSnapshot | null;
   snapshotEpoch: number;
   loadError: string | null;
+  sidecarStatus?: SidecarConnectionStatus;
+  sidecarFailStreak?: number;
 
   refreshing: boolean;
   saving: boolean;

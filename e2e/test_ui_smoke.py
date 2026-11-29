@@ -1164,3 +1164,140 @@ class TestUiSmoke(E2ETestCase):
         cdp.pump_events(0.05)
         self.assertEqual(cdp.console_errors, [], f"Console errors: {cdp.console_errors}")
         self.assertEqual(cdp.exceptions, [], f"JS exceptions: {cdp.exceptions}")
+
+    def test_ui_smoke_update_header_pill_breakpoints_and_settings_auto_check_switch(self) -> None:
+        """340/460/620px x Dark/Light: morphing header pill (Check for updates / Update Available / Update with no version number) & Settings Advanced switch."""
+        chrome_bin = require_chrome_or_skip(self)
+        env = self.make_env()
+        html = self._load_dist_html()
+
+        idle_snap = _make_snapshot(reachable=True, rss_bytes=25_165_824)
+        idle_snap["update"] = {
+            "state": "up_to_date",
+            "channel": "npx",
+            "current_version": "0.1.3-dev.8",
+            "latest_version": "0.1.3-dev.8",
+            "can_one_click_upgrade": True,
+            "fallback_command": "npx -y agy-companion@latest install",
+            "checked_at_ms": 1_760_000_000_000,
+            "error": None,
+            "checking": False,
+            "check_error": None,
+            "last_attempt_at_ms": 1_760_000_000_000,
+            "manual_cooldown_remaining_secs": None,
+            "auto_check_enabled": True,
+            "auto_check_disabled_by_env": False,
+        }
+        idle_snap["binary_version"] = "0.1.3-dev.8"
+
+        avail_snap = json.loads(json.dumps(idle_snap))
+        avail_snap["update"]["state"] = "available"
+        avail_snap["update"]["latest_version"] = "0.2.0"
+
+        with UiCdpSession(
+            html,
+            chrome_bin=chrome_bin,
+            boot_config={"theme": "dark", "initialSnapshot": idle_snap},
+            viewport=(620, 760),
+            user_data_dir=env.root / "chrome-profile",
+        ) as session:
+            # 1. Idle state across 620px / 460px / 340px: quiet Check for updates visible at 620px, collapsed < 520px
+            for width, expect_idle_visible in ((620, True), (460, False), (340, False)):
+                session.set_viewport(width, 760)
+                st = session.eval_app(
+                    """(() => {
+                      const pill = document.querySelector('.hdr-action-pill');
+                      const docEl = document.documentElement;
+                      return {
+                        display: pill ? getComputedStyle(pill).display : null,
+                        text: pill ? (pill.innerText || '').trim() : '',
+                        overflow: docEl.scrollWidth - docEl.clientWidth,
+                      };
+                    })()"""
+                )
+                self.assertLessEqual(st["overflow"], 1, f"idle overflow at {width}px")
+                if expect_idle_visible:
+                    self.assertNotEqual(st["display"], "none", f"idle pill must show at {width}px")
+                    self.assertEqual(st["text"], "Check for updates")
+                else:
+                    self.assertEqual(st["display"], "none", f"idle pill must collapse at {width}px")
+
+            # 2. Update Available state across 340/460/620px x Dark/Light
+            session.set_snapshot(avail_snap)
+            session.wait_for(
+                "Boolean(document.querySelector('.hdr-action-pill.is-available'))",
+                timeout=5.0,
+            )
+
+            for width, expected_text in ((620, "Update Available"), (460, "Update Available"), (340, "Update")):
+                session.set_viewport(width, 760)
+                for theme in ("dark", "light"):
+                    session.set_theme(theme)
+                    st = session.eval_app(
+                        f"""(() => {{
+                          {_OPAQUE_BG_HELPER_JS}
+                          const pill = document.querySelector('.hdr-action-pill.is-available');
+                          const brand = document.querySelector('.brand-name');
+                          const docEl = document.documentElement;
+                          return {{
+                            display: pill ? getComputedStyle(pill).display : null,
+                            visibleText: pill ? (pill.innerText || '').trim() : '',
+                            pillTitle: pill ? pill.title : '',
+                            pillFg: pill ? getComputedStyle(pill).color : null,
+                            pillBg: pill ? opaqueBg(pill) : null,
+                            brandWidth: brand ? brand.getBoundingClientRect().width : 0,
+                            overflow: docEl.scrollWidth - docEl.clientWidth,
+                          }};
+                        }})()"""
+                    )
+                    ctx = f"available width={width} theme={theme}"
+                    self.assertLessEqual(st["overflow"], 1, f"overflow ({ctx})")
+                    self.assertNotEqual(st["display"], "none", f"active pill hidden ({ctx})")
+                    self.assertEqual(st["visibleText"], expected_text, ctx)
+                    self.assertNotIn("0.2.0", st["visibleText"], f"version must not appear in pill ({ctx})")
+                    self.assertIn("0.2.0", st["pillTitle"], f"target version missing from title ({ctx})")
+                    self.assertGreater(st["brandWidth"], 40, f"brand crushed ({ctx})")
+                    ratio = wcag_contrast_ratio(parse_css_rgb(st["pillFg"]), parse_css_rgb(st["pillBg"]))
+                    self.assertGreaterEqual(ratio, 4.5, f"pill WCAG contrast ({ctx}): {ratio:.2f}")
+
+            # 3. Settings -> Advanced single-row Auto-check for updates switch
+            session.eval_app("document.getElementById('tab-settings').click();")
+            session.wait_for(
+                "document.getElementById('tab-settings')?.getAttribute('aria-selected') === 'true'",
+                timeout=5.0,
+            )
+            session.eval_app(
+                """(() => {
+                  const det = document.querySelector('details.adv-details');
+                  if (det) det.open = true;
+                  return true;
+                })()"""
+            )
+            for width in (340, 460, 620):
+                session.set_viewport(width, 760)
+                for theme in ("dark", "light"):
+                    session.set_theme(theme)
+                    adv = session.eval_app(
+                        """(() => {
+                          const hint = document.querySelector('.adv-hint');
+                          const sw = document.querySelector('.updates-ctrl-wrap button[role="switch"]');
+                          const wrap = document.querySelector('.updates-ctrl-wrap');
+                          const docEl = document.documentElement;
+                          return {
+                            hint: hint ? (hint.textContent || '').trim() : '',
+                            wrapText: wrap ? (wrap.innerText || '').trim() : '',
+                            checked: sw ? sw.getAttribute('aria-checked') : null,
+                            disabled: sw ? sw.disabled : null,
+                            overflow: docEl.scrollWidth - docEl.clientWidth,
+                          };
+                        })()"""
+                    )
+                    ctx = f"settings-adv width={width} theme={theme}"
+                    self.assertLessEqual(adv["overflow"], 1, f"overflow ({ctx})")
+                    self.assertEqual(adv["hint"], "Plan \u00b7 Updates \u00b7 Local proxy", ctx)
+                    self.assertIn("Auto-check for updates", adv["wrapText"], ctx)
+                    self.assertIn("Checks hourly while running", adv["wrapText"], ctx)
+                    self.assertEqual(adv["checked"], "true", ctx)
+                    self.assertEqual(adv["disabled"], False, ctx)
+
+            session.assert_no_console_errors()

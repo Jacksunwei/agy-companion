@@ -139,4 +139,41 @@ describe("sidecar transport helpers", () => {
       globalThis.fetch = origFetch;
     }
   });
+
+  it("propagates HTTP status codes (401, 503) and networkError on failed sidecar calls", async () => {
+    const origFetch = globalThis.fetch;
+    const ctx = { token: "tok-status", conversationId: null };
+    const pass = (raw: unknown) => raw;
+
+    try {
+      globalThis.fetch = (async () =>
+        new Response(JSON.stringify({ ok: false, error: "unauthorized" }), {
+          status: 401,
+          headers: { "Content-Type": "application/json" },
+        })) as typeof fetch;
+      const r401 = await callSidecarApi(ctx, "get_settings", {}, pass);
+      assert.equal(r401.ok, false);
+      assert.equal(r401.status, 401);
+      assert.equal(r401.networkError, undefined);
+      assert.equal(r401.error, "unauthorized");
+
+      globalThis.fetch = (async () =>
+        new Response("bad gateway", { status: 503 })) as typeof fetch;
+      const r503 = await callSidecarApi(ctx, "get_settings", {}, pass);
+      assert.equal(r503.ok, false);
+      assert.equal(r503.status, 503);
+      assert.match(r503.error, /503/);
+
+      globalThis.fetch = (async () => {
+        throw new TypeError("Failed to fetch");
+      }) as typeof fetch;
+      const rNet = await callSidecarApi(ctx, "get_settings", {}, pass);
+      assert.equal(rNet.ok, false);
+      assert.equal(rNet.status, undefined);
+      assert.equal(rNet.networkError, true);
+      assert.match(rNet.error, /Failed to fetch/);
+    } finally {
+      globalThis.fetch = origFetch;
+    }
+  });
 });
