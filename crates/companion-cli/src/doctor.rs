@@ -8,7 +8,7 @@ use companion_core::{
     AuthStore, CODEX_AUTH_FILENAME, CODEX_REFRESH_LOCK_FILENAME, Config, DEFAULT_LISTEN_PORT,
     FileAuthStore, GEMINI_AUTH_FILENAME, InstallChannel, MAX_AUTH_FILE_BYTES, PROTOCOL_VERSION,
     ProxyHealthSummary, SemVer, auth_dir_for_config_path, is_placeholder_api_key,
-    load_update_state, sanitize_base_url, update_state_path,
+    load_update_state, sanitize_base_url, sanitize_check_error, update_state_path,
 };
 use companion_providers::LoopbackProxyClient;
 use serde::{Deserialize, Serialize};
@@ -982,15 +982,31 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
         message: base_url_message,
     });
 
-    let update_status_message = {
+    let (update_status, update_status_message) = {
         let default_cfg = Config::default();
         let cfg_ref = loaded_config.as_ref().unwrap_or(&default_cfg);
+        let auto_check_label = if crate::update_manager::is_update_check_disabled_by_env() {
+            "auto-check: disabled by env"
+        } else if cfg_ref.check_for_updates == Some(false) {
+            "auto-check: off"
+        } else {
+            "auto-check: on"
+        };
+        let now_ms = current_utc_epoch_ms();
         match resolve_runtime_data_dir(cfg_ref) {
             Ok(data_dir) => {
                 let state_path = update_state_path(&data_dir);
                 match load_update_state(&state_path) {
                     Ok(Some(state)) => {
                         let channel = state.install_channel;
+                        let checked_age = format_checked_age(state.checked_at_ms, now_ms);
+                        let err_suffix = state
+                            .last_check_error
+                            .as_deref()
+                            .map(sanitize_check_error)
+                            .filter(|s| !s.is_empty())
+                            .map(|e| format!("; last check error: {e}"))
+                            .unwrap_or_default();
                         match state.latest_version.as_deref() {
                             Some(latest_raw) => match (
                                 SemVer::parse(latest_raw),
@@ -999,39 +1015,58 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                                 (Ok(latest), Ok(current))
                                     if !latest.is_prerelease() && latest > current =>
                                 {
-                                    format!(
-                                        "channel: {channel}; update available: v{latest} (current v{}) — run `{}`",
-                                        options.binary_version,
-                                        channel.fallback_command()
+                                    (
+                                        CheckStatus::Warn,
+                                        format!(
+                                            "channel: {channel}; {auto_check_label}; {checked_age}; update available: v{latest} (current v{}) — run `{}`{err_suffix}",
+                                            options.binary_version,
+                                            channel.fallback_command()
+                                        ),
                                     )
                                 }
-                                (Ok(latest), _) => {
+                                (Ok(latest), _) => (
+                                    CheckStatus::Info,
                                     format!(
-                                        "channel: {channel}; up to date (cached latest v{latest})"
-                                    )
-                                }
-                                (Err(_), _) => {
+                                        "channel: {channel}; {auto_check_label}; {checked_age}; up to date (cached latest v{latest}){err_suffix}"
+                                    ),
+                                ),
+                                (Err(_), _) => (
+                                    CheckStatus::Info,
                                     format!(
-                                        "channel: {channel}; cached latest version '{latest_raw}' is not valid SemVer"
-                                    )
-                                }
+                                        "channel: {channel}; {auto_check_label}; {checked_age}; cached latest version '{latest_raw}' is not valid SemVer{err_suffix}"
+                                    ),
+                                ),
                             },
-                            None => format!("channel: {channel}; no cached update check yet"),
+                            None => (
+                                CheckStatus::Info,
+                                format!(
+                                    "channel: {channel}; {auto_check_label}; {checked_age}; no cached update check yet{err_suffix}"
+                                ),
+                            ),
                         }
                     }
-                    Ok(None) => format!(
-                        "channel: {} (default); no cached update check yet",
-                        InstallChannel::default()
+                    Ok(None) => (
+                        CheckStatus::Info,
+                        format!(
+                            "channel: {} (default); {auto_check_label}; no cached update check yet",
+                            InstallChannel::default()
+                        ),
                     ),
-                    Err(err) => format!("cached update state unreadable: {err}"),
+                    Err(err) => (
+                        CheckStatus::Info,
+                        format!("{auto_check_label}; cached update state unreadable: {err}"),
+                    ),
                 }
             }
-            Err(err) => format!("unable to resolve update state directory: {err}"),
+            Err(err) => (
+                CheckStatus::Info,
+                format!("{auto_check_label}; unable to resolve update state directory: {err}"),
+            ),
         }
     };
     checks.push(DoctorCheck {
         name: "update_status".to_string(),
-        status: CheckStatus::Info,
+        status: update_status,
         critical: false,
         message: update_status_message,
     });
@@ -1056,6 +1091,25 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
         },
         checks,
     })
+}
+
+fn format_checked_age(checked_at_ms: Option<u64>, now_ms: u64) -> String {
+    let Some(ts) = checked_at_ms else {
+        return "not checked yet".to_string();
+    };
+    if ts > now_ms {
+        return "checked just now".to_string();
+    }
+    let elapsed_secs = now_ms.saturating_sub(ts) / 1_000;
+    if elapsed_secs < 60 {
+        "checked <1m ago".to_string()
+    } else if elapsed_secs < 3_600 {
+        format!("checked {}m ago", elapsed_secs / 60)
+    } else if elapsed_secs < 86_400 {
+        format!("checked {}h ago", elapsed_secs / 3_600)
+    } else {
+        format!("checked {}d ago", elapsed_secs / 86_400)
+    }
 }
 
 pub fn format_doctor_json(report: &DoctorReport) -> Result<String, CliError> {

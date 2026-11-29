@@ -351,6 +351,10 @@ pub async fn run_uninstall<W: Write>(opts: UninstallOptions, out: &mut W) -> Res
                 PROXY_LOG_FILENAME,
                 PROXY_LOG_ROTATED_FILENAME,
                 companion_core::UPDATE_STATE_FILENAME,
+                companion_core::UPDATE_STATE_LOCK_FILENAME,
+                companion_core::UPDATE_CHECK_LOCK_FILENAME,
+                crate::update_manager::UPGRADE_LOCK_FILENAME,
+                crate::update_manager::UPGRADE_LOG_FILENAME,
             ] {
                 let state_or_log_path = dir.join(fname);
                 if remove_regular_file_if_present(&state_or_log_path, opts.dry_run, &mut warnings)?

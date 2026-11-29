@@ -33,3 +33,4 @@ tracing-subscriber.workspace = true
 futures-util.workspace = true
 reqwest.workspace = true
 tempfile.workspace = true
+tokio = { workspace = true, features = ["test-util"] }

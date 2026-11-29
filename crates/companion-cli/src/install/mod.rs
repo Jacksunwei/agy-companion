@@ -15,8 +15,9 @@ use std::time::Duration;
 use companion_core::fs_safe::{self, FsError, PathLeafKind, inspect_leaf_kind};
 use companion_core::integration::{IntegrationOptions, IntegrationStatus};
 use companion_core::{
-    CoreError, DEFAULT_LISTEN_PORT, INSTALL_CHANNEL_ENV_VAR, InstallChannel, UpdateState,
-    load_update_state, save_update_state, update_state_path,
+    CoreError, DEFAULT_LISTEN_PORT, INSTALL_CHANNEL_ENV_VAR, InstallChannel,
+    UPDATE_STATE_SCHEMA_VERSION, UpdateState, UpdateStateLock, extract_install_channel_best_effort,
+    infer_runtime_install_channel, load_update_state, save_update_state, update_state_path,
 };
 use companion_providers::LoopbackProxyClient;
 use serde::{Deserialize, Serialize};
@@ -121,7 +122,8 @@ pub(crate) fn resolve_install_channel(
     env_channel: Option<&str>,
     current_exe: Option<&Path>,
     virtual_env: Option<&str>,
-    existing_state: Option<&UpdateState>,
+    npm_execpath: Option<&str>,
+    existing_channel: Option<InstallChannel>,
 ) -> InstallChannel {
     if let Some(ch) = cli_channel {
         return ch;
@@ -138,10 +140,10 @@ pub(crate) fn resolve_install_channel(
     {
         return InstallChannel::Uvx;
     }
-    if let Some(state) = existing_state {
-        return state.install_channel;
+    if let Some(channel) = existing_channel {
+        return channel;
     }
-    InstallChannel::Npx
+    infer_runtime_install_channel(None, current_exe, virtual_env, npm_execpath)
 }
 
 pub(crate) fn next_update_state(
@@ -150,10 +152,19 @@ pub(crate) fn next_update_state(
 ) -> UpdateState {
     match existing {
         Some(mut state) => {
+            state.schema_version = UPDATE_STATE_SCHEMA_VERSION;
             if state.install_channel != resolved_channel {
                 state.install_channel = resolved_channel;
                 state.checked_at_ms = None;
+                state.next_due_at_ms = None;
                 state.latest_version = None;
+                state.etag = None;
+                state.etag_channel = None;
+                state.last_attempt_at_ms = None;
+                state.backoff_until_ms = None;
+                state.backoff_kind = None;
+                state.consecutive_errors = 0;
+                state.last_check_error = None;
             }
             state
         }
@@ -339,14 +350,31 @@ pub async fn run_install<W: Write>(opts: InstallOptions, out: &mut W) -> Result<
     let listen_port = config.proxy.port.get();
     let runtime_data_dir = resolve_runtime_data_dir(&config)?;
     let update_state_file = update_state_path(&runtime_data_dir);
-    let existing_update_state = match load_update_state(&update_state_file) {
-        Ok(state) => state,
+    let (existing_update_state, recovered_channel) = match load_update_state(&update_state_file) {
+        Ok(state) => (state, None),
         Err(
             err @ CoreError::Fs(FsError::SymlinkRejected { .. } | FsError::NotRegularFile { .. }),
         ) => {
             return Err(CliError::from(err));
         }
-        Err(_) => None,
+        Err(err) => {
+            let recovered = match extract_install_channel_best_effort(&update_state_file) {
+                Ok(ch) => ch,
+                Err(
+                    fs_err @ CoreError::Fs(
+                        FsError::SymlinkRejected { .. } | FsError::NotRegularFile { .. },
+                    ),
+                ) => return Err(CliError::from(fs_err)),
+                Err(_) => None,
+            };
+            tracing::warn!(
+                error = %err,
+                path = %update_state_file.display(),
+                recovered_channel = ?recovered,
+                "update-state.json unreadable or unsupported schema; recovering install_channel"
+            );
+            (None, recovered)
+        }
     };
 
     // 2. Stage binary, .version, and 6-file plugin directory BEFORE swapping anything.
@@ -360,12 +388,18 @@ pub async fn run_install<W: Write>(opts: InstallOptions, out: &mut W) -> Result<
     let current_exe = std::env::current_exe()?;
     let env_channel = std::env::var(INSTALL_CHANNEL_ENV_VAR).ok();
     let virtual_env = std::env::var("VIRTUAL_ENV").ok();
+    let npm_execpath = std::env::var("npm_execpath").ok();
+    let existing_channel = existing_update_state
+        .as_ref()
+        .map(|s| s.install_channel)
+        .or(recovered_channel);
     let install_channel = resolve_install_channel(
         opts.channel,
         env_channel.as_deref(),
         Some(&current_exe),
         virtual_env.as_deref(),
-        existing_update_state.as_ref(),
+        npm_execpath.as_deref(),
+        existing_channel,
     );
     let binary_changed = !files_have_identical_bytes(&current_exe, &stable_bin);
     let skip_binary_rewrite = (cfg!(windows) && is_same_file_path(&current_exe, &stable_bin))
@@ -401,8 +435,20 @@ pub async fn run_install<W: Write>(opts: InstallOptions, out: &mut W) -> Result<
     if port_auto_selected {
         config.save_secure(&config_path)?;
     }
-    let next_state = next_update_state(existing_update_state, install_channel);
-    save_update_state(&update_state_file, &next_state)?;
+    {
+        let _state_lock = UpdateStateLock::acquire(&runtime_data_dir)?;
+        let fresh_existing = match load_update_state(&update_state_file) {
+            Ok(state) => state,
+            Err(
+                err @ CoreError::Fs(
+                    FsError::SymlinkRejected { .. } | FsError::NotRegularFile { .. },
+                ),
+            ) => return Err(CliError::from(err)),
+            Err(_) => existing_update_state,
+        };
+        let next_state = next_update_state(fresh_existing, install_channel);
+        save_update_state(&update_state_file, &next_state)?;
+    }
 
     // 4. Proxy startup or version-skew replacement (unless --no-start-proxy).
     let proxy_outcome = if opts.no_start_proxy {

@@ -960,7 +960,8 @@ fn install_channel_precedence_persistence_and_output_contract() {
     cfg.save_secure(&cfg_path).expect("save config");
     let state_path = update_state_path(&xdg_data.join("agy-companion"));
 
-    // 1. Default fallback to npx (human output prints `  Channel:  npx` and persists update-state.json).
+    // 1. Fresh cargo-target binary defaults via runtime inference to `local` (human output prints
+    //    `  Channel:  local` and persists update-state.json).
     let out_default = isolated_cli_command(&home)
         .env("XDG_CONFIG_HOME", &xdg_config)
         .env("XDG_DATA_HOME", &xdg_data)
@@ -983,13 +984,13 @@ fn install_channel_precedence_persistence_and_output_contract() {
     );
     let stdout_default = String::from_utf8_lossy(&out_default.stdout);
     assert!(
-        stdout_default.contains("  Channel:  npx"),
+        stdout_default.contains("  Channel:  local"),
         "expected human channel line, got:\n{stdout_default}"
     );
     let saved_default = load_update_state(&state_path)
         .expect("load state")
         .expect("state exists");
-    assert_eq!(saved_default.install_channel, InstallChannel::Npx);
+    assert_eq!(saved_default.install_channel, InstallChannel::Local);
 
     // 2. Explicit --channel uvx overrides env var and persists uvx in JSON report + update-state.json.
     let out_flag = isolated_cli_command(&home)
@@ -1023,10 +1024,12 @@ fn install_channel_precedence_persistence_and_output_contract() {
         .expect("state exists");
     assert_eq!(saved_uvx.install_channel, InstallChannel::Uvx);
 
-    // Seed cached check + last_upgrade on uvx channel, then re-run without flags/env -> preserves uvx + cache.
+    // Seed cached check + etag + last_upgrade on uvx channel, then re-run without flags/env -> preserves uvx + cache.
     let seeded = UpdateState {
         checked_at_ms: Some(1_760_000_000_000),
         latest_version: Some("9.9.9".to_string()),
+        etag: Some("\"pypi-e1\"".to_string()),
+        etag_channel: Some(InstallChannel::Uvx),
         last_upgrade: Some(LastUpgradeRecord {
             target_version: "0.1.2".to_string(),
             started_at_ms: 1_759_000_000_000,
@@ -1062,7 +1065,8 @@ fn install_channel_precedence_persistence_and_output_contract() {
         .expect("state exists");
     assert_eq!(after_preserve, seeded);
 
-    // 4. Switching channel via AGY_COMPANION_INSTALL_CHANNEL=NPX clears checked_at_ms/latest_version but keeps last_upgrade.
+    // 4. Switching channel via AGY_COMPANION_INSTALL_CHANNEL=NPX clears checked_at_ms/latest_version/etag
+    //    but keeps last_upgrade.
     let out_env_switch = isolated_cli_command(&home)
         .env("XDG_CONFIG_HOME", &xdg_config)
         .env("XDG_DATA_HOME", &xdg_data)
@@ -1087,5 +1091,56 @@ fn install_channel_precedence_persistence_and_output_contract() {
     assert_eq!(after_switch.install_channel, InstallChannel::Npx);
     assert_eq!(after_switch.checked_at_ms, None);
     assert_eq!(after_switch.latest_version, None);
+    assert_eq!(after_switch.etag, None);
+    assert_eq!(after_switch.etag_channel, None);
     assert_eq!(after_switch.last_upgrade, seeded.last_upgrade);
+
+    // 5. Explicit --channel direct works and future-schema corrupt recovery preserves channel.
+    let out_direct = isolated_cli_command(&home)
+        .env("XDG_CONFIG_HOME", &xdg_config)
+        .env("XDG_DATA_HOME", &xdg_data)
+        .args([
+            "install",
+            "--plugins-dir",
+            plugins_dir.to_str().unwrap(),
+            "--no-launcher-hook",
+            "--no-start-proxy",
+            "--channel",
+            "direct",
+            "--json",
+        ])
+        .output()
+        .expect("run --channel direct install");
+    assert_eq!(out_direct.status.code(), Some(0));
+    let json_direct: Value = serde_json::from_slice(&out_direct.stdout).expect("parse json");
+    assert_eq!(json_direct["install_channel"], "direct");
+
+    // Corrupt / future schema v99 with install_channel="uvx" -> best-effort recovery preserves uvx!
+    fs::write(
+        &state_path,
+        r#"{"schema_version":99,"install_channel":"uvx","future_only":123}"#,
+    )
+    .expect("write future state");
+    let out_recover = isolated_cli_command(&home)
+        .env("XDG_CONFIG_HOME", &xdg_config)
+        .env("XDG_DATA_HOME", &xdg_data)
+        .env_remove("AGY_COMPANION_INSTALL_CHANNEL")
+        .env_remove("VIRTUAL_ENV")
+        .args([
+            "install",
+            "--plugins-dir",
+            plugins_dir.to_str().unwrap(),
+            "--no-launcher-hook",
+            "--no-start-proxy",
+            "--json",
+        ])
+        .output()
+        .expect("run recovery install");
+    assert_eq!(out_recover.status.code(), Some(0));
+    let json_recover: Value = serde_json::from_slice(&out_recover.stdout).expect("parse json");
+    assert_eq!(json_recover["install_channel"], "uvx");
+    let recovered_state = load_update_state(&state_path)
+        .expect("load recovered state")
+        .expect("state exists");
+    assert_eq!(recovered_state.install_channel, InstallChannel::Uvx);
 }

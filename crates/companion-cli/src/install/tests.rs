@@ -1280,25 +1280,37 @@ async fn ensure_installed_proxy_running_skips_up_to_date_and_warns_accurately_on
 }
 
 #[test]
-fn resolve_install_channel_follows_five_level_precedence_including_windows_uvx_paths() {
-    use companion_core::{InstallChannel, LastUpgradeRecord, UpdateState, UpgradeOutcome};
+fn resolve_install_channel_follows_precedence_including_direct_local_and_clears_etag() {
+    use companion_core::{
+        CheckBackoffKind, InstallChannel, LastUpgradeRecord, UpdateState, UpgradeOutcome,
+    };
 
     use super::{next_update_state, resolve_install_channel};
 
-    let persisted_uvx = UpdateState::new(InstallChannel::Uvx);
-
-    // 1. Explicit CLI flag wins over everything.
+    // 1. Explicit CLI flag wins over everything (including Direct and Local).
     assert_eq!(
         resolve_install_channel(
-            Some(InstallChannel::Npx),
+            Some(InstallChannel::Direct),
             Some("uvx"),
             Some(Path::new(
                 "/home/u/.cache/uv/archive-v0/abc/bin/agy-companion"
             )),
             Some("/home/u/.cache/uv/cache/archive-v0/abc"),
-            Some(&persisted_uvx),
+            Some("/usr/local/bin/npm"),
+            Some(InstallChannel::Uvx),
         ),
-        InstallChannel::Npx
+        InstallChannel::Direct
+    );
+    assert_eq!(
+        resolve_install_channel(
+            Some(InstallChannel::Local),
+            Some("npx"),
+            None,
+            None,
+            None,
+            Some(InstallChannel::Npx),
+        ),
+        InstallChannel::Local
     );
 
     // 2. Valid env var (case-insensitive) wins over uvx path detection and persisted state.
@@ -1310,16 +1322,25 @@ fn resolve_install_channel_follows_five_level_precedence_including_windows_uvx_p
                 r"C:\Users\u\AppData\Local\uv\cache\archive-v0\abc\agy-companion.exe"
             )),
             None,
-            Some(&persisted_uvx),
+            None,
+            Some(InstallChannel::Uvx),
         ),
         InstallChannel::Npx
     );
     assert_eq!(
-        resolve_install_channel(None, Some("UvX"), None, None, None),
+        resolve_install_channel(None, Some("UvX"), None, None, None, None),
         InstallChannel::Uvx
     );
+    assert_eq!(
+        resolve_install_channel(None, Some("LOCAL"), None, None, None, None),
+        InstallChannel::Local
+    );
+    assert_eq!(
+        resolve_install_channel(None, Some("direct"), None, None, None, None),
+        InstallChannel::Direct
+    );
 
-    // Invalid/empty env var is ignored and falls through to uvx path detection.
+    // 3. Invalid/empty env var falls through to uvx path detection.
     assert_eq!(
         resolve_install_channel(
             None,
@@ -1327,6 +1348,7 @@ fn resolve_install_channel_follows_five_level_precedence_including_windows_uvx_p
             Some(Path::new(
                 "/Users/u/.cache/uv/archive-v0/xyz/bin/agy-companion"
             )),
+            None,
             None,
             None,
         ),
@@ -1339,38 +1361,73 @@ fn resolve_install_channel_follows_five_level_precedence_including_windows_uvx_p
             None,
             Some(r"C:\Users\u\AppData\Local\uv\cache\archive-v0\xyz"),
             None,
+            None,
         ),
         InstallChannel::Uvx
     );
 
-    // 4. Persisted state wins over fallback.
+    // 4. Persisted/recovered channel wins over runtime inference fallback.
     assert_eq!(
         resolve_install_channel(
             None,
             None,
-            Some(Path::new("/usr/local/bin/agy-companion")),
+            Some(Path::new("/repo/target/debug/agy-companion")),
             None,
-            Some(&persisted_uvx),
+            None,
+            Some(InstallChannel::Uvx),
         ),
         InstallChannel::Uvx
     );
 
-    // 5. Fallback is Npx.
+    // 5. Runtime inference fallback: target/{debug,release} -> Local, _npx/npm_execpath -> Npx,
+    //    neutral path -> Direct (never blindly Npx).
     assert_eq!(
         resolve_install_channel(
             None,
             None,
-            Some(Path::new("/usr/local/bin/agy-companion")),
+            Some(Path::new("/repo/target/debug/agy-companion")),
+            None,
+            None,
+            None,
+        ),
+        InstallChannel::Local
+    );
+    assert_eq!(
+        resolve_install_channel(
+            None,
+            None,
+            Some(Path::new("/home/u/.npm/_npx/123/bin/agy-companion")),
+            None,
             None,
             None,
         ),
         InstallChannel::Npx
     );
+    assert_eq!(
+        resolve_install_channel(
+            None,
+            None,
+            Some(Path::new("/usr/local/bin/agy-companion")),
+            None,
+            None,
+            None,
+        ),
+        InstallChannel::Direct
+    );
 
-    // next_update_state preserves cache on same channel, clears cache (keeping last_upgrade) on channel switch.
+    // next_update_state preserves cache on same channel, clears cache + etag/etag_channel + backoff
+    // (keeping last_upgrade) on channel switch.
     let seeded = UpdateState {
         checked_at_ms: Some(12345),
+        next_due_at_ms: Some(99999),
         latest_version: Some("0.2.0".to_string()),
+        etag: Some("\"pypi-e1\"".to_string()),
+        etag_channel: Some(InstallChannel::Uvx),
+        last_attempt_at_ms: Some(12345),
+        backoff_until_ms: Some(55555),
+        backoff_kind: Some(CheckBackoffKind::TransientOffline),
+        consecutive_errors: 2,
+        last_check_error: Some("offline".to_string()),
         last_upgrade: Some(LastUpgradeRecord {
             target_version: "0.1.2".to_string(),
             started_at_ms: 100,
@@ -1387,7 +1444,15 @@ fn resolve_install_channel_follows_five_level_precedence_including_windows_uvx_p
     let switched = next_update_state(Some(seeded.clone()), InstallChannel::Npx);
     assert_eq!(switched.install_channel, InstallChannel::Npx);
     assert_eq!(switched.checked_at_ms, None);
+    assert_eq!(switched.next_due_at_ms, None);
     assert_eq!(switched.latest_version, None);
+    assert_eq!(switched.etag, None);
+    assert_eq!(switched.etag_channel, None);
+    assert_eq!(switched.last_attempt_at_ms, None);
+    assert_eq!(switched.backoff_until_ms, None);
+    assert_eq!(switched.backoff_kind, None);
+    assert_eq!(switched.consecutive_errors, 0);
+    assert_eq!(switched.last_check_error, None);
     assert_eq!(switched.last_upgrade, seeded.last_upgrade);
 }
 

@@ -512,7 +512,9 @@ pub(crate) fn build_detached_proxy_daemon_command(
         cmd.env_remove(crate::serve::TEST_HEALTH_VERSION_ENV)
             .env_remove(crate::plugin_upgrade::TEST_PLUGIN_POLL_MS_ENV)
             .env_remove(crate::update_manager::TEST_NPM_REGISTRY_URL_ENV)
-            .env_remove(crate::update_manager::TEST_PYPI_REGISTRY_URL_ENV);
+            .env_remove(crate::update_manager::TEST_PYPI_REGISTRY_URL_ENV)
+            .env_remove(crate::update_manager::TEST_GITHUB_API_URL_ENV)
+            .env_remove(crate::update_manager::TEST_GITHUB_WEB_URL_ENV);
     }
     if std::env::var("GEMINI_API_KEY")
         .ok()
@@ -861,6 +863,10 @@ mod tests {
         for key in [
             crate::serve::TEST_HEALTH_VERSION_ENV,
             crate::plugin_upgrade::TEST_PLUGIN_POLL_MS_ENV,
+            crate::update_manager::TEST_NPM_REGISTRY_URL_ENV,
+            crate::update_manager::TEST_PYPI_REGISTRY_URL_ENV,
+            crate::update_manager::TEST_GITHUB_API_URL_ENV,
+            crate::update_manager::TEST_GITHUB_WEB_URL_ENV,
         ] {
             assert!(
                 removed_envs.iter().any(|k| k == key),

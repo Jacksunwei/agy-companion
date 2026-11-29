@@ -1,47 +1,78 @@
 use std::collections::HashSet;
 use std::ffi::{OsStr, OsString};
 use std::fs;
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::pin::Pin;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
-use companion_core::fs_safe::{self, OpenRegularMode, SymlinkPolicy};
+use companion_core::fs_safe::{self, FileStamp, FsError, OpenRegularMode, SymlinkPolicy};
 use companion_core::{
-    CONFIG_PATH_ENV_VAR, Config, InstallChannel, LastUpgradeRecord, SemVer, UpdateState,
-    UpgradeOutcome, default_config_path, default_plugins_dir, load_update_state, save_update_state,
-    update_state_path, validate_upstream_url, write_atomic_secure,
+    CONFIG_PATH_ENV_VAR, CheckBackoffKind, CheckErrorKind, CheckTrigger, Clock, Config, CoreError,
+    DEFAULT_CLOCK_SKEW_TOLERANCE as CORE_CLOCK_SKEW_TOLERANCE, DEFAULT_HEARTBEAT_INTERVAL,
+    INSTALL_CHANNEL_ENV_VAR, InstallChannel, JitterMode, LastUpgradeRecord, SchedulerAction,
+    SchedulerConfig, SemVer, SystemClock, UpdateCheckLock, UpdateScheduler, UpdateState,
+    UpdateStateLock, UpgradeOutcome, conditional_etag_for_request, default_config_path,
+    default_plugins_dir, extract_install_channel_best_effort, infer_runtime_install_channel,
+    load_update_state, merge_update_state, parse_rate_limit_delay, sanitize_check_error,
+    sanitize_etag, save_update_state, update_state_path, validate_upstream_url,
+    write_atomic_secure,
 };
 use companion_ui::{UpdateLifecycleState, UpdateStatusSnapshot};
 use serde::{Deserialize, Serialize};
 
 pub const NO_UPDATE_CHECK_ENV: &str = "AGY_COMPANION_NO_UPDATE_CHECK";
 pub const NPM_REGISTRY_LATEST_URL: &str = "https://registry.npmjs.org/agy-companion/latest";
-pub const PYPI_REGISTRY_JSON_URL: &str = "https://pypi.org/pypi/agy-companion/json";
+pub const PYPI_SIMPLE_JSON_URL: &str = "https://pypi.org/simple/agy-companion/";
+pub const GITHUB_RELEASES_LATEST_API_URL: &str =
+    "https://api.github.com/repos/Jacksunwei/agy-companion/releases/latest";
+pub const GITHUB_RELEASES_LATEST_WEB_URL: &str =
+    "https://github.com/Jacksunwei/agy-companion/releases/latest";
+pub const GITHUB_RELEASE_TAG_PREFIX: &str =
+    "https://github.com/Jacksunwei/agy-companion/releases/tag/v";
+
 #[cfg(debug_assertions)]
 pub const TEST_NPM_REGISTRY_URL_ENV: &str = "AGY_COMPANION_TEST_NPM_REGISTRY_URL";
 #[cfg(debug_assertions)]
 pub const TEST_PYPI_REGISTRY_URL_ENV: &str = "AGY_COMPANION_TEST_PYPI_REGISTRY_URL";
+#[cfg(debug_assertions)]
+pub const TEST_GITHUB_API_URL_ENV: &str = "AGY_COMPANION_TEST_GITHUB_API_URL";
+#[cfg(debug_assertions)]
+pub const TEST_GITHUB_WEB_URL_ENV: &str = "AGY_COMPANION_TEST_GITHUB_WEB_URL";
 
 pub const UPGRADE_LOCK_FILENAME: &str = "upgrade.lock";
 pub const UPGRADE_LOG_FILENAME: &str = "upgrade.log";
 
-pub const DEFAULT_STARTUP_DELAY: Duration = Duration::from_secs(15);
-pub const DEFAULT_CHECK_INTERVAL: Duration = Duration::from_secs(3600);
-pub const DEFAULT_CHECK_TTL: Duration = Duration::from_secs(12 * 3600);
-pub const DEFAULT_CLOCK_SKEW_TOLERANCE: Duration = Duration::from_secs(5 * 60);
-pub const DEFAULT_MANUAL_COOLDOWN: Duration = Duration::from_secs(60);
-pub const DEFAULT_ERROR_BACKOFF: Duration = Duration::from_secs(3600);
+pub const DEFAULT_STARTUP_DELAY: Duration = Duration::from_secs(5);
+pub const HEARTBEAT_INTERVAL: Duration = DEFAULT_HEARTBEAT_INTERVAL;
+pub const DEFAULT_CHECK_TTL: Duration = companion_core::DEFAULT_CHECK_TTL;
+pub const DEFAULT_CLOCK_SKEW_TOLERANCE: Duration = CORE_CLOCK_SKEW_TOLERANCE;
+pub const DEFAULT_MANUAL_COOLDOWN: Duration = companion_core::DEFAULT_MANUAL_COOLDOWN;
 pub const DEFAULT_UPGRADE_TIMEOUT: Duration = Duration::from_secs(180);
+pub const UPGRADE_HARD_WALL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
+pub const WINDOW_B_RECONCILE_INTERVAL: Duration = Duration::from_secs(2);
+pub const UI_ACTIVITY_STAMP_THROTTLE: Duration = Duration::from_secs(2);
 
 pub const MAX_NPM_RESPONSE_BYTES: usize = 256 * 1024;
-pub const MAX_PYPI_RESPONSE_BYTES: usize = 1024 * 1024;
+pub const MAX_PYPI_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_GITHUB_RESPONSE_BYTES: usize = 256 * 1024;
 pub const MAX_UPGRADE_LOCK_BYTES: u64 = 4096;
-pub const MAX_SANITIZED_ERROR_CHARS: usize = 200;
+pub const MAX_SANITIZED_ERROR_CHARS: usize = companion_core::MAX_CHECK_ERROR_CHARS;
 
-const REGISTRY_CONNECT_TIMEOUT: Duration = Duration::from_secs(3);
-const REGISTRY_REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
+const REGISTRY_CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
+const REGISTRY_REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const UPGRADE_POLL_INTERVAL: Duration = Duration::from_millis(100);
+/// Grace window before a sibling window declares an external `Upgrading` run dead after
+/// seeing an exited child PID; exceeds Window A's `UPGRADE_POLL_INTERVAL` + disk commit
+/// so Window B never races a just-exited zombie child and falsely marks a succeeded upgrade failed.
+const EXTERNAL_UPGRADE_DEAD_LOCK_GRACE: Duration = Duration::from_millis(250);
+
+const NPM_ACCEPT_HEADER: &str = "application/json";
+const PYPI_SIMPLE_ACCEPT_HEADER: &str = "application/vnd.pypi.simple.v1+json";
+const GITHUB_API_ACCEPT_HEADER: &str = "application/vnd.github+json";
 
 const NPX_UPGRADE_ARGS: &[&str] = &["-y", "agy-companion@latest", "install", "--channel", "npx"];
 const UVX_UPGRADE_ARGS: &[&str] = &["--refresh", "agy-companion", "install", "--channel", "uvx"];
@@ -74,6 +105,38 @@ const SCRUBBED_ENV_PREFIXES: &[&str] = &[
     "JETSKI_MCP_ENV_RESTORE_",
 ];
 
+const TRIGGER_NONE: u8 = 0;
+const TRIGGER_UI_ACTIVITY: u8 = 1;
+const TRIGGER_HEARTBEAT: u8 = 2;
+const TRIGGER_STARTUP: u8 = 3;
+const TRIGGER_CONFIG_REENABLED: u8 = 4;
+const TRIGGER_UI_WAKE: u8 = 5;
+const TRIGGER_UI_ONLINE: u8 = 6;
+
+fn trigger_to_priority(trigger: CheckTrigger) -> u8 {
+    match trigger {
+        CheckTrigger::UiActivity => TRIGGER_UI_ACTIVITY,
+        CheckTrigger::Heartbeat | CheckTrigger::ScheduledTimer => TRIGGER_HEARTBEAT,
+        CheckTrigger::Startup => TRIGGER_STARTUP,
+        CheckTrigger::ConfigReenabled => TRIGGER_CONFIG_REENABLED,
+        CheckTrigger::UiWake => TRIGGER_UI_WAKE,
+        CheckTrigger::UiOnline => TRIGGER_UI_ONLINE,
+        CheckTrigger::Manual => TRIGGER_NONE,
+    }
+}
+
+fn priority_to_trigger(priority: u8) -> Option<CheckTrigger> {
+    match priority {
+        TRIGGER_UI_ACTIVITY => Some(CheckTrigger::UiActivity),
+        TRIGGER_HEARTBEAT => Some(CheckTrigger::Heartbeat),
+        TRIGGER_STARTUP => Some(CheckTrigger::Startup),
+        TRIGGER_CONFIG_REENABLED => Some(CheckTrigger::ConfigReenabled),
+        TRIGGER_UI_WAKE => Some(CheckTrigger::UiWake),
+        TRIGGER_UI_ONLINE => Some(CheckTrigger::UiOnline),
+        _ => None,
+    }
+}
+
 pub fn is_env_truthy(raw: &str) -> bool {
     let trimmed = raw.trim();
     !(trimmed.is_empty() || trimmed == "0" || trimmed.eq_ignore_ascii_case("false"))
@@ -86,51 +149,12 @@ pub fn is_update_check_disabled_by_env() -> bool {
         || std::env::var("CI").ok().is_some_and(|v| is_env_truthy(&v))
 }
 
-pub fn should_refresh_update_check(
-    checked_at_ms: Option<u64>,
-    now_ms: u64,
-    ttl_ms: u64,
-    clock_skew_tolerance_ms: u64,
-) -> bool {
-    let Some(checked_at) = checked_at_ms else {
-        return true;
-    };
-    if checked_at > now_ms.saturating_add(clock_skew_tolerance_ms) {
-        return true;
-    }
-    now_ms.saturating_sub(checked_at) >= ttl_ms
-}
-
 pub fn sanitize_error_message(raw: &str) -> String {
-    let mut cleaned = String::with_capacity(raw.len().min(MAX_SANITIZED_ERROR_CHARS));
-    let mut prev_space = true;
-    for ch in raw.chars() {
-        let mapped = if ch.is_control() || ch.is_whitespace() {
-            ' '
-        } else {
-            ch
-        };
-        if mapped == ' ' {
-            if !prev_space {
-                cleaned.push(' ');
-                prev_space = true;
-            }
-        } else {
-            cleaned.push(mapped);
-            prev_space = false;
-        }
-        if cleaned.chars().count() >= MAX_SANITIZED_ERROR_CHARS {
-            break;
-        }
-    }
-    cleaned.trim().to_string()
+    sanitize_check_error(raw)
 }
 
-fn now_epoch_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-        .unwrap_or(0)
+fn duration_to_ms_u64(d: Duration) -> u64 {
+    u64::try_from(d.as_millis()).unwrap_or(u64::MAX)
 }
 
 fn version_is_newer(candidate: &str, current: &str) -> bool {
@@ -152,6 +176,8 @@ fn version_reached_target(running: &str, target: &str) -> bool {
 pub struct UpgradeLockInfo {
     pub pid: u32,
     pub started_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_token: Option<String>,
 }
 
 fn read_upgrade_lock(path: &Path) -> Option<UpgradeLockInfo> {
@@ -180,24 +206,34 @@ fn remove_upgrade_lock(path: &Path) {
 fn is_upgrade_lock_active(
     lock: &UpgradeLockInfo,
     now_ms: u64,
-    max_age_ms: u64,
-    pid_alive: impl Fn(u32) -> bool,
+    max_wall_age_ms: u64,
+    inspect_pid: impl Fn(u32) -> Option<crate::process::WatchedProcessIdentity>,
 ) -> bool {
     if lock.pid <= 1 || lock.pid > i32::MAX as u32 {
         return false;
     }
-    let skew_ms = DEFAULT_CLOCK_SKEW_TOLERANCE.as_millis() as u64;
-    if lock.started_at_ms > now_ms.saturating_add(skew_ms) {
+    // Check OS process liveness and start_token identity FIRST to defeat PID recycling
+    // regardless of wall-clock skew.
+    let Some(live) = inspect_pid(lock.pid) else {
+        return false;
+    };
+    let identity_verified = match (&lock.start_token, &live.start_token) {
+        (Some(expected), Some(actual)) if expected != actual => return false,
+        (Some(_), Some(_)) => true,
+        _ => false,
+    };
+    let skew_ms = duration_to_ms_u64(DEFAULT_CLOCK_SKEW_TOLERANCE);
+    if !identity_verified && lock.started_at_ms > now_ms.saturating_add(skew_ms) {
         return false;
     }
-    if now_ms.saturating_sub(lock.started_at_ms) > max_age_ms {
+    if now_ms.saturating_sub(lock.started_at_ms) > max_wall_age_ms {
         return false;
     }
-    pid_alive(lock.pid)
+    true
 }
 
-fn default_pid_alive(pid: u32) -> bool {
-    crate::process::snapshot_watched_process(pid).is_some()
+fn default_inspect_pid(pid: u32) -> Option<crate::process::WatchedProcessIdentity> {
+    crate::process::snapshot_watched_process(pid)
 }
 
 #[cfg(unix)]
@@ -261,6 +297,11 @@ pub fn resolve_upgrade_executable_with_env(
     path_env: Option<&OsStr>,
     home_dir: Option<&Path>,
 ) -> Option<PathBuf> {
+    let names = channel_executable_names(channel);
+    if names.is_empty() {
+        return None;
+    }
+
     let mut dirs: Vec<PathBuf> = Vec::new();
     let mut seen: HashSet<PathBuf> = HashSet::new();
 
@@ -298,7 +339,6 @@ pub fn resolve_upgrade_executable_with_env(
     #[cfg(not(unix))]
     let _ = home_dir;
 
-    let names = channel_executable_names(channel);
     for dir in dirs {
         if !dir.is_dir() || is_dir_world_writable(&dir) {
             continue;
@@ -389,7 +429,6 @@ pub fn build_upgrade_command(
         }
     }
 
-    // Explicitly scrub known vars even if absent from current_env iterator.
     for exact in SCRUBBED_EXACT_ENV_VARS {
         cmd.env_remove(exact);
     }
@@ -424,22 +463,584 @@ pub fn build_upgrade_command(
     cmd
 }
 
+/// Result of a single upstream version check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FetchVersionOutcome {
+    Modified {
+        latest_version: String,
+        etag: Option<String>,
+    },
+    NotModified {
+        etag: Option<String>,
+    },
+}
+
+/// Classified error from an upstream version check.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FetchVersionError {
+    pub kind: CheckErrorKind,
+    pub message: String,
+}
+
+pub type FetchVersionFuture<'a> =
+    Pin<Box<dyn Future<Output = Result<FetchVersionOutcome, FetchVersionError>> + Send + 'a>>;
+
+/// Injectable upstream version fetcher abstraction (production HTTP client vs. deterministic mock).
+pub trait VersionFetcher: Send + Sync {
+    fn fetch_latest<'a>(
+        &'a self,
+        channel: InstallChannel,
+        if_none_match: Option<&'a str>,
+        wall_now_ms: u64,
+    ) -> FetchVersionFuture<'a>;
+}
+
+/// Dedicated zero-idle-pool, zero-redirect, S3/S4-compliant HTTP version fetcher.
 #[derive(Debug, Clone)]
+pub struct HttpVersionFetcher {
+    client: reqwest::Client,
+    npm_url: String,
+    pypi_url: String,
+    github_api_url: String,
+    github_web_url: String,
+}
+
+impl HttpVersionFetcher {
+    pub fn new(
+        user_agent: &str,
+        npm_url: String,
+        pypi_url: String,
+        github_api_url: String,
+        github_web_url: String,
+    ) -> Result<Self, String> {
+        let mut builder = reqwest::Client::builder()
+            .pool_max_idle_per_host(0)
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(REGISTRY_CONNECT_TIMEOUT)
+            .timeout(REGISTRY_REQUEST_TIMEOUT)
+            .user_agent(user_agent);
+
+        #[cfg(debug_assertions)]
+        if [&npm_url, &pypi_url, &github_api_url, &github_web_url]
+            .iter()
+            .any(|u| is_loopback_http_url(u))
+        {
+            builder = builder.no_proxy();
+        }
+
+        let client = builder
+            .build()
+            .map_err(|err| format!("failed to build update HTTP client: {err}"))?;
+
+        Ok(Self {
+            client,
+            npm_url,
+            pypi_url,
+            github_api_url,
+            github_web_url,
+        })
+    }
+
+    async fn fetch_npm(
+        &self,
+        if_none_match: Option<&str>,
+        wall_now_ms: u64,
+    ) -> Result<FetchVersionOutcome, FetchVersionError> {
+        validate_update_endpoint_url(&self.npm_url, &["registry.npmjs.org"]).map_err(|msg| {
+            FetchVersionError {
+                kind: CheckErrorKind::UpstreamError,
+                message: msg,
+            }
+        })?;
+        fetch_json_endpoint(
+            &self.client,
+            &self.npm_url,
+            NPM_ACCEPT_HEADER,
+            if_none_match,
+            MAX_NPM_RESPONSE_BYTES,
+            wall_now_ms,
+            parse_npm_version,
+        )
+        .await
+    }
+
+    async fn fetch_pypi(
+        &self,
+        if_none_match: Option<&str>,
+        wall_now_ms: u64,
+    ) -> Result<FetchVersionOutcome, FetchVersionError> {
+        validate_update_endpoint_url(&self.pypi_url, &["pypi.org"]).map_err(|msg| {
+            FetchVersionError {
+                kind: CheckErrorKind::UpstreamError,
+                message: msg,
+            }
+        })?;
+        fetch_json_endpoint(
+            &self.client,
+            &self.pypi_url,
+            PYPI_SIMPLE_ACCEPT_HEADER,
+            if_none_match,
+            MAX_PYPI_RESPONSE_BYTES,
+            wall_now_ms,
+            parse_pypi_version,
+        )
+        .await
+    }
+
+    async fn fetch_github(
+        &self,
+        if_none_match: Option<&str>,
+        wall_now_ms: u64,
+    ) -> Result<FetchVersionOutcome, FetchVersionError> {
+        validate_update_endpoint_url(&self.github_api_url, &["api.github.com"]).map_err(|msg| {
+            FetchVersionError {
+                kind: CheckErrorKind::UpstreamError,
+                message: msg,
+            }
+        })?;
+
+        let mut req = self
+            .client
+            .get(&self.github_api_url)
+            .header(http::header::ACCEPT, GITHUB_API_ACCEPT_HEADER);
+        if let Some(etag) = if_none_match {
+            req = req.header(http::header::IF_NONE_MATCH, etag);
+        }
+
+        let resp = req.send().await.map_err(|err| FetchVersionError {
+            kind: CheckErrorKind::TransientOffline,
+            message: format!("registry request failed: {err}"),
+        })?;
+
+        let status = resp.status();
+        let etag = extract_response_etag(&resp);
+
+        if status == reqwest::StatusCode::NOT_MODIFIED {
+            return Ok(FetchVersionOutcome::NotModified { etag });
+        }
+
+        if status == reqwest::StatusCode::FORBIDDEN
+            || status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        {
+            let primary_err = classify_http_error_response(&resp, wall_now_ms);
+            // Mandatory NAT fallback: non-redirect GET github.com/.../releases/latest -> 302 Location.
+            if let Ok(fallback) = self.fetch_github_web_redirect_fallback().await {
+                return Ok(fallback);
+            }
+            return Err(primary_err);
+        }
+
+        if status != reqwest::StatusCode::OK {
+            return Err(classify_http_error_response(&resp, wall_now_ms));
+        }
+
+        let body = read_bounded_body(resp, MAX_GITHUB_RESPONSE_BYTES).await?;
+        let latest_version =
+            parse_github_release_version(&body).map_err(|msg| FetchVersionError {
+                kind: CheckErrorKind::UpstreamError,
+                message: msg,
+            })?;
+        Ok(FetchVersionOutcome::Modified {
+            latest_version,
+            etag,
+        })
+    }
+
+    async fn fetch_github_web_redirect_fallback(
+        &self,
+    ) -> Result<FetchVersionOutcome, FetchVersionError> {
+        validate_update_endpoint_url(&self.github_web_url, &["github.com"]).map_err(|msg| {
+            FetchVersionError {
+                kind: CheckErrorKind::UpstreamError,
+                message: msg,
+            }
+        })?;
+
+        let resp = self
+            .client
+            .get(&self.github_web_url)
+            .send()
+            .await
+            .map_err(|err| FetchVersionError {
+                kind: CheckErrorKind::TransientOffline,
+                message: format!("github web fallback request failed: {err}"),
+            })?;
+
+        if resp.status() != reqwest::StatusCode::FOUND {
+            return Err(FetchVersionError {
+                kind: CheckErrorKind::UpstreamError,
+                message: format!("unexpected github web fallback status {}", resp.status()),
+            });
+        }
+
+        let location = resp
+            .headers()
+            .get(http::header::LOCATION)
+            .and_then(|v| v.to_str().ok())
+            .ok_or_else(|| FetchVersionError {
+                kind: CheckErrorKind::UpstreamError,
+                message: "missing Location header in github 302 fallback".to_string(),
+            })?;
+
+        let latest_version =
+            parse_github_redirect_location(location).map_err(|msg| FetchVersionError {
+                kind: CheckErrorKind::UpstreamError,
+                message: msg,
+            })?;
+
+        Ok(FetchVersionOutcome::Modified {
+            latest_version,
+            etag: None,
+        })
+    }
+}
+
+impl VersionFetcher for HttpVersionFetcher {
+    fn fetch_latest<'a>(
+        &'a self,
+        channel: InstallChannel,
+        if_none_match: Option<&'a str>,
+        wall_now_ms: u64,
+    ) -> FetchVersionFuture<'a> {
+        Box::pin(async move {
+            match channel {
+                InstallChannel::Npx => self.fetch_npm(if_none_match, wall_now_ms).await,
+                InstallChannel::Uvx => self.fetch_pypi(if_none_match, wall_now_ms).await,
+                InstallChannel::Direct | InstallChannel::Local => {
+                    self.fetch_github(if_none_match, wall_now_ms).await
+                }
+            }
+        })
+    }
+}
+
+fn is_loopback_http_url(url: &str) -> bool {
+    let trimmed = url.trim();
+    trimmed.starts_with("http://127.0.0.1:")
+        || trimmed.starts_with("http://127.0.0.1/")
+        || trimmed.starts_with("http://localhost:")
+        || trimmed.starts_with("http://localhost/")
+}
+
+pub fn validate_update_endpoint_url(url: &str, allowed_hosts: &[&str]) -> Result<(), String> {
+    validate_upstream_url(url).map_err(|err| format!("invalid update endpoint URL: {err}"))?;
+    let parsed =
+        reqwest::Url::parse(url).map_err(|err| format!("invalid update endpoint URL: {err}"))?;
+    let host = parsed
+        .host_str()
+        .map(str::to_ascii_lowercase)
+        .ok_or_else(|| "update endpoint URL missing host".to_string())?;
+
+    if parsed.scheme() == "https" && allowed_hosts.iter().any(|h| *h == host) {
+        return Ok(());
+    }
+
+    #[cfg(debug_assertions)]
+    if parsed.scheme() == "http" && matches!(host.as_str(), "127.0.0.1" | "localhost") {
+        return Ok(());
+    }
+
+    Err(format!(
+        "update endpoint host '{host}' is not in the S3 allow-list"
+    ))
+}
+
+fn extract_response_etag(resp: &reqwest::Response) -> Option<String> {
+    resp.headers()
+        .get(http::header::ETAG)
+        .and_then(|v| v.to_str().ok())
+        .and_then(sanitize_etag)
+}
+
+fn classify_http_error_response(resp: &reqwest::Response, wall_now_ms: u64) -> FetchVersionError {
+    let status = resp.status();
+    let retry_after_hdr = resp
+        .headers()
+        .get(http::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok());
+    let reset_hdr = resp
+        .headers()
+        .get("x-ratelimit-reset")
+        .and_then(|v| v.to_str().ok());
+    let remaining_zero = resp
+        .headers()
+        .get("x-ratelimit-remaining")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.trim() == "0");
+
+    let is_rate_limited = status == reqwest::StatusCode::TOO_MANY_REQUESTS
+        || (status == reqwest::StatusCode::FORBIDDEN
+            && (remaining_zero || retry_after_hdr.is_some() || reset_hdr.is_some()));
+
+    if is_rate_limited {
+        let retry_after = parse_rate_limit_delay(retry_after_hdr, reset_hdr, wall_now_ms);
+        return FetchVersionError {
+            kind: CheckErrorKind::RateLimited { retry_after },
+            message: format!("registry rate limited ({status})"),
+        };
+    }
+
+    FetchVersionError {
+        kind: CheckErrorKind::UpstreamError,
+        message: format!("unexpected registry HTTP status {status}"),
+    }
+}
+
+async fn read_bounded_body(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+) -> Result<Vec<u8>, FetchVersionError> {
+    let mut body: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|err| FetchVersionError {
+        kind: CheckErrorKind::TransientOffline,
+        message: format!("failed reading registry response: {err}"),
+    })? {
+        if body.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(FetchVersionError {
+                kind: CheckErrorKind::UpstreamError,
+                message: format!("registry response exceeds {max_bytes} byte limit"),
+            });
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+async fn fetch_json_endpoint(
+    client: &reqwest::Client,
+    url: &str,
+    accept_header: &str,
+    if_none_match: Option<&str>,
+    max_bytes: usize,
+    wall_now_ms: u64,
+    parser: fn(&[u8]) -> Result<String, String>,
+) -> Result<FetchVersionOutcome, FetchVersionError> {
+    let mut req = client.get(url).header(http::header::ACCEPT, accept_header);
+    if let Some(etag) = if_none_match {
+        req = req.header(http::header::IF_NONE_MATCH, etag);
+    }
+
+    let resp = req.send().await.map_err(|err| FetchVersionError {
+        kind: CheckErrorKind::TransientOffline,
+        message: format!("registry request failed: {err}"),
+    })?;
+
+    let status = resp.status();
+    let etag = extract_response_etag(&resp);
+
+    if status == reqwest::StatusCode::NOT_MODIFIED {
+        return Ok(FetchVersionOutcome::NotModified { etag });
+    }
+    if status != reqwest::StatusCode::OK {
+        return Err(classify_http_error_response(&resp, wall_now_ms));
+    }
+
+    let body = read_bounded_body(resp, max_bytes).await?;
+    let latest_version = parser(&body).map_err(|msg| FetchVersionError {
+        kind: CheckErrorKind::UpstreamError,
+        message: msg,
+    })?;
+
+    Ok(FetchVersionOutcome::Modified {
+        latest_version,
+        etag,
+    })
+}
+
+fn parse_strict_stable_semver(raw: &str) -> Result<SemVer, String> {
+    let parsed =
+        SemVer::parse(raw).map_err(|err| format!("invalid remote version '{raw}': {err}"))?;
+    if parsed.is_prerelease() {
+        return Err(format!("ignoring remote prerelease version '{parsed}'"));
+    }
+    Ok(parsed)
+}
+
+pub fn parse_npm_version(body: &[u8]) -> Result<String, String> {
+    let value: serde_json::Value =
+        serde_json::from_slice(body).map_err(|err| format!("invalid registry JSON: {err}"))?;
+    let raw_version = value
+        .get("version")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "missing npm .version string".to_string())?;
+    Ok(parse_strict_stable_semver(raw_version)?.to_string())
+}
+
+fn is_pep691_file_yanked(yanked: Option<&serde_json::Value>) -> bool {
+    match yanked {
+        None | Some(serde_json::Value::Null) | Some(serde_json::Value::Bool(false)) => false,
+        // Per PEP 691, `yanked` may be `true` OR a string carrying the yank reason.
+        // Treat any non-false / non-null value as yanked (fail closed).
+        Some(_) => true,
+    }
+}
+
+fn extract_pypi_filename_version(filename: &str) -> Option<SemVer> {
+    let lower = filename.to_ascii_lowercase();
+    let rest = if lower.starts_with("agy_companion-") {
+        &filename["agy_companion-".len()..]
+    } else if lower.starts_with("agy-companion-") {
+        &filename["agy-companion-".len()..]
+    } else {
+        return None;
+    };
+
+    let lower_rest = rest.to_ascii_lowercase();
+    let version_str = if lower_rest.ends_with(".whl") {
+        let stem = &rest[..rest.len() - ".whl".len()];
+        let parts: Vec<&str> = stem.split('-').collect();
+        if parts.len() >= 4 {
+            // Standard PEP 427 wheel: `<ver>[-<build>]-<py>-<abi>-<platform>.whl`.
+            // Strip the 3 trailing compatibility tags so hyphenated prereleases like
+            // `0.2.0-dev.1-py3-none-any.whl` stay intact and get rejected as prereleases.
+            let end = stem.len()
+                - parts[parts.len() - 1].len()
+                - parts[parts.len() - 2].len()
+                - parts[parts.len() - 3].len()
+                - 3;
+            &stem[..end]
+        } else {
+            stem.split('-').next()?
+        }
+    } else if lower_rest.ends_with(".tar.gz") {
+        &rest[..rest.len() - ".tar.gz".len()]
+    } else if lower_rest.ends_with(".zip") {
+        &rest[..rest.len() - ".zip".len()]
+    } else {
+        return None;
+    };
+
+    let parsed = SemVer::parse(version_str).ok()?;
+    if parsed.is_prerelease() {
+        return None;
+    }
+    Some(parsed)
+}
+
+pub fn parse_pypi_version(body: &[u8]) -> Result<String, String> {
+    let value: serde_json::Value =
+        serde_json::from_slice(body).map_err(|err| format!("invalid registry JSON: {err}"))?;
+
+    // Primary format: PEP 691 Simple API JSON (`{"files": [...]}`).
+    if let Some(files) = value.get("files").and_then(serde_json::Value::as_array) {
+        let mut best: Option<SemVer> = None;
+        for entry in files {
+            let Some(obj) = entry.as_object() else {
+                continue;
+            };
+            if is_pep691_file_yanked(obj.get("yanked")) {
+                continue;
+            }
+            let Some(filename) = obj.get("filename").and_then(serde_json::Value::as_str) else {
+                continue;
+            };
+            if let Some(ver) = extract_pypi_filename_version(filename)
+                && best.as_ref().is_none_or(|cur| ver > *cur)
+            {
+                best = Some(ver);
+            }
+        }
+        return best
+            .map(|v| v.to_string())
+            .ok_or_else(|| "no non-yanked stable PyPI release found".to_string());
+    }
+
+    // Legacy fallback: `/pypi/agy-companion/json` `.info.{version,yanked}` shape
+    // (preserves compatibility with existing debug mock registries).
+    let info = value
+        .get("info")
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| "missing PyPI .files array or .info object".to_string())?;
+    if is_pep691_file_yanked(info.get("yanked")) {
+        return Err("PyPI latest release is yanked".to_string());
+    }
+    let raw_version = info
+        .get("version")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "missing PyPI .info.version string".to_string())?;
+    Ok(parse_strict_stable_semver(raw_version)?.to_string())
+}
+
+pub fn parse_github_release_version(body: &[u8]) -> Result<String, String> {
+    let value: serde_json::Value = serde_json::from_slice(body)
+        .map_err(|err| format!("invalid GitHub release JSON: {err}"))?;
+    let obj = value
+        .as_object()
+        .ok_or_else(|| "GitHub release response is not a JSON object".to_string())?;
+    if obj.get("draft").and_then(serde_json::Value::as_bool) == Some(true) {
+        return Err("ignoring GitHub draft release".to_string());
+    }
+    if obj.get("prerelease").and_then(serde_json::Value::as_bool) == Some(true) {
+        return Err("ignoring GitHub prerelease".to_string());
+    }
+    let raw_tag = obj
+        .get("tag_name")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| "missing GitHub .tag_name string".to_string())?;
+    let stripped = raw_tag.strip_prefix('v').unwrap_or(raw_tag);
+    Ok(parse_strict_stable_semver(stripped)?.to_string())
+}
+
+pub fn parse_github_redirect_location(location: &str) -> Result<String, String> {
+    let trimmed = location.trim();
+    let ver_str = trimmed
+        .strip_prefix(GITHUB_RELEASE_TAG_PREFIX)
+        .ok_or_else(|| {
+            "GitHub 302 Location does not match expected release tag prefix".to_string()
+        })?;
+    Ok(parse_strict_stable_semver(ver_str)?.to_string())
+}
+
+pub fn parse_registry_version(channel: InstallChannel, body: &[u8]) -> Result<String, String> {
+    match channel {
+        InstallChannel::Npx => parse_npm_version(body),
+        InstallChannel::Uvx => parse_pypi_version(body),
+        InstallChannel::Direct | InstallChannel::Local => parse_github_release_version(body),
+    }
+}
+
 pub struct UpdateManagerOptions {
     pub current_version: String,
     pub runtime_data_dir: PathBuf,
     pub config_path: PathBuf,
     pub npm_registry_url: String,
     pub pypi_registry_url: String,
+    pub github_api_url: String,
+    pub github_web_url: String,
     pub startup_delay: Duration,
-    pub check_interval: Duration,
-    pub check_ttl: Duration,
-    pub clock_skew_tolerance: Duration,
-    pub manual_cooldown: Duration,
-    pub error_backoff: Duration,
+    pub heartbeat_interval: Duration,
+    pub scheduler_config: SchedulerConfig,
+    pub jitter_mode: JitterMode,
     pub upgrade_timeout: Duration,
+    pub upgrade_hard_wall_timeout: Duration,
+    pub window_b_reconcile_interval: Duration,
     pub disabled_by_env: Option<bool>,
     pub executable_override: Option<Option<PathBuf>>,
+    pub default_channel_override: Option<InstallChannel>,
+    pub clock: Option<Arc<dyn Clock>>,
+    pub fetcher: Option<Arc<dyn VersionFetcher>>,
+}
+
+impl std::fmt::Debug for UpdateManagerOptions {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UpdateManagerOptions")
+            .field("current_version", &self.current_version)
+            .field("runtime_data_dir", &self.runtime_data_dir)
+            .field("config_path", &self.config_path)
+            .field("npm_registry_url", &self.npm_registry_url)
+            .field("pypi_registry_url", &self.pypi_registry_url)
+            .field("github_api_url", &self.github_api_url)
+            .field("github_web_url", &self.github_web_url)
+            .field("startup_delay", &self.startup_delay)
+            .field("heartbeat_interval", &self.heartbeat_interval)
+            .field("scheduler_config", &self.scheduler_config)
+            .field("jitter_mode", &self.jitter_mode)
+            .field("upgrade_timeout", &self.upgrade_timeout)
+            .field("upgrade_hard_wall_timeout", &self.upgrade_hard_wall_timeout)
+            .field("disabled_by_env", &self.disabled_by_env)
+            .field("default_channel_override", &self.default_channel_override)
+            .finish()
+    }
 }
 
 impl UpdateManagerOptions {
@@ -456,7 +1057,21 @@ impl UpdateManagerOptions {
             Some(TEST_PYPI_REGISTRY_URL_ENV),
             #[cfg(not(debug_assertions))]
             None,
-            PYPI_REGISTRY_JSON_URL,
+            PYPI_SIMPLE_JSON_URL,
+        );
+        let github_api_url = resolve_registry_url_override(
+            #[cfg(debug_assertions)]
+            Some(TEST_GITHUB_API_URL_ENV),
+            #[cfg(not(debug_assertions))]
+            None,
+            GITHUB_RELEASES_LATEST_API_URL,
+        );
+        let github_web_url = resolve_registry_url_override(
+            #[cfg(debug_assertions)]
+            Some(TEST_GITHUB_WEB_URL_ENV),
+            #[cfg(not(debug_assertions))]
+            None,
+            GITHUB_RELEASES_LATEST_WEB_URL,
         );
         Self {
             current_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -464,15 +1079,20 @@ impl UpdateManagerOptions {
             config_path,
             npm_registry_url,
             pypi_registry_url,
+            github_api_url,
+            github_web_url,
             startup_delay: DEFAULT_STARTUP_DELAY,
-            check_interval: DEFAULT_CHECK_INTERVAL,
-            check_ttl: DEFAULT_CHECK_TTL,
-            clock_skew_tolerance: DEFAULT_CLOCK_SKEW_TOLERANCE,
-            manual_cooldown: DEFAULT_MANUAL_COOLDOWN,
-            error_backoff: DEFAULT_ERROR_BACKOFF,
+            heartbeat_interval: HEARTBEAT_INTERVAL,
+            scheduler_config: SchedulerConfig::default(),
+            jitter_mode: JitterMode::Random,
             upgrade_timeout: DEFAULT_UPGRADE_TIMEOUT,
+            upgrade_hard_wall_timeout: UPGRADE_HARD_WALL_TIMEOUT,
+            window_b_reconcile_interval: WINDOW_B_RECONCILE_INTERVAL,
             disabled_by_env: None,
             executable_override: None,
+            default_channel_override: None,
+            clock: None,
+            fetcher: None,
         }
     }
 }
@@ -482,94 +1102,220 @@ fn resolve_registry_url_override(env_var: Option<&str>, default_url: &str) -> St
         && let Ok(raw) = std::env::var(var_name)
     {
         let trimmed = raw.trim();
-        let is_loopback =
-            trimmed.starts_with("http://127.0.0.1:") || trimmed.starts_with("http://localhost:");
-        if is_loopback && validate_upstream_url(trimmed).is_ok() {
+        if is_loopback_http_url(trimmed) && validate_upstream_url(trimmed).is_ok() {
             return trimmed.to_string();
         }
     }
     default_url.to_string()
 }
 
+fn infer_default_channel(override_ch: Option<InstallChannel>) -> InstallChannel {
+    if let Some(ch) = override_ch {
+        return ch;
+    }
+    let env_channel = std::env::var(INSTALL_CHANNEL_ENV_VAR).ok();
+    let current_exe = std::env::current_exe().ok();
+    let virtual_env = std::env::var("VIRTUAL_ENV").ok();
+    let npm_execpath = std::env::var("npm_execpath").ok();
+    infer_runtime_install_channel(
+        env_channel.as_deref(),
+        current_exe.as_deref(),
+        virtual_env.as_deref(),
+        npm_execpath.as_deref(),
+    )
+}
+
+enum LoadedDiskState {
+    Loaded(UpdateState),
+    Absent,
+    Recovered { state: UpdateState, reason: String },
+    UnsafeFile(String),
+}
+
+fn load_disk_state_with_recovery(
+    state_path: &Path,
+    default_channel: InstallChannel,
+) -> LoadedDiskState {
+    match load_update_state(state_path) {
+        Ok(Some(state)) => LoadedDiskState::Loaded(state),
+        Ok(None) => LoadedDiskState::Absent,
+        Err(
+            err @ CoreError::Fs(FsError::SymlinkRejected { .. } | FsError::NotRegularFile { .. }),
+        ) => LoadedDiskState::UnsafeFile(err.to_string()),
+        Err(err) => {
+            let recovered = match extract_install_channel_best_effort(state_path) {
+                Ok(Some(ch)) => ch,
+                Ok(None) => default_channel,
+                Err(
+                    fs_err @ CoreError::Fs(
+                        FsError::SymlinkRejected { .. } | FsError::NotRegularFile { .. },
+                    ),
+                ) => return LoadedDiskState::UnsafeFile(fs_err.to_string()),
+                Err(_) => default_channel,
+            };
+            LoadedDiskState::Recovered {
+                state: UpdateState::new(recovered),
+                reason: err.to_string(),
+            }
+        }
+    }
+}
+
+struct CheckingGuard<'a>(&'a AtomicBool);
+
+impl Drop for CheckingGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+struct LocalUpgradeWaiterGuard<'a>(&'a AtomicBool);
+
+impl Drop for LocalUpgradeWaiterGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
 struct ManagerInner {
     state: UpdateState,
+    scheduler: UpdateScheduler,
+    state_stamp: FileStamp,
+    last_stamp_check_mono: Option<Duration>,
+    cached_can_one_click: bool,
     reconciled_upgraded: bool,
-    last_manual_check: Option<Instant>,
-    last_error_at: Option<Instant>,
+    last_manual_cooldown_remaining_secs: Option<u64>,
+    last_logged_error_key: Option<(u32, Option<CheckBackoffKind>)>,
+    logged_corrupt_recovery: bool,
+    external_upgrade_lock_missing_since: Option<Duration>,
 }
 
 pub struct UpdateManager {
     options: UpdateManagerOptions,
-    http_client: reqwest::Client,
+    clock: Arc<dyn Clock>,
+    fetcher: Arc<dyn VersionFetcher>,
     inner: RwLock<ManagerInner>,
     check_mutex: tokio::sync::Mutex<()>,
     upgrade_mutex: tokio::sync::Mutex<()>,
+    nudge_notify: tokio::sync::Notify,
+    pending_trigger: AtomicU8,
+    cached_config_auto_check_enabled: AtomicBool,
+    checking: AtomicBool,
+    local_upgrade_waiter_active: AtomicBool,
 }
 
 impl UpdateManager {
     pub fn new(options: UpdateManagerOptions) -> Result<Self, String> {
-        let http_client = reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(REGISTRY_CONNECT_TIMEOUT)
-            .timeout(REGISTRY_REQUEST_TIMEOUT)
-            .user_agent(format!("agy-companion/{}", options.current_version))
-            .build()
-            .map_err(|err| format!("failed to build update HTTP client: {err}"))?;
+        let clock: Arc<dyn Clock> = options
+            .clock
+            .clone()
+            .unwrap_or_else(|| Arc::new(SystemClock::new()));
 
+        let fetcher: Arc<dyn VersionFetcher> = match options.fetcher.clone() {
+            Some(f) => f,
+            None => Arc::new(HttpVersionFetcher::new(
+                &format!("agy-companion/{}", options.current_version),
+                options.npm_registry_url.clone(),
+                options.pypi_registry_url.clone(),
+                options.github_api_url.clone(),
+                options.github_web_url.clone(),
+            )?),
+        };
+
+        let default_channel = infer_default_channel(options.default_channel_override);
         let state_path = update_state_path(&options.runtime_data_dir);
         let lock_path = options.runtime_data_dir.join(UPGRADE_LOCK_FILENAME);
-        let mut state = match load_update_state(&state_path) {
-            Ok(Some(s)) => s,
-            Ok(None) => UpdateState::new(InstallChannel::Npx),
-            Err(err) => {
-                tracing::debug!(
-                    error = %err,
+
+        let mut logged_corrupt_recovery = false;
+        let mut state = match load_disk_state_with_recovery(&state_path, default_channel) {
+            LoadedDiskState::Loaded(s) => s,
+            LoadedDiskState::Absent => UpdateState::new(default_channel),
+            LoadedDiskState::Recovered { state, reason } => {
+                tracing::warn!(
                     path = %state_path.display(),
-                    "failed to load update-state.json; falling back to default"
+                    channel = %state.install_channel,
+                    reason = %sanitize_error_message(&reason),
+                    "update-state.json unreadable or unsupported schema; recovered install_channel and reset cache"
                 );
-                UpdateState::new(InstallChannel::Npx)
+                logged_corrupt_recovery = true;
+                state
+            }
+            LoadedDiskState::UnsafeFile(reason) => {
+                return Err(format!("refusing unsafe update-state.json: {reason}"));
             }
         };
 
+        let wall_now_ms = clock.wall_now_ms();
+        let mono_now = clock.mono_now();
+        let scheduler = UpdateScheduler::with_jitter_mode(
+            options.scheduler_config.clone(),
+            wall_now_ms,
+            mono_now,
+            options.jitter_mode,
+        );
+        scheduler.clamp_future_timestamps(&mut state, wall_now_ms);
+
         let mut reconciled_upgraded = false;
-        let now_ms = now_epoch_ms();
-        let max_age_ms = u64::try_from(options.upgrade_timeout.as_millis()).unwrap_or(180_000);
+        let max_wall_age_ms = duration_to_ms_u64(options.upgrade_hard_wall_timeout);
 
         if let Some(ref mut last) = state.last_upgrade
             && last.outcome == UpgradeOutcome::Upgrading
         {
             if version_reached_target(&options.current_version, &last.target_version) {
                 last.outcome = UpgradeOutcome::Succeeded;
-                last.finished_at_ms = Some(now_ms);
+                last.finished_at_ms = Some(wall_now_ms);
                 last.error = None;
                 reconciled_upgraded = true;
                 remove_upgrade_lock(&lock_path);
-                let _ = save_update_state(&state_path, &state);
+                if let Ok(_state_lock) = UpdateStateLock::acquire(&options.runtime_data_dir) {
+                    let _ = save_update_state(&state_path, &state);
+                }
             } else {
                 let lock_active = read_upgrade_lock(&lock_path).is_some_and(|lock| {
-                    is_upgrade_lock_active(&lock, now_ms, max_age_ms, default_pid_alive)
+                    is_upgrade_lock_active(&lock, wall_now_ms, max_wall_age_ms, default_inspect_pid)
                 });
                 if !lock_active {
                     last.outcome = UpgradeOutcome::Failed;
-                    last.finished_at_ms = Some(now_ms);
+                    last.finished_at_ms = Some(wall_now_ms);
                     last.error = Some(sanitize_error_message("previous upgrade did not complete"));
                     remove_upgrade_lock(&lock_path);
-                    let _ = save_update_state(&state_path, &state);
+                    if let Ok(_state_lock) = UpdateStateLock::acquire(&options.runtime_data_dir) {
+                        let _ = save_update_state(&state_path, &state);
+                    }
                 }
             }
         }
 
+        let state_stamp = fs_safe::inspect_file_stamp(&state_path);
+        let cached_can_one_click =
+            compute_can_one_click(state.install_channel, &options.executable_override);
+        let initial_config_auto_check = Config::load_or_default(&options.config_path)
+            .ok()
+            .is_none_or(|c| c.updates_enabled());
+
         Ok(Self {
             options,
-            http_client,
+            clock,
+            fetcher,
             inner: RwLock::new(ManagerInner {
                 state,
+                scheduler,
+                state_stamp,
+                last_stamp_check_mono: Some(mono_now),
+                cached_can_one_click,
                 reconciled_upgraded,
-                last_manual_check: None,
-                last_error_at: None,
+                last_manual_cooldown_remaining_secs: None,
+                last_logged_error_key: None,
+                logged_corrupt_recovery,
+                external_upgrade_lock_missing_since: None,
             }),
             check_mutex: tokio::sync::Mutex::new(()),
             upgrade_mutex: tokio::sync::Mutex::new(()),
+            nudge_notify: tokio::sync::Notify::new(),
+            pending_trigger: AtomicU8::new(TRIGGER_NONE),
+            cached_config_auto_check_enabled: AtomicBool::new(initial_config_auto_check),
+            checking: AtomicBool::new(false),
+            local_upgrade_waiter_active: AtomicBool::new(false),
         })
     }
 
@@ -585,31 +1331,95 @@ impl UpdateManager {
         self.options.runtime_data_dir.join(UPGRADE_LOG_FILENAME)
     }
 
-    fn is_disabled_for_config(&self, cfg: Option<&Config>) -> bool {
-        let env_disabled = self
-            .options
-            .disabled_by_env
-            .unwrap_or_else(is_update_check_disabled_by_env);
-        if env_disabled {
-            return true;
-        }
-        cfg.is_some_and(|c| c.check_for_updates == Some(false))
-    }
-
-    fn load_config_disabled(&self) -> bool {
-        if self
-            .options
+    /// Returns `true` when `AGY_COMPANION_NO_UPDATE_CHECK` or `CI` hard kill-switch is active.
+    pub fn auto_check_disabled_by_env(&self) -> bool {
+        self.options
             .disabled_by_env
             .unwrap_or_else(is_update_check_disabled_by_env)
-        {
-            return true;
+    }
+
+    /// Returns `true` when automatic background update checks are enabled for `cfg`
+    /// (or cached config when `cfg` is `None`), honoring the env kill-switch first.
+    pub fn auto_check_enabled_for_config(&self, cfg: Option<&Config>) -> bool {
+        if self.auto_check_disabled_by_env() {
+            return false;
         }
-        Config::load_or_default(&self.options.config_path)
-            .ok()
-            .is_some_and(|c| c.check_for_updates == Some(false))
+        match cfg {
+            Some(c) => c.updates_enabled(),
+            None => self
+                .cached_config_auto_check_enabled
+                .load(Ordering::Acquire),
+        }
+    }
+
+    /// Updates cached config opt-out live (called by `save_settings` in PR 3).
+    /// Re-enabling nudges an immediate check if due; disabling cancels pending wake/retry timers.
+    pub fn notify_config_auto_check_changed(&self, enabled: bool) {
+        self.cached_config_auto_check_enabled
+            .store(enabled, Ordering::Release);
+        if enabled {
+            self.nudge_if_due(CheckTrigger::ConfigReenabled);
+        } else {
+            {
+                let mut inner = self
+                    .inner
+                    .write()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                inner.scheduler.cancel_pending_timers();
+            }
+            self.nudge_notify.notify_one();
+        }
+    }
+
+    pub fn checking(&self) -> bool {
+        self.checking.load(Ordering::Acquire)
+    }
+
+    pub fn check_error(&self) -> Option<String> {
+        let inner = self
+            .inner
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner.state.last_check_error.clone()
+    }
+
+    pub fn last_attempt_at_ms(&self) -> Option<u64> {
+        let inner = self
+            .inner
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner.state.last_attempt_at_ms
+    }
+
+    pub fn manual_cooldown_remaining_secs(&self) -> Option<u64> {
+        let inner = self
+            .inner
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner.last_manual_cooldown_remaining_secs
+    }
+
+    /// Non-blocking, lock-free O(1) wakeup signal for the background scheduler loop.
+    pub fn nudge_if_due(&self, trigger: CheckTrigger) {
+        if self.auto_check_disabled_by_env() {
+            return;
+        }
+        let prio = trigger_to_priority(trigger);
+        if prio != TRIGGER_NONE {
+            self.pending_trigger.fetch_max(prio, Ordering::AcqRel);
+            self.nudge_notify.notify_one();
+        }
+    }
+
+    fn take_pending_trigger(&self) -> Option<CheckTrigger> {
+        let raw = self.pending_trigger.swap(TRIGGER_NONE, Ordering::AcqRel);
+        priority_to_trigger(raw)
     }
 
     fn resolve_exe_for_channel(&self, channel: InstallChannel) -> Option<PathBuf> {
+        if !channel.supports_one_click() {
+            return None;
+        }
         match &self.options.executable_override {
             Some(override_val) => override_val.clone(),
             None => resolve_upgrade_executable(channel),
@@ -619,16 +1429,16 @@ impl UpdateManager {
     fn build_snapshot_from_inner(
         &self,
         inner: &ManagerInner,
-        disabled: bool,
+        env_disabled: bool,
     ) -> UpdateStatusSnapshot {
         let channel = inner.state.install_channel;
-        let can_one_click = self.resolve_exe_for_channel(channel).is_some();
+        let can_one_click = channel.supports_one_click() && inner.cached_can_one_click;
         let fallback_command = channel.fallback_command().to_string();
         let current_version = self.options.current_version.clone();
         let latest_version = inner.state.latest_version.clone();
         let checked_at_ms = inner.state.checked_at_ms;
 
-        if disabled {
+        if env_disabled {
             return UpdateStatusSnapshot {
                 state: UpdateLifecycleState::Disabled,
                 channel,
@@ -656,7 +1466,6 @@ impl UpdateManager {
                     }
                 }
                 UpgradeOutcome::Failed => {
-                    // Surface failure if it corresponds to an update still newer than current.
                     let latest_newer = latest_version
                         .as_deref()
                         .is_some_and(|lv| version_is_newer(lv, &current_version));
@@ -701,24 +1510,31 @@ impl UpdateManager {
         }
     }
 
+    /// Zero-I/O hot-path status snapshot synchronized with `cfg.updates_enabled()`.
     pub fn snapshot_for_config(&self, cfg: &Config) -> UpdateStatusSnapshot {
-        let disabled = self.is_disabled_for_config(Some(cfg));
+        self.cached_config_auto_check_enabled
+            .store(cfg.updates_enabled(), Ordering::Release);
+        let env_disabled = self.auto_check_disabled_by_env();
         let inner = self
             .inner
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        self.build_snapshot_from_inner(&inner, disabled)
+        self.build_snapshot_from_inner(&inner, env_disabled)
     }
 
+    /// Zero-I/O hot-path status snapshot from in-memory state.
     pub fn get_status(&self) -> UpdateStatusSnapshot {
-        let disabled = self.load_config_disabled();
+        let env_disabled = self.auto_check_disabled_by_env();
         let inner = self
             .inner
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        self.build_snapshot_from_inner(&inner, disabled)
+        self.build_snapshot_from_inner(&inner, env_disabled)
     }
 
+    /// Preserves `#118` convergence auto-dismiss behavior: clears `Upgraded` once the panel
+    /// reloads on a converged binary (`current_version >= target_version`), while preserving
+    /// `Upgraded` on unconverged binaries (e.g. Windows prior to quit-and-reopen).
     pub fn acknowledge_panel_loaded(&self) {
         let mut inner = self
             .inner
@@ -733,80 +1549,31 @@ impl UpdateManager {
         }
     }
 
-    pub async fn check_update_manual(&self) -> UpdateStatusSnapshot {
-        let _guard = self.check_mutex.lock().await;
-        if self.load_config_disabled() {
-            return self.get_status();
+    fn needs_external_upgrade_reconcile(&self) -> bool {
+        if self.local_upgrade_waiter_active.load(Ordering::Acquire) {
+            return false;
         }
-        {
-            let inner = self
-                .inner
-                .read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            if inner
-                .state
-                .last_upgrade
-                .as_ref()
-                .is_some_and(|u| u.outcome == UpgradeOutcome::Upgrading)
-            {
-                return self.build_snapshot_from_inner(&inner, false);
-            }
-            if inner
-                .last_manual_check
-                .is_some_and(|last| last.elapsed() < self.options.manual_cooldown)
-            {
-                return self.build_snapshot_from_inner(&inner, false);
-            }
-        }
-
-        {
-            let mut inner = self
-                .inner
-                .write()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            inner.last_manual_check = Some(Instant::now());
-        }
-
-        self.perform_registry_check().await;
-        self.get_status()
+        let inner = self
+            .inner
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner
+            .state
+            .last_upgrade
+            .as_ref()
+            .is_some_and(|u| u.outcome == UpgradeOutcome::Upgrading)
     }
 
-    pub async fn check_if_due(&self) {
-        let _guard = self.check_mutex.lock().await;
-        if self.load_config_disabled() {
-            return;
-        }
-        let now_ms = now_epoch_ms();
-        let ttl_ms = u64::try_from(self.options.check_ttl.as_millis()).unwrap_or(12 * 3600 * 1000);
-        let skew_ms =
-            u64::try_from(self.options.clock_skew_tolerance.as_millis()).unwrap_or(5 * 60 * 1000);
-
-        let should_check = {
-            let inner = self
-                .inner
-                .read()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let upgrading = inner
-                .state
-                .last_upgrade
-                .as_ref()
-                .is_some_and(|u| u.outcome == UpgradeOutcome::Upgrading);
-            let in_backoff = inner
-                .last_error_at
-                .is_some_and(|last| last.elapsed() < self.options.error_backoff);
-            if upgrading || in_backoff {
-                false
-            } else {
-                should_refresh_update_check(inner.state.checked_at_ms, now_ms, ttl_ms, skew_ms)
-            }
-        };
-
-        if should_check {
-            self.perform_registry_check().await;
-        }
+    fn next_scheduled_mono(&self) -> Option<Duration> {
+        let inner = self
+            .inner
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner.scheduler.next_scheduled_mono()
     }
 
-    async fn perform_registry_check(&self) {
+    async fn refresh_cached_runtime_metadata(&self) {
+        let config_path = self.options.config_path.clone();
         let channel = {
             let inner = self
                 .inner
@@ -814,67 +1581,637 @@ impl UpdateManager {
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
             inner.state.install_channel
         };
+        let exe_override = self.options.executable_override.clone();
 
-        match self.fetch_latest_version(channel).await {
-            Ok(latest) => {
-                let now_ms = now_epoch_ms();
+        if let Ok((cfg_auto, can_one_click)) = tokio::task::spawn_blocking(move || {
+            let cfg_auto = Config::load_or_default(&config_path)
+                .ok()
+                .is_none_or(|c| c.updates_enabled());
+            let can_one_click = compute_can_one_click(channel, &exe_override);
+            (cfg_auto, can_one_click)
+        })
+        .await
+        {
+            self.cached_config_auto_check_enabled
+                .store(cfg_auto, Ordering::Release);
+            let mut inner = self
+                .inner
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if inner.state.install_channel == channel {
+                inner.cached_can_one_click = can_one_click;
+            }
+        }
+    }
+
+    async fn reload_state_from_disk_if_changed(&self, throttle_ui_activity: bool) {
+        let mono_now = self.clock.mono_now();
+        let (prev_stamp, prev_channel) = {
+            let mut inner = self
+                .inner
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if throttle_ui_activity
+                && inner
+                    .last_stamp_check_mono
+                    .is_some_and(|last| mono_now.saturating_sub(last) < UI_ACTIVITY_STAMP_THROTTLE)
+            {
+                return;
+            }
+            inner.last_stamp_check_mono = Some(mono_now);
+            (inner.state_stamp.clone(), inner.state.install_channel)
+        };
+
+        let state_path = self.state_path();
+        let default_channel = infer_default_channel(self.options.default_channel_override);
+        let exe_override = self.options.executable_override.clone();
+
+        let disk_result = tokio::task::spawn_blocking(move || {
+            let new_stamp = fs_safe::inspect_file_stamp(&state_path);
+            if new_stamp == prev_stamp {
+                return None;
+            }
+            let loaded = load_disk_state_with_recovery(&state_path, default_channel);
+            let new_can_one_click = match &loaded {
+                LoadedDiskState::Loaded(s) | LoadedDiskState::Recovered { state: s, .. }
+                    if s.install_channel != prev_channel =>
+                {
+                    Some(compute_can_one_click(s.install_channel, &exe_override))
+                }
+                _ => None,
+            };
+            Some((new_stamp, loaded, new_can_one_click))
+        })
+        .await;
+
+        let Ok(Some((new_stamp, loaded, new_can_one_click))) = disk_result else {
+            return;
+        };
+
+        let wall_now_ms = self.clock.wall_now_ms();
+        let mut inner = self
+            .inner
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        inner.state_stamp = new_stamp;
+
+        match loaded {
+            LoadedDiskState::Loaded(mut disk_state) => {
+                inner
+                    .scheduler
+                    .clamp_future_timestamps(&mut disk_state, wall_now_ms);
+                apply_reloaded_disk_state(&mut inner, disk_state, new_can_one_click);
+                inner.logged_corrupt_recovery = false;
+            }
+            LoadedDiskState::Absent => {}
+            LoadedDiskState::Recovered { mut state, reason } => {
+                if !inner.logged_corrupt_recovery {
+                    tracing::warn!(
+                        channel = %state.install_channel,
+                        reason = %sanitize_error_message(&reason),
+                        "reloaded unreadable update-state.json; recovered install_channel"
+                    );
+                    inner.logged_corrupt_recovery = true;
+                }
+                inner
+                    .scheduler
+                    .clamp_future_timestamps(&mut state, wall_now_ms);
+                apply_reloaded_disk_state(&mut inner, state, new_can_one_click);
+            }
+            LoadedDiskState::UnsafeFile(reason) => {
+                tracing::warn!(
+                    reason = %sanitize_error_message(&reason),
+                    "refusing to reload unsafe update-state.json"
+                );
+            }
+        }
+    }
+
+    async fn reconcile_external_upgrade(&self) {
+        if self.local_upgrade_waiter_active.load(Ordering::Acquire) {
+            return;
+        }
+
+        let state_path = self.state_path();
+        let lock_path = self.lock_path();
+        let wall_now_ms = self.clock.wall_now_ms();
+        let max_wall_age_ms = duration_to_ms_u64(self.options.upgrade_hard_wall_timeout);
+        let default_channel = infer_default_channel(self.options.default_channel_override);
+        let exe_override = self.options.executable_override.clone();
+
+        let prev_channel = {
+            let inner = self
+                .inner
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            inner.state.install_channel
+        };
+
+        let probe = tokio::task::spawn_blocking(move || {
+            // Read upgrade.lock BEFORE update-state.json so we can never observe a removed
+            // lock paired with a pre-commit `Upgrading` state (writer commits terminal state
+            // to update-state.json BEFORE removing upgrade.lock).
+            let lock_active = read_upgrade_lock(&lock_path).is_some_and(|lock| {
+                is_upgrade_lock_active(&lock, wall_now_ms, max_wall_age_ms, default_inspect_pid)
+            });
+            let stamp = fs_safe::inspect_file_stamp(&state_path);
+            let loaded = load_disk_state_with_recovery(&state_path, default_channel);
+            let new_can_one_click = match &loaded {
+                LoadedDiskState::Loaded(s) | LoadedDiskState::Recovered { state: s, .. }
+                    if s.install_channel != prev_channel =>
+                {
+                    Some(compute_can_one_click(s.install_channel, &exe_override))
+                }
+                _ => None,
+            };
+            (stamp, loaded, lock_active, new_can_one_click)
+        })
+        .await;
+
+        let Ok((stamp, loaded, lock_active, new_can_one_click)) = probe else {
+            return;
+        };
+
+        let mono_now = self.clock.mono_now();
+        let mut persist_patch: Option<(UpdateState, InstallChannel)> = None;
+        {
+            let mut guard = self
+                .inner
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let inner = &mut *guard;
+            inner.state_stamp = stamp;
+
+            if let LoadedDiskState::Loaded(mut disk_state) = loaded {
+                inner
+                    .scheduler
+                    .clamp_future_timestamps(&mut disk_state, wall_now_ms);
+                apply_reloaded_disk_state(inner, disk_state, new_can_one_click);
+            }
+
+            if let Some(ref mut last) = inner.state.last_upgrade
+                && last.outcome == UpgradeOutcome::Upgrading
+            {
+                if version_reached_target(&self.options.current_version, &last.target_version) {
+                    last.outcome = UpgradeOutcome::Succeeded;
+                    last.finished_at_ms = Some(wall_now_ms);
+                    last.error = None;
+                    inner.reconciled_upgraded = true;
+                    inner.external_upgrade_lock_missing_since = None;
+                    persist_patch = Some((inner.state.clone(), inner.state.install_channel));
+                } else if lock_active {
+                    inner.external_upgrade_lock_missing_since = None;
+                } else {
+                    let first_missing = *inner
+                        .external_upgrade_lock_missing_since
+                        .get_or_insert(mono_now);
+                    if mono_now.saturating_sub(first_missing) >= EXTERNAL_UPGRADE_DEAD_LOCK_GRACE {
+                        last.outcome = UpgradeOutcome::Failed;
+                        last.finished_at_ms = Some(wall_now_ms);
+                        last.error =
+                            Some(sanitize_error_message("previous upgrade did not complete"));
+                        inner.reconciled_upgraded = false;
+                        inner.external_upgrade_lock_missing_since = None;
+                        persist_patch = Some((inner.state.clone(), inner.state.install_channel));
+                    }
+                }
+            } else {
+                inner.external_upgrade_lock_missing_since = None;
+            }
+        }
+
+        if let Some((patch, channel)) = persist_patch {
+            let lock_path = self.lock_path();
+            let _ = tokio::task::spawn_blocking(move || remove_upgrade_lock(&lock_path)).await;
+            self.commit_state_patch_locked(patch, channel, None).await;
+        }
+    }
+
+    /// Evaluates one trigger against `UpdateScheduler`.
+    ///
+    /// **CRITICAL:** `check_mutex` is NEVER held while waiting on wake-grace or transient
+    /// retry timers — this method returns immediately when `SchedulerAction::Wait` is chosen
+    /// so `spawn_background_loop`'s `tokio::select!` owns the sleep and manual checks can
+    /// preempt without blocking.
+    async fn drive_trigger(&self, trigger: CheckTrigger) {
+        if self.auto_check_disabled_by_env() {
+            return;
+        }
+
+        self.reload_state_from_disk_if_changed(trigger == CheckTrigger::UiActivity)
+            .await;
+
+        if !self.auto_check_enabled_for_config(None) {
+            let mut inner = self
+                .inner
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            inner.scheduler.cancel_pending_timers();
+            return;
+        }
+
+        let wall_now_ms = self.clock.wall_now_ms();
+        let mono_now = self.clock.mono_now();
+
+        let action = {
+            let mut guard = self
+                .inner
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let inner = &mut *guard;
+            if inner
+                .state
+                .last_upgrade
+                .as_ref()
+                .is_some_and(|u| u.outcome == UpgradeOutcome::Upgrading)
+            {
+                return;
+            }
+            let action = inner
+                .scheduler
+                .evaluate(trigger, &mut inner.state, wall_now_ms, mono_now);
+            let obs = inner.scheduler.last_observation();
+            if obs.is_sleep_wake() {
+                tracing::info!(
+                    observation = ?obs,
+                    action = ?action,
+                    "detected sleep/wake jump while evaluating update check"
+                );
+            }
+            action
+        };
+
+        let SchedulerAction::RunCheck { is_manual: false } = action else {
+            return;
+        };
+
+        let _check_guard = self.check_mutex.lock().await;
+        if self.auto_check_disabled_by_env() || !self.auto_check_enabled_for_config(None) {
+            return;
+        }
+
+        // Strict lock order: acquire `UpdateCheckLock` FIRST (non-blocking) before any
+        // `UpdateStateLock` acquisition or HTTP fetch.
+        let runtime_dir = self.options.runtime_data_dir.clone();
+        let cross_lock = match tokio::task::spawn_blocking(move || {
+            UpdateCheckLock::try_acquire(&runtime_dir)
+        })
+        .await
+        {
+            Ok(Ok(Some(lock))) => lock,
+            Ok(Ok(None)) => {
+                tracing::debug!(
+                    "sibling companion process holds update-check.lock; skipping duplicate check"
+                );
+                return;
+            }
+            Ok(Err(err)) => {
+                tracing::warn!(
+                    error = %sanitize_error_message(&err.to_string()),
+                    "failed acquiring update-check.lock; skipping automatic update check"
+                );
+                return;
+            }
+            Err(_) => return,
+        };
+
+        // Reload-before-check: if a sibling window just wrote a fresh check while we raced
+        // for the lock, adopt its disk state and make 0 HTTP calls.
+        self.reload_state_from_disk_if_changed(false).await;
+        let still_due = {
+            let inner = self
+                .inner
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let now_ms = self.clock.wall_now_ms();
+            let upgrading = inner
+                .state
+                .last_upgrade
+                .as_ref()
+                .is_some_and(|u| u.outcome == UpgradeOutcome::Upgrading);
+            !upgrading
+                && inner.scheduler.is_due(&inner.state, now_ms)
+                && !inner.scheduler.is_in_backoff(&inner.state, now_ms)
+        };
+        if !still_due {
+            drop(cross_lock);
+            return;
+        }
+
+        self.execute_fetch_and_commit(false).await;
+        drop(cross_lock);
+    }
+
+    pub async fn check_if_due(&self) {
+        self.drive_trigger(CheckTrigger::Heartbeat).await;
+    }
+
+    /// Manual user-initiated check (`POST /_api/check_update`).
+    ///
+    /// Remains enabled when `config.check_for_updates == Some(false)` (only blocked by
+    /// `AGY_COMPANION_NO_UPDATE_CHECK` / `CI`), bypasses `UpdateCheckLock`, preempts any
+    /// pending wake-grace or transient retry wait immediately, and honors manual cooldown.
+    pub async fn check_update_manual(&self) -> UpdateStatusSnapshot {
+        if self.auto_check_disabled_by_env() {
+            return self.get_status();
+        }
+
+        let _check_guard = self.check_mutex.lock().await;
+        self.reload_state_from_disk_if_changed(false).await;
+
+        let wall_now_ms = self.clock.wall_now_ms();
+        let mono_now = self.clock.mono_now();
+
+        let action = {
+            let mut guard = self
+                .inner
+                .write()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let inner = &mut *guard;
+            if inner
+                .state
+                .last_upgrade
+                .as_ref()
+                .is_some_and(|u| u.outcome == UpgradeOutcome::Upgrading)
+            {
+                inner.last_manual_cooldown_remaining_secs = None;
+                return self.build_snapshot_from_inner(inner, false);
+            }
+            let action = inner.scheduler.evaluate(
+                CheckTrigger::Manual,
+                &mut inner.state,
+                wall_now_ms,
+                mono_now,
+            );
+            match action {
+                SchedulerAction::ManualCooldown { remaining_secs } => {
+                    inner.last_manual_cooldown_remaining_secs = Some(remaining_secs);
+                    return self.build_snapshot_from_inner(inner, false);
+                }
+                SchedulerAction::RunCheck { is_manual: true } => {
+                    inner.last_manual_cooldown_remaining_secs = None;
+                    action
+                }
+                _ => return self.build_snapshot_from_inner(inner, false),
+            }
+        };
+        debug_assert!(matches!(
+            action,
+            SchedulerAction::RunCheck { is_manual: true }
+        ));
+
+        // Wake the background loop so any cancelled wake-grace/retry sleep drops immediately.
+        self.nudge_notify.notify_one();
+
+        self.execute_fetch_and_commit(true).await;
+        self.get_status()
+    }
+
+    async fn execute_fetch_and_commit(&self, is_manual: bool) {
+        let (channel, if_none_match) = {
+            let inner = self
+                .inner
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            let etag = conditional_etag_for_request(&inner.state).map(str::to_string);
+            (inner.state.install_channel, etag)
+        };
+
+        self.checking.store(true, Ordering::Release);
+        let _checking_guard = CheckingGuard(&self.checking);
+
+        let fetch_wall_ms = self.clock.wall_now_ms();
+        let fetch_result = self
+            .fetcher
+            .fetch_latest(channel, if_none_match.as_deref(), fetch_wall_ms)
+            .await;
+
+        let wall_now_ms = self.clock.wall_now_ms();
+        let mono_now = self.clock.mono_now();
+
+        match fetch_result {
+            Ok(FetchVersionOutcome::Modified {
+                latest_version,
+                etag,
+            }) => {
+                let (state_to_save, discovered_new, cleared_failed_started_at) = {
+                    let mut guard = self
+                        .inner
+                        .write()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let inner = &mut *guard;
+                    if inner.state.install_channel != channel {
+                        return;
+                    }
+                    let prev_latest = inner.state.latest_version.clone();
+                    inner.scheduler.record_success_200(
+                        &mut inner.state,
+                        latest_version.clone(),
+                        etag.as_deref(),
+                        wall_now_ms,
+                        mono_now,
+                        is_manual,
+                    );
+                    let cleared_failed_started_at = inner
+                        .state
+                        .last_upgrade
+                        .as_ref()
+                        .filter(|u| u.outcome == UpgradeOutcome::Failed)
+                        .map(|u| u.started_at_ms);
+                    if cleared_failed_started_at.is_some() {
+                        inner.state.last_upgrade = None;
+                    }
+                    inner.last_logged_error_key = None;
+                    let discovered =
+                        version_is_newer(&latest_version, &self.options.current_version)
+                            && prev_latest.as_deref() != Some(latest_version.as_str());
+                    (inner.state.clone(), discovered, cleared_failed_started_at)
+                };
+
+                if discovered_new {
+                    tracing::info!(
+                        channel = %channel,
+                        current_version = %self.options.current_version,
+                        latest_version = %latest_version,
+                        "discovered newer agy-companion release"
+                    );
+                }
+                self.commit_state_patch_locked(state_to_save, channel, cleared_failed_started_at)
+                    .await;
+            }
+            Ok(FetchVersionOutcome::NotModified { etag }) => {
                 let state_to_save = {
+                    let mut guard = self
+                        .inner
+                        .write()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let inner = &mut *guard;
+                    if inner.state.install_channel != channel {
+                        return;
+                    }
+                    inner.scheduler.record_success_304(
+                        &mut inner.state,
+                        etag.as_deref(),
+                        wall_now_ms,
+                        mono_now,
+                        is_manual,
+                    );
+                    inner.last_logged_error_key = None;
+                    inner.state.clone()
+                };
+                tracing::info!(
+                    channel = %channel,
+                    "update check returned 304 Not Modified; cache refreshed"
+                );
+                self.commit_state_patch_locked(state_to_save, channel, None)
+                    .await;
+            }
+            Err(fetch_err) => {
+                let (state_to_save, retry_after) = {
+                    let mut guard = self
+                        .inner
+                        .write()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    let inner = &mut *guard;
+                    if inner.state.install_channel != channel {
+                        return;
+                    }
+                    let outcome = inner.scheduler.record_failure(
+                        &mut inner.state,
+                        fetch_err.kind,
+                        &fetch_err.message,
+                        wall_now_ms,
+                        mono_now,
+                        is_manual,
+                    );
+                    let err_key = (inner.state.consecutive_errors, inner.state.backoff_kind);
+                    if outcome.should_persist && inner.last_logged_error_key != Some(err_key) {
+                        inner.last_logged_error_key = Some(err_key);
+                        tracing::warn!(
+                            channel = %channel,
+                            kind = ?fetch_err.kind,
+                            consecutive_errors = inner.state.consecutive_errors,
+                            backoff_until_ms = ?outcome.backoff_until_ms,
+                            error = %sanitize_error_message(&fetch_err.message),
+                            "update check failed; applying persisted backoff"
+                        );
+                    } else if let Some(delay) = outcome.retry_after {
+                        tracing::info!(
+                            channel = %channel,
+                            retry_in_secs = delay.as_secs(),
+                            error = %sanitize_error_message(&fetch_err.message),
+                            "transient update check failure; scheduling in-memory retry"
+                        );
+                    }
+                    let patch = if outcome.should_persist {
+                        Some(inner.state.clone())
+                    } else {
+                        None
+                    };
+                    (patch, outcome.retry_after)
+                };
+
+                if let Some(patch) = state_to_save {
+                    self.commit_state_patch_locked(patch, channel, None).await;
+                }
+                if retry_after.is_some() {
+                    self.nudge_notify.notify_one();
+                }
+            }
+        }
+    }
+
+    async fn commit_state_patch_locked(
+        &self,
+        local_patch: UpdateState,
+        source_channel: InstallChannel,
+        cleared_failed_started_at: Option<u64>,
+    ) {
+        let runtime_dir = self.options.runtime_data_dir.clone();
+        let state_path = self.state_path();
+        let default_channel = infer_default_channel(self.options.default_channel_override);
+        let exe_override = self.options.executable_override.clone();
+
+        let commit = tokio::task::spawn_blocking(
+            move || -> Result<(UpdateState, FileStamp, Option<bool>), String> {
+                let _state_lock = UpdateStateLock::acquire(&runtime_dir)
+                    .map_err(|err| format!("acquire update-state.lock: {err}"))?;
+                let disk = match load_disk_state_with_recovery(&state_path, default_channel) {
+                    LoadedDiskState::Loaded(s) => Some(s),
+                    LoadedDiskState::Absent => None,
+                    LoadedDiskState::Recovered { state, .. } => Some(state),
+                    LoadedDiskState::UnsafeFile(reason) => {
+                        return Err(format!("unsafe update-state.json: {reason}"));
+                    }
+                };
+                let mut merged = merge_update_state(disk, local_patch);
+                if let Some(ts) = cleared_failed_started_at
+                    && merged.last_upgrade.as_ref().is_some_and(|u| {
+                        u.outcome == UpgradeOutcome::Failed && u.started_at_ms == ts
+                    })
+                {
+                    merged.last_upgrade = None;
+                }
+                save_update_state(&state_path, &merged)
+                    .map_err(|err| format!("save update-state.json: {err}"))?;
+                let new_stamp = fs_safe::inspect_file_stamp(&state_path);
+                let new_can_one_click = if merged.install_channel != source_channel {
+                    Some(compute_can_one_click(merged.install_channel, &exe_override))
+                } else {
+                    None
+                };
+                Ok((merged, new_stamp, new_can_one_click))
+            },
+        )
+        .await;
+
+        match commit {
+            Ok(Ok((mut merged, new_stamp, new_can_one_click))) => {
+                let wall_now_ms = self.clock.wall_now_ms();
+                let channel_changed = {
                     let mut inner = self
                         .inner
                         .write()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
-                    inner.state.checked_at_ms = Some(now_ms);
-                    inner.state.latest_version = Some(latest);
-                    inner.last_error_at = None;
-                    if inner
-                        .state
-                        .last_upgrade
-                        .as_ref()
-                        .is_some_and(|u| u.outcome == UpgradeOutcome::Failed)
-                    {
-                        inner.state.last_upgrade = None;
+                    inner
+                        .scheduler
+                        .clamp_future_timestamps(&mut merged, wall_now_ms);
+                    let changed = merged.install_channel != source_channel;
+                    inner.state = merged;
+                    inner.state_stamp = new_stamp;
+                    if let Some(can_click) = new_can_one_click {
+                        inner.cached_can_one_click = can_click;
                     }
-                    inner.state.clone()
+                    changed
                 };
-                let state_path = self.state_path();
-                if let Err(err) = tokio::task::spawn_blocking(move || {
-                    save_update_state(&state_path, &state_to_save)
-                })
-                .await
-                .unwrap_or_else(|e| {
-                    Err(companion_core::CoreError::SerializeConfig {
-                        reason: e.to_string(),
-                    })
-                }) {
-                    tracing::debug!(error = %err, "failed to persist update-state.json after check");
+                if channel_changed {
+                    self.nudge_if_due(CheckTrigger::ConfigReenabled);
                 }
             }
-            Err(err) => {
-                tracing::debug!(
-                    channel = %channel,
-                    error = %err,
-                    "update check failed; backing off silently"
+            Ok(Err(err)) => {
+                tracing::warn!(
+                    error = %sanitize_error_message(&err),
+                    "failed to persist update-state.json"
                 );
-                let mut inner = self
-                    .inner
-                    .write()
-                    .unwrap_or_else(|poisoned| poisoned.into_inner());
-                inner.last_error_at = Some(Instant::now());
+            }
+            Err(err) => {
+                tracing::warn!(
+                    error = %sanitize_error_message(&err.to_string()),
+                    "update-state.json commit task failed"
+                );
             }
         }
     }
 
     pub async fn fetch_latest_version(&self, channel: InstallChannel) -> Result<String, String> {
-        let (url, max_bytes) = match channel {
-            InstallChannel::Npx => (&self.options.npm_registry_url, MAX_NPM_RESPONSE_BYTES),
-            InstallChannel::Uvx => (&self.options.pypi_registry_url, MAX_PYPI_RESPONSE_BYTES),
-            InstallChannel::Direct | InstallChannel::Local => {
-                return Err(format!(
-                    "update check for channel '{channel}' is not enabled in this build"
-                ));
+        let wall_now_ms = self.clock.wall_now_ms();
+        match self.fetcher.fetch_latest(channel, None, wall_now_ms).await {
+            Ok(FetchVersionOutcome::Modified { latest_version, .. }) => Ok(latest_version),
+            Ok(FetchVersionOutcome::NotModified { .. }) => {
+                Err("unexpected 304 Not Modified without If-None-Match".to_string())
             }
-        };
-        fetch_latest_version_from_url(&self.http_client, channel, url, max_bytes).await
+            Err(err) => Err(err.message),
+        }
     }
 
     pub fn spawn_background_loop(
@@ -883,31 +2220,78 @@ impl UpdateManager {
     ) -> tokio::task::JoinHandle<()> {
         let manager = Arc::clone(self);
         let startup_delay = self.options.startup_delay;
-        let check_interval = self.options.check_interval;
+        let heartbeat_interval = self.options.heartbeat_interval;
+        let reconcile_interval = self.options.window_b_reconcile_interval;
 
         tokio::spawn(async move {
-            let stopped_early = tokio::select! {
-                _ = async { let _ = shutdown.wait_for(|&stopped| stopped).await; } => true,
-                _ = tokio::time::sleep(startup_delay) => false,
-            };
-            if stopped_early {
+            if !startup_delay.is_zero() {
+                let stopped_early = tokio::select! {
+                    _ = async { let _ = shutdown.wait_for(|&stopped| stopped).await; } => true,
+                    _ = tokio::time::sleep(startup_delay) => false,
+                };
+                if stopped_early {
+                    return;
+                }
+            } else if *shutdown.borrow() {
                 return;
             }
 
-            manager.check_if_due().await;
+            manager.refresh_cached_runtime_metadata().await;
+            manager.drive_trigger(CheckTrigger::Startup).await;
 
-            let mut interval = tokio::time::interval(check_interval);
-            // Consume the immediate first tick so the next tick fires after `check_interval`.
-            interval.tick().await;
+            let mut heartbeat = tokio::time::interval(heartbeat_interval);
+            heartbeat.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+            // Consume the immediate first tick so the next heartbeat fires after `heartbeat_interval`.
+            heartbeat.tick().await;
+
             loop {
-                let should_stop = tokio::select! {
-                    _ = async { let _ = shutdown.wait_for(|&stopped| stopped).await; } => true,
-                    _ = interval.tick() => false,
-                };
-                if should_stop {
-                    break;
+                let scheduled_delay = manager
+                    .next_scheduled_mono()
+                    .map(|target| target.saturating_sub(manager.clock.mono_now()));
+                let needs_reconcile = manager.needs_external_upgrade_reconcile();
+
+                enum LoopEvent {
+                    Shutdown,
+                    Heartbeat,
+                    Nudge,
+                    ScheduledTimer,
+                    ReconcileUpgrade,
                 }
-                manager.check_if_due().await;
+
+                let event = tokio::select! {
+                    _ = async { let _ = shutdown.wait_for(|&stopped| stopped).await; } => LoopEvent::Shutdown,
+                    _ = heartbeat.tick() => LoopEvent::Heartbeat,
+                    _ = manager.nudge_notify.notified() => LoopEvent::Nudge,
+                    _ = async {
+                        match scheduled_delay {
+                            Some(delay) => tokio::time::sleep(delay).await,
+                            None => std::future::pending::<()>().await,
+                        }
+                    }, if scheduled_delay.is_some() => LoopEvent::ScheduledTimer,
+                    _ = tokio::time::sleep(reconcile_interval), if needs_reconcile => LoopEvent::ReconcileUpgrade,
+                };
+
+                match event {
+                    LoopEvent::Shutdown => break,
+                    LoopEvent::Heartbeat => {
+                        manager.refresh_cached_runtime_metadata().await;
+                        if manager.needs_external_upgrade_reconcile() {
+                            manager.reconcile_external_upgrade().await;
+                        }
+                        manager.drive_trigger(CheckTrigger::Heartbeat).await;
+                    }
+                    LoopEvent::Nudge => {
+                        if let Some(trigger) = manager.take_pending_trigger() {
+                            manager.drive_trigger(trigger).await;
+                        }
+                    }
+                    LoopEvent::ScheduledTimer => {
+                        manager.drive_trigger(CheckTrigger::ScheduledTimer).await;
+                    }
+                    LoopEvent::ReconcileUpgrade => {
+                        manager.reconcile_external_upgrade().await;
+                    }
+                }
             }
         })
     }
@@ -915,15 +2299,37 @@ impl UpdateManager {
     pub async fn start_upgrade(self: &Arc<Self>) -> UpdateStatusSnapshot {
         let _guard = self.upgrade_mutex.lock().await;
 
-        if self.load_config_disabled() {
+        // Only env kill-switch blocks start_upgrade; config.check_for_updates == Some(false)
+        // disables automatic background checks only.
+        if self.auto_check_disabled_by_env() {
             return self.get_status();
         }
 
-        let now_ms = now_epoch_ms();
-        let max_age_ms = u64::try_from(self.options.upgrade_timeout.as_millis()).unwrap_or(180_000);
+        self.reload_state_from_disk_if_changed(false).await;
+
+        let now_ms = self.clock.wall_now_ms();
+        let max_wall_age_ms = duration_to_ms_u64(self.options.upgrade_hard_wall_timeout);
         let lock_path = self.lock_path();
 
-        // Idempotency: if already upgrading in-memory OR active cross-process lock exists, return Upgrading.
+        // Check cross-process upgrade lock off the async worker thread.
+        let lock_probe = {
+            let lp = lock_path.clone();
+            tokio::task::spawn_blocking(move || {
+                let lock = read_upgrade_lock(&lp);
+                let active = lock.as_ref().is_some_and(|l| {
+                    is_upgrade_lock_active(l, now_ms, max_wall_age_ms, default_inspect_pid)
+                });
+                if lock.is_some() && !active {
+                    remove_upgrade_lock(&lp);
+                }
+                (lock, active)
+            })
+            .await
+            .unwrap_or((None, false))
+        };
+
+        // Idempotency: if already upgrading in-memory OR active cross-process lock exists,
+        // return Upgrading and wake the background loop so Window B enters 2s fast-reconcile.
         {
             let mut inner = self
                 .inner
@@ -935,71 +2341,97 @@ impl UpdateManager {
                 .as_ref()
                 .is_some_and(|u| u.outcome == UpgradeOutcome::Upgrading)
             {
-                return self.build_snapshot_from_inner(&inner, false);
+                let snap = self.build_snapshot_from_inner(&inner, false);
+                drop(inner);
+                self.nudge_notify.notify_one();
+                return snap;
             }
-            if let Some(lock) = read_upgrade_lock(&lock_path) {
-                if is_upgrade_lock_active(&lock, now_ms, max_age_ms, default_pid_alive) {
-                    let target = inner
-                        .state
-                        .latest_version
-                        .clone()
-                        .unwrap_or_else(|| self.options.current_version.clone());
-                    inner.state.last_upgrade = Some(LastUpgradeRecord {
-                        target_version: target,
-                        started_at_ms: lock.started_at_ms,
-                        finished_at_ms: None,
-                        outcome: UpgradeOutcome::Upgrading,
-                        error: None,
-                    });
-                    inner.reconciled_upgraded = false;
-                    return self.build_snapshot_from_inner(&inner, false);
-                }
-                remove_upgrade_lock(&lock_path);
+            if let (Some(lock), true) = lock_probe {
+                let target = inner
+                    .state
+                    .latest_version
+                    .clone()
+                    .unwrap_or_else(|| self.options.current_version.clone());
+                inner.state.last_upgrade = Some(LastUpgradeRecord {
+                    target_version: target,
+                    started_at_ms: lock.started_at_ms,
+                    finished_at_ms: None,
+                    outcome: UpgradeOutcome::Upgrading,
+                    error: None,
+                });
+                inner.reconciled_upgraded = false;
+                let snap = self.build_snapshot_from_inner(&inner, false);
+                drop(inner);
+                self.nudge_notify.notify_one();
+                return snap;
             }
         }
 
+        // Guard 1 & 2: Refuse non-one-click channels (Direct/Local) and missing/non-newer
+        // `latest_version` cleanly WITHOUT writing a bogus `LastUpgradeRecord`.
         let (channel, target_version) = {
             let inner = self
                 .inner
                 .read()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let target = inner
+            let ch = inner.state.install_channel;
+            if !ch.supports_one_click() {
+                let mut snap = self.build_snapshot_from_inner(&inner, false);
+                snap.error = Some(sanitize_error_message(
+                    "One-click upgrade is unavailable for this install channel",
+                ));
+                return snap;
+            }
+            let Some(latest) = inner
                 .state
                 .latest_version
-                .clone()
-                .unwrap_or_else(|| self.options.current_version.clone());
-            (inner.state.install_channel, target)
+                .as_deref()
+                .filter(|lv| version_is_newer(lv, &self.options.current_version))
+            else {
+                let mut snap = self.build_snapshot_from_inner(&inner, false);
+                snap.error = Some(sanitize_error_message(
+                    "No newer version available — check for updates first",
+                ));
+                return snap;
+            };
+            (ch, latest.to_string())
         };
 
         let Some(resolved_exe) = self.resolve_exe_for_channel(channel) else {
-            return self.record_upgrade_failure(
-                &target_version,
-                now_ms,
-                format!(
-                    "one-click upgrade unavailable: {} not found on PATH",
-                    channel.as_str()
-                ),
-            );
+            return self
+                .record_upgrade_failure(
+                    &target_version,
+                    now_ms,
+                    format!(
+                        "one-click upgrade unavailable: {} not found on PATH",
+                        channel.as_str()
+                    ),
+                )
+                .await;
         };
 
         // Ensure runtime data dir exists securely and open truncated 0600 upgrade.log.
         if let Err(err) = fs_safe::ensure_dir_no_symlink(&self.options.runtime_data_dir, 0o700) {
-            return self.record_upgrade_failure(
-                &target_version,
-                now_ms,
-                format!("failed to prepare runtime directory: {err}"),
-            );
+            return self
+                .record_upgrade_failure(
+                    &target_version,
+                    now_ms,
+                    format!("failed to prepare runtime directory: {err}"),
+                )
+                .await;
         }
 
         let log_path = self.log_path();
         let (log_stdout, log_stderr) = match open_truncated_upgrade_log(&log_path) {
             Ok(pair) => pair,
             Err(err) => {
-                return self.record_upgrade_failure(
-                    &target_version,
-                    now_ms,
-                    format!("failed to open upgrade log: {err}"),
-                );
+                return self
+                    .record_upgrade_failure(
+                        &target_version,
+                        now_ms,
+                        format!("failed to open upgrade log: {err}"),
+                    )
+                    .await;
             }
         };
 
@@ -1018,21 +2450,26 @@ impl UpdateManager {
         let mut child = match cmd.spawn() {
             Ok(c) => c,
             Err(err) => {
-                return self.record_upgrade_failure(
-                    &target_version,
-                    now_ms,
-                    format!("failed to spawn upgrade command: {err}"),
-                );
+                return self
+                    .record_upgrade_failure(
+                        &target_version,
+                        now_ms,
+                        format!("failed to spawn upgrade command: {err}"),
+                    )
+                    .await;
             }
         };
 
         let child_pid = child.id();
+        let start_token = crate::process::snapshot_watched_process(child_pid)
+            .and_then(|identity| identity.start_token);
         let lock_info = UpgradeLockInfo {
             pid: child_pid,
             started_at_ms: now_ms,
+            start_token,
         };
         if let Err(err) = write_upgrade_lock(&lock_path, &lock_info) {
-            tracing::debug!(error = %err, "failed to write upgrade.lock");
+            tracing::warn!(error = %sanitize_error_message(&err), "failed to write upgrade.lock");
         }
 
         let state_to_save = {
@@ -1050,12 +2487,18 @@ impl UpdateManager {
             });
             inner.state.clone()
         };
-        let _ = save_update_state(&self.state_path(), &state_to_save);
+        self.commit_state_patch_locked(state_to_save, channel, None)
+            .await;
 
+        self.local_upgrade_waiter_active
+            .store(true, Ordering::Release);
         let manager = Arc::clone(self);
-        let timeout = self.options.upgrade_timeout;
+        let mono_budget = self.options.upgrade_timeout;
+        let wall_ceiling_ms = duration_to_ms_u64(self.options.upgrade_hard_wall_timeout);
+        let mono_start = self.clock.mono_now();
+
         tokio::spawn(async move {
-            let deadline = Instant::now() + timeout;
+            let _waiter_guard = LocalUpgradeWaiterGuard(&manager.local_upgrade_waiter_active);
             let outcome: Result<(), String> = loop {
                 match child.try_wait() {
                     Ok(Some(status)) => {
@@ -1069,10 +2512,20 @@ impl UpdateManager {
                         break Err(detail);
                     }
                     Ok(None) => {
-                        if Instant::now() >= deadline {
+                        let mono_elapsed = manager.clock.mono_now().saturating_sub(mono_start);
+                        let wall_elapsed_ms = manager.clock.wall_now_ms().saturating_sub(now_ms);
+                        if mono_elapsed >= mono_budget {
                             let _ = child.kill();
                             let _ = child.wait();
-                            break Err(format!("upgrade timed out after {}s", timeout.as_secs()));
+                            break Err(format!(
+                                "upgrade timed out after {}s",
+                                mono_budget.as_secs()
+                            ));
+                        }
+                        if wall_elapsed_ms >= wall_ceiling_ms {
+                            let _ = child.kill();
+                            let _ = child.wait();
+                            break Err("upgrade timed out (exceeded wall-clock limit)".to_string());
                         }
                         tokio::time::sleep(UPGRADE_POLL_INTERVAL).await;
                     }
@@ -1082,19 +2535,17 @@ impl UpdateManager {
                 }
             };
 
-            let finished_ms = now_epoch_ms();
-            remove_upgrade_lock(&manager.lock_path());
-
+            let finished_ms = manager.clock.wall_now_ms();
             let updated_state = {
                 let mut inner = manager
                     .inner
                     .write()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                match outcome {
+                match &outcome {
                     Ok(()) => {
                         inner.reconciled_upgraded = true;
                         inner.state.last_upgrade = Some(LastUpgradeRecord {
-                            target_version,
+                            target_version: target_version.clone(),
                             started_at_ms: now_ms,
                             finished_at_ms: Some(finished_ms),
                             outcome: UpgradeOutcome::Succeeded,
@@ -1104,33 +2555,51 @@ impl UpdateManager {
                     Err(reason) => {
                         inner.reconciled_upgraded = false;
                         inner.state.last_upgrade = Some(LastUpgradeRecord {
-                            target_version,
+                            target_version: target_version.clone(),
                             started_at_ms: now_ms,
                             finished_at_ms: Some(finished_ms),
                             outcome: UpgradeOutcome::Failed,
-                            error: Some(sanitize_error_message(&reason)),
+                            error: Some(sanitize_error_message(reason)),
                         });
                     }
                 }
                 inner.state.clone()
             };
-            let state_path = manager.state_path();
-            let _ =
-                tokio::task::spawn_blocking(move || save_update_state(&state_path, &updated_state))
-                    .await;
+
+            match &outcome {
+                Ok(()) => tracing::info!(
+                    channel = %channel,
+                    target_version = %target_version,
+                    "one-click upgrade command completed"
+                ),
+                Err(reason) => tracing::warn!(
+                    channel = %channel,
+                    target_version = %target_version,
+                    error = %sanitize_error_message(reason),
+                    "one-click upgrade command failed"
+                ),
+            }
+
+            // Commit terminal Succeeded/Failed state BEFORE removing upgrade.lock so sibling
+            // Window B fast-reconcile never observes a missing lock with stale Upgrading state.
+            manager
+                .commit_state_patch_locked(updated_state, channel, None)
+                .await;
+            let lp = manager.lock_path();
+            let _ = tokio::task::spawn_blocking(move || remove_upgrade_lock(&lp)).await;
         });
 
         self.get_status()
     }
 
-    fn record_upgrade_failure(
+    async fn record_upgrade_failure(
         &self,
         target_version: &str,
         now_ms: u64,
         reason: String,
     ) -> UpdateStatusSnapshot {
         let sanitized = sanitize_error_message(&reason);
-        let state_to_save = {
+        let (state_to_save, channel) = {
             let mut inner = self
                 .inner
                 .write()
@@ -1143,10 +2612,52 @@ impl UpdateManager {
                 outcome: UpgradeOutcome::Failed,
                 error: Some(sanitized),
             });
-            inner.state.clone()
+            (inner.state.clone(), inner.state.install_channel)
         };
-        let _ = save_update_state(&self.state_path(), &state_to_save);
+        self.commit_state_patch_locked(state_to_save, channel, None)
+            .await;
         self.get_status()
+    }
+}
+
+fn compute_can_one_click(
+    channel: InstallChannel,
+    executable_override: &Option<Option<PathBuf>>,
+) -> bool {
+    if !channel.supports_one_click() {
+        return false;
+    }
+    match executable_override {
+        Some(override_val) => override_val.is_some(),
+        None => resolve_upgrade_executable(channel).is_some(),
+    }
+}
+
+fn apply_reloaded_disk_state(
+    inner: &mut ManagerInner,
+    disk_state: UpdateState,
+    new_can_one_click: Option<bool>,
+) {
+    let was_upgrading = inner
+        .state
+        .last_upgrade
+        .as_ref()
+        .is_some_and(|u| u.outcome == UpgradeOutcome::Upgrading);
+    match disk_state.last_upgrade.as_ref().map(|u| u.outcome) {
+        Some(UpgradeOutcome::Succeeded) if was_upgrading => {
+            inner.reconciled_upgraded = true;
+        }
+        Some(UpgradeOutcome::Upgrading | UpgradeOutcome::Failed) | None => {
+            inner.reconciled_upgraded = false;
+        }
+        Some(UpgradeOutcome::Succeeded) => {
+            // Preserve existing `reconciled_upgraded` flag so `#118` panel-load
+            // acknowledgement is never undone by a subsequent disk reload.
+        }
+    }
+    inner.state = disk_state;
+    if let Some(can_click) = new_can_one_click {
+        inner.cached_can_one_click = can_click;
     }
 }
 
@@ -1159,85 +2670,21 @@ fn open_truncated_upgrade_log(path: &Path) -> Result<(fs::File, fs::File), Strin
     Ok((file, stderr_file))
 }
 
-pub async fn fetch_latest_version_from_url(
-    client: &reqwest::Client,
-    channel: InstallChannel,
-    url: &str,
-    max_bytes: usize,
-) -> Result<String, String> {
-    validate_upstream_url(url).map_err(|err| format!("invalid registry URL: {err}"))?;
-
-    let mut resp = client
-        .get(url)
-        .header(http::header::ACCEPT, "application/json")
-        .send()
-        .await
-        .map_err(|err| format!("registry request failed: {err}"))?;
-
-    if resp.status() != reqwest::StatusCode::OK {
-        return Err(format!("unexpected registry HTTP status {}", resp.status()));
-    }
-
-    let mut body: Vec<u8> = Vec::new();
-    while let Some(chunk) = resp
-        .chunk()
-        .await
-        .map_err(|err| format!("failed reading registry response: {err}"))?
-    {
-        if body.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(format!("registry response exceeds {max_bytes} byte limit"));
-        }
-        body.extend_from_slice(&chunk);
-    }
-
-    parse_registry_version(channel, &body)
-}
-
-pub fn parse_registry_version(channel: InstallChannel, body: &[u8]) -> Result<String, String> {
-    let value: serde_json::Value =
-        serde_json::from_slice(body).map_err(|err| format!("invalid registry JSON: {err}"))?;
-
-    let raw_version = match channel {
-        InstallChannel::Npx => value
-            .get("version")
-            .and_then(|v| v.as_str())
-            .ok_or_else(|| "missing npm .version string".to_string())?,
-        InstallChannel::Uvx => {
-            let info = value
-                .get("info")
-                .and_then(|v| v.as_object())
-                .ok_or_else(|| "missing PyPI .info object".to_string())?;
-            if info.get("yanked").and_then(|v| v.as_bool()) == Some(true) {
-                return Err("PyPI latest release is yanked".to_string());
-            }
-            info.get("version")
-                .and_then(|v| v.as_str())
-                .ok_or_else(|| "missing PyPI .info.version string".to_string())?
-        }
-        InstallChannel::Direct | InstallChannel::Local => {
-            return Err(format!(
-                "registry version parser for channel '{channel}' is not enabled in this build"
-            ));
-        }
-    };
-
-    let parsed = SemVer::parse(raw_version)
-        .map_err(|err| format!("invalid remote version '{raw_version}': {err}"))?;
-    if parsed.is_prerelease() {
-        return Err(format!("ignoring remote prerelease version '{parsed}'"));
-    }
-    Ok(parsed.to_string())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+    use std::sync::atomic::AtomicUsize;
+
     use axum::Router;
-    use axum::http::StatusCode;
+    use axum::http::{HeaderMap, StatusCode};
     use axum::response::IntoResponse;
     use axum::routing::get;
+    use companion_core::FakeClock;
     use tempfile::TempDir;
     use tokio::net::TcpListener;
+
+    const T0: u64 = 1_760_000_000_000;
 
     async fn spawn_mock_registry(router: Router) -> (String, tokio::task::JoinHandle<()>) {
         let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
@@ -1245,184 +2692,94 @@ mod tests {
         let handle = tokio::spawn(async move {
             let _ = axum::serve(listener, router).await;
         });
+        tokio::task::yield_now().await;
         (format!("http://{addr}"), handle)
     }
 
-    fn test_client() -> reqwest::Client {
-        reqwest::Client::builder()
-            .redirect(reqwest::redirect::Policy::none())
-            .connect_timeout(Duration::from_secs(2))
-            .timeout(Duration::from_secs(2))
-            .no_proxy()
-            .build()
-            .expect("client")
+    struct MockFetcher {
+        calls: AtomicUsize,
+        responses: Mutex<Vec<Result<FetchVersionOutcome, FetchVersionError>>>,
+        last_etag: Mutex<Option<String>>,
     }
 
-    #[test]
-    fn env_truthy_and_ttl_clock_skew_logic() {
-        assert!(!is_env_truthy(""));
-        assert!(!is_env_truthy("   "));
-        assert!(!is_env_truthy("0"));
-        assert!(!is_env_truthy("false"));
-        assert!(!is_env_truthy("FALSE"));
-        assert!(!is_env_truthy(" False "));
-        assert!(is_env_truthy("1"));
-        assert!(is_env_truthy("true"));
-        assert!(is_env_truthy("yes"));
+    impl MockFetcher {
+        fn new(responses: Vec<Result<FetchVersionOutcome, FetchVersionError>>) -> Self {
+            Self {
+                calls: AtomicUsize::new(0),
+                responses: Mutex::new(responses),
+                last_etag: Mutex::new(None),
+            }
+        }
 
-        let ttl = 12 * 3600 * 1000;
-        let skew = 5 * 60 * 1000;
-        let now = 2_000_000_000_000u64;
-
-        // None -> must refresh.
-        assert!(should_refresh_update_check(None, now, ttl, skew));
-        // Fresh -> no refresh.
-        assert!(!should_refresh_update_check(
-            Some(now - 1000),
-            now,
-            ttl,
-            skew
-        ));
-        // Exactly at TTL -> refresh.
-        assert!(should_refresh_update_check(Some(now - ttl), now, ttl, skew));
-        // Slightly in future within skew tolerance -> no refresh.
-        assert!(!should_refresh_update_check(
-            Some(now + skew),
-            now,
-            ttl,
-            skew
-        ));
-        // Far in future (> 5m clock skew) -> refresh.
-        assert!(should_refresh_update_check(
-            Some(now + skew + 1),
-            now,
-            ttl,
-            skew
-        ));
+        fn call_count(&self) -> usize {
+            self.calls.load(Ordering::SeqCst)
+        }
     }
 
+    impl VersionFetcher for MockFetcher {
+        fn fetch_latest<'a>(
+            &'a self,
+            _channel: InstallChannel,
+            if_none_match: Option<&'a str>,
+            _wall_now_ms: u64,
+        ) -> FetchVersionFuture<'a> {
+            self.calls.fetch_add(1, Ordering::SeqCst);
+            *self.last_etag.lock().unwrap() = if_none_match.map(str::to_string);
+            let resp = {
+                let mut queue = self.responses.lock().unwrap();
+                if queue.is_empty() {
+                    Ok(FetchVersionOutcome::Modified {
+                        latest_version: "0.2.0".to_string(),
+                        etag: Some("\"mock-etag\"".to_string()),
+                    })
+                } else {
+                    queue.remove(0)
+                }
+            };
+            Box::pin(async move { resp })
+        }
+    }
+
+    fn paused_manager(
+        tmp: &TempDir,
+        clock: Arc<FakeClock>,
+        fetcher: Arc<MockFetcher>,
+        initial_state: Option<UpdateState>,
+    ) -> Arc<UpdateManager> {
+        let data_dir = tmp.path().join("data");
+        let cfg_path = tmp.path().join("config.json");
+        if let Some(st) = initial_state {
+            save_update_state(&update_state_path(&data_dir), &st).unwrap();
+        }
+        let mut opts = UpdateManagerOptions::for_paths(cfg_path, data_dir);
+        opts.current_version = "0.1.0".to_string();
+        opts.disabled_by_env = Some(false);
+        opts.default_channel_override = Some(InstallChannel::Npx);
+        opts.executable_override = Some(Some(PathBuf::from("/usr/local/bin/npx")));
+        opts.jitter_mode = JitterMode::FixedPermyriad(0);
+        opts.clock = Some(clock);
+        opts.fetcher = Some(fetcher);
+        Arc::new(UpdateManager::new(opts).expect("manager"))
+    }
+
+    // -------------------------------------------------------------------------
+    // Pure unit tests (< 1ms)
+    // -------------------------------------------------------------------------
+
     #[test]
-    fn sanitize_error_strips_controls_and_truncates_to_200_chars() {
+    fn env_truthy_and_sanitize_error_behave_strictly() {
+        for falsy in ["", "   ", "0", "false", "FALSE", " False "] {
+            assert!(!is_env_truthy(falsy), "expected falsy for '{falsy}'");
+        }
+        for truthy in ["1", "true", "yes"] {
+            assert!(is_env_truthy(truthy), "expected truthy for '{truthy}'");
+        }
+
         let noisy = format!("line1\n\t\x1b[31merror\x00detail {}", "x".repeat(300));
         let sanitized = sanitize_error_message(&noisy);
         assert!(sanitized.chars().count() <= MAX_SANITIZED_ERROR_CHARS);
         assert!(!sanitized.chars().any(|c| c.is_control()));
         assert!(sanitized.starts_with("line1"));
-    }
-
-    #[tokio::test]
-    async fn mock_npm_and_pypi_parsing_rejects_prerelease_yanked_redirects_and_oversized() {
-        let router = Router::new()
-            .route("/npm/ok", get(|| async { r#"{"version":"0.2.0"}"# }))
-            .route(
-                "/npm/prerelease",
-                get(|| async { r#"{"version":"0.2.0-dev.1"}"# }),
-            )
-            .route(
-                "/npm/redirect",
-                get(|| async {
-                    (
-                        StatusCode::FOUND,
-                        [(http::header::LOCATION, "http://127.0.0.1/npm/ok")],
-                    )
-                        .into_response()
-                }),
-            )
-            .route(
-                "/npm/huge",
-                get(|| async { " ".repeat(MAX_NPM_RESPONSE_BYTES + 16) }),
-            )
-            .route(
-                "/pypi/ok",
-                get(|| async { r#"{"info":{"version":"0.2.1","yanked":false}}"# }),
-            )
-            .route(
-                "/pypi/yanked",
-                get(|| async { r#"{"info":{"version":"0.2.1","yanked":true}}"# }),
-            )
-            .route(
-                "/pypi/prerelease",
-                get(|| async { r#"{"info":{"version":"0.2.1-rc.1","yanked":false}}"# }),
-            );
-
-        let (base, handle) = spawn_mock_registry(router).await;
-        let client = test_client();
-
-        assert_eq!(
-            fetch_latest_version_from_url(
-                &client,
-                InstallChannel::Npx,
-                &format!("{base}/npm/ok"),
-                MAX_NPM_RESPONSE_BYTES,
-            )
-            .await
-            .expect("npm ok"),
-            "0.2.0"
-        );
-        assert!(
-            fetch_latest_version_from_url(
-                &client,
-                InstallChannel::Npx,
-                &format!("{base}/npm/prerelease"),
-                MAX_NPM_RESPONSE_BYTES,
-            )
-            .await
-            .is_err()
-        );
-        assert!(
-            fetch_latest_version_from_url(
-                &client,
-                InstallChannel::Npx,
-                &format!("{base}/npm/redirect"),
-                MAX_NPM_RESPONSE_BYTES,
-            )
-            .await
-            .is_err()
-        );
-        assert!(
-            fetch_latest_version_from_url(
-                &client,
-                InstallChannel::Npx,
-                &format!("{base}/npm/huge"),
-                MAX_NPM_RESPONSE_BYTES,
-            )
-            .await
-            .is_err()
-        );
-
-        assert_eq!(
-            fetch_latest_version_from_url(
-                &client,
-                InstallChannel::Uvx,
-                &format!("{base}/pypi/ok"),
-                MAX_PYPI_RESPONSE_BYTES,
-            )
-            .await
-            .expect("pypi ok"),
-            "0.2.1"
-        );
-        assert!(
-            fetch_latest_version_from_url(
-                &client,
-                InstallChannel::Uvx,
-                &format!("{base}/pypi/yanked"),
-                MAX_PYPI_RESPONSE_BYTES,
-            )
-            .await
-            .is_err()
-        );
-        assert!(
-            fetch_latest_version_from_url(
-                &client,
-                InstallChannel::Uvx,
-                &format!("{base}/pypi/prerelease"),
-                MAX_PYPI_RESPONSE_BYTES,
-            )
-            .await
-            .is_err()
-        );
-
-        handle.abort();
     }
 
     #[test]
@@ -1431,6 +2788,142 @@ mod tests {
         assert!(!version_is_newer("0.1.2", "0.1.3-dev.2"));
         assert!(!version_is_newer("0.1.3", "0.1.3"));
         assert!(version_is_newer("0.1.4", "0.1.3"));
+    }
+
+    #[test]
+    fn s3_host_allowlist_and_github_redirect_prefix_strictness() {
+        assert!(
+            validate_update_endpoint_url(NPM_REGISTRY_LATEST_URL, &["registry.npmjs.org"]).is_ok()
+        );
+        assert!(validate_update_endpoint_url(PYPI_SIMPLE_JSON_URL, &["pypi.org"]).is_ok());
+        assert!(
+            validate_update_endpoint_url(GITHUB_RELEASES_LATEST_API_URL, &["api.github.com"])
+                .is_ok()
+        );
+        assert!(
+            validate_update_endpoint_url(GITHUB_RELEASES_LATEST_WEB_URL, &["github.com"]).is_ok()
+        );
+        // Wrong host rejected even over HTTPS.
+        assert!(
+            validate_update_endpoint_url("https://evil.example/latest", &["registry.npmjs.org"])
+                .is_err()
+        );
+        assert!(
+            validate_update_endpoint_url("https://api.github.com/repos/x/y", &["pypi.org"])
+                .is_err()
+        );
+        // Plaintext HTTP rejected for remote hosts.
+        assert!(
+            validate_update_endpoint_url(
+                "http://registry.npmjs.org/agy-companion/latest",
+                &["registry.npmjs.org"]
+            )
+            .is_err()
+        );
+
+        // GitHub 302 Location strict prefix validation.
+        assert_eq!(
+            parse_github_redirect_location(
+                "https://github.com/Jacksunwei/agy-companion/releases/tag/v0.2.5"
+            )
+            .unwrap(),
+            "0.2.5"
+        );
+        assert!(
+            parse_github_redirect_location(
+                "https://github.com/Jacksunwei/agy-companion/releases/tag/v0.2.5-dev.1"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_github_redirect_location(
+                "https://evil.example/Jacksunwei/agy-companion/releases/tag/v0.2.5"
+            )
+            .is_err()
+        );
+        assert!(
+            parse_github_redirect_location(
+                "https://github.com/Jacksunwei/agy-companion/releases/tag/0.2.5"
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn upgrade_lock_start_token_defeats_pid_recycling_regardless_of_clock() {
+        let lock = UpgradeLockInfo {
+            pid: 4242,
+            started_at_ms: T0,
+            start_token: Some("orig-start-token".to_string()),
+        };
+
+        // Matching PID + start_token within 30m wall window -> active.
+        assert!(is_upgrade_lock_active(
+            &lock,
+            T0 + 4 * 60 * 1_000, // 4m sleep mid-upgrade stays active under 30m wall ceiling
+            duration_to_ms_u64(UPGRADE_HARD_WALL_TIMEOUT),
+            |pid| Some(crate::process::WatchedProcessIdentity {
+                pid,
+                start_token: Some("orig-start-token".to_string()),
+            })
+        ));
+
+        // Recycled PID (different start_token) -> immediately inactive even 1ms later!
+        assert!(!is_upgrade_lock_active(
+            &lock,
+            T0 + 1,
+            duration_to_ms_u64(UPGRADE_HARD_WALL_TIMEOUT),
+            |pid| Some(crate::process::WatchedProcessIdentity {
+                pid,
+                start_token: Some("recycled-new-token".to_string()),
+            })
+        ));
+
+        // Dead PID -> inactive.
+        assert!(!is_upgrade_lock_active(
+            &lock,
+            T0 + 1,
+            duration_to_ms_u64(UPGRADE_HARD_WALL_TIMEOUT),
+            |_| None
+        ));
+
+        // Backward NTP jump (-10m) keeps a start_token-verified live installer active!
+        assert!(is_upgrade_lock_active(
+            &lock,
+            T0 - 10 * 60 * 1_000,
+            duration_to_ms_u64(UPGRADE_HARD_WALL_TIMEOUT),
+            |pid| Some(crate::process::WatchedProcessIdentity {
+                pid,
+                start_token: Some("orig-start-token".to_string()),
+            })
+        ));
+
+        // Backward NTP jump (-10m) WITHOUT start_token verification still rejects as skewed.
+        let unverified_lock = UpgradeLockInfo {
+            pid: 4242,
+            started_at_ms: T0,
+            start_token: None,
+        };
+        assert!(!is_upgrade_lock_active(
+            &unverified_lock,
+            T0 - 10 * 60 * 1_000,
+            duration_to_ms_u64(UPGRADE_HARD_WALL_TIMEOUT),
+            |pid| Some(crate::process::WatchedProcessIdentity {
+                pid,
+                start_token: None,
+            })
+        ));
+
+        // Exceeded 30m hard wall ceiling -> inactive even if PID still alive.
+        assert!(!is_upgrade_lock_active(
+            &lock,
+            T0 + 31 * 60 * 1_000,
+            duration_to_ms_u64(UPGRADE_HARD_WALL_TIMEOUT),
+            |pid| Some(crate::process::WatchedProcessIdentity {
+                pid,
+                start_token: Some("orig-start-token".to_string()),
+            })
+        ));
     }
 
     #[cfg(unix)]
@@ -1463,6 +2956,16 @@ mod tests {
             resolve_upgrade_executable_with_env(InstallChannel::Npx, Some(&path_env), None)
                 .expect("should skip world-writable dir and resolve symlinked npx");
         assert_eq!(resolved, symlink_npx);
+
+        // Direct and Local never resolve a one-click executable.
+        assert_eq!(
+            resolve_upgrade_executable_with_env(InstallChannel::Direct, Some(&path_env), None),
+            None
+        );
+        assert_eq!(
+            resolve_upgrade_executable_with_env(InstallChannel::Local, Some(&path_env), None),
+            None
+        );
 
         let child_path =
             build_child_path(&resolved, Some(OsStr::new("/usr/bin"))).expect("child PATH");
@@ -1582,20 +3085,22 @@ mod tests {
     }
 
     #[test]
-    fn startup_reconciliation_handles_execve_success_and_stale_lock_failure() {
+    fn startup_reconciliation_handles_execve_success_stale_lock_corrupt_channel_and_convergence() {
         let tmp = TempDir::new().expect("tmp");
         let data_dir = tmp.path().join("data");
         let cfg_path = tmp.path().join("config.json");
         let state_path = update_state_path(&data_dir);
         let lock_path = data_dir.join(UPGRADE_LOCK_FILENAME);
+        let clock = Arc::new(FakeClock::new(T0));
 
-        // Case 1: execve landed on target version -> marks Succeeded, clears lock, surfaces Upgraded.
+        // 1. Post-execve converged binary -> Succeeded, clears lock, surfaces Upgraded, then
+        //    acknowledge_panel_loaded() clears to UpToDate (#118).
         let upgrading_state = UpdateState {
-            checked_at_ms: Some(now_epoch_ms()),
+            checked_at_ms: Some(T0),
             latest_version: Some("0.2.0".to_string()),
             last_upgrade: Some(LastUpgradeRecord {
                 target_version: "0.2.0".to_string(),
-                started_at_ms: now_epoch_ms().saturating_sub(5_000),
+                started_at_ms: T0 - 5_000,
                 finished_at_ms: None,
                 outcome: UpgradeOutcome::Upgrading,
                 error: None,
@@ -1607,7 +3112,8 @@ mod tests {
             &lock_path,
             &UpgradeLockInfo {
                 pid: 999_999,
-                started_at_ms: now_epoch_ms().saturating_sub(5_000),
+                started_at_ms: T0 - 5_000,
+                start_token: None,
             },
         )
         .unwrap();
@@ -1616,114 +3122,821 @@ mod tests {
         opts.current_version = "0.2.0".to_string();
         opts.disabled_by_env = Some(false);
         opts.executable_override = Some(Some(PathBuf::from("/usr/local/bin/npx")));
+        opts.clock = Some(clock.clone());
 
         let mgr = UpdateManager::new(opts).expect("manager");
-        let snap = mgr.get_status();
-        assert_eq!(snap.state, UpdateLifecycleState::Upgraded);
-        assert!(
-            !lock_path.exists(),
-            "upgrade.lock must be cleared on reconciliation"
-        );
-        let persisted = load_update_state(&state_path).unwrap().unwrap();
+        assert_eq!(mgr.get_status().state, UpdateLifecycleState::Upgraded);
+        assert!(!lock_path.exists());
         assert_eq!(
-            persisted.last_upgrade.unwrap().outcome,
+            load_update_state(&state_path)
+                .unwrap()
+                .unwrap()
+                .last_upgrade
+                .unwrap()
+                .outcome,
             UpgradeOutcome::Succeeded
         );
 
-        // If a subsequent check discovers a release newer than both current_version and target_version,
-        // state must transition from Upgraded -> Available rather than staying stuck on Upgraded.
+        // Discovering an even newer release v0.3.0 transitions Upgraded -> Available.
         {
             let mut inner = mgr.inner.write().unwrap();
             inner.state.latest_version = Some("0.3.0".to_string());
         }
         assert_eq!(mgr.get_status().state, UpdateLifecycleState::Available);
 
-        // Case 2: still on old version and lock is stale/expired -> marks Failed and clears lock.
+        // Reset latest to 0.2.0 and verify #118 convergence auto-dismiss.
+        {
+            let mut inner = mgr.inner.write().unwrap();
+            inner.state.latest_version = Some("0.2.0".to_string());
+        }
+        assert_eq!(mgr.get_status().state, UpdateLifecycleState::Upgraded);
+        mgr.acknowledge_panel_loaded();
+        assert_eq!(mgr.get_status().state, UpdateLifecycleState::UpToDate);
+
+        // 2. Unconverged binary (Windows-like current < target) preserves Upgraded after acknowledge.
+        {
+            let mut opts_win = UpdateManagerOptions::for_paths(cfg_path.clone(), data_dir.clone());
+            opts_win.current_version = "0.1.0".to_string();
+            opts_win.disabled_by_env = Some(false);
+            opts_win.executable_override = Some(Some(PathBuf::from("/usr/local/bin/npx")));
+            opts_win.clock = Some(clock.clone());
+            let win_mgr = UpdateManager::new(opts_win).expect("win mgr");
+            {
+                let mut inner = win_mgr.inner.write().unwrap();
+                inner.reconciled_upgraded = true;
+                inner.state.latest_version = Some("0.2.0".to_string());
+                inner.state.last_upgrade = Some(LastUpgradeRecord {
+                    target_version: "0.2.0".to_string(),
+                    started_at_ms: T0 - 5_000,
+                    finished_at_ms: Some(T0),
+                    outcome: UpgradeOutcome::Succeeded,
+                    error: None,
+                });
+            }
+            assert_eq!(win_mgr.get_status().state, UpdateLifecycleState::Upgraded);
+            win_mgr.acknowledge_panel_loaded();
+            assert_eq!(win_mgr.get_status().state, UpdateLifecycleState::Upgraded);
+        }
+
+        // 3. Stale lock on old version -> Failed and removes lock.
         save_update_state(&state_path, &upgrading_state).unwrap();
         write_upgrade_lock(
             &lock_path,
             &UpgradeLockInfo {
                 pid: 999_999,
-                started_at_ms: now_epoch_ms().saturating_sub(300_000),
+                started_at_ms: T0 - 300_000,
+                start_token: None,
             },
         )
         .unwrap();
-        let mut opts2 = UpdateManagerOptions::for_paths(cfg_path, data_dir);
+        let mut opts2 = UpdateManagerOptions::for_paths(cfg_path.clone(), data_dir.clone());
         opts2.current_version = "0.1.0".to_string();
         opts2.disabled_by_env = Some(false);
         opts2.executable_override = Some(Some(PathBuf::from("/usr/local/bin/npx")));
+        opts2.clock = Some(clock.clone());
 
         let mgr2 = UpdateManager::new(opts2).expect("manager2");
         let snap2 = mgr2.get_status();
         assert_eq!(snap2.state, UpdateLifecycleState::Failed);
         assert!(snap2.error.is_some());
-        assert!(!lock_path.exists(), "stale upgrade.lock must be removed");
-        let persisted2 = load_update_state(&state_path).unwrap().unwrap();
-        assert_eq!(
-            persisted2.last_upgrade.unwrap().outcome,
-            UpgradeOutcome::Failed
-        );
+        assert!(!lock_path.exists());
+
+        // 4. Corrupt / future schema v99 recovers install_channel via extract_install_channel_best_effort.
+        fs::write(
+            &state_path,
+            r#"{"schema_version":99,"install_channel":"uvx","future_field":true}"#,
+        )
+        .unwrap();
+        let mut opts3 = UpdateManagerOptions::for_paths(cfg_path, data_dir);
+        opts3.current_version = "0.1.0".to_string();
+        opts3.disabled_by_env = Some(false);
+        opts3.default_channel_override = Some(InstallChannel::Direct);
+        opts3.clock = Some(clock);
+        let mgr3 = UpdateManager::new(opts3).expect("manager3");
+        assert_eq!(mgr3.get_status().channel, InstallChannel::Uvx);
     }
 
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn start_upgrade_is_idempotent_writes_0600_log_and_completes() {
-        use std::os::unix::fs::PermissionsExt;
+    // -------------------------------------------------------------------------
+    // Split Layer 2c Part 1: Deterministic Scheduler & Timing Tests
+    // `#[tokio::test(start_paused = true)]` (`current_thread`, zero sockets, <5ms)
+    // -------------------------------------------------------------------------
 
+    async fn wait_paused_until(mut pred: impl FnMut() -> bool) {
+        for _ in 0..200 {
+            tokio::task::yield_now().await;
+            if pred() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    async fn settle_paused_blocking() {
+        for _ in 0..15 {
+            tokio::task::yield_now().await;
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        tokio::task::yield_now().await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn wake_grace_never_holds_check_mutex_and_manual_check_preempts_immediately() {
+        let tmp = TempDir::new().expect("tmp");
+        let clock = Arc::new(FakeClock::new(T0));
+        let fetcher = Arc::new(MockFetcher::new(vec![Ok(FetchVersionOutcome::Modified {
+            latest_version: "0.2.5".to_string(),
+            etag: Some("\"e-preempt\"".to_string()),
+        })]));
+        let fresh_state = UpdateState {
+            checked_at_ms: Some(T0),
+            next_due_at_ms: Some(T0 + 3_600 * 1_000),
+            latest_version: Some("0.1.0".to_string()),
+            ..UpdateState::new(InstallChannel::Npx)
+        };
+        let mgr = paused_manager(&tmp, clock.clone(), fetcher.clone(), Some(fresh_state));
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let bg = mgr.spawn_background_loop(rx);
+        tokio::task::yield_now().await;
+
+        // Advance past 5s startup delay -> cache is fresh -> 0 fetches.
+        clock.advance_awake(Duration::from_secs(5));
+        tokio::time::advance(Duration::from_secs(5)).await;
+        settle_paused_blocking().await;
+        assert_eq!(fetcher.call_count(), 0);
+
+        // Simulate 8h Unix sleep + 60s heartbeat -> arms 5s wake-grace (check_mutex NOT held).
+        clock.sleep_unix(Duration::from_secs(8 * 3_600));
+        clock.advance_awake(Duration::from_secs(60));
+        tokio::time::advance(Duration::from_secs(60)).await;
+        wait_paused_until(|| mgr.next_scheduled_mono().is_some()).await;
+        assert_eq!(
+            fetcher.call_count(),
+            0,
+            "wake-grace must hold back background fetch for 5s"
+        );
+        assert!(
+            mgr.next_scheduled_mono().is_some(),
+            "wake-grace timer must be armed"
+        );
+
+        // Immediately run manual check while wake-grace is pending -> MUST preempt with 0 wait!
+        let snap = mgr.check_update_manual().await;
+        assert_eq!(snap.state, UpdateLifecycleState::Available);
+        assert_eq!(snap.latest_version.as_deref(), Some("0.2.5"));
+        assert_eq!(fetcher.call_count(), 1);
+        assert!(
+            mgr.next_scheduled_mono().is_none(),
+            "manual check must cancel pending wake-grace"
+        );
+
+        // Advancing 10s past the old wake-grace deadline must NOT fire a duplicate fetch.
+        clock.advance_awake(Duration::from_secs(10));
+        tokio::time::advance(Duration::from_secs(10)).await;
+        settle_paused_blocking().await;
+        assert_eq!(fetcher.call_count(), 1);
+
+        let _ = tx.send(true);
+        let _ = bg.await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn missed_tick_delay_collapses_8h_s0ix_jump_and_short_10m_lid_close_makes_zero_fetches() {
+        let tmp = TempDir::new().expect("tmp");
+        let clock = Arc::new(FakeClock::new(T0));
+        let fetcher = Arc::new(MockFetcher::new(vec![Ok(FetchVersionOutcome::Modified {
+            latest_version: "0.3.0".to_string(),
+            etag: Some("\"e-s0ix\"".to_string()),
+        })]));
+        let fresh_state = UpdateState {
+            checked_at_ms: Some(T0),
+            next_due_at_ms: Some(T0 + 3_600 * 1_000),
+            latest_version: Some("0.1.0".to_string()),
+            ..UpdateState::new(InstallChannel::Npx)
+        };
+        let mgr = paused_manager(&tmp, clock.clone(), fetcher.clone(), Some(fresh_state));
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let bg = mgr.spawn_background_loop(rx);
+        tokio::task::yield_now().await;
+
+        // Startup delay (5s): fresh cache -> 0 fetches.
+        clock.advance_awake(Duration::from_secs(5));
+        tokio::time::advance(Duration::from_secs(5)).await;
+        settle_paused_blocking().await;
+        assert_eq!(fetcher.call_count(), 0);
+
+        // Short 10m lid close with fresh 1h cache -> is_due gate makes 0 fetches!
+        clock.sleep_unix(Duration::from_secs(10 * 60));
+        clock.advance_awake(Duration::from_secs(60));
+        tokio::time::advance(Duration::from_secs(60)).await;
+        settle_paused_blocking().await;
+        assert_eq!(fetcher.call_count(), 0);
+        assert!(
+            mgr.next_scheduled_mono().is_none(),
+            "short 10m lid close with fresh cache must not even arm wake-grace"
+        );
+
+        // Windows S0ix 8h jump: MissedTickBehavior::Delay collapses 480 ticks into 1 single wake!
+        clock.sleep_windows_s0ix(Duration::from_secs(8 * 3_600));
+        tokio::time::advance(Duration::from_secs(8 * 3_600)).await;
+        wait_paused_until(|| mgr.next_scheduled_mono().is_some()).await;
+        // Wake-grace (5s) armed, still 0 fetches until grace elapses.
+        assert_eq!(fetcher.call_count(), 0);
+
+        clock.advance_awake(Duration::from_secs(5));
+        tokio::time::advance(Duration::from_secs(5)).await;
+        wait_paused_until(|| fetcher.call_count() >= 1).await;
+        assert_eq!(
+            fetcher.call_count(),
+            1,
+            "8h S0ix jump must collapse to exactly 1 check after wake-grace"
+        );
+        wait_paused_until(|| mgr.get_status().latest_version.as_deref() == Some("0.3.0")).await;
+        assert_eq!(mgr.get_status().latest_version.as_deref(), Some("0.3.0"));
+
+        let _ = tx.send(true);
+        let _ = bg.await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn transient_retry_ladder_5_15_45_and_120s_ntp_flap_guard() {
+        let tmp = TempDir::new().expect("tmp");
+        let clock = Arc::new(FakeClock::new(T0));
+        let transient = || {
+            Err(FetchVersionError {
+                kind: CheckErrorKind::TransientOffline,
+                message: "dns lookup failed".to_string(),
+            })
+        };
+        // 4 failures: initial attempt + 3 retries (5s -> 15s -> 45s) -> then persisted 15m cooldown.
+        let fetcher = Arc::new(MockFetcher::new(vec![
+            transient(),
+            transient(),
+            transient(),
+            transient(),
+        ]));
+        let mgr = paused_manager(&tmp, clock.clone(), fetcher.clone(), None);
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let bg = mgr.spawn_background_loop(rx);
+        tokio::task::yield_now().await;
+
+        // Initial startup attempt at t=5s -> fails transiently -> schedules 1st retry in 4s (5s - 20% at FixedPermyriad(0)).
+        clock.advance_awake(Duration::from_secs(5));
+        tokio::time::advance(Duration::from_secs(5)).await;
+        wait_paused_until(|| fetcher.call_count() >= 1 && mgr.next_scheduled_mono().is_some())
+            .await;
+        assert_eq!(fetcher.call_count(), 1);
+        assert!(
+            mgr.check_error().is_none(),
+            "rapid in-memory retries must not persist error before episode exhausts"
+        );
+
+        // Retry 1 (5s * 0.8 = 4s):
+        clock.advance_awake(Duration::from_secs(4));
+        tokio::time::advance(Duration::from_secs(4)).await;
+        wait_paused_until(|| fetcher.call_count() >= 2).await;
+        assert_eq!(fetcher.call_count(), 2);
+
+        // NTP forward flap (+24h) during active retry episode must NOT reset retry ladder!
+        clock.jump_wall(24 * 3_600 * 1_000);
+        mgr.nudge_if_due(CheckTrigger::UiWake);
+        settle_paused_blocking().await;
+        assert_eq!(fetcher.call_count(), 2);
+
+        // Retry 2 (15s * 0.8 = 12s):
+        clock.advance_awake(Duration::from_secs(12));
+        tokio::time::advance(Duration::from_secs(12)).await;
+        wait_paused_until(|| fetcher.call_count() >= 3).await;
+        assert_eq!(fetcher.call_count(), 3);
+
+        // Retry 3 (45s * 0.8 = 36s) -> exhausts episode -> persists 15m TransientOffline cooldown.
+        clock.advance_awake(Duration::from_secs(36));
+        tokio::time::advance(Duration::from_secs(36)).await;
+        wait_paused_until(|| fetcher.call_count() >= 4 && mgr.check_error().is_some()).await;
+        assert_eq!(fetcher.call_count(), 4);
+        assert!(
+            mgr.check_error().is_some(),
+            "exhausted episode must persist check_error"
+        );
+        wait_paused_until(|| {
+            load_update_state(&mgr.state_path())
+                .ok()
+                .flatten()
+                .is_some()
+        })
+        .await;
+        let persisted = load_update_state(&mgr.state_path())
+            .unwrap()
+            .expect("persisted offline backoff");
+        assert_eq!(
+            persisted.backoff_kind,
+            Some(CheckBackoffKind::TransientOffline)
+        );
+        assert!(persisted.backoff_until_ms.is_some());
+
+        // Another NTP +24h flap only 30s after episode started (< 120s wake-episode cooldown)
+        // must NOT clear TransientOffline backoff or storm upstream!
+        clock.jump_wall(24 * 3_600 * 1_000);
+        clock.advance_awake(Duration::from_secs(30));
+        tokio::time::advance(Duration::from_secs(30)).await;
+        settle_paused_blocking().await;
+        assert_eq!(
+            fetcher.call_count(),
+            4,
+            "120s wake-episode cooldown must block NTP-flap retry storm"
+        );
+
+        let _ = tx.send(true);
+        let _ = bg.await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn single_flight_coalescing_deduplicates_rapid_ui_wake_nudges() {
+        let tmp = TempDir::new().expect("tmp");
+        let clock = Arc::new(FakeClock::new(T0));
+        let fetcher = Arc::new(MockFetcher::new(vec![Ok(FetchVersionOutcome::Modified {
+            latest_version: "0.4.0".to_string(),
+            etag: Some("\"e-coal\"".to_string()),
+        })]));
+        let fresh_state = UpdateState {
+            checked_at_ms: Some(T0),
+            next_due_at_ms: Some(T0 + 3_600 * 1_000),
+            latest_version: Some("0.1.0".to_string()),
+            ..UpdateState::new(InstallChannel::Npx)
+        };
+        let mgr = paused_manager(&tmp, clock.clone(), fetcher.clone(), Some(fresh_state));
+        let (tx, rx) = tokio::sync::watch::channel(false);
+        let bg = mgr.spawn_background_loop(rx);
+        tokio::task::yield_now().await;
+
+        // Pass startup delay (fresh -> 0 calls).
+        clock.advance_awake(Duration::from_secs(5));
+        tokio::time::advance(Duration::from_secs(5)).await;
+        settle_paused_blocking().await;
+        assert_eq!(fetcher.call_count(), 0);
+
+        // Advance past TTL and burst 5 UiWake nudges -> must coalesce into a single 5s wake-grace and 1 fetch.
+        clock.sleep_unix(Duration::from_secs(2 * 3_600));
+        for _ in 0..5 {
+            mgr.nudge_if_due(CheckTrigger::UiWake);
+            tokio::task::yield_now().await;
+        }
+        wait_paused_until(|| mgr.next_scheduled_mono().is_some()).await;
+        assert_eq!(fetcher.call_count(), 0);
+
+        clock.advance_awake(Duration::from_secs(5));
+        tokio::time::advance(Duration::from_secs(5)).await;
+        wait_paused_until(|| fetcher.call_count() >= 1).await;
+        assert_eq!(fetcher.call_count(), 1);
+
+        let _ = tx.send(true);
+        let _ = bg.await;
+    }
+
+    // -------------------------------------------------------------------------
+    // Split Layer 2c Part 2: Real-Time Loopback HTTP Wire & Multi-Process Tests
+    // `#[tokio::test(flavor = "multi_thread", worker_threads = 2)]`
+    // -------------------------------------------------------------------------
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn http_wire_npm_etag_304_pypi_pep691_and_github_429_302_fallback() {
+        let npm_hits = Arc::new(AtomicUsize::new(0));
+        let npm_hits_c = Arc::clone(&npm_hits);
+        let gh_api_hits = Arc::new(AtomicUsize::new(0));
+        let gh_api_hits_c = Arc::clone(&gh_api_hits);
+
+        let router = Router::new()
+            .route(
+                "/npm/latest",
+                get(move |headers: HeaderMap| {
+                    let hits = Arc::clone(&npm_hits_c);
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        if headers
+                            .get(http::header::IF_NONE_MATCH)
+                            .and_then(|v| v.to_str().ok())
+                            == Some("\"npm-e1\"")
+                        {
+                            return (
+                                StatusCode::NOT_MODIFIED,
+                                [(http::header::ETAG, "\"npm-e2\"")],
+                            )
+                                .into_response();
+                        }
+                        (
+                            StatusCode::OK,
+                            [(http::header::ETAG, "\"npm-e1\"")],
+                            r#"{"version":"0.2.0"}"#,
+                        )
+                            .into_response()
+                    }
+                }),
+            )
+            .route(
+                "/npm/prerelease",
+                get(|| async { r#"{"version":"0.2.0-dev.1"}"# }),
+            )
+            .route(
+                "/npm/huge",
+                get(|| async { " ".repeat(MAX_NPM_RESPONSE_BYTES + 16) }),
+            )
+            .route(
+                "/simple/agy-companion/",
+                get(|headers: HeaderMap| async move {
+                    assert_eq!(
+                        headers
+                            .get(http::header::ACCEPT)
+                            .and_then(|v| v.to_str().ok()),
+                        Some(PYPI_SIMPLE_ACCEPT_HEADER)
+                    );
+                    (
+                        StatusCode::OK,
+                        [(http::header::ETAG, "\"pypi-e1\"")],
+                        r#"{
+                            "meta": {"api-version": "1.1"},
+                            "name": "agy-companion",
+                            "files": [
+                                {"filename": "agy_companion-0.2.1-py3-none-manylinux_2_17_x86_64.whl", "yanked": false},
+                                {"filename": "agy_companion-0.2.5-py3-none-any.whl", "yanked": true},
+                                {"filename": "agy_companion-0.2.6-py3-none-any.whl", "yanked": "regression in parser"},
+                                {"filename": "agy_companion-0.2.7-py3-none-any.whl", "yanked": ""},
+                                {"filename": "agy-companion-0.2.3.tar.gz", "yanked": null},
+                                {"filename": "agy_companion-0.3.0-dev.1-py3-none-any.whl", "yanked": false},
+                                {"filename": "agy_companion-0.3.0.dev1-py3-none-any.whl", "yanked": false},
+                                {"filename": "other_pkg-9.9.9-py3-none-any.whl", "yanked": false}
+                            ]
+                        }"#,
+                    )
+                        .into_response()
+                }),
+            )
+            .route(
+                "/simple/agy-companion",
+                get(|| async {
+                    (
+                        StatusCode::MOVED_PERMANENTLY,
+                        [(http::header::LOCATION, "/simple/agy-companion/")],
+                    )
+                        .into_response()
+                }),
+            )
+            .route(
+                "/pypi/legacy",
+                get(|| async { r#"{"info":{"version":"0.2.4","yanked":false}}"# }),
+            )
+            .route(
+                "/pypi/legacy-yanked-str",
+                get(|| async { r#"{"info":{"version":"0.2.4","yanked":"bad build"}}"# }),
+            )
+            .route(
+                "/gh/api/ok",
+                get(move |headers: HeaderMap| {
+                    let hits = Arc::clone(&gh_api_hits_c);
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        assert_eq!(
+                            headers
+                                .get(http::header::ACCEPT)
+                                .and_then(|v| v.to_str().ok()),
+                            Some(GITHUB_API_ACCEPT_HEADER)
+                        );
+                        if headers
+                            .get(http::header::IF_NONE_MATCH)
+                            .and_then(|v| v.to_str().ok())
+                            == Some("W/\"gh-e1\"")
+                        {
+                            return StatusCode::NOT_MODIFIED.into_response();
+                        }
+                        (
+                            StatusCode::OK,
+                            [(http::header::ETAG, "W/\"gh-e1\"")],
+                            r#"{"tag_name":"v0.2.8","draft":false,"prerelease":false}"#,
+                        )
+                            .into_response()
+                    }
+                }),
+            )
+            .route(
+                "/gh/api/rate-limited",
+                get(|| async {
+                    (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        [(http::header::RETRY_AFTER, "120")],
+                        r#"{"message":"API rate limit exceeded"}"#,
+                    )
+                        .into_response()
+                }),
+            )
+            .route(
+                "/gh/web/latest",
+                get(|| async {
+                    (
+                        StatusCode::FOUND,
+                        [(
+                            http::header::LOCATION,
+                            "https://github.com/Jacksunwei/agy-companion/releases/tag/v0.2.9",
+                        )],
+                    )
+                        .into_response()
+                }),
+            )
+            .route(
+                "/gh/web/bad-redirect",
+                get(|| async {
+                    (
+                        StatusCode::FOUND,
+                        [(
+                            http::header::LOCATION,
+                            "https://evil.example/releases/tag/v9.9.9",
+                        )],
+                    )
+                        .into_response()
+                }),
+            );
+
+        let (base, server) = spawn_mock_registry(router).await;
+
+        // 1. npm 200 + ETag -> conditional 304 Not Modified updating ETag.
+        let fetcher = HttpVersionFetcher::new(
+            "agy-companion/0.1.0",
+            format!("{base}/npm/latest"),
+            format!("{base}/simple/agy-companion/"),
+            format!("{base}/gh/api/ok"),
+            format!("{base}/gh/web/latest"),
+        )
+        .expect("fetcher");
+
+        let first = fetcher
+            .fetch_latest(InstallChannel::Npx, None, T0)
+            .await
+            .expect("npm 200");
+        assert_eq!(
+            first,
+            FetchVersionOutcome::Modified {
+                latest_version: "0.2.0".to_string(),
+                etag: Some("\"npm-e1\"".to_string()),
+            }
+        );
+        let second = fetcher
+            .fetch_latest(InstallChannel::Npx, Some("\"npm-e1\""), T0 + 1000)
+            .await
+            .expect("npm 304");
+        assert_eq!(
+            second,
+            FetchVersionOutcome::NotModified {
+                etag: Some("\"npm-e2\"".to_string()),
+            }
+        );
+        assert_eq!(npm_hits.load(Ordering::SeqCst), 2);
+
+        // 2. PyPI PEP 691 Simple JSON: skips bool-yanked, string-yanked, prereleases, wrong pkg;
+        //    picks max stable `0.2.3` (`agy-companion-0.2.3.tar.gz` > `agy_companion-0.2.1-...whl`).
+        let pypi = fetcher
+            .fetch_latest(InstallChannel::Uvx, None, T0)
+            .await
+            .expect("pypi pep691");
+        assert_eq!(
+            pypi,
+            FetchVersionOutcome::Modified {
+                latest_version: "0.2.3".to_string(),
+                etag: Some("\"pypi-e1\"".to_string()),
+            }
+        );
+
+        // 3. PyPI omitting trailing `/` returns 301 -> rejected under S3 Policy::none().
+        let pypi_no_slash = HttpVersionFetcher::new(
+            "agy-companion/0.1.0",
+            format!("{base}/npm/prerelease"),
+            format!("{base}/simple/agy-companion"),
+            format!("{base}/gh/api/rate-limited"),
+            format!("{base}/gh/web/latest"),
+        )
+        .expect("fetcher2");
+        assert!(
+            pypi_no_slash
+                .fetch_latest(InstallChannel::Uvx, None, T0)
+                .await
+                .is_err(),
+            "301 without trailing slash must be rejected"
+        );
+        assert!(
+            pypi_no_slash
+                .fetch_latest(InstallChannel::Npx, None, T0)
+                .await
+                .is_err(),
+            "npm prerelease must be rejected"
+        );
+
+        // 4. Legacy PyPI `/json` compatibility + string-yanked rejection.
+        let pypi_legacy = HttpVersionFetcher::new(
+            "agy-companion/0.1.0",
+            format!("{base}/npm/huge"),
+            format!("{base}/pypi/legacy"),
+            format!("{base}/gh/api/rate-limited"),
+            format!("{base}/gh/web/bad-redirect"),
+        )
+        .expect("fetcher3");
+        assert_eq!(
+            pypi_legacy
+                .fetch_latest(InstallChannel::Uvx, None, T0)
+                .await
+                .expect("legacy pypi"),
+            FetchVersionOutcome::Modified {
+                latest_version: "0.2.4".to_string(),
+                etag: None,
+            }
+        );
+        assert!(
+            pypi_legacy
+                .fetch_latest(InstallChannel::Npx, None, T0)
+                .await
+                .is_err(),
+            "oversized npm response must be rejected"
+        );
+
+        let pypi_legacy_yanked = HttpVersionFetcher::new(
+            "agy-companion/0.1.0",
+            format!("{base}/npm/latest"),
+            format!("{base}/pypi/legacy-yanked-str"),
+            format!("{base}/gh/api/ok"),
+            format!("{base}/gh/web/latest"),
+        )
+        .expect("fetcher4");
+        assert!(
+            pypi_legacy_yanked
+                .fetch_latest(InstallChannel::Uvx, None, T0)
+                .await
+                .is_err()
+        );
+
+        // 5. GitHub API ETag + 304 Not Modified on Direct/Local.
+        let gh_first = fetcher
+            .fetch_latest(InstallChannel::Direct, None, T0)
+            .await
+            .expect("gh 200");
+        assert_eq!(
+            gh_first,
+            FetchVersionOutcome::Modified {
+                latest_version: "0.2.8".to_string(),
+                etag: Some("W/\"gh-e1\"".to_string()),
+            }
+        );
+        let gh_304 = fetcher
+            .fetch_latest(InstallChannel::Local, Some("W/\"gh-e1\""), T0 + 1000)
+            .await
+            .expect("gh 304");
+        assert_eq!(gh_304, FetchVersionOutcome::NotModified { etag: None });
+        assert_eq!(gh_api_hits.load(Ordering::SeqCst), 2);
+
+        // 6. GitHub API 429 -> mandatory 302 NAT fallback succeeds when Location matches prefix!
+        let gh_fallback = pypi_no_slash
+            .fetch_latest(InstallChannel::Direct, None, T0)
+            .await
+            .expect("gh 429->302 fallback");
+        assert_eq!(
+            gh_fallback,
+            FetchVersionOutcome::Modified {
+                latest_version: "0.2.9".to_string(),
+                etag: None,
+            }
+        );
+
+        // 7. GitHub API 429 with bad fallback Location -> preserves RateLimited { retry_after: 120s }!
+        let gh_bad_fb = pypi_legacy
+            .fetch_latest(InstallChannel::Direct, None, T0)
+            .await
+            .expect_err("bad fallback must preserve RateLimited");
+        assert_eq!(
+            gh_bad_fb.kind,
+            CheckErrorKind::RateLimited {
+                retry_after: Some(Duration::from_secs(120))
+            }
+        );
+
+        server.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn update_check_lock_deduplicates_background_checks_across_windows() {
         let tmp = TempDir::new().expect("tmp");
         let data_dir = tmp.path().join("data");
         let cfg_path = tmp.path().join("config.json");
-        let fake_npx = tmp.path().join("fake-npx");
-        let marker = tmp.path().join("argv.txt");
-
-        let script = format!(
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nsleep 0.2\necho 'upgrade ok'\nexit 0\n",
-            marker.display()
-        );
-        fs::write(&fake_npx, script).unwrap();
-        fs::set_permissions(&fake_npx, fs::Permissions::from_mode(0o755)).unwrap();
+        let clock = Arc::new(FakeClock::new(T0));
+        let fetcher = Arc::new(MockFetcher::new(vec![Ok(FetchVersionOutcome::Modified {
+            latest_version: "0.2.0".to_string(),
+            etag: Some("\"e-win\"".to_string()),
+        })]));
 
         let mut opts = UpdateManagerOptions::for_paths(cfg_path, data_dir.clone());
         opts.current_version = "0.1.0".to_string();
         opts.disabled_by_env = Some(false);
-        opts.executable_override = Some(Some(fake_npx));
-        opts.upgrade_timeout = Duration::from_secs(10);
+        opts.default_channel_override = Some(InstallChannel::Npx);
+        opts.clock = Some(clock.clone());
+        opts.fetcher = Some(fetcher.clone());
+        let mgr = UpdateManager::new(opts).expect("mgr");
 
-        let mgr = Arc::new(UpdateManager::new(opts).expect("manager"));
-        let first = mgr.start_upgrade().await;
-        assert_eq!(first.state, UpdateLifecycleState::Upgrading);
+        // Hold UpdateCheckLock externally (simulating sibling Window A checking).
+        let held_lock = UpdateCheckLock::try_acquire(&data_dir)
+            .expect("try_acquire")
+            .expect("lock acquired");
 
-        // Second call while in flight must be idempotent.
-        let second = mgr.start_upgrade().await;
-        assert_eq!(second.state, UpdateLifecycleState::Upgrading);
+        // Background auto-check skips when UpdateCheckLock is held -> 0 fetches!
+        mgr.check_if_due().await;
+        assert_eq!(fetcher.call_count(), 0);
 
-        // Wait for background waiter to finish.
-        for _ in 0..50 {
-            if mgr.get_status().state == UpdateLifecycleState::Upgraded {
-                break;
-            }
-            tokio::time::sleep(Duration::from_millis(50)).await;
-        }
-        assert_eq!(mgr.get_status().state, UpdateLifecycleState::Upgraded);
-        assert!(!data_dir.join(UPGRADE_LOCK_FILENAME).exists());
+        // Manual check bypasses UpdateCheckLock -> succeeds immediately!
+        let manual = mgr.check_update_manual().await;
+        assert_eq!(manual.state, UpdateLifecycleState::Available);
+        assert_eq!(manual.latest_version.as_deref(), Some("0.2.0"));
+        assert_eq!(fetcher.call_count(), 1);
 
-        let log_path = data_dir.join(UPGRADE_LOG_FILENAME);
-        let log_mode = fs::metadata(&log_path).unwrap().permissions().mode() & 0o777;
-        assert_eq!(log_mode, 0o600);
-        let log_text = fs::read_to_string(&log_path).unwrap();
-        assert!(log_text.contains("upgrade ok"));
-
-        let argv = fs::read_to_string(&marker).unwrap();
-        assert_eq!(argv, "-y\nagy-companion@latest\ninstall\n--channel\nnpx\n");
+        drop(held_lock);
     }
 
-    #[tokio::test]
-    async fn config_opt_out_disables_checks_and_errors_back_off_without_clobbering_cache() {
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn successful_200_check_clears_persisted_failed_upgrade_on_disk_and_in_memory() {
         let tmp = TempDir::new().expect("tmp");
         let data_dir = tmp.path().join("data");
         let cfg_path = tmp.path().join("config.json");
+        let state_path = update_state_path(&data_dir);
+        let clock = Arc::new(FakeClock::new(T0));
 
-        // 1. config.check_for_updates == Some(false) disables status and skips network.
+        // Seed a persisted Failed upgrade on disk.
+        save_update_state(
+            &state_path,
+            &UpdateState {
+                checked_at_ms: Some(T0 - 60_000),
+                latest_version: Some("0.2.0".to_string()),
+                last_upgrade: Some(LastUpgradeRecord {
+                    target_version: "0.2.0".to_string(),
+                    started_at_ms: T0 - 30_000,
+                    finished_at_ms: Some(T0 - 20_000),
+                    outcome: UpgradeOutcome::Failed,
+                    error: Some("previous upgrade failed".to_string()),
+                }),
+                ..UpdateState::new(InstallChannel::Npx)
+            },
+        )
+        .unwrap();
+
+        let fetcher = Arc::new(MockFetcher::new(vec![Ok(FetchVersionOutcome::Modified {
+            latest_version: "0.2.0".to_string(),
+            etag: Some("\"e-clear-fail\"".to_string()),
+        })]));
+        let mut opts = UpdateManagerOptions::for_paths(cfg_path, data_dir);
+        opts.current_version = "0.1.0".to_string();
+        opts.disabled_by_env = Some(false);
+        opts.executable_override = Some(Some(PathBuf::from("/usr/local/bin/npx")));
+        opts.clock = Some(clock);
+        opts.fetcher = Some(fetcher);
+        let mgr = UpdateManager::new(opts).expect("mgr");
+
+        assert_eq!(mgr.get_status().state, UpdateLifecycleState::Failed);
+
+        let after = mgr.check_update_manual().await;
+        assert_eq!(
+            after.state,
+            UpdateLifecycleState::Available,
+            "200 OK check must clear stale Failed upgrade in memory"
+        );
+        assert_eq!(after.error, None);
+
+        let persisted = load_update_state(&state_path)
+            .expect("load state")
+            .expect("state exists");
+        assert_eq!(
+            persisted.last_upgrade, None,
+            "200 OK check must clear stale Failed upgrade on disk too (not restore via merge)"
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn two_axis_config_opt_out_vs_env_kill_switch_and_error_preserves_cache() {
+        let tmp = TempDir::new().expect("tmp");
+        let data_dir = tmp.path().join("data");
+        let cfg_path = tmp.path().join("config.json");
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_c = Arc::clone(&hits);
+
+        let router = Router::new().route(
+            "/npm/latest",
+            get(move || {
+                let h = Arc::clone(&hits_c);
+                async move {
+                    h.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::OK,
+                        [(http::header::ETAG, "\"e-opt\"")],
+                        r#"{"version":"0.2.0"}"#,
+                    )
+                }
+            }),
+        );
+        let (base, server) = spawn_mock_registry(router).await;
+
+        // Axis 1: config.check_for_updates == Some(false) (env unset):
+        // - auto checks disabled (0 HTTP)
+        // - snapshot.state is normal (NOT Disabled)
+        // - manual check_update_manual() STILL WORKS!
         let cfg = Config {
             check_for_updates: Some(false),
             ..Default::default()
@@ -1733,21 +3946,84 @@ mod tests {
         let mut opts = UpdateManagerOptions::for_paths(cfg_path.clone(), data_dir.clone());
         opts.current_version = "0.1.0".to_string();
         opts.disabled_by_env = Some(false);
-        opts.npm_registry_url = "http://127.0.0.1:1/unreachable".to_string();
-        let mgr = UpdateManager::new(opts).expect("manager");
-        assert_eq!(mgr.get_status().state, UpdateLifecycleState::Disabled);
+        opts.default_channel_override = Some(InstallChannel::Npx);
+        opts.npm_registry_url = format!("{base}/npm/latest");
+        let mgr = UpdateManager::new(opts).expect("mgr");
+
+        assert!(!mgr.auto_check_enabled_for_config(Some(&cfg)));
+        assert!(!mgr.auto_check_disabled_by_env());
         assert_eq!(
-            mgr.check_update_manual().await.state,
-            UpdateLifecycleState::Disabled
+            mgr.snapshot_for_config(&cfg).state,
+            UpdateLifecycleState::UpToDate,
+            "config opt-out must NOT force UpdateLifecycleState::Disabled"
         );
 
-        // 2. Re-enable in config, seed cached state, trigger offline error -> cache preserved & backoff active.
+        mgr.check_if_due().await;
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            0,
+            "config opt-out must make 0 automatic background HTTP calls"
+        );
+
+        let manual = mgr.check_update_manual().await;
+        assert_eq!(manual.state, UpdateLifecycleState::Available);
+        assert_eq!(manual.latest_version.as_deref(), Some("0.2.0"));
+        assert_eq!(mgr.manual_cooldown_remaining_secs(), None);
+        assert!(mgr.last_attempt_at_ms().is_some());
+        assert!(!mgr.checking());
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "manual check must remain enabled when only config.check_for_updates == false"
+        );
+
+        // Immediate repeat manual check hits 60s cooldown and exposes remaining seconds for PR 3.
+        let throttled = mgr.check_update_manual().await;
+        assert_eq!(throttled.state, UpdateLifecycleState::Available);
+        assert!(
+            mgr.manual_cooldown_remaining_secs().is_some_and(|s| s > 0),
+            "repeat manual check must expose manual_cooldown_remaining_secs"
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // notify_config_auto_check_changed updates lock-free atomic flag immediately.
+        mgr.notify_config_auto_check_changed(true);
+        assert!(mgr.auto_check_enabled_for_config(None));
+        mgr.notify_config_auto_check_changed(false);
+        assert!(!mgr.auto_check_enabled_for_config(None));
+
+        // Axis 2: env kill-switch -> Disabled, blocks auto + manual + upgrade, 0 HTTP!
+        let mut env_opts = UpdateManagerOptions::for_paths(cfg_path.clone(), data_dir.clone());
+        env_opts.current_version = "0.1.0".to_string();
+        env_opts.disabled_by_env = Some(true);
+        env_opts.default_channel_override = Some(InstallChannel::Npx);
+        env_opts.npm_registry_url = format!("{base}/npm/latest");
+        let env_mgr = Arc::new(UpdateManager::new(env_opts).expect("env mgr"));
+
+        assert!(env_mgr.auto_check_disabled_by_env());
+        assert!(!env_mgr.auto_check_enabled_for_config(None));
+        assert_eq!(env_mgr.get_status().state, UpdateLifecycleState::Disabled);
+        env_mgr.check_if_due().await;
+        assert_eq!(
+            env_mgr.check_update_manual().await.state,
+            UpdateLifecycleState::Disabled
+        );
+        assert_eq!(
+            env_mgr.start_upgrade().await.state,
+            UpdateLifecycleState::Disabled
+        );
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "env kill-switch must make 0 outbound HTTP calls"
+        );
+
+        // Error preserves cached latest_version and checked_at_ms.
         let enabled_cfg = Config {
             check_for_updates: Some(true),
             ..Default::default()
         };
         enabled_cfg.save_secure(&cfg_path).unwrap();
-
         let state_path = update_state_path(&data_dir);
         save_update_state(
             &state_path,
@@ -1758,75 +4034,217 @@ mod tests {
             },
         )
         .unwrap();
-
-        let mut opts2 = UpdateManagerOptions::for_paths(cfg_path, data_dir);
-        opts2.current_version = "0.1.0".to_string();
-        opts2.disabled_by_env = Some(false);
-        opts2.npm_registry_url = "http://127.0.0.1:1/unreachable".to_string();
-        opts2.error_backoff = Duration::from_secs(3600);
-        let mgr2 = UpdateManager::new(opts2).expect("manager2");
-        mgr2.check_if_due().await;
-        let after = mgr2.get_status();
+        let mut err_opts = UpdateManagerOptions::for_paths(cfg_path, data_dir);
+        err_opts.current_version = "0.1.0".to_string();
+        err_opts.disabled_by_env = Some(false);
+        err_opts.default_channel_override = Some(InstallChannel::Npx);
+        err_opts.npm_registry_url = "http://127.0.0.1:1/unreachable".to_string();
+        let err_mgr = UpdateManager::new(err_opts).expect("err mgr");
+        err_mgr.check_if_due().await;
+        let after = err_mgr.get_status();
         assert_eq!(after.state, UpdateLifecycleState::Available);
         assert_eq!(after.latest_version.as_deref(), Some("0.2.0"));
         assert_eq!(after.checked_at_ms, Some(1_000));
+
+        server.abort();
     }
 
-    #[test]
-    fn acknowledge_panel_loaded_clears_converged_upgraded_and_preserves_unconverged() {
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn start_upgrade_guards_idempotency_0600_log_window_b_reconcile_and_dual_clock_timeout() {
+        use std::os::unix::fs::PermissionsExt;
+
         let tmp = TempDir::new().expect("tmp");
         let data_dir = tmp.path().join("data");
         let cfg_path = tmp.path().join("config.json");
-        let state_path = update_state_path(&data_dir);
+        let fake_npx = tmp.path().join("fake-npx");
+        let marker = tmp.path().join("argv.txt");
 
-        // 1. Post-execve converged binary (current_version >= target_version):
-        //    starts in Upgraded, transitions to UpToDate after acknowledge_panel_loaded().
-        let upgrading_state = UpdateState {
-            checked_at_ms: Some(now_epoch_ms()),
-            latest_version: Some("0.2.0".to_string()),
-            last_upgrade: Some(LastUpgradeRecord {
-                target_version: "0.2.0".to_string(),
-                started_at_ms: now_epoch_ms().saturating_sub(5_000),
-                finished_at_ms: None,
-                outcome: UpgradeOutcome::Upgrading,
-                error: None,
-            }),
-            ..UpdateState::new(InstallChannel::Npx)
-        };
-        save_update_state(&state_path, &upgrading_state).unwrap();
+        let script = format!(
+            "#!/bin/sh\nprintf '%s\\n' \"$@\" > '{}'\nsleep 0.25\necho 'upgrade ok'\nexit 0\n",
+            marker.display()
+        );
+        fs::write(&fake_npx, script).unwrap();
+        fs::set_permissions(&fake_npx, fs::Permissions::from_mode(0o755)).unwrap();
 
-        let mut opts = UpdateManagerOptions::for_paths(cfg_path.clone(), data_dir.clone());
-        opts.current_version = "0.2.0".to_string();
-        opts.disabled_by_env = Some(false);
-        opts.executable_override = Some(Some(PathBuf::from("/usr/local/bin/npx")));
+        // 1. Refuse cleanly when latest_version == None (no bogus LastUpgradeRecord written).
+        let mut opts_none = UpdateManagerOptions::for_paths(cfg_path.clone(), data_dir.clone());
+        opts_none.current_version = "0.1.0".to_string();
+        opts_none.disabled_by_env = Some(false);
+        opts_none.default_channel_override = Some(InstallChannel::Npx);
+        opts_none.executable_override = Some(Some(fake_npx.clone()));
+        let mgr_none = Arc::new(UpdateManager::new(opts_none).expect("mgr_none"));
+        let refused_none = mgr_none.start_upgrade().await;
+        assert_eq!(refused_none.state, UpdateLifecycleState::UpToDate);
+        assert!(refused_none.error.is_some());
+        assert!(
+            load_update_state(&update_state_path(&data_dir))
+                .unwrap()
+                .is_none(),
+            "refusing latest_version==None must not persist bogus LastUpgradeRecord"
+        );
 
-        let mgr = UpdateManager::new(opts).expect("manager");
-        assert_eq!(mgr.get_status().state, UpdateLifecycleState::Upgraded);
-        mgr.acknowledge_panel_loaded();
-        assert_eq!(mgr.get_status().state, UpdateLifecycleState::UpToDate);
-
-        // 2. Unconverged binary (Windows-like current_version < target_version with
-        //    reconciled_upgraded = true): acknowledge_panel_loaded() preserves Upgraded.
-        let mut win_opts = UpdateManagerOptions::for_paths(cfg_path, data_dir);
-        win_opts.current_version = "0.1.0".to_string();
-        win_opts.disabled_by_env = Some(false);
-        win_opts.executable_override = Some(Some(PathBuf::from("/usr/local/bin/npx")));
-
-        let win_mgr = UpdateManager::new(win_opts).expect("win manager");
-        {
-            let mut inner = win_mgr.inner.write().unwrap();
-            inner.reconciled_upgraded = true;
-            inner.state.latest_version = Some("0.2.0".to_string());
-            inner.state.last_upgrade = Some(LastUpgradeRecord {
-                target_version: "0.2.0".to_string(),
-                started_at_ms: now_epoch_ms().saturating_sub(5_000),
-                finished_at_ms: Some(now_epoch_ms()),
-                outcome: UpgradeOutcome::Succeeded,
-                error: None,
-            });
+        // 2. Refuse cleanly for Direct / Local channels.
+        for non_one_click in [InstallChannel::Direct, InstallChannel::Local] {
+            let mut opts_ch = UpdateManagerOptions::for_paths(cfg_path.clone(), data_dir.clone());
+            opts_ch.current_version = "0.1.0".to_string();
+            opts_ch.disabled_by_env = Some(false);
+            opts_ch.default_channel_override = Some(non_one_click);
+            opts_ch.executable_override = Some(Some(fake_npx.clone()));
+            let mgr_ch = Arc::new(UpdateManager::new(opts_ch).expect("mgr_ch"));
+            {
+                let mut inner = mgr_ch.inner.write().unwrap();
+                inner.state.latest_version = Some("0.2.0".to_string());
+            }
+            let refused = mgr_ch.start_upgrade().await;
+            assert!(!refused.can_one_click_upgrade);
+            assert_eq!(refused.state, UpdateLifecycleState::Available);
+            assert!(refused.error.is_some());
         }
-        assert_eq!(win_mgr.get_status().state, UpdateLifecycleState::Upgraded);
-        win_mgr.acknowledge_panel_loaded();
-        assert_eq!(win_mgr.get_status().state, UpdateLifecycleState::Upgraded);
+
+        // 3. Valid upgrade with newer latest_version: idempotent, writes 0600 log + start_token lock,
+        //    and Window B fast-reconciles from Upgrading -> Upgraded!
+        let now_ms = SystemClock::new().wall_now_ms();
+        save_update_state(
+            &update_state_path(&data_dir),
+            &UpdateState {
+                checked_at_ms: Some(now_ms),
+                next_due_at_ms: Some(now_ms + 3_600 * 1_000),
+                latest_version: Some("0.2.0".to_string()),
+                ..UpdateState::new(InstallChannel::Npx)
+            },
+        )
+        .unwrap();
+
+        let hermetic_fetcher = Arc::new(MockFetcher::new(vec![]));
+        let mut opts_a = UpdateManagerOptions::for_paths(cfg_path.clone(), data_dir.clone());
+        opts_a.current_version = "0.1.0".to_string();
+        opts_a.disabled_by_env = Some(false);
+        opts_a.executable_override = Some(Some(fake_npx.clone()));
+        opts_a.upgrade_timeout = Duration::from_secs(10);
+        opts_a.fetcher = Some(hermetic_fetcher.clone());
+        let mgr_a = Arc::new(UpdateManager::new(opts_a).expect("mgr_a"));
+
+        let mut opts_b = UpdateManagerOptions::for_paths(cfg_path.clone(), data_dir.clone());
+        opts_b.current_version = "0.1.0".to_string();
+        opts_b.disabled_by_env = Some(false);
+        opts_b.executable_override = Some(Some(fake_npx.clone()));
+        opts_b.startup_delay = Duration::ZERO;
+        opts_b.window_b_reconcile_interval = Duration::from_millis(40);
+        opts_b.fetcher = Some(hermetic_fetcher.clone());
+        let mgr_b = Arc::new(UpdateManager::new(opts_b).expect("mgr_b"));
+        let (tx_b, rx_b) = tokio::sync::watch::channel(false);
+        let bg_b = mgr_b.spawn_background_loop(rx_b);
+
+        let first = mgr_a.start_upgrade().await;
+        assert_eq!(first.state, UpdateLifecycleState::Upgrading);
+
+        // Lock must record OS start_token on Unix.
+        if let Some(lock) = read_upgrade_lock(&data_dir.join(UPGRADE_LOCK_FILENAME)) {
+            assert!(
+                lock.start_token.is_some(),
+                "upgrade.lock must populate start_token on Unix"
+            );
+        }
+
+        // Second call on Window A is idempotent.
+        assert_eq!(
+            mgr_a.start_upgrade().await.state,
+            UpdateLifecycleState::Upgrading
+        );
+
+        // Window B clicks start_upgrade while Window A is running -> sees active lock -> Upgrading,
+        // then fast-reconciles to Upgraded once Window A finishes (never wedges!).
+        assert_eq!(
+            mgr_b.start_upgrade().await.state,
+            UpdateLifecycleState::Upgrading
+        );
+
+        for _ in 0..120 {
+            if mgr_a.get_status().state == UpdateLifecycleState::Upgraded
+                && mgr_b.get_status().state == UpdateLifecycleState::Upgraded
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        assert_eq!(
+            hermetic_fetcher.call_count(),
+            0,
+            "fresh cache must make 0 background fetches during upgrade test"
+        );
+        assert_eq!(mgr_a.get_status().state, UpdateLifecycleState::Upgraded);
+        assert_eq!(
+            mgr_b.get_status().state,
+            UpdateLifecycleState::Upgraded,
+            "Window B must fast-reconcile out of Upgrading once Window A completes"
+        );
+        assert!(!data_dir.join(UPGRADE_LOCK_FILENAME).exists());
+
+        let log_path = data_dir.join(UPGRADE_LOG_FILENAME);
+        let log_mode = fs::metadata(&log_path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(log_mode, 0o600);
+        assert!(
+            fs::read_to_string(&log_path)
+                .unwrap()
+                .contains("upgrade ok")
+        );
+        assert_eq!(
+            fs::read_to_string(&marker).unwrap(),
+            "-y\nagy-companion@latest\ninstall\n--channel\nnpx\n"
+        );
+
+        let _ = tx_b.send(true);
+        let _ = bg_b.await;
+
+        // 4. Dual-clock upgrade waiter wall-clock ceiling (30m simulated via FakeClock):
+        //    even while mono budget (180s) has not elapsed, jumping wall clock past ceiling reaps child!
+        let sleep_npx = tmp.path().join("sleep-npx");
+        fs::write(&sleep_npx, "#!/bin/sh\nsleep 30\n").unwrap();
+        fs::set_permissions(&sleep_npx, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let data_dir2 = tmp.path().join("data-timeout");
+        save_update_state(
+            &update_state_path(&data_dir2),
+            &UpdateState {
+                checked_at_ms: Some(T0),
+                latest_version: Some("0.2.0".to_string()),
+                ..UpdateState::new(InstallChannel::Npx)
+            },
+        )
+        .unwrap();
+        let clock = Arc::new(FakeClock::new(T0));
+        let mut opts_t = UpdateManagerOptions::for_paths(cfg_path, data_dir2);
+        opts_t.current_version = "0.1.0".to_string();
+        opts_t.disabled_by_env = Some(false);
+        opts_t.executable_override = Some(Some(sleep_npx));
+        opts_t.upgrade_timeout = Duration::from_secs(180);
+        opts_t.upgrade_hard_wall_timeout = Duration::from_secs(30 * 60);
+        opts_t.clock = Some(clock.clone());
+        let mgr_t = Arc::new(UpdateManager::new(opts_t).expect("mgr_t"));
+
+        assert_eq!(
+            mgr_t.start_upgrade().await.state,
+            UpdateLifecycleState::Upgrading
+        );
+        // Simulate overnight Unix sleep (+31m wall, 0s mono) -> dual-clock waiter reaps child!
+        clock.sleep_unix(Duration::from_secs(31 * 60));
+
+        for _ in 0..40 {
+            if mgr_t.get_status().state == UpdateLifecycleState::Failed {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+        let timed_out = mgr_t.get_status();
+        assert_eq!(timed_out.state, UpdateLifecycleState::Failed);
+        assert!(
+            timed_out
+                .error
+                .as_deref()
+                .is_some_and(|e| e.contains("wall-clock")),
+            "expected wall-clock timeout error, got {:?}",
+            timed_out.error
+        );
     }
 }

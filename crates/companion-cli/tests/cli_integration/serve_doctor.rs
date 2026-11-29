@@ -983,25 +983,33 @@ fn doctor_offline_update_status_reports_channel_and_cached_update() {
         "{c_missing}"
     );
 
-    // 2. Cached newer stable version on uvx -> reports update available + uvx fallback command.
+    // 2. Cached newer stable version on uvx -> non-critical Warn (exit 0 unaffected) + uvx fallback
+    //    command + checked age + auto-check status + last_check_error.
     let state_path = update_state_path(&xdg_data.join("agy-companion"));
     save_update_state(
         &state_path,
         &UpdateState {
             checked_at_ms: Some(1_760_000_000_000),
             latest_version: Some("99.0.0".to_string()),
+            last_check_error: Some("dns timeout".to_string()),
             ..UpdateState::new(InstallChannel::Uvx)
         },
     )
     .expect("save state");
     let c_avail = run_doctor_json();
-    assert_eq!(c_avail["status"], "info");
+    assert_eq!(c_avail["status"], "warn");
     assert_eq!(c_avail["critical"], false);
     let msg_avail = c_avail["message"].as_str().unwrap();
     assert!(msg_avail.contains("uvx"), "{msg_avail}");
+    assert!(msg_avail.contains("auto-check: on"), "{msg_avail}");
+    assert!(msg_avail.contains("checked "), "{msg_avail}");
     assert!(msg_avail.contains("99.0.0"), "{msg_avail}");
     assert!(
         msg_avail.contains("uvx --refresh agy-companion install"),
+        "{msg_avail}"
+    );
+    assert!(
+        msg_avail.contains("last check error: dns timeout"),
         "{msg_avail}"
     );
 
