@@ -1510,6 +1510,7 @@ mod tests {
         let ui_opts = UiServerOptions {
             ui_html_source: UiHtmlSource::Fixed(None),
             env_api_key_fallback: false,
+            probe_timeout: std::time::Duration::from_millis(100),
             integration_options_override: Some(IntegrationOptions {
                 shell: None,
                 rc_file: Some(tmp.path().join(".zlogin")),
@@ -1742,6 +1743,7 @@ mod tests {
         let ui_opts = UiServerOptions {
             ui_html_source: UiHtmlSource::Fixed(None),
             env_api_key_fallback: false,
+            probe_timeout: std::time::Duration::from_millis(100),
             integration_options_override: Some(IntegrationOptions {
                 shell: None,
                 rc_file: Some(tmp.path().join(".zlogin")),
@@ -1876,6 +1878,7 @@ mod tests {
         let ui_opts = UiServerOptions {
             ui_html_source: UiHtmlSource::Fixed(None),
             env_api_key_fallback: false,
+            probe_timeout: std::time::Duration::from_millis(100),
             integration_options_override: Some(IntegrationOptions {
                 shell: None,
                 rc_file: Some(tmp.path().join(".zlogin")),
@@ -2043,6 +2046,7 @@ mod tests {
         let env_ui_opts = UiServerOptions {
             ui_html_source: UiHtmlSource::Fixed(None),
             env_api_key_fallback: false,
+            probe_timeout: std::time::Duration::from_millis(100),
             integration_options_override: Some(IntegrationOptions {
                 shell: None,
                 rc_file: Some(tmp.path().join(".zlogin")),
@@ -2138,6 +2142,18 @@ mod tests {
         let cfg_path = tmp.path().join("config.json");
         let data_dir = tmp.path().join("data");
 
+        // Bind and drop an ephemeral loopback port so get_settings never probes :24141 and
+        // stays fast and hermetic across Windows TCP SYN-retransmit semantics.
+        let closed_port = {
+            let l = TcpListener::bind("127.0.0.1:0").await.expect("bind closed");
+            l.local_addr().expect("closed addr").port()
+        };
+        let mut isolated_cfg = Config::default();
+        isolated_cfg.proxy.port = std::num::NonZeroU16::new(closed_port).expect("non-zero");
+        isolated_cfg
+            .save_secure(&cfg_path)
+            .expect("save isolated cfg");
+
         // Seed a persisted TransientOffline backoff so Startup does 0 fetches and enters the
         // main select! loop immediately, while UiOnline ({ wake: true, online: true }) clears
         // the offline cooldown and triggers the gated fetch asynchronously.
@@ -2193,6 +2209,7 @@ mod tests {
         let ui_opts = UiServerOptions {
             ui_html_source: UiHtmlSource::Fixed(None),
             env_api_key_fallback: false,
+            probe_timeout: std::time::Duration::from_millis(100),
             integration_options_override: Some(IntegrationOptions {
                 shell: None,
                 rc_file: Some(tmp.path().join(".zlogin")),
@@ -2248,9 +2265,10 @@ mod tests {
         }
 
         // 2. POST /_api/get_settings { wake: true, online: true } returns 200 immediately
-        // without waiting on the gated upstream fetcher, and nudges the background loop.
+        // without waiting on the gated upstream fetcher (which blocks indefinitely until
+        // `release.notify_one()`), and nudges the background loop.
         let wake_settings = tokio::time::timeout(
-            Duration::from_secs(1),
+            Duration::from_secs(5),
             client
                 .post(format!("http://{addr}/_api/get_settings"))
                 .header(SIDECAR_TOKEN_HEADER, token)
@@ -2268,7 +2286,7 @@ mod tests {
         assert_eq!(ws_json["update"]["check_error"], "offline");
 
         // Wait until the nudged background fetcher is in-flight.
-        tokio::time::timeout(Duration::from_secs(2), started.notified())
+        tokio::time::timeout(Duration::from_secs(5), started.notified())
             .await
             .expect("background fetcher must start after wake nudge");
         assert_eq!(hits.load(Ordering::SeqCst), 1);
@@ -2277,7 +2295,7 @@ mod tests {
         // return 200 immediately and report checking == true.
         for body in ["", "{}", r#"{"wake":true}"#] {
             let resp = tokio::time::timeout(
-                Duration::from_secs(1),
+                Duration::from_secs(5),
                 client
                     .post(format!("http://{addr}/_api/get_update_status"))
                     .header(SIDECAR_TOKEN_HEADER, token)
