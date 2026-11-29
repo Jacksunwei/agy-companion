@@ -37,16 +37,22 @@ impl InstallChannel {
         }
     }
 
+    pub const fn preferred_upgrade_runners(self) -> &'static [Self] {
+        match self {
+            Self::Npx => &[Self::Npx],
+            Self::Uvx => &[Self::Uvx],
+            Self::Direct | Self::Local => &[Self::Npx, Self::Uvx],
+        }
+    }
+
     pub const fn supports_one_click(self) -> bool {
-        matches!(self, Self::Npx | Self::Uvx)
+        !self.preferred_upgrade_runners().is_empty()
     }
 
     pub const fn fallback_command(self) -> &'static str {
         match self {
-            Self::Npx => "npx -y agy-companion@latest install",
+            Self::Npx | Self::Direct | Self::Local => "npx -y agy-companion@latest install",
             Self::Uvx => "uvx --refresh agy-companion install",
-            Self::Direct => "https://github.com/Jacksunwei/agy-companion/releases/latest",
-            Self::Local => "git pull && ./scripts/dev-install.sh",
         }
     }
 }
@@ -727,10 +733,27 @@ mod tests {
         assert_eq!(InstallChannel::Direct.to_string(), "direct");
         assert_eq!(InstallChannel::Local.to_string(), "local");
 
+        assert_eq!(
+            InstallChannel::Npx.preferred_upgrade_runners(),
+            &[InstallChannel::Npx]
+        );
+        assert_eq!(
+            InstallChannel::Uvx.preferred_upgrade_runners(),
+            &[InstallChannel::Uvx]
+        );
+        assert_eq!(
+            InstallChannel::Direct.preferred_upgrade_runners(),
+            &[InstallChannel::Npx, InstallChannel::Uvx]
+        );
+        assert_eq!(
+            InstallChannel::Local.preferred_upgrade_runners(),
+            &[InstallChannel::Npx, InstallChannel::Uvx]
+        );
+
         assert!(InstallChannel::Npx.supports_one_click());
         assert!(InstallChannel::Uvx.supports_one_click());
-        assert!(!InstallChannel::Direct.supports_one_click());
-        assert!(!InstallChannel::Local.supports_one_click());
+        assert!(InstallChannel::Direct.supports_one_click());
+        assert!(InstallChannel::Local.supports_one_click());
 
         assert_eq!(
             InstallChannel::Npx.fallback_command(),
@@ -742,11 +765,11 @@ mod tests {
         );
         assert_eq!(
             InstallChannel::Direct.fallback_command(),
-            "https://github.com/Jacksunwei/agy-companion/releases/latest"
+            "npx -y agy-companion@latest install"
         );
         assert_eq!(
             InstallChannel::Local.fallback_command(),
-            "git pull && ./scripts/dev-install.sh"
+            "npx -y agy-companion@latest install"
         );
 
         assert_eq!(

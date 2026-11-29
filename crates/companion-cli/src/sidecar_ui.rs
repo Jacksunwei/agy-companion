@@ -2186,6 +2186,7 @@ mod tests {
         upd_opts.current_version = "0.1.0".to_string();
         upd_opts.disabled_by_env = Some(false);
         upd_opts.default_channel_override = Some(InstallChannel::Direct);
+        upd_opts.executable_override = Some(None);
         upd_opts.startup_delay = Duration::ZERO;
         upd_opts.heartbeat_interval = Duration::from_secs(3600);
         upd_opts.jitter_mode = JitterMode::FixedPermyriad(0);
