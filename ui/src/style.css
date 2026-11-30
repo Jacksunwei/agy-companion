@@ -1717,6 +1717,74 @@ input {
   white-space: nowrap;
 }
 
+.codex-limit {
+  margin-top: 7px;
+}
+
+.codex-limit-meta,
+.codex-limit-detail {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 2px 8px;
+}
+
+.codex-limit-meta {
+  justify-content: space-between;
+  font-size: 0.75rem;
+}
+
+.codex-limit-name,
+.codex-limit-detail strong {
+  color: var(--fg);
+  font-weight: 600;
+}
+
+.codex-limit-detail,
+.codex-limit-note {
+  color: var(--fg-2);
+  font-size: 0.71875rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.codex-limit-note {
+  margin: 6px 0 0;
+}
+
+.codex-limit-bar {
+  display: block;
+  width: 100%;
+  height: 5px;
+  margin-top: 4px;
+  accent-color: var(--brand);
+}
+
+.codex-limit-bar[aria-describedby] {
+  accent-color: var(--fg-3);
+}
+
+@media (forced-colors: none) {
+  .codex-limit-bar {
+    appearance: none;
+    border: 0;
+    border-radius: 999px;
+    overflow: hidden;
+  }
+
+  .codex-limit-bar::-webkit-progress-bar {
+    background: var(--surface-2);
+  }
+
+  .codex-limit-bar::-webkit-progress-value {
+    background: var(--brand);
+    border-radius: 999px;
+  }
+
+  .codex-limit-bar[aria-describedby]::-webkit-progress-value {
+    background: var(--fg-3);
+  }
+}
+
 .codex-pending {
   margin-top: 6px;
 }

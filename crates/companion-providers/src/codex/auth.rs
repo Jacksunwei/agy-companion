@@ -16,7 +16,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{SecondsFormat, Utc};
 use companion_core::{
     AUTH_SCHEMA_VERSION, AuthStore, CodexAuthMode, CodexCredentials, CodexRefreshLock,
-    SecretString, validate_upstream_url,
+    CodexSignInBinding, SecretString, validate_upstream_url,
 };
 use ring::digest;
 use serde::Deserialize;
@@ -580,6 +580,7 @@ impl CodexAuthManager {
             .map_err(|err| ProviderError::AuthStore(err.to_string()))?;
         let still_same_credentials = latest.as_ref().is_some_and(|c| {
             c.account_id == current.account_id
+                && c.quota_binding == current.quota_binding
                 && c.refresh_token == current.refresh_token
                 && c.access_token == current.access_token
         });
@@ -1471,6 +1472,10 @@ fn build_credentials_from_token_response(
         },
     };
 
+    let quota_binding = previous
+        .filter(|p| p.account_id == account_id)
+        .and_then(|p| p.quota_binding)
+        .unwrap_or_else(CodexSignInBinding::new_random);
     let creds = CodexCredentials {
         schema_version: AUTH_SCHEMA_VERSION,
         auth_mode: CodexAuthMode::ChatGptOAuth,
@@ -1482,6 +1487,7 @@ fn build_credentials_from_token_response(
         plan_type,
         email_hint,
         last_refresh_utc: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+        quota_binding: Some(quota_binding),
     };
     creds
         .validate()
@@ -1693,6 +1699,47 @@ mod tests {
                 "expected issuer rejected: {bad_issuer}"
             );
         }
+    }
+
+    #[test]
+    fn quota_binding_tracks_explicit_sign_in_and_survives_same_account_refresh() {
+        let exchange = |account: &str, previous: Option<&CodexCredentials>| {
+            build_credentials_from_token_response(
+                OAuthTokenResponse {
+                    access_token: make_test_jwt(&json!({"chatgpt_account_id": account})),
+                    refresh_token: Some("synthetic-refresh-token".to_string()),
+                    id_token: None,
+                    expires_in: Some(3600),
+                },
+                previous,
+                1_800_000_000_000,
+            )
+            .unwrap()
+        };
+        let signed_in = exchange("acct_synthetic_a", None);
+        let first_binding = signed_in.quota_binding.unwrap();
+        assert_eq!(
+            exchange("acct_synthetic_a", Some(&signed_in)).quota_binding,
+            Some(first_binding)
+        );
+        assert_ne!(
+            exchange("acct_synthetic_a", None).quota_binding.unwrap(),
+            first_binding
+        );
+        assert_ne!(
+            exchange("acct_synthetic_b", Some(&signed_in))
+                .quota_binding
+                .unwrap(),
+            first_binding
+        );
+
+        let mut legacy = signed_in;
+        legacy.quota_binding = None;
+        assert!(
+            exchange("acct_synthetic_a", Some(&legacy))
+                .quota_binding
+                .is_some()
+        );
     }
 
     #[test]
@@ -2002,6 +2049,7 @@ mod tests {
             plan_type: Some("plus".to_string()),
             email_hint: Some("e***@example.com".to_string()),
             last_refresh_utc: "2026-11-26T22:00:00Z".to_string(),
+            quota_binding: None,
         };
         let store = Arc::new(MemoryAuthStore::with_codex_credentials(existing.clone()));
         let manager = CodexAuthManager::with_options(
@@ -2349,6 +2397,7 @@ mod tests {
             plan_type: Some("pro".to_string()),
             email_hint: Some("j***@example.com".to_string()),
             last_refresh_utc: "2026-11-26T22:00:00Z".to_string(),
+            quota_binding: None,
         };
         store1.save_codex(&fresh_creds).unwrap();
         let fast = mgr1.valid_credentials(false).await.unwrap();
@@ -2821,6 +2870,7 @@ mod tests {
             plan_type: Some("pro".to_string()),
             email_hint: Some("a***@example.com".to_string()),
             last_refresh_utc: "2026-11-26T22:00:00Z".to_string(),
+            quota_binding: None,
         };
 
         // (a) disconnect() called mid-refresh returns promptly without deadlock,

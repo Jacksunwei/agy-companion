@@ -19,6 +19,7 @@ use futures_util::Stream;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub use codex::CodexQuotaPublisher;
 pub use codex::auth::{
     CODEX_CALLBACK_PATH, CODEX_CALLBACK_PORT, CODEX_OAUTH_CLIENT_ID, CODEX_OAUTH_ORIGINATOR,
     CODEX_OAUTH_SCOPES, CodexAuth, CodexAuthManager, CodexAuthOptions, CodexLoginStart,

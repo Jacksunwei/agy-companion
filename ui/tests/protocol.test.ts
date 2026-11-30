@@ -32,6 +32,30 @@ function cloneJson<T>(value: T): T {
 }
 
 describe("golden wire fixtures (Rust <-> TS parity)", () => {
+  it("parses the authenticated Settings Codex quota projection, including a missing reset", () => {
+    const active = loadFixture("settings_snapshot_active.json") as {
+      config: { providers: { codex: { authenticated: boolean } } };
+    };
+    assert.equal(parseSettingsSnapshot(active)?.codex_usage_limits, null);
+    active.config.providers.codex.authenticated = true;
+    const parsed = parseSettingsSnapshot({
+      ...active,
+      codex_usage_limits: loadFixture("settings_codex_usage_limits.json"),
+    });
+    assert.deepEqual(parsed?.codex_usage_limits, {
+      five_hour: {
+        used_percent: 37.5,
+        resets_at: 1_747_310_400,
+        observed_at_ms: 1_747_299_990_000,
+      },
+      weekly: {
+        used_percent: 72.25,
+        resets_at: null,
+        observed_at_ms: 1_747_299_900_000,
+      },
+    });
+  });
+
   it("parses settings_snapshot_active.json with RSS, account_plan, mixed calls, and strips Rust-only cloudcode", () => {
     const raw = loadFixture("settings_snapshot_active.json");
     const parsed = parseSettingsSnapshot(raw);

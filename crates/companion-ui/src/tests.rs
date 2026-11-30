@@ -856,6 +856,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
         supported_models: curated_model_presets(),
         supported_codex_models: curated_codex_model_presets(),
         codex_login_pending: false,
+        codex_usage_limits: None,
         platform: HostPlatform::Macos,
         account_plan: AccountPlanStatus {
             mode: AccountPlanMode::Auto,
@@ -875,6 +876,20 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
     assert_eq!(
         serde_json::from_str::<SettingsSnapshot>(ACTIVE_FIXTURE).expect("roundtrip active"),
         active_snapshot
+    );
+
+    // 1a. Optional quota payload: reuse the active snapshot without changing signed-out consumers.
+    let mut with_quota = expected_active.clone();
+    with_quota["config"]["providers"]["codex"]["authenticated"] = json!(true);
+    with_quota["codex_usage_limits"] = serde_json::from_str(include_str!(
+        "../../../ui/tests/fixtures/settings_codex_usage_limits.json"
+    ))
+    .expect("parse Codex quota fixture");
+    let snapshot_with_quota: SettingsSnapshot =
+        serde_json::from_value(with_quota.clone()).expect("deserialize quota snapshot");
+    assert_eq!(
+        serde_json::to_value(snapshot_with_quota).expect("serialize quota snapshot"),
+        with_quota
     );
 
     // 2. settings_snapshot_day0_offline.json
@@ -912,6 +927,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
         supported_models: curated_model_presets(),
         supported_codex_models: curated_codex_model_presets(),
         codex_login_pending: false,
+        codex_usage_limits: None,
         platform: HostPlatform::Macos,
         account_plan: AccountPlanStatus::from_config_and_stats(&CloudCodeUpstream::Auto, None),
         proxy_rss_bytes: None,
@@ -1577,6 +1593,131 @@ async fn save_settings_rolls_back_gemini_auth_when_config_save_fails_on_read_onl
     drop(_restore_guard);
 }
 
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn settings_only_projects_limits_for_the_active_trusted_codex_sign_in() {
+    use companion_core::codex_quota::CodexQuotaStore;
+    use companion_core::{
+        AUTH_SCHEMA_VERSION, CodexAuthMode, CodexCredentials, CodexRateLimitObservation,
+        CodexRateLimitsSnapshot, CodexSignInBinding, SecretString,
+    };
+    use companion_providers::{CodexAuthManager, CodexAuthOptions};
+
+    let tmp = TempDir::new().expect("tmp");
+    let cfg_path = tmp.path().join("config.json");
+    let usage_dir = tmp.path().join("usage");
+    let mut cfg = config_with_port(free_closed_port().await);
+    cfg.usage_dir = Some(usage_dir.clone());
+    cfg.save_secure(&cfg_path).expect("save config");
+    let auth_store: Arc<dyn AuthStore> =
+        Arc::new(FileAuthStore::for_config_path(&cfg_path).expect("file auth store"));
+    let codex_auth = Arc::new(
+        CodexAuthManager::with_options(
+            Arc::clone(&auth_store),
+            CodexAuthOptions {
+                callback_bind_port: 0,
+                ..CodexAuthOptions::default()
+            },
+        )
+        .expect("auth manager"),
+    );
+    let server = isolated_ui_server_with(&tmp, cfg_path.clone(), |opts| {
+        opts.auth_store_override = Some(Arc::clone(&auth_store));
+        opts.codex_auth_override = Some(Arc::clone(&codex_auth));
+    });
+    let binding = CodexSignInBinding::new_random();
+    let mut creds = CodexCredentials {
+        schema_version: AUTH_SCHEMA_VERSION,
+        auth_mode: CodexAuthMode::ChatGptOAuth,
+        access_token: SecretString::new("synthetic-access"),
+        refresh_token: SecretString::new("synthetic-refresh"),
+        id_token: None,
+        account_id: "synthetic-account".to_string(),
+        expires_at_ms: 4_102_444_800_000,
+        plan_type: None,
+        email_hint: None,
+        last_refresh_utc: "2025-05-15T12:00:00Z".to_string(),
+        quota_binding: Some(binding),
+    };
+    let get = || async {
+        let snapshot = server.get_settings_snapshot(None).await.expect("snapshot");
+        let wire = serde_json::to_value(snapshot).expect("wire JSON");
+        assert!(
+            wire["config"]["providers"]["codex"]
+                .get("quota_binding")
+                .is_none()
+        );
+        wire
+    };
+    auth_store.save_codex(&creds).expect("save first sign-in");
+    assert!(get().await.get("codex_usage_limits").is_none());
+    assert!(!usage_dir.exists(), "a cache miss must not create storage");
+    let expected: Value = serde_json::from_str(include_str!(
+        "../../../ui/tests/fixtures/settings_codex_usage_limits.json"
+    ))
+    .expect("quota fixture");
+    let limits: CodexRateLimitsSnapshot = serde_json::from_value(expected.clone()).expect("limits");
+    CodexQuotaStore::new(&usage_dir)
+        .expect("quota store")
+        .start_writer()
+        .expect("writer")
+        .record(&CodexRateLimitObservation {
+            binding,
+            dispatch_seq: 1,
+            limits,
+        })
+        .expect("seed quota");
+
+    assert_eq!(get().await["codex_usage_limits"], expected);
+    server.start_codex_login().await.expect("pending login");
+    let pending = get().await;
+    assert_eq!(pending["codex_login_pending"], true);
+    assert!(pending.get("codex_usage_limits").is_none());
+    let canceled = server
+        .cancel_codex_login_snapshot(None)
+        .await
+        .expect("cancel login");
+    assert_eq!(
+        serde_json::to_value(canceled).expect("wire JSON")["codex_usage_limits"],
+        expected
+    );
+
+    let default_backend = cfg.providers.codex.base_url.clone();
+    cfg.providers.codex.base_url = "https://example.com/codex".to_string();
+    cfg.save_secure(&cfg_path).expect("save custom backend");
+    assert!(get().await.get("codex_usage_limits").is_none());
+    cfg.providers.codex.base_url = default_backend;
+    cfg.save_secure(&cfg_path).expect("restore default backend");
+
+    let expiry = creds.expires_at_ms;
+    creds.expires_at_ms = 1;
+    auth_store.save_codex(&creds).expect("save expired sign-in");
+    assert!(get().await.get("codex_usage_limits").is_none());
+    creds.expires_at_ms = expiry;
+
+    let signed_out = server
+        .disconnect_codex_snapshot(None)
+        .await
+        .expect("sign out");
+    assert!(!signed_out.config.providers.codex.authenticated);
+    assert!(
+        serde_json::to_value(signed_out)
+            .expect("wire JSON")
+            .get("codex_usage_limits")
+            .is_none()
+    );
+    creds.quota_binding = Some(CodexSignInBinding::new_random());
+    auth_store
+        .save_codex(&creds)
+        .expect("sign in again to the same account");
+    let new_sign_in = get().await;
+    assert_eq!(
+        new_sign_in["config"]["providers"]["codex"]["authenticated"],
+        true
+    );
+    assert!(new_sign_in.get("codex_usage_limits").is_none());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn get_settings_reflects_redacted_codex_auth_and_fails_closed_on_corrupt_or_symlink() {
     use companion_core::{
@@ -1603,6 +1744,7 @@ async fn get_settings_reflects_redacted_codex_auth_and_fails_closed_on_corrupt_o
         plan_type: Some("pro".to_string()),
         email_hint: Some("j***@example.com".to_string()),
         last_refresh_utc: "2026-11-26T22:00:00Z".to_string(),
+        quota_binding: None,
     };
     auth_store.save_codex(&creds).expect("save codex creds");
 

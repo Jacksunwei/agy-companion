@@ -8,7 +8,7 @@ use companion_core::{
     GEMINI_AUTH_FILENAME, GeminiCredentials, MAX_AUTH_FILE_BYTES, MAX_CONFIG_FILE_BYTES,
     RejectedReason, inspect_auth_file_stamp, read_verified_auth_bytes_for_stamp, validate_path,
 };
-use companion_providers::CodexAuth;
+use companion_providers::{CodexAuth, CodexQuotaPublisher};
 
 use crate::{ActiveProvider, ProxyError, build_active_provider};
 
@@ -238,6 +238,7 @@ pub(crate) struct HotReloadProvider {
     codex_auth: Arc<dyn CodexAuth>,
     auth_dir: Option<PathBuf>,
     env_fallback: bool,
+    codex_quota_publisher: Option<CodexQuotaPublisher>,
     inner: RwLock<HotReloadInner>,
     reload_lock: tokio::sync::Mutex<()>,
 }
@@ -267,6 +268,7 @@ impl HotReloadProvider {
         initial_codex_creds: Option<CodexCredentials>,
         active: ActiveProvider,
         env_fallback: bool,
+        codex_quota_publisher: Option<CodexQuotaPublisher>,
     ) -> Result<Self, ProxyError> {
         validate_path(&config_path)?;
         let config_stamp = inspect_file_stamp(&config_path);
@@ -338,6 +340,7 @@ impl HotReloadProvider {
             codex_auth,
             auth_dir,
             env_fallback,
+            codex_quota_publisher,
             inner: RwLock::new(HotReloadInner {
                 active,
                 config_state: WatchedFileState::new(initial_config, config_stamp, config_raw_bytes),
@@ -484,6 +487,7 @@ impl HotReloadProvider {
         let reload_auth_store = Arc::clone(&self.auth_store);
         let reload_codex_auth = Arc::clone(&self.codex_auth);
         let env_fallback = self.env_fallback;
+        let codex_quota_publisher = self.codex_quota_publisher.clone();
         let outcome = match tokio::task::spawn_blocking(move || {
             evaluate_reload(
                 reload_config_path,
@@ -491,6 +495,7 @@ impl HotReloadProvider {
                 reload_auth_store,
                 reload_codex_auth,
                 env_fallback,
+                codex_quota_publisher.as_ref(),
                 baseline,
             )
         })
@@ -713,6 +718,7 @@ fn evaluate_reload(
     auth_store: Arc<dyn AuthStore>,
     codex_auth: Arc<dyn CodexAuth>,
     env_fallback: bool,
+    codex_quota_publisher: Option<&CodexQuotaPublisher>,
     baseline: ReloadBaseline,
 ) -> CombinedReloadOutcome {
     let cfg_stamp = inspect_file_stamp(&config_path);
@@ -799,6 +805,7 @@ fn evaluate_reload(
             effective_codex_creds.is_some(),
             &codex_auth,
             env_fallback,
+            codex_quota_publisher,
             Some(&baseline.active),
         ) {
             Ok(active) => Some(active),

@@ -2284,6 +2284,7 @@ mod tests {
             )),
             account_id: "acct_doctor_99887766wxyz".to_string(),
             expires_at_ms,
+            quota_binding: None,
             plan_type: Some("pro".to_string()),
             email_hint: Some("j***@example.com".to_string()),
             last_refresh_utc: "2026-11-26T22:00:00Z".to_string(),

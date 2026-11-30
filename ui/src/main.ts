@@ -734,6 +734,12 @@ async function main(): Promise<void> {
     return outcome;
   }
 
+  function clearCodexUsageLimits(): void {
+    if (state.snapshot?.codex_usage_limits) {
+      state.snapshot = { ...state.snapshot, codex_usage_limits: null };
+    }
+  }
+
   async function refreshSettings(
     isBackgroundPoll: boolean,
     wakeOpts?: { wake?: boolean; online?: boolean },
@@ -779,6 +785,8 @@ async function main(): Promise<void> {
       state.unhealthyStreak = Math.min(state.unhealthyStreak + 1, UNHEALTHY_BACKOFF_MS.length);
       if (!state.snapshot) {
         state.loadError = outcome.error;
+      } else {
+        clearCodexUsageLimits();
       }
       renderAll();
     }
@@ -1187,14 +1195,16 @@ async function main(): Promise<void> {
     if (!state.connected || state.standalone || isWriteInFlight()) return;
     state.snapshotEpoch += 1;
     state.codexBusy = true;
+    clearCodexUsageLimits();
     setCodexFeedback(null);
     settingsView.update(state);
 
     const outcome = await callTool("disconnect_codex", {}, parseSettingsSnapshot);
+    // Even on error, sign-out may have committed before the response was lost.
+    state.snapshotEpoch += 1;
     state.codexBusy = false;
 
     if (outcome.ok) {
-      state.snapshotEpoch += 1;
       state.codexSignOutConfirmOpen = false;
       state.codexAuthorizeUrl = null;
       state.codexManualFallbackOpen = false;
@@ -1207,11 +1217,11 @@ async function main(): Promise<void> {
         Date.now(),
       );
       applySnapshot(outcome.data);
-      scheduleNextPoll();
     } else {
       setCodexFeedback({ tone: "err", text: outcome.error });
       renderAll();
     }
+    if (!state.refreshing) scheduleNextPoll();
   }
 
   async function saveEnabledCodexModels(

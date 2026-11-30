@@ -6,6 +6,7 @@ use std::sync::RwLock;
 
 use serde::{Deserialize, Serialize};
 
+use crate::codex_quota::CodexSignInBinding;
 use crate::config::CoreError;
 use crate::fs_safe::{
     self, AtomicWriteOptions, FileStamp, FsError, OpenRegularMode, ParentDirPolicy, RejectedReason,
@@ -245,6 +246,8 @@ struct RawCodexCredentials {
     #[serde(default)]
     email_hint: Option<String>,
     last_refresh_utc: String,
+    #[serde(default, with = "crate::codex_quota::auth_binding_serde")]
+    quota_binding: Option<CodexSignInBinding>,
 }
 
 fn is_header_safe_ascii(value: &str) -> bool {
@@ -271,6 +274,12 @@ pub struct CodexCredentials {
     pub plan_type: Option<String>,
     pub email_hint: Option<String>,
     pub last_refresh_utc: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        with = "crate::codex_quota::auth_binding_serde"
+    )]
+    pub quota_binding: Option<CodexSignInBinding>,
 }
 
 impl CodexCredentials {
@@ -382,6 +391,7 @@ impl CodexCredentials {
             plan_type: raw_creds.plan_type,
             email_hint: raw_creds.email_hint,
             last_refresh_utc: raw_creds.last_refresh_utc,
+            quota_binding: raw_creds.quota_binding,
         };
         creds.validate()?;
         Ok(creds)
@@ -1278,7 +1288,29 @@ mod tests {
             plan_type: Some("pro".to_string()),
             email_hint: Some("é***@example.com".to_string()),
             last_refresh_utc: "2026-11-26T22:00:00Z".to_string(),
+            quota_binding: None,
         }
+    }
+
+    #[test]
+    fn codex_quota_binding_is_optional_in_v1_auth() {
+        let path = Path::new("codex.json");
+        let mut creds = sample_codex_credentials();
+        let legacy = serde_json::to_string(&creds).unwrap();
+        assert!(!legacy.contains("quota_binding"));
+        assert_eq!(
+            CodexCredentials::from_json_str(&legacy, path)
+                .unwrap()
+                .quota_binding,
+            None
+        );
+
+        let binding = crate::CodexSignInBinding::new_random();
+        creds.quota_binding = Some(binding);
+        let bound = serde_json::to_string(&creds).unwrap();
+        let reloaded = CodexCredentials::from_json_str(&bound, path).unwrap();
+        assert_eq!(reloaded, creds);
+        assert_eq!(reloaded.quota_binding, Some(binding));
     }
 
     #[test]

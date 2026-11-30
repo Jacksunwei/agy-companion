@@ -323,7 +323,13 @@ Because the translated stream emits standard Gemini `usageMetadata`, **`UsageTee
   - **Pending sign-in state:** Inline `"Complete sign-in in your browser…"` indicator (2s `get_settings` poll) + **`Cancel`** + secondary **`Copy link`** / collapsible `"Having trouble? Paste callback URL"` fallback (still zero terminal).
   - **Signed-in state:** Status pill (`● Pro · j***@…` or `● Plus`), **`Test`** button, right-aligned **`Sign out`** (inline 2-click confirm, zero `window.confirm()`), and **`Enabled models`** checkbox chips (`6.2 Astra`, `6.2 Sol`, `6.1 Terra`, `6 Luna`) with clamped `"Best for ..."` tooltips.
 
-### 7.3 Diagnostics (`companion-cli`)
+### 7.3 Usage limits
+
+The default Codex backend reports usage in `x-codex-{primary,secondary}-*` headers. The proxy observes the final authenticated 2xx or 429 response and identifies the 5-hour and weekly windows by duration, not header slot. A missing or invalid window does not replace an existing observation. This makes no extra upstream requests; there is no idle refresh or generation probe.
+
+The listening proxy queues numeric observations off the inference path and keeps the latest values in a bounded, disposable `codex-quota.db` beside `usage.db`, without changing the usage schema. Each window is ordered by writer generation and request dispatch sequence. An opaque sign-in binding changes on explicit login and is preserved during same-account refresh; older credentials first gain one on normal refresh. Authenticated Settings projects only the active binding’s percentages and times. A cache miss or failure does not fail Settings, and elapsed observations are shown as stale, not as reset capacity.
+
+### 7.4 Diagnostics (`companion-cli`)
 - No `auth codex` CLI subcommands (keeping the CLI minimal and zero-terminal-first).
 - `agy-companion doctor` reports redacted status for both Gemini (`auth/gemini.json` / `GEMINI_API_KEY`) and Codex (`auth/codex.json` presence & expiry), passing cleanly whenever at least one provider is configured.
 
