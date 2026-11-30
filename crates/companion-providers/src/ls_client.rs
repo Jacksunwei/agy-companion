@@ -41,6 +41,9 @@ const RPC_GET_ALL_CASCADE_TRAJECTORIES: &str =
     "/exa.language_server_pb.LanguageServerService/GetAllCascadeTrajectories";
 const RPC_JETBOX_SUBSCRIBE_TO_SUMMARIES: &str =
     "/exa.language_server_pb.LanguageServerService/JetboxSubscribeToSummaries";
+const RPC_GET_USER_STATUS: &str = "/exa.language_server_pb.LanguageServerService/GetUserStatus";
+const RPC_RETRIEVE_USER_QUOTA_SUMMARY: &str =
+    "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary";
 
 const CONNECT_STREAM_EMPTY_JSON_ENVELOPE: [u8; 7] = [0x00, 0x00, 0x00, 0x00, 0x02, b'{', b'}'];
 const CONNECT_FLAG_COMPRESSED: u8 = 0x01;
@@ -637,6 +640,106 @@ struct ConnectEndStream {
     error: Option<ConnectEndStreamError>,
 }
 
+/// Allowlisted `GetUserStatusResponse.userStatus` (drops `cascadeModelConfigData`, names, URIs).
+#[derive(Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LsUserStatus {
+    #[serde(default)]
+    pub email: Option<String>,
+    #[serde(default)]
+    pub user_tier: Option<LsUserTier>,
+    #[serde(default)]
+    pub plan_status: Option<LsPlanStatus>,
+}
+
+impl fmt::Debug for LsUserStatus {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("LsUserStatus")
+            .field("email", &self.email.as_ref().map(|_| "<redacted>"))
+            .field("user_tier", &self.user_tier)
+            .field("plan_status", &self.plan_status)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LsUserTier {
+    #[serde(default)]
+    pub id: Option<String>,
+    #[serde(default)]
+    pub name: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LsPlanStatus {
+    #[serde(default)]
+    pub plan_info: Option<LsPlanInfo>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LsPlanInfo {
+    #[serde(default)]
+    pub teams_tier: Option<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct GetUserStatusResponse {
+    #[serde(default)]
+    user_status: Option<LsUserStatus>,
+}
+
+/// Allowlisted `RetrieveUserQuotaSummaryResponse.response`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LsUserQuotaSummary {
+    #[serde(default)]
+    pub groups: Vec<LsQuotaGroup>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LsQuotaGroup {
+    #[serde(default)]
+    pub display_name: Option<String>,
+    #[serde(default)]
+    pub buckets: Vec<LsQuotaBucket>,
+}
+
+/// One quota bucket. proto3 JSON omits default values, so a missing `remainingFraction`
+/// is `0.0` (exhausted) and a missing `disabled` is `false`.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LsQuotaBucket {
+    #[serde(default)]
+    pub window: Option<String>,
+    #[serde(default)]
+    pub remaining_fraction: f64,
+    #[serde(default)]
+    pub disabled: bool,
+    #[serde(default)]
+    pub reset_time: Option<String>,
+}
+
+impl LsQuotaBucket {
+    /// Parses the RFC 3339 `resetTime` into Unix epoch milliseconds.
+    pub fn reset_time_ms(&self) -> Option<u64> {
+        let raw = self.reset_time.as_deref()?.trim();
+        let parsed = chrono::DateTime::parse_from_rfc3339(raw).ok()?;
+        u64::try_from(parsed.timestamp_millis()).ok()
+    }
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RetrieveUserQuotaSummaryResponse {
+    #[serde(default)]
+    response: Option<LsUserQuotaSummary>,
+}
+
 #[derive(Debug, Default, Deserialize)]
 struct ConnectEndStreamError {
     #[serde(default)]
@@ -904,6 +1007,33 @@ impl LsClient {
             )
             .await?;
         Ok(resp.trajectory_summaries)
+    }
+
+    /// Fetches the signed-in account's tier and plan (allowlisted; the full response also
+    /// embeds `cascadeModelConfigData`, hence the larger size cap).
+    pub async fn get_user_status(&self) -> Result<LsUserStatus, LsError> {
+        let resp: GetUserStatusResponse = self
+            .post_unary_json(
+                "GetUserStatus",
+                RPC_GET_USER_STATUS,
+                b"{}".to_vec(),
+                MAX_LS_RESPONSE_BYTES,
+            )
+            .await?;
+        Ok(resp.user_status.unwrap_or_default())
+    }
+
+    /// Fetches the consumer subscription quota buckets (empty for organization accounts).
+    pub async fn retrieve_user_quota_summary(&self) -> Result<LsUserQuotaSummary, LsError> {
+        let resp: RetrieveUserQuotaSummaryResponse = self
+            .post_unary_json(
+                "RetrieveUserQuotaSummary",
+                RPC_RETRIEVE_USER_QUOTA_SUMMARY,
+                b"{}".to_vec(),
+                MAX_LS_MODEL_CONFIG_BYTES,
+            )
+            .await?;
+        Ok(resp.response.unwrap_or_default())
     }
 
     pub async fn subscribe_to_summaries(&self) -> Result<LsSummaryStream, LsError> {
@@ -2748,5 +2878,149 @@ mod tests {
             cm1.response_model.as_deref(),
             Some("gemini-4-hydrogen-tiered-medium")
         );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn subscription_rpcs_allowlist_parse_proto3_defaults_and_redact_email_in_debug() {
+        let hits = Arc::new(AtomicUsize::new(0));
+        let status_hits = Arc::clone(&hits);
+        let quota_hits = Arc::clone(&hits);
+        let app = Router::new()
+            .route(
+                RPC_GET_USER_STATUS,
+                post(move |headers: HeaderMap, body: Bytes| {
+                    let hits = Arc::clone(&status_hits);
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        assert_eq!(&body[..], b"{}");
+                        assert_eq!(
+                            headers.get(HEADER_ANTIGRAVITY_CSRF_TOKEN),
+                            Some(&HeaderValue::from_static(TEST_CSRF_SECRET))
+                        );
+                        (
+                            StatusCode::OK,
+                            [(header::CONTENT_TYPE, "application/json")],
+                            r#"{"userStatus":{
+                                "email":"user@example.com","name":"Synthetic User",
+                                "userTier":{"id":"g1-pro-tier","name":"Google AI Pro",
+                                    "description":"Google AI Pro","upgradeSubscriptionUri":"https://example.com/u"},
+                                "planStatus":{"planInfo":{"teamsTier":"TEAMS_TIER_PRO","planName":"Pro"},
+                                    "availablePromptCredits":500},
+                                "cascadeModelConfigData":{"clientModelConfigs":[{"label":"x","modelOrAlias":{"model":1}}]}
+                            }}"#,
+                        )
+                    }
+                }),
+            )
+            .route(
+                RPC_RETRIEVE_USER_QUOTA_SUMMARY,
+                post(move |body: Bytes| {
+                    let hits = Arc::clone(&quota_hits);
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        assert_eq!(&body[..], b"{}");
+                        (
+                            StatusCode::OK,
+                            [(header::CONTENT_TYPE, "application/json")],
+                            r#"{"response":{"groups":[
+                                {"displayName":"Gemini Models","description":"d","buckets":[
+                                    {"bucketId":"gemini-weekly","displayName":"Weekly","window":"weekly",
+                                     "resetTime":"2025-12-03T07:02:57Z"},
+                                    {"bucketId":"gemini-5h","window":"5h","remainingFraction":0.99998665,
+                                     "disabled":true,"resetTime":"2025-11-30T11:16:52Z"}]},
+                                {"displayName":"Empty"}
+                            ],"description":"top"}}"#,
+                        )
+                    }
+                }),
+            );
+        let (port, handle) = spawn_ipv4_router(app).await;
+        let client = LsClient::new(
+            LsEndpoint::parse(&format!("127.0.0.1:{port}")).unwrap(),
+            CsrfToken::parse(TEST_CSRF_SECRET).unwrap(),
+        )
+        .unwrap();
+
+        let (status, quota) = tokio::join!(
+            client.get_user_status(),
+            client.retrieve_user_quota_summary()
+        );
+        handle.abort();
+        let status = status.expect("user status");
+        let quota = quota.expect("quota summary");
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+        assert_eq!(status.email.as_deref(), Some("user@example.com"));
+        let tier = status.user_tier.as_ref().expect("tier");
+        assert_eq!(tier.id.as_deref(), Some("g1-pro-tier"));
+        assert_eq!(tier.name.as_deref(), Some("Google AI Pro"));
+        assert_eq!(
+            status
+                .plan_status
+                .as_ref()
+                .and_then(|p| p.plan_info.as_ref())
+                .and_then(|p| p.teams_tier.as_deref()),
+            Some("TEAMS_TIER_PRO")
+        );
+        let debug = format!("{status:?}");
+        assert!(!debug.contains("user@example.com"), "{debug}");
+
+        assert_eq!(quota.groups.len(), 2);
+        let gemini = &quota.groups[0];
+        assert_eq!(gemini.display_name.as_deref(), Some("Gemini Models"));
+        let weekly = &gemini.buckets[0];
+        assert_eq!(weekly.window.as_deref(), Some("weekly"));
+        assert_eq!(weekly.remaining_fraction, 0.0, "omitted proto3 float is 0");
+        assert!(!weekly.disabled, "omitted proto3 bool is false");
+        assert_eq!(weekly.reset_time_ms(), Some(1_764_745_377_000));
+        let five_h = &gemini.buckets[1];
+        assert_eq!(five_h.remaining_fraction, 0.99998665);
+        assert!(five_h.disabled);
+        assert_eq!(five_h.reset_time_ms(), Some(1_764_501_412_000));
+        assert!(quota.groups[1].buckets.is_empty());
+
+        let bad = LsQuotaBucket {
+            reset_time: Some("not-a-time".to_string()),
+            ..LsQuotaBucket::default()
+        };
+        assert_eq!(bad.reset_time_ms(), None);
+    }
+
+    /// Read-only probe against the real local LS:
+    /// `cargo test -p companion-providers live_ls_subscription_probe -- --ignored --nocapture`.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    #[ignore = "requires a live Antigravity LS via ANTIGRAVITY_LS_ADDRESS/ANTIGRAVITY_CSRF_TOKEN"]
+    async fn live_ls_subscription_probe() {
+        let client = LsClient::from_env()
+            .expect("valid LS env")
+            .expect("ANTIGRAVITY_LS_ADDRESS and ANTIGRAVITY_CSRF_TOKEN set");
+        let (status, quota) = tokio::join!(
+            client.get_user_status(),
+            client.retrieve_user_quota_summary()
+        );
+        let status = status.expect("GetUserStatus parses");
+        let quota = quota.expect("RetrieveUserQuotaSummary parses");
+        println!(
+            "has_email={} tier={:?} teams_tier={:?}",
+            status.email.as_deref().is_some_and(|e| !e.is_empty()),
+            status.user_tier.as_ref().and_then(|t| t.name.as_deref()),
+            status
+                .plan_status
+                .as_ref()
+                .and_then(|p| p.plan_info.as_ref())
+                .and_then(|p| p.teams_tier.as_deref()),
+        );
+        for group in &quota.groups {
+            for b in &group.buckets {
+                println!(
+                    "group={:?} window={:?} remaining={} disabled={} reset_ms={:?}",
+                    group.display_name,
+                    b.window,
+                    b.remaining_fraction,
+                    b.disabled,
+                    b.reset_time_ms()
+                );
+            }
+        }
     }
 }

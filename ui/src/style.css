@@ -1798,8 +1798,15 @@ input {
   accent-color: var(--brand);
 }
 
-.codex-limit-bar[aria-describedby] {
+.codex-limit-bar[aria-describedby],
+.codex-limit.is-disabled .codex-limit-bar {
   accent-color: var(--fg-3);
+}
+
+.codex-limit.is-disabled .codex-limit-name,
+.codex-limit.is-disabled .codex-limit-detail,
+.codex-limit.is-disabled .codex-limit-detail strong {
+  color: var(--fg-3);
 }
 
 @media (forced-colors: none) {
@@ -1819,7 +1826,8 @@ input {
     border-radius: 999px;
   }
 
-  .codex-limit-bar[aria-describedby]::-webkit-progress-value {
+  .codex-limit-bar[aria-describedby]::-webkit-progress-value,
+  .codex-limit.is-disabled .codex-limit-bar::-webkit-progress-value {
     background: var(--fg-3);
   }
 }

@@ -43,10 +43,11 @@ pub use ls_client::{
     DEFAULT_LS_UNARY_TIMEOUT, HEADER_ANTIGRAVITY_CSRF_TOKEN, HEADER_CODEIUM_CSRF_TOKEN,
     LsChatModelMetadata, LsChatStartMetadata, LsClient, LsContextWindowMetadata,
     LsContextWindowOption, LsError, LsGeneratorMetadata, LsModelConfig, LsModelInfo,
-    LsModelOrAlias, LsModelUsage, LsResponseHeaderFingerprint, LsRetryInfo, LsStepMetadata,
-    LsSummaryDelta, LsSummaryStream, LsTrajectoryMetadata, LsTrajectoryStep, LsTrajectorySummary,
-    LsWorkspace, LsWorkspaceRepository, MAX_LS_MODEL_CONFIG_BYTES, MAX_LS_RESPONSE_BYTES,
-    TRAJECTORY_VERBOSITY_PROD_UI,
+    LsModelOrAlias, LsModelUsage, LsPlanInfo, LsPlanStatus, LsQuotaBucket, LsQuotaGroup,
+    LsResponseHeaderFingerprint, LsRetryInfo, LsStepMetadata, LsSummaryDelta, LsSummaryStream,
+    LsTrajectoryMetadata, LsTrajectoryStep, LsTrajectorySummary, LsUserQuotaSummary, LsUserStatus,
+    LsUserTier, LsWorkspace, LsWorkspaceRepository, MAX_LS_MODEL_CONFIG_BYTES,
+    MAX_LS_RESPONSE_BYTES, TRAJECTORY_VERBOSITY_PROD_UI,
 };
 pub use probe_client::{
     DEFAULT_PROBE_TIMEOUT, HealthEvaluation, LoopbackProxyClient, MAX_PROBE_BODY_BYTES, ProbeError,

@@ -1,0 +1,20 @@
+{
+  "tier_name": "Google AI Pro",
+  "email": "user@example.com",
+  "groups": [
+    {
+      "display_name": "Gemini Models",
+      "buckets": [
+        {"window": "5h", "remaining_fraction": 0.99998665, "resets_at_ms": 1764501412000, "disabled": true},
+        {"window": "weekly", "remaining_fraction": 0.0, "resets_at_ms": 1764745377000, "disabled": false}
+      ]
+    },
+    {
+      "display_name": "Claude and GPT models",
+      "buckets": [
+        {"window": "5h", "remaining_fraction": 1.0, "resets_at_ms": 1764504559000, "disabled": false},
+        {"window": "weekly", "remaining_fraction": 0.36778185, "resets_at_ms": 1764745574000, "disabled": false}
+      ]
+    }
+  ]
+}

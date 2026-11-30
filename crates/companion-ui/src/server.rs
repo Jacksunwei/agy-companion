@@ -346,6 +346,7 @@ impl CompanionUiServer {
             ls_telemetry_active: false,
             last_catalog_refresh_at_ms,
             update,
+            antigravity_subscription: None,
         }
     }
 }

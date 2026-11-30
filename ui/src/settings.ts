@@ -1,3 +1,4 @@
+import { createAntigravityCard } from "./antigravity_quota.ts";
 import { createCodexLimitsView } from "./codex_limits.ts";
 import {
   createIcon,
@@ -105,6 +106,8 @@ export function createSettingsView(
   // Section A: Model providers
   root.append(el("h2", "sec-kicker", "Model providers"));
   const providerStack = el("div", "provider-stack");
+  const antigravityCard = createAntigravityCard();
+  providerStack.append(antigravityCard.root);
 
   // Render live providers from typed registry (Google AI Studio today)
   const geminiProvider = LIVE_PROVIDERS[0];
@@ -706,6 +709,8 @@ export function createSettingsView(
     } else {
       modelFeedbackEl.hidden = true;
     }
+
+    antigravityCard.update(snap?.antigravity_subscription);
 
     // OpenAI Codex card
     const codex = snap?.config.providers.codex;
