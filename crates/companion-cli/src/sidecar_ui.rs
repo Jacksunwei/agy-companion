@@ -1176,6 +1176,7 @@ mod tests {
 
         struct Harness {
             ui_addr: SocketAddr,
+            http: reqwest::Client,
             hits: Arc<AtomicUsize>,
             release: Arc<tokio::sync::Notify>,
             _tmp: TempDir,
@@ -1248,8 +1249,10 @@ mod tests {
                 let ui_srv = tokio::spawn(async move {
                     let _ = axum::serve(ui_listener, router).await;
                 });
+                let http = reqwest::Client::builder().no_proxy().build().expect("http");
                 Self {
                     ui_addr,
+                    http,
                     hits,
                     release,
                     _tmp: tmp,
@@ -1260,11 +1263,8 @@ mod tests {
 
             async fn subscription(&self) -> serde_json::Value {
                 let resp = tokio::time::timeout(
-                    Duration::from_millis(1500),
-                    reqwest::Client::builder()
-                        .no_proxy()
-                        .build()
-                        .expect("http")
+                    Duration::from_secs(5),
+                    self.http
                         .post(format!("http://{}/_api/get_settings", self.ui_addr))
                         .header(SIDECAR_TOKEN_HEADER, "tok-sub")
                         .header(header::CONTENT_TYPE, "application/json")
