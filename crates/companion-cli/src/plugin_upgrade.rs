@@ -322,6 +322,12 @@ pub(crate) fn parse_cli_version_output(stdout: &str) -> Option<String> {
 
 fn probe_binary_version_with_timeout(candidate: &Path, timeout: Duration) -> Option<String> {
     let mut cmd = Command::new(candidate);
+    let working_dir = candidate
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir);
+    cmd.current_dir(working_dir);
     cmd.arg("--version")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())

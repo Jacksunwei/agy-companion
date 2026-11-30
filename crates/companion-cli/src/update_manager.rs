@@ -560,10 +560,17 @@ pub fn build_upgrade_command(
     resolved_exe: &Path,
     channel: InstallChannel,
     config_path: &Path,
+    working_dir: &Path,
     inherited_path: Option<&OsStr>,
     current_env: impl IntoIterator<Item = (OsString, OsString)>,
 ) -> Command {
     let mut cmd = Command::new(resolved_exe);
+    // Always pin an explicit live, owned working directory (runtime_data_dir):
+    // Antigravity launches sidecars inside the plugin directory, which atomic
+    // installs/upgrades unlink while the sidecar stays running — inheriting a
+    // deleted cwd causes Node/npx `uv_cwd` ENOENT (exit 7) and could also pick
+    // up unrelated workspace `.npmrc` / `pyproject.toml` files.
+    cmd.current_dir(working_dir);
     cmd.args(channel_upgrade_args(channel));
 
     let default_cfg = default_config_path().ok();
@@ -2635,6 +2642,7 @@ impl UpdateManager {
             &resolved_exe,
             runner_channel,
             &self.options.config_path,
+            &self.options.runtime_data_dir,
             inherited_path.as_deref(),
             std::env::vars_os(),
         );
@@ -2700,9 +2708,13 @@ impl UpdateManager {
                         if status.success() {
                             break Ok(());
                         }
-                        let detail = match status.code() {
+                        let base = match status.code() {
                             Some(code) => format!("upgrade command exited with status {code}"),
                             None => "upgrade command terminated by signal".to_string(),
+                        };
+                        let detail = match extract_upgrade_log_error_hint(&log_path) {
+                            Some(hint) => format!("{base}: {hint}"),
+                            None => base,
                         };
                         break Err(detail);
                     }
@@ -2865,6 +2877,75 @@ fn open_truncated_upgrade_log(path: &Path) -> Result<(fs::File, fs::File), Strin
     file.set_len(0).map_err(|err| err.to_string())?;
     let stderr_file = file.try_clone().map_err(|err| err.to_string())?;
     Ok((file, stderr_file))
+}
+
+const MAX_UPGRADE_LOG_HINT_BYTES: usize = 8 * 1024;
+
+/// Reads a bounded prefix/tail of `upgrade.log` via `fs_safe` (symlink-safe) and
+/// extracts a single concise, sanitized diagnostic line for non-zero exit errors.
+fn extract_upgrade_log_error_hint(path: &Path) -> Option<String> {
+    use std::io::{Read, Seek, SeekFrom};
+
+    if !path.exists() {
+        return None;
+    }
+    let (mut file, meta) =
+        fs_safe::open_verified_regular_file_0600(path, OpenRegularMode::ReadWriteCreate).ok()?;
+    let len = meta.len();
+    if len == 0 {
+        return None;
+    }
+    if len > MAX_UPGRADE_LOG_HINT_BYTES as u64 {
+        let _ = file.seek(SeekFrom::End(-(MAX_UPGRADE_LOG_HINT_BYTES as i64)));
+    }
+    let mut buf = Vec::new();
+    let _ = file
+        .take(MAX_UPGRADE_LOG_HINT_BYTES as u64)
+        .read_to_end(&mut buf);
+    let text = String::from_utf8_lossy(&buf);
+
+    let is_safe_line = |line: &str| {
+        !line.contains("AIza")
+            && !line.to_ascii_lowercase().contains("bearer ")
+            && !line.to_ascii_lowercase().contains("x-sidecar-token")
+    };
+
+    // Prefer an explicit error line (`Error: ...`, `npm error ...`, `error: ...`)
+    // before falling back to the last non-stack-frame line.
+    let mut chosen: Option<&str> = None;
+    for raw in text.lines() {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() || !is_safe_line(trimmed) {
+            continue;
+        }
+        let lower = trimmed.to_ascii_lowercase();
+        if lower.starts_with("error:")
+            || lower.starts_with("npm err!")
+            || lower.starts_with("npm error")
+            || lower.starts_with("fatal:")
+        {
+            chosen = Some(trimmed);
+            break;
+        }
+    }
+    if chosen.is_none() {
+        chosen = text.lines().rev().map(str::trim).find(|line| {
+            !line.is_empty()
+                && is_safe_line(line)
+                && !line.starts_with("at ")
+                && !line.starts_with("Node.js v")
+                && *line != "^"
+                && *line != "}"
+                && *line != "{"
+        });
+    }
+
+    let cleaned = sanitize_error_message(chosen?);
+    if cleaned.is_empty() {
+        None
+    } else {
+        Some(cleaned)
+    }
 }
 
 #[cfg(test)]
@@ -3465,13 +3546,16 @@ mod tests {
             ),
         ];
 
+        let runtime_dir = tmp.path().join("runtime-data");
         let cmd = build_upgrade_command(
             &exe,
             InstallChannel::Npx,
             &custom_cfg,
+            &runtime_dir,
             Some(OsStr::new("/usr/bin")),
             env_pairs,
         );
+        assert_eq!(cmd.get_current_dir(), Some(runtime_dir.as_path()));
 
         let args: Vec<&OsStr> = cmd.get_args().collect();
         assert_eq!(
@@ -4750,6 +4834,93 @@ mod tests {
                 .is_some_and(|e| e.contains("wall-clock")),
             "expected wall-clock timeout error, got {:?}",
             timed_out.error
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn start_upgrade_uses_runtime_data_dir_cwd_and_surfaces_sanitized_log_hint() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let tmp = TempDir::new().expect("tmp");
+        let cfg_path = tmp.path().join("config.json");
+        let data_dir = tmp.path().join("runtime-data");
+        let cwd_marker = tmp.path().join("child-cwd.txt");
+
+        // 1. Child runs with current_dir == runtime_data_dir (verified via `pwd -P`),
+        //    never inheriting the parent's cwd.
+        let ok_stub = tmp.path().join("fake-npx-cwd");
+        fs::write(
+            &ok_stub,
+            format!("#!/bin/sh\npwd -P > '{}'\nexit 0\n", cwd_marker.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&ok_stub, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut opts_ok = UpdateManagerOptions::for_paths(cfg_path.clone(), data_dir.clone());
+        opts_ok.current_version = "0.1.0".to_string();
+        opts_ok.disabled_by_env = Some(false);
+        opts_ok.default_channel_override = Some(InstallChannel::Local);
+        opts_ok.executable_override = Some(Some(ok_stub));
+        let mgr_ok = Arc::new(UpdateManager::new(opts_ok).expect("mgr_ok"));
+        {
+            let mut inner = mgr_ok.inner.write().unwrap();
+            inner.state.latest_version = Some("0.2.0".to_string());
+        }
+        let _ = mgr_ok.start_upgrade().await;
+        for _ in 0..80 {
+            if mgr_ok.get_status().state == UpdateLifecycleState::Upgraded {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        assert_eq!(mgr_ok.get_status().state, UpdateLifecycleState::Upgraded);
+        let observed_cwd = fs::read_to_string(&cwd_marker).unwrap();
+        let expected_cwd = fs::canonicalize(&data_dir).unwrap();
+        assert_eq!(
+            Path::new(observed_cwd.trim()),
+            expected_cwd.as_path(),
+            "upgrade child must execute inside runtime_data_dir"
+        );
+
+        // 2. Non-zero exit surfaces a sanitized error line from upgrade.log (skipping
+        //    stack frames and secret-bearing lines).
+        let fail_dir = tmp.path().join("runtime-fail");
+        let fail_stub = tmp.path().join("fake-npx-fail");
+        fs::write(
+            &fail_stub,
+            "#!/bin/sh\necho 'Authorization: Bearer secret-tok' >&2\necho 'Error: ENOENT: simulated registry failure' >&2\necho '    at Object.<anonymous> (cli.js:1:1)' >&2\necho 'Node.js v24.16.0' >&2\nexit 7\n",
+        )
+        .unwrap();
+        fs::set_permissions(&fail_stub, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let mut opts_fail = UpdateManagerOptions::for_paths(cfg_path, fail_dir);
+        opts_fail.current_version = "0.1.0".to_string();
+        opts_fail.disabled_by_env = Some(false);
+        opts_fail.default_channel_override = Some(InstallChannel::Npx);
+        opts_fail.executable_override = Some(Some(fail_stub));
+        let mgr_fail = Arc::new(UpdateManager::new(opts_fail).expect("mgr_fail"));
+        {
+            let mut inner = mgr_fail.inner.write().unwrap();
+            inner.state.latest_version = Some("0.2.0".to_string());
+        }
+        let _ = mgr_fail.start_upgrade().await;
+        for _ in 0..80 {
+            if mgr_fail.get_status().state == UpdateLifecycleState::Failed {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        }
+        let failed = mgr_fail.get_status();
+        assert_eq!(failed.state, UpdateLifecycleState::Failed);
+        let err_msg = failed.error.as_deref().unwrap_or("");
+        assert!(
+            err_msg.contains("status 7") && err_msg.contains("simulated registry failure"),
+            "expected status + sanitized upgrade.log hint, got: {err_msg:?}"
+        );
+        assert!(
+            !err_msg.contains("secret-tok"),
+            "must never leak Bearer tokens from upgrade.log: {err_msg:?}"
         );
     }
 }

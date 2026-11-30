@@ -87,6 +87,13 @@ fn exec_self_upgrade(target_exe: &std::path::Path) -> std::io::Error {
     use std::os::unix::process::CommandExt;
 
     let mut cmd = std::process::Command::new(target_exe);
+    let working_dir = target_exe
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
+        .map(std::path::PathBuf::from)
+        .or_else(|| companion_core::fs_safe::default_home_dir().filter(|p| p.is_dir()))
+        .unwrap_or_else(std::env::temp_dir);
+    cmd.current_dir(working_dir);
     cmd.args(std::env::args_os().skip(1));
     #[cfg(debug_assertions)]
     cmd.env_remove(TEST_HEALTH_VERSION_ENV);

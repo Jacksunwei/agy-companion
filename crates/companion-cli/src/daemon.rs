@@ -492,6 +492,16 @@ pub(crate) fn build_detached_proxy_daemon_command(
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
 
+    // Pin a live working directory so detached daemons never retain an open handle
+    // on an atomically replaced plugin directory or deleted git worktree.
+    let working_dir = config_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
+        .map(PathBuf::from)
+        .or_else(|| companion_core::fs_safe::default_home_dir().filter(|p| p.is_dir()))
+        .unwrap_or_else(std::env::temp_dir);
+    cmd.current_dir(working_dir);
+
     // Defensively scrub injected proxy routing vars, sidecar UI vars, LS collector vars,
     // and debug test-version overrides so detached daemons never bind the Aux Panel UI port,
     // contend for LS collector locks, or inherit stale test versions.
@@ -808,9 +818,11 @@ mod tests {
 
     #[test]
     fn detached_daemon_command_builds_flags_and_scrubs_sidecar_and_ls_env() {
+        let tmp = tempfile::TempDir::new().expect("temp dir");
+        let cfg_path = tmp.path().join("cfg.json");
         let cmd = build_detached_proxy_daemon_command(
             Path::new("/usr/local/bin/agy-companion"),
-            Path::new("/tmp/cfg.json"),
+            &cfg_path,
             DetachedDaemonOptions {
                 port: 31_415,
                 idle_shutdown_secs: 1800,
@@ -818,10 +830,16 @@ mod tests {
                 replace_stale: true,
             },
         );
+        assert_eq!(
+            cmd.get_current_dir(),
+            Some(tmp.path()),
+            "detached daemon must pin a live current_dir instead of inheriting sidecar plugin cwd"
+        );
         let args: Vec<String> = cmd
             .get_args()
             .map(|a| a.to_string_lossy().into_owned())
             .collect();
+        let cfg_str = cfg_path.to_string_lossy().into_owned();
         assert_eq!(
             args,
             vec![
@@ -831,7 +849,7 @@ mod tests {
                 "--port",
                 "31415",
                 "--config",
-                "/tmp/cfg.json",
+                &cfg_str,
                 "--watch-pid",
                 "4242",
                 "--replace-stale",
