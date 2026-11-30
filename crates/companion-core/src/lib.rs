@@ -92,6 +92,7 @@ pub use usage::{
     MAX_PROJECT_PATH_LEN, MAX_RESPONSE_ID_LEN, MIN_CONVERSATION_ID_LEN, NoopUsageSink,
     ObservedModel, TelemetrySource, USAGE_DB_FILENAME, USAGE_DB_SCHEMA_VERSION, UsageBreakdownRow,
     UsageBucket, UsageEvent, UsageProjectModelRow, UsageRange, UsageSink, UsageSummary,
+    canonicalize_project_path, fallback_agy_worktree_project_name, is_agy_worktree_path,
     normalize_utc_timestamp, sanitize_conversation_id, sanitize_model_display_name,
     sanitize_project_path, sanitize_response_id,
 };

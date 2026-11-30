@@ -489,7 +489,17 @@ pub struct LsTrajectoryMetadata {
     pub nesting_depth: i32,
 }
 
-/// Strictly allowlisted workspace entry on `CascadeTrajectorySummary` (URIs only).
+/// Strictly allowlisted repository metadata on `LsWorkspace` (`computedName` only;
+/// omits `gitOriginUrl` per S2 so embedded URL credentials are never read or logged).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LsWorkspaceRepository {
+    #[serde(default)]
+    pub computed_name: Option<String>,
+}
+
+/// Strictly allowlisted workspace entry on `CascadeTrajectorySummary` (URIs and
+/// allowlisted repository `computedName` only).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LsWorkspace {
@@ -497,6 +507,8 @@ pub struct LsWorkspace {
     pub workspace_folder_absolute_uri: Option<String>,
     #[serde(default)]
     pub git_root_absolute_uri: Option<String>,
+    #[serde(default)]
+    pub repository: Option<LsWorkspaceRepository>,
 }
 
 /// Strictly allowlisted `CascadeTrajectorySummary` DTO (omits `summary` prompt text;

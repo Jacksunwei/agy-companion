@@ -195,6 +195,139 @@ pub fn sanitize_project_path(raw: &str) -> Option<String> {
     }
 }
 
+const AGY_WORKTREES_MARKER: &str = "/.gemini/antigravity/worktrees/";
+const MAX_GIT_FILE_BYTES: u64 = 4096;
+
+fn extract_agy_worktree_seg1(path: &str) -> Option<String> {
+    let normalized = if path.contains('\\') {
+        std::borrow::Cow::Owned(path.replace('\\', "/"))
+    } else {
+        std::borrow::Cow::Borrowed(path)
+    };
+    let (_, after) = normalized.split_once(AGY_WORKTREES_MARKER)?;
+    let mut parts = after.split('/');
+    let seg1 = parts.next()?;
+    let seg2 = parts.next()?;
+    if seg1.is_empty()
+        || seg1 == "."
+        || seg1 == ".."
+        || seg2.is_empty()
+        || seg2 == "."
+        || seg2 == ".."
+    {
+        return None;
+    }
+    Some(seg1.to_string())
+}
+
+/// Returns `true` when `path` contains an Antigravity worktree segment
+/// `/.gemini/antigravity/worktrees/<seg1>/<seg2>` (with optional trailing subpath).
+pub fn is_agy_worktree_path(path: &str) -> bool {
+    extract_agy_worktree_seg1(path).is_some()
+}
+
+/// Last-resort project label for an unresolved Antigravity worktree path
+/// `/.gemini/antigravity/worktrees/<seg1>/<seg2>`: returns `Some(<seg1>)` when `<seg1>`
+/// is not a UUID, or `None` for UUID swarm worktrees and non-worktree paths.
+pub fn fallback_agy_worktree_project_name(path: &str) -> Option<String> {
+    let seg1 = extract_agy_worktree_seg1(path)?;
+    if Uuid::parse_str(&seg1).is_ok() {
+        return None;
+    }
+    sanitize_project_path(&seg1)
+}
+
+fn is_windows_drive_root_path(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 3 && bytes[0].is_ascii_alphabetic() && bytes[1] == b':' && bytes[2] == b'/'
+}
+
+fn normalize_slash_path_stack(base: Option<&str>, target: &str) -> Option<String> {
+    let (prefix, initial_rest, target_rest) = if let Some(rest) = target.strip_prefix('/') {
+        ("/", "", rest)
+    } else if is_windows_drive_root_path(target) {
+        (&target[..3], "", &target[3..])
+    } else {
+        let base = base?;
+        if let Some(rest) = base.strip_prefix('/') {
+            ("/", rest, target)
+        } else if is_windows_drive_root_path(base) {
+            (&base[..3], &base[3..], target)
+        } else {
+            ("", base, target)
+        }
+    };
+
+    let mut stack: Vec<&str> = Vec::new();
+    for seg in initial_rest.split('/').chain(target_rest.split('/')) {
+        match seg {
+            "" | "." => continue,
+            ".." => {
+                stack.pop()?;
+            }
+            other => stack.push(other),
+        }
+    }
+
+    if stack.is_empty() {
+        if prefix.is_empty() {
+            None
+        } else {
+            Some(prefix.to_string())
+        }
+    } else {
+        Some(format!("{prefix}{}", stack.join("/")))
+    }
+}
+
+/// Sanitizes `raw` and, when `<sanitized>/.git` is a regular git worktree pointer file
+/// (`gitdir: <main-repo>/.git/worktrees/<name>`), resolves it to the canonical `<main-repo>`
+/// root using `fs_safe::read_regular_file_utf8_bounded` with `SymlinkPolicy::Reject` (S6).
+///
+/// Falls back to the sanitized path unchanged if `.git` does not exist, is a directory or
+/// symlink, fails bounded reading, or does not reference `/.git/worktrees/`.
+pub fn canonicalize_project_path(raw: &str) -> Option<String> {
+    let sanitized = sanitize_project_path(raw)?;
+    let git_file = std::path::Path::new(&sanitized).join(".git");
+    let Ok(Some((contents, _))) = crate::fs_safe::read_regular_file_utf8_bounded(
+        &git_file,
+        MAX_GIT_FILE_BYTES,
+        crate::fs_safe::SymlinkPolicy::Reject,
+    ) else {
+        return Some(sanitized);
+    };
+
+    let first_line = contents.lines().next().unwrap_or("").trim();
+    let Some(raw_gitdir) = first_line.strip_prefix("gitdir:").map(str::trim) else {
+        return Some(sanitized);
+    };
+    if raw_gitdir.is_empty() {
+        return Some(sanitized);
+    }
+
+    let normalized_gitdir: String = raw_gitdir
+        .chars()
+        .filter(|c| !c.is_control())
+        .map(|c| if c == '\\' { '/' } else { c })
+        .collect();
+    let Some(resolved_gitdir) = normalize_slash_path_stack(Some(&sanitized), &normalized_gitdir)
+    else {
+        return Some(sanitized);
+    };
+
+    let Some((main_repo, worktree_tail)) = resolved_gitdir.split_once("/.git/worktrees/") else {
+        return Some(sanitized);
+    };
+    if main_repo.is_empty() || worktree_tail.is_empty() {
+        return Some(sanitized);
+    }
+
+    match sanitize_project_path(main_repo) {
+        Some(canonical) => Some(canonical),
+        None => Some(sanitized),
+    }
+}
+
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TelemetrySource {
@@ -443,7 +576,7 @@ impl UsageEvent {
     }
 
     pub fn with_project(mut self, project: Option<String>) -> Self {
-        self.project = project.as_deref().and_then(sanitize_project_path);
+        self.project = project.as_deref().and_then(canonicalize_project_path);
         self
     }
 }
@@ -899,6 +1032,125 @@ mod tests {
         let ev_bad = UsageEvent::from_gemini("gemini-4-carbon", &usage, 10)
             .with_project(Some("/workspace/../escape".to_string()));
         assert_eq!(ev_bad.project, None);
+    }
+
+    #[test]
+    fn canonicalize_project_path_resolves_live_worktrees_and_enforces_s6() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let main_repo = tmp.path().join("acme-web");
+        std::fs::create_dir_all(main_repo.join(".git").join("worktrees")).expect("main .git dir");
+        let main_repo_norm = sanitize_project_path(&main_repo.to_string_lossy()).expect("main");
+
+        // 1. Main checkout (.git is a directory) -> unchanged.
+        assert_eq!(
+            canonicalize_project_path(&main_repo.to_string_lossy()),
+            Some(main_repo_norm.clone())
+        );
+
+        // 2. Live named agy worktree -> resolves to main repo root.
+        let named_wt = tmp
+            .path()
+            .join(".gemini")
+            .join("antigravity")
+            .join("worktrees")
+            .join("acme-web")
+            .join("feat-x");
+        std::fs::create_dir_all(&named_wt).expect("named wt dir");
+        std::fs::write(
+            named_wt.join(".git"),
+            format!("gitdir: {main_repo_norm}/.git/worktrees/feat-x\n"),
+        )
+        .expect("named wt .git");
+        assert_eq!(
+            canonicalize_project_path(&named_wt.to_string_lossy()),
+            Some(main_repo_norm.clone())
+        );
+
+        // 3. Live UUID swarm worktree -> resolves to main repo root.
+        let uuid_wt = tmp
+            .path()
+            .join(".gemini")
+            .join("antigravity")
+            .join("worktrees")
+            .join("123e4567-e89b-12d3-a456-426614174000")
+            .join("worker-1");
+        std::fs::create_dir_all(&uuid_wt).expect("uuid wt dir");
+        std::fs::write(
+            uuid_wt.join(".git"),
+            format!("gitdir: {main_repo_norm}/.git/worktrees/worker-1\n"),
+        )
+        .expect("uuid wt .git");
+        assert_eq!(
+            canonicalize_project_path(&uuid_wt.to_string_lossy()),
+            Some(main_repo_norm.clone())
+        );
+
+        // 4. Standard `git worktree add` outside `.gemini/antigravity/worktrees/` (with relative gitdir).
+        let std_wt = tmp.path().join("wt-outside").join("branch-a");
+        std::fs::create_dir_all(&std_wt).expect("std wt dir");
+        std::fs::write(
+            std_wt.join(".git"),
+            "gitdir: ../../acme-web/.git/worktrees/branch-a\n",
+        )
+        .expect("std wt .git");
+        assert_eq!(
+            canonicalize_project_path(&std_wt.to_string_lossy()),
+            Some(main_repo_norm.clone())
+        );
+
+        // 5. Symlink `.git` file is rejected (S6) -> returns sanitized worktree path unchanged.
+        #[cfg(unix)]
+        {
+            let sym_wt = tmp.path().join("sym-wt");
+            std::fs::create_dir_all(&sym_wt).expect("sym wt dir");
+            let real_pointer = tmp.path().join("real-git-pointer");
+            std::fs::write(
+                &real_pointer,
+                format!("gitdir: {main_repo_norm}/.git/worktrees/sym\n"),
+            )
+            .expect("real pointer");
+            std::os::unix::fs::symlink(&real_pointer, sym_wt.join(".git")).expect("symlink .git");
+            let sym_wt_norm = sanitize_project_path(&sym_wt.to_string_lossy()).expect("sym norm");
+            assert_eq!(
+                canonicalize_project_path(&sym_wt.to_string_lossy()),
+                Some(sym_wt_norm)
+            );
+        }
+
+        // 6. Non-existent / deleted worktree -> returns sanitized path unchanged.
+        let deleted_wt = "/home/dev/.gemini/antigravity/worktrees/acme-web/deleted-branch";
+        assert_eq!(
+            canonicalize_project_path(deleted_wt),
+            Some(deleted_wt.to_string())
+        );
+
+        // 7. Helper predicates for agy worktree paths and fallback project name.
+        assert!(is_agy_worktree_path(deleted_wt));
+        assert!(is_agy_worktree_path(
+            "/home/dev/.gemini/antigravity/worktrees/acme-web/feat-x/subdir"
+        ));
+        assert!(is_agy_worktree_path(
+            r"C:\Users\dev\.gemini\antigravity\worktrees\acme-web\feat-x"
+        ));
+        assert!(!is_agy_worktree_path("/home/dev/acme-web"));
+        assert!(!is_agy_worktree_path(
+            "/home/dev/.gemini/antigravity/worktrees/only-one-seg"
+        ));
+
+        assert_eq!(
+            fallback_agy_worktree_project_name(deleted_wt),
+            Some("acme-web".to_string())
+        );
+        assert_eq!(
+            fallback_agy_worktree_project_name(
+                "/home/dev/.gemini/antigravity/worktrees/123e4567-e89b-12d3-a456-426614174000/worker-1"
+            ),
+            None
+        );
+        assert_eq!(
+            fallback_agy_worktree_project_name("/home/dev/acme-web"),
+            None
+        );
     }
 
     #[test]

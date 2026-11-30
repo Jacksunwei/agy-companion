@@ -10,6 +10,7 @@ use companion_core::{
     LsSyncWatermark, MAX_RECENT_CALLS, MAX_SESSION_MODELS, ModelSessionStats, ObservedModel,
     RecentCallSnapshot, SqliteUsageSink, StaticPlaceholderMapping, StatsSnapshot,
     SubagentModelStats, TelemetrySource, UpstreamModelCatalog, UsageEvent, UsageStatsSnapshot,
+    canonicalize_project_path, fallback_agy_worktree_project_name, is_agy_worktree_path,
     lookup_static_placeholder, normalize_placeholder_enum_key, normalize_utc_timestamp,
     placeholder_numeric_alias, sanitize_conversation_id, sanitize_model_display_name,
     sanitize_project_path, sanitize_response_id,
@@ -881,7 +882,7 @@ pub struct ProcessedStepsBatch {
     pub unknown_model_enums: Vec<String>,
 }
 
-/// Extracts the primary normalized project path from an `LsTrajectorySummary`'s
+/// Extracts the primary canonicalized project path from an `LsTrajectorySummary`'s
 /// `workspaces`: prefers `workspace_folder_absolute_uri`, falling back to
 /// `git_root_absolute_uri`.
 pub(crate) fn resolve_project_from_summary(summary: &LsTrajectorySummary) -> Option<String> {
@@ -891,44 +892,111 @@ pub(crate) fn resolve_project_from_summary(summary: &LsTrajectorySummary) -> Opt
         .find_map(|ws| {
             ws.workspace_folder_absolute_uri
                 .as_deref()
-                .and_then(sanitize_project_path)
+                .and_then(canonicalize_project_path)
         })
         .or_else(|| {
             summary.workspaces.iter().find_map(|ws| {
                 ws.git_root_absolute_uri
                     .as_deref()
-                    .and_then(sanitize_project_path)
+                    .and_then(canonicalize_project_path)
             })
         })
 }
 
-/// Resolves the normalized project path for `cascade_id`: checks its own summary's
-/// `workspaces` first, else inherits from `root_conversation_id` (or
-/// `parent_conversation_id`) in `summaries`.
+fn extract_computed_name(summary: &LsTrajectorySummary) -> Option<String> {
+    summary.workspaces.iter().find_map(|ws| {
+        let raw = ws.repository.as_ref()?.computed_name.as_deref()?;
+        let cleaned: String = raw
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>()
+            .trim()
+            .to_string();
+        if cleaned.is_empty() {
+            None
+        } else {
+            Some(cleaned)
+        }
+    })
+}
+
+fn computed_name_repo_basename(computed_name: &str) -> Option<String> {
+    let trimmed = computed_name.trim().trim_end_matches('/');
+    let base = trimmed.rsplit('/').next().unwrap_or(trimmed).trim();
+    if base.is_empty() {
+        None
+    } else {
+        sanitize_project_path(base)
+    }
+}
+
+/// Resolves the canonical project path for `cascade_id`:
+/// 1. If the cascade's own workspace resolves to a non-worktree canonical path, use it.
+/// 2. Otherwise (missing workspace or deleted Antigravity worktree):
+///    a. Inherit from `root_conversation_id` / `parent_conversation_id` if that ancestor
+///    resolves to a non-worktree canonical path.
+///    b. Else match `repository.computedName` against `repo_roots_by_computed_name`.
+///    c. Else fall back to non-UUID `<seg1>` from the worktree path or `computedName` repo
+///    basename rather than emitting raw branch/UUID worktree paths.
 pub(crate) fn resolve_project_for_cascade(
     cascade_id: &str,
     summaries: &HashMap<String, LsTrajectorySummary>,
+    repo_roots_by_computed_name: &HashMap<String, String>,
 ) -> Option<String> {
     let summary = summaries.get(cascade_id)?;
-    if let Some(own) = resolve_project_from_summary(summary) {
-        return Some(own);
+    let own = resolve_project_from_summary(summary);
+    if let Some(ref own_path) = own
+        && !is_agy_worktree_path(own_path)
+    {
+        return Some(own_path.clone());
     }
-    let meta = summary.trajectory_metadata.as_ref()?;
-    let root_id = meta
-        .root_conversation_id
-        .as_deref()
-        .and_then(sanitize_conversation_id)
-        .or_else(|| {
+
+    let mut ancestor_computed_name: Option<String> = None;
+    if let Some(meta) = summary.trajectory_metadata.as_ref() {
+        let ancestor_ids = [
+            meta.root_conversation_id
+                .as_deref()
+                .and_then(sanitize_conversation_id),
             meta.parent_conversation_id
                 .as_deref()
-                .and_then(sanitize_conversation_id)
-        })?;
-    if root_id == cascade_id {
-        return None;
+                .and_then(sanitize_conversation_id),
+        ];
+        for ancestor_id in ancestor_ids.into_iter().flatten() {
+            if ancestor_id == cascade_id {
+                continue;
+            }
+            if let Some(ancestor) = summaries.get(&ancestor_id) {
+                if let Some(ancestor_proj) = resolve_project_from_summary(ancestor)
+                    && !is_agy_worktree_path(&ancestor_proj)
+                {
+                    return Some(ancestor_proj);
+                }
+                if ancestor_computed_name.is_none() {
+                    ancestor_computed_name = extract_computed_name(ancestor);
+                }
+            }
+        }
     }
-    summaries
-        .get(&root_id)
-        .and_then(resolve_project_from_summary)
+
+    let computed_name = extract_computed_name(summary).or(ancestor_computed_name);
+    if let Some(ref cn) = computed_name
+        && let Some(canonical_root) = repo_roots_by_computed_name.get(cn)
+    {
+        return Some(canonical_root.clone());
+    }
+
+    if let Some(ref own_path) = own
+        && let Some(fallback_name) = fallback_agy_worktree_project_name(own_path)
+    {
+        return Some(fallback_name);
+    }
+    if let Some(ref cn) = computed_name
+        && let Some(repo_name) = computed_name_repo_basename(cn)
+    {
+        return Some(repo_name);
+    }
+
+    None
 }
 
 struct StepCallContext<'a> {
@@ -1053,7 +1121,7 @@ fn build_normalized_call(
         model_display_name: attributed.model_display_name,
         telemetry_source: TelemetrySource::Ls,
         cascade_step_index: Some(ctx.step_index),
-        project: ctx.project.and_then(sanitize_project_path),
+        project: ctx.project.and_then(canonicalize_project_path),
     };
 
     NormalizedCall {
@@ -1508,6 +1576,7 @@ struct CollectorState {
     monitor_cache: HashMap<String, CascadeFoldState>,
     backfilled_projects: HashMap<String, String>,
     pending_project_backfills: Vec<(String, String)>,
+    repo_roots_by_computed_name: HashMap<String, String>,
 }
 
 impl CollectorState {
@@ -1547,6 +1616,7 @@ impl CollectorState {
             monitor_cache: HashMap::new(),
             backfilled_projects: HashMap::new(),
             pending_project_backfills: Vec::new(),
+            repo_roots_by_computed_name: HashMap::new(),
         }
     }
 
@@ -1605,6 +1675,13 @@ impl CollectorState {
                     .insert(cid.to_string());
             }
         }
+        if let Some(canonical_root) = resolve_project_from_summary(summary)
+            && !is_agy_worktree_path(&canonical_root)
+            && let Some(computed_name) = extract_computed_name(summary)
+        {
+            self.repo_roots_by_computed_name
+                .insert(computed_name, canonical_root);
+        }
         self.summaries.insert(cid.to_string(), summary.clone());
     }
 
@@ -1624,6 +1701,7 @@ impl CollectorState {
     fn queue_project_backfills_for_ids(&mut self, touched_ids: &[String]) {
         let mut candidates: Vec<String> = Vec::with_capacity(touched_ids.len());
         let mut seen: HashSet<String> = HashSet::with_capacity(touched_ids.len());
+        let mut touched_computed_names: HashSet<String> = HashSet::new();
         for cid in touched_ids {
             if seen.insert(cid.clone()) {
                 candidates.push(cid.clone());
@@ -1635,9 +1713,29 @@ impl CollectorState {
                     }
                 }
             }
+            if let Some(summary) = self.summaries.get(cid)
+                && let Some(cn) = extract_computed_name(summary)
+                && self.repo_roots_by_computed_name.contains_key(&cn)
+            {
+                touched_computed_names.insert(cn);
+            }
+        }
+        if !touched_computed_names.is_empty() {
+            for (cid, summary) in &self.summaries {
+                if let Some(cn) = extract_computed_name(summary)
+                    && touched_computed_names.contains(&cn)
+                    && seen.insert(cid.clone())
+                {
+                    candidates.push(cid.clone());
+                }
+            }
         }
         for cid in candidates {
-            let Some(project) = resolve_project_for_cascade(&cid, &self.summaries) else {
+            let Some(project) = resolve_project_for_cascade(
+                &cid,
+                &self.summaries,
+                &self.repo_roots_by_computed_name,
+            ) else {
                 continue;
             };
             if self.backfilled_projects.get(&cid).map(String::as_str) == Some(project.as_str()) {
@@ -2454,7 +2552,11 @@ async fn hydrate_cascade_for_monitor(
         let mut batch = {
             let mut guard = inner.state.lock().await;
             guard.catalog.sync_from_upstream();
-            let resolved_project = resolve_project_for_cascade(cascade_id, &guard.summaries);
+            let resolved_project = resolve_project_for_cascade(
+                cascade_id,
+                &guard.summaries,
+                &guard.repo_roots_by_computed_name,
+            );
             process_steps_slice_with_project(
                 cascade_id,
                 summary_opt.as_ref(),
@@ -2715,7 +2817,11 @@ async fn ingest_dirty_cascade(
     let mut batch = {
         let mut guard = inner.state.lock().await;
         guard.catalog.sync_from_upstream();
-        let resolved_project = resolve_project_for_cascade(&cascade_id, &guard.summaries);
+        let resolved_project = resolve_project_for_cascade(
+            &cascade_id,
+            &guard.summaries,
+            &guard.repo_roots_by_computed_name,
+        );
         process_steps_slice_with_project(
             &cascade_id,
             summary_opt.as_ref(),
@@ -2740,7 +2846,11 @@ async fn ingest_dirty_cascade(
         if refreshed || learned {
             let mut guard = inner.state.lock().await;
             guard.catalog.sync_from_upstream();
-            let resolved_project = resolve_project_for_cascade(&cascade_id, &guard.summaries);
+            let resolved_project = resolve_project_for_cascade(
+                &cascade_id,
+                &guard.summaries,
+                &guard.repo_roots_by_computed_name,
+            );
             batch = process_steps_slice_with_project(
                 &cascade_id,
                 summary_opt.as_ref(),
@@ -7169,6 +7279,7 @@ mod tests {
             workspaces: vec![LsWorkspace {
                 workspace_folder_absolute_uri: Some("file:///workspace/acme-web/".to_string()),
                 git_root_absolute_uri: Some("file:///workspace/acme-root".to_string()),
+                repository: None,
             }],
             ..Default::default()
         };
@@ -7178,6 +7289,7 @@ mod tests {
             workspaces: vec![LsWorkspace {
                 workspace_folder_absolute_uri: None,
                 git_root_absolute_uri: Some("file:///workspace/acme-api/".to_string()),
+                repository: None,
             }],
             ..Default::default()
         };
@@ -7217,7 +7329,12 @@ mod tests {
         });
 
         assert_eq!(
-            resolve_project_for_cascade("conv-sub-01", &state.summaries).as_deref(),
+            resolve_project_for_cascade(
+                "conv-sub-01",
+                &state.summaries,
+                &state.repo_roots_by_computed_name
+            )
+            .as_deref(),
             Some("/workspace/acme-web")
         );
 
@@ -7250,6 +7367,191 @@ mod tests {
         assert!(
             state.take_pending_project_backfills().is_empty(),
             "duplicate delta with unchanged project must not re-run backfill UPDATEs"
+        );
+    }
+
+    #[test]
+    fn ls_deleted_worktree_resolution_uses_root_computed_name_and_fallbacks() {
+        use companion_providers::{LsTrajectoryMetadata, LsWorkspace, LsWorkspaceRepository};
+
+        // Verify LsWorkspace allowlist deserializes repository.computedName and ignores gitOriginUrl (S2).
+        let raw_ws_json = r#"{
+            "workspaceFolderAbsoluteUri": "file:///workspace/acme-web",
+            "gitRootAbsoluteUri": "file:///workspace/acme-web",
+            "repository": {
+                "computedName": "acme-org/acme-web",
+                "gitOriginUrl": "https://user:secret-token@example.com/acme-org/acme-web.git"
+            },
+            "branchName": "main"
+        }"#;
+        let parsed_ws: LsWorkspace = serde_json::from_str(raw_ws_json).expect("parse LsWorkspace");
+        assert_eq!(
+            parsed_ws.repository,
+            Some(LsWorkspaceRepository {
+                computed_name: Some("acme-org/acme-web".to_string()),
+            })
+        );
+
+        let main_root = LsTrajectorySummary {
+            trajectory_id: Some("traj-main".to_string()),
+            step_count: 4,
+            workspaces: vec![LsWorkspace {
+                workspace_folder_absolute_uri: Some("file:///workspace/acme-web".to_string()),
+                git_root_absolute_uri: Some("file:///workspace/acme-web".to_string()),
+                repository: Some(LsWorkspaceRepository {
+                    computed_name: Some("acme-org/acme-web".to_string()),
+                }),
+            }],
+            ..Default::default()
+        };
+
+        // (a) Deleted UUID swarm worktree with root_conversation_id -> inherits root's canonical project.
+        let deleted_uuid_with_root = LsTrajectorySummary {
+            trajectory_id: Some("traj-del-root".to_string()),
+            step_count: 2,
+            trajectory_metadata: Some(LsTrajectoryMetadata {
+                parent_conversation_id: Some("conv-main-01".to_string()),
+                root_conversation_id: Some("conv-main-01".to_string()),
+                nesting_depth: 1,
+            }),
+            workspaces: vec![LsWorkspace {
+                workspace_folder_absolute_uri: Some(
+                    "file:///home/dev/.gemini/antigravity/worktrees/123e4567-e89b-12d3-a456-426614174000/worker-1"
+                        .to_string(),
+                ),
+                git_root_absolute_uri: None,
+                repository: None,
+            }],
+            ..Default::default()
+        };
+
+        // (b) Deleted UUID swarm worktree without root_conversation_id, matched by repository.computedName sibling.
+        let deleted_uuid_with_computed_name = LsTrajectorySummary {
+            trajectory_id: Some("traj-del-sibling".to_string()),
+            step_count: 2,
+            workspaces: vec![LsWorkspace {
+                workspace_folder_absolute_uri: Some(
+                    "file:///home/dev/.gemini/antigravity/worktrees/223e4567-e89b-12d3-a456-426614174000/worker-2"
+                        .to_string(),
+                ),
+                git_root_absolute_uri: None,
+                repository: Some(LsWorkspaceRepository {
+                    computed_name: Some("acme-org/acme-web".to_string()),
+                }),
+            }],
+            ..Default::default()
+        };
+
+        // (c1) Deleted named worktree with no live root or sibling -> falls back to non-UUID <seg1>.
+        let deleted_named_orphan = LsTrajectorySummary {
+            trajectory_id: Some("traj-del-named".to_string()),
+            step_count: 1,
+            workspaces: vec![LsWorkspace {
+                workspace_folder_absolute_uri: Some(
+                    "file:///home/dev/.gemini/antigravity/worktrees/acme-docs/feat-guide"
+                        .to_string(),
+                ),
+                git_root_absolute_uri: None,
+                repository: None,
+            }],
+            ..Default::default()
+        };
+
+        // (c2) Deleted UUID worktree with unknown computedName -> falls back to computedName repo basename.
+        let deleted_uuid_computed_basename = LsTrajectorySummary {
+            trajectory_id: Some("traj-del-cn-base".to_string()),
+            step_count: 1,
+            workspaces: vec![LsWorkspace {
+                workspace_folder_absolute_uri: Some(
+                    "file:///home/dev/.gemini/antigravity/worktrees/323e4567-e89b-12d3-a456-426614174000/worker-3"
+                        .to_string(),
+                ),
+                git_root_absolute_uri: None,
+                repository: Some(LsWorkspaceRepository {
+                    computed_name: Some("acme-org/acme-mobile".to_string()),
+                }),
+            }],
+            ..Default::default()
+        };
+
+        // (c3) Completely orphaned deleted UUID worktree with no root and no computedName -> None (never raw UUID path).
+        let deleted_uuid_orphan = LsTrajectorySummary {
+            trajectory_id: Some("traj-del-orphan".to_string()),
+            step_count: 1,
+            workspaces: vec![LsWorkspace {
+                workspace_folder_absolute_uri: Some(
+                    "file:///home/dev/.gemini/antigravity/worktrees/423e4567-e89b-12d3-a456-426614174000/worker-4"
+                        .to_string(),
+                ),
+                git_root_absolute_uri: None,
+                repository: None,
+            }],
+            ..Default::default()
+        };
+
+        let mut state = CollectorState::new(Utc::now(), Vec::new(), Vec::new(), None);
+        let mut updates = HashMap::new();
+        updates.insert("conv-main-01".to_string(), main_root);
+        updates.insert("conv-del-root".to_string(), deleted_uuid_with_root);
+        updates.insert(
+            "conv-del-sibling".to_string(),
+            deleted_uuid_with_computed_name,
+        );
+        updates.insert("conv-del-named".to_string(), deleted_named_orphan);
+        updates.insert(
+            "conv-del-cn-base".to_string(),
+            deleted_uuid_computed_basename,
+        );
+        updates.insert("conv-del-orphan".to_string(), deleted_uuid_orphan);
+
+        state.apply_boot_snapshot_frame(LsSummaryDelta {
+            updates,
+            deletes: Vec::new(),
+        });
+
+        assert_eq!(
+            resolve_project_for_cascade(
+                "conv-del-root",
+                &state.summaries,
+                &state.repo_roots_by_computed_name
+            )
+            .as_deref(),
+            Some("/workspace/acme-web")
+        );
+        assert_eq!(
+            resolve_project_for_cascade(
+                "conv-del-sibling",
+                &state.summaries,
+                &state.repo_roots_by_computed_name
+            )
+            .as_deref(),
+            Some("/workspace/acme-web")
+        );
+        assert_eq!(
+            resolve_project_for_cascade(
+                "conv-del-named",
+                &state.summaries,
+                &state.repo_roots_by_computed_name
+            )
+            .as_deref(),
+            Some("acme-docs")
+        );
+        assert_eq!(
+            resolve_project_for_cascade(
+                "conv-del-cn-base",
+                &state.summaries,
+                &state.repo_roots_by_computed_name
+            )
+            .as_deref(),
+            Some("acme-mobile")
+        );
+        assert_eq!(
+            resolve_project_for_cascade(
+                "conv-del-orphan",
+                &state.summaries,
+                &state.repo_roots_by_computed_name
+            ),
+            None
         );
     }
 }

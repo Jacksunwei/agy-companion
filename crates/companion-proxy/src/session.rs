@@ -1,4 +1,4 @@
-use companion_core::sanitize_project_path;
+use companion_core::canonicalize_project_path;
 use serde_json::Value;
 
 pub const MIN_CONVERSATION_ID_LEN: usize = 6;
@@ -111,7 +111,7 @@ fn extract_project_from_user_info_block(block: &str) -> Option<String> {
                     continue;
                 }
                 if let Some(candidate) = trimmed.strip_prefix("- ") {
-                    if let Some(project) = sanitize_project_path(candidate) {
+                    if let Some(project) = canonicalize_project_path(candidate) {
                         return Some(project);
                     }
                 } else {
@@ -124,7 +124,7 @@ fn extract_project_from_user_info_block(block: &str) -> Option<String> {
     // 2. Fallback: `Command Working Directory: <path>`
     for line in &lines {
         if let Some(candidate) = line.trim().strip_prefix("Command Working Directory:")
-            && let Some(project) = sanitize_project_path(candidate)
+            && let Some(project) = canonicalize_project_path(candidate)
         {
             return Some(project);
         }
@@ -373,5 +373,43 @@ mod tests {
         }"#;
         let ctx_trav = extract_request_session_context(traversal);
         assert_eq!(ctx_trav.project.as_deref(), Some("/workspace/acme-safe"));
+    }
+
+    #[test]
+    fn canonicalizes_live_worktree_workspace_to_parent_repo_root() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let main_repo = tmp.path().join("acme-web");
+        std::fs::create_dir_all(main_repo.join(".git").join("worktrees")).expect("main .git");
+        let main_norm =
+            companion_core::sanitize_project_path(&main_repo.to_string_lossy()).expect("main norm");
+
+        let wt = tmp
+            .path()
+            .join(".gemini")
+            .join("antigravity")
+            .join("worktrees")
+            .join("acme-web")
+            .join("feat-proxy");
+        std::fs::create_dir_all(&wt).expect("wt dir");
+        std::fs::write(
+            wt.join(".git"),
+            format!("gitdir: {main_norm}/.git/worktrees/feat-proxy\n"),
+        )
+        .expect("wt .git");
+
+        let body = serde_json::json!({
+            "systemInstruction": {
+                "parts": [{
+                    "text": format!(
+                        "<user_information>\nActive Workspaces:\n- {}\nConversation ID: conv_wt_proxy_01\n</user_information>",
+                        wt.to_string_lossy()
+                    )
+                }]
+            }
+        });
+        let body_bytes = serde_json::to_vec(&body).expect("serialize body");
+        let ctx = extract_request_session_context(&body_bytes);
+        assert_eq!(ctx.conversation_id.as_deref(), Some("conv_wt_proxy_01"));
+        assert_eq!(ctx.project.as_deref(), Some(main_norm.as_str()));
     }
 }
