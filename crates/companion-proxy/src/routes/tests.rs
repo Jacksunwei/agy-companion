@@ -3766,6 +3766,7 @@ fn sample_codex_creds_for_route_test(token: &str) -> companion_core::CodexCreden
         id_token: None,
         account_id: "acct_route_test_1234".to_string(),
         expires_at_ms: 4_102_444_800_000,
+        quota_binding: None,
         plan_type: Some("pro".to_string()),
         email_hint: Some("r***@example.com".to_string()),
         last_refresh_utc: "2026-11-26T00:00:00Z".to_string(),

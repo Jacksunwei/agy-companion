@@ -3218,6 +3218,101 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     return { view, root: view.root as unknown as FakeElement, calls, tooltip };
   };
 
+  describe("Codex usage limits", () => {
+    const now = new Date(2026, 3, 6, 12, 0).getTime();
+    const today = new Date(2026, 3, 6, 20, 20);
+    const wednesday = new Date(2026, 3, 8, 9, 0);
+    const timeLabel = (date: Date) =>
+      date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+    const window = (used_percent: unknown, reset?: Date | null, observed_at_ms = now) => ({
+      used_percent,
+      resets_at: reset ? reset.getTime() / 1000 : reset,
+      observed_at_ms,
+    });
+    const snapshotFor = (limits?: unknown, authenticated = true, pending = false) => {
+      const base = loadActiveSnapshot();
+      const snapshot = parseSettingsSnapshot({
+        ...base,
+        codex_usage_limits: limits,
+        codex_login_pending: pending,
+        config: {
+          ...base.config,
+          providers: {
+            ...base.config.providers,
+            codex: { ...base.config.providers.codex, authenticated },
+          },
+        },
+      });
+      assert.ok(snapshot, "optional usage limits must not invalidate Settings");
+      return snapshot;
+    };
+
+    it("shows accurate remaining capacity, labeled bars and local reset times below the model controls", (t) => {
+      t.mock.method(Date, "now", () => now);
+      const { root, view } = makeHarness();
+      view.update(makeState({
+        snapshot: snapshotFor({ five_hour: window(26, today), weekly: window(100, wednesday) }),
+      }));
+      const card = root.querySelector('[data-provider="codex"]')!;
+      const limits = card.querySelector('section[aria-labelledby="codex-limits-title"]')!;
+      assert.ok(limits && !limits.hidden);
+      assert.deepEqual(card.querySelectorAll("h4").map((heading) => heading.textContent), [
+        "Enabled models",
+        "Usage limits",
+      ]);
+      assert.deepEqual(limits.querySelectorAll("progress").map((bar) => [
+        bar.getAttribute("aria-label"), bar.getAttribute("value"), bar.getAttribute("max"),
+      ]), [["5-hour limit remaining", "74", "100"], ["Weekly limit remaining", "0", "100"]]);
+      assert.match(limits.textContent, /74% left/);
+      assert.match(limits.textContent, /0% left/);
+      assert.ok(limits.textContent.includes(`Resets today at ${timeLabel(today)}`));
+      assert.ok(limits.textContent.includes(`Resets ${wednesday.toLocaleDateString(undefined, { weekday: "short" })} at ${timeLabel(wednesday)}`));
+    });
+
+    it("renders only valid windows, and removes old bars when telemetry or authentication disappears", (t) => {
+      t.mock.method(Date, "now", () => now);
+      const { root, view } = makeHarness();
+      const limits = root.querySelector("section[aria-labelledby=codex-limits-title]")!;
+      const data = { five_hour: window(101, today), weekly: { ...window(0), resets_at: "bad" } };
+      view.update(makeState({ snapshot: snapshotFor(data) }));
+      assert.ok(limits && !limits.hidden);
+      assert.deepEqual(limits.querySelectorAll("progress").map((bar) => bar.getAttribute("aria-label")), [
+        "Weekly limit remaining",
+      ]);
+      assert.match(limits.textContent, /5-hour limit.*Unavailable/);
+      assert.match(limits.textContent, /100% left/);
+      assert.doesNotMatch(limits.textContent, /Resets/);
+
+      for (const missing of [undefined, { five_hour: window(30, null, NaN), weekly: null }]) {
+        view.update(makeState({ snapshot: snapshotFor(missing) }));
+        assert.equal(limits.hidden, false);
+        assert.equal(limits.querySelectorAll("progress").length, 0);
+        assert.match(limits.textContent, /Usage limits unavailable/);
+      }
+
+      for (const snapshot of [snapshotFor(data, false), snapshotFor(data, true, true)]) {
+        view.update(makeState({ snapshot }));
+        assert.equal(limits.hidden, true);
+      }
+    });
+
+    it("labels old or elapsed windows stale without inventing new capacity or a reset time", (t) => {
+      t.mock.method(Date, "now", () => now);
+      const { root, view } = makeHarness();
+      const limits = root.querySelector("section[aria-labelledby=codex-limits-title]")!;
+      const yesterday = new Date(2026, 3, 5, 9, 0);
+      view.update(makeState({ snapshot: snapshotFor({
+        five_hour: window(25, yesterday),
+        weekly: window(55, wednesday, now - 31 * 60_000),
+      }) }));
+      assert.match(limits.textContent, /may be out of date/i);
+      assert.match(limits.textContent, /75% left/);
+      assert.match(limits.textContent, /45% left/);
+      assert.equal(limits.textContent.match(/Resets/g)?.length, 1);
+      assert.ok(limits.textContent.includes(timeLabel(wednesday)));
+    });
+  });
+
   it("drives symmetric compact Google AI Studio lifecycle: unconfigured key-row, configured header Test/Replace/Clear, Escape cancel, focus guard, and 2-click Clear", () => {
     const { view, root, calls, tooltip } = makeHarness();
     const offline = loadOfflineSnapshot();

@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 pub mod auth;
+pub mod codex_quota;
 pub mod config;
 pub mod fs_safe;
 pub mod integration;
@@ -17,6 +18,9 @@ pub use auth::{
     CODEX_REFRESH_LOCK_FILENAME, CodexAuthMode, CodexCredentials, CodexRefreshLock, FileAuthStore,
     GEMINI_AUTH_FILENAME, GeminiCredentials, MAX_AUTH_FILE_BYTES, MemoryAuthStore, SecretString,
     auth_dir_for_config_path, inspect_auth_file_stamp, read_verified_auth_bytes_for_stamp,
+};
+pub use codex_quota::{
+    CodexRateLimitObservation, CodexRateLimitWindow, CodexRateLimitsSnapshot, CodexSignInBinding,
 };
 pub use config::{
     ApiKeyPatch, CLOUDCODE_DAILY_UPSTREAM_URL, CLOUDCODE_PROD_UPSTREAM_URL, CONFIG_PATH_ENV_VAR,

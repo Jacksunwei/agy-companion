@@ -93,7 +93,7 @@ See [`docs/design/dock-launcher-and-install.md`](https://github.com/Jacksunwei/a
 1. **Open Antigravity** from your Dock, Spotlight, or launcher *(if it's already running, quit completely first — `Cmd+Q` on macOS — and reopen it; on Windows, launch **Antigravity (Companion)** from the Start Menu)*.
 2. **Open the panel** — click **Antigravity Companion** in the side panel `+` menu, the left sidebar **Plugins** view, or just ask Antigravity: *"Open the Antigravity Companion settings panel"*.
 3. **Connect your subscriptions** (or watch live **Monitor** & **Usage** stats for your built-in models right away):
-   - **ChatGPT (OpenAI Codex):** Click **Sign in with ChatGPT** and pick the `GPT-6.x` models you want in your model picker.
+   - **ChatGPT (OpenAI Codex):** Click **Sign in with ChatGPT** and pick the `GPT-6.x` models you want in your model picker. **Settings → OpenAI Codex** shows your remaining 5-hour and weekly usage and when each limit resets, when reported by Codex.
    - **Gemini API:** Paste your [Gemini API key](https://aistudio.google.com/api-keys) and click **Save** — your enabled Gemini models appear right alongside Antigravity's built-in models.
 
 <table>

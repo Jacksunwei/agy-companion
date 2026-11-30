@@ -1,0 +1,11 @@
+{
+  "five_hour": {
+    "used_percent": 37.5,
+    "resets_at": 1747310400,
+    "observed_at_ms": 1747299990000
+  },
+  "weekly": {
+    "used_percent": 72.25,
+    "observed_at_ms": 1747299900000
+  }
+}

@@ -1,3 +1,4 @@
+import { createCodexLimitsView } from "./codex_limits.ts";
 import {
   createIcon,
   el,
@@ -456,7 +457,8 @@ export function createSettingsView(
   codexModelFeedbackEl.hidden = true;
   codexModSec.append(codexModelFeedbackEl);
 
-  codexCard.append(codexModSec);
+  const codexLimitsView = createCodexLimitsView();
+  codexCard.append(codexModSec, codexLimitsView.root);
   providerStack.append(codexCard);
   root.append(providerStack);
 
@@ -796,6 +798,11 @@ export function createSettingsView(
     }
 
     codexModSec.hidden = !codexAuthenticated || codexPending;
+    codexLimitsView.update(
+      codexAuthenticated && !codexPending &&
+        state.sidecarStatus !== "session_expired" && state.sidecarStatus !== "disconnected",
+      snap?.codex_usage_limits,
+    );
     const codexEnabledCount = codexEnabledSet.size;
     codexModelCountEl.textContent = `${codexEnabledCount} enabled`;
     for (const [id, entry] of codexChipMap.entries()) {

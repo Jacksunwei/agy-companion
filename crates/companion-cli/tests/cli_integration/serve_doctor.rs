@@ -251,6 +251,7 @@ async fn doctor_json_passes_with_codex_only_auth_and_never_leaks_tokens() {
             )),
             account_id: "acct_cli_99887766wxyz".to_string(),
             expires_at_ms: now_ms + 3_600_000,
+            quota_binding: None,
             plan_type: Some("pro".to_string()),
             email_hint: Some("j***@example.com".to_string()),
             last_refresh_utc: "2026-11-26T22:00:00Z".to_string(),

@@ -1431,6 +1431,7 @@ async fn hot_reload_watches_codex_auth_sign_in_refresh_corrupt_and_sign_out() {
         id_token: None,
         account_id: "acct_hot_reload_1".to_string(),
         expires_at_ms: 4_102_444_800_000,
+        quota_binding: None,
         plan_type: Some("pro".to_string()),
         email_hint: Some("h***@example.com".to_string()),
         last_refresh_utc: "2026-11-26T00:00:00Z".to_string(),

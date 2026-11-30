@@ -25,7 +25,8 @@ use companion_core::{
     default_enabled_gemini_models,
 };
 use companion_providers::{
-    CodexAuth, CodexAuthManager, CodexProvider, GeminiProvider, ProviderAdapter, ProviderError,
+    CodexAuth, CodexAuthManager, CodexProvider, CodexQuotaPublisher, GeminiProvider,
+    ProviderAdapter, ProviderError,
 };
 use thiserror::Error;
 use tokio::net::TcpListener;
@@ -97,6 +98,7 @@ pub struct ProxyStateOptions {
     pub env_fallback: bool,
     pub role: Option<String>,
     pub upstream_catalog: Option<Arc<UpstreamModelCatalog>>,
+    pub codex_quota_publisher: Option<CodexQuotaPublisher>,
     #[cfg(debug_assertions)]
     pub health_version_override: Option<String>,
 }
@@ -126,6 +128,7 @@ impl Default for ProxyStateOptions {
             env_fallback: true,
             role: None,
             upstream_catalog: None,
+            codex_quota_publisher: None,
             #[cfg(debug_assertions)]
             health_version_override: None,
         }
@@ -249,6 +252,7 @@ impl ProxyState {
             initial_codex_creds.is_some(),
             &codex_auth,
             options.env_fallback,
+            options.codex_quota_publisher.as_ref(),
             None,
         )?;
 
@@ -262,6 +266,7 @@ impl ProxyState {
                 initial_codex_creds,
                 active,
                 options.env_fallback,
+                options.codex_quota_publisher,
             )?)),
             None => ProviderSource::Static(active),
         };
@@ -337,6 +342,7 @@ pub(crate) fn build_active_provider(
     codex_authenticated: bool,
     codex_auth: &Arc<dyn CodexAuth>,
     env_fallback: bool,
+    codex_quota_publisher: Option<&CodexQuotaPublisher>,
     previous_active: Option<&ActiveProvider>,
 ) -> Result<ActiveProvider, ProxyError> {
     let provider = GeminiProvider::from_config(&config.providers.gemini, gemini_api_key)?
@@ -350,10 +356,15 @@ pub(crate) fn build_active_provider(
         {
             Arc::clone(existing)
         }
-        _ => Arc::new(CodexProvider::from_config(
-            &config.providers.codex,
-            Arc::clone(codex_auth),
-        )?),
+        _ => {
+            let provider =
+                CodexProvider::from_config(&config.providers.codex, Arc::clone(codex_auth))?;
+            let provider = match codex_quota_publisher {
+                Some(publisher) => provider.with_quota_publisher(publisher.clone()),
+                None => provider,
+            };
+            Arc::new(provider)
+        }
     };
     let cloudcode = match previous_active {
         Some(prev)

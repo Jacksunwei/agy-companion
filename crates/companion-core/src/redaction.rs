@@ -197,6 +197,7 @@ mod tests {
             plan_type: Some("pro".to_string()),
             email_hint: Some("j***@example.com".to_string()),
             last_refresh_utc: "2026-11-26T22:00:00Z".to_string(),
+            quota_binding: Some(crate::CodexSignInBinding::new_random()),
         };
 
         let redacted = cfg.redacted_with_auth(None, Some(&codex_creds));
@@ -217,6 +218,7 @@ mod tests {
             "super_secret_refresh_token",
             "super_secret_id",
             "acct_org_99887766wxyz",
+            "quota_binding",
         ] {
             assert!(
                 !json.contains(forbidden),

@@ -1,18 +1,24 @@
 use std::collections::VecDeque;
 use std::fmt;
 use std::pin::Pin;
+use std::str::FromStr;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
 use bytes::Bytes;
 use companion_core::{
-    CURATED_CODEX_MODELS, CodexConfig, CodexCredentials, CoreError, DEFAULT_CODEX_MODEL,
-    is_codex_model, validate_upstream_url, validate_url_path,
+    CURATED_CODEX_MODELS, CodexConfig, CodexCredentials, CodexRateLimitObservation,
+    CodexRateLimitWindow, CodexRateLimitsSnapshot, CodexSignInBinding, CoreError,
+    DEFAULT_CODEX_BASE_URL, DEFAULT_CODEX_MODEL, is_codex_model, validate_upstream_url,
+    validate_url_path,
 };
 use futures_util::{Stream, StreamExt};
+use http::HeaderMap;
 use http::header::{self, HeaderName, HeaderValue};
 use serde_json::json;
+use tokio::sync::mpsc::Sender;
 use url::{Origin, Url};
 
 use crate::codex::auth::CodexAuth;
@@ -45,6 +51,46 @@ const HEALTH_CHECK_TIMEOUT_SECS: u64 = 15;
 const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
 const CODEX_SESSION_EXPIRED_MSG: &str = "OpenAI Codex session expired — sign in again";
 
+/// Best-effort quota observations for one listening proxy generation.
+#[derive(Clone)]
+pub struct CodexQuotaPublisher {
+    sender: Sender<CodexRateLimitObservation>,
+    next_seq: Arc<AtomicU64>,
+}
+
+impl CodexQuotaPublisher {
+    pub fn new(sender: Sender<CodexRateLimitObservation>) -> Self {
+        Self {
+            sender,
+            next_seq: Arc::new(AtomicU64::new(1)),
+        }
+    }
+
+    fn observe(
+        &self,
+        binding: CodexSignInBinding,
+        dispatch_seq: u64,
+        response: &reqwest::Response,
+    ) {
+        let status = response.status();
+        if !status.is_success() && status != reqwest::StatusCode::TOO_MANY_REQUESTS {
+            return;
+        }
+        let observed_at_ms = chrono::Utc::now()
+            .timestamp_millis()
+            .try_into()
+            .unwrap_or(0);
+        let limits = parse_codex_rate_limits(response.headers(), observed_at_ms);
+        if limits.five_hour.is_some() || limits.weekly.is_some() {
+            let _ = self.sender.try_send(CodexRateLimitObservation {
+                binding,
+                dispatch_seq,
+                limits,
+            });
+        }
+    }
+}
+
 /// Direct 1-hop OpenAI Codex Responses API adapter implementing [`ProviderAdapter`].
 #[derive(Clone)]
 pub struct CodexProvider {
@@ -54,6 +100,10 @@ pub struct CodexProvider {
     auth: Arc<dyn CodexAuth>,
     timeout: Duration,
     default_model: String,
+    quota_publisher: Option<CodexQuotaPublisher>,
+    default_backend: bool,
+    #[cfg(test)]
+    quota_loopback_fixture: bool,
 }
 
 impl fmt::Debug for CodexProvider {
@@ -67,6 +117,11 @@ impl fmt::Debug for CodexProvider {
 }
 
 impl CodexProvider {
+    /// Identify the default quota backend, allowing only trailing URL slashes.
+    pub fn uses_default_backend(base_url: &str) -> bool {
+        base_url.trim_end_matches('/') == DEFAULT_CODEX_BASE_URL
+    }
+
     /// Constructs a validated `CodexProvider` from [`CodexConfig`] and a [`CodexAuth`] handle.
     pub fn from_config(
         config: &CodexConfig,
@@ -109,8 +164,9 @@ impl CodexProvider {
             ));
         }
 
-        let (base_url, normalized_base_url, responses_url) =
-            normalize_codex_base_url(&base_url.into())?;
+        let base_url = base_url.into();
+        let default_backend = Self::uses_default_backend(&base_url);
+        let (base_url, normalized_base_url, responses_url) = normalize_codex_base_url(&base_url)?;
 
         let connect_timeout = timeout.min(Duration::from_secs(MAX_CONNECT_TIMEOUT_SECS));
 
@@ -139,7 +195,25 @@ impl CodexProvider {
             auth,
             timeout,
             default_model: DEFAULT_CODEX_MODEL.to_string(),
+            quota_publisher: None,
+            default_backend,
+            #[cfg(test)]
+            quota_loopback_fixture: false,
         })
+    }
+
+    /// Enables passive quota capture without changing forwarding or issuing extra requests.
+    pub fn with_quota_publisher(mut self, publisher: CodexQuotaPublisher) -> Self {
+        self.quota_publisher = Some(publisher);
+        self
+    }
+
+    fn trusts_quota_headers(&self) -> bool {
+        #[cfg(test)]
+        if self.quota_loopback_fixture && is_loopback_url(&self.responses_url) {
+            return true;
+        }
+        self.default_backend
     }
 
     pub fn normalized_base_url(&self) -> &str {
@@ -195,7 +269,23 @@ impl CodexProvider {
             req = req.timeout(timeout);
         }
 
-        req.send().await.map_err(sanitize_reqwest_error)
+        let capture = self
+            .quota_publisher
+            .as_ref()
+            .zip(creds.quota_binding)
+            .filter(|_| self.trusts_quota_headers())
+            .map(|(publisher, binding)| {
+                (
+                    publisher,
+                    binding,
+                    publisher.next_seq.fetch_add(1, Ordering::Relaxed),
+                )
+            });
+        let response = req.send().await.map_err(sanitize_reqwest_error)?;
+        if let Some((publisher, binding, dispatch_seq)) = capture {
+            publisher.observe(binding, dispatch_seq, &response);
+        }
+        Ok(response)
     }
 
     async fn send_with_single_401_retry(
@@ -540,6 +630,56 @@ fn single_bytes_stream(bytes: Bytes) -> ByteStream {
     Box::pin(futures_util::stream::once(async move { Ok(bytes) }))
 }
 
+fn parse_codex_rate_limits(headers: &HeaderMap, observed_at_ms: u64) -> CodexRateLimitsSnapshot {
+    let mut limits = CodexRateLimitsSnapshot::default();
+    for (duration, used, reset) in [
+        (
+            "x-codex-primary-window-minutes",
+            "x-codex-primary-used-percent",
+            "x-codex-primary-reset-at",
+        ),
+        (
+            "x-codex-secondary-window-minutes",
+            "x-codex-secondary-used-percent",
+            "x-codex-secondary-reset-at",
+        ),
+    ] {
+        let slot = match parse_quota_header(headers, duration) {
+            Some(300u32) => &mut limits.five_hour,
+            Some(10080u32) => &mut limits.weekly,
+            _ => continue,
+        };
+        let Some(used_percent) =
+            parse_quota_header(headers, used).filter(|used: &f64| (0.0..=100.0).contains(used))
+        else {
+            continue;
+        };
+        let resets_at = parse_quota_header::<i64>(headers, reset)
+            .filter(|&secs| secs > 0 && chrono::DateTime::from_timestamp(secs, 0).is_some())
+            .map(|secs| secs as u64);
+        if slot.is_some() {
+            // Two valid slots claiming the same duration are ambiguous.
+            *slot = None;
+        } else {
+            *slot = Some(CodexRateLimitWindow {
+                used_percent,
+                resets_at,
+                observed_at_ms,
+            });
+        }
+    }
+    limits
+}
+
+fn parse_quota_header<T: FromStr>(headers: &HeaderMap, name: &'static str) -> Option<T> {
+    let mut values = headers.get_all(name).iter();
+    let value = values.next()?;
+    if values.next().is_some() {
+        return None;
+    }
+    value.to_str().ok()?.trim().parse().ok()
+}
+
 fn normalize_codex_base_url(raw: &str) -> Result<(Url, String, Url), ProviderError> {
     validate_upstream_url(raw).map_err(|err| ProviderError::InvalidConfig(err.to_string()))?;
 
@@ -793,6 +933,7 @@ mod tests {
             plan_type: Some("pro".to_string()),
             email_hint: Some("u***@example.com".to_string()),
             last_refresh_utc: "2026-11-26T00:00:00Z".to_string(),
+            quota_binding: None,
         }
     }
 
@@ -831,6 +972,7 @@ mod tests {
         captured_headers: Arc<Mutex<Vec<HashMap<String, String>>>>,
         captured_bodies: Arc<Mutex<Vec<serde_json::Value>>>,
         mode: Arc<Mutex<MockMode>>,
+        quota_headers: Arc<Mutex<HeaderMap>>,
     }
 
     #[derive(Clone, Default)]
@@ -863,7 +1005,7 @@ mod tests {
         }
 
         let mode = state.mode.lock().unwrap().clone();
-        match mode {
+        let mut response = match mode {
             MockMode::SuccessSse => sse_ok_response(),
             MockMode::UnauthorizedOnceThenSuccess => {
                 if call_num == 0 {
@@ -894,7 +1036,11 @@ mod tests {
                 .header(header::LOCATION, "https://evil.example.com/steal")
                 .body(Body::empty())
                 .unwrap(),
-        }
+        };
+        response
+            .headers_mut()
+            .extend(state.quota_headers.lock().unwrap().clone());
+        response
     }
 
     fn sse_ok_response() -> Response {
@@ -940,6 +1086,151 @@ mod tests {
         out
     }
 
+    fn quota_headers<const N: usize>(raw: [(&'static str, &'static str); N]) -> HeaderMap {
+        raw.into_iter()
+            .map(|(name, value)| {
+                (
+                    HeaderName::from_static(name),
+                    HeaderValue::from_static(value),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn codex_quota_headers_normalize_by_window_duration() {
+        let mut headers = quota_headers([
+            ("x-codex-primary-window-minutes", "10080"),
+            ("x-codex-primary-used-percent", "42.5"),
+            ("x-codex-primary-reset-at", "1893456000"),
+            ("x-codex-secondary-window-minutes", "300"),
+            ("x-codex-secondary-used-percent", "0"),
+            ("x-codex-secondary-reset-at", "18446744073709551615"),
+        ]);
+        let limits = parse_codex_rate_limits(&headers, 1234);
+        let window = |used_percent, resets_at| {
+            Some(CodexRateLimitWindow {
+                used_percent,
+                resets_at,
+                observed_at_ms: 1234,
+            })
+        };
+        assert_eq!(limits.five_hour, window(0.0, None));
+        assert_eq!(limits.weekly, window(42.5, Some(1_893_456_000)));
+
+        for invalid in ["NaN", "inf", "-1", "100.1", "", "oops"] {
+            headers.insert(
+                "x-codex-primary-used-percent",
+                HeaderValue::from_static(invalid),
+            );
+            let partial = parse_codex_rate_limits(&headers, 1234);
+            assert!(partial.weekly.is_none(), "invalid percentage {invalid}");
+            assert!(partial.five_hour.is_some());
+        }
+        headers.insert(
+            "x-codex-secondary-window-minutes",
+            HeaderValue::from_static("60"),
+        );
+        headers.insert(
+            "x-codex-secondary-used-percent",
+            HeaderValue::from_static("100"),
+        );
+        let unknown = parse_codex_rate_limits(&headers, 1234);
+        assert!(unknown.five_hour.is_none() && unknown.weekly.is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn captures_only_final_trusted_codex_quota_without_changing_forwarding() {
+        let (base_url, mock) = spawn_mock_codex(MockMode::UnauthorizedOnceThenSuccess).await;
+        let initial_binding = CodexSignInBinding::new_random();
+        let refreshed_binding = CodexSignInBinding::new_random();
+        let mut auth = StubCodexAuth::with_tokens("stale_tok", "fresh_tok");
+        for (slot, binding) in [
+            (&mut auth.initial, initial_binding),
+            (&mut auth.refreshed, refreshed_binding),
+        ] {
+            slot.get_mut()
+                .unwrap()
+                .as_mut()
+                .unwrap()
+                .as_mut()
+                .unwrap()
+                .quota_binding = Some(binding);
+        }
+        let (sender, mut observations) = tokio::sync::mpsc::channel(1);
+        let mut provider = CodexProvider::new(base_url, Arc::new(auth), 30)
+            .unwrap()
+            .with_quota_publisher(CodexQuotaPublisher::new(sender));
+        *mock.quota_headers.lock().unwrap() = quota_headers([
+            ("x-codex-primary-window-minutes", "10080"),
+            ("x-codex-primary-used-percent", "42.5"),
+        ]);
+        let forward = |provider: CodexProvider| async move {
+            let response = provider
+                .forward_gemini(ForwardRequest {
+                    path_and_query: "/v1beta/models/gpt-6.2-sol:streamGenerateContent?alt=sse"
+                        .to_string(),
+                    body: Bytes::from_static(
+                        br#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#,
+                    ),
+                    content_type: None,
+                    api_key_override: None,
+                    conversation_id: None,
+                })
+                .await
+                .unwrap();
+            let body = String::from_utf8(collect_stream(response.stream).await).unwrap();
+            (response.status, body)
+        };
+
+        provider.quota_loopback_fixture = true;
+        let (status, body) = forward(provider.clone()).await;
+        assert_eq!(status, 200);
+        assert!(body.contains("Hello ") && body.contains("world!"));
+        let observation = observations.try_recv().unwrap();
+        assert_eq!(observation.binding, refreshed_binding);
+        assert_eq!(observation.dispatch_seq, 2);
+        assert_eq!(observation.limits.weekly.unwrap().used_percent, 42.5);
+        assert!(observation.limits.five_hour.is_none());
+        assert!(observations.try_recv().is_err());
+
+        *mock.mode.lock().unwrap() = MockMode::RateLimitedWithSecret;
+        let (status, body) = forward(provider.clone()).await;
+        assert_eq!(status, 429);
+        assert!(body.contains("ChatGPT Codex quota limit reached"));
+        assert!(!body.contains("secret-refresh-token-do-not-echo"));
+        let limited = observations.try_recv().unwrap();
+        assert_eq!(limited.dispatch_seq, 3);
+        assert_eq!(limited.limits.weekly.unwrap().used_percent, 42.5);
+
+        mock.quota_headers.lock().unwrap().clear();
+        assert_eq!(forward(provider.clone()).await.0, 429);
+        assert!(
+            observations.try_recv().is_err(),
+            "bare 429 must not infer exhaustion"
+        );
+
+        *mock.quota_headers.lock().unwrap() = quota_headers([
+            ("x-codex-primary-window-minutes", "300"),
+            ("x-codex-primary-used-percent", "100"),
+        ]);
+        assert_eq!(forward(provider.clone()).await.0, 429);
+        let (status, _) = tokio::time::timeout(Duration::from_secs(1), forward(provider.clone()))
+            .await
+            .expect("full observation channel must not block model responses");
+        assert_eq!(status, 429);
+        let captured = observations.try_recv().unwrap();
+        assert_eq!(captured.limits.five_hour.unwrap().used_percent, 100.0);
+        assert!(observations.try_recv().is_err());
+
+        provider.quota_loopback_fixture = false;
+        assert_eq!(forward(provider.clone()).await.0, 429);
+        assert!(
+            observations.try_recv().is_err(),
+            "custom upstream headers are not trusted"
+        );
+    }
+
     #[test]
     fn enforces_s3_base_url_and_path_validation() {
         let auth: Arc<dyn CodexAuth> = Arc::new(StubCodexAuth::unauthenticated());
@@ -958,6 +1249,20 @@ mod tests {
             CodexProvider::new("https://chatgpt.com/backend-api/codex", auth.clone(), 0).is_err()
         );
         assert!(CodexProvider::new("http://127.0.0.1:9999/codex", auth.clone(), 30).is_ok());
+        let trusted = CodexProvider::new(format!("{DEFAULT_CODEX_BASE_URL}/"), auth.clone(), 30)
+            .expect("trailing slash normalizes to the default backend");
+        assert_eq!(trusted.normalized_base_url(), DEFAULT_CODEX_BASE_URL);
+        assert!(trusted.default_backend);
+        let same_host_other_path =
+            CodexProvider::new(format!("{DEFAULT_CODEX_BASE_URL}/other/"), auth.clone(), 30)
+                .expect("valid custom Codex backend");
+        assert!(!same_host_other_path.default_backend);
+        assert!(
+            CodexProvider::new(format!(" {DEFAULT_CODEX_BASE_URL}/"), auth.clone(), 30).is_err()
+        );
+        assert!(
+            CodexProvider::new(format!("{DEFAULT_CODEX_BASE_URL}/?other=1"), auth, 30).is_err()
+        );
 
         let (model, streaming) =
             parse_gemini_codex_path("/v1beta/models/gpt-6.2-sol:streamGenerateContent?alt=sse")
@@ -1329,6 +1634,10 @@ mod tests {
 
         let sub = CapturingWarnSubscriber::default();
         let captured = Arc::clone(&sub.events);
+        // Keep callsite interest sensitive to the current dispatcher when another test
+        // reaches a warning callsite first on a thread without the capture subscriber.
+        let _parallel_dispatch =
+            tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
 
         tracing::subscriber::with_default(sub, || {
             rt.block_on(async {

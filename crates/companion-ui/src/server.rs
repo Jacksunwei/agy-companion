@@ -2,13 +2,21 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+#[cfg(feature = "sqlite")]
+use companion_core::codex_quota::CodexQuotaStore;
+#[cfg(feature = "sqlite")]
+use companion_core::fs_safe::FileStamp;
 use companion_core::integration::{IntegrationOptions, IntegrationStatus};
 use companion_core::protocol::PROTOCOL_VERSION;
 use companion_core::{
-    AuthStore, CloudCodeStatus, CodexCredentials, Config, CoreError, FileAuthStore,
-    GeminiCredentials, HostPlatform, ProxyHealthSummary, StatsSnapshot,
+    AuthStore, CloudCodeStatus, CodexCredentials, CodexRateLimitsSnapshot, Config, CoreError,
+    FileAuthStore, GeminiCredentials, HostPlatform, ProxyHealthSummary, StatsSnapshot,
     curated_codex_model_presets, curated_model_presets,
 };
+#[cfg(feature = "sqlite")]
+use companion_core::{CODEX_AUTH_FILENAME, inspect_auth_file_stamp};
+#[cfg(feature = "sqlite")]
+use companion_providers::CodexProvider;
 use companion_providers::{
     CodexAuthManager, DEFAULT_PROBE_TIMEOUT, LoopbackProxyClient, evaluate_health,
 };
@@ -17,6 +25,31 @@ use crate::types::{AccountPlanStatus, SettingsSnapshot, UiError, UiServerOptions
 use crate::ui_resource::{EMBEDDED_UI_HTML, load_ui_html_override, resolve_ui_html_override_path};
 
 pub const DEFAULT_PROBE_TIMEOUT_SECS: u64 = DEFAULT_PROBE_TIMEOUT.as_secs();
+
+pub(crate) struct LoadedCodexAuth {
+    credentials: Option<CodexCredentials>,
+    #[cfg(feature = "sqlite")]
+    stamp: Option<FileStamp>,
+}
+
+impl LoadedCodexAuth {
+    pub(crate) fn load(store: &dyn AuthStore) -> Result<Self, CoreError> {
+        #[cfg(feature = "sqlite")]
+        let stamp = codex_auth_stamp(store);
+        Ok(Self {
+            credentials: store.load_codex()?,
+            #[cfg(feature = "sqlite")]
+            stamp,
+        })
+    }
+}
+
+#[cfg(feature = "sqlite")]
+fn codex_auth_stamp(store: &dyn AuthStore) -> Option<FileStamp> {
+    store
+        .auth_dir()
+        .map(|dir| inspect_auth_file_stamp(dir, CODEX_AUTH_FILENAME))
+}
 
 #[derive(Clone)]
 pub struct CompanionUiServer {
@@ -87,14 +120,14 @@ impl CompanionUiServer {
 
     pub(crate) async fn load_config_and_auth_blocking(
         &self,
-    ) -> Result<(Config, Option<GeminiCredentials>, Option<CodexCredentials>), String> {
+    ) -> Result<(Config, Option<GeminiCredentials>, LoadedCodexAuth), String> {
         let config_path = self.config_path.clone();
         let auth_store = Arc::clone(&self.auth_store);
         tokio::task::spawn_blocking(move || {
             let cfg = Config::load_or_default(&config_path)?;
             let gemini_creds = auth_store.load_gemini()?;
-            let codex_creds = auth_store.load_codex()?;
-            Ok::<_, CoreError>((cfg, gemini_creds, codex_creds))
+            let codex_auth = LoadedCodexAuth::load(auth_store.as_ref())?;
+            Ok::<_, CoreError>((cfg, gemini_creds, codex_auth))
         })
         .await
         .map_err(|err| format!("config/auth load task failed: {err}"))?
@@ -155,11 +188,41 @@ impl CompanionUiServer {
             .unwrap_or_else(companion_core::integration::detect_hybrid_active)
     }
 
+    #[cfg(feature = "sqlite")]
+    async fn read_codex_usage_limits(
+        &self,
+        cfg: &Config,
+        auth: Option<&LoadedCodexAuth>,
+    ) -> Option<CodexRateLimitsSnapshot> {
+        if !CodexProvider::uses_default_backend(&cfg.providers.codex.base_url) {
+            return None;
+        }
+        let auth = auth?;
+        let creds = auth.credentials.as_ref()?;
+        let binding = creds.quota_binding?;
+        if creds.validate().is_err() {
+            return None;
+        }
+        let cfg = cfg.clone();
+        let stamp = auth.stamp.clone();
+        let store = Arc::clone(&self.auth_store);
+        tokio::task::spawn_blocking(move || {
+            let cache = CodexQuotaStore::new(cfg.effective_usage_dir().ok()?).ok()?;
+            let limits = cache.read(binding).ok().flatten()?;
+            // The proxy probe and cache read can overlap a credential replacement in another process.
+            // Do not serve limits for the previously loaded sign-in after the auth file changes.
+            (codex_auth_stamp(store.as_ref()) == stamp).then_some(limits)
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
     pub(crate) async fn build_snapshot_with_session(
         &self,
         cfg: &Config,
         gemini_creds: Option<&GeminiCredentials>,
-        codex_creds: Option<&CodexCredentials>,
+        codex_auth: Option<&LoadedCodexAuth>,
         integration_override: Option<IntegrationStatus>,
         conversation_id: Option<&str>,
     ) -> SettingsSnapshot {
@@ -193,11 +256,8 @@ impl CompanionUiServer {
             }
         };
 
-        let ((proxy, version_skew, stats), mut launcher_integration, codex_login_pending) = tokio::join!(
-            probe_fut,
-            integration_fut,
-            self.codex_auth.is_login_pending()
-        );
+        let ((proxy, version_skew, stats), mut launcher_integration) =
+            tokio::join!(probe_fut, integration_fut);
 
         let cloudcode = CloudCodeStatus::from_config_and_stats(
             &cfg.cloudcode.upstream,
@@ -236,6 +296,19 @@ impl CompanionUiServer {
             .as_ref()
             .and_then(|provider| provider(cfg));
 
+        let codex_login_pending = self.codex_auth.is_login_pending().await;
+        #[cfg(feature = "sqlite")]
+        let (codex_usage_limits, codex_login_pending) = if codex_login_pending {
+            (None, true)
+        } else {
+            let limits = self.read_codex_usage_limits(cfg, codex_auth).await;
+            let pending = limits.is_some() && self.codex_auth.is_login_pending().await;
+            (limits.filter(|_| !pending), pending)
+        };
+        #[cfg(not(feature = "sqlite"))]
+        let codex_usage_limits: Option<CodexRateLimitsSnapshot> = None;
+        let codex_creds = codex_auth.and_then(|auth| auth.credentials.as_ref());
+
         SettingsSnapshot {
             config: cfg.redacted_with_auth(gemini_creds, codex_creds),
             binary_version,
@@ -247,6 +320,7 @@ impl CompanionUiServer {
             supported_models: curated_model_presets(),
             supported_codex_models: curated_codex_model_presets(),
             codex_login_pending,
+            codex_usage_limits,
             platform: HostPlatform::current(),
             account_plan,
             proxy_rss_bytes,

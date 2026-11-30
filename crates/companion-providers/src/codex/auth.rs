@@ -16,7 +16,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{SecondsFormat, Utc};
 use companion_core::{
     AUTH_SCHEMA_VERSION, AuthStore, CodexAuthMode, CodexCredentials, CodexRefreshLock,
-    SecretString, validate_upstream_url,
+    CodexSignInBinding, SecretString, validate_upstream_url,
 };
 use ring::digest;
 use serde::Deserialize;
@@ -119,8 +119,8 @@ struct CodexAuthInner {
     authorize_endpoint: String,
     token_url: Url,
     client: reqwest::Client,
-    refresh_mutex: Mutex<()>,
-    login_op_mutex: Mutex<()>,
+    refresh_mutex: Arc<Mutex<()>>,
+    login_op_mutex: Arc<Mutex<()>>,
     pending: Mutex<Option<PendingLogin>>,
     next_session_id: AtomicU64,
     disconnect_epoch: AtomicU64,
@@ -201,8 +201,8 @@ impl CodexAuthManager {
                 authorize_endpoint,
                 token_url,
                 client,
-                refresh_mutex: Mutex::new(()),
-                login_op_mutex: Mutex::new(()),
+                refresh_mutex: Arc::new(Mutex::new(())),
+                login_op_mutex: Arc::new(Mutex::new(())),
                 pending: Mutex::new(None),
                 next_session_id: AtomicU64::new(1),
                 disconnect_epoch: AtomicU64::new(0),
@@ -508,6 +508,7 @@ impl CodexAuthManager {
 
     /// Returns valid OpenAI Codex credentials, proactively refreshing within the configured
     /// margin or when `force_refresh` is `true` (e.g. after an upstream `401`).
+    /// Adds a quota binding to existing unbound sign-ins on first use.
     pub async fn valid_credentials(
         &self,
         force_refresh: bool,
@@ -523,16 +524,20 @@ impl CodexAuthManager {
             u64::try_from(self.inner.options.refresh_margin.as_millis()).unwrap_or(u64::MAX);
         let now_ms = current_utc_epoch_ms();
         if !force_refresh && now_ms.saturating_add(margin_ms) < initial.expires_at_ms {
-            return Ok(initial);
+            return if initial.quota_binding.is_some() {
+                Ok(initial)
+            } else {
+                self.backfill_legacy_quota_binding(initial).await
+            };
         }
 
         let stale_access_token = initial.access_token;
 
         // Serialize in-process first so a concurrent stampede never exhausts the blocking pool.
-        let _in_proc_guard = self.inner.refresh_mutex.lock().await;
+        let in_proc_guard = self.inner.refresh_mutex.clone().lock_owned().await;
 
         // Acquire cross-process `.codex-refresh.lock` off the Tokio worker thread when backed by disk.
-        let _cross_proc_lock = if let Some(auth_dir) =
+        let cross_proc_lock = if let Some(auth_dir) =
             self.inner.auth_store.auth_dir().map(Path::to_path_buf)
         {
             let lock = tokio::task::spawn_blocking(move || CodexRefreshLock::acquire(&auth_dir))
@@ -563,37 +568,84 @@ impl CodexAuthManager {
         let start_epoch = self.inner.disconnect_epoch.load(Ordering::SeqCst);
         let refreshed = self.refresh_access_token(&current).await?;
 
-        // Strict acyclic lock order: refresh_mutex -> .codex-refresh.lock -> login_op_mutex.
-        // Never hold login_op_mutex across network I/O; re-verify disconnect_epoch and on-disk
-        // credential identity before committing so disconnect() or an account switch cannot be
-        // resurrected or clobbered by an in-flight refresh.
-        let _op_guard = self.inner.login_op_mutex.lock().await;
+        // OAuth never holds the login or store mutation lock. Keep both refresh guards
+        // through the commit even if the request awaiting the blocking task is canceled.
+        let op_guard = self.inner.login_op_mutex.clone().lock_owned().await;
         if self.inner.disconnect_epoch.load(Ordering::SeqCst) != start_epoch {
-            return Err(ProviderError::NotAuthenticated(
-                CODEX_NOT_SIGNED_IN_MSG.to_string(),
-            ));
+            return Err(Self::not_signed_in());
         }
-        let latest = self
-            .inner
-            .auth_store
-            .load_codex()
-            .map_err(|err| ProviderError::AuthStore(err.to_string()))?;
-        let still_same_credentials = latest.as_ref().is_some_and(|c| {
-            c.account_id == current.account_id
-                && c.refresh_token == current.refresh_token
-                && c.access_token == current.access_token
-        });
-        if !still_same_credentials {
-            return Err(ProviderError::NotAuthenticated(
-                CODEX_NOT_SIGNED_IN_MSG.to_string(),
-            ));
-        }
+        let store = self.inner.auth_store.clone();
+        tokio::task::spawn_blocking(move || {
+            let _guards = (in_proc_guard, cross_proc_lock, op_guard);
+            let saved = store
+                .compare_and_save_codex(&current, &refreshed)
+                .map_err(|err| ProviderError::AuthStore(err.to_string()))?;
+            saved.then_some(refreshed).ok_or_else(Self::not_signed_in)
+        })
+        .await
+        .map_err(Self::credential_write_task_error)?
+    }
 
-        self.inner
-            .auth_store
-            .save_codex(&refreshed)
-            .map_err(|err| ProviderError::AuthStore(err.to_string()))?;
-        Ok(refreshed)
+    async fn backfill_legacy_quota_binding(
+        &self,
+        initial: CodexCredentials,
+    ) -> Result<CodexCredentials, ProviderError> {
+        let inner = self.inner.clone();
+        tokio::task::spawn_blocking(move || {
+            let store = &inner.auth_store;
+            let load_current = || {
+                let mut latest = store
+                    .load_codex()
+                    .map_err(|err| ProviderError::AuthStore(err.to_string()))?
+                    .ok_or_else(Self::not_signed_in)?;
+                let binding = latest.quota_binding.take();
+                if latest != initial || latest.expires_at_ms <= current_utc_epoch_ms() {
+                    return Err(Self::not_signed_in());
+                }
+                latest.quota_binding = binding;
+                Ok(latest)
+            };
+
+            // Do not change the expected credential while OAuth may be rotating its refresh token.
+            // Backfill is optional, so never wait for a refresh or login operation to finish.
+            let Ok(_in_proc_guard) = inner.refresh_mutex.try_lock() else {
+                return load_current();
+            };
+            let _cross_proc_lock = if let Some(auth_dir) = store.auth_dir() {
+                match CodexRefreshLock::try_acquire(auth_dir) {
+                    Ok(Some(lock)) => Some(lock),
+                    _ => return load_current(),
+                }
+            } else {
+                None
+            };
+            let Ok(_op_guard) = inner.login_op_mutex.try_lock() else {
+                return load_current();
+            };
+            let current = load_current()?;
+            if current.quota_binding.is_some() {
+                return Ok(current);
+            }
+            let replacement = CodexCredentials {
+                quota_binding: Some(CodexSignInBinding::new_random()),
+                ..current.clone()
+            };
+            match store.compare_and_save_codex(&current, &replacement) {
+                Ok(true) => Ok(replacement),
+                Ok(false) => Err(Self::not_signed_in()),
+                Err(_) => load_current(),
+            }
+        })
+        .await
+        .map_err(Self::credential_write_task_error)?
+    }
+
+    fn not_signed_in() -> ProviderError {
+        ProviderError::NotAuthenticated(CODEX_NOT_SIGNED_IN_MSG.to_string())
+    }
+
+    fn credential_write_task_error(err: tokio::task::JoinError) -> ProviderError {
+        ProviderError::AuthStore(format!("Codex credential write task failed: {err}"))
     }
 
     async fn teardown_pending_login(&self) {
@@ -1471,6 +1523,10 @@ fn build_credentials_from_token_response(
         },
     };
 
+    let quota_binding = previous
+        .filter(|p| p.account_id == account_id)
+        .and_then(|p| p.quota_binding)
+        .unwrap_or_else(CodexSignInBinding::new_random);
     let creds = CodexCredentials {
         schema_version: AUTH_SCHEMA_VERSION,
         auth_mode: CodexAuthMode::ChatGptOAuth,
@@ -1482,6 +1538,7 @@ fn build_credentials_from_token_response(
         plan_type,
         email_hint,
         last_refresh_utc: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+        quota_binding: Some(quota_binding),
     };
     creds
         .validate()
@@ -1693,6 +1750,47 @@ mod tests {
                 "expected issuer rejected: {bad_issuer}"
             );
         }
+    }
+
+    #[test]
+    fn quota_binding_tracks_explicit_sign_in_and_survives_same_account_refresh() {
+        let exchange = |account: &str, previous: Option<&CodexCredentials>| {
+            build_credentials_from_token_response(
+                OAuthTokenResponse {
+                    access_token: make_test_jwt(&json!({"chatgpt_account_id": account})),
+                    refresh_token: Some("synthetic-refresh-token".to_string()),
+                    id_token: None,
+                    expires_in: Some(3600),
+                },
+                previous,
+                1_800_000_000_000,
+            )
+            .unwrap()
+        };
+        let signed_in = exchange("acct_synthetic_a", None);
+        let first_binding = signed_in.quota_binding.unwrap();
+        assert_eq!(
+            exchange("acct_synthetic_a", Some(&signed_in)).quota_binding,
+            Some(first_binding)
+        );
+        assert_ne!(
+            exchange("acct_synthetic_a", None).quota_binding.unwrap(),
+            first_binding
+        );
+        assert_ne!(
+            exchange("acct_synthetic_b", Some(&signed_in))
+                .quota_binding
+                .unwrap(),
+            first_binding
+        );
+
+        let mut legacy = signed_in;
+        legacy.quota_binding = None;
+        assert!(
+            exchange("acct_synthetic_a", Some(&legacy))
+                .quota_binding
+                .is_some()
+        );
     }
 
     #[test]
@@ -2002,6 +2100,7 @@ mod tests {
             plan_type: Some("plus".to_string()),
             email_hint: Some("e***@example.com".to_string()),
             last_refresh_utc: "2026-11-26T22:00:00Z".to_string(),
+            quota_binding: None,
         };
         let store = Arc::new(MemoryAuthStore::with_codex_credentials(existing.clone()));
         let manager = CodexAuthManager::with_options(
@@ -2337,7 +2436,8 @@ mod tests {
             Err(ProviderError::NotAuthenticated(_))
         ));
 
-        // 1. Fresh token (> 5m left) takes fast path with 0 HTTP hits
+        // 1. Two managers using fresh legacy credentials agree on a stable on-disk binding
+        // without calling OAuth or changing any other part of the stored credential.
         let fresh_creds = CodexCredentials {
             schema_version: AUTH_SCHEMA_VERSION,
             auth_mode: CodexAuthMode::ChatGptOAuth,
@@ -2349,11 +2449,35 @@ mod tests {
             plan_type: Some("pro".to_string()),
             email_hint: Some("j***@example.com".to_string()),
             last_refresh_utc: "2026-11-26T22:00:00Z".to_string(),
+            quota_binding: None,
         };
         store1.save_codex(&fresh_creds).unwrap();
-        let fast = mgr1.valid_credentials(false).await.unwrap();
-        assert_eq!(fast.access_token.expose(), "fresh_tok");
+        {
+            let _held = CodexRefreshLock::acquire(store1.auth_dir().unwrap()).unwrap();
+            let available =
+                tokio::time::timeout(Duration::from_millis(500), mgr1.valid_credentials(false))
+                    .await
+                    .expect("legacy inference must not wait for a refresh lock")
+                    .unwrap();
+            assert_eq!(available, fresh_creds);
+            assert_eq!(store2.load_codex().unwrap(), Some(fresh_creds.clone()));
+            assert_eq!(refresh_hits.load(Ordering::SeqCst), 0);
+        }
+        let first = mgr1.valid_credentials(false).await;
+        // The peer may have read legacy credentials just before the binding was committed.
+        let second = mgr2
+            .backfill_legacy_quota_binding(fresh_creds.clone())
+            .await;
         assert_eq!(refresh_hits.load(Ordering::SeqCst), 0);
+        let first = first.unwrap();
+        let binding = first
+            .quota_binding
+            .expect("legacy sign-in is bound on first use");
+        let mut expected = fresh_creds.clone();
+        expected.quota_binding = Some(binding);
+        assert_eq!(first, expected);
+        assert_eq!(second.unwrap(), expected);
+        assert_eq!(store2.load_codex().unwrap(), Some(expected));
 
         // 2. Near-expiry (< 5m) with 6 concurrent tasks across 2 independent CodexAuthManager instances
         // sharing FileAuthStore -> EXACTLY 1 POST /oauth/token under .codex-refresh.lock
@@ -2821,6 +2945,7 @@ mod tests {
             plan_type: Some("pro".to_string()),
             email_hint: Some("a***@example.com".to_string()),
             last_refresh_utc: "2026-11-26T22:00:00Z".to_string(),
+            quota_binding: None,
         };
 
         // (a) disconnect() called mid-refresh returns promptly without deadlock,

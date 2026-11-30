@@ -165,6 +165,17 @@ export interface ModelPreset {
   short_label: string;
 }
 
+export interface CodexUsageWindow {
+  used_percent: number;
+  resets_at?: number | null;
+  observed_at_ms: number;
+}
+
+export interface CodexUsageLimits {
+  five_hour?: CodexUsageWindow | null;
+  weekly?: CodexUsageWindow | null;
+}
+
 export interface SettingsSnapshot {
   config: RedactedConfig;
   binary_version: string;
@@ -175,6 +186,7 @@ export interface SettingsSnapshot {
   supported_models: ModelPreset[];
   supported_codex_models: ModelPreset[];
   codex_login_pending: boolean;
+  codex_usage_limits?: CodexUsageLimits | null;
   platform: HostPlatform;
   account_plan: AccountPlanStatus;
   proxy_rss_bytes: number | null;
@@ -912,6 +924,32 @@ function parseModelPresetsWithFallback(
   return presets.length > 0 ? presets : [...fallback];
 }
 
+function parseCodexUsageWindow(raw: unknown): CodexUsageWindow | null {
+  if (!isRecord(raw)) return null;
+  const usedPercent = asNumber(raw.used_percent);
+  const observedAtMs = asNumber(raw.observed_at_ms);
+  if (
+    usedPercent === null || usedPercent < 0 || usedPercent > 100 ||
+    observedAtMs === null || !Number.isSafeInteger(observedAtMs) || observedAtMs <= 0
+  ) {
+    return null;
+  }
+  const resetsAt = asNumber(raw.resets_at);
+  return {
+    used_percent: usedPercent,
+    observed_at_ms: observedAtMs,
+    resets_at: resetsAt !== null && Number.isSafeInteger(resetsAt) && resetsAt > 0 &&
+      Number.isFinite(new Date(resetsAt * 1000).getTime()) ? resetsAt : null,
+  };
+}
+
+function parseCodexUsageLimits(raw: unknown): CodexUsageLimits | null {
+  if (!isRecord(raw)) return null;
+  const fiveHour = parseCodexUsageWindow(raw.five_hour);
+  const weekly = parseCodexUsageWindow(raw.weekly);
+  return fiveHour || weekly ? { five_hour: fiveHour, weekly } : null;
+}
+
 export function parseSettingsSnapshot(raw: unknown): SettingsSnapshot | null {
   if (!isRecord(raw)) return null;
   const config = parseRedactedConfig(raw.config);
@@ -969,6 +1007,9 @@ export function parseSettingsSnapshot(raw: unknown): SettingsSnapshot | null {
     supported_models: supportedModels,
     supported_codex_models: supportedCodexModels,
     codex_login_pending: codexLoginPending,
+    codex_usage_limits: config.providers.codex.authenticated && !codexLoginPending
+      ? parseCodexUsageLimits(raw.codex_usage_limits)
+      : null,
     platform,
     account_plan: accountPlan,
     proxy_rss_bytes: proxyRssBytes,

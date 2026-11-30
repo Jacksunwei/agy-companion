@@ -279,6 +279,8 @@ pub struct SettingsSnapshot {
     pub supported_codex_models: Vec<ModelPreset>,
     #[serde(default)]
     pub codex_login_pending: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub codex_usage_limits: Option<companion_core::CodexRateLimitsSnapshot>,
     #[serde(default)]
     pub platform: HostPlatform,
     #[serde(default)]

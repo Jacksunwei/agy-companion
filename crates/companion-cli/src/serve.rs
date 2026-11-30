@@ -5,7 +5,9 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use companion_core::{AuthStore, FileAuthStore, SqliteUsageSink, UsageSink};
-use companion_providers::{CodexAuth, CodexAuthManager, CodexAuthOptions, LoopbackProxyClient};
+use companion_providers::{
+    CodexAuth, CodexAuthManager, CodexAuthOptions, CodexQuotaPublisher, LoopbackProxyClient,
+};
 use companion_proxy::{ProxyError, ProxyState, ProxyStateOptions};
 
 use crate::daemon::{
@@ -21,6 +23,8 @@ use crate::plugin_upgrade::{
 };
 use crate::process::GracefulStopOutcome;
 use crate::{CliError, load_config_checked, precheck_existing_data_dir, resolve_cli_config_path};
+
+mod codex_quota;
 
 pub const ADOPT_RUNNING_POLL_INTERVAL: Duration = Duration::from_millis(500);
 pub const WATCH_PID_POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -734,6 +738,7 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
 
     let proxy_role = resolve_proxy_role(&options);
     let bind_config = config.clone();
+    let (quota_tx, quota_rx) = tokio::sync::mpsc::channel(codex_quota::QUEUE_CAPACITY);
 
     // Pre-initialize ProxyState before any `--replace-stale` SIGTERM so TLS roots and
     // HTTP clients are warm before the old daemon drops its listener (~10-20ms handoff).
@@ -743,6 +748,7 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
         auth_store: Some(Arc::clone(&auth_store)),
         role: Some(proxy_role.to_string()),
         upstream_catalog: Some(Arc::clone(&upstream_catalog)),
+        codex_quota_publisher: Some(CodexQuotaPublisher::new(quota_tx)),
         ..Default::default()
     };
     #[cfg(debug_assertions)]
@@ -1139,9 +1145,20 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
         }
     };
 
-    companion_proxy::serve_on_listener(listener, state, graceful_shutdown).await?;
+    // Reserve cache ordering while we own the listener, before any responses can arrive.
+    let quota_writer =
+        codex_quota::start_writer(sqlite_sink.usage_dir().to_path_buf(), quota_rx).await;
+    let proxy_result = companion_proxy::serve_on_listener(listener, state, graceful_shutdown).await;
     drop(pid_guard);
     drop(sidecar_shutdown_guard);
+    if let Some(mut writer) = quota_writer
+        && tokio::time::timeout(codex_quota::DRAIN_TIMEOUT, &mut writer)
+            .await
+            .is_err()
+    {
+        writer.abort();
+    }
+    proxy_result?;
     if let Some(handle) = sidecar_ui_handle.take() {
         let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
     }

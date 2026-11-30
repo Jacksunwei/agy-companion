@@ -326,7 +326,7 @@ pub(super) fn sqlite_i64_to_u64(value: i64) -> u64 {
     u64::try_from(value).unwrap_or(0)
 }
 
-pub(super) fn db_error(db_path: &Path, err: impl fmt::Display) -> CoreError {
+pub(crate) fn db_error(db_path: &Path, err: impl fmt::Display) -> CoreError {
     CoreError::UsageDatabase {
         path: db_path.to_path_buf(),
         reason: err.to_string(),
@@ -342,7 +342,7 @@ pub(super) fn sqlite_related_paths(db_path: &Path) -> [PathBuf; 4] {
     ]
 }
 
-pub(super) fn validate_sqlite_paths(db_path: &Path) -> Result<Option<fs::Metadata>, CoreError> {
+pub(crate) fn validate_sqlite_paths(db_path: &Path) -> Result<Option<fs::Metadata>, CoreError> {
     let paths = sqlite_related_paths(db_path);
     let db_meta = fs_safe::inspect_regular_file_if_exists(&paths[0], None)?;
     for sidecar in &paths[1..] {
