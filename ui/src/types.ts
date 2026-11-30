@@ -176,6 +176,26 @@ export interface CodexUsageLimits {
   weekly?: CodexUsageWindow | null;
 }
 
+export type AntigravityQuotaWindow = "5h" | "weekly";
+
+export interface AntigravityQuotaBucket {
+  window: AntigravityQuotaWindow;
+  remaining_fraction: number;
+  resets_at_ms: number | null;
+  disabled: boolean;
+}
+
+export interface AntigravityQuotaGroup {
+  display_name: string;
+  buckets: AntigravityQuotaBucket[];
+}
+
+export interface AntigravitySubscription {
+  tier_name: string;
+  email: string | null;
+  groups: AntigravityQuotaGroup[];
+}
+
 export interface SettingsSnapshot {
   config: RedactedConfig;
   binary_version: string;
@@ -187,6 +207,7 @@ export interface SettingsSnapshot {
   supported_codex_models: ModelPreset[];
   codex_login_pending: boolean;
   codex_usage_limits?: CodexUsageLimits | null;
+  antigravity_subscription: AntigravitySubscription | null;
   platform: HostPlatform;
   account_plan: AccountPlanStatus;
   proxy_rss_bytes: number | null;
@@ -950,6 +971,44 @@ function parseCodexUsageLimits(raw: unknown): CodexUsageLimits | null {
   return fiveHour || weekly ? { five_hour: fiveHour, weekly } : null;
 }
 
+const ANTIGRAVITY_WINDOW_ORDER: readonly AntigravityQuotaWindow[] = ["5h", "weekly"];
+
+function parseAntigravityQuotaBucket(raw: unknown): AntigravityQuotaBucket | null {
+  if (!isRecord(raw)) return null;
+  const window = ANTIGRAVITY_WINDOW_ORDER.find((w) => w === raw.window);
+  const fraction = asNumber(raw.remaining_fraction);
+  if (!window || fraction === null || fraction < 0 || fraction > 1) return null;
+  const resetsAtMs = asNumber(raw.resets_at_ms);
+  return {
+    window,
+    remaining_fraction: fraction,
+    resets_at_ms: resetsAtMs !== null && Number.isSafeInteger(resetsAtMs) && resetsAtMs > 0 &&
+      Number.isFinite(new Date(resetsAtMs).getTime()) ? resetsAtMs : null,
+    disabled: raw.disabled === true,
+  };
+}
+
+function parseAntigravitySubscription(raw: unknown): AntigravitySubscription | null {
+  if (!isRecord(raw)) return null;
+  const tierName = asString(raw.tier_name)?.trim();
+  if (!tierName) return null;
+  const email = asString(raw.email)?.trim() || null;
+  const groups: AntigravityQuotaGroup[] = [];
+  for (const rawGroup of Array.isArray(raw.groups) ? raw.groups : []) {
+    if (!isRecord(rawGroup)) continue;
+    const displayName = asString(rawGroup.display_name);
+    const buckets = (Array.isArray(rawGroup.buckets) ? rawGroup.buckets : [])
+      .map(parseAntigravityQuotaBucket)
+      .filter((b): b is AntigravityQuotaBucket => b !== null)
+      .sort((a, b) =>
+        ANTIGRAVITY_WINDOW_ORDER.indexOf(a.window) - ANTIGRAVITY_WINDOW_ORDER.indexOf(b.window));
+    if (displayName?.trim() && buckets.length > 0) {
+      groups.push({ display_name: displayName, buckets });
+    }
+  }
+  return groups.length > 0 ? { tier_name: tierName, email, groups } : null;
+}
+
 export function parseSettingsSnapshot(raw: unknown): SettingsSnapshot | null {
   if (!isRecord(raw)) return null;
   const config = parseRedactedConfig(raw.config);
@@ -1010,6 +1069,7 @@ export function parseSettingsSnapshot(raw: unknown): SettingsSnapshot | null {
     codex_usage_limits: config.providers.codex.authenticated && !codexLoginPending
       ? parseCodexUsageLimits(raw.codex_usage_limits)
       : null,
+    antigravity_subscription: parseAntigravitySubscription(raw.antigravity_subscription),
     platform,
     account_plan: accountPlan,
     proxy_rss_bytes: proxyRssBytes,

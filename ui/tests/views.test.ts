@@ -3313,6 +3313,95 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     });
   });
 
+  describe("Antigravity subscription card", () => {
+    const now = new Date(2026, 3, 6, 12, 0).getTime();
+    const today = new Date(2026, 3, 6, 20, 20);
+    const wednesday = new Date(2026, 3, 8, 9, 0);
+    const timeLabel = (date: Date) =>
+      date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+    const subscription = () => {
+      const raw = loadFixture<{
+        email: string | null;
+        groups: Array<{ buckets: Array<{ resets_at_ms: number | null }> }>;
+      }>("settings_antigravity_subscription.json");
+      for (const group of raw.groups) {
+        group.buckets[0].resets_at_ms = today.getTime();
+        group.buckets[1].resets_at_ms = wednesday.getTime();
+      }
+      return raw;
+    };
+    const snapshotFor = (sub: unknown) => {
+      const snapshot = parseSettingsSnapshot({
+        ...loadFixture<Record<string, unknown>>("settings_snapshot_active.json"),
+        antigravity_subscription: sub,
+      });
+      assert.ok(snapshot);
+      return snapshot;
+    };
+
+    it("leads the provider stack with tier, email and per-group quota rows", (t) => {
+      t.mock.method(Date, "now", () => now);
+      const { root, view } = makeHarness();
+      view.update(makeState({ snapshot: snapshotFor(subscription()) }));
+      const stack = root.querySelector(".provider-stack")!;
+      assert.equal(stack.children[0].getAttribute("data-provider"), "antigravity");
+      const card = root.querySelector('.card.prov-card[data-provider="antigravity"]')!;
+      assert.equal(card.hidden, false);
+      assert.equal(card.querySelector("h3.prov-title")?.textContent, "Antigravity");
+      const pill = card.querySelector(".prov-hdr .tag.tag-ok")!;
+      assert.equal(pill.textContent, "Google AI Pro \u00b7 user@example.com");
+      assert.equal(card.querySelectorAll("button").length, 0);
+      assert.deepEqual(card.querySelectorAll("h4.sec-t").map((h) => h.textContent), [
+        "Gemini Models",
+        "Claude and GPT models",
+      ]);
+      const rows = card.querySelectorAll(".codex-limit");
+      assert.deepEqual(rows.map((row) => row.querySelector(".codex-limit-name")?.textContent), [
+        "5-hour limit", "Weekly limit", "5-hour limit", "Weekly limit",
+      ]);
+      assert.deepEqual(rows.map((row) => row.querySelector(".codex-limit-detail strong")?.textContent), [
+        ">99% left", "0% left", "100% left", "37% left",
+      ]);
+      assert.deepEqual(card.querySelectorAll("progress").map((bar) => [
+        bar.getAttribute("aria-label"), bar.getAttribute("value"),
+      ]), [
+        ["Gemini Models 5-hour limit remaining", "99.998665"],
+        ["Gemini Models Weekly limit remaining", "0"],
+        ["Claude and GPT models 5-hour limit remaining", "100"],
+        ["Claude and GPT models Weekly limit remaining", "36.778185"],
+      ]);
+      assert.deepEqual(rows.map((row) => row.classList.contains("is-disabled")), [
+        true, false, false, false,
+      ]);
+      assert.ok(rows[0].textContent.includes(`Resets today at ${timeLabel(today)}`),
+        "a disabled bucket still shows its values");
+      assert.ok(rows[3].textContent.includes(
+        `Resets ${wednesday.toLocaleDateString(undefined, { weekday: "short" })} at ${timeLabel(wednesday)}`,
+      ));
+      assert.equal(card.querySelector("progress[aria-describedby]"), null);
+    });
+
+    it("drops the email from the pill when absent and hides the whole card when the field is null", (t) => {
+      t.mock.method(Date, "now", () => now);
+      const { root, view } = makeHarness();
+      const sub = subscription();
+      sub.email = null;
+      sub.groups[0].buckets[0].resets_at_ms = null;
+      view.update(makeState({ snapshot: snapshotFor(sub) }));
+      const card = root.querySelector('[data-provider="antigravity"]')!;
+      assert.equal(card.querySelector(".tag")?.textContent, "Google AI Pro");
+      assert.doesNotMatch(card.querySelectorAll(".codex-limit")[0].textContent, /Resets/);
+
+      for (const absent of [null, undefined]) {
+        view.update(makeState({ snapshot: snapshotFor(absent) }));
+        assert.equal(card.hidden, true);
+        assert.equal(card.querySelectorAll(".codex-limit").length, 0);
+      }
+      view.update(makeState({ snapshot: null }));
+      assert.equal(card.hidden, true);
+    });
+  });
+
   it("drives symmetric compact Google AI Studio lifecycle: unconfigured key-row, configured header Test/Replace/Clear, Escape cancel, focus guard, and 2-click Clear", () => {
     const { view, root, calls, tooltip } = makeHarness();
     const offline = loadOfflineSnapshot();

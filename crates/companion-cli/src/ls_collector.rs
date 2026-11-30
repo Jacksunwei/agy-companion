@@ -2204,6 +2204,10 @@ pub fn spawn_ls_collector_with_catalog(
 }
 
 impl LsCollectorHandle {
+    pub fn ls_client(&self) -> &LsClient {
+        &self.inner.client
+    }
+
     pub fn holds_writer_lock(&self) -> bool {
         self.holds_writer_lock
     }

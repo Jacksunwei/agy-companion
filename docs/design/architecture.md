@@ -141,6 +141,7 @@ If a second inbound format is ever added later, shared types can be factored int
   3. **Cache & Telemetry Panel:** Live implicit cache hit-rate (`cachedContentTokenCount / promptTokenCount`) and recent request metrics from `GET /api/stats`.
   4. **Antigravity Setup Helper:** Copyable `customModelsConfig` (`gemini-api://http://127.0.0.1:24141/models/...`) JSON snippet for `~/.gemini/antigravity-cli/settings.json`.
   5. **Future Tab Slot (TODO):** Usage & Cost dashboard (scales naturally in the `global` full-page view).
+- **Antigravity Subscription Overlay:** When the sidecar runs inside Antigravity (LS env present), `sidecar_ui.rs` adds an optional `antigravity_subscription` (`tier_name`, `email`, quota `groups` → `buckets` with `window` `5h`/`weekly`, clamped `remaining_fraction`, `resets_at_ms`, `disabled`) to every `SettingsSnapshot`. It calls LS `GetUserStatus` + `RetrieveUserQuotaSummary` concurrently in a background refresh behind a non-blocking stale-while-revalidate `60s` in-process TTL cache (cold reads return no field, failures cached too) and omits the field on any LS error, a missing consumer `userTier`, or an empty quota summary, so organization/pay-as-you-go accounts and standalone runs never show it. The LS response is the source of truth for gating; the proxy's `account_plan` routing setting is not consulted. Email is never logged (`Debug` redacts it).
 
 #### C. Configuration, Usage Data Paths & Atomic Persistence
 

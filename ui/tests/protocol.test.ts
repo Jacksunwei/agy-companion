@@ -56,6 +56,82 @@ describe("golden wire fixtures (Rust <-> TS parity)", () => {
     });
   });
 
+  it("parses the Antigravity subscription projection and fails closed on malformed parts", () => {
+    const active = loadFixture("settings_snapshot_active.json") as Record<string, unknown>;
+    assert.equal(parseSettingsSnapshot(active)?.antigravity_subscription, null);
+    assert.equal(
+      parseSettingsSnapshot({ ...active, antigravity_subscription: null })?.antigravity_subscription,
+      null,
+    );
+    const fixture = loadFixture("settings_antigravity_subscription.json");
+    const parsed = parseSettingsSnapshot({ ...active, antigravity_subscription: fixture });
+    assert.deepEqual(parsed?.antigravity_subscription, {
+      tier_name: "Google AI Pro",
+      email: "user@example.com",
+      groups: [
+        {
+          display_name: "Gemini Models",
+          buckets: [
+            { window: "5h", remaining_fraction: 0.99998665, resets_at_ms: 1_764_501_412_000, disabled: true },
+            { window: "weekly", remaining_fraction: 0, resets_at_ms: 1_764_745_377_000, disabled: false },
+          ],
+        },
+        {
+          display_name: "Claude and GPT models",
+          buckets: [
+            { window: "5h", remaining_fraction: 1, resets_at_ms: 1_764_504_559_000, disabled: false },
+            { window: "weekly", remaining_fraction: 0.36778185, resets_at_ms: 1_764_745_574_000, disabled: false },
+          ],
+        },
+      ],
+    });
+
+    const messy = cloneJson(fixture) as {
+      email: unknown;
+      groups: Array<{ display_name: unknown; buckets: Array<Record<string, unknown>> }>;
+    };
+    messy.email = null;
+    messy.groups[0].buckets.reverse();
+    messy.groups[0].buckets[0].resets_at_ms = null;
+    messy.groups[1].buckets[0].window = "daily";
+    messy.groups[1].buckets[1].remaining_fraction = 1.5;
+    messy.groups.push({ display_name: 7, buckets: [] });
+    messy.groups.push({ display_name: "   ", buckets: messy.groups[0].buckets });
+    messy.groups[0].display_name = "Gemini Models (Preview) ";
+    assert.deepEqual(
+      parseSettingsSnapshot({ ...active, antigravity_subscription: messy })?.antigravity_subscription,
+      {
+        tier_name: "Google AI Pro",
+        email: null,
+        groups: [
+          {
+            display_name: "Gemini Models (Preview) ",
+            buckets: [
+              { window: "5h", remaining_fraction: 0.99998665, resets_at_ms: 1_764_501_412_000, disabled: true },
+              { window: "weekly", remaining_fraction: 0, resets_at_ms: null, disabled: false },
+            ],
+          },
+        ],
+      },
+      "display names stay verbatim; buckets sort 5h-first; bad windows, fractions and groups drop",
+    );
+
+    const allGroupsInvalid = cloneJson(fixture) as { groups: Array<{ buckets: unknown[] }> };
+    for (const group of allGroupsInvalid.groups) group.buckets = [{ window: "daily" }];
+    for (const bad of [
+      { ...(fixture as object), tier_name: "" },
+      { ...(fixture as object), groups: [] },
+      allGroupsInvalid,
+      { groups: [] },
+      "Pro",
+      [],
+    ]) {
+      const snap = parseSettingsSnapshot({ ...active, antigravity_subscription: bad });
+      assert.ok(snap, "a malformed subscription must not invalidate the snapshot");
+      assert.equal(snap.antigravity_subscription, null);
+    }
+  });
+
   it("parses settings_snapshot_active.json with RSS, account_plan, mixed calls, and strips Rust-only cloudcode", () => {
     const raw = loadFixture("settings_snapshot_active.json");
     const parsed = parseSettingsSnapshot(raw);

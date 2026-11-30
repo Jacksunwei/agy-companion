@@ -16,6 +16,9 @@ use companion_core::{
     AUTH_DIR_NAME, ApiKey, AuthStore, Config, FileAuthStore, GeminiCredentials, LoopbackHost,
     MemoryAuthStore, curated_codex_model_presets, curated_model_presets,
 };
+use companion_providers::{
+    LsQuotaBucket, LsQuotaGroup, LsUserQuotaSummary, LsUserStatus, LsUserTier,
+};
 use serde_json::{Value, json};
 use tempfile::TempDir;
 use tokio::net::TcpListener;
@@ -715,6 +718,154 @@ async fn get_usage_queries_empty_and_seeded_sqlite() {
     }
 }
 
+fn ls_bucket(window: &str, fraction: f64, disabled: bool, reset: &str) -> LsQuotaBucket {
+    LsQuotaBucket {
+        window: Some(window.to_string()),
+        remaining_fraction: fraction,
+        disabled,
+        reset_time: Some(reset.to_string()),
+    }
+}
+
+fn ls_pro_user_status() -> LsUserStatus {
+    LsUserStatus {
+        email: Some("user@example.com".to_string()),
+        user_tier: Some(LsUserTier {
+            id: Some("g1-pro-tier".to_string()),
+            name: Some("Google AI Pro".to_string()),
+        }),
+        plan_status: None,
+    }
+}
+
+#[test]
+fn antigravity_subscription_maps_ls_quota_to_contract_wire_json() {
+    let quota = LsUserQuotaSummary {
+        groups: vec![
+            LsQuotaGroup {
+                display_name: Some("Gemini Models".to_string()),
+                buckets: vec![
+                    ls_bucket("weekly", 0.0, false, "2025-12-03T07:02:57Z"),
+                    ls_bucket("5h", 0.99998665, true, "2025-11-30T11:16:52Z"),
+                ],
+            },
+            LsQuotaGroup {
+                display_name: Some("Empty".to_string()),
+                buckets: vec![],
+            },
+            LsQuotaGroup {
+                display_name: Some("Claude and GPT models".to_string()),
+                buckets: vec![
+                    ls_bucket("weekly", 0.36778185, false, "2025-12-03T07:06:14Z"),
+                    ls_bucket("5h", 1.0, false, "2025-11-30T12:09:19Z"),
+                ],
+            },
+        ],
+    };
+    let sub = AntigravitySubscription::from_ls(&ls_pro_user_status(), &quota).expect("personal");
+    assert_eq!(
+        serde_json::to_value(&sub).expect("wire JSON"),
+        json!({
+            "tier_name": "Google AI Pro",
+            "email": "user@example.com",
+            "groups": [
+                {"display_name": "Gemini Models", "buckets": [
+                    {"window": "5h", "remaining_fraction": 0.99998665, "resets_at_ms": 1_764_501_412_000_u64, "disabled": true},
+                    {"window": "weekly", "remaining_fraction": 0.0, "resets_at_ms": 1_764_745_377_000_u64, "disabled": false}]},
+                {"display_name": "Claude and GPT models", "buckets": [
+                    {"window": "5h", "remaining_fraction": 1.0, "resets_at_ms": 1_764_504_559_000_u64, "disabled": false},
+                    {"window": "weekly", "remaining_fraction": 0.36778185, "resets_at_ms": 1_764_745_574_000_u64, "disabled": false}]}
+            ]
+        })
+    );
+    assert!(!format!("{sub:?}").contains("user@example.com"));
+}
+
+#[test]
+fn antigravity_subscription_normalizes_buckets_and_gates_on_tier_and_groups() {
+    let named_group = |name: Option<&str>, buckets: Vec<LsQuotaBucket>| LsUserQuotaSummary {
+        groups: vec![LsQuotaGroup {
+            display_name: name.map(str::to_string),
+            buckets,
+        }],
+    };
+    let one_group = |buckets: Vec<LsQuotaBucket>| named_group(Some("Gemini Models "), buckets);
+    let status = ls_pro_user_status();
+
+    let sub = AntigravitySubscription::from_ls(
+        &LsUserStatus {
+            email: Some("  ".to_string()),
+            ..status.clone()
+        },
+        &one_group(vec![
+            ls_bucket("daily", 0.5, false, "2025-11-30T12:09:19Z"),
+            ls_bucket("", 0.5, false, "2025-11-30T12:09:19Z"),
+            LsQuotaBucket::default(),
+            ls_bucket("weekly", 1.7, false, "garbage"),
+            ls_bucket(" 5h ", -0.2, false, "2025-11-30T12:09:19+00:00"),
+        ]),
+    )
+    .expect("subscription");
+    assert_eq!(sub.email, None, "blank email serializes as null");
+    let group = &sub.groups[0];
+    assert_eq!(group.display_name, "Gemini Models ", "kept verbatim");
+    let summary: Vec<(&str, f64, Option<u64>)> = group
+        .buckets
+        .iter()
+        .map(|b| (b.window.as_str(), b.remaining_fraction, b.resets_at_ms))
+        .collect();
+    assert_eq!(
+        summary,
+        vec![("5h", 0.0, Some(1_764_504_559_000)), ("weekly", 1.0, None),]
+    );
+
+    let tier_id_only = LsUserStatus {
+        user_tier: Some(LsUserTier {
+            id: Some("g1-pro-tier".to_string()),
+            name: Some(String::new()),
+        }),
+        ..status.clone()
+    };
+    let valid = one_group(vec![ls_bucket("5h", 1.0, false, "x")]);
+    assert_eq!(
+        AntigravitySubscription::from_ls(&tier_id_only, &valid).map(|s| s.tier_name),
+        Some("g1-pro-tier".to_string())
+    );
+
+    let no_tier = LsUserStatus {
+        user_tier: None,
+        ..status.clone()
+    };
+    let blank_tier = LsUserStatus {
+        user_tier: Some(LsUserTier::default()),
+        ..status.clone()
+    };
+    let valid_buckets = || vec![ls_bucket("5h", 1.0, false, "x")];
+    let unnamed = named_group(None, valid_buckets());
+    let blank_named = named_group(Some("  "), valid_buckets());
+    for (label, user, quota) in [
+        ("no tier", &no_tier, &valid),
+        ("blank tier", &blank_tier, &valid),
+        ("no groups", &status, &LsUserQuotaSummary::default()),
+        ("unnamed group", &status, &unnamed),
+        ("blank group name", &status, &blank_named),
+        (
+            "only unknown or empty windows",
+            &status,
+            &one_group(vec![
+                LsQuotaBucket::default(),
+                ls_bucket("daily", 1.0, false, "x"),
+            ]),
+        ),
+    ] {
+        assert_eq!(
+            AntigravitySubscription::from_ls(user, quota),
+            None,
+            "{label}"
+        );
+    }
+}
+
 #[test]
 fn golden_wire_fixtures_match_rust_serialization_verbatim() {
     use companion_core::{
@@ -860,6 +1011,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
         supported_codex_models: curated_codex_model_presets(),
         codex_login_pending: false,
         codex_usage_limits: None,
+        antigravity_subscription: None,
         platform: HostPlatform::Macos,
         account_plan: AccountPlanStatus {
             mode: AccountPlanMode::Auto,
@@ -893,6 +1045,26 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
     assert_eq!(
         serde_json::to_value(snapshot_with_quota).expect("serialize quota snapshot"),
         with_quota
+    );
+
+    // 1b. Optional Antigravity subscription payload round-trips on the snapshot wire.
+    let mut with_subscription = expected_active.clone();
+    with_subscription["antigravity_subscription"] = json!({
+        "tier_name": "Google AI Pro",
+        "email": null,
+        "groups": [{"display_name": "Gemini Models", "buckets": [
+            {"window": "5h", "remaining_fraction": 0.5, "resets_at_ms": null, "disabled": false}]}]
+    });
+    let snapshot_with_subscription: SettingsSnapshot =
+        serde_json::from_value(with_subscription.clone()).expect("deserialize subscription");
+    assert!(
+        snapshot_with_subscription
+            .antigravity_subscription
+            .is_some()
+    );
+    assert_eq!(
+        serde_json::to_value(snapshot_with_subscription).expect("serialize subscription"),
+        with_subscription
     );
 
     // 2. settings_snapshot_day0_offline.json
@@ -931,6 +1103,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
         supported_codex_models: curated_codex_model_presets(),
         codex_login_pending: false,
         codex_usage_limits: None,
+        antigravity_subscription: None,
         platform: HostPlatform::Macos,
         account_plan: AccountPlanStatus::from_config_and_stats(&CloudCodeUpstream::Auto, None),
         proxy_rss_bytes: None,

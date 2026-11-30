@@ -14,7 +14,9 @@ use companion_core::{
     InstallChannel, ModelPreset, ProxyHealthSummary, RedactedConfig, StatsSnapshot, UsageRange,
     api_key_hint, curated_codex_model_presets, curated_model_presets,
 };
-use companion_providers::{CodexAuthManager, DEFAULT_PROBE_TIMEOUT};
+use companion_providers::{
+    CodexAuthManager, DEFAULT_PROBE_TIMEOUT, LsQuotaBucket, LsUserQuotaSummary, LsUserStatus,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -297,6 +299,113 @@ pub struct SettingsSnapshot {
     pub last_catalog_refresh_at_ms: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<UpdateStatusSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub antigravity_subscription: Option<AntigravitySubscription>,
+}
+
+/// Personal Antigravity subscription tier plus its rolling quota buckets, sourced from the
+/// local Antigravity Language Server (`GetUserStatus` + `RetrieveUserQuotaSummary`).
+#[derive(Clone, PartialEq, Serialize, Deserialize)]
+pub struct AntigravitySubscription {
+    pub tier_name: String,
+    pub email: Option<String>,
+    pub groups: Vec<AntigravityQuotaGroup>,
+}
+
+impl fmt::Debug for AntigravitySubscription {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AntigravitySubscription")
+            .field("tier_name", &self.tier_name)
+            .field("email", &self.email.as_ref().map(|_| "<redacted>"))
+            .field("groups", &self.groups)
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AntigravityQuotaGroup {
+    pub display_name: String,
+    pub buckets: Vec<AntigravityQuotaBucket>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct AntigravityQuotaBucket {
+    pub window: String,
+    pub remaining_fraction: f64,
+    pub resets_at_ms: Option<u64>,
+    pub disabled: bool,
+}
+
+fn non_blank(raw: Option<&str>) -> Option<&str> {
+    raw.map(str::trim).filter(|s| !s.is_empty())
+}
+
+/// Rolling windows the UI knows how to label, in display order; other windows are dropped.
+const ANTIGRAVITY_QUOTA_WINDOWS: [&str; 2] = ["5h", "weekly"];
+
+impl AntigravityQuotaBucket {
+    fn from_ls(bucket: &LsQuotaBucket) -> Option<Self> {
+        let window = non_blank(bucket.window.as_deref())
+            .filter(|w| ANTIGRAVITY_QUOTA_WINDOWS.contains(w))?
+            .to_string();
+        let remaining_fraction = if bucket.remaining_fraction.is_finite() {
+            bucket.remaining_fraction.clamp(0.0, 1.0)
+        } else {
+            0.0
+        };
+        Some(Self {
+            window,
+            remaining_fraction,
+            resets_at_ms: bucket.reset_time_ms(),
+            disabled: bucket.disabled,
+        })
+    }
+}
+
+impl AntigravitySubscription {
+    /// Returns `None` unless the account has a consumer tier and at least one non-empty quota
+    /// group (organization and pay-as-you-go accounts have no consumer quota summary).
+    pub fn from_ls(status: &LsUserStatus, quota: &LsUserQuotaSummary) -> Option<Self> {
+        let tier = status.user_tier.as_ref()?;
+        let tier_name = non_blank(tier.name.as_deref())
+            .or_else(|| non_blank(tier.id.as_deref()))?
+            .to_string();
+        let groups: Vec<AntigravityQuotaGroup> = quota
+            .groups
+            .iter()
+            .filter_map(|group| {
+                let display_name = group
+                    .display_name
+                    .as_deref()
+                    .filter(|name| !name.trim().is_empty())?;
+                let mut buckets: Vec<AntigravityQuotaBucket> = group
+                    .buckets
+                    .iter()
+                    .filter_map(AntigravityQuotaBucket::from_ls)
+                    .collect();
+                if buckets.is_empty() {
+                    return None;
+                }
+                buckets.sort_by_key(|b| {
+                    ANTIGRAVITY_QUOTA_WINDOWS
+                        .iter()
+                        .position(|w| *w == b.window)
+                });
+                Some(AntigravityQuotaGroup {
+                    display_name: display_name.to_string(),
+                    buckets,
+                })
+            })
+            .collect();
+        if groups.is_empty() {
+            return None;
+        }
+        Some(Self {
+            tier_name,
+            email: non_blank(status.email.as_deref()).map(str::to_string),
+            groups,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

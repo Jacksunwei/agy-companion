@@ -2,6 +2,7 @@ use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use axum::Router;
 use axum::body::Body;
@@ -9,10 +10,10 @@ use axum::extract::{DefaultBodyLimit, State};
 use axum::response::Response;
 use axum::routing::{get, post};
 use companion_core::{AuthStore, CheckTrigger, Config, InstallChannel, UsageRange};
-use companion_providers::CodexAuthManager;
+use companion_providers::{CodexAuthManager, LsClient};
 use companion_ui::{
-    CompanionUiServer, GetUsageArgs, SaveSettingsArgs, SettingsSnapshot, TestConnectionArgs,
-    UiServerOptions, UpdateLifecycleState, UpdateStatusSnapshot,
+    AntigravitySubscription, CompanionUiServer, GetUsageArgs, SaveSettingsArgs, SettingsSnapshot,
+    TestConnectionArgs, UiServerOptions, UpdateLifecycleState, UpdateStatusSnapshot,
 };
 use http::{HeaderMap, HeaderValue, StatusCode, header};
 use serde::Deserialize;
@@ -52,7 +53,76 @@ struct SidecarUiState {
     ui: Arc<CompanionUiServer>,
     token: Option<Arc<String>>,
     ls_collector: Option<LsCollectorHandle>,
+    antigravity_subscription: Option<Arc<AntigravitySubscriptionCache>>,
     update_manager: Option<Arc<UpdateManager>>,
+}
+
+/// Panel polls `get_settings` every few seconds; quota buckets move on 5h/weekly windows,
+/// so one LS round-trip per minute is plenty.
+const ANTIGRAVITY_SUBSCRIPTION_TTL: Duration = Duration::from_secs(60);
+
+/// Stale-while-revalidate TTL cache for the LS subscription lookup. Readers never wait on the
+/// LS: they get the last value (or `None` when cold) while at most one background refresh runs
+/// per TTL. Failures are cached as `None` too, so an unreachable LS costs one timeout per TTL.
+struct AntigravitySubscriptionCache {
+    client: LsClient,
+    state: std::sync::Mutex<SubscriptionCacheState>,
+}
+
+#[derive(Default)]
+struct SubscriptionCacheState {
+    value: Option<AntigravitySubscription>,
+    fetched_at: Option<Instant>,
+    refreshing: bool,
+}
+
+impl AntigravitySubscriptionCache {
+    fn new(client: LsClient) -> Self {
+        Self {
+            client,
+            state: std::sync::Mutex::new(SubscriptionCacheState::default()),
+        }
+    }
+
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, SubscriptionCacheState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn get(self: &Arc<Self>) -> Option<AntigravitySubscription> {
+        let mut state = self.lock_state();
+        let stale = state
+            .fetched_at
+            .is_none_or(|at| at.elapsed() >= ANTIGRAVITY_SUBSCRIPTION_TTL);
+        if stale && !state.refreshing {
+            state.refreshing = true;
+            let cache = Arc::clone(self);
+            tokio::spawn(async move {
+                let fresh = cache.fetch().await;
+                let mut state = cache.lock_state();
+                state.value = fresh;
+                state.fetched_at = Some(Instant::now());
+                state.refreshing = false;
+            });
+        }
+        state.value.clone()
+    }
+
+    async fn fetch(&self) -> Option<AntigravitySubscription> {
+        let (status, quota) = tokio::join!(
+            self.client.get_user_status(),
+            self.client.retrieve_user_quota_summary()
+        );
+        match (status, quota) {
+            (Ok(status), Ok(quota)) => AntigravitySubscription::from_ls(&status, &quota),
+            // Fixed message keeps any LS-derived detail out of logs.
+            _ => {
+                tracing::debug!("Antigravity subscription lookup failed");
+                None
+            }
+        }
+    }
 }
 
 fn disabled_update_snapshot() -> UpdateStatusSnapshot {
@@ -84,6 +154,10 @@ async fn apply_ls_telemetry_overlay(
         snapshot.ls_telemetry_active = false;
         return snapshot;
     };
+    snapshot.antigravity_subscription = state
+        .antigravity_subscription
+        .as_ref()
+        .and_then(AntigravitySubscriptionCache::get);
     if let Some(mut ls_stats) = collector.session_stats(conversation_id).await {
         if let Some(proxy_stats) = snapshot.stats.as_ref() {
             ls_stats.cloudcode = proxy_stats.cloudcode.clone();
@@ -614,6 +688,9 @@ pub fn build_sidecar_ui_router_with_ls_and_update(
     let state = SidecarUiState {
         ui,
         token: token.map(Arc::new),
+        antigravity_subscription: ls_collector
+            .as_ref()
+            .map(|c| Arc::new(AntigravitySubscriptionCache::new(c.ls_client().clone()))),
         ls_collector,
         update_manager,
     };
@@ -1088,6 +1165,175 @@ mod tests {
         ui_srv.abort();
         ls_srv.abort();
         proxy_srv.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sidecar_ui_overlays_antigravity_subscription_without_blocking_on_ls() {
+        use companion_core::{CsrfToken, LsEndpoint, SqliteUsageSink};
+        use companion_providers::LsClient;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::time::Duration;
+
+        struct Harness {
+            ui_addr: SocketAddr,
+            http: reqwest::Client,
+            hits: Arc<AtomicUsize>,
+            release: Arc<tokio::sync::Notify>,
+            _tmp: TempDir,
+            _shutdown: tokio::sync::watch::Sender<bool>,
+            servers: Vec<tokio::task::JoinHandle<()>>,
+        }
+
+        impl Harness {
+            async fn start(quota_status: StatusCode) -> Self {
+                let hits = Arc::new(AtomicUsize::new(0));
+                let release = Arc::new(tokio::sync::Notify::new());
+                let (status_hits, quota_hits) = (Arc::clone(&hits), Arc::clone(&hits));
+                let quota_release = Arc::clone(&release);
+                let mock_ls_router = Router::new()
+                    .route(
+                        "/exa.language_server_pb.LanguageServerService/GetUserStatus",
+                        post(move || {
+                            status_hits.fetch_add(1, Ordering::SeqCst);
+                            async {
+                                axum::Json(serde_json::json!({"userStatus": {
+                                    "email": "user@example.com",
+                                    "userTier": {"id": "g1-pro-tier", "name": "Google AI Pro"}
+                                }}))
+                            }
+                        }),
+                    )
+                    .route(
+                        "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary",
+                        post(move || {
+                            quota_hits.fetch_add(1, Ordering::SeqCst);
+                            let release = Arc::clone(&quota_release);
+                            async move {
+                                release.notified().await;
+                                (
+                                    quota_status,
+                                    axum::Json(serde_json::json!({"response": {"groups": [{
+                                        "displayName": "Gemini Models",
+                                        "buckets": [{"window": "weekly", "resetTime": "2025-12-03T07:02:57Z"}]
+                                    }]}})),
+                                )
+                            }
+                        }),
+                    );
+                let ls_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ls");
+                let ls_port = ls_listener.local_addr().expect("ls addr").port();
+                let ls_srv = tokio::spawn(async move {
+                    let _ = axum::serve(ls_listener, mock_ls_router).await;
+                });
+                tokio::task::yield_now().await;
+
+                let tmp = TempDir::new().expect("tmp");
+                let ui = isolated_ui_server(&tmp);
+                let sink = Arc::new(SqliteUsageSink::new(tmp.path().join("usage")).expect("sink"));
+                let ls_client = LsClient::new(
+                    LsEndpoint::parse(&format!("127.0.0.1:{ls_port}")).expect("ep"),
+                    CsrfToken::parse("csrf-sidecar-subscription-test-1234").expect("csrf"),
+                )
+                .expect("ls client");
+                let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+                let handle = crate::ls_collector::spawn_ls_collector(
+                    ls_client,
+                    sink,
+                    crate::ls_collector::LsCollectorConfig::default(),
+                    shutdown_rx,
+                );
+                let router =
+                    build_sidecar_ui_router_with_ls(ui, Some("tok-sub".to_string()), Some(handle));
+                let ui_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ui");
+                let ui_addr = ui_listener.local_addr().expect("ui addr");
+                let ui_srv = tokio::spawn(async move {
+                    let _ = axum::serve(ui_listener, router).await;
+                });
+                let http = reqwest::Client::builder().no_proxy().build().expect("http");
+                Self {
+                    ui_addr,
+                    http,
+                    hits,
+                    release,
+                    _tmp: tmp,
+                    _shutdown: shutdown_tx,
+                    servers: vec![ls_srv, ui_srv],
+                }
+            }
+
+            async fn subscription(&self) -> serde_json::Value {
+                let resp = tokio::time::timeout(
+                    Duration::from_secs(5),
+                    self.http
+                        .post(format!("http://{}/_api/get_settings", self.ui_addr))
+                        .header(SIDECAR_TOKEN_HEADER, "tok-sub")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body("{}")
+                        .send(),
+                )
+                .await
+                .expect("get_settings must not wait on the LS")
+                .expect("get_settings");
+                assert_eq!(resp.status(), StatusCode::OK);
+                let json: serde_json::Value = resp.json().await.expect("snapshot json");
+                json.get("antigravity_subscription")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null)
+            }
+
+            async fn wait_for_hits(&self, expected: usize) {
+                for _ in 0..100 {
+                    if self.hits.load(Ordering::SeqCst) >= expected {
+                        return;
+                    }
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+                panic!("expected {expected} LS hits");
+            }
+        }
+
+        impl Drop for Harness {
+            fn drop(&mut self) {
+                self.servers.iter().for_each(|s| s.abort());
+            }
+        }
+
+        // Cold + concurrent polls return immediately while the quota RPC is held.
+        let ok = Harness::start(StatusCode::OK).await;
+        let (first, second) = tokio::join!(ok.subscription(), ok.subscription());
+        assert!(first.is_null() && second.is_null());
+        ok.wait_for_hits(2).await;
+        assert!(ok.subscription().await.is_null(), "still refreshing");
+        ok.release.notify_one();
+
+        let expected = serde_json::json!({
+            "tier_name": "Google AI Pro",
+            "email": "user@example.com",
+            "groups": [{"display_name": "Gemini Models", "buckets": [
+                {"window": "weekly", "remaining_fraction": 0.0,
+                 "resets_at_ms": 1_764_745_377_000_u64, "disabled": false}]}]
+        });
+        let mut seen = serde_json::Value::Null;
+        for _ in 0..100 {
+            seen = ok.subscription().await;
+            if !seen.is_null() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert_eq!(seen, expected);
+        assert_eq!(ok.hits.load(Ordering::SeqCst), 2, "one refresh per TTL");
+
+        // LS failures leave the field absent and are cached for the TTL as well.
+        let failed = Harness::start(StatusCode::SERVICE_UNAVAILABLE).await;
+        assert!(failed.subscription().await.is_null());
+        failed.wait_for_hits(2).await;
+        failed.release.notify_one();
+        for _ in 0..5 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            assert!(failed.subscription().await.is_null());
+        }
+        assert_eq!(failed.hits.load(Ordering::SeqCst), 2);
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

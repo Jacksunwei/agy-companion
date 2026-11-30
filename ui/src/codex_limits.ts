@@ -20,37 +20,62 @@ function formatResetTime(reset: Date, now: Date): string {
   return `Resets ${day} at ${time}`;
 }
 
-function buildLimitRow(label: string, window: CodexUsageWindow | null | undefined, now: Date) {
-  const row = el("div", "codex-limit");
-  const meta = el("div", "codex-limit-meta");
-  meta.append(el("span", "codex-limit-name", label));
-  row.append(meta);
-  if (!window) {
-    meta.append(el("span", "codex-limit-detail", "Unavailable"));
-    return { row, stale: false };
-  }
+export interface QuotaRowInput {
+  label: string;
+  ariaLabel: string;
+  remainingPercent: number;
+  resetsAtMs: number | null;
+  disabled?: boolean;
+  staleNoteId?: string | null;
+}
 
-  const remaining = 100 - window.used_percent;
+export function formatRemainingPercent(remaining: number): string {
   const rounded = Math.round(remaining);
-  const percent = rounded === 0 && remaining > 0 ? "<1" :
-    rounded === 100 && window.used_percent > 0 ? ">99" : String(rounded);
-  const reset = window.resets_at == null ? null : new Date(window.resets_at * 1000);
-  const resetElapsed = reset !== null && reset <= now;
-  const ageMs = now.getTime() - window.observed_at_ms;
-  const stale = resetElapsed || ageMs < 0 || ageMs > STALE_AFTER_MS;
+  return rounded === 0 && remaining > 0 ? "<1" :
+    rounded === 100 && remaining < 100 ? ">99" : String(rounded);
+}
+
+export function buildQuotaRow(input: QuotaRowInput, now: Date): HTMLElement {
+  const row = el("div", input.disabled ? "codex-limit is-disabled" : "codex-limit");
+  const meta = el("div", "codex-limit-meta");
+  meta.append(el("span", "codex-limit-name", input.label));
+  const reset = input.resetsAtMs == null ? null : new Date(input.resetsAtMs);
   const detail = el("div", "codex-limit-detail");
-  detail.append(el("strong", null, `${percent}% left`));
-  if (reset !== null && !resetElapsed) {
+  detail.append(el("strong", null, `${formatRemainingPercent(input.remainingPercent)}% left`));
+  if (reset !== null && reset > now) {
     detail.append(el("span", null, formatResetTime(reset, now)));
   }
   meta.append(detail);
 
   const progress = el("progress", "codex-limit-bar");
-  progress.setAttribute("aria-label", `${label} remaining`);
+  progress.setAttribute("aria-label", input.ariaLabel);
   progress.setAttribute("max", "100");
-  progress.setAttribute("value", String(remaining));
-  if (stale) progress.setAttribute("aria-describedby", "codex-limits-stale");
-  row.append(progress);
+  progress.setAttribute("value", String(input.remainingPercent));
+  if (input.staleNoteId) progress.setAttribute("aria-describedby", input.staleNoteId);
+  row.append(meta, progress);
+  return row;
+}
+
+function buildLimitRow(label: string, window: CodexUsageWindow | null | undefined, now: Date) {
+  if (!window) {
+    const row = el("div", "codex-limit");
+    const meta = el("div", "codex-limit-meta");
+    meta.append(el("span", "codex-limit-name", label), el("span", "codex-limit-detail", "Unavailable"));
+    row.append(meta);
+    return { row, stale: false };
+  }
+
+  const resetsAtMs = window.resets_at == null ? null : window.resets_at * 1000;
+  const resetElapsed = resetsAtMs !== null && resetsAtMs <= now.getTime();
+  const ageMs = now.getTime() - window.observed_at_ms;
+  const stale = resetElapsed || ageMs < 0 || ageMs > STALE_AFTER_MS;
+  const row = buildQuotaRow({
+    label,
+    ariaLabel: `${label} remaining`,
+    remainingPercent: 100 - window.used_percent,
+    resetsAtMs,
+    staleNoteId: stale ? "codex-limits-stale" : null,
+  }, now);
   return { row, stale };
 }
 
