@@ -94,7 +94,9 @@ pub(super) async fn proxy_gemini_handler(
 
     let started_at = Instant::now();
     let has_thought_sig = is_gemini && body_contains_thought_signature(&body);
-    let conversation_id = crate::session::extract_conversation_id(&body);
+    let session_ctx = crate::session::extract_request_session_context(&body);
+    let conversation_id = session_ctx.conversation_id;
+    let project = session_ctx.project;
     let forward_req = ForwardRequest {
         path_and_query: path_and_query.to_string(),
         body: body.clone(),
@@ -218,6 +220,7 @@ pub(super) async fn proxy_gemini_handler(
             origin,
             model,
             conversation_id,
+            project,
             started_at,
             finalized: false,
             errored: false,

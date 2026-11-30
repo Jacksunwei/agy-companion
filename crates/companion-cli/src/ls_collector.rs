@@ -12,7 +12,7 @@ use companion_core::{
     SubagentModelStats, TelemetrySource, UpstreamModelCatalog, UsageEvent, UsageStatsSnapshot,
     lookup_static_placeholder, normalize_placeholder_enum_key, normalize_utc_timestamp,
     placeholder_numeric_alias, sanitize_conversation_id, sanitize_model_display_name,
-    sanitize_response_id,
+    sanitize_project_path, sanitize_response_id,
 };
 use companion_providers::{
     LsClient, LsError, LsGeneratorMetadata, LsModelConfig, LsModelUsage, LsStepMetadata,
@@ -881,9 +881,60 @@ pub struct ProcessedStepsBatch {
     pub unknown_model_enums: Vec<String>,
 }
 
+/// Extracts the primary normalized project path from an `LsTrajectorySummary`'s
+/// `workspaces`: prefers `workspace_folder_absolute_uri`, falling back to
+/// `git_root_absolute_uri`.
+pub(crate) fn resolve_project_from_summary(summary: &LsTrajectorySummary) -> Option<String> {
+    summary
+        .workspaces
+        .iter()
+        .find_map(|ws| {
+            ws.workspace_folder_absolute_uri
+                .as_deref()
+                .and_then(sanitize_project_path)
+        })
+        .or_else(|| {
+            summary.workspaces.iter().find_map(|ws| {
+                ws.git_root_absolute_uri
+                    .as_deref()
+                    .and_then(sanitize_project_path)
+            })
+        })
+}
+
+/// Resolves the normalized project path for `cascade_id`: checks its own summary's
+/// `workspaces` first, else inherits from `root_conversation_id` (or
+/// `parent_conversation_id`) in `summaries`.
+pub(crate) fn resolve_project_for_cascade(
+    cascade_id: &str,
+    summaries: &HashMap<String, LsTrajectorySummary>,
+) -> Option<String> {
+    let summary = summaries.get(cascade_id)?;
+    if let Some(own) = resolve_project_from_summary(summary) {
+        return Some(own);
+    }
+    let meta = summary.trajectory_metadata.as_ref()?;
+    let root_id = meta
+        .root_conversation_id
+        .as_deref()
+        .and_then(sanitize_conversation_id)
+        .or_else(|| {
+            meta.parent_conversation_id
+                .as_deref()
+                .and_then(sanitize_conversation_id)
+        })?;
+    if root_id == cascade_id {
+        return None;
+    }
+    summaries
+        .get(&root_id)
+        .and_then(resolve_project_from_summary)
+}
+
 struct StepCallContext<'a> {
     cascade_id: &'a str,
     summary: Option<&'a LsTrajectorySummary>,
+    project: Option<&'a str>,
     step_index: u32,
     catalog: &'a ModelCatalog,
     fallback_now: DateTime<Utc>,
@@ -1002,6 +1053,7 @@ fn build_normalized_call(
         model_display_name: attributed.model_display_name,
         telemetry_source: TelemetrySource::Ls,
         cascade_step_index: Some(ctx.step_index),
+        project: ctx.project.and_then(sanitize_project_path),
     };
 
     NormalizedCall {
@@ -1014,6 +1066,7 @@ fn build_normalized_call(
 fn extract_step_calls(
     cascade_id: &str,
     summary: Option<&LsTrajectorySummary>,
+    project: Option<&str>,
     step_index: u32,
     meta: &LsStepMetadata,
     catalog: &ModelCatalog,
@@ -1022,6 +1075,7 @@ fn extract_step_calls(
     let ctx = StepCallContext {
         cascade_id,
         summary,
+        project,
         step_index,
         catalog,
         fallback_now,
@@ -1058,6 +1112,30 @@ fn extract_step_calls(
 pub fn process_steps_slice(
     cascade_id: &str,
     summary: Option<&LsTrajectorySummary>,
+    step_offset: u32,
+    steps: &[LsTrajectoryStep],
+    catalog: &ModelCatalog,
+    min_step_created_at: Option<DateTime<Utc>>,
+    fallback_now: DateTime<Utc>,
+) -> ProcessedStepsBatch {
+    let own_project = summary.and_then(resolve_project_from_summary);
+    process_steps_slice_with_project(
+        cascade_id,
+        summary,
+        own_project.as_deref(),
+        step_offset,
+        steps,
+        catalog,
+        min_step_created_at,
+        fallback_now,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn process_steps_slice_with_project(
+    cascade_id: &str,
+    summary: Option<&LsTrajectorySummary>,
+    project: Option<&str>,
     step_offset: u32,
     steps: &[LsTrajectoryStep],
     catalog: &ModelCatalog,
@@ -1120,7 +1198,15 @@ pub fn process_steps_slice(
             }
         }
 
-        let calls = extract_step_calls(cascade_id, summary, abs_idx, meta, catalog, fallback_now);
+        let calls = extract_step_calls(
+            cascade_id,
+            summary,
+            project,
+            abs_idx,
+            meta,
+            catalog,
+            fallback_now,
+        );
         if is_checkpoint {
             entries.push(NormalizedStepEntry::Checkpoint {
                 step_index: abs_idx,
@@ -1420,6 +1506,8 @@ struct CollectorState {
     last_fetched: HashMap<String, Instant>,
     last_gen_meta_lookup: HashMap<(String, String), Instant>,
     monitor_cache: HashMap<String, CascadeFoldState>,
+    backfilled_projects: HashMap<String, String>,
+    pending_project_backfills: Vec<(String, String)>,
 }
 
 impl CollectorState {
@@ -1457,6 +1545,8 @@ impl CollectorState {
             last_fetched: HashMap::new(),
             last_gen_meta_lookup: HashMap::new(),
             monitor_cache: HashMap::new(),
+            backfilled_projects: HashMap::new(),
+            pending_project_backfills: Vec::new(),
         }
     }
 
@@ -1524,10 +1614,43 @@ impl CollectorState {
         self.dirty_cascades.remove(cid);
         self.last_gen_meta_lookup.retain(|(c, _), _| c != cid);
         self.monitor_cache.remove(cid);
+        self.backfilled_projects.remove(cid);
         self.children_by_root.remove(cid);
         for children in self.children_by_root.values_mut() {
             children.remove(cid);
         }
+    }
+
+    fn queue_project_backfills_for_ids(&mut self, touched_ids: &[String]) {
+        let mut candidates: Vec<String> = Vec::with_capacity(touched_ids.len());
+        let mut seen: HashSet<String> = HashSet::with_capacity(touched_ids.len());
+        for cid in touched_ids {
+            if seen.insert(cid.clone()) {
+                candidates.push(cid.clone());
+            }
+            if let Some(children) = self.children_by_root.get(cid) {
+                for child_id in children {
+                    if seen.insert(child_id.clone()) {
+                        candidates.push(child_id.clone());
+                    }
+                }
+            }
+        }
+        for cid in candidates {
+            let Some(project) = resolve_project_for_cascade(&cid, &self.summaries) else {
+                continue;
+            };
+            if self.backfilled_projects.get(&cid).map(String::as_str) == Some(project.as_str()) {
+                continue;
+            }
+            self.backfilled_projects
+                .insert(cid.clone(), project.clone());
+            self.pending_project_backfills.push((cid, project));
+        }
+    }
+
+    fn take_pending_project_backfills(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.pending_project_backfills)
     }
 
     /// Seeds initial snapshot frame into `boot_baselines` with ZERO `GetCascadeTrajectorySteps` calls.
@@ -1535,11 +1658,13 @@ impl CollectorState {
         for deleted in delta.deletes {
             self.remove_cascade(&deleted);
         }
+        let mut touched_ids = Vec::with_capacity(delta.updates.len());
         for (cid, summary) in delta.updates {
             if is_side_question_summary(&summary) {
                 continue;
             }
             self.update_summary_index(&cid, &summary);
+            touched_ids.push(cid.clone());
             let trajectory_id = summary.trajectory_id.unwrap_or_default();
             self.boot_baselines.insert(
                 cid,
@@ -1549,6 +1674,7 @@ impl CollectorState {
                 },
             );
         }
+        self.queue_project_backfills_for_ids(&touched_ids);
     }
 
     /// Processes a post-settle live delta, enqueuing ONLY mutated, reverted, or brand-new
@@ -1564,6 +1690,7 @@ impl CollectorState {
         }
 
         let mut enqueued = 0usize;
+        let mut touched_ids = Vec::with_capacity(delta.updates.len());
         let grace_cutoff = self.collector_boot_utc - chrono::Duration::seconds(grace_secs);
 
         for (cid, summary) in delta.updates {
@@ -1571,6 +1698,7 @@ impl CollectorState {
                 continue;
             }
             self.update_summary_index(&cid, &summary);
+            touched_ids.push(cid.clone());
             let traj_id = summary.trajectory_id.clone().unwrap_or_default();
             let step_count = summary.step_count;
 
@@ -1652,6 +1780,7 @@ impl CollectorState {
             }
         }
 
+        self.queue_project_backfills_for_ids(&touched_ids);
         enqueued
     }
 
@@ -2325,9 +2454,11 @@ async fn hydrate_cascade_for_monitor(
         let mut batch = {
             let mut guard = inner.state.lock().await;
             guard.catalog.sync_from_upstream();
-            process_steps_slice(
+            let resolved_project = resolve_project_for_cascade(cascade_id, &guard.summaries);
+            process_steps_slice_with_project(
                 cascade_id,
                 summary_opt.as_ref(),
+                resolved_project.as_deref(),
                 start_offset,
                 &steps,
                 &guard.catalog,
@@ -2584,9 +2715,11 @@ async fn ingest_dirty_cascade(
     let mut batch = {
         let mut guard = inner.state.lock().await;
         guard.catalog.sync_from_upstream();
-        process_steps_slice(
+        let resolved_project = resolve_project_for_cascade(&cascade_id, &guard.summaries);
+        process_steps_slice_with_project(
             &cascade_id,
             summary_opt.as_ref(),
+            resolved_project.as_deref(),
             dirty.start_offset,
             &steps,
             &guard.catalog,
@@ -2607,9 +2740,11 @@ async fn ingest_dirty_cascade(
         if refreshed || learned {
             let mut guard = inner.state.lock().await;
             guard.catalog.sync_from_upstream();
-            batch = process_steps_slice(
+            let resolved_project = resolve_project_for_cascade(&cascade_id, &guard.summaries);
+            batch = process_steps_slice_with_project(
                 &cascade_id,
                 summary_opt.as_ref(),
+                resolved_project.as_deref(),
                 dirty.start_offset,
                 &steps,
                 &guard.catalog,
@@ -2706,6 +2841,24 @@ fn spawn_dirty_flush(inner: &Arc<LsCollectorInner>, items: Vec<(String, DirtyCas
             ingest_dirty_cascade(task_inner, cid, dirty).await;
         });
     }
+}
+
+fn spawn_project_backfills(inner: &Arc<LsCollectorInner>, items: Vec<(String, String)>) {
+    if items.is_empty() {
+        return;
+    }
+    let sink = Arc::clone(&inner.sqlite_sink);
+    tokio::task::spawn_blocking(move || {
+        for (cid, project) in items {
+            if let Err(err) = sink.backfill_project_for_conversation(&cid, &project) {
+                tracing::debug!(
+                    cascade_id = %cid,
+                    error = %err,
+                    "failed to backfill project for conversation"
+                );
+            }
+        }
+    });
 }
 
 fn should_fallback_from_summaries_error(err: &LsError) -> bool {
@@ -2860,7 +3013,12 @@ async fn run_summary_stream(
                 frame = tokio::time::timeout(wait, stream.next_delta()) => {
                     match frame {
                         Ok(Ok(Some(delta))) => {
-                            inner.state.lock().await.apply_boot_snapshot_frame(delta);
+                            let backfills = {
+                                let mut guard = inner.state.lock().await;
+                                guard.apply_boot_snapshot_frame(delta);
+                                guard.take_pending_project_backfills()
+                            };
+                            spawn_project_backfills(inner, backfills);
                         }
                         Ok(Ok(None)) => {
                             inner.state.lock().await.boot_settled = true;
@@ -2894,14 +3052,17 @@ async fn run_summary_stream(
             frame = stream.next_delta() => {
                 match frame {
                     Ok(Some(delta)) => {
-                        let enqueued = {
+                        let (enqueued, backfills) = {
                             let mut guard = inner.state.lock().await;
-                            guard.apply_live_delta(
+                            let enqueued = guard.apply_live_delta(
                                 delta,
                                 inner.config.boot_new_cascade_grace_secs,
                                 false,
-                            )
+                            );
+                            let backfills = guard.take_pending_project_backfills();
+                            (enqueued, backfills)
                         };
+                        spawn_project_backfills(inner, backfills);
                         if enqueued > 0 {
                             inner.dirty_notify.notify_one();
                         }
@@ -2958,20 +3119,24 @@ async fn run_fallback_poll_cycle(
                     updates: summaries,
                     deletes: Vec::new(),
                 };
-                let mut guard = inner.state.lock().await;
-                if !guard.boot_settled {
-                    guard.apply_boot_snapshot_frame(delta);
-                    guard.boot_settled = true;
-                } else {
-                    let enqueued = guard.apply_live_delta(
-                        delta,
-                        inner.config.boot_new_cascade_grace_secs,
-                        true,
-                    );
-                    if enqueued > 0 {
-                        inner.dirty_notify.notify_one();
+                let backfills = {
+                    let mut guard = inner.state.lock().await;
+                    if !guard.boot_settled {
+                        guard.apply_boot_snapshot_frame(delta);
+                        guard.boot_settled = true;
+                    } else {
+                        let enqueued = guard.apply_live_delta(
+                            delta,
+                            inner.config.boot_new_cascade_grace_secs,
+                            true,
+                        );
+                        if enqueued > 0 {
+                            inner.dirty_notify.notify_one();
+                        }
                     }
-                }
+                    guard.take_pending_project_backfills()
+                };
+                spawn_project_backfills(inner, backfills);
             }
             Err(err) => {
                 let is_unauth = matches!(err, LsError::Unauthenticated { .. });
@@ -6992,5 +7157,99 @@ mod tests {
         drop(delta_tx);
         let _ = shutdown_tx.send(true);
         srv.abort();
+    }
+
+    #[test]
+    fn ls_project_resolution_inherits_from_root_and_deduplicates_backfills() {
+        use companion_providers::{LsTrajectoryMetadata, LsWorkspace};
+
+        let root_summary = LsTrajectorySummary {
+            trajectory_id: Some("traj-root-01".to_string()),
+            step_count: 3,
+            workspaces: vec![LsWorkspace {
+                workspace_folder_absolute_uri: Some("file:///workspace/acme-web/".to_string()),
+                git_root_absolute_uri: Some("file:///workspace/acme-root".to_string()),
+            }],
+            ..Default::default()
+        };
+        let git_fallback_summary = LsTrajectorySummary {
+            trajectory_id: Some("traj-git-01".to_string()),
+            step_count: 2,
+            workspaces: vec![LsWorkspace {
+                workspace_folder_absolute_uri: None,
+                git_root_absolute_uri: Some("file:///workspace/acme-api/".to_string()),
+            }],
+            ..Default::default()
+        };
+        let sub_summary = LsTrajectorySummary {
+            trajectory_id: Some("traj-sub-01".to_string()),
+            step_count: 1,
+            trajectory_metadata: Some(LsTrajectoryMetadata {
+                parent_conversation_id: Some("conv-root-01".to_string()),
+                root_conversation_id: Some("conv-root-01".to_string()),
+                nesting_depth: 1,
+            }),
+            workspaces: Vec::new(),
+            ..Default::default()
+        };
+
+        // Direct summary resolution prefers workspaceFolderAbsoluteUri, falls back to gitRootAbsoluteUri.
+        assert_eq!(
+            resolve_project_from_summary(&root_summary).as_deref(),
+            Some("/workspace/acme-web")
+        );
+        assert_eq!(
+            resolve_project_from_summary(&git_fallback_summary).as_deref(),
+            Some("/workspace/acme-api")
+        );
+        assert_eq!(resolve_project_from_summary(&sub_summary), None);
+
+        // CollectorState resolves sub-agent project from root summary and deduplicates backfills.
+        let mut state = CollectorState::new(Utc::now(), Vec::new(), Vec::new(), None);
+        let mut updates = HashMap::new();
+        updates.insert("conv-sub-01".to_string(), sub_summary.clone());
+        updates.insert("conv-root-01".to_string(), root_summary.clone());
+        updates.insert("conv-git-01".to_string(), git_fallback_summary);
+
+        state.apply_boot_snapshot_frame(LsSummaryDelta {
+            updates,
+            deletes: Vec::new(),
+        });
+
+        assert_eq!(
+            resolve_project_for_cascade("conv-sub-01", &state.summaries).as_deref(),
+            Some("/workspace/acme-web")
+        );
+
+        let mut backfills = state.take_pending_project_backfills();
+        backfills.sort();
+        assert_eq!(
+            backfills,
+            vec![
+                ("conv-git-01".to_string(), "/workspace/acme-api".to_string()),
+                (
+                    "conv-root-01".to_string(),
+                    "/workspace/acme-web".to_string()
+                ),
+                ("conv-sub-01".to_string(), "/workspace/acme-web".to_string()),
+            ]
+        );
+
+        // Re-delivering the same summaries in a live delta must NOT re-queue redundant backfills.
+        let mut repeat_updates = HashMap::new();
+        repeat_updates.insert("conv-root-01".to_string(), root_summary);
+        repeat_updates.insert("conv-sub-01".to_string(), sub_summary);
+        let _ = state.apply_live_delta(
+            LsSummaryDelta {
+                updates: repeat_updates,
+                deletes: Vec::new(),
+            },
+            5,
+            false,
+        );
+        assert!(
+            state.take_pending_project_backfills().is_empty(),
+            "duplicate delta with unchanged project must not re-run backfill UPDATEs"
+        );
     }
 }

@@ -489,7 +489,18 @@ pub struct LsTrajectoryMetadata {
     pub nesting_depth: i32,
 }
 
-/// Strictly allowlisted `CascadeTrajectorySummary` DTO (omits `summary` text and `workspaces`).
+/// Strictly allowlisted workspace entry on `CascadeTrajectorySummary` (URIs only).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LsWorkspace {
+    #[serde(default)]
+    pub workspace_folder_absolute_uri: Option<String>,
+    #[serde(default)]
+    pub git_root_absolute_uri: Option<String>,
+}
+
+/// Strictly allowlisted `CascadeTrajectorySummary` DTO (omits `summary` prompt text;
+/// retains only workspace URIs on `workspaces`).
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LsTrajectorySummary {
@@ -509,6 +520,8 @@ pub struct LsTrajectorySummary {
     pub last_modified_time: Option<String>,
     #[serde(default)]
     pub trajectory_metadata: Option<LsTrajectoryMetadata>,
+    #[serde(default)]
+    pub workspaces: Vec<LsWorkspace>,
 }
 
 /// Strict allowlist DTO for `ContextWindowMetadata` inside generator metadata.
@@ -1859,7 +1872,13 @@ mod tests {
                                 "trajectorySummaries": {
                                     "sub-123456": {
                                         "summary": "SECRET_USER_PROMPT_SUMMARY_MUST_BE_IGNORED",
-                                        "workspaces": [{"workspaceFolderAbsoluteUri": "file:///secret"}],
+                                        "workspaces": [
+                                            {
+                                                "workspaceFolderAbsoluteUri": "file:///workspace/acme-web",
+                                                "gitRootAbsoluteUri": "file:///workspace/acme-root",
+                                                "secretExtra": "MUST_NOT_BE_CAPTURED"
+                                            }
+                                        ],
                                         "trajectoryId": "traj-abc",
                                         "trajectoryType": "CORTEX_TRAJECTORY_TYPE_CASCADE",
                                         "stepCount": 42,
@@ -1982,7 +2001,18 @@ mod tests {
         assert_eq!(meta.parent_conversation_id.as_deref(), Some("root-123456"));
         assert_eq!(meta.root_conversation_id.as_deref(), Some("root-123456"));
         assert_eq!(meta.nesting_depth, 1);
-        assert!(!format!("{summaries:?}").contains("SECRET_USER_PROMPT_SUMMARY"));
+        assert_eq!(sub.workspaces.len(), 1);
+        assert_eq!(
+            sub.workspaces[0].workspace_folder_absolute_uri.as_deref(),
+            Some("file:///workspace/acme-web")
+        );
+        assert_eq!(
+            sub.workspaces[0].git_root_absolute_uri.as_deref(),
+            Some("file:///workspace/acme-root")
+        );
+        let summaries_debug = format!("{summaries:?}");
+        assert!(!summaries_debug.contains("SECRET_USER_PROMPT_SUMMARY"));
+        assert!(!summaries_debug.contains("MUST_NOT_BE_CAPTURED"));
         handle.abort();
     }
 

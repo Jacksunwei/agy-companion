@@ -22,6 +22,7 @@ Loopback-only Axum HTTP proxy that routes Gemini API requests to your API key wh
 | `src/routes/cloudcode.rs` | `POST /v1internal:fetchAvailableModels` (multi-provider `gemini_ready \|\| codex_ready` gating; Day-0 untouched pass-through vs merged `(AI Studio)`/`(Codex)` catalog) and `/v1internal:*` raw streaming fallback (`TrackedStream`) |
 | `src/routes/thought_sig.rs` | `400 INVALID_THOUGHT_SIGNATURE` retry-strip fallback with strict `64 KiB` `sniff_error_prefix` cap and zero-copy `leftover` byte-stream replay |
 | `src/routes/tee.rs` | `UsageTeeMode`, `UsageCollector` (`DEFAULT_MAX_JSON_TEE_BYTES = 8 MiB`), `TrackedStream`, and `UsageTeeStream` |
+| `src/session.rs` | Single-pass passive `extract_request_session_context` reading `conversation_id` and `<user_information>` workspace/project path from `systemInstruction`/`system_instruction` without mutating forwarded bytes (`S4`) |
 | `src/sse.rs` | Zero-buffering SSE/JSON stream tee that extracts `usageMetadata` without mutating forwarded bytes (`S4`) |
 | `src/stats.rs` | In-memory atomic telemetry counters and CloudCode/catalog status backing `/api/stats` |
 | `src/{tests,cloudcode/tests,routes/tests}.rs` | Unit tests covering `ProxyState` constructors/options, non-blocking hot-reload, `ActivityTracker`, CloudCode routing/slots/catalog, and route middleware/thought-signature/body-limit edge cases |

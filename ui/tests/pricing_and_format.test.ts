@@ -358,24 +358,48 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.ok(typeof agyProv === "number");
     assert.ok(Math.abs(agyProv - builtin.totalUsd) < 1e-12);
 
+    // Per-project USD pricing from by_project_models matches model-level costs exactly
+    const webProj = costs.byProjectKey.get("/workspace/acme-web");
+    const apiProj = costs.byProjectKey.get("/workspace/acme-api");
+    const unattrProj = costs.byProjectKey.get("");
+    assert.ok(typeof webProj === "number");
+    assert.ok(typeof apiProj === "number");
+    assert.ok(typeof unattrProj === "number");
+    assert.ok(Math.abs(webProj - carbon.totalUsd) < 1e-12);
+    assert.ok(Math.abs(apiProj - builtin.totalUsd) < 1e-12);
+    assert.ok(Math.abs(unattrProj - neon.totalUsd) < 1e-12);
+
     assert.equal(costs.bucketCosts.length, 7);
     assert.equal(costs.bucketCosts[0]?.totalUsd, 0);
     assert.equal(costs.bucketCosts[3]?.cacheSavingsUsd, 0);
     assert.ok((costs.bucketCosts[3]?.totalUsd ?? 0) > 0);
     assert.ok((costs.bucketCosts[6]?.totalUsd ?? 0) > (costs.bucketCosts[3]?.totalUsd ?? 0));
 
-    // All-unpriced summary yields null bucketCosts and null provider totals
+    // All-unpriced summary yields null bucketCosts, null provider totals, and null project totals
     const unpricedSummary: UsageSummary = {
       ...usage,
       by_model: [{ ...usage.by_model[1], key: "antigravity-builtin" }],
       by_provider: [usage.by_provider[1]],
+      by_project_models: [
+        {
+          project: "/workspace/acme-api",
+          provider: "antigravity",
+          source: "builtin",
+          model: "antigravity-builtin",
+          input_tokens: 1000,
+          cached_tokens: 400,
+          output_tokens: 200,
+          reasoning_tokens: 50,
+        },
+      ],
     };
     const unpricedCosts = estimateUsageSummaryCosts(unpricedSummary);
     assert.equal(unpricedCosts.hasPricedModels, false);
     assert.equal(unpricedCosts.byProviderKey.get("antigravity"), null);
+    assert.equal(unpricedCosts.byProjectKey.get("/workspace/acme-api"), null);
     assert.ok(unpricedCosts.bucketCosts.every((b) => b === null));
 
-    // Mixed priced + unpriced under the SAME provider does not clobber numeric total
+    // Mixed priced + unpriced under the SAME provider / project does not clobber numeric total
     const mixedSameProvider: UsageSummary = {
       ...usage,
       by_model: [
@@ -387,10 +411,37 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
           source: "proxy",
         },
       ],
+      by_project_models: [
+        usage.by_project_models[0], // /workspace/acme-web / gemini-4-carbon (priced)
+        {
+          project: "/workspace/acme-web",
+          provider: "gemini",
+          source: "proxy",
+          model: "gemini-unpriced-preview",
+          input_tokens: 1000,
+          cached_tokens: 0,
+          output_tokens: 200,
+          reasoning_tokens: 0,
+        },
+        {
+          project: "/workspace/acme-web",
+          provider: "gemini",
+          source: "proxy",
+          model: "gemini-4-neon",
+          input_tokens: 500,
+          cached_tokens: 100,
+          output_tokens: 150,
+          reasoning_tokens: 20,
+        },
+      ],
     };
     const mixedCosts = estimateUsageSummaryCosts(mixedSameProvider);
     assert.equal(mixedCosts.hasPricedModels, true);
     assert.ok(Math.abs((mixedCosts.byProviderKey.get("gemini") ?? 0) - carbon.totalUsd) < 1e-12);
+    assert.ok(
+      Math.abs((mixedCosts.byProjectKey.get("/workspace/acme-web") ?? 0) - (carbon.totalUsd + neon.totalUsd)) <
+        1e-12,
+    );
 
     // Non-finite inputs in by_model and buckets clamp to 0 without NaN propagation
     const nonFiniteSummary: UsageSummary = {

@@ -1038,6 +1038,79 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
                 avg_latency_ms: 300,
             },
         ],
+        by_project: vec![
+            UsageBreakdownRow {
+                key: "/workspace/acme-web".to_string(),
+                provider: String::new(),
+                source: None,
+                model_display_name: None,
+                model_count: Some(1),
+                requests: 1,
+                input_tokens: 2000,
+                cached_tokens: 1500,
+                output_tokens: 500,
+                reasoning_tokens: 100,
+                avg_latency_ms: 500,
+            },
+            UsageBreakdownRow {
+                key: "/workspace/acme-api".to_string(),
+                provider: String::new(),
+                source: None,
+                model_display_name: None,
+                model_count: Some(1),
+                requests: 1,
+                input_tokens: 1000,
+                cached_tokens: 400,
+                output_tokens: 200,
+                reasoning_tokens: 50,
+                avg_latency_ms: 300,
+            },
+            UsageBreakdownRow {
+                key: String::new(),
+                provider: String::new(),
+                source: None,
+                model_display_name: None,
+                model_count: Some(1),
+                requests: 1,
+                input_tokens: 500,
+                cached_tokens: 100,
+                output_tokens: 150,
+                reasoning_tokens: 20,
+                avg_latency_ms: 100,
+            },
+        ],
+        by_project_models: vec![
+            companion_core::UsageProjectModelRow {
+                project: "/workspace/acme-web".to_string(),
+                provider: "gemini".to_string(),
+                source: "proxy".to_string(),
+                model: "gemini-4-carbon".to_string(),
+                input_tokens: 2000,
+                cached_tokens: 1500,
+                output_tokens: 500,
+                reasoning_tokens: 100,
+            },
+            companion_core::UsageProjectModelRow {
+                project: "/workspace/acme-api".to_string(),
+                provider: "antigravity".to_string(),
+                source: "builtin".to_string(),
+                model: "gemini-3.8-pro".to_string(),
+                input_tokens: 1000,
+                cached_tokens: 400,
+                output_tokens: 200,
+                reasoning_tokens: 50,
+            },
+            companion_core::UsageProjectModelRow {
+                project: String::new(),
+                provider: "gemini".to_string(),
+                source: "proxy".to_string(),
+                model: "gemini-4-neon".to_string(),
+                input_tokens: 500,
+                cached_tokens: 100,
+                output_tokens: 150,
+                reasoning_tokens: 20,
+            },
+        ],
     };
     let expected_usage: Value = serde_json::from_str(USAGE_FIXTURE).expect("parse usage fixture");
     assert_eq!(
@@ -1048,6 +1121,20 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
         serde_json::from_str::<UsageSummary>(USAGE_FIXTURE).expect("roundtrip usage"),
         usage_summary
     );
+    // Backward compatibility: older payloads omitting `by_project` / `by_project_models` default to empty.
+    let mut legacy_usage_json = expected_usage.clone();
+    legacy_usage_json
+        .as_object_mut()
+        .expect("object")
+        .remove("by_project");
+    legacy_usage_json
+        .as_object_mut()
+        .expect("object")
+        .remove("by_project_models");
+    let legacy_parsed: UsageSummary =
+        serde_json::from_value(legacy_usage_json).expect("legacy usage deserialization");
+    assert!(legacy_parsed.by_project.is_empty());
+    assert!(legacy_parsed.by_project_models.is_empty());
 
     // 4. test_connection_ok.json
     const TEST_CONN_FIXTURE: &str =

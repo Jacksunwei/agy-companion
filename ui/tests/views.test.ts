@@ -2010,7 +2010,16 @@ describe("buildUsageView filters, states & breakdowns", () => {
     assert.equal(chartTable.querySelectorAll("tbody tr").length, 7);
     assert.deepEqual(
       usdHost.querySelectorAll("button[data-usage-ctrl]").map((b) => b.getAttribute("data-usage-ctrl")),
-      ["range:1d", "range:7d", "range:30d", "unit:usd", "unit:tok", "group:model", "group:provider"],
+      [
+        "range:1d",
+        "range:7d",
+        "range:30d",
+        "unit:usd",
+        "unit:tok",
+        "group:model",
+        "group:provider",
+        "group:project",
+      ],
     );
     assert.equal(
       computeUsageSignature(makeState({ usageRange: "7d", usageUnit: "usd", usageGroup: "model", usageSummary: usage })),
@@ -2021,12 +2030,15 @@ describe("buildUsageView filters, states & breakdowns", () => {
       computeUsageSignature(makeState({ usageRange: "7d", usageUnit: "tok", usageGroup: "model", usageSummary: usage })),
     );
 
-    // Click Provider switcher
+    // Click Provider and Project switchers
     const groupButtons = usdHost.querySelectorAll('[aria-label="Breakdown grouping"] button');
+    assert.equal(groupButtons.length, 3);
     assert.equal(groupButtons[0].getAttribute("aria-pressed"), "true");
     assert.equal(groupButtons[1].getAttribute("aria-pressed"), "false");
+    assert.equal(groupButtons[2].getAttribute("aria-pressed"), "false");
     groupButtons[1].click();
-    assert.deepEqual(events, ["group:provider"]);
+    groupButtons[2].click();
+    assert.deepEqual(events, ["group:provider", "group:project"]);
 
     // Tokens + Provider view
     const tokHost = env.document.createElement("div");
@@ -2487,6 +2499,200 @@ describe("buildUsageView filters, states & breakdowns", () => {
     assert.deepEqual(
       tiedHost.querySelectorAll(".breakdown-list .bk-name .tag").map((t) => t.textContent),
       ["Antigravity", "AI Studio (Direct)", "AI Studio"],
+    );
+  });
+
+  it("renders Project breakdown in $ and Tokens modes, disambiguates duplicate basenames, styles Unattributed, and handles empty by_project", () => {
+    const base = loadUsage7d();
+    const { actions } = makeActions();
+
+    // 1. Fixture in $ mode: acme-web -> acme-api -> Unattributed
+    const usdHost = env.document.createElement("div");
+    usdHost.append(
+      buildUsageView(
+        makeState({ usageRange: "7d", usageUnit: "usd", usageGroup: "project", usageSummary: base }),
+        actions,
+      ) as unknown as FakeElement,
+    );
+    const usdNames = usdHost.querySelectorAll(".breakdown-list .bk-name");
+    assert.deepEqual(
+      usdNames.map((n) => n.textContent),
+      ["acme-web", "acme-api", "Unattributed"],
+    );
+    assert.deepEqual(
+      usdNames.map((n) => n.title),
+      ["/workspace/acme-web", "/workspace/acme-api", "Calls without workspace attribution"],
+    );
+    assert.equal(usdNames[0].className, "bk-name");
+    assert.equal(usdNames[2].className, "bk-name is-muted");
+    const usdVals = usdHost.querySelectorAll(".breakdown-list .bk-val").map((v) => v.textContent);
+    assert.ok(usdVals.every((v) => v.startsWith("\u2248 ") && v.includes("$")));
+    const usdMetas = usdHost.querySelectorAll(".breakdown-list .bk-meta").map((m) => m.textContent);
+    assert.equal(usdMetas[0], "1 call \u00b7 1 model \u00b7 75% cached \u00b7 avg 500ms");
+
+    // 2. Duplicate basenames disambiguated with parent/basename + cost-vs-token ranking + model_count null/0 omitted
+    const disambigSummary: UsageSummary = {
+      ...base,
+      by_project: [
+        {
+          key: "/workspace/team-a/service",
+          provider: "",
+          source: null,
+          model_count: 2,
+          requests: 4,
+          input_tokens: 10_000_000,
+          cached_tokens: 5_000_000,
+          output_tokens: 200_000,
+          reasoning_tokens: 0,
+          avg_latency_ms: 420,
+        },
+        {
+          key: "/workspace/team-b/service",
+          provider: "",
+          source: null,
+          model_count: 0,
+          requests: 1,
+          input_tokens: 50_000_000,
+          cached_tokens: 45_000_000,
+          output_tokens: 100_000,
+          reasoning_tokens: 0,
+          avg_latency_ms: 210,
+        },
+        {
+          key: "/workspace/unique-app",
+          provider: "",
+          source: null,
+          model_count: null,
+          requests: 2,
+          input_tokens: 1_000_000,
+          cached_tokens: 0,
+          output_tokens: 50_000,
+          reasoning_tokens: 0,
+          avg_latency_ms: 150,
+        },
+        {
+          key: "",
+          provider: "",
+          source: null,
+          model_count: 1,
+          requests: 3,
+          input_tokens: 500_000,
+          cached_tokens: 0,
+          output_tokens: 10_000,
+          reasoning_tokens: 0,
+          avg_latency_ms: 100,
+        },
+      ],
+      by_project_models: [
+        // team-a/service uses expensive Carbon -> higher $ cost despite fewer tokens
+        {
+          project: "/workspace/team-a/service",
+          provider: "gemini",
+          source: "proxy",
+          model: "gemini-4-carbon",
+          input_tokens: 10_000_000,
+          cached_tokens: 5_000_000,
+          output_tokens: 200_000,
+          reasoning_tokens: 0,
+        },
+        // team-b/service uses cheaper Hydrogen with 90% cache -> lower $ cost despite 5x tokens
+        {
+          project: "/workspace/team-b/service",
+          provider: "antigravity",
+          source: "builtin",
+          model: "gemini-4-hydrogen",
+          input_tokens: 50_000_000,
+          cached_tokens: 45_000_000,
+          output_tokens: 100_000,
+          reasoning_tokens: 0,
+        },
+        // unique-app is unpriced -> renders em-dash in $ mode and sorts last
+        {
+          project: "/workspace/unique-app",
+          provider: "custom",
+          source: "proxy",
+          model: "unpriced-model-v1",
+          input_tokens: 1_000_000,
+          cached_tokens: 0,
+          output_tokens: 50_000,
+          reasoning_tokens: 0,
+        },
+        // Unattributed uses priced Hydrogen
+        {
+          project: "",
+          provider: "gemini",
+          source: "proxy",
+          model: "gemini-4-hydrogen",
+          input_tokens: 500_000,
+          cached_tokens: 0,
+          output_tokens: 10_000,
+          reasoning_tokens: 0,
+        },
+      ],
+    };
+
+    const projUsdHost = env.document.createElement("div");
+    projUsdHost.append(
+      buildUsageView(
+        makeState({ usageRange: "7d", usageUnit: "usd", usageGroup: "project", usageSummary: disambigSummary }),
+        actions,
+      ) as unknown as FakeElement,
+    );
+    const projUsdNames = projUsdHost.querySelectorAll(".breakdown-list .bk-name");
+    assert.deepEqual(
+      projUsdNames.map((n) => n.textContent),
+      ["team-a/service", "team-b/service", "Unattributed", "unique-app"],
+    );
+    assert.deepEqual(
+      projUsdNames.map((n) => n.title),
+      [
+        "/workspace/team-a/service",
+        "/workspace/team-b/service",
+        "Calls without workspace attribution",
+        "/workspace/unique-app",
+      ],
+    );
+    const projUsdVals = projUsdHost.querySelectorAll(".breakdown-list .bk-val").map((v) => v.textContent);
+    assert.equal(projUsdVals[3], "\u2014");
+    const projUsdMetas = projUsdHost.querySelectorAll(".breakdown-list .bk-meta").map((m) => m.textContent);
+    assert.equal(projUsdMetas[0], "4 calls \u00b7 2 models \u00b7 50% cached \u00b7 avg 420ms");
+    assert.equal(projUsdMetas[1], "1 call \u00b7 90% cached \u00b7 avg 210ms"); // model_count 0 omitted
+    assert.equal(projUsdMetas[3], "2 calls \u00b7 0% cached \u00b7 avg 150ms"); // model_count null omitted
+
+    // In Tokens mode, team-b/service (50.1M) sorts above team-a/service (10.2M)
+    const projTokHost = env.document.createElement("div");
+    projTokHost.append(
+      buildUsageView(
+        makeState({ usageRange: "7d", usageUnit: "tok", usageGroup: "project", usageSummary: disambigSummary }),
+        actions,
+      ) as unknown as FakeElement,
+    );
+    assert.deepEqual(
+      projTokHost.querySelectorAll(".breakdown-list .bk-name").map((n) => n.textContent),
+      ["team-b/service", "team-a/service", "unique-app", "Unattributed"],
+    );
+    assert.equal(
+      projTokHost.querySelectorAll(".breakdown-list .bk-bar-fill")[0]?.style.width,
+      "100%",
+    );
+
+    // 3. Empty by_project renders calm single-line .bk-meta state
+    const emptyProjHost = env.document.createElement("div");
+    emptyProjHost.append(
+      buildUsageView(
+        makeState({
+          usageRange: "7d",
+          usageUnit: "usd",
+          usageGroup: "project",
+          usageSummary: { ...base, by_project: [], by_project_models: [] },
+        }),
+        actions,
+      ) as unknown as FakeElement,
+    );
+    assert.equal(emptyProjHost.querySelectorAll(".breakdown-list .bk-row-top").length, 0);
+    assert.equal(
+      emptyProjHost.querySelector(".breakdown-list .bk-meta")?.textContent,
+      "No project attribution recorded for this range.",
     );
   });
 
