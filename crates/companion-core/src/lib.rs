@@ -84,8 +84,8 @@ pub use update_policy::{
     DEFAULT_TRANSIENT_RETRY_LADDER, DEFAULT_UNIX_WAKE_DRIFT_THRESHOLD,
     DEFAULT_UPSTREAM_BACKOFF_LADDER, DEFAULT_WAKE_EPISODE_COOLDOWN, DEFAULT_WAKE_GRACE_BASE,
     DEFAULT_WAKE_GRACE_MAX_JITTER, FailureOutcome, FakeClock, JitterMode, MAX_CHECK_ERROR_CHARS,
-    SchedulerAction, SchedulerConfig, SystemClock, UpdateScheduler, conditional_etag_for_request,
-    merge_update_state, parse_rate_limit_delay, sanitize_check_error,
+    SchedulerAction, SchedulerConfig, SystemClock, UpdateScheduler, conditional_etag_for_channel,
+    conditional_etag_for_request, merge_update_state, parse_rate_limit_delay, sanitize_check_error,
 };
 pub use usage::{
     GeminiUsageMetadata, LsSyncWatermark, MAX_CONVERSATION_ID_LEN, MAX_MODEL_DISPLAY_NAME_LEN,

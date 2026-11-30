@@ -10,7 +10,12 @@ loopback (zero live internet calls):
 from __future__ import annotations
 
 import json
+import os
+import stat
+import sys
 import time
+import unittest
+from pathlib import Path
 from typing import Any
 
 from harness import E2ETestCase, run_cli
@@ -218,3 +223,110 @@ class TestCujUpgrade(E2ETestCase):
         assert update_check is not None
         self.assertEqual(update_check.get("critical"), False)
         self.assertIn("99.3.0", str(update_check.get("message", "")))
+
+    @unittest.skipIf(os.name == "nt", "POSIX unlinked plugin-dir cwd inode lifecycle")
+    def test_cuj_upgrade_survives_plugin_dir_replacement_unlinking_sidecar_cwd(self) -> None:
+        """Real cross-process CUJ: sidecar launched inside plugin dir survives atomic plugin swap and runs getcwd()-requiring upgrade child with prefer-online."""
+        mock = self.start_mock_gemini()
+
+        def _registry_handler(req: CapturedRequest) -> JsonAction:
+            if req.path == "/npm/latest":
+                return JsonAction(200, {"version": "99.9.0"})
+            return JsonAction(404, {"error": f"unexpected path {req.path}"})
+
+        mock.set_handler(_registry_handler)
+        binary = self.require_binary()
+        env = self.make_env()
+        env.write_config(env.make_config_dict())
+
+        # 1. Initial install deploys the plugin directory where Antigravity launches the sidecar.
+        first_install = run_cli(
+            [str(binary), "install", "--no-launcher-hook", "--no-start-proxy", "--channel", "local"],
+            env=env.build_env(),
+        )
+        self.assertEqual(first_install.returncode, 0, first_install.stderr)
+        plugin_dir = env.home_dir / ".gemini" / "config" / "plugins" / "agy-companion"
+        self.assertTrue(plugin_dir.is_dir(), f"missing plugin dir: {plugin_dir}")
+        initial_inode = os.stat(plugin_dir).st_ino
+
+        # 2. Fake `npx` backed by real python3 calling `os.getcwd()` unconditionally (matching
+        #    Node/npm's `uv_cwd` startup check that fails with ENOENT on an unlinked cwd).
+        fake_bin = env.root / "fake-bin"
+        fake_bin.mkdir(mode=0o755, exist_ok=True)
+        marker_path = env.root / "upgrade-observed.json"
+        fake_npx = fake_bin / "npx"
+        fake_npx.write_text(
+            f"#!{sys.executable}\n"
+            "import json, os, sys\n"
+            "cwd = os.getcwd()\n"
+            f"with open({str(marker_path)!r}, 'w', encoding='utf-8') as f:\n"
+            "    json.dump({\n"
+            "        'cwd': cwd,\n"
+            "        'argv': sys.argv[1:],\n"
+            "        'prefer_online': os.environ.get('npm_config_prefer_online'),\n"
+            "    }, f)\n",
+            encoding="utf-8",
+        )
+        fake_npx.chmod(stat.S_IRWXU | stat.S_IRGRP | stat.S_IXGRP | stat.S_IROTH | stat.S_IXOTH)
+
+        extra_env: dict[str, str | None] = {
+            "AGY_COMPANION_NO_UPDATE_CHECK": "0",
+            "CI": "0",
+            "AGY_COMPANION_TEST_NPM_REGISTRY_URL": f"{mock.base_url}/npm/latest",
+            "PATH": f"{fake_bin}{os.pathsep}{os.environ.get('PATH', '/usr/bin:/bin')}",
+        }
+        # Start the sidecar WITH cwd inside the installed plugin dir (real Antigravity launch).
+        sidecar = self.start_sidecar_ui(env, extra_env=extra_env, cwd=plugin_dir)
+        try:
+            # 3. Run a second install while the sidecar stays running, atomically replacing
+            #    the plugin directory and unlinking the sidecar's inherited cwd inode.
+            second_install = run_cli(
+                [str(binary), "install", "--no-launcher-hook", "--no-start-proxy", "--channel", "local"],
+                env=env.build_env(),
+            )
+            self.assertEqual(second_install.returncode, 0, second_install.stderr)
+            self.assertNotEqual(
+                os.stat(plugin_dir).st_ino,
+                initial_inode,
+                "second install should atomically replace plugin dir inode",
+            )
+
+            # 4. Check (local aligns with npx -> hits mock npm) & trigger 1-click upgrade.
+            checked = sidecar.call_tool("check_update", {})["structuredContent"]
+            self.assertEqual(checked.get("state"), "available", f"unexpected check: {checked}")
+            self.assertEqual(checked.get("latest_version"), "99.9.0")
+            self.assertEqual(checked.get("can_one_click_upgrade"), True)
+
+            started = sidecar.call_tool("start_upgrade", {})["structuredContent"]
+            self.assertIn(
+                started.get("state"),
+                ("upgrading", "upgraded"),
+                f"unexpected start_upgrade state: {started}",
+            )
+
+            deadline = time.monotonic() + 8.0
+            final_status: dict[str, Any] = started
+            while time.monotonic() < deadline:
+                final_status = sidecar.call_tool("get_update_status", {})["structuredContent"]
+                if final_status.get("state") in ("upgraded", "failed"):
+                    break
+                time.sleep(0.05)
+
+            self.assertEqual(
+                final_status.get("state"),
+                "upgraded",
+                f"upgrade failed after plugin-dir swap: {final_status}",
+            )
+            observed = json.loads(marker_path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                Path(observed["cwd"]).resolve(),
+                env.data_dir.resolve(),
+                f"upgrade child should run in runtime_data_dir, got: {observed}",
+            )
+            self.assertEqual(observed["prefer_online"], "true")
+            self.assertEqual(
+                observed["argv"],
+                ["-y", "agy-companion@latest", "install", "--channel", "npx"],
+            )
+        finally:
+            sidecar.close()

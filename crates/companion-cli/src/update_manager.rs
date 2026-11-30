@@ -15,7 +15,7 @@ use companion_core::{
     DEFAULT_CLOCK_SKEW_TOLERANCE as CORE_CLOCK_SKEW_TOLERANCE, DEFAULT_HEARTBEAT_INTERVAL,
     INSTALL_CHANNEL_ENV_VAR, InstallChannel, JitterMode, LastUpgradeRecord, SchedulerAction,
     SchedulerConfig, SemVer, SystemClock, UpdateCheckLock, UpdateScheduler, UpdateState,
-    UpdateStateLock, UpgradeOutcome, conditional_etag_for_request, default_config_path,
+    UpdateStateLock, UpgradeOutcome, conditional_etag_for_channel, default_config_path,
     default_plugins_dir, extract_install_channel_best_effort, infer_runtime_install_channel,
     load_update_state, merge_update_state, parse_rate_limit_delay, sanitize_check_error,
     sanitize_etag, save_update_state, update_state_path, validate_upstream_url,
@@ -617,6 +617,13 @@ pub fn build_upgrade_command(
 
     if let Some(child_path) = build_child_path(resolved_exe, inherited_path) {
         cmd.env("PATH", child_path);
+    }
+
+    if channel == InstallChannel::Npx {
+        // Force npm/arborist to revalidate cached packuments against the registry so
+        // an up-to-date abbreviated packument (`latest = X.Y.Z`) never collides with
+        // a stale locally-cached full packument in `~/.npm/_cacache` (`ETARGET`).
+        cmd.env("npm_config_prefer_online", "true");
     }
 
     #[cfg(unix)]
@@ -1600,6 +1607,23 @@ impl UpdateManager {
         }
     }
 
+    /// Resolves the upstream registry channel to query for new versions.
+    ///
+    /// `npx` and `uvx` always check their own registry. `direct` and `local` align
+    /// with the package runner that one-click upgrades will actually invoke (`npx`
+    /// -> npm, `uvx` -> PyPI), falling back to GitHub Releases only when neither
+    /// runner is present on a safe `PATH`. This eliminates false-positive upgrades
+    /// during the post-release window where GitHub Releases is live before npm/PyPI.
+    fn effective_check_channel(&self, install_channel: InstallChannel) -> InstallChannel {
+        match install_channel {
+            InstallChannel::Npx | InstallChannel::Uvx => install_channel,
+            InstallChannel::Direct | InstallChannel::Local => self
+                .resolve_upgrade_plan_for_channel(install_channel)
+                .map(|(runner, _)| runner)
+                .unwrap_or(install_channel),
+        }
+    }
+
     fn build_snapshot_from_inner(
         &self,
         inner: &ManagerInner,
@@ -2173,13 +2197,20 @@ impl UpdateManager {
     }
 
     async fn execute_fetch_and_commit(&self, is_manual: bool) {
-        let (channel, if_none_match) = {
+        let channel = {
             let inner = self
                 .inner
                 .read()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let etag = conditional_etag_for_request(&inner.state).map(str::to_string);
-            (inner.state.install_channel, etag)
+            inner.state.install_channel
+        };
+        let check_channel = self.effective_check_channel(channel);
+        let if_none_match = {
+            let inner = self
+                .inner
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            conditional_etag_for_channel(&inner.state, check_channel).map(str::to_string)
         };
 
         self.checking.store(true, Ordering::Release);
@@ -2188,7 +2219,7 @@ impl UpdateManager {
         let fetch_wall_ms = self.clock.wall_now_ms();
         let fetch_result = self
             .fetcher
-            .fetch_latest(channel, if_none_match.as_deref(), fetch_wall_ms)
+            .fetch_latest(check_channel, if_none_match.as_deref(), fetch_wall_ms)
             .await;
 
         let wall_now_ms = self.clock.wall_now_ms();
@@ -2209,8 +2240,9 @@ impl UpdateManager {
                         return;
                     }
                     let prev_latest = inner.state.latest_version.clone();
-                    inner.scheduler.record_success_200(
+                    inner.scheduler.record_success_200_for_channel(
                         &mut inner.state,
+                        check_channel,
                         latest_version.clone(),
                         etag.as_deref(),
                         wall_now_ms,
@@ -2236,6 +2268,7 @@ impl UpdateManager {
                 if discovered_new {
                     tracing::info!(
                         channel = %channel,
+                        check_channel = %check_channel,
                         current_version = %self.options.current_version,
                         latest_version = %latest_version,
                         "discovered newer agy-companion release"
@@ -2254,8 +2287,9 @@ impl UpdateManager {
                     if inner.state.install_channel != channel {
                         return;
                     }
-                    inner.scheduler.record_success_304(
+                    inner.scheduler.record_success_304_for_channel(
                         &mut inner.state,
+                        check_channel,
                         etag.as_deref(),
                         wall_now_ms,
                         mono_now,
@@ -2266,6 +2300,7 @@ impl UpdateManager {
                 };
                 tracing::info!(
                     channel = %channel,
+                    check_channel = %check_channel,
                     "update check returned 304 Not Modified; cache refreshed"
                 );
                 self.commit_state_patch_locked(state_to_save, channel, None)
@@ -2978,6 +3013,7 @@ mod tests {
         calls: AtomicUsize,
         responses: Mutex<Vec<Result<FetchVersionOutcome, FetchVersionError>>>,
         last_etag: Mutex<Option<String>>,
+        recorded: Mutex<Vec<(InstallChannel, Option<String>)>>,
     }
 
     impl MockFetcher {
@@ -2986,23 +3022,32 @@ mod tests {
                 calls: AtomicUsize::new(0),
                 responses: Mutex::new(responses),
                 last_etag: Mutex::new(None),
+                recorded: Mutex::new(Vec::new()),
             }
         }
 
         fn call_count(&self) -> usize {
             self.calls.load(Ordering::SeqCst)
         }
+
+        fn recorded_calls(&self) -> Vec<(InstallChannel, Option<String>)> {
+            self.recorded.lock().unwrap().clone()
+        }
     }
 
     impl VersionFetcher for MockFetcher {
         fn fetch_latest<'a>(
             &'a self,
-            _channel: InstallChannel,
+            channel: InstallChannel,
             if_none_match: Option<&'a str>,
             _wall_now_ms: u64,
         ) -> FetchVersionFuture<'a> {
             self.calls.fetch_add(1, Ordering::SeqCst);
             *self.last_etag.lock().unwrap() = if_none_match.map(str::to_string);
+            self.recorded
+                .lock()
+                .unwrap()
+                .push((channel, if_none_match.map(str::to_string)));
             let resp = {
                 let mut queue = self.responses.lock().unwrap();
                 if queue.is_empty() {
@@ -3593,6 +3638,11 @@ mod tests {
         assert_eq!(
             envs.get(OsStr::new(CONFIG_PATH_ENV_VAR)),
             Some(&Some(custom_cfg.as_os_str()))
+        );
+        assert_eq!(
+            envs.get(OsStr::new("npm_config_prefer_online")),
+            Some(&Some(OsStr::new("true"))),
+            "npx upgrades must set npm_config_prefer_online=true to prevent cacache packument split-brain"
         );
         assert_eq!(
             envs.get(OsStr::new("AGY_PLUGINS_DIR")),
@@ -4921,6 +4971,79 @@ mod tests {
         assert!(
             !err_msg.contains("secret-tok"),
             "must never leak Bearer tokens from upgrade.log: {err_msg:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn local_and_direct_checks_align_with_resolved_upgrade_runner_and_scope_etag() {
+        let tmp = TempDir::new().expect("tmp");
+        let cfg_path = tmp.path().join("config.json");
+        let fake_npx = tmp.path().join("fake-npx");
+
+        // 1. Local install with npx runner available checks npm (InstallChannel::Npx),
+        //    scopes etag_channel = Some(Npx), and preserves install_channel = Local.
+        let dir_with_runner = tmp.path().join("data-local-runner");
+        let fetcher_runner = Arc::new(MockFetcher::new(vec![
+            Ok(FetchVersionOutcome::Modified {
+                latest_version: "0.2.0".to_string(),
+                etag: Some("\"npm-etag-1\"".to_string()),
+            }),
+            Ok(FetchVersionOutcome::NotModified { etag: None }),
+        ]));
+        let mut opts_runner =
+            UpdateManagerOptions::for_paths(cfg_path.clone(), dir_with_runner.clone());
+        opts_runner.current_version = "0.1.0".to_string();
+        opts_runner.disabled_by_env = Some(false);
+        opts_runner.default_channel_override = Some(InstallChannel::Local);
+        opts_runner.executable_override = Some(Some(fake_npx));
+        opts_runner.clock = Some(Arc::new(FakeClock::new(1_700_000_000_000)));
+        opts_runner.fetcher = Some(fetcher_runner.clone());
+        let mgr_runner = UpdateManager::new(opts_runner).expect("mgr_runner");
+
+        let snap1 = mgr_runner.check_update_manual().await;
+        assert_eq!(snap1.channel, InstallChannel::Local);
+        assert_eq!(snap1.latest_version.as_deref(), Some("0.2.0"));
+        assert!(snap1.can_one_click_upgrade);
+
+        let disk_state = load_update_state(&update_state_path(&dir_with_runner))
+            .unwrap()
+            .expect("persisted state");
+        assert_eq!(disk_state.install_channel, InstallChannel::Local);
+        assert_eq!(disk_state.etag_channel, Some(InstallChannel::Npx));
+        assert_eq!(disk_state.etag.as_deref(), Some("\"npm-etag-1\""));
+
+        let calls_1 = fetcher_runner.recorded_calls();
+        assert_eq!(calls_1.len(), 1);
+        assert_eq!(calls_1[0].0, InstallChannel::Npx);
+        assert_eq!(calls_1[0].1, None);
+
+        // 2. Local install with NO runner on PATH falls back to GitHub Releases (Local)
+        //    and does NOT send an npm-scoped ETag to GitHub.
+        let fetcher_no_runner =
+            Arc::new(MockFetcher::new(vec![Ok(FetchVersionOutcome::Modified {
+                latest_version: "0.2.1".to_string(),
+                etag: Some("W/\"gh-etag-1\"".to_string()),
+            })]));
+        let mut opts_none = UpdateManagerOptions::for_paths(cfg_path, dir_with_runner.clone());
+        opts_none.current_version = "0.1.0".to_string();
+        opts_none.disabled_by_env = Some(false);
+        opts_none.default_channel_override = Some(InstallChannel::Local);
+        opts_none.executable_override = Some(None);
+        opts_none.clock = Some(Arc::new(FakeClock::new(1_700_000_100_000)));
+        opts_none.fetcher = Some(fetcher_no_runner.clone());
+        let mgr_none = UpdateManager::new(opts_none).expect("mgr_none");
+
+        let snap2 = mgr_none.check_update_manual().await;
+        assert_eq!(snap2.channel, InstallChannel::Local);
+        assert_eq!(snap2.latest_version.as_deref(), Some("0.2.1"));
+        assert!(!snap2.can_one_click_upgrade);
+
+        let calls_2 = fetcher_no_runner.recorded_calls();
+        assert_eq!(calls_2.len(), 1);
+        assert_eq!(calls_2[0].0, InstallChannel::Local);
+        assert_eq!(
+            calls_2[0].1, None,
+            "npm-scoped ETag must never be sent when falling back to GitHub Releases"
         );
     }
 }

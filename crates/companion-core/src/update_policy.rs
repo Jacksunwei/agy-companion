@@ -4,8 +4,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use chrono::DateTime;
 
 use crate::update::{
-    CheckBackoffKind, LastUpgradeRecord, UPDATE_STATE_SCHEMA_VERSION, UpdateState, UpgradeOutcome,
-    sanitize_etag,
+    CheckBackoffKind, InstallChannel, LastUpgradeRecord, UPDATE_STATE_SCHEMA_VERSION, UpdateState,
+    UpgradeOutcome, sanitize_etag,
 };
 
 pub const DEFAULT_CHECK_TTL: Duration = Duration::from_secs(3_600);
@@ -702,13 +702,38 @@ impl UpdateScheduler {
         mono_now: Duration,
         is_manual: bool,
     ) {
+        let check_channel = state.install_channel;
+        self.record_success_200_for_channel(
+            state,
+            check_channel,
+            latest_version,
+            etag,
+            wall_now_ms,
+            mono_now,
+            is_manual,
+        );
+    }
+
+    /// Updates `state` and internal cooldowns after a `200 OK` upstream version check,
+    /// scoping `etag_channel` to the actual upstream `check_channel` that served the ETag.
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_success_200_for_channel(
+        &mut self,
+        state: &mut UpdateState,
+        check_channel: InstallChannel,
+        latest_version: String,
+        etag: Option<&str>,
+        wall_now_ms: u64,
+        mono_now: Duration,
+        is_manual: bool,
+    ) {
         let ttl_ms = self.sample_ttl_ms();
         state.schema_version = UPDATE_STATE_SCHEMA_VERSION;
         state.checked_at_ms = Some(wall_now_ms);
         state.next_due_at_ms = Some(wall_now_ms.saturating_add(ttl_ms));
         state.latest_version = Some(latest_version);
         let clean_etag = etag.and_then(sanitize_etag);
-        state.etag_channel = clean_etag.as_ref().map(|_| state.install_channel);
+        state.etag_channel = clean_etag.as_ref().map(|_| check_channel);
         state.etag = clean_etag;
         state.last_attempt_at_ms = Some(wall_now_ms);
         state.backoff_until_ms = None;
@@ -731,15 +756,36 @@ impl UpdateScheduler {
         mono_now: Duration,
         is_manual: bool,
     ) {
+        let check_channel = state.install_channel;
+        self.record_success_304_for_channel(
+            state,
+            check_channel,
+            new_etag,
+            wall_now_ms,
+            mono_now,
+            is_manual,
+        );
+    }
+
+    /// Updates `state` after a `304 Not Modified` response for an explicit upstream `check_channel`.
+    pub fn record_success_304_for_channel(
+        &mut self,
+        state: &mut UpdateState,
+        check_channel: InstallChannel,
+        new_etag: Option<&str>,
+        wall_now_ms: u64,
+        mono_now: Duration,
+        is_manual: bool,
+    ) {
         let ttl_ms = self.sample_ttl_ms();
         state.schema_version = UPDATE_STATE_SCHEMA_VERSION;
         state.checked_at_ms = Some(wall_now_ms);
         state.next_due_at_ms = Some(wall_now_ms.saturating_add(ttl_ms));
         if let Some(clean) = new_etag.and_then(sanitize_etag) {
             state.etag = Some(clean);
-            state.etag_channel = Some(state.install_channel);
+            state.etag_channel = Some(check_channel);
         } else if state.etag.is_some()
-            && (state.etag_channel != Some(state.install_channel) || state.latest_version.is_none())
+            && (state.etag_channel != Some(check_channel) || state.latest_version.is_none())
         {
             state.etag = None;
             state.etag_channel = None;
@@ -879,11 +925,14 @@ impl UpdateScheduler {
     }
 }
 
-/// Returns the `If-None-Match` ETag header value to send for `state`, or `None` when
-/// sending a conditional GET is unsafe (`latest_version` is `None`, `etag_channel` does
-/// not match `install_channel`, or `etag` fails ASCII/length sanitization).
-pub fn conditional_etag_for_request(state: &UpdateState) -> Option<&str> {
-    if state.latest_version.is_none() || state.etag_channel != Some(state.install_channel) {
+/// Returns the `If-None-Match` ETag header value to send for an explicit upstream
+/// `check_channel`, or `None` when sending a conditional GET is unsafe (`latest_version`
+/// is `None`, `etag_channel` does not match `check_channel`, or `etag` fails sanitization).
+pub fn conditional_etag_for_channel(
+    state: &UpdateState,
+    check_channel: InstallChannel,
+) -> Option<&str> {
+    if state.latest_version.is_none() || state.etag_channel != Some(check_channel) {
         return None;
     }
     let etag = state.etag.as_deref()?;
@@ -892,6 +941,15 @@ pub fn conditional_etag_for_request(state: &UpdateState) -> Option<&str> {
     } else {
         None
     }
+}
+
+/// Returns the `If-None-Match` ETag header value to send for `state.install_channel`.
+pub fn conditional_etag_for_request(state: &UpdateState) -> Option<&str> {
+    conditional_etag_for_channel(state, state.install_channel)
+}
+
+fn etag_channel_valid_for_install(install: InstallChannel, etag_ch: InstallChannel) -> bool {
+    etag_ch == install || install.preferred_upgrade_runners().contains(&etag_ch)
 }
 
 /// Parses upstream `Retry-After` (delta-seconds or RFC 7231 / RFC 2822 HTTP-date) or
@@ -1065,7 +1123,9 @@ pub fn merge_update_state(disk: Option<UpdateState>, local_patch: UpdateState) -
     // Enforce universal post-merge schema and ETag invariants.
     merged.schema_version = UPDATE_STATE_SCHEMA_VERSION;
     let valid_etag = merged.latest_version.is_some()
-        && merged.etag_channel == Some(merged.install_channel)
+        && merged
+            .etag_channel
+            .is_some_and(|ch| etag_channel_valid_for_install(merged.install_channel, ch))
         && merged
             .etag
             .as_deref()
