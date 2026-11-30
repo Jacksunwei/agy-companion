@@ -16,11 +16,12 @@ use serde_json::Value;
 use uuid::Uuid;
 
 pub const USAGE_DB_FILENAME: &str = "usage.db";
-pub const USAGE_DB_SCHEMA_VERSION: u32 = 3;
+pub const USAGE_DB_SCHEMA_VERSION: u32 = 4;
 pub const MAX_RESPONSE_ID_LEN: usize = 128;
 pub const MIN_CONVERSATION_ID_LEN: usize = 6;
 pub const MAX_CONVERSATION_ID_LEN: usize = 64;
 pub const MAX_MODEL_DISPLAY_NAME_LEN: usize = 128;
+pub const MAX_PROJECT_PATH_LEN: usize = 256;
 
 /// Normalizes any valid RFC-3339 timestamp with a 4-digit UTC year (`0000..=9999`)
 /// to strict `YYYY-MM-DDTHH:MM:SSZ` format required by `WINDOW_FILTER_SQL`.
@@ -81,6 +82,116 @@ pub fn sanitize_model_display_name(raw: &str) -> Option<String> {
         None
     } else {
         Some(final_trimmed.to_string())
+    }
+}
+
+fn percent_decode_uri_path(raw: &str) -> Option<String> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (
+                crate::validation::decode_ascii_hex_nibble(bytes[i + 1]),
+                crate::validation::decode_ascii_hex_nibble(bytes[i + 2]),
+            )
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).ok()
+}
+
+fn trim_trailing_slashes_preserving_root(path: &mut String) {
+    while path.ends_with('/') {
+        if path == "/" {
+            break;
+        }
+        let bytes = path.as_bytes();
+        if bytes.len() == 3
+            && bytes[0].is_ascii_alphabetic()
+            && bytes[1] == b':'
+            && bytes[2] == b'/'
+        {
+            break;
+        }
+        path.pop();
+    }
+}
+
+fn is_windows_drive_prefixed_slash(path: &str) -> bool {
+    let bytes = path.as_bytes();
+    bytes.len() >= 3
+        && bytes[0] == b'/'
+        && bytes[1].is_ascii_alphabetic()
+        && bytes[2] == b':'
+        && (bytes.len() == 3 || bytes[3] == b'/' || bytes[3] == b'\\')
+}
+
+/// Sanitizes and normalizes a workspace / project path or `file://` URI before persistence:
+/// strips `file://` (percent-decoding the URI path safely), normalizes `\` to `/`,
+/// strips control characters and NUL, trims outer whitespace and trailing slashes (preserving
+/// `/` and Windows drive roots like `C:/`), rejects `..` path traversal segments (S6),
+/// caps length at `MAX_PROJECT_PATH_LEN` characters, and returns `None` if empty.
+pub fn sanitize_project_path(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+
+    let (decoded, was_file_uri) =
+        if trimmed.len() >= 7 && trimmed[..7].eq_ignore_ascii_case("file://") {
+            let rest = &trimmed[7..];
+            let without_localhost =
+                if rest.len() >= 10 && rest[..10].eq_ignore_ascii_case("localhost/") {
+                    &rest[9..]
+                } else {
+                    rest
+                };
+            (percent_decode_uri_path(without_localhost)?, true)
+        } else {
+            (trimmed.to_string(), false)
+        };
+
+    let mut normalized: String = decoded
+        .chars()
+        .filter(|c| !c.is_control())
+        .map(|c| if c == '\\' { '/' } else { c })
+        .collect::<String>()
+        .trim()
+        .to_string();
+
+    if was_file_uri && is_windows_drive_prefixed_slash(&normalized) {
+        normalized.remove(0);
+    }
+
+    if normalized.split('/').any(|seg| seg == "..") {
+        return None;
+    }
+
+    trim_trailing_slashes_preserving_root(&mut normalized);
+    if normalized.is_empty() {
+        return None;
+    }
+
+    if normalized.chars().count() > MAX_PROJECT_PATH_LEN {
+        normalized = normalized.chars().take(MAX_PROJECT_PATH_LEN).collect();
+        normalized = normalized.trim().to_string();
+        trim_trailing_slashes_preserving_root(&mut normalized);
+        if normalized.split('/').any(|seg| seg == "..") {
+            return None;
+        }
+    }
+
+    if normalized.is_empty() {
+        None
+    } else {
+        Some(normalized)
     }
 }
 
@@ -259,6 +370,8 @@ pub struct UsageEvent {
     pub telemetry_source: TelemetrySource,
     #[serde(default)]
     pub cascade_step_index: Option<u32>,
+    #[serde(default)]
+    pub project: Option<String>,
 }
 
 impl UsageEvent {
@@ -289,6 +402,7 @@ impl UsageEvent {
             model_display_name: None,
             telemetry_source: TelemetrySource::Proxy,
             cascade_step_index: None,
+            project: None,
         }
     }
 
@@ -325,6 +439,11 @@ impl UsageEvent {
         self.conversation_id = conversation_id
             .as_deref()
             .and_then(sanitize_conversation_id);
+        self
+    }
+
+    pub fn with_project(mut self, project: Option<String>) -> Self {
+        self.project = project.as_deref().and_then(sanitize_project_path);
         self
     }
 }
@@ -394,6 +513,18 @@ pub struct UsageBreakdownRow {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageProjectModelRow {
+    pub project: String,
+    pub provider: String,
+    pub source: String,
+    pub model: String,
+    pub input_tokens: u64,
+    pub cached_tokens: u64,
+    pub output_tokens: u64,
+    pub reasoning_tokens: u64,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsageSummary {
     pub range: UsageRange,
     pub since_utc: String,
@@ -401,6 +532,10 @@ pub struct UsageSummary {
     pub buckets: Vec<UsageBucket>,
     pub by_model: Vec<UsageBreakdownRow>,
     pub by_provider: Vec<UsageBreakdownRow>,
+    #[serde(default)]
+    pub by_project: Vec<UsageBreakdownRow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub by_project_models: Vec<UsageProjectModelRow>,
 }
 
 impl UsageSummary {
@@ -416,6 +551,8 @@ impl UsageSummary {
             buckets: Vec::new(),
             by_model: Vec::new(),
             by_provider: Vec::new(),
+            by_project: Vec::new(),
+            by_project_models: Vec::new(),
         }
     }
 }
@@ -707,6 +844,61 @@ mod tests {
         assert!(empty.buckets.is_empty());
         assert!(empty.by_model.is_empty());
         assert!(empty.by_provider.is_empty());
+        assert!(empty.by_project.is_empty());
+        assert!(empty.by_project_models.is_empty());
+    }
+
+    #[test]
+    fn sanitize_project_path_normalizes_uris_separators_and_enforces_s6_bounds() {
+        assert_eq!(
+            sanitize_project_path("file:///workspace/acme-web/"),
+            Some("/workspace/acme-web".to_string())
+        );
+        assert_eq!(
+            sanitize_project_path("FILE://localhost/workspace/acme%20web///"),
+            Some("/workspace/acme web".to_string())
+        );
+        assert_eq!(
+            sanitize_project_path("file:///C:/workspace/acme-api/"),
+            Some("C:/workspace/acme-api".to_string())
+        );
+        assert_eq!(
+            sanitize_project_path("file:///C%3A/workspace/acme-api"),
+            Some("C:/workspace/acme-api".to_string())
+        );
+        assert_eq!(
+            sanitize_project_path(r"C:\workspace\acme-web\"),
+            Some("C:/workspace/acme-web".to_string())
+        );
+        assert_eq!(sanitize_project_path(r"C:\"), Some("C:/".to_string()));
+        assert_eq!(sanitize_project_path("/"), Some("/".to_string()));
+        assert_eq!(sanitize_project_path("///"), Some("/".to_string()));
+        assert_eq!(
+            sanitize_project_path("  /workspace/acme\x00-web\r\n "),
+            Some("/workspace/acme-web".to_string())
+        );
+        assert_eq!(sanitize_project_path(""), None);
+        assert_eq!(sanitize_project_path("   \x00\n "), None);
+        assert_eq!(sanitize_project_path("file://"), None);
+        assert_eq!(sanitize_project_path("/workspace/../etc/passwd"), None);
+        assert_eq!(sanitize_project_path("file:///workspace/%2e%2e/etc"), None);
+        assert_eq!(sanitize_project_path(r"C:\workspace\..\secret"), None);
+        assert_eq!(sanitize_project_path(".."), None);
+        // Invalid UTF-8 percent-encoding fails closed.
+        assert_eq!(sanitize_project_path("file:///workspace/%FF%FE"), None);
+        // Length cap at MAX_PROJECT_PATH_LEN chars.
+        let long_path = format!("/workspace/{}", "a".repeat(MAX_PROJECT_PATH_LEN + 40));
+        let sanitized = sanitize_project_path(&long_path).expect("capped path");
+        assert_eq!(sanitized.chars().count(), MAX_PROJECT_PATH_LEN);
+
+        // UsageEvent::with_project builder sanitizes and rejects invalid paths.
+        let usage = GeminiUsageMetadata::default();
+        let ev = UsageEvent::from_gemini("gemini-4-carbon", &usage, 10)
+            .with_project(Some("file:///workspace/acme-web/".to_string()));
+        assert_eq!(ev.project.as_deref(), Some("/workspace/acme-web"));
+        let ev_bad = UsageEvent::from_gemini("gemini-4-carbon", &usage, 10)
+            .with_project(Some("/workspace/../escape".to_string()));
+        assert_eq!(ev_bad.project, None);
     }
 
     #[test]

@@ -185,6 +185,7 @@ pub(super) struct UsageTeeStream {
     pub(super) origin: UsageOrigin,
     pub(super) model: String,
     pub(super) conversation_id: Option<String>,
+    pub(super) project: Option<String>,
     pub(super) started_at: Instant,
     pub(super) finalized: bool,
     pub(super) errored: bool,
@@ -240,7 +241,8 @@ impl Stream for UsageTeeStream {
                             }
                         }
                         .with_response_id(response_id)
-                        .with_conversation_id(this.conversation_id.clone());
+                        .with_conversation_id(this.conversation_id.clone())
+                        .with_project(this.project.clone());
                         this.usage_sink.record(event);
                     }
                 }

@@ -74,6 +74,56 @@ function pickAxisLabels(
   return out;
 }
 
+interface ProjectDisplayLabel {
+  label: string;
+  title: string;
+  isUnattributed: boolean;
+}
+
+function splitProjectSegments(normalizedPath: string): { basename: string; parent: string } {
+  const cleaned = normalizedPath.replace(/\\/g, "/").replace(/\/+$/, "");
+  const segments = cleaned.split("/").filter((seg) => seg.length > 0);
+  if (segments.length === 0) {
+    return { basename: "/", parent: "" };
+  }
+  const basename = segments[segments.length - 1];
+  const parent = segments.length >= 2 ? segments[segments.length - 2] : "";
+  return { basename, parent };
+}
+
+function buildProjectLabelMap(keys: ReadonlyArray<string>): Map<string, ProjectDisplayLabel> {
+  const uniqueNonEmpty = new Set<string>();
+  const basenameCounts = new Map<string, number>();
+
+  for (const key of keys) {
+    if (!key || uniqueNonEmpty.has(key)) continue;
+    uniqueNonEmpty.add(key);
+    const { basename } = splitProjectSegments(key);
+    basenameCounts.set(basename, (basenameCounts.get(basename) ?? 0) + 1);
+  }
+
+  const out = new Map<string, ProjectDisplayLabel>();
+  for (const key of keys) {
+    if (out.has(key)) continue;
+    if (key === "") {
+      out.set(key, {
+        label: "Unattributed",
+        title: "Calls without workspace attribution",
+        isUnattributed: true,
+      });
+      continue;
+    }
+    const { basename, parent } = splitProjectSegments(key);
+    const isDuplicate = (basenameCounts.get(basename) ?? 0) > 1;
+    out.set(key, {
+      label: isDuplicate && parent ? `${parent}/${basename}` : basename,
+      title: key,
+      isUnattributed: false,
+    });
+  }
+  return out;
+}
+
 export function computeUsageSignature(state: AppState): string {
   return JSON.stringify([
     state.usageRange,
@@ -371,7 +421,7 @@ export function buildUsageView(
 
   frag.append(sumCard);
 
-  // 2. Breakdown Card: Model | Provider
+  // 2. Breakdown Card: Model | Provider | Project
   const bkCard = el("section", "card");
   bkCard.append(el("h2", "visually-hidden", "Usage breakdown"));
 
@@ -381,6 +431,7 @@ export function buildUsageView(
   for (const g of [
     { id: "model" as const, label: "Model" },
     { id: "provider" as const, label: "Provider" },
+    { id: "project" as const, label: "Project" },
   ]) {
     const b = el("button", null, g.label);
     b.type = "button";
@@ -447,7 +498,7 @@ export function buildUsageView(
       item.append(top, bbar, el("div", "bk-meta num", meta));
       bkList.append(item);
     }
-  } else {
+  } else if (state.usageGroup === "provider") {
     const rankedProviders = rankBreakdownRows(
       summary.by_provider.map((row) => {
         const label = formatProviderFullName(row.key, row.source);
@@ -490,6 +541,69 @@ export function buildUsageView(
         el("span", "bk-name", label),
         el("span", "bk-val num", rightVal),
       );
+
+      const bbar = el("div", "bk-bar");
+      const fill = el("div", "bk-bar-fill");
+      fill.style.width = `${ranked.barPct}%`;
+      bbar.append(fill);
+
+      item.append(top, bbar, el("div", "bk-meta num", meta));
+      bkList.append(item);
+    }
+  } else if (summary.by_project.length === 0) {
+    bkList.append(el("div", "bk-meta", "No project attribution recorded for this range."));
+  } else {
+    const labelMap = buildProjectLabelMap(summary.by_project.map((r) => r.key));
+    const rankedProjects = rankBreakdownRows(
+      summary.by_project.map((row) => {
+        const info = labelMap.get(row.key) ?? {
+          label: row.key || "Unattributed",
+          title: row.key || "Calls without workspace attribution",
+          isUnattributed: row.key === "",
+        };
+        const pc = costs.byProjectKey.get(row.key) ?? null;
+        return {
+          row: { row, info },
+          costUsd: pc,
+          inputTokens: row.input_tokens,
+          outputTokens: row.output_tokens,
+          requests: row.requests,
+          tieBreakKeys: [info.isUnattributed ? "\uffff" : info.label.toLowerCase(), row.key],
+        };
+      }),
+      { sortBy: state.usageUnit, scale: "max" },
+    );
+
+    for (const ranked of rankedProjects) {
+      const { row, info } = ranked.row;
+      const rightVal =
+        state.usageUnit === "usd"
+          ? ranked.costUsd !== null
+            ? formatUsd(ranked.costUsd)
+            : "\u2014"
+          : formatCompactTokens(ranked.totalTokens);
+
+      const safeIn = safeNonNeg(row.input_tokens);
+      const safeCached = Math.min(safeIn, safeNonNeg(row.cached_tokens));
+      const rCachePct =
+        safeIn > 0
+          ? Math.min(100, Math.round((safeCached / safeIn) * 100))
+          : 0;
+      const rCalls = ranked.requests === 1 ? "1 call" : `${ranked.requests} calls`;
+      const modelCount = safeNonNeg(row.model_count ?? 0);
+      const metaParts = [rCalls];
+      if (modelCount > 0) {
+        metaParts.push(modelCount === 1 ? "1 model" : `${modelCount} models`);
+      }
+      metaParts.push(`${rCachePct}% cached`, `avg ${formatLatencyMs(row.avg_latency_ms)}`);
+      const meta = metaParts.join(" \u00b7 ");
+
+      const item = el("div");
+      const top = el("div", "bk-row-top");
+      const nameEl = el("span", info.isUnattributed ? "bk-name is-muted" : "bk-name");
+      nameEl.title = info.title;
+      nameEl.append(el("span", "bk-name-text", info.label));
+      top.append(nameEl, el("span", "bk-val num", rightVal));
 
       const bbar = el("div", "bk-bar");
       const fill = el("div", "bk-bar-fill");

@@ -9,7 +9,8 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, Row, Statement, TransactionBeha
 use super::{
     LsSyncWatermark, ObservedModel, TelemetrySource, USAGE_DB_FILENAME, USAGE_DB_SCHEMA_VERSION,
     UsageEvent, UsageRange, UsageSink, UsageSummary, normalize_utc_timestamp,
-    sanitize_conversation_id, sanitize_model_display_name, sanitize_response_id,
+    sanitize_conversation_id, sanitize_model_display_name, sanitize_project_path,
+    sanitize_response_id,
 };
 use crate::config::CoreError;
 use crate::fs_safe::{self, FsError, OpenRegularMode};
@@ -20,7 +21,7 @@ const SQLITE_INIT_BUSY_RETRIES: u32 = 16;
 const SIDECAR_TIGHTEN_MAX_ATTEMPTS: usize = 3;
 const SIDECAR_TIGHTEN_RETRY_DELAY: Duration = Duration::from_millis(5);
 
-const SCHEMA_V3_DDL: &str = "
+const SCHEMA_V4_DDL: &str = "
 CREATE TABLE IF NOT EXISTS usage_events (
     id                      INTEGER PRIMARY KEY AUTOINCREMENT,
     timestamp_utc           TEXT    NOT NULL,
@@ -42,7 +43,8 @@ CREATE TABLE IF NOT EXISTS usage_events (
     model_display_name      TEXT,
     telemetry_source        TEXT    NOT NULL DEFAULT 'proxy'
                             CHECK (telemetry_source IN ('proxy', 'ls', 'reconciled')),
-    cascade_step_index      INTEGER CHECK (cascade_step_index IS NULL OR cascade_step_index >= 0)
+    cascade_step_index      INTEGER CHECK (cascade_step_index IS NULL OR cascade_step_index >= 0),
+    project                 TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_usage_events_timestamp_utc
@@ -63,6 +65,10 @@ CREATE INDEX IF NOT EXISTS idx_usage_events_root_conv_ts
     ON usage_events (root_conversation_id, timestamp_utc DESC, id DESC)
     WHERE root_conversation_id IS NOT NULL;
 
+CREATE INDEX IF NOT EXISTS idx_usage_events_project_ts
+    ON usage_events (project, timestamp_utc)
+    WHERE project IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS ls_sync_watermarks (
     cascade_id        TEXT    PRIMARY KEY,
     trajectory_id     TEXT    NOT NULL,
@@ -79,7 +85,7 @@ CREATE TABLE IF NOT EXISTS observed_models (
     PRIMARY KEY (provider, model)
 );
 
-PRAGMA user_version = 3;
+PRAGMA user_version = 4;
 ";
 
 const MIGRATE_V1_TO_V2_DDL: &str = "
@@ -128,7 +134,21 @@ CREATE TABLE IF NOT EXISTS observed_models (
 PRAGMA user_version = 3;
 ";
 
-const SCHEMA_MIGRATIONS: &[(u32, &str)] = &[(1, MIGRATE_V1_TO_V2_DDL), (2, MIGRATE_V2_TO_V3_DDL)];
+const MIGRATE_V3_TO_V4_DDL: &str = "
+ALTER TABLE usage_events ADD COLUMN project TEXT;
+
+CREATE INDEX IF NOT EXISTS idx_usage_events_project_ts
+    ON usage_events (project, timestamp_utc)
+    WHERE project IS NOT NULL;
+
+PRAGMA user_version = 4;
+";
+
+const SCHEMA_MIGRATIONS: &[(u32, &str)] = &[
+    (1, MIGRATE_V1_TO_V2_DDL),
+    (2, MIGRATE_V2_TO_V3_DDL),
+    (3, MIGRATE_V3_TO_V4_DDL),
+];
 
 const UPSERT_OBSERVED_MODEL_SQL: &str = "
 INSERT INTO observed_models (
@@ -146,13 +166,15 @@ INSERT INTO usage_events (
     input_tokens, output_tokens, cached_tokens, reasoning_tokens,
     latency_ms, source,
     response_id, conversation_id, root_conversation_id, parent_conversation_id,
-    cache_write_tokens, ttft_ms, model_display_name, telemetry_source, cascade_step_index
+    cache_write_tokens, ttft_ms, model_display_name, telemetry_source, cascade_step_index,
+    project
 ) VALUES (
     ?1, ?2, ?3, ?4,
     ?5, ?6, ?7, ?8,
     ?9, ?10,
     ?11, ?12, ?13, ?14,
-    ?15, ?16, ?17, ?18, ?19
+    ?15, ?16, ?17, ?18, ?19,
+    ?20
 )
 ON CONFLICT(request_id) DO NOTHING
 ON CONFLICT(response_id) WHERE response_id IS NOT NULL DO UPDATE SET
@@ -188,6 +210,15 @@ ON CONFLICT(response_id) WHERE response_id IS NOT NULL DO UPDATE SET
             THEN usage_events.cascade_step_index
         ELSE COALESCE(usage_events.cascade_step_index, excluded.cascade_step_index)
     END,
+    project = CASE
+        WHEN usage_events.telemetry_source = 'proxy' AND excluded.telemetry_source = 'ls'
+            THEN COALESCE(excluded.project, usage_events.project)
+        WHEN usage_events.telemetry_source IN ('ls', 'reconciled')
+            AND excluded.telemetry_source = 'ls'
+            AND usage_events.project IS NOT NULL
+            THEN usage_events.project
+        ELSE COALESCE(usage_events.project, excluded.project)
+    END,
     source = CASE
         WHEN usage_events.telemetry_source = 'ls' AND excluded.telemetry_source = 'proxy'
             THEN excluded.source
@@ -218,6 +249,7 @@ WHERE
     OR usage_events.conversation_id IS NULL
     OR usage_events.ttft_ms IS NULL
     OR usage_events.model_display_name IS NULL
+    OR (usage_events.project IS NULL AND excluded.project IS NOT NULL)
 ";
 
 const UPSERT_WATERMARK_SQL: &str = "
@@ -240,6 +272,13 @@ const SELECT_USAGE_EVENTS_V2_COLS: &str = "timestamp_utc, request_id, provider, 
      latency_ms, source, \
      response_id, conversation_id, root_conversation_id, parent_conversation_id, \
      cache_write_tokens, ttft_ms, model_display_name, telemetry_source, cascade_step_index";
+
+const SELECT_USAGE_EVENTS_V4_COLS: &str = "timestamp_utc, request_id, provider, model, \
+     input_tokens, output_tokens, cached_tokens, reasoning_tokens, \
+     latency_ms, source, \
+     response_id, conversation_id, root_conversation_id, parent_conversation_id, \
+     cache_write_tokens, ttft_ms, model_display_name, telemetry_source, cascade_step_index, \
+     project";
 
 pub struct SqliteUsageSink {
     usage_dir: PathBuf,
@@ -403,7 +442,14 @@ fn usage_event_from_v2_row(row: &Row<'_>) -> rusqlite::Result<UsageEvent> {
         model_display_name: row.get(16)?,
         telemetry_source,
         cascade_step_index,
+        project: None,
     })
+}
+
+fn usage_event_from_v4_row(row: &Row<'_>) -> rusqlite::Result<UsageEvent> {
+    let mut ev = usage_event_from_v2_row(row)?;
+    ev.project = row.get(19)?;
+    Ok(ev)
 }
 
 fn execute_upsert_usage_event(
@@ -429,6 +475,7 @@ fn execute_upsert_usage_event(
         .model_display_name
         .as_deref()
         .and_then(sanitize_model_display_name);
+    let project = event.project.as_deref().and_then(sanitize_project_path);
     let ttft_ms = event.ttft_ms.map(u64_to_sqlite_i64);
     let cascade_step_index = event.cascade_step_index.map(i64::from);
 
@@ -452,6 +499,7 @@ fn execute_upsert_usage_event(
         model_display_name,
         event.telemetry_source.as_str(),
         cascade_step_index,
+        project,
     ])
 }
 
@@ -620,7 +668,7 @@ impl SqliteUsageSink {
             let mut tx_version = self.read_user_version(&tx)?;
             self.check_schema_version(tx_version)?;
             if tx_version == 0 {
-                tx.execute_batch(SCHEMA_V3_DDL)
+                tx.execute_batch(SCHEMA_V4_DDL)
                     .map_err(|err| self.db_error(err))?;
             } else {
                 while tx_version < USAGE_DB_SCHEMA_VERSION {
@@ -910,6 +958,7 @@ impl SqliteUsageSink {
                     model_display_name: None,
                     telemetry_source: TelemetrySource::Proxy,
                     cascade_step_index: None,
+                    project: None,
                 })
             })
             .map_err(|err| self.db_error(err))?;
@@ -921,11 +970,28 @@ impl SqliteUsageSink {
         Ok(events)
     }
 
-    fn query_all_from_connection(&self, conn: &Connection) -> Result<Vec<UsageEvent>, CoreError> {
+    fn query_all_from_connection_v2(
+        &self,
+        conn: &Connection,
+    ) -> Result<Vec<UsageEvent>, CoreError> {
         let sql = format!("SELECT {SELECT_USAGE_EVENTS_V2_COLS} FROM usage_events ORDER BY id ASC");
         let mut stmt = conn.prepare(&sql).map_err(|err| self.db_error(err))?;
         let rows = stmt
             .query_map([], usage_event_from_v2_row)
+            .map_err(|err| self.db_error(err))?;
+
+        let mut events = Vec::new();
+        for row in rows {
+            events.push(row.map_err(|err| self.db_error(err))?);
+        }
+        Ok(events)
+    }
+
+    fn query_all_from_connection(&self, conn: &Connection) -> Result<Vec<UsageEvent>, CoreError> {
+        let sql = format!("SELECT {SELECT_USAGE_EVENTS_V4_COLS} FROM usage_events ORDER BY id ASC");
+        let mut stmt = conn.prepare(&sql).map_err(|err| self.db_error(err))?;
+        let rows = stmt
+            .query_map([], usage_event_from_v4_row)
             .map_err(|err| self.db_error(err))?;
 
         let mut events = Vec::new();
@@ -1001,9 +1067,15 @@ impl SqliteUsageSink {
         conn: &Connection,
         conversation_id: &str,
         limit: usize,
+        has_project_col: bool,
     ) -> Result<Vec<UsageEvent>, CoreError> {
+        let cols = if has_project_col {
+            SELECT_USAGE_EVENTS_V4_COLS
+        } else {
+            SELECT_USAGE_EVENTS_V2_COLS
+        };
         let sql = format!(
-            "SELECT {SELECT_USAGE_EVENTS_V2_COLS} \
+            "SELECT {cols} \
              FROM usage_events \
              WHERE root_conversation_id = ?1 OR conversation_id = ?1 \
              ORDER BY timestamp_utc DESC, id DESC \
@@ -1011,8 +1083,13 @@ impl SqliteUsageSink {
         );
         let mut stmt = conn.prepare(&sql).map_err(|err| self.db_error(err))?;
         let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
+        let mapper = if has_project_col {
+            usage_event_from_v4_row
+        } else {
+            usage_event_from_v2_row
+        };
         let rows = stmt
-            .query_map(params![conversation_id, limit_i64], usage_event_from_v2_row)
+            .query_map(params![conversation_id, limit_i64], mapper)
             .map_err(|err| self.db_error(err))?;
 
         let mut events = Vec::new();
@@ -1308,8 +1385,12 @@ impl SqliteUsageSink {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
 
         if let Some(ref conn) = *conn_guard {
-            return match self.query_conversation_events_from_connection(conn, &sanitized_id, limit)
-            {
+            return match self.query_conversation_events_from_connection(
+                conn,
+                &sanitized_id,
+                limit,
+                true,
+            ) {
                 Ok(events) => Ok(events),
                 Err(err) => {
                     *conn_guard = None;
@@ -1336,10 +1417,83 @@ impl SqliteUsageSink {
         if version < 2 {
             return Ok(Vec::new());
         }
-        let events = self.query_conversation_events_from_connection(&conn, &sanitized_id, limit)?;
+        let events = self.query_conversation_events_from_connection(
+            &conn,
+            &sanitized_id,
+            limit,
+            version >= 4,
+        )?;
         drop(conn);
         self.tighten_sqlite_file_permissions(true)?;
         Ok(events)
+    }
+
+    /// Backfills `project` on existing `usage_events` rows where `project IS NULL` and
+    /// `conversation_id` or `root_conversation_id` matches `conversation_id`.
+    ///
+    /// Lazy: returns `Ok(0)` without creating files if `usage_dir` or `usage.db` does not exist,
+    /// or if either `conversation_id` or `project` fails sanitization.
+    pub fn backfill_project_for_conversation(
+        &self,
+        conversation_id: &str,
+        project: &str,
+    ) -> Result<usize, CoreError> {
+        let Some(sanitized_cid) = sanitize_conversation_id(conversation_id) else {
+            return Ok(0);
+        };
+        let Some(sanitized_project) = sanitize_project_path(project) else {
+            return Ok(0);
+        };
+
+        let mut conn_guard = self
+            .conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        if conn_guard.is_none() {
+            if fs_safe::inspect_existing_dir(&self.usage_dir)?.is_none() {
+                return Ok(0);
+            }
+            if self.validate_sqlite_paths()?.is_none() {
+                return Ok(0);
+            }
+            *conn_guard = Some(self.open_rw_connection()?);
+        }
+
+        let update_res: rusqlite::Result<usize> = {
+            let conn = conn_guard
+                .as_mut()
+                .expect("connection initialized immediately above");
+            (|| {
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let updated = tx.execute(
+                    "UPDATE usage_events SET project = ?1 \
+                     WHERE project IS NULL AND (conversation_id = ?2 OR root_conversation_id = ?2)",
+                    params![sanitized_project, sanitized_cid],
+                )?;
+                tx.commit()?;
+                Ok(updated)
+            })()
+        };
+
+        let updated = match update_res {
+            Ok(n) => n,
+            Err(err) => {
+                if should_invalidate_connection(&err) {
+                    *conn_guard = None;
+                }
+                return Err(self.db_error(err));
+            }
+        };
+
+        if updated > 0
+            && let Err(err) = self.tighten_sqlite_file_permissions(true)
+        {
+            *conn_guard = None;
+            return Err(err);
+        }
+
+        Ok(updated)
     }
 
     pub fn read_all_events(&self) -> Result<Vec<UsageEvent>, CoreError> {
@@ -1377,6 +1531,8 @@ impl SqliteUsageSink {
             Vec::new()
         } else if version == 1 {
             self.query_all_from_connection_v1(&conn)?
+        } else if version < 4 {
+            self.query_all_from_connection_v2(&conn)?
         } else {
             self.query_all_from_connection(&conn)?
         };
@@ -1429,6 +1585,7 @@ mod tests {
             model_display_name: None,
             telemetry_source: TelemetrySource::Proxy,
             cascade_step_index: None,
+            project: None,
         }
     }
 
@@ -1483,7 +1640,7 @@ mod tests {
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("user_version");
         assert_eq!(version, USAGE_DB_SCHEMA_VERSION);
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
         let journal_mode: String = conn
             .pragma_query_value(None, "journal_mode", |row| row.get(0))
             .expect("journal_mode");
@@ -1538,6 +1695,7 @@ mod tests {
                 "model_display_name",
                 "telemetry_source",
                 "cascade_step_index",
+                "project",
             ]
         );
     }
@@ -1648,7 +1806,7 @@ mod tests {
     #[test]
     fn sqlite_sink_rejects_future_schema_version_fail_closed() {
         for (raw_version, expected_err_substr) in [
-            (4_i64, "schema version 4"),
+            (5_i64, "schema version 5"),
             (-1_i64, "invalid negative or out-of-range user_version -1"),
         ] {
             let tmp = TempDir::new().expect("temp dir");
@@ -1752,6 +1910,7 @@ mod tests {
             model_display_name: None,
             telemetry_source: TelemetrySource::Proxy,
             cascade_step_index: Some(42),
+            project: None,
         };
         sink.record_checked(&max_event)
             .expect("u64::MAX clamped safely");
@@ -2082,7 +2241,7 @@ mod tests {
         let version: u32 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .expect("user_version");
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
 
         let all = sink.read_all_events().expect("read migrated events");
         assert_eq!(all.len(), 2);
@@ -2692,7 +2851,7 @@ mod tests {
         let version: u32 = conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .expect("user_version");
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
 
         // Existing v2 usage_events and ls_sync_watermarks are intact.
         let events_after = sink.read_all_events().expect("read events after v3");
@@ -2852,7 +3011,7 @@ mod tests {
         // Seed a v3 usage.db with historical unmapped placeholders and mis-classified Codex LS rows.
         {
             let conn = Connection::open(&db_path).expect("open raw db");
-            conn.execute_batch(SCHEMA_V3_DDL).expect("schema v3");
+            conn.execute_batch(SCHEMA_V4_DDL).expect("schema v4");
             conn.execute(
                 "INSERT INTO usage_events (
                     timestamp_utc, request_id, provider, model,
@@ -2958,7 +3117,7 @@ mod tests {
 
         {
             let conn = Connection::open(&db_path).expect("open raw db");
-            conn.execute_batch(SCHEMA_V3_DDL).expect("schema v3");
+            conn.execute_batch(SCHEMA_V4_DDL).expect("schema v4");
             conn.execute(
                 "INSERT INTO usage_events (
                     timestamp_utc, request_id, provider, model,
@@ -3028,5 +3187,197 @@ mod tests {
         assert_eq!(hydrogen_rows[0].output_tokens, 250);
         assert_eq!(hydrogen_rows[0].cached_tokens, 1700);
         assert_eq!(hydrogen_rows[0].reasoning_tokens, 20);
+    }
+
+    #[test]
+    fn sqlite_v3_to_v4_migration_preserves_rows_and_reconciles_and_backfills_project() {
+        let tmp = TempDir::new().expect("temp dir");
+        let db_dir = tmp.path().join("usage");
+        fs::create_dir_all(&db_dir).expect("mkdir");
+        let db_path = db_dir.join(USAGE_DB_FILENAME);
+
+        // Seed a v3 DB (no `project` column) and confirm read-only reads & summaries succeed.
+        {
+            let conn = Connection::open(&db_path).expect("open raw v3 db");
+            conn.execute_batch(
+                "CREATE TABLE usage_events (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    timestamp_utc TEXT NOT NULL,
+                    request_id TEXT NOT NULL UNIQUE,
+                    provider TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    input_tokens INTEGER NOT NULL CHECK (input_tokens >= 0),
+                    output_tokens INTEGER NOT NULL CHECK (output_tokens >= 0),
+                    cached_tokens INTEGER NOT NULL CHECK (cached_tokens >= 0),
+                    reasoning_tokens INTEGER NOT NULL CHECK (reasoning_tokens >= 0),
+                    latency_ms INTEGER NOT NULL CHECK (latency_ms >= 0),
+                    source TEXT NOT NULL,
+                    response_id TEXT,
+                    conversation_id TEXT,
+                    root_conversation_id TEXT,
+                    parent_conversation_id TEXT,
+                    cache_write_tokens INTEGER NOT NULL DEFAULT 0 CHECK (cache_write_tokens >= 0),
+                    ttft_ms INTEGER CHECK (ttft_ms IS NULL OR ttft_ms >= 0),
+                    model_display_name TEXT,
+                    telemetry_source TEXT NOT NULL DEFAULT 'proxy'
+                        CHECK (telemetry_source IN ('proxy', 'ls', 'reconciled')),
+                    cascade_step_index INTEGER CHECK (cascade_step_index IS NULL OR cascade_step_index >= 0)
+                );
+                CREATE UNIQUE INDEX idx_usage_events_response_id
+                    ON usage_events (response_id) WHERE response_id IS NOT NULL;
+                CREATE TABLE ls_sync_watermarks (
+                    cascade_id TEXT PRIMARY KEY,
+                    trajectory_id TEXT NOT NULL,
+                    step_offset INTEGER NOT NULL CHECK (step_offset >= 0),
+                    last_modified_utc TEXT NOT NULL,
+                    updated_at_utc TEXT NOT NULL
+                );
+                CREATE TABLE observed_models (
+                    provider TEXT NOT NULL,
+                    model TEXT NOT NULL,
+                    compaction_limit_tokens INTEGER CHECK (compaction_limit_tokens IS NULL OR compaction_limit_tokens > 0),
+                    updated_at_utc TEXT NOT NULL,
+                    PRIMARY KEY (provider, model)
+                );
+                INSERT INTO usage_events (
+                    timestamp_utc, request_id, provider, model,
+                    input_tokens, output_tokens, cached_tokens, reasoning_tokens,
+                    latency_ms, source, conversation_id, telemetry_source
+                ) VALUES (
+                    '2026-11-26T10:00:00Z', 'proxy:legacy-v3', 'gemini', 'gemini-4-carbon',
+                    500, 100, 200, 10, 300, 'proxy', 'conv_v3_legacy', 'proxy'
+                );
+                PRAGMA user_version = 3;",
+            )
+            .expect("seed v3 db");
+        }
+
+        let sink = SqliteUsageSink::new(&db_dir).expect("sink init");
+        // Read-only reads on v3 DB before any write must succeed with project = None.
+        let before = sink.read_all_events().expect("read v3");
+        assert_eq!(before.len(), 1);
+        assert_eq!(before[0].project, None);
+        let conv_before = sink
+            .query_events_for_root_or_conversation("conv_v3_legacy", 10)
+            .expect("conv read v3");
+        assert_eq!(conv_before.len(), 1);
+        assert_eq!(conv_before[0].project, None);
+
+        // Read-only summary on v3 DB groups legacy rows under "" unattributed bucket.
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-26T12:00:00Z")
+            .expect("now")
+            .with_timezone(&chrono::Utc);
+        let summary_v3 =
+            crate::usage::query_usage_summary_at(&db_dir, crate::usage::UsageRange::Today, now)
+                .expect("summary v3");
+        assert_eq!(summary_v3.by_project.len(), 1);
+        assert_eq!(summary_v3.by_project[0].key, "");
+        assert_eq!(summary_v3.by_project[0].requests, 1);
+
+        // Backfill migrates v3 -> v4 and populates project IS NULL rows.
+        let backfilled = sink
+            .backfill_project_for_conversation("conv_v3_legacy", "file:///workspace/acme-web/")
+            .expect("backfill v3->v4");
+        assert_eq!(backfilled, 1);
+        // Second backfill is a 0-row no-op because project is already populated.
+        assert_eq!(
+            sink.backfill_project_for_conversation("conv_v3_legacy", "/workspace/acme-other")
+                .expect("backfill idempotent"),
+            0
+        );
+
+        let conn = Connection::open(&db_path).expect("open migrated v4 db");
+        let version: u32 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .expect("user_version");
+        assert_eq!(version, 4);
+
+        // Commutative project reconciliation: LS wins over proxy heuristic regardless of order.
+        let mut proxy_first = sample_event("2026-11-26T10:05:00Z", "proxy:p1");
+        proxy_first.response_id = Some("resp-proj-1".to_string());
+        proxy_first.telemetry_source = TelemetrySource::Proxy;
+        proxy_first.project = Some("/workspace/proxy-guess".to_string());
+
+        let mut ls_second = sample_event("2026-11-26T10:05:01Z", "ls:c1:1:0");
+        ls_second.response_id = Some("resp-proj-1".to_string());
+        ls_second.conversation_id = Some("conv_proj_1".to_string());
+        ls_second.telemetry_source = TelemetrySource::Ls;
+        ls_second.project = Some("file:///workspace/acme-api/".to_string());
+
+        let mut ls_first = sample_event("2026-11-26T10:06:00Z", "ls:c2:1:0");
+        ls_first.response_id = Some("resp-proj-2".to_string());
+        ls_first.conversation_id = Some("conv_proj_2".to_string());
+        ls_first.telemetry_source = TelemetrySource::Ls;
+        ls_first.project = Some("/workspace/acme-api".to_string());
+
+        let mut proxy_second = sample_event("2026-11-26T10:06:01Z", "proxy:p2");
+        proxy_second.response_id = Some("resp-proj-2".to_string());
+        proxy_second.telemetry_source = TelemetrySource::Proxy;
+        proxy_second.project = Some("/workspace/proxy-guess".to_string());
+
+        // Proxy with NULL project enriched by LS later.
+        let mut proxy_null = sample_event("2026-11-26T10:07:00Z", "proxy:p3");
+        proxy_null.response_id = Some("resp-proj-3".to_string());
+        proxy_null.telemetry_source = TelemetrySource::Proxy;
+        proxy_null.project = None;
+
+        let mut ls_enriches = sample_event("2026-11-26T10:07:01Z", "ls:c3:1:0");
+        ls_enriches.response_id = Some("resp-proj-3".to_string());
+        ls_enriches.conversation_id = Some("conv_proj_3".to_string());
+        ls_enriches.telemetry_source = TelemetrySource::Ls;
+        ls_enriches.project = Some("/workspace/acme-web".to_string());
+
+        // Sub-agent row with root_conversation_id = conv_root_1 and NULL project.
+        let mut sub_row = sample_event("2026-11-26T10:08:00Z", "ls:sub1:1:0");
+        sub_row.conversation_id = Some("conv_sub_1".to_string());
+        sub_row.root_conversation_id = Some("conv_root_1".to_string());
+        sub_row.telemetry_source = TelemetrySource::Ls;
+        sub_row.project = None;
+
+        sink.record_batch_checked(
+            &[
+                proxy_first,
+                ls_second,
+                ls_first,
+                proxy_second,
+                proxy_null,
+                ls_enriches,
+                sub_row,
+            ],
+            None,
+        )
+        .expect("record reconciliation batch");
+
+        // Backfilling root_conversation_id updates sub-agent row with project IS NULL.
+        assert_eq!(
+            sink.backfill_project_for_conversation("conv_root_1", "/workspace/acme-root")
+                .expect("backfill root"),
+            1
+        );
+
+        let all = sink.read_all_events().expect("read all v4");
+        let by_resp: std::collections::HashMap<Option<&str>, &UsageEvent> = all
+            .iter()
+            .filter(|e| e.response_id.is_some())
+            .map(|e| (e.response_id.as_deref(), e))
+            .collect();
+        assert_eq!(
+            by_resp[&Some("resp-proj-1")].project.as_deref(),
+            Some("/workspace/acme-api")
+        );
+        assert_eq!(
+            by_resp[&Some("resp-proj-2")].project.as_deref(),
+            Some("/workspace/acme-api")
+        );
+        assert_eq!(
+            by_resp[&Some("resp-proj-3")].project.as_deref(),
+            Some("/workspace/acme-web")
+        );
+
+        let sub = all
+            .iter()
+            .find(|e| e.request_id == "ls:sub1:1:0")
+            .expect("sub row");
+        assert_eq!(sub.project.as_deref(), Some("/workspace/acme-root"));
     }
 }

@@ -175,6 +175,24 @@ describe("golden wire fixtures (Rust <-> TS parity)", () => {
     assert.equal(parsed.by_provider[1].key, "antigravity");
     assert.equal(parsed.by_provider[1].source, null);
     assert.equal(parsed.by_provider[1].model_count, 1);
+
+    assert.equal(parsed.by_project.length, 3);
+    assert.equal(parsed.by_project[0].key, "/workspace/acme-web");
+    assert.equal(parsed.by_project[0].model_count, 1);
+    assert.equal(parsed.by_project[1].key, "/workspace/acme-api");
+    assert.equal(parsed.by_project[2].key, "");
+    assert.equal(
+      parsed.by_project.reduce((acc, r) => acc + r.requests, 0),
+      parsed.totals.requests,
+    );
+    assert.equal(
+      parsed.by_project.reduce((acc, r) => acc + r.input_tokens, 0),
+      parsed.totals.input_tokens,
+    );
+    assert.equal(parsed.by_project_models.length, 3);
+    assert.equal(parsed.by_project_models[0].project, "/workspace/acme-web");
+    assert.equal(parsed.by_project_models[0].model, "gemini-4-carbon");
+    assert.equal(parsed.by_project_models[2].project, "");
   });
 
   it("parses test_connection_ok.json and start_codex_login.json", () => {
@@ -802,6 +820,49 @@ describe("parseUsageSummary & parseTestConnectionPayload edge cases", () => {
     assert.equal(parsed.by_model[0].avg_latency_ms, 0);
     assert.equal(parsed.by_model[0].source, null);
     assert.equal(parsed.by_model[0].model_count, null);
+
+    // Omitted by_project / by_project_models fall back safely to [] for older payloads
+    const legacy = cloneJson(usageBase);
+    delete legacy.by_project;
+    delete legacy.by_project_models;
+    const parsedLegacy = parseUsageSummary(legacy);
+    assert.ok(parsedLegacy !== null);
+    assert.deepEqual(parsedLegacy.by_project, []);
+    assert.deepEqual(parsedLegacy.by_project_models, []);
+
+    // Malformed by_project / by_project_models entries are skipped cleanly
+    const malformedProj = cloneJson(usageBase);
+    malformedProj.by_project = [
+      null,
+      { key: 123 },
+      {
+        key: "/workspace/acme-web",
+        provider: "",
+        requests: 2,
+        input_tokens: 100,
+        cached_tokens: 20,
+        output_tokens: 10,
+      },
+    ];
+    malformedProj.by_project_models = [
+      "junk",
+      { project: "/workspace/acme-web", provider: "gemini" },
+      {
+        project: "/workspace/acme-web",
+        provider: "gemini",
+        source: "proxy",
+        model: "gemini-4-carbon",
+        input_tokens: 100,
+        cached_tokens: 20,
+        output_tokens: 10,
+      },
+    ];
+    const parsedMalformedProj = parseUsageSummary(malformedProj);
+    assert.ok(parsedMalformedProj !== null);
+    assert.equal(parsedMalformedProj.by_project.length, 1);
+    assert.equal(parsedMalformedProj.by_project[0].key, "/workspace/acme-web");
+    assert.equal(parsedMalformedProj.by_project_models.length, 1);
+    assert.equal(parsedMalformedProj.by_project_models[0].reasoning_tokens, 0);
   });
 
   it("handles parseTestConnectionPayload failure payloads and malformed objects", () => {

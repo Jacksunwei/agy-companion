@@ -9,12 +9,17 @@ use super::sqlite::{
     SQLITE_BUSY_TIMEOUT_MS, check_schema_version, db_error, read_user_version_with_busy_retry,
     sqlite_i64_to_u64, validate_sqlite_paths,
 };
-use super::{USAGE_DB_FILENAME, UsageBreakdownRow, UsageBucket, UsageRange, UsageSummary};
+use super::{
+    USAGE_DB_FILENAME, UsageBreakdownRow, UsageBucket, UsageProjectModelRow, UsageRange,
+    UsageSummary,
+};
 use crate::config::CoreError;
 use crate::fs_safe;
 
 const MAX_BREAKDOWN_MODELS: usize = 64;
 const MAX_BREAKDOWN_PROVIDERS: usize = 32;
+const MAX_BREAKDOWN_PROJECTS: usize = 64;
+const MAX_BREAKDOWN_PROJECT_MODELS: usize = 512;
 
 const WINDOW_FILTER_SQL: &str = "timestamp_utc >= ?1 AND timestamp_utc < ?2 \
     AND timestamp_utc GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]T[0-2][0-9]:[0-5][0-9]:[0-5][0-9]*' \
@@ -82,6 +87,10 @@ pub fn query_usage_summary_at(
     let buckets = query_buckets(&db_path, &conn, range, now, &since_utc, &until_utc)?;
     let by_model = query_by_model(&db_path, &conn, &since_utc, &until_utc)?;
     let by_provider = query_by_provider(&db_path, &conn, &since_utc, &until_utc)?;
+    let has_project_col = version >= 4;
+    let by_project = query_by_project(&db_path, &conn, &since_utc, &until_utc, has_project_col)?;
+    let by_project_models =
+        query_by_project_models(&db_path, &conn, &since_utc, &until_utc, has_project_col)?;
 
     Ok(UsageSummary {
         range,
@@ -90,6 +99,8 @@ pub fn query_usage_summary_at(
         buckets,
         by_model,
         by_provider,
+        by_project,
+        by_project_models,
     })
 }
 
@@ -302,6 +313,107 @@ fn query_by_provider(
     Ok(out)
 }
 
+fn query_by_project(
+    db_path: &Path,
+    conn: &Connection,
+    since_utc: &str,
+    until_utc: &str,
+    has_project_col: bool,
+) -> Result<Vec<UsageBreakdownRow>, CoreError> {
+    let project_expr = if has_project_col {
+        "COALESCE(project, '')"
+    } else {
+        "''"
+    };
+    let sql = format!(
+        "SELECT {project_expr} AS project_key, \
+         COUNT(DISTINCT model) AS model_count, \
+         COUNT(*) AS requests, \
+         COALESCE(SUM(input_tokens), 0) AS total_input_tokens, \
+         COALESCE(SUM(cached_tokens), 0), \
+         COALESCE(SUM(output_tokens), 0) AS total_output_tokens, \
+         COALESCE(SUM(reasoning_tokens), 0), \
+         COALESCE(AVG(latency_ms), 0.0) \
+         FROM usage_events WHERE {WINDOW_FILTER_SQL} \
+         GROUP BY project_key \
+         ORDER BY (total_input_tokens + total_output_tokens) DESC, requests DESC, project_key ASC \
+         LIMIT {MAX_BREAKDOWN_PROJECTS}"
+    );
+    let mut stmt = conn.prepare(&sql).map_err(|err| db_error(db_path, err))?;
+    let rows = stmt
+        .query_map(params![since_utc, until_utc], |row| {
+            Ok(UsageBreakdownRow {
+                key: row.get(0)?,
+                provider: String::new(),
+                source: None,
+                model_display_name: None,
+                model_count: Some(sqlite_i64_to_u64(row.get(1)?)),
+                requests: sqlite_i64_to_u64(row.get(2)?),
+                input_tokens: sqlite_i64_to_u64(row.get(3)?),
+                cached_tokens: sqlite_i64_to_u64(row.get(4)?),
+                output_tokens: sqlite_i64_to_u64(row.get(5)?),
+                reasoning_tokens: sqlite_i64_to_u64(row.get(6)?),
+                avg_latency_ms: avg_f64_to_u64(row.get(7)?),
+            })
+        })
+        .map_err(|err| db_error(db_path, err))?;
+
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row.map_err(|err| db_error(db_path, err))?);
+    }
+    Ok(out)
+}
+
+fn query_by_project_models(
+    db_path: &Path,
+    conn: &Connection,
+    since_utc: &str,
+    until_utc: &str,
+    has_project_col: bool,
+) -> Result<Vec<UsageProjectModelRow>, CoreError> {
+    let project_expr = if has_project_col {
+        "COALESCE(project, '')"
+    } else {
+        "''"
+    };
+    let sql = format!(
+        "SELECT {project_expr} AS project_key, \
+         provider, \
+         source, \
+         model, \
+         COALESCE(SUM(input_tokens), 0) AS total_input_tokens, \
+         COALESCE(SUM(cached_tokens), 0), \
+         COALESCE(SUM(output_tokens), 0) AS total_output_tokens, \
+         COALESCE(SUM(reasoning_tokens), 0) \
+         FROM usage_events WHERE {WINDOW_FILTER_SQL} \
+         GROUP BY project_key, provider, source, model \
+         ORDER BY (total_input_tokens + total_output_tokens) DESC, project_key ASC, provider ASC, source ASC, model ASC \
+         LIMIT {MAX_BREAKDOWN_PROJECT_MODELS}"
+    );
+    let mut stmt = conn.prepare(&sql).map_err(|err| db_error(db_path, err))?;
+    let rows = stmt
+        .query_map(params![since_utc, until_utc], |row| {
+            Ok(UsageProjectModelRow {
+                project: row.get(0)?,
+                provider: row.get(1)?,
+                source: row.get(2)?,
+                model: row.get(3)?,
+                input_tokens: sqlite_i64_to_u64(row.get(4)?),
+                cached_tokens: sqlite_i64_to_u64(row.get(5)?),
+                output_tokens: sqlite_i64_to_u64(row.get(6)?),
+                reasoning_tokens: sqlite_i64_to_u64(row.get(7)?),
+            })
+        })
+        .map_err(|err| db_error(db_path, err))?;
+
+    let mut out = Vec::new();
+    for row in rows {
+        out.push(row.map_err(|err| db_error(db_path, err))?);
+    }
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
@@ -352,6 +464,7 @@ mod tests {
             model_display_name: None,
             telemetry_source: TelemetrySource::Proxy,
             cascade_step_index: None,
+            project: None,
         }
     }
 
@@ -394,16 +507,16 @@ mod tests {
         assert_eq!(s0.totals.requests, 0);
         assert!(s0.buckets.is_empty());
 
-        // user_version == 4 fails closed (future schema version)
-        let v4_dir = tmp.path().join("v4");
-        fs::create_dir_all(&v4_dir).expect("mkdir");
+        // user_version == 5 fails closed (future schema version)
+        let v5_dir = tmp.path().join("v5");
+        fs::create_dir_all(&v5_dir).expect("mkdir");
         {
-            let conn = Connection::open(v4_dir.join(USAGE_DB_FILENAME)).expect("create v4 db");
-            conn.execute_batch("PRAGMA user_version = 4;").expect("v4");
+            let conn = Connection::open(v5_dir.join(USAGE_DB_FILENAME)).expect("create v5 db");
+            conn.execute_batch("PRAGMA user_version = 5;").expect("v5");
         }
-        let err_v4 = query_usage_summary_at(&v4_dir, UsageRange::Days7, now)
-            .expect_err("v4 must fail closed");
-        assert!(matches!(err_v4, CoreError::UsageDatabase { .. }));
+        let err_v5 = query_usage_summary_at(&v5_dir, UsageRange::Days7, now)
+            .expect_err("v5 must fail closed");
+        assert!(matches!(err_v5, CoreError::UsageDatabase { .. }));
 
         // negative user_version fails closed
         let neg_dir = tmp.path().join("neg");
@@ -994,6 +1107,152 @@ mod tests {
             r.provider == "openai-codex"
                 && r.source.as_deref() == Some("proxy")
                 && r.key == "gpt-6.2-sol"
+        }));
+    }
+
+    #[test]
+    fn query_by_project_and_project_models_match_totals_including_unattributed() {
+        let tmp = TempDir::new().expect("tempdir");
+        let sink = SqliteUsageSink::new(tmp.path()).expect("sink");
+        let now = parse_utc("2026-05-15T18:00:00Z");
+
+        let events = vec![
+            make_event(
+                "2026-05-15T10:00:00Z",
+                "p-web-1",
+                "gemini",
+                "proxy",
+                "gemini-4-carbon",
+                2000,
+                1500,
+                500,
+                100,
+                500,
+            )
+            .with_project(Some("/workspace/acme-web".to_string())),
+            make_event(
+                "2026-05-15T10:05:00Z",
+                "p-web-2",
+                "antigravity",
+                "builtin",
+                "claude-sonnet-5-5",
+                1200,
+                600,
+                300,
+                20,
+                300,
+            )
+            .with_project(Some("file:///workspace/acme-web/".to_string())),
+            make_event(
+                "2026-05-15T10:10:00Z",
+                "p-api-1",
+                "antigravity",
+                "builtin",
+                "gemini-3.8-pro",
+                1000,
+                400,
+                200,
+                50,
+                300,
+            )
+            .with_project(Some("/workspace/acme-api".to_string())),
+            make_event(
+                "2026-05-15T10:15:00Z",
+                "p-none-1",
+                "gemini",
+                "proxy",
+                "gemini-4-neon",
+                500,
+                100,
+                150,
+                20,
+                100,
+            ),
+        ];
+        sink.record_batch_checked(&events, None).expect("record");
+
+        let summary = query_usage_summary_at(tmp.path(), UsageRange::Today, now).expect("summary");
+
+        // Ordered by (input_tokens + output_tokens) DESC: acme-web (4000), acme-api (1200), "" (650)
+        assert_eq!(summary.by_project.len(), 3);
+        assert_eq!(summary.by_project[0].key, "/workspace/acme-web");
+        assert_eq!(summary.by_project[0].provider, "");
+        assert_eq!(summary.by_project[0].source, None);
+        assert_eq!(summary.by_project[0].model_count, Some(2));
+        assert_eq!(summary.by_project[0].requests, 2);
+        assert_eq!(summary.by_project[0].input_tokens, 3200);
+        assert_eq!(summary.by_project[0].output_tokens, 800);
+        assert_eq!(summary.by_project[0].avg_latency_ms, 400);
+
+        assert_eq!(summary.by_project[1].key, "/workspace/acme-api");
+        assert_eq!(summary.by_project[1].model_count, Some(1));
+        assert_eq!(summary.by_project[1].requests, 1);
+
+        assert_eq!(summary.by_project[2].key, "");
+        assert_eq!(summary.by_project[2].model_count, Some(1));
+        assert_eq!(summary.by_project[2].requests, 1);
+
+        // Invariant: sum(by_project) == totals across requests & all token dimensions.
+        assert_eq!(
+            summary.by_project.iter().map(|r| r.requests).sum::<u64>(),
+            summary.totals.requests
+        );
+        assert_eq!(
+            summary
+                .by_project
+                .iter()
+                .map(|r| r.input_tokens)
+                .sum::<u64>(),
+            summary.totals.input_tokens
+        );
+        assert_eq!(
+            summary
+                .by_project
+                .iter()
+                .map(|r| r.cached_tokens)
+                .sum::<u64>(),
+            summary.totals.cached_tokens
+        );
+        assert_eq!(
+            summary
+                .by_project
+                .iter()
+                .map(|r| r.output_tokens)
+                .sum::<u64>(),
+            summary.totals.output_tokens
+        );
+        assert_eq!(
+            summary
+                .by_project
+                .iter()
+                .map(|r| r.reasoning_tokens)
+                .sum::<u64>(),
+            summary.totals.reasoning_tokens
+        );
+
+        // by_project_models preserves (project, provider, source, model) granularity for exact USD.
+        assert_eq!(summary.by_project_models.len(), 4);
+        assert_eq!(
+            summary
+                .by_project_models
+                .iter()
+                .map(|r| r.input_tokens)
+                .sum::<u64>(),
+            summary.totals.input_tokens
+        );
+        assert!(summary.by_project_models.iter().any(|r| {
+            r.project == "/workspace/acme-web"
+                && r.provider == "gemini"
+                && r.source == "proxy"
+                && r.model == "gemini-4-carbon"
+                && r.input_tokens == 2000
+        }));
+        assert!(summary.by_project_models.iter().any(|r| {
+            r.project.is_empty()
+                && r.provider == "gemini"
+                && r.source == "proxy"
+                && r.model == "gemini-4-neon"
+                && r.input_tokens == 500
         }));
     }
 }

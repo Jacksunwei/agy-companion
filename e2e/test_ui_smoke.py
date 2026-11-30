@@ -220,6 +220,16 @@ def _make_usage_7d() -> dict[str, Any]:
             {"key": "gemini", "provider": "gemini", "source": None, "model_count": 1, "requests": 2, "input_tokens": 2_500, "cached_tokens": 1_600, "output_tokens": 650, "reasoning_tokens": 120, "avg_latency_ms": 300},
             {"key": "antigravity", "provider": "antigravity", "source": None, "model_count": 1, "requests": 1, "input_tokens": 1_000, "cached_tokens": 400, "output_tokens": 200, "reasoning_tokens": 50, "avg_latency_ms": 300},
         ],
+        "by_project": [
+            {"key": "/workspace/acme-web", "provider": "", "source": None, "model_count": 1, "requests": 1, "input_tokens": 2_000, "cached_tokens": 1_500, "output_tokens": 500, "reasoning_tokens": 100, "avg_latency_ms": 500},
+            {"key": "/workspace/acme-api", "provider": "", "source": None, "model_count": 1, "requests": 1, "input_tokens": 1_000, "cached_tokens": 400, "output_tokens": 200, "reasoning_tokens": 50, "avg_latency_ms": 300},
+            {"key": "", "provider": "", "source": None, "model_count": 1, "requests": 1, "input_tokens": 500, "cached_tokens": 100, "output_tokens": 150, "reasoning_tokens": 20, "avg_latency_ms": 100},
+        ],
+        "by_project_models": [
+            {"project": "/workspace/acme-web", "provider": "gemini", "source": "proxy", "model": "gemini-4-carbon", "input_tokens": 2_000, "cached_tokens": 1_500, "output_tokens": 500, "reasoning_tokens": 100},
+            {"project": "/workspace/acme-api", "provider": "antigravity", "source": "builtin", "model": "gemini-3.8-pro", "input_tokens": 1_000, "cached_tokens": 400, "output_tokens": 200, "reasoning_tokens": 50},
+            {"project": "", "provider": "gemini", "source": "proxy", "model": "gemini-4-neon", "input_tokens": 500, "cached_tokens": 100, "output_tokens": 150, "reasoning_tokens": 20},
+        ],
     }
 
 
@@ -730,6 +740,62 @@ class TestUiSmoke(E2ETestCase):
                 })()""",
                 timeout=5.0,
             )
+
+            # Real CDP pointer click on "Project" grouping pill renders project rows & WCAG AA muted contrast.
+            proj_btn_pt = session.eval_app(
+                """(() => {
+                  const btn = document.querySelector('button[data-usage-ctrl="group:project"]');
+                  if (!btn) throw new Error('group:project button missing');
+                  const r = btn.getBoundingClientRect();
+                  return { cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+                })()"""
+            )
+            session.click_point(proj_btn_pt["cx"], proj_btn_pt["cy"])
+            session.wait_for(
+                """(() => {
+                  const btn = document.querySelector('button[data-usage-ctrl="group:project"]');
+                  const panel = document.getElementById('panel-usage');
+                  return Boolean(
+                    btn &&
+                    btn.getAttribute('aria-pressed') === 'true' &&
+                    panel &&
+                    /acme-web/.test(panel.innerText || '') &&
+                    /Unattributed/.test(panel.innerText || '')
+                  );
+                })()""",
+                timeout=5.0,
+            )
+            for theme in ("dark", "light"):
+                session.set_theme(theme)
+                session._flush_frames()
+                proj_check = session.eval_app(
+                    f"""(() => {{
+                      {_OPAQUE_BG_HELPER_JS}
+                      const names = [...document.querySelectorAll('#panel-usage .breakdown-list .bk-name')];
+                      const muted = document.querySelector('#panel-usage .breakdown-list .bk-name.is-muted');
+                      const scroll = document.querySelector('.pane-scroll');
+                      return {{
+                        labels: names.map((n) => (n.textContent || '').trim()),
+                        titles: names.map((n) => n.title || ''),
+                        mutedFg: muted ? getComputedStyle(muted).color : null,
+                        mutedBg: muted ? opaqueBg(muted) : null,
+                        scrollOverflow: scroll ? scroll.scrollWidth - scroll.clientWidth : 0,
+                      }};
+                    }})()"""
+                )
+                self.assertEqual(proj_check["labels"], ["acme-web", "acme-api", "Unattributed"], theme)
+                self.assertEqual(
+                    proj_check["titles"],
+                    ["/workspace/acme-web", "/workspace/acme-api", "Calls without workspace attribution"],
+                    theme,
+                )
+                self.assertLessEqual(proj_check["scrollOverflow"], 1, f"project tab overflow ({theme})")
+                muted_ratio = wcag_contrast_ratio(
+                    parse_css_rgb(proj_check["mutedFg"]), parse_css_rgb(proj_check["mutedBg"])
+                )
+                self.assertGreaterEqual(muted_ratio, 4.5, f"Unattributed .bk-name.is-muted contrast ({theme}): {muted_ratio:.2f}")
+            session.set_theme("dark")
+            session._flush_frames()
 
             # Verify header version popover still opens as display:flex and closes back to display:none.
             ver_pt = session.eval_app(

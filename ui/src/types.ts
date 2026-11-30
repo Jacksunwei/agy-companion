@@ -2,7 +2,7 @@ export type HostPlatform = "macos" | "linux" | "windows";
 export type ActiveTab = "monitor" | "usage" | "settings";
 export type UsageRange = "1d" | "7d" | "30d";
 export type UsageUnit = "usd" | "tok";
-export type UsageGroup = "model" | "provider";
+export type UsageGroup = "model" | "provider" | "project";
 export type StatusTone = "ok" | "warn" | "err" | "info";
 export type SidecarConnectionStatus = "connected" | "session_expired" | "disconnected";
 
@@ -206,6 +206,17 @@ export interface UsageBreakdownRow {
   avg_latency_ms: number;
 }
 
+export interface UsageProjectModelRow {
+  project: string;
+  provider: string;
+  source: string;
+  model: string;
+  input_tokens: number;
+  cached_tokens: number;
+  output_tokens: number;
+  reasoning_tokens: number;
+}
+
 export interface UsageSummary {
   range: UsageRange;
   since_utc: string;
@@ -213,6 +224,8 @@ export interface UsageSummary {
   buckets: UsageBucket[];
   by_model: UsageBreakdownRow[];
   by_provider: UsageBreakdownRow[];
+  by_project: UsageBreakdownRow[];
+  by_project_models: UsageProjectModelRow[];
 }
 
 export type ApiKeyPatch = "clear" | { set: string };
@@ -1157,6 +1170,41 @@ function parseUsageBreakdownRow(raw: unknown): UsageBreakdownRow | null {
   };
 }
 
+function parseUsageProjectModelRow(raw: unknown): UsageProjectModelRow | null {
+  if (!isRecord(raw)) return null;
+  const project = asString(raw.project);
+  const provider = asString(raw.provider);
+  const source = asString(raw.source);
+  const model = asString(raw.model);
+  const inputTokens = asNumber(raw.input_tokens);
+  const cachedTokens = asNumber(raw.cached_tokens);
+  const outputTokens = asNumber(raw.output_tokens);
+  const reasoningTokens = asNumber(raw.reasoning_tokens) ?? 0;
+
+  if (
+    project === null ||
+    provider === null ||
+    source === null ||
+    model === null ||
+    inputTokens === null ||
+    cachedTokens === null ||
+    outputTokens === null
+  ) {
+    return null;
+  }
+
+  return {
+    project,
+    provider,
+    source,
+    model,
+    input_tokens: inputTokens,
+    cached_tokens: cachedTokens,
+    output_tokens: outputTokens,
+    reasoning_tokens: reasoningTokens,
+  };
+}
+
 export function parseUsageSummary(raw: unknown): UsageSummary | null {
   if (!isRecord(raw)) return null;
   const rangeRaw = raw.range;
@@ -1191,6 +1239,22 @@ export function parseUsageSummary(raw: unknown): UsageSummary | null {
     }
   }
 
+  const byProject: UsageBreakdownRow[] = [];
+  if (Array.isArray(raw.by_project)) {
+    for (const item of raw.by_project) {
+      const r = parseUsageBreakdownRow(item);
+      if (r) byProject.push(r);
+    }
+  }
+
+  const byProjectModels: UsageProjectModelRow[] = [];
+  if (Array.isArray(raw.by_project_models)) {
+    for (const item of raw.by_project_models) {
+      const r = parseUsageProjectModelRow(item);
+      if (r) byProjectModels.push(r);
+    }
+  }
+
   return {
     range: rangeRaw,
     since_utc: sinceUtc,
@@ -1198,6 +1262,8 @@ export function parseUsageSummary(raw: unknown): UsageSummary | null {
     buckets,
     by_model: byModel,
     by_provider: byProvider,
+    by_project: byProject,
+    by_project_models: byProjectModels,
   };
 }
 

@@ -50,6 +50,7 @@ export interface UsageCostSummary {
   cacheSavingsUsd: number;
   byModelKey: Map<string, CostBreakdown | null>;
   byProviderKey: Map<string, number | null>;
+  byProjectKey: Map<string, number | null>;
   bucketCosts: Array<CostBreakdown | null>;
 }
 
@@ -492,6 +493,7 @@ export function estimateUsageSummaryCosts(summary: UsageSummary): UsageCostSumma
 
   const byModelKey = new Map<string, CostBreakdown | null>();
   const byProviderKey = new Map<string, number | null>();
+  const byProjectKey = new Map<string, number | null>();
 
   for (const row of summary.by_model) {
     const rowId = usageModelKey(row);
@@ -523,6 +525,21 @@ export function estimateUsageSummaryCosts(summary: UsageSummary): UsageCostSumma
       byProviderKey.set(row.provider, (prevProv ?? 0) + cost.totalUsd);
     } else if (!byProviderKey.has(row.provider)) {
       byProviderKey.set(row.provider, null);
+    }
+  }
+
+  for (const row of summary.by_project_models ?? []) {
+    const cost = estimateTokensCost(row.model, {
+      inputTokens: row.input_tokens,
+      cachedTokens: row.cached_tokens,
+      outputTokens: row.output_tokens,
+      reasoningTokens: row.reasoning_tokens,
+    });
+    if (cost) {
+      const prevProj = byProjectKey.get(row.project);
+      byProjectKey.set(row.project, (prevProj ?? 0) + cost.totalUsd);
+    } else if (!byProjectKey.has(row.project)) {
+      byProjectKey.set(row.project, null);
     }
   }
 
@@ -559,6 +576,7 @@ export function estimateUsageSummaryCosts(summary: UsageSummary): UsageCostSumma
     cacheSavingsUsd,
     byModelKey,
     byProviderKey,
+    byProjectKey,
     bucketCosts,
   };
 }

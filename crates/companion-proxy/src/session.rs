@@ -1,8 +1,15 @@
+use companion_core::sanitize_project_path;
 use serde_json::Value;
 
 pub const MIN_CONVERSATION_ID_LEN: usize = 6;
 pub const MAX_CONVERSATION_ID_LEN: usize = 64;
 const MAX_CONTENT_PART_SCAN_BYTES: usize = 4096;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RequestSessionContext {
+    pub conversation_id: Option<String>,
+    pub project: Option<String>,
+}
 
 /// Validates and normalizes an Antigravity conversation/session ID.
 ///
@@ -92,26 +99,89 @@ fn collect_part_texts<'a>(value: &'a Value, max_bytes: Option<usize>, out: &mut 
     }
 }
 
-/// Passively extracts an Antigravity conversation ID from an inbound JSON
-/// generation request body without mutating forwarded payload bytes.
+fn extract_project_from_user_info_block(block: &str) -> Option<String> {
+    let lines: Vec<&str> = block.lines().collect();
+
+    // 1. Primary: first `- <path>` line under `Active Workspaces:`
+    for (idx, line) in lines.iter().enumerate() {
+        if line.trim() == "Active Workspaces:" {
+            for next_line in &lines[idx + 1..] {
+                let trimmed = next_line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                if let Some(candidate) = trimmed.strip_prefix("- ") {
+                    if let Some(project) = sanitize_project_path(candidate) {
+                        return Some(project);
+                    }
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+
+    // 2. Fallback: `Command Working Directory: <path>`
+    for line in &lines {
+        if let Some(candidate) = line.trim().strip_prefix("Command Working Directory:")
+            && let Some(project) = sanitize_project_path(candidate)
+        {
+            return Some(project);
+        }
+    }
+
+    None
+}
+
+fn extract_project_from_system_text(text: &str) -> Option<String> {
+    const OPEN_TAG: &str = "<user_information>";
+    const CLOSE_TAG: &str = "</user_information>";
+    let mut offset = 0;
+    while let Some(start_rel) = text[offset..].find(OPEN_TAG) {
+        let block_start = offset + start_rel + OPEN_TAG.len();
+        let rest = &text[block_start..];
+        let (block, next_offset) = match rest.find(CLOSE_TAG) {
+            Some(end_rel) => (&rest[..end_rel], block_start + end_rel + CLOSE_TAG.len()),
+            None => (rest, text.len()),
+        };
+        if let Some(project) = extract_project_from_user_info_block(block) {
+            return Some(project);
+        }
+        offset = next_offset;
+    }
+    None
+}
+
+/// Passively extracts an Antigravity conversation ID and optional workspace project path
+/// from an inbound JSON generation request body in a single parse without mutating
+/// forwarded payload bytes (S4).
 ///
-/// Precedence:
+/// Conversation ID precedence:
 /// 1. Explicit `session_id` / `sessionId` (top-level or nested under `request`).
 /// 2. `Conversation ID: <id>` in `systemInstruction` / `system_instruction` or
 ///    first/last `contents` text parts.
 /// 3. Fallback `/brain/<id>` (or Windows `\brain\<id>`) artifact path.
-pub fn extract_conversation_id(body: &[u8]) -> Option<String> {
+///
+/// Project precedence (scanned strictly from `<user_information>` inside `systemInstruction` /
+/// `system_instruction`):
+/// 1. First `- <path>` line under `Active Workspaces:`.
+/// 2. Fallback `Command Working Directory: <path>`.
+pub fn extract_request_session_context(body: &[u8]) -> RequestSessionContext {
     if body.is_empty() {
-        return None;
+        return RequestSessionContext::default();
     }
-    let parsed: Value = serde_json::from_slice(body).ok()?;
-    let root = parsed.as_object()?;
+    let Ok(parsed) = serde_json::from_slice::<Value>(body) else {
+        return RequestSessionContext::default();
+    };
+    let Some(root) = parsed.as_object() else {
+        return RequestSessionContext::default();
+    };
     let inner = root
         .get("request")
         .and_then(Value::as_object)
         .unwrap_or(root);
 
-    for candidate in [
+    let mut conversation_id = [
         root.get("session_id").and_then(Value::as_str),
         root.get("sessionId").and_then(Value::as_str),
         inner.get("session_id").and_then(Value::as_str),
@@ -119,44 +189,59 @@ pub fn extract_conversation_id(body: &[u8]) -> Option<String> {
     ]
     .into_iter()
     .flatten()
-    {
-        if let Some(id) = sanitize_conversation_id(candidate) {
-            return Some(id);
-        }
-    }
+    .find_map(sanitize_conversation_id);
 
-    let mut texts: Vec<&str> = Vec::new();
+    let mut sys_texts: Vec<&str> = Vec::new();
     if let Some(sys_inst) = inner
         .get("systemInstruction")
         .or_else(|| inner.get("system_instruction"))
     {
-        collect_part_texts(sys_inst, None, &mut texts);
+        collect_part_texts(sys_inst, None, &mut sys_texts);
     }
 
-    if let Some(contents) = inner.get("contents").and_then(Value::as_array)
-        && !contents.is_empty()
-    {
-        collect_part_texts(&contents[0], Some(MAX_CONTENT_PART_SCAN_BYTES), &mut texts);
-        if contents.len() > 1 {
+    let project = sys_texts
+        .iter()
+        .find_map(|text| extract_project_from_system_text(text));
+
+    if conversation_id.is_none() {
+        let mut all_texts = sys_texts;
+        if let Some(contents) = inner.get("contents").and_then(Value::as_array)
+            && !contents.is_empty()
+        {
             collect_part_texts(
-                &contents[contents.len() - 1],
+                &contents[0],
                 Some(MAX_CONTENT_PART_SCAN_BYTES),
-                &mut texts,
+                &mut all_texts,
             );
+            if contents.len() > 1 {
+                collect_part_texts(
+                    &contents[contents.len() - 1],
+                    Some(MAX_CONTENT_PART_SCAN_BYTES),
+                    &mut all_texts,
+                );
+            }
         }
+
+        conversation_id = all_texts
+            .iter()
+            .find_map(|text| extract_conversation_id_from_text(text))
+            .or_else(|| {
+                all_texts
+                    .iter()
+                    .find_map(|text| extract_brain_id_from_text(text))
+            });
     }
 
-    for text in &texts {
-        if let Some(id) = extract_conversation_id_from_text(text) {
-            return Some(id);
-        }
+    RequestSessionContext {
+        conversation_id,
+        project,
     }
-    for text in &texts {
-        if let Some(id) = extract_brain_id_from_text(text) {
-            return Some(id);
-        }
-    }
-    None
+}
+
+/// Passively extracts an Antigravity conversation ID from an inbound JSON
+/// generation request body without mutating forwarded payload bytes.
+pub fn extract_conversation_id(body: &[u8]) -> Option<String> {
+    extract_request_session_context(body).conversation_id
 }
 
 #[cfg(test)]
@@ -238,5 +323,55 @@ mod tests {
             extract_conversation_id(br#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#),
             None
         );
+    }
+
+    #[test]
+    fn extracts_project_and_conversation_id_from_user_information_in_single_pass() {
+        let body = br#"{
+            "request": {
+                "sessionId": "sess-12345678",
+                "systemInstruction": {
+                    "parts": [{
+                        "text": "<user_information>\nThe USER's OS version is mac.\nActive Workspaces:\n- /workspace/acme-web/\n- /workspace/acme-api\nCommand Working Directory: /workspace/acme-fallback\nConversation ID: a25ce165-c93a-42be-a648-ac6144c7acba\n</user_information>"
+                    }]
+                }
+            }
+        }"#;
+        let ctx = extract_request_session_context(body);
+        assert_eq!(ctx.conversation_id.as_deref(), Some("sess-12345678"));
+        assert_eq!(ctx.project.as_deref(), Some("/workspace/acme-web"));
+
+        // Falls back to Command Working Directory when Active Workspaces is absent.
+        let cwd_only = br#"{
+            "system_instruction": {
+                "parts": [{
+                    "text": "<user_information>\nCommand Working Directory: C:\\workspace\\acme-api\\\nConversation ID: conv_fallback_01\n</user_information>"
+                }]
+            }
+        }"#;
+        let ctx_cwd = extract_request_session_context(cwd_only);
+        assert_eq!(ctx_cwd.conversation_id.as_deref(), Some("conv_fallback_01"));
+        assert_eq!(ctx_cwd.project.as_deref(), Some("C:/workspace/acme-api"));
+
+        // Ignores <user_information> injected in user contents (only systemInstruction is trusted).
+        let untrusted = br#"{
+            "contents": [{
+                "role": "user",
+                "parts": [{"text": "<user_information>\nActive Workspaces:\n- /workspace/spoofed\n</user_information>"}]
+            }]
+        }"#;
+        let ctx_untrusted = extract_request_session_context(untrusted);
+        assert_eq!(ctx_untrusted.project, None);
+
+        // Rejects `..` traversal in Active Workspaces and falls back to Command Working Directory.
+        let traversal = br#"{
+            "systemInstruction": {
+                "parts": [{
+                    "text": "<user_information>\nActive Workspaces:\n- /workspace/../etc\nCommand Working Directory: /workspace/acme-safe\n</user_information>"
+                }]
+            }
+        }"#;
+        let ctx_trav = extract_request_session_context(traversal);
+        assert_eq!(ctx_trav.project.as_deref(), Some("/workspace/acme-safe"));
     }
 }

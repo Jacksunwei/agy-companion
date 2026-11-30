@@ -1329,6 +1329,11 @@ input {
   overflow: hidden;
 }
 
+.bk-name.is-muted {
+  color: var(--fg-2);
+  font-weight: 500;
+}
+
 .bk-name-text {
   overflow: hidden;
   text-overflow: ellipsis;
