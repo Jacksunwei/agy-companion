@@ -2095,6 +2095,7 @@ class E2ETestCase(unittest.TestCase):
         pass_config_flag: bool = True,
         set_config_env: bool = True,
         token: str = "e2e-sidecar-token",
+        cwd: Path | None = None,
     ) -> SidecarUiClient:
         """Start `agy-companion serve --adopt-running` with the Sidecar Web UI enabled."""
         binary = self.require_binary()
@@ -2118,6 +2119,7 @@ class E2ETestCase(unittest.TestCase):
             sidecar_port=sidecar_port,
             token=token,
             ready_timeout=min(10.0, self.cfg.default_timeout),
+            cwd=cwd,
         )
         return self.stack.enter_context(client)
 
@@ -2133,12 +2135,14 @@ class SidecarUiClient:
         sidecar_port: int,
         token: str,
         ready_timeout: float = 10.0,
+        cwd: Path | None = None,
     ) -> None:
         self.cmd = list(cmd)
         self.env = dict(env)
         self.sidecar_port = int(sidecar_port)
         self.token = token
         self.ready_timeout = float(ready_timeout)
+        self.cwd = cwd
         self._proc: subprocess.Popen[bytes] | None = None
         self._stderr_chunks: list[bytes] = []
         self._stderr_file: Any | None = None
@@ -2172,6 +2176,8 @@ class SidecarUiClient:
                 "stderr": self._stderr_file,
                 "env": self.env,
             }
+            if self.cwd is not None:
+                kwargs["cwd"] = str(self.cwd)
             self._proc = subprocess.Popen(self.cmd, **kwargs)
         else:
             kwargs = {
@@ -2181,6 +2187,8 @@ class SidecarUiClient:
                 "env": self.env,
                 "start_new_session": True,
             }
+            if self.cwd is not None:
+                kwargs["cwd"] = str(self.cwd)
             self._proc = subprocess.Popen(self.cmd, **kwargs)
             stderr_pipe = self._proc.stderr
             assert stderr_pipe is not None
