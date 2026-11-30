@@ -89,6 +89,8 @@ pub struct UiServerOptions {
     pub codex_auth_override: Option<Arc<CodexAuthManager>>,
     pub update_status_provider: Option<UpdateStatusProvider>,
     pub agy_projects_dir: Option<PathBuf>,
+    #[cfg(all(test, feature = "sqlite"))]
+    pub(crate) trust_loopback_codex_quota_fixture: bool,
 }
 
 impl fmt::Debug for UiServerOptions {
@@ -142,6 +144,8 @@ impl Default for UiServerOptions {
             codex_auth_override: None,
             update_status_provider: None,
             agy_projects_dir: None,
+            #[cfg(all(test, feature = "sqlite"))]
+            trust_loopback_codex_quota_fixture: false,
         }
     }
 }

@@ -49,6 +49,24 @@ const UPSERT_WINDOW: &str = "
     WHERE (excluded.generation, excluded.dispatch_seq)
         > (quota_windows.generation, quota_windows.dispatch_seq)";
 
+const UPSERT_PROBE_WINDOW: &str = "
+    INSERT INTO quota_windows
+        (binding, window, generation, dispatch_seq, used_percent, resets_at, observed_at_ms)
+    VALUES (?1, ?2, ?3, 0, ?4, ?5, ?6)
+    ON CONFLICT (binding, window) DO UPDATE SET
+        generation = CASE
+            WHEN excluded.generation > quota_windows.generation THEN excluded.generation
+            ELSE quota_windows.generation
+        END,
+        dispatch_seq = CASE
+            WHEN excluded.generation > quota_windows.generation THEN 0
+            ELSE quota_windows.dispatch_seq
+        END,
+        used_percent = excluded.used_percent,
+        resets_at = excluded.resets_at,
+        observed_at_ms = excluded.observed_at_ms
+    WHERE excluded.observed_at_ms >= quota_windows.observed_at_ms";
+
 const PRUNE_BINDINGS: &str = "
     DELETE FROM quota_windows WHERE binding IN (
         SELECT binding FROM (
@@ -60,6 +78,20 @@ const PRUNE_BINDINGS: &str = "
         ) WHERE latest = 1
         ORDER BY generation DESC, dispatch_seq DESC, binding
         LIMIT -1 OFFSET ?1
+    )";
+
+const PRUNE_BINDINGS_KEEPING: &str = "
+    DELETE FROM quota_windows WHERE binding != ?1 AND binding IN (
+        SELECT binding FROM (
+            SELECT binding, generation, dispatch_seq,
+                row_number() OVER (
+                    PARTITION BY binding ORDER BY generation DESC, dispatch_seq DESC
+                ) AS latest
+            FROM quota_windows
+            WHERE binding != ?1
+        ) WHERE latest = 1
+        ORDER BY generation DESC, dispatch_seq DESC, binding
+        LIMIT -1 OFFSET ?2
     )";
 
 /// A disposable cache beside `usage.db`. Reading never creates the directory or database.
@@ -128,15 +160,7 @@ impl CodexQuotaStore {
 
     /// Call once after taking ownership of the listener, not when its first response arrives.
     pub fn start_writer(&self) -> Result<CodexQuotaWriter, CoreError> {
-        fs_safe::ensure_dir_no_symlink(&self.usage_dir, 0o700)?;
-        validate_sqlite_paths(&self.db_path)?;
-        let (_, identity) = fs_safe::open_verified_regular_file_0600(
-            &self.db_path,
-            OpenRegularMode::ReadWriteCreate,
-        )?;
-
-        // Keep SQLite's default rollback journal: read-only opens don't need to create WAL/SHM.
-        let mut conn = self.open(&identity, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        let (mut conn, identity) = self.open_or_init_rw()?;
         let err = |err| db_error(&self.db_path, err);
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -162,6 +186,72 @@ impl CodexQuotaStore {
             identity,
             conn: Mutex::new(conn),
         })
+    }
+
+    /// Persist a one-shot probe observation (e.g., UI Test Connection) without incrementing
+    /// `writer_generation`, so a running proxy's `CodexQuotaWriter` is never fenced out.
+    pub fn record_probe(
+        &self,
+        binding: CodexSignInBinding,
+        limits: &CodexRateLimitsSnapshot,
+    ) -> Result<(), CoreError> {
+        let windows = valid_windows(limits);
+        if windows.is_empty() {
+            return Ok(());
+        }
+        let (mut conn, _identity) = self.open_or_init_rw()?;
+        let err = |err| db_error(&self.db_path, err);
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(err)?;
+        if schema_version(&self.db_path, &tx)? == 0 {
+            tx.execute_batch(SCHEMA).map_err(err)?;
+            tx.pragma_update(None, "user_version", SCHEMA_VERSION)
+                .map_err(err)?;
+        }
+        let current_generation: i64 = tx
+            .query_row(
+                "SELECT generation FROM writer_generation WHERE id = 1",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(err)?;
+        let mut changed = 0;
+        for (kind, used_percent, resets_at, observed_at_ms) in windows {
+            changed += tx
+                .execute(
+                    UPSERT_PROBE_WINDOW,
+                    params![
+                        binding.0.as_slice(),
+                        kind,
+                        current_generation,
+                        used_percent,
+                        resets_at,
+                        observed_at_ms
+                    ],
+                )
+                .map_err(err)?;
+        }
+        if changed > 0 {
+            tx.execute(
+                PRUNE_BINDINGS_KEEPING,
+                params![binding.0.as_slice(), RETAINED_BINDINGS.saturating_sub(1)],
+            )
+            .map_err(err)?;
+        }
+        tx.commit().map_err(err)
+    }
+
+    fn open_or_init_rw(&self) -> Result<(Connection, Metadata), CoreError> {
+        fs_safe::ensure_dir_no_symlink(&self.usage_dir, 0o700)?;
+        validate_sqlite_paths(&self.db_path)?;
+        let (_, identity) = fs_safe::open_verified_regular_file_0600(
+            &self.db_path,
+            OpenRegularMode::ReadWriteCreate,
+        )?;
+        // Keep SQLite's default rollback journal: read-only opens don't need to create WAL/SHM.
+        let conn = self.open(&identity, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
+        Ok((conn, identity))
     }
 
     fn open(&self, expected: &Metadata, access: OpenFlags) -> Result<Connection, CoreError> {
@@ -213,24 +303,8 @@ impl CodexQuotaWriter {
             dispatch_seq,
             limits,
         } = observation;
-        let windows = [(FIVE_HOUR, limits.five_hour), (WEEKLY, limits.weekly)];
-        let windows = windows.into_iter().filter_map(|(kind, window)| {
-            window
-                .filter(|window| (0.0..=100.0).contains(&window.used_percent))
-                .and_then(|window| {
-                    Some((
-                        kind,
-                        window.used_percent,
-                        window
-                            .resets_at
-                            .filter(|&value| value > 0)
-                            .and_then(|value| i64::try_from(value).ok()),
-                        i64::try_from(window.observed_at_ms).ok()?,
-                    ))
-                })
-        });
-        let mut windows = windows.peekable();
-        if windows.peek().is_none() {
+        let windows = valid_windows(limits);
+        if windows.is_empty() {
             return Ok(());
         }
         let dispatch_seq = i64::try_from(*dispatch_seq)
@@ -307,4 +381,25 @@ fn schema_version(path: &Path, conn: &Connection) -> Result<u32, CoreError> {
         ));
     }
     Ok(version)
+}
+
+fn valid_windows(limits: &CodexRateLimitsSnapshot) -> Vec<(i64, f64, Option<i64>, i64)> {
+    [(FIVE_HOUR, limits.five_hour), (WEEKLY, limits.weekly)]
+        .into_iter()
+        .filter_map(|(kind, window)| {
+            window
+                .filter(|window| (0.0..=100.0).contains(&window.used_percent))
+                .and_then(|window| {
+                    Some((
+                        kind,
+                        window.used_percent,
+                        window
+                            .resets_at
+                            .filter(|&value| value > 0)
+                            .and_then(|value| i64::try_from(value).ok()),
+                        i64::try_from(window.observed_at_ms).ok()?,
+                    ))
+                })
+        })
+        .collect()
 }

@@ -44,6 +44,8 @@ fn isolated_ui_server_options(tmp: &TempDir) -> UiServerOptions {
         codex_auth_override: None,
         update_status_provider: None,
         agy_projects_dir: None,
+        #[cfg(feature = "sqlite")]
+        trust_loopback_codex_quota_fixture: false,
     }
 }
 
@@ -1729,6 +1731,289 @@ async fn settings_only_projects_limits_for_the_active_trusted_codex_sign_in() {
         true
     );
     assert!(new_sign_in.get("codex_usage_limits").is_none());
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn codex_test_connection_persists_quota_limits_across_200_429_untrusted_and_auth_race() {
+    use axum::http::{HeaderMap, HeaderValue, StatusCode};
+    use companion_core::codex_quota::CodexQuotaStore;
+    use companion_core::{
+        AUTH_SCHEMA_VERSION, CodexAuthMode, CodexCredentials, CodexSignInBinding, SecretString,
+    };
+    use companion_providers::{CodexAuthManager, CodexAuthOptions};
+    use std::sync::Mutex as StdMutex;
+    use tokio::sync::Notify;
+
+    #[derive(Clone)]
+    struct MockReply {
+        status: StatusCode,
+        five_hour_pct: &'static str,
+        five_hour_reset: &'static str,
+        weekly_pct: &'static str,
+        weekly_reset: &'static str,
+        gate: Option<(Arc<Notify>, Arc<Notify>)>,
+    }
+
+    let reply_state = Arc::new(StdMutex::new(MockReply {
+        status: StatusCode::OK,
+        five_hour_pct: "18",
+        five_hour_reset: "2000000300",
+        weekly_pct: "42.5",
+        weekly_reset: "2000604800",
+        gate: None,
+    }));
+    let reply_for_route = Arc::clone(&reply_state);
+
+    let mock_router = Router::new().route(
+        "/responses",
+        post(move || {
+            let reply_for_route = Arc::clone(&reply_for_route);
+            async move {
+                let reply = reply_for_route.lock().expect("reply lock").clone();
+                if let Some((started, release)) = reply.gate {
+                    started.notify_one();
+                    release.notified().await;
+                }
+                let mut headers = HeaderMap::new();
+                headers.insert(
+                    "x-codex-primary-window-minutes",
+                    HeaderValue::from_static("300"),
+                );
+                headers.insert(
+                    "x-codex-primary-used-percent",
+                    HeaderValue::from_static(reply.five_hour_pct),
+                );
+                headers.insert(
+                    "x-codex-primary-reset-at",
+                    HeaderValue::from_static(reply.five_hour_reset),
+                );
+                headers.insert(
+                    "x-codex-secondary-window-minutes",
+                    HeaderValue::from_static("10080"),
+                );
+                headers.insert(
+                    "x-codex-secondary-used-percent",
+                    HeaderValue::from_static(reply.weekly_pct),
+                );
+                headers.insert(
+                    "x-codex-secondary-reset-at",
+                    HeaderValue::from_static(reply.weekly_reset),
+                );
+                let body = if reply.status.is_success() {
+                    "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n"
+                } else {
+                    r#"{"error":{"message":"rate limited"}}"#
+                };
+                (reply.status, headers, body)
+            }
+        }),
+    );
+    let (mock_port, mock_handle) = spawn_mock_http(mock_router).await;
+    tokio::task::yield_now().await;
+
+    let tmp = TempDir::new().expect("tmp");
+    let cfg_path = tmp.path().join("config.json");
+    let usage_dir = tmp.path().join("usage");
+    let mut cfg = config_with_port(free_closed_port().await);
+    cfg.usage_dir = Some(usage_dir.clone());
+    cfg.providers.codex.base_url = format!("http://127.0.0.1:{mock_port}");
+    cfg.save_secure(&cfg_path).expect("save config");
+
+    let auth_store: Arc<dyn AuthStore> =
+        Arc::new(FileAuthStore::for_config_path(&cfg_path).expect("file auth store"));
+    let codex_auth = Arc::new(
+        CodexAuthManager::with_options(
+            Arc::clone(&auth_store),
+            CodexAuthOptions {
+                callback_bind_port: 0,
+                ..CodexAuthOptions::default()
+            },
+        )
+        .expect("auth manager"),
+    );
+
+    let make_creds = |binding: CodexSignInBinding| CodexCredentials {
+        schema_version: AUTH_SCHEMA_VERSION,
+        auth_mode: CodexAuthMode::ChatGptOAuth,
+        access_token: SecretString::new("synthetic-access-token"),
+        refresh_token: SecretString::new("synthetic-refresh-token"),
+        id_token: None,
+        account_id: "acct_synthetic_quota_test".to_string(),
+        expires_at_ms: 4_102_444_800_000,
+        plan_type: Some("pro".to_string()),
+        email_hint: Some("user@example.com".to_string()),
+        last_refresh_utc: "2026-11-29T12:00:00Z".to_string(),
+        quota_binding: Some(binding),
+    };
+
+    let binding_a = CodexSignInBinding::new_random();
+    auth_store
+        .save_codex(&make_creds(binding_a))
+        .expect("save codex creds");
+
+    let trusted_server = isolated_ui_server_with(&tmp, cfg_path.clone(), |opts| {
+        opts.auth_store_override = Some(Arc::clone(&auth_store));
+        opts.codex_auth_override = Some(Arc::clone(&codex_auth));
+        opts.trust_loopback_codex_quota_fixture = true;
+    });
+
+    // (a) Authenticated 200 test_connection persists observed x-codex-* limits synchronously.
+    assert!(
+        trusted_server
+            .get_settings_snapshot(None)
+            .await
+            .expect("initial snapshot")
+            .codex_usage_limits
+            .is_none()
+    );
+    let ok_payload = trusted_server
+        .test_connection_payload(TestConnectionProvider::Codex)
+        .await
+        .expect("200 test connection");
+    assert!(ok_payload.ok, "expected ok, got: {}", ok_payload.message);
+
+    let after_200 = trusted_server
+        .get_settings_snapshot(None)
+        .await
+        .expect("snapshot after 200")
+        .codex_usage_limits
+        .expect("limits persisted after 200 test_connection");
+    assert_eq!(after_200.five_hour.expect("5h").used_percent, 18.0);
+    assert_eq!(
+        after_200.five_hour.expect("5h").resets_at,
+        Some(2_000_000_300)
+    );
+    assert_eq!(after_200.weekly.expect("weekly").used_percent, 42.5);
+    assert_eq!(
+        after_200.weekly.expect("weekly").resets_at,
+        Some(2_000_604_800)
+    );
+
+    // (b) 429 rate-limited response also persists updated quota headers before returning.
+    {
+        let mut r = reply_state.lock().expect("reply lock");
+        r.status = StatusCode::TOO_MANY_REQUESTS;
+        r.five_hour_pct = "100";
+        r.weekly_pct = "85";
+    }
+    let limited_payload = trusted_server
+        .test_connection_payload(TestConnectionProvider::Codex)
+        .await
+        .expect("429 test connection");
+    assert!(!limited_payload.ok);
+    assert!(
+        limited_payload
+            .message
+            .contains("ChatGPT Codex quota limit reached"),
+        "unexpected 429 message: {}",
+        limited_payload.message
+    );
+
+    let after_429 = trusted_server
+        .get_settings_snapshot(None)
+        .await
+        .expect("snapshot after 429")
+        .codex_usage_limits
+        .expect("limits persisted after 429 test_connection");
+    assert_eq!(after_429.five_hour.expect("5h").used_percent, 100.0);
+    assert_eq!(after_429.weekly.expect("weekly").used_percent, 85.0);
+
+    // (c) Untrusted custom base_url (no loopback fixture override) must NOT persist spoofed headers.
+    let untrusted_usage_dir = tmp.path().join("usage-untrusted");
+    cfg.usage_dir = Some(untrusted_usage_dir.clone());
+    cfg.save_secure(&cfg_path)
+        .expect("save untrusted usage dir");
+    {
+        let mut r = reply_state.lock().expect("reply lock");
+        r.status = StatusCode::OK;
+        r.five_hour_pct = "99";
+        r.weekly_pct = "99";
+    }
+    let untrusted_server = isolated_ui_server_with(&tmp, cfg_path.clone(), |opts| {
+        opts.auth_store_override = Some(Arc::clone(&auth_store));
+        opts.codex_auth_override = Some(Arc::clone(&codex_auth));
+        opts.trust_loopback_codex_quota_fixture = false;
+    });
+    let untrusted_payload = untrusted_server
+        .test_connection_payload(TestConnectionProvider::Codex)
+        .await
+        .expect("untrusted test connection");
+    assert!(untrusted_payload.ok);
+    assert!(
+        !untrusted_usage_dir.exists(),
+        "untrusted backend must not persist quota or create usage_dir"
+    );
+    assert!(
+        CodexQuotaStore::new(&untrusted_usage_dir)
+            .expect("store")
+            .read(binding_a)
+            .expect("read")
+            .is_none()
+    );
+
+    // (d) Auth replacement while health_check is in flight must NOT persist the stale binding's quota.
+    let race_usage_dir = tmp.path().join("usage-race");
+    cfg.usage_dir = Some(race_usage_dir.clone());
+    cfg.save_secure(&cfg_path).expect("save race usage dir");
+    let binding_stale = CodexSignInBinding::new_random();
+    let binding_replacement = CodexSignInBinding::new_random();
+    auth_store
+        .save_codex(&make_creds(binding_stale))
+        .expect("save stale binding");
+
+    let started = Arc::new(Notify::new());
+    let release = Arc::new(Notify::new());
+    {
+        let mut r = reply_state.lock().expect("reply lock");
+        r.status = StatusCode::OK;
+        r.five_hour_pct = "33";
+        r.weekly_pct = "44";
+        r.gate = Some((Arc::clone(&started), Arc::clone(&release)));
+    }
+
+    let server_for_task = trusted_server.clone();
+    let test_task = tokio::spawn(async move {
+        server_for_task
+            .test_connection_payload(TestConnectionProvider::Codex)
+            .await
+    });
+    started.notified().await;
+    // Replace auth/codex.json with a new sign-in while health_check is mid-flight.
+    auth_store
+        .save_codex(&make_creds(binding_replacement))
+        .expect("replace codex auth mid-flight");
+    release.notify_one();
+
+    let race_payload = test_task
+        .await
+        .expect("join race task")
+        .expect("race test_connection");
+    assert!(race_payload.ok);
+    let race_store = CodexQuotaStore::new(&race_usage_dir).expect("race store");
+    assert!(
+        race_store
+            .read(binding_stale)
+            .expect("read stale")
+            .is_none(),
+        "stale binding observation must not be persisted after auth replacement"
+    );
+    assert!(
+        race_store
+            .read(binding_replacement)
+            .expect("read replacement")
+            .is_none()
+    );
+    assert!(
+        trusted_server
+            .get_settings_snapshot(None)
+            .await
+            .expect("snapshot after auth race")
+            .codex_usage_limits
+            .is_none()
+    );
+
+    mock_handle.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

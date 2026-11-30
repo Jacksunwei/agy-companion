@@ -125,6 +125,7 @@ async function main(): Promise<void> {
   };
 
   let pollTimer: number | null = null;
+  let destroyed = false;
   const keyFeedbackTimer = createAutoDismissTimer();
   const codexFeedbackTimer = createAutoDismissTimer();
   let lastPollCompletedAt = 0;
@@ -1164,8 +1165,10 @@ async function main(): Promise<void> {
 
   async function handleTestCodexConnection(): Promise<void> {
     if (!state.connected || state.standalone || state.codexTesting || isWriteInFlight()) return;
+    const startEpoch = state.snapshotEpoch;
+    const pendingFeedback: InlineFeedback = { tone: "info", text: "Testing connection\u2026" };
     state.codexTesting = true;
-    setCodexFeedback({ tone: "info", text: "Testing connection\u2026" });
+    setCodexFeedback(pendingFeedback);
     settingsView.update(state);
 
     const outcome = await callTool(
@@ -1174,19 +1177,49 @@ async function main(): Promise<void> {
       parseTestConnectionPayload,
     );
     state.codexTesting = false;
+    if (destroyed) return;
 
-    if (outcome.ok) {
-      setCodexFeedback(
-        {
-          tone: outcome.data.ok ? "ok" : "err",
-          text: outcome.data.message,
-        },
-        outcome.data.ok ? FEEDBACK_AUTO_DISMISS_MS : undefined,
-      );
-    } else {
-      setCodexFeedback({ tone: "err", text: outcome.error });
+    if (state.codexFeedback === pendingFeedback) {
+      if (outcome.ok) {
+        setCodexFeedback(
+          {
+            tone: outcome.data.ok ? "ok" : "err",
+            text: outcome.data.message,
+          },
+          outcome.data.ok ? FEEDBACK_AUTO_DISMISS_MS : undefined,
+        );
+      } else {
+        setCodexFeedback({ tone: "err", text: outcome.error });
+      }
     }
     settingsView.update(state);
+
+    if (
+      !outcome.ok ||
+      state.sidecarStatus === "session_expired" ||
+      !shouldApplyRefresh(startEpoch, state.snapshotEpoch, isWriteInFlight())
+    ) {
+      return;
+    }
+
+    // Invalidate any older in-flight poll that started before test_connection persisted quota.
+    state.snapshotEpoch += 1;
+    const refreshEpoch = state.snapshotEpoch;
+    const snapOutcome = await callTool("get_settings", {}, parseSettingsSnapshot);
+    lastPollCompletedAt = Date.now();
+    if (destroyed || !shouldApplyRefresh(refreshEpoch, state.snapshotEpoch, isWriteInFlight())) {
+      return;
+    }
+
+    if (snapOutcome.ok) {
+      recordSidecarSuccess();
+      applySnapshot(snapOutcome.data);
+    } else {
+      recordSidecarFailure(snapOutcome);
+      state.unhealthyStreak = Math.min(state.unhealthyStreak + 1, UNHEALTHY_BACKOFF_MS.length);
+      renderAll();
+    }
+    scheduleNextPoll();
   }
 
   async function handleDisconnectCodex(): Promise<void> {
@@ -1399,6 +1432,7 @@ async function main(): Promise<void> {
   function scheduleNextPoll(): void {
     clearPollTimer();
     if (
+      destroyed ||
       !state.connected ||
       state.standalone ||
       document.hidden ||
@@ -1460,6 +1494,7 @@ async function main(): Promise<void> {
     if (event.persisted) {
       return;
     }
+    destroyed = true;
     upgradePoller.destroy();
     keyFeedbackTimer.cancel();
     codexFeedbackTimer.cancel();

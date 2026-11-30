@@ -1,7 +1,11 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+#[cfg(feature = "sqlite")]
+use companion_core::codex_quota::CodexQuotaStore;
 use companion_core::{ApiKey, Config, CoreError, GeminiCredentials, UsageRange, UsageSummary};
+#[cfg(feature = "sqlite")]
+use companion_providers::CodexQuotaPublisher;
 use companion_providers::{CodexAuth, CodexProvider, GeminiProvider, ProviderAdapter};
 
 use crate::server::{CompanionUiServer, LoadedCodexAuth};
@@ -191,7 +195,66 @@ impl CompanionUiServer {
                     }
                 };
 
-                let payload = match provider.health_check().await {
+                #[cfg(feature = "sqlite")]
+                let (provider, mut quota_rx) = {
+                    let (quota_tx, quota_rx) = tokio::sync::mpsc::channel(4);
+                    #[allow(unused_mut)]
+                    let mut provider =
+                        provider.with_quota_publisher(CodexQuotaPublisher::new(quota_tx));
+                    #[cfg(all(test, debug_assertions))]
+                    if self.options.trust_loopback_codex_quota_fixture {
+                        provider = provider.with_quota_loopback_fixture(true);
+                    }
+                    (provider, quota_rx)
+                };
+
+                let health_result = provider.health_check().await;
+                drop(provider);
+
+                #[cfg(feature = "sqlite")]
+                {
+                    let mut latest_observation = None;
+                    while let Ok(observation) = quota_rx.try_recv() {
+                        latest_observation = Some(observation);
+                    }
+                    if let Some(observation) = latest_observation
+                        && !self.codex_auth.is_login_pending().await
+                    {
+                        let auth_store = Arc::clone(&self.auth_store);
+                        let cfg_for_quota = cfg.clone();
+                        match tokio::task::spawn_blocking(move || -> Result<(), CoreError> {
+                            let Some(current) = auth_store.load_codex()? else {
+                                return Ok(());
+                            };
+                            if current.quota_binding != Some(observation.binding)
+                                || current.validate().is_err()
+                            {
+                                return Ok(());
+                            }
+                            let usage_dir = cfg_for_quota.effective_usage_dir()?;
+                            CodexQuotaStore::new(usage_dir)?
+                                .record_probe(observation.binding, &observation.limits)
+                        })
+                        .await
+                        {
+                            Ok(Ok(())) => {}
+                            Ok(Err(err)) => {
+                                tracing::debug!(
+                                    error = %err,
+                                    "Codex quota observation from health check not cached"
+                                );
+                            }
+                            Err(err) => {
+                                tracing::warn!(
+                                    error = %err,
+                                    "Codex quota persistence task failed"
+                                );
+                            }
+                        }
+                    }
+                }
+
+                let payload = match health_result {
                     Ok(()) => TestConnectionPayload {
                         ok: true,
                         message: "Connected \u{00b7} OpenAI Codex".to_string(),
