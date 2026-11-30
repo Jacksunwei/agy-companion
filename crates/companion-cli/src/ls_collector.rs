@@ -10,10 +10,10 @@ use companion_core::{
     LsSyncWatermark, MAX_RECENT_CALLS, MAX_SESSION_MODELS, ModelSessionStats, ObservedModel,
     RecentCallSnapshot, SqliteUsageSink, StaticPlaceholderMapping, StatsSnapshot,
     SubagentModelStats, TelemetrySource, UpstreamModelCatalog, UsageEvent, UsageStatsSnapshot,
-    canonicalize_project_path, fallback_agy_worktree_project_name, is_agy_worktree_path,
-    lookup_static_placeholder, normalize_placeholder_enum_key, normalize_utc_timestamp,
-    placeholder_numeric_alias, sanitize_conversation_id, sanitize_model_display_name,
-    sanitize_project_path, sanitize_response_id,
+    canonicalize_project_path, fallback_agy_worktree_project_name, format_agy_project_key,
+    is_agy_worktree_path, lookup_static_placeholder, normalize_placeholder_enum_key,
+    normalize_utc_timestamp, placeholder_numeric_alias, sanitize_conversation_id,
+    sanitize_model_display_name, sanitize_project_path, sanitize_response_id,
 };
 use companion_providers::{
     LsClient, LsError, LsGeneratorMetadata, LsModelConfig, LsModelUsage, LsStepMetadata,
@@ -63,6 +63,7 @@ pub struct LsCollectorConfig {
     pub watermark_retention_days: i64,
     pub max_monitor_descendants: usize,
     pub boot_new_cascade_grace_secs: i64,
+    pub agy_summaries_db: Option<PathBuf>,
 }
 
 impl Default for LsCollectorConfig {
@@ -81,6 +82,7 @@ impl Default for LsCollectorConfig {
             watermark_retention_days: DEFAULT_WATERMARK_RETENTION_DAYS,
             max_monitor_descendants: DEFAULT_MAX_MONITOR_DESCENDANTS,
             boot_new_cascade_grace_secs: DEFAULT_BOOT_NEW_CASCADE_GRACE_SECS,
+            agy_summaries_db: None,
         }
     }
 }
@@ -944,6 +946,43 @@ pub(crate) fn resolve_project_for_cascade(
     repo_roots_by_computed_name: &HashMap<String, String>,
 ) -> Option<String> {
     let summary = summaries.get(cascade_id)?;
+
+    // 1. Authoritative Antigravity project_id on this trajectory.
+    if let Some(agy_key) = summary
+        .trajectory_metadata
+        .as_ref()
+        .and_then(|meta| meta.project_id.as_deref())
+        .and_then(format_agy_project_key)
+    {
+        return Some(agy_key);
+    }
+
+    // 2. Inherit authoritative Antigravity project_id from root/parent ancestor summary.
+    if let Some(meta) = summary.trajectory_metadata.as_ref() {
+        let ancestor_ids = [
+            meta.root_conversation_id
+                .as_deref()
+                .and_then(sanitize_conversation_id),
+            meta.parent_conversation_id
+                .as_deref()
+                .and_then(sanitize_conversation_id),
+        ];
+        for ancestor_id in ancestor_ids.into_iter().flatten() {
+            if ancestor_id == cascade_id {
+                continue;
+            }
+            if let Some(agy_key) = summaries
+                .get(&ancestor_id)
+                .and_then(|ancestor| ancestor.trajectory_metadata.as_ref())
+                .and_then(|ancestor_meta| ancestor_meta.project_id.as_deref())
+                .and_then(format_agy_project_key)
+            {
+                return Some(agy_key);
+            }
+        }
+    }
+
+    // 3. Fallback: git-repo-root canonicalization / computedName for older LS or missing projectId.
     let own = resolve_project_from_summary(summary);
     if let Some(ref own_path) = own
         && !is_agy_worktree_path(own_path)
@@ -2008,7 +2047,10 @@ pub fn spawn_ls_collector_from_env_with_catalog(
         Ok(Some(client)) => Some(spawn_ls_collector_with_catalog(
             client,
             sqlite_sink,
-            LsCollectorConfig::default(),
+            LsCollectorConfig {
+                agy_summaries_db: companion_core::default_agy_summaries_db(),
+                ..LsCollectorConfig::default()
+            },
             upstream_catalog,
             shutdown_rx,
         )),
@@ -2081,6 +2123,24 @@ pub fn spawn_ls_collector_with_catalog(
         .to_rfc3339_opts(SecondsFormat::Secs, true);
     if let Err(err) = sqlite_sink.prune_stale_watermarks(&cutoff) {
         tracing::debug!(error = %err, "failed to prune stale LS watermarks at startup");
+    }
+
+    if holds_writer_lock && let Some(ref summaries_db) = config.agy_summaries_db {
+        match sqlite_sink.backfill_agy_projects_from_summaries_db(summaries_db) {
+            Ok(updated) if updated > 0 => {
+                tracing::info!(
+                    updated,
+                    "backfilled historical Antigravity projects from conversation_summaries.db"
+                );
+            }
+            Ok(_) => {}
+            Err(err) => {
+                tracing::debug!(
+                    error = %err,
+                    "failed to backfill Antigravity projects from conversation_summaries.db"
+                );
+            }
+        }
     }
 
     let inner = Arc::new(LsCollectorInner {
@@ -4052,6 +4112,7 @@ mod tests {
                     parent_conversation_id: Some("conv-root-001".to_string()),
                     root_conversation_id: Some("conv-root-001".to_string()),
                     nesting_depth: 1,
+                    project_id: None,
                 }),
                 ..Default::default()
             }),
@@ -4194,6 +4255,7 @@ mod tests {
                 parent_conversation_id: Some("conv-root-split".to_string()),
                 root_conversation_id: Some("conv-root-split".to_string()),
                 nesting_depth: 1,
+                project_id: None,
             }),
             ..Default::default()
         };
@@ -7300,6 +7362,7 @@ mod tests {
                 parent_conversation_id: Some("conv-root-01".to_string()),
                 root_conversation_id: Some("conv-root-01".to_string()),
                 nesting_depth: 1,
+                project_id: None,
             }),
             workspaces: Vec::new(),
             ..Default::default()
@@ -7413,6 +7476,7 @@ mod tests {
                 parent_conversation_id: Some("conv-main-01".to_string()),
                 root_conversation_id: Some("conv-main-01".to_string()),
                 nesting_depth: 1,
+                project_id: None,
             }),
             workspaces: vec![LsWorkspace {
                 workspace_folder_absolute_uri: Some(
@@ -7553,5 +7617,125 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[test]
+    fn resolve_project_for_cascade_prefers_agy_project_id_and_inherits_from_root() {
+        use companion_providers::{LsTrajectoryMetadata, LsWorkspace};
+
+        let mut summaries = HashMap::new();
+        let repo_roots = HashMap::new();
+
+        // 1. Root has both project_id and workspace path -> project_id wins.
+        summaries.insert(
+            "conv-agy-root".to_string(),
+            LsTrajectorySummary {
+                trajectory_id: Some("traj-agy-root".to_string()),
+                trajectory_metadata: Some(LsTrajectoryMetadata {
+                    parent_conversation_id: None,
+                    root_conversation_id: None,
+                    nesting_depth: 0,
+                    project_id: Some("proj-acme-web".to_string()),
+                }),
+                workspaces: vec![LsWorkspace {
+                    workspace_folder_absolute_uri: Some("file:///workspace/acme-web".to_string()),
+                    git_root_absolute_uri: None,
+                    repository: None,
+                }],
+                ..Default::default()
+            },
+        );
+
+        // 2. Subagent has no own project_id, has its own workspace path -> inherits root's project_id.
+        summaries.insert(
+            "conv-agy-sub".to_string(),
+            LsTrajectorySummary {
+                trajectory_id: Some("traj-agy-sub".to_string()),
+                trajectory_metadata: Some(LsTrajectoryMetadata {
+                    parent_conversation_id: Some("conv-agy-root".to_string()),
+                    root_conversation_id: Some("conv-agy-root".to_string()),
+                    nesting_depth: 1,
+                    project_id: None,
+                }),
+                workspaces: vec![LsWorkspace {
+                    workspace_folder_absolute_uri: Some(
+                        "file:///workspace/other-subagent-dir".to_string(),
+                    ),
+                    git_root_absolute_uri: None,
+                    repository: None,
+                }],
+                ..Default::default()
+            },
+        );
+
+        // 3. Legacy summary without project_id falls back to workspace path.
+        summaries.insert(
+            "conv-legacy-01".to_string(),
+            LsTrajectorySummary {
+                trajectory_id: Some("traj-legacy".to_string()),
+                trajectory_metadata: None,
+                workspaces: vec![LsWorkspace {
+                    workspace_folder_absolute_uri: Some("file:///workspace/cli-repo".to_string()),
+                    git_root_absolute_uri: None,
+                    repository: None,
+                }],
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(
+            resolve_project_for_cascade("conv-agy-root", &summaries, &repo_roots).as_deref(),
+            Some("agy:proj-acme-web")
+        );
+        assert_eq!(
+            resolve_project_for_cascade("conv-agy-sub", &summaries, &repo_roots).as_deref(),
+            Some("agy:proj-acme-web")
+        );
+        assert_eq!(
+            resolve_project_for_cascade("conv-legacy-01", &summaries, &repo_roots).as_deref(),
+            Some("/workspace/cli-repo")
+        );
+    }
+
+    #[tokio::test]
+    async fn spawn_ls_collector_fails_open_when_agy_summaries_db_is_missing() {
+        let tmp = TempDir::new().expect("tmp");
+        let usage_dir = tmp.path().join("usage");
+        let sink = Arc::new(SqliteUsageSink::new(usage_dir).expect("sink"));
+
+        let mut legacy = UsageEvent::from_gemini(
+            "gemini-4-carbon",
+            &companion_core::GeminiUsageMetadata {
+                prompt_token_count: 100,
+                candidates_token_count: 50,
+                cached_content_token_count: 0,
+                thoughts_token_count: 0,
+            },
+            120,
+        );
+        legacy.conversation_id = Some("conv_startup_bf".to_string());
+        legacy.project = Some("/workspace/acme-web".to_string());
+        sink.record_checked(&legacy).expect("seed legacy row");
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        drop(listener);
+        let client = LsClient::new(
+            LsEndpoint::parse(&format!("127.0.0.1:{port}")).expect("ep"),
+            CsrfToken::parse(TEST_CSRF).expect("csrf"),
+        )
+        .expect("client");
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let cfg = LsCollectorConfig {
+            agy_summaries_db: Some(tmp.path().join("missing_conversation_summaries.db")),
+            ..LsCollectorConfig::default()
+        };
+        let handle = spawn_ls_collector(client, Arc::clone(&sink), cfg, shutdown_rx);
+        let _ = shutdown_tx.send(true);
+        drop(handle);
+
+        let all = sink.read_all_events().expect("read all");
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].project.as_deref(), Some("/workspace/acme-web"));
     }
 }

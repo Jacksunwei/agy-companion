@@ -11,7 +11,7 @@ use super::sqlite::{
 };
 use super::{
     USAGE_DB_FILENAME, UsageBreakdownRow, UsageBucket, UsageProjectModelRow, UsageRange,
-    UsageSummary,
+    UsageSummary, is_agy_project_key,
 };
 use crate::config::CoreError;
 use crate::fs_safe;
@@ -47,13 +47,30 @@ fn until_utc_at(now: DateTime<Utc>) -> String {
 }
 
 pub fn query_usage_summary(usage_dir: &Path, range: UsageRange) -> Result<UsageSummary, CoreError> {
-    query_usage_summary_at(usage_dir, range, Utc::now())
+    query_usage_summary_with_projects_dir(usage_dir, range, Utc::now(), None)
+}
+
+pub fn query_usage_summary_now_with_projects_dir(
+    usage_dir: &Path,
+    range: UsageRange,
+    agy_projects_dir: Option<&Path>,
+) -> Result<UsageSummary, CoreError> {
+    query_usage_summary_with_projects_dir(usage_dir, range, Utc::now(), agy_projects_dir)
 }
 
 pub fn query_usage_summary_at(
     usage_dir: &Path,
     range: UsageRange,
     now: DateTime<Utc>,
+) -> Result<UsageSummary, CoreError> {
+    query_usage_summary_with_projects_dir(usage_dir, range, now, None)
+}
+
+pub fn query_usage_summary_with_projects_dir(
+    usage_dir: &Path,
+    range: UsageRange,
+    now: DateTime<Utc>,
+    agy_projects_dir: Option<&Path>,
 ) -> Result<UsageSummary, CoreError> {
     if fs_safe::inspect_existing_dir(usage_dir)?.is_none() {
         return Ok(UsageSummary::empty_at(range, now));
@@ -88,7 +105,20 @@ pub fn query_usage_summary_at(
     let by_model = query_by_model(&db_path, &conn, &since_utc, &until_utc)?;
     let by_provider = query_by_provider(&db_path, &conn, &since_utc, &until_utc)?;
     let has_project_col = version >= 4;
-    let by_project = query_by_project(&db_path, &conn, &since_utc, &until_utc, has_project_col)?;
+    let mut by_project =
+        query_by_project(&db_path, &conn, &since_utc, &until_utc, has_project_col)?;
+    if let Some(projects_dir) = agy_projects_dir
+        && by_project.iter().any(|row| is_agy_project_key(&row.key))
+    {
+        let names = super::agy_projects::load_agy_project_names(projects_dir);
+        for row in &mut by_project {
+            if is_agy_project_key(&row.key)
+                && let Some(display_name) = names.get(&row.key)
+            {
+                row.project_display_name = Some(display_name.clone());
+            }
+        }
+    }
     let by_project_models =
         query_by_project_models(&db_path, &conn, &since_utc, &until_utc, has_project_col)?;
 
@@ -248,6 +278,7 @@ fn query_by_model(
                 provider: row.get(1)?,
                 source: Some(row.get(2)?),
                 model_display_name: row.get(9)?,
+                project_display_name: None,
                 model_count: None,
                 requests: sqlite_i64_to_u64(row.get(3)?),
                 input_tokens: sqlite_i64_to_u64(row.get(4)?),
@@ -295,6 +326,7 @@ fn query_by_provider(
                 provider,
                 source: None,
                 model_display_name: None,
+                project_display_name: None,
                 model_count: Some(sqlite_i64_to_u64(row.get(1)?)),
                 requests: sqlite_i64_to_u64(row.get(2)?),
                 input_tokens: sqlite_i64_to_u64(row.get(3)?),
@@ -347,6 +379,7 @@ fn query_by_project(
                 provider: String::new(),
                 source: None,
                 model_display_name: None,
+                project_display_name: None,
                 model_count: Some(sqlite_i64_to_u64(row.get(1)?)),
                 requests: sqlite_i64_to_u64(row.get(2)?),
                 input_tokens: sqlite_i64_to_u64(row.get(3)?),
@@ -1254,5 +1287,129 @@ mod tests {
                 && r.model == "gemini-4-neon"
                 && r.input_tokens == 500
         }));
+    }
+
+    #[test]
+    fn query_usage_summary_with_projects_dir_enriches_agy_display_names() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let usage_dir = dir.path().join("usage");
+        let projects_dir = dir.path().join("projects");
+        std::fs::create_dir_all(&projects_dir).expect("mkdir projects");
+        std::fs::write(
+            projects_dir.join("proj-acme-web.json"),
+            r#"{"id":"proj-acme-web","name":"acme-web"}"#,
+        )
+        .expect("write web json");
+        std::fs::write(
+            projects_dir.join("proj-acme-cloud.json"),
+            r#"{"id":"proj-acme-cloud","name":"acme-org/cloud-app"}"#,
+        )
+        .expect("write cloud json");
+
+        let sink = SqliteUsageSink::new(usage_dir.clone()).expect("sink");
+        let now = DateTime::parse_from_rfc3339("2026-05-15T12:00:00Z")
+            .expect("now")
+            .with_timezone(&Utc);
+
+        let mut e1 = make_event(
+            "2026-05-15T10:00:00Z",
+            "req-web",
+            "gemini",
+            "proxy",
+            "gemini-4-carbon",
+            2000,
+            1000,
+            400,
+            50,
+            200,
+        );
+        e1.project = Some("agy:proj-acme-web".to_string());
+        let mut e2 = make_event(
+            "2026-05-15T10:05:00Z",
+            "req-cloud",
+            "antigravity",
+            "builtin",
+            "gemini-3.8-pro",
+            1000,
+            400,
+            200,
+            20,
+            150,
+        );
+        e2.project = Some("agy:proj-acme-cloud".to_string());
+        let mut e3 = make_event(
+            "2026-05-15T10:10:00Z",
+            "req-deleted",
+            "gemini",
+            "proxy",
+            "gemini-4-neon",
+            500,
+            100,
+            100,
+            10,
+            100,
+        );
+        e3.project = Some("agy:proj-deleted".to_string());
+        let mut e4 = make_event(
+            "2026-05-15T10:15:00Z",
+            "req-path",
+            "gemini",
+            "proxy",
+            "gemini-4-neon",
+            300,
+            50,
+            50,
+            5,
+            80,
+        );
+        e4.project = Some("/workspace/cli-repo".to_string());
+        let e5 = make_event(
+            "2026-05-15T10:20:00Z",
+            "req-none",
+            "gemini",
+            "proxy",
+            "gemini-4-neon",
+            100,
+            0,
+            20,
+            0,
+            50,
+        );
+
+        sink.record_batch_checked(&[e1, e2, e3, e4, e5], None)
+            .expect("record events");
+
+        // Enriched query resolves agy: project display names from projects_dir.
+        let enriched = query_usage_summary_with_projects_dir(
+            &usage_dir,
+            UsageRange::Days7,
+            now,
+            Some(&projects_dir),
+        )
+        .expect("enriched summary");
+        let name_for = |key: &str| {
+            enriched
+                .by_project
+                .iter()
+                .find(|r| r.key == key)
+                .expect("project row")
+                .project_display_name
+                .as_deref()
+        };
+        assert_eq!(name_for("agy:proj-acme-web"), Some("acme-web"));
+        assert_eq!(name_for("agy:proj-acme-cloud"), Some("acme-org/cloud-app"));
+        assert_eq!(name_for("agy:proj-deleted"), None);
+        assert_eq!(name_for("/workspace/cli-repo"), None);
+        assert_eq!(name_for(""), None);
+
+        // Hermetic default query_usage_summary_at passes None -> project_display_name stays None.
+        let hermetic =
+            query_usage_summary_at(&usage_dir, UsageRange::Days7, now).expect("hermetic summary");
+        assert!(
+            hermetic
+                .by_project
+                .iter()
+                .all(|r| r.project_display_name.is_none())
+        );
     }
 }

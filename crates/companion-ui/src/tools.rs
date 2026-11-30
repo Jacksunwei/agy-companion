@@ -308,15 +308,20 @@ impl CompanionUiServer {
 
     pub async fn get_usage_summary(&self, range: UsageRange) -> Result<UsageSummary, String> {
         let cfg = self.load_config_blocking().await?;
+        let agy_projects_dir = self.options.agy_projects_dir.clone();
         let outcome = tokio::task::spawn_blocking(move || -> Result<UsageSummary, CoreError> {
             let usage_dir = cfg.effective_usage_dir()?;
             #[cfg(feature = "sqlite")]
             {
-                companion_core::usage::query_usage_summary(&usage_dir, range)
+                companion_core::usage::query_usage_summary_now_with_projects_dir(
+                    &usage_dir,
+                    range,
+                    agy_projects_dir.as_deref(),
+                )
             }
             #[cfg(not(feature = "sqlite"))]
             {
-                let _ = usage_dir;
+                let _ = (usage_dir, agy_projects_dir);
                 Ok(UsageSummary::empty(range))
             }
         })

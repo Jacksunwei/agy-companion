@@ -19,6 +19,7 @@ import {
   DEFAULT_CODEX_MODEL_PRESETS,
   DEFAULT_MODEL_PRESETS,
   type AppState,
+  type UsageBreakdownRow,
   type UsageGroup,
   type UsageRange,
   type UsageUnit,
@@ -91,25 +92,53 @@ function splitProjectSegments(normalizedPath: string): { basename: string; paren
   return { basename, parent };
 }
 
-function buildProjectLabelMap(keys: ReadonlyArray<string>): Map<string, ProjectDisplayLabel> {
-  const uniqueNonEmpty = new Set<string>();
+const AGY_PROJECT_KEY_PREFIX = "agy:";
+
+function buildProjectLabelMap(
+  rows: ReadonlyArray<Pick<UsageBreakdownRow, "key" | "project_display_name">>,
+): Map<string, ProjectDisplayLabel> {
+  const uniqueFallbackPaths = new Set<string>();
   const basenameCounts = new Map<string, number>();
 
-  for (const key of keys) {
-    if (!key || uniqueNonEmpty.has(key)) continue;
-    uniqueNonEmpty.add(key);
+  for (const row of rows) {
+    const key = row.key;
+    const displayName = row.project_display_name?.trim() ?? "";
+    if (!key || displayName || key.startsWith(AGY_PROJECT_KEY_PREFIX) || uniqueFallbackPaths.has(key)) {
+      continue;
+    }
+    uniqueFallbackPaths.add(key);
     const { basename } = splitProjectSegments(key);
     basenameCounts.set(basename, (basenameCounts.get(basename) ?? 0) + 1);
   }
 
   const out = new Map<string, ProjectDisplayLabel>();
-  for (const key of keys) {
+  for (const row of rows) {
+    const key = row.key;
     if (out.has(key)) continue;
     if (key === "") {
       out.set(key, {
         label: "Unattributed",
         title: "Calls without workspace attribution",
         isUnattributed: true,
+      });
+      continue;
+    }
+    const displayName = row.project_display_name?.trim() ?? "";
+    const isAgyKey = key.startsWith(AGY_PROJECT_KEY_PREFIX);
+    if (displayName) {
+      out.set(key, {
+        label: displayName,
+        title: isAgyKey ? displayName : key,
+        isUnattributed: false,
+      });
+      continue;
+    }
+    if (isAgyKey) {
+      const stripped = key.slice(AGY_PROJECT_KEY_PREFIX.length) || key;
+      out.set(key, {
+        label: stripped,
+        title: stripped,
+        isUnattributed: false,
       });
       continue;
     }
@@ -553,7 +582,7 @@ export function buildUsageView(
   } else if (summary.by_project.length === 0) {
     bkList.append(el("div", "bk-meta", "No project attribution recorded for this range."));
   } else {
-    const labelMap = buildProjectLabelMap(summary.by_project.map((r) => r.key));
+    const labelMap = buildProjectLabelMap(summary.by_project);
     const rankedProjects = rankBreakdownRows(
       summary.by_project.map((row) => {
         const info = labelMap.get(row.key) ?? {

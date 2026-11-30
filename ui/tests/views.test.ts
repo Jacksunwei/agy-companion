@@ -2506,7 +2506,7 @@ describe("buildUsageView filters, states & breakdowns", () => {
     const base = loadUsage7d();
     const { actions } = makeActions();
 
-    // 1. Fixture in $ mode: acme-web -> acme-api -> Unattributed
+    // 1. Fixture in $ mode: acme-web -> acme-org/cloud-app (verbatim with `/`) -> Unattributed
     const usdHost = env.document.createElement("div");
     usdHost.append(
       buildUsageView(
@@ -2517,11 +2517,11 @@ describe("buildUsageView filters, states & breakdowns", () => {
     const usdNames = usdHost.querySelectorAll(".breakdown-list .bk-name");
     assert.deepEqual(
       usdNames.map((n) => n.textContent),
-      ["acme-web", "acme-api", "Unattributed"],
+      ["acme-web", "acme-org/cloud-app", "Unattributed"],
     );
     assert.deepEqual(
       usdNames.map((n) => n.title),
-      ["/workspace/acme-web", "/workspace/acme-api", "Calls without workspace attribution"],
+      ["acme-web", "acme-org/cloud-app", "Calls without workspace attribution"],
     );
     assert.equal(usdNames[0].className, "bk-name");
     assert.equal(usdNames[2].className, "bk-name is-muted");
@@ -2529,6 +2529,57 @@ describe("buildUsageView filters, states & breakdowns", () => {
     assert.ok(usdVals.every((v) => v.startsWith("\u2248 ") && v.includes("$")));
     const usdMetas = usdHost.querySelectorAll(".breakdown-list .bk-meta").map((m) => m.textContent);
     assert.equal(usdMetas[0], "1 call \u00b7 1 model \u00b7 75% cached \u00b7 avg 500ms");
+
+    // 1b. Antigravity project fallbacks: missing project_display_name strips `agy:` prefix,
+    //     and path-keyed row with explicit project_display_name keeps full path as title
+    const agyFallbackSummary: UsageSummary = {
+      ...base,
+      by_project: [
+        {
+          key: "agy:proj-deleted-uuid",
+          provider: "",
+          source: null,
+          project_display_name: null,
+          model_count: 1,
+          requests: 2,
+          input_tokens: 3_000,
+          cached_tokens: 0,
+          output_tokens: 300,
+          reasoning_tokens: 0,
+          avg_latency_ms: 200,
+        },
+        {
+          key: "/workspace/custom-local",
+          provider: "",
+          source: null,
+          project_display_name: "My Custom Workspace",
+          model_count: 1,
+          requests: 1,
+          input_tokens: 1_000,
+          cached_tokens: 0,
+          output_tokens: 100,
+          reasoning_tokens: 0,
+          avg_latency_ms: 150,
+        },
+      ],
+      by_project_models: [],
+    };
+    const agyFallbackHost = env.document.createElement("div");
+    agyFallbackHost.append(
+      buildUsageView(
+        makeState({ usageRange: "7d", usageUnit: "tok", usageGroup: "project", usageSummary: agyFallbackSummary }),
+        actions,
+      ) as unknown as FakeElement,
+    );
+    const agyFallbackNames = agyFallbackHost.querySelectorAll(".breakdown-list .bk-name");
+    assert.deepEqual(
+      agyFallbackNames.map((n) => n.textContent),
+      ["proj-deleted-uuid", "My Custom Workspace"],
+    );
+    assert.deepEqual(
+      agyFallbackNames.map((n) => n.title),
+      ["proj-deleted-uuid", "/workspace/custom-local"],
+    );
 
     // 2. Duplicate basenames disambiguated with parent/basename + cost-vs-token ranking + model_count null/0 omitted
     const disambigSummary: UsageSummary = {

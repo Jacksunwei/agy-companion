@@ -487,6 +487,8 @@ pub struct LsTrajectoryMetadata {
     pub root_conversation_id: Option<String>,
     #[serde(default, deserialize_with = "deserialize_i32_from_str_or_num")]
     pub nesting_depth: i32,
+    #[serde(default)]
+    pub project_id: Option<String>,
 }
 
 /// Strictly allowlisted repository metadata on `LsWorkspace` (`computedName` only;

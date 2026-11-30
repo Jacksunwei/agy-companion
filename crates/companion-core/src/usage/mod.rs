@@ -1,10 +1,19 @@
+pub mod agy_projects;
 #[cfg(feature = "sqlite")]
 pub mod query;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
 
 #[cfg(feature = "sqlite")]
-pub use query::{query_usage_summary, query_usage_summary_at};
+pub use agy_projects::load_conversation_agy_projects;
+pub use agy_projects::{
+    default_agy_projects_dir, default_agy_summaries_db, load_agy_project_names,
+};
+#[cfg(feature = "sqlite")]
+pub use query::{
+    query_usage_summary, query_usage_summary_at, query_usage_summary_now_with_projects_dir,
+    query_usage_summary_with_projects_dir,
+};
 #[cfg(feature = "sqlite")]
 pub use sqlite::SqliteUsageSink;
 
@@ -22,6 +31,35 @@ pub const MIN_CONVERSATION_ID_LEN: usize = 6;
 pub const MAX_CONVERSATION_ID_LEN: usize = 64;
 pub const MAX_MODEL_DISPLAY_NAME_LEN: usize = 128;
 pub const MAX_PROJECT_PATH_LEN: usize = 256;
+pub const AGY_PROJECT_PREFIX: &str = "agy:";
+pub const MAX_AGY_PROJECT_ID_LEN: usize = 128;
+
+fn is_valid_agy_project_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= MAX_AGY_PROJECT_ID_LEN
+        && !id.contains("..")
+        && id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+/// Returns `true` when `key` is a valid canonical `agy:<project_id>` key.
+pub fn is_agy_project_key(key: &str) -> bool {
+    key.strip_prefix(AGY_PROJECT_PREFIX)
+        .is_some_and(is_valid_agy_project_id)
+}
+
+/// Formats and validates a raw Antigravity `project_id` into a canonical `agy:<project_id>` key.
+///
+/// Trims outer whitespace and rejects empty values, `..`, control characters / NUL, characters
+/// outside `[A-Za-z0-9._-]`, and lengths over `MAX_AGY_PROJECT_ID_LEN` (128).
+pub fn format_agy_project_key(raw_id: &str) -> Option<String> {
+    let trimmed = raw_id.trim();
+    if !is_valid_agy_project_id(trimmed) {
+        return None;
+    }
+    Some(format!("{AGY_PROJECT_PREFIX}{trimmed}"))
+}
 
 /// Normalizes any valid RFC-3339 timestamp with a 4-digit UTC year (`0000..=9999`)
 /// to strict `YYYY-MM-DDTHH:MM:SSZ` format required by `WINDOW_FILTER_SQL`.
@@ -142,6 +180,9 @@ pub fn sanitize_project_path(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return None;
+    }
+    if let Some(rest) = trimmed.strip_prefix(AGY_PROJECT_PREFIX) {
+        return format_agy_project_key(rest);
     }
 
     let (decoded, was_file_uri) =
@@ -288,6 +329,9 @@ fn normalize_slash_path_stack(base: Option<&str>, target: &str) -> Option<String
 /// symlink, fails bounded reading, or does not reference `/.git/worktrees/`.
 pub fn canonicalize_project_path(raw: &str) -> Option<String> {
     let sanitized = sanitize_project_path(raw)?;
+    if is_agy_project_key(&sanitized) {
+        return Some(sanitized);
+    }
     let git_file = std::path::Path::new(&sanitized).join(".git");
     let Ok(Some((contents, _))) = crate::fs_safe::read_regular_file_utf8_bounded(
         &git_file,
@@ -636,6 +680,8 @@ pub struct UsageBreakdownRow {
     pub source: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model_display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_display_name: Option<String>,
     pub model_count: Option<u64>,
     pub requests: u64,
     pub input_tokens: u64,
@@ -1151,6 +1197,49 @@ mod tests {
             fallback_agy_worktree_project_name("/home/dev/acme-web"),
             None
         );
+    }
+
+    #[test]
+    fn agy_project_key_formatting_and_path_preservation() {
+        assert_eq!(
+            format_agy_project_key("  proj-acme_web.1  "),
+            Some("agy:proj-acme_web.1".to_string())
+        );
+        assert_eq!(
+            format_agy_project_key("default-cli-project"),
+            Some("agy:default-cli-project".to_string())
+        );
+        assert_eq!(format_agy_project_key(""), None);
+        assert_eq!(format_agy_project_key("   "), None);
+        assert_eq!(format_agy_project_key(".."), None);
+        assert_eq!(format_agy_project_key("foo..bar"), None);
+        assert_eq!(format_agy_project_key("foo/bar"), None);
+        assert_eq!(format_agy_project_key("foo bar"), None);
+        assert_eq!(format_agy_project_key("foo\0bar"), None);
+        assert_eq!(format_agy_project_key("foo\nbar"), None);
+        assert_eq!(format_agy_project_key(&"a".repeat(129)), None);
+        assert_eq!(
+            format_agy_project_key(&"a".repeat(128)),
+            Some(format!("agy:{}", "a".repeat(128)))
+        );
+
+        assert!(is_agy_project_key("agy:proj-acme-web"));
+        assert!(!is_agy_project_key("agy:"));
+        assert!(!is_agy_project_key("agy:../escape"));
+        assert!(!is_agy_project_key("/workspace/acme-web"));
+
+        // sanitize_project_path and canonicalize_project_path preserve valid agy: keys verbatim
+        // and reject malformed agy: keys.
+        assert_eq!(
+            sanitize_project_path("  agy:proj-acme-web  "),
+            Some("agy:proj-acme-web".to_string())
+        );
+        assert_eq!(
+            canonicalize_project_path("agy:proj-acme-web"),
+            Some("agy:proj-acme-web".to_string())
+        );
+        assert_eq!(sanitize_project_path("agy:../bad"), None);
+        assert_eq!(canonicalize_project_path("agy:"), None);
     }
 
     #[test]
