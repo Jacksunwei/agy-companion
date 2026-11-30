@@ -886,10 +886,19 @@ class CheckRunner:
         if not cargo_bin:
             self.fail(f"{tag} Rust clippy: cargo not found on PATH")
             return
-        if self.run_stream([cargo_bin, "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"]) == 0:
-            self.pass_(f"{tag} Rust clippy: --workspace --all-targets -D warnings passed")
-        else:
+        debug_ok = (
+            self.run_stream([cargo_bin, "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"]) == 0
+        )
+        release_ok = (
+            self.run_stream([cargo_bin, "clippy", "--workspace", "--lib", "--bins", "--release", "--", "-D", "warnings"])
+            == 0
+        )
+        if debug_ok and release_ok:
+            self.pass_(f"{tag} Rust clippy: debug --all-targets and release --lib --bins -D warnings passed")
+        elif not debug_ok:
             self.fail(f"{tag} Rust clippy: cargo clippy --workspace --all-targets -- -D warnings failed")
+        else:
+            self.fail(f"{tag} Rust clippy: cargo clippy --workspace --lib --bins --release -- -D warnings failed")
 
     def check_rust_tests(self, tag: str) -> None:
         cargo_bin = self.tool("cargo")

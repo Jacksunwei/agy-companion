@@ -692,7 +692,7 @@ impl HttpVersionFetcher {
         github_api_url: String,
         github_web_url: String,
     ) -> Result<Self, String> {
-        let mut builder = reqwest::Client::builder()
+        let builder = reqwest::Client::builder()
             .pool_max_idle_per_host(0)
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(REGISTRY_CONNECT_TIMEOUT)
@@ -700,12 +700,14 @@ impl HttpVersionFetcher {
             .user_agent(user_agent);
 
         #[cfg(debug_assertions)]
-        if [&npm_url, &pypi_url, &github_api_url, &github_web_url]
+        let builder = if [&npm_url, &pypi_url, &github_api_url, &github_web_url]
             .iter()
             .any(|u| is_loopback_http_url(u))
         {
-            builder = builder.no_proxy();
-        }
+            builder.no_proxy()
+        } else {
+            builder
+        };
 
         let client = builder
             .build()
