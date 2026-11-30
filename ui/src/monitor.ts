@@ -24,6 +24,7 @@ import {
   DEFAULT_CODEX_MODEL_PRESETS,
   DEFAULT_MODEL_PRESETS,
   type AppState,
+  type ModelSessionStats,
 } from "./types.ts";
 
 export const CALL_PILL_PITCH_PX = 11;
@@ -248,8 +249,45 @@ export function buildMonitorView(
   ];
   const recentCalls = stats?.recent_calls ?? [];
   const byModel = stats?.by_model ?? [];
+  const isSubagentFocused =
+    byModel.length > 0 &&
+    byModel.every(
+      (r) => r.subagent != null && safeNonNeg(r.subagent.requests) >= safeNonNeg(r.requests),
+    );
+  const card1Models: ModelSessionStats[] = isSubagentFocused
+    ? byModel
+    : byModel.flatMap((row) => {
+        const sub = row.subagent;
+        if (!sub) return [row];
+        const mainRequests = Math.max(0, safeNonNeg(row.requests) - safeNonNeg(sub.requests));
+        if (mainRequests === 0) return [];
+        const mainInput = Math.max(0, safeNonNeg(row.input_tokens) - safeNonNeg(sub.input_tokens));
+        const mainCached = Math.min(
+          mainInput,
+          Math.max(0, safeNonNeg(row.cached_tokens) - safeNonNeg(sub.cached_tokens)),
+        );
+        const mainOutput = Math.max(
+          0,
+          safeNonNeg(row.output_tokens) - safeNonNeg(sub.output_tokens),
+        );
+        const mainReasoning = Math.max(
+          0,
+          safeNonNeg(row.reasoning_tokens) - safeNonNeg(sub.reasoning_tokens),
+        );
+        return [
+          {
+            ...row,
+            requests: mainRequests,
+            input_tokens: mainInput,
+            cached_tokens: mainCached,
+            output_tokens: mainOutput,
+            reasoning_tokens: mainReasoning,
+            subagent: null,
+          },
+        ];
+      });
   const latest = recentCalls.length > 0 ? recentCalls[recentCalls.length - 1] : null;
-  const topModel = byModel.length > 0 ? byModel[0] : null;
+  const topModel = card1Models[0] ?? byModel[0] ?? null;
 
   // 1. Live Session Card
   const card = el("section", "card");
@@ -275,10 +313,15 @@ export function buildMonitorView(
     el("span", badgeClass, providerBadgeText),
     el("h2", "mon-model-name", activeModelLabel),
   );
+  const hdrMeta = el("span", "mon-hdr-meta");
+  hdrMeta.append(el("span", "mon-scope-pill", isSubagentFocused ? "Sub-agent" : "Main"));
   const latestTime = latest ? formatTimeHHMM(latest.timestamp_ms) : "";
   if (latestTime) {
-    mHdr.append(el("span", "mon-time mono num", latestTime));
+    const sep = el("span", "mon-meta-sep", "\u00b7");
+    sep.setAttribute("aria-hidden", "true");
+    hdrMeta.append(sep, el("span", "mon-time mono num", latestTime));
   }
+  mHdr.append(hdrMeta);
   card.append(mHdr);
 
   // Latest prompt context & cache breakdown bar
@@ -557,26 +600,33 @@ export function buildMonitorView(
   addTile("Output", formatCompactTokens(usage.output_tokens), thinkSub);
   card.append(tiles);
 
-  // Session list price summary bar
+  // Session list price summary bar (scoped to Card 1: Main session or focused Sub-agent)
+  const card1Costs = estimateSessionSummary(card1Models);
   const sessionCosts = estimateSessionSummary(byModel);
   const costFoot = el("div", "cost-foot");
   const costHdr = el("div", "cost-foot-hdr");
   costHdr.append(
-    el("span", null, "This session \u00b7 est. list price"),
+    el(
+      "span",
+      null,
+      isSubagentFocused
+        ? "Sub-agent \u00b7 est. list price"
+        : "Main session \u00b7 est. list price",
+    ),
     el(
       "span",
       "cost-foot-val num",
-      sessionCosts.hasPricedModels ? formatUsd(sessionCosts.totalUsd) : "\u2014",
+      card1Costs.hasPricedModels ? formatUsd(card1Costs.totalUsd) : "\u2014",
     ),
   );
   const costBar = el("div", "prop-bar");
   const cCache = el("div", "prop-seg seg-cache");
   const cNew = el("div", "prop-seg seg-new");
   const cOut = el("div", "prop-seg seg-out");
-  if (sessionCosts.hasPricedModels && sessionCosts.totalUsd > 0) {
-    setSegmentWidth(cCache, sessionCosts.cachedReadUsd, sessionCosts.totalUsd);
-    setSegmentWidth(cNew, sessionCosts.newInputUsd, sessionCosts.totalUsd);
-    setSegmentWidth(cOut, sessionCosts.outputUsd, sessionCosts.totalUsd);
+  if (card1Costs.hasPricedModels && card1Costs.totalUsd > 0) {
+    setSegmentWidth(cCache, card1Costs.cachedReadUsd, card1Costs.totalUsd);
+    setSegmentWidth(cNew, card1Costs.newInputUsd, card1Costs.totalUsd);
+    setSegmentWidth(cOut, card1Costs.outputUsd, card1Costs.totalUsd);
   } else {
     const totalNewIn = Math.max(0, usage.prompt_tokens - usage.cached_tokens);
     const totalTok = usage.cached_tokens + totalNewIn + usage.output_tokens;
@@ -589,7 +639,7 @@ export function buildMonitorView(
   card.append(costFoot);
   frag.append(card);
 
-  // 2. Usage by model card (current session)
+  // 2. Overall usage by model card (Main + Sub-agents)
   if (byModel.length > 0) {
     const byModelCard = el("section", "card");
     const bmHdr = el("div", "sec-h");
@@ -607,11 +657,11 @@ export function buildMonitorView(
       subLeg.append(subDot, el("span", null, "Sub-agents"));
 
       bmLegend.append(mainLeg, subLeg);
-      bmHdr.append(el("h2", "sec-t", "Usage by model"), bmLegend);
+      bmHdr.append(el("h2", "sec-t", "Overall usage by model"), bmLegend);
     } else {
       bmHdr.append(
-        el("h2", "sec-t", "Usage by model"),
-        el("span", "sec-right sec-count", "this session"),
+        el("h2", "sec-t", "Overall usage by model"),
+        el("span", "sec-right sec-count", "overall session"),
       );
     }
     byModelCard.append(bmHdr);
@@ -761,6 +811,18 @@ export function buildMonitorView(
     }
 
     byModelCard.append(list);
+    if (hasAnySubagents && !isSubagentFocused) {
+      const overallFoot = el("div", "bk-overall-foot");
+      overallFoot.append(
+        el("span", null, "Overall session \u00b7 est. list price"),
+        el(
+          "span",
+          "cost-foot-val num",
+          sessionCosts.hasPricedModels ? formatUsd(sessionCosts.totalUsd) : "\u2014",
+        ),
+      );
+      byModelCard.append(overallFoot);
+    }
     frag.append(byModelCard);
   }
 
