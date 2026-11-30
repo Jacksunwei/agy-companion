@@ -1686,13 +1686,17 @@ async fn settings_only_projects_limits_for_the_active_trusted_codex_sign_in() {
     cfg.providers.codex.base_url = "https://example.com/codex".to_string();
     cfg.save_secure(&cfg_path).expect("save custom backend");
     assert!(get().await.get("codex_usage_limits").is_none());
-    cfg.providers.codex.base_url = default_backend;
-    cfg.save_secure(&cfg_path).expect("restore default backend");
+    cfg.providers.codex.base_url = format!("{default_backend}/");
+    cfg.save_secure(&cfg_path)
+        .expect("save default backend with trailing slash");
+    assert_eq!(get().await["codex_usage_limits"], expected);
 
     let expiry = creds.expires_at_ms;
     creds.expires_at_ms = 1;
-    auth_store.save_codex(&creds).expect("save expired sign-in");
-    assert!(get().await.get("codex_usage_limits").is_none());
+    auth_store
+        .save_codex(&creds)
+        .expect("save expired access token");
+    assert_eq!(get().await["codex_usage_limits"], expected);
     creds.expires_at_ms = expiry;
 
     let signed_out = server

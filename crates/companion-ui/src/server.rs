@@ -14,7 +14,9 @@ use companion_core::{
     curated_codex_model_presets, curated_model_presets,
 };
 #[cfg(feature = "sqlite")]
-use companion_core::{CODEX_AUTH_FILENAME, DEFAULT_CODEX_BASE_URL, inspect_auth_file_stamp};
+use companion_core::{CODEX_AUTH_FILENAME, inspect_auth_file_stamp};
+#[cfg(feature = "sqlite")]
+use companion_providers::CodexProvider;
 use companion_providers::{
     CodexAuthManager, DEFAULT_PROBE_TIMEOUT, LoopbackProxyClient, evaluate_health,
 };
@@ -192,14 +194,13 @@ impl CompanionUiServer {
         cfg: &Config,
         auth: Option<&LoadedCodexAuth>,
     ) -> Option<CodexRateLimitsSnapshot> {
-        if cfg.providers.codex.base_url != DEFAULT_CODEX_BASE_URL {
+        if !CodexProvider::uses_default_backend(&cfg.providers.codex.base_url) {
             return None;
         }
         let auth = auth?;
         let creds = auth.credentials.as_ref()?;
         let binding = creds.quota_binding?;
-        let now_ms = std::time::UNIX_EPOCH.elapsed().ok()?.as_millis();
-        if now_ms >= u128::from(creds.expires_at_ms) || creds.validate().is_err() {
+        if creds.validate().is_err() {
             return None;
         }
         let cfg = cfg.clone();

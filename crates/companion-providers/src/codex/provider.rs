@@ -117,6 +117,11 @@ impl fmt::Debug for CodexProvider {
 }
 
 impl CodexProvider {
+    /// Identify the default quota backend, allowing only trailing URL slashes.
+    pub fn uses_default_backend(base_url: &str) -> bool {
+        base_url.trim_end_matches('/') == DEFAULT_CODEX_BASE_URL
+    }
+
     /// Constructs a validated `CodexProvider` from [`CodexConfig`] and a [`CodexAuth`] handle.
     pub fn from_config(
         config: &CodexConfig,
@@ -160,7 +165,7 @@ impl CodexProvider {
         }
 
         let base_url = base_url.into();
-        let default_backend = base_url == DEFAULT_CODEX_BASE_URL;
+        let default_backend = Self::uses_default_backend(&base_url);
         let (base_url, normalized_base_url, responses_url) = normalize_codex_base_url(&base_url)?;
 
         let connect_timeout = timeout.min(Duration::from_secs(MAX_CONNECT_TIMEOUT_SECS));
@@ -1244,6 +1249,20 @@ mod tests {
             CodexProvider::new("https://chatgpt.com/backend-api/codex", auth.clone(), 0).is_err()
         );
         assert!(CodexProvider::new("http://127.0.0.1:9999/codex", auth.clone(), 30).is_ok());
+        let trusted = CodexProvider::new(format!("{DEFAULT_CODEX_BASE_URL}/"), auth.clone(), 30)
+            .expect("trailing slash normalizes to the default backend");
+        assert_eq!(trusted.normalized_base_url(), DEFAULT_CODEX_BASE_URL);
+        assert!(trusted.default_backend);
+        let same_host_other_path =
+            CodexProvider::new(format!("{DEFAULT_CODEX_BASE_URL}/other/"), auth.clone(), 30)
+                .expect("valid custom Codex backend");
+        assert!(!same_host_other_path.default_backend);
+        assert!(
+            CodexProvider::new(format!(" {DEFAULT_CODEX_BASE_URL}/"), auth.clone(), 30).is_err()
+        );
+        assert!(
+            CodexProvider::new(format!("{DEFAULT_CODEX_BASE_URL}/?other=1"), auth, 30).is_err()
+        );
 
         let (model, streaming) =
             parse_gemini_codex_path("/v1beta/models/gpt-6.2-sol:streamGenerateContent?alt=sse")

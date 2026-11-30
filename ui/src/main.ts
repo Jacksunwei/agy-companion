@@ -785,8 +785,6 @@ async function main(): Promise<void> {
       state.unhealthyStreak = Math.min(state.unhealthyStreak + 1, UNHEALTHY_BACKOFF_MS.length);
       if (!state.snapshot) {
         state.loadError = outcome.error;
-      } else {
-        clearCodexUsageLimits();
       }
       renderAll();
     }

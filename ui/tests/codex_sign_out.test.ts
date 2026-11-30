@@ -1,13 +1,29 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { registerHooks } from "node:module";
-import { test } from "node:test";
+import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { FakeEvent, installFakeDom } from "./fake_dom.ts";
 
-const mainUrl = new URL("../src/main.ts", import.meta.url).href;
+const base = JSON.parse(readFileSync(new URL("./fixtures/settings_snapshot_active.json", import.meta.url), "utf8"));
 
-test("confirmed Codex sign-out removes cached quota even when the response is lost", async (t) => {
+function snapshot(signedIn: boolean, usedPercent = 26): Response {
+  return Response.json({
+    ...base,
+    config: {
+      ...base.config,
+      providers: {
+        ...base.config.providers,
+        codex: { ...base.config.providers.codex, authenticated: signedIn },
+      },
+    },
+    codex_usage_limits: signedIn
+      ? { five_hour: { used_percent: usedPercent, observed_at_ms: Date.now() } }
+      : null,
+  });
+}
+
+async function mountCodexPanel(t: TestContext, respond: (path: string) => Response | Promise<Response>) {
   const env = installFakeDom();
   t.after(env.teardown);
   const hostEvents = env.document.createElement("div");
@@ -18,46 +34,21 @@ test("confirmed Codex sign-out removes cached quota even when the response is lo
   const root = env.document.createElement("div");
   root.id = "app";
   env.document.body.append(root);
+  t.mock.method(globalThis, "fetch", async (path: string) => respond(path));
 
-  const base = JSON.parse(readFileSync(new URL("./fixtures/settings_snapshot_active.json", import.meta.url), "utf8"));
-  const disconnect = Promise.withResolvers<Response>();
-  const staleRefresh = Promise.withResolvers<Response>();
-  let authenticated = true;
-  let settingsReads = 0;
-  const calls: string[] = [];
-  const snapshot = (signedIn: boolean) => Response.json({
-    ...base,
-    config: {
-      ...base.config,
-      providers: {
-        ...base.config.providers,
-        codex: { ...base.config.providers.codex, authenticated: signedIn },
-      },
-    },
-    codex_usage_limits: signedIn
-      ? { five_hour: { used_percent: 26, observed_at_ms: Date.now() } }
-      : null,
-  });
-  t.mock.method(globalThis, "fetch", async (path: string) => {
-    calls.push(path);
-    if (path === "/_api/disconnect_codex") return disconnect.promise;
-    assert.equal(path, "/_api/get_settings");
-    settingsReads += 1;
-    if (settingsReads === 2) return staleRefresh.promise;
-    return snapshot(authenticated);
-  });
-
-  // The production entry point mounts the real UI; Node does not render its stylesheet.
+  // The production entry point mounts a fresh panel; Node does not render its stylesheet.
+  const mainUrl = new URL("../src/main.ts", import.meta.url);
+  mainUrl.searchParams.set("case", t.name);
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
-      if (context.parentURL === mainUrl && specifier === "./style.css") {
+      if (context.parentURL === mainUrl.href && specifier === "./style.css") {
         return { url: "data:text/javascript,", shortCircuit: true };
       }
       return nextResolve(specifier, context);
     },
   });
   try {
-    await import(mainUrl);
+    await import(mainUrl.href);
   } finally {
     hooks.deregister();
   }
@@ -67,6 +58,54 @@ test("confirmed Codex sign-out removes cached quota even when the response is lo
   const limits = card.querySelector("section[aria-labelledby=codex-limits-title]")!;
   const button = (label: string) => card.querySelectorAll("button").find((node) => node.textContent === label)!;
   const remaining = () => limits.querySelector("progress")?.getAttribute("value");
+  return { env, hostEvents, limits, button, remaining };
+}
+
+test("keeps last-known Codex quota on a transient Settings poll failure and updates it on recovery", async (t) => {
+  const replies = [
+    snapshot(true),
+    Response.json({ error: "Settings temporarily unavailable" }, { status: 500 }),
+    snapshot(true, 31),
+    Response.json({ error: "Session expired" }, { status: 401 }),
+  ];
+  const { env, limits, remaining } = await mountCodexPanel(t, (path) => {
+    assert.equal(path, "/_api/get_settings");
+    const reply = replies.shift();
+    assert.ok(reply, "unexpected Settings request");
+    return reply;
+  });
+  assert.equal(remaining(), "74");
+
+  env.flushTimers();
+  await setImmediate();
+  assert.equal(replies.length, 2, "the failed poll completed");
+  assert.equal(limits.hidden, false);
+  assert.equal(remaining(), "74", "the last known quota survives a transient failure");
+
+  env.flushTimers();
+  await setImmediate();
+  assert.equal(remaining(), "69", "the next successful poll replaces the cached quota");
+
+  env.flushTimers();
+  await setImmediate();
+  assert.equal(replies.length, 0);
+  assert.equal(limits.hidden, true, "session expiry still hides quota");
+});
+
+test("confirmed Codex sign-out removes cached quota even when the response is lost", async (t) => {
+  const disconnect = Promise.withResolvers<Response>();
+  const staleRefresh = Promise.withResolvers<Response>();
+  let authenticated = true;
+  let settingsReads = 0;
+  const calls: string[] = [];
+  const { env, hostEvents, limits, button, remaining } = await mountCodexPanel(t, (path) => {
+    calls.push(path);
+    if (path === "/_api/disconnect_codex") return disconnect.promise;
+    assert.equal(path, "/_api/get_settings");
+    settingsReads += 1;
+    if (settingsReads === 2) return staleRefresh.promise;
+    return snapshot(authenticated);
+  });
   assert.equal(remaining(), "74");
 
   button("Sign out").click();

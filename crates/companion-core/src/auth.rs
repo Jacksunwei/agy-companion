@@ -1,8 +1,9 @@
 use std::fmt;
 use std::fs::{self, File, TryLockError};
-use std::io::ErrorKind;
+use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +22,8 @@ pub const AUTH_DIR_NAME: &str = "auth";
 pub const GEMINI_AUTH_FILENAME: &str = "gemini.json";
 pub const CODEX_AUTH_FILENAME: &str = "codex.json";
 pub const CODEX_REFRESH_LOCK_FILENAME: &str = ".codex-refresh.lock";
+const CODEX_MUTATION_LOCK_FILENAME: &str = ".codex-mutation.lock";
+const CODEX_MUTATION_LOCK_TIMEOUT: Duration = Duration::from_millis(150);
 const MAX_ACCOUNT_ID_LEN: usize = 128;
 const MAX_PLAN_TYPE_LEN: usize = 64;
 const MAX_EMAIL_HINT_LEN: usize = 256;
@@ -462,7 +465,7 @@ pub struct CodexRefreshLock {
 
 impl CodexRefreshLock {
     pub fn acquire(auth_dir: &Path) -> Result<Self, CoreError> {
-        let (file, lock_path) = open_codex_refresh_lock_file(auth_dir)?;
+        let (file, lock_path) = open_codex_lock_file(auth_dir, CODEX_REFRESH_LOCK_FILENAME)?;
         file.lock().map_err(|source| CoreError::Io {
             path: lock_path.clone(),
             source,
@@ -474,7 +477,7 @@ impl CodexRefreshLock {
     }
 
     pub fn try_acquire(auth_dir: &Path) -> Result<Option<Self>, CoreError> {
-        let (file, lock_path) = open_codex_refresh_lock_file(auth_dir)?;
+        let (file, lock_path) = open_codex_lock_file(auth_dir, CODEX_REFRESH_LOCK_FILENAME)?;
         match file.try_lock() {
             Ok(()) => Ok(Some(Self {
                 file,
@@ -499,7 +502,7 @@ impl Drop for CodexRefreshLock {
     }
 }
 
-fn open_codex_refresh_lock_file(auth_dir: &Path) -> Result<(File, PathBuf), CoreError> {
+fn open_codex_lock_file(auth_dir: &Path, filename: &str) -> Result<(File, PathBuf), CoreError> {
     fs_safe::validate_path(auth_dir)?;
     fs_safe::inspect_existing_dir(auth_dir)?;
     fs_safe::ensure_dir_no_symlink(auth_dir, 0o700)?;
@@ -517,10 +520,43 @@ fn open_codex_refresh_lock_file(auth_dir: &Path) -> Result<(File, PathBuf), Core
         })?;
     }
 
-    let lock_path = auth_dir.join(CODEX_REFRESH_LOCK_FILENAME);
+    let lock_path = auth_dir.join(filename);
     let (file, _meta) =
         fs_safe::open_verified_regular_file_0600(&lock_path, OpenRegularMode::ReadWriteCreate)?;
     Ok((file, lock_path))
+}
+
+// This lock is shared by every Codex credential mutation. It may be taken under the
+// refresh lock, never the reverse, and no guard leaves synchronous local store code.
+struct CodexMutationLock(File);
+
+impl CodexMutationLock {
+    fn acquire(auth_dir: &Path) -> Result<Self, CoreError> {
+        let (file, path) = open_codex_lock_file(auth_dir, CODEX_MUTATION_LOCK_FILENAME)?;
+        let deadline = Instant::now() + CODEX_MUTATION_LOCK_TIMEOUT;
+        loop {
+            match file.try_lock() {
+                Ok(()) => return Ok(Self(file)),
+                Err(TryLockError::WouldBlock) => {
+                    let remaining = deadline.saturating_duration_since(Instant::now());
+                    if remaining.is_zero() {
+                        return Err(CoreError::Io {
+                            path,
+                            source: ErrorKind::TimedOut.into(),
+                        });
+                    }
+                    std::thread::sleep(remaining.min(Duration::from_millis(5)));
+                }
+                Err(TryLockError::Error(source)) => return Err(CoreError::Io { path, source }),
+            }
+        }
+    }
+}
+
+impl Drop for CodexMutationLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
 }
 
 /// Snapshots the metadata stamp of `<auth_dir>/<filename>`, verifying `auth_dir` via
@@ -558,6 +594,24 @@ pub trait AuthStore: Send + Sync {
     fn clear_gemini(&self) -> Result<(), CoreError>;
     fn load_codex(&self) -> Result<Option<CodexCredentials>, CoreError>;
     fn save_codex(&self, creds: &CodexCredentials) -> Result<(), CoreError>;
+    /// Replaces the complete current credentials atomically, returning false if they changed or
+    /// were removed. Implementations without atomic mutation must not fall back to load + save.
+    fn compare_and_save_codex(
+        &self,
+        _expected: &CodexCredentials,
+        _replacement: &CodexCredentials,
+    ) -> Result<bool, CoreError> {
+        Err(CoreError::Io {
+            path: self
+                .auth_dir()
+                .unwrap_or(Path::new(""))
+                .join(CODEX_AUTH_FILENAME),
+            source: io::Error::new(
+                ErrorKind::Unsupported,
+                "atomic Codex auth update unavailable",
+            ),
+        })
+    }
     fn clear_codex(&self) -> Result<(), CoreError>;
 }
 
@@ -589,6 +643,16 @@ impl FileAuthStore {
 
     pub fn codex_refresh_lock_path(&self) -> PathBuf {
         self.auth_dir.join(CODEX_REFRESH_LOCK_FILENAME)
+    }
+
+    fn write_codex_locked(&self, creds: &CodexCredentials) -> Result<(), CoreError> {
+        let mut payload =
+            serde_json::to_string_pretty(creds).map_err(|err| CoreError::SerializeAuth {
+                reason: err.to_string(),
+            })?;
+        payload.push('\n');
+        fs_safe::write_atomic(&self.codex_path(), payload.as_bytes(), AUTH_WRITE_OPTIONS)?;
+        Ok(())
     }
 
     pub fn inspect_gemini_stamp(&self) -> FileStamp {
@@ -702,22 +766,32 @@ impl AuthStore for FileAuthStore {
 
     fn save_codex(&self, creds: &CodexCredentials) -> Result<(), CoreError> {
         creds.validate()?;
-        fs_safe::inspect_existing_dir(&self.auth_dir)?;
+        let _lock = CodexMutationLock::acquire(&self.auth_dir)?;
+        self.write_codex_locked(creds)
+    }
 
-        let mut payload =
-            serde_json::to_string_pretty(creds).map_err(|err| CoreError::SerializeAuth {
-                reason: err.to_string(),
-            })?;
-        payload.push('\n');
-
-        fs_safe::write_atomic(&self.codex_path(), payload.as_bytes(), AUTH_WRITE_OPTIONS)?;
-        Ok(())
+    fn compare_and_save_codex(
+        &self,
+        expected: &CodexCredentials,
+        replacement: &CodexCredentials,
+    ) -> Result<bool, CoreError> {
+        if fs_safe::inspect_existing_dir(&self.auth_dir)?.is_none() {
+            return Ok(false);
+        }
+        let _lock = CodexMutationLock::acquire(&self.auth_dir)?;
+        if self.load_codex()?.as_ref() != Some(expected) {
+            return Ok(false);
+        }
+        replacement.validate()?;
+        self.write_codex_locked(replacement)?;
+        Ok(true)
     }
 
     fn clear_codex(&self) -> Result<(), CoreError> {
         if fs_safe::inspect_existing_dir(&self.auth_dir)?.is_none() {
             return Ok(());
         }
+        let _lock = CodexMutationLock::acquire(&self.auth_dir)?;
         let path = self.codex_path();
         if fs_safe::inspect_regular_file_if_exists(&path, None)?.is_none() {
             return Ok(());
@@ -790,6 +864,20 @@ impl AuthStore for MemoryAuthStore {
         let mut guard = self.codex.write().unwrap_or_else(|e| e.into_inner());
         *guard = Some(creds.clone());
         Ok(())
+    }
+
+    fn compare_and_save_codex(
+        &self,
+        expected: &CodexCredentials,
+        replacement: &CodexCredentials,
+    ) -> Result<bool, CoreError> {
+        let mut guard = self.codex.write().unwrap_or_else(|e| e.into_inner());
+        if guard.as_ref() != Some(expected) {
+            return Ok(false);
+        }
+        replacement.validate()?;
+        *guard = Some(replacement.clone());
+        Ok(true)
     }
 
     fn clear_codex(&self) -> Result<(), CoreError> {
@@ -1290,6 +1378,105 @@ mod tests {
             last_refresh_utc: "2026-11-26T22:00:00Z".to_string(),
             quota_binding: None,
         }
+    }
+
+    #[test]
+    fn compare_and_save_codex_preserves_sign_out_and_replacement() {
+        let temp = TempDir::new().unwrap();
+        let auth_dir = temp.path().join(AUTH_DIR_NAME);
+        let disk_writer = FileAuthStore::new(auth_dir.clone()).unwrap();
+        let disk_other = FileAuthStore::new(auth_dir.clone()).unwrap();
+        let memory = MemoryAuthStore::new();
+        let original = sample_codex_credentials();
+        let mut replacement = original.clone();
+        replacement.quota_binding = Some(CodexSignInBinding::new_random());
+        let relogin = CodexCredentials {
+            quota_binding: Some(CodexSignInBinding::new_random()),
+            ..original.clone()
+        };
+
+        for (writer, other) in [
+            (
+                &disk_writer as &dyn AuthStore,
+                &disk_other as &dyn AuthStore,
+            ),
+            (&memory, &memory),
+        ] {
+            assert!(
+                !writer
+                    .compare_and_save_codex(&original, &replacement)
+                    .unwrap()
+            );
+            assert_eq!(other.load_codex().unwrap(), None);
+            other.save_codex(&original).unwrap();
+            assert!(
+                writer
+                    .compare_and_save_codex(&original, &replacement)
+                    .unwrap()
+            );
+            assert_eq!(other.load_codex().unwrap(), Some(replacement.clone()));
+
+            other.clear_codex().unwrap();
+            assert!(
+                !writer
+                    .compare_and_save_codex(&replacement, &original)
+                    .unwrap()
+            );
+            assert_eq!(other.load_codex().unwrap(), None);
+
+            // A new sign-in can return otherwise identical credentials.
+            other.save_codex(&relogin).unwrap();
+            assert!(
+                !writer
+                    .compare_and_save_codex(&original, &replacement)
+                    .unwrap()
+            );
+            assert_eq!(other.load_codex().unwrap(), Some(relogin.clone()));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn codex_writes_share_guarded_mutation_lock_without_taking_refresh_lock() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let temp = TempDir::new().unwrap();
+        let auth_dir = temp.path().join(AUTH_DIR_NAME);
+        let store = FileAuthStore::new(auth_dir.clone()).unwrap();
+        let original = sample_codex_credentials();
+        let mut replacement = original.clone();
+        replacement.quota_binding = Some(CodexSignInBinding::new_random());
+
+        let _refresh_lock = CodexRefreshLock::acquire(&auth_dir).unwrap();
+        store.save_codex(&original).unwrap();
+        assert!(
+            store
+                .compare_and_save_codex(&original, &replacement)
+                .unwrap()
+        );
+        let lock_path = auth_dir.join(CODEX_MUTATION_LOCK_FILENAME);
+        assert_eq!(
+            fs::metadata(&lock_path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+
+        let sentinel = temp.path().join("sentinel");
+        fs::write(&sentinel, b"keep").unwrap();
+        fs::remove_file(&lock_path).unwrap();
+        symlink(&sentinel, &lock_path).unwrap();
+        for result in [
+            store.save_codex(&original),
+            store
+                .compare_and_save_codex(&replacement, &original)
+                .map(|_| ()),
+            store.clear_codex(),
+        ] {
+            assert!(
+                matches!(result, Err(CoreError::Fs(FsError::SymlinkRejected { path })) if path == lock_path)
+            );
+        }
+        assert_eq!(store.load_codex().unwrap(), Some(replacement));
+        assert_eq!(fs::read(sentinel).unwrap(), b"keep");
     }
 
     #[test]
