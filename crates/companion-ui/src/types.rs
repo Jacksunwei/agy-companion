@@ -88,6 +88,7 @@ pub struct UiServerOptions {
     pub auth_store_override: Option<Arc<dyn AuthStore>>,
     pub codex_auth_override: Option<Arc<CodexAuthManager>>,
     pub update_status_provider: Option<UpdateStatusProvider>,
+    pub agy_projects_dir: Option<PathBuf>,
 }
 
 impl fmt::Debug for UiServerOptions {
@@ -123,6 +124,7 @@ impl fmt::Debug for UiServerOptions {
                     .as_ref()
                     .map(|_| "<UpdateStatusProvider>"),
             )
+            .field("agy_projects_dir", &self.agy_projects_dir)
             .finish()
     }
 }
@@ -139,6 +141,7 @@ impl Default for UiServerOptions {
             auth_store_override: None,
             codex_auth_override: None,
             update_status_provider: None,
+            agy_projects_dir: None,
         }
     }
 }
@@ -166,6 +169,11 @@ impl UiServerOptions {
 
     pub fn with_update_status_provider(mut self, provider: UpdateStatusProvider) -> Self {
         self.update_status_provider = Some(provider);
+        self
+    }
+
+    pub fn with_agy_projects_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.agy_projects_dir = Some(dir.into());
         self
     }
 }

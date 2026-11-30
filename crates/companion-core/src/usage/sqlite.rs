@@ -8,9 +8,9 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, Row, Statement, TransactionBeha
 
 use super::{
     LsSyncWatermark, ObservedModel, TelemetrySource, USAGE_DB_FILENAME, USAGE_DB_SCHEMA_VERSION,
-    UsageEvent, UsageRange, UsageSink, UsageSummary, normalize_utc_timestamp,
-    sanitize_conversation_id, sanitize_model_display_name, sanitize_project_path,
-    sanitize_response_id,
+    UsageEvent, UsageRange, UsageSink, UsageSummary, canonicalize_project_path, is_agy_project_key,
+    is_agy_worktree_path, normalize_utc_timestamp, sanitize_conversation_id,
+    sanitize_model_display_name, sanitize_response_id,
 };
 use crate::config::CoreError;
 use crate::fs_safe::{self, FsError, OpenRegularMode};
@@ -211,8 +211,22 @@ ON CONFLICT(response_id) WHERE response_id IS NOT NULL DO UPDATE SET
         ELSE COALESCE(usage_events.cascade_step_index, excluded.cascade_step_index)
     END,
     project = CASE
+        WHEN usage_events.project LIKE 'agy:%'
+            THEN usage_events.project
+        WHEN excluded.project LIKE 'agy:%'
+            THEN excluded.project
+        WHEN usage_events.project LIKE '%/.gemini/antigravity/worktrees/%'
+            AND excluded.project IS NOT NULL
+            AND excluded.project NOT LIKE '%/.gemini/antigravity/worktrees/%'
+            THEN excluded.project
         WHEN usage_events.telemetry_source = 'proxy' AND excluded.telemetry_source = 'ls'
-            THEN COALESCE(excluded.project, usage_events.project)
+            THEN CASE
+                WHEN usage_events.project IS NOT NULL
+                    AND usage_events.project NOT LIKE '%/.gemini/antigravity/worktrees/%'
+                    AND excluded.project LIKE '%/.gemini/antigravity/worktrees/%'
+                    THEN usage_events.project
+                ELSE COALESCE(excluded.project, usage_events.project)
+            END
         WHEN usage_events.telemetry_source IN ('ls', 'reconciled')
             AND excluded.telemetry_source = 'ls'
             AND usage_events.project IS NOT NULL
@@ -250,6 +264,15 @@ WHERE
     OR usage_events.ttft_ms IS NULL
     OR usage_events.model_display_name IS NULL
     OR (usage_events.project IS NULL AND excluded.project IS NOT NULL)
+    OR (
+        usage_events.project NOT LIKE 'agy:%'
+        AND excluded.project LIKE 'agy:%'
+    )
+    OR (
+        usage_events.project LIKE '%/.gemini/antigravity/worktrees/%'
+        AND excluded.project IS NOT NULL
+        AND excluded.project NOT LIKE '%/.gemini/antigravity/worktrees/%'
+    )
 ";
 
 const UPSERT_WATERMARK_SQL: &str = "
@@ -475,7 +498,7 @@ fn execute_upsert_usage_event(
         .model_display_name
         .as_deref()
         .and_then(sanitize_model_display_name);
-    let project = event.project.as_deref().and_then(sanitize_project_path);
+    let project = event.project.as_deref().and_then(canonicalize_project_path);
     let ttft_ms = event.ttft_ms.map(u64_to_sqlite_i64);
     let cascade_step_index = event.cascade_step_index.map(i64::from);
 
@@ -734,138 +757,190 @@ impl SqliteUsageSink {
             .map(|v| v != 0)
             .map_err(|err| self.db_error(err))?;
 
-        if !needs_work {
+        let mut total_updated = 0usize;
+        if needs_work {
+            let tx = conn
+                .transaction_with_behavior(TransactionBehavior::Immediate)
+                .map_err(|err| self.db_error(err))?;
+
+            let mut updated = tx
+                .execute(
+                    "UPDATE usage_events
+                     SET provider = 'openai-codex'
+                     WHERE telemetry_source IN ('ls', 'reconciled')
+                       AND provider = 'gemini'
+                       AND (
+                           LOWER(model) LIKE 'gpt-%'
+                           OR LOWER(model) LIKE 'codex-%'
+                           OR LOWER(model) LIKE 'companion/gpt-%'
+                           OR LOWER(model) LIKE 'companion/codex-%'
+                       )",
+                    [],
+                )
+                .map_err(|err| self.db_error(err))?;
+
+            updated = updated.saturating_add(
+                tx.execute(
+                    "UPDATE usage_events
+                     SET provider = 'antigravity'
+                     WHERE provider IN ('vertex_claude', 'vertex_openai')",
+                    [],
+                )
+                .map_err(|err| self.db_error(err))?,
+            );
+
+            tx.execute(
+                "INSERT INTO observed_models (provider, model, compaction_limit_tokens, updated_at_utc)
+                 SELECT 'antigravity', model, MAX(compaction_limit_tokens), MAX(updated_at_utc)
+                 FROM observed_models
+                 WHERE provider IN ('vertex_claude', 'vertex_openai')
+                 GROUP BY model
+                 ON CONFLICT(provider, model) DO UPDATE SET
+                     compaction_limit_tokens = CASE
+                         WHEN observed_models.compaction_limit_tokens IS NULL THEN excluded.compaction_limit_tokens
+                         WHEN excluded.compaction_limit_tokens IS NULL THEN observed_models.compaction_limit_tokens
+                         ELSE MAX(observed_models.compaction_limit_tokens, excluded.compaction_limit_tokens)
+                     END,
+                     updated_at_utc = MAX(observed_models.updated_at_utc, excluded.updated_at_utc)",
+                [],
+            )
+            .map_err(|err| self.db_error(err))?;
+            updated = updated.saturating_add(
+                tx.execute(
+                    "DELETE FROM observed_models
+                     WHERE provider IN ('vertex_claude', 'vertex_openai')",
+                    [],
+                )
+                .map_err(|err| self.db_error(err))?,
+            );
+
+            let placeholder_models: Vec<String> = {
+                let mut stmt = tx
+                    .prepare(
+                        "SELECT DISTINCT model FROM usage_events
+                         WHERE model LIKE 'MODEL_PLACEHOLDER_M%'
+                            OR (model != '' AND model NOT GLOB '*[^0-9]*')",
+                    )
+                    .map_err(|err| self.db_error(err))?;
+                let rows = stmt
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .map_err(|err| self.db_error(err))?;
+                let mut list = Vec::new();
+                for row in rows {
+                    list.push(row.map_err(|err| self.db_error(err))?);
+                }
+                list
+            };
+
+            if !placeholder_models.is_empty() {
+                let mut update_stmt = tx
+                    .prepare(
+                        "UPDATE usage_events
+                         SET model = ?1,
+                             model_display_name = COALESCE(model_display_name, ?2)
+                         WHERE model = ?3",
+                    )
+                    .map_err(|err| self.db_error(err))?;
+                for raw_model in placeholder_models {
+                    if let Some(mapped) = lookup_static_placeholder(&raw_model) {
+                        let count = update_stmt
+                            .execute(params![mapped.model_id, mapped.display_name, raw_model])
+                            .map_err(|err| self.db_error(err))?;
+                        updated = updated.saturating_add(count);
+                    }
+                }
+            }
+
+            let tiered_models: Vec<String> = {
+                let mut stmt = tx
+                    .prepare(
+                        "SELECT DISTINCT model FROM usage_events
+                         WHERE LOWER(model) LIKE '%-tiered'
+                            OR LOWER(model) LIKE '%-tiered-low'
+                            OR LOWER(model) LIKE '%-tiered-medium'
+                            OR LOWER(model) LIKE '%-tiered-high'
+                            OR LOWER(model) LIKE '%-tiered-xhigh'
+                            OR LOWER(model) LIKE '%-tiered-max'",
+                    )
+                    .map_err(|err| self.db_error(err))?;
+                let rows = stmt
+                    .query_map([], |row| row.get::<_, String>(0))
+                    .map_err(|err| self.db_error(err))?;
+                let mut list = Vec::new();
+                for row in rows {
+                    list.push(row.map_err(|err| self.db_error(err))?);
+                }
+                list
+            };
+
+            if !tiered_models.is_empty() {
+                let mut update_tiered_stmt = tx
+                    .prepare("UPDATE usage_events SET model = ?1 WHERE model = ?2")
+                    .map_err(|err| self.db_error(err))?;
+                for raw_model in tiered_models {
+                    if let Some(canonical) = strip_tiered_historical_model_suffix(&raw_model) {
+                        let count = update_tiered_stmt
+                            .execute(params![canonical, raw_model])
+                            .map_err(|err| self.db_error(err))?;
+                        updated = updated.saturating_add(count);
+                    }
+                }
+            }
+
+            tx.commit().map_err(|err| self.db_error(err))?;
+            total_updated = updated;
+        }
+
+        let worktree_updated = self.normalize_worktree_projects_on_connection(conn)?;
+        Ok(total_updated.saturating_add(worktree_updated))
+    }
+
+    fn normalize_worktree_projects_on_connection(
+        &self,
+        conn: &mut Connection,
+    ) -> Result<usize, CoreError> {
+        let distinct_projects: Vec<String> = {
+            let mut stmt = conn
+                .prepare("SELECT DISTINCT project FROM usage_events WHERE project IS NOT NULL")
+                .map_err(|err| self.db_error(err))?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|err| self.db_error(err))?;
+            let mut list = Vec::new();
+            for row in rows {
+                list.push(row.map_err(|err| self.db_error(err))?);
+            }
+            list
+        };
+
+        let mut rewrites: Vec<(String, String)> = Vec::new();
+        for raw_project in distinct_projects {
+            if let Some(canonical) = canonicalize_project_path(&raw_project)
+                && canonical != raw_project
+            {
+                rewrites.push((canonical, raw_project));
+            }
+        }
+
+        if rewrites.is_empty() {
             return Ok(0);
         }
 
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|err| self.db_error(err))?;
-
-        let mut updated = tx
-            .execute(
-                "UPDATE usage_events
-                 SET provider = 'openai-codex'
-                 WHERE telemetry_source IN ('ls', 'reconciled')
-                   AND provider = 'gemini'
-                   AND (
-                       LOWER(model) LIKE 'gpt-%'
-                       OR LOWER(model) LIKE 'codex-%'
-                       OR LOWER(model) LIKE 'companion/gpt-%'
-                       OR LOWER(model) LIKE 'companion/codex-%'
-                   )",
-                [],
-            )
-            .map_err(|err| self.db_error(err))?;
-
-        updated = updated.saturating_add(
-            tx.execute(
-                "UPDATE usage_events
-                 SET provider = 'antigravity'
-                 WHERE provider IN ('vertex_claude', 'vertex_openai')",
-                [],
-            )
-            .map_err(|err| self.db_error(err))?,
-        );
-
-        tx.execute(
-            "INSERT INTO observed_models (provider, model, compaction_limit_tokens, updated_at_utc)
-             SELECT 'antigravity', model, MAX(compaction_limit_tokens), MAX(updated_at_utc)
-             FROM observed_models
-             WHERE provider IN ('vertex_claude', 'vertex_openai')
-             GROUP BY model
-             ON CONFLICT(provider, model) DO UPDATE SET
-                 compaction_limit_tokens = CASE
-                     WHEN observed_models.compaction_limit_tokens IS NULL THEN excluded.compaction_limit_tokens
-                     WHEN excluded.compaction_limit_tokens IS NULL THEN observed_models.compaction_limit_tokens
-                     ELSE MAX(observed_models.compaction_limit_tokens, excluded.compaction_limit_tokens)
-                 END,
-                 updated_at_utc = MAX(observed_models.updated_at_utc, excluded.updated_at_utc)",
-            [],
-        )
-        .map_err(|err| self.db_error(err))?;
-        updated = updated.saturating_add(
-            tx.execute(
-                "DELETE FROM observed_models
-                 WHERE provider IN ('vertex_claude', 'vertex_openai')",
-                [],
-            )
-            .map_err(|err| self.db_error(err))?,
-        );
-
-        let placeholder_models: Vec<String> = {
-            let mut stmt = tx
-                .prepare(
-                    "SELECT DISTINCT model FROM usage_events
-                     WHERE model LIKE 'MODEL_PLACEHOLDER_M%'
-                        OR (model != '' AND model NOT GLOB '*[^0-9]*')",
-                )
-                .map_err(|err| self.db_error(err))?;
-            let rows = stmt
-                .query_map([], |row| row.get::<_, String>(0))
-                .map_err(|err| self.db_error(err))?;
-            let mut list = Vec::new();
-            for row in rows {
-                list.push(row.map_err(|err| self.db_error(err))?);
-            }
-            list
-        };
-
-        if !placeholder_models.is_empty() {
+        let mut updated = 0usize;
+        {
             let mut update_stmt = tx
-                .prepare(
-                    "UPDATE usage_events
-                     SET model = ?1,
-                         model_display_name = COALESCE(model_display_name, ?2)
-                     WHERE model = ?3",
-                )
+                .prepare("UPDATE usage_events SET project = ?1 WHERE project = ?2")
                 .map_err(|err| self.db_error(err))?;
-            for raw_model in placeholder_models {
-                if let Some(mapped) = lookup_static_placeholder(&raw_model) {
-                    let count = update_stmt
-                        .execute(params![mapped.model_id, mapped.display_name, raw_model])
-                        .map_err(|err| self.db_error(err))?;
-                    updated = updated.saturating_add(count);
-                }
+            for (canonical, raw_project) in rewrites {
+                let count = update_stmt
+                    .execute(params![canonical, raw_project])
+                    .map_err(|err| self.db_error(err))?;
+                updated = updated.saturating_add(count);
             }
         }
-
-        let tiered_models: Vec<String> = {
-            let mut stmt = tx
-                .prepare(
-                    "SELECT DISTINCT model FROM usage_events
-                     WHERE LOWER(model) LIKE '%-tiered'
-                        OR LOWER(model) LIKE '%-tiered-low'
-                        OR LOWER(model) LIKE '%-tiered-medium'
-                        OR LOWER(model) LIKE '%-tiered-high'
-                        OR LOWER(model) LIKE '%-tiered-xhigh'
-                        OR LOWER(model) LIKE '%-tiered-max'",
-                )
-                .map_err(|err| self.db_error(err))?;
-            let rows = stmt
-                .query_map([], |row| row.get::<_, String>(0))
-                .map_err(|err| self.db_error(err))?;
-            let mut list = Vec::new();
-            for row in rows {
-                list.push(row.map_err(|err| self.db_error(err))?);
-            }
-            list
-        };
-
-        if !tiered_models.is_empty() {
-            let mut update_tiered_stmt = tx
-                .prepare("UPDATE usage_events SET model = ?1 WHERE model = ?2")
-                .map_err(|err| self.db_error(err))?;
-            for raw_model in tiered_models {
-                if let Some(canonical) = strip_tiered_historical_model_suffix(&raw_model) {
-                    let count = update_tiered_stmt
-                        .execute(params![canonical, raw_model])
-                        .map_err(|err| self.db_error(err))?;
-                    updated = updated.saturating_add(count);
-                }
-            }
-        }
-
         tx.commit().map_err(|err| self.db_error(err))?;
         Ok(updated)
     }
@@ -1428,8 +1503,14 @@ impl SqliteUsageSink {
         Ok(events)
     }
 
-    /// Backfills `project` on existing `usage_events` rows where `project IS NULL` and
-    /// `conversation_id` or `root_conversation_id` matches `conversation_id`.
+    /// Backfills `project` on existing `usage_events` rows matching `conversation_id` or
+    /// `root_conversation_id`.
+    ///
+    /// - When `project` is an authoritative `agy:<project_id>` key, upgrades `NULL`, worktree
+    ///   paths, and legacy raw repo paths (never downgrading an existing `agy:` key).
+    /// - When `project` resolves to a canonical non-worktree path, upgrades both `project IS NULL`
+    ///   rows and stale unresolved `/.gemini/antigravity/worktrees/%` rows (never downgrading an
+    ///   existing `agy:` key).
     ///
     /// Lazy: returns `Ok(0)` without creating files if `usage_dir` or `usage.db` does not exist,
     /// or if either `conversation_id` or `project` fails sanitization.
@@ -1441,9 +1522,11 @@ impl SqliteUsageSink {
         let Some(sanitized_cid) = sanitize_conversation_id(conversation_id) else {
             return Ok(0);
         };
-        let Some(sanitized_project) = sanitize_project_path(project) else {
+        let Some(canonical_project) = canonicalize_project_path(project) else {
             return Ok(0);
         };
+        let is_agy = is_agy_project_key(&canonical_project);
+        let upgrade_worktree = !is_agy_worktree_path(&canonical_project);
 
         let mut conn_guard = self
             .conn
@@ -1466,11 +1549,143 @@ impl SqliteUsageSink {
                 .expect("connection initialized immediately above");
             (|| {
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
-                let updated = tx.execute(
+                let sql = if is_agy {
                     "UPDATE usage_events SET project = ?1 \
-                     WHERE project IS NULL AND (conversation_id = ?2 OR root_conversation_id = ?2)",
-                    params![sanitized_project, sanitized_cid],
-                )?;
+                     WHERE (conversation_id = ?2 OR root_conversation_id = ?2) \
+                       AND (project IS NULL OR project NOT LIKE 'agy:%')"
+                } else if upgrade_worktree {
+                    "UPDATE usage_events SET project = ?1 \
+                     WHERE (conversation_id = ?2 OR root_conversation_id = ?2) \
+                       AND (project IS NULL OR project LIKE '%/.gemini/antigravity/worktrees/%')"
+                } else {
+                    "UPDATE usage_events SET project = ?1 \
+                     WHERE project IS NULL AND (conversation_id = ?2 OR root_conversation_id = ?2)"
+                };
+                let updated = tx.execute(sql, params![canonical_project, sanitized_cid])?;
+                tx.commit()?;
+                Ok(updated)
+            })()
+        };
+
+        let updated = match update_res {
+            Ok(n) => n,
+            Err(err) => {
+                if should_invalidate_connection(&err) {
+                    *conn_guard = None;
+                }
+                return Err(self.db_error(err));
+            }
+        };
+
+        if updated > 0
+            && let Err(err) = self.tighten_sqlite_file_permissions(true)
+        {
+            *conn_guard = None;
+            return Err(err);
+        }
+
+        Ok(updated)
+    }
+
+    /// Batch-backfills historical `usage_events` rows whose `project` is `NULL` or not yet an
+    /// authoritative `agy:<project_id>` key using Antigravity's read-only
+    /// `conversation_summaries.db`.
+    ///
+    /// Lazy & fail-open: returns `Ok(0)` without creating files if `usage.db` or `summaries_db`
+    /// does not exist or has no matching rows.
+    pub fn backfill_agy_projects_from_summaries_db(
+        &self,
+        summaries_db: &Path,
+    ) -> Result<usize, CoreError> {
+        let candidate_ids: Vec<String> = {
+            let mut conn_guard = self
+                .conn
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+            if conn_guard.is_none() {
+                if fs_safe::inspect_existing_dir(&self.usage_dir)?.is_none() {
+                    return Ok(0);
+                }
+                if self.validate_sqlite_paths()?.is_none() {
+                    return Ok(0);
+                }
+                *conn_guard = Some(self.open_rw_connection()?);
+            }
+
+            let conn = conn_guard
+                .as_ref()
+                .expect("connection initialized immediately above");
+            let mut stmt = conn
+                .prepare(
+                    "SELECT DISTINCT cid FROM ( \
+                         SELECT conversation_id AS cid FROM usage_events \
+                          WHERE conversation_id IS NOT NULL \
+                            AND (project IS NULL OR project NOT LIKE 'agy:%') \
+                         UNION \
+                         SELECT root_conversation_id AS cid FROM usage_events \
+                          WHERE root_conversation_id IS NOT NULL \
+                            AND (project IS NULL OR project NOT LIKE 'agy:%') \
+                     )",
+                )
+                .map_err(|err| self.db_error(err))?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|err| self.db_error(err))?;
+            let mut ids = Vec::new();
+            for row in rows {
+                ids.push(row.map_err(|err| self.db_error(err))?);
+            }
+            ids
+        };
+
+        if candidate_ids.is_empty() {
+            return Ok(0);
+        }
+
+        let resolved =
+            super::agy_projects::load_conversation_agy_projects(summaries_db, &candidate_ids);
+        if resolved.is_empty() {
+            return Ok(0);
+        }
+
+        let mut conn_guard = self
+            .conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if conn_guard.is_none() {
+            *conn_guard = Some(self.open_rw_connection()?);
+        }
+
+        let update_res: rusqlite::Result<usize> = {
+            let conn = conn_guard
+                .as_mut()
+                .expect("connection initialized immediately above");
+            (|| {
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let mut updated = 0usize;
+                {
+                    let mut by_conv_stmt = tx.prepare(
+                        "UPDATE usage_events SET project = ?1 \
+                         WHERE conversation_id = ?2 \
+                           AND (project IS NULL OR project NOT LIKE 'agy:%')",
+                    )?;
+                    for (cid, agy_key) in &resolved {
+                        updated =
+                            updated.saturating_add(by_conv_stmt.execute(params![agy_key, cid])?);
+                    }
+                }
+                {
+                    let mut by_root_stmt = tx.prepare(
+                        "UPDATE usage_events SET project = ?1 \
+                         WHERE root_conversation_id = ?2 \
+                           AND (project IS NULL OR project NOT LIKE 'agy:%')",
+                    )?;
+                    for (cid, agy_key) in &resolved {
+                        updated =
+                            updated.saturating_add(by_root_stmt.execute(params![agy_key, cid])?);
+                    }
+                }
                 tx.commit()?;
                 Ok(updated)
             })()
@@ -3379,5 +3594,379 @@ mod tests {
             .find(|e| e.request_id == "ls:sub1:1:0")
             .expect("sub row");
         assert_eq!(sub.project.as_deref(), Some("/workspace/acme-root"));
+    }
+
+    #[test]
+    fn startup_normalization_and_backfill_merge_worktree_projects() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let main_repo = tmp.path().join("acme-web");
+        fs::create_dir_all(main_repo.join(".git").join("worktrees")).expect("main .git");
+        let main_repo_norm =
+            crate::usage::sanitize_project_path(&main_repo.to_string_lossy()).expect("main norm");
+
+        let named_wt = tmp
+            .path()
+            .join(".gemini")
+            .join("antigravity")
+            .join("worktrees")
+            .join("acme-web")
+            .join("feat-rollup");
+        fs::create_dir_all(&named_wt).expect("named wt");
+        fs::write(
+            named_wt.join(".git"),
+            format!("gitdir: {main_repo_norm}/.git/worktrees/feat-rollup\n"),
+        )
+        .expect("named .git");
+        let named_wt_norm =
+            crate::usage::sanitize_project_path(&named_wt.to_string_lossy()).expect("named norm");
+
+        let uuid_wt = tmp
+            .path()
+            .join(".gemini")
+            .join("antigravity")
+            .join("worktrees")
+            .join("123e4567-e89b-12d3-a456-426614174000")
+            .join("worker-1");
+        fs::create_dir_all(&uuid_wt).expect("uuid wt");
+        fs::write(
+            uuid_wt.join(".git"),
+            format!("gitdir: {main_repo_norm}/.git/worktrees/worker-1\n"),
+        )
+        .expect("uuid .git");
+        let uuid_wt_norm =
+            crate::usage::sanitize_project_path(&uuid_wt.to_string_lossy()).expect("uuid norm");
+
+        let db_dir = tmp.path().join("usage");
+        fs::create_dir_all(&db_dir).expect("usage dir");
+        let db_path = db_dir.join(USAGE_DB_FILENAME);
+
+        // Seed a v4 DB directly with raw worktree project strings (simulating pre-fix rows).
+        {
+            let conn = Connection::open(&db_path).expect("open raw db");
+            conn.execute_batch(SCHEMA_V4_DDL).expect("schema v4");
+            let mut stmt = conn
+                .prepare(
+                    "INSERT INTO usage_events (
+                        timestamp_utc, request_id, provider, model,
+                        input_tokens, output_tokens, cached_tokens, reasoning_tokens,
+                        latency_ms, source, response_id, conversation_id, root_conversation_id,
+                        telemetry_source, ttft_ms, model_display_name, project
+                    ) VALUES (?1, ?2, 'gemini', 'gemini-4-carbon', ?3, ?4, 0, 0, 100, 'proxy', ?5, ?6, ?7, ?8, 50, 'Gemini 4', ?9)",
+                )
+                .expect("prepare seed");
+            stmt.execute(params![
+                "2026-11-26T10:00:00Z",
+                "ls:main:1",
+                100_i64,
+                20_i64,
+                "resp-main-1",
+                "conv_main_1",
+                Option::<&str>::None,
+                "ls",
+                &main_repo_norm
+            ])
+            .expect("seed main");
+            stmt.execute(params![
+                "2026-11-26T10:01:00Z",
+                "ls:named:1",
+                200_i64,
+                40_i64,
+                "resp-named-1",
+                "conv_named_1",
+                Option::<&str>::None,
+                "ls",
+                &named_wt_norm
+            ])
+            .expect("seed named wt");
+            stmt.execute(params![
+                "2026-11-26T10:02:00Z",
+                "ls:uuid:1",
+                300_i64,
+                60_i64,
+                "resp-uuid-1",
+                "conv_uuid_1",
+                Some("conv_main_1"),
+                "ls",
+                &uuid_wt_norm
+            ])
+            .expect("seed uuid wt");
+        }
+
+        // Opening via SqliteUsageSink + normalize_historical_rows merges all 3 into main_repo_norm.
+        let sink = SqliteUsageSink::new(&db_dir).expect("sink init");
+        assert_eq!(sink.normalize_historical_rows().expect("normalize"), 2);
+        assert_eq!(sink.normalize_historical_rows().expect("idempotent"), 0);
+
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-26T12:00:00Z")
+            .expect("now")
+            .with_timezone(&chrono::Utc);
+        let summary =
+            crate::usage::query_usage_summary_at(&db_dir, crate::usage::UsageRange::Today, now)
+                .expect("summary");
+        assert_eq!(summary.by_project.len(), 1);
+        assert_eq!(summary.by_project[0].key, main_repo_norm);
+        assert_eq!(summary.by_project[0].requests, 3);
+        assert_eq!(summary.by_project[0].input_tokens, 600);
+        assert_eq!(summary.by_project[0].output_tokens, 120);
+        assert_eq!(
+            summary.by_project.iter().map(|r| r.requests).sum::<u64>(),
+            summary.totals.requests
+        );
+        assert_eq!(
+            summary
+                .by_project
+                .iter()
+                .map(|r| r.input_tokens)
+                .sum::<u64>(),
+            summary.totals.input_tokens
+        );
+
+        // Deleted worktree rows (still containing /.gemini/antigravity/worktrees/) are upgraded
+        // by both backfill_project_for_conversation and LS upsert, while canonical rows stay no-op.
+        let deleted_wt =
+            "/home/dev/.gemini/antigravity/worktrees/999e4567-e89b-12d3-a456-426614174000/worker-9";
+        let mut stale_null = sample_event("2026-11-26T10:10:00Z", "ls:stale-null:1");
+        stale_null.conversation_id = Some("conv_stale_root".to_string());
+        stale_null.telemetry_source = TelemetrySource::Ls;
+        stale_null.project = None;
+
+        let mut stale_wt = sample_event("2026-11-26T10:11:00Z", "ls:stale-wt:1");
+        stale_wt.conversation_id = Some("conv_stale_child".to_string());
+        stale_wt.root_conversation_id = Some("conv_stale_root".to_string());
+        stale_wt.telemetry_source = TelemetrySource::Ls;
+        stale_wt.project = Some(deleted_wt.to_string());
+
+        let mut upsert_wt = sample_event("2026-11-26T10:12:00Z", "ls:upsert-wt:1");
+        upsert_wt.response_id = Some("resp-upsert-wt".to_string());
+        upsert_wt.conversation_id = Some("conv_upsert_wt".to_string());
+        upsert_wt.telemetry_source = TelemetrySource::Ls;
+        upsert_wt.ttft_ms = Some(40);
+        upsert_wt.model_display_name = Some("Gemini 4".to_string());
+        upsert_wt.project = Some(deleted_wt.to_string());
+
+        sink.record_batch_checked(&[stale_null, stale_wt, upsert_wt], None)
+            .expect("record stale rows");
+
+        // backfill_project_for_conversation upgrades BOTH NULL and stale worktree rows.
+        assert_eq!(
+            sink.backfill_project_for_conversation("conv_stale_root", &main_repo_norm)
+                .expect("backfill upgrades null and worktree"),
+            2
+        );
+        // Subsequent backfill with another project does not overwrite canonical project.
+        assert_eq!(
+            sink.backfill_project_for_conversation("conv_stale_root", "/workspace/other")
+                .expect("backfill does not clobber canonical"),
+            0
+        );
+
+        // LS upsert with canonical project overwrites existing unresolved worktree project.
+        let mut upsert_canonical = sample_event("2026-11-26T10:12:01Z", "ls:upsert-wt:2");
+        upsert_canonical.response_id = Some("resp-upsert-wt".to_string());
+        upsert_canonical.conversation_id = Some("conv_upsert_wt".to_string());
+        upsert_canonical.telemetry_source = TelemetrySource::Ls;
+        upsert_canonical.ttft_ms = Some(40);
+        upsert_canonical.model_display_name = Some("Gemini 4".to_string());
+        upsert_canonical.project = Some(main_repo_norm.clone());
+        let upgraded = sink
+            .record_batch_checked(&[upsert_canonical], None)
+            .expect("upgrade via upsert");
+        assert_eq!(upgraded, 1);
+
+        // Duplicate LS / SIDE_QUESTION upsert against already-canonical row is a 0-row no-op.
+        let mut side_question_dup = sample_event("2026-11-26T10:12:02Z", "ls:sideq:1");
+        side_question_dup.response_id = Some("resp-upsert-wt".to_string());
+        side_question_dup.conversation_id = Some("conv_sideq".to_string());
+        side_question_dup.telemetry_source = TelemetrySource::Ls;
+        side_question_dup.ttft_ms = Some(40);
+        side_question_dup.model_display_name = Some("Gemini 4".to_string());
+        side_question_dup.project = Some("/workspace/other".to_string());
+        let sideq_changed = sink
+            .record_batch_checked(&[side_question_dup], None)
+            .expect("side question no-op");
+        assert_eq!(sideq_changed, 0);
+
+        let all = sink.read_all_events().expect("read all");
+        let upgraded_row = all
+            .iter()
+            .find(|e| e.response_id.as_deref() == Some("resp-upsert-wt"))
+            .expect("upgraded row");
+        assert_eq!(
+            upgraded_row.project.as_deref(),
+            Some(main_repo_norm.as_str())
+        );
+        assert_eq!(
+            upgraded_row.conversation_id.as_deref(),
+            Some("conv_upsert_wt")
+        );
+    }
+
+    #[test]
+    fn agy_project_authority_in_upsert_and_backfill_never_downgrades() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sink = SqliteUsageSink::new(dir.path().to_path_buf()).expect("sink");
+
+        // 1. Existing LS row with legacy raw repo path is upgraded by authoritative agy: key.
+        let mut legacy_ls = sample_event("2026-11-26T11:00:00Z", "ls:agy-auth:1");
+        legacy_ls.response_id = Some("resp-agy-auth".to_string());
+        legacy_ls.conversation_id = Some("conv_agy_auth".to_string());
+        legacy_ls.telemetry_source = TelemetrySource::Ls;
+        legacy_ls.ttft_ms = Some(30);
+        legacy_ls.model_display_name = Some("Gemini 4".to_string());
+        legacy_ls.project = Some("/workspace/acme-web".to_string());
+        sink.record_checked(&legacy_ls).expect("insert legacy ls");
+
+        let mut agy_upgrade = sample_event("2026-11-26T11:00:01Z", "ls:agy-auth:2");
+        agy_upgrade.response_id = Some("resp-agy-auth".to_string());
+        agy_upgrade.conversation_id = Some("conv_agy_auth".to_string());
+        agy_upgrade.telemetry_source = TelemetrySource::Ls;
+        agy_upgrade.ttft_ms = Some(30);
+        agy_upgrade.model_display_name = Some("Gemini 4".to_string());
+        agy_upgrade.project = Some("agy:proj-acme-web".to_string());
+        assert_eq!(
+            sink.record_batch_checked(&[agy_upgrade], None)
+                .expect("upgrade raw path to agy"),
+            1
+        );
+
+        // 2. Duplicate LS / SIDE_QUESTION upsert against already-agy: row is a 0-row no-op.
+        let mut side_q = sample_event("2026-11-26T11:00:02Z", "ls:agy-auth:3");
+        side_q.response_id = Some("resp-agy-auth".to_string());
+        side_q.conversation_id = Some("conv_sideq_agy".to_string());
+        side_q.telemetry_source = TelemetrySource::Ls;
+        side_q.ttft_ms = Some(30);
+        side_q.model_display_name = Some("Gemini 4".to_string());
+        side_q.project = Some("agy:proj-other".to_string());
+        assert_eq!(
+            sink.record_batch_checked(&[side_q], None)
+                .expect("side question no-op on agy row"),
+            0
+        );
+
+        // 3. Proxy reconciliation with raw path never downgrades existing agy: project.
+        let mut proxy_reconcile = sample_event("2026-11-26T11:00:03Z", "proxy:agy-auth:4");
+        proxy_reconcile.response_id = Some("resp-agy-auth".to_string());
+        proxy_reconcile.conversation_id = Some("conv_agy_auth".to_string());
+        proxy_reconcile.telemetry_source = TelemetrySource::Proxy;
+        proxy_reconcile.project = Some("/workspace/acme-web".to_string());
+        assert_eq!(
+            sink.record_batch_checked(&[proxy_reconcile], None)
+                .expect("proxy reconcile keeps agy"),
+            1
+        );
+
+        let all = sink.read_all_events().expect("read all");
+        let row = all
+            .iter()
+            .find(|e| e.response_id.as_deref() == Some("resp-agy-auth"))
+            .expect("row");
+        assert_eq!(row.project.as_deref(), Some("agy:proj-acme-web"));
+        assert_eq!(row.telemetry_source, TelemetrySource::Reconciled);
+
+        // 4. backfill_project_for_conversation with agy: upgrades NULL, worktree, and raw path,
+        //    while non-agy backfill never downgrades an existing agy: row.
+        let mut raw_row = sample_event("2026-11-26T11:01:00Z", "proxy:bf:1");
+        raw_row.conversation_id = Some("conv_bf_agy".to_string());
+        raw_row.project = Some("/workspace/acme-web".to_string());
+        let mut null_row = sample_event("2026-11-26T11:01:01Z", "proxy:bf:2");
+        null_row.root_conversation_id = Some("conv_bf_agy".to_string());
+        null_row.project = None;
+        sink.record_batch_checked(&[raw_row, null_row], None)
+            .expect("seed bf rows");
+
+        assert_eq!(
+            sink.backfill_project_for_conversation("conv_bf_agy", "agy:proj-acme-web")
+                .expect("backfill agy upgrades raw and null"),
+            2
+        );
+        assert_eq!(
+            sink.backfill_project_for_conversation("conv_bf_agy", "/workspace/other")
+                .expect("raw path backfill must not downgrade agy"),
+            0
+        );
+        assert_eq!(
+            sink.backfill_project_for_conversation("conv_bf_agy", "agy:proj-other")
+                .expect("agy backfill must not overwrite existing agy"),
+            0
+        );
+    }
+
+    #[test]
+    fn backfill_agy_projects_from_summaries_db_upgrades_historical_rows() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let sink = SqliteUsageSink::new(dir.path().to_path_buf()).expect("sink");
+
+        // Seed usage.db with NULL, worktree, raw path, subagent, already-agy, and unmapped CLI rows.
+        let mut ev_null = sample_event("2026-11-26T12:00:00Z", "proxy:hist:1");
+        ev_null.conversation_id = Some("conv_hist_null".to_string());
+        ev_null.project = None;
+
+        let mut ev_wt = sample_event("2026-11-26T12:00:01Z", "proxy:hist:2");
+        ev_wt.conversation_id = Some("conv_hist_wt".to_string());
+        ev_wt.project = Some("/home/dev/.gemini/antigravity/worktrees/acme-web/feat-1".to_string());
+
+        let mut ev_raw = sample_event("2026-11-26T12:00:02Z", "proxy:hist:3");
+        ev_raw.conversation_id = Some("conv_hist_raw".to_string());
+        ev_raw.project = Some("/workspace/acme-web".to_string());
+
+        let mut ev_sub = sample_event("2026-11-26T12:00:03Z", "proxy:hist:4");
+        ev_sub.conversation_id = Some("conv_hist_sub".to_string());
+        ev_sub.root_conversation_id = Some("conv_hist_raw".to_string());
+        ev_sub.project = Some("/workspace/acme-web".to_string());
+
+        let mut ev_agy = sample_event("2026-11-26T12:00:04Z", "proxy:hist:5");
+        ev_agy.conversation_id = Some("conv_hist_agy".to_string());
+        ev_agy.project = Some("agy:proj-existing".to_string());
+
+        let mut ev_cli = sample_event("2026-11-26T12:00:05Z", "proxy:hist:6");
+        ev_cli.conversation_id = Some("conv_hist_cli".to_string());
+        ev_cli.project = Some("/workspace/cli-only".to_string());
+
+        sink.record_batch_checked(&[ev_null, ev_wt, ev_raw, ev_sub, ev_agy, ev_cli], None)
+            .expect("seed usage rows");
+
+        // Create temp WAL-mode conversation_summaries.db.
+        let summaries_db = dir.path().join("conversation_summaries.db");
+        let conn = Connection::open(&summaries_db).expect("open summaries db");
+        conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             CREATE TABLE conversation_summaries (
+                 conversation_id TEXT PRIMARY KEY,
+                 project_id TEXT NOT NULL DEFAULT ''
+             );
+             INSERT INTO conversation_summaries (conversation_id, project_id) VALUES
+                 ('conv_hist_null', 'proj-acme-cloud'),
+                 ('conv_hist_wt', 'proj-acme-web'),
+                 ('conv_hist_raw', 'proj-acme-web'),
+                 ('conv_hist_agy', 'proj-should-not-overwrite');",
+        )
+        .expect("seed summaries db");
+
+        let updated = sink
+            .backfill_agy_projects_from_summaries_db(&summaries_db)
+            .expect("backfill from summaries db");
+        assert_eq!(updated, 4);
+
+        // Idempotent second run updates 0 rows.
+        assert_eq!(
+            sink.backfill_agy_projects_from_summaries_db(&summaries_db)
+                .expect("idempotent second run"),
+            0
+        );
+
+        let all = sink.read_all_events().expect("read all");
+        let by_req = |req: &str| {
+            all.iter()
+                .find(|e| e.request_id == req)
+                .expect("event")
+                .project
+                .as_deref()
+        };
+        assert_eq!(by_req("proxy:hist:1"), Some("agy:proj-acme-cloud"));
+        assert_eq!(by_req("proxy:hist:2"), Some("agy:proj-acme-web"));
+        assert_eq!(by_req("proxy:hist:3"), Some("agy:proj-acme-web"));
+        assert_eq!(by_req("proxy:hist:4"), Some("agy:proj-acme-web"));
+        assert_eq!(by_req("proxy:hist:5"), Some("agy:proj-existing"));
+        assert_eq!(by_req("proxy:hist:6"), Some("/workspace/cli-only"));
     }
 }

@@ -221,13 +221,13 @@ def _make_usage_7d() -> dict[str, Any]:
             {"key": "antigravity", "provider": "antigravity", "source": None, "model_count": 1, "requests": 1, "input_tokens": 1_000, "cached_tokens": 400, "output_tokens": 200, "reasoning_tokens": 50, "avg_latency_ms": 300},
         ],
         "by_project": [
-            {"key": "/workspace/acme-web", "provider": "", "source": None, "model_count": 1, "requests": 1, "input_tokens": 2_000, "cached_tokens": 1_500, "output_tokens": 500, "reasoning_tokens": 100, "avg_latency_ms": 500},
-            {"key": "/workspace/acme-api", "provider": "", "source": None, "model_count": 1, "requests": 1, "input_tokens": 1_000, "cached_tokens": 400, "output_tokens": 200, "reasoning_tokens": 50, "avg_latency_ms": 300},
+            {"key": "agy:proj-acme-web", "provider": "", "source": None, "project_display_name": "acme-web", "model_count": 1, "requests": 1, "input_tokens": 2_000, "cached_tokens": 1_500, "output_tokens": 500, "reasoning_tokens": 100, "avg_latency_ms": 500},
+            {"key": "agy:proj-acme-cloud", "provider": "", "source": None, "project_display_name": "acme-org/cloud-app", "model_count": 1, "requests": 1, "input_tokens": 1_000, "cached_tokens": 400, "output_tokens": 200, "reasoning_tokens": 50, "avg_latency_ms": 300},
             {"key": "", "provider": "", "source": None, "model_count": 1, "requests": 1, "input_tokens": 500, "cached_tokens": 100, "output_tokens": 150, "reasoning_tokens": 20, "avg_latency_ms": 100},
         ],
         "by_project_models": [
-            {"project": "/workspace/acme-web", "provider": "gemini", "source": "proxy", "model": "gemini-4-carbon", "input_tokens": 2_000, "cached_tokens": 1_500, "output_tokens": 500, "reasoning_tokens": 100},
-            {"project": "/workspace/acme-api", "provider": "antigravity", "source": "builtin", "model": "gemini-3.8-pro", "input_tokens": 1_000, "cached_tokens": 400, "output_tokens": 200, "reasoning_tokens": 50},
+            {"project": "agy:proj-acme-web", "provider": "gemini", "source": "proxy", "model": "gemini-4-carbon", "input_tokens": 2_000, "cached_tokens": 1_500, "output_tokens": 500, "reasoning_tokens": 100},
+            {"project": "agy:proj-acme-cloud", "provider": "antigravity", "source": "builtin", "model": "gemini-3.8-pro", "input_tokens": 1_000, "cached_tokens": 400, "output_tokens": 200, "reasoning_tokens": 50},
             {"project": "", "provider": "gemini", "source": "proxy", "model": "gemini-4-neon", "input_tokens": 500, "cached_tokens": 100, "output_tokens": 150, "reasoning_tokens": 20},
         ],
     }
@@ -783,10 +783,10 @@ class TestUiSmoke(E2ETestCase):
                       }};
                     }})()"""
                 )
-                self.assertEqual(proj_check["labels"], ["acme-web", "acme-api", "Unattributed"], theme)
+                self.assertEqual(proj_check["labels"], ["acme-web", "acme-org/cloud-app", "Unattributed"], theme)
                 self.assertEqual(
                     proj_check["titles"],
-                    ["/workspace/acme-web", "/workspace/acme-api", "Calls without workspace attribution"],
+                    ["acme-web", "acme-org/cloud-app", "Calls without workspace attribution"],
                     theme,
                 )
                 self.assertLessEqual(proj_check["scrollOverflow"], 1, f"project tab overflow ({theme})")

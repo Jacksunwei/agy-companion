@@ -133,9 +133,10 @@
   ],
   "by_project": [
     {
-      "key": "/workspace/acme-web",
+      "key": "agy:proj-acme-web",
       "provider": "",
       "source": null,
+      "project_display_name": "acme-web",
       "model_count": 1,
       "requests": 1,
       "input_tokens": 2000,
@@ -145,9 +146,10 @@
       "avg_latency_ms": 500
     },
     {
-      "key": "/workspace/acme-api",
+      "key": "agy:proj-acme-cloud",
       "provider": "",
       "source": null,
+      "project_display_name": "acme-org/cloud-app",
       "model_count": 1,
       "requests": 1,
       "input_tokens": 1000,
@@ -171,7 +173,7 @@
   ],
   "by_project_models": [
     {
-      "project": "/workspace/acme-web",
+      "project": "agy:proj-acme-web",
       "provider": "gemini",
       "source": "proxy",
       "model": "gemini-4-carbon",
@@ -181,7 +183,7 @@
       "reasoning_tokens": 100
     },
     {
-      "project": "/workspace/acme-api",
+      "project": "agy:proj-acme-cloud",
       "provider": "antigravity",
       "source": "builtin",
       "model": "gemini-3.8-pro",

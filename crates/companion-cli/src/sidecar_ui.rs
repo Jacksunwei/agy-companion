@@ -717,6 +717,9 @@ where
             Some(upd_for_snapshot.snapshot_for_config(cfg))
         }));
     }
+    if let Some(agy_projects_dir) = companion_core::default_agy_projects_dir() {
+        ui_options = ui_options.with_agy_projects_dir(agy_projects_dir);
+    }
     let ui = Arc::new(CompanionUiServer::with_options(config_path, ui_options)?);
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), sidecar_cfg.port);
     let listener = TcpListener::bind(addr).await?;
