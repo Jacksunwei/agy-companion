@@ -956,10 +956,37 @@ input {
   overflow-wrap: anywhere;
 }
 
-.mon-time {
+.mon-hdr-meta {
   margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex: none;
+}
+
+.mon-scope-pill {
+  display: inline-flex;
+  align-items: center;
+  font-size: 0.65625rem;
+  font-weight: 500;
+  line-height: 1.45;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: var(--surface-2);
+  border: 1px solid var(--line);
+  color: var(--fg-3);
+  white-space: nowrap;
+}
+
+.mon-meta-sep {
   font-size: 0.6875rem;
   color: var(--fg-3);
+}
+
+.mon-time {
+  font-size: 0.6875rem;
+  color: var(--fg-3);
+  white-space: nowrap;
 }
 
 .hero-row {
@@ -1421,6 +1448,18 @@ input {
 .bk-meta {
   font-size: 0.6875rem;
   color: var(--fg-3);
+}
+
+.bk-overall-foot {
+  border-top: 1px solid var(--line);
+  margin-top: 10px;
+  padding-top: 9px;
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  font-size: 0.71875rem;
+  color: var(--fg-2);
 }
 
 .empty-card {
