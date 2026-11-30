@@ -530,11 +530,12 @@ class TestCujLsTelemetry(E2ETestCase):
         }
         self.assertNotIn(sideq_cid, fetched_cids)
 
-        # Focused root Monitor rolls up root + subagent, with ZERO cache_break!
+        # Focused root Monitor scopes usage & recent_calls to root (3 calls, ZERO cache_break)
+        # while rolling up root + subagent (4 calls total, 1 subagent) in by_model.
         snap = sidecar.call_tool("get_settings", {"conversation_id": root_cid})["structuredContent"]
         self.assertTrue(snap.get("ls_telemetry_active"))
         stats = snap["stats"]
-        self.assertEqual(stats["usage"]["requests"], 4)
+        self.assertEqual(stats["usage"]["requests"], 3)
         self.assertEqual(stats["max_context_tokens"], 512_000)
         gen_cids = {
             r.body.get("cascadeId")
@@ -542,10 +543,16 @@ class TestCujLsTelemetry(E2ETestCase):
         }
         self.assertEqual(gen_cids, {root_cid})
         recent = stats["recent_calls"]
-        self.assertEqual(len(recent), 4)
+        self.assertEqual(len(recent), 3)
         self.assertTrue(
             all(not call["cache_break"] for call in recent),
-            f"post-CHECKPOINT and subagent turns must not trigger cache_break: {recent}",
+            f"post-CHECKPOINT turns must not trigger cache_break: {recent}",
+        )
+        by_model = stats["by_model"]
+        self.assertEqual(sum(m["requests"] for m in by_model), 4)
+        self.assertEqual(
+            sum((m.get("subagent") or {}).get("requests", 0) for m in by_model),
+            1,
         )
 
         # Now trigger RevertToStep on root (new trajectoryId, shrunk stepCount 3 -> 2, new post-revert turn).
@@ -604,12 +611,14 @@ class TestCujLsTelemetry(E2ETestCase):
             f"RevertToStep must add only the new post-revert row without duplicating step 0: {rows_after}",
         )
 
-        # Monitor snapshot for root now shows the reverted timeline (2 root calls + 1 subagent = 3).
+        # Monitor snapshot for root now shows the reverted timeline (2 root calls in usage;
+        # 2 root + 1 subagent = 3 total in by_model).
         snap_after = sidecar.call_tool("get_settings", {"conversation_id": root_cid})[
             "structuredContent"
         ]
-        self.assertEqual(snap_after["stats"]["usage"]["requests"], 3)
+        self.assertEqual(snap_after["stats"]["usage"]["requests"], 2)
         self.assertEqual(snap_after["stats"]["max_context_tokens"], 256_000)
+        self.assertEqual(sum(m["requests"] for m in snap_after["stats"]["by_model"]), 3)
 
     def test_cuj_ls_survives_proxy_restart_and_cli_fails_open_without_ls(self) -> None:
         """LS Monitor survives proxy restart/takeover with zero loss, and standalone sidecar fails open without LS env vars."""

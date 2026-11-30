@@ -1634,6 +1634,10 @@ mod tests {
 
         let sub = CapturingWarnSubscriber::default();
         let captured = Arc::clone(&sub.events);
+        // Keep callsite interest sensitive to the current dispatcher when another test
+        // reaches a warning callsite first on a thread without the capture subscriber.
+        let _parallel_dispatch =
+            tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
 
         tracing::subscriber::with_default(sub, || {
             rt.block_on(async {

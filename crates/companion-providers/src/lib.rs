@@ -45,7 +45,8 @@ pub use ls_client::{
     LsContextWindowOption, LsError, LsGeneratorMetadata, LsModelConfig, LsModelInfo,
     LsModelOrAlias, LsModelUsage, LsResponseHeaderFingerprint, LsRetryInfo, LsStepMetadata,
     LsSummaryDelta, LsSummaryStream, LsTrajectoryMetadata, LsTrajectoryStep, LsTrajectorySummary,
-    LsWorkspace, MAX_LS_MODEL_CONFIG_BYTES, MAX_LS_RESPONSE_BYTES, TRAJECTORY_VERBOSITY_PROD_UI,
+    LsWorkspace, LsWorkspaceRepository, MAX_LS_MODEL_CONFIG_BYTES, MAX_LS_RESPONSE_BYTES,
+    TRAJECTORY_VERBOSITY_PROD_UI,
 };
 pub use probe_client::{
     DEFAULT_PROBE_TIMEOUT, HealthEvaluation, LoopbackProxyClient, MAX_PROBE_BODY_BYTES, ProbeError,

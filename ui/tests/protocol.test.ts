@@ -201,10 +201,13 @@ describe("golden wire fixtures (Rust <-> TS parity)", () => {
     assert.equal(parsed.by_provider[1].model_count, 1);
 
     assert.equal(parsed.by_project.length, 3);
-    assert.equal(parsed.by_project[0].key, "/workspace/acme-web");
+    assert.equal(parsed.by_project[0].key, "agy:proj-acme-web");
+    assert.equal(parsed.by_project[0].project_display_name, "acme-web");
     assert.equal(parsed.by_project[0].model_count, 1);
-    assert.equal(parsed.by_project[1].key, "/workspace/acme-api");
+    assert.equal(parsed.by_project[1].key, "agy:proj-acme-cloud");
+    assert.equal(parsed.by_project[1].project_display_name, "acme-org/cloud-app");
     assert.equal(parsed.by_project[2].key, "");
+    assert.equal(parsed.by_project[2].project_display_name, null);
     assert.equal(
       parsed.by_project.reduce((acc, r) => acc + r.requests, 0),
       parsed.totals.requests,
@@ -214,8 +217,9 @@ describe("golden wire fixtures (Rust <-> TS parity)", () => {
       parsed.totals.input_tokens,
     );
     assert.equal(parsed.by_project_models.length, 3);
-    assert.equal(parsed.by_project_models[0].project, "/workspace/acme-web");
+    assert.equal(parsed.by_project_models[0].project, "agy:proj-acme-web");
     assert.equal(parsed.by_project_models[0].model, "gemini-4-carbon");
+    assert.equal(parsed.by_project_models[1].project, "agy:proj-acme-cloud");
     assert.equal(parsed.by_project_models[2].project, "");
   });
 
@@ -885,8 +889,25 @@ describe("parseUsageSummary & parseTestConnectionPayload edge cases", () => {
     assert.ok(parsedMalformedProj !== null);
     assert.equal(parsedMalformedProj.by_project.length, 1);
     assert.equal(parsedMalformedProj.by_project[0].key, "/workspace/acme-web");
+    assert.equal(parsedMalformedProj.by_project[0].project_display_name, null);
     assert.equal(parsedMalformedProj.by_project_models.length, 1);
     assert.equal(parsedMalformedProj.by_project_models[0].reasoning_tokens, 0);
+
+    // Non-string project_display_name falls back cleanly to null
+    const badDisplayName = cloneJson(usageBase);
+    badDisplayName.by_project = [
+      {
+        key: "agy:proj-bad-name",
+        provider: "",
+        project_display_name: 42,
+        requests: 1,
+        input_tokens: 100,
+        cached_tokens: 0,
+        output_tokens: 10,
+      },
+    ];
+    const parsedBadDisplay = parseUsageSummary(badDisplayName);
+    assert.equal(parsedBadDisplay?.by_project[0].project_display_name, null);
   });
 
   it("handles parseTestConnectionPayload failure payloads and malformed objects", () => {

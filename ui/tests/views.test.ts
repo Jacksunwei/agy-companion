@@ -1136,7 +1136,7 @@ describe("buildMonitorView empty states & active mixed session", () => {
     assert.equal(cards[0].getAttribute("aria-label"), null);
     assert.equal(cards[1].getAttribute("aria-label"), null);
     assert.equal(cards[0].querySelector("h2.mon-model-name")?.textContent, "Gemini 4 Carbon");
-    assert.equal(cards[1].querySelector("h2.sec-t")?.textContent, "Usage by model");
+    assert.equal(cards[1].querySelector("h2.sec-t")?.textContent, "Overall usage by model");
 
     // Latest prompt hero & proportional bar widths
     assert.ok(cards[0].textContent.includes("Latest prompt"));
@@ -1709,12 +1709,23 @@ describe("buildMonitorView empty states & active mixed session", () => {
   it("renders main vs sub-agent two-tone stacked bars, conditional legend, tooltips, and meta copy", () => {
     const base = loadActiveSnapshot();
 
-    // Case 1: No sub-agents -> header keeps "this session", single solid .bk-bar-fill, unchanged meta
+    // Case 1: No sub-agents -> Card 1 Main pill + Main session footer; Card 2 "Overall usage by model" + "overall session", no redundant overall footer
     const mainOnlyHost = env.document.createElement("div");
     mainOnlyHost.append(buildMonitorView(makeState({ snapshot: base })) as unknown as FakeElement);
-    const mainOnlyCard = mainOnlyHost.querySelectorAll(".card")[1];
-    assert.equal(mainOnlyCard.querySelector(".sec-count")?.textContent, "this session");
+    const mainOnlyCards = mainOnlyHost.querySelectorAll(".card");
+    const mainOnlyCard1 = mainOnlyCards[0];
+    const mainOnlyCard = mainOnlyCards[1];
+    assert.equal(mainOnlyCard1.querySelector(".mon-scope-pill")?.textContent, "Main");
+    assert.ok(mainOnlyCard1.querySelector(".mon-meta-sep"));
+    assert.ok(mainOnlyCard1.querySelector(".mon-time")?.textContent);
+    assert.equal(
+      mainOnlyCard1.querySelector(".cost-foot-hdr")?.children[0]?.textContent,
+      "Main session \u00b7 est. list price",
+    );
+    assert.equal(mainOnlyCard.querySelector("h2.sec-t")?.textContent, "Overall usage by model");
+    assert.equal(mainOnlyCard.querySelector(".sec-count")?.textContent, "overall session");
     assert.equal(mainOnlyCard.querySelector(".bk-legend"), null);
+    assert.equal(mainOnlyCard.querySelector(".bk-overall-foot"), null);
     assert.equal(mainOnlyCard.querySelectorAll(".bk-bar-fill").length, 2);
     assert.equal(mainOnlyCard.querySelectorAll(".bk-bar-sub").length, 0);
     assert.equal(mainOnlyCard.querySelectorAll(".bk-bar-gap").length, 0);
@@ -1776,8 +1787,20 @@ describe("buildMonitorView empty states & active mixed session", () => {
     subOnlyHost.append(
       buildMonitorView(makeState({ snapshot: subOnlySnap })) as unknown as FakeElement,
     );
-    const subOnlyCard = subOnlyHost.querySelectorAll(".card")[1];
+    const subOnlyCards = subOnlyHost.querySelectorAll(".card");
+    const subOnlyCard1 = subOnlyCards[0];
+    const subOnlyCard = subOnlyCards[1];
+    assert.equal(subOnlyCard1.querySelector(".mon-scope-pill")?.textContent, "Sub-agent");
+    assert.equal(subOnlyCard1.querySelectorAll(".tile .tile-k")[0]?.textContent, "Session cache");
+    assert.equal(
+      subOnlyCard1.querySelector(".cost-foot-hdr")?.children[0]?.textContent,
+      "Sub-agent \u00b7 est. list price",
+    );
+    const subOnlyCostVal = subOnlyCard1.querySelector(".cost-foot-val")?.textContent ?? "";
+    assert.ok(subOnlyCostVal.startsWith("\u2248 $") && subOnlyCostVal !== "\u2248 $0.00");
+    assert.equal(subOnlyCard.querySelector("h2.sec-t")?.textContent, "Overall usage by model");
     assert.equal(subOnlyCard.querySelector(".sec-count"), null);
+    assert.equal(subOnlyCard.querySelector(".bk-overall-foot"), null);
     const legend = subOnlyCard.querySelector(".bk-legend");
     assert.ok(legend);
     assert.ok(legend.querySelector(".bk-legend-dot.is-main"));
@@ -1855,8 +1878,31 @@ describe("buildMonitorView empty states & active mixed session", () => {
     mixedHost.append(
       buildMonitorView(makeState({ snapshot: mixedSnap })) as unknown as FakeElement,
     );
-    const mixedCard = mixedHost.querySelectorAll(".card")[1];
+    const mixedCards = mixedHost.querySelectorAll(".card");
+    const mixedCard1 = mixedCards[0];
+    const mixedCard = mixedCards[1];
+    assert.equal(mixedCard1.querySelector(".mon-scope-pill")?.textContent, "Main");
+    assert.equal(mixedCard1.querySelectorAll(".tile .tile-k")[0]?.textContent, "Session cache");
+    assert.equal(
+      mixedCard1.querySelector(".cost-foot-hdr")?.children[0]?.textContent,
+      "Main session \u00b7 est. list price",
+    );
+    assert.equal(mixedCard.querySelector("h2.sec-t")?.textContent, "Overall usage by model");
     assert.ok(mixedCard.querySelector(".bk-legend"));
+    const overallFoot = mixedCard.querySelector(".bk-overall-foot");
+    assert.ok(overallFoot, "expected Overall session footer in Card 2 for Root + Sub-agents");
+    assert.equal(overallFoot.children[0]?.textContent, "Overall session \u00b7 est. list price");
+    assert.equal(mixedCard.querySelectorAll(".prop-bar").length, 0);
+    const mainOnlyUsd = Number.parseFloat(
+      (mixedCard1.querySelector(".cost-foot-val")?.textContent ?? "").replace(/[^0-9.]/g, ""),
+    );
+    const overallUsd = Number.parseFloat(
+      (overallFoot.querySelector(".cost-foot-val")?.textContent ?? "").replace(/[^0-9.]/g, ""),
+    );
+    assert.ok(
+      Number.isFinite(mainOnlyUsd) && Number.isFinite(overallUsd) && mainOnlyUsd > 0 && overallUsd > mainOnlyUsd,
+      `expected 0 < mainOnlyUsd (${mainOnlyUsd}) < overallUsd (${overallUsd})`,
+    );
     const mixedBars = mixedCard.querySelectorAll(".bk-bar");
     assert.equal(mixedBars.length, 2);
 
@@ -1901,7 +1947,9 @@ describe("buildMonitorView empty states & active mixed session", () => {
     unpricedHost.append(
       buildMonitorView(makeState({ snapshot: unpricedMixedSnap })) as unknown as FakeElement,
     );
-    const unpricedBar = unpricedHost.querySelectorAll(".card")[1].querySelector(".bk-bar")!;
+    const unpricedCard2 = unpricedHost.querySelectorAll(".card")[1];
+    assert.equal(unpricedCard2.querySelector(".bk-overall-foot .cost-foot-val")?.textContent, "\u2014");
+    const unpricedBar = unpricedCard2.querySelector(".bk-bar")!;
     const uMain = unpricedBar.querySelector(".bk-bar-fill");
     const uGap = unpricedBar.querySelector(".bk-bar-gap");
     const uSub = unpricedBar.querySelector(".bk-bar-sub");
@@ -1910,6 +1958,28 @@ describe("buildMonitorView empty states & active mixed session", () => {
     assert.equal(uSub.style.width, "50.0%");
     assert.ok(uMain.title.includes("tokens (1 call)"));
     assert.ok(uSub.title.includes("tokens (1 call)"));
+
+    // Empty recent_calls in Root + Sub-agents falls back to first Main model (skipping sub-agent-only rows) and omits timestamp separator
+    const noRecentMixedSnap: SettingsSnapshot = {
+      ...mixedSnap,
+      stats: {
+        ...mixedSnap.stats!,
+        recent_calls: [],
+        by_model: [
+          subOnlySnap.stats!.by_model[0],
+          mixedSnap.stats!.by_model[0],
+        ],
+      },
+    };
+    const noRecentHost = env.document.createElement("div");
+    noRecentHost.append(
+      buildMonitorView(makeState({ snapshot: noRecentMixedSnap })) as unknown as FakeElement,
+    );
+    const noRecentCard1 = noRecentHost.querySelectorAll(".card")[0];
+    assert.equal(noRecentCard1.querySelector(".mon-model-hdr .tag")?.textContent, "AI Studio");
+    assert.equal(noRecentCard1.querySelector(".mon-scope-pill")?.textContent, "Main");
+    assert.equal(noRecentCard1.querySelector(".mon-meta-sep"), null);
+    assert.equal(noRecentCard1.querySelector(".mon-time"), null);
 
     // computeMonitorSignature changes when subagent field changes
     const noSubRow = { ...mixedSnap.stats!.by_model[0], subagent: null };
@@ -2506,7 +2576,7 @@ describe("buildUsageView filters, states & breakdowns", () => {
     const base = loadUsage7d();
     const { actions } = makeActions();
 
-    // 1. Fixture in $ mode: acme-web -> acme-api -> Unattributed
+    // 1. Fixture in $ mode: acme-web -> acme-org/cloud-app (verbatim with `/`) -> Unattributed
     const usdHost = env.document.createElement("div");
     usdHost.append(
       buildUsageView(
@@ -2517,11 +2587,11 @@ describe("buildUsageView filters, states & breakdowns", () => {
     const usdNames = usdHost.querySelectorAll(".breakdown-list .bk-name");
     assert.deepEqual(
       usdNames.map((n) => n.textContent),
-      ["acme-web", "acme-api", "Unattributed"],
+      ["acme-web", "acme-org/cloud-app", "Unattributed"],
     );
     assert.deepEqual(
       usdNames.map((n) => n.title),
-      ["/workspace/acme-web", "/workspace/acme-api", "Calls without workspace attribution"],
+      ["acme-web", "acme-org/cloud-app", "Calls without workspace attribution"],
     );
     assert.equal(usdNames[0].className, "bk-name");
     assert.equal(usdNames[2].className, "bk-name is-muted");
@@ -2529,6 +2599,57 @@ describe("buildUsageView filters, states & breakdowns", () => {
     assert.ok(usdVals.every((v) => v.startsWith("\u2248 ") && v.includes("$")));
     const usdMetas = usdHost.querySelectorAll(".breakdown-list .bk-meta").map((m) => m.textContent);
     assert.equal(usdMetas[0], "1 call \u00b7 1 model \u00b7 75% cached \u00b7 avg 500ms");
+
+    // 1b. Antigravity project fallbacks: missing project_display_name strips `agy:` prefix,
+    //     and path-keyed row with explicit project_display_name keeps full path as title
+    const agyFallbackSummary: UsageSummary = {
+      ...base,
+      by_project: [
+        {
+          key: "agy:proj-deleted-uuid",
+          provider: "",
+          source: null,
+          project_display_name: null,
+          model_count: 1,
+          requests: 2,
+          input_tokens: 3_000,
+          cached_tokens: 0,
+          output_tokens: 300,
+          reasoning_tokens: 0,
+          avg_latency_ms: 200,
+        },
+        {
+          key: "/workspace/custom-local",
+          provider: "",
+          source: null,
+          project_display_name: "My Custom Workspace",
+          model_count: 1,
+          requests: 1,
+          input_tokens: 1_000,
+          cached_tokens: 0,
+          output_tokens: 100,
+          reasoning_tokens: 0,
+          avg_latency_ms: 150,
+        },
+      ],
+      by_project_models: [],
+    };
+    const agyFallbackHost = env.document.createElement("div");
+    agyFallbackHost.append(
+      buildUsageView(
+        makeState({ usageRange: "7d", usageUnit: "tok", usageGroup: "project", usageSummary: agyFallbackSummary }),
+        actions,
+      ) as unknown as FakeElement,
+    );
+    const agyFallbackNames = agyFallbackHost.querySelectorAll(".breakdown-list .bk-name");
+    assert.deepEqual(
+      agyFallbackNames.map((n) => n.textContent),
+      ["proj-deleted-uuid", "My Custom Workspace"],
+    );
+    assert.deepEqual(
+      agyFallbackNames.map((n) => n.title),
+      ["proj-deleted-uuid", "/workspace/custom-local"],
+    );
 
     // 2. Duplicate basenames disambiguated with parent/basename + cost-vs-token ranking + model_count null/0 omitted
     const disambigSummary: UsageSummary = {

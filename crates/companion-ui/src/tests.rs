@@ -43,6 +43,7 @@ fn isolated_ui_server_options(tmp: &TempDir) -> UiServerOptions {
         auth_store_override: None,
         codex_auth_override: None,
         update_status_provider: None,
+        agy_projects_dir: None,
     }
 }
 
@@ -991,6 +992,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
                 provider: "gemini".to_string(),
                 source: Some("proxy".to_string()),
                 model_display_name: None,
+                project_display_name: None,
                 model_count: None,
                 requests: 1,
                 input_tokens: 2000,
@@ -1004,6 +1006,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
                 provider: "antigravity".to_string(),
                 source: Some("builtin".to_string()),
                 model_display_name: None,
+                project_display_name: None,
                 model_count: None,
                 requests: 1,
                 input_tokens: 1000,
@@ -1017,6 +1020,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
                 provider: "gemini".to_string(),
                 source: Some("proxy".to_string()),
                 model_display_name: None,
+                project_display_name: None,
                 model_count: None,
                 requests: 1,
                 input_tokens: 500,
@@ -1032,6 +1036,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
                 provider: "gemini".to_string(),
                 source: None,
                 model_display_name: None,
+                project_display_name: None,
                 model_count: Some(2),
                 requests: 2,
                 input_tokens: 2500,
@@ -1045,6 +1050,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
                 provider: "antigravity".to_string(),
                 source: None,
                 model_display_name: None,
+                project_display_name: None,
                 model_count: Some(1),
                 requests: 1,
                 input_tokens: 1000,
@@ -1056,10 +1062,11 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
         ],
         by_project: vec![
             UsageBreakdownRow {
-                key: "/workspace/acme-web".to_string(),
+                key: "agy:proj-acme-web".to_string(),
                 provider: String::new(),
                 source: None,
                 model_display_name: None,
+                project_display_name: Some("acme-web".to_string()),
                 model_count: Some(1),
                 requests: 1,
                 input_tokens: 2000,
@@ -1069,10 +1076,11 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
                 avg_latency_ms: 500,
             },
             UsageBreakdownRow {
-                key: "/workspace/acme-api".to_string(),
+                key: "agy:proj-acme-cloud".to_string(),
                 provider: String::new(),
                 source: None,
                 model_display_name: None,
+                project_display_name: Some("acme-org/cloud-app".to_string()),
                 model_count: Some(1),
                 requests: 1,
                 input_tokens: 1000,
@@ -1086,6 +1094,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
                 provider: String::new(),
                 source: None,
                 model_display_name: None,
+                project_display_name: None,
                 model_count: Some(1),
                 requests: 1,
                 input_tokens: 500,
@@ -1097,7 +1106,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
         ],
         by_project_models: vec![
             companion_core::UsageProjectModelRow {
-                project: "/workspace/acme-web".to_string(),
+                project: "agy:proj-acme-web".to_string(),
                 provider: "gemini".to_string(),
                 source: "proxy".to_string(),
                 model: "gemini-4-carbon".to_string(),
@@ -1107,7 +1116,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
                 reasoning_tokens: 100,
             },
             companion_core::UsageProjectModelRow {
-                project: "/workspace/acme-api".to_string(),
+                project: "agy:proj-acme-cloud".to_string(),
                 provider: "antigravity".to_string(),
                 source: "builtin".to_string(),
                 model: "gemini-3.8-pro".to_string(),

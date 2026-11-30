@@ -10,9 +10,10 @@ use companion_core::{
     LsSyncWatermark, MAX_RECENT_CALLS, MAX_SESSION_MODELS, ModelSessionStats, ObservedModel,
     RecentCallSnapshot, SqliteUsageSink, StaticPlaceholderMapping, StatsSnapshot,
     SubagentModelStats, TelemetrySource, UpstreamModelCatalog, UsageEvent, UsageStatsSnapshot,
-    lookup_static_placeholder, normalize_placeholder_enum_key, normalize_utc_timestamp,
-    placeholder_numeric_alias, sanitize_conversation_id, sanitize_model_display_name,
-    sanitize_project_path, sanitize_response_id,
+    canonicalize_project_path, fallback_agy_worktree_project_name, format_agy_project_key,
+    is_agy_worktree_path, lookup_static_placeholder, normalize_placeholder_enum_key,
+    normalize_utc_timestamp, placeholder_numeric_alias, sanitize_conversation_id,
+    sanitize_model_display_name, sanitize_project_path, sanitize_response_id,
 };
 use companion_providers::{
     LsClient, LsError, LsGeneratorMetadata, LsModelConfig, LsModelUsage, LsStepMetadata,
@@ -62,6 +63,7 @@ pub struct LsCollectorConfig {
     pub watermark_retention_days: i64,
     pub max_monitor_descendants: usize,
     pub boot_new_cascade_grace_secs: i64,
+    pub agy_summaries_db: Option<PathBuf>,
 }
 
 impl Default for LsCollectorConfig {
@@ -80,6 +82,7 @@ impl Default for LsCollectorConfig {
             watermark_retention_days: DEFAULT_WATERMARK_RETENTION_DAYS,
             max_monitor_descendants: DEFAULT_MAX_MONITOR_DESCENDANTS,
             boot_new_cascade_grace_secs: DEFAULT_BOOT_NEW_CASCADE_GRACE_SECS,
+            agy_summaries_db: None,
         }
     }
 }
@@ -881,7 +884,7 @@ pub struct ProcessedStepsBatch {
     pub unknown_model_enums: Vec<String>,
 }
 
-/// Extracts the primary normalized project path from an `LsTrajectorySummary`'s
+/// Extracts the primary canonicalized project path from an `LsTrajectorySummary`'s
 /// `workspaces`: prefers `workspace_folder_absolute_uri`, falling back to
 /// `git_root_absolute_uri`.
 pub(crate) fn resolve_project_from_summary(summary: &LsTrajectorySummary) -> Option<String> {
@@ -891,44 +894,148 @@ pub(crate) fn resolve_project_from_summary(summary: &LsTrajectorySummary) -> Opt
         .find_map(|ws| {
             ws.workspace_folder_absolute_uri
                 .as_deref()
-                .and_then(sanitize_project_path)
+                .and_then(canonicalize_project_path)
         })
         .or_else(|| {
             summary.workspaces.iter().find_map(|ws| {
                 ws.git_root_absolute_uri
                     .as_deref()
-                    .and_then(sanitize_project_path)
+                    .and_then(canonicalize_project_path)
             })
         })
 }
 
-/// Resolves the normalized project path for `cascade_id`: checks its own summary's
-/// `workspaces` first, else inherits from `root_conversation_id` (or
-/// `parent_conversation_id`) in `summaries`.
+fn extract_computed_name(summary: &LsTrajectorySummary) -> Option<String> {
+    summary.workspaces.iter().find_map(|ws| {
+        let raw = ws.repository.as_ref()?.computed_name.as_deref()?;
+        let cleaned: String = raw
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>()
+            .trim()
+            .to_string();
+        if cleaned.is_empty() {
+            None
+        } else {
+            Some(cleaned)
+        }
+    })
+}
+
+fn computed_name_repo_basename(computed_name: &str) -> Option<String> {
+    let trimmed = computed_name.trim().trim_end_matches('/');
+    let base = trimmed.rsplit('/').next().unwrap_or(trimmed).trim();
+    if base.is_empty() {
+        None
+    } else {
+        sanitize_project_path(base)
+    }
+}
+
+/// Resolves the canonical project path for `cascade_id`:
+/// 1. If the cascade's own workspace resolves to a non-worktree canonical path, use it.
+/// 2. Otherwise (missing workspace or deleted Antigravity worktree):
+///    a. Inherit from `root_conversation_id` / `parent_conversation_id` if that ancestor
+///    resolves to a non-worktree canonical path.
+///    b. Else match `repository.computedName` against `repo_roots_by_computed_name`.
+///    c. Else fall back to non-UUID `<seg1>` from the worktree path or `computedName` repo
+///    basename rather than emitting raw branch/UUID worktree paths.
 pub(crate) fn resolve_project_for_cascade(
     cascade_id: &str,
     summaries: &HashMap<String, LsTrajectorySummary>,
+    repo_roots_by_computed_name: &HashMap<String, String>,
 ) -> Option<String> {
     let summary = summaries.get(cascade_id)?;
-    if let Some(own) = resolve_project_from_summary(summary) {
-        return Some(own);
+
+    // 1. Authoritative Antigravity project_id on this trajectory.
+    if let Some(agy_key) = summary
+        .trajectory_metadata
+        .as_ref()
+        .and_then(|meta| meta.project_id.as_deref())
+        .and_then(format_agy_project_key)
+    {
+        return Some(agy_key);
     }
-    let meta = summary.trajectory_metadata.as_ref()?;
-    let root_id = meta
-        .root_conversation_id
-        .as_deref()
-        .and_then(sanitize_conversation_id)
-        .or_else(|| {
+
+    // 2. Inherit authoritative Antigravity project_id from root/parent ancestor summary.
+    if let Some(meta) = summary.trajectory_metadata.as_ref() {
+        let ancestor_ids = [
+            meta.root_conversation_id
+                .as_deref()
+                .and_then(sanitize_conversation_id),
             meta.parent_conversation_id
                 .as_deref()
-                .and_then(sanitize_conversation_id)
-        })?;
-    if root_id == cascade_id {
-        return None;
+                .and_then(sanitize_conversation_id),
+        ];
+        for ancestor_id in ancestor_ids.into_iter().flatten() {
+            if ancestor_id == cascade_id {
+                continue;
+            }
+            if let Some(agy_key) = summaries
+                .get(&ancestor_id)
+                .and_then(|ancestor| ancestor.trajectory_metadata.as_ref())
+                .and_then(|ancestor_meta| ancestor_meta.project_id.as_deref())
+                .and_then(format_agy_project_key)
+            {
+                return Some(agy_key);
+            }
+        }
     }
-    summaries
-        .get(&root_id)
-        .and_then(resolve_project_from_summary)
+
+    // 3. Fallback: git-repo-root canonicalization / computedName for older LS or missing projectId.
+    let own = resolve_project_from_summary(summary);
+    if let Some(ref own_path) = own
+        && !is_agy_worktree_path(own_path)
+    {
+        return Some(own_path.clone());
+    }
+
+    let mut ancestor_computed_name: Option<String> = None;
+    if let Some(meta) = summary.trajectory_metadata.as_ref() {
+        let ancestor_ids = [
+            meta.root_conversation_id
+                .as_deref()
+                .and_then(sanitize_conversation_id),
+            meta.parent_conversation_id
+                .as_deref()
+                .and_then(sanitize_conversation_id),
+        ];
+        for ancestor_id in ancestor_ids.into_iter().flatten() {
+            if ancestor_id == cascade_id {
+                continue;
+            }
+            if let Some(ancestor) = summaries.get(&ancestor_id) {
+                if let Some(ancestor_proj) = resolve_project_from_summary(ancestor)
+                    && !is_agy_worktree_path(&ancestor_proj)
+                {
+                    return Some(ancestor_proj);
+                }
+                if ancestor_computed_name.is_none() {
+                    ancestor_computed_name = extract_computed_name(ancestor);
+                }
+            }
+        }
+    }
+
+    let computed_name = extract_computed_name(summary).or(ancestor_computed_name);
+    if let Some(ref cn) = computed_name
+        && let Some(canonical_root) = repo_roots_by_computed_name.get(cn)
+    {
+        return Some(canonical_root.clone());
+    }
+
+    if let Some(ref own_path) = own
+        && let Some(fallback_name) = fallback_agy_worktree_project_name(own_path)
+    {
+        return Some(fallback_name);
+    }
+    if let Some(ref cn) = computed_name
+        && let Some(repo_name) = computed_name_repo_basename(cn)
+    {
+        return Some(repo_name);
+    }
+
+    None
 }
 
 struct StepCallContext<'a> {
@@ -1053,7 +1160,7 @@ fn build_normalized_call(
         model_display_name: attributed.model_display_name,
         telemetry_source: TelemetrySource::Ls,
         cascade_step_index: Some(ctx.step_index),
-        project: ctx.project.and_then(sanitize_project_path),
+        project: ctx.project.and_then(canonicalize_project_path),
     };
 
     NormalizedCall {
@@ -1391,15 +1498,19 @@ impl CascadeFoldState {
     }
 }
 
-/// Merges per-cascade fold states into a single `StatsSnapshot` (preserving independent
-/// per-cascade `cold_start`/`cache_break` flags, sorting `recent_calls` chronologically
-/// ascending and capping at `MAX_RECENT_CALLS` / `MAX_SESSION_MODELS`).
-pub fn merge_cascade_folds(folds: &[&CascadeFoldState]) -> StatsSnapshot {
+/// Merges per-cascade fold states into a single `StatsSnapshot`:
+/// - `usage`, `recent_calls`, and `max_context_tokens` are computed strictly from `primary_folds`
+///   (sorted chronologically ascending and capped at `MAX_RECENT_CALLS`).
+/// - `by_model` merges all `rollup_folds` (preserving `subagent` breakdown and capping at
+///   `MAX_SESSION_MODELS`) so overall usage by model includes both Main and Sub-agents.
+pub fn merge_cascade_folds_scoped(
+    primary_folds: &[&CascadeFoldState],
+    rollup_folds: &[&CascadeFoldState],
+) -> StatsSnapshot {
     let mut usage = UsageStatsSnapshot::default();
-    let mut by_model_map: HashMap<(String, String, String), ModelSessionStats> = HashMap::new();
     let mut all_recent: Vec<RecentCallSnapshot> = Vec::new();
 
-    for fold in folds {
+    for fold in primary_folds {
         usage.requests = usage.requests.saturating_add(fold.usage.requests);
         usage.prompt_tokens = usage.prompt_tokens.saturating_add(fold.usage.prompt_tokens);
         usage.cached_tokens = usage.cached_tokens.saturating_add(fold.usage.cached_tokens);
@@ -1407,7 +1518,23 @@ pub fn merge_cascade_folds(folds: &[&CascadeFoldState]) -> StatsSnapshot {
         usage.reasoning_tokens = usage
             .reasoning_tokens
             .saturating_add(fold.usage.reasoning_tokens);
+        all_recent.extend(fold.recent_calls.iter().cloned());
+    }
 
+    usage.cache_hit_ratio = if usage.prompt_tokens > 0 {
+        usage.cached_tokens as f64 / usage.prompt_tokens as f64
+    } else {
+        0.0
+    };
+
+    all_recent.sort_by_key(|c| c.timestamp_ms);
+    if all_recent.len() > MAX_RECENT_CALLS {
+        let drop_count = all_recent.len() - MAX_RECENT_CALLS;
+        all_recent.drain(..drop_count);
+    }
+
+    let mut by_model_map: HashMap<(String, String, String), ModelSessionStats> = HashMap::new();
+    for fold in rollup_folds {
         for (key, stats) in &fold.by_model {
             if let Some(acc) = by_model_map.get_mut(key) {
                 acc.requests = acc.requests.saturating_add(stats.requests);
@@ -1435,20 +1562,6 @@ pub fn merge_cascade_folds(folds: &[&CascadeFoldState]) -> StatsSnapshot {
                 by_model_map.insert(key.clone(), cloned);
             }
         }
-
-        all_recent.extend(fold.recent_calls.iter().cloned());
-    }
-
-    usage.cache_hit_ratio = if usage.prompt_tokens > 0 {
-        usage.cached_tokens as f64 / usage.prompt_tokens as f64
-    } else {
-        0.0
-    };
-
-    all_recent.sort_by_key(|c| c.timestamp_ms);
-    if all_recent.len() > MAX_RECENT_CALLS {
-        let drop_count = all_recent.len() - MAX_RECENT_CALLS;
-        all_recent.drain(..drop_count);
     }
 
     let mut by_model: Vec<ModelSessionStats> = by_model_map.into_values().collect();
@@ -1466,10 +1579,19 @@ pub fn merge_cascade_folds(folds: &[&CascadeFoldState]) -> StatsSnapshot {
         usage,
         cloudcode: Default::default(),
         proxy_rss_bytes: None,
-        max_context_tokens: folds.first().and_then(|f| f.max_context_tokens),
+        max_context_tokens: primary_folds.first().and_then(|f| f.max_context_tokens),
         recent_calls: all_recent,
         by_model,
     }
+}
+
+/// Merges a focused fold (`folds[0]`) with its descendant folds (`folds[1..]`) into a single
+/// `StatsSnapshot`.
+///
+/// Live telemetry (`usage`, `recent_calls`, `max_context_tokens`) is scoped strictly to the
+/// focused fold (`folds[0]`), while `by_model` rolls up all folds (Main + Sub-agents).
+pub fn merge_cascade_folds(folds: &[&CascadeFoldState]) -> StatsSnapshot {
+    merge_cascade_folds_scoped(folds.get(..1).unwrap_or(&[]), folds)
 }
 
 // ---------------------------------------------------------------------------
@@ -1508,6 +1630,7 @@ struct CollectorState {
     monitor_cache: HashMap<String, CascadeFoldState>,
     backfilled_projects: HashMap<String, String>,
     pending_project_backfills: Vec<(String, String)>,
+    repo_roots_by_computed_name: HashMap<String, String>,
 }
 
 impl CollectorState {
@@ -1547,6 +1670,7 @@ impl CollectorState {
             monitor_cache: HashMap::new(),
             backfilled_projects: HashMap::new(),
             pending_project_backfills: Vec::new(),
+            repo_roots_by_computed_name: HashMap::new(),
         }
     }
 
@@ -1585,6 +1709,15 @@ impl CollectorState {
         }
     }
 
+    fn is_subagent_cascade(&self, cid: &str) -> bool {
+        self.summaries
+            .get(cid)
+            .and_then(|s| s.trajectory_metadata.as_ref())
+            .and_then(|m| m.parent_conversation_id.as_deref())
+            .and_then(sanitize_conversation_id)
+            .is_some()
+    }
+
     fn update_summary_index(&mut self, cid: &str, summary: &LsTrajectorySummary) {
         if let Some(meta) = summary.trajectory_metadata.as_ref() {
             let parent = meta
@@ -1605,6 +1738,13 @@ impl CollectorState {
                     .insert(cid.to_string());
             }
         }
+        if let Some(canonical_root) = resolve_project_from_summary(summary)
+            && !is_agy_worktree_path(&canonical_root)
+            && let Some(computed_name) = extract_computed_name(summary)
+        {
+            self.repo_roots_by_computed_name
+                .insert(computed_name, canonical_root);
+        }
         self.summaries.insert(cid.to_string(), summary.clone());
     }
 
@@ -1624,6 +1764,7 @@ impl CollectorState {
     fn queue_project_backfills_for_ids(&mut self, touched_ids: &[String]) {
         let mut candidates: Vec<String> = Vec::with_capacity(touched_ids.len());
         let mut seen: HashSet<String> = HashSet::with_capacity(touched_ids.len());
+        let mut touched_computed_names: HashSet<String> = HashSet::new();
         for cid in touched_ids {
             if seen.insert(cid.clone()) {
                 candidates.push(cid.clone());
@@ -1635,9 +1776,29 @@ impl CollectorState {
                     }
                 }
             }
+            if let Some(summary) = self.summaries.get(cid)
+                && let Some(cn) = extract_computed_name(summary)
+                && self.repo_roots_by_computed_name.contains_key(&cn)
+            {
+                touched_computed_names.insert(cn);
+            }
+        }
+        if !touched_computed_names.is_empty() {
+            for (cid, summary) in &self.summaries {
+                if let Some(cn) = extract_computed_name(summary)
+                    && touched_computed_names.contains(&cn)
+                    && seen.insert(cid.clone())
+                {
+                    candidates.push(cid.clone());
+                }
+            }
         }
         for cid in candidates {
-            let Some(project) = resolve_project_for_cascade(&cid, &self.summaries) else {
+            let Some(project) = resolve_project_for_cascade(
+                &cid,
+                &self.summaries,
+                &self.repo_roots_by_computed_name,
+            ) else {
                 continue;
             };
             if self.backfilled_projects.get(&cid).map(String::as_str) == Some(project.as_str()) {
@@ -1910,7 +2071,10 @@ pub fn spawn_ls_collector_from_env_with_catalog(
         Ok(Some(client)) => Some(spawn_ls_collector_with_catalog(
             client,
             sqlite_sink,
-            LsCollectorConfig::default(),
+            LsCollectorConfig {
+                agy_summaries_db: companion_core::default_agy_summaries_db(),
+                ..LsCollectorConfig::default()
+            },
             upstream_catalog,
             shutdown_rx,
         )),
@@ -1985,6 +2149,24 @@ pub fn spawn_ls_collector_with_catalog(
         tracing::debug!(error = %err, "failed to prune stale LS watermarks at startup");
     }
 
+    if holds_writer_lock && let Some(ref summaries_db) = config.agy_summaries_db {
+        match sqlite_sink.backfill_agy_projects_from_summaries_db(summaries_db) {
+            Ok(updated) if updated > 0 => {
+                tracing::info!(
+                    updated,
+                    "backfilled historical Antigravity projects from conversation_summaries.db"
+                );
+            }
+            Ok(_) => {}
+            Err(err) => {
+                tracing::debug!(
+                    error = %err,
+                    "failed to backfill Antigravity projects from conversation_summaries.db"
+                );
+            }
+        }
+    }
+
     let inner = Arc::new(LsCollectorInner {
         client,
         sqlite_sink,
@@ -2032,8 +2214,12 @@ impl LsCollectorHandle {
     }
 
     /// Builds a unified `StatsSnapshot` for the focused `conversation_id` (plus up to 32
-    /// most-recent descendants when focused on a root cascade), running `cold_start`/
-    /// `cache_break` folding independently per `cascade_id`.
+    /// most-recent descendants when focused on a root cascade):
+    /// - `usage`, `recent_calls`, and `max_context_tokens` are scoped strictly to the focused
+    ///   cascade (or non-subagent root cascades when `conversation_id` is `None`, falling back to
+    ///   all cached cascades if only sub-agent folds exist).
+    /// - `by_model` rolls up the focused cascade and its descendants (or all cached cascades when
+    ///   unfiltered) so overall usage by model includes both Main and Sub-agents.
     ///
     /// Returns `None` when the collector is unauthenticated or circuit-broken so callers
     /// fail open cleanly to `:24141/api/stats`.
@@ -2060,8 +2246,19 @@ impl LsCollectorHandle {
             if !guard.is_active(Instant::now()) {
                 return None;
             }
-            let folds: Vec<&CascadeFoldState> = guard.monitor_cache.values().collect();
-            let mut snap = merge_cascade_folds(&folds);
+            let all_folds: Vec<&CascadeFoldState> = guard.monitor_cache.values().collect();
+            let root_folds: Vec<&CascadeFoldState> = guard
+                .monitor_cache
+                .iter()
+                .filter(|(cid, _)| !guard.is_subagent_cascade(cid))
+                .map(|(_, fold)| fold)
+                .collect();
+            let primary_folds = if root_folds.is_empty() {
+                &all_folds
+            } else {
+                &root_folds
+            };
+            let mut snap = merge_cascade_folds_scoped(primary_folds, &all_folds);
             snap.max_context_tokens = None;
             return Some(snap);
         };
@@ -2073,14 +2270,7 @@ impl LsCollectorHandle {
                     return None;
                 }
                 let mut targets = vec![focused_cid.clone()];
-                let is_subagent = guard
-                    .summaries
-                    .get(&focused_cid)
-                    .and_then(|s| s.trajectory_metadata.as_ref())
-                    .and_then(|m| m.parent_conversation_id.as_deref())
-                    .and_then(sanitize_conversation_id)
-                    .is_some();
-                if !is_subagent {
+                if !guard.is_subagent_cascade(&focused_cid) {
                     targets.extend(guard.select_descendants(
                         &focused_cid,
                         self.inner.config.max_monitor_descendants,
@@ -2101,11 +2291,13 @@ impl LsCollectorHandle {
         if !guard.is_active(Instant::now()) {
             return None;
         }
-        let folds: Vec<&CascadeFoldState> = target_cids
+        let primary_folds: Vec<&CascadeFoldState> =
+            guard.monitor_cache.get(&focused_cid).into_iter().collect();
+        let rollup_folds: Vec<&CascadeFoldState> = target_cids
             .iter()
             .filter_map(|cid| guard.monitor_cache.get(cid))
             .collect();
-        let mut snap = merge_cascade_folds(&folds);
+        let mut snap = merge_cascade_folds_scoped(&primary_folds, &rollup_folds);
         snap.max_context_tokens = guard.monitor_cache.get(&focused_cid).and_then(|fold| {
             fold.max_context_tokens.or_else(|| {
                 fold.recent_calls.back().and_then(|call| {
@@ -2454,7 +2646,11 @@ async fn hydrate_cascade_for_monitor(
         let mut batch = {
             let mut guard = inner.state.lock().await;
             guard.catalog.sync_from_upstream();
-            let resolved_project = resolve_project_for_cascade(cascade_id, &guard.summaries);
+            let resolved_project = resolve_project_for_cascade(
+                cascade_id,
+                &guard.summaries,
+                &guard.repo_roots_by_computed_name,
+            );
             process_steps_slice_with_project(
                 cascade_id,
                 summary_opt.as_ref(),
@@ -2715,7 +2911,11 @@ async fn ingest_dirty_cascade(
     let mut batch = {
         let mut guard = inner.state.lock().await;
         guard.catalog.sync_from_upstream();
-        let resolved_project = resolve_project_for_cascade(&cascade_id, &guard.summaries);
+        let resolved_project = resolve_project_for_cascade(
+            &cascade_id,
+            &guard.summaries,
+            &guard.repo_roots_by_computed_name,
+        );
         process_steps_slice_with_project(
             &cascade_id,
             summary_opt.as_ref(),
@@ -2740,7 +2940,11 @@ async fn ingest_dirty_cascade(
         if refreshed || learned {
             let mut guard = inner.state.lock().await;
             guard.catalog.sync_from_upstream();
-            let resolved_project = resolve_project_for_cascade(&cascade_id, &guard.summaries);
+            let resolved_project = resolve_project_for_cascade(
+                &cascade_id,
+                &guard.summaries,
+                &guard.repo_roots_by_computed_name,
+            );
             batch = process_steps_slice_with_project(
                 &cascade_id,
                 summary_opt.as_ref(),
@@ -3942,6 +4146,7 @@ mod tests {
                     parent_conversation_id: Some("conv-root-001".to_string()),
                     root_conversation_id: Some("conv-root-001".to_string()),
                     nesting_depth: 1,
+                    project_id: None,
                 }),
                 ..Default::default()
             }),
@@ -3957,13 +4162,16 @@ mod tests {
         assert!(!sub_fold.recent_calls[0].cache_break);
 
         let merged = merge_cascade_folds(&[&root_fold, &sub_fold]);
-        assert_eq!(merged.usage.requests, 6);
-        assert_eq!(merged.recent_calls.len(), 6);
-        // Chronological timestamp_ms ordering preserved across merged root + subagent.
+        // Live telemetry (usage & recent_calls) is scoped strictly to the focused root fold.
+        assert_eq!(merged.usage.requests, 5);
+        assert_eq!(merged.usage.prompt_tokens, 4400);
+        assert_eq!(merged.recent_calls.len(), 5);
+        // Chronological timestamp_ms ordering preserved for focused root calls.
         for pair in merged.recent_calls.windows(2) {
             assert!(pair[0].timestamp_ms <= pair[1].timestamp_ms);
         }
-        // Effort variants M335 & M336 aggregate into canonical base model "gemini-4-hydrogen".
+        // Effort variants M335 & M336 aggregate into canonical base model "gemini-4-hydrogen",
+        // rolling up both root and subagent calls into by_model.
         let hydrogen = merged
             .by_model
             .iter()
@@ -4084,6 +4292,7 @@ mod tests {
                 parent_conversation_id: Some("conv-root-split".to_string()),
                 root_conversation_id: Some("conv-root-split".to_string()),
                 nesting_depth: 1,
+                project_id: None,
             }),
             ..Default::default()
         };
@@ -4819,8 +5028,16 @@ mod tests {
                 .session_stats(Some("root-conv"))
                 .await
                 .expect("stats");
-            if snap.usage.requests == 2 {
+            let total_model_reqs: u64 = snap.by_model.iter().map(|m| m.requests).sum();
+            if total_model_reqs == 2 {
+                assert_eq!(snap.usage.requests, 1);
+                assert_eq!(snap.usage.prompt_tokens, 1000);
+                assert_eq!(snap.recent_calls.len(), 1);
                 assert_eq!(snap.max_context_tokens, Some(512_000));
+                assert_eq!(
+                    snap.by_model[0].subagent.as_ref().map(|s| s.requests),
+                    Some(1)
+                );
                 break;
             }
             assert!(Instant::now() < deadline, "timed out waiting for rollup");
@@ -4897,6 +5114,378 @@ mod tests {
             state.lock().unwrap().gen_meta_calls.last(),
             Some(&("root-conv".to_string(), 0))
         );
+
+        drop(delta_tx);
+        let _ = tx.send(true);
+        srv.abort();
+    }
+
+    #[test]
+    fn merge_cascade_folds_excludes_subagent_from_usage_and_recent_calls_and_prevents_eviction() {
+        let catalog = make_catalog();
+        let mk_usage = |uncached: u64, cached: u64, out: u64, id: &str| {
+            Some(LsModelUsage {
+                input_tokens: uncached,
+                cache_read_tokens: cached,
+                output_tokens: out,
+                response_output_tokens: out,
+                api_provider: Some("API_PROVIDER_GOOGLE_GEMINI".to_string()),
+                response_header: Some(LsResponseHeaderFingerprint {
+                    response_id: Some(id.to_string()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+        };
+
+        let root_steps = vec![
+            make_planner_step(
+                "CORTEX_STEP_STATUS_DONE",
+                "MODEL_PLACEHOLDER_M335",
+                mk_usage(1000, 0, 100, "root-1"),
+                Vec::new(),
+                "2026-11-26T10:00:00Z",
+                None,
+                Some("2026-11-26T10:00:01Z"),
+                None,
+            ),
+            make_planner_step(
+                "CORTEX_STEP_STATUS_DONE",
+                "MODEL_PLACEHOLDER_M335",
+                mk_usage(200, 800, 150, "root-2"),
+                Vec::new(),
+                "2026-11-26T10:00:02Z",
+                None,
+                Some("2026-11-26T10:00:03Z"),
+                None,
+            ),
+        ];
+        let root_batch = process_steps_slice(
+            "conv-root-evict",
+            None,
+            0,
+            &root_steps,
+            &catalog,
+            None,
+            Utc::now(),
+        );
+        let mut root_fold = CascadeFoldState::new("traj-root-evict".to_string(), 0);
+        root_fold.apply_batch(&root_batch);
+
+        // Sub-agent produces more than MAX_RECENT_CALLS later uncached calls (which would evict
+        // every root call and trigger cache_break if interleaved into recent_calls).
+        let sub_call_count = MAX_RECENT_CALLS + 5;
+        let sub_steps: Vec<LsTrajectoryStep> = (0..sub_call_count)
+            .map(|i| {
+                let sec = 10 + i;
+                let created = format!("2026-11-26T10:{:02}:{:02}Z", sec / 60, sec % 60);
+                let finished =
+                    format!("2026-11-26T10:{:02}:{:02}Z", (sec + 1) / 60, (sec + 1) % 60);
+                make_planner_step(
+                    "CORTEX_STEP_STATUS_DONE",
+                    "MODEL_PLACEHOLDER_M335",
+                    mk_usage(500, 0, 50, &format!("sub-{i}")),
+                    Vec::new(),
+                    &created,
+                    None,
+                    Some(&finished),
+                    None,
+                )
+            })
+            .collect();
+        let sub_summary = LsTrajectorySummary {
+            trajectory_metadata: Some(LsTrajectoryMetadata {
+                parent_conversation_id: Some("conv-root-evict".to_string()),
+                root_conversation_id: Some("conv-root-evict".to_string()),
+                nesting_depth: 1,
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let sub_batch = process_steps_slice(
+            "conv-sub-evict",
+            Some(&sub_summary),
+            0,
+            &sub_steps,
+            &catalog,
+            None,
+            Utc::now(),
+        );
+        let mut sub_fold = CascadeFoldState::new("traj-sub-evict".to_string(), 0);
+        sub_fold.apply_batch(&sub_batch);
+
+        let merged = merge_cascade_folds(&[&root_fold, &sub_fold]);
+
+        // Usage and recent_calls must reflect ONLY the focused root fold.
+        assert_eq!(merged.usage.requests, 2);
+        assert_eq!(merged.usage.prompt_tokens, 2000);
+        assert_eq!(merged.usage.cached_tokens, 800);
+        assert_eq!(merged.usage.output_tokens, 250);
+        assert!((merged.usage.cache_hit_ratio - 0.4).abs() < 1e-9);
+        assert_eq!(merged.recent_calls.len(), 2);
+        assert!(merged.recent_calls[0].cold_start);
+        assert!(!merged.recent_calls[0].cache_break);
+        assert!(!merged.recent_calls[1].cold_start);
+        assert!(!merged.recent_calls[1].cache_break);
+        assert_eq!(merged.recent_calls[1].cached_tokens, 800);
+
+        // by_model must still roll up both main and sub-agent calls.
+        let row = merged
+            .by_model
+            .iter()
+            .find(|m| m.model == "gemini-4-hydrogen")
+            .expect("hydrogen rollup");
+        assert_eq!(row.requests, 2 + sub_call_count as u64);
+        assert_eq!(row.input_tokens, 2000 + 500 * sub_call_count as u64);
+        assert_eq!(
+            row.subagent,
+            Some(SubagentModelStats {
+                requests: sub_call_count as u64,
+                input_tokens: 500 * sub_call_count as u64,
+                cached_tokens: 0,
+                output_tokens: 50 * sub_call_count as u64,
+                reasoning_tokens: 0,
+            })
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn session_stats_scopes_live_telemetry_to_focused_and_root_folds_while_rolling_up_by_model()
+     {
+        let mk_step =
+            |uncached: u64, cached: u64, out: u64, ts_start: &str, ts_end: &str, sid: &str| {
+                serde_json::json!({
+                    "type": "CORTEX_STEP_TYPE_PLANNER_RESPONSE",
+                    "status": "CORTEX_STEP_STATUS_DONE",
+                    "metadata": {
+                        "createdAt": ts_start,
+                        "finishedGeneratingAt": ts_end,
+                        "generatorModel": "MODEL_PLACEHOLDER_M501",
+                        "modelUsage": {
+                            "inputTokens": uncached.to_string(),
+                            "cacheReadTokens": cached.to_string(),
+                            "outputTokens": out.to_string(),
+                            "responseOutputTokens": out.to_string(),
+                            "apiProvider": "API_PROVIDER_ANTHROPIC_VERTEX",
+                            "responseHeader": { "sessionID": sid }
+                        }
+                    }
+                })
+            };
+
+        let root_steps = Arc::new(vec![mk_step(
+            600,
+            400,
+            120,
+            "2026-11-26T10:00:00Z",
+            "2026-11-26T10:00:01Z",
+            "s-root-1",
+        )]);
+        let sub_steps = Arc::new(vec![
+            mk_step(
+                500,
+                0,
+                60,
+                "2026-11-26T10:00:02Z",
+                "2026-11-26T10:00:03Z",
+                "s-sub-1",
+            ),
+            mk_step(
+                500,
+                0,
+                70,
+                "2026-11-26T10:00:04Z",
+                "2026-11-26T10:00:05Z",
+                "s-sub-2",
+            ),
+        ]);
+
+        let (delta_tx, delta_rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+        let delta_rx = Arc::new(tokio::sync::Mutex::new(Some(delta_rx)));
+        let init_payload = serde_json::json!({
+            "updates": {
+                "root-conv": {
+                    "trajectoryId": "traj-root",
+                    "stepCount": 1,
+                    "status": "CASCADE_RUN_STATUS_IDLE"
+                },
+                "sub-conv": {
+                    "trajectoryId": "traj-sub",
+                    "stepCount": 2,
+                    "status": "CASCADE_RUN_STATUS_IDLE",
+                    "trajectoryMetadata": {
+                        "parentConversationId": "root-conv",
+                        "rootConversationId": "root-conv",
+                        "nestingDepth": 1
+                    }
+                }
+            }
+        });
+        let _ = delta_tx.send(encode_connect_frame(
+            0x00,
+            init_payload.to_string().as_bytes(),
+        ));
+
+        let root_steps_c = Arc::clone(&root_steps);
+        let sub_steps_c = Arc::clone(&sub_steps);
+        let router = Router::new()
+            .route(
+                "/exa.language_server_pb.LanguageServerService/GetCascadeModelConfigData",
+                post(|| async {
+                    axum::Json(serde_json::json!({
+                        "clientModelConfigs": [{
+                            "label": "Gemini 4 Neon",
+                            "modelOrAlias": { "model": "MODEL_PLACEHOLDER_M501" },
+                            "provider": "MODEL_PROVIDER_GOOGLE",
+                            "modelId": "gemini-4-neon"
+                        }]
+                    }))
+                }),
+            )
+            .route(
+                "/exa.language_server_pb.LanguageServerService/GetCascadeTrajectorySteps",
+                post(move |axum::Json(req): axum::Json<serde_json::Value>| {
+                    let root_steps = Arc::clone(&root_steps_c);
+                    let sub_steps = Arc::clone(&sub_steps_c);
+                    async move {
+                        let cid = req["cascadeId"].as_str().unwrap_or("");
+                        let off = req["stepOffset"].as_u64().unwrap_or(0) as usize;
+                        let src = if cid == "root-conv" {
+                            &root_steps
+                        } else {
+                            &sub_steps
+                        };
+                        let slice = if off < src.len() { &src[off..] } else { &[] };
+                        axum::Json(serde_json::json!({ "steps": slice }))
+                    }
+                }),
+            )
+            .route(
+                "/exa.language_server_pb.LanguageServerService/GetCascadeTrajectoryGeneratorMetadata",
+                post(|| async { axum::Json(serde_json::json!({ "generatorMetadata": [] })) }),
+            )
+            .route(
+                "/exa.language_server_pb.LanguageServerService/JetboxSubscribeToSummaries",
+                post(move || {
+                    let rx_slot = Arc::clone(&delta_rx);
+                    async move {
+                        let rx = rx_slot.lock().await.take().expect("single stream");
+                        let stream = futures_util::stream::unfold(rx, |mut rx| async move {
+                            rx.recv().await.map(|frame| {
+                                (Ok::<_, std::io::Error>(axum::body::Bytes::from(frame)), rx)
+                            })
+                        });
+                        let mut resp = Response::new(Body::from_stream(stream));
+                        *resp.status_mut() = StatusCode::OK;
+                        resp.headers_mut().insert(
+                            header::CONTENT_TYPE,
+                            HeaderValue::from_static("application/connect+json"),
+                        );
+                        resp
+                    }
+                }),
+            );
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let srv = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        tokio::task::yield_now().await;
+
+        let tmp = TempDir::new().expect("tmp");
+        let sink = Arc::new(SqliteUsageSink::new(tmp.path().join("usage")).expect("sink"));
+        let client = LsClient::new(
+            LsEndpoint::parse(&format!("127.0.0.1:{port}")).expect("ep"),
+            CsrfToken::parse(TEST_CSRF).expect("csrf"),
+        )
+        .expect("client");
+        let (tx, rx) = watch::channel(false);
+        let handle = spawn_ls_collector(client, sink, LsCollectorConfig::default(), rx);
+
+        // 1. Focused on root-conv: usage/recent_calls are root-only; by_model includes root + sub.
+        let deadline = Instant::now() + Duration::from_secs(2);
+        let root_snap = loop {
+            let snap = handle
+                .session_stats(Some("root-conv"))
+                .await
+                .expect("root stats");
+            if snap.by_model.first().is_some_and(|m| m.requests == 3) {
+                break snap;
+            }
+            assert!(Instant::now() < deadline, "timed out waiting for root+sub");
+            tokio::time::sleep(Duration::from_millis(15)).await;
+        };
+        assert_eq!(root_snap.usage.requests, 1);
+        assert_eq!(root_snap.usage.prompt_tokens, 1000);
+        assert_eq!(root_snap.usage.cached_tokens, 400);
+        assert_eq!(root_snap.usage.output_tokens, 120);
+        assert!((root_snap.usage.cache_hit_ratio - 0.4).abs() < 1e-9);
+        assert_eq!(root_snap.recent_calls.len(), 1);
+        assert_eq!(root_snap.recent_calls[0].input_tokens, 1000);
+        assert_eq!(root_snap.by_model.len(), 1);
+        assert_eq!(root_snap.by_model[0].requests, 3);
+        assert_eq!(root_snap.by_model[0].input_tokens, 2000);
+        assert_eq!(
+            root_snap.by_model[0].subagent,
+            Some(SubagentModelStats {
+                requests: 2,
+                input_tokens: 1000,
+                cached_tokens: 0,
+                output_tokens: 130,
+                reasoning_tokens: 0,
+            })
+        );
+
+        // 2. Unfiltered session_stats(None) with both root and sub-agent cached:
+        // usage/recent_calls exclude sub-agent; by_model merges all cached folds.
+        let global_snap = handle.session_stats(None).await.expect("global stats");
+        assert_eq!(global_snap.max_context_tokens, None);
+        assert_eq!(global_snap.usage.requests, 1);
+        assert_eq!(global_snap.usage.prompt_tokens, 1000);
+        assert_eq!(global_snap.recent_calls.len(), 1);
+        assert_eq!(global_snap.by_model.len(), 1);
+        assert_eq!(global_snap.by_model[0].requests, 3);
+        assert_eq!(
+            global_snap.by_model[0]
+                .subagent
+                .as_ref()
+                .map(|s| s.requests),
+            Some(2)
+        );
+
+        // 3. Direct sub-agent focus: usage, recent_calls, and by_model reflect sub-conv only.
+        let sub_snap = handle
+            .session_stats(Some("sub-conv"))
+            .await
+            .expect("sub stats");
+        assert_eq!(sub_snap.usage.requests, 2);
+        assert_eq!(sub_snap.usage.prompt_tokens, 1000);
+        assert_eq!(sub_snap.usage.cached_tokens, 0);
+        assert_eq!(sub_snap.usage.output_tokens, 130);
+        assert_eq!(sub_snap.recent_calls.len(), 2);
+        assert_eq!(sub_snap.by_model.len(), 1);
+        assert_eq!(sub_snap.by_model[0].requests, 2);
+        assert_eq!(
+            sub_snap.by_model[0].subagent.as_ref().map(|s| s.requests),
+            Some(2)
+        );
+
+        // 4. Unfiltered session_stats(None) fallback when ONLY sub-agent folds exist in monitor_cache.
+        {
+            let mut guard = handle.inner.state.lock().await;
+            guard.monitor_cache.remove("root-conv");
+        }
+        let sub_only_global = handle
+            .session_stats(None)
+            .await
+            .expect("sub-only global stats");
+        assert_eq!(sub_only_global.max_context_tokens, None);
+        assert_eq!(sub_only_global.usage.requests, 2);
+        assert_eq!(sub_only_global.usage.prompt_tokens, 1000);
+        assert_eq!(sub_only_global.recent_calls.len(), 2);
+        assert_eq!(sub_only_global.by_model.len(), 1);
+        assert_eq!(sub_only_global.by_model[0].requests, 2);
 
         drop(delta_tx);
         let _ = tx.send(true);
@@ -7169,6 +7758,7 @@ mod tests {
             workspaces: vec![LsWorkspace {
                 workspace_folder_absolute_uri: Some("file:///workspace/acme-web/".to_string()),
                 git_root_absolute_uri: Some("file:///workspace/acme-root".to_string()),
+                repository: None,
             }],
             ..Default::default()
         };
@@ -7178,6 +7768,7 @@ mod tests {
             workspaces: vec![LsWorkspace {
                 workspace_folder_absolute_uri: None,
                 git_root_absolute_uri: Some("file:///workspace/acme-api/".to_string()),
+                repository: None,
             }],
             ..Default::default()
         };
@@ -7188,6 +7779,7 @@ mod tests {
                 parent_conversation_id: Some("conv-root-01".to_string()),
                 root_conversation_id: Some("conv-root-01".to_string()),
                 nesting_depth: 1,
+                project_id: None,
             }),
             workspaces: Vec::new(),
             ..Default::default()
@@ -7217,7 +7809,12 @@ mod tests {
         });
 
         assert_eq!(
-            resolve_project_for_cascade("conv-sub-01", &state.summaries).as_deref(),
+            resolve_project_for_cascade(
+                "conv-sub-01",
+                &state.summaries,
+                &state.repo_roots_by_computed_name
+            )
+            .as_deref(),
             Some("/workspace/acme-web")
         );
 
@@ -7251,5 +7848,311 @@ mod tests {
             state.take_pending_project_backfills().is_empty(),
             "duplicate delta with unchanged project must not re-run backfill UPDATEs"
         );
+    }
+
+    #[test]
+    fn ls_deleted_worktree_resolution_uses_root_computed_name_and_fallbacks() {
+        use companion_providers::{LsTrajectoryMetadata, LsWorkspace, LsWorkspaceRepository};
+
+        // Verify LsWorkspace allowlist deserializes repository.computedName and ignores gitOriginUrl (S2).
+        let raw_ws_json = r#"{
+            "workspaceFolderAbsoluteUri": "file:///workspace/acme-web",
+            "gitRootAbsoluteUri": "file:///workspace/acme-web",
+            "repository": {
+                "computedName": "acme-org/acme-web",
+                "gitOriginUrl": "https://user:secret-token@example.com/acme-org/acme-web.git"
+            },
+            "branchName": "main"
+        }"#;
+        let parsed_ws: LsWorkspace = serde_json::from_str(raw_ws_json).expect("parse LsWorkspace");
+        assert_eq!(
+            parsed_ws.repository,
+            Some(LsWorkspaceRepository {
+                computed_name: Some("acme-org/acme-web".to_string()),
+            })
+        );
+
+        let main_root = LsTrajectorySummary {
+            trajectory_id: Some("traj-main".to_string()),
+            step_count: 4,
+            workspaces: vec![LsWorkspace {
+                workspace_folder_absolute_uri: Some("file:///workspace/acme-web".to_string()),
+                git_root_absolute_uri: Some("file:///workspace/acme-web".to_string()),
+                repository: Some(LsWorkspaceRepository {
+                    computed_name: Some("acme-org/acme-web".to_string()),
+                }),
+            }],
+            ..Default::default()
+        };
+
+        // (a) Deleted UUID swarm worktree with root_conversation_id -> inherits root's canonical project.
+        let deleted_uuid_with_root = LsTrajectorySummary {
+            trajectory_id: Some("traj-del-root".to_string()),
+            step_count: 2,
+            trajectory_metadata: Some(LsTrajectoryMetadata {
+                parent_conversation_id: Some("conv-main-01".to_string()),
+                root_conversation_id: Some("conv-main-01".to_string()),
+                nesting_depth: 1,
+                project_id: None,
+            }),
+            workspaces: vec![LsWorkspace {
+                workspace_folder_absolute_uri: Some(
+                    "file:///home/dev/.gemini/antigravity/worktrees/123e4567-e89b-12d3-a456-426614174000/worker-1"
+                        .to_string(),
+                ),
+                git_root_absolute_uri: None,
+                repository: None,
+            }],
+            ..Default::default()
+        };
+
+        // (b) Deleted UUID swarm worktree without root_conversation_id, matched by repository.computedName sibling.
+        let deleted_uuid_with_computed_name = LsTrajectorySummary {
+            trajectory_id: Some("traj-del-sibling".to_string()),
+            step_count: 2,
+            workspaces: vec![LsWorkspace {
+                workspace_folder_absolute_uri: Some(
+                    "file:///home/dev/.gemini/antigravity/worktrees/223e4567-e89b-12d3-a456-426614174000/worker-2"
+                        .to_string(),
+                ),
+                git_root_absolute_uri: None,
+                repository: Some(LsWorkspaceRepository {
+                    computed_name: Some("acme-org/acme-web".to_string()),
+                }),
+            }],
+            ..Default::default()
+        };
+
+        // (c1) Deleted named worktree with no live root or sibling -> falls back to non-UUID <seg1>.
+        let deleted_named_orphan = LsTrajectorySummary {
+            trajectory_id: Some("traj-del-named".to_string()),
+            step_count: 1,
+            workspaces: vec![LsWorkspace {
+                workspace_folder_absolute_uri: Some(
+                    "file:///home/dev/.gemini/antigravity/worktrees/acme-docs/feat-guide"
+                        .to_string(),
+                ),
+                git_root_absolute_uri: None,
+                repository: None,
+            }],
+            ..Default::default()
+        };
+
+        // (c2) Deleted UUID worktree with unknown computedName -> falls back to computedName repo basename.
+        let deleted_uuid_computed_basename = LsTrajectorySummary {
+            trajectory_id: Some("traj-del-cn-base".to_string()),
+            step_count: 1,
+            workspaces: vec![LsWorkspace {
+                workspace_folder_absolute_uri: Some(
+                    "file:///home/dev/.gemini/antigravity/worktrees/323e4567-e89b-12d3-a456-426614174000/worker-3"
+                        .to_string(),
+                ),
+                git_root_absolute_uri: None,
+                repository: Some(LsWorkspaceRepository {
+                    computed_name: Some("acme-org/acme-mobile".to_string()),
+                }),
+            }],
+            ..Default::default()
+        };
+
+        // (c3) Completely orphaned deleted UUID worktree with no root and no computedName -> None (never raw UUID path).
+        let deleted_uuid_orphan = LsTrajectorySummary {
+            trajectory_id: Some("traj-del-orphan".to_string()),
+            step_count: 1,
+            workspaces: vec![LsWorkspace {
+                workspace_folder_absolute_uri: Some(
+                    "file:///home/dev/.gemini/antigravity/worktrees/423e4567-e89b-12d3-a456-426614174000/worker-4"
+                        .to_string(),
+                ),
+                git_root_absolute_uri: None,
+                repository: None,
+            }],
+            ..Default::default()
+        };
+
+        let mut state = CollectorState::new(Utc::now(), Vec::new(), Vec::new(), None);
+        let mut updates = HashMap::new();
+        updates.insert("conv-main-01".to_string(), main_root);
+        updates.insert("conv-del-root".to_string(), deleted_uuid_with_root);
+        updates.insert(
+            "conv-del-sibling".to_string(),
+            deleted_uuid_with_computed_name,
+        );
+        updates.insert("conv-del-named".to_string(), deleted_named_orphan);
+        updates.insert(
+            "conv-del-cn-base".to_string(),
+            deleted_uuid_computed_basename,
+        );
+        updates.insert("conv-del-orphan".to_string(), deleted_uuid_orphan);
+
+        state.apply_boot_snapshot_frame(LsSummaryDelta {
+            updates,
+            deletes: Vec::new(),
+        });
+
+        assert_eq!(
+            resolve_project_for_cascade(
+                "conv-del-root",
+                &state.summaries,
+                &state.repo_roots_by_computed_name
+            )
+            .as_deref(),
+            Some("/workspace/acme-web")
+        );
+        assert_eq!(
+            resolve_project_for_cascade(
+                "conv-del-sibling",
+                &state.summaries,
+                &state.repo_roots_by_computed_name
+            )
+            .as_deref(),
+            Some("/workspace/acme-web")
+        );
+        assert_eq!(
+            resolve_project_for_cascade(
+                "conv-del-named",
+                &state.summaries,
+                &state.repo_roots_by_computed_name
+            )
+            .as_deref(),
+            Some("acme-docs")
+        );
+        assert_eq!(
+            resolve_project_for_cascade(
+                "conv-del-cn-base",
+                &state.summaries,
+                &state.repo_roots_by_computed_name
+            )
+            .as_deref(),
+            Some("acme-mobile")
+        );
+        assert_eq!(
+            resolve_project_for_cascade(
+                "conv-del-orphan",
+                &state.summaries,
+                &state.repo_roots_by_computed_name
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn resolve_project_for_cascade_prefers_agy_project_id_and_inherits_from_root() {
+        use companion_providers::{LsTrajectoryMetadata, LsWorkspace};
+
+        let mut summaries = HashMap::new();
+        let repo_roots = HashMap::new();
+
+        // 1. Root has both project_id and workspace path -> project_id wins.
+        summaries.insert(
+            "conv-agy-root".to_string(),
+            LsTrajectorySummary {
+                trajectory_id: Some("traj-agy-root".to_string()),
+                trajectory_metadata: Some(LsTrajectoryMetadata {
+                    parent_conversation_id: None,
+                    root_conversation_id: None,
+                    nesting_depth: 0,
+                    project_id: Some("proj-acme-web".to_string()),
+                }),
+                workspaces: vec![LsWorkspace {
+                    workspace_folder_absolute_uri: Some("file:///workspace/acme-web".to_string()),
+                    git_root_absolute_uri: None,
+                    repository: None,
+                }],
+                ..Default::default()
+            },
+        );
+
+        // 2. Subagent has no own project_id, has its own workspace path -> inherits root's project_id.
+        summaries.insert(
+            "conv-agy-sub".to_string(),
+            LsTrajectorySummary {
+                trajectory_id: Some("traj-agy-sub".to_string()),
+                trajectory_metadata: Some(LsTrajectoryMetadata {
+                    parent_conversation_id: Some("conv-agy-root".to_string()),
+                    root_conversation_id: Some("conv-agy-root".to_string()),
+                    nesting_depth: 1,
+                    project_id: None,
+                }),
+                workspaces: vec![LsWorkspace {
+                    workspace_folder_absolute_uri: Some(
+                        "file:///workspace/other-subagent-dir".to_string(),
+                    ),
+                    git_root_absolute_uri: None,
+                    repository: None,
+                }],
+                ..Default::default()
+            },
+        );
+
+        // 3. Legacy summary without project_id falls back to workspace path.
+        summaries.insert(
+            "conv-legacy-01".to_string(),
+            LsTrajectorySummary {
+                trajectory_id: Some("traj-legacy".to_string()),
+                trajectory_metadata: None,
+                workspaces: vec![LsWorkspace {
+                    workspace_folder_absolute_uri: Some("file:///workspace/cli-repo".to_string()),
+                    git_root_absolute_uri: None,
+                    repository: None,
+                }],
+                ..Default::default()
+            },
+        );
+
+        assert_eq!(
+            resolve_project_for_cascade("conv-agy-root", &summaries, &repo_roots).as_deref(),
+            Some("agy:proj-acme-web")
+        );
+        assert_eq!(
+            resolve_project_for_cascade("conv-agy-sub", &summaries, &repo_roots).as_deref(),
+            Some("agy:proj-acme-web")
+        );
+        assert_eq!(
+            resolve_project_for_cascade("conv-legacy-01", &summaries, &repo_roots).as_deref(),
+            Some("/workspace/cli-repo")
+        );
+    }
+
+    #[tokio::test]
+    async fn spawn_ls_collector_fails_open_when_agy_summaries_db_is_missing() {
+        let tmp = TempDir::new().expect("tmp");
+        let usage_dir = tmp.path().join("usage");
+        let sink = Arc::new(SqliteUsageSink::new(usage_dir).expect("sink"));
+
+        let mut legacy = UsageEvent::from_gemini(
+            "gemini-4-carbon",
+            &companion_core::GeminiUsageMetadata {
+                prompt_token_count: 100,
+                candidates_token_count: 50,
+                cached_content_token_count: 0,
+                thoughts_token_count: 0,
+            },
+            120,
+        );
+        legacy.conversation_id = Some("conv_startup_bf".to_string());
+        legacy.project = Some("/workspace/acme-web".to_string());
+        sink.record_checked(&legacy).expect("seed legacy row");
+
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        drop(listener);
+        let client = LsClient::new(
+            LsEndpoint::parse(&format!("127.0.0.1:{port}")).expect("ep"),
+            CsrfToken::parse(TEST_CSRF).expect("csrf"),
+        )
+        .expect("client");
+        let (shutdown_tx, shutdown_rx) = watch::channel(false);
+        let cfg = LsCollectorConfig {
+            agy_summaries_db: Some(tmp.path().join("missing_conversation_summaries.db")),
+            ..LsCollectorConfig::default()
+        };
+        let handle = spawn_ls_collector(client, Arc::clone(&sink), cfg, shutdown_rx);
+        let _ = shutdown_tx.send(true);
+        drop(handle);
+
+        let all = sink.read_all_events().expect("read all");
+        assert_eq!(all.len(), 1);
+        assert_eq!(all[0].project.as_deref(), Some("/workspace/acme-web"));
     }
 }

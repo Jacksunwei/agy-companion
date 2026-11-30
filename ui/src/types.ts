@@ -209,6 +209,7 @@ export interface UsageBreakdownRow {
   provider: string;
   source: string | null;
   model_display_name?: string | null;
+  project_display_name?: string | null;
   model_count: number | null;
   requests: number;
   input_tokens: number;
@@ -1201,6 +1202,7 @@ function parseUsageBreakdownRow(raw: unknown): UsageBreakdownRow | null {
     provider,
     source: asOptionalNullableString(raw.source),
     model_display_name: asOptionalNullableString(raw.model_display_name),
+    project_display_name: asOptionalNullableString(raw.project_display_name),
     model_count: asOptionalNullableNumber(raw.model_count),
     requests,
     input_tokens: inputTokens,

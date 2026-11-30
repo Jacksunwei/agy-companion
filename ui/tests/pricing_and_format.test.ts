@@ -359,14 +359,14 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.ok(Math.abs(agyProv - builtin.totalUsd) < 1e-12);
 
     // Per-project USD pricing from by_project_models matches model-level costs exactly
-    const webProj = costs.byProjectKey.get("/workspace/acme-web");
-    const apiProj = costs.byProjectKey.get("/workspace/acme-api");
+    const webProj = costs.byProjectKey.get("agy:proj-acme-web");
+    const cloudProj = costs.byProjectKey.get("agy:proj-acme-cloud");
     const unattrProj = costs.byProjectKey.get("");
     assert.ok(typeof webProj === "number");
-    assert.ok(typeof apiProj === "number");
+    assert.ok(typeof cloudProj === "number");
     assert.ok(typeof unattrProj === "number");
     assert.ok(Math.abs(webProj - carbon.totalUsd) < 1e-12);
-    assert.ok(Math.abs(apiProj - builtin.totalUsd) < 1e-12);
+    assert.ok(Math.abs(cloudProj - builtin.totalUsd) < 1e-12);
     assert.ok(Math.abs(unattrProj - neon.totalUsd) < 1e-12);
 
     assert.equal(costs.bucketCosts.length, 7);
@@ -382,7 +382,7 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
       by_provider: [usage.by_provider[1]],
       by_project_models: [
         {
-          project: "/workspace/acme-api",
+          project: "agy:proj-acme-cloud",
           provider: "antigravity",
           source: "builtin",
           model: "antigravity-builtin",
@@ -396,7 +396,7 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     const unpricedCosts = estimateUsageSummaryCosts(unpricedSummary);
     assert.equal(unpricedCosts.hasPricedModels, false);
     assert.equal(unpricedCosts.byProviderKey.get("antigravity"), null);
-    assert.equal(unpricedCosts.byProjectKey.get("/workspace/acme-api"), null);
+    assert.equal(unpricedCosts.byProjectKey.get("agy:proj-acme-cloud"), null);
     assert.ok(unpricedCosts.bucketCosts.every((b) => b === null));
 
     // Mixed priced + unpriced under the SAME provider / project does not clobber numeric total
@@ -412,9 +412,9 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
         },
       ],
       by_project_models: [
-        usage.by_project_models[0], // /workspace/acme-web / gemini-4-carbon (priced)
+        usage.by_project_models[0], // agy:proj-acme-web / gemini-4-carbon (priced)
         {
-          project: "/workspace/acme-web",
+          project: "agy:proj-acme-web",
           provider: "gemini",
           source: "proxy",
           model: "gemini-unpriced-preview",
@@ -424,7 +424,7 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
           reasoning_tokens: 0,
         },
         {
-          project: "/workspace/acme-web",
+          project: "agy:proj-acme-web",
           provider: "gemini",
           source: "proxy",
           model: "gemini-4-neon",
@@ -439,7 +439,7 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.equal(mixedCosts.hasPricedModels, true);
     assert.ok(Math.abs((mixedCosts.byProviderKey.get("gemini") ?? 0) - carbon.totalUsd) < 1e-12);
     assert.ok(
-      Math.abs((mixedCosts.byProjectKey.get("/workspace/acme-web") ?? 0) - (carbon.totalUsd + neon.totalUsd)) <
+      Math.abs((mixedCosts.byProjectKey.get("agy:proj-acme-web") ?? 0) - (carbon.totalUsd + neon.totalUsd)) <
         1e-12,
     );
 

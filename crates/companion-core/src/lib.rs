@@ -92,15 +92,21 @@ pub use update_policy::{
     conditional_etag_for_request, merge_update_state, parse_rate_limit_delay, sanitize_check_error,
 };
 pub use usage::{
-    GeminiUsageMetadata, LsSyncWatermark, MAX_CONVERSATION_ID_LEN, MAX_MODEL_DISPLAY_NAME_LEN,
-    MAX_PROJECT_PATH_LEN, MAX_RESPONSE_ID_LEN, MIN_CONVERSATION_ID_LEN, NoopUsageSink,
-    ObservedModel, TelemetrySource, USAGE_DB_FILENAME, USAGE_DB_SCHEMA_VERSION, UsageBreakdownRow,
-    UsageBucket, UsageEvent, UsageProjectModelRow, UsageRange, UsageSink, UsageSummary,
-    normalize_utc_timestamp, sanitize_conversation_id, sanitize_model_display_name,
-    sanitize_project_path, sanitize_response_id,
+    AGY_PROJECT_PREFIX, GeminiUsageMetadata, LsSyncWatermark, MAX_AGY_PROJECT_ID_LEN,
+    MAX_CONVERSATION_ID_LEN, MAX_MODEL_DISPLAY_NAME_LEN, MAX_PROJECT_PATH_LEN, MAX_RESPONSE_ID_LEN,
+    MIN_CONVERSATION_ID_LEN, NoopUsageSink, ObservedModel, TelemetrySource, USAGE_DB_FILENAME,
+    USAGE_DB_SCHEMA_VERSION, UsageBreakdownRow, UsageBucket, UsageEvent, UsageProjectModelRow,
+    UsageRange, UsageSink, UsageSummary, canonicalize_project_path, default_agy_projects_dir,
+    default_agy_summaries_db, fallback_agy_worktree_project_name, format_agy_project_key,
+    is_agy_project_key, is_agy_worktree_path, load_agy_project_names, normalize_utc_timestamp,
+    sanitize_conversation_id, sanitize_model_display_name, sanitize_project_path,
+    sanitize_response_id,
 };
 #[cfg(feature = "sqlite")]
-pub use usage::{SqliteUsageSink, query_usage_summary, query_usage_summary_at};
+pub use usage::{
+    SqliteUsageSink, load_conversation_agy_projects, query_usage_summary, query_usage_summary_at,
+    query_usage_summary_now_with_projects_dir, query_usage_summary_with_projects_dir,
+};
 pub use validation::{
     ApiKey, CsrfToken, LsEndpoint, LsHost, MAX_CSRF_TOKEN_BYTES, PROXY_PLACEHOLDER_API_KEY,
     decode_ascii_hex_nibble, deserialize_optional_api_key, is_placeholder_api_key,
