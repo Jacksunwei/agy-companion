@@ -189,12 +189,31 @@ impl CompanionUiServer {
     }
 
     #[cfg(feature = "sqlite")]
+    fn trusts_codex_quota_backend(&self, base_url: &str) -> bool {
+        #[cfg(test)]
+        if self.options.trust_loopback_codex_quota_fixture
+            && base_url
+                .trim_end_matches('/')
+                .strip_prefix("http://127.0.0.1:")
+                .or_else(|| {
+                    base_url
+                        .trim_end_matches('/')
+                        .strip_prefix("http://localhost:")
+                })
+                .is_some_and(|rest| !rest.is_empty())
+        {
+            return true;
+        }
+        CodexProvider::uses_default_backend(base_url)
+    }
+
+    #[cfg(feature = "sqlite")]
     async fn read_codex_usage_limits(
         &self,
         cfg: &Config,
         auth: Option<&LoadedCodexAuth>,
     ) -> Option<CodexRateLimitsSnapshot> {
-        if !CodexProvider::uses_default_backend(&cfg.providers.codex.base_url) {
+        if !self.trusts_codex_quota_backend(&cfg.providers.codex.base_url) {
             return None;
         }
         let auth = auth?;

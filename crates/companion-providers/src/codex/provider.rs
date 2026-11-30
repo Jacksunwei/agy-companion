@@ -102,7 +102,7 @@ pub struct CodexProvider {
     default_model: String,
     quota_publisher: Option<CodexQuotaPublisher>,
     default_backend: bool,
-    #[cfg(test)]
+    #[cfg(any(test, debug_assertions))]
     quota_loopback_fixture: bool,
 }
 
@@ -197,7 +197,7 @@ impl CodexProvider {
             default_model: DEFAULT_CODEX_MODEL.to_string(),
             quota_publisher: None,
             default_backend,
-            #[cfg(test)]
+            #[cfg(any(test, debug_assertions))]
             quota_loopback_fixture: false,
         })
     }
@@ -208,8 +208,16 @@ impl CodexProvider {
         self
     }
 
+    /// Test-only helper enabling quota header trust for loopback mock upstreams.
+    #[cfg(any(test, debug_assertions))]
+    #[doc(hidden)]
+    pub fn with_quota_loopback_fixture(mut self, enabled: bool) -> Self {
+        self.quota_loopback_fixture = enabled;
+        self
+    }
+
     fn trusts_quota_headers(&self) -> bool {
-        #[cfg(test)]
+        #[cfg(any(test, debug_assertions))]
         if self.quota_loopback_fixture && is_loopback_url(&self.responses_url) {
             return true;
         }

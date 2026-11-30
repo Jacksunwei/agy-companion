@@ -190,3 +190,99 @@ fn quota_writer_refuses_replaced_database() {
     assert!(matches!(error, CoreError::Fs(FsError::ConcurrentModification { path }) if path == db));
     assert_eq!(fs::read(db).unwrap(), b"replacement");
 }
+
+#[test]
+fn record_probe_updates_active_window_without_fencing_proxy_writer() {
+    let temp = TempDir::new().unwrap();
+    let usage_dir = temp.path().join("usage");
+    let store = CodexQuotaStore::new(&usage_dir).unwrap();
+    let binding = CodexSignInBinding::new_random();
+
+    // Empty probe must not create usage_dir or database.
+    store
+        .record_probe(binding, &CodexRateLimitsSnapshot::default())
+        .unwrap();
+    assert!(!usage_dir.exists());
+
+    // Probe before any proxy writer exists persists limits immediately.
+    let initial_probe = CodexRateLimitsSnapshot {
+        five_hour: Some(window(12.0, 1_000)),
+        weekly: Some(window(24.0, 1_000)),
+    };
+    store.record_probe(binding, &initial_probe).unwrap();
+    assert_eq!(store.read(binding).unwrap(), Some(initial_probe));
+
+    // Proxy writer starts (generation 1) and supersedes initial probe.
+    let proxy_writer = store.start_writer().unwrap();
+    record(
+        &proxy_writer,
+        binding,
+        10,
+        Some(window(30.0, 2_000)),
+        Some(window(40.0, 2_000)),
+    );
+    assert_eq!(
+        store.read(binding).unwrap(),
+        Some(CodexRateLimitsSnapshot {
+            five_hour: Some(window(30.0, 2_000)),
+            weekly: Some(window(40.0, 2_000)),
+        })
+    );
+
+    // Newer probe updates the row even though proxy has dispatch_seq=10.
+    let newer_probe = CodexRateLimitsSnapshot {
+        five_hour: Some(window(55.0, 3_000)),
+        weekly: None,
+    };
+    store.record_probe(binding, &newer_probe).unwrap();
+    assert_eq!(
+        store.read(binding).unwrap(),
+        Some(CodexRateLimitsSnapshot {
+            five_hour: Some(window(55.0, 3_000)),
+            weekly: Some(window(40.0, 2_000)),
+        })
+    );
+
+    // Stale probe with older observed_at_ms must not clobber newer data.
+    let stale_probe = CodexRateLimitsSnapshot {
+        five_hour: Some(window(5.0, 2_500)),
+        weekly: None,
+    };
+    store.record_probe(binding, &stale_probe).unwrap();
+    assert_eq!(
+        store.read(binding).unwrap().unwrap().five_hour,
+        Some(window(55.0, 3_000))
+    );
+
+    // Running proxy writer MUST NOT be fenced out: dispatch_seq=11 still supersedes.
+    record(&proxy_writer, binding, 11, Some(window(60.0, 3_500)), None);
+    assert_eq!(
+        store.read(binding).unwrap().unwrap().five_hour,
+        Some(window(60.0, 3_500))
+    );
+
+    // After a new proxy generation starts, a probe advances the row to the new generation
+    // so the retired proxy writer cannot overwrite it, while the new proxy writer still can.
+    let new_proxy_writer = store.start_writer().unwrap();
+    let post_restart_probe = CodexRateLimitsSnapshot {
+        five_hour: Some(window(70.0, 4_000)),
+        weekly: None,
+    };
+    store.record_probe(binding, &post_restart_probe).unwrap();
+    record(&proxy_writer, binding, 99, Some(window(1.0, 5_000)), None);
+    assert_eq!(
+        store.read(binding).unwrap().unwrap().five_hour,
+        Some(window(70.0, 4_000))
+    );
+    record(
+        &new_proxy_writer,
+        binding,
+        1,
+        Some(window(75.0, 4_500)),
+        None,
+    );
+    assert_eq!(
+        store.read(binding).unwrap().unwrap().five_hour,
+        Some(window(75.0, 4_500))
+    );
+}
