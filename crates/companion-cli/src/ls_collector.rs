@@ -5198,6 +5198,7 @@ mod tests {
                 parent_conversation_id: Some("conv-root-evict".to_string()),
                 root_conversation_id: Some("conv-root-evict".to_string()),
                 nesting_depth: 1,
+                ..Default::default()
             }),
             ..Default::default()
         };
