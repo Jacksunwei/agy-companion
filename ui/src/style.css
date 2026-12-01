@@ -1798,11 +1798,28 @@ input {
   accent-color: var(--brand);
 }
 
-.codex-limit-bar[aria-describedby],
+.codex-limit.is-warn .codex-limit-detail strong {
+  color: var(--warn);
+}
+
+.codex-limit.is-danger .codex-limit-detail strong {
+  color: var(--err);
+}
+
+.codex-limit.is-warn .codex-limit-bar {
+  accent-color: var(--warn);
+}
+
+.codex-limit.is-danger .codex-limit-bar {
+  accent-color: var(--err);
+}
+
+.codex-limit .codex-limit-bar[aria-describedby],
 .codex-limit.is-disabled .codex-limit-bar {
   accent-color: var(--fg-3);
 }
 
+.codex-limit:has(.codex-limit-bar[aria-describedby]) .codex-limit-detail strong,
 .codex-limit.is-disabled .codex-limit-name,
 .codex-limit.is-disabled .codex-limit-detail,
 .codex-limit.is-disabled .codex-limit-detail strong {
@@ -1821,12 +1838,29 @@ input {
     background: var(--surface-2);
   }
 
+  .codex-limit.is-danger .codex-limit-bar::-webkit-progress-bar {
+    background: color-mix(in srgb, var(--err) 18%, var(--surface-2));
+  }
+
+  .codex-limit .codex-limit-bar[aria-describedby]::-webkit-progress-bar,
+  .codex-limit.is-disabled .codex-limit-bar::-webkit-progress-bar {
+    background: var(--surface-2);
+  }
+
   .codex-limit-bar::-webkit-progress-value {
     background: var(--brand);
     border-radius: 999px;
   }
 
-  .codex-limit-bar[aria-describedby]::-webkit-progress-value,
+  .codex-limit.is-warn .codex-limit-bar::-webkit-progress-value {
+    background: var(--warn);
+  }
+
+  .codex-limit.is-danger .codex-limit-bar::-webkit-progress-value {
+    background: var(--err);
+  }
+
+  .codex-limit .codex-limit-bar[aria-describedby]::-webkit-progress-value,
   .codex-limit.is-disabled .codex-limit-bar::-webkit-progress-value {
     background: var(--fg-3);
   }
