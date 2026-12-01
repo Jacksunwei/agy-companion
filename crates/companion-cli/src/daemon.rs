@@ -1,4 +1,4 @@
-use std::fs::{self, File};
+use std::fs::{self, File, TryLockError};
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -14,9 +14,18 @@ use crate::CliError;
 pub const PROXY_PID_FILENAME: &str = "proxy.pid";
 pub const PROXY_LOG_FILENAME: &str = "proxy.log";
 pub const PROXY_LOG_ROTATED_FILENAME: &str = "proxy.log.1";
+pub const PROXY_STARTUP_LOCK_PREFIX: &str = "proxy.";
+pub const PROXY_STARTUP_LOCK_SUFFIX: &str = ".lock";
 pub const MAX_PROXY_LOG_BYTES: u64 = 5 * 1024 * 1024;
 pub const DEFAULT_IDLE_SHUTDOWN_SECS: u64 = 1800;
 const MAX_PID_FILE_BYTES: u64 = 64 * 1024;
+const PORT_STARTUP_LOCK_MAX_CONCURRENT_OPEN_RETRIES: usize = 3;
+
+pub fn port_startup_lock_path(runtime_data_dir: &Path, port: u16) -> PathBuf {
+    runtime_data_dir.join(format!(
+        "{PROXY_STARTUP_LOCK_PREFIX}{port}{PROXY_STARTUP_LOCK_SUFFIX}"
+    ))
+}
 
 /// Derives the runtime directory for `proxy.pid` and `proxy.log`.
 ///
@@ -116,6 +125,123 @@ fn ensure_secure_dir(dir: &Path) -> Result<(), CliError> {
         Err(FsError::Io { source, .. }) => Err(CliError::Io(source)),
         Err(err) => Err(CliError::from(err)),
     }
+}
+
+/// Exclusive per-port OS advisory startup lock over `<runtime_data_dir>/proxy.<port>.lock` (`0600`).
+///
+/// Serializes port startup (`bind`, `--replace-stale` signal/handoff, `proxy.log`, `proxy.pid`)
+/// across concurrent `serve` processes and is dropped before entering `serve_on_listener`.
+/// The 0-byte lockfile is intentionally never unlinked, written, read, or truncated so Unix avoids
+/// flock-unlink inode splits and Windows avoids mandatory `LockFileEx` `ERROR_LOCK_VIOLATION`.
+#[derive(Debug)]
+pub struct PortStartupLockGuard {
+    file: File,
+    path: PathBuf,
+}
+
+impl PortStartupLockGuard {
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn try_acquire(runtime_data_dir: &Path, port: u16) -> Result<Option<Self>, CliError> {
+        match PendingPortStartupLock::open(runtime_data_dir, port)?.try_lock()? {
+            PortStartupLockAttempt::Acquired(guard) => Ok(Some(guard)),
+            PortStartupLockAttempt::WouldBlock(_) => Ok(None),
+        }
+    }
+}
+
+impl Drop for PortStartupLockGuard {
+    fn drop(&mut self) {
+        // Explicitly unlock the open file description before closing the fd so
+        // fork/exec children cannot keep flock(2) held past Drop.
+        // Never unlink, write, read, or truncate `self.path`.
+        let _ = self.file.unlock();
+    }
+}
+
+#[derive(Debug)]
+pub struct PendingPortStartupLock {
+    file: File,
+    path: PathBuf,
+}
+
+#[derive(Debug)]
+pub enum PortStartupLockAttempt {
+    Acquired(PortStartupLockGuard),
+    WouldBlock(PendingPortStartupLock),
+}
+
+impl PendingPortStartupLock {
+    pub fn open(runtime_data_dir: &Path, port: u16) -> Result<Self, CliError> {
+        companion_core::validate_path(runtime_data_dir)?;
+        ensure_secure_dir(runtime_data_dir)?;
+        let lock_path = port_startup_lock_path(runtime_data_dir, port);
+        let file = open_verified_port_startup_lock_with(&lock_path, |path| {
+            fs_safe::open_verified_regular_file_0600(path, OpenRegularMode::ReadWriteCreate)
+        })?;
+        Ok(Self {
+            file,
+            path: lock_path,
+        })
+    }
+
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    pub fn try_lock(self) -> Result<PortStartupLockAttempt, CliError> {
+        match self.file.try_lock() {
+            Ok(()) => Ok(PortStartupLockAttempt::Acquired(PortStartupLockGuard {
+                file: self.file,
+                path: self.path,
+            })),
+            Err(TryLockError::WouldBlock) => Ok(PortStartupLockAttempt::WouldBlock(self)),
+            Err(TryLockError::Error(err)) => Err(CliError::Io(err)),
+        }
+    }
+}
+
+fn open_verified_port_startup_lock_with<F>(
+    lock_path: &Path,
+    mut open_fn: F,
+) -> Result<File, CliError>
+where
+    F: FnMut(&Path) -> Result<(File, fs::Metadata), FsError>,
+{
+    for retry in 0..=PORT_STARTUP_LOCK_MAX_CONCURRENT_OPEN_RETRIES {
+        match open_fn(lock_path) {
+            Ok((file, _meta)) => return Ok(file),
+            Err(FsError::ConcurrentModification { .. })
+                if retry < PORT_STARTUP_LOCK_MAX_CONCURRENT_OPEN_RETRIES =>
+            {
+                continue;
+            }
+            Err(FsError::ConcurrentModification { .. }) => {
+                return Err(CliError::InvalidDataDir {
+                    path: lock_path.to_path_buf(),
+                    reason: "proxy startup lock file changed concurrently during open".to_string(),
+                });
+            }
+            Err(FsError::SymlinkRejected { .. }) => {
+                return Err(CliError::InvalidDataDir {
+                    path: lock_path.to_path_buf(),
+                    reason: "symbolic links are not allowed for proxy startup lock files"
+                        .to_string(),
+                });
+            }
+            Err(FsError::NotRegularFile { .. }) => {
+                return Err(CliError::InvalidDataDir {
+                    path: lock_path.to_path_buf(),
+                    reason: "proxy startup lock path must be a regular file".to_string(),
+                });
+            }
+            Err(FsError::Io { source, .. }) => return Err(CliError::Io(source)),
+            Err(err) => return Err(CliError::from(err)),
+        }
+    }
+    unreachable!("loop always returns on max retry")
 }
 
 pub(crate) fn reject_non_regular_target(path: &Path, label: &str) -> Result<(), CliError> {
@@ -1302,5 +1428,247 @@ mod tests {
                 last_observed_version: None,
             }
         );
+    }
+
+    #[test]
+    fn port_startup_lock_enforces_mutual_exclusion_persists_zero_bytes_and_never_unlinks_on_drop() {
+        let temp = TempDir::new().expect("tempdir");
+        let runtime_dir = temp.path().join("runtime");
+        let expected_path = port_startup_lock_path(&runtime_dir, 4141);
+        assert_eq!(expected_path, runtime_dir.join("proxy.4141.lock"));
+
+        let guard1 = PortStartupLockGuard::try_acquire(&runtime_dir, 4141)
+            .expect("first try_acquire")
+            .expect("lock must be acquired when free");
+        assert_eq!(guard1.path(), expected_path);
+        assert!(expected_path.is_file());
+        assert_eq!(fs::metadata(&expected_path).expect("meta").len(), 0);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let dir_mode = fs::metadata(&runtime_dir)
+                .expect("dir meta")
+                .permissions()
+                .mode()
+                & 0o777;
+            let file_mode = fs::metadata(&expected_path)
+                .expect("lock meta")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(dir_mode, 0o700);
+            assert_eq!(file_mode, 0o600);
+        }
+
+        // Contention while guard1 is held returns None / WouldBlock.
+        assert!(
+            PortStartupLockGuard::try_acquire(&runtime_dir, 4141)
+                .expect("contended try_acquire")
+                .is_none()
+        );
+        let pending = PendingPortStartupLock::open(&runtime_dir, 4141).expect("open pending");
+        assert_eq!(pending.path(), expected_path);
+        let pending = match pending.try_lock().expect("pending try_lock") {
+            PortStartupLockAttempt::WouldBlock(p) => p,
+            PortStartupLockAttempt::Acquired(_) => {
+                panic!("lock must not be acquired while guard1 is held")
+            }
+        };
+
+        // Dropping guard1 unlocks without unlinking or mutating the 0-byte lockfile.
+        drop(guard1);
+        assert!(
+            expected_path.is_file(),
+            "proxy.<port>.lock must never be unlinked on drop"
+        );
+        assert_eq!(
+            fs::metadata(&expected_path).expect("meta after drop").len(),
+            0
+        );
+
+        // Existing pending handle can now acquire the lock cleanly.
+        let guard2 = match pending.try_lock().expect("retry pending try_lock") {
+            PortStartupLockAttempt::Acquired(g) => g,
+            PortStartupLockAttempt::WouldBlock(_) => {
+                panic!("pending lock must acquire after guard1 drops")
+            }
+        };
+        drop(guard2);
+        assert!(expected_path.is_file());
+    }
+
+    #[test]
+    fn port_startup_lock_is_independent_per_port() {
+        let temp = TempDir::new().expect("tempdir");
+        let runtime_dir = temp.path().join("runtime");
+
+        let guard_a = PortStartupLockGuard::try_acquire(&runtime_dir, 4141)
+            .expect("acquire 4141")
+            .expect("4141 acquired");
+        let guard_b = PortStartupLockGuard::try_acquire(&runtime_dir, 4142)
+            .expect("acquire 4142")
+            .expect("4142 must be independent of 4141");
+
+        assert_ne!(guard_a.path(), guard_b.path());
+        drop(guard_b);
+        drop(guard_a);
+    }
+
+    #[test]
+    fn port_startup_lock_rejects_symlinks_fifo_dir_and_traversal_fail_closed() {
+        let temp = TempDir::new().expect("tempdir");
+
+        // Path traversal / NUL rejected fail-closed.
+        assert!(matches!(
+            PendingPortStartupLock::open(Path::new("../escape"), 4141),
+            Err(CliError::Core(CoreError::Fs(
+                companion_core::FsError::ParentDirTraversal
+            )))
+        ));
+        assert!(matches!(
+            PendingPortStartupLock::open(Path::new("bad\0dir"), 4141),
+            Err(CliError::Core(CoreError::Fs(
+                companion_core::FsError::ContainsNul
+            )))
+        ));
+
+        // Directory at proxy.<port>.lock rejected fail-closed.
+        let dir_conflict_root = temp.path().join("dir_conflict");
+        fs::create_dir_all(port_startup_lock_path(&dir_conflict_root, 4141)).expect("mkdir lock");
+        assert!(matches!(
+            PendingPortStartupLock::open(&dir_conflict_root, 4141),
+            Err(CliError::InvalidDataDir { .. })
+        ));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+            use std::process::Command;
+
+            // Symlinked runtime_data_dir rejected fail-closed.
+            let real_dir = temp.path().join("real_dir");
+            fs::create_dir(&real_dir).expect("mkdir real");
+            let sym_dir = temp.path().join("sym_dir");
+            symlink(&real_dir, &sym_dir).expect("symlink dir");
+            assert!(matches!(
+                PendingPortStartupLock::open(&sym_dir, 4141),
+                Err(CliError::InvalidDataDir { .. })
+            ));
+
+            // Symlinked lockfile pointing to victim file rejected without touching victim.
+            let lock_dir = temp.path().join("lock_sym");
+            fs::create_dir(&lock_dir).expect("mkdir lock_sym");
+            let victim = temp.path().join("victim.txt");
+            fs::write(&victim, "keep-intact").expect("write victim");
+            fs::set_permissions(&victim, fs::Permissions::from_mode(0o644)).expect("chmod victim");
+            symlink(&victim, port_startup_lock_path(&lock_dir, 4141)).expect("symlink lock");
+            assert!(matches!(
+                PendingPortStartupLock::open(&lock_dir, 4141),
+                Err(CliError::InvalidDataDir { .. })
+            ));
+            assert_eq!(fs::read_to_string(&victim).expect("victim"), "keep-intact");
+            assert_eq!(
+                fs::metadata(&victim)
+                    .expect("victim meta")
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o644
+            );
+
+            // FIFO at lockfile path rejected immediately without hanging on open.
+            let fifo_dir = temp.path().join("lock_fifo");
+            fs::create_dir(&fifo_dir).expect("mkdir fifo_dir");
+            let fifo_path = port_startup_lock_path(&fifo_dir, 4141);
+            let status = Command::new("mkfifo")
+                .arg(&fifo_path)
+                .status()
+                .expect("mkfifo");
+            assert!(status.success());
+            assert!(matches!(
+                PendingPortStartupLock::open(&fifo_dir, 4141),
+                Err(CliError::InvalidDataDir { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn port_startup_lock_retries_only_concurrent_modification_up_to_limit() {
+        let temp = TempDir::new().expect("tempdir");
+        let lock_path = temp.path().join("proxy.4141.lock");
+        let open_dummy = || {
+            let file = fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(&lock_path)
+                .expect("open dummy");
+            let meta = file.metadata().expect("meta");
+            (file, meta)
+        };
+
+        // 3 ConcurrentModification errors followed by Ok succeeds on attempt 4.
+        let mut attempts = 0usize;
+        let ok = open_verified_port_startup_lock_with(&lock_path, |p| {
+            attempts += 1;
+            if attempts <= PORT_STARTUP_LOCK_MAX_CONCURRENT_OPEN_RETRIES {
+                Err(FsError::ConcurrentModification {
+                    path: p.to_path_buf(),
+                })
+            } else {
+                Ok(open_dummy())
+            }
+        });
+        assert!(ok.is_ok(), "expected retry recovery on 4th attempt");
+        assert_eq!(attempts, PORT_STARTUP_LOCK_MAX_CONCURRENT_OPEN_RETRIES + 1);
+
+        // 4 consecutive ConcurrentModification errors fail closed.
+        let mut attempts = 0usize;
+        let exhausted = open_verified_port_startup_lock_with(&lock_path, |p| {
+            attempts += 1;
+            Err(FsError::ConcurrentModification {
+                path: p.to_path_buf(),
+            })
+        });
+        assert!(matches!(exhausted, Err(CliError::InvalidDataDir { .. })));
+        assert_eq!(attempts, PORT_STARTUP_LOCK_MAX_CONCURRENT_OPEN_RETRIES + 1);
+
+        // SymlinkRejected, NotRegularFile, and Io fail closed immediately on attempt 1 (zero retries).
+        for (make_err, expected_is_invalid_dir) in [
+            (
+                Box::new(|p: &Path| FsError::SymlinkRejected {
+                    path: p.to_path_buf(),
+                }) as Box<dyn Fn(&Path) -> FsError>,
+                true,
+            ),
+            (
+                Box::new(|p: &Path| FsError::NotRegularFile {
+                    path: p.to_path_buf(),
+                }),
+                true,
+            ),
+            (
+                Box::new(|p: &Path| FsError::Io {
+                    path: p.to_path_buf(),
+                    source: io::Error::new(ErrorKind::PermissionDenied, "denied"),
+                }),
+                false,
+            ),
+        ] {
+            let mut attempts = 0usize;
+            let err = open_verified_port_startup_lock_with(&lock_path, |p| {
+                attempts += 1;
+                Err(make_err(p))
+            })
+            .expect_err("must fail closed");
+            assert_eq!(attempts, 1, "non-race error must not retry");
+            if expected_is_invalid_dir {
+                assert!(matches!(err, CliError::InvalidDataDir { .. }));
+            } else {
+                assert!(matches!(err, CliError::Io(_)));
+            }
+        }
     }
 }

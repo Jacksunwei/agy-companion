@@ -1,20 +1,20 @@
 use std::sync::Arc;
-use std::time::Duration;
-#[cfg(unix)]
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
-use companion_cli::daemon::read_proxy_pid;
+use companion_cli::daemon::{ProxyPidInfo, read_proxy_pid};
 use companion_core::{ApiKey, AuthStore, FileAuthStore, GeminiCredentials, HealthResponse};
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
 
+use crate::common::ChildGuard;
 #[cfg(unix)]
-use crate::common::{ChildGuard, DetachedPidFileGuard};
+use crate::common::DetachedPidFileGuard;
 use crate::common::{
     config_with_port, free_loopback_port, isolated_cli_command, loopback_http_client,
-    spawn_serve_and_wait_healthy, spawn_with_captured_files,
+    run_with_captured_files, spawn_mock_health, spawn_serve_and_wait_healthy,
+    spawn_with_captured_files,
 };
 
 async fn spawn_notify_gated_sse_upstream()
@@ -1263,4 +1263,155 @@ async fn sidecar_self_execs_in_place_after_bootstrap_upgrade_preserving_pid_and_
 
     drop(sidecar_guard);
     drop(old_guard);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn serve_replace_stale_against_unrelated_listener_fails_closed_without_sigterm() {
+    let unrelated_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind unrelated listener");
+    let port = unrelated_listener.local_addr().expect("addr").port();
+    let listener_handle = tokio::spawn(async move {
+        loop {
+            let Ok((mut stream, _)) = unrelated_listener.accept().await else {
+                break;
+            };
+            tokio::spawn(async move {
+                let mut req_buf = [0u8; 1024];
+                let _ = stream.read(&mut req_buf).await;
+                let _ = stream
+                    .write_all(
+                        b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+                    )
+                    .await;
+                let _ = stream.flush().await;
+            });
+        }
+    });
+    tokio::task::yield_now().await;
+
+    // Spawn an unrelated sacrificial child and plant its PID in proxy.pid to prove
+    // `--replace-stale` fails closed immediately without reading proxy.pid or sending SIGTERM
+    // when `/health` does not identify a companion proxy.
+    #[cfg(unix)]
+    let unrelated_child_cmd = {
+        let mut cmd = std::process::Command::new("sleep");
+        cmd.arg("10");
+        cmd
+    };
+    #[cfg(windows)]
+    let unrelated_child_cmd = {
+        let mut cmd = std::process::Command::new("cmd");
+        cmd.args(["/C", "ping -n 11 127.0.0.1 >nul"]);
+        cmd
+    };
+    let mut unrelated_child = ChildGuard::new({
+        let mut cmd = unrelated_child_cmd;
+        cmd.stdin(std::process::Stdio::null())
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn()
+            .expect("spawn unrelated process")
+    });
+
+    let temp = TempDir::new().expect("tempdir");
+    let cfg_path = write_test_config_with_upstream(&temp, None);
+    let pid_path = temp.path().join("proxy.pid");
+    let decoy_pid = ProxyPidInfo {
+        pid: unrelated_child.id(),
+        port,
+        version: "0.0.1-stale".to_string(),
+        started_at_ms: 1,
+        binary_path: "/nonexistent/unrelated".to_string(),
+    };
+    std::fs::write(
+        &pid_path,
+        serde_json::to_string(&decoy_pid).expect("serialize decoy pid"),
+    )
+    .expect("write decoy proxy.pid");
+
+    let mut cmd = isolated_cli_command(temp.path());
+    cmd.args(["serve", "--port", &port.to_string(), "--config"])
+        .arg(&cfg_path)
+        .arg("--replace-stale");
+
+    let temp_dir = temp.path().to_path_buf();
+    let started = Instant::now();
+    let output = tokio::time::timeout(
+        Duration::from_secs(3),
+        tokio::task::spawn_blocking(move || {
+            run_with_captured_files(&mut cmd, &temp_dir, "unrelated")
+        }),
+    )
+    .await
+    .expect("serve --replace-stale against unrelated listener must fail closed promptly")
+    .expect("join unrelated run")
+    .expect("run_with_captured_files");
+
+    assert!(
+        !output.status.success(),
+        "serve --replace-stale against unrelated listener must exit non-zero"
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "must fail closed immediately without sleeping or polling: {:?}",
+        started.elapsed()
+    );
+    assert!(
+        unrelated_child
+            .try_wait()
+            .expect("try_wait unrelated child")
+            .is_none(),
+        "unrelated process must NEVER receive SIGTERM when /health is not a companion"
+    );
+
+    let client = loopback_http_client();
+    let resp = client
+        .get(format!("http://127.0.0.1:{port}/health"))
+        .send()
+        .await
+        .expect("unrelated listener must remain alive");
+    assert_eq!(resp.status(), reqwest::StatusCode::NOT_FOUND);
+
+    listener_handle.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn serve_adopt_running_never_touches_or_prechecks_startup_lock() {
+    let (port, health_handle) = spawn_mock_health(
+        "ok",
+        env!("CARGO_PKG_VERSION"),
+        companion_proxy::PROTOCOL_VERSION,
+    )
+    .await;
+
+    let temp = TempDir::new().expect("tempdir");
+    let cfg_path = write_test_config_with_upstream(&temp, None);
+    let lock_path = companion_cli::daemon::port_startup_lock_path(temp.path(), port);
+
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(temp.path().join("dangling-lock-target"), &lock_path)
+        .expect("plant symlink at proxy.<port>.lock");
+
+    let mut cmd = isolated_cli_command(temp.path());
+    cmd.args(["serve", "--port", &port.to_string(), "--config"])
+        .arg(&cfg_path)
+        .arg("--adopt-running")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    let mut sidecar = ChildGuard::new(cmd.spawn().expect("spawn --adopt-running"));
+
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    assert!(
+        sidecar.try_wait().expect("try_wait").is_none(),
+        "--adopt-running must not precheck or open proxy.<port>.lock"
+    );
+    #[cfg(not(unix))]
+    assert!(
+        !lock_path.exists(),
+        "--adopt-running must not create proxy.<port>.lock"
+    );
+
+    drop(sidecar);
+    health_handle.abort();
 }

@@ -49,6 +49,18 @@ pub fn loopback_http_client() -> &'static reqwest::Client {
     })
 }
 
+fn health_poll_http_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .no_proxy()
+            .connect_timeout(Duration::from_millis(150))
+            .timeout(Duration::from_secs(2))
+            .build()
+            .expect("build health poll http client")
+    })
+}
+
 pub struct ChildGuard {
     child: Option<Child>,
 }
@@ -352,7 +364,7 @@ pub fn proxy_pid_matches_child(
 }
 
 pub async fn spawn_serve_with_port_picker<P, F>(
-    client: &reqwest::Client,
+    _client: &reqwest::Client,
     cfg_path: &std::path::Path,
     mut pick_port: P,
     mut build_cmd: F,
@@ -361,6 +373,7 @@ where
     P: FnMut(usize) -> u16,
     F: FnMut(u16) -> Command,
 {
+    let poll_client = health_poll_http_client();
     let mut last_addr_in_use = String::new();
     for attempt in 1..=SERVE_START_MAX_ATTEMPTS {
         let port = pick_port(attempt);
@@ -405,7 +418,7 @@ where
                 );
             }
 
-            let last_err = match client.get(&health_url).send().await {
+            let last_err = match poll_client.get(&health_url).send().await {
                 Ok(resp) if resp.status().is_success() => {
                     if proxy_pid_matches_child(&pid_path, guard.id(), port) {
                         if let Some(status) = guard.try_wait().expect("try_wait serve after health")

@@ -12,8 +12,9 @@ use companion_proxy::{ProxyError, ProxyState, ProxyStateOptions};
 
 use crate::daemon::{
     DEFAULT_IDLE_SHUTDOWN_SECS, DetachedDaemonOptions, MAX_PROXY_LOG_BYTES, PROXY_LOG_FILENAME,
-    PROXY_LOG_ROTATED_FILENAME, PROXY_PID_FILENAME, ProxyPidInfo, RotatingFileWriter,
-    ServeLogTarget, read_proxy_pid, reject_non_regular_target, resolve_runtime_data_dir,
+    PROXY_LOG_ROTATED_FILENAME, PROXY_PID_FILENAME, PendingPortStartupLock, PortStartupLockAttempt,
+    PortStartupLockGuard, ProxyPidInfo, RotatingFileWriter, ServeLogTarget, read_proxy_pid,
+    reject_non_regular_target, resolve_runtime_data_dir,
     spawn_detached_proxy_daemon_with_exe_configured, write_proxy_pid,
 };
 use crate::plugin_upgrade::{
@@ -28,9 +29,10 @@ mod codex_quota;
 
 pub const ADOPT_RUNNING_POLL_INTERVAL: Duration = Duration::from_millis(500);
 pub const WATCH_PID_POLL_INTERVAL: Duration = Duration::from_millis(500);
+const STARTUP_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(10);
+const STARTUP_LOCK_TIMEOUT: Duration = Duration::from_secs(6);
 const REPLACE_STALE_BIND_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const REPLACE_STALE_BIND_TIMEOUT: Duration = Duration::from_secs(3);
-const REPLACE_STALE_HEALTH_RECHECK_INTERVAL: Duration = Duration::from_millis(150);
 const REPLACE_STALE_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
 const ADOPT_REPLACE_COOLDOWN: Duration = Duration::from_secs(10);
 const ADOPT_RECOVERY_INITIAL_BACKOFF: Duration = Duration::from_secs(2);
@@ -427,6 +429,97 @@ impl AdoptUpgradeController {
     }
 }
 
+enum StartupLockOutcome {
+    Acquired(PortStartupLockGuard),
+    ExitClean,
+}
+
+async fn acquire_port_startup_lock<F>(
+    runtime_data_dir: &std::path::Path,
+    listen_port: u16,
+    listen_addr: std::net::SocketAddr,
+    probe_client: Option<&LoopbackProxyClient>,
+    expected_version: &str,
+    signal_shutdown_fut: &mut F,
+) -> Result<StartupLockOutcome, CliError>
+where
+    F: std::future::Future<Output = ()> + Unpin,
+{
+    acquire_port_startup_lock_with_timeout(
+        runtime_data_dir,
+        listen_port,
+        listen_addr,
+        probe_client,
+        expected_version,
+        signal_shutdown_fut,
+        STARTUP_LOCK_TIMEOUT,
+        STARTUP_LOCK_POLL_INTERVAL,
+        REPLACE_STALE_PROBE_TIMEOUT,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn acquire_port_startup_lock_with_timeout<F>(
+    runtime_data_dir: &std::path::Path,
+    listen_port: u16,
+    listen_addr: std::net::SocketAddr,
+    probe_client: Option<&LoopbackProxyClient>,
+    expected_version: &str,
+    signal_shutdown_fut: &mut F,
+    lock_timeout: Duration,
+    poll_interval: Duration,
+    probe_timeout: Duration,
+) -> Result<StartupLockOutcome, CliError>
+where
+    F: std::future::Future<Output = ()> + Unpin,
+{
+    let mut pending = PendingPortStartupLock::open(runtime_data_dir, listen_port)?;
+    let deadline = Instant::now() + lock_timeout;
+
+    loop {
+        match pending.try_lock()? {
+            PortStartupLockAttempt::Acquired(guard) => {
+                return Ok(StartupLockOutcome::Acquired(guard));
+            }
+            PortStartupLockAttempt::WouldBlock(still_pending) => {
+                pending = still_pending;
+            }
+        }
+
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            if let Some(probe) = probe_client
+                && let Some(health) = probe
+                    .probe_healthy_companion(listen_port, Some(probe_timeout))
+                    .await
+                && health.version == expected_version
+            {
+                tracing::info!(
+                    addr = %listen_addr,
+                    version = %health.version,
+                    "matching-version agy-companion proxy already occupies port after startup lock timeout; exiting cleanly"
+                );
+                return Ok(StartupLockOutcome::ExitClean);
+            }
+            return Err(CliError::Proxy(ProxyError::Bind {
+                addr: listen_addr,
+                source: std::io::Error::new(
+                    ErrorKind::TimedOut,
+                    format!("timed out waiting for proxy startup lock on port {listen_port}"),
+                ),
+            }));
+        }
+
+        tokio::select! {
+            _ = &mut *signal_shutdown_fut => {
+                return Ok(StartupLockOutcome::ExitClean);
+            }
+            _ = tokio::time::sleep(poll_interval.min(remaining)) => {}
+        }
+    }
+}
+
 #[derive(Default)]
 pub struct ServeOptions {
     pub port_override: Option<u16>,
@@ -767,6 +860,30 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
     } else {
         None
     };
+    let initial_watched_identity = match options.watch_pid {
+        Some(pid) => {
+            tokio::task::spawn_blocking(move || crate::process::snapshot_watched_process(pid))
+                .await
+                .ok()
+                .flatten()
+        }
+        None => None,
+    };
+    let listen_addr = companion_proxy::loopback_socket_addr(&bind_config)?;
+
+    let port_startup_lock = match acquire_port_startup_lock(
+        &runtime_data_dir,
+        listen_port,
+        listen_addr,
+        probe_client.as_ref(),
+        &expected_version,
+        &mut signal_shutdown_fut,
+    )
+    .await?
+    {
+        StartupLockOutcome::Acquired(guard) => guard,
+        StartupLockOutcome::ExitClean => return Ok(()),
+    };
 
     let listener = 'bind_block: {
         match companion_proxy::bind_loopback_listener(&bind_config).await {
@@ -805,23 +922,8 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
                         }
 
                         let pid_path = runtime_data_dir.join(PROXY_PID_FILENAME);
-                        let mut signal_needed = true;
-                        let mut immediate_health_recheck = false;
-                        let mut transient_pid_race = false;
-
-                        let pid_info_opt = match read_proxy_pid(&pid_path) {
-                            Ok(Some(info)) if info.port == listen_port => {
-                                if !info.version.is_empty() && info.version == expected_version {
-                                    tracing::info!(
-                                        pid = info.pid,
-                                        version = %info.version,
-                                        "proxy.pid already belongs to matching-version replacement; skipping SIGTERM and waiting for convergence"
-                                    );
-                                    signal_needed = false;
-                                    immediate_health_recheck = true;
-                                }
-                                Some(info)
-                            }
+                        let pid_info = match read_proxy_pid(&pid_path) {
+                            Ok(Some(info)) if info.port == listen_port => info,
                             Ok(Some(info)) => {
                                 tracing::warn!(
                                     pid = info.pid,
@@ -829,16 +931,14 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
                                     listen_port,
                                     "refusing --replace-stale signal: proxy.pid port does not match target listen port"
                                 );
-                                transient_pid_race = true;
-                                None
+                                return Err(CliError::Proxy(ProxyError::Bind { addr, source }));
                             }
                             Ok(None) => {
                                 tracing::warn!(
                                     path = %pid_path.display(),
                                     "refusing --replace-stale signal: proxy.pid is missing"
                                 );
-                                transient_pid_race = true;
-                                None
+                                return Err(CliError::Proxy(ProxyError::Bind { addr, source }));
                             }
                             Err(err) => {
                                 tracing::warn!(
@@ -846,124 +946,57 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
                                     path = %pid_path.display(),
                                     "refusing --replace-stale signal: failed to read proxy.pid"
                                 );
-                                transient_pid_race = true;
-                                None
+                                return Err(CliError::Proxy(ProxyError::Bind { addr, source }));
                             }
                         };
 
-                        if signal_needed && let Some(pid_info) = pid_info_opt {
-                            let target_pid = pid_info.pid;
-                            match tokio::task::spawn_blocking(move || {
-                                crate::process::signal_verified_companion_graceful_stop(&pid_info)
-                            })
-                            .await
-                            {
-                                Ok(Ok(GracefulStopOutcome::Signaled)) => {
-                                    tracing::info!(
-                                        stale_pid = target_pid,
-                                        stale_version = %stale_health.version,
-                                        expected_version = %expected_version,
-                                        "signaled stale agy-companion proxy for graceful handoff"
-                                    );
-                                }
-                                Ok(Ok(GracefulStopOutcome::AlreadyDead)) => {
-                                    tracing::debug!(
-                                        stale_pid = target_pid,
-                                        "stale agy-companion proxy already exited before signal"
-                                    );
-                                }
-                                Ok(Ok(GracefulStopOutcome::UnrelatedProcess { reason })) => {
-                                    tracing::warn!(
-                                        pid = target_pid,
-                                        reason = %reason,
-                                        "refusing --replace-stale signal: PID verification rejected target"
-                                    );
-                                    transient_pid_race = true;
-                                }
-                                Ok(Err(err)) => {
-                                    tracing::warn!(
-                                        error = %err,
-                                        pid = target_pid,
-                                        "failed to signal stale agy-companion proxy"
-                                    );
-                                    return Err(CliError::Proxy(ProxyError::Bind { addr, source }));
-                                }
-                                Err(err) => {
-                                    tracing::warn!(
-                                        error = %err,
-                                        pid = target_pid,
-                                        "blocking graceful stop task panicked"
-                                    );
-                                    return Err(CliError::Proxy(ProxyError::Bind { addr, source }));
-                                }
+                        let target_pid = pid_info.pid;
+                        match tokio::task::spawn_blocking(move || {
+                            crate::process::signal_verified_companion_graceful_stop(&pid_info)
+                        })
+                        .await
+                        {
+                            Ok(Ok(GracefulStopOutcome::Signaled)) => {
+                                tracing::info!(
+                                    stale_pid = target_pid,
+                                    stale_version = %stale_health.version,
+                                    expected_version = %expected_version,
+                                    "signaled stale agy-companion proxy for graceful handoff"
+                                );
                             }
-                        }
-
-                        if transient_pid_race {
-                            // Under concurrent `--replace-stale` races, a peer may have just
-                            // replaced the listener or removed/rewritten proxy.pid while the
-                            // stale daemon exited. Wait briefly and re-probe `/health` (plus one
-                            // bind retry if `/health` is transiently absent) before failing closed.
-                            tokio::select! {
-                                _ = &mut signal_shutdown_fut => {
-                                    return Ok(());
-                                }
-                                _ = tokio::time::sleep(Duration::from_millis(50)) => {}
+                            Ok(Ok(GracefulStopOutcome::AlreadyDead)) => {
+                                tracing::debug!(
+                                    stale_pid = target_pid,
+                                    "stale agy-companion proxy already exited before signal"
+                                );
                             }
-                            match probe
-                                .probe_healthy_companion(
-                                    listen_port,
-                                    Some(REPLACE_STALE_PROBE_TIMEOUT),
-                                )
-                                .await
-                            {
-                                Some(health) if health.version == expected_version => {
-                                    tracing::info!(
-                                        addr = %addr,
-                                        version = %health.version,
-                                        "concurrent replacement already bound matching version after transient PID race; exiting cleanly"
-                                    );
-                                    return Ok(());
-                                }
-                                None => {
-                                    match companion_proxy::bind_loopback_listener(&bind_config)
-                                        .await
-                                    {
-                                        Ok(listener) => break 'bind_block listener,
-                                        Err(ProxyError::Bind {
-                                            source: retry_source,
-                                            ..
-                                        }) if retry_source.kind() == ErrorKind::AddrInUse => {
-                                            if let Some(health) = probe
-                                                .probe_healthy_companion(
-                                                    listen_port,
-                                                    Some(REPLACE_STALE_PROBE_TIMEOUT),
-                                                )
-                                                .await
-                                                && health.version == expected_version
-                                            {
-                                                return Ok(());
-                                            }
-                                            return Err(CliError::Proxy(ProxyError::Bind {
-                                                addr,
-                                                source,
-                                            }));
-                                        }
-                                        Err(err) => return Err(CliError::Proxy(err)),
-                                    }
-                                }
-                                Some(_) => {
-                                    return Err(CliError::Proxy(ProxyError::Bind { addr, source }));
-                                }
+                            Ok(Ok(GracefulStopOutcome::UnrelatedProcess { reason })) => {
+                                tracing::warn!(
+                                    pid = target_pid,
+                                    reason = %reason,
+                                    "refusing --replace-stale signal: PID verification rejected target"
+                                );
+                                return Err(CliError::Proxy(ProxyError::Bind { addr, source }));
+                            }
+                            Ok(Err(err)) => {
+                                tracing::warn!(
+                                    error = %err,
+                                    pid = target_pid,
+                                    "failed to signal stale agy-companion proxy"
+                                );
+                                return Err(CliError::Proxy(ProxyError::Bind { addr, source }));
+                            }
+                            Err(err) => {
+                                tracing::warn!(
+                                    error = %err,
+                                    pid = target_pid,
+                                    "blocking graceful stop task panicked"
+                                );
+                                return Err(CliError::Proxy(ProxyError::Bind { addr, source }));
                             }
                         }
 
                         let deadline = Instant::now() + REPLACE_STALE_BIND_TIMEOUT;
-                        let mut last_health_recheck = if immediate_health_recheck {
-                            None
-                        } else {
-                            Some(Instant::now())
-                        };
                         loop {
                             match companion_proxy::bind_loopback_listener(&bind_config).await {
                                 Ok(listener) => break 'bind_block listener,
@@ -971,27 +1004,6 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
                                     source: retry_source,
                                     ..
                                 }) if retry_source.kind() == ErrorKind::AddrInUse => {
-                                    let recheck_due = last_health_recheck.is_none_or(|last| {
-                                        last.elapsed() >= REPLACE_STALE_HEALTH_RECHECK_INTERVAL
-                                    });
-                                    if recheck_due {
-                                        last_health_recheck = Some(Instant::now());
-                                        if let Some(health) = probe
-                                            .probe_healthy_companion(
-                                                listen_port,
-                                                Some(REPLACE_STALE_PROBE_TIMEOUT),
-                                            )
-                                            .await
-                                            && health.version == expected_version
-                                        {
-                                            tracing::info!(
-                                                addr = %addr,
-                                                version = %health.version,
-                                                "concurrent replacement already bound matching version; exiting cleanly"
-                                            );
-                                            return Ok(());
-                                        }
-                                    }
                                     if Instant::now() >= deadline {
                                         return Err(CliError::Proxy(ProxyError::Bind {
                                             addr,
@@ -1010,34 +1022,11 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
                         }
                     }
                     None => {
-                        // Brief retry handles a concurrent handoff gap (~5-15ms) where the old
-                        // listener dropped and a peer is binding right now.
-                        tokio::select! {
-                            _ = &mut signal_shutdown_fut => {
-                                return Ok(());
-                            }
-                            _ = tokio::time::sleep(Duration::from_millis(50)) => {}
-                        }
-                        match companion_proxy::bind_loopback_listener(&bind_config).await {
-                            Ok(listener) => break 'bind_block listener,
-                            Err(ProxyError::Bind {
-                                source: retry_source,
-                                ..
-                            }) if retry_source.kind() == ErrorKind::AddrInUse => {
-                                if let Some(health) = probe
-                                    .probe_healthy_companion(
-                                        listen_port,
-                                        Some(REPLACE_STALE_PROBE_TIMEOUT),
-                                    )
-                                    .await
-                                    && health.version == expected_version
-                                {
-                                    return Ok(());
-                                }
-                                return Err(CliError::Proxy(ProxyError::Bind { addr, source }));
-                            }
-                            Err(err) => return Err(CliError::Proxy(err)),
-                        }
+                        tracing::warn!(
+                            addr = %addr,
+                            "refusing --replace-stale signal: port occupant did not answer companion /health"
+                        );
+                        return Err(CliError::Proxy(ProxyError::Bind { addr, source }));
                     }
                 }
             }
@@ -1074,15 +1063,6 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
         .idle_shutdown_secs
         .filter(|&secs| secs > 0)
         .map(Duration::from_secs);
-    let initial_watched_identity = match options.watch_pid {
-        Some(pid) => {
-            tokio::task::spawn_blocking(move || crate::process::snapshot_watched_process(pid))
-                .await
-                .ok()
-                .flatten()
-        }
-        None => None,
-    };
 
     let idle_state = state.clone();
     let watch_state = state.clone();
@@ -1148,6 +1128,7 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
     // Reserve cache ordering while we own the listener, before any responses can arrive.
     let quota_writer =
         codex_quota::start_writer(sqlite_sink.usage_dir().to_path_buf(), quota_rx).await;
+    drop(port_startup_lock);
     let proxy_result = companion_proxy::serve_on_listener(listener, state, graceful_shutdown).await;
     drop(pid_guard);
     drop(sidecar_shutdown_guard);
@@ -1243,5 +1224,162 @@ mod tests {
         backoff.reset();
         assert_eq!(backoff.current_cooldown(), Duration::ZERO);
         assert!(backoff.is_ready(t5));
+    }
+
+    #[tokio::test]
+    async fn acquire_port_startup_lock_cancels_cleanly_on_shutdown_signal() {
+        let temp = tempfile::TempDir::new().expect("tempdir");
+        let port = 4141;
+        let addr: std::net::SocketAddr = ([127, 0, 0, 1], port).into();
+        let _held_guard = PortStartupLockGuard::try_acquire(temp.path(), port)
+            .expect("acquire")
+            .expect("lock held");
+
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let mut shutdown_fut = Box::pin(async move {
+            let _ = rx.await;
+        });
+
+        let trigger = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            let _ = tx.send(());
+        });
+
+        let started = Instant::now();
+        let outcome = acquire_port_startup_lock_with_timeout(
+            temp.path(),
+            port,
+            addr,
+            None,
+            "0.1.0",
+            &mut shutdown_fut,
+            Duration::from_secs(2),
+            Duration::from_millis(10),
+            Duration::from_millis(100),
+        )
+        .await
+        .expect("shutdown cancellation must exit cleanly");
+        let _ = trigger.await;
+
+        assert!(matches!(outcome, StartupLockOutcome::ExitClean));
+        assert!(
+            started.elapsed() < Duration::from_millis(500),
+            "cancellation must wake promptly: {:?}",
+            started.elapsed()
+        );
+    }
+
+    #[tokio::test]
+    async fn acquire_port_startup_lock_times_out_with_bind_timed_out() {
+        let temp = tempfile::TempDir::new().expect("tempdir");
+        let port = 4141;
+        let addr: std::net::SocketAddr = ([127, 0, 0, 1], port).into();
+        let _held_guard = PortStartupLockGuard::try_acquire(temp.path(), port)
+            .expect("acquire")
+            .expect("lock held");
+
+        let mut shutdown_fut = Box::pin(std::future::pending::<()>());
+        let err = acquire_port_startup_lock_with_timeout(
+            temp.path(),
+            port,
+            addr,
+            None,
+            "0.1.0",
+            &mut shutdown_fut,
+            Duration::from_millis(80),
+            Duration::from_millis(10),
+            Duration::from_millis(100),
+        )
+        .await
+        .err()
+        .expect("held lock must time out");
+
+        match err {
+            CliError::Proxy(ProxyError::Bind {
+                addr: err_addr,
+                source,
+            }) => {
+                assert_eq!(err_addr, addr);
+                assert_eq!(source.kind(), ErrorKind::TimedOut);
+            }
+            other => panic!("expected ProxyError::Bind TimedOut, got {other:?}"),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn acquire_port_startup_lock_replace_stale_timeout_exits_cleanly_only_on_matching_version()
+     {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        use axum::routing::get;
+
+        let match_version = Arc::new(AtomicBool::new(true));
+        let match_flag = Arc::clone(&match_version);
+        let router = axum::Router::new().route(
+            "/health",
+            get(move || {
+                let is_match = match_flag.load(Ordering::SeqCst);
+                async move {
+                    let ver = if is_match { "1.2.3" } else { "0.0.1-stale" };
+                    axum::Json(companion_core::HealthResponse::ok(ver))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let addr: std::net::SocketAddr = ([127, 0, 0, 1], port).into();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, router).await;
+        });
+        tokio::task::yield_now().await;
+
+        let temp = tempfile::TempDir::new().expect("tempdir");
+        let _held_guard = PortStartupLockGuard::try_acquire(temp.path(), port)
+            .expect("acquire")
+            .expect("lock held");
+        let probe = LoopbackProxyClient::with_default_timeouts().expect("probe");
+        let mut shutdown_fut = Box::pin(std::future::pending::<()>());
+
+        // 1. Matching version on /health after timeout -> ExitClean.
+        let outcome = acquire_port_startup_lock_with_timeout(
+            temp.path(),
+            port,
+            addr,
+            Some(&probe),
+            "1.2.3",
+            &mut shutdown_fut,
+            Duration::from_millis(80),
+            Duration::from_millis(10),
+            Duration::from_millis(1000),
+        )
+        .await
+        .expect("matching version must exit cleanly");
+        assert!(matches!(outcome, StartupLockOutcome::ExitClean));
+
+        // 2. Stale/mismatched version on /health after timeout -> fail closed TimedOut.
+        match_version.store(false, Ordering::SeqCst);
+        let err = acquire_port_startup_lock_with_timeout(
+            temp.path(),
+            port,
+            addr,
+            Some(&probe),
+            "1.2.3",
+            &mut shutdown_fut,
+            Duration::from_millis(80),
+            Duration::from_millis(10),
+            Duration::from_millis(1000),
+        )
+        .await
+        .err()
+        .expect("mismatched version on timeout must fail closed");
+        handle.abort();
+
+        assert!(matches!(
+            err,
+            CliError::Proxy(ProxyError::Bind { addr: err_addr, source })
+                if err_addr == addr && source.kind() == ErrorKind::TimedOut
+        ));
     }
 }

@@ -10,7 +10,7 @@ use crate::common::{
     spawn_serve_and_wait_healthy,
 };
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn serve_idle_shutdown_waits_for_in_flight_stream_then_exits_zero() {
     // Mock upstream SSE server that holds the stream open for 1.1s (> 1s idle timeout).
     let upstream_listener = TcpListener::bind("127.0.0.1:0")
