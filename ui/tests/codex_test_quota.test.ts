@@ -64,7 +64,7 @@ async function mountCodexPanel(
   const limits = card.querySelector("section[aria-labelledby=codex-limits-title]")!;
   const button = (label: string) =>
     card.querySelectorAll("button").find((node) => node.textContent === label)!;
-  const remaining = () => limits.querySelector("progress")?.getAttribute("value");
+  const remaining = () => limits.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow");
   const visibleFeedback = () => {
     const inline = card.querySelector(".prov-inline-status");
     if (inline && !inline.hidden) return { kind: "inline", text: inline.textContent };
