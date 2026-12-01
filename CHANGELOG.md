@@ -4,6 +4,15 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-11-30
+
+### Added
+- **Antigravity subscription quota** — View your personal Antigravity subscription tier and rolling 5-hour/weekly model quota headroom in Settings, arranged in compact 2-column tiles with full reset details on hover.
+- **Quota threshold colors** — Antigravity and Codex quota bars highlight low (`≤20%`) and critical (`≤5%`) remaining headroom in warning and danger colors so limits nearing exhaustion stand out at a glance.
+
+### Changed
+- **Refresh Codex quota on Test connection** — Running **Test connection** for ChatGPT (OpenAI Codex) now refreshes and displays up-to-date 5-hour and weekly usage limits immediately.
+
 ## [0.1.5] - 2026-11-29
 
 ### Added
@@ -65,7 +74,8 @@ Initial public release.
 - **Monitor, Usage & Settings panel** — Native side panel showing live context window fill, prompt cache hit rate, session spend, and 7-day usage breakdowns, including automatic tracking for built-in Antigravity models with zero setup.
 - **One-command install & uninstall** — Install via `npx -y agy-companion@latest install` or `uvx --refresh agy-companion install` on macOS, Linux, and Windows, with automatic upgrades and clean uninstall (`uninstall [--purge]`).
 
-[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.5...HEAD
+[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.6...HEAD
+[0.1.6]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.3...v0.1.4
 [0.1.3]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.2...v0.1.3
