@@ -35,8 +35,17 @@ export function formatRemainingPercent(remaining: number): string {
     rounded === 100 && remaining < 100 ? ">99" : String(rounded);
 }
 
+function quotaRowClassName(input: QuotaRowInput): string {
+  if (input.disabled) return "codex-limit is-disabled";
+  if (input.staleNoteId) return "codex-limit";
+  const rounded = Math.round(input.remainingPercent);
+  if (rounded <= 5) return "codex-limit is-danger";
+  if (rounded <= 20) return "codex-limit is-warn";
+  return "codex-limit";
+}
+
 export function buildQuotaRow(input: QuotaRowInput, now: Date): HTMLElement {
-  const row = el("div", input.disabled ? "codex-limit is-disabled" : "codex-limit");
+  const row = el("div", quotaRowClassName(input));
   const meta = el("div", "codex-limit-meta");
   meta.append(el("span", "codex-limit-name", input.label));
   const reset = input.resetsAtMs == null ? null : new Date(input.resetsAtMs);

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { buildBannerNode, computeBannerSignature } from "../src/banners.ts";
+import { buildQuotaRow } from "../src/codex_limits.ts";
 import {
   createBrandMarkSvg,
   createToastController,
@@ -3399,6 +3400,79 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
       }
       view.update(makeState({ snapshot: null }));
       assert.equal(card.hidden, true);
+    });
+  });
+
+  describe("buildQuotaRow threshold severity classes", () => {
+    const now = new Date(2026, 3, 6, 12, 0);
+    const makeRow = (overrides: {
+      remainingPercent: number;
+      disabled?: boolean;
+      staleNoteId?: string | null;
+    }) =>
+      buildQuotaRow(
+        {
+          label: "5-hour limit",
+          ariaLabel: "5-hour limit remaining",
+          resetsAtMs: null,
+          ...overrides,
+        },
+        now,
+      ) as unknown as FakeElement;
+
+    it("applies is-warn (<=20%) and is-danger (<=5%, incl. <1%) based on rounded display percent", () => {
+      const cases: Array<{
+        remainingPercent: number;
+        expectedLabel: string;
+        expectedClass: "none" | "is-warn" | "is-danger";
+      }> = [
+        { remainingPercent: 21, expectedLabel: "21% left", expectedClass: "none" },
+        { remainingPercent: 20.5, expectedLabel: "21% left", expectedClass: "none" },
+        { remainingPercent: 20.4, expectedLabel: "20% left", expectedClass: "is-warn" },
+        { remainingPercent: 20, expectedLabel: "20% left", expectedClass: "is-warn" },
+        { remainingPercent: 5.5, expectedLabel: "6% left", expectedClass: "is-warn" },
+        { remainingPercent: 5.4, expectedLabel: "5% left", expectedClass: "is-danger" },
+        { remainingPercent: 5, expectedLabel: "5% left", expectedClass: "is-danger" },
+        { remainingPercent: 0.4, expectedLabel: "<1% left", expectedClass: "is-danger" },
+        { remainingPercent: 0, expectedLabel: "0% left", expectedClass: "is-danger" },
+      ];
+
+      for (const tc of cases) {
+        const row = makeRow({ remainingPercent: tc.remainingPercent });
+        assert.equal(
+          row.querySelector(".codex-limit-detail strong")?.textContent,
+          tc.expectedLabel,
+          `label for ${tc.remainingPercent}%`,
+        );
+        assert.equal(
+          row.classList.contains("is-warn"),
+          tc.expectedClass === "is-warn",
+          `is-warn for ${tc.remainingPercent}%`,
+        );
+        assert.equal(
+          row.classList.contains("is-danger"),
+          tc.expectedClass === "is-danger",
+          `is-danger for ${tc.remainingPercent}%`,
+        );
+      }
+    });
+
+    it("keeps disabled and stale rows muted without warn or danger classes even at low percentages", () => {
+      for (const pct of [0, 0.4, 5, 15]) {
+        const disabledRow = makeRow({ remainingPercent: pct, disabled: true });
+        assert.equal(disabledRow.classList.contains("is-disabled"), true, `disabled ${pct}%`);
+        assert.equal(disabledRow.classList.contains("is-warn"), false, `disabled !is-warn ${pct}%`);
+        assert.equal(disabledRow.classList.contains("is-danger"), false, `disabled !is-danger ${pct}%`);
+
+        const staleRow = makeRow({ remainingPercent: pct, staleNoteId: "codex-limits-stale" });
+        assert.equal(
+          staleRow.querySelector("progress")?.getAttribute("aria-describedby"),
+          "codex-limits-stale",
+          `stale aria-describedby ${pct}%`,
+        );
+        assert.equal(staleRow.classList.contains("is-warn"), false, `stale !is-warn ${pct}%`);
+        assert.equal(staleRow.classList.contains("is-danger"), false, `stale !is-danger ${pct}%`);
+      }
     });
   });
 
