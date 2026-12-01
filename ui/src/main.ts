@@ -1,4 +1,5 @@
 import { buildBannerNode, computeBannerSignature } from "./banners.ts";
+import { destroyQuotaPopover, hideQuotaPopover } from "./codex_limits.ts";
 import {
   copyTextWithFallback,
   createBrandMarkSvg,
@@ -543,6 +544,7 @@ async function main(): Promise<void> {
         monitorCtrl.clearPending();
       }
       tooltip.hideNow();
+      hideQuotaPopover();
       state.activeTab = tab;
       scroll.scrollTop = 0;
     }
@@ -1502,6 +1504,7 @@ async function main(): Promise<void> {
     themeCtrl.destroy();
     monitorCtrl.destroy();
     tooltip.destroy();
+    destroyQuotaPopover();
     updateHeaderCtrl.destroy();
     footerCtrl.destroy();
   });
@@ -1515,6 +1518,7 @@ async function main(): Promise<void> {
   document.addEventListener("keydown", (e: KeyboardEvent) => {
     if (e.key === "Escape") {
       tooltip.hideNow();
+      hideQuotaPopover();
       if (updateHeaderCtrl.isAnyPopoverOpen()) {
         updateHeaderCtrl.closePopovers();
       }

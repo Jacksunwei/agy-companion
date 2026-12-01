@@ -57,7 +57,7 @@ async function mountCodexPanel(t: TestContext, respond: (path: string) => Respon
   const card = root.querySelector('[data-provider="codex"]')!;
   const limits = card.querySelector("section[aria-labelledby=codex-limits-title]")!;
   const button = (label: string) => card.querySelectorAll("button").find((node) => node.textContent === label)!;
-  const remaining = () => limits.querySelector("progress")?.getAttribute("value");
+  const remaining = () => limits.querySelector('[role="progressbar"]')?.getAttribute("aria-valuenow");
   return { env, hostEvents, limits, button, remaining };
 }
 

@@ -3248,7 +3248,7 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
       return snapshot;
     };
 
-    it("shows accurate remaining capacity, labeled bars and local reset times below the model controls", (t) => {
+    it("shows 2-column fill-meter tiles with compact reset times and instant hover/focus popovers", (t) => {
       t.mock.method(Date, "now", () => now);
       const { root, view } = makeHarness();
       view.update(makeState({
@@ -3261,33 +3261,61 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
         "Enabled models",
         "Usage limits",
       ]);
-      assert.deepEqual(limits.querySelectorAll("progress").map((bar) => [
-        bar.getAttribute("aria-label"), bar.getAttribute("value"), bar.getAttribute("max"),
-      ]), [["5-hour limit remaining", "74", "100"], ["Weekly limit remaining", "0", "100"]]);
-      assert.match(limits.textContent, /74% left/);
-      assert.match(limits.textContent, /0% left/);
-      assert.ok(limits.textContent.includes(`Resets today at ${timeLabel(today)}`));
-      assert.ok(limits.textContent.includes(`Resets ${wednesday.toLocaleDateString(undefined, { weekday: "short" })} at ${timeLabel(wednesday)}`));
+      const grid = limits.querySelector(".quota-grid");
+      assert.ok(grid, "Expected 2-column .quota-grid container");
+      const tiles = grid.querySelectorAll('.codex-limit[role="progressbar"]');
+      assert.deepEqual(tiles.map((tile) => [
+        tile.getAttribute("aria-label"),
+        tile.getAttribute("aria-valuemin"),
+        tile.getAttribute("aria-valuemax"),
+        tile.getAttribute("aria-valuenow"),
+        tile.getAttribute("tabindex"),
+        tile.getAttribute("title"),
+      ]), [
+        ["5-hour limit remaining", "0", "100", "74", "0", null],
+        ["Weekly limit remaining", "0", "100", "0", "0", null],
+      ]);
+      assert.deepEqual(tiles.map((tile) => tile.querySelector(".quota-label")?.textContent), [
+        "5h limit",
+        "Weekly limit",
+      ]);
+      assert.deepEqual(tiles.map((tile) => tile.querySelector(".quota-pct")?.textContent), [
+        "74%",
+        "0%",
+      ]);
+      assert.deepEqual(tiles.map((tile) => tile.querySelector(".quota-fill")?.style.width), [
+        "74%",
+        "0%",
+      ]);
+      const wedShort = wednesday.toLocaleDateString(undefined, { weekday: "short" });
+      assert.deepEqual(tiles.map((tile) => tile.querySelector(".quota-reset")?.textContent), [
+        timeLabel(today),
+        `${wedShort} ${timeLabel(wednesday)}`,
+      ]);
+      assert.equal(limits.querySelector("progress"), null, "Legacy <progress> bars should be replaced by fill-meter tiles");
     });
 
-    it("renders only valid windows, and removes old bars when telemetry or authentication disappears", (t) => {
+    it("renders only valid windows, omits reset placeholder when absent, and removes tiles when telemetry or auth disappears", (t) => {
       t.mock.method(Date, "now", () => now);
       const { root, view } = makeHarness();
       const limits = root.querySelector("section[aria-labelledby=codex-limits-title]")!;
       const data = { five_hour: window(101, today), weekly: { ...window(0), resets_at: "bad" } };
       view.update(makeState({ snapshot: snapshotFor(data) }));
       assert.ok(limits && !limits.hidden);
-      assert.deepEqual(limits.querySelectorAll("progress").map((bar) => bar.getAttribute("aria-label")), [
-        "Weekly limit remaining",
-      ]);
-      assert.match(limits.textContent, /5-hour limit.*Unavailable/);
-      assert.match(limits.textContent, /100% left/);
-      assert.doesNotMatch(limits.textContent, /Resets/);
+      assert.deepEqual(
+        limits.querySelectorAll('[role="progressbar"]').map((tile) => tile.getAttribute("aria-label")),
+        ["Weekly limit remaining"],
+      );
+      assert.match(limits.textContent, /5h limit.*Unavailable/);
+      assert.match(limits.textContent, /100%/);
+      const weeklyTile = limits.querySelector('[role="progressbar"]')!;
+      assert.equal(weeklyTile.querySelector(".quota-reset"), null, "Must omit reset line with no em-dash placeholder");
+      assert.equal(weeklyTile.textContent.includes("\u2014"), false);
 
       for (const missing of [undefined, { five_hour: window(30, null, NaN), weekly: null }]) {
         view.update(makeState({ snapshot: snapshotFor(missing) }));
         assert.equal(limits.hidden, false);
-        assert.equal(limits.querySelectorAll("progress").length, 0);
+        assert.equal(limits.querySelectorAll('[role="progressbar"]').length, 0);
         assert.match(limits.textContent, /Usage limits unavailable/);
       }
 
@@ -3297,7 +3325,7 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
       }
     });
 
-    it("labels old or elapsed windows stale without inventing new capacity or a reset time", (t) => {
+    it("resets elapsed Codex windows to 100% with no stale note, and renders >30m un-elapsed windows normally", (t) => {
       t.mock.method(Date, "now", () => now);
       const { root, view } = makeHarness();
       const limits = root.querySelector("section[aria-labelledby=codex-limits-title]")!;
@@ -3306,11 +3334,25 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
         five_hour: window(25, yesterday),
         weekly: window(55, wednesday, now - 31 * 60_000),
       }) }));
-      assert.match(limits.textContent, /may be out of date/i);
-      assert.match(limits.textContent, /75% left/);
-      assert.match(limits.textContent, /45% left/);
-      assert.equal(limits.textContent.match(/Resets/g)?.length, 1);
-      assert.ok(limits.textContent.includes(timeLabel(wednesday)));
+      assert.doesNotMatch(limits.textContent, /may be out of date/i);
+      assert.equal(limits.querySelector("#codex-limits-stale"), null);
+      const tiles = limits.querySelectorAll('.codex-limit[role="progressbar"]');
+      assert.equal(tiles.length, 2);
+
+      // Elapsed 5h window resets cleanly to 100% with no reset line
+      assert.equal(tiles[0].getAttribute("aria-valuenow"), "100");
+      assert.equal(tiles[0].querySelector(".quota-pct")?.textContent, "100%");
+      assert.equal(tiles[0].querySelector(".quota-fill")?.style.width, "100%");
+      assert.equal(tiles[0].querySelector(".quota-reset"), null);
+      assert.equal(tiles[0].classList.contains("is-warn"), false);
+      assert.equal(tiles[0].classList.contains("is-danger"), false);
+
+      // >30m old un-elapsed weekly window renders normally (45% remaining, future reset, no stale state)
+      assert.equal(tiles[1].getAttribute("aria-valuenow"), "45");
+      assert.equal(tiles[1].querySelector(".quota-pct")?.textContent, "45%");
+      assert.equal(tiles[1].querySelector(".quota-fill")?.style.width, "45%");
+      const wedShort = wednesday.toLocaleDateString(undefined, { weekday: "short" });
+      assert.equal(tiles[1].querySelector(".quota-reset")?.textContent, `${wedShort} ${timeLabel(wednesday)}`);
     });
   });
 
@@ -3356,30 +3398,32 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
         "Gemini Models",
         "Claude and GPT models",
       ]);
+      const grids = card.querySelectorAll(".quota-grid");
+      assert.equal(grids.length, 2, "Each Antigravity model group uses a 2-column .quota-grid");
       const rows = card.querySelectorAll(".codex-limit");
-      assert.deepEqual(rows.map((row) => row.querySelector(".codex-limit-name")?.textContent), [
-        "5-hour limit", "Weekly limit", "5-hour limit", "Weekly limit",
+      assert.deepEqual(rows.map((row) => row.querySelector(".quota-label")?.textContent), [
+        "5h limit", "Weekly limit", "5h limit", "Weekly limit",
       ]);
-      assert.deepEqual(rows.map((row) => row.querySelector(".codex-limit-detail strong")?.textContent), [
-        ">99% left", "0% left", "100% left", "37% left",
+      assert.deepEqual(rows.map((row) => row.querySelector(".quota-pct")?.textContent), [
+        ">99%", "0%", "100%", "37%",
       ]);
-      assert.deepEqual(card.querySelectorAll("progress").map((bar) => [
-        bar.getAttribute("aria-label"), bar.getAttribute("value"),
+      assert.deepEqual(card.querySelectorAll('[role="progressbar"]').map((tile) => [
+        tile.getAttribute("aria-label"),
+        tile.getAttribute("aria-valuenow"),
       ]), [
-        ["Gemini Models 5-hour limit remaining", "99.998665"],
+        ["Gemini Models 5-hour limit remaining", "100"],
         ["Gemini Models Weekly limit remaining", "0"],
         ["Claude and GPT models 5-hour limit remaining", "100"],
-        ["Claude and GPT models Weekly limit remaining", "36.778185"],
+        ["Claude and GPT models Weekly limit remaining", "37"],
       ]);
       assert.deepEqual(rows.map((row) => row.classList.contains("is-disabled")), [
         true, false, false, false,
       ]);
-      assert.ok(rows[0].textContent.includes(`Resets today at ${timeLabel(today)}`),
-        "a disabled bucket still shows its values");
-      assert.ok(rows[3].textContent.includes(
-        `Resets ${wednesday.toLocaleDateString(undefined, { weekday: "short" })} at ${timeLabel(wednesday)}`,
-      ));
-      assert.equal(card.querySelector("progress[aria-describedby]"), null);
+      assert.equal(rows[0].querySelector(".quota-reset")?.textContent, timeLabel(today),
+        "a disabled bucket still shows its compact reset time");
+      const wedShort = wednesday.toLocaleDateString(undefined, { weekday: "short" });
+      assert.equal(rows[3].querySelector(".quota-reset")?.textContent, `${wedShort} ${timeLabel(wednesday)}`);
+      assert.equal(card.querySelector("progress"), null);
     });
 
     it("drops the email from the pill when absent and hides the whole card when the field is null", (t) => {
@@ -3391,7 +3435,9 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
       view.update(makeState({ snapshot: snapshotFor(sub) }));
       const card = root.querySelector('[data-provider="antigravity"]')!;
       assert.equal(card.querySelector(".tag")?.textContent, "Google AI Pro");
-      assert.doesNotMatch(card.querySelectorAll(".codex-limit")[0].textContent, /Resets/);
+      const firstTile = card.querySelectorAll(".codex-limit")[0];
+      assert.equal(firstTile.querySelector(".quota-reset"), null);
+      assert.equal(firstTile.textContent.includes("\u2014"), false);
 
       for (const absent of [null, undefined]) {
         view.update(makeState({ snapshot: snapshotFor(absent) }));
@@ -3403,12 +3449,17 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     });
   });
 
-  describe("buildQuotaRow threshold severity classes", () => {
+  describe("buildQuotaRow fill-meter tiles, threshold severity & instant popover", () => {
     const now = new Date(2026, 3, 6, 12, 0);
+    const today = new Date(2026, 3, 6, 21, 23);
+    const wednesday = new Date(2026, 3, 8, 23, 2);
+    const timeLabel = (date: Date) =>
+      date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
     const makeRow = (overrides: {
+      label?: string;
       remainingPercent: number;
+      resetsAtMs?: number | null;
       disabled?: boolean;
-      staleNoteId?: string | null;
     }) =>
       buildQuotaRow(
         {
@@ -3423,56 +3474,162 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     it("applies is-warn (<=20%) and is-danger (<=5%, incl. <1%) based on rounded display percent", () => {
       const cases: Array<{
         remainingPercent: number;
-        expectedLabel: string;
+        expectedPct: string;
+        expectedFill: string;
         expectedClass: "none" | "is-warn" | "is-danger";
       }> = [
-        { remainingPercent: 21, expectedLabel: "21% left", expectedClass: "none" },
-        { remainingPercent: 20.5, expectedLabel: "21% left", expectedClass: "none" },
-        { remainingPercent: 20.4, expectedLabel: "20% left", expectedClass: "is-warn" },
-        { remainingPercent: 20, expectedLabel: "20% left", expectedClass: "is-warn" },
-        { remainingPercent: 5.5, expectedLabel: "6% left", expectedClass: "is-warn" },
-        { remainingPercent: 5.4, expectedLabel: "5% left", expectedClass: "is-danger" },
-        { remainingPercent: 5, expectedLabel: "5% left", expectedClass: "is-danger" },
-        { remainingPercent: 0.4, expectedLabel: "<1% left", expectedClass: "is-danger" },
-        { remainingPercent: 0, expectedLabel: "0% left", expectedClass: "is-danger" },
+        { remainingPercent: 21, expectedPct: "21%", expectedFill: "21%", expectedClass: "none" },
+        { remainingPercent: 20.5, expectedPct: "21%", expectedFill: "20.5%", expectedClass: "none" },
+        { remainingPercent: 20.4, expectedPct: "20%", expectedFill: "20.4%", expectedClass: "is-warn" },
+        { remainingPercent: 20, expectedPct: "20%", expectedFill: "20%", expectedClass: "is-warn" },
+        { remainingPercent: 5.5, expectedPct: "6%", expectedFill: "5.5%", expectedClass: "is-warn" },
+        { remainingPercent: 5.4, expectedPct: "5%", expectedFill: "5.4%", expectedClass: "is-danger" },
+        { remainingPercent: 5, expectedPct: "5%", expectedFill: "5%", expectedClass: "is-danger" },
+        { remainingPercent: 0.4, expectedPct: "<1%", expectedFill: "0.4%", expectedClass: "is-danger" },
+        { remainingPercent: 0, expectedPct: "0%", expectedFill: "0%", expectedClass: "is-danger" },
       ];
 
       for (const tc of cases) {
-        const row = makeRow({ remainingPercent: tc.remainingPercent });
+        const tile = makeRow({ remainingPercent: tc.remainingPercent });
+        assert.equal(tile.getAttribute("role"), "progressbar");
+        assert.equal(tile.getAttribute("aria-valuemin"), "0");
+        assert.equal(tile.getAttribute("aria-valuemax"), "100");
+        assert.equal(tile.getAttribute("aria-valuenow"), String(Math.round(tc.remainingPercent)));
+        assert.equal(tile.getAttribute("tabindex"), "0");
+        assert.equal(tile.getAttribute("title"), null);
+        assert.equal(tile.querySelector(".quota-label")?.textContent, "5h limit");
         assert.equal(
-          row.querySelector(".codex-limit-detail strong")?.textContent,
-          tc.expectedLabel,
-          `label for ${tc.remainingPercent}%`,
+          tile.querySelector(".quota-pct")?.textContent,
+          tc.expectedPct,
+          `pct for ${tc.remainingPercent}%`,
         );
         assert.equal(
-          row.classList.contains("is-warn"),
+          tile.querySelector(".quota-fill")?.style.width,
+          tc.expectedFill,
+          `fill width for ${tc.remainingPercent}%`,
+        );
+        assert.equal(
+          tile.classList.contains("is-warn"),
           tc.expectedClass === "is-warn",
           `is-warn for ${tc.remainingPercent}%`,
         );
         assert.equal(
-          row.classList.contains("is-danger"),
+          tile.classList.contains("is-danger"),
           tc.expectedClass === "is-danger",
           `is-danger for ${tc.remainingPercent}%`,
         );
       }
     });
 
-    it("keeps disabled and stale rows muted without warn or danger classes even at low percentages", () => {
+    it("keeps disabled tiles muted without warn or danger classes even at low percentages", () => {
       for (const pct of [0, 0.4, 5, 15]) {
-        const disabledRow = makeRow({ remainingPercent: pct, disabled: true });
-        assert.equal(disabledRow.classList.contains("is-disabled"), true, `disabled ${pct}%`);
-        assert.equal(disabledRow.classList.contains("is-warn"), false, `disabled !is-warn ${pct}%`);
-        assert.equal(disabledRow.classList.contains("is-danger"), false, `disabled !is-danger ${pct}%`);
-
-        const staleRow = makeRow({ remainingPercent: pct, staleNoteId: "codex-limits-stale" });
-        assert.equal(
-          staleRow.querySelector("progress")?.getAttribute("aria-describedby"),
-          "codex-limits-stale",
-          `stale aria-describedby ${pct}%`,
-        );
-        assert.equal(staleRow.classList.contains("is-warn"), false, `stale !is-warn ${pct}%`);
-        assert.equal(staleRow.classList.contains("is-danger"), false, `stale !is-danger ${pct}%`);
+        const disabledTile = makeRow({ remainingPercent: pct, disabled: true });
+        assert.equal(disabledTile.classList.contains("is-disabled"), true, `disabled ${pct}%`);
+        assert.equal(disabledTile.classList.contains("is-warn"), false, `disabled !is-warn ${pct}%`);
+        assert.equal(disabledTile.classList.contains("is-danger"), false, `disabled !is-danger ${pct}%`);
       }
+    });
+
+    it("omits reset line when reset is absent and shows full details in instant hover/focus popover", () => {
+      const host = env.document.createElement("div");
+      env.document.body.append(host);
+
+      const tileToday = makeRow({ label: "5-hour limit", remainingPercent: 18, resetsAtMs: today.getTime() });
+      const tileWeekly = makeRow({ label: "Weekly limit", remainingPercent: 4, resetsAtMs: wednesday.getTime() });
+      const tileNoReset = makeRow({ label: "5-hour limit", remainingPercent: 74, resetsAtMs: null });
+      const tileDisabled = makeRow({ label: "5-hour limit", remainingPercent: 100, resetsAtMs: today.getTime(), disabled: true });
+      host.append(tileToday, tileWeekly, tileNoReset, tileDisabled);
+
+      assert.equal(tileNoReset.querySelector(".quota-reset"), null);
+      assert.equal(tileNoReset.textContent.includes("\u2014"), false);
+
+      // Hover shows instant popover with full label, warn tone, and full reset time
+      tileToday.dispatchEvent(new FakeEvent("mouseenter"));
+      const pop = env.document.getElementById("quota-popover")!;
+      assert.ok(pop, "Expected shared #quota-popover element");
+      assert.equal(pop.classList.contains("visible"), true);
+      assert.equal(pop.getAttribute("aria-hidden"), "false");
+      assert.equal(tileToday.getAttribute("aria-describedby"), "quota-popover");
+      assert.equal(pop.querySelector(".quota-pop-hdr")?.children[0]?.textContent, "5-hour limit");
+      const popPct = pop.querySelector(".quota-pop-pct")!;
+      assert.equal(popPct.textContent, "18% left");
+      assert.equal(popPct.classList.contains("is-warn"), true);
+      assert.equal(pop.querySelector(".quota-pop-detail")?.textContent, `Resets today at ${timeLabel(today)}`);
+      assert.equal(pop.querySelector(".quota-pop-note"), null);
+
+      // Mouseleave hides cleanly
+      tileToday.dispatchEvent(new FakeEvent("mouseleave"));
+      assert.equal(pop.classList.contains("visible"), false);
+      assert.equal(pop.getAttribute("aria-hidden"), "true");
+      assert.equal(tileToday.getAttribute("aria-describedby"), null);
+
+      // Focus on danger weekly tile shows full weekday reset and danger pct
+      tileWeekly.dispatchEvent(new FakeEvent("focus"));
+      assert.equal(pop.classList.contains("visible"), true);
+      assert.equal(pop.querySelector(".quota-pop-hdr")?.children[0]?.textContent, "Weekly limit");
+      assert.equal(pop.querySelector(".quota-pop-pct")?.textContent, "4% left");
+      assert.equal(pop.querySelector(".quota-pop-pct")?.classList.contains("is-danger"), true);
+      const wedShort = wednesday.toLocaleDateString(undefined, { weekday: "short" });
+      assert.equal(
+        pop.querySelector(".quota-pop-detail")?.textContent,
+        `Resets ${wedShort} at ${timeLabel(wednesday)}`,
+      );
+
+      // Escape dismisses open popover
+      env.document.dispatchEvent(new FakeEvent("keydown", { key: "Escape" }));
+      assert.equal(pop.classList.contains("visible"), false);
+      assert.equal(tileWeekly.getAttribute("aria-describedby"), null);
+
+      // Focus on no-reset tile shows "No active reset window" in muted style
+      tileNoReset.dispatchEvent(new FakeEvent("focus"));
+      assert.equal(pop.classList.contains("visible"), true);
+      const noResetDetail = pop.querySelector(".quota-pop-detail")!;
+      assert.equal(noResetDetail.textContent, "No active reset window");
+      assert.equal(noResetDetail.classList.contains("is-muted"), true);
+
+      // Blur hides cleanly
+      tileNoReset.dispatchEvent(new FakeEvent("blur"));
+      assert.equal(pop.classList.contains("visible"), false);
+
+      // Disabled tile shows "Blocked by weekly limit" note and muted pct
+      tileDisabled.dispatchEvent(new FakeEvent("mouseenter"));
+      assert.equal(pop.classList.contains("visible"), true);
+      assert.equal(pop.querySelector(".quota-pop-pct")?.classList.contains("is-disabled"), true);
+      assert.equal(pop.querySelector(".quota-pop-note")?.textContent, "Blocked by weekly limit");
+
+      // Single shared popover element (no duplicates leaked)
+      assert.equal(env.document.querySelectorAll("#quota-popover").length, 1);
+    });
+
+    it("hides an open quota popover cleanly when parent container re-renders", (t) => {
+      t.mock.method(Date, "now", () => now.getTime());
+      const { root, view } = makeHarness();
+      const base = loadActiveSnapshot();
+      const snap = parseSettingsSnapshot({
+        ...base,
+        config: {
+          ...base.config,
+          providers: {
+            ...base.config.providers,
+            codex: { ...base.config.providers.codex, authenticated: true },
+          },
+        },
+        codex_usage_limits: {
+          five_hour: { used_percent: 26, resets_at: Math.floor(today.getTime() / 1000), observed_at_ms: now.getTime() },
+          weekly: { used_percent: 50, resets_at: Math.floor(wednesday.getTime() / 1000), observed_at_ms: now.getTime() },
+        },
+      });
+      assert.ok(snap);
+      view.update(makeState({ snapshot: snap }));
+      const tile = root.querySelector('.codex-limit[role="progressbar"]')!;
+      tile.dispatchEvent(new FakeEvent("mouseenter"));
+      const pop = env.document.getElementById("quota-popover")!;
+      assert.equal(pop.classList.contains("visible"), true);
+
+      // Re-rendering the settings view replaces tiles and must hide the popover without leaks
+      view.update(makeState({ snapshot: snap }));
+      assert.equal(pop.classList.contains("visible"), false);
+      assert.equal(env.document.querySelectorAll("#quota-popover").length, 1);
     });
   });
 

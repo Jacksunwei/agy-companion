@@ -1,4 +1,4 @@
-import { buildQuotaRow } from "./codex_limits.ts";
+import { buildQuotaRow, hideQuotaPopoverIfInside } from "./codex_limits.ts";
 import { el } from "./dom.ts";
 import type { AntigravityQuotaWindow, AntigravitySubscription } from "./types.ts";
 
@@ -27,6 +27,7 @@ export function createAntigravityCard() {
   root.append(hdr, body);
 
   const update = (sub: AntigravitySubscription | null | undefined) => {
+    hideQuotaPopoverIfInside(body);
     root.hidden = !sub;
     body.replaceChildren();
     if (!sub) return;
@@ -39,9 +40,10 @@ export function createAntigravityCard() {
     for (const group of sub.groups) {
       const section = el("section", "divider");
       section.append(el("h4", "sec-t", group.display_name));
+      const grid = el("div", "quota-grid");
       for (const bucket of group.buckets) {
         const label = WINDOW_LABELS[bucket.window];
-        section.append(buildQuotaRow({
+        grid.append(buildQuotaRow({
           label,
           ariaLabel: `${group.display_name} ${label} remaining`,
           remainingPercent: bucket.remaining_fraction * 100,
@@ -49,6 +51,7 @@ export function createAntigravityCard() {
           disabled: bucket.disabled,
         }, now));
       }
+      section.append(grid);
       body.append(section);
     }
   };
