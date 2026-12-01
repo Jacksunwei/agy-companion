@@ -21,7 +21,7 @@ impl ActivityTracker {
         u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX)
     }
 
-    fn touch(&self) {
+    pub(crate) fn touch(&self) {
         let now_ms = self.elapsed_ms();
         self.last_activity_ms.fetch_max(now_ms, Ordering::Release);
     }

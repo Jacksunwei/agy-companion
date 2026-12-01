@@ -1035,6 +1035,65 @@ async fn passive_health_and_stats_probes_do_not_reset_idle_duration() {
     );
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn serve_on_listener_resets_idle_duration_when_serving_begins() {
+    let state = ProxyState::from_config_with_options(
+        Config::default(),
+        Arc::new(NoopUsageSink),
+        ProxyStateOptions {
+            config_path: None,
+            auth_store: None,
+            env_fallback: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // Simulate pre-serving startup latency (e.g., startup lock or SQLite init).
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let pre_serve_idle = state.idle_duration();
+    assert!(
+        pre_serve_idle >= Duration::from_millis(45),
+        "expected pre_serve_idle >= 45ms, got {pre_serve_idle:?}"
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (tx_shutdown, rx_shutdown) = oneshot::channel::<()>();
+    let (tx_first_poll_idle, rx_first_poll_idle) = oneshot::channel::<Duration>();
+    let state_for_server = state.clone();
+    let state_for_shutdown = state.clone();
+
+    let server = tokio::spawn(async move {
+        serve_on_listener(listener, state_for_server, async move {
+            let _ = tx_first_poll_idle.send(state_for_shutdown.idle_duration());
+            let _ = rx_shutdown.await;
+        })
+        .await
+        .unwrap();
+    });
+
+    let idle_at_serve_entry = rx_first_poll_idle.await.unwrap();
+    assert!(
+        idle_at_serve_entry < pre_serve_idle,
+        "serve_on_listener must reset idle_duration when serving begins (pre={pre_serve_idle:?}, at_entry={idle_at_serve_entry:?})"
+    );
+    assert!(
+        idle_at_serve_entry < Duration::from_millis(25),
+        "idle_duration at serving entry must start near zero, got {idle_at_serve_entry:?}"
+    );
+
+    let health_resp = test_http_client()
+        .get(format!("http://{addr}/health"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(health_resp.status(), StatusCode::OK);
+
+    let _ = tx_shutdown.send(());
+    server.await.unwrap();
+}
+
 #[tokio::test]
 async fn proxy_state_constructors_support_result_new_with_cloudcode_di_and_options_defaults() {
     let opts = ProxyStateOptions::default();

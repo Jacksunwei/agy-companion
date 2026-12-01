@@ -324,6 +324,10 @@ impl ProxyState {
         self.inner.activity.enter()
     }
 
+    pub(crate) fn mark_serving_started(&self) {
+        self.inner.activity.touch();
+    }
+
     pub(crate) async fn sample_rss_bytes(&self) -> Option<u64> {
         self.inner.rss.sample_bytes().await
     }
@@ -426,6 +430,7 @@ where
         }));
     }
 
+    state.mark_serving_started();
     let router = build_router(state);
     axum::serve(listener, router)
         .with_graceful_shutdown(shutdown)
