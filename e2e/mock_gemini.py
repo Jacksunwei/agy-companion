@@ -92,6 +92,18 @@ class SseStreamAction(MockAction):
 
 
 @dataclasses.dataclass(frozen=True)
+class NdjsonStreamAction(MockAction):
+    """Streams explicit NDJSON byte chunks via HTTP/1.1 Transfer-Encoding: chunked."""
+
+    chunks: list[bytes]
+    status: int = 200
+    content_type: str = "application/x-ndjson"
+    chunk_delay_s: float = 0.0
+    initial_delay_s: float = 0.0
+    extra_headers: dict[str, str] | None = None
+
+
+@dataclasses.dataclass(frozen=True)
 class RawBytesAction(MockAction):
     """Returns exact raw bytes with optional HTTP/1.1 chunked transfer encoding."""
 
@@ -138,6 +150,18 @@ def build_sse_events(
     for event in events:
         encoded = json.dumps(event, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
         parts.append(b"data: " + encoded + line_ending + line_ending)
+    return b"".join(parts)
+
+
+def build_ndjson_bytes(
+    events: list[dict[str, Any]],
+    line_ending: bytes = b"\n",
+) -> bytes:
+    """Encode a list of JSON payloads as newline-delimited JSON (`<json><eol>`)."""
+    parts: list[bytes] = []
+    for event in events:
+        encoded = json.dumps(event, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        parts.append(encoded + line_ending)
     return b"".join(parts)
 
 
@@ -313,7 +337,7 @@ class _MockGeminiHandler(http.server.BaseHTTPRequestHandler):
             self._send_json(action.status, action.payload, action.headers, action.content_type)
             return
 
-        if isinstance(action, SseStreamAction):
+        if isinstance(action, (SseStreamAction, NdjsonStreamAction)):
             if action.initial_delay_s > 0:
                 if owner._stop_event.wait(action.initial_delay_s):
                     return

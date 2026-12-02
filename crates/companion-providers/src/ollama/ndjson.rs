@@ -227,6 +227,7 @@ pub struct NdjsonToGeminiSseStream {
     translator: OllamaNdjsonTranslator,
     queued: VecDeque<Result<Bytes, ProviderError>>,
     terminal: bool,
+    yield_before_err: bool,
 }
 
 impl NdjsonToGeminiSseStream {
@@ -236,6 +237,7 @@ impl NdjsonToGeminiSseStream {
             translator,
             queued: VecDeque::new(),
             terminal: false,
+            yield_before_err: false,
         }
     }
 
@@ -255,7 +257,15 @@ impl Stream for NdjsonToGeminiSseStream {
         let this = self.get_mut();
 
         loop {
+            if this.yield_before_err && matches!(this.queued.front(), Some(Err(_))) {
+                this.yield_before_err = false;
+                cx.waker().wake_by_ref();
+                return Poll::Pending;
+            }
             if let Some(item) = this.queued.pop_front() {
+                if item.is_ok() && matches!(this.queued.front(), Some(Err(_))) {
+                    this.yield_before_err = true;
+                }
                 return Poll::Ready(Some(item));
             }
             if this.terminal {
@@ -436,5 +446,61 @@ mod tests {
         let terminal = sse.next().await.expect("third");
         assert!(matches!(terminal, Err(ProviderError::Upstream(_))));
         assert!(sse.next().await.is_none());
+    }
+
+    #[test]
+    fn yields_pending_with_wakeup_between_sanitized_error_frame_and_terminal_err() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::task::{Context, Poll, Wake, Waker};
+
+        struct FlagWaker(AtomicBool);
+        impl Wake for FlagWaker {
+            fn wake(self: Arc<Self>) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+            fn wake_by_ref(self: &Arc<Self>) {
+                self.0.store(true, Ordering::SeqCst);
+            }
+        }
+
+        let chunks = vec![Ok(Bytes::from_static(
+            b"{\"error\":\"secret upstream trace\"}\n",
+        ))];
+        let ndjson = NdjsonByteStream::new(Box::pin(futures_util::stream::iter(chunks)));
+        let translator =
+            OllamaNdjsonTranslator::with_response_id("kimi-k3.1-pro", "agyc-ollama-test".into());
+        let mut sse = NdjsonToGeminiSseStream::new(ndjson, translator);
+
+        let flag = Arc::new(FlagWaker(AtomicBool::new(false)));
+        let waker = Waker::from(Arc::clone(&flag));
+        let mut cx = Context::from_waker(&waker);
+
+        let first = Pin::new(&mut sse).poll_next(&mut cx);
+        let Poll::Ready(Some(Ok(frame))) = first else {
+            panic!("expected sanitized 502 SSE frame, got {first:?}");
+        };
+        let frame_str = std::str::from_utf8(&frame).unwrap();
+        assert!(frame_str.contains("\"code\":502"));
+        assert!(!flag.0.load(Ordering::SeqCst));
+
+        let second = Pin::new(&mut sse).poll_next(&mut cx);
+        assert!(
+            matches!(second, Poll::Pending),
+            "expected Poll::Pending to flush frame, got {second:?}"
+        );
+        assert!(
+            flag.0.load(Ordering::SeqCst),
+            "waker must be scheduled on Poll::Pending"
+        );
+
+        let third = Pin::new(&mut sse).poll_next(&mut cx);
+        assert!(matches!(
+            third,
+            Poll::Ready(Some(Err(ProviderError::Upstream(_))))
+        ));
+
+        let fourth = Pin::new(&mut sse).poll_next(&mut cx);
+        assert!(matches!(fourth, Poll::Ready(None)));
     }
 }

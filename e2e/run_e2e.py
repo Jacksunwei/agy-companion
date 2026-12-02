@@ -51,6 +51,7 @@ SUITE_MODULES: dict[str, tuple[str, ...]] = {
         "test_cuj_ux_v2",
         "test_cuj_ls_telemetry",
         "test_cuj_codex",
+        "test_cuj_ollama",
         "test_cuj_upgrade",
     ),
     "boundary": ("test_boundary_security",),
