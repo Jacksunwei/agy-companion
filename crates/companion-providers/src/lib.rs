@@ -3,6 +3,7 @@
 pub mod codex;
 pub mod gemini;
 pub mod ls_client;
+pub mod ollama;
 pub mod probe_client;
 
 use std::borrow::Cow;
@@ -48,6 +49,18 @@ pub use ls_client::{
     LsTrajectoryMetadata, LsTrajectoryStep, LsTrajectorySummary, LsUserQuotaSummary, LsUserStatus,
     LsUserTier, LsWorkspace, LsWorkspaceRepository, MAX_LS_MODEL_CONFIG_BYTES,
     MAX_LS_RESPONSE_BYTES, TRAJECTORY_VERBOSITY_PROD_UI,
+};
+pub use ollama::{
+    DEFAULT_MAX_NDJSON_LINE_BYTES, DEFAULT_OLLAMA_QUOTA_TIMEOUT, MAX_OLLAMA_CALL_ID_LEN,
+    MAX_OLLAMA_QUOTA_BODY_BYTES, NdjsonByteStream, NdjsonLineDecoder, NdjsonToGeminiSseStream,
+    OllamaChatMessage, OllamaChatRequest, OllamaChatResponse, OllamaNdjsonTranslator,
+    OllamaOptions, OllamaProvider, OllamaQuotaClient, OllamaQuotaError, OllamaResponseMessage,
+    OllamaResponseToolCall, OllamaResponseToolFunction, OllamaStreamTranslation, OllamaThinkValue,
+    OllamaTool, OllamaToolCall, OllamaToolCallFunction, OllamaToolFunction, OllamaUsageBucket,
+    OllamaUsageRange, OllamaUsageSnapshot, OllamaUsageTotals, curated_ollama_models_list,
+    parse_balance_response, parse_gemini_ollama_path, parse_retry_after_ms, parse_usage_response,
+    sanitize_ollama_error_json, synthesize_ollama_response_id, translate_gemini_to_ollama_request,
+    translate_ollama_unary_response,
 };
 pub use probe_client::{
     DEFAULT_PROBE_TIMEOUT, HealthEvaluation, LoopbackProxyClient, MAX_PROBE_BODY_BYTES, ProbeError,

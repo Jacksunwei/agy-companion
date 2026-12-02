@@ -188,7 +188,7 @@ fn derive_fallback_cache_key(
     out
 }
 
-fn extract_developer_instructions(root: &Map<String, Value>) -> Option<String> {
+pub(crate) fn extract_developer_instructions(root: &Map<String, Value>) -> Option<String> {
     let sys = root
         .get("systemInstruction")
         .or_else(|| root.get("system_instruction"))?;
@@ -221,7 +221,7 @@ fn extract_developer_instructions(root: &Map<String, Value>) -> Option<String> {
     }
 }
 
-struct CallIdCorrelator {
+pub(crate) struct CallIdCorrelator {
     pending_by_name: HashMap<String, VecDeque<String>>,
     explicit_id_map: HashMap<String, String>,
     used_ids: HashSet<String>,
@@ -229,7 +229,7 @@ struct CallIdCorrelator {
 }
 
 impl CallIdCorrelator {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             pending_by_name: HashMap::new(),
             explicit_id_map: HashMap::new(),
@@ -274,7 +274,7 @@ impl CallIdCorrelator {
         }
     }
 
-    fn register_call(
+    pub(crate) fn register_call(
         &mut self,
         explicit_id: Option<&str>,
         name: &str,
@@ -296,7 +296,7 @@ impl CallIdCorrelator {
         call_id
     }
 
-    fn resolve_response(
+    pub(crate) fn resolve_response(
         &mut self,
         explicit_id: Option<&str>,
         name: &str,
@@ -862,7 +862,7 @@ fn normalize_gemini_schema_depth(schema: &mut Value, depth: usize) {
     }
 }
 
-fn extract_tool_config(
+pub(crate) fn extract_tool_config(
     root: &Map<String, Value>,
 ) -> (Option<&'static str>, Option<HashSet<String>>) {
     let Some(tool_cfg) = root
@@ -1139,7 +1139,7 @@ fn decode_codex_reasoning_signature(sig: &str) -> Option<CodexReasoningSignature
     Some(payload)
 }
 
-fn fnv1a_64(bytes: &[u8]) -> u64 {
+pub(crate) fn fnv1a_64(bytes: &[u8]) -> u64 {
     const FNV_OFFSET_BASIS: u64 = 0xcbf29ce484222325;
     const FNV_PRIME: u64 = 0x100000001b3;
     let mut hash = FNV_OFFSET_BASIS;
@@ -1286,6 +1286,17 @@ struct StreamedReasoningItem {
     output_index: Option<u64>,
 }
 
+pub(crate) fn format_gemini_sse_frame(chunk: &Value) -> Result<Bytes, ProviderError> {
+    let json_str = serde_json::to_string(chunk).map_err(|_| {
+        ProviderError::Upstream("failed to serialize translated Gemini SSE chunk".to_string())
+    })?;
+    let mut frame = String::with_capacity(json_str.len() + 8);
+    frame.push_str("data: ");
+    frame.push_str(&json_str);
+    frame.push_str("\n\n");
+    Ok(Bytes::from(frame))
+}
+
 /// Bounded incremental SSE parser and translator (`Codex Responses SSE → Gemini SSE JSON chunks`).
 #[derive(Debug)]
 pub struct CodexSseTranslator {
@@ -1346,14 +1357,7 @@ impl CodexSseTranslator {
 
     /// Formats a translated Gemini chunk JSON value into a wire SSE frame (`data: <json>\n\n`).
     pub fn format_gemini_sse_frame(chunk: &Value) -> Result<Bytes, ProviderError> {
-        let json_str = serde_json::to_string(chunk).map_err(|_| {
-            ProviderError::Upstream("failed to serialize translated Gemini SSE chunk".to_string())
-        })?;
-        let mut frame = String::with_capacity(json_str.len() + 8);
-        frame.push_str("data: ");
-        frame.push_str(&json_str);
-        frame.push_str("\n\n");
-        Ok(Bytes::from(frame))
+        format_gemini_sse_frame(chunk)
     }
 
     /// Feeds raw bytes from the upstream Codex SSE stream and returns any translated Gemini
