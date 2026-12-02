@@ -1367,3 +1367,134 @@ class TestUiSmoke(E2ETestCase):
                     self.assertEqual(adv["disabled"], False, ctx)
 
             session.assert_no_console_errors()
+
+    def test_ui_smoke_single_usage_limit_full_width_and_two_tile_grid(self) -> None:
+        """1-tile Ollama Usage limits bar spans full .quota-grid width across 360/460/760px x Dark/Light; 2-tile grid stays side-by-side at >= 320px."""
+        chrome_bin = require_chrome_or_skip(self)
+        env = self.make_env()
+        html = self._load_dist_html()
+
+        def _make_ollama_snap(purchased_usd: float | None) -> dict[str, Any]:
+            snap = _make_snapshot(reachable=True, rss_bytes=25_165_824)
+            snap["config"]["providers"]["ollama"] = {
+                "base_url": "https://ollama.com",
+                "default_model": "kimi-k3.1-pro",
+                "enabled_models": ["kimi-k3.1-pro", "glm-5.3", "gemma4:31b"],
+                "timeout_secs": 900,
+                "api_key_configured": True,
+                "api_key_hint": "ol_t...5678",
+            }
+            snap["ollama_balance"] = {
+                "snapshot": {
+                    "included": {
+                        "balance_usd": 59.9,
+                        "allowance_usd": 60.0,
+                        "period_until": "2027-01-01T00:00:00Z",
+                    },
+                    "purchased_balance_usd": purchased_usd,
+                    "session": None,
+                    "weekly": None,
+                    "plan_tier": "pro",
+                },
+                "fetched_at_ms": 1_747_299_990_000,
+                "next_allowed_poll_at_ms": 1_747_300_110_000,
+                "last_error": None,
+                "last_attempt_at_ms": 1_747_299_990_000,
+                "refreshing": False,
+            }
+            return snap
+
+        single_snap = _make_ollama_snap(purchased_usd=None)
+        two_tile_snap = _make_ollama_snap(purchased_usd=5.5)
+
+        with UiCdpSession(
+            html,
+            chrome_bin=chrome_bin,
+            boot_config={"theme": "dark", "initialSnapshot": single_snap},
+            viewport=(460, 760),
+            user_data_dir=env.root / "chrome-profile",
+        ) as session:
+            session.eval_app("document.getElementById('tab-settings').click();")
+            session.wait_for(
+                """(() => {
+                  const tab = document.getElementById('tab-settings');
+                  const tiles = document.querySelectorAll('[data-provider="ollama"] .quota-grid .codex-limit');
+                  return Boolean(tab && tab.getAttribute('aria-selected') === 'true' && tiles.length === 1);
+                })()""",
+                timeout=5.0,
+            )
+
+            measure_js = """(() => {
+              const docEl = document.documentElement;
+              const wrap = document.querySelector('.content-wrap');
+              const grid = document.querySelector('[data-provider="ollama"] .quota-grid');
+              const tiles = [...document.querySelectorAll('[data-provider="ollama"] .quota-grid .codex-limit')];
+              const gRect = grid ? grid.getBoundingClientRect() : null;
+              return {
+                docOverflow: docEl.scrollWidth - docEl.clientWidth,
+                wrapOverflow: wrap ? wrap.scrollWidth - wrap.clientWidth : 0,
+                gridRect: gRect ? { width: gRect.width, left: gRect.left, right: gRect.right } : null,
+                tiles: tiles.map((t) => {
+                  const r = t.getBoundingClientRect();
+                  return { width: r.width, top: r.top, left: r.left, right: r.right };
+                }),
+              };
+            })()"""
+
+            # 1-tile Ollama: occupies full .quota-grid width across all viewports & themes
+            for width, height in ((360, 720), (460, 760), (760, 760)):
+                session.set_viewport(width, height)
+                for theme in ("dark", "light"):
+                    session.set_theme(theme)
+                    session._flush_frames()
+                    m = session.eval_app(measure_js)
+                    ctx = f"1-tile viewport={width}x{height} theme={theme}"
+                    self.assertLessEqual(m["docOverflow"], 1, f"docOverflow ({ctx})")
+                    self.assertLessEqual(m["wrapOverflow"], 1, f"wrapOverflow ({ctx})")
+                    self.assertIsNotNone(m["gridRect"], f"missing .quota-grid ({ctx})")
+                    self.assertEqual(len(m["tiles"]), 1, f"expected 1 tile ({ctx})")
+                    tile_rect = m["tiles"][0]
+                    grid_rect = m["gridRect"]
+                    self.assertGreater(tile_rect["width"], 0, f"tile width <= 0 ({ctx})")
+                    self.assertLessEqual(
+                        abs(tile_rect["width"] - grid_rect["width"]),
+                        1.0,
+                        f"single tile must span full .quota-grid width ({ctx}): tile={tile_rect} grid={grid_rect}",
+                    )
+
+            # 2-tile Ollama (included + purchased): remains side-by-side in 2 columns at 460px & 760px
+            session.set_snapshot(two_tile_snap)
+            session.wait_for(
+                "document.querySelectorAll('[data-provider=\"ollama\"] .quota-grid .codex-limit').length === 2",
+                timeout=5.0,
+            )
+            for width, height in ((460, 760), (760, 760)):
+                session.set_viewport(width, height)
+                for theme in ("dark", "light"):
+                    session.set_theme(theme)
+                    session._flush_frames()
+                    m = session.eval_app(measure_js)
+                    ctx = f"2-tile viewport={width}x{height} theme={theme}"
+                    self.assertLessEqual(m["docOverflow"], 1, f"docOverflow ({ctx})")
+                    self.assertLessEqual(m["wrapOverflow"], 1, f"wrapOverflow ({ctx})")
+                    self.assertIsNotNone(m["gridRect"], f"missing .quota-grid ({ctx})")
+                    self.assertEqual(len(m["tiles"]), 2, f"expected 2 tiles ({ctx})")
+                    t0, t1 = m["tiles"]
+                    grid_rect = m["gridRect"]
+                    self.assertLessEqual(
+                        abs(t0["top"] - t1["top"]),
+                        1.0,
+                        f"2-tile grid should stay on one row ({ctx}): t0={t0} t1={t1}",
+                    )
+                    self.assertLessEqual(
+                        t0["width"],
+                        grid_rect["width"] * 0.55,
+                        f"tile 0 too wide for 2-column grid ({ctx}): t0={t0} grid={grid_rect}",
+                    )
+                    self.assertLessEqual(
+                        t1["width"],
+                        grid_rect["width"] * 0.55,
+                        f"tile 1 too wide for 2-column grid ({ctx}): t1={t1} grid={grid_rect}",
+                    )
+
+            session.assert_no_console_errors()

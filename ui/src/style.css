@@ -1771,6 +1771,10 @@ input {
   margin-top: 6px;
 }
 
+.quota-grid:has(> :only-child) {
+  grid-template-columns: 1fr;
+}
+
 @container companion (max-width: 319px) {
   .quota-grid {
     grid-template-columns: 1fr;
