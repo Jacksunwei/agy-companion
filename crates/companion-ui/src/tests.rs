@@ -770,7 +770,7 @@ fn antigravity_subscription_maps_ls_quota_to_contract_wire_json() {
             "email": "user@example.com",
             "groups": [
                 {"display_name": "Gemini Models", "buckets": [
-                    {"window": "5h", "remaining_fraction": 0.99998665, "resets_at_ms": 1_764_501_412_000_u64, "disabled": true},
+                    {"window": "5h", "remaining_fraction": 0.0, "resets_at_ms": 1_764_501_412_000_u64, "disabled": true},
                     {"window": "weekly", "remaining_fraction": 0.0, "resets_at_ms": 1_764_745_377_000_u64, "disabled": false}]},
                 {"display_name": "Claude and GPT models", "buckets": [
                     {"window": "5h", "remaining_fraction": 1.0, "resets_at_ms": 1_764_504_559_000_u64, "disabled": false},
@@ -779,6 +779,77 @@ fn antigravity_subscription_maps_ls_quota_to_contract_wire_json() {
         })
     );
     assert!(!format!("{sub:?}").contains("user@example.com"));
+}
+
+#[test]
+fn antigravity_subscription_caps_5h_window_only_when_same_group_weekly_is_zero() {
+    let status = ls_pro_user_status();
+    let quota = LsUserQuotaSummary {
+        groups: vec![
+            // weekly == 0.0 with 5h > 0 and disabled == false -> 5h forced to 0.0 and disabled = true
+            LsQuotaGroup {
+                display_name: Some("Weekly Zero Unflagged".to_string()),
+                buckets: vec![
+                    ls_bucket("5h", 0.8, false, "2025-11-30T11:16:52Z"),
+                    ls_bucket("weekly", 0.0, false, "2025-12-03T07:02:57Z"),
+                ],
+            },
+            // weekly == 0.0 with 5h already 0.0 and disabled == false -> preserves disabled = false
+            LsQuotaGroup {
+                display_name: Some("Both Zero".to_string()),
+                buckets: vec![
+                    ls_bucket("5h", 0.0, false, "2025-11-30T11:16:52Z"),
+                    ls_bucket("weekly", 0.0, false, "2025-12-03T07:02:57Z"),
+                ],
+            },
+            // <1% weekly (0.004) must NOT zero 5h
+            LsQuotaGroup {
+                display_name: Some("Weekly Under One Percent".to_string()),
+                buckets: vec![
+                    ls_bucket("5h", 0.75, false, "2025-11-30T11:16:52Z"),
+                    ls_bucket("weekly", 0.004, false, "2025-12-03T07:02:57Z"),
+                ],
+            },
+            // missing weekly leaves 5h untouched
+            LsQuotaGroup {
+                display_name: Some("Missing Weekly".to_string()),
+                buckets: vec![ls_bucket("5h", 0.65, false, "2025-11-30T11:16:52Z")],
+            },
+            // multi-group isolation: unaffected group with healthy weekly keeps 5h intact
+            LsQuotaGroup {
+                display_name: Some("Healthy Group".to_string()),
+                buckets: vec![
+                    ls_bucket("5h", 1.0, false, "2025-11-30T12:09:19Z"),
+                    ls_bucket("weekly", 0.37, false, "2025-12-03T07:06:14Z"),
+                ],
+            },
+        ],
+    };
+
+    let sub = AntigravitySubscription::from_ls(&status, &quota).expect("subscription");
+    assert_eq!(sub.groups.len(), 5);
+
+    let g0 = &sub.groups[0];
+    assert_eq!(g0.buckets[0].window, "5h");
+    assert_eq!(g0.buckets[0].remaining_fraction, 0.0);
+    assert!(g0.buckets[0].disabled);
+    assert_eq!(g0.buckets[0].resets_at_ms, Some(1_764_501_412_000));
+
+    let g1 = &sub.groups[1];
+    assert_eq!(g1.buckets[0].remaining_fraction, 0.0);
+    assert!(!g1.buckets[0].disabled);
+
+    let g2 = &sub.groups[2];
+    assert_eq!(g2.buckets[0].remaining_fraction, 0.75);
+    assert!(!g2.buckets[0].disabled);
+
+    let g3 = &sub.groups[3];
+    assert_eq!(g3.buckets[0].remaining_fraction, 0.65);
+    assert!(!g3.buckets[0].disabled);
+
+    let g4 = &sub.groups[4];
+    assert_eq!(g4.buckets[0].remaining_fraction, 1.0);
+    assert!(!g4.buckets[0].disabled);
 }
 
 #[test]
