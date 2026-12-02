@@ -65,8 +65,9 @@ agy-companion/
 │   │                                 #   usage/{mod,sqlite} (optional `sqlite` feature), and login-shell integration
 │   ├── companion-providers/          # Upstream provider adapters (raw reqwest + rustls, direct 1-hop Gemini <-> Provider):
 │   │                                 #   M1: gemini (byte-for-byte streaming pass-through + usage tee)
-│   │                                 #   M4: openai_compat (Ollama Cloud, local Ollama, OpenRouter, vLLM)
-│   │                                 #   M2/M3 (deferred): codex / claude
+│   │                                 #   M2: codex (ChatGPT OAuth + Responses API)
+│   │                                 #   M4: ollama (`OllamaProvider`: Ollama Native Cloud-only v1; local Ollama deferred)
+│   │                                 #   Future: openai_compat (`OpenAiCompatProvider` via /v1/chat/completions), claude
 │   ├── companion-proxy/              # Axum/Hyper local HTTP server, SSE streaming, /health, /api/stats, UsageSink wiring
 │   ├── companion-ui/                 # Embedded Sidecar Web UI (`ui/dist/index.html` via include_str!,
 │   │                                 #   SettingsSnapshot/UsageSummary DTOs, redacted settings read/write handlers)
@@ -173,11 +174,11 @@ Path resolution lives in pure, deterministic helpers in `companion-core` and app
 - M1 establishes a clean async `ProviderAdapter` trait in `companion-providers` so new backends plug into `companion-proxy` with zero router changes.
 - When entering M2/M3, evaluate reference patterns (such as `openclaw`) alongside sanctioned options: official CLI subprocess adapters (`codex` / `claude`) and official API key adapters (`OPENAI_API_KEY` / `ANTHROPIC_API_KEY`).
 
-### Milestone 4: Ollama Cloud (and OpenAI-Compatible Providers)
+### Milestone 4: Ollama Subscription (`OllamaProvider`, Ollama Native) vs. Future `OpenAiCompatProvider`
 
-- Ollama Cloud supports Ollama Native (`/api/chat`), OpenAI (`/v1/chat/completions`), and Anthropic (`/v1/messages`), **not** the Gemini API schema.
-- Build a direct 1-hop `Gemini ↔ OpenAI Chat Completions` adapter targeting `https://ollama.com/v1/chat/completions` (`Authorization: Bearer <OLLAMA_API_KEY>`).
-- The exact same adapter immediately unlocks **local Ollama** (`http://127.0.0.1:11434/v1`), **OpenRouter**, **vLLM**, **LM Studio**, and **OpenAI API** via config profiles.
+- Ollama Cloud supports Ollama Native (`/api/chat`, `/api/tags`, `/api/show`, `/api/balance`, `/api/usage`), OpenAI (`/v1/chat/completions`), and Anthropic (`/v1/messages`), **not** the Gemini API schema.
+- **Ollama Native (`OllamaProvider`, Cloud-only v1):** Build a direct 1-hop `Gemini ↔ Ollama Native` adapter (`POST /api/chat` NDJSON/unary, `GET /api/tags`, `POST /api/show`, `GET /api/balance`, `GET /api/usage`) targeting `https://ollama.com` with `Authorization: Bearer <OLLAMA_API_KEY>` stored in `0600` `auth/ollama.json` inside `0700` `auth/`. See [ADR 0001](../decisions/0001-ollama-native-adapter.md); local Ollama (`http://127.0.0.1:11434`) is deferred to a future additive PR.
+- **Reserved `OpenAiCompatProvider` (Future):** Keep `/v1/chat/completions` separate in a future `OpenAiCompatProvider` for **OpenRouter**, **vLLM**, **LM Studio**, and **OpenAI API** profiles rather than coupling Ollama-specific auth, balance polling, and dialect quirks into a generic OpenAI-compatible adapter.
 
 ---
 
