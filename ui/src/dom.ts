@@ -277,6 +277,7 @@ export interface TooltipContent {
   title: string;
   titleTone?: TooltipTitleTone;
   badge?: string | null;
+  publisher?: string | null;
   desc: string;
   meta?: string | null;
 }
@@ -357,8 +358,12 @@ export function createTooltipController(container: HTMLElement): TooltipControll
     if (content.badge) {
       titleRow.append(el("span", "tip-id num", content.badge));
     }
-    const desc = el("p", "tip-desc", content.desc);
-    const nodes: HTMLElement[] = [titleRow, desc];
+    const nodes: HTMLElement[] = [titleRow];
+    const publisher = content.publisher?.trim();
+    if (publisher) {
+      nodes.push(el("div", "tip-sub", `by ${publisher}`));
+    }
+    nodes.push(el("p", "tip-desc", content.desc));
     if (content.meta) {
       nodes.push(el("div", "tip-meta num", content.meta));
     }
@@ -399,6 +404,7 @@ export function createTooltipController(container: HTMLElement): TooltipControll
     showInfo(anchorBtn, {
       title: model.label,
       badge: model.id,
+      publisher: model.publisher ?? null,
       desc: model.desc,
       meta: model.meta,
     });

@@ -18,7 +18,9 @@ import {
 } from "../src/monitor.ts";
 import { createSettingsView, formatCodexStatusBadge } from "../src/settings.ts";
 import {
+  CURATED_CODEX_MODEL_CATALOG,
   CURATED_MODEL_CATALOG,
+  CURATED_OLLAMA_MODEL_CATALOG,
   parseSettingsSnapshot,
   parseUsageSummary,
   type AppState,
@@ -3909,6 +3911,16 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     assert.equal(geminiInlineStatus.textContent, "Connected \u00b7 Google AI Studio");
     assert.equal(geminiStatusLine.hidden, true);
 
+    // Hovering a Gemini chip shows tooltip without .tip-sub
+    const geminiChips = geminiCard.querySelectorAll(".m-chip");
+    assert.equal(geminiChips.length, CURATED_MODEL_CATALOG.length);
+    geminiChips[0].dispatchEvent(new FakeEvent("mouseenter"));
+    const geminiTip = env.document.getElementById("model-tooltip")!;
+    assert.equal(geminiTip.classList.contains("visible"), true);
+    assert.equal(geminiTip.querySelector(".tip-sub"), null);
+    geminiChips[0].dispatchEvent(new FakeEvent("mouseleave"));
+    env.flushTimers();
+
     // Error keyFeedback renders on the full-width .status-line below instead of the header inline slot
     view.update(
       makeState({
@@ -4386,6 +4398,12 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     assert.equal(codexChips[1].getAttribute("aria-checked"), "true");
     assert.equal(codexChips[2].getAttribute("aria-checked"), "false");
     assert.equal(codexChips[3].getAttribute("aria-checked"), "false");
+    codexChips[0].dispatchEvent(new FakeEvent("mouseenter"));
+    const codexTip = env.document.getElementById("model-tooltip")!;
+    assert.equal(codexTip.classList.contains("visible"), true);
+    assert.equal(codexTip.querySelector(".tip-sub"), null);
+    codexChips[0].dispatchEvent(new FakeEvent("mouseleave"));
+    env.flushTimers();
     codexChips[2].click();
     assert.equal(calls.at(-1), "codexToggleModel:gpt-6.1-terra");
 
@@ -4714,6 +4732,24 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     chips[2].click();
     assert.equal(calls.at(-1), "toggleOllamaModel:deepseek-v4-pro:0813");
 
+    // Hovering/focusing Ollama chips renders "by <Publisher>" directly below .tip-title
+    const tipEl = env.document.getElementById("model-tooltip")!;
+    chips[3].dispatchEvent(new FakeEvent("mouseenter"));
+    assert.equal(tipEl.classList.contains("visible"), true);
+    assert.deepEqual(
+      tipEl.children.map((c) => c.className),
+      ["tip-title", "tip-sub", "tip-desc", "tip-meta num"],
+    );
+    assert.equal(tipEl.querySelector(".tip-sub")?.textContent, "by Tencent");
+    chips[3].dispatchEvent(new FakeEvent("blur"));
+    assert.equal(tipEl.classList.contains("visible"), false);
+
+    chips[0].dispatchEvent(new FakeEvent("focus"));
+    assert.equal(tipEl.classList.contains("visible"), true);
+    assert.equal(tipEl.querySelector(".tip-sub")?.textContent, "by Moonshot AI");
+    chips[0].dispatchEvent(new FakeEvent("blur"));
+    assert.equal(tipEl.classList.contains("visible"), false);
+
     const pausedOllama: SettingsSnapshot = {
       ...configuredSnap,
       config: {
@@ -4890,6 +4926,69 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     tooltip.show(chipB as unknown as HTMLElement, CURATED_MODEL_CATALOG[1]);
     tooltip.destroy();
     assert.equal(chipB.getAttribute("aria-describedby"), null);
+  });
+
+  it("curated Ollama catalog carries verified publishers while Gemini and Codex catalogs omit publisher", () => {
+    assert.deepEqual(
+      CURATED_OLLAMA_MODEL_CATALOG.map((m) => [m.id, m.publisher]),
+      [
+        ["kimi-k3.1-pro", "Moonshot AI"],
+        ["glm-5.3", "Z.ai"],
+        ["deepseek-v4-pro:0813", "DeepSeek"],
+        ["hy4", "Tencent"],
+        ["muse-spark-open", "Meta"],
+        ["mimo-v2.6-pro", "Xiaomi"],
+        ["mistral-large-4", "Mistral AI"],
+        ["deepseek-v4.1-flash:1017", "DeepSeek"],
+        ["glm-5.3-flash", "Z.ai"],
+        ["minimax-m3.1-flash", "MiniMax"],
+        ["gemma4:31b", "Google"],
+        ["gpt-oss:120b", "OpenAI"],
+      ],
+    );
+    for (const model of CURATED_OLLAMA_MODEL_CATALOG) {
+      assert.ok(model.publisher && model.publisher.trim().length > 0, `${model.id} publisher`);
+    }
+    for (const model of [...CURATED_MODEL_CATALOG, ...CURATED_CODEX_MODEL_CATALOG]) {
+      assert.equal(model.publisher, undefined, `${model.id} must omit publisher`);
+    }
+  });
+
+  it("createTooltipController showInfo omits .tip-sub when publisher is absent or blank and trims valid values", () => {
+    const container = env.document.createElement("div");
+    env.document.body.append(container);
+    const chipA = env.document.createElement("button");
+    container.append(chipA);
+
+    const tooltip = createTooltipController(container as unknown as HTMLElement);
+    const tipEl = env.document.getElementById("model-tooltip")!;
+
+    tooltip.showInfo(chipA as unknown as HTMLElement, { title: "No pub", desc: "Desc" });
+    assert.equal(tipEl.querySelector(".tip-sub"), null);
+    assert.deepEqual(
+      tipEl.children.map((c) => c.className),
+      ["tip-title", "tip-desc"],
+    );
+
+    tooltip.showInfo(chipA as unknown as HTMLElement, {
+      title: "Blank pub",
+      publisher: "   ",
+      desc: "Desc",
+    });
+    assert.equal(tipEl.querySelector(".tip-sub"), null);
+
+    tooltip.showInfo(chipA as unknown as HTMLElement, {
+      title: "With pub",
+      publisher: "  Tencent  ",
+      desc: "Desc",
+    });
+    assert.equal(tipEl.querySelector(".tip-sub")?.textContent, "by Tencent");
+    assert.deepEqual(
+      tipEl.children.map((c) => c.className),
+      ["tip-title", "tip-sub", "tip-desc"],
+    );
+
+    tooltip.destroy();
   });
 });
 

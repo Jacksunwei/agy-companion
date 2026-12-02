@@ -2474,6 +2474,12 @@ legend.field-lbl {
   font-weight: 400;
 }
 
+.tip-sub {
+  font-size: 0.65625rem;
+  color: var(--fg-3);
+  margin: -1px 0 4px;
+}
+
 .tip-desc {
   color: var(--fg-2);
   margin: 0;
