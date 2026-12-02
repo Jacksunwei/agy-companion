@@ -2,6 +2,7 @@ import { safeNonNeg, safeNonNegSum } from "./breakdown.ts";
 import {
   CURATED_CODEX_MODEL_CATALOG,
   CURATED_MODEL_CATALOG,
+  CURATED_OLLAMA_MODEL_CATALOG,
   type ModelPreset,
   type ModelSessionStats,
   type UsageBreakdownRow,
@@ -367,6 +368,21 @@ export function getModelListPrice(modelId: string): ModelListPrice | null {
   return null;
 }
 
+const OLLAMA_CONTEXT_WINDOWS: Readonly<Record<string, number>> = {
+  "kimi-k3.1-pro": 1_048_576,
+  "glm-5.3": 1_048_576,
+  "deepseek-v4-pro:0813": 1_048_576,
+  hy4: 1_048_576,
+  "muse-spark-open": 1_048_576,
+  "mimo-v2.6-pro": 1_048_576,
+  "mistral-large-4": 1_048_576,
+  "deepseek-v4.1-flash:1017": 1_048_576,
+  "glm-5.3-flash": 1_048_576,
+  "minimax-m3.1-flash": 1_000_000,
+  "gemma4:31b": 262_144,
+  "gpt-oss:120b": 131_072,
+};
+
 export function getModelContextWindow(modelId: string): number {
   const priced = getModelListPrice(modelId);
   if (priced) return priced.contextWindow;
@@ -374,6 +390,17 @@ export function getModelContextWindow(modelId: string): number {
   const rawNorm = normalizeModelId(modelId);
   const norm = lookupStaticPlaceholder(rawNorm)?.id ?? rawNorm;
   const canonical = canonicalizeForPricing(norm);
+
+  const ollamaCtx = OLLAMA_CONTEXT_WINDOWS[norm] ?? OLLAMA_CONTEXT_WINDOWS[canonical];
+  if (ollamaCtx !== undefined) {
+    return ollamaCtx;
+  }
+  if (canonical.startsWith("gpt-oss")) {
+    return 131_072;
+  }
+  if (canonical.startsWith("gemma4")) {
+    return 262_144;
+  }
 
   if (canonical.startsWith("claude-") || canonical === "claude") {
     return 200_000;
@@ -594,6 +621,9 @@ function findKnownModelDisplayName(
   const curatedCodex = CURATED_CODEX_MODEL_CATALOG.find((m) => m.id === candidate);
   if (curatedCodex) return curatedCodex.displayName;
 
+  const curatedOllama = CURATED_OLLAMA_MODEL_CATALOG.find((m) => m.id === candidate);
+  if (curatedOllama) return curatedOllama.displayName;
+
   if (candidate === "antigravity-builtin") return "Antigravity Built-in";
   return EXTRA_MODEL_DISPLAY_NAMES[candidate] ?? null;
 }
@@ -631,6 +661,7 @@ export function formatProviderBadge(provider: string, source: string | null): st
   if (p === "gemini" && s === "direct") return "AI Studio (Direct)";
   if (p === "gemini") return "AI Studio";
   if (p === "openai-codex" || p === "codex") return "OpenAI Codex";
+  if (p === "ollama") return "Ollama";
   if (!p) return "Antigravity";
   return p.charAt(0).toUpperCase() + p.slice(1);
 }
@@ -653,6 +684,7 @@ export function formatProviderFullName(provider: string, source?: string | null)
   if (p === "gemini" && s === "direct") return "Google AI Studio (Direct)";
   if (p === "gemini") return "Google AI Studio";
   if (p === "openai-codex" || p === "codex") return "OpenAI Codex";
+  if (p === "ollama") return "Ollama Cloud";
   if (!p) return "Antigravity";
   return p.charAt(0).toUpperCase() + p.slice(1);
 }

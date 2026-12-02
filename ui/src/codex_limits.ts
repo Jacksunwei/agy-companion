@@ -1,5 +1,10 @@
 import { el } from "./dom.ts";
-import type { CodexUsageLimits, CodexUsageWindow } from "./types.ts";
+import type {
+  CodexUsageLimits,
+  CodexUsageWindow,
+  OllamaBalanceSnapshot,
+  OllamaBalanceStatus,
+} from "./types.ts";
 
 const POPOVER_ID = "quota-popover";
 
@@ -29,7 +34,9 @@ function formatCompactResetTime(reset: Date, now: Date): string {
 }
 
 function compactLimitLabel(label: string): string {
-  return label === "5-hour limit" ? "5h limit" : label;
+  if (label === "5-hour limit") return "5h limit";
+  if (label === "Included credits") return "Included";
+  return label;
 }
 
 export interface QuotaRowInput {
@@ -38,6 +45,8 @@ export interface QuotaRowInput {
   remainingPercent: number;
   resetsAtMs: number | null;
   disabled?: boolean;
+  subtext?: string | null;
+  detailLines?: ReadonlyArray<string>;
 }
 
 export function formatRemainingPercent(remaining: number): string {
@@ -143,12 +152,9 @@ export function destroyQuotaPopover(): void {
   popoverStates.delete(document);
 }
 
-function showQuotaPopover(
+function positionAndShowPopover(
   tile: HTMLElement,
-  input: QuotaRowInput,
-  clampedPct: number,
-  toneCls: QuotaToneClass,
-  fullResetText: string | null,
+  nodes: ReadonlyArray<HTMLElement>,
 ): void {
   const doc = tile.ownerDocument ?? document;
   const state = getOrCreatePopoverState(doc);
@@ -158,26 +164,6 @@ function showQuotaPopover(
   }
   state.activeTile = tile;
   tile.setAttribute("aria-describedby", POPOVER_ID);
-
-  const hdr = el("div", "quota-pop-hdr");
-  const title = el("span", null, input.label);
-  const pct = el(
-    "span",
-    toneCls ? `quota-pop-pct ${toneCls}` : "quota-pop-pct",
-    `${formatRemainingPercent(clampedPct)}% left`,
-  );
-  hdr.append(title, pct);
-
-  const detail = el(
-    "p",
-    fullResetText ? "quota-pop-detail" : "quota-pop-detail is-muted",
-    fullResetText ?? "No active reset window",
-  );
-
-  const nodes: HTMLElement[] = [hdr, detail];
-  if (input.disabled) {
-    nodes.push(el("p", "quota-pop-note", "Blocked by weekly limit"));
-  }
   state.pop.replaceChildren(...nodes);
 
   // Position and clamp within viewport
@@ -219,6 +205,52 @@ function showQuotaPopover(
   state.pop.classList.add("visible");
 }
 
+function attachQuotaPopoverEvents(tile: HTMLElement, onShow: () => void): void {
+  const onHide = () => {
+    const doc = tile.ownerDocument ?? document;
+    const state = popoverStates.get(doc);
+    if (state?.activeTile === tile) {
+      hidePopoverState(state);
+    }
+  };
+  tile.addEventListener("mouseenter", onShow);
+  tile.addEventListener("mouseleave", onHide);
+  tile.addEventListener("focus", onShow);
+  tile.addEventListener("blur", onHide);
+}
+
+function showQuotaPopover(
+  tile: HTMLElement,
+  input: QuotaRowInput,
+  clampedPct: number,
+  toneCls: QuotaToneClass,
+  fullResetText: string | null,
+): void {
+  const hdr = el("div", "quota-pop-hdr");
+  const title = el("span", null, input.label);
+  const pct = el(
+    "span",
+    toneCls ? `quota-pop-pct ${toneCls}` : "quota-pop-pct",
+    `${formatRemainingPercent(clampedPct)}% left`,
+  );
+  hdr.append(title, pct);
+
+  const nodes: HTMLElement[] = [hdr];
+  const detailLines = (input.detailLines ?? []).filter((line) => line.length > 0);
+  for (const line of detailLines) {
+    nodes.push(el("p", "quota-pop-detail", line));
+  }
+  if (fullResetText) {
+    nodes.push(el("p", "quota-pop-detail", fullResetText));
+  } else if (detailLines.length === 0) {
+    nodes.push(el("p", "quota-pop-detail is-muted", "No active reset window"));
+  }
+  if (input.disabled) {
+    nodes.push(el("p", "quota-pop-note", "Blocked by weekly limit"));
+  }
+  positionAndShowPopover(tile, nodes);
+}
+
 export function buildQuotaRow(input: QuotaRowInput, now: Date): HTMLElement {
   const clampedPct = Math.max(
     0,
@@ -247,22 +279,19 @@ export function buildQuotaRow(input: QuotaRowInput, now: Date): HTMLElement {
   const reset = input.resetsAtMs == null ? null : new Date(input.resetsAtMs);
   const hasUpcomingReset = reset !== null && reset > now;
   const fullResetText = hasUpcomingReset ? formatResetTime(reset, now) : null;
-  if (hasUpcomingReset) {
-    tile.append(el("span", "quota-reset", formatCompactResetTime(reset, now)));
+  const tileSubtext =
+    input.subtext && input.subtext.length > 0
+      ? input.subtext
+      : hasUpcomingReset
+        ? formatCompactResetTime(reset, now)
+        : null;
+  if (tileSubtext) {
+    tile.append(el("span", "quota-reset", tileSubtext));
   }
 
-  const onShow = () => showQuotaPopover(tile, input, clampedPct, toneCls, fullResetText);
-  const onHide = () => {
-    const doc = tile.ownerDocument ?? document;
-    const state = popoverStates.get(doc);
-    if (state?.activeTile === tile) {
-      hidePopoverState(state);
-    }
-  };
-  tile.addEventListener("mouseenter", onShow);
-  tile.addEventListener("mouseleave", onHide);
-  tile.addEventListener("focus", onShow);
-  tile.addEventListener("blur", onHide);
+  attachQuotaPopoverEvents(tile, () => {
+    showQuotaPopover(tile, input, clampedPct, toneCls, fullResetText);
+  });
 
   return tile;
 }
@@ -332,6 +361,149 @@ export function createCodexLimitsView() {
       buildLimitRow("Weekly limit", limits.weekly, now),
     );
     body.append(grid);
+  };
+
+  return { root, update };
+}
+
+function formatExactUsd(usd: number): string {
+  const safe = Number.isFinite(usd) ? Math.max(0, usd) : 0;
+  return `$${safe.toFixed(2)}`;
+}
+
+function parseIsoTimestampMs(raw: string | null | undefined): number | null {
+  if (!raw) return null;
+  const parsed = Date.parse(raw);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+function buildPurchasedCreditsTile(purchasedUsd: number): HTMLElement {
+  const tile = el("div", "codex-limit");
+  tile.setAttribute("aria-label", "Purchased credits balance");
+  tile.setAttribute("tabindex", "0");
+
+  const formatted = formatExactUsd(purchasedUsd);
+  const top = el("div", "quota-top");
+  top.append(
+    el("span", "quota-label", "Purchased"),
+    el("strong", "quota-pct", formatted),
+  );
+  tile.append(top, el("span", "quota-reset", "Top-up balance"));
+
+  attachQuotaPopoverEvents(tile, () => {
+    const hdr = el("div", "quota-pop-hdr");
+    hdr.append(
+      el("span", null, "Purchased credits"),
+      el("span", "quota-pop-pct", formatted),
+    );
+    const detail = el(
+      "p",
+      "quota-pop-detail",
+      "Purchased credits drain after monthly included credits.",
+    );
+    positionAndShowPopover(tile, [hdr, detail]);
+  });
+
+  return tile;
+}
+
+export function createOllamaLimitsView() {
+  const root = el("section", "divider codex-limits");
+  const heading = el("h4", "sec-t", "Usage limits");
+  heading.id = "ollama-limits-title";
+  root.setAttribute("aria-labelledby", heading.id);
+  root.append(heading);
+  root.hidden = true;
+  const body = el("div");
+  root.append(body);
+
+  const update = (visible: boolean, status: OllamaBalanceStatus | null | undefined) => {
+    hideQuotaPopoverIfInside(body);
+    root.hidden = !visible;
+    body.replaceChildren();
+    if (!visible) return;
+
+    const snap: OllamaBalanceSnapshot | null = status?.snapshot ?? null;
+    if (!snap) {
+      if (status?.refreshing) {
+        body.append(el("p", "codex-limit-note", "Loading usage limits\u2026"));
+        return;
+      }
+      if (status?.last_error) {
+        body.append(el("p", "codex-limit-note", status.last_error));
+        return;
+      }
+      body.append(el("p", "codex-limit-note", "Usage limits unavailable"));
+      return;
+    }
+
+    const now = new Date(Date.now());
+    const tiles: HTMLElement[] = [];
+
+    if (snap.included && snap.included.allowance_usd > 0) {
+      const allowance = snap.included.allowance_usd;
+      const balance = Math.max(0, Math.min(allowance, snap.included.balance_usd));
+      const remainingPercent = (balance / allowance) * 100;
+      const resetsAtMs = parseIsoTimestampMs(snap.included.period_until);
+      const subtext = `${formatExactUsd(snap.included.balance_usd)} / ${formatExactUsd(allowance)}`;
+      tiles.push(
+        buildQuotaRow(
+          {
+            label: "Included credits",
+            ariaLabel: "Included credits remaining",
+            remainingPercent,
+            resetsAtMs,
+            subtext,
+            detailLines: [`${subtext} remaining`],
+          },
+          now,
+        ),
+      );
+    }
+
+    if (snap.purchased_balance_usd != null && snap.purchased_balance_usd > 0) {
+      tiles.push(buildPurchasedCreditsTile(snap.purchased_balance_usd));
+    }
+
+    if (snap.session) {
+      tiles.push(
+        buildQuotaRow(
+          {
+            label: "Session",
+            ariaLabel: "Session remaining",
+            remainingPercent: snap.session.remaining_percent,
+            resetsAtMs: parseIsoTimestampMs(snap.session.resets_at),
+          },
+          now,
+        ),
+      );
+    }
+
+    if (snap.weekly) {
+      tiles.push(
+        buildQuotaRow(
+          {
+            label: "Weekly",
+            ariaLabel: "Weekly remaining",
+            remainingPercent: snap.weekly.remaining_percent,
+            resetsAtMs: parseIsoTimestampMs(snap.weekly.resets_at),
+          },
+          now,
+        ),
+      );
+    }
+
+    if (tiles.length > 0) {
+      const grid = el("div", "quota-grid");
+      grid.append(...tiles);
+      body.append(grid);
+    } else {
+      body.append(el("p", "codex-limit-note", "Usage limits unavailable"));
+    }
+
+    if (status?.last_error) {
+      body.append(el("p", "codex-limit-note", status.last_error));
+    }
   };
 
   return { root, update };

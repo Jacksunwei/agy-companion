@@ -1,5 +1,5 @@
 import { createAntigravityCard } from "./antigravity_quota.ts";
-import { createCodexLimitsView } from "./codex_limits.ts";
+import { createCodexLimitsView, createOllamaLimitsView } from "./codex_limits.ts";
 import {
   createIcon,
   el,
@@ -9,8 +9,10 @@ import {
 } from "./dom.ts";
 import {
   CURATED_CODEX_MODEL_CATALOG,
+  CURATED_OLLAMA_MODEL_CATALOG,
   DEFAULT_ENABLED_CODEX_MODELS,
   DEFAULT_ENABLED_MODELS,
+  DEFAULT_ENABLED_OLLAMA_MODELS,
   LIVE_PROVIDERS,
   type AccountPlanChoice,
   type AppState,
@@ -42,6 +44,16 @@ export interface SettingsViewActions {
   onDisconnectCodex: () => void;
   onToggleCodexModel: (modelId: string) => void;
   onRestoreDefaultCodexModels: () => void;
+  onOllamaDraftChange: (draft: string) => void;
+  onOpenOllamaKeyEdit: () => void;
+  onCancelOllamaKeyEdit: () => void;
+  onSaveOllamaKey: () => void;
+  onTestOllamaConnection: () => void;
+  onToggleOllamaClearConfirm: () => void;
+  onCancelOllamaClear: () => void;
+  onClearOllamaKey: () => void;
+  onToggleOllamaModel: (modelId: string) => void;
+  onRestoreDefaultOllamaModels: () => void;
   onSelectAccountPlan: (plan: AccountPlanChoice) => void;
   onToggleAutoCheckUpdates: (enabled: boolean) => void;
   onToggleAdvOpen: (open: boolean) => void;
@@ -58,6 +70,8 @@ export interface SettingsViewController {
   clearKeyInputDom: () => void;
   focusKeyInput: () => void;
   clearCodexManualInputDom: () => void;
+  clearOllamaKeyInputDom: () => void;
+  focusOllamaKeyInput: () => void;
 }
 
 export function formatCodexStatusBadge(
@@ -463,6 +477,175 @@ export function createSettingsView(
   const codexLimitsView = createCodexLimitsView();
   codexCard.append(codexModSec, codexLimitsView.root);
   providerStack.append(codexCard);
+
+  // Provider 3: Ollama Cloud
+  const OLLAMA_KEY_PORTAL_URL = "https://ollama.com/settings/keys";
+  const OLLAMA_KEY_PORTAL_DISPLAY = "ollama.com/settings/keys";
+
+  const ollamaCard = el("section", "card prov-card");
+  ollamaCard.setAttribute("data-provider", "ollama");
+
+  const ollamaHdr = el("div", "prov-hdr");
+  const ollamaProvId = el("div", "prov-id");
+  ollamaProvId.append(el("h3", "prov-title", "Ollama"));
+
+  const ollamaStatusTag = el("span", "tag");
+  const ollamaStatusDot = el("span", "sdot ok");
+  const ollamaStatusText = el("span", null, "Not set");
+  ollamaStatusTag.append(ollamaStatusDot, ollamaStatusText);
+  const ollamaKeyInlineFeedbackEl = el("span", "prov-inline-status");
+  ollamaKeyInlineFeedbackEl.setAttribute("role", "status");
+  ollamaKeyInlineFeedbackEl.hidden = true;
+  ollamaProvId.append(ollamaStatusTag, ollamaKeyInlineFeedbackEl);
+
+  const ollamaActions = el("div", "prov-actions");
+  const ollamaGetKeyBtn = el("button", "lnk", "Get API key \u2197");
+  ollamaGetKeyBtn.type = "button";
+  ollamaGetKeyBtn.title = OLLAMA_KEY_PORTAL_URL;
+  ollamaGetKeyBtn.addEventListener("click", () => {
+    actions.onOpenExternalUrl(OLLAMA_KEY_PORTAL_URL, OLLAMA_KEY_PORTAL_DISPLAY);
+  });
+
+  const ollamaTestBtn = el("button", "btn btn-sm", "Test");
+  ollamaTestBtn.type = "button";
+  ollamaTestBtn.hidden = true;
+  ollamaTestBtn.disabled = true;
+
+  const ollamaReplaceBtn = el("button", "lnk", "Replace");
+  ollamaReplaceBtn.type = "button";
+  ollamaReplaceBtn.hidden = true;
+
+  const ollamaClearBtn = el("button", "lnk-danger", "Clear");
+  ollamaClearBtn.type = "button";
+  ollamaClearBtn.hidden = true;
+
+  ollamaActions.append(ollamaGetKeyBtn, ollamaTestBtn, ollamaReplaceBtn, ollamaClearBtn);
+  ollamaHdr.append(ollamaProvId, ollamaActions);
+  ollamaCard.append(ollamaHdr);
+
+  const ollamaKeyRow = el("div", "key-row");
+  const ollamaKeyLabel = el("label", "visually-hidden", "Ollama API key");
+  ollamaKeyLabel.setAttribute("for", "ollama-api-key");
+  const ollamaKeyInput = el("input", "inp mono");
+  ollamaKeyInput.id = "ollama-api-key";
+  ollamaKeyInput.type = "password";
+  ollamaKeyInput.autocomplete = "off";
+  ollamaKeyInput.spellcheck = false;
+  ollamaKeyInput.placeholder = "Paste Ollama API key";
+
+  const ollamaKeyActRow = el("div", "act-row key-act-row");
+  const ollamaSaveBtn = el("button", "btn btn-primary btn-sm", "Save");
+  ollamaSaveBtn.type = "button";
+  ollamaSaveBtn.disabled = true;
+
+  const ollamaCancelKeyEditBtn = el("button", "btn btn-sm", "Cancel");
+  ollamaCancelKeyEditBtn.type = "button";
+  ollamaCancelKeyEditBtn.hidden = true;
+
+  ollamaKeyInput.addEventListener("input", () => {
+    actions.onOllamaDraftChange(ollamaKeyInput.value);
+  });
+  ollamaKeyInput.addEventListener("keydown", (event) => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (!ollamaSaveBtn.disabled) {
+        actions.onSaveOllamaKey();
+      }
+    } else if (event.key === "Escape" && !ollamaCancelKeyEditBtn.hidden) {
+      event.preventDefault();
+      event.stopPropagation();
+      actions.onCancelOllamaKeyEdit();
+    }
+  });
+  ollamaSaveBtn.addEventListener("click", () => actions.onSaveOllamaKey());
+  ollamaCancelKeyEditBtn.addEventListener("click", () => actions.onCancelOllamaKeyEdit());
+  ollamaTestBtn.addEventListener("click", () => actions.onTestOllamaConnection());
+  ollamaReplaceBtn.addEventListener("click", () => actions.onOpenOllamaKeyEdit());
+  ollamaClearBtn.addEventListener("click", () => actions.onToggleOllamaClearConfirm());
+
+  ollamaKeyActRow.append(ollamaSaveBtn, ollamaCancelKeyEditBtn);
+  ollamaKeyRow.append(ollamaKeyLabel, ollamaKeyInput, ollamaKeyActRow);
+  ollamaCard.append(ollamaKeyRow);
+
+  const ollamaClearConfirmRow = el("div", "confirm-row");
+  ollamaClearConfirmRow.hidden = true;
+  ollamaClearConfirmRow.append(el("span", null, "Remove stored Ollama API key?"));
+  const ollamaConfirmClearBtn = el("button", "btn btn-sm btn-danger-solid", "Confirm clear");
+  ollamaConfirmClearBtn.type = "button";
+  ollamaConfirmClearBtn.addEventListener("click", () => actions.onClearOllamaKey());
+  const ollamaCancelClearBtn = el("button", "btn btn-sm", "Cancel");
+  ollamaCancelClearBtn.type = "button";
+  ollamaCancelClearBtn.addEventListener("click", () => actions.onCancelOllamaClear());
+  ollamaClearConfirmRow.append(ollamaConfirmClearBtn, ollamaCancelClearBtn);
+  ollamaCard.append(ollamaClearConfirmRow);
+
+  const ollamaKeyFeedbackEl = el("div", "status-line");
+  ollamaKeyFeedbackEl.setAttribute("role", "status");
+  ollamaKeyFeedbackEl.hidden = true;
+  ollamaCard.append(ollamaKeyFeedbackEl);
+
+  const ollamaModSec = el("div", "divider");
+  const ollamaMh = el("div", "sec-h");
+  ollamaMh.append(el("h4", "sec-t", "Enabled models"));
+  const ollamaModelCountEl = el(
+    "span",
+    "sec-right sec-count num",
+    `${DEFAULT_ENABLED_OLLAMA_MODELS.length} enabled`,
+  );
+  ollamaMh.append(ollamaModelCountEl);
+  ollamaModSec.append(ollamaMh);
+
+  const ollamaChipStrip = el("div", "chip-strip");
+  ollamaChipStrip.setAttribute("role", "group");
+  ollamaChipStrip.setAttribute("aria-label", "Enabled Ollama models");
+
+  const ollamaChipMap = new Map<string, { btn: HTMLButtonElement; info: CuratedModelInfo }>();
+  for (const model of CURATED_OLLAMA_MODEL_CATALOG) {
+    const chip = el("button", "m-chip");
+    chip.type = "button";
+    chip.setAttribute("role", "checkbox");
+    chip.setAttribute("aria-checked", String(model.defaultOn));
+
+    const chk = el("span", "chk");
+    chk.append(createIcon("check"));
+    chip.append(chk, el("span", null, model.label));
+
+    chip.addEventListener("mouseenter", () => tooltip.show(chip, model));
+    chip.addEventListener("mouseleave", () => tooltip.scheduleHide());
+    chip.addEventListener("focus", () => tooltip.show(chip, model));
+    chip.addEventListener("blur", () => tooltip.hideNow());
+    chip.addEventListener("click", () => {
+      tooltip.hideNow();
+      actions.onToggleOllamaModel(model.id);
+    });
+
+    ollamaChipMap.set(model.id, { btn: chip, info: model });
+    ollamaChipStrip.append(chip);
+  }
+  ollamaModSec.append(ollamaChipStrip);
+
+  const ollamaZeroModelsBox = el("div", "zero-models-note");
+  ollamaZeroModelsBox.hidden = true;
+  ollamaZeroModelsBox.append(
+    el("span", null, "No models enabled \u2014 none will appear in Antigravity's selector."),
+  );
+  const ollamaRestoreDefaultsBtn = el("button", "lnk", "Restore defaults");
+  ollamaRestoreDefaultsBtn.type = "button";
+  ollamaRestoreDefaultsBtn.addEventListener("click", () =>
+    actions.onRestoreDefaultOllamaModels(),
+  );
+  ollamaZeroModelsBox.append(ollamaRestoreDefaultsBtn);
+  ollamaModSec.append(ollamaZeroModelsBox);
+
+  const ollamaModelFeedbackEl = el("div", "status-line");
+  ollamaModelFeedbackEl.setAttribute("role", "status");
+  ollamaModelFeedbackEl.hidden = true;
+  ollamaModSec.append(ollamaModelFeedbackEl);
+
+  const ollamaLimitsView = createOllamaLimitsView();
+  ollamaCard.append(ollamaModSec, ollamaLimitsView.root);
+  providerStack.append(ollamaCard);
   root.append(providerStack);
 
   // Section B: Collapsed Advanced Disclosure (Antigravity plan + Auto-check updates + Unix-only Local proxy)
@@ -623,7 +806,12 @@ export function createSettingsView(
     const platform = snap?.platform ?? "macos";
     const canCall = state.connected && !state.standalone;
     const writeBusy =
-      state.saving || state.clearing || state.updatingIntegration || state.codexBusy;
+      state.saving ||
+      state.clearing ||
+      state.updatingIntegration ||
+      state.codexBusy ||
+      state.ollamaSaving ||
+      state.ollamaClearing;
     const hasDraft = state.apiKeyDraft.trim().length > 0;
 
     // Status pill & symmetric header actions
@@ -825,6 +1013,101 @@ export function createSettingsView(
       codexModelFeedbackEl.hidden = true;
     }
 
+    // Ollama Cloud card
+    const ollama = snap?.config.providers.ollama;
+    const ollamaConfigured = ollama?.api_key_configured === true;
+    const ollamaHint = ollama?.api_key_hint ?? null;
+    const ollamaEnabledSet = new Set(ollama?.enabled_models ?? DEFAULT_ENABLED_OLLAMA_MODELS);
+    const hasOllamaDraft = state.ollamaApiKeyDraft.trim().length > 0;
+    const ollamaKeyEditVisible = !ollamaConfigured || state.ollamaKeyEditOpen;
+
+    if (ollamaConfigured) {
+      ollamaStatusTag.className = "tag tag-ok mono";
+      ollamaStatusDot.hidden = false;
+      ollamaStatusText.textContent = ollamaHint || "Configured";
+    } else {
+      ollamaStatusTag.className = "tag";
+      ollamaStatusDot.hidden = true;
+      ollamaStatusText.textContent = "Not set";
+    }
+
+    ollamaGetKeyBtn.hidden = !ollamaKeyEditVisible;
+    ollamaTestBtn.hidden = ollamaKeyEditVisible;
+    ollamaReplaceBtn.hidden = ollamaKeyEditVisible;
+    ollamaClearBtn.hidden = ollamaKeyEditVisible;
+
+    ollamaKeyRow.hidden = !ollamaKeyEditVisible;
+    ollamaKeyInput.placeholder = ollamaConfigured
+      ? "Paste new key to replace"
+      : "Paste Ollama API key";
+    ollamaKeyInput.disabled = !canCall || state.ollamaSaving || state.ollamaClearing;
+    if (document.activeElement !== ollamaKeyInput && ollamaKeyInput.value !== state.ollamaApiKeyDraft) {
+      ollamaKeyInput.value = state.ollamaApiKeyDraft;
+    }
+
+    ollamaSaveBtn.textContent = state.ollamaSaving ? "Saving\u2026" : "Save";
+    ollamaSaveBtn.disabled = !canCall || !hasOllamaDraft || writeBusy;
+    ollamaCancelKeyEditBtn.hidden = !(ollamaConfigured && state.ollamaKeyEditOpen);
+    ollamaCancelKeyEditBtn.disabled = writeBusy;
+
+    ollamaTestBtn.textContent = state.ollamaTesting ? "Testing\u2026" : "Test";
+    ollamaTestBtn.disabled =
+      !canCall || !ollamaConfigured || hasOllamaDraft || writeBusy || state.ollamaTesting;
+
+    ollamaReplaceBtn.disabled = !canCall || writeBusy;
+    ollamaClearBtn.disabled = !canCall || writeBusy;
+
+    ollamaClearConfirmRow.hidden = !(
+      state.ollamaClearConfirmOpen &&
+      ollamaConfigured &&
+      !state.ollamaKeyEditOpen
+    );
+    ollamaConfirmClearBtn.textContent = state.ollamaClearing ? "Clearing\u2026" : "Confirm clear";
+    ollamaConfirmClearBtn.disabled = !canCall || writeBusy;
+    ollamaCancelClearBtn.disabled = writeBusy;
+
+    if (state.ollamaKeyFeedback) {
+      if (state.ollamaKeyFeedback.tone === "err") {
+        ollamaKeyInlineFeedbackEl.hidden = true;
+        ollamaKeyFeedbackEl.className = `status-line ${state.ollamaKeyFeedback.tone}`;
+        ollamaKeyFeedbackEl.textContent = state.ollamaKeyFeedback.text;
+        ollamaKeyFeedbackEl.hidden = false;
+      } else {
+        ollamaKeyInlineFeedbackEl.className = `prov-inline-status ${state.ollamaKeyFeedback.tone}`;
+        ollamaKeyInlineFeedbackEl.textContent = state.ollamaKeyFeedback.text;
+        ollamaKeyInlineFeedbackEl.hidden = false;
+        ollamaKeyFeedbackEl.hidden = true;
+      }
+    } else {
+      ollamaKeyInlineFeedbackEl.hidden = true;
+      ollamaKeyFeedbackEl.hidden = true;
+    }
+
+    ollamaModSec.hidden = !ollamaConfigured;
+    const ollamaEnabledCount = ollamaEnabledSet.size;
+    ollamaModelCountEl.textContent = `${ollamaEnabledCount} enabled`;
+    for (const [id, entry] of ollamaChipMap.entries()) {
+      entry.btn.setAttribute("aria-checked", String(ollamaEnabledSet.has(id)));
+      entry.btn.disabled = !canCall || writeBusy;
+    }
+    ollamaZeroModelsBox.hidden = ollamaEnabledCount > 0;
+    ollamaRestoreDefaultsBtn.disabled = !canCall || writeBusy;
+
+    if (ollamaEnabledCount > 0 && state.ollamaModelFeedback) {
+      ollamaModelFeedbackEl.className = `status-line ${state.ollamaModelFeedback.tone}`;
+      ollamaModelFeedbackEl.textContent = state.ollamaModelFeedback.text;
+      ollamaModelFeedbackEl.hidden = false;
+    } else {
+      ollamaModelFeedbackEl.hidden = true;
+    }
+
+    ollamaLimitsView.update(
+      ollamaConfigured &&
+        state.sidecarStatus !== "session_expired" &&
+        state.sidecarStatus !== "disconnected",
+      snap?.ollama_balance,
+    );
+
     // Advanced disclosure
     if (advDetails.open !== state.advOpen) {
       advDetails.open = state.advOpen;
@@ -949,5 +1232,21 @@ export function createSettingsView(
     codexManualInput.value = "";
   };
 
-  return { root, update, clearKeyInputDom, focusKeyInput, clearCodexManualInputDom };
+  const clearOllamaKeyInputDom = () => {
+    ollamaKeyInput.value = "";
+  };
+
+  const focusOllamaKeyInput = () => {
+    ollamaKeyInput.focus();
+  };
+
+  return {
+    root,
+    update,
+    clearKeyInputDom,
+    focusKeyInput,
+    clearCodexManualInputDom,
+    clearOllamaKeyInputDom,
+    focusOllamaKeyInput,
+  };
 }

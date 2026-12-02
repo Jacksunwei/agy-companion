@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { buildBannerNode, computeBannerSignature } from "../src/banners.ts";
-import { buildQuotaRow } from "../src/codex_limits.ts";
+import { buildQuotaRow, createOllamaLimitsView } from "../src/codex_limits.ts";
 import {
   createBrandMarkSvg,
   createToastController,
@@ -88,6 +88,15 @@ function makeState(overrides: Partial<AppState> = {}): AppState {
     codexSignOutConfirmOpen: false,
     codexFeedback: null,
     codexModelFeedback: null,
+
+    ollamaApiKeyDraft: "",
+    ollamaKeyEditOpen: false,
+    ollamaClearConfirmOpen: false,
+    ollamaSaving: false,
+    ollamaTesting: false,
+    ollamaClearing: false,
+    ollamaKeyFeedback: null,
+    ollamaModelFeedback: null,
 
     usageRange: "7d",
     usageUnit: "usd",
@@ -3204,6 +3213,16 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
         onDisconnectCodex: () => calls.push("codexDisconnect"),
         onToggleCodexModel: (id) => calls.push(`codexToggleModel:${id}`),
         onRestoreDefaultCodexModels: () => calls.push("codexRestoreDefaults"),
+        onOllamaDraftChange: (d) => calls.push(`ollamaDraft:${d}`),
+        onOpenOllamaKeyEdit: () => calls.push("openOllamaKeyEdit"),
+        onCancelOllamaKeyEdit: () => calls.push("cancelOllamaKeyEdit"),
+        onSaveOllamaKey: () => calls.push("saveOllamaKey"),
+        onTestOllamaConnection: () => calls.push("testOllamaConn"),
+        onToggleOllamaClearConfirm: () => calls.push("toggleOllamaClear"),
+        onCancelOllamaClear: () => calls.push("cancelOllamaClear"),
+        onClearOllamaKey: () => calls.push("clearOllamaKey"),
+        onToggleOllamaModel: (id) => calls.push(`toggleOllamaModel:${id}`),
+        onRestoreDefaultOllamaModels: () => calls.push("restoreOllamaDefaults"),
         onSelectAccountPlan: (p) => calls.push(`plan:${p}`),
         onToggleAutoCheckUpdates: (enabled) => calls.push(`autoCheckUpdates:${enabled}`),
         onToggleAdvOpen: (o) => calls.push(`advOpen:${o}`),
@@ -4388,6 +4407,427 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     assert.equal(calls.at(-1), "codexRestoreDefaults");
 
     tooltip.destroy();
+  });
+
+  it("renders buildQuotaRow subtext/detailLines and createOllamaLimitsView across USD, legacy, loading, error, and disconnected states", () => {
+    const now = new Date(2026, 3, 6, 12, 0);
+    const futureIso = new Date(2026, 3, 8, 23, 0).toISOString();
+
+    // 1. buildQuotaRow subtext + detailLines + USD severity thresholds
+    const host = env.document.createElement("div");
+    env.document.body.append(host);
+    const usdWarnRow = buildQuotaRow(
+      {
+        label: "Included credits",
+        ariaLabel: "Included credits remaining",
+        remainingPercent: 20,
+        resetsAtMs: null,
+        subtext: "$12.00 / $60.00",
+        detailLines: ["$12.00 / $60.00 remaining"],
+      },
+      now,
+    ) as unknown as FakeElement;
+    host.append(usdWarnRow);
+    assert.equal(usdWarnRow.classList.contains("is-warn"), true);
+    assert.equal(usdWarnRow.querySelector(".quota-reset")?.textContent, "$12.00 / $60.00");
+
+    usdWarnRow.dispatchEvent(new FakeEvent("mouseenter"));
+    const pop = env.document.getElementById("quota-popover")!;
+    const detailEls = pop.querySelectorAll(".quota-pop-detail");
+    assert.equal(detailEls.length, 1);
+    assert.equal(detailEls[0].textContent, "$12.00 / $60.00 remaining");
+    assert.equal(detailEls[0].classList.contains("is-muted"), false);
+    usdWarnRow.dispatchEvent(new FakeEvent("mouseleave"));
+
+    // 2. createOllamaLimitsView states
+    const limitsView = createOllamaLimitsView();
+    const limitsRoot = limitsView.root as unknown as FakeElement;
+    host.append(limitsRoot);
+
+    limitsView.update(false, null);
+    assert.equal(limitsRoot.hidden, true);
+
+    limitsView.update(true, {
+      snapshot: null,
+      fetched_at_ms: null,
+      next_allowed_poll_at_ms: 0,
+      last_error: null,
+      last_attempt_at_ms: null,
+      refreshing: true,
+    });
+    assert.equal(limitsRoot.hidden, false);
+    assert.equal(limitsRoot.querySelector(".codex-limit-note")?.textContent, "Loading usage limits\u2026");
+
+    limitsView.update(true, {
+      snapshot: null,
+      fetched_at_ms: null,
+      next_allowed_poll_at_ms: 0,
+      last_error: "Ollama Cloud rate limit exceeded (HTTP 429)",
+      last_attempt_at_ms: 1000,
+      refreshing: false,
+    });
+    assert.equal(
+      limitsRoot.querySelector(".codex-limit-note")?.textContent,
+      "Ollama Cloud rate limit exceeded (HTTP 429)",
+    );
+
+    // USD included (5% -> is-danger) + purchased top-up (non-progressbar) + stale error note
+    limitsView.update(true, {
+      snapshot: {
+        included: {
+          balance_usd: 3.0,
+          allowance_usd: 60.0,
+          period_until: futureIso,
+        },
+        purchased_balance_usd: 12.5,
+        plan_tier: "pro",
+      },
+      fetched_at_ms: 1000,
+      next_allowed_poll_at_ms: 2000,
+      last_error: "Stale warning",
+      last_attempt_at_ms: 1500,
+      refreshing: false,
+    });
+    const tiles = limitsRoot.querySelectorAll(".codex-limit");
+    assert.equal(tiles.length, 2);
+    assert.equal(tiles[0].getAttribute("role"), "progressbar");
+    assert.equal(tiles[0].classList.contains("is-danger"), true);
+    assert.equal(tiles[0].querySelector(".quota-pct")?.textContent, "5%");
+    assert.equal(tiles[0].querySelector(".quota-reset")?.textContent, "$3.00 / $60.00");
+
+    assert.equal(tiles[1].getAttribute("role"), null);
+    assert.equal(tiles[1].querySelector(".quota-label")?.textContent, "Purchased");
+    assert.equal(tiles[1].querySelector(".quota-pct")?.textContent, "$12.50");
+    assert.equal(tiles[1].querySelector(".quota-reset")?.textContent, "Top-up balance");
+    assert.equal(limitsRoot.querySelector(".codex-limit-note")?.textContent, "Stale warning");
+
+    tiles[1].dispatchEvent(new FakeEvent("mouseenter"));
+    assert.equal(pop.classList.contains("visible"), true);
+    assert.equal(pop.querySelector(".quota-pop-pct")?.textContent, "$12.50");
+    assert.equal(
+      pop.querySelector(".quota-pop-detail")?.textContent,
+      "Purchased credits drain after monthly included credits.",
+    );
+    tiles[1].dispatchEvent(new FakeEvent("mouseleave"));
+
+    // Legacy session/weekly % windows
+    limitsView.update(true, {
+      snapshot: {
+        session: { remaining_percent: 18, resets_at: futureIso },
+        weekly: { remaining_percent: 4, resets_at: futureIso },
+      },
+      fetched_at_ms: 1000,
+      next_allowed_poll_at_ms: 2000,
+      last_error: null,
+      last_attempt_at_ms: 1000,
+      refreshing: false,
+    });
+    const legacyTiles = limitsRoot.querySelectorAll(".codex-limit");
+    assert.equal(legacyTiles.length, 2);
+    assert.equal(legacyTiles[0].classList.contains("is-warn"), true);
+    assert.equal(legacyTiles[1].classList.contains("is-danger"), true);
+  });
+
+  it("drives symmetric Cloud-only Ollama card across unconfigured, configured, Replace/Cancel/Escape, 2-click Clear, 12 model chips & Usage limits", () => {
+    const { view, root, calls, tooltip } = makeHarness();
+    const offline = loadOfflineSnapshot();
+
+    view.update(makeState({ snapshot: offline }));
+    const cards = root.querySelectorAll(".provider-stack > .prov-card");
+    assert.equal(cards[cards.length - 1]?.getAttribute("data-provider"), "ollama");
+    const ollamaCard = root.querySelector('[data-provider="ollama"]')!;
+    assert.equal(ollamaCard.querySelector("h3.prov-title")?.textContent, "Ollama");
+
+    // Cloud-only guardrail: zero connection-mode toggles or base_url inputs
+    assert.equal(ollamaCard.querySelector('[role="switch"]'), null);
+    assert.equal(ollamaCard.querySelector('input[type="radio"]'), null);
+    assert.equal(ollamaCard.textContent.includes("11434"), false);
+
+    const keyRow = ollamaCard.querySelector(".key-row")!;
+    const keyLabel = keyRow.querySelector('label.visually-hidden[for="ollama-api-key"]');
+    assert.ok(keyLabel);
+    assert.equal(keyLabel.textContent, "Ollama API key");
+    const keyInput = ollamaCard.querySelector("#ollama-api-key")!;
+    const headerBtns = ollamaCard.querySelectorAll(".prov-actions button");
+    const getKeyBtn = headerBtns.find((b) => b.textContent === "Get API key \u2197")!;
+    const testBtn = headerBtns.find((b) => b.textContent === "Test")!;
+    const replaceBtn = headerBtns.find((b) => b.textContent === "Replace")!;
+    const clearBtn = headerBtns.find((b) => b.textContent === "Clear")!;
+    const keyBtns = keyRow.querySelectorAll("button");
+    const saveBtn = keyBtns.find((b) => b.textContent === "Save")!;
+    const cancelEditBtn = keyBtns.find((b) => b.textContent === "Cancel")!;
+    const modSec = ollamaCard.querySelector(".divider")!;
+    const limitsSec = ollamaCard.querySelector("section[aria-labelledby=ollama-limits-title]")!;
+
+    assert.ok(ollamaCard.textContent.includes("Not set"));
+    assert.equal(getKeyBtn.hidden, false);
+    assert.equal(testBtn.hidden, true);
+    assert.equal(replaceBtn.hidden, true);
+    assert.equal(clearBtn.hidden, true);
+    assert.equal(keyRow.hidden, false);
+    assert.equal(saveBtn.disabled, true);
+    assert.equal(modSec.hidden, true);
+    assert.equal(limitsSec.hidden, true);
+
+    getKeyBtn.click();
+    assert.equal(calls.at(-1), "open:https://ollama.com/settings/keys");
+
+    // Draft typing + IME Enter guard + Enter save + focus guard
+    keyInput.focus();
+    keyInput.value = "ol_synthetic_draft";
+    keyInput.dispatchEvent(new FakeEvent("input", { bubbles: true }));
+    assert.equal(calls.at(-1), "ollamaDraft:ol_synthetic_draft");
+
+    view.update(makeState({ snapshot: offline, ollamaApiKeyDraft: "ol_synthetic_draft" }));
+    assert.equal(saveBtn.disabled, false);
+    const beforeIme = calls.length;
+    keyInput.dispatchEvent(new FakeEvent("keydown", { bubbles: true, key: "Enter", isComposing: true }));
+    keyInput.dispatchEvent(new FakeEvent("keydown", { bubbles: true, key: "Enter", keyCode: 229 }));
+    assert.equal(calls.length, beforeIme);
+    keyInput.dispatchEvent(new FakeEvent("keydown", { bubbles: true, key: "Enter" }));
+    assert.equal(calls.at(-1), "saveOllamaKey");
+
+    const configuredSnap: SettingsSnapshot = {
+      ...loadActiveSnapshot(),
+      config: {
+        ...loadActiveSnapshot().config,
+        providers: {
+          ...loadActiveSnapshot().config.providers,
+          ollama: {
+            ...loadActiveSnapshot().config.providers.ollama,
+            api_key_configured: true,
+            api_key_hint: "ol_t...5678",
+          },
+        },
+      },
+      ollama_balance: {
+        snapshot: {
+          included: { balance_usd: 14.25, allowance_usd: 20.0, period_until: null },
+          purchased_balance_usd: 5.5,
+          plan_tier: "pro",
+        },
+        fetched_at_ms: 1000,
+        next_allowed_poll_at_ms: 2000,
+        last_error: null,
+        last_attempt_at_ms: 1000,
+        refreshing: false,
+      },
+    };
+    view.update(makeState({ snapshot: configuredSnap, ollamaApiKeyDraft: "" }));
+    assert.equal(keyInput.value, "ol_synthetic_draft", "focus guard preserves active typing");
+    view.clearOllamaKeyInputDom();
+    assert.equal(keyInput.value, "");
+
+    assert.ok(ollamaCard.textContent.includes("ol_t...5678"));
+    assert.equal(keyRow.hidden, true);
+    assert.equal(getKeyBtn.hidden, true);
+    assert.equal(testBtn.hidden, false);
+    assert.equal(replaceBtn.hidden, false);
+    assert.equal(clearBtn.hidden, false);
+    assert.equal(modSec.hidden, false);
+    assert.equal(limitsSec.hidden, false);
+    assert.equal(limitsSec.querySelectorAll(".codex-limit").length, 2);
+
+    // Disconnected sidecar hides Usage limits
+    view.update(makeState({ snapshot: configuredSnap, sidecarStatus: "disconnected" }));
+    assert.equal(limitsSec.hidden, true);
+    view.update(makeState({ snapshot: configuredSnap, sidecarStatus: "connected" }));
+    assert.equal(limitsSec.hidden, false);
+
+    // Inline ok feedback vs status-line error feedback
+    const inlineStatus = ollamaCard.querySelector(".prov-inline-status")!;
+    const statusLine = ollamaCard.querySelector(".status-line")!;
+    view.update(
+      makeState({
+        snapshot: configuredSnap,
+        ollamaKeyFeedback: { tone: "ok", text: "Connected \u00b7 Ollama Cloud" },
+      }),
+    );
+    assert.equal(inlineStatus.hidden, false);
+    assert.equal(statusLine.hidden, true);
+
+    view.update(
+      makeState({
+        snapshot: configuredSnap,
+        ollamaKeyFeedback: { tone: "err", text: "Ollama API key was rejected" },
+      }),
+    );
+    assert.equal(inlineStatus.hidden, true);
+    assert.equal(statusLine.hidden, false);
+
+    // Replace -> Escape / Cancel
+    replaceBtn.click();
+    assert.equal(calls.at(-1), "openOllamaKeyEdit");
+    view.update(makeState({ snapshot: configuredSnap, ollamaKeyEditOpen: true }));
+    assert.equal(keyRow.hidden, false);
+    assert.equal(cancelEditBtn.hidden, false);
+    keyInput.dispatchEvent(new FakeEvent("keydown", { bubbles: true, key: "Escape" }));
+    assert.equal(calls.at(-1), "cancelOllamaKeyEdit");
+    cancelEditBtn.click();
+    assert.equal(calls.at(-1), "cancelOllamaKeyEdit");
+
+    // 2-click Clear confirm
+    view.update(makeState({ snapshot: configuredSnap, ollamaKeyEditOpen: false }));
+    clearBtn.click();
+    assert.equal(calls.at(-1), "toggleOllamaClear");
+    view.update(makeState({ snapshot: configuredSnap, ollamaClearConfirmOpen: true }));
+    const confirmRow = ollamaCard.querySelector(".confirm-row")!;
+    assert.equal(confirmRow.hidden, false);
+    const [confirmClearBtn, cancelClearBtn] = confirmRow.querySelectorAll("button");
+    confirmClearBtn.click();
+    cancelClearBtn.click();
+    assert.deepEqual(calls.slice(-2), ["clearOllamaKey", "cancelOllamaClear"]);
+
+    // 12 model chips (3 default checked: kimi-k3.1-pro, glm-5.3, gemma4:31b) & 0-models Restore defaults
+    const chips = ollamaCard.querySelectorAll(".m-chip");
+    assert.equal(chips.length, 12);
+    assert.equal(chips.filter((c) => c.getAttribute("aria-checked") === "true").length, 3);
+    assert.equal(chips[0].getAttribute("aria-checked"), "true");
+    assert.equal(chips[1].getAttribute("aria-checked"), "true");
+    assert.equal(chips[10].getAttribute("aria-checked"), "true");
+    chips[2].click();
+    assert.equal(calls.at(-1), "toggleOllamaModel:deepseek-v4-pro:0813");
+
+    const pausedOllama: SettingsSnapshot = {
+      ...configuredSnap,
+      config: {
+        ...configuredSnap.config,
+        providers: {
+          ...configuredSnap.config.providers,
+          ollama: { ...configuredSnap.config.providers.ollama, enabled_models: [] },
+        },
+      },
+    };
+    view.update(makeState({ snapshot: pausedOllama }));
+    const zeroBox = ollamaCard.querySelector(".zero-models-note")!;
+    assert.equal(zeroBox.hidden, false);
+    zeroBox.querySelector("button")!.click();
+    assert.equal(calls.at(-1), "restoreOllamaDefaults");
+
+    tooltip.destroy();
+  });
+
+  it("renders Ollama Monitor and Usage views with Ollama badge, 262K context window, unpriced dash, and Ollama Cloud provider", () => {
+    const base = loadActiveSnapshot();
+    const ollamaStats = {
+      usage: {
+        requests: 1,
+        prompt_tokens: 10_000,
+        cached_tokens: 0,
+        output_tokens: 500,
+        reasoning_tokens: 100,
+        cache_hit_ratio: 0,
+      },
+      proxy_rss_bytes: 25_000_000,
+      max_context_tokens: null,
+      recent_calls: [
+        {
+          timestamp_ms: 1_747_300_000_000,
+          provider: "ollama",
+          source: "proxy",
+          model: "gemma4:31b",
+          input_tokens: 10_000,
+          cached_tokens: 0,
+          output_tokens: 500,
+          reasoning_tokens: 100,
+          latency_ms: 420,
+          cold_start: true,
+          cache_break: false,
+        },
+      ],
+      by_model: [
+        {
+          provider: "ollama",
+          source: "proxy",
+          model: "gemma4:31b",
+          requests: 1,
+          input_tokens: 10_000,
+          cached_tokens: 0,
+          output_tokens: 500,
+          reasoning_tokens: 100,
+          total_latency_ms: 420,
+        },
+      ],
+    };
+    const snap: SettingsSnapshot = {
+      ...base,
+      supported_ollama_models: [],
+      stats: ollamaStats,
+    };
+    const monFrag = buildMonitorView(makeState({ snapshot: snap }));
+    const monHost = env.document.createElement("div");
+    monHost.append(monFrag as unknown as FakeElement);
+    assert.equal(monHost.querySelector(".mon-model-hdr .tag")?.textContent, "Ollama");
+    assert.equal(monHost.querySelector(".mon-model-name")?.textContent, "Gemma 4 31B");
+    assert.equal(monHost.querySelector(".hero-sub")?.textContent, "of 262K");
+    assert.equal(monHost.querySelector(".cost-foot-val")?.textContent, "\u2014");
+
+    const usageSummary: UsageSummary = {
+      range: "7d",
+      since_utc: "2026-05-09T00:00:00Z",
+      totals: {
+        label: "",
+        requests: 1,
+        input_tokens: 10_000,
+        cached_tokens: 0,
+        output_tokens: 500,
+        reasoning_tokens: 100,
+      },
+      buckets: [],
+      by_model: [
+        {
+          key: "gemma4:31b",
+          provider: "ollama",
+          source: "proxy",
+          model_display_name: null,
+          project_display_name: null,
+          model_count: null,
+          requests: 1,
+          input_tokens: 10_000,
+          cached_tokens: 0,
+          output_tokens: 500,
+          reasoning_tokens: 100,
+          avg_latency_ms: 420,
+        },
+      ],
+      by_provider: [
+        {
+          key: "ollama",
+          provider: "ollama",
+          source: null,
+          model_display_name: null,
+          project_display_name: null,
+          model_count: 1,
+          requests: 1,
+          input_tokens: 10_000,
+          cached_tokens: 0,
+          output_tokens: 500,
+          reasoning_tokens: 100,
+          avg_latency_ms: 420,
+        },
+      ],
+      by_project: [],
+      by_project_models: [],
+    };
+    const provHost = env.document.createElement("div");
+    provHost.append(
+      buildUsageView(
+        makeState({ snapshot: snap, usageSummary, usageUnit: "usd", usageGroup: "provider" }),
+        { onSelectRange: () => {}, onSelectUnit: () => {}, onSelectGroup: () => {} },
+      ) as unknown as FakeElement,
+    );
+    assert.equal(provHost.querySelector(".breakdown-list .bk-name")?.textContent, "Ollama Cloud");
+    assert.equal(provHost.querySelector(".breakdown-list .bk-val")?.textContent, "\u2014");
+
+    const modHost = env.document.createElement("div");
+    modHost.append(
+      buildUsageView(
+        makeState({ snapshot: snap, usageSummary, usageUnit: "tok", usageGroup: "model" }),
+        { onSelectRange: () => {}, onSelectUnit: () => {}, onSelectGroup: () => {} },
+      ) as unknown as FakeElement,
+    );
+    assert.equal(modHost.querySelector(".breakdown-list .tag")?.textContent, "Ollama");
+    assert.equal(modHost.querySelector(".breakdown-list .bk-name-text")?.textContent, "Gemma 4 31B");
   });
 
   it("createTooltipController attaches aria-describedby dynamically only on the active chip", () => {

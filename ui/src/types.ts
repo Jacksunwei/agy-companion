@@ -74,12 +74,22 @@ export interface RedactedCodexConfig {
   expires_at_ms: number | null;
 }
 
+export interface RedactedOllamaConfig {
+  base_url: string;
+  default_model: string;
+  enabled_models: string[];
+  timeout_secs: number;
+  api_key_configured: boolean;
+  api_key_hint: string | null;
+}
+
 export interface RedactedConfig {
   schema_version: number;
   proxy: ProxyConfig;
   providers: {
     gemini: RedactedGeminiConfig;
     codex: RedactedCodexConfig;
+    ollama: RedactedOllamaConfig;
   };
   launcher_auto_start: boolean | null;
   check_for_updates?: boolean | null;
@@ -196,6 +206,35 @@ export interface AntigravitySubscription {
   groups: AntigravityQuotaGroup[];
 }
 
+export interface OllamaIncludedUsdBalance {
+  balance_usd: number;
+  allowance_usd: number;
+  period_from?: string | null;
+  period_until?: string | null;
+}
+
+export interface OllamaLegacyQuotaWindow {
+  remaining_percent: number;
+  resets_at?: string | null;
+}
+
+export interface OllamaBalanceSnapshot {
+  included?: OllamaIncludedUsdBalance | null;
+  purchased_balance_usd?: number | null;
+  session?: OllamaLegacyQuotaWindow | null;
+  weekly?: OllamaLegacyQuotaWindow | null;
+  plan_tier?: string | null;
+}
+
+export interface OllamaBalanceStatus {
+  snapshot: OllamaBalanceSnapshot | null;
+  fetched_at_ms: number | null;
+  next_allowed_poll_at_ms: number;
+  last_error: string | null;
+  last_attempt_at_ms: number | null;
+  refreshing: boolean;
+}
+
 export interface SettingsSnapshot {
   config: RedactedConfig;
   binary_version: string;
@@ -205,8 +244,10 @@ export interface SettingsSnapshot {
   launcher_integration: LauncherIntegrationStatus | null;
   supported_models: ModelPreset[];
   supported_codex_models: ModelPreset[];
+  supported_ollama_models: ModelPreset[];
   codex_login_pending: boolean;
   codex_usage_limits?: CodexUsageLimits | null;
+  ollama_balance?: OllamaBalanceStatus | null;
   antigravity_subscription: AntigravitySubscription | null;
   platform: HostPlatform;
   account_plan: AccountPlanStatus;
@@ -264,11 +305,16 @@ export interface UsageSummary {
 
 export type ApiKeyPatch = "clear" | { set: string };
 
-export type TestConnectionProvider = "gemini" | "codex";
+export type TestConnectionProvider = "gemini" | "codex" | "ollama";
 
 export interface CodexSettingsPatch {
   base_url?: string;
   default_model?: string;
+  enabled_models?: string[];
+}
+
+export interface OllamaSettingsPatch {
+  api_key?: ApiKeyPatch;
   enabled_models?: string[];
 }
 
@@ -279,6 +325,7 @@ export interface SaveSettingsArgs {
       enabled_models?: string[];
     };
     codex?: CodexSettingsPatch;
+    ollama?: OllamaSettingsPatch;
   };
   account_plan?: AccountPlanChoice;
   check_for_updates?: boolean;
@@ -366,6 +413,15 @@ export interface AppState {
   codexSignOutConfirmOpen: boolean;
   codexFeedback: InlineFeedback | null;
   codexModelFeedback: InlineFeedback | null;
+
+  ollamaApiKeyDraft: string;
+  ollamaKeyEditOpen: boolean;
+  ollamaClearConfirmOpen: boolean;
+  ollamaSaving: boolean;
+  ollamaTesting: boolean;
+  ollamaClearing: boolean;
+  ollamaKeyFeedback: InlineFeedback | null;
+  ollamaModelFeedback: InlineFeedback | null;
 
   usageRange: UsageRange;
   usageUnit: UsageUnit;
@@ -504,6 +560,127 @@ export const DEFAULT_CODEX_CONFIG: RedactedCodexConfig = {
   expires_at_ms: null,
 };
 
+export const DEFAULT_ENABLED_OLLAMA_MODELS: ReadonlyArray<string> = [
+  "kimi-k3.1-pro",
+  "glm-5.3",
+  "gemma4:31b",
+];
+
+export const CURATED_OLLAMA_MODEL_CATALOG: ReadonlyArray<CuratedModelInfo> = [
+  {
+    id: "kimi-k3.1-pro",
+    label: "Kimi K3.1 Pro",
+    displayName: "Kimi K3.1 Pro",
+    defaultOn: true,
+    desc: "Flagship agentic coding and long-horizon reasoning model on Ollama Cloud.",
+    meta: "1.05M context \u00b7 Vision \u00b7 Thinking \u00b7 Ollama Cloud",
+  },
+  {
+    id: "glm-5.3",
+    label: "GLM-5.3",
+    displayName: "GLM-5.3",
+    defaultOn: true,
+    desc: "High-capability coding and structured reasoning flagship model.",
+    meta: "1.05M context \u00b7 Thinking \u00b7 Ollama Cloud",
+  },
+  {
+    id: "deepseek-v4-pro:0813",
+    label: "DeepSeek V4 Pro",
+    displayName: "DeepSeek V4 Pro",
+    defaultOn: false,
+    desc: "Deep reasoning and multi-file engineering model.",
+    meta: "1.05M context \u00b7 Thinking \u00b7 Ollama Cloud",
+  },
+  {
+    id: "hy4",
+    label: "HY4",
+    displayName: "Hunyuan 4",
+    defaultOn: false,
+    desc: "Multimodal coding and general reasoning flagship.",
+    meta: "1.05M context \u00b7 Vision \u00b7 Thinking \u00b7 Ollama Cloud",
+  },
+  {
+    id: "muse-spark-open",
+    label: "Muse Spark",
+    displayName: "Muse Spark Open",
+    defaultOn: false,
+    desc: "Multimodal model with extended reasoning effort levels.",
+    meta: "1.05M context \u00b7 Vision \u00b7 Thinking \u00b7 Ollama Cloud",
+  },
+  {
+    id: "mimo-v2.6-pro",
+    label: "MiMo V2.6 Pro",
+    displayName: "MiMo V2.6 Pro",
+    defaultOn: false,
+    desc: "High-throughput multimodal reasoning and coding model.",
+    meta: "1.05M context \u00b7 Vision \u00b7 Thinking \u00b7 Ollama Cloud",
+  },
+  {
+    id: "mistral-large-4",
+    label: "Mistral Large 4",
+    displayName: "Mistral Large 4",
+    defaultOn: false,
+    desc: "Multimodal flagship for coding and tool-calling workflows.",
+    meta: "1.05M context \u00b7 Vision \u00b7 Ollama Cloud",
+  },
+  {
+    id: "deepseek-v4.1-flash:1017",
+    label: "DeepSeek V4.1 Flash",
+    displayName: "DeepSeek V4.1 Flash",
+    defaultOn: false,
+    desc: "Fast multimodal reasoning and iterative coding model.",
+    meta: "1.05M context \u00b7 Vision \u00b7 Thinking \u00b7 Ollama Cloud",
+  },
+  {
+    id: "glm-5.3-flash",
+    label: "GLM-5.3 Flash",
+    displayName: "GLM-5.3 Flash",
+    defaultOn: false,
+    desc: "Fast multimodal reasoning model for interactive editing.",
+    meta: "1.05M context \u00b7 Vision \u00b7 Thinking \u00b7 Ollama Cloud",
+  },
+  {
+    id: "minimax-m3.1-flash",
+    label: "MiniMax M3.1 Flash",
+    displayName: "MiniMax M3.1 Flash",
+    defaultOn: false,
+    desc: "Low-latency multimodal model for quick edits and tool runs.",
+    meta: "1M context \u00b7 Vision \u00b7 Ollama Cloud",
+  },
+  {
+    id: "gemma4:31b",
+    label: "Gemma 4 31B",
+    displayName: "Gemma 4 31B",
+    defaultOn: true,
+    desc: "Compact multimodal coding model with optional thinking mode.",
+    meta: "262K context \u00b7 Vision \u00b7 Thinking \u00b7 Ollama Cloud",
+  },
+  {
+    id: "gpt-oss:120b",
+    label: "GPT-OSS 120B",
+    displayName: "GPT-OSS 120B",
+    defaultOn: false,
+    desc: "Open-weight reasoning model for structured coding and tool use.",
+    meta: "131K context \u00b7 Thinking \u00b7 Ollama Cloud",
+  },
+];
+
+export const DEFAULT_OLLAMA_MODEL_PRESETS: ReadonlyArray<ModelPreset> =
+  CURATED_OLLAMA_MODEL_CATALOG.map((m) => ({
+    id: m.id,
+    display_name: m.displayName,
+    short_label: m.label,
+  }));
+
+export const DEFAULT_OLLAMA_CONFIG: RedactedOllamaConfig = {
+  base_url: "https://ollama.com",
+  default_model: "kimi-k3.1-pro",
+  enabled_models: [...DEFAULT_ENABLED_OLLAMA_MODELS],
+  timeout_secs: 900,
+  api_key_configured: false,
+  api_key_hint: null,
+};
+
 export const DEFAULT_CONFIG: RedactedConfig = {
   schema_version: 1,
   proxy: {
@@ -522,6 +699,10 @@ export const DEFAULT_CONFIG: RedactedConfig = {
     codex: {
       ...DEFAULT_CODEX_CONFIG,
       enabled_models: [...DEFAULT_ENABLED_CODEX_MODELS],
+    },
+    ollama: {
+      ...DEFAULT_OLLAMA_CONFIG,
+      enabled_models: [...DEFAULT_ENABLED_OLLAMA_MODELS],
     },
   },
   launcher_auto_start: null,
@@ -607,6 +788,22 @@ function parseAccountPlanStatus(raw: unknown): AccountPlanStatus {
   return { mode, resolved };
 }
 
+function parseEnabledModelsArray(
+  raw: unknown,
+  fallback: ReadonlyArray<string>,
+): string[] | null {
+  if (raw === undefined) {
+    return [...fallback];
+  }
+  if (!Array.isArray(raw)) {
+    return null;
+  }
+  return raw
+    .filter((item): item is string => typeof item === "string")
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+}
+
 function parseRedactedCodexConfig(raw: unknown): RedactedCodexConfig | null {
   if (raw === undefined) {
     return {
@@ -636,17 +833,8 @@ function parseRedactedCodexConfig(raw: unknown): RedactedCodexConfig | null {
     return null;
   }
 
-  let enabledModels: string[];
-  if (Array.isArray(raw.enabled_models)) {
-    enabledModels = raw.enabled_models
-      .filter((item): item is string => typeof item === "string")
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
-  } else if (raw.enabled_models === undefined) {
-    enabledModels = [...DEFAULT_ENABLED_CODEX_MODELS];
-  } else {
-    return null;
-  }
+  const enabledModels = parseEnabledModelsArray(raw.enabled_models, DEFAULT_ENABLED_CODEX_MODELS);
+  if (enabledModels === null) return null;
 
   return {
     base_url: baseUrl,
@@ -660,6 +848,44 @@ function parseRedactedCodexConfig(raw: unknown): RedactedCodexConfig | null {
   };
 }
 
+function parseRedactedOllamaConfig(raw: unknown): RedactedOllamaConfig | null {
+  if (raw === undefined) {
+    return {
+      ...DEFAULT_OLLAMA_CONFIG,
+      enabled_models: [...DEFAULT_ENABLED_OLLAMA_MODELS],
+    };
+  }
+  if (!isRecord(raw)) return null;
+
+  const baseUrl = asString(raw.base_url);
+  const defaultModel = asString(raw.default_model);
+  const timeoutSecs = asNumber(raw.timeout_secs);
+  const apiKeyConfigured = asBoolean(raw.api_key_configured);
+  const apiKeyHint = asNullableString(raw.api_key_hint);
+
+  if (
+    baseUrl === null ||
+    defaultModel === null ||
+    timeoutSecs === null ||
+    apiKeyConfigured === null ||
+    apiKeyHint === undefined
+  ) {
+    return null;
+  }
+
+  const enabledModels = parseEnabledModelsArray(raw.enabled_models, DEFAULT_ENABLED_OLLAMA_MODELS);
+  if (enabledModels === null) return null;
+
+  return {
+    base_url: baseUrl,
+    default_model: defaultModel,
+    enabled_models: enabledModels,
+    timeout_secs: timeoutSecs,
+    api_key_configured: apiKeyConfigured,
+    api_key_hint: apiKeyHint,
+  };
+}
+
 function parseRedactedConfig(raw: unknown): RedactedConfig | null {
   if (!isRecord(raw) || !isRecord(raw.proxy) || !isRecord(raw.providers)) {
     return null;
@@ -669,6 +895,9 @@ function parseRedactedConfig(raw: unknown): RedactedConfig | null {
 
   const codex = parseRedactedCodexConfig(raw.providers.codex);
   if (codex === null) return null;
+
+  const ollama = parseRedactedOllamaConfig(raw.providers.ollama);
+  if (ollama === null) return null;
 
   const schemaVersion = asNumber(raw.schema_version) ?? 1;
   const host = asString(raw.proxy.host);
@@ -691,15 +920,8 @@ function parseRedactedConfig(raw: unknown): RedactedConfig | null {
     return null;
   }
 
-  let enabledModels: string[];
-  if (Array.isArray(geminiRaw.enabled_models)) {
-    enabledModels = geminiRaw.enabled_models
-      .filter((item): item is string => typeof item === "string")
-      .map((s) => s.trim())
-      .filter((s) => s.length > 0);
-  } else {
-    enabledModels = [...DEFAULT_ENABLED_MODELS];
-  }
+  const enabledModels = parseEnabledModelsArray(geminiRaw.enabled_models, DEFAULT_ENABLED_MODELS) ??
+    [...DEFAULT_ENABLED_MODELS];
 
   return {
     schema_version: schemaVersion,
@@ -714,6 +936,7 @@ function parseRedactedConfig(raw: unknown): RedactedConfig | null {
         api_key_hint: apiKeyHint,
       },
       codex,
+      ollama,
     },
     launcher_auto_start: asOptionalNullableBoolean(raw.launcher_auto_start),
     check_for_updates: asOptionalNullableBoolean(raw.check_for_updates),
@@ -971,6 +1194,107 @@ function parseCodexUsageLimits(raw: unknown): CodexUsageLimits | null {
   return fiveHour || weekly ? { five_hour: fiveHour, weekly } : null;
 }
 
+function parseOllamaLegacyWindow(raw: unknown): OllamaLegacyQuotaWindow | null {
+  if (!isRecord(raw)) return null;
+  const pct = asNumber(raw.remaining_percent);
+  if (pct === null) return null;
+  const resetsAt = asString(raw.resets_at)?.trim() || null;
+  return {
+    remaining_percent: Math.max(0, Math.min(100, pct)),
+    resets_at: resetsAt,
+  };
+}
+
+function parseOllamaIncludedUsd(raw: unknown): OllamaIncludedUsdBalance | null | undefined {
+  if (raw === undefined || raw === null) return null;
+  if (!isRecord(raw)) return undefined;
+  const balanceUsd = asNumber(raw.balance_usd);
+  const allowanceUsd = asNumber(raw.allowance_usd);
+  if (balanceUsd === null || balanceUsd < 0 || allowanceUsd === null || allowanceUsd < 0) {
+    return undefined;
+  }
+  const periodFrom = asString(raw.period_from)?.trim() || null;
+  const periodUntil = asString(raw.period_until)?.trim() || null;
+  return {
+    balance_usd: balanceUsd,
+    allowance_usd: allowanceUsd,
+    period_from: periodFrom,
+    period_until: periodUntil,
+  };
+}
+
+export function parseOllamaBalanceSnapshot(raw: unknown): OllamaBalanceSnapshot | null {
+  if (!isRecord(raw)) return null;
+  const included = parseOllamaIncludedUsd(raw.included);
+  if (included === undefined) return null;
+
+  let purchasedBalanceUsd: number | null = null;
+  if (raw.purchased_balance_usd !== undefined && raw.purchased_balance_usd !== null) {
+    const val = asNumber(raw.purchased_balance_usd);
+    if (val === null || val < 0) return null;
+    purchasedBalanceUsd = val;
+  }
+
+  const session = parseOllamaLegacyWindow(raw.session);
+  const weekly = parseOllamaLegacyWindow(raw.weekly);
+  const planTier = asString(raw.plan_tier)?.trim() || null;
+
+  if (
+    included === null &&
+    purchasedBalanceUsd === null &&
+    session === null &&
+    weekly === null
+  ) {
+    return null;
+  }
+
+  return {
+    included,
+    purchased_balance_usd: purchasedBalanceUsd,
+    session,
+    weekly,
+    plan_tier: planTier,
+  };
+}
+
+export function parseOllamaBalanceStatus(raw: unknown): OllamaBalanceStatus | null {
+  if (!isRecord(raw)) return null;
+
+  let snapshot: OllamaBalanceSnapshot | null = null;
+  if (raw.snapshot !== undefined && raw.snapshot !== null) {
+    snapshot = parseOllamaBalanceSnapshot(raw.snapshot);
+    if (snapshot === null) {
+      return null;
+    }
+  }
+
+  const fetchedAtMs = asOptionalNullableNumber(raw.fetched_at_ms);
+  const nextAllowedRaw = asNumber(raw.next_allowed_poll_at_ms);
+  const nextAllowedPollAtMs =
+    nextAllowedRaw !== null && nextAllowedRaw >= 0 ? nextAllowedRaw : 0;
+  const lastError = asString(raw.last_error)?.trim() || null;
+  const lastAttemptAtMs = asOptionalNullableNumber(raw.last_attempt_at_ms);
+  const refreshing = raw.refreshing === true;
+
+  if (
+    snapshot === null &&
+    !refreshing &&
+    lastError === null &&
+    nextAllowedPollAtMs === 0
+  ) {
+    return null;
+  }
+
+  return {
+    snapshot,
+    fetched_at_ms: fetchedAtMs,
+    next_allowed_poll_at_ms: nextAllowedPollAtMs,
+    last_error: lastError,
+    last_attempt_at_ms: lastAttemptAtMs,
+    refreshing,
+  };
+}
+
 const ANTIGRAVITY_WINDOW_ORDER: readonly AntigravityQuotaWindow[] = ["5h", "weekly"];
 
 function parseAntigravityQuotaBucket(raw: unknown): AntigravityQuotaBucket | null {
@@ -1039,6 +1363,10 @@ export function parseSettingsSnapshot(raw: unknown): SettingsSnapshot | null {
     raw.supported_codex_models,
     DEFAULT_CODEX_MODEL_PRESETS,
   );
+  const supportedOllamaModels = parseModelPresetsWithFallback(
+    raw.supported_ollama_models,
+    DEFAULT_OLLAMA_MODEL_PRESETS,
+  );
   let codexLoginPending = false;
   if (raw.codex_login_pending !== undefined) {
     const parsedPending = asBoolean(raw.codex_login_pending);
@@ -1065,9 +1393,13 @@ export function parseSettingsSnapshot(raw: unknown): SettingsSnapshot | null {
     launcher_integration: launcherIntegration,
     supported_models: supportedModels,
     supported_codex_models: supportedCodexModels,
+    supported_ollama_models: supportedOllamaModels,
     codex_login_pending: codexLoginPending,
     codex_usage_limits: config.providers.codex.authenticated && !codexLoginPending
       ? parseCodexUsageLimits(raw.codex_usage_limits)
+      : null,
+    ollama_balance: config.providers.ollama.api_key_configured
+      ? parseOllamaBalanceStatus(raw.ollama_balance)
       : null,
     antigravity_subscription: parseAntigravitySubscription(raw.antigravity_subscription),
     platform,
@@ -1429,13 +1761,20 @@ export function formatCaughtError(err: unknown): string {
   return "Request failed. Check the companion sidecar connection.";
 }
 
-export function validateApiKey(raw: string): string | null {
+export function validateApiKey(
+  raw: string,
+  provider: "gemini" | "ollama" = "gemini",
+): string | null {
   const trimmed = raw.trim();
   if (!trimmed) {
-    return "Paste a Google AI Studio API key first.";
+    return provider === "ollama"
+      ? "Paste an Ollama API key first."
+      : "Paste a Google AI Studio API key first.";
   }
   if (trimmed.toLowerCase() === PLACEHOLDER_API_KEY) {
-    return "Placeholder key cannot be saved. Paste a real Gemini API key.";
+    return provider === "ollama"
+      ? "Placeholder key cannot be saved. Paste a real Ollama API key."
+      : "Placeholder key cannot be saved. Paste a real Gemini API key.";
   }
   if (!/^[\x21-\x7e]+$/.test(trimmed)) {
     return "API key must contain printable ASCII characters with no spaces.";

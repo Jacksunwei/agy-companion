@@ -7,11 +7,14 @@ use companion_core::codex_quota::CodexQuotaStore;
 #[cfg(feature = "sqlite")]
 use companion_core::fs_safe::FileStamp;
 use companion_core::integration::{IntegrationOptions, IntegrationStatus};
+#[cfg(feature = "sqlite")]
+use companion_core::ollama_quota::OllamaQuotaStore;
 use companion_core::protocol::PROTOCOL_VERSION;
 use companion_core::{
     AuthStore, CloudCodeStatus, CodexCredentials, CodexRateLimitsSnapshot, Config, CoreError,
-    FileAuthStore, GeminiCredentials, HostPlatform, ProxyHealthSummary, StatsSnapshot,
-    curated_codex_model_presets, curated_model_presets,
+    FileAuthStore, GeminiCredentials, HostPlatform, OllamaCredentials, ProxyHealthSummary,
+    StatsSnapshot, curated_codex_model_presets, curated_model_presets,
+    curated_ollama_model_presets,
 };
 #[cfg(feature = "sqlite")]
 use companion_core::{CODEX_AUTH_FILENAME, inspect_auth_file_stamp};
@@ -21,7 +24,9 @@ use companion_providers::{
     CodexAuthManager, DEFAULT_PROBE_TIMEOUT, LoopbackProxyClient, evaluate_health,
 };
 
-use crate::types::{AccountPlanStatus, SettingsSnapshot, UiError, UiServerOptions};
+use crate::types::{
+    AccountPlanStatus, OllamaBalanceStatus, SettingsSnapshot, UiError, UiServerOptions,
+};
 use crate::ui_resource::{EMBEDDED_UI_HTML, load_ui_html_override, resolve_ui_html_override_path};
 
 pub const DEFAULT_PROBE_TIMEOUT_SECS: u64 = DEFAULT_PROBE_TIMEOUT.as_secs();
@@ -120,14 +125,23 @@ impl CompanionUiServer {
 
     pub(crate) async fn load_config_and_auth_blocking(
         &self,
-    ) -> Result<(Config, Option<GeminiCredentials>, LoadedCodexAuth), String> {
+    ) -> Result<
+        (
+            Config,
+            Option<GeminiCredentials>,
+            LoadedCodexAuth,
+            Option<OllamaCredentials>,
+        ),
+        String,
+    > {
         let config_path = self.config_path.clone();
         let auth_store = Arc::clone(&self.auth_store);
         tokio::task::spawn_blocking(move || {
             let cfg = Config::load_or_default(&config_path)?;
             let gemini_creds = auth_store.load_gemini()?;
             let codex_auth = LoadedCodexAuth::load(auth_store.as_ref())?;
-            Ok::<_, CoreError>((cfg, gemini_creds, codex_auth))
+            let ollama_creds = auth_store.load_ollama()?;
+            Ok::<_, CoreError>((cfg, gemini_creds, codex_auth, ollama_creds))
         })
         .await
         .map_err(|err| format!("config/auth load task failed: {err}"))?
@@ -237,11 +251,41 @@ impl CompanionUiServer {
         .flatten()
     }
 
+    #[cfg(feature = "sqlite")]
+    async fn read_ollama_balance(
+        &self,
+        cfg: &Config,
+        ollama_creds: Option<&OllamaCredentials>,
+    ) -> Option<OllamaBalanceStatus> {
+        let creds = ollama_creds?;
+        if creds.validate().is_err() {
+            return None;
+        }
+        let expected_key = creds.api_key.expose().to_string();
+        let cfg = cfg.clone();
+        let store = Arc::clone(&self.auth_store);
+        tokio::task::spawn_blocking(move || {
+            let current = store.load_ollama().ok().flatten()?;
+            if current.api_key.expose() != expected_key {
+                return None;
+            }
+            let cache = OllamaQuotaStore::new(cfg.effective_usage_dir().ok()?).ok()?;
+            let record = cache.read().ok().flatten()?;
+            let after = store.load_ollama().ok().flatten()?;
+            (after.api_key.expose() == expected_key)
+                .then(|| OllamaBalanceStatus::from_record(record, false))
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
     pub(crate) async fn build_snapshot_with_session(
         &self,
         cfg: &Config,
         gemini_creds: Option<&GeminiCredentials>,
         codex_auth: Option<&LoadedCodexAuth>,
+        ollama_creds: Option<&OllamaCredentials>,
         integration_override: Option<IntegrationStatus>,
         conversation_id: Option<&str>,
     ) -> SettingsSnapshot {
@@ -326,10 +370,14 @@ impl CompanionUiServer {
         };
         #[cfg(not(feature = "sqlite"))]
         let codex_usage_limits: Option<CodexRateLimitsSnapshot> = None;
+        #[cfg(feature = "sqlite")]
+        let ollama_balance = self.read_ollama_balance(cfg, ollama_creds).await;
+        #[cfg(not(feature = "sqlite"))]
+        let ollama_balance: Option<OllamaBalanceStatus> = None;
         let codex_creds = codex_auth.and_then(|auth| auth.credentials.as_ref());
 
         SettingsSnapshot {
-            config: cfg.redacted_with_auth(gemini_creds, codex_creds, None),
+            config: cfg.redacted_with_auth(gemini_creds, codex_creds, ollama_creds),
             binary_version,
             proxy,
             version_skew,
@@ -338,8 +386,10 @@ impl CompanionUiServer {
             cloudcode,
             supported_models: curated_model_presets(),
             supported_codex_models: curated_codex_model_presets(),
+            supported_ollama_models: curated_ollama_model_presets(),
             codex_login_pending,
             codex_usage_limits,
+            ollama_balance,
             platform: HostPlatform::current(),
             account_plan,
             proxy_rss_bytes,

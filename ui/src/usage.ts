@@ -18,6 +18,7 @@ import {
 import {
   DEFAULT_CODEX_MODEL_PRESETS,
   DEFAULT_MODEL_PRESETS,
+  DEFAULT_OLLAMA_MODEL_PRESETS,
   type AppState,
   type UsageBreakdownRow,
   type UsageGroup,
@@ -163,6 +164,7 @@ export function computeUsageSignature(state: AppState): string {
     state.usageSummary,
     state.snapshot?.supported_models ?? null,
     state.snapshot?.supported_codex_models ?? null,
+    state.snapshot?.supported_ollama_models ?? null,
   ]);
 }
 
@@ -260,6 +262,9 @@ export function buildUsageView(
     ...(state.snapshot && state.snapshot.supported_codex_models.length > 0
       ? state.snapshot.supported_codex_models
       : DEFAULT_CODEX_MODEL_PRESETS),
+    ...(state.snapshot && state.snapshot.supported_ollama_models.length > 0
+      ? state.snapshot.supported_ollama_models
+      : DEFAULT_OLLAMA_MODEL_PRESETS),
   ];
   const costs = estimateUsageSummaryCosts(summary);
   const totals = summary.totals;

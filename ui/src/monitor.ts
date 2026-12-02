@@ -23,6 +23,7 @@ import {
 import {
   DEFAULT_CODEX_MODEL_PRESETS,
   DEFAULT_MODEL_PRESETS,
+  DEFAULT_OLLAMA_MODEL_PRESETS,
   type AppState,
   type ModelSessionStats,
 } from "./types.ts";
@@ -194,6 +195,7 @@ export function computeMonitorSignature(state: AppState): string {
     snap?.launcher_integration?.hybrid_active === true,
     snap?.supported_models ?? null,
     snap?.supported_codex_models ?? null,
+    snap?.supported_ollama_models ?? null,
     stats
       ? {
           usage: stats.usage,
@@ -246,6 +248,9 @@ export function buildMonitorView(
     ...(snap && snap.supported_codex_models.length > 0
       ? snap.supported_codex_models
       : DEFAULT_CODEX_MODEL_PRESETS),
+    ...(snap && snap.supported_ollama_models.length > 0
+      ? snap.supported_ollama_models
+      : DEFAULT_OLLAMA_MODEL_PRESETS),
   ];
   const recentCalls = stats?.recent_calls ?? [];
   const byModel = stats?.by_model ?? [];

@@ -12,8 +12,9 @@ use axum::routing::{get, post};
 use companion_core::{AuthStore, CheckTrigger, Config, InstallChannel, UsageRange};
 use companion_providers::{CodexAuthManager, LsClient};
 use companion_ui::{
-    AntigravitySubscription, CompanionUiServer, GetUsageArgs, SaveSettingsArgs, SettingsSnapshot,
-    TestConnectionArgs, UiServerOptions, UpdateLifecycleState, UpdateStatusSnapshot,
+    AntigravitySubscription, CompanionUiServer, GetUsageArgs, OllamaBalanceStatus,
+    SaveSettingsArgs, SettingsSnapshot, TestConnectionArgs, TestConnectionProvider,
+    UiServerOptions, UpdateLifecycleState, UpdateStatusSnapshot,
 };
 use http::{HeaderMap, HeaderValue, StatusCode, header};
 use serde::Deserialize;
@@ -54,7 +55,115 @@ struct SidecarUiState {
     token: Option<Arc<String>>,
     ls_collector: Option<LsCollectorHandle>,
     antigravity_subscription: Option<Arc<AntigravitySubscriptionCache>>,
+    ollama_balance: Arc<OllamaBalanceCache>,
     update_manager: Option<Arc<UpdateManager>>,
+}
+
+struct OllamaBalanceCache {
+    ui: Arc<CompanionUiServer>,
+    single_flight: Arc<tokio::sync::Mutex<()>>,
+    state: std::sync::Mutex<OllamaBalanceCacheState>,
+}
+
+#[derive(Default)]
+struct OllamaBalanceCacheState {
+    generation: u64,
+    refreshing: bool,
+    in_flight: Option<tokio::task::AbortHandle>,
+}
+
+struct RefreshResetGuard {
+    cache: Arc<OllamaBalanceCache>,
+    generation: u64,
+}
+
+impl Drop for RefreshResetGuard {
+    fn drop(&mut self) {
+        let mut state = self.cache.lock_state();
+        if state.generation == self.generation {
+            state.refreshing = false;
+            state.in_flight = None;
+        }
+    }
+}
+
+fn current_epoch_ms() -> u64 {
+    u64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+    )
+    .unwrap_or(u64::MAX)
+}
+
+impl OllamaBalanceCache {
+    fn new(ui: Arc<CompanionUiServer>) -> Self {
+        Self {
+            ui,
+            single_flight: Arc::new(tokio::sync::Mutex::new(())),
+            state: std::sync::Mutex::new(OllamaBalanceCacheState::default()),
+        }
+    }
+
+    fn lock_state(&self) -> std::sync::MutexGuard<'_, OllamaBalanceCacheState> {
+        self.state
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn invalidate(&self) {
+        let mut state = self.lock_state();
+        state.generation = state.generation.wrapping_add(1);
+        state.refreshing = false;
+        if let Some(handle) = state.in_flight.take() {
+            handle.abort();
+        }
+    }
+
+    fn overlay(self: &Arc<Self>, snapshot: &mut SettingsSnapshot) {
+        if !snapshot.config.providers.ollama.api_key_configured {
+            snapshot.ollama_balance = None;
+            return;
+        }
+        let now_ms = current_epoch_ms();
+        let due = match snapshot.ollama_balance.as_ref() {
+            Some(status) => now_ms >= status.next_allowed_poll_at_ms,
+            None => true,
+        };
+
+        let mut state = self.lock_state();
+        if !state.refreshing && due {
+            state.refreshing = true;
+            let generation = state.generation;
+            let cache = Arc::clone(self);
+            let handle = tokio::spawn(async move {
+                let _guard = RefreshResetGuard {
+                    cache: Arc::clone(&cache),
+                    generation,
+                };
+                let _flight = cache.single_flight.lock().await;
+                let still_current = cache.lock_state().generation == generation;
+                if !still_current {
+                    return;
+                }
+                cache.ui.poll_ollama_balance_if_due().await;
+            });
+            state.in_flight = Some(handle.abort_handle());
+        }
+
+        if state.refreshing {
+            match snapshot.ollama_balance.as_mut() {
+                Some(bal) => bal.refreshing = true,
+                None => {
+                    snapshot.ollama_balance = Some(OllamaBalanceStatus {
+                        refreshing: true,
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+    }
 }
 
 /// Panel polls `get_settings` every few seconds; quota buckets move on 5h/weekly windows,
@@ -168,6 +277,16 @@ async fn apply_ls_telemetry_overlay(
     } else {
         snapshot.ls_telemetry_active = false;
     }
+    snapshot
+}
+
+async fn apply_sidecar_overlays(
+    state: &SidecarUiState,
+    snapshot: SettingsSnapshot,
+    conversation_id: Option<&str>,
+) -> SettingsSnapshot {
+    let mut snapshot = apply_ls_telemetry_overlay(state, snapshot, conversation_id).await;
+    state.ollama_balance.overlay(&mut snapshot);
     snapshot
 }
 
@@ -377,7 +496,7 @@ async fn get_settings_handler(
     {
         Ok(snapshot) => {
             let overlaid =
-                apply_ls_telemetry_overlay(&state, snapshot, args.conversation_id.as_deref()).await;
+                apply_sidecar_overlays(&state, snapshot, args.conversation_id.as_deref()).await;
             api_ok(&overlaid)
         }
         Err(msg) => api_error(StatusCode::BAD_REQUEST, msg),
@@ -416,12 +535,20 @@ async fn save_settings_handler(
         Err(msg) => return api_error(StatusCode::BAD_REQUEST, msg),
     };
     let check_for_updates = settings.check_for_updates;
+    let ollama_mutated = settings
+        .providers
+        .as_ref()
+        .and_then(|p| p.ollama.as_ref())
+        .is_some_and(|o| o.api_key.is_some() || o.base_url.is_some());
     match state
         .ui
         .save_settings_snapshot(settings, conversation_id.as_deref())
         .await
     {
         Ok(mut snapshot) => {
+            if ollama_mutated {
+                state.ollama_balance.invalidate();
+            }
             // Notify UpdateManager only after config.json persisted cleanly so rejected saves
             // never mutate in-memory state and re-enabled background checks never race stale disk.
             if let (Some(enabled), Some(manager)) =
@@ -433,7 +560,7 @@ async fn save_settings_handler(
                 }
             }
             let overlaid =
-                apply_ls_telemetry_overlay(&state, snapshot, conversation_id.as_deref()).await;
+                apply_sidecar_overlays(&state, snapshot, conversation_id.as_deref()).await;
             api_ok(&overlaid)
         }
         Err(msg) => api_error(StatusCode::BAD_REQUEST, msg),
@@ -458,6 +585,9 @@ async fn test_connection_handler(
             }
         }
     };
+    if args.provider == TestConnectionProvider::Ollama {
+        state.ollama_balance.invalidate();
+    }
     match state.ui.test_connection_payload(args.provider).await {
         Ok(payload) => api_ok(&payload),
         Err(msg) => api_error(StatusCode::BAD_REQUEST, msg),
@@ -508,7 +638,7 @@ async fn cancel_codex_login_handler(
     {
         Ok(snapshot) => {
             let overlaid =
-                apply_ls_telemetry_overlay(&state, snapshot, args.conversation_id.as_deref()).await;
+                apply_sidecar_overlays(&state, snapshot, args.conversation_id.as_deref()).await;
             api_ok(&overlaid)
         }
         Err(msg) => api_error(StatusCode::BAD_REQUEST, msg),
@@ -534,7 +664,7 @@ async fn complete_codex_login_handler(
     {
         Ok(snapshot) => {
             let overlaid =
-                apply_ls_telemetry_overlay(&state, snapshot, args.conversation_id.as_deref()).await;
+                apply_sidecar_overlays(&state, snapshot, args.conversation_id.as_deref()).await;
             api_ok(&overlaid)
         }
         Err(msg) => api_error(StatusCode::BAD_REQUEST, msg),
@@ -566,7 +696,7 @@ async fn disconnect_codex_handler(
     {
         Ok(snapshot) => {
             let overlaid =
-                apply_ls_telemetry_overlay(&state, snapshot, args.conversation_id.as_deref()).await;
+                apply_sidecar_overlays(&state, snapshot, args.conversation_id.as_deref()).await;
             api_ok(&overlaid)
         }
         Err(msg) => api_error(StatusCode::BAD_REQUEST, msg),
@@ -592,7 +722,7 @@ async fn set_launcher_integration_handler(
     {
         Ok(snapshot) => {
             let overlaid =
-                apply_ls_telemetry_overlay(&state, snapshot, args.conversation_id.as_deref()).await;
+                apply_sidecar_overlays(&state, snapshot, args.conversation_id.as_deref()).await;
             api_ok(&overlaid)
         }
         Err(msg) => api_error(StatusCode::BAD_REQUEST, msg),
@@ -685,12 +815,14 @@ pub fn build_sidecar_ui_router_with_ls_and_update(
     ls_collector: Option<LsCollectorHandle>,
     update_manager: Option<Arc<UpdateManager>>,
 ) -> Router {
+    let ollama_balance = Arc::new(OllamaBalanceCache::new(Arc::clone(&ui)));
     let state = SidecarUiState {
         ui,
         token: token.map(Arc::new),
         antigravity_subscription: ls_collector
             .as_ref()
             .map(|c| Arc::new(AntigravitySubscriptionCache::new(c.ls_client().clone()))),
+        ollama_balance,
         ls_collector,
         update_manager,
     };
@@ -2605,5 +2737,600 @@ mod tests {
         let _ = bg_tx.send(true);
         bg_handle.abort();
         server.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sidecar_ui_ollama_balance_nonblocking_single_flight_and_stale_while_revalidate() {
+        use std::num::NonZeroU16;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use companion_core::ollama_quota::OllamaQuotaStore;
+        use companion_core::{
+            AuthStore, FileAuthStore, OllamaBalanceSnapshot, OllamaCredentials,
+            OllamaIncludedUsdBalance,
+        };
+
+        let tmp = TempDir::new().expect("tmp");
+        let cfg_path = tmp.path().join("config.json");
+        let usage_dir = tmp.path().join("usage");
+
+        let closed_port = {
+            let l = TcpListener::bind("127.0.0.1:0").await.expect("bind closed");
+            l.local_addr().expect("closed addr").port()
+        };
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let started = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        let amount = Arc::new(std::sync::Mutex::new(15.0_f64));
+
+        let hits_c = Arc::clone(&hits);
+        let started_c = Arc::clone(&started);
+        let release_c = Arc::clone(&release);
+        let amount_c = Arc::clone(&amount);
+
+        let mock_router = Router::new().route(
+            "/api/balance",
+            get(move || {
+                let hits = Arc::clone(&hits_c);
+                let started = Arc::clone(&started_c);
+                let release = Arc::clone(&release_c);
+                let amount = Arc::clone(&amount_c);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    started.notify_waiters();
+                    release.notified().await;
+                    let bal = *amount.lock().unwrap();
+                    axum::Json(serde_json::json!({
+                        "plan": "pro",
+                        "included": { "balance_usd": bal, "allowance_usd": 20.0 }
+                    }))
+                }
+            }),
+        );
+        let mock_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+        let mock_port = mock_listener.local_addr().expect("mock addr").port();
+        let mock_srv = tokio::spawn(async move {
+            let _ = axum::serve(mock_listener, mock_router).await;
+        });
+        tokio::task::yield_now().await;
+
+        let mut cfg = Config::default();
+        cfg.proxy.port = NonZeroU16::new(closed_port).expect("non-zero");
+        cfg.usage_dir = Some(usage_dir.clone());
+        cfg.providers.ollama.base_url = format!("http://127.0.0.1:{mock_port}");
+        cfg.save_secure(&cfg_path).expect("save cfg");
+
+        let ui = isolated_ui_server(&tmp);
+        let router = build_sidecar_ui_router(ui, Some("tok-ollama-1".to_string()));
+        let ui_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ui");
+        let ui_addr = ui_listener.local_addr().expect("ui addr");
+        let ui_srv = tokio::spawn(async move {
+            let _ = axum::serve(ui_listener, router).await;
+        });
+        let client = reqwest::Client::builder().no_proxy().build().expect("http");
+
+        let get_snap = || async {
+            let resp = tokio::time::timeout(
+                Duration::from_secs(1),
+                client
+                    .post(format!("http://{ui_addr}/_api/get_settings"))
+                    .header(SIDECAR_TOKEN_HEADER, "tok-ollama-1")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body("{}")
+                    .send(),
+            )
+            .await
+            .expect("get_settings must not block on Ollama /api/balance")
+            .expect("get_settings resp");
+            assert_eq!(resp.status(), StatusCode::OK);
+            resp.json::<SettingsSnapshot>().await.expect("snapshot")
+        };
+
+        // 1. Unauthenticated: omits ollama_balance and makes 0 HTTP calls.
+        let unauth_snap = get_snap().await;
+        assert!(unauth_snap.ollama_balance.is_none());
+        assert_eq!(hits.load(Ordering::SeqCst), 0);
+
+        // 2. Cold authenticated: concurrent calls return immediately with refreshing=true, snapshot=None,
+        //    and single-flight hits /api/balance exactly once.
+        let auth_store = FileAuthStore::for_config_path(&cfg_path).expect("auth store");
+        auth_store
+            .save_ollama(&OllamaCredentials::parse("ol_sidecar_test_1111").unwrap())
+            .expect("save ollama");
+
+        let (s1, s2) = tokio::join!(get_snap(), get_snap());
+        assert!(
+            s1.ollama_balance
+                .as_ref()
+                .is_some_and(|b| b.refreshing && b.snapshot.is_none())
+        );
+        assert!(
+            s2.ollama_balance
+                .as_ref()
+                .is_some_and(|b| b.refreshing && b.snapshot.is_none())
+        );
+        tokio::time::timeout(Duration::from_secs(2), started.notified())
+            .await
+            .expect("background fetch started");
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        release.notify_waiters();
+        let mut settled = None;
+        for _ in 0..100 {
+            let s = get_snap().await;
+            if let Some(ref bal) = s.ollama_balance
+                && !bal.refreshing
+                && bal.snapshot.is_some()
+            {
+                settled = Some(bal.clone());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let settled = settled.expect("cold balance settled");
+        assert_eq!(
+            settled
+                .snapshot
+                .as_ref()
+                .unwrap()
+                .included
+                .as_ref()
+                .unwrap()
+                .balance_usd,
+            15.0
+        );
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Subsequent poll within 120s TTL makes 0 new HTTP calls.
+        let cached = get_snap().await;
+        assert!(!cached.ollama_balance.unwrap().refreshing);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // 3. Stale while revalidating: seed expired next_allowed_poll_at_ms -> returns stale snapshot
+        //    immediately with refreshing=true while gated, then updates on release.
+        let now_ms = u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap();
+        let store = OllamaQuotaStore::new(&usage_dir).expect("store");
+        store
+            .record_success(
+                &OllamaBalanceSnapshot {
+                    included: Some(OllamaIncludedUsdBalance {
+                        balance_usd: 11.0,
+                        allowance_usd: 20.0,
+                        period_from: None,
+                        period_until: None,
+                    }),
+                    ..Default::default()
+                },
+                now_ms,
+                now_ms.saturating_sub(1_000),
+            )
+            .expect("seed expired");
+
+        *amount.lock().unwrap() = 8.5;
+        let stale_snap = get_snap().await;
+        let stale_bal = stale_snap.ollama_balance.expect("stale bal");
+        assert!(stale_bal.refreshing);
+        assert_eq!(
+            stale_bal
+                .snapshot
+                .as_ref()
+                .unwrap()
+                .included
+                .as_ref()
+                .unwrap()
+                .balance_usd,
+            11.0
+        );
+        tokio::time::timeout(Duration::from_secs(2), started.notified())
+            .await
+            .expect("stale refresh started");
+        assert_eq!(hits.load(Ordering::SeqCst), 2);
+
+        release.notify_waiters();
+        let mut refreshed = None;
+        for _ in 0..100 {
+            let s = get_snap().await;
+            if let Some(ref bal) = s.ollama_balance
+                && !bal.refreshing
+                && bal
+                    .snapshot
+                    .as_ref()
+                    .and_then(|x| x.included.as_ref())
+                    .map(|i| i.balance_usd)
+                    == Some(8.5)
+            {
+                refreshed = Some(bal.clone());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(refreshed.is_some());
+
+        ui_srv.abort();
+        mock_srv.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sidecar_ui_ollama_balance_respects_429_cooldown_across_restarts_and_preserves_stale() {
+        use std::num::NonZeroU16;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use axum::response::IntoResponse;
+        use companion_core::ollama_quota::OllamaQuotaStore;
+        use companion_core::{
+            AuthStore, FileAuthStore, OllamaBalanceSnapshot, OllamaCredentials,
+            OllamaIncludedUsdBalance,
+        };
+
+        let tmp = TempDir::new().expect("tmp");
+        let cfg_path = tmp.path().join("config.json");
+        let usage_dir = tmp.path().join("usage");
+
+        let closed_port = {
+            let l = TcpListener::bind("127.0.0.1:0").await.expect("bind closed");
+            l.local_addr().expect("closed addr").port()
+        };
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_c = Arc::clone(&hits);
+        let mock_router = Router::new().route(
+            "/api/balance",
+            get(move || {
+                let hits = Arc::clone(&hits_c);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    let mut resp = (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        r#"{"error":"too many requests"}"#,
+                    )
+                        .into_response();
+                    resp.headers_mut()
+                        .insert(header::RETRY_AFTER, HeaderValue::from_static("300"));
+                    resp
+                }
+            }),
+        );
+        let mock_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+        let mock_port = mock_listener.local_addr().expect("mock addr").port();
+        let mock_srv = tokio::spawn(async move {
+            let _ = axum::serve(mock_listener, mock_router).await;
+        });
+        tokio::task::yield_now().await;
+
+        let mut cfg = Config::default();
+        cfg.proxy.port = NonZeroU16::new(closed_port).expect("non-zero");
+        cfg.usage_dir = Some(usage_dir.clone());
+        cfg.providers.ollama.base_url = format!("http://127.0.0.1:{mock_port}");
+        cfg.save_secure(&cfg_path).expect("save cfg");
+
+        let auth_store = FileAuthStore::for_config_path(&cfg_path).expect("auth store");
+        auth_store
+            .save_ollama(&OllamaCredentials::parse("ol_sidecar_429_test_1111").unwrap())
+            .expect("save ollama");
+
+        let now_ms = u64::try_from(
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_millis(),
+        )
+        .unwrap();
+        OllamaQuotaStore::new(&usage_dir)
+            .expect("store")
+            .record_success(
+                &OllamaBalanceSnapshot {
+                    included: Some(OllamaIncludedUsdBalance {
+                        balance_usd: 14.0,
+                        allowance_usd: 20.0,
+                        period_from: None,
+                        period_until: None,
+                    }),
+                    ..Default::default()
+                },
+                now_ms.saturating_sub(300_000),
+                now_ms.saturating_sub(1_000),
+            )
+            .expect("seed");
+
+        let ui1 = isolated_ui_server(&tmp);
+        let router1 = build_sidecar_ui_router(ui1, Some("tok-429".to_string()));
+        let l1 = TcpListener::bind("127.0.0.1:0").await.expect("bind ui1");
+        let addr1 = l1.local_addr().expect("addr1");
+        let srv1 = tokio::spawn(async move {
+            let _ = axum::serve(l1, router1).await;
+        });
+        let client = reqwest::Client::builder().no_proxy().build().expect("http");
+
+        // Trigger background 429 refresh and wait until settled.
+        let mut after_429 = None;
+        for _ in 0..100 {
+            let resp = client
+                .post(format!("http://{addr1}/_api/get_settings"))
+                .header(SIDECAR_TOKEN_HEADER, "tok-429")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body("{}")
+                .send()
+                .await
+                .expect("get_settings 1");
+            let snap: SettingsSnapshot = resp.json().await.expect("snap 1");
+            if let Some(ref bal) = snap.ollama_balance
+                && !bal.refreshing
+                && bal.last_error.is_some()
+            {
+                after_429 = Some(bal.clone());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let after_429 = after_429.expect("429 settled");
+        assert_eq!(
+            after_429
+                .snapshot
+                .as_ref()
+                .unwrap()
+                .included
+                .as_ref()
+                .unwrap()
+                .balance_usd,
+            14.0
+        );
+        assert!(after_429.next_allowed_poll_at_ms >= now_ms + 290_000);
+        assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+        // Simulate sidecar restart with a brand-new router on the same config & usage_dir.
+        srv1.abort();
+        let ui2 = isolated_ui_server(&tmp);
+        let router2 = build_sidecar_ui_router(ui2, Some("tok-429-b".to_string()));
+        let l2 = TcpListener::bind("127.0.0.1:0").await.expect("bind ui2");
+        let addr2 = l2.local_addr().expect("addr2");
+        let srv2 = tokio::spawn(async move {
+            let _ = axum::serve(l2, router2).await;
+        });
+
+        let restarted: SettingsSnapshot = client
+            .post(format!("http://{addr2}/_api/get_settings"))
+            .header(SIDECAR_TOKEN_HEADER, "tok-429-b")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body("{}")
+            .send()
+            .await
+            .expect("get_settings 2")
+            .json()
+            .await
+            .expect("snap 2");
+        let bal2 = restarted
+            .ollama_balance
+            .expect("persisted stale after restart");
+        assert!(!bal2.refreshing);
+        assert_eq!(
+            bal2.snapshot
+                .as_ref()
+                .unwrap()
+                .included
+                .as_ref()
+                .unwrap()
+                .balance_usd,
+            14.0
+        );
+        assert!(bal2.last_error.is_some());
+        assert_eq!(
+            hits.load(Ordering::SeqCst),
+            1,
+            "must not re-poll during persisted 429 cooldown"
+        );
+
+        srv2.abort();
+        mock_srv.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sidecar_ui_ollama_balance_invalidates_and_refreshes_on_key_replace_clear_and_test() {
+        use std::num::NonZeroU16;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use companion_core::ollama_quota::OllamaQuotaStore;
+        use companion_core::{AuthStore, FileAuthStore, OllamaCredentials};
+
+        let tmp = TempDir::new().expect("tmp");
+        let cfg_path = tmp.path().join("config.json");
+        let usage_dir = tmp.path().join("usage");
+
+        let closed_port = {
+            let l = TcpListener::bind("127.0.0.1:0").await.expect("bind closed");
+            l.local_addr().expect("closed addr").port()
+        };
+
+        let hits = Arc::new(AtomicUsize::new(0));
+        let alpha_started = Arc::new(tokio::sync::Notify::new());
+        let alpha_release = Arc::new(tokio::sync::Notify::new());
+
+        let hits_c = Arc::clone(&hits);
+        let alpha_started_c = Arc::clone(&alpha_started);
+        let alpha_release_c = Arc::clone(&alpha_release);
+
+        let mock_router = Router::new().route(
+            "/api/balance",
+            get(move |headers: HeaderMap| {
+                let hits = Arc::clone(&hits_c);
+                let alpha_started = Arc::clone(&alpha_started_c);
+                let alpha_release = Arc::clone(&alpha_release_c);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    let auth = headers
+                        .get(header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("")
+                        .to_string();
+                    if auth == "Bearer ol_alpha_race_key_1111" {
+                        alpha_started.notify_waiters();
+                        alpha_release.notified().await;
+                        axum::Json(serde_json::json!({
+                            "included": { "balance_usd": 99.0, "allowance_usd": 100.0 }
+                        }))
+                    } else {
+                        axum::Json(serde_json::json!({
+                            "included": { "balance_usd": 7.5, "allowance_usd": 20.0 }
+                        }))
+                    }
+                }
+            }),
+        );
+        let mock_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind mock");
+        let mock_port = mock_listener.local_addr().expect("mock addr").port();
+        let mock_srv = tokio::spawn(async move {
+            let _ = axum::serve(mock_listener, mock_router).await;
+        });
+        tokio::task::yield_now().await;
+
+        let mut cfg = Config::default();
+        cfg.proxy.port = NonZeroU16::new(closed_port).expect("non-zero");
+        cfg.usage_dir = Some(usage_dir.clone());
+        cfg.providers.ollama.base_url = format!("http://127.0.0.1:{mock_port}");
+        cfg.save_secure(&cfg_path).expect("save cfg");
+
+        let auth_store = FileAuthStore::for_config_path(&cfg_path).expect("auth store");
+        auth_store
+            .save_ollama(&OllamaCredentials::parse("ol_alpha_race_key_1111").unwrap())
+            .expect("save alpha");
+
+        let ui = isolated_ui_server(&tmp);
+        let token = "tok-race";
+        let router = build_sidecar_ui_router(ui, Some(token.to_string()));
+        let ui_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ui");
+        let ui_addr = ui_listener.local_addr().expect("ui addr");
+        let ui_srv = tokio::spawn(async move {
+            let _ = axum::serve(ui_listener, router).await;
+        });
+        let client = reqwest::Client::builder().no_proxy().build().expect("http");
+
+        // 1. Trigger in-flight KeyA poll.
+        let s1: SettingsSnapshot = client
+            .post(format!("http://{ui_addr}/_api/get_settings"))
+            .header(SIDECAR_TOKEN_HEADER, token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body("{}")
+            .send()
+            .await
+            .expect("s1")
+            .json()
+            .await
+            .expect("s1 json");
+        assert!(s1.ollama_balance.unwrap().refreshing);
+        tokio::time::timeout(Duration::from_secs(2), alpha_started.notified())
+            .await
+            .expect("alpha started");
+
+        // 2. Replace KeyA -> KeyB via /_api/save_settings while Alpha is parked on Notify.
+        let replaced: SettingsSnapshot = client
+            .post(format!("http://{ui_addr}/_api/save_settings"))
+            .header(SIDECAR_TOKEN_HEADER, token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(r#"{"providers":{"ollama":{"api_key":{"set":"ol_beta_fresh_key_2222"}}}}"#)
+            .send()
+            .await
+            .expect("replace")
+            .json()
+            .await
+            .expect("replace json");
+        assert!(replaced.config.providers.ollama.api_key_configured);
+
+        // Release Alpha; verify Alpha's $99 balance never lands and Beta's $7.50 settles cleanly.
+        alpha_release.notify_waiters();
+        let mut beta_bal = None;
+        for _ in 0..100 {
+            let s: SettingsSnapshot = client
+                .post(format!("http://{ui_addr}/_api/get_settings"))
+                .header(SIDECAR_TOKEN_HEADER, token)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body("{}")
+                .send()
+                .await
+                .expect("poll beta")
+                .json()
+                .await
+                .expect("poll beta json");
+            if let Some(ref b) = s.ollama_balance
+                && !b.refreshing
+                && b.snapshot.is_some()
+            {
+                beta_bal = Some(b.clone());
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let beta_bal = beta_bal.expect("beta settled");
+        assert_eq!(
+            beta_bal
+                .snapshot
+                .as_ref()
+                .unwrap()
+                .included
+                .as_ref()
+                .unwrap()
+                .balance_usd,
+            7.5
+        );
+
+        // 3. Rejected /_api/save_settings does NOT clear or invalidate cached balance.
+        let bad_save = client
+            .post(format!("http://{ui_addr}/_api/save_settings"))
+            .header(SIDECAR_TOKEN_HEADER, token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(r#"{"providers":{"ollama":{"base_url":"http://evil.example.com"}}}"#)
+            .send()
+            .await
+            .expect("bad save");
+        assert_eq!(bad_save.status(), StatusCode::BAD_REQUEST);
+        assert!(
+            OllamaQuotaStore::new(&usage_dir)
+                .unwrap()
+                .read()
+                .unwrap()
+                .is_some()
+        );
+
+        // 4. /_api/test_connection {"provider":"ollama"} succeeds and updates DB cleanly.
+        let test_resp = client
+            .post(format!("http://{ui_addr}/_api/test_connection"))
+            .header(SIDECAR_TOKEN_HEADER, token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(r#"{"provider":"ollama"}"#)
+            .send()
+            .await
+            .expect("test conn");
+        assert_eq!(test_resp.status(), StatusCode::OK);
+        let test_json: serde_json::Value = test_resp.json().await.expect("test json");
+        assert_eq!(test_json["ok"], true);
+
+        // 5. Clear key via /_api/save_settings removes ollama_balance and clears ollama-quota.db.
+        let cleared: SettingsSnapshot = client
+            .post(format!("http://{ui_addr}/_api/save_settings"))
+            .header(SIDECAR_TOKEN_HEADER, token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(r#"{"providers":{"ollama":{"api_key":"clear"}}}"#)
+            .send()
+            .await
+            .expect("clear")
+            .json()
+            .await
+            .expect("clear json");
+        assert!(cleared.ollama_balance.is_none());
+        assert!(
+            OllamaQuotaStore::new(&usage_dir)
+                .unwrap()
+                .read()
+                .unwrap()
+                .is_none()
+        );
+
+        ui_srv.abort();
+        mock_srv.abort();
     }
 }
