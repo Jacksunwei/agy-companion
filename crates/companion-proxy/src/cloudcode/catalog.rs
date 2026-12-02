@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 
 use super::slots::{
     ThinkingVariant, assign_deterministic_placeholder_enums, available_placeholder_slots,
-    collect_used_model_enums, ollama_variants_for_model,
+    collect_used_model_enums, ollama_default_thinking_suffix, ollama_variants_for_model,
     select_all_provider_models_for_available_slots, variants_for_model,
 };
 
@@ -216,8 +216,13 @@ fn build_injected_codex_variant_details(
     );
     details_map.insert("maxTokens".to_string(), json!(max_tokens));
     details_map.insert("maxOutputTokens".to_string(), json!(max_output_tokens));
-    details_map.insert("supportsThinking".to_string(), json!(true));
-    details_map.insert("thinkingLevel".to_string(), json!(variant.thinking_level));
+    details_map.insert(
+        "supportsThinking".to_string(),
+        json!(variant.supports_thinking),
+    );
+    if let Some(level) = variant.thinking_level {
+        details_map.insert("thinkingLevel".to_string(), json!(level));
+    }
     details_map.insert("supportsThoughtCirculation".to_string(), json!(true));
     details_map.insert("supportsImages".to_string(), json!(true));
     details_map.insert("supportsVideo".to_string(), json!(false));
@@ -295,8 +300,10 @@ fn build_injected_ollama_variant_details(
         || compute_compaction_window(max_tokens, max_output_tokens),
         |m| m.compaction_window,
     );
-    let supports_thinking =
-        variant.is_some() || curated.is_some_and(|m| m.thinking != OllamaThinkingSupport::None);
+    let supports_thinking = variant.map_or_else(
+        || curated.is_some_and(|m| m.thinking != OllamaThinkingSupport::None),
+        |v| v.supports_thinking,
+    );
     let supports_images = curated.is_some_and(|m| m.supports_vision);
     let display_base = ollama_picker_display_name(&pretty_ollama_model_name(raw_id));
     let display_name = match variant {
@@ -314,8 +321,8 @@ fn build_injected_ollama_variant_details(
     details_map.insert("maxTokens".to_string(), json!(max_tokens));
     details_map.insert("maxOutputTokens".to_string(), json!(max_output_tokens));
     details_map.insert("supportsThinking".to_string(), json!(supports_thinking));
-    if let Some(v) = variant {
-        details_map.insert("thinkingLevel".to_string(), json!(v.thinking_level));
+    if let Some(level) = variant.and_then(|v| v.thinking_level) {
+        details_map.insert("thinkingLevel".to_string(), json!(level));
     }
     if supports_thinking {
         details_map.insert("supportsThoughtCirculation".to_string(), json!(true));
@@ -475,8 +482,13 @@ fn build_injected_variant_details(
         "modelUrl".to_string(),
         json!(format!("gemini-api://{raw_id}")),
     );
-    details_map.insert("supportsThinking".to_string(), json!(true));
-    details_map.insert("thinkingLevel".to_string(), json!(variant.thinking_level));
+    details_map.insert(
+        "supportsThinking".to_string(),
+        json!(variant.supports_thinking),
+    );
+    if let Some(level) = variant.thinking_level {
+        details_map.insert("thinkingLevel".to_string(), json!(level));
+    }
     details_map.insert("supportsImages".to_string(), json!(true));
     details_map.insert("supportsVideo".to_string(), json!(true));
     details_map.insert("supportsPdf".to_string(), json!(true));
@@ -609,7 +621,7 @@ pub fn merge_available_models_multi_provider(
 
 /// Merge proxy-backed Gemini, OpenAI Codex, and/or Ollama Cloud models into an upstream Cloud Code
 /// `FetchAvailableModelsResponse` JSON payload with collision-free placeholder slots
-/// (`M334..=M350` Gemini, `M351..=M364` Codex, `M365..=M392` curated Ollama / `M393..=M399` dynamic Ollama).
+/// (`M334..=M350` Gemini, `M351..=M364` Codex, `M365..=M395` curated Ollama / `M396..=M399` dynamic Ollama).
 pub fn merge_available_models_all_providers(
     upstream_body: &[u8],
     gemini_models: &[String],
@@ -792,13 +804,16 @@ pub fn merge_available_models_all_providers(
         }
 
         if !level_entries.is_empty() {
-            injected_groups.push((
-                base_id,
-                json!({
-                    "displayName": display_base,
-                    "supportedThinkingLevels": level_entries
-                }),
-            ));
+            let mut group_obj = Map::new();
+            group_obj.insert("displayName".to_string(), json!(display_base));
+            group_obj.insert(
+                "supportedThinkingLevels".to_string(),
+                Value::Array(level_entries),
+            );
+            if let Some(default_suffix) = ollama_default_thinking_suffix(raw_id) {
+                group_obj.insert("defaultThinkingSuffix".to_string(), json!(default_suffix));
+            }
+            injected_groups.push((base_id, Value::Object(group_obj)));
         }
     }
 

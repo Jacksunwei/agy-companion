@@ -2188,6 +2188,19 @@ mod tests {
                 explicit_off["think"], false,
                 "{model} with includeThoughts:false + thinkingBudget:0 must emit think:false"
             );
+
+            let level_off = translate_gemini_to_ollama_request(
+                model,
+                req(json!({ "thinkingLevel": "OFF" }))
+                    .to_string()
+                    .as_bytes(),
+                true,
+            )
+            .unwrap();
+            assert_eq!(
+                level_off["think"], false,
+                "{model} with thinkingLevel:OFF must emit think:false"
+            );
         }
 
         // 3. None models omit think even when thinkingLevel/includeThoughts are sent.

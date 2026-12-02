@@ -71,7 +71,14 @@ def _sample_catalog() -> dict[str, Any]:
                 ],
             }
         ],
-        "groupedModels": {},
+        "groupedModels": {
+            "gemini-4-carbon": {
+                "displayName": "Gemini 4 Carbon",
+                "supportedThinkingLevels": [
+                    {"thinkingSuffix": "high", "thinkingDisplayName": "High"}
+                ],
+            }
+        },
     }
 
 
@@ -319,6 +326,8 @@ class TestCujOllama(E2ETestCase):
                 ollama_enabled_models=[
                     "kimi-k3.1-pro",
                     "muse-spark-open",
+                    "hy4",
+                    "mimo-v2.6-pro",
                     "gemma4:31b",
                     "gpt-oss:120b",
                 ],
@@ -385,7 +394,7 @@ class TestCujOllama(E2ETestCase):
             ("muse-spark-open", "XHIGH", "xhigh"),
             ("muse-spark-open", 7, "xhigh"),
         ]
-        for idx, (model_id, level_val, expected_think) in enumerate(effort_cases, start=2):
+        for model_id, level_val, expected_think in effort_cases:
             resp = http_raw_request(
                 "127.0.0.1",
                 proxy.port,
@@ -402,9 +411,42 @@ class TestCujOllama(E2ETestCase):
                 ).encode("utf-8"),
             )
             self.assertEqual(resp.status, 200, resp.text)
-            req_json = json.loads(mock.requests[idx].body.decode("utf-8"))
+            req_json = json.loads(mock.requests[-1].body.decode("utf-8"))
             self.assertEqual(req_json["model"], model_id)
             self.assertEqual(req_json["think"], expected_think)
+
+        # 2c. Boolean-thinking On/Off wire dispatch across all 3 Bool models:
+        # On ({includeThoughts: true, thinkingBudget: 0}) -> think: true;
+        # Off ({thinkingBudget: 0}) -> think: false (including hy4 & mimo-v2.6-pro whose upstream default is true).
+        bool_cases = [
+            ("gemma4:31b", {"thinkingBudget": 0}, False),
+            ("hy4", {"includeThoughts": True, "thinkingBudget": 0}, True),
+            ("hy4", {"thinkingBudget": 0}, False),
+            ("mimo-v2.6-pro", {"includeThoughts": True, "thinkingBudget": 0}, True),
+            ("mimo-v2.6-pro", {"thinkingBudget": 0}, False),
+        ]
+        for model_id, thinking_cfg, expected_think in bool_cases:
+            resp = http_raw_request(
+                "127.0.0.1",
+                proxy.port,
+                "POST",
+                f"/v1beta/models/{model_id}:streamGenerateContent?alt=sse",
+                headers={"Content-Type": "application/json"},
+                body=json.dumps(
+                    {
+                        "contents": [{"role": "user", "parts": [{"text": f"Bool {model_id}"}]}],
+                        "generationConfig": {"thinkingConfig": thinking_cfg},
+                    }
+                ).encode("utf-8"),
+            )
+            self.assertEqual(resp.status, 200, resp.text)
+            req_json = json.loads(mock.requests[-1].body.decode("utf-8"))
+            self.assertEqual(req_json["model"], model_id)
+            self.assertIs(
+                req_json.get("think"),
+                expected_think,
+                f"{model_id} with {thinking_cfg} must emit think={expected_think!r}",
+            )
 
         # 3. Unary gemma4:31b:generateContent.
         r3 = http_raw_request(
@@ -421,12 +463,12 @@ class TestCujOllama(E2ETestCase):
         r3_json = r3.json()
         self.assertEqual(r3_json["candidates"][0]["content"]["parts"][0]["text"], "unary ok")
         self.assertTrue(r3_json["responseId"].startswith("agyc-ollama-"))
-        req3_json = json.loads(mock.requests[6].body.decode("utf-8"))
+        req3_json = json.loads(mock.requests[-1].body.decode("utf-8"))
         self.assertIs(req3_json["stream"], False)
 
         # Verify usage.db & /api/stats record provider="ollama" & cached_tokens accurately.
-        _files, events = poll_usage_events(env.usage_dir, min_count=7, timeout=5.0, interval=0.02)
-        self.assertEqual(len(events), 7)
+        _files, events = poll_usage_events(env.usage_dir, min_count=12, timeout=5.0, interval=0.02)
+        self.assertEqual(len(events), 12)
         self.assertTrue(all(e["provider"] == "ollama" for e in events), f"unexpected providers: {events}")
         self.assertEqual(
             [e["model"] for e in events],
@@ -438,12 +480,20 @@ class TestCujOllama(E2ETestCase):
                 "muse-spark-open",
                 "muse-spark-open",
                 "gemma4:31b",
+                "hy4",
+                "hy4",
+                "mimo-v2.6-pro",
+                "mimo-v2.6-pro",
+                "gemma4:31b",
             ],
         )
-        self.assertEqual([e["cached_tokens"] for e in events], [40, 40, 40, 40, 40, 40, 0])
-        stats = poll_stats(proxy.port, min_requests=7, timeout=5.0, interval=0.02)
-        self.assertEqual(stats["usage"]["requests"], 7)
-        self.assertEqual(stats["usage"]["cached_tokens"], 240)
+        self.assertEqual(
+            [e["cached_tokens"] for e in events],
+            [40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 40, 0],
+        )
+        stats = poll_stats(proxy.port, min_requests=12, timeout=5.0, interval=0.02)
+        self.assertEqual(stats["usage"]["requests"], 12)
+        self.assertEqual(stats["usage"]["cached_tokens"], 440)
         self.assertTrue(all(row["provider"] == "ollama" for row in stats["by_model"]))
 
         # 4. Mid-stream NDJSON error inside HTTP 200 emits sanitized 502 SSE frame and skips usage recording.
@@ -474,10 +524,10 @@ class TestCujOllama(E2ETestCase):
 
         # Verify 0 new rows added to usage.db and /api/stats unchanged.
         time.sleep(0.05)
-        self.assertEqual(len(env.read_usage_events()), 7)
+        self.assertEqual(len(env.read_usage_events()), 12)
         stats_after = http_raw_request("127.0.0.1", proxy.port, "GET", "/api/stats").json()
-        self.assertEqual(stats_after["usage"]["requests"], 7)
-        self.assertEqual(stats_after["usage"]["cached_tokens"], 240)
+        self.assertEqual(stats_after["usage"]["requests"], 12)
+        self.assertEqual(stats_after["usage"]["cached_tokens"], 440)
 
     def test_cuj_ollama_parallel_same_tool_calls_and_tool_flush_order(self) -> None:
         """Parallel same-tool calls get distinct IDs; multi-turn replay strips foreign signatures and flushes role=tool before role=user text."""
@@ -819,9 +869,30 @@ class TestCujOllama(E2ETestCase):
         self.assertEqual(models_map["companion/glm-5.3-max"]["model"], "MODEL_PLACEHOLDER_M366")
         self.assertEqual(models_map["companion/glm-5.3-max"]["displayName"], "GLM-5.3 (Ollama) (Max)")
         self.assertEqual(models_map["companion/glm-5.3-max"]["thinkingLevel"], 6)
-        self.assertEqual(models_map["companion/gemma4:31b"]["model"], "MODEL_PLACEHOLDER_M375")
-        self.assertEqual(models_map["companion/gemma4:31b"]["displayName"], "Gemma 4 31B (Ollama)")
-        self.assertIs(models_map["companion/gemma4:31b"]["supportsThoughtCirculation"], True)
+        self.assertNotIn("companion/gemma4:31b", models_map)
+        self.assertEqual(models_map["companion/gemma4:31b-on"]["model"], "MODEL_PLACEHOLDER_M375")
+        self.assertEqual(models_map["companion/gemma4:31b-on"]["displayName"], "Gemma 4 31B (Ollama) (On)")
+        self.assertIs(models_map["companion/gemma4:31b-on"]["supportsThinking"], True)
+        self.assertIs(models_map["companion/gemma4:31b-on"]["supportsThoughtCirculation"], True)
+        self.assertNotIn("thinkingLevel", models_map["companion/gemma4:31b-on"])
+        self.assertEqual(models_map["companion/gemma4:31b-off"]["model"], "MODEL_PLACEHOLDER_M395")
+        self.assertEqual(models_map["companion/gemma4:31b-off"]["displayName"], "Gemma 4 31B (Ollama) (Off)")
+        self.assertIs(models_map["companion/gemma4:31b-off"]["supportsThinking"], False)
+        self.assertNotIn("supportsThoughtCirculation", models_map["companion/gemma4:31b-off"])
+        self.assertNotIn("thinkingLevel", models_map["companion/gemma4:31b-off"])
+
+        grouped = cat["groupedModels"]
+        self.assertEqual(grouped["companion/kimi-k3.1-pro"]["defaultThinkingSuffix"], "medium")
+        self.assertEqual(grouped["companion/glm-5.3"]["defaultThinkingSuffix"], "high")
+        self.assertEqual(grouped["companion/gemma4:31b"]["defaultThinkingSuffix"], "on")
+        self.assertEqual(
+            grouped["companion/gemma4:31b"]["supportedThinkingLevels"],
+            [
+                {"thinkingSuffix": "off", "thinkingDisplayName": "Off"},
+                {"thinkingSuffix": "on", "thinkingDisplayName": "On"},
+            ],
+        )
+
         self.assertEqual(models_map["companion/gemini-4-hydrogen-low"]["model"], "MODEL_PLACEHOLDER_M334")
         codex_range = {f"MODEL_PLACEHOLDER_M{i}" for i in range(351, 365)}
         self.assertFalse(
@@ -833,7 +904,8 @@ class TestCujOllama(E2ETestCase):
             "companion/kimi-k3.1-pro-max",
             "companion/kimi-k3.1-pro-low",
             "companion/glm-5.3-max",
-            "companion/gemma4:31b",
+            "companion/gemma4:31b-off",
+            "companion/gemma4:31b-on",
         ):
             self.assertIn(key, sort_ids)
 

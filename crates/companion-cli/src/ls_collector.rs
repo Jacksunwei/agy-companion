@@ -455,6 +455,23 @@ pub fn canonicalize_model_id(raw: &str) -> String {
         .strip_prefix("companion/")
         .unwrap_or(without_scheme);
     let lower = without_prefix.to_ascii_lowercase();
+    if let Some(suffix_len) = if lower.ends_with("-on") {
+        Some(3)
+    } else if lower.ends_with("-off") {
+        Some(4)
+    } else {
+        None
+    } {
+        let base_lower = &lower[..lower.len() - suffix_len];
+        if let Some(curated) = companion_core::find_curated_ollama_model(base_lower)
+            && matches!(
+                curated.thinking,
+                companion_core::OllamaThinkingSupport::Bool { .. }
+            )
+        {
+            return sanitize_stats_model(curated.id);
+        }
+    }
     let without_effort = if lower.ends_with("-medium") {
         &without_prefix[..without_prefix.len() - 7]
     } else if lower.ends_with("-xhigh") {
@@ -7167,6 +7184,51 @@ mod tests {
         assert_eq!(
             canonicalize_model_id("gemini-api://qwen2.5-max"),
             "qwen2.5-max"
+        );
+    }
+
+    #[test]
+    fn canonicalize_model_id_strips_curated_bool_ollama_on_off_only() {
+        for model in ["hy4", "mimo-v2.6-pro", "gemma4:31b"] {
+            assert_eq!(
+                canonicalize_model_id(&format!("companion/{model}-on")),
+                model
+            );
+            assert_eq!(
+                canonicalize_model_id(&format!("companion/{model}-off")),
+                model
+            );
+            assert_eq!(
+                canonicalize_model_id(&format!("gemini-api://{model}-on")),
+                model
+            );
+            assert_eq!(
+                canonicalize_model_id(&format!("gemini-api://{model}-off")),
+                model
+            );
+        }
+        // Arbitrary uncurated or non-Bool *-on / *-off and qwen-max must remain intact.
+        assert_eq!(canonicalize_model_id("companion/qwen-max"), "qwen-max");
+        assert_eq!(
+            canonicalize_model_id("companion/custom-model-on"),
+            "custom-model-on"
+        );
+        assert_eq!(
+            canonicalize_model_id("companion/custom-model-off"),
+            "custom-model-off"
+        );
+        assert_eq!(canonicalize_model_id("companion/qwen-on"), "qwen-on");
+        assert_eq!(
+            canonicalize_model_id("companion/mistral-large-4-on"),
+            "mistral-large-4-on"
+        );
+        assert_eq!(
+            canonicalize_model_id("companion/kimi-k3.1-pro-on"),
+            "kimi-k3.1-pro-on"
+        );
+        assert_eq!(
+            canonicalize_model_id("gemini-4-hydrogen-on"),
+            "gemini-4-hydrogen-on"
         );
     }
 

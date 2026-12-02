@@ -3162,8 +3162,8 @@ fn merge_available_models_all_providers_pins_ollama_effort_variants_m365_to_m392
     }
     assert_eq!(
         seen_enums.len(),
-        59,
-        "17 Gemini + 14 Codex + 12 Ollama base/default + 16 Ollama extra effort = 59 slots"
+        62,
+        "17 Gemini + 14 Codex + 12 Ollama base/default + 16 Ollama extra effort + 3 Ollama Bool Off = 62 slots"
     );
 
     // Gemini M334..=M350 and Codex M351..=M364 remain untouched.
@@ -3180,7 +3180,7 @@ fn merge_available_models_all_providers_pins_ollama_effort_variants_m365_to_m392
         "MODEL_PLACEHOLDER_M364"
     );
 
-    // M365..=M376 remain pinned to each curated Ollama model's default effort variant (or 1-slot base ID).
+    // M365..=M376 remain pinned to each curated Ollama model's default effort variant (On for Bool, base for None).
     let expected_m365_to_m376 = [
         ("companion/kimi-k3.1-pro-max", "MODEL_PLACEHOLDER_M365"),
         ("companion/glm-5.3-max", "MODEL_PLACEHOLDER_M366"),
@@ -3188,9 +3188,9 @@ fn merge_available_models_all_providers_pins_ollama_effort_variants_m365_to_m392
             "companion/deepseek-v4-pro:0813-low",
             "MODEL_PLACEHOLDER_M367",
         ),
-        ("companion/hy4", "MODEL_PLACEHOLDER_M368"),
+        ("companion/hy4-on", "MODEL_PLACEHOLDER_M368"),
         ("companion/muse-spark-open-xhigh", "MODEL_PLACEHOLDER_M369"),
-        ("companion/mimo-v2.6-pro", "MODEL_PLACEHOLDER_M370"),
+        ("companion/mimo-v2.6-pro-on", "MODEL_PLACEHOLDER_M370"),
         ("companion/mistral-large-4", "MODEL_PLACEHOLDER_M371"),
         (
             "companion/deepseek-v4.1-flash:1017-high",
@@ -3198,7 +3198,7 @@ fn merge_available_models_all_providers_pins_ollama_effort_variants_m365_to_m392
         ),
         ("companion/glm-5.3-flash-max", "MODEL_PLACEHOLDER_M373"),
         ("companion/minimax-m3.1-flash", "MODEL_PLACEHOLDER_M374"),
-        ("companion/gemma4:31b", "MODEL_PLACEHOLDER_M375"),
+        ("companion/gemma4:31b-on", "MODEL_PLACEHOLDER_M375"),
         ("companion/gpt-oss:120b-medium", "MODEL_PLACEHOLDER_M376"),
     ];
     for (key, slot) in expected_m365_to_m376 {
@@ -3208,8 +3208,8 @@ fn merge_available_models_all_providers_pins_ollama_effort_variants_m365_to_m392
         );
     }
 
-    // M377..=M392 pin all 16 non-default effort variants.
-    let expected_m377_to_m392 = [
+    // M377..=M392 pin all 16 non-default effort variants; M393..=M395 pin Bool Off variants.
+    let expected_m377_to_m395 = [
         ("companion/kimi-k3.1-pro-low", "MODEL_PLACEHOLDER_M377"),
         ("companion/kimi-k3.1-pro-medium", "MODEL_PLACEHOLDER_M378"),
         ("companion/kimi-k3.1-pro-high", "MODEL_PLACEHOLDER_M379"),
@@ -3238,11 +3238,14 @@ fn merge_available_models_all_providers_pins_ollama_effort_variants_m365_to_m392
         ("companion/glm-5.3-flash-high", "MODEL_PLACEHOLDER_M390"),
         ("companion/gpt-oss:120b-low", "MODEL_PLACEHOLDER_M391"),
         ("companion/gpt-oss:120b-high", "MODEL_PLACEHOLDER_M392"),
+        ("companion/hy4-off", "MODEL_PLACEHOLDER_M393"),
+        ("companion/mimo-v2.6-pro-off", "MODEL_PLACEHOLDER_M394"),
+        ("companion/gemma4:31b-off", "MODEL_PLACEHOLDER_M395"),
     ];
-    for (key, slot) in expected_m377_to_m392 {
+    for (key, slot) in expected_m377_to_m395 {
         assert_eq!(
             models[key]["model"], slot,
-            "extra Ollama effort slot shifted for {key}"
+            "extra Ollama effort/toggle slot shifted for {key}"
         );
     }
 
@@ -3273,6 +3276,15 @@ fn merge_available_models_all_providers_pins_ollama_effort_variants_m365_to_m392
                 assert_eq!(
                     group["displayName"],
                     format!("{} (Ollama)", curated.display_name)
+                );
+                let expected_default = if values.contains(&"medium") {
+                    "medium"
+                } else {
+                    "high"
+                };
+                assert_eq!(
+                    group["defaultThinkingSuffix"], expected_default,
+                    "unexpected defaultThinkingSuffix for {base_key}"
                 );
                 let supported_levels = group["supportedThinkingLevels"]
                     .as_array()
@@ -3320,18 +3332,54 @@ fn merge_available_models_all_providers_pins_ollama_effort_variants_m365_to_m392
                 }
             }
             companion_core::OllamaThinkingSupport::Bool { .. } => {
-                assert!(ollama_variants_for_model(curated.id).is_empty());
-                let entry = models
+                assert!(
+                    !models.contains_key(&base_key),
+                    "Bool model {base_key} must emit -off/-on variants instead of bare key"
+                );
+                let variants = ollama_variants_for_model(curated.id);
+                assert_eq!(variants.len(), 2);
+                let group = merged["groupedModels"]
                     .get(&base_key)
-                    .unwrap_or_else(|| panic!("missing Bool Ollama entry {base_key}"));
+                    .unwrap_or_else(|| panic!("missing Bool groupedModels entry for {base_key}"));
                 assert_eq!(
-                    entry["displayName"],
+                    group["displayName"],
                     format!("{} (Ollama)", curated.display_name)
                 );
-                assert_eq!(entry["supportsThinking"], true);
-                assert!(entry.get("thinkingLevel").is_none());
-                assert_eq!(entry["supportsThoughtCirculation"], true);
-                assert!(merged["groupedModels"].get(&base_key).is_none());
+                assert_eq!(group["defaultThinkingSuffix"], "on");
+                assert_eq!(
+                    group["supportedThinkingLevels"],
+                    json!([
+                        { "thinkingSuffix": "off", "thinkingDisplayName": "Off" },
+                        { "thinkingSuffix": "on", "thinkingDisplayName": "On" }
+                    ])
+                );
+
+                let off_entry = models
+                    .get(&format!("{base_key}-off"))
+                    .unwrap_or_else(|| panic!("missing Bool Off entry {base_key}-off"));
+                assert_eq!(
+                    off_entry["displayName"],
+                    format!("{} (Ollama) (Off)", curated.display_name)
+                );
+                assert_eq!(
+                    off_entry["modelUrl"],
+                    format!("gemini-api://{}", curated.id)
+                );
+                assert_eq!(off_entry["supportsThinking"], false);
+                assert!(off_entry.get("thinkingLevel").is_none());
+                assert!(off_entry.get("supportsThoughtCirculation").is_none());
+
+                let on_entry = models
+                    .get(&format!("{base_key}-on"))
+                    .unwrap_or_else(|| panic!("missing Bool On entry {base_key}-on"));
+                assert_eq!(
+                    on_entry["displayName"],
+                    format!("{} (Ollama) (On)", curated.display_name)
+                );
+                assert_eq!(on_entry["modelUrl"], format!("gemini-api://{}", curated.id));
+                assert_eq!(on_entry["supportsThinking"], true);
+                assert!(on_entry.get("thinkingLevel").is_none());
+                assert_eq!(on_entry["supportsThoughtCirculation"], true);
             }
             companion_core::OllamaThinkingSupport::None => {
                 assert!(ollama_variants_for_model(curated.id).is_empty());
@@ -3356,16 +3404,17 @@ fn merge_available_models_all_providers_pins_ollama_effort_variants_m365_to_m392
         .iter()
         .filter_map(Value::as_str)
         .collect();
-    assert!(sort_ids.contains(&"companion/gemma4:31b"));
+    assert!(sort_ids.contains(&"companion/gemma4:31b-off"));
+    assert!(sort_ids.contains(&"companion/gemma4:31b-on"));
     assert!(sort_ids.contains(&"companion/kimi-k3.1-pro-max"));
     assert!(sort_ids.contains(&"companion/muse-spark-open-xhigh"));
     assert!(sort_ids.contains(&"companion/gpt-oss:120b-medium"));
 }
 
 #[test]
-fn merge_available_models_all_providers_maps_dynamic_ollama_to_m393_plus_and_reserves_default_under_pressure()
+fn merge_available_models_all_providers_maps_dynamic_ollama_to_m396_plus_and_reserves_default_under_pressure()
  {
-    // 1. Dynamic non-curated Ollama model maps deterministically into M393..=M399.
+    // 1. Dynamic non-curated Ollama model maps deterministically into M396..=M399.
     let empty_upstream = json!({
         "models": {},
         "agentModelSorts": [{
@@ -3392,8 +3441,8 @@ fn merge_available_models_all_providers_maps_dynamic_ollama_to_m393_plus_and_res
         .parse()
         .unwrap();
     assert!(
-        (393..=399).contains(&slot_num),
-        "dynamic Ollama model must map into M393..=M399, got {dyn_slot}"
+        (396..=399).contains(&slot_num),
+        "dynamic Ollama model must map into M396..=M399, got {dyn_slot}"
     );
     assert_eq!(
         dyn_entry["maxTokens"],
@@ -3408,10 +3457,10 @@ fn merge_available_models_all_providers_maps_dynamic_ollama_to_m393_plus_and_res
     assert_eq!(dyn_entry["supportsImages"], false);
     assert_eq!(dyn_entry["modelUrl"], "gemini-api://qwen3.5:32b");
 
-    // 2. Slot pressure: 61 occupied slots (M334..=M394, 5 free) reserves ollama_default_model
-    // (gemma4:31b = 1 slot) + kimi-k3.1-pro (4 slots), dropping glm-5.3 (3 slots).
+    // 2. Slot pressure: 60 occupied slots (M334..=M393, 6 free) reserves ollama_default_model
+    // (gemma4:31b = 2 slots: -off/-on) + kimi-k3.1-pro (4 slots), dropping glm-5.3 (3 slots).
     let mut busy_models = Map::new();
-    for m in 334..=394 {
+    for m in 334..=393 {
         busy_models.insert(
             format!("occupied-{m}"),
             json!({ "model": format!("MODEL_PLACEHOLDER_M{m}") }),
@@ -3440,7 +3489,8 @@ fn merge_available_models_all_providers_maps_dynamic_ollama_to_m393_plus_and_res
     .expect("tight ollama merge");
     let tight: Value = serde_json::from_slice(&tight_bytes).unwrap();
     let tight_models = tight["models"].as_object().unwrap();
-    assert!(tight_models.contains_key("companion/gemma4:31b"));
+    assert!(tight_models.contains_key("companion/gemma4:31b-on"));
+    assert!(tight_models.contains_key("companion/gemma4:31b-off"));
     assert!(tight_models.contains_key("companion/kimi-k3.1-pro-max"));
     assert!(tight_models.contains_key("companion/kimi-k3.1-pro-low"));
     assert!(!tight_models.contains_key("companion/glm-5.3-max"));
