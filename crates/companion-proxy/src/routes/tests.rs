@@ -4319,8 +4319,18 @@ async fn cloudcode_fetch_available_models_gates_ollama_only_and_all_providers_wi
     )
     .unwrap();
     let ollama_models = ollama_json["models"].as_object().unwrap();
-    assert!(ollama_models.contains_key("companion/kimi-k3.1-pro"));
-    assert!(ollama_models.contains_key("companion/glm-5.3"));
+    assert_eq!(
+        ollama_models["companion/kimi-k3.1-pro-max"]["model"],
+        "MODEL_PLACEHOLDER_M365"
+    );
+    assert_eq!(
+        ollama_models["companion/kimi-k3.1-pro-low"]["model"],
+        "MODEL_PLACEHOLDER_M377"
+    );
+    assert_eq!(
+        ollama_models["companion/glm-5.3-max"]["model"],
+        "MODEL_PLACEHOLDER_M366"
+    );
     assert!(ollama_models.contains_key("companion/gemma4:31b"));
     assert_eq!(
         ollama_models["companion/gemma4:31b"]["model"],
@@ -4834,7 +4844,31 @@ async fn ollama_proxy_dispatches_sse_and_unary_colon_models_and_records_ollama_u
     assert_eq!(events[0].cached_tokens, 120);
     assert_eq!(events[0].output_tokens, 45);
     assert_eq!(events[1].model, "gpt-oss:120b");
+    assert_eq!(events[1].input_tokens, 200);
+    assert_eq!(events[1].cached_tokens, 50);
     assert_eq!(events[2].model, "deepseek-v4-pro:0813");
+    assert_eq!(events[2].cached_tokens, 50);
+
+    let stats_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/stats")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stats_resp.status(), StatusCode::OK);
+    let stats_bytes = axum::body::to_bytes(stats_resp.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let stats_json: serde_json::Value = serde_json::from_slice(&stats_bytes).unwrap();
+    assert_eq!(stats_json["usage"]["cached_tokens"], 220);
+    assert_eq!(stats_json["usage"]["prompt_tokens"], 700);
+    let ratio = stats_json["usage"]["cache_hit_ratio"].as_f64().unwrap();
+    assert!((ratio - (220.0 / 700.0)).abs() < 1e-6);
 
     // 4. Ollama 400 with thoughtSignature in request body must NOT trigger Gemini retry.
     let ts_resp = app
@@ -4858,6 +4892,218 @@ async fn ollama_proxy_dispatches_sse_and_unary_colon_models_and_records_ollama_u
         .unwrap();
     assert_eq!(ts_resp.status(), StatusCode::BAD_REQUEST);
     assert_eq!(ollama_hits.load(Ordering::SeqCst), 4);
+
+    handle.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ollama_proxy_multi_turn_prefix_stability_and_cached_tokens_stats() {
+    use axum::routing::post;
+    use companion_core::{Config, MemoryAuthStore, SecretString, SqliteUsageSink};
+    use std::net::{Ipv4Addr, SocketAddr};
+    use tokio::net::TcpListener;
+
+    let captured_bodies: Arc<std::sync::Mutex<Vec<serde_json::Value>>> =
+        Arc::new(std::sync::Mutex::new(Vec::new()));
+    let captured_clone = Arc::clone(&captured_bodies);
+
+    let mock_ollama = axum::Router::new().route(
+        "/api/chat",
+        post(move |body: Bytes| {
+            let captured = Arc::clone(&captured_clone);
+            async move {
+                let req: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let stream = req["stream"].as_bool() == Some(true);
+                let model = req["model"]
+                    .as_str()
+                    .unwrap_or("kimi-k3.1-pro")
+                    .to_string();
+                captured.lock().unwrap().push(req);
+
+                if stream {
+                    let ndjson = format!(
+                        "{{\"model\":\"{model}\",\"message\":{{\"role\":\"assistant\",\"thinking\":\"plan\",\"tool_calls\":[{{\"id\":\"call_ollama_1\",\"function\":{{\"name\":\"read_file\",\"arguments\":{{\"path\":\"a.rs\"}}}}}}]}},\"done\":false}}\n\
+                         {{\"model\":\"{model}\",\"message\":{{\"role\":\"assistant\",\"content\":\"\"}},\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":300,\"prompt_eval_cached_count\":120,\"eval_count\":20}}\n"
+                    );
+                    axum::response::Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "application/x-ndjson")
+                        .body(Body::from(ndjson))
+                        .unwrap()
+                } else {
+                    let json_resp = serde_json::json!({
+                        "model": model,
+                        "message": { "role": "assistant", "content": "Done" },
+                        "done": true,
+                        "done_reason": "stop",
+                        "prompt_eval_count": 200,
+                        "prompt_eval_cached_count": 50,
+                        "eval_count": 10
+                    });
+                    axum::response::Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(json_resp.to_string()))
+                        .unwrap()
+                }
+            }
+        }),
+    );
+
+    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_ollama).await;
+    });
+    tokio::task::yield_now().await;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let sqlite_sink = Arc::new(SqliteUsageSink::new(tmp.path().join("usage")).unwrap());
+    let auth_store = Arc::new(MemoryAuthStore::with_ollama_key(SecretString::new(
+        "ollama_prefix_test_key",
+    )));
+
+    let mut cfg = Config::default();
+    cfg.providers.ollama.base_url = format!("http://127.0.0.1:{port}");
+
+    let state = ProxyState::from_config_with_options(
+        cfg,
+        sqlite_sink.clone(),
+        ProxyStateOptions {
+            config_path: None,
+            auth_store: Some(auth_store),
+            env_fallback: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let app = build_router(state);
+
+    let tools = serde_json::json!([{
+        "functionDeclarations": [{
+            "name": "read_file",
+            "parameters": {
+                "type": "OBJECT",
+                "properties": { "path": { "type": "STRING" } }
+            }
+        }]
+    }]);
+    let sys = serde_json::json!({ "parts": [{ "text": "System instructions" }] });
+    let gen_cfg = serde_json::json!({
+        "thinkingConfig": { "includeThoughts": true, "thinkingLevel": "MAX" }
+    });
+
+    // Turn 1 (SSE): prompt_eval_cached_count = 120
+    let resp1 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1beta/models/kimi-k3.1-pro:streamGenerateContent?alt=sse")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "systemInstruction": sys,
+                        "contents": [{ "role": "user", "parts": [{ "text": "Read a.rs" }] }],
+                        "tools": tools,
+                        "generationConfig": gen_cfg
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp1.status(), StatusCode::OK);
+    let _ = axum::body::to_bytes(resp1.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+
+    // Turn 2 (unary): prompt_eval_cached_count = 50
+    let resp2 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1beta/models/kimi-k3.1-pro:generateContent")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "systemInstruction": sys,
+                        "contents": [
+                            { "role": "user", "parts": [{ "text": "Read a.rs" }] },
+                            {
+                                "role": "model",
+                                "parts": [
+                                    { "text": "plan", "thought": true },
+                                    { "functionCall": { "id": "call_ollama_1", "name": "read_file", "args": { "path": "a.rs" } } }
+                                ]
+                            },
+                            {
+                                "role": "user",
+                                "parts": [
+                                    { "functionResponse": { "id": "call_ollama_1", "name": "read_file", "response": { "content": "fn main() {}" } } }
+                                ]
+                            }
+                        ],
+                        "tools": tools,
+                        "generationConfig": gen_cfg
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp2.status(), StatusCode::OK);
+    let _ = axum::body::to_bytes(resp2.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+
+    {
+        let sent = captured_bodies.lock().unwrap();
+        assert_eq!(sent.len(), 2);
+        assert_eq!(sent[0]["think"], "max");
+        assert_eq!(sent[1]["think"], "max");
+        assert_eq!(
+            serde_json::to_vec(&sent[0]["tools"]).unwrap(),
+            serde_json::to_vec(&sent[1]["tools"]).unwrap()
+        );
+        let m0 = sent[0]["messages"].as_array().unwrap();
+        let m1 = sent[1]["messages"].as_array().unwrap();
+        assert_eq!(
+            serde_json::to_vec(m0).unwrap(),
+            serde_json::to_vec(&m1[..m0.len()]).unwrap(),
+            "Turn 2 /api/chat message prefix must match Turn 1 byte-for-byte"
+        );
+    }
+
+    let events = sqlite_sink.read_all_events().expect("read sqlite events");
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].cached_tokens, 120);
+    assert_eq!(events[1].cached_tokens, 50);
+
+    let stats_resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/stats")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(stats_resp.status(), StatusCode::OK);
+    let stats_bytes = axum::body::to_bytes(stats_resp.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let stats_json: serde_json::Value = serde_json::from_slice(&stats_bytes).unwrap();
+    assert_eq!(stats_json["usage"]["cached_tokens"], 170);
+    assert_eq!(stats_json["usage"]["prompt_tokens"], 500);
+    let ratio = stats_json["usage"]["cache_hit_ratio"].as_f64().unwrap();
+    assert!((ratio - (170.0 / 500.0)).abs() < 1e-6);
 
     handle.abort();
 }

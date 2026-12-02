@@ -1,8 +1,8 @@
 use std::collections::{HashMap, HashSet};
 
 use companion_core::{
-    CURATED_CODEX_MODELS, CURATED_OLLAMA_MODELS, is_codex_model, is_ollama_model,
-    is_supported_gemini_model, model_capability_sort_key,
+    CURATED_CODEX_MODELS, CURATED_OLLAMA_MODELS, OllamaThinkingSupport, find_curated_ollama_model,
+    is_codex_model, is_ollama_model, is_supported_gemini_model, model_capability_sort_key,
 };
 use serde_json::{Map, Value};
 
@@ -22,60 +22,60 @@ pub(super) struct ThinkingVariant {
     pub(super) thinking_level: i32,
 }
 
-// Values match Antigravity defaultmodels/gemini_models.go:
-// Low = 1, Medium = 2, High = 3, XHigh = 7.
-const STANDARD_GEMINI_LEVELS: &[ThinkingVariant] = &[
-    ThinkingVariant {
-        suffix: "low",
-        label_effort: "Low",
-        grouped_display_name: "Low",
-        thinking_level: 1,
-    },
-    ThinkingVariant {
-        suffix: "medium",
-        label_effort: "Medium",
-        grouped_display_name: "Medium",
-        thinking_level: 2,
-    },
-    ThinkingVariant {
-        suffix: "high",
-        label_effort: "High",
-        grouped_display_name: "High",
-        thinking_level: 3,
-    },
-];
+// Values match Antigravity defaultmodels/gemini_models.go & genaisdk.toGenaiThinkingLevel:
+// Low = 1, Medium = 2, High = 3, Max = 6, XHigh = 7.
+const LOW_VARIANT: ThinkingVariant = ThinkingVariant {
+    suffix: "low",
+    label_effort: "Low",
+    grouped_display_name: "Low",
+    thinking_level: 1,
+};
 
-const XHIGH_GEMINI_LEVELS: &[ThinkingVariant] = &[
-    ThinkingVariant {
-        suffix: "low",
-        label_effort: "Low",
-        grouped_display_name: "Low",
-        thinking_level: 1,
-    },
-    ThinkingVariant {
-        suffix: "medium",
-        label_effort: "Medium",
-        grouped_display_name: "Medium",
-        thinking_level: 2,
-    },
-    ThinkingVariant {
-        suffix: "high",
-        label_effort: "High",
-        grouped_display_name: "High",
-        thinking_level: 3,
-    },
-    ThinkingVariant {
-        suffix: "xhigh",
-        label_effort: "XHigh",
-        grouped_display_name: "Extra",
-        thinking_level: 7,
-    },
-];
+const MEDIUM_VARIANT: ThinkingVariant = ThinkingVariant {
+    suffix: "medium",
+    label_effort: "Medium",
+    grouped_display_name: "Medium",
+    thinking_level: 2,
+};
 
-// Canonical collision-free preferred offsets for all 43 curated slots:
+const HIGH_VARIANT: ThinkingVariant = ThinkingVariant {
+    suffix: "high",
+    label_effort: "High",
+    grouped_display_name: "High",
+    thinking_level: 3,
+};
+
+const MAX_VARIANT: ThinkingVariant = ThinkingVariant {
+    suffix: "max",
+    label_effort: "Max",
+    grouped_display_name: "Max",
+    thinking_level: 6,
+};
+
+const XHIGH_VARIANT: ThinkingVariant = ThinkingVariant {
+    suffix: "xhigh",
+    label_effort: "XHigh",
+    grouped_display_name: "Extra",
+    thinking_level: 7,
+};
+
+const STANDARD_GEMINI_LEVELS: &[ThinkingVariant] = &[LOW_VARIANT, MEDIUM_VARIANT, HIGH_VARIANT];
+
+const XHIGH_GEMINI_LEVELS: &[ThinkingVariant] =
+    &[LOW_VARIANT, MEDIUM_VARIANT, HIGH_VARIANT, XHIGH_VARIANT];
+
+const OLLAMA_LOW_MED_HIGH_MAX_LEVELS: &[ThinkingVariant] =
+    &[LOW_VARIANT, MEDIUM_VARIANT, HIGH_VARIANT, MAX_VARIANT];
+
+const OLLAMA_LOW_HIGH_MAX_LEVELS: &[ThinkingVariant] = &[LOW_VARIANT, HIGH_VARIANT, MAX_VARIANT];
+
+// Canonical collision-free preferred offsets for all 59 curated slots:
 // - Gemini (0..=16 -> M334..=M350, 17 slots): unchanged so persisted Gemini enum bindings never shift.
 // - Codex  (17..=30 -> M351..=M364, 14 slots): unchanged so persisted Codex enum bindings never shift.
-// - Ollama (31..=42 -> M365..=M376, 12 slots): 1-variant slots leaving M377..=M399 dynamic headroom.
+// - Ollama base/default (31..=42 -> M365..=M376, 12 slots): unchanged so existing M365..=M376
+//   bindings stay pinned to each curated Ollama model's default effort (or 1-slot Bool/None ID).
+// - Ollama extra effort (43..=58 -> M377..=M392, 16 slots): non-default effort variants for
+//   Levels-capable curated Ollama models, leaving M393..=M399 (7 slots) for dynamic Ollama models.
 // Allocated in fixed canonical order independent of `default_model` so changing the default
 // model never shifts persisted chat model enum bindings.
 const CURATED_SLOT_TABLE: &[(&str, u32)] = &[
@@ -112,19 +112,36 @@ const CURATED_SLOT_TABLE: &[(&str, u32)] = &[
     ("gpt-6-luna-low", 28),
     ("gpt-6-luna-medium", 29),
     ("gpt-6-luna-high", 30),
-    // Ollama Cloud curated range (31..=42 -> M365..=M376, 1-variant per model)
-    ("kimi-k3.1-pro", 31),
-    ("glm-5.3", 32),
-    ("deepseek-v4-pro:0813", 33),
+    // Ollama Cloud curated default/base range (31..=42 -> M365..=M376)
+    ("kimi-k3.1-pro-max", 31),
+    ("glm-5.3-max", 32),
+    ("deepseek-v4-pro:0813-low", 33),
     ("hy4", 34),
-    ("muse-spark-open", 35),
+    ("muse-spark-open-xhigh", 35),
     ("mimo-v2.6-pro", 36),
     ("mistral-large-4", 37),
-    ("deepseek-v4.1-flash:1017", 38),
-    ("glm-5.3-flash", 39),
+    ("deepseek-v4.1-flash:1017-high", 38),
+    ("glm-5.3-flash-max", 39),
     ("minimax-m3.1-flash", 40),
     ("gemma4:31b", 41),
-    ("gpt-oss:120b", 42),
+    ("gpt-oss:120b-medium", 42),
+    // Ollama Cloud curated non-default effort range (43..=58 -> M377..=M392)
+    ("kimi-k3.1-pro-low", 43),
+    ("kimi-k3.1-pro-medium", 44),
+    ("kimi-k3.1-pro-high", 45),
+    ("glm-5.3-low", 46),
+    ("glm-5.3-high", 47),
+    ("deepseek-v4-pro:0813-high", 48),
+    ("deepseek-v4-pro:0813-max", 49),
+    ("muse-spark-open-low", 50),
+    ("muse-spark-open-medium", 51),
+    ("muse-spark-open-high", 52),
+    ("deepseek-v4.1-flash:1017-low", 53),
+    ("deepseek-v4.1-flash:1017-max", 54),
+    ("glm-5.3-flash-low", 55),
+    ("glm-5.3-flash-high", 56),
+    ("gpt-oss:120b-low", 57),
+    ("gpt-oss:120b-high", 58),
 ];
 
 pub(super) fn variants_for_model(model_id: &str) -> &'static [ThinkingVariant] {
@@ -133,6 +150,22 @@ pub(super) fn variants_for_model(model_id: &str) -> &'static [ThinkingVariant] {
             XHIGH_GEMINI_LEVELS
         }
         _ => STANDARD_GEMINI_LEVELS,
+    }
+}
+
+pub(super) fn ollama_variants_for_model(model_id: &str) -> &'static [ThinkingVariant] {
+    let Some(curated) = find_curated_ollama_model(model_id) else {
+        return &[];
+    };
+    match curated.thinking {
+        OllamaThinkingSupport::Levels { values, .. } => match values {
+            ["low", "medium", "high", "max"] => OLLAMA_LOW_MED_HIGH_MAX_LEVELS,
+            ["low", "high", "max"] => OLLAMA_LOW_HIGH_MAX_LEVELS,
+            ["low", "medium", "high", "xhigh"] => XHIGH_GEMINI_LEVELS,
+            ["low", "medium", "high"] => STANDARD_GEMINI_LEVELS,
+            _ => &[],
+        },
+        OllamaThinkingSupport::Bool { .. } | OllamaThinkingSupport::None => &[],
     }
 }
 
@@ -281,11 +314,12 @@ pub(super) fn select_all_provider_models_for_available_slots(
         }
     }
 
-    if let Some(def) = valid_ollama_default
-        && remaining_slots >= 1
-    {
-        remaining_slots -= 1;
-        selected_ollama.push(def);
+    if let Some(def) = valid_ollama_default {
+        let needed = ollama_variants_for_model(&def).len().max(1);
+        if remaining_slots >= needed {
+            remaining_slots -= needed;
+            selected_ollama.push(def);
+        }
     }
 
     for raw_id in gemini_candidates {
@@ -316,7 +350,11 @@ pub(super) fn select_all_provider_models_for_available_slots(
         if remaining_slots == 0 {
             break;
         }
-        remaining_slots -= 1;
+        let needed = ollama_variants_for_model(&raw_id).len().max(1);
+        if remaining_slots < needed {
+            continue;
+        }
+        remaining_slots -= needed;
         selected_ollama.push(raw_id);
     }
 
@@ -377,7 +415,14 @@ pub(super) fn assign_deterministic_placeholder_enums(
     let mut needed: HashSet<String> = HashSet::new();
     for raw_id in selected_models {
         if is_ollama_model(raw_id) {
-            needed.insert(raw_id.clone());
+            let variants = ollama_variants_for_model(raw_id);
+            if variants.is_empty() {
+                needed.insert(raw_id.clone());
+            } else {
+                for variant in variants {
+                    needed.insert(format!("{raw_id}-{}", variant.suffix));
+                }
+            }
         } else {
             for variant in variants_for_model(raw_id) {
                 needed.insert(format!("{raw_id}-{}", variant.suffix));
@@ -401,7 +446,15 @@ pub(super) fn assign_deterministic_placeholder_enums(
     remaining_models.sort();
     for raw_id in remaining_models {
         let keys: Vec<String> = if is_ollama_model(raw_id) {
-            vec![raw_id.clone()]
+            let variants = ollama_variants_for_model(raw_id);
+            if variants.is_empty() {
+                vec![raw_id.clone()]
+            } else {
+                variants
+                    .iter()
+                    .map(|variant| format!("{raw_id}-{}", variant.suffix))
+                    .collect()
+            }
         } else {
             variants_for_model(raw_id)
                 .iter()

@@ -11,6 +11,7 @@ use super::routing::{
     AccountRoute, CloudCodeRoutingCache, detect_auth_method_from_headers,
     detect_prod_from_load_code_assist, is_loopback_url,
 };
+use super::slots::ollama_variants_for_model;
 use super::*;
 
 #[test]
@@ -3094,7 +3095,7 @@ fn merge_available_models_caps_ai_studio_gemini_max_output_tokens_at_64k() {
 }
 
 #[test]
-fn merge_available_models_all_providers_pins_ollama_m365_plus_in_1_variant_mode_with_explicit_metadata()
+fn merge_available_models_all_providers_pins_ollama_effort_variants_m365_to_m392_and_preserves_m334_to_m376()
  {
     let upstream = json!({
         "models": {
@@ -3161,8 +3162,8 @@ fn merge_available_models_all_providers_pins_ollama_m365_plus_in_1_variant_mode_
     }
     assert_eq!(
         seen_enums.len(),
-        43,
-        "17 Gemini + 14 Codex + 12 Ollama = 43 slots"
+        59,
+        "17 Gemini + 14 Codex + 12 Ollama base/default + 16 Ollama extra effort = 59 slots"
     );
 
     // Gemini M334..=M350 and Codex M351..=M364 remain untouched.
@@ -3179,59 +3180,174 @@ fn merge_available_models_all_providers_pins_ollama_m365_plus_in_1_variant_mode_
         "MODEL_PLACEHOLDER_M364"
     );
 
-    // All 12 Ollama models pinned to M365..=M376 in 1-variant mode.
-    for (offset, curated) in companion_core::CURATED_OLLAMA_MODELS.iter().enumerate() {
-        let key = format!("companion/{}", curated.id);
-        let entry = models
-            .get(&key)
-            .unwrap_or_else(|| panic!("missing Ollama entry {key}"));
-        let expected_slot = format!("MODEL_PLACEHOLDER_M{}", 365 + offset);
-        assert_eq!(entry["model"], expected_slot);
+    // M365..=M376 remain pinned to each curated Ollama model's default effort variant (or 1-slot base ID).
+    let expected_m365_to_m376 = [
+        ("companion/kimi-k3.1-pro-max", "MODEL_PLACEHOLDER_M365"),
+        ("companion/glm-5.3-max", "MODEL_PLACEHOLDER_M366"),
+        (
+            "companion/deepseek-v4-pro:0813-low",
+            "MODEL_PLACEHOLDER_M367",
+        ),
+        ("companion/hy4", "MODEL_PLACEHOLDER_M368"),
+        ("companion/muse-spark-open-xhigh", "MODEL_PLACEHOLDER_M369"),
+        ("companion/mimo-v2.6-pro", "MODEL_PLACEHOLDER_M370"),
+        ("companion/mistral-large-4", "MODEL_PLACEHOLDER_M371"),
+        (
+            "companion/deepseek-v4.1-flash:1017-high",
+            "MODEL_PLACEHOLDER_M372",
+        ),
+        ("companion/glm-5.3-flash-max", "MODEL_PLACEHOLDER_M373"),
+        ("companion/minimax-m3.1-flash", "MODEL_PLACEHOLDER_M374"),
+        ("companion/gemma4:31b", "MODEL_PLACEHOLDER_M375"),
+        ("companion/gpt-oss:120b-medium", "MODEL_PLACEHOLDER_M376"),
+    ];
+    for (key, slot) in expected_m365_to_m376 {
         assert_eq!(
-            entry["displayName"],
-            format!("{} (Ollama)", curated.display_name)
+            models[key]["model"], slot,
+            "default/base Ollama slot shifted for {key}"
         );
-        assert_eq!(entry["modelUrl"], format!("gemini-api://{}", curated.id));
-        assert_eq!(entry["maxTokens"], curated.context_window);
-        assert_eq!(entry["maxOutputTokens"], curated.max_output_tokens);
-        assert_eq!(
-            entry["supportsThinking"],
-            curated.thinking != companion_core::OllamaThinkingSupport::None
-        );
-        assert_eq!(entry["supportsImages"], curated.supports_vision);
-        assert_eq!(entry["supportsVideo"], false);
-        assert_eq!(entry["supportsPdf"], false);
-        assert_eq!(entry["apiProvider"], "API_PROVIDER_GOOGLE_GEMINI");
-        assert_eq!(entry["modelProvider"], "MODEL_PROVIDER_GOOGLE");
-        assert_eq!(entry["toolFormatterType"], "TOOL_FORMATTER_TYPE_NONE");
-        assert!(entry.get("supportsThoughtCirculation").is_none());
-        assert!(entry.get("modelExperimentIds").is_none());
-        if curated.supports_vision {
-            assert_eq!(
-                entry["supportedMimeTypes"],
-                json!({
-                    "text/plain": true,
-                    "image/png": true,
-                    "image/jpeg": true,
-                    "image/webp": true
-                })
-            );
-        } else {
-            assert_eq!(entry["supportedMimeTypes"], json!({ "text/plain": true }));
-        }
-        let checkpointer_raw = entry["modelExperiments"]["experiments"]
-            ["CASCADE_USE_EXPERIMENT_CHECKPOINTER"]["stringValue"]
-            .as_str()
-            .expect("ollama checkpointer stringValue");
-        let checkpointer: Value =
-            serde_json::from_str(checkpointer_raw).expect("valid checkpointer JSON");
-        assert_eq!(checkpointer["maxTokenLimit"], curated.compaction_window);
+    }
 
-        // No effort suffixes and no groupedModels entry for 1-variant Ollama.
-        for suffix in ["low", "medium", "high", "xhigh"] {
-            assert!(!models.contains_key(&format!("{key}-{suffix}")));
+    // M377..=M392 pin all 16 non-default effort variants.
+    let expected_m377_to_m392 = [
+        ("companion/kimi-k3.1-pro-low", "MODEL_PLACEHOLDER_M377"),
+        ("companion/kimi-k3.1-pro-medium", "MODEL_PLACEHOLDER_M378"),
+        ("companion/kimi-k3.1-pro-high", "MODEL_PLACEHOLDER_M379"),
+        ("companion/glm-5.3-low", "MODEL_PLACEHOLDER_M380"),
+        ("companion/glm-5.3-high", "MODEL_PLACEHOLDER_M381"),
+        (
+            "companion/deepseek-v4-pro:0813-high",
+            "MODEL_PLACEHOLDER_M382",
+        ),
+        (
+            "companion/deepseek-v4-pro:0813-max",
+            "MODEL_PLACEHOLDER_M383",
+        ),
+        ("companion/muse-spark-open-low", "MODEL_PLACEHOLDER_M384"),
+        ("companion/muse-spark-open-medium", "MODEL_PLACEHOLDER_M385"),
+        ("companion/muse-spark-open-high", "MODEL_PLACEHOLDER_M386"),
+        (
+            "companion/deepseek-v4.1-flash:1017-low",
+            "MODEL_PLACEHOLDER_M387",
+        ),
+        (
+            "companion/deepseek-v4.1-flash:1017-max",
+            "MODEL_PLACEHOLDER_M388",
+        ),
+        ("companion/glm-5.3-flash-low", "MODEL_PLACEHOLDER_M389"),
+        ("companion/glm-5.3-flash-high", "MODEL_PLACEHOLDER_M390"),
+        ("companion/gpt-oss:120b-low", "MODEL_PLACEHOLDER_M391"),
+        ("companion/gpt-oss:120b-high", "MODEL_PLACEHOLDER_M392"),
+    ];
+    for (key, slot) in expected_m377_to_m392 {
+        assert_eq!(
+            models[key]["model"], slot,
+            "extra Ollama effort slot shifted for {key}"
+        );
+    }
+
+    let effort_label_for = |suffix: &str| -> (&'static str, &'static str, i32) {
+        match suffix {
+            "low" => ("Low", "Low", 1),
+            "medium" => ("Medium", "Medium", 2),
+            "high" => ("High", "High", 3),
+            "max" => ("Max", "Max", 6),
+            "xhigh" => ("XHigh", "Extra", 7),
+            other => panic!("unexpected effort suffix {other}"),
         }
-        assert!(merged["groupedModels"].get(&key).is_none());
+    };
+
+    for curated in companion_core::CURATED_OLLAMA_MODELS {
+        let base_key = format!("companion/{}", curated.id);
+        match curated.thinking {
+            companion_core::OllamaThinkingSupport::Levels { values, .. } => {
+                assert!(
+                    !models.contains_key(&base_key),
+                    "Levels model {base_key} must emit effort variants instead of bare key"
+                );
+                let variants = ollama_variants_for_model(curated.id);
+                assert_eq!(variants.len(), values.len());
+                let group = merged["groupedModels"]
+                    .get(&base_key)
+                    .unwrap_or_else(|| panic!("missing groupedModels entry for {base_key}"));
+                assert_eq!(
+                    group["displayName"],
+                    format!("{} (Ollama)", curated.display_name)
+                );
+                let supported_levels = group["supportedThinkingLevels"]
+                    .as_array()
+                    .expect("supportedThinkingLevels");
+                assert_eq!(supported_levels.len(), values.len());
+
+                for (idx, suffix) in values.iter().enumerate() {
+                    let (label_effort, grouped_name, thinking_level) = effort_label_for(suffix);
+                    assert_eq!(variants[idx].suffix, *suffix);
+                    assert_eq!(
+                        supported_levels[idx],
+                        json!({
+                            "thinkingSuffix": suffix,
+                            "thinkingDisplayName": grouped_name
+                        })
+                    );
+                    let variant_key = format!("{base_key}-{suffix}");
+                    let entry = models
+                        .get(&variant_key)
+                        .unwrap_or_else(|| panic!("missing Ollama variant {variant_key}"));
+                    assert_eq!(
+                        entry["displayName"],
+                        format!("{} (Ollama) ({label_effort})", curated.display_name)
+                    );
+                    assert_eq!(entry["modelUrl"], format!("gemini-api://{}", curated.id));
+                    assert_eq!(entry["maxTokens"], curated.context_window);
+                    assert_eq!(entry["maxOutputTokens"], curated.max_output_tokens);
+                    assert_eq!(entry["supportsThinking"], true);
+                    assert_eq!(entry["thinkingLevel"], thinking_level);
+                    assert_eq!(entry["supportsThoughtCirculation"], true);
+                    assert_eq!(entry["supportsImages"], curated.supports_vision);
+                    assert_eq!(entry["supportsVideo"], false);
+                    assert_eq!(entry["supportsPdf"], false);
+                    assert_eq!(entry["apiProvider"], "API_PROVIDER_GOOGLE_GEMINI");
+                    assert_eq!(entry["modelProvider"], "MODEL_PROVIDER_GOOGLE");
+                    assert_eq!(entry["toolFormatterType"], "TOOL_FORMATTER_TYPE_NONE");
+                    assert!(entry.get("modelExperimentIds").is_none());
+                    let checkpointer_raw = entry["modelExperiments"]["experiments"]
+                        ["CASCADE_USE_EXPERIMENT_CHECKPOINTER"]["stringValue"]
+                        .as_str()
+                        .expect("ollama checkpointer stringValue");
+                    let checkpointer: Value =
+                        serde_json::from_str(checkpointer_raw).expect("valid checkpointer JSON");
+                    assert_eq!(checkpointer["maxTokenLimit"], curated.compaction_window);
+                }
+            }
+            companion_core::OllamaThinkingSupport::Bool { .. } => {
+                assert!(ollama_variants_for_model(curated.id).is_empty());
+                let entry = models
+                    .get(&base_key)
+                    .unwrap_or_else(|| panic!("missing Bool Ollama entry {base_key}"));
+                assert_eq!(
+                    entry["displayName"],
+                    format!("{} (Ollama)", curated.display_name)
+                );
+                assert_eq!(entry["supportsThinking"], true);
+                assert!(entry.get("thinkingLevel").is_none());
+                assert_eq!(entry["supportsThoughtCirculation"], true);
+                assert!(merged["groupedModels"].get(&base_key).is_none());
+            }
+            companion_core::OllamaThinkingSupport::None => {
+                assert!(ollama_variants_for_model(curated.id).is_empty());
+                let entry = models
+                    .get(&base_key)
+                    .unwrap_or_else(|| panic!("missing None Ollama entry {base_key}"));
+                assert_eq!(
+                    entry["displayName"],
+                    format!("{} (Ollama)", curated.display_name)
+                );
+                assert_eq!(entry["supportsThinking"], false);
+                assert!(entry.get("thinkingLevel").is_none());
+                assert!(entry.get("supportsThoughtCirculation").is_none());
+                assert!(merged["groupedModels"].get(&base_key).is_none());
+            }
+        }
     }
 
     let sort_ids: Vec<&str> = merged["agentModelSorts"][0]["groups"][0]["modelIds"]
@@ -3241,13 +3357,15 @@ fn merge_available_models_all_providers_pins_ollama_m365_plus_in_1_variant_mode_
         .filter_map(Value::as_str)
         .collect();
     assert!(sort_ids.contains(&"companion/gemma4:31b"));
-    assert!(sort_ids.contains(&"companion/gpt-oss:120b"));
+    assert!(sort_ids.contains(&"companion/kimi-k3.1-pro-max"));
+    assert!(sort_ids.contains(&"companion/muse-spark-open-xhigh"));
+    assert!(sort_ids.contains(&"companion/gpt-oss:120b-medium"));
 }
 
 #[test]
-fn merge_available_models_all_providers_maps_dynamic_ollama_to_m377_plus_and_reserves_default_under_pressure()
+fn merge_available_models_all_providers_maps_dynamic_ollama_to_m393_plus_and_reserves_default_under_pressure()
  {
-    // 1. Dynamic non-curated Ollama model maps deterministically into M377..=M399.
+    // 1. Dynamic non-curated Ollama model maps deterministically into M393..=M399.
     let empty_upstream = json!({
         "models": {},
         "agentModelSorts": [{
@@ -3274,8 +3392,8 @@ fn merge_available_models_all_providers_maps_dynamic_ollama_to_m377_plus_and_res
         .parse()
         .unwrap();
     assert!(
-        (377..=399).contains(&slot_num),
-        "dynamic Ollama model must map into M377..=M399, got {dyn_slot}"
+        (393..=399).contains(&slot_num),
+        "dynamic Ollama model must map into M393..=M399, got {dyn_slot}"
     );
     assert_eq!(
         dyn_entry["maxTokens"],
@@ -3286,12 +3404,14 @@ fn merge_available_models_all_providers_maps_dynamic_ollama_to_m377_plus_and_res
         companion_core::FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS
     );
     assert_eq!(dyn_entry["supportsThinking"], false);
+    assert!(dyn_entry.get("supportsThoughtCirculation").is_none());
     assert_eq!(dyn_entry["supportsImages"], false);
     assert_eq!(dyn_entry["modelUrl"], "gemini-api://qwen3.5:32b");
 
-    // 2. Slot pressure: 64 occupied slots (M334..=M397, 2 free) reserves ollama_default_model first.
+    // 2. Slot pressure: 61 occupied slots (M334..=M394, 5 free) reserves ollama_default_model
+    // (gemma4:31b = 1 slot) + kimi-k3.1-pro (4 slots), dropping glm-5.3 (3 slots).
     let mut busy_models = Map::new();
-    for m in 334..=397 {
+    for m in 334..=394 {
         busy_models.insert(
             format!("occupied-{m}"),
             json!({ "model": format!("MODEL_PLACEHOLDER_M{m}") }),
@@ -3321,6 +3441,7 @@ fn merge_available_models_all_providers_maps_dynamic_ollama_to_m377_plus_and_res
     let tight: Value = serde_json::from_slice(&tight_bytes).unwrap();
     let tight_models = tight["models"].as_object().unwrap();
     assert!(tight_models.contains_key("companion/gemma4:31b"));
-    assert!(tight_models.contains_key("companion/kimi-k3.1-pro"));
-    assert!(!tight_models.contains_key("companion/glm-5.3"));
+    assert!(tight_models.contains_key("companion/kimi-k3.1-pro-max"));
+    assert!(tight_models.contains_key("companion/kimi-k3.1-pro-low"));
+    assert!(!tight_models.contains_key("companion/glm-5.3-max"));
 }

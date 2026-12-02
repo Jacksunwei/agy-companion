@@ -454,9 +454,6 @@ pub fn canonicalize_model_id(raw: &str) -> String {
     let without_prefix = without_scheme
         .strip_prefix("companion/")
         .unwrap_or(without_scheme);
-    if companion_core::is_ollama_model(without_prefix) {
-        return sanitize_stats_model(without_prefix);
-    }
     let lower = without_prefix.to_ascii_lowercase();
     let without_effort = if lower.ends_with("-medium") {
         &without_prefix[..without_prefix.len() - 7]
@@ -469,6 +466,16 @@ pub fn canonicalize_model_id(raw: &str) -> String {
     } else {
         without_prefix
     };
+    let is_curated_ollama_effort_variant = without_effort != without_prefix
+        && companion_core::find_curated_ollama_model(without_effort).is_some_and(|m| {
+            matches!(
+                m.thinking,
+                companion_core::OllamaThinkingSupport::Levels { .. }
+            )
+        });
+    if companion_core::is_ollama_model(without_prefix) && !is_curated_ollama_effort_variant {
+        return sanitize_stats_model(without_prefix);
+    }
     let lower_effort = without_effort.to_ascii_lowercase();
     let stripped = if lower_effort.ends_with("-tiered") {
         &without_effort[..without_effort.len() - 7]
@@ -7121,6 +7128,45 @@ mod tests {
         assert_eq!(
             canonicalize_model_id("companion/gpt-6.2-sol-xhigh"),
             "gpt-6.2-sol"
+        );
+    }
+
+    #[test]
+    fn canonicalize_model_id_strips_curated_ollama_effort_suffixes_without_breaking_qwen_max() {
+        assert_eq!(
+            canonicalize_model_id("companion/kimi-k3.1-pro-max"),
+            "kimi-k3.1-pro"
+        );
+        assert_eq!(
+            canonicalize_model_id("companion/kimi-k3.1-pro-medium"),
+            "kimi-k3.1-pro"
+        );
+        assert_eq!(canonicalize_model_id("companion/glm-5.3-low"), "glm-5.3");
+        assert_eq!(
+            canonicalize_model_id("companion/deepseek-v4-pro:0813-high"),
+            "deepseek-v4-pro:0813"
+        );
+        assert_eq!(
+            canonicalize_model_id("companion/muse-spark-open-xhigh"),
+            "muse-spark-open"
+        );
+        assert_eq!(
+            canonicalize_model_id("companion/deepseek-v4.1-flash:1017-max"),
+            "deepseek-v4.1-flash:1017"
+        );
+        assert_eq!(
+            canonicalize_model_id("companion/glm-5.3-flash-low"),
+            "glm-5.3-flash"
+        );
+        assert_eq!(
+            canonicalize_model_id("companion/gpt-oss:120b-medium"),
+            "gpt-oss:120b"
+        );
+        // Real non-curated Ollama IDs ending in -max must remain intact.
+        assert_eq!(canonicalize_model_id("companion/qwen-max"), "qwen-max");
+        assert_eq!(
+            canonicalize_model_id("gemini-api://qwen2.5-max"),
+            "qwen2.5-max"
         );
     }
 

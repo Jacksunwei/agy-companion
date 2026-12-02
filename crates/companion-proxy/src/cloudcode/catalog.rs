@@ -9,7 +9,8 @@ use serde_json::{Map, Value, json};
 
 use super::slots::{
     ThinkingVariant, assign_deterministic_placeholder_enums, available_placeholder_slots,
-    collect_used_model_enums, select_all_provider_models_for_available_slots, variants_for_model,
+    collect_used_model_enums, ollama_variants_for_model,
+    select_all_provider_models_for_available_slots, variants_for_model,
 };
 
 const GEMINI_BACKEND_LABEL: &str = "AI Studio";
@@ -281,7 +282,11 @@ fn pretty_ollama_model_name(model_id: &str) -> String {
         .join(" ")
 }
 
-fn build_injected_ollama_variant_details(raw_id: &str, enum_name: &str) -> Value {
+fn build_injected_ollama_variant_details(
+    raw_id: &str,
+    enum_name: &str,
+    variant: Option<&ThinkingVariant>,
+) -> Value {
     let curated = find_curated_ollama_model(raw_id);
     let max_tokens = curated.map_or(FALLBACK_OLLAMA_CONTEXT_WINDOW, |m| m.context_window);
     let max_output_tokens =
@@ -290,9 +295,14 @@ fn build_injected_ollama_variant_details(raw_id: &str, enum_name: &str) -> Value
         || compute_compaction_window(max_tokens, max_output_tokens),
         |m| m.compaction_window,
     );
-    let supports_thinking = curated.is_some_and(|m| m.thinking != OllamaThinkingSupport::None);
+    let supports_thinking =
+        variant.is_some() || curated.is_some_and(|m| m.thinking != OllamaThinkingSupport::None);
     let supports_images = curated.is_some_and(|m| m.supports_vision);
-    let display_name = ollama_picker_display_name(&pretty_ollama_model_name(raw_id));
+    let display_base = ollama_picker_display_name(&pretty_ollama_model_name(raw_id));
+    let display_name = match variant {
+        Some(v) => format!("{display_base} ({})", v.label_effort),
+        None => display_base,
+    };
 
     let mut details_map = Map::new();
     details_map.insert("model".to_string(), json!(enum_name));
@@ -304,6 +314,12 @@ fn build_injected_ollama_variant_details(raw_id: &str, enum_name: &str) -> Value
     details_map.insert("maxTokens".to_string(), json!(max_tokens));
     details_map.insert("maxOutputTokens".to_string(), json!(max_output_tokens));
     details_map.insert("supportsThinking".to_string(), json!(supports_thinking));
+    if let Some(v) = variant {
+        details_map.insert("thinkingLevel".to_string(), json!(v.thinking_level));
+    }
+    if supports_thinking {
+        details_map.insert("supportsThoughtCirculation".to_string(), json!(true));
+    }
     details_map.insert("supportsImages".to_string(), json!(supports_images));
     details_map.insert("supportsVideo".to_string(), json!(false));
     details_map.insert("supportsPdf".to_string(), json!(false));
@@ -593,7 +609,7 @@ pub fn merge_available_models_multi_provider(
 
 /// Merge proxy-backed Gemini, OpenAI Codex, and/or Ollama Cloud models into an upstream Cloud Code
 /// `FetchAvailableModelsResponse` JSON payload with collision-free placeholder slots
-/// (`M334..=M350` Gemini, `M351..=M364` Codex, `M365..=M399` Ollama 1-variant slots).
+/// (`M334..=M350` Gemini, `M351..=M364` Codex, `M365..=M392` curated Ollama / `M393..=M399` dynamic Ollama).
 pub fn merge_available_models_all_providers(
     upstream_body: &[u8],
     gemini_models: &[String],
@@ -743,13 +759,47 @@ pub fn merge_available_models_all_providers(
     }
 
     for raw_id in &selected_ollama {
-        let Some(enum_name) = slot_map.get(raw_id) else {
+        let variants = ollama_variants_for_model(raw_id);
+        let base_id = format!("companion/{raw_id}");
+        if variants.is_empty() {
+            let Some(enum_name) = slot_map.get(raw_id) else {
+                continue;
+            };
+            let details = build_injected_ollama_variant_details(raw_id, enum_name, None);
+            injected_model_ids.push(base_id.clone());
+            injected_details.push((base_id, details));
             continue;
-        };
-        let model_id = format!("companion/{raw_id}");
-        let details = build_injected_ollama_variant_details(raw_id, enum_name);
-        injected_model_ids.push(model_id.clone());
-        injected_details.push((model_id, details));
+        }
+
+        let display_base = ollama_picker_display_name(&pretty_ollama_model_name(raw_id));
+        let mut level_entries = Vec::with_capacity(variants.len());
+
+        for variant in variants {
+            let variant_key = format!("{raw_id}-{}", variant.suffix);
+            let Some(enum_name) = slot_map.get(&variant_key) else {
+                break;
+            };
+
+            let variant_id = format!("{base_id}-{}", variant.suffix);
+            let details = build_injected_ollama_variant_details(raw_id, enum_name, Some(variant));
+
+            injected_model_ids.push(variant_id.clone());
+            injected_details.push((variant_id, details));
+            level_entries.push(json!({
+                "thinkingSuffix": variant.suffix,
+                "thinkingDisplayName": variant.grouped_display_name
+            }));
+        }
+
+        if !level_entries.is_empty() {
+            injected_groups.push((
+                base_id,
+                json!({
+                    "displayName": display_base,
+                    "supportedThinkingLevels": level_entries
+                }),
+            ));
+        }
     }
 
     if injected_model_ids.is_empty() {
