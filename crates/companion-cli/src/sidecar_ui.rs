@@ -2760,26 +2760,24 @@ mod tests {
         };
 
         let hits = Arc::new(AtomicUsize::new(0));
-        let started = Arc::new(tokio::sync::Notify::new());
-        let release = Arc::new(tokio::sync::Notify::new());
+        let (started_tx, mut started_rx) = tokio::sync::watch::channel(0usize);
+        let (release_tx, release_rx) = tokio::sync::watch::channel(0usize);
         let amount = Arc::new(std::sync::Mutex::new(15.0_f64));
 
         let hits_c = Arc::clone(&hits);
-        let started_c = Arc::clone(&started);
-        let release_c = Arc::clone(&release);
         let amount_c = Arc::clone(&amount);
 
         let mock_router = Router::new().route(
             "/api/balance",
             get(move || {
                 let hits = Arc::clone(&hits_c);
-                let started = Arc::clone(&started_c);
-                let release = Arc::clone(&release_c);
+                let started_tx = started_tx.clone();
+                let mut release_rx = release_rx.clone();
                 let amount = Arc::clone(&amount_c);
                 async move {
-                    hits.fetch_add(1, Ordering::SeqCst);
-                    started.notify_waiters();
-                    release.notified().await;
+                    let seq = hits.fetch_add(1, Ordering::SeqCst) + 1;
+                    let _ = started_tx.send(seq);
+                    let _ = release_rx.wait_for(|&r| r >= seq).await;
                     let bal = *amount.lock().unwrap();
                     axum::Json(serde_json::json!({
                         "plan": "pro",
@@ -2850,12 +2848,13 @@ mod tests {
                 .as_ref()
                 .is_some_and(|b| b.refreshing && b.snapshot.is_none())
         );
-        tokio::time::timeout(Duration::from_secs(2), started.notified())
+        tokio::time::timeout(Duration::from_secs(2), started_rx.wait_for(|&n| n >= 1))
             .await
-            .expect("background fetch started");
+            .expect("background fetch started")
+            .expect("started watch");
         assert_eq!(hits.load(Ordering::SeqCst), 1);
 
-        release.notify_waiters();
+        let _ = release_tx.send(1);
         let mut settled = None;
         for _ in 0..100 {
             let s = get_snap().await;
@@ -2928,12 +2927,13 @@ mod tests {
                 .balance_usd,
             11.0
         );
-        tokio::time::timeout(Duration::from_secs(2), started.notified())
+        tokio::time::timeout(Duration::from_secs(2), started_rx.wait_for(|&n| n >= 2))
             .await
-            .expect("stale refresh started");
+            .expect("stale refresh started")
+            .expect("started watch");
         assert_eq!(hits.load(Ordering::SeqCst), 2);
 
-        release.notify_waiters();
+        let _ = release_tx.send(2);
         let mut refreshed = None;
         for _ in 0..100 {
             let s = get_snap().await;
@@ -3148,19 +3148,17 @@ mod tests {
         };
 
         let hits = Arc::new(AtomicUsize::new(0));
-        let alpha_started = Arc::new(tokio::sync::Notify::new());
-        let alpha_release = Arc::new(tokio::sync::Notify::new());
+        let (alpha_started_tx, mut alpha_started_rx) = tokio::sync::watch::channel(false);
+        let (alpha_release_tx, alpha_release_rx) = tokio::sync::watch::channel(false);
 
         let hits_c = Arc::clone(&hits);
-        let alpha_started_c = Arc::clone(&alpha_started);
-        let alpha_release_c = Arc::clone(&alpha_release);
 
         let mock_router = Router::new().route(
             "/api/balance",
             get(move |headers: HeaderMap| {
                 let hits = Arc::clone(&hits_c);
-                let alpha_started = Arc::clone(&alpha_started_c);
-                let alpha_release = Arc::clone(&alpha_release_c);
+                let alpha_started_tx = alpha_started_tx.clone();
+                let mut alpha_release_rx = alpha_release_rx.clone();
                 async move {
                     hits.fetch_add(1, Ordering::SeqCst);
                     let auth = headers
@@ -3169,8 +3167,8 @@ mod tests {
                         .unwrap_or("")
                         .to_string();
                     if auth == "Bearer ol_alpha_race_key_1111" {
-                        alpha_started.notify_waiters();
-                        alpha_release.notified().await;
+                        let _ = alpha_started_tx.send(true);
+                        let _ = alpha_release_rx.wait_for(|&released| released).await;
                         axum::Json(serde_json::json!({
                             "included": { "balance_usd": 99.0, "allowance_usd": 100.0 }
                         }))
@@ -3223,11 +3221,15 @@ mod tests {
             .await
             .expect("s1 json");
         assert!(s1.ollama_balance.unwrap().refreshing);
-        tokio::time::timeout(Duration::from_secs(2), alpha_started.notified())
-            .await
-            .expect("alpha started");
+        tokio::time::timeout(
+            Duration::from_secs(2),
+            alpha_started_rx.wait_for(|&started| started),
+        )
+        .await
+        .expect("alpha started")
+        .expect("alpha started watch");
 
-        // 2. Replace KeyA -> KeyB via /_api/save_settings while Alpha is parked on Notify.
+        // 2. Replace KeyA -> KeyB via /_api/save_settings while Alpha is parked on watch gate.
         let replaced: SettingsSnapshot = client
             .post(format!("http://{ui_addr}/_api/save_settings"))
             .header(SIDECAR_TOKEN_HEADER, token)
@@ -3242,7 +3244,7 @@ mod tests {
         assert!(replaced.config.providers.ollama.api_key_configured);
 
         // Release Alpha; verify Alpha's $99 balance never lands and Beta's $7.50 settles cleanly.
-        alpha_release.notify_waiters();
+        let _ = alpha_release_tx.send(true);
         let mut beta_bal = None;
         for _ in 0..100 {
             let s: SettingsSnapshot = client
