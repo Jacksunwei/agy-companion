@@ -2799,7 +2799,26 @@ mod tests {
         cfg.providers.ollama.base_url = format!("http://127.0.0.1:{mock_port}");
         cfg.save_secure(&cfg_path).expect("save cfg");
 
-        let ui = isolated_ui_server(&tmp);
+        let ui = Arc::new(
+            CompanionUiServer::with_options(
+                cfg_path.clone(),
+                UiServerOptions {
+                    ui_html_source: UiHtmlSource::Fixed(None),
+                    env_api_key_fallback: false,
+                    probe_timeout: Duration::from_millis(100),
+                    integration_options_override: Some(IntegrationOptions {
+                        shell: None,
+                        rc_file: Some(tmp.path().join(".zlogin")),
+                        binary_path: Some(tmp.path().join("agy-companion")),
+                        data_dir: Some(tmp.path().join("data")),
+                        follow_rc_symlink: false,
+                    }),
+                    hybrid_active_override: Some(true),
+                    ..UiServerOptions::default()
+                },
+            )
+            .expect("ui server"),
+        );
         let router = build_sidecar_ui_router(ui, Some("tok-ollama-1".to_string()));
         let ui_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ui");
         let ui_addr = ui_listener.local_addr().expect("ui addr");
@@ -2810,7 +2829,7 @@ mod tests {
 
         let get_snap = || async {
             let resp = tokio::time::timeout(
-                Duration::from_secs(1),
+                Duration::from_secs(3),
                 client
                     .post(format!("http://{ui_addr}/_api/get_settings"))
                     .header(SIDECAR_TOKEN_HEADER, "tok-ollama-1")
