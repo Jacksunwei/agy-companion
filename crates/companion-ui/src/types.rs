@@ -4,15 +4,16 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use companion_core::config::{
-    CloudCodeConfigPatch, CodexConfigPatch, ConfigPatch, GeminiConfigPatch, ProvidersConfigPatch,
-    ProxyConfigPatch,
+    CloudCodeConfigPatch, CodexConfigPatch, ConfigPatch, GeminiConfigPatch, OllamaConfigPatch,
+    ProvidersConfigPatch, ProxyConfigPatch,
 };
 use companion_core::integration::{IntegrationOptions, IntegrationStatus};
 use companion_core::{
     AuthStore, CLOUDCODE_DAILY_UPSTREAM_URL, CLOUDCODE_PROD_UPSTREAM_URL, CloudCodeStatsSnapshot,
     CloudCodeStatus, CloudCodeUpstream, Config, DEFAULT_CLOUDCODE_UPSTREAM_URL, HostPlatform,
-    InstallChannel, ModelPreset, ProxyHealthSummary, RedactedConfig, StatsSnapshot, UsageRange,
-    api_key_hint, curated_codex_model_presets, curated_model_presets,
+    InstallChannel, ModelPreset, OllamaBalanceSnapshot, OllamaQuotaRecord, ProxyHealthSummary,
+    RedactedConfig, StatsSnapshot, UsageRange, api_key_hint, curated_codex_model_presets,
+    curated_model_presets, curated_ollama_model_presets,
 };
 use companion_providers::{
     CodexAuthManager, DEFAULT_PROBE_TIMEOUT, LsQuotaBucket, LsUserQuotaSummary, LsUserStatus,
@@ -270,6 +271,35 @@ impl AccountPlanStatus {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct OllamaBalanceStatus {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub snapshot: Option<OllamaBalanceSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetched_at_ms: Option<u64>,
+    #[serde(default)]
+    pub next_allowed_poll_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_attempt_at_ms: Option<u64>,
+    #[serde(default)]
+    pub refreshing: bool,
+}
+
+impl OllamaBalanceStatus {
+    pub fn from_record(record: OllamaQuotaRecord, refreshing: bool) -> Self {
+        Self {
+            snapshot: record.snapshot,
+            fetched_at_ms: record.fetched_at_ms,
+            next_allowed_poll_at_ms: record.next_allowed_poll_at_ms,
+            last_error: record.last_error,
+            last_attempt_at_ms: record.last_attempt_at_ms,
+            refreshing,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SettingsSnapshot {
     pub config: RedactedConfig,
@@ -283,10 +313,14 @@ pub struct SettingsSnapshot {
     pub supported_models: Vec<ModelPreset>,
     #[serde(default = "curated_codex_model_presets")]
     pub supported_codex_models: Vec<ModelPreset>,
+    #[serde(default = "curated_ollama_model_presets")]
+    pub supported_ollama_models: Vec<ModelPreset>,
     #[serde(default)]
     pub codex_login_pending: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub codex_usage_limits: Option<companion_core::CodexRateLimitsSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ollama_balance: Option<OllamaBalanceStatus>,
     #[serde(default)]
     pub platform: HostPlatform,
     #[serde(default)]
@@ -498,9 +532,19 @@ pub struct CodexSettingsPatch {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+pub struct OllamaSettingsPatch {
+    pub api_key: Option<ApiKeyPatch>,
+    pub base_url: Option<String>,
+    pub default_model: Option<String>,
+    pub enabled_models: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct ProvidersSettingsPatch {
     pub gemini: Option<GeminiSettingsPatch>,
     pub codex: Option<CodexSettingsPatch>,
+    pub ollama: Option<OllamaSettingsPatch>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -553,15 +597,36 @@ impl From<CodexSettingsPatch> for CodexConfigPatch {
     }
 }
 
+impl From<OllamaSettingsPatch> for OllamaConfigPatch {
+    fn from(patch: OllamaSettingsPatch) -> Self {
+        Self {
+            base_url: patch.base_url,
+            default_model: patch.default_model,
+            enabled_models: patch.enabled_models,
+            timeout_secs: None,
+        }
+    }
+}
+
+pub(crate) struct SplitSettingsPatch {
+    pub config_patch: ConfigPatch,
+    pub gemini_api_key: Option<ApiKeyPatch>,
+    pub ollama_api_key: Option<ApiKeyPatch>,
+    pub has_config_changes: bool,
+}
+
 impl SaveSettingsArgs {
-    pub(crate) fn into_config_and_auth_patches(
-        mut self,
-    ) -> Result<(ConfigPatch, Option<ApiKeyPatch>, bool), String> {
-        let api_key_patch = self
+    pub(crate) fn into_config_and_auth_patches(mut self) -> Result<SplitSettingsPatch, String> {
+        let gemini_api_key = self
             .providers
             .as_mut()
             .and_then(|p| p.gemini.as_mut())
             .and_then(|g| g.api_key.take());
+        let ollama_api_key = self
+            .providers
+            .as_mut()
+            .and_then(|p| p.ollama.as_mut())
+            .and_then(|o| o.api_key.take());
 
         let has_config_changes = self
             .proxy
@@ -586,10 +651,22 @@ impl SaveSettingsArgs {
                 .is_some_and(|c| {
                     c.base_url.is_some() || c.default_model.is_some() || c.enabled_models.is_some()
                 })
+            || self
+                .providers
+                .as_ref()
+                .and_then(|p| p.ollama.as_ref())
+                .is_some_and(|o| {
+                    o.base_url.is_some() || o.default_model.is_some() || o.enabled_models.is_some()
+                })
             || self.check_for_updates.is_some();
 
         let config_patch = ConfigPatch::try_from(self)?;
-        Ok((config_patch, api_key_patch, has_config_changes))
+        Ok(SplitSettingsPatch {
+            config_patch,
+            gemini_api_key,
+            ollama_api_key,
+            has_config_changes,
+        })
     }
 }
 
@@ -598,7 +675,7 @@ impl From<ProvidersSettingsPatch> for ProvidersConfigPatch {
         Self {
             gemini: patch.gemini.map(Into::into),
             codex: patch.codex.map(Into::into),
-            ollama: None,
+            ollama: patch.ollama.map(Into::into),
         }
     }
 }
@@ -639,6 +716,7 @@ pub enum TestConnectionProvider {
     #[default]
     Gemini,
     Codex,
+    Ollama,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]

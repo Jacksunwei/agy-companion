@@ -1,0 +1,16 @@
+{
+  "snapshot": {
+    "included": {
+      "balance_usd": 14.25,
+      "allowance_usd": 20.0,
+      "period_from": "2026-12-01T00:00:00Z",
+      "period_until": "2027-01-01T00:00:00Z"
+    },
+    "purchased_balance_usd": 5.5,
+    "plan_tier": "pro"
+  },
+  "fetched_at_ms": 1747299990000,
+  "next_allowed_poll_at_ms": 1747300110000,
+  "last_attempt_at_ms": 1747299990000,
+  "refreshing": false
+}

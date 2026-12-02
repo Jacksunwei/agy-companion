@@ -1,32 +1,126 @@
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 #[cfg(feature = "sqlite")]
-use companion_core::codex_quota::CodexQuotaStore;
-use companion_core::{ApiKey, Config, CoreError, GeminiCredentials, UsageRange, UsageSummary};
+use companion_core::OllamaBalanceSnapshot;
 #[cfg(feature = "sqlite")]
-use companion_providers::CodexQuotaPublisher;
-use companion_providers::{CodexAuth, CodexProvider, GeminiProvider, ProviderAdapter};
+use companion_core::codex_quota::CodexQuotaStore;
+#[cfg(feature = "sqlite")]
+use companion_core::ollama_quota::OllamaQuotaStore;
+use companion_core::{
+    ApiKey, AuthStore, Config, CoreError, GeminiCredentials, OllamaCredentials, UsageRange,
+    UsageSummary,
+};
+use companion_providers::{
+    CodexAuth, CodexProvider, GeminiProvider, OllamaProvider, ProviderAdapter,
+};
+#[cfg(feature = "sqlite")]
+use companion_providers::{CodexQuotaPublisher, OllamaQuotaError};
 
 use crate::server::{CompanionUiServer, LoadedCodexAuth};
 use crate::types::{
-    ApiKeyPatch, SaveSettingsArgs, SettingsSnapshot, StartCodexLoginPayload, TestConnectionPayload,
-    TestConnectionProvider,
+    ApiKeyPatch, SaveSettingsArgs, SettingsSnapshot, SplitSettingsPatch, StartCodexLoginPayload,
+    TestConnectionPayload, TestConnectionProvider,
 };
 
 const MAX_TEST_CONNECTION_TIMEOUT_SECS: u64 = 15;
+#[cfg(feature = "sqlite")]
+pub const DEFAULT_OLLAMA_BALANCE_TTL_MS: u64 = 120_000;
+#[cfg(feature = "sqlite")]
+const MAX_OLLAMA_RETRY_AFTER_MS: u64 = 86_400_000;
+
+fn current_epoch_ms() -> u64 {
+    u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+    )
+    .unwrap_or(u64::MAX)
+}
+
+fn restore_gemini_creds(auth_store: &dyn AuthStore, prev: Option<Option<GeminiCredentials>>) {
+    if let Some(prev_creds) = prev {
+        match prev_creds {
+            Some(creds) => {
+                let _ = auth_store.save_gemini(&creds);
+            }
+            None => {
+                let _ = auth_store.clear_gemini();
+            }
+        }
+    }
+}
+
+fn restore_ollama_creds(auth_store: &dyn AuthStore, prev: Option<Option<OllamaCredentials>>) {
+    if let Some(prev_creds) = prev {
+        match prev_creds {
+            Some(creds) => {
+                let _ = auth_store.save_ollama(&creds);
+            }
+            None => {
+                let _ = auth_store.clear_ollama();
+            }
+        }
+    }
+}
+
+#[cfg(feature = "sqlite")]
+fn persist_ollama_balance_outcome(
+    config_path: &std::path::Path,
+    auth_store: &dyn AuthStore,
+    tested_key: &str,
+    tested_base_url: &str,
+    observed_at_ms: u64,
+    result: &Result<OllamaBalanceSnapshot, OllamaQuotaError>,
+) -> Result<(), CoreError> {
+    let current_cfg = Config::load_or_default(config_path)?;
+    let Some(current_creds) = auth_store.load_ollama()? else {
+        return Ok(());
+    };
+    if current_creds.api_key.expose() != tested_key
+        || current_cfg.providers.ollama.base_url != tested_base_url
+        || current_creds.validate().is_err()
+    {
+        return Ok(());
+    }
+    let usage_dir = current_cfg.effective_usage_dir()?;
+    let store = OllamaQuotaStore::new(usage_dir)?;
+    match result {
+        Ok(snapshot) => {
+            let next_allowed = observed_at_ms.saturating_add(DEFAULT_OLLAMA_BALANCE_TTL_MS);
+            store.record_success(snapshot, observed_at_ms, next_allowed)
+        }
+        Err(OllamaQuotaError::RateLimited {
+            retry_after_ms,
+            message,
+        }) => {
+            let cooldown_ms = retry_after_ms
+                .unwrap_or(DEFAULT_OLLAMA_BALANCE_TTL_MS)
+                .clamp(DEFAULT_OLLAMA_BALANCE_TTL_MS, MAX_OLLAMA_RETRY_AFTER_MS);
+            let next_allowed = observed_at_ms.saturating_add(cooldown_ms);
+            store.record_error_cooldown(observed_at_ms, next_allowed, message)
+        }
+        Err(err) => {
+            let next_allowed = observed_at_ms.saturating_add(DEFAULT_OLLAMA_BALANCE_TTL_MS);
+            store.record_error_cooldown(observed_at_ms, next_allowed, &err.to_string())
+        }
+    }
+}
 
 impl CompanionUiServer {
     pub async fn get_settings_snapshot(
         &self,
         conversation_id: Option<&str>,
     ) -> Result<SettingsSnapshot, String> {
-        let (cfg, gemini_creds, codex_auth) = self.load_config_and_auth_blocking().await?;
+        let (cfg, gemini_creds, codex_auth, ollama_creds) =
+            self.load_config_and_auth_blocking().await?;
         Ok(self
             .build_snapshot_with_session(
                 &cfg,
                 gemini_creds.as_ref(),
                 Some(&codex_auth),
+                ollama_creds.as_ref(),
                 None,
                 conversation_id,
             )
@@ -38,18 +132,34 @@ impl CompanionUiServer {
         args: SaveSettingsArgs,
         conversation_id: Option<&str>,
     ) -> Result<SettingsSnapshot, String> {
-        enum ValidatedKeyOp {
+        enum ValidatedGeminiKeyOp {
             Clear,
             Set(GeminiCredentials),
         }
+        enum ValidatedOllamaKeyOp {
+            Clear,
+            Set(OllamaCredentials),
+        }
 
-        let (config_patch, api_key_patch, has_config_changes) =
-            args.into_config_and_auth_patches()?;
-        let key_op = match api_key_patch {
-            Some(ApiKeyPatch::Clear) => Some(ValidatedKeyOp::Clear),
-            Some(ApiKeyPatch::Set(raw)) => Some(ValidatedKeyOp::Set(GeminiCredentials::new(
+        let SplitSettingsPatch {
+            config_patch,
+            gemini_api_key,
+            ollama_api_key,
+            has_config_changes,
+        } = args.into_config_and_auth_patches()?;
+
+        let gemini_key_op = match gemini_api_key {
+            Some(ApiKeyPatch::Clear) => Some(ValidatedGeminiKeyOp::Clear),
+            Some(ApiKeyPatch::Set(raw)) => Some(ValidatedGeminiKeyOp::Set(GeminiCredentials::new(
                 ApiKey::parse_strict(&raw).map_err(|err| err.to_string())?,
             ))),
+            None => None,
+        };
+        let ollama_key_op = match ollama_api_key {
+            Some(ApiKeyPatch::Clear) => Some(ValidatedOllamaKeyOp::Clear),
+            Some(ApiKeyPatch::Set(raw)) => Some(ValidatedOllamaKeyOp::Set(
+                OllamaCredentials::parse(&raw).map_err(|err| err.to_string())?,
+            )),
             None => None,
         };
 
@@ -57,63 +167,126 @@ impl CompanionUiServer {
         let config_path = self.config_path.clone();
         let auth_store = Arc::clone(&self.auth_store);
         let save_outcome = tokio::task::spawn_blocking(
-            move || -> Result<(Config, Option<GeminiCredentials>, LoadedCodexAuth), String> {
+            move || -> Result<
+                (
+                    Config,
+                    Option<GeminiCredentials>,
+                    LoadedCodexAuth,
+                    Option<OllamaCredentials>,
+                ),
+                String,
+            > {
                 let mut cfg =
                     Config::load_or_default(&config_path).map_err(|err| err.to_string())?;
+                let prev_ollama_base_url = cfg.providers.ollama.base_url.clone();
                 cfg.apply_patch(config_patch)
                     .map_err(|err| err.to_string())?;
-                // Validate codex auth file upfront before mutating disk so corrupt/symlinked
-                // auth/codex.json fails closed atomically.
+                let ollama_base_url_changed = cfg.providers.ollama.base_url != prev_ollama_base_url;
+
+                // Validate untouched auth files upfront before mutating disk so corrupt/symlinked
+                // auth files fail closed atomically without partial mutations across providers.
                 let codex_auth =
                     LoadedCodexAuth::load(auth_store.as_ref()).map_err(|err| err.to_string())?;
+                let existing_gemini = if gemini_key_op.is_none() {
+                    Some(auth_store.load_gemini().map_err(|err| err.to_string())?)
+                } else {
+                    None
+                };
+                let existing_ollama = if ollama_key_op.is_none() {
+                    Some(auth_store.load_ollama().map_err(|err| err.to_string())?)
+                } else {
+                    None
+                };
 
-                let prev_creds: Option<Option<GeminiCredentials>> =
-                    if has_config_changes && key_op.is_some() {
+                let prev_gemini_for_rollback: Option<Option<GeminiCredentials>> =
+                    if gemini_key_op.is_some() && (ollama_key_op.is_some() || has_config_changes) {
                         auth_store.load_gemini().ok()
                     } else {
                         None
                     };
+                let prev_ollama_loaded: Option<Option<OllamaCredentials>> =
+                    if ollama_key_op.is_some() {
+                        auth_store.load_ollama().ok()
+                    } else {
+                        None
+                    };
+                let ollama_key_changed = match (&ollama_key_op, &prev_ollama_loaded) {
+                    (Some(ValidatedOllamaKeyOp::Clear), _) => true,
+                    (Some(ValidatedOllamaKeyOp::Set(new_creds)), Some(Some(old_creds))) => {
+                        old_creds.api_key.expose() != new_creds.api_key.expose()
+                    }
+                    (Some(ValidatedOllamaKeyOp::Set(_)), _) => true,
+                    (None, _) => false,
+                };
 
-                let gemini_creds = match key_op {
-                    Some(ValidatedKeyOp::Set(creds)) => {
+                let gemini_creds = match gemini_key_op {
+                    Some(ValidatedGeminiKeyOp::Set(creds)) => {
                         auth_store
                             .save_gemini(&creds)
                             .map_err(|err| err.to_string())?;
                         Some(creds)
                     }
-                    Some(ValidatedKeyOp::Clear) => {
+                    Some(ValidatedGeminiKeyOp::Clear) => {
                         auth_store.clear_gemini().map_err(|err| err.to_string())?;
                         None
                     }
-                    None => auth_store.load_gemini().map_err(|err| err.to_string())?,
+                    None => existing_gemini.flatten(),
+                };
+
+                let ollama_creds = match ollama_key_op {
+                    Some(ValidatedOllamaKeyOp::Set(creds)) => {
+                        if let Err(err) = auth_store.save_ollama(&creds) {
+                            restore_gemini_creds(auth_store.as_ref(), prev_gemini_for_rollback);
+                            return Err(err.to_string());
+                        }
+                        Some(creds)
+                    }
+                    Some(ValidatedOllamaKeyOp::Clear) => {
+                        if let Err(err) = auth_store.clear_ollama() {
+                            restore_gemini_creds(auth_store.as_ref(), prev_gemini_for_rollback);
+                            return Err(err.to_string());
+                        }
+                        None
+                    }
+                    None => existing_ollama.flatten(),
                 };
 
                 if has_config_changes && let Err(err) = cfg.save_secure(&config_path) {
-                    if let Some(prev) = prev_creds {
-                        match prev {
-                            Some(creds) => {
-                                let _ = auth_store.save_gemini(&creds);
-                            }
-                            None => {
-                                let _ = auth_store.clear_gemini();
-                            }
-                        }
+                    restore_gemini_creds(auth_store.as_ref(), prev_gemini_for_rollback);
+                    if prev_ollama_loaded.is_some() {
+                        restore_ollama_creds(auth_store.as_ref(), prev_ollama_loaded);
                     }
                     return Err(err.to_string());
                 }
-                Ok((cfg, gemini_creds, codex_auth))
+
+                #[cfg(feature = "sqlite")]
+                if (ollama_key_changed || ollama_base_url_changed)
+                    && let Ok(usage_dir) = cfg.effective_usage_dir()
+                    && let Ok(store) = OllamaQuotaStore::new(usage_dir)
+                    && let Err(err) = store.clear()
+                {
+                    tracing::debug!(
+                        error = %err,
+                        "failed to clear ollama-quota.db after settings change"
+                    );
+                }
+                #[cfg(not(feature = "sqlite"))]
+                let _ = (ollama_key_changed, ollama_base_url_changed);
+
+                Ok((cfg, gemini_creds, codex_auth, ollama_creds))
             },
         )
         .await
         .map_err(|err| format!("save_settings task failed: {err}"))?;
         drop(write_guard);
 
-        let (cfg, gemini_creds, codex_auth) = save_outcome?;
+        let (cfg, gemini_creds, codex_auth, ollama_creds) = save_outcome?;
         Ok(self
             .build_snapshot_with_session(
                 &cfg,
                 gemini_creds.as_ref(),
                 Some(&codex_auth),
+                ollama_creds.as_ref(),
                 None,
                 conversation_id,
             )
@@ -124,7 +297,8 @@ impl CompanionUiServer {
         &self,
         provider: TestConnectionProvider,
     ) -> Result<TestConnectionPayload, String> {
-        let (cfg, gemini_creds, _codex_creds) = self.load_config_and_auth_blocking().await?;
+        let (cfg, gemini_creds, _codex_creds, ollama_creds) =
+            self.load_config_and_auth_blocking().await?;
 
         match provider {
             TestConnectionProvider::Gemini => {
@@ -266,6 +440,161 @@ impl CompanionUiServer {
                 };
                 Ok(payload)
             }
+            TestConnectionProvider::Ollama => {
+                let timeout = self
+                    .options
+                    .test_connection_timeout_override
+                    .unwrap_or_else(|| {
+                        Duration::from_secs(
+                            cfg.providers
+                                .ollama
+                                .timeout_secs
+                                .clamp(1, MAX_TEST_CONNECTION_TIMEOUT_SECS),
+                        )
+                    });
+
+                let provider = match OllamaProvider::from_config_with_timeout(
+                    &cfg.providers.ollama,
+                    ollama_creds.as_ref(),
+                    timeout,
+                ) {
+                    Ok(provider) => provider,
+                    Err(err) => {
+                        return Ok(TestConnectionPayload {
+                            ok: false,
+                            message: err.to_string(),
+                        });
+                    }
+                };
+
+                let now_ms = current_epoch_ms();
+                let balance_result = provider.quota_client().fetch_balance_at(now_ms).await;
+                let payload = match &balance_result {
+                    Ok(_) => TestConnectionPayload {
+                        ok: true,
+                        message: "Connected \u{00b7} Ollama Cloud".to_string(),
+                    },
+                    Err(err) => TestConnectionPayload {
+                        ok: false,
+                        message: err.to_string(),
+                    },
+                };
+
+                #[cfg(feature = "sqlite")]
+                if let Some(ref creds) = ollama_creds {
+                    let finish_ms = current_epoch_ms().max(now_ms);
+                    let tested_key = creds.api_key.expose().to_string();
+                    let tested_base_url = cfg.providers.ollama.base_url.clone();
+                    let write_guard = self.config_write_lock.lock().await;
+                    let config_path = self.config_path.clone();
+                    let auth_store = Arc::clone(&self.auth_store);
+                    let persist_res = tokio::task::spawn_blocking(move || {
+                        persist_ollama_balance_outcome(
+                            &config_path,
+                            auth_store.as_ref(),
+                            &tested_key,
+                            &tested_base_url,
+                            finish_ms,
+                            &balance_result,
+                        )
+                    })
+                    .await;
+                    drop(write_guard);
+                    match persist_res {
+                        Ok(Ok(())) => {}
+                        Ok(Err(err)) => {
+                            tracing::debug!(
+                                error = %err,
+                                "Ollama balance observation from test_connection not cached"
+                            );
+                        }
+                        Err(err) => {
+                            tracing::warn!(
+                                error = %err,
+                                "Ollama balance persistence task failed"
+                            );
+                        }
+                    }
+                }
+
+                Ok(payload)
+            }
+        }
+    }
+
+    #[cfg(feature = "sqlite")]
+    pub async fn poll_ollama_balance_if_due(&self) {
+        let Ok((cfg, _gemini, _codex, ollama_creds)) = self.load_config_and_auth_blocking().await
+        else {
+            return;
+        };
+        let Some(creds) = ollama_creds else {
+            return;
+        };
+        if creds.validate().is_err() {
+            return;
+        }
+
+        let now_ms = current_epoch_ms();
+        let cfg_for_due = cfg.clone();
+        let due = tokio::task::spawn_blocking(move || -> Result<bool, CoreError> {
+            let usage_dir = cfg_for_due.effective_usage_dir()?;
+            let store = OllamaQuotaStore::new(usage_dir)?;
+            let Some(existing) = store.read()? else {
+                return Ok(true);
+            };
+            Ok(now_ms >= existing.next_allowed_poll_at_ms)
+        })
+        .await;
+        match due {
+            Ok(Ok(true)) => {}
+            _ => return,
+        }
+
+        let timeout = self
+            .options
+            .test_connection_timeout_override
+            .unwrap_or_else(|| {
+                Duration::from_secs(
+                    cfg.providers
+                        .ollama
+                        .timeout_secs
+                        .clamp(1, MAX_TEST_CONNECTION_TIMEOUT_SECS),
+                )
+            });
+
+        let Ok(provider) =
+            OllamaProvider::from_config_with_timeout(&cfg.providers.ollama, Some(&creds), timeout)
+        else {
+            return;
+        };
+
+        let fetch_start_ms = current_epoch_ms();
+        let balance_result = provider
+            .quota_client()
+            .fetch_balance_at(fetch_start_ms)
+            .await;
+        let finish_ms = current_epoch_ms().max(fetch_start_ms);
+
+        let tested_key = creds.api_key.expose().to_string();
+        let tested_base_url = cfg.providers.ollama.base_url.clone();
+        let write_guard = self.config_write_lock.lock().await;
+        let config_path = self.config_path.clone();
+        let auth_store = Arc::clone(&self.auth_store);
+        let persist_res = tokio::task::spawn_blocking(move || {
+            persist_ollama_balance_outcome(
+                &config_path,
+                auth_store.as_ref(),
+                &tested_key,
+                &tested_base_url,
+                finish_ms,
+                &balance_result,
+            )
+        })
+        .await;
+        drop(write_guard);
+        if let Ok(Err(err)) = persist_res {
+            tracing::debug!(error = %err, "background Ollama balance poll not cached");
         }
     }
 
@@ -327,13 +656,21 @@ impl CompanionUiServer {
         // Hard invariant: Sidecar UI NEVER follows RC symlinks.
         opts.follow_rc_symlink = false;
         let hybrid_override = self.options.hybrid_active_override;
+        struct LauncherIntegrationOutcome {
+            cfg: Config,
+            gemini_creds: Option<GeminiCredentials>,
+            codex_auth: LoadedCodexAuth,
+            ollama_creds: Option<OllamaCredentials>,
+            status: companion_core::integration::IntegrationStatus,
+        }
         let outcome = tokio::task::spawn_blocking(
-            move || -> Result<(Config, Option<GeminiCredentials>, LoadedCodexAuth, _), CoreError> {
+            move || -> Result<LauncherIntegrationOutcome, CoreError> {
                 // Fail closed on corrupt/symlinked config on ALL platforms (including Windows where
                 // enable_and_persist / disable_and_persist return Unsupported before reading config).
                 let _ = Config::load_or_default(&config_path)?;
                 let gemini_creds = auth_store.load_gemini()?;
                 let codex_auth = LoadedCodexAuth::load(auth_store.as_ref())?;
+                let ollama_creds = auth_store.load_ollama()?;
                 let status = if enabled {
                     companion_core::integration::enable_and_persist_with_hybrid_active(
                         &config_path,
@@ -348,7 +685,13 @@ impl CompanionUiServer {
                     )?
                 };
                 let updated_cfg = Config::load_or_default(&config_path)?;
-                Ok((updated_cfg, gemini_creds, codex_auth, status))
+                Ok(LauncherIntegrationOutcome {
+                    cfg: updated_cfg,
+                    gemini_creds,
+                    codex_auth,
+                    ollama_creds,
+                    status,
+                })
             },
         )
         .await
@@ -356,12 +699,19 @@ impl CompanionUiServer {
         drop(config_guard);
         drop(integration_guard);
 
-        let (cfg, gemini_creds, codex_auth, status) = outcome.map_err(|err| err.to_string())?;
+        let LauncherIntegrationOutcome {
+            cfg,
+            gemini_creds,
+            codex_auth,
+            ollama_creds,
+            status,
+        } = outcome.map_err(|err| err.to_string())?;
         Ok(self
             .build_snapshot_with_session(
                 &cfg,
                 gemini_creds.as_ref(),
                 Some(&codex_auth),
+                ollama_creds.as_ref(),
                 Some(status),
                 conversation_id,
             )

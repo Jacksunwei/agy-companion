@@ -73,18 +73,12 @@ impl Default for RedactedOllamaConfig {
     }
 }
 
-impl RedactedOllamaConfig {
-    pub fn is_default(&self) -> bool {
-        *self == Self::default()
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RedactedProvidersConfig {
     pub gemini: RedactedGeminiConfig,
     #[serde(default)]
     pub codex: RedactedCodexConfig,
-    #[serde(default, skip_serializing_if = "RedactedOllamaConfig::is_default")]
+    #[serde(default)]
     pub ollama: RedactedOllamaConfig,
 }
 
@@ -301,22 +295,31 @@ mod tests {
     }
 
     #[test]
-    fn redacted_ollama_config_omits_default_and_exposes_only_masked_hint_when_configured() {
+    fn redacted_ollama_config_always_serializes_and_exposes_only_masked_hint_when_configured() {
         let cfg = Config::default();
         let default_redacted = cfg.redacted_with_auth(None, None, None);
         assert!(!default_redacted.providers.ollama.api_key_configured);
         assert_eq!(default_redacted.providers.ollama.api_key_hint, None);
-        assert!(default_redacted.providers.ollama.is_default());
 
         let default_json = serde_json::to_string(&default_redacted).expect("serialize default");
-        let default_val: serde_json::Value = serde_json::from_str(&default_json).unwrap();
-        assert!(
-            default_val["providers"].get("ollama").is_none(),
-            "default RedactedOllamaConfig must be omitted from JSON: {default_json}"
+        let mut default_val: serde_json::Value = serde_json::from_str(&default_json).unwrap();
+        assert_eq!(
+            default_val["providers"]["ollama"],
+            serde_json::to_value(RedactedOllamaConfig::default()).unwrap(),
+            "default RedactedOllamaConfig must always serialize cleanly: {default_json}"
         );
         let roundtrip: RedactedConfig =
             serde_json::from_str(&default_json).expect("roundtrip default");
         assert_eq!(roundtrip, default_redacted);
+
+        // Legacy JSON omitting `providers.ollama` still deserializes cleanly to default (#[serde(default)]).
+        default_val["providers"]
+            .as_object_mut()
+            .unwrap()
+            .remove("ollama");
+        let legacy_roundtrip: RedactedConfig =
+            serde_json::from_value(default_val).expect("legacy roundtrip without ollama");
+        assert_eq!(legacy_roundtrip, default_redacted);
 
         // Configured credentials serialize "ollama" with masked hint and zero plaintext leak
         let secret = "ol_super_secret_key_9876";
@@ -340,15 +343,17 @@ mod tests {
             "ol_s...9876"
         );
 
-        // Non-default OllamaConfig (e.g. paused enabled_models or custom base_url) serializes "ollama"
+        // Non-default OllamaConfig (e.g. paused enabled_models) serializes "ollama"
         let mut custom_cfg = Config::default();
         custom_cfg.providers.ollama.enabled_models = Vec::new();
         let custom_redacted = custom_cfg.redacted_with_auth(None, None, None);
-        assert!(!custom_redacted.providers.ollama.is_default());
         assert!(!custom_redacted.providers.ollama.api_key_configured);
         let custom_val: serde_json::Value =
             serde_json::to_value(&custom_redacted).expect("serialize custom");
-        assert!(custom_val["providers"].get("ollama").is_some());
+        assert_eq!(
+            custom_val["providers"]["ollama"]["enabled_models"],
+            serde_json::json!([])
+        );
 
         // Disk placeholder normalizes to unconfigured None
         let placeholder_json =

@@ -32,6 +32,7 @@ import {
 import { installFakeDom } from "./fake_dom.ts";
 import {
   CURATED_MODEL_CATALOG,
+  CURATED_OLLAMA_MODEL_CATALOG,
   parseSettingsSnapshot,
   type SettingsSnapshot,
 } from "../src/types.ts";
@@ -174,6 +175,19 @@ describe("ui/src/state.ts pure state helpers", () => {
     };
     assert.equal(chooseInitialTab(codexOnly), "monitor");
 
+    // Ollama-only configured without Gemini key, Codex, or hybrid_active -> monitor
+    const ollamaOnly: SettingsSnapshot = {
+      ...day0,
+      config: {
+        ...day0.config,
+        providers: {
+          ...day0.config.providers,
+          ollama: { ...day0.config.providers.ollama, api_key_configured: true },
+        },
+      },
+    };
+    assert.equal(chooseInitialTab(ollamaOnly), "monitor");
+
     // Both active -> monitor
     const active = loadSnapshot("settings_snapshot_active.json");
     assert.equal(chooseInitialTab(active), "monitor");
@@ -242,6 +256,18 @@ describe("ui/src/state.ts pure state helpers", () => {
 
     // Catalog invariant check
     assert.equal(CURATED_MODEL_CATALOG[0].id, "gemini-4-carbon");
+
+    // Ollama catalog ordering & :tag ID preservation
+    const ollamaAdded = toggleEnabledModel(
+      ["gemma4:31b", "kimi-k3.1-pro"],
+      "glm-5.3",
+      CURATED_OLLAMA_MODEL_CATALOG,
+    );
+    assert.deepEqual(ollamaAdded, ["kimi-k3.1-pro", "glm-5.3", "gemma4:31b"]);
+    assert.deepEqual(
+      toggleEnabledModel(["kimi-k3.1-pro"], "kimi-k3.1-pro", CURATED_OLLAMA_MODEL_CATALOG),
+      [],
+    );
   });
 
   it("needsSettingsAttention flags attention across Unix, Windows, and unsupported states", () => {
@@ -300,6 +326,19 @@ describe("ui/src/state.ts pure state helpers", () => {
       },
     };
     assert.equal(needsSettingsAttention(codexOnlyHealthy), false);
+
+    // Ollama-only user (no Gemini/Codex, ollama.api_key_configured: true, hybrid_active: true) -> zero attention dot!
+    const ollamaOnlyHealthy: SettingsSnapshot = {
+      ...noKey,
+      config: {
+        ...noKey.config,
+        providers: {
+          ...noKey.config.providers,
+          ollama: { ...noKey.config.providers.ollama, api_key_configured: true },
+        },
+      },
+    };
+    assert.equal(needsSettingsAttention(ollamaOnlyHealthy), false);
 
     // Unix disabled -> needs attention
     const unixDisabled: SettingsSnapshot = {
@@ -387,6 +426,19 @@ describe("ui/src/state.ts pure state helpers", () => {
           providers: {
             ...lsNoByomNotHybrid.config.providers,
             codex: { ...lsNoByomNotHybrid.config.providers.codex, authenticated: true },
+          },
+        },
+      }),
+      true,
+    );
+    assert.equal(
+      needsSettingsAttention({
+        ...lsNoByomNotHybrid,
+        config: {
+          ...lsNoByomNotHybrid.config,
+          providers: {
+            ...lsNoByomNotHybrid.config.providers,
+            ollama: { ...lsNoByomNotHybrid.config.providers.ollama, api_key_configured: true },
           },
         },
       }),

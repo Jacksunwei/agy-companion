@@ -203,6 +203,31 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.equal(getModelListPrice("gemini-unpriced-preview"), null);
     assert.equal(getModelListPrice(""), null);
     assert.equal(getModelContextWindow("unknown-model"), 1_000_000);
+
+    // All 12 curated Ollama models: unpriced (null list price) + exact /api/show context windows
+    const ollamaExpectedCtx: ReadonlyArray<[string, number]> = [
+      ["kimi-k3.1-pro", 1_048_576],
+      ["glm-5.3", 1_048_576],
+      ["deepseek-v4-pro:0813", 1_048_576],
+      ["hy4", 1_048_576],
+      ["muse-spark-open", 1_048_576],
+      ["mimo-v2.6-pro", 1_048_576],
+      ["mistral-large-4", 1_048_576],
+      ["deepseek-v4.1-flash:1017", 1_048_576],
+      ["glm-5.3-flash", 1_048_576],
+      ["minimax-m3.1-flash", 1_000_000],
+      ["gemma4:31b", 262_144],
+      ["gpt-oss:120b", 131_072],
+    ];
+    for (const [id, ctx] of ollamaExpectedCtx) {
+      assert.equal(getModelListPrice(id), null, `expected null list price for Ollama ${id}`);
+      assert.equal(getModelListPrice(`models/${id}`), null);
+      assert.equal(getModelContextWindow(id), ctx, `context window for ${id}`);
+      assert.equal(getModelContextWindow(`gemini-api://${id}`), ctx);
+    }
+    assert.equal(getModelContextWindow("gemma4:27b"), 262_144);
+    assert.equal(getModelContextWindow("gpt-oss:20b"), 131_072);
+    assert.equal(getModelContextWindow("ollama-model-unknown"), 1_000_000);
   });
 
   it("computes exact estimateTokensCost including reasoning tokens and clamps invalid inputs", () => {
@@ -489,6 +514,10 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.equal(formatModelLabel("MODEL_PLACEHOLDER_M400", []), "Claude Opus 5.5");
     assert.equal(formatModelLabel("gemini-5-nova", [], "Gemini 5 Nova (High)"), "Gemini 5 Nova (High)");
     assert.equal(formatModelLabel("antigravity-builtin", []), "Antigravity Built-in");
+    assert.equal(formatModelLabel("gemma4:31b", []), "Gemma 4 31B");
+    assert.equal(formatModelLabel("hy4", []), "Hunyuan 4");
+    assert.equal(formatModelLabel("gpt-oss:120b", []), "GPT-OSS 120B");
+    assert.equal(formatModelLabel("models/kimi-k3.1-pro", []), "Kimi K3.1 Pro");
     assert.equal(formatModelLabel("  custom-model-v1  ", []), "custom-model-v1");
     assert.equal(formatModelLabel("   ", []), "Unknown model");
 
@@ -507,6 +536,7 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.equal(formatProviderBadge("gemini", "proxy"), "AI Studio");
     assert.equal(formatProviderBadge("openai-codex", "proxy"), "OpenAI Codex");
     assert.equal(formatProviderBadge("codex", "proxy"), "OpenAI Codex");
+    assert.equal(formatProviderBadge("ollama", "proxy"), "Ollama");
     assert.equal(formatProviderBadge("openai", "proxy"), "Openai");
 
     assert.equal(isBuiltinProvider("vertex_claude", "builtin"), true);
@@ -520,6 +550,7 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.equal(isBuiltinProvider("openai-codex", "proxy"), false);
     assert.equal(isBuiltinProvider("gemini", "direct"), false);
     assert.equal(isBuiltinProvider("codex", "proxy"), false);
+    assert.equal(isBuiltinProvider("ollama", "proxy"), false);
     assert.equal(isBuiltinProvider("", null), false);
 
     assert.equal(formatProviderFullName("vertex_claude"), "Antigravity");
@@ -535,6 +566,8 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.equal(formatProviderFullName("gemini"), "Google AI Studio");
     assert.equal(formatProviderFullName("openai-codex"), "OpenAI Codex");
     assert.equal(formatProviderFullName("codex"), "OpenAI Codex");
+    assert.equal(formatProviderFullName("ollama", "proxy"), "Ollama Cloud");
+    assert.equal(formatProviderFullName("ollama"), "Ollama Cloud");
     assert.equal(formatProviderFullName("anthropic"), "Anthropic");
   });
 });

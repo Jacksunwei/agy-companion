@@ -2,17 +2,22 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import { describe, it } from "node:test";
 import {
+  CURATED_OLLAMA_MODEL_CATALOG,
   DEFAULT_CODEX_CONFIG,
   DEFAULT_CODEX_MODEL_PRESETS,
   DEFAULT_ENABLED_CODEX_MODELS,
   DEFAULT_ENABLED_MODELS,
+  DEFAULT_ENABLED_OLLAMA_MODELS,
   DEFAULT_MODEL_PRESETS,
+  DEFAULT_OLLAMA_CONFIG,
+  DEFAULT_OLLAMA_MODEL_PRESETS,
   PLACEHOLDER_API_KEY,
   extractStructuredPayload,
   extractToolErrorText,
   extractToolText,
   formatCaughtError,
   normalizeHostPlatform,
+  parseOllamaBalanceStatus,
   parseSettingsSnapshot,
   parseStartCodexLoginPayload,
   parseTestConnectionPayload,
@@ -167,6 +172,7 @@ describe("golden wire fixtures (Rust <-> TS parity)", () => {
       "gemini-4-hydrogen",
     ]);
     assert.deepEqual(parsed.config.providers.codex, DEFAULT_CODEX_CONFIG);
+    assert.deepEqual(parsed.config.providers.ollama, DEFAULT_OLLAMA_CONFIG);
 
     assert.equal(parsed.launcher_integration?.state, "active");
     assert.equal(parsed.launcher_integration?.enabled, true);
@@ -177,6 +183,15 @@ describe("golden wire fixtures (Rust <-> TS parity)", () => {
     assert.deepEqual(parsed.supported_models, DEFAULT_MODEL_PRESETS);
     assert.equal(parsed.supported_codex_models.length, 4);
     assert.deepEqual(parsed.supported_codex_models, DEFAULT_CODEX_MODEL_PRESETS);
+    assert.equal(parsed.supported_ollama_models.length, 12);
+    assert.deepEqual(parsed.supported_ollama_models, DEFAULT_OLLAMA_MODEL_PRESETS);
+    assert.equal(CURATED_OLLAMA_MODEL_CATALOG.length, 12);
+    assert.deepEqual(DEFAULT_ENABLED_OLLAMA_MODELS, [
+      "kimi-k3.1-pro",
+      "glm-5.3",
+      "gemma4:31b",
+    ]);
+    assert.equal(parsed.ollama_balance, null);
     assert.equal(parsed.codex_login_pending, false);
 
     assert.ok(parsed.stats !== null);
@@ -1127,5 +1142,91 @@ describe("tool envelope helpers, normalizeHostPlatform & validateApiKey", () => 
 
     assert.equal(validateApiKey("test-valid-key-1234"), null);
     assert.equal(validateApiKey("  test-valid-key-1234  "), null);
+
+    // Ollama-specific validation messages
+    assert.equal(validateApiKey("", "ollama"), "Paste an Ollama API key first.");
+    assert.equal(validateApiKey("   ", "ollama"), "Paste an Ollama API key first.");
+    assert.equal(
+      validateApiKey(PLACEHOLDER_API_KEY, "ollama"),
+      "Placeholder key cannot be saved. Paste a real Ollama API key.",
+    );
+    assert.equal(
+      validateApiKey("ol bad key", "ollama"),
+      "API key must contain printable ASCII characters with no spaces.",
+    );
+    assert.equal(validateApiKey("ol_valid_key_1234", "ollama"), null);
+  });
+
+  it("parses settings_ollama_balance.json, fails safe on malformed ollama_balance, and gates on api_key_configured", () => {
+    const active = cloneJson(loadFixture("settings_snapshot_active.json")) as Record<string, unknown> & {
+      config: { providers: { ollama: Record<string, unknown> } };
+    };
+    const balanceFixture = loadFixture("settings_ollama_balance.json");
+
+    // When api_key_configured is false, ollama_balance is forced null even if present on wire
+    assert.equal(
+      parseSettingsSnapshot({ ...active, ollama_balance: balanceFixture })?.ollama_balance,
+      null,
+    );
+
+    // When api_key_configured is true, parses USD + legacy fields and metadata cleanly
+    active.config.providers.ollama.api_key_configured = true;
+    active.config.providers.ollama.api_key_hint = "ol_t...5678";
+    const parsed = parseSettingsSnapshot({ ...active, ollama_balance: balanceFixture });
+    assert.deepEqual(parsed?.ollama_balance, {
+      snapshot: {
+        included: {
+          balance_usd: 14.25,
+          allowance_usd: 20,
+          period_from: "2026-12-01T00:00:00Z",
+          period_until: "2027-01-01T00:00:00Z",
+        },
+        purchased_balance_usd: 5.5,
+        session: null,
+        weekly: null,
+        plan_tier: "pro",
+      },
+      fetched_at_ms: 1_747_299_990_000,
+      next_allowed_poll_at_ms: 1_747_300_110_000,
+      last_error: null,
+      last_attempt_at_ms: 1_747_299_990_000,
+      refreshing: false,
+    });
+
+    // Legacy session/weekly + refreshing + last_error parse cleanly
+    const legacy = parseOllamaBalanceStatus({
+      snapshot: {
+        session: { remaining_percent: 120, resets_at: "2026-12-02T12:00:00Z" },
+        weekly: { remaining_percent: -5 },
+      },
+      last_error: "Ollama Cloud rate limit exceeded (HTTP 429)",
+      refreshing: true,
+    });
+    assert.deepEqual(legacy, {
+      snapshot: {
+        included: null,
+        purchased_balance_usd: null,
+        session: { remaining_percent: 100, resets_at: "2026-12-02T12:00:00Z" },
+        weekly: { remaining_percent: 0, resets_at: null },
+        plan_tier: null,
+      },
+      fetched_at_ms: null,
+      next_allowed_poll_at_ms: 0,
+      last_error: "Ollama Cloud rate limit exceeded (HTTP 429)",
+      last_attempt_at_ms: null,
+      refreshing: true,
+    });
+
+    // Malformed ollama_balance fails safe to null without invalidating SettingsSnapshot
+    for (const bad of ["bad", 123, [], { snapshot: { included: { balance_usd: -1, allowance_usd: 10 } } }]) {
+      const snap = parseSettingsSnapshot({ ...active, ollama_balance: bad });
+      assert.ok(snap !== null, "malformed ollama_balance must not invalidate SettingsSnapshot");
+      assert.equal(snap.ollama_balance, null);
+    }
+
+    // Malformed providers.ollama fails closed (returns null)
+    const badOllama = cloneJson(active);
+    badOllama.config.providers.ollama = "bad" as unknown as Record<string, unknown>;
+    assert.equal(parseSettingsSnapshot(badOllama), null);
   });
 });

@@ -5,7 +5,6 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-#[cfg(unix)]
 use std::time::Duration;
 
 use axum::Router;
@@ -352,6 +351,7 @@ fn save_settings_args_denies_unknown_fields_at_every_nesting_level() {
         r#"{"providers": {"unknown_provider": {}}}"#,
         r#"{"providers": {"gemini": {"unknown_gemini": 1}}}"#,
         r#"{"providers": {"codex": {"unknown_codex": 1}}}"#,
+        r#"{"providers": {"ollama": {"unknown_ollama": 1}}}"#,
     ] {
         assert!(
             serde_json::from_str::<SaveSettingsArgs>(bad).is_err(),
@@ -373,6 +373,12 @@ fn save_settings_args_denies_unknown_fields_at_every_nesting_level() {
         serde_json::from_str::<TestConnectionArgs>(r#"{"provider":"codex"}"#).expect("codex"),
         TestConnectionArgs {
             provider: TestConnectionProvider::Codex
+        }
+    );
+    assert_eq!(
+        serde_json::from_str::<TestConnectionArgs>(r#"{"provider":"ollama"}"#).expect("ollama"),
+        TestConnectionArgs {
+            provider: TestConnectionProvider::Ollama
         }
     );
     assert!(
@@ -944,7 +950,8 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
         DEFAULT_LISTEN_PORT_NONZERO, IntegrationStatus, ModelSessionStats, ProxyConfig,
         RecentCallSnapshot, RedactedCodexConfig, RedactedConfig, RedactedGeminiConfig,
         RedactedOllamaConfig, RedactedProvidersConfig, ShellKind, UsageBreakdownRow, UsageBucket,
-        UsageRange, UsageStatsSnapshot, UsageSummary, default_enabled_gemini_models,
+        UsageRange, UsageStatsSnapshot, UsageSummary, curated_ollama_model_presets,
+        default_enabled_gemini_models,
     };
 
     // 1. settings_snapshot_active.json
@@ -1081,8 +1088,10 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
         },
         supported_models: curated_model_presets(),
         supported_codex_models: curated_codex_model_presets(),
+        supported_ollama_models: curated_ollama_model_presets(),
         codex_login_pending: false,
         codex_usage_limits: None,
+        ollama_balance: None,
         antigravity_subscription: None,
         platform: HostPlatform::Macos,
         account_plan: AccountPlanStatus {
@@ -1139,6 +1148,22 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
         with_subscription
     );
 
+    // 1c. Optional Ollama balance status round-trips on the snapshot wire.
+    let mut with_ollama_balance = expected_active.clone();
+    with_ollama_balance["config"]["providers"]["ollama"]["api_key_configured"] = json!(true);
+    with_ollama_balance["config"]["providers"]["ollama"]["api_key_hint"] = json!("ol_t...5678");
+    with_ollama_balance["ollama_balance"] = serde_json::from_str(include_str!(
+        "../../../ui/tests/fixtures/settings_ollama_balance.json"
+    ))
+    .expect("parse Ollama balance fixture");
+    let snapshot_with_ollama_balance: SettingsSnapshot =
+        serde_json::from_value(with_ollama_balance.clone()).expect("deserialize ollama balance");
+    assert!(snapshot_with_ollama_balance.ollama_balance.is_some());
+    assert_eq!(
+        serde_json::to_value(snapshot_with_ollama_balance).expect("serialize ollama balance"),
+        with_ollama_balance
+    );
+
     // 2. settings_snapshot_day0_offline.json
     const DAY0_FIXTURE: &str =
         include_str!("../../../ui/tests/fixtures/settings_snapshot_day0_offline.json");
@@ -1173,8 +1198,10 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
         cloudcode: CloudCodeStatus::from_config_and_stats(&CloudCodeUpstream::Auto, None),
         supported_models: curated_model_presets(),
         supported_codex_models: curated_codex_model_presets(),
+        supported_ollama_models: curated_ollama_model_presets(),
         codex_login_pending: false,
         codex_usage_limits: None,
+        ollama_balance: None,
         antigravity_subscription: None,
         platform: HostPlatform::Macos,
         account_plan: AccountPlanStatus::from_config_and_stats(&CloudCodeUpstream::Auto, None),
@@ -2427,6 +2454,7 @@ async fn save_settings_codex_patch_persists_and_rejects_invalid_atomically() {
                             base_url: Some("http://evil.example.com".to_string()),
                             ..Default::default()
                         }),
+                        ..Default::default()
                     }),
                     ..Default::default()
                 },
@@ -2782,14 +2810,28 @@ async fn get_settings_latches_hybrid_active_in_production_and_respects_override(
         opts.hybrid_active_override = None;
     });
     let snap1 = prod_server
-        .build_snapshot_with_session(&cfg, None, None, Some(make_non_hybrid_enabled()), None)
+        .build_snapshot_with_session(
+            &cfg,
+            None,
+            None,
+            None,
+            Some(make_non_hybrid_enabled()),
+            None,
+        )
         .await;
     assert_eq!(snap1.last_catalog_refresh_at_ms, Some(1_700_000_000_000));
     assert!(snap1.launcher_integration.hybrid_active);
     assert_eq!(snap1.launcher_integration.state, IntegrationState::Active);
 
     let snap2 = prod_server
-        .build_snapshot_with_session(&cfg, None, None, Some(make_non_hybrid_enabled()), None)
+        .build_snapshot_with_session(
+            &cfg,
+            None,
+            None,
+            None,
+            Some(make_non_hybrid_enabled()),
+            None,
+        )
         .await;
     assert_eq!(snap2.last_catalog_refresh_at_ms, None);
     assert!(
@@ -2804,14 +2846,28 @@ async fn get_settings_latches_hybrid_active_in_production_and_respects_override(
         opts.hybrid_active_override = Some(false);
     });
     let ov1 = override_server
-        .build_snapshot_with_session(&cfg, None, None, Some(make_non_hybrid_enabled()), None)
+        .build_snapshot_with_session(
+            &cfg,
+            None,
+            None,
+            None,
+            Some(make_non_hybrid_enabled()),
+            None,
+        )
         .await;
     assert_eq!(ov1.last_catalog_refresh_at_ms, Some(1_700_000_000_000));
     assert!(ov1.launcher_integration.hybrid_active);
     assert_eq!(ov1.launcher_integration.state, IntegrationState::Active);
 
     let ov2 = override_server
-        .build_snapshot_with_session(&cfg, None, None, Some(make_non_hybrid_enabled()), None)
+        .build_snapshot_with_session(
+            &cfg,
+            None,
+            None,
+            None,
+            Some(make_non_hybrid_enabled()),
+            None,
+        )
         .await;
     assert_eq!(ov2.last_catalog_refresh_at_ms, None);
     assert!(
@@ -2917,16 +2973,17 @@ async fn save_settings_check_for_updates_only_marks_config_changes_and_persists(
         check_for_updates: Some(false),
         ..Default::default()
     };
-    let (patch, api_key_patch, has_config_changes) = args
+    let split = args
         .clone()
         .into_config_and_auth_patches()
         .expect("patch split");
     assert!(
-        has_config_changes,
+        split.has_config_changes,
         "SaveSettingsArgs with ONLY check_for_updates must mark has_config_changes == true"
     );
-    assert!(api_key_patch.is_none());
-    assert_eq!(patch.check_for_updates, Some(Some(false)));
+    assert!(split.gemini_api_key.is_none());
+    assert!(split.ollama_api_key.is_none());
+    assert_eq!(split.config_patch.check_for_updates, Some(Some(false)));
 
     let tmp = TempDir::new().expect("tmp");
     let cfg_path = tmp.path().join("config.json");
@@ -2971,4 +3028,847 @@ async fn save_settings_check_for_updates_only_marks_config_changes_and_persists(
     let reloaded = Config::load_or_default(&cfg_path).expect("reload config after true");
     assert_eq!(reloaded.check_for_updates, Some(true));
     assert!(reloaded.updates_enabled());
+}
+
+#[tokio::test]
+async fn save_settings_ollama_patch_persists_preserves_clears_and_rejects_invalid_or_placeholder() {
+    let tmp = TempDir::new().expect("tempdir");
+    let cfg_path = tmp.path().join("config.json");
+    let auth_store = FileAuthStore::for_config_path(&cfg_path).expect("auth store");
+    let server = isolated_ui_server(&tmp, cfg_path.clone());
+
+    // 1. Key-only save when config.json absent -> creates 0700 auth/ and 0600 auth/ollama.json WITHOUT config.json.
+    let secret = "ol_test_valid_key_1234";
+    let key_only = server
+        .save_settings_snapshot(
+            SaveSettingsArgs {
+                providers: Some(ProvidersSettingsPatch {
+                    ollama: Some(OllamaSettingsPatch {
+                        api_key: Some(ApiKeyPatch::Set(secret.to_string())),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .expect("ollama key-only save");
+    assert!(
+        !cfg_path.exists(),
+        "key-only save must not create config.json"
+    );
+    assert!(auth_store.ollama_path().is_file());
+    assert!(key_only.config.providers.ollama.api_key_configured);
+    assert_eq!(
+        key_only.config.providers.ollama.api_key_hint.as_deref(),
+        Some("ol_t...1234")
+    );
+    assert_eq!(key_only.supported_ollama_models.len(), 12);
+    assert_eq!(key_only.supported_ollama_models[0].id, "kimi-k3.1-pro");
+    let raw_snap = serde_json::to_string(&key_only).expect("serialize");
+    assert!(!raw_snap.contains(secret));
+
+    #[cfg(unix)]
+    {
+        assert_eq!(
+            fs::metadata(auth_store.auth_dir().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(auth_store.ollama_path())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+
+    // 2. Combined api_key + default_model + enabled_models (incl. [] pause) persists both without leaking plaintext.
+    let secret2 = "ol_test_updated_key_5678";
+    let combined = server
+        .save_settings_snapshot(
+            SaveSettingsArgs {
+                providers: Some(ProvidersSettingsPatch {
+                    ollama: Some(OllamaSettingsPatch {
+                        api_key: Some(ApiKeyPatch::Set(secret2.to_string())),
+                        default_model: Some("gemma4:31b".to_string()),
+                        enabled_models: Some(vec![]),
+                        base_url: None,
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .expect("combined ollama save");
+    assert!(cfg_path.is_file());
+    assert!(combined.config.providers.ollama.api_key_configured);
+    assert_eq!(
+        combined.config.providers.ollama.api_key_hint.as_deref(),
+        Some("ol_t...5678")
+    );
+    assert_eq!(combined.config.providers.ollama.default_model, "gemma4:31b");
+    assert!(combined.config.providers.ollama.enabled_models.is_empty());
+    let cfg_disk = fs::read_to_string(&cfg_path).expect("read config.json");
+    assert!(!cfg_disk.contains(secret2));
+
+    // 3. Omitting api_key preserves existing key; invalid/placeholder/bad model/bad base_url fail atomically.
+    let model_only = server
+        .save_settings_snapshot(
+            SaveSettingsArgs {
+                providers: Some(ProvidersSettingsPatch {
+                    ollama: Some(OllamaSettingsPatch {
+                        enabled_models: Some(vec!["glm-5.3".to_string(), "gemma4:31b".to_string()]),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .expect("model-only save");
+    assert!(model_only.config.providers.ollama.api_key_configured);
+    assert_eq!(
+        model_only.config.providers.ollama.api_key_hint.as_deref(),
+        Some("ol_t...5678")
+    );
+    assert_eq!(
+        model_only.config.providers.ollama.enabled_models,
+        vec!["glm-5.3", "gemma4:31b"]
+    );
+
+    for bad_key in [
+        "",
+        "   ",
+        "bad key with spaces",
+        "bad\nkey",
+        companion_core::PROXY_PLACEHOLDER_API_KEY,
+    ] {
+        assert!(
+            server
+                .save_settings_snapshot(
+                    SaveSettingsArgs {
+                        providers: Some(ProvidersSettingsPatch {
+                            ollama: Some(OllamaSettingsPatch {
+                                api_key: Some(ApiKeyPatch::Set(bad_key.to_string())),
+                                default_model: Some("kimi-k3.1-pro".to_string()),
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .await
+                .is_err(),
+            "bad key {bad_key:?} must fail"
+        );
+    }
+    assert!(
+        server
+            .save_settings_snapshot(
+                SaveSettingsArgs {
+                    providers: Some(ProvidersSettingsPatch {
+                        ollama: Some(OllamaSettingsPatch {
+                            api_key: Some(ApiKeyPatch::Set(
+                                "ol_should_not_persist_9999".to_string()
+                            )),
+                            base_url: Some("http://evil.example.com".to_string()),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        server
+            .save_settings_snapshot(
+                SaveSettingsArgs {
+                    providers: Some(ProvidersSettingsPatch {
+                        ollama: Some(OllamaSettingsPatch {
+                            api_key: Some(ApiKeyPatch::Set(
+                                "ol_should_not_persist_9999".to_string()
+                            )),
+                            default_model: Some("gemini-4-carbon".to_string()),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        auth_store
+            .load_ollama()
+            .expect("load ollama")
+            .expect("preserved")
+            .api_key
+            .expose(),
+        secret2
+    );
+
+    // 4. Clearing key removes auth/ollama.json cleanly.
+    let cleared = server
+        .save_settings_snapshot(
+            SaveSettingsArgs {
+                providers: Some(ProvidersSettingsPatch {
+                    ollama: Some(OllamaSettingsPatch {
+                        api_key: Some(ApiKeyPatch::Clear),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .expect("clear ollama key");
+    assert!(!cleared.config.providers.ollama.api_key_configured);
+    assert_eq!(cleared.config.providers.ollama.api_key_hint, None);
+    assert!(!auth_store.ollama_path().exists());
+}
+
+#[tokio::test]
+async fn save_settings_rolls_back_ollama_auth_on_config_failure_and_fails_closed_on_corrupt_or_symlink()
+ {
+    let tmp = TempDir::new().expect("tempdir");
+    let cfg_dir = tmp.path().join("cfg");
+    fs::create_dir_all(&cfg_dir).expect("mkdir");
+    let cfg_path = cfg_dir.join("config.json");
+    config_with_port(free_closed_port().await)
+        .save_secure(&cfg_path)
+        .expect("save initial config");
+    let auth_store = FileAuthStore::for_config_path(&cfg_path).expect("auth store");
+    let server = isolated_ui_server(&tmp, cfg_path.clone());
+
+    // 1. Read-only config dir rollback on Unix for Day-0 Set, Set-over-existing, and Clear-over-existing.
+    #[cfg(unix)]
+    {
+        struct DirModeGuard<'a>(&'a Path);
+        impl Drop for DirModeGuard<'_> {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(self.0, fs::Permissions::from_mode(0o700));
+            }
+        }
+
+        // Day-0 Set -> config write fails -> auth/ollama.json rolled back to absent
+        fs::set_permissions(&cfg_dir, fs::Permissions::from_mode(0o500)).expect("chmod 0500");
+        let guard = DirModeGuard(&cfg_dir);
+        assert!(
+            server
+                .save_settings_snapshot(
+                    SaveSettingsArgs {
+                        providers: Some(ProvidersSettingsPatch {
+                            ollama: Some(OllamaSettingsPatch {
+                                api_key: Some(ApiKeyPatch::Set(
+                                    "ol_rollback_day0_1111".to_string()
+                                )),
+                                default_model: Some("glm-5.3".to_string()),
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .await
+                .is_err()
+        );
+        drop(guard);
+        assert!(auth_store.load_ollama().unwrap().is_none());
+
+        // Seed existing key + Gemini key, then fail config write on Set-over-existing and Clear-over-existing
+        let old_ol = companion_core::OllamaCredentials::parse("ol_old_existing_2222").unwrap();
+        let old_gem = GeminiCredentials::new(ApiKey::parse_strict("AIzaSyOldGemini2222").unwrap());
+        auth_store.save_ollama(&old_ol).expect("seed ollama");
+        auth_store.save_gemini(&old_gem).expect("seed gemini");
+
+        fs::set_permissions(&cfg_dir, fs::Permissions::from_mode(0o500)).expect("chmod 0500");
+        let guard2 = DirModeGuard(&cfg_dir);
+        assert!(
+            server
+                .save_settings_snapshot(
+                    SaveSettingsArgs {
+                        providers: Some(ProvidersSettingsPatch {
+                            gemini: Some(GeminiSettingsPatch {
+                                api_key: Some(ApiKeyPatch::Set("AIzaSyNewGemini3333".to_string())),
+                                ..Default::default()
+                            }),
+                            ollama: Some(OllamaSettingsPatch {
+                                api_key: Some(ApiKeyPatch::Set("ol_new_existing_3333".to_string())),
+                                default_model: Some("gemma4:31b".to_string()),
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .await
+                .is_err()
+        );
+        assert!(
+            server
+                .save_settings_snapshot(
+                    SaveSettingsArgs {
+                        providers: Some(ProvidersSettingsPatch {
+                            ollama: Some(OllamaSettingsPatch {
+                                api_key: Some(ApiKeyPatch::Clear),
+                                default_model: Some("kimi-k3.1-pro".to_string()),
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .await
+                .is_err()
+        );
+        drop(guard2);
+        assert_eq!(
+            auth_store.load_ollama().unwrap().unwrap().api_key.expose(),
+            "ol_old_existing_2222"
+        );
+        assert_eq!(
+            auth_store.load_gemini().unwrap().unwrap().api_key.expose(),
+            "AIzaSyOldGemini2222"
+        );
+        auth_store.clear_gemini().expect("clear gemini");
+    }
+
+    // 2. Corrupt auth/ollama.json fails closed across get_settings, save_settings (when ollama.api_key omitted),
+    //    test_connection, and set_launcher_integration without mutating gemini.json.
+    auth_store
+        .save_ollama(&companion_core::OllamaCredentials::parse("ol_before_corrupt_4444").unwrap())
+        .expect("seed");
+    fs::write(auth_store.ollama_path(), "{corrupt_ollama_json").expect("write corrupt");
+
+    assert!(server.get_settings_snapshot(None).await.is_err());
+    assert!(
+        server
+            .test_connection_payload(TestConnectionProvider::Ollama)
+            .await
+            .is_err()
+    );
+    assert!(
+        server
+            .test_connection_payload(TestConnectionProvider::Gemini)
+            .await
+            .is_err()
+    );
+    assert!(
+        server
+            .save_settings_snapshot(
+                SaveSettingsArgs {
+                    providers: Some(ProvidersSettingsPatch {
+                        gemini: Some(GeminiSettingsPatch {
+                            api_key: Some(ApiKeyPatch::Set("AIzaSyShouldRollbackGem1".to_string())),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        auth_store.load_gemini().unwrap().is_none(),
+        "failed save due to corrupt ollama.json must not leave gemini.json mutated"
+    );
+    assert!(
+        server
+            .set_launcher_integration_snapshot(true, None)
+            .await
+            .is_err()
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        fs::remove_file(auth_store.ollama_path()).expect("remove corrupt");
+        let victim = tmp.path().join("victim-ollama.json");
+        fs::write(&victim, "victim-ollama-sentinel").expect("write victim");
+        symlink(&victim, auth_store.ollama_path()).expect("symlink ollama");
+
+        assert!(server.get_settings_snapshot(None).await.is_err());
+        assert!(
+            server
+                .test_connection_payload(TestConnectionProvider::Ollama)
+                .await
+                .is_err()
+        );
+        assert!(
+            server
+                .save_settings_snapshot(
+                    SaveSettingsArgs {
+                        providers: Some(ProvidersSettingsPatch {
+                            gemini: Some(GeminiSettingsPatch {
+                                api_key: Some(ApiKeyPatch::Set(
+                                    "AIzaSyShouldNotWriteSymlink1".to_string()
+                                )),
+                                ..Default::default()
+                            }),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    },
+                    None,
+                )
+                .await
+                .is_err()
+        );
+        assert!(auth_store.load_gemini().unwrap().is_none());
+        assert!(
+            server
+                .set_launcher_integration_snapshot(true, None)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            fs::read_to_string(&victim).unwrap(),
+            "victim-ollama-sentinel"
+        );
+    }
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ollama_balance_lifecycle_clears_on_key_change_and_persists_on_test_connection() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use axum::response::IntoResponse;
+    use companion_core::OLLAMA_QUOTA_DB_FILENAME;
+    use companion_core::ollama_quota::OllamaQuotaStore;
+
+    let now_epoch_ms = || -> u64 {
+        u64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis(),
+        )
+        .unwrap_or(u64::MAX)
+    };
+
+    let tmp = TempDir::new().expect("tempdir");
+    let cfg_path = tmp.path().join("config.json");
+    let usage_dir = tmp.path().join("usage");
+    let quota_db_path = usage_dir.join(OLLAMA_QUOTA_DB_FILENAME);
+    let auth_store = FileAuthStore::for_config_path(&cfg_path).expect("auth store");
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let mode = Arc::new(std::sync::Mutex::new("ok_1"));
+    let gate = Arc::new(tokio::sync::Mutex::new(false));
+    let notify = Arc::new(tokio::sync::Notify::new());
+
+    let hits_c = Arc::clone(&hits);
+    let mode_c = Arc::clone(&mode);
+    let gate_c = Arc::clone(&gate);
+    let notify_c = Arc::clone(&notify);
+    let router = Router::new().route(
+        "/api/balance",
+        get(move |headers: axum::http::HeaderMap| {
+            let hits = Arc::clone(&hits_c);
+            let mode = Arc::clone(&mode_c);
+            let gate = Arc::clone(&gate_c);
+            let notify = Arc::clone(&notify_c);
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                let should_wait = *gate.lock().await;
+                if should_wait {
+                    notify.notified().await;
+                }
+                let auth = headers
+                    .get("authorization")
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("")
+                    .to_string();
+                let current_mode = *mode.lock().unwrap();
+                match current_mode {
+                    "ok_1" if auth == "Bearer ol_key_alpha_1111" => (
+                        StatusCode::OK,
+                        [(axum::http::header::RETRY_AFTER, "0")],
+                        r#"{"plan":"pro","included":{"balance_usd":18.5,"allowance_usd":20.0,"period":{"until":"2027-01-01T00:00:00Z"}},"purchased":{"balance_usd":4.25}}"#,
+                    )
+                        .into_response(),
+                    "429" => {
+                        let mut resp = (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            r#"{"error":"rate limited"}"#,
+                        )
+                            .into_response();
+                        resp.headers_mut().insert(
+                            axum::http::header::RETRY_AFTER,
+                            axum::http::HeaderValue::from_static("300"),
+                        );
+                        resp
+                    }
+                    "401" => (
+                        StatusCode::UNAUTHORIZED,
+                        r#"{"error":"invalid api key"}"#,
+                    )
+                        .into_response(),
+                    _ => (
+                        StatusCode::OK,
+                        r#"{"included":{"balance_usd":9.0,"allowance_usd":20.0}}"#,
+                    )
+                        .into_response(),
+                }
+            }
+        }),
+    );
+    let (mock_port, mock_handle) = spawn_mock_http(router).await;
+    tokio::task::yield_now().await;
+
+    let mut cfg = config_with_port(free_closed_port().await);
+    cfg.usage_dir = Some(usage_dir.clone());
+    cfg.providers.ollama.base_url = format!("http://127.0.0.1:{mock_port}");
+    cfg.save_secure(&cfg_path).expect("save config");
+
+    let server = isolated_ui_server(&tmp, cfg_path.clone());
+
+    // 1. Missing key test_connection(Ollama) returns ok=false with 0 HTTP calls and never creates usage_dir/DB.
+    let unauth = server
+        .test_connection_payload(TestConnectionProvider::Ollama)
+        .await
+        .expect("unauth test");
+    assert!(!unauth.ok);
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    assert!(!usage_dir.exists());
+    assert!(!quota_db_path.exists());
+
+    // 2. Save KeyA -> test_connection(Ollama) 200 persists snapshot to ollama-quota.db -> projected in get_settings.
+    server
+        .save_settings_snapshot(
+            SaveSettingsArgs {
+                providers: Some(ProvidersSettingsPatch {
+                    ollama: Some(OllamaSettingsPatch {
+                        api_key: Some(ApiKeyPatch::Set("ol_key_alpha_1111".to_string())),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .expect("save key alpha");
+
+    let before_ms = now_epoch_ms();
+    let ok = server
+        .test_connection_payload(TestConnectionProvider::Ollama)
+        .await
+        .expect("authed test");
+    assert!(ok.ok, "expected ok, got: {}", ok.message);
+    assert_eq!(ok.message, "Connected \u{00b7} Ollama Cloud");
+    assert_eq!(hits.load(Ordering::SeqCst), 1);
+
+    let snap = server
+        .get_settings_snapshot(None)
+        .await
+        .expect("snapshot with balance");
+    let bal = snap.ollama_balance.expect("ollama_balance populated");
+    assert!(!bal.refreshing);
+    assert_eq!(bal.last_error, None);
+    assert!(bal.next_allowed_poll_at_ms >= before_ms + 120_000);
+    let inc = bal.snapshot.as_ref().unwrap().included.as_ref().unwrap();
+    assert!((inc.balance_usd - 18.5).abs() < 1e-9);
+    assert!((inc.allowance_usd - 20.0).abs() < 1e-9);
+    assert_eq!(
+        bal.snapshot.as_ref().unwrap().purchased_balance_usd,
+        Some(4.25)
+    );
+
+    // 3. 429 with Retry-After: 300 preserves stale snapshot and sets next_allowed_poll_at_ms >= now + 300_000.
+    *mode.lock().unwrap() = "429";
+    let t429_before = now_epoch_ms();
+    let rate_limited = server
+        .test_connection_payload(TestConnectionProvider::Ollama)
+        .await
+        .expect("429 payload");
+    assert!(!rate_limited.ok);
+    let snap_429 = server
+        .get_settings_snapshot(None)
+        .await
+        .expect("snap after 429")
+        .ollama_balance
+        .expect("stale preserved");
+    assert_eq!(
+        snap_429
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .included
+            .as_ref()
+            .unwrap()
+            .balance_usd,
+        18.5
+    );
+    assert!(snap_429.last_error.is_some());
+    assert!(snap_429.next_allowed_poll_at_ms >= t429_before + 300_000);
+
+    // 4. 401 records last_error while preserving stale snapshot.
+    *mode.lock().unwrap() = "401";
+    let unauth_401 = server
+        .test_connection_payload(TestConnectionProvider::Ollama)
+        .await
+        .expect("401 payload");
+    assert!(!unauth_401.ok);
+    let snap_401 = server
+        .get_settings_snapshot(None)
+        .await
+        .expect("snap after 401")
+        .ollama_balance
+        .expect("stale preserved on 401");
+    assert_eq!(
+        snap_401
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .included
+            .as_ref()
+            .unwrap()
+            .balance_usd,
+        18.5
+    );
+    assert!(snap_401.last_error.is_some());
+
+    // 5. Same key + unchanged base_url preserves ollama-quota.db; failed save preserves ollama-quota.db.
+    server
+        .save_settings_snapshot(
+            SaveSettingsArgs {
+                providers: Some(ProvidersSettingsPatch {
+                    ollama: Some(OllamaSettingsPatch {
+                        api_key: Some(ApiKeyPatch::Set("ol_key_alpha_1111".to_string())),
+                        base_url: Some(format!("http://127.0.0.1:{mock_port}")),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .expect("same key save");
+    assert!(
+        OllamaQuotaStore::new(&usage_dir)
+            .unwrap()
+            .read()
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        server
+            .save_settings_snapshot(
+                SaveSettingsArgs {
+                    providers: Some(ProvidersSettingsPatch {
+                        ollama: Some(OllamaSettingsPatch {
+                            api_key: Some(ApiKeyPatch::Clear),
+                            base_url: Some("http://evil.example.com".to_string()),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .is_err()
+    );
+    assert!(
+        OllamaQuotaStore::new(&usage_dir)
+            .unwrap()
+            .read()
+            .unwrap()
+            .is_some(),
+        "failed save must not clear ollama-quota.db"
+    );
+
+    // 6. Changing key clears ollama-quota.db; auth-race guard skips persisting stale fetch after key change.
+    *mode.lock().unwrap() = "ok_2";
+    *gate.lock().await = true;
+    let server_arc = Arc::new(server);
+    let s_test = Arc::clone(&server_arc);
+    let test_fut = tokio::spawn(async move {
+        s_test
+            .test_connection_payload(TestConnectionProvider::Ollama)
+            .await
+    });
+    // Wait until mock handler has started and is parked on Notify
+    let start_hits = hits.load(Ordering::SeqCst);
+    for _ in 0..100 {
+        if hits.load(Ordering::SeqCst) > start_hits {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    assert!(hits.load(Ordering::SeqCst) > start_hits);
+
+    // Replace key while test_connection(Ollama) is in flight -> clears quota DB.
+    server_arc
+        .save_settings_snapshot(
+            SaveSettingsArgs {
+                providers: Some(ProvidersSettingsPatch {
+                    ollama: Some(OllamaSettingsPatch {
+                        api_key: Some(ApiKeyPatch::Set("ol_key_beta_2222".to_string())),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .expect("replace key to beta");
+    assert!(
+        OllamaQuotaStore::new(&usage_dir)
+            .unwrap()
+            .read()
+            .unwrap()
+            .is_none(),
+        "replacing Ollama key must clear ollama-quota.db"
+    );
+
+    // Release in-flight Alpha test_connection -> auth-race guard must discard result and NOT write to DB.
+    *gate.lock().await = false;
+    notify.notify_waiters();
+    let _ = test_fut.await.expect("join test_fut");
+    assert!(
+        OllamaQuotaStore::new(&usage_dir)
+            .unwrap()
+            .read()
+            .unwrap()
+            .is_none(),
+        "stale Alpha fetch must not write to ollama-quota.db after key changed to Beta"
+    );
+
+    // 7. Run fresh test_connection for Beta, then verify base_url change and Clear also clear ollama-quota.db.
+    let ok_beta = server_arc
+        .test_connection_payload(TestConnectionProvider::Ollama)
+        .await
+        .expect("beta test");
+    assert!(ok_beta.ok);
+    assert!(
+        OllamaQuotaStore::new(&usage_dir)
+            .unwrap()
+            .read()
+            .unwrap()
+            .is_some()
+    );
+
+    server_arc
+        .save_settings_snapshot(
+            SaveSettingsArgs {
+                providers: Some(ProvidersSettingsPatch {
+                    ollama: Some(OllamaSettingsPatch {
+                        base_url: Some("https://ollama.com".to_string()),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .expect("base_url change");
+    assert!(
+        OllamaQuotaStore::new(&usage_dir)
+            .unwrap()
+            .read()
+            .unwrap()
+            .is_none(),
+        "changing Ollama base_url must clear ollama-quota.db"
+    );
+
+    // Restore base_url to mock, fetch, then test Clear.
+    server_arc
+        .save_settings_snapshot(
+            SaveSettingsArgs {
+                providers: Some(ProvidersSettingsPatch {
+                    ollama: Some(OllamaSettingsPatch {
+                        base_url: Some(format!("http://127.0.0.1:{mock_port}")),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .expect("restore mock base_url");
+    server_arc
+        .test_connection_payload(TestConnectionProvider::Ollama)
+        .await
+        .expect("beta test 2");
+    assert!(
+        OllamaQuotaStore::new(&usage_dir)
+            .unwrap()
+            .read()
+            .unwrap()
+            .is_some()
+    );
+
+    let cleared = server_arc
+        .save_settings_snapshot(
+            SaveSettingsArgs {
+                providers: Some(ProvidersSettingsPatch {
+                    ollama: Some(OllamaSettingsPatch {
+                        api_key: Some(ApiKeyPatch::Clear),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .expect("clear key");
+    assert!(cleared.ollama_balance.is_none());
+    assert!(
+        OllamaQuotaStore::new(&usage_dir)
+            .unwrap()
+            .read()
+            .unwrap()
+            .is_none()
+    );
+
+    let _ = auth_store;
+    mock_handle.abort();
 }

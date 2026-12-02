@@ -31,8 +31,10 @@ import {
 import "./style.css";
 import {
   CURATED_CODEX_MODEL_CATALOG,
+  CURATED_OLLAMA_MODEL_CATALOG,
   DEFAULT_ENABLED_CODEX_MODELS,
   DEFAULT_ENABLED_MODELS,
+  DEFAULT_ENABLED_OLLAMA_MODELS,
   parseSettingsSnapshot,
   parseStartCodexLoginPayload,
   parseTestConnectionPayload,
@@ -114,6 +116,15 @@ async function main(): Promise<void> {
     codexFeedback: null,
     codexModelFeedback: null,
 
+    ollamaApiKeyDraft: "",
+    ollamaKeyEditOpen: false,
+    ollamaClearConfirmOpen: false,
+    ollamaSaving: false,
+    ollamaTesting: false,
+    ollamaClearing: false,
+    ollamaKeyFeedback: null,
+    ollamaModelFeedback: null,
+
     usageRange: "7d",
     usageUnit: "usd",
     usageGroup: "model",
@@ -129,6 +140,7 @@ async function main(): Promise<void> {
   let destroyed = false;
   const keyFeedbackTimer = createAutoDismissTimer();
   const codexFeedbackTimer = createAutoDismissTimer();
+  const ollamaKeyFeedbackTimer = createAutoDismissTimer();
   let lastPollCompletedAt = 0;
   let lastBannerSig: string | null = null;
   let lastUsageSig: string | null = null;
@@ -161,12 +173,27 @@ async function main(): Promise<void> {
     }
   }
 
+  function setOllamaKeyFeedback(feedback: InlineFeedback | null, autoDismissMs?: number): void {
+    ollamaKeyFeedbackTimer.cancel();
+    state.ollamaKeyFeedback = feedback;
+    if (feedback !== null && autoDismissMs && autoDismissMs > 0) {
+      ollamaKeyFeedbackTimer.schedule(autoDismissMs, () => {
+        if (state.ollamaKeyFeedback === feedback) {
+          state.ollamaKeyFeedback = null;
+          settingsView.update(state);
+        }
+      });
+    }
+  }
+
   function isWriteInFlight(): boolean {
     return (
       state.saving ||
       state.clearing ||
       state.updatingIntegration ||
-      state.codexBusy
+      state.codexBusy ||
+      state.ollamaSaving ||
+      state.ollamaClearing
     );
   }
 
@@ -340,6 +367,48 @@ async function main(): Promise<void> {
       },
       onRestoreDefaultCodexModels: () => {
         void handleRestoreDefaultCodexModels();
+      },
+      onOllamaDraftChange: (draft) => {
+        state.ollamaApiKeyDraft = draft;
+        settingsView.update(state);
+      },
+      onOpenOllamaKeyEdit: () => {
+        state.ollamaKeyEditOpen = true;
+        state.ollamaClearConfirmOpen = false;
+        settingsView.update(state);
+        settingsView.focusOllamaKeyInput();
+      },
+      onCancelOllamaKeyEdit: () => {
+        state.ollamaKeyEditOpen = false;
+        state.ollamaApiKeyDraft = "";
+        settingsView.clearOllamaKeyInputDom();
+        settingsView.update(state);
+      },
+      onSaveOllamaKey: () => {
+        void handleSaveOllamaKey();
+      },
+      onTestOllamaConnection: () => {
+        void handleTestOllamaConnection();
+      },
+      onToggleOllamaClearConfirm: () => {
+        state.ollamaClearConfirmOpen = !state.ollamaClearConfirmOpen;
+        if (state.ollamaClearConfirmOpen) {
+          state.ollamaKeyEditOpen = false;
+        }
+        settingsView.update(state);
+      },
+      onCancelOllamaClear: () => {
+        state.ollamaClearConfirmOpen = false;
+        settingsView.update(state);
+      },
+      onClearOllamaKey: () => {
+        void handleClearOllamaKey();
+      },
+      onToggleOllamaModel: (modelId) => {
+        void handleToggleOllamaModel(modelId);
+      },
+      onRestoreDefaultOllamaModels: () => {
+        void handleRestoreDefaultOllamaModels();
       },
       onSelectAccountPlan: (plan) => {
         void handleSelectAccountPlan(plan);
@@ -565,6 +634,10 @@ async function main(): Promise<void> {
     if (!snap.config.providers.gemini.api_key_configured) {
       state.geminiKeyEditOpen = false;
     }
+    if (!snap.config.providers.ollama.api_key_configured) {
+      state.ollamaKeyEditOpen = false;
+      state.ollamaClearConfirmOpen = false;
+    }
     if (snap.proxy.reachable) {
       state.unhealthyStreak = 0;
     } else {
@@ -740,6 +813,12 @@ async function main(): Promise<void> {
   function clearCodexUsageLimits(): void {
     if (state.snapshot?.codex_usage_limits) {
       state.snapshot = { ...state.snapshot, codex_usage_limits: null };
+    }
+  }
+
+  function clearOllamaBalance(): void {
+    if (state.snapshot?.ollama_balance) {
+      state.snapshot = { ...state.snapshot, ollama_balance: null };
     }
   }
 
@@ -1322,6 +1401,217 @@ async function main(): Promise<void> {
     );
   }
 
+  async function handleSaveOllamaKey(): Promise<void> {
+    if (!state.connected || state.standalone || isWriteInFlight()) return;
+    const validationErr = validateApiKey(state.ollamaApiKeyDraft, "ollama");
+    if (validationErr) {
+      setOllamaKeyFeedback({ tone: "err", text: validationErr });
+      settingsView.update(state);
+      return;
+    }
+
+    const trimmed = state.ollamaApiKeyDraft.trim();
+    state.snapshotEpoch += 1;
+    state.ollamaSaving = true;
+    setOllamaKeyFeedback(null);
+    settingsView.update(state);
+
+    const args: SaveSettingsArgs = {
+      providers: {
+        ollama: {
+          api_key: { set: trimmed },
+        },
+      },
+    };
+    const outcome = await callTool(
+      "save_settings",
+      args as unknown as Record<string, unknown>,
+      parseSettingsSnapshot,
+    );
+    state.ollamaSaving = false;
+
+    if (outcome.ok) {
+      state.snapshotEpoch += 1;
+      state.ollamaApiKeyDraft = "";
+      state.ollamaKeyEditOpen = false;
+      state.ollamaClearConfirmOpen = false;
+      settingsView.clearOllamaKeyInputDom();
+      setOllamaKeyFeedback({ tone: "ok", text: "Key saved" }, FEEDBACK_AUTO_DISMISS_MS);
+      state.catalogRefreshReminder = createCatalogRefreshReminder(
+        state.snapshot,
+        outcome.data,
+        Date.now(),
+      );
+      applySnapshot(outcome.data);
+    } else {
+      setOllamaKeyFeedback({ tone: "err", text: outcome.error });
+      renderAll();
+    }
+  }
+
+  async function handleClearOllamaKey(): Promise<void> {
+    if (!state.connected || state.standalone || isWriteInFlight()) return;
+    state.snapshotEpoch += 1;
+    state.ollamaClearing = true;
+    clearOllamaBalance();
+    setOllamaKeyFeedback(null);
+    settingsView.update(state);
+
+    const args: SaveSettingsArgs = {
+      providers: {
+        ollama: {
+          api_key: "clear",
+        },
+      },
+    };
+    const outcome = await callTool(
+      "save_settings",
+      args as unknown as Record<string, unknown>,
+      parseSettingsSnapshot,
+    );
+    state.ollamaClearing = false;
+
+    if (outcome.ok) {
+      state.snapshotEpoch += 1;
+      state.ollamaKeyEditOpen = false;
+      state.ollamaClearConfirmOpen = false;
+      setOllamaKeyFeedback({ tone: "warn", text: "Key cleared" }, FEEDBACK_AUTO_DISMISS_MS);
+      state.catalogRefreshReminder = createCatalogRefreshReminder(
+        state.snapshot,
+        outcome.data,
+        Date.now(),
+      );
+      applySnapshot(outcome.data);
+    } else {
+      setOllamaKeyFeedback({ tone: "err", text: outcome.error });
+      renderAll();
+    }
+  }
+
+  async function handleTestOllamaConnection(): Promise<void> {
+    if (!state.connected || state.standalone || state.ollamaTesting || isWriteInFlight()) return;
+    const startEpoch = state.snapshotEpoch;
+    const pendingFeedback: InlineFeedback = { tone: "info", text: "Testing connection\u2026" };
+    state.ollamaTesting = true;
+    setOllamaKeyFeedback(pendingFeedback);
+    settingsView.update(state);
+
+    const outcome = await callTool(
+      "test_connection",
+      { provider: "ollama" },
+      parseTestConnectionPayload,
+    );
+    state.ollamaTesting = false;
+    if (destroyed) return;
+
+    if (state.ollamaKeyFeedback === pendingFeedback) {
+      if (outcome.ok) {
+        setOllamaKeyFeedback(
+          {
+            tone: outcome.data.ok ? "ok" : "err",
+            text: outcome.data.message,
+          },
+          outcome.data.ok ? FEEDBACK_AUTO_DISMISS_MS : undefined,
+        );
+      } else {
+        setOllamaKeyFeedback({ tone: "err", text: outcome.error });
+      }
+    }
+    settingsView.update(state);
+
+    if (
+      !outcome.ok ||
+      state.sidecarStatus === "session_expired" ||
+      !shouldApplyRefresh(startEpoch, state.snapshotEpoch, isWriteInFlight())
+    ) {
+      return;
+    }
+
+    // Invalidate any older in-flight poll that started before test_connection persisted balance.
+    state.snapshotEpoch += 1;
+    const refreshEpoch = state.snapshotEpoch;
+    const snapOutcome = await callTool("get_settings", {}, parseSettingsSnapshot);
+    lastPollCompletedAt = Date.now();
+    if (destroyed || !shouldApplyRefresh(refreshEpoch, state.snapshotEpoch, isWriteInFlight())) {
+      return;
+    }
+
+    if (snapOutcome.ok) {
+      recordSidecarSuccess();
+      applySnapshot(snapOutcome.data);
+    } else {
+      recordSidecarFailure(snapOutcome);
+      state.unhealthyStreak = Math.min(state.unhealthyStreak + 1, UNHEALTHY_BACKOFF_MS.length);
+      renderAll();
+    }
+    scheduleNextPoll();
+  }
+
+  async function saveEnabledOllamaModels(
+    nextModels: string[],
+    successText: string | null,
+  ): Promise<void> {
+    if (!state.connected || state.standalone || isWriteInFlight()) return;
+    state.snapshotEpoch += 1;
+    state.ollamaSaving = true;
+    settingsView.update(state);
+
+    const args: SaveSettingsArgs = {
+      providers: {
+        ollama: {
+          enabled_models: nextModels,
+        },
+      },
+    };
+    const outcome = await callTool(
+      "save_settings",
+      args as unknown as Record<string, unknown>,
+      parseSettingsSnapshot,
+    );
+    state.ollamaSaving = false;
+
+    if (outcome.ok) {
+      state.snapshotEpoch += 1;
+      const count = outcome.data.config.providers.ollama.enabled_models.length;
+      state.ollamaModelFeedback =
+        count > 0
+          ? {
+              tone: "ok",
+              text:
+                successText ??
+                `Saved \u00b7 ${count} ${count === 1 ? "model" : "models"} active`,
+            }
+          : null;
+      if (outcome.data.config.providers.ollama.api_key_configured) {
+        state.catalogRefreshReminder = createCatalogRefreshReminder(
+          state.snapshot,
+          outcome.data,
+          Date.now(),
+        );
+      }
+      applySnapshot(outcome.data);
+    } else {
+      state.ollamaModelFeedback = { tone: "err", text: outcome.error };
+      renderAll();
+    }
+  }
+
+  async function handleToggleOllamaModel(modelId: string): Promise<void> {
+    const current =
+      state.snapshot?.config.providers.ollama.enabled_models ?? [...DEFAULT_ENABLED_OLLAMA_MODELS];
+    await saveEnabledOllamaModels(
+      toggleEnabledModel(current, modelId, CURATED_OLLAMA_MODEL_CATALOG),
+      null,
+    );
+  }
+
+  async function handleRestoreDefaultOllamaModels(): Promise<void> {
+    await saveEnabledOllamaModels(
+      [...DEFAULT_ENABLED_OLLAMA_MODELS],
+      `Restored default Ollama models (${DEFAULT_ENABLED_OLLAMA_MODELS.length} enabled)`,
+    );
+  }
+
   async function handleSelectAccountPlan(plan: AccountPlanChoice): Promise<void> {
     if (!state.connected || state.standalone || isWriteInFlight()) return;
     state.snapshotEpoch += 1;
@@ -1500,6 +1790,7 @@ async function main(): Promise<void> {
     upgradePoller.destroy();
     keyFeedbackTimer.cancel();
     codexFeedbackTimer.cancel();
+    ollamaKeyFeedbackTimer.cancel();
     toastCtrl.destroy();
     themeCtrl.destroy();
     monitorCtrl.destroy();
