@@ -19,3 +19,5 @@ Keep design intent and architectural decisions close to the code:
 ## Architecture Decision Records (`docs/decisions/`)
 
 Record significant trade-offs and why chosen approaches beat alternatives as the codebase evolves.
+
+- [ADR 0001: Ollama Native Adapter, Cloud-Only v1 & Pinned `M365+` Slots](decisions/0001-ollama-native-adapter.md) — Why `OllamaProvider` uses Ollama Native (`/api/chat`, `/api/tags`, `/api/show`, `/api/balance`, `/api/usage`) separately from a future `OpenAiCompatProvider`, Cloud-only v1 (`https://ollama.com` + `0600` `auth/ollama.json`), verified `M365..=M399` slot headroom below `M400`, Tier 2 mid-chat sentinel injection, and colon / `gpt-oss` safeguards.
