@@ -898,6 +898,9 @@ class IsolatedEnv:
         launcher_auto_start: bool | None = None,
         codex_base_url: str | None = None,
         codex_enabled_models: list[str] | None = None,
+        ollama_base_url: str | None = None,
+        ollama_default_model: str | None = None,
+        ollama_enabled_models: list[str] | None = None,
     ) -> dict[str, Any]:
         """Build a nested schema_version=1 non-secret config dict pointing at isolated usage_dir by default."""
         gemini_cfg: dict[str, Any] = {
@@ -915,6 +918,19 @@ class IsolatedEnv:
             if codex_enabled_models is not None:
                 codex_cfg["enabled_models"] = list(codex_enabled_models)
             providers_cfg["codex"] = codex_cfg
+        if (
+            ollama_base_url is not None
+            or ollama_default_model is not None
+            or ollama_enabled_models is not None
+        ):
+            ollama_cfg: dict[str, Any] = {}
+            if ollama_base_url is not None:
+                ollama_cfg["base_url"] = ollama_base_url
+            if ollama_default_model is not None:
+                ollama_cfg["default_model"] = ollama_default_model
+            if ollama_enabled_models is not None:
+                ollama_cfg["enabled_models"] = list(ollama_enabled_models)
+            providers_cfg["ollama"] = ollama_cfg
         resolved_port = listen_port if listen_port is not None else find_free_port()
         cfg: dict[str, Any] = {
             "schema_version": schema_version,
@@ -980,18 +996,21 @@ class IsolatedEnv:
         target_cfg = config_path if config_path is not None else self.config_path
         return self.auth_dir_for_config(target_cfg) / "codex.json"
 
-    def write_gemini_auth(
+    def ollama_auth_path_for(self, config_path: Path | None = None) -> Path:
+        """Return sibling auth/ollama.json path for config_path (or default self.config_path)."""
+        target_cfg = config_path if config_path is not None else self.config_path
+        return self.auth_dir_for_config(target_cfg) / "ollama.json"
+
+    def _write_api_key_auth(
         self,
+        target: Path,
         api_key: str,
         *,
-        config_path: Path | None = None,
         mode: int = 0o600,
         dir_mode: int = 0o700,
         schema_version: int = 1,
         mtime_offset_secs: float | None = None,
     ) -> Path:
-        """Atomically write sibling auth/gemini.json with 0700 dir / 0600 file permissions on POSIX."""
-        target = self.gemini_auth_path_for(config_path)
         target.parent.mkdir(parents=True, exist_ok=True)
         if os.name != "nt":
             os.chmod(target.parent, dir_mode)
@@ -1015,6 +1034,46 @@ class IsolatedEnv:
             ts = time.time() + mtime_offset_secs
             os.utime(target, (ts, ts))
         return target
+
+    def write_gemini_auth(
+        self,
+        api_key: str,
+        *,
+        config_path: Path | None = None,
+        mode: int = 0o600,
+        dir_mode: int = 0o700,
+        schema_version: int = 1,
+        mtime_offset_secs: float | None = None,
+    ) -> Path:
+        """Atomically write sibling auth/gemini.json with 0700 dir / 0600 file permissions on POSIX."""
+        return self._write_api_key_auth(
+            self.gemini_auth_path_for(config_path),
+            api_key,
+            mode=mode,
+            dir_mode=dir_mode,
+            schema_version=schema_version,
+            mtime_offset_secs=mtime_offset_secs,
+        )
+
+    def write_ollama_auth(
+        self,
+        api_key: str,
+        *,
+        config_path: Path | None = None,
+        mode: int = 0o600,
+        dir_mode: int = 0o700,
+        schema_version: int = 1,
+        mtime_offset_secs: float | None = None,
+    ) -> Path:
+        """Atomically write sibling auth/ollama.json with 0700 dir / 0600 file permissions on POSIX."""
+        return self._write_api_key_auth(
+            self.ollama_auth_path_for(config_path),
+            api_key,
+            mode=mode,
+            dir_mode=dir_mode,
+            schema_version=schema_version,
+            mtime_offset_secs=mtime_offset_secs,
+        )
 
     @staticmethod
     def bump_mtime(path: Path, delta: float = 2.0) -> float:
@@ -2304,6 +2363,11 @@ class SidecarUiClient:
         cloudcode_upstream: str | None = None,
         enabled_models: list[str] | None = None,
         account_plan: str | None = None,
+        ollama_api_key: str | None = None,
+        clear_ollama_api_key: bool = False,
+        ollama_base_url: str | None = None,
+        ollama_default_model: str | None = None,
+        ollama_enabled_models: list[str] | None = None,
         raw: bool = False,
         timeout: float = 10.0,
     ) -> dict[str, Any]:
@@ -2320,6 +2384,7 @@ class SidecarUiClient:
             payload["cloudcode"] = {"upstream": upstream}
         if account_plan is not None:
             payload["account_plan"] = account_plan
+        providers: dict[str, Any] = {}
         gemini: dict[str, Any] = {}
         if clear_api_key:
             gemini["api_key"] = "clear"
@@ -2332,7 +2397,22 @@ class SidecarUiClient:
         if enabled_models is not None:
             gemini["enabled_models"] = list(enabled_models)
         if gemini:
-            payload["providers"] = {"gemini": gemini}
+            providers["gemini"] = gemini
+        ollama: dict[str, Any] = {}
+        if clear_ollama_api_key:
+            ollama["api_key"] = "clear"
+        elif ollama_api_key is not None:
+            ollama["api_key"] = {"set": ollama_api_key}
+        if ollama_base_url is not None:
+            ollama["base_url"] = ollama_base_url
+        if ollama_default_model is not None:
+            ollama["default_model"] = ollama_default_model
+        if ollama_enabled_models is not None:
+            ollama["enabled_models"] = list(ollama_enabled_models)
+        if ollama:
+            providers["ollama"] = ollama
+        if providers:
+            payload["providers"] = providers
         if raw:
             return self.call_tool_raw("save_settings", payload, timeout=timeout)
         return self.call_tool("save_settings", payload, timeout=timeout)

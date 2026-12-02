@@ -1,0 +1,811 @@
+"""Ollama Cloud provider end-to-end opaque-box CUJs (`--suite cuj`).
+
+Exercises the real compiled `agy-companion` binary (proxy, Sidecar Web UI,
+`models`, and `doctor`) against hermetic loopback mock Ollama Native and mock
+Gemini servers:
+1. Sidecar `/_api/save_settings` (`0600` `auth/ollama.json` in `0700` `auth/`),
+   redacted `/_api/get_settings`, non-blocking `/api/balance` refresh,
+   `/_api/test_connection` (`{"provider": "ollama"}`), `429 Retry-After`
+   cooldown persisted in `0600` `ollama-quota.db` across restarts, and `"clear"`.
+2. Streaming (`gemma4:31b`, `gpt-oss:120b`) + unary `:generateContent`,
+   `Authorization: Bearer <key>` isolation, `usage.db` / `/api/stats`
+   `provider="ollama"` attribution, and mid-stream NDJSON error sanitization
+   with stream abort and zero usage recording.
+3. Parallel same-tool (`read_file`) call ID correlation and multi-turn
+   `role: "tool"` flush order before trailing `role: "user"` text without
+   leaking foreign `thoughtSignature` fields.
+4. Tier 2 mid-chat `Ollama -> Gemini` `skip_thought_signature_validator` retry,
+   `fetchAvailableModels` `M365..=M376` `(Ollama)` injection with `M334..=M364`
+   slot stability, `GET /v1beta/models`, `models --json`, and `doctor --json`.
+"""
+
+from __future__ import annotations
+
+import http.client
+import json
+import os
+import sqlite3
+import stat
+import time
+from pathlib import Path
+from typing import Any
+
+from harness import (
+    E2ETestCase,
+    find_free_port,
+    http_raw_request,
+    http_stream_request,
+    poll_stats,
+    poll_usage_events,
+    run_cli,
+)
+from mock_gemini import (
+    CapturedRequest,
+    JsonAction,
+    NdjsonStreamAction,
+    SseStreamAction,
+    build_ndjson_bytes,
+    build_sse_events,
+)
+
+
+def _sample_catalog() -> dict[str, Any]:
+    return {
+        "models": {
+            "gemini-4-carbon-high": {
+                "model": "MODEL_PLACEHOLDER_M427",
+                "displayName": "Gemini 4 Carbon (High)",
+                "thinkingLevel": 3,
+            },
+        },
+        "defaultAgentModelId": "gemini-4-carbon-high",
+        "agentModelSorts": [
+            {
+                "displayName": "Recommended",
+                "groups": [
+                    {
+                        "displayName": "Google AI Pro",
+                        "modelIds": ["gemini-4-carbon-high"],
+                    }
+                ],
+            }
+        ],
+        "groupedModels": {},
+    }
+
+
+def _parse_sse_json_frames(raw_text: str) -> list[dict[str, Any]]:
+    frames: list[dict[str, Any]] = []
+    for block in raw_text.replace("\r\n", "\n").split("\n\n"):
+        data_lines = [
+            line[len("data:") :].strip()
+            for line in block.splitlines()
+            if line.startswith("data:")
+        ]
+        if not data_lines:
+            continue
+        joined = "\n".join(data_lines)
+        if joined == "[DONE]":
+            continue
+        frames.append(json.loads(joined))
+    return frames
+
+
+class TestCujOllama(E2ETestCase):
+    SUITE = "cuj"
+    FEATURE = "OLLAMA"
+
+    def test_cuj_ollama_settings_auth_balance_and_429_cooldown(self) -> None:
+        """Sidecar save_settings persists 0600 auth/ollama.json, refreshes balance, honors 429 Retry-After cooldown across restarts, and clears cleanly."""
+        self.require_binary()
+        env = self.make_env()
+        ol_key = "ol_e2e_secret_key_12345"
+        balance_mode = "usd"
+
+        mock = self.start_mock_gemini()
+
+        def handler(req: CapturedRequest) -> Any:
+            if req.path == "/api/balance":
+                if (
+                    req.header("authorization") != f"Bearer {ol_key}"
+                    or req.header("x-goog-api-key") is not None
+                    or "key" in req.query_params
+                ):
+                    return JsonAction(401, {"error": "unauthorized"})
+                if balance_mode == "429":
+                    return JsonAction(
+                        429,
+                        {"error": "rate limited"},
+                        headers={"Retry-After": "300"},
+                    )
+                return JsonAction(
+                    200,
+                    {
+                        "plan_tier": "pro",
+                        "included": {
+                            "balance_usd": 14.25,
+                            "allowance_usd": 20.0,
+                            "period": {
+                                "from": "2026-12-01T00:00:00Z",
+                                "until": "2027-01-01T00:00:00Z",
+                            },
+                        },
+                        "purchased": {"balance_usd": 5.5},
+                    },
+                )
+            return JsonAction(404, {"error": f"unexpected path {req.path}"})
+
+        mock.set_handler(handler)
+
+        proxy_port = find_free_port()
+        cfg = env.write_config(env.make_config_dict(listen_port=proxy_port))
+
+        ui1 = self.start_sidecar_ui(env, config_path=cfg)
+        snap0 = ui1.call_tool("get_settings", {})["structuredContent"]
+        self.assertIs(snap0["config"]["providers"]["ollama"]["api_key_configured"], False)
+        self.assertIsNone(snap0.get("ollama_balance"))
+        self.assertEqual(len(snap0.get("supported_ollama_models", [])), 12)
+
+        # Save Ollama key + loopback base_url via Sidecar API.
+        ui1.save_settings_smart(ollama_api_key=ol_key, ollama_base_url=mock.base_url)
+
+        auth_file = env.ollama_auth_path_for(cfg)
+        self.assertTrue(auth_file.is_file(), "auth/ollama.json must exist after save_settings")
+        self.assertEqual(json.loads(auth_file.read_text(encoding="utf-8"))["api_key"], ol_key)
+        self.assertNotIn(ol_key, cfg.read_text(encoding="utf-8"))
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(os.lstat(auth_file.parent).st_mode), 0o700)
+            self.assertEqual(stat.S_IMODE(os.lstat(auth_file).st_mode), 0o600)
+
+        # Poll /_api/get_settings until non-blocking background /api/balance refresh settles.
+        deadline = time.monotonic() + 3.0
+        snap_bal: dict[str, Any] = {}
+        while time.monotonic() < deadline:
+            snap_bal = ui1.call_tool("get_settings", {})["structuredContent"]
+            bal = snap_bal.get("ollama_balance")
+            if isinstance(bal, dict) and not bal.get("refreshing") and bal.get("snapshot") is not None:
+                break
+            time.sleep(0.02)
+
+        self.assertNotIn(ol_key, json.dumps(snap_bal))
+        ol_cfg = snap_bal["config"]["providers"]["ollama"]
+        self.assertIs(ol_cfg["api_key_configured"], True)
+        self.assertEqual(ol_cfg["api_key_hint"], "ol_e...2345")
+        bal_obj = snap_bal["ollama_balance"]
+        self.assertIsNotNone(bal_obj)
+        self.assertIs(bal_obj["refreshing"], False)
+        snap_data = bal_obj["snapshot"]
+        self.assertEqual(snap_data["included"]["balance_usd"], 14.25)
+        self.assertEqual(snap_data["included"]["allowance_usd"], 20.0)
+        self.assertEqual(snap_data["purchased_balance_usd"], 5.5)
+        self.assertEqual(snap_data["plan_tier"], "pro")
+
+        # Explicit test_connection succeeds against mock /api/balance.
+        tc_ok = ui1.call_tool("test_connection", {"provider": "ollama"})["structuredContent"]
+        self.assertIs(tc_ok["ok"], True, f"test_connection failed: {tc_ok}")
+        self.assertNotIn(ol_key, json.dumps(tc_ok))
+
+        # Switch mock /api/balance to 429 Retry-After: 300; verify stale snapshot preserved & cooldown persisted.
+        balance_mode = "429"
+        tc_err = ui1.call_tool("test_connection", {"provider": "ollama"})["structuredContent"]
+        self.assertIs(tc_err["ok"], False)
+        self.assertIn("429", tc_err["message"])
+
+        quota_db = env.usage_dir / "ollama-quota.db"
+        self.assertTrue(quota_db.is_file(), "ollama-quota.db must exist")
+        if os.name != "nt":
+            self.assertEqual(stat.S_IMODE(os.lstat(quota_db).st_mode), 0o600)
+
+        conn = sqlite3.connect(f"file:{quota_db}?mode=ro", uri=True)
+        try:
+            row = conn.execute(
+                "SELECT included_balance_usd, purchased_balance_usd, plan_tier, "
+                "last_error, last_attempt_at_ms, next_allowed_poll_at_ms "
+                "FROM ollama_quota WHERE id = 1"
+            ).fetchone()
+        finally:
+            conn.close()
+        self.assertIsNotNone(row)
+        assert row is not None
+        self.assertEqual(row[0], 14.25)
+        self.assertEqual(row[1], 5.5)
+        self.assertEqual(row[2], "pro")
+        self.assertTrue(row[3])
+        self.assertGreaterEqual(int(row[5]) - int(row[4]), 290_000)
+
+        # Restart SidecarUiClient on the same IsolatedEnv; cooldown must prevent upstream /api/balance calls.
+        ui1.close()
+        mock.clear_requests()
+        ui2 = self.start_sidecar_ui(env, config_path=cfg)
+        snap_restart = ui2.call_tool("get_settings", {})["structuredContent"]
+        bal_restart = snap_restart["ollama_balance"]
+        self.assertIs(bal_restart["refreshing"], False)
+        self.assertTrue(bal_restart.get("last_error"))
+        self.assertEqual(bal_restart["snapshot"]["included"]["balance_usd"], 14.25)
+        self.assertEqual(
+            [r for r in mock.requests if r.path == "/api/balance"],
+            [],
+            "Persisted 429 cooldown must suppress upstream /api/balance calls after restart",
+        )
+
+        # Clear key removes auth/ollama.json and resets api_key_configured & ollama_balance.
+        ui2.save_settings_smart(clear_ollama_api_key=True)
+        self.assertFalse(auth_file.exists(), "auth/ollama.json must be deleted on clear")
+        snap_cleared = ui2.call_tool("get_settings", {})["structuredContent"]
+        self.assertIs(snap_cleared["config"]["providers"]["ollama"]["api_key_configured"], False)
+        self.assertIsNone(snap_cleared.get("ollama_balance"))
+
+    def test_cuj_ollama_streaming_colon_tag_gpt_oss_and_midstream_ndjson_error(self) -> None:
+        """Streaming gemma4:31b & gpt-oss:120b + unary gemma4:31b record provider='ollama'; mid-stream NDJSON error sanitizes 502 and skips usage recording."""
+        self.require_binary()
+        env = self.make_env()
+        ol_key = "ol_e2e_stream_key_9876"
+
+        mock = self.start_mock_gemini()
+
+        def handler(req: CapturedRequest) -> Any:
+            if req.path == "/api/chat":
+                if (
+                    req.header("authorization") != f"Bearer {ol_key}"
+                    or req.header("x-goog-api-key") is not None
+                    or "key" in req.query_params
+                ):
+                    return JsonAction(401, {"error": "unauthorized"})
+                payload = json.loads(req.body.decode("utf-8"))
+                model_name = payload["model"]
+                body_text = req.body.decode("utf-8")
+                if "ERR_TRIGGER" in body_text:
+                    c1 = build_ndjson_bytes(
+                        [
+                            {
+                                "model": model_name,
+                                "message": {"role": "assistant", "content": "partial "},
+                                "done": False,
+                            }
+                        ]
+                    )
+                    c2 = build_ndjson_bytes([{"error": "secret_upstream_trace"}])
+                    return NdjsonStreamAction(chunks=[c1, c2], status=200)
+                if payload.get("stream") is False:
+                    return JsonAction(
+                        200,
+                        {
+                            "model": model_name,
+                            "message": {"role": "assistant", "content": "unary ok"},
+                            "done": True,
+                            "done_reason": "stop",
+                            "prompt_eval_count": 20,
+                            "eval_count": 5,
+                        },
+                    )
+                c1 = build_ndjson_bytes(
+                    [
+                        {
+                            "model": model_name,
+                            "message": {"role": "assistant", "thinking": "step 1"},
+                            "done": False,
+                        }
+                    ]
+                )
+                c2 = build_ndjson_bytes(
+                    [
+                        {
+                            "model": model_name,
+                            "message": {"role": "assistant", "content": f"hello {model_name}"},
+                            "done": False,
+                        },
+                        {
+                            "model": model_name,
+                            "message": {"role": "assistant", "content": ""},
+                            "done": True,
+                            "done_reason": "stop",
+                            "prompt_eval_count": 120,
+                            "prompt_eval_cached_count": 40,
+                            "eval_count": 30,
+                        },
+                    ]
+                )
+                return NdjsonStreamAction(chunks=[c1, c2], status=200)
+            return JsonAction(404, {"error": f"unexpected path {req.path}"})
+
+        mock.set_handler(handler)
+
+        port = find_free_port()
+        cfg = env.write_config(
+            env.make_config_dict(
+                listen_port=port,
+                ollama_base_url=mock.base_url,
+                ollama_enabled_models=["kimi-k3.1-pro", "gemma4:31b", "gpt-oss:120b"],
+            )
+        )
+        env.write_ollama_auth(ol_key, config_path=cfg)
+        proxy = self.start_proxy(env, config_path=cfg, port=port)
+
+        # 1. Colon-tagged gemma4:31b streaming with includeThoughts: true -> think: true.
+        r1 = http_raw_request(
+            "127.0.0.1",
+            proxy.port,
+            "POST",
+            "/v1beta/models/gemma4:31b:streamGenerateContent?alt=sse",
+            headers={"Content-Type": "application/json"},
+            body=json.dumps(
+                {
+                    "contents": [{"role": "user", "parts": [{"text": "Hi gemma"}]}],
+                    "generationConfig": {"thinkingConfig": {"includeThoughts": True}},
+                }
+            ).encode("utf-8"),
+        )
+        self.assertEqual(r1.status, 200, r1.text)
+        frames1 = _parse_sse_json_frames(r1.text)
+        self.assertTrue(any(p.get("thought") is True for f in frames1 for p in f.get("candidates", [{}])[0].get("content", {}).get("parts", [])))
+        self.assertIn("hello gemma4:31b", r1.text)
+        self.assertEqual(frames1[-1]["candidates"][0]["finishReason"], "STOP")
+        self.assertTrue(frames1[-1]["responseId"].startswith("agyc-ollama-"))
+        self.assertEqual(frames1[-1]["usageMetadata"]["promptTokenCount"], 120)
+        self.assertEqual(frames1[-1]["usageMetadata"]["cachedContentTokenCount"], 40)
+        self.assertEqual(frames1[-1]["usageMetadata"]["candidatesTokenCount"], 30)
+
+        req1_json = json.loads(mock.requests[0].body.decode("utf-8"))
+        self.assertEqual(req1_json["model"], "gemma4:31b")
+        self.assertIs(req1_json["think"], True)
+        self.assertIs(req1_json["stream"], True)
+
+        # 2. Colon-tagged gpt-oss:120b streaming with thinkingLevel: XHIGH -> think: "high".
+        r2 = http_raw_request(
+            "127.0.0.1",
+            proxy.port,
+            "POST",
+            "/v1beta/models/gpt-oss:120b:streamGenerateContent?alt=sse",
+            headers={"Content-Type": "application/json"},
+            body=json.dumps(
+                {
+                    "contents": [{"role": "user", "parts": [{"text": "Hi gpt-oss"}]}],
+                    "generationConfig": {"thinkingConfig": {"thinkingLevel": "XHIGH"}},
+                }
+            ).encode("utf-8"),
+        )
+        self.assertEqual(r2.status, 200, r2.text)
+        self.assertIn("hello gpt-oss:120b", r2.text)
+        req2_json = json.loads(mock.requests[1].body.decode("utf-8"))
+        self.assertEqual(req2_json["model"], "gpt-oss:120b")
+        self.assertEqual(req2_json["think"], "high")
+
+        # 3. Unary gemma4:31b:generateContent.
+        r3 = http_raw_request(
+            "127.0.0.1",
+            proxy.port,
+            "POST",
+            "/v1beta/models/gemma4:31b:generateContent",
+            headers={"Content-Type": "application/json"},
+            body=json.dumps(
+                {"contents": [{"role": "user", "parts": [{"text": "Unary hi"}]}]}
+            ).encode("utf-8"),
+        )
+        self.assertEqual(r3.status, 200, r3.text)
+        r3_json = r3.json()
+        self.assertEqual(r3_json["candidates"][0]["content"]["parts"][0]["text"], "unary ok")
+        self.assertTrue(r3_json["responseId"].startswith("agyc-ollama-"))
+        req3_json = json.loads(mock.requests[2].body.decode("utf-8"))
+        self.assertIs(req3_json["stream"], False)
+
+        # Verify usage.db & /api/stats record provider="ollama" for all 3 (incl. gpt-oss:120b).
+        _files, events = poll_usage_events(env.usage_dir, min_count=3, timeout=5.0, interval=0.02)
+        self.assertEqual(len(events), 3)
+        self.assertTrue(all(e["provider"] == "ollama" for e in events), f"unexpected providers: {events}")
+        self.assertEqual([e["model"] for e in events], ["gemma4:31b", "gpt-oss:120b", "gemma4:31b"])
+        stats = poll_stats(proxy.port, min_requests=3, timeout=5.0, interval=0.02)
+        self.assertEqual(stats["usage"]["requests"], 3)
+        self.assertTrue(all(row["provider"] == "ollama" for row in stats["by_model"]))
+
+        # 4. Mid-stream NDJSON error inside HTTP 200 emits sanitized 502 SSE frame and skips usage recording.
+        chunks: list[bytes] = []
+        with http_stream_request(
+            "127.0.0.1",
+            proxy.port,
+            "POST",
+            "/v1beta/models/gemma4:31b:streamGenerateContent?alt=sse",
+            headers={"Content-Type": "application/json"},
+            body=json.dumps(
+                {"contents": [{"role": "user", "parts": [{"text": "ERR_TRIGGER"}]}]}
+            ).encode("utf-8"),
+        ) as stream_resp:
+            self.assertEqual(stream_resp.status, 200)
+            try:
+                for chunk, _ts in stream_resp.iter_chunks():
+                    chunks.append(chunk)
+            except http.client.IncompleteRead as exc:
+                if exc.partial:
+                    chunks.append(exc.partial)
+
+        err_sse_text = b"".join(chunks).decode("utf-8", errors="replace")
+        self.assertIn("partial ", err_sse_text)
+        self.assertIn("Ollama upstream service error", err_sse_text)
+        self.assertIn('"code":502', err_sse_text.replace(" ", ""))
+        self.assertNotIn("secret_upstream_trace", err_sse_text)
+
+        # Verify 0 new rows added to usage.db and /api/stats unchanged.
+        time.sleep(0.05)
+        self.assertEqual(len(env.read_usage_events()), 3)
+        stats_after = http_raw_request("127.0.0.1", proxy.port, "GET", "/api/stats").json()
+        self.assertEqual(stats_after["usage"]["requests"], 3)
+
+    def test_cuj_ollama_parallel_same_tool_calls_and_tool_flush_order(self) -> None:
+        """Parallel same-tool calls get distinct IDs; multi-turn replay strips foreign signatures and flushes role=tool before role=user text."""
+        self.require_binary()
+        env = self.make_env()
+        ol_key = "ol_e2e_tools_key_4567"
+
+        mock = self.start_mock_gemini()
+        chat_turn = 0
+
+        def handler(req: CapturedRequest) -> Any:
+            nonlocal chat_turn
+            if req.path == "/api/chat":
+                chat_turn += 1
+                if chat_turn == 1:
+                    c1 = build_ndjson_bytes(
+                        [
+                            {
+                                "model": "kimi-k3.1-pro",
+                                "message": {
+                                    "role": "assistant",
+                                    "tool_calls": [
+                                        {"function": {"name": "read_file", "arguments": {"path": "a.txt"}}},
+                                        {"function": {"name": "read_file", "arguments": {"path": "b.txt"}}},
+                                    ],
+                                },
+                                "done": False,
+                            },
+                            {
+                                "model": "kimi-k3.1-pro",
+                                "message": {"role": "assistant", "content": ""},
+                                "done": True,
+                                "done_reason": "stop",
+                                "prompt_eval_count": 50,
+                                "eval_count": 20,
+                            },
+                        ]
+                    )
+                    return NdjsonStreamAction(chunks=[c1], status=200)
+                c2 = build_ndjson_bytes(
+                    [
+                        {
+                            "model": "kimi-k3.1-pro",
+                            "message": {"role": "assistant", "content": "Both files match."},
+                            "done": True,
+                            "done_reason": "stop",
+                            "prompt_eval_count": 80,
+                            "eval_count": 10,
+                        }
+                    ]
+                )
+                return NdjsonStreamAction(chunks=[c2], status=200)
+            return JsonAction(404, {"error": f"unexpected path {req.path}"})
+
+        mock.set_handler(handler)
+
+        port = find_free_port()
+        cfg = env.write_config(
+            env.make_config_dict(
+                listen_port=port,
+                ollama_base_url=mock.base_url,
+            )
+        )
+        env.write_ollama_auth(ol_key, config_path=cfg)
+        proxy = self.start_proxy(env, config_path=cfg, port=port)
+
+        # Turn 1: Receive two parallel same-name read_file tool calls without upstream IDs.
+        r1 = http_raw_request(
+            "127.0.0.1",
+            proxy.port,
+            "POST",
+            "/v1beta/models/kimi-k3.1-pro:streamGenerateContent?alt=sse",
+            headers={"Content-Type": "application/json"},
+            body=json.dumps(
+                {
+                    "contents": [{"role": "user", "parts": [{"text": "Read a.txt and b.txt"}]}],
+                    "tools": [
+                        {
+                            "functionDeclarations": [
+                                {
+                                    "name": "read_file",
+                                    "parameters": {
+                                        "type": "object",
+                                        "properties": {"path": {"type": "string"}},
+                                    },
+                                }
+                            ]
+                        }
+                    ],
+                }
+            ).encode("utf-8"),
+        )
+        self.assertEqual(r1.status, 200, r1.text)
+        fc_parts = [
+            p["functionCall"]
+            for frame in _parse_sse_json_frames(r1.text)
+            for p in frame.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+            if "functionCall" in p
+        ]
+        self.assertEqual(len(fc_parts), 2, f"Expected 2 functionCall parts: {fc_parts}")
+        self.assertEqual(fc_parts[0]["id"], "call_ollama_1")
+        self.assertEqual(fc_parts[1]["id"], "call_ollama_2")
+        self.assertEqual(fc_parts[0]["name"], "read_file")
+        self.assertEqual(fc_parts[1]["name"], "read_file")
+
+        # Turn 2: Multi-turn replay with foreign thoughtSignature + mixed user turn (preface, 2 functionResponses, trailing text).
+        r2 = http_raw_request(
+            "127.0.0.1",
+            proxy.port,
+            "POST",
+            "/v1beta/models/kimi-k3.1-pro:streamGenerateContent?alt=sse",
+            headers={"Content-Type": "application/json"},
+            body=json.dumps(
+                {
+                    "contents": [
+                        {"role": "user", "parts": [{"text": "Read a.txt and b.txt"}]},
+                        {
+                            "role": "model",
+                            "parts": [
+                                {"thought": True, "text": "checking both"},
+                                {
+                                    "functionCall": {
+                                        "id": fc_parts[0]["id"],
+                                        "name": "read_file",
+                                        "args": {"path": "a.txt"},
+                                    },
+                                    "thoughtSignature": "foreign_sig_should_strip",
+                                },
+                                {
+                                    "functionCall": {
+                                        "id": fc_parts[1]["id"],
+                                        "name": "read_file",
+                                        "args": {"path": "b.txt"},
+                                    }
+                                },
+                            ],
+                        },
+                        {
+                            "role": "user",
+                            "parts": [
+                                {"text": "Preface context"},
+                                {
+                                    "functionResponse": {
+                                        "id": fc_parts[0]["id"],
+                                        "name": "read_file",
+                                        "response": {"content": "alpha"},
+                                    }
+                                },
+                                {
+                                    "functionResponse": {
+                                        "id": fc_parts[1]["id"],
+                                        "name": "read_file",
+                                        "response": {"content": "beta"},
+                                    }
+                                },
+                                {"text": "Trailing instruction"},
+                            ],
+                        },
+                    ]
+                }
+            ).encode("utf-8"),
+        )
+        self.assertEqual(r2.status, 200, r2.text)
+        self.assertIn("Both files match.", r2.text)
+
+        req2_raw = mock.requests[1].body.decode("utf-8")
+        self.assertNotIn("thoughtSignature", req2_raw)
+        self.assertNotIn("thought_signature", req2_raw)
+        self.assertNotIn("foreign_sig_should_strip", req2_raw)
+
+        msgs = json.loads(req2_raw)["messages"]
+        self.assertEqual(
+            [m["role"] for m in msgs],
+            ["user", "assistant", "tool", "tool", "user"],
+            f"Unexpected message flush order: {msgs}",
+        )
+        self.assertEqual(msgs[1]["thinking"], "checking both")
+        self.assertEqual(len(msgs[1]["tool_calls"]), 2)
+        self.assertEqual(msgs[2]["tool_name"], "read_file")
+        self.assertEqual(msgs[3]["tool_name"], "read_file")
+        self.assertTrue(msgs[2].get("tool_call_id"))
+        self.assertTrue(msgs[3].get("tool_call_id"))
+        self.assertNotEqual(msgs[2]["tool_call_id"], msgs[3]["tool_call_id"])
+        self.assertIn("Preface context", msgs[4]["content"])
+        self.assertIn("Trailing instruction", msgs[4]["content"])
+
+    def test_cuj_ollama_tier2_midchat_switch_and_discovery(self) -> None:
+        """Tier 2 unsigned Ollama->Gemini retry injects skip_thought_signature_validator; fetchAvailableModels pins M365+, and v1beta/models + models --json + doctor --json report Ollama."""
+        binary = self.require_binary()
+        env = self.make_env()
+        gemini_key = "test-gemini-e2e-key-01"
+        ol_key = "ol_e2e_tier2_key_0001"
+
+        mock_gemini = self.start_mock_gemini(expected_api_key=gemini_key)
+        mock_ollama = self.start_mock_gemini()
+
+        def gemini_handler(req: CapturedRequest) -> Any:
+            if ":fetchAvailableModels" in req.path:
+                return JsonAction(200, _sample_catalog())
+            if req.path.startswith("/v1beta/models/gemini-4-hydrogen:streamGenerateContent"):
+                body_str = req.body.decode("utf-8")
+                if "skip_thought_signature_validator" not in body_str:
+                    return JsonAction(
+                        400,
+                        {
+                            "error": {
+                                "code": 400,
+                                "message": "Function call is missing a thought_signature in the request.",
+                                "status": "INVALID_ARGUMENT",
+                            }
+                        },
+                    )
+                return SseStreamAction(
+                    chunks=[
+                        build_sse_events(
+                            [
+                                {
+                                    "candidates": [
+                                        {
+                                            "content": {
+                                                "role": "model",
+                                                "parts": [{"text": "Switched to Gemini"}],
+                                            },
+                                            "finishReason": "STOP",
+                                        }
+                                    ],
+                                    "usageMetadata": {
+                                        "promptTokenCount": 40,
+                                        "candidatesTokenCount": 8,
+                                        "totalTokenCount": 48,
+                                    },
+                                }
+                            ]
+                        )
+                    ],
+                    status=200,
+                )
+            return None
+
+        mock_gemini.set_handler(gemini_handler)
+        mock_ollama.set_handler(
+            lambda req: JsonAction(404, {"error": f"unexpected ollama hit: {req.path}"})
+        )
+
+        port = find_free_port()
+        cfg = env.write_config(
+            env.make_config_dict(
+                listen_port=port,
+                base_url=mock_gemini.base_url,
+                cloudcode_upstream_url=mock_gemini.base_url,
+                ollama_base_url=mock_ollama.base_url,
+            )
+        )
+        env.write_gemini_auth(gemini_key, config_path=cfg)
+        env.write_ollama_auth(ol_key, config_path=cfg)
+        proxy = self.start_proxy(env, config_path=cfg, port=port)
+
+        # 1. Tier 2 mid-chat Ollama -> Gemini unsigned tool turn triggers 400 sentinel retry.
+        switch_resp = http_raw_request(
+            "127.0.0.1",
+            proxy.port,
+            "POST",
+            "/v1beta/models/gemini-4-hydrogen:streamGenerateContent?alt=sse",
+            headers={"Content-Type": "application/json"},
+            body=json.dumps(
+                {
+                    "contents": [
+                        {"role": "user", "parts": [{"text": "Inspect file"}]},
+                        {
+                            "role": "model",
+                            "parts": [
+                                {
+                                    "functionCall": {
+                                        "id": "call_ollama_1",
+                                        "name": "read_file",
+                                        "args": {"path": "foo.txt"},
+                                    }
+                                }
+                            ],
+                        },
+                        {
+                            "role": "user",
+                            "parts": [
+                                {
+                                    "functionResponse": {
+                                        "id": "call_ollama_1",
+                                        "name": "read_file",
+                                        "response": {"content": "hello"},
+                                    }
+                                }
+                            ],
+                        },
+                    ]
+                }
+            ).encode("utf-8"),
+        )
+        self.assertEqual(switch_resp.status, 200, switch_resp.text)
+        self.assertIn("Switched to Gemini", switch_resp.text)
+
+        gemini_stream_reqs = [
+            r
+            for r in mock_gemini.requests
+            if r.path.startswith("/v1beta/models/gemini-4-hydrogen:streamGenerateContent")
+        ]
+        self.assertEqual(len(gemini_stream_reqs), 2)
+        self.assertNotIn("skip_thought_signature_validator", gemini_stream_reqs[0].body.decode("utf-8"))
+        retry_json = json.loads(gemini_stream_reqs[1].body.decode("utf-8"))
+        self.assertEqual(
+            retry_json["contents"][1]["parts"][0].get("thoughtSignature"),
+            "skip_thought_signature_validator",
+        )
+        self.assertEqual(mock_ollama.requests, [])
+
+        # 2. POST /v1internal:fetchAvailableModels pins M365..=M376 while keeping M334..=M364 untouched.
+        cat_resp = http_raw_request(
+            "127.0.0.1",
+            proxy.port,
+            "POST",
+            "/v1internal:fetchAvailableModels",
+            headers={"Content-Type": "application/json", "Authorization": "Bearer tier2-cat"},
+            body=b"{}",
+        )
+        self.assertEqual(cat_resp.status, 200, cat_resp.text)
+        cat = cat_resp.json()
+        models_map = cat["models"]
+        self.assertEqual(models_map["companion/kimi-k3.1-pro"]["model"], "MODEL_PLACEHOLDER_M365")
+        self.assertEqual(models_map["companion/kimi-k3.1-pro"]["displayName"], "Kimi K3.1 Pro (Ollama)")
+        self.assertEqual(models_map["companion/glm-5.3"]["model"], "MODEL_PLACEHOLDER_M366")
+        self.assertEqual(models_map["companion/glm-5.3"]["displayName"], "GLM-5.3 (Ollama)")
+        self.assertEqual(models_map["companion/gemma4:31b"]["model"], "MODEL_PLACEHOLDER_M375")
+        self.assertEqual(models_map["companion/gemma4:31b"]["displayName"], "Gemma 4 31B (Ollama)")
+        self.assertEqual(models_map["companion/gemini-4-hydrogen-low"]["model"], "MODEL_PLACEHOLDER_M334")
+        codex_range = {f"MODEL_PLACEHOLDER_M{i}" for i in range(351, 365)}
+        self.assertFalse(
+            any(v.get("model") in codex_range for v in models_map.values()),
+            "Codex M351..=M364 slots must not be injected when Codex is unauthenticated",
+        )
+        sort_ids = cat["agentModelSorts"][0]["groups"][0]["modelIds"]
+        for key in ("companion/kimi-k3.1-pro", "companion/glm-5.3", "companion/gemma4:31b"):
+            self.assertIn(key, sort_ids)
+
+        # 3. GET /v1beta/models lists enabled Ollama models.
+        v1_models_resp = http_raw_request("127.0.0.1", proxy.port, "GET", "/v1beta/models")
+        self.assertEqual(v1_models_resp.status, 200, v1_models_resp.text)
+        v1_names = {
+            m["name"]
+            for m in v1_models_resp.json().get("models", [])
+            if isinstance(m, dict) and isinstance(m.get("name"), str)
+        }
+        self.assertTrue(
+            {"models/kimi-k3.1-pro", "models/glm-5.3", "models/gemma4:31b"}.issubset(v1_names),
+            f"Missing Ollama models in /v1beta/models: {sorted(v1_names)}",
+        )
+
+        # 4. CLI `models --json` & `doctor --json` report Ollama cleanly without leaking secret.
+        cli_env = env.build_env()
+        models_cli = run_cli(
+            [str(binary), "models", "--json", "--config", str(cfg), "--port", str(proxy.port)],
+            env=cli_env,
+        )
+        self.assertEqual(models_cli.returncode, 0, models_cli.stderr)
+        custom_urls = {
+            item["modelName"]
+            for item in models_cli.json_stdout()["customModelsConfig"]["customModels"]
+        }
+        self.assertIn(f"gemini-api://http://127.0.0.1:{proxy.port}/models/gemma4:31b", custom_urls)
+        self.assertIn(f"gemini-api://http://127.0.0.1:{proxy.port}/models/kimi-k3.1-pro", custom_urls)
+
+        doctor_cli = run_cli(
+            [str(binary), "doctor", "--json", "--config", str(cfg)],
+            env=cli_env,
+        )
+        self.assertEqual(doctor_cli.returncode, 0, doctor_cli.stderr)
+        doc = doctor_cli.json_stdout()
+        self.assertIs(doc["ok"], True, doc)
+        checks_by_name = {c["name"]: c for c in doc["checks"]}
+        self.assertEqual(checks_by_name["auth_ollama"]["status"], "pass")
+        self.assertEqual(checks_by_name["provider_auth"]["status"], "pass")
+        self.assertIn("Ollama", checks_by_name["provider_auth"]["message"])
+        self.assertNotIn(ol_key, doctor_cli.stdout)
+        self.assertNotIn(gemini_key, doctor_cli.stdout)
