@@ -53,7 +53,7 @@ Read-only inspection of Antigravity's `language_server` binary verifies:
 Slot allocation rules in `crates/companion-proxy/src/cloudcode/slots.rs`:
 1. **Expand range:** Raise `PLACEHOLDER_ENUM_END` from `365` to `399` (`PLACEHOLDER_ENUM_COUNT = 66`), maintaining positive `dynamic_span` headroom.
 2. **Preserve existing bindings:** Keep **`M334..=M350`** (Gemini, 17 slots) and **`M351..=M364`** (Codex, 14 slots) permanently unchanged so persisted conversations never shift enum bindings.
-3. **Pinned 1-slot Ollama allocation (`M365+`):** Pin each curated Ollama flagship model (`CURATED_OLLAMA_MODELS`, capability-ordered, `(Ollama)` display suffix) to **1 dedicated slot starting at `M365`** (`offset 31`) without `(Low)/(Medium)/(High)` effort sub-variant explosion.
+3. **Pinned Ollama allocation (`M365..=M392`) & `M393..=M399` dynamic headroom:** Keep **`M365..=M376`** (`offsets 31..=42`) permanently pinned to each curated Ollama model's default effort variant (or 1-slot ID for `Bool`/`None` models), and allocate **`M377..=M392`** (`offsets 43..=58`) for the non-default effort variants of `Levels`-capable curated Ollama models (matching Antigravity's `EFFORT_LABEL_RE` `Low`/`Medium`/`High`/`XHigh`/`Max` submenus and setting `supportsThoughtCirculation: true` on thinking models so multi-turn tool-loop KV prefixes stay intact), leaving `M393..=M399` (`7` slots) for dynamic uncurated models.
 
 ### 2.4 Mid-Chat Switching (`Tier 2` Sentinel) & Model-ID / Attribution Hazards
 

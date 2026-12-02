@@ -785,6 +785,7 @@ enum OllamaDesiredTier {
     Medium,
     High,
     XHigh,
+    Max,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -836,18 +837,20 @@ fn extract_ollama_think_value(model: &str, root: &Map<String, Value>) -> Option<
                     "MINIMAL" | "LOW" => Some(ThinkingIntent::Level(OllamaDesiredTier::Low)),
                     "MEDIUM" => Some(ThinkingIntent::Level(OllamaDesiredTier::Medium)),
                     "HIGH" => Some(ThinkingIntent::Level(OllamaDesiredTier::High)),
-                    "XHIGH" | "EXTRA_HIGH" | "VERY_HIGH" | "EXTRA" | "MAX" => {
+                    "XHIGH" | "EXTRA_HIGH" | "VERY_HIGH" | "EXTRA" => {
                         Some(ThinkingIntent::Level(OllamaDesiredTier::XHigh))
                     }
+                    "MAX" => Some(ThinkingIntent::Level(OllamaDesiredTier::Max)),
                     "MODEL_DEFAULT" | "UNSPECIFIED" => None,
                     _ => None,
                 }
             }
             Value::Number(n) => match n.as_i64() {
-                Some(1) => Some(ThinkingIntent::Level(OllamaDesiredTier::Low)),
+                Some(1 | 4) => Some(ThinkingIntent::Level(OllamaDesiredTier::Low)),
                 Some(2) => Some(ThinkingIntent::Level(OllamaDesiredTier::Medium)),
                 Some(3) => Some(ThinkingIntent::Level(OllamaDesiredTier::High)),
-                Some(7) => Some(ThinkingIntent::Level(OllamaDesiredTier::XHigh)),
+                Some(5 | 7 | 100) => Some(ThinkingIntent::Level(OllamaDesiredTier::XHigh)),
+                Some(6 | 200) => Some(ThinkingIntent::Level(OllamaDesiredTier::Max)),
                 _ => None,
             },
             _ => None,
@@ -859,6 +862,7 @@ fn extract_ollama_think_value(model: &str, root: &Map<String, Value>) -> Option<
             .get("thinkingBudget")
             .or_else(|| thinking_cfg.get("thinking_budget"))
             .and_then(Value::as_i64)
+        && !(budget == 0 && include_thoughts == Some(true))
     {
         intent = Some(if budget <= 0 {
             ThinkingIntent::Disabled
@@ -912,6 +916,7 @@ fn extract_ollama_think_value(model: &str, root: &Map<String, Value>) -> Option<
                 OllamaDesiredTier::Medium => &["medium", "low", "high", "max", "xhigh"],
                 OllamaDesiredTier::High => &["high", "max", "xhigh", "medium", "low"],
                 OllamaDesiredTier::XHigh => &["xhigh", "max", "high", "medium", "low"],
+                OllamaDesiredTier::Max => &["max", "xhigh", "high", "medium", "low"],
             };
             let chosen = preference
                 .iter()
@@ -1876,5 +1881,564 @@ mod tests {
         tr2.push_line(br#"{"message":{"content":"partial"},"done":false}"#)
             .unwrap();
         assert!(matches!(tr2.finish(), Err(ProviderError::Upstream(_))));
+    }
+
+    #[test]
+    fn maps_all_curated_ollama_thinking_efforts_to_exact_api_chat_think_values() {
+        let req = |cfg: serde_json::Value| {
+            json!({
+                "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }],
+                "generationConfig": { "thinkingConfig": cfg }
+            })
+        };
+
+        // 1. Every Levels model maps Antigravity's string & numeric thinkingLevel cleanly.
+        struct EffortCase {
+            level_str: &'static str,
+            level_num: i64,
+            expected_think: &'static str,
+        }
+        struct ModelEffortSpec {
+            model: &'static str,
+            levels: &'static [EffortCase],
+        }
+        const LEVEL_CASES: &[ModelEffortSpec] = &[
+            ModelEffortSpec {
+                model: "kimi-k3.1-pro",
+                levels: &[
+                    EffortCase {
+                        level_str: "LOW",
+                        level_num: 1,
+                        expected_think: "low",
+                    },
+                    EffortCase {
+                        level_str: "MEDIUM",
+                        level_num: 2,
+                        expected_think: "medium",
+                    },
+                    EffortCase {
+                        level_str: "HIGH",
+                        level_num: 3,
+                        expected_think: "high",
+                    },
+                    EffortCase {
+                        level_str: "MAX",
+                        level_num: 6,
+                        expected_think: "max",
+                    },
+                ],
+            },
+            ModelEffortSpec {
+                model: "glm-5.3",
+                levels: &[
+                    EffortCase {
+                        level_str: "LOW",
+                        level_num: 1,
+                        expected_think: "low",
+                    },
+                    EffortCase {
+                        level_str: "HIGH",
+                        level_num: 3,
+                        expected_think: "high",
+                    },
+                    EffortCase {
+                        level_str: "MAX",
+                        level_num: 6,
+                        expected_think: "max",
+                    },
+                ],
+            },
+            ModelEffortSpec {
+                model: "deepseek-v4-pro:0813",
+                levels: &[
+                    EffortCase {
+                        level_str: "LOW",
+                        level_num: 1,
+                        expected_think: "low",
+                    },
+                    EffortCase {
+                        level_str: "HIGH",
+                        level_num: 3,
+                        expected_think: "high",
+                    },
+                    EffortCase {
+                        level_str: "MAX",
+                        level_num: 6,
+                        expected_think: "max",
+                    },
+                ],
+            },
+            ModelEffortSpec {
+                model: "muse-spark-open",
+                levels: &[
+                    EffortCase {
+                        level_str: "LOW",
+                        level_num: 1,
+                        expected_think: "low",
+                    },
+                    EffortCase {
+                        level_str: "MEDIUM",
+                        level_num: 2,
+                        expected_think: "medium",
+                    },
+                    EffortCase {
+                        level_str: "HIGH",
+                        level_num: 3,
+                        expected_think: "high",
+                    },
+                    EffortCase {
+                        level_str: "XHIGH",
+                        level_num: 7,
+                        expected_think: "xhigh",
+                    },
+                ],
+            },
+            ModelEffortSpec {
+                model: "deepseek-v4.1-flash:1017",
+                levels: &[
+                    EffortCase {
+                        level_str: "LOW",
+                        level_num: 1,
+                        expected_think: "low",
+                    },
+                    EffortCase {
+                        level_str: "HIGH",
+                        level_num: 3,
+                        expected_think: "high",
+                    },
+                    EffortCase {
+                        level_str: "MAX",
+                        level_num: 6,
+                        expected_think: "max",
+                    },
+                ],
+            },
+            ModelEffortSpec {
+                model: "glm-5.3-flash",
+                levels: &[
+                    EffortCase {
+                        level_str: "LOW",
+                        level_num: 1,
+                        expected_think: "low",
+                    },
+                    EffortCase {
+                        level_str: "HIGH",
+                        level_num: 3,
+                        expected_think: "high",
+                    },
+                    EffortCase {
+                        level_str: "MAX",
+                        level_num: 6,
+                        expected_think: "max",
+                    },
+                ],
+            },
+            ModelEffortSpec {
+                model: "gpt-oss:120b",
+                levels: &[
+                    EffortCase {
+                        level_str: "LOW",
+                        level_num: 1,
+                        expected_think: "low",
+                    },
+                    EffortCase {
+                        level_str: "MEDIUM",
+                        level_num: 2,
+                        expected_think: "medium",
+                    },
+                    EffortCase {
+                        level_str: "HIGH",
+                        level_num: 3,
+                        expected_think: "high",
+                    },
+                ],
+            },
+        ];
+
+        for spec in LEVEL_CASES {
+            for case in spec.levels {
+                let out_str = translate_gemini_to_ollama_request(
+                    spec.model,
+                    req(json!({ "includeThoughts": true, "thinkingLevel": case.level_str }))
+                        .to_string()
+                        .as_bytes(),
+                    true,
+                )
+                .unwrap();
+                assert_eq!(
+                    out_str["think"], case.expected_think,
+                    "{} string {}",
+                    spec.model, case.level_str
+                );
+
+                let out_num = translate_gemini_to_ollama_request(
+                    spec.model,
+                    req(json!({ "includeThoughts": true, "thinkingLevel": case.level_num }))
+                        .to_string()
+                        .as_bytes(),
+                    true,
+                )
+                .unwrap();
+                assert_eq!(
+                    out_num["think"], case.expected_think,
+                    "{} numeric {}",
+                    spec.model, case.level_num
+                );
+            }
+        }
+
+        // Verify numeric 4 (MINIMAL), 5/100 (EXTRA_HIGH), 200 (MAX) match genaisdk.toGenaiThinkingLevel.
+        assert_eq!(
+            translate_gemini_to_ollama_request(
+                "kimi-k3.1-pro",
+                req(json!({ "thinkingLevel": 4 })).to_string().as_bytes(),
+                true
+            )
+            .unwrap()["think"],
+            "low"
+        );
+        assert_eq!(
+            translate_gemini_to_ollama_request(
+                "muse-spark-open",
+                req(json!({ "thinkingLevel": 5 })).to_string().as_bytes(),
+                true
+            )
+            .unwrap()["think"],
+            "xhigh"
+        );
+        assert_eq!(
+            translate_gemini_to_ollama_request(
+                "muse-spark-open",
+                req(json!({ "thinkingLevel": 100 })).to_string().as_bytes(),
+                true
+            )
+            .unwrap()["think"],
+            "xhigh"
+        );
+        assert_eq!(
+            translate_gemini_to_ollama_request(
+                "kimi-k3.1-pro",
+                req(json!({ "thinkingLevel": 200 })).to_string().as_bytes(),
+                true
+            )
+            .unwrap()["think"],
+            "max"
+        );
+
+        // Distinct Max vs XHigh preference: Max prefers "max" over "xhigh", XHigh prefers "xhigh" over "max".
+        assert_eq!(
+            translate_gemini_to_ollama_request(
+                "kimi-k3.1-pro",
+                req(json!({ "thinkingLevel": "MAX" }))
+                    .to_string()
+                    .as_bytes(),
+                true
+            )
+            .unwrap()["think"],
+            "max"
+        );
+        assert_eq!(
+            translate_gemini_to_ollama_request(
+                "muse-spark-open",
+                req(json!({ "thinkingLevel": "XHIGH" }))
+                    .to_string()
+                    .as_bytes(),
+                true
+            )
+            .unwrap()["think"],
+            "xhigh"
+        );
+
+        // 2. Bool models: language_server 1-slot sentinel {includeThoughts: true, thinkingBudget: 0}
+        // must enable thinking (think: true), while thinkingBudget: 0 alone or includeThoughts: false disables it.
+        for model in ["hy4", "mimo-v2.6-pro", "gemma4:31b"] {
+            let ls_sentinel = translate_gemini_to_ollama_request(
+                model,
+                req(json!({ "includeThoughts": true, "thinkingBudget": 0 }))
+                    .to_string()
+                    .as_bytes(),
+                true,
+            )
+            .unwrap();
+            assert_eq!(
+                ls_sentinel["think"], true,
+                "{model} with includeThoughts:true + thinkingBudget:0 must emit think:true"
+            );
+
+            let budget_zero_only = translate_gemini_to_ollama_request(
+                model,
+                req(json!({ "thinkingBudget": 0 })).to_string().as_bytes(),
+                true,
+            )
+            .unwrap();
+            assert_eq!(
+                budget_zero_only["think"], false,
+                "{model} with thinkingBudget:0 alone must emit think:false"
+            );
+
+            let explicit_off = translate_gemini_to_ollama_request(
+                model,
+                req(json!({ "includeThoughts": false, "thinkingBudget": 0 }))
+                    .to_string()
+                    .as_bytes(),
+                true,
+            )
+            .unwrap();
+            assert_eq!(
+                explicit_off["think"], false,
+                "{model} with includeThoughts:false + thinkingBudget:0 must emit think:false"
+            );
+        }
+
+        // 3. None models omit think even when thinkingLevel/includeThoughts are sent.
+        for model in ["mistral-large-4", "minimax-m3.1-flash"] {
+            let out = translate_gemini_to_ollama_request(
+                model,
+                req(json!({ "includeThoughts": true, "thinkingLevel": "HIGH" }))
+                    .to_string()
+                    .as_bytes(),
+                true,
+            )
+            .unwrap();
+            assert!(out.get("think").is_none(), "{model} must omit think");
+        }
+    }
+
+    #[test]
+    fn multi_turn_serialized_request_preserves_byte_for_byte_prefix_stability() {
+        let huge_id =
+            "call_very_long_identifier_exceeding_sixty_four_characters_for_fnv1a_hashing_check";
+        assert!(huge_id.len() > MAX_OLLAMA_CALL_ID_LEN);
+
+        let tools_canonical = json!([{
+            "functionDeclarations": [
+                {
+                    "name": "read_file",
+                    "description": "Read a file",
+                    "parameters": {
+                        "type": "OBJECT",
+                        "properties": {
+                            "path": { "type": "STRING" },
+                            "encoding": { "type": "STRING", "nullable": true }
+                        },
+                        "required": ["path"]
+                    }
+                },
+                {
+                    "name": "list_dir",
+                    "description": "List directory",
+                    "parameters": {
+                        "type": "OBJECT",
+                        "properties": {
+                            "recursive": { "type": "BOOLEAN" },
+                            "dir": { "type": "STRING" }
+                        }
+                    }
+                }
+            ]
+        }]);
+
+        let tools_shuffled = serde_json::from_str::<Value>(
+            r#"[{
+                "functionDeclarations": [
+                    {
+                        "parameters": {
+                            "required": ["path"],
+                            "properties": {
+                                "encoding": { "nullable": true, "type": "STRING" },
+                                "path": { "type": "STRING" }
+                            },
+                            "type": "OBJECT"
+                        },
+                        "description": "Read a file",
+                        "name": "read_file"
+                    },
+                    {
+                        "parameters": {
+                            "properties": {
+                                "dir": { "type": "STRING" },
+                                "recursive": { "type": "BOOLEAN" }
+                            },
+                            "type": "OBJECT"
+                        },
+                        "name": "list_dir",
+                        "description": "List directory"
+                    }
+                ]
+            }]"#,
+        )
+        .unwrap();
+
+        let sys = json!({ "parts": [{ "text": "System prompt" }] });
+        let gen_cfg = json!({
+            "temperature": 0.2,
+            "thinkingConfig": { "includeThoughts": true, "thinkingLevel": "MAX" }
+        });
+
+        let turn1_contents = json!([
+            { "role": "user", "parts": [{ "text": "Inspect repo" }] }
+        ]);
+        let req_t1 = translate_gemini_to_ollama_request(
+            "kimi-k3.1-pro",
+            json!({
+                "systemInstruction": sys,
+                "contents": turn1_contents,
+                "tools": tools_canonical,
+                "generationConfig": gen_cfg
+            })
+            .to_string()
+            .as_bytes(),
+            true,
+        )
+        .unwrap();
+
+        let turn2_contents = json!([
+            { "role": "user", "parts": [{ "text": "Inspect repo" }] },
+            {
+                "role": "model",
+                "parts": [
+                    { "text": "thinking turn 1", "thought": true, "thoughtSignature": "sig-a" },
+                    { "functionCall": { "name": "read_file", "args": { "path": "a.rs", "encoding": "utf-8" } } },
+                    { "functionCall": { "name": "read_file", "args": { "path": "b.rs", "encoding": "utf-8" } } },
+                    { "functionCall": { "id": huge_id, "name": "list_dir", "args": { "dir": "src", "recursive": true } } }
+                ]
+            },
+            {
+                "role": "user",
+                "parts": [
+                    { "functionResponse": { "name": "read_file", "response": { "ok": true, "bytes": 12 } } },
+                    { "functionResponse": { "name": "read_file", "response": { "ok": true, "bytes": 34 } } },
+                    { "functionResponse": { "id": huge_id, "name": "list_dir", "response": { "entries": ["lib.rs"] } } }
+                ]
+            }
+        ]);
+        let req_t2 = translate_gemini_to_ollama_request(
+            "kimi-k3.1-pro",
+            json!({
+                "systemInstruction": sys,
+                "contents": turn2_contents,
+                "tools": tools_canonical,
+                "generationConfig": gen_cfg
+            })
+            .to_string()
+            .as_bytes(),
+            true,
+        )
+        .unwrap();
+
+        let turn3_contents = json!([
+            { "role": "user", "parts": [{ "text": "Inspect repo" }] },
+            {
+                "role": "model",
+                "parts": [
+                    { "text": "thinking turn 1", "thought": true, "thoughtSignature": "sig-a" },
+                    { "functionCall": { "name": "read_file", "args": { "path": "a.rs", "encoding": "utf-8" } } },
+                    { "functionCall": { "name": "read_file", "args": { "path": "b.rs", "encoding": "utf-8" } } },
+                    { "functionCall": { "id": huge_id, "name": "list_dir", "args": { "dir": "src", "recursive": true } } }
+                ]
+            },
+            {
+                "role": "user",
+                "parts": [
+                    { "functionResponse": { "name": "read_file", "response": { "ok": true, "bytes": 12 } } },
+                    { "functionResponse": { "name": "read_file", "response": { "ok": true, "bytes": 34 } } },
+                    { "functionResponse": { "id": huge_id, "name": "list_dir", "response": { "entries": ["lib.rs"] } } }
+                ]
+            },
+            {
+                "role": "model",
+                "parts": [
+                    { "text": "thinking turn 2", "thought": true },
+                    { "text": "Found lib.rs" }
+                ]
+            },
+            { "role": "user", "parts": [{ "text": "Now inspect Cargo.toml" }] }
+        ]);
+        let req_t3 = translate_gemini_to_ollama_request(
+            "kimi-k3.1-pro",
+            json!({
+                "systemInstruction": sys,
+                "contents": turn3_contents,
+                "tools": tools_canonical,
+                "generationConfig": gen_cfg
+            })
+            .to_string()
+            .as_bytes(),
+            true,
+        )
+        .unwrap();
+
+        // Shuffled JSON object key order in parameters & args must produce identical bytes.
+        let turn2_shuffled_contents = serde_json::from_str::<Value>(
+            &turn2_contents
+                .to_string()
+                .replace(
+                    r#""args":{"path":"a.rs","encoding":"utf-8"}"#,
+                    r#""args":{"encoding":"utf-8","path":"a.rs"}"#,
+                )
+                .replace(
+                    r#""args":{"dir":"src","recursive":true}"#,
+                    r#""args":{"recursive":true,"dir":"src"}"#,
+                ),
+        )
+        .unwrap();
+        let req_t2_shuffled = translate_gemini_to_ollama_request(
+            "kimi-k3.1-pro",
+            json!({
+                "generationConfig": gen_cfg,
+                "tools": tools_shuffled,
+                "contents": turn2_shuffled_contents,
+                "systemInstruction": sys
+            })
+            .to_string()
+            .as_bytes(),
+            true,
+        )
+        .unwrap();
+
+        assert_eq!(
+            serde_json::to_vec(&req_t2).unwrap(),
+            serde_json::to_vec(&req_t2_shuffled).unwrap(),
+            "Shuffled JSON object keys must serialize to identical /api/chat bytes"
+        );
+
+        // Constant scalar & tools fields across Turn 1 -> Turn 2 -> Turn 3.
+        for field in ["model", "stream", "think", "options", "tools"] {
+            assert_eq!(
+                serde_json::to_vec(&req_t1[field]).unwrap(),
+                serde_json::to_vec(&req_t2[field]).unwrap(),
+                "{field} changed between Turn 1 and Turn 2"
+            );
+            assert_eq!(
+                serde_json::to_vec(&req_t2[field]).unwrap(),
+                serde_json::to_vec(&req_t3[field]).unwrap(),
+                "{field} changed between Turn 2 and Turn 3"
+            );
+        }
+
+        // Byte-for-byte prefix equality on serialized messages[..N].
+        let msgs_t1 = req_t1["messages"].as_array().unwrap();
+        let msgs_t2 = req_t2["messages"].as_array().unwrap();
+        let msgs_t3 = req_t3["messages"].as_array().unwrap();
+        assert_eq!(msgs_t1.len(), 2);
+        assert_eq!(msgs_t2.len(), 6);
+        assert_eq!(msgs_t3.len(), 8);
+
+        assert_eq!(
+            serde_json::to_vec(msgs_t1).unwrap(),
+            serde_json::to_vec(&msgs_t2[..msgs_t1.len()]).unwrap(),
+            "Turn 2 message prefix must match Turn 1 byte-for-byte"
+        );
+        assert_eq!(
+            serde_json::to_vec(msgs_t2).unwrap(),
+            serde_json::to_vec(&msgs_t3[..msgs_t2.len()]).unwrap(),
+            "Turn 3 message prefix must match Turn 2 byte-for-byte"
+        );
+
+        // Stable tool_calls[].id and tool_call_id across Turn 2 and Turn 3.
+        assert_eq!(msgs_t2[2]["tool_calls"], msgs_t3[2]["tool_calls"]);
+        for idx in 3..=5 {
+            assert_eq!(msgs_t2[idx]["tool_call_id"], msgs_t3[idx]["tool_call_id"]);
+        }
     }
 }

@@ -15,8 +15,9 @@ Gemini servers:
    `role: "tool"` flush order before trailing `role: "user"` text without
    leaking foreign `thoughtSignature` fields.
 4. Tier 2 mid-chat `Ollama -> Gemini` `skip_thought_signature_validator` retry,
-   `fetchAvailableModels` `M365..=M376` `(Ollama)` injection with `M334..=M364`
-   slot stability, `GET /v1beta/models`, `models --json`, and `doctor --json`.
+   `fetchAvailableModels` `M365..=M392` `(Ollama)` effort-variant and 1-slot
+   injection with `M334..=M364` slot stability, `GET /v1beta/models`,
+   `models --json`, and `doctor --json`.
 """
 
 from __future__ import annotations
@@ -315,13 +316,18 @@ class TestCujOllama(E2ETestCase):
             env.make_config_dict(
                 listen_port=port,
                 ollama_base_url=mock.base_url,
-                ollama_enabled_models=["kimi-k3.1-pro", "gemma4:31b", "gpt-oss:120b"],
+                ollama_enabled_models=[
+                    "kimi-k3.1-pro",
+                    "muse-spark-open",
+                    "gemma4:31b",
+                    "gpt-oss:120b",
+                ],
             )
         )
         env.write_ollama_auth(ol_key, config_path=cfg)
         proxy = self.start_proxy(env, config_path=cfg, port=port)
 
-        # 1. Colon-tagged gemma4:31b streaming with includeThoughts: true -> think: true.
+        # 1. Colon-tagged gemma4:31b streaming with 1-slot sentinel {includeThoughts: true, thinkingBudget: 0} -> think: true.
         r1 = http_raw_request(
             "127.0.0.1",
             proxy.port,
@@ -331,7 +337,9 @@ class TestCujOllama(E2ETestCase):
             body=json.dumps(
                 {
                     "contents": [{"role": "user", "parts": [{"text": "Hi gemma"}]}],
-                    "generationConfig": {"thinkingConfig": {"includeThoughts": True}},
+                    "generationConfig": {
+                        "thinkingConfig": {"includeThoughts": True, "thinkingBudget": 0}
+                    },
                 }
             ).encode("utf-8"),
         )
@@ -370,6 +378,34 @@ class TestCujOllama(E2ETestCase):
         self.assertEqual(req2_json["model"], "gpt-oss:120b")
         self.assertEqual(req2_json["think"], "high")
 
+        # 2b. Effort dispatch end-to-end: MAX (string + 6) -> "max", XHIGH (string + 7) -> "xhigh".
+        effort_cases = [
+            ("kimi-k3.1-pro", "MAX", "max"),
+            ("kimi-k3.1-pro", 6, "max"),
+            ("muse-spark-open", "XHIGH", "xhigh"),
+            ("muse-spark-open", 7, "xhigh"),
+        ]
+        for idx, (model_id, level_val, expected_think) in enumerate(effort_cases, start=2):
+            resp = http_raw_request(
+                "127.0.0.1",
+                proxy.port,
+                "POST",
+                f"/v1beta/models/{model_id}:streamGenerateContent?alt=sse",
+                headers={"Content-Type": "application/json"},
+                body=json.dumps(
+                    {
+                        "contents": [{"role": "user", "parts": [{"text": f"Hi {model_id}"}]}],
+                        "generationConfig": {
+                            "thinkingConfig": {"includeThoughts": True, "thinkingLevel": level_val}
+                        },
+                    }
+                ).encode("utf-8"),
+            )
+            self.assertEqual(resp.status, 200, resp.text)
+            req_json = json.loads(mock.requests[idx].body.decode("utf-8"))
+            self.assertEqual(req_json["model"], model_id)
+            self.assertEqual(req_json["think"], expected_think)
+
         # 3. Unary gemma4:31b:generateContent.
         r3 = http_raw_request(
             "127.0.0.1",
@@ -385,16 +421,29 @@ class TestCujOllama(E2ETestCase):
         r3_json = r3.json()
         self.assertEqual(r3_json["candidates"][0]["content"]["parts"][0]["text"], "unary ok")
         self.assertTrue(r3_json["responseId"].startswith("agyc-ollama-"))
-        req3_json = json.loads(mock.requests[2].body.decode("utf-8"))
+        req3_json = json.loads(mock.requests[6].body.decode("utf-8"))
         self.assertIs(req3_json["stream"], False)
 
-        # Verify usage.db & /api/stats record provider="ollama" for all 3 (incl. gpt-oss:120b).
-        _files, events = poll_usage_events(env.usage_dir, min_count=3, timeout=5.0, interval=0.02)
-        self.assertEqual(len(events), 3)
+        # Verify usage.db & /api/stats record provider="ollama" & cached_tokens accurately.
+        _files, events = poll_usage_events(env.usage_dir, min_count=7, timeout=5.0, interval=0.02)
+        self.assertEqual(len(events), 7)
         self.assertTrue(all(e["provider"] == "ollama" for e in events), f"unexpected providers: {events}")
-        self.assertEqual([e["model"] for e in events], ["gemma4:31b", "gpt-oss:120b", "gemma4:31b"])
-        stats = poll_stats(proxy.port, min_requests=3, timeout=5.0, interval=0.02)
-        self.assertEqual(stats["usage"]["requests"], 3)
+        self.assertEqual(
+            [e["model"] for e in events],
+            [
+                "gemma4:31b",
+                "gpt-oss:120b",
+                "kimi-k3.1-pro",
+                "kimi-k3.1-pro",
+                "muse-spark-open",
+                "muse-spark-open",
+                "gemma4:31b",
+            ],
+        )
+        self.assertEqual([e["cached_tokens"] for e in events], [40, 40, 40, 40, 40, 40, 0])
+        stats = poll_stats(proxy.port, min_requests=7, timeout=5.0, interval=0.02)
+        self.assertEqual(stats["usage"]["requests"], 7)
+        self.assertEqual(stats["usage"]["cached_tokens"], 240)
         self.assertTrue(all(row["provider"] == "ollama" for row in stats["by_model"]))
 
         # 4. Mid-stream NDJSON error inside HTTP 200 emits sanitized 502 SSE frame and skips usage recording.
@@ -425,9 +474,10 @@ class TestCujOllama(E2ETestCase):
 
         # Verify 0 new rows added to usage.db and /api/stats unchanged.
         time.sleep(0.05)
-        self.assertEqual(len(env.read_usage_events()), 3)
+        self.assertEqual(len(env.read_usage_events()), 7)
         stats_after = http_raw_request("127.0.0.1", proxy.port, "GET", "/api/stats").json()
-        self.assertEqual(stats_after["usage"]["requests"], 3)
+        self.assertEqual(stats_after["usage"]["requests"], 7)
+        self.assertEqual(stats_after["usage"]["cached_tokens"], 240)
 
     def test_cuj_ollama_parallel_same_tool_calls_and_tool_flush_order(self) -> None:
         """Parallel same-tool calls get distinct IDs; multi-turn replay strips foreign signatures and flushes role=tool before role=user text."""
@@ -741,7 +791,7 @@ class TestCujOllama(E2ETestCase):
         )
         self.assertEqual(mock_ollama.requests, [])
 
-        # 2. POST /v1internal:fetchAvailableModels pins M365..=M376 while keeping M334..=M364 untouched.
+        # 2. POST /v1internal:fetchAvailableModels pins M365..=M392 while keeping M334..=M364 untouched.
         cat_resp = http_raw_request(
             "127.0.0.1",
             proxy.port,
@@ -753,12 +803,25 @@ class TestCujOllama(E2ETestCase):
         self.assertEqual(cat_resp.status, 200, cat_resp.text)
         cat = cat_resp.json()
         models_map = cat["models"]
-        self.assertEqual(models_map["companion/kimi-k3.1-pro"]["model"], "MODEL_PLACEHOLDER_M365")
-        self.assertEqual(models_map["companion/kimi-k3.1-pro"]["displayName"], "Kimi K3.1 Pro (Ollama)")
-        self.assertEqual(models_map["companion/glm-5.3"]["model"], "MODEL_PLACEHOLDER_M366")
-        self.assertEqual(models_map["companion/glm-5.3"]["displayName"], "GLM-5.3 (Ollama)")
+        self.assertEqual(models_map["companion/kimi-k3.1-pro-max"]["model"], "MODEL_PLACEHOLDER_M365")
+        self.assertEqual(
+            models_map["companion/kimi-k3.1-pro-max"]["displayName"],
+            "Kimi K3.1 Pro (Ollama) (Max)",
+        )
+        self.assertEqual(models_map["companion/kimi-k3.1-pro-max"]["thinkingLevel"], 6)
+        self.assertIs(models_map["companion/kimi-k3.1-pro-max"]["supportsThoughtCirculation"], True)
+        self.assertEqual(models_map["companion/kimi-k3.1-pro-low"]["model"], "MODEL_PLACEHOLDER_M377")
+        self.assertEqual(
+            models_map["companion/kimi-k3.1-pro-low"]["displayName"],
+            "Kimi K3.1 Pro (Ollama) (Low)",
+        )
+        self.assertEqual(models_map["companion/kimi-k3.1-pro-low"]["thinkingLevel"], 1)
+        self.assertEqual(models_map["companion/glm-5.3-max"]["model"], "MODEL_PLACEHOLDER_M366")
+        self.assertEqual(models_map["companion/glm-5.3-max"]["displayName"], "GLM-5.3 (Ollama) (Max)")
+        self.assertEqual(models_map["companion/glm-5.3-max"]["thinkingLevel"], 6)
         self.assertEqual(models_map["companion/gemma4:31b"]["model"], "MODEL_PLACEHOLDER_M375")
         self.assertEqual(models_map["companion/gemma4:31b"]["displayName"], "Gemma 4 31B (Ollama)")
+        self.assertIs(models_map["companion/gemma4:31b"]["supportsThoughtCirculation"], True)
         self.assertEqual(models_map["companion/gemini-4-hydrogen-low"]["model"], "MODEL_PLACEHOLDER_M334")
         codex_range = {f"MODEL_PLACEHOLDER_M{i}" for i in range(351, 365)}
         self.assertFalse(
@@ -766,7 +829,12 @@ class TestCujOllama(E2ETestCase):
             "Codex M351..=M364 slots must not be injected when Codex is unauthenticated",
         )
         sort_ids = cat["agentModelSorts"][0]["groups"][0]["modelIds"]
-        for key in ("companion/kimi-k3.1-pro", "companion/glm-5.3", "companion/gemma4:31b"):
+        for key in (
+            "companion/kimi-k3.1-pro-max",
+            "companion/kimi-k3.1-pro-low",
+            "companion/glm-5.3-max",
+            "companion/gemma4:31b",
+        ):
             self.assertIn(key, sort_ids)
 
         # 3. GET /v1beta/models lists enabled Ollama models.
