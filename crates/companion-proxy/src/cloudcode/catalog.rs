@@ -1,13 +1,15 @@
 use companion_core::{
     DEFAULT_GEMINI_CONTEXT_WINDOW, DEFAULT_GEMINI_MAX_OUTPUT_TOKENS, FALLBACK_CODEX_CONTEXT_WINDOW,
-    FALLBACK_CODEX_MAX_OUTPUT_TOKENS, compute_compaction_window, find_curated_codex_model,
-    is_supported_gemini_model,
+    FALLBACK_CODEX_MAX_OUTPUT_TOKENS, FALLBACK_OLLAMA_CONTEXT_WINDOW,
+    FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS, OllamaThinkingSupport, compute_compaction_window,
+    find_curated_codex_model, find_curated_ollama_model, is_supported_gemini_model,
+    ollama_picker_display_name,
 };
 use serde_json::{Map, Value, json};
 
 use super::slots::{
     ThinkingVariant, assign_deterministic_placeholder_enums, available_placeholder_slots,
-    collect_used_model_enums, select_multi_provider_models_for_available_slots, variants_for_model,
+    collect_used_model_enums, select_all_provider_models_for_available_slots, variants_for_model,
 };
 
 const GEMINI_BACKEND_LABEL: &str = "AI Studio";
@@ -222,6 +224,92 @@ fn build_injected_codex_variant_details(
     details_map.insert(
         "supportedMimeTypes".to_string(),
         codex_supported_mime_types(),
+    );
+    details_map.insert(
+        "apiProvider".to_string(),
+        json!("API_PROVIDER_GOOGLE_GEMINI"),
+    );
+    details_map.insert("modelProvider".to_string(), json!("MODEL_PROVIDER_GOOGLE"));
+    details_map.insert(
+        "toolFormatterType".to_string(),
+        json!("TOOL_FORMATTER_TYPE_NONE"),
+    );
+    details_map.insert("quotaInfo".to_string(), json!({ "remainingFraction": 1.0 }));
+    apply_compaction_window_override(&mut details_map, None, compaction_window);
+    Value::Object(details_map)
+}
+
+fn ollama_supported_mime_types(supports_vision: bool) -> Value {
+    if supports_vision {
+        json!({
+            "text/plain": true,
+            "image/png": true,
+            "image/jpeg": true,
+            "image/webp": true
+        })
+    } else {
+        json!({
+            "text/plain": true
+        })
+    }
+}
+
+fn pretty_ollama_model_name(model_id: &str) -> String {
+    if let Some(curated) = find_curated_ollama_model(model_id) {
+        return curated.display_name.to_string();
+    }
+    model_id
+        .split(['-', ':'])
+        .filter(|part| !part.is_empty())
+        .map(|part| {
+            if part.eq_ignore_ascii_case("gpt") {
+                "GPT".to_string()
+            } else {
+                let mut chars = part.chars();
+                match chars.next() {
+                    Some(first) if first.is_ascii_alphabetic() => {
+                        let mut word = String::with_capacity(part.len());
+                        word.push(first.to_ascii_uppercase());
+                        word.push_str(chars.as_str());
+                        word
+                    }
+                    _ => part.to_string(),
+                }
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn build_injected_ollama_variant_details(raw_id: &str, enum_name: &str) -> Value {
+    let curated = find_curated_ollama_model(raw_id);
+    let max_tokens = curated.map_or(FALLBACK_OLLAMA_CONTEXT_WINDOW, |m| m.context_window);
+    let max_output_tokens =
+        curated.map_or(FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS, |m| m.max_output_tokens);
+    let compaction_window = curated.map_or_else(
+        || compute_compaction_window(max_tokens, max_output_tokens),
+        |m| m.compaction_window,
+    );
+    let supports_thinking = curated.is_some_and(|m| m.thinking != OllamaThinkingSupport::None);
+    let supports_images = curated.is_some_and(|m| m.supports_vision);
+    let display_name = ollama_picker_display_name(&pretty_ollama_model_name(raw_id));
+
+    let mut details_map = Map::new();
+    details_map.insert("model".to_string(), json!(enum_name));
+    details_map.insert("displayName".to_string(), json!(display_name));
+    details_map.insert(
+        "modelUrl".to_string(),
+        json!(format!("gemini-api://{raw_id}")),
+    );
+    details_map.insert("maxTokens".to_string(), json!(max_tokens));
+    details_map.insert("maxOutputTokens".to_string(), json!(max_output_tokens));
+    details_map.insert("supportsThinking".to_string(), json!(supports_thinking));
+    details_map.insert("supportsImages".to_string(), json!(supports_images));
+    details_map.insert("supportsVideo".to_string(), json!(false));
+    details_map.insert("supportsPdf".to_string(), json!(false));
+    details_map.insert(
+        "supportedMimeTypes".to_string(),
+        ollama_supported_mime_types(supports_images),
     );
     details_map.insert(
         "apiProvider".to_string(),
@@ -492,6 +580,29 @@ pub fn merge_available_models_multi_provider(
     codex_models: &[String],
     codex_default_model: &str,
 ) -> Result<Vec<u8>, serde_json::Error> {
+    merge_available_models_all_providers(
+        upstream_body,
+        gemini_models,
+        gemini_default_model,
+        codex_models,
+        codex_default_model,
+        &[],
+        "",
+    )
+}
+
+/// Merge proxy-backed Gemini, OpenAI Codex, and/or Ollama Cloud models into an upstream Cloud Code
+/// `FetchAvailableModelsResponse` JSON payload with collision-free placeholder slots
+/// (`M334..=M350` Gemini, `M351..=M364` Codex, `M365..=M399` Ollama 1-variant slots).
+pub fn merge_available_models_all_providers(
+    upstream_body: &[u8],
+    gemini_models: &[String],
+    gemini_default_model: &str,
+    codex_models: &[String],
+    codex_default_model: &str,
+    ollama_models: &[String],
+    ollama_default_model: &str,
+) -> Result<Vec<u8>, serde_json::Error> {
     let mut root: Value = serde_json::from_slice(upstream_body)?;
     let Some(root_obj) = root.as_object_mut() else {
         return serde_json::to_vec(&root);
@@ -514,21 +625,26 @@ pub fn merge_available_models_multi_provider(
         .map(collect_used_model_enums)
         .unwrap_or_default();
     let available_slots = available_placeholder_slots(&used_enums);
-    let (selected_gemini, selected_codex) = select_multi_provider_models_for_available_slots(
-        gemini_models,
-        gemini_default_model,
-        codex_models,
-        codex_default_model,
-        available_slots,
-    );
+    let (selected_gemini, selected_codex, selected_ollama) =
+        select_all_provider_models_for_available_slots(
+            gemini_models,
+            gemini_default_model,
+            codex_models,
+            codex_default_model,
+            ollama_models,
+            ollama_default_model,
+            available_slots,
+        );
 
-    if selected_gemini.is_empty() && selected_codex.is_empty() {
+    if selected_gemini.is_empty() && selected_codex.is_empty() && selected_ollama.is_empty() {
         return serde_json::to_vec(&root);
     }
 
-    let mut all_selected = Vec::with_capacity(selected_gemini.len() + selected_codex.len());
+    let mut all_selected =
+        Vec::with_capacity(selected_gemini.len() + selected_codex.len() + selected_ollama.len());
     all_selected.extend(selected_gemini.iter().cloned());
     all_selected.extend(selected_codex.iter().cloned());
+    all_selected.extend(selected_ollama.iter().cloned());
     let slot_map = assign_deterministic_placeholder_enums(&all_selected, &used_enums);
 
     let mut injected_model_ids: Vec<String> = Vec::new();
@@ -624,6 +740,16 @@ pub fn merge_available_models_multi_provider(
                 }),
             ));
         }
+    }
+
+    for raw_id in &selected_ollama {
+        let Some(enum_name) = slot_map.get(raw_id) else {
+            continue;
+        };
+        let model_id = format!("companion/{raw_id}");
+        let details = build_injected_ollama_variant_details(raw_id, enum_name);
+        injected_model_ids.push(model_id.clone());
+        injected_details.push((model_id, details));
     }
 
     if injected_model_ids.is_empty() {

@@ -18,9 +18,10 @@ use super::middleware::{
 };
 use super::tee::{TrackedStream, UsageCollector, UsageOrigin, UsageTeeStream, select_tee_mode};
 use super::thought_sig::{
-    SniffedErrorPrefix, THOUGHT_SIG_ERROR_SNIFF_MAX_BYTES, body_contains_thought_signature,
-    is_invalid_thought_signature_error, replay_buffered_stream, sniff_error_prefix,
-    strip_thought_signatures_from_json,
+    SniffedErrorPrefix, THOUGHT_SIG_ERROR_SNIFF_MAX_BYTES, body_contains_function_call,
+    body_contains_thought_signature, heal_thought_signatures_for_retry,
+    is_invalid_thought_signature_error, is_missing_thought_signature_error, replay_buffered_stream,
+    sniff_error_prefix,
 };
 
 const GEMINI_MODELS_PREFIX: &str = "/v1beta/models/";
@@ -45,8 +46,9 @@ pub(super) async fn proxy_gemini_handler(
     }
 
     let model = extract_model_name(path_and_query);
-    let max_model_len =
-        companion_core::MAX_GEMINI_MODEL_LEN.max(companion_core::MAX_CODEX_MODEL_LEN);
+    let max_model_len = companion_core::MAX_GEMINI_MODEL_LEN
+        .max(companion_core::MAX_CODEX_MODEL_LEN)
+        .max(companion_core::MAX_OLLAMA_MODEL_LEN);
     if model == "unknown"
         || model.len() > max_model_len
         || model == "."
@@ -57,11 +59,12 @@ pub(super) async fn proxy_gemini_handler(
         return json_error_response(StatusCode::BAD_REQUEST, "invalid request path");
     }
     let is_gemini = companion_core::is_supported_gemini_model(&model);
-    let is_codex = !is_gemini && companion_core::is_codex_model(&model);
-    if !is_gemini && !is_codex {
+    let is_ollama = !is_gemini && companion_core::is_ollama_model(&model);
+    let is_codex = !is_gemini && !is_ollama && companion_core::is_codex_model(&model);
+    if !is_gemini && !is_ollama && !is_codex {
         return json_error_response(
             StatusCode::BAD_REQUEST,
-            "unsupported model: only Gemini 3.8+ and Gemini 4+ or supported OpenAI Codex models are supported (unset GOOGLE_GEMINI_BASE_URL to reach Gemini API directly)",
+            "unsupported model: only Gemini 3.8+ and Gemini 4+, supported OpenAI Codex, or supported Ollama models are supported (unset GOOGLE_GEMINI_BASE_URL to reach Gemini API directly)",
         );
     }
 
@@ -82,6 +85,14 @@ pub(super) async fn proxy_gemini_handler(
 
     let (target_provider, origin) = if is_gemini {
         (Arc::clone(&active.provider), UsageOrigin::GeminiProxy)
+    } else if is_ollama {
+        let Some(ollama) = active.ollama_provider.as_ref() else {
+            return json_error_response(
+                StatusCode::UNAUTHORIZED,
+                "Ollama API key is not configured — add it in Antigravity Companion settings",
+            );
+        };
+        (Arc::clone(ollama), UsageOrigin::OllamaProxy)
     } else {
         let Some(codex) = active.codex_provider.as_ref() else {
             return json_error_response(
@@ -94,6 +105,7 @@ pub(super) async fn proxy_gemini_handler(
 
     let started_at = Instant::now();
     let has_thought_sig = is_gemini && body_contains_thought_signature(&body);
+    let has_function_call = is_gemini && body_contains_function_call(&body);
     let session_ctx = crate::session::extract_request_session_context(&body);
     let conversation_id = session_ctx.conversation_id;
     let project = session_ctx.project;
@@ -119,17 +131,23 @@ pub(super) async fn proxy_gemini_handler(
                 "missing Gemini API key: configure it in Antigravity Companion settings (auth/gemini.json) or set GEMINI_API_KEY",
             );
         }
-        Err(ProviderError::NotAuthenticated(_)) => {
-            return json_error_response(
-                StatusCode::UNAUTHORIZED,
-                "OpenAI Codex is not signed in — sign in with ChatGPT in Antigravity Companion settings",
-            );
+        Err(ProviderError::NotAuthenticated(msg)) => {
+            let trimmed = msg.trim();
+            let message = if trimmed.is_empty() {
+                "provider authentication required — configure credentials in Antigravity Companion settings"
+            } else {
+                trimmed
+            };
+            return json_error_response(StatusCode::UNAUTHORIZED, message);
         }
-        Err(ProviderError::AuthExpired(_)) => {
-            return json_error_response(
-                StatusCode::UNAUTHORIZED,
-                "OpenAI Codex session expired — sign in again",
-            );
+        Err(ProviderError::AuthExpired(msg)) => {
+            let trimmed = msg.trim();
+            let message = if trimmed.is_empty() {
+                "provider session expired — sign in again"
+            } else {
+                trimmed
+            };
+            return json_error_response(StatusCode::UNAUTHORIZED, message);
         }
         Err(ProviderError::OAuth(_)) => {
             return json_error_response(
@@ -157,28 +175,31 @@ pub(super) async fn proxy_gemini_handler(
         }
     };
 
-    // Mid-conversation switching from Vertex/CloudCode or Codex to Gemini Developer API can carry
-    // foreign thoughtSignature tokens (including Codex's `agyc:codex:v1:...` namespace) that
-    // generativelanguage.googleapis.com rejects with 400 INVALID_THOUGHT_SIGNATURE / TYPE_BYTES.
-    // Keep byte-for-byte pass-through on the normal path (S4), and only strip foreign
-    // thoughtSignature keys (plus any now-empty thought-only carrier parts) on an explicit 400.
-    if is_gemini && upstream.status == StatusCode::BAD_REQUEST.as_u16() && has_thought_sig {
+    // Mid-conversation switching from Vertex/CloudCode, Codex, or unsigned Ollama turns to
+    // Gemini Developer API can carry foreign thoughtSignature tokens or unsigned functionCall
+    // turns that generativelanguage.googleapis.com rejects with 400. Keep byte-for-byte
+    // pass-through on the normal path (S4), and heal once on an explicit 400.
+    if is_gemini
+        && upstream.status == StatusCode::BAD_REQUEST.as_u16()
+        && (has_thought_sig || has_function_call)
+    {
         let SniffedErrorPrefix {
             sniffed,
             leftover,
             stream_err,
             remainder,
         } = sniff_error_prefix(upstream.stream, THOUGHT_SIG_ERROR_SNIFF_MAX_BYTES).await;
-        if is_invalid_thought_signature_error(&sniffed)
-            && let Some(stripped_body) = strip_thought_signatures_from_json(&body)
+        if (is_invalid_thought_signature_error(&sniffed)
+            || is_missing_thought_signature_error(&sniffed))
+            && let Some(healed_body) = heal_thought_signatures_for_retry(&body)
         {
             tracing::info!(
                 model = %model,
-                "retrying Gemini request once without foreign thoughtSignature fields after INVALID_THOUGHT_SIGNATURE"
+                "retrying Gemini request once with healed thoughtSignature / sentinel fields"
             );
             let retry_req = ForwardRequest {
                 path_and_query: path_and_query.to_string(),
-                body: stripped_body,
+                body: healed_body,
                 content_type,
                 api_key_override,
                 conversation_id: conversation_id.clone(),
@@ -248,9 +269,12 @@ fn extract_model_name(path_and_query: &str) -> String {
         .map_or(path_and_query, |(p, _)| p);
     let after_prefix = path.strip_prefix(GEMINI_MODELS_PREFIX).unwrap_or(path);
     let after_optional_models = after_prefix.strip_prefix("models/").unwrap_or(after_prefix);
-    let before_action = after_optional_models
-        .rsplit_once(':')
-        .map_or(after_optional_models, |(model, _)| model);
+    let Some((before_action, action)) = after_optional_models.rsplit_once(':') else {
+        return "unknown".to_string();
+    };
+    if !matches!(action, "streamGenerateContent" | "generateContent") {
+        return "unknown".to_string();
+    }
     let cleaned = before_action.trim_matches('/');
     if cleaned.is_empty() {
         "unknown".to_string()

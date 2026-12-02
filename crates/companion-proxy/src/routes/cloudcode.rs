@@ -11,7 +11,7 @@ use http::{HeaderMap, Method, StatusCode, header};
 use crate::ProxyState;
 use crate::cloudcode::{
     CloudCodeError, is_cloudcode_path, is_uncompressed_content_encoding,
-    merge_available_models_multi_provider, validate_cloudcode_path,
+    merge_available_models_all_providers, validate_cloudcode_path,
 };
 
 use super::middleware::{
@@ -146,9 +146,10 @@ pub(super) async fn fetch_available_models_handler(
 
     let gemini_ready = active.has_configured_api_key && !active.enabled_models.is_empty();
     let codex_ready = active.codex_authenticated && !active.codex_enabled_models.is_empty();
+    let ollama_ready = active.ollama_authenticated && !active.ollama_enabled_models.is_empty();
 
     let refresh_ts_ms = unix_timestamp_ms();
-    if !gemini_ready && !codex_ready {
+    if !gemini_ready && !codex_ready && !ollama_ready {
         if upstream.response_is_uncompressed {
             state
                 .upstream_catalog()
@@ -181,13 +182,20 @@ pub(super) async fn fetch_available_models_handler(
     } else {
         empty_models
     };
+    let ollama_models = if ollama_ready {
+        active.ollama_enabled_models.as_slice()
+    } else {
+        empty_models
+    };
 
-    let (final_body, was_merged) = match merge_available_models_multi_provider(
+    let (final_body, was_merged) = match merge_available_models_all_providers(
         &upstream.body,
         gemini_models,
         &active.default_model,
         codex_models,
         &active.codex_default_model,
+        ollama_models,
+        &active.ollama_default_model,
     ) {
         Ok(merged) => (Bytes::from(merged), true),
         Err(err) => {

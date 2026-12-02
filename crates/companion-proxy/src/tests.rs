@@ -1529,3 +1529,210 @@ async fn hot_reload_watches_codex_auth_sign_in_refresh_corrupt_and_sign_out() {
         );
     }
 }
+
+#[tokio::test]
+async fn hot_reloads_ollama_auth_key_rotation_revocation_and_base_url() {
+    use companion_core::{OLLAMA_AUTH_FILENAME, OllamaCredentials, SecretString};
+    use companion_providers::ForwardRequest;
+
+    async fn spawn_ollama_mock(
+        reply: &'static str,
+    ) -> (
+        SocketAddr,
+        Arc<Mutex<Vec<Option<String>>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let auths = Arc::new(Mutex::new(Vec::new()));
+        let auths_clone = Arc::clone(&auths);
+        let app = Router::new().route(
+            "/api/chat",
+            post(move |headers: HeaderMap| {
+                let auths_clone = Arc::clone(&auths_clone);
+                async move {
+                    let auth = headers
+                        .get(header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string);
+                    auths_clone.lock().unwrap().push(auth);
+                    let ndjson = format!(
+                        "{{\"model\":\"gemma4:31b\",\"message\":{{\"role\":\"assistant\",\"content\":\"{reply}\"}},\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":12,\"eval_count\":4}}\n"
+                    );
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "application/x-ndjson")
+                        .body(Body::from(ndjson))
+                        .unwrap()
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (addr, auths, handle)
+    }
+
+    let (upstream1_addr, upstream1_auths, upstream1_handle) = spawn_ollama_mock("ollama-1").await;
+    let (upstream2_addr, upstream2_auths, upstream2_handle) = spawn_ollama_mock("ollama-2").await;
+
+    let tmp = TempDir::new().unwrap();
+    let config_path = tmp.path().join("config.json");
+    let auth_store = FileAuthStore::for_config_path(&config_path).unwrap();
+
+    let mut cfg = Config::default();
+    cfg.providers.ollama.base_url = format!("http://{upstream1_addr}");
+    cfg.save_secure(&config_path).unwrap();
+
+    let state = ProxyState::from_config_with_options(
+        cfg.clone(),
+        Arc::new(NoopUsageSink),
+        ProxyStateOptions {
+            config_path: Some(config_path.clone()),
+            auth_store: None,
+            env_fallback: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // 1. Starts unauthenticated.
+    let initial = state.active_provider().await;
+    assert!(!initial.ollama_authenticated);
+    assert_eq!(initial.ollama_base_url, cfg.providers.ollama.base_url);
+
+    // 2. Writing auth/ollama.json hot-reloads immediately to authenticated.
+    auth_store
+        .save_ollama(&OllamaCredentials::new(SecretString::new(
+            "ollama_hot_reload_key_1",
+        )))
+        .unwrap();
+    let active1 = state.active_provider().await;
+    assert!(active1.ollama_authenticated);
+    let resp1 = active1
+        .ollama_provider
+        .as_ref()
+        .expect("ollama_provider must exist")
+        .forward_gemini(ForwardRequest {
+            path_and_query: "/v1beta/models/gemma4:31b:generateContent".to_string(),
+            body: bytes::Bytes::from_static(
+                br#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#,
+            ),
+            content_type: Some("application/json".to_string()),
+            api_key_override: None,
+            conversation_id: None,
+        })
+        .await
+        .expect("forward ollama 1");
+    assert_eq!(resp1.status, 200);
+    assert_eq!(
+        upstream1_auths.lock().unwrap().last().cloned().flatten(),
+        Some("Bearer ollama_hot_reload_key_1".to_string())
+    );
+
+    // 3. Rotating auth/ollama.json rebuilds OllamaProvider (never caching stale credentials).
+    auth_store
+        .save_ollama(&OllamaCredentials::new(SecretString::new(
+            "ollama_hot_reload_key_2",
+        )))
+        .unwrap();
+    let active2 = state.active_provider().await;
+    assert!(active2.ollama_authenticated);
+    let resp2 = active2
+        .ollama_provider
+        .as_ref()
+        .unwrap()
+        .forward_gemini(ForwardRequest {
+            path_and_query: "/v1beta/models/gemma4:31b:generateContent".to_string(),
+            body: bytes::Bytes::from_static(
+                br#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#,
+            ),
+            content_type: Some("application/json".to_string()),
+            api_key_override: None,
+            conversation_id: None,
+        })
+        .await
+        .expect("forward ollama 2");
+    assert_eq!(resp2.status, 200);
+    assert_eq!(
+        upstream1_auths.lock().unwrap().last().cloned().flatten(),
+        Some("Bearer ollama_hot_reload_key_2".to_string())
+    );
+
+    // 4. Updating providers.ollama.base_url in config.json switches target while keeping key.
+    cfg.providers.ollama.base_url = format!("http://{upstream2_addr}");
+    cfg.save_secure(&config_path).unwrap();
+    let active3 = state.active_provider().await;
+    assert!(active3.ollama_authenticated);
+    assert_eq!(active3.ollama_base_url, format!("http://{upstream2_addr}"));
+    let resp3 = active3
+        .ollama_provider
+        .as_ref()
+        .unwrap()
+        .forward_gemini(ForwardRequest {
+            path_and_query: "/v1beta/models/gemma4:31b:generateContent".to_string(),
+            body: bytes::Bytes::from_static(
+                br#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#,
+            ),
+            content_type: Some("application/json".to_string()),
+            api_key_override: None,
+            conversation_id: None,
+        })
+        .await
+        .expect("forward ollama 3");
+    assert_eq!(resp3.status, 200);
+    assert_eq!(
+        upstream2_auths.lock().unwrap().last().cloned().flatten(),
+        Some("Bearer ollama_hot_reload_key_2".to_string())
+    );
+
+    // 5. Corrupt auth/ollama.json retains previous authenticated state fail-closed.
+    let ollama_path = auth_store.auth_dir().unwrap().join(OLLAMA_AUTH_FILENAME);
+    fs::write(&ollama_path, "{corrupt-json").unwrap();
+    let after_corrupt = state.active_provider().await;
+    assert!(after_corrupt.ollama_authenticated);
+
+    // 6. Deleting auth/ollama.json via clear_ollama hot-reloads immediately to unauthenticated.
+    auth_store.clear_ollama().unwrap();
+    let signed_out = state.active_provider().await;
+    assert!(!signed_out.ollama_authenticated);
+    let err = signed_out
+        .ollama_provider
+        .as_ref()
+        .unwrap()
+        .forward_gemini(ForwardRequest {
+            path_and_query: "/v1beta/models/gemma4:31b:generateContent".to_string(),
+            body: bytes::Bytes::from_static(
+                br#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#,
+            ),
+            content_type: Some("application/json".to_string()),
+            api_key_override: None,
+            conversation_id: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        companion_providers::ProviderError::NotAuthenticated(_)
+    ));
+
+    // 7. Post-startup symlinked auth/ollama.json is rejected fail-closed on Unix.
+    #[cfg(unix)]
+    {
+        let victim = tmp.path().join("victim_ollama.json");
+        fs::write(
+            &victim,
+            serde_json::json!({ "schema_version": 1, "api_key": "ollama_victim_key" }).to_string(),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&victim, &ollama_path).unwrap();
+        let after_symlink = state.active_provider().await;
+        assert!(
+            !after_symlink.ollama_authenticated,
+            "symlinked auth/ollama.json must be rejected fail-closed"
+        );
+    }
+
+    upstream1_handle.abort();
+    upstream2_handle.abort();
+}

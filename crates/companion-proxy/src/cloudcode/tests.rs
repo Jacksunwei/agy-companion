@@ -2081,10 +2081,10 @@ fn merge_available_models_reserves_default_model_under_slot_pressure_and_sorts_d
         "gemini-3.8-flash".to_string(),
     ];
 
-    // Subcase 1: 26 occupied slots (M334..=M359, 6 free), default_model = gemini-3.8-flash.
+    // Subcase 1: 60 occupied slots (M334..=M393, 6 free out of 66), default_model = gemini-3.8-flash.
     // default_model must be reserved first, then gemini-4-carbon fills remaining 3 slots,
     // and picker display order still places gemini-4-carbon before gemini-3.8-flash.
-    let upstream_26 = make_upstream_with_occupied(359);
+    let upstream_26 = make_upstream_with_occupied(393);
     let merged_bytes =
         merge_available_models(&upstream_26, &proxy_models, "gemini-3.8-flash").unwrap();
     let merged: Value = serde_json::from_slice(&merged_bytes).unwrap();
@@ -2105,7 +2105,7 @@ fn merge_available_models_reserves_default_model_under_slot_pressure_and_sorts_d
             .and_then(Value::as_str)
             .unwrap_or_else(|| panic!("expected {key} to be injected"));
         assert!(
-            (360..=365).any(|n| enum_val == format!("MODEL_PLACEHOLDER_M{n}")),
+            (394..=399).any(|n| enum_val == format!("MODEL_PLACEHOLDER_M{n}")),
             "unexpected enum {enum_val} for {key}"
         );
         assert!(
@@ -2163,9 +2163,9 @@ fn merge_available_models_reserves_default_model_under_slot_pressure_and_sorts_d
         .collect();
     assert_eq!(injected_order2, expected_subcase2);
 
-    // Subcase 3: 29 occupied slots (M334..=M362, 3 free), default_model = gemini-3.8-flash.
-    // Only gemini-3.8-flash-{low,medium,high} should be injected using M363..=M365.
-    let upstream_29 = make_upstream_with_occupied(362);
+    // Subcase 3: 63 occupied slots (M334..=M396, 3 free out of 66), default_model = gemini-3.8-flash.
+    // Only gemini-3.8-flash-{low,medium,high} should be injected using M397..=M399.
+    let upstream_29 = make_upstream_with_occupied(396);
     let merged3_bytes =
         merge_available_models(&upstream_29, &proxy_models, "gemini-3.8-flash").unwrap();
     let merged3: Value = serde_json::from_slice(&merged3_bytes).unwrap();
@@ -2185,7 +2185,7 @@ fn merge_available_models_reserves_default_model_under_slot_pressure_and_sorts_d
             .and_then(Value::as_str)
             .unwrap_or_else(|| panic!("expected {key} to be injected"));
         assert!(
-            (363..=365).any(|n| enum_val == format!("MODEL_PLACEHOLDER_M{n}")),
+            (397..=399).any(|n| enum_val == format!("MODEL_PLACEHOLDER_M{n}")),
             "unexpected enum {enum_val} for {key}"
         );
         assert!(enums3.insert(enum_val.to_string()));
@@ -2786,9 +2786,9 @@ fn merge_available_models_multi_provider_codex_only_and_slot_pressure_default_re
     assert_eq!(model_keys.len(), 8);
     assert!(model_keys.iter().all(|k| k.contains("gpt-6.2-")));
 
-    // Under tight slot pressure (only 8 slots free), both Gemini default and Codex default are reserved.
+    // Under tight slot pressure (only 8 slots free out of 66), both Gemini default and Codex default are reserved.
     let mut busy_models = Map::new();
-    for m in 334..=357 {
+    for m in 334..=391 {
         busy_models.insert(
             format!("occupied-{m}"),
             json!({ "model": format!("MODEL_PLACEHOLDER_M{m}") }),
@@ -3091,4 +3091,236 @@ fn merge_available_models_caps_ai_studio_gemini_max_output_tokens_at_64k() {
     // Smaller upstream maxOutputTokens (32,768) is preserved and not inflated.
     let flash = &merged["models"]["companion/gemini-3.8-flash-high"];
     assert_eq!(flash["maxOutputTokens"], 32_768);
+}
+
+#[test]
+fn merge_available_models_all_providers_pins_ollama_m365_plus_in_1_variant_mode_with_explicit_metadata()
+ {
+    let upstream = json!({
+        "models": {
+            "gemini-4-carbon-high": {
+                "model": "MODEL_PLACEHOLDER_M427",
+                "displayName": "Gemini 4 Carbon (High)",
+                "thinkingLevel": 3,
+                "supportsThoughtCirculation": true,
+                "modelExperimentIds": ["exp-gemini-only-123"]
+            }
+        },
+        "agentModelSorts": [{
+            "displayName": "Recommended",
+            "groups": [{
+                "displayName": "Google AI Pro",
+                "modelIds": ["gemini-4-carbon-high"]
+            }]
+        }],
+        "groupedModels": {
+            "gemini-4-carbon": {
+                "displayName": "Gemini 4 Carbon",
+                "supportedThinkingLevels": [
+                    { "thinkingSuffix": "high", "thinkingDisplayName": "High" }
+                ]
+            }
+        }
+    });
+
+    let all_gemini: Vec<String> = companion_core::CURATED_GEMINI_MODELS
+        .iter()
+        .map(|m| m.id.to_string())
+        .collect();
+    let all_codex: Vec<String> = companion_core::CURATED_CODEX_MODELS
+        .iter()
+        .map(|m| m.id.to_string())
+        .collect();
+    let all_ollama: Vec<String> = companion_core::CURATED_OLLAMA_MODELS
+        .iter()
+        .map(|m| m.id.to_string())
+        .collect();
+
+    let merged_bytes = merge_available_models_all_providers(
+        &serde_json::to_vec(&upstream).unwrap(),
+        &all_gemini,
+        "gemini-4-hydrogen",
+        &all_codex,
+        "gpt-6.2-sol",
+        &all_ollama,
+        "kimi-k3.1-pro",
+    )
+    .expect("merge all 5 gemini + 4 codex + 12 ollama");
+    let merged: Value = serde_json::from_slice(&merged_bytes).expect("valid json");
+    let models = merged["models"].as_object().expect("models");
+
+    let mut seen_enums = HashSet::new();
+    for (id, details) in models {
+        if id.starts_with("companion/") {
+            let slot = details["model"].as_str().expect("slot string").to_string();
+            assert!(
+                seen_enums.insert(slot.clone()),
+                "duplicate slot {slot} for {id}"
+            );
+        }
+    }
+    assert_eq!(
+        seen_enums.len(),
+        43,
+        "17 Gemini + 14 Codex + 12 Ollama = 43 slots"
+    );
+
+    // Gemini M334..=M350 and Codex M351..=M364 remain untouched.
+    assert_eq!(
+        models["companion/gemini-4-hydrogen-low"]["model"],
+        "MODEL_PLACEHOLDER_M334"
+    );
+    assert_eq!(
+        models["companion/gpt-6.2-astra-low"]["model"],
+        "MODEL_PLACEHOLDER_M351"
+    );
+    assert_eq!(
+        models["companion/gpt-6-luna-high"]["model"],
+        "MODEL_PLACEHOLDER_M364"
+    );
+
+    // All 12 Ollama models pinned to M365..=M376 in 1-variant mode.
+    for (offset, curated) in companion_core::CURATED_OLLAMA_MODELS.iter().enumerate() {
+        let key = format!("companion/{}", curated.id);
+        let entry = models
+            .get(&key)
+            .unwrap_or_else(|| panic!("missing Ollama entry {key}"));
+        let expected_slot = format!("MODEL_PLACEHOLDER_M{}", 365 + offset);
+        assert_eq!(entry["model"], expected_slot);
+        assert_eq!(
+            entry["displayName"],
+            format!("{} (Ollama)", curated.display_name)
+        );
+        assert_eq!(entry["modelUrl"], format!("gemini-api://{}", curated.id));
+        assert_eq!(entry["maxTokens"], curated.context_window);
+        assert_eq!(entry["maxOutputTokens"], curated.max_output_tokens);
+        assert_eq!(
+            entry["supportsThinking"],
+            curated.thinking != companion_core::OllamaThinkingSupport::None
+        );
+        assert_eq!(entry["supportsImages"], curated.supports_vision);
+        assert_eq!(entry["supportsVideo"], false);
+        assert_eq!(entry["supportsPdf"], false);
+        assert_eq!(entry["apiProvider"], "API_PROVIDER_GOOGLE_GEMINI");
+        assert_eq!(entry["modelProvider"], "MODEL_PROVIDER_GOOGLE");
+        assert_eq!(entry["toolFormatterType"], "TOOL_FORMATTER_TYPE_NONE");
+        assert!(entry.get("supportsThoughtCirculation").is_none());
+        assert!(entry.get("modelExperimentIds").is_none());
+        if curated.supports_vision {
+            assert_eq!(
+                entry["supportedMimeTypes"],
+                json!({
+                    "text/plain": true,
+                    "image/png": true,
+                    "image/jpeg": true,
+                    "image/webp": true
+                })
+            );
+        } else {
+            assert_eq!(entry["supportedMimeTypes"], json!({ "text/plain": true }));
+        }
+        let checkpointer_raw = entry["modelExperiments"]["experiments"]
+            ["CASCADE_USE_EXPERIMENT_CHECKPOINTER"]["stringValue"]
+            .as_str()
+            .expect("ollama checkpointer stringValue");
+        let checkpointer: Value =
+            serde_json::from_str(checkpointer_raw).expect("valid checkpointer JSON");
+        assert_eq!(checkpointer["maxTokenLimit"], curated.compaction_window);
+
+        // No effort suffixes and no groupedModels entry for 1-variant Ollama.
+        for suffix in ["low", "medium", "high", "xhigh"] {
+            assert!(!models.contains_key(&format!("{key}-{suffix}")));
+        }
+        assert!(merged["groupedModels"].get(&key).is_none());
+    }
+
+    let sort_ids: Vec<&str> = merged["agentModelSorts"][0]["groups"][0]["modelIds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(sort_ids.contains(&"companion/gemma4:31b"));
+    assert!(sort_ids.contains(&"companion/gpt-oss:120b"));
+}
+
+#[test]
+fn merge_available_models_all_providers_maps_dynamic_ollama_to_m377_plus_and_reserves_default_under_pressure()
+ {
+    // 1. Dynamic non-curated Ollama model maps deterministically into M377..=M399.
+    let empty_upstream = json!({
+        "models": {},
+        "agentModelSorts": [{
+            "displayName": "Recommended",
+            "groups": [{ "displayName": "Models", "modelIds": [] }]
+        }]
+    });
+    let dyn_bytes = merge_available_models_all_providers(
+        &serde_json::to_vec(&empty_upstream).unwrap(),
+        &[],
+        "",
+        &[],
+        "",
+        &["qwen3.5:32b".to_string()],
+        "qwen3.5:32b",
+    )
+    .expect("dynamic ollama merge");
+    let dyn_merged: Value = serde_json::from_slice(&dyn_bytes).unwrap();
+    let dyn_entry = &dyn_merged["models"]["companion/qwen3.5:32b"];
+    let dyn_slot = dyn_entry["model"].as_str().expect("slot");
+    let slot_num: u32 = dyn_slot
+        .strip_prefix("MODEL_PLACEHOLDER_M")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(
+        (377..=399).contains(&slot_num),
+        "dynamic Ollama model must map into M377..=M399, got {dyn_slot}"
+    );
+    assert_eq!(
+        dyn_entry["maxTokens"],
+        companion_core::FALLBACK_OLLAMA_CONTEXT_WINDOW
+    );
+    assert_eq!(
+        dyn_entry["maxOutputTokens"],
+        companion_core::FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS
+    );
+    assert_eq!(dyn_entry["supportsThinking"], false);
+    assert_eq!(dyn_entry["supportsImages"], false);
+    assert_eq!(dyn_entry["modelUrl"], "gemini-api://qwen3.5:32b");
+
+    // 2. Slot pressure: 64 occupied slots (M334..=M397, 2 free) reserves ollama_default_model first.
+    let mut busy_models = Map::new();
+    for m in 334..=397 {
+        busy_models.insert(
+            format!("occupied-{m}"),
+            json!({ "model": format!("MODEL_PLACEHOLDER_M{m}") }),
+        );
+    }
+    let tight_upstream = json!({
+        "models": busy_models,
+        "agentModelSorts": [{
+            "displayName": "Recommended",
+            "groups": [{ "displayName": "Models", "modelIds": [] }]
+        }]
+    });
+    let tight_bytes = merge_available_models_all_providers(
+        &serde_json::to_vec(&tight_upstream).unwrap(),
+        &[],
+        "",
+        &[],
+        "",
+        &[
+            "kimi-k3.1-pro".to_string(),
+            "glm-5.3".to_string(),
+            "gemma4:31b".to_string(),
+        ],
+        "gemma4:31b",
+    )
+    .expect("tight ollama merge");
+    let tight: Value = serde_json::from_slice(&tight_bytes).unwrap();
+    let tight_models = tight["models"].as_object().unwrap();
+    assert!(tight_models.contains_key("companion/gemma4:31b"));
+    assert!(tight_models.contains_key("companion/kimi-k3.1-pro"));
+    assert!(!tight_models.contains_key("companion/glm-5.3"));
 }

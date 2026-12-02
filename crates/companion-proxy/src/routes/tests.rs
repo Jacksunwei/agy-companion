@@ -1370,7 +1370,7 @@ async fn rejects_unsupported_non_gemini_3_or_4_models_with_400_and_zero_upstream
         "/v1beta/models/gemini-5:generateContent",
         "/v1beta/models/gemini-5-:generateContent",
         "/v1beta/models/gemini-5pro:generateContent",
-        "/v1beta/models/llama-3-70b:generateContent",
+        "/v1beta/models/claude-4-opus:generateContent",
     ] {
         let resp = app
             .clone()
@@ -4246,4 +4246,851 @@ async fn fetch_available_models_captures_upstream_and_injected_entries_into_shar
     );
 
     cc_handle.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cloudcode_fetch_available_models_gates_ollama_only_and_all_providers_with_catalog_capture()
+{
+    use axum::routing::post;
+    use companion_core::{
+        ApiKey, AuthStore, CloudCodeUpstream, Config, MemoryAuthStore, OllamaCredentials,
+        SecretString, UpstreamModelCatalog,
+    };
+    use std::net::{Ipv4Addr, SocketAddr};
+    use tokio::net::TcpListener;
+
+    let raw_upstream_payload = br#"{"models":{"native-gem":{"model":"MODEL_PLACEHOLDER_M427","displayName":"Native"}},"agentModelSorts":[{"displayName":"Recommended","groups":[{"displayName":"Models","modelIds":["native-gem"]}]}]}"#;
+    let mock_cc = axum::Router::new().route(
+        "/v1internal:fetchAvailableModels",
+        post(move || async move {
+            axum::response::Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(raw_upstream_payload.as_slice()))
+                .unwrap()
+        }),
+    );
+
+    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .expect("bind mock cloudcode");
+    let port = listener.local_addr().unwrap().port();
+    let cc_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_cc).await;
+    });
+    tokio::task::yield_now().await;
+
+    let mut base_cfg = Config::default();
+    base_cfg.cloudcode.upstream =
+        CloudCodeUpstream::parse(&format!("http://127.0.0.1:{port}")).unwrap();
+
+    // 1. Ollama-only authenticated with default enabled models -> injects ONLY Ollama M365+ & captures in catalog.
+    let ollama_store = Arc::new(MemoryAuthStore::with_ollama_key(SecretString::new(
+        "ollama_cc_test_key_1",
+    )));
+    let shared_catalog = Arc::new(UpstreamModelCatalog::new());
+    let ollama_state = ProxyState::from_config_with_options(
+        base_cfg.clone(),
+        Arc::new(NoopUsageSink),
+        ProxyStateOptions {
+            config_path: None,
+            auth_store: Some(ollama_store.clone()),
+            env_fallback: false,
+            upstream_catalog: Some(Arc::clone(&shared_catalog)),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let ollama_resp = build_router(ollama_state)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1internal:fetchAvailableModels")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ollama_resp.status(), StatusCode::OK);
+    let ollama_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(ollama_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let ollama_models = ollama_json["models"].as_object().unwrap();
+    assert!(ollama_models.contains_key("companion/kimi-k3.1-pro"));
+    assert!(ollama_models.contains_key("companion/glm-5.3"));
+    assert!(ollama_models.contains_key("companion/gemma4:31b"));
+    assert_eq!(
+        ollama_models["companion/gemma4:31b"]["model"],
+        "MODEL_PLACEHOLDER_M375"
+    );
+    assert_eq!(
+        ollama_models["companion/gemma4:31b"]["modelUrl"],
+        "gemini-api://gemma4:31b"
+    );
+    assert!(
+        !ollama_models
+            .keys()
+            .any(|k| k.starts_with("companion/gemini-"))
+    );
+    assert!(
+        !ollama_models
+            .keys()
+            .any(|k| k.starts_with("companion/gpt-6"))
+    );
+    let snap = shared_catalog.snapshot();
+    assert_eq!(
+        snap.get("MODEL_PLACEHOLDER_M375")
+            .and_then(|e| e.model_url.as_deref()),
+        Some("gemini-api://gemma4:31b")
+    );
+
+    // 2. Ollama authenticated but enabled_models: [] -> Day-0 untouched pass-through!
+    let mut paused_cfg = base_cfg.clone();
+    paused_cfg.providers.ollama.enabled_models = Vec::new();
+    let paused_state = ProxyState::from_config_with_options(
+        paused_cfg,
+        Arc::new(NoopUsageSink),
+        ProxyStateOptions {
+            config_path: None,
+            auth_store: Some(ollama_store),
+            env_fallback: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let paused_resp = build_router(paused_state)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1internal:fetchAvailableModels")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let paused_bytes = axum::body::to_bytes(paused_resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    assert_eq!(paused_bytes.as_ref(), raw_upstream_payload.as_slice());
+
+    // 3. All 3 providers ready -> injects Gemini + Codex + Ollama with zero collisions.
+    let all_store = Arc::new(MemoryAuthStore::with_gemini_key(
+        ApiKey::parse_strict("AIzaAllThreeProviders11").unwrap(),
+    ));
+    all_store
+        .save_codex(&sample_codex_creds_for_route_test("tok_all3"))
+        .unwrap();
+    all_store
+        .save_ollama(&OllamaCredentials::new(SecretString::new(
+            "ollama_cc_all3_key",
+        )))
+        .unwrap();
+    let all_state = ProxyState::from_config_with_options(
+        base_cfg,
+        Arc::new(NoopUsageSink),
+        ProxyStateOptions {
+            config_path: None,
+            auth_store: Some(all_store),
+            env_fallback: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let all_resp = build_router(all_state)
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1internal:fetchAvailableModels")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let all_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(all_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let all_models = all_json["models"].as_object().unwrap();
+    assert!(all_models.contains_key("companion/gemini-4-hydrogen-high"));
+    assert!(all_models.contains_key("companion/gpt-6.2-sol-high"));
+    assert!(all_models.contains_key("companion/gemma4:31b"));
+
+    cc_handle.abort();
+}
+
+#[tokio::test]
+async fn get_v1beta_models_includes_enabled_ollama_models_when_authenticated_and_omits_when_unauthenticated()
+ {
+    use companion_core::{Config, MemoryAuthStore, SecretString};
+
+    // 1. Unauthenticated Ollama -> /v1beta/models contains NO Ollama models.
+    let unauth_state = ProxyState::from_config_with_options(
+        Config::default(),
+        Arc::new(NoopUsageSink),
+        ProxyStateOptions {
+            config_path: None,
+            auth_store: Some(Arc::new(MemoryAuthStore::new())),
+            env_fallback: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let unauth_resp = build_router(unauth_state)
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1beta/models")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth_resp.status(), StatusCode::OK);
+    let unauth_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(unauth_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let unauth_names: Vec<&str> = unauth_json["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["name"].as_str())
+        .collect();
+    assert_eq!(unauth_names[0], "models/gemini-4-hydrogen");
+    assert!(
+        !unauth_names
+            .iter()
+            .any(|n| n.contains("kimi-k3.1-pro") || n.contains("gemma4:31b"))
+    );
+
+    // 2. Authenticated Ollama with enabled models -> Gemini first, then Ollama (default first).
+    let mut cfg = Config::default();
+    cfg.providers.ollama.default_model = "gemma4:31b".to_string();
+    cfg.providers.ollama.enabled_models = vec![
+        "kimi-k3.1-pro".to_string(),
+        "gemma4:31b".to_string(),
+        "mistral-large-4".to_string(),
+    ];
+    let auth_store = Arc::new(MemoryAuthStore::with_ollama_key(SecretString::new(
+        "ollama_list_models_key",
+    )));
+    let auth_state = ProxyState::from_config_with_options(
+        cfg.clone(),
+        Arc::new(NoopUsageSink),
+        ProxyStateOptions {
+            config_path: None,
+            auth_store: Some(auth_store.clone()),
+            env_fallback: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let auth_resp = build_router(auth_state)
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1beta/models")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(auth_resp.status(), StatusCode::OK);
+    let auth_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(auth_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    let auth_models = auth_json["models"].as_array().unwrap();
+    let auth_names: Vec<&str> = auth_models
+        .iter()
+        .filter_map(|m| m["name"].as_str())
+        .collect();
+    assert_eq!(auth_names[0], "models/gemini-4-hydrogen");
+    let ollama_tail = &auth_names[auth_names.len() - 3..];
+    assert_eq!(
+        ollama_tail,
+        &[
+            "models/gemma4:31b",
+            "models/kimi-k3.1-pro",
+            "models/mistral-large-4",
+        ]
+    );
+    let mistral_entry = auth_models
+        .iter()
+        .find(|m| m["name"] == "models/mistral-large-4")
+        .unwrap();
+    assert_eq!(mistral_entry["thinking"], false);
+    let gemma_entry = auth_models
+        .iter()
+        .find(|m| m["name"] == "models/gemma4:31b")
+        .unwrap();
+    assert_eq!(gemma_entry["inputTokenLimit"], 262_144);
+    assert_eq!(gemma_entry["thinking"], true);
+
+    // 3. Authenticated Ollama with enabled_models: [] -> omits Ollama models.
+    cfg.providers.ollama.enabled_models = Vec::new();
+    let empty_state = ProxyState::from_config_with_options(
+        cfg,
+        Arc::new(NoopUsageSink),
+        ProxyStateOptions {
+            config_path: None,
+            auth_store: Some(auth_store),
+            env_fallback: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let empty_resp = build_router(empty_state)
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1beta/models")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let empty_json: serde_json::Value = serde_json::from_slice(
+        &axum::body::to_bytes(empty_resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(
+        !empty_json["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| { m["name"].as_str().is_some_and(|n| n.contains("gemma4:31b")) })
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ollama_proxy_rejects_missing_or_unsupported_action_with_400_and_zero_upstream_hits() {
+    use companion_core::{Config, MemoryAuthStore, SecretString};
+
+    let hits = Arc::new(AtomicUsize::new(0));
+    let hits_clone = Arc::clone(&hits);
+    let mock_ollama = axum::Router::new().route(
+        "/api/chat",
+        axum::routing::post(move || {
+            let hits = Arc::clone(&hits_clone);
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                (StatusCode::OK, "{}")
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_ollama).await;
+    });
+    tokio::task::yield_now().await;
+
+    let mut cfg = Config::default();
+    cfg.providers.ollama.base_url = format!("http://{addr}");
+    let auth_store = Arc::new(MemoryAuthStore::with_ollama_key(SecretString::new(
+        "ollama_action_test_key",
+    )));
+    let state = ProxyState::from_config_with_options(
+        cfg,
+        Arc::new(NoopUsageSink),
+        ProxyStateOptions {
+            config_path: None,
+            auth_store: Some(auth_store),
+            env_fallback: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let app = build_router(state);
+
+    for uri in [
+        "/v1beta/models/gemma4:31b",
+        "/v1beta/models/gemma4:31b:countTokens",
+        "/v1beta/models/deepseek-v4-pro:0813",
+        "/v1beta/models/gpt-oss:120b:invalidAction",
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "uri={uri}");
+        let body = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        assert!(
+            String::from_utf8_lossy(&body).contains("invalid request path"),
+            "uri={uri}, body={}",
+            String::from_utf8_lossy(&body)
+        );
+    }
+    assert_eq!(hits.load(Ordering::SeqCst), 0);
+    handle.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ollama_proxy_dispatches_sse_and_unary_colon_models_and_records_ollama_usage_event() {
+    use axum::routing::post;
+    use companion_core::{AuthStore, Config, MemoryAuthStore, SecretString, SqliteUsageSink};
+    use std::net::{Ipv4Addr, SocketAddr};
+    use tokio::net::TcpListener;
+
+    let ollama_hits = Arc::new(AtomicUsize::new(0));
+    let ollama_hits_clone = Arc::clone(&ollama_hits);
+    let codex_hits = Arc::new(AtomicUsize::new(0));
+    let codex_hits_clone = Arc::clone(&codex_hits);
+
+    let mock_upstreams = axum::Router::new()
+        .route(
+            "/api/chat",
+            post(move |body: Bytes| {
+                let hits = Arc::clone(&ollama_hits_clone);
+                async move {
+                    let n = hits.fetch_add(1, Ordering::SeqCst);
+                    let req: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    let model = req["model"].as_str().unwrap_or("gemma4:31b");
+                    if n == 3 {
+                        return axum::response::Response::builder()
+                            .status(StatusCode::BAD_REQUEST)
+                            .header(header::CONTENT_TYPE, "application/json")
+                            .body(Body::from(r#"{"error":"INVALID_THOUGHT_SIGNATURE"}"#))
+                            .unwrap();
+                    }
+                    if req["stream"].as_bool() == Some(true) {
+                        let ndjson = format!(
+                            "{{\"model\":\"{model}\",\"message\":{{\"role\":\"assistant\",\"thinking\":\"plan\",\"content\":\"\"}},\"done\":false}}\n\
+                             {{\"model\":\"{model}\",\"message\":{{\"role\":\"assistant\",\"content\":\"Ollama SSE ok\"}},\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":300,\"prompt_eval_cached_count\":120,\"eval_count\":45}}\n"
+                        );
+                        axum::response::Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::CONTENT_TYPE, "application/x-ndjson")
+                            .body(Body::from(ndjson))
+                            .unwrap()
+                    } else {
+                        let json_resp = serde_json::json!({
+                            "model": model,
+                            "message": { "role": "assistant", "content": "Ollama unary ok" },
+                            "done": true,
+                            "done_reason": "stop",
+                            "prompt_eval_count": 200,
+                            "prompt_eval_cached_count": 50,
+                            "eval_count": 30
+                        });
+                        axum::response::Response::builder()
+                            .status(StatusCode::OK)
+                            .header(header::CONTENT_TYPE, "application/json")
+                            .body(Body::from(json_resp.to_string()))
+                            .unwrap()
+                    }
+                }
+            }),
+        )
+        .route(
+            "/backend-api/codex/responses",
+            post(move || {
+                let hits = Arc::clone(&codex_hits_clone);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (StatusCode::OK, "{}")
+                }
+            }),
+        );
+
+    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_upstreams).await;
+    });
+    tokio::task::yield_now().await;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let sqlite_sink = Arc::new(SqliteUsageSink::new(tmp.path().join("usage")).unwrap());
+    let auth_store = Arc::new(MemoryAuthStore::with_ollama_key(SecretString::new(
+        "ollama_route_test_key_1",
+    )));
+    auth_store
+        .save_codex(&sample_codex_creds_for_route_test("codex_unused"))
+        .unwrap();
+
+    let mut cfg = Config::default();
+    cfg.providers.ollama.base_url = format!("http://127.0.0.1:{port}");
+    cfg.providers.codex.base_url = format!("http://127.0.0.1:{port}/backend-api/codex");
+
+    let state = ProxyState::from_config_with_options(
+        cfg,
+        sqlite_sink.clone(),
+        ProxyStateOptions {
+            config_path: None,
+            auth_store: Some(auth_store),
+            env_fallback: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let app = build_router(state.clone());
+
+    let req_body = serde_json::json!({
+        "systemInstruction": {
+            "parts": [{ "text": "Conversation ID: conv-ollama-123456\nBe concise." }]
+        },
+        "contents": [{ "role": "user", "parts": [{ "text": "hello" }] }]
+    });
+
+    // 1. Streaming SSE to gemma4:31b WITHOUT x-goog-api-key
+    let sse_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1beta/models/gemma4:31b:streamGenerateContent?alt=sse")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(req_body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(sse_resp.status(), StatusCode::OK);
+    let sse_bytes = axum::body::to_bytes(sse_resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&sse_bytes).contains("Ollama SSE ok"));
+
+    // 2. Unary :generateContent to gpt-oss:120b with placeholder Gemini key -> MUST hit Ollama, NEVER Codex!
+    let gpt_oss_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1beta/models/gpt-oss:120b:generateContent")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-goog-api-key", companion_core::PROXY_PLACEHOLDER_API_KEY)
+                .body(Body::from(req_body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(gpt_oss_resp.status(), StatusCode::OK);
+    let gpt_oss_bytes = axum::body::to_bytes(gpt_oss_resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&gpt_oss_bytes).contains("Ollama unary ok"));
+
+    // 3. Unary :generateContent to deepseek-v4-pro:0813
+    let ds_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1beta/models/deepseek-v4-pro:0813:generateContent")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(req_body.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ds_resp.status(), StatusCode::OK);
+    let _ = axum::body::to_bytes(ds_resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        codex_hits.load(Ordering::SeqCst),
+        0,
+        "gpt-oss:120b must NEVER route to Codex"
+    );
+
+    let events = sqlite_sink.read_all_events().expect("read sqlite events");
+    assert_eq!(events.len(), 3);
+    for ev in &events {
+        assert_eq!(ev.provider, "ollama");
+        assert_eq!(ev.source, "proxy");
+        assert_eq!(ev.conversation_id.as_deref(), Some("conv-ollama-123456"));
+    }
+    assert_eq!(events[0].model, "gemma4:31b");
+    assert_eq!(events[0].input_tokens, 300);
+    assert_eq!(events[0].cached_tokens, 120);
+    assert_eq!(events[0].output_tokens, 45);
+    assert_eq!(events[1].model, "gpt-oss:120b");
+    assert_eq!(events[2].model, "deepseek-v4-pro:0813");
+
+    // 4. Ollama 400 with thoughtSignature in request body must NOT trigger Gemini retry.
+    let ts_resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1beta/models/gemma4:31b:generateContent")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    serde_json::json!({
+                        "contents": [{
+                            "role": "model",
+                            "parts": [{ "text": "prev", "thoughtSignature": "sig-abc" }]
+                        }]
+                    })
+                    .to_string(),
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ts_resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(ollama_hits.load(Ordering::SeqCst), 4);
+
+    handle.abort();
+}
+
+#[tokio::test]
+async fn provider_401_propagates_sanitized_provider_specific_message() {
+    use companion_core::{Config, MemoryAuthStore};
+
+    // 1. Unauthenticated Ollama returns Ollama's NotAuthenticated message (never Codex's).
+    let state = ProxyState::from_config_with_options(
+        Config::default(),
+        Arc::new(NoopUsageSink),
+        ProxyStateOptions {
+            config_path: None,
+            auth_store: Some(Arc::new(MemoryAuthStore::new())),
+            env_fallback: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let app = build_router(state);
+
+    let ollama_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1beta/models/gemma4:31b:generateContent")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(ollama_resp.status(), StatusCode::UNAUTHORIZED);
+    let ollama_body = axum::body::to_bytes(ollama_resp.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    let ollama_text = String::from_utf8_lossy(&ollama_body);
+    assert!(ollama_text.contains("Ollama API key is not configured"));
+    assert!(!ollama_text.contains("OpenAI Codex"));
+
+    // 2. Unauthenticated Codex still returns Codex's NotAuthenticated message.
+    let codex_resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1beta/models/gpt-6.2-sol:generateContent")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(codex_resp.status(), StatusCode::UNAUTHORIZED);
+    let codex_body = axum::body::to_bytes(codex_resp.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    assert!(String::from_utf8_lossy(&codex_body).contains("OpenAI Codex is not signed in"));
+}
+
+#[tokio::test]
+async fn tier2_heals_unsigned_ollama_and_foreign_fc_turns_with_sentinel_and_preserves_parallel_and_casing()
+ {
+    struct Tier2SentinelProvider {
+        first_error: Bytes,
+        seen: std::sync::Mutex<Vec<Bytes>>,
+    }
+
+    impl ProviderAdapter for Tier2SentinelProvider {
+        fn name(&self) -> &'static str {
+            "tier2-sentinel-test"
+        }
+
+        fn forward_gemini(
+            &self,
+            req: ForwardRequest,
+        ) -> BoxFuture<'_, Result<ForwardResponse, ProviderError>> {
+            let attempt = {
+                let mut guard = self.seen.lock().unwrap();
+                guard.push(req.body.clone());
+                guard.len()
+            };
+            let first_error = self.first_error.clone();
+            Box::pin(async move {
+                if attempt == 1 {
+                    Ok(ForwardResponse {
+                        status: 400,
+                        content_type: Some("application/json".to_string()),
+                        stream: Box::pin(futures_util::stream::once(
+                            async move { Ok(first_error) },
+                        )),
+                    })
+                } else {
+                    let ok_body = Bytes::from_static(
+                        br#"{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]}}],"usageMetadata":{"promptTokenCount":15,"candidatesTokenCount":4,"totalTokenCount":19}}"#,
+                    );
+                    Ok(ForwardResponse {
+                        status: 200,
+                        content_type: Some("application/json".to_string()),
+                        stream: Box::pin(futures_util::stream::once(async move { Ok(ok_body) })),
+                    })
+                }
+            })
+        }
+
+        fn health_check(&self) -> BoxFuture<'_, Result<(), ProviderError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    // 1. Ollama -> Gemini 4 unsigned parallel functionCalls (camelCase) + missing thought_signature 400
+    let missing_sig_err = Bytes::from_static(
+        br#"{"error":{"code":400,"message":"Function call is missing a thought_signature in functionCall parts.","status":"INVALID_ARGUMENT"}}"#,
+    );
+    let p1 = Arc::new(Tier2SentinelProvider {
+        first_error: missing_sig_err.clone(),
+        seen: std::sync::Mutex::new(Vec::new()),
+    });
+    let app1 = build_router(test_proxy_state(
+        Arc::clone(&p1) as Arc<dyn companion_providers::ProviderAdapter>,
+        Arc::new(RecordingSink::default()),
+        true,
+    ));
+    let unsigned_ollama_payload = br#"{"contents":[{"role":"user","parts":[{"text":"run tools"}]},{"role":"model","parts":[{"text":"Calling tools"},{"functionCall":{"name":"read_file","args":{"path":"a"}}},{"functionCall":{"name":"read_file","args":{"path":"b"}}}]},{"role":"user","parts":[{"functionResponse":{"name":"read_file","response":{"ok":true}}}]}]}"#;
+    let resp1 = app1
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1beta/models/gemini-4-neon:generateContent")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(Bytes::from_static(unsigned_ollama_payload)))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp1.status(), StatusCode::OK);
+    {
+        let seen1 = p1.seen.lock().unwrap();
+        assert_eq!(
+            seen1.len(),
+            2,
+            "unsigned FC turn must retry once on missing-sig 400"
+        );
+        assert_eq!(seen1[0].as_ref(), unsigned_ollama_payload);
+        let retried1: serde_json::Value = serde_json::from_slice(&seen1[1]).unwrap();
+        let model_parts1 = retried1["contents"][1]["parts"].as_array().unwrap();
+        assert!(model_parts1[0].get("thoughtSignature").is_none());
+        assert_eq!(
+            model_parts1[1]["thoughtSignature"],
+            "skip_thought_signature_validator"
+        );
+        assert!(
+            model_parts1[2].get("thoughtSignature").is_none(),
+            "parallel 2nd functionCall must remain unsigned"
+        );
+    }
+
+    // 2. Snake_case function_call + foreign thought_signature + empty thought-only turn pruning
+    let invalid_sig_err = Bytes::from_static(
+        br#"{"error":{"code":400,"message":"Corrupted thought signature.","status":"INVALID_ARGUMENT","details":[{"reason":"INVALID_THOUGHT_SIGNATURE"}]}}"#,
+    );
+    let p2 = Arc::new(Tier2SentinelProvider {
+        first_error: invalid_sig_err,
+        seen: std::sync::Mutex::new(Vec::new()),
+    });
+    let app2 = build_router(test_proxy_state(
+        Arc::clone(&p2) as Arc<dyn companion_providers::ProviderAdapter>,
+        Arc::new(RecordingSink::default()),
+        true,
+    ));
+    let snake_payload = br#"{"contents":[{"role":"model","parts":[{"thought":true,"thought_signature":"agyc:codex:v1:carrier_only"}]},{"role":"model","parts":[{"function_call":{"name":"tool_a","args":{}},"thought_signature":"agyc:codex:v1:fc_sig"},{"function_call":{"name":"tool_b","args":{}}}]}]}"#;
+    let resp2 = app2
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1beta/models/gemini-4-neon:generateContent")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(Bytes::from_static(snake_payload)))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp2.status(), StatusCode::OK);
+    {
+        let seen2 = p2.seen.lock().unwrap();
+        assert_eq!(seen2.len(), 2);
+        let retried2: serde_json::Value = serde_json::from_slice(&seen2[1]).unwrap();
+        let contents2 = retried2["contents"].as_array().unwrap();
+        assert_eq!(
+            contents2.len(),
+            1,
+            "newly emptied contents[0] turn must be pruned"
+        );
+        let parts2 = contents2[0]["parts"].as_array().unwrap();
+        assert_eq!(
+            parts2[0]["thought_signature"],
+            "skip_thought_signature_validator"
+        );
+        assert!(parts2[0].get("thoughtSignature").is_none());
+        assert!(parts2[1].get("thought_signature").is_none());
+    }
+
+    // 3. Already-healed request (sentinel already present, no foreign sigs) -> zero edits, no retry!
+    let p3 = Arc::new(Tier2SentinelProvider {
+        first_error: missing_sig_err,
+        seen: std::sync::Mutex::new(Vec::new()),
+    });
+    let app3 = build_router(test_proxy_state(
+        Arc::clone(&p3) as Arc<dyn companion_providers::ProviderAdapter>,
+        Arc::new(RecordingSink::default()),
+        true,
+    ));
+    let already_healed = br#"{"contents":[{"role":"model","parts":[{"functionCall":{"name":"read_file","args":{}},"thoughtSignature":"skip_thought_signature_validator"},{"functionCall":{"name":"read_file","args":{}}}]}]}"#;
+    let resp3 = app3
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1beta/models/gemini-4-neon:generateContent")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(Bytes::from_static(already_healed)))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp3.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(
+        p3.seen.lock().unwrap().len(),
+        1,
+        "already-healed turn must NOT waste a retry when no edits are made"
+    );
 }

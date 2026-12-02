@@ -20,13 +20,14 @@ use std::time::Duration;
 
 use companion_core::{
     ApiKey, AuthStore, CloudCodeUpstream, Config, CoreError, DEFAULT_CLOUDCODE_UPSTREAM_URL,
-    DEFAULT_CODEX_BASE_URL, DEFAULT_CODEX_MODEL, DEFAULT_GEMINI_MODEL, DEFAULT_TIMEOUT_SECS,
-    FileAuthStore, FsError, MemoryAuthStore, UpstreamModelCatalog, UsageSink,
-    default_enabled_gemini_models,
+    DEFAULT_CODEX_BASE_URL, DEFAULT_CODEX_MODEL, DEFAULT_GEMINI_MODEL, DEFAULT_OLLAMA_BASE_URL,
+    DEFAULT_OLLAMA_MODEL, DEFAULT_TIMEOUT_SECS, FileAuthStore, FsError, MemoryAuthStore,
+    OllamaCredentials, UpstreamModelCatalog, UsageSink, default_enabled_gemini_models,
+    is_placeholder_api_key,
 };
 use companion_providers::{
     CodexAuth, CodexAuthManager, CodexProvider, CodexQuotaPublisher, GeminiProvider,
-    ProviderAdapter, ProviderError,
+    OllamaProvider, ProviderAdapter, ProviderError,
 };
 use thiserror::Error;
 use tokio::net::TcpListener;
@@ -37,7 +38,8 @@ use hot_reload::HotReloadProvider;
 
 pub use cloudcode::{
     CloudCodeClient, CloudCodeError, MAX_CLOUDCODE_CATALOG_BYTES, is_cloudcode_path,
-    merge_available_models, merge_available_models_multi_provider, validate_cloudcode_path,
+    merge_available_models, merge_available_models_all_providers,
+    merge_available_models_multi_provider, validate_cloudcode_path,
 };
 pub use companion_core::protocol::{HealthResponse, PROTOCOL_VERSION, StatsSnapshot};
 pub use routes::{DEFAULT_MAX_JSON_TEE_BYTES, MAX_PROXY_BODY_BYTES, build_router};
@@ -73,6 +75,7 @@ impl From<FsError> for ProxyError {
 pub(crate) struct ActiveProvider {
     pub(crate) provider: Arc<dyn ProviderAdapter>,
     pub(crate) codex_provider: Option<Arc<dyn ProviderAdapter>>,
+    pub(crate) ollama_provider: Option<Arc<dyn ProviderAdapter>>,
     pub(crate) cloudcode: Arc<CloudCodeClient>,
     pub(crate) cloudcode_upstream: CloudCodeUpstream,
     pub(crate) cloudcode_timeout_secs: u64,
@@ -84,10 +87,15 @@ pub(crate) struct ActiveProvider {
     pub(crate) codex_timeout_secs: u64,
     pub(crate) codex_default_model: String,
     pub(crate) codex_enabled_models: Vec<String>,
+    pub(crate) ollama_authenticated: bool,
+    pub(crate) ollama_base_url: String,
+    pub(crate) ollama_timeout_secs: u64,
+    pub(crate) ollama_default_model: String,
+    pub(crate) ollama_enabled_models: Vec<String>,
 }
 
 enum ProviderSource {
-    Static(ActiveProvider),
+    Static(Box<ActiveProvider>),
     HotReload(Box<HotReloadProvider>),
 }
 
@@ -178,9 +186,10 @@ impl ProxyState {
     ) -> Self {
         Self {
             inner: Arc::new(ProxyStateInner {
-                source: ProviderSource::Static(ActiveProvider {
+                source: ProviderSource::Static(Box::new(ActiveProvider {
                     provider,
                     codex_provider: None,
+                    ollama_provider: None,
                     cloudcode,
                     cloudcode_upstream: CloudCodeUpstream::Auto,
                     cloudcode_timeout_secs: DEFAULT_TIMEOUT_SECS,
@@ -192,7 +201,12 @@ impl ProxyState {
                     codex_timeout_secs: DEFAULT_TIMEOUT_SECS,
                     codex_default_model: DEFAULT_CODEX_MODEL.to_string(),
                     codex_enabled_models: Vec::new(),
-                }),
+                    ollama_authenticated: false,
+                    ollama_base_url: DEFAULT_OLLAMA_BASE_URL.to_string(),
+                    ollama_timeout_secs: DEFAULT_TIMEOUT_SECS,
+                    ollama_default_model: DEFAULT_OLLAMA_MODEL.to_string(),
+                    ollama_enabled_models: Vec::new(),
+                })),
                 stats: Arc::new(ProxyStats::new()),
                 usage_sink,
                 upstream_catalog: Arc::new(UpstreamModelCatalog::new()),
@@ -246,11 +260,14 @@ impl ProxyState {
         };
         let initial_gemini_creds = auth_store.load_gemini()?;
         let initial_codex_creds = auth_store.load_codex()?;
+        let initial_ollama_creds = auth_store.load_ollama()?;
         let active = build_active_provider(
             &config,
             initial_gemini_creds.as_ref().map(|c| &c.api_key),
             initial_codex_creds.is_some(),
             &codex_auth,
+            initial_ollama_creds.as_ref(),
+            true,
             options.env_fallback,
             options.codex_quota_publisher.as_ref(),
             None,
@@ -264,11 +281,12 @@ impl ProxyState {
                 config,
                 initial_gemini_creds,
                 initial_codex_creds,
+                initial_ollama_creds,
                 active,
                 options.env_fallback,
                 options.codex_quota_publisher,
             )?)),
-            None => ProviderSource::Static(active),
+            None => ProviderSource::Static(Box::new(active)),
         };
 
         Ok(Self {
@@ -334,17 +352,20 @@ impl ProxyState {
 
     pub(crate) async fn active_provider(&self) -> ActiveProvider {
         match &self.inner.source {
-            ProviderSource::Static(active) => active.clone(),
+            ProviderSource::Static(active) => active.as_ref().clone(),
             ProviderSource::HotReload(hot_reload) => hot_reload.active_provider().await,
         }
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn build_active_provider(
     config: &Config,
     gemini_api_key: Option<&ApiKey>,
     codex_authenticated: bool,
     codex_auth: &Arc<dyn CodexAuth>,
+    ollama_creds: Option<&OllamaCredentials>,
+    ollama_auth_changed: bool,
     env_fallback: bool,
     codex_quota_publisher: Option<&CodexQuotaPublisher>,
     previous_active: Option<&ActiveProvider>,
@@ -370,6 +391,25 @@ pub(crate) fn build_active_provider(
             Arc::new(provider)
         }
     };
+    let ollama_authenticated = ollama_creds.is_some_and(|creds| {
+        !is_placeholder_api_key(creds.api_key.expose()) && creds.validate().is_ok()
+    });
+    let ollama_provider: Option<Arc<dyn ProviderAdapter>> = match previous_active {
+        Some(prev)
+            if !ollama_auth_changed
+                && prev.ollama_authenticated == ollama_authenticated
+                && prev.ollama_base_url == config.providers.ollama.base_url
+                && prev.ollama_timeout_secs == config.providers.ollama.timeout_secs
+                && prev.ollama_default_model == config.providers.ollama.default_model
+                && let Some(ref existing) = prev.ollama_provider =>
+        {
+            Some(Arc::clone(existing))
+        }
+        _ => Some(Arc::new(OllamaProvider::from_config(
+            &config.providers.ollama,
+            ollama_creds,
+        )?)),
+    };
     let cloudcode = match previous_active {
         Some(prev)
             if prev.cloudcode_upstream == config.cloudcode.upstream
@@ -386,6 +426,7 @@ pub(crate) fn build_active_provider(
     Ok(ActiveProvider {
         provider: Arc::new(provider),
         codex_provider: Some(codex_provider),
+        ollama_provider,
         cloudcode,
         cloudcode_upstream: config.cloudcode.upstream.clone(),
         cloudcode_timeout_secs: config.providers.gemini.timeout_secs,
@@ -397,6 +438,11 @@ pub(crate) fn build_active_provider(
         codex_timeout_secs: config.providers.codex.timeout_secs,
         codex_default_model: config.providers.codex.default_model.clone(),
         codex_enabled_models: config.providers.codex.enabled_models.clone(),
+        ollama_authenticated,
+        ollama_base_url: config.providers.ollama.base_url.clone(),
+        ollama_timeout_secs: config.providers.ollama.timeout_secs,
+        ollama_default_model: config.providers.ollama.default_model.clone(),
+        ollama_enabled_models: config.providers.ollama.enabled_models.clone(),
     })
 }
 

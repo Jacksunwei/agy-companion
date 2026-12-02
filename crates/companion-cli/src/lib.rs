@@ -140,6 +140,7 @@ pub fn precheck_existing_auth_dir(config_path: &Path) -> Result<(), CliError> {
         companion_core::GEMINI_AUTH_FILENAME,
         companion_core::CODEX_AUTH_FILENAME,
         companion_core::CODEX_REFRESH_LOCK_FILENAME,
+        companion_core::OLLAMA_AUTH_FILENAME,
     ] {
         let candidate = auth_dir.join(filename);
         match fs_safe::inspect_regular_file_if_exists(

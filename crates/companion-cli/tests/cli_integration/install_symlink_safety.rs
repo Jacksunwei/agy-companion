@@ -505,6 +505,7 @@ mod symlink_matrix {
             "auth_gemini",
             "auth_codex",
             "auth_codex_lock",
+            "auth_ollama",
             "usage_dir",
             "proxy_pid",
             "proxy_log",
@@ -555,6 +556,12 @@ mod symlink_matrix {
                         symlink(&victim, auth_dir.join(".codex-refresh.lock"))
                             .expect("symlink auth/.codex-refresh.lock");
                     }
+                    "auth_ollama" => {
+                        let auth_dir = temp.path().join("auth");
+                        fs::create_dir_all(&auth_dir).expect("mkdir auth");
+                        symlink(&victim, auth_dir.join("ollama.json"))
+                            .expect("symlink auth/ollama.json");
+                    }
                     "usage_dir" => {
                         let victim_dir = temp.path().join("victim_usage_dir");
                         let victim_dir_sentinel = victim_dir.join("DO_NOT_DELETE");
@@ -583,6 +590,7 @@ mod symlink_matrix {
                     | "auth_gemini"
                     | "auth_codex"
                     | "auth_codex_lock"
+                    | "auth_ollama"
                     | "proxy_pid"
                     | "proxy_log_rotated"
             ) {
@@ -728,7 +736,12 @@ mod symlink_matrix {
         let victim_auth_file = victim_dir.join("gemini.json");
         write_victim(&victim_auth_file);
 
-        for case in ["sym_auth_dir", "sym_auth_file", "sym_auth_codex"] {
+        for case in [
+            "sym_auth_dir",
+            "sym_auth_file",
+            "sym_auth_codex",
+            "sym_auth_ollama",
+        ] {
             let root = temp.path().join(case);
             let cfg_path = root.join("config.json");
             config_with_port(port).save_secure(&cfg_path).unwrap();
@@ -738,9 +751,12 @@ mod symlink_matrix {
             } else if case == "sym_auth_file" {
                 fs::create_dir_all(&auth_dir).expect("mkdir auth");
                 symlink(&victim_auth_file, auth_dir.join("gemini.json")).expect("sym auth file");
-            } else {
+            } else if case == "sym_auth_codex" {
                 fs::create_dir_all(&auth_dir).expect("mkdir auth");
                 symlink(&victim_auth_file, auth_dir.join("codex.json")).expect("sym auth codex");
+            } else {
+                fs::create_dir_all(&auth_dir).expect("mkdir auth");
+                symlink(&victim_auth_file, auth_dir.join("ollama.json")).expect("sym auth ollama");
             }
             let out = isolated_cli_command(&home)
                 .args(["doctor", "--config"])

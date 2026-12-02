@@ -454,6 +454,9 @@ pub fn canonicalize_model_id(raw: &str) -> String {
     let without_prefix = without_scheme
         .strip_prefix("companion/")
         .unwrap_or(without_scheme);
+    if companion_core::is_ollama_model(without_prefix) {
+        return sanitize_stats_model(without_prefix);
+    }
     let lower = without_prefix.to_ascii_lowercase();
     let without_effort = if lower.ends_with("-medium") {
         &without_prefix[..without_prefix.len() - 7]
@@ -488,6 +491,16 @@ fn non_placeholder_canonical(raw: &str) -> Option<String> {
     }
 }
 
+fn is_ollama_model_candidate(raw_model_id: Option<&str>, display_name: Option<&str>) -> bool {
+    if let Some(mid) = raw_model_id {
+        let bare = canonicalize_model_id(mid);
+        if companion_core::is_ollama_model(&bare) {
+            return true;
+        }
+    }
+    display_name.is_some_and(|d| d.to_ascii_lowercase().contains("(ollama)"))
+}
+
 fn is_codex_model_candidate(raw_model_id: Option<&str>, display_name: Option<&str>) -> bool {
     if let Some(mid) = raw_model_id {
         let bare = canonicalize_model_id(mid);
@@ -495,7 +508,9 @@ fn is_codex_model_candidate(raw_model_id: Option<&str>, display_name: Option<&st
             return true;
         }
         let lower = bare.to_ascii_lowercase();
-        if lower.starts_with("gpt-") || lower.starts_with("codex-") {
+        if (lower.starts_with("gpt-") && !lower.starts_with("gpt-oss"))
+            || lower.starts_with("codex-")
+        {
             return true;
         }
     }
@@ -527,7 +542,9 @@ fn map_provider_from_api_provider(
             | "32" => return "antigravity".to_string(),
             "API_PROVIDER_GOOGLE_GEMINI" | "24" => {
                 return if source != "builtin" {
-                    if is_codex_model_candidate(raw_model_id, display_name) {
+                    if is_ollama_model_candidate(raw_model_id, display_name) {
+                        "ollama".to_string()
+                    } else if is_codex_model_candidate(raw_model_id, display_name) {
                         "openai-codex".to_string()
                     } else {
                         "gemini".to_string()
@@ -543,7 +560,9 @@ fn map_provider_from_api_provider(
             | "API_PROVIDER_INTERNAL"
             | "1" => {
                 return if source == "proxy" && is_internal_byom_enum(model_enum) {
-                    if is_codex_model_candidate(raw_model_id, display_name) {
+                    if is_ollama_model_candidate(raw_model_id, display_name) {
+                        "ollama".to_string()
+                    } else if is_codex_model_candidate(raw_model_id, display_name) {
                         "openai-codex".to_string()
                     } else {
                         "gemini".to_string()
@@ -557,6 +576,9 @@ fn map_provider_from_api_provider(
     }
 
     if source == "proxy" || source == "direct" {
+        if source == "proxy" && is_ollama_model_candidate(raw_model_id, display_name) {
+            return "ollama".to_string();
+        }
         if source == "proxy" && is_codex_model_candidate(raw_model_id, display_name) {
             return "openai-codex".to_string();
         }
@@ -683,7 +705,9 @@ pub fn resolve_attribution(
     });
 
     let provider = if is_companion_catalog {
-        if is_codex_model_candidate(Some(&model), model_display_name.as_deref()) {
+        if is_ollama_model_candidate(Some(&model), model_display_name.as_deref()) {
+            "ollama".to_string()
+        } else if is_codex_model_candidate(Some(&model), model_display_name.as_deref()) {
             "openai-codex".to_string()
         } else if companion_core::is_supported_gemini_model(&model)
             || model.to_ascii_lowercase().starts_with("gemini-")
@@ -7077,6 +7101,146 @@ mod tests {
         assert_eq!(vertex_openai.provider, "antigravity");
         assert_eq!(vertex_openai.source, "builtin");
         assert_eq!(vertex_openai.model, "gpt-5.2");
+    }
+
+    #[test]
+    fn canonicalize_model_id_preserves_ollama_max_and_colon_tags() {
+        assert_eq!(canonicalize_model_id("companion/qwen-max"), "qwen-max");
+        assert_eq!(
+            canonicalize_model_id("gemini-api://qwen2.5-max"),
+            "qwen2.5-max"
+        );
+        assert_eq!(
+            canonicalize_model_id("gemini-api://gemma4:31b"),
+            "gemma4:31b"
+        );
+        assert_eq!(
+            canonicalize_model_id("companion/gpt-oss:120b"),
+            "gpt-oss:120b"
+        );
+        assert_eq!(
+            canonicalize_model_id("companion/gpt-6.2-sol-xhigh"),
+            "gpt-6.2-sol"
+        );
+    }
+
+    #[test]
+    fn resolve_attribution_classifies_ollama_and_gpt_oss_as_ollama_not_codex_or_gemini() {
+        let mut catalog = make_catalog();
+        catalog.update(
+            vec![
+                LsModelConfig {
+                    label: Some("Gemma 4 31B (Ollama)".to_string()),
+                    model_or_alias: Some(LsModelOrAlias {
+                        model: Some("MODEL_PLACEHOLDER_M375".to_string()),
+                        alias: None,
+                    }),
+                    provider: Some("MODEL_PROVIDER_GOOGLE".to_string()),
+                    model_url: Some("gemini-api://gemma4:31b".to_string()),
+                    model_id: Some("companion/gemma4:31b".to_string()),
+                    context_window_options: Vec::new(),
+                },
+                LsModelConfig {
+                    label: Some("GPT-OSS 120B (Ollama)".to_string()),
+                    model_or_alias: Some(LsModelOrAlias {
+                        model: Some("MODEL_PLACEHOLDER_M376".to_string()),
+                        alias: None,
+                    }),
+                    provider: Some("MODEL_PROVIDER_GOOGLE".to_string()),
+                    model_url: Some("gemini-api://gpt-oss:120b".to_string()),
+                    model_id: Some("companion/gpt-oss:120b".to_string()),
+                    context_window_options: Vec::new(),
+                },
+            ],
+            Instant::now(),
+        );
+
+        // 1. Companion-injected Gemma 4 31B -> ollama, NOT gemini.
+        let gemma = resolve_attribution(
+            &LsStepMetadata {
+                generator_model: Some("MODEL_PLACEHOLDER_M375".to_string()),
+                ..Default::default()
+            },
+            &LsModelUsage {
+                api_provider: Some("API_PROVIDER_GOOGLE_GEMINI".to_string()),
+                response_header: Some(LsResponseHeaderFingerprint {
+                    response_id: Some("agyc-ollama-1".to_string()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            &catalog,
+        );
+        assert_eq!(gemma.provider, "ollama");
+        assert_eq!(gemma.source, "proxy");
+        assert_eq!(gemma.model, "gemma4:31b");
+
+        // 2. Companion-injected GPT-OSS 120B -> ollama, NEVER openai-codex.
+        let gpt_oss = resolve_attribution(
+            &LsStepMetadata {
+                generator_model: Some("MODEL_PLACEHOLDER_M376".to_string()),
+                ..Default::default()
+            },
+            &LsModelUsage {
+                api_provider: Some("API_PROVIDER_GOOGLE_GEMINI".to_string()),
+                response_header: Some(LsResponseHeaderFingerprint {
+                    response_id: Some("agyc-ollama-2".to_string()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            &catalog,
+        );
+        assert_eq!(gpt_oss.provider, "ollama");
+        assert_eq!(gpt_oss.source, "proxy");
+        assert_eq!(gpt_oss.model, "gpt-oss:120b");
+
+        // 3. Uncatalogued Ollama model ending in `-max` -> ollama with intact `-max`.
+        let qwen_max = resolve_attribution(
+            &LsStepMetadata {
+                generator_model: Some("MODEL_PLACEHOLDER_M380".to_string()),
+                model_info: Some(LsModelInfo {
+                    model_url: Some("gemini-api://qwen-max".to_string()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            &LsModelUsage {
+                api_provider: Some("API_PROVIDER_GOOGLE_GEMINI".to_string()),
+                response_header: Some(LsResponseHeaderFingerprint {
+                    response_id: Some("agyc-ollama-3".to_string()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            &catalog,
+        );
+        assert_eq!(qwen_max.provider, "ollama");
+        assert_eq!(qwen_max.source, "proxy");
+        assert_eq!(qwen_max.model, "qwen-max");
+
+        // 4. Display-name fallback `(Ollama)` -> ollama.
+        let display_fallback = resolve_attribution(
+            &LsStepMetadata {
+                generator_model: Some("MODEL_PLACEHOLDER_M390".to_string()),
+                model_info: Some(LsModelInfo {
+                    display_name: Some("Custom Model (Ollama)".to_string()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            &LsModelUsage {
+                api_provider: Some("API_PROVIDER_GOOGLE_GEMINI".to_string()),
+                response_header: Some(LsResponseHeaderFingerprint {
+                    response_id: Some("agyc-ollama-4".to_string()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            &catalog,
+        );
+        assert_eq!(display_fallback.provider, "ollama");
+        assert_eq!(display_fallback.source, "proxy");
     }
 
     #[test]
