@@ -72,7 +72,7 @@ describe("golden wire fixtures (Rust <-> TS parity)", () => {
         {
           display_name: "Gemini Models",
           buckets: [
-            { window: "5h", remaining_fraction: 0.99998665, resets_at_ms: 1_764_501_412_000, disabled: true },
+            { window: "5h", remaining_fraction: 0, resets_at_ms: 1_764_501_412_000, disabled: true },
             { window: "weekly", remaining_fraction: 0, resets_at_ms: 1_764_745_377_000, disabled: false },
           ],
         },
@@ -107,7 +107,7 @@ describe("golden wire fixtures (Rust <-> TS parity)", () => {
           {
             display_name: "Gemini Models (Preview) ",
             buckets: [
-              { window: "5h", remaining_fraction: 0.99998665, resets_at_ms: 1_764_501_412_000, disabled: true },
+              { window: "5h", remaining_fraction: 0, resets_at_ms: 1_764_501_412_000, disabled: true },
               { window: "weekly", remaining_fraction: 0, resets_at_ms: null, disabled: false },
             ],
           },

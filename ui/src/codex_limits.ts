@@ -267,7 +267,24 @@ export function buildQuotaRow(input: QuotaRowInput, now: Date): HTMLElement {
   return tile;
 }
 
-function buildLimitRow(label: string, window: CodexUsageWindow | null | undefined, now: Date): HTMLElement {
+function effectiveCodexWindow(window: CodexUsageWindow, now: Date): {
+  remainingPercent: number;
+  resetsAtMs: number | null;
+} {
+  const rawResetsAtMs = window.resets_at == null ? null : window.resets_at * 1000;
+  const resetElapsed = rawResetsAtMs !== null && rawResetsAtMs <= now.getTime();
+  return {
+    remainingPercent: resetElapsed ? 100 : 100 - window.used_percent,
+    resetsAtMs: resetElapsed ? null : rawResetsAtMs,
+  };
+}
+
+function buildLimitRow(
+  label: string,
+  window: CodexUsageWindow | null | undefined,
+  now: Date,
+  cappedByWeekly = false,
+): HTMLElement {
   if (!window) {
     const tile = el("div", "codex-limit is-disabled");
     const top = el("div", "quota-top");
@@ -276,13 +293,13 @@ function buildLimitRow(label: string, window: CodexUsageWindow | null | undefine
     return tile;
   }
 
-  const rawResetsAtMs = window.resets_at == null ? null : window.resets_at * 1000;
-  const resetElapsed = rawResetsAtMs !== null && rawResetsAtMs <= now.getTime();
+  const effective = effectiveCodexWindow(window, now);
   return buildQuotaRow({
     label,
     ariaLabel: `${label} remaining`,
-    remainingPercent: resetElapsed ? 100 : 100 - window.used_percent,
-    resetsAtMs: resetElapsed ? null : rawResetsAtMs,
+    remainingPercent: cappedByWeekly ? 0 : effective.remainingPercent,
+    resetsAtMs: effective.resetsAtMs,
+    disabled: cappedByWeekly ? effective.remainingPercent > 0 : false,
   }, now);
 }
 
@@ -307,9 +324,11 @@ export function createCodexLimitsView() {
     }
 
     const now = new Date(Date.now());
+    const weeklyEffective = limits.weekly ? effectiveCodexWindow(limits.weekly, now) : null;
+    const weeklyExhausted = weeklyEffective !== null && weeklyEffective.remainingPercent <= 0;
     const grid = el("div", "quota-grid");
     grid.append(
-      buildLimitRow("5-hour limit", limits.five_hour, now),
+      buildLimitRow("5-hour limit", limits.five_hour, now, weeklyExhausted),
       buildLimitRow("Weekly limit", limits.weekly, now),
     );
     body.append(grid);

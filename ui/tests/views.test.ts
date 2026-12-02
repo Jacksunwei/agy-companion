@@ -3252,7 +3252,7 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
       t.mock.method(Date, "now", () => now);
       const { root, view } = makeHarness();
       view.update(makeState({
-        snapshot: snapshotFor({ five_hour: window(26, today), weekly: window(100, wednesday) }),
+        snapshot: snapshotFor({ five_hour: window(26, today), weekly: window(80, wednesday) }),
       }));
       const card = root.querySelector('[data-provider="codex"]')!;
       const limits = card.querySelector('section[aria-labelledby="codex-limits-title"]')!;
@@ -3273,7 +3273,7 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
         tile.getAttribute("title"),
       ]), [
         ["5-hour limit remaining", "0", "100", "74", "0", null],
-        ["Weekly limit remaining", "0", "100", "0", "0", null],
+        ["Weekly limit remaining", "0", "100", "20", "0", null],
       ]);
       assert.deepEqual(tiles.map((tile) => tile.querySelector(".quota-label")?.textContent), [
         "5h limit",
@@ -3281,11 +3281,11 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
       ]);
       assert.deepEqual(tiles.map((tile) => tile.querySelector(".quota-pct")?.textContent), [
         "74%",
-        "0%",
+        "20%",
       ]);
       assert.deepEqual(tiles.map((tile) => tile.querySelector(".quota-fill")?.style.width), [
         "74%",
-        "0%",
+        "20%",
       ]);
       const wedShort = wednesday.toLocaleDateString(undefined, { weekday: "short" });
       assert.deepEqual(tiles.map((tile) => tile.querySelector(".quota-reset")?.textContent), [
@@ -3354,6 +3354,77 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
       const wedShort = wednesday.toLocaleDateString(undefined, { weekday: "short" });
       assert.equal(tiles[1].querySelector(".quota-reset")?.textContent, `${wedShort} ${timeLabel(wednesday)}`);
     });
+
+    it("caps 5-hour limit to 0% when active weekly limit is 0% (including elapsed 5h), unless weekly itself elapsed or is <1%", (t) => {
+      t.mock.method(Date, "now", () => now);
+      const { root, view } = makeHarness();
+      const limits = root.querySelector("section[aria-labelledby=codex-limits-title]")!;
+      const yesterday = new Date(2026, 3, 5, 9, 0);
+
+      // Active future weekly reset at 100% used caps non-elapsed 5h (74% -> 0% muted disabled)
+      view.update(makeState({ snapshot: snapshotFor({
+        five_hour: window(26, today),
+        weekly: window(100, wednesday),
+      }) }));
+      let tiles = limits.querySelectorAll('.codex-limit[role="progressbar"]');
+      assert.equal(tiles[0].getAttribute("aria-valuenow"), "0");
+      assert.equal(tiles[0].querySelector(".quota-pct")?.textContent, "0%");
+      assert.equal(tiles[0].querySelector(".quota-fill")?.style.width, "0%");
+      assert.equal(tiles[0].classList.contains("is-disabled"), true);
+      assert.equal(tiles[0].classList.contains("is-danger"), false);
+      assert.equal(tiles[0].querySelector(".quota-reset")?.textContent, timeLabel(today));
+      assert.equal(tiles[1].querySelector(".quota-pct")?.textContent, "0%");
+      assert.equal(tiles[1].classList.contains("is-danger"), true);
+
+      tiles[0].dispatchEvent(new FakeEvent("mouseenter"));
+      const pop = env.document.getElementById("quota-popover")!;
+      assert.equal(pop.querySelector(".quota-pop-pct")?.textContent, "0% left");
+      assert.equal(pop.querySelector(".quota-pop-note")?.textContent, "Blocked by weekly limit");
+      tiles[0].dispatchEvent(new FakeEvent("mouseleave"));
+
+      // Null weekly reset at 100% used also caps elapsed 5h (otherwise 100%) to 0% disabled
+      view.update(makeState({ snapshot: snapshotFor({
+        five_hour: window(40, yesterday),
+        weekly: window(100, null),
+      }) }));
+      tiles = limits.querySelectorAll('.codex-limit[role="progressbar"]');
+      assert.equal(tiles[0].getAttribute("aria-valuenow"), "0");
+      assert.equal(tiles[0].querySelector(".quota-pct")?.textContent, "0%");
+      assert.equal(tiles[0].querySelector(".quota-fill")?.style.width, "0%");
+      assert.equal(tiles[0].classList.contains("is-disabled"), true);
+      assert.equal(tiles[0].querySelector(".quota-reset"), null);
+
+      // When five_hour itself is already 100% used (0% remaining), is-danger stays without disabled note
+      view.update(makeState({ snapshot: snapshotFor({
+        five_hour: window(100, today),
+        weekly: window(100, wednesday),
+      }) }));
+      tiles = limits.querySelectorAll('.codex-limit[role="progressbar"]');
+      assert.equal(tiles[0].querySelector(".quota-pct")?.textContent, "0%");
+      assert.equal(tiles[0].classList.contains("is-danger"), true);
+      assert.equal(tiles[0].classList.contains("is-disabled"), false);
+      tiles[0].dispatchEvent(new FakeEvent("mouseenter"));
+      assert.equal(pop.querySelector(".quota-pop-note"), null);
+      tiles[0].dispatchEvent(new FakeEvent("mouseleave"));
+
+      // When weekly reset has elapsed (<= now), both weekly and 5h render 100%
+      view.update(makeState({ snapshot: snapshotFor({
+        five_hour: window(100, yesterday),
+        weekly: window(100, yesterday),
+      }) }));
+      tiles = limits.querySelectorAll('.codex-limit[role="progressbar"]');
+      assert.deepEqual(tiles.map((tile) => tile.querySelector(".quota-pct")?.textContent), ["100%", "100%"]);
+      assert.deepEqual(tiles.map((tile) => tile.classList.contains("is-disabled")), [false, false]);
+
+      // <1% weekly (99.6% used -> 0.4% remaining) must NOT zero 5-hour limit
+      view.update(makeState({ snapshot: snapshotFor({
+        five_hour: window(26, today),
+        weekly: window(99.6, wednesday),
+      }) }));
+      tiles = limits.querySelectorAll('.codex-limit[role="progressbar"]');
+      assert.deepEqual(tiles.map((tile) => tile.querySelector(".quota-pct")?.textContent), ["74%", "<1%"]);
+      assert.equal(tiles[0].classList.contains("is-disabled"), false);
+    });
   });
 
   describe("Antigravity subscription card", () => {
@@ -3405,13 +3476,16 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
         "5h limit", "Weekly limit", "5h limit", "Weekly limit",
       ]);
       assert.deepEqual(rows.map((row) => row.querySelector(".quota-pct")?.textContent), [
-        ">99%", "0%", "100%", "37%",
+        "0%", "0%", "100%", "37%",
+      ]);
+      assert.deepEqual(rows.map((row) => row.querySelector(".quota-fill")?.style.width), [
+        "0%", "0%", "100%", "36.778185%",
       ]);
       assert.deepEqual(card.querySelectorAll('[role="progressbar"]').map((tile) => [
         tile.getAttribute("aria-label"),
         tile.getAttribute("aria-valuenow"),
       ]), [
-        ["Gemini Models 5-hour limit remaining", "100"],
+        ["Gemini Models 5-hour limit remaining", "0"],
         ["Gemini Models Weekly limit remaining", "0"],
         ["Claude and GPT models 5-hour limit remaining", "100"],
         ["Claude and GPT models Weekly limit remaining", "37"],
@@ -3446,6 +3520,90 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
       }
       view.update(makeState({ snapshot: null }));
       assert.equal(card.hidden, true);
+    });
+
+    it("caps raw unnormalized 5h buckets to 0% per group when weekly is 0%, without affecting <1% weekly or other groups", (t) => {
+      t.mock.method(Date, "now", () => now);
+      const { root, view } = makeHarness();
+      view.update(makeState({
+        snapshot: snapshotFor({
+          tier_name: "Google AI Pro",
+          email: "user@example.com",
+          groups: [
+            {
+              display_name: "Unflagged 5h Weekly Zero",
+              buckets: [
+                { window: "5h", remaining_fraction: 1.0, resets_at_ms: today.getTime(), disabled: false },
+                { window: "weekly", remaining_fraction: 0.0, resets_at_ms: wednesday.getTime(), disabled: false },
+              ],
+            },
+            {
+              display_name: "Flagged 5h Weekly Zero",
+              buckets: [
+                { window: "5h", remaining_fraction: 0.95, resets_at_ms: today.getTime(), disabled: true },
+                { window: "weekly", remaining_fraction: 0.0, resets_at_ms: wednesday.getTime(), disabled: false },
+              ],
+            },
+            {
+              display_name: "Already Zero 5h",
+              buckets: [
+                { window: "5h", remaining_fraction: 0.0, resets_at_ms: today.getTime(), disabled: false },
+                { window: "weekly", remaining_fraction: 0.0, resets_at_ms: wednesday.getTime(), disabled: false },
+              ],
+            },
+            {
+              display_name: "Under One Percent Weekly",
+              buckets: [
+                { window: "5h", remaining_fraction: 0.8, resets_at_ms: today.getTime(), disabled: false },
+                { window: "weekly", remaining_fraction: 0.004, resets_at_ms: wednesday.getTime(), disabled: false },
+              ],
+            },
+            {
+              display_name: "Missing Weekly",
+              buckets: [
+                { window: "5h", remaining_fraction: 0.65, resets_at_ms: today.getTime(), disabled: false },
+              ],
+            },
+          ],
+        }),
+      }));
+
+      const card = root.querySelector('[data-provider="antigravity"]')!;
+      const rows = card.querySelectorAll(".codex-limit");
+      assert.deepEqual(rows.map((r) => r.querySelector(".quota-pct")?.textContent), [
+        "0%", "0%",
+        "0%", "0%",
+        "0%", "0%",
+        "80%", "<1%",
+        "65%",
+      ]);
+      assert.deepEqual(rows.map((r) => r.querySelector(".quota-fill")?.style.width), [
+        "0%", "0%",
+        "0%", "0%",
+        "0%", "0%",
+        "80%", "0.4%",
+        "65%",
+      ]);
+      assert.deepEqual(rows.map((r) => r.getAttribute("aria-valuenow")), [
+        "0", "0",
+        "0", "0",
+        "0", "0",
+        "80", "0",
+        "65",
+      ]);
+      assert.deepEqual(rows.map((r) => r.classList.contains("is-disabled")), [
+        true, false,
+        true, false,
+        false, false,
+        false, false,
+        false,
+      ]);
+
+      rows[0].dispatchEvent(new FakeEvent("mouseenter"));
+      const pop = env.document.getElementById("quota-popover")!;
+      assert.equal(pop.querySelector(".quota-pop-pct")?.textContent, "0% left");
+      assert.equal(pop.querySelector(".quota-pop-note")?.textContent, "Blocked by weekly limit");
+      rows[0].dispatchEvent(new FakeEvent("mouseleave"));
     });
   });
 

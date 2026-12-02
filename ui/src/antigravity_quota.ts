@@ -41,14 +41,18 @@ export function createAntigravityCard() {
       const section = el("section", "divider");
       section.append(el("h4", "sec-t", group.display_name));
       const grid = el("div", "quota-grid");
+      const weeklyExhausted = group.buckets.some(
+        (b) => b.window === "weekly" && b.remaining_fraction <= 0,
+      );
       for (const bucket of group.buckets) {
         const label = WINDOW_LABELS[bucket.window];
+        const cappedByWeekly = bucket.window === "5h" && weeklyExhausted;
         grid.append(buildQuotaRow({
           label,
           ariaLabel: `${group.display_name} ${label} remaining`,
-          remainingPercent: bucket.remaining_fraction * 100,
+          remainingPercent: cappedByWeekly ? 0 : bucket.remaining_fraction * 100,
           resetsAtMs: bucket.resets_at_ms,
-          disabled: bucket.disabled,
+          disabled: cappedByWeekly ? bucket.disabled || bucket.remaining_fraction > 0 : bucket.disabled,
         }, now));
       }
       section.append(grid);

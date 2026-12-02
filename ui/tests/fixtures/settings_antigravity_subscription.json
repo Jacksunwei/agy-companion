@@ -5,7 +5,7 @@
     {
       "display_name": "Gemini Models",
       "buckets": [
-        {"window": "5h", "remaining_fraction": 0.99998665, "resets_at_ms": 1764501412000, "disabled": true},
+        {"window": "5h", "remaining_fraction": 0.0, "resets_at_ms": 1764501412000, "disabled": true},
         {"window": "weekly", "remaining_fraction": 0.0, "resets_at_ms": 1764745377000, "disabled": false}
       ]
     },

@@ -386,6 +386,19 @@ impl AntigravitySubscription {
                 if buckets.is_empty() {
                     return None;
                 }
+                let weekly_exhausted = buckets
+                    .iter()
+                    .any(|b| b.window == "weekly" && b.remaining_fraction <= 0.0);
+                if weekly_exhausted {
+                    for bucket in &mut buckets {
+                        if bucket.window == "5h" {
+                            if bucket.remaining_fraction > 0.0 {
+                                bucket.disabled = true;
+                            }
+                            bucket.remaining_fraction = 0.0;
+                        }
+                    }
+                }
                 buckets.sort_by_key(|b| {
                     ANTIGRAVITY_QUOTA_WINDOWS
                         .iter()
