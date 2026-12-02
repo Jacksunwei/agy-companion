@@ -6,6 +6,7 @@ pub mod config;
 pub mod fs_safe;
 pub mod integration;
 pub mod models;
+pub mod ollama_quota;
 pub mod protocol;
 pub mod redaction;
 pub mod update;
@@ -16,8 +17,9 @@ pub mod validation;
 pub use auth::{
     AUTH_DIR_NAME, AUTH_SCHEMA_VERSION, AuthStore, CODEX_AUTH_FILENAME,
     CODEX_REFRESH_LOCK_FILENAME, CodexAuthMode, CodexCredentials, CodexRefreshLock, FileAuthStore,
-    GEMINI_AUTH_FILENAME, GeminiCredentials, MAX_AUTH_FILE_BYTES, MemoryAuthStore, SecretString,
-    auth_dir_for_config_path, inspect_auth_file_stamp, read_verified_auth_bytes_for_stamp,
+    GEMINI_AUTH_FILENAME, GeminiCredentials, MAX_AUTH_FILE_BYTES, MemoryAuthStore,
+    OLLAMA_AUTH_FILENAME, OllamaCredentials, SecretString, auth_dir_for_config_path,
+    inspect_auth_file_stamp, read_verified_auth_bytes_for_stamp,
 };
 pub use codex_quota::{
     CodexRateLimitObservation, CodexRateLimitWindow, CodexRateLimitsSnapshot, CodexSignInBinding,
@@ -27,10 +29,10 @@ pub use config::{
     CURRENT_SCHEMA_VERSION, CloudCodeConfig, CloudCodeConfigPatch, CloudCodeUpstream, CodexConfig,
     CodexConfigPatch, Config, ConfigPatch, CoreError, DEFAULT_CLOUDCODE_UPSTREAM_URL,
     DEFAULT_CODEX_BASE_URL, DEFAULT_GEMINI_BASE_URL, DEFAULT_LISTEN_HOST, DEFAULT_LISTEN_PORT,
-    DEFAULT_LISTEN_PORT_NONZERO, DEFAULT_TIMEOUT_SECS, GeminiConfig, GeminiConfigPatch,
-    LoopbackHost, MAX_CONFIG_FILE_BYTES, ProvidersConfig, ProvidersConfigPatch, ProxyConfig,
-    ProxyConfigPatch, default_config_path, default_data_dir, default_plugins_dir,
-    default_usage_dir,
+    DEFAULT_LISTEN_PORT_NONZERO, DEFAULT_OLLAMA_BASE_URL, DEFAULT_TIMEOUT_SECS, GeminiConfig,
+    GeminiConfigPatch, LoopbackHost, MAX_CONFIG_FILE_BYTES, OllamaConfig, OllamaConfigPatch,
+    ProvidersConfig, ProvidersConfigPatch, ProxyConfig, ProxyConfigPatch, default_config_path,
+    default_data_dir, default_plugins_dir, default_usage_dir,
 };
 pub use fs_safe::{
     AtomicWriteOptions, BoundedReadResult, DirChainStatus, FileStamp, FsError, OpenRegularMode,
@@ -47,18 +49,29 @@ pub use integration::{
     status_with_hybrid_active,
 };
 pub use models::{
-    COMPACTION_WINDOW_PERCENT, CURATED_CODEX_MODELS, CURATED_GEMINI_MODELS, CuratedCodexModel,
-    CuratedGeminiModel, DEFAULT_CODEX_MODEL, DEFAULT_ENABLED_CODEX_MODELS,
-    DEFAULT_ENABLED_GEMINI_MODELS, DEFAULT_GEMINI_CONTEXT_WINDOW, DEFAULT_GEMINI_MAX_OUTPUT_TOKENS,
-    DEFAULT_GEMINI_MODEL, FALLBACK_CODEX_CONTEXT_WINDOW, FALLBACK_CODEX_MAX_OUTPUT_TOKENS,
-    MAX_CODEX_MODEL_LEN, MAX_GEMINI_MODEL_LEN, ModelPreset, StaticPlaceholderMapping,
-    UpstreamModelCatalog, UpstreamModelEntry, compute_compaction_window,
-    curated_codex_model_presets, curated_model_presets, default_enabled_codex_models,
-    default_enabled_gemini_models, find_curated_codex_model, is_codex_model,
-    is_discoverable_chat_model, is_supported_gemini_model, lookup_static_placeholder,
-    model_capability_sort_key, normalize_enabled_codex_models, normalize_enabled_gemini_models,
-    normalize_placeholder_enum_key, parse_gemini_version_pair, placeholder_numeric_alias,
-    validate_codex_model, validate_gemini_model,
+    COMPACTION_WINDOW_PERCENT, CURATED_CODEX_MODELS, CURATED_GEMINI_MODELS, CURATED_OLLAMA_MODELS,
+    CuratedCodexModel, CuratedGeminiModel, CuratedOllamaModel, DEFAULT_CODEX_MODEL,
+    DEFAULT_ENABLED_CODEX_MODELS, DEFAULT_ENABLED_GEMINI_MODELS, DEFAULT_ENABLED_OLLAMA_MODELS,
+    DEFAULT_GEMINI_CONTEXT_WINDOW, DEFAULT_GEMINI_MAX_OUTPUT_TOKENS, DEFAULT_GEMINI_MODEL,
+    DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS, DEFAULT_OLLAMA_MODEL, FALLBACK_CODEX_CONTEXT_WINDOW,
+    FALLBACK_CODEX_MAX_OUTPUT_TOKENS, FALLBACK_OLLAMA_CONTEXT_WINDOW,
+    FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS, MAX_CODEX_MODEL_LEN, MAX_GEMINI_MODEL_LEN,
+    MAX_OLLAMA_MODEL_LEN, ModelPreset, OLLAMA_BACKEND_LABEL, OllamaThinkingSupport,
+    StaticPlaceholderMapping, UpstreamModelCatalog, UpstreamModelEntry, compute_compaction_window,
+    curated_codex_model_presets, curated_model_presets, curated_ollama_model_presets,
+    default_enabled_codex_models, default_enabled_gemini_models, default_enabled_ollama_models,
+    find_curated_codex_model, find_curated_ollama_model, is_codex_model,
+    is_discoverable_chat_model, is_ollama_model, is_supported_gemini_model,
+    lookup_static_placeholder, model_capability_sort_key, normalize_enabled_codex_models,
+    normalize_enabled_gemini_models, normalize_enabled_ollama_models,
+    normalize_placeholder_enum_key, ollama_picker_display_name, parse_gemini_version_pair,
+    placeholder_numeric_alias, validate_codex_model, validate_gemini_model, validate_ollama_model,
+};
+#[cfg(feature = "sqlite")]
+pub use ollama_quota::OllamaQuotaStore;
+pub use ollama_quota::{
+    OLLAMA_QUOTA_DB_FILENAME, OllamaBalanceSnapshot, OllamaIncludedUsdBalance,
+    OllamaLegacyQuotaWindow, OllamaQuotaRecord,
 };
 pub use protocol::{
     CloudCodeStatsSnapshot, CloudCodeStatus, HealthResponse, HostPlatform, MAX_RECENT_CALLS,
@@ -66,8 +79,8 @@ pub use protocol::{
     RecentCallSnapshot, StatsSnapshot, SubagentModelStats, UsageStatsSnapshot,
 };
 pub use redaction::{
-    RedactedCodexConfig, RedactedConfig, RedactedGeminiConfig, RedactedProvidersConfig,
-    api_key_hint, mask_account_id, mask_api_key,
+    RedactedCodexConfig, RedactedConfig, RedactedGeminiConfig, RedactedOllamaConfig,
+    RedactedProvidersConfig, api_key_hint, mask_account_id, mask_api_key,
 };
 pub use update::{
     CheckBackoffKind, INSTALL_CHANNEL_ENV_VAR, InstallChannel, LastUpgradeRecord, MAX_ETAG_BYTES,

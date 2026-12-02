@@ -1,8 +1,12 @@
 use serde::{Deserialize, Serialize};
 
-use crate::config::{CloudCodeConfig, DEFAULT_CODEX_BASE_URL, DEFAULT_TIMEOUT_SECS, ProxyConfig};
+use crate::config::{
+    CloudCodeConfig, DEFAULT_CODEX_BASE_URL, DEFAULT_OLLAMA_BASE_URL, DEFAULT_TIMEOUT_SECS,
+    ProxyConfig,
+};
 use crate::models::{
-    DEFAULT_CODEX_MODEL, default_enabled_codex_models, default_enabled_gemini_models,
+    DEFAULT_CODEX_MODEL, DEFAULT_OLLAMA_MODEL, default_enabled_codex_models,
+    default_enabled_gemini_models, default_enabled_ollama_models,
 };
 use crate::validation::is_placeholder_api_key;
 
@@ -46,10 +50,42 @@ impl Default for RedactedCodexConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RedactedOllamaConfig {
+    pub base_url: String,
+    pub default_model: String,
+    #[serde(default = "default_enabled_ollama_models")]
+    pub enabled_models: Vec<String>,
+    pub timeout_secs: u64,
+    pub api_key_configured: bool,
+    pub api_key_hint: Option<String>,
+}
+
+impl Default for RedactedOllamaConfig {
+    fn default() -> Self {
+        Self {
+            base_url: DEFAULT_OLLAMA_BASE_URL.to_string(),
+            default_model: DEFAULT_OLLAMA_MODEL.to_string(),
+            enabled_models: default_enabled_ollama_models(),
+            timeout_secs: DEFAULT_TIMEOUT_SECS,
+            api_key_configured: false,
+            api_key_hint: None,
+        }
+    }
+}
+
+impl RedactedOllamaConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RedactedProvidersConfig {
     pub gemini: RedactedGeminiConfig,
     #[serde(default)]
     pub codex: RedactedCodexConfig,
+    #[serde(default, skip_serializing_if = "RedactedOllamaConfig::is_default")]
+    pub ollama: RedactedOllamaConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -146,7 +182,7 @@ mod tests {
         let cfg = Config::default();
         let creds = GeminiCredentials::new(ApiKey::parse_strict(secret).unwrap());
 
-        let redacted = cfg.redacted_with_auth(Some(&creds), None);
+        let redacted = cfg.redacted_with_auth(Some(&creds), None, None);
         assert!(redacted.providers.gemini.api_key_configured);
         assert_eq!(
             redacted.providers.gemini.api_key_hint.as_deref(),
@@ -175,7 +211,7 @@ mod tests {
         assert_eq!(val["providers"]["codex"]["default_model"], "gpt-6.2-sol");
         assert_eq!(val["providers"]["codex"]["authenticated"], false);
 
-        let blank_redacted = cfg.redacted_with_auth(None, None);
+        let blank_redacted = cfg.redacted_with_auth(None, None, None);
         assert!(!blank_redacted.providers.gemini.api_key_configured);
         assert_eq!(blank_redacted.providers.gemini.api_key_hint, None);
         assert!(!blank_redacted.providers.codex.authenticated);
@@ -200,7 +236,7 @@ mod tests {
             quota_binding: Some(crate::CodexSignInBinding::new_random()),
         };
 
-        let redacted = cfg.redacted_with_auth(None, Some(&codex_creds));
+        let redacted = cfg.redacted_with_auth(None, Some(&codex_creds), None);
         assert!(redacted.providers.codex.authenticated);
         assert_eq!(
             redacted.providers.codex.account_hint.as_deref(),
@@ -229,7 +265,7 @@ mod tests {
         // Without email_hint, falls back to masked account_id suffix
         let mut no_email = codex_creds;
         no_email.email_hint = None;
-        let redacted_fallback = cfg.redacted_with_auth(None, Some(&no_email));
+        let redacted_fallback = cfg.redacted_with_auth(None, Some(&no_email), None);
         assert_eq!(
             redacted_fallback.providers.codex.account_hint.as_deref(),
             Some("...wxyz")
@@ -258,9 +294,73 @@ mod tests {
                     .expect("disk placeholder normalizes to None");
             assert!(creds.is_none());
 
-            let redacted = cfg.redacted_with_auth(creds.as_ref(), None);
+            let redacted = cfg.redacted_with_auth(creds.as_ref(), None, None);
             assert!(!redacted.providers.gemini.api_key_configured);
             assert_eq!(redacted.providers.gemini.api_key_hint, None);
         }
+    }
+
+    #[test]
+    fn redacted_ollama_config_omits_default_and_exposes_only_masked_hint_when_configured() {
+        let cfg = Config::default();
+        let default_redacted = cfg.redacted_with_auth(None, None, None);
+        assert!(!default_redacted.providers.ollama.api_key_configured);
+        assert_eq!(default_redacted.providers.ollama.api_key_hint, None);
+        assert!(default_redacted.providers.ollama.is_default());
+
+        let default_json = serde_json::to_string(&default_redacted).expect("serialize default");
+        let default_val: serde_json::Value = serde_json::from_str(&default_json).unwrap();
+        assert!(
+            default_val["providers"].get("ollama").is_none(),
+            "default RedactedOllamaConfig must be omitted from JSON: {default_json}"
+        );
+        let roundtrip: RedactedConfig =
+            serde_json::from_str(&default_json).expect("roundtrip default");
+        assert_eq!(roundtrip, default_redacted);
+
+        // Configured credentials serialize "ollama" with masked hint and zero plaintext leak
+        let secret = "ol_super_secret_key_9876";
+        let creds = crate::OllamaCredentials::parse(secret).unwrap();
+        let configured = cfg.redacted_with_auth(None, None, Some(&creds));
+        assert!(configured.providers.ollama.api_key_configured);
+        assert_eq!(
+            configured.providers.ollama.api_key_hint.as_deref(),
+            Some("ol_s...9876")
+        );
+        let configured_json = serde_json::to_string(&configured).expect("serialize configured");
+        assert!(!configured_json.contains(secret));
+        assert!(!configured_json.contains("super_secret_key"));
+        let configured_val: serde_json::Value = serde_json::from_str(&configured_json).unwrap();
+        assert_eq!(
+            configured_val["providers"]["ollama"]["api_key_configured"],
+            true
+        );
+        assert_eq!(
+            configured_val["providers"]["ollama"]["api_key_hint"],
+            "ol_s...9876"
+        );
+
+        // Non-default OllamaConfig (e.g. paused enabled_models or custom base_url) serializes "ollama"
+        let mut custom_cfg = Config::default();
+        custom_cfg.providers.ollama.enabled_models = Vec::new();
+        let custom_redacted = custom_cfg.redacted_with_auth(None, None, None);
+        assert!(!custom_redacted.providers.ollama.is_default());
+        assert!(!custom_redacted.providers.ollama.api_key_configured);
+        let custom_val: serde_json::Value =
+            serde_json::to_value(&custom_redacted).expect("serialize custom");
+        assert!(custom_val["providers"].get("ollama").is_some());
+
+        // Disk placeholder normalizes to unconfigured None
+        let placeholder_json =
+            format!(r#"{{"schema_version":1,"api_key":"  {PROXY_PLACEHOLDER_API_KEY}  "}}"#);
+        let placeholder_creds = crate::OllamaCredentials::from_json_str(
+            &placeholder_json,
+            std::path::Path::new("ollama.json"),
+        )
+        .expect("placeholder normalizes to None");
+        assert!(placeholder_creds.is_none());
+        let unconfigured = cfg.redacted_with_auth(None, None, placeholder_creds.as_ref());
+        assert!(!unconfigured.providers.ollama.api_key_configured);
+        assert_eq!(unconfigured.providers.ollama.api_key_hint, None);
     }
 }

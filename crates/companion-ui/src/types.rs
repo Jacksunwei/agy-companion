@@ -598,6 +598,7 @@ impl From<ProvidersSettingsPatch> for ProvidersConfigPatch {
         Self {
             gemini: patch.gemini.map(Into::into),
             codex: patch.codex.map(Into::into),
+            ollama: None,
         }
     }
 }

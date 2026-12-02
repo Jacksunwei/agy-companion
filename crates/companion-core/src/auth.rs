@@ -14,13 +14,14 @@ use crate::fs_safe::{
     SymlinkPolicy, TargetFilePolicy,
 };
 use crate::redaction::mask_account_id;
-use crate::validation::ApiKey;
+use crate::validation::{ApiKey, is_placeholder_api_key, is_printable_ascii_with_space};
 
 pub const AUTH_SCHEMA_VERSION: u32 = 1;
 pub const MAX_AUTH_FILE_BYTES: u64 = 64 * 1024;
 pub const AUTH_DIR_NAME: &str = "auth";
 pub const GEMINI_AUTH_FILENAME: &str = "gemini.json";
 pub const CODEX_AUTH_FILENAME: &str = "codex.json";
+pub const OLLAMA_AUTH_FILENAME: &str = "ollama.json";
 pub const CODEX_REFRESH_LOCK_FILENAME: &str = ".codex-refresh.lock";
 const CODEX_MUTATION_LOCK_FILENAME: &str = ".codex-mutation.lock";
 const CODEX_MUTATION_LOCK_TIMEOUT: Duration = Duration::from_millis(150);
@@ -151,6 +152,154 @@ impl GeminiCredentials {
             return Ok(None);
         };
         Ok(ApiKey::parse_from_disk(raw_key)?.map(Self::new))
+    }
+
+    pub fn from_json_bytes(bytes: &[u8], path: &Path) -> Result<Option<Self>, CoreError> {
+        let raw = std::str::from_utf8(bytes).map_err(|_| FsError::InvalidUtf8 {
+            path: path.to_path_buf(),
+        })?;
+        Self::from_json_str(raw, path)
+    }
+}
+
+#[derive(Deserialize)]
+struct RawOllamaCredentials {
+    #[serde(default = "default_auth_schema_version")]
+    schema_version: u32,
+    #[serde(default)]
+    api_key: Option<String>,
+}
+
+/// Stored Ollama Cloud API credentials persisted in `<auth_dir>/ollama.json`.
+///
+/// `Debug` is safe to derive because `SecretString` always formats as
+/// `"SecretString([REDACTED])"`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OllamaCredentials {
+    pub schema_version: u32,
+    pub api_key: SecretString,
+}
+
+impl OllamaCredentials {
+    pub fn new(api_key: SecretString) -> Self {
+        Self {
+            schema_version: AUTH_SCHEMA_VERSION,
+            api_key,
+        }
+    }
+
+    pub fn parse(raw: &str) -> Result<Self, CoreError> {
+        if !is_printable_ascii_with_space(raw.as_bytes()) {
+            return Err(CoreError::InvalidAuthCredentials {
+                reason:
+                    "ollama api_key must contain only printable ASCII characters without control characters"
+                        .to_string(),
+            });
+        }
+        let trimmed = raw.trim_matches(' ');
+        if trimmed.is_empty() || !is_header_safe_ascii(trimmed) {
+            return Err(CoreError::InvalidAuthCredentials {
+                reason:
+                    "ollama api_key must be non-empty header-safe ASCII without internal spaces"
+                        .to_string(),
+            });
+        }
+        if is_placeholder_api_key(trimmed) {
+            return Err(CoreError::InvalidAuthCredentials {
+                reason:
+                    "ollama api_key cannot be set to the internal proxy placeholder ('agy-companion-local'); enter a real Ollama API key"
+                        .to_string(),
+            });
+        }
+        Ok(Self::new(SecretString::new(trimmed)))
+    }
+
+    pub fn validate(&self) -> Result<(), CoreError> {
+        if self.schema_version != AUTH_SCHEMA_VERSION {
+            return Err(CoreError::UnsupportedAuthSchemaVersion {
+                found: self.schema_version,
+                supported: AUTH_SCHEMA_VERSION,
+            });
+        }
+        if !is_header_safe_ascii(self.api_key.expose()) {
+            return Err(CoreError::InvalidAuthCredentials {
+                reason: "ollama api_key must be non-empty header-safe ASCII".to_string(),
+            });
+        }
+        if is_placeholder_api_key(self.api_key.expose()) {
+            return Err(CoreError::InvalidAuthCredentials {
+                reason:
+                    "ollama api_key cannot be set to the internal proxy placeholder ('agy-companion-local')"
+                        .to_string(),
+            });
+        }
+        Ok(())
+    }
+
+    pub fn api_key_hint(&self) -> Option<String> {
+        crate::redaction::api_key_hint(Some(self.api_key.expose()))
+    }
+
+    /// Dual-layer disk parser preserving exact non-leaking `CoreError` variants:
+    /// - Malformed JSON -> `CoreError::ParseAuth { path, line, column }` (zero secret echo)
+    /// - Unsupported `schema_version` (`!= 1`) -> `CoreError::UnsupportedAuthSchemaVersion`
+    /// - Control chars / non-ASCII / internal spaces -> `CoreError::InvalidAuthCredentials`
+    /// - Missing / `null` / empty / ASCII spaces / clean `PROXY_PLACEHOLDER_API_KEY` -> `Ok(None)`
+    /// - Valid key -> `Ok(Some(OllamaCredentials))`
+    pub fn from_json_str(raw: &str, path: &Path) -> Result<Option<Self>, CoreError> {
+        let version_probe: serde_json::Value =
+            serde_json::from_str(raw).map_err(|err| CoreError::ParseAuth {
+                path: path.to_path_buf(),
+                line: err.line(),
+                column: err.column(),
+            })?;
+        if let Some(found) = version_probe
+            .get("schema_version")
+            .and_then(serde_json::Value::as_u64)
+            && found != u64::from(AUTH_SCHEMA_VERSION)
+        {
+            return Err(CoreError::UnsupportedAuthSchemaVersion {
+                found: u32::try_from(found).unwrap_or(u32::MAX),
+                supported: AUTH_SCHEMA_VERSION,
+            });
+        }
+
+        let raw_creds: RawOllamaCredentials =
+            serde_json::from_str(raw).map_err(|err| CoreError::ParseAuth {
+                path: path.to_path_buf(),
+                line: err.line(),
+                column: err.column(),
+            })?;
+
+        if raw_creds.schema_version != AUTH_SCHEMA_VERSION {
+            return Err(CoreError::UnsupportedAuthSchemaVersion {
+                found: raw_creds.schema_version,
+                supported: AUTH_SCHEMA_VERSION,
+            });
+        }
+
+        let Some(ref raw_key) = raw_creds.api_key else {
+            return Ok(None);
+        };
+        if !is_printable_ascii_with_space(raw_key.as_bytes()) {
+            return Err(CoreError::InvalidAuthCredentials {
+                reason:
+                    "ollama api_key must contain only printable ASCII characters without control characters"
+                        .to_string(),
+            });
+        }
+        let trimmed = raw_key.trim_matches(' ');
+        if trimmed.is_empty() || is_placeholder_api_key(trimmed) {
+            return Ok(None);
+        }
+        if !is_header_safe_ascii(trimmed) {
+            return Err(CoreError::InvalidAuthCredentials {
+                reason:
+                    "ollama api_key must be non-empty header-safe ASCII without internal spaces"
+                        .to_string(),
+            });
+        }
+        Ok(Some(Self::new(SecretString::new(trimmed))))
     }
 
     pub fn from_json_bytes(bytes: &[u8], path: &Path) -> Result<Option<Self>, CoreError> {
@@ -613,6 +762,9 @@ pub trait AuthStore: Send + Sync {
         })
     }
     fn clear_codex(&self) -> Result<(), CoreError>;
+    fn load_ollama(&self) -> Result<Option<OllamaCredentials>, CoreError>;
+    fn save_ollama(&self, creds: &OllamaCredentials) -> Result<(), CoreError>;
+    fn clear_ollama(&self) -> Result<(), CoreError>;
 }
 
 /// Filesystem-backed `AuthStore` persisting provider secrets under `<config_dir>/auth/`
@@ -641,6 +793,10 @@ impl FileAuthStore {
         self.auth_dir.join(CODEX_AUTH_FILENAME)
     }
 
+    pub fn ollama_path(&self) -> PathBuf {
+        self.auth_dir.join(OLLAMA_AUTH_FILENAME)
+    }
+
     pub fn codex_refresh_lock_path(&self) -> PathBuf {
         self.auth_dir.join(CODEX_REFRESH_LOCK_FILENAME)
     }
@@ -661,6 +817,10 @@ impl FileAuthStore {
 
     pub fn inspect_codex_stamp(&self) -> FileStamp {
         inspect_auth_file_stamp(&self.auth_dir, CODEX_AUTH_FILENAME)
+    }
+
+    pub fn inspect_ollama_stamp(&self) -> FileStamp {
+        inspect_auth_file_stamp(&self.auth_dir, OLLAMA_AUTH_FILENAME)
     }
 
     pub fn load_gemini_with_stamp(
@@ -695,6 +855,23 @@ impl FileAuthStore {
         };
         let creds = CodexCredentials::from_json_bytes(&bytes, &path)?;
         Ok((stamp, Some(creds)))
+    }
+
+    pub fn load_ollama_with_stamp(
+        &self,
+    ) -> Result<(FileStamp, Option<OllamaCredentials>), CoreError> {
+        if fs_safe::inspect_existing_dir(&self.auth_dir)?.is_none() {
+            return Ok((FileStamp::Missing, None));
+        }
+        let path = self.ollama_path();
+        let stamp = fs_safe::inspect_file_stamp(&path);
+        let Some(bytes) =
+            fs_safe::read_verified_bytes_for_stamp(&path, &stamp, MAX_AUTH_FILE_BYTES)?
+        else {
+            return Ok((FileStamp::Missing, None));
+        };
+        let creds = OllamaCredentials::from_json_bytes(&bytes, &path)?;
+        Ok((stamp, creds))
     }
 }
 
@@ -802,6 +979,51 @@ impl AuthStore for FileAuthStore {
             Err(source) => Err(CoreError::Io { path, source }),
         }
     }
+
+    fn load_ollama(&self) -> Result<Option<OllamaCredentials>, CoreError> {
+        if fs_safe::inspect_existing_dir(&self.auth_dir)?.is_none() {
+            return Ok(None);
+        }
+        let path = self.ollama_path();
+        let Some((raw, _meta)) = fs_safe::read_regular_file_utf8_bounded(
+            &path,
+            MAX_AUTH_FILE_BYTES,
+            SymlinkPolicy::Reject,
+        )?
+        else {
+            return Ok(None);
+        };
+        OllamaCredentials::from_json_str(&raw, &path)
+    }
+
+    fn save_ollama(&self, creds: &OllamaCredentials) -> Result<(), CoreError> {
+        creds.validate()?;
+        fs_safe::inspect_existing_dir(&self.auth_dir)?;
+
+        let mut payload =
+            serde_json::to_string_pretty(creds).map_err(|err| CoreError::SerializeAuth {
+                reason: err.to_string(),
+            })?;
+        payload.push('\n');
+
+        fs_safe::write_atomic(&self.ollama_path(), payload.as_bytes(), AUTH_WRITE_OPTIONS)?;
+        Ok(())
+    }
+
+    fn clear_ollama(&self) -> Result<(), CoreError> {
+        if fs_safe::inspect_existing_dir(&self.auth_dir)?.is_none() {
+            return Ok(());
+        }
+        let path = self.ollama_path();
+        if fs_safe::inspect_regular_file_if_exists(&path, None)?.is_none() {
+            return Ok(());
+        }
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(CoreError::Io { path, source }),
+        }
+    }
 }
 
 /// In-memory `AuthStore` for fast hermetic unit tests.
@@ -809,6 +1031,7 @@ impl AuthStore for FileAuthStore {
 pub struct MemoryAuthStore {
     gemini: RwLock<Option<GeminiCredentials>>,
     codex: RwLock<Option<CodexCredentials>>,
+    ollama: RwLock<Option<OllamaCredentials>>,
 }
 
 impl MemoryAuthStore {
@@ -820,6 +1043,7 @@ impl MemoryAuthStore {
         Self {
             gemini: RwLock::new(Some(GeminiCredentials::new(api_key))),
             codex: RwLock::new(None),
+            ollama: RwLock::new(None),
         }
     }
 
@@ -827,6 +1051,23 @@ impl MemoryAuthStore {
         Self {
             gemini: RwLock::new(None),
             codex: RwLock::new(Some(creds)),
+            ollama: RwLock::new(None),
+        }
+    }
+
+    pub fn with_ollama_key(api_key: SecretString) -> Self {
+        Self {
+            gemini: RwLock::new(None),
+            codex: RwLock::new(None),
+            ollama: RwLock::new(Some(OllamaCredentials::new(api_key))),
+        }
+    }
+
+    pub fn with_ollama_credentials(creds: OllamaCredentials) -> Self {
+        Self {
+            gemini: RwLock::new(None),
+            codex: RwLock::new(None),
+            ollama: RwLock::new(Some(creds)),
         }
     }
 }
@@ -882,6 +1123,24 @@ impl AuthStore for MemoryAuthStore {
 
     fn clear_codex(&self) -> Result<(), CoreError> {
         let mut guard = self.codex.write().unwrap_or_else(|e| e.into_inner());
+        *guard = None;
+        Ok(())
+    }
+
+    fn load_ollama(&self) -> Result<Option<OllamaCredentials>, CoreError> {
+        let guard = self.ollama.read().unwrap_or_else(|e| e.into_inner());
+        Ok(guard.clone())
+    }
+
+    fn save_ollama(&self, creds: &OllamaCredentials) -> Result<(), CoreError> {
+        creds.validate()?;
+        let mut guard = self.ollama.write().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(creds.clone());
+        Ok(())
+    }
+
+    fn clear_ollama(&self) -> Result<(), CoreError> {
+        let mut guard = self.ollama.write().unwrap_or_else(|e| e.into_inner());
         *guard = None;
         Ok(())
     }
@@ -1878,5 +2137,387 @@ mod tests {
                 "keep-lock-victim"
             );
         }
+    }
+
+    #[test]
+    fn ollama_credentials_parse_validation_disk_load_and_placeholder_quarantine() {
+        let path = Path::new(OLLAMA_AUTH_FILENAME);
+
+        let parsed = OllamaCredentials::parse("  ol_test_key_12345678  ").expect("parse");
+        assert_eq!(parsed.schema_version, AUTH_SCHEMA_VERSION);
+        assert_eq!(parsed.api_key.expose(), "ol_test_key_12345678");
+        assert_eq!(parsed.api_key_hint().as_deref(), Some("ol_t...5678"));
+        assert!(!format!("{parsed:?}").contains("ol_test_key_12345678"));
+        assert!(parsed.validate().is_ok());
+
+        // parse rejects empty, control chars, non-ASCII, internal spaces, and placeholder
+        for bad_raw in [
+            "",
+            "   ",
+            "ol_secret\r\n",
+            "ol_secret\tkey",
+            "ol_secret key",
+            "ol_secret\u{00A0}key",
+            PROXY_PLACEHOLDER_API_KEY,
+            "  agy-companion-local  ",
+        ] {
+            let err = OllamaCredentials::parse(bad_raw).expect_err("invalid raw key");
+            let msg = err.to_string();
+            assert!(
+                matches!(err, CoreError::InvalidAuthCredentials { .. }),
+                "expected InvalidAuthCredentials for {bad_raw:?}, got {err:?}"
+            );
+            assert!(
+                msg.to_ascii_lowercase().contains("ollama"),
+                "error should name ollama: {msg}"
+            );
+            assert!(
+                !msg.contains("gemini.api_key") && !msg.contains("Gemini"),
+                "error must never mention gemini: {msg}"
+            );
+            assert!(!msg.contains("ol_secret"));
+            assert!(!format!("{err:?}").contains("ol_secret"));
+        }
+
+        let mut bad_ver = parsed.clone();
+        bad_ver.schema_version = 99;
+        assert!(matches!(
+            bad_ver.validate(),
+            Err(CoreError::UnsupportedAuthSchemaVersion {
+                found: 99,
+                supported: 1
+            })
+        ));
+
+        // from_json_str valid
+        let loaded = OllamaCredentials::from_json_str(
+            r#"{"schema_version": 1, "api_key": "  ol_disk_key_98765432  "}"#,
+            path,
+        )
+        .expect("valid json")
+        .expect("some creds");
+        assert_eq!(loaded.api_key.expose(), "ol_disk_key_98765432");
+
+        // Missing/null/blank/clean-placeholder normalize to Ok(None)
+        for none_json in [
+            r#"{}"#,
+            r#"{"schema_version": 1}"#,
+            r#"{"schema_version": 1, "api_key": null}"#,
+            r#"{"schema_version": 1, "api_key": ""}"#,
+            r#"{"schema_version": 1, "api_key": "   "}"#,
+            &format!(r#"{{"schema_version": 1, "api_key": "{PROXY_PLACEHOLDER_API_KEY}"}}"#),
+            &format!(r#"{{"schema_version": 1, "api_key": "  {PROXY_PLACEHOLDER_API_KEY}  "}}"#),
+        ] {
+            assert_eq!(
+                OllamaCredentials::from_json_str(none_json, path).unwrap(),
+                None,
+                "expected None for {none_json}"
+            );
+        }
+
+        // Unsupported schema_version fails even with unknown future fields
+        for bad_version in [0u32, 2, 99] {
+            let json = format!(r#"{{"schema_version": {bad_version}, "future_field": true}}"#);
+            assert!(matches!(
+                OllamaCredentials::from_json_str(&json, path),
+                Err(CoreError::UnsupportedAuthSchemaVersion {
+                    found,
+                    supported: 1
+                }) if found == bad_version
+            ));
+        }
+
+        // Control chars / non-ASCII / internal spaces / tainted placeholder fail with InvalidAuthCredentials
+        for bad_key in [
+            r"ol_bad_secret\r\n",
+            r"ol_bad_secret\t",
+            "ol_bad_secret space",
+            "ol_bad_secret\u{00A0}nb",
+            r"\tagy-companion-local\n",
+        ] {
+            let json = format!(r#"{{"schema_version": 1, "api_key": "{bad_key}"}}"#);
+            let err = OllamaCredentials::from_json_str(&json, path).expect_err("must fail");
+            assert!(matches!(err, CoreError::InvalidAuthCredentials { .. }));
+            assert!(!err.to_string().contains("ol_bad_secret"));
+            assert!(!format!("{err:?}").contains("ol_bad_secret"));
+        }
+
+        // Corrupt JSON -> ParseAuth without secret echo
+        let corrupt = r#"{"schema_version": 1, "api_key": "ol_never_leak_corrupt", broken"#;
+        let err = OllamaCredentials::from_json_str(corrupt, path).expect_err("corrupt json");
+        assert!(matches!(err, CoreError::ParseAuth { .. }));
+        assert!(!err.to_string().contains("ol_never_leak_corrupt"));
+        assert!(!format!("{err:?}").contains("ol_never_leak_corrupt"));
+
+        // Invalid UTF-8 bytes -> InvalidUtf8
+        assert!(matches!(
+            OllamaCredentials::from_json_bytes(&[0xff, 0xfe], path),
+            Err(CoreError::Fs(FsError::InvalidUtf8 { .. }))
+        ));
+    }
+
+    #[test]
+    fn file_auth_store_ollama_roundtrip_permissions_and_fail_closed_guards() {
+        let tmp = TempDir::new().expect("temp dir");
+        let cfg_path = tmp.path().join("agy-companion").join("config.json");
+        let store = FileAuthStore::for_config_path(&cfg_path).expect("store");
+        let auth_dir = store.auth_dir().expect("auth_dir").to_path_buf();
+
+        // Day-0 missing auth/ returns Ok(None) / Missing without creating auth/
+        assert_eq!(store.load_ollama().expect("day-0 load"), None);
+        assert_eq!(store.inspect_ollama_stamp(), FileStamp::Missing);
+        assert_eq!(
+            store.load_ollama_with_stamp().expect("day-0 stamp"),
+            (FileStamp::Missing, None)
+        );
+        assert!(!auth_dir.exists());
+        store.clear_ollama().expect("idempotent clear");
+        assert!(!auth_dir.exists());
+
+        // Save creates auth/ (0700) and ollama.json (0600) with zero leftover temp files
+        let creds = OllamaCredentials::parse("ol_store_roundtrip_01").unwrap();
+        store.save_ollama(&creds).expect("save ollama");
+        assert_eq!(store.load_ollama().expect("reload"), Some(creds.clone()));
+        let (stamp, stamped) = store.load_ollama_with_stamp().expect("load_with_stamp");
+        assert!(matches!(stamp, FileStamp::Present { .. }));
+        assert_eq!(stamped, Some(creds.clone()));
+
+        let leftover_temps: Vec<_> = fs::read_dir(&auth_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .filter(|e| e.file_name().to_string_lossy().contains(".tmp."))
+            .collect();
+        assert!(leftover_temps.is_empty());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            assert_eq!(
+                fs::metadata(&auth_dir).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            assert_eq!(
+                fs::metadata(store.ollama_path())
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+
+            fs::set_permissions(&auth_dir, fs::Permissions::from_mode(0o755)).unwrap();
+            fs::set_permissions(store.ollama_path(), fs::Permissions::from_mode(0o644)).unwrap();
+            let rotated = OllamaCredentials::parse("ol_store_roundtrip_02").unwrap();
+            store.save_ollama(&rotated).expect("resave tightens");
+            assert_eq!(
+                fs::metadata(&auth_dir).unwrap().permissions().mode() & 0o777,
+                0o700
+            );
+            assert_eq!(
+                fs::metadata(store.ollama_path())
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+            assert_eq!(store.load_ollama().unwrap(), Some(rotated.clone()));
+
+            // Invalid credentials fail without mutating disk
+            let mut bad_creds = rotated.clone();
+            bad_creds.schema_version = 99;
+            assert!(matches!(
+                store.save_ollama(&bad_creds),
+                Err(CoreError::UnsupportedAuthSchemaVersion { .. })
+            ));
+            assert_eq!(store.load_ollama().unwrap(), Some(rotated));
+        }
+
+        // Clear removes ollama.json idempotently
+        store.clear_ollama().expect("clear ollama");
+        assert!(!store.ollama_path().exists());
+        assert_eq!(store.load_ollama().expect("after clear"), None);
+        store.clear_ollama().expect("second clear");
+
+        // Oversized (> 64 KiB) rejected
+        fs::write(
+            store.ollama_path(),
+            vec![b' '; (MAX_AUTH_FILE_BYTES + 1) as usize],
+        )
+        .unwrap();
+        assert!(matches!(
+            store.load_ollama(),
+            Err(CoreError::Fs(FsError::SizeLimitExceeded {
+                max_bytes: MAX_AUTH_FILE_BYTES,
+                ..
+            }))
+        ));
+        fs::remove_file(store.ollama_path()).unwrap();
+
+        // Directory at ollama.json rejected
+        fs::create_dir(store.ollama_path()).unwrap();
+        assert_eq!(
+            store.inspect_ollama_stamp(),
+            FileStamp::Rejected(RejectedReason::NotRegularFile)
+        );
+        assert!(matches!(
+            store.load_ollama(),
+            Err(CoreError::Fs(FsError::NotRegularFile { .. }))
+        ));
+        assert!(matches!(
+            store.save_ollama(&creds),
+            Err(CoreError::Fs(FsError::NotRegularFile { .. }))
+        ));
+        assert!(matches!(
+            store.clear_ollama(),
+            Err(CoreError::Fs(FsError::NotRegularFile { .. }))
+        ));
+        fs::remove_dir(store.ollama_path()).unwrap();
+
+        // Regular file at auth/ rejected
+        let file_as_dir_root = tmp.path().join("file_as_dir_ollama");
+        fs::create_dir_all(&file_as_dir_root).unwrap();
+        fs::write(file_as_dir_root.join(AUTH_DIR_NAME), "not-a-dir").unwrap();
+        let file_as_dir_store =
+            FileAuthStore::for_config_path(&file_as_dir_root.join("config.json")).unwrap();
+        assert_eq!(
+            file_as_dir_store.inspect_ollama_stamp(),
+            FileStamp::Rejected(RejectedReason::NotRegularFile)
+        );
+        assert!(matches!(
+            file_as_dir_store.load_ollama(),
+            Err(CoreError::Fs(FsError::NotDirectory { .. }))
+        ));
+        assert!(matches!(
+            file_as_dir_store.save_ollama(&creds),
+            Err(CoreError::Fs(FsError::NotDirectory { .. }))
+        ));
+        assert!(matches!(
+            file_as_dir_store.clear_ollama(),
+            Err(CoreError::Fs(FsError::NotDirectory { .. }))
+        ));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            // Symlinked ollama.json rejected without touching victim
+            let victim = tmp.path().join("victim-ollama.json");
+            fs::write(&victim, "keep-victim-intact").unwrap();
+            symlink(&victim, store.ollama_path()).unwrap();
+            assert_eq!(
+                store.inspect_ollama_stamp(),
+                FileStamp::Rejected(RejectedReason::Symlink)
+            );
+            assert!(matches!(
+                store.load_ollama(),
+                Err(CoreError::Fs(FsError::SymlinkRejected { .. }))
+            ));
+            assert!(matches!(
+                store.save_ollama(&creds),
+                Err(CoreError::Fs(FsError::SymlinkRejected { .. }))
+            ));
+            assert!(matches!(
+                store.clear_ollama(),
+                Err(CoreError::Fs(FsError::SymlinkRejected { .. }))
+            ));
+            assert_eq!(fs::read_to_string(&victim).unwrap(), "keep-victim-intact");
+            fs::remove_file(store.ollama_path()).unwrap();
+
+            // Dangling symlink rejected
+            symlink(tmp.path().join("nonexistent-ollama"), store.ollama_path()).unwrap();
+            assert_eq!(
+                store.inspect_ollama_stamp(),
+                FileStamp::Rejected(RejectedReason::Symlink)
+            );
+            assert!(matches!(
+                store.load_ollama(),
+                Err(CoreError::Fs(FsError::SymlinkRejected { .. }))
+            ));
+            assert!(matches!(
+                store.save_ollama(&creds),
+                Err(CoreError::Fs(FsError::SymlinkRejected { .. }))
+            ));
+            assert!(matches!(
+                store.clear_ollama(),
+                Err(CoreError::Fs(FsError::SymlinkRejected { .. }))
+            ));
+            fs::remove_file(store.ollama_path()).unwrap();
+
+            // Symlinked auth/ rejected
+            let sym_root = tmp.path().join("sym_ollama_auth");
+            fs::create_dir_all(&sym_root).unwrap();
+            let real_dir = tmp.path().join("real_ollama_auth");
+            fs::create_dir_all(&real_dir).unwrap();
+            symlink(&real_dir, sym_root.join(AUTH_DIR_NAME)).unwrap();
+            let sym_store = FileAuthStore::for_config_path(&sym_root.join("config.json")).unwrap();
+            assert_eq!(
+                sym_store.inspect_ollama_stamp(),
+                FileStamp::Rejected(RejectedReason::Symlink)
+            );
+            assert!(matches!(
+                sym_store.load_ollama(),
+                Err(CoreError::Fs(FsError::SymlinkRejected { .. }))
+            ));
+            assert!(matches!(
+                sym_store.save_ollama(&creds),
+                Err(CoreError::Fs(FsError::SymlinkRejected { .. }))
+            ));
+
+            // FIFO at ollama.json rejected without hanging
+            let fifo_store =
+                FileAuthStore::for_config_path(&tmp.path().join("ollama_fifo").join("config.json"))
+                    .unwrap();
+            fs::create_dir_all(fifo_store.auth_dir().unwrap()).unwrap();
+            let fifo_path = fifo_store.ollama_path();
+            assert!(
+                std::process::Command::new("mkfifo")
+                    .arg(&fifo_path)
+                    .status()
+                    .expect("mkfifo")
+                    .success()
+            );
+            let (tx, rx) = std::sync::mpsc::channel();
+            let cloned = fifo_store.clone();
+            let handle = std::thread::spawn(move || {
+                let _ = tx.send(cloned.load_ollama());
+            });
+            let res = rx
+                .recv_timeout(std::time::Duration::from_secs(1))
+                .expect("load_ollama must not hang on FIFO");
+            handle.join().expect("join");
+            assert!(matches!(
+                res,
+                Err(CoreError::Fs(FsError::NotRegularFile { .. }))
+            ));
+        }
+    }
+
+    #[test]
+    fn memory_auth_store_ollama_roundtrip_and_validation() {
+        let store = MemoryAuthStore::new();
+        assert_eq!(store.load_ollama().unwrap(), None);
+
+        let creds = OllamaCredentials::parse("ol_mem_key_00012345").unwrap();
+        store.save_ollama(&creds).unwrap();
+        assert_eq!(store.load_ollama().unwrap(), Some(creds.clone()));
+
+        let mut bad = creds.clone();
+        bad.api_key = SecretString::new("bad\nkey");
+        assert!(matches!(
+            store.save_ollama(&bad),
+            Err(CoreError::InvalidAuthCredentials { .. })
+        ));
+        assert_eq!(store.load_ollama().unwrap(), Some(creds));
+
+        store.clear_ollama().unwrap();
+        assert_eq!(store.load_ollama().unwrap(), None);
+
+        let seeded = MemoryAuthStore::with_ollama_key(SecretString::new("ol_seeded_12345678"));
+        assert_eq!(
+            seeded.load_ollama().unwrap().unwrap().api_key.expose(),
+            "ol_seeded_12345678"
+        );
     }
 }
