@@ -4331,14 +4331,49 @@ async fn cloudcode_fetch_available_models_gates_ollama_only_and_all_providers_wi
         ollama_models["companion/glm-5.3-max"]["model"],
         "MODEL_PLACEHOLDER_M366"
     );
-    assert!(ollama_models.contains_key("companion/gemma4:31b"));
+    assert!(!ollama_models.contains_key("companion/gemma4:31b"));
     assert_eq!(
-        ollama_models["companion/gemma4:31b"]["model"],
+        ollama_models["companion/gemma4:31b-on"]["model"],
         "MODEL_PLACEHOLDER_M375"
     );
     assert_eq!(
-        ollama_models["companion/gemma4:31b"]["modelUrl"],
+        ollama_models["companion/gemma4:31b-on"]["modelUrl"],
         "gemini-api://gemma4:31b"
+    );
+    assert_eq!(
+        ollama_models["companion/gemma4:31b-on"]["supportsThinking"],
+        true
+    );
+    assert_eq!(
+        ollama_models["companion/gemma4:31b-on"]["supportsThoughtCirculation"],
+        true
+    );
+    assert!(
+        ollama_models["companion/gemma4:31b-on"]
+            .get("thinkingLevel")
+            .is_none()
+    );
+    assert_eq!(
+        ollama_models["companion/gemma4:31b-off"]["model"],
+        "MODEL_PLACEHOLDER_M395"
+    );
+    assert_eq!(
+        ollama_models["companion/gemma4:31b-off"]["modelUrl"],
+        "gemini-api://gemma4:31b"
+    );
+    assert_eq!(
+        ollama_models["companion/gemma4:31b-off"]["supportsThinking"],
+        false
+    );
+    assert!(
+        ollama_models["companion/gemma4:31b-off"]
+            .get("supportsThoughtCirculation")
+            .is_none()
+    );
+    assert!(
+        ollama_models["companion/gemma4:31b-off"]
+            .get("thinkingLevel")
+            .is_none()
     );
     assert!(
         !ollama_models
@@ -4353,6 +4388,11 @@ async fn cloudcode_fetch_available_models_gates_ollama_only_and_all_providers_wi
     let snap = shared_catalog.snapshot();
     assert_eq!(
         snap.get("MODEL_PLACEHOLDER_M375")
+            .and_then(|e| e.model_url.as_deref()),
+        Some("gemini-api://gemma4:31b")
+    );
+    assert_eq!(
+        snap.get("MODEL_PLACEHOLDER_M395")
             .and_then(|e| e.model_url.as_deref()),
         Some("gemini-api://gemma4:31b")
     );
@@ -4428,7 +4468,8 @@ async fn cloudcode_fetch_available_models_gates_ollama_only_and_all_providers_wi
     let all_models = all_json["models"].as_object().unwrap();
     assert!(all_models.contains_key("companion/gemini-4-hydrogen-high"));
     assert!(all_models.contains_key("companion/gpt-6.2-sol-high"));
-    assert!(all_models.contains_key("companion/gemma4:31b"));
+    assert!(all_models.contains_key("companion/gemma4:31b-on"));
+    assert!(all_models.contains_key("companion/gemma4:31b-off"));
 
     cc_handle.abort();
 }
@@ -5339,4 +5380,125 @@ async fn tier2_heals_unsigned_ollama_and_foreign_fc_turns_with_sentinel_and_pres
         1,
         "already-healed turn must NOT waste a retry when no edits are made"
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ollama_bool_models_forward_on_off_think_wire_contract() {
+    use axum::routing::post;
+    use companion_core::{Config, MemoryAuthStore, SecretString};
+    use std::net::{Ipv4Addr, SocketAddr};
+    use std::sync::Mutex;
+    use tokio::net::TcpListener;
+
+    let captured = Arc::new(Mutex::new(Vec::<serde_json::Value>::new()));
+    let captured_clone = Arc::clone(&captured);
+
+    let mock_ollama = axum::Router::new().route(
+        "/api/chat",
+        post(move |body: Bytes| {
+            let captured = Arc::clone(&captured_clone);
+            async move {
+                let req: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let model = req["model"].as_str().unwrap_or("").to_string();
+                captured.lock().unwrap().push(req);
+                let json_resp = serde_json::json!({
+                    "model": model,
+                    "message": { "role": "assistant", "content": "ok" },
+                    "done": true,
+                    "done_reason": "stop",
+                    "prompt_eval_count": 10,
+                    "eval_count": 5
+                });
+                axum::response::Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(json_resp.to_string()))
+                    .unwrap()
+            }
+        }),
+    );
+
+    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .expect("bind mock ollama");
+    let port = listener.local_addr().unwrap().port();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_ollama).await;
+    });
+    tokio::task::yield_now().await;
+
+    let mut cfg = Config::default();
+    cfg.providers.ollama.base_url = format!("http://127.0.0.1:{port}");
+    cfg.providers.ollama.enabled_models = vec![
+        "hy4".to_string(),
+        "mimo-v2.6-pro".to_string(),
+        "gemma4:31b".to_string(),
+    ];
+    let auth_store = Arc::new(MemoryAuthStore::with_ollama_key(SecretString::new(
+        "ollama_bool_wire_key",
+    )));
+    let state = ProxyState::from_config_with_options(
+        cfg,
+        Arc::new(NoopUsageSink),
+        ProxyStateOptions {
+            config_path: None,
+            auth_store: Some(auth_store),
+            env_fallback: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let app = build_router(state);
+
+    for model in ["hy4", "mimo-v2.6-pro", "gemma4:31b"] {
+        let on_body = serde_json::json!({
+            "contents": [{ "role": "user", "parts": [{ "text": "on" }] }],
+            "generationConfig": { "thinkingConfig": { "includeThoughts": true, "thinkingBudget": 0 } }
+        });
+        let on_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/v1beta/models/{model}:generateContent"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(on_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(on_resp.status(), StatusCode::OK);
+
+        let off_body = serde_json::json!({
+            "contents": [{ "role": "user", "parts": [{ "text": "off" }] }],
+            "generationConfig": { "thinkingConfig": { "thinkingBudget": 0 } }
+        });
+        let off_resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(format!("/v1beta/models/{model}:generateContent"))
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(off_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(off_resp.status(), StatusCode::OK);
+    }
+
+    let seen = captured.lock().unwrap();
+    assert_eq!(seen.len(), 6);
+    for (idx, model) in ["hy4", "mimo-v2.6-pro", "gemma4:31b"].iter().enumerate() {
+        let on_req = &seen[idx * 2];
+        assert_eq!(on_req["model"], *model);
+        assert_eq!(on_req["think"], true, "{model} On must send think:true");
+
+        let off_req = &seen[idx * 2 + 1];
+        assert_eq!(off_req["model"], *model);
+        assert_eq!(off_req["think"], false, "{model} Off must send think:false");
+    }
+
+    handle.abort();
 }

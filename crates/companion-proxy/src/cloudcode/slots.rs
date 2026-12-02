@@ -19,7 +19,8 @@ pub(super) struct ThinkingVariant {
     pub(super) label_effort: &'static str,
     // Matches Antigravity EFFORT_LABELS for groupedModels metadata.
     pub(super) grouped_display_name: &'static str,
-    pub(super) thinking_level: i32,
+    pub(super) supports_thinking: bool,
+    pub(super) thinking_level: Option<i32>,
 }
 
 // Values match Antigravity defaultmodels/gemini_models.go & genaisdk.toGenaiThinkingLevel:
@@ -28,35 +29,56 @@ const LOW_VARIANT: ThinkingVariant = ThinkingVariant {
     suffix: "low",
     label_effort: "Low",
     grouped_display_name: "Low",
-    thinking_level: 1,
+    supports_thinking: true,
+    thinking_level: Some(1),
 };
 
 const MEDIUM_VARIANT: ThinkingVariant = ThinkingVariant {
     suffix: "medium",
     label_effort: "Medium",
     grouped_display_name: "Medium",
-    thinking_level: 2,
+    supports_thinking: true,
+    thinking_level: Some(2),
 };
 
 const HIGH_VARIANT: ThinkingVariant = ThinkingVariant {
     suffix: "high",
     label_effort: "High",
     grouped_display_name: "High",
-    thinking_level: 3,
+    supports_thinking: true,
+    thinking_level: Some(3),
 };
 
 const MAX_VARIANT: ThinkingVariant = ThinkingVariant {
     suffix: "max",
     label_effort: "Max",
     grouped_display_name: "Max",
-    thinking_level: 6,
+    supports_thinking: true,
+    thinking_level: Some(6),
 };
 
 const XHIGH_VARIANT: ThinkingVariant = ThinkingVariant {
     suffix: "xhigh",
     label_effort: "XHigh",
     grouped_display_name: "Extra",
-    thinking_level: 7,
+    supports_thinking: true,
+    thinking_level: Some(7),
+};
+
+const OFF_VARIANT: ThinkingVariant = ThinkingVariant {
+    suffix: "off",
+    label_effort: "Off",
+    grouped_display_name: "Off",
+    supports_thinking: false,
+    thinking_level: None,
+};
+
+const ON_VARIANT: ThinkingVariant = ThinkingVariant {
+    suffix: "on",
+    label_effort: "On",
+    grouped_display_name: "On",
+    supports_thinking: true,
+    thinking_level: None,
 };
 
 const STANDARD_GEMINI_LEVELS: &[ThinkingVariant] = &[LOW_VARIANT, MEDIUM_VARIANT, HIGH_VARIANT];
@@ -69,13 +91,17 @@ const OLLAMA_LOW_MED_HIGH_MAX_LEVELS: &[ThinkingVariant] =
 
 const OLLAMA_LOW_HIGH_MAX_LEVELS: &[ThinkingVariant] = &[LOW_VARIANT, HIGH_VARIANT, MAX_VARIANT];
 
-// Canonical collision-free preferred offsets for all 59 curated slots:
+const OLLAMA_OFF_ON_LEVELS: &[ThinkingVariant] = &[OFF_VARIANT, ON_VARIANT];
+
+// Canonical collision-free preferred offsets for all 62 curated slots:
 // - Gemini (0..=16 -> M334..=M350, 17 slots): unchanged so persisted Gemini enum bindings never shift.
 // - Codex  (17..=30 -> M351..=M364, 14 slots): unchanged so persisted Codex enum bindings never shift.
 // - Ollama base/default (31..=42 -> M365..=M376, 12 slots): unchanged so existing M365..=M376
-//   bindings stay pinned to each curated Ollama model's default effort (or 1-slot Bool/None ID).
+//   bindings stay pinned to each curated Ollama model's default effort (On for Bool, base for None).
 // - Ollama extra effort (43..=58 -> M377..=M392, 16 slots): non-default effort variants for
-//   Levels-capable curated Ollama models, leaving M393..=M399 (7 slots) for dynamic Ollama models.
+//   Levels-capable curated Ollama models.
+// - Ollama Bool Off (59..=61 -> M393..=M395, 3 slots): Off variants for Bool-capable curated
+//   Ollama models, leaving M396..=M399 (4 slots) for dynamic Ollama models.
 // Allocated in fixed canonical order independent of `default_model` so changing the default
 // model never shifts persisted chat model enum bindings.
 const CURATED_SLOT_TABLE: &[(&str, u32)] = &[
@@ -116,14 +142,14 @@ const CURATED_SLOT_TABLE: &[(&str, u32)] = &[
     ("kimi-k3.1-pro-max", 31),
     ("glm-5.3-max", 32),
     ("deepseek-v4-pro:0813-low", 33),
-    ("hy4", 34),
+    ("hy4-on", 34),
     ("muse-spark-open-xhigh", 35),
-    ("mimo-v2.6-pro", 36),
+    ("mimo-v2.6-pro-on", 36),
     ("mistral-large-4", 37),
     ("deepseek-v4.1-flash:1017-high", 38),
     ("glm-5.3-flash-max", 39),
     ("minimax-m3.1-flash", 40),
-    ("gemma4:31b", 41),
+    ("gemma4:31b-on", 41),
     ("gpt-oss:120b-medium", 42),
     // Ollama Cloud curated non-default effort range (43..=58 -> M377..=M392)
     ("kimi-k3.1-pro-low", 43),
@@ -142,6 +168,10 @@ const CURATED_SLOT_TABLE: &[(&str, u32)] = &[
     ("glm-5.3-flash-high", 56),
     ("gpt-oss:120b-low", 57),
     ("gpt-oss:120b-high", 58),
+    // Ollama Cloud curated Bool Off range (59..=61 -> M393..=M395)
+    ("hy4-off", 59),
+    ("mimo-v2.6-pro-off", 60),
+    ("gemma4:31b-off", 61),
 ];
 
 pub(super) fn variants_for_model(model_id: &str) -> &'static [ThinkingVariant] {
@@ -165,7 +195,21 @@ pub(super) fn ollama_variants_for_model(model_id: &str) -> &'static [ThinkingVar
             ["low", "medium", "high"] => STANDARD_GEMINI_LEVELS,
             _ => &[],
         },
-        OllamaThinkingSupport::Bool { .. } | OllamaThinkingSupport::None => &[],
+        OllamaThinkingSupport::Bool { .. } => OLLAMA_OFF_ON_LEVELS,
+        OllamaThinkingSupport::None => &[],
+    }
+}
+
+pub(super) fn ollama_default_thinking_suffix(model_id: &str) -> Option<&'static str> {
+    let curated = find_curated_ollama_model(model_id)?;
+    match curated.thinking {
+        OllamaThinkingSupport::Levels { values, .. } => Some(if values.contains(&"medium") {
+            "medium"
+        } else {
+            "high"
+        }),
+        OllamaThinkingSupport::Bool { .. } => Some("on"),
+        OllamaThinkingSupport::None => None,
     }
 }
 
