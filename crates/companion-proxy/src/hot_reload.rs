@@ -6,7 +6,8 @@ use companion_core::fs_safe::{inspect_file_stamp, read_verified_bytes_for_stamp}
 use companion_core::{
     AuthStore, CODEX_AUTH_FILENAME, CodexCredentials, Config, CoreError, FileStamp, FsError,
     GEMINI_AUTH_FILENAME, GeminiCredentials, MAX_AUTH_FILE_BYTES, MAX_CONFIG_FILE_BYTES,
-    RejectedReason, inspect_auth_file_stamp, read_verified_auth_bytes_for_stamp, validate_path,
+    OLLAMA_AUTH_FILENAME, OllamaCredentials, RejectedReason, inspect_auth_file_stamp,
+    read_verified_auth_bytes_for_stamp, validate_path,
 };
 use companion_providers::{CodexAuth, CodexQuotaPublisher};
 
@@ -230,6 +231,7 @@ struct HotReloadInner {
     config_state: WatchedFileState<Config>,
     auth_state: Option<WatchedFileState<Option<GeminiCredentials>>>,
     codex_auth_state: Option<WatchedFileState<Option<CodexCredentials>>>,
+    ollama_auth_state: Option<WatchedFileState<Option<OllamaCredentials>>>,
 }
 
 pub(crate) struct HotReloadProvider {
@@ -248,12 +250,14 @@ struct ReloadBaseline {
     config: WatchedFileBaseline<Config>,
     auth: Option<WatchedFileBaseline<Option<GeminiCredentials>>>,
     codex_auth: Option<WatchedFileBaseline<Option<CodexCredentials>>>,
+    ollama_auth: Option<WatchedFileBaseline<Option<OllamaCredentials>>>,
 }
 
 struct CombinedReloadOutcome {
     config_outcome: FileEvalOutcome<Config>,
     auth_outcome: Option<FileEvalOutcome<Option<GeminiCredentials>>>,
     codex_auth_outcome: Option<FileEvalOutcome<Option<CodexCredentials>>>,
+    ollama_auth_outcome: Option<FileEvalOutcome<Option<OllamaCredentials>>>,
     new_active: Option<ActiveProvider>,
 }
 
@@ -266,6 +270,7 @@ impl HotReloadProvider {
         initial_config: Config,
         initial_gemini_creds: Option<GeminiCredentials>,
         initial_codex_creds: Option<CodexCredentials>,
+        initial_ollama_creds: Option<OllamaCredentials>,
         active: ActiveProvider,
         env_fallback: bool,
         codex_quota_publisher: Option<CodexQuotaPublisher>,
@@ -286,7 +291,7 @@ impl HotReloadProvider {
                 .flatten();
 
         let auth_dir = auth_store.auth_dir().map(Path::to_path_buf);
-        let (auth_state, codex_auth_state) = if let Some(ref dir) = auth_dir {
+        let (auth_state, codex_auth_state, ollama_auth_state) = if let Some(ref dir) = auth_dir {
             validate_path(dir)?;
             let auth_stamp = inspect_auth_file_stamp(dir, GEMINI_AUTH_FILENAME);
             if let FileStamp::Rejected(reason) = auth_stamp {
@@ -318,6 +323,23 @@ impl HotReloadProvider {
                     .ok()
                     .flatten();
 
+            let ollama_stamp = inspect_auth_file_stamp(dir, OLLAMA_AUTH_FILENAME);
+            if let FileStamp::Rejected(reason) = ollama_stamp {
+                let ollama_path = dir.join(OLLAMA_AUTH_FILENAME);
+                return Err(match reason {
+                    RejectedReason::Symlink => {
+                        FsError::SymlinkRejected { path: ollama_path }.into()
+                    }
+                    RejectedReason::NotRegularFile => {
+                        FsError::NotRegularFile { path: ollama_path }.into()
+                    }
+                });
+            }
+            let ollama_raw_bytes =
+                read_verified_auth_bytes_for_stamp(dir, OLLAMA_AUTH_FILENAME, &ollama_stamp)
+                    .ok()
+                    .flatten();
+
             (
                 Some(WatchedFileState::new(
                     initial_gemini_creds,
@@ -329,9 +351,14 @@ impl HotReloadProvider {
                     codex_stamp,
                     codex_raw_bytes,
                 )),
+                Some(WatchedFileState::new(
+                    initial_ollama_creds,
+                    ollama_stamp,
+                    ollama_raw_bytes,
+                )),
             )
         } else {
-            (None, None)
+            (None, None, None)
         };
 
         Ok(Self {
@@ -346,40 +373,45 @@ impl HotReloadProvider {
                 config_state: WatchedFileState::new(initial_config, config_stamp, config_raw_bytes),
                 auth_state,
                 codex_auth_state,
+                ollama_auth_state,
             }),
             reload_lock: tokio::sync::Mutex::new(()),
         })
     }
 
     pub(crate) async fn active_provider(&self) -> ActiveProvider {
-        // Immediate off-thread stat of config.json + sibling auth/{gemini,codex}.json in one
-        // blocking call so config or credential changes are observed instantaneously without
+        // Immediate off-thread stat of config.json + sibling auth/{gemini,codex,ollama}.json in
+        // one blocking call so config or credential changes are observed instantaneously without
         // holding locks.
         let stat_config_path = self.config_path.clone();
         let stat_auth_dir = self.auth_dir.clone();
-        let (cfg_stamp, auth_stamp, codex_stamp) = match tokio::task::spawn_blocking(move || {
-            let cfg = inspect_file_stamp(&stat_config_path);
-            let auth = stat_auth_dir
-                .as_deref()
-                .map(|dir| inspect_auth_file_stamp(dir, GEMINI_AUTH_FILENAME));
-            let codex = stat_auth_dir
-                .as_deref()
-                .map(|dir| inspect_auth_file_stamp(dir, CODEX_AUTH_FILENAME));
-            (cfg, auth, codex)
-        })
-        .await
-        {
-            Ok(stamps) => stamps,
-            Err(err) => {
-                tracing::warn!(
-                    error = %err,
-                    "hot-reload stat task failed; retaining previous configuration"
-                );
-                return self.current_active();
-            }
-        };
+        let (cfg_stamp, auth_stamp, codex_stamp, ollama_stamp) =
+            match tokio::task::spawn_blocking(move || {
+                let cfg = inspect_file_stamp(&stat_config_path);
+                let auth = stat_auth_dir
+                    .as_deref()
+                    .map(|dir| inspect_auth_file_stamp(dir, GEMINI_AUTH_FILENAME));
+                let codex = stat_auth_dir
+                    .as_deref()
+                    .map(|dir| inspect_auth_file_stamp(dir, CODEX_AUTH_FILENAME));
+                let ollama = stat_auth_dir
+                    .as_deref()
+                    .map(|dir| inspect_auth_file_stamp(dir, OLLAMA_AUTH_FILENAME));
+                (cfg, auth, codex, ollama)
+            })
+            .await
+            {
+                Ok(stamps) => stamps,
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "hot-reload stat task failed; retaining previous configuration"
+                    );
+                    return self.current_active();
+                }
+            };
 
-        let (cfg_dec, auth_dec, codex_dec) = {
+        let (cfg_dec, auth_dec, codex_dec, ollama_dec) = {
             let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
             let cfg_dec = guard.config_state.fast_check(&cfg_stamp);
             let auth_dec = match (&guard.auth_state, &auth_stamp) {
@@ -390,18 +422,24 @@ impl HotReloadProvider {
                 (Some(st), Some(stamp)) => st.fast_check(stamp),
                 _ => FileFastDecision::Cached,
             };
+            let ollama_dec = match (&guard.ollama_auth_state, &ollama_stamp) {
+                (Some(st), Some(stamp)) => st.fast_check(stamp),
+                _ => FileFastDecision::Cached,
+            };
             if cfg_dec == FileFastDecision::Cached
                 && auth_dec == FileFastDecision::Cached
                 && codex_dec == FileFastDecision::Cached
+                && ollama_dec == FileFastDecision::Cached
             {
                 return guard.active.clone();
             }
-            (cfg_dec, auth_dec, codex_dec)
+            (cfg_dec, auth_dec, codex_dec, ollama_dec)
         };
 
         if cfg_dec != FileFastDecision::NeedsReload
             && auth_dec != FileFastDecision::NeedsReload
             && codex_dec != FileFastDecision::NeedsReload
+            && ollama_dec != FileFastDecision::NeedsReload
         {
             let verify_cfg = matches!(cfg_dec, FileFastDecision::VerifySameStampBytes { .. })
                 .then(|| (self.config_path.clone(), cfg_stamp.clone()));
@@ -410,6 +448,9 @@ impl HotReloadProvider {
                 .flatten();
             let verify_codex = matches!(codex_dec, FileFastDecision::VerifySameStampBytes { .. })
                 .then(|| self.auth_dir.clone().zip(codex_stamp.clone()))
+                .flatten();
+            let verify_ollama = matches!(ollama_dec, FileFastDecision::VerifySameStampBytes { .. })
+                .then(|| self.auth_dir.clone().zip(ollama_stamp.clone()))
                 .flatten();
 
             let verify_res = tokio::task::spawn_blocking(move || {
@@ -422,12 +463,15 @@ impl HotReloadProvider {
                 let codex_bytes = verify_codex.map(|(dir, stamp)| {
                     read_verified_auth_bytes_for_stamp(&dir, CODEX_AUTH_FILENAME, &stamp)
                 });
-                (cfg_bytes, auth_bytes, codex_bytes)
+                let ollama_bytes = verify_ollama.map(|(dir, stamp)| {
+                    read_verified_auth_bytes_for_stamp(&dir, OLLAMA_AUTH_FILENAME, &stamp)
+                });
+                (cfg_bytes, auth_bytes, codex_bytes, ollama_bytes)
             })
             .await;
 
             match verify_res {
-                Ok((cfg_bytes_opt, auth_bytes_opt, codex_bytes_opt)) => {
+                Ok((cfg_bytes_opt, auth_bytes_opt, codex_bytes_opt, ollama_bytes_opt)) => {
                     let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
                     let cfg_ok = match (cfg_dec, cfg_bytes_opt) {
                         (FileFastDecision::Cached, _) => true,
@@ -466,7 +510,22 @@ impl HotReloadProvider {
                         ) => st.matches_cached_bytes(stamp, &bytes, match_failed_bytes),
                         _ => false,
                     };
-                    if cfg_ok && auth_ok && codex_ok {
+                    let ollama_ok = match (
+                        ollama_dec,
+                        ollama_bytes_opt,
+                        &guard.ollama_auth_state,
+                        &ollama_stamp,
+                    ) {
+                        (FileFastDecision::Cached, _, _, _) => true,
+                        (
+                            FileFastDecision::VerifySameStampBytes { match_failed_bytes },
+                            Some(Ok(Some(bytes))),
+                            Some(st),
+                            Some(stamp),
+                        ) => st.matches_cached_bytes(stamp, &bytes, match_failed_bytes),
+                        _ => false,
+                    };
+                    if cfg_ok && auth_ok && codex_ok && ollama_ok {
                         return guard.active.clone();
                     }
                 }
@@ -532,6 +591,10 @@ impl HotReloadProvider {
                 .codex_auth_state
                 .as_ref()
                 .map(WatchedFileState::snapshot_baseline),
+            ollama_auth: guard
+                .ollama_auth_state
+                .as_ref()
+                .map(WatchedFileState::snapshot_baseline),
         }
     }
 
@@ -547,6 +610,11 @@ impl HotReloadProvider {
             (&mut guard.codex_auth_state, outcome.codex_auth_outcome)
         {
             codex_state.apply_outcome(codex_outcome);
+        }
+        if let (Some(ollama_state), Some(ollama_outcome)) =
+            (&mut guard.ollama_auth_state, outcome.ollama_auth_outcome)
+        {
+            ollama_state.apply_outcome(ollama_outcome);
         }
         if let Some(new_active) = outcome.new_active {
             guard.active = new_active;
@@ -766,6 +834,23 @@ fn evaluate_reload(
         _ => None,
     };
 
+    let mut ollama_auth_outcome = match (auth_dir.as_deref(), baseline.ollama_auth.as_ref()) {
+        (Some(dir), Some(ollama_baseline)) => {
+            let ollama_path = dir.join(OLLAMA_AUTH_FILENAME);
+            let ollama_stamp = inspect_auth_file_stamp(dir, OLLAMA_AUTH_FILENAME);
+            Some(evaluate_file(
+                "auth/ollama.json",
+                MAX_AUTH_FILE_BYTES,
+                ollama_baseline,
+                ollama_stamp,
+                |stamp| read_verified_auth_bytes_for_stamp(dir, OLLAMA_AUTH_FILENAME, stamp),
+                || None,
+                |bytes| OllamaCredentials::from_json_bytes(bytes, &ollama_path),
+            ))
+        }
+        _ => None,
+    };
+
     let cfg_changed = config_outcome.changed_value();
     let auth_changed = auth_outcome
         .as_ref()
@@ -773,8 +858,11 @@ fn evaluate_reload(
     let codex_changed = codex_auth_outcome
         .as_ref()
         .is_some_and(FileEvalOutcome::changed_value);
+    let ollama_changed = ollama_auth_outcome
+        .as_ref()
+        .is_some_and(FileEvalOutcome::changed_value);
 
-    let new_active = if cfg_changed || auth_changed || codex_changed {
+    let new_active = if cfg_changed || auth_changed || codex_changed || ollama_changed {
         let effective_config = config_outcome.effective_value(&baseline.config.value);
         let fallback_memory_creds;
         let effective_creds: &Option<GeminiCredentials> =
@@ -798,12 +886,25 @@ fn evaluate_reload(
                     &fallback_memory_codex
                 }
             };
+        let fallback_memory_ollama;
+        let effective_ollama_creds: &Option<OllamaCredentials> =
+            match (ollama_auth_outcome.as_ref(), baseline.ollama_auth.as_ref()) {
+                (Some(outcome), Some(ollama_baseline)) => {
+                    outcome.effective_value(&ollama_baseline.value)
+                }
+                _ => {
+                    fallback_memory_ollama = auth_store.load_ollama().ok().flatten();
+                    &fallback_memory_ollama
+                }
+            };
 
         match build_active_provider(
             effective_config,
             effective_creds.as_ref().map(|c| &c.api_key),
             effective_codex_creds.is_some(),
             &codex_auth,
+            effective_ollama_creds.as_ref(),
+            ollama_changed || baseline.ollama_auth.is_none(),
             env_fallback,
             codex_quota_publisher,
             Some(&baseline.active),
@@ -824,6 +925,10 @@ fn evaluate_reload(
                     codex_auth_outcome =
                         codex_auth_outcome.map(FileEvalOutcome::into_failed_after_rebuild_error);
                 }
+                if ollama_changed {
+                    ollama_auth_outcome =
+                        ollama_auth_outcome.map(FileEvalOutcome::into_failed_after_rebuild_error);
+                }
                 None
             }
         }
@@ -835,6 +940,7 @@ fn evaluate_reload(
         config_outcome,
         auth_outcome,
         codex_auth_outcome,
+        ollama_auth_outcome,
         new_active,
     }
 }

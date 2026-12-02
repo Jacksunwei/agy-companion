@@ -1,8 +1,13 @@
+use std::collections::HashSet;
+
 use axum::Json;
 use axum::extract::{Query, State};
 use axum::response::{IntoResponse, Response};
-use companion_core::HealthResponse;
-use companion_providers::{curated_gemini_models, filter_and_order_models};
+use companion_core::{
+    FALLBACK_OLLAMA_CONTEXT_WINDOW, FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS, HealthResponse,
+    OllamaThinkingSupport, find_curated_ollama_model, is_ollama_model,
+};
+use companion_providers::{GeminiModelInfo, curated_gemini_models, filter_and_order_models};
 use http::{HeaderMap, StatusCode};
 use serde::Deserialize;
 
@@ -48,7 +53,7 @@ pub(super) async fn list_models_handler(
         Err(msg) => return json_error_response(StatusCode::BAD_REQUEST, msg),
     };
 
-    let catalog = match active.provider.list_models(api_key_override).await {
+    let mut catalog = match active.provider.list_models(api_key_override).await {
         Ok(list) => {
             let ordered = filter_and_order_models(list.models, Some(&active.default_model));
             if ordered.models.is_empty() {
@@ -65,6 +70,57 @@ pub(super) async fn list_models_handler(
             curated_gemini_models(Some(&active.default_model))
         }
     };
+
+    if active.ollama_authenticated && !active.ollama_enabled_models.is_empty() {
+        let mut seen: HashSet<String> = catalog.models.iter().map(|m| m.name.clone()).collect();
+        let mut ordered_ollama: Vec<&str> = Vec::with_capacity(active.ollama_enabled_models.len());
+        let trimmed_default = active.ollama_default_model.trim();
+        if !trimmed_default.is_empty()
+            && active
+                .ollama_enabled_models
+                .iter()
+                .any(|m| m.trim() == trimmed_default)
+        {
+            ordered_ollama.push(trimmed_default);
+        }
+        for model in &active.ollama_enabled_models {
+            let trimmed = model.trim();
+            if !trimmed.is_empty() && !ordered_ollama.contains(&trimmed) {
+                ordered_ollama.push(trimmed);
+            }
+        }
+        for id in ordered_ollama {
+            if !is_ollama_model(id) {
+                continue;
+            }
+            let name = format!("models/{id}");
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let info = if let Some(curated) = find_curated_ollama_model(id) {
+                GeminiModelInfo {
+                    name,
+                    display_name: Some(curated.display_name.to_string()),
+                    description: None,
+                    input_token_limit: Some(curated.context_window),
+                    output_token_limit: Some(curated.max_output_tokens),
+                    supported_generation_methods: vec!["generateContent".to_string()],
+                    thinking: Some(curated.thinking != OllamaThinkingSupport::None),
+                }
+            } else {
+                GeminiModelInfo {
+                    name,
+                    display_name: Some(id.to_string()),
+                    description: None,
+                    input_token_limit: Some(FALLBACK_OLLAMA_CONTEXT_WINDOW),
+                    output_token_limit: Some(FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS),
+                    supported_generation_methods: vec!["generateContent".to_string()],
+                    thinking: Some(false),
+                }
+            };
+            catalog.models.push(info);
+        }
+    }
 
     Json(catalog).into_response()
 }

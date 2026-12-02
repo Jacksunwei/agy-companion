@@ -1,13 +1,14 @@
 use std::collections::{HashMap, HashSet};
 
 use companion_core::{
-    CURATED_CODEX_MODELS, is_codex_model, is_supported_gemini_model, model_capability_sort_key,
+    CURATED_CODEX_MODELS, CURATED_OLLAMA_MODELS, is_codex_model, is_ollama_model,
+    is_supported_gemini_model, model_capability_sort_key,
 };
 use serde_json::{Map, Value};
 
-// Dedicated custom placeholder enum range in Antigravity (MODEL_PLACEHOLDER_M334..=M365).
+// Dedicated custom placeholder enum range in Antigravity (MODEL_PLACEHOLDER_M334..=M399).
 const PLACEHOLDER_ENUM_START: u32 = 334;
-const PLACEHOLDER_ENUM_END: u32 = 365;
+const PLACEHOLDER_ENUM_END: u32 = 399;
 const PLACEHOLDER_ENUM_COUNT: u32 = PLACEHOLDER_ENUM_END - PLACEHOLDER_ENUM_START + 1;
 
 #[derive(Debug, Clone, Copy)]
@@ -71,9 +72,10 @@ const XHIGH_GEMINI_LEVELS: &[ThinkingVariant] = &[
     },
 ];
 
-// Canonical collision-free preferred offsets for all 31 curated variants:
+// Canonical collision-free preferred offsets for all 43 curated slots:
 // - Gemini (0..=16 -> M334..=M350, 17 slots): unchanged so persisted Gemini enum bindings never shift.
-// - Codex  (17..=30 -> M351..=M364, 14 slots): fits alongside all 5 Gemini models (31/32 slots, M365 spare).
+// - Codex  (17..=30 -> M351..=M364, 14 slots): unchanged so persisted Codex enum bindings never shift.
+// - Ollama (31..=42 -> M365..=M376, 12 slots): 1-variant slots leaving M377..=M399 dynamic headroom.
 // Allocated in fixed canonical order independent of `default_model` so changing the default
 // model never shifts persisted chat model enum bindings.
 const CURATED_SLOT_TABLE: &[(&str, u32)] = &[
@@ -110,6 +112,19 @@ const CURATED_SLOT_TABLE: &[(&str, u32)] = &[
     ("gpt-6-luna-low", 28),
     ("gpt-6-luna-medium", 29),
     ("gpt-6-luna-high", 30),
+    // Ollama Cloud curated range (31..=42 -> M365..=M376, 1-variant per model)
+    ("kimi-k3.1-pro", 31),
+    ("glm-5.3", 32),
+    ("deepseek-v4-pro:0813", 33),
+    ("hy4", 34),
+    ("muse-spark-open", 35),
+    ("mimo-v2.6-pro", 36),
+    ("mistral-large-4", 37),
+    ("deepseek-v4.1-flash:1017", 38),
+    ("glm-5.3-flash", 39),
+    ("minimax-m3.1-flash", 40),
+    ("gemma4:31b", 41),
+    ("gpt-oss:120b", 42),
 ];
 
 pub(super) fn variants_for_model(model_id: &str) -> &'static [ThinkingVariant] {
@@ -126,6 +141,14 @@ pub(super) fn codex_model_sort_key(model_id: &str) -> (usize, &str) {
         .iter()
         .position(|m| m.id == model_id)
         .unwrap_or(CURATED_CODEX_MODELS.len());
+    (tier, model_id)
+}
+
+pub(super) fn ollama_model_sort_key(model_id: &str) -> (usize, &str) {
+    let tier = CURATED_OLLAMA_MODELS
+        .iter()
+        .position(|m| m.id == model_id)
+        .unwrap_or(CURATED_OLLAMA_MODELS.len());
     (tier, model_id)
 }
 
@@ -159,18 +182,20 @@ pub(super) fn available_placeholder_slots(used_enums: &HashSet<String>) -> usize
     (PLACEHOLDER_ENUM_COUNT as usize).saturating_sub(used_in_range)
 }
 
-/// Selects Gemini and OpenAI Codex models that fit within `available_slots`.
+/// Selects Gemini, OpenAI Codex, and Ollama models that fit within `available_slots`.
 ///
 /// Under slot pressure, each active provider's `default_model` (if present in its enabled list)
-/// is reserved first, followed by remaining Gemini models in capability order and remaining
-/// Codex models in curated order. Selected models are returned in deterministic picker order.
-pub(super) fn select_multi_provider_models_for_available_slots(
+/// is reserved first, followed by remaining Gemini, Codex, and Ollama models in capability order.
+/// Selected models are returned in deterministic picker order.
+pub(super) fn select_all_provider_models_for_available_slots(
     gemini_models: &[String],
     gemini_default_model: &str,
     codex_models: &[String],
     codex_default_model: &str,
+    ollama_models: &[String],
+    ollama_default_model: &str,
     available_slots: usize,
-) -> (Vec<String>, Vec<String>) {
+) -> (Vec<String>, Vec<String>, Vec<String>) {
     let mut seen_gemini: HashSet<String> = HashSet::new();
     let mut gemini_candidates: Vec<String> = Vec::new();
     for raw in gemini_models {
@@ -194,8 +219,22 @@ pub(super) fn select_multi_provider_models_for_available_slots(
         }
     }
 
-    if gemini_candidates.is_empty() && codex_candidates.is_empty() {
-        return (Vec::new(), Vec::new());
+    let mut seen_ollama: HashSet<String> = HashSet::new();
+    let mut ollama_candidates: Vec<String> = Vec::new();
+    for raw in ollama_models {
+        let norm = normalize_model_id(raw);
+        if !norm.is_empty()
+            && !is_supported_gemini_model(&norm)
+            && !is_codex_model(&norm)
+            && is_ollama_model(&norm)
+            && seen_ollama.insert(norm.clone())
+        {
+            ollama_candidates.push(norm);
+        }
+    }
+
+    if gemini_candidates.is_empty() && codex_candidates.is_empty() && ollama_candidates.is_empty() {
+        return (Vec::new(), Vec::new(), Vec::new());
     }
 
     let gemini_default_norm = normalize_model_id(gemini_default_model);
@@ -210,13 +249,21 @@ pub(super) fn select_multi_provider_models_for_available_slots(
         .position(|m| m == &codex_default_norm)
         .map(|pos| codex_candidates.remove(pos));
 
+    let ollama_default_norm = normalize_model_id(ollama_default_model);
+    let valid_ollama_default = ollama_candidates
+        .iter()
+        .position(|m| m == &ollama_default_norm)
+        .map(|pos| ollama_candidates.remove(pos));
+
     gemini_candidates
         .sort_by(|a, b| model_capability_sort_key(a).cmp(&model_capability_sort_key(b)));
     codex_candidates.sort_by(|a, b| codex_model_sort_key(a).cmp(&codex_model_sort_key(b)));
+    ollama_candidates.sort_by(|a, b| ollama_model_sort_key(a).cmp(&ollama_model_sort_key(b)));
 
     let mut remaining_slots = available_slots;
     let mut selected_gemini: Vec<String> = Vec::new();
     let mut selected_codex: Vec<String> = Vec::new();
+    let mut selected_ollama: Vec<String> = Vec::new();
 
     if let Some(def) = valid_gemini_default {
         let needed = variants_for_model(&def).len();
@@ -232,6 +279,13 @@ pub(super) fn select_multi_provider_models_for_available_slots(
             remaining_slots -= needed;
             selected_codex.push(def);
         }
+    }
+
+    if let Some(def) = valid_ollama_default
+        && remaining_slots >= 1
+    {
+        remaining_slots -= 1;
+        selected_ollama.push(def);
     }
 
     for raw_id in gemini_candidates {
@@ -258,9 +312,38 @@ pub(super) fn select_multi_provider_models_for_available_slots(
         selected_codex.push(raw_id);
     }
 
+    for raw_id in ollama_candidates {
+        if remaining_slots == 0 {
+            break;
+        }
+        remaining_slots -= 1;
+        selected_ollama.push(raw_id);
+    }
+
     selected_gemini.sort_by(|a, b| model_capability_sort_key(a).cmp(&model_capability_sort_key(b)));
     selected_codex.sort_by(|a, b| codex_model_sort_key(a).cmp(&codex_model_sort_key(b)));
-    (selected_gemini, selected_codex)
+    selected_ollama.sort_by(|a, b| ollama_model_sort_key(a).cmp(&ollama_model_sort_key(b)));
+    (selected_gemini, selected_codex, selected_ollama)
+}
+
+#[allow(dead_code)]
+pub(super) fn select_multi_provider_models_for_available_slots(
+    gemini_models: &[String],
+    gemini_default_model: &str,
+    codex_models: &[String],
+    codex_default_model: &str,
+    available_slots: usize,
+) -> (Vec<String>, Vec<String>) {
+    let (gemini, codex, _) = select_all_provider_models_for_available_slots(
+        gemini_models,
+        gemini_default_model,
+        codex_models,
+        codex_default_model,
+        &[],
+        "",
+        available_slots,
+    );
+    (gemini, codex)
 }
 
 fn fnv1a_64(bytes: &[u8]) -> u64 {
@@ -293,8 +376,12 @@ pub(super) fn assign_deterministic_placeholder_enums(
     let mut used = used_enums.clone();
     let mut needed: HashSet<String> = HashSet::new();
     for raw_id in selected_models {
-        for variant in variants_for_model(raw_id) {
-            needed.insert(format!("{raw_id}-{}", variant.suffix));
+        if is_ollama_model(raw_id) {
+            needed.insert(raw_id.clone());
+        } else {
+            for variant in variants_for_model(raw_id) {
+                needed.insert(format!("{raw_id}-{}", variant.suffix));
+            }
         }
     }
 
@@ -313,8 +400,15 @@ pub(super) fn assign_deterministic_placeholder_enums(
     let mut remaining_models: Vec<&String> = selected_models.iter().collect();
     remaining_models.sort();
     for raw_id in remaining_models {
-        for variant in variants_for_model(raw_id) {
-            let variant_key = format!("{raw_id}-{}", variant.suffix);
+        let keys: Vec<String> = if is_ollama_model(raw_id) {
+            vec![raw_id.clone()]
+        } else {
+            variants_for_model(raw_id)
+                .iter()
+                .map(|variant| format!("{raw_id}-{}", variant.suffix))
+                .collect()
+        };
+        for variant_key in keys {
             if needed.remove(&variant_key) {
                 let curated_count = CURATED_SLOT_TABLE.len() as u32;
                 let dynamic_span = PLACEHOLDER_ENUM_COUNT - curated_count;

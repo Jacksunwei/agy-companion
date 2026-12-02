@@ -6,8 +6,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use companion_core::fs_safe::{self, FsError};
 use companion_core::{
     AuthStore, CODEX_AUTH_FILENAME, CODEX_REFRESH_LOCK_FILENAME, Config, DEFAULT_LISTEN_PORT,
-    FileAuthStore, GEMINI_AUTH_FILENAME, InstallChannel, MAX_AUTH_FILE_BYTES, PROTOCOL_VERSION,
-    ProxyHealthSummary, SemVer, auth_dir_for_config_path, is_placeholder_api_key,
+    FileAuthStore, GEMINI_AUTH_FILENAME, InstallChannel, MAX_AUTH_FILE_BYTES, OLLAMA_AUTH_FILENAME,
+    PROTOCOL_VERSION, ProxyHealthSummary, SemVer, auth_dir_for_config_path, is_placeholder_api_key,
     load_update_state, sanitize_base_url, sanitize_check_error, update_state_path,
 };
 use companion_providers::LoopbackProxyClient;
@@ -428,6 +428,7 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
 
     let mut has_stored_gemini_key = false;
     let mut has_valid_codex_auth = false;
+    let mut has_valid_ollama_auth = false;
     match resolved_config_path.as_deref() {
         None => {
             checks.push(DoctorCheck {
@@ -444,6 +445,12 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
             });
             checks.push(DoctorCheck {
                 name: "auth_codex".to_string(),
+                status: CheckStatus::Skip,
+                critical: true,
+                message: "skipped because config path is invalid".to_string(),
+            });
+            checks.push(DoctorCheck {
+                name: "auth_ollama".to_string(),
                 status: CheckStatus::Skip,
                 critical: true,
                 message: "skipped because config path is invalid".to_string(),
@@ -466,6 +473,12 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                 });
                 checks.push(DoctorCheck {
                     name: "auth_codex".to_string(),
+                    status: CheckStatus::Fail,
+                    critical: true,
+                    message: msg.clone(),
+                });
+                checks.push(DoctorCheck {
+                    name: "auth_ollama".to_string(),
                     status: CheckStatus::Fail,
                     critical: true,
                     message: msg,
@@ -492,6 +505,12 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                         critical: true,
                         message: "OpenAI Codex credentials file not present".to_string(),
                     });
+                    checks.push(DoctorCheck {
+                        name: "auth_ollama".to_string(),
+                        status: CheckStatus::Pass,
+                        critical: true,
+                        message: "Ollama credentials file not present".to_string(),
+                    });
                 }
                 Err(FsError::SymlinkRejected { .. }) => {
                     checks.push(DoctorCheck {
@@ -515,6 +534,13 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                             "refused to load OpenAI Codex credentials from symlinked auth directory"
                                 .to_string(),
                     });
+                    checks.push(DoctorCheck {
+                        name: "auth_ollama".to_string(),
+                        status: CheckStatus::Fail,
+                        critical: true,
+                        message: "refused to load Ollama credentials from symlinked auth directory"
+                            .to_string(),
+                    });
                 }
                 Err(FsError::NotDirectory { .. }) => {
                     checks.push(DoctorCheck {
@@ -534,6 +560,12 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                         status: CheckStatus::Fail,
                         critical: true,
                         message: "refused to load OpenAI Codex credentials because auth path is not a directory".to_string(),
+                    });
+                    checks.push(DoctorCheck {
+                        name: "auth_ollama".to_string(),
+                        status: CheckStatus::Fail,
+                        critical: true,
+                        message: "refused to load Ollama credentials because auth path is not a directory".to_string(),
                     });
                 }
                 Err(FsError::Io { source, .. }) => {
@@ -558,6 +590,12 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                         critical: true,
                         message: "auth directory metadata unreadable".to_string(),
                     });
+                    checks.push(DoctorCheck {
+                        name: "auth_ollama".to_string(),
+                        status: CheckStatus::Fail,
+                        critical: true,
+                        message: "auth directory metadata unreadable".to_string(),
+                    });
                 }
                 Err(err) => {
                     let msg = err.to_string();
@@ -575,6 +613,12 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                     });
                     checks.push(DoctorCheck {
                         name: "auth_codex".to_string(),
+                        status: CheckStatus::Fail,
+                        critical: true,
+                        message: msg.clone(),
+                    });
+                    checks.push(DoctorCheck {
+                        name: "auth_ollama".to_string(),
                         status: CheckStatus::Fail,
                         critical: true,
                         message: msg,
@@ -606,6 +650,8 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                         CODEX_REFRESH_LOCK_FILENAME,
                         "auth/.codex-refresh.lock",
                     );
+                    let ollama_insp =
+                        inspect_auth_file(&auth_dir, OLLAMA_AUTH_FILENAME, "auth/ollama.json");
 
                     #[cfg(unix)]
                     let mut ok_parts: Vec<String> =
@@ -615,6 +661,7 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                         ("auth/gemini.json", &gemini_insp),
                         ("auth/codex.json", &codex_insp),
                         ("auth/.codex-refresh.lock", &lock_insp),
+                        ("auth/ollama.json", &ollama_insp),
                     ] {
                         match insp {
                             AuthFileInspection::Missing => {}
@@ -792,6 +839,61 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                             }
                         }
                     }
+
+                    // Ollama credentials check
+                    match ollama_insp {
+                        AuthFileInspection::Missing => {
+                            checks.push(DoctorCheck {
+                                name: "auth_ollama".to_string(),
+                                status: CheckStatus::Pass,
+                                critical: true,
+                                message: "Ollama credentials file not present".to_string(),
+                            });
+                        }
+                        AuthFileInspection::Rejected { file_err, .. } => {
+                            checks.push(DoctorCheck {
+                                name: "auth_ollama".to_string(),
+                                status: CheckStatus::Fail,
+                                critical: true,
+                                message: file_err,
+                            });
+                        }
+                        AuthFileInspection::Present { .. } => {
+                            match FileAuthStore::for_config_path(config_path)
+                                .and_then(|store| store.load_ollama())
+                            {
+                                Ok(Some(_)) => {
+                                    has_valid_ollama_auth = true;
+                                    checks.push(DoctorCheck {
+                                        name: "auth_ollama".to_string(),
+                                        status: CheckStatus::Pass,
+                                        critical: true,
+                                        message:
+                                            "Ollama credentials valid (stored in auth/ollama.json)"
+                                                .to_string(),
+                                    });
+                                }
+                                Ok(None) => {
+                                    checks.push(DoctorCheck {
+                                        name: "auth_ollama".to_string(),
+                                        status: CheckStatus::Pass,
+                                        critical: true,
+                                        message:
+                                            "Ollama credentials file contains no active API key"
+                                                .to_string(),
+                                    });
+                                }
+                                Err(err) => {
+                                    checks.push(DoctorCheck {
+                                        name: "auth_ollama".to_string(),
+                                        status: CheckStatus::Fail,
+                                        critical: true,
+                                        message: err.to_string(),
+                                    });
+                                }
+                            }
+                        }
+                    }
                 }
             },
         },
@@ -867,6 +969,13 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
     let has_gemini_configured =
         has_stored_gemini_key || matches!(env.gemini_api_key, EnvKeyState::Set);
     let has_codex_configured = has_valid_codex_auth;
+    let has_ollama_configured = has_valid_ollama_auth;
+    let alt_provider_summary = match (has_codex_configured, has_ollama_configured) {
+        (true, true) => Some("OpenAI Codex in auth/codex.json and Ollama in auth/ollama.json"),
+        (true, false) => Some("OpenAI Codex is configured in auth/codex.json"),
+        (false, true) => Some("Ollama is configured in auth/ollama.json"),
+        (false, false) => None,
+    };
     let (api_key_status, api_key_message) = match env.gemini_api_key {
         EnvKeyState::Set => (CheckStatus::Pass, "GEMINI_API_KEY is set".to_string()),
         EnvKeyState::SetInvalidUtf8 => (
@@ -878,10 +987,12 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
             "GEMINI_API_KEY is set to the local proxy placeholder (using API key saved in auth/gemini.json)"
                 .to_string(),
         ),
-        EnvKeyState::Placeholder if has_codex_configured => (
+        EnvKeyState::Placeholder if alt_provider_summary.is_some() => (
             CheckStatus::Info,
-            "GEMINI_API_KEY is set to the local proxy placeholder (OpenAI Codex is configured in auth/codex.json)"
-                .to_string(),
+            format!(
+                "GEMINI_API_KEY is set to the local proxy placeholder ({})",
+                alt_provider_summary.unwrap_or_default()
+            ),
         ),
         EnvKeyState::Placeholder => (
             CheckStatus::Warn,
@@ -892,9 +1003,12 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
             CheckStatus::Pass,
             "GEMINI_API_KEY is unset (using API key saved in auth/gemini.json)".to_string(),
         ),
-        EnvKeyState::Unset if has_codex_configured => (
+        EnvKeyState::Unset if alt_provider_summary.is_some() => (
             CheckStatus::Info,
-            "GEMINI_API_KEY is unset (OpenAI Codex is configured in auth/codex.json)".to_string(),
+            format!(
+                "GEMINI_API_KEY is unset ({})",
+                alt_provider_summary.unwrap_or_default()
+            ),
         ),
         EnvKeyState::Unset => (
             CheckStatus::Warn,
@@ -908,26 +1022,28 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
         message: api_key_message,
     });
 
-    let (provider_auth_status, provider_auth_message) =
-        match (has_gemini_configured, has_codex_configured) {
-            (true, true) => (
-                CheckStatus::Pass,
-                "configured providers: Google AI Studio (Gemini), OpenAI Codex".to_string(),
-            ),
-            (true, false) => (
-                CheckStatus::Pass,
-                "configured providers: Google AI Studio (Gemini)".to_string(),
-            ),
-            (false, true) => (
-                CheckStatus::Pass,
-                "configured providers: OpenAI Codex".to_string(),
-            ),
-            (false, false) => (
-                CheckStatus::Warn,
-                "no active provider credentials configured (configure Google AI Studio or sign in with OpenAI Codex in Antigravity Companion)"
-                    .to_string(),
-            ),
-        };
+    let mut active_providers = Vec::with_capacity(3);
+    if has_gemini_configured {
+        active_providers.push("Google AI Studio (Gemini)");
+    }
+    if has_codex_configured {
+        active_providers.push("OpenAI Codex");
+    }
+    if has_ollama_configured {
+        active_providers.push("Ollama");
+    }
+    let (provider_auth_status, provider_auth_message) = if active_providers.is_empty() {
+        (
+            CheckStatus::Warn,
+            "no active provider credentials configured (configure Google AI Studio, sign in with OpenAI Codex, or add an Ollama API key in Antigravity Companion)"
+                .to_string(),
+        )
+    } else {
+        (
+            CheckStatus::Pass,
+            format!("configured providers: {}", active_providers.join(", ")),
+        )
+    };
     checks.push(DoctorCheck {
         name: "provider_auth".to_string(),
         status: provider_auth_status,
@@ -2557,6 +2673,241 @@ mod tests {
                 );
             }
             assert_eq!(fs::read_to_string(&victim).unwrap(), "keep-victim");
+        }
+
+        handle.abort();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn doctor_checks_ollama_auth_valid_multi_provider_corrupt_oversized_and_unix_guards() {
+        use super::current_utc_epoch_ms;
+        use companion_core::{
+            AUTH_SCHEMA_VERSION, CodexAuthMode, CodexCredentials, GeminiCredentials,
+            OLLAMA_AUTH_FILENAME, OllamaCredentials, SecretString,
+        };
+
+        let (port, handle) = spawn_mock_health_router(healthy_router()).await;
+        let temp = TempDir::new().expect("tempdir");
+
+        // 1. Ollama-only valid auth -> ok == true, auth_ollama == Pass, provider_auth == Pass,
+        //    env_gemini_api_key == Info, zero raw key leak.
+        let ollama_cfg = temp.path().join("ollama_only").join("config.json");
+        Config::default().save_secure(&ollama_cfg).unwrap();
+        let store = FileAuthStore::for_config_path(&ollama_cfg).unwrap();
+        store
+            .save_ollama(&OllamaCredentials::new(SecretString::new(
+                "ollama_doctor_secret_key_123",
+            )))
+            .unwrap();
+        let rep_ollama = run_doctor(
+            DoctorOptions {
+                config_override: Some(ollama_cfg.clone()),
+                port_override: Some(port),
+                ..DoctorOptions::default()
+            },
+            DoctorEnv::from_raw_values(None, None),
+        )
+        .await
+        .unwrap();
+        assert!(rep_ollama.ok);
+        assert_eq!(
+            rep_ollama
+                .checks
+                .iter()
+                .find(|c| c.name == "auth_ollama")
+                .unwrap()
+                .status,
+            CheckStatus::Pass
+        );
+        let pa_ollama = rep_ollama
+            .checks
+            .iter()
+            .find(|c| c.name == "provider_auth")
+            .unwrap();
+        assert_eq!(pa_ollama.status, CheckStatus::Pass);
+        assert!(pa_ollama.message.contains("Ollama"));
+        assert_eq!(
+            rep_ollama
+                .checks
+                .iter()
+                .find(|c| c.name == "env_gemini_api_key")
+                .unwrap()
+                .status,
+            CheckStatus::Info
+        );
+        let json = format_doctor_json(&rep_ollama).unwrap();
+        let human = format_doctor_human(&rep_ollama);
+        assert!(!json.contains("ollama_doctor_secret_key_123"));
+        assert!(!human.contains("ollama_doctor_secret_key_123"));
+
+        // 2. All 3 providers (Gemini + Codex + Ollama) -> provider_auth lists all 3.
+        store
+            .save_gemini(&GeminiCredentials::new(
+                ApiKey::parse_strict("AIzaSyDocAllThreeKey11").unwrap(),
+            ))
+            .unwrap();
+        store
+            .save_codex(&CodexCredentials {
+                schema_version: AUTH_SCHEMA_VERSION,
+                auth_mode: CodexAuthMode::ChatGptOAuth,
+                access_token: SecretString::new("codex_tok_3"),
+                refresh_token: SecretString::new("codex_ref_3"),
+                id_token: None,
+                account_id: "acct_doc_3".to_string(),
+                expires_at_ms: current_utc_epoch_ms() + 3_600_000,
+                quota_binding: None,
+                plan_type: Some("pro".to_string()),
+                email_hint: None,
+                last_refresh_utc: "2026-11-26T22:00:00Z".to_string(),
+            })
+            .unwrap();
+        let rep_all = run_doctor(
+            DoctorOptions {
+                config_override: Some(ollama_cfg),
+                port_override: Some(port),
+                ..DoctorOptions::default()
+            },
+            DoctorEnv::from_raw_values(None, None),
+        )
+        .await
+        .unwrap();
+        assert!(rep_all.ok);
+        let pa_all = rep_all
+            .checks
+            .iter()
+            .find(|c| c.name == "provider_auth")
+            .unwrap();
+        assert_eq!(pa_all.status, CheckStatus::Pass);
+        assert!(
+            pa_all.message.contains("Gemini")
+                && pa_all.message.contains("OpenAI Codex")
+                && pa_all.message.contains("Ollama")
+        );
+
+        // 3. Corrupt and oversized auth/ollama.json -> ok == false, auth_ollama == Fail, zero secret leak.
+        for (case, bytes) in [
+            (
+                "corrupt",
+                br#"{"schema_version":1,"api_key":"ollama_never_leak_doc", broken"#.to_vec(),
+            ),
+            ("oversized", vec![b' '; (MAX_AUTH_FILE_BYTES as usize) + 1]),
+        ] {
+            let cfg = temp
+                .path()
+                .join(format!("ollama_{case}"))
+                .join("config.json");
+            Config::default().save_secure(&cfg).unwrap();
+            let adir = auth_dir_for_config_path(&cfg).unwrap();
+            fs::create_dir_all(&adir).unwrap();
+            let ofile = adir.join(OLLAMA_AUTH_FILENAME);
+            fs::write(&ofile, bytes).unwrap();
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&adir, fs::Permissions::from_mode(0o700)).unwrap();
+                fs::set_permissions(&ofile, fs::Permissions::from_mode(0o600)).unwrap();
+            }
+            let rep = run_doctor(
+                DoctorOptions {
+                    config_override: Some(cfg),
+                    port_override: Some(port),
+                    ..DoctorOptions::default()
+                },
+                DoctorEnv::from_raw_values(None, None),
+            )
+            .await
+            .unwrap();
+            assert!(!rep.ok, "{case}: doctor must fail");
+            assert_eq!(
+                rep.checks
+                    .iter()
+                    .find(|c| c.name == "auth_ollama")
+                    .unwrap()
+                    .status,
+                CheckStatus::Fail
+            );
+            assert!(
+                !format_doctor_json(&rep)
+                    .unwrap()
+                    .contains("ollama_never_leak_doc")
+            );
+        }
+
+        // 4. Unix 0644 permissions + symlink + dangling symlink on auth/ollama.json.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt, symlink};
+
+            let perm_cfg = temp.path().join("ollama_0644").join("config.json");
+            Config::default().save_secure(&perm_cfg).unwrap();
+            let perm_store = FileAuthStore::for_config_path(&perm_cfg).unwrap();
+            perm_store
+                .save_ollama(&OllamaCredentials::new(SecretString::new(
+                    "ollama_perm_key_0644",
+                )))
+                .unwrap();
+            fs::set_permissions(perm_store.ollama_path(), fs::Permissions::from_mode(0o644))
+                .unwrap();
+            let rep_perm = run_doctor(
+                DoctorOptions {
+                    config_override: Some(perm_cfg),
+                    port_override: Some(port),
+                    ..DoctorOptions::default()
+                },
+                DoctorEnv::from_raw_values(None, None),
+            )
+            .await
+            .unwrap();
+            assert!(!rep_perm.ok);
+            let perm_chk = rep_perm
+                .checks
+                .iter()
+                .find(|c| c.name == "auth_permissions")
+                .unwrap();
+            assert_eq!(perm_chk.status, CheckStatus::Fail);
+            assert!(perm_chk.message.contains("chmod 600"));
+
+            let victim = temp.path().join("ollama_victim.json");
+            fs::write(&victim, "keep-ollama-victim").unwrap();
+            for (case, target) in [
+                ("sym_ollama", victim.clone()),
+                ("dangling_ollama", temp.path().join("does-not-exist")),
+            ] {
+                let cfg = temp.path().join(case).join("config.json");
+                Config::default().save_secure(&cfg).unwrap();
+                let adir = auth_dir_for_config_path(&cfg).unwrap();
+                fs::create_dir_all(&adir).unwrap();
+                fs::set_permissions(&adir, fs::Permissions::from_mode(0o700)).unwrap();
+                symlink(&target, adir.join(OLLAMA_AUTH_FILENAME)).unwrap();
+                let rep = run_doctor(
+                    DoctorOptions {
+                        config_override: Some(cfg),
+                        port_override: Some(port),
+                        ..DoctorOptions::default()
+                    },
+                    DoctorEnv::from_raw_values(None, None),
+                )
+                .await
+                .unwrap();
+                assert!(!rep.ok, "{case}: doctor must fail");
+                assert_eq!(
+                    rep.checks
+                        .iter()
+                        .find(|c| c.name == "auth_permissions")
+                        .unwrap()
+                        .status,
+                    CheckStatus::Fail
+                );
+                assert_eq!(
+                    rep.checks
+                        .iter()
+                        .find(|c| c.name == "auth_ollama")
+                        .unwrap()
+                        .status,
+                    CheckStatus::Fail
+                );
+            }
+            assert_eq!(fs::read_to_string(&victim).unwrap(), "keep-ollama-victim");
         }
 
         handle.abort();

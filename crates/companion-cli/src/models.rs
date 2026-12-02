@@ -1,7 +1,7 @@
 use std::io::Write;
 use std::path::PathBuf;
 
-use companion_core::CURATED_GEMINI_MODELS;
+use companion_core::{AuthStore, CURATED_GEMINI_MODELS, FileAuthStore};
 use serde::{Deserialize, Serialize};
 
 use crate::{CliError, load_config_checked, resolve_cli_config_path};
@@ -30,11 +30,21 @@ pub fn build_custom_models_config(
     port: u16,
     default_model: &str,
 ) -> Result<ModelsConfigSnippet, CliError> {
+    build_custom_models_config_with_providers(port, default_model, &[], "")
+}
+
+pub fn build_custom_models_config_with_providers(
+    port: u16,
+    default_model: &str,
+    ollama_enabled_models: &[String],
+    ollama_default_model: &str,
+) -> Result<ModelsConfigSnippet, CliError> {
     if port == 0 {
         return Err(CliError::InvalidPort(0));
     }
 
-    let mut ordered_models: Vec<String> = Vec::with_capacity(CURATED_GEMINI_MODELS.len() + 1);
+    let mut ordered_models: Vec<String> =
+        Vec::with_capacity(CURATED_GEMINI_MODELS.len() + 1 + ollama_enabled_models.len());
     let trimmed_default = default_model.trim();
     if !trimmed_default.is_empty() {
         ordered_models.push(trimmed_default.to_string());
@@ -42,6 +52,26 @@ pub fn build_custom_models_config(
     for curated in CURATED_GEMINI_MODELS {
         if !ordered_models.iter().any(|existing| existing == curated.id) {
             ordered_models.push(curated.id.to_string());
+        }
+    }
+
+    if !ollama_enabled_models.is_empty() {
+        let trimmed_ollama_default = ollama_default_model.trim();
+        if !trimmed_ollama_default.is_empty()
+            && ollama_enabled_models
+                .iter()
+                .any(|m| m.trim() == trimmed_ollama_default)
+            && !ordered_models
+                .iter()
+                .any(|existing| existing == trimmed_ollama_default)
+        {
+            ordered_models.push(trimmed_ollama_default.to_string());
+        }
+        for model in ollama_enabled_models {
+            let trimmed = model.trim();
+            if !trimmed.is_empty() && !ordered_models.iter().any(|existing| existing == trimmed) {
+                ordered_models.push(trimmed.to_string());
+            }
         }
     }
 
@@ -90,7 +120,20 @@ pub fn run_models(
     let config_path = resolve_cli_config_path(config_override.as_deref())?;
     let config = load_config_checked(&config_path)?;
     let port = port_override.unwrap_or(config.proxy.port.get());
-    let snippet = build_custom_models_config(port, &config.providers.gemini.default_model)?;
+    let ollama_authenticated = FileAuthStore::for_config_path(&config_path)?
+        .load_ollama()?
+        .is_some();
+    let ollama_enabled: &[String] = if ollama_authenticated {
+        &config.providers.ollama.enabled_models
+    } else {
+        &[]
+    };
+    let snippet = build_custom_models_config_with_providers(
+        port,
+        &config.providers.gemini.default_model,
+        ollama_enabled,
+        &config.providers.ollama.default_model,
+    )?;
     let formatted = format_models_output(&snippet, port, json_only)?;
 
     out.write_all(formatted.as_bytes())?;
@@ -102,7 +145,9 @@ pub fn run_models(
 mod tests {
     use serde_json::Value;
 
-    use super::{build_custom_models_config, format_models_output};
+    use super::{
+        build_custom_models_config, build_custom_models_config_with_providers, format_models_output,
+    };
     use crate::CliError;
 
     #[test]
@@ -201,5 +246,44 @@ mod tests {
         let err = build_custom_models_config(0, "gemini-4-hydrogen")
             .expect_err("port 0 must be rejected");
         assert!(matches!(err, CliError::InvalidPort(0)));
+    }
+
+    #[test]
+    fn models_appends_authenticated_ollama_colon_models_after_gemini_and_omits_when_paused() {
+        let snippet = build_custom_models_config_with_providers(
+            4141,
+            "gemini-4-hydrogen",
+            &[
+                "kimi-k3.1-pro".to_string(),
+                "gemma4:31b".to_string(),
+                "deepseek-v4-pro:0813".to_string(),
+            ],
+            "gemma4:31b",
+        )
+        .expect("build multi-provider custom models");
+        let entries = &snippet.custom_models_config.custom_models;
+        assert_eq!(entries.len(), 8);
+        assert_eq!(
+            entries[0].model_name,
+            "gemini-api://http://127.0.0.1:4141/models/gemini-4-hydrogen"
+        );
+        assert_eq!(
+            entries[5].model_name,
+            "gemini-api://http://127.0.0.1:4141/models/gemma4:31b"
+        );
+        assert_eq!(entries[5].label, "Antigravity Companion (gemma4:31b)");
+        assert_eq!(
+            entries[6].model_name,
+            "gemini-api://http://127.0.0.1:4141/models/kimi-k3.1-pro"
+        );
+        assert_eq!(
+            entries[7].model_name,
+            "gemini-api://http://127.0.0.1:4141/models/deepseek-v4-pro:0813"
+        );
+
+        let paused =
+            build_custom_models_config_with_providers(4141, "gemini-4-hydrogen", &[], "gemma4:31b")
+                .expect("paused ollama omits ollama entries");
+        assert_eq!(paused.custom_models_config.custom_models.len(), 5);
     }
 }

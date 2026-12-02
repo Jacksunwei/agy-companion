@@ -1035,3 +1035,125 @@ fn doctor_offline_update_status_reports_channel_and_cached_update() {
         "{c_pre}"
     );
 }
+
+#[tokio::test]
+async fn doctor_json_passes_with_ollama_only_auth_and_never_leaks_key() {
+    use companion_core::{OllamaCredentials, SecretString};
+
+    let (port, handle) = spawn_mock_health("ok", env!("CARGO_PKG_VERSION"), PROTOCOL_VERSION).await;
+    let temp = TempDir::new().expect("tempdir");
+    let cfg_path = temp.path().join("config.json");
+    Config::default()
+        .save_secure(&cfg_path)
+        .expect("save_secure");
+
+    FileAuthStore::for_config_path(&cfg_path)
+        .expect("auth store")
+        .save_ollama(&OllamaCredentials::new(SecretString::new(
+            "ollama_cli_int_secret_987654",
+        )))
+        .expect("save ollama auth");
+
+    let output = isolated_tokio_cli_command(temp.path())
+        .args(["doctor", "--config"])
+        .arg(&cfg_path)
+        .args(["--port", &port.to_string(), "--json"])
+        .output()
+        .await
+        .expect("run doctor ollama");
+    handle.abort();
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        output.status.code(),
+        Some(0),
+        "doctor should pass with Ollama-only auth; stdout={stdout}, stderr={stderr}"
+    );
+    let parsed: Value = serde_json::from_str(&stdout).expect("valid doctor JSON");
+    assert_eq!(parsed["ok"], true);
+    let checks = parsed["checks"].as_array().expect("checks array");
+    assert_eq!(
+        checks.iter().find(|c| c["name"] == "auth_ollama").unwrap()["status"],
+        "pass"
+    );
+    assert_eq!(
+        checks
+            .iter()
+            .find(|c| c["name"] == "provider_auth")
+            .unwrap()["status"],
+        "pass"
+    );
+    let combined = format!("{stdout}\n{stderr}");
+    assert!(
+        !combined.contains("ollama_cli_int_secret_987654"),
+        "doctor leaked Ollama key"
+    );
+}
+
+#[test]
+fn models_json_appends_ollama_models_only_when_auth_ollama_exists() {
+    use companion_core::{OllamaCredentials, SecretString};
+
+    let temp = TempDir::new().expect("tempdir");
+    let cfg_path = temp.path().join("config.json");
+    let mut cfg = Config::default();
+    cfg.providers.ollama.default_model = "gemma4:31b".to_string();
+    cfg.providers.ollama.enabled_models = vec![
+        "kimi-k3.1-pro".to_string(),
+        "gemma4:31b".to_string(),
+        "deepseek-v4-pro:0813".to_string(),
+    ];
+    cfg.save_secure(&cfg_path).expect("save_secure");
+
+    // 1. Without auth/ollama.json -> only 5 Gemini models.
+    let before = isolated_cli_command(temp.path())
+        .args(["models", "--json", "--port", "5252", "--config"])
+        .arg(&cfg_path)
+        .output()
+        .expect("run models unauthenticated");
+    assert_eq!(before.status.code(), Some(0));
+    let before_json: Value = serde_json::from_slice(&before.stdout).expect("valid json");
+    let before_models = before_json["customModelsConfig"]["customModels"]
+        .as_array()
+        .unwrap();
+    assert_eq!(before_models.len(), 5);
+
+    // 2. With auth/ollama.json -> appends enabled Ollama models after Gemini models.
+    FileAuthStore::for_config_path(&cfg_path)
+        .expect("auth store")
+        .save_ollama(&OllamaCredentials::new(SecretString::new(
+            "ollama_models_secret_xyz",
+        )))
+        .expect("save ollama auth");
+
+    let after = isolated_cli_command(temp.path())
+        .args(["models", "--json", "--port", "5252", "--config"])
+        .arg(&cfg_path)
+        .output()
+        .expect("run models authenticated");
+    assert_eq!(after.status.code(), Some(0));
+    let stdout = String::from_utf8_lossy(&after.stdout);
+    assert!(!stdout.contains("ollama_models_secret_xyz"));
+    let after_json: Value = serde_json::from_slice(&after.stdout).expect("valid json");
+    let after_models = after_json["customModelsConfig"]["customModels"]
+        .as_array()
+        .unwrap();
+    assert_eq!(after_models.len(), 8);
+    assert_eq!(
+        after_models[0]["modelName"],
+        "gemini-api://http://127.0.0.1:5252/models/gemini-4-hydrogen"
+    );
+    assert_eq!(
+        after_models[5]["modelName"],
+        "gemini-api://http://127.0.0.1:5252/models/gemma4:31b"
+    );
+    assert_eq!(
+        after_models[6]["modelName"],
+        "gemini-api://http://127.0.0.1:5252/models/kimi-k3.1-pro"
+    );
+    assert_eq!(
+        after_models[7]["modelName"],
+        "gemini-api://http://127.0.0.1:5252/models/deepseek-v4-pro:0813"
+    );
+}
