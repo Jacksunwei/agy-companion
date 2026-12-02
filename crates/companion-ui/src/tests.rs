@@ -943,8 +943,8 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
         CloudCodeConfig, CloudCodeStatsSnapshot, CloudCodeUpstream, Config,
         DEFAULT_LISTEN_PORT_NONZERO, IntegrationStatus, ModelSessionStats, ProxyConfig,
         RecentCallSnapshot, RedactedCodexConfig, RedactedConfig, RedactedGeminiConfig,
-        RedactedProvidersConfig, ShellKind, UsageBreakdownRow, UsageBucket, UsageRange,
-        UsageStatsSnapshot, UsageSummary, default_enabled_gemini_models,
+        RedactedOllamaConfig, RedactedProvidersConfig, ShellKind, UsageBreakdownRow, UsageBucket,
+        UsageRange, UsageStatsSnapshot, UsageSummary, default_enabled_gemini_models,
     };
 
     // 1. settings_snapshot_active.json
@@ -970,6 +970,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
                     api_key_hint: Some("AIza...1234".to_string()),
                 },
                 codex: RedactedCodexConfig::default(),
+                ollama: RedactedOllamaConfig::default(),
             },
             launcher_auto_start: Some(true),
             check_for_updates: None,
@@ -1142,7 +1143,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
     const DAY0_FIXTURE: &str =
         include_str!("../../../ui/tests/fixtures/settings_snapshot_day0_offline.json");
     let day0_snapshot = SettingsSnapshot {
-        config: Config::default().redacted_with_auth(None, None),
+        config: Config::default().redacted_with_auth(None, None, None),
         binary_version: "0.1.0".to_string(),
         proxy: ProxyHealthSummary::unreachable("connection refused"),
         version_skew: false,

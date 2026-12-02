@@ -732,9 +732,12 @@ impl SqliteUsageSink {
                         telemetry_source IN ('ls', 'reconciled')
                         AND provider = 'gemini'
                         AND (
-                            LOWER(model) LIKE 'gpt-%'
+                            (
+                                (LOWER(model) LIKE 'gpt-%' OR LOWER(model) LIKE 'companion/gpt-%')
+                                AND LOWER(model) NOT LIKE 'gpt-oss%'
+                                AND LOWER(model) NOT LIKE 'companion/gpt-oss%'
+                            )
                             OR LOWER(model) LIKE 'codex-%'
-                            OR LOWER(model) LIKE 'companion/gpt-%'
                             OR LOWER(model) LIKE 'companion/codex-%'
                         )
                     )
@@ -770,9 +773,12 @@ impl SqliteUsageSink {
                      WHERE telemetry_source IN ('ls', 'reconciled')
                        AND provider = 'gemini'
                        AND (
-                           LOWER(model) LIKE 'gpt-%'
+                           (
+                               (LOWER(model) LIKE 'gpt-%' OR LOWER(model) LIKE 'companion/gpt-%')
+                               AND LOWER(model) NOT LIKE 'gpt-oss%'
+                               AND LOWER(model) NOT LIKE 'companion/gpt-oss%'
+                           )
                            OR LOWER(model) LIKE 'codex-%'
-                           OR LOWER(model) LIKE 'companion/gpt-%'
                            OR LOWER(model) LIKE 'companion/codex-%'
                        )",
                     [],
@@ -3968,5 +3974,47 @@ mod tests {
         assert_eq!(by_req("proxy:hist:4"), Some("agy:proj-acme-web"));
         assert_eq!(by_req("proxy:hist:5"), Some("agy:proj-existing"));
         assert_eq!(by_req("proxy:hist:6"), Some("/workspace/cli-only"));
+    }
+
+    #[test]
+    fn historical_db_normalization_never_reclassifies_gpt_oss_as_codex() {
+        let tmp = TempDir::new().expect("temp dir");
+        let db_dir = tmp.path().join("usage");
+        fs::create_dir_all(&db_dir).expect("mkdir");
+        let db_path = db_dir.join(USAGE_DB_FILENAME);
+
+        {
+            let conn = Connection::open(&db_path).expect("open raw db");
+            conn.execute_batch(SCHEMA_V4_DDL).expect("schema v4");
+            conn.execute(
+                "INSERT INTO usage_events (
+                    timestamp_utc, request_id, provider, model,
+                    input_tokens, output_tokens, cached_tokens, reasoning_tokens,
+                    latency_ms, source, response_id, telemetry_source
+                ) VALUES
+                ('2026-11-26T10:00:00Z', 'ls:oss:1', 'gemini', 'gpt-oss:120b', 100, 10, 0, 0, 100, 'proxy', 'r-oss-1', 'ls'),
+                ('2026-11-26T10:01:00Z', 'ls:oss:2', 'gemini', 'gpt-oss-120b', 200, 20, 0, 0, 100, 'proxy', 'r-oss-2', 'reconciled'),
+                ('2026-11-26T10:02:00Z', 'ls:oss:3', 'gemini', 'companion/gpt-oss:20b', 300, 30, 0, 0, 100, 'proxy', 'r-oss-3', 'ls'),
+                ('2026-11-26T10:03:00Z', 'ls:oss:4', 'gemini', 'companion/gpt-oss-20b', 400, 40, 0, 0, 100, 'proxy', 'r-oss-4', 'reconciled'),
+                ('2026-11-26T10:04:00Z', 'ls:codex:1', 'gemini', 'gpt-6.2-sol', 500, 50, 0, 0, 100, 'proxy', 'r-codex-1', 'ls')",
+                [],
+            )
+            .expect("seed gpt-oss and codex rows");
+        }
+
+        let sink = SqliteUsageSink::new(&db_dir).expect("sink init");
+        assert_eq!(sink.normalize_historical_rows().expect("normalize"), 1);
+        assert_eq!(sink.normalize_historical_rows().expect("idempotent"), 0);
+
+        let events = sink.read_all_events().expect("read all");
+        let by_id: std::collections::HashMap<&str, &UsageEvent> =
+            events.iter().map(|e| (e.request_id.as_str(), e)).collect();
+        for oss_id in ["ls:oss:1", "ls:oss:2", "ls:oss:3", "ls:oss:4"] {
+            assert_eq!(
+                by_id[oss_id].provider, "gemini",
+                "{oss_id} must never be reclassified as openai-codex"
+            );
+        }
+        assert_eq!(by_id["ls:codex:1"].provider, "openai-codex");
     }
 }

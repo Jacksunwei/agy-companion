@@ -599,6 +599,14 @@ impl UsageEvent {
         Self::from_parts("openai-codex", "proxy", model, usage, latency_ms)
     }
 
+    pub fn from_ollama(
+        model: impl Into<String>,
+        usage: &GeminiUsageMetadata,
+        latency_ms: u64,
+    ) -> Self {
+        Self::from_parts("ollama", "proxy", model, usage, latency_ms)
+    }
+
     pub fn from_antigravity_builtin(
         model: impl Into<String>,
         usage: &GeminiUsageMetadata,
@@ -854,8 +862,20 @@ mod tests {
         assert_eq!(codex.cached_tokens, 2);
         assert_eq!(codex.reasoning_tokens, 1);
         assert_eq!(codex.latency_ms, 789);
+        let ollama = UsageEvent::from_ollama("gemma4:31b", &usage, 321);
+        assert!(ollama.request_id.starts_with("proxy:"));
+        assert_eq!(ollama.provider, "ollama");
+        assert_eq!(ollama.source, "proxy");
+        assert_eq!(ollama.telemetry_source, TelemetrySource::Proxy);
+        assert_eq!(ollama.model, "gemma4:31b");
+        assert_eq!(ollama.input_tokens, 10);
+        assert_eq!(ollama.output_tokens, 5);
+        assert_eq!(ollama.cached_tokens, 2);
+        assert_eq!(ollama.reasoning_tokens, 1);
+        assert_eq!(ollama.latency_ms, 321);
         sink.record(event);
         sink.record(codex);
+        sink.record(ollama);
         sink.record(builtin);
     }
 

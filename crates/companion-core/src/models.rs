@@ -403,7 +403,7 @@ pub fn validate_codex_model(model: &str) -> Result<(), CoreError> {
 }
 
 /// Returns `true` when `model` is a valid Codex model ID suitable for proxy dispatch to OpenAI
-/// Codex (curated GPT-6.x model or `gpt-*` / `codex-*` slug).
+/// Codex (curated GPT-6.x model or `gpt-*` / `codex-*` slug, excluding `gpt-oss*`).
 pub fn is_codex_model(model: &str) -> bool {
     if validate_codex_model(model).is_err() {
         return false;
@@ -412,6 +412,9 @@ pub fn is_codex_model(model: &str) -> bool {
         return true;
     }
     let lower = model.to_ascii_lowercase();
+    if lower.starts_with("gpt-oss") {
+        return false;
+    }
     lower
         .strip_prefix("gpt-")
         .or_else(|| lower.strip_prefix("codex-"))
@@ -429,6 +432,371 @@ pub fn normalize_enabled_codex_models(models: Vec<String>) -> Result<Vec<String>
     let mut normalized = Vec::with_capacity(models.len());
     for model in models {
         validate_codex_model(&model)?;
+        if seen.insert(model.clone()) {
+            normalized.push(model);
+        }
+    }
+    Ok(normalized)
+}
+
+pub const DEFAULT_OLLAMA_MODEL: &str = "kimi-k3.1-pro";
+pub const MAX_OLLAMA_MODEL_LEN: usize = 128;
+pub const OLLAMA_BACKEND_LABEL: &str = "Ollama";
+pub const FALLBACK_OLLAMA_CONTEXT_WINDOW: u64 = 131_072;
+pub const DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS: u64 = 65_536;
+pub const FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS: u64 = 32_768;
+
+/// Default enabled Ollama Cloud models injected into Antigravity's model picker.
+pub const DEFAULT_ENABLED_OLLAMA_MODELS: &[&str] = &["kimi-k3.1-pro", "glm-5.3", "gemma4:31b"];
+
+pub fn default_enabled_ollama_models() -> Vec<String> {
+    DEFAULT_ENABLED_OLLAMA_MODELS
+        .iter()
+        .map(|id| (*id).to_string())
+        .collect()
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OllamaThinkingSupport {
+    None,
+    Bool {
+        default: bool,
+    },
+    Levels {
+        values: &'static [&'static str],
+        default: &'static str,
+        allow_disable: bool,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CuratedOllamaModel {
+    pub id: &'static str,
+    pub display_name: &'static str,
+    pub short_label: &'static str,
+    pub backend_label: &'static str,
+    pub context_window: u64,
+    pub max_output_tokens: u64,
+    pub compaction_window: u64,
+    pub supports_vision: bool,
+    pub thinking: OllamaThinkingSupport,
+    pub default_enabled: bool,
+}
+
+/// Canonical capability-ordered curated Ollama Cloud catalog (verified against `/api/show` and
+/// `/v1/models`).
+pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
+    CuratedOllamaModel {
+        id: "kimi-k3.1-pro",
+        display_name: "Kimi K3.1 Pro",
+        short_label: "Kimi K3.1 Pro",
+        backend_label: OLLAMA_BACKEND_LABEL,
+        context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
+        max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        compaction_window: compute_compaction_window(
+            DEFAULT_GEMINI_CONTEXT_WINDOW,
+            DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        ),
+        supports_vision: true,
+        thinking: OllamaThinkingSupport::Levels {
+            values: &["low", "medium", "high", "max"],
+            default: "max",
+            allow_disable: true,
+        },
+        default_enabled: true,
+    },
+    CuratedOllamaModel {
+        id: "glm-5.3",
+        display_name: "GLM-5.3",
+        short_label: "GLM-5.3",
+        backend_label: OLLAMA_BACKEND_LABEL,
+        context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
+        max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        compaction_window: compute_compaction_window(
+            DEFAULT_GEMINI_CONTEXT_WINDOW,
+            DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        ),
+        supports_vision: false,
+        thinking: OllamaThinkingSupport::Levels {
+            values: &["low", "high", "max"],
+            default: "max",
+            allow_disable: false,
+        },
+        default_enabled: true,
+    },
+    CuratedOllamaModel {
+        id: "deepseek-v4-pro:0813",
+        display_name: "DeepSeek V4 Pro",
+        short_label: "DeepSeek V4 Pro",
+        backend_label: OLLAMA_BACKEND_LABEL,
+        context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
+        max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        compaction_window: compute_compaction_window(
+            DEFAULT_GEMINI_CONTEXT_WINDOW,
+            DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        ),
+        supports_vision: false,
+        thinking: OllamaThinkingSupport::Levels {
+            values: &["low", "high", "max"],
+            default: "low",
+            allow_disable: true,
+        },
+        default_enabled: false,
+    },
+    CuratedOllamaModel {
+        id: "hy4",
+        display_name: "Hunyuan 4",
+        short_label: "HY4",
+        backend_label: OLLAMA_BACKEND_LABEL,
+        context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
+        max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        compaction_window: compute_compaction_window(
+            DEFAULT_GEMINI_CONTEXT_WINDOW,
+            DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        ),
+        supports_vision: true,
+        thinking: OllamaThinkingSupport::Bool { default: true },
+        default_enabled: false,
+    },
+    CuratedOllamaModel {
+        id: "muse-spark-open",
+        display_name: "Muse Spark Open",
+        short_label: "Muse Spark",
+        backend_label: OLLAMA_BACKEND_LABEL,
+        context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
+        max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        compaction_window: compute_compaction_window(
+            DEFAULT_GEMINI_CONTEXT_WINDOW,
+            DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        ),
+        supports_vision: true,
+        thinking: OllamaThinkingSupport::Levels {
+            values: &["low", "medium", "high", "xhigh"],
+            default: "xhigh",
+            allow_disable: true,
+        },
+        default_enabled: false,
+    },
+    CuratedOllamaModel {
+        id: "mimo-v2.6-pro",
+        display_name: "MiMo V2.6 Pro",
+        short_label: "MiMo V2.6 Pro",
+        backend_label: OLLAMA_BACKEND_LABEL,
+        context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
+        max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        compaction_window: compute_compaction_window(
+            DEFAULT_GEMINI_CONTEXT_WINDOW,
+            DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        ),
+        supports_vision: true,
+        thinking: OllamaThinkingSupport::Bool { default: true },
+        default_enabled: false,
+    },
+    CuratedOllamaModel {
+        id: "mistral-large-4",
+        display_name: "Mistral Large 4",
+        short_label: "Mistral Large 4",
+        backend_label: OLLAMA_BACKEND_LABEL,
+        context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
+        max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        compaction_window: compute_compaction_window(
+            DEFAULT_GEMINI_CONTEXT_WINDOW,
+            DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        ),
+        supports_vision: true,
+        thinking: OllamaThinkingSupport::None,
+        default_enabled: false,
+    },
+    CuratedOllamaModel {
+        id: "deepseek-v4.1-flash:1017",
+        display_name: "DeepSeek V4.1 Flash",
+        short_label: "DeepSeek V4.1 Flash",
+        backend_label: OLLAMA_BACKEND_LABEL,
+        context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
+        max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        compaction_window: compute_compaction_window(
+            DEFAULT_GEMINI_CONTEXT_WINDOW,
+            DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        ),
+        supports_vision: true,
+        thinking: OllamaThinkingSupport::Levels {
+            values: &["low", "high", "max"],
+            default: "high",
+            allow_disable: true,
+        },
+        default_enabled: false,
+    },
+    CuratedOllamaModel {
+        id: "glm-5.3-flash",
+        display_name: "GLM-5.3 Flash",
+        short_label: "GLM-5.3 Flash",
+        backend_label: OLLAMA_BACKEND_LABEL,
+        context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
+        max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        compaction_window: compute_compaction_window(
+            DEFAULT_GEMINI_CONTEXT_WINDOW,
+            DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        ),
+        supports_vision: true,
+        thinking: OllamaThinkingSupport::Levels {
+            values: &["low", "high", "max"],
+            default: "max",
+            allow_disable: false,
+        },
+        default_enabled: false,
+    },
+    CuratedOllamaModel {
+        id: "minimax-m3.1-flash",
+        display_name: "MiniMax M3.1 Flash",
+        short_label: "MiniMax M3.1 Flash",
+        backend_label: OLLAMA_BACKEND_LABEL,
+        context_window: 1_000_000,
+        max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        compaction_window: compute_compaction_window(1_000_000, DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS),
+        supports_vision: true,
+        thinking: OllamaThinkingSupport::None,
+        default_enabled: false,
+    },
+    CuratedOllamaModel {
+        id: "gemma4:31b",
+        display_name: "Gemma 4 31B",
+        short_label: "Gemma 4 31B",
+        backend_label: OLLAMA_BACKEND_LABEL,
+        context_window: 262_144,
+        max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        compaction_window: compute_compaction_window(262_144, DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS),
+        supports_vision: true,
+        thinking: OllamaThinkingSupport::Bool { default: false },
+        default_enabled: true,
+    },
+    CuratedOllamaModel {
+        id: "gpt-oss:120b",
+        display_name: "GPT-OSS 120B",
+        short_label: "GPT-OSS 120B",
+        backend_label: OLLAMA_BACKEND_LABEL,
+        context_window: FALLBACK_OLLAMA_CONTEXT_WINDOW,
+        max_output_tokens: FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS,
+        compaction_window: compute_compaction_window(
+            FALLBACK_OLLAMA_CONTEXT_WINDOW,
+            FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS,
+        ),
+        supports_vision: false,
+        thinking: OllamaThinkingSupport::Levels {
+            values: &["low", "medium", "high"],
+            default: "medium",
+            allow_disable: false,
+        },
+        default_enabled: false,
+    },
+];
+
+pub fn curated_ollama_model_presets() -> Vec<ModelPreset> {
+    CURATED_OLLAMA_MODELS
+        .iter()
+        .map(|m| ModelPreset {
+            id: m.id.to_string(),
+            display_name: m.display_name.to_string(),
+            short_label: m.short_label.to_string(),
+        })
+        .collect()
+}
+
+pub fn find_curated_ollama_model(id: &str) -> Option<&'static CuratedOllamaModel> {
+    CURATED_OLLAMA_MODELS.iter().find(|m| m.id == id)
+}
+
+pub fn ollama_picker_display_name(display_name: &str) -> String {
+    format!("{display_name} ({OLLAMA_BACKEND_LABEL})")
+}
+
+/// Validates an Ollama model identifier for strict ASCII `[a-zA-Z0-9._:-]` syntax with an
+/// optional single `:<tag>` suffix and non-collision with Gemini/Codex model IDs.
+pub fn validate_ollama_model(model: &str) -> Result<(), CoreError> {
+    if model.len() > MAX_OLLAMA_MODEL_LEN {
+        return Err(CoreError::InvalidModel {
+            reason: format!(
+                "ollama model ID exceeds maximum length of {MAX_OLLAMA_MODEL_LEN} characters"
+            ),
+        });
+    }
+    let bytes = model.as_bytes();
+    if bytes.is_empty()
+        || !bytes[0].is_ascii_alphanumeric()
+        || !bytes
+            .iter()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(*b, b'.' | b'_' | b'-' | b':'))
+        || model.contains("..")
+    {
+        return Err(CoreError::InvalidModel {
+            reason:
+                "ollama model ID must be non-empty ASCII matching [a-zA-Z0-9._:-] starting with an alphanumeric character and free of '..'"
+                    .to_string(),
+        });
+    }
+    if let Some((_, tag)) = model.split_once(':')
+        && (tag.is_empty() || tag.contains(':') || !tag.as_bytes()[0].is_ascii_alphanumeric())
+    {
+        return Err(CoreError::InvalidModel {
+            reason:
+                "ollama model tag after ':' must be non-empty, contain no additional ':', and start with an alphanumeric character"
+                    .to_string(),
+        });
+    }
+    let lower = model.to_ascii_lowercase();
+    if lower.starts_with("gemini") {
+        return Err(CoreError::InvalidModel {
+            reason: "ollama model ID must not collide with Gemini model prefixes".to_string(),
+        });
+    }
+    if is_codex_model(model) {
+        return Err(CoreError::InvalidModel {
+            reason: "ollama model ID must not collide with Codex model prefixes".to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// Returns `true` when `model` is a valid Ollama Cloud model ID (curated flagship or known
+/// Ollama Cloud model family).
+pub fn is_ollama_model(model: &str) -> bool {
+    if validate_ollama_model(model).is_err() || is_codex_model(model) {
+        return false;
+    }
+    if find_curated_ollama_model(model).is_some() {
+        return true;
+    }
+    let base = model
+        .split(':')
+        .next()
+        .unwrap_or(model)
+        .to_ascii_lowercase();
+    base == "gpt-oss"
+        || base.starts_with("gpt-oss-")
+        || base.starts_with("gemma")
+        || base.starts_with("kimi-k")
+        || base.starts_with("glm-")
+        || base.starts_with("deepseek-")
+        || base == "hy4"
+        || base.starts_with("hy4-")
+        || base.starts_with("muse-spark")
+        || base.starts_with("mimo-")
+        || base.starts_with("mistral-")
+        || base.starts_with("minimax-")
+        || base.starts_with("nemotron-")
+        || base == "beam"
+        || base.starts_with("beam-")
+        || base.starts_with("inkling-")
+        || base.starts_with("qwen")
+        || base.starts_with("llama")
+}
+
+/// Validates every model ID in `models` via [`validate_ollama_model`] and deduplicates entries
+/// while preserving first-seen order. An empty list is valid (non-destructive pause).
+pub fn normalize_enabled_ollama_models(models: Vec<String>) -> Result<Vec<String>, CoreError> {
+    let mut seen = HashSet::with_capacity(models.len());
+    let mut normalized = Vec::with_capacity(models.len());
+    for model in models {
+        validate_ollama_model(&model)?;
         if seen.insert(model.clone()) {
             normalized.push(model);
         }
@@ -1475,5 +1843,280 @@ mod tests {
             Some("companion/gpt-6.2-sol-medium")
         );
         assert_eq!(m356.model_url.as_deref(), Some("gemini-api://gpt-6.2-sol"));
+    }
+
+    #[test]
+    fn curated_ollama_catalog_order_metadata_and_presets_roundtrip() {
+        assert!(CURATED_OLLAMA_MODELS.len() <= 12);
+        assert_eq!(CURATED_OLLAMA_MODELS.len(), 12);
+        let ids: Vec<&str> = CURATED_OLLAMA_MODELS.iter().map(|m| m.id).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "kimi-k3.1-pro",
+                "glm-5.3",
+                "deepseek-v4-pro:0813",
+                "hy4",
+                "muse-spark-open",
+                "mimo-v2.6-pro",
+                "mistral-large-4",
+                "deepseek-v4.1-flash:1017",
+                "glm-5.3-flash",
+                "minimax-m3.1-flash",
+                "gemma4:31b",
+                "gpt-oss:120b",
+            ]
+        );
+        assert!(!ids.contains(&"clef:27b"));
+        assert_eq!(DEFAULT_OLLAMA_MODEL, "kimi-k3.1-pro");
+        assert_eq!(OLLAMA_BACKEND_LABEL, "Ollama");
+        assert_eq!(
+            DEFAULT_ENABLED_OLLAMA_MODELS,
+            &["kimi-k3.1-pro", "glm-5.3", "gemma4:31b"]
+        );
+        assert!(DEFAULT_ENABLED_OLLAMA_MODELS.contains(&DEFAULT_OLLAMA_MODEL));
+        let default_enabled_count = CURATED_OLLAMA_MODELS
+            .iter()
+            .filter(|m| m.default_enabled)
+            .count();
+        assert_eq!(default_enabled_count, 3);
+        assert_eq!(
+            default_enabled_ollama_models(),
+            vec![
+                "kimi-k3.1-pro".to_string(),
+                "glm-5.3".to_string(),
+                "gemma4:31b".to_string(),
+            ]
+        );
+
+        let gemma = find_curated_ollama_model("gemma4:31b").expect("gemma4:31b");
+        assert_eq!(gemma.context_window, 262_144);
+        assert_eq!(gemma.max_output_tokens, DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS);
+        assert_eq!(
+            gemma.thinking,
+            OllamaThinkingSupport::Bool { default: false }
+        );
+        assert!(gemma.supports_vision);
+        assert!(gemma.default_enabled);
+
+        let gpt_oss = find_curated_ollama_model("gpt-oss:120b").expect("gpt-oss:120b");
+        assert_eq!(gpt_oss.context_window, FALLBACK_OLLAMA_CONTEXT_WINDOW);
+        assert_eq!(gpt_oss.max_output_tokens, FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS);
+        assert_eq!(
+            gpt_oss.thinking,
+            OllamaThinkingSupport::Levels {
+                values: &["low", "medium", "high"],
+                default: "medium",
+                allow_disable: false,
+            }
+        );
+        assert!(!gpt_oss.supports_vision);
+        assert!(!gpt_oss.default_enabled);
+
+        let mistral = find_curated_ollama_model("mistral-large-4").expect("mistral-large-4");
+        assert_eq!(mistral.thinking, OllamaThinkingSupport::None);
+
+        let glm = find_curated_ollama_model("glm-5.3").expect("glm-5.3");
+        assert_eq!(
+            glm.thinking,
+            OllamaThinkingSupport::Levels {
+                values: &["low", "high", "max"],
+                default: "max",
+                allow_disable: false,
+            }
+        );
+
+        let kimi = find_curated_ollama_model("kimi-k3.1-pro").expect("kimi-k3.1-pro");
+        assert_eq!(
+            kimi.thinking,
+            OllamaThinkingSupport::Levels {
+                values: &["low", "medium", "high", "max"],
+                default: "max",
+                allow_disable: true,
+            }
+        );
+
+        for model in CURATED_OLLAMA_MODELS {
+            assert_eq!(model.backend_label, OLLAMA_BACKEND_LABEL);
+            assert_eq!(
+                model.compaction_window,
+                compute_compaction_window(model.context_window, model.max_output_tokens)
+            );
+            assert!(model.compaction_window < model.context_window - model.max_output_tokens);
+            assert!(
+                ollama_picker_display_name(model.display_name).ends_with("(Ollama)"),
+                "picker display name should end with (Ollama): {}",
+                model.display_name
+            );
+        }
+        assert_eq!(
+            ollama_picker_display_name("Gemma 4 31B"),
+            "Gemma 4 31B (Ollama)"
+        );
+
+        let presets = curated_ollama_model_presets();
+        assert_eq!(presets.len(), 12);
+        let json = serde_json::to_string(&presets).expect("serialize presets");
+        let parsed: Vec<ModelPreset> = serde_json::from_str(&json).expect("deserialize presets");
+        assert_eq!(parsed, presets);
+    }
+
+    #[test]
+    fn validate_and_classify_ollama_models_enforce_colon_tags_bounds_and_reject_gemini_codex() {
+        for ok in [
+            "kimi-k3.1-pro",
+            "gemma4:31b",
+            "gpt-oss:120b",
+            "deepseek-v4.1-flash:1017",
+            "custom_model:v2",
+            "qwen3:32b",
+            "gpt-oss-120b",
+        ] {
+            assert!(validate_ollama_model(ok).is_ok(), "expected valid: '{ok}'");
+        }
+
+        let at_limit = format!(
+            "gemma4:{}",
+            "a".repeat(MAX_OLLAMA_MODEL_LEN - "gemma4:".len())
+        );
+        assert_eq!(at_limit.len(), MAX_OLLAMA_MODEL_LEN);
+        assert!(validate_ollama_model(&at_limit).is_ok());
+
+        let over_limit = format!(
+            "gemma4:{}",
+            "a".repeat(MAX_OLLAMA_MODEL_LEN + 1 - "gemma4:".len())
+        );
+        assert!(matches!(
+            validate_ollama_model(&over_limit),
+            Err(CoreError::InvalidModel { .. })
+        ));
+
+        for bad in [
+            "",
+            " ",
+            ".hidden",
+            "-leading-dash",
+            "_leading_underscore",
+            ":leading-colon",
+            "gemma4:",
+            "gemma4::31b",
+            "gemma4:-31b",
+            "a:b:c",
+            "gemma4..31b",
+            "../evil",
+            "gemma4/31b",
+            "gemma4\\31b",
+            "gemma4?k=v",
+            "gemma4#frag",
+            "gemma4%2f",
+            "gemma4;x",
+            "gemma4\n",
+            "gemma4\0",
+            "gemma4\u{200b}",
+            " gemma4:31b",
+            "gemma4:31b ",
+            "gemini",
+            "GEMINI",
+            "gemini-4-hydrogen",
+            "Gemini-4-Carbon",
+            "gemini.custom",
+            "gemini:latest",
+            "gpt-6.2-sol",
+            "GPT-6.2-Astra",
+            "codex-next",
+        ] {
+            assert!(
+                matches!(
+                    validate_ollama_model(bad),
+                    Err(CoreError::InvalidModel { .. })
+                ),
+                "expected InvalidModel for '{bad:?}'"
+            );
+            assert!(
+                !is_ollama_model(bad),
+                "expected !is_ollama_model for '{bad:?}'"
+            );
+        }
+
+        for expected_ollama in [
+            "kimi-k3.1-pro",
+            "gemma4:31b",
+            "gpt-oss:120b",
+            "gpt-oss:20b",
+            "gpt-oss-120b",
+            "gemma3:27b",
+            "qwen3:32b",
+            "llama4:scout",
+        ] {
+            assert!(
+                is_ollama_model(expected_ollama),
+                "expected is_ollama_model('{expected_ollama}')"
+            );
+        }
+        for not_ollama in ["claude-4-opus", "gemini-4-hydrogen", "gpt-6.2-sol"] {
+            assert!(
+                !is_ollama_model(not_ollama),
+                "expected !is_ollama_model('{not_ollama}')"
+            );
+        }
+    }
+
+    #[test]
+    fn is_codex_model_excludes_gpt_oss_variants_across_delimiters() {
+        for gpt_oss in [
+            "gpt-oss:120b",
+            "gpt-oss:20b",
+            "gpt-oss-120b",
+            "gpt-oss-20b",
+            "GPT-OSS-120B",
+            "gpt-oss",
+        ] {
+            assert!(
+                !is_codex_model(gpt_oss),
+                "expected !is_codex_model('{gpt_oss}')"
+            );
+        }
+        assert!(is_codex_model("gpt-6.2-sol"));
+        assert!(is_codex_model("gpt-5.4"));
+    }
+
+    #[test]
+    fn normalize_enabled_ollama_models_supports_empty_pause_dedup_and_fail_closed() {
+        assert_eq!(
+            normalize_enabled_ollama_models(Vec::new()).unwrap(),
+            Vec::<String>::new()
+        );
+
+        let deduped = normalize_enabled_ollama_models(vec![
+            "gemma4:31b".to_string(),
+            "kimi-k3.1-pro".to_string(),
+            "gemma4:31b".to_string(),
+            "gpt-oss:120b".to_string(),
+        ])
+        .unwrap();
+        assert_eq!(
+            deduped,
+            vec![
+                "gemma4:31b".to_string(),
+                "kimi-k3.1-pro".to_string(),
+                "gpt-oss:120b".to_string(),
+            ]
+        );
+
+        for bad in [
+            "gemini-4-hydrogen",
+            "gpt-6.2-sol",
+            "../evil",
+            "",
+            "gemma4:",
+            "a:b:c",
+        ] {
+            assert!(matches!(
+                normalize_enabled_ollama_models(
+                    vec!["kimi-k3.1-pro".to_string(), bad.to_string(),]
+                ),
+                Err(CoreError::InvalidModel { .. })
+            ));
+        }
     }
 }

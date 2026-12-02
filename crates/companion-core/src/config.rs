@@ -6,16 +6,17 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::auth::{CodexCredentials, GeminiCredentials};
+use crate::auth::{CodexCredentials, GeminiCredentials, OllamaCredentials};
 use crate::fs_safe::{self, FsError, SymlinkPolicy};
 use crate::models::{
-    DEFAULT_CODEX_MODEL, DEFAULT_GEMINI_MODEL, default_enabled_codex_models,
-    default_enabled_gemini_models, normalize_enabled_codex_models, normalize_enabled_gemini_models,
-    validate_codex_model, validate_gemini_model,
+    DEFAULT_CODEX_MODEL, DEFAULT_GEMINI_MODEL, DEFAULT_OLLAMA_MODEL, default_enabled_codex_models,
+    default_enabled_gemini_models, default_enabled_ollama_models, normalize_enabled_codex_models,
+    normalize_enabled_gemini_models, normalize_enabled_ollama_models, validate_codex_model,
+    validate_gemini_model, validate_ollama_model,
 };
 use crate::redaction::{
-    RedactedCodexConfig, RedactedConfig, RedactedGeminiConfig, RedactedProvidersConfig,
-    api_key_hint,
+    RedactedCodexConfig, RedactedConfig, RedactedGeminiConfig, RedactedOllamaConfig,
+    RedactedProvidersConfig, api_key_hint,
 };
 use crate::validation::{validate_trimmed_ascii_field, validate_upstream_url};
 
@@ -26,6 +27,7 @@ pub const DEFAULT_LISTEN_PORT_NONZERO: NonZeroU16 =
     NonZeroU16::new(DEFAULT_LISTEN_PORT).expect("DEFAULT_LISTEN_PORT is non-zero");
 pub const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com";
 pub const DEFAULT_CODEX_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
+pub const DEFAULT_OLLAMA_BASE_URL: &str = "https://ollama.com";
 pub const CLOUDCODE_DAILY_UPSTREAM_URL: &str = "https://daily-cloudcode-pa.googleapis.com";
 pub const CLOUDCODE_PROD_UPSTREAM_URL: &str = "https://cloudcode-pa.googleapis.com";
 pub const DEFAULT_CLOUDCODE_UPSTREAM_URL: &str = "auto";
@@ -287,11 +289,33 @@ impl Default for CodexConfig {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OllamaConfig {
+    pub base_url: String,
+    pub default_model: String,
+    #[serde(default = "default_enabled_ollama_models")]
+    pub enabled_models: Vec<String>,
+    pub timeout_secs: u64,
+}
+
+impl Default for OllamaConfig {
+    fn default() -> Self {
+        Self {
+            base_url: DEFAULT_OLLAMA_BASE_URL.to_string(),
+            default_model: DEFAULT_OLLAMA_MODEL.to_string(),
+            enabled_models: default_enabled_ollama_models(),
+            timeout_secs: DEFAULT_TIMEOUT_SECS,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProvidersConfig {
     pub gemini: GeminiConfig,
     pub codex: CodexConfig,
+    pub ollama: OllamaConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -369,9 +393,18 @@ pub struct CodexConfigPatch {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OllamaConfigPatch {
+    pub base_url: Option<String>,
+    pub default_model: Option<String>,
+    pub enabled_models: Option<Vec<String>>,
+    pub timeout_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProvidersConfigPatch {
     pub gemini: Option<GeminiConfigPatch>,
     pub codex: Option<CodexConfigPatch>,
+    pub ollama: Option<OllamaConfigPatch>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -453,11 +486,32 @@ impl Default for RawCodexConfig {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(default)]
+struct RawOllamaConfig {
+    base_url: String,
+    default_model: String,
+    enabled_models: Vec<String>,
+    timeout_secs: u64,
+}
+
+impl Default for RawOllamaConfig {
+    fn default() -> Self {
+        Self {
+            base_url: DEFAULT_OLLAMA_BASE_URL.to_string(),
+            default_model: DEFAULT_OLLAMA_MODEL.to_string(),
+            enabled_models: default_enabled_ollama_models(),
+            timeout_secs: DEFAULT_TIMEOUT_SECS,
+        }
+    }
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct RawProvidersConfig {
     gemini: RawGeminiConfig,
     codex: RawCodexConfig,
+    ollama: RawOllamaConfig,
 }
 
 #[derive(Deserialize)]
@@ -806,7 +860,10 @@ impl Config {
                 supported: CURRENT_SCHEMA_VERSION,
             });
         }
-        if self.providers.gemini.timeout_secs == 0 || self.providers.codex.timeout_secs == 0 {
+        if self.providers.gemini.timeout_secs == 0
+            || self.providers.codex.timeout_secs == 0
+            || self.providers.ollama.timeout_secs == 0
+        {
             return Err(CoreError::InvalidTimeout);
         }
 
@@ -821,6 +878,12 @@ impl Config {
             validate_codex_model(model)?;
         }
         validate_upstream_url(&self.providers.codex.base_url)?;
+
+        validate_ollama_model(&self.providers.ollama.default_model)?;
+        for model in &self.providers.ollama.enabled_models {
+            validate_ollama_model(model)?;
+        }
+        validate_upstream_url(&self.providers.ollama.base_url)?;
 
         if let CloudCodeUpstream::Fixed(ref url) = self.cloudcode.upstream {
             validate_upstream_url(url)?;
@@ -849,8 +912,10 @@ impl Config {
         &self,
         gemini_creds: Option<&GeminiCredentials>,
         codex_creds: Option<&CodexCredentials>,
+        ollama_creds: Option<&OllamaCredentials>,
     ) -> RedactedConfig {
         let hint = gemini_creds.map(|creds| creds.api_key.hint());
+        let ollama_hint = ollama_creds.and_then(OllamaCredentials::api_key_hint);
         let (codex_authenticated, codex_account_hint, codex_plan_type, codex_expires_at_ms) =
             match codex_creds {
                 Some(creds) => (
@@ -884,6 +949,14 @@ impl Config {
                     plan_type: codex_plan_type,
                     expires_at_ms: codex_expires_at_ms,
                 },
+                ollama: RedactedOllamaConfig {
+                    base_url: self.providers.ollama.base_url.clone(),
+                    default_model: self.providers.ollama.default_model.clone(),
+                    enabled_models: self.providers.ollama.enabled_models.clone(),
+                    timeout_secs: self.providers.ollama.timeout_secs,
+                    api_key_configured: ollama_hint.is_some(),
+                    api_key_hint: ollama_hint,
+                },
             },
             launcher_auto_start: self.launcher_auto_start,
             check_for_updates: self.check_for_updates,
@@ -915,6 +988,8 @@ impl Config {
             normalize_enabled_gemini_models(raw_cfg.providers.gemini.enabled_models)?;
         let codex_enabled_models =
             normalize_enabled_codex_models(raw_cfg.providers.codex.enabled_models)?;
+        let ollama_enabled_models =
+            normalize_enabled_ollama_models(raw_cfg.providers.ollama.enabled_models)?;
 
         let config = Config {
             schema_version: raw_cfg.schema_version,
@@ -932,6 +1007,12 @@ impl Config {
                     default_model: raw_cfg.providers.codex.default_model,
                     enabled_models: codex_enabled_models,
                     timeout_secs: raw_cfg.providers.codex.timeout_secs,
+                },
+                ollama: OllamaConfig {
+                    base_url: raw_cfg.providers.ollama.base_url,
+                    default_model: raw_cfg.providers.ollama.default_model,
+                    enabled_models: ollama_enabled_models,
+                    timeout_secs: raw_cfg.providers.ollama.timeout_secs,
                 },
             },
             usage_dir: raw_cfg.usage_dir,
@@ -1037,6 +1118,34 @@ impl Config {
                     next.providers.codex.timeout_secs = secs;
                 }
             }
+            if let Some(ollama) = providers.ollama {
+                if let Some(raw_model) = ollama.default_model {
+                    let trimmed = validate_trimmed_ascii_field(&raw_model, "ollama.default_model")?;
+                    validate_ollama_model(&trimmed)?;
+                    next.providers.ollama.default_model = trimmed;
+                }
+                if let Some(raw_models) = ollama.enabled_models {
+                    let mut trimmed_models = Vec::with_capacity(raw_models.len());
+                    for raw_model in raw_models {
+                        let trimmed =
+                            validate_trimmed_ascii_field(&raw_model, "ollama.enabled_models")?;
+                        trimmed_models.push(trimmed);
+                    }
+                    next.providers.ollama.enabled_models =
+                        normalize_enabled_ollama_models(trimmed_models)?;
+                }
+                if let Some(raw_base_url) = ollama.base_url {
+                    let trimmed = validate_trimmed_ascii_field(&raw_base_url, "ollama.base_url")?;
+                    validate_upstream_url(&trimmed)?;
+                    next.providers.ollama.base_url = trimmed;
+                }
+                if let Some(secs) = ollama.timeout_secs {
+                    if secs == 0 {
+                        return Err(CoreError::InvalidTimeout);
+                    }
+                    next.providers.ollama.timeout_secs = secs;
+                }
+            }
         }
 
         if let Some(cloudcode) = patch.cloudcode
@@ -1107,8 +1216,8 @@ mod tests {
         // When None, field is omitted from both Config and RedactedConfig JSON.
         let cfg_json = serde_json::to_string(&cfg).expect("serialize default config");
         assert!(!cfg_json.contains("check_for_updates"), "{cfg_json}");
-        let redacted_json =
-            serde_json::to_string(&cfg.redacted_with_auth(None, None)).expect("serialize redacted");
+        let redacted_json = serde_json::to_string(&cfg.redacted_with_auth(None, None, None))
+            .expect("serialize redacted");
         assert!(
             !redacted_json.contains("check_for_updates"),
             "{redacted_json}"
@@ -1129,7 +1238,9 @@ mod tests {
             Config::from_json_str(&saved, Path::new("config.json")).expect("parse saved config");
         assert_eq!(parsed.check_for_updates, Some(false));
         assert_eq!(
-            parsed.redacted_with_auth(None, None).check_for_updates,
+            parsed
+                .redacted_with_auth(None, None, None)
+                .check_for_updates,
             Some(false)
         );
     }
@@ -1341,7 +1452,7 @@ mod tests {
         .expect("write legacy config");
         let loaded = Config::load_or_default(&legacy_path).expect("legacy api_key field ignored");
         assert_eq!(loaded.providers.gemini.default_model, "gemini-4-neon");
-        let redacted = loaded.redacted_with_auth(None, None);
+        let redacted = loaded.redacted_with_auth(None, None, None);
         assert!(!redacted.providers.gemini.api_key_configured);
         assert_eq!(redacted.providers.gemini.api_key_hint, None);
 
@@ -1408,6 +1519,7 @@ mod tests {
                     timeout_secs: Some(600),
                 }),
                 codex: None,
+                ollama: None,
             }),
             launcher_auto_start: None,
             check_for_updates: None,
@@ -1438,6 +1550,7 @@ mod tests {
                         ..Default::default()
                     }),
                     codex: None,
+                    ollama: None,
                 }),
                 launcher_auto_start: None,
                 check_for_updates: None,
@@ -1616,7 +1729,7 @@ mod tests {
             DEFAULT_CLOUDCODE_UPSTREAM_URL
         );
         assert_eq!(
-            cfg.redacted_with_auth(None, None).cloudcode.upstream,
+            cfg.redacted_with_auth(None, None, None).cloudcode.upstream,
             CloudCodeUpstream::Auto
         );
 
@@ -2577,7 +2690,7 @@ mod tests {
             default_enabled_gemini_models()
         );
         assert_eq!(legacy.launcher_auto_start, None);
-        let redacted = legacy.redacted_with_auth(None, None);
+        let redacted = legacy.redacted_with_auth(None, None, None);
         assert_eq!(
             redacted.providers.gemini.enabled_models,
             default_enabled_gemini_models()
@@ -2601,7 +2714,9 @@ mod tests {
         );
         assert_eq!(dedup_cfg.launcher_auto_start, Some(false));
         assert_eq!(
-            dedup_cfg.redacted_with_auth(None, None).launcher_auto_start,
+            dedup_cfg
+                .redacted_with_auth(None, None, None)
+                .launcher_auto_start,
             Some(false)
         );
 
@@ -2654,6 +2769,7 @@ mod tests {
                     ..Default::default()
                 }),
                 codex: None,
+                ollama: None,
             }),
             launcher_auto_start: Some(Some(false)),
             ..Default::default()
@@ -2673,6 +2789,7 @@ mod tests {
                     ..Default::default()
                 }),
                 codex: None,
+                ollama: None,
             }),
             launcher_auto_start: None,
             ..Default::default()
@@ -2691,6 +2808,7 @@ mod tests {
                         ..Default::default()
                     }),
                     codex: None,
+                    ollama: None,
                 }),
                 launcher_auto_start: Some(Some(true)),
                 ..Default::default()
@@ -2779,6 +2897,7 @@ mod tests {
                     ]),
                     timeout_secs: Some(120),
                 }),
+                ollama: None,
             }),
             ..Default::default()
         })
@@ -2803,11 +2922,150 @@ mod tests {
                         enabled_models: Some(vec!["gemini-4-carbon".to_string()]),
                         ..Default::default()
                     }),
+                    ollama: None,
                 }),
                 ..Default::default()
             })
             .expect_err("gemini collision in codex patch must fail");
         assert!(matches!(err, CoreError::InvalidModel { .. }));
         assert_eq!(cfg, before, "failed codex patch must roll back completely");
+    }
+
+    #[test]
+    fn ollama_config_defaults_additive_v1_load_validation_and_transactional_patch() {
+        let def = Config::default();
+        assert_eq!(def.providers.ollama.base_url, DEFAULT_OLLAMA_BASE_URL);
+        assert_eq!(def.providers.ollama.default_model, DEFAULT_OLLAMA_MODEL);
+        assert_eq!(
+            def.providers.ollama.enabled_models,
+            default_enabled_ollama_models()
+        );
+        assert_eq!(def.providers.ollama.timeout_secs, DEFAULT_TIMEOUT_SECS);
+        def.validate().expect("default ollama config validates");
+
+        // Existing v1 JSON omitting `providers.ollama` loads Ollama defaults seamlessly.
+        let v1_without_ollama = r#"{
+            "schema_version": 1,
+            "proxy": { "host": "127.0.0.1", "port": 24141 },
+            "providers": { "gemini": { "default_model": "gemini-4-hydrogen" } }
+        }"#;
+        let loaded =
+            Config::from_json_str(v1_without_ollama, Path::new("v1-no-ollama.json")).unwrap();
+        assert_eq!(loaded.providers.ollama, OllamaConfig::default());
+
+        // Deduplicates ollama enabled_models (allowing colon tags), supports empty pause,
+        // and scrubs rogue `api_key` on save_secure (S2).
+        let with_ollama = r#"{
+            "schema_version": 1,
+            "providers": {
+                "ollama": {
+                    "api_key": "sk-ollama-rogue-field-ignored",
+                    "base_url": "https://ollama.com",
+                    "default_model": "gemma4:31b",
+                    "enabled_models": ["gemma4:31b", "gpt-oss:120b", "gemma4:31b"],
+                    "timeout_secs": 300
+                }
+            }
+        }"#;
+        let parsed = Config::from_json_str(with_ollama, Path::new("ollama.json")).unwrap();
+        assert_eq!(parsed.providers.ollama.default_model, "gemma4:31b");
+        assert_eq!(
+            parsed.providers.ollama.enabled_models,
+            vec!["gemma4:31b".to_string(), "gpt-oss:120b".to_string()]
+        );
+        assert_eq!(parsed.providers.ollama.timeout_secs, 300);
+
+        let tmp = TempDir::new().unwrap();
+        let saved_path = tmp.path().join("config.json");
+        parsed.save_secure(&saved_path).unwrap();
+        let saved_raw = fs::read_to_string(&saved_path).unwrap();
+        assert!(!saved_raw.contains("api_key"));
+        assert!(!saved_raw.contains("rogue-field-ignored"));
+
+        let empty_enabled = r#"{
+            "schema_version": 1,
+            "providers": { "ollama": { "enabled_models": [] } }
+        }"#;
+        let paused = Config::from_json_str(empty_enabled, Path::new("paused.json")).unwrap();
+        assert!(paused.providers.ollama.enabled_models.is_empty());
+
+        // Validation rejects zero timeout, non-HTTPS remote base_url (S3), allows loopback HTTP,
+        // and rejects invalid/Gemini/Codex-colliding models.
+        let mut bad_timeout = Config::default();
+        bad_timeout.providers.ollama.timeout_secs = 0;
+        assert!(matches!(
+            bad_timeout.validate(),
+            Err(CoreError::InvalidTimeout)
+        ));
+
+        let mut bad_url = Config::default();
+        bad_url.providers.ollama.base_url = "http://ollama.com".to_string();
+        assert!(matches!(
+            bad_url.validate(),
+            Err(CoreError::InvalidBaseUrl { .. })
+        ));
+
+        let mut loopback_http = Config::default();
+        loopback_http.providers.ollama.base_url = "http://127.0.0.1:11434".to_string();
+        loopback_http
+            .validate()
+            .expect("loopback HTTP allowed per S3");
+
+        for bad_model in ["gemini-4-hydrogen", "gpt-6.2-sol", "gemma4:", "a:b:c"] {
+            let mut bad = Config::default();
+            bad.providers.ollama.default_model = bad_model.to_string();
+            assert!(
+                matches!(bad.validate(), Err(CoreError::InvalidModel { .. })),
+                "expected InvalidModel for '{bad_model}'"
+            );
+        }
+
+        // Transactional Ollama patch trims fields and rolls back completely on failure.
+        let mut cfg = Config::default();
+        cfg.apply_patch(ConfigPatch {
+            providers: Some(ProvidersConfigPatch {
+                gemini: None,
+                codex: None,
+                ollama: Some(OllamaConfigPatch {
+                    base_url: Some("  http://127.0.0.1:11434  ".to_string()),
+                    default_model: Some("  gpt-oss:120b  ".to_string()),
+                    enabled_models: Some(vec![
+                        "  gemma4:31b  ".to_string(),
+                        "gpt-oss:120b".to_string(),
+                        "gemma4:31b".to_string(),
+                    ]),
+                    timeout_secs: Some(120),
+                }),
+            }),
+            ..Default::default()
+        })
+        .expect("valid ollama patch succeeds");
+        assert_eq!(cfg.providers.ollama.base_url, "http://127.0.0.1:11434");
+        assert_eq!(cfg.providers.ollama.default_model, "gpt-oss:120b");
+        assert_eq!(
+            cfg.providers.ollama.enabled_models,
+            vec!["gemma4:31b".to_string(), "gpt-oss:120b".to_string()]
+        );
+        assert_eq!(cfg.providers.ollama.timeout_secs, 120);
+
+        let before = cfg.clone();
+        let err = cfg
+            .apply_patch(ConfigPatch {
+                providers: Some(ProvidersConfigPatch {
+                    gemini: Some(GeminiConfigPatch {
+                        timeout_secs: Some(300),
+                        ..Default::default()
+                    }),
+                    codex: None,
+                    ollama: Some(OllamaConfigPatch {
+                        enabled_models: Some(vec!["gemini-4-carbon".to_string()]),
+                        ..Default::default()
+                    }),
+                }),
+                ..Default::default()
+            })
+            .expect_err("gemini collision in ollama patch must fail");
+        assert!(matches!(err, CoreError::InvalidModel { .. }));
+        assert_eq!(cfg, before, "failed ollama patch must roll back completely");
     }
 }

@@ -329,7 +329,7 @@ impl CompanionUiServer {
         let codex_creds = codex_auth.and_then(|auth| auth.credentials.as_ref());
 
         SettingsSnapshot {
-            config: cfg.redacted_with_auth(gemini_creds, codex_creds),
+            config: cfg.redacted_with_auth(gemini_creds, codex_creds, None),
             binary_version,
             proxy,
             version_skew,
