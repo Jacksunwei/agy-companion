@@ -337,8 +337,18 @@ function normalizeModelId(modelId: string): string {
     .toLowerCase();
 }
 
+const CURATED_BOOL_OLLAMA_IDS: ReadonlySet<string> = new Set([
+  "hy4",
+  "mimo-v2.6-pro",
+  "gemma4:31b",
+]);
+
 function canonicalizeForPricing(norm: string): string {
   let s = norm.replace(/@\d{8}$/, "");
+  const boolOllama = /^(.+)-(?:on|off)$/.exec(s);
+  if (boolOllama && CURATED_BOOL_OLLAMA_IDS.has(boolOllama[1])) {
+    return boolOllama[1];
+  }
   s = s.replace(/-(?:low|medium|high|max|xhigh)$/, "");
   s = s.replace(/-tiered$/, "");
   s = s.replace(/-(?:\d{8}|\d{4}-\d{2}-\d{2})$/, "");

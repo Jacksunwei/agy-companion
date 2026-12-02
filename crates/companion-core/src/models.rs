@@ -475,6 +475,7 @@ pub struct CuratedOllamaModel {
     pub display_name: &'static str,
     pub short_label: &'static str,
     pub backend_label: &'static str,
+    pub publisher: &'static str,
     pub context_window: u64,
     pub max_output_tokens: u64,
     pub compaction_window: u64,
@@ -491,6 +492,7 @@ pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
         display_name: "Kimi K3.1 Pro",
         short_label: "Kimi K3.1 Pro",
         backend_label: OLLAMA_BACKEND_LABEL,
+        publisher: "Moonshot AI",
         context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
         max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
         compaction_window: compute_compaction_window(
@@ -510,6 +512,7 @@ pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
         display_name: "GLM-5.3",
         short_label: "GLM-5.3",
         backend_label: OLLAMA_BACKEND_LABEL,
+        publisher: "Z.ai",
         context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
         max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
         compaction_window: compute_compaction_window(
@@ -529,6 +532,7 @@ pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
         display_name: "DeepSeek V4 Pro",
         short_label: "DeepSeek V4 Pro",
         backend_label: OLLAMA_BACKEND_LABEL,
+        publisher: "DeepSeek",
         context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
         max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
         compaction_window: compute_compaction_window(
@@ -548,6 +552,7 @@ pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
         display_name: "Hunyuan 4",
         short_label: "HY4",
         backend_label: OLLAMA_BACKEND_LABEL,
+        publisher: "Tencent",
         context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
         max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
         compaction_window: compute_compaction_window(
@@ -563,6 +568,7 @@ pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
         display_name: "Muse Spark Open",
         short_label: "Muse Spark",
         backend_label: OLLAMA_BACKEND_LABEL,
+        publisher: "Meta",
         context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
         max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
         compaction_window: compute_compaction_window(
@@ -582,6 +588,7 @@ pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
         display_name: "MiMo V2.6 Pro",
         short_label: "MiMo V2.6 Pro",
         backend_label: OLLAMA_BACKEND_LABEL,
+        publisher: "Xiaomi",
         context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
         max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
         compaction_window: compute_compaction_window(
@@ -597,6 +604,7 @@ pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
         display_name: "Mistral Large 4",
         short_label: "Mistral Large 4",
         backend_label: OLLAMA_BACKEND_LABEL,
+        publisher: "Mistral AI",
         context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
         max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
         compaction_window: compute_compaction_window(
@@ -612,6 +620,7 @@ pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
         display_name: "DeepSeek V4.1 Flash",
         short_label: "DeepSeek V4.1 Flash",
         backend_label: OLLAMA_BACKEND_LABEL,
+        publisher: "DeepSeek",
         context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
         max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
         compaction_window: compute_compaction_window(
@@ -631,6 +640,7 @@ pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
         display_name: "GLM-5.3 Flash",
         short_label: "GLM-5.3 Flash",
         backend_label: OLLAMA_BACKEND_LABEL,
+        publisher: "Z.ai",
         context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
         max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
         compaction_window: compute_compaction_window(
@@ -650,6 +660,7 @@ pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
         display_name: "MiniMax M3.1 Flash",
         short_label: "MiniMax M3.1 Flash",
         backend_label: OLLAMA_BACKEND_LABEL,
+        publisher: "MiniMax",
         context_window: 1_000_000,
         max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
         compaction_window: compute_compaction_window(1_000_000, DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS),
@@ -662,6 +673,7 @@ pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
         display_name: "Gemma 4 31B",
         short_label: "Gemma 4 31B",
         backend_label: OLLAMA_BACKEND_LABEL,
+        publisher: "Google",
         context_window: 262_144,
         max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
         compaction_window: compute_compaction_window(262_144, DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS),
@@ -674,6 +686,7 @@ pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
         display_name: "GPT-OSS 120B",
         short_label: "GPT-OSS 120B",
         backend_label: OLLAMA_BACKEND_LABEL,
+        publisher: "OpenAI",
         context_window: FALLBACK_OLLAMA_CONTEXT_WINDOW,
         max_output_tokens: FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS,
         compaction_window: compute_compaction_window(
@@ -1938,6 +1951,11 @@ mod tests {
 
         for model in CURATED_OLLAMA_MODELS {
             assert_eq!(model.backend_label, OLLAMA_BACKEND_LABEL);
+            assert!(
+                !model.publisher.trim().is_empty(),
+                "publisher must not be empty for {}",
+                model.id
+            );
             assert_eq!(
                 model.compaction_window,
                 compute_compaction_window(model.context_window, model.max_output_tokens)
@@ -1949,6 +1967,27 @@ mod tests {
                 model.display_name
             );
         }
+        let publishers: Vec<(&str, &str)> = CURATED_OLLAMA_MODELS
+            .iter()
+            .map(|m| (m.id, m.publisher))
+            .collect();
+        assert_eq!(
+            publishers,
+            vec![
+                ("kimi-k3.1-pro", "Moonshot AI"),
+                ("glm-5.3", "Z.ai"),
+                ("deepseek-v4-pro:0813", "DeepSeek"),
+                ("hy4", "Tencent"),
+                ("muse-spark-open", "Meta"),
+                ("mimo-v2.6-pro", "Xiaomi"),
+                ("mistral-large-4", "Mistral AI"),
+                ("deepseek-v4.1-flash:1017", "DeepSeek"),
+                ("glm-5.3-flash", "Z.ai"),
+                ("minimax-m3.1-flash", "MiniMax"),
+                ("gemma4:31b", "Google"),
+                ("gpt-oss:120b", "OpenAI"),
+            ]
+        );
         assert_eq!(
             ollama_picker_display_name("Gemma 4 31B"),
             "Gemma 4 31B (Ollama)"

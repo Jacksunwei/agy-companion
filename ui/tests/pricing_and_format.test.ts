@@ -228,6 +228,15 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.equal(getModelContextWindow("gemma4:27b"), 262_144);
     assert.equal(getModelContextWindow("gpt-oss:20b"), 131_072);
     assert.equal(getModelContextWindow("ollama-model-unknown"), 1_000_000);
+    // Curated boolean Ollama -on/-off variants resolve canonical context windows
+    assert.equal(getModelContextWindow("hy4-on"), 1_048_576);
+    assert.equal(getModelContextWindow("hy4-off"), 1_048_576);
+    assert.equal(getModelContextWindow("mimo-v2.6-pro-on"), 1_048_576);
+    assert.equal(getModelContextWindow("mimo-v2.6-pro-off"), 1_048_576);
+    assert.equal(getModelContextWindow("gemma4:31b-on"), 262_144);
+    assert.equal(getModelContextWindow("gemma4:31b-off"), 262_144);
+    // Uncurated -on/-off names must not be stripped into unrelated priced models
+    assert.equal(getModelListPrice("gemini-4-hydrogen-on"), null);
   });
 
   it("computes exact estimateTokensCost including reasoning tokens and clamps invalid inputs", () => {
@@ -516,6 +525,13 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.equal(formatModelLabel("antigravity-builtin", []), "Antigravity Built-in");
     assert.equal(formatModelLabel("gemma4:31b", []), "Gemma 4 31B");
     assert.equal(formatModelLabel("hy4", []), "Hunyuan 4");
+    assert.equal(formatModelLabel("hy4-on", []), "Hunyuan 4");
+    assert.equal(formatModelLabel("companion/hy4-off", []), "Hunyuan 4");
+    assert.equal(formatModelLabel("gemini-api://mimo-v2.6-pro-off", []), "MiMo V2.6 Pro");
+    assert.equal(formatModelLabel("gemma4:31b-off", []), "Gemma 4 31B");
+    assert.equal(formatModelLabel("custom-model-on", []), "custom-model-on");
+    assert.equal(formatModelLabel("kimi-k3.1-pro-on", []), "kimi-k3.1-pro-on");
+    assert.equal(formatModelLabel("gemini-4-hydrogen-on", []), "gemini-4-hydrogen-on");
     assert.equal(formatModelLabel("gpt-oss:120b", []), "GPT-OSS 120B");
     assert.equal(formatModelLabel("models/kimi-k3.1-pro", []), "Kimi K3.1 Pro");
     assert.equal(formatModelLabel("  custom-model-v1  ", []), "custom-model-v1");

@@ -365,6 +365,7 @@ export interface CuratedModelInfo {
   defaultOn: boolean;
   desc: string;
   meta: string;
+  publisher?: string;
 }
 
 export interface ProviderDescriptor {
@@ -572,6 +573,7 @@ export const CURATED_OLLAMA_MODEL_CATALOG: ReadonlyArray<CuratedModelInfo> = [
     label: "Kimi K3.1 Pro",
     displayName: "Kimi K3.1 Pro",
     defaultOn: true,
+    publisher: "Moonshot AI",
     desc: "Flagship agentic coding and long-horizon reasoning model on Ollama Cloud.",
     meta: "1.05M context \u00b7 Vision \u00b7 Thinking \u00b7 Ollama Cloud",
   },
@@ -580,6 +582,7 @@ export const CURATED_OLLAMA_MODEL_CATALOG: ReadonlyArray<CuratedModelInfo> = [
     label: "GLM-5.3",
     displayName: "GLM-5.3",
     defaultOn: true,
+    publisher: "Z.ai",
     desc: "High-capability coding and structured reasoning flagship model.",
     meta: "1.05M context \u00b7 Thinking \u00b7 Ollama Cloud",
   },
@@ -588,6 +591,7 @@ export const CURATED_OLLAMA_MODEL_CATALOG: ReadonlyArray<CuratedModelInfo> = [
     label: "DeepSeek V4 Pro",
     displayName: "DeepSeek V4 Pro",
     defaultOn: false,
+    publisher: "DeepSeek",
     desc: "Deep reasoning and multi-file engineering model.",
     meta: "1.05M context \u00b7 Thinking \u00b7 Ollama Cloud",
   },
@@ -596,6 +600,7 @@ export const CURATED_OLLAMA_MODEL_CATALOG: ReadonlyArray<CuratedModelInfo> = [
     label: "HY4",
     displayName: "Hunyuan 4",
     defaultOn: false,
+    publisher: "Tencent",
     desc: "Multimodal coding and general reasoning flagship.",
     meta: "1.05M context \u00b7 Vision \u00b7 Thinking \u00b7 Ollama Cloud",
   },
@@ -604,6 +609,7 @@ export const CURATED_OLLAMA_MODEL_CATALOG: ReadonlyArray<CuratedModelInfo> = [
     label: "Muse Spark",
     displayName: "Muse Spark Open",
     defaultOn: false,
+    publisher: "Meta",
     desc: "Multimodal model with extended reasoning effort levels.",
     meta: "1.05M context \u00b7 Vision \u00b7 Thinking \u00b7 Ollama Cloud",
   },
@@ -612,6 +618,7 @@ export const CURATED_OLLAMA_MODEL_CATALOG: ReadonlyArray<CuratedModelInfo> = [
     label: "MiMo V2.6 Pro",
     displayName: "MiMo V2.6 Pro",
     defaultOn: false,
+    publisher: "Xiaomi",
     desc: "High-throughput multimodal reasoning and coding model.",
     meta: "1.05M context \u00b7 Vision \u00b7 Thinking \u00b7 Ollama Cloud",
   },
@@ -620,6 +627,7 @@ export const CURATED_OLLAMA_MODEL_CATALOG: ReadonlyArray<CuratedModelInfo> = [
     label: "Mistral Large 4",
     displayName: "Mistral Large 4",
     defaultOn: false,
+    publisher: "Mistral AI",
     desc: "Multimodal flagship for coding and tool-calling workflows.",
     meta: "1.05M context \u00b7 Vision \u00b7 Ollama Cloud",
   },
@@ -628,6 +636,7 @@ export const CURATED_OLLAMA_MODEL_CATALOG: ReadonlyArray<CuratedModelInfo> = [
     label: "DeepSeek V4.1 Flash",
     displayName: "DeepSeek V4.1 Flash",
     defaultOn: false,
+    publisher: "DeepSeek",
     desc: "Fast multimodal reasoning and iterative coding model.",
     meta: "1.05M context \u00b7 Vision \u00b7 Thinking \u00b7 Ollama Cloud",
   },
@@ -636,6 +645,7 @@ export const CURATED_OLLAMA_MODEL_CATALOG: ReadonlyArray<CuratedModelInfo> = [
     label: "GLM-5.3 Flash",
     displayName: "GLM-5.3 Flash",
     defaultOn: false,
+    publisher: "Z.ai",
     desc: "Fast multimodal reasoning model for interactive editing.",
     meta: "1.05M context \u00b7 Vision \u00b7 Thinking \u00b7 Ollama Cloud",
   },
@@ -644,6 +654,7 @@ export const CURATED_OLLAMA_MODEL_CATALOG: ReadonlyArray<CuratedModelInfo> = [
     label: "MiniMax M3.1 Flash",
     displayName: "MiniMax M3.1 Flash",
     defaultOn: false,
+    publisher: "MiniMax",
     desc: "Low-latency multimodal model for quick edits and tool runs.",
     meta: "1M context \u00b7 Vision \u00b7 Ollama Cloud",
   },
@@ -652,6 +663,7 @@ export const CURATED_OLLAMA_MODEL_CATALOG: ReadonlyArray<CuratedModelInfo> = [
     label: "Gemma 4 31B",
     displayName: "Gemma 4 31B",
     defaultOn: true,
+    publisher: "Google",
     desc: "Compact multimodal coding model with optional thinking mode.",
     meta: "262K context \u00b7 Vision \u00b7 Thinking \u00b7 Ollama Cloud",
   },
@@ -660,6 +672,7 @@ export const CURATED_OLLAMA_MODEL_CATALOG: ReadonlyArray<CuratedModelInfo> = [
     label: "GPT-OSS 120B",
     displayName: "GPT-OSS 120B",
     defaultOn: false,
+    publisher: "OpenAI",
     desc: "Open-weight reasoning model for structured coding and tool use.",
     meta: "131K context \u00b7 Thinking \u00b7 Ollama Cloud",
   },
