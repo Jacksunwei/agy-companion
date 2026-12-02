@@ -4526,6 +4526,32 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     assert.equal(legacyTiles.length, 2);
     assert.equal(legacyTiles[0].classList.contains("is-warn"), true);
     assert.equal(legacyTiles[1].classList.contains("is-danger"), true);
+
+    // Single usage limit tile (included only, no purchased/session/weekly) renders a single child in .quota-grid
+    limitsView.update(true, {
+      snapshot: {
+        included: {
+          balance_usd: 59.9,
+          allowance_usd: 60.0,
+          period_until: futureIso,
+        },
+        purchased_balance_usd: null,
+        session: null,
+        weekly: null,
+        plan_tier: "pro",
+      },
+      fetched_at_ms: 1000,
+      next_allowed_poll_at_ms: 2000,
+      last_error: null,
+      last_attempt_at_ms: 1000,
+      refreshing: false,
+    });
+    assert.equal(limitsRoot.querySelectorAll(".quota-grid").length, 1);
+    const singleTiles = limitsRoot.querySelectorAll(".quota-grid > .codex-limit");
+    assert.equal(singleTiles.length, 1);
+    assert.equal(singleTiles[0].querySelector(".quota-label")?.textContent, "Included");
+    assert.equal(singleTiles[0].querySelector(".quota-pct")?.textContent, ">99%");
+    assert.equal(singleTiles[0].querySelector(".quota-reset")?.textContent, "$59.90 / $60.00");
   });
 
   it("drives symmetric Cloud-only Ollama card across unconfigured, configured, Replace/Cancel/Escape, 2-click Clear, 12 model chips & Usage limits", () => {
