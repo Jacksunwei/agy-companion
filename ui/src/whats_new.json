@@ -45,11 +45,6 @@
         "kind": "improved",
         "title": "Totals that stop going backwards",
         "detail": "They survive a restart, and work done inside a sub-agent is no longer counted against the wrong session."
-      },
-      {
-        "kind": "new",
-        "title": "What changed in each release",
-        "detail": "The version popover lists the highlights of each minor release, with a link to the full changelog."
       }
     ]
   }
