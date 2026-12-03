@@ -74,21 +74,24 @@ for (const [provider, chipIndex] of [
   ["codex", 2],
   ["ollama", 2],
 ] as const) {
-  test(`${provider} model-save success feedback auto-dismisses`, async (t) => {
+  test(`${provider} model-save success feedback replaces the count and auto-dismisses`, async (t) => {
     const { env, card, saves } = await mountProviderPanel(t, provider);
     card.querySelectorAll(".m-chip")[chipIndex].click();
     await setImmediate();
     await setImmediate();
 
     assert.equal(saves.length, 1);
-    const feedback = card
-      .querySelectorAll(".status-line")
-      .find((node) => node.textContent.startsWith("Saved ·"));
-    assert.ok(feedback, "successful save shows feedback");
-    assert.equal(feedback.hidden, false);
+    const count = card.querySelector(".sec-count")!;
+    assert.match(count.textContent, /^Saved · \d+ models? active$/, "save feedback replaces the count");
+    assert.equal(count.getAttribute("role"), "status", "inline feedback remains announced");
+    assert.equal(
+      card.querySelectorAll(".status-line.ok").some((node) => !node.hidden),
+      false,
+      "success feedback does not add a status row",
+    );
 
     env.flushTimers();
     await setImmediate();
-    assert.equal(feedback.hidden, true, "success feedback disappears after the dismissal timer");
+    assert.match(count.textContent, /^\d+ enabled$/, "the count returns after the dismissal timer");
   });
 }
