@@ -382,6 +382,7 @@ impl CompanionUiServer {
             proxy,
             version_skew,
             stats,
+            session_usage: None,
             launcher_integration,
             cloudcode,
             supported_models: curated_model_presets(),

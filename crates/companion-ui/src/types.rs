@@ -12,8 +12,8 @@ use companion_core::{
     AuthStore, CLOUDCODE_DAILY_UPSTREAM_URL, CLOUDCODE_PROD_UPSTREAM_URL, CloudCodeStatsSnapshot,
     CloudCodeStatus, CloudCodeUpstream, Config, DEFAULT_CLOUDCODE_UPSTREAM_URL, HostPlatform,
     InstallChannel, ModelPreset, OllamaBalanceSnapshot, OllamaQuotaRecord, ProxyHealthSummary,
-    RedactedConfig, StatsSnapshot, UsageRange, api_key_hint, curated_codex_model_presets,
-    curated_model_presets, curated_ollama_model_presets,
+    RedactedConfig, SessionUsage, StatsSnapshot, UsageRange, api_key_hint,
+    curated_codex_model_presets, curated_model_presets, curated_ollama_model_presets,
 };
 use companion_providers::{
     CodexAuthManager, DEFAULT_PROBE_TIMEOUT, LsQuotaBucket, LsUserQuotaSummary, LsUserStatus,
@@ -307,6 +307,11 @@ pub struct SettingsSnapshot {
     pub proxy: ProxyHealthSummary,
     pub version_skew: bool,
     pub stats: Option<StatsSnapshot>,
+    /// Exact lifetime totals for the conversation this request is scoped to, read from
+    /// `usage.db`. Additive and unused as of this phase: the fold overlay still feeds the
+    /// panel. `None` means the log is missing or unreadable — never "zero calls".
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_usage: Option<SessionUsage>,
     pub launcher_integration: IntegrationStatus,
     pub cloudcode: CloudCodeStatus,
     #[serde(default = "curated_model_presets")]

@@ -24,8 +24,8 @@ use std::time::Duration;
 
 use chrono::{DateTime, SecondsFormat, Utc};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
-use serde::{Deserialize, Serialize};
 
+use super::session_types::*;
 use super::sqlite::{
     SQLITE_BUSY_TIMEOUT_MS, check_schema_version, db_error, read_user_version_with_busy_retry,
     sqlite_i64_to_u64, validate_sqlite_paths,
@@ -65,74 +65,6 @@ WITH RECURSIVE tree(cid) AS (
       JOIN tree t ON e.parent_conversation_id = t.cid
      WHERE e.conversation_id IS NOT NULL
 )";
-
-/// Which conversation a [`SessionUsage`] describes and how far the totals reach.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SessionUsageScope {
-    /// The focused conversation.
-    pub conversation_id: String,
-    /// Top-most ancestor of [`Self::conversation_id`], resolved by walking
-    /// `parent_conversation_id` (not read from `root_conversation_id`, which can hold the
-    /// direct parent instead of the session root).
-    pub root_conversation_id: String,
-    /// Whether the focused conversation was itself spawned by another conversation.
-    pub is_subagent: bool,
-    /// Number of conversations in the focused conversation's tree, including the focused
-    /// conversation itself. The focus is counted even when the log holds no calls of its
-    /// own but names it as a parent, so "3 conversations" never means "3 with events".
-    pub conversation_count: u64,
-    /// Always `None`: these totals are lifetime totals and are never windowed.
-    #[serde(default)]
-    pub since_utc: Option<String>,
-}
-
-/// Lifetime totals for a conversation tree.
-///
-/// `input` is the raw prompt-token sum; `cached` is the subset the provider served from
-/// cache; `output` excludes `reasoning` (the pricing rule adds them, the protocol keeps
-/// them apart).
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct SessionUsageTotals {
-    pub requests: u64,
-    pub input: u64,
-    pub cached: u64,
-    pub output: u64,
-    pub reasoning: u64,
-    /// `cached / input`, clamped to `1.0` the way the pricing rule clamps
-    /// `cached = min(input, cached)`. `0.0` when no input tokens were recorded.
-    pub cache_hit_ratio: f64,
-}
-
-/// One `by_model` row. Aliased to the protocol shape so the Monitor's existing
-/// renderer/estimator consumes it unchanged: `subagent` is the sub-agent slice of the
-/// row's own totals (never an extra amount), and `total = main + subagent`.
-pub type SessionUsageRow = ModelSessionStats;
-
-/// Exact lifetime usage of one conversation and its whole descendant tree.
-#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
-pub struct SessionUsage {
-    /// `None` when there was nothing to read (missing directory, missing log, empty or
-    /// pre-v2 schema). Callers render that as "log unavailable", not as a zero session.
-    #[serde(default)]
-    pub scope: Option<SessionUsageScope>,
-    pub totals: SessionUsageTotals,
-    pub by_model: Vec<SessionUsageRow>,
-    /// When the numbers were read. Lifetime totals do not move on their own, but the
-    /// panel shows freshness and slice 2 caches on it.
-    pub generated_at_utc: String,
-}
-
-impl SessionUsage {
-    /// The "nothing to read" value: no scope, zero totals, no rows.
-    pub fn empty_at(now: DateTime<Utc>) -> Self {
-        Self {
-            scope: None,
-            totals: SessionUsageTotals::default(),
-            by_model: Vec::new(),
-            generated_at_utc: now.to_rfc3339_opts(SecondsFormat::Secs, true),
-        }
-    }
-}
 
 /// Lifetime session usage for `conversation_id` in the usage log under `usage_dir`.
 ///
@@ -190,6 +122,7 @@ pub fn query_session_usage_at(
     let is_subagent = root_conversation_id != conversation_id;
 
     let conversation_count = query_tree_size(&db_path, &conn, &conversation_id)?;
+    let last_persisted_at_utc = query_last_persisted_at(&db_path, &conn, &conversation_id)?;
     let mut by_model = query_by_model(&db_path, &conn, &conversation_id)?;
 
     by_model.sort_by(|a, b| {
@@ -223,7 +156,29 @@ pub fn query_session_usage_at(
         totals,
         by_model,
         generated_at_utc: now.to_rfc3339_opts(SecondsFormat::Secs, true),
+        last_persisted_at_utc,
     })
+}
+
+/// `MAX(timestamp_utc)` over the scope: the newest call the log has recorded for it.
+///
+/// The panel shows this instead of inventing an in-flight call count — a row is written on
+/// completion, so the freshest row is the honest "as of" marker.
+fn query_last_persisted_at(
+    db_path: &Path,
+    conn: &Connection,
+    conversation_id: &str,
+) -> Result<Option<String>, CoreError> {
+    let sql = format!(
+        "{SESSION_TREE_CTE}
+         SELECT MAX(timestamp_utc)
+           FROM usage_events
+          WHERE conversation_id IN (SELECT cid FROM tree)"
+    );
+    conn.query_row(&sql, params![conversation_id], |row| {
+        row.get::<_, Option<String>>(0)
+    })
+    .map_err(|err| db_error(db_path, err))
 }
 
 fn cache_hit_ratio(input: u64, cached: u64) -> f64 {
@@ -1128,6 +1083,81 @@ mod tests {
                  instead of session size. Plan was:\n{plan}"
             );
         }
+    }
+
+    #[test]
+    fn last_persisted_at_is_the_newest_row_in_scope() {
+        let tmp = TempDir::new().expect("tempdir");
+        let sink = SqliteUsageSink::new(usage_dir(&tmp)).expect("sink");
+
+        let mut oldest = make_event("req-root", MODEL, Some(ROOT), Some(ROOT), None, 1, 0, 1, 0);
+        oldest.timestamp_utc = "2026-05-15T09:00:00Z".to_string();
+        record(&sink, oldest);
+        let mut newest = make_event(
+            "req-child",
+            MODEL,
+            Some(CHILD),
+            Some(ROOT),
+            Some(ROOT),
+            1,
+            0,
+            1,
+            0,
+        );
+        newest.timestamp_utc = "2026-05-15T11:30:00Z".to_string();
+        record(&sink, newest);
+        // Outside the scope, and newer than anything in it: must not win.
+        let mut other = make_event(
+            "req-other",
+            MODEL,
+            Some(UNRELATED),
+            Some(UNRELATED),
+            None,
+            1,
+            0,
+            1,
+            0,
+        );
+        other.timestamp_utc = "2026-05-15T23:00:00Z".to_string();
+        record(&sink, other);
+
+        let usage = query(&usage_dir(&tmp), ROOT);
+        assert_eq!(
+            usage.last_persisted_at_utc.as_deref(),
+            Some("2026-05-15T11:30:00Z"),
+            "freshness is per scope, not per log"
+        );
+    }
+
+    #[test]
+    fn a_readable_log_with_no_calls_is_available_but_a_missing_log_is_not() {
+        let tmp = TempDir::new().expect("tempdir");
+
+        // Missing log: nothing to read, so the payload must say "unavailable".
+        let missing = query(&tmp.path().join("missing"), ROOT);
+        assert!(missing.scope.is_none());
+        assert!(missing.into_available().is_none());
+
+        // Readable log, conversation never seen: a real zero, not an unavailable log.
+        let sink = SqliteUsageSink::new(usage_dir(&tmp)).expect("sink");
+        record(
+            &sink,
+            make_event(
+                "req-other",
+                MODEL,
+                Some(UNRELATED),
+                Some(UNRELATED),
+                None,
+                5,
+                0,
+                1,
+                0,
+            ),
+        );
+        let empty_scope = query(&usage_dir(&tmp), ROOT);
+        let available = empty_scope.clone().into_available().expect("available");
+        assert_eq!(available.totals.requests, 0);
+        assert_eq!(empty_scope.scope.expect("scope").conversation_count, 0);
     }
 
     #[test]

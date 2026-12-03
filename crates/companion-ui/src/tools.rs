@@ -8,8 +8,8 @@ use companion_core::codex_quota::CodexQuotaStore;
 #[cfg(feature = "sqlite")]
 use companion_core::ollama_quota::OllamaQuotaStore;
 use companion_core::{
-    ApiKey, AuthStore, Config, CoreError, GeminiCredentials, OllamaCredentials, UsageRange,
-    UsageSummary,
+    ApiKey, AuthStore, Config, CoreError, GeminiCredentials, OllamaCredentials, SessionUsage,
+    UsageRange, UsageSummary,
 };
 use companion_providers::{
     CodexAuth, CodexProvider, GeminiProvider, OllamaProvider, ProviderAdapter,
@@ -739,6 +739,41 @@ impl CompanionUiServer {
         })
         .await
         .map_err(|err| format!("get_usage task failed: {err}"))?;
+
+        outcome.map_err(|err| err.to_string())
+    }
+
+    /// Exact lifetime totals for `conversation_id` and every conversation beneath it.
+    ///
+    /// `Ok(None)` means the log is missing or unreadable, which the caller renders as
+    /// "usage log unavailable" — never as a zero session. `Ok(Some(_))` is a real answer and
+    /// may legitimately carry zero requests ("no calls yet"). A read failure (`Err`) is
+    /// reported so the caller can log it; it is not a number either.
+    pub async fn get_session_usage(
+        &self,
+        conversation_id: &str,
+    ) -> Result<Option<SessionUsage>, String> {
+        let cfg = self.load_config_blocking().await?;
+        let conversation_id = conversation_id.to_string();
+        #[allow(unused_variables)]
+        let outcome =
+            tokio::task::spawn_blocking(move || -> Result<Option<SessionUsage>, CoreError> {
+                let usage_dir = cfg.effective_usage_dir()?;
+                #[cfg(feature = "sqlite")]
+                {
+                    Ok(
+                        companion_core::usage::query_session_usage(&usage_dir, &conversation_id)?
+                            .into_available(),
+                    )
+                }
+                #[cfg(not(feature = "sqlite"))]
+                {
+                    let _ = (usage_dir, conversation_id);
+                    Ok(None)
+                }
+            })
+            .await
+            .map_err(|err| format!("get_session_usage task failed: {err}"))?;
 
         outcome.map_err(|err| err.to_string())
     }
