@@ -117,8 +117,10 @@ pub use usage::{
 };
 #[cfg(feature = "sqlite")]
 pub use usage::{
-    SqliteUsageSink, load_conversation_agy_projects, query_usage_summary, query_usage_summary_at,
-    query_usage_summary_now_with_projects_dir, query_usage_summary_with_projects_dir,
+    SessionUsage, SessionUsageRow, SessionUsageScope, SessionUsageTotals, SqliteUsageSink,
+    load_conversation_agy_projects, query_session_usage, query_session_usage_at,
+    query_usage_summary, query_usage_summary_at, query_usage_summary_now_with_projects_dir,
+    query_usage_summary_with_projects_dir,
 };
 pub use validation::{
     ApiKey, CsrfToken, LsEndpoint, LsHost, MAX_CSRF_TOKEN_BYTES, PROXY_PLACEHOLDER_API_KEY,

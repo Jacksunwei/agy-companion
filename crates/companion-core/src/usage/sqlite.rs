@@ -69,6 +69,10 @@ CREATE INDEX IF NOT EXISTS idx_usage_events_project_ts
     ON usage_events (project, timestamp_utc)
     WHERE project IS NOT NULL;
 
+CREATE INDEX IF NOT EXISTS idx_usage_events_parent_conv
+    ON usage_events (parent_conversation_id)
+    WHERE parent_conversation_id IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS ls_sync_watermarks (
     cascade_id        TEXT    PRIMARY KEY,
     trajectory_id     TEXT    NOT NULL,
@@ -149,6 +153,20 @@ const SCHEMA_MIGRATIONS: &[(u32, &str)] = &[
     (2, MIGRATE_V2_TO_V3_DDL),
     (3, MIGRATE_V3_TO_V4_DDL),
 ];
+
+/// Index backing the recursive session-tree walk in `usage/session.rs`
+/// (`JOIN tree t ON e.parent_conversation_id = t.cid`, once per tree level).
+///
+/// Mirrors the statement inside [`SCHEMA_V4_DDL`] and is re-applied on every read-write
+/// open, because databases already at `USAGE_DB_SCHEMA_VERSION` run no migration step.
+/// `USAGE_DB_SCHEMA_VERSION` deliberately stays at 4: `check_schema_version` rejects
+/// versions *newer* than the build understands, so a bump would make every older plugin
+/// or sidecar refuse to open the user's log — an index is not worth that.
+const INDEX_USAGE_EVENTS_PARENT_CONV_DDL: &str = "
+CREATE INDEX IF NOT EXISTS idx_usage_events_parent_conv
+    ON usage_events (parent_conversation_id)
+    WHERE parent_conversation_id IS NOT NULL;
+";
 
 const UPSERT_OBSERVED_MODEL_SQL: &str = "
 INSERT INTO observed_models (
@@ -716,6 +734,11 @@ impl SqliteUsageSink {
             }
             tx.commit().map_err(|err| self.db_error(err))?;
         }
+
+        // Also reached by databases already at `USAGE_DB_SCHEMA_VERSION`, which run no
+        // migration step above and therefore never see the DDL in `SCHEMA_V4_DDL`.
+        conn.execute_batch(INDEX_USAGE_EVENTS_PARENT_CONV_DDL)
+            .map_err(|err| self.db_error(err))?;
 
         self.normalize_historical_rows_on_connection(conn)
     }
@@ -4016,5 +4039,79 @@ mod tests {
             );
         }
         assert_eq!(by_id["ls:codex:1"].provider, "openai-codex");
+    }
+
+    fn has_parent_conv_index(conn: &Connection) -> bool {
+        let mut stmt = conn
+            .prepare("PRAGMA index_list(usage_events)")
+            .expect("index_list");
+        let names: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .expect("query index names")
+            .map(|r| r.expect("index name"))
+            .collect();
+        names
+            .iter()
+            .any(|name| name == "idx_usage_events_parent_conv")
+    }
+
+    #[test]
+    fn parent_conversation_index_exists_for_fresh_and_existing_v4_databases() {
+        // Fresh database: the index is part of the v4 shape.
+        let fresh = TempDir::new().expect("temp dir");
+        let sink = SqliteUsageSink::new(fresh.path()).expect("sink init");
+        sink.record(sample_event("2026-11-22T22:00:00Z", "req-1"));
+        let conn = Connection::open(sink.db_path()).expect("open db");
+        assert!(
+            has_parent_conv_index(&conn),
+            "fresh v4 database must carry the session-tree index"
+        );
+        drop(conn);
+
+        // Database written by an older build: v4, populated, no index. The next
+        // read-write open must add it without a schema-version bump.
+        let existing = TempDir::new().expect("temp dir");
+        let legacy_path = existing.path().join(USAGE_DB_FILENAME);
+        {
+            let conn = Connection::open(&legacy_path).expect("create legacy db");
+            conn.execute_batch(SCHEMA_V4_DDL).expect("legacy schema");
+            conn.execute_batch(
+                "DROP INDEX idx_usage_events_parent_conv;
+                 INSERT INTO usage_events (
+                     timestamp_utc, request_id, provider, model, input_tokens,
+                     output_tokens, cached_tokens, reasoning_tokens, latency_ms,
+                     source, conversation_id, root_conversation_id, parent_conversation_id
+                 ) VALUES (
+                     '2026-11-22T22:00:00Z', 'legacy-1', 'ollama', 'deepseek-v4.1-flash',
+                     10, 1, 5, 0, 100, 'proxy',
+                     '81e60d87-4d1f-4933-af6d-9d2f2adad663', NULL,
+                     '14df2d73-08a5-4640-a386-0bd524f3d902'
+                 );",
+            )
+            .expect("drop index and seed row");
+            assert!(
+                !has_parent_conv_index(&conn),
+                "precondition: legacy database starts without the index"
+            );
+        }
+
+        let sink = SqliteUsageSink::new(existing.path()).expect("sink init");
+        assert_eq!(
+            sink.normalize_historical_rows().expect("open read-write"),
+            0,
+            "opening must not rewrite rows"
+        );
+        let conn = Connection::open(&legacy_path).expect("open legacy db");
+        assert!(
+            has_parent_conv_index(&conn),
+            "existing v4 database must gain the index on open"
+        );
+        let version: u32 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("user_version");
+        assert_eq!(
+            version, 4,
+            "the index must not bump the schema version older builds refuse"
+        );
     }
 }
