@@ -4,6 +4,15 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-12-02
+
+### Changed
+- **Consistent product description** — The npm, PyPI, and Antigravity plugin listings now carry the same summary as the project README, so every channel describes the project the same way.
+- **Documentation and packaging only** — This release updates the docs, screenshots, and package metadata. No runtime or panel behaviour changed.
+
+### Fixed
+- **Opening the panel** — The setup guide now shows the real menu path, the **page menu → Plugins → Antigravity Companion**, instead of the side-panel `+` button, with an illustration of the menu and the item to click.
+
 ## [0.1.7] - 2026-12-02
 
 ### Added
@@ -95,7 +104,8 @@ Initial public release.
 - **Monitor, Usage & Settings panel** — Native side panel showing live context window fill, prompt cache hit rate, session spend, and 7-day usage breakdowns, including automatic tracking for built-in Antigravity models with zero setup.
 - **One-command install & uninstall** — Install via `npx -y agy-companion@latest install` or `uvx --refresh agy-companion install` on macOS, Linux, and Windows, with automatic upgrades and clean uninstall (`uninstall [--purge]`).
 
-[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.7...HEAD
+[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.8...HEAD
+[0.1.8]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.4...v0.1.5
