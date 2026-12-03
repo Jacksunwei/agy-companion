@@ -41,7 +41,14 @@ test('repair installs the platform package into a private prefix and returns its
     seenArgs = args;
     const prefix = prefixFrom(args);
     assert.ok(prefix, 'repair must pass --prefix');
-    assert.equal(fs.statSync(prefix).mode & 0o077, 0, 'prefix must not be group/world accessible');
+    // Windows does not model POSIX mode bits, so mkdtemp/chmod cannot enforce 0700 there.
+    // The private-prefix security property is asserted on POSIX here and platform-independently
+    // by the containment test ("a candidate resolved outside the temp prefix is rejected").
+    if (process.platform !== 'win32') {
+      assert.equal(fs.statSync(prefix).mode & 0o077, 0, 'prefix must not be group/world accessible');
+    } else {
+      assert.ok(fs.statSync(prefix).isDirectory(), 'prefix must exist as a directory on Windows');
+    }
     writeInstalledBinary(prefix, '1.2.3');
     return { status: 0 };
   };
