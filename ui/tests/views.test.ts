@@ -13,6 +13,7 @@ import {
   applyVisibleCallWindow,
   buildMonitorView,
   computeMonitorSignature,
+  resetMonitorTotalsGuard,
   computeVisibleCallWindow,
   createMonitorController,
 } from "../src/monitor.ts";
@@ -54,8 +55,45 @@ function loadUsage7d(): UsageSummary {
   return parsed;
 }
 
-function makeState(overrides: Partial<AppState> = {}): AppState {
+/** Legacy fixtures describe a session through `stats`; the renderer now reads the log
+ * payload. Mirror the same numbers into `session_usage` so the existing DOM assertions keep
+ * their values. Tests that matter for this change set the two blocks to *different* numbers
+ * and assert the payload wins (see "reads conversation totals from the log"). */
+function sessionUsageFromStats(stats: SettingsSnapshot["stats"]): SettingsSnapshot["session_usage"] {
+  if (!stats) return null;
+  const usage = stats.usage;
+  const input = Math.max(0, usage.prompt_tokens);
+  const cached = Math.min(input, Math.max(0, usage.cached_tokens));
+  const byModel = stats.by_model ?? [];
+  const isSubagent =
+    byModel.length > 0 &&
+    byModel.every(
+      (row) => row.subagent != null && (row.subagent.requests ?? 0) >= (row.requests ?? 0),
+    );
   return {
+    scope: {
+      conversation_id: "test-conversation",
+      root_conversation_id: "test-root-conversation",
+      is_subagent: isSubagent,
+      conversation_count: 1,
+      since_utc: null,
+    },
+    totals: {
+      requests: usage.requests,
+      input,
+      cached,
+      output: usage.output_tokens,
+      reasoning: usage.reasoning_tokens,
+      cache_hit_ratio: usage.cache_hit_ratio,
+    },
+    by_model: byModel,
+    generated_at_utc: "2026-05-15T10:00:00Z",
+    last_persisted_at_utc: "2026-05-15T10:00:00Z",
+  };
+}
+
+function makeState(overrides: Partial<AppState> = {}): AppState {
+  const base = {
     connected: true,
     standalone: false,
     hydratedFromInitialResult: true,
@@ -111,7 +149,12 @@ function makeState(overrides: Partial<AppState> = {}): AppState {
 
     toastMessage: null,
     ...overrides,
-  };
+  } as AppState;
+  const state = base;
+  if (state.snapshot && state.snapshot.session_usage == null) {
+    state.snapshot = { ...state.snapshot, session_usage: sessionUsageFromStats(state.snapshot.stats) };
+  }
+  return state;
 }
 
 let env: FakeDomEnv;
@@ -1007,10 +1050,33 @@ describe("buildMonitorView empty states & active mixed session", () => {
   it("renders calm 2-state empty cards with zero buttons and zero API key prompts", () => {
     const base = loadActiveSnapshot();
 
+    // A readable log that simply has no calls yet: the honest "nothing to show" state.
+    const emptySession = {
+      scope: {
+        conversation_id: "test-conversation",
+        root_conversation_id: "test-root-conversation",
+        is_subagent: false,
+        conversation_count: 0,
+        since_utc: null,
+      },
+      totals: {
+        requests: 0,
+        input: 0,
+        cached: 0,
+        output: 0,
+        reasoning: 0,
+        cache_hit_ratio: 0,
+      },
+      by_model: [],
+      generated_at_utc: "2026-05-15T10:00:00Z",
+      last_persisted_at_utc: null,
+    };
+
     // !hybrid_active empty state
     const notHybridSnap: SettingsSnapshot = {
       ...base,
       stats: null,
+      session_usage: emptySession,
       launcher_integration: base.launcher_integration
         ? { ...base.launcher_integration, hybrid_active: false }
         : null,
@@ -1024,22 +1090,22 @@ describe("buildMonitorView empty states & active mixed session", () => {
     assert.equal(host1.textContent.includes("Open Settings"), false);
 
     // hybrid_active empty state
-    const hybridEmptySnap: SettingsSnapshot = { ...base, stats: null };
+    const hybridEmptySnap: SettingsSnapshot = { ...base, stats: null, session_usage: emptySession };
     const host2 = env.document.createElement("div");
     host2.append(buildMonitorView(makeState({ snapshot: hybridEmptySnap })) as unknown as FakeElement);
-    assert.ok(host2.textContent.includes("Waiting for requests"));
+    assert.ok(host2.textContent.includes("No calls yet"));
     assert.equal(host2.querySelectorAll("button").length, 0);
     assert.equal(host2.querySelectorAll(".tile").length, 0);
     assert.equal(host2.textContent.includes("Open Settings"), false);
 
-    // ls_telemetry_active empty state even when !hybrid_active -> connected "Waiting for requests"
+    // ls_telemetry_active empty state even when !hybrid_active -> connected "No calls yet"
     const lsEmptySnap: SettingsSnapshot = {
       ...notHybridSnap,
       ls_telemetry_active: true,
     };
     const host3 = env.document.createElement("div");
     host3.append(buildMonitorView(makeState({ snapshot: lsEmptySnap })) as unknown as FakeElement);
-    assert.ok(host3.textContent.includes("Waiting for requests"));
+    assert.ok(host3.textContent.includes("No calls yet"));
     assert.equal(host3.textContent.includes("Waiting for Antigravity to connect"), false);
     assert.equal(host3.querySelectorAll("button").length, 0);
     assert.equal(host3.querySelectorAll(".tile").length, 0);
@@ -1728,15 +1794,15 @@ describe("buildMonitorView empty states & active mixed session", () => {
     const mainOnlyCards = mainOnlyHost.querySelectorAll(".card");
     const mainOnlyCard1 = mainOnlyCards[0];
     const mainOnlyCard = mainOnlyCards[1];
-    assert.equal(mainOnlyCard1.querySelector(".mon-scope-pill")?.textContent, "Main");
+    assert.equal(mainOnlyCard1.querySelector(".mon-scope-pill")?.textContent, "Live");
     assert.ok(mainOnlyCard1.querySelector(".mon-meta-sep"));
     assert.ok(mainOnlyCard1.querySelector(".mon-time")?.textContent);
     assert.equal(
       mainOnlyCard1.querySelector(".cost-foot-hdr")?.children[0]?.textContent,
-      "Main session \u00b7 est. list price",
+      "Conversation total \u00b7 est. list price",
     );
     assert.equal(mainOnlyCard.querySelector("h2.sec-t")?.textContent, "Overall usage by model");
-    assert.equal(mainOnlyCard.querySelector(".sec-count")?.textContent, "overall session");
+    assert.equal(mainOnlyCard.querySelector(".sec-count")?.textContent, "conversation");
     assert.equal(mainOnlyCard.querySelector(".bk-legend"), null);
     assert.equal(mainOnlyCard.querySelector(".bk-overall-foot"), null);
     assert.equal(mainOnlyCard.querySelectorAll(".bk-bar-fill").length, 2);
@@ -1803,11 +1869,11 @@ describe("buildMonitorView empty states & active mixed session", () => {
     const subOnlyCards = subOnlyHost.querySelectorAll(".card");
     const subOnlyCard1 = subOnlyCards[0];
     const subOnlyCard = subOnlyCards[1];
-    assert.equal(subOnlyCard1.querySelector(".mon-scope-pill")?.textContent, "Sub-agent");
+    assert.equal(subOnlyCard1.querySelector(".mon-scope-pill")?.textContent, "Live");
     assert.equal(subOnlyCard1.querySelectorAll(".tile .tile-k")[0]?.textContent, "Session cache");
     assert.equal(
       subOnlyCard1.querySelector(".cost-foot-hdr")?.children[0]?.textContent,
-      "Sub-agent \u00b7 est. list price",
+      "Sub-agent of test-roo \u00b7 est. list price",
     );
     const subOnlyCostVal = subOnlyCard1.querySelector(".cost-foot-val")?.textContent ?? "";
     assert.ok(subOnlyCostVal.startsWith("\u2248 $") && subOnlyCostVal !== "\u2248 $0.00");
@@ -1894,27 +1960,23 @@ describe("buildMonitorView empty states & active mixed session", () => {
     const mixedCards = mixedHost.querySelectorAll(".card");
     const mixedCard1 = mixedCards[0];
     const mixedCard = mixedCards[1];
-    assert.equal(mixedCard1.querySelector(".mon-scope-pill")?.textContent, "Main");
+    assert.equal(mixedCard1.querySelector(".mon-scope-pill")?.textContent, "Live");
     assert.equal(mixedCard1.querySelectorAll(".tile .tile-k")[0]?.textContent, "Session cache");
     assert.equal(
       mixedCard1.querySelector(".cost-foot-hdr")?.children[0]?.textContent,
-      "Main session \u00b7 est. list price",
+      "Conversation total \u00b7 est. list price",
     );
     assert.equal(mixedCard.querySelector("h2.sec-t")?.textContent, "Overall usage by model");
     assert.ok(mixedCard.querySelector(".bk-legend"));
-    const overallFoot = mixedCard.querySelector(".bk-overall-foot");
-    assert.ok(overallFoot, "expected Overall session footer in Card 2 for Root + Sub-agents");
-    assert.equal(overallFoot.children[0]?.textContent, "Overall session \u00b7 est. list price");
+    // One scope, one total: the by-model card must not repeat the conversation total.
+    assert.equal(mixedCard.querySelector(".bk-overall-foot"), null);
     assert.equal(mixedCard.querySelectorAll(".prop-bar").length, 0);
-    const mainOnlyUsd = Number.parseFloat(
+    const conversationUsd = Number.parseFloat(
       (mixedCard1.querySelector(".cost-foot-val")?.textContent ?? "").replace(/[^0-9.]/g, ""),
     );
-    const overallUsd = Number.parseFloat(
-      (overallFoot.querySelector(".cost-foot-val")?.textContent ?? "").replace(/[^0-9.]/g, ""),
-    );
     assert.ok(
-      Number.isFinite(mainOnlyUsd) && Number.isFinite(overallUsd) && mainOnlyUsd > 0 && overallUsd > mainOnlyUsd,
-      `expected 0 < mainOnlyUsd (${mainOnlyUsd}) < overallUsd (${overallUsd})`,
+      Number.isFinite(conversationUsd) && conversationUsd > 0,
+      `expected a positive conversation total, got ${conversationUsd}`,
     );
     const mixedBars = mixedCard.querySelectorAll(".bk-bar");
     assert.equal(mixedBars.length, 2);
@@ -1960,8 +2022,9 @@ describe("buildMonitorView empty states & active mixed session", () => {
     unpricedHost.append(
       buildMonitorView(makeState({ snapshot: unpricedMixedSnap })) as unknown as FakeElement,
     );
+    const unpricedCard1 = unpricedHost.querySelectorAll(".card")[0];
     const unpricedCard2 = unpricedHost.querySelectorAll(".card")[1];
-    assert.equal(unpricedCard2.querySelector(".bk-overall-foot .cost-foot-val")?.textContent, "\u2014");
+    assert.equal(unpricedCard1.querySelector(".cost-foot-val")?.textContent, "\u2014");
     const unpricedBar = unpricedCard2.querySelector(".bk-bar")!;
     const uMain = unpricedBar.querySelector(".bk-bar-fill");
     const uGap = unpricedBar.querySelector(".bk-bar-gap");
@@ -1972,7 +2035,8 @@ describe("buildMonitorView empty states & active mixed session", () => {
     assert.ok(uMain.title.includes("tokens (1 call)"));
     assert.ok(uSub.title.includes("tokens (1 call)"));
 
-    // Empty recent_calls in Root + Sub-agents falls back to first Main model (skipping sub-agent-only rows) and omits timestamp separator
+    // Empty recent_calls falls back to the conversation's top model in the log — there is no
+    // main-only projection to skip sub-agent-only rows any more — and omits the timestamp.
     const noRecentMixedSnap: SettingsSnapshot = {
       ...mixedSnap,
       stats: {
@@ -1989,8 +2053,8 @@ describe("buildMonitorView empty states & active mixed session", () => {
       buildMonitorView(makeState({ snapshot: noRecentMixedSnap })) as unknown as FakeElement,
     );
     const noRecentCard1 = noRecentHost.querySelectorAll(".card")[0];
-    assert.equal(noRecentCard1.querySelector(".mon-model-hdr .tag")?.textContent, "AI Studio");
-    assert.equal(noRecentCard1.querySelector(".mon-scope-pill")?.textContent, "Main");
+    assert.equal(noRecentCard1.querySelector(".mon-model-hdr .tag")?.textContent, "Antigravity");
+    assert.equal(noRecentCard1.querySelector(".mon-scope-pill")?.textContent, "Live");
     assert.equal(noRecentCard1.querySelector(".mon-meta-sep"), null);
     assert.equal(noRecentCard1.querySelector(".mon-time"), null);
 
@@ -4825,7 +4889,7 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     assert.equal(monHost.querySelector(".mon-model-name")?.textContent, "Gemma 4 31B");
     assert.equal(monHost.querySelector(".hero-sub")?.textContent, "of 262K");
     // 10K input ($0.14/1M) + 600 output+reasoning ($0.40/1M) = $0.00164 -> ≈ <$0.01
-    assert.equal(monHost.querySelector(".cost-foot-hdr span")?.textContent, "Main session \u00b7 est. list price");
+    assert.equal(monHost.querySelector(".cost-foot-hdr span")?.textContent, "Conversation total \u00b7 est. list price");
     assert.equal(monHost.querySelector(".cost-foot-val")?.textContent, "\u2248 <$0.01");
 
     const usageSummary: UsageSummary = {
@@ -4954,7 +5018,7 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     };
     const richMonHost = env.document.createElement("div");
     richMonHost.append(buildMonitorView(makeState({ snapshot: richSnap })) as unknown as FakeElement);
-    assert.equal(richMonHost.querySelector(".cost-foot-hdr span")?.textContent, "Main session \u00b7 est. list price");
+    assert.equal(richMonHost.querySelector(".cost-foot-hdr span")?.textContent, "Conversation total \u00b7 est. list price");
     assert.equal(richMonHost.querySelector(".cost-foot-val")?.textContent, "\u2248 $2.72");
     const richMonRows = richMonHost.querySelectorAll(".card")[1].querySelectorAll(".bk-val");
     assert.equal(richMonRows[0]?.textContent, "\u2248 $2.42 \u00b7 89%");
@@ -5340,5 +5404,252 @@ describe("createBrandMarkSvg parity with plugin/assets/logo.svg", () => {
     const actual = fakeSvgToTree(actualEl);
 
     assert.deepEqual(actual, expected);
+  });
+});
+
+describe("Monitor conversation totals come from the usage log", () => {
+  const modelRow = (over: Record<string, unknown> = {}) => ({
+    provider: "ollama",
+    source: "proxy",
+    model: "deepseek-v4.1-flash:1017",
+    model_display_name: "DeepSeek V4.1 Flash",
+    requests: 1,
+    input_tokens: 1_000,
+    cached_tokens: 900,
+    output_tokens: 10,
+    reasoning_tokens: 0,
+    total_latency_ms: 1_000,
+    subagent: null,
+    ...over,
+  });
+
+  const session = (over: Record<string, unknown> = {}) => ({
+    scope: {
+      conversation_id: "conv-a",
+      // 40 characters: the label keeps the first 8.
+      root_conversation_id: "0123456789abcdef0123456789abcdef01234567",
+      is_subagent: false,
+      conversation_count: 9,
+      since_utc: null,
+    },
+    totals: {
+      requests: 1_444,
+      input: 216_300_000,
+      cached: 208_570_000,
+      output: 700_000,
+      reasoning: 0,
+      cache_hit_ratio: 0.964,
+    },
+    by_model: [modelRow({ requests: 1_444, input_tokens: 216_300_000, cached_tokens: 208_570_000, output_tokens: 700_000 })],
+    generated_at_utc: "2026-12-03T05:43:00Z",
+    last_persisted_at_utc: "2026-12-03T05:42:58Z",
+    ...over,
+  });
+
+  const statsWithFold = (requests: number, input: number) => ({
+    usage: {
+      requests,
+      prompt_tokens: input,
+      cached_tokens: Math.floor(input * 0.9),
+      output_tokens: 1_000,
+      reasoning_tokens: 0,
+      cache_hit_ratio: 0.9,
+    },
+    proxy_rss_bytes: null,
+    max_context_tokens: null,
+    recent_calls: [],
+    by_model: [modelRow({ requests, input_tokens: input, cached_tokens: Math.floor(input * 0.9) })],
+  });
+
+  function render(snapshot: SettingsSnapshot) {
+    const host = env.document.createElement("div");
+    host.append(buildMonitorView(makeState({ snapshot })) as unknown as FakeElement);
+    return host;
+  }
+
+  it("renders the log's numbers, not the live fold's", () => {
+    const base = loadActiveSnapshot();
+    const snap: SettingsSnapshot = {
+      ...base,
+      stats: statsWithFold(372, 39_700_000),
+      session_usage: session(),
+    };
+    resetMonitorTotalsGuard();
+    const host = render(snap);
+
+    // The fold says 372 calls / 39.7M; the log says 1444 / 216.3M. The log wins.
+    const calls = host.querySelectorAll(".tile")[1];
+    assert.equal(calls.querySelector(".tile-v")?.textContent, "216.3M");
+    assert.equal(calls.querySelector(".tile-s")?.textContent, "1444 calls");
+    assert.equal(host.textContent.includes("372"), false);
+    // 208.57M of 216.3M is 96% cached.
+    assert.equal(host.querySelectorAll(".tile")[0].querySelector(".tile-v")?.textContent, "96%");
+    // The live prompt strip still comes from the fold.
+    assert.ok(host.querySelector(".hero-val"));
+  });
+
+  it("labels the conversation scope and shows freshness instead of an in-flight count", () => {
+    const base = loadActiveSnapshot();
+    const host = render({ ...base, stats: statsWithFold(1_444, 216_300_000), session_usage: session() });
+    assert.equal(
+      host.querySelector(".cost-foot-hdr span")?.textContent,
+      "Conversation total \u00b7 est. list price",
+    );
+    assert.ok(host.querySelector(".cost-foot-note")?.textContent?.includes("from the local usage log"));
+    assert.ok(host.querySelector(".cost-foot-note")?.textContent?.includes("05:42"));
+
+    const subHost = render({
+      ...base,
+      stats: statsWithFold(1_444, 216_300_000),
+      session_usage: session({
+        scope: { ...session().scope, is_subagent: true },
+      }),
+    });
+    assert.equal(
+      subHost.querySelector(".cost-foot-hdr span")?.textContent,
+      "Sub-agent of 01234567 \u00b7 est. list price",
+    );
+  });
+
+  it("says the log is unavailable when the payload is null, and never renders zeros", () => {
+    const base = loadActiveSnapshot();
+    const host = render({ ...base, stats: null, session_usage: null });
+    assert.ok(host.textContent.includes("Usage log unavailable \u00b7 partial"));
+    assert.equal(host.textContent.includes("$0.00"), false);
+    assert.equal(host.textContent.includes("0%"), false);
+    assert.equal(host.querySelectorAll(".tile").length, 0);
+  });
+
+  it("says no calls yet for a readable log with zero requests", () => {
+    const base = loadActiveSnapshot();
+    const host = render({
+      ...base,
+      stats: null,
+      session_usage: session({
+        totals: { requests: 0, input: 0, cached: 0, output: 0, reasoning: 0, cache_hit_ratio: 0 },
+        by_model: [],
+      }),
+    });
+    assert.ok(host.textContent.includes("No calls yet \u00b7 waiting for your first response"));
+    assert.equal(host.textContent.includes("$0.00"), false);
+    assert.equal(host.textContent.includes("0%"), false);
+    assert.equal(host.querySelectorAll(".tile").length, 0);
+  });
+
+  it("renders every by-model row, with no 32-model cap", () => {
+    const base = loadActiveSnapshot();
+    const rows = Array.from({ length: 40 }, (_, index) =>
+      modelRow({
+        model: `model-${index}`,
+        provider: "ollama",
+        requests: 40 - index,
+        input_tokens: (40 - index) * 1_000,
+        cached_tokens: (40 - index) * 900,
+        subagent: index % 2 === 0 ? { requests: 1, input_tokens: 100, cached_tokens: 90, output_tokens: 1, reasoning_tokens: 0 } : null,
+      }),
+    );
+    const host = render({
+      ...base,
+      stats: statsWithFold(1_000, 1_000_000),
+      session_usage: session({
+        totals: { requests: 820, input: 820_000, cached: 738_000, output: 820, reasoning: 0, cache_hit_ratio: 0.9 },
+        by_model: rows,
+      }),
+    });
+    assert.equal(host.querySelectorAll(".bk-meta").length, 40);
+    assert.equal(host.querySelectorAll(".breakdown-list > div").length, 40);
+  });
+
+  it("renders a decreasing payload as-is and flags it instead of clamping", () => {
+    const base = loadActiveSnapshot();
+    const originalWarn = console.warn;
+    const warnings: string[] = [];
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args.map(String).join(" "));
+    };
+    try {
+      resetMonitorTotalsGuard();
+      const high = render({ ...base, stats: statsWithFold(10, 100_000), session_usage: session() });
+      assert.equal(high.querySelectorAll(".tile")[1].querySelector(".tile-s")?.textContent, "1444 calls");
+
+      const low = render({
+        ...base,
+        stats: statsWithFold(10, 100_000),
+        session_usage: session({
+          totals: { requests: 12, input: 1_000, cached: 900, output: 1, reasoning: 0, cache_hit_ratio: 0.9 },
+          by_model: [modelRow({ requests: 12, input_tokens: 1_000, cached_tokens: 900 })],
+        }),
+      });
+      assert.equal(
+        low.querySelectorAll(".tile")[1].querySelector(".tile-s")?.textContent,
+        "12 calls",
+        "a fall must be visible, not averaged away",
+      );
+      assert.equal(low.querySelector(".cost-foot")?.getAttribute("data-decreasing"), "true");
+      assert.ok(warnings.some((line) => line.includes("fell from 1444 to 12")));
+    } finally {
+      console.warn = originalWarn;
+      resetMonitorTotalsGuard();
+    }
+  });
+
+  it("marks a partially priced session with a lower bound instead of a bare total", () => {
+    const base = loadActiveSnapshot();
+    const host = render({
+      ...base,
+      stats: statsWithFold(2, 2_000),
+      session_usage: session({
+        totals: { requests: 2, input: 2_000, cached: 1_800, output: 20, reasoning: 0, cache_hit_ratio: 0.9 },
+        by_model: [
+          modelRow({ requests: 1, input_tokens: 1_000, cached_tokens: 900 }),
+          modelRow({ model: "unpriced-model-xyz", provider: "custom", source: "proxy", requests: 1, input_tokens: 1_000, cached_tokens: 900 }),
+        ],
+      }),
+    });
+    const cost = host.querySelector(".cost-foot-val")?.textContent ?? "";
+    assert.ok(cost.startsWith("\u2265 "), `expected a lower bound, got ${cost}`);
+    assert.ok(host.textContent.includes("1 unpriced model"));
+  });
+
+  it("keeps the parsed log payload, degrades a malformed block to unavailable, and repaints when it changes", () => {
+    const base = loadActiveSnapshot();
+    const raw = JSON.parse(JSON.stringify({ ...base, session_usage: session() }));
+    const parsed = parseSettingsSnapshot(raw);
+    assert.ok(parsed);
+    assert.equal(parsed.session_usage?.totals.requests, 1_444);
+    assert.equal(parsed.session_usage?.scope?.conversation_id, "conv-a");
+    assert.equal(parsed.session_usage?.last_persisted_at_utc, "2026-12-03T05:42:58Z");
+
+    // A malformed block must not zero the panel and must not void the snapshot.
+    const broken = parseSettingsSnapshot(
+      JSON.parse(
+        JSON.stringify({ ...base, session_usage: { scope: null, totals: { requests: "lots" } } }),
+      ),
+    );
+    assert.ok(broken);
+    assert.equal(broken.session_usage, null);
+
+    const sigA = computeMonitorSignature(
+      makeState({ snapshot: { ...base, stats: null, session_usage: session() } }),
+    );
+    const sigB = computeMonitorSignature(
+      makeState({
+        snapshot: {
+          ...base,
+          stats: null,
+          session_usage: session({
+            totals: {
+              requests: 1_445,
+              input: 216_300_001,
+              cached: 208_570_000,
+              output: 700_000,
+              reasoning: 0,
+              cache_hit_ratio: 0.964,
+            },
+          }),
+        },
+      }),
+    );
+    assert.notEqual(sigA, sigB, "a new row in the log must trigger a repaint");
   });
 });
