@@ -54,15 +54,21 @@ flowchart LR
 
 ### npm publish gate
 
-npm accepts an upload before the version is resolvable and promoted, so `npm publish` exiting 0 does not mean `npm install` will find the package. Publishing the meta-package in the same breath as the platform packages therefore risks moving `latest` onto a version whose `optionalDependencies` are still promoting, which breaks installs for those platforms until npm catches up.
+npm accepts an upload before the version is resolvable, promotable, and served, so `npm publish` exiting 0 does not mean `npm install` will find the package. Publishing the meta-package in the same breath as the platform packages therefore risks moving `latest` onto a version whose `optionalDependencies` are still promoting, which breaks installs for those platforms until npm catches up.
 
-`publish-npm` now runs in three phases:
+`publish-npm` now runs in four phases:
 
-1. Publish each `@agy-companion/<target>` package unless that version already resolves. A publish rejected with `E409` ("Cannot publish over previously staged version") is logged as pending rather than treated as a failure, and the gate decides whether the release may continue.
-2. Publish the `agy-companion` meta-package on the **`next`** dist-tag, never on `latest`, so a partially promoted release cannot reach users.
-3. Poll `npm view <pkg> dist-tags.latest` for all five platform packages every 15 s (`NPM_PLATFORM_POLL_INTERVAL_SECS`), for up to 20 min (`NPM_PLATFORM_WAIT_SECS`), logging each round. A resolved tarball or an existing version is not sufficient — the required signal is `dist-tags.latest == <version>` for every platform. Only then is the meta-package promoted with `npm dist-tag add agy-companion@<version> latest`, followed by a check that `latest` now reports the released version.
+1. Refuse to start when the tag predates what the registry already serves: if any package's `dist-tags.latest` is a newer SemVer than the version being released, the job exits before publishing, because a re-run of an old tag can never satisfy the gate and must not move `latest` backwards.
+2. Publish each `@agy-companion/<target>` package unless that version already resolves. A publish rejected with `E409`/"previously staged" (or the older "cannot publish over the previously published versions") is recorded as pending rather than treated as a failure; every other error aborts the release.
+3. Publish the `agy-companion` meta-package on the **`next`** dist-tag, never on `latest`, so a partially promoted release cannot reach users. Uploading it early surfaces packaging or provenance failures before the poll instead of after it.
+4. Poll `npm view <pkg> dist-tags.latest` for all five platform packages every 15 s (`NPM_PLATFORM_POLL_INTERVAL_SECS`), for up to 20 min (`NPM_PLATFORM_WAIT_SECS`). A resolved tarball or an existing version is not sufficient — the required signal is `dist-tags.latest == <version>` for every platform. Only then:
 
-If any platform never reaches `latest` within the deadline, the job prints a per-package `PACKAGE / VERSION / LATEST / STATUS` table and exits non-zero **without** promoting: `latest` stays on the previous release and the `next` tag remains for inspection. Because a re-run still skips published packages and re-polls the rest, the job remains idempotent; the job timeout is 30 minutes to fit the bounded wait.
+- confirm each platform tarball is actually servable (`npm view <pkg> dist.tarball` + `curl -fsSI`, three attempts), because a correct tag over a tarball the CDN cannot serve still breaks installs;
+- confirm the meta-package itself has become resolvable, so the promotion cannot fail on a still-staging version;
+- promote with `npm dist-tag add agy-companion@<version> latest`, retrying a few times, and skip the promotion with a warning if `latest` already holds a newer version (so overlapping releases cannot move it backwards);
+- remove `next` only if it still points at this version, so an overlapping run's staging pointer survives.
+
+Any failure prints a `PACKAGE / VERSION / LATEST / NEXT / STATUS` table and exits non-zero **without** promoting: `latest` keeps its previous target and the `next` tag remains for inspection. Because a re-run still skips published packages and re-polls the rest, the job remains idempotent; the job timeout is 45 minutes so the internal deadline always fires before the runner kills the job.
 
 ## One-Time Setup (GitHub, PyPI & npm)
 

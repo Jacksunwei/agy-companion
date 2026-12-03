@@ -432,7 +432,7 @@ jobs:
     needs: [verify, package-verify, github-release]
     if: needs.verify.outputs.publish == 'true' && !contains(needs.verify.outputs.version, '-')
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     environment: npm
     permissions:
       contents: read
@@ -512,89 +512,157 @@ jobs:
           fi
 
           platforms=(darwin-arm64 darwin-x64 linux-x64 linux-arm64 win32-x64)
+          registry="https://registry.npmjs.org/"
           pending_publishes=0
 
           resolve_version() {
-            npm view "$1@${VERSION}" version --registry=https://registry.npmjs.org/ 2>/dev/null || true
+            npm view "$1@${VERSION}" version --registry="${registry}" --prefer-online 2>/dev/null || true
           }
 
-          latest_tag() {
-            npm view "$1" dist-tags.latest --registry=https://registry.npmjs.org/ 2>/dev/null || true
+          dist_tag() {
+            npm view "$1" "dist-tags.${2}" --registry="${registry}" --prefer-online 2>/dev/null || true
           }
 
-          # A version can be accepted but left staged rather than live, in which case npm
-          # answers a later publish of the same version with E409. That is a pending state,
-          # not a failure: record it and let the dist-tag gate below decide.
+          tarball_ok() {
+            local url attempt
+            url="$(npm view "$1@${VERSION}" dist.tarball --registry="${registry}" --prefer-online 2>/dev/null || true)"
+            [[ -n "${url}" ]] || return 1
+            for attempt in 1 2 3; do
+              if curl -fsSI --max-time 30 "${url}" >/dev/null 2>&1; then
+                return 0
+              fi
+              sleep 5
+            done
+            return 1
+          }
+
+          # True when $1 is a strictly newer SemVer (X.Y.Z) than $2.
+          semver_gt() {
+            local a="${1%%-*}"
+            local b="${2%%-*}"
+            local IFS=.
+            local -a av=($a)
+            local -a bv=($b)
+            local i x y
+            for i in 0 1 2; do
+              x="${av[$i]:-0}"
+              y="${bv[$i]:-0}"
+              if (( x > y )); then
+                return 0
+              fi
+              if (( x < y )); then
+                return 1
+              fi
+            done
+            return 1
+          }
+
+          # npm answers a repeat publish in three different ways; only "staged" and
+          # "already published" are benign, everything else must abort the release.
+          classify_publish_failure() {
+            if grep -qiE 'previously published|publish over the previously' <<<"$1"; then
+              echo "published"
+            elif grep -qiE 'previously staged|is already being staged' <<<"$1"; then
+              echo "staged"
+            elif grep -qE '^npm error code E409' <<<"$1"; then
+              echo "staged"
+            else
+              echo "fatal"
+            fi
+          }
+
+          # Publish unless the version already resolves. Staged/published conflicts are
+          # pending states that the dist-tag gate below resolves; anything else aborts.
           publish_pending() {
             local pkg_name="$1"
             local pkg_dir="$2"
             shift 2
-            local out status
+            local out status kind
             if [[ "$(resolve_version "${pkg_name}")" == "${VERSION}" ]]; then
               echo "Skipping ${pkg_name}@${VERSION} (already published)"
               return 0
             fi
             echo "Publishing ${pkg_name}@${VERSION} from ${pkg_dir} (dist-tag: ${*:-latest})..."
-            set +eu
-            out="$(npm publish "${pkg_dir}" --provenance --access public "$@" 2>&1)"
-            status=$?
-            set -eu
+            status=0
+            out="$(npm publish "${pkg_dir}" --provenance --access public "$@" 2>&1)" || status=$?
             printf '%s\n' "${out}"
             if [[ ${status} -eq 0 ]]; then
               return 0
             fi
-            if grep -qiE 'E409|previously staged' <<<"${out}"; then
-              echo "::warning::${pkg_name}@${VERSION} is already staged on npm (E409); recording it as pending and continuing."
-              pending_publishes=$((pending_publishes + 1))
-              return 0
-            fi
-            echo "::error::Publishing ${pkg_name}@${VERSION} failed with exit code ${status}."
-            return "${status}"
+            kind="$(classify_publish_failure "${out}")"
+            case "${kind}" in
+              staged|published)
+                echo "::warning::${pkg_name}@${VERSION} already exists or is staged (${kind}); recording it as pending and continuing."
+                pending_publishes=$((pending_publishes + 1))
+                return 0
+                ;;
+              *)
+                echo "::error::Publishing ${pkg_name}@${VERSION} failed with exit code ${status}."
+                return "${status}"
+                ;;
+            esac
           }
 
           print_table() {
-            local status
-            printf '%-34s %-14s %-14s %s\n' "PACKAGE" "VERSION" "LATEST" "STATUS"
-            printf '%-34s %-14s %-14s %s\n' "---------------------------------" "-------------" "-------------" "-----"
+            local target pkg_name ver latest next status
+            printf '%-34s %-14s %-14s %-14s %s\n' "PACKAGE" "VERSION" "LATEST" "NEXT" "STATUS"
+            printf '%-34s %-14s %-14s %-14s %s\n' "---------------------------------" "-------------" "-------------" "-------------" "-----"
             for target in "${platforms[@]}"; do
-              local pkg_name="@agy-companion/${target}"
-              local ver latest
+              pkg_name="@agy-companion/${target}"
               ver="$(resolve_version "${pkg_name}")"
-              latest="$(latest_tag "${pkg_name}")"
-              if [[ "${ver}" == "${VERSION}" ]]; then status="PENDING"; else status="MISSING"; fi
-              if [[ "${latest}" == "${VERSION}" ]]; then status="PASS"; fi
-              printf '%-34s %-14s %-14s %s\n' "${pkg_name}" "${ver:-none}" "${latest:-none}" "${status}"
+              latest="$(dist_tag "${pkg_name}" latest)"
+              [[ "${latest}" == "${VERSION}" ]] && status="PASS" || status="FAIL"
+              printf '%-34s %-14s %-14s %-14s %s\n' "${pkg_name}" "${ver:-none}" "${latest:-none}" "-" "${status}"
             done
-            local meta_ver meta_latest meta_status
-            meta_ver="$(resolve_version "agy-companion")"
-            meta_latest="$(latest_tag "agy-companion")"
-            if [[ "${meta_ver}" == "${VERSION}" ]]; then meta_status="PENDING"; else meta_status="MISSING"; fi
-            if [[ "${meta_latest}" == "${VERSION}" ]]; then meta_status="PASS"; fi
-            printf '%-34s %-14s %-14s %s\n' "agy-companion" "${meta_ver:-none}" "${meta_latest:-none}" "${meta_status}"
+            ver="$(resolve_version "agy-companion")"
+            latest="$(dist_tag "agy-companion" latest)"
+            next="$(dist_tag "agy-companion" next)"
+            [[ "${latest}" == "${VERSION}" ]] && status="PASS" || status="FAIL"
+            if [[ "${ver}" != "${VERSION}" ]]; then status="FAIL"; fi
+            printf '%-34s %-14s %-14s %-14s %s\n' "agy-companion" "${ver:-none}" "${latest:-none}" "${next:-none}" "${status}"
           }
+
+          # Refuse up front if this tag is older than what the registry already serves:
+          # re-running an old tag can never satisfy the gate and must not move latest back.
+          for target in "${platforms[@]}"; do
+            pkg_name="@agy-companion/${target}"
+            current="$(dist_tag "${pkg_name}" latest)"
+            if [[ -n "${current}" ]] && semver_gt "${current}" "${VERSION}"; then
+              echo "::error::${pkg_name} latest is ${current}, newer than ${VERSION}; this tag predates the current release, refusing to publish."
+              exit 1
+            fi
+          done
+          current="$(dist_tag "agy-companion" latest)"
+          if [[ -n "${current}" ]] && semver_gt "${current}" "${VERSION}"; then
+            echo "::error::agy-companion latest is ${current}, newer than ${VERSION}; this tag predates the current release, refusing to publish."
+            exit 1
+          fi
 
           for target in "${platforms[@]}"; do
             publish_pending "@agy-companion/${target}" "dist/npm/platforms/${target}"
           done
 
-          # The meta-package goes out on the `next` dist-tag first, so that publishing it can
+          # The meta-package goes out on the `next` dist-tag first, so publishing it can
           # never move `latest` onto a version whose platform packages are still promoting.
           publish_pending "agy-companion" "dist/npm/meta" --tag next
+
+          poll_interval="${NPM_PLATFORM_POLL_INTERVAL_SECS:-15}"
+          wait_budget="${NPM_PLATFORM_WAIT_SECS:-1200}"
+          [[ "${poll_interval}" =~ ^[0-9]+$ ]] || poll_interval=15
+          [[ "${wait_budget}" =~ ^[0-9]+$ ]] || wait_budget=1200
+          deadline=$(( $(date +%s) + wait_budget ))
+          round=0
+          gate_passed=0
 
           # Dist-tag gate: a successful publish is not proof that installers can resolve the
           # package. npm finishes validating and promoting uploads asynchronously, so the
           # required signal is dist-tags.latest == ${VERSION} for all five platform packages.
-          poll_interval="${NPM_PLATFORM_POLL_INTERVAL_SECS:-15}"
-          wait_budget="${NPM_PLATFORM_WAIT_SECS:-1200}"
-          deadline=$(( $(date +%s) + wait_budget ))
-          round=0
-          gate_passed=0
           while :; do
             round=$((round + 1))
             unresolved=()
             for target in "${platforms[@]}"; do
               pkg_name="@agy-companion/${target}"
-              if [[ "$(latest_tag "${pkg_name}")" != "${VERSION}" ]]; then
+              if [[ "$(dist_tag "${pkg_name}" latest)" != "${VERSION}" ]]; then
                 unresolved+=("${pkg_name}")
               fi
             done
@@ -614,26 +682,83 @@ jobs:
           if [[ ${gate_passed} -ne 1 ]]; then
             print_table
             echo "::error::Platform packages did not all reach latest=${VERSION} within ${wait_budget}s."
-            echo "::error::agy-companion@${VERSION} stays on the 'next' dist-tag; 'latest' is untouched so installs keep working."
+            echo "::error::agy-companion@${VERSION} was staged under the 'next' tag only; 'latest' was not touched."
             exit 1
           fi
 
-          echo "Promoting agy-companion@${VERSION} to the latest dist-tag..."
-          npm dist-tag add "agy-companion@${VERSION}" latest --registry=https://registry.npmjs.org/
+          # A tag is not a tarball: confirm every platform tarball is actually servable before
+          # promoting, so the meta cannot point at platform packages the CDN cannot hand out.
+          unservable=()
+          for target in "${platforms[@]}"; do
+            pkg_name="@agy-companion/${target}"
+            if ! tarball_ok "${pkg_name}"; then
+              unservable+=("${pkg_name}")
+            fi
+          done
+          if [[ ${#unservable[@]} -gt 0 ]]; then
+            print_table
+            echo "::error::Platform tarballs are not servable yet for: ${unservable[*]}"
+            echo "::error::agy-companion@${VERSION} stays on 'next'; 'latest' was not touched."
+            exit 1
+          fi
 
-          # `next` only exists to stage this publish; drop it so `agy-companion@next` cannot
-          # drift away from the released version.
-          npm dist-tag rm agy-companion next --registry=https://registry.npmjs.org/ >/dev/null 2>&1 \
-            || echo "::warning::Could not remove the 'next' dist-tag; it still points at ${VERSION}."
+          # The meta must also be resolvable (a publish can return 0 while the version is
+          # still staging), otherwise the promotion below would fail with a raw npm error.
+          meta_round=0
+          while [[ "$(resolve_version "agy-companion")" != "${VERSION}" ]]; do
+            meta_round=$((meta_round + 1))
+            if [[ ${meta_round} -gt 20 ]]; then
+              print_table
+              echo "::error::agy-companion@${VERSION} never became resolvable after publishing; 'latest' was not touched."
+              exit 1
+            fi
+            echo "Meta round ${meta_round}: agy-companion@${VERSION} not resolvable yet; retrying in ${poll_interval}s."
+            sleep "${poll_interval}"
+          done
+
+          current="$(dist_tag "agy-companion" latest)"
+          if [[ -n "${current}" ]] && semver_gt "${current}" "${VERSION}"; then
+            echo "::warning::agy-companion latest already points at ${current}, which is newer than ${VERSION}; leaving it alone."
+          else
+            echo "Promoting agy-companion@${VERSION} to the latest dist-tag..."
+            promoted=0
+            for attempt in 1 2 3 4 5; do
+              if npm dist-tag add "agy-companion@${VERSION}" latest --registry="${registry}"; then
+                promoted=1
+                break
+              fi
+              echo "Promotion attempt ${attempt} failed; retrying in ${poll_interval}s."
+              sleep "${poll_interval}"
+            done
+            if [[ ${promoted} -ne 1 ]]; then
+              print_table
+              echo "::error::Could not promote agy-companion@${VERSION} to latest; 'latest' keeps its previous target."
+              exit 1
+            fi
+          fi
+
+          # `next` only exists to stage this publish; drop it only if it still points here,
+          # so an overlapping release's staging pointer is never removed.
+          next_tag="$(dist_tag "agy-companion" next)"
+          if [[ "${next_tag}" == "${VERSION}" ]]; then
+            npm dist-tag rm agy-companion next --registry="${registry}" >/dev/null 2>&1 \
+              || echo "::warning::Could not remove the 'next' dist-tag; it still points at ${VERSION}."
+          elif [[ -n "${next_tag}" ]]; then
+            echo "Leaving the 'next' dist-tag alone; it points at ${next_tag}, not ${VERSION}."
+          fi
 
           print_table
 
-          meta_latest="$(latest_tag "agy-companion")"
-          if [[ "${meta_latest}" != "${VERSION}" ]]; then
-            echo "::error::agy-companion latest is '${meta_latest}', expected ${VERSION} after promotion."
+          meta_latest="$(dist_tag "agy-companion" latest)"
+          if [[ -z "${meta_latest}" ]]; then
+            echo "::error::agy-companion has no latest dist-tag at all after this run."
             exit 1
           fi
-          echo "agy-companion@${VERSION} is live on the latest dist-tag (${pending_publishes} publish(es) were staged when attempted)."
+          if [[ "${meta_latest}" != "${VERSION}" ]]; then
+            echo "::warning::agy-companion latest is ${meta_latest}, not ${VERSION} (a newer release owns it); nothing to fix."
+          fi
+          echo "agy-companion@${VERSION} is live on the latest dist-tag (${pending_publishes} publish(es) were already staged when attempted)."
+
 
   publish-pypi:
     name: Publish to PyPI
