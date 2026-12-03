@@ -48,11 +48,19 @@ never the parent; `NULL` is detectable and repairable, a wrong root is not.
 
 ## States
 
-| Payload | Meaning | Label |
+| Cause | Payload | Label |
 |---|---|---|
-| `session_usage: null` | log missing or unreadable | `Usage log unavailable · partial` — no numbers, no `$0.00`, no `0%` |
-| `scope` present, `totals.requests == 0` | readable log, no completed calls | `No calls yet · waiting for your first response` |
-| totals present | normal | numbers plus `from the local usage log · <last persisted>` |
+| no telemetry yet | `null` (unscoped) | `Waiting for Antigravity to connect` |
+| no conversation scope | `null` | `No calls yet · waiting for your first response` |
+| log exists, unreadable | `null` | `Usage log unavailable · partial` — no numbers, no `$0.00`, no `0%` |
+| fresh install / no calls | `Some`, `totals.requests == 0` | `No calls yet · waiting for your first response` |
+| totals present | `Some` | the numbers |
+
+Two scopes are on screen, each with one figure: the top card's **main thread** (its foot,
+`Main session · est. list price`) and the by-model card's **whole tree** (its header, next to
+`Overall usage`). `main = Σ(row.total − row.subagent)`, `tree = Σ(row.total)`. A partially
+priced session renders `≥ $X` and carries the unpriced count in the element's title. There is
+no freshness line: the cost foot does not narrate when the log was last written.
 
 A sub-agent focus is labelled `Sub-agent of <root>`. A partially priced session renders
 `≥ $X` with the count of rows the price table cannot price, rather than a bare total that

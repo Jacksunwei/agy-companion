@@ -8,7 +8,7 @@ All notable changes to Antigravity Companion are documented in this file.
 - **Session totals from the local usage log** — Monitor now reports what a conversation actually spent, read from the local usage log: every call in the conversation and in the sub-agents it spawned, over its whole history, with no cap on sub-agents or models.
 
 ### Changed
-- **The panel names its scope** — the conversation card reads "Conversation total · est. list price" (or "Sub-agent of …" when you are looking at a sub-agent) and shows the time of the newest logged call, instead of "Overall session".
+- **Two totals, each labelled with its scope** — the top card's foot reads "Main session · est. list price" (or "Sub-agent of …" when you are looking at a sub-agent), and the by-model card carries the whole session's total in its header next to "Overall usage", so the overall figure is visible without scrolling to the bottom of a long model list.
 
 ### Fixed
 - **Session totals no longer shrink** — the numbers used to reset when the sidecar restarted, drop as folds were evicted, and stop counting after 32 sub-agents. They now survive restarts, include every sub-agent, and cannot fall while you are looking at them.

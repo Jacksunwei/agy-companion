@@ -308,8 +308,9 @@ pub struct SettingsSnapshot {
     pub version_skew: bool,
     pub stats: Option<StatsSnapshot>,
     /// Exact lifetime totals for the conversation this request is scoped to, read from
-    /// `usage.db`. Additive and unused as of this phase: the fold overlay still feeds the
-    /// panel. `None` means the log is missing or unreadable — never "zero calls".
+    /// `usage.db`; the Monitor's numbers come from here, and the fold supplies only gauges.
+    /// `None` means the request carried no conversation scope, or the log exists and could
+    /// not be read. A missing log is `Some` with zero totals ("no calls yet"), never `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub session_usage: Option<SessionUsage>,
     pub launcher_integration: IntegrationStatus,

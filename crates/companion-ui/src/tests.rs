@@ -3895,8 +3895,8 @@ fn settings_payload_carries_session_usage_only_when_the_log_was_readable() {
     let mut scoped = base;
     scoped.session_usage = Some(SessionUsage {
         scope: Some(SessionUsageScope {
-            conversation_id: "81e60d87-4d1f-4933-af6d-9d2f2adad663".to_string(),
-            root_conversation_id: "81e60d87-4d1f-4933-af6d-9d2f2adad663".to_string(),
+            conversation_id: "00000000-0000-0000-0000-000000000001".to_string(),
+            root_conversation_id: "00000000-0000-0000-0000-000000000001".to_string(),
             is_subagent: false,
             conversation_count: 9,
             since_utc: None,
@@ -3920,7 +3920,7 @@ fn settings_payload_carries_session_usage_only_when_the_log_was_readable() {
     assert_eq!(block["totals"]["input"], 4_000);
     assert_eq!(
         block["scope"]["conversation_id"],
-        "81e60d87-4d1f-4933-af6d-9d2f2adad663"
+        "00000000-0000-0000-0000-000000000001"
     );
     assert_eq!(block["scope"]["since_utc"], serde_json::Value::Null);
     assert_eq!(block["last_persisted_at_utc"], "2026-12-03T05:58:12Z");

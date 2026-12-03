@@ -92,15 +92,18 @@ pub fn query_session_usage_at(
     let Some(conversation_id) = sanitize_conversation_id(conversation_id) else {
         return Ok(SessionUsage::empty_at(now));
     };
-    let empty = || SessionUsage::empty_at(now);
+    // A missing log is "no calls yet", not "unavailable": a fresh install has no
+    // `usage.db` and must not be told its log is broken. `None`/`Err` stay for a log that
+    // exists and cannot be read.
+    let no_calls = || SessionUsage::no_calls_at(&conversation_id, now);
 
     if fs_safe::inspect_existing_dir(usage_dir)?.is_none() {
-        return Ok(empty());
+        return Ok(no_calls());
     }
 
     let db_path = usage_dir.join(USAGE_DB_FILENAME);
     if validate_sqlite_paths(&db_path)?.is_none() {
-        return Ok(empty());
+        return Ok(no_calls());
     }
 
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
@@ -111,19 +114,26 @@ pub fn query_session_usage_at(
 
     let version = read_user_version_with_busy_retry(&db_path, &conn)?;
     check_schema_version(&db_path, version)?;
-    // conversation_id / root / parent columns arrive in schema v2.
+    // conversation_id / root / parent columns arrive in schema v2; a v1 log can hold rows
+    // but none of them can be attributed to a conversation.
     if version < 2 {
-        return Ok(empty());
+        return Ok(no_calls());
     }
 
     // `is_subagent` is derived from the resolved root, the same fact the row-level split
     // uses, so scope and rows can never contradict each other.
-    let root_conversation_id = resolve_root_conversation_id(&db_path, &conn, &conversation_id)?;
+    // One deferred read transaction for the whole snapshot: the tree size, the rows and
+    // the newest timestamp must describe the same instant, or a row landing between them
+    // makes `totals` and `last_persisted_at_utc` disagree with `by_model`.
+    let tx = conn
+        .unchecked_transaction()
+        .map_err(|err| db_error(&db_path, err))?;
+
+    let root_conversation_id = resolve_root_conversation_id(&db_path, &tx, &conversation_id)?;
     let is_subagent = root_conversation_id != conversation_id;
 
-    let conversation_count = query_tree_size(&db_path, &conn, &conversation_id)?;
-    let last_persisted_at_utc = query_last_persisted_at(&db_path, &conn, &conversation_id)?;
-    let mut by_model = query_by_model(&db_path, &conn, &conversation_id)?;
+    let conversation_count = query_tree_size(&db_path, &tx, &conversation_id)?;
+    let (mut by_model, last_persisted_at_utc) = query_by_model(&db_path, &tx, &conversation_id)?;
 
     by_model.sort_by(|a, b| {
         b.input_tokens
@@ -158,27 +168,6 @@ pub fn query_session_usage_at(
         generated_at_utc: now.to_rfc3339_opts(SecondsFormat::Secs, true),
         last_persisted_at_utc,
     })
-}
-
-/// `MAX(timestamp_utc)` over the scope: the newest call the log has recorded for it.
-///
-/// The panel shows this instead of inventing an in-flight call count — a row is written on
-/// completion, so the freshest row is the honest "as of" marker.
-fn query_last_persisted_at(
-    db_path: &Path,
-    conn: &Connection,
-    conversation_id: &str,
-) -> Result<Option<String>, CoreError> {
-    let sql = format!(
-        "{SESSION_TREE_CTE}
-         SELECT MAX(timestamp_utc)
-           FROM usage_events
-          WHERE conversation_id IN (SELECT cid FROM tree)"
-    );
-    conn.query_row(&sql, params![conversation_id], |row| {
-        row.get::<_, Option<String>>(0)
-    })
-    .map_err(|err| db_error(db_path, err))
 }
 
 fn cache_hit_ratio(input: u64, cached: u64) -> f64 {
@@ -233,7 +222,8 @@ fn by_model_sql() -> String {
                 COALESCE(SUM(output_tokens), 0),
                 COALESCE(SUM(reasoning_tokens), 0),
                 COALESCE(SUM(latency_ms), 0),
-                MAX(model_display_name)
+                MAX(model_display_name),
+                MAX(timestamp_utc)
            FROM usage_events
           WHERE conversation_id IN (SELECT cid FROM tree)
           GROUP BY provider, source, model, is_subagent"
@@ -244,7 +234,7 @@ fn query_by_model(
     db_path: &Path,
     conn: &Connection,
     conversation_id: &str,
-) -> Result<Vec<SessionUsageRow>, CoreError> {
+) -> Result<(Vec<SessionUsageRow>, Option<String>), CoreError> {
     let sql = by_model_sql();
 
     let mut stmt = conn.prepare(&sql).map_err(|err| db_error(db_path, err))?;
@@ -266,13 +256,22 @@ fn query_by_model(
                     subagent: None,
                 },
                 is_subagent,
+                row.get::<_, Option<String>>(11)?,
             ))
         })
         .map_err(|err| db_error(db_path, err))?;
 
     let mut folded: BTreeMap<(String, String, String), ModelSessionStats> = BTreeMap::new();
+    let mut last_persisted_at_utc: Option<String> = None;
     for row in rows {
-        let (row, is_subagent) = row.map_err(|err| db_error(db_path, err))?;
+        let (row, is_subagent, newest_utc) = row.map_err(|err| db_error(db_path, err))?;
+        if let Some(newest) = newest_utc
+            && last_persisted_at_utc
+                .as_deref()
+                .is_none_or(|current: &str| newest.as_str() > current)
+        {
+            last_persisted_at_utc = Some(newest);
+        }
         let key = (row.provider.clone(), row.source.clone(), row.model.clone());
         let entry = folded.entry(key).or_insert_with(|| ModelSessionStats {
             provider: row.provider.clone(),
@@ -308,7 +307,7 @@ fn query_by_model(
         }
     }
 
-    Ok(folded.into_values().collect())
+    Ok((folded.into_values().collect(), last_persisted_at_utc))
 }
 
 /// Walks `parent_conversation_id` upwards to the top-most ancestor.
@@ -353,10 +352,10 @@ mod tests {
     use super::*;
     use crate::usage::{SqliteUsageSink, TelemetrySource, UsageEvent};
 
-    const ROOT: &str = "81e60d87-4d1f-4933-af6d-9d2f2adad663";
-    const CHILD: &str = "14df2d73-08a5-4640-a386-0bd524f3d902";
-    const GRANDCHILD: &str = "2d0a19ee-d059-4da8-b69d-455a039ea733";
-    const UNRELATED: &str = "0306558b-f4b8-48c7-a1b3-3b8a208578d7";
+    const ROOT: &str = "00000000-0000-0000-0000-000000000001";
+    const CHILD: &str = "00000000-0000-0000-0000-000000000002";
+    const GRANDCHILD: &str = "00000000-0000-0000-0000-000000000003";
+    const UNRELATED: &str = "00000000-0000-0000-0000-000000000004";
     const MODEL: &str = "deepseek-v4.1-flash:1017";
 
     fn parse_utc(ts: &str) -> DateTime<Utc> {
@@ -434,12 +433,16 @@ mod tests {
     }
 
     #[test]
-    fn missing_log_returns_no_scope_without_creating_files() {
+    fn missing_log_is_no_calls_and_creates_nothing() {
         let tmp = TempDir::new().expect("tempdir");
         let missing_dir = tmp.path().join("does-not-exist");
 
+        // A fresh install has no log: that is "no calls yet", not "unavailable".
         let usage = query(&missing_dir, ROOT);
-        assert_eq!(usage.scope, None);
+        assert_eq!(
+            usage.scope.as_ref().map(|s| s.conversation_id.as_str()),
+            Some(ROOT)
+        );
         assert_eq!(usage.totals, SessionUsageTotals::default());
         assert!(usage.by_model.is_empty());
         assert!(!missing_dir.exists(), "must not create the usage dir");
@@ -447,7 +450,7 @@ mod tests {
         let empty_dir = tmp.path().join("empty");
         std::fs::create_dir_all(&empty_dir).expect("mkdir");
         let usage = query(&empty_dir, ROOT);
-        assert_eq!(usage.scope, None);
+        assert_eq!(usage.totals.requests, 0);
         assert!(
             !empty_dir.join(USAGE_DB_FILENAME).exists(),
             "must not create usage.db"
@@ -1130,13 +1133,13 @@ mod tests {
     }
 
     #[test]
-    fn a_readable_log_with_no_calls_is_available_but_a_missing_log_is_not() {
+    fn a_missing_log_and_an_empty_one_both_report_no_calls() {
         let tmp = TempDir::new().expect("tempdir");
 
-        // Missing log: nothing to read, so the payload must say "unavailable".
+        // Missing log: a readable answer with nothing in it, not an outage.
         let missing = query(&tmp.path().join("missing"), ROOT);
-        assert!(missing.scope.is_none());
-        assert!(missing.into_available().is_none());
+        assert_eq!(missing.totals.requests, 0);
+        assert!(missing.clone().into_available().is_some());
 
         // Readable log, conversation never seen: a real zero, not an unavailable log.
         let sink = SqliteUsageSink::new(usage_dir(&tmp)).expect("sink");

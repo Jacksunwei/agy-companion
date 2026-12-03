@@ -107,7 +107,7 @@ export function applyVisibleCallWindow(
 }
 
 export interface MonitorController {
-  update: (state: AppState) => void;
+  update: (state: AppState, scoped?: boolean) => void;
   clearPending: () => void;
   destroy: () => void;
 }
@@ -118,6 +118,7 @@ export function createMonitorController(
 ): MonitorController {
   let lastSig: string | null = null;
   let pendingState: AppState | null = null;
+  let pendingScoped = true;
   let resizeObserver: ResizeObserver | null = null;
   let destroyed = false;
 
@@ -128,11 +129,11 @@ export function createMonitorController(
     }
   };
 
-  const commit = (state: AppState): void => {
+  const commit = (state: AppState, scoped = true): void => {
     disconnectObserver();
     tooltip.hideIfInside(panel);
-    panel.replaceChildren(buildMonitorView(state, tooltip));
-    lastSig = computeMonitorSignature(state);
+    panel.replaceChildren(buildMonitorView(state, tooltip, scoped));
+    lastSig = computeMonitorSignature(state, scoped);
     pendingState = null;
 
     const dotsEl = panel.querySelector(".call-dots") as HTMLElement | null;
@@ -152,25 +153,27 @@ export function createMonitorController(
   const unsubscribeHide = tooltip.onHide(() => {
     if (destroyed || panel.hidden || pendingState === null) return;
     const next = pendingState;
+    const nextScoped = pendingScoped;
     pendingState = null;
-    if (computeMonitorSignature(next) !== lastSig) {
-      commit(next);
+    if (computeMonitorSignature(next, nextScoped) !== lastSig) {
+      commit(next, nextScoped);
     }
   });
 
   return {
-    update: (state: AppState): void => {
+    update: (state: AppState, scoped = true): void => {
       if (destroyed) return;
-      const sig = computeMonitorSignature(state);
+      const sig = computeMonitorSignature(state, scoped);
       if (sig === lastSig) {
         pendingState = null;
         return;
       }
       if (tooltip.isOpenInside(panel)) {
         pendingState = state;
+        pendingScoped = scoped;
         return;
       }
-      commit(state);
+      commit(state, scoped);
     },
     clearPending: (): void => {
       pendingState = null;
@@ -191,7 +194,13 @@ function setSegmentWidth(node: HTMLElement, value: number, total: number): void 
   node.style.width = `${pct.toFixed(1)}%`;
 }
 
-export function computeMonitorSignature(state: AppState): string {
+/** The pixel-affecting part of a session payload: everything except the timestamps. */
+function sessionSignature(session: SessionUsage | null): unknown {
+  if (!session) return null;
+  return { scope: session.scope ?? null, totals: session.totals, by_model: session.by_model };
+}
+
+export function computeMonitorSignature(state: AppState, scoped = true): string {
   const snap = state.snapshot;
   const stats = snap?.stats ?? null;
   return JSON.stringify([
@@ -210,8 +219,10 @@ export function computeMonitorSignature(state: AppState): string {
         }
       : null,
     // The conversation totals are what the panel now prints, so a change in them must
-    // repaint even when the live fold is unchanged.
-    snap?.session_usage ?? null,
+    // repaint even when the live fold is unchanged. Only the parts that affect pixels:
+    // `generated_at_utc` changes on every read and would drop focus/observers every poll.
+    sessionSignature(snap?.session_usage ?? null),
+    scoped,
   ]);
 }
 
@@ -229,10 +240,13 @@ const NO_CALLS_COPY = "No calls yet \u00b7 waiting for your first response";
 /** Requests rendered last time, per conversation. Used only to *flag* a decrease; the
  * number itself is never clamped — a total that falls is a scope bug and must be visible. */
 const lastRenderedRequests = new Map<string, number>();
+/** The tree total, tracked separately so a sub-agent drop is caught too. */
+const lastRenderedTreeRequests = new Map<string, number>();
 
 /** Test hook: forget the monotonicity observations of previous renders. */
 export function resetMonitorTotalsGuard(): void {
   lastRenderedRequests.clear();
+  lastRenderedTreeRequests.clear();
 }
 
 function modelPresets(snap: AppState["snapshot"]): ModelPreset[] {
@@ -644,10 +658,20 @@ export function buildConversationCard(
   const reasoning = totals.reasoning;
   const conversationId = session.scope?.conversation_id ?? "";
 
-  // A total that falls is a scope bug: render it as-is and mark it, never clamp it.
-  const previous = lastRenderedRequests.get(conversationId);
-  const decreasing = previous !== undefined && requests < previous;
-  lastRenderedRequests.set(conversationId, requests);
+  // A total that falls is a scope bug: render it as-is and mark it, never clamp it. Both
+  // scopes are watched, because a sub-agent can drop out without the main thread moving.
+  const treeRequests = safeNonNeg(session.totals.requests);
+  let previous: number | undefined;
+  let previousTree: number | undefined;
+  if (conversationId !== "") {
+    previous = lastRenderedRequests.get(conversationId);
+    previousTree = lastRenderedTreeRequests.get(conversationId);
+    lastRenderedRequests.set(conversationId, requests);
+    lastRenderedTreeRequests.set(conversationId, treeRequests);
+  }
+  const decreasing =
+    (previous !== undefined && requests < previous) ||
+    (previousTree !== undefined && treeRequests < previousTree);
 
   const cachedPct = Math.min(100, Math.round((cached / Math.max(1, input)) * 100));
   const tiles = el("div", "tile-grid");
@@ -659,7 +683,7 @@ export function buildConversationCard(
   };
   addTile(
     "Session cache",
-    `${cachedPct}%`,
+    input > 0 ? `${cachedPct}%` : "\u2014",
     latestCachePct === null ? undefined : `latest ${latestCachePct}%`,
   );
   addTile("Input", formatCompactTokens(input), requests === 1 ? "1 call" : `${requests} calls`);
@@ -673,7 +697,7 @@ export function buildConversationCard(
   if (decreasing) {
     costFoot.setAttribute("data-decreasing", "true");
     console.warn(
-      `session totals for ${conversationId} fell from ${previous} to ${requests}; rendering as-is`,
+      `session totals for ${conversationId} fell (main ${previous ?? "?"}→${requests}, tree ${previousTree ?? "?"}→${treeRequests}); rendering as-is`,
     );
   }
   const costHdr = el("div", "cost-foot-hdr");
@@ -887,6 +911,7 @@ function buildByModelCard(
 export function buildMonitorView(
   state: AppState,
   tooltip?: TooltipController,
+  scoped = true,
 ): DocumentFragment {
   const frag = document.createDocumentFragment();
   const snap = state.snapshot;
@@ -896,8 +921,27 @@ export function buildMonitorView(
   const stats = snap?.stats ?? null;
   const session = snap?.session_usage ?? null;
 
-  // The log is the only source of a session number, so its three states come first.
+  // The log is the only source of a session number, so its states come first — but the
+  // cause decides the copy: no scope or no telemetry is not "the log is broken".
   if (!session || !session.totals) {
+    if (!telemetryConnected) {
+      const card = statusCard(
+        "Waiting for Antigravity to connect",
+        `${quitReopenCapitalized(platform)} so requests route through the local proxy. Live monitoring works for built-in Antigravity models even without an API key.`,
+        "",
+      );
+      const live = buildLiveCard(stats, modelPresets(snap), false, tooltip);
+      if (live.childNodes.length > 0) card.append(live);
+      frag.append(card);
+      return frag;
+    }
+    if (!scoped) {
+      const card = statusCard(NO_CALLS_COPY, "", "");
+      const live = buildLiveCard(stats, modelPresets(snap), false, tooltip);
+      if (live.childNodes.length > 0) card.append(live);
+      frag.append(card);
+      return frag;
+    }
     frag.append(
       statusCard(UNAVAILABLE_COPY, "", "is-partial"),
     );

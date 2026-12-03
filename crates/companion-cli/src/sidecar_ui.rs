@@ -3500,7 +3500,7 @@ mod tests {
         }
     }
 
-    const SESSION_USAGE_TEST_CONV: &str = "81e60d87-4d1f-4933-af6d-9d2f2adad663";
+    const SESSION_USAGE_TEST_CONV: &str = "00000000-0000-0000-0000-000000000001";
 
     #[tokio::test]
     async fn session_usage_cache_serves_one_read_per_ttl_and_never_invents_totals() {
@@ -3525,9 +3525,14 @@ mod tests {
         let cached = warm.get(SESSION_USAGE_TEST_CONV).await.expect("from cache");
         assert_eq!(cached.totals.requests, 3);
 
-        // A cold cache over the now-missing log reports "unavailable", never zero calls.
+        // A cold cache over the now-missing log reports "no calls yet" — a missing log is
+        // an empty answer, not an outage — while an unreadable one is `None` (next test).
         let cold = SessionUsageCache::with_ttl(Arc::clone(&ui), Duration::ZERO);
-        assert!(cold.get(SESSION_USAGE_TEST_CONV).await.is_none());
+        let no_calls = cold
+            .get(SESSION_USAGE_TEST_CONV)
+            .await
+            .expect("a missing log is still an answer");
+        assert_eq!(no_calls.totals.requests, 0);
     }
 
     #[tokio::test]
@@ -3597,7 +3602,7 @@ mod tests {
         let tmp = TempDir::new().expect("tmp");
         let usage_dir = tmp.path().join("usage-empty-scope");
         // A log that exists but has never seen this conversation.
-        seed_usage_rows(&usage_dir, "0306558b-f4b8-48c7-a1b3-3b8a208578d7", 1);
+        seed_usage_rows(&usage_dir, "00000000-0000-0000-0000-000000000004", 1);
         write_usage_config(&tmp, &usage_dir);
         let ui = isolated_ui_server(&tmp);
         let cache = SessionUsageCache::new(ui);

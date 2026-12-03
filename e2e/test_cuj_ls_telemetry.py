@@ -652,11 +652,10 @@ class TestCujLsTelemetry(E2ETestCase):
             f"RevertToStep must add only the new post-revert row without duplicating step 0: {rows_after}",
         )
 
-        # Monitor snapshot for root now shows the reverted timeline: 2 root calls in the fold,
-        # and 2 root + 1 sub-agent in the log-backed session total.
         # RevertToStep rewinds the fold's timeline (2 calls) but not the log: the pre-revert
         # rows stay, so the lifetime total is the 4 calls already recorded plus the new
-        # post-revert one. Reverting a conversation does not un-spend tokens.
+        # post-revert one. Reverting a conversation does not un-spend tokens. The read polls
+        # because the sidecar caches session totals for 2 s.
         snap_after = _poll_session_requests(sidecar, root_cid, 5)
         self.assertEqual(snap_after["stats"]["usage"]["requests"], 2)
         self.assertEqual(snap_after["stats"]["max_context_tokens"], 256_000)

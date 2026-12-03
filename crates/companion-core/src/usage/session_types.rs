@@ -83,6 +83,25 @@ impl SessionUsage {
         }
     }
 
+    /// A readable answer with nothing in it: the conversation exists but the log holds no
+    /// calls for it (fresh install, or a conversation that has not run yet). Distinct from
+    /// [`Self::empty_at`], which means there was no log to read at all.
+    pub fn no_calls_at(conversation_id: &str, now: DateTime<Utc>) -> Self {
+        Self {
+            scope: Some(SessionUsageScope {
+                conversation_id: conversation_id.to_string(),
+                root_conversation_id: conversation_id.to_string(),
+                is_subagent: false,
+                conversation_count: 0,
+                since_utc: None,
+            }),
+            totals: SessionUsageTotals::default(),
+            by_model: Vec::new(),
+            generated_at_utc: now.to_rfc3339_opts(SecondsFormat::Secs, true),
+            last_persisted_at_utc: None,
+        }
+    }
+
     /// The payload form: `None` when the log was missing or unreadable, `Some` otherwise
     /// (including a readable log that holds no calls for this conversation yet, which is a
     /// real answer — zero calls — not an unavailable one).

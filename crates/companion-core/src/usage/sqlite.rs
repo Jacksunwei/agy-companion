@@ -3947,8 +3947,8 @@ mod tests {
                  ) VALUES (
                      '2026-11-22T22:00:00Z', 'legacy-1', 'ollama', 'deepseek-v4.1-flash',
                      10, 1, 5, 0, 100, 'proxy',
-                     '81e60d87-4d1f-4933-af6d-9d2f2adad663', NULL,
-                     '14df2d73-08a5-4640-a386-0bd524f3d902'
+                     '00000000-0000-0000-0000-000000000001', NULL,
+                     '00000000-0000-0000-0000-000000000002'
                  );",
             )
             .expect("drop index and seed row");

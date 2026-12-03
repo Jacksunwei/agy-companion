@@ -2281,6 +2281,12 @@ impl LsCollectorHandle {
             return Some(snap);
         };
 
+        // Inactive or circuit-broken collectors must not issue RPCs per poll: check before
+        // hydrating, not only after.
+        if !self.inner.state.lock().await.is_active(Instant::now()) {
+            return None;
+        }
+
         // Exactly one cascade: the conversation the panel is showing. Descendants are not
         // hydrated or summed here any more — their totals come from `usage.db`, which is
         // what stops a fresh fold from under-reporting a 32-deep session.

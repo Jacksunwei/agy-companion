@@ -5591,7 +5591,9 @@ describe("Monitor conversation totals come from the usage log", () => {
         "a fall must be visible, not averaged away",
       );
       assert.equal(low.querySelector(".cost-foot")?.getAttribute("data-decreasing"), "true");
-      assert.ok(warnings.some((line) => line.includes("fell from 1444 to 12")));
+      assert.ok(
+        warnings.some((line) => line.includes("fell") && line.includes("1444") && line.includes("12")),
+      );
     } finally {
       console.warn = originalWarn;
       resetMonitorTotalsGuard();
@@ -5790,5 +5792,135 @@ describe("Monitor conversation totals come from the usage log", () => {
     // No live call: the line is omitted rather than rendered as "latest —".
     const without = render({ ...base, stats: statsWithFold(1_444, 216_300_000), session_usage: session() });
     assert.equal(without.querySelectorAll(".tile")[0].querySelector(".tile-s"), null);
+  });
+
+  it("decides the empty state by cause: no telemetry, no scope, or an unreadable log", () => {
+    const base = loadActiveSnapshot();
+    const disconnected = {
+      ...base,
+      ls_telemetry_active: false,
+      launcher_integration: base.launcher_integration
+        ? { ...base.launcher_integration, hybrid_active: false }
+        : null,
+      stats: null,
+      session_usage: null,
+    };
+    const onboarding = render(disconnected);
+    assert.ok(onboarding.textContent.includes("Waiting for Antigravity to connect"));
+    assert.equal(onboarding.textContent.includes("Usage log unavailable"), false);
+
+    // Connected, but the request carried no conversation id: nothing to report yet.
+    const unscoped = env.document.createElement("div");
+    unscoped.append(
+      buildMonitorView(
+        makeState({ snapshot: { ...base, stats: null, session_usage: null } }),
+        undefined,
+        false,
+      ) as unknown as FakeElement,
+    );
+    assert.ok(unscoped.textContent.includes("No calls yet"));
+    assert.equal(unscoped.textContent.includes("Usage log unavailable"), false);
+
+    // Connected and scoped, but the log could not be read: the only amber case.
+    const unreadable = render({ ...base, stats: null, session_usage: null });
+    assert.ok(unreadable.textContent.includes("Usage log unavailable \u00b7 partial"));
+  });
+
+  it("keeps the repaint signature stable across timestamps and sensitive to totals", () => {
+    const base = loadActiveSnapshot();
+    const first = makeState({
+      snapshot: { ...base, stats: null, session_usage: session() },
+    });
+    const later = makeState({
+      snapshot: {
+        ...base,
+        stats: null,
+        session_usage: session({
+          generated_at_utc: "2026-12-03T23:59:59Z",
+          last_persisted_at_utc: "2026-12-03T23:59:58Z",
+        }),
+      },
+    });
+    assert.equal(
+      computeMonitorSignature(first),
+      computeMonitorSignature(later),
+      "a new timestamp must not repaint (it would drop focus and observers every poll)",
+    );
+
+    const changed = makeState({
+      snapshot: {
+        ...base,
+        stats: null,
+        session_usage: session({
+          totals: {
+            requests: 1_445,
+            input: 216_300_001,
+            cached: 208_570_000,
+            output: 700_000,
+            reasoning: 0,
+            cache_hit_ratio: 0.964,
+          },
+        }),
+      },
+    });
+    assert.notEqual(computeMonitorSignature(first), computeMonitorSignature(changed));
+  });
+
+  it("catches a falling tree total and renders an empty main scope as a dash", () => {
+    const base = loadActiveSnapshot();
+    const rows = (treeRequests: number) => [
+      modelRow({
+        model: "gemini-4-carbon",
+        requests: treeRequests,
+        input_tokens: treeRequests * 1_000,
+        cached_tokens: treeRequests * 900,
+        subagent: {
+          requests: treeRequests,
+          input_tokens: treeRequests * 1_000,
+          cached_tokens: treeRequests * 900,
+          output_tokens: 10,
+          reasoning_tokens: 0,
+        },
+      }),
+    ];
+    const snapFor = (treeRequests: number) =>
+      makeState({
+        snapshot: {
+          ...base,
+          stats: null,
+          session_usage: session({
+            totals: {
+              requests: treeRequests,
+              input: treeRequests * 1_000,
+              cached: treeRequests * 900,
+              output: 10,
+              reasoning: 0,
+              cache_hit_ratio: 0.9,
+            },
+            by_model: rows(treeRequests),
+          }),
+        },
+      });
+
+    const originalWarn = console.warn;
+    const warnings: string[] = [];
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args.map(String).join(" "));
+    };
+    try {
+      resetMonitorTotalsGuard();
+      render(snapFor(500).snapshot);
+      const dropped = render(snapFor(400).snapshot);
+      // Every row is pure sub-agent spend, so the main scope has no tokens to percentage.
+      assert.equal(dropped.querySelectorAll(".tile")[0].querySelector(".tile-v")?.textContent, "\u2014");
+      assert.equal(dropped.querySelector(".cost-foot")?.getAttribute("data-decreasing"), "true");
+      assert.ok(
+        warnings.some((line) => line.includes("fell") && line.includes("500") && line.includes("400")),
+        `a sub-agent drop must be caught: ${warnings.join(" | ")}`,
+      );
+    } finally {
+      console.warn = originalWarn;
+      resetMonitorTotalsGuard();
+    }
   });
 });
