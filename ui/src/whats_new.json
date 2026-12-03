@@ -17,12 +17,39 @@
       {
         "kind": "improved",
         "title": "Usage & session tracking",
-        "detail": "From global-only totals → to per-project spend, lifetime log totals, and sub-agent splits."
+        "detail": "From global-only totals \u2192 to per-project spend, lifetime log totals, and sub-agent splits."
       },
       {
         "kind": "improved",
         "title": "Updates & reliability",
-        "detail": "From manual CLI updates → to one-click upgrades, sleep-resilient checks, and built-in tracking."
+        "detail": "From manual CLI updates \u2192 to one-click upgrades, sleep-resilient checks, and built-in tracking."
+      }
+    ]
+  },
+  {
+    "minor": "0.2",
+    "prevLabel": "0.1.8",
+    "compareUrl": "https://github.com/Jacksunwei/agy-companion/compare/v0.1.8...v0.2.0",
+    "highlights": [
+      {
+        "kind": "new",
+        "title": "Conversation totals from your log",
+        "detail": "Monitor now totals every call in the conversation and its sub-agents, with no caps on models or descendants."
+      },
+      {
+        "kind": "improved",
+        "title": "Two scopes, clearly labelled",
+        "detail": "The top card shows the main thread; the overall card carries the whole conversation."
+      },
+      {
+        "kind": "improved",
+        "title": "Sessions that stay correct",
+        "detail": "Each call records its true session root and is repaired when a parent summary arrives late, so totals never shrink."
+      },
+      {
+        "kind": "new",
+        "title": "What's new in this release",
+        "detail": "The version popover lists each minor release's highlights, with a link to the full changelog."
       }
     ]
   }

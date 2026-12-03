@@ -1334,14 +1334,16 @@ describe("resolveWhatsNew minor-version comparison and #version-popover renderin
     const customEntries: ReadonlyArray<WhatsNewEntry> = [
       ...WHATS_NEW_ENTRIES,
       {
-        minor: "0.2",
-        prevLabel: "0.1",
-        compareUrl: "https://github.com/Jacksunwei/agy-companion/compare/v0.1.8...v0.2.0",
+        // A minor that is deliberately not in the curated manifest yet, so this fixture keeps
+        // testing "future release" resolution even after 0.2 became a real entry.
+        minor: "0.3",
+        prevLabel: "0.2",
+        compareUrl: "https://github.com/Jacksunwei/agy-companion/compare/v0.2.0...v0.3.0",
         highlights: [
           {
             kind: "new",
             title: "Feature A",
-            detail: "Ships in 0.2.",
+            detail: "Ships in 0.3.",
           },
         ],
       },
@@ -1359,20 +1361,20 @@ describe("resolveWhatsNew minor-version comparison and #version-popover renderin
       },
     ];
 
-    const v020 = resolveWhatsNew("0.2.0", customEntries);
+    const v020 = resolveWhatsNew("0.3.0", customEntries);
     assert.ok(v020 !== null);
-    assert.equal(v020.heading, "What's new in 0.2");
-    assert.equal(v020.diffLabel, "0.1 \u2192 0.2");
+    assert.equal(v020.heading, "What's new in 0.3");
+    assert.equal(v020.diffLabel, "0.2 \u2192 0.3");
 
-    const v021 = resolveWhatsNew("0.2.1", customEntries);
+    const v021 = resolveWhatsNew("0.3.1", customEntries);
     assert.ok(v021 !== null);
-    assert.equal(v021.heading, "What's new in 0.2");
-    assert.equal(v021.diffLabel, "0.1 \u2192 0.2");
+    assert.equal(v021.heading, "What's new in 0.3");
+    assert.equal(v021.diffLabel, "0.2 \u2192 0.3");
 
-    const v020Dev = resolveWhatsNew("0.2.0-dev.0", customEntries);
+    const v020Dev = resolveWhatsNew("0.3.0-dev.0", customEntries);
     assert.ok(v020Dev !== null);
-    assert.equal(v020Dev.heading, "What's new in 0.2 (dev)");
-    assert.equal(v020Dev.diffLabel, "0.1 \u2192 0.2");
+    assert.equal(v020Dev.heading, "What's new in 0.3 (dev)");
+    assert.equal(v020Dev.diffLabel, "0.2 \u2192 0.3");
 
     const v100 = resolveWhatsNew("1.0.0", customEntries);
     assert.ok(v100 !== null);
@@ -1383,7 +1385,7 @@ describe("resolveWhatsNew minor-version comparison and #version-popover renderin
     assert.ok(unknownDev !== null);
     assert.equal(unknownDev.isDev, true);
     assert.equal(unknownDev.heading, "What's new in 0.9 (dev)");
-    assert.equal(unknownDev.diffLabel, "0.1 \u2192 0.9");
+    assert.equal(unknownDev.diffLabel, "0.2 \u2192 0.9");
     assert.match(unknownDev.emptyNote ?? "", /In-progress 0\.9 development build/);
     assert.equal(unknownDev.highlights.length, 0);
     assert.equal(unknownDev.compareUrl, WHATS_NEW_RELEASES_URL);

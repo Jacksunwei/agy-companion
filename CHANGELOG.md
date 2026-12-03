@@ -9,6 +9,7 @@ All notable changes to Antigravity Companion are documented in this file.
 ### Added
 - **Session totals from the local usage log** — Monitor now reports what a conversation actually spent, read from the local usage log: every call in the conversation and in the sub-agents it spawned, over its whole history, with no cap on sub-agents or models.
 - **Latest cache figure beside the session average** — the session card shows the most recent cache-hit percentage next to the average for the whole conversation, so a cache that has only just warmed up is visible immediately.
+- **What's new in the version popover** — the panel now lists the highlights of each minor release, curated at build time, with a link to the full changelog.
 - **Missing platform binaries repair themselves** — when an npm install skips the platform package (a partial install, or a registry mirror that did not have it yet), the launcher fetches it once into a temporary directory and carries on. If that also fails, the error now names the version and platform and gives copy-pasteable `npm install` commands.
 
 ### Changed
