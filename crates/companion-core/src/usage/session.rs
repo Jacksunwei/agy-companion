@@ -68,12 +68,17 @@ WITH RECURSIVE tree(cid) AS (
 
 /// Lifetime session usage for `conversation_id` in the usage log under `usage_dir`.
 ///
-/// A missing directory, missing log, empty log or pre-v2 schema is *not* an error: it
-/// returns [`SessionUsage::empty_at`] with `scope: None`, which callers render as "usage
-/// log unavailable · partial" rather than as a zero session. An `Err` means the log exists
-/// but could not be read — a `-shm` sidecar lost to a crashed writer, a corrupt file, a
-/// rejected symlink, a future schema version. Callers must treat `Err` as "log
-/// unavailable" too; only a returned value carries numbers.
+/// Three outcomes, and the caller renders a different thing for each:
+///
+/// * A **missing directory, missing log, empty log or pre-v2 schema** is a normal answer:
+///   [`SessionUsage::no_calls_at`], i.e. `Some` with zero totals and `scope` naming the
+///   conversation. A fresh install reports "no calls yet", never "unavailable".
+/// * A conversation id that does not sanitize is `None` at the scope level — there is no
+///   conversation to report.
+/// * An **`Err`** means the log exists and could not be read: a `-shm` sidecar lost to a
+///   crashed writer, a corrupt file, a rejected symlink, a future schema version. Callers
+///   must treat it as "usage log unavailable · partial"; only a returned value carries
+///   numbers.
 pub fn query_session_usage(
     usage_dir: &Path,
     conversation_id: &str,
