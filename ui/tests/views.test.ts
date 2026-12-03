@@ -5759,4 +5759,36 @@ describe("Monitor conversation totals come from the usage log", () => {
     // The top card must never show the tree's call count.
     assert.equal(topCard.textContent.includes(`${treeRequests} calls`), false);
   });
+
+  it("shows the latest call's cache rate under the session average, and omits it without a live call", () => {
+    const base = loadActiveSnapshot();
+    const withLatest = {
+      ...statsWithFold(1_444, 216_300_000),
+      recent_calls: [
+        {
+          timestamp_ms: 1_747_300_200_000,
+          provider: "ollama",
+          source: "proxy",
+          model: "deepseek-v4.1-flash:1017",
+          input_tokens: 100_000,
+          cached_tokens: 98_000,
+          output_tokens: 1_000,
+          reasoning_tokens: 0,
+          latency_ms: 900,
+          cold_start: false,
+          cache_break: false,
+        },
+      ],
+    };
+    resetMonitorTotalsGuard();
+    const host = render({ ...base, stats: withLatest, session_usage: session() });
+    const cacheTile = host.querySelectorAll(".tile")[0];
+    assert.equal(cacheTile.querySelector(".tile-k")?.textContent, "Session cache");
+    assert.equal(cacheTile.querySelector(".tile-v")?.textContent, "96%", "average stays the value");
+    assert.equal(cacheTile.querySelector(".tile-s")?.textContent, "latest 98%");
+
+    // No live call: the line is omitted rather than rendered as "latest —".
+    const without = render({ ...base, stats: statsWithFold(1_444, 216_300_000), session_usage: session() });
+    assert.equal(without.querySelectorAll(".tile")[0].querySelector(".tile-s"), null);
+  });
 });

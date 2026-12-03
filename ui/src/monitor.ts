@@ -544,6 +544,20 @@ function buildCallStrip(
   return stripRow;
 }
 
+/** Cache-hit rate of the most recent call: a live gauge, not a session total. `null` when
+ * the fold has no call to report, so the tile omits the line rather than showing "latest —". */
+function latestCallCachePct(stats: StatsSnapshot | null): number | null {
+  const calls = stats?.recent_calls ?? [];
+  const latest = calls.length > 0 ? calls[calls.length - 1] : null;
+  if (!latest) return null;
+  const input = Number.isFinite(latest.input_tokens) ? Math.max(0, latest.input_tokens) : 0;
+  if (input <= 0) return null;
+  const cached = Number.isFinite(latest.cached_tokens)
+    ? Math.min(input, Math.max(0, latest.cached_tokens))
+    : 0;
+  return Math.min(100, Math.round((cached / input) * 100));
+}
+
 /** Main-thread rows: each row minus its sub-agent slice. Rows that are pure sub-agent
  * spend drop out, so the top card answers "what did this conversation itself spend?".
  * Derived from the log rows only — never from the fold. */
@@ -616,7 +630,10 @@ function scopedCostText(rows: ReadonlyArray<ModelSessionStats>): {
 }
 
 /** The conversation (top) card: the **main thread only**, from the log payload. */
-export function buildConversationCard(session: SessionUsage): DocumentFragment {
+export function buildConversationCard(
+  session: SessionUsage,
+  latestCachePct: number | null,
+): DocumentFragment {
   const frag = document.createDocumentFragment();
   const mainRows = mainThreadRows(session.by_model ?? []);
   const totals = sumRows(mainRows);
@@ -640,7 +657,11 @@ export function buildConversationCard(session: SessionUsage): DocumentFragment {
     if (s) t.append(el("div", "tile-s num", s));
     tiles.append(t);
   };
-  addTile("Session cache", `${cachedPct}%`);
+  addTile(
+    "Session cache",
+    `${cachedPct}%`,
+    latestCachePct === null ? undefined : `latest ${latestCachePct}%`,
+  );
   addTile("Input", formatCompactTokens(input), requests === 1 ? "1 call" : `${requests} calls`);
   addTile("Output", formatCompactTokens(output), reasoning > 0 ? `incl. ${formatCompactTokens(reasoning)} think` : "0 think");
   frag.append(tiles);
@@ -905,7 +926,7 @@ export function buildMonitorView(
   const presets = modelPresets(snap);
   const card = el("section", "card");
   card.append(buildLiveCard(stats, presets, session.scope?.is_subagent === true, tooltip));
-  card.append(buildConversationCard(session));
+  card.append(buildConversationCard(session, latestCallCachePct(stats)));
   frag.append(card);
 
   const byModelCard = buildByModelCard(session, presets);
