@@ -13,6 +13,7 @@ import {
   type SettingsSnapshot,
   type UpdateStatusSnapshot,
 } from "./types.ts";
+import { resolveWhatsNew, type ResolvedWhatsNew } from "./whats_new.ts";
 
 export const UPGRADE_POLL_INTERVAL_MS = 2_000;
 export const UPGRADE_DISCONNECT_GRACE_MS = 10_000;
@@ -24,6 +25,7 @@ export interface UpdateHeaderActions {
   onCheckUpdate: () => void;
   onStartUpgrade: () => void;
   onReloadPanel: () => void;
+  onOpenExternalUrl?: (url: string, displayUrl: string) => void;
   onToast: (message: string) => void;
 }
 
@@ -234,6 +236,40 @@ function buildCopyCommandChip(
   return chip;
 }
 
+function buildWhatsNewGroups(
+  highlights: ReadonlyArray<ResolvedWhatsNew["highlights"][number]>,
+): HTMLElement {
+  const groupsWrap = el("div", "whats-new-groups");
+  for (const [kind, label] of [
+    ["new", "New"],
+    ["improved", "Improved"],
+  ] as const) {
+    const items = highlights.filter((h) => h.kind === kind);
+    if (items.length === 0) continue;
+
+    const tone = kind === "new" ? "is-new" : "is-improved";
+    const group = el("div", "whats-new-group");
+    const hdrRow = el("div", `whats-new-group-hdr ${tone}`);
+    hdrRow.append(
+      el("span", `whats-new-group-dot ${tone}`),
+      el("span", null, label),
+    );
+
+    const ul = el("ul", `whats-new-group-list ${tone}`);
+    for (const item of items) {
+      const li = el("li", "whats-new-item");
+      li.append(
+        el("div", "whats-new-item-title", item.title),
+        el("div", "whats-new-item-detail", item.detail),
+      );
+      ul.append(li);
+    }
+    group.append(hdrRow, ul);
+    groupsWrap.append(group);
+  }
+  return groupsWrap;
+}
+
 interface AnchoredPopoverHandle {
   node: HTMLElement;
   open: () => void;
@@ -383,6 +419,7 @@ export function createUpdateHeaderController(
   versionPopover.setAttribute("role", "region");
   versionPopover.setAttribute("aria-label", "Companion version");
 
+  const verPopHead = el("div", "ver-pop-head");
   const verPopMeta = el("div", "hdr-pop-meta");
   const verPopTitle = el("span", "hdr-pop-title mono num", "");
   const verPopStatus = el("span", "hdr-pop-status", "Not checked yet");
@@ -390,14 +427,36 @@ export function createUpdateHeaderController(
 
   const verPopSub = el("p", "hdr-pop-sub", "");
 
+  const verPopActions = el("div", "ver-pop-actions");
   const checkBtn = el("button", "btn btn-sm hdr-pop-action", "Check for updates");
   checkBtn.type = "button";
   checkBtn.addEventListener("click", (e) => {
     e.stopPropagation();
     actions.onCheckUpdate();
   });
+  verPopActions.append(checkBtn);
+  verPopHead.append(verPopMeta, verPopSub, verPopActions);
 
-  versionPopover.append(verPopMeta, verPopSub, checkBtn);
+  const whatsNewBody = el("div", "whats-new-body");
+  whatsNewBody.hidden = true;
+
+  const whatsNewFoot = el("div", "whats-new-foot");
+  whatsNewFoot.hidden = true;
+  const changelogBtn = el("button", "lnk", "Full changelog \u2197");
+  changelogBtn.type = "button";
+  let currentResolvedWhatsNew: ResolvedWhatsNew | null = null;
+  changelogBtn.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (currentResolvedWhatsNew) {
+      actions.onOpenExternalUrl?.(
+        currentResolvedWhatsNew.compareUrl,
+        currentResolvedWhatsNew.compareDisplayUrl,
+      );
+    }
+  });
+  whatsNewFoot.append(changelogBtn);
+
+  versionPopover.append(verPopHead, whatsNewBody, whatsNewFoot);
 
   // Upgrade detail / manual command / failure / Windows restart popover
   const upgradePopover = el("div", "hdr-popover hdr-upgrade-popover");
@@ -419,6 +478,7 @@ export function createUpdateHeaderController(
   let latestRenderState: UpdateHeaderRenderState | null = null;
   let lastEffectiveState: string | null = null;
   let lastUpgradePopoverSig: string | null = null;
+  let lastWhatsNewSig: string | null = null;
   let initialBinaryVersion: string | null = null;
   let reloadPillDismissed = false;
   let reloadTimerArmed = false;
@@ -710,10 +770,13 @@ export function createUpdateHeaderController(
 
     // 1. Version pill
     const verText = snap?.binary_version || effective?.current_version || "";
+    const resolvedWhatsNew = verText ? resolveWhatsNew(verText) : null;
     versionBtn.textContent = verText;
     versionBtn.hidden = !verText;
     versionBtn.title = verText
-      ? `v${verText} \u00b7 Click for version & update details`
+      ? resolvedWhatsNew
+        ? `v${verText} \u00b7 What's new & updates`
+        : `v${verText} \u00b7 Click for version & update details`
       : "";
 
     const convergedOnUnix =
@@ -755,6 +818,43 @@ export function createUpdateHeaderController(
       envDisabled ||
       isAnyChecking ||
       effective?.state === "upgrading";
+
+    currentResolvedWhatsNew = resolvedWhatsNew;
+    const whatsNewSig = resolvedWhatsNew
+      ? JSON.stringify([
+          resolvedWhatsNew.heading,
+          resolvedWhatsNew.diffLabel,
+          resolvedWhatsNew.emptyNote,
+          resolvedWhatsNew.compareUrl,
+          resolvedWhatsNew.highlights,
+        ])
+      : "none";
+    if (whatsNewSig !== lastWhatsNewSig) {
+      lastWhatsNewSig = whatsNewSig;
+      if (!resolvedWhatsNew) {
+        whatsNewBody.hidden = true;
+        whatsNewBody.replaceChildren();
+        whatsNewFoot.hidden = true;
+        changelogBtn.title = "";
+      } else {
+        const wnHdr = el("div", "whats-new-hdr");
+        wnHdr.append(
+          el("span", "whats-new-title", resolvedWhatsNew.heading),
+          el("span", "whats-new-diff-pill", resolvedWhatsNew.diffLabel),
+        );
+        const bodyChildren: HTMLElement[] = [wnHdr];
+        if (resolvedWhatsNew.emptyNote) {
+          bodyChildren.push(el("div", "whats-new-note", resolvedWhatsNew.emptyNote));
+        }
+        if (resolvedWhatsNew.highlights.length > 0) {
+          bodyChildren.push(buildWhatsNewGroups(resolvedWhatsNew.highlights));
+        }
+        whatsNewBody.replaceChildren(...bodyChildren);
+        whatsNewBody.hidden = false;
+        changelogBtn.title = resolvedWhatsNew.compareUrl;
+        whatsNewFoot.hidden = false;
+      }
+    }
 
     // 2. Single Morphing Header Action Pill
     const prevEffectiveState = lastEffectiveState;

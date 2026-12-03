@@ -833,10 +833,18 @@ class CheckRunner:
             )
             failed = True
 
+        whats_new_errors = _validate_whats_new_manifest(self.repo_root)
+        if whats_new_errors:
+            self.fail(
+                f"{tag} Static & UI: ui/src/whats_new.json validation failed",
+                whats_new_errors,
+            )
+            failed = True
+
         if not failed:
             build_note = " (+ deterministic UI rebuild)" if self.verify_ui_build else ""
             self.pass_(
-                f"{tag} Static & UI: cargo fmt, 7 static hermeticity/security guards, 0 forbidden sinks/external tags, "
+                f"{tag} Static & UI: cargo fmt, 7 static hermeticity/security guards, whats_new.json, 0 forbidden sinks/external tags, "
                 f"ui/dist/index.html is {bundle_bytes} bytes (< {MAX_UI_BUNDLE_BYTES}){build_note}"
             )
 
@@ -936,6 +944,7 @@ class CheckRunner:
             self.repo_root / "scripts" / "test_version_bump.py",
             self.repo_root / "scripts" / "test_release_packaging.py",
             self.repo_root / "scripts" / "test_pr_screenshots.py",
+            self.repo_root / "scripts" / "test_whats_new.py",
         )
         failed = False
         for test_script in test_scripts:
@@ -1065,6 +1074,95 @@ def _parse_toml_value_text(text: str, section: str, key: str, label: str) -> str
                 if m:
                     return m.group(1)
         raise ValueError(f"could not locate [{section}].{key} in {label}")
+
+
+_WHATS_NEW_MINOR_RE = re.compile(r"^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$")
+_WHATS_NEW_COMPARE_PREFIX = "https://github.com/Jacksunwei/agy-companion/"
+
+
+def _validate_whats_new_manifest(root: pathlib.Path) -> list[str]:
+    errors: list[str] = []
+    manifest_path = root / "ui" / "src" / "whats_new.json"
+    if not manifest_path.is_file():
+        return ["missing ui/src/whats_new.json"]
+
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except Exception as exc:
+        return [f"ui/src/whats_new.json must be valid UTF-8 JSON: {exc}"]
+
+    if not isinstance(data, list):
+        return ["ui/src/whats_new.json root must be a JSON array"]
+
+    seen_minors: set[str] = set()
+    for idx, entry in enumerate(data):
+        ctx = f"ui/src/whats_new.json[{idx}]"
+        if not isinstance(entry, dict):
+            errors.append(f"{ctx} must be an object")
+            continue
+
+        minor = entry.get("minor")
+        if not isinstance(minor, str) or not _WHATS_NEW_MINOR_RE.match(minor):
+            errors.append(f"{ctx}.minor must match X.Y (got {minor!r})")
+        elif minor in seen_minors:
+            errors.append(f"{ctx}.minor {minor!r} is duplicated")
+        else:
+            seen_minors.add(minor)
+
+        prev_label = entry.get("prevLabel")
+        if not isinstance(prev_label, str) or not prev_label.strip():
+            errors.append(f"{ctx}.prevLabel must be a non-empty string")
+
+        compare_url = entry.get("compareUrl")
+        if (
+            not isinstance(compare_url, str)
+            or not compare_url.startswith(_WHATS_NEW_COMPARE_PREFIX)
+            or len(compare_url) <= len(_WHATS_NEW_COMPARE_PREFIX)
+            or any(ch.isspace() for ch in compare_url)
+        ):
+            errors.append(
+                f"{ctx}.compareUrl must start with {_WHATS_NEW_COMPARE_PREFIX!r} without whitespace"
+            )
+
+        highlights = entry.get("highlights")
+        if not isinstance(highlights, list) or not (1 <= len(highlights) <= 5):
+            errors.append(f"{ctx}.highlights must be a list of 1..=5 items")
+            continue
+
+        for h_idx, item in enumerate(highlights):
+            h_ctx = f"{ctx}.highlights[{h_idx}]"
+            if not isinstance(item, dict):
+                errors.append(f"{h_ctx} must be an object")
+                continue
+            kind = item.get("kind")
+            if kind not in ("new", "improved"):
+                errors.append(f"{h_ctx}.kind must be 'new' or 'improved' (got {kind!r})")
+            title = item.get("title")
+            if not isinstance(title, str) or not title.strip():
+                errors.append(f"{h_ctx}.title must be a non-empty string")
+            detail = item.get("detail")
+            if not isinstance(detail, str) or not detail.strip():
+                errors.append(f"{h_ctx}.detail must be a non-empty string")
+
+    cargo_toml = root / "Cargo.toml"
+    if not cargo_toml.is_file():
+        errors.append("missing Cargo.toml for ui/src/whats_new.json release validation")
+    else:
+        try:
+            cargo_ver = _parse_toml_value(cargo_toml, "workspace.package", "version")
+            parsed = versioning.parse_version(cargo_ver)
+        except Exception as exc:
+            errors.append(f"failed to parse Cargo.toml [workspace.package].version: {exc}")
+        else:
+            if parsed.is_final:
+                cur_minor = f"{parsed.major}.{parsed.minor}"
+                if cur_minor not in seen_minors:
+                    errors.append(
+                        f"ui/src/whats_new.json missing required entry for final release minor "
+                        f"{cur_minor!r} (Cargo.toml version={cargo_ver})"
+                    )
+
+    return errors
 
 
 def _validate_manifests_and_py_compile(root: pathlib.Path) -> tuple[str | None, list[str]]:
