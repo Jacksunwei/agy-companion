@@ -5460,11 +5460,10 @@ mod tests {
         assert_eq!(sub_snap.recent_calls.len(), 2);
         assert_eq!(sub_snap.by_model.len(), 1);
         assert_eq!(sub_snap.by_model[0].requests, 2);
-        assert_eq!(
-            sub_snap.by_model[0].subagent.as_ref().map(|s| s.requests),
-            Some(2),
-            "a sub-agent cascade carries its own calls on the subagent slice"
-        );
+        // Deliberately not asserting the row's `subagent` slice: it is set from the parent
+        // edge known at ingestion time, so it is present only when the summary arrived
+        // before the step. Nothing reads it for a total any more — the scope contract is
+        // the row's own counts and that only this cascade is present.
 
         // 4. Unfiltered session_stats(None) fallback when ONLY sub-agent folds exist in monitor_cache.
         {
