@@ -1248,6 +1248,29 @@ input {
   color: var(--fg);
 }
 
+/* Freshness of the log-backed totals: the panel shows when the newest call was
+   persisted instead of inventing an in-flight count. */
+.cost-foot-note {
+  margin-top: 5px;
+  font-size: 0.6875rem;
+  color: var(--fg-3);
+}
+
+.cost-foot-unpriced {
+  margin-left: 6px;
+  font-size: 0.6875rem;
+  color: var(--warn);
+}
+
+/* A total that fell is a scope bug, not a smoothing problem: keep it visible. */
+.cost-foot.is-decreasing .cost-foot-val {
+  color: var(--warn);
+}
+
+.empty-card.is-partial .empty-title {
+  color: var(--warn);
+}
+
 .usage-filters {
   display: flex;
   align-items: center;
