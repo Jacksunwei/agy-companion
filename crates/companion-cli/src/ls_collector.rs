@@ -1957,6 +1957,23 @@ impl CollectorState {
         std::mem::take(&mut self.pending_root_repairs)
     }
 
+    /// Queues a repair for a batch whose rows were just written, bypassing the dedupe marker.
+    ///
+    /// `queue_root_repairs` skips a conversation already marked as repaired, but that marker can
+    /// have been set by an `UPDATE` that ran *before* this batch committed: it matched no rows
+    /// and wrote nothing. Here the rows certainly exist, so the write must happen regardless.
+    /// Only the seeded conversations are forced — descendants' rows were not written by this
+    /// batch, so their normal dedupe still applies.
+    fn queue_root_repairs_forced(&mut self, seeds: &[String]) {
+        for cid in seeds {
+            let Some(root) = self.resolve_root(cid) else {
+                continue;
+            };
+            self.repaired_roots.insert(cid.clone(), root.clone());
+            self.pending_root_repairs.push((cid.clone(), root));
+        }
+    }
+
     /// Forgets a queued repair that failed to reach the database, so the next delta retries it.
     ///
     /// Only the attempted value is forgotten: if the summaries already moved the conversation
@@ -3214,7 +3231,7 @@ async fn ingest_dirty_cascade(
     let late_root_repairs = if resolved_root.is_none() {
         let mut guard = inner.state.lock().await;
         if guard.resolve_root(&cascade_id).is_some() {
-            guard.queue_root_repairs(std::slice::from_ref(&cascade_id));
+            guard.queue_root_repairs_forced(std::slice::from_ref(&cascade_id));
         }
         guard.take_pending_root_repairs()
     } else {
@@ -8997,6 +9014,61 @@ mod tests {
             0,
             false,
         );
+        assert_eq!(drain_root_repairs(&mut state, &sink), 0);
+    }
+
+    #[test]
+    fn a_late_root_repair_is_not_deduped_away_by_one_that_ran_before_the_rows_existed() {
+        let tmp = TempDir::new().expect("temp dir");
+        let sink = SqliteUsageSink::new(tmp.path()).expect("sink init");
+        let mut state = CollectorState::new(Utc::now(), Vec::new(), Vec::new(), None);
+        state.boot_settled = true;
+
+        // The race: `apply_live_delta` queues (child, parent) and the repair runs while the
+        // child has no rows yet — 0 rows updated, marker set anyway.
+        state.apply_live_delta(
+            live_delta(vec![("conv-parent-1", root_test_summary(None, None))]),
+            0,
+            false,
+        );
+        state.apply_live_delta(
+            live_delta(vec![(
+                "conv-child-1",
+                root_test_summary(Some("conv-parent-1"), None),
+            )]),
+            0,
+            false,
+        );
+        assert_eq!(drain_root_repairs(&mut state, &sink), 0);
+        assert_eq!(
+            state.repaired_roots.get("conv-child-1").map(String::as_str),
+            Some("conv-parent-1"),
+            "the marker is set even though nothing was written"
+        );
+
+        // Only now does the batch land, with the NULL root it resolved before the parent arrived.
+        sink.record_batch_checked(
+            &[ls_test_event(
+                "ls:child:1:0",
+                "conv-child-1",
+                Some("conv-parent-1"),
+            )],
+            None,
+        )
+        .expect("record child row");
+
+        // The post-ingest re-check must not be deduped away by that stale marker.
+        state.queue_root_repairs_forced(std::slice::from_ref(&"conv-child-1".to_string()));
+        assert_eq!(drain_root_repairs(&mut state, &sink), 1);
+        assert_eq!(
+            sink.read_all_events().expect("read events")[0]
+                .root_conversation_id
+                .as_deref(),
+            Some("conv-parent-1")
+        );
+
+        // A second forced pass is idempotent.
+        state.queue_root_repairs_forced(std::slice::from_ref(&"conv-child-1".to_string()));
         assert_eq!(drain_root_repairs(&mut state, &sink), 0);
     }
 
