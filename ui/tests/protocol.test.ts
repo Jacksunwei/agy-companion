@@ -187,10 +187,10 @@ describe("golden wire fixtures (Rust <-> TS parity)", () => {
     assert.deepEqual(parsed.supported_ollama_models, DEFAULT_OLLAMA_MODEL_PRESETS);
     assert.equal(CURATED_OLLAMA_MODEL_CATALOG.length, 12);
     assert.deepEqual(DEFAULT_ENABLED_OLLAMA_MODELS, [
-      "kimi-k3.1-pro",
-      "glm-5.3",
       "deepseek-v4.1-flash:1017",
       "gemma4:31b",
+      "glm-5.3",
+      "kimi-k3.1-pro",
     ]);
     assert.deepEqual(
       CURATED_OLLAMA_MODEL_CATALOG.filter((m) => m.defaultOn).map((m) => m.id),

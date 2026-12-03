@@ -4722,32 +4722,32 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     cancelClearBtn.click();
     assert.deepEqual(calls.slice(-2), ["clearOllamaKey", "cancelOllamaClear"]);
 
-    // 12 model chips (4 default checked: kimi-k3.1-pro, glm-5.3, deepseek-v4.1-flash:1017, gemma4:31b) & 0-models Restore defaults
+    // 12 model chips (4 default checked: deepseek-v4.1-flash:1017, gemma4:31b, glm-5.3, kimi-k3.1-pro) & 0-models Restore defaults
     const chips = ollamaCard.querySelectorAll(".m-chip");
     assert.equal(chips.length, 12);
     assert.equal(chips.filter((c) => c.getAttribute("aria-checked") === "true").length, 4);
-    assert.equal(chips[0].getAttribute("aria-checked"), "true");
     assert.equal(chips[1].getAttribute("aria-checked"), "true");
+    assert.equal(chips[2].getAttribute("aria-checked"), "true");
+    assert.equal(chips[3].getAttribute("aria-checked"), "true");
     assert.equal(chips[7].getAttribute("aria-checked"), "true");
-    assert.equal(chips[10].getAttribute("aria-checked"), "true");
-    chips[2].click();
+    chips[0].click();
     assert.equal(calls.at(-1), "toggleOllamaModel:deepseek-v4-pro:0813");
 
     // Hovering/focusing Ollama chips renders "by <Publisher>" directly below .tip-title
     const tipEl = env.document.getElementById("model-tooltip")!;
-    chips[3].dispatchEvent(new FakeEvent("mouseenter"));
+    chips[6].dispatchEvent(new FakeEvent("mouseenter"));
     assert.equal(tipEl.classList.contains("visible"), true);
     assert.deepEqual(
       tipEl.children.map((c) => c.className),
       ["tip-title", "tip-sub", "tip-desc", "tip-meta num"],
     );
     assert.equal(tipEl.querySelector(".tip-sub")?.textContent, "by Tencent");
-    chips[3].dispatchEvent(new FakeEvent("blur"));
+    chips[6].dispatchEvent(new FakeEvent("blur"));
     assert.equal(tipEl.classList.contains("visible"), false);
 
     chips[0].dispatchEvent(new FakeEvent("focus"));
     assert.equal(tipEl.classList.contains("visible"), true);
-    assert.equal(tipEl.querySelector(".tip-sub")?.textContent, "by Moonshot AI");
+    assert.equal(tipEl.querySelector(".tip-sub")?.textContent, "by DeepSeek");
     chips[0].dispatchEvent(new FakeEvent("blur"));
     assert.equal(tipEl.classList.contains("visible"), false);
 
@@ -5147,20 +5147,23 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     assert.deepEqual(
       CURATED_OLLAMA_MODEL_CATALOG.map((m) => [m.id, m.publisher]),
       [
-        ["kimi-k3.1-pro", "Moonshot AI"],
-        ["glm-5.3", "Z.ai"],
         ["deepseek-v4-pro:0813", "DeepSeek"],
-        ["hy4", "Tencent"],
-        ["muse-spark-open", "Meta"],
-        ["mimo-v2.6-pro", "Xiaomi"],
-        ["mistral-large-4", "Mistral AI"],
         ["deepseek-v4.1-flash:1017", "DeepSeek"],
-        ["glm-5.3-flash", "Z.ai"],
-        ["minimax-m3.1-flash", "MiniMax"],
         ["gemma4:31b", "Google"],
+        ["glm-5.3", "Z.ai"],
+        ["glm-5.3-flash", "Z.ai"],
         ["gpt-oss:120b", "OpenAI"],
+        ["hy4", "Tencent"],
+        ["kimi-k3.1-pro", "Moonshot AI"],
+        ["mimo-v2.6-pro", "Xiaomi"],
+        ["minimax-m3.1-flash", "MiniMax"],
+        ["mistral-large-4", "Mistral AI"],
+        ["muse-spark-open", "Meta"],
       ],
     );
+    const labels = CURATED_OLLAMA_MODEL_CATALOG.map((m) => m.label);
+    const sorted = [...labels].sort((a, b) => a.localeCompare(b, "en", { sensitivity: "base" }));
+    assert.deepEqual(labels, sorted, "CURATED_OLLAMA_MODEL_CATALOG must be sorted A-Z by label");
     for (const model of CURATED_OLLAMA_MODEL_CATALOG) {
       assert.ok(model.publisher && model.publisher.trim().length > 0, `${model.id} publisher`);
     }

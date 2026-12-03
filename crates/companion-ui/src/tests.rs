@@ -3066,7 +3066,10 @@ async fn save_settings_ollama_patch_persists_preserves_clears_and_rejects_invali
         Some("ol_t...1234")
     );
     assert_eq!(key_only.supported_ollama_models.len(), 12);
-    assert_eq!(key_only.supported_ollama_models[0].id, "kimi-k3.1-pro");
+    assert_eq!(
+        key_only.supported_ollama_models[0].id,
+        "deepseek-v4-pro:0813"
+    );
     let raw_snap = serde_json::to_string(&key_only).expect("serialize");
     assert!(!raw_snap.contains(secret));
 

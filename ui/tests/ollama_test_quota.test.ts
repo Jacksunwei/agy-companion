@@ -157,17 +157,17 @@ test("Ollama key save, client-side validation, model toggles, and 2-click Clear 
 
   // 3. Toggle model chip sends providers.ollama.enabled_models
   const chips = card.querySelectorAll(".m-chip");
-  chips[2].click();
+  chips[0].click();
   await setImmediate();
   assert.deepEqual(calls[2].body, {
     providers: {
       ollama: {
         enabled_models: [
-          "kimi-k3.1-pro",
-          "glm-5.3",
           "deepseek-v4-pro:0813",
           "deepseek-v4.1-flash:1017",
           "gemma4:31b",
+          "glm-5.3",
+          "kimi-k3.1-pro",
         ],
       },
     },

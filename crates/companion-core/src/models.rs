@@ -448,10 +448,10 @@ pub const FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS: u64 = 32_768;
 
 /// Default enabled Ollama Cloud models injected into Antigravity's model picker.
 pub const DEFAULT_ENABLED_OLLAMA_MODELS: &[&str] = &[
-    "kimi-k3.1-pro",
-    "glm-5.3",
     "deepseek-v4.1-flash:1017",
     "gemma4:31b",
+    "glm-5.3",
+    "kimi-k3.1-pro",
 ];
 
 pub fn default_enabled_ollama_models() -> Vec<String> {
@@ -489,49 +489,9 @@ pub struct CuratedOllamaModel {
     pub default_enabled: bool,
 }
 
-/// Canonical capability-ordered curated Ollama Cloud catalog (verified against `/api/show` and
-/// `/v1/models`).
+/// Canonical alphabetical (A-Z by `short_label`) curated Ollama Cloud catalog (verified against
+/// `/api/show` and `/v1/models`).
 pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
-    CuratedOllamaModel {
-        id: "kimi-k3.1-pro",
-        display_name: "Kimi K3.1 Pro",
-        short_label: "Kimi K3.1 Pro",
-        backend_label: OLLAMA_BACKEND_LABEL,
-        publisher: "Moonshot AI",
-        context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
-        max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
-        compaction_window: compute_compaction_window(
-            DEFAULT_GEMINI_CONTEXT_WINDOW,
-            DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
-        ),
-        supports_vision: true,
-        thinking: OllamaThinkingSupport::Levels {
-            values: &["low", "medium", "high", "max"],
-            default: "max",
-            allow_disable: true,
-        },
-        default_enabled: true,
-    },
-    CuratedOllamaModel {
-        id: "glm-5.3",
-        display_name: "GLM-5.3",
-        short_label: "GLM-5.3",
-        backend_label: OLLAMA_BACKEND_LABEL,
-        publisher: "Z.ai",
-        context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
-        max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
-        compaction_window: compute_compaction_window(
-            DEFAULT_GEMINI_CONTEXT_WINDOW,
-            DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
-        ),
-        supports_vision: false,
-        thinking: OllamaThinkingSupport::Levels {
-            values: &["low", "high", "max"],
-            default: "max",
-            allow_disable: false,
-        },
-        default_enabled: true,
-    },
     CuratedOllamaModel {
         id: "deepseek-v4-pro:0813",
         display_name: "DeepSeek V4 Pro",
@@ -553,74 +513,6 @@ pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
         default_enabled: false,
     },
     CuratedOllamaModel {
-        id: "hy4",
-        display_name: "Hunyuan 4",
-        short_label: "HY4",
-        backend_label: OLLAMA_BACKEND_LABEL,
-        publisher: "Tencent",
-        context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
-        max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
-        compaction_window: compute_compaction_window(
-            DEFAULT_GEMINI_CONTEXT_WINDOW,
-            DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
-        ),
-        supports_vision: true,
-        thinking: OllamaThinkingSupport::Bool { default: true },
-        default_enabled: false,
-    },
-    CuratedOllamaModel {
-        id: "muse-spark-open",
-        display_name: "Muse Spark Open",
-        short_label: "Muse Spark",
-        backend_label: OLLAMA_BACKEND_LABEL,
-        publisher: "Meta",
-        context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
-        max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
-        compaction_window: compute_compaction_window(
-            DEFAULT_GEMINI_CONTEXT_WINDOW,
-            DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
-        ),
-        supports_vision: true,
-        thinking: OllamaThinkingSupport::Levels {
-            values: &["low", "medium", "high", "xhigh"],
-            default: "xhigh",
-            allow_disable: true,
-        },
-        default_enabled: false,
-    },
-    CuratedOllamaModel {
-        id: "mimo-v2.6-pro",
-        display_name: "MiMo V2.6 Pro",
-        short_label: "MiMo V2.6 Pro",
-        backend_label: OLLAMA_BACKEND_LABEL,
-        publisher: "Xiaomi",
-        context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
-        max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
-        compaction_window: compute_compaction_window(
-            DEFAULT_GEMINI_CONTEXT_WINDOW,
-            DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
-        ),
-        supports_vision: true,
-        thinking: OllamaThinkingSupport::Bool { default: true },
-        default_enabled: false,
-    },
-    CuratedOllamaModel {
-        id: "mistral-large-4",
-        display_name: "Mistral Large 4",
-        short_label: "Mistral Large 4",
-        backend_label: OLLAMA_BACKEND_LABEL,
-        publisher: "Mistral AI",
-        context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
-        max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
-        compaction_window: compute_compaction_window(
-            DEFAULT_GEMINI_CONTEXT_WINDOW,
-            DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
-        ),
-        supports_vision: true,
-        thinking: OllamaThinkingSupport::None,
-        default_enabled: false,
-    },
-    CuratedOllamaModel {
         id: "deepseek-v4.1-flash:1017",
         display_name: "DeepSeek V4.1 Flash",
         short_label: "DeepSeek V4.1 Flash",
@@ -637,6 +529,39 @@ pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
             values: &["low", "high", "max"],
             default: "high",
             allow_disable: true,
+        },
+        default_enabled: true,
+    },
+    CuratedOllamaModel {
+        id: "gemma4:31b",
+        display_name: "Gemma 4 31B",
+        short_label: "Gemma 4 31B",
+        backend_label: OLLAMA_BACKEND_LABEL,
+        publisher: "Google",
+        context_window: 262_144,
+        max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        compaction_window: compute_compaction_window(262_144, DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS),
+        supports_vision: true,
+        thinking: OllamaThinkingSupport::Bool { default: false },
+        default_enabled: true,
+    },
+    CuratedOllamaModel {
+        id: "glm-5.3",
+        display_name: "GLM-5.3",
+        short_label: "GLM-5.3",
+        backend_label: OLLAMA_BACKEND_LABEL,
+        publisher: "Z.ai",
+        context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
+        max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        compaction_window: compute_compaction_window(
+            DEFAULT_GEMINI_CONTEXT_WINDOW,
+            DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        ),
+        supports_vision: false,
+        thinking: OllamaThinkingSupport::Levels {
+            values: &["low", "high", "max"],
+            default: "max",
+            allow_disable: false,
         },
         default_enabled: true,
     },
@@ -661,32 +586,6 @@ pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
         default_enabled: false,
     },
     CuratedOllamaModel {
-        id: "minimax-m3.1-flash",
-        display_name: "MiniMax M3.1 Flash",
-        short_label: "MiniMax M3.1 Flash",
-        backend_label: OLLAMA_BACKEND_LABEL,
-        publisher: "MiniMax",
-        context_window: 1_000_000,
-        max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
-        compaction_window: compute_compaction_window(1_000_000, DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS),
-        supports_vision: true,
-        thinking: OllamaThinkingSupport::None,
-        default_enabled: false,
-    },
-    CuratedOllamaModel {
-        id: "gemma4:31b",
-        display_name: "Gemma 4 31B",
-        short_label: "Gemma 4 31B",
-        backend_label: OLLAMA_BACKEND_LABEL,
-        publisher: "Google",
-        context_window: 262_144,
-        max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
-        compaction_window: compute_compaction_window(262_144, DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS),
-        supports_vision: true,
-        thinking: OllamaThinkingSupport::Bool { default: false },
-        default_enabled: true,
-    },
-    CuratedOllamaModel {
         id: "gpt-oss:120b",
         display_name: "GPT-OSS 120B",
         short_label: "GPT-OSS 120B",
@@ -703,6 +602,107 @@ pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
             values: &["low", "medium", "high"],
             default: "medium",
             allow_disable: false,
+        },
+        default_enabled: false,
+    },
+    CuratedOllamaModel {
+        id: "hy4",
+        display_name: "Hunyuan 4",
+        short_label: "HY4",
+        backend_label: OLLAMA_BACKEND_LABEL,
+        publisher: "Tencent",
+        context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
+        max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        compaction_window: compute_compaction_window(
+            DEFAULT_GEMINI_CONTEXT_WINDOW,
+            DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        ),
+        supports_vision: true,
+        thinking: OllamaThinkingSupport::Bool { default: true },
+        default_enabled: false,
+    },
+    CuratedOllamaModel {
+        id: "kimi-k3.1-pro",
+        display_name: "Kimi K3.1 Pro",
+        short_label: "Kimi K3.1 Pro",
+        backend_label: OLLAMA_BACKEND_LABEL,
+        publisher: "Moonshot AI",
+        context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
+        max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        compaction_window: compute_compaction_window(
+            DEFAULT_GEMINI_CONTEXT_WINDOW,
+            DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        ),
+        supports_vision: true,
+        thinking: OllamaThinkingSupport::Levels {
+            values: &["low", "medium", "high", "max"],
+            default: "max",
+            allow_disable: true,
+        },
+        default_enabled: true,
+    },
+    CuratedOllamaModel {
+        id: "mimo-v2.6-pro",
+        display_name: "MiMo V2.6 Pro",
+        short_label: "MiMo V2.6 Pro",
+        backend_label: OLLAMA_BACKEND_LABEL,
+        publisher: "Xiaomi",
+        context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
+        max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        compaction_window: compute_compaction_window(
+            DEFAULT_GEMINI_CONTEXT_WINDOW,
+            DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        ),
+        supports_vision: true,
+        thinking: OllamaThinkingSupport::Bool { default: true },
+        default_enabled: false,
+    },
+    CuratedOllamaModel {
+        id: "minimax-m3.1-flash",
+        display_name: "MiniMax M3.1 Flash",
+        short_label: "MiniMax M3.1 Flash",
+        backend_label: OLLAMA_BACKEND_LABEL,
+        publisher: "MiniMax",
+        context_window: 1_000_000,
+        max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        compaction_window: compute_compaction_window(1_000_000, DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS),
+        supports_vision: true,
+        thinking: OllamaThinkingSupport::None,
+        default_enabled: false,
+    },
+    CuratedOllamaModel {
+        id: "mistral-large-4",
+        display_name: "Mistral Large 4",
+        short_label: "Mistral Large 4",
+        backend_label: OLLAMA_BACKEND_LABEL,
+        publisher: "Mistral AI",
+        context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
+        max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        compaction_window: compute_compaction_window(
+            DEFAULT_GEMINI_CONTEXT_WINDOW,
+            DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        ),
+        supports_vision: true,
+        thinking: OllamaThinkingSupport::None,
+        default_enabled: false,
+    },
+    CuratedOllamaModel {
+        id: "muse-spark-open",
+        display_name: "Muse Spark Open",
+        short_label: "Muse Spark",
+        backend_label: OLLAMA_BACKEND_LABEL,
+        publisher: "Meta",
+        context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
+        max_output_tokens: DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        compaction_window: compute_compaction_window(
+            DEFAULT_GEMINI_CONTEXT_WINDOW,
+            DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+        ),
+        supports_vision: true,
+        thinking: OllamaThinkingSupport::Levels {
+            values: &["low", "medium", "high", "xhigh"],
+            default: "xhigh",
+            allow_disable: true,
         },
         default_enabled: false,
     },
@@ -1871,19 +1871,29 @@ mod tests {
         assert_eq!(
             ids,
             vec![
-                "kimi-k3.1-pro",
-                "glm-5.3",
                 "deepseek-v4-pro:0813",
-                "hy4",
-                "muse-spark-open",
-                "mimo-v2.6-pro",
-                "mistral-large-4",
                 "deepseek-v4.1-flash:1017",
-                "glm-5.3-flash",
-                "minimax-m3.1-flash",
                 "gemma4:31b",
+                "glm-5.3",
+                "glm-5.3-flash",
                 "gpt-oss:120b",
+                "hy4",
+                "kimi-k3.1-pro",
+                "mimo-v2.6-pro",
+                "minimax-m3.1-flash",
+                "mistral-large-4",
+                "muse-spark-open",
             ]
+        );
+        let labels: Vec<String> = CURATED_OLLAMA_MODELS
+            .iter()
+            .map(|m| m.short_label.to_ascii_lowercase())
+            .collect();
+        let mut sorted_labels = labels.clone();
+        sorted_labels.sort();
+        assert_eq!(
+            labels, sorted_labels,
+            "CURATED_OLLAMA_MODELS must be sorted A-Z by short_label"
         );
         assert!(!ids.contains(&"clef:27b"));
         assert_eq!(DEFAULT_OLLAMA_MODEL, "kimi-k3.1-pro");
@@ -1891,10 +1901,10 @@ mod tests {
         assert_eq!(
             DEFAULT_ENABLED_OLLAMA_MODELS,
             &[
-                "kimi-k3.1-pro",
-                "glm-5.3",
                 "deepseek-v4.1-flash:1017",
-                "gemma4:31b"
+                "gemma4:31b",
+                "glm-5.3",
+                "kimi-k3.1-pro",
             ]
         );
         assert!(DEFAULT_ENABLED_OLLAMA_MODELS.contains(&DEFAULT_OLLAMA_MODEL));
@@ -1907,10 +1917,10 @@ mod tests {
         assert_eq!(
             default_enabled_ollama_models(),
             vec![
-                "kimi-k3.1-pro".to_string(),
-                "glm-5.3".to_string(),
                 "deepseek-v4.1-flash:1017".to_string(),
                 "gemma4:31b".to_string(),
+                "glm-5.3".to_string(),
+                "kimi-k3.1-pro".to_string(),
             ]
         );
 
@@ -1986,18 +1996,18 @@ mod tests {
         assert_eq!(
             publishers,
             vec![
-                ("kimi-k3.1-pro", "Moonshot AI"),
-                ("glm-5.3", "Z.ai"),
                 ("deepseek-v4-pro:0813", "DeepSeek"),
-                ("hy4", "Tencent"),
-                ("muse-spark-open", "Meta"),
-                ("mimo-v2.6-pro", "Xiaomi"),
-                ("mistral-large-4", "Mistral AI"),
                 ("deepseek-v4.1-flash:1017", "DeepSeek"),
-                ("glm-5.3-flash", "Z.ai"),
-                ("minimax-m3.1-flash", "MiniMax"),
                 ("gemma4:31b", "Google"),
+                ("glm-5.3", "Z.ai"),
+                ("glm-5.3-flash", "Z.ai"),
                 ("gpt-oss:120b", "OpenAI"),
+                ("hy4", "Tencent"),
+                ("kimi-k3.1-pro", "Moonshot AI"),
+                ("mimo-v2.6-pro", "Xiaomi"),
+                ("minimax-m3.1-flash", "MiniMax"),
+                ("mistral-large-4", "Mistral AI"),
+                ("muse-spark-open", "Meta"),
             ]
         );
         assert_eq!(
