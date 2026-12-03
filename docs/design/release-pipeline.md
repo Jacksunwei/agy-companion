@@ -19,7 +19,7 @@ Each release builds every native binary **once per target** via `PyO3/maturin-ac
 Additionally:
 
 - **GitHub Releases** publishes deterministic archives (`gzip.GzipFile(filename="", mtime=0)` + PAX tar / fixed-epoch zip), sorted `checksums.txt` (`<sha256>  <filename>`) verified against `plugin/scripts/run-companion.sh`'s `verify_sha256` and `extract_verified_binary`, categorized release notes (`.github/release.yml`), and **SLSA Build Provenance** attestations via `actions/attest` (`gh release create --draft --verify-tag` → `gh release edit --draft=false`).
-- **npm** publishes the 5 `@agy-companion/<target>` binary packages first, then the `agy-companion` meta-package (`packages/npm/agy-companion/`) exposing `agy-companion` and `agyc` via `optionalDependencies`, all with Sigstore `--provenance`.
+- **npm** publishes the 5 `@agy-companion/<target>` binary packages first, then the `agy-companion` meta-package (`packages/npm/agy-companion/`) exposing `agy-companion` and `agyc` via `optionalDependencies`, all with Sigstore `--provenance`. The meta-package is published only after a bounded wait has confirmed that all five platform packages actually resolve from the registry, so `latest` never points at a version whose optional dependencies are still promoting (see [npm publish gate](#npm-publish-gate)).
 - **PyPI** publishes the 5 prebuilt `py3-none-*` binary wheels with PEP 740 attestations and `verify-metadata: true` (no source distribution, because `companion-ui` and `companion-cli` embed workspace-root `ui/dist/index.html` and `plugin/*` at compile time).
 
 ## Supply-Chain Hardening
@@ -51,6 +51,18 @@ flowchart LR
 
 - **Dry-run verification:** Trigger `Release` via GitHub Actions `workflow_dispatch` with `dry_run: true` (the default) from `main`. Dry runs support both daily dev prereleases (`X.Y.Z-dev.N`, normalized by `maturin` to PEP 440 `X.Y.Z.devN` inside wheels while binaries report raw SemVer) and final releases (`X.Y.Z`), executing `verify`, all 5 `build` jobs, and `package-verify` (including real `linux-x64` npm and wheel install smoke tests) without creating a GitHub Release, public attestations, or publishing to npm/PyPI.
 - **Live release (fail-closed on `-dev.N`):** Push a matching clean final SemVer tag `vX.Y.Z` (where `X.Y.Z` matches `Cargo.toml`, `plugin/plugin.json`, `packages/npm/agy-companion/package.json`, and `packages/python/pyproject.toml`). `scripts/package_release_asset.py resolve-release` and job-level `!contains(needs.verify.outputs.version, '-')` guards strictly refuse `publish: true` on any `-dev.N` version. `github-release`, `publish-npm`, and `publish-pypi` are idempotent on re-run.
+
+### npm publish gate
+
+npm accepts an upload before the version is resolvable and promoted, so `npm publish` exiting 0 does not mean `npm install` will find the package. Publishing the meta-package in the same breath as the platform packages therefore risks moving `latest` onto a version whose `optionalDependencies` are still promoting, which breaks installs for those platforms until npm catches up.
+
+`publish-npm` now runs in three phases:
+
+1. Publish each `@agy-companion/<target>` package unless that version already resolves. A publish rejected with `E409` ("Cannot publish over previously staged version") is logged as pending rather than treated as a failure, and the gate decides whether the release may continue.
+2. Publish the `agy-companion` meta-package on the **`next`** dist-tag, never on `latest`, so a partially promoted release cannot reach users.
+3. Poll `npm view <pkg> dist-tags.latest` for all five platform packages every 15 s (`NPM_PLATFORM_POLL_INTERVAL_SECS`), for up to 20 min (`NPM_PLATFORM_WAIT_SECS`), logging each round. A resolved tarball or an existing version is not sufficient — the required signal is `dist-tags.latest == <version>` for every platform. Only then is the meta-package promoted with `npm dist-tag add agy-companion@<version> latest`, followed by a check that `latest` now reports the released version.
+
+If any platform never reaches `latest` within the deadline, the job prints a per-package `PACKAGE / VERSION / LATEST / STATUS` table and exits non-zero **without** promoting: `latest` stays on the previous release and the `next` tag remains for inspection. Because a re-run still skips published packages and re-polls the rest, the job remains idempotent; the job timeout is 30 minutes to fit the bounded wait.
 
 ## One-Time Setup (GitHub, PyPI & npm)
 
