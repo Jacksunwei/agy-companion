@@ -527,13 +527,21 @@ jobs:
             local url attempt
             url="$(npm view "$1@${VERSION}" dist.tarball --registry="${registry}" --prefer-online 2>/dev/null || true)"
             [[ -n "${url}" ]] || return 1
-            for attempt in 1 2 3; do
+            for attempt in 1 2; do
               if curl -fsSI --max-time 30 "${url}" >/dev/null 2>&1; then
                 return 0
               fi
-              sleep 5
+              sleep 3
             done
             return 1
+          }
+
+          # Ready means: the exact version resolves and its tarball is actually served.
+          # Platform packages are consumed by exact version through optionalDependencies, so
+          # a dist-tag is not the signal that matters here.
+          platform_ready() {
+            [[ "$(resolve_version "$1")" == "${VERSION}" ]] || return 1
+            tarball_ok "$1"
           }
 
           # True when $1 is a strictly newer SemVer (X.Y.Z) than $2.
@@ -561,13 +569,17 @@ jobs:
 
           # npm answers a repeat publish in three different ways; only "staged" and
           # "already published" are benign, everything else must abort the release.
+          # Classify on the message, never on a bare status code: 403 is also what a missing
+          # scope permission, a 2FA requirement, or an untrusted-publisher rejection returns,
+          # and a bare 409 says nothing about staging. Only the documented duplicate-version
+          # wording is benign; everything else, including a permission 403, must abort.
           classify_publish_failure() {
-            if grep -qiE 'previously published|publish over the previously' <<<"$1"; then
+            if grep -qiE 'cannot publish over the previously published|previously published version' <<<"$1"; then
               echo "published"
             elif grep -qiE 'previously staged|is already being staged' <<<"$1"; then
               echo "staged"
-            elif grep -qE '^npm error code E409' <<<"$1"; then
-              echo "staged"
+            elif grep -qE '^npm error code E403' <<<"$1"; then
+              echo "forbidden"
             else
               echo "fatal"
             fi
@@ -613,14 +625,16 @@ jobs:
               pkg_name="@agy-companion/${target}"
               ver="$(resolve_version "${pkg_name}")"
               latest="$(dist_tag "${pkg_name}" latest)"
-              [[ "${latest}" == "${VERSION}" ]] && status="PASS" || status="FAIL"
+              if platform_ready "${pkg_name}"; then status="PASS"; else status="FAIL"; fi
               printf '%-34s %-14s %-14s %-14s %s\n' "${pkg_name}" "${ver:-none}" "${latest:-none}" "-" "${status}"
             done
             ver="$(resolve_version "agy-companion")"
             latest="$(dist_tag "agy-companion" latest)"
             next="$(dist_tag "agy-companion" next)"
-            [[ "${latest}" == "${VERSION}" ]] && status="PASS" || status="FAIL"
-            if [[ "${ver}" != "${VERSION}" ]]; then status="FAIL"; fi
+            status="FAIL"
+            if [[ "${ver}" == "${VERSION}" && "${latest}" == "${VERSION}" ]] && tarball_ok "agy-companion"; then
+              status="PASS"
+            fi
             printf '%-34s %-14s %-14s %-14s %s\n' "agy-companion" "${ver:-none}" "${latest:-none}" "${next:-none}" "${status}"
           }
 
@@ -648,59 +662,48 @@ jobs:
           # never move `latest` onto a version whose platform packages are still promoting.
           publish_pending "agy-companion" "dist/npm/meta" --tag next
 
-          poll_interval="${NPM_PLATFORM_POLL_INTERVAL_SECS:-15}"
+          # Packuments are CDN-cached for 300 s, so polling faster than 60 s mostly re-reads
+          # the same document. 60 s is the floor, not just the default.
+          poll_interval="${NPM_PLATFORM_POLL_INTERVAL_SECS:-60}"
           wait_budget="${NPM_PLATFORM_WAIT_SECS:-1200}"
-          [[ "${poll_interval}" =~ ^[0-9]+$ ]] || poll_interval=15
+          [[ "${poll_interval}" =~ ^[0-9]+$ ]] || poll_interval=60
           [[ "${wait_budget}" =~ ^[0-9]+$ ]] || wait_budget=1200
+          if [[ ${poll_interval} -lt 60 ]]; then
+            poll_interval=60
+          fi
           deadline=$(( $(date +%s) + wait_budget ))
           round=0
           gate_passed=0
 
-          # Dist-tag gate: a successful publish is not proof that installers can resolve the
-          # package. npm finishes validating and promoting uploads asynchronously, so the
-          # required signal is dist-tags.latest == ${VERSION} for all five platform packages.
+          # Availability gate: a successful publish is not proof that installers can fetch the
+          # package. npm finishes validating uploads asynchronously, so each platform package
+          # must both resolve at the exact version and serve its tarball before the meta moves.
           while :; do
             round=$((round + 1))
             unresolved=()
             for target in "${platforms[@]}"; do
               pkg_name="@agy-companion/${target}"
-              if [[ "$(dist_tag "${pkg_name}" latest)" != "${VERSION}" ]]; then
+              if ! platform_ready "${pkg_name}"; then
                 unresolved+=("${pkg_name}")
               fi
             done
             if [[ ${#unresolved[@]} -eq 0 ]]; then
-              echo "Round ${round}: all 5 platform packages report latest=${VERSION}."
+              echo "Round ${round}: all 5 platform packages resolve ${VERSION} with servable tarballs."
               gate_passed=1
               break
             fi
             if [[ "$(date +%s)" -ge "${deadline}" ]]; then
-              echo "Round ${round}: deadline reached with ${#unresolved[@]}/5 platform packages below latest=${VERSION}: ${unresolved[*]}"
+              echo "Round ${round}: deadline reached with ${#unresolved[@]}/5 platform packages not yet fetchable: ${unresolved[*]}"
               break
             fi
-            echo "Round ${round}: ${#unresolved[@]}/5 platform packages have not promoted to latest=${VERSION} (${unresolved[*]}); retrying in ${poll_interval}s."
+            echo "Round ${round}: ${#unresolved[@]}/5 platform packages not yet fetchable at ${VERSION} (${unresolved[*]}); retrying in ${poll_interval}s."
             sleep "${poll_interval}"
           done
 
           if [[ ${gate_passed} -ne 1 ]]; then
             print_table
-            echo "::error::Platform packages did not all reach latest=${VERSION} within ${wait_budget}s."
+            echo "::error::Platform packages were not all fetchable at ${VERSION} within ${wait_budget}s."
             echo "::error::agy-companion@${VERSION} was staged under the 'next' tag only; 'latest' was not touched."
-            exit 1
-          fi
-
-          # A tag is not a tarball: confirm every platform tarball is actually servable before
-          # promoting, so the meta cannot point at platform packages the CDN cannot hand out.
-          unservable=()
-          for target in "${platforms[@]}"; do
-            pkg_name="@agy-companion/${target}"
-            if ! tarball_ok "${pkg_name}"; then
-              unservable+=("${pkg_name}")
-            fi
-          done
-          if [[ ${#unservable[@]} -gt 0 ]]; then
-            print_table
-            echo "::error::Platform tarballs are not servable yet for: ${unservable[*]}"
-            echo "::error::agy-companion@${VERSION} stays on 'next'; 'latest' was not touched."
             exit 1
           fi
 
@@ -709,10 +712,9 @@ jobs:
           # It shares the platform budget: the meta validates in the same queue, so giving it
           # a shorter clock would fail a release that was only waiting its turn.
           meta_round=0
-          meta_deadline=$(( $(date +%s) + wait_budget ))
-          while [[ "$(resolve_version "agy-companion")" != "${VERSION}" ]]; do
+          while ! { [[ "$(resolve_version "agy-companion")" == "${VERSION}" ]] && tarball_ok "agy-companion"; }; do
             meta_round=$((meta_round + 1))
-            if [[ "$(date +%s)" -ge "${meta_deadline}" ]]; then
+            if [[ "$(date +%s)" -ge "${deadline}" ]]; then
               print_table
               echo "::error::agy-companion@${VERSION} never became resolvable within ${wait_budget}s; 'latest' was not touched."
               exit 1
