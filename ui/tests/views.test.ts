@@ -4739,7 +4739,7 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     assert.equal(tipEl.classList.contains("visible"), true);
     assert.deepEqual(
       tipEl.children.map((c) => c.className),
-      ["tip-title", "tip-sub", "tip-desc", "tip-meta num"],
+      ["tip-title", "tip-sub", "tip-desc", "tip-meta num", "tip-price"],
     );
     assert.equal(tipEl.querySelector(".tip-sub")?.textContent, "by Tencent");
     chips[6].dispatchEvent(new FakeEvent("blur"));
@@ -5204,6 +5204,63 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     assert.deepEqual(
       tipEl.children.map((c) => c.className),
       ["tip-title", "tip-sub", "tip-desc"],
+    );
+
+    tooltip.destroy();
+  });
+
+  it("createTooltipController renders an est. list price table only for priced models", () => {
+    const container = env.document.createElement("div");
+    env.document.body.append(container);
+    const chip = env.document.createElement("button");
+    container.append(chip);
+
+    const tooltip = createTooltipController(container as unknown as HTMLElement);
+    const tipEl = env.document.getElementById("model-tooltip")!;
+    const cells = (): Array<[string | undefined, string | undefined]> =>
+      tipEl.querySelectorAll(".tip-price-cell").map((cell) => [
+        cell.querySelector(".k")?.textContent,
+        cell.querySelector(".v")?.textContent,
+      ]);
+
+    const kimi = CURATED_OLLAMA_MODEL_CATALOG.find((m) => m.id === "kimi-k3.1-pro");
+    assert.ok(kimi);
+    tooltip.show(chip as unknown as HTMLElement, kimi);
+    assert.equal(tipEl.querySelector(".tip-price-cap")?.textContent, "est. list price");
+    assert.equal(tipEl.querySelector(".tip-price-unit")?.textContent, "USD / 1M tok");
+    assert.deepEqual(cells(), [
+      ["in", "$2.00"],
+      ["cached", "$0.20"],
+      ["out", "$10.00"],
+    ]);
+    assert.equal(tipEl.children.at(-1)?.className, "tip-price");
+
+    // Sub-cent cached rates keep significant digits.
+    const mimo = CURATED_OLLAMA_MODEL_CATALOG.find((m) => m.id === "mimo-v2.6-pro");
+    assert.ok(mimo);
+    tooltip.show(chip as unknown as HTMLElement, mimo);
+    assert.deepEqual(cells(), [
+      ["in", "$0.44"],
+      ["cached", "$0.0036"],
+      ["out", "$0.87"],
+    ]);
+
+    // A model with no list price drops the block entirely (custom base_url endpoints).
+    tooltip.show(chip as unknown as HTMLElement, {
+      id: "custom-endpoint-model",
+      label: "Custom",
+      displayName: "Custom",
+      defaultOn: false,
+      desc: "User-supplied endpoint.",
+      meta: "128K context",
+    });
+    assert.equal(tipEl.querySelector(".tip-price"), null);
+
+    // showInfo callers that pass no price keep the previous node list.
+    tooltip.showInfo(chip as unknown as HTMLElement, { title: "No price", desc: "Desc" });
+    assert.deepEqual(
+      tipEl.children.map((c) => c.className),
+      ["tip-title", "tip-desc"],
     );
 
     tooltip.destroy();

@@ -467,6 +467,24 @@ const OLLAMA_CONTEXT_WINDOWS: Readonly<Record<string, number>> = {
   "gpt-oss:120b": 131_072,
 };
 
+/**
+ * Formats a published per-1M-token rate for the model tooltip rate card.
+ * Rounds half-up on the decimal rate (so `0.435` prints `$0.44`, not the binary
+ * float's `$0.43`), keeps significant digits for sub-cent rates (`$0.0036`) so
+ * they never collapse to `$0.00`, and floors the smallest rate at `<$0.0001`.
+ */
+export function formatListRatePerM(usdPerM: number): string {
+  if (!Number.isFinite(usdPerM) || usdPerM <= 0) return "$0.00";
+  const roundTo = (value: number, decimals: number): number => {
+    const factor = 10 ** decimals;
+    return Math.round((value + Number.EPSILON) * factor) / factor;
+  };
+  if (usdPerM >= 0.01) return `$${roundTo(usdPerM, 2).toFixed(2)}`;
+  const fixed = roundTo(usdPerM, 4).toFixed(4).replace(/0+$/, "");
+  if (fixed.endsWith(".") || Number(fixed) === 0) return "<$0.0001";
+  return `$${fixed}`;
+}
+
 export function getModelContextWindow(modelId: string): number {
   const priced = getModelListPrice(modelId);
   if (priced) return priced.contextWindow;

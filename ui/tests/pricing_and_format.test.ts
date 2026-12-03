@@ -20,6 +20,7 @@ import {
   estimateSessionSummary,
   estimateTokensCost,
   estimateUsageSummaryCosts,
+  formatListRatePerM,
   formatModelLabel,
   formatProviderBadge,
   formatProviderFullName,
@@ -894,6 +895,24 @@ describe("dom.ts pure formatters", () => {
     assert.equal(formatUsdCompact(4.25), "\u2248 $4.25");
     assert.equal(formatUsdCompact(10), "\u2248 $10");
     assert.equal(formatUsdCompact(29.6), "\u2248 $30");
+  });
+
+  it("formats per-1M list rates without collapsing sub-cent prices to $0.00", () => {
+    assert.equal(formatListRatePerM(2), "$2.00");
+    assert.equal(formatListRatePerM(10), "$10.00");
+    assert.equal(formatListRatePerM(1.4), "$1.40");
+    assert.equal(formatListRatePerM(0.2), "$0.20");
+    assert.equal(formatListRatePerM(0.26), "$0.26");
+
+    // Below one cent, keep significant digits instead of rounding to zero.
+    assert.equal(formatListRatePerM(0.044), "$0.04");
+    assert.equal(formatListRatePerM(0.006), "$0.006");
+    assert.equal(formatListRatePerM(0.0036), "$0.0036");
+    assert.equal(formatListRatePerM(0.00004), "<$0.0001");
+
+    assert.equal(formatListRatePerM(0), "$0.00");
+    assert.equal(formatListRatePerM(-1), "$0.00");
+    assert.equal(formatListRatePerM(Number.NaN), "$0.00");
   });
 
   it("formats UTC short dates and timezone-safe local HH:MM timestamps", () => {
