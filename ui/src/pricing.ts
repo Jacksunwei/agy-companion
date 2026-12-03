@@ -57,8 +57,8 @@ export interface UsageCostSummary {
 
 /**
  * Official list prices (USD per 1M tokens) for Gemini Developer API, Vertex Gemini,
- * Vertex Claude, and Vertex OpenAI models. All UI figures are prefixed with
- * approximately and labeled "est. list price".
+ * Vertex Claude, Vertex OpenAI, and Ollama Cloud (https://ollama.com/pricing) models.
+ * All UI figures are prefixed with approximately and labeled "est. list price".
  */
 export const MODEL_LIST_PRICES: Readonly<Record<string, ModelListPrice>> = {
   // Gemini Developer API & Vertex Gemini (1M context window)
@@ -252,6 +252,80 @@ export const MODEL_LIST_PRICES: Readonly<Record<string, ModelListPrice>> = {
     cachedPerM: 0.275,
     outputPerM: 4.4,
     contextWindow: 200_000,
+  },
+
+  // Ollama Cloud (https://ollama.com/pricing standard published list rates)
+  "kimi-k3.1-pro": {
+    inputPerM: 2.0,
+    cachedPerM: 0.2,
+    outputPerM: 10.0,
+    contextWindow: 1_048_576,
+  },
+  "glm-5.3": {
+    inputPerM: 1.4,
+    cachedPerM: 0.26,
+    outputPerM: 4.4,
+    contextWindow: 1_048_576,
+  },
+  "deepseek-v4-pro:0813": {
+    inputPerM: 1.32,
+    cachedPerM: 0.044,
+    outputPerM: 3.96,
+    contextWindow: 1_048_576,
+  },
+  hy4: {
+    inputPerM: 0.834,
+    cachedPerM: 0.042,
+    outputPerM: 2.501,
+    contextWindow: 1_048_576,
+  },
+  "muse-spark-open": {
+    inputPerM: 1.25,
+    cachedPerM: 0.15,
+    outputPerM: 4.25,
+    contextWindow: 1_048_576,
+  },
+  "mimo-v2.6-pro": {
+    inputPerM: 0.435,
+    cachedPerM: 0.0036,
+    outputPerM: 0.87,
+    contextWindow: 1_048_576,
+  },
+  "mistral-large-4": {
+    inputPerM: 0.7,
+    cachedPerM: 0.07,
+    outputPerM: 2.1,
+    contextWindow: 1_048_576,
+  },
+  "deepseek-v4.1-flash:1017": {
+    inputPerM: 0.3,
+    cachedPerM: 0.006,
+    outputPerM: 1.2,
+    contextWindow: 1_048_576,
+  },
+  "glm-5.3-flash": {
+    inputPerM: 0.15,
+    cachedPerM: 0.03,
+    outputPerM: 0.5,
+    contextWindow: 1_048_576,
+  },
+  "minimax-m3.1-flash": {
+    inputPerM: 0.15,
+    cachedPerM: 0.015,
+    outputPerM: 0.6,
+    contextWindow: 1_000_000,
+  },
+  "gemma4:31b": {
+    inputPerM: 0.14,
+    cachedPerM: 0.05,
+    outputPerM: 0.4,
+    contextWindow: 262_144,
+  },
+  "gpt-oss:120b": {
+    inputPerM: 0.15,
+    cachedPerM: 0.014,
+    outputPerM: 0.6,
+    contextWindow: 131_072,
   },
 };
 
