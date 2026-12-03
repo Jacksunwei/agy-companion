@@ -101,6 +101,32 @@ def _poll_usage_rows_v2(
         time.sleep(interval)
 
 
+def _poll_session_requests(
+    sidecar: Any,
+    conversation_id: str,
+    expected: int,
+    *,
+    timeout: float = 6.0,
+    interval: float = 0.1,
+) -> dict[str, Any]:
+    """Wait for the sidecar's session total to converge on `expected`.
+
+    The sidecar caches session totals for 2 s, so a write followed immediately by a read can
+    legitimately return the previous value: assert the converged number, not the first read.
+    """
+    deadline = time.monotonic() + timeout
+    last: dict[str, Any] = {}
+    while True:
+        last = sidecar.call_tool("get_settings", {"conversation_id": conversation_id})[
+            "structuredContent"
+        ]
+        if ((last.get("session_usage") or {}).get("totals", {}) or {}).get("requests") == expected:
+            return last
+        if time.monotonic() >= deadline:
+            return last
+        time.sleep(interval)
+
+
 class TestCujLsTelemetry(E2ETestCase):
     SUITE = "cuj"
     FEATURE = "LS_TELEMETRY"
@@ -628,15 +654,13 @@ class TestCujLsTelemetry(E2ETestCase):
 
         # Monitor snapshot for root now shows the reverted timeline: 2 root calls in the fold,
         # and 2 root + 1 sub-agent in the log-backed session total.
-        snap_after = sidecar.call_tool("get_settings", {"conversation_id": root_cid})[
-            "structuredContent"
-        ]
-        self.assertEqual(snap_after["stats"]["usage"]["requests"], 2)
-        self.assertEqual(snap_after["stats"]["max_context_tokens"], 256_000)
-        self.assertEqual(sum(m["requests"] for m in snap_after["stats"]["by_model"]), 2)
         # RevertToStep rewinds the fold's timeline (2 calls) but not the log: the pre-revert
         # rows stay, so the lifetime total is the 4 calls already recorded plus the new
         # post-revert one. Reverting a conversation does not un-spend tokens.
+        snap_after = _poll_session_requests(sidecar, root_cid, 5)
+        self.assertEqual(snap_after["stats"]["usage"]["requests"], 2)
+        self.assertEqual(snap_after["stats"]["max_context_tokens"], 256_000)
+        self.assertEqual(sum(m["requests"] for m in snap_after["stats"]["by_model"]), 2)
         self.assertEqual(
             (snap_after.get("session_usage") or {}).get("totals", {}).get("requests"),
             5,
