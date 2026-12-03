@@ -62,10 +62,8 @@ Two scopes are on screen, each with one figure: the top card's **main thread** (
 priced session renders `≥ $X` and carries the unpriced count in the element's title. There is
 no freshness line: the cost foot does not narrate when the log was last written.
 
-A sub-agent focus is labelled `Sub-agent of <root>`. A partially priced session renders
-`≥ $X` with the count of rows the price table cannot price, rather than a bare total that
-silently omits them. Totals are never clamped: a shrinking number is a scope bug and must be
-visible.
+A sub-agent focus is labelled `Sub-agent of <root>`. Totals are never clamped: a shrinking
+number is a scope bug and must be visible.
 
 ## Performance envelope
 

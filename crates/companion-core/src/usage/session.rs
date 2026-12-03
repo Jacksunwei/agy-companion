@@ -175,6 +175,21 @@ pub fn query_session_usage_at(
     })
 }
 
+/// Orders two `timestamp_utc` values as instants.
+///
+/// Lexical order is correct at second granularity (`YYYY-MM-DDTHH:MM:SSZ`), but fails inside
+/// one second when the precision differs — `…:00.250Z` sorts before `…:00Z`. Parse when the
+/// values are well-formed and fall back to the lexical order when they are not.
+fn is_newer_utc(candidate: &str, current: &str) -> bool {
+    match (
+        DateTime::parse_from_rfc3339(candidate),
+        DateTime::parse_from_rfc3339(current),
+    ) {
+        (Ok(candidate), Ok(current)) => candidate > current,
+        _ => candidate > current,
+    }
+}
+
 fn cache_hit_ratio(input: u64, cached: u64) -> f64 {
     if input == 0 {
         return 0.0;
@@ -273,7 +288,7 @@ fn query_by_model(
         if let Some(newest) = newest_utc
             && last_persisted_at_utc
                 .as_deref()
-                .is_none_or(|current: &str| newest.as_str() > current)
+                .is_none_or(|current: &str| is_newer_utc(&newest, current))
         {
             last_persisted_at_utc = Some(newest);
         }

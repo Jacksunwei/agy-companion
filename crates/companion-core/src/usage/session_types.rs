@@ -102,9 +102,10 @@ impl SessionUsage {
         }
     }
 
-    /// The payload form: `None` when the log was missing or unreadable, `Some` otherwise
-    /// (including a readable log that holds no calls for this conversation yet, which is a
-    /// real answer — zero calls — not an unavailable one).
+    /// The payload form: `None` when there is no scope to report (an unsanitizable
+    /// conversation id) or when the log exists and cannot be read; `Some` otherwise —
+    /// including a missing log or a readable one that holds no calls yet, both of which are
+    /// real answers ("no calls yet"), not an outage.
     pub fn into_available(self) -> Option<Self> {
         if self.scope.is_some() {
             Some(self)
