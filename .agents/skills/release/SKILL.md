@@ -120,6 +120,7 @@ gh run watch <run_id>
 Idempotent failure recovery:
 - `github-release` checks `gh release view` and uses `--clobber` if the release already exists.
 - `publish-npm-platform` (`fail-fast: false`, 5-target matrix) and `publish-npm-meta` (both via `scripts/npm_publish.py`) check `npm view "${pkg_name}@${VERSION}" version --prefer-online` and skip packages already published at that version, so `gh run rerun <run_id> --failed` only reruns failed platform job(s) and `publish-npm-meta`.
+- `publish-npm-meta` starts only after all 5 `publish-npm-platform` matrix jobs confirm their packages resolve and serve tarballs, re-verifies all 5 `@agy-companion/*` packages with a belt-and-braces `platform_ready` gate and monotonic SemVer guard, and then publishes `agy-companion` directly to default `latest` (and verifies its tarball serves). **Note:** npm OIDC Trusted Publishing authorizes `npm publish` only and rejects `npm dist-tag` mutations (`add`/`rm`) with `E401 Unauthorized` — `latest` moves at `npm publish` time and cannot be retracted with OIDC, which is why all 5 platform packages are gated first.
 - `publish-pypi` sets `skip-existing: true`.
 - Recover transient runner or registry failures safely with:
   ```bash

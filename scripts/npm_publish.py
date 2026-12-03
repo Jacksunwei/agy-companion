@@ -6,7 +6,7 @@ Subcommands:
   stage-platform     Generate platform manifests and stage a single target binary.
   stage-meta         Stage the agy-companion meta-package for npm publish.
   publish-platform   Publish one @agy-companion/<target> package and wait until fetchable.
-  publish-meta       Publish agy-companion (--tag next), poll readiness, promote latest.
+  publish-meta       Verify platforms, publish agy-companion to latest, verify tarball.
 """
 
 from __future__ import annotations
@@ -47,7 +47,6 @@ DEFAULT_POLL_INTERVAL_SECS = 60
 DEFAULT_WAIT_SECS = 1200
 TARBALL_HEAD_TIMEOUT_SECS = 10.0
 TARBALL_HEAD_RETRY_SLEEP_SECS = 3
-PROMOTION_MAX_ATTEMPTS = 3
 
 SEMVER_RE = re.compile(
     r"\A(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
@@ -573,10 +572,8 @@ def _publish_pending(
 
 
 def _print_table_header(stream: TextIO) -> None:
-    stream.write(f"{'PACKAGE':<34} {'VERSION':<14} {'LATEST':<14} {'NEXT':<14} STATUS\n")
-    stream.write(
-        f"{'-' * 33:<34} {'-' * 13:<14} {'-' * 13:<14} {'-' * 13:<14} {'-' * 5}\n"
-    )
+    stream.write(f"{'PACKAGE':<34} {'VERSION':<14} {'LATEST':<14} STATUS\n")
+    stream.write(f"{'-' * 33:<34} {'-' * 13:<14} {'-' * 13:<14} {'-' * 6}\n")
 
 
 def _print_platform_table(
@@ -604,8 +601,17 @@ def _print_platform_table(
     )
     status = "PASS" if ready else "FAIL"
     stream.write(
-        f"{pkg_name:<34} {(ver or 'none'):<14} {(latest or 'none'):<14} {'-':<14} {status}\n"
+        f"{pkg_name:<34} {(ver or 'none'):<14} {(latest or 'none'):<14} {status}\n"
     )
+
+
+def _is_newer_semver(candidate: str, version: str) -> bool:
+    if not candidate:
+        return False
+    try:
+        return semver_gt(candidate, version)
+    except ValueError:
+        return False
 
 
 def _print_meta_table(
@@ -634,12 +640,11 @@ def _print_meta_table(
         )
         status = "PASS" if ready else "FAIL"
         stream.write(
-            f"{pkg_name:<34} {(ver or 'none'):<14} {(latest or 'none'):<14} {'-':<14} {status}\n"
+            f"{pkg_name:<34} {(ver or 'none'):<14} {(latest or 'none'):<14} {status}\n"
         )
 
     ver = resolve_version(META_PACKAGE, version, registry=registry, run_cmd=run_cmd, env=env)
     latest = dist_tag(META_PACKAGE, "latest", registry=registry, run_cmd=run_cmd, env=env)
-    next_tag = dist_tag(META_PACKAGE, "next", registry=registry, run_cmd=run_cmd, env=env)
     status = "FAIL"
     if ver == version and tarball_ok(
         META_PACKAGE,
@@ -650,9 +655,14 @@ def _print_meta_table(
         http_head=http_head,
         sleep=sleep,
     ):
-        status = "PASS" if latest == version else "PENDING"
+        if latest == version:
+            status = "PASS"
+        elif _is_newer_semver(latest, version):
+            status = "NEWER"
+        else:
+            status = "FAIL"
     stream.write(
-        f"{META_PACKAGE:<34} {(ver or 'none'):<14} {(latest or 'none'):<14} {(next_tag or 'none'):<14} {status}\n"
+        f"{META_PACKAGE:<34} {(ver or 'none'):<14} {(latest or 'none'):<14} {status}\n"
     )
 
 
@@ -795,7 +805,14 @@ def publish_meta(
     sleep: SleepFn = time.sleep,
     stream: TextIO = sys.stdout,
 ) -> int:
-    """Publish agy-companion on --tag next, wait until ready, promote latest, clean next."""
+    """Gate all 5 platforms, publish agy-companion directly to latest, and verify readiness.
+
+    npm OIDC Trusted Publishing authorizes `npm publish` only and rejects `npm dist-tag`
+    mutations (`add` / `rm`) with E401 Unauthorized. Because `latest` moves atomically at
+    `npm publish` time and cannot be retracted via OIDC, all 5 platform packages must pass
+    both the monotonic SemVer guard and the belt-and-braces `platform_ready` gate BEFORE
+    publishing `agy-companion` directly to default `latest`.
+    """
     parse_semver(version)
     if not pkg_dir.is_dir():
         raise NpmPublishError(f"Package directory does not exist: {pkg_dir}")
@@ -803,7 +820,8 @@ def publish_meta(
     base_env = os.environ if env is None else env
     norm_registry = normalize_registry(registry or base_env.get("NPM_REGISTRY"))
     poll_interval, wait_budget = _parse_poll_config(base_env)
-    all_packages = [*(f"@agy-companion/{t}" for t in SUPPORTED_TARGETS), META_PACKAGE]
+    platform_packages = [f"@agy-companion/{t}" for t in SUPPORTED_TARGETS]
+    all_packages = [*platform_packages, META_PACKAGE]
 
     with npm_auth_env(base_env, registry=norm_registry) as child_env:
         if "NPM_CONFIG_USERCONFIG" in child_env:
@@ -811,6 +829,7 @@ def publish_meta(
         else:
             stream.write("Authenticating npm publish with OIDC Trusted Publishing (no NPM_TOKEN set)\n")
 
+        # 1. Pre-publish monotonic SemVer guard across all 6 packages.
         if not _check_downgrade_guard(
             all_packages,
             version,
@@ -821,11 +840,60 @@ def publish_meta(
         ):
             return 1
 
+        # 2. Belt-and-braces platform-readiness gate before touching `latest`.
+        #    Even though `needs: [publish-npm-platform]` enforces job ordering, this catches
+        #    a platform tarball that became unavailable or has not reached this runner's CDN POP.
+        deadline = clock() + wait_budget
+        pending_platforms = list(platform_packages)
+        gate_round = 0
+        while pending_platforms:
+            gate_round += 1
+            still_pending: list[str] = []
+            for plat_pkg in pending_platforms:
+                if not platform_ready(
+                    plat_pkg,
+                    version,
+                    registry=norm_registry,
+                    run_cmd=run_cmd,
+                    env=child_env,
+                    http_head=http_head,
+                    sleep=sleep,
+                ):
+                    still_pending.append(plat_pkg)
+            pending_platforms = still_pending
+            if not pending_platforms:
+                stream.write(
+                    f"Platform gate round {gate_round}: all {len(platform_packages)} "
+                    f"@agy-companion/*@{version} packages resolve with servable tarballs.\n"
+                )
+                break
+            if clock() >= deadline:
+                _print_meta_table(
+                    version,
+                    registry=norm_registry,
+                    run_cmd=run_cmd,
+                    env=child_env,
+                    http_head=http_head,
+                    sleep=sleep,
+                    stream=stream,
+                )
+                stream.write(
+                    f"::error::Platform package(s) {', '.join(pending_platforms)}@{version} "
+                    f"not fetchable within {wait_budget}s; aborting before publishing {META_PACKAGE}.\n"
+                )
+                return 1
+            stream.write(
+                f"Platform gate round {gate_round}: waiting on {', '.join(pending_platforms)}; "
+                f"retrying in {poll_interval}s.\n"
+            )
+            sleep(poll_interval)
+
+        # 3. Publish agy-companion directly to default `latest` (no --tag, no dist-tag writes).
         rc, pending_publishes = _publish_pending(
             META_PACKAGE,
             pkg_dir,
             version,
-            extra_args=["--tag", "next"],
+            extra_args=[],
             registry=norm_registry,
             run_cmd=run_cmd,
             env=child_env,
@@ -834,7 +902,7 @@ def publish_meta(
         if rc != 0:
             return rc
 
-        deadline = clock() + wait_budget
+        # 4. Poll meta-package until both version resolution and tarball HEAD succeed.
         meta_round = 0
         while not platform_ready(
             META_PACKAGE,
@@ -857,79 +925,15 @@ def publish_meta(
                     stream=stream,
                 )
                 stream.write(
-                    f"::error::{META_PACKAGE}@{version} never became resolvable within "
-                    f"{wait_budget}s; 'latest' was not touched.\n"
+                    f"::error::{META_PACKAGE}@{version} tarball was not servable within "
+                    f"{wait_budget}s after publishing to latest.\n"
                 )
                 return 1
             stream.write(
-                f"Meta round {meta_round}: {META_PACKAGE}@{version} not resolvable yet; "
+                f"Meta round {meta_round}: {META_PACKAGE}@{version} not fetchable yet; "
                 f"retrying in {poll_interval}s.\n"
             )
             sleep(poll_interval)
-
-        current_latest = dist_tag(
-            META_PACKAGE, "latest", registry=norm_registry, run_cmd=run_cmd, env=child_env
-        )
-        if current_latest and semver_gt(current_latest, version):
-            stream.write(
-                f"::warning::{META_PACKAGE} latest already points at {current_latest}, "
-                f"which is newer than {version}; leaving it alone.\n"
-            )
-        else:
-            stream.write(f"Promoting {META_PACKAGE}@{version} to the latest dist-tag...\n")
-            promoted = False
-            for attempt in range(1, PROMOTION_MAX_ATTEMPTS + 1):
-                promo_proc = run_cmd(
-                    [
-                        "npm",
-                        "dist-tag",
-                        "add",
-                        f"{META_PACKAGE}@{version}",
-                        "latest",
-                        f"--registry={norm_registry}",
-                    ],
-                    child_env,
-                )
-                if promo_proc.returncode == 0:
-                    promoted = True
-                    break
-                if attempt < PROMOTION_MAX_ATTEMPTS:
-                    stream.write(
-                        f"Promotion attempt {attempt} failed; retrying in {poll_interval}s.\n"
-                    )
-                    sleep(poll_interval)
-            if not promoted:
-                _print_meta_table(
-                    version,
-                    registry=norm_registry,
-                    run_cmd=run_cmd,
-                    env=child_env,
-                    http_head=http_head,
-                    sleep=sleep,
-                    stream=stream,
-                )
-                stream.write(
-                    f"::error::Could not promote {META_PACKAGE}@{version} to latest; "
-                    "'latest' keeps its previous target.\n"
-                )
-                return 1
-
-        next_tag = dist_tag(
-            META_PACKAGE, "next", registry=norm_registry, run_cmd=run_cmd, env=child_env
-        )
-        if next_tag == version:
-            rm_proc = run_cmd(
-                ["npm", "dist-tag", "rm", META_PACKAGE, "next", f"--registry={norm_registry}"],
-                child_env,
-            )
-            if rm_proc.returncode != 0:
-                stream.write(
-                    f"::warning::Could not remove the 'next' dist-tag; it still points at {version}.\n"
-                )
-        elif next_tag:
-            stream.write(
-                f"Leaving the 'next' dist-tag alone; it points at {next_tag}, not {version}.\n"
-            )
 
         _print_meta_table(
             version,
@@ -941,6 +945,7 @@ def publish_meta(
             stream=stream,
         )
 
+        # 5. Assert `latest` points to this version (or a concurrent strictly newer release).
         meta_latest = dist_tag(
             META_PACKAGE, "latest", registry=norm_registry, run_cmd=run_cmd, env=child_env
         )
@@ -955,19 +960,14 @@ def publish_meta(
                 f"({pending_publishes} publish(es) were already published or staged when attempted).\n"
             )
             return 0
-        is_newer = False
-        try:
-            is_newer = semver_gt(meta_latest, version)
-        except ValueError:
-            is_newer = False
-        if is_newer:
+        if _is_newer_semver(meta_latest, version):
             stream.write(
                 f"::warning::{META_PACKAGE} latest is {meta_latest}, not {version} "
                 "(a newer release owns it); nothing to fix.\n"
             )
             return 0
         stream.write(
-            f"::error::{META_PACKAGE} latest is {meta_latest}, expected {version} after promotion.\n"
+            f"::error::{META_PACKAGE} latest is {meta_latest}, expected {version} after publish.\n"
         )
         return 1
 
@@ -1009,7 +1009,7 @@ def parse_args(argv: Optional[list[str]] = None) -> argparse.Namespace:
 
     p_pm = sub.add_parser(
         "publish-meta",
-        help="Publish agy-companion on --tag next, wait until ready, and promote latest.",
+        help="Verify platforms, publish agy-companion to latest, and poll tarball readiness.",
     )
     p_pm.add_argument("--pkg-dir", type=pathlib.Path, required=True)
     p_pm.add_argument("--version", required=True)

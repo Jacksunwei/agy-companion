@@ -660,14 +660,19 @@ class PublishMetaTests(unittest.TestCase):
         (pkg_dir / "package.json").write_text('{"name":"agy-companion"}', encoding="utf-8")
         return pkg_dir
 
-    def test_publish_meta_happy_path_promotes_latest_and_cleans_next(self) -> None:
+    def _assert_no_dist_tag_cmds(self, cmds: list[list[str]]) -> None:
+        self.assertFalse(
+            any(len(c) >= 2 and c[:2] == ["npm", "dist-tag"] for c in cmds),
+            msg=f"Unexpected npm dist-tag command in {cmds!r}",
+        )
+
+    def test_publish_meta_happy_path_publishes_directly_to_latest_with_no_dist_tag(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             pkg_dir = self._make_meta_dir(pathlib.Path(td))
             clock = FakeClock()
             state = {
                 "meta_published": False,
                 "meta_latest": "0.2.0",
-                "meta_next": "",
                 "meta_checks": 0,
             }
             cmds: list[list[str]] = []
@@ -675,29 +680,16 @@ class PublishMetaTests(unittest.TestCase):
             def fake_run(argv: list[str], env: dict[str, str]) -> npub.CmdResult:
                 cmds.append(argv)
                 if argv[:2] == ["npm", "publish"]:
-                    self.assertIn("--tag", argv)
-                    self.assertEqual(argv[argv.index("--tag") + 1], "next")
                     state["meta_published"] = True
-                    state["meta_next"] = "0.2.1"
-                    return npub.CmdResult(0, "+ agy-companion@0.2.1\n", "")
-                if argv[:3] == ["npm", "dist-tag", "add"]:
-                    self.assertEqual(argv[3], "agy-companion@0.2.1")
-                    self.assertEqual(argv[4], "latest")
                     state["meta_latest"] = "0.2.1"
-                    return npub.CmdResult(0, "+latest: agy-companion@0.2.1\n", "")
-                if argv[:3] == ["npm", "dist-tag", "rm"]:
-                    self.assertEqual(argv[3], "agy-companion")
-                    self.assertEqual(argv[4], "next")
-                    state["meta_next"] = ""
-                    return npub.CmdResult(0, "-next\n", "")
+                    return npub.CmdResult(0, "+ agy-companion@0.2.1\n", "")
                 if argv[:2] == ["npm", "view"]:
                     pkg_arg = argv[2]
                     field = argv[3]
+                    self.assertNotEqual(field, "dist-tags.next")
                     if pkg_arg == "agy-companion":
                         if field == "dist-tags.latest":
                             return npub.CmdResult(0, f"{state['meta_latest']}\n", "")
-                        if field == "dist-tags.next":
-                            return npub.CmdResult(0, f"{state['meta_next']}\n", "")
                     if pkg_arg == "agy-companion@0.2.1":
                         if not state["meta_published"]:
                             return npub.CmdResult(1, "", "E404")
@@ -709,7 +701,9 @@ class PublishMetaTests(unittest.TestCase):
                                 else npub.CmdResult(1, "", "E404")
                             )
                         if field == "dist.tarball":
-                            return npub.CmdResult(0, "https://registry.npmjs.org/agy-companion/-/0.2.1.tgz\n", "")
+                            return npub.CmdResult(
+                                0, "https://registry.npmjs.org/agy-companion/-/0.2.1.tgz\n", ""
+                            )
                     if pkg_arg.startswith("@agy-companion/"):
                         if field == "dist-tags.latest":
                             return npub.CmdResult(0, "0.2.1\n", "")
@@ -731,36 +725,136 @@ class PublishMetaTests(unittest.TestCase):
                 stream=out,
             )
             self.assertEqual(rc, 0)
-            self.assertEqual(state["meta_latest"], "0.2.1")
-            self.assertEqual(state["meta_next"], "")
+            self._assert_no_dist_tag_cmds(cmds)
+            publish_cmds = [c for c in cmds if c[:2] == ["npm", "publish"]]
+            self.assertEqual(len(publish_cmds), 1)
+            self.assertNotIn("--tag", publish_cmds[0])
             self.assertIn("agy-companion@0.2.1 is live on the latest dist-tag", out.getvalue())
+            self.assertNotIn("NEXT", out.getvalue())
             self.assertEqual(clock.sleeps, [60])
 
-    def test_publish_meta_concurrent_newer_latest_skips_promote_and_leaves_other_next(self) -> None:
+    def test_publish_meta_belt_and_braces_platform_gate_polls_and_aborts_before_publish(self) -> None:
+        # Case 1: Transient delay on one platform package -> polls, then publishes meta to latest
         with tempfile.TemporaryDirectory() as td:
             pkg_dir = self._make_meta_dir(pathlib.Path(td))
             clock = FakeClock()
-            state = {"latest": "0.2.0", "next": "0.2.2", "poll": 0}
-            promoted = 0
-            rm_next = 0
+            state = {"arm64_checks": 0, "meta_published": False}
+            cmds: list[list[str]] = []
+
+            def fake_run_delayed(argv: list[str], env: dict[str, str]) -> npub.CmdResult:
+                cmds.append(argv)
+                if argv[:2] == ["npm", "publish"]:
+                    self.assertGreaterEqual(state["arm64_checks"], 2)
+                    state["meta_published"] = True
+                    return npub.CmdResult(0, "+ agy-companion@0.2.1\n", "")
+                if argv[:2] == ["npm", "view"]:
+                    pkg_arg, field = argv[2], argv[3]
+                    if pkg_arg == "agy-companion" and field == "dist-tags.latest":
+                        val = "0.2.1" if state["meta_published"] else "0.2.0"
+                        return npub.CmdResult(0, f"{val}\n", "")
+                    if pkg_arg == "agy-companion@0.2.1":
+                        if not state["meta_published"]:
+                            return npub.CmdResult(1, "", "E404")
+                        if field == "version":
+                            return npub.CmdResult(0, "0.2.1\n", "")
+                        if field == "dist.tarball":
+                            return npub.CmdResult(0, "https://registry.npmjs.org/meta.tgz\n", "")
+                    if pkg_arg.startswith("@agy-companion/linux-arm64@"):
+                        if field == "version":
+                            state["arm64_checks"] += 1
+                            return (
+                                npub.CmdResult(0, "0.2.1\n", "")
+                                if state["arm64_checks"] >= 2
+                                else npub.CmdResult(1, "", "E404")
+                            )
+                        if field == "dist.tarball":
+                            return npub.CmdResult(0, "https://registry.npmjs.org/arm64.tgz\n", "")
+                    if pkg_arg.startswith("@agy-companion/"):
+                        if field == "dist-tags.latest":
+                            return npub.CmdResult(0, "0.2.1\n", "")
+                        if field == "version":
+                            return npub.CmdResult(0, "0.2.1\n", "")
+                        if field == "dist.tarball":
+                            return npub.CmdResult(0, "https://registry.npmjs.org/plat.tgz\n", "")
+                raise AssertionError(argv)
+
+            out = io.StringIO()
+            rc = npub.publish_meta(
+                pkg_dir=pkg_dir,
+                version="0.2.1",
+                env={"NPM_PLATFORM_WAIT_SECS": "300"},
+                run_cmd=fake_run_delayed,
+                http_head=lambda _u, _t: 200,
+                clock=clock.time,
+                sleep=clock.sleep,
+                stream=out,
+            )
+            self.assertEqual(rc, 0)
+            self._assert_no_dist_tag_cmds(cmds)
+            publish_cmds = [c for c in cmds if c[:2] == ["npm", "publish"]]
+            self.assertEqual(len(publish_cmds), 1)
+            self.assertNotIn("--tag", publish_cmds[0])
+            self.assertEqual(clock.sleeps, [60])
+
+        # Case 2: Platform tarball unavailable until deadline -> aborts without publishing meta
+        with tempfile.TemporaryDirectory() as td:
+            pkg_dir = self._make_meta_dir(pathlib.Path(td))
+            clock = FakeClock()
+            cmds2: list[list[str]] = []
+
+            def fake_run_plat_unservable(argv: list[str], env: dict[str, str]) -> npub.CmdResult:
+                cmds2.append(argv)
+                if argv[:2] == ["npm", "view"]:
+                    pkg_arg, field = argv[2], argv[3]
+                    if field == "dist-tags.latest":
+                        return npub.CmdResult(0, "0.2.0\n", "")
+                    if field == "version":
+                        return npub.CmdResult(0, "0.2.1\n", "")
+                    if field == "dist.tarball":
+                        if pkg_arg.startswith("@agy-companion/win32-x64@"):
+                            return npub.CmdResult(0, "https://registry.npmjs.org/win32.tgz\n", "")
+                        return npub.CmdResult(0, "https://registry.npmjs.org/plat.tgz\n", "")
+                raise AssertionError(argv)
+
+            def fake_head_win_down(url: str, _timeout: float) -> int:
+                return 404 if "win32.tgz" in url else 200
+
+            out2 = io.StringIO()
+            rc2 = npub.publish_meta(
+                pkg_dir=pkg_dir,
+                version="0.2.1",
+                env={"NPM_PLATFORM_WAIT_SECS": "60"},
+                run_cmd=fake_run_plat_unservable,
+                http_head=fake_head_win_down,
+                clock=clock.time,
+                sleep=clock.sleep,
+                stream=out2,
+            )
+            self.assertEqual(rc2, 1)
+            self._assert_no_dist_tag_cmds(cmds2)
+            self.assertFalse(
+                any(c[:2] == ["npm", "publish"] for c in cmds2),
+                msg=f"Meta package must not be published when platform gate fails: {cmds2!r}",
+            )
+            self.assertIn("aborting before publishing agy-companion", out2.getvalue())
+            self.assertIn("FAIL", out2.getvalue())
+
+    def test_publish_meta_concurrent_newer_latest_warns_without_dist_tag(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            pkg_dir = self._make_meta_dir(pathlib.Path(td))
+            clock = FakeClock()
+            state = {"latest": "0.2.0", "poll": 0}
+            cmds: list[list[str]] = []
 
             def fake_run(argv: list[str], env: dict[str, str]) -> npub.CmdResult:
-                nonlocal promoted, rm_next
+                cmds.append(argv)
                 if argv[:2] == ["npm", "publish"]:
                     return npub.CmdResult(0, "+ agy-companion@0.2.1", "")
-                if argv[:3] == ["npm", "dist-tag", "add"]:
-                    promoted += 1
-                    return npub.CmdResult(0, "", "")
-                if argv[:3] == ["npm", "dist-tag", "rm"]:
-                    rm_next += 1
-                    return npub.CmdResult(0, "", "")
                 if argv[:2] == ["npm", "view"]:
                     pkg_arg, field = argv[2], argv[3]
                     if pkg_arg == "agy-companion":
                         if field == "dist-tags.latest":
                             return npub.CmdResult(0, f"{state['latest']}\n", "")
-                        if field == "dist-tags.next":
-                            return npub.CmdResult(0, f"{state['next']}\n", "")
                     if pkg_arg == "agy-companion@0.2.1":
                         state["poll"] += 1
                         if state["poll"] >= 2:
@@ -790,73 +884,40 @@ class PublishMetaTests(unittest.TestCase):
                 stream=out,
             )
             self.assertEqual(rc, 0)
-            self.assertEqual(promoted, 0)
-            self.assertEqual(rm_next, 0)
+            self._assert_no_dist_tag_cmds(cmds)
             self.assertIn("a newer release owns it", out.getvalue())
 
-    def test_publish_meta_promotion_retry_and_failure_and_informational_platform_table(self) -> None:
+    def test_publish_meta_informational_platform_table_on_post_publish_transient_miss(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             pkg_dir = self._make_meta_dir(pathlib.Path(td))
             clock = FakeClock()
+            state = {"meta_published": False}
+            cmds: list[list[str]] = []
 
-            # Fails 3 times -> exit 1
-            add_attempts = 0
-
-            def fake_run_fail_add(argv: list[str], env: dict[str, str]) -> npub.CmdResult:
-                nonlocal add_attempts
-                if argv[:2] == ["npm", "publish"]:
-                    return npub.CmdResult(0, "", "")
-                if argv[:3] == ["npm", "dist-tag", "add"]:
-                    add_attempts += 1
-                    return npub.CmdResult(1, "", "503 Service Unavailable")
-                if argv[:2] == ["npm", "view"]:
-                    pkg_arg, field = argv[2], argv[3]
-                    if pkg_arg == "agy-companion" and field == "dist-tags.latest":
-                        return npub.CmdResult(0, "0.2.0\n", "")
-                    if pkg_arg == "agy-companion" and field == "dist-tags.next":
-                        return npub.CmdResult(0, "0.2.1\n", "")
-                    if pkg_arg == "agy-companion@0.2.1" and field == "version":
-                        return npub.CmdResult(0, "0.2.1\n", "")
-                    if pkg_arg == "agy-companion@0.2.1" and field == "dist.tarball":
-                        return npub.CmdResult(0, "https://registry.npmjs.org/m.tgz\n", "")
-                    return npub.CmdResult(0, "0.2.0\n", "")
-                raise AssertionError(argv)
-
-            out = io.StringIO()
-            rc = npub.publish_meta(
-                pkg_dir=pkg_dir,
-                version="0.2.1",
-                env={},
-                run_cmd=fake_run_fail_add,
-                http_head=lambda _u, _t: 200,
-                clock=clock.time,
-                sleep=clock.sleep,
-                stream=out,
-            )
-            self.assertEqual(rc, 1)
-            self.assertEqual(add_attempts, 3)
-            self.assertIn("Could not promote agy-companion@0.2.1 to latest", out.getvalue())
-
-            # Succeeds even if a platform row in final print_table hits transient E404
             def fake_run_transient_plat(argv: list[str], env: dict[str, str]) -> npub.CmdResult:
+                cmds.append(argv)
                 if argv[:2] == ["npm", "publish"]:
-                    return npub.CmdResult(0, "", "")
-                if argv[:3] == ["npm", "dist-tag", "add"]:
-                    return npub.CmdResult(0, "", "")
-                if argv[:3] == ["npm", "dist-tag", "rm"]:
+                    state["meta_published"] = True
                     return npub.CmdResult(0, "", "")
                 if argv[:2] == ["npm", "view"]:
                     pkg_arg, field = argv[2], argv[3]
                     if pkg_arg == "agy-companion" and field == "dist-tags.latest":
-                        return npub.CmdResult(0, "0.2.1\n", "")
-                    if pkg_arg == "agy-companion" and field == "dist-tags.next":
-                        return npub.CmdResult(0, "0.2.1\n", "")
-                    if pkg_arg == "agy-companion@0.2.1" and field == "version":
-                        return npub.CmdResult(0, "0.2.1\n", "")
-                    if pkg_arg == "agy-companion@0.2.1" and field == "dist.tarball":
-                        return npub.CmdResult(0, "https://registry.npmjs.org/m.tgz\n", "")
+                        val = "0.2.1" if state["meta_published"] else "0.2.0"
+                        return npub.CmdResult(0, f"{val}\n", "")
+                    if pkg_arg == "agy-companion@0.2.1":
+                        if not state["meta_published"]:
+                            return npub.CmdResult(1, "", "E404")
+                        if field == "version":
+                            return npub.CmdResult(0, "0.2.1\n", "")
+                        if field == "dist.tarball":
+                            return npub.CmdResult(0, "https://registry.npmjs.org/m.tgz\n", "")
                     if pkg_arg.startswith("@agy-companion/win32-x64@"):
-                        return npub.CmdResult(1, "", "transient CDN miss")
+                        if state["meta_published"]:
+                            return npub.CmdResult(1, "", "transient CDN miss")
+                        if field == "version":
+                            return npub.CmdResult(0, "0.2.1\n", "")
+                        if field == "dist.tarball":
+                            return npub.CmdResult(0, "https://registry.npmjs.org/p.tgz\n", "")
                     if pkg_arg.startswith("@agy-companion/"):
                         if field == "dist-tags.latest":
                             return npub.CmdResult(0, "0.2.0\n", "")
@@ -878,77 +939,129 @@ class PublishMetaTests(unittest.TestCase):
                 stream=out_ok,
             )
             self.assertEqual(rc_ok, 0)
+            self._assert_no_dist_tag_cmds(cmds)
             self.assertIn("@agy-companion/win32-x64", out_ok.getvalue())
             self.assertIn("FAIL", out_ok.getvalue())
             self.assertIn("PASS", out_ok.getvalue())
 
-    def test_publish_meta_downgrade_guard_on_platform_or_meta_aborts(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            pkg_dir = self._make_meta_dir(pathlib.Path(td))
-            clock = FakeClock()
+    def test_publish_meta_downgrade_guard_on_platform_or_meta_aborts_without_publish(self) -> None:
+        for pkg_target, bad_latest, expected_msg in (
+            ("@agy-companion/linux-x64", "0.3.0", "predates the current release"),
+            ("agy-companion", "0.3.0", "predates the current release"),
+            ("agy-companion", "not-semver", "invalid SemVer"),
+        ):
+            with self.subTest(pkg_target=pkg_target, bad_latest=bad_latest):
+                with tempfile.TemporaryDirectory() as td:
+                    pkg_dir = self._make_meta_dir(pathlib.Path(td))
+                    clock = FakeClock()
+                    cmds: list[list[str]] = []
 
-            def fake_run(argv: list[str], env: dict[str, str]) -> npub.CmdResult:
-                if argv[:2] == ["npm", "view"] and argv[2] == "@agy-companion/linux-x64":
-                    return npub.CmdResult(0, "0.3.0\n", "")
-                if argv[:2] == ["npm", "view"]:
-                    return npub.CmdResult(0, "0.2.0\n", "")
-                raise AssertionError(argv)
+                    def fake_run(argv: list[str], env: dict[str, str]) -> npub.CmdResult:
+                        cmds.append(argv)
+                        if argv[:2] == ["npm", "view"] and argv[2] == pkg_target:
+                            return npub.CmdResult(0, f"{bad_latest}\n", "")
+                        if argv[:2] == ["npm", "view"]:
+                            return npub.CmdResult(0, "0.2.0\n", "")
+                        raise AssertionError(argv)
 
-            out = io.StringIO()
-            rc = npub.publish_meta(
-                pkg_dir=pkg_dir,
-                version="0.2.1",
-                env={},
-                run_cmd=fake_run,
-                http_head=lambda _u, _t: 200,
-                clock=clock.time,
-                sleep=clock.sleep,
-                stream=out,
-            )
-            self.assertEqual(rc, 1)
-            self.assertIn("predates the current release", out.getvalue())
+                    out = io.StringIO()
+                    rc = npub.publish_meta(
+                        pkg_dir=pkg_dir,
+                        version="0.2.1",
+                        env={},
+                        run_cmd=fake_run,
+                        http_head=lambda _u, _t: 200,
+                        clock=clock.time,
+                        sleep=clock.sleep,
+                        stream=out,
+                    )
+                    self.assertEqual(rc, 1)
+                    self.assertIn(expected_msg, out.getvalue())
+                    self.assertFalse(
+                        any(c[:2] == ["npm", "publish"] for c in cmds),
+                        msg=f"Unexpected npm publish when downgrade guard triggered: {cmds!r}",
+                    )
+                    self._assert_no_dist_tag_cmds(cmds)
 
-    def test_publish_meta_timeout_aborts_before_promote(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            pkg_dir = self._make_meta_dir(pathlib.Path(td))
-            clock = FakeClock()
-            cmds: list[list[str]] = []
+    def test_publish_meta_unservable_meta_tarball_fails_closed(self) -> None:
+        for mode in ("tarball_404", "version_404"):
+            with self.subTest(mode=mode):
+                with tempfile.TemporaryDirectory() as td:
+                    pkg_dir = self._make_meta_dir(pathlib.Path(td))
+                    clock = FakeClock()
+                    state = {"meta_published": False}
+                    cmds: list[list[str]] = []
 
-            def fake_run(argv: list[str], env: dict[str, str]) -> npub.CmdResult:
-                cmds.append(argv)
-                if argv[:2] == ["npm", "publish"]:
-                    return npub.CmdResult(0, "", "")
-                if argv[:2] == ["npm", "view"]:
-                    if argv[3] == "dist-tags.latest":
-                        return npub.CmdResult(0, "0.2.0\n", "")
-                    return npub.CmdResult(1, "", "E404")
-                raise AssertionError(argv)
+                    def fake_run(argv: list[str], env: dict[str, str]) -> npub.CmdResult:
+                        cmds.append(argv)
+                        if argv[:2] == ["npm", "publish"]:
+                            state["meta_published"] = True
+                            return npub.CmdResult(0, "+ agy-companion@0.2.1\n", "")
+                        if argv[:2] == ["npm", "view"]:
+                            pkg_arg, field = argv[2], argv[3]
+                            if field == "dist-tags.latest":
+                                val = "0.2.1" if state["meta_published"] else "0.2.0"
+                                return npub.CmdResult(0, f"{val}\n", "")
+                            if pkg_arg.startswith("@agy-companion/"):
+                                if field == "version":
+                                    return npub.CmdResult(0, "0.2.1\n", "")
+                                if field == "dist.tarball":
+                                    return npub.CmdResult(
+                                        0, "https://registry.npmjs.org/plat.tgz\n", ""
+                                    )
+                            if pkg_arg == "agy-companion@0.2.1":
+                                if not state["meta_published"]:
+                                    return npub.CmdResult(1, "", "E404")
+                                if mode == "version_404":
+                                    return npub.CmdResult(1, "", "E404")
+                                if field == "version":
+                                    return npub.CmdResult(0, "0.2.1\n", "")
+                                if field == "dist.tarball":
+                                    return npub.CmdResult(
+                                        0, "https://registry.npmjs.org/meta.tgz\n", ""
+                                    )
+                        raise AssertionError(argv)
 
-            out = io.StringIO()
-            rc = npub.publish_meta(
-                pkg_dir=pkg_dir,
-                version="0.2.1",
-                env={"NPM_PLATFORM_WAIT_SECS": "60"},
-                run_cmd=fake_run,
-                http_head=lambda _u, _t: 404,
-                clock=clock.time,
-                sleep=clock.sleep,
-                stream=out,
-            )
-            self.assertEqual(rc, 1)
-            self.assertFalse(any(c[:3] == ["npm", "dist-tag", "add"] for c in cmds))
-            self.assertIn("never became resolvable", out.getvalue())
+                    def fake_head(url: str, _timeout: float) -> int:
+                        return 404 if "meta.tgz" in url else 200
+
+                    out = io.StringIO()
+                    rc = npub.publish_meta(
+                        pkg_dir=pkg_dir,
+                        version="0.2.1",
+                        env={"NPM_PLATFORM_WAIT_SECS": "60"},
+                        run_cmd=fake_run,
+                        http_head=fake_head,
+                        clock=clock.time,
+                        sleep=clock.sleep,
+                        stream=out,
+                    )
+                    self.assertEqual(rc, 1)
+                    self._assert_no_dist_tag_cmds(cmds)
+                    publish_cmds = [c for c in cmds if c[:2] == ["npm", "publish"]]
+                    self.assertEqual(len(publish_cmds), 1)
+                    self.assertNotIn("--tag", publish_cmds[0])
+                    self.assertIn("tarball was not servable", out.getvalue())
+                    self.assertNotIn("is live on the latest dist-tag", out.getvalue())
 
     def test_publish_meta_e403_aborts_empty_latest_fails_and_npm_token_cleans_up(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             pkg_dir = self._make_meta_dir(pathlib.Path(td))
             clock = FakeClock()
             seen_userconfigs: list[pathlib.Path] = []
+            cmds_403: list[list[str]] = []
 
             def fake_run_403(argv: list[str], env: dict[str, str]) -> npub.CmdResult:
+                cmds_403.append(argv)
                 self.assertNotIn("NPM_TOKEN", env)
                 seen_userconfigs.append(pathlib.Path(env["NPM_CONFIG_USERCONFIG"]))
                 if argv[:2] == ["npm", "view"]:
+                    pkg_arg, field = argv[2], argv[3]
+                    if pkg_arg.startswith("@agy-companion/"):
+                        if field == "version":
+                            return npub.CmdResult(0, "0.2.1\n", "")
+                        if field == "dist.tarball":
+                            return npub.CmdResult(0, "https://registry.npmjs.org/plat.tgz\n", "")
                     return npub.CmdResult(1, "", "E404")
                 if argv[:2] == ["npm", "publish"]:
                     return npub.CmdResult(7, "", "npm error code E403\nnpm error 403 Forbidden")
@@ -966,27 +1079,29 @@ class PublishMetaTests(unittest.TestCase):
                 stream=out_403,
             )
             self.assertEqual(rc_403, 7)
+            self._assert_no_dist_tag_cmds(cmds_403)
             self.assertTrue(seen_userconfigs)
             self.assertFalse(seen_userconfigs[0].exists())
 
-            # Empty meta_latest after promotion -> exit 1; failed next rm -> warning only
+            # Empty meta_latest after publish -> exit 1
+            cmds_emp: list[list[str]] = []
+
             def fake_run_empty_latest(argv: list[str], env: dict[str, str]) -> npub.CmdResult:
+                cmds_emp.append(argv)
                 if argv[:2] == ["npm", "publish"]:
                     return npub.CmdResult(0, "", "")
-                if argv[:3] == ["npm", "dist-tag", "add"]:
-                    return npub.CmdResult(0, "", "")
-                if argv[:3] == ["npm", "dist-tag", "rm"]:
-                    return npub.CmdResult(1, "", "transient rm failure")
                 if argv[:2] == ["npm", "view"]:
                     pkg_arg, field = argv[2], argv[3]
                     if pkg_arg == "agy-companion" and field == "dist-tags.latest":
                         return npub.CmdResult(0, "\n", "")
-                    if pkg_arg == "agy-companion" and field == "dist-tags.next":
-                        return npub.CmdResult(0, "0.2.1\n", "")
                     if pkg_arg == "agy-companion@0.2.1" and field == "version":
                         return npub.CmdResult(0, "0.2.1\n", "")
                     if pkg_arg == "agy-companion@0.2.1" and field == "dist.tarball":
                         return npub.CmdResult(0, "https://registry.npmjs.org/m.tgz\n", "")
+                    if pkg_arg.startswith("@agy-companion/") and field == "version":
+                        return npub.CmdResult(0, "0.2.1\n", "")
+                    if pkg_arg.startswith("@agy-companion/") and field == "dist.tarball":
+                        return npub.CmdResult(0, "https://registry.npmjs.org/p.tgz\n", "")
                     return npub.CmdResult(0, "0.2.1\n", "")
                 raise AssertionError(argv)
 
@@ -1002,16 +1117,16 @@ class PublishMetaTests(unittest.TestCase):
                 stream=out_emp,
             )
             self.assertEqual(rc_emp, 1)
-            self.assertIn("Could not remove the 'next' dist-tag", out_emp.getvalue())
+            self._assert_no_dist_tag_cmds(cmds_emp)
             self.assertIn("has no latest dist-tag", out_emp.getvalue())
 
-    def test_publish_meta_fails_when_latest_remains_older_or_unparseable_after_promotion(self) -> None:
+    def test_publish_meta_fails_when_latest_remains_older_or_unparseable_after_publish(self) -> None:
         for stale_latest in ("0.2.0", "not-semver"):
             with self.subTest(stale_latest=stale_latest):
                 with tempfile.TemporaryDirectory() as td:
                     pkg_dir = self._make_meta_dir(pathlib.Path(td))
                     clock = FakeClock()
-                    state = {"published": False, "promoted": False}
+                    state = {"published": False}
                     cmds: list[list[str]] = []
 
                     def fake_run(argv: list[str], env: dict[str, str]) -> npub.CmdResult:
@@ -1019,16 +1134,11 @@ class PublishMetaTests(unittest.TestCase):
                         if argv[:2] == ["npm", "publish"]:
                             state["published"] = True
                             return npub.CmdResult(0, "+ agy-companion@0.2.1\n", "")
-                        if argv[:3] == ["npm", "dist-tag", "add"]:
-                            state["promoted"] = True
-                            return npub.CmdResult(0, "", "")
                         if argv[:2] == ["npm", "view"]:
                             pkg_arg, field = argv[2], argv[3]
                             if pkg_arg == "agy-companion" and field == "dist-tags.latest":
-                                val = stale_latest if state["promoted"] else "0.2.0"
+                                val = stale_latest if state["published"] else "0.2.0"
                                 return npub.CmdResult(0, f"{val}\n", "")
-                            if pkg_arg == "agy-companion" and field == "dist-tags.next":
-                                return npub.CmdResult(0, "", "")
                             if pkg_arg == "agy-companion@0.2.1" and field == "version":
                                 return (
                                     npub.CmdResult(0, "0.2.1\n", "")
@@ -1037,6 +1147,8 @@ class PublishMetaTests(unittest.TestCase):
                                 )
                             if pkg_arg == "agy-companion@0.2.1" and field == "dist.tarball":
                                 return npub.CmdResult(0, "http://127.0.0.1:4873/m.tgz\n", "")
+                            if pkg_arg.startswith("@agy-companion/") and field == "dist.tarball":
+                                return npub.CmdResult(0, "http://127.0.0.1:4873/p.tgz\n", "")
                             return npub.CmdResult(0, "0.2.1\n", "")
                         raise AssertionError(argv)
 
@@ -1053,13 +1165,15 @@ class PublishMetaTests(unittest.TestCase):
                         stream=out,
                     )
                     self.assertEqual(rc, 1)
+                    self._assert_no_dist_tag_cmds(cmds)
                     self.assertIn(
-                        f"::error::agy-companion latest is {stale_latest}, expected 0.2.1 after promotion.",
+                        f"::error::agy-companion latest is {stale_latest}, expected 0.2.1 after publish.",
                         out.getvalue(),
                     )
                     self.assertNotIn("a newer release owns it", out.getvalue())
                     publish_cmds = [c for c in cmds if c[:2] == ["npm", "publish"]]
                     self.assertEqual(len(publish_cmds), 1)
+                    self.assertNotIn("--tag", publish_cmds[0])
                     self.assertIn("--registry=http://127.0.0.1:4873/", publish_cmds[0])
 
 
