@@ -1166,45 +1166,6 @@ impl SqliteUsageSink {
         Ok(watermarks)
     }
 
-    fn query_conversation_events_from_connection(
-        &self,
-        conn: &Connection,
-        conversation_id: &str,
-        limit: usize,
-        has_project_col: bool,
-    ) -> Result<Vec<UsageEvent>, CoreError> {
-        let cols = if has_project_col {
-            SELECT_USAGE_EVENTS_V4_COLS
-        } else {
-            SELECT_USAGE_EVENTS_V2_COLS
-        };
-        let sql = format!(
-            "SELECT {cols} \
-             FROM usage_events \
-             WHERE root_conversation_id = ?1 OR conversation_id = ?1 \
-             ORDER BY timestamp_utc DESC, id DESC \
-             LIMIT ?2"
-        );
-        let mut stmt = conn.prepare(&sql).map_err(|err| self.db_error(err))?;
-        let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
-        let mapper = if has_project_col {
-            usage_event_from_v4_row
-        } else {
-            usage_event_from_v2_row
-        };
-        let rows = stmt
-            .query_map(params![conversation_id, limit_i64], mapper)
-            .map_err(|err| self.db_error(err))?;
-
-        let mut events = Vec::new();
-        for row in rows {
-            events.push(row.map_err(|err| self.db_error(err))?);
-        }
-        // Return in chronological order (oldest -> newest) for deterministic session folding.
-        events.reverse();
-        Ok(events)
-    }
-
     /// Upserts a batch of usage events and an optional LS sync watermark inside a single
     /// `BEGIN IMMEDIATE` transaction, returning the total number of event rows inserted or updated.
     pub fn record_batch_checked(
@@ -1467,69 +1428,6 @@ impl SqliteUsageSink {
         }
 
         Ok(deleted)
-    }
-
-    /// Returns up to `limit` most recent usage events belonging to `conversation_id` (matching
-    /// either `root_conversation_id` or `conversation_id`), ordered chronologically (oldest first).
-    pub fn query_events_for_root_or_conversation(
-        &self,
-        conversation_id: &str,
-        limit: usize,
-    ) -> Result<Vec<UsageEvent>, CoreError> {
-        let Some(sanitized_id) = sanitize_conversation_id(conversation_id) else {
-            return Ok(Vec::new());
-        };
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
-
-        let mut conn_guard = self
-            .conn
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-
-        if let Some(ref conn) = *conn_guard {
-            return match self.query_conversation_events_from_connection(
-                conn,
-                &sanitized_id,
-                limit,
-                true,
-            ) {
-                Ok(events) => Ok(events),
-                Err(err) => {
-                    *conn_guard = None;
-                    Err(err)
-                }
-            };
-        }
-
-        if fs_safe::inspect_existing_dir(&self.usage_dir)?.is_none() {
-            return Ok(Vec::new());
-        }
-        let Some(_) = self.validate_sqlite_paths()? else {
-            return Ok(Vec::new());
-        };
-
-        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let conn =
-            Connection::open_with_flags(&self.db_path, flags).map_err(|err| self.db_error(err))?;
-        conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))
-            .map_err(|err| self.db_error(err))?;
-
-        let version = self.read_user_version_with_busy_retry(&conn)?;
-        self.check_schema_version(version)?;
-        if version < 2 {
-            return Ok(Vec::new());
-        }
-        let events = self.query_conversation_events_from_connection(
-            &conn,
-            &sanitized_id,
-            limit,
-            version >= 4,
-        )?;
-        drop(conn);
-        self.tighten_sqlite_file_permissions(true)?;
-        Ok(events)
     }
 
     /// Backfills `project` on existing `usage_events` rows matching `conversation_id` or
@@ -2873,9 +2771,8 @@ mod tests {
             0
         );
         assert!(
-            sink.query_events_for_root_or_conversation("root_conv_1", 10)
-                .expect("query missing")
-                .is_empty()
+            sink.read_all_events().expect("read missing").is_empty(),
+            "reads on a missing log must stay empty and create nothing"
         );
         assert!(!sink.db_path().exists());
 
@@ -2951,28 +2848,6 @@ mod tests {
         let remaining = sink.load_all_watermarks().expect("remaining wms");
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].cascade_id, "casc_001");
-
-        // Conversation query returns root + subagent in chronological order, excluding other_conv.
-        let conv_events = sink
-            .query_events_for_root_or_conversation("root_conv_1", 10)
-            .expect("query root_conv_1");
-        assert_eq!(conv_events.len(), 2);
-        assert_eq!(conv_events[0].request_id, "ls:root_conv_1:1:0");
-        assert_eq!(conv_events[1].request_id, "ls:sub_conv_1:1:0");
-
-        // Limit=1 returns the newest event only.
-        let limited = sink
-            .query_events_for_root_or_conversation("root_conv_1", 1)
-            .expect("query limited");
-        assert_eq!(limited.len(), 1);
-        assert_eq!(limited[0].request_id, "ls:sub_conv_1:1:0");
-
-        // Invalid conversation_id returns empty safely.
-        assert!(
-            sink.query_events_for_root_or_conversation("../bad", 10)
-                .expect("invalid conv id")
-                .is_empty()
-        );
     }
 
     #[test]
@@ -3052,12 +2927,6 @@ mod tests {
         assert_eq!(watermarks_before.len(), 1);
         assert_eq!(watermarks_before[0].cascade_id, "conv_v2_001");
         assert_eq!(watermarks_before[0].step_offset, 5);
-
-        let conv_before = sink
-            .query_events_for_root_or_conversation("conv_v2_001", 10)
-            .expect("query conversation on v2");
-        assert_eq!(conv_before.len(), 1);
-        assert_eq!(conv_before[0].request_id, "ls:conv_v2_001:4:0");
 
         let observed_before = sink
             .load_all_observed_models()
@@ -3501,12 +3370,6 @@ mod tests {
         let before = sink.read_all_events().expect("read v3");
         assert_eq!(before.len(), 1);
         assert_eq!(before[0].project, None);
-        let conv_before = sink
-            .query_events_for_root_or_conversation("conv_v3_legacy", 10)
-            .expect("conv read v3");
-        assert_eq!(conv_before.len(), 1);
-        assert_eq!(conv_before[0].project, None);
-
         // Read-only summary on v3 DB groups legacy rows under "" unattributed bucket.
         let now = chrono::DateTime::parse_from_rfc3339("2026-11-26T12:00:00Z")
             .expect("now")

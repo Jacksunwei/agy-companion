@@ -6,6 +6,9 @@ use crate::config::{CloudCodeUpstream, DEFAULT_CLOUDCODE_UPSTREAM_URL};
 
 pub const PROTOCOL_VERSION: u32 = 1;
 pub const MAX_RECENT_CALLS: usize = 32;
+/// Wire cap on the `by_model` rows a `StatsSnapshot` carries. It bounds *what is sent*,
+/// never a lifetime total: the Monitor's conversation totals come from
+/// `usage::session_types::SessionUsage`, which is uncapped.
 pub const MAX_SESSION_MODELS: usize = 32;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
