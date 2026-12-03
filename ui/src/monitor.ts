@@ -249,7 +249,8 @@ function modelPresets(snap: AppState["snapshot"]): ModelPreset[] {
 
 function statusCard(title: string, body: string, extraClass: string): HTMLElement {
   const card = el("section", `card empty-card${extraClass ? ` ${extraClass}` : ""}`);
-  card.append(el("h2", "empty-title", title), el("div", "empty-sub", body));
+  card.append(el("h2", "empty-title", title));
+  if (body) card.append(el("div", "empty-sub", body));
   return card;
 }
 
@@ -258,6 +259,7 @@ function statusCard(title: string, body: string, extraClass: string): HTMLElemen
 export function buildLiveCard(
   stats: StatsSnapshot | null,
   presets: ReturnType<typeof modelPresets>,
+  isSubagentFocus: boolean,
   tooltip?: TooltipController,
 ): DocumentFragment {
   const frag = document.createDocumentFragment();
@@ -284,7 +286,7 @@ export function buildLiveCard(
   const mHdr = el("div", "mon-model-hdr");
   mHdr.append(el("span", badgeClass, providerBadgeText), el("h2", "mon-model-name", activeModelLabel));
   const hdrMeta = el("span", "mon-hdr-meta");
-  hdrMeta.append(el("span", "mon-scope-pill", "Live"));
+  hdrMeta.append(el("span", "mon-scope-pill", isSubagentFocus ? "Sub-agent" : "Main"));
   const latestTime = latest ? formatTimeHHMM(latest.timestamp_ms) : "";
   if (latestTime) {
     const sep = el("span", "mon-meta-sep", "\u00b7");
@@ -632,12 +634,13 @@ export function buildConversationCard(session: SessionUsage): DocumentFragment {
 
   const cachedPct = Math.min(100, Math.round((cached / Math.max(1, input)) * 100));
   const tiles = el("div", "tile-grid");
-  const addTile = (k: string, v: string, s: string) => {
+  const addTile = (k: string, v: string, s?: string) => {
     const t = el("div", "tile");
-    t.append(el("div", "tile-k", k), el("div", "tile-v num", v), el("div", "tile-s num", s));
+    t.append(el("div", "tile-k", k), el("div", "tile-v num", v));
+    if (s) t.append(el("div", "tile-s num", s));
     tiles.append(t);
   };
-  addTile("Session cache", `${cachedPct}%`, `${formatCompactTokens(cached)} cached`);
+  addTile("Session cache", `${cachedPct}%`);
   addTile("Input", formatCompactTokens(input), requests === 1 ? "1 call" : `${requests} calls`);
   addTile("Output", formatCompactTokens(output), reasoning > 0 ? `incl. ${formatCompactTokens(reasoning)} think` : "0 think");
   frag.append(tiles);
@@ -704,12 +707,9 @@ function buildByModelCard(
     subDot.setAttribute("aria-hidden", "true");
     subLeg.append(subDot, el("span", null, "Sub-agents"));
     bmLegend.append(mainLeg, subLeg);
-    bmHdr.append(el("h2", "sec-t", "Overall usage by model"), bmLegend);
+    bmHdr.append(el("h2", "sec-t", "Overall usage"), bmLegend);
   } else {
-    bmHdr.append(
-      el("h2", "sec-t", "Overall usage by model"),
-      el("span", "sec-right sec-count", "conversation"),
-    );
+    bmHdr.append(el("h2", "sec-t", "Overall usage"));
   }
   byModelCard.append(bmHdr);
 
@@ -856,7 +856,7 @@ function buildByModelCard(
   const overallFoot = el("div", "bk-overall-foot cost-foot");
   const overallHdr = el("div", "cost-foot-hdr");
   overallHdr.append(
-    el("span", null, "Overall session \u00b7 incl. sub-agents \u00b7 est. list price"),
+    el("span", null, "Overall session \u00b7 est. list price"),
     el("span", "cost-foot-val num", overallCostText),
   );
   if (overallUnpriced > 0) {
@@ -888,15 +888,11 @@ export function buildMonitorView(
   // The log is the only source of a session number, so its three states come first.
   if (!session || !session.totals) {
     frag.append(
-      statusCard(
-        UNAVAILABLE_COPY,
-        "The local usage log could not be read, so these totals would be guesses. Live context and cache health still update below.",
-        "is-partial",
-      ),
+      statusCard(UNAVAILABLE_COPY, "", "is-partial"),
     );
     if (stats && safeNonNeg(stats.usage?.requests ?? 0) > 0) {
       const card = el("section", "card");
-      card.append(buildLiveCard(stats, modelPresets(snap), tooltip));
+      card.append(buildLiveCard(stats, modelPresets(snap), false, tooltip));
       frag.append(card);
     }
     return frag;
@@ -909,7 +905,7 @@ export function buildMonitorView(
       : `${quitReopenCapitalized(platform)} so requests route through the local proxy. Live monitoring works for built-in Antigravity models even without an API key.`;
     const card = statusCard(title, body, "");
     if (telemetryConnected) {
-      const live = buildLiveCard(stats, modelPresets(snap), tooltip);
+      const live = buildLiveCard(stats, modelPresets(snap), false, tooltip);
       if (live.childNodes.length > 0) card.append(live);
     }
     frag.append(card);
@@ -918,7 +914,7 @@ export function buildMonitorView(
 
   const presets = modelPresets(snap);
   const card = el("section", "card");
-  card.append(buildLiveCard(stats, presets, tooltip));
+  card.append(buildLiveCard(stats, presets, session.scope?.is_subagent === true, tooltip));
   card.append(buildConversationCard(session));
   frag.append(card);
 

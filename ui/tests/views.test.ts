@@ -1215,7 +1215,7 @@ describe("buildMonitorView empty states & active mixed session", () => {
     assert.equal(cards[0].getAttribute("aria-label"), null);
     assert.equal(cards[1].getAttribute("aria-label"), null);
     assert.equal(cards[0].querySelector("h2.mon-model-name")?.textContent, "Gemini 4 Carbon");
-    assert.equal(cards[1].querySelector("h2.sec-t")?.textContent, "Overall usage by model");
+    assert.equal(cards[1].querySelector("h2.sec-t")?.textContent, "Overall usage");
 
     // Latest prompt hero & proportional bar widths
     assert.ok(cards[0].textContent.includes("Latest prompt"));
@@ -1788,25 +1788,25 @@ describe("buildMonitorView empty states & active mixed session", () => {
   it("renders main vs sub-agent two-tone stacked bars, conditional legend, tooltips, and meta copy", () => {
     const base = loadActiveSnapshot();
 
-    // Case 1: No sub-agents -> Card 1 Main pill + Main session footer; Card 2 "Overall usage by model" + "overall session", no redundant overall footer
+    // Case 1: No sub-agents -> Card 1 Main pill + Main session footer; Card 2 "Overall usage" + "overall session", no redundant overall footer
     const mainOnlyHost = env.document.createElement("div");
     mainOnlyHost.append(buildMonitorView(makeState({ snapshot: base })) as unknown as FakeElement);
     const mainOnlyCards = mainOnlyHost.querySelectorAll(".card");
     const mainOnlyCard1 = mainOnlyCards[0];
     const mainOnlyCard = mainOnlyCards[1];
-    assert.equal(mainOnlyCard1.querySelector(".mon-scope-pill")?.textContent, "Live");
+    assert.equal(mainOnlyCard1.querySelector(".mon-scope-pill")?.textContent, "Main");
     assert.ok(mainOnlyCard1.querySelector(".mon-meta-sep"));
     assert.ok(mainOnlyCard1.querySelector(".mon-time")?.textContent);
     assert.equal(
       mainOnlyCard1.querySelector(".cost-foot-hdr")?.children[0]?.textContent,
       "Main session \u00b7 est. list price",
     );
-    assert.equal(mainOnlyCard.querySelector("h2.sec-t")?.textContent, "Overall usage by model");
-    assert.equal(mainOnlyCard.querySelector(".sec-count")?.textContent, "conversation");
+    assert.equal(mainOnlyCard.querySelector("h2.sec-t")?.textContent, "Overall usage");
+    assert.equal(mainOnlyCard.querySelector(".sec-count"), null);
     assert.equal(mainOnlyCard.querySelector(".bk-legend"), null);
     assert.equal(
       mainOnlyCard.querySelector(".bk-overall-foot .cost-foot-hdr span")?.textContent,
-      "Overall session \u00b7 incl. sub-agents \u00b7 est. list price",
+      "Overall session \u00b7 est. list price",
     );
     assert.equal(mainOnlyCard.querySelectorAll(".bk-bar-fill").length, 2);
     assert.equal(mainOnlyCard.querySelectorAll(".bk-bar-sub").length, 0);
@@ -1872,7 +1872,7 @@ describe("buildMonitorView empty states & active mixed session", () => {
     const subOnlyCards = subOnlyHost.querySelectorAll(".card");
     const subOnlyCard1 = subOnlyCards[0];
     const subOnlyCard = subOnlyCards[1];
-    assert.equal(subOnlyCard1.querySelector(".mon-scope-pill")?.textContent, "Live");
+    assert.equal(subOnlyCard1.querySelector(".mon-scope-pill")?.textContent, "Sub-agent");
     assert.equal(subOnlyCard1.querySelectorAll(".tile .tile-k")[0]?.textContent, "Session cache");
     assert.equal(
       subOnlyCard1.querySelector(".cost-foot-hdr")?.children[0]?.textContent,
@@ -1886,7 +1886,7 @@ describe("buildMonitorView empty states & active mixed session", () => {
         "\u2248 $",
       ),
     );
-    assert.equal(subOnlyCard.querySelector("h2.sec-t")?.textContent, "Overall usage by model");
+    assert.equal(subOnlyCard.querySelector("h2.sec-t")?.textContent, "Overall usage");
     assert.equal(subOnlyCard.querySelector(".sec-count"), null);
     assert.ok(subOnlyCard.querySelector(".bk-overall-foot"));
     const legend = subOnlyCard.querySelector(".bk-legend");
@@ -1969,13 +1969,13 @@ describe("buildMonitorView empty states & active mixed session", () => {
     const mixedCards = mixedHost.querySelectorAll(".card");
     const mixedCard1 = mixedCards[0];
     const mixedCard = mixedCards[1];
-    assert.equal(mixedCard1.querySelector(".mon-scope-pill")?.textContent, "Live");
+    assert.equal(mixedCard1.querySelector(".mon-scope-pill")?.textContent, "Main");
     assert.equal(mixedCard1.querySelectorAll(".tile .tile-k")[0]?.textContent, "Session cache");
     assert.equal(
       mixedCard1.querySelector(".cost-foot-hdr")?.children[0]?.textContent,
       "Main session \u00b7 est. list price",
     );
-    assert.equal(mixedCard.querySelector("h2.sec-t")?.textContent, "Overall usage by model");
+    assert.equal(mixedCard.querySelector("h2.sec-t")?.textContent, "Overall usage");
     assert.ok(mixedCard.querySelector(".bk-legend"));
     // Two scopes, two totals: the top foot is the main thread, the bottom one is the tree.
     assert.equal(mixedCard.querySelectorAll(".prop-bar").length, 0);
@@ -2068,7 +2068,7 @@ describe("buildMonitorView empty states & active mixed session", () => {
     );
     const noRecentCard1 = noRecentHost.querySelectorAll(".card")[0];
     assert.equal(noRecentCard1.querySelector(".mon-model-hdr .tag")?.textContent, "Antigravity");
-    assert.equal(noRecentCard1.querySelector(".mon-scope-pill")?.textContent, "Live");
+    assert.equal(noRecentCard1.querySelector(".mon-scope-pill")?.textContent, "Main");
     assert.equal(noRecentCard1.querySelector(".mon-meta-sep"), null);
     assert.equal(noRecentCard1.querySelector(".mon-time"), null);
 
@@ -5735,7 +5735,7 @@ describe("Monitor conversation totals come from the usage log", () => {
     // tree == Σ(total), rendered on the bottom foot and nowhere on the top card.
     assert.equal(
       bottomCard.querySelector(".bk-overall-foot .cost-foot-hdr span")?.textContent,
-      "Overall session \u00b7 incl. sub-agents \u00b7 est. list price",
+      "Overall session \u00b7 est. list price",
     );
     assert.equal(bottomCard.querySelectorAll(".bk-meta").length, rows.length);
 
