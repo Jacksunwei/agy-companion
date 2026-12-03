@@ -528,7 +528,7 @@ jobs:
             url="$(npm view "$1@${VERSION}" dist.tarball --registry="${registry}" --prefer-online 2>/dev/null || true)"
             [[ -n "${url}" ]] || return 1
             for attempt in 1 2; do
-              if curl -fsSI --max-time 30 "${url}" >/dev/null 2>&1; then
+              if curl -fsSI --max-time 10 "${url}" >/dev/null 2>&1; then
                 return 0
               fi
               sleep 3
@@ -576,7 +576,12 @@ jobs:
           classify_publish_failure() {
             if grep -qiE 'cannot publish over the previously published|previously published version' <<<"$1"; then
               echo "published"
-            elif grep -qiE 'previously staged|is already being staged' <<<"$1"; then
+            elif grep -qiE 'previously staged|already been staged|already being staged|already staged' <<<"$1"; then
+              echo "staged"
+            elif grep -qE '^npm error code E409' <<<"$1"; then
+              # 409 is the staging conflict; npm's exact phrase varies, so treat a bare 409 as
+              # staged. 403 is deliberately not treated this way: it also covers permission,
+              # 2FA and untrusted-publisher failures, which must abort.
               echo "staged"
             elif grep -qE '^npm error code E403' <<<"$1"; then
               echo "forbidden"
@@ -632,8 +637,8 @@ jobs:
             latest="$(dist_tag "agy-companion" latest)"
             next="$(dist_tag "agy-companion" next)"
             status="FAIL"
-            if [[ "${ver}" == "${VERSION}" && "${latest}" == "${VERSION}" ]] && tarball_ok "agy-companion"; then
-              status="PASS"
+            if [[ "${ver}" == "${VERSION}" ]] && tarball_ok "agy-companion"; then
+              if [[ "${latest}" == "${VERSION}" ]]; then status="PASS"; else status="PENDING"; fi
             fi
             printf '%-34s %-14s %-14s %-14s %s\n' "agy-companion" "${ver:-none}" "${latest:-none}" "${next:-none}" "${status}"
           }
@@ -680,23 +685,32 @@ jobs:
           # must both resolve at the exact version and serve its tarball before the meta moves.
           while :; do
             round=$((round + 1))
-            unresolved=()
+            unresolved_count=0
+            unresolved_list=""
+            round_timed_out=0
             for target in "${platforms[@]}"; do
               pkg_name="@agy-companion/${target}"
               if ! platform_ready "${pkg_name}"; then
-                unresolved+=("${pkg_name}")
+                unresolved_count=$((unresolved_count + 1))
+                unresolved_list="${unresolved_list} ${pkg_name}"
+              fi
+              # Check the budget inside the round: five tarball probes can take minutes, and the
+              # internal deadline must fire before the runner's job timeout.
+              if [[ "$(date +%s)" -ge "${deadline}" ]]; then
+                round_timed_out=1
+                break
               fi
             done
-            if [[ ${#unresolved[@]} -eq 0 ]]; then
+            if [[ ${round_timed_out} -eq 0 && ${unresolved_count} -eq 0 ]]; then
               echo "Round ${round}: all 5 platform packages resolve ${VERSION} with servable tarballs."
               gate_passed=1
               break
             fi
-            if [[ "$(date +%s)" -ge "${deadline}" ]]; then
-              echo "Round ${round}: deadline reached with ${#unresolved[@]}/5 platform packages not yet fetchable: ${unresolved[*]}"
+            if [[ ${round_timed_out} -eq 1 || "$(date +%s)" -ge "${deadline}" ]]; then
+              echo "Round ${round}: deadline reached while checking platform packages; not yet fetchable so far:${unresolved_list:- (none)}"
               break
             fi
-            echo "Round ${round}: ${#unresolved[@]}/5 platform packages not yet fetchable at ${VERSION} (${unresolved[*]}); retrying in ${poll_interval}s."
+            echo "Round ${round}: ${unresolved_count}/5 platform packages not yet fetchable at ${VERSION} (${unresolved_list# }); retrying in ${poll_interval}s."
             sleep "${poll_interval}"
           done
 
@@ -729,7 +743,7 @@ jobs:
           else
             echo "Promoting agy-companion@${VERSION} to the latest dist-tag..."
             promoted=0
-            for attempt in 1 2 3 4 5; do
+            for attempt in 1 2 3; do
               if npm dist-tag add "agy-companion@${VERSION}" latest --registry="${registry}"; then
                 promoted=1
                 break
