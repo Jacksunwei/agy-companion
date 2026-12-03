@@ -2497,6 +2497,56 @@ legend.field-lbl {
   color: var(--fg-3);
 }
 
+.tip-price {
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px solid var(--line);
+  display: grid;
+  grid-template-columns: 1fr auto;
+  align-items: baseline;
+  row-gap: 2px;
+}
+
+.tip-price-cap,
+.tip-price-unit {
+  font-size: 0.625rem;
+  color: var(--fg-3);
+}
+
+.tip-price-unit {
+  text-align: right;
+}
+
+.tip-price-cols {
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  column-gap: 8px;
+  font-size: 0.65625rem;
+}
+
+.tip-price-cell {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px;
+}
+
+.tip-price-cell .k {
+  font-size: 0.625rem;
+  color: var(--fg-3);
+}
+
+.tip-price-cell .v {
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.tip-price-cell .v.dim {
+  font-weight: 400;
+  color: var(--fg-2);
+}
+
 .host-toast {
   position: absolute;
   left: 50%;

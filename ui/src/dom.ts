@@ -1,4 +1,5 @@
 import { BRAND_LOGO_CHILDREN, type SvgNodeSpec } from "./brand_logo.ts";
+import { formatListRatePerM, getModelListPrice } from "./pricing.ts";
 import type { AccountPlanStatus, CuratedModelInfo, HostPlatform } from "./types.ts";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
@@ -273,6 +274,21 @@ export async function copyTextWithFallback(text: string): Promise<boolean> {
 
 export type TooltipTitleTone = "ok" | "muted" | "warn";
 
+export interface TooltipPriceRates {
+  inputPerM: number;
+  cachedPerM: number;
+  outputPerM: number;
+}
+
+export interface TooltipModelOptions {
+  /**
+   * Pay-per-token provider whose published rates are what the user is charged
+   * (Ollama Cloud). Flat-fee plans (Google AI Studio, Codex via Antigravity) omit the
+   * rate card — their list price is not the user's cost.
+   */
+  metered?: boolean;
+}
+
 export interface TooltipContent {
   title: string;
   titleTone?: TooltipTitleTone;
@@ -280,10 +296,11 @@ export interface TooltipContent {
   publisher?: string | null;
   desc: string;
   meta?: string | null;
+  price?: TooltipPriceRates | null;
 }
 
 export interface TooltipController {
-  show: (anchorBtn: HTMLElement, model: CuratedModelInfo) => void;
+  show: (anchorBtn: HTMLElement, model: CuratedModelInfo, options?: TooltipModelOptions) => void;
   showInfo: (anchorBtn: HTMLElement, content: TooltipContent) => void;
   isOpenInside: (ancestor: HTMLElement) => boolean;
   onHide: (listener: () => void) => () => void;
@@ -291,6 +308,27 @@ export interface TooltipController {
   scheduleHide: () => void;
   hideNow: () => void;
   destroy: () => void;
+}
+
+function buildTooltipPrice(rates: TooltipPriceRates): HTMLElement {
+  const block = el("div", "tip-price");
+  block.append(
+    el("span", "tip-price-cap", "list price"),
+    el("span", "tip-price-unit num", "USD / 1M tok"),
+  );
+  const cols = el("div", "tip-price-cols num");
+  const rows: ReadonlyArray<readonly [string, number, boolean]> = [
+    ["in", rates.inputPerM, false],
+    ["cached", rates.cachedPerM, true],
+    ["out", rates.outputPerM, false],
+  ];
+  for (const [key, rate, dim] of rows) {
+    const cell = el("span", "tip-price-cell");
+    cell.append(el("span", "k", key), el("span", dim ? "v dim" : "v", formatListRatePerM(rate)));
+    cols.append(cell);
+  }
+  block.append(cols);
+  return block;
 }
 
 export function createTooltipController(container: HTMLElement): TooltipController {
@@ -367,6 +405,9 @@ export function createTooltipController(container: HTMLElement): TooltipControll
     if (content.meta) {
       nodes.push(el("div", "tip-meta num", content.meta));
     }
+    if (content.price) {
+      nodes.push(buildTooltipPrice(content.price));
+    }
     tip.replaceChildren(...nodes);
 
     tip.style.left = "0px";
@@ -400,13 +441,18 @@ export function createTooltipController(container: HTMLElement): TooltipControll
     tip.style.top = `${Math.round(top)}px`;
   };
 
-  const show = (anchorBtn: HTMLElement, model: CuratedModelInfo) => {
+  const show = (
+    anchorBtn: HTMLElement,
+    model: CuratedModelInfo,
+    options?: TooltipModelOptions,
+  ) => {
     showInfo(anchorBtn, {
       title: model.label,
       badge: model.id,
       publisher: model.publisher ?? null,
       desc: model.desc,
       meta: model.meta,
+      price: options?.metered ? getModelListPrice(model.id) : null,
     });
   };
 

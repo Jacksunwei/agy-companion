@@ -614,9 +614,10 @@ export function createSettingsView(
     chk.append(createIcon("check"));
     chip.append(chk, el("span", null, model.label));
 
-    chip.addEventListener("mouseenter", () => tooltip.show(chip, model));
+    // Ollama Cloud is billed per token, so its tooltip carries the list-price card.
+    chip.addEventListener("mouseenter", () => tooltip.show(chip, model, { metered: true }));
     chip.addEventListener("mouseleave", () => tooltip.scheduleHide());
-    chip.addEventListener("focus", () => tooltip.show(chip, model));
+    chip.addEventListener("focus", () => tooltip.show(chip, model, { metered: true }));
     chip.addEventListener("blur", () => tooltip.hideNow());
     chip.addEventListener("click", () => {
       tooltip.hideNow();
