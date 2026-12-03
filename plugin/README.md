@@ -42,7 +42,7 @@ After installing or re-enabling the local proxy hook, reopen Antigravity complet
 
 ### 2. Configure Your Google AI Studio API Key & Enabled Models
 
-Open the panel in Antigravity App via the side panel `+` menu (**Antigravity Companion**), the left sidebar **Plugins** view, or by asking the agent:
+Open the panel in Antigravity App via the side panel `+` menu → **Plugins → Antigravity Companion**, the left sidebar **Plugins** view, or by asking the agent:
 
 > "Open the Antigravity Companion settings panel"
 

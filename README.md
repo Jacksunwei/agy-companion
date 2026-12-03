@@ -104,7 +104,14 @@ See [`docs/design/dock-launcher-and-install.md`](https://github.com/Jacksunwei/a
 ## Usage
 
 1. **Open Antigravity** from your Dock, Spotlight, or launcher *(if it's already running, quit completely first — `Cmd+Q` on macOS — and reopen it; on Windows, launch **Antigravity (Companion)** from the Start Menu)*.
-2. **Open the panel** — click **Antigravity Companion** in the side panel `+` menu, the left sidebar **Plugins** view, or just ask Antigravity: *"Open the Antigravity Companion settings panel"*.
+2. **Open the panel** — click **+** in the side panel, then **Plugins → Antigravity Companion** (or open **Plugins** in the left sidebar for the full-page view). You can also just ask Antigravity: *"Open the Antigravity Companion settings panel"*.
+
+   <p align="center">
+     <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/open-panel.png" width="420" alt="Antigravity + menu → Plugins → Antigravity Companion" />
+     <br />
+     <sub><strong>Open it from the <code>+</code> menu → Plugins → Antigravity Companion</strong></sub>
+   </p>
+
 3. **Connect your subscriptions** (or watch live **Monitor** & **Usage** stats for your built-in models right away):
    - **ChatGPT (OpenAI Codex):** Click **Sign in with ChatGPT** and pick the `GPT-6.x` models you want in your model picker. **Settings → OpenAI Codex** shows your remaining 5-hour and weekly usage and when each limit resets, when reported by Codex.
    - **Ollama Cloud:** Paste your [Ollama API key](https://ollama.com/settings/keys), click **Save**, then **Test** to confirm the connection. Toggle the curated models you want in your picker. The same card shows how much of your included usage allowance is left and when it resets, plus a purchased-credit balance only when your account has one.
