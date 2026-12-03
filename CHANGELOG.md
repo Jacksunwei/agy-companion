@@ -123,7 +123,7 @@ Initial public release.
 - **One-command install & uninstall** — Install via `npx -y agy-companion@latest install` or `uvx --refresh agy-companion install` on macOS, Linux, and Windows, with automatic upgrades and clean uninstall (`uninstall [--purge]`).
 
 [Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.2.0...HEAD
-[0.2.0]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.8...v0.2.0
+[0.2.0]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.0...v0.2.0
 [0.1.8]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.5...v0.1.6

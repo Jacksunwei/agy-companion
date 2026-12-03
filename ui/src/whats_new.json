@@ -28,28 +28,28 @@
   },
   {
     "minor": "0.2",
-    "prevLabel": "0.1.8",
-    "compareUrl": "https://github.com/Jacksunwei/agy-companion/compare/v0.1.8...v0.2.0",
+    "prevLabel": "0.1",
+    "compareUrl": "https://github.com/Jacksunwei/agy-companion/compare/v0.1.0...v0.2.0",
     "highlights": [
       {
         "kind": "new",
-        "title": "Full-conversation cost tracking",
-        "detail": "Every main-thread and sub-agent call counted, with no cap, and kept across restarts."
+        "title": "Ollama Cloud & usage limits",
+        "detail": "12 curated models with thinking-effort controls, list prices, and live allowance bars."
       },
       {
         "kind": "new",
-        "title": "Live prompt-cache hit rate",
-        "detail": "Your latest turn's cache rate beside the session average, so a warming cache shows up immediately."
+        "title": "Antigravity & Codex quotas",
+        "detail": "5-hour and weekly headroom tiles with warning thresholds and reset tooltips in Settings."
       },
       {
         "kind": "improved",
-        "title": "Main thread & full-session view",
-        "detail": "From one blended total \u2192 to a main-thread card above and the whole conversation's spend in the header."
+        "title": "Full-conversation & cache monitor",
+        "detail": "From one total \u2192 to main-thread & whole-session spend, persistent sub-agents, and live cache hit rate."
       },
       {
         "kind": "improved",
-        "title": "Smoother setup & installs",
-        "detail": "From blank starts \u2192 to guided first-run setup, a quiet idle panel, and self-healing installs."
+        "title": "One-click updates & setup",
+        "detail": "From manual CLI updates \u2192 to one-click upgrades, guided setup, and self-healing installs."
       }
     ]
   }
