@@ -39,22 +39,21 @@ use crate::protocol::{ModelSessionStats, SubagentModelStats};
 /// visited-set below already makes cycles terminate; this only bounds the query count.
 const MAX_ANCESTOR_HOPS: usize = 64;
 
-/// Recursive descendant walks used by both statements.
+/// Recursive descendant walk that defines session membership.
 ///
-/// `tree` is seeded at the focused conversation (`?1`); `session_tree` at the session root
-/// (`?2`). Each anchor is guarded by `EXISTS` so a conversation the log has never heard of
-/// yields an empty tree rather than a phantom single-element tree, and so a conversation
-/// that only appears as someone's parent — a root whose own calls were never recorded —
-/// still owns the conversations beneath it. `UNION` (not `UNION ALL`) deduplicates, so a
-/// cyclic parent pointer terminates too.
+/// Membership is a **conversation set resolved from parent edges**, never a row's own
+/// attribution: `root_conversation_id` is a derivation the writer gets wrong at depth >= 2
+/// (on the reporting user's log, 210 of 235 depth-2 conversations carry a root that is not
+/// the true root), while `parent_conversation_id` is a fact about the child, written from
+/// the child's own summary and correct regardless of ingestion order.
 ///
-/// Two walks are needed because they answer different questions: membership (`tree`) and
-/// "could the session walk have found this conversation at all" (`session_tree`). When the
-/// focus *is* the session root the two are identical and the second costs one extra index
-/// probe per level.
-const SESSION_SCOPE_CTES: &str = "\
-WITH RECURSIVE
-tree(cid) AS (
+/// The anchor is guarded by `EXISTS` so a conversation the log has never heard of yields an
+/// empty tree (and `conversation_count == 0`) rather than a phantom single-element tree,
+/// and so a conversation that only appears as someone's parent — a root whose own calls
+/// were never recorded — still owns the conversations beneath it. `UNION` (not
+/// `UNION ALL`) deduplicates, so a cyclic parent pointer terminates too.
+const SESSION_TREE_CTE: &str = "\
+WITH RECURSIVE tree(cid) AS (
     SELECT ?1
      WHERE EXISTS (
          SELECT 1 FROM usage_events
@@ -64,18 +63,6 @@ tree(cid) AS (
     SELECT e.conversation_id
       FROM usage_events e
       JOIN tree t ON e.parent_conversation_id = t.cid
-     WHERE e.conversation_id IS NOT NULL
-),
-session_tree(cid) AS (
-    SELECT ?2
-     WHERE EXISTS (
-         SELECT 1 FROM usage_events
-          WHERE conversation_id = ?2 OR parent_conversation_id = ?2
-     )
-    UNION
-    SELECT e.conversation_id
-      FROM usage_events e
-      JOIN session_tree s ON e.parent_conversation_id = s.cid
      WHERE e.conversation_id IS NOT NULL
 )";
 
@@ -197,13 +184,13 @@ pub fn query_session_usage_at(
         return Ok(empty());
     }
 
-    // The session root is resolved first: the orphan rescue below is anchored on it, and
-    // `is_subagent` is derived from it so it can never contradict the row-level split.
+    // `is_subagent` is derived from the resolved root, the same fact the row-level split
+    // uses, so scope and rows can never contradict each other.
     let root_conversation_id = resolve_root_conversation_id(&db_path, &conn, &conversation_id)?;
     let is_subagent = root_conversation_id != conversation_id;
 
     let conversation_count = query_tree_size(&db_path, &conn, &conversation_id)?;
-    let mut by_model = query_by_model(&db_path, &conn, &conversation_id, &root_conversation_id)?;
+    let mut by_model = query_by_model(&db_path, &conn, &conversation_id)?;
 
     by_model.sort_by(|a, b| {
         b.input_tokens
@@ -255,43 +242,36 @@ fn query_tree_size(
     conn: &Connection,
     conversation_id: &str,
 ) -> Result<u64, CoreError> {
-    let sql = format!("{SESSION_SCOPE_CTES} SELECT COUNT(*) FROM tree");
+    let sql = format!("{SESSION_TREE_CTE} SELECT COUNT(*) FROM tree");
     let count: i64 = conn
-        .query_row(&sql, params![conversation_id, conversation_id], |row| {
-            row.get(0)
-        })
+        .query_row(&sql, params![conversation_id], |row| row.get(0))
         .map_err(|err| db_error(db_path, err))?;
     Ok(sqlite_i64_to_u64(count))
 }
 
 /// `by_model` rollup for the whole tree, grouped by `(provider, source, model)`.
 ///
-/// One statement, two disjoint membership branches:
-///
-/// * `conversation_id IN (tree)` — the tree proper, seeded at the focused conversation.
-/// * `root_conversation_id = <session root>` and *not reachable from that root* — rows the
-///   parent walk cannot place: calls the LS reconciler has not stamped with a conversation
-///   id yet, and conversations whose parent link was lost entirely. The `NOT IN` guards
-///   keep this branch disjoint from the tree, so nothing is counted twice, and scoping it
-///   to `session_tree` rather than to the focus keeps a sub-agent view from absorbing its
-///   parent's and siblings' calls (which `root_conversation_id IN (focus, root)` would do:
-///   on the reporting user's log that turns an 83-call sub-agent into 724 calls).
+/// Membership is exactly `conversation_id IN (tree)` — one branch, one index-driven set.
+/// A row whose own attribution names the session but whose conversation the walk cannot
+/// reach used to be rescued by a second branch (`root_conversation_id = ?2 AND …`). It was
+/// measured to match **zero** rows on a 31k-row live log, and it cannot fire by
+/// construction: a proxy row carries no root, the LS collector always writes a conversation
+/// id, and the reconciler only ever fills attribution columns. It also cost 78-85 ms per
+/// query on a 100k-row log (against 0.11 ms for the tree alone), because it seeks
+/// `idx_usage_events_root_conv_ts` for every row of the session. Deleted.
 ///
 /// Doing this in SQL rather than with chunked `IN (?, ?, …)` parameter lists means there is
 /// no parameter-count ceiling, no multi-statement torn read, and no dedup bookkeeping.
 ///
-/// The sub-agent marker is derived per group: any conversation other than the focused one
-/// is a sub-agent, and rows without a conversation id stay on the main row.
+/// The sub-agent marker is derived per group: in-scope rows always carry a conversation id,
+/// so "not the focused conversation" is exactly the sub-agent slice.
 fn by_model_sql() -> String {
     format!(
-        "{SESSION_SCOPE_CTES}
+        "{SESSION_TREE_CTE}
          SELECT provider,
                 source,
                 model,
-                CASE
-                    WHEN conversation_id IS NULL OR conversation_id = ?1 THEN 0
-                    ELSE 1
-                END AS is_subagent,
+                CASE WHEN conversation_id = ?1 THEN 0 ELSE 1 END AS is_subagent,
                 COUNT(*),
                 COALESCE(SUM(input_tokens), 0),
                 COALESCE(SUM(cached_tokens), 0),
@@ -301,13 +281,6 @@ fn by_model_sql() -> String {
                 MAX(model_display_name)
            FROM usage_events
           WHERE conversation_id IN (SELECT cid FROM tree)
-             OR (
-                 root_conversation_id = ?2
-                 AND (
-                     conversation_id IS NULL
-                     OR conversation_id NOT IN (SELECT cid FROM session_tree)
-                 )
-             )
           GROUP BY provider, source, model, is_subagent"
     )
 }
@@ -316,13 +289,12 @@ fn query_by_model(
     db_path: &Path,
     conn: &Connection,
     conversation_id: &str,
-    root_conversation_id: &str,
 ) -> Result<Vec<SessionUsageRow>, CoreError> {
     let sql = by_model_sql();
 
     let mut stmt = conn.prepare(&sql).map_err(|err| db_error(db_path, err))?;
     let rows = stmt
-        .query_map(params![conversation_id, root_conversation_id], |row| {
+        .query_map(params![conversation_id], |row| {
             let is_subagent = row.get::<_, i64>(3)? != 0;
             Ok((
                 ModelSessionStats {
@@ -939,7 +911,7 @@ mod tests {
     }
 
     #[test]
-    fn subagent_focus_rescues_unreachable_rows_without_absorbing_parent_or_siblings() {
+    fn subagent_focus_sees_only_its_own_subtree() {
         let tmp = TempDir::new().expect("tempdir");
         let sink = SqliteUsageSink::new(usage_dir(&tmp)).expect("sink");
 
@@ -985,46 +957,77 @@ mod tests {
                 0,
             ),
         );
-        // A conversation the parent walk cannot place: no row of it names a parent inside
-        // the tree, but its calls are attributed to this session by root.
-        record(
-            &sink,
-            make_event(
-                "req-orphan",
-                MODEL,
-                Some("ee35b56b-f458-4a21-a5f2-96f2281ba986"),
-                Some(ROOT),
-                None,
-                4_000,
-                0,
-                40,
-                0,
-            ),
-        );
 
-        // Focusing the sub-agent keeps its own calls plus the unreachable orphan, and must
-        // not absorb the parent conversation or the sibling sub-agent.
+        // A sub-agent focus is its own subtree: the parent conversation and the sibling
+        // sub-agent never leak into it, whichever way the session is labelled.
         let usage = query(&usage_dir(&tmp), CHILD);
         let scope = usage.scope.as_ref().expect("scope");
         assert_eq!(scope.root_conversation_id.as_str(), ROOT);
         assert!(scope.is_subagent);
         assert_eq!(scope.conversation_count, 1);
-        assert_eq!(
-            usage.totals.requests, 2,
-            "own call + orphan, not parent/sibling"
-        );
-        assert_eq!(usage.totals.input, 6_000);
+        assert_eq!(usage.totals.requests, 1);
+        assert_eq!(usage.totals.input, 2_000);
         assert_totals_match_rows(&usage);
 
-        // The session-root scope still rescues the same orphan, and only counts it once.
+        // The session-root scope reaches all three by parent edges, exactly once each.
         let root_usage = query(&usage_dir(&tmp), ROOT);
         assert_eq!(
             root_usage.scope.as_ref().expect("scope").conversation_count,
             3
         );
-        assert_eq!(root_usage.totals.requests, 4);
-        assert_eq!(root_usage.totals.input, 15_000);
+        assert_eq!(root_usage.totals.requests, 3);
+        assert_eq!(root_usage.totals.input, 11_000);
         assert_totals_match_rows(&root_usage);
+    }
+
+    #[test]
+    fn excludes_rows_that_carry_no_conversation_id() {
+        let tmp = TempDir::new().expect("tempdir");
+        let sink = SqliteUsageSink::new(usage_dir(&tmp)).expect("sink");
+
+        record(
+            &sink,
+            make_event(
+                "req-root",
+                MODEL,
+                Some(ROOT),
+                Some(ROOT),
+                None,
+                1_000,
+                0,
+                10,
+                0,
+            ),
+        );
+        // A proxy row before reconciliation: it names the session by root but has no
+        // conversation id, so the parent walk cannot place it. It must be excluded rather
+        // than counted, and above all not silently classified as a sub-agent.
+        record(
+            &sink,
+            make_event(
+                "req-unattributed",
+                MODEL,
+                None,
+                Some(ROOT),
+                None,
+                9_000,
+                0,
+                90,
+                0,
+            ),
+        );
+
+        let usage = query(&usage_dir(&tmp), ROOT);
+        assert_eq!(usage.totals.requests, 1, "unattributed row is out of scope");
+        assert_eq!(usage.totals.input, 1_000);
+        assert_eq!(usage.scope.as_ref().expect("scope").conversation_count, 1);
+        let row = &usage.by_model[0];
+        assert_eq!(row.requests, 1);
+        assert!(
+            row.subagent.is_none(),
+            "an in-scope row can no longer be a NULL-conversation row, so nothing              out-of-scope may appear on the sub-agent slice"
+        );
+        assert_totals_match_rows(&usage);
     }
 
     #[test]
@@ -1069,12 +1072,12 @@ mod tests {
         assert_totals_match_rows(&usage);
     }
 
-    fn explain_plan(conn: &Connection, sql: &str, focus: &str, root: &str) -> String {
+    fn explain_plan(conn: &Connection, sql: &str, conversation_id: &str) -> String {
         let mut stmt = conn
             .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
             .expect("prepare explain");
         let details: Vec<String> = stmt
-            .query_map(params![focus, root], |row| row.get::<_, String>(3))
+            .query_map(params![conversation_id], |row| row.get::<_, String>(3))
             .expect("explain")
             .map(|row| row.expect("plan row"))
             .collect();
@@ -1085,6 +1088,9 @@ mod tests {
     fn both_statements_plan_through_the_parent_conversation_index() {
         let tmp = TempDir::new().expect("tempdir");
         let sink = SqliteUsageSink::new(usage_dir(&tmp)).expect("sink");
+        // The read-write open creates `idx_usage_events_parent_conv`; without it SQLite
+        // silently substitutes an AUTOMATIC PARTIAL COVERING INDEX and this test would
+        // assert the wrong plan.
         record(
             &sink,
             make_event(
@@ -1104,17 +1110,22 @@ mod tests {
         let statements = [
             (
                 "tree size",
-                format!("{SESSION_SCOPE_CTES} SELECT COUNT(*) FROM tree"),
+                format!("{SESSION_TREE_CTE} SELECT COUNT(*) FROM tree"),
             ),
             ("by_model", by_model_sql()),
         ];
         for (label, sql) in statements {
-            let plan = explain_plan(&conn, &sql, ROOT, ROOT);
+            let plan = explain_plan(&conn, &sql, ROOT);
             assert!(
                 plan.contains("idx_usage_events_parent_conv"),
-                "{label} must plan through the session-tree index. Without it SQLite builds an\n\
-                 AUTOMATIC PARTIAL COVERING INDEX per query and a lost index stays invisible.\n\
-                 Plan was:\n{plan}"
+                "{label} must plan through the session-tree index. Without it SQLite builds\n\
+                 an AUTOMATIC PARTIAL COVERING INDEX per query and a lost index stays\n\
+                 invisible. Plan was:\n{plan}"
+            );
+            assert!(
+                !plan.contains("SCAN usage_events"),
+                "{label} must never scan the whole log: cost would then track DB size\n\
+                 instead of session size. Plan was:\n{plan}"
             );
         }
     }
