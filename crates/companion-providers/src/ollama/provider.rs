@@ -1022,15 +1022,15 @@ mod tests {
         assert_eq!(
             names,
             vec![
-                "models/mistral-large-4",
                 "models/gemma4:31b",
                 "models/gpt-oss:120b",
+                "models/mistral-large-4",
                 "models/qwen3-coder:480b",
             ]
         );
         // Authoritative /api/show says mistral-large-4 does not support thinking despite /api/tags
-        assert_eq!(list.models[0].thinking, Some(false));
-        assert_eq!(list.models[1].input_token_limit, Some(262_144));
+        assert_eq!(list.models[0].input_token_limit, Some(262_144));
+        assert_eq!(list.models[2].thinking, Some(false));
     }
 
     #[tokio::test]

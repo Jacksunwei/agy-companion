@@ -3458,7 +3458,8 @@ fn merge_available_models_all_providers_maps_dynamic_ollama_to_m396_plus_and_res
     assert_eq!(dyn_entry["modelUrl"], "gemini-api://qwen3.5:32b");
 
     // 2. Slot pressure: 60 occupied slots (M334..=M393, 6 free) reserves ollama_default_model
-    // (gemma4:31b = 2 slots: -off/-on) + kimi-k3.1-pro (4 slots), dropping glm-5.3 (3 slots).
+    // (gemma4:31b = 2 slots: -off/-on) + glm-5.3 (3 slots, alphabetically before kimi-k3.1-pro),
+    // dropping kimi-k3.1-pro (4 slots).
     let mut busy_models = Map::new();
     for m in 334..=393 {
         busy_models.insert(
@@ -3491,7 +3492,7 @@ fn merge_available_models_all_providers_maps_dynamic_ollama_to_m396_plus_and_res
     let tight_models = tight["models"].as_object().unwrap();
     assert!(tight_models.contains_key("companion/gemma4:31b-on"));
     assert!(tight_models.contains_key("companion/gemma4:31b-off"));
-    assert!(tight_models.contains_key("companion/kimi-k3.1-pro-max"));
-    assert!(tight_models.contains_key("companion/kimi-k3.1-pro-low"));
-    assert!(!tight_models.contains_key("companion/glm-5.3-max"));
+    assert!(tight_models.contains_key("companion/glm-5.3-max"));
+    assert!(tight_models.contains_key("companion/glm-5.3-low"));
+    assert!(!tight_models.contains_key("companion/kimi-k3.1-pro-max"));
 }

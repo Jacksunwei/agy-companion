@@ -263,7 +263,7 @@ describe("ui/src/state.ts pure state helpers", () => {
       "glm-5.3",
       CURATED_OLLAMA_MODEL_CATALOG,
     );
-    assert.deepEqual(ollamaAdded, ["kimi-k3.1-pro", "glm-5.3", "gemma4:31b"]);
+    assert.deepEqual(ollamaAdded, ["gemma4:31b", "glm-5.3", "kimi-k3.1-pro"]);
     assert.deepEqual(
       toggleEnabledModel(["kimi-k3.1-pro"], "kimi-k3.1-pro", CURATED_OLLAMA_MODEL_CATALOG),
       [],
