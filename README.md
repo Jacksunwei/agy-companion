@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>A tiny, blazing-fast Rust proxy that plugs the AI subscriptions you already pay for into Antigravity.</strong><br />
-  Use your <strong>ChatGPT</strong> (OpenAI Codex) plan, <strong>Gemini API</strong> key, and <strong>Ollama Cloud</strong> account in Antigravity's native model picker — next to your built-in models — with live context, prompt-cache, and cost tracking.
+  Use your <strong>ChatGPT</strong> (OpenAI Codex) plan, <strong>Ollama Cloud</strong> account, and <strong>Gemini API</strong> key in Antigravity's native model picker — next to your built-in models — with live context, prompt-cache, and cost tracking.
 </p>
 
 <p align="center">
@@ -33,7 +33,7 @@
 
 ## Why Antigravity Companion?
 
-- **One model picker for every subscription** — Your **ChatGPT** plan, **Gemini API** key, and **Ollama Cloud** account appear in Antigravity's native model picker, right beside the built-in Antigravity models. Switch between them mid-project instead of leaving your editor. *(Anthropic Claude, local Ollama, and generic OpenAI-compatible endpoints are next.)*
+- **One model picker for every subscription** — Your **ChatGPT** plan, **Ollama Cloud** account, and **Gemini API** key appear in Antigravity's native model picker, right beside the built-in Antigravity models. Switch between them mid-project instead of leaving your editor. *(Anthropic Claude, local Ollama, and generic OpenAI-compatible endpoints are next.)*
 - **Tiny and fast by construction** — One static Rust executable, with the entire side-panel UI compiled into the binary. Nothing else to install — no Node, Python, or Electron at runtime. It starts with Antigravity and answers on loopback.
 - **Byte-for-byte on the path that matters** — Gemini API requests are forwarded untouched, so implicit prompt caching keeps working and cache discounts still apply. Proxy-provided models are translated in one hop and metered for input, cached, and output tokens.
 - **Live context, cache, and spend** — A native **Monitor | Usage | Settings** panel shows context-window fill, prompt-cache savings, per-model breakdowns, and daily/monthly cost. It records traffic for built-in Antigravity models even before you connect an account.
@@ -53,8 +53,8 @@ Antigravity speaks the Gemini API. Antigravity Companion runs a local proxy that
 | --- | --- | --- | --- |
 | **Built-in Antigravity Models** | Automatic (zero setup) | All your existing Antigravity models + live **Monitor** & **Usage** tracking | **Ready** |
 | **ChatGPT (OpenAI Codex)** | One-click ChatGPT sign-in | `GPT-6.2 Astra`, `GPT-6.2 Sol`, `GPT-6.1 Terra`, `GPT-6 Luna` (`Low`–`XHigh` reasoning) | **Ready** |
-| **Gemini API** | Paste your API key | `Gemini 4 Carbon`, `Gemini 4 Neon`, `Gemini 4 Hydrogen`, `Gemini 4 Argon`, `Gemini 3.8 Flash` | **Ready** |
 | **Ollama Cloud** | Paste your Ollama API key | 12 curated models with context windows and list prices; most expose thinking-effort levels | **Ready** |
+| **Gemini API** | Paste your API key | `Gemini 4 Carbon`, `Gemini 4 Neon`, `Gemini 4 Hydrogen`, `Gemini 4 Argon`, `Gemini 3.8 Flash` | **Ready** |
 | **Anthropic Claude** | Subscription or API key | Claude models directly inside Antigravity | **Coming Soon** — Contributors Welcome |
 | **OpenAI-Compatible Endpoints** | Base URL + API key | OpenRouter, vLLM, LM Studio, OpenAI API | **Coming Soon** — Contributors Welcome |
 | **Local Ollama** | Local daemon (`localhost:11434`) | Models served by a local Ollama install | **Coming Soon** — Contributors Welcome |
@@ -107,16 +107,16 @@ See [`docs/design/dock-launcher-and-install.md`](https://github.com/Jacksunwei/a
 2. **Open the panel** — click **Antigravity Companion** in the side panel `+` menu, the left sidebar **Plugins** view, or just ask Antigravity: *"Open the Antigravity Companion settings panel"*.
 3. **Connect your subscriptions** (or watch live **Monitor** & **Usage** stats for your built-in models right away):
    - **ChatGPT (OpenAI Codex):** Click **Sign in with ChatGPT** and pick the `GPT-6.x` models you want in your model picker. **Settings → OpenAI Codex** shows your remaining 5-hour and weekly usage and when each limit resets, when reported by Codex.
-   - **Gemini API:** Paste your [Gemini API key](https://aistudio.google.com/api-keys) and click **Save** — your enabled Gemini models appear right alongside Antigravity's built-in models.
    - **Ollama Cloud:** Paste your [Ollama API key](https://ollama.com/settings/keys), click **Save**, then **Test** to confirm the connection. Toggle the curated models you want in your picker. The same card shows your included credit balance against the period allowance, any purchased credits, and the session allowance — whatever your account reports.
+   - **Gemini API:** Paste your [Gemini API key](https://aistudio.google.com/api-keys) and click **Save** — your enabled Gemini models appear right alongside Antigravity's built-in models.
 4. **Pick a model and work** — open the model picker and choose any enabled proxy model, or switch back to a built-in Antigravity model mid-conversation.
 
 <table>
   <tr>
     <td align="center" width="33%">
-      <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/settings.png" alt="Settings tab — connect ChatGPT, Gemini API and Ollama Cloud, view credit balance, and choose enabled models" />
+      <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/settings.png" alt="Settings tab — connect ChatGPT, Ollama Cloud and Gemini API, view credit balance, and choose enabled models" />
       <br />
-      <sub><strong>Settings</strong> — Connect ChatGPT, Gemini API &amp; Ollama Cloud, toggle models</sub>
+      <sub><strong>Settings</strong> — Connect ChatGPT, Ollama Cloud &amp; Gemini API, toggle models</sub>
     </td>
     <td align="center" width="33%">
       <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/monitor.png" alt="Monitor tab — live context fill, prompt cache hit rate, call health, and per-model breakdown" />
