@@ -26,6 +26,7 @@ import {
   DEFAULT_MODEL_PRESETS,
   DEFAULT_OLLAMA_MODEL_PRESETS,
   type AppState,
+  type ModelPreset,
   type ModelSessionStats,
   type RecentCallSnapshot,
   type SessionUsage,
@@ -234,7 +235,7 @@ export function resetMonitorTotalsGuard(): void {
   lastRenderedRequests.clear();
 }
 
-function modelPresets(snap: AppState["snapshot"]): Array<{ id: string; [key: string]: unknown }> {
+function modelPresets(snap: AppState["snapshot"]): ModelPreset[] {
   return [
     ...(snap && snap.supported_models.length > 0 ? snap.supported_models : DEFAULT_MODEL_PRESETS),
     ...(snap && snap.supported_codex_models.length > 0
@@ -243,7 +244,7 @@ function modelPresets(snap: AppState["snapshot"]): Array<{ id: string; [key: str
     ...(snap && snap.supported_ollama_models.length > 0
       ? snap.supported_ollama_models
       : DEFAULT_OLLAMA_MODEL_PRESETS),
-  ] as Array<{ id: string; [key: string]: unknown }>;
+  ];
 }
 
 function statusCard(title: string, body: string, extraClass: string): HTMLElement {
@@ -543,10 +544,7 @@ function buildCallStrip(
 
 /** The conversation card's numbers, and only those: it is handed the log payload and has
  * no access to `stats`, so it cannot re-derive a total from the live fold. */
-export function buildConversationCard(
-  session: SessionUsage,
-  presets: ReturnType<typeof modelPresets>,
-): DocumentFragment {
+export function buildConversationCard(session: SessionUsage): DocumentFragment {
   const frag = document.createDocumentFragment();
   const totals = session.totals;
   const requests = safeNonNeg(totals.requests);
@@ -848,7 +846,7 @@ export function buildMonitorView(
   const presets = modelPresets(snap);
   const card = el("section", "card");
   card.append(buildLiveCard(stats, presets, tooltip));
-  card.append(buildConversationCard(session, presets));
+  card.append(buildConversationCard(session));
   frag.append(card);
 
   const byModelCard = buildByModelCard(session, presets);
