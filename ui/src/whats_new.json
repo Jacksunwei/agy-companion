@@ -33,23 +33,23 @@
     "highlights": [
       {
         "kind": "new",
-        "title": "Conversation totals from your log",
-        "detail": "Monitor now totals every call in the conversation and its sub-agents, with no caps on models or descendants."
+        "title": "See what a conversation really cost",
+        "detail": "Counts every call, including the ones your sub-agents made, so the number matches what you actually used."
       },
       {
         "kind": "improved",
-        "title": "Two scopes, clearly labelled",
-        "detail": "The top card shows the main thread; the overall card carries the whole conversation."
+        "title": "This thread and the whole conversation",
+        "detail": "The top card shows the main thread; the card below adds up everything the conversation spent."
       },
       {
         "kind": "improved",
-        "title": "Sessions that stay correct",
-        "detail": "Each call records its true session root and is repaired when a parent summary arrives late, so totals never shrink."
+        "title": "Totals that stop going backwards",
+        "detail": "They survive a restart, and work done inside a sub-agent is no longer counted against the wrong session."
       },
       {
         "kind": "new",
-        "title": "What's new in this release",
-        "detail": "The version popover lists each minor release's highlights, with a link to the full changelog."
+        "title": "What changed in each release",
+        "detail": "The version popover lists the highlights of each minor release, with a link to the full changelog."
       }
     ]
   }
