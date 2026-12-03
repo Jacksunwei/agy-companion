@@ -1065,6 +1065,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
                 },
             ],
         }),
+        session_usage: None,
         launcher_integration: IntegrationStatus {
             state: IntegrationState::Active,
             enabled: true,
@@ -1173,6 +1174,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
         proxy: ProxyHealthSummary::unreachable("connection refused"),
         version_skew: false,
         stats: None,
+        session_usage: None,
         launcher_integration: IntegrationStatus {
             state: IntegrationState::ManualRequired,
             enabled: false,
@@ -3874,4 +3876,53 @@ async fn ollama_balance_lifecycle_clears_on_key_change_and_persists_on_test_conn
 
     let _ = auth_store;
     mock_handle.abort();
+}
+
+#[test]
+fn settings_payload_carries_session_usage_only_when_the_log_was_readable() {
+    use companion_core::{SessionUsage, SessionUsageScope, SessionUsageTotals};
+
+    const ACTIVE_FIXTURE: &str =
+        include_str!("../../../ui/tests/fixtures/settings_snapshot_active.json");
+    let base: SettingsSnapshot = serde_json::from_str(ACTIVE_FIXTURE).expect("deserialize fixture");
+
+    let without = serde_json::to_value(&base).expect("serialize");
+    assert!(
+        without.get("session_usage").is_none(),
+        "an unavailable log must omit the block, never ship zeros"
+    );
+
+    let mut scoped = base;
+    scoped.session_usage = Some(SessionUsage {
+        scope: Some(SessionUsageScope {
+            conversation_id: "81e60d87-4d1f-4933-af6d-9d2f2adad663".to_string(),
+            root_conversation_id: "81e60d87-4d1f-4933-af6d-9d2f2adad663".to_string(),
+            is_subagent: false,
+            conversation_count: 9,
+            since_utc: None,
+        }),
+        totals: SessionUsageTotals {
+            requests: 2,
+            input: 4_000,
+            cached: 2_500,
+            output: 800,
+            reasoning: 160,
+            cache_hit_ratio: 0.625,
+        },
+        by_model: Vec::new(),
+        generated_at_utc: "2026-12-03T05:58:14Z".to_string(),
+        last_persisted_at_utc: Some("2026-12-03T05:58:12Z".to_string()),
+    });
+
+    let with = serde_json::to_value(&scoped).expect("serialize");
+    let block = with.get("session_usage").expect("session_usage present");
+    assert_eq!(block["totals"]["requests"], 2);
+    assert_eq!(block["totals"]["input"], 4_000);
+    assert_eq!(
+        block["scope"]["conversation_id"],
+        "81e60d87-4d1f-4933-af6d-9d2f2adad663"
+    );
+    assert_eq!(block["scope"]["since_utc"], serde_json::Value::Null);
+    assert_eq!(block["last_persisted_at_utc"], "2026-12-03T05:58:12Z");
+    assert_eq!(block["generated_at_utc"], "2026-12-03T05:58:14Z");
 }
