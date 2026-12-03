@@ -4769,7 +4769,7 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     tooltip.destroy();
   });
 
-  it("renders Ollama Monitor and Usage views with Ollama badge, 262K context window, unpriced dash, and Ollama Cloud provider", () => {
+  it("renders Ollama Monitor and Usage views with Ollama badge, 262K context window, list price USD estimates, cache savings, and Ollama Cloud provider", () => {
     const base = loadActiveSnapshot();
     const ollamaStats = {
       usage: {
@@ -4822,7 +4822,9 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     assert.equal(monHost.querySelector(".mon-model-hdr .tag")?.textContent, "Ollama");
     assert.equal(monHost.querySelector(".mon-model-name")?.textContent, "Gemma 4 31B");
     assert.equal(monHost.querySelector(".hero-sub")?.textContent, "of 262K");
-    assert.equal(monHost.querySelector(".cost-foot-val")?.textContent, "\u2014");
+    // 10K input ($0.14/1M) + 600 output+reasoning ($0.40/1M) = $0.00164 -> ≈ <$0.01
+    assert.equal(monHost.querySelector(".cost-foot-hdr span")?.textContent, "Main session \u00b7 est. list price");
+    assert.equal(monHost.querySelector(".cost-foot-val")?.textContent, "\u2248 <$0.01");
 
     const usageSummary: UsageSummary = {
       range: "7d",
@@ -4879,7 +4881,7 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
       ) as unknown as FakeElement,
     );
     assert.equal(provHost.querySelector(".breakdown-list .bk-name")?.textContent, "Ollama Cloud");
-    assert.equal(provHost.querySelector(".breakdown-list .bk-val")?.textContent, "\u2014");
+    assert.equal(provHost.querySelector(".breakdown-list .bk-val")?.textContent, "\u2248 <$0.01");
 
     const modHost = env.document.createElement("div");
     modHost.append(
@@ -4890,6 +4892,218 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     );
     assert.equal(modHost.querySelector(".breakdown-list .tag")?.textContent, "Ollama");
     assert.equal(modHost.querySelector(".breakdown-list .bk-name-text")?.textContent, "Gemma 4 31B");
+
+    // Richer Ollama Cloud session with thinking-effort suffix, cache savings, and project breakdown
+    // kimi-k3.1-pro ($2.00 / $0.20 / $10.00): 1M input (600K cached, 400K new) + 150K out = $0.12 + $0.80 + $1.50 = $2.42; saved = $1.08
+    // gemma4:31b-on ($0.14 / $0.05 / $0.40): 1M input (400K cached, 600K new) + 500K out = $0.02 + $0.084 + $0.20 = $0.304; saved = $0.036
+    const richSnap: SettingsSnapshot = {
+      ...base,
+      stats: {
+        usage: {
+          requests: 3,
+          prompt_tokens: 2_000_000,
+          cached_tokens: 1_000_000,
+          output_tokens: 600_000,
+          reasoning_tokens: 50_000,
+          cache_hit_ratio: 0.5,
+        },
+        proxy_rss_bytes: 25_000_000,
+        max_context_tokens: 1_000_000,
+        recent_calls: [
+          {
+            timestamp_ms: 1_747_300_000_000,
+            provider: "ollama",
+            source: "proxy",
+            model: "companion/kimi-k3.1-pro-medium",
+            input_tokens: 1_000_000,
+            cached_tokens: 600_000,
+            output_tokens: 100_000,
+            reasoning_tokens: 50_000,
+            latency_ms: 520,
+            cold_start: false,
+            cache_break: false,
+          },
+        ],
+        by_model: [
+          {
+            provider: "ollama",
+            source: "proxy",
+            model: "companion/kimi-k3.1-pro-medium",
+            requests: 2,
+            input_tokens: 1_000_000,
+            cached_tokens: 600_000,
+            output_tokens: 100_000,
+            reasoning_tokens: 50_000,
+            total_latency_ms: 900,
+          },
+          {
+            provider: "ollama",
+            source: "proxy",
+            model: "gemma4:31b-on",
+            requests: 1,
+            input_tokens: 1_000_000,
+            cached_tokens: 400_000,
+            output_tokens: 500_000,
+            reasoning_tokens: 0,
+            total_latency_ms: 400,
+          },
+        ],
+      },
+    };
+    const richMonHost = env.document.createElement("div");
+    richMonHost.append(buildMonitorView(makeState({ snapshot: richSnap })) as unknown as FakeElement);
+    assert.equal(richMonHost.querySelector(".cost-foot-hdr span")?.textContent, "Main session \u00b7 est. list price");
+    assert.equal(richMonHost.querySelector(".cost-foot-val")?.textContent, "\u2248 $2.72");
+    const richMonRows = richMonHost.querySelectorAll(".card")[1].querySelectorAll(".bk-val");
+    assert.equal(richMonRows[0]?.textContent, "\u2248 $2.42 \u00b7 89%");
+    assert.equal(richMonRows[1]?.textContent, "\u2248 $0.30 \u00b7 11%");
+
+    const richUsage: UsageSummary = {
+      range: "7d",
+      since_utc: "2026-05-09T00:00:00Z",
+      totals: {
+        label: "",
+        requests: 3,
+        input_tokens: 2_000_000,
+        cached_tokens: 1_000_000,
+        output_tokens: 600_000,
+        reasoning_tokens: 50_000,
+      },
+      buckets: [],
+      by_model: [
+        {
+          key: "companion/kimi-k3.1-pro-medium",
+          provider: "ollama",
+          source: "proxy",
+          model_display_name: null,
+          project_display_name: null,
+          model_count: null,
+          requests: 2,
+          input_tokens: 1_000_000,
+          cached_tokens: 600_000,
+          output_tokens: 100_000,
+          reasoning_tokens: 50_000,
+          avg_latency_ms: 450,
+        },
+        {
+          key: "gemma4:31b-on",
+          provider: "ollama",
+          source: "proxy",
+          model_display_name: null,
+          project_display_name: null,
+          model_count: null,
+          requests: 1,
+          input_tokens: 1_000_000,
+          cached_tokens: 400_000,
+          output_tokens: 500_000,
+          reasoning_tokens: 0,
+          avg_latency_ms: 400,
+        },
+      ],
+      by_provider: [
+        {
+          key: "ollama",
+          provider: "ollama",
+          source: null,
+          model_display_name: null,
+          project_display_name: null,
+          model_count: 2,
+          requests: 3,
+          input_tokens: 2_000_000,
+          cached_tokens: 1_000_000,
+          output_tokens: 600_000,
+          reasoning_tokens: 50_000,
+          avg_latency_ms: 433,
+        },
+      ],
+      by_project: [
+        {
+          key: "agy:proj-ollama",
+          provider: "ollama",
+          source: null,
+          model_display_name: null,
+          project_display_name: "proj-ollama",
+          model_count: 2,
+          requests: 3,
+          input_tokens: 2_000_000,
+          cached_tokens: 1_000_000,
+          output_tokens: 600_000,
+          reasoning_tokens: 50_000,
+          avg_latency_ms: 433,
+        },
+      ],
+      by_project_models: [
+        {
+          project: "agy:proj-ollama",
+          provider: "ollama",
+          source: "proxy",
+          model: "companion/kimi-k3.1-pro-medium",
+          input_tokens: 1_000_000,
+          cached_tokens: 600_000,
+          output_tokens: 100_000,
+          reasoning_tokens: 50_000,
+        },
+        {
+          project: "agy:proj-ollama",
+          provider: "ollama",
+          source: "proxy",
+          model: "gemma4:31b-on",
+          input_tokens: 1_000_000,
+          cached_tokens: 400_000,
+          output_tokens: 500_000,
+          reasoning_tokens: 0,
+        },
+      ],
+    };
+
+    const richProvHost = env.document.createElement("div");
+    richProvHost.append(
+      buildUsageView(
+        makeState({
+          snapshot: richSnap,
+          usageSummary: richUsage,
+          usageUnit: "usd",
+          usageGroup: "provider",
+        }),
+        { onSelectRange: () => {}, onSelectUnit: () => {}, onSelectGroup: () => {} },
+      ) as unknown as FakeElement,
+    );
+    assert.equal(richProvHost.querySelector(".hero-val")?.textContent, "\u2248 $2.72");
+    assert.equal(richProvHost.querySelector(".hero-sub")?.textContent, "est. list price");
+    assert.ok(richProvHost.querySelector(".bk-meta")?.textContent?.includes("\u2248 $1.12 saved"));
+    assert.equal(richProvHost.querySelector(".breakdown-list .bk-name")?.textContent, "Ollama Cloud");
+    assert.equal(richProvHost.querySelector(".breakdown-list .bk-val")?.textContent, "\u2248 $2.72");
+
+    const richModHost = env.document.createElement("div");
+    richModHost.append(
+      buildUsageView(
+        makeState({
+          snapshot: richSnap,
+          usageSummary: richUsage,
+          usageUnit: "usd",
+          usageGroup: "model",
+        }),
+        { onSelectRange: () => {}, onSelectUnit: () => {}, onSelectGroup: () => {} },
+      ) as unknown as FakeElement,
+    );
+    const richModVals = richModHost.querySelectorAll(".breakdown-list .bk-val");
+    assert.equal(richModVals[0]?.textContent, "\u2248 $2.42");
+    assert.equal(richModVals[1]?.textContent, "\u2248 $0.30");
+
+    const richProjHost = env.document.createElement("div");
+    richProjHost.append(
+      buildUsageView(
+        makeState({
+          snapshot: richSnap,
+          usageSummary: richUsage,
+          usageUnit: "usd",
+          usageGroup: "project",
+        }),
+        { onSelectRange: () => {}, onSelectUnit: () => {}, onSelectGroup: () => {} },
+      ) as unknown as FakeElement,
+    );
+    assert.equal(richProjHost.querySelector(".breakdown-list .bk-name")?.textContent, "proj-ollama");
+    assert.equal(richProjHost.querySelector(".breakdown-list .bk-val")?.textContent, "\u2248 $2.72");
   });
 
   it("createTooltipController attaches aria-describedby dynamically only on the active chip", () => {

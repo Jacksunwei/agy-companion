@@ -204,31 +204,105 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.equal(getModelListPrice(""), null);
     assert.equal(getModelContextWindow("unknown-model"), 1_000_000);
 
-    // All 12 curated Ollama models: unpriced (null list price) + exact /api/show context windows
-    const ollamaExpectedCtx: ReadonlyArray<[string, number]> = [
-      ["kimi-k3.1-pro", 1_048_576],
-      ["glm-5.3", 1_048_576],
-      ["deepseek-v4-pro:0813", 1_048_576],
-      ["hy4", 1_048_576],
-      ["muse-spark-open", 1_048_576],
-      ["mimo-v2.6-pro", 1_048_576],
-      ["mistral-large-4", 1_048_576],
-      ["deepseek-v4.1-flash:1017", 1_048_576],
-      ["glm-5.3-flash", 1_048_576],
-      ["minimax-m3.1-flash", 1_000_000],
-      ["gemma4:31b", 262_144],
-      ["gpt-oss:120b", 131_072],
+    // All 12 curated Ollama Cloud models: verified standard published list prices & context windows
+    const ollamaExpected: ReadonlyArray<
+      [
+        string,
+        { inputPerM: number; cachedPerM: number; outputPerM: number; contextWindow: number },
+      ]
+    > = [
+      ["kimi-k3.1-pro", { inputPerM: 2.0, cachedPerM: 0.2, outputPerM: 10.0, contextWindow: 1_048_576 }],
+      ["glm-5.3", { inputPerM: 1.4, cachedPerM: 0.26, outputPerM: 4.4, contextWindow: 1_048_576 }],
+      [
+        "deepseek-v4-pro:0813",
+        { inputPerM: 1.32, cachedPerM: 0.044, outputPerM: 3.96, contextWindow: 1_048_576 },
+      ],
+      ["hy4", { inputPerM: 0.834, cachedPerM: 0.042, outputPerM: 2.501, contextWindow: 1_048_576 }],
+      [
+        "muse-spark-open",
+        { inputPerM: 1.25, cachedPerM: 0.15, outputPerM: 4.25, contextWindow: 1_048_576 },
+      ],
+      [
+        "mimo-v2.6-pro",
+        { inputPerM: 0.435, cachedPerM: 0.0036, outputPerM: 0.87, contextWindow: 1_048_576 },
+      ],
+      [
+        "mistral-large-4",
+        { inputPerM: 0.7, cachedPerM: 0.07, outputPerM: 2.1, contextWindow: 1_048_576 },
+      ],
+      [
+        "deepseek-v4.1-flash:1017",
+        { inputPerM: 0.3, cachedPerM: 0.006, outputPerM: 1.2, contextWindow: 1_048_576 },
+      ],
+      ["glm-5.3-flash", { inputPerM: 0.15, cachedPerM: 0.03, outputPerM: 0.5, contextWindow: 1_048_576 }],
+      [
+        "minimax-m3.1-flash",
+        { inputPerM: 0.15, cachedPerM: 0.015, outputPerM: 0.6, contextWindow: 1_000_000 },
+      ],
+      ["gemma4:31b", { inputPerM: 0.14, cachedPerM: 0.05, outputPerM: 0.4, contextWindow: 262_144 }],
+      ["gpt-oss:120b", { inputPerM: 0.15, cachedPerM: 0.014, outputPerM: 0.6, contextWindow: 131_072 }],
     ];
-    for (const [id, ctx] of ollamaExpectedCtx) {
-      assert.equal(getModelListPrice(id), null, `expected null list price for Ollama ${id}`);
-      assert.equal(getModelListPrice(`models/${id}`), null);
-      assert.equal(getModelContextWindow(id), ctx, `context window for ${id}`);
-      assert.equal(getModelContextWindow(`gemini-api://${id}`), ctx);
+    for (const [id, expected] of ollamaExpected) {
+      assert.deepEqual(getModelListPrice(id), expected, `list price for Ollama ${id}`);
+      assert.deepEqual(getModelListPrice(`companion/${id}`), expected);
+      assert.deepEqual(getModelListPrice(`models/${id}`), expected);
+      assert.deepEqual(getModelListPrice(`gemini-api://${id}`), expected);
+      assert.equal(getModelContextWindow(id), expected.contextWindow, `context window for ${id}`);
+      assert.equal(getModelContextWindow(`gemini-api://${id}`), expected.contextWindow);
     }
+
+    // Levels thinking-effort suffixes (-low/-medium/-high/-xhigh/-max) resolve cleanly
+    assert.deepEqual(
+      getModelListPrice("companion/kimi-k3.1-pro-low"),
+      MODEL_LIST_PRICES["kimi-k3.1-pro"],
+    );
+    assert.deepEqual(
+      getModelListPrice("companion/kimi-k3.1-pro-medium"),
+      MODEL_LIST_PRICES["kimi-k3.1-pro"],
+    );
+    assert.deepEqual(
+      getModelListPrice("companion/glm-5.3-high"),
+      MODEL_LIST_PRICES["glm-5.3"],
+    );
+    assert.deepEqual(
+      getModelListPrice("companion/deepseek-v4-pro:0813-max"),
+      MODEL_LIST_PRICES["deepseek-v4-pro:0813"],
+    );
+    assert.deepEqual(
+      getModelListPrice("muse-spark-open-xhigh"),
+      MODEL_LIST_PRICES["muse-spark-open"],
+    );
+    assert.deepEqual(
+      getModelListPrice("models/deepseek-v4.1-flash:1017-max"),
+      MODEL_LIST_PRICES["deepseek-v4.1-flash:1017"],
+    );
+    assert.deepEqual(
+      getModelListPrice("glm-5.3-flash-high"),
+      MODEL_LIST_PRICES["glm-5.3-flash"],
+    );
+    assert.deepEqual(
+      getModelListPrice("companion/gpt-oss:120b-medium"),
+      MODEL_LIST_PRICES["gpt-oss:120b"],
+    );
+
+    // Non-curated Ollama models remain unpriced while preserving family context windows
+    assert.equal(getModelListPrice("gemma4:27b"), null);
+    assert.equal(getModelListPrice("gpt-oss:20b"), null);
+    assert.equal(getModelListPrice("ollama-model-unknown"), null);
     assert.equal(getModelContextWindow("gemma4:27b"), 262_144);
     assert.equal(getModelContextWindow("gpt-oss:20b"), 131_072);
     assert.equal(getModelContextWindow("ollama-model-unknown"), 1_000_000);
-    // Curated boolean Ollama -on/-off variants resolve canonical context windows
+
+    // Curated boolean Ollama -on/-off variants resolve canonical prices and context windows
+    assert.deepEqual(getModelListPrice("hy4-on"), MODEL_LIST_PRICES.hy4);
+    assert.deepEqual(getModelListPrice("companion/hy4-off"), MODEL_LIST_PRICES.hy4);
+    assert.deepEqual(getModelListPrice("mimo-v2.6-pro-on"), MODEL_LIST_PRICES["mimo-v2.6-pro"]);
+    assert.deepEqual(
+      getModelListPrice("companion/mimo-v2.6-pro-off"),
+      MODEL_LIST_PRICES["mimo-v2.6-pro"],
+    );
+    assert.deepEqual(getModelListPrice("companion/gemma4:31b-on"), MODEL_LIST_PRICES["gemma4:31b"]);
+    assert.deepEqual(getModelListPrice("gemma4:31b-off"), MODEL_LIST_PRICES["gemma4:31b"]);
     assert.equal(getModelContextWindow("hy4-on"), 1_048_576);
     assert.equal(getModelContextWindow("hy4-off"), 1_048_576);
     assert.equal(getModelContextWindow("mimo-v2.6-pro-on"), 1_048_576);
@@ -236,6 +310,8 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.equal(getModelContextWindow("gemma4:31b-on"), 262_144);
     assert.equal(getModelContextWindow("gemma4:31b-off"), 262_144);
     // Uncurated -on/-off names must not be stripped into unrelated priced models
+    assert.equal(getModelListPrice("kimi-k3.1-pro-on"), null);
+    assert.equal(getModelListPrice("kimi-k3.1-pro-off"), null);
     assert.equal(getModelListPrice("gemini-4-hydrogen-on"), null);
   });
 
@@ -265,6 +341,34 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.ok(Math.abs(claudeCost.newInputUsd - 0.5) < 1e-12);
     assert.ok(Math.abs(claudeCost.outputUsd - 0.5) < 1e-12);
     assert.ok(Math.abs(claudeCost.totalUsd - 1.05) < 1e-12);
+
+    // Ollama Cloud cost math with cached input savings & reasoning tokens
+    // kimi-k3.1-pro ($2.00 / $0.20 / $10.00): 1M input (600K cached, 400K new) + 150K output (100K + 50K reasoning)
+    const kimiCost = estimateTokensCost("companion/kimi-k3.1-pro-medium", {
+      inputTokens: 1_000_000,
+      cachedTokens: 600_000,
+      outputTokens: 100_000,
+      reasoningTokens: 50_000,
+    });
+    assert.ok(kimiCost !== null);
+    assert.ok(Math.abs(kimiCost.cachedReadUsd - 0.12) < 1e-12);
+    assert.ok(Math.abs(kimiCost.newInputUsd - 0.8) < 1e-12);
+    assert.ok(Math.abs(kimiCost.outputUsd - 1.5) < 1e-12);
+    assert.ok(Math.abs(kimiCost.totalUsd - 2.42) < 1e-12);
+    assert.ok(Math.abs(kimiCost.cacheSavingsUsd - 1.08) < 1e-12);
+
+    // mimo-v2.6-pro ($0.435 / $0.0036 / $0.87) with -on suffix
+    const mimoCost = estimateTokensCost("mimo-v2.6-pro-on", {
+      inputTokens: 2_000_000,
+      cachedTokens: 1_000_000,
+      outputTokens: 500_000,
+    });
+    assert.ok(mimoCost !== null);
+    assert.ok(Math.abs(mimoCost.cachedReadUsd - 0.0036) < 1e-12);
+    assert.ok(Math.abs(mimoCost.newInputUsd - 0.435) < 1e-12);
+    assert.ok(Math.abs(mimoCost.outputUsd - 0.435) < 1e-12);
+    assert.ok(Math.abs(mimoCost.totalUsd - 0.8736) < 1e-12);
+    assert.ok(Math.abs(mimoCost.cacheSavingsUsd - 0.4314) < 1e-12);
 
     // cachedTokens > inputTokens clamps newInput to 0 (no negative cost)
     const clampedCache = estimateTokensCost("gemini-4-carbon", {
@@ -360,6 +464,37 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.equal(mixed.hasPricedModels, true);
     assert.equal(mixed.byModelKey.get("antigravity:builtin:antigravity-builtin"), null);
     assert.ok(Math.abs(mixed.totalUsd - carbonCost.totalUsd) < 1e-12);
+
+    // Ollama Cloud session rollup across colon-tagged and effort-suffixed models
+    const ollamaSession = estimateSessionSummary([
+      {
+        provider: "ollama",
+        source: "proxy",
+        model: "companion/kimi-k3.1-pro-medium",
+        requests: 2,
+        input_tokens: 1_000_000,
+        cached_tokens: 500_000,
+        output_tokens: 100_000,
+        reasoning_tokens: 50_000,
+        total_latency_ms: 900,
+      },
+      {
+        provider: "ollama",
+        source: "proxy",
+        model: "gemma4:31b-on",
+        requests: 1,
+        input_tokens: 1_000_000,
+        cached_tokens: 500_000,
+        output_tokens: 500_000,
+        reasoning_tokens: 0,
+        total_latency_ms: 400,
+      },
+    ]);
+    assert.equal(ollamaSession.hasPricedModels, true);
+    // kimi: 0.5*0.2 + 0.5*2.0 + 0.15*10 = 0.1 + 1.0 + 1.5 = 2.60; savings = 0.5*(2.0-0.2) = 0.90
+    // gemma4:31b: 0.5*0.05 + 0.5*0.14 + 0.5*0.4 = 0.025 + 0.07 + 0.2 = 0.295; savings = 0.5*(0.14-0.05) = 0.045
+    assert.ok(Math.abs(ollamaSession.totalUsd - 2.895) < 1e-12);
+    assert.ok(Math.abs(ollamaSession.cacheSavingsUsd - 0.945) < 1e-12);
   });
 
   it("computes usageModelKey and estimateUsageSummaryCosts on usage_summary_7d.json, all-unpriced, mixed same-provider, and non-finite inputs", () => {
@@ -505,6 +640,123 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.ok(Math.abs(nonFiniteCosts.totalUsd - 4.0) < 1e-12);
     assert.ok(Number.isFinite(nonFiniteCosts.bucketCosts[0]?.totalUsd ?? Number.NaN));
     assert.equal(nonFiniteCosts.bucketCosts[0]?.totalUsd, 0);
+
+    // Ollama Cloud usage rollup across model, provider, and project breakdowns
+    const ollamaUsage: UsageSummary = {
+      range: "7d",
+      since_utc: "2026-05-09T00:00:00Z",
+      totals: {
+        label: "",
+        requests: 3,
+        input_tokens: 2_000_000,
+        cached_tokens: 1_000_000,
+        output_tokens: 300_000,
+        reasoning_tokens: 50_000,
+      },
+      buckets: [
+        {
+          label: "2026-05-15",
+          requests: 3,
+          input_tokens: 2_000_000,
+          cached_tokens: 1_000_000,
+          output_tokens: 300_000,
+          reasoning_tokens: 50_000,
+        },
+      ],
+      by_model: [
+        {
+          key: "companion/glm-5.3-high",
+          provider: "ollama",
+          source: "proxy",
+          model_display_name: null,
+          project_display_name: null,
+          model_count: null,
+          requests: 2,
+          input_tokens: 1_000_000,
+          cached_tokens: 500_000,
+          output_tokens: 200_000,
+          reasoning_tokens: 50_000,
+          avg_latency_ms: 500,
+        },
+        {
+          key: "deepseek-v4-pro:0813",
+          provider: "ollama",
+          source: "proxy",
+          model_display_name: null,
+          project_display_name: null,
+          model_count: null,
+          requests: 1,
+          input_tokens: 1_000_000,
+          cached_tokens: 500_000,
+          output_tokens: 100_000,
+          reasoning_tokens: 0,
+          avg_latency_ms: 400,
+        },
+      ],
+      by_provider: [
+        {
+          key: "ollama",
+          provider: "ollama",
+          source: null,
+          model_display_name: null,
+          project_display_name: null,
+          model_count: 2,
+          requests: 3,
+          input_tokens: 2_000_000,
+          cached_tokens: 1_000_000,
+          output_tokens: 300_000,
+          reasoning_tokens: 50_000,
+          avg_latency_ms: 467,
+        },
+      ],
+      by_project: [
+        {
+          key: "agy:proj-ollama",
+          provider: "ollama",
+          source: null,
+          model_display_name: null,
+          project_display_name: "proj-ollama",
+          model_count: 2,
+          requests: 3,
+          input_tokens: 2_000_000,
+          cached_tokens: 1_000_000,
+          output_tokens: 300_000,
+          reasoning_tokens: 50_000,
+          avg_latency_ms: 467,
+        },
+      ],
+      by_project_models: [
+        {
+          project: "agy:proj-ollama",
+          provider: "ollama",
+          source: "proxy",
+          model: "companion/glm-5.3-high",
+          input_tokens: 1_000_000,
+          cached_tokens: 500_000,
+          output_tokens: 200_000,
+          reasoning_tokens: 50_000,
+        },
+        {
+          project: "agy:proj-ollama",
+          provider: "ollama",
+          source: "proxy",
+          model: "deepseek-v4-pro:0813",
+          input_tokens: 1_000_000,
+          cached_tokens: 500_000,
+          output_tokens: 100_000,
+          reasoning_tokens: 0,
+        },
+      ],
+    };
+    const ollamaCosts = estimateUsageSummaryCosts(ollamaUsage);
+    assert.equal(ollamaCosts.hasPricedModels, true);
+    // glm-5.3: 0.5*0.26 + 0.5*1.4 + 0.25*4.4 = 0.13 + 0.70 + 1.10 = 1.93; savings = 0.5*(1.4-0.26) = 0.57
+    // deepseek-v4-pro:0813: 0.5*0.044 + 0.5*1.32 + 0.1*3.96 = 0.022 + 0.66 + 0.396 = 1.078; savings = 0.5*(1.32-0.044) = 0.638
+    assert.ok(Math.abs(ollamaCosts.totalUsd - 3.008) < 1e-12);
+    assert.ok(Math.abs(ollamaCosts.cacheSavingsUsd - 1.208) < 1e-12);
+    assert.ok(Math.abs((ollamaCosts.byProviderKey.get("ollama") ?? 0) - 3.008) < 1e-12);
+    assert.ok(Math.abs((ollamaCosts.byProjectKey.get("agy:proj-ollama") ?? 0) - 3.008) < 1e-12);
+    assert.ok(Math.abs((ollamaCosts.bucketCosts[0]?.totalUsd ?? 0) - 3.008) < 1e-12);
   });
 
   it("formats model labels and provider names/badges accurately", () => {
