@@ -52,7 +52,7 @@ flowchart LR
     Client["Antigravity App"]
     Proxy["Local Loopback Proxy & Sidecar Web UI<br/>127.0.0.1:24141 + Monitor / Usage / Settings"]
     Adapter["ProviderAdapter<br/>Gemini pass-through · Codex Responses translator<br/>(planned: OpenAI-compatible · local Ollama)"]
-    Upstream["Upstream Model APIs<br/>Gemini API · OpenAI Codex · CloudCode"]
+    Upstream["Upstream Model APIs<br/>Gemini API · OpenAI Codex · Ollama Cloud · CloudCode"]
     Usage["Local SQLite usage.db (v2)<br/>Token, cache & latency metrics only"]
 
     Client -->|"Gemini API / Hybrid Mode"| Proxy
