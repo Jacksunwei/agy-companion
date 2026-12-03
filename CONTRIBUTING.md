@@ -51,7 +51,7 @@ python3 -B e2e/run_e2e.py --suite all --workers 4 --binary target/debug/agy-comp
 flowchart LR
     Client["Antigravity App"]
     Proxy["Local Loopback Proxy & Sidecar Web UI<br/>127.0.0.1:24141 + Monitor / Usage / Settings"]
-    Adapter["ProviderAdapter<br/>Gemini pass-through · Codex Responses translator<br/>(planned: Ollama Cloud · OpenAI · Claude)"]
+    Adapter["ProviderAdapter<br/>Gemini pass-through · Codex Responses translator<br/>(planned: OpenAI-compatible · local Ollama)"]
     Upstream["Upstream Model APIs<br/>Gemini API · OpenAI Codex · CloudCode"]
     Usage["Local SQLite usage.db (v2)<br/>Token, cache & latency metrics only"]
 
@@ -77,7 +77,7 @@ flowchart LR
 
 ## Adding a Provider Adapter
 
-Want to add a new backend (Ollama Cloud, OpenAI-compatible endpoints, OpenRouter, or Claude)?
+Want to add a new backend (OpenAI-compatible endpoints, OpenRouter, or local Ollama)?
 
 1. Open a [Provider Adapter proposal](https://github.com/Jacksunwei/agy-companion/issues/new?template=provider_adapter.yml) to align on config and streaming behavior.
 2. Implement [`ProviderAdapter`](crates/companion-providers/src/lib.rs) under `crates/companion-providers/src/`:
