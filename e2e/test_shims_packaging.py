@@ -808,11 +808,11 @@ class TestShimNpmPackaging(E2ETestCase):
         # (b) Empty NODE_PATH -> exit 1 with missing package error.
         r_miss = run_cli(
             [node, str(shim), "--version"],
-            env=env.build_env(extra={"NODE_PATH": ""}),
+            env=env.build_env(extra={"NODE_PATH": "", "AGY_COMPANION_NO_SELF_HEAL": "1"}),
             cwd=env.root,
         )
         self.assertEqual(r_miss.returncode, 1)
-        self.assertIn("Unable to locate prebuilt binary package", r_miss.stderr)
+        self.assertIn("cannot find its platform binary", r_miss.stderr)
 
         # (c) Preload overriding platform/arch -> exit 1 with unsupported platform error & zero JS syntax/runtime errors.
         preload = env.root / "fake_platform.cjs"
