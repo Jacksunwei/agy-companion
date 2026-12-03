@@ -564,6 +564,7 @@ export const DEFAULT_CODEX_CONFIG: RedactedCodexConfig = {
 export const DEFAULT_ENABLED_OLLAMA_MODELS: ReadonlyArray<string> = [
   "kimi-k3.1-pro",
   "glm-5.3",
+  "deepseek-v4.1-flash:1017",
   "gemma4:31b",
 ];
 
@@ -635,7 +636,7 @@ export const CURATED_OLLAMA_MODEL_CATALOG: ReadonlyArray<CuratedModelInfo> = [
     id: "deepseek-v4.1-flash:1017",
     label: "DeepSeek V4.1 Flash",
     displayName: "DeepSeek V4.1 Flash",
-    defaultOn: false,
+    defaultOn: true,
     publisher: "DeepSeek",
     desc: "Fast multimodal reasoning and iterative coding model.",
     meta: "1.05M context \u00b7 Vision \u00b7 Thinking \u00b7 Ollama Cloud",

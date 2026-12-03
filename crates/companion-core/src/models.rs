@@ -447,7 +447,12 @@ pub const DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS: u64 = 65_536;
 pub const FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS: u64 = 32_768;
 
 /// Default enabled Ollama Cloud models injected into Antigravity's model picker.
-pub const DEFAULT_ENABLED_OLLAMA_MODELS: &[&str] = &["kimi-k3.1-pro", "glm-5.3", "gemma4:31b"];
+pub const DEFAULT_ENABLED_OLLAMA_MODELS: &[&str] = &[
+    "kimi-k3.1-pro",
+    "glm-5.3",
+    "deepseek-v4.1-flash:1017",
+    "gemma4:31b",
+];
 
 pub fn default_enabled_ollama_models() -> Vec<String> {
     DEFAULT_ENABLED_OLLAMA_MODELS
@@ -633,7 +638,7 @@ pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
             default: "high",
             allow_disable: true,
         },
-        default_enabled: false,
+        default_enabled: true,
     },
     CuratedOllamaModel {
         id: "glm-5.3-flash",
@@ -1885,19 +1890,26 @@ mod tests {
         assert_eq!(OLLAMA_BACKEND_LABEL, "Ollama");
         assert_eq!(
             DEFAULT_ENABLED_OLLAMA_MODELS,
-            &["kimi-k3.1-pro", "glm-5.3", "gemma4:31b"]
+            &[
+                "kimi-k3.1-pro",
+                "glm-5.3",
+                "deepseek-v4.1-flash:1017",
+                "gemma4:31b"
+            ]
         );
         assert!(DEFAULT_ENABLED_OLLAMA_MODELS.contains(&DEFAULT_OLLAMA_MODEL));
-        let default_enabled_count = CURATED_OLLAMA_MODELS
+        let default_enabled = CURATED_OLLAMA_MODELS
             .iter()
             .filter(|m| m.default_enabled)
-            .count();
-        assert_eq!(default_enabled_count, 3);
+            .map(|m| m.id)
+            .collect::<Vec<_>>();
+        assert_eq!(default_enabled, DEFAULT_ENABLED_OLLAMA_MODELS);
         assert_eq!(
             default_enabled_ollama_models(),
             vec![
                 "kimi-k3.1-pro".to_string(),
                 "glm-5.3".to_string(),
+                "deepseek-v4.1-flash:1017".to_string(),
                 "gemma4:31b".to_string(),
             ]
         );
