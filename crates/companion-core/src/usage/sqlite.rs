@@ -1514,6 +1514,81 @@ impl SqliteUsageSink {
         Ok(updated)
     }
 
+    /// Repairs `root_conversation_id` on the rows of `conversation_id`.
+    ///
+    /// Used when a child's root becomes knowable only after its parent's summary arrives: the
+    /// child's rows were written with a NULL root and are corrected here. Indexed single-
+    /// conversation `UPDATE`, idempotent via `IS NOT`, and scoped so no other conversation's
+    /// rows are ever rewritten. Lazy: returns `Ok(0)` without creating files if `usage_dir` or
+    /// `usage.db` does not exist, or if either id fails sanitization.
+    ///
+    /// `root_conversation_id` may equal `conversation_id`: that is the root of a parentless
+    /// conversation, which is exactly what the read model derives for it.
+    pub fn repair_root_for_conversation(
+        &self,
+        conversation_id: &str,
+        root_conversation_id: &str,
+    ) -> Result<usize, CoreError> {
+        let Some(sanitized_cid) = sanitize_conversation_id(conversation_id) else {
+            return Ok(0);
+        };
+        let Some(sanitized_root) = sanitize_conversation_id(root_conversation_id) else {
+            return Ok(0);
+        };
+        // `root == conversation` is the correct value for a parentless conversation — it is
+        // what the read model derives — so it is written, not rejected.
+
+        let mut conn_guard = self
+            .conn
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        if conn_guard.is_none() {
+            if fs_safe::inspect_existing_dir(&self.usage_dir)?.is_none() {
+                return Ok(0);
+            }
+            if self.validate_sqlite_paths()?.is_none() {
+                return Ok(0);
+            }
+            *conn_guard = Some(self.open_rw_connection()?);
+        }
+
+        let update_res: rusqlite::Result<usize> = {
+            let conn = conn_guard
+                .as_mut()
+                .expect("connection initialized immediately above");
+            (|| {
+                let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
+                let updated = tx.execute(
+                    "UPDATE usage_events SET root_conversation_id = ?1 \
+                     WHERE conversation_id = ?2 AND root_conversation_id IS NOT ?1",
+                    params![sanitized_root, sanitized_cid],
+                )?;
+                tx.commit()?;
+                Ok(updated)
+            })()
+        };
+
+        let updated = match update_res {
+            Ok(n) => n,
+            Err(err) => {
+                if should_invalidate_connection(&err) {
+                    *conn_guard = None;
+                }
+                return Err(self.db_error(err));
+            }
+        };
+
+        if updated > 0
+            && let Err(err) = self.tighten_sqlite_file_permissions(true)
+        {
+            *conn_guard = None;
+            return Err(err);
+        }
+
+        Ok(updated)
+    }
+
     /// Batch-backfills historical `usage_events` rows whose `project` is `NULL` or not yet an
     /// authoritative `agy:<project_id>` key using Antigravity's read-only
     /// `conversation_summaries.db`.
@@ -3975,6 +4050,97 @@ mod tests {
         assert_eq!(
             version, 4,
             "the index must not bump the schema version older builds refuse"
+        );
+    }
+
+    #[test]
+    fn repair_root_for_conversation_fills_null_roots_once_and_only_for_that_conversation() {
+        let tmp = TempDir::new().expect("temp dir");
+        let sink = SqliteUsageSink::new(tmp.path()).expect("sink init");
+
+        // Child written before its parent's summary arrived: parent edge known, root NULL.
+        let mut child = sample_event("2026-11-27T10:00:00Z", "ls:c-child:1:0");
+        child.response_id = Some("resp-root-child".to_string());
+        child.conversation_id = Some("conv_child_1".to_string());
+        child.parent_conversation_id = Some("conv_parent_1".to_string());
+        child.telemetry_source = TelemetrySource::Ls;
+
+        let mut other = sample_event("2026-11-27T10:01:00Z", "ls:c-other:1:0");
+        other.response_id = Some("resp-root-other".to_string());
+        other.conversation_id = Some("conv_other_1".to_string());
+        other.telemetry_source = TelemetrySource::Ls;
+
+        sink.record_batch_checked(&[child, other], None)
+            .expect("seed rows");
+
+        assert_eq!(
+            sink.repair_root_for_conversation("conv_child_1", "conv_parent_1")
+                .expect("repair root"),
+            1
+        );
+
+        let events = sink.read_all_events().expect("read events");
+        let child_row = events
+            .iter()
+            .find(|e| e.request_id == "ls:c-child:1:0")
+            .expect("child row");
+        assert_eq!(
+            child_row.root_conversation_id.as_deref(),
+            Some("conv_parent_1")
+        );
+        assert_eq!(
+            child_row.parent_conversation_id.as_deref(),
+            Some("conv_parent_1"),
+            "the parent edge is a fact and is never rewritten"
+        );
+        let other_row = events
+            .iter()
+            .find(|e| e.request_id == "ls:c-other:1:0")
+            .expect("other row");
+        assert_eq!(
+            other_row.root_conversation_id, None,
+            "a repair is scoped to one conversation"
+        );
+
+        // The `IS NOT` guard: an already-correct root is never rewritten on a later reconcile.
+        assert_eq!(
+            sink.repair_root_for_conversation("conv_child_1", "conv_parent_1")
+                .expect("idempotent repair"),
+            0
+        );
+
+        // `root == conversation` is the root of a parentless conversation and is written, not
+        // rejected: it is exactly what the read model derives for that conversation.
+        let mut parentless = sample_event("2026-11-27T10:02:00Z", "ls:c-root:1:0");
+        parentless.response_id = Some("resp-root-self".to_string());
+        parentless.conversation_id = Some("conv_self_root".to_string());
+        parentless.telemetry_source = TelemetrySource::Ls;
+        sink.record(parentless);
+        assert_eq!(
+            sink.repair_root_for_conversation("conv_self_root", "conv_self_root")
+                .expect("self root is a valid root"),
+            1
+        );
+        assert_eq!(
+            sink.repair_root_for_conversation("conv_self_root", "conv_self_root")
+                .expect("idempotent self root"),
+            0
+        );
+
+        let events = sink.read_all_events().expect("read events");
+        assert_eq!(
+            events
+                .iter()
+                .find(|e| e.request_id == "ls:c-child:1:0")
+                .and_then(|e| e.root_conversation_id.clone()),
+            Some("conv_parent_1".to_string())
+        );
+        assert_eq!(
+            events
+                .iter()
+                .find(|e| e.request_id == "ls:c-root:1:0")
+                .and_then(|e| e.root_conversation_id.clone()),
+            Some("conv_self_root".to_string())
         );
     }
 }
