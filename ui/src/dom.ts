@@ -280,15 +280,6 @@ export interface TooltipPriceRates {
   outputPerM: number;
 }
 
-export interface TooltipModelOptions {
-  /**
-   * Pay-per-token provider whose published rates are what the user is charged
-   * (Ollama Cloud). Flat-fee plans (Google AI Studio, Codex via Antigravity) omit the
-   * rate card — their list price is not the user's cost.
-   */
-  metered?: boolean;
-}
-
 export interface TooltipContent {
   title: string;
   titleTone?: TooltipTitleTone;
@@ -300,7 +291,7 @@ export interface TooltipContent {
 }
 
 export interface TooltipController {
-  show: (anchorBtn: HTMLElement, model: CuratedModelInfo, options?: TooltipModelOptions) => void;
+  show: (anchorBtn: HTMLElement, model: CuratedModelInfo) => void;
   showInfo: (anchorBtn: HTMLElement, content: TooltipContent) => void;
   isOpenInside: (ancestor: HTMLElement) => boolean;
   onHide: (listener: () => void) => () => void;
@@ -441,18 +432,14 @@ export function createTooltipController(container: HTMLElement): TooltipControll
     tip.style.top = `${Math.round(top)}px`;
   };
 
-  const show = (
-    anchorBtn: HTMLElement,
-    model: CuratedModelInfo,
-    options?: TooltipModelOptions,
-  ) => {
+  const show = (anchorBtn: HTMLElement, model: CuratedModelInfo) => {
     showInfo(anchorBtn, {
       title: model.label,
       badge: model.id,
       publisher: model.publisher ?? null,
       desc: model.desc,
       meta: model.meta,
-      price: options?.metered ? getModelListPrice(model.id) : null,
+      price: getModelListPrice(model.id),
     });
   };
 

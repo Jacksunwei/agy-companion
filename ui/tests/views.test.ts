@@ -17,6 +17,7 @@ import {
   createMonitorController,
 } from "../src/monitor.ts";
 import { createSettingsView, formatCodexStatusBadge } from "../src/settings.ts";
+import { getModelListPrice } from "../src/pricing.ts";
 import {
   CURATED_CODEX_MODEL_CATALOG,
   CURATED_MODEL_CATALOG,
@@ -5225,7 +5226,7 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
 
     const kimi = CURATED_OLLAMA_MODEL_CATALOG.find((m) => m.id === "kimi-k3.1-pro");
     assert.ok(kimi);
-    tooltip.show(chip as unknown as HTMLElement, kimi, { metered: true });
+    tooltip.show(chip as unknown as HTMLElement, kimi);
     assert.equal(tipEl.querySelector(".tip-price-cap")?.textContent, "list price");
     assert.equal(tipEl.querySelector(".tip-price-unit")?.textContent, "USD / 1M tok");
     assert.deepEqual(cells(), [
@@ -5238,17 +5239,22 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     // Sub-cent cached rates keep significant digits.
     const mimo = CURATED_OLLAMA_MODEL_CATALOG.find((m) => m.id === "mimo-v2.6-pro");
     assert.ok(mimo);
-    tooltip.show(chip as unknown as HTMLElement, mimo, { metered: true });
+    tooltip.show(chip as unknown as HTMLElement, mimo);
     assert.deepEqual(cells(), [
       ["in", "$0.44"],
       ["cached", "$0.0036"],
       ["out", "$0.87"],
     ]);
 
-    // Flat-fee plans carry a list price in MODEL_LIST_PRICES but must not show a
-    // rate card — the published rate is not what the user is charged.
-    tooltip.show(chip as unknown as HTMLElement, CURATED_MODEL_CATALOG[0]);
-    assert.equal(tipEl.querySelector(".tip-price"), null);
+    // Every provider with a published rate shows the card, not just Ollama.
+    const gemini = CURATED_MODEL_CATALOG[0];
+    assert.ok(getModelListPrice(gemini.id));
+    tooltip.show(chip as unknown as HTMLElement, gemini);
+    assert.deepEqual(cells(), [
+      ["in", "$4.00"],
+      ["cached", "$0.20"],
+      ["out", "$20.00"],
+    ]);
 
     // A model with no list price drops the block entirely (custom base_url endpoints).
     tooltip.show(chip as unknown as HTMLElement, {
