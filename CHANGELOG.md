@@ -4,14 +4,22 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-03
+
 ### Added
 - **Session totals from the local usage log** — Monitor now reports what a conversation actually spent, read from the local usage log: every call in the conversation and in the sub-agents it spawned, over its whole history, with no cap on sub-agents or models.
+- **Latest cache figure beside the session average** — the session card shows the most recent cache-hit percentage next to the average for the whole conversation, so a cache that has only just warmed up is visible immediately.
+- **Missing platform binaries repair themselves** — when an npm install skips the platform package (a partial install, or a registry mirror that did not have it yet), the launcher fetches it once into a temporary directory and carries on. If that also fails, the error now names the version and platform and gives copy-pasteable `npm install` commands.
 
 ### Changed
 - **Two totals, each labelled with its scope** — the top card's foot reads "Main session · est. list price" (or "Sub-agent of …" when you are looking at a sub-agent), and the by-model card carries the whole session's total in its header next to "Overall usage", so the overall figure is visible without scrolling to the bottom of a long model list.
 
 ### Fixed
 - **Session totals no longer shrink** — the numbers used to reset when the sidecar restarted, drop as folds were evicted, and stop counting after 32 sub-agents. They now survive restarts, include every sub-agent, and cannot fall while you are looking at them.
+- **Conversations record their true session** — each call's session root is now stored as the real root, or as unknown, and is corrected when a parent summary arrives late, so work started inside a sub-agent is no longer attributed to the wrong session.
+- **Fresh installs start on onboarding** — a new install shows the setup flow instead of "usage log unavailable".
+- **Quieter Monitor polling** — the panel no longer rebuilds when only timestamps change, so an idle panel stops re-rendering on every poll.
+- **npm releases are never published half-ready** — the release pipeline waits until every platform package can actually be fetched before moving the `latest` tag, so `npx agy-companion@latest` cannot land on a version whose binaries are still uploading.
 
 ## [0.1.8] - 2026-12-02
 
@@ -113,7 +121,8 @@ Initial public release.
 - **Monitor, Usage & Settings panel** — Native side panel showing live context window fill, prompt cache hit rate, session spend, and 7-day usage breakdowns, including automatic tracking for built-in Antigravity models with zero setup.
 - **One-command install & uninstall** — Install via `npx -y agy-companion@latest install` or `uvx --refresh agy-companion install` on macOS, Linux, and Windows, with automatic upgrades and clean uninstall (`uninstall [--purge]`).
 
-[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.8...HEAD
+[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.8...v0.2.0
 [0.1.8]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.5...v0.1.6
