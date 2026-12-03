@@ -1083,10 +1083,101 @@ pub(crate) fn resolve_project_for_cascade(
     None
 }
 
+/// Upper bound on the number of `parent` links walked while resolving a session root. A chain
+/// this deep is indistinguishable from a malformed one, and the walk must stay cheap.
+const MAX_ROOT_WALK_DEPTH: usize = 256;
+
+/// Upper bound on the conversations a single summary arrival may re-repair.
+const MAX_ROOT_REPAIR_FANOUT: usize = 256;
+
+/// Resolves the true root conversation of `cascade_id` from the in-memory summaries map.
+///
+/// Precedence, and nothing else:
+/// 1. `trajectory_metadata.root_conversation_id` — authoritative when the LS states it.
+/// 2. the root of `parent_conversation_id`, walked upward until an ancestor states a root or
+///    has no parent of its own (that ancestor is the top of the chain, hence the root).
+/// 3. `None` — the root is unknown.
+///
+/// `None` is deliberately distinguishable from a wrong answer: a conversation whose parent has
+/// not been ingested yet is *unknown*, never its own parent. Recording `parent` as the root
+/// cannot be corrected later because a wrong root looks exactly like a correct depth-1 root.
+fn resolve_root_conversation(
+    cascade_id: &str,
+    summaries: &HashMap<String, LsTrajectorySummary>,
+) -> Option<String> {
+    let cid = sanitize_conversation_id(cascade_id)?;
+    let meta = summaries
+        .get(&cid)
+        .and_then(|summary| summary.trajectory_metadata.as_ref())?;
+    if let Some(root) = meta
+        .root_conversation_id
+        .as_deref()
+        .and_then(sanitize_conversation_id)
+    {
+        return Some(root);
+    }
+
+    // An absent `parent` field is not evidence that this conversation is its own root: the
+    // summary may simply omit it. Only a stated parent can be walked.
+    let mut current = meta
+        .parent_conversation_id
+        .as_deref()
+        .and_then(sanitize_conversation_id)?;
+
+    let mut visited: HashSet<String> = HashSet::with_capacity(4);
+    visited.insert(cid);
+    for _ in 0..MAX_ROOT_WALK_DEPTH {
+        if !visited.insert(current.clone()) {
+            // `parent` cycle: the chain never reaches a root, so the root is unknown.
+            return None;
+        }
+        let Some(ancestor_meta) = summaries
+            .get(&current)
+            .and_then(|summary| summary.trajectory_metadata.as_ref())
+        else {
+            // Parent not ingested yet: the root is unknown until its summary arrives.
+            return None;
+        };
+        if let Some(root) = ancestor_meta
+            .root_conversation_id
+            .as_deref()
+            .and_then(sanitize_conversation_id)
+        {
+            return Some(root);
+        }
+        match ancestor_meta
+            .parent_conversation_id
+            .as_deref()
+            .and_then(sanitize_conversation_id)
+        {
+            Some(parent) => current = parent,
+            None => return Some(current),
+        }
+    }
+    None
+}
+
+/// Memoizing wrapper around [`resolve_root_conversation`]: `ls_collector` resolves a root per
+/// ingested batch, so a repeated walk over the same few hundred summaries is worth caching.
+/// Callers MUST drop the cache whenever a summary is inserted or removed.
+fn resolve_root_conversation_cached(
+    cascade_id: &str,
+    summaries: &HashMap<String, LsTrajectorySummary>,
+    cache: &mut HashMap<String, Option<String>>,
+) -> Option<String> {
+    if let Some(cached) = cache.get(cascade_id) {
+        return cached.clone();
+    }
+    let resolved = resolve_root_conversation(cascade_id, summaries);
+    cache.insert(cascade_id.to_string(), resolved.clone());
+    resolved
+}
+
 struct StepCallContext<'a> {
     cascade_id: &'a str,
     summary: Option<&'a LsTrajectorySummary>,
     project: Option<&'a str>,
+    root_conversation_id: Option<&'a str>,
     step_index: u32,
     catalog: &'a ModelCatalog,
     fallback_now: DateTime<Utc>,
@@ -1161,12 +1252,8 @@ fn build_normalized_call(
         .and_then(|s| s.trajectory_metadata.as_ref())
         .and_then(|m| m.parent_conversation_id.as_deref())
         .and_then(sanitize_conversation_id);
-    let root_conversation_id = ctx
-        .summary
-        .and_then(|s| s.trajectory_metadata.as_ref())
-        .and_then(|m| m.root_conversation_id.as_deref())
-        .and_then(sanitize_conversation_id)
-        .or_else(|| parent_conversation_id.clone());
+    // Resolved once per batch by the caller: never the direct parent, NULL when unknown.
+    let root_conversation_id = ctx.root_conversation_id.map(str::to_string);
 
     let step_instance_key = created_dt
         .or(finished_dt)
@@ -1215,10 +1302,12 @@ fn build_normalized_call(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn extract_step_calls(
     cascade_id: &str,
     summary: Option<&LsTrajectorySummary>,
     project: Option<&str>,
+    root_conversation_id: Option<&str>,
     step_index: u32,
     meta: &LsStepMetadata,
     catalog: &ModelCatalog,
@@ -1228,6 +1317,7 @@ fn extract_step_calls(
         cascade_id,
         summary,
         project,
+        root_conversation_id,
         step_index,
         catalog,
         fallback_now,
@@ -1271,10 +1361,16 @@ pub fn process_steps_slice(
     fallback_now: DateTime<Utc>,
 ) -> ProcessedStepsBatch {
     let own_project = summary.and_then(resolve_project_from_summary);
+    // Without the collector's summaries map the only authoritative root is the stated one.
+    let root_conversation_id = summary
+        .and_then(|s| s.trajectory_metadata.as_ref())
+        .and_then(|m| m.root_conversation_id.as_deref())
+        .and_then(sanitize_conversation_id);
     process_steps_slice_with_project(
         cascade_id,
         summary,
         own_project.as_deref(),
+        root_conversation_id.as_deref(),
         step_offset,
         steps,
         catalog,
@@ -1288,6 +1384,7 @@ fn process_steps_slice_with_project(
     cascade_id: &str,
     summary: Option<&LsTrajectorySummary>,
     project: Option<&str>,
+    root_conversation_id: Option<&str>,
     step_offset: u32,
     steps: &[LsTrajectoryStep],
     catalog: &ModelCatalog,
@@ -1354,6 +1451,7 @@ fn process_steps_slice_with_project(
             cascade_id,
             summary,
             project,
+            root_conversation_id,
             abs_idx,
             meta,
             catalog,
@@ -1667,6 +1765,11 @@ struct CollectorState {
     monitor_cache: HashMap<String, CascadeFoldState>,
     backfilled_projects: HashMap<String, String>,
     pending_project_backfills: Vec<(String, String)>,
+    /// Memoized [`resolve_root_conversation`] results; dropped whenever a summary changes.
+    resolved_roots: HashMap<String, Option<String>>,
+    /// Root already persisted for a conversation, so a re-delivered summary queues nothing.
+    repaired_roots: HashMap<String, String>,
+    pending_root_repairs: Vec<(String, String)>,
     repo_roots_by_computed_name: HashMap<String, String>,
 }
 
@@ -1707,6 +1810,9 @@ impl CollectorState {
             monitor_cache: HashMap::new(),
             backfilled_projects: HashMap::new(),
             pending_project_backfills: Vec::new(),
+            resolved_roots: HashMap::new(),
+            repaired_roots: HashMap::new(),
+            pending_root_repairs: Vec::new(),
             repo_roots_by_computed_name: HashMap::new(),
         }
     }
@@ -1792,10 +1898,56 @@ impl CollectorState {
         self.last_gen_meta_lookup.retain(|(c, _), _| c != cid);
         self.monitor_cache.remove(cid);
         self.backfilled_projects.remove(cid);
+        self.repaired_roots.remove(cid);
         self.children_by_root.remove(cid);
         for children in self.children_by_root.values_mut() {
             children.remove(cid);
         }
+        // A removed summary can turn any memoized root into a stale answer.
+        self.resolved_roots.clear();
+    }
+
+    /// Resolves `cid`'s true session root, memoized until the next summary change.
+    fn resolve_root(&mut self, cid: &str) -> Option<String> {
+        resolve_root_conversation_cached(cid, &self.summaries, &mut self.resolved_roots)
+    }
+
+    /// Queues an `UPDATE` for every conversation in `seeds` (and their in-memory descendants)
+    /// whose persisted root is not the one the current summaries imply.
+    ///
+    /// This is what makes out-of-order ingestion harmless: a child ingested before its parent
+    /// is written with a NULL root, and the parent's arrival repairs it. Nothing here scans
+    /// the database — the repair is the same single-conversation indexed `UPDATE` the project
+    /// backfill uses. Only conversations touched by a live delta are queued, so no historical
+    /// row is rewritten at boot.
+    fn queue_root_repairs(&mut self, seeds: &[String]) {
+        let mut queue: VecDeque<String> = seeds.iter().cloned().collect();
+        let mut visited: HashSet<String> = HashSet::with_capacity(seeds.len());
+        while let Some(cid) = queue.pop_front() {
+            if !visited.insert(cid.clone()) {
+                continue;
+            }
+            if visited.len() > MAX_ROOT_REPAIR_FANOUT {
+                break;
+            }
+            if let Some(root) = self.resolve_root(&cid)
+                && self.repaired_roots.get(&cid) != Some(&root)
+            {
+                self.repaired_roots.insert(cid.clone(), root.clone());
+                self.pending_root_repairs.push((cid.clone(), root));
+            }
+            if let Some(children) = self.children_by_root.get(&cid) {
+                for child in children {
+                    if !visited.contains(child) {
+                        queue.push_back(child.clone());
+                    }
+                }
+            }
+        }
+    }
+
+    fn take_pending_root_repairs(&mut self) -> Vec<(String, String)> {
+        std::mem::take(&mut self.pending_root_repairs)
     }
 
     fn queue_project_backfills_for_ids(&mut self, touched_ids: &[String]) {
@@ -1853,6 +2005,8 @@ impl CollectorState {
 
     /// Seeds initial snapshot frame into `boot_baselines` with ZERO `GetCascadeTrajectorySteps` calls.
     fn apply_boot_snapshot_frame(&mut self, delta: LsSummaryDelta) {
+        // Summaries are about to change: every memoized root may be stale.
+        self.resolved_roots.clear();
         for deleted in delta.deletes {
             self.remove_cascade(&deleted);
         }
@@ -1883,6 +2037,8 @@ impl CollectorState {
         grace_secs: i64,
         from_fallback_poll: bool,
     ) -> usize {
+        // Summaries are about to change: every memoized root may be stale.
+        self.resolved_roots.clear();
         for deleted in delta.deletes {
             self.remove_cascade(&deleted);
         }
@@ -1979,6 +2135,8 @@ impl CollectorState {
         }
 
         self.queue_project_backfills_for_ids(&touched_ids);
+        // A summary that just arrived may be the parent an earlier child was missing.
+        self.queue_root_repairs(&touched_ids);
         enqueued
     }
 
@@ -2656,10 +2814,12 @@ async fn hydrate_cascade_for_monitor(
                 &guard.summaries,
                 &guard.repo_roots_by_computed_name,
             );
+            let resolved_root = guard.resolve_root(cascade_id);
             process_steps_slice_with_project(
                 cascade_id,
                 summary_opt.as_ref(),
                 resolved_project.as_deref(),
+                resolved_root.as_deref(),
                 start_offset,
                 &steps,
                 &guard.catalog,
@@ -2681,9 +2841,17 @@ async fn hydrate_cascade_for_monitor(
             if refreshed || learned_any {
                 let mut guard = inner.state.lock().await;
                 guard.catalog.sync_from_upstream();
-                batch = process_steps_slice(
+                let resolved_project = resolve_project_for_cascade(
+                    cascade_id,
+                    &guard.summaries,
+                    &guard.repo_roots_by_computed_name,
+                );
+                let resolved_root = guard.resolve_root(cascade_id);
+                batch = process_steps_slice_with_project(
                     cascade_id,
                     summary_opt.as_ref(),
+                    resolved_project.as_deref(),
+                    resolved_root.as_deref(),
                     start_offset,
                     &steps,
                     &guard.catalog,
@@ -2921,10 +3089,12 @@ async fn ingest_dirty_cascade(
             &guard.summaries,
             &guard.repo_roots_by_computed_name,
         );
+        let resolved_root = guard.resolve_root(&cascade_id);
         process_steps_slice_with_project(
             &cascade_id,
             summary_opt.as_ref(),
             resolved_project.as_deref(),
+            resolved_root.as_deref(),
             dirty.start_offset,
             &steps,
             &guard.catalog,
@@ -2950,10 +3120,12 @@ async fn ingest_dirty_cascade(
                 &guard.summaries,
                 &guard.repo_roots_by_computed_name,
             );
+            let resolved_root = guard.resolve_root(&cascade_id);
             batch = process_steps_slice_with_project(
                 &cascade_id,
                 summary_opt.as_ref(),
                 resolved_project.as_deref(),
+                resolved_root.as_deref(),
                 dirty.start_offset,
                 &steps,
                 &guard.catalog,
@@ -3064,6 +3236,24 @@ fn spawn_project_backfills(inner: &Arc<LsCollectorInner>, items: Vec<(String, St
                     cascade_id = %cid,
                     error = %err,
                     "failed to backfill project for conversation"
+                );
+            }
+        }
+    });
+}
+
+fn spawn_root_repairs(inner: &Arc<LsCollectorInner>, items: Vec<(String, String)>) {
+    if items.is_empty() {
+        return;
+    }
+    let sink = Arc::clone(&inner.sqlite_sink);
+    tokio::task::spawn_blocking(move || {
+        for (cid, root) in items {
+            if let Err(err) = sink.repair_root_for_conversation(&cid, &root) {
+                tracing::debug!(
+                    cascade_id = %cid,
+                    error = %err,
+                    "failed to repair session root for conversation"
                 );
             }
         }
@@ -3222,12 +3412,16 @@ async fn run_summary_stream(
                 frame = tokio::time::timeout(wait, stream.next_delta()) => {
                     match frame {
                         Ok(Ok(Some(delta))) => {
-                            let backfills = {
+                            let (backfills, root_repairs) = {
                                 let mut guard = inner.state.lock().await;
                                 guard.apply_boot_snapshot_frame(delta);
-                                guard.take_pending_project_backfills()
+                                (
+                                    guard.take_pending_project_backfills(),
+                                    guard.take_pending_root_repairs(),
+                                )
                             };
                             spawn_project_backfills(inner, backfills);
+                            spawn_root_repairs(inner, root_repairs);
                         }
                         Ok(Ok(None)) => {
                             inner.state.lock().await.boot_settled = true;
@@ -3261,17 +3455,21 @@ async fn run_summary_stream(
             frame = stream.next_delta() => {
                 match frame {
                     Ok(Some(delta)) => {
-                        let (enqueued, backfills) = {
+                        let (enqueued, backfills, root_repairs) = {
                             let mut guard = inner.state.lock().await;
                             let enqueued = guard.apply_live_delta(
                                 delta,
                                 inner.config.boot_new_cascade_grace_secs,
                                 false,
                             );
-                            let backfills = guard.take_pending_project_backfills();
-                            (enqueued, backfills)
+                            (
+                                enqueued,
+                                guard.take_pending_project_backfills(),
+                                guard.take_pending_root_repairs(),
+                            )
                         };
                         spawn_project_backfills(inner, backfills);
+                        spawn_root_repairs(inner, root_repairs);
                         if enqueued > 0 {
                             inner.dirty_notify.notify_one();
                         }
@@ -3328,7 +3526,7 @@ async fn run_fallback_poll_cycle(
                     updates: summaries,
                     deletes: Vec::new(),
                 };
-                let backfills = {
+                let (backfills, root_repairs) = {
                     let mut guard = inner.state.lock().await;
                     if !guard.boot_settled {
                         guard.apply_boot_snapshot_frame(delta);
@@ -3343,9 +3541,13 @@ async fn run_fallback_poll_cycle(
                             inner.dirty_notify.notify_one();
                         }
                     }
-                    guard.take_pending_project_backfills()
+                    (
+                        guard.take_pending_project_backfills(),
+                        guard.take_pending_root_repairs(),
+                    )
                 };
                 spawn_project_backfills(inner, backfills);
+                spawn_root_repairs(inner, root_repairs);
             }
             Err(err) => {
                 let is_unauth = matches!(err, LsError::Unauthenticated { .. });
@@ -8378,5 +8580,281 @@ mod tests {
         let all = sink.read_all_events().expect("read all");
         assert_eq!(all.len(), 1);
         assert_eq!(all[0].project.as_deref(), Some("/workspace/acme-web"));
+    }
+
+    fn root_test_summary(parent: Option<&str>, root: Option<&str>) -> LsTrajectorySummary {
+        LsTrajectorySummary {
+            trajectory_id: Some("traj-root-test".to_string()),
+            step_count: 1,
+            trajectory_metadata: Some(LsTrajectoryMetadata {
+                parent_conversation_id: parent.map(str::to_string),
+                root_conversation_id: root.map(str::to_string),
+                nesting_depth: i32::from(parent.is_some()),
+                project_id: None,
+            }),
+            ..Default::default()
+        }
+    }
+
+    fn live_delta(entries: Vec<(&str, LsTrajectorySummary)>) -> LsSummaryDelta {
+        LsSummaryDelta {
+            updates: entries
+                .into_iter()
+                .map(|(cid, summary)| (cid.to_string(), summary))
+                .collect(),
+            deletes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn resolve_root_is_unknown_until_the_parent_summary_arrives() {
+        let mut summaries = HashMap::new();
+        summaries.insert(
+            "conv-child-1".to_string(),
+            root_test_summary(Some("conv-parent-1"), None),
+        );
+
+        // The parent is not ingested yet: NULL, and specifically not `parent`.
+        assert_eq!(resolve_root_conversation("conv-child-1", &summaries), None);
+
+        summaries.insert("conv-parent-1".to_string(), root_test_summary(None, None));
+        assert_eq!(
+            resolve_root_conversation("conv-child-1", &summaries),
+            Some("conv-parent-1".to_string())
+        );
+    }
+
+    #[test]
+    fn live_delta_repairs_rows_written_before_the_parent_summary_arrived() {
+        let mut state = CollectorState::new(Utc::now(), Vec::new(), Vec::new(), None);
+        state.boot_settled = true;
+
+        state.apply_live_delta(
+            live_delta(vec![(
+                "conv-child-1",
+                root_test_summary(Some("conv-parent-1"), None),
+            )]),
+            0,
+            false,
+        );
+        assert!(
+            state.take_pending_root_repairs().is_empty(),
+            "an unknown parent must leave the root NULL, never `parent`"
+        );
+
+        // The parent's summary arrives late: the child's rows are repaired, not rescanned.
+        state.apply_live_delta(
+            live_delta(vec![("conv-parent-1", root_test_summary(None, None))]),
+            0,
+            false,
+        );
+        assert_eq!(
+            state.take_pending_root_repairs(),
+            vec![("conv-child-1".to_string(), "conv-parent-1".to_string())]
+        );
+
+        // Re-delivering the same summaries queues nothing: the repair already landed.
+        state.apply_live_delta(
+            live_delta(vec![("conv-parent-1", root_test_summary(None, None))]),
+            0,
+            false,
+        );
+        assert!(state.take_pending_root_repairs().is_empty());
+    }
+
+    #[test]
+    fn live_delta_repairs_descendants_ingested_before_the_grandparent_arrived() {
+        let mut state = CollectorState::new(Utc::now(), Vec::new(), Vec::new(), None);
+        state.boot_settled = true;
+
+        state.apply_live_delta(
+            live_delta(vec![
+                (
+                    "conv-grandchild",
+                    root_test_summary(Some("conv-child"), None),
+                ),
+                ("conv-child", root_test_summary(Some("conv-root"), None)),
+            ]),
+            0,
+            false,
+        );
+        assert!(state.take_pending_root_repairs().is_empty());
+
+        state.apply_live_delta(
+            live_delta(vec![("conv-root", root_test_summary(None, None))]),
+            0,
+            false,
+        );
+        let mut repairs = state.take_pending_root_repairs();
+        repairs.sort();
+        assert_eq!(
+            repairs,
+            vec![
+                ("conv-child".to_string(), "conv-root".to_string()),
+                ("conv-grandchild".to_string(), "conv-root".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn resolve_root_walks_to_the_true_root_not_the_direct_parent() {
+        let mut summaries = HashMap::new();
+        summaries.insert(
+            "conv-grandchild".to_string(),
+            root_test_summary(Some("conv-child"), None),
+        );
+        summaries.insert(
+            "conv-child".to_string(),
+            root_test_summary(Some("conv-root"), None),
+        );
+        summaries.insert("conv-root".to_string(), root_test_summary(None, None));
+
+        assert_eq!(
+            resolve_root_conversation("conv-grandchild", &summaries),
+            Some("conv-root".to_string())
+        );
+    }
+
+    #[test]
+    fn resolve_root_terminates_on_parent_cycles() {
+        let mut summaries = HashMap::new();
+        summaries.insert(
+            "conv-cycle-a".to_string(),
+            root_test_summary(Some("conv-cycle-b"), None),
+        );
+        summaries.insert(
+            "conv-cycle-b".to_string(),
+            root_test_summary(Some("conv-cycle-a"), None),
+        );
+        assert_eq!(resolve_root_conversation("conv-cycle-a", &summaries), None);
+        assert_eq!(resolve_root_conversation("conv-cycle-b", &summaries), None);
+
+        let mut self_parent = HashMap::new();
+        self_parent.insert(
+            "conv-self-par".to_string(),
+            root_test_summary(Some("conv-self-par"), None),
+        );
+        assert_eq!(
+            resolve_root_conversation("conv-self-par", &self_parent),
+            None
+        );
+    }
+
+    #[test]
+    fn resolve_root_prefers_a_stated_root_over_the_walk() {
+        let mut summaries = HashMap::new();
+        summaries.insert(
+            "conv-sub".to_string(),
+            root_test_summary(Some("conv-parent-1"), Some("conv-elsewhere")),
+        );
+        summaries.insert(
+            "conv-parent-1".to_string(),
+            root_test_summary(Some("conv-root-1"), None),
+        );
+        summaries.insert("conv-root-1".to_string(), root_test_summary(None, None));
+
+        assert_eq!(
+            resolve_root_conversation("conv-sub", &summaries),
+            Some("conv-elsewhere".to_string())
+        );
+
+        // A stated root on an intermediate ancestor also ends the walk.
+        let mut ancestor_root = HashMap::new();
+        ancestor_root.insert(
+            "conv-leaf".to_string(),
+            root_test_summary(Some("conv-mid"), None),
+        );
+        ancestor_root.insert(
+            "conv-mid".to_string(),
+            root_test_summary(Some("conv-root-1"), Some("conv-stated")),
+        );
+        ancestor_root.insert("conv-root-1".to_string(), root_test_summary(None, None));
+        assert_eq!(
+            resolve_root_conversation("conv-leaf", &ancestor_root),
+            Some("conv-stated".to_string())
+        );
+    }
+
+    #[test]
+    fn resolve_root_treats_an_absent_parent_as_unknown_not_self() {
+        let mut summaries = HashMap::new();
+        summaries.insert("conv-orphan".to_string(), root_test_summary(None, None));
+
+        // An omitted `parent` is not a statement that this conversation is parentless.
+        assert_eq!(resolve_root_conversation("conv-orphan", &summaries), None);
+        assert_eq!(resolve_root_conversation("conv-missing", &summaries), None);
+    }
+
+    #[test]
+    fn recorded_root_is_the_resolved_root_never_the_direct_parent() {
+        let catalog = make_catalog();
+        let step = make_planner_step(
+            "CORTEX_STEP_STATUS_DONE",
+            "MODEL_PLACEHOLDER_M335",
+            Some(LsModelUsage {
+                model: Some("MODEL_PLACEHOLDER_M335".to_string()),
+                input_tokens: 10,
+                output_tokens: 5,
+                response_output_tokens: 5,
+                response_id: Some("resp-root-write".to_string()),
+                ..Default::default()
+            }),
+            Vec::new(),
+            "2026-11-27T10:00:00Z",
+            None,
+            Some("2026-11-27T10:00:01Z"),
+            None,
+        );
+        let child_summary = root_test_summary(Some("conv-parent-1"), None);
+
+        let without_chain = process_steps_slice(
+            "conv-child-1",
+            Some(&child_summary),
+            0,
+            std::slice::from_ref(&step),
+            &catalog,
+            None,
+            Utc::now(),
+        );
+        let NormalizedStepEntry::Planner { calls, .. } = &without_chain.entries[0] else {
+            panic!("expected planner entry");
+        };
+        assert_eq!(
+            calls[0].event.root_conversation_id, None,
+            "with no summaries map the omitted root stays NULL"
+        );
+        assert_eq!(
+            calls[0].event.parent_conversation_id.as_deref(),
+            Some("conv-parent-1"),
+            "the parent edge is still recorded as a fact"
+        );
+
+        let mut summaries = HashMap::new();
+        summaries.insert("conv-child-1".to_string(), child_summary.clone());
+        summaries.insert(
+            "conv-parent-1".to_string(),
+            root_test_summary(Some("conv-root-1"), None),
+        );
+        summaries.insert("conv-root-1".to_string(), root_test_summary(None, None));
+        let resolved_root = resolve_root_conversation("conv-child-1", &summaries);
+
+        let with_chain = process_steps_slice_with_project(
+            "conv-child-1",
+            Some(&child_summary),
+            None,
+            resolved_root.as_deref(),
+            0,
+            std::slice::from_ref(&step),
+            &catalog,
+            None,
+            Utc::now(),
+        );
+        let NormalizedStepEntry::Planner { calls, .. } = &with_chain.entries[0] else {
+            panic!("expected planner entry");
+        };
+        assert_eq!(
+            calls[0].event.root_conversation_id.as_deref(),
+            Some("conv-root-1")
+        );
     }
 }
