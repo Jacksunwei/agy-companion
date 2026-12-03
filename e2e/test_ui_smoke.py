@@ -1366,6 +1366,108 @@ class TestUiSmoke(E2ETestCase):
                     self.assertEqual(adv["checked"], "true", ctx)
                     self.assertEqual(adv["disabled"], False, ctx)
 
+            # 4. #version-popover minor-version "What's New" layout, viewport clamping, and WCAG contrast
+            session.set_snapshot(idle_snap)
+            session.wait_for(
+                "document.querySelector('button.hdr-ver')?.textContent?.trim() === '0.1.3-dev.8'",
+                timeout=5.0,
+            )
+            ver_pt = session.eval_app(
+                """(() => {
+                  const btn = document.querySelector('button.hdr-ver');
+                  const r = btn.getBoundingClientRect();
+                  return { cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+                })()"""
+            )
+            session.click_point(ver_pt["cx"], ver_pt["cy"])
+            session.wait_for(
+                """(() => {
+                  const pop = document.getElementById('version-popover');
+                  return Boolean(pop && pop.matches(':popover-open') && getComputedStyle(pop).display === 'flex');
+                })()""",
+                timeout=3.0,
+            )
+            for width, height in ((360, 720), (460, 760)):
+                session.set_viewport(width, height)
+                for theme in ("dark", "light"):
+                    session.set_theme(theme)
+                    session._flush_frames()
+                    wn = session.eval_app(
+                        f"""(() => {{
+                          {_OPAQUE_BG_HELPER_JS}
+                          const compositeBg = (el) => {{
+                            const base = opaqueBg(el.parentElement || el);
+                            const own = getComputedStyle(el).backgroundColor;
+                            const cv = document.createElement('canvas');
+                            cv.width = 1;
+                            cv.height = 1;
+                            const cx = cv.getContext('2d');
+                            cx.fillStyle = base;
+                            cx.fillRect(0, 0, 1, 1);
+                            cx.fillStyle = own;
+                            cx.fillRect(0, 0, 1, 1);
+                            const d = cx.getImageData(0, 0, 1, 1).data;
+                            return `rgb(${{d[0]}}, ${{d[1]}}, ${{d[2]}})`;
+                          }};
+                          const docEl = document.documentElement;
+                          const pop = document.getElementById('version-popover');
+                          const r = pop.getBoundingClientRect();
+                          const pill = pop.querySelector('.whats-new-diff-pill');
+                          const title = pop.querySelector('.whats-new-title');
+                          const groupHdrs = [...pop.querySelectorAll('.whats-new-group-hdr')];
+                          return {{
+                            open: pop.matches(':popover-open'),
+                            display: getComputedStyle(pop).display,
+                            left: r.left,
+                            right: r.right,
+                            bottom: r.bottom,
+                            viewportWidth: window.innerWidth,
+                            viewportHeight: window.innerHeight,
+                            docOverflow: docEl.scrollWidth - docEl.clientWidth,
+                            titleText: title ? (title.textContent || '').trim() : '',
+                            pillText: pill ? (pill.textContent || '').trim() : '',
+                            pillFg: pill ? getComputedStyle(pill).color : null,
+                            pillBg: pill ? compositeBg(pill) : null,
+                            groups: groupHdrs.map((hdr) => ({{
+                              text: (hdr.textContent || '').trim(),
+                              fg: getComputedStyle(hdr).color,
+                              bg: compositeBg(hdr),
+                            }})),
+                            itemCount: pop.querySelectorAll('.whats-new-item').length,
+                          }};
+                        }})()"""
+                    )
+                    ctx = f"version-popover viewport={width}x{height} theme={theme}"
+                    self.assertTrue(wn["open"], ctx)
+                    self.assertEqual(wn["display"], "flex", ctx)
+                    self.assertGreaterEqual(wn["left"], 10.0 - 0.5, f"left clamped ({ctx}): {wn}")
+                    self.assertLessEqual(wn["right"], wn["viewportWidth"] - 10.0 + 0.5, f"right clamped ({ctx}): {wn}")
+                    self.assertLessEqual(wn["bottom"], wn["viewportHeight"] - 40.0 + 0.5, f"bottom clamped ({ctx}): {wn}")
+                    self.assertLessEqual(wn["docOverflow"], 1, f"docOverflow ({ctx})")
+                    self.assertEqual(wn["titleText"], "Highlights in 0.1 (dev)", ctx)
+                    self.assertEqual(wn["pillText"], "0.1.0 \u2192 0.1.3", ctx)
+                    self.assertEqual(wn["itemCount"], 4, ctx)
+                    self.assertEqual([g["text"] for g in wn["groups"]], ["New", "Improved"], ctx)
+                    pill_ratio = wcag_contrast_ratio(
+                        parse_css_rgb(wn["pillFg"]), parse_css_rgb(wn["pillBg"])
+                    )
+                    self.assertGreaterEqual(pill_ratio, 4.5, f"diff-pill contrast ({ctx}): {pill_ratio:.2f}")
+                    for grp in wn["groups"]:
+                        grp_ratio = wcag_contrast_ratio(
+                            parse_css_rgb(grp["fg"]), parse_css_rgb(grp["bg"])
+                        )
+                        self.assertGreaterEqual(grp_ratio, 4.5, f"group-hdr {grp['text']!r} contrast ({ctx}): {grp_ratio:.2f}")
+
+            session.eval_app("document.querySelector('button.hdr-ver').focus()")
+            session.press_key("Escape")
+            session.wait_for(
+                """(() => {
+                  const pop = document.getElementById('version-popover');
+                  return Boolean(pop && !pop.matches(':popover-open') && getComputedStyle(pop).display === 'none');
+                })()""",
+                timeout=3.0,
+            )
+
             session.assert_no_console_errors()
 
     def test_ui_smoke_single_usage_limit_full_width_and_two_tile_grid(self) -> None:

@@ -1,0 +1,29 @@
+[
+  {
+    "minor": "0.1",
+    "prevLabel": "0.1.0",
+    "compareUrl": "https://github.com/Jacksunwei/agy-companion/compare/v0.1.0...v0.1.8",
+    "highlights": [
+      {
+        "kind": "new",
+        "title": "Ollama Cloud & usage limits",
+        "detail": "Curated Ollama models, thinking effort controls, and live allowance/credit bars in Settings."
+      },
+      {
+        "kind": "new",
+        "title": "Antigravity & Codex quotas",
+        "detail": "5-hour and weekly headroom tiles with warning/danger thresholds and reset tooltips."
+      },
+      {
+        "kind": "improved",
+        "title": "Usage & session tracking",
+        "detail": "From global-only totals → to per-project spend, lifetime log totals, and sub-agent splits."
+      },
+      {
+        "kind": "improved",
+        "title": "Updates & reliability",
+        "detail": "From manual CLI updates → to one-click upgrades, sleep-resilient checks, and built-in tracking."
+      }
+    ]
+  }
+]

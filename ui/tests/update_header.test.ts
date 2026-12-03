@@ -24,6 +24,12 @@ import {
   formatRelativeAge,
   type UpdateHeaderOptions,
 } from "../src/update_header.ts";
+import {
+  WHATS_NEW_ENTRIES,
+  WHATS_NEW_RELEASES_URL,
+  resolveWhatsNew,
+  type WhatsNewEntry,
+} from "../src/whats_new.ts";
 import { FakeElement, FakeEvent, installFakeDom, type FakeDomEnv } from "./fake_dom.ts";
 
 function loadFixture<T>(name: string): T {
@@ -223,6 +229,7 @@ describe("createUpdateHeaderController morphing action pill & honest popovers", 
     let checkCalls = 0;
     let upgradeCalls = 0;
     let reloadCalls = 0;
+    const externalUrls: Array<{ url: string; displayUrl: string }> = [];
     const toasts: string[] = [];
 
     const ctrl = createUpdateHeaderController(
@@ -237,6 +244,9 @@ describe("createUpdateHeaderController morphing action pill & honest popovers", 
         },
         onReloadPanel: () => {
           reloadCalls += 1;
+        },
+        onOpenExternalUrl: (url, displayUrl) => {
+          externalUrls.push({ url, displayUrl });
         },
         onToast: (msg) => {
           toasts.push(msg);
@@ -256,6 +266,7 @@ describe("createUpdateHeaderController morphing action pill & honest popovers", 
       get reloadCalls() {
         return reloadCalls;
       },
+      externalUrls,
       toasts,
     };
   }
@@ -1277,5 +1288,241 @@ describe("footer version-skew suppression during upgrading/upgraded", () => {
     assert.doesNotMatch(footer.popover.textContent ?? "", /Reopen needed/);
 
     footer.destroy();
+  });
+});
+
+describe("resolveWhatsNew minor-version comparison and #version-popover rendering", () => {
+  let env: FakeDomEnv;
+
+  beforeEach(() => {
+    env = installFakeDom();
+  });
+
+  afterEach(() => {
+    env.teardown();
+  });
+
+  it("resolves curated 0.1 highlights, explicit prevLabel cross-minor/major comparisons, -dev.N fallbacks, and invalid/unknown finals", () => {
+    const dev019 = resolveWhatsNew("0.1.9-dev.5");
+    assert.ok(dev019 !== null);
+    assert.equal(dev019.minor, "0.1");
+    assert.equal(dev019.isDev, true);
+    assert.equal(dev019.heading, "Highlights in 0.1 (dev)");
+    assert.equal(dev019.diffLabel, "0.1.0 \u2192 0.1.9");
+    assert.equal(dev019.emptyNote, null);
+    assert.equal(dev019.highlights.length, 4);
+    assert.equal(
+      dev019.compareUrl,
+      "https://github.com/Jacksunwei/agy-companion/compare/v0.1.0...v0.1.8",
+    );
+    assert.equal(
+      dev019.compareDisplayUrl,
+      "github.com/Jacksunwei/agy-companion/compare/v0.1.0...v0.1.8",
+    );
+
+    const final018 = resolveWhatsNew("0.1.8");
+    assert.ok(final018 !== null);
+    assert.equal(final018.isDev, false);
+    assert.equal(final018.heading, "Highlights in 0.1");
+    assert.equal(final018.diffLabel, "0.1.0 \u2192 0.1.8");
+
+    const launch010 = resolveWhatsNew("0.1.0");
+    assert.ok(launch010 !== null);
+    assert.equal(launch010.heading, "Highlights in 0.1");
+    assert.equal(launch010.diffLabel, "Launch");
+
+    const customEntries: ReadonlyArray<WhatsNewEntry> = [
+      ...WHATS_NEW_ENTRIES,
+      {
+        minor: "0.2",
+        prevLabel: "0.1",
+        compareUrl: "https://github.com/Jacksunwei/agy-companion/compare/v0.1.8...v0.2.0",
+        highlights: [
+          {
+            kind: "new",
+            title: "Feature A",
+            detail: "Ships in 0.2.",
+          },
+        ],
+      },
+      {
+        minor: "1.0",
+        prevLabel: "0.2",
+        compareUrl: "https://github.com/Jacksunwei/agy-companion/compare/v0.2.0...v1.0.0",
+        highlights: [
+          {
+            kind: "improved",
+            title: "Major polish",
+            detail: "From beta \u2192 to GA.",
+          },
+        ],
+      },
+    ];
+
+    const v020 = resolveWhatsNew("0.2.0", customEntries);
+    assert.ok(v020 !== null);
+    assert.equal(v020.heading, "What's new in 0.2");
+    assert.equal(v020.diffLabel, "0.1 \u2192 0.2");
+
+    const v021 = resolveWhatsNew("0.2.1", customEntries);
+    assert.ok(v021 !== null);
+    assert.equal(v021.heading, "What's new in 0.2");
+    assert.equal(v021.diffLabel, "0.1 \u2192 0.2");
+
+    const v020Dev = resolveWhatsNew("0.2.0-dev.0", customEntries);
+    assert.ok(v020Dev !== null);
+    assert.equal(v020Dev.heading, "What's new in 0.2 (dev)");
+    assert.equal(v020Dev.diffLabel, "0.1 \u2192 0.2");
+
+    const v100 = resolveWhatsNew("1.0.0", customEntries);
+    assert.ok(v100 !== null);
+    assert.equal(v100.heading, "What's new in 1.0");
+    assert.equal(v100.diffLabel, "0.2 \u2192 1.0");
+
+    const unknownDev = resolveWhatsNew("0.9.0-dev.0");
+    assert.ok(unknownDev !== null);
+    assert.equal(unknownDev.isDev, true);
+    assert.equal(unknownDev.heading, "What's new in 0.9 (dev)");
+    assert.equal(unknownDev.diffLabel, "0.1 \u2192 0.9");
+    assert.match(unknownDev.emptyNote ?? "", /In-progress 0\.9 development build/);
+    assert.equal(unknownDev.highlights.length, 0);
+    assert.equal(unknownDev.compareUrl, WHATS_NEW_RELEASES_URL);
+
+    const unknownDevEmptyEntries = resolveWhatsNew("0.9.0-dev.0", []);
+    assert.ok(unknownDevEmptyEntries !== null);
+    assert.equal(unknownDevEmptyEntries.diffLabel, "0.9 (dev)");
+
+    assert.equal(resolveWhatsNew("0.9.0"), null);
+    assert.equal(resolveWhatsNew(""), null);
+    assert.equal(resolveWhatsNew("v0.1.8"), null);
+    assert.equal(resolveWhatsNew("not-a-semver"), null);
+  });
+
+  it("renders grouped New/Improved sections in #version-popover, preserves checkBtn first, caches DOM across polls, and opens changelog URL", () => {
+    const root = document.createElement("div") as unknown as HTMLElement;
+    const brand = document.createElement("div") as unknown as HTMLElement;
+    root.append(brand);
+    document.body.append(root);
+
+    let checkCalls = 0;
+    const opened: Array<{ url: string; displayUrl: string }> = [];
+    const ctrl = createUpdateHeaderController(
+      brand,
+      root,
+      {
+        onCheckUpdate: () => {
+          checkCalls += 1;
+        },
+        onStartUpgrade: () => {},
+        onReloadPanel: () => {},
+        onOpenExternalUrl: (url, displayUrl) => {
+          opened.push({ url, displayUrl });
+        },
+        onToast: () => {},
+      },
+      { nowMs: () => FIXED_NOW_MS },
+    );
+
+    const snap019 = loadActiveSnapshot({
+      binary_version: "0.1.9-dev.5",
+      update: makeUpdate({
+        state: "up_to_date",
+        channel: "local",
+        current_version: "0.1.9-dev.5",
+        latest_version: "0.1.9-dev.5",
+      }),
+    });
+
+    ctrl.update({
+      connected: true,
+      standalone: false,
+      snapshot: snap019,
+      checkingUpdate: false,
+      holdingUpgrading: false,
+      optimisticUpdate: null,
+    });
+
+    // Option A: no .hdr-ver-dot inside versionBtn
+    assert.equal(ctrl.versionBtn.querySelector(".hdr-ver-dot"), null);
+    assert.equal(ctrl.versionBtn.textContent, "0.1.9-dev.5");
+
+    // checkBtn stays the first <button> inside #version-popover
+    const firstBtn = ctrl.versionPopover.querySelector("button") as unknown as FakeElement;
+    assert.equal(firstBtn.textContent, "Check for updates");
+    firstBtn.dispatchEvent(new FakeEvent("click"));
+    assert.equal(checkCalls, 1);
+
+    const body = ctrl.versionPopover.querySelector(".whats-new-body") as unknown as FakeElement;
+    const foot = ctrl.versionPopover.querySelector(".whats-new-foot") as unknown as FakeElement;
+    assert.equal(body.hidden, false);
+    assert.equal(foot.hidden, false);
+    assert.equal(body.querySelector(".whats-new-title")?.textContent, "Highlights in 0.1 (dev)");
+    assert.equal(body.querySelector(".whats-new-diff-pill")?.textContent, "0.1.0 \u2192 0.1.9");
+
+    const groups = body.querySelectorAll(".whats-new-group");
+    assert.equal(groups.length, 2);
+    assert.equal(groups[0].querySelector(".whats-new-group-hdr.is-new")?.textContent, "New");
+    assert.ok(groups[0].querySelector(".whats-new-group-dot.is-new") !== null);
+    assert.equal(groups[0].querySelectorAll("ul.whats-new-group-list.is-new li.whats-new-item").length, 2);
+    assert.equal(groups[1].querySelector(".whats-new-group-hdr.is-improved")?.textContent, "Improved");
+    assert.ok(groups[1].querySelector(".whats-new-group-dot.is-improved") !== null);
+    assert.equal(groups[1].querySelectorAll("ul.whats-new-group-list.is-improved li.whats-new-item").length, 2);
+
+    const groupsNodeBeforePoll = body.querySelector(".whats-new-groups");
+    // Repeat poll with same version does NOT rebuild .whats-new-body DOM
+    ctrl.update({
+      connected: true,
+      standalone: false,
+      snapshot: snap019,
+      checkingUpdate: false,
+      holdingUpgrading: false,
+      optimisticUpdate: null,
+    });
+    assert.strictEqual(body.querySelector(".whats-new-groups"), groupsNodeBeforePoll);
+
+    const changelogBtn = foot.querySelector("button.lnk") as unknown as FakeElement;
+    assert.equal(changelogBtn.textContent, "Full changelog \u2197");
+    changelogBtn.dispatchEvent(new FakeEvent("click"));
+    assert.deepEqual(opened, [
+      {
+        url: "https://github.com/Jacksunwei/agy-companion/compare/v0.1.0...v0.1.8",
+        displayUrl: "github.com/Jacksunwei/agy-companion/compare/v0.1.0...v0.1.8",
+      },
+    ]);
+
+    // Unknown minor -dev.N shows note fallback without groups
+    ctrl.update({
+      connected: true,
+      standalone: false,
+      snapshot: loadActiveSnapshot({
+        binary_version: "0.9.0-dev.0",
+        update: makeUpdate({ current_version: "0.9.0-dev.0" }),
+      }),
+      checkingUpdate: false,
+      holdingUpgrading: false,
+      optimisticUpdate: null,
+    });
+    assert.equal(body.hidden, false);
+    assert.equal(foot.hidden, false);
+    assert.match(body.querySelector(".whats-new-note")?.textContent ?? "", /In-progress 0\.9/);
+    assert.equal(body.querySelector(".whats-new-groups"), null);
+
+    // Unknown minor final hides .whats-new-body and .whats-new-foot cleanly
+    ctrl.update({
+      connected: true,
+      standalone: false,
+      snapshot: loadActiveSnapshot({
+        binary_version: "0.9.0",
+        update: makeUpdate({ current_version: "0.9.0" }),
+      }),
+      checkingUpdate: false,
+      holdingUpgrading: false,
+      optimisticUpdate: null,
+    });
+    assert.equal(body.hidden, true);
+    assert.equal(foot.hidden, true);
+    assert.equal(body.children.length, 0);
+
+    ctrl.destroy();
   });
 });

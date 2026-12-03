@@ -480,6 +480,9 @@ async function main(): Promise<void> {
     onReloadPanel: () => {
       window.location.reload();
     },
+    onOpenExternalUrl: (url, displayUrl) => {
+      void handleOpenExternalUrl(url, displayUrl);
+    },
     onToast: showToast,
   });
   const upgradePoller = createUpgradePoller({

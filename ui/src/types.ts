@@ -1558,14 +1558,14 @@ export function parseUpdateStatusSnapshot(raw: unknown): UpdateStatusSnapshot | 
   };
 }
 
-interface ParsedSemVer {
+export interface ParsedSemVer {
   major: number;
   minor: number;
   patch: number;
   prerelease: Array<number | string>;
 }
 
-function parseSemVerStrict(raw: string): ParsedSemVer | null {
+export function parseSemVerStrict(raw: string): ParsedSemVer | null {
   const trimmed = raw.trim();
   if (!trimmed) return null;
   const dashIdx = trimmed.indexOf("-");

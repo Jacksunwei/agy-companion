@@ -28,6 +28,7 @@ All four synced manifests (`Cargo.toml`, `plugin/plugin.json`, `packages/npm/agy
 Key invariants:
 - **PEP 440 wheel normalization:** `packages/python/pyproject.toml` keeps exact 4-way SemVer parity (e.g., `"0.2.0-dev.0"`). `maturin` normalizes `-dev.N` to PEP 440 `.devN` inside built wheel filenames, `METADATA`, and `.data/scripts/` paths (`agy_companion-0.2.0.dev0.data/scripts/agy-companion`), while the compiled Rust binary prints `agy-companion 0.2.0-dev.0`. `scripts/package_release_asset.py` uses `versioning.to_pep440()` for wheel extraction and raw SemVer for `--version` smoke tests and archive names.
 - **Fail-closed live publish guard:** `.github/workflows/release.yml` allows `X.Y.Z-dev.N` on `dry_run: true` runs from `main`, and **strictly refuses** live publishing (`publish == true`) for any `-dev.N` version (enforced both in `scripts/package_release_asset.py resolve-release` and via job-level `!contains(needs.verify.outputs.version, '-')` guards on `github-release`, `publish-npm`, and `publish-pypi`).
+- **Fail-closed `whats_new.json` guard:** `scripts/check.py` (`[repo 6/7]`) validates `ui/src/whats_new.json` schema on every run and **fails closed** on final `X.Y.Z` releases if `MAJOR.MINOR` is missing (while allowing `-dev.N` builds to omit an in-progress minor).
 - **Authorization boundary:** Regular PRs to `main` and `dry_run=true` workflow dispatches are covered by repo standing authorization (`.agents/rules/workflow.md`). **Pushing a live `v*` tag or publishing live to GitHub Releases, npm, and PyPI requires explicit human authorization.**
 
 ## 2. Optional Pre-Release Dry Run
@@ -70,12 +71,18 @@ Expected positive signal:
    - Update the bottom compare/release links:
      - `[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/vX.Y.Z...HEAD`
      - `[X.Y.Z]: https://github.com/Jacksunwei/agy-companion/compare/vPREV...vX.Y.Z`
-4. Run full local verification gates:
+4. Curate `ui/src/whats_new.json` (required for `--part minor`, `--part major`, or whenever `X.Y` is missing or stale) and rebuild the UI bundle:
+   - Ensure an entry exists for `"minor": "X.Y"` with explicit `"prevLabel"` (e.g., `"0.1"` for `0.2`, `"0.2"` for `1.0`), final `"compareUrl"` (`https://github.com/Jacksunwei/agy-companion/compare/vPREV...vX.Y.Z`), and `3–5` concise user-facing `"new"` / `"improved"` highlights (using `"From X → to Y"` contrast copy on `"improved"`).
+   - Rebuild the embedded UI bundle before running verification gates:
+     ```bash
+     npm --prefix ui run build
+     ```
+5. Run full local verification gates:
    ```bash
    ./scripts/agent_check.sh
    python3 -B scripts/check.py --profile repo --verify-ui-build
    ```
-5. Commit (`chore(release): prepare vX.Y.Z release`, zero AI attribution), push, open the PR, confirm all CI checks (`repo-checks` + `ubuntu`/`macos`/`windows`) are green, squash-merge, and fast-forward `main`:
+6. Commit (`chore(release): prepare vX.Y.Z release`, zero AI attribution), push, open the PR, confirm all CI checks (`repo-checks` + `ubuntu`/`macos`/`windows`) are green, squash-merge, and fast-forward `main`:
    ```bash
    git checkout main && git pull --ff-only
    ```
