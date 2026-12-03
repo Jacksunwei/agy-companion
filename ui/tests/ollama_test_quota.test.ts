@@ -162,7 +162,13 @@ test("Ollama key save, client-side validation, model toggles, and 2-click Clear 
   assert.deepEqual(calls[2].body, {
     providers: {
       ollama: {
-        enabled_models: ["kimi-k3.1-pro", "glm-5.3", "deepseek-v4-pro:0813", "gemma4:31b"],
+        enabled_models: [
+          "kimi-k3.1-pro",
+          "glm-5.3",
+          "deepseek-v4-pro:0813",
+          "deepseek-v4.1-flash:1017",
+          "gemma4:31b",
+        ],
       },
     },
   });
