@@ -55,11 +55,11 @@ function loadUsage7d(): UsageSummary {
   return parsed;
 }
 
-/** Legacy fixtures describe a session through `stats`; the renderer now reads the log
- * payload. Mirror the same numbers into `session_usage` so the existing DOM assertions keep
- * their values. Tests that matter for this change set the two blocks to *different* numbers
- * and assert the payload wins (see "reads conversation totals from the log"). */
-function sessionUsageFromStats(stats: SettingsSnapshot["stats"]): SettingsSnapshot["session_usage"] {
+/** Fixture-only mirror: legacy fixtures describe a session through `stats`, so this copies
+ * those numbers into a `session_usage` block to keep the old DOM assertions meaningful.
+ * It must never be used to build a payload for a new test — write a log-shaped
+ * `session_usage` instead, or a fold total can creep back into a rendered number. */
+function legacySessionUsageFromFold(stats: SettingsSnapshot["stats"]): SettingsSnapshot["session_usage"] {
   if (!stats) return null;
   const usage = stats.usage;
   const input = Math.max(0, usage.prompt_tokens);
@@ -152,7 +152,7 @@ function makeState(overrides: Partial<AppState> = {}): AppState {
   } as AppState;
   const state = base;
   if (state.snapshot && state.snapshot.session_usage == null) {
-    state.snapshot = { ...state.snapshot, session_usage: sessionUsageFromStats(state.snapshot.stats) };
+    state.snapshot = { ...state.snapshot, session_usage: legacySessionUsageFromFold(state.snapshot.stats) };
   }
   return state;
 }
