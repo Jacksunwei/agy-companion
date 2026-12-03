@@ -89,12 +89,20 @@ function isExecutableFile(candidate) {
 
 // An explicit AGY_COMPANION_BIN always wins: it is the same override the Rust launcher
 // (plugin/scripts/run-companion.sh) honours, so users have one escape hatch on both paths.
+// Like the launcher, a set-but-unusable value is an error rather than a silent fallback.
 function overrideBinary(env = process.env) {
   const candidate = env && env.AGY_COMPANION_BIN;
   if (!candidate) {
     return null;
   }
-  return isExecutableFile(candidate) ? candidate : null;
+  if (!isExecutableFile(candidate)) {
+    const err = new Error(
+      `AGY_COMPANION_BIN is set to ${candidate}, which is not an executable file.`
+    );
+    err.code = 'INVALID_BINARY_OVERRIDE';
+    throw err;
+  }
+  return candidate;
 }
 
 function resolveBinaryPath({
@@ -153,8 +161,31 @@ function resolveBinaryPath({
   return binaryPath;
 }
 
-// Install the missing platform package into a throwaway prefix and use that binary once.
-// Best-effort by design: any failure returns null, and the caller prints the error above.
+// npm.cmd cannot be launched with shell:false on Windows (Node refuses .cmd since 18.20.2),
+// so run npm's JS entry through the current node binary, and only fall back to the shell
+// shim when that file is not present.
+function npmInvocation(platform = process.platform) {
+  const npmCli = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  if (fs.existsSync(npmCli)) {
+    return { command: process.execPath, args: [npmCli] };
+  }
+  if (platform === 'win32') {
+    return { command: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c', 'npm.cmd'] };
+  }
+  return { command: 'npm', args: [] };
+}
+
+function installedVersion(prefix, target) {
+  try {
+    const manifest = path.join(prefix, 'node_modules', ...target.pkg.split('/'), 'package.json');
+    return JSON.parse(fs.readFileSync(manifest, 'utf8')).version || null;
+  } catch {
+    return null;
+  }
+}
+
+// Install the missing platform package into a private temporary prefix and use that binary
+// once. Best-effort by design: returns { binaryPath, failure } and never throws.
 function repairMissingBinary({
   target,
   version = PACKAGE_VERSION,
@@ -163,20 +194,22 @@ function repairMissingBinary({
   env = process.env,
   spawn = spawnSync,
   log = process.stderr,
+  invocation = npmInvocation(platform),
 } = {}) {
   if (!target || !version || version === 'unknown' || version.includes('-')) {
-    return null;
+    return { binaryPath: null, failure: null };
   }
   if (env && env.AGY_COMPANION_NO_SELF_HEAL === '1') {
-    return null;
+    return { binaryPath: null, failure: null };
   }
 
-  const key = targetKey(platform, arch);
-  let prefix = path.join(os.tmpdir(), 'agy-companion-npm', version, key);
+  // mkdtemp gives a 0700 directory that cannot be guessed or pre-created by another user.
+  // Never fall back to bare os.tmpdir(): require.resolve would then trust /tmp/node_modules.
+  let prefix;
   try {
-    fs.mkdirSync(prefix, { recursive: true });
+    prefix = fs.mkdtempSync(path.join(os.tmpdir(), 'agy-companion-npm-'));
   } catch {
-    prefix = os.tmpdir();
+    return { binaryPath: null, failure: 'temp directory' };
   }
 
   log.write(
@@ -186,43 +219,63 @@ function repairMissingBinary({
   let result;
   try {
     result = spawn(
-      'npm',
+      invocation.command,
       [
+        ...invocation.args,
         'install',
         `${target.pkg}@${version}`,
         '--no-save',
         '--no-audit',
         '--no-fund',
+        '--ignore-scripts',
         '--loglevel=error',
+        '--fetch-retries=0',
+        '--fetch-timeout=10000',
+        '--fetch-retry-maxtimeout=5000',
         '--prefix',
         prefix,
       ],
-      { stdio: 'ignore', shell: false, timeout: 120000 }
+      { stdio: 'ignore', shell: false, timeout: 60000 }
     );
   } catch {
-    return null;
+    return { binaryPath: null, failure: 'npm spawn error' };
   }
-  if (!result || result.status !== 0) {
-    return null;
+  if (!result || result.error) {
+    return { binaryPath: null, failure: 'npm spawn error' };
+  }
+  if (result.status !== 0) {
+    return { binaryPath: null, failure: `npm exit ${result.status === null ? 'timeout' : result.status}` };
   }
 
+  let candidate = null;
   try {
     const resolved = require.resolve(target.specifier, { paths: [prefix] });
     if (isExecutableFile(resolved)) {
-      return resolved;
+      candidate = resolved;
     }
   } catch {
     // Fall through to the explicit path check below.
   }
-
-  const directPath = path.join(
-    prefix,
-    'node_modules',
-    ...target.pkg.split('/'),
-    'bin',
-    binaryName(platform)
-  );
-  return isExecutableFile(directPath) ? directPath : null;
+  if (!candidate) {
+    const directPath = path.join(
+      prefix,
+      'node_modules',
+      ...target.pkg.split('/'),
+      'bin',
+      binaryName(platform)
+    );
+    if (isExecutableFile(directPath)) {
+      candidate = directPath;
+    }
+  }
+  if (!candidate) {
+    return { binaryPath: null, failure: 'binary not found' };
+  }
+  // Guard against a stale hoisted copy left behind by an earlier partial upgrade.
+  if (installedVersion(prefix, target) !== version) {
+    return { binaryPath: null, failure: 'version mismatch' };
+  }
+  return { binaryPath: candidate, failure: null };
 }
 
 function isNpxInvocation(env = process.env, dir = __dirname) {
@@ -252,11 +305,12 @@ function run(argv = process.argv.slice(2), deps = {}) {
     binaryPath = resolveBinaryPath({ ...deps, platform, arch, env });
   } catch (err) {
     if (err && err.code === 'MISSING_BINARY') {
-      const repaired = repairMissingBinary({ ...deps, target: err.target, platform, arch, env });
-      if (repaired) {
-        binaryPath = repaired;
+      const repair = repairMissingBinary({ ...deps, target: err.target, platform, arch, env });
+      if (repair && repair.binaryPath) {
+        binaryPath = repair.binaryPath;
       } else {
-        process.stderr.write(`agy-companion: ${err.message}\n`);
+        const note = repair && repair.failure ? `\n(self-heal failed: ${repair.failure})` : '';
+        process.stderr.write(`agy-companion: ${err.message}${note}\n`);
         process.exit(1);
       }
     } else {
@@ -301,6 +355,7 @@ module.exports = {
   resolveTarget,
   resolveBinaryPath,
   repairMissingBinary,
+  npmInvocation,
   isNpxInvocation,
   buildChildEnv,
   run,

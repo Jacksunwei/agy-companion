@@ -832,6 +832,22 @@ class TestShimNpmPackaging(E2ETestCase):
             self.assertNotIn(js_err, r_unsup.stderr)
 
 
+    def test_shim_npm_self_heal_units(self) -> None:
+        """The npm launcher's repair logic is unit-tested with an injected spawn, so it never touches the network."""
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not found in PATH")
+        test_file = self.repo_root / "packages" / "npm" / "agy-companion" / "test" / "shim.test.js"
+        self.assertTrue(test_file.is_file(), f"missing {test_file}")
+        env = self.make_env()
+        result = run_cli(
+            [node, "--test", str(test_file)],
+            env=env.build_env(),
+            cwd=test_file.parent,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+
+
 class TestShimPythonPackaging(E2ETestCase):
     SUITE = "shims"
     FEATURE = "SHIM_PYTHON"
