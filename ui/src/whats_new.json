@@ -17,12 +17,39 @@
       {
         "kind": "improved",
         "title": "Usage & session tracking",
-        "detail": "From global-only totals → to per-project spend, lifetime log totals, and sub-agent splits."
+        "detail": "From global-only totals \u2192 to per-project spend, lifetime log totals, and sub-agent splits."
       },
       {
         "kind": "improved",
         "title": "Updates & reliability",
-        "detail": "From manual CLI updates → to one-click upgrades, sleep-resilient checks, and built-in tracking."
+        "detail": "From manual CLI updates \u2192 to one-click upgrades, sleep-resilient checks, and built-in tracking."
+      }
+    ]
+  },
+  {
+    "minor": "0.2",
+    "prevLabel": "0.1",
+    "compareUrl": "https://github.com/Jacksunwei/agy-companion/compare/v0.1.0...v0.2.0",
+    "highlights": [
+      {
+        "kind": "new",
+        "title": "Ollama Cloud & usage limits",
+        "detail": "12 curated models with thinking-effort controls, list prices, and live allowance bars."
+      },
+      {
+        "kind": "new",
+        "title": "Antigravity & Codex quotas",
+        "detail": "5-hour and weekly headroom tiles with warning thresholds and reset tooltips in Settings."
+      },
+      {
+        "kind": "improved",
+        "title": "Full-conversation & cache monitor",
+        "detail": "From one total \u2192 to main-thread & whole-session spend, persistent sub-agents, and live cache hit rate."
+      },
+      {
+        "kind": "improved",
+        "title": "One-click updates & setup",
+        "detail": "From manual CLI updates \u2192 to one-click upgrades, guided setup, and self-healing installs."
       }
     ]
   }

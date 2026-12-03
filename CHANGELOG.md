@@ -4,14 +4,23 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-03
+
 ### Added
-- **Session totals from the local usage log** — Monitor now reports what a conversation actually spent, read from the local usage log: every call in the conversation and in the sub-agents it spawned, over its whole history, with no cap on sub-agents or models.
+- **See what a conversation really cost** — Monitor now counts every call in a conversation, including the ones your sub-agents made, with no cap on models or sub-agents.
+- **Latest cache hit rate next to the average** — the Monitor card shows how much of the most recent prompt came from cache alongside the average for the whole conversation, so a cache that has only just warmed up is visible straight away.
+- **What changed in each release** — the version popover lists the highlights of each minor release, with a link to the full changelog.
+- **Missing downloads repair themselves** — when an install skips the platform-specific package (a partial install, or a registry mirror that did not have it yet), the launcher fetches it once into a temporary directory and carries on. If that also fails, the error names the version and platform and gives copy-pasteable `npm install` commands.
 
 ### Changed
-- **Two totals, each labelled with its scope** — the top card's foot reads "Main session · est. list price" (or "Sub-agent of …" when you are looking at a sub-agent), and the by-model card carries the whole session's total in its header next to "Overall usage", so the overall figure is visible without scrolling to the bottom of a long model list.
+- **Two figures, each labelled** — the top card shows this thread (or the sub-agent you are looking at), and the card below carries the whole conversation's spend in its header, so the overall number is visible without scrolling to the bottom of a long model list.
 
 ### Fixed
-- **Session totals no longer shrink** — the numbers used to reset when the sidecar restarted, drop as folds were evicted, and stop counting after 32 sub-agents. They now survive restarts, include every sub-agent, and cannot fall while you are looking at them.
+- **Totals no longer shrink** — they used to reset when the companion restarted, drop as sub-agents were evicted, and stop counting after 32 sub-agents. They now survive a restart, include every sub-agent, and cannot fall while you are looking at them.
+- **Work is counted against the right conversation** — work done inside a sub-agent is no longer attributed to the wrong session when its parent shows up late.
+- **Fresh installs start on onboarding** — a new install shows the setup flow instead of an empty panel.
+- **Quieter polling** — the panel no longer rebuilds when only timestamps change, so an idle panel stops re-rendering on every poll.
+- **Releases wait until every download works** — publishing now waits until every platform package can be downloaded before the `latest` tag moves, so `npx agy-companion@latest` cannot land on a version whose files are still uploading.
 
 ## [0.1.8] - 2026-12-02
 
@@ -113,7 +122,8 @@ Initial public release.
 - **Monitor, Usage & Settings panel** — Native side panel showing live context window fill, prompt cache hit rate, session spend, and 7-day usage breakdowns, including automatic tracking for built-in Antigravity models with zero setup.
 - **One-command install & uninstall** — Install via `npx -y agy-companion@latest install` or `uvx --refresh agy-companion install` on macOS, Linux, and Windows, with automatic upgrades and clean uninstall (`uninstall [--purge]`).
 
-[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.8...HEAD
+[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.0...v0.2.0
 [0.1.8]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.5...v0.1.6
