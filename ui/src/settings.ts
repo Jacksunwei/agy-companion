@@ -884,6 +884,10 @@ export function createSettingsView(
     // Enabled models chips (hidden until configured, symmetric with OpenAI Codex)
     modSec.hidden = !apiKeyConfigured;
     const enabledCount = enabledSet.size;
+    modelCountEl.classList.toggle(
+      "ok",
+      enabledCount > 0 && state.modelFeedback?.tone === "ok",
+    );
     modelCountEl.textContent =
       enabledCount > 0 && state.modelFeedback?.tone === "ok"
         ? state.modelFeedback.text
@@ -1003,6 +1007,10 @@ export function createSettingsView(
       snap?.codex_usage_limits,
     );
     const codexEnabledCount = codexEnabledSet.size;
+    codexModelCountEl.classList.toggle(
+      "ok",
+      codexEnabledCount > 0 && state.codexModelFeedback?.tone === "ok",
+    );
     codexModelCountEl.textContent =
       codexEnabledCount > 0 && state.codexModelFeedback?.tone === "ok"
         ? state.codexModelFeedback.text
@@ -1098,6 +1106,10 @@ export function createSettingsView(
 
     ollamaModSec.hidden = !ollamaConfigured;
     const ollamaEnabledCount = ollamaEnabledSet.size;
+    ollamaModelCountEl.classList.toggle(
+      "ok",
+      ollamaEnabledCount > 0 && state.ollamaModelFeedback?.tone === "ok",
+    );
     ollamaModelCountEl.textContent =
       ollamaEnabledCount > 0 && state.ollamaModelFeedback?.tone === "ok"
         ? state.ollamaModelFeedback.text

@@ -84,6 +84,7 @@ for (const [provider, chipIndex] of [
     const count = card.querySelector(".sec-count")!;
     assert.match(count.textContent, /^Saved · \d+ models? active$/, "save feedback replaces the count");
     assert.equal(count.getAttribute("role"), "status", "inline feedback remains announced");
+    assert.equal(count.classList.contains("ok"), true, "save feedback uses the success color");
     assert.equal(
       card.querySelectorAll(".status-line.ok").some((node) => !node.hidden),
       false,
@@ -93,5 +94,6 @@ for (const [provider, chipIndex] of [
     env.flushTimers();
     await setImmediate();
     assert.match(count.textContent, /^\d+ enabled$/, "the count returns after the dismissal timer");
+    assert.equal(count.classList.contains("ok"), false, "the restored count uses its normal color");
   });
 }
