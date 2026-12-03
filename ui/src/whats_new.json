@@ -33,18 +33,23 @@
     "highlights": [
       {
         "kind": "new",
-        "title": "See what a conversation really cost",
-        "detail": "Counts every call, including the ones your sub-agents made, so the number matches what you actually used."
+        "title": "Full-conversation cost tracking",
+        "detail": "Every main-thread and sub-agent call counted, with no cap, and kept across restarts."
+      },
+      {
+        "kind": "new",
+        "title": "Live prompt-cache hit rate",
+        "detail": "Your latest turn's cache rate beside the session average, so a warming cache shows up immediately."
       },
       {
         "kind": "improved",
-        "title": "This thread and the whole conversation",
-        "detail": "The top card shows the main thread; the card below adds up everything the conversation spent."
+        "title": "Main thread & full-session view",
+        "detail": "From one blended total \u2192 to a main-thread card above and the whole conversation's spend in the header."
       },
       {
         "kind": "improved",
-        "title": "Totals that stop going backwards",
-        "detail": "They survive a restart, and work done inside a sub-agent is no longer counted against the wrong session."
+        "title": "Smoother setup & installs",
+        "detail": "From blank starts \u2192 to guided first-run setup, a quiet idle panel, and self-healing installs."
       }
     ]
   }
