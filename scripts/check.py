@@ -915,10 +915,20 @@ class CheckRunner:
         if not npm_bin:
             self.fail(f"{tag} UI tests: npm not found on PATH")
             return
-        if self.run_stream([npm_bin, "--prefix", str(self.repo_root / "ui"), "test"]) == 0:
-            self.pass_(f"{tag} UI tests: npm --prefix ui test passed")
-        else:
+        if self.run_stream([npm_bin, "--prefix", str(self.repo_root / "ui"), "test"]) != 0:
             self.fail(f"{tag} UI tests: npm --prefix ui test failed")
+            return
+        if (
+            self.run_stream(
+                [npm_bin, "--prefix", str(self.repo_root / "packages" / "npm" / "agy-companion"), "test"]
+            )
+            != 0
+        ):
+            self.fail(f"{tag} UI tests: npm --prefix packages/npm/agy-companion test failed")
+            return
+        self.pass_(
+            f"{tag} UI tests: npm --prefix ui test and npm --prefix packages/npm/agy-companion test passed"
+        )
 
     def check_svg_validator_unit_tests(self, tag: str) -> None:
         test_scripts = (

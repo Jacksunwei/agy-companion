@@ -164,10 +164,13 @@ function resolveBinaryPath({
 // npm.cmd cannot be launched with shell:false on Windows (Node refuses .cmd since 18.20.2),
 // so run npm's JS entry through the current node binary, and only fall back to the shell
 // shim when that file is not present.
-function npmInvocation(platform = process.platform) {
-  const npmCli = path.join(path.dirname(process.execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
-  if (fs.existsSync(npmCli)) {
-    return { command: process.execPath, args: [npmCli] };
+function npmInvocation(
+  platform = process.platform,
+  { existsSync = fs.existsSync, execPath = process.execPath } = {}
+) {
+  const npmCli = path.join(path.dirname(execPath), 'node_modules', 'npm', 'bin', 'npm-cli.js');
+  if (existsSync(npmCli)) {
+    return { command: execPath, args: [npmCli] };
   }
   if (platform === 'win32') {
     return { command: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c', 'npm.cmd'] };
@@ -195,6 +198,7 @@ function repairMissingBinary({
   spawn = spawnSync,
   log = process.stderr,
   invocation = npmInvocation(platform),
+  resolve = require.resolve,
 } = {}) {
   if (!target || !version || version === 'unknown' || version.includes('-')) {
     return { binaryPath: null, failure: null };
@@ -247,10 +251,16 @@ function repairMissingBinary({
     return { binaryPath: null, failure: `npm exit ${result.status === null ? 'timeout' : result.status}` };
   }
 
+  // require.resolve walks up from the prefix, so a pre-existing $TMPDIR/node_modules entry
+  // must never be executed: only accept a candidate that lives inside our private prefix.
+  const prefixRoot = prefix + path.sep;
   let candidate = null;
+  let outsidePrefix = false;
   try {
-    const resolved = require.resolve(target.specifier, { paths: [prefix] });
-    if (isExecutableFile(resolved)) {
+    const resolved = resolve(target.specifier, { paths: [prefix] });
+    if (!resolved.startsWith(prefixRoot)) {
+      outsidePrefix = true;
+    } else if (isExecutableFile(resolved)) {
       candidate = resolved;
     }
   } catch {
@@ -269,7 +279,10 @@ function repairMissingBinary({
     }
   }
   if (!candidate) {
-    return { binaryPath: null, failure: 'binary not found' };
+    return { binaryPath: null, failure: outsidePrefix ? 'outside prefix' : 'binary not found' };
+  }
+  if (!candidate.startsWith(prefixRoot)) {
+    return { binaryPath: null, failure: 'outside prefix' };
   }
   // Guard against a stale hoisted copy left behind by an earlier partial upgrade.
   if (installedVersion(prefix, target) !== version) {

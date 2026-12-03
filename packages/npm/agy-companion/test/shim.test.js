@@ -61,7 +61,48 @@ test('repair installs the platform package into a private prefix and returns its
   assert.ok(seenCommand, 'must spawn something');
   assert.ok(seenArgs.includes('--ignore-scripts'));
   assert.ok(seenArgs.includes('--fetch-retries=0'));
-  assert.ok(!seenArgs.some((a) => a === '--shell' || a === 'true'), 'no shell argument');
+  assert.ok(out.binaryPath.startsWith(prefixFrom(seenArgs)));
+});
+
+test('the spawn never asks for a shell and honours the injected invocation', () => {
+  let seen = null;
+  const out = shim.repairMissingBinary({
+    target: TARGET,
+    version: '1.2.3',
+    env: {},
+    invocation: { command: '/fake/npm', args: ['fake-prefix.js'] },
+    spawn: (command, args, options) => {
+      seen = { command, args, options };
+      writeInstalledBinary(prefixFrom(args), '1.2.3');
+      return { status: 0 };
+    },
+    log: silentLog(),
+  });
+
+  assert.equal(out.failure, null);
+  assert.equal(seen.command, '/fake/npm');
+  assert.equal(seen.args[0], 'fake-prefix.js', 'invocation args must be prepended');
+  assert.equal(seen.options.shell, false, 'repair must never request a shell');
+  assert.equal(seen.options.timeout, 60000);
+});
+
+test('npmInvocation prefers the current node and its own npm CLI', () => {
+  const preferred = shim.npmInvocation('linux', {
+    existsSync: () => true,
+    execPath: path.join('/opt', 'node', 'bin', 'node'),
+  });
+  assert.equal(preferred.command, path.join('/opt', 'node', 'bin', 'node'));
+  assert.deepEqual(preferred.args, [
+    path.join('/opt', 'node', 'bin', 'node_modules', 'npm', 'bin', 'npm-cli.js'),
+  ]);
+
+  const windowsFallback = shim.npmInvocation('win32', { existsSync: () => false });
+  assert.deepEqual(windowsFallback.args, ['/d', '/s', '/c', 'npm.cmd']);
+  assert.ok(windowsFallback.command.length > 0);
+
+  const posixFallback = shim.npmInvocation('linux', { existsSync: () => false });
+  assert.equal(posixFallback.command, 'npm');
+  assert.deepEqual(posixFallback.args, []);
 });
 
 test('a non-zero npm exit is reported, not thrown', () => {
@@ -143,14 +184,17 @@ test('opt-out and dev versions skip the repair entirely', () => {
   assert.equal(calls.length, 0, 'no npm invocation when healing is skipped');
 });
 
-test('npmInvocation never asks for a shell and always names a command', () => {
-  const posix = shim.npmInvocation('linux');
-  assert.equal(typeof posix.command, 'string');
-  assert.ok(posix.command.length > 0);
-  assert.ok(Array.isArray(posix.args));
-
-  const win = shim.npmInvocation('win32');
-  assert.equal(typeof win.command, 'string');
-  assert.ok(win.command.length > 0);
-  assert.ok(Array.isArray(win.args));
+test('a candidate resolved outside the temp prefix is rejected', () => {
+  const evil = path.join(os.tmpdir(), 'node_modules', '@agy-companion', 'darwin-arm64', 'bin', 'agy-companion');
+  const out = shim.repairMissingBinary({
+    target: TARGET,
+    version: '1.2.3',
+    env: {},
+    spawn: () => ({ status: 0 }),
+    resolve: () => evil,
+    log: silentLog(),
+  });
+  assert.equal(out.binaryPath, null);
+  assert.equal(out.failure, 'outside prefix');
+  assert.ok(!String(out.binaryPath).includes('node_modules'), 'must never return an outside path');
 });
