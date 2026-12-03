@@ -4,6 +4,27 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-02
+
+### Added
+- **Ollama Cloud** — Connect an Ollama Cloud API key in Settings to use its curated code models in Antigravity's model picker. Requests route through the local proxy to `ollama.com`, and their token usage is attributed to Ollama in Monitor and Usage.
+- **Ollama usage limits** — Settings shows how much of your Ollama Cloud included usage allowance is left and when it resets, plus a purchased-credit balance when your account has one.
+- **Thinking effort variants** — Ollama Cloud models expose their published reasoning effort levels in the picker, preselecting a sensible default, and models that only support thinking on or off get a simple Off/On toggle instead.
+- **Ollama list prices** — Model tooltips and Usage now show published per-1M-token list rates, including cached input, so Ollama cost estimates and cache savings show real dollar figures.
+- **List price in every model tooltip** — The rate card now appears for every provider, not just Ollama Cloud, since a metered API-key plan pays the published rate for the same model too.
+
+### Changed
+- **Publisher attribution & alphabetical order** — Ollama model tooltips name the publisher behind each model, and the Ollama model list is sorted alphabetically in the picker.
+- **Lower-cost long-context default** — Ollama Cloud enables `deepseek-v4.1-flash` by default, so a cheaper long-context coding model is available without visiting Settings.
+- **Reused prompt cache across turns** — Ollama Cloud conversations keep a stable prompt prefix across turns, so cached input tokens keep getting reused and reported in Usage.
+
+### Fixed
+- **Model save confirmations** — Saving model settings no longer leaves the confirmation lingering on screen or shifting the panel layout.
+- **Single usage-limit bar** — A provider that reports only one usage window, such as Ollama Cloud's included allowance, now fills the full card width instead of leaving half the tile empty.
+- **Proxy startup races** — Concurrent proxy launches now serialize per port, so reclaiming a stale instance can no longer collide with a second startup.
+- **Exhausted weekly quota** — When a weekly window is used up, the shorter 5-hour window now shows 0% marked as blocked by the weekly limit instead of a misleading 100%.
+- **Mid-stream error reporting** — A provider error during a streaming response now reaches the client as a proper error frame instead of looking like a short, truncated answer.
+
 ## [0.1.6] - 2026-11-30
 
 ### Added
@@ -74,7 +95,8 @@ Initial public release.
 - **Monitor, Usage & Settings panel** — Native side panel showing live context window fill, prompt cache hit rate, session spend, and 7-day usage breakdowns, including automatic tracking for built-in Antigravity models with zero setup.
 - **One-command install & uninstall** — Install via `npx -y agy-companion@latest install` or `uvx --refresh agy-companion install` on macOS, Linux, and Windows, with automatic upgrades and clean uninstall (`uninstall [--purge]`).
 
-[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.6...HEAD
+[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.7...HEAD
+[0.1.7]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.4...v0.1.5
 [0.1.4]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.3...v0.1.4
