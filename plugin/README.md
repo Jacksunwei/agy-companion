@@ -143,7 +143,8 @@ export GOOGLE_GEMINI_BASE_URL="http://127.0.0.1:24141"
 
 When developing from a local checkout:
 
-- **`AGY_COMPANION_BIN`**: Point directly to a local executable binary (highest precedence in `scripts/run-companion.sh`; fails fast with an error if set to a non-executable path).
+- **`AGY_COMPANION_BIN`**: Point directly to a local executable binary (highest precedence in `scripts/run-companion.sh` and in the npm launcher; fails fast with an error if set to a non-executable path).
+- **Missing npm platform binary**: if an install skipped the platform `optionalDependencies`, the npm launcher fetches the matching package once into a temp prefix and continues; set `AGY_COMPANION_NO_SELF_HEAL=1` to disable that and see the manual `npm install` instructions instead.
 - **`./scripts/dev-install.sh`**: Builds the UI + Rust binary and deploys real plugin files and the stable binary via `agy-companion install` (zero repo symlinks, avoiding `git pull` version skew).
 - **Manual symlinked checkout auto-detection**: If `./plugin` is manually symlinked into `~/.gemini/config/plugins/agy-companion`, `scripts/run-companion.sh` follows symlinks and runs `<repo>/target/{debug,release}/agy-companion` (preferring the newer build) without downloading from GitHub Releases. `scripts/run-companion.sh` scrubs inherited proxy env vars before `exec`ing `serve`.
 - **`AGY_COMPANION_UI_HTML`**: Point the Sidecar Web UI (`agy-companion serve`) at a freshly built `ui/dist/index.html` file. The server re-reads the file on every `GET /`, allowing UI rebuilds (`npm --prefix ui run build`) without recompiling Rust.

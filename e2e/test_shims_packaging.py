@@ -808,11 +808,11 @@ class TestShimNpmPackaging(E2ETestCase):
         # (b) Empty NODE_PATH -> exit 1 with missing package error.
         r_miss = run_cli(
             [node, str(shim), "--version"],
-            env=env.build_env(extra={"NODE_PATH": ""}),
+            env=env.build_env(extra={"NODE_PATH": "", "AGY_COMPANION_NO_SELF_HEAL": "1"}),
             cwd=env.root,
         )
         self.assertEqual(r_miss.returncode, 1)
-        self.assertIn("Unable to locate prebuilt binary package", r_miss.stderr)
+        self.assertIn("cannot find its platform binary", r_miss.stderr)
 
         # (c) Preload overriding platform/arch -> exit 1 with unsupported platform error & zero JS syntax/runtime errors.
         preload = env.root / "fake_platform.cjs"
@@ -830,6 +830,22 @@ class TestShimNpmPackaging(E2ETestCase):
         self.assertIn("Unsupported platform/architecture", r_unsup.stderr)
         for js_err in ("SyntaxError", "ReferenceError", "TypeError"):
             self.assertNotIn(js_err, r_unsup.stderr)
+
+
+    def test_shim_npm_self_heal_units(self) -> None:
+        """The npm launcher's repair logic is unit-tested with an injected spawn, so it never touches the network."""
+        node = shutil.which("node")
+        if not node:
+            self.skipTest("node not found in PATH")
+        test_file = self.repo_root / "packages" / "npm" / "agy-companion" / "test" / "shim.test.js"
+        self.assertTrue(test_file.is_file(), f"missing {test_file}")
+        env = self.make_env()
+        result = run_cli(
+            [node, "--test", str(test_file)],
+            env=env.build_env(),
+            cwd=test_file.parent,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
 
 
 class TestShimPythonPackaging(E2ETestCase):
