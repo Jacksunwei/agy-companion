@@ -304,7 +304,7 @@ export interface TooltipController {
 function buildTooltipPrice(rates: TooltipPriceRates): HTMLElement {
   const block = el("div", "tip-price");
   block.append(
-    el("span", "tip-price-cap", "est. list price"),
+    el("span", "tip-price-cap", "list price"),
     el("span", "tip-price-unit num", "USD / 1M tok"),
   );
   const cols = el("div", "tip-price-cols num");

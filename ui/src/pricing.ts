@@ -58,7 +58,9 @@ export interface UsageCostSummary {
 /**
  * Official list prices (USD per 1M tokens) for Gemini Developer API, Vertex Gemini,
  * Vertex Claude, Vertex OpenAI, and Ollama Cloud (https://ollama.com/pricing) models.
- * All UI figures are prefixed with approximately and labeled "est. list price".
+ * Spend figures (a token count multiplied by these rates) are prefixed with
+ * approximately and labeled "est. list price"; the model tooltip rate card shows the
+ * published rates themselves and is labeled "list price".
  */
 export const MODEL_LIST_PRICES: Readonly<Record<string, ModelListPrice>> = {
   // Gemini Developer API & Vertex Gemini (1M context window)

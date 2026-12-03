@@ -5209,7 +5209,7 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     tooltip.destroy();
   });
 
-  it("createTooltipController renders an est. list price table only for priced models", () => {
+  it("createTooltipController renders a list price table only for priced models", () => {
     const container = env.document.createElement("div");
     env.document.body.append(container);
     const chip = env.document.createElement("button");
@@ -5226,7 +5226,7 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     const kimi = CURATED_OLLAMA_MODEL_CATALOG.find((m) => m.id === "kimi-k3.1-pro");
     assert.ok(kimi);
     tooltip.show(chip as unknown as HTMLElement, kimi);
-    assert.equal(tipEl.querySelector(".tip-price-cap")?.textContent, "est. list price");
+    assert.equal(tipEl.querySelector(".tip-price-cap")?.textContent, "list price");
     assert.equal(tipEl.querySelector(".tip-price-unit")?.textContent, "USD / 1M tok");
     assert.deepEqual(cells(), [
       ["in", "$2.00"],
