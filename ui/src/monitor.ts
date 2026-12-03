@@ -677,17 +677,6 @@ export function buildConversationCard(session: SessionUsage): DocumentFragment {
   costBar.append(cCache, cNew, cOut);
   costFoot.append(costHdr, costBar);
 
-  const persisted = session.last_persisted_at_utc ?? null;
-  const persistedTime = persisted && persisted.length >= 16 ? persisted.slice(11, 16) : "";
-  costFoot.append(
-    el(
-      "div",
-      "cost-foot-note",
-      persistedTime
-        ? `from the local usage log \u00b7 ${persistedTime}`
-        : "from the local usage log",
-    ),
-  );
   frag.append(costFoot);
   return frag;
 }

@@ -5502,15 +5502,14 @@ describe("Monitor conversation totals come from the usage log", () => {
     assert.ok(host.querySelector(".hero-val"));
   });
 
-  it("labels the conversation scope and shows freshness instead of an in-flight count", () => {
+  it("labels each foot with its own scope", () => {
     const base = loadActiveSnapshot();
     const host = render({ ...base, stats: statsWithFold(1_444, 216_300_000), session_usage: session() });
     assert.equal(
       host.querySelector(".cost-foot-hdr span")?.textContent,
       "Main session \u00b7 est. list price",
     );
-    assert.ok(host.querySelector(".cost-foot-note")?.textContent?.includes("from the local usage log"));
-    assert.ok(host.querySelector(".cost-foot-note")?.textContent?.includes("05:42"));
+    assert.equal(host.querySelector(".cost-foot-note"), null);
 
     const subHost = render({
       ...base,
