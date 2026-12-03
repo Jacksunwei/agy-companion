@@ -1094,7 +1094,7 @@ async function main(): Promise<void> {
               tone: "ok",
               text:
                 successText ??
-                `Saved \u00b7 ${count} ${count === 1 ? "model" : "models"} active`,
+                `Saved \u00b7 ${count} ${count === 1 ? "model" : "models"} enabled`,
             }
           : null,
       );
@@ -1393,7 +1393,7 @@ async function main(): Promise<void> {
               tone: "ok",
               text:
                 successText ??
-                `Saved \u00b7 ${count} ${count === 1 ? "model" : "models"} active`,
+                `Saved \u00b7 ${count} ${count === 1 ? "model" : "models"} enabled`,
             }
           : null,
       );
@@ -1606,7 +1606,7 @@ async function main(): Promise<void> {
               tone: "ok",
               text:
                 successText ??
-                `Saved \u00b7 ${count} ${count === 1 ? "model" : "models"} active`,
+                `Saved \u00b7 ${count} ${count === 1 ? "model" : "models"} enabled`,
             }
           : null,
       );

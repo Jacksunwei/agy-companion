@@ -82,7 +82,7 @@ for (const [provider, chipIndex] of [
 
     assert.equal(saves.length, 1);
     const count = card.querySelector(".sec-count")!;
-    assert.match(count.textContent, /^Saved · \d+ models? active$/, "save feedback replaces the count");
+    assert.match(count.textContent, /^Saved · \d+ models? enabled$/, "save feedback replaces the count");
     assert.equal(count.getAttribute("role"), "status", "inline feedback remains announced");
     assert.equal(count.classList.contains("ok"), true, "save feedback uses the success color");
     assert.equal(
