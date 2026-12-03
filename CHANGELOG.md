@@ -8,7 +8,7 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ### Added
 - **Ollama Cloud** — Connect an Ollama Cloud API key in Settings to use its curated code models in Antigravity's model picker. Requests route through the local proxy to `ollama.com`, and their token usage is attributed to Ollama in Monitor and Usage.
-- **Ollama usage limits** — Settings shows your Ollama Cloud included credits and any purchased credit balance, plus session and weekly windows when your account reports them, each with its own reset time.
+- **Ollama usage limits** — Settings shows how much of your Ollama Cloud included usage allowance is left and when it resets, plus a purchased-credit balance when your account has one.
 - **Thinking effort variants** — Ollama Cloud models expose their published reasoning effort levels in the picker, preselecting a sensible default, and models that only support thinking on or off get a simple Off/On toggle instead.
 - **Ollama list prices** — Model tooltips and Usage now show published per-1M-token list rates, including cached input, so Ollama cost estimates and cache savings show real dollar figures.
 - **List price in every model tooltip** — The rate card now appears for every provider, not just Ollama Cloud, since a metered API-key plan pays the published rate for the same model too.
