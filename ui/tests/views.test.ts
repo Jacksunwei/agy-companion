@@ -1799,12 +1799,15 @@ describe("buildMonitorView empty states & active mixed session", () => {
     assert.ok(mainOnlyCard1.querySelector(".mon-time")?.textContent);
     assert.equal(
       mainOnlyCard1.querySelector(".cost-foot-hdr")?.children[0]?.textContent,
-      "Conversation total \u00b7 est. list price",
+      "Main session \u00b7 est. list price",
     );
     assert.equal(mainOnlyCard.querySelector("h2.sec-t")?.textContent, "Overall usage by model");
     assert.equal(mainOnlyCard.querySelector(".sec-count")?.textContent, "conversation");
     assert.equal(mainOnlyCard.querySelector(".bk-legend"), null);
-    assert.equal(mainOnlyCard.querySelector(".bk-overall-foot"), null);
+    assert.equal(
+      mainOnlyCard.querySelector(".bk-overall-foot .cost-foot-hdr span")?.textContent,
+      "Overall session \u00b7 incl. sub-agents \u00b7 est. list price",
+    );
     assert.equal(mainOnlyCard.querySelectorAll(".bk-bar-fill").length, 2);
     assert.equal(mainOnlyCard.querySelectorAll(".bk-bar-sub").length, 0);
     assert.equal(mainOnlyCard.querySelectorAll(".bk-bar-gap").length, 0);
@@ -1875,11 +1878,17 @@ describe("buildMonitorView empty states & active mixed session", () => {
       subOnlyCard1.querySelector(".cost-foot-hdr")?.children[0]?.textContent,
       "Sub-agent of test-roo \u00b7 est. list price",
     );
-    const subOnlyCostVal = subOnlyCard1.querySelector(".cost-foot-val")?.textContent ?? "";
-    assert.ok(subOnlyCostVal.startsWith("\u2248 $") && subOnlyCostVal !== "\u2248 $0.00");
+    // Every row in this fixture is pure sub-agent spend, so the main-thread scope has
+    // nothing to price; the money is on the overall foot below it.
+    assert.equal(subOnlyCard1.querySelector(".cost-foot-val")?.textContent, "\u2014");
+    assert.ok(
+      (subOnlyCard.querySelector(".bk-overall-foot .cost-foot-val")?.textContent ?? "").startsWith(
+        "\u2248 $",
+      ),
+    );
     assert.equal(subOnlyCard.querySelector("h2.sec-t")?.textContent, "Overall usage by model");
     assert.equal(subOnlyCard.querySelector(".sec-count"), null);
-    assert.equal(subOnlyCard.querySelector(".bk-overall-foot"), null);
+    assert.ok(subOnlyCard.querySelector(".bk-overall-foot"));
     const legend = subOnlyCard.querySelector(".bk-legend");
     assert.ok(legend);
     assert.ok(legend.querySelector(".bk-legend-dot.is-main"));
@@ -1964,19 +1973,24 @@ describe("buildMonitorView empty states & active mixed session", () => {
     assert.equal(mixedCard1.querySelectorAll(".tile .tile-k")[0]?.textContent, "Session cache");
     assert.equal(
       mixedCard1.querySelector(".cost-foot-hdr")?.children[0]?.textContent,
-      "Conversation total \u00b7 est. list price",
+      "Main session \u00b7 est. list price",
     );
     assert.equal(mixedCard.querySelector("h2.sec-t")?.textContent, "Overall usage by model");
     assert.ok(mixedCard.querySelector(".bk-legend"));
-    // One scope, one total: the by-model card must not repeat the conversation total.
-    assert.equal(mixedCard.querySelector(".bk-overall-foot"), null);
+    // Two scopes, two totals: the top foot is the main thread, the bottom one is the tree.
     assert.equal(mixedCard.querySelectorAll(".prop-bar").length, 0);
-    const conversationUsd = Number.parseFloat(
+    const mainUsd = Number.parseFloat(
       (mixedCard1.querySelector(".cost-foot-val")?.textContent ?? "").replace(/[^0-9.]/g, ""),
     );
+    const overallUsd = Number.parseFloat(
+      (mixedCard.querySelector(".bk-overall-foot .cost-foot-val")?.textContent ?? "").replace(
+        /[^0-9.]/g,
+        "",
+      ),
+    );
     assert.ok(
-      Number.isFinite(conversationUsd) && conversationUsd > 0,
-      `expected a positive conversation total, got ${conversationUsd}`,
+      Number.isFinite(mainUsd) && Number.isFinite(overallUsd) && mainUsd > 0 && overallUsd > mainUsd,
+      `expected 0 < main (${mainUsd}) < overall (${overallUsd})`,
     );
     const mixedBars = mixedCard.querySelectorAll(".bk-bar");
     assert.equal(mixedBars.length, 2);
@@ -4889,7 +4903,7 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     assert.equal(monHost.querySelector(".mon-model-name")?.textContent, "Gemma 4 31B");
     assert.equal(monHost.querySelector(".hero-sub")?.textContent, "of 262K");
     // 10K input ($0.14/1M) + 600 output+reasoning ($0.40/1M) = $0.00164 -> ≈ <$0.01
-    assert.equal(monHost.querySelector(".cost-foot-hdr span")?.textContent, "Conversation total \u00b7 est. list price");
+    assert.equal(monHost.querySelector(".cost-foot-hdr span")?.textContent, "Main session \u00b7 est. list price");
     assert.equal(monHost.querySelector(".cost-foot-val")?.textContent, "\u2248 <$0.01");
 
     const usageSummary: UsageSummary = {
@@ -5018,7 +5032,7 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     };
     const richMonHost = env.document.createElement("div");
     richMonHost.append(buildMonitorView(makeState({ snapshot: richSnap })) as unknown as FakeElement);
-    assert.equal(richMonHost.querySelector(".cost-foot-hdr span")?.textContent, "Conversation total \u00b7 est. list price");
+    assert.equal(richMonHost.querySelector(".cost-foot-hdr span")?.textContent, "Main session \u00b7 est. list price");
     assert.equal(richMonHost.querySelector(".cost-foot-val")?.textContent, "\u2248 $2.72");
     const richMonRows = richMonHost.querySelectorAll(".card")[1].querySelectorAll(".bk-val");
     assert.equal(richMonRows[0]?.textContent, "\u2248 $2.42 \u00b7 89%");
@@ -5493,7 +5507,7 @@ describe("Monitor conversation totals come from the usage log", () => {
     const host = render({ ...base, stats: statsWithFold(1_444, 216_300_000), session_usage: session() });
     assert.equal(
       host.querySelector(".cost-foot-hdr span")?.textContent,
-      "Conversation total \u00b7 est. list price",
+      "Main session \u00b7 est. list price",
     );
     assert.ok(host.querySelector(".cost-foot-note")?.textContent?.includes("from the local usage log"));
     assert.ok(host.querySelector(".cost-foot-note")?.textContent?.includes("05:42"));
@@ -5651,5 +5665,95 @@ describe("Monitor conversation totals come from the usage log", () => {
       }),
     );
     assert.notEqual(sigA, sigB, "a new row in the log must trigger a repaint");
+  });
+
+  it("splits the two scopes: top card is the main thread, bottom foot is the whole tree", () => {
+    const base = loadActiveSnapshot();
+    const sub = (over: Record<string, unknown>) => ({
+      requests: 0,
+      input_tokens: 0,
+      cached_tokens: 0,
+      output_tokens: 0,
+      reasoning_tokens: 0,
+      ...over,
+    });
+    // 300 main-only + 20 main of a mixed row + 1,024 sub-agent-only = 320 main / 1,444 tree.
+    const rows = [
+      modelRow({ model: "gemini-4-carbon", requests: 300, input_tokens: 6_000_000, cached_tokens: 5_700_000, output_tokens: 30_000 }),
+      modelRow({
+        model: "gemini-4-neon",
+        requests: 120,
+        input_tokens: 2_400_000,
+        cached_tokens: 2_280_000,
+        output_tokens: 12_000,
+        subagent: sub({ requests: 100, input_tokens: 2_000_000, cached_tokens: 1_900_000, output_tokens: 10_000 }),
+      }),
+      modelRow({
+        model: "kimi-k3.1-pro",
+        provider: "antigravity",
+        source: "builtin",
+        requests: 1_024,
+        input_tokens: 26_500_000,
+        cached_tokens: 25_135_000,
+        output_tokens: 128_261,
+        subagent: sub({ requests: 1_024, input_tokens: 26_500_000, cached_tokens: 25_135_000, output_tokens: 128_261 }),
+      }),
+    ];
+    const mainRequests = 300 + 20 + 0;
+    const treeRequests = 300 + 120 + 1_024;
+
+    resetMonitorTotalsGuard();
+    const host = render({
+      ...base,
+      stats: statsWithFold(372, 8_900_000),
+      session_usage: session({
+        totals: {
+          requests: treeRequests,
+          input: 34_900_000,
+          cached: 33_400_000,
+          output: 170_261,
+          reasoning: 0,
+          cache_hit_ratio: 0.957,
+        },
+        by_model: rows,
+      }),
+    });
+
+    const topCard = host.querySelectorAll(".card")[0];
+    const bottomCard = host.querySelectorAll(".card")[1];
+
+    // main == Σ(total − subagent), rendered on the top card.
+    assert.equal(topCard.querySelectorAll(".tile")[1].querySelector(".tile-v")?.textContent, "6.4M");
+    assert.equal(
+      topCard.querySelectorAll(".tile")[1].querySelector(".tile-s")?.textContent,
+      `${mainRequests} calls`,
+    );
+    assert.equal(
+      topCard.querySelector(".cost-foot-hdr span")?.textContent,
+      "Main session \u00b7 est. list price",
+    );
+
+    // tree == Σ(total), rendered on the bottom foot and nowhere on the top card.
+    assert.equal(
+      bottomCard.querySelector(".bk-overall-foot .cost-foot-hdr span")?.textContent,
+      "Overall session \u00b7 incl. sub-agents \u00b7 est. list price",
+    );
+    assert.equal(bottomCard.querySelectorAll(".bk-meta").length, rows.length);
+
+    const mainUsd = Number.parseFloat(
+      (topCard.querySelector(".cost-foot-val")?.textContent ?? "").replace(/[^0-9.]/g, ""),
+    );
+    const overallUsd = Number.parseFloat(
+      (bottomCard.querySelector(".bk-overall-foot .cost-foot-val")?.textContent ?? "").replace(
+        /[^0-9.]/g,
+        "",
+      ),
+    );
+    assert.ok(
+      Number.isFinite(mainUsd) && Number.isFinite(overallUsd) && overallUsd > mainUsd,
+      `tree must cost more than main: main ${mainUsd}, overall ${overallUsd}`,
+    );
+    // The top card must never show the tree's call count.
+    assert.equal(topCard.textContent.includes(`${treeRequests} calls`), false);
   });
 });

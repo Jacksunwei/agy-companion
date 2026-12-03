@@ -542,16 +542,87 @@ function buildCallStrip(
   return stripRow;
 }
 
-/** The conversation card's numbers, and only those: it is handed the log payload and has
- * no access to `stats`, so it cannot re-derive a total from the live fold. */
+/** Main-thread rows: each row minus its sub-agent slice. Rows that are pure sub-agent
+ * spend drop out, so the top card answers "what did this conversation itself spend?".
+ * Derived from the log rows only — never from the fold. */
+function mainThreadRows(byModel: ReadonlyArray<ModelSessionStats>): ModelSessionStats[] {
+  const rows: ModelSessionStats[] = [];
+  for (const row of byModel) {
+    const sub = row.subagent;
+    if (!sub) {
+      rows.push(row);
+      continue;
+    }
+    const requests = Math.max(0, safeNonNeg(row.requests) - safeNonNeg(sub.requests));
+    if (requests === 0) continue;
+    const input = Math.max(0, safeNonNeg(row.input_tokens) - safeNonNeg(sub.input_tokens));
+    rows.push({
+      ...row,
+      requests,
+      input_tokens: input,
+      cached_tokens: Math.min(
+        input,
+        Math.max(0, safeNonNeg(row.cached_tokens) - safeNonNeg(sub.cached_tokens)),
+      ),
+      output_tokens: Math.max(0, safeNonNeg(row.output_tokens) - safeNonNeg(sub.output_tokens)),
+      reasoning_tokens: Math.max(
+        0,
+        safeNonNeg(row.reasoning_tokens) - safeNonNeg(sub.reasoning_tokens),
+      ),
+      subagent: null,
+    });
+  }
+  return rows;
+}
+
+function sumRows(rows: ReadonlyArray<ModelSessionStats>): {
+  requests: number;
+  input: number;
+  cached: number;
+  output: number;
+  reasoning: number;
+} {
+  let requests = 0;
+  let input = 0;
+  let cached = 0;
+  let output = 0;
+  let reasoning = 0;
+  for (const row of rows) {
+    requests += safeNonNeg(row.requests);
+    input += safeNonNeg(row.input_tokens);
+    cached += safeNonNeg(row.cached_tokens);
+    output += safeNonNeg(row.output_tokens);
+    reasoning += safeNonNeg(row.reasoning_tokens);
+  }
+  return { requests, input, cached: Math.min(cached, input), output, reasoning };
+}
+
+/** Cost text for one scope: a bound when any contributing row has no list price. */
+function scopedCostText(rows: ReadonlyArray<ModelSessionStats>): {
+  text: string;
+  unpriced: number;
+} {
+  const costs = estimateSessionSummary(rows);
+  const unpriced = rows.filter((row) => getModelListPrice(row.model) === null).length;
+  const usdText = formatUsd(costs.totalUsd);
+  const text = !costs.hasPricedModels
+    ? "\u2014"
+    : unpriced > 0
+      ? `\u2265 ${usdText.replace(/^\u2248\s*/, "")}`
+      : usdText;
+  return { text, unpriced };
+}
+
+/** The conversation (top) card: the **main thread only**, from the log payload. */
 export function buildConversationCard(session: SessionUsage): DocumentFragment {
   const frag = document.createDocumentFragment();
-  const totals = session.totals;
-  const requests = safeNonNeg(totals.requests);
-  const input = safeNonNeg(totals.input);
-  const cached = Math.min(input, safeNonNeg(totals.cached));
-  const output = safeNonNeg(totals.output);
-  const reasoning = safeNonNeg(totals.reasoning);
+  const mainRows = mainThreadRows(session.by_model ?? []);
+  const totals = sumRows(mainRows);
+  const requests = totals.requests;
+  const input = totals.input;
+  const cached = totals.cached;
+  const output = totals.output;
+  const reasoning = totals.reasoning;
   const conversationId = session.scope?.conversation_id ?? "";
 
   // A total that falls is a scope bug: render it as-is and mark it, never clamp it.
@@ -571,16 +642,8 @@ export function buildConversationCard(session: SessionUsage): DocumentFragment {
   addTile("Output", formatCompactTokens(output), reasoning > 0 ? `incl. ${formatCompactTokens(reasoning)} think` : "0 think");
   frag.append(tiles);
 
-  const costs = estimateSessionSummary(session.by_model ?? []);
-  const unpriced = (session.by_model ?? []).filter((row) => getModelListPrice(row.model) === null).length;
-  // A partial total must read as a lower bound, not as a bare number. `formatUsd` already
-  // prefixes an estimate mark, which the bound makes redundant.
-  const usdText = formatUsd(costs.totalUsd);
-  const costText = !costs.hasPricedModels
-    ? "\u2014"
-    : unpriced > 0
-      ? `\u2265 ${usdText.replace(/^\u2248\s*/, "")}`
-      : usdText;
+  const { text: costText, unpriced } = scopedCostText(mainRows);
+  const costs = estimateSessionSummary(mainRows);
 
   const costFoot = el("div", decreasing ? "cost-foot is-decreasing" : "cost-foot");
   if (decreasing) {
@@ -592,7 +655,7 @@ export function buildConversationCard(session: SessionUsage): DocumentFragment {
   const costHdr = el("div", "cost-foot-hdr");
   const label = session.scope?.is_subagent
     ? `Sub-agent of ${(session.scope?.root_conversation_id ?? "").slice(0, 8)} \u00b7 est. list price`
-    : "Conversation total \u00b7 est. list price";
+    : "Main session \u00b7 est. list price";
   costHdr.append(el("span", null, label), el("span", "cost-foot-val num", costText));
   if (unpriced > 0) {
     costHdr.append(el("span", "cost-foot-unpriced", `${unpriced} unpriced ${unpriced === 1 ? "model" : "models"}`));
@@ -797,6 +860,27 @@ function buildByModelCard(
   }
 
   byModelCard.append(list);
+
+  // The bottom card answers the other question — what the conversation plus every
+  // sub-agent it spawned spent — so it carries its own foot and its own label.
+  const { text: overallCostText, unpriced: overallUnpriced } = scopedCostText(byModel);
+  const overallFoot = el("div", "bk-overall-foot cost-foot");
+  const overallHdr = el("div", "cost-foot-hdr");
+  overallHdr.append(
+    el("span", null, "Overall session \u00b7 incl. sub-agents \u00b7 est. list price"),
+    el("span", "cost-foot-val num", overallCostText),
+  );
+  if (overallUnpriced > 0) {
+    overallHdr.append(
+      el(
+        "span",
+        "cost-foot-unpriced",
+        `${overallUnpriced} unpriced ${overallUnpriced === 1 ? "model" : "models"}`,
+      ),
+    );
+  }
+  overallFoot.append(overallHdr);
+  byModelCard.append(overallFoot);
   return byModelCard;
 }
 
