@@ -1248,6 +1248,21 @@ input {
   color: var(--fg);
 }
 
+.cost-foot-unpriced {
+  margin-left: 6px;
+  font-size: 0.6875rem;
+  color: var(--warn);
+}
+
+/* A total that fell is a scope bug, not a smoothing problem: keep it visible. */
+.cost-foot.is-decreasing .cost-foot-val {
+  color: var(--warn);
+}
+
+.empty-card.is-partial .empty-title {
+  color: var(--warn);
+}
+
 .usage-filters {
   display: flex;
   align-items: center;
@@ -1454,16 +1469,12 @@ input {
   color: var(--fg-3);
 }
 
-.bk-overall-foot {
-  border-top: 1px solid var(--line);
-  margin-top: 10px;
-  padding-top: 9px;
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 0.71875rem;
-  color: var(--fg-2);
+.sec-total {
+  font-size: 0.8125rem;
+  font-weight: 650;
+  color: var(--fg);
+  margin-left: 2px;
+  white-space: nowrap;
 }
 
 .empty-card {

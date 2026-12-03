@@ -69,6 +69,10 @@ CREATE INDEX IF NOT EXISTS idx_usage_events_project_ts
     ON usage_events (project, timestamp_utc)
     WHERE project IS NOT NULL;
 
+CREATE INDEX IF NOT EXISTS idx_usage_events_parent_conv
+    ON usage_events (parent_conversation_id)
+    WHERE parent_conversation_id IS NOT NULL;
+
 CREATE TABLE IF NOT EXISTS ls_sync_watermarks (
     cascade_id        TEXT    PRIMARY KEY,
     trajectory_id     TEXT    NOT NULL,
@@ -149,6 +153,20 @@ const SCHEMA_MIGRATIONS: &[(u32, &str)] = &[
     (2, MIGRATE_V2_TO_V3_DDL),
     (3, MIGRATE_V3_TO_V4_DDL),
 ];
+
+/// Index backing the recursive session-tree walk in `usage/session.rs`
+/// (`JOIN tree t ON e.parent_conversation_id = t.cid`, once per tree level).
+///
+/// Mirrors the statement inside [`SCHEMA_V4_DDL`] and is re-applied on every read-write
+/// open, because databases already at `USAGE_DB_SCHEMA_VERSION` run no migration step.
+/// `USAGE_DB_SCHEMA_VERSION` deliberately stays at 4: `check_schema_version` rejects
+/// versions *newer* than the build understands, so a bump would make every older plugin
+/// or sidecar refuse to open the user's log — an index is not worth that.
+const INDEX_USAGE_EVENTS_PARENT_CONV_DDL: &str = "
+CREATE INDEX IF NOT EXISTS idx_usage_events_parent_conv
+    ON usage_events (parent_conversation_id)
+    WHERE parent_conversation_id IS NOT NULL;
+";
 
 const UPSERT_OBSERVED_MODEL_SQL: &str = "
 INSERT INTO observed_models (
@@ -717,6 +735,11 @@ impl SqliteUsageSink {
             tx.commit().map_err(|err| self.db_error(err))?;
         }
 
+        // Also reached by databases already at `USAGE_DB_SCHEMA_VERSION`, which run no
+        // migration step above and therefore never see the DDL in `SCHEMA_V4_DDL`.
+        conn.execute_batch(INDEX_USAGE_EVENTS_PARENT_CONV_DDL)
+            .map_err(|err| self.db_error(err))?;
+
         self.normalize_historical_rows_on_connection(conn)
     }
 
@@ -1143,45 +1166,6 @@ impl SqliteUsageSink {
         Ok(watermarks)
     }
 
-    fn query_conversation_events_from_connection(
-        &self,
-        conn: &Connection,
-        conversation_id: &str,
-        limit: usize,
-        has_project_col: bool,
-    ) -> Result<Vec<UsageEvent>, CoreError> {
-        let cols = if has_project_col {
-            SELECT_USAGE_EVENTS_V4_COLS
-        } else {
-            SELECT_USAGE_EVENTS_V2_COLS
-        };
-        let sql = format!(
-            "SELECT {cols} \
-             FROM usage_events \
-             WHERE root_conversation_id = ?1 OR conversation_id = ?1 \
-             ORDER BY timestamp_utc DESC, id DESC \
-             LIMIT ?2"
-        );
-        let mut stmt = conn.prepare(&sql).map_err(|err| self.db_error(err))?;
-        let limit_i64 = i64::try_from(limit).unwrap_or(i64::MAX);
-        let mapper = if has_project_col {
-            usage_event_from_v4_row
-        } else {
-            usage_event_from_v2_row
-        };
-        let rows = stmt
-            .query_map(params![conversation_id, limit_i64], mapper)
-            .map_err(|err| self.db_error(err))?;
-
-        let mut events = Vec::new();
-        for row in rows {
-            events.push(row.map_err(|err| self.db_error(err))?);
-        }
-        // Return in chronological order (oldest -> newest) for deterministic session folding.
-        events.reverse();
-        Ok(events)
-    }
-
     /// Upserts a batch of usage events and an optional LS sync watermark inside a single
     /// `BEGIN IMMEDIATE` transaction, returning the total number of event rows inserted or updated.
     pub fn record_batch_checked(
@@ -1444,69 +1428,6 @@ impl SqliteUsageSink {
         }
 
         Ok(deleted)
-    }
-
-    /// Returns up to `limit` most recent usage events belonging to `conversation_id` (matching
-    /// either `root_conversation_id` or `conversation_id`), ordered chronologically (oldest first).
-    pub fn query_events_for_root_or_conversation(
-        &self,
-        conversation_id: &str,
-        limit: usize,
-    ) -> Result<Vec<UsageEvent>, CoreError> {
-        let Some(sanitized_id) = sanitize_conversation_id(conversation_id) else {
-            return Ok(Vec::new());
-        };
-        if limit == 0 {
-            return Ok(Vec::new());
-        }
-
-        let mut conn_guard = self
-            .conn
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-
-        if let Some(ref conn) = *conn_guard {
-            return match self.query_conversation_events_from_connection(
-                conn,
-                &sanitized_id,
-                limit,
-                true,
-            ) {
-                Ok(events) => Ok(events),
-                Err(err) => {
-                    *conn_guard = None;
-                    Err(err)
-                }
-            };
-        }
-
-        if fs_safe::inspect_existing_dir(&self.usage_dir)?.is_none() {
-            return Ok(Vec::new());
-        }
-        let Some(_) = self.validate_sqlite_paths()? else {
-            return Ok(Vec::new());
-        };
-
-        let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
-        let conn =
-            Connection::open_with_flags(&self.db_path, flags).map_err(|err| self.db_error(err))?;
-        conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))
-            .map_err(|err| self.db_error(err))?;
-
-        let version = self.read_user_version_with_busy_retry(&conn)?;
-        self.check_schema_version(version)?;
-        if version < 2 {
-            return Ok(Vec::new());
-        }
-        let events = self.query_conversation_events_from_connection(
-            &conn,
-            &sanitized_id,
-            limit,
-            version >= 4,
-        )?;
-        drop(conn);
-        self.tighten_sqlite_file_permissions(true)?;
-        Ok(events)
     }
 
     /// Backfills `project` on existing `usage_events` rows matching `conversation_id` or
@@ -2850,9 +2771,8 @@ mod tests {
             0
         );
         assert!(
-            sink.query_events_for_root_or_conversation("root_conv_1", 10)
-                .expect("query missing")
-                .is_empty()
+            sink.read_all_events().expect("read missing").is_empty(),
+            "reads on a missing log must stay empty and create nothing"
         );
         assert!(!sink.db_path().exists());
 
@@ -2928,28 +2848,6 @@ mod tests {
         let remaining = sink.load_all_watermarks().expect("remaining wms");
         assert_eq!(remaining.len(), 1);
         assert_eq!(remaining[0].cascade_id, "casc_001");
-
-        // Conversation query returns root + subagent in chronological order, excluding other_conv.
-        let conv_events = sink
-            .query_events_for_root_or_conversation("root_conv_1", 10)
-            .expect("query root_conv_1");
-        assert_eq!(conv_events.len(), 2);
-        assert_eq!(conv_events[0].request_id, "ls:root_conv_1:1:0");
-        assert_eq!(conv_events[1].request_id, "ls:sub_conv_1:1:0");
-
-        // Limit=1 returns the newest event only.
-        let limited = sink
-            .query_events_for_root_or_conversation("root_conv_1", 1)
-            .expect("query limited");
-        assert_eq!(limited.len(), 1);
-        assert_eq!(limited[0].request_id, "ls:sub_conv_1:1:0");
-
-        // Invalid conversation_id returns empty safely.
-        assert!(
-            sink.query_events_for_root_or_conversation("../bad", 10)
-                .expect("invalid conv id")
-                .is_empty()
-        );
     }
 
     #[test]
@@ -3029,12 +2927,6 @@ mod tests {
         assert_eq!(watermarks_before.len(), 1);
         assert_eq!(watermarks_before[0].cascade_id, "conv_v2_001");
         assert_eq!(watermarks_before[0].step_offset, 5);
-
-        let conv_before = sink
-            .query_events_for_root_or_conversation("conv_v2_001", 10)
-            .expect("query conversation on v2");
-        assert_eq!(conv_before.len(), 1);
-        assert_eq!(conv_before[0].request_id, "ls:conv_v2_001:4:0");
 
         let observed_before = sink
             .load_all_observed_models()
@@ -3478,12 +3370,6 @@ mod tests {
         let before = sink.read_all_events().expect("read v3");
         assert_eq!(before.len(), 1);
         assert_eq!(before[0].project, None);
-        let conv_before = sink
-            .query_events_for_root_or_conversation("conv_v3_legacy", 10)
-            .expect("conv read v3");
-        assert_eq!(conv_before.len(), 1);
-        assert_eq!(conv_before[0].project, None);
-
         // Read-only summary on v3 DB groups legacy rows under "" unattributed bucket.
         let now = chrono::DateTime::parse_from_rfc3339("2026-11-26T12:00:00Z")
             .expect("now")
@@ -4016,5 +3902,79 @@ mod tests {
             );
         }
         assert_eq!(by_id["ls:codex:1"].provider, "openai-codex");
+    }
+
+    fn has_parent_conv_index(conn: &Connection) -> bool {
+        let mut stmt = conn
+            .prepare("PRAGMA index_list(usage_events)")
+            .expect("index_list");
+        let names: Vec<String> = stmt
+            .query_map([], |row| row.get::<_, String>(1))
+            .expect("query index names")
+            .map(|r| r.expect("index name"))
+            .collect();
+        names
+            .iter()
+            .any(|name| name == "idx_usage_events_parent_conv")
+    }
+
+    #[test]
+    fn parent_conversation_index_exists_for_fresh_and_existing_v4_databases() {
+        // Fresh database: the index is part of the v4 shape.
+        let fresh = TempDir::new().expect("temp dir");
+        let sink = SqliteUsageSink::new(fresh.path()).expect("sink init");
+        sink.record(sample_event("2026-11-22T22:00:00Z", "req-1"));
+        let conn = Connection::open(sink.db_path()).expect("open db");
+        assert!(
+            has_parent_conv_index(&conn),
+            "fresh v4 database must carry the session-tree index"
+        );
+        drop(conn);
+
+        // Database written by an older build: v4, populated, no index. The next
+        // read-write open must add it without a schema-version bump.
+        let existing = TempDir::new().expect("temp dir");
+        let legacy_path = existing.path().join(USAGE_DB_FILENAME);
+        {
+            let conn = Connection::open(&legacy_path).expect("create legacy db");
+            conn.execute_batch(SCHEMA_V4_DDL).expect("legacy schema");
+            conn.execute_batch(
+                "DROP INDEX idx_usage_events_parent_conv;
+                 INSERT INTO usage_events (
+                     timestamp_utc, request_id, provider, model, input_tokens,
+                     output_tokens, cached_tokens, reasoning_tokens, latency_ms,
+                     source, conversation_id, root_conversation_id, parent_conversation_id
+                 ) VALUES (
+                     '2026-11-22T22:00:00Z', 'legacy-1', 'ollama', 'deepseek-v4.1-flash',
+                     10, 1, 5, 0, 100, 'proxy',
+                     '00000000-0000-0000-0000-000000000001', NULL,
+                     '00000000-0000-0000-0000-000000000002'
+                 );",
+            )
+            .expect("drop index and seed row");
+            assert!(
+                !has_parent_conv_index(&conn),
+                "precondition: legacy database starts without the index"
+            );
+        }
+
+        let sink = SqliteUsageSink::new(existing.path()).expect("sink init");
+        assert_eq!(
+            sink.normalize_historical_rows().expect("open read-write"),
+            0,
+            "opening must not rewrite rows"
+        );
+        let conn = Connection::open(&legacy_path).expect("open legacy db");
+        assert!(
+            has_parent_conv_index(&conn),
+            "existing v4 database must gain the index on open"
+        );
+        let version: u32 = conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("user_version");
+        assert_eq!(
+            version, 4,
+            "the index must not bump the schema version older builds refuse"
+        );
     }
 }

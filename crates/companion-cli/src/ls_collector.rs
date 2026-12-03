@@ -32,7 +32,6 @@ pub const DEFAULT_RECONNECT_MAX_BACKOFF: Duration = Duration::from_secs(30);
 pub const DEFAULT_MAX_IN_FLIGHT_STEPS: usize = 2;
 pub const DEFAULT_MAX_CASCADES_PER_TICK: usize = 8;
 pub const DEFAULT_WATERMARK_RETENTION_DAYS: i64 = 90;
-pub const DEFAULT_MAX_MONITOR_DESCENDANTS: usize = 32;
 pub const DEFAULT_BOOT_NEW_CASCADE_GRACE_SECS: i64 = 5;
 
 const MAX_TRACKED_VARIANTS: usize = 128;
@@ -61,7 +60,6 @@ pub struct LsCollectorConfig {
     pub max_in_flight_steps: usize,
     pub max_cascades_per_tick: usize,
     pub watermark_retention_days: i64,
-    pub max_monitor_descendants: usize,
     pub boot_new_cascade_grace_secs: i64,
     pub agy_summaries_db: Option<PathBuf>,
 }
@@ -80,7 +78,6 @@ impl Default for LsCollectorConfig {
             max_in_flight_steps: DEFAULT_MAX_IN_FLIGHT_STEPS,
             max_cascades_per_tick: DEFAULT_MAX_CASCADES_PER_TICK,
             watermark_retention_days: DEFAULT_WATERMARK_RETENTION_DAYS,
-            max_monitor_descendants: DEFAULT_MAX_MONITOR_DESCENDANTS,
             boot_new_cascade_grace_secs: DEFAULT_BOOT_NEW_CASCADE_GRACE_SECS,
             agy_summaries_db: None,
         }
@@ -1546,26 +1543,27 @@ impl CascadeFoldState {
     }
 }
 
-/// Merges per-cascade fold states into a single `StatsSnapshot`:
-/// - `usage`, `recent_calls`, and `max_context_tokens` are computed strictly from `primary_folds`
-///   (sorted chronologically ascending and capped at `MAX_RECENT_CALLS`).
-/// - `by_model` merges all `rollup_folds` (preserving `subagent` breakdown and capping at
-///   `MAX_SESSION_MODELS`) so overall usage by model includes both Main and Sub-agents.
-pub fn merge_cascade_folds_scoped(
-    primary_folds: &[&CascadeFoldState],
-    rollup_folds: &[&CascadeFoldState],
-) -> StatsSnapshot {
+/// Merges fold states into the live card's `StatsSnapshot`.
+///
+/// Only live gauges live here now: prompt occupancy, the recent-call strip used by the
+/// cache/cold-start dots, the compaction window, and the `by_model` rows the card uses for
+/// display names. Session totals come from `usage.db` (`SessionUsage`), so nothing in this
+/// function is allowed to produce one.
+///
+/// `by_model` keeps `MAX_SESSION_MODELS` as a *wire* cap on what the panel receives. No
+/// displayed lifetime total may be derived from these rows: the log supplies those.
+pub fn merge_cascade_folds(folds: &[&CascadeFoldState]) -> StatsSnapshot {
     let mut usage = UsageStatsSnapshot::default();
     let mut all_recent: Vec<RecentCallSnapshot> = Vec::new();
 
-    for fold in primary_folds {
-        usage.requests = usage.requests.saturating_add(fold.usage.requests);
-        usage.prompt_tokens = usage.prompt_tokens.saturating_add(fold.usage.prompt_tokens);
-        usage.cached_tokens = usage.cached_tokens.saturating_add(fold.usage.cached_tokens);
-        usage.output_tokens = usage.output_tokens.saturating_add(fold.usage.output_tokens);
-        usage.reasoning_tokens = usage
-            .reasoning_tokens
-            .saturating_add(fold.usage.reasoning_tokens);
+    // The live gauges describe one conversation: the focused cascade (`folds[0]`). Only
+    // `by_model` looks at the rest, and only for display names.
+    if let Some(fold) = folds.first() {
+        usage.requests = fold.usage.requests;
+        usage.prompt_tokens = fold.usage.prompt_tokens;
+        usage.cached_tokens = fold.usage.cached_tokens;
+        usage.output_tokens = fold.usage.output_tokens;
+        usage.reasoning_tokens = fold.usage.reasoning_tokens;
         all_recent.extend(fold.recent_calls.iter().cloned());
     }
 
@@ -1582,7 +1580,7 @@ pub fn merge_cascade_folds_scoped(
     }
 
     let mut by_model_map: HashMap<(String, String, String), ModelSessionStats> = HashMap::new();
-    for fold in rollup_folds {
+    for fold in folds {
         for (key, stats) in &fold.by_model {
             if let Some(acc) = by_model_map.get_mut(key) {
                 acc.requests = acc.requests.saturating_add(stats.requests);
@@ -1627,19 +1625,10 @@ pub fn merge_cascade_folds_scoped(
         usage,
         cloudcode: Default::default(),
         proxy_rss_bytes: None,
-        max_context_tokens: primary_folds.first().and_then(|f| f.max_context_tokens),
+        max_context_tokens: folds.first().and_then(|f| f.max_context_tokens),
         recent_calls: all_recent,
         by_model,
     }
-}
-
-/// Merges a focused fold (`folds[0]`) with its descendant folds (`folds[1..]`) into a single
-/// `StatsSnapshot`.
-///
-/// Live telemetry (`usage`, `recent_calls`, `max_context_tokens`) is scoped strictly to the
-/// focused fold (`folds[0]`), while `by_model` rolls up all folds (Main + Sub-agents).
-pub fn merge_cascade_folds(folds: &[&CascadeFoldState]) -> StatsSnapshot {
-    merge_cascade_folds_scoped(folds.get(..1).unwrap_or(&[]), folds)
 }
 
 // ---------------------------------------------------------------------------
@@ -2046,29 +2035,6 @@ impl CollectorState {
         }
         taken
     }
-
-    fn select_descendants(&self, root_cid: &str, max_descendants: usize) -> Vec<String> {
-        let Some(children) = self.children_by_root.get(root_cid) else {
-            return Vec::new();
-        };
-        let mut sorted: Vec<(String, String)> = children
-            .iter()
-            .filter_map(|child_id| {
-                let summary = self.summaries.get(child_id);
-                if summary.is_some_and(is_side_question_summary) {
-                    return None;
-                }
-                let modified = summary
-                    .and_then(|s| s.last_modified_time.clone())
-                    .unwrap_or_default();
-                Some((modified, child_id.clone()))
-            })
-            .collect();
-        // Sort most-recently-modified first, tie-break deterministically by cascade_id.
-        sorted.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
-        sorted.truncate(max_descendants);
-        sorted.into_iter().map(|(_, cid)| cid).collect()
-    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2310,33 +2276,24 @@ impl LsCollectorHandle {
             } else {
                 &root_folds
             };
-            let mut snap = merge_cascade_folds_scoped(primary_folds, &all_folds);
+            let mut snap = merge_cascade_folds(primary_folds);
             snap.max_context_tokens = None;
             return Some(snap);
         };
 
-        let target_cids =
-            {
-                let guard = self.inner.state.lock().await;
-                if !guard.is_active(Instant::now()) {
-                    return None;
-                }
-                let mut targets = vec![focused_cid.clone()];
-                if !guard.is_subagent_cascade(&focused_cid) {
-                    targets.extend(guard.select_descendants(
-                        &focused_cid,
-                        self.inner.config.max_monitor_descendants,
-                    ));
-                }
-                targets
-            };
+        // Inactive or circuit-broken collectors must not issue RPCs per poll: check before
+        // hydrating, not only after.
+        if !self.inner.state.lock().await.is_active(Instant::now()) {
+            return None;
+        }
 
-        for (idx, cid) in target_cids.iter().enumerate() {
-            if let Err(LsError::Unauthenticated { .. }) =
-                hydrate_cascade_for_monitor(&self.inner, cid, idx == 0).await
-            {
-                return None;
-            }
+        // Exactly one cascade: the conversation the panel is showing. Descendants are not
+        // hydrated or summed here any more — their totals come from `usage.db`, which is
+        // what stops a fresh fold from under-reporting a 32-deep session.
+        if let Err(LsError::Unauthenticated { .. }) =
+            hydrate_cascade_for_monitor(&self.inner, &focused_cid, true).await
+        {
+            return None;
         }
 
         let guard = self.inner.state.lock().await;
@@ -2345,11 +2302,7 @@ impl LsCollectorHandle {
         }
         let primary_folds: Vec<&CascadeFoldState> =
             guard.monitor_cache.get(&focused_cid).into_iter().collect();
-        let rollup_folds: Vec<&CascadeFoldState> = target_cids
-            .iter()
-            .filter_map(|cid| guard.monitor_cache.get(cid))
-            .collect();
-        let mut snap = merge_cascade_folds_scoped(&primary_folds, &rollup_folds);
+        let mut snap = merge_cascade_folds(&primary_folds);
         snap.max_context_tokens = guard.monitor_cache.get(&focused_cid).and_then(|fold| {
             fold.max_context_tokens.or_else(|| {
                 fold.recent_calls.back().and_then(|call| {
@@ -5081,18 +5034,21 @@ mod tests {
                 .await
                 .expect("stats");
             let total_model_reqs: u64 = snap.by_model.iter().map(|m| m.requests).sum();
-            if total_model_reqs == 2 {
-                assert_eq!(snap.usage.requests, 1);
+            if snap.usage.requests == 1 {
                 assert_eq!(snap.usage.prompt_tokens, 1000);
                 assert_eq!(snap.recent_calls.len(), 1);
                 assert_eq!(snap.max_context_tokens, Some(512_000));
                 assert_eq!(
-                    snap.by_model[0].subagent.as_ref().map(|s| s.requests),
-                    Some(1)
+                    total_model_reqs, 1,
+                    "the focused cascade is the only one hydrated"
                 );
+                assert_eq!(snap.by_model[0].subagent, None);
                 break;
             }
-            assert!(Instant::now() < deadline, "timed out waiting for rollup");
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for the focused cascade"
+            );
             tokio::time::sleep(Duration::from_millis(15)).await;
         }
 
@@ -5302,8 +5258,7 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn session_stats_scopes_live_telemetry_to_focused_and_root_folds_while_rolling_up_by_model()
-     {
+    async fn session_stats_hydrates_only_the_focused_cascade_and_never_rolls_up_descendants() {
         let mk_step =
             |uncached: u64, cached: u64, out: u64, ts_start: &str, ts_end: &str, sid: &str| {
                 serde_json::json!({
@@ -5455,17 +5410,22 @@ mod tests {
         let (tx, rx) = watch::channel(false);
         let handle = spawn_ls_collector(client, sink, LsCollectorConfig::default(), rx);
 
-        // 1. Focused on root-conv: usage/recent_calls are root-only; by_model includes root + sub.
+        // 1. Focused on root-conv: the live gauges and `by_model` describe that cascade
+        //    alone. Descendants are no longer hydrated or summed here — their totals come
+        //    from `usage.db`.
         let deadline = Instant::now() + Duration::from_secs(2);
         let root_snap = loop {
             let snap = handle
                 .session_stats(Some("root-conv"))
                 .await
                 .expect("root stats");
-            if snap.by_model.first().is_some_and(|m| m.requests == 3) {
+            if snap.usage.requests == 1 {
                 break snap;
             }
-            assert!(Instant::now() < deadline, "timed out waiting for root+sub");
+            assert!(
+                Instant::now() < deadline,
+                "timed out waiting for the focused cascade"
+            );
             tokio::time::sleep(Duration::from_millis(15)).await;
         };
         assert_eq!(root_snap.usage.requests, 1);
@@ -5476,35 +5436,23 @@ mod tests {
         assert_eq!(root_snap.recent_calls.len(), 1);
         assert_eq!(root_snap.recent_calls[0].input_tokens, 1000);
         assert_eq!(root_snap.by_model.len(), 1);
-        assert_eq!(root_snap.by_model[0].requests, 3);
-        assert_eq!(root_snap.by_model[0].input_tokens, 2000);
+        assert_eq!(root_snap.by_model[0].requests, 1);
+        assert_eq!(root_snap.by_model[0].input_tokens, 1000);
         assert_eq!(
-            root_snap.by_model[0].subagent,
-            Some(SubagentModelStats {
-                requests: 2,
-                input_tokens: 1000,
-                cached_tokens: 0,
-                output_tokens: 130,
-                reasoning_tokens: 0,
-            })
+            root_snap.by_model[0].subagent, None,
+            "the fold no longer rolls descendants into the focused row"
         );
 
-        // 2. Unfiltered session_stats(None) with both root and sub-agent cached:
-        // usage/recent_calls exclude sub-agent; by_model merges all cached folds.
+        // 2. Unfiltered session_stats(None) with both root and sub-agent cached: the root
+        //    folds are the primary ones, and nothing is rolled up into them.
         let global_snap = handle.session_stats(None).await.expect("global stats");
         assert_eq!(global_snap.max_context_tokens, None);
         assert_eq!(global_snap.usage.requests, 1);
         assert_eq!(global_snap.usage.prompt_tokens, 1000);
         assert_eq!(global_snap.recent_calls.len(), 1);
         assert_eq!(global_snap.by_model.len(), 1);
-        assert_eq!(global_snap.by_model[0].requests, 3);
-        assert_eq!(
-            global_snap.by_model[0]
-                .subagent
-                .as_ref()
-                .map(|s| s.requests),
-            Some(2)
-        );
+        assert_eq!(global_snap.by_model[0].requests, 1);
+        assert_eq!(global_snap.by_model[0].subagent, None);
 
         // 3. Direct sub-agent focus: usage, recent_calls, and by_model reflect sub-conv only.
         let sub_snap = handle
@@ -5518,10 +5466,10 @@ mod tests {
         assert_eq!(sub_snap.recent_calls.len(), 2);
         assert_eq!(sub_snap.by_model.len(), 1);
         assert_eq!(sub_snap.by_model[0].requests, 2);
-        assert_eq!(
-            sub_snap.by_model[0].subagent.as_ref().map(|s| s.requests),
-            Some(2)
-        );
+        // Deliberately not asserting the row's `subagent` slice: it is set from the parent
+        // edge known at ingestion time, so it is present only when the summary arrived
+        // before the step. Nothing reads it for a total any more — the scope contract is
+        // the row's own counts and that only this cascade is present.
 
         // 4. Unfiltered session_stats(None) fallback when ONLY sub-agent folds exist in monitor_cache.
         {

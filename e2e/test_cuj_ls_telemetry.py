@@ -101,6 +101,32 @@ def _poll_usage_rows_v2(
         time.sleep(interval)
 
 
+def _poll_session_requests(
+    sidecar: Any,
+    conversation_id: str,
+    expected: int,
+    *,
+    timeout: float = 6.0,
+    interval: float = 0.1,
+) -> dict[str, Any]:
+    """Wait for the sidecar's session total to converge on `expected`.
+
+    The sidecar caches session totals for 2 s, so a write followed immediately by a read can
+    legitimately return the previous value: assert the converged number, not the first read.
+    """
+    deadline = time.monotonic() + timeout
+    last: dict[str, Any] = {}
+    while True:
+        last = sidecar.call_tool("get_settings", {"conversation_id": conversation_id})[
+            "structuredContent"
+        ]
+        if ((last.get("session_usage") or {}).get("totals", {}) or {}).get("requests") == expected:
+            return last
+        if time.monotonic() >= deadline:
+            return last
+        time.sleep(interval)
+
+
 class TestCujLsTelemetry(E2ETestCase):
     SUITE = "cuj"
     FEATURE = "LS_TELEMETRY"
@@ -359,8 +385,10 @@ class TestCujLsTelemetry(E2ETestCase):
         # S2 hygiene: CSRF token never leaks into stderr.
         self.assertNotIn(csrf_secret, sidecar.stderr_text)
 
-    def test_cuj_ls_subagent_rollup_checkpoint_side_question_and_revert(self) -> None:
-        """Root Monitor rolls up subagents, classifies post-CHECKPOINT as cold_start, ignores SIDE_QUESTION, and resets cleanly on RevertToStep."""
+    def test_cuj_ls_subagent_checkpoint_side_question_and_revert_scopes_to_focused_cascade(
+        self,
+    ) -> None:
+        """The fold scopes to the focused cascade, `session_usage` still covers the tree, post-CHECKPOINT is cold_start, SIDE_QUESTION is ignored, RevertToStep resets cleanly."""
         env = self.make_env()
         proxy_port = find_free_port()
         env.write_config(env.make_config_dict(listen_port=proxy_port))
@@ -530,8 +558,9 @@ class TestCujLsTelemetry(E2ETestCase):
         }
         self.assertNotIn(sideq_cid, fetched_cids)
 
-        # Focused root Monitor scopes usage & recent_calls to root (3 calls, ZERO cache_break)
-        # while rolling up root + subagent (4 calls total, 1 subagent) in by_model.
+        # The fold is scoped to the focused cascade (3 root calls, ZERO cache_break, no
+        # sub-agent rows merged into by_model). The panel's totals come from `session_usage`,
+        # which still covers the whole tree and therefore counts 4.
         snap = sidecar.call_tool("get_settings", {"conversation_id": root_cid})["structuredContent"]
         self.assertTrue(snap.get("ls_telemetry_active"))
         stats = snap["stats"]
@@ -549,11 +578,23 @@ class TestCujLsTelemetry(E2ETestCase):
             f"post-CHECKPOINT turns must not trigger cache_break: {recent}",
         )
         by_model = stats["by_model"]
-        self.assertEqual(sum(m["requests"] for m in by_model), 4)
+        self.assertEqual(
+            sum(m["requests"] for m in by_model),
+            3,
+            f"the fold must not roll descendants into by_model: {by_model}",
+        )
         self.assertEqual(
             sum((m.get("subagent") or {}).get("requests", 0) for m in by_model),
-            1,
+            0,
+            f"no sub-agent rows may be merged into the focused cascade: {by_model}",
         )
+        session_usage = snap.get("session_usage") or {}
+        self.assertEqual(
+            session_usage.get("totals", {}).get("requests"),
+            4,
+            f"session_usage must still count the root plus its sub-agent tree: {session_usage}",
+        )
+        self.assertEqual(session_usage.get("scope", {}).get("conversation_count"), 2)
 
         # Now trigger RevertToStep on root (new trajectoryId, shrunk stepCount 3 -> 2, new post-revert turn).
         t5 = _utc_now_rfc3339(1)
@@ -611,14 +652,18 @@ class TestCujLsTelemetry(E2ETestCase):
             f"RevertToStep must add only the new post-revert row without duplicating step 0: {rows_after}",
         )
 
-        # Monitor snapshot for root now shows the reverted timeline (2 root calls in usage;
-        # 2 root + 1 subagent = 3 total in by_model).
-        snap_after = sidecar.call_tool("get_settings", {"conversation_id": root_cid})[
-            "structuredContent"
-        ]
+        # RevertToStep rewinds the fold's timeline (2 calls) but not the log: the pre-revert
+        # rows stay, so the lifetime total is the 4 calls already recorded plus the new
+        # post-revert one. Reverting a conversation does not un-spend tokens. The read polls
+        # because the sidecar caches session totals for 2 s.
+        snap_after = _poll_session_requests(sidecar, root_cid, 5)
         self.assertEqual(snap_after["stats"]["usage"]["requests"], 2)
         self.assertEqual(snap_after["stats"]["max_context_tokens"], 256_000)
-        self.assertEqual(sum(m["requests"] for m in snap_after["stats"]["by_model"]), 3)
+        self.assertEqual(sum(m["requests"] for m in snap_after["stats"]["by_model"]), 2)
+        self.assertEqual(
+            (snap_after.get("session_usage") or {}).get("totals", {}).get("requests"),
+            5,
+        )
 
     def test_cuj_ls_survives_proxy_restart_and_cli_fails_open_without_ls(self) -> None:
         """LS Monitor survives proxy restart/takeover with zero loss, and standalone sidecar fails open without LS env vars."""

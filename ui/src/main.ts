@@ -575,7 +575,7 @@ async function main(): Promise<void> {
     settingsView.root.hidden = state.activeTab !== "settings";
 
     if (state.activeTab === "monitor") {
-      monitorCtrl.update(state);
+      monitorCtrl.update(state, sidecarCtx?.conversationId != null);
     } else if (state.activeTab === "usage") {
       const usageSig = computeUsageSignature(state);
       if (usageSig !== lastUsageSig) {

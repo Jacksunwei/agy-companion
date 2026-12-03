@@ -9,7 +9,7 @@ use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::response::Response;
 use axum::routing::{get, post};
-use companion_core::{AuthStore, CheckTrigger, Config, InstallChannel, UsageRange};
+use companion_core::{AuthStore, CheckTrigger, Config, InstallChannel, SessionUsage, UsageRange};
 use companion_providers::{CodexAuthManager, LsClient};
 use companion_ui::{
     AntigravitySubscription, CompanionUiServer, GetUsageArgs, OllamaBalanceStatus,
@@ -56,7 +56,107 @@ struct SidecarUiState {
     ls_collector: Option<LsCollectorHandle>,
     antigravity_subscription: Option<Arc<AntigravitySubscriptionCache>>,
     ollama_balance: Arc<OllamaBalanceCache>,
+    session_usage: Arc<SessionUsageCache>,
     update_manager: Option<Arc<UpdateManager>>,
+}
+
+/// Short-lived cache for the DB-backed session totals.
+///
+/// The panel polls every 10 s and a focus change can ask twice in a tick; the TTL only
+/// coalesces those bursts. It deliberately does **not** clamp values: a total that falls is
+/// a scope bug and must be visible, not averaged away. Entries are per conversation id and
+/// bounded, so a long-lived sidecar cannot accumulate them.
+struct SessionUsageCache {
+    ui: Arc<CompanionUiServer>,
+    ttl: Duration,
+    state: std::sync::Mutex<SessionUsageCacheState>,
+}
+
+#[derive(Default)]
+struct SessionUsageCacheState {
+    entries: std::collections::HashMap<String, CachedSessionUsage>,
+}
+
+struct CachedSessionUsage {
+    fetched_at: Instant,
+    value: Option<SessionUsage>,
+}
+
+const SESSION_USAGE_TTL: Duration = Duration::from_secs(2);
+const MAX_SESSION_USAGE_CACHE_ENTRIES: usize = 64;
+
+impl SessionUsageCache {
+    fn new(ui: Arc<CompanionUiServer>) -> Self {
+        Self::with_ttl(ui, SESSION_USAGE_TTL)
+    }
+
+    fn with_ttl(ui: Arc<CompanionUiServer>, ttl: Duration) -> Self {
+        Self {
+            ui,
+            ttl,
+            state: std::sync::Mutex::new(SessionUsageCacheState::default()),
+        }
+    }
+
+    /// Cached totals for `conversation_id`, computing them on a miss.
+    ///
+    /// A read failure is logged and cached as `None` for the same TTL — the UI labels it
+    /// "unavailable", and a broken log must not turn every 10 s poll into another failed
+    /// open. No value is ever derived from the fold here.
+    async fn get(&self, conversation_id: &str) -> Option<SessionUsage> {
+        if let Some(cached) = self.fresh(conversation_id) {
+            return cached;
+        }
+
+        let value = match self.ui.get_session_usage(conversation_id).await {
+            Ok(value) => value,
+            Err(err) => {
+                tracing::debug!(
+                    error = %err,
+                    conversation_id,
+                    "session usage query failed; reporting the log as unavailable"
+                );
+                None
+            }
+        };
+
+        self.store(conversation_id, value.clone());
+        value
+    }
+
+    fn fresh(&self, conversation_id: &str) -> Option<Option<SessionUsage>> {
+        let state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state
+            .entries
+            .get(conversation_id)
+            .filter(|entry| entry.fetched_at.elapsed() < self.ttl)
+            .map(|entry| entry.value.clone())
+    }
+
+    fn store(&self, conversation_id: &str, value: Option<SessionUsage>) {
+        let mut state = self
+            .state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if state.entries.len() >= MAX_SESSION_USAGE_CACHE_ENTRIES {
+            state
+                .entries
+                .retain(|_, entry| entry.fetched_at.elapsed() < self.ttl);
+            if state.entries.len() >= MAX_SESSION_USAGE_CACHE_ENTRIES {
+                state.entries.clear();
+            }
+        }
+        state.entries.insert(
+            conversation_id.to_string(),
+            CachedSessionUsage {
+                fetched_at: Instant::now(),
+                value,
+            },
+        );
+    }
 }
 
 struct OllamaBalanceCache {
@@ -287,6 +387,12 @@ async fn apply_sidecar_overlays(
 ) -> SettingsSnapshot {
     let mut snapshot = apply_ls_telemetry_overlay(state, snapshot, conversation_id).await;
     state.ollama_balance.overlay(&mut snapshot);
+    // DB-backed totals, attached whatever the LS collector state is: the value comes from
+    // `usage.db` alone, so an inactive or unauthenticated LS must not blank it. Unscoped
+    // requests leave the field `None` rather than reporting some other conversation.
+    if let Some(conversation_id) = conversation_id {
+        snapshot.session_usage = state.session_usage.get(conversation_id).await;
+    }
     snapshot
 }
 
@@ -816,6 +922,7 @@ pub fn build_sidecar_ui_router_with_ls_and_update(
     update_manager: Option<Arc<UpdateManager>>,
 ) -> Router {
     let ollama_balance = Arc::new(OllamaBalanceCache::new(Arc::clone(&ui)));
+    let session_usage = Arc::new(SessionUsageCache::new(Arc::clone(&ui)));
     let state = SidecarUiState {
         ui,
         token: token.map(Arc::new),
@@ -823,6 +930,7 @@ pub fn build_sidecar_ui_router_with_ls_and_update(
             .as_ref()
             .map(|c| Arc::new(AntigravitySubscriptionCache::new(c.ls_client().clone()))),
         ollama_balance,
+        session_usage,
         ls_collector,
         update_manager,
     };
@@ -3353,5 +3461,157 @@ mod tests {
 
         ui_srv.abort();
         mock_srv.abort();
+    }
+
+    fn write_usage_config(tmp: &TempDir, usage_dir: &std::path::Path) {
+        let cfg_path = tmp.path().join("config.json");
+        let value = serde_json::json!({ "schema_version": 1, "usage_dir": usage_dir });
+        std::fs::write(&cfg_path, serde_json::to_vec(&value).expect("config json"))
+            .expect("write config.json");
+    }
+
+    fn seed_usage_rows(usage_dir: &std::path::Path, conversation_id: &str, requests: u64) {
+        std::fs::create_dir_all(usage_dir).expect("usage dir");
+        let sink = companion_core::SqliteUsageSink::new(usage_dir).expect("sink");
+        for index in 0..requests {
+            let event = companion_core::UsageEvent {
+                timestamp_utc: format!("2026-05-15T10:00:{index:02}Z"),
+                request_id: format!("req-{index}"),
+                provider: "ollama".to_string(),
+                model: "deepseek-v4.1-flash:1017".to_string(),
+                input_tokens: 1_000,
+                output_tokens: 10,
+                cached_tokens: 900,
+                reasoning_tokens: 0,
+                latency_ms: 1_000,
+                source: "proxy".to_string(),
+                response_id: None,
+                conversation_id: Some(conversation_id.to_string()),
+                root_conversation_id: Some(conversation_id.to_string()),
+                parent_conversation_id: None,
+                cache_write_tokens: 0,
+                ttft_ms: None,
+                model_display_name: None,
+                telemetry_source: companion_core::TelemetrySource::Proxy,
+                cascade_step_index: None,
+                project: None,
+            };
+            sink.record_checked(&event).expect("record usage event");
+        }
+    }
+
+    const SESSION_USAGE_TEST_CONV: &str = "00000000-0000-0000-0000-000000000001";
+
+    #[tokio::test]
+    async fn session_usage_cache_serves_one_read_per_ttl_and_never_invents_totals() {
+        let tmp = TempDir::new().expect("tmp");
+        let usage_dir = tmp.path().join("usage");
+        seed_usage_rows(&usage_dir, SESSION_USAGE_TEST_CONV, 3);
+        write_usage_config(&tmp, &usage_dir);
+        let ui = isolated_ui_server(&tmp);
+
+        let warm = SessionUsageCache::with_ttl(Arc::clone(&ui), Duration::from_secs(3_600));
+        let first = warm.get(SESSION_USAGE_TEST_CONV).await.expect("totals");
+        assert_eq!(first.totals.requests, 3);
+        assert_eq!(
+            first.last_persisted_at_utc.as_deref(),
+            Some("2026-05-15T10:00:02Z"),
+            "freshness comes from the newest row in the log"
+        );
+
+        // Destroy the log: a warm cache still answers, so the panel cannot blink to zero
+        // between two polls that straddle a write.
+        std::fs::remove_file(usage_dir.join("usage.db")).expect("remove db");
+        let cached = warm.get(SESSION_USAGE_TEST_CONV).await.expect("from cache");
+        assert_eq!(cached.totals.requests, 3);
+
+        // A cold cache over the now-missing log reports "no calls yet" — a missing log is
+        // an empty answer, not an outage — while an unreadable one is `None` (next test).
+        let cold = SessionUsageCache::with_ttl(Arc::clone(&ui), Duration::ZERO);
+        let no_calls = cold
+            .get(SESSION_USAGE_TEST_CONV)
+            .await
+            .expect("a missing log is still an answer");
+        assert_eq!(no_calls.totals.requests, 0);
+    }
+
+    #[tokio::test]
+    async fn session_usage_cache_maps_a_broken_log_to_unavailable_without_panicking() {
+        let tmp = TempDir::new().expect("tmp");
+        let usage_dir = tmp.path().join("usage-broken");
+        std::fs::create_dir_all(&usage_dir).expect("usage dir");
+        std::fs::write(usage_dir.join("usage.db"), b"not a sqlite file").expect("write");
+        write_usage_config(&tmp, &usage_dir);
+        let ui = isolated_ui_server(&tmp);
+
+        let cache = SessionUsageCache::with_ttl(Arc::clone(&ui), Duration::from_secs(3_600));
+        assert!(
+            cache.get(SESSION_USAGE_TEST_CONV).await.is_none(),
+            "a corrupt log is unavailable, not a zero-call session"
+        );
+    }
+
+    fn fixture_settings_snapshot() -> SettingsSnapshot {
+        const ACTIVE_FIXTURE: &str =
+            include_str!("../../../ui/tests/fixtures/settings_snapshot_active.json");
+        serde_json::from_str(ACTIVE_FIXTURE).expect("deserialize settings fixture")
+    }
+
+    #[tokio::test]
+    async fn overlays_attach_session_usage_only_for_a_scoped_request() {
+        let tmp = TempDir::new().expect("tmp");
+        let usage_dir = tmp.path().join("usage");
+        seed_usage_rows(&usage_dir, SESSION_USAGE_TEST_CONV, 2);
+        write_usage_config(&tmp, &usage_dir);
+        let ui = isolated_ui_server(&tmp);
+
+        // `ls_collector: None` on purpose: the totals are DB-only, so an inactive or
+        // unauthenticated LS must not blank them.
+        let state = SidecarUiState {
+            ui: Arc::clone(&ui),
+            token: None,
+            ls_collector: None,
+            antigravity_subscription: None,
+            ollama_balance: Arc::new(OllamaBalanceCache::new(Arc::clone(&ui))),
+            session_usage: Arc::new(SessionUsageCache::new(Arc::clone(&ui))),
+            update_manager: None,
+        };
+
+        let scoped = apply_sidecar_overlays(
+            &state,
+            fixture_settings_snapshot(),
+            Some(SESSION_USAGE_TEST_CONV),
+        )
+        .await;
+        let usage = scoped.session_usage.expect("scoped payload carries totals");
+        assert_eq!(usage.totals.requests, 2);
+        assert_eq!(
+            usage.scope.as_ref().map(|s| s.conversation_id.as_str()),
+            Some(SESSION_USAGE_TEST_CONV)
+        );
+
+        let unscoped = apply_sidecar_overlays(&state, fixture_settings_snapshot(), None).await;
+        assert!(
+            unscoped.session_usage.is_none(),
+            "an unscoped request must not report some other conversation's totals"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_readable_log_with_no_calls_yields_zero_totals_not_unavailable() {
+        let tmp = TempDir::new().expect("tmp");
+        let usage_dir = tmp.path().join("usage-empty-scope");
+        // A log that exists but has never seen this conversation.
+        seed_usage_rows(&usage_dir, "00000000-0000-0000-0000-000000000004", 1);
+        write_usage_config(&tmp, &usage_dir);
+        let ui = isolated_ui_server(&tmp);
+        let cache = SessionUsageCache::new(ui);
+
+        let usage = cache
+            .get(SESSION_USAGE_TEST_CONV)
+            .await
+            .expect("a readable log is an answer, not an outage");
+        assert_eq!(usage.totals.requests, 0);
+        assert_eq!(usage.scope.as_ref().map(|s| s.conversation_count), Some(0));
     }
 }

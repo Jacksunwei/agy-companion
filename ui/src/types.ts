@@ -235,12 +235,41 @@ export interface OllamaBalanceStatus {
   refreshing: boolean;
 }
 
+export interface SessionUsageScope {
+  conversation_id: string;
+  root_conversation_id: string;
+  is_subagent: boolean;
+  conversation_count: number;
+  since_utc?: string | null;
+}
+
+export interface SessionUsageTotals {
+  requests: number;
+  input: number;
+  cached: number;
+  output: number;
+  reasoning: number;
+  cache_hit_ratio: number;
+}
+
+/** Exact lifetime totals for one conversation and every conversation beneath it, read
+ * from the local usage log. `null` on the snapshot means the log was missing or
+ * unreadable — never "zero calls". */
+export interface SessionUsage {
+  scope?: SessionUsageScope | null;
+  totals: SessionUsageTotals;
+  by_model: ModelSessionStats[];
+  generated_at_utc: string;
+  last_persisted_at_utc?: string | null;
+}
+
 export interface SettingsSnapshot {
   config: RedactedConfig;
   binary_version: string;
   proxy: ProxyHealthSummary;
   version_skew: boolean;
   stats: StatsSnapshot | null;
+  session_usage?: SessionUsage | null;
   launcher_integration: LauncherIntegrationStatus | null;
   supported_models: ModelPreset[];
   supported_codex_models: ModelPreset[];
@@ -1139,6 +1168,50 @@ function parseStatsSnapshot(raw: unknown): StatsSnapshot | null {
   };
 }
 
+
+function parseSessionUsage(raw: unknown): SessionUsage | null {
+  if (!isRecord(raw) || !isRecord(raw.totals) || !Array.isArray(raw.by_model)) return null;
+  const t = raw.totals;
+  const requests = asNumber(t.requests);
+  const input = asNumber(t.input);
+  const cached = asNumber(t.cached);
+  const output = asNumber(t.output);
+  const reasoning = asNumber(t.reasoning);
+  const cacheHitRatio = asNumber(t.cache_hit_ratio);
+  if (
+    requests === null ||
+    input === null ||
+    cached === null ||
+    output === null ||
+    reasoning === null ||
+    cacheHitRatio === null
+  ) {
+    return null;
+  }
+
+  let scope: SessionUsageScope | null = null;
+  if (isRecord(raw.scope)) {
+    const conversationId = asString(raw.scope.conversation_id);
+    if (conversationId !== null) {
+      scope = {
+        conversation_id: conversationId,
+        root_conversation_id: asString(raw.scope.root_conversation_id) ?? conversationId,
+        is_subagent: asBoolean(raw.scope.is_subagent) ?? false,
+        conversation_count: asNumber(raw.scope.conversation_count) ?? 0,
+        since_utc: asOptionalNullableString(raw.scope.since_utc),
+      };
+    }
+  }
+
+  return {
+    scope,
+    totals: { requests, input, cached, output, reasoning, cache_hit_ratio: cacheHitRatio },
+    by_model: parseByModel(raw.by_model),
+    generated_at_utc: asString(raw.generated_at_utc) ?? "",
+    last_persisted_at_utc: asOptionalNullableString(raw.last_persisted_at_utc),
+  };
+}
+
 function parseLauncherIntegration(raw: unknown): LauncherIntegrationStatus | null {
   if (!isRecord(raw)) return null;
   const integrationState = asIntegrationState(raw.state);
@@ -1404,6 +1477,9 @@ export function parseSettingsSnapshot(raw: unknown): SettingsSnapshot | null {
     proxy,
     version_skew: versionSkew,
     stats,
+    // Additive and optional: a malformed block degrades to "log unavailable", never to a
+    // zero session, and never invalidates the rest of the snapshot.
+    session_usage: parseSessionUsage(raw.session_usage),
     launcher_integration: launcherIntegration,
     supported_models: supportedModels,
     supported_codex_models: supportedCodexModels,

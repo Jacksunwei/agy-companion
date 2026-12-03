@@ -2,6 +2,9 @@ pub mod agy_projects;
 #[cfg(feature = "sqlite")]
 pub mod query;
 #[cfg(feature = "sqlite")]
+pub mod session;
+pub mod session_types;
+#[cfg(feature = "sqlite")]
 pub mod sqlite;
 
 #[cfg(feature = "sqlite")]
@@ -14,6 +17,9 @@ pub use query::{
     query_usage_summary, query_usage_summary_at, query_usage_summary_now_with_projects_dir,
     query_usage_summary_with_projects_dir,
 };
+#[cfg(feature = "sqlite")]
+pub use session::{query_session_usage, query_session_usage_at};
+pub use session_types::{SessionUsage, SessionUsageRow, SessionUsageScope, SessionUsageTotals};
 #[cfg(feature = "sqlite")]
 pub use sqlite::SqliteUsageSink;
 

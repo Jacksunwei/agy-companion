@@ -1,0 +1,75 @@
+# Usage accounting
+
+How the Monitor decides what a conversation has cost, and which parts of the system are
+allowed to answer that question.
+
+## The invariant
+
+`usage_events` in `usage.db` is the only source of a session number. One function reads it
+for a scope — `companion_core::usage::session::query_session_usage` — and everything the
+panel prints (calls, input, cached %, output, reasoning, by-model rows, cost) is derived
+from its result. Within one result, `totals ≡ Σ by_model`, so the footer can never disagree
+with the rows above it.
+
+The in-memory fold (`crates/companion-cli/src/ls_collector.rs`) is demoted to **gauges**: the
+latest prompt's occupancy, the context/compaction window, the cache-hit / cold-start /
+cache-break dots, and model display names. It must never produce a total. The renderer
+enforces this by shape: `buildConversationCard(sessionUsage)` and `buildByModelCard(sessionUsage)`
+are handed the log payload and have no access to `stats`.
+
+## Scope
+
+A session is the focused conversation **plus its descendant set, over all history**:
+
+```sql
+WITH RECURSIVE tree(cid) AS (
+    SELECT ?1 WHERE EXISTS (SELECT 1 FROM usage_events
+                             WHERE conversation_id = ?1 OR parent_conversation_id = ?1)
+    UNION
+    SELECT e.conversation_id FROM usage_events e
+      JOIN tree t ON e.parent_conversation_id = t.cid
+     WHERE e.conversation_id IS NOT NULL
+)
+SELECT … FROM usage_events WHERE conversation_id IN (SELECT cid FROM tree)
+```
+
+There is no `timestamp_utc` predicate and no `LIMIT`. A window is what made the old numbers
+shrink mid-session; a cap is what made them shrink as sub-agents spawned.
+
+## Why parent edges, not `root_conversation_id`
+
+`root_conversation_id` is a derivation written from the spawning summary, and when the
+summary omits the root the writer stored the **direct parent** instead — 26% of legacy rows
+on the reporting user's log. A `WHERE root_conversation_id = ?` query therefore returns 651
+of 1 321 calls and silently drops depth-2+ sub-agents. `parent_conversation_id` is a fact
+about the child, correct regardless of ingestion order, so membership is resolved from the
+edges and no row's own attribution decides it. New rows write the true root or `NULL`
+never the parent; `NULL` is detectable and repairable, a wrong root is not.
+
+## States
+
+| Cause | Payload | Label |
+|---|---|---|
+| no telemetry yet | `null` (unscoped) | `Waiting for Antigravity to connect` |
+| no conversation scope | `null` | `No calls yet · waiting for your first response` |
+| log exists, unreadable | `null` | `Usage log unavailable · partial` — no numbers, no `$0.00`, no `0%` |
+| fresh install / no calls | `Some`, `totals.requests == 0` | `No calls yet · waiting for your first response` |
+| totals present | `Some` | the numbers |
+
+Two scopes are on screen, each with one figure: the top card's **main thread** (its foot,
+`Main session · est. list price`) and the by-model card's **whole tree** (its header, next to
+`Overall usage`). `main = Σ(row.total − row.subagent)`, `tree = Σ(row.total)`. A partially
+priced session renders `≥ $X` and carries the unpriced count in the element's title. There is
+no freshness line: the cost foot does not narrate when the log was last written.
+
+A sub-agent focus is labelled `Sub-agent of <root>`. Totals are never clamped: a shrinking
+number is a scope bug and must be visible.
+
+## Performance envelope
+
+Cost tracks the **session's** rows, not the log's. A conversation with ~1.5k calls reads in
+1–2 ms at any DB size; a single session of ~100k rows is the knee (~85 ms) and would justify
+a rebuildable per-conversation rollup. Two partial indexes back the walk
+(`idx_usage_events_parent_conv`, plus the existing conversation/root indexes) and are applied
+on read-write open, so `USAGE_DB_SCHEMA_VERSION` stays at 4 — a bump would lock older builds
+out of the user's log. Every change here reverts with `git revert` and no data migration.

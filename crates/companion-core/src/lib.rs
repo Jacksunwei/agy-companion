@@ -107,7 +107,8 @@ pub use update_policy::{
 pub use usage::{
     AGY_PROJECT_PREFIX, GeminiUsageMetadata, LsSyncWatermark, MAX_AGY_PROJECT_ID_LEN,
     MAX_CONVERSATION_ID_LEN, MAX_MODEL_DISPLAY_NAME_LEN, MAX_PROJECT_PATH_LEN, MAX_RESPONSE_ID_LEN,
-    MIN_CONVERSATION_ID_LEN, NoopUsageSink, ObservedModel, TelemetrySource, USAGE_DB_FILENAME,
+    MIN_CONVERSATION_ID_LEN, NoopUsageSink, ObservedModel, SessionUsage, SessionUsageRow,
+    SessionUsageScope, SessionUsageTotals, TelemetrySource, USAGE_DB_FILENAME,
     USAGE_DB_SCHEMA_VERSION, UsageBreakdownRow, UsageBucket, UsageEvent, UsageProjectModelRow,
     UsageRange, UsageSink, UsageSummary, canonicalize_project_path, default_agy_projects_dir,
     default_agy_summaries_db, fallback_agy_worktree_project_name, format_agy_project_key,
@@ -117,8 +118,9 @@ pub use usage::{
 };
 #[cfg(feature = "sqlite")]
 pub use usage::{
-    SqliteUsageSink, load_conversation_agy_projects, query_usage_summary, query_usage_summary_at,
-    query_usage_summary_now_with_projects_dir, query_usage_summary_with_projects_dir,
+    SqliteUsageSink, load_conversation_agy_projects, query_session_usage, query_session_usage_at,
+    query_usage_summary, query_usage_summary_at, query_usage_summary_now_with_projects_dir,
+    query_usage_summary_with_projects_dir,
 };
 pub use validation::{
     ApiKey, CsrfToken, LsEndpoint, LsHost, MAX_CSRF_TOKEN_BYTES, PROXY_PLACEHOLDER_API_KEY,
