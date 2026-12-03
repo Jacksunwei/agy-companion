@@ -537,6 +537,8 @@ jobs:
           }
 
           # True when $1 is a strictly newer SemVer (X.Y.Z) than $2.
+          # Release-tag only: prerelease suffixes are not compared, which is safe here because
+          # publish-npm is gated on a version without a '-' (see the job-level `if:`).
           semver_gt() {
             local a="${1%%-*}"
             local b="${2%%-*}"
@@ -704,12 +706,15 @@ jobs:
 
           # The meta must also be resolvable (a publish can return 0 while the version is
           # still staging), otherwise the promotion below would fail with a raw npm error.
+          # It shares the platform budget: the meta validates in the same queue, so giving it
+          # a shorter clock would fail a release that was only waiting its turn.
           meta_round=0
+          meta_deadline=$(( $(date +%s) + wait_budget ))
           while [[ "$(resolve_version "agy-companion")" != "${VERSION}" ]]; do
             meta_round=$((meta_round + 1))
-            if [[ ${meta_round} -gt 20 ]]; then
+            if [[ "$(date +%s)" -ge "${meta_deadline}" ]]; then
               print_table
-              echo "::error::agy-companion@${VERSION} never became resolvable after publishing; 'latest' was not touched."
+              echo "::error::agy-companion@${VERSION} never became resolvable within ${wait_budget}s; 'latest' was not touched."
               exit 1
             fi
             echo "Meta round ${meta_round}: agy-companion@${VERSION} not resolvable yet; retrying in ${poll_interval}s."
@@ -754,10 +759,11 @@ jobs:
             echo "::error::agy-companion has no latest dist-tag at all after this run."
             exit 1
           fi
-          if [[ "${meta_latest}" != "${VERSION}" ]]; then
+          if [[ "${meta_latest}" == "${VERSION}" ]]; then
+            echo "agy-companion@${VERSION} is live on the latest dist-tag (${pending_publishes} publish(es) were already published or staged when attempted)."
+          else
             echo "::warning::agy-companion latest is ${meta_latest}, not ${VERSION} (a newer release owns it); nothing to fix."
           fi
-          echo "agy-companion@${VERSION} is live on the latest dist-tag (${pending_publishes} publish(es) were already staged when attempted)."
 
 
   publish-pypi:
