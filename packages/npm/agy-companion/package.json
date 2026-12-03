@@ -1,7 +1,7 @@
 {
   "name": "agy-companion",
   "version": "0.1.8-dev.0",
-  "description": "Bring your own models (BYOM) and track token usage and costs in Google Antigravity (agy) via a local Rust Gemini proxy sidecar and native Sidecar Web UI.",
+  "description": "A tiny, blazing-fast Rust proxy that brings your ChatGPT, Ollama Cloud, and Gemini API subscriptions into Antigravity's model picker — with live context, cache, and cost tracking.",
   "license": "Apache-2.0",
   "repository": {
     "type": "git",
