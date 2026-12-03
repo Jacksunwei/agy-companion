@@ -696,6 +696,19 @@ function buildByModelCard(
   const byModelCard = el("section", "card");
   const bmHdr = el("div", "sec-h");
   const hasAnySubagents = byModel.some((r) => safeNonNeg(r.subagent?.requests ?? 0) > 0);
+
+  // The card's one figure: the whole tree's estimate, in the header, where it summarises
+  // the rows beneath it. The unpriced count cannot fit beside the legend at 420 px, so it
+  // lives in the element's title/aria-label and the `\u2265` glyph carries the same signal.
+  const { text: overallCostText, unpriced: overallUnpriced } = scopedCostText(byModel);
+  const totalEl = el("span", "sec-total num", overallCostText);
+  if (overallUnpriced > 0) {
+    const unpricedLabel = `${overallUnpriced} unpriced ${overallUnpriced === 1 ? "model" : "models"}`;
+    totalEl.setAttribute("title", unpricedLabel);
+    totalEl.setAttribute("aria-label", `${unpricedLabel}; this total is a lower bound`);
+  }
+  bmHdr.append(el("h2", "sec-t", "Overall usage"), totalEl);
+
   if (hasAnySubagents) {
     const bmLegend = el("span", "sec-right bk-legend");
     const mainLeg = el("span", "bk-legend-item");
@@ -707,9 +720,7 @@ function buildByModelCard(
     subDot.setAttribute("aria-hidden", "true");
     subLeg.append(subDot, el("span", null, "Sub-agents"));
     bmLegend.append(mainLeg, subLeg);
-    bmHdr.append(el("h2", "sec-t", "Overall usage"), bmLegend);
-  } else {
-    bmHdr.append(el("h2", "sec-t", "Overall usage"));
+    bmHdr.append(bmLegend);
   }
   byModelCard.append(bmHdr);
 
@@ -849,27 +860,6 @@ function buildByModelCard(
   }
 
   byModelCard.append(list);
-
-  // The bottom card answers the other question — what the conversation plus every
-  // sub-agent it spawned spent — so it carries its own foot and its own label.
-  const { text: overallCostText, unpriced: overallUnpriced } = scopedCostText(byModel);
-  const overallFoot = el("div", "bk-overall-foot cost-foot");
-  const overallHdr = el("div", "cost-foot-hdr");
-  overallHdr.append(
-    el("span", null, "Overall session \u00b7 est. list price"),
-    el("span", "cost-foot-val num", overallCostText),
-  );
-  if (overallUnpriced > 0) {
-    overallHdr.append(
-      el(
-        "span",
-        "cost-foot-unpriced",
-        `${overallUnpriced} unpriced ${overallUnpriced === 1 ? "model" : "models"}`,
-      ),
-    );
-  }
-  overallFoot.append(overallHdr);
-  byModelCard.append(overallFoot);
   return byModelCard;
 }
 

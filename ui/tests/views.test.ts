@@ -1804,10 +1804,7 @@ describe("buildMonitorView empty states & active mixed session", () => {
     assert.equal(mainOnlyCard.querySelector("h2.sec-t")?.textContent, "Overall usage");
     assert.equal(mainOnlyCard.querySelector(".sec-count"), null);
     assert.equal(mainOnlyCard.querySelector(".bk-legend"), null);
-    assert.equal(
-      mainOnlyCard.querySelector(".bk-overall-foot .cost-foot-hdr span")?.textContent,
-      "Overall session \u00b7 est. list price",
-    );
+    assert.ok(mainOnlyCard.querySelector(".sec-total"));
     assert.equal(mainOnlyCard.querySelectorAll(".bk-bar-fill").length, 2);
     assert.equal(mainOnlyCard.querySelectorAll(".bk-bar-sub").length, 0);
     assert.equal(mainOnlyCard.querySelectorAll(".bk-bar-gap").length, 0);
@@ -1882,13 +1879,11 @@ describe("buildMonitorView empty states & active mixed session", () => {
     // nothing to price; the money is on the overall foot below it.
     assert.equal(subOnlyCard1.querySelector(".cost-foot-val")?.textContent, "\u2014");
     assert.ok(
-      (subOnlyCard.querySelector(".bk-overall-foot .cost-foot-val")?.textContent ?? "").startsWith(
-        "\u2248 $",
-      ),
+      (subOnlyCard.querySelector(".sec-total")?.textContent ?? "").startsWith("\u2248 $"),
     );
     assert.equal(subOnlyCard.querySelector("h2.sec-t")?.textContent, "Overall usage");
     assert.equal(subOnlyCard.querySelector(".sec-count"), null);
-    assert.ok(subOnlyCard.querySelector(".bk-overall-foot"));
+    assert.ok(subOnlyCard.querySelector(".sec-total"));
     const legend = subOnlyCard.querySelector(".bk-legend");
     assert.ok(legend);
     assert.ok(legend.querySelector(".bk-legend-dot.is-main"));
@@ -1983,10 +1978,7 @@ describe("buildMonitorView empty states & active mixed session", () => {
       (mixedCard1.querySelector(".cost-foot-val")?.textContent ?? "").replace(/[^0-9.]/g, ""),
     );
     const overallUsd = Number.parseFloat(
-      (mixedCard.querySelector(".bk-overall-foot .cost-foot-val")?.textContent ?? "").replace(
-        /[^0-9.]/g,
-        "",
-      ),
+      (mixedCard.querySelector(".sec-total")?.textContent ?? "").replace(/[^0-9.]/g, ""),
     );
     assert.ok(
       Number.isFinite(mainUsd) && Number.isFinite(overallUsd) && mainUsd > 0 && overallUsd > mainUsd,
@@ -5622,6 +5614,15 @@ describe("Monitor conversation totals come from the usage log", () => {
     const cost = host.querySelector(".cost-foot-val")?.textContent ?? "";
     assert.ok(cost.startsWith("\u2265 "), `expected a lower bound, got ${cost}`);
     assert.ok(host.textContent.includes("1 unpriced model"));
+
+    // The bottom card's header total uses the compact bound: the count would not fit
+    // beside the legend at 420 px, so it lives in the element's title/aria-label.
+    const headerTotal = host.querySelectorAll(".card")[1].querySelector(".sec-total");
+    const headerText = headerTotal?.textContent ?? "";
+    assert.ok(headerText.startsWith("\u2265 "), `expected a compact bound, got ${headerText}`);
+    assert.equal(headerText.includes("unpriced"), false);
+    assert.equal(headerTotal?.getAttribute("title"), "1 unpriced model");
+    assert.ok((headerTotal?.getAttribute("aria-label") ?? "").includes("1 unpriced model"));
   });
 
   it("keeps the parsed log payload, degrades a malformed block to unavailable, and repaints when it changes", () => {
@@ -5666,7 +5667,7 @@ describe("Monitor conversation totals come from the usage log", () => {
     assert.notEqual(sigA, sigB, "a new row in the log must trigger a repaint");
   });
 
-  it("splits the two scopes: top card is the main thread, bottom foot is the whole tree", () => {
+  it("splits the two scopes: top foot is the main thread, bottom header is the whole tree", () => {
     const base = loadActiveSnapshot();
     const sub = (over: Record<string, unknown>) => ({
       requests: 0,
@@ -5732,10 +5733,16 @@ describe("Monitor conversation totals come from the usage log", () => {
       "Main session \u00b7 est. list price",
     );
 
-    // tree == Σ(total), rendered on the bottom foot and nowhere on the top card.
+    // tree == Σ(total), rendered in the bottom card's header and nowhere on the top card.
+    assert.equal(bottomCard.querySelector("h2.sec-t")?.textContent, "Overall usage");
+    assert.ok(
+      (bottomCard.querySelector(".sec-total")?.textContent ?? "").startsWith("\u2248 $"),
+      "the header carries the tree total",
+    );
     assert.equal(
-      bottomCard.querySelector(".bk-overall-foot .cost-foot-hdr span")?.textContent,
-      "Overall session \u00b7 est. list price",
+      bottomCard.querySelector(".bk-overall-foot"),
+      null,
+      "the foot is gone; the header is the only aggregate",
     );
     assert.equal(bottomCard.querySelectorAll(".bk-meta").length, rows.length);
 
@@ -5743,10 +5750,7 @@ describe("Monitor conversation totals come from the usage log", () => {
       (topCard.querySelector(".cost-foot-val")?.textContent ?? "").replace(/[^0-9.]/g, ""),
     );
     const overallUsd = Number.parseFloat(
-      (bottomCard.querySelector(".bk-overall-foot .cost-foot-val")?.textContent ?? "").replace(
-        /[^0-9.]/g,
-        "",
-      ),
+      (bottomCard.querySelector(".sec-total")?.textContent ?? "").replace(/[^0-9.]/g, ""),
     );
     assert.ok(
       Number.isFinite(mainUsd) && Number.isFinite(overallUsd) && overallUsd > mainUsd,

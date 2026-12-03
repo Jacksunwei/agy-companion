@@ -1469,16 +1469,12 @@ input {
   color: var(--fg-3);
 }
 
-.bk-overall-foot {
-  border-top: 1px solid var(--line);
-  margin-top: 10px;
-  padding-top: 9px;
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 8px;
-  font-size: 0.71875rem;
-  color: var(--fg-2);
+.sec-total {
+  font-size: 0.8125rem;
+  font-weight: 650;
+  color: var(--fg);
+  margin-left: 2px;
+  white-space: nowrap;
 }
 
 .empty-card {
