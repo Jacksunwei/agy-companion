@@ -141,6 +141,11 @@ async function main(): Promise<void> {
   const keyFeedbackTimer = createAutoDismissTimer();
   const codexFeedbackTimer = createAutoDismissTimer();
   const ollamaKeyFeedbackTimer = createAutoDismissTimer();
+  const modelFeedbackTimers = {
+    modelFeedback: createAutoDismissTimer(),
+    codexModelFeedback: createAutoDismissTimer(),
+    ollamaModelFeedback: createAutoDismissTimer(),
+  };
   let lastPollCompletedAt = 0;
   let lastBannerSig: string | null = null;
   let lastUsageSig: string | null = null;
@@ -180,6 +185,23 @@ async function main(): Promise<void> {
       ollamaKeyFeedbackTimer.schedule(autoDismissMs, () => {
         if (state.ollamaKeyFeedback === feedback) {
           state.ollamaKeyFeedback = null;
+          settingsView.update(state);
+        }
+      });
+    }
+  }
+
+  function setModelFeedback(
+    field: "modelFeedback" | "codexModelFeedback" | "ollamaModelFeedback",
+    feedback: InlineFeedback | null,
+  ): void {
+    const timer = modelFeedbackTimers[field];
+    timer.cancel();
+    state[field] = feedback;
+    if (feedback?.tone === "ok") {
+      timer.schedule(FEEDBACK_AUTO_DISMISS_MS, () => {
+        if (state[field] === feedback) {
+          state[field] = null;
           settingsView.update(state);
         }
       });
@@ -1065,15 +1087,17 @@ async function main(): Promise<void> {
     if (outcome.ok) {
       state.snapshotEpoch += 1;
       const count = outcome.data.config.providers.gemini.enabled_models.length;
-      state.modelFeedback =
+      setModelFeedback(
+        "modelFeedback",
         count > 0
           ? {
               tone: "ok",
               text:
                 successText ??
-                `Saved \u00b7 ${count} ${count === 1 ? "model" : "models"} active`,
+                `Saved \u00b7 ${count} ${count === 1 ? "model" : "models"} enabled`,
             }
-          : null;
+          : null,
+      );
       if (outcome.data.config.providers.gemini.api_key_configured) {
         state.catalogRefreshReminder = createCatalogRefreshReminder(
           state.snapshot,
@@ -1083,7 +1107,7 @@ async function main(): Promise<void> {
       }
       applySnapshot(outcome.data);
     } else {
-      state.modelFeedback = { tone: "err", text: outcome.error };
+      setModelFeedback("modelFeedback", { tone: "err", text: outcome.error });
       renderAll();
     }
   }
@@ -1362,15 +1386,17 @@ async function main(): Promise<void> {
     if (outcome.ok) {
       state.snapshotEpoch += 1;
       const count = outcome.data.config.providers.codex.enabled_models.length;
-      state.codexModelFeedback =
+      setModelFeedback(
+        "codexModelFeedback",
         count > 0
           ? {
               tone: "ok",
               text:
                 successText ??
-                `Saved \u00b7 ${count} ${count === 1 ? "model" : "models"} active`,
+                `Saved \u00b7 ${count} ${count === 1 ? "model" : "models"} enabled`,
             }
-          : null;
+          : null,
+      );
       if (outcome.data.config.providers.codex.authenticated) {
         state.catalogRefreshReminder = createCatalogRefreshReminder(
           state.snapshot,
@@ -1380,7 +1406,7 @@ async function main(): Promise<void> {
       }
       applySnapshot(outcome.data);
     } else {
-      state.codexModelFeedback = { tone: "err", text: outcome.error };
+      setModelFeedback("codexModelFeedback", { tone: "err", text: outcome.error });
       renderAll();
     }
   }
@@ -1573,15 +1599,17 @@ async function main(): Promise<void> {
     if (outcome.ok) {
       state.snapshotEpoch += 1;
       const count = outcome.data.config.providers.ollama.enabled_models.length;
-      state.ollamaModelFeedback =
+      setModelFeedback(
+        "ollamaModelFeedback",
         count > 0
           ? {
               tone: "ok",
               text:
                 successText ??
-                `Saved \u00b7 ${count} ${count === 1 ? "model" : "models"} active`,
+                `Saved \u00b7 ${count} ${count === 1 ? "model" : "models"} enabled`,
             }
-          : null;
+          : null,
+      );
       if (outcome.data.config.providers.ollama.api_key_configured) {
         state.catalogRefreshReminder = createCatalogRefreshReminder(
           state.snapshot,
@@ -1591,7 +1619,7 @@ async function main(): Promise<void> {
       }
       applySnapshot(outcome.data);
     } else {
-      state.ollamaModelFeedback = { tone: "err", text: outcome.error };
+      setModelFeedback("ollamaModelFeedback", { tone: "err", text: outcome.error });
       renderAll();
     }
   }
@@ -1791,6 +1819,7 @@ async function main(): Promise<void> {
     keyFeedbackTimer.cancel();
     codexFeedbackTimer.cancel();
     ollamaKeyFeedbackTimer.cancel();
+    for (const timer of Object.values(modelFeedbackTimers)) timer.cancel();
     toastCtrl.destroy();
     themeCtrl.destroy();
     monitorCtrl.destroy();

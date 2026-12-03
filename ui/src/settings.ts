@@ -240,6 +240,7 @@ export function createSettingsView(
   const mh = el("div", "sec-h");
   mh.append(el("h4", "sec-t", "Enabled models"));
   const modelCountEl = el("span", "sec-right sec-count num", `${DEFAULT_ENABLED_MODELS.length} enabled`);
+  modelCountEl.setAttribute("role", "status");
   mh.append(modelCountEl);
   modSec.append(mh);
 
@@ -426,6 +427,7 @@ export function createSettingsView(
     "sec-right sec-count num",
     `${DEFAULT_ENABLED_CODEX_MODELS.length} enabled`,
   );
+  codexModelCountEl.setAttribute("role", "status");
   cmh.append(codexModelCountEl);
   codexModSec.append(cmh);
 
@@ -593,6 +595,7 @@ export function createSettingsView(
     "sec-right sec-count num",
     `${DEFAULT_ENABLED_OLLAMA_MODELS.length} enabled`,
   );
+  ollamaModelCountEl.setAttribute("role", "status");
   ollamaMh.append(ollamaModelCountEl);
   ollamaModSec.append(ollamaMh);
 
@@ -881,7 +884,14 @@ export function createSettingsView(
     // Enabled models chips (hidden until configured, symmetric with OpenAI Codex)
     modSec.hidden = !apiKeyConfigured;
     const enabledCount = enabledSet.size;
-    modelCountEl.textContent = `${enabledCount} enabled`;
+    modelCountEl.classList.toggle(
+      "ok",
+      enabledCount > 0 && state.modelFeedback?.tone === "ok",
+    );
+    modelCountEl.textContent =
+      enabledCount > 0 && state.modelFeedback?.tone === "ok"
+        ? state.modelFeedback.text
+        : `${enabledCount} enabled`;
     for (const [id, entry] of chipMap.entries()) {
       entry.btn.setAttribute("aria-checked", String(enabledSet.has(id)));
       entry.btn.disabled = !canCall || writeBusy;
@@ -890,7 +900,7 @@ export function createSettingsView(
     zeroModelsBox.hidden = enabledCount > 0;
     restoreDefaultsBtn.disabled = !canCall || writeBusy;
 
-    if (enabledCount > 0 && state.modelFeedback) {
+    if (enabledCount > 0 && state.modelFeedback && state.modelFeedback.tone !== "ok") {
       modelFeedbackEl.className = `status-line ${state.modelFeedback.tone}`;
       modelFeedbackEl.textContent = state.modelFeedback.text;
       modelFeedbackEl.hidden = false;
@@ -997,7 +1007,14 @@ export function createSettingsView(
       snap?.codex_usage_limits,
     );
     const codexEnabledCount = codexEnabledSet.size;
-    codexModelCountEl.textContent = `${codexEnabledCount} enabled`;
+    codexModelCountEl.classList.toggle(
+      "ok",
+      codexEnabledCount > 0 && state.codexModelFeedback?.tone === "ok",
+    );
+    codexModelCountEl.textContent =
+      codexEnabledCount > 0 && state.codexModelFeedback?.tone === "ok"
+        ? state.codexModelFeedback.text
+        : `${codexEnabledCount} enabled`;
     for (const [id, entry] of codexChipMap.entries()) {
       entry.btn.setAttribute("aria-checked", String(codexEnabledSet.has(id)));
       entry.btn.disabled = !canCall || writeBusy;
@@ -1005,7 +1022,11 @@ export function createSettingsView(
     codexZeroModelsBox.hidden = codexEnabledCount > 0;
     codexRestoreDefaultsBtn.disabled = !canCall || writeBusy;
 
-    if (codexEnabledCount > 0 && state.codexModelFeedback) {
+    if (
+      codexEnabledCount > 0 &&
+      state.codexModelFeedback &&
+      state.codexModelFeedback.tone !== "ok"
+    ) {
       codexModelFeedbackEl.className = `status-line ${state.codexModelFeedback.tone}`;
       codexModelFeedbackEl.textContent = state.codexModelFeedback.text;
       codexModelFeedbackEl.hidden = false;
@@ -1085,7 +1106,14 @@ export function createSettingsView(
 
     ollamaModSec.hidden = !ollamaConfigured;
     const ollamaEnabledCount = ollamaEnabledSet.size;
-    ollamaModelCountEl.textContent = `${ollamaEnabledCount} enabled`;
+    ollamaModelCountEl.classList.toggle(
+      "ok",
+      ollamaEnabledCount > 0 && state.ollamaModelFeedback?.tone === "ok",
+    );
+    ollamaModelCountEl.textContent =
+      ollamaEnabledCount > 0 && state.ollamaModelFeedback?.tone === "ok"
+        ? state.ollamaModelFeedback.text
+        : `${ollamaEnabledCount} enabled`;
     for (const [id, entry] of ollamaChipMap.entries()) {
       entry.btn.setAttribute("aria-checked", String(ollamaEnabledSet.has(id)));
       entry.btn.disabled = !canCall || writeBusy;
@@ -1093,7 +1121,11 @@ export function createSettingsView(
     ollamaZeroModelsBox.hidden = ollamaEnabledCount > 0;
     ollamaRestoreDefaultsBtn.disabled = !canCall || writeBusy;
 
-    if (ollamaEnabledCount > 0 && state.ollamaModelFeedback) {
+    if (
+      ollamaEnabledCount > 0 &&
+      state.ollamaModelFeedback &&
+      state.ollamaModelFeedback.tone !== "ok"
+    ) {
       ollamaModelFeedbackEl.className = `status-line ${state.ollamaModelFeedback.tone}`;
       ollamaModelFeedbackEl.textContent = state.ollamaModelFeedback.text;
       ollamaModelFeedbackEl.hidden = false;

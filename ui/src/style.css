@@ -880,6 +880,10 @@ input {
   color: var(--fg-3);
 }
 
+.sec-count.ok {
+  color: var(--ok);
+}
+
 .divider {
   border-top: 1px solid var(--line);
   margin-top: 12px;
