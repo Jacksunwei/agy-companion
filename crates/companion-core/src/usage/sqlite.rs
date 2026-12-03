@@ -1521,6 +1521,9 @@ impl SqliteUsageSink {
     /// conversation `UPDATE`, idempotent via `IS NOT`, and scoped so no other conversation's
     /// rows are ever rewritten. Lazy: returns `Ok(0)` without creating files if `usage_dir` or
     /// `usage.db` does not exist, or if either id fails sanitization.
+    ///
+    /// `root_conversation_id` may equal `conversation_id`: that is the root of a parentless
+    /// conversation, which is exactly what the read model derives for it.
     pub fn repair_root_for_conversation(
         &self,
         conversation_id: &str,
@@ -1532,10 +1535,8 @@ impl SqliteUsageSink {
         let Some(sanitized_root) = sanitize_conversation_id(root_conversation_id) else {
             return Ok(0);
         };
-        // A conversation is never its own session root.
-        if sanitized_cid == sanitized_root {
-            return Ok(0);
-        }
+        // `root == conversation` is the correct value for a parentless conversation — it is
+        // what the read model derives — so it is written, not rejected.
 
         let mut conn_guard = self
             .conn
@@ -4108,12 +4109,24 @@ mod tests {
             0
         );
 
-        // A conversation is never recorded as its own session root.
+        // `root == conversation` is the root of a parentless conversation and is written, not
+        // rejected: it is exactly what the read model derives for that conversation.
+        let mut parentless = sample_event("2026-11-27T10:02:00Z", "ls:c-root:1:0");
+        parentless.response_id = Some("resp-root-self".to_string());
+        parentless.conversation_id = Some("conv_self_root".to_string());
+        parentless.telemetry_source = TelemetrySource::Ls;
+        sink.record(parentless);
         assert_eq!(
-            sink.repair_root_for_conversation("conv_child_1", "conv_child_1")
-                .expect("self root is rejected"),
+            sink.repair_root_for_conversation("conv_self_root", "conv_self_root")
+                .expect("self root is a valid root"),
+            1
+        );
+        assert_eq!(
+            sink.repair_root_for_conversation("conv_self_root", "conv_self_root")
+                .expect("idempotent self root"),
             0
         );
+
         let events = sink.read_all_events().expect("read events");
         assert_eq!(
             events
@@ -4121,6 +4134,13 @@ mod tests {
                 .find(|e| e.request_id == "ls:c-child:1:0")
                 .and_then(|e| e.root_conversation_id.clone()),
             Some("conv_parent_1".to_string())
+        );
+        assert_eq!(
+            events
+                .iter()
+                .find(|e| e.request_id == "ls:c-root:1:0")
+                .and_then(|e| e.root_conversation_id.clone()),
+            Some("conv_self_root".to_string())
         );
     }
 }

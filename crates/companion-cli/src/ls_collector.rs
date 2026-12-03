@@ -1094,9 +1094,13 @@ const MAX_ROOT_REPAIR_FANOUT: usize = 256;
 ///
 /// Precedence, and nothing else:
 /// 1. `trajectory_metadata.root_conversation_id` — authoritative when the LS states it.
-/// 2. the root of `parent_conversation_id`, walked upward until an ancestor states a root or
+/// 2. `cid` itself, when the summary states no parent: that is exactly how the read model
+///    derives a root (`resolve_root_conversation_id` starts at the conversation and returns it
+///    when there is no parent), so writing NULL here would make the column disagree with the
+///    only reader for the one case where the reader is self-consistent.
+/// 3. the root of `parent_conversation_id`, walked upward until an ancestor states a root or
 ///    has no parent of its own (that ancestor is the top of the chain, hence the root).
-/// 3. `None` — the root is unknown.
+/// 4. `None` — the root is unknown.
 ///
 /// `None` is deliberately distinguishable from a wrong answer: a conversation whose parent has
 /// not been ingested yet is *unknown*, never its own parent. Recording `parent` as the root
@@ -1117,12 +1121,15 @@ fn resolve_root_conversation(
         return Some(root);
     }
 
-    // An absent `parent` field is not evidence that this conversation is its own root: the
-    // summary may simply omit it. Only a stated parent can be walked.
-    let mut current = meta
+    let mut current = match meta
         .parent_conversation_id
         .as_deref()
-        .and_then(sanitize_conversation_id)?;
+        .and_then(sanitize_conversation_id)
+    {
+        Some(parent) => parent,
+        // Parentless per its own summary: the conversation is its own session root.
+        None => return Some(cid.clone()),
+    };
 
     let mut visited: HashSet<String> = HashSet::with_capacity(4);
     visited.insert(cid);
@@ -1948,6 +1955,16 @@ impl CollectorState {
 
     fn take_pending_root_repairs(&mut self) -> Vec<(String, String)> {
         std::mem::take(&mut self.pending_root_repairs)
+    }
+
+    /// Forgets a queued repair that failed to reach the database, so the next delta retries it.
+    ///
+    /// Only the attempted value is forgotten: if the summaries already moved the conversation
+    /// to a different root, that newer repair must not be lost.
+    fn forget_failed_root_repair(&mut self, cid: &str, root: &str) {
+        if self.repaired_roots.get(cid).map(String::as_str) == Some(root) {
+            self.repaired_roots.remove(cid);
+        }
     }
 
     fn queue_project_backfills_for_ids(&mut self, touched_ids: &[String]) {
@@ -3081,6 +3098,9 @@ async fn ingest_dirty_cascade(
     };
 
     let now_utc = Utc::now();
+    // The root is resolved before the batch is written. If it is still unknown, re-check after
+    // the write: the parent's summary may have arrived while we were ingesting.
+    let mut resolved_root: Option<String>;
     let mut batch = {
         let mut guard = inner.state.lock().await;
         guard.catalog.sync_from_upstream();
@@ -3089,7 +3109,7 @@ async fn ingest_dirty_cascade(
             &guard.summaries,
             &guard.repo_roots_by_computed_name,
         );
-        let resolved_root = guard.resolve_root(&cascade_id);
+        resolved_root = guard.resolve_root(&cascade_id);
         process_steps_slice_with_project(
             &cascade_id,
             summary_opt.as_ref(),
@@ -3120,7 +3140,7 @@ async fn ingest_dirty_cascade(
                 &guard.summaries,
                 &guard.repo_roots_by_computed_name,
             );
-            let resolved_root = guard.resolve_root(&cascade_id);
+            resolved_root = guard.resolve_root(&cascade_id);
             batch = process_steps_slice_with_project(
                 &cascade_id,
                 summary_opt.as_ref(),
@@ -3189,6 +3209,19 @@ async fn ingest_dirty_cascade(
         }
     }
 
+    // The rows were written; if the root only became knowable while we were ingesting (the
+    // parent's summary arrived mid-flight), repair what we just wrote instead of leaving it NULL.
+    let late_root_repairs = if resolved_root.is_none() {
+        let mut guard = inner.state.lock().await;
+        if guard.resolve_root(&cascade_id).is_some() {
+            guard.queue_root_repairs(std::slice::from_ref(&cascade_id));
+        }
+        guard.take_pending_root_repairs()
+    } else {
+        Vec::new()
+    };
+    spawn_root_repairs(&inner, late_root_repairs);
+
     let mut guard = inner.state.lock().await;
     guard
         .persisted_watermarks
@@ -3246,16 +3279,36 @@ fn spawn_root_repairs(inner: &Arc<LsCollectorInner>, items: Vec<(String, String)
     if items.is_empty() {
         return;
     }
-    let sink = Arc::clone(&inner.sqlite_sink);
-    tokio::task::spawn_blocking(move || {
-        for (cid, root) in items {
-            if let Err(err) = sink.repair_root_for_conversation(&cid, &root) {
-                tracing::debug!(
-                    cascade_id = %cid,
-                    error = %err,
-                    "failed to repair session root for conversation"
-                );
+    let repair_inner = Arc::clone(inner);
+    tokio::spawn(async move {
+        let sink = Arc::clone(&repair_inner.sqlite_sink);
+        let result = tokio::task::spawn_blocking(move || {
+            let mut failed: Vec<(String, String)> = Vec::new();
+            for (cid, root) in items {
+                if let Err(err) = sink.repair_root_for_conversation(&cid, &root) {
+                    tracing::debug!(
+                        cascade_id = %cid,
+                        error = %err,
+                        "failed to repair session root for conversation"
+                    );
+                    failed.push((cid, root));
+                }
             }
+            failed
+        })
+        .await;
+
+        // A repair that never reached the database must not be remembered as applied, or the
+        // rows stay NULL for the rest of the session.
+        let Ok(failed) = result else {
+            return;
+        };
+        if failed.is_empty() {
+            return;
+        }
+        let mut guard = repair_inner.state.lock().await;
+        for (cid, root) in failed {
+            guard.forget_failed_root_repair(&cid, &root);
         }
     });
 }
@@ -3412,16 +3465,14 @@ async fn run_summary_stream(
                 frame = tokio::time::timeout(wait, stream.next_delta()) => {
                     match frame {
                         Ok(Ok(Some(delta))) => {
-                            let (backfills, root_repairs) = {
+                            // The boot snapshot queues no root repairs on purpose (historical
+                            // rows are inert), so there is nothing to drain here.
+                            let backfills = {
                                 let mut guard = inner.state.lock().await;
                                 guard.apply_boot_snapshot_frame(delta);
-                                (
-                                    guard.take_pending_project_backfills(),
-                                    guard.take_pending_root_repairs(),
-                                )
+                                guard.take_pending_project_backfills()
                             };
                             spawn_project_backfills(inner, backfills);
-                            spawn_root_repairs(inner, root_repairs);
                         }
                         Ok(Ok(None)) => {
                             inner.state.lock().await.boot_settled = true;
@@ -8643,14 +8694,20 @@ mod tests {
         );
 
         // The parent's summary arrives late: the child's rows are repaired, not rescanned.
+        // The parent itself is parentless, so it is repaired to its own root as well.
         state.apply_live_delta(
             live_delta(vec![("conv-parent-1", root_test_summary(None, None))]),
             0,
             false,
         );
+        let mut repairs = state.take_pending_root_repairs();
+        repairs.sort();
         assert_eq!(
-            state.take_pending_root_repairs(),
-            vec![("conv-child-1".to_string(), "conv-parent-1".to_string())]
+            repairs,
+            vec![
+                ("conv-child-1".to_string(), "conv-parent-1".to_string()),
+                ("conv-parent-1".to_string(), "conv-parent-1".to_string()),
+            ]
         );
 
         // Re-delivering the same summaries queues nothing: the repair already landed.
@@ -8692,6 +8749,7 @@ mod tests {
             vec![
                 ("conv-child".to_string(), "conv-root".to_string()),
                 ("conv-grandchild".to_string(), "conv-root".to_string()),
+                ("conv-root".to_string(), "conv-root".to_string()),
             ]
         );
     }
@@ -8776,13 +8834,170 @@ mod tests {
     }
 
     #[test]
-    fn resolve_root_treats_an_absent_parent_as_unknown_not_self() {
+    fn resolve_root_is_self_for_a_parentless_conversation_and_none_without_a_summary() {
         let mut summaries = HashMap::new();
         summaries.insert("conv-orphan".to_string(), root_test_summary(None, None));
 
-        // An omitted `parent` is not a statement that this conversation is parentless.
-        assert_eq!(resolve_root_conversation("conv-orphan", &summaries), None);
+        // Parentless per its own summary: the conversation is its own session root, which is
+        // what the read model derives for it. A missing summary is still unknown.
+        assert_eq!(
+            resolve_root_conversation("conv-orphan", &summaries),
+            Some("conv-orphan".to_string())
+        );
         assert_eq!(resolve_root_conversation("conv-missing", &summaries), None);
+
+        // A stated root wins even when it is the conversation itself.
+        let mut stated_self = HashMap::new();
+        stated_self.insert(
+            "conv-stated-self".to_string(),
+            root_test_summary(None, Some("conv-stated-self")),
+        );
+        assert_eq!(
+            resolve_root_conversation("conv-stated-self", &stated_self),
+            Some("conv-stated-self".to_string())
+        );
+    }
+
+    #[test]
+    fn a_failed_root_repair_is_forgotten_so_the_next_delta_retries_it() {
+        let mut state = CollectorState::new(Utc::now(), Vec::new(), Vec::new(), None);
+        state.boot_settled = true;
+
+        state.apply_live_delta(
+            live_delta(vec![(
+                "conv-child-1",
+                root_test_summary(Some("conv-parent-1"), None),
+            )]),
+            0,
+            false,
+        );
+        state.apply_live_delta(
+            live_delta(vec![("conv-parent-1", root_test_summary(None, None))]),
+            0,
+            false,
+        );
+        let mut repairs = state.take_pending_root_repairs();
+        repairs.sort();
+        assert_eq!(
+            repairs,
+            vec![
+                ("conv-child-1".to_string(), "conv-parent-1".to_string()),
+                ("conv-parent-1".to_string(), "conv-parent-1".to_string()),
+            ]
+        );
+
+        // The sink rejected the write: the entry must not stay recorded as applied.
+        state.forget_failed_root_repair("conv-parent-1", "conv-root-elsewhere");
+        assert_eq!(
+            state.repaired_roots.get("conv-child-1").map(String::as_str),
+            Some("conv-parent-1"),
+            "a failed repair for another root must not clear this one"
+        );
+        state.forget_failed_root_repair("conv-child-1", "conv-parent-1");
+
+        state.apply_live_delta(
+            live_delta(vec![("conv-parent-1", root_test_summary(None, None))]),
+            0,
+            false,
+        );
+        assert_eq!(
+            state.take_pending_root_repairs(),
+            vec![("conv-child-1".to_string(), "conv-parent-1".to_string())],
+            "the retried delta must re-queue the repair"
+        );
+    }
+
+    fn ls_test_event(request_id: &str, conversation_id: &str, parent: Option<&str>) -> UsageEvent {
+        UsageEvent {
+            timestamp_utc: "2026-11-27T10:00:00Z".to_string(),
+            request_id: request_id.to_string(),
+            provider: "gemini".to_string(),
+            model: "gemini-4-hydrogen".to_string(),
+            input_tokens: 10,
+            output_tokens: 5,
+            cached_tokens: 0,
+            reasoning_tokens: 0,
+            latency_ms: 100,
+            source: "proxy".to_string(),
+            response_id: Some(format!("resp-{request_id}")),
+            conversation_id: Some(conversation_id.to_string()),
+            root_conversation_id: None,
+            parent_conversation_id: parent.map(str::to_string),
+            cache_write_tokens: 0,
+            ttft_ms: None,
+            model_display_name: None,
+            telemetry_source: TelemetrySource::Ls,
+            cascade_step_index: Some(0),
+            project: None,
+        }
+    }
+
+    fn drain_root_repairs(state: &mut CollectorState, sink: &SqliteUsageSink) -> usize {
+        state
+            .take_pending_root_repairs()
+            .into_iter()
+            .map(|(cid, root)| {
+                sink.repair_root_for_conversation(&cid, &root)
+                    .expect("repair root")
+            })
+            .sum()
+    }
+
+    #[test]
+    fn a_child_row_written_before_its_parent_summary_is_repaired_when_the_parent_arrives() {
+        let tmp = TempDir::new().expect("temp dir");
+        let sink = SqliteUsageSink::new(tmp.path()).expect("sink init");
+        sink.record_batch_checked(
+            &[ls_test_event(
+                "ls:child:1:0",
+                "conv-child-1",
+                Some("conv-parent-1"),
+            )],
+            None,
+        )
+        .expect("record child row");
+
+        let mut state = CollectorState::new(Utc::now(), Vec::new(), Vec::new(), None);
+        state.boot_settled = true;
+
+        // Child summary first: the parent is not in the map, so nothing is repaired yet.
+        state.apply_live_delta(
+            live_delta(vec![(
+                "conv-child-1",
+                root_test_summary(Some("conv-parent-1"), None),
+            )]),
+            0,
+            false,
+        );
+        assert_eq!(drain_root_repairs(&mut state, &sink), 0);
+        assert_eq!(
+            sink.read_all_events().expect("read events")[0].root_conversation_id,
+            None,
+            "an unknown parent leaves the root NULL"
+        );
+
+        // Parent summary arrives: the row written above is corrected, without a rescan (the
+        // parent's own parentless row is repaired to its own root in the same drain).
+        state.apply_live_delta(
+            live_delta(vec![("conv-parent-1", root_test_summary(None, None))]),
+            0,
+            false,
+        );
+        assert_eq!(drain_root_repairs(&mut state, &sink), 1);
+        assert_eq!(
+            sink.read_all_events().expect("read events")[0]
+                .root_conversation_id
+                .as_deref(),
+            Some("conv-parent-1")
+        );
+
+        // Idempotent: a re-delivered delta writes nothing.
+        state.apply_live_delta(
+            live_delta(vec![("conv-parent-1", root_test_summary(None, None))]),
+            0,
+            false,
+        );
+        assert_eq!(drain_root_repairs(&mut state, &sink), 0);
     }
 
     #[test]
