@@ -7,13 +7,14 @@ use std::time::{Duration, Instant};
 use chrono::{DateTime, SecondsFormat, Utc};
 use companion_core::fs_safe::{self, OpenRegularMode};
 use companion_core::{
-    LsSyncWatermark, MAX_RECENT_CALLS, MAX_SESSION_MODELS, ModelSessionStats, ObservedModel,
-    RecentCallSnapshot, SqliteUsageSink, StaticPlaceholderMapping, StatsSnapshot,
+    LsSyncWatermark, MAX_MODEL_ID_LEN, MAX_RECENT_CALLS, MAX_SESSION_MODELS, ModelSessionStats,
+    ObservedModel, RecentCallSnapshot, SqliteUsageSink, StaticPlaceholderMapping, StatsSnapshot,
     SubagentModelStats, TelemetrySource, UpstreamModelCatalog, UsageEvent, UsageStatsSnapshot,
-    canonicalize_project_path, fallback_agy_worktree_project_name, format_agy_project_key,
-    is_agy_worktree_path, lookup_static_placeholder, normalize_placeholder_enum_key,
-    normalize_utc_timestamp, placeholder_numeric_alias, sanitize_conversation_id,
-    sanitize_model_display_name, sanitize_project_path, sanitize_response_id,
+    canonicalize_model_id, canonicalize_project_path, fallback_agy_worktree_project_name,
+    format_agy_project_key, is_agy_worktree_path, lookup_static_placeholder,
+    normalize_placeholder_enum_key, normalize_utc_timestamp, placeholder_numeric_alias,
+    sanitize_conversation_id, sanitize_model_display_name, sanitize_model_id,
+    sanitize_project_path, sanitize_response_id,
 };
 use companion_providers::{
     LsClient, LsError, LsGeneratorMetadata, LsModelConfig, LsModelUsage, LsStepMetadata,
@@ -36,7 +37,6 @@ pub const DEFAULT_BOOT_NEW_CASCADE_GRACE_SECS: i64 = 5;
 
 const MAX_TRACKED_VARIANTS: usize = 128;
 const MAX_CACHED_CALLS_PER_CASCADE: usize = 64;
-const MAX_STATS_MODEL_LEN: usize = 128;
 const LARGE_CASCADE_HYDRATION_THRESHOLD: u32 = 500;
 const LARGE_CASCADE_TAIL_WINDOW: u32 = 64;
 const MAX_GEN_META_TAIL_SEEK_RPCS: usize = 24;
@@ -418,24 +418,11 @@ pub struct AttributedModel {
     pub variant_key: String,
 }
 
-fn sanitize_stats_model(raw: &str) -> String {
-    let cleaned: String = raw
-        .chars()
-        .filter(|c| c.is_ascii_graphic() && *c != '"' && *c != '\\')
-        .take(MAX_STATS_MODEL_LEN)
-        .collect();
-    if cleaned.is_empty() {
-        "unknown".to_string()
-    } else {
-        cleaned
-    }
-}
-
 fn sanitize_display_as_stats_model(raw: &str) -> Option<String> {
     let cleaned: String = sanitize_model_display_name(raw)?
         .chars()
         .filter(|c| *c != '"' && *c != '\\')
-        .take(MAX_STATS_MODEL_LEN)
+        .take(MAX_MODEL_ID_LEN)
         .collect();
     let trimmed = cleaned.trim();
     if trimmed.is_empty() {
@@ -443,60 +430,6 @@ fn sanitize_display_as_stats_model(raw: &str) -> Option<String> {
     } else {
         Some(trimmed.to_string())
     }
-}
-
-pub fn canonicalize_model_id(raw: &str) -> String {
-    let trimmed = raw.trim();
-    let without_scheme = trimmed.strip_prefix("gemini-api://").unwrap_or(trimmed);
-    let without_prefix = without_scheme
-        .strip_prefix("companion/")
-        .unwrap_or(without_scheme);
-    let lower = without_prefix.to_ascii_lowercase();
-    if let Some(suffix_len) = if lower.ends_with("-on") {
-        Some(3)
-    } else if lower.ends_with("-off") {
-        Some(4)
-    } else {
-        None
-    } {
-        let base_lower = &lower[..lower.len() - suffix_len];
-        if let Some(curated) = companion_core::find_curated_ollama_model(base_lower)
-            && matches!(
-                curated.thinking,
-                companion_core::OllamaThinkingSupport::Bool { .. }
-            )
-        {
-            return sanitize_stats_model(curated.id);
-        }
-    }
-    let without_effort = if lower.ends_with("-medium") {
-        &without_prefix[..without_prefix.len() - 7]
-    } else if lower.ends_with("-xhigh") {
-        &without_prefix[..without_prefix.len() - 6]
-    } else if lower.ends_with("-high") {
-        &without_prefix[..without_prefix.len() - 5]
-    } else if lower.ends_with("-low") || lower.ends_with("-max") {
-        &without_prefix[..without_prefix.len() - 4]
-    } else {
-        without_prefix
-    };
-    let is_curated_ollama_effort_variant = without_effort != without_prefix
-        && companion_core::find_curated_ollama_model(without_effort).is_some_and(|m| {
-            matches!(
-                m.thinking,
-                companion_core::OllamaThinkingSupport::Levels { .. }
-            )
-        });
-    if companion_core::is_ollama_model(without_prefix) && !is_curated_ollama_effort_variant {
-        return sanitize_stats_model(without_prefix);
-    }
-    let lower_effort = without_effort.to_ascii_lowercase();
-    let stripped = if lower_effort.ends_with("-tiered") {
-        &without_effort[..without_effort.len() - 7]
-    } else {
-        without_effort
-    };
-    sanitize_stats_model(stripped)
 }
 
 fn non_placeholder_canonical(raw: &str) -> Option<String> {
@@ -717,7 +650,7 @@ pub fn resolve_attribution(
                 .as_deref()
                 .and_then(sanitize_display_as_stats_model)
         })
-        .unwrap_or_else(|| sanitize_stats_model(model_enum.unwrap_or("unknown")));
+        .unwrap_or_else(|| sanitize_model_id(model_enum.unwrap_or("unknown")));
 
     let api_provider = usage.api_provider.as_deref().or_else(|| {
         meta.model_info
@@ -758,7 +691,7 @@ pub fn resolve_attribution(
     let variant_key = model_enum
         .filter(|s| !s.trim().is_empty())
         .or_else(|| catalog_model_id.filter(|s| !s.trim().is_empty()))
-        .map(sanitize_stats_model)
+        .map(sanitize_model_id)
         .unwrap_or_else(|| model.clone());
 
     AttributedModel {
@@ -7239,27 +7172,20 @@ mod tests {
     }
 
     #[test]
-    fn canonicalize_model_id_strips_xhigh_and_tiered_suffixes() {
+    fn canonicalize_model_id_delegates_to_companion_core_smoke() {
         assert_eq!(
             canonicalize_model_id("gemini-4-hydrogen-tiered-high"),
             "gemini-4-hydrogen"
         );
         assert_eq!(
-            canonicalize_model_id("gemini-4-hydrogen-tiered-xhigh"),
-            "gemini-4-hydrogen"
+            canonicalize_model_id("companion/kimi-k3.1-pro-max"),
+            "kimi-k3.1-pro"
         );
         assert_eq!(
-            canonicalize_model_id("gemini-4-hydrogen-tiered"),
-            "gemini-4-hydrogen"
+            canonicalize_model_id("companion/gemma4:31b-on"),
+            "gemma4:31b"
         );
-        assert_eq!(
-            canonicalize_model_id("companion/gpt-6.2-sol-xhigh"),
-            "gpt-6.2-sol"
-        );
-        assert_eq!(
-            canonicalize_model_id("gemini-api://gpt-6.2-astra-medium"),
-            "gpt-6.2-astra"
-        );
+        assert_eq!(canonicalize_model_id("companion/qwen-max"), "qwen-max");
     }
 
     #[test]
@@ -7343,111 +7269,6 @@ mod tests {
         assert_eq!(vertex_openai.provider, "antigravity");
         assert_eq!(vertex_openai.source, "builtin");
         assert_eq!(vertex_openai.model, "gpt-5.2");
-    }
-
-    #[test]
-    fn canonicalize_model_id_preserves_ollama_max_and_colon_tags() {
-        assert_eq!(canonicalize_model_id("companion/qwen-max"), "qwen-max");
-        assert_eq!(
-            canonicalize_model_id("gemini-api://qwen2.5-max"),
-            "qwen2.5-max"
-        );
-        assert_eq!(
-            canonicalize_model_id("gemini-api://gemma4:31b"),
-            "gemma4:31b"
-        );
-        assert_eq!(
-            canonicalize_model_id("companion/gpt-oss:120b"),
-            "gpt-oss:120b"
-        );
-        assert_eq!(
-            canonicalize_model_id("companion/gpt-6.2-sol-xhigh"),
-            "gpt-6.2-sol"
-        );
-    }
-
-    #[test]
-    fn canonicalize_model_id_strips_curated_ollama_effort_suffixes_without_breaking_qwen_max() {
-        assert_eq!(
-            canonicalize_model_id("companion/kimi-k3.1-pro-max"),
-            "kimi-k3.1-pro"
-        );
-        assert_eq!(
-            canonicalize_model_id("companion/kimi-k3.1-pro-medium"),
-            "kimi-k3.1-pro"
-        );
-        assert_eq!(canonicalize_model_id("companion/glm-5.3-low"), "glm-5.3");
-        assert_eq!(
-            canonicalize_model_id("companion/deepseek-v4-pro:0813-high"),
-            "deepseek-v4-pro:0813"
-        );
-        assert_eq!(
-            canonicalize_model_id("companion/muse-spark-open-xhigh"),
-            "muse-spark-open"
-        );
-        assert_eq!(
-            canonicalize_model_id("companion/deepseek-v4.1-flash:1017-max"),
-            "deepseek-v4.1-flash:1017"
-        );
-        assert_eq!(
-            canonicalize_model_id("companion/glm-5.3-flash-low"),
-            "glm-5.3-flash"
-        );
-        assert_eq!(
-            canonicalize_model_id("companion/gpt-oss:120b-medium"),
-            "gpt-oss:120b"
-        );
-        // Real non-curated Ollama IDs ending in -max must remain intact.
-        assert_eq!(canonicalize_model_id("companion/qwen-max"), "qwen-max");
-        assert_eq!(
-            canonicalize_model_id("gemini-api://qwen2.5-max"),
-            "qwen2.5-max"
-        );
-    }
-
-    #[test]
-    fn canonicalize_model_id_strips_curated_bool_ollama_on_off_only() {
-        for model in ["hy4", "mimo-v2.6-pro", "gemma4:31b"] {
-            assert_eq!(
-                canonicalize_model_id(&format!("companion/{model}-on")),
-                model
-            );
-            assert_eq!(
-                canonicalize_model_id(&format!("companion/{model}-off")),
-                model
-            );
-            assert_eq!(
-                canonicalize_model_id(&format!("gemini-api://{model}-on")),
-                model
-            );
-            assert_eq!(
-                canonicalize_model_id(&format!("gemini-api://{model}-off")),
-                model
-            );
-        }
-        // Arbitrary uncurated or non-Bool *-on / *-off and qwen-max must remain intact.
-        assert_eq!(canonicalize_model_id("companion/qwen-max"), "qwen-max");
-        assert_eq!(
-            canonicalize_model_id("companion/custom-model-on"),
-            "custom-model-on"
-        );
-        assert_eq!(
-            canonicalize_model_id("companion/custom-model-off"),
-            "custom-model-off"
-        );
-        assert_eq!(canonicalize_model_id("companion/qwen-on"), "qwen-on");
-        assert_eq!(
-            canonicalize_model_id("companion/mistral-large-4-on"),
-            "mistral-large-4-on"
-        );
-        assert_eq!(
-            canonicalize_model_id("companion/kimi-k3.1-pro-on"),
-            "kimi-k3.1-pro-on"
-        );
-        assert_eq!(
-            canonicalize_model_id("gemini-4-hydrogen-on"),
-            "gemini-4-hydrogen-on"
-        );
     }
 
     #[test]

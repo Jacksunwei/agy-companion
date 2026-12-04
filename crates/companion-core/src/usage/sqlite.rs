@@ -14,7 +14,7 @@ use super::{
 };
 use crate::config::CoreError;
 use crate::fs_safe::{self, FsError, OpenRegularMode};
-use crate::models::lookup_static_placeholder;
+use crate::models::{canonicalize_model_id, lookup_static_placeholder};
 
 pub(super) const SQLITE_BUSY_TIMEOUT_MS: u64 = 5_000;
 const SQLITE_INIT_BUSY_RETRIES: u32 = 16;
@@ -261,6 +261,34 @@ ON CONFLICT(response_id) WHERE response_id IS NOT NULL DO UPDATE SET
             THEN excluded.provider
         ELSE usage_events.provider
     END,
+    model = CASE
+        WHEN (
+            usage_events.model = ''
+            OR usage_events.model = 'unknown'
+            OR usage_events.model = 'antigravity-builtin'
+            OR usage_events.model LIKE 'MODEL_PLACEHOLDER_%'
+            OR (usage_events.model != '' AND usage_events.model NOT GLOB '*[^0-9]*')
+            OR usage_events.model LIKE '% %'
+        ) AND (
+            excluded.model != ''
+            AND excluded.model != 'unknown'
+            AND excluded.model != 'antigravity-builtin'
+            AND excluded.model NOT LIKE 'MODEL_PLACEHOLDER_%'
+            AND excluded.model GLOB '*[^0-9]*'
+            AND excluded.model NOT LIKE '% %'
+        )
+            THEN excluded.model
+        WHEN usage_events.telemetry_source = 'ls'
+            AND excluded.telemetry_source = 'proxy'
+            AND excluded.model != ''
+            AND excluded.model != 'unknown'
+            AND excluded.model != 'antigravity-builtin'
+            AND excluded.model NOT LIKE 'MODEL_PLACEHOLDER_%'
+            AND excluded.model GLOB '*[^0-9]*'
+            AND excluded.model NOT LIKE '% %'
+            THEN excluded.model
+        ELSE usage_events.model
+    END,
     latency_ms = CASE
         WHEN usage_events.telemetry_source = 'ls' AND excluded.telemetry_source = 'proxy' AND excluded.latency_ms > 0
             THEN excluded.latency_ms
@@ -281,6 +309,23 @@ WHERE
     OR usage_events.conversation_id IS NULL
     OR usage_events.ttft_ms IS NULL
     OR usage_events.model_display_name IS NULL
+    OR (
+        (
+            usage_events.model = ''
+            OR usage_events.model = 'unknown'
+            OR usage_events.model = 'antigravity-builtin'
+            OR usage_events.model LIKE 'MODEL_PLACEHOLDER_%'
+            OR (usage_events.model != '' AND usage_events.model NOT GLOB '*[^0-9]*')
+            OR usage_events.model LIKE '% %'
+        ) AND (
+            excluded.model != ''
+            AND excluded.model != 'unknown'
+            AND excluded.model != 'antigravity-builtin'
+            AND excluded.model NOT LIKE 'MODEL_PLACEHOLDER_%'
+            AND excluded.model GLOB '*[^0-9]*'
+            AND excluded.model NOT LIKE '% %'
+        )
+    )
     OR (usage_events.project IS NULL AND excluded.project IS NOT NULL)
     OR (
         usage_events.project NOT LIKE 'agy:%'
@@ -516,6 +561,12 @@ fn execute_upsert_usage_event(
         .model_display_name
         .as_deref()
         .and_then(sanitize_model_display_name);
+    let trimmed_model = event.model.trim();
+    let model = if trimmed_model.contains(' ') {
+        trimmed_model.to_string()
+    } else {
+        canonicalize_model_id(trimmed_model)
+    };
     let project = event.project.as_deref().and_then(canonicalize_project_path);
     let ttft_ms = event.ttft_ms.map(u64_to_sqlite_i64);
     let cascade_step_index = event.cascade_step_index.map(i64::from);
@@ -524,7 +575,7 @@ fn execute_upsert_usage_event(
         timestamp_utc,
         &event.request_id,
         &event.provider,
-        &event.model,
+        model,
         u64_to_sqlite_i64(event.input_tokens),
         u64_to_sqlite_i64(event.output_tokens),
         u64_to_sqlite_i64(event.cached_tokens),
@@ -564,29 +615,13 @@ fn execute_upsert_watermark(
     )
 }
 
-fn strip_tiered_historical_model_suffix(raw: &str) -> Option<String> {
+fn canonicalize_persisted_model(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    if trimmed.contains(' ') {
         return None;
     }
-    let lower = trimmed.to_ascii_lowercase();
-    let without_effort = if lower.ends_with("-medium") {
-        &trimmed[..trimmed.len() - 7]
-    } else if lower.ends_with("-xhigh") {
-        &trimmed[..trimmed.len() - 6]
-    } else if lower.ends_with("-high") {
-        &trimmed[..trimmed.len() - 5]
-    } else if lower.ends_with("-low") || lower.ends_with("-max") {
-        &trimmed[..trimmed.len() - 4]
-    } else {
-        trimmed
-    };
-    let lower_effort = without_effort.to_ascii_lowercase();
-    let stripped = lower_effort
-        .ends_with("-tiered")
-        .then(|| without_effort[..without_effort.len() - 7].trim())
-        .filter(|s| !s.is_empty())?;
-    (stripped != trimmed).then(|| stripped.to_string())
+    let canonical = canonicalize_model_id(trimmed);
+    (canonical != raw).then_some(canonical)
 }
 
 impl SqliteUsageSink {
@@ -747,7 +782,7 @@ impl SqliteUsageSink {
         &self,
         conn: &mut Connection,
     ) -> Result<usize, CoreError> {
-        let needs_work: bool = conn
+        let has_legacy_provider_or_placeholder: bool = conn
             .query_row(
                 "SELECT EXISTS(
                     SELECT 1 FROM usage_events
@@ -767,12 +802,6 @@ impl SqliteUsageSink {
                     OR provider IN ('vertex_claude', 'vertex_openai')
                     OR model LIKE 'MODEL_PLACEHOLDER_M%'
                     OR (model != '' AND model NOT GLOB '*[^0-9]*')
-                    OR LOWER(model) LIKE '%-tiered'
-                    OR LOWER(model) LIKE '%-tiered-low'
-                    OR LOWER(model) LIKE '%-tiered-medium'
-                    OR LOWER(model) LIKE '%-tiered-high'
-                    OR LOWER(model) LIKE '%-tiered-xhigh'
-                    OR LOWER(model) LIKE '%-tiered-max'
                 ) OR EXISTS(
                     SELECT 1 FROM observed_models
                     WHERE provider IN ('vertex_claude', 'vertex_openai')
@@ -783,14 +812,50 @@ impl SqliteUsageSink {
             .map(|v| v != 0)
             .map_err(|err| self.db_error(err))?;
 
+        let collect_model_rewrites = |table: &str| -> Result<Vec<(String, String)>, CoreError> {
+            let sql = format!("SELECT DISTINCT model FROM {table}");
+            let mut stmt = conn.prepare(&sql).map_err(|err| self.db_error(err))?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, String>(0))
+                .map_err(|err| self.db_error(err))?;
+            let mut rewrites = Vec::new();
+            for row in rows {
+                let raw_model = row.map_err(|err| self.db_error(err))?;
+                if let Some(canonical) = canonicalize_persisted_model(&raw_model) {
+                    rewrites.push((canonical, raw_model));
+                }
+            }
+            Ok(rewrites)
+        };
+
+        let usage_model_rewrites = collect_model_rewrites("usage_events")?;
+        let observed_model_rewrites = collect_model_rewrites("observed_models")?;
+
         let mut total_updated = 0usize;
-        if needs_work {
+        if has_legacy_provider_or_placeholder
+            || !usage_model_rewrites.is_empty()
+            || !observed_model_rewrites.is_empty()
+        {
             let tx = conn
                 .transaction_with_behavior(TransactionBehavior::Immediate)
                 .map_err(|err| self.db_error(err))?;
 
-            let mut updated = tx
-                .execute(
+            let mut updated = 0usize;
+
+            if !usage_model_rewrites.is_empty() {
+                let mut update_model_stmt = tx
+                    .prepare("UPDATE usage_events SET model = ?1 WHERE model = ?2")
+                    .map_err(|err| self.db_error(err))?;
+                for (canonical, raw_model) in usage_model_rewrites {
+                    let count = update_model_stmt
+                        .execute(params![canonical, raw_model])
+                        .map_err(|err| self.db_error(err))?;
+                    updated = updated.saturating_add(count);
+                }
+            }
+
+            updated = updated.saturating_add(
+                tx.execute(
                     "UPDATE usage_events
                      SET provider = 'openai-codex'
                      WHERE telemetry_source IN ('ls', 'reconciled')
@@ -806,7 +871,8 @@ impl SqliteUsageSink {
                        )",
                     [],
                 )
-                .map_err(|err| self.db_error(err))?;
+                .map_err(|err| self.db_error(err))?,
+            );
 
             updated = updated.saturating_add(
                 tx.execute(
@@ -880,39 +946,33 @@ impl SqliteUsageSink {
                 }
             }
 
-            let tiered_models: Vec<String> = {
-                let mut stmt = tx
+            if !observed_model_rewrites.is_empty() {
+                let mut upsert_obs_stmt = tx
                     .prepare(
-                        "SELECT DISTINCT model FROM usage_events
-                         WHERE LOWER(model) LIKE '%-tiered'
-                            OR LOWER(model) LIKE '%-tiered-low'
-                            OR LOWER(model) LIKE '%-tiered-medium'
-                            OR LOWER(model) LIKE '%-tiered-high'
-                            OR LOWER(model) LIKE '%-tiered-xhigh'
-                            OR LOWER(model) LIKE '%-tiered-max'",
+                        "INSERT INTO observed_models (provider, model, compaction_limit_tokens, updated_at_utc)
+                         SELECT provider, ?1, compaction_limit_tokens, updated_at_utc
+                         FROM observed_models
+                         WHERE model = ?2
+                         ON CONFLICT(provider, model) DO UPDATE SET
+                             compaction_limit_tokens = CASE
+                                 WHEN observed_models.compaction_limit_tokens IS NULL THEN excluded.compaction_limit_tokens
+                                 WHEN excluded.compaction_limit_tokens IS NULL THEN observed_models.compaction_limit_tokens
+                                 ELSE MAX(observed_models.compaction_limit_tokens, excluded.compaction_limit_tokens)
+                             END,
+                             updated_at_utc = MAX(observed_models.updated_at_utc, excluded.updated_at_utc)",
                     )
                     .map_err(|err| self.db_error(err))?;
-                let rows = stmt
-                    .query_map([], |row| row.get::<_, String>(0))
+                let mut delete_obs_stmt = tx
+                    .prepare("DELETE FROM observed_models WHERE model = ?1")
                     .map_err(|err| self.db_error(err))?;
-                let mut list = Vec::new();
-                for row in rows {
-                    list.push(row.map_err(|err| self.db_error(err))?);
-                }
-                list
-            };
-
-            if !tiered_models.is_empty() {
-                let mut update_tiered_stmt = tx
-                    .prepare("UPDATE usage_events SET model = ?1 WHERE model = ?2")
-                    .map_err(|err| self.db_error(err))?;
-                for raw_model in tiered_models {
-                    if let Some(canonical) = strip_tiered_historical_model_suffix(&raw_model) {
-                        let count = update_tiered_stmt
-                            .execute(params![canonical, raw_model])
-                            .map_err(|err| self.db_error(err))?;
-                        updated = updated.saturating_add(count);
-                    }
+                for (canonical, raw_model) in observed_model_rewrites {
+                    upsert_obs_stmt
+                        .execute(params![canonical, raw_model])
+                        .map_err(|err| self.db_error(err))?;
+                    let deleted = delete_obs_stmt
+                        .execute(params![raw_model])
+                        .map_err(|err| self.db_error(err))?;
+                    updated = updated.saturating_add(deleted);
                 }
             }
 
@@ -1330,6 +1390,12 @@ impl SqliteUsageSink {
     pub fn upsert_observed_model(&self, observed: &ObservedModel) -> Result<bool, CoreError> {
         let updated_at = normalize_utc_timestamp(&observed.updated_at_utc)
             .unwrap_or_else(|| observed.updated_at_utc.clone());
+        let trimmed_model = observed.model.trim();
+        let model = if trimmed_model.contains(' ') {
+            trimmed_model.to_string()
+        } else {
+            canonicalize_model_id(trimmed_model)
+        };
         let compaction_limit = observed.compaction_limit_tokens.map(u64_to_sqlite_i64);
 
         let mut conn_guard = self
@@ -1349,12 +1415,7 @@ impl SqliteUsageSink {
                 let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 let affected = tx.execute(
                     UPSERT_OBSERVED_MODEL_SQL,
-                    params![
-                        observed.provider,
-                        observed.model,
-                        compaction_limit,
-                        updated_at,
-                    ],
+                    params![observed.provider, model, compaction_limit, updated_at,],
                 )?;
                 tx.commit()?;
                 Ok(affected)
@@ -2608,6 +2669,51 @@ mod tests {
         sink.record_checked(&bls_2d).expect("2d vertex ls");
         sink.record_checked(&bp_2d).expect("2d builtin proxy");
 
+        // Case 2E / 2F: Unresolved or fallback model IDs upgrade commutatively to specific IDs
+        // without regressing SIDE_QUESTION immunity.
+        let mut builtin_fallback_first = sample_event("2026-11-22T11:40:00Z", "proxy:fb-1");
+        builtin_fallback_first.provider = "antigravity".to_string();
+        builtin_fallback_first.source = "builtin".to_string();
+        builtin_fallback_first.model = "antigravity-builtin".to_string();
+        builtin_fallback_first.response_id = Some("resp-upgrade-1".to_string());
+        builtin_fallback_first.telemetry_source = TelemetrySource::Proxy;
+
+        let mut ls_specific_second = sample_event("2026-11-22T11:40:01Z", "ls:c_upg_1:1:0");
+        ls_specific_second.provider = "antigravity".to_string();
+        ls_specific_second.source = "builtin".to_string();
+        ls_specific_second.model = "gemini-4-hydrogen".to_string();
+        ls_specific_second.response_id = Some("resp-upgrade-1".to_string());
+        ls_specific_second.conversation_id = Some("conv_upg_1".to_string());
+        ls_specific_second.model_display_name = Some("Gemini 4 Hydrogen".to_string());
+        ls_specific_second.telemetry_source = TelemetrySource::Ls;
+
+        let mut ls_display_first = sample_event("2026-11-22T11:41:00Z", "ls:c_upg_2:1:0");
+        ls_display_first.provider = "antigravity".to_string();
+        ls_display_first.source = "builtin".to_string();
+        ls_display_first.model = "Gemini 5 Nova (High)".to_string();
+        ls_display_first.response_id = Some("resp-upgrade-2".to_string());
+        ls_display_first.conversation_id = Some("conv_upg_2".to_string());
+        ls_display_first.model_display_name = Some("Gemini 5 Nova (High)".to_string());
+        ls_display_first.telemetry_source = TelemetrySource::Ls;
+
+        let mut proxy_specific_second = sample_event("2026-11-22T11:41:01Z", "proxy:spec-2");
+        proxy_specific_second.provider = "antigravity".to_string();
+        proxy_specific_second.source = "builtin".to_string();
+        proxy_specific_second.model = "gemini-5-nova-medium".to_string();
+        proxy_specific_second.response_id = Some("resp-upgrade-2".to_string());
+        proxy_specific_second.telemetry_source = TelemetrySource::Proxy;
+
+        sink.record_batch_checked(
+            &[
+                builtin_fallback_first,
+                ls_specific_second,
+                ls_display_first,
+                proxy_specific_second,
+            ],
+            None,
+        )
+        .expect("model upgrade reconciliation");
+
         // Case 3: NULL / empty response_id events never collide
         let mut null_a = sample_event("2026-11-22T12:00:00Z", "proxy:null-a");
         null_a.response_id = Some("   ".to_string());
@@ -2618,7 +2724,19 @@ mod tests {
             .expect("null response_id batch");
 
         let all = sink.read_all_events().expect("read all");
-        assert_eq!(all.len(), 7);
+        assert_eq!(all.len(), 9);
+        let r_upg1 = all
+            .iter()
+            .find(|e| e.response_id.as_deref() == Some("resp-upgrade-1"))
+            .expect("resp-upgrade-1");
+        assert_eq!(r_upg1.model, "gemini-4-hydrogen");
+        assert_eq!(r_upg1.telemetry_source, TelemetrySource::Reconciled);
+        let r_upg2 = all
+            .iter()
+            .find(|e| e.response_id.as_deref() == Some("resp-upgrade-2"))
+            .expect("resp-upgrade-2");
+        assert_eq!(r_upg2.model, "gemini-5-nova");
+        assert_eq!(r_upg2.telemetry_source, TelemetrySource::Reconciled);
 
         let r2a = all
             .iter()
@@ -3316,18 +3434,35 @@ mod tests {
                 ('2026-11-26T10:01:00Z', 'ls:t1:2:0', 'antigravity', 'gemini-4-hydrogen-tiered-high', 800, 80, 600, 5, 190, 'builtin', 'r-t2', 'Gemini 4 Hydrogen (High)', 'ls'),
                 ('2026-11-26T10:02:00Z', 'ls:t1:3:0', 'antigravity', '530', 500, 50, 200, 0, 150, 'builtin', 'r-530', NULL, 'ls'),
                 ('2026-11-26T10:03:00Z', 'ls:t1:4:0', 'antigravity', '99999', 100, 10, 0, 0, 50, 'builtin', 'r-unk', NULL, 'ls'),
-                ('2026-11-26T10:04:00Z', 'ls:t1:5:0', 'gemini', 'gemini-4-neon-high', 300, 30, 100, 0, 90, 'proxy', 'r-non-tiered', NULL, 'ls')",
+                ('2026-11-26T10:04:00Z', 'ls:t1:5:0', 'gemini', 'gemini-4-neon-high', 300, 30, 100, 0, 90, 'proxy', 'r-non-tiered', NULL, 'ls'),
+                ('2026-11-26T10:05:00Z', 'proxy:h-med', 'antigravity', 'gemini-4-hydrogen-medium', 400, 40, 100, 0, 100, 'builtin', 'r-h-med', NULL, 'proxy'),
+                ('2026-11-26T10:06:00Z', 'proxy:c-med', 'antigravity', 'models/claude-opus-5-5-medium', 250, 25, 50, 0, 80, 'builtin', 'r-c-med', NULL, 'proxy'),
+                ('2026-11-26T10:07:00Z', 'proxy:o-on', 'ollama', 'gemma4:31b-on', 150, 15, 0, 0, 70, 'proxy', 'r-o-on', NULL, 'proxy'),
+                ('2026-11-26T10:08:00Z', 'proxy:o-max', 'ollama', 'companion/kimi-k3.1-pro-max', 160, 16, 0, 0, 75, 'proxy', 'r-o-max', NULL, 'proxy'),
+                ('2026-11-26T10:09:00Z', 'proxy:q-max', 'ollama', 'qwen3-max', 170, 17, 0, 0, 60, 'proxy', 'r-q-max', NULL, 'proxy'),
+                ('2026-11-26T10:10:00Z', 'ls:disp', 'antigravity', 'Gemini 5 Nova (High)', 180, 18, 0, 0, 65, 'builtin', 'r-disp', 'Gemini 5 Nova (High)', 'ls')",
                 [],
             )
             .expect("seed tiered and numeric rows");
+            conn.execute(
+                "INSERT INTO observed_models (provider, model, compaction_limit_tokens, updated_at_utc) VALUES
+                ('antigravity', 'gemini-4-hydrogen', 835584, '2026-11-26T10:00:00Z'),
+                ('antigravity', 'gemini-4-hydrogen-tiered-high', 900000, '2026-11-26T10:05:00Z'),
+                ('antigravity', 'gemini-4-hydrogen-medium', 850000, '2026-11-26T10:06:00Z'),
+                ('ollama', 'gemma4:31b-on', 131072, '2026-11-26T10:07:00Z'),
+                ('ollama', 'qwen-max', 131072, '2026-11-26T10:09:00Z')",
+                [],
+            )
+            .expect("seed observed_models with variants");
         }
 
         let sink = SqliteUsageSink::new(&db_dir).expect("sink init");
-        assert_eq!(sink.normalize_historical_rows().expect("normalize"), 3);
+        // 8 usage_events rows + 3 observed_models variant rows = 11 normalized updates.
+        assert_eq!(sink.normalize_historical_rows().expect("normalize"), 11);
         assert_eq!(sink.normalize_historical_rows().expect("idempotent"), 0);
 
         let events = sink.read_all_events().expect("read all");
-        assert_eq!(events.len(), 5);
+        assert_eq!(events.len(), 11);
         let by_id: std::collections::HashMap<&str, &UsageEvent> =
             events.iter().map(|e| (e.request_id.as_str(), e)).collect();
 
@@ -3338,26 +3473,58 @@ mod tests {
             by_id["ls:t1:3:0"].model_display_name.as_deref(),
             Some("Gemini 4 Hydrogen")
         );
-        // Unmapped all-digit placeholder and non-tiered effort suffix remain untouched.
+        // Unmapped all-digit placeholder and display-name fallback remain untouched;
+        // non-tiered effort suffixes, prefixes, and curated Ollama variants are canonicalized.
         assert_eq!(by_id["ls:t1:4:0"].model, "99999");
-        assert_eq!(by_id["ls:t1:5:0"].model, "gemini-4-neon-high");
+        assert_eq!(by_id["ls:t1:5:0"].model, "gemini-4-neon");
+        assert_eq!(by_id["proxy:h-med"].model, "gemini-4-hydrogen");
+        assert_eq!(by_id["proxy:c-med"].model, "claude-opus-5-5");
+        assert_eq!(by_id["proxy:o-on"].model, "gemma4:31b");
+        assert_eq!(by_id["proxy:o-max"].model, "kimi-k3.1-pro");
+        assert_eq!(by_id["proxy:q-max"].model, "qwen3-max");
+        assert_eq!(by_id["ls:disp"].model, "Gemini 5 Nova (High)");
+
+        let observed = sink.load_all_observed_models().expect("load observed");
+        assert_eq!(
+            observed,
+            vec![
+                ObservedModel {
+                    provider: "antigravity".to_string(),
+                    model: "gemini-4-hydrogen".to_string(),
+                    compaction_limit_tokens: Some(900_000),
+                    updated_at_utc: "2026-11-26T10:06:00Z".to_string(),
+                },
+                ObservedModel {
+                    provider: "ollama".to_string(),
+                    model: "gemma4:31b".to_string(),
+                    compaction_limit_tokens: Some(131_072),
+                    updated_at_utc: "2026-11-26T10:07:00Z".to_string(),
+                },
+                ObservedModel {
+                    provider: "ollama".to_string(),
+                    model: "qwen-max".to_string(),
+                    compaction_limit_tokens: Some(131_072),
+                    updated_at_utc: "2026-11-26T10:09:00Z".to_string(),
+                },
+            ]
+        );
 
         // Exact token sums preserved across all rows.
         assert_eq!(
             events.iter().map(|e| e.input_tokens).sum::<u64>(),
-            1200 + 800 + 500 + 100 + 300
+            1200 + 800 + 500 + 100 + 300 + 400 + 250 + 150 + 160 + 170 + 180
         );
         assert_eq!(
             events.iter().map(|e| e.output_tokens).sum::<u64>(),
-            120 + 80 + 50 + 10 + 30
+            120 + 80 + 50 + 10 + 30 + 40 + 25 + 15 + 16 + 17 + 18
         );
         assert_eq!(
             events.iter().map(|e| e.cached_tokens).sum::<u64>(),
-            900 + 600 + 200 + 100
+            900 + 600 + 200 + 100 + 100 + 50
         );
         assert_eq!(events.iter().map(|e| e.reasoning_tokens).sum::<u64>(), 20);
 
-        // Verify Usage -> By Model merges all three gemini-4-hydrogen rows into one row.
+        // Verify Usage -> By Model merges all four gemini-4-hydrogen rows into one row.
         let now = chrono::DateTime::parse_from_rfc3339("2026-11-26T12:00:00Z")
             .expect("parse now")
             .with_timezone(&chrono::Utc);
@@ -3370,10 +3537,10 @@ mod tests {
             .filter(|r| r.key == "gemini-4-hydrogen")
             .collect();
         assert_eq!(hydrogen_rows.len(), 1);
-        assert_eq!(hydrogen_rows[0].requests, 3);
-        assert_eq!(hydrogen_rows[0].input_tokens, 2500);
-        assert_eq!(hydrogen_rows[0].output_tokens, 250);
-        assert_eq!(hydrogen_rows[0].cached_tokens, 1700);
+        assert_eq!(hydrogen_rows[0].requests, 4);
+        assert_eq!(hydrogen_rows[0].input_tokens, 2900);
+        assert_eq!(hydrogen_rows[0].output_tokens, 290);
+        assert_eq!(hydrogen_rows[0].cached_tokens, 1800);
         assert_eq!(hydrogen_rows[0].reasoning_tokens, 20);
     }
 
@@ -3964,7 +4131,7 @@ mod tests {
         }
 
         let sink = SqliteUsageSink::new(&db_dir).expect("sink init");
-        assert_eq!(sink.normalize_historical_rows().expect("normalize"), 1);
+        assert_eq!(sink.normalize_historical_rows().expect("normalize"), 3);
         assert_eq!(sink.normalize_historical_rows().expect("idempotent"), 0);
 
         let events = sink.read_all_events().expect("read all");
@@ -3976,6 +4143,8 @@ mod tests {
                 "{oss_id} must never be reclassified as openai-codex"
             );
         }
+        assert_eq!(by_id["ls:oss:3"].model, "gpt-oss:20b");
+        assert_eq!(by_id["ls:oss:4"].model, "gpt-oss-20b");
         assert_eq!(by_id["ls:codex:1"].provider, "openai-codex");
     }
 

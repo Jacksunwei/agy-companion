@@ -9,20 +9,6 @@ use companion_core::{
 
 const MAX_TRACKED_MODELS: usize = 128;
 const MAX_TRACKED_SESSIONS: usize = 64;
-const MAX_STATS_MODEL_LEN: usize = 128;
-
-fn sanitize_stats_model(raw: &str) -> String {
-    let cleaned: String = raw
-        .chars()
-        .filter(|c| c.is_ascii_graphic() && *c != '"' && *c != '\\')
-        .take(MAX_STATS_MODEL_LEN)
-        .collect();
-    if cleaned.is_empty() {
-        "unknown".to_string()
-    } else {
-        cleaned
-    }
-}
 
 fn unix_timestamp_ms() -> u64 {
     SystemTime::now()
@@ -222,7 +208,7 @@ impl ProxyStats {
         conversation_id: Option<&str>,
     ) {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let model = sanitize_stats_model(model);
+        let model = companion_core::canonicalize_model_id(model);
         let timestamp_ms = unix_timestamp_ms();
         s.global
             .record_call(provider, source, &model, usage, latency_ms, timestamp_ms);
@@ -798,5 +784,45 @@ mod tests {
             None,
         );
         assert_eq!(newest.usage.requests, 1);
+    }
+
+    #[test]
+    fn folds_model_variants_into_single_canonical_by_model_row() {
+        let stats = ProxyStats::new();
+        let usage = GeminiUsageMetadata {
+            prompt_token_count: 100,
+            candidates_token_count: 20,
+            cached_content_token_count: 50,
+            thoughts_token_count: 5,
+        };
+        for raw in [
+            "gemini-4-hydrogen",
+            "gemini-4-hydrogen-tiered-high",
+            "gemini-4-hydrogen-medium",
+        ] {
+            stats.record_call_for_session(
+                "antigravity",
+                "builtin",
+                raw,
+                &usage,
+                30,
+                Some("conv-fold-001"),
+            );
+        }
+        stats.record_call("ollama", "proxy", "gemma4:31b-on", &usage, 20);
+        stats.record_call("ollama", "proxy", "qwen3-max", &usage, 20);
+
+        let snap = stats.snapshot_for_session(Some("conv-fold-001"), "auto", None, None);
+        assert_eq!(snap.by_model.len(), 1);
+        assert_eq!(snap.by_model[0].model, "gemini-4-hydrogen");
+        assert_eq!(snap.by_model[0].requests, 3);
+        assert_eq!(snap.by_model[0].input_tokens, 300);
+
+        let global = stats.snapshot();
+        let models: Vec<&str> = global.by_model.iter().map(|m| m.model.as_str()).collect();
+        assert!(models.contains(&"gemini-4-hydrogen"));
+        assert!(models.contains(&"gemma4:31b"));
+        assert!(models.contains(&"qwen3-max"));
+        assert_eq!(global.by_model.len(), 3);
     }
 }

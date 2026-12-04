@@ -232,7 +232,7 @@ pub(super) async fn proxy_gemini_handler(
             upstream.content_type.as_deref(),
             path_and_query,
         ));
-        let model = extract_model_name(path_and_query);
+        let model = companion_core::canonicalize_model_id(&model);
         Body::from_stream(UsageTeeStream {
             inner: upstream.stream,
             collector,

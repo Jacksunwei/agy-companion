@@ -271,7 +271,7 @@ class TestCujUxV2(E2ETestCase):
         self.assertEqual(sum(int(e["reasoning_tokens"]) for e in events), 130)
         self.assertEqual(
             {e["model"] for e in events},
-            {"gemini-3.8-pro", "gemini-4-carbon-high"},
+            {"gemini-3.8-pro", "gemini-4-carbon"},
         )
         if os.name != "nt":
             db_mode = stat.S_IMODE(os.lstat(env.usage_dir / "usage.db").st_mode)
@@ -284,6 +284,10 @@ class TestCujUxV2(E2ETestCase):
         self.assertEqual(stats["usage"]["cached_tokens"], 15_000)
         self.assertEqual(len(stats["recent_calls"]), 2)
         self.assertEqual(len(stats["by_model"]), 2)
+        self.assertEqual(
+            {m["model"] for m in stats["by_model"]},
+            {"gemini-3.8-pro", "gemini-4-carbon"},
+        )
         self.assertTrue(
             all(
                 c["provider"] == "antigravity" and c["source"] == "builtin"

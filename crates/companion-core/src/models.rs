@@ -1099,6 +1099,127 @@ impl UpstreamModelCatalog {
     }
 }
 
+pub const MAX_MODEL_ID_LEN: usize = 128;
+
+fn truncate_model_id(s: &str) -> String {
+    s.chars().take(MAX_MODEL_ID_LEN).collect()
+}
+
+/// Sanitizes a raw model identifier into printable ASCII graphic characters (excluding `"` and `\`),
+/// capped at [`MAX_MODEL_ID_LEN`], falling back to `"unknown"` when empty.
+pub fn sanitize_model_id(raw: &str) -> String {
+    let cleaned: String = raw
+        .chars()
+        .filter(|c| c.is_ascii_graphic() && *c != '"' && *c != '\\')
+        .take(MAX_MODEL_ID_LEN)
+        .collect();
+    if cleaned.is_empty() {
+        "unknown".to_string()
+    } else {
+        cleaned
+    }
+}
+
+/// Canonicalizes a raw model identifier into its base model ID while stripping scheme/resource
+/// prefixes (`gemini-api://`, `companion/`, `models/`, `.../models/`), curated Ollama `-on`/`-off`
+/// and thinking-effort suffixes, and `-tiered` / `-tiered-<effort>` suffixes.
+///
+/// Returns `None` when the sanitized identifier is empty.
+pub fn try_canonicalize_model_id(raw: &str) -> Option<String> {
+    let mut s = raw.trim();
+    loop {
+        let lower = s.to_ascii_lowercase();
+        if lower.starts_with("gemini-api://") {
+            s = s["gemini-api://".len()..].trim_start_matches('/');
+            continue;
+        }
+        if lower.starts_with("companion/") {
+            s = s["companion/".len()..].trim_start_matches('/');
+            continue;
+        }
+        if let Some(idx) = lower.rfind("/models/") {
+            s = s[idx + "/models/".len()..].trim_start_matches('/');
+            continue;
+        }
+        if lower.starts_with("models/") {
+            s = s["models/".len()..].trim_start_matches('/');
+            continue;
+        }
+        break;
+    }
+    let s = s.trim_matches('/').trim();
+    let cleaned: String = s
+        .chars()
+        .filter(|c| c.is_ascii_graphic() && *c != '"' && *c != '\\')
+        .collect();
+    if cleaned.is_empty() {
+        return None;
+    }
+
+    let lower = cleaned.to_ascii_lowercase();
+    if let Some(suffix_len) = if lower.ends_with("-on") {
+        Some(3)
+    } else if lower.ends_with("-off") {
+        Some(4)
+    } else {
+        None
+    } {
+        let base_lower = &lower[..lower.len() - suffix_len];
+        if let Some(curated) = find_curated_ollama_model(base_lower)
+            && matches!(curated.thinking, OllamaThinkingSupport::Bool { .. })
+        {
+            return Some(truncate_model_id(curated.id));
+        }
+    }
+
+    let without_effort = if lower.ends_with("-medium") {
+        &cleaned[..cleaned.len() - 7]
+    } else if lower.ends_with("-xhigh") {
+        &cleaned[..cleaned.len() - 6]
+    } else if lower.ends_with("-high") {
+        &cleaned[..cleaned.len() - 5]
+    } else if lower.ends_with("-low") || lower.ends_with("-max") {
+        &cleaned[..cleaned.len() - 4]
+    } else {
+        cleaned.as_str()
+    };
+    let without_effort = if without_effort.is_empty() {
+        cleaned.as_str()
+    } else {
+        without_effort
+    };
+
+    if without_effort != cleaned.as_str()
+        && let Some(curated) = find_curated_ollama_model(&without_effort.to_ascii_lowercase())
+        && matches!(curated.thinking, OllamaThinkingSupport::Levels { .. })
+    {
+        return Some(truncate_model_id(curated.id));
+    }
+
+    if is_ollama_model(&cleaned) {
+        return Some(truncate_model_id(&cleaned));
+    }
+
+    let lower_effort = without_effort.to_ascii_lowercase();
+    let stripped = if lower_effort.ends_with("-tiered") {
+        let base = &without_effort[..without_effort.len() - 7];
+        if base.is_empty() {
+            without_effort
+        } else {
+            base
+        }
+    } else {
+        without_effort
+    };
+
+    Some(truncate_model_id(stripped))
+}
+
+/// Canonicalizes a raw model identifier into its base model ID, falling back to `"unknown"`.
+pub fn canonicalize_model_id(raw: &str) -> String {
+    try_canonicalize_model_id(raw).unwrap_or_else(|| "unknown".to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2179,5 +2300,100 @@ mod tests {
                 Err(CoreError::InvalidModel { .. })
             ));
         }
+    }
+
+    #[test]
+    fn canonicalize_model_id_unifies_variants_prefixes_ollama_and_sanitizes() {
+        assert_eq!(MAX_MODEL_ID_LEN, 128);
+
+        let cases: &[(&str, Option<&str>)] = &[
+            // Tiered & effort suffixes
+            ("gemini-4-hydrogen-tiered-high", Some("gemini-4-hydrogen")),
+            ("gemini-4-hydrogen-tiered-xhigh", Some("gemini-4-hydrogen")),
+            ("gemini-4-hydrogen-tiered", Some("gemini-4-hydrogen")),
+            ("gemini-4-hydrogen-medium", Some("gemini-4-hydrogen")),
+            ("gemini-4-neon-high", Some("gemini-4-neon")),
+            ("gemini-4-carbon-low", Some("gemini-4-carbon")),
+            ("claude-opus-5-5-medium", Some("claude-opus-5-5")),
+            ("claude-sonnet-5-5-medium", Some("claude-sonnet-5-5")),
+            ("gpt-6.2-sol-xhigh", Some("gpt-6.2-sol")),
+            ("gpt-6.2-astra-high", Some("gpt-6.2-astra")),
+            // Prefixes & resource paths (case-insensitive)
+            ("companion/gpt-6.2-sol-xhigh", Some("gpt-6.2-sol")),
+            ("gemini-api://gpt-6.2-astra-medium", Some("gpt-6.2-astra")),
+            ("models/gemini-3.8-pro", Some("gemini-3.8-pro")),
+            ("MODELS/gemini-4-hydrogen-high", Some("gemini-4-hydrogen")),
+            (
+                "projects/p/locations/l/models/gemini-4-carbon-high",
+                Some("gemini-4-carbon"),
+            ),
+            (
+                "gemini-api://companion/models/gemini-4-neon-medium",
+                Some("gemini-4-neon"),
+            ),
+            // Case-insensitive curated Ollama lookup
+            ("companion/Kimi-K3.1-Pro-High", Some("kimi-k3.1-pro")),
+            ("COMPANION/kimi-k3.1-pro-max", Some("kimi-k3.1-pro")),
+            ("companion/kimi-k3.1-pro-medium", Some("kimi-k3.1-pro")),
+            ("companion/glm-5.3-low", Some("glm-5.3")),
+            ("companion/glm-5.3-flash-low", Some("glm-5.3-flash")),
+            ("companion/muse-spark-open-xhigh", Some("muse-spark-open")),
+            (
+                "companion/deepseek-v4-pro:0813-high",
+                Some("deepseek-v4-pro:0813"),
+            ),
+            (
+                "companion/deepseek-v4.1-flash:1017-max",
+                Some("deepseek-v4.1-flash:1017"),
+            ),
+            ("companion/gpt-oss:120b-medium", Some("gpt-oss:120b")),
+            // Curated Bool Ollama (-on / -off)
+            ("companion/hy4-on", Some("hy4")),
+            ("gemini-api://hy4-off", Some("hy4")),
+            ("companion/mimo-v2.6-pro-on", Some("mimo-v2.6-pro")),
+            ("gemini-api://mimo-v2.6-pro-off", Some("mimo-v2.6-pro")),
+            ("companion/gemma4:31b-on", Some("gemma4:31b")),
+            ("GEMINI-API://Gemma4:31B-OFF", Some("gemma4:31b")),
+            // Preserved non-curated Ollama, :tag, namespace/model:tag, and non-Bool *-on
+            ("companion/qwen-max", Some("qwen-max")),
+            ("qwen3-max", Some("qwen3-max")),
+            ("gemini-api://qwen2.5-max", Some("qwen2.5-max")),
+            ("gemini-api://gemma4:31b", Some("gemma4:31b")),
+            ("companion/gpt-oss:120b", Some("gpt-oss:120b")),
+            ("library/gemma4:31b", Some("library/gemma4:31b")),
+            ("companion/custom-model-on", Some("custom-model-on")),
+            ("companion/custom-model-off", Some("custom-model-off")),
+            ("companion/qwen-on", Some("qwen-on")),
+            ("companion/mistral-large-4-on", Some("mistral-large-4-on")),
+            ("companion/kimi-k3.1-pro-on", Some("kimi-k3.1-pro-on")),
+            ("gemini-4-hydrogen-on", Some("gemini-4-hydrogen-on")),
+            // Sanitization & empty fallbacks
+            ("  mod\"el\\\n\r\t\x00🌍-ok  ", Some("model-ok")),
+            ("gemini-4-hydrogen-high\n\x00", Some("gemini-4-hydrogen")),
+            ("", None),
+            ("   \n\t\"\\", None),
+            ("gemini-api://", None),
+            ("models/", None),
+            ("companion/", None),
+        ];
+
+        for (raw, expected) in cases {
+            assert_eq!(
+                try_canonicalize_model_id(raw).as_deref(),
+                *expected,
+                "try_canonicalize_model_id({raw:?})"
+            );
+            assert_eq!(
+                canonicalize_model_id(raw),
+                expected.unwrap_or("unknown"),
+                "canonicalize_model_id({raw:?})"
+            );
+        }
+
+        let long = format!("gemini-4-{}", "a".repeat(200));
+        let canon_long = canonicalize_model_id(&long);
+        assert_eq!(canon_long.len(), MAX_MODEL_ID_LEN);
+        assert_eq!(sanitize_model_id("mod\"el\\\n\r\t\x00🌍-ok"), "model-ok");
+        assert_eq!(sanitize_model_id(" \n\t\"\\"), "unknown");
     }
 }
