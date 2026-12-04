@@ -1,6 +1,11 @@
+---
+status: canonical
+last_verified: 2026-12-04
+---
+
 # `agy-companion` Architecture Specification
 
-> **Status:** Approved (v1 baseline)
+> **Status:** Canonical (`v0.2.x` baseline)
 > **Scope:** Antigravity plugin + Rust local proxy sidecar + Sidecar Web UI + cross-platform npm/PyPI distribution.
 
 ---
@@ -60,18 +65,20 @@ agy-companion/
 ├── Cargo.lock
 ├── crates/
 │   ├── companion-core/               # Core Rust domain & safe filesystem primitives:
-│   │                                 #   nested v1 config, fs_safe TOCTOU/atomic guards, protocol wire DTOs,
-│   │                                 #   validation, Gemini 3.8+/4+ models catalog, redaction,
-│   │                                 #   usage/{mod,sqlite} (optional `sqlite` feature), and login-shell integration
+│   │                                 #   nested v1 config, fs_safe TOCTOU/atomic guards, auth/ AuthStore,
+│   │                                 #   codex_quota/ollama_quota stores, update policy, protocol wire DTOs,
+│   │                                 #   validation, Gemini/Codex/Ollama catalogs, redaction,
+│   │                                 #   usage/{mod,sqlite,query,session,agy_projects}, and shell hooks
 │   ├── companion-providers/          # Upstream provider adapters (raw reqwest + rustls, direct 1-hop Gemini <-> Provider):
-│   │                                 #   M1: gemini (byte-for-byte streaming pass-through + usage tee)
-│   │                                 #   M2: codex (ChatGPT OAuth + Responses API)
-│   │                                 #   M4: ollama (`OllamaProvider`: Ollama Native Cloud-only v1; local Ollama deferred)
-│   │                                 #   Future: openai_compat (`OpenAiCompatProvider` via /v1/chat/completions), claude
+│   │                                 #   gemini (byte-for-byte pass-through + usage tee)
+│   │                                 #   codex (ChatGPT OAuth + Responses API)
+│   │                                 #   ollama (OllamaProvider: Ollama Native Cloud-only v1; local Ollama deferred)
+│   │                                 #   ls_client (Antigravity Language Server RPC client)
 │   ├── companion-proxy/              # Axum/Hyper local HTTP server, SSE streaming, /health, /api/stats, UsageSink wiring
 │   ├── companion-ui/                 # Embedded Sidecar Web UI (`ui/dist/index.html` via include_str!,
 │   │                                 #   SettingsSnapshot/UsageSummary DTOs, redacted settings read/write handlers)
-│   └── companion-cli/                # Single binary `agy-companion` (`serve` [proxy + sidecar_ui.rs], `install`, `uninstall`, `integration`, `hook-env`, `launch`, `models`, `doctor`, `usage` [TODO])
+│   └── companion-cli/                # Single binary `agy-companion` (`serve` [proxy + sidecar_ui.rs], `install`,
+│                                     #   `uninstall`, `integration`, `hook-env`, `launch`, `models`, `doctor`)
 ├── ui/                               # Sidecar Web UI frontend (zero-runtime-dep Vite + TypeScript + vite-plugin-singlefile)
 │   ├── package.json                  # Build-time only; outputs single HTML file embedded into companion-ui
 │   └── src/                          # Monitor, Usage & Settings panels, same-origin /_api/* transport, theme tokens
@@ -96,7 +103,8 @@ agy-companion/
 │       └── companion/
 │           └── SKILL.md              # Open settings panel, configure customModelsConfig, run doctor
 ├── docs/
-│   ├── design/                       # Architecture specs, implementation plans, TODO design notes
+│   ├── design/                       # Canonical design specs
+│   ├── proposals/                    # Active feature proposals
 │   └── decisions/                    # ADRs
 └── scripts/
     └── agent_check.sh                # Local Gate 1: repo checks + cargo test + version sync + agy plugin validate --strict ./plugin
@@ -115,7 +123,7 @@ flowchart LR
     Router -->|"Non-Gemini model route"| Adapter["Direct 1-Hop Adapter (Gemini to Provider)"]
     FastPath --> Gemini["Gemini API (generativelanguage.googleapis.com)"]
     Adapter --> Upstream["Upstream Provider (Ollama Cloud / OpenAI-compat / ...)"]
-    Gemini -.->|"usageMetadata"| Sink["UsageSink Trait (TODO)"]
+    Gemini -.->|"usageMetadata"| Sink["UsageSink Trait (SqliteUsageSink)"]
     Upstream -.->|"token counts"| Sink
     UI["Antigravity Sidecar Web UI (Aux Pane / Global)"] <-->|"redacted config + health/stats"| Router
 ```
@@ -136,12 +144,11 @@ If a second inbound format is ever added later, shared types can be factored int
 
 #### B. Aux Panel Settings UI (`companion-ui` + `sidecar_ui.rs` + `ui/`)
 - **Surfaces:** Registered with `aux_pane` (side panel `+` menu / beside chat) and `global` (full-page from **Plugins** in left sidebar) entrypoints, themed with Antigravity host CSS variables (`--color-background-*`, `--color-text-*`, `--color-border-*`).
-- **M1 Controls:**
-  1. **Proxy Status Bar:** Live sidecar state (`127.0.0.1:24141`), version, and binary-vs-plugin skew badge.
-  2. **Gemini Provider Settings:** Write-only API key input, default model/alias mapping, upstream base URL override, and **Test Connection** button.
-  3. **Cache & Telemetry Panel:** Live implicit cache hit-rate (`cachedContentTokenCount / promptTokenCount`) and recent request metrics from `GET /api/stats`.
-  4. **Antigravity Setup Helper:** Copyable `customModelsConfig` (`gemini-api://http://127.0.0.1:24141/models/...`) JSON snippet for `~/.gemini/antigravity-cli/settings.json`.
-  5. **Future Tab Slot (TODO):** Usage & Cost dashboard (scales naturally in the `global` full-page view).
+- **3-Tab Layout ([`aux-panel-ui.md`](aux-panel-ui.md)):**
+  1. **Monitor:** Live session card (active model, context/compaction bar, call health strip, session cache/input/output tiles, estimated cost bar) + whole-tree **Usage by model** card.
+  2. **Usage & Costs:** SQLite-backed `Today` / `7 days` / `30 days` analytics with `$` / `Tokens` toggle, daily chart, and `Model` / `Provider` / `Project` breakdowns.
+  3. **Settings:** Multi-provider `.provider-stack` (**Google AI Studio**, **OpenAI Codex**, **Ollama Cloud**), **Antigravity** subscription quota card, and collapsed **Advanced** (`Antigravity plan`, `Auto-check for updates`, Unix `Local proxy` toggle).
+  4. **Pinned Header & Footer:** Version/update pill (`#version-popover`, `What's New`, one-click upgrade) and `● Live` footer health popover + right-side `XX MB RAM` readout.
 - **Antigravity Subscription Overlay:** When the sidecar runs inside Antigravity (LS env present), `sidecar_ui.rs` adds an optional `antigravity_subscription` (`tier_name`, `email`, quota `groups` → `buckets` with `window` `5h`/`weekly`, clamped `remaining_fraction`, `resets_at_ms`, `disabled`) to every `SettingsSnapshot`. Within each group, when `weekly` has `remaining_fraction <= 0.0`, `AntigravitySubscription::from_ls` (and the UI quota renderers for both Antigravity groups and active Codex limits) caps the `5h` window to `0%` (setting `disabled: true` when `5h` had remaining quota) while preserving `resets_at_ms` and isolating other groups. It calls LS `GetUserStatus` + `RetrieveUserQuotaSummary` concurrently in a background refresh behind a non-blocking stale-while-revalidate `60s` in-process TTL cache (cold reads return no field, failures cached too) and omits the field on any LS error, a missing consumer `userTier`, or an empty quota summary, so organization/pay-as-you-go accounts and standalone runs never show it. The LS response is the source of truth for gating; the proxy's `account_plan` routing setting is not consulted. Email is never logged (`Debug` redacts it).
 
 #### C. Configuration, Usage Data Paths & Atomic Persistence
@@ -153,19 +160,19 @@ Path resolution lives in pure, deterministic helpers in `companion-core` and app
 | Artifact | Precedence (Highest → Lowest) | Validation & XDG Rules |
 | --- | --- | --- |
 | **Config file** | 1. `--config <path>` CLI flag<br>2. `AGY_COMPANION_CONFIG` env var<br>3. `$XDG_CONFIG_HOME/agy-companion/config.json`<br>4. Platform default (table below) | Non-secret settings only (`providers.*` model preferences, proxy port, launcher auto-start). Explicit overrides (`--config`, `AGY_COMPANION_CONFIG`) and `XDG_CONFIG_HOME` values are validated via `fs_safe::validate_path` and platform-aware traversal/NUL checks (any `..` traversal or NUL byte fails closed with `CoreError::Fs(FsError::...)`, even on relative traversal payloads). Per the XDG Base Directory Specification, unset, empty/whitespace, or benign relative `XDG_CONFIG_HOME` values (without `..` or NUL) are ignored and fall back to the platform default. Higher-precedence valid overrides short-circuit lower tiers. |
-| **Auth credentials (`auth/`)** | Sibling `auth/` directory next to the resolved `config.json` (`auth/gemini.json`, managed via `AuthStore`) | Provider secrets live strictly outside `config.json` in `0700` `auth/` (`0600` atomic `auth/gemini.json`, `<= 64 KiB`). Symlinks, FIFOs, `..`, and NUL bytes fail closed via `fs_safe`. |
-| **Usage data directory** | 1. `config.usage_dir`<br>2. `$XDG_DATA_HOME/agy-companion/usage`<br>3. Platform default (table below) | `config.usage_dir` and `XDG_DATA_HOME` values reject `..` traversal and NUL bytes fail-closed with `CoreError::Fs(FsError::...)` (even on relative traversal payloads). Unset, empty/whitespace, or benign relative `XDG_DATA_HOME` values are ignored and fall back to the platform default. Stores a WAL-mode SQLite database (`usage.db`, `PRAGMA user_version = 1`) inside the resolved directory. |
+| **Auth credentials (`auth/`)** | Sibling `auth/` directory next to the resolved `config.json` (`auth/{gemini,codex,ollama}.json`, managed via `AuthStore`) | Provider secrets live strictly outside `config.json` in `0700` `auth/` (`0600` atomic `auth/{gemini,codex,ollama}.json`, `<= 64 KiB`). Symlinks, FIFOs, `..`, and NUL bytes fail closed via `fs_safe`. |
+| **Usage & quota data directory** | 1. `config.usage_dir`<br>2. `$XDG_DATA_HOME/agy-companion/usage`<br>3. Platform default (table below) | `config.usage_dir` and `XDG_DATA_HOME` values reject `..` traversal and NUL bytes fail-closed with `CoreError::Fs(FsError::...)` (even on relative traversal payloads). Unset, empty/whitespace, or benign relative `XDG_DATA_HOME` values are ignored and fall back to the platform default. Stores WAL-mode SQLite databases (`usage.db` at `PRAGMA user_version = 4` per [`usage-accounting.md`](usage-accounting.md), plus sibling quota caches `codex-quota.db` and `ollama-quota.db`) inside the resolved directory. |
 
 **Platform Defaults:**
 
 | Platform | Default Config & Auth Files | Default Usage Data Directory |
 | --- | --- | --- |
-| **macOS & Linux** (`#[cfg(not(windows))]`) | `~/.config/agy-companion/config.json` + `auth/gemini.json` *(intentional XDG default on macOS — no `~/Library/Application Support/` drift)* | `~/.local/share/agy-companion/usage` |
-| **Windows** (`#[cfg(windows)]`) | `%APPDATA%\agy-companion\config.json` + `auth\gemini.json` *(via `dirs::config_dir()`, falling back to `%USERPROFILE%\.config\agy-companion\...` if unavailable)* | `%LOCALAPPDATA%\agy-companion\usage` *(via `dirs::data_local_dir()`, falling back to `%USERPROFILE%\.local\share\agy-companion\usage` if unavailable)* |
+| **macOS & Linux** (`#[cfg(not(windows))]`) | `~/.config/agy-companion/config.json` + `auth/{gemini,codex,ollama}.json` *(intentional XDG default on macOS — no `~/Library/Application Support/` drift)* | `~/.local/share/agy-companion/usage` |
+| **Windows** (`#[cfg(windows)]`) | `%APPDATA%\agy-companion\config.json` + `auth\{gemini,codex,ollama}.json` *(via `dirs::config_dir()`, falling back to `%USERPROFILE%\.config\agy-companion\...` if unavailable)* | `%LOCALAPPDATA%\agy-companion\usage` *(via `dirs::data_local_dir()`, falling back to `%USERPROFILE%\.local\share\agy-companion\usage` if unavailable)* |
 
 **Atomic Persistence & Platform Hardening (`Config::save_secure` & `FileAuthStore`):**
 - Writes JSON to a unique sibling temp file, flushes with `sync_all()`, closes the handle, and atomically replaces the target via `fs::rename` (cleaning up the temp file on any error).
-- **Unix (`#[cfg(unix)]`):** Creates missing parent directories with mode `0700` (`config` dir and sibling `auth/` dir) and enforces mode `0600` on `config.json`, `auth/gemini.json`, and SQLite usage database files (`usage.db`, `-wal`, `-shm`).
+- **Unix (`#[cfg(unix)]`):** Creates missing parent directories with mode `0700` (`config` dir and sibling `auth/` dir) and enforces mode `0600` on `config.json`, `auth/{gemini,codex,ollama}.json`, and SQLite database files (`usage.db`, `codex-quota.db`, `ollama-quota.db`, `-wal`, `-shm`).
 - **Windows (`#[cfg(windows)]`):** Relies on NTFS user-profile ACLs under `%APPDATA%` / `%LOCALAPPDATA%` and wraps `fs::rename` in a bounded retry (`3` attempts total with `25ms` → `50ms` backoff) retrying **only** on transient `ErrorKind::PermissionDenied` (such as concurrent reads or Windows Defender scans), immediately returning all other errors and removing the temp file only after failure.
 
 ### Milestones 2 & 3 (Deferred Until After M1): Codex Pro & Claude Subscriptions
@@ -182,10 +189,10 @@ Path resolution lives in pure, deterministic helpers in `companion-core` and app
 
 ---
 
-## 6. Deferred Work (TODOs) & Day-1 Seams
+## 6. Usage, Upgrade Lifecycle & Open Follow-Ups
 
-- **Usage & Cost Tracking Shim:** See [`docs/design/usage-tracking-todo.md`](usage-tracking-todo.md). Day-1 seam: `UsageEvent` struct + `UsageSink` trait + WAL-mode SQLite writer (`SqliteUsageSink`, storing `usage.db` under the resolved usage directory: `config.usage_dir` → `$XDG_DATA_HOME/agy-companion/usage` → `~/.local/share/agy-companion/usage` on macOS/Linux or `%LOCALAPPDATA%\agy-companion\usage` on Windows; see Section 5.C).
-- **User Version Upgrades:** See [`docs/design/upgrade-lifecycle-todo.md`](upgrade-lifecycle-todo.md). Day-1 seams: single version source of truth (`Cargo.toml`), config `schema_version = 1`, and `GET /health` returning `{ "version", "protocol_version" }`.
+- **Usage & Cost Accounting:** See [`usage-accounting.md`](usage-accounting.md) for the single-source `usage.db` (`v4`) invariant, `query_session_usage` tree walk, `agy_projects.rs` attribution, and sibling quota DBs (`codex-quota.db`, `ollama-quota.db`). Remaining CLI `usage` subcommand rollup work is tracked in [GitHub Issue #198](https://github.com/Jacksunwei/agy-companion/issues/198).
+- **User Version Upgrades & Lifecycle:** See [`dock-launcher-and-install.md`](dock-launcher-and-install.md) for `UpdateScheduler` v2 (`update-state.json`), `upgrade.lock` (`start_token`), Unix `execve` self-convergence, and panel auto-reload. Remaining Windows sidecar self-convergence and automated `schema_version` config migrations are tracked in [GitHub Issue #199](https://github.com/Jacksunwei/agy-companion/issues/199) and [GitHub Issue #200](https://github.com/Jacksunwei/agy-companion/issues/200).
 
 ---
 
@@ -196,7 +203,7 @@ All Milestone 1 components enforce the following boundaries:
 1. **Loopback-Only Binding:** `companion-proxy` MUST bind exclusively to `127.0.0.1` (never `0.0.0.0`).
 2. **Secret Redaction & Storage:**
    - `POST /_api/get_settings` MUST NEVER return plaintext API keys — only nested redacted hints (`providers.gemini.api_key_configured: true, providers.gemini.api_key_hint: "AIza...9x2Q"`), and every `/_api/*` endpoint requires `X-Sidecar-Token` (`401`) and `application/json` (`415`).
-   - Store secrets outside any workspace and outside `config.json` via `AuthStore` (`FileAuthStore` writing sibling `auth/gemini.json` via atomic temp-file + rename persistence alongside `Config::save_secure`): Unix enforces mode `0600` files / `0700` `auth/` and parent directories; Windows stores under user-profile ACLs (`%APPDATA%`) with a bounded retry (`3` attempts, `25ms` → `50ms` backoff) on transient `ErrorKind::PermissionDenied` during rename. Never log API keys or send them in URL query parameters (always use `x-goog-api-key` header).
+   - Store secrets outside any workspace and outside `config.json` via `AuthStore` (`FileAuthStore` writing sibling `auth/{gemini,codex,ollama}.json` via atomic temp-file + rename persistence alongside `Config::save_secure`): Unix enforces mode `0600` files / `0700` `auth/` and parent directories; Windows stores under user-profile ACLs (`%APPDATA%`) with a bounded retry (`3` attempts, `25ms` → `50ms` backoff) on transient `ErrorKind::PermissionDenied` during rename. Never log API keys or send them in URL query parameters (always use `x-goog-api-key` header).
 3. **Frontend XSS & CSP Discipline (`ui/`):**
    - Enforce a strict CSP on the Sidecar Web UI response; no external CDN scripts, no `localStorage`, and `fetch(` is allowed only in `ui/src/transport.ts` targeting same-origin `/_api/*` with `X-Sidecar-Token`.
    - Zero `innerHTML`, `outerHTML`, `document.write`, or `dangerouslySetInnerHTML` — build DOM strictly with `textContent`, `document.createElement`, and `replaceChildren`.

@@ -4,8 +4,8 @@
 
 | Version | Supported |
 | --- | --- |
-| `0.0.x` | Yes (`>= 0.0.3`) |
-| `< 0.0.3` | No (pre-release placeholder) |
+| `0.2.x` | Yes (current release series) |
+| `< 0.2.0` | No (superseded pre-release / earlier series) |
 
 ## Reporting a Vulnerability
 
@@ -27,7 +27,7 @@ We aim to acknowledge private reports within **72 hours** and coordinate remedia
 Because `agy-companion` runs locally and handles model API keys on behalf of Antigravity, the following surfaces are explicitly in scope:
 
 - **Loopback isolation (S1):** Any way to bind or expose `companion-proxy` beyond `127.0.0.1` / `localhost`.
-- **Secret handling & storage (S2):** Plaintext API key exposure via Sidecar `/_api/*` endpoints, logs, error responses, query strings (`?key=`), or weak file permissions on `config.json`, `auth/gemini.json` (`0700` `auth/` dir), `env.sh`, `proxy.pid`, `proxy.log`, or `usage.db`.
+- **Secret handling & storage (S2):** Plaintext API key/token exposure via Sidecar `/_api/*` endpoints, logs, error responses, query strings (`?key=`), or weak file permissions on `config.json`, `auth/{gemini,codex,ollama}.json` (`0700` `auth/` dir), `env.sh`, `proxy.pid`, `proxy.log`, `usage.db`, `codex-quota.db`, or `ollama-quota.db`.
 - **Upstream auth & SSRF (S3):** Bypassing `https://` enforcement on remote `base_url`, HTTP redirect following, credential smuggling, or unauthorized retry of non-idempotent requests.
 - **Shell RC & launcher integrity (S8):** Command injection in generated shell hooks (`env.sh`, `~/.zlogin`, `~/.profile`, `fish/conf.d/`), symlink traversal during install/uninstall, or download/archive verification bypasses in `run-companion.sh`.
 - **Sidecar Web UI XSS & CSP (S5):** Injection into the embedded UI (`ui/`), forbidden DOM sinks, or unauthorized network/resource loads.

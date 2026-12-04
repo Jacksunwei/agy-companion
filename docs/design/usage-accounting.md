@@ -1,3 +1,8 @@
+---
+status: canonical
+last_verified: 2026-12-04
+---
+
 # Usage accounting
 
 How the Monitor decides what a conversation has cost, and which parts of the system are
@@ -73,3 +78,8 @@ a rebuildable per-conversation rollup. Two partial indexes back the walk
 (`idx_usage_events_parent_conv`, plus the existing conversation/root indexes) and are applied
 on read-write open, so `USAGE_DB_SCHEMA_VERSION` stays at 4 — a bump would lock older builds
 out of the user's log. Every change here reverts with `git revert` and no data migration.
+
+## Related attribution & sibling quota stores
+
+- **Workspace project attribution (`crates/companion-core/src/usage/agy_projects.rs`):** Enriches the **Usage** tab's `Project` breakdown with friendly workspace names from `~/.gemini/config/projects/*.json` and `~/.gemini/antigravity/conversation_summaries.db` via bounded `fs_safe` / read-only lookups.
+- **Sibling quota caches:** Codex rate-limit headers (`crates/companion-core/src/codex_quota/`) and Ollama Cloud balance/cooldown state (`crates/companion-core/src/ollama_quota/`) live in dedicated `0600` SQLite databases (`codex-quota.db`, `ollama-quota.db`) beside `usage.db` so quota updates never mutate `usage.db`'s schema.

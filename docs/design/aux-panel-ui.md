@@ -1,0 +1,167 @@
+---
+status: canonical
+last_verified: 2026-12-04
+---
+
+# Antigravity Companion — Aux Panel UI Design Spec
+
+> **Status:** Canonical (`v0.2.x`)  
+> **Scope:** Embedded Sidecar Web UI (`ui/` compiled into `companion-ui` and served at `sidecar://agy-companion/proxy/` via `crates/companion-cli/src/sidecar_ui.rs`), `X-Sidecar-Token`-authenticated `/_api/*` handlers, and open-source copy hygiene.
+
+---
+
+## 1. Core Product Principles
+
+1. **Zero-friction defaults:** Ship defaults that let a user paste a key or sign in and start using models immediately without understanding proxy internals, ports, dotfiles, or upstream endpoints.
+2. **Every control earns its pixels:** No internal codenames, no raw backend URLs, no read-only/unusable fields, no fake "Coming Soon" placeholders, and no manual Refresh button for state the panel syncs automatically.
+3. **Calm single-column instrument:** One full-width single-column layout across narrow (`360px`–`460px`) and wide (`760px+`) Antigravity aux panes, with 3 compact icon tabs (**Monitor** | **Usage & Costs** | **Settings**), a version/update header pill, and a minimal pinned status footer.
+4. **Open-source clean:** Zero Google-internal codenames or raw `*-pa.googleapis.com` endpoints anywhere in user-facing UI strings.
+
+---
+
+## 2. Primary User CUJs
+
+| CUJ | User Goal | Flow in Sidecar Web UI |
+| --- | --- | --- |
+| **CUJ 1 — Day-0 First Run** | Install plugin, configure a provider, and start using models with minimal steps | Plugin auto-enables the local proxy launch hook once on first start (respecting symlinked dotfiles and explicit opt-outs). UI opens on **Settings** with a top platform-aware banner (`Quit (⌘Q) and reopen Antigravity` on macOS). On Google AI Studio, **`4 Carbon`**, **`4 Neon`**, and **`4 Hydrogen`** are enabled by default. |
+| **CUJ 2 — Model Selection** | Control which proxy models appear in Antigravity's model picker and know which to pick | Inside each configured provider card (**Google AI Studio**, **OpenAI Codex**, **Ollama Cloud**), multi-select **`Enabled models`** chips toggle individual models ON/OFF with instant persistence and clamped hover/focus tooltips. |
+| **CUJ 3 — Live Session Monitoring** | Verify cache hits, prompt size, call health, and session cost while coding | Once Hybrid Mode or any provider is active, UI defaults to **Monitor**: live active-model card with latest prompt context/cache bar (`ls_collector` gauges), call health dot strip (`Last N calls · no breaks`), 3 recessed `.tile` cells (`Session cache`, `Input`, `Output`), two-scope SQLite totals (**`Main session`** in the top card foot and **`Overall usage`** / whole tree in **Usage by model**). |
+| **CUJ 4 — Multi-Day Usage & Cost Tracking** | Inspect spend and token trends across days, models, providers, and projects | **Usage & Costs** tab (backed by local SQLite `usage.db`) provides `Today` \| `7 days` \| `30 days` filters, `$` \| `Tokens` toggle, hero total + cache savings, stacked daily bar chart, and **`Model`** \| **`Provider`** \| **`Project`** ranked breakdowns. |
+| **CUJ 5 — Multi-Backend & Quota Visibility** | Configure Google AI Studio, OpenAI Codex, and Ollama Cloud alongside live subscription quotas | **Settings** stacks symmetric `.prov-card` panels inside `.provider-stack`, plus an **Antigravity** subscription quota card when signed in, Codex 5h/weekly quota bars, and Ollama Cloud included allowance & credit balance cards with threshold tones. |
+| **CUJ 6 — Updates, Opt-Out & Recovery** | Check/apply updates in-panel, toggle proxy auto-start, or override plan detection | Header version pill opens `#version-popover` (**Check for updates**, **`What's New`**) and surfaces one-click **`Update`** when available; collapsed **Advanced** holds **Antigravity plan**, **Auto-check for updates**, and Unix **Local proxy** (`Disable proxy` / `Re-enable proxy`). |
+
+---
+
+## 3. Single-Column 3-Tab Architecture
+
+Every viewport renders the exact same full-width single-column DOM structure — no 2-column breakpoint:
+
+```text
++---------------------------------------------------------------+
+| [mark] Antigravity Companion [v0.2.x][Update] [pulse][bars][gear] | <- Pinned Header
++---------------------------------------------------------------+
+|                       width: 100%                             |
+|  +---------------------------------------------------------+  |
+|  | [!] Quit (⌘Q) and reopen Antigravity                    |  | <- Conditional Top Banner
+|  +---------------------------------------------------------+  |    (at most 1 active)
+|                                                               |
+|  [Monitor tab]  Live session card (latest prompt bar, call    |
+|                 health strip, 3 .tile cells, Main session     |
+|                 foot) + Overall usage (whole-tree by model)   |
+|                                                               |
+|  [Usage tab]    Today|7d|30d + $|Tokens, hero total, stacked  |
+|                 daily chart, Model|Provider|Project breakdown |
+|                                                               |
+|  [Settings tab] Antigravity quota card (when signed in)       |
+|                 MODEL PROVIDERS (.provider-stack)             |
+|                 - Google AI Studio (key + Enabled models)     |
+|                 - OpenAI Codex (OAuth + 5h/weekly quotas +    |
+|                   Enabled models)                             |
+|                 - Ollama Cloud (key + allowance/balance +     |
+|                   Enabled models)                             |
+|                 ▸ Advanced (Plan · Updates · Local proxy)     |
+|                                                               |
++---------------------------------------------------------------+
+|  ● Live                                            18 MB RAM  | <- Pinned Footer (36px)
++---------------------------------------------------------------+
+```
+
+### Header, Update Pill & Tab Landing Rules
+- **Header (`44px`):** Brand mark + title (`Antigravity Companion`), clickable version pill opening `#version-popover` (current channel, check freshness, **Check for updates** button, and **`What's New`** highlights from `ui/src/whats_new.json`), contextual morphing **`Update`** pill / `#upgrade-popover` (one-click upgrade on `npx`/`uvx`, copyable fallback command on `direct`/`local`, automatic panel reload on Unix `execve`), and **3 icon tabs (`role="tablist"`):**
+  1. **Monitor** (pulse icon) — live current-session view.
+  2. **Usage & Costs** (bar-chart icon) — historical SQLite `usage.db` view.
+  3. **Settings** (gear icon) — quota cards, `.provider-stack`, and collapsed **Advanced** (shows a subtle amber attention dot when inactive and user action is needed).
+- **CUJ-adaptive landing:** Opens on **Monitor** whenever `hybrid_active` is true, `ls_telemetry_active` is true, or any provider is configured; opens on **Settings** on Day-0 before Hybrid Mode/telemetry is active and no provider is configured.
+
+### Responsive Padding (Full-Width Single Column)
+- **Narrow aux pane (`320px–400px`):** `padding: 10px 10px 14px`; chips wrap naturally (`gap: 5px`); tooltips clamp within `[10px, width - tipWidth - 10px]`.
+- **Standard aux pane (`401px–600px`):** `padding: 10px 14px 14px`.
+- **Wide aux pane (`> 600px`):** `width: 100%; padding: 14px 14px 18px` (aligned with `14px` header insets).
+
+---
+
+## 4. Tab-by-Tab Detailed Specification
+
+### 4.1 Top Priority Banner Queue (At Most 1 Visible)
+
+Rendered above the active tab's content whenever attention is needed, in strict priority order:
+
+| Priority | Condition | Banner Title | Banner Body & Action |
+| --- | --- | --- | --- |
+| 0 | `standalone` / `session_expired` / `sidecarStatus === "disconnected"` / initial `loadError` | **Preview mode** / **Session expired** / **Sidecar disconnected** / **Error** | Preview notice (when opened outside Antigravity), **Reload panel** button (on `401` token mismatch after `execve` restart), or retry notice. |
+| 1 | `manual_required === true` (symlinked/read-only shell profile, S8) | **One manual step needed** | Copyable `env.sh` source snippet + **Copy** & **Re-check** buttons. *(Rare; only for symlinked/read-only profiles.)* |
+| 2 | `!proxy.reachable` | **Local proxy offline** | Background retry notice (platform-aware quit/reopen hint). |
+| 3 | `!suppressProxySetupNags && !launcher.enabled` (Unix explicit opt-out) | **Local proxy is disabled** | Re-enable warning + inline **`Re-enable proxy`** button (transitions to Priority 4). |
+| 4 | `!suppressProxySetupNags && !hybrid_active` | **macOS:** `Quit (⌘Q) and reopen Antigravity` / **Linux:** `Quit and reopen Antigravity` / **Windows:** `Reopen Antigravity via Companion shortcut` | Explains how to launch with the local proxy active so enabled models load. |
+| 5 | `hybrid_active && catalogRefreshReminder` | **Model list updated** *(dismissible `.banner.info`, `role="status"`)* | Platform-aware reopen hint or live wait hint (`~Xm`, `<1m`, `up to ~5m`) based on `last_catalog_refresh_at_ms`, auto-dismissing when a newer catalog poll arrives or via `Dismiss`. |
+
+*(When `ls_telemetry_active` is true and no BYOM provider is configured, setup nags Priorities 3–4 are suppressed so built-in monitoring works cleanly without pestering the user.)*
+
+### 4.2 Tab 1 — Monitor (Live Session)
+
+See [`usage-accounting.md`](usage-accounting.md) for the authoritative `usage_events` two-scope invariant (`Main session` vs `Overall usage` whole-tree totals).
+
+- **Idle / error states:**
+  - `session_usage === null` (unscoped): **`Waiting for Antigravity to connect`** (`!hybrid_active` & `!ls_telemetry_active`) or **`No calls yet · waiting for your first response`** (or **`Usage log unavailable · partial`** when unreadable — never `$0.00` or `0%`).
+  - `totals.requests === 0`: **`No calls yet · waiting for your first response`** (never asks to configure an API key).
+- **Active state (`totals.requests > 0`):** Tracks built-in Antigravity models (`provider = "antigravity"`, `source = "builtin"`), Google AI Studio (`"gemini"`), OpenAI Codex (`"openai-codex"`), and Ollama Cloud (`"ollama"`):
+  1. **Live Session Card:**
+     - Header: Provider badge (`Antigravity`, `AI Studio`, `OpenAI Codex`, `Ollama Cloud`), latest active model, sub-agent indicator when focused on a child conversation (`Sub-agent of <root>`), and latest call time (`HH:MM`).
+     - **Latest prompt bar (`ls_collector` gauges):** Hero input token count (`148K of 1M · 15%`) + proportional stacked bar (**from cache** green · **new input** amber · **output** blue) + info icon explaining compaction windows when `max_context_tokens` is below the model's full context window.
+     - **Call health strip:** `Last N calls` + compact pill strip (green = cache hit, amber = cold prompt / cache break) + summary (`no breaks` or `N breaks`).
+     - **3 borderless recessed `.tile` cells (`tabular-nums`):** `Session cache`, `Input`, and `Output` derived strictly from `SessionUsage`.
+     - **Main-thread cost foot:** **`Main session · est. list price`** → `≈ $X.XX` (or `≥ $X.XX` when partially priced) + proportional cost bar (`read from cache` · `new input` · `output`).
+  2. **Overall Usage Card (Whole Tree):**
+     - Header: **`Overall usage`** + whole-tree total (`main + sub-agents` from `SessionUsage.by_model`).
+     - Ranked list of models sorted by estimated USD cost descending (priced rows — including `$0.00` — before unpriced rows; ties break deterministically by `input + output` → `requests` → label/key), showing optional sub-agent cost splits when descendants exist.
+
+### 4.3 Tab 2 — Usage & Costs (Historical Analytics via SQLite `usage.db`)
+
+Backed by `crates/companion-core/src/usage/query.rs` (`get_usage` over `usage_events` + `agy_projects.rs` project name resolution):
+
+1. **Filter row:** Range segmented control (**`Today`** | **`7 days`** | **`30 days`**) + unit toggle (**`$` | `Tokens`**).
+2. **Summary & Daily Chart Card:** Hero total (`≈ $X.XX est. list price` or `XM total tokens`) + date anchor + summary line (`in · out · calls · % cached (≈ $saved)`) + proportional breakdown bar + **stacked daily/hourly bar chart** with peak callout.
+3. **Breakdown Card:** Segmented switcher (**`Model`** | **`Provider`** | **`Project`**) with proportional horizontal bars (scaled to top row; unpriced rows render `0%` bars when any priced row exists) and per-row calls, cache %, and average latency.
+
+### 4.4 Tab 3 — Settings
+
+#### Antigravity Subscription Card (`ui/src/antigravity_quota.ts`)
+- Shown above `.provider-stack` whenever `antigravity_subscription` is populated from the Language Server (`tier_name`, optional redacted/scoped email badge, and model-group `5-hour limit` / `Weekly limit` tiles). When a group's `weekly` bucket is exhausted (`<= 0%`), the `5h` bucket is capped at `0%` (`disabled: true`) while preserving `resets_at_ms`.
+
+#### Section A — `Model providers` (`.provider-stack`)
+All three provider cards share the symmetric compact `.prov-card` anatomy (`.prov-hdr`, right-aligned `.prov-actions`, `Enabled models` hidden until configured, clamped tooltips, inline 2-click `Clear` / `Sign out` confirmation):
+
+1. **`Google AI Studio` (`auth/gemini.json`):**
+   - Write-only `#gemini-api-key` input + **`Get API key ↗`** + **`Save`** / **`Test`** / **`Replace`** / **`Clear`**.
+   - **Curated `Enabled models`:** **`4 Carbon`** (ON), **`4 Neon`** (ON), **`4 Hydrogen`** (ON), **`4 Argon`** (OFF), **`3.8 Flash`** (OFF).
+2. **`OpenAI Codex` (`auth/codex.json`):**
+   - One-click **`Sign in with ChatGPT ↗`** (loopback PKCE `127.0.0.1:1455` + inline copy/paste callback fallback), **`Test`**, **`Sign out`**, live **5-hour / Weekly** quota tiles (`codex-quota.db`), and **Curated `Enabled models`:** **`6.2 Astra`** (ON), **`6.2 Sol`** (ON), **`6.1 Terra`** (OFF), **`6 Luna`** (OFF).
+3. **`Ollama Cloud` (`auth/ollama.json`):**
+   - Write-only API key input + **`Get API key ↗`** + **`Save`** / **`Test`** / **`Replace`** / **`Clear`**, live **Included credits / Purchased balance** quota card (`ollama-quota.db`), and **12 Curated `Enabled models`:** **`DeepSeek V4.1 Flash`** (ON), **`Gemma 4 31B`** (ON), **`GLM-5.3`** (ON), **`Kimi K3.1 Pro`** (ON), plus optional `DeepSeek V4 Pro`, `GLM-5.3 Flash`, `GPT-OSS 120B`, `HY4`, `MiMo V2.6 Pro`, `MiniMax M3.1 Flash`, `Mistral Large 4`, and `Muse Spark`.
+- **0-models pause:** Unchecking all models on any provider shows a non-destructive notice with a one-click **`Restore defaults`** button.
+
+#### Quota Threshold Colors (`ui/src/codex_limits.ts`, `ui/src/style.css`)
+- Quota tiles and bars apply semantic threshold classes based on remaining percentage:
+  - **Healthy (`> 20%`):** Default accent tone.
+  - **Warning (`<= 20%` and `> 5%`):** `.is-warn` amber tone.
+  - **Danger (`<= 5%` or `<= 0%`):** `.is-danger` red tone.
+  - **Disabled / capped:** `.is-disabled` muted tone.
+
+#### Section B — Collapsed `Advanced` (`Plan · Updates · Local proxy`)
+Closed by default; contains:
+1. **`Antigravity plan`:** `Auto` (with resolved `Organization`/`Personal` badge) / `Personal` / `Organization`.
+2. **`Auto-check for updates`:** Live toggle persisting `config.check_for_updates` (disabled with explanation when `AGY_COMPANION_NO_UPDATE_CHECK` or `CI` is set).
+3. **`Local proxy`** *(Unix only; hidden on Windows)*: Status badge (`Active` / `Reopen Antigravity` / `Disabled` / `Manual`), **`Re-check`** (when manual), or **`Disable proxy`** / **`Re-enable proxy`**.
+
+### 4.5 Pinned Footer (`36px`) & Automatic Sync
+- **Left status trigger (`<button aria-expanded aria-controls="status-popover">`):** Healthy green dot + **`Live`**, or amber dot (**`Proxy offline · Retrying…`**, **`Proxy disabled`**, **`Reopen needed`**). Opens the anchored **Proxy health** popover (`Address`, `Plan`, `Version`, `Memory`, and `Issue` when unhealthy).
+- **Right-side memory indicator:** Quiet `XX MB RAM` when `proxy_rss_bytes` is available (hidden offline).
+- **Automatic polling:** Visibility-aware background polling (`10s` healthy while visible, paused while hidden, throttled re-check on focus/visibility, `3s → 5s → 10s` unhealthy backoff) with `snapshotEpoch` stale-drop and write lockout.
+
+---
+
+## 5. Sidecar Web UI API & Security Invariants (`S1–S8`)
+
+- **Transport (`ui/src/transport.ts` → `crates/companion-cli/src/sidecar_ui.rs`):** Same-origin `POST /_api/*` with `X-Sidecar-Token` (`401` on mismatch) and `Content-Type: application/json` (`415` otherwise): `get_settings`, `get_usage`, `save_settings`, `test_connection`, `set_launcher_integration`, `start_codex_login`, `cancel_codex_login`, `complete_codex_login`, `disconnect_codex`, `get_update_status`, `check_update`, and `start_upgrade`.
+- **S5 Pure DOM & Strict CSP:** Zero `innerHTML`, `outerHTML`, `document.write`, `eval`, `localStorage`, `window.confirm`, or external CDN tags; bundle (`ui/dist/index.html`) stays `< 512,000` bytes; UI tests live outside `ui/src/` in `ui/tests/`.
+- **S1–S4, S6–S8:** Loopback `127.0.0.1` binding only, redacted `SettingsSnapshot` (zero plaintext secrets), `#[serde(deny_unknown_fields)]` on mutations, `AuthStore` `0600` atomic writes, `fs_safe` symlink/FIFO guards, and zero-compression proxy pass-through.
