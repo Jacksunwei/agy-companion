@@ -3496,3 +3496,854 @@ fn merge_available_models_all_providers_maps_dynamic_ollama_to_m396_plus_and_res
     assert!(tight_models.contains_key("companion/glm-5.3-low"));
     assert!(!tight_models.contains_key("companion/kimi-k3.1-pro-max"));
 }
+
+fn parse_hex_rgb(hex: &str) -> (u8, u8, u8) {
+    let digits = hex
+        .strip_prefix('#')
+        .unwrap_or_else(|| panic!("expected #RRGGBB hex color, got {hex:?}"));
+    assert_eq!(digits.len(), 6, "expected 6-digit hex color, got {hex:?}");
+    let r = u8::from_str_radix(&digits[0..2], 16).expect("valid red hex");
+    let g = u8::from_str_radix(&digits[2..4], 16).expect("valid green hex");
+    let b = u8::from_str_radix(&digits[4..6], 16).expect("valid blue hex");
+    (r, g, b)
+}
+
+fn relative_luminance(hex: &str) -> f64 {
+    let (r, g, b) = parse_hex_rgb(hex);
+    let linear = |channel: u8| -> f64 {
+        let srgb = f64::from(channel) / 255.0;
+        if srgb <= 0.04045 {
+            srgb / 12.92
+        } else {
+            ((srgb + 0.055) / 1.055).powf(2.4)
+        }
+    };
+    0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+}
+
+fn wcag_contrast_ratio(hex_a: &str, hex_b: &str) -> f64 {
+    let lum_a = relative_luminance(hex_a);
+    let lum_b = relative_luminance(hex_b);
+    (lum_a.max(lum_b) + 0.05) / (lum_a.min(lum_b) + 0.05)
+}
+
+fn decode_svg_icon_data_uri(uri: &str) -> String {
+    const PREFIX: &str = "data:image/svg+xml;utf8,";
+    assert!(
+        uri.len() <= super::icons::MAX_ICON_DATA_URI_BYTES,
+        "icon URI exceeded {} bytes: {} bytes",
+        super::icons::MAX_ICON_DATA_URI_BYTES,
+        uri.len()
+    );
+    assert!(
+        !uri.chars().any(char::is_whitespace),
+        "icon URI must not contain whitespace: {uri:?}"
+    );
+    assert!(
+        !uri.bytes().any(|b| b <= 0x20 || b >= 0x7F),
+        "icon URI must be printable ASCII without control bytes: {uri:?}"
+    );
+    assert!(
+        super::icons::is_valid_antigravity_icon_uri(uri),
+        "icon URI rejected by Antigravity validator: {uri:?}"
+    );
+
+    let payload = uri
+        .strip_prefix(PREFIX)
+        .unwrap_or_else(|| panic!("expected {PREFIX} prefix, got {uri:?}"));
+    assert!(!payload.is_empty(), "icon URI payload must not be empty");
+    for forbidden in ['#', '?', '<', '>', '"'] {
+        assert!(
+            !payload.contains(forbidden),
+            "unescaped {forbidden:?} found in icon URI payload: {payload:?}"
+        );
+    }
+
+    let bytes = payload.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut idx = 0;
+    while idx < bytes.len() {
+        if bytes[idx] == b'%' {
+            assert!(
+                idx + 2 < bytes.len(),
+                "truncated percent escape at index {idx} in {payload:?}"
+            );
+            let hi = bytes[idx + 1];
+            let lo = bytes[idx + 2];
+            assert!(
+                (hi.is_ascii_digit() || (b'A'..=b'F').contains(&hi))
+                    && (lo.is_ascii_digit() || (b'A'..=b'F').contains(&lo)),
+                "percent escape must use uppercase hex digits at {idx}: {payload:?}"
+            );
+            let hex_pair = std::str::from_utf8(&bytes[idx + 1..idx + 3]).unwrap();
+            decoded.push(u8::from_str_radix(hex_pair, 16).unwrap());
+            idx += 3;
+        } else {
+            decoded.push(bytes[idx]);
+            idx += 1;
+        }
+    }
+
+    String::from_utf8(decoded).expect("decoded SVG payload must be valid UTF-8")
+}
+
+fn validate_strict_svg_and_collect_colors(svg: &str) -> Vec<String> {
+    const ALLOWED_TAGS: &[&str] = &["svg", "defs", "linearGradient", "stop", "path", "circle"];
+    const ALLOWED_ATTRS: &[&str] = &[
+        "xmlns",
+        "width",
+        "height",
+        "viewBox",
+        "fill",
+        "fill-rule",
+        "stroke",
+        "stroke-linejoin",
+        "stroke-width",
+        "d",
+        "id",
+        "gradientUnits",
+        "x1",
+        "x2",
+        "y1",
+        "y2",
+        "offset",
+        "stop-color",
+        "stop-opacity",
+        "cx",
+        "cy",
+        "r",
+    ];
+
+    assert!(
+        svg.starts_with("<svg "),
+        "SVG must start with <svg : {svg:?}"
+    );
+    assert!(svg.ends_with("</svg>"), "SVG must end with </svg>: {svg:?}");
+    assert!(
+        !svg.contains("__INK__"),
+        "unexpanded __INK__ token in {svg:?}"
+    );
+    assert!(
+        !svg.to_ascii_lowercase().contains("currentcolor"),
+        "SVG must never use currentColor: {svg:?}"
+    );
+    for forbidden_seq in ["<!--", "<![", "<?", "<!"] {
+        assert!(
+            !svg.contains(forbidden_seq),
+            "forbidden XML construct {forbidden_seq:?} in {svg:?}"
+        );
+    }
+
+    let mut stack: Vec<&str> = Vec::new();
+    let mut colors: Vec<String> = Vec::new();
+    let mut cursor = svg;
+
+    while !cursor.is_empty() {
+        assert!(
+            cursor.starts_with('<'),
+            "unexpected text outside SVG tags at {cursor:?}"
+        );
+        let end = cursor
+            .find('>')
+            .unwrap_or_else(|| panic!("unclosed '<' in {svg:?}"));
+        let inside = &cursor[1..end];
+        cursor = &cursor[end + 1..];
+
+        if let Some(close_name) = inside.strip_prefix('/') {
+            let open_name = stack
+                .pop()
+                .unwrap_or_else(|| panic!("unexpected closing tag </{close_name}> in {svg:?}"));
+            assert_eq!(
+                open_name, close_name,
+                "mismatched closing tag </{close_name}> for <{open_name}>"
+            );
+            continue;
+        }
+
+        let (tag_body, self_closing) = match inside.strip_suffix('/') {
+            Some(stripped) => (stripped.trim_end_matches(' '), true),
+            None => (inside, false),
+        };
+
+        let name_end = tag_body.find(' ').unwrap_or(tag_body.len());
+        let tag_name = &tag_body[..name_end];
+        assert!(
+            ALLOWED_TAGS.contains(&tag_name),
+            "disallowed SVG element <{tag_name}> in {svg:?}"
+        );
+
+        let mut attrs = tag_body[name_end..].trim_start_matches(' ');
+        while !attrs.is_empty() {
+            let eq_pos = attrs
+                .find('=')
+                .unwrap_or_else(|| panic!("malformed attribute in <{tag_name}>: {attrs:?}"));
+            let attr_name = &attrs[..eq_pos];
+            let lower_attr = attr_name.to_ascii_lowercase();
+            assert!(
+                !lower_attr.starts_with("on")
+                    && lower_attr != "style"
+                    && lower_attr != "href"
+                    && !lower_attr.ends_with(":href"),
+                "forbidden SVG attribute {attr_name:?} on <{tag_name}>"
+            );
+            assert!(
+                ALLOWED_ATTRS.contains(&attr_name),
+                "unallowlisted SVG attribute {attr_name:?} on <{tag_name}>"
+            );
+
+            let after_eq = attrs[eq_pos + 1..].strip_prefix('\'').unwrap_or_else(|| {
+                panic!("attribute {attr_name:?} must use single quotes in {svg:?}")
+            });
+            let quote_end = after_eq.find('\'').unwrap_or_else(|| {
+                panic!("unterminated single-quoted value for {attr_name:?} in {svg:?}")
+            });
+            let attr_val = &after_eq[..quote_end];
+            assert!(
+                !attr_val.contains('"'),
+                "attribute {attr_name:?} value must not contain double quotes"
+            );
+
+            if attr_name == "fill" || attr_name == "stroke" || attr_name == "stop-color" {
+                if attr_val.starts_with('#') {
+                    let _ = parse_hex_rgb(attr_val);
+                    colors.push(attr_val.to_string());
+                } else {
+                    assert!(
+                        attr_name == "fill"
+                            && matches!(attr_val, "url(#g0)" | "url(#g1)" | "url(#g2)"),
+                        "unexpected color value {attr_val:?} on {attr_name}"
+                    );
+                }
+            } else if attr_name == "stroke-width" {
+                let w: f64 = attr_val
+                    .parse()
+                    .unwrap_or_else(|_| panic!("invalid stroke-width {attr_val:?}"));
+                assert!(
+                    w.is_finite() && (0.5..=4.0).contains(&w),
+                    "stroke-width {w} out of legible 0.5..=4.0 range in {svg:?}"
+                );
+            } else if attr_name == "stroke-linejoin" {
+                assert!(
+                    matches!(attr_val, "round" | "miter" | "bevel"),
+                    "unexpected stroke-linejoin {attr_val:?} in {svg:?}"
+                );
+            }
+
+            attrs = after_eq[quote_end + 1..].trim_start_matches(' ');
+        }
+
+        if !self_closing {
+            stack.push(tag_name);
+        }
+    }
+
+    assert!(stack.is_empty(), "unclosed SVG tags remaining: {stack:?}");
+    assert!(
+        !colors.is_empty(),
+        "SVG must declare at least one #RRGGBB color"
+    );
+    colors
+}
+
+#[test]
+fn model_icon_families_enforce_svg_allowlist_encoding_caps_and_wcag_contrast() {
+    use super::icons::{
+        ModelIconFamily, dual_theme_inks, model_icon_details_json, svg_to_data_uri,
+    };
+
+    // Direct svg_to_data_uri byte-level percent-encoding contract.
+    let encoded_probe = svg_to_data_uri("<svg id='a' data-q='?#' fill=\"#FF\" x='\t\n \x7fé'/>");
+    assert_eq!(
+        encoded_probe,
+        "data:image/svg+xml;utf8,%3Csvg%20id='a'%20data-q='%3F%23'%20fill=%22%23FF%22%20x='%09%0A%20%7F%C3%A9'/%3E"
+    );
+    assert_eq!(svg_to_data_uri("100%"), "data:image/svg+xml;utf8,100%25");
+
+    let expected_dual_inks: HashMap<ModelIconFamily, (&str, &str)> = HashMap::from([
+        (ModelIconFamily::OpenAi, ("#18181B", "#F4F4F5")),
+        (ModelIconFamily::Gemma, ("#1D5BD6", "#5B9BFF")),
+        (ModelIconFamily::Zai, ("#18181B", "#F4F4F5")),
+        (ModelIconFamily::Kimi, ("#18181B", "#F4F4F5")),
+        (ModelIconFamily::Xiaomi, ("#EA580C", "#FF6900")),
+        (ModelIconFamily::Qwen, ("#082DFF", "#7C78FF")),
+        (ModelIconFamily::Nvidia, ("#5A9312", "#74B71B")),
+        (ModelIconFamily::Ollama, ("#18181B", "#F4F4F5")),
+    ]);
+
+    assert_eq!(ModelIconFamily::ALL.len(), 14);
+    let unique_families: HashSet<ModelIconFamily> = ModelIconFamily::ALL.into_iter().collect();
+    assert_eq!(unique_families.len(), 14);
+
+    for family in ModelIconFamily::ALL {
+        assert_eq!(
+            dual_theme_inks(family),
+            expected_dual_inks.get(&family).copied(),
+            "unexpected dual_theme_inks for {family:?}"
+        );
+        let icon_json = model_icon_details_json(family);
+        assert_eq!(icon_json, model_icon_details_json(family));
+        let serialized = serde_json::to_string(&icon_json).expect("serialize iconDetails");
+        assert!(
+            !serialized.contains("\\\""),
+            "{family:?} iconDetails must not require JSON quote escaping: {serialized}"
+        );
+
+        let obj = icon_json.as_object().expect("iconDetails object");
+        let uri = obj
+            .get("uri")
+            .and_then(Value::as_str)
+            .unwrap_or_else(|| panic!("{family:?} missing string uri"));
+        let light_svg = decode_svg_icon_data_uri(uri);
+        let light_colors = validate_strict_svg_and_collect_colors(&light_svg);
+
+        let max_light_contrast = light_colors
+            .iter()
+            .map(|c| wcag_contrast_ratio(c, "#FFFFFF"))
+            .fold(0.0_f64, f64::max);
+        assert!(
+            max_light_contrast >= 3.0,
+            "{family:?} light URI max contrast {max_light_contrast:.2}:1 < 3.0:1 on #FFFFFF"
+        );
+
+        let effective_dark_colors = if let Some(&(light_ink, dark_ink)) =
+            expected_dual_inks.get(&family)
+        {
+            assert_eq!(obj.len(), 2, "{family:?} must emit {{uri, darkUri}}");
+            let dark_uri = obj
+                .get("darkUri")
+                .and_then(Value::as_str)
+                .unwrap_or_else(|| panic!("{family:?} missing string darkUri"));
+            assert_ne!(uri, dark_uri, "{family:?} uri and darkUri must differ");
+            let dark_svg = decode_svg_icon_data_uri(dark_uri);
+            let dark_colors = validate_strict_svg_and_collect_colors(&dark_svg);
+
+            // Direct dual-theme ink contrast rule (§3.3 rule 2).
+            assert!(
+                light_svg.contains(light_ink),
+                "{family:?} light SVG missing expected {light_ink}"
+            );
+            assert!(
+                dark_svg.contains(dark_ink),
+                "{family:?} dark SVG missing expected {dark_ink}"
+            );
+            if family == ModelIconFamily::Gemma {
+                assert!(
+                    light_svg.contains("stroke-width='0.8'")
+                        && dark_svg.contains("stroke-width='0.8'"),
+                    "Gemma SVGs must declare stroke-width='0.8' for 14px legibility"
+                );
+            }
+            let direct_light = wcag_contrast_ratio(light_ink, "#FFFFFF");
+            let direct_dark = wcag_contrast_ratio(dark_ink, "#18181B");
+            assert!(
+                direct_light >= 3.0,
+                "{family:?} light_ink {light_ink} contrast {direct_light:.2}:1 < 3.0:1 on #FFFFFF"
+            );
+            assert!(
+                direct_dark >= 3.0,
+                "{family:?} dark_ink {dark_ink} contrast {direct_dark:.2}:1 < 3.0:1 on #18181B"
+            );
+            dark_colors
+        } else {
+            assert_eq!(obj.len(), 1, "{family:?} must emit universal {{uri}} only");
+            assert!(obj.get("darkUri").is_none());
+            light_colors
+        };
+
+        let max_dark_contrast = effective_dark_colors
+            .iter()
+            .map(|c| wcag_contrast_ratio(c, "#18181B"))
+            .fold(0.0_f64, f64::max);
+        assert!(
+            max_dark_contrast >= 3.0,
+            "{family:?} dark contrast {max_dark_contrast:.2}:1 < 3.0:1 on #18181B"
+        );
+    }
+}
+
+#[test]
+fn antigravity_icon_uri_and_upstream_icon_sanitizer_enforce_boundary_matrix() {
+    use super::icons::{is_valid_antigravity_icon_uri, sanitize_upstream_icon_details};
+
+    let valid_uris = [
+        "https://www.gstatic.com/images/branding/productlogos/gemini_2026/v1/192px.svg",
+        "  HTTPS://www.gstatic.com/vertexaisearch/icons/svg/claude.svg  ",
+        "\u{00A0}https://example.com/icons/model.svg\u{00A0}",
+        "data:image/svg+xml;utf8,%3Csvg/%3E",
+        "DATA:IMAGE/PNG;BASE64,iVBORw0KGgo=",
+        "data:image/vnd.microsoft.icon;charset=utf-8,abc",
+    ];
+    for uri in valid_uris {
+        assert!(
+            is_valid_antigravity_icon_uri(uri),
+            "expected valid icon URI to be accepted: {uri:?}"
+        );
+    }
+
+    let invalid_uris = [
+        "",
+        "   ",
+        " \u{00A0}\u{2003} ",
+        "https://example.com/a.svg\n",
+        "\thttps://example.com/a.svg",
+        "https://example.com/\ra.svg",
+        "https://example.com/\x00a.svg",
+        "https://example.com/\x7fa.svg",
+        "data:image/svg+xml;utf8,\t%3Csvg/%3E",
+        "http://www.gstatic.com/icon.svg",
+        "http://127.0.0.1:8080/icon.svg",
+        "https:example.com/icon.svg",
+        "https://",
+        "https://?q=1",
+        "https://#frag",
+        "https:\\\\example.com/icon.svg",
+        "https://example.com\\icon.svg",
+        "https://user:pass@example.com/a.svg",
+        "https://user@example.com/a.svg",
+        "javascript:alert(1)",
+        "data:text/html,<svg/>",
+        "data:image/,abc",
+        "data:image/-bad,abc",
+        "data:image/svg+xml;utf8,",
+        "data:image/svg+xml",
+        "data:image/svg+xml; utf8,%3Csvg/%3E",
+        "data:image/svg+xml;\u{00A0}utf8,%3Csvg/%3E",
+        "data:image/svg+xml;base64,PHN2 Zy8+",
+        "data:image/svg+xml;BASE64,PHN2\u{00A0}Zy8+",
+    ];
+    for bad in invalid_uris {
+        assert!(
+            !is_valid_antigravity_icon_uri(bad),
+            "expected invalid icon URI to be rejected: {bad:?}"
+        );
+    }
+
+    // Valid upstream iconDetails normalization (trimming, camelCase/snake_case darkUri, stripping unknown fields).
+    assert_eq!(
+        sanitize_upstream_icon_details(Some(&json!({
+            "uri": "  https://www.gstatic.com/a.svg  ",
+            "unknownField": true
+        }))),
+        Some(json!({ "uri": "https://www.gstatic.com/a.svg" }))
+    );
+    assert_eq!(
+        sanitize_upstream_icon_details(Some(&json!({
+            "uri": "https://www.gstatic.com/light.svg",
+            "darkUri": " \u{00A0}https://www.gstatic.com/dark.svg ",
+            "extra": 42
+        }))),
+        Some(json!({
+            "uri": "https://www.gstatic.com/light.svg",
+            "darkUri": "https://www.gstatic.com/dark.svg"
+        }))
+    );
+    assert_eq!(
+        sanitize_upstream_icon_details(Some(&json!({
+            "uri": "https://www.gstatic.com/light.svg",
+            "dark_uri": "https://www.gstatic.com/dark-snake.svg"
+        }))),
+        Some(json!({
+            "uri": "https://www.gstatic.com/light.svg",
+            "darkUri": "https://www.gstatic.com/dark-snake.svg"
+        }))
+    );
+
+    // Absent, null, or whitespace-only darkUri normalizes cleanly to {"uri": ...}.
+    for empty_dark in [Value::Null, json!(""), json!("   "), json!("\u{00A0}")] {
+        assert_eq!(
+            sanitize_upstream_icon_details(Some(&json!({
+                "uri": "https://www.gstatic.com/light.svg",
+                "darkUri": empty_dark
+            }))),
+            Some(json!({ "uri": "https://www.gstatic.com/light.svg" }))
+        );
+    }
+
+    // Missing/invalid uri (even with valid darkUri!) or non-string/invalid darkUri -> None.
+    assert_eq!(sanitize_upstream_icon_details(None), None);
+    let rejected_objects = [
+        Value::Null,
+        json!("https://www.gstatic.com/a.svg"),
+        json!([]),
+        json!({}),
+        json!({ "darkUri": "https://www.gstatic.com/dark.svg" }),
+        json!({ "uri": null, "darkUri": "https://www.gstatic.com/dark.svg" }),
+        json!({ "uri": 123 }),
+        json!({ "uri": false }),
+        json!({ "uri": "" }),
+        json!({ "uri": "   " }),
+        json!({ "uri": "http://insecure.example/a.svg" }),
+        json!({ "uri": "https://www.gstatic.com/a.svg\n" }),
+        json!({ "uri": "https://www.gstatic.com/a.svg", "darkUri": 123 }),
+        json!({ "uri": "https://www.gstatic.com/a.svg", "darkUri": false }),
+        json!({ "uri": "https://www.gstatic.com/a.svg", "darkUri": [] }),
+        json!({ "uri": "https://www.gstatic.com/a.svg", "darkUri": {} }),
+        json!({ "uri": "https://www.gstatic.com/a.svg", "darkUri": "http://insecure.example/d.svg" }),
+        json!({ "uri": "https://www.gstatic.com/a.svg", "dark_uri": 456 }),
+    ];
+    for bad_val in &rejected_objects {
+        assert_eq!(
+            sanitize_upstream_icon_details(Some(bad_val)),
+            None,
+            "expected None for malformed upstream iconDetails: {bad_val}"
+        );
+    }
+}
+
+#[test]
+fn ollama_icon_family_maps_all_curated_and_dynamic_slugs_deterministically() {
+    use super::icons::{ModelIconFamily, ollama_icon_family};
+
+    let curated_expected = [
+        ("deepseek-v4-pro:0813", ModelIconFamily::DeepSeek),
+        ("deepseek-v4.1-flash:1017", ModelIconFamily::DeepSeek),
+        ("gemma4:31b", ModelIconFamily::Gemma),
+        ("glm-5.3", ModelIconFamily::Zai),
+        ("glm-5.3-flash", ModelIconFamily::Zai),
+        ("gpt-oss:120b", ModelIconFamily::OpenAi),
+        ("hy4", ModelIconFamily::Hunyuan),
+        ("kimi-k3.1-pro", ModelIconFamily::Kimi),
+        ("mimo-v2.6-pro", ModelIconFamily::Xiaomi),
+        ("minimax-m3.1-flash", ModelIconFamily::MiniMax),
+        ("mistral-large-4", ModelIconFamily::Mistral),
+        ("muse-spark-open", ModelIconFamily::Meta),
+    ];
+    assert_eq!(
+        curated_expected.len(),
+        companion_core::CURATED_OLLAMA_MODELS.len()
+    );
+    for (curated, &(expected_id, expected_family)) in companion_core::CURATED_OLLAMA_MODELS
+        .iter()
+        .zip(curated_expected.iter())
+    {
+        assert_eq!(curated.id, expected_id);
+        assert_eq!(
+            ollama_icon_family(curated.id),
+            expected_family,
+            "curated Ollama model {} mapped to wrong icon family",
+            curated.id
+        );
+    }
+
+    let dynamic_and_prefixed = [
+        ("gpt-oss", ModelIconFamily::OpenAi),
+        ("gpt-oss-20b", ModelIconFamily::OpenAi),
+        ("deepseek:v4", ModelIconFamily::DeepSeek),
+        ("DeepSeek-R1:70B", ModelIconFamily::DeepSeek),
+        ("gemma5:27b", ModelIconFamily::Gemma),
+        ("glm:5", ModelIconFamily::Zai),
+        ("glm-6", ModelIconFamily::Zai),
+        ("hy4-turbo", ModelIconFamily::Hunyuan),
+        ("hunyuan:7b", ModelIconFamily::Hunyuan),
+        ("hunyuan-large", ModelIconFamily::Hunyuan),
+        ("kimi-k4", ModelIconFamily::Kimi),
+        ("Kimi:latest", ModelIconFamily::Kimi),
+        ("mimo:7b", ModelIconFamily::Xiaomi),
+        ("mimo-v3", ModelIconFamily::Xiaomi),
+        ("minimax:01", ModelIconFamily::MiniMax),
+        ("minimax-m4", ModelIconFamily::MiniMax),
+        ("mistral:7b", ModelIconFamily::Mistral),
+        ("mistral-small-4", ModelIconFamily::Mistral),
+        ("muse-spark-pro", ModelIconFamily::Meta),
+        ("llama4:70b", ModelIconFamily::Meta),
+        ("models/Qwen3.5:32B", ModelIconFamily::Qwen),
+        ("  COMPANION/MODELS/qwen-max  ", ModelIconFamily::Qwen),
+        ("companion/nemotron:70b", ModelIconFamily::Nvidia),
+        ("nemotron-ultra:253b", ModelIconFamily::Nvidia),
+        ("beam", ModelIconFamily::Ollama),
+        ("beam-2", ModelIconFamily::Ollama),
+        ("inkling-1", ModelIconFamily::Ollama),
+        ("unknown-future-model", ModelIconFamily::Ollama),
+        // Bare-or-hyphen boundary guards must not false-match unrelated prefixes.
+        ("gpt-ossified", ModelIconFamily::Ollama),
+        ("deepseekv2", ModelIconFamily::Ollama),
+        ("glmx", ModelIconFamily::Ollama),
+        ("hy42", ModelIconFamily::Ollama),
+        ("hunyuanx", ModelIconFamily::Ollama),
+        ("mimosa", ModelIconFamily::Ollama),
+        ("minimaxx", ModelIconFamily::Ollama),
+        ("mistralite", ModelIconFamily::Ollama),
+        ("nemotronx", ModelIconFamily::Ollama),
+    ];
+    for (input, expected) in dynamic_and_prefixed {
+        assert_eq!(
+            ollama_icon_family(input),
+            expected,
+            "unexpected icon family for {input:?}"
+        );
+    }
+}
+
+#[test]
+fn merge_available_models_all_providers_injects_icons_preserves_builtins_and_bounds_66_slot_size() {
+    use super::icons::{ModelIconFamily, model_icon_details_json};
+
+    // 1. Upstream preservation vs fallback on Gemini (AI Studio), untouched built-ins & groupedModels,
+    //    Codex (curated + custom gpt-*/codex-*), and multi-kind Ollama variants.
+    let upstream = json!({
+        "models": {
+            "gemini-4-carbon-high": {
+                "model": "MODEL_PLACEHOLDER_M427",
+                "displayName": "Gemini 4 Carbon (High)",
+                "iconDetails": {
+                    "uri": "  https://www.gstatic.com/images/branding/productlogos/gemini_2026/v1/192px.svg  ",
+                    "dark_uri": " https://www.gstatic.com/images/branding/productlogos/gemini_2026/v1/dark.svg ",
+                    "extraNoise": 1
+                }
+            },
+            "gemini-4-neon-high": {
+                "model": "MODEL_PLACEHOLDER_M428",
+                "displayName": "Gemini 4 Neon (High)"
+            },
+            "gemini-4-hydrogen-high": {
+                "model": "MODEL_PLACEHOLDER_M429",
+                "displayName": "Gemini 4 Hydrogen (High)",
+                "iconDetails": null
+            },
+            "gemini-4-argon-high": {
+                "model": "MODEL_PLACEHOLDER_M430",
+                "displayName": "Gemini 4 Argon (High)",
+                "iconDetails": { "darkUri": "https://www.gstatic.com/dark-only.svg" }
+            },
+            "gemini-3.8-flash-high": {
+                "model": "MODEL_PLACEHOLDER_M431",
+                "displayName": "Gemini 3.8 Flash (High)",
+                "iconDetails": { "uri": "https://www.gstatic.com/ok.svg", "darkUri": 123 }
+            },
+            "gemini-3.1-pro-low": {
+                "model": "MODEL_PLACEHOLDER_M410",
+                "displayName": "Gemini 3.1 Pro (Low)"
+            },
+            "claude-opus-5-5-high": {
+                "model": "MODEL_PLACEHOLDER_M450",
+                "displayName": "Claude Opus 5.5 (High)",
+                "iconDetails": { "uri": "https://www.gstatic.com/vertexaisearch/icons/svg/claude.svg" }
+            }
+        },
+        "agentModelSorts": [{
+            "displayName": "Recommended",
+            "groups": [{
+                "displayName": "Models",
+                "modelIds": ["gemini-4-carbon-high", "gemini-3.1-pro-low", "claude-opus-5-5-high"]
+            }]
+        }],
+        "groupedModels": {
+            "gemini-4-carbon": {
+                "displayName": "Gemini 4 Carbon",
+                "supportedThinkingLevels": [
+                    { "thinkingSuffix": "high", "thinkingDisplayName": "High" }
+                ]
+            }
+        }
+    });
+
+    let gemini_models = vec![
+        "gemini-4-carbon".to_string(),
+        "gemini-4-neon".to_string(),
+        "gemini-4-hydrogen".to_string(),
+        "gemini-4-argon".to_string(),
+        "gemini-3.8-flash".to_string(),
+    ];
+    let codex_models = vec![
+        "gpt-6.2-astra".to_string(),
+        "gpt-6.3-preview".to_string(),
+        "codex-mini".to_string(),
+    ];
+    let ollama_models = vec![
+        "kimi-k3.1-pro".to_string(),
+        "deepseek-v4.1-flash:1017".to_string(),
+        "gpt-oss:120b".to_string(),
+        "gemma4:31b".to_string(),
+        "mimo-v2.6-pro".to_string(),
+        "minimax-m3.1-flash".to_string(),
+        "mistral-large-4".to_string(),
+        "qwen3.5:32b".to_string(),
+        "nemotron-ultra:253b".to_string(),
+        "beam-2".to_string(),
+    ];
+
+    let merged_bytes = merge_available_models_all_providers(
+        &serde_json::to_vec(&upstream).unwrap(),
+        &gemini_models,
+        "gemini-4-hydrogen",
+        &codex_models,
+        "gpt-6.2-astra",
+        &ollama_models,
+        "kimi-k3.1-pro",
+    )
+    .expect("merge succeeds");
+    let merged: Value = serde_json::from_slice(&merged_bytes).unwrap();
+    let models = merged["models"].as_object().unwrap();
+
+    // Valid upstream iconDetails on Gemini (AI Studio) is sanitized and preserved.
+    assert_eq!(
+        models["companion/gemini-4-carbon-high"]["iconDetails"],
+        json!({
+            "uri": "https://www.gstatic.com/images/branding/productlogos/gemini_2026/v1/192px.svg",
+            "darkUri": "https://www.gstatic.com/images/branding/productlogos/gemini_2026/v1/dark.svg"
+        })
+    );
+    // Omitted or malformed upstream iconDetails falls back to ModelIconFamily::Gemini.
+    let expected_gemini_fallback = model_icon_details_json(ModelIconFamily::Gemini);
+    for fallback_key in [
+        "companion/gemini-4-neon-high",
+        "companion/gemini-4-hydrogen-low",
+        "companion/gemini-4-hydrogen-xhigh",
+        "companion/gemini-4-argon-high",
+        "companion/gemini-3.8-flash-high",
+    ] {
+        assert_eq!(
+            models[fallback_key]["iconDetails"], expected_gemini_fallback,
+            "expected Gemini fallback icon on {fallback_key}"
+        );
+    }
+
+    // Built-in upstream models remain untouched (additive-only invariant).
+    assert!(models["gemini-3.1-pro-low"].get("iconDetails").is_none());
+    assert_eq!(
+        models["claude-opus-5-5-high"]["iconDetails"],
+        json!({ "uri": "https://www.gstatic.com/vertexaisearch/icons/svg/claude.svg" })
+    );
+
+    // groupedModels never receive iconDetails.
+    for (group_key, group_val) in merged["groupedModels"].as_object().unwrap() {
+        assert!(
+            group_val.get("iconDetails").is_none(),
+            "groupedModels[{group_key}] must not contain iconDetails"
+        );
+    }
+
+    // Curated and custom Codex variants emit OpenAi {uri, darkUri} with uri != darkUri.
+    let expected_openai = model_icon_details_json(ModelIconFamily::OpenAi);
+    assert_ne!(expected_openai["uri"], expected_openai["darkUri"]);
+    for codex_key in [
+        "companion/gpt-6.2-astra-low",
+        "companion/gpt-6.2-astra-xhigh",
+        "companion/gpt-6.3-preview-high",
+        "companion/codex-mini-medium",
+    ] {
+        assert_eq!(models[codex_key]["iconDetails"], expected_openai);
+    }
+
+    // Multi-level, Bool Off/On, None single-slot, and dynamic Ollama variants emit exact family icons.
+    let expected_ollama_cases = [
+        ("companion/kimi-k3.1-pro-max", ModelIconFamily::Kimi),
+        ("companion/kimi-k3.1-pro-low", ModelIconFamily::Kimi),
+        (
+            "companion/deepseek-v4.1-flash:1017-high",
+            ModelIconFamily::DeepSeek,
+        ),
+        ("companion/gpt-oss:120b-medium", ModelIconFamily::OpenAi),
+        ("companion/gemma4:31b-on", ModelIconFamily::Gemma),
+        ("companion/gemma4:31b-off", ModelIconFamily::Gemma),
+        ("companion/mimo-v2.6-pro-on", ModelIconFamily::Xiaomi),
+        ("companion/mimo-v2.6-pro-off", ModelIconFamily::Xiaomi),
+        ("companion/minimax-m3.1-flash", ModelIconFamily::MiniMax),
+        ("companion/mistral-large-4", ModelIconFamily::Mistral),
+        ("companion/qwen3.5:32b", ModelIconFamily::Qwen),
+        ("companion/nemotron-ultra:253b", ModelIconFamily::Nvidia),
+        ("companion/beam-2", ModelIconFamily::Ollama),
+    ];
+    for (key, family) in expected_ollama_cases {
+        assert_eq!(
+            models[key]["iconDetails"],
+            model_icon_details_json(family),
+            "wrong iconDetails on {key}"
+        );
+    }
+
+    // Also verify `{}` / `http://...` malformed upstream iconDetails & empty `{"models":{}}` fallback.
+    for bad_icon in [
+        json!({}),
+        json!({ "uri": "http://insecure.example/icon.svg" }),
+    ] {
+        let bad_upstream = json!({
+            "models": {
+                "gemini-4-neon-high": {
+                    "model": "MODEL_PLACEHOLDER_M428",
+                    "iconDetails": bad_icon
+                }
+            }
+        });
+        let out: Value = serde_json::from_slice(
+            &merge_available_models(
+                &serde_json::to_vec(&bad_upstream).unwrap(),
+                &["gemini-4-neon".to_string()],
+                "gemini-4-neon",
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            out["models"]["companion/gemini-4-neon-high"]["iconDetails"],
+            expected_gemini_fallback
+        );
+    }
+
+    // 2. Full 66-slot (M334..=M399) multi-provider catalog size bounds (all 5 curated Gemini +
+    //    all 4 curated Codex M351..=M364 + all 12 curated Ollama M365..=M395 + 4 dynamic dual-URI
+    //    Ollama M396..=M399, with empty upstream so Gemini also embeds full SVG data URIs).
+    let all_gemini: Vec<String> = companion_core::CURATED_GEMINI_MODELS
+        .iter()
+        .map(|m| m.id.to_string())
+        .collect();
+    let all_codex: Vec<String> = companion_core::CURATED_CODEX_MODELS
+        .iter()
+        .map(|m| m.id.to_string())
+        .collect();
+    let mut all_ollama: Vec<String> = companion_core::CURATED_OLLAMA_MODELS
+        .iter()
+        .map(|m| m.id.to_string())
+        .collect();
+    for dyn_id in ["qwen3.5:32b", "nemotron-ultra:253b", "beam-1", "beam-2"] {
+        all_ollama.push(dyn_id.to_string());
+    }
+
+    let empty_upstream = json!({
+        "models": {},
+        "agentModelSorts": [{
+            "displayName": "Recommended",
+            "groups": [{ "displayName": "Models", "modelIds": [] }]
+        }]
+    });
+    let full_bytes = merge_available_models_all_providers(
+        &serde_json::to_vec(&empty_upstream).unwrap(),
+        &all_gemini,
+        "gemini-4-hydrogen",
+        &all_codex,
+        "gpt-6.2-sol",
+        &all_ollama,
+        "kimi-k3.1-pro",
+    )
+    .expect("full 66-slot merge");
+    let mut full_val: Value = serde_json::from_slice(&full_bytes).unwrap();
+    let full_models = full_val["models"].as_object_mut().unwrap();
+    assert_eq!(full_models.len(), 66, "expected all 66 M334..=M399 slots");
+
+    // Verify all 14 curated Codex variants M351..=M364 carry OpenAi {uri, darkUri} before stripping.
+    for (key, entry) in full_models.iter() {
+        assert!(
+            entry.get("iconDetails").is_some(),
+            "missing iconDetails on {key}"
+        );
+        if key.starts_with("companion/gpt-6") {
+            assert_eq!(entry["iconDetails"], expected_openai);
+        }
+    }
+
+    for entry in full_models.values_mut() {
+        entry.as_object_mut().unwrap().remove("iconDetails");
+    }
+    let stripped_bytes = serde_json::to_vec(&full_val).unwrap();
+    let icon_delta_bytes = full_bytes.len().saturating_sub(stripped_bytes.len());
+
+    assert!(
+        icon_delta_bytes < 260 * 1024,
+        "66-slot iconDetails delta {icon_delta_bytes} bytes >= 260 KiB"
+    );
+    assert!(
+        full_bytes.len() < 384 * 1024,
+        "66-slot merged catalog {} bytes >= 384 KiB",
+        full_bytes.len()
+    );
+}

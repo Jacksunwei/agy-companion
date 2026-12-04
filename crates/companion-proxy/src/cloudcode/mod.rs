@@ -7,6 +7,7 @@ use thiserror::Error;
 
 mod catalog;
 mod client;
+pub(crate) mod icons;
 mod metadata;
 mod routing;
 mod slots;

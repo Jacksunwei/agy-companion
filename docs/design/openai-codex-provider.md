@@ -240,6 +240,7 @@ In `crates/companion-proxy/src/cloudcode/slots.rs`, Antigravity provides **32 de
     - `supportsThinking`: `true`, `thinkingLevel`: `1 | 2 | 3 | 7`, `supportsThoughtCirculation`: `true` *(circulates standard-base64 `agyc:codex:v1:<json>` encrypted reasoning envelopes — valid proto3 `bytes` — across turns; foreign Gemini signatures are ignored by Codex and Codex signatures are stripped on Gemini retry if switching providers mid-conversation)*
     - `supportsImages`: `true`, `supportsVideo`: `false`, `supportsPdf`: `false`
     - `supportedMimeTypes`: `text/plain`, `image/png`, `image/jpeg`, `image/webp`
+    - `iconDetails`: `{ "uri": "data:image/svg+xml;utf8,...", "darkUri": "data:image/svg+xml;utf8,..." }` *(self-contained light/dark OpenAI mark on injected `models["companion/..."]` entries; omitted from `groupedModels`)*
     - `quotaInfo`: `{ "remainingFraction": 1.0 }`
 
 ---

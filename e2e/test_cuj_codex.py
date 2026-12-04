@@ -296,8 +296,24 @@ class TestCujCodex(E2ETestCase):
         self.assertGreaterEqual(len(codex_entries), 8, f"Expected >= 8 default Codex slots: {codex_entries.keys()}")
         codex_placeholders = {v.get("model") for v in codex_entries.values()}
         self.assertIn("MODEL_PLACEHOLDER_M351", codex_placeholders)
+        self.assertNotIn("iconDetails", cat1["models"]["gemini-4-carbon-high"])
         for entry in codex_entries.values():
             self.assertIs(entry.get("supportsThoughtCirculation"), True)
+            icon_details = entry.get("iconDetails")
+            self.assertIsInstance(icon_details, dict)
+            assert isinstance(icon_details, dict)
+            icon_uri = icon_details.get("uri")
+            icon_dark_uri = icon_details.get("darkUri")
+            self.assertIsInstance(icon_uri, str)
+            self.assertIsInstance(icon_dark_uri, str)
+            assert isinstance(icon_uri, str) and isinstance(icon_dark_uri, str)
+            for candidate_uri in (icon_uri, icon_dark_uri):
+                self.assertTrue(candidate_uri.startswith("data:image/svg+xml;utf8,"))
+                self.assertFalse(any(ch.isspace() for ch in candidate_uri))
+                self.assertFalse(any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in candidate_uri))
+                self.assertNotIn("#", candidate_uri)
+                self.assertNotIn("?", candidate_uri)
+            self.assertNotEqual(icon_uri, icon_dark_uri)
             checkpointer_raw = (
                 entry.get("modelExperiments", {})
                 .get("experiments", {})

@@ -890,8 +890,41 @@ class TestCujOllama(E2ETestCase):
                 {"thinkingSuffix": "on", "thinkingDisplayName": "On"},
             ],
         )
+        self.assertNotIn("iconDetails", grouped["companion/kimi-k3.1-pro"])
+        self.assertNotIn("iconDetails", grouped["companion/glm-5.3"])
+        self.assertNotIn("iconDetails", grouped["companion/gemma4:31b"])
+        self.assertNotIn("iconDetails", models_map["gemini-4-carbon-high"])
+
+        def _assert_svg_data_uri(uri_val: Any) -> str:
+            self.assertIsInstance(uri_val, str)
+            assert isinstance(uri_val, str)
+            self.assertTrue(uri_val.startswith("data:image/svg+xml;utf8,"))
+            self.assertFalse(any(ch.isspace() for ch in uri_val))
+            self.assertFalse(any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in uri_val))
+            self.assertNotIn("#", uri_val)
+            self.assertNotIn("?", uri_val)
+            return uri_val
 
         self.assertEqual(models_map["companion/gemini-4-hydrogen-low"]["model"], "MODEL_PLACEHOLDER_M334")
+        gemini_icon = models_map["companion/gemini-4-hydrogen-low"]["iconDetails"]
+        _assert_svg_data_uri(gemini_icon["uri"])
+        self.assertNotIn("darkUri", gemini_icon)
+
+        for dual_key in (
+            "companion/kimi-k3.1-pro-max",
+            "companion/glm-5.3-max",
+            "companion/gemma4:31b-on",
+            "companion/gemma4:31b-off",
+        ):
+            dual_icon = models_map[dual_key]["iconDetails"]
+            light_u = _assert_svg_data_uri(dual_icon["uri"])
+            dark_u = _assert_svg_data_uri(dual_icon["darkUri"])
+            self.assertNotEqual(light_u, dark_u)
+
+        for single_key in ("companion/deepseek-v4.1-flash:1017-high",):
+            single_icon = models_map[single_key]["iconDetails"]
+            _assert_svg_data_uri(single_icon["uri"])
+            self.assertNotIn("darkUri", single_icon)
         codex_range = {f"MODEL_PLACEHOLDER_M{i}" for i in range(351, 365)}
         self.assertFalse(
             any(v.get("model") in codex_range for v in models_map.values()),

@@ -7,6 +7,9 @@ use companion_core::{
 };
 use serde_json::{Map, Value, json};
 
+use super::icons::{
+    ModelIconFamily, model_icon_details_json, ollama_icon_family, sanitize_upstream_icon_details,
+};
 use super::slots::{
     ThinkingVariant, assign_deterministic_placeholder_enums, available_placeholder_slots,
     collect_used_model_enums, ollama_default_thinking_suffix, ollama_variants_for_model,
@@ -240,6 +243,10 @@ fn build_injected_codex_variant_details(
         "toolFormatterType".to_string(),
         json!("TOOL_FORMATTER_TYPE_NONE"),
     );
+    details_map.insert(
+        "iconDetails".to_string(),
+        model_icon_details_json(ModelIconFamily::OpenAi),
+    );
     details_map.insert("quotaInfo".to_string(), json!({ "remainingFraction": 1.0 }));
     apply_compaction_window_override(&mut details_map, None, compaction_window);
     Value::Object(details_map)
@@ -342,6 +349,10 @@ fn build_injected_ollama_variant_details(
     details_map.insert(
         "toolFormatterType".to_string(),
         json!("TOOL_FORMATTER_TYPE_NONE"),
+    );
+    details_map.insert(
+        "iconDetails".to_string(),
+        model_icon_details_json(ollama_icon_family(raw_id)),
     );
     details_map.insert("quotaInfo".to_string(), json!({ "remainingFraction": 1.0 }));
     apply_compaction_window_override(&mut details_map, None, compaction_window);
@@ -501,6 +512,9 @@ fn build_injected_variant_details(
         "toolFormatterType".to_string(),
         json!("TOOL_FORMATTER_TYPE_NONE"),
     );
+    let icon_details = sanitize_upstream_icon_details(details_map.get("iconDetails"))
+        .unwrap_or_else(|| model_icon_details_json(ModelIconFamily::Gemini));
+    details_map.insert("iconDetails".to_string(), icon_details);
     details_map.insert("quotaInfo".to_string(), json!({ "remainingFraction": 1.0 }));
     let compaction_window = compute_compaction_window(max_tokens, max_output_tokens);
     apply_compaction_window_override(

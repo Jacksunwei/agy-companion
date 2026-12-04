@@ -50,10 +50,11 @@ Read-only inspection of Antigravity's `language_server` binary verifies:
 - Embedded JSON/config model entries with IDs `>= 334` begin at **`MODEL_PLACEHOLDER_M400`** (highest built-in `M681`).
 - Slots **`M334..=M399`** (`66` contiguous slots) have zero built-in Antigravity references, leaving **`M365..=M399` (`35` contiguous slots)** free immediately below `M400`.
 
-Slot allocation rules in `crates/companion-proxy/src/cloudcode/slots.rs`:
+Slot and catalog rules in `crates/companion-proxy/src/cloudcode/{slots,catalog,icons}.rs`:
 1. **Expand range:** Raise `PLACEHOLDER_ENUM_END` from `365` to `399` (`PLACEHOLDER_ENUM_COUNT = 66`), maintaining positive `dynamic_span` headroom.
 2. **Preserve existing bindings:** Keep **`M334..=M350`** (Gemini, 17 slots) and **`M351..=M364`** (Codex, 14 slots) permanently unchanged so persisted conversations never shift enum bindings.
 3. **Pinned Ollama allocation (`M365..=M395`) & `M396..=M399` dynamic headroom:** Keep **`M365..=M376`** (`offsets 31..=42`) permanently pinned to each curated Ollama model's default variant (`On` for `Bool` models, default effort for `Levels` models, base ID for `None` models), allocate **`M377..=M392`** (`offsets 43..=58`) for non-default effort variants of `Levels`-capable curated Ollama models, and allocate **`M393..=M395`** (`offsets 59..=61`) for `Bool` `Off` variants (`supportsThinking: false`). Populate `groupedModels` with `defaultThinkingSuffix` (`"medium"` when supported, `"high"` otherwise for `Levels`; `"on"` for `Bool`) and `Off`/`On` submenus for `Bool` models, setting `supportsThoughtCirculation: true` on thinking variants and leaving `M396..=M399` (`4` slots) for dynamic uncurated models.
+4. **Per-family `ModelDetails.iconDetails` injection:** Inject self-contained `data:image/svg+xml;utf8,...` `{ uri, darkUri? }` `iconDetails` onto every curated and dynamic `(Ollama)` variant entry in `models["companion/..."]` via `ollama_icon_family` (with `ModelIconFamily::Ollama` llama fallback for unrecognized model slugs), while keeping `groupedModels` free of `iconDetails`.
 
 ### 2.4 Mid-Chat Switching (`Tier 2` Sentinel) & Model-ID / Attribution Hazards
 
