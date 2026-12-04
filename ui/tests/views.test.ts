@@ -2128,6 +2128,44 @@ describe("buildUsageView filters, states & breakdowns", () => {
       assert.ok(emptyHost.textContent.includes("No usage recorded yet"));
       assert.ok(emptyHost.textContent.includes(phrase));
     }
+
+    // Populated cold-miss: keep previous summary cards visible while usageLoading is true
+    const keptHost = env.document.createElement("div");
+    keptHost.append(
+      buildUsageView(
+        makeState({ usageRange: "30d", usageLoading: true, usageSummary: loadUsage7d() }),
+        actions,
+      ) as unknown as FakeElement,
+    );
+    assert.equal(keptHost.textContent.includes("Loading usage history"), false);
+    assert.ok(keptHost.querySelector(".hero-val")?.textContent.startsWith("\u2248 $"));
+    assert.equal(
+      keptHost.querySelector('button[data-usage-ctrl="range:30d"]')?.getAttribute("aria-pressed"),
+      "true",
+    );
+
+    // Guardrail 2: empty summary kept from 1d while switching to 30d must describe "today", not "in the last 30 days"
+    const empty1d = {
+      ...loadUsage7d(),
+      range: "1d" as const,
+      totals: {
+        label: "",
+        requests: 0,
+        input_tokens: 0,
+        cached_tokens: 0,
+        output_tokens: 0,
+        reasoning_tokens: 0,
+      },
+    };
+    const emptyKeptHost = env.document.createElement("div");
+    emptyKeptHost.append(
+      buildUsageView(
+        makeState({ usageRange: "30d", usageLoading: true, usageSummary: empty1d }),
+        actions,
+      ) as unknown as FakeElement,
+    );
+    assert.ok(emptyKeptHost.textContent.includes("No requests logged today."));
+    assert.equal(emptyKeptHost.textContent.includes("in the last 30 days"), false);
   });
 
   it("renders populated $ vs Tokens hero, 7 daily bars, and Model vs Provider breakdown", () => {

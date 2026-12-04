@@ -1,0 +1,641 @@
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { registerHooks } from "node:module";
+import { test, type TestContext } from "node:test";
+import { setImmediate } from "node:timers/promises";
+import { FakeEvent, installFakeDom, type FakeElement } from "./fake_dom.ts";
+
+const baseSnapshot = JSON.parse(
+  readFileSync(new URL("./fixtures/settings_snapshot_active.json", import.meta.url), "utf8"),
+);
+const baseUsage7d = JSON.parse(
+  readFileSync(new URL("./fixtures/usage_summary_7d.json", import.meta.url), "utf8"),
+);
+
+type UsageRange = "1d" | "7d" | "30d";
+
+function makeUsagePayload(range: UsageRange, requests: number, inputTokens = requests * 1000) {
+  return {
+    ...structuredClone(baseUsage7d),
+    range,
+    totals: {
+      label: "",
+      requests,
+      input_tokens: inputTokens,
+      cached_tokens: Math.floor(inputTokens / 2),
+      output_tokens: requests * 200,
+      reasoning_tokens: requests * 40,
+    },
+  };
+}
+
+interface Deferred<T> {
+  promise: Promise<T>;
+  resolve: (value: T) => void;
+  reject: (err: unknown) => void;
+}
+
+function deferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  let reject!: (err: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+interface QueuedUsageRequest {
+  range: UsageRange;
+  deferred: Deferred<Response>;
+}
+
+async function mountUsageApp(
+  t: TestContext,
+  opts: {
+    autoResolveUsage?: (range: UsageRange) => Response | Promise<Response>;
+    getSettingsResponse?: () => Response | Promise<Response>;
+    initialNowMs?: number;
+  } = {},
+) {
+  let nowMs = opts.initialNowMs ?? Date.UTC(2026, 4, 15, 12, 0, 0);
+  t.mock.method(Date, "now", () => nowMs);
+
+  const env = installFakeDom();
+  t.after(env.teardown);
+
+  const origSetTimeout = env.window.setTimeout;
+  const origClearTimeout = env.window.clearTimeout;
+  const trackedTimers = new Map<number, { id: number; fn: () => void; delay: number }>();
+  env.window.setTimeout = (fn: () => void, delay = 0): number => {
+    const id = origSetTimeout(() => {
+      trackedTimers.delete(id);
+      fn();
+    }, delay);
+    trackedTimers.set(id, { id, fn, delay });
+    return id;
+  };
+  env.window.clearTimeout = (id: number): void => {
+    trackedTimers.delete(id);
+    origClearTimeout(id);
+  };
+
+  const hostEvents = env.document.createElement("div");
+  Object.assign(env.window, {
+    location: new URL("https://example.test/?token=fake-sidecar-token"),
+    addEventListener: hostEvents.addEventListener.bind(hostEvents),
+  });
+
+  const root = env.document.createElement("div");
+  root.id = "app";
+  env.document.body.append(root);
+
+  const usageRequests: QueuedUsageRequest[] = [];
+  const usageCalls: UsageRange[] = [];
+  let settingsCalls = 0;
+
+  t.mock.method(globalThis, "fetch", async (path: string, init?: RequestInit) => {
+    if (path === "/_api/get_settings") {
+      settingsCalls += 1;
+      if (opts.getSettingsResponse) {
+        return opts.getSettingsResponse();
+      }
+      return Response.json(structuredClone(baseSnapshot));
+    }
+    if (path === "/_api/get_usage") {
+      const body = JSON.parse(String(init?.body ?? "{}")) as { range: UsageRange };
+      usageCalls.push(body.range);
+      if (opts.autoResolveUsage) {
+        return opts.autoResolveUsage(body.range);
+      }
+      const d = deferred<Response>();
+      usageRequests.push({ range: body.range, deferred: d });
+      return d.promise;
+    }
+    throw new Error(`Unexpected fetch path in usage_swr.test.ts: ${path}`);
+  });
+
+  const mainUrl = new URL("../src/main.ts", import.meta.url);
+  mainUrl.searchParams.set("case", t.name);
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (context.parentURL === mainUrl.href && specifier === "./style.css") {
+        return { url: "data:text/javascript,", shortCircuit: true };
+      }
+      return nextResolve(specifier, context);
+    },
+  });
+  try {
+    await import(mainUrl.href);
+  } finally {
+    hooks.deregister();
+  }
+  await setImmediate();
+  await setImmediate();
+
+  const usagePanel = root.querySelector("#panel-usage")!;
+  let usageRenders = 0;
+  const origReplaceChildren = usagePanel.replaceChildren.bind(usagePanel);
+  usagePanel.replaceChildren = (...items) => {
+    usageRenders += 1;
+    origReplaceChildren(...items);
+  };
+
+  return {
+    env,
+    root,
+    usagePanel,
+    hostEvents,
+    usageRequests,
+    usageCalls,
+    getSettingsCalls: () => settingsCalls,
+    getUsageRenders: () => usageRenders,
+    resetUsageRenders: () => {
+      usageRenders = 0;
+    },
+    advanceNow: (deltaMs: number) => {
+      nowMs += deltaMs;
+    },
+    pendingDelays: () => [...trackedTimers.values()].map((entry) => entry.delay),
+    flushTimersByDelay: (targetDelay: number): number => {
+      const matching = [...trackedTimers.values()].filter((entry) => entry.delay === targetDelay);
+      for (const entry of matching) {
+        trackedTimers.delete(entry.id);
+        origClearTimeout(entry.id);
+        entry.fn();
+      }
+      return matching.length;
+    },
+    resolveNextUsage: async (range: UsageRange, response: Response) => {
+      const idx = usageRequests.findIndex((r) => r.range === range);
+      assert.notEqual(idx, -1, `Expected pending get_usage for ${range}`);
+      const [req] = usageRequests.splice(idx, 1);
+      req.deferred.resolve(response);
+      await setImmediate();
+      await setImmediate();
+    },
+  };
+}
+
+function rangeBtn(usagePanel: FakeElement, range: UsageRange): FakeElement {
+  const btn = usagePanel.querySelector(`button[data-usage-ctrl="range:${range}"]`);
+  assert.ok(btn, `Expected range button ${range}`);
+  return btn;
+}
+
+test("warm cache hit swaps synchronously in 0ms without flash and keeps cached data if silent revalidation fails", async (t) => {
+  const app = await mountUsageApp(t);
+
+  // Open Usage tab (initial 7d load)
+  app.root.querySelector("#tab-usage")!.click();
+  assert.equal(app.usagePanel.textContent.includes("Loading usage history"), true);
+  await app.resolveNextUsage("7d", Response.json(makeUsagePayload("7d", 3, 3500)));
+  assert.ok(app.usagePanel.textContent.includes("3 calls"));
+
+  // Switch to 1d (cold miss -> resolves)
+  rangeBtn(app.usagePanel, "1d").click();
+  await app.resolveNextUsage("1d", Response.json(makeUsagePayload("1d", 1, 1000)));
+  assert.ok(app.usagePanel.textContent.includes("1 call"));
+
+  // Switch back to 7d (warm cache hit!)
+  app.resetUsageRenders();
+  rangeBtn(app.usagePanel, "7d").click();
+
+  // Synchronous 0ms swap with single render and no 150ms dim timer
+  assert.equal(app.getUsageRenders(), 1);
+  assert.equal(rangeBtn(app.usagePanel, "7d").getAttribute("aria-pressed"), "true");
+  assert.ok(app.usagePanel.textContent.includes("3 calls"));
+  assert.equal(app.usagePanel.textContent.includes("Loading usage history"), false);
+  assert.equal(app.pendingDelays().includes(150), false);
+  assert.equal(app.usagePanel.classList.contains("is-refreshing"), false);
+
+  // Silent background revalidation fires and fails -> cached 7d data stays intact, no error card
+  await app.resolveNextUsage("7d", new Response("boom", { status: 500 }));
+  assert.ok(app.usagePanel.textContent.includes("3 calls"));
+  assert.equal(app.usagePanel.textContent.includes("Unable to load usage history"), false);
+});
+
+test("cold miss keeps previous summary with single render, skips dim <150ms, and dims/clears >=150ms without DOM rebuild", async (t) => {
+  const app = await mountUsageApp(t);
+
+  app.root.querySelector("#tab-usage")!.click();
+  await app.resolveNextUsage("7d", Response.json(makeUsagePayload("7d", 3, 3500)));
+
+  // Cold miss 7d -> 1d completing < 150ms
+  app.resetUsageRenders();
+  rangeBtn(app.usagePanel, "1d").click();
+  assert.equal(app.getUsageRenders(), 1, "cold miss must render once, not double-render");
+  assert.equal(rangeBtn(app.usagePanel, "1d").getAttribute("aria-pressed"), "true");
+  assert.equal(app.usagePanel.textContent.includes("Loading usage history"), false);
+  assert.ok(app.usagePanel.textContent.includes("3 calls"), "previous summary remains visible");
+  assert.equal(app.pendingDelays().includes(150), true);
+
+  await app.resolveNextUsage("1d", Response.json(makeUsagePayload("1d", 1, 1000)));
+  assert.equal(app.flushTimersByDelay(150), 0, "150ms dim timer must be cancelled on fast completion");
+  assert.equal(app.usagePanel.classList.contains("is-refreshing"), false);
+  assert.equal(app.usagePanel.getAttribute("aria-busy"), null);
+  assert.ok(app.usagePanel.textContent.includes("1 call"));
+
+  // Cold miss 1d -> 30d taking >= 150ms
+  app.resetUsageRenders();
+  rangeBtn(app.usagePanel, "30d").click();
+  assert.equal(app.getUsageRenders(), 1);
+  const heroBeforeDim = app.usagePanel.querySelector(".hero-val");
+  assert.ok(heroBeforeDim);
+
+  // Fire 150ms dim timer -> sets .is-refreshing and aria-busy="true" WITHOUT replaceChildren()
+  assert.equal(app.flushTimersByDelay(150), 1);
+  assert.equal(app.getUsageRenders(), 1, "dimming at 150ms must not rebuild usage DOM");
+  assert.equal(app.usagePanel.querySelector(".hero-val"), heroBeforeDim);
+  assert.equal(app.usagePanel.classList.contains("is-refreshing"), true);
+  assert.equal(app.usagePanel.getAttribute("aria-busy"), "true");
+
+  // Resolve 30d -> clears .is-refreshing & aria-busy and renders 30d
+  await app.resolveNextUsage("30d", Response.json(makeUsagePayload("30d", 8, 9000)));
+  assert.equal(app.usagePanel.classList.contains("is-refreshing"), false);
+  assert.equal(app.usagePanel.getAttribute("aria-busy"), null);
+  assert.ok(app.usagePanel.textContent.includes("8 calls"));
+});
+
+test("cold-miss error clears stale previous-range summary and allows active-pill retry", async (t) => {
+  const app = await mountUsageApp(t);
+
+  app.root.querySelector("#tab-usage")!.click();
+  await app.resolveNextUsage("7d", Response.json(makeUsagePayload("7d", 3, 3500)));
+
+  // Cold miss 7d -> 30d fails
+  rangeBtn(app.usagePanel, "30d").click();
+  assert.equal(app.flushTimersByDelay(150), 1);
+  await app.resolveNextUsage("30d", new Response("db locked", { status: 500 }));
+
+  assert.equal(app.usagePanel.classList.contains("is-refreshing"), false);
+  assert.equal(app.usagePanel.textContent.includes("3 calls"), false, "stale 7d data must be cleared");
+  assert.ok(app.usagePanel.textContent.includes("Unable to load usage history"));
+
+  // Clicking active 30d pill retries when usageError && !usageLoading
+  rangeBtn(app.usagePanel, "30d").click();
+  assert.equal(app.usagePanel.textContent.includes("Loading usage history"), true);
+  await app.resolveNextUsage("30d", Response.json(makeUsagePayload("30d", 8, 9000)));
+  assert.ok(app.usagePanel.textContent.includes("8 calls"));
+});
+
+test("invalidates sibling cache on active totals change, snapshot request delta, and companion-refresh", async (t) => {
+  const snapshotCopy = structuredClone(baseSnapshot);
+  const app = await mountUsageApp(t, {
+    getSettingsResponse: () => Response.json(structuredClone(snapshotCopy)),
+  });
+
+  // Populate 7d and 1d in cache
+  app.root.querySelector("#tab-usage")!.click();
+  await app.resolveNextUsage("7d", Response.json(makeUsagePayload("7d", 3, 3500)));
+  rangeBtn(app.usagePanel, "1d").click();
+  await app.resolveNextUsage("1d", Response.json(makeUsagePayload("1d", 1, 1000)));
+
+  // 1) Switch to 7d (warm hit), silent revalidation returns changed totals -> invalidates 1d sibling
+  rangeBtn(app.usagePanel, "7d").click();
+  await app.resolveNextUsage("7d", Response.json(makeUsagePayload("7d", 4, 4500)));
+  assert.ok(app.usagePanel.textContent.includes("4 calls"));
+
+  // Switching to 1d must now be a cold miss (because 1d was invalidated)
+  rangeBtn(app.usagePanel, "1d").click();
+  assert.equal(app.pendingDelays().includes(150), true, "1d should be cold miss after sibling invalidation");
+  await app.resolveNextUsage("1d", Response.json(makeUsagePayload("1d", 2, 2000)));
+
+  // 2) Snapshot poll sees stats.usage.requests increment -> invalidates cache
+  snapshotCopy.stats.usage.requests += 1;
+  app.flushTimersByDelay(10_000);
+  await setImmediate();
+  await setImmediate();
+  // Active 1d silent refresh starts from refreshSettings
+  await app.resolveNextUsage("1d", Response.json(makeUsagePayload("1d", 3, 3000)));
+
+  // 7d was invalidated by applySnapshot -> clicking 7d is a cold miss
+  rangeBtn(app.usagePanel, "7d").click();
+  assert.equal(app.pendingDelays().includes(150), true, "7d should be cold miss after snapshot delta");
+  await app.resolveNextUsage("7d", Response.json(makeUsagePayload("7d", 5, 5500)));
+
+  // 3) companion-refresh message invalidates cache
+  app.hostEvents.dispatchEvent(
+    Object.assign(new FakeEvent("message"), { data: { type: "companion-refresh" } }),
+  );
+  await setImmediate();
+  await setImmediate();
+  await app.resolveNextUsage("7d", Response.json(makeUsagePayload("7d", 5, 5500)));
+
+  // 1d was invalidated by companion-refresh -> cold miss
+  rangeBtn(app.usagePanel, "1d").click();
+  assert.equal(app.pendingDelays().includes(150), true, "1d should be cold miss after companion-refresh");
+  await app.resolveNextUsage("1d", Response.json(makeUsagePayload("1d", 3, 3000)));
+});
+
+test("Guardrail 5: poll skips while usageLoading, minCacheEpoch/rangeEpoch prevent stale cache writes, and dim timer cancels on hit/tab/401/pagehide", async (t) => {
+  const snapshotCopy = structuredClone(baseSnapshot);
+  let force401Settings = false;
+  const app = await mountUsageApp(t, {
+    getSettingsResponse: () => {
+      if (force401Settings) {
+        return new Response("unauthorized", { status: 401 });
+      }
+      return Response.json(structuredClone(snapshotCopy));
+    },
+  });
+
+  app.root.querySelector("#tab-usage")!.click();
+  await app.resolveNextUsage("7d", Response.json(makeUsagePayload("7d", 3, 3500)));
+
+  // Start cold miss to 30d
+  rangeBtn(app.usagePanel, "30d").click();
+  assert.equal(app.usageRequests.filter((r) => r.range === "30d").length, 1);
+
+  // 10s poll fires while usageLoading is true -> applySnapshot sees request delta (bumps minCacheEpoch),
+  // AND refreshSettings MUST NOT start a duplicate loadUsage call while usageLoading is true.
+  snapshotCopy.stats.usage.requests += 1;
+  const callsBeforePoll = app.usageCalls.length;
+  app.flushTimersByDelay(10_000);
+  await setImmediate();
+  await setImmediate();
+  assert.equal(app.usageCalls.length, callsBeforePoll, "refreshSettings must skip loadUsage while usageLoading is true");
+
+  // In-flight 30d cold miss resolves -> clears usageLoading, does NOT write stale data into usageCache due to minCacheEpoch
+  await app.resolveNextUsage("30d", Response.json(makeUsagePayload("30d", 8, 9000)));
+  // Switching to 1d and back to 30d proves 30d was NOT cached from the stale pre-invalidation fetch
+  rangeBtn(app.usagePanel, "1d").click();
+  await app.resolveNextUsage("1d", Response.json(makeUsagePayload("1d", 1, 1000)));
+  rangeBtn(app.usagePanel, "30d").click();
+  assert.equal(app.pendingDelays().includes(150), true, "30d must remain uncached due to minCacheEpoch");
+
+  // Warm hit cancels pending 150ms dim timer from 30d cold miss
+  rangeBtn(app.usagePanel, "1d").click();
+  assert.equal(app.flushTimersByDelay(150), 0, "warm hit must cancel pending 150ms dim timer");
+  assert.equal(app.usagePanel.classList.contains("is-refreshing"), false);
+  await app.resolveNextUsage("1d", Response.json(makeUsagePayload("1d", 1, 1000)));
+
+  // Out-of-order same-range requests: rangeEpoch prevents stale earlier 30d from overwriting fresher 30d
+  app.advanceNow(70_000);
+  rangeBtn(app.usagePanel, "30d").click(); // starts 30d #2 (stale-to-be)
+  rangeBtn(app.usagePanel, "1d").click(); // cold miss after TTL
+  await app.resolveNextUsage("1d", Response.json(makeUsagePayload("1d", 1, 1000)));
+  rangeBtn(app.usagePanel, "30d").click(); // starts 30d #3 (fresher)
+  assert.equal(app.usageRequests.filter((r) => r.range === "30d").length, 3);
+  // Resolve #1 (stale pre-invalidation), then #3 (fresher), then #2 (stale-to-be, out of order)
+  await app.resolveNextUsage("30d", Response.json(makeUsagePayload("30d", 77, 77000)));
+  assert.equal(app.usageRequests.filter((r) => r.range === "30d").length, 2);
+  // Resolve #2 (older rangeEpoch) vs #3 (newest rangeEpoch): resolve newest (#3) first by taking index 1
+  const pending30d = app.usageRequests.filter((r) => r.range === "30d");
+  const req2 = pending30d[0];
+  const req3 = pending30d[1];
+  app.usageRequests.splice(app.usageRequests.indexOf(req3), 1);
+  req3.deferred.resolve(Response.json(makeUsagePayload("30d", 8, 9000)));
+  await setImmediate();
+  await setImmediate();
+  assert.ok(app.usagePanel.textContent.includes("8 calls"));
+  app.usageRequests.splice(app.usageRequests.indexOf(req2), 1);
+  req2.deferred.resolve(Response.json(makeUsagePayload("30d", 99, 99000)));
+  await setImmediate();
+  await setImmediate();
+  assert.ok(app.usagePanel.textContent.includes("8 calls"), "stale out-of-order 30d must not clobber UI");
+  // Re-click 1d then 30d (warm hit) to confirm usageCache['30d'] still holds 8 calls, not 99 calls
+  rangeBtn(app.usagePanel, "1d").click();
+  await app.resolveNextUsage("1d", Response.json(makeUsagePayload("1d", 1, 1000)));
+  rangeBtn(app.usagePanel, "30d").click();
+  assert.ok(app.usagePanel.textContent.includes("8 calls"), "usageRangeEpochs must block out-of-order cache overwrite");
+  await app.resolveNextUsage("30d", Response.json(makeUsagePayload("30d", 8, 9000)));
+
+  // Tab switch away from usage cancels 150ms dim timer & clears .is-refreshing
+  app.advanceNow(70_000);
+  rangeBtn(app.usagePanel, "30d").click(); // same active pill -> no-op, click 1d for cold miss
+  rangeBtn(app.usagePanel, "1d").click();
+  assert.equal(app.flushTimersByDelay(150), 1);
+  assert.equal(app.usagePanel.classList.contains("is-refreshing"), true);
+  app.root.querySelector("#tab-settings")!.click();
+  assert.equal(app.usagePanel.classList.contains("is-refreshing"), false);
+  assert.equal(app.usagePanel.getAttribute("aria-busy"), null);
+  await app.resolveNextUsage("1d", Response.json(makeUsagePayload("1d", 1, 1000)));
+
+  // Switch back to usage, invalidate via companion-refresh so next switch is cold miss
+  app.hostEvents.dispatchEvent(
+    Object.assign(new FakeEvent("message"), { data: { type: "companion-refresh" } }),
+  );
+  await setImmediate();
+  await setImmediate();
+  app.root.querySelector("#tab-usage")!.click();
+  await app.resolveNextUsage("1d", Response.json(makeUsagePayload("1d", 1, 1000)));
+
+  // 401 session expiration cancels 150ms dim timer
+  rangeBtn(app.usagePanel, "30d").click();
+  assert.equal(app.flushTimersByDelay(150), 1);
+  assert.equal(app.usagePanel.classList.contains("is-refreshing"), true);
+  force401Settings = true;
+  app.flushTimersByDelay(10_000);
+  await setImmediate();
+  await setImmediate();
+  assert.equal(app.usagePanel.classList.contains("is-refreshing"), false);
+  assert.equal(app.usagePanel.getAttribute("aria-busy"), null);
+  await app.resolveNextUsage("30d", Response.json(makeUsagePayload("30d", 8, 9000)));
+});
+
+test("Guardrail 5: pagehide cancels pending 150ms dim timer and clears active refreshing state", async (t) => {
+  const app = await mountUsageApp(t);
+  app.root.querySelector("#tab-usage")!.click();
+  await app.resolveNextUsage("7d", Response.json(makeUsagePayload("7d", 3, 3500)));
+
+  // Pending 150ms timer cancelled by pagehide
+  rangeBtn(app.usagePanel, "1d").click();
+  assert.equal(app.pendingDelays().includes(150), true);
+  app.hostEvents.dispatchEvent(Object.assign(new FakeEvent("pagehide"), { persisted: true }));
+  assert.equal(app.flushTimersByDelay(150), 0, "persisted pagehide must cancel pending 150ms dim timer");
+  await app.resolveNextUsage("1d", Response.json(makeUsagePayload("1d", 1, 1000)));
+
+  // Active .is-refreshing cleared and destroyed pagehide ignores late response
+  rangeBtn(app.usagePanel, "30d").click();
+  assert.equal(app.flushTimersByDelay(150), 1);
+  assert.equal(app.usagePanel.classList.contains("is-refreshing"), true);
+  assert.equal(app.usagePanel.getAttribute("aria-busy"), "true");
+  app.hostEvents.dispatchEvent(Object.assign(new FakeEvent("pagehide"), { persisted: false }));
+  assert.equal(app.usagePanel.classList.contains("is-refreshing"), false);
+  assert.equal(app.usagePanel.getAttribute("aria-busy"), null);
+  await app.resolveNextUsage("30d", Response.json(makeUsagePayload("30d", 8, 9000)));
+});
+
+test("Probe 2a-race: older slow 30d resolving after fresher 1d must not bypass monotonicity via completion timestamp", async (t) => {
+  const app = await mountUsageApp(t);
+
+  // 1. Initial 7d loads (requests: 3) at t = 0
+  app.root.querySelector("#tab-usage")!.click();
+  await app.resolveNextUsage("7d", Response.json(makeUsagePayload("7d", 3, 3500)));
+  assert.ok(app.usagePanel.textContent.includes("3 calls"));
+
+  // 2. t = 1000: click 30d (cold miss, slow query left pending)
+  app.advanceNow(1000);
+  rangeBtn(app.usagePanel, "30d").click();
+
+  // 3. t = 2000: click 1d (cold miss, no prevCached) -> resolves with requests: 10
+  app.advanceNow(1000);
+  rangeBtn(app.usagePanel, "1d").click();
+  await app.resolveNextUsage("1d", Response.json(makeUsagePayload("1d", 10, 10_000)));
+  assert.ok(app.usagePanel.textContent.includes("10 calls"));
+
+  // 4. t = 5000: older slow 30d resolves with stale requests: 3
+  app.advanceNow(3000);
+  await app.resolveNextUsage("30d", Response.json(makeUsagePayload("30d", 3, 3500)));
+  assert.ok(app.usagePanel.textContent.includes("10 calls"));
+
+  // 5. t = 6000: click 30d -> must NOT warm-hit stale 3 calls; must cold-miss instead
+  app.advanceNow(1000);
+  rangeBtn(app.usagePanel, "30d").click();
+  assert.equal(
+    app.usagePanel.textContent.includes("3 calls"),
+    false,
+    "30d must not warm-hit stale 3 calls when fresher 1d already cached 10 calls",
+  );
+  assert.equal(app.pendingDelays().includes(150), true, "30d should trigger a fresh cold miss");
+  assert.ok(app.usagePanel.textContent.includes("10 calls"));
+
+  await app.resolveNextUsage("30d", Response.json(makeUsagePayload("30d", 12, 12_000)));
+  assert.ok(app.usagePanel.textContent.includes("12 calls"));
+});
+
+test("Probe 2a-race same-millisecond tie-breaking: 30d dispatched before 1d at same Date.now() resolves after 1d with stale totals", async (t) => {
+  const app = await mountUsageApp(t);
+
+  app.root.querySelector("#tab-usage")!.click();
+  await app.resolveNextUsage("7d", Response.json(makeUsagePayload("7d", 3, 3500)));
+
+  // Both 30d and 1d dispatched at exact same Date.now() (t = 1000)
+  app.advanceNow(1000);
+  rangeBtn(app.usagePanel, "30d").click();
+  rangeBtn(app.usagePanel, "1d").click();
+
+  // 1d resolves with 10 calls, then older 30d resolves at t = 4000 with stale 3 calls
+  await app.resolveNextUsage("1d", Response.json(makeUsagePayload("1d", 10, 10_000)));
+  app.advanceNow(3000);
+  await app.resolveNextUsage("30d", Response.json(makeUsagePayload("30d", 3, 3500)));
+
+  // Clicking 30d must cold-miss instead of serving stale 3 calls
+  app.advanceNow(1000);
+  rangeBtn(app.usagePanel, "30d").click();
+  assert.equal(app.usagePanel.textContent.includes("3 calls"), false);
+  assert.equal(app.pendingDelays().includes(150), true);
+  await app.resolveNextUsage("30d", Response.json(makeUsagePayload("30d", 12, 12_000)));
+  assert.ok(app.usagePanel.textContent.includes("12 calls"));
+});
+
+test("in-flight loadUsage spanning UTC midnight stores dispatch utcDate and does not serve stale pre-midnight data on next switch", async (t) => {
+  const app = await mountUsageApp(t, {
+    initialNowMs: Date.UTC(2026, 4, 15, 23, 59, 58),
+  });
+
+  // Dispatch 7d before UTC midnight (2026-05-15)
+  app.root.querySelector("#tab-usage")!.click();
+  // Response arrives after UTC midnight (2026-05-16)
+  app.advanceNow(5_000);
+  await app.resolveNextUsage("7d", Response.json(makeUsagePayload("7d", 3, 3500)));
+
+  // Switch to 1d on 2026-05-16 and back to 7d -> 7d must cold-miss because its request started on 2026-05-15
+  rangeBtn(app.usagePanel, "1d").click();
+  await app.resolveNextUsage("1d", Response.json(makeUsagePayload("1d", 1, 1000)));
+  rangeBtn(app.usagePanel, "7d").click();
+  assert.equal(app.pendingDelays().includes(150), true);
+  await app.resolveNextUsage("7d", Response.json(makeUsagePayload("7d", 1, 1000)));
+});
+
+test("Probe B2-variant1: silent 30d delta must not wipe fresher 1d cache entry", async (t) => {
+  const app = await mountUsageApp(t);
+
+  app.root.querySelector("#tab-usage")!.click();
+  await app.resolveNextUsage("7d", Response.json(makeUsagePayload("7d", 3, 3500)));
+
+  rangeBtn(app.usagePanel, "30d").click();
+  await app.resolveNextUsage("30d", Response.json(makeUsagePayload("30d", 3, 3500)));
+  assert.ok(app.usagePanel.textContent.includes("3 calls"));
+
+  // Switch Monitor -> Usage to trigger silent 30d revalidation
+  app.root.querySelector("#tab-monitor")!.click();
+  app.root.querySelector("#tab-usage")!.click();
+
+  // While silent 30d is in flight, user clicks uncached 1d and observes 10 calls
+  rangeBtn(app.usagePanel, "1d").click();
+  await app.resolveNextUsage("1d", Response.json(makeUsagePayload("1d", 10, 10_000)));
+  assert.ok(app.usagePanel.textContent.includes("10 calls"));
+
+  // Slow silent 30d resolves with 4 calls (!== prevCached 3 calls)
+  await app.resolveNextUsage("30d", Response.json(makeUsagePayload("30d", 4, 4000)));
+  assert.ok(app.usagePanel.textContent.includes("10 calls"));
+
+  // Clicking 30d must cold-miss rather than warm-hitting stale 4 calls
+  rangeBtn(app.usagePanel, "30d").click();
+  assert.equal(
+    app.usagePanel.textContent.includes("4 calls"),
+    false,
+    "30d must not warm-hit stale 4 calls after fresher 1d cached 10 calls",
+  );
+  assert.equal(app.pendingDelays().includes(150), true);
+  await app.resolveNextUsage("30d", Response.json(makeUsagePayload("30d", 12, 12_000)));
+  assert.ok(app.usagePanel.textContent.includes("12 calls"));
+});
+
+test("Probe B2-variant2: expired 30d prevCached delta must not wipe fresher 1d cache entry", async (t) => {
+  const app = await mountUsageApp(t);
+
+  app.root.querySelector("#tab-usage")!.click();
+  await app.resolveNextUsage("7d", Response.json(makeUsagePayload("7d", 3, 3500)));
+  rangeBtn(app.usagePanel, "30d").click();
+  await app.resolveNextUsage("30d", Response.json(makeUsagePayload("30d", 3, 3500)));
+
+  // Expire cache (> 60_000ms) so 30d remains only as expired prevCached, reload 7d
+  app.advanceNow(65_000);
+  rangeBtn(app.usagePanel, "7d").click();
+  await app.resolveNextUsage("7d", Response.json(makeUsagePayload("7d", 3, 3500)));
+
+  // Cold-miss expired 30d, then cold-miss uncached 1d (resolves 10 calls)
+  rangeBtn(app.usagePanel, "30d").click();
+  rangeBtn(app.usagePanel, "1d").click();
+  await app.resolveNextUsage("1d", Response.json(makeUsagePayload("1d", 10, 10_000)));
+  assert.ok(app.usagePanel.textContent.includes("10 calls"));
+
+  // Slow 30d resolves with 4 calls (!== expired prevCached 3 calls)
+  await app.resolveNextUsage("30d", Response.json(makeUsagePayload("30d", 4, 4000)));
+
+  // Clicking 30d must cold-miss rather than warm-hitting stale 4 calls
+  rangeBtn(app.usagePanel, "30d").click();
+  assert.equal(
+    app.usagePanel.textContent.includes("4 calls"),
+    false,
+    "30d must not warm-hit stale 4 calls after expired prevCached delta",
+  );
+  assert.equal(app.pendingDelays().includes(150), true);
+  await app.resolveNextUsage("30d", Response.json(makeUsagePayload("30d", 12, 12_000)));
+  assert.ok(app.usagePanel.textContent.includes("12 calls"));
+});
+
+test("Probe B2-variant3: older 30d resolving first with delta must not block newer in-flight 1d from caching", async (t) => {
+  const app = await mountUsageApp(t);
+
+  app.root.querySelector("#tab-usage")!.click();
+  await app.resolveNextUsage("7d", Response.json(makeUsagePayload("7d", 3, 3500)));
+  rangeBtn(app.usagePanel, "30d").click();
+  await app.resolveNextUsage("30d", Response.json(makeUsagePayload("30d", 3, 3500)));
+
+  // Re-enter Usage tab -> silent 30d in flight, then click 1d while 30d is in flight
+  app.root.querySelector("#tab-monitor")!.click();
+  app.root.querySelector("#tab-usage")!.click();
+  rangeBtn(app.usagePanel, "1d").click();
+
+  // Older 30d resolves FIRST with 4 calls (!== prevCached 3 calls)
+  await app.resolveNextUsage("30d", Response.json(makeUsagePayload("30d", 4, 4000)));
+
+  // Newer 1d resolves SECOND with 10 calls -> must still be cached
+  await app.resolveNextUsage("1d", Response.json(makeUsagePayload("1d", 10, 10_000)));
+  assert.ok(app.usagePanel.textContent.includes("10 calls"));
+
+  // Clicking 30d must cold-miss rather than warm-hitting stale 4 calls
+  rangeBtn(app.usagePanel, "30d").click();
+  assert.equal(
+    app.usagePanel.textContent.includes("4 calls"),
+    false,
+    "30d must not warm-hit stale 4 calls when newer 1d resolved second with 10 calls",
+  );
+  assert.equal(app.pendingDelays().includes(150), true);
+  await app.resolveNextUsage("30d", Response.json(makeUsagePayload("30d", 12, 12_000)));
+  assert.ok(app.usagePanel.textContent.includes("12 calls"));
+});

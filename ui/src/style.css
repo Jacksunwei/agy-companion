@@ -712,6 +712,14 @@ input {
   min-width: 0;
 }
 
+.tab-panel > section.card {
+  transition: opacity 0.15s ease;
+}
+
+.tab-panel.is-refreshing > section.card {
+  opacity: 0.65;
+}
+
 @container companion (max-width: 400px) {
   .content-wrap {
     padding: 10px 10px 14px;
@@ -2796,6 +2804,7 @@ legend.field-lbl {
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .tab-panel > section.card,
   .icon-tab,
   .hdr-ver,
   .hdr-action-pill,

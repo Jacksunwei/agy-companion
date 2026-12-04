@@ -332,6 +332,15 @@ export interface UsageSummary {
   by_project_models: UsageProjectModelRow[];
 }
 
+export interface CachedUsageEntry {
+  summary: UsageSummary;
+  fetchedAtMs: number;
+  utcDate: string;
+  epoch?: number;
+}
+
+export type UsageCache = Partial<Record<UsageRange, CachedUsageEntry>>;
+
 export type ApiKeyPatch = "clear" | { set: string };
 
 export type TestConnectionProvider = "gemini" | "codex" | "ollama";

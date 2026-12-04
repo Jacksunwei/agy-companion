@@ -1,10 +1,14 @@
 import {
   CURATED_MODEL_CATALOG,
   type ActiveTab,
+  type CachedUsageEntry,
   type CatalogRefreshReminder,
   type CuratedModelInfo,
   type SettingsSnapshot,
   type SidecarConnectionStatus,
+  type UsageBucket,
+  type UsageCache,
+  type UsageRange,
 } from "./types.ts";
 
 export const HEALTHY_POLL_MS = 10_000;
@@ -14,7 +18,15 @@ export const CATALOG_POLL_INTERVAL_MS = 300_000;
 export const FEEDBACK_AUTO_DISMISS_MS = 4_000;
 export const TIMER_DRIFT_WAKE_THRESHOLD_MS = 30_000;
 export const SIDECAR_DISCONNECT_THRESHOLD = 3;
+export const USAGE_REFRESH_DIM_DELAY_MS = 150;
+export const USAGE_CACHE_TTL_MS = HEALTHY_POLL_MS * 6;
 const CATALOG_OVERDUE_GRACE_MS = 60_000;
+const USAGE_RANGE_ORDER: ReadonlyArray<UsageRange> = ["1d", "7d", "30d"];
+const USAGE_RANGE_RANK: Record<UsageRange, number> = {
+  "1d": 0,
+  "7d": 1,
+  "30d": 2,
+};
 
 export function detectTimerDriftWake(
   scheduledAtMs: number,
@@ -268,4 +280,104 @@ export function formatCatalogRefreshWaitHint(
     return "<1m";
   }
   return "up to ~5m";
+}
+
+export function utcDateKey(nowMs: number): string {
+  return new Date(nowMs).toISOString().slice(0, 10);
+}
+
+export function usageTotalsEqual(a: UsageBucket, b: UsageBucket): boolean {
+  return (
+    a.requests === b.requests &&
+    a.input_tokens === b.input_tokens &&
+    a.cached_tokens === b.cached_tokens &&
+    a.output_tokens === b.output_tokens &&
+    a.reasoning_tokens === b.reasoning_tokens
+  );
+}
+
+export function shouldInvalidateUsageOnSnapshot(
+  prev: SettingsSnapshot | null,
+  next: SettingsSnapshot,
+): boolean {
+  if (prev === null) return false;
+  const prevStatsRequests = prev.stats?.usage.requests ?? null;
+  const nextStatsRequests = next.stats?.usage.requests ?? null;
+  if (prevStatsRequests !== null && nextStatsRequests !== null) {
+    if (prevStatsRequests !== nextStatsRequests) {
+      return true;
+    }
+  } else if (prevStatsRequests === null && nextStatsRequests !== null && nextStatsRequests > 0) {
+    return true;
+  }
+
+  const prevSessionRequests = prev.session_usage?.totals.requests ?? 0;
+  const nextSessionRequests = next.session_usage?.totals.requests ?? 0;
+  return prevSessionRequests !== nextSessionRequests;
+}
+
+export function getValidCachedUsage(
+  cache: UsageCache,
+  range: UsageRange,
+  nowMs: number,
+): CachedUsageEntry | null {
+  const entry = cache[range];
+  if (!entry || entry.summary.range !== range) {
+    return null;
+  }
+  const todayUtc = utcDateKey(nowMs);
+  if (entry.utcDate !== todayUtc) {
+    return null;
+  }
+  const ageMs = nowMs - entry.fetchedAtMs;
+  if (!Number.isFinite(ageMs) || ageMs < 0 || ageMs > USAGE_CACHE_TTL_MS) {
+    return null;
+  }
+
+  const targetRank = USAGE_RANGE_RANK[range];
+  for (const otherRange of USAGE_RANGE_ORDER) {
+    if (USAGE_RANGE_RANK[otherRange] >= targetRank) continue;
+    const other = cache[otherRange];
+    if (!other || other.summary.range !== otherRange || other.utcDate !== todayUtc) {
+      continue;
+    }
+    const isOtherAtLeastAsFresh =
+      other.epoch !== undefined && entry.epoch !== undefined
+        ? other.epoch >= entry.epoch
+        : other.fetchedAtMs >= entry.fetchedAtMs;
+    if (!isOtherAtLeastAsFresh) {
+      continue;
+    }
+    const a = other.summary.totals;
+    const b = entry.summary.totals;
+    if (
+      a.requests > b.requests ||
+      a.input_tokens > b.input_tokens ||
+      a.cached_tokens > b.cached_tokens ||
+      a.output_tokens > b.output_tokens ||
+      a.reasoning_tokens > b.reasoning_tokens
+    ) {
+      return null;
+    }
+  }
+
+  return entry;
+}
+
+export function invalidateUsageCacheEntries(
+  cache: UsageCache,
+  keepRange?: UsageRange,
+  beforeEpoch?: number,
+): void {
+  for (const range of USAGE_RANGE_ORDER) {
+    if (range === keepRange) continue;
+    const entry = cache[range];
+    if (
+      beforeEpoch === undefined ||
+      entry?.epoch === undefined ||
+      entry.epoch < beforeEpoch
+    ) {
+      delete cache[range];
+    }
+  }
 }

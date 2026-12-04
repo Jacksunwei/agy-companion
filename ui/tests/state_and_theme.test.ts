@@ -11,18 +11,25 @@ import {
   SIDECAR_DISCONNECT_THRESHOLD,
   TIMER_DRIFT_WAKE_THRESHOLD_MS,
   UNHEALTHY_BACKOFF_MS,
+  USAGE_CACHE_TTL_MS,
+  USAGE_REFRESH_DIM_DELAY_MS,
   chooseInitialTab,
   createAutoDismissTimer,
   createCatalogRefreshReminder,
   detectTimerDriftWake,
   formatCatalogRefreshWaitHint,
+  getValidCachedUsage,
+  invalidateUsageCacheEntries,
   needsSettingsAttention,
   nextPollDelayMs,
   nextSidecarFailureState,
   nextTabForKey,
   reconcileCatalogRefreshReminder,
   shouldApplyRefresh,
+  shouldInvalidateUsageOnSnapshot,
   toggleEnabledModel,
+  usageTotalsEqual,
+  utcDateKey,
 } from "../src/state.ts";
 import {
   createThemeController,
@@ -35,6 +42,10 @@ import {
   CURATED_OLLAMA_MODEL_CATALOG,
   parseSettingsSnapshot,
   type SettingsSnapshot,
+  type UsageBucket,
+  type UsageCache,
+  type UsageRange,
+  type UsageSummary,
 } from "../src/types.ts";
 
 function loadSnapshot(name: string): SettingsSnapshot {
@@ -643,6 +654,209 @@ describe("ui/src/state.ts pure state helpers", () => {
   });
 });
 
+describe("usage SWR cache helpers & cross-range invalidation", () => {
+  function makeSummary(
+    range: UsageRange,
+    totals: Partial<UsageBucket> = {},
+  ): UsageSummary {
+    return {
+      range,
+      since_utc: "2026-05-15T00:00:00Z",
+      totals: {
+        label: "",
+        requests: totals.requests ?? 2,
+        input_tokens: totals.input_tokens ?? 1000,
+        cached_tokens: totals.cached_tokens ?? 500,
+        output_tokens: totals.output_tokens ?? 200,
+        reasoning_tokens: totals.reasoning_tokens ?? 40,
+      },
+      buckets: [],
+      by_model: [],
+      by_provider: [],
+      by_project: [],
+      by_project_models: [],
+    };
+  }
+
+  it("exposes 150ms dim delay, 60s TTL, and utcDateKey formatting", () => {
+    assert.equal(USAGE_REFRESH_DIM_DELAY_MS, 150);
+    assert.equal(USAGE_CACHE_TTL_MS, 60_000);
+    assert.equal(utcDateKey(Date.UTC(2026, 4, 15, 23, 59, 59)), "2026-05-15");
+    assert.equal(utcDateKey(Date.UTC(2026, 4, 16, 0, 0, 0)), "2026-05-16");
+  });
+
+  it("validates TTL, UTC date rollover, range matching, and 1d <= 7d <= 30d monotonicity", () => {
+    const t0 = Date.UTC(2026, 4, 15, 12, 0, 0);
+    const cache: UsageCache = {
+      "7d": {
+        summary: makeSummary("7d", { requests: 5, input_tokens: 2000, output_tokens: 400 }),
+        fetchedAtMs: t0,
+        utcDate: "2026-05-15",
+      },
+    };
+
+    // Valid within TTL (<= 60_000 ms) on same UTC date
+    assert.equal(getValidCachedUsage(cache, "7d", t0)?.summary.range, "7d");
+    assert.equal(getValidCachedUsage(cache, "7d", t0 + 60_000)?.summary.range, "7d");
+
+    // Expired beyond 60_000 ms
+    assert.equal(getValidCachedUsage(cache, "7d", t0 + 60_001), null);
+    // Negative clock skew
+    assert.equal(getValidCachedUsage(cache, "7d", t0 - 1), null);
+    // UTC date rollover even within 60_000 ms (23:59:50 -> 00:00:10)
+    const lateUtc = Date.UTC(2026, 4, 15, 23, 59, 50);
+    const nextUtc = Date.UTC(2026, 4, 16, 0, 0, 10);
+    const rolloverCache: UsageCache = {
+      "1d": {
+        summary: makeSummary("1d", { requests: 1 }),
+        fetchedAtMs: lateUtc,
+        utcDate: utcDateKey(lateUtc),
+      },
+    };
+    assert.equal(getValidCachedUsage(rolloverCache, "1d", nextUtc), null);
+
+    // Mismatched summary.range rejected
+    const badRangeCache: UsageCache = {
+      "30d": {
+        summary: makeSummary("7d"),
+        fetchedAtMs: t0,
+        utcDate: "2026-05-15",
+      },
+    };
+    assert.equal(getValidCachedUsage(badRangeCache, "30d", t0 + 1000), null);
+
+    // Monotonicity: fresher 1d > stale 7d invalidates 7d
+    const monoCache: UsageCache = {
+      "1d": {
+        summary: makeSummary("1d", { requests: 6, input_tokens: 2000, output_tokens: 400 }),
+        fetchedAtMs: t0 + 5_000,
+        utcDate: "2026-05-15",
+      },
+      "7d": {
+        summary: makeSummary("7d", { requests: 5, input_tokens: 2000, output_tokens: 400 }),
+        fetchedAtMs: t0,
+        utcDate: "2026-05-15",
+      },
+      "30d": {
+        summary: makeSummary("30d", { requests: 10, input_tokens: 5000, output_tokens: 900 }),
+        fetchedAtMs: t0,
+        utcDate: "2026-05-15",
+      },
+    };
+    assert.equal(getValidCachedUsage(monoCache, "7d", t0 + 6_000), null);
+    assert.equal(getValidCachedUsage(monoCache, "30d", t0 + 6_000)?.summary.range, "30d");
+
+    // Token-only contradiction (e.g. input_tokens or output_tokens larger in fresher narrower entry)
+    monoCache["1d"] = {
+      summary: makeSummary("1d", { requests: 5, input_tokens: 2500, output_tokens: 400 }),
+      fetchedAtMs: t0 + 5_000,
+      utcDate: "2026-05-15",
+    };
+    assert.equal(getValidCachedUsage(monoCache, "7d", t0 + 6_000), null);
+
+    // Older narrower entry does NOT invalidate fresher wider entry
+    monoCache["7d"] = {
+      summary: makeSummary("7d", { requests: 5, input_tokens: 2000, output_tokens: 400 }),
+      fetchedAtMs: t0 + 10_000,
+      utcDate: "2026-05-15",
+    };
+    assert.equal(getValidCachedUsage(monoCache, "7d", t0 + 11_000)?.summary.range, "7d");
+
+    // Epoch-based same-millisecond tie-breaking:
+    // 1d dispatched AFTER 30d (epoch 3 > 2) in the same ms invalidates stale 30d
+    const sameMsCache: UsageCache = {
+      "1d": {
+        summary: makeSummary("1d", { requests: 10, input_tokens: 5000, output_tokens: 900 }),
+        fetchedAtMs: t0,
+        utcDate: "2026-05-15",
+        epoch: 3,
+      },
+      "30d": {
+        summary: makeSummary("30d", { requests: 3, input_tokens: 1500, output_tokens: 300 }),
+        fetchedAtMs: t0,
+        utcDate: "2026-05-15",
+        epoch: 2,
+      },
+    };
+    assert.equal(getValidCachedUsage(sameMsCache, "30d", t0 + 1_000), null);
+
+    // 1d dispatched BEFORE 30d (epoch 2 < 3) in the same ms does NOT invalidate fresher 30d
+    sameMsCache["30d"] = {
+      summary: makeSummary("30d", { requests: 3, input_tokens: 1500, output_tokens: 300 }),
+      fetchedAtMs: t0,
+      utcDate: "2026-05-15",
+      epoch: 4,
+    };
+    assert.equal(getValidCachedUsage(sameMsCache, "30d", t0 + 1_000)?.summary.range, "30d");
+  });
+
+  it("compares usage totals and detects snapshot invalidation triggers cleanly", () => {
+    const baseTotals = makeSummary("7d").totals;
+    assert.equal(usageTotalsEqual(baseTotals, { ...baseTotals }), true);
+    assert.equal(usageTotalsEqual(baseTotals, { ...baseTotals, requests: 3 }), false);
+    assert.equal(usageTotalsEqual(baseTotals, { ...baseTotals, input_tokens: 1001 }), false);
+    assert.equal(usageTotalsEqual(baseTotals, { ...baseTotals, cached_tokens: 501 }), false);
+    assert.equal(usageTotalsEqual(baseTotals, { ...baseTotals, output_tokens: 201 }), false);
+    assert.equal(usageTotalsEqual(baseTotals, { ...baseTotals, reasoning_tokens: 41 }), false);
+
+    const snapA = loadSnapshot("settings_snapshot_active.json");
+    assert.equal(shouldInvalidateUsageOnSnapshot(null, snapA), false);
+    assert.equal(shouldInvalidateUsageOnSnapshot(snapA, structuredClone(snapA)), false);
+
+    const snapStatsDelta = structuredClone(snapA);
+    snapStatsDelta.stats!.usage.requests += 1;
+    assert.equal(shouldInvalidateUsageOnSnapshot(snapA, snapStatsDelta), true);
+
+    const snapSessionDelta = structuredClone(snapA);
+    snapSessionDelta.session_usage = {
+      totals: {
+        requests: 1,
+        prompt_tokens: 100,
+        cached_tokens: 0,
+        output_tokens: 20,
+        reasoning_tokens: 0,
+        cache_hit_ratio: 0,
+      },
+      by_model: [],
+    };
+    assert.equal(shouldInvalidateUsageOnSnapshot(snapA, snapSessionDelta), true);
+
+    const cache: UsageCache = {
+      "1d": { summary: makeSummary("1d"), fetchedAtMs: 100, utcDate: "2026-05-15" },
+      "7d": { summary: makeSummary("7d"), fetchedAtMs: 100, utcDate: "2026-05-15" },
+      "30d": { summary: makeSummary("30d"), fetchedAtMs: 100, utcDate: "2026-05-15" },
+    };
+    invalidateUsageCacheEntries(cache, "7d");
+    assert.equal(cache["1d"], undefined);
+    assert.ok(cache["7d"]);
+    assert.equal(cache["30d"], undefined);
+    invalidateUsageCacheEntries(cache);
+    assert.equal(cache["7d"], undefined);
+  });
+
+  it("invalidateUsageCacheEntries with beforeEpoch preserves fresher siblings and deletes older or epoch-less entries", () => {
+    const cache: UsageCache = {
+      "1d": { summary: makeSummary("1d"), fetchedAtMs: 100, utcDate: "2026-05-15", epoch: 4 },
+      "7d": { summary: makeSummary("7d"), fetchedAtMs: 100, utcDate: "2026-05-15", epoch: 2 },
+      "30d": { summary: makeSummary("30d"), fetchedAtMs: 100, utcDate: "2026-05-15", epoch: 3 },
+    };
+    invalidateUsageCacheEntries(cache, "30d", 3);
+    assert.ok(cache["1d"], "fresher sibling (epoch 4 >= 3) must be preserved");
+    assert.equal(cache["7d"], undefined, "older sibling (epoch 2 < 3) must be deleted");
+    assert.ok(cache["30d"], "keepRange must be preserved");
+
+    const mixedCache: UsageCache = {
+      "1d": { summary: makeSummary("1d"), fetchedAtMs: 100, utcDate: "2026-05-15" },
+      "7d": { summary: makeSummary("7d"), fetchedAtMs: 100, utcDate: "2026-05-15", epoch: 3 },
+      "30d": { summary: makeSummary("30d"), fetchedAtMs: 100, utcDate: "2026-05-15", epoch: 3 },
+    };
+    invalidateUsageCacheEntries(mixedCache, "30d", 3);
+    assert.equal(mixedCache["1d"], undefined, "epoch-less sibling must be deleted when beforeEpoch is set");
+    assert.ok(mixedCache["7d"], "sibling at boundary (epoch 3 >= 3) must be preserved");
+    assert.ok(mixedCache["30d"], "keepRange must be preserved");
+  });
+});
+
 describe("ui/src/style.css theme tokens & WCAG AA contrast", () => {
   const css = fs.readFileSync(new URL("../src/style.css", import.meta.url), "utf8");
 
@@ -807,6 +1021,18 @@ describe("ui/src/style.css theme tokens & WCAG AA contrast", () => {
     assert.ok(css.includes(".ui-switch[aria-checked=\"true\"]"));
     assert.ok(reducedBlock[1].includes(".hdr-action-pill"));
     assert.ok(reducedBlock[1].includes(".ui-switch"));
+    assert.ok(
+      css.includes(".tab-panel > section.card"),
+      "Expected .tab-panel > section.card opacity transition rule",
+    );
+    assert.ok(
+      css.includes(".tab-panel.is-refreshing > section.card"),
+      "Expected .tab-panel.is-refreshing > section.card dim rule",
+    );
+    assert.ok(
+      reducedBlock[1].includes(".tab-panel > section.card"),
+      "prefers-reduced-motion must disable .tab-panel > section.card transition",
+    );
   });
 
   it("uses relative rem typography with 1rem === 16px root and zero px font-size declarations", () => {
