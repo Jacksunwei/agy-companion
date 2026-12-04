@@ -92,7 +92,7 @@ jobs:
         include:
           - npm_target: darwin-arm64
             rust_target: aarch64-apple-darwin
-            os: macos-latest
+            os: macos-15
             manylinux: ''
           - npm_target: darwin-x64
             rust_target: x86_64-apple-darwin
