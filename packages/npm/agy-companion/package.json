@@ -1,6 +1,6 @@
 {
   "name": "agy-companion",
-  "version": "0.2.1-dev.3",
+  "version": "0.2.1-dev.4",
   "description": "A tiny, blazing-fast Rust proxy that brings your ChatGPT, Ollama Cloud, and Gemini API subscriptions into Antigravity's model picker \u2014 with live context, cache, and cost tracking.",
   "license": "Apache-2.0",
   "repository": {
@@ -36,11 +36,11 @@
     "bin/"
   ],
   "optionalDependencies": {
-    "@agy-companion/darwin-arm64": "0.2.1-dev.3",
-    "@agy-companion/darwin-x64": "0.2.1-dev.3",
-    "@agy-companion/linux-x64": "0.2.1-dev.3",
-    "@agy-companion/linux-arm64": "0.2.1-dev.3",
-    "@agy-companion/win32-x64": "0.2.1-dev.3"
+    "@agy-companion/darwin-arm64": "0.2.1-dev.4",
+    "@agy-companion/darwin-x64": "0.2.1-dev.4",
+    "@agy-companion/linux-x64": "0.2.1-dev.4",
+    "@agy-companion/linux-arm64": "0.2.1-dev.4",
+    "@agy-companion/win32-x64": "0.2.1-dev.4"
   },
   "publishConfig": {
     "registry": "https://registry.npmjs.org/",

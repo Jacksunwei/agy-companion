@@ -22,10 +22,10 @@ Gemini servers:
 
 from __future__ import annotations
 
+import contextlib
 import http.client
 import json
 import os
-import sqlite3
 import stat
 import time
 from pathlib import Path
@@ -36,6 +36,7 @@ from harness import (
     find_free_port,
     http_raw_request,
     http_stream_request,
+    open_usage_db_readonly,
     poll_stats,
     poll_usage_events,
     run_cli,
@@ -204,15 +205,12 @@ class TestCujOllama(E2ETestCase):
         if os.name != "nt":
             self.assertEqual(stat.S_IMODE(os.lstat(quota_db).st_mode), 0o600)
 
-        conn = sqlite3.connect(f"file:{quota_db}?mode=ro", uri=True)
-        try:
+        with contextlib.closing(open_usage_db_readonly(quota_db)) as conn:
             row = conn.execute(
                 "SELECT included_balance_usd, purchased_balance_usd, plan_tier, "
                 "last_error, last_attempt_at_ms, next_allowed_poll_at_ms "
                 "FROM ollama_quota WHERE id = 1"
             ).fetchone()
-        finally:
-            conn.close()
         self.assertIsNotNone(row)
         assert row is not None
         self.assertEqual(row[0], 14.25)

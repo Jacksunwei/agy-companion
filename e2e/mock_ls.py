@@ -79,6 +79,7 @@ class MockLsServer:
         self._live_deltas: list[dict[str, Any]] = []
         self._captured_rpcs: list[CapturedLsRpc] = []
         self._stream_connections = 0
+        self._initial_snapshots_sent = 0
 
         parent = self
 
@@ -229,6 +230,10 @@ class MockLsServer:
                     if not self._write_chunk(encode_connect_frame(0x00, payload)):
                         return
 
+                with parent._cond:
+                    parent._initial_snapshots_sent += 1
+                    parent._cond.notify_all()
+
                 while True:
                     with parent._cond:
                         while not parent._closed and next_delta_idx >= len(parent._live_deltas):
@@ -304,6 +309,16 @@ class MockLsServer:
                     return False
                 self._cond.wait(timeout=remaining)
             return self._stream_connections >= 1
+
+    def wait_for_initial_snapshot_sent(self, timeout: float = 5.0) -> bool:
+        deadline = time.monotonic() + timeout
+        with self._cond:
+            while not self._closed and self._initial_snapshots_sent < 1:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return False
+                self._cond.wait(timeout=remaining)
+            return self._initial_snapshots_sent >= 1
 
     def wait_for_rpc(
         self,

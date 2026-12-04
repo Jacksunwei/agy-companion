@@ -1253,14 +1253,16 @@ class TestCujInstallUninstallLifecycle(E2ETestCase):
         plugins_dir = env.root / "plugins"
         proc_env = env.build_env(extra={"SHELL": "/bin/zsh", "ZDOTDIR": str(env.home_dir)})
         inst = run_cli(
-            [str(binary), "install", "--plugins-dir", str(plugins_dir), "--no-start-proxy", "--json"],
+            [str(binary), "install", "--plugins-dir", str(plugins_dir), "--no-launcher-hook", "--no-start-proxy", "--json"],
             env=proc_env,
+            timeout=30.0,
         )
         self.assertEqual(inst.returncode, 0, inst.stderr)
 
         dry = run_cli(
             [str(binary), "uninstall", "--plugins-dir", str(plugins_dir), "--dry-run", "--purge", "--json"],
             env=proc_env,
+            timeout=30.0,
         )
         self.assertEqual(dry.returncode, 0, dry.stderr)
         dry_json = dry.json_stdout()
@@ -1274,6 +1276,7 @@ class TestCujInstallUninstallLifecycle(E2ETestCase):
         purge = run_cli(
             [str(binary), "uninstall", "--plugins-dir", str(plugins_dir), "--purge", "--json"],
             env=proc_env,
+            timeout=30.0,
         )
         self.assertEqual(purge.returncode, 0, purge.stderr)
         self.assertIs(purge.json_stdout()["purge"], True)

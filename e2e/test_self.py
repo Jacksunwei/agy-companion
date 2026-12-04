@@ -9,19 +9,24 @@ Covers the essential harness contracts without requiring a compiled binary:
 from __future__ import annotations
 
 import contextlib
+import http.server
 import json
 import os
 import stat
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
+from typing import Any
 
 from harness import (
     E2E_DIR,
     E2ETestCase,
     IsolatedEnv,
     RESERVED_PORT_RANGE,
+    SidecarUiClient,
+    _is_addr_in_use_text,
     reap_env_daemons,
     reap_pidfile_daemon,
     register_pidfile_cleanup,
@@ -221,3 +226,218 @@ class TestHarnessGuardrails(E2ETestCase):
                 if proc is not None and proc.poll() is None:
                     proc.kill()
                     proc.wait(timeout=2.0)
+
+    def test_self_04_addr_in_use_text_and_sidecar_ui_bind_retry(self) -> None:
+        """_is_addr_in_use_text matches Windows/POSIX errors; SidecarUiClient retries bind collisions up to 3x and resets stderr."""
+        for text in (
+            "Address already in use (os error 98)",
+            "Address already in use (os error 48)",
+            "EADDRINUSE",
+            "WSAEADDRINUSE",
+            "AddrInUse",
+            "Only one usage of each socket address (protocol/network address/port) is normally permitted. (os error 10048)",
+        ):
+            self.assertTrue(_is_addr_in_use_text(text), f"Expected match for {text!r}")
+        for text in ("connection refused", "HTTP 500", ""):
+            self.assertFalse(_is_addr_in_use_text(text), f"Unexpected match for {text!r}")
+
+        iso = self.make_env()
+        attempt_file = iso.root / "attempts.txt"
+        attempt_file.write_text("0", encoding="utf-8")
+
+        # Alien server holding attempt-1 port with valid Sidecar headers to prove
+        # SidecarUiClient does NOT falsely adopt a parallel worker's Sidecar UI when
+        # its own child reports a bind failure on stderr.
+        class _AlienHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: Any) -> None:
+                return
+
+            def do_GET(self) -> None:  # noqa: N802
+                wait_end = time.monotonic() + 0.5
+                while time.monotonic() < wait_end:
+                    try:
+                        if int(attempt_file.read_text(encoding="utf-8")) >= 1:
+                            break
+                    except (OSError, ValueError):
+                        pass
+                    time.sleep(0.01)
+                time.sleep(0.05)
+                body = b"<html><body>ALIEN-SIDECAR</body></html>"
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("X-Content-Type-Options", "nosniff")
+                self.send_header("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        alien_srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _AlienHandler)
+        alien_port = int(alien_srv.server_address[1])
+        alien_thread = threading.Thread(target=alien_srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        alien_thread.start()
+        self.stack.callback(alien_srv.server_close)
+        self.stack.callback(alien_srv.shutdown)
+
+        fake_sidecar = (
+            "import http.server, os, pathlib, sys, time\n"
+            "counter = pathlib.Path(sys.argv[1])\n"
+            "n = int(counter.read_text(encoding='utf-8')) + 1\n"
+            "port = int(os.environ['ANTIGRAVITY_SIDECAR_WEB_PORT'])\n"
+            "if n < 3:\n"
+            "    sys.stderr.write('WARN failed to start sidecar Web UI server; continuing proxy startup error=Only one usage of each socket address (os error 10048)\\n')\n"
+            "    sys.stderr.flush()\n"
+            "    counter.write_text(str(n), encoding='utf-8')\n"
+            "    time.sleep(30)\n"
+            "    sys.exit(0)\n"
+            "sys.stderr.write('attempt-3-clean-stderr\\n')\n"
+            "sys.stderr.flush()\n"
+            "counter.write_text(str(n), encoding='utf-8')\n"
+            "class H(http.server.BaseHTTPRequestHandler):\n"
+            "    def log_message(self, fmt, *args): return\n"
+            "    def do_GET(self):\n"
+            "        body = b'<html><body>V1-OVERRIDE</body></html>'\n"
+            "        self.send_response(200)\n"
+            "        self.send_header('Content-Type', 'text/html; charset=utf-8')\n"
+            "        self.send_header('X-Content-Type-Options', 'nosniff')\n"
+            "        self.send_header('Content-Security-Policy', \"default-src 'none'; script-src 'unsafe-inline'\")\n"
+            "        self.send_header('Content-Length', str(len(body)))\n"
+            "        self.end_headers()\n"
+            "        self.wfile.write(body)\n"
+            "http.server.ThreadingHTTPServer(('127.0.0.1', port), H).serve_forever(poll_interval=0.01)\n"
+        )
+        proc_env = iso.build_env(
+            extra={
+                "ANTIGRAVITY_SIDECAR_WEB_PORT": str(alien_port),
+                "ANTIGRAVITY_SIDECAR_UI_TOKEN": "self-test-token",
+            }
+        )
+        client = self.stack.enter_context(
+            SidecarUiClient(
+                [sys.executable, "-B", "-c", fake_sidecar, str(attempt_file)],
+                env=proc_env,
+                sidecar_port=alien_port,
+                token="self-test-token",
+                ready_timeout=3.0,
+            )
+        )
+        self.assertEqual(int(attempt_file.read_text(encoding="utf-8")), 3)
+        self.assertNotEqual(client.sidecar_port, alien_port)
+        self.assertEqual(client.env["ANTIGRAVITY_SIDECAR_WEB_PORT"], str(client.sidecar_port))
+        self.assertIn("attempt-3-clean-stderr", client.stderr_text)
+        self.assertNotIn("10048", client.stderr_text)
+        self.assertNotIn("failed to start sidecar Web UI server", client.stderr_text)
+        html = client.get_html()
+        self.assertEqual(html.status, 200)
+        self.assertIn("V1-OVERRIDE", html.text)
+
+        # Exhausting retries (allow_port_retry=False) fails fast with stderr included.
+        attempt_file.write_text("0", encoding="utf-8")
+        no_retry_env = iso.build_env(
+            extra={
+                "ANTIGRAVITY_SIDECAR_WEB_PORT": str(alien_port),
+                "ANTIGRAVITY_SIDECAR_UI_TOKEN": "self-test-token",
+            }
+        )
+        failing_client = SidecarUiClient(
+            [sys.executable, "-B", "-c", fake_sidecar, str(attempt_file)],
+            env=no_retry_env,
+            sidecar_port=alien_port,
+            token="self-test-token",
+            ready_timeout=2.0,
+            allow_port_retry=False,
+        )
+        with self.assertRaises(TimeoutError) as ctx:
+            failing_client.start()
+        self.assertIn("10048", str(ctx.exception))
+        self.assertIsNone(failing_client._proc)
+
+    def test_self_05_sidecar_ui_header_validation_and_timeout_stderr(self) -> None:
+        """SidecarUiClient validates 200 + nosniff + CSP default-src 'none' (without checking body text) and includes stderr in TimeoutError."""
+        mode = {"status": 500, "headers": {"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'"}, "body": b"err"}
+
+        class _ProbeHandler(http.server.BaseHTTPRequestHandler):
+            def log_message(self, fmt: str, *args: Any) -> None:
+                return
+
+            def do_GET(self) -> None:  # noqa: N802
+                body = mode["body"]
+                self.send_response(int(mode["status"]))
+                for k, v in mode["headers"].items():
+                    self.send_header(k, v)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+        srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _ProbeHandler)
+        port = int(srv.server_address[1])
+        t = threading.Thread(target=srv.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
+        t.start()
+        self.stack.callback(srv.server_close)
+        self.stack.callback(srv.shutdown)
+
+        iso = self.make_env()
+        sleeper_cmd = [
+            sys.executable,
+            "-B",
+            "-c",
+            "import sys, time; sys.stderr.write('self-test-stderr-marker\\n'); sys.stderr.flush(); time.sleep(30)",
+        ]
+
+        cases = [
+            (
+                "http_500_rejected",
+                500,
+                {"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'none'"},
+                b"error",
+            ),
+            (
+                "missing_nosniff_rejected",
+                200,
+                {"Content-Security-Policy": "default-src 'none'"},
+                b"<html><body>foreign</body></html>",
+            ),
+            (
+                "missing_csp_rejected",
+                200,
+                {"X-Content-Type-Options": "nosniff", "Content-Security-Policy": "default-src 'self'"},
+                b"<html><body>foreign</body></html>",
+            ),
+        ]
+        for label, status, headers, body in cases:
+            with self.subTest(label=label):
+                mode["status"] = status
+                mode["headers"] = headers
+                mode["body"] = body
+                env = iso.build_env(extra={"ANTIGRAVITY_SIDECAR_WEB_PORT": str(port)})
+                client = SidecarUiClient(
+                    sleeper_cmd,
+                    env=env,
+                    sidecar_port=port,
+                    token="self-test-token",
+                    ready_timeout=0.25,
+                    allow_port_retry=False,
+                )
+                with self.assertRaises(TimeoutError) as ctx:
+                    client.start()
+                self.assertIn("self-test-stderr-marker", str(ctx.exception))
+                self.assertIsNone(client._proc)
+
+        # Custom HTML override (no "Antigravity Companion" in body) succeeds with valid headers.
+        mode["status"] = 200
+        mode["headers"] = {
+            "X-Content-Type-Options": "nosniff",
+            "Content-Security-Policy": "default-src 'none'; script-src 'unsafe-inline'",
+        }
+        mode["body"] = b"<html><body>V1-OVERRIDE</body></html>"
+        ok_env = iso.build_env(extra={"ANTIGRAVITY_SIDECAR_WEB_PORT": str(port)})
+        ok_client = self.stack.enter_context(
+            SidecarUiClient(
+                sleeper_cmd,
+                env=ok_env,
+                sidecar_port=port,
+                token="self-test-token",
+                ready_timeout=2.0,
+                allow_port_retry=False,
+            )
+        )
+        self.assertEqual(ok_client.get_html().text, "<html><body>V1-OVERRIDE</body></html>")
