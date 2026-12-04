@@ -557,6 +557,16 @@ pub struct UsageEvent {
     pub project: Option<String>,
 }
 
+pub(super) fn canonicalize_usage_model_or_display(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.contains(' ')
+        && let Some(display) = sanitize_model_display_name(trimmed)
+    {
+        return display;
+    }
+    crate::models::canonicalize_model_id(trimmed)
+}
+
 impl UsageEvent {
     fn from_parts(
         provider: &str,
@@ -566,12 +576,7 @@ impl UsageEvent {
         latency_ms: u64,
     ) -> Self {
         let raw_model = model.into();
-        let trimmed = raw_model.trim();
-        let model = if trimmed.contains(' ') {
-            trimmed.to_string()
-        } else {
-            crate::models::canonicalize_model_id(trimmed)
-        };
+        let model = canonicalize_usage_model_or_display(&raw_model);
         Self {
             timestamp_utc: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
             request_id: format!("proxy:{}", Uuid::new_v4()),
@@ -1313,6 +1318,14 @@ mod tests {
         assert_eq!(
             UsageEvent::from_antigravity_builtin("Gemini 5 Nova (High)", &usage, 10).model,
             "Gemini 5 Nova (High)"
+        );
+        assert_eq!(
+            UsageEvent::from_antigravity_builtin("  Gemini 5 Nova (High)\n\x00 ", &usage, 10).model,
+            "Gemini 5 Nova (High)"
+        );
+        assert_eq!(
+            UsageEvent::from_antigravity_builtin("\x07 \x08", &usage, 10).model,
+            "unknown"
         );
     }
 }

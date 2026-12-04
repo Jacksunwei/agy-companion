@@ -8,13 +8,14 @@ use rusqlite::{Connection, ErrorCode, OpenFlags, Row, Statement, TransactionBeha
 
 use super::{
     LsSyncWatermark, ObservedModel, TelemetrySource, USAGE_DB_FILENAME, USAGE_DB_SCHEMA_VERSION,
-    UsageEvent, UsageRange, UsageSink, UsageSummary, canonicalize_project_path, is_agy_project_key,
-    is_agy_worktree_path, normalize_utc_timestamp, sanitize_conversation_id,
-    sanitize_model_display_name, sanitize_response_id,
+    UsageEvent, UsageRange, UsageSink, UsageSummary, canonicalize_project_path,
+    canonicalize_usage_model_or_display, is_agy_project_key, is_agy_worktree_path,
+    normalize_utc_timestamp, sanitize_conversation_id, sanitize_model_display_name,
+    sanitize_response_id,
 };
 use crate::config::CoreError;
 use crate::fs_safe::{self, FsError, OpenRegularMode};
-use crate::models::{canonicalize_model_id, lookup_static_placeholder};
+use crate::models::lookup_static_placeholder;
 
 pub(super) const SQLITE_BUSY_TIMEOUT_MS: u64 = 5_000;
 const SQLITE_INIT_BUSY_RETRIES: u32 = 16;
@@ -561,12 +562,7 @@ fn execute_upsert_usage_event(
         .model_display_name
         .as_deref()
         .and_then(sanitize_model_display_name);
-    let trimmed_model = event.model.trim();
-    let model = if trimmed_model.contains(' ') {
-        trimmed_model.to_string()
-    } else {
-        canonicalize_model_id(trimmed_model)
-    };
+    let model = canonicalize_usage_model_or_display(&event.model);
     let project = event.project.as_deref().and_then(canonicalize_project_path);
     let ttft_ms = event.ttft_ms.map(u64_to_sqlite_i64);
     let cascade_step_index = event.cascade_step_index.map(i64::from);
@@ -616,11 +612,7 @@ fn execute_upsert_watermark(
 }
 
 fn canonicalize_persisted_model(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    if trimmed.contains(' ') {
-        return None;
-    }
-    let canonical = canonicalize_model_id(trimmed);
+    let canonical = canonicalize_usage_model_or_display(raw);
     (canonical != raw).then_some(canonical)
 }
 
@@ -1390,12 +1382,7 @@ impl SqliteUsageSink {
     pub fn upsert_observed_model(&self, observed: &ObservedModel) -> Result<bool, CoreError> {
         let updated_at = normalize_utc_timestamp(&observed.updated_at_utc)
             .unwrap_or_else(|| observed.updated_at_utc.clone());
-        let trimmed_model = observed.model.trim();
-        let model = if trimmed_model.contains(' ') {
-            trimmed_model.to_string()
-        } else {
-            canonicalize_model_id(trimmed_model)
-        };
+        let model = canonicalize_usage_model_or_display(&observed.model);
         let compaction_limit = observed.compaction_limit_tokens.map(u64_to_sqlite_i64);
 
         let mut conn_guard = self
@@ -3432,6 +3419,7 @@ mod tests {
                 ) VALUES
                 ('2026-11-26T10:00:00Z', 'ls:t1:1:0', 'antigravity', 'gemini-4-hydrogen-tiered', 1200, 120, 900, 15, 210, 'builtin', 'r-t1', 'Gemini 4 Hydrogen', 'ls'),
                 ('2026-11-26T10:01:00Z', 'ls:t1:2:0', 'antigravity', 'gemini-4-hydrogen-tiered-high', 800, 80, 600, 5, 190, 'builtin', 'r-t2', 'Gemini 4 Hydrogen (High)', 'ls'),
+                ('2026-11-26T10:01:30Z', 'ls:t1:2b:0', 'antigravity', 'gemini-4-hydrogen-high-tiered', 200, 20, 100, 0, 120, 'builtin', 'r-t2b', 'Gemini 4 Hydrogen (High)', 'ls'),
                 ('2026-11-26T10:02:00Z', 'ls:t1:3:0', 'antigravity', '530', 500, 50, 200, 0, 150, 'builtin', 'r-530', NULL, 'ls'),
                 ('2026-11-26T10:03:00Z', 'ls:t1:4:0', 'antigravity', '99999', 100, 10, 0, 0, 50, 'builtin', 'r-unk', NULL, 'ls'),
                 ('2026-11-26T10:04:00Z', 'ls:t1:5:0', 'gemini', 'gemini-4-neon-high', 300, 30, 100, 0, 90, 'proxy', 'r-non-tiered', NULL, 'ls'),
@@ -3457,17 +3445,18 @@ mod tests {
         }
 
         let sink = SqliteUsageSink::new(&db_dir).expect("sink init");
-        // 8 usage_events rows + 3 observed_models variant rows = 11 normalized updates.
-        assert_eq!(sink.normalize_historical_rows().expect("normalize"), 11);
+        // 9 usage_events rows + 3 observed_models variant rows = 12 normalized updates in 1 pass.
+        assert_eq!(sink.normalize_historical_rows().expect("normalize"), 12);
         assert_eq!(sink.normalize_historical_rows().expect("idempotent"), 0);
 
         let events = sink.read_all_events().expect("read all");
-        assert_eq!(events.len(), 11);
+        assert_eq!(events.len(), 12);
         let by_id: std::collections::HashMap<&str, &UsageEvent> =
             events.iter().map(|e| (e.request_id.as_str(), e)).collect();
 
         assert_eq!(by_id["ls:t1:1:0"].model, "gemini-4-hydrogen");
         assert_eq!(by_id["ls:t1:2:0"].model, "gemini-4-hydrogen");
+        assert_eq!(by_id["ls:t1:2b:0"].model, "gemini-4-hydrogen");
         assert_eq!(by_id["ls:t1:3:0"].model, "gemini-4-hydrogen");
         assert_eq!(
             by_id["ls:t1:3:0"].model_display_name.as_deref(),
@@ -3512,19 +3501,19 @@ mod tests {
         // Exact token sums preserved across all rows.
         assert_eq!(
             events.iter().map(|e| e.input_tokens).sum::<u64>(),
-            1200 + 800 + 500 + 100 + 300 + 400 + 250 + 150 + 160 + 170 + 180
+            1200 + 800 + 200 + 500 + 100 + 300 + 400 + 250 + 150 + 160 + 170 + 180
         );
         assert_eq!(
             events.iter().map(|e| e.output_tokens).sum::<u64>(),
-            120 + 80 + 50 + 10 + 30 + 40 + 25 + 15 + 16 + 17 + 18
+            120 + 80 + 20 + 50 + 10 + 30 + 40 + 25 + 15 + 16 + 17 + 18
         );
         assert_eq!(
             events.iter().map(|e| e.cached_tokens).sum::<u64>(),
-            900 + 600 + 200 + 100 + 100 + 50
+            900 + 600 + 100 + 200 + 100 + 100 + 50
         );
         assert_eq!(events.iter().map(|e| e.reasoning_tokens).sum::<u64>(), 20);
 
-        // Verify Usage -> By Model merges all four gemini-4-hydrogen rows into one row.
+        // Verify Usage -> By Model merges all five gemini-4-hydrogen rows into one row.
         let now = chrono::DateTime::parse_from_rfc3339("2026-11-26T12:00:00Z")
             .expect("parse now")
             .with_timezone(&chrono::Utc);
@@ -3537,10 +3526,10 @@ mod tests {
             .filter(|r| r.key == "gemini-4-hydrogen")
             .collect();
         assert_eq!(hydrogen_rows.len(), 1);
-        assert_eq!(hydrogen_rows[0].requests, 4);
-        assert_eq!(hydrogen_rows[0].input_tokens, 2900);
-        assert_eq!(hydrogen_rows[0].output_tokens, 290);
-        assert_eq!(hydrogen_rows[0].cached_tokens, 1800);
+        assert_eq!(hydrogen_rows[0].requests, 5);
+        assert_eq!(hydrogen_rows[0].input_tokens, 3100);
+        assert_eq!(hydrogen_rows[0].output_tokens, 310);
+        assert_eq!(hydrogen_rows[0].cached_tokens, 1900);
         assert_eq!(hydrogen_rows[0].reasoning_tokens, 20);
     }
 

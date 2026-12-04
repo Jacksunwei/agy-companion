@@ -1120,12 +1120,37 @@ pub fn sanitize_model_id(raw: &str) -> String {
     }
 }
 
-/// Canonicalizes a raw model identifier into its base model ID while stripping scheme/resource
-/// prefixes (`gemini-api://`, `companion/`, `models/`, `.../models/`), curated Ollama `-on`/`-off`
-/// and thinking-effort suffixes, and `-tiered` / `-tiered-<effort>` suffixes.
-///
-/// Returns `None` when the sanitized identifier is empty.
-pub fn try_canonicalize_model_id(raw: &str) -> Option<String> {
+fn is_gemini_api_version_segment(seg: &str) -> bool {
+    let Some(rest) = seg.strip_prefix('v') else {
+        return false;
+    };
+    let digits_len = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
+    digits_len > 0
+        && rest[digits_len..]
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit())
+}
+
+fn is_vertex_or_gemini_models_prefix(prefix_lower: &str) -> bool {
+    let p = prefix_lower.trim_start_matches('/');
+    p.is_empty()
+        || is_gemini_api_version_segment(p)
+        || p.starts_with("projects/")
+        || p == "projects"
+        || p.starts_with("locations/")
+        || p == "locations"
+        || p.starts_with("publishers/")
+        || p == "publishers"
+        || p.starts_with("endpoints/")
+        || p == "endpoints"
+        || p.starts_with("http://")
+        || p.starts_with("https://")
+        || p.contains("/projects/")
+        || p.contains("/locations/")
+        || p.contains("/publishers/")
+}
+
+fn canonicalize_model_id_step(raw: &str) -> Option<String> {
     let mut s = raw.trim();
     loop {
         let lower = s.to_ascii_lowercase();
@@ -1137,12 +1162,14 @@ pub fn try_canonicalize_model_id(raw: &str) -> Option<String> {
             s = s["companion/".len()..].trim_start_matches('/');
             continue;
         }
-        if let Some(idx) = lower.rfind("/models/") {
-            s = s[idx + "/models/".len()..].trim_start_matches('/');
-            continue;
-        }
         if lower.starts_with("models/") {
             s = s["models/".len()..].trim_start_matches('/');
+            continue;
+        }
+        if let Some(idx) = lower.find("/models/")
+            && is_vertex_or_gemini_models_prefix(&lower[..idx])
+        {
+            s = s[idx + "/models/".len()..].trim_start_matches('/');
             continue;
         }
         break;
@@ -1196,7 +1223,11 @@ pub fn try_canonicalize_model_id(raw: &str) -> Option<String> {
         return Some(truncate_model_id(curated.id));
     }
 
-    if is_ollama_model(&cleaned) {
+    let model_segment = cleaned.rsplit('/').next().unwrap_or(cleaned.as_str());
+    if is_ollama_model(model_segment)
+        || lower.starts_with("hf.co/")
+        || lower.starts_with("huggingface.co/")
+    {
         return Some(truncate_model_id(&cleaned));
     }
 
@@ -1213,6 +1244,24 @@ pub fn try_canonicalize_model_id(raw: &str) -> Option<String> {
     };
 
     Some(truncate_model_id(stripped))
+}
+
+/// Canonicalizes a raw model identifier into its base model ID while stripping scheme/resource
+/// prefixes (`gemini-api://`, `companion/`, `models/`, Vertex/Gemini `.../models/`), curated
+/// Ollama `-on`/`-off` and thinking-effort suffixes, and `-tiered` / `-tiered-<effort>` suffixes.
+///
+/// Iterates to a fixed point so canonicalization is strictly idempotent (`f(f(x)) == f(x)`) across
+/// chained suffixes and [`MAX_MODEL_ID_LEN`] truncation boundaries.
+/// Returns `None` when the sanitized identifier is empty.
+pub fn try_canonicalize_model_id(raw: &str) -> Option<String> {
+    let mut current = canonicalize_model_id_step(raw)?;
+    loop {
+        let next = canonicalize_model_id_step(&current)?;
+        if next == current {
+            return Some(current);
+        }
+        current = next;
+    }
 }
 
 /// Canonicalizes a raw model identifier into its base model ID, falling back to `"unknown"`.
@@ -2307,9 +2356,14 @@ mod tests {
         assert_eq!(MAX_MODEL_ID_LEN, 128);
 
         let cases: &[(&str, Option<&str>)] = &[
-            // Tiered & effort suffixes
+            // Tiered & effort suffixes (including reversed/chained orders)
             ("gemini-4-hydrogen-tiered-high", Some("gemini-4-hydrogen")),
             ("gemini-4-hydrogen-tiered-xhigh", Some("gemini-4-hydrogen")),
+            ("gemini-4-hydrogen-high-tiered", Some("gemini-4-hydrogen")),
+            (
+                "gemini-4-hydrogen-tiered-high-tiered",
+                Some("gemini-4-hydrogen"),
+            ),
             ("gemini-4-hydrogen-tiered", Some("gemini-4-hydrogen")),
             ("gemini-4-hydrogen-medium", Some("gemini-4-hydrogen")),
             ("gemini-4-neon-high", Some("gemini-4-neon")),
@@ -2318,11 +2372,25 @@ mod tests {
             ("claude-sonnet-5-5-medium", Some("claude-sonnet-5-5")),
             ("gpt-6.2-sol-xhigh", Some("gpt-6.2-sol")),
             ("gpt-6.2-astra-high", Some("gpt-6.2-astra")),
-            // Prefixes & resource paths (case-insensitive)
+            ("model-low-high", Some("model")),
+            // Prefixes & Vertex/Gemini resource paths (case-insensitive)
             ("companion/gpt-6.2-sol-xhigh", Some("gpt-6.2-sol")),
             ("gemini-api://gpt-6.2-astra-medium", Some("gpt-6.2-astra")),
             ("models/gemini-3.8-pro", Some("gemini-3.8-pro")),
             ("MODELS/gemini-4-hydrogen-high", Some("gemini-4-hydrogen")),
+            ("v1/models/gemini-4-neon-medium", Some("gemini-4-neon")),
+            (
+                "v1beta/models/gemini-4-hydrogen-high",
+                Some("gemini-4-hydrogen"),
+            ),
+            (
+                "v1internal/models/claude-opus-5-5-medium",
+                Some("claude-opus-5-5"),
+            ),
+            (
+                "publishers/google/models/gemini-4-carbon-high",
+                Some("gemini-4-carbon"),
+            ),
             (
                 "projects/p/locations/l/models/gemini-4-carbon-high",
                 Some("gemini-4-carbon"),
@@ -2354,10 +2422,22 @@ mod tests {
             ("gemini-api://mimo-v2.6-pro-off", Some("mimo-v2.6-pro")),
             ("companion/gemma4:31b-on", Some("gemma4:31b")),
             ("GEMINI-API://Gemma4:31B-OFF", Some("gemma4:31b")),
-            // Preserved non-curated Ollama, :tag, namespace/model:tag, and non-Bool *-on
+            // Preserved non-curated Ollama, HuggingFace refs, :tag, namespace/model:tag, and non-Bool *-on
             ("companion/qwen-max", Some("qwen-max")),
             ("qwen3-max", Some("qwen3-max")),
             ("gemini-api://qwen2.5-max", Some("qwen2.5-max")),
+            (
+                "hf.co/myuser/models/qwen-max",
+                Some("hf.co/myuser/models/qwen-max"),
+            ),
+            (
+                "hf.co/myuser/models/qwen3-max",
+                Some("hf.co/myuser/models/qwen3-max"),
+            ),
+            (
+                "v1beta/models/hf.co/myuser/models/qwen-max",
+                Some("hf.co/myuser/models/qwen-max"),
+            ),
             ("gemini-api://gemma4:31b", Some("gemma4:31b")),
             ("companion/gpt-oss:120b", Some("gpt-oss:120b")),
             ("library/gemma4:31b", Some("library/gemma4:31b")),
@@ -2378,21 +2458,56 @@ mod tests {
         ];
 
         for (raw, expected) in cases {
+            let actual_opt = try_canonicalize_model_id(raw);
             assert_eq!(
-                try_canonicalize_model_id(raw).as_deref(),
+                actual_opt.as_deref(),
                 *expected,
                 "try_canonicalize_model_id({raw:?})"
             );
+            let actual = canonicalize_model_id(raw);
             assert_eq!(
-                canonicalize_model_id(raw),
+                actual,
                 expected.unwrap_or("unknown"),
                 "canonicalize_model_id({raw:?})"
             );
+            // Strict idempotency: f(f(x)) == f(x) for every input.
+            if let Some(canon) = actual_opt {
+                assert_eq!(
+                    try_canonicalize_model_id(&canon).as_deref(),
+                    Some(canon.as_str()),
+                    "try_canonicalize_model_id must be idempotent for {raw:?} -> {canon:?}"
+                );
+            }
+            assert_eq!(
+                canonicalize_model_id(&actual),
+                actual,
+                "canonicalize_model_id must be idempotent for {raw:?} -> {actual:?}"
+            );
         }
+
+        // Length-cap boundary idempotency cases (128-char truncation must not expose unstripped suffixes).
+        let boundary_base = "a".repeat(124);
+        for raw_boundary in [
+            format!("{boundary_base}-low-high"),
+            format!("{boundary_base}-lowz"),
+        ] {
+            let canon = canonicalize_model_id(&raw_boundary);
+            assert_eq!(canon, boundary_base, "boundary({raw_boundary:?})");
+            assert_eq!(
+                canonicalize_model_id(&canon),
+                canon,
+                "boundary idempotent({raw_boundary:?})"
+            );
+        }
+        let slash_boundary = format!("{}/x", "a".repeat(127));
+        let canon_slash = canonicalize_model_id(&slash_boundary);
+        assert_eq!(canon_slash, "a".repeat(127));
+        assert_eq!(canonicalize_model_id(&canon_slash), canon_slash);
 
         let long = format!("gemini-4-{}", "a".repeat(200));
         let canon_long = canonicalize_model_id(&long);
         assert_eq!(canon_long.len(), MAX_MODEL_ID_LEN);
+        assert_eq!(canonicalize_model_id(&canon_long), canon_long);
         assert_eq!(sanitize_model_id("mod\"el\\\n\r\t\x00🌍-ok"), "model-ok");
         assert_eq!(sanitize_model_id(" \n\t\"\\"), "unknown");
     }
