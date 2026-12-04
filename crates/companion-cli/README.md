@@ -1,33 +1,34 @@
 # `companion-cli`
 
-Unified `agy-companion` binary wiring together the loopback proxy, Sidecar Web UI server, diagnostics, installer, and Dock/login-shell lifecycle helpers.
+Unified `agy-companion` binary wiring together the loopback proxy, Sidecar Web UI server, diagnostics, installer, and lifecycle helpers.
 
 ## Modules
 
 | File | Responsibility |
 | --- | --- |
-| `src/main.rs` | Binary entrypoint, unified generic `init_tracing<W>` setup (capping `hyper`, `hyper_util`, `h2`, and `reqwest` at `INFO` so secrets/tokens are never logged), and exit-code handling |
-| `src/lib.rs` | Crate root (`#![forbid(unsafe_code)]`), `CliError`, config/auth/data-dir prechecks (`precheck_existing_auth_dir` across `gemini.json`, `codex.json`, `.codex-refresh.lock`, `ollama.json`), and public re-exports |
-| `src/cli.rs` | `clap` CLI argument and flag definitions |
-| `src/serve.rs` | `ServeOptions`, `ADOPT_RUNNING_POLL_INTERVAL`, `WATCH_PID_POLL_INTERVAL`, `run_serve` / `run_serve_configured` (per-window `LsCollector` & Sidecar Web UI startup, `--adopt-running` standby monitor with detached `bootstrap` crash recovery and unified version-skew / plugin-manifest self-upgrade handoff without ever binding the proxy port or touching startup locks, per-port OS startup lock serialization across `bind`/`--replace-stale`/`proxy.log`/`proxy.pid`/`codex_quota` before releasing prior to `serve_on_listener`, fail-closed `--replace-stale` smooth zero-drop SSE port reclamation, `--watch-pid` parent-exit drain, idle shutdown, `role` reporting (`"bootstrap"` \| `"standalone"`), `proxy.pid` & `proxy.log` lifecycle) |
-| `src/plugin_upgrade.rs` | S6-validated plugin directory resolution (`AGY_COMPANION_PLUGIN_DIR` -> `AGY_PLUGINS_DIR` -> default plugins dir), fail-closed `plugin.json` version reader (`<= 64 KiB`, `SymlinkPolicy::Reject`), passive local candidate binary discovery, and `(len, mtime)`-cached scrubbed `--version` probing (`BinaryVersionProbeCache`) |
-| `src/ls_collector.rs` | Per-window Antigravity LS telemetry collector (`JetboxSubscribeToSummaries` multi-frame boot baseline + `30s` `GetAllCascadeTrajectories` fallback, tail `GetCascadeTrajectorySteps(PROD_UI)`, per-port advisory lock, token/latency normalization, 3-tier attribution including Ollama/Codex/Gemini disambiguation and `gpt-oss` guards, workspace project resolution & conversation backfill, `CHECKPOINT` fold, per-root subagent Monitor rollup, circuit-breaker fail-open) |
-| `src/sidecar_ui.rs` | Loopback Axum Sidecar Web UI server (`GET /` embedded HTML + CSP, token-gated `POST /_api/{get_settings,save_settings,test_connection,set_launcher_integration,get_usage,get_update_status,check_update,start_upgrade}` with live LS Monitor overlay, non-blocking `60s` TTL-cached LS `antigravity_subscription` overlay, non-blocking single-flight `120s`/cooldown-gated `OllamaBalanceCache` overlay + invalidation on key/`base_url` change/test, non-blocking wake/online `UpdateManager` nudges & live `check_for_updates` toggle wiring, & `:24141` fail-open) |
-| `src/update_manager.rs` | Sleep-resilient background version checker (`UpdateScheduler` with `60s` `MissedTickBehavior::Delay` heartbeat, non-blocking `nudge_if_due`, dedicated `pool_max_idle_per_host(0)` S3/S4 HTTP client, npm + PyPI PEP 691 Simple JSON + GitHub API/`302` NAT fallback with `ETag`/`304`, `UpdateCheckLock`/`UpdateStateLock` multi-window sync, zero-I/O cached hot path, and 2-axis config opt-out vs `AGY_COMPANION_NO_UPDATE_CHECK`/`CI` kill-switch) and detached static-argv one-click upgrader across all channels (`resolve_upgrade_plan` with `direct`/`local` `npx`→`uvx` fallback, `upgrade.lock` with `start_token` PID-reuse guard, dual-clock timeout, Window B fast-reconcile, `0600` `upgrade.log`, hardened Unix GUI `PATH`/fnm/Homebrew `node@*`/nvm resolution, env scrubbing, and `execve` convergence reconciliation) |
-| `src/daemon.rs` | Detached daemon spawning (`DetachedDaemonOptions` with `--watch-pid`/`--replace-stale` and sidecar/LS/debug-test env scrubbing), unified `wait_for_daemon_healthy` (with `child.try_wait()` early-exit detection and bind-race final probe), S6-validated 0-byte per-port `proxy.<port>.lock` startup lock (`PortStartupLockGuard` / `PendingPortStartupLock`), atomic `0600` `proxy.pid` (PID-checked RAII guard serialized on `proxy.<port>.lock`), and rotating `5 MiB` `proxy.log` |
-| `src/process.rs` | Shared zero-unsafe 4-layer PID identity verification, OS process inspection (Linux/macOS/Windows), graceful-only `SIGTERM` helper (`signal_verified_companion_graceful_stop`), zombie/PID-reuse-safe `WatchedProcessIdentity`, `Antigravity` ancestor PID walker, `remove_pid_file_if_matches` / `remove_pid_file_if_matches_locked*`, `$PATH` lookup, and Antigravity process detection |
-| `src/doctor.rs` | Local diagnostics (config & `auth/{gemini,codex,ollama}.json` validation/permissions, placeholder-key quarantine, proxy `/health` & version/protocol-skew checks via `companion-providers::probe_client`, 3-provider auth summary, and offline `update_status` check from `update-state.json` v2 reporting channel, checked age, auto-check status, errors, and non-critical `Warn` when a newer stable release is cached) |
-| `src/models.rs` | `customModelsConfig` generator for Antigravity Gateway Mode (Gemini plus authenticated enabled Ollama models) |
+| `src/main.rs` | Binary entrypoint, `init_tracing<W>` setup (capping HTTP crates at `INFO`), and exit-code handling |
+| `src/lib.rs` | Crate root (`#![forbid(unsafe_code)]`), `CliError`, config/auth/data-dir prechecks, and public re-exports |
+| `src/cli.rs` | `clap` CLI subcommands, arguments, and flag definitions |
+| `src/serve.rs` | `run_serve` orchestration, `--adopt-running`, `--replace-stale`, `--watch-pid`, and startup locks |
+| `src/serve/codex_quota.rs` | Async `CodexQuotaStore` background writer draining rate-limit observations on shutdown |
+| `src/plugin_upgrade.rs` | S6-validated plugin directory resolution, `plugin.json` reader, and cached `--version` probing |
+| `src/ls_collector.rs` | Per-window Antigravity LS telemetry collector, `CHECKPOINT` fold, subagent rollup, and project backfill |
+| `src/sidecar_ui.rs` | Token-gated Sidecar Web UI Axum server (`GET /`, `POST /_api/*`) with LS/Ollama/update overlays |
+| `src/update_manager.rs` | Background version checker (`UpdateScheduler`) and detached static-argv one-click upgrader (`upgrade.lock`) |
+| `src/daemon.rs` | Detached daemon spawning with env scrubbing, `wait_for_daemon_healthy`, `proxy.<port>.lock`, and `proxy.pid` |
+| `src/process.rs` | Zero-unsafe 4-layer PID verification, OS process inspection, graceful `SIGTERM`, and Antigravity ancestor walk |
+| `src/doctor.rs` | Local diagnostics for config, `auth/*.json`, `/health`, 3-provider auth, and offline `update-state.json` |
+| `src/models.rs` | `customModelsConfig` generator for Antigravity Gateway Mode (Gemini plus enabled Ollama models) |
 | `src/launch.rs` | `agy-companion launch` Hybrid Mode launcher with MCP env restoration |
-| `src/hook_env.rs` | Fast login-shell helper (`hook-env`) that detects the `Antigravity` ancestor PID under `ANTIGRAVITY_RESOLVING_ENVIRONMENT=1`, ensures the proxy daemon is running with `--watch-pid`, and prints its port |
-| `src/integration.rs` | `integration enable\|disable\|status` CLI formatting and orchestration |
-| `src/install/mod.rs` | `InstallOptions`, `UninstallOptions`, `InstallReport`, `UninstallReport`, install channel detection/persistence (`--channel npx\|uvx\|direct\|local`, `AGY_COMPANION_INSTALL_CHANNEL`, `uvx`/runtime inference, best-effort corrupt-state channel recovery, locked `update-state.json` persistence), and `run_install` orchestration (with `--config` support) |
+| `src/hook_env.rs` | Fast `hook-env` helper detecting Antigravity parent PIDs, ensuring daemon startup, and printing port |
+| `src/integration.rs` | `integration` CLI subcommand (`enable`, `disable`, `status`) formatting and orchestration |
+| `src/install/mod.rs` | `run_install` orchestration, install-channel detection/persistence, and `InstallOptions`/`InstallReport` |
 | `src/install/uninstall.rs` | `run_uninstall` lifecycle (RC stripping, `env.sh`, plugin-before-proxy removal, `--dry-run`, `--purge`) |
-| `src/install/bundle.rs` | `EMBEDDED_PLUGIN_FILES` (`include_str!` byte-for-byte `plugin/` bundle), staging, `~/.local/bin` symlink management, fresh-install port fallback, and two-step atomic swaps with `companion-core::fs_safe` Windows rename retry |
-| `src/install/safety.rs` | Directory-chain symlink checks (delegating to `companion-core::fs_safe`), safe removal guards, and path normalization helpers |
-| `src/install/proxy.rs` | Install-time proxy startup, same-version binary-change/path/mtime replacement with child-PID verification, and version-skew replacement via `daemon::wait_for_daemon_healthy` |
-| `src/install/windows.rs` | Windows manifest derivation (parsing & patching embedded `plugin/sidecars/proxy/sidecar.json` without drift) and Start Menu `.lnk` shortcut management |
+| `src/install/bundle.rs` | `EMBEDDED_PLUGIN_FILES` staging, `~/.local/bin` symlinks, and two-step atomic swaps with Windows retry |
+| `src/install/safety.rs` | Directory-chain symlink checks (`companion-core::fs_safe`), safe removal guards, and path normalization |
+| `src/install/proxy.rs` | Install-time proxy startup and same-version/version-skew daemon replacement |
+| `src/install/windows.rs` | Windows `sidecar.json` manifest derivation and Start Menu `.lnk` shortcut management |
 | `src/install/format.rs` | Human-readable and JSON formatting for install/uninstall reports |
-| `src/install/tests.rs` | Unit tests for embedded bundle parity, Windows manifest derivation, PID safety, two-step swap rollback, and directory-chain guards |
-| `tests/common/mod.rs` | Shared integration test harness (`ChildGuard`, `DetachedPidFileGuard`, PID-partitioned `free_loopback_port`, `spawn_serve_*`) |
-| `tests/cli_integration.rs` | Unified integration test crate (`#![forbid(unsafe_code)]`) covering `serve`, `doctor`, `models`, `hook-env`, `integration`, `launch`, `install`/`uninstall`, idle shutdown, `--watch-pid`/`--replace-stale`/`--adopt-running` proxy lifecycle handoffs, and symlink/FIFO safety |
+| `src/install/tests.rs` | Unit tests for embedded bundle parity, plugin docs/skill contracts, Windows manifest, and swap rollback |
+| `tests/common/mod.rs` | Shared integration test harness (`ChildGuard`, `DetachedPidFileGuard`, port allocator, `spawn_serve_*`) |
+| `tests/cli_integration.rs` | Integration tests for `serve`, `doctor`, `models`, `hook-env`, `integration`, `launch`, and `install` |

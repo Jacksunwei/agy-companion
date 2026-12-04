@@ -1,7 +1,7 @@
 //! Exact per-conversation ("session") usage totals read straight from `usage.db`.
 //!
 //! The Monitor's live fold can only see the calls its own process collected, so its
-//! numbers drift from the log (`docs/` design: session totals design, recommendation C).
+//! numbers drift from the log (see `docs/design/usage-accounting.md`).
 //! This module answers the question the UI actually asks — "what did this conversation
 //! and every conversation it spawned cost, over its whole life?" — from persisted rows.
 //!

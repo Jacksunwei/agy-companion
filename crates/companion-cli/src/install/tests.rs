@@ -152,7 +152,25 @@ fn embedded_plugin_docs_enforce_open_source_copy_hygiene_and_ux_v2_contracts() {
         }
     }
 
-    // 2. SKILL.md structural & UX v2 contract (mirrors agy plugin validate + E2E R25/F10).
+    for doc_path in ["README.md", "skills/companion/SKILL.md"] {
+        let lower = find_embedded(doc_path).to_lowercase();
+        for token in [
+            "0.0.3",
+            "companion-ui-mcp",
+            "ui-mcp",
+            "mcp_config.json",
+            "560px",
+            "max-width: 560px",
+            "/_api/",
+        ] {
+            assert!(
+                !lower.contains(token),
+                "stale legacy/internal token `{token}` found in embedded plugin/{doc_path}"
+            );
+        }
+    }
+
+    // 2. SKILL.md structural & v0.2.x capability contract (mirrors agy plugin validate + E2E R25/F10).
     let skill = find_embedded("skills/companion/SKILL.md");
     assert!(
         skill.len() <= 24_000,
@@ -176,34 +194,30 @@ fn embedded_plugin_docs_enforce_open_source_copy_hygiene_and_ux_v2_contracts() {
             .any(|l| l.trim_start().starts_with("description:")),
         "SKILL.md frontmatter must declare `description:`"
     );
-    for endpoint_name in [
-        "sidecar://agy-companion/proxy/",
-        "/_api/get_settings",
-        "/_api/save_settings",
-        "/_api/test_connection",
-        "/_api/set_launcher_integration",
-        "/_api/get_usage",
-    ] {
-        assert!(
-            skill.contains(endpoint_name),
-            "embedded SKILL.md must document Sidecar Web UI endpoint `{endpoint_name}`"
-        );
-    }
+    assert!(
+        skill.contains("sidecar://agy-companion/proxy/"),
+        "embedded SKILL.md must document Sidecar Web UI link `sidecar://agy-companion/proxy/`"
+    );
     let skill_lower = skill.to_lowercase();
-    for ux_term in [
+    for capability in [
         "monitor",
         "usage",
         "settings",
         "enabled models",
         "antigravity plan",
+        "codex",
+        "ollama",
+        "ai studio",
+        "doctor",
+        "models",
     ] {
         assert!(
-            skill_lower.contains(ux_term),
-            "embedded SKILL.md missing UX v2 concept `{ux_term}`"
+            skill_lower.contains(capability),
+            "embedded SKILL.md missing v0.2.x capability `{capability}`"
         );
     }
 
-    // 3. plugin/README.md UX v2 & install essentials.
+    // 3. plugin/README.md v0.2.x & install essentials.
     let readme = find_embedded("README.md");
     assert!(
         readme.starts_with("# Antigravity Companion"),
@@ -216,12 +230,15 @@ fn embedded_plugin_docs_enforce_open_source_copy_hygiene_and_ux_v2_contracts() {
         "settings",
         "enabled models",
         "antigravity plan",
+        "codex",
+        "ollama",
+        "ai studio",
         "npx -y agy-companion@latest install",
         "uninstall",
     ] {
         assert!(
             readme_lower.contains(ux_term),
-            "embedded plugin/README.md missing UX v2 / install term `{ux_term}`"
+            "embedded plugin/README.md missing v0.2.x / install term `{ux_term}`"
         );
     }
 
