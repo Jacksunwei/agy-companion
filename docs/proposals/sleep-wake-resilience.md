@@ -1,3 +1,8 @@
+---
+status: proposed
+last_verified: 2026-12-04
+---
+
 # Sleep/Wake & Lid-Close Resilience (Proposed)
 
 > **Status:** Proposed (Design Specification & 4-Slice Implementation Plan)

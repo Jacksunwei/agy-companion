@@ -5,7 +5,7 @@ description: Design, write, review, refactor, or prune automated tests in agy-co
 
 # CUJ-First Testing & Anti-Slop Skill (`agy-companion`)
 
-Use this skill whenever designing, writing, reviewing, or pruning automated tests in `agy-companion`. For the full CUJ 0–6 matrix and UX v2 testing contract, read [`docs/design/testing-strategy.md`](../../../docs/design/testing-strategy.md). For the completed Phase 0–3 overhaul record (`WS1–WS6`, `ISO-1..ISO-11`, and SLO posture), see [`docs/design/testing-infra-improvement-plan.md`](../../../docs/design/testing-infra-improvement-plan.md).
+Use this skill whenever designing, writing, reviewing, or pruning automated tests in `agy-companion`. For the full CUJ 0–6 matrix and UX v2 testing contract, read [`docs/design/testing-strategy.md`](../../../docs/design/testing-strategy.md).
 
 ## 1. Core Stance: The One-Home Rule
 

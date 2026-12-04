@@ -1,8 +1,13 @@
+---
+status: canonical
+last_verified: 2026-12-04
+---
+
 # OpenAI Codex Provider & Unified `auth/` Storage Design
 
-> **Status:** Proposed (Ready for Implementation)
-> **Scope:** Unified secret-free `config.json` + sibling `auth/` `AuthStore` across all providers (`gemini`, `codex`, future), one-click Aux Panel OAuth 2.0 PKCE login (`auth.openai.com`) with zero terminal required, direct 1-hop `Gemini GenerateContent ↔ OpenAI Codex Responses API` streaming translator, Antigravity model-picker injection (`M351..=M364`), and UX v2 Settings card.
-> **Non-Goals (This Milestone):** CLI `auth codex` subcommands (login happens directly from the Antigravity Aux Panel); `~/.codex/auth.json` token sharing (avoids rotating refresh-token conflicts); OS Keychain backend (deferred behind `AuthStore` until release binaries are code-signed); OpenAI Platform `OPENAI_API_KEY` billing mode (kept cleanly pluggable behind `CodexAuth`); Anthropic/Claude or Ollama adapters.
+> **Status:** Canonical (`v0.2.x`)
+> **Scope:** Unified secret-free `config.json` + sibling `auth/` `AuthStore` across all providers (`gemini`, `codex`, `ollama`), one-click Aux Panel OAuth 2.0 PKCE login (`auth.openai.com`) with zero terminal required, direct 1-hop `Gemini GenerateContent ↔ OpenAI Codex Responses API` streaming translator, Antigravity model-picker injection (`M351..=M364` within `M334..=M399`), `codex-quota.db` rate-limit tracking, and Settings card.
+> **Non-Goals (Current Baseline):** CLI `auth codex` subcommands (login happens directly from the Antigravity Aux Panel); `~/.codex/auth.json` token sharing (avoids rotating refresh-token conflicts); OS Keychain backend (deferred behind `AuthStore` until release binaries are code-signed); OpenAI Platform `OPENAI_API_KEY` billing mode (kept cleanly pluggable behind `CodexAuth`).
 
 ---
 
@@ -27,12 +32,13 @@ Credentials live in an `auth/` directory **sibling to the resolved `config.json`
 <config_dir>/                   # e.g. ~/.config/agy-companion/ or %APPDATA%\agy-companion\
 ├── config.json                 # Non-secret settings ONLY (proxy, cloudcode, provider model prefs)
 └── auth/                       # 0700 dir (Unix) / user-profile ACL (Windows) — RejectSymlinkAndTighten
-    ├── gemini.json             # 0600 atomic — Google AI Studio API key (moved out of config.json)
+    ├── gemini.json             # 0600 atomic — Google AI Studio API key
     ├── codex.json              # 0600 atomic — ChatGPT/Codex OAuth tokens + non-secret account metadata
+    ├── ollama.json             # 0600 atomic — Ollama Cloud API key (see ADR 0001)
     └── .codex-refresh.lock     # 0600 cross-process lock serializing rotating OAuth refresh-token grants
 ```
 
-Runtime and telemetry state remains cleanly separated under XDG data (`~/.local/share/agy-companion/` or `%LOCALAPPDATA%\agy-companion\`): `usage/usage.db`, `env.sh`, `proxy.pid`, `proxy.log`, `integration.lock`.
+Runtime and telemetry state remains cleanly separated under XDG data (`~/.local/share/agy-companion/` or `%LOCALAPPDATA%\agy-companion\`): `usage/usage.db`, `usage/codex-quota.db`, `usage/ollama-quota.db`, `env.sh`, `proxy.pid`, `proxy.log`, `integration.lock`.
 
 **Why sibling to `config.json`?**
 Deriving `auth_dir = config_path.parent().unwrap_or(Path::new(".")).join("auth")` means every existing isolation mechanism (`--config <path>`, `AGY_COMPANION_CONFIG`, `XDG_CONFIG_HOME`) **automatically isolates credentials** with zero extra CLI flags or env vars.
@@ -80,6 +86,10 @@ pub trait AuthStore: Send + Sync {
     fn load_codex(&self) -> Result<Option<CodexCredentials>, CoreError>;
     fn save_codex(&self, creds: &CodexCredentials) -> Result<(), CoreError>;
     fn clear_codex(&self) -> Result<(), CoreError>;
+
+    fn load_ollama(&self) -> Result<Option<OllamaCredentials>, CoreError>;
+    fn save_ollama(&self, creds: &OllamaCredentials) -> Result<(), CoreError>;
+    fn clear_ollama(&self) -> Result<(), CoreError>;
 }
 ```
 
@@ -116,8 +126,9 @@ pub struct CodexConfig {
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProvidersConfig {
-    pub gemini: GeminiConfig,        // api_key removed!
-    pub codex: CodexConfig,          // new sibling provider
+    pub gemini: GeminiConfig,
+    pub codex: CodexConfig,
+    pub ollama: OllamaConfig,
 }
 ```
 
@@ -221,14 +232,14 @@ Verified directly against OpenAI's official `openai/codex` `codex-rs/models-mana
 
 All four models are available on ChatGPT Plus, Pro, Team, and Enterprise plans (`available_in_plans`). Custom GPT-6+ model IDs remain valid when configured in `config.json` via `validate_codex_model()` (strict ASCII slug `[a-zA-Z0-9._-]`, `<= 128` chars, non-empty, rejecting Gemini prefix collisions).
 
-### 5.2 Collision-Free Placeholder Slot Partition (`M334..=M365`)
+### 5.2 Collision-Free Placeholder Slot Partition (`M334..=M399`)
 
-In `crates/companion-proxy/src/cloudcode/slots.rs`, Antigravity provides **32 deterministic placeholder slots** (`MODEL_PLACEHOLDER_M334..=M365`):
+In `crates/companion-proxy/src/cloudcode/slots.rs`, Antigravity provides **66 deterministic placeholder slots** (`MODEL_PLACEHOLDER_M334..=M399`, below Antigravity's `M400` built-in floor):
 
 - **Gemini curated range (`0..=16` → `M334..=M350`, 17 slots):** Unchanged—existing Gemini conversations never shift enum bindings.
 - **Codex curated range (`17..=30` → `M351..=M364`, 14 slots):**
   - Default 2 Codex models (`gpt-6.2-astra`, `gpt-6.2-sol`) use **8 slots** (`M351..=M358`).
-  - All 4 curated GPT-6.x Codex models enabled use **14 slots** (`M351..=M364`), leaving `M365` spare and fitting alongside **all 5 Gemini models simultaneously** (`17 + 14 = 31 <= 32`)!
+  - All 4 curated GPT-6.x Codex models enabled use **14 slots** (`M351..=M364`), alongside **all 5 Gemini models** (`M334..=M350`) and **Ollama slots (`M365..=M399`)** without collision (see [ADR 0001](../decisions/0001-ollama-native-adapter.md)).
 - **Slot injection condition:** Codex models are merged into `POST /v1internal:fetchAvailableModels` **only when** `codex_authenticated && !codex.enabled_models.is_empty()` (mirroring Gemini's `has_configured_api_key && !gemini.enabled_models.is_empty()` gate).
 - **Important Antigravity metadata differences for Codex models (`catalog.rs`):**
   - `modelUrl`: `"gemini-api://<codex-model-id>"` (routes exclusively through `GOOGLE_GEMINI_BASE_URL` → `http://127.0.0.1:<port>/v1beta/models/<codex-model-id>:streamGenerateContent?alt=sse`).
@@ -341,24 +352,10 @@ The listening proxy queues numeric observations off the inference path and keeps
 | Invariant | How Unified `auth/` + Codex Satisfies It |
 | --- | --- |
 | **S1 (Loopback only)** | Proxy remains `127.0.0.1` only; OAuth PKCE callback listener binds strictly to `127.0.0.1:1455` (never `0.0.0.0`). |
-| **S2 (Secret redaction & atomic `0600`)** | All secrets leave `config.json` and live in `0700` `auth/{gemini,codex}.json` (`0600` atomic writes, `RejectSymlinkAndTighten` / `RejectSymlinkAndNonRegular`). `SecretString` redacts `Debug`; `RedactedConfig` never includes plaintext keys or tokens; `hyper`/`hyper_util`/`h2`/`reqwest` tracing stays capped at `INFO`. |
+| **S2 (Secret redaction & atomic `0600`)** | All secrets leave `config.json` and live in `0700` `auth/{gemini,codex,ollama}.json` (`0600` atomic writes, `RejectSymlinkAndTighten` / `RejectSymlinkAndNonRegular`), with passive quota headers stored separately in `0600` `codex-quota.db`. `SecretString` redacts `Debug`; `RedactedConfig` never includes plaintext keys or tokens; `hyper`/`hyper_util`/`h2`/`reqwest` tracing stays capped at `INFO`. |
 | **S3 (SSRF & upstream auth)** | `auth.openai.com` and `chatgpt.com` require `https://` (`http://127.0.0.1`/`localhost` only for tests); `Policy::none()` on redirects; Bearer token only in `Authorization` header (never query string). |
 | **S4 (Zero compression & streaming)** | `reqwest` keeps zero compression features; Gemini fast-path stays byte-for-byte untouched; Codex SSE translates token-by-token without buffering full responses. |
 | **S5 (Pure DOM & strict CSP)** | Codex UI card uses `document.createElement` / `textContent` and safe external navigation — zero `innerHTML`, `fetch()` restricted to same-origin `/_api/*` in `ui/src/transport.ts`, zero CSP relaxation, bundle stays `< 512 KiB`. |
 | **S6 (XDG + Windows paths & fail-closed)** | `auth/` derives from resolved `config_path` parent (`--config` → `AGY_COMPANION_CONFIG` → `XDG_CONFIG_HOME` → platform default); `fs_safe` rejects symlinks, FIFOs, `..`, NUL bytes, and oversized files (`> 64 KiB`). |
 | **S7 (HTTP surface & limits)** | No new proxy HTTP methods or endpoints needed for inference (reuses `/v1beta/models/{*rest}` and `/v1internal:fetchAvailableModels` under existing `64 MiB` limit and headers). |
 | **S8 (Packaging & zero-prereq)** | Pure Rust using crates already in `Cargo.lock` (`sha2`, `base64`, `getrandom`, `reqwest`, `axum`); zero Node/Python/Codex CLI runtime requirement. |
-
----
-
-## 9. Incremental Implementation & PR Sequence
-
-Each slice is small, independently testable with hermetic Rust tests, and ordered for zero conflicts with sibling UX v2 (`PR C`) and Testing Infrastructure work:
-
-| PR | Branch | Scope & Crates | Positive Verification Signal |
-| --- | --- | --- | --- |
-| **PR 0** *(now)* | `docs/openai-codex-provider-design` (or folded into PR 1) | `docs/design/openai-codex-provider.md` | `./scripts/agent_check.sh` 7/7 green |
-| **PR 1** | `feat/unified-auth-store` | `companion-core` (`auth.rs` `AuthStore` + `FileAuthStore` + `MemoryAuthStore`, remove `providers.gemini.api_key` from `config.rs`, update `redaction.rs`), wire `companion-providers`, `companion-proxy`, `companion-ui`, `companion-cli` to `AuthStore`. | `cargo test --workspace` green; `config.json` contains zero `"api_key"` fields; `auth/gemini.json` created at `0600` inside `0700` `auth/`; `./scripts/agent_check.sh` 7/7 green. |
-| **PR 2** | `feat/codex-core-and-oauth` | `companion-core` (`CodexConfig`, `CodexCredentials`, curated Codex models), `companion-providers::codex::auth` (PKCE S256, loopback `127.0.0.1:1455` callback manager with cancellation/TTL, manual paste fallback, JWT decode, cross-process locked refresh), `companion-cli` (`doctor` Codex check). | Hermetic mock OAuth server tests pass (happy path, state mismatch, cancel/replace pending session, concurrent refresh serialization, `invalid_grant`, symlink rejection); `./scripts/agent_check.sh` 7/7 green. |
-| **PR 3** | `feat/codex-responses-proxy` | `companion-providers::codex::{translate,provider}` (`Gemini ↔ Codex Responses` SSE & unary translator, tool-call correlation, schema normalization, reasoning summaries, usage mapping), `companion-proxy` (multi-provider dispatch in `routes/gemini.rs`, `M351..=M364` slot injection in `cloudcode/{slots,catalog}.rs`, `UsageOrigin::CodexProxy`). | Hermetic mock Codex SSE server tests pass (text streaming, reasoning summaries → `thought: true`, multi-turn tool calls without Gemini `id`, `cached_tokens` → `UsageSink`, `401` refresh-and-retry, `429` error mapping, 31-slot Gemini+Codex coexistence); `./scripts/agent_check.sh` 7/7 green. |
-| **PR 4** *(after PR C merges)* | `feat/codex-sidecar-ui` | `companion-ui` + `sidecar_ui.rs` (`start_codex_login`, `cancel_codex_login`, `complete_codex_login`, `disconnect_codex`, `CodexSettingsPatch`, provider-aware `test_connection`), `ui/` (one-click `Sign in with ChatGPT ↗` flow + `OpenAI Codex` card stacked in UX v2 `LIVE_PROVIDERS`), `docs/README.md` index update. | `npm --prefix ui run typecheck && npm --prefix ui run build`, S5 bundle `< 512 KiB` clean, `cargo test --workspace` green, `./scripts/agent_check.sh` 7/7 green. |

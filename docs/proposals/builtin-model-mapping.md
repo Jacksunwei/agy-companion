@@ -1,7 +1,12 @@
+---
+status: proposed
+last_verified: 2026-12-04
+---
+
 # Antigravity Built-in Model Mapping
 
 > **Status:** Proposed (Design Proposal — Ready for Implementation)  
-> **Scope:** Proxy-side mapping rules from Antigravity built-in base models (including `/teamwork` sub-agents and internal background calls) to configured providers (`antigravity`, `gemini`, `openai-codex`, `ollama`) with optional per-rule target thinking level / reasoning effort overrides (`target_thinking_level`), CloudCode envelope & thinking translation with S3 credential isolation, `HotReloadProvider` zero-restart updates, `usage.db` target attribution with `response_id` reconciliation, cross-process built-in model discovery (`SettingsSnapshot`), and Aux Panel `Settings` tab UX (`docs/design/builtin-model-mapping-mock.html`).  
+> **Scope:** Proxy-side mapping rules from Antigravity built-in base models (including `/teamwork` sub-agents and internal background calls) to configured providers (`antigravity`, `gemini`, `openai-codex`, `ollama`) with optional per-rule target thinking level / reasoning effort overrides (`target_thinking_level`), CloudCode envelope & thinking translation with S3 credential isolation, `HotReloadProvider` zero-restart updates, `usage.db` target attribution with `response_id` reconciliation, cross-process built-in model discovery (`SettingsSnapshot`), and Aux Panel `Settings` tab UX (`docs/proposals/builtin-model-mapping-mock.html`).  
 > **Non-Goals:** Per-caller/skill rule scoping (CloudCode payloads do not reliably carry agent-skill identity); per-source-thinking-level mapping rules (source matching is strictly by canonical base built-in model ID); dynamically rewriting `fetchAvailableModels` capability flags per mapping rule (deferred—requires Antigravity catalog refresh/reopen); automatic silent failover to built-in Antigravity on upstream `429`/`5xx` errors; introducing new providers. *(Note: `USAGE_DB_SCHEMA_VERSION` stays `4` unless the optional `mapped_from_model` column is persisted in `usage_events`, in which case it either bumps cleanly to `5` or guards read-only `SELECT`s via `PRAGMA table_info(usage_events)` — see §5.1.)*
 
 ---
@@ -119,7 +124,7 @@ When a built-in model maps to another built-in model (e.g., `gemini-4-hydrogen -
 6. **Tier 2 `thoughtSignature` Healing for Google AI Studio (`target_provider == Gemini`):**
    - Built-in CloudCode transcripts carry Vertex/CloudCode `thoughtSignature` bytes that AI Studio rejects with `400 INVALID_THOUGHT_SIGNATURE`.
    - Reuse the exact Tier 2 self-healing helper (`routes/thought_sig.rs`: `body_contains_thought_signature`, `body_contains_function_call`, `sniff_error_prefix`, `is_invalid_thought_signature_error || is_missing_thought_signature_error`, `heal_thought_signatures_for_retry`) on the unwrapped `inner_req` bytes (retry once with `api_key_override: None`).
-   - *(Note: When [`docs/design/cross-provider-turn-provenance.md`](cross-provider-turn-provenance.md) lands, mapped CloudCode → AI Studio calls will share its Tier 1 `ProvenanceCache` automatically, eliminating the first-turn `400` RTT.)*
+   - *(Note: When [Cross-Provider Per-Turn Provenance (#201)](https://github.com/Jacksunwei/agy-companion/issues/201) lands, mapped CloudCode → AI Studio calls will share its Tier 1 `ProvenanceCache` automatically, eliminating the first-turn `400` RTT.)*
 7. **CloudCode Response Re-Wrapping (`{"response": ...}`, Uncompressed S4):**
    - Because `GeminiProvider`, `CodexProvider`, and `OllamaProvider` use zero-compression `reqwest` (`S4`), upstream responses arrive uncompressed.
    - **Gate wrapping strictly on `upstream.status.is_success()`:** Non-2xx upstream HTTP responses (`4xx`/`5xx`) pass status and body through **unwrapped** with `UsageTeeStream` error-safe handling (never wrapping error bodies as `{"response": ...}`).
@@ -379,16 +384,16 @@ When a built-in CloudCode request is mapped to a target provider/model:
        END
        ```
 4. **Provenance visibility (`mapped_from_model`) & Read-Only Schema Safety:**
-   - Record an optional `mapped_from: Option<String>` in `ProxyStats` / `RecentCallSnapshot` (following [`docs/design/usage-accounting.md`](usage-accounting.md)) so Monitor call-dot tooltips can show `"mapped from Gemini 4 Hydrogen"` without splitting `provider:source:model` aggregation.
+   - Record an optional `mapped_from: Option<String>` in `ProxyStats` / `RecentCallSnapshot` (following [`docs/design/usage-accounting.md`](../design/usage-accounting.md)) so Monitor call-dot tooltips can show `"mapped from Gemini 4 Hydrogen"` without splitting `provider:source:model` aggregation.
    - If `mapped_from_model TEXT` is also persisted in `usage_events`: remember `query_session_usage` (`crates/companion-core/src/usage/session.rs:114`) opens `usage.db` with `OpenFlags::SQLITE_OPEN_READ_ONLY`! A lazy RW-only `ALTER TABLE` without bumping `USAGE_DB_SCHEMA_VERSION` would cause `sidecar_ui` to fail with `"no such column: mapped_from_model"` on an un-migrated v4 `usage.db`. Therefore, either **bump `USAGE_DB_SCHEMA_VERSION` (`4 -> 5`)** cleanly in the PR that adds `mapped_from_model` (gating `SELECT mapped_from_model` in `session.rs` on `version >= 5`, matching `version < 2` at `session.rs:124`) **or** guard read-only `SELECT`s in `session.rs` and `sidecar_ui` with `PRAGMA table_info(usage_events)` before selecting `mapped_from_model`.
 5. **`ls_collector` `CascadeFoldState` caveat:**
-   - Per [`docs/design/usage-accounting.md`](usage-accounting.md), `ls_collector`'s in-memory fold (`CascadeFoldState`) supplies only live header gauges (`latest` call cache dot and `max_context_tokens`), while all Monitor totals and `by_model` rows come from `usage.db` (`query_session_usage`). Because `ls_collector` only observes LS's original built-in placeholder for a turn, the `max_context_tokens` gauge will still reflect the built-in model's window unless the proxy's `/api/stats` recent-call ring buffer is used when present.
+   - Per [`docs/design/usage-accounting.md`](../design/usage-accounting.md), `ls_collector`'s in-memory fold (`CascadeFoldState`) supplies only live header gauges (`latest` call cache dot and `max_context_tokens`), while all Monitor totals and `by_model` rows come from `usage.db` (`query_session_usage`). Because `ls_collector` only observes LS's original built-in placeholder for a turn, the `max_context_tokens` gauge will still reflect the built-in model's window unless the proxy's `/api/stats` recent-call ring buffer is used when present.
 
 ---
 
 ## 6. UX Design & Interactive Mock
 
-See the self-contained interactive prototype: **[`docs/design/builtin-model-mapping-mock.html`](builtin-model-mapping-mock.html)**.
+See the self-contained interactive prototype: **[`docs/proposals/builtin-model-mapping-mock.html`](builtin-model-mapping-mock.html)**.
 
 ### Key UX Decisions (Aligned with `.agents/rules/product-ux.md` & `engineering-craft.md`)
 
@@ -445,7 +450,7 @@ See the self-contained interactive prototype: **[`docs/design/builtin-model-mapp
 
 ## 8. Phased Incremental PR Plan & Single-Owner Test Matrix
 
-Aligned with [`docs/design/testing-strategy.md`](testing-strategy.md) and `.agents/skills/cuj-testing/SKILL.md`:
+Aligned with [`docs/design/testing-strategy.md`](../design/testing-strategy.md) and `.agents/skills/cuj-testing/SKILL.md`:
 
 | Phase / PR | Scope & Crates | Authoritative Single-Owner Test Layer |
 | --- | --- | --- |

@@ -51,9 +51,9 @@ python3 -B e2e/run_e2e.py --suite all --workers 4 --binary target/debug/agy-comp
 flowchart LR
     Client["Antigravity App"]
     Proxy["Local Loopback Proxy & Sidecar Web UI<br/>127.0.0.1:24141 + Monitor / Usage / Settings"]
-    Adapter["ProviderAdapter<br/>Gemini pass-through · Codex Responses translator<br/>(planned: OpenAI-compatible · Microsoft Copilot · local Ollama)"]
+    Adapter["ProviderAdapter<br/>Gemini pass-through · Codex Responses · Ollama Native<br/>(planned: OpenAI-compatible · Microsoft Copilot · local Ollama)"]
     Upstream["Upstream Model APIs<br/>Gemini API · OpenAI Codex · Ollama Cloud · CloudCode"]
-    Usage["Local SQLite usage.db (v2)<br/>Token, cache & latency metrics only"]
+    Usage["Local SQLite usage.db (v4)<br/>Token, cache & latency metrics only"]
 
     Client -->|"Gemini API / Hybrid Mode"| Proxy
     Client <-->|"Sidecar Web UI (/_api/*) & LS telemetry"| Proxy
@@ -65,7 +65,7 @@ flowchart LR
 | Path | Description |
 | --- | --- |
 | [`crates/companion-core/`](crates/companion-core/README.md) | Config schema, `auth/` credential store, model catalogs, redaction, SQLite usage sink, shell hooks |
-| [`crates/companion-providers/`](crates/companion-providers/README.md) | `ProviderAdapter` trait, Gemini & OpenAI Codex providers, Antigravity LS RPC client |
+| [`crates/companion-providers/`](crates/companion-providers/README.md) | `ProviderAdapter` trait, Gemini, OpenAI Codex & Ollama Cloud providers, Antigravity LS RPC client |
 | [`crates/companion-proxy/`](crates/companion-proxy/README.md) | Loopback Axum proxy, Hybrid Mode catalog bridge, hot-reload, SSE usage tee |
 | [`crates/companion-ui/`](crates/companion-ui/README.md) | Embedded UI asset loader and settings, OAuth, health, and usage backend service |
 | [`crates/companion-cli/`](crates/companion-cli/README.md) | Unified `agy-companion` binary (`install`, `uninstall`, `serve`, `doctor`, `launch`, `integration`) |

@@ -1,3 +1,8 @@
+---
+status: canonical
+last_verified: 2026-12-04
+---
+
 # Release Pipeline (GitHub Releases, npm & PyPI)
 
 > **Companion Skill:** [`.agents/skills/release/SKILL.md`](../../.agents/skills/release/SKILL.md) (step-by-step release runbook, OIDC preflight, tagging, and live verification).
@@ -19,7 +24,7 @@ Each release builds every native binary **once per target** via `PyO3/maturin-ac
 Additionally:
 
 - **GitHub Releases** publishes deterministic archives (`gzip.GzipFile(filename="", mtime=0)` + PAX tar / fixed-epoch zip), sorted `checksums.txt` (`<sha256>  <filename>`) verified against `plugin/scripts/run-companion.sh`'s `verify_sha256` and `extract_verified_binary`, categorized release notes (`.github/release.yml`), and **SLSA Build Provenance** attestations via `actions/attest` (`gh release create --draft --verify-tag` → `gh release edit --draft=false`).
-- **npm** publishes the 5 `@agy-companion/<target>` binary packages in parallel (`publish-npm-platform`, 5-target matrix with `fail-fast: false`), then publishes the `agy-companion` meta-package (`packages/npm/agy-companion/`) in downstream `publish-npm-meta` exposing `agy-companion` and `agyc` via `optionalDependencies`, all with Sigstore `--provenance`. `publish-npm-meta` starts only after all five platform jobs confirm their packages resolve from the registry and serve tarballs, so `latest` never points at a version whose optional dependencies are still promoting (see [npm publish gate](#npm-publish-gate)).
+- **npm** publishes the 5 `@agy-companion/<target>` binary packages in parallel (`publish-npm-platform`, 5-target matrix with `fail-fast: false`), then publishes the `agy-companion` meta-package (`packages/npm/agy-companion/`) in downstream `publish-npm-meta` exposing `agy-companion` and `agyc` via `optionalDependencies`, all with Sigstore `--provenance`. `publish-npm-meta` starts only after all five platform jobs confirm their packages resolve from the registry and serve tarballs, so `latest` never points at a version whose optional dependencies are still promoting (see [npm publish gate](#npm-publish-gate)). At runtime, if a partial npm/npx install omits the optional platform binary on a final release, `packages/npm/agy-companion/bin/agy-companion.js` (`repairMissingBinary`) self-heals by fetching the exact `@agy-companion/<target>@<version>` into a private `0700` temp prefix (disabled via `AGY_COMPANION_NO_SELF_HEAL=1`).
 - **PyPI** publishes the 5 prebuilt `py3-none-*` binary wheels with PEP 740 attestations and `verify-metadata: true` (no source distribution, because `companion-ui` and `companion-cli` embed workspace-root `ui/dist/index.html` and `plugin/*` at compile time).
 
 ## Supply-Chain Hardening
@@ -55,22 +60,17 @@ flowchart LR
 
 ### npm publish gate
 
-npm accepts an upload before the version is resolvable, promotable, and served, so `npm publish` exiting 0 does not mean `npm install` will find the package. Publishing the meta-package in the same breath as the platform packages therefore risks moving `latest` onto a version whose `optionalDependencies` are still promoting, which breaks installs for those platforms until npm catches up.
+`npm publish` returning 0 does not guarantee `optionalDependencies` are resolvable yet. Publishing `agy-companion` before all 5 `@agy-companion/<target>` packages serve tarballs would leave `latest` broken on slower CDN POPs.
 
-All npm staging, SemVer checks, failure classification, availability polling, and direct `latest` publishing live in `scripts/npm_publish.py` (covered offline by `scripts/test_npm_publish.py`) and run across two gated jobs:
+All npm staging, SemVer guards, error classification, polling, and direct `latest` publishing live in `scripts/npm_publish.py` (tested offline by `scripts/test_npm_publish.py`) across two jobs:
 
 1. **`publish-npm-platform` (5-target `ubuntu-latest` matrix, `fail-fast: false`, `timeout-minutes: 30`):**
-   - Refuses to start if `@agy-companion/<target>`'s `dist-tags.latest` is a strictly newer SemVer than the version being released (so re-running an old tag can never move `latest` backwards).
-   - Stages and publishes `@agy-companion/<target>` unless that exact version already resolves (`--prefer-online`). A publish rejected with `"previously staged"` / `E409` is recorded as `staged`, and `"cannot publish over the previously published"` / `"previously published version"` as `published`; both are matched on npm's message text before `E403`, because a bare `403` also covers missing scope permissions, 2FA requirements, and untrusted-publisher rejections (`forbidden`, which aborts immediately with the original exit code).
-   - Polls every 60 s (`NPM_PLATFORM_POLL_INTERVAL_SECS`, floored at 60 s because packuments are CDN-cached for 300 s) for up to 20 min (`NPM_PLATFORM_WAIT_SECS`) until `platform_ready` confirms both exact version resolution and a servable tarball (`npm view <pkg>@<version> dist.tarball` + HTTP `HEAD` 2xx/3xx).
-2. **`publish-npm-meta` (`needs: [verify, package-verify, github-release, publish-npm-platform]`, `if: success() && ...`, `timeout-minutes: 30`):**
-   - Starts only after **all 5** `publish-npm-platform` matrix jobs pass `platform_ready`. With `fail-fast: false` on `publish-npm-platform`, a single platform failure isolates cleanly and `gh run rerun <run_id> --failed` only reruns the failed target job(s) and `publish-npm-meta`.
-   - Runs the pre-publish monotonic SemVer guard against `dist-tags.latest` across all 5 `@agy-companion/*` packages and `agy-companion` (aborting without invoking `npm publish` if any `latest` is strictly newer), then runs a belt-and-braces `platform_ready` re-check across all 5 `@agy-companion/<target>` packages within `NPM_PLATFORM_WAIT_SECS` so `agy-companion` is never published if any platform tarball became unavailable or has not propagated to this runner's CDN POP.
-   - Publishes `agy-companion` directly to the default **`latest`** dist-tag (no `--tag next` and no `npm dist-tag` mutations), polls `agy-companion` within the remaining shared `NPM_PLATFORM_WAIT_SECS` budget until it resolves and serves its tarball (`HEAD` 2xx/3xx), prints a 6-row `PACKAGE / VERSION / LATEST / STATUS` diagnostic table, and asserts `dist-tags.latest` points to this version (warning only if a strictly newer release concurrently took `latest`, failing closed if missing/older/unparseable or if the tarball never becomes servable).
-
-> **Why direct `latest` instead of `--tag next` + `npm dist-tag add/rm`:** npm OIDC Trusted Publishing authorizes `npm publish` only and rejects `npm dist-tag add` / `npm dist-tag rm` mutations with `E401 Unauthorized` (observed on the live `v0.2.0` run). Because `latest` moves atomically at `npm publish` time and cannot be retracted via OIDC, all 5 platform packages must pass `platform_ready` in `publish-npm-platform` and again in `publish-npm-meta`'s belt-and-braces gate before `agy-companion` is published.
-
-Any failure prints the `PACKAGE / VERSION / LATEST / STATUS` table and exits non-zero (aborting before publishing `agy-companion` if either the SemVer guard or the platform gate fails). Each job has a 30-minute timeout so its 20-minute internal `NPM_PLATFORM_WAIT_SECS` deadline always fires cleanly before the runner kills the job.
+   - Aborts if `@agy-companion/<target>` `dist-tags.latest` is strictly newer than the release version.
+   - Publishes unless exact version already resolves (`--prefer-online`), classifying `"previously staged"` / `E409` (`staged`) and `"previously published"` (`published`) before `E403` (aborts immediately on `forbidden`).
+   - Polls every `>= 60s` (`NPM_PLATFORM_POLL_INTERVAL_SECS`) up to `20m` (`NPM_PLATFORM_WAIT_SECS`) until `platform_ready` confirms version resolution and a servable tarball (`npm view <pkg>@<version> dist.tarball` + HTTP `HEAD` 2xx/3xx).
+2. **`publish-npm-meta` (`needs: [verify, package-verify, github-release, publish-npm-platform]`, `timeout-minutes: 30`):**
+   - Runs only after all 5 platform jobs pass `platform_ready`, re-checks `dist-tags.latest` monotonicity and `platform_ready` across all 5 targets, then publishes `agy-companion` directly to **`latest`** (npm OIDC Trusted Publishing authorizes `npm publish` only and rejects `npm dist-tag add/rm` with `E401`).
+   - Polls `agy-companion` within `NPM_PLATFORM_WAIT_SECS` until resolvable and servable, printing a `PACKAGE / VERSION / LATEST / STATUS` diagnostic table and failing closed if missing, older, or unservable.
 
 ## One-Time Setup (GitHub, PyPI & npm)
 
@@ -110,24 +110,9 @@ No `PYPI_API_TOKEN` secret is needed; PEP 740 attestations are uploaded automati
 
 ## Cutting a Release
 
-Daily development PRs advance the prerelease dev version (`X.Y.Z-dev.N` via `python3 -B scripts/bump_version.py`, bumping **patch** only) without triggering a live release. When ready to cut a public release (see [`.agents/skills/release/SKILL.md`](../../.agents/skills/release/SKILL.md) for the full preflight and post-release live verification runbook):
+Daily dev PRs bump `X.Y.Z-dev.N` via `python3 -B scripts/bump_version.py` without triggering a live release. For final releases:
 
-1. Open a release-prep PR promoting `X.Y.Z-dev.N` to final `X.Y.Z` (or bumping minor) and curating [`CHANGELOG.md`](../../CHANGELOG.md):
-   ```bash
-   git checkout -b chore/release-vX.Y.Z
-   python3 -B scripts/bump_version.py --release      # patch release (e.g., 0.1.1-dev.N -> 0.1.1)
-   # or: python3 -B scripts/bump_version.py --part minor  # minor release (e.g., 0.1.1-dev.N -> 0.2.0)
-   # Move [Unreleased] highlights in CHANGELOG.md under [X.Y.Z] - YYYY-MM-DD and update compare links
-   ./scripts/agent_check.sh
-   ```
-   Merge the PR to `main` once CI is green.
+1. Open a release-prep PR via `python3 -B scripts/bump_version.py --release` (patch) or `--part minor`, curate [`CHANGELOG.md`](../../CHANGELOG.md) and `ui/src/whats_new.json`, rebuild `ui/dist/index.html`, pass `./scripts/agent_check.sh` and CI, and squash-merge to `main`.
+2. Push an annotated tag `vX.Y.Z` matching all 4 synced manifests to trigger `.github/workflows/release.yml`.
 
-2. Tag `main` and push the tag to trigger `.github/workflows/release.yml`:
-   ```bash
-   git checkout main && git pull --ff-only
-   ver="$(python3 -B -c "import tomllib, pathlib; print(tomllib.loads(pathlib.Path('Cargo.toml').read_text(encoding='utf-8'))['workspace']['package']['version'])")"
-   git tag -a "v${ver}" -m "Release v${ver}"
-   git push origin "v${ver}"
-   ```
-
-3. On the next development PR after tagging `vX.Y.Z`, running `python3 -B scripts/bump_version.py` automatically begins the next `X.Y.(Z+1)-dev.0` patch dev cycle.
+See [`.agents/skills/release/SKILL.md`](../../.agents/skills/release/SKILL.md) for the exact step-by-step release runbook, optional `dry_run: true` dispatch, OIDC verification, and post-release smoke checks.
