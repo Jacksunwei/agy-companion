@@ -1,109 +1,79 @@
 ---
 name: companion
-description: Open Antigravity Companion (Monitor, Usage, and Settings), manage local proxy auto-start and install/uninstall, configure Google AI Studio enabled models and customModelsConfig, inspect cache/usage telemetry, and diagnose setup issues with agy-companion doctor.
+description: Open Antigravity Companion (Monitor, Usage, Settings), configure Gemini/Codex/Ollama providers and quotas, manage install/uninstall and local proxy hooks, generate customModelsConfig with models, and diagnose setup with doctor.
 ---
 
 # Antigravity Companion (`agy-companion`)
 
-Use this skill when the user wants to install or uninstall Antigravity Companion, configure Bring Your Own Model (BYOM) Gemini routing or local proxy auto-start in Google Antigravity, open the Antigravity Companion panel (**Monitor**, **Usage**, and **Settings**), generate `customModelsConfig` for `agy` CLI, inspect live or multi-day usage/cache telemetry, or troubleshoot the local proxy sidecar.
+Use this skill when the user wants to open the Antigravity Companion panel (**Monitor**, **Usage**, and **Settings**), install or uninstall the plugin, configure **Google AI Studio**, **OpenAI Codex**, or **Ollama Cloud** providers, inspect live context/cache or multi-day usage and quotas, generate `customModelsConfig` for `agy` CLI, or troubleshoot setup with `agy-companion doctor`.
 
 ## 1. Open Antigravity Companion (3-Tab Sidecar Web UI)
 
-Open the bundled Sidecar Web UI panel in Antigravity's auxiliary pane using the `sidecar://` pill link `[Antigravity Companion](sidecar://agy-companion/proxy/)` (defined in `sidecars/proxy/sidecar.json` with `has_web_ui: true` and `SIDECAR_UI_ENTRYPOINT_AUX_PANE`).
+Open the bundled Sidecar Web UI in Antigravity's auxiliary pane with `[Antigravity Companion](sidecar://agy-companion/proxy/)` (or from **Plugins → Antigravity Companion**). It renders a full-width, single-column 3-tab interface that automatically lands on **Monitor** once Antigravity telemetry or any provider is active, and on **Settings** on Day-0 before setup.
 
-- **3-tab single-column layout (`max-width: 560px`):**
-  - **Monitor** — live active-session context/cache bar scoped to the current conversation, call health dot strip, 3 metric tiles (`Session cache`, `Input`, `Output`), approx list price, and per-model breakdown. Passively tracks **built-in Antigravity models even without a Google AI Studio API key**, alongside your own API keys (idle states never ask for an API key or show `Open Settings`).
-  - **Usage** — historical SQLite analytics (`Today` | `7 days` | `30 days`, `$` | `Tokens` toggle, stacked daily bar chart, and `Model` | `Provider` breakdown via `/_api/get_usage`).
-  - **Settings** — **Model providers > Google AI Studio** card (**`Get API key ↗`** to `https://aistudio.google.com/api-keys`, write-only API key with **Save**, on-demand **Test**, inline 2-click **Clear**, and multi-select **`Enabled models`** chips) plus collapsed **Advanced** containing only **Antigravity plan** (`Auto` / `Personal` / `Organization`) and Unix-only right-aligned **Disable proxy** (2-click confirmation; when disabled, shows a persistent top **Local proxy is disabled** banner with one-click **Re-enable proxy**).
-  - **Pinned footer** — left **`Live`** pill with a strictly health-only **Proxy health** popover (`Endpoint`, `Antigravity plan`, `Proxy / CLI`, `Memory`, and `Issue` when unhealthy), quiet right-side `XX MB RAM` readout when reachable, and visibility-aware automatic background sync (no manual Refresh button).
-- **Landing tab & Day-0 behavior:** Opens on **Monitor** when Antigravity is connected (`hybrid_active`) or an API key is configured, and on **Settings** on Day-0 before connection and key setup. Until a real Google AI Studio API key is saved, Antigravity's native model picker stays completely untouched (zero `(AI Studio)` models injected, and `"agy-companion-local"` is quarantined so it never leaks upstream) while **Monitor** and **Usage** still track built-in Antigravity models passively.
-- **Never ask for plaintext API keys in chat** when the panel is available. Direct the user to paste the key in **Settings > Google AI Studio** (saved atomically — Unix `0600` / parent `0700`, Windows ACLs with bounded `3`-attempt rename retry) or export `GEMINI_API_KEY`.
-- **Default enabled models:** **`4 Carbon`** (`gemini-4-carbon`), **`4 Neon`** (`gemini-4-neon`), and **`4 Hydrogen`** (`gemini-4-hydrogen`) are ON by default; **`4 Argon`** (`gemini-4-argon`) and **`3.8 Flash`** (`gemini-3.8-flash`) are optional OFF. Toggling chips persists and hot-reloads immediately; unchecking all pauses injection non-destructively with a one-click **`Restore defaults`** button.
-- Sidecar Web UI endpoints (same-origin `/_api/*`, authenticated with `X-Sidecar-Token` and `Content-Type: application/json`):
-  - `/_api/get_settings` — returns nested redacted config, `account_plan`, `launcher_integration`, `supported_models`, `platform`, proxy `/health`, version skew status, `proxy_rss_bytes`, and per-conversation `/api/stats` telemetry. Never returns plaintext keys.
-  - `/_api/save_settings` *(strict `deny_unknown_fields`)* — validates nested patches and persists non-secret settings to `config.json` (`0600`) and `api_key` to sibling `0700`/`0600` `auth/gemini.json` atomically. Omitting `api_key` preserves the existing key; passing `"clear"` removes it.
-  - `/_api/test_connection` — verifies upstream Gemini API reachability and key validity (`GET /v1beta/models?pageSize=1` via `x-goog-api-key`).
-  - `/_api/set_launcher_integration` — enables or disables the macOS/Linux login-shell hook under `<data_dir>/integration.lock` (`0600`), persists `launcher_auto_start: true | false`, and never follows symlinked RC files (`state: "manual_required"` on Nix/Stow).
-  - `/_api/get_usage` — queries local read-only SQLite `usage.db` aggregates (`1d` | `7d` | `30d`) by day, model, and provider.
+- **Monitor** — live active-session dashboard with two-scope SQLite-backed tracking:
+  - **Main session card:** Provider badge, active model, sub-agent label (`Sub-agent of <root>`) when focused on a child thread, live latest-prompt context/cache bar, call health dot strip (cache hits vs. cold prompts/breaks), 3 metric tiles (`Session cache`, `Input`, `Output`), and main-thread estimated list price.
+  - **Overall usage card:** Whole-tree rollup (`main + sub-agents`) broken down by model.
+  - **Day-0 built-in tracking:** Built-in Antigravity models are tracked passively from Day-0 with zero external API keys required (idle states never nag for a key).
+- **Usage** (**Usage & Costs**) — historical local SQLite analytics (`usage.db`):
+  - Filter by **`Today`** | **`7 days`** | **`30 days`** and toggle **`$`** | **`Tokens`**.
+  - Displays hero total + estimated cache savings, stacked daily/hourly chart, and **`Model`** | **`Provider`** | **`Project`** breakdowns.
+- **Settings** — subscription quotas, multi-provider model configuration, and advanced controls:
+  - **Antigravity subscription quota card:** Displays your active plan tier and 5-hour / weekly quota limits when signed in to Antigravity.
+  - **Google AI Studio (`auth/gemini.json`):** Paste a write-only key (**`Get API key ↗`** at `https://aistudio.google.com/api-keys`), **Save**, **Test**, or **Clear**, and toggle **`Enabled models`** chips:
+    - Default ON: **`4 Carbon`** (`gemini-4-carbon`), **`4 Neon`** (`gemini-4-neon`), **`4 Hydrogen`** (`gemini-4-hydrogen`).
+    - Optional OFF: **`4 Argon`** (`gemini-4-argon`), **`3.8 Flash`** (`gemini-3.8-flash`).
+  - **OpenAI Codex (`auth/codex.json`):** One-click **`Sign in with ChatGPT ↗`** OAuth (with inline callback fallback), **Test**, **Sign out**, live **5-hour / Weekly** quota bars, and **`Enabled models`**:
+    - Default ON: **`6.2 Astra`** (`gpt-6.2-astra`), **`6.2 Sol`** (`gpt-6.2-sol`).
+    - Optional OFF: **`6.1 Terra`** (`gpt-6.1-terra`), **`6 Luna`** (`gpt-6-luna`).
+  - **Ollama Cloud (`auth/ollama.json`):** Write-only API key (**Save** / **Test** / **Clear**), live **Included allowance** & **Credit balance** cards, and 12 curated **`Enabled models`**:
+    - Default ON: **`DeepSeek V4.1 Flash`** (`deepseek-v4.1-flash:1017`), **`Gemma 4 31B`** (`gemma4:31b`), **`GLM-5.3`** (`glm-5.3`), **`Kimi K3.1 Pro`** (`kimi-k3.1-pro`).
+    - Optional OFF: `DeepSeek V4 Pro`, `GLM-5.3 Flash`, `GPT-OSS 120B`, `HY4`, `MiMo V2.6 Pro`, `MiniMax M3.1 Flash`, `Mistral Large 4`, `Muse Spark`.
+  - **0-models pause:** Unchecking every model on any provider pauses injection non-destructively with a one-click **`Restore defaults`** button.
+  - **Advanced** *(collapsed by default)*:
+    - **`Antigravity plan`**: `Auto` (automatic Personal vs. Organization detection) / `Personal` / `Organization`.
+    - **`Auto-check for updates`**: Live toggle for background update checks.
+    - **`Local proxy`** *(Unix only; hidden on Windows)*: Status badge and **`Disable proxy`** / **`Re-enable proxy`** control.
+- **Pinned Header & Footer:**
+  - Header version pill opens **`What's New`** and **Check for updates** (with a contextual **`Update`** pill when a newer release is ready).
+  - Footer shows the **`Live`** status pill (opening a **Proxy health** popover with address, plan, version, memory, and diagnostics) alongside a quiet `XX MB RAM` readout.
+- **Never ask for plaintext API keys in chat** when the panel is open. Direct the user to paste keys in **Settings** (or export `GEMINI_API_KEY` for CLI workflows).
 
-## 2. Install, First-Run Local Proxy Hook & `agy` CLI
+## 2. Install, Proxy Hook & `agy` CLI
 
-- **One-Command Install / Upgrade / Uninstall (macOS, Linux & Windows):**
-  - Install or upgrade: `npx -y agy-companion@latest install` (alternatives: `npm i -g agy-companion && agy-companion install` or `uvx --refresh agy-companion install`).
-  - Uninstall: `npx -y agy-companion@latest uninstall [--purge]` (or `agy-companion uninstall [--purge]`). Default preserves `config.json`, `auth/`, and `usage/`; `--purge` removes all companion data and never touches `~/.gemini/config/config.json`.
-- **Antigravity App (First-Run Auto-Enable & Hybrid Mode):**
-  - On macOS/Linux, the plugin sidecar (`serve --auto-enable-launcher`) automatically enables the local proxy hook once on first run (`launcher_auto_start` tri-state in `config.json`, serialized via `<data_dir>/integration.lock` `0600`), writing `0600` zero-`eval` `env.sh` + a 1-line hook in `~/.zlogin` (Zsh), `~/.profile` / existing login profile (Bash), or `fish/conf.d/agy-companion.fish` (Fish) while isolating MCP servers and integrated terminals. Explicit opt-outs (**Disable proxy**, `install --no-launcher-hook`, or `integration disable`) persist `launcher_auto_start: false` and are never silently re-enabled.
-  - After enabling or re-enabling, reopen Antigravity completely (**macOS:** Quit `⌘Q` and reopen; **Linux:** quit and reopen; **Windows:** close and launch **`Antigravity (Companion)`** from the Start Menu).
-  - On Windows, `install` emits direct-`.exe` plugin manifests (zero `bash` dependency) and creates a reversible Start Menu shortcut **`Antigravity (Companion).lnk`** (no `setx` or global environment mutations).
-  - Manual one-shot launch: `agy-companion launch` (supports `--print-env`, `--app <PATH>`, `--port <PORT>`).
-- **Antigravity CLI (`agy`):** Run `agy-companion models --json` (optionally `--port <PORT>` or `--config <CONFIG>`) to generate the ready-to-paste JSON snippet for `~/.gemini/antigravity-cli/settings.json`:
-
-```json
-{
-  "modelProvider": "gemini",
-  "customModelsConfig": {
-    "customModels": [
-      {
-        "modelName": "gemini-api://http://127.0.0.1:24141/models/gemini-4-hydrogen",
-        "label": "Antigravity Companion (gemini-4-hydrogen)"
-      },
-      {
-        "modelName": "gemini-api://http://127.0.0.1:24141/models/gemini-4-carbon",
-        "label": "Antigravity Companion (gemini-4-carbon)"
-      },
-      {
-        "modelName": "gemini-api://http://127.0.0.1:24141/models/gemini-4-neon",
-        "label": "Antigravity Companion (gemini-4-neon)"
-      },
-      {
-        "modelName": "gemini-api://http://127.0.0.1:24141/models/gemini-4-argon",
-        "label": "Antigravity Companion (gemini-4-argon)"
-      },
-      {
-        "modelName": "gemini-api://http://127.0.0.1:24141/models/gemini-3.8-flash",
-        "label": "Antigravity Companion (gemini-3.8-flash)"
-      }
-    ]
-  }
-}
-```
-
-- When `modelProvider` is `"gemini"`, `agy` CLI requires `GEMINI_API_KEY` to be non-empty in the shell environment. If an API key is already saved in `agy-companion`'s config file, the proxy authenticates upstream with the saved key.
-- Alternatively, route CLI, IDE extensions, or SDK requests via:
+- **Install or upgrade (macOS, Linux & Windows):**
   ```bash
-  export GOOGLE_GEMINI_BASE_URL="http://127.0.0.1:24141"
+  npx -y agy-companion@latest install
   ```
+  Alternatives: `npm i -g agy-companion && agy-companion install` or `uvx --refresh agy-companion install`.
+- **Uninstall:**
+  ```bash
+  npx -y agy-companion@latest uninstall [--purge]
+  ```
+  Default keeps `config.json`, `auth/`, and usage/quota databases; `--purge` removes all companion data without ever touching `~/.gemini/config/config.json`.
+- **First-run local proxy hook & reopening Antigravity:**
+  - On macOS/Linux, the sidecar auto-enables the login-shell hook once on first run (`~/.zlogin`, `~/.profile` / existing Bash login profile, or `fish/conf.d/agy-companion.fish`) while isolating MCP servers and integrated terminals. Explicit opt-outs (`Disable proxy`, `install --no-launcher-hook`, `integration disable`) are always respected.
+  - On Windows, `install` writes direct-`.exe` manifests and creates the Start Menu shortcut **`Antigravity (Companion)`**.
+  - After installing or re-enabling the proxy hook, quit and reopen Antigravity completely (**macOS:** `⌘Q` and reopen; **Linux:** quit and reopen; **Windows:** close and launch **Antigravity (Companion)** from the Start Menu), or run `agy-companion launch` directly.
+- **Antigravity CLI (`agy`) configuration:**
+  Run `agy-companion models --json` (optionally `--port <PORT>` or `--config <CONFIG>`) to print ready-to-paste `customModelsConfig` JSON for `~/.gemini/antigravity-cli/settings.json` (Gemini + authenticated Ollama Cloud models), or export `GOOGLE_GEMINI_BASE_URL="http://127.0.0.1:24141"`. When `modelProvider` is `"gemini"`, `agy` CLI requires `GEMINI_API_KEY` to be non-empty in the shell environment; if an API key is already saved in **Settings**, the proxy authenticates upstream with your saved key.
 
-## 3. CLI Subcommands & Local Proxy Endpoints
+## 3. Essential CLI Commands & Troubleshooting
 
 | Command | Purpose |
 | --- | --- |
-| `agy-companion install [--config <CONFIG>] [--plugins-dir <DIR>] [--no-launcher-hook] [--no-start-proxy] [--force] [--json]` | Install embedded 6-file plugin, stable binary, Dock/Launcher hook (or Windows `.lnk`), and local proxy; persists `launcher_auto_start` |
-| `agy-companion uninstall [--config <CONFIG>] [--plugins-dir <DIR>] [--purge] [--dry-run] [--json]` | Strip shell RCs, delete `env.sh` and plugin before stopping verified proxy, remove binary (preserve config/usage unless `--purge`) |
-| `agy-companion integration enable\|disable\|status [--shell <zsh\|bash\|fish>] [--rc-file <PATH>] [--binary <PATH>] [--follow-rc-symlink] [--config <CONFIG>] [--json]` | Manage macOS/Linux login-shell Dock/Launcher integration and persist `launcher_auto_start` under `integration.lock` |
-| `agy-companion hook-env --ensure-running --print-port [--port <PORT>] [--config <CONFIG>] [--plugins-dir <DIR>]` | Fail-open login-shell hook helper: ensure Managed On-Demand Daemon is healthy and print validated `u16` port |
-| `agy-companion serve [--port <PORT>] [--config <CONFIG>] [--adopt-running] [--auto-enable-launcher] [--idle-shutdown-secs <SECS>]` | Run the loopback proxy (`127.0.0.1:24141` by default) or, with `--adopt-running`, run the Sidecar Web UI (`ANTIGRAVITY_SIDECAR_WEB_PORT`) in standby while monitoring and recovering a detached background proxy (`500ms` poll), with config mtime hot-reload, optional first-run auto-enable, and idle shutdown |
-| `agy-companion launch [--port <PORT>] [--config <CONFIG>] [--app <PATH>] [--print-env]` | Ensure proxy is running and launch Antigravity App in Hybrid Mode |
-| `agy-companion doctor [--config <CONFIG>] [--port <PORT>] [--json]` | Check config permissions (Unix `0600`; skipped on Windows), config validity, proxy `/health`, version/protocol skew, and env vars |
-| `agy-companion models [--json] [--port <PORT>] [--config <CONFIG>]` | Emit `customModelsConfig` JSON for `~/.gemini/antigravity-cli/settings.json` |
-| `agy-companion --version` | Print the binary version (`agy-companion 0.0.3`) |
+| `npx -y agy-companion@latest install` | Install or upgrade plugin bundle, native binary, proxy hook, and background daemon |
+| `npx -y agy-companion@latest uninstall [--purge]` | Remove hooks, plugin, binary, and daemon (`--purge` also deletes config, `auth/`, and DBs) |
+| `agy-companion doctor [--json]` | Validate config permissions, schema, proxy `/health`, version match, and environment |
+| `agy-companion models --json` | Print `customModelsConfig` JSON for `~/.gemini/antigravity-cli/settings.json` |
+| `agy-companion integration status` | Inspect macOS/Linux login-shell hook state (`enable` / `disable` / `status`) |
+| `agy-companion launch` | Ensure local proxy is healthy and launch Antigravity App in Hybrid Mode |
 
-Local proxy HTTP endpoints (`127.0.0.1:24141`):
-- `GET /health` — `{"status":"ok","version":"0.0.3","protocol_version":1}`
-- `GET /api/stats` — live session totals (`usage`: requests, prompt/cached/output/reasoning tokens, cache hit ratio), `proxy_rss_bytes`, bounded `recent_calls` ring buffer (max 32), `by_model` session rollups (max 32), and routing/catalog-refresh status.
-- `POST /v1beta/models/{model}:generateContent` & `:streamGenerateContent?alt=sse` — byte-for-byte streaming pass-through for BYOM Gemini requests; built-in Antigravity pass-through calls are also passively teed for uncompressed `usageMetadata` into session stats and SQLite `usage.db`.
-
-## 4. Config, Usage & Troubleshooting
-
-- **Config file:** `--config <path>` → `AGY_COMPANION_CONFIG` → `$XDG_CONFIG_HOME/agy-companion/config.json` *(when set, non-empty, and absolute)* → platform default:
-  - **macOS & Linux:** `~/.config/agy-companion/config.json` *(intentional XDG default on macOS — no `~/Library/Application Support/` drift)*
-  - **Windows:** `%APPDATA%\agy-companion\config.json` *(fallback: `%USERPROFILE%\.config\agy-companion\config.json`)*
-  - Saved atomically (Unix `0600` / parent `0700`; Windows ACLs with bounded `3`-attempt retry). Symlinks, `..` traversal, and NUL bytes are rejected fail-closed.
-- **Data, usage & daemon files:** `$XDG_DATA_HOME/agy-companion/` *(platform default `~/.local/share/agy-companion/` on macOS/Linux; `%LOCALAPPDATA%\agy-companion\` on Windows)* stores `usage/usage.db` (SQLite WAL, `0600`, metadata only for built-in + BYOM models), `env.sh` (`0600`), `integration.lock` (`0600`), `proxy.pid` (`0600`), rotating `5 MiB` `proxy.log` (`0600`), and `bin/agy-companion[.exe]`.
-- **Sidecar logs (Antigravity App):** `~/.gemini/antigravity/sidecar_data/agy-companion/proxy/logs/`.
-- **Diagnose issues:**
-  1. Run `agy-companion doctor` (exits non-zero on config permission errors, unreachable proxy, or version/protocol skew) and `agy-companion integration status`.
-  2. If config permissions fail on macOS/Linux, run `chmod 600 ~/.config/agy-companion/config.json`.
-  3. On symlinked or read-only dotfiles (Nix/Stow/Home Manager), `integration` returns `state: "manual_required"` with a 1-line static snippet; CLI users can opt in explicitly via `agy-companion integration enable --follow-rc-symlink`.
+- **Config & data locations:**
+  - **Config & `auth/`:** `~/.config/agy-companion/` on macOS/Linux (`$XDG_CONFIG_HOME/agy-companion/`) or `%APPDATA%\agy-companion\` on Windows (`config.json` + `0700`/`0600` `auth/{gemini,codex,ollama}.json`).
+  - **Usage, quotas & daemon state:** `~/.local/share/agy-companion/` on macOS/Linux (`$XDG_DATA_HOME/agy-companion/`) or `%LOCALAPPDATA%\agy-companion\` on Windows (`usage/usage.db`, `usage/codex-quota.db`, `usage/ollama-quota.db`, `proxy.log`, `proxy.pid`, `env.sh`).
+- **Quick troubleshooting:**
+  1. Run `agy-companion doctor` and `agy-companion integration status`.
+  2. On symlinked/read-only dotfiles (Nix, Home Manager, Stow), `integration` returns `state: "manual_required"` with a 1-line snippet (or opt in with `agy-companion integration enable --follow-rc-symlink`).
+  3. On Unix permission warnings, run `chmod 600 ~/.config/agy-companion/config.json` and `chmod 700 ~/.config/agy-companion/auth && chmod 600 ~/.config/agy-companion/auth/*.json`.
   4. If a non-Gemini-3.8+/4+ tool call inside an agent subshell returns `400`, run `unset GOOGLE_GEMINI_BASE_URL` in that command to reach the Gemini API directly.
-  5. Changes to `api_key` (stored in sibling `0700`/`0600` `auth/gemini.json`), `base_url`, `default_model`, and `enabled_models` hot-reload automatically via `config.json` and `auth/gemini.json` mtime. After changing `proxy.port` or upgrading, quit and reopen Antigravity completely (**macOS:** Quit `⌘Q` and reopen; **Linux:** quit and reopen; **Windows:** close and launch **Antigravity (Companion)** from the Start Menu), or re-run `npx -y agy-companion@latest install`. To remove cleanly, run `agy-companion uninstall` (add `--purge` to delete config, `auth/`, and usage database).
