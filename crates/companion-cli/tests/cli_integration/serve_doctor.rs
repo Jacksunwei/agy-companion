@@ -12,9 +12,9 @@ use tempfile::TempDir;
 #[cfg(unix)]
 use crate::common::ChildGuard;
 use crate::common::{
-    BIN, config_with_port, free_loopback_port, isolated_cli_command, isolated_tokio_cli_command,
+    config_with_port, free_loopback_port, isolated_cli_command, isolated_tokio_cli_command,
     loopback_http_client, proxy_pid_matches_child, spawn_mock_health, spawn_serve_and_wait_healthy,
-    spawn_serve_with_port_picker,
+    spawn_serve_with_port_picker, stale_proxy_pid_info,
 };
 
 #[test]
@@ -891,13 +891,7 @@ async fn spawn_serve_rejects_foreign_health_and_retries_fresh_port() {
     // Pre-seed a stale proxy.pid with matching port but non-matching PID (0) to verify
     // that foreign /health 200 OK cannot pass ownership verification even if port matches.
     let pid_path = temp.path().join(companion_cli::daemon::PROXY_PID_FILENAME);
-    let stale_pid = companion_cli::daemon::ProxyPidInfo {
-        pid: 0,
-        port: foreign_port,
-        version: env!("CARGO_PKG_VERSION").to_string(),
-        started_at_ms: 1,
-        binary_path: BIN.to_string(),
-    };
+    let stale_pid = stale_proxy_pid_info(foreign_port);
     fs::write(
         &pid_path,
         serde_json::to_vec(&stale_pid).expect("serialize stale pid"),

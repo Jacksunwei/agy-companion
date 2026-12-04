@@ -21,19 +21,13 @@ import check  # noqa: E402
 
 
 def _write_guard_baseline(root: pathlib.Path) -> None:
-    """Create minimal valid repo layout satisfying Guards 1, 2, and 6 so Guard 3/4 can be isolated."""
+    """Create minimal valid repo layout satisfying Guard 4 (S4 reqwest) so Guards 1/2/3/5 can be isolated."""
     (root / "Cargo.toml").write_text(
         '[workspace]\nmembers = []\n\n[workspace.dependencies]\n'
         'reqwest = { version = "0.12", default-features = false, features = ["rustls"] }\n',
         encoding="utf-8",
     )
-    (root / "crates" / "companion-cli" / "tests").mkdir(parents=True, exist_ok=True)
-    ui_src = root / "crates" / "companion-ui" / "src"
-    ui_src.mkdir(parents=True, exist_ok=True)
-    (ui_src / "tests.rs").write_text(
-        "fn isolated_ui_server_with() {}\n",
-        encoding="utf-8",
-    )
+    (root / "crates").mkdir(parents=True, exist_ok=True)
     (root / "e2e").mkdir(parents=True, exist_ok=True)
 
 
@@ -219,8 +213,8 @@ class TestAgentsLayout(unittest.TestCase):
             self.assertTrue(any("total description" in e and "2200 B cap" in e for e in errs_on))
 
 
-class TestGuard3CfgTestSpans(unittest.TestCase):
-    def test_extract_spans_and_prod_after_cfg_test_helpers_does_not_trigger_guard3(self) -> None:
+class TestGuard1CfgTestSpans(unittest.TestCase):
+    def test_extract_spans_and_prod_after_cfg_test_helpers_does_not_trigger_guard1(self) -> None:
         rust_src = (
             "// #[cfg(test)] fn fake_in_comment() { let port = 24141; }\n"
             "const DOC: &str = \"#[cfg(test)] fn fake_in_str() { let port = 24141; }\";\n\n"
@@ -264,10 +258,10 @@ class TestGuard3CfgTestSpans(unittest.TestCase):
             prod_file.write_text(rust_src, encoding="utf-8")
 
             errors = check._run_static_hermeticity_guards(root)
-            guard3_errors = [e for e in errors if e.startswith("Guard 3")]
-            self.assertEqual(guard3_errors, [], f"unexpected Guard 3 errors: {guard3_errors!r}")
+            guard1_errors = [e for e in errors if e.startswith("Guard 1")]
+            self.assertEqual(guard1_errors, [], f"unexpected Guard 1 errors: {guard1_errors!r}")
 
-    def test_24141_inside_cfg_test_mod_and_fn_triggers_guard3(self) -> None:
+    def test_24141_inside_cfg_test_mod_and_fn_triggers_guard1(self) -> None:
         cases = [
             (
                 "cfg_test_mod",
@@ -296,14 +290,14 @@ class TestGuard3CfgTestSpans(unittest.TestCase):
                     rs_file.write_text(src, encoding="utf-8")
 
                     errors = check._run_static_hermeticity_guards(root)
-                    guard3_errors = [e for e in errors if e.startswith("Guard 3")]
+                    guard1_errors = [e for e in errors if e.startswith("Guard 1")]
                     self.assertTrue(
-                        guard3_errors,
-                        f"expected Guard 3 failure for {label}, got {errors!r}",
+                        guard1_errors,
+                        f"expected Guard 1 failure for {label}, got {errors!r}",
                     )
 
 
-class TestGuard4OpaqueBoxE2E(unittest.TestCase):
+class TestGuard2And3OpaqueBoxE2E(unittest.TestCase):
     def test_rejects_agents_and_other_whitebox_repo_refs_in_e2e(self) -> None:
         bad_snippets = [
             ("agents_str", 'p = ".agents/rules/workflow.md"\n'),
@@ -323,10 +317,28 @@ class TestGuard4OpaqueBoxE2E(unittest.TestCase):
                     _write_guard_baseline(root)
                     (root / "e2e" / "test_sample.py").write_text(body, encoding="utf-8")
                     errors = check._run_static_hermeticity_guards(root)
-                    guard4_errors = [e for e in errors if e.startswith("Guard 4")]
+                    guard2_errors = [e for e in errors if e.startswith("Guard 2")]
                     self.assertTrue(
-                        guard4_errors,
-                        f"expected Guard 4 failure for {label}, got {errors!r}",
+                        guard2_errors,
+                        f"expected Guard 2 failure for {label}, got {errors!r}",
+                    )
+
+    def test_rejects_run_cli_missing_or_none_env(self) -> None:
+        bad_cases = [
+            ("missing_env", 'def f(run_cli):\n    return run_cli(["--version"])\n'),
+            ("none_env", 'def f(run_cli):\n    return run_cli(["--version"], env=None)\n'),
+        ]
+        for label, body in bad_cases:
+            with self.subTest(case=label):
+                with tempfile.TemporaryDirectory() as td:
+                    root = pathlib.Path(td)
+                    _write_guard_baseline(root)
+                    (root / "e2e" / "test_env.py").write_text(body, encoding="utf-8")
+                    errors = check._run_static_hermeticity_guards(root)
+                    guard3_errors = [e for e in errors if e.startswith("Guard 3")]
+                    self.assertTrue(
+                        guard3_errors,
+                        f"expected Guard 3 failure for {label}, got {errors!r}",
                     )
 
     def test_allows_opaque_box_e2e_test_with_explicit_env(self) -> None:
@@ -340,6 +352,38 @@ class TestGuard4OpaqueBoxE2E(unittest.TestCase):
             )
             errors = check._run_static_hermeticity_guards(root)
             self.assertEqual(errors, [])
+
+
+class TestGuards4And5SecurityAndRepoBaseline(unittest.TestCase):
+    def test_rejects_reqwest_compression_and_danger_accept_invalid_certs(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            root = pathlib.Path(td)
+            _write_guard_baseline(root)
+            (root / "Cargo.toml").write_text(
+                '[workspace]\nmembers = []\n\n[workspace.dependencies]\n'
+                'reqwest = { version = "0.12", features = ["gzip"] }\n',
+                encoding="utf-8",
+            )
+            rs_file = root / "crates" / "companion-proxy" / "src" / "client.rs"
+            rs_file.parent.mkdir(parents=True, exist_ok=True)
+            rs_file.write_text(
+                "fn bad(b: reqwest::ClientBuilder) -> reqwest::ClientBuilder {\n"
+                "    b.danger_accept_invalid_certs(true)\n"
+                "}\n",
+                encoding="utf-8",
+            )
+            errors = check._run_static_hermeticity_guards(root)
+            self.assertTrue(any(e.startswith("Guard 4") and "gzip" in e for e in errors), errors)
+            self.assertTrue(
+                any(e.startswith("Guard 4") and "default-features = false" in e for e in errors),
+                errors,
+            )
+            self.assertTrue(any(e.startswith("Guard 5") for e in errors), errors)
+
+    def test_real_repo_passes_all_5_static_guards(self) -> None:
+        # Note: CLI common::BIN and CompanionUiServer isolation are enforced by Rust compile-time
+        # visibility rather than source-regex allow-lists.
+        self.assertEqual(check._run_static_hermeticity_guards(REPO_ROOT), [])
 
 
 class TestDocsLifecycle(unittest.TestCase):

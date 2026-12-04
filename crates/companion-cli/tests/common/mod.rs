@@ -16,7 +16,7 @@ use companion_core::Config;
 use companion_proxy::HealthResponse;
 use tokio::net::TcpListener;
 
-pub const BIN: &str = env!("CARGO_BIN_EXE_agy-companion");
+const BIN: &str = env!("CARGO_BIN_EXE_agy-companion");
 
 const ISOLATED_PASSTHROUGH_ENV_VARS: &[&str] = &[
     "PATH",
@@ -347,6 +347,16 @@ fn is_addr_in_use_stderr(stderr: &str) -> bool {
     lower.contains("address already in use")
         || lower.contains("addrinuse")
         || lower.contains("only one usage of each socket address")
+}
+
+pub fn stale_proxy_pid_info(port: u16) -> companion_cli::daemon::ProxyPidInfo {
+    companion_cli::daemon::ProxyPidInfo {
+        pid: 0,
+        port,
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        started_at_ms: 1,
+        binary_path: BIN.to_string(),
+    }
 }
 
 pub fn proxy_pid_matches_child(

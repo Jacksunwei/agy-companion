@@ -4,7 +4,7 @@
 Profiles:
   --profile repo : OS-independent hygiene, secrets, commits, shell syntax,
                    4-way version/packaging sync, rustfmt, UI S5/bundle gate,
-                   7 static hermeticity & S3/S4 guards, and plugin manifest/SVG checks.
+                   5 static hermeticity & S3/S4 guards, and plugin manifest/SVG checks.
   --profile os   : OS-dependent runtime checks (cargo clippy, cargo test,
                    UI behavioral tests, SVG validator unit tests, and optional
                    parallel opaque-box E2E via --with-e2e).
@@ -872,7 +872,7 @@ class CheckRunner:
                     )
                     failed = True
 
-        # 7 Automated Static Hermeticity & S3/S4 Security Guards (Gate 6c)
+        # 5 Automated Static Hermeticity & S3/S4 Security Guards (Gate 6c)
         guard_errors = _run_static_hermeticity_guards(self.repo_root)
         if guard_errors:
             self.fail(
@@ -892,7 +892,7 @@ class CheckRunner:
         if not failed:
             build_note = " (+ deterministic UI rebuild)" if self.verify_ui_build else ""
             self.pass_(
-                f"{tag} Static & UI: cargo fmt, 7 static hermeticity/security guards, whats_new.json, 0 forbidden sinks/external tags, "
+                f"{tag} Static & UI: cargo fmt, 5 static hermeticity/security guards, whats_new.json, 0 forbidden sinks/external tags, "
                 f"ui/dist/index.html is {bundle_bytes} bytes (< {MAX_UI_BUNDLE_BYTES}){build_note}"
             )
 
@@ -2063,72 +2063,7 @@ def _extract_repo_root_segments(node: ast.AST) -> list[str] | None:
 def _run_static_hermeticity_guards(root: pathlib.Path) -> list[str]:
     errors: list[str] = []
 
-    # Guard 1: Zero raw Command::new(BIN) / tokio::process::Command::new(BIN) or
-    # CARGO_BIN_EXE_agy-companion in crates/companion-cli/tests/**/*.rs outside tests/common/mod.rs.
-    cli_tests_dir = root / "crates" / "companion-cli" / "tests"
-    common_mod = cli_tests_dir / "common" / "mod.rs"
-    raw_bin_re = re.compile(
-        r"\b(?:tokio::process::|std::process::)?Command::new\s*\(\s*(?:[\w:]+::)?BIN\b"
-        r"|\bCARGO_BIN_EXE_agy-companion\b"
-    )
-    if not cli_tests_dir.is_dir():
-        errors.append("Guard 1: missing crates/companion-cli/tests directory")
-    else:
-        for rs_file in sorted(cli_tests_dir.rglob("*.rs")):
-            if rs_file == common_mod:
-                continue
-            cleaned = _strip_rust_comments(rs_file.read_text(encoding="utf-8"))
-            for match in raw_bin_re.finditer(cleaned):
-                line_no = cleaned.count("\n", 0, match.start()) + 1
-                rel = rs_file.relative_to(root).as_posix()
-                errors.append(
-                    f"Guard 1 ({rel}:{line_no}): "
-                    "raw Command::new(BIN) or CARGO_BIN_EXE_agy-companion outside tests/common/mod.rs"
-                )
-
-    # Guard 2: Zero bare CompanionUiServer::new( or unisolated CompanionUiServer::with_options(
-    # in crates/companion-ui/src/tests.rs outside isolated_ui_server_with and
-    # ui_resource_reads_process_env_var_dynamically.
-    ui_tests = root / "crates" / "companion-ui" / "src" / "tests.rs"
-    if not ui_tests.is_file():
-        errors.append("Guard 2: missing crates/companion-ui/src/tests.rs")
-    else:
-        cleaned = _strip_rust_comments(ui_tests.read_text(encoding="utf-8"))
-        fn_re = re.compile(
-            r"(?m)^[ \t]*(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\b"
-        )
-        ctor_re = re.compile(r"\bCompanionUiServer\s*::\s*(new|with_options)\s*\(")
-        fn_matches = list(fn_re.finditer(cleaned))
-        fn_names = {m.group(1) for m in fn_matches}
-        if "isolated_ui_server_with" not in fn_names:
-            errors.append(
-                "Guard 2: isolated_ui_server_with helper not found in companion-ui/src/tests.rs"
-            )
-
-        slices: list[tuple[str, int, str]] = []
-        if fn_matches:
-            slices.append(("<module>", 0, cleaned[: fn_matches[0].start()]))
-            for idx, m in enumerate(fn_matches):
-                end = fn_matches[idx + 1].start() if idx + 1 < len(fn_matches) else len(cleaned)
-                slices.append((m.group(1), m.start(), cleaned[m.start() : end]))
-        else:
-            slices.append(("<module>", 0, cleaned))
-
-        for fn_name, offset, body in slices:
-            for match in ctor_re.finditer(body):
-                ctor = match.group(1)
-                allowed = (
-                    (ctor == "with_options" and fn_name == "isolated_ui_server_with")
-                    or (ctor == "new" and fn_name == "ui_resource_reads_process_env_var_dynamically")
-                )
-                if not allowed:
-                    line_no = cleaned.count("\n", 0, offset + match.start()) + 1
-                    errors.append(
-                        f"Guard 2 (crates/companion-ui/src/tests.rs:{line_no} in {fn_name}): "
-                        f"disallowed CompanionUiServer::{ctor}("
-                    )
-
-    # Guard 3: Zero direct 24141 binds or live port literals in crates/ tests or e2e/.
+    # Guard 1: Zero direct 24141 binds or live port literals in crates/ tests or e2e/.
     rust_port_patterns = (
         re.compile(r"\bbind\s*\([^;{}]{0,200}24141\b"),
         re.compile(r"(?<![:\w])(?:listen_)?port\s*=\s*24141\b"),
@@ -2155,7 +2090,7 @@ def _run_static_hermeticity_guards(root: pathlib.Path) -> list[str]:
                         + 1
                     )
                     errors.append(
-                        f"Guard 3 ({rel.as_posix()}:{line_no}): "
+                        f"Guard 1 ({rel.as_posix()}:{line_no}): "
                         "direct 24141 bind/port literal in Rust test"
                     )
 
@@ -2175,10 +2110,10 @@ def _run_static_hermeticity_guards(root: pathlib.Path) -> list[str]:
                 for match in pat.finditer(cleaned):
                     line_no = cleaned.count("\n", 0, match.start()) + 1
                     errors.append(
-                        f"Guard 3 ({rel}:{line_no}): direct 24141 bind/port literal in e2e"
+                        f"Guard 1 ({rel}:{line_no}): direct 24141 bind/port literal in e2e"
                     )
 
-    # Guard 4 & Guard 5: e2e opaque-box hygiene & explicit non-None env= on run_cli().
+    # Guard 2 & Guard 3: e2e opaque-box hygiene & explicit non-None env= on run_cli().
     forbidden_repo_substr = re.compile(
         r"(?:^|/)(?:crates|docs|\.agents|ui/src)(?:/|$)|(?:^|/)(?:README\.md|AGENTS\.md)$"
     )
@@ -2195,13 +2130,13 @@ def _run_static_hermeticity_guards(root: pathlib.Path) -> list[str]:
             cleaned = _strip_py_comments(src)
             for gate_ref in forbidden_gate_refs:
                 if gate_ref in cleaned:
-                    errors.append(f"Guard 4 ({rel}): forbidden {gate_ref} reference in e2e")
+                    errors.append(f"Guard 2 ({rel}): forbidden {gate_ref} reference in e2e")
             for node in ast.walk(tree):
                 if isinstance(node, ast.Constant) and isinstance(node.value, str):
                     for gate_ref in forbidden_gate_refs:
                         if gate_ref in node.value:
                             errors.append(
-                                f"Guard 4 ({rel}:{node.lineno}): forbidden {gate_ref} string in e2e"
+                                f"Guard 2 ({rel}:{node.lineno}): forbidden {gate_ref} string in e2e"
                             )
 
             if not py_file.name.startswith("test_"):
@@ -2211,13 +2146,13 @@ def _run_static_hermeticity_guards(root: pathlib.Path) -> list[str]:
                 if isinstance(node, ast.Constant) and isinstance(node.value, str):
                     if forbidden_repo_substr.search(node.value):
                         errors.append(
-                            f"Guard 4 ({rel}:{node.lineno}): white-box repo path string {node.value!r}"
+                            f"Guard 2 ({rel}:{node.lineno}): white-box repo path string {node.value!r}"
                         )
                 segs = _extract_repo_root_segments(node)
                 if segs:
                     if segs[0] in forbidden_repo_segments or segs[:2] == ["ui", "src"]:
                         errors.append(
-                            f"Guard 4 ({rel}:{getattr(node, 'lineno', 0)}): "
+                            f"Guard 2 ({rel}:{getattr(node, 'lineno', 0)}): "
                             f"white-box repo_root read {'/'.join(segs)!r}"
                         )
                 if isinstance(node, ast.Call):
@@ -2229,14 +2164,14 @@ def _run_static_hermeticity_guards(root: pathlib.Path) -> list[str]:
                         env_kw = next((kw for kw in node.keywords if kw.arg == "env"), None)
                         if env_kw is None:
                             errors.append(
-                                f"Guard 5 ({rel}:{node.lineno}): run_cli() missing explicit env= keyword"
+                                f"Guard 3 ({rel}:{node.lineno}): run_cli() missing explicit env= keyword"
                             )
                         elif isinstance(env_kw.value, ast.Constant) and env_kw.value.value is None:
                             errors.append(
-                                f"Guard 5 ({rel}:{node.lineno}): run_cli() passed env=None"
+                                f"Guard 3 ({rel}:{node.lineno}): run_cli() passed env=None"
                             )
 
-    # Guard 6 (S4): reqwest must keep default-features = false and enable zero compression features
+    # Guard 4 (S4): reqwest must keep default-features = false and enable zero compression features
     # (gzip, brotli, deflate, zstd) across root Cargo.toml and all crates/*/Cargo.toml.
     forbidden_reqwest_features = frozenset({"gzip", "brotli", "deflate", "zstd"})
     cargo_manifests = [root / "Cargo.toml", *sorted(crates_dir.glob("*/Cargo.toml"))]
@@ -2261,17 +2196,17 @@ def _run_static_hermeticity_guards(root: pathlib.Path) -> list[str]:
                 for feat in sorted(forbidden_reqwest_features):
                     if re.search(rf"""["']{feat}["']""", stripped, re.IGNORECASE):
                         errors.append(
-                            f"Guard 6 ({rel}:{line_no}): forbidden reqwest compression feature {feat!r}"
+                            f"Guard 4 ({rel}:{line_no}): forbidden reqwest compression feature {feat!r}"
                         )
                 if "workspace" not in stripped and not re.search(
                     r"default[-_]features\s*=\s*false\b", stripped
                 ):
                     errors.append(
-                        f"Guard 6 ({rel}:{line_no}): reqwest must set default-features = false"
+                        f"Guard 4 ({rel}:{line_no}): reqwest must set default-features = false"
                     )
             continue
         except Exception as exc:
-            errors.append(f"Guard 6 ({rel}): failed to parse TOML: {exc}")
+            errors.append(f"Guard 4 ({rel}): failed to parse TOML: {exc}")
             continue
 
         dep_tables: list[tuple[str, object]] = []
@@ -2302,13 +2237,13 @@ def _run_static_hermeticity_guards(root: pathlib.Path) -> list[str]:
                     saw_workspace_reqwest = True
                 if isinstance(spec, str):
                     errors.append(
-                        f"Guard 6 ({rel} [{sec_name}].{dep_key}): "
+                        f"Guard 4 ({rel} [{sec_name}].{dep_key}): "
                         "reqwest must use table syntax with default-features = false"
                     )
                     continue
                 if not isinstance(spec, dict):
                     errors.append(
-                        f"Guard 6 ({rel} [{sec_name}].{dep_key}): unsupported reqwest dependency entry"
+                        f"Guard 4 ({rel} [{sec_name}].{dep_key}): unsupported reqwest dependency entry"
                     )
                     continue
 
@@ -2317,7 +2252,7 @@ def _run_static_hermeticity_guards(root: pathlib.Path) -> list[str]:
                     for feat in features:
                         if isinstance(feat, str) and feat.strip().lower() in forbidden_reqwest_features:
                             errors.append(
-                                f"Guard 6 ({rel} [{sec_name}].{dep_key}): "
+                                f"Guard 4 ({rel} [{sec_name}].{dep_key}): "
                                 f"forbidden reqwest compression feature {feat!r} (S4)"
                             )
 
@@ -2325,21 +2260,21 @@ def _run_static_hermeticity_guards(root: pathlib.Path) -> list[str]:
                 if spec.get("workspace") is True:
                     if df is True:
                         errors.append(
-                            f"Guard 6 ({rel} [{sec_name}].{dep_key}): "
+                            f"Guard 4 ({rel} [{sec_name}].{dep_key}): "
                             "reqwest workspace dependency must not set default-features = true (S4)"
                         )
                 elif df is not False:
                     errors.append(
-                        f"Guard 6 ({rel} [{sec_name}].{dep_key}): "
+                        f"Guard 4 ({rel} [{sec_name}].{dep_key}): "
                         "reqwest must explicitly set default-features = false (S4)"
                     )
 
     if not saw_workspace_reqwest:
         errors.append(
-            "Guard 6 (Cargo.toml): expected reqwest in [workspace.dependencies] with default-features = false"
+            "Guard 4 (Cargo.toml): expected reqwest in [workspace.dependencies] with default-features = false"
         )
 
-    # Guard 7 (S3): Zero danger_accept_invalid_certs anywhere in crates/**/*.rs (comment-stripped).
+    # Guard 5 (S3): Zero danger_accept_invalid_certs anywhere in crates/**/*.rs (comment-stripped).
     danger_certs_re = re.compile(r"\bdanger_accept_invalid_certs\b")
     for rs_file in sorted(crates_dir.rglob("*.rs")):
         rel = rs_file.relative_to(root).as_posix()
@@ -2347,7 +2282,7 @@ def _run_static_hermeticity_guards(root: pathlib.Path) -> list[str]:
         for match in danger_certs_re.finditer(cleaned):
             line_no = cleaned.count("\n", 0, match.start()) + 1
             errors.append(
-                f"Guard 7 ({rel}:{line_no}): forbidden danger_accept_invalid_certs in Rust workspace (S3)"
+                f"Guard 5 ({rel}:{line_no}): forbidden danger_accept_invalid_certs in Rust workspace (S3)"
             )
 
     return errors

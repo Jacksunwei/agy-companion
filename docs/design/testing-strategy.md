@@ -46,7 +46,7 @@ Tests guarantee **critical user journeys (CUJs)**, **public boundary contracts**
 | --- | --- | --- | --- |
 | Governance (no `GEMINI.md`, `.agents/` frontmatter, relative Markdown links), hygiene, `AIza...` secret scan, zero AI attribution | **Layer 1:** `scripts/check.py --profile repo` (`scripts/agent_check.sh`) | `< 1s` | `e2e/`, Rust tests |
 | Shell syntax (`bash -n`), `-x` bits, `dev-install.sh`, 4-way version sync + PR bump, npm/Python syntax & script unit tests | **Layer 1:** `scripts/check.py --profile repo` (`scripts/agent_check.sh`) | `< 2s` | `e2e/` static readers |
-| `ui/src/` & `ui/dist/index.html` S5 XSS/CSP scan + `< 512,000` B cap + **7 static hermeticity & S3/S4 guards** | **Layer 1:** `scripts/check.py --profile repo` (`scripts/agent_check.sh`) | `< 1s` | `companion-ui`, `e2e/` |
+| `ui/src/` & `ui/dist/index.html` S5 XSS/CSP scan + `< 512,000` B cap + **5 static hermeticity & S3/S4 guards** | **Layer 1:** `scripts/check.py --profile repo` (`scripts/agent_check.sh`) | `< 1s` | `companion-ui`, `e2e/` |
 | Plugin manifests, Expat SVG logo allowlist (`scripts/check_plugin_logo.py`), `agy plugin validate --strict ./plugin` | **Layer 1:** `scripts/check.py` (`repo` + `os`) | `< 1s` | Multi-fork `e2e/` loops |
 | Pure domain & security primitives (`fs_safe`, `auth`, `redaction`, `validation`, `models`, XDG/Windows paths, SQLite `usage.db`/`{codex,ollama}-quota.db`, `update_policy`, `integration`) | **Layer 2:** `cargo test -p companion-core` (`--lib`) | `< 1.5s` | `e2e/` loops, consumer crates |
 | Upstream adapters (`GeminiProvider`, `CodexProvider`, `OllamaProvider`, `LsClient`, `LoopbackProxyClient`) | **Layer 2:** `cargo test -p companion-providers` (`--lib`) | `< 1.5s` | `doctor.rs` copies, `e2e/` |
@@ -107,17 +107,17 @@ Every test layer MUST be 100% hermetic — never touching real `$HOME`, `~/.conf
 
 ### Automated Static Guards (`scripts/check.py --profile repo`, `< 0.1s`)
 
-**7 static guards** in `scripts/check.py` (`_run_static_hermeticity_guards`, run by `./scripts/agent_check.sh` and CI `repo-checks`) block regressions automatically:
+**5 static guards** in `scripts/check.py` (`_run_static_hermeticity_guards`, run by `./scripts/agent_check.sh` and CI `repo-checks`) block regressions automatically:
 
 | # | Automated Guard | Enforced Rule |
 | --- | --- | --- |
-| 1 | No raw `Command::new(BIN)` or `CARGO_BIN_EXE_agy-companion` outside `tests/common/mod.rs` | `crates/companion-cli/tests/` spawns MUST use `isolated_cli_command` / `isolated_tokio_cli_command`. |
-| 2 | No bare `CompanionUiServer::new(` or unisolated `with_options(` in `companion-ui/src/tests.rs` | Require `isolated_ui_server*` (allowlisting only `isolated_ui_server_with` & `ui_resource_reads_process_env_var_dynamically`). |
-| 3 | No direct `24141` bind or port literal in tests | Ban `bind(...24141)`, `port = 24141`, `:24141` in `crates/` tests (`_extract_cfg_test_spans`) and `e2e/`. |
-| 4 | No `e2e/` white-box repo reads or gate recursion | Ban reading `crates/`, `ui/src/`, `.agents/`, `README.md`, `AGENTS.md`, `docs/`, or calling `agent_check.sh`/`scripts/check.py` in `e2e/`. |
-| 5 | No `run_cli(` without non-`None` `env=` in `e2e/test_*.py` | AST check requiring explicit non-`None` `env=` on every `run_cli(...)`. |
-| 6 | **S4:** `reqwest` zero-compression | Enforce `default-features = false` and zero `gzip`/`brotli`/`deflate`/`zstd` across `Cargo.toml` and `crates/*/Cargo.toml`. |
-| 7 | **S3:** Zero `danger_accept_invalid_certs` | Ban `danger_accept_invalid_certs` across `crates/**/*.rs`. |
+| 1 | No direct `24141` bind or port literal in tests | Ban `bind(...24141)`, `port = 24141`, `:24141` in `crates/` tests (`_extract_cfg_test_spans`) and `e2e/`. |
+| 2 | No `e2e/` white-box repo reads or gate recursion | Ban reading `crates/`, `ui/src/`, `.agents/`, `README.md`, `AGENTS.md`, `docs/`, or calling `agent_check.sh`/`scripts/check.py` in `e2e/`. |
+| 3 | No `run_cli(` without non-`None` `env=` in `e2e/test_*.py` | AST check requiring explicit non-`None` `env=` on every `run_cli(...)`. |
+| 4 | **S4:** `reqwest` zero-compression | Enforce `default-features = false` and zero `gzip`/`brotli`/`deflate`/`zstd` across `Cargo.toml` and `crates/*/Cargo.toml`. |
+| 5 | **S3:** Zero `danger_accept_invalid_certs` | Ban `danger_accept_invalid_certs` across `crates/**/*.rs`. |
+
+CLI `common::BIN` privacy (`const BIN` + `stale_proxy_pid_info` in `crates/companion-cli/tests/common/mod.rs`) and `CompanionUiServer` test isolation (`#[cfg(not(test))]` on `new`/`with_options`/`UiServerOptions::default()` + sealed `with_isolated_options(IsolatedUiOptionsProof, ...)` in `crates/companion-ui`) are enforced at Rust compile time rather than via source-regex allow-lists; raw `env!("CARGO_BIN_EXE_agy-companion")` outside `tests/common/mod.rs` remains prohibited by `cuj-testing` review convention (per [`.agents/rules/engineering-craft.md`](../../.agents/rules/engineering-craft.md)).
 
 ### Fast Test Execution & Latency SLOs
 

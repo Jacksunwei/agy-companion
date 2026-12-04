@@ -51,6 +51,8 @@ fn isolated_ui_server_options(tmp: &TempDir) -> UiServerOptions {
     }
 }
 
+pub(crate) struct IsolatedUiOptionsProof(());
+
 fn isolated_ui_server_with(
     tmp: &TempDir,
     config_path: PathBuf,
@@ -58,7 +60,8 @@ fn isolated_ui_server_with(
 ) -> CompanionUiServer {
     let mut opts = isolated_ui_server_options(tmp);
     customize(&mut opts);
-    CompanionUiServer::with_options(config_path, opts).expect("isolated server")
+    CompanionUiServer::with_isolated_options(IsolatedUiOptionsProof(()), config_path, opts)
+        .expect("isolated server")
 }
 
 fn isolated_ui_server(tmp: &TempDir, config_path: PathBuf) -> CompanionUiServer {
@@ -633,7 +636,9 @@ async fn ui_html_override_handles_embedded_dynamic_missing_oversized_and_fifo() 
 async fn ui_resource_reads_process_env_var_dynamically() {
     let tmp = TempDir::new().expect("tmp");
     let cfg_path = tmp.path().join("config.json");
-    let server = CompanionUiServer::new(cfg_path).expect("default server");
+    let server = isolated_ui_server_with(&tmp, cfg_path, |o| {
+        o.ui_html_source = UiHtmlSource::ProcessEnv;
+    });
     // Exercise default ProcessEnv resolution without mutating ambient env.
     if std::env::var_os(UI_HTML_ENV_VAR).is_none() {
         let html = server.load_ui_html().await.expect("embedded fallback");
