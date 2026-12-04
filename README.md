@@ -29,6 +29,12 @@
   <a href="#contributing">Contributing</a>
 </p>
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/model-picker.png" width="282" alt="Antigravity's native model picker showing built-in Gemini and Claude models alongside AI Studio, OpenAI Codex, and Ollama Cloud models with provider icons" />
+  <br />
+  <sub><strong>Built-in Antigravity, Gemini API (AI Studio), ChatGPT (Codex), and Ollama Cloud models side by side in one native picker</strong></sub>
+</p>
+
 ---
 
 ## Why Antigravity Companion?
