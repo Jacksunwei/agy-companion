@@ -15,9 +15,9 @@ use companion_core::{
     RedactedConfig, SessionUsage, StatsSnapshot, UsageRange, api_key_hint,
     curated_codex_model_presets, curated_model_presets, curated_ollama_model_presets,
 };
-use companion_providers::{
-    CodexAuthManager, DEFAULT_PROBE_TIMEOUT, LsQuotaBucket, LsUserQuotaSummary, LsUserStatus,
-};
+#[cfg(not(test))]
+use companion_providers::DEFAULT_PROBE_TIMEOUT;
+use companion_providers::{CodexAuthManager, LsQuotaBucket, LsUserQuotaSummary, LsUserStatus};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -134,6 +134,7 @@ impl fmt::Debug for UiServerOptions {
     }
 }
 
+#[cfg(not(test))]
 impl Default for UiServerOptions {
     fn default() -> Self {
         Self {

@@ -69,11 +69,26 @@ pub struct CompanionUiServer {
 }
 
 impl CompanionUiServer {
+    #[cfg(not(test))]
     pub fn new(config_path: PathBuf) -> Result<Self, UiError> {
         Self::with_options(config_path, UiServerOptions::default())
     }
 
+    #[cfg(not(test))]
     pub fn with_options(config_path: PathBuf, options: UiServerOptions) -> Result<Self, UiError> {
+        Self::from_options_inner(config_path, options)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_isolated_options(
+        _proof: crate::tests::IsolatedUiOptionsProof,
+        config_path: PathBuf,
+        options: UiServerOptions,
+    ) -> Result<Self, UiError> {
+        Self::from_options_inner(config_path, options)
+    }
+
+    fn from_options_inner(config_path: PathBuf, options: UiServerOptions) -> Result<Self, UiError> {
         let auth_store: Arc<dyn AuthStore> = match options.auth_store_override.clone() {
             Some(store) => store,
             None => Arc::new(
