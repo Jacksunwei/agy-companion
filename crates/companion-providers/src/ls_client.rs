@@ -25,7 +25,7 @@ pub const HEADER_CONNECT_CONTENT_ENCODING: &str = "connect-content-encoding";
 pub const DEFAULT_LS_CONNECT_TIMEOUT: Duration = Duration::from_secs(2);
 pub const DEFAULT_LS_UNARY_TIMEOUT: Duration = Duration::from_secs(5);
 
-pub const MAX_LS_MODEL_CONFIG_BYTES: usize = 512 * 1024;
+pub const MAX_LS_MODEL_CONFIG_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_LS_RESPONSE_BYTES: usize = 4 * 1024 * 1024;
 
 /// `CLIENT_TRAJECTORY_VERBOSITY_PROD_UI` enum value in `jetski_cortex_pb`.
@@ -1828,8 +1828,8 @@ mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn enforces_unary_512_kib_and_4_mib_response_size_caps() {
-        // (a) GetCascadeModelConfigData > 512 KiB rejected via streaming chunked body
+    async fn enforces_unary_2_mib_and_4_mib_response_size_caps() {
+        // (a) GetCascadeModelConfigData > 2 MiB rejected via streaming chunked body
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
         let port = listener.local_addr().unwrap().port();
         let handle = tokio::spawn(async move {
@@ -1843,7 +1843,7 @@ mod tests {
                     .await;
                 let chunk = vec![b'a'; 64 * 1024];
                 let hdr = format!("{:x}\r\n", chunk.len());
-                for _ in 0..9 {
+                for _ in 0..((MAX_LS_MODEL_CONFIG_BYTES / chunk.len()) + 1) {
                     if sock.write_all(hdr.as_bytes()).await.is_err()
                         || sock.write_all(&chunk).await.is_err()
                         || sock.write_all(b"\r\n").await.is_err()
@@ -1865,7 +1865,7 @@ mod tests {
             client
                 .get_cascade_model_config_data()
                 .await
-                .expect_err("512 KiB cap must trigger"),
+                .expect_err("2 MiB cap must trigger"),
             LsError::ResponseTooLarge {
                 rpc: "GetCascadeModelConfigData",
                 max_bytes: MAX_LS_MODEL_CONFIG_BYTES,
