@@ -199,7 +199,7 @@ class TestCujLsTelemetry(E2ETestCase):
             },
         )
         self.assertTrue(
-            mock_ls.wait_for_stream_connected(timeout=5.0),
+            mock_ls.wait_for_initial_snapshot_sent(timeout=5.0),
             "sidecar LsCollector must connect to JetboxSubscribeToSummaries",
         )
         # Allow the 300ms idle settle window to elapse after the 3 initial snapshot frames.
@@ -407,7 +407,7 @@ class TestCujLsTelemetry(E2ETestCase):
                 "ANTIGRAVITY_CSRF_TOKEN": csrf_secret,
             },
         )
-        self.assertTrue(mock_ls.wait_for_stream_connected(timeout=5.0))
+        self.assertTrue(mock_ls.wait_for_initial_snapshot_sent(timeout=5.0))
         time.sleep(0.45)
 
         root_cid = "root-conv-100001"
@@ -688,7 +688,7 @@ class TestCujLsTelemetry(E2ETestCase):
                 "ANTIGRAVITY_CSRF_TOKEN": csrf_secret,
             },
         )
-        self.assertTrue(mock_ls.wait_for_stream_connected(timeout=5.0))
+        self.assertTrue(mock_ls.wait_for_initial_snapshot_sent(timeout=5.0))
         time.sleep(0.45)
 
         conv_id = "takeover-conv-887766"
@@ -787,7 +787,7 @@ class TestCujLsTelemetry(E2ETestCase):
                 "ANTIGRAVITY_CSRF_TOKEN": csrf_secret,
             },
         )
-        self.assertTrue(mock_ls.wait_for_stream_connected(timeout=5.0))
+        self.assertTrue(mock_ls.wait_for_initial_snapshot_sent(timeout=5.0))
         time.sleep(0.45)
 
         conv_id = "conv-placeholder-codex-99"

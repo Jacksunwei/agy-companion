@@ -23,9 +23,9 @@ Responses SSE, and CloudCode servers:
 from __future__ import annotations
 
 import base64
+import contextlib
 import json
 import os
-import sqlite3
 import stat
 import urllib.parse
 from typing import Any
@@ -34,6 +34,7 @@ from harness import (
     E2ETestCase,
     find_free_port,
     http_raw_request,
+    open_usage_db_readonly,
     poll_stats,
     poll_usage_events,
 )
@@ -410,16 +411,13 @@ class TestCujCodex(E2ETestCase):
         self.assertEqual(len(codex_events), 2, f"Expected 2 openai-codex usage events, got {events}")
         self.assertEqual(codex_events[0]["source"], "proxy")
         self.assertEqual(codex_events[0]["model"], "gpt-6.2-sol")
-        conn = sqlite3.connect(str(_files[0]))
-        try:
+        with contextlib.closing(open_usage_db_readonly(_files[0])) as conn:
             resp_ids = {
                 row[0]
                 for row in conn.execute(
                     "SELECT response_id FROM usage_events WHERE provider = 'openai-codex'"
                 ).fetchall()
             }
-        finally:
-            conn.close()
         self.assertEqual(resp_ids, {"resp_codex_e2e_1", "resp_codex_e2e_2"})
         self.assertEqual(int(codex_events[0]["input_tokens"]), 1500)
         self.assertEqual(int(codex_events[0]["cached_tokens"]), 900)

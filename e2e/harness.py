@@ -234,6 +234,11 @@ def _windows_process_image_name(pid: int) -> str | None:
     return None
 
 
+def _windows_is_pid_alive(pid: int) -> bool:
+    """Return True if Windows `pid` still has a live process entry."""
+    return _windows_process_image_name(pid) is not None
+
+
 def _windows_matches_expected_daemon(
     image_name: str,
     *,
@@ -307,6 +312,53 @@ def _list_windows_companion_processes() -> list[tuple[int, str]]:
     return results
 
 
+def _read_safe_pidfile_pid(path: Path) -> int | None:
+    """Safely open a regular non-symlink `proxy.pid` (<= 64 KiB) and return a valid PID."""
+    if os.name == "nt" and path.is_symlink():
+        return None
+    open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, open_flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_size > 65536:
+            return None
+        chunks: list[bytes] = []
+        total = 0
+        while True:
+            chunk = os.read(fd, 8192)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > 65536:
+                return None
+            chunks.append(chunk)
+        raw_bytes = b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            pass
+
+    try:
+        payload = json.loads(raw_bytes.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+
+    pid = payload.get("pid")
+    if not isinstance(pid, int) or isinstance(pid, bool):
+        return None
+    if pid <= 1 or pid > 0x7FFFFFFF or pid == os.getpid() or pid == os.getppid():
+        return None
+    return pid
+
+
 def reap_pidfile_daemon(
     pid_path: Path,
     *,
@@ -324,47 +376,8 @@ def reap_pidfile_daemon(
       5. Safe PGID-or-PID `SIGTERM` -> poll -> re-verify cmdline -> `SIGKILL` (POSIX) or `taskkill /F /PID` + stale `proxy.pid` cleanup (Windows).
     """
     path = Path(pid_path)
-    if os.name == "nt" and path.is_symlink():
-        return False
-    open_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    try:
-        fd = os.open(path, open_flags)
-    except OSError:
-        return False
-    try:
-        st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_size > 65536:
-            return False
-        chunks: list[bytes] = []
-        total = 0
-        while True:
-            chunk = os.read(fd, 8192)
-            if not chunk:
-                break
-            total += len(chunk)
-            if total > 65536:
-                return False
-            chunks.append(chunk)
-        raw_bytes = b"".join(chunks)
-    except OSError:
-        return False
-    finally:
-        try:
-            os.close(fd)
-        except OSError:
-            pass
-
-    try:
-        payload = json.loads(raw_bytes.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        return False
-    if not isinstance(payload, dict):
-        return False
-
-    pid = payload.get("pid")
-    if not isinstance(pid, int) or isinstance(pid, bool):
-        return False
-    if pid <= 1 or pid > 0x7FFFFFFF or pid == os.getpid() or pid == os.getppid():
+    pid = _read_safe_pidfile_pid(path)
+    if pid is None:
         return False
 
     exp_bin = Path(expected_binary) if expected_binary is not None else None
@@ -530,11 +543,21 @@ def reap_env_daemons(
                 continue
             matched_pids.append(pid)
         for pid in matched_pids:
-            if _windows_terminate_pid(pid):
-                reaped += 1
+            _windows_terminate_pid(pid)
+        if matched_pids:
+            deadline = time.monotonic() + max(0.05, timeout)
+            remaining = list(matched_pids)
+            while remaining:
+                remaining = [pid for pid in remaining if _windows_is_pid_alive(pid)]
+                if not remaining or time.monotonic() >= deadline:
+                    break
+                time.sleep(0.05)
+            reaped += len(matched_pids) - len(remaining)
         return reaped
 
     matched_pids: list[int] = []
+    matched_set: set[int] = set()
+    pidfile_pids: set[int] = set()
     for pid, cmdline in _list_posix_processes():
         if pid <= 1 or pid > 0x7FFFFFFF or pid == self_pid or pid == parent_pid:
             continue
@@ -546,7 +569,29 @@ def reap_env_daemons(
             expected_cmdline_substr=expected_cmdline_substr,
         ):
             continue
-        matched_pids.append(pid)
+        if pid not in matched_set:
+            matched_set.add(pid)
+            matched_pids.append(pid)
+
+    try:
+        pid_files = list(Path(env_root).rglob("proxy.pid"))
+    except OSError:
+        pid_files = []
+    for pid_path in pid_files:
+        if pid_path.is_symlink():
+            continue
+        pid = _read_safe_pidfile_pid(pid_path)
+        if pid is None or pid in matched_set or not _is_pid_alive(pid):
+            continue
+        cmdline = _read_process_cmdline(pid)
+        if cmdline and _matches_expected_daemon(
+            cmdline,
+            expected_binary=exp_bin,
+            expected_cmdline_substr=expected_cmdline_substr,
+        ):
+            matched_set.add(pid)
+            pidfile_pids.add(pid)
+            matched_pids.append(pid)
 
     if not matched_pids:
         return 0
@@ -565,7 +610,7 @@ def reap_env_daemons(
         recheck_cmdline = _read_process_cmdline(pid)
         if (
             recheck_cmdline
-            and any(tok in recheck_cmdline for tok in root_tokens)
+            and (pid in pidfile_pids or any(tok in recheck_cmdline for tok in root_tokens))
             and _matches_expected_daemon(
                 recheck_cmdline,
                 expected_binary=exp_bin,
@@ -597,7 +642,7 @@ def reap_port_daemons(
     exp_bin = Path(expected_binary) if expected_binary is not None else None
 
     if os.name == "nt":
-        reaped = 0
+        matched_pids: list[int] = []
         for pid, cmdline in _list_windows_companion_processes():
             if pid <= 1 or pid > 0x7FFFFFFF or pid == self_pid or pid == parent_pid:
                 continue
@@ -610,9 +655,19 @@ def reap_port_daemons(
                 expected_cmdline_substr=None,
             ):
                 continue
-            if _windows_terminate_pid(pid):
-                reaped += 1
-        return reaped
+            matched_pids.append(pid)
+        for pid in matched_pids:
+            _windows_terminate_pid(pid)
+        if not matched_pids:
+            return 0
+        deadline = time.monotonic() + max(0.05, timeout)
+        remaining = list(matched_pids)
+        while remaining:
+            remaining = [pid for pid in remaining if _windows_is_pid_alive(pid)]
+            if not remaining or time.monotonic() >= deadline:
+                break
+            time.sleep(0.05)
+        return len(matched_pids) - len(remaining)
 
     matched_pids: list[int] = []
     for pid, cmdline in _list_posix_processes():
@@ -1128,7 +1183,13 @@ class IsolatedEnv:
         has_log = log_file.exists() or log_file.is_symlink()
         if has_pid:
             reap_pidfile_daemon(pid_file, timeout=2.0)
-        if self._spawned_sidecar or has_pid or has_log:
+        if (
+            self._spawned_sidecar
+            or has_pid
+            or has_log
+            or any(self.root.rglob("proxy.pid"))
+            or any(self.root.rglob("proxy.log"))
+        ):
             reap_env_daemons(self.root, timeout=2.0)
 
         for attempt in range(10):
@@ -1587,6 +1648,22 @@ def http_stream_request(
             pass
 
 
+_ADDR_IN_USE_TOKENS: tuple[str, ...] = (
+    "address already in use",
+    "eaddrinuse",
+    "wsaeaddrinuse",
+    "addrinuse",
+    "only one usage of each socket address",
+    "os error 10048",
+)
+
+
+def _is_addr_in_use_text(text: str) -> bool:
+    """Return True when error/stderr text indicates a TCP bind collision across OSes."""
+    lowered = text.lower()
+    return any(tok in lowered for tok in _ADDR_IN_USE_TOKENS)
+
+
 class CompanionStartError(RuntimeError):
     """Raised when `CompanionProcess` fails to start or crashes before readiness."""
 
@@ -1773,7 +1850,7 @@ class CompanionProcess:
                 last_exc = exc
                 err_lower = str(exc).lower()
                 self.stop()
-                if attempt + 1 < attempts and ("address already in use" in err_lower or "eaddrinuse" in err_lower):
+                if attempt + 1 < attempts and _is_addr_in_use_text(err_lower):
                     continue
                 raise
             except BaseException:
@@ -2195,6 +2272,7 @@ class SidecarUiClient:
         token: str,
         ready_timeout: float = 10.0,
         cwd: Path | None = None,
+        allow_port_retry: bool = True,
     ) -> None:
         self.cmd = list(cmd)
         self.env = dict(env)
@@ -2202,7 +2280,9 @@ class SidecarUiClient:
         self.token = token
         self.ready_timeout = float(ready_timeout)
         self.cwd = cwd
+        self.allow_port_retry = bool(allow_port_retry)
         self._proc: subprocess.Popen[bytes] | None = None
+        self._stderr_lock = threading.Lock()
         self._stderr_chunks: list[bytes] = []
         self._stderr_file: Any | None = None
         self._stderr_thread: threading.Thread | None = None
@@ -2217,80 +2297,154 @@ class SidecarUiClient:
 
     @property
     def stderr_text(self) -> str:
-        if self._stderr_file is not None:
-            with contextlib.suppress(OSError, ValueError):
-                self._stderr_file.flush()
-                self._stderr_file.seek(0)
-                return self._stderr_file.read().decode("utf-8", errors="replace")
-        return b"".join(self._stderr_chunks).decode("utf-8", errors="replace")
+        with self._stderr_lock:
+            if self._stderr_file is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    self._stderr_file.flush()
+                    self._stderr_file.seek(0)
+                    return self._stderr_file.read().decode("utf-8", errors="replace")
+            chunks = list(self._stderr_chunks)
+        return b"".join(chunks).decode("utf-8", errors="replace")
+
+    @staticmethod
+    def _has_bind_failure(text: str) -> bool:
+        lowered = text.lower()
+        return "failed to start sidecar web ui server" in lowered or _is_addr_in_use_text(lowered)
 
     def start(self) -> SidecarUiClient:
-        if os.name == "nt":
-            # Avoid Windows CRT pipe-close deadlocks when detached bootstrap daemons
-            # inherit stderr handles (bInheritHandles=TRUE).
-            self._stderr_file = tempfile.TemporaryFile()
-            kwargs: dict[str, Any] = {
-                "stdin": subprocess.DEVNULL,
-                "stdout": subprocess.DEVNULL,
-                "stderr": self._stderr_file,
-                "env": self.env,
-            }
-            if self.cwd is not None:
-                kwargs["cwd"] = str(self.cwd)
-            self._proc = subprocess.Popen(self.cmd, **kwargs)
-        else:
-            kwargs = {
-                "stdin": subprocess.DEVNULL,
-                "stdout": subprocess.DEVNULL,
-                "stderr": subprocess.PIPE,
-                "env": self.env,
-                "start_new_session": True,
-            }
-            if self.cwd is not None:
-                kwargs["cwd"] = str(self.cwd)
-            self._proc = subprocess.Popen(self.cmd, **kwargs)
-            stderr_pipe = self._proc.stderr
-            assert stderr_pipe is not None
+        attempts = (
+            3
+            if self.allow_port_retry and "ANTIGRAVITY_SIDECAR_WEB_PORT" in self.env
+            else 1
+        )
+        for attempt in range(attempts):
+            if attempt > 0:
+                self.sidecar_port = find_free_port()
+                self.env["ANTIGRAVITY_SIDECAR_WEB_PORT"] = str(self.sidecar_port)
 
-            def _drain_stderr() -> None:
-                if stderr_pipe is None:
-                    return
-                try:
-                    while True:
-                        chunk = stderr_pipe.read(4096)
-                        if not chunk:
+            with self._stderr_lock:
+                self._stderr_chunks = []
+                self._stderr_file = None
+            self._stderr_thread = None
+
+            if os.name == "nt":
+                # Avoid Windows CRT pipe-close deadlocks when detached bootstrap daemons
+                # inherit stderr handles (bInheritHandles=TRUE).
+                stderr_file = tempfile.TemporaryFile()
+                with self._stderr_lock:
+                    self._stderr_file = stderr_file
+                kwargs: dict[str, Any] = {
+                    "stdin": subprocess.DEVNULL,
+                    "stdout": subprocess.DEVNULL,
+                    "stderr": stderr_file,
+                    "env": self.env,
+                }
+                if self.cwd is not None:
+                    kwargs["cwd"] = str(self.cwd)
+                self._proc = subprocess.Popen(self.cmd, **kwargs)
+            else:
+                kwargs = {
+                    "stdin": subprocess.DEVNULL,
+                    "stdout": subprocess.DEVNULL,
+                    "stderr": subprocess.PIPE,
+                    "env": self.env,
+                    "bufsize": 0,
+                    "start_new_session": True,
+                }
+                if self.cwd is not None:
+                    kwargs["cwd"] = str(self.cwd)
+                self._proc = subprocess.Popen(self.cmd, **kwargs)
+                stderr_pipe = self._proc.stderr
+                assert stderr_pipe is not None
+
+                def _drain_stderr() -> None:
+                    if stderr_pipe is None:
+                        return
+                    try:
+                        while True:
+                            chunk = stderr_pipe.read(4096)
+                            if not chunk:
+                                break
+                            with self._stderr_lock:
+                                self._stderr_chunks.append(chunk)
+                    except (OSError, ValueError):
+                        pass
+
+                self._stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
+                self._stderr_thread.start()
+
+            deadline = time.monotonic() + self.ready_timeout
+            last_err: str = "not ready"
+            should_retry = False
+            try:
+                while time.monotonic() < deadline:
+                    if self._proc.poll() is not None:
+                        rc = self._proc.returncode
+                        self.close()
+                        err_text = self.stderr_text
+                        if self._has_bind_failure(err_text):
+                            if attempt + 1 < attempts:
+                                should_retry = True
+                                break
+                            raise TimeoutError(
+                                f"Sidecar UI on 127.0.0.1:{self.sidecar_port} failed to bind ({rc}): {err_text}"
+                            )
+                        raise RuntimeError(
+                            f"Sidecar UI process exited early ({rc}): {err_text}"
+                        )
+                    if self._has_bind_failure(self.stderr_text):
+                        self.close()
+                        err_text = self.stderr_text
+                        if attempt + 1 < attempts:
+                            should_retry = True
                             break
-                        self._stderr_chunks.append(chunk)
-                except (OSError, ValueError):
-                    pass
-
-            self._stderr_thread = threading.Thread(target=_drain_stderr, daemon=True)
-            self._stderr_thread.start()
-
-        deadline = time.monotonic() + self.ready_timeout
-        last_err: str = "not ready"
-        try:
-            while time.monotonic() < deadline:
-                if self._proc.poll() is not None:
-                    rc = self._proc.returncode
-                    self.close()
-                    raise RuntimeError(
-                        f"Sidecar UI process exited early ({rc}): {self.stderr_text}"
+                        raise TimeoutError(
+                            f"Sidecar UI on 127.0.0.1:{self.sidecar_port} failed to bind: {err_text}"
+                        )
+                    try:
+                        resp = http_raw_request("127.0.0.1", self.sidecar_port, "GET", "/", timeout=1.0)
+                    except OSError as exc:
+                        last_err = str(exc)
+                        time.sleep(0.02)
+                        continue
+                    if self._has_bind_failure(self.stderr_text):
+                        self.close()
+                        err_text = self.stderr_text
+                        if attempt + 1 < attempts:
+                            should_retry = True
+                            break
+                        raise TimeoutError(
+                            f"Sidecar UI on 127.0.0.1:{self.sidecar_port} failed to bind: {err_text}"
+                        )
+                    nosniff = (
+                        (resp.header("x-content-type-options") or "").strip().lower() == "nosniff"
                     )
-                try:
-                    resp = http_raw_request("127.0.0.1", self.sidecar_port, "GET", "/", timeout=1.0)
-                    if resp.status in (200, 500):
+                    csp = (resp.header("content-security-policy") or "").lower()
+                    has_csp = "default-src 'none'" in csp
+                    if resp.status == 200 and nosniff and has_csp:
                         return self
-                    last_err = f"HTTP {resp.status}"
-                except OSError as exc:
-                    last_err = str(exc)
-                time.sleep(0.02)
-            raise TimeoutError(
-                f"Sidecar UI on 127.0.0.1:{self.sidecar_port} not ready within {self.ready_timeout}s: {last_err}"
-            )
-        except BaseException:
-            self.close()
-            raise
+                    last_err = f"HTTP {resp.status} (nosniff={nosniff}, csp_default_none={has_csp})"
+                    time.sleep(0.02)
+
+                if should_retry:
+                    continue
+
+                self.close()
+                err_text = self.stderr_text
+                if self._has_bind_failure(err_text) and attempt + 1 < attempts:
+                    continue
+                raise TimeoutError(
+                    f"Sidecar UI on 127.0.0.1:{self.sidecar_port} not ready within {self.ready_timeout}s: "
+                    f"{last_err}\nstderr:\n{err_text}"
+                )
+            except BaseException:
+                self.close()
+                raise
+
+        raise TimeoutError(
+            f"Sidecar UI on 127.0.0.1:{self.sidecar_port} failed after {attempts} attempts\n"
+            f"stderr:\n{self.stderr_text}"
+        )
 
     def get_html(self, *, timeout: float = 5.0) -> HttpResponse:
         return http_raw_request("127.0.0.1", self.sidecar_port, "GET", "/", timeout=timeout)
@@ -2442,14 +2596,15 @@ class SidecarUiClient:
         if proc is not None and proc.stderr is not None:
             with contextlib.suppress(OSError):
                 proc.stderr.close()
-        if self._stderr_file is not None:
-            with contextlib.suppress(OSError, ValueError):
-                self._stderr_file.flush()
-                self._stderr_file.seek(0)
-                self._stderr_chunks = [self._stderr_file.read()]
-            with contextlib.suppress(OSError):
-                self._stderr_file.close()
-            self._stderr_file = None
+        with self._stderr_lock:
+            if self._stderr_file is not None:
+                with contextlib.suppress(OSError, ValueError):
+                    self._stderr_file.flush()
+                    self._stderr_file.seek(0)
+                    self._stderr_chunks = [self._stderr_file.read()]
+                with contextlib.suppress(OSError):
+                    self._stderr_file.close()
+                self._stderr_file = None
 
     def __enter__(self) -> SidecarUiClient:
         return self.start()
