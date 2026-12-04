@@ -20,6 +20,8 @@ pub const MAX_PROXY_LOG_BYTES: u64 = 5 * 1024 * 1024;
 pub const DEFAULT_IDLE_SHUTDOWN_SECS: u64 = 1800;
 const MAX_PID_FILE_BYTES: u64 = 64 * 1024;
 const PORT_STARTUP_LOCK_MAX_CONCURRENT_OPEN_RETRIES: usize = 3;
+pub(crate) const STARTUP_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(10);
+pub(crate) const STARTUP_LOCK_TIMEOUT: Duration = Duration::from_secs(6);
 
 pub fn port_startup_lock_path(runtime_data_dir: &Path, port: u16) -> PathBuf {
     runtime_data_dir.join(format!(
@@ -93,10 +95,12 @@ impl ProxyPidInfo {
     }
 }
 
-/// RAII guard that removes `proxy.pid` on drop only if the file still belongs to `expected_pid`.
+/// RAII guard that removes `proxy.pid` on drop only if the file still belongs to `expected_pid`,
+/// serialized on `proxy.<port>.lock`.
 pub struct ProxyPidGuard {
     path: PathBuf,
     expected_pid: u32,
+    port: u16,
 }
 
 impl ProxyPidGuard {
@@ -107,7 +111,7 @@ impl ProxyPidGuard {
 
 impl Drop for ProxyPidGuard {
     fn drop(&mut self) {
-        crate::process::remove_pid_file_if_matches(&self.path, self.expected_pid);
+        crate::process::remove_pid_file_if_matches_locked(&self.path, self.expected_pid, self.port);
     }
 }
 
@@ -203,6 +207,30 @@ impl PendingPortStartupLock {
     }
 }
 
+pub(crate) fn acquire_port_startup_lock_sync_with_timeout(
+    runtime_data_dir: &Path,
+    port: u16,
+    lock_timeout: Duration,
+    poll_interval: Duration,
+) -> Option<PortStartupLockGuard> {
+    let mut pending = PendingPortStartupLock::open(runtime_data_dir, port).ok()?;
+    let deadline = Instant::now() + lock_timeout;
+    loop {
+        match pending.try_lock() {
+            Ok(PortStartupLockAttempt::Acquired(guard)) => return Some(guard),
+            Ok(PortStartupLockAttempt::WouldBlock(still_pending)) => {
+                pending = still_pending;
+            }
+            Err(_) => return None,
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return None;
+        }
+        std::thread::sleep(poll_interval.min(remaining));
+    }
+}
+
 fn open_verified_port_startup_lock_with<F>(
     lock_path: &Path,
     mut open_fn: F,
@@ -293,6 +321,7 @@ pub fn write_proxy_pid(pid_path: &Path, info: &ProxyPidInfo) -> Result<ProxyPidG
     Ok(ProxyPidGuard {
         path: pid_path.to_path_buf(),
         expected_pid: info.pid,
+        port: info.port,
     })
 }
 
@@ -938,6 +967,61 @@ mod tests {
         assert_eq!(after_stale_drop, replacement);
 
         // New daemon's guard still cleans up its own proxy.pid on exit.
+        drop(replacement_guard);
+        assert!(!pid_path.exists());
+    }
+
+    #[test]
+    fn proxy_pid_guard_drop_waits_for_port_startup_lock_and_preserves_replacement() {
+        let temp = TempDir::new().expect("tempdir");
+        let pid_path = temp.path().join(PROXY_PID_FILENAME);
+        let port = 31_415;
+
+        let lock_guard = PortStartupLockGuard::try_acquire(temp.path(), port)
+            .expect("acquire startup lock")
+            .expect("lock must be available");
+
+        let stale = ProxyPidInfo {
+            pid: 40_001,
+            port,
+            version: "0.0.1-stale".to_string(),
+            started_at_ms: 1_000,
+            binary_path: "/old/agy-companion".to_string(),
+        };
+        let replacement = ProxyPidInfo {
+            pid: 40_002,
+            port,
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            started_at_ms: 2_000,
+            binary_path: "/new/agy-companion".to_string(),
+        };
+
+        let stale_guard = write_proxy_pid(&pid_path, &stale).expect("write stale pid");
+
+        let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+        let dropper = std::thread::spawn(move || {
+            ready_tx.send(()).expect("signal ready");
+            drop(stale_guard);
+        });
+        ready_rx.recv().expect("wait dropper start");
+        std::thread::sleep(Duration::from_millis(40));
+
+        assert_eq!(
+            read_proxy_pid(&pid_path).expect("read while lock held"),
+            Some(stale),
+            "ProxyPidGuard::drop must block on proxy.<port>.lock instead of unlinking unlocked"
+        );
+
+        let replacement_guard =
+            write_proxy_pid(&pid_path, &replacement).expect("write replacement pid");
+        drop(lock_guard);
+        dropper.join().expect("join dropper thread");
+
+        assert_eq!(
+            read_proxy_pid(&pid_path).expect("read after dropper completes"),
+            Some(replacement),
+            "replacement proxy.pid written under startup lock must be preserved"
+        );
         drop(replacement_guard);
         assert!(!pid_path.exists());
     }

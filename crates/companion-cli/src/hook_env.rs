@@ -11,10 +11,19 @@ use crate::daemon::{
 };
 use crate::{CliError, load_config_checked, resolve_cli_config_path};
 
+pub const HOOK_ENV_CONNECT_TIMEOUT: Duration = Duration::from_millis(150);
 pub const HOOK_ENV_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
-#[cfg(not(windows))]
+#[cfg(debug_assertions)]
+pub const HOOK_ENV_WAIT_PROBE_TIMEOUT: Duration = Duration::from_millis(1000);
+#[cfg(not(debug_assertions))]
+pub const HOOK_ENV_WAIT_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
+#[cfg(all(not(windows), debug_assertions))]
+pub const HOOK_ENV_STARTUP_TIMEOUT: Duration = Duration::from_millis(5000);
+#[cfg(all(not(windows), not(debug_assertions)))]
 pub const HOOK_ENV_STARTUP_TIMEOUT: Duration = Duration::from_millis(2000);
-#[cfg(windows)]
+#[cfg(all(windows, debug_assertions))]
+pub const HOOK_ENV_STARTUP_TIMEOUT: Duration = Duration::from_millis(12000);
+#[cfg(all(windows, not(debug_assertions)))]
 pub const HOOK_ENV_STARTUP_TIMEOUT: Duration = Duration::from_millis(5000);
 pub const HOOK_ENV_POLL_INTERVAL: Duration = Duration::from_millis(50);
 
@@ -78,7 +87,7 @@ async fn try_hook_env(opts: &HookEnvOptions) -> Result<Option<u16>, String> {
     config.validate().map_err(|e| e.to_string())?;
     let port = config.proxy.port.get();
 
-    let probe = LoopbackProxyClient::new(HOOK_ENV_PROBE_TIMEOUT, HOOK_ENV_PROBE_TIMEOUT)
+    let probe = LoopbackProxyClient::new(HOOK_ENV_WAIT_PROBE_TIMEOUT, HOOK_ENV_CONNECT_TIMEOUT)
         .map_err(|e| e.to_string())?;
 
     if probe
@@ -120,7 +129,7 @@ async fn try_hook_env(opts: &HookEnvOptions) -> Result<Option<u16>, String> {
             port,
             total_timeout: HOOK_ENV_STARTUP_TIMEOUT,
             poll_interval: HOOK_ENV_POLL_INTERVAL,
-            probe_timeout: HOOK_ENV_PROBE_TIMEOUT,
+            probe_timeout: HOOK_ENV_WAIT_PROBE_TIMEOUT,
             expected_version: None,
         },
     )
@@ -374,5 +383,29 @@ mod tests {
         .await;
         assert!(out2.is_empty());
         foreign_handle.abort();
+    }
+
+    #[test]
+    fn hook_env_timeout_budget_splits_warm_probe_and_startup_timeouts() {
+        assert_eq!(HOOK_ENV_CONNECT_TIMEOUT, Duration::from_millis(150));
+        assert!(HOOK_ENV_PROBE_TIMEOUT <= Duration::from_millis(500));
+        assert!(HOOK_ENV_WAIT_PROBE_TIMEOUT >= HOOK_ENV_PROBE_TIMEOUT);
+        assert!(HOOK_ENV_STARTUP_TIMEOUT > HOOK_ENV_WAIT_PROBE_TIMEOUT);
+
+        if cfg!(debug_assertions) {
+            assert_eq!(HOOK_ENV_WAIT_PROBE_TIMEOUT, Duration::from_millis(1000));
+            if cfg!(windows) {
+                assert_eq!(HOOK_ENV_STARTUP_TIMEOUT, Duration::from_millis(12000));
+            } else {
+                assert_eq!(HOOK_ENV_STARTUP_TIMEOUT, Duration::from_millis(5000));
+            }
+        } else {
+            assert_eq!(HOOK_ENV_WAIT_PROBE_TIMEOUT, Duration::from_millis(500));
+            if cfg!(windows) {
+                assert_eq!(HOOK_ENV_STARTUP_TIMEOUT, Duration::from_millis(5000));
+            } else {
+                assert_eq!(HOOK_ENV_STARTUP_TIMEOUT, Duration::from_millis(2000));
+            }
+        }
     }
 }

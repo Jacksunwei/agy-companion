@@ -624,6 +624,95 @@ pub(crate) fn remove_pid_file_if_matches(pid_path: &Path, expected_pid: u32) {
     }
 }
 
+fn validated_pid_parent_for_locked_cleanup(pid_path: &Path) -> Option<&Path> {
+    let meta = fs::symlink_metadata(pid_path).ok()?;
+    if !meta.file_type().is_file() {
+        return None;
+    }
+    pid_path
+        .parent()
+        .filter(|p| !p.as_os_str().is_empty() && p.is_dir())
+}
+
+pub(crate) fn remove_pid_file_if_matches_locked(pid_path: &Path, expected_pid: u32, port: u16) {
+    remove_pid_file_if_matches_locked_with_timeout(
+        pid_path,
+        expected_pid,
+        port,
+        crate::daemon::STARTUP_LOCK_TIMEOUT,
+        crate::daemon::STARTUP_LOCK_POLL_INTERVAL,
+    );
+}
+
+pub(crate) fn remove_pid_file_if_matches_locked_with_timeout(
+    pid_path: &Path,
+    expected_pid: u32,
+    port: u16,
+    lock_timeout: Duration,
+    poll_interval: Duration,
+) {
+    let Some(runtime_data_dir) = validated_pid_parent_for_locked_cleanup(pid_path) else {
+        return;
+    };
+    let Some(_lock_guard) = crate::daemon::acquire_port_startup_lock_sync_with_timeout(
+        runtime_data_dir,
+        port,
+        lock_timeout,
+        poll_interval,
+    ) else {
+        // Never fall through unlocked on timeout or lock-open error.
+        return;
+    };
+    remove_pid_file_if_matches(pid_path, expected_pid);
+}
+
+pub(crate) async fn remove_pid_file_if_matches_locked_async(
+    pid_path: &Path,
+    expected_pid: u32,
+    port: u16,
+) {
+    remove_pid_file_if_matches_locked_async_with_timeout(
+        pid_path,
+        expected_pid,
+        port,
+        crate::daemon::STARTUP_LOCK_TIMEOUT,
+        crate::daemon::STARTUP_LOCK_POLL_INTERVAL,
+    )
+    .await;
+}
+
+pub(crate) async fn remove_pid_file_if_matches_locked_async_with_timeout(
+    pid_path: &Path,
+    expected_pid: u32,
+    port: u16,
+    lock_timeout: Duration,
+    poll_interval: Duration,
+) {
+    let Some(runtime_data_dir) = validated_pid_parent_for_locked_cleanup(pid_path) else {
+        return;
+    };
+    let Ok(mut pending) = crate::daemon::PendingPortStartupLock::open(runtime_data_dir, port)
+    else {
+        return;
+    };
+    let deadline = Instant::now() + lock_timeout;
+    let _lock_guard = loop {
+        match pending.try_lock() {
+            Ok(crate::daemon::PortStartupLockAttempt::Acquired(guard)) => break guard,
+            Ok(crate::daemon::PortStartupLockAttempt::WouldBlock(still_pending)) => {
+                pending = still_pending;
+            }
+            Err(_) => return,
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return;
+        }
+        tokio::time::sleep(poll_interval.min(remaining)).await;
+    };
+    remove_pid_file_if_matches(pid_path, expected_pid);
+}
+
 pub(crate) async fn stop_proxy_from_pid_files(
     probe: &LoopbackProxyClient,
     pid_paths: &[PathBuf],
@@ -669,7 +758,8 @@ pub(crate) async fn stop_proxy_from_pid_files(
                         Ok(true) => {
                             stopped_any = true;
                             stopped_pid = Some(info.pid);
-                            remove_pid_file_if_matches(pid_path, info.pid);
+                            remove_pid_file_if_matches_locked_async(pid_path, info.pid, info.port)
+                                .await;
                         }
                         Ok(false) => {
                             warnings.push(format!(
@@ -690,7 +780,7 @@ pub(crate) async fn stop_proxy_from_pid_files(
             }
             Ok(PidVerifyResult::AlreadyDead) => {
                 if !dry_run {
-                    remove_pid_file_if_matches(pid_path, info.pid);
+                    remove_pid_file_if_matches_locked_async(pid_path, info.pid, info.port).await;
                 }
             }
             Ok(PidVerifyResult::UnrelatedProcess { reason }) => {
@@ -927,5 +1017,137 @@ mod tests {
             };
             assert!(!is_watched_process_alive(&reused));
         }
+    }
+
+    #[test]
+    fn remove_pid_file_if_matches_locked_skips_unlink_on_timeout_and_preserves_symlink() {
+        let temp = tempfile::TempDir::new().expect("tempdir");
+        let pid_path = temp.path().join(crate::daemon::PROXY_PID_FILENAME);
+        let port = 31_415;
+
+        let info = ProxyPidInfo {
+            pid: 40_001,
+            port,
+            version: "0.2.1-dev.0".to_string(),
+            started_at_ms: 1_000,
+            binary_path: "/usr/local/bin/agy-companion".to_string(),
+        };
+        let payload = serde_json::to_string_pretty(&info).expect("serialize pid");
+        fs::write(&pid_path, &payload).expect("write proxy.pid");
+
+        let lock_guard = crate::daemon::PortStartupLockGuard::try_acquire(temp.path(), port)
+            .expect("acquire startup lock")
+            .expect("lock must be free");
+
+        // Contended lock timeout must skip unlink completely (never fall through unlocked).
+        remove_pid_file_if_matches_locked_with_timeout(
+            &pid_path,
+            info.pid,
+            port,
+            Duration::from_millis(50),
+            Duration::from_millis(10),
+        );
+        assert!(
+            pid_path.is_file(),
+            "locked PID cleanup must preserve proxy.pid when lock acquisition times out"
+        );
+        assert_eq!(read_proxy_pid(&pid_path).expect("read"), Some(info.clone()));
+
+        // Once lock is released, locked cleanup succeeds.
+        drop(lock_guard);
+        remove_pid_file_if_matches_locked_with_timeout(
+            &pid_path,
+            info.pid,
+            port,
+            Duration::from_millis(50),
+            Duration::from_millis(10),
+        );
+        assert!(
+            !pid_path.exists(),
+            "locked PID cleanup must remove matching proxy.pid once lock is free"
+        );
+
+        // Symlinked proxy.pid must short-circuit via symlink_metadata without creating proxy.<port>.lock.
+        #[cfg(unix)]
+        {
+            let sym_dir = temp.path().join("sym_case");
+            fs::create_dir(&sym_dir).expect("mkdir sym_case");
+            let sym_pid_path = sym_dir.join(crate::daemon::PROXY_PID_FILENAME);
+            let target_path = temp.path().join("real_target.pid");
+            fs::write(&target_path, &payload).expect("write target");
+            std::os::unix::fs::symlink(&target_path, &sym_pid_path).expect("symlink pid");
+
+            remove_pid_file_if_matches_locked_with_timeout(
+                &sym_pid_path,
+                info.pid,
+                port,
+                Duration::from_millis(50),
+                Duration::from_millis(10),
+            );
+            assert!(
+                fs::symlink_metadata(&sym_pid_path)
+                    .expect("symlink metadata")
+                    .file_type()
+                    .is_symlink(),
+                "symlinked proxy.pid must remain untouched"
+            );
+            assert!(
+                target_path.is_file(),
+                "symlink target must remain untouched"
+            );
+            assert!(
+                !crate::daemon::port_startup_lock_path(&sym_dir, port).exists(),
+                "symlink check must return before creating proxy.<port>.lock"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn remove_pid_file_if_matches_locked_async_skips_unlink_on_timeout_and_removes_when_unlocked()
+     {
+        let temp = tempfile::TempDir::new().expect("tempdir");
+        let pid_path = temp.path().join(crate::daemon::PROXY_PID_FILENAME);
+        let port = 31_416;
+
+        let info = ProxyPidInfo {
+            pid: 40_002,
+            port,
+            version: "0.2.1-dev.0".to_string(),
+            started_at_ms: 1_000,
+            binary_path: "/usr/local/bin/agy-companion".to_string(),
+        };
+        let payload = serde_json::to_string_pretty(&info).expect("serialize pid");
+        fs::write(&pid_path, &payload).expect("write proxy.pid");
+
+        let lock_guard = crate::daemon::PortStartupLockGuard::try_acquire(temp.path(), port)
+            .expect("acquire startup lock")
+            .expect("lock must be free");
+
+        remove_pid_file_if_matches_locked_async_with_timeout(
+            &pid_path,
+            info.pid,
+            port,
+            Duration::from_millis(50),
+            Duration::from_millis(10),
+        )
+        .await;
+        assert!(
+            pid_path.is_file(),
+            "async locked PID cleanup must preserve proxy.pid on timeout"
+        );
+
+        drop(lock_guard);
+        remove_pid_file_if_matches_locked_async_with_timeout(
+            &pid_path,
+            info.pid,
+            port,
+            Duration::from_millis(50),
+            Duration::from_millis(10),
+        )
+        .await;
+        assert!(
+            !pid_path.exists(),
+            "async locked PID cleanup must remove matching proxy.pid once lock is free"
+        );
     }
 }
