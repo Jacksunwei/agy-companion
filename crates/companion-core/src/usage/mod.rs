@@ -557,6 +557,16 @@ pub struct UsageEvent {
     pub project: Option<String>,
 }
 
+pub(super) fn canonicalize_usage_model_or_display(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.contains(' ')
+        && let Some(display) = sanitize_model_display_name(trimmed)
+    {
+        return display;
+    }
+    crate::models::canonicalize_model_id(trimmed)
+}
+
 impl UsageEvent {
     fn from_parts(
         provider: &str,
@@ -565,11 +575,13 @@ impl UsageEvent {
         usage: &GeminiUsageMetadata,
         latency_ms: u64,
     ) -> Self {
+        let raw_model = model.into();
+        let model = canonicalize_usage_model_or_display(&raw_model);
         Self {
             timestamp_utc: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
             request_id: format!("proxy:{}", Uuid::new_v4()),
             provider: provider.to_string(),
-            model: model.into(),
+            model,
             input_tokens: usage.prompt_token_count,
             output_tokens: usage.candidates_token_count,
             cached_tokens: usage.cached_content_token_count,
@@ -1277,6 +1289,43 @@ mod tests {
         assert_eq!(
             db_err.to_string(),
             "usage database error at '/tmp/usage.db': boom"
+        );
+    }
+
+    #[test]
+    fn usage_event_constructors_canonicalize_model_ids() {
+        let usage = GeminiUsageMetadata::default();
+        assert_eq!(
+            UsageEvent::from_antigravity_builtin("gemini-4-hydrogen-tiered-high", &usage, 10).model,
+            "gemini-4-hydrogen"
+        );
+        assert_eq!(
+            UsageEvent::from_gemini("models/gemini-4-neon-medium", &usage, 10).model,
+            "gemini-4-neon"
+        );
+        assert_eq!(
+            UsageEvent::from_codex("companion/gpt-6.2-sol-xhigh", &usage, 10).model,
+            "gpt-6.2-sol"
+        );
+        assert_eq!(
+            UsageEvent::from_ollama("gemma4:31b-on", &usage, 10).model,
+            "gemma4:31b"
+        );
+        assert_eq!(
+            UsageEvent::from_ollama("qwen3-max", &usage, 10).model,
+            "qwen3-max"
+        );
+        assert_eq!(
+            UsageEvent::from_antigravity_builtin("Gemini 5 Nova (High)", &usage, 10).model,
+            "Gemini 5 Nova (High)"
+        );
+        assert_eq!(
+            UsageEvent::from_antigravity_builtin("  Gemini 5 Nova (High)\n\x00 ", &usage, 10).model,
+            "Gemini 5 Nova (High)"
+        );
+        assert_eq!(
+            UsageEvent::from_antigravity_builtin("\x07 \x08", &usage, 10).model,
+            "unknown"
         );
     }
 }

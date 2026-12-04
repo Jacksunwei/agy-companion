@@ -3244,6 +3244,162 @@ async fn builtin_antigravity_passive_tee_tracks_sse_unary_path_fallback_and_rss(
     server.abort();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn builtin_and_proxy_routes_canonicalize_telemetry_without_mutating_upstream_requests() {
+    let captured_ccpa = Arc::new(std::sync::Mutex::new(Vec::<(String, Bytes)>::new()));
+    let captured_ccpa_clone = Arc::clone(&captured_ccpa);
+    let captured_gemini = Arc::new(std::sync::Mutex::new(Vec::<(String, Bytes)>::new()));
+    let captured_gemini_clone = Arc::clone(&captured_gemini);
+    let unary_payload = r#"{"response":{"candidates":[{"content":{"parts":[{"text":"ok"}]}}],"usageMetadata":{"promptTokenCount":500,"candidatesTokenCount":120,"cachedContentTokenCount":100,"thoughtsTokenCount":10}}}"#;
+    let gemini_payload = r#"{"usageMetadata":{"promptTokenCount":200,"candidatesTokenCount":40,"cachedContentTokenCount":50}}"#;
+
+    let mock_upstream = Router::new()
+        .route(
+            "/v1internal:generateContent",
+            post(move |OriginalUri(uri): OriginalUri, body: Bytes| {
+                let captured = Arc::clone(&captured_ccpa_clone);
+                async move {
+                    captured.lock().unwrap().push((uri.to_string(), body));
+                    (
+                        StatusCode::OK,
+                        [(header::CONTENT_TYPE, "application/json")],
+                        unary_payload,
+                    )
+                }
+            }),
+        )
+        .route(
+            "/v1beta/models/gemini-4-hydrogen-high:generateContent",
+            post(move |OriginalUri(uri): OriginalUri, body: Bytes| {
+                let captured = Arc::clone(&captured_gemini_clone);
+                async move {
+                    captured.lock().unwrap().push((uri.to_string(), body));
+                    (
+                        StatusCode::OK,
+                        [(header::CONTENT_TYPE, "application/json")],
+                        gemini_payload,
+                    )
+                }
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_upstream).await;
+    });
+    tokio::task::yield_now().await;
+
+    let mut cfg = companion_core::Config::default();
+    cfg.cloudcode.upstream = CloudCodeUpstream::Fixed(format!("http://{addr}"));
+    cfg.providers.gemini.base_url = format!("http://{addr}");
+    let sink = Arc::new(RecordingSink::default());
+    let state = ProxyState::from_config_with_options(
+        cfg,
+        sink.clone(),
+        ProxyStateOptions {
+            config_path: None,
+            auth_store: None,
+            env_fallback: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let app = build_router(state);
+
+    let tiered_body = Bytes::from_static(
+        br#"{"model":"gemini-4-hydrogen-tiered-high","request":{"contents":[]}}"#,
+    );
+    let medium_body =
+        Bytes::from_static(br#"{"model":"gemini-4-hydrogen-medium","request":{"contents":[]}}"#);
+    for body in [&tiered_body, &medium_body] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1internal:generateContent")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let _ = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+    }
+
+    // S4: upstream CloudCode received the exact unmutated request bodies.
+    let ccpa_reqs = captured_ccpa.lock().unwrap().clone();
+    assert_eq!(ccpa_reqs.len(), 2);
+    assert_eq!(ccpa_reqs[0].1, tiered_body);
+    assert_eq!(ccpa_reqs[1].1, medium_body);
+
+    // /v1beta/models/* forwards raw path_and_query & body untouched (S4), while tee records canonical ID.
+    let gemini_body = Bytes::from_static(br#"{"contents":[]}"#);
+    let gemini_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1beta/models/gemini-4-hydrogen-high:generateContent")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("x-goog-api-key", "test-api-key-1234567890")
+                .body(Body::from(gemini_body.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(gemini_resp.status(), StatusCode::OK);
+    let _ = axum::body::to_bytes(gemini_resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let gemini_reqs = captured_gemini.lock().unwrap().clone();
+    assert_eq!(gemini_reqs.len(), 1);
+    assert_eq!(
+        gemini_reqs[0].0,
+        "/v1beta/models/gemini-4-hydrogen-high:generateContent"
+    );
+    assert_eq!(gemini_reqs[0].1, gemini_body);
+
+    let stats_resp = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/stats")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let stats_bytes = axum::body::to_bytes(stats_resp.into_body(), 1024 * 1024)
+        .await
+        .unwrap();
+    let snap: StatsSnapshot = serde_json::from_slice(&stats_bytes).unwrap();
+    // 2 builtin calls collapse into 1 antigravity/builtin row; 1 gemini/proxy call -> 2 rows total.
+    assert_eq!(snap.by_model.len(), 2);
+    let builtin_row = snap
+        .by_model
+        .iter()
+        .find(|r| r.provider == "antigravity" && r.source == "builtin")
+        .expect("builtin row");
+    assert_eq!(builtin_row.model, "gemini-4-hydrogen");
+    assert_eq!(builtin_row.requests, 2);
+    let proxy_row = snap
+        .by_model
+        .iter()
+        .find(|r| r.provider == "gemini" && r.source == "proxy")
+        .expect("proxy row");
+    assert_eq!(proxy_row.model, "gemini-4-hydrogen");
+
+    let events = sink.snapshot();
+    assert_eq!(events.len(), 3);
+    assert!(events.iter().all(|e| e.model == "gemini-4-hydrogen"));
+
+    server.abort();
+}
+
 #[tokio::test]
 async fn builtin_antigravity_passive_tee_skips_compressed_errors_and_non_generation_rpcs() {
     let raw_compressed: &[u8] = b"\x1f\x8b\x08\x00fake-gzip-stream-payload";

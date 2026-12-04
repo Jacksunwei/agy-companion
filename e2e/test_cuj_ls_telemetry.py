@@ -224,12 +224,13 @@ class TestCujLsTelemetry(E2ETestCase):
                 pass
             time.sleep(0.02)
 
-        # 1. Send a real BYOM proxy request so proxy writes row with response_id = "resp-byom-dedup-001".
+        # 1. Send a real BYOM proxy request with a suffixed model variant so proxy writes canonical base ID
+        #    for response_id = "resp-byom-dedup-001" without altering the upstream path.
         proxy_resp = http_raw_request(
             "127.0.0.1",
             proxy_port,
             "POST",
-            "/v1beta/models/gemini-4-hydrogen:streamGenerateContent?alt=sse",
+            "/v1beta/models/gemini-4-hydrogen-tiered-high:streamGenerateContent?alt=sse",
             headers={"Content-Type": "application/json"},
             body=b'{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}',
         )

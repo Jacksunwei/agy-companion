@@ -22,7 +22,6 @@ use super::tee::{TrackedStream, UsageCollector, UsageOrigin, UsageTeeStream, sel
 use super::{MAX_PROXY_BODY_BYTES, json_error_response};
 
 const DEFAULT_BUILTIN_MODEL: &str = "antigravity-builtin";
-const MAX_BUILTIN_MODEL_LEN: usize = 128;
 
 fn is_builtin_generation_path(path_only: &str) -> bool {
     matches!(
@@ -31,27 +30,6 @@ fn is_builtin_generation_path(path_only: &str) -> bool {
     ) || (path_only.starts_with("/v1internal/")
         && (path_only.ends_with(":streamGenerateContent")
             || path_only.ends_with(":generateContent")))
-}
-
-fn sanitize_builtin_model_id(raw: &str) -> Option<String> {
-    let trimmed = raw.trim();
-    let after_slash_models = trimmed
-        .rsplit_once("/models/")
-        .map_or(trimmed, |(_, rest)| rest);
-    let after_models = after_slash_models
-        .strip_prefix("models/")
-        .unwrap_or(after_slash_models);
-    let cleaned: String = after_models
-        .trim_matches('/')
-        .chars()
-        .filter(|c| c.is_ascii_graphic() && *c != '"' && *c != '\\')
-        .take(MAX_BUILTIN_MODEL_LEN)
-        .collect();
-    if cleaned.is_empty() {
-        None
-    } else {
-        Some(cleaned)
-    }
 }
 
 #[derive(serde::Deserialize)]
@@ -65,7 +43,7 @@ fn extract_builtin_model_name(path_only: &str, body_bytes: &[u8]) -> String {
         let candidate = after_models
             .rsplit_once(':')
             .map_or(after_models, |(m, _)| m);
-        if let Some(model) = sanitize_builtin_model_id(candidate) {
+        if let Some(model) = companion_core::try_canonicalize_model_id(candidate) {
             return model;
         }
     }
@@ -73,7 +51,7 @@ fn extract_builtin_model_name(path_only: &str, body_bytes: &[u8]) -> String {
         && let Some(model) = serde_json::from_slice::<BuiltinModelProbe>(body_bytes)
             .ok()
             .and_then(|probe| probe.model)
-            .and_then(|raw| sanitize_builtin_model_id(&raw))
+            .and_then(|raw| companion_core::try_canonicalize_model_id(&raw))
     {
         return model;
     }
