@@ -1,0 +1,5170 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="color-scheme" content="dark light" />
+  <title>Antigravity Companion — Built-in Model Mapping UX Mock</title>
+  <style>
+    :root {
+      color-scheme: dark light;
+
+      --bg: light-dark(#ffffff, #1b1c1f);
+      --surface: light-dark(#f7f8fa, #232428);
+      --surface-2: light-dark(#eef0f4, #2c2e33);
+      --fg: light-dark(#181a1f, #e6e6e9);
+      --fg-2: light-dark(#4b5262, #b8bac2);
+      --fg-3: light-dark(#5c6475, #9a9ca3);
+      --line: light-dark(#e2e6ec, #34363b);
+      --line-strong: light-dark(#c9d1dd, #454851);
+      --brand: light-dark(#1558b0, #8ab4f8);
+      --brand-fg: light-dark(#ffffff, #0f1b2e);
+      --font-ui: "Google Sans Text", "Google Sans", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+      --font-code: ui-monospace, "Google Sans Mono", "SF Mono", Menlo, Consolas, monospace;
+
+      --ok: light-dark(#0d652d, #81c995);
+      --warn: light-dark(#8a4b00, #fdd663);
+      --err: light-dark(#b42318, #f6aea9);
+      --err-fg: light-dark(#ffffff, #2b0a08);
+      --seg-read: light-dark(#1e8e3e, #5bb974);
+      --seg-new: light-dark(#8430ce, #c58af9);
+      --seg-out: light-dark(#1558b0, #8ab4f8);
+
+      --radius: 10px;
+      --radius-s: 6px;
+      --ver-pop-w: min(340px, calc(100vw - 20px));
+      --shadow-pop:
+        0 10px 28px light-dark(rgba(15, 23, 42, 0.16), rgba(0, 0, 0, 0.45)),
+        0 2px 8px light-dark(rgba(15, 23, 42, 0.08), rgba(0, 0, 0, 0.28));
+
+      --mock-canvas: light-dark(#e6e9ef, #111215);
+      --mock-bar: light-dark(#f2f4f8, #18191d);
+      --mock-pane-w: 460px;
+    }
+
+    :root[data-theme="light"],
+    .companion-root[data-theme="light"] {
+      color-scheme: light;
+    }
+
+    :root[data-theme="dark"],
+    .companion-root[data-theme="dark"] {
+      color-scheme: dark;
+    }
+
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+    }
+
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      width: 100%;
+      height: 100%;
+      background: var(--mock-canvas);
+      color: var(--fg);
+      -webkit-font-smoothing: antialiased;
+      overflow: hidden;
+    }
+
+    body {
+      font: 0.8125rem/1.45 var(--font-ui);
+      display: flex;
+      flex-direction: column;
+    }
+
+    #mock-mount {
+      flex: 1 1 auto;
+      min-height: 0;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+    }
+
+    button,
+    input,
+    select {
+      font: inherit;
+      color: inherit;
+    }
+
+    :focus-visible {
+      outline: 2px solid var(--brand);
+      outline-offset: 2px;
+      border-radius: 4px;
+    }
+
+    [hidden] {
+      display: none !important;
+    }
+
+    .visually-hidden,
+    .sr-only {
+      position: absolute;
+      width: 1px;
+      height: 1px;
+      padding: 0;
+      margin: -1px;
+      overflow: hidden;
+      clip-path: inset(50%);
+      white-space: nowrap;
+      border: 0;
+    }
+
+    .num {
+      font-variant-numeric: tabular-nums;
+    }
+
+    .mono {
+      font-family: var(--font-code);
+      font-size: 0.75rem;
+    }
+
+    /* =====================================================================
+     * Outer Mock Sandbox Chrome (Outside .companion-root)
+     * ===================================================================== */
+    .mock-bar {
+      flex: none;
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px 14px;
+      padding: 8px 14px;
+      background: var(--mock-bar);
+      border-bottom: 1px solid var(--line);
+      font-size: 0.75rem;
+      z-index: 50;
+    }
+
+    .mock-title-wrap {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      margin-right: 4px;
+    }
+
+    .mock-badge {
+      font-size: 0.65625rem;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+      padding: 1px 6px;
+      border-radius: 4px;
+      background: color-mix(in srgb, var(--brand) 16%, transparent);
+      color: var(--brand);
+      border: 1px solid color-mix(in srgb, var(--brand) 36%, transparent);
+    }
+
+    .mock-title {
+      font-weight: 600;
+      color: var(--fg);
+    }
+
+    .mock-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .mock-lbl {
+      font-size: 0.6875rem;
+      color: var(--fg-3);
+      font-weight: 500;
+    }
+
+    .mock-seg {
+      display: inline-flex;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 2px;
+      gap: 2px;
+    }
+
+    .mock-seg button {
+      border: 0;
+      background: transparent;
+      color: var(--fg-2);
+      font-size: 0.6875rem;
+      font-weight: 500;
+      padding: 2px 8px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+
+    .mock-seg button:hover {
+      color: var(--fg);
+    }
+
+    .mock-seg button[aria-pressed="true"] {
+      background: var(--surface-2);
+      color: var(--fg);
+      font-weight: 600;
+    }
+
+    .mock-select {
+      height: 24px;
+      padding: 0 22px 0 8px;
+      border-radius: var(--radius-s);
+      border: 1px solid var(--line-strong);
+      background: var(--surface);
+      color: var(--fg);
+      font-size: 0.71875rem;
+      cursor: pointer;
+    }
+
+    .mock-stage {
+      flex: 1 1 auto;
+      min-height: 0;
+      display: flex;
+      justify-content: center;
+      align-items: stretch;
+      padding: 12px 12px;
+      overflow: hidden;
+    }
+
+    .mock-viewport {
+      width: min(var(--mock-pane-w), 100%);
+      height: 100%;
+      border-radius: 12px;
+      border: 1px solid var(--line-strong);
+      box-shadow: var(--shadow-pop);
+      overflow: hidden;
+      display: flex;
+      background: var(--bg);
+      transition: width 0.16s ease;
+    }
+
+    /* =====================================================================
+     * Real Aux Panel Root Shell (.companion-root)
+     * ===================================================================== */
+    .companion-root {
+      position: relative;
+      width: 100%;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      background: var(--bg);
+      color: var(--fg);
+      overflow: hidden;
+      container: companion / inline-size;
+    }
+
+    /* Zone 1: Compact Pinned Header (44px) */
+    .hdr {
+      flex: none;
+      height: 44px;
+      padding: 0 14px;
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      background: var(--bg);
+      border-bottom: 1px solid var(--line);
+      z-index: 10;
+    }
+
+    .brand {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      min-width: 0;
+      flex: 1 1 auto;
+    }
+
+    .brand-mark {
+      width: 20px;
+      height: 20px;
+      border-radius: 5px;
+      flex: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      overflow: hidden;
+    }
+
+    .brand-mark svg {
+      width: 20px;
+      height: 20px;
+      display: block;
+    }
+
+    .brand-name {
+      margin: 0;
+      font-weight: 600;
+      font-size: 0.8125rem;
+      letter-spacing: -0.005em;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .hdr-ver {
+      font-size: 0.65625rem;
+      font-family: var(--font-code);
+      color: var(--fg-3);
+      background: var(--surface-2);
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 1px 6px;
+      line-height: 1.45;
+      flex: none;
+      cursor: pointer;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      transition: background 0.12s, color 0.12s, border-color 0.12s;
+    }
+
+    .hdr-ver:hover,
+    .hdr-ver[aria-expanded="true"] {
+      background: var(--surface);
+      color: var(--fg);
+      border-color: var(--line-strong);
+    }
+
+    .hdr-action-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 0.6875rem;
+      font-weight: 500;
+      line-height: 1.4;
+      padding: 2px 9px;
+      border-radius: 999px;
+      border: 1px solid var(--line);
+      background: transparent;
+      color: var(--fg-3);
+      cursor: pointer;
+      flex: none;
+      white-space: nowrap;
+      max-width: 170px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .hdr-action-pill.is-idle:hover:not(:disabled) {
+      background: var(--surface-2);
+      border-color: var(--brand);
+      color: var(--brand);
+    }
+
+    .hdr-action-pill.is-fresh {
+      background: color-mix(in srgb, var(--ok) 14%, transparent);
+      border-color: color-mix(in srgb, var(--ok) 42%, transparent);
+      color: var(--ok);
+    }
+
+    @container companion (max-width: 519px) {
+      .hdr-action-pill.is-idle,
+      .hdr-action-pill.is-fresh {
+        display: none;
+      }
+    }
+
+    .hdr-popover {
+      position: absolute;
+      top: 48px;
+      left: 12px;
+      z-index: 35;
+      width: min(312px, calc(100% - 24px));
+      padding: 11px 12px;
+      border-radius: 9px;
+      background: var(--surface);
+      border: 1px solid var(--line-strong);
+      box-shadow: var(--shadow-pop);
+      color: var(--fg);
+      font-size: 0.75rem;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .hdr-pop-meta {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .hdr-pop-title {
+      font-weight: 600;
+      color: var(--fg);
+    }
+
+    .hdr-pop-status.is-ok {
+      font-size: 0.71875rem;
+      color: var(--ok);
+      font-weight: 500;
+    }
+
+    .hdr-pop-sub {
+      margin: 0;
+      font-size: 0.71875rem;
+      line-height: 1.38;
+      color: var(--fg-3);
+    }
+
+    .whats-new-body {
+      border-top: 1px solid var(--line);
+      padding-top: 8px;
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .whats-new-hdr {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 6px;
+    }
+
+    .whats-new-title {
+      font-weight: 600;
+      font-size: 0.75rem;
+    }
+
+    .whats-new-diff-pill {
+      font-family: var(--font-code);
+      font-size: 0.65625rem;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: color-mix(in srgb, var(--brand) 14%, transparent);
+      color: var(--brand);
+      border: 1px solid color-mix(in srgb, var(--brand) 32%, transparent);
+    }
+
+    .whats-new-item {
+      font-size: 0.71875rem;
+      line-height: 1.38;
+    }
+
+    .whats-new-item-title {
+      font-weight: 600;
+      color: var(--fg);
+    }
+
+    .whats-new-item-detail {
+      color: var(--fg-2);
+    }
+
+    .hdr-nav {
+      margin-left: auto;
+      flex: none;
+      display: inline-flex;
+    }
+
+    .hdr-tabs {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .icon-tab {
+      position: relative;
+      width: 28px;
+      height: 28px;
+      border-radius: var(--radius-s);
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--fg-2);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+      padding: 0;
+      transition: background 0.12s, color 0.12s, border-color 0.12s;
+    }
+
+    .icon-tab svg {
+      width: 15px;
+      height: 15px;
+      fill: none;
+      stroke: currentColor;
+      stroke-width: 1.65;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    .icon-tab:hover {
+      background: var(--surface-2);
+      color: var(--fg);
+    }
+
+    .icon-tab[aria-selected="true"] {
+      background: color-mix(in srgb, var(--brand) 16%, var(--surface-2));
+      border-color: color-mix(in srgb, var(--brand) 42%, transparent);
+      color: var(--brand);
+    }
+
+    .tab-dot {
+      position: absolute;
+      top: 4px;
+      right: 4px;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: var(--warn);
+      box-shadow: 0 0 0 1.5px var(--bg);
+    }
+
+    /* Zone 2: Scrollable Full-Width Single-Column Body */
+    .pane-scroll {
+      flex: 1 1 auto;
+      min-height: 0;
+      overflow-y: scroll;
+      overflow-x: hidden;
+      scrollbar-gutter: stable;
+    }
+
+    .pane-scroll::-webkit-scrollbar {
+      width: 8px;
+    }
+
+    .pane-scroll::-webkit-scrollbar-track {
+      background: transparent;
+    }
+
+    .pane-scroll::-webkit-scrollbar-thumb {
+      background: color-mix(in srgb, var(--fg-3) 45%, transparent);
+      border-radius: 999px;
+      border: 2px solid transparent;
+      background-clip: content-box;
+    }
+
+    .pane-scroll::-webkit-scrollbar-thumb:hover {
+      background: color-mix(in srgb, var(--fg-2) 70%, transparent);
+      border: 2px solid transparent;
+      background-clip: content-box;
+    }
+
+    .content-wrap {
+      width: 100%;
+      padding: 10px 14px 14px;
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .tab-panel,
+    .settings-panel {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+      min-width: 0;
+    }
+
+    @container companion (max-width: 400px) {
+      .content-wrap {
+        padding: 10px 10px 14px;
+        gap: 8px;
+      }
+      .tab-panel,
+      .settings-panel {
+        gap: 8px;
+      }
+      .card {
+        padding: 11px;
+      }
+      .prov-card {
+        padding: 9px 10px;
+      }
+    }
+
+    @container companion (min-width: 601px) {
+      .content-wrap {
+        padding: 14px 14px 18px;
+      }
+    }
+
+    /* Banners */
+    .banner-slot:empty {
+      display: none;
+    }
+
+    .banner {
+      display: grid;
+      grid-template-columns: 18px minmax(0, 1fr);
+      gap: 3px 8px;
+      padding: 10px 11px;
+      border-radius: var(--radius);
+      border: 1px solid;
+      font-size: 0.78125rem;
+      line-height: 1.4;
+    }
+
+    .banner.warn {
+      border-color: color-mix(in srgb, var(--warn) 44%, transparent);
+      background: color-mix(in srgb, var(--warn) 9%, transparent);
+    }
+
+    .banner.warn .ic {
+      color: var(--warn);
+    }
+
+    .banner.info {
+      border-color: color-mix(in srgb, var(--brand) 40%, transparent);
+      background: color-mix(in srgb, var(--brand) 8%, transparent);
+    }
+
+    .banner.info .ic {
+      color: var(--brand);
+    }
+
+    .banner-dismissible {
+      grid-template-columns: 18px minmax(0, 1fr) auto;
+      padding: 8px 10px;
+      align-items: start;
+    }
+
+    .banner-dismiss {
+      width: 24px;
+      height: 24px;
+      padding: 0;
+      border: 0;
+      border-radius: var(--radius-s);
+      background: transparent;
+      color: var(--fg-2);
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .banner-dismiss:hover {
+      background: var(--surface-2);
+      color: var(--fg);
+    }
+
+    .banner-dismiss svg,
+    .banner .ic svg {
+      width: 15px;
+      height: 15px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 1.9;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    .banner .ic {
+      width: 16px;
+      height: 18px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+    }
+
+    .banner .txt {
+      min-width: 0;
+      overflow-wrap: anywhere;
+    }
+
+    .banner .txt b {
+      font-weight: 600;
+      color: var(--fg);
+      display: block;
+    }
+
+    .banner .sub {
+      display: block;
+      font-size: 0.75rem;
+      color: var(--fg-2);
+      margin-top: 2px;
+    }
+
+    .banner .b-act {
+      grid-column: 2;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+      margin-top: 7px;
+      min-width: 0;
+    }
+
+    .b-act-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    /* Cards & Section Kickers */
+    .sec-kicker {
+      font-size: 0.65625rem;
+      font-weight: 600;
+      letter-spacing: 0.055em;
+      text-transform: uppercase;
+      color: var(--fg-3);
+      margin: 2px 0 -3px 2px;
+    }
+
+    .provider-stack {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .card {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      padding: 13px;
+      min-width: 0;
+    }
+
+    .prov-card {
+      padding: 10px 12px;
+    }
+
+    .prov-hdr {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+
+    .prov-id {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 6px;
+      min-width: 0;
+      flex: 1 1 200px;
+    }
+
+    .prov-inline-status {
+      font-size: 0.71875rem;
+      line-height: 1.35;
+      color: var(--fg-2);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      min-width: 0;
+    }
+
+    .prov-inline-status.ok {
+      color: var(--ok);
+    }
+
+    .prov-actions {
+      margin-left: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      flex: none;
+    }
+
+    .prov-actions .lnk-danger {
+      margin-left: 0;
+    }
+
+    .prov-card .divider {
+      margin-top: 8px;
+      padding-top: 8px;
+    }
+
+    .prov-card .divider .sec-h {
+      margin-bottom: 6px;
+    }
+
+    .key-row {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-wrap: wrap;
+      margin-top: 7px;
+      min-width: 0;
+    }
+
+    .key-row .inp {
+      flex: 1 1 150px;
+      height: 28px;
+      padding: 0 8px;
+      font-size: 0.75rem;
+    }
+
+    .key-row .btn-sm {
+      height: 28px;
+      padding: 0 10px;
+    }
+
+    .key-act-row {
+      margin-top: 0;
+      gap: 5px;
+      flex: none;
+    }
+
+    .sec-h {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      margin-bottom: 9px;
+      min-width: 0;
+      flex-wrap: wrap;
+    }
+
+    .prov-title {
+      margin: 0;
+      font-size: 0.8125rem;
+      font-weight: 600;
+      color: var(--fg);
+      letter-spacing: -0.005em;
+      white-space: nowrap;
+    }
+
+    .sec-t {
+      margin: 0;
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--fg-2);
+      letter-spacing: 0.01em;
+    }
+
+    .sec-right {
+      margin-left: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .sec-count {
+      font-size: 0.71875rem;
+      color: var(--fg-3);
+    }
+
+    .sec-count.ok {
+      color: var(--ok);
+    }
+
+    .divider {
+      border-top: 1px solid var(--line);
+      margin-top: 12px;
+      padding-top: 11px;
+    }
+
+    .tag {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+      font-size: 0.6875rem;
+      font-weight: 500;
+      line-height: 18px;
+      padding: 0 7px;
+      border-radius: 4px;
+      background: var(--surface-2);
+      color: var(--fg-2);
+      white-space: nowrap;
+    }
+
+    .tag-ok {
+      color: var(--ok);
+      background: color-mix(in srgb, var(--ok) 14%, transparent);
+    }
+
+    .tag-warn {
+      color: var(--warn);
+      background: color-mix(in srgb, var(--warn) 14%, transparent);
+    }
+
+    .tag-brand {
+      color: var(--brand);
+      background: color-mix(in srgb, var(--brand) 14%, transparent);
+    }
+
+    .sdot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      flex: none;
+      display: inline-block;
+      background: var(--fg-3);
+    }
+
+    .sdot.ok {
+      background: var(--ok);
+    }
+
+    .sdot.warn {
+      background: var(--warn);
+    }
+
+    .sdot.err {
+      background: var(--err);
+    }
+
+    /* Inputs, Select, Buttons, Switches */
+    .inp {
+      width: 100%;
+      height: 32px;
+      padding: 0 10px;
+      border-radius: var(--radius-s);
+      border: 1px solid var(--line-strong);
+      background: var(--surface-2);
+      color: var(--fg);
+      font-size: 0.78125rem;
+      min-width: 0;
+      transition: border-color 0.12s;
+    }
+
+    select.inp {
+      appearance: none;
+      -webkit-appearance: none;
+      padding-right: 26px;
+      cursor: pointer;
+      text-overflow: ellipsis;
+      background-image:
+        linear-gradient(45deg, transparent 50%, var(--fg-2) 50%),
+        linear-gradient(135deg, var(--fg-2) 50%, transparent 50%);
+      background-position:
+        calc(100% - 14px) 50%,
+        calc(100% - 9px) 50%;
+      background-size: 5px 5px, 5px 5px;
+      background-repeat: no-repeat;
+    }
+
+    select.inp option,
+    select.inp optgroup {
+      background: var(--surface);
+      color: var(--fg);
+    }
+
+    .inp::placeholder {
+      color: var(--fg-3);
+    }
+
+    .inp:focus {
+      outline: none;
+      border-color: var(--brand);
+      box-shadow: 0 0 0 2px color-mix(in srgb, var(--brand) 22%, transparent);
+    }
+
+    .inp:disabled,
+    select.inp:disabled {
+      opacity: 0.65;
+      cursor: not-allowed;
+      color: var(--fg-3);
+    }
+
+    .act-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 7px;
+      margin-top: 8px;
+    }
+
+    .btn {
+      height: 28px;
+      padding: 0 11px;
+      border-radius: var(--radius-s);
+      border: 1px solid var(--line-strong);
+      background: var(--surface-2);
+      color: var(--fg);
+      font-size: 0.75rem;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 5px;
+      transition: background 0.12s, border-color 0.12s, opacity 0.12s;
+    }
+
+    .btn:hover:not(:disabled) {
+      border-color: var(--fg-3);
+    }
+
+    .btn-primary {
+      background: var(--brand);
+      color: var(--brand-fg);
+      border-color: var(--brand);
+      font-weight: 600;
+    }
+
+    .btn-primary:hover:not(:disabled) {
+      filter: brightness(1.07);
+    }
+
+    .btn-danger-solid {
+      background: var(--err);
+      color: var(--err-fg);
+      border-color: var(--err);
+      font-weight: 600;
+    }
+
+    .btn-danger-outline {
+      color: var(--err);
+    }
+
+    .btn-sm {
+      height: 24px;
+      padding: 0 8px;
+      font-size: 0.71875rem;
+    }
+
+    .btn:disabled {
+      opacity: 0.45;
+      cursor: not-allowed;
+    }
+
+    .btn-primary:disabled {
+      background: var(--surface-2);
+      color: var(--fg-3);
+      border-color: var(--line);
+      opacity: 0.72;
+    }
+
+    .lnk {
+      border: 0;
+      background: none;
+      min-height: 24px;
+      padding: 0 4px;
+      color: var(--brand);
+      font-size: 0.71875rem;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+    }
+
+    .lnk:hover:not(:disabled) {
+      text-decoration: underline;
+    }
+
+    .lnk-danger {
+      margin-left: auto;
+      border: 0;
+      background: none;
+      min-height: 24px;
+      padding: 0 4px;
+      color: var(--fg-3);
+      font-size: 0.71875rem;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+    }
+
+    .lnk-danger:hover:not(:disabled) {
+      color: var(--err);
+      text-decoration: underline;
+    }
+
+    .confirm-row {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 8px;
+      margin-top: 6px;
+      padding: 6px 8px;
+      border-radius: var(--radius-s);
+      border: 1px solid color-mix(in srgb, var(--err) 40%, transparent);
+      background: color-mix(in srgb, var(--err) 8%, transparent);
+      font-size: 0.75rem;
+    }
+
+    .confirm-row span {
+      flex: 1 1 160px;
+      min-width: 0;
+      color: var(--fg);
+    }
+
+    .status-line {
+      margin-top: 5px;
+      font-size: 0.71875rem;
+      line-height: 1.35;
+      color: var(--fg-2);
+      display: flex;
+      align-items: center;
+      gap: 5px;
+      overflow-wrap: anywhere;
+    }
+
+    .status-line.ok {
+      color: var(--ok);
+    }
+
+    .status-line.warn {
+      color: var(--warn);
+    }
+
+    .status-line.err {
+      color: var(--err);
+    }
+
+    .status-line.info {
+      color: var(--brand);
+    }
+
+    /* Multi-select Enabled Models Chips */
+    .chip-strip {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 5px;
+    }
+
+    .m-chip {
+      height: 25px;
+      padding: 0 8px;
+      border-radius: var(--radius-s);
+      border: 1px solid var(--line);
+      background: var(--surface-2);
+      color: var(--fg-2);
+      font-size: 0.71875rem;
+      font-weight: 500;
+      cursor: pointer;
+      white-space: nowrap;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      transition: background 0.12s, border-color 0.12s, color 0.12s;
+    }
+
+    .m-chip:hover:not(:disabled) {
+      color: var(--fg);
+      border-color: var(--fg-3);
+    }
+
+    .m-chip[aria-checked="true"] {
+      color: var(--brand);
+      background: color-mix(in srgb, var(--brand) 15%, transparent);
+      border-color: color-mix(in srgb, var(--brand) 48%, transparent);
+      font-weight: 600;
+    }
+
+    .m-chip .chk {
+      width: 12px;
+      height: 12px;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex: none;
+    }
+
+    .m-chip .chk svg {
+      width: 12px;
+      height: 12px;
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 2.3;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+    }
+
+    .m-chip[aria-checked="false"] .chk {
+      display: none;
+    }
+
+    .zero-models-note {
+      margin-top: 8px;
+      padding: 7px 9px;
+      border-radius: var(--radius-s);
+      background: var(--surface-2);
+      border: 1px solid var(--line);
+      font-size: 0.71875rem;
+      color: var(--fg-2);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    /* Quota tiles */
+    .quota-grid {
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      align-items: stretch;
+      gap: 6px;
+      margin-top: 6px;
+    }
+
+    @container companion (max-width: 319px) {
+      .quota-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .codex-limit {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      justify-content: center;
+      gap: 1px;
+      padding: 4px 8px;
+      border-radius: var(--radius-s);
+      background: var(--surface-2);
+      border: 1px solid var(--line);
+      overflow: hidden;
+      min-width: 0;
+      cursor: default;
+    }
+
+    .quota-fill {
+      position: absolute;
+      inset: 0 auto 0 0;
+      background: color-mix(in srgb, var(--brand) 20%, transparent);
+      pointer-events: none;
+    }
+
+    .quota-top,
+    .quota-reset {
+      position: relative;
+      z-index: 1;
+    }
+
+    .quota-top {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 6px;
+      line-height: 1.3;
+    }
+
+    .quota-label {
+      font-size: 0.6875rem;
+      font-weight: 600;
+      color: var(--fg);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .quota-pct {
+      font-size: 0.71875rem;
+      font-weight: 700;
+      font-variant-numeric: tabular-nums;
+      color: var(--fg);
+      white-space: nowrap;
+      flex: none;
+    }
+
+    .quota-reset {
+      font-size: 0.65625rem;
+      line-height: 1.25;
+      font-variant-numeric: tabular-nums;
+      color: var(--fg-2);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .quota-popover {
+      position: fixed;
+      top: 0;
+      left: 0;
+      z-index: 60;
+      min-width: 196px;
+      max-width: min(260px, calc(100vw - 20px));
+      padding: 9px 11px;
+      border-radius: 9px;
+      background: var(--surface);
+      border: 1px solid var(--line-strong);
+      box-shadow: var(--shadow-pop);
+      color: var(--fg);
+      font-size: 0.75rem;
+      line-height: 1.4;
+      pointer-events: none;
+      opacity: 0;
+      transform: translateY(3px);
+      transition: opacity 0.12s ease, transform 0.12s ease;
+    }
+
+    .quota-popover.visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .quota-pop-hdr {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 12px;
+      padding-bottom: 6px;
+      margin-bottom: 6px;
+      border-bottom: 1px solid var(--line);
+      font-weight: 600;
+      font-size: 0.75rem;
+    }
+
+    .quota-pop-pct {
+      font-variant-numeric: tabular-nums;
+      color: var(--brand);
+    }
+
+    .quota-pop-detail {
+      margin: 0;
+      font-size: 0.71875rem;
+      color: var(--fg-2);
+    }
+
+    /* =====================================================================
+     * NEW: Section B — Model Mapping Card
+     * ===================================================================== */
+    .mapping-card {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+    }
+
+    .mapping-sub {
+      margin: -2px 0 0;
+      font-size: 0.71875rem;
+      color: var(--fg-3);
+      line-height: 1.38;
+    }
+
+    .map-observed-wrap {
+      display: flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 5px;
+      padding-top: 2px;
+    }
+
+    .map-observed-lbl {
+      font-size: 0.6875rem;
+      color: var(--fg-3);
+      font-weight: 500;
+      margin-right: 2px;
+    }
+
+    .map-obs-chip {
+      height: 23px;
+      padding: 0 7px;
+      border-radius: var(--radius-s);
+      border: 1px dashed var(--line-strong);
+      background: var(--surface-2);
+      color: var(--fg-2);
+      font-size: 0.6875rem;
+      font-weight: 500;
+      cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+      max-width: 100%;
+      transition: border-color 0.12s, color 0.12s, background 0.12s;
+    }
+
+    .map-obs-chip:hover {
+      border-style: solid;
+      border-color: var(--brand);
+      color: var(--brand);
+      background: color-mix(in srgb, var(--brand) 10%, var(--surface-2));
+    }
+
+    .map-obs-count {
+      color: var(--fg-3);
+      font-size: 0.625rem;
+    }
+
+    .mapping-list {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+      min-width: 0;
+    }
+
+    .map-empty {
+      padding: 8px 10px;
+      border-radius: var(--radius-s);
+      border: 1px dashed var(--line);
+      background: color-mix(in srgb, var(--surface-2) 60%, transparent);
+      font-size: 0.71875rem;
+      color: var(--fg-3);
+    }
+
+    .map-row {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      padding: 8px 10px;
+      border-radius: var(--radius-s);
+      border: 1px solid var(--line);
+      background: color-mix(in srgb, var(--surface-2) 45%, var(--bg));
+      min-width: 0;
+      transition: border-color 0.12s, opacity 0.12s;
+    }
+
+    .map-row.is-paused {
+      opacity: 0.74;
+    }
+
+    .map-row.is-warn {
+      border-color: color-mix(in srgb, var(--warn) 48%, transparent);
+    }
+
+    .map-row-main {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+      min-width: 0;
+    }
+
+    .map-route {
+      display: flex;
+      flex-direction: column;
+      align-items: flex-start;
+      gap: 4px;
+      min-width: 0;
+      flex: 1 1 210px;
+    }
+
+    .map-endpoint {
+      display: inline-flex;
+      align-items: center;
+      flex-wrap: wrap;
+      gap: 5px;
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .map-model-name {
+      font-size: 0.78125rem;
+      font-weight: 600;
+      color: var(--fg);
+      overflow-wrap: anywhere;
+    }
+
+    .map-model-id {
+      font-family: var(--font-code);
+      font-size: 0.65625rem;
+      color: var(--fg-3);
+      overflow-wrap: anywhere;
+    }
+
+    .map-arrow {
+      color: var(--fg-3);
+      font-size: 0.75rem;
+      flex: none;
+    }
+
+    .map-controls {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      margin-left: auto;
+      flex: none;
+    }
+
+    .map-controls .lnk-danger {
+      margin-left: 0;
+    }
+
+    .map-row-note {
+      font-size: 0.6875rem;
+      line-height: 1.35;
+      color: var(--fg-3);
+      overflow-wrap: anywhere;
+    }
+
+    .map-row-note.warn {
+      color: var(--warn);
+    }
+
+    @container companion (max-width: 400px) {
+      .map-row-main {
+        align-items: flex-start;
+      }
+      .map-controls {
+        width: 100%;
+        justify-content: flex-end;
+        padding-top: 2px;
+      }
+    }
+
+    /* Inline Rule Editor */
+    .map-editor {
+      border: 1px solid color-mix(in srgb, var(--brand) 42%, var(--line));
+      background: color-mix(in srgb, var(--brand) 5%, var(--surface-2));
+      border-radius: var(--radius-s);
+      padding: 9px 10px;
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    .map-editor-hdr {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .map-editor-title {
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--fg);
+    }
+
+    .map-field {
+      display: flex;
+      flex-direction: column;
+      gap: 4px;
+      min-width: 0;
+    }
+
+    .map-field-lbl {
+      font-size: 0.6875rem;
+      font-weight: 600;
+      color: var(--fg-2);
+    }
+
+    .map-target-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(0, 1.35fr);
+      gap: 6px;
+    }
+
+    @container companion (max-width: 400px) {
+      .map-target-grid {
+        grid-template-columns: 1fr;
+      }
+    }
+
+    .map-editor .inp {
+      height: 29px;
+      font-size: 0.75rem;
+      background-color: var(--bg);
+    }
+
+    .map-editor .act-row {
+      margin-top: 2px;
+    }
+
+    .map-editor .status-line {
+      margin-top: 0;
+    }
+
+    /* Collapsed Advanced Disclosure */
+    details.adv-details {
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      min-width: 0;
+    }
+
+    summary.adv-sum {
+      list-style: none;
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      padding: 8px 11px;
+      cursor: pointer;
+      user-select: none;
+    }
+
+    summary.adv-sum::-webkit-details-marker {
+      display: none;
+    }
+
+    .adv-chev {
+      width: 14px;
+      height: 14px;
+      color: var(--fg-3);
+      stroke: currentColor;
+      fill: none;
+      stroke-width: 2;
+      stroke-linecap: round;
+      stroke-linejoin: round;
+      flex: none;
+      transition: transform 0.14s ease;
+    }
+
+    details.adv-details[open] .adv-chev {
+      transform: rotate(90deg);
+    }
+
+    .adv-title {
+      font-size: 0.78125rem;
+      font-weight: 600;
+      color: var(--fg-2);
+    }
+
+    .adv-hint {
+      margin-left: auto;
+      font-size: 0.71875rem;
+      color: var(--fg-3);
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .adv-body {
+      padding: 2px 12px 12px;
+      border-top: 1px solid var(--line);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .plan-fieldset {
+      border: 0;
+      margin: 10px 0 0;
+      padding: 0;
+      min-width: 0;
+    }
+
+    .field-lbl {
+      display: block;
+      font-size: 0.71875rem;
+      font-weight: 600;
+      color: var(--fg-2);
+      margin: 10px 0 6px;
+    }
+
+    legend.field-lbl {
+      padding: 0;
+      margin: 0 0 6px;
+    }
+
+    .pr {
+      display: flex;
+      flex-direction: column;
+      gap: 6px;
+    }
+
+    .pr-row {
+      display: grid;
+      grid-template-columns: 16px minmax(0, 1fr);
+      gap: 2px 8px;
+      padding: 8px 10px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius-s);
+      cursor: pointer;
+    }
+
+    .pr-row:has(.pr-inp:checked) {
+      border-color: color-mix(in srgb, var(--brand) 55%, transparent);
+      background: color-mix(in srgb, var(--brand) 7%, transparent);
+    }
+
+    .pr-radio {
+      grid-column: 1;
+      position: relative;
+      width: 14px;
+      height: 14px;
+      margin-top: 2px;
+    }
+
+    .pr-inp {
+      position: absolute;
+      inset: -6px;
+      opacity: 0;
+      margin: 0;
+      cursor: pointer;
+    }
+
+    .pr-dot {
+      display: block;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      border: 1.5px solid var(--fg-3);
+      position: relative;
+    }
+
+    .pr-row:has(.pr-inp:checked) .pr-dot {
+      border-color: var(--brand);
+    }
+
+    .pr-row:has(.pr-inp:checked) .pr-dot::after {
+      content: "";
+      position: absolute;
+      inset: 2.5px;
+      border-radius: 50%;
+      background: var(--brand);
+    }
+
+    .pr-body {
+      grid-column: 2;
+      min-width: 0;
+    }
+
+    .pr-t {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+      font-size: 0.78125rem;
+      font-weight: 500;
+    }
+
+    .pr-h {
+      font-size: 0.71875rem;
+      color: var(--fg-3);
+      margin-top: 1px;
+    }
+
+    .adv-sep {
+      border-top: 1px solid var(--line);
+      padding-top: 11px;
+    }
+
+    .updates-ctrl-row,
+    .proxy-ctrl-row {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+    }
+
+    .updates-ctrl-info,
+    .proxy-ctrl-info {
+      min-width: 0;
+      flex: 1;
+    }
+
+    .proxy-ctrl-hdr {
+      margin-bottom: 3px;
+    }
+
+    .opt-sub {
+      font-size: 0.71875rem;
+      color: var(--fg-3);
+      line-height: 1.35;
+    }
+
+    .ui-switch {
+      position: relative;
+      width: 34px;
+      height: 20px;
+      border-radius: 999px;
+      border: 1px solid var(--line-strong);
+      background: var(--surface-2);
+      padding: 0;
+      flex: none;
+      cursor: pointer;
+      transition: background 0.14s ease, border-color 0.14s ease;
+    }
+
+    .ui-switch[aria-checked="true"] {
+      background: var(--brand);
+      border-color: var(--brand);
+    }
+
+    .ui-switch-thumb {
+      position: absolute;
+      top: 2px;
+      left: 2px;
+      width: 14px;
+      height: 14px;
+      border-radius: 999px;
+      background: var(--fg);
+      transition: transform 0.14s ease, background 0.14s ease;
+    }
+
+    .ui-switch[aria-checked="true"] .ui-switch-thumb {
+      transform: translateX(14px);
+      background: var(--brand-fg);
+    }
+
+    /* Monitor & Usage Styles */
+    .mon-model-hdr {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      flex-wrap: wrap;
+      margin-bottom: 10px;
+    }
+
+    .mon-model-name {
+      margin: 0;
+      font-size: 0.84375rem;
+      font-weight: 600;
+      color: var(--fg);
+    }
+
+    .mon-hdr-meta {
+      margin-left: auto;
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .mon-scope-pill {
+      font-size: 0.65625rem;
+      font-weight: 500;
+      padding: 1px 6px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      border: 1px solid var(--line);
+      color: var(--fg-3);
+    }
+
+    .mon-meta-sep,
+    .mon-time {
+      font-size: 0.6875rem;
+      color: var(--fg-3);
+    }
+
+    .hero-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      margin-bottom: 6px;
+      flex-wrap: wrap;
+    }
+
+    .hero-val {
+      font-size: 1.375rem;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+      line-height: 1.15;
+    }
+
+    .hero-sub {
+      font-size: 0.75rem;
+      color: var(--fg-2);
+      margin-left: 5px;
+    }
+
+    .hero-pct {
+      font-size: 0.75rem;
+      font-weight: 600;
+      color: var(--fg-2);
+    }
+
+    .prop-bar {
+      height: 6px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      overflow: hidden;
+      display: flex;
+      gap: 1px;
+      margin: 6px 0 8px;
+    }
+
+    .prop-seg {
+      height: 100%;
+    }
+
+    .seg-cache {
+      background: var(--seg-read);
+    }
+
+    .seg-new {
+      background: var(--seg-new);
+    }
+
+    .seg-out {
+      background: var(--seg-out);
+    }
+
+    .legend-row {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 4px 12px;
+      font-size: 0.6875rem;
+      color: var(--fg-2);
+      margin-bottom: 10px;
+    }
+
+    .legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 5px;
+    }
+
+    .ldot {
+      width: 7px;
+      height: 7px;
+      border-radius: 2px;
+    }
+
+    .call-strip-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      margin: 8px 0 11px;
+      font-size: 0.6875rem;
+      color: var(--fg-3);
+    }
+
+    .call-dots {
+      display: inline-flex;
+      align-items: center;
+      overflow: hidden;
+      flex: 1 1 0;
+    }
+
+    .cdot {
+      width: 11px;
+      height: 18px;
+      padding: 0;
+      border: 0;
+      background: transparent;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      cursor: pointer;
+    }
+
+    .cdot::before {
+      content: "";
+      width: 8px;
+      height: 5px;
+      border-radius: 999px;
+      background: var(--ok);
+    }
+
+    .cdot.cold::before {
+      background: var(--fg-3);
+    }
+
+    .cdot.break::before {
+      background: var(--warn);
+    }
+
+    .tile-grid {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 8px;
+      margin-bottom: 10px;
+    }
+
+    .tile {
+      background: var(--surface-2);
+      border-radius: var(--radius-s);
+      padding: 8px 9px;
+      min-width: 0;
+    }
+
+    .tile-k {
+      font-size: 0.6875rem;
+      color: var(--fg-3);
+      margin-bottom: 2px;
+    }
+
+    .tile-v {
+      font-size: 1rem;
+      font-weight: 650;
+      line-height: 1.2;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .tile-s {
+      font-size: 0.65625rem;
+      color: var(--fg-3);
+      margin-top: 2px;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .cost-foot {
+      border-top: 1px solid var(--line);
+      padding-top: 9px;
+    }
+
+    .cost-foot-hdr {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      font-size: 0.71875rem;
+      color: var(--fg-2);
+    }
+
+    .cost-foot-val {
+      font-size: 0.8125rem;
+      font-weight: 650;
+      color: var(--fg);
+    }
+
+    .breakdown-list {
+      display: flex;
+      flex-direction: column;
+      gap: 10px;
+      margin-top: 10px;
+    }
+
+    .bk-row-top {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 0.78125rem;
+    }
+
+    .bk-name {
+      font-weight: 600;
+      color: var(--fg);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      min-width: 0;
+      overflow: hidden;
+    }
+
+    .bk-name-text {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+
+    .bk-val {
+      font-weight: 600;
+      color: var(--fg);
+      white-space: nowrap;
+      flex: none;
+    }
+
+    .bk-legend {
+      display: inline-flex;
+      align-items: center;
+      gap: 9px;
+      font-size: 0.6875rem;
+      color: var(--fg-3);
+    }
+
+    .bk-legend-item {
+      display: inline-flex;
+      align-items: center;
+      gap: 4px;
+    }
+
+    .bk-legend-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+    }
+
+    .bk-legend-dot.is-main {
+      background: var(--brand);
+    }
+
+    .bk-legend-dot.is-sub {
+      background: color-mix(in srgb, var(--brand) 38%, transparent);
+    }
+
+    .bk-bar {
+      display: flex;
+      align-items: stretch;
+      height: 5px;
+      border-radius: 999px;
+      background: var(--surface-2);
+      overflow: hidden;
+      margin: 5px 0 3px;
+    }
+
+    .bk-bar-fill {
+      height: 100%;
+      background: var(--brand);
+    }
+
+    .bk-bar-sub {
+      height: 100%;
+      background: color-mix(in srgb, var(--brand) 38%, transparent);
+    }
+
+    .bk-bar-gap {
+      width: 1.5px;
+      height: 100%;
+      background: var(--surface);
+    }
+
+    .bk-meta {
+      font-size: 0.6875rem;
+      color: var(--fg-3);
+      overflow-wrap: anywhere;
+    }
+
+    .bk-mapped-via {
+      font-size: 0.65625rem;
+      color: var(--fg-3);
+      margin-top: 1px;
+    }
+
+    .sec-total {
+      font-size: 0.8125rem;
+      font-weight: 650;
+      color: var(--fg);
+      margin-left: 2px;
+      white-space: nowrap;
+    }
+
+    .usage-filters {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      flex-wrap: wrap;
+    }
+
+    .pill-seg {
+      display: inline-flex;
+      background: var(--surface);
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 2px;
+      gap: 2px;
+    }
+
+    .pill-seg button {
+      border: 0;
+      background: transparent;
+      color: var(--fg-2);
+      font-size: 0.71875rem;
+      font-weight: 500;
+      padding: 3px 9px;
+      border-radius: 999px;
+      cursor: pointer;
+    }
+
+    .pill-seg button[aria-pressed="true"] {
+      background: var(--surface-2);
+      color: var(--fg);
+      font-weight: 600;
+    }
+
+    .daily-chart-hdr {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      font-size: 0.6875rem;
+      color: var(--fg-3);
+      margin: 10px 0 6px;
+    }
+
+    .daily-bars {
+      display: flex;
+      align-items: flex-end;
+      gap: 4px;
+      height: 64px;
+      padding-top: 4px;
+      border-bottom: 1px dashed var(--line);
+    }
+
+    .dbar-col {
+      flex: 1 1 0;
+      height: 100%;
+      display: flex;
+      flex-direction: column;
+      justify-content: flex-end;
+    }
+
+    .dbar-stack {
+      width: 100%;
+      border-radius: 3px 3px 0 0;
+      overflow: hidden;
+      display: flex;
+      flex-direction: column-reverse;
+      min-height: 2px;
+    }
+
+    .daily-axis {
+      display: flex;
+      justify-content: space-between;
+      font-size: 0.625rem;
+      color: var(--fg-3);
+      margin-top: 4px;
+    }
+
+    /* Zone 3: Pinned Bottom Bar (36px) */
+    .status-bar {
+      flex: none;
+      height: 36px;
+      padding: 0 12px;
+      background: var(--bg);
+      border-top: 1px solid var(--line);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      font-size: 0.71875rem;
+      color: var(--fg-2);
+      z-index: 20;
+    }
+
+    .status-trigger {
+      border: 1px solid transparent;
+      background: transparent;
+      color: var(--fg-2);
+      padding: 4px 7px;
+      margin-left: -5px;
+      border-radius: var(--radius-s);
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      cursor: pointer;
+      font-size: 0.71875rem;
+      font-weight: 500;
+    }
+
+    .status-trigger:hover,
+    .status-trigger[aria-expanded="true"] {
+      background: var(--surface-2);
+      color: var(--fg);
+      border-color: var(--line);
+    }
+
+    .status-trigger.is-warn {
+      color: var(--warn);
+    }
+
+    .footer-ram {
+      margin-left: auto;
+      font-size: 0.71875rem;
+      color: var(--fg-3);
+    }
+
+    .footer-popover {
+      position: absolute;
+      bottom: 42px;
+      left: 10px;
+      z-index: 35;
+      width: min(304px, calc(100% - 20px));
+      padding: 10px 12px;
+      border-radius: 9px;
+      background: var(--surface);
+      border: 1px solid var(--line-strong);
+      box-shadow: var(--shadow-pop);
+      color: var(--fg);
+      font-size: 0.75rem;
+    }
+
+    .pop-hdr {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 7px;
+      margin-bottom: 6px;
+      border-bottom: 1px solid var(--line);
+      font-weight: 600;
+    }
+
+    .kv-list {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+    }
+
+    .kv-row {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 10px;
+      font-size: 0.71875rem;
+    }
+
+    .kv-k {
+      color: var(--fg-3);
+    }
+
+    .kv-v {
+      color: var(--fg);
+      font-weight: 500;
+      text-align: right;
+    }
+
+    .kv-v.warn {
+      color: var(--warn);
+    }
+
+    /* Model Tooltip & Toast */
+    .model-tooltip {
+      position: fixed;
+      top: 0;
+      left: 0;
+      z-index: 65;
+      max-width: min(272px, calc(100vw - 20px));
+      padding: 8px 10px;
+      border-radius: 8px;
+      background: var(--surface-2);
+      border: 1px solid var(--line-strong);
+      box-shadow: var(--shadow-pop);
+      color: var(--fg);
+      font-size: 0.71875rem;
+      line-height: 1.4;
+      opacity: 0;
+      pointer-events: none;
+      transform: translateY(3px);
+      transition: opacity 0.12s ease, transform 0.12s ease;
+    }
+
+    .model-tooltip.visible {
+      opacity: 1;
+      transform: translateY(0);
+    }
+
+    .tip-title {
+      font-weight: 600;
+      margin-bottom: 2px;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .tip-id {
+      font-family: var(--font-code);
+      font-size: 0.65625rem;
+      color: var(--fg-3);
+      font-weight: 400;
+    }
+
+    .tip-desc {
+      color: var(--fg-2);
+      margin: 0;
+    }
+
+    .tip-meta {
+      margin-top: 5px;
+      padding-top: 5px;
+      border-top: 1px solid var(--line);
+      font-size: 0.65625rem;
+      color: var(--fg-3);
+    }
+
+    .tip-price {
+      margin-top: 6px;
+      padding-top: 5px;
+      border-top: 1px solid var(--line);
+      display: grid;
+      grid-template-columns: 1fr auto;
+      row-gap: 2px;
+    }
+
+    .tip-price-cap,
+    .tip-price-unit {
+      font-size: 0.625rem;
+      color: var(--fg-3);
+    }
+
+    .tip-price-unit {
+      text-align: right;
+    }
+
+    .tip-price-cols {
+      grid-column: 1 / -1;
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      column-gap: 8px;
+      font-size: 0.65625rem;
+    }
+
+    .tip-price-cell {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 4px;
+    }
+
+    .tip-price-cell .k {
+      font-size: 0.625rem;
+      color: var(--fg-3);
+    }
+
+    .tip-price-cell .v {
+      font-weight: 600;
+      color: var(--fg);
+    }
+
+    .host-toast {
+      position: absolute;
+      left: 50%;
+      bottom: 44px;
+      transform: translateX(-50%);
+      z-index: 45;
+      max-width: calc(100% - 24px);
+      padding: 7px 11px;
+      border-radius: 8px;
+      background: var(--surface-2);
+      border: 1px solid var(--brand);
+      box-shadow: var(--shadow-pop);
+      font-size: 0.71875rem;
+      color: var(--fg);
+      text-align: center;
+    }
+  </style>
+</head>
+<body>
+  <div id="mock-mount"></div>
+  <script>
+    (function () {
+      "use strict";
+
+      const SVG_NS = "http://www.w3.org/2000/svg";
+
+      function el(tag, className, text) {
+        const node = document.createElement(tag);
+        if (className) node.className = className;
+        if (text !== undefined && text !== null) node.textContent = String(text);
+        return node;
+      }
+
+      function svgEl(tag, attrs) {
+        const node = document.createElementNS(SVG_NS, tag);
+        if (attrs) {
+          for (const [k, v] of Object.entries(attrs)) {
+            node.setAttribute(k, String(v));
+          }
+        }
+        return node;
+      }
+
+      function stopSpecs(stops) {
+        return stops.map(([offset, color, opacity]) =>
+          opacity === undefined
+            ? ["stop", { offset, "stop-color": color }]
+            : ["stop", { offset, "stop-color": color, "stop-opacity": opacity }]
+        );
+      }
+
+      const BRAND_LOGO_CHILDREN = [
+        [
+          "defs",
+          {},
+          [
+            ["clipPath", { id: "tile-clip" }, [["rect", { x: 6, y: 6, width: 116, height: 116, rx: 28 }]]],
+            ["clipPath", { id: "primary-clip" }, [["path", { d: "M22.5 92.5 C28.5 84 33.8 67.5 38.8 49.5 C43.6 32.5 50.2 24 62.5 24 C74.5 24 82.8 33 87 52 L73 56 C69.5 41.5 64 36.2 57.2 37.5 C50.2 38.8 46.5 49.2 42.5 63.2 C38 78.8 33.5 92.2 28.2 98.2 C25.8 100.8 21.5 99.8 20.8 96.8 C20.4 95 21.2 94.3 22.5 92.5 Z" }]]],
+            ["clipPath", { id: "companion-clip" }, [["path", { d: "M41.5 73.5 C48.2 56 59.5 41.5 75.5 41.5 C88.8 41.5 97 51.5 101 68.8 C103.6 80 105.4 88.8 108 93.4 C109.6 96.2 107.6 99.8 103.6 100.2 C98.2 100.8 93.8 96.8 90 88.8 C85.4 79 81.6 66.8 76.2 59.5 C71.2 52.8 64.5 51.2 57.6 54.8 C50.8 58.4 45.8 65.5 41.5 73.5 Z" }]]],
+            ["radialGradient", { id: "bg-grad", cx: 56, cy: 48, r: 88, gradientUnits: "userSpaceOnUse" }, stopSpecs([["0%", "#14193D"], ["50%", "#090B20"], ["100%", "#030410"]])],
+            ["linearGradient", { id: "tile-rim", x1: 64, y1: 6, x2: 64, y2: 122, gradientUnits: "userSpaceOnUse" }, stopSpecs([["0%", "#FFFFFF", 0.16], ["30%", "#A5B4FC", 0.06], ["100%", "#FFFFFF", 0.02]])],
+            ["linearGradient", { id: "aurora-main", x1: 62, y1: 24, x2: 22, y2: 99, gradientUnits: "userSpaceOnUse" }, stopSpecs([["0%", "#FEF08A"], ["36%", "#BEF264"], ["53%", "#6EE7B7"], ["73%", "#38BDF8"], ["100%", "#1D4ED8"]])],
+            ["linearGradient", { id: "comp-base", x1: 42, y1: 62, x2: 105, y2: 92, gradientUnits: "userSpaceOnUse" }, stopSpecs([["0%", "#60A5FA"], ["38%", "#F8FAFC"], ["100%", "#F1F5F9"]])]
+          ]
+        ],
+        ["rect", { x: 6, y: 6, width: 116, height: 116, rx: 28, fill: "url(#bg-grad)" }],
+        [
+          "g",
+          { "clip-path": "url(#tile-clip)" },
+          [
+            ["g", { "clip-path": "url(#primary-clip)" }, [["rect", { x: 18, y: 21, width: 74, height: 82, fill: "url(#aurora-main)" }]]],
+            ["g", { "clip-path": "url(#companion-clip)" }, [["rect", { x: 40, y: 40, width: 72, height: 64, fill: "url(#comp-base)" }]]]
+          ]
+        ],
+        ["rect", { x: 6.5, y: 6.5, width: 115, height: 115, rx: 27.5, stroke: "url(#tile-rim)", "stroke-width": 1 }]
+      ];
+
+      function buildSvgTree(spec) {
+        const [tag, attrs, children] = spec;
+        const node = svgEl(tag, attrs);
+        if (children) {
+          for (const child of children) {
+            node.append(buildSvgTree(child));
+          }
+        }
+        return node;
+      }
+
+      function createBrandMarkSvg() {
+        const svg = svgEl("svg", { viewBox: "0 0 128 128", fill: "none", "aria-hidden": "true", focusable: "false" });
+        for (const child of BRAND_LOGO_CHILDREN) {
+          svg.append(buildSvgTree(child));
+        }
+        return svg;
+      }
+
+      function createIcon(kind) {
+        const svg = svgEl("svg", { viewBox: "0 0 16 16", "aria-hidden": "true", focusable: "false" });
+        if (kind === "warn") {
+          svg.append(svgEl("path", { d: "M8 2.2 L14.2 13.2 H1.8 Z" }), svgEl("path", { d: "M8 6.2 V9.4" }), svgEl("circle", { cx: 8, cy: 11.5, r: 0.6, fill: "currentColor" }));
+        } else if (kind === "info") {
+          svg.append(svgEl("circle", { cx: 8, cy: 8, r: 5.8 }), svgEl("path", { d: "M8 7.2 V10.8" }), svgEl("circle", { cx: 8, cy: 5.1, r: 0.6, fill: "currentColor" }));
+        } else if (kind === "check") {
+          svg.append(svgEl("path", { d: "M3 8.5 L6.4 11.8 L13 4.5" }));
+        } else if (kind === "chev") {
+          svg.append(svgEl("path", { d: "M6 3.5 L10.5 8 L6 12.5" }));
+        } else if (kind === "close") {
+          svg.append(svgEl("path", { d: "M4.5 4.5 L11.5 11.5 M11.5 4.5 L4.5 11.5" }));
+        } else if (kind === "pulse") {
+          svg.append(svgEl("path", { d: "M1.5 8.5 H4.4 L6.2 3.2 L9.3 12.8 L11.4 8.5 H14.5" }));
+        } else if (kind === "bars") {
+          svg.append(svgEl("path", { d: "M3.5 13 V8.5" }), svgEl("path", { d: "M8 13 V3.5" }), svgEl("path", { d: "M12.5 13 V6.2" }));
+        } else if (kind === "gear") {
+          svg.append(
+            svgEl("circle", { cx: 8, cy: 8, r: 2.4 }),
+            svgEl("path", { d: "M8 2.2 V3.7 M8 12.3 V13.8 M2.2 8 H3.7 M12.3 8 H13.8 M3.9 3.9 L5 5 M11 11 L12.1 12.1 M12.1 3.9 L11 5 M5 11 L3.9 12.1" })
+          );
+        }
+        return svg;
+      }
+
+      /* =====================================================================
+       * Canonical Catalogs & Pricing (Matches ui/src/types.ts & pricing.ts)
+       * ===================================================================== */
+      const CURATED_GEMINI_MODELS = [
+        { id: "gemini-4-carbon", label: "4 Carbon", displayName: "Gemini 4 Carbon", defaultOn: true, desc: "Best for deep verification, hard debugging, security audits, and long-horizon tasks.", meta: "Strongest reasoning \u00b7 Deliberate \u00b7 Paid API tier", price: { in: 4.0, cached: 0.2, out: 20.0 } },
+        { id: "gemini-4-neon", label: "4 Neon", displayName: "Gemini 4 Neon", defaultOn: true, desc: "Best for complex multi-file coding, refactoring, and analysis with faster turnaround than Carbon.", meta: "Frontier quality \u00b7 Balanced speed \u00b7 Paid API tier", price: { in: 3.0, cached: 0.15, out: 15.0 } },
+        { id: "gemini-4-hydrogen", label: "4 Hydrogen", displayName: "Gemini 4 Hydrogen", defaultOn: true, desc: "Best for fast everyday coding, routine edits, and parallel agent workflows at lower cost.", meta: "Fast & efficient \u00b7 Free & Paid API tiers", price: { in: 1.5, cached: 0.075, out: 7.5 } },
+        { id: "gemini-4-argon", label: "4 Argon", displayName: "Gemini 4 Argon", defaultOn: false, desc: "Best for efficient Gemini 4 coding, math, and science with lower token spend per turn than Carbon.", meta: "Efficient frontier \u00b7 Paid API tier", price: { in: 4.0, cached: 0.2, out: 20.0 } },
+        { id: "gemini-3.8-flash", label: "3.8 Flash", displayName: "Gemini 3.8 Flash", defaultOn: false, desc: "Best for cost-efficient previous-gen Flash coding, multi-file edits, and steady tool execution.", meta: "Previous-gen Flash \u00b7 1M in / 64K out", price: { in: 0.75, cached: 0.075, out: 3.75 } }
+      ];
+
+      const CURATED_CODEX_MODELS = [
+        { id: "gpt-6.2-astra", label: "6.2 Astra", displayName: "GPT-6.2 Astra", defaultOn: true, desc: "Best for complex coding, hard debugging, architecture, and deep professional work.", meta: "1.05M context \u00b7 Low / Medium / High / XHigh \u00b7 ChatGPT subscription", price: { in: 8.0, cached: 0.4, out: 40.0 }, ctx: 1050000 },
+        { id: "gpt-6.2-sol", label: "6.2 Sol", displayName: "GPT-6.2 Sol", defaultOn: true, desc: "Best as the fast, go-to model for everyday coding and large-context repositories.", meta: "1.05M context \u00b7 Low / Medium / High / XHigh \u00b7 ChatGPT subscription", price: { in: 2.0, cached: 0.1, out: 10.0 }, ctx: 1050000 },
+        { id: "gpt-6.1-terra", label: "6.1 Terra", displayName: "GPT-6.1 Terra", defaultOn: false, desc: "Best for visual understanding, screenshots, and efficient computer-use workflows.", meta: "1.05M context \u00b7 Low / Medium / High \u00b7 ChatGPT subscription", price: { in: 1.0, cached: 0.05, out: 5.0 }, ctx: 1050000 },
+        { id: "gpt-6-luna", label: "6 Luna", displayName: "GPT-6 Luna", defaultOn: false, desc: "Best for fast, lightweight edits and preserving ChatGPT subscription quota.", meta: "1.05M context \u00b7 Low / Medium / High \u00b7 ChatGPT subscription", price: { in: 0.1, cached: 0.01, out: 0.5 }, ctx: 1050000 }
+      ];
+
+      const CURATED_OLLAMA_MODELS = [
+        { id: "deepseek-v4-pro:0813", label: "DeepSeek V4 Pro", displayName: "DeepSeek V4 Pro", defaultOn: false, desc: "Deep reasoning and multi-file engineering model.", meta: "1.05M context \u00b7 Thinking \u00b7 Ollama Cloud", price: { in: 1.32, cached: 0.044, out: 3.96 }, ctx: 1048576 },
+        { id: "deepseek-v4.1-flash:1017", label: "DeepSeek V4.1 Flash", displayName: "DeepSeek V4.1 Flash", defaultOn: true, desc: "Fast multimodal reasoning and iterative coding model.", meta: "1.05M context \u00b7 Vision \u00b7 Thinking \u00b7 Ollama Cloud", price: { in: 0.3, cached: 0.006, out: 1.2 }, ctx: 1048576 },
+        { id: "gemma4:31b", label: "Gemma 4 31B", displayName: "Gemma 4 31B", defaultOn: true, desc: "Compact multimodal coding model with optional thinking mode.", meta: "262K context \u00b7 Vision \u00b7 Thinking \u00b7 Ollama Cloud", price: { in: 0.14, cached: 0.05, out: 0.4 }, ctx: 262144 },
+        { id: "glm-5.3", label: "GLM-5.3", displayName: "GLM-5.3", defaultOn: true, desc: "High-capability coding and structured reasoning flagship model.", meta: "1.05M context \u00b7 Thinking \u00b7 Ollama Cloud", price: { in: 1.4, cached: 0.26, out: 4.4 }, ctx: 1048576 },
+        { id: "glm-5.3-flash", label: "GLM-5.3 Flash", displayName: "GLM-5.3 Flash", defaultOn: false, desc: "Fast multimodal reasoning model for interactive editing.", meta: "1.05M context \u00b7 Vision \u00b7 Thinking \u00b7 Ollama Cloud", price: { in: 0.15, cached: 0.03, out: 0.5 }, ctx: 1048576 },
+        { id: "gpt-oss:120b", label: "GPT-OSS 120B", displayName: "GPT-OSS 120B", defaultOn: false, desc: "Open-weight reasoning model for structured coding and tool use.", meta: "131K context \u00b7 Thinking \u00b7 Ollama Cloud", price: { in: 0.15, cached: 0.014, out: 0.6 }, ctx: 131072 },
+        { id: "hy4", label: "HY4", displayName: "Hunyuan 4", defaultOn: false, desc: "Multimodal coding and general reasoning flagship.", meta: "1.05M context \u00b7 Vision \u00b7 Thinking \u00b7 Ollama Cloud", price: { in: 0.834, cached: 0.042, out: 2.501 }, ctx: 1048576 },
+        { id: "kimi-k3.1-pro", label: "Kimi K3.1 Pro", displayName: "Kimi K3.1 Pro", defaultOn: true, desc: "Flagship agentic coding and long-horizon reasoning model on Ollama Cloud.", meta: "1.05M context \u00b7 Vision \u00b7 Thinking \u00b7 Ollama Cloud", price: { in: 2.0, cached: 0.2, out: 10.0 }, ctx: 1048576 },
+        { id: "mimo-v2.6-pro", label: "MiMo V2.6 Pro", displayName: "MiMo V2.6 Pro", defaultOn: false, desc: "High-throughput multimodal reasoning and coding model.", meta: "1.05M context \u00b7 Vision \u00b7 Thinking \u00b7 Ollama Cloud", price: { in: 0.435, cached: 0.0036, out: 0.87 }, ctx: 1048576 },
+        { id: "minimax-m3.1-flash", label: "MiniMax M3.1 Flash", displayName: "MiniMax M3.1 Flash", defaultOn: false, desc: "Low-latency multimodal model for quick edits and tool runs.", meta: "1M context \u00b7 Vision \u00b7 Ollama Cloud", price: { in: 0.15, cached: 0.015, out: 0.6 }, ctx: 1000000 },
+        { id: "mistral-large-4", label: "Mistral Large 4", displayName: "Mistral Large 4", defaultOn: false, desc: "Multimodal flagship for coding and tool-calling workflows.", meta: "1.05M context \u00b7 Vision \u00b7 Ollama Cloud", price: { in: 0.7, cached: 0.07, out: 2.1 }, ctx: 1048576 },
+        { id: "muse-spark-open", label: "Muse Spark", displayName: "Muse Spark Open", defaultOn: false, desc: "Multimodal model with extended reasoning effort levels.", meta: "1.05M context \u00b7 Vision \u00b7 Thinking \u00b7 Ollama Cloud", price: { in: 1.25, cached: 0.15, out: 4.25 }, ctx: 1048576 }
+      ];
+
+      // Capability-ordered target lists (per product-ux.md: most capable -> least capable)
+      const OLLAMA_CAPABILITY_ORDER = [
+        "kimi-k3.1-pro",
+        "glm-5.3",
+        "deepseek-v4-pro:0813",
+        "hy4",
+        "muse-spark-open",
+        "mistral-large-4",
+        "mimo-v2.6-pro",
+        "deepseek-v4.1-flash:1017",
+        "glm-5.3-flash",
+        "minimax-m3.1-flash",
+        "gemma4:31b",
+        "gpt-oss:120b"
+      ];
+
+      const BUILTIN_CATALOG_MODELS = [
+        { id: "gemini-4-carbon", displayName: "Gemini 4 Carbon" },
+        { id: "gemini-4-neon", displayName: "Gemini 4 Neon" },
+        { id: "gemini-4-hydrogen", displayName: "Gemini 4 Hydrogen" },
+        { id: "gemini-4-argon", displayName: "Gemini 4 Argon" },
+        { id: "gemini-3.8-flash", displayName: "Gemini 3.8 Flash" },
+        { id: "gemini-3.5-flash-lite", displayName: "gemini-3.5-flash-lite" },
+        { id: "claude-opus-5-5", displayName: "Claude Opus 5.5" },
+        { id: "claude-sonnet-5-5", displayName: "Claude Sonnet 5.5" },
+        { id: "gemini-2.5-flash", displayName: "Gemini 2.5 Flash" },
+        { id: "gemini-pro-orchestrator", displayName: "Orchestrator (Carbon)" },
+        { id: "gemini-pro-orchestrator-neon", displayName: "Orchestrator (Neon)" },
+        { id: "gemini-pro-orchestrator-argon", displayName: "Orchestrator (Argon)" }
+      ];
+
+      const PROVIDER_META = {
+        gemini: { label: "Google AI Studio", badge: "AI Studio" },
+        "openai-codex": { label: "OpenAI Codex", badge: "OpenAI Codex" },
+        ollama: { label: "Ollama", badge: "Ollama" },
+        antigravity: { label: "Antigravity (built-in)", badge: "Antigravity" }
+      };
+
+      const PRICE_LOOKUP = {};
+      for (const m of [...CURATED_GEMINI_MODELS, ...CURATED_CODEX_MODELS, ...CURATED_OLLAMA_MODELS]) {
+        PRICE_LOOKUP[m.id] = m.price;
+      }
+      PRICE_LOOKUP["claude-opus-5-5"] = { in: 4.0, cached: 0.2, out: 20.0 };
+      PRICE_LOOKUP["claude-sonnet-5-5"] = { in: 2.0, cached: 0.1, out: 10.0 };
+      PRICE_LOOKUP["gemini-2.5-flash"] = { in: 0.3, cached: 0.03, out: 2.5 };
+
+      function formatCompactTokens(n) {
+        if (n >= 1e9) return (n / 1e9).toFixed(1).replace(/\.0$/, "") + "B";
+        if (n >= 1e6) return (n / 1e6).toFixed(1).replace(/\.0$/, "") + "M";
+        if (n >= 10000) return Math.round(n / 1000) + "K";
+        if (n >= 1000) return (n / 1000).toFixed(1).replace(/\.0$/, "") + "K";
+        return String(n);
+      }
+
+      function formatUsd(usd) {
+        if (!Number.isFinite(usd) || usd <= 0) return "\u2248 $0.00";
+        if (usd < 0.01) return "\u2248 <$0.01";
+        return "\u2248 $" + usd.toFixed(2);
+      }
+
+      function estimateCost(modelId, row) {
+        const p = PRICE_LOOKUP[modelId];
+        if (!p) return null;
+        const cached = Math.min(row.input, row.cached);
+        const newIn = Math.max(0, row.input - cached);
+        return (cached / 1e6) * p.cached + (newIn / 1e6) * p.in + (row.output / 1e6) * p.out;
+      }
+
+      const OLLAMA_BOOL_THINKING_IDS = new Set(["gemma4:31b", "hy4", "mimo-v2.6-pro"]);
+      const OLLAMA_LEVELS_THINKING_IDS = new Set([
+        "deepseek-v4-pro:0813",
+        "deepseek-v4.1-flash:1017",
+        "glm-5.3",
+        "glm-5.3-flash",
+        "gpt-oss:120b",
+        "kimi-k3.1-pro",
+        "muse-spark-open"
+      ]);
+
+      function normalizePlaceholderEnumKey(raw) {
+        const trimmed = String(raw || "").trim();
+        if (!trimmed) return null;
+        if (/^\d+$/.test(trimmed)) return "MODEL_PLACEHOLDER_M" + trimmed;
+        const m = /^MODEL_PLACEHOLDER_M(\d+)$/.exec(trimmed);
+        return m ? trimmed : null;
+      }
+
+      function lookupStaticPlaceholder(raw) {
+        const canonical = normalizePlaceholderEnumKey(raw);
+        if (!canonical) return null;
+        const num = Number(canonical.slice("MODEL_PLACEHOLDER_M".length));
+        if (!Number.isInteger(num)) return null;
+        if ((num >= 525 && num <= 531) || (num >= 432 && num <= 434) || num === 669) return "gemini-4-hydrogen";
+        if ((num >= 532 && num <= 536) || (num >= 465 && num <= 468)) return "gemini-4-neon";
+        if (num === 427 || num === 437 || num === 438) return "gemini-4-carbon";
+        if ((num >= 417 && num <= 421) || num === 670) return "gemini-4-argon";
+        if ((num >= 318 && num <= 320) || num === 322) return "gemini-3.8-flash";
+        if (num >= 400 && num <= 402) return "claude-opus-5-5";
+        if (num >= 403 && num <= 405) return "claude-sonnet-5-5";
+        if (num === 50 || num === 198) return "gemini-2.5-flash";
+        if (num === 537) return "gemini-pro-orchestrator-neon";
+        if (num === 667 || num === 668) return "gemini-pro-orchestrator";
+        if (num === 681) return "gemini-pro-orchestrator-argon";
+        return null;
+      }
+
+      function validateCodexModel(model) {
+        const id = String(model || "");
+        if (id.length > 128) return "Codex model ID exceeds maximum length of 128 characters.";
+        if (!id || id.includes("..") || !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(id)) {
+          return "Codex model ID must be ASCII matching [a-zA-Z0-9._-] starting with an alphanumeric character and free of '..'.";
+        }
+        const lower = id.toLowerCase();
+        if (lower === "gemini" || lower.startsWith("gemini-") || lower.startsWith("gemini.")) {
+          return "OpenAI Codex model ID cannot collide with Gemini model prefixes.";
+        }
+        return null;
+      }
+
+      function isCodexModel(model) {
+        if (validateCodexModel(model) !== null) return false;
+        if (CURATED_CODEX_MODELS.some((m) => m.id === model)) return true;
+        const lower = model.toLowerCase();
+        if (lower.startsWith("gpt-oss")) return false;
+        const rest = lower.startsWith("gpt-") ? lower.slice(4) : lower.startsWith("codex-") ? lower.slice(6) : null;
+        return rest !== null && /^[a-z0-9]/.test(rest);
+      }
+
+      function validateOllamaModel(model) {
+        const id = String(model || "");
+        if (id.length > 128) return "Ollama model ID exceeds maximum length of 128 characters.";
+        if (!id || id.includes("..") || !/^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/.test(id)) {
+          return "Ollama model ID must be ASCII matching [a-zA-Z0-9._:-] starting with an alphanumeric character and free of '..'.";
+        }
+        const colonIdx = id.indexOf(":");
+        if (colonIdx !== -1) {
+          const tag = id.slice(colonIdx + 1);
+          if (!tag || tag.includes(":") || !/^[a-zA-Z0-9]/.test(tag)) {
+            return "Ollama model tag after ':' must be non-empty, contain no additional ':', and start with an alphanumeric character.";
+          }
+        }
+        if (id.toLowerCase().startsWith("gemini")) {
+          return "Ollama model ID cannot collide with Gemini model prefixes.";
+        }
+        if (isCodexModel(id)) {
+          return "Ollama model ID cannot collide with OpenAI Codex model prefixes.";
+        }
+        return null;
+      }
+
+      function isOllamaModel(model) {
+        if (validateOllamaModel(model) !== null || isCodexModel(model)) return false;
+        if (CURATED_OLLAMA_MODELS.some((m) => m.id === model)) return true;
+        const base = model.split(":")[0].toLowerCase();
+        return (
+          base === "gpt-oss" ||
+          base.startsWith("gpt-oss-") ||
+          base.startsWith("gemma") ||
+          base.startsWith("kimi-k") ||
+          base.startsWith("glm-") ||
+          base.startsWith("deepseek-") ||
+          base === "hy4" ||
+          base.startsWith("hy4-") ||
+          base.startsWith("muse-spark") ||
+          base.startsWith("mimo-") ||
+          base.startsWith("mistral-") ||
+          base.startsWith("minimax-") ||
+          base.startsWith("nemotron-") ||
+          base === "beam" ||
+          base.startsWith("beam-") ||
+          base.startsWith("inkling-") ||
+          base.startsWith("qwen") ||
+          base.startsWith("llama")
+        );
+      }
+
+      function isSupportedGeminiModel(model) {
+        if (!model || model.length > 128 || !model.startsWith("gemini-")) return false;
+        const rest = model.slice("gemini-".length);
+        const mMatch = /^(\d+)(.*)$/.exec(rest);
+        if (!mMatch) return false;
+        const major = Number(mMatch[1]);
+        const afterMajor = mMatch[2];
+        if (major >= 4) {
+          return (afterMajor.startsWith("-") || afterMajor.startsWith(".")) && afterMajor.length > 1;
+        }
+        if (major === 3) {
+          if (!afterMajor.startsWith(".")) return false;
+          const afterDot = afterMajor.slice(1);
+          const minMatch = /^(\d+)(.*)$/.exec(afterDot);
+          if (!minMatch) return false;
+          const minor = Number(minMatch[1]);
+          if (minor < 8) return false;
+          const afterMinor = minMatch[2];
+          return afterMinor === "" || ((afterMinor.startsWith("-") || afterMinor.startsWith(".")) && afterMinor.length > 1);
+        }
+        return false;
+      }
+
+      function validateGeminiModel(model) {
+        const id = String(model || "");
+        if (id.length > 128) return "Gemini model ID exceeds maximum length of 128 characters.";
+        if (
+          !id ||
+          !/^[\x21-\x7e]+$/.test(id) ||
+          id === "." ||
+          id.includes("..") ||
+          /[?#\/\\%;]/.test(id)
+        ) {
+          return "Gemini model ID must be non-empty printable ASCII free of whitespace, control, or path/query characters.";
+        }
+        if (!isSupportedGeminiModel(id)) {
+          return "Only Gemini 3.8+ and Gemini 4+ models are supported for Google AI Studio (e.g. gemini-4-hydrogen, gemini-3.8-flash).";
+        }
+        return null;
+      }
+
+      function validateBuiltinModel(model) {
+        const id = String(model || "");
+        if (id.length > 128) return "Model ID exceeds maximum length of 128 characters.";
+        if (
+          !id ||
+          id === "." ||
+          id.includes("..") ||
+          id === "unknown" ||
+          id === "antigravity-builtin" ||
+          !/^[a-zA-Z0-9][a-zA-Z0-9._:-]*$/.test(id)
+        ) {
+          return "Enter a valid built-in source model ID (letters, digits, '.', '_', '-', ':').";
+        }
+        return null;
+      }
+
+      function isVertexOrGeminiModelsPrefix(prefixLower) {
+        const p = prefixLower.replace(/^\/+/, "");
+        return (
+          !p ||
+          /^v\d+[a-z0-9]*$/.test(p) ||
+          p.startsWith("projects/") ||
+          p === "projects" ||
+          p.startsWith("locations/") ||
+          p === "locations" ||
+          p.startsWith("publishers/") ||
+          p === "publishers" ||
+          p.startsWith("endpoints/") ||
+          p === "endpoints" ||
+          p.startsWith("http://") ||
+          p.startsWith("https://") ||
+          p.includes("/projects/") ||
+          p.includes("/locations/") ||
+          p.includes("/publishers/")
+        );
+      }
+
+      function canonicalizeModelIdStep(raw) {
+        let s = String(raw || "").trim();
+        while (true) {
+          const lower = s.toLowerCase();
+          if (lower.startsWith("gemini-api://")) {
+            s = s.slice("gemini-api://".length).replace(/^\/+/, "");
+            continue;
+          }
+          if (lower.startsWith("companion/")) {
+            s = s.slice("companion/".length).replace(/^\/+/, "");
+            continue;
+          }
+          if (lower.startsWith("models/")) {
+            s = s.slice("models/".length).replace(/^\/+/, "");
+            continue;
+          }
+          const idx = lower.indexOf("/models/");
+          if (idx !== -1 && isVertexOrGeminiModelsPrefix(lower.slice(0, idx))) {
+            s = s.slice(idx + "/models/".length).replace(/^\/+/, "");
+            continue;
+          }
+          break;
+        }
+        s = s.replace(/^\/+|\/+$/g, "").trim();
+        let cleaned = "";
+        for (const ch of s) {
+          const code = ch.charCodeAt(0);
+          if (code >= 0x21 && code <= 0x7e && ch !== '"' && ch !== "\\") {
+            cleaned += ch;
+          }
+        }
+        if (!cleaned) return null;
+
+        const lower = cleaned.toLowerCase();
+        if (lower.endsWith("-on") || lower.endsWith("-off")) {
+          const suffixLen = lower.endsWith("-on") ? 3 : 4;
+          const baseLower = lower.slice(0, lower.length - suffixLen);
+          if (OLLAMA_BOOL_THINKING_IDS.has(baseLower)) {
+            return baseLower.slice(0, 128);
+          }
+        }
+
+        let withoutEffort = cleaned;
+        if (lower.endsWith("-medium")) withoutEffort = cleaned.slice(0, -7);
+        else if (lower.endsWith("-xhigh")) withoutEffort = cleaned.slice(0, -6);
+        else if (lower.endsWith("-high")) withoutEffort = cleaned.slice(0, -5);
+        else if (lower.endsWith("-low") || lower.endsWith("-max")) withoutEffort = cleaned.slice(0, -4);
+        if (!withoutEffort) withoutEffort = cleaned;
+
+        if (withoutEffort !== cleaned && OLLAMA_LEVELS_THINKING_IDS.has(withoutEffort.toLowerCase())) {
+          return withoutEffort.toLowerCase().slice(0, 128);
+        }
+
+        const modelSegment = cleaned.split("/").pop() || cleaned;
+        if (isOllamaModel(modelSegment) || lower.startsWith("hf.co/") || lower.startsWith("huggingface.co/")) {
+          return cleaned.slice(0, 128);
+        }
+
+        let stripped = withoutEffort;
+        if (withoutEffort.toLowerCase().endsWith("-tiered") && withoutEffort.length > 7) {
+          stripped = withoutEffort.slice(0, -7);
+        }
+        return stripped.slice(0, 128);
+      }
+
+      function tryCanonicalizeModelId(raw) {
+        const trimmed = String(raw || "").trim();
+        if (!trimmed) return null;
+        const placeholderResolved = lookupStaticPlaceholder(trimmed);
+        let current = canonicalizeModelIdStep(placeholderResolved ?? trimmed);
+        if (!current) return null;
+        for (let i = 0; i < 8; i += 1) {
+          const next = canonicalizeModelIdStep(current);
+          if (!next) return null;
+          if (next === current) return current.toLowerCase();
+          current = next;
+        }
+        return current.toLowerCase();
+      }
+
+      function canonicalizeId(raw) {
+        return tryCanonicalizeModelId(raw) ?? String(raw || "").trim().toLowerCase();
+      }
+
+      function validateSourceModelInput(raw) {
+        const trimmed = String(raw || "").trim();
+        if (!trimmed || /\s/.test(trimmed) || /[?#\\%;]/.test(trimmed) || trimmed.includes("..")) {
+          return { ok: false, error: "Enter a valid built-in source model ID (letters, digits, '.', '_', '-', ':')." };
+        }
+        const canonical = tryCanonicalizeModelId(trimmed);
+        if (!canonical) {
+          return { ok: false, error: "Enter a valid built-in source model ID (letters, digits, '.', '_', '-', ':')." };
+        }
+        const err = validateBuiltinModel(canonical);
+        if (err) return { ok: false, error: err };
+        return { ok: true, id: canonical };
+      }
+
+      function validateTargetModelForProvider(provider, raw) {
+        const trimmed = String(raw || "").trim();
+        if (!trimmed || /\s/.test(trimmed)) {
+          return { ok: false, error: "Enter a valid target model ID without whitespace." };
+        }
+        if (provider === "gemini") {
+          const err = validateGeminiModel(trimmed);
+          return err ? { ok: false, error: err } : { ok: true, id: trimmed.toLowerCase() };
+        }
+        if (provider === "openai-codex") {
+          const err = validateCodexModel(trimmed);
+          if (err) return { ok: false, error: err };
+          if (!isCodexModel(trimmed)) {
+            return { ok: false, error: "Unsupported OpenAI Codex model ID (use a curated model or gpt-*/codex-* slug, excluding gpt-oss*)." };
+          }
+          return { ok: true, id: trimmed };
+        }
+        if (provider === "ollama") {
+          const err = validateOllamaModel(trimmed);
+          if (err) return { ok: false, error: err };
+          if (!isOllamaModel(trimmed)) {
+            return { ok: false, error: "Unsupported Ollama model ID (use a curated model or known Ollama Cloud model family)." };
+          }
+          return { ok: true, id: trimmed };
+        }
+        const canonical = tryCanonicalizeModelId(trimmed);
+        if (!canonical) {
+          return { ok: false, error: "Enter a valid built-in target model ID." };
+        }
+        const err = validateBuiltinModel(canonical);
+        return err ? { ok: false, error: err } : { ok: true, id: canonical };
+      }
+
+      const THINKING_LEVEL_LABELS = {
+        off: "Off",
+        on: "On",
+        low: "Low",
+        medium: "Medium",
+        high: "High",
+        xhigh: "XHigh",
+        max: "Max"
+      };
+
+      const OLLAMA_THINKING_CAPS = {
+        "kimi-k3.1-pro": ["off", "low", "medium", "high", "max"],
+        "muse-spark-open": ["off", "low", "medium", "high", "xhigh"],
+        "deepseek-v4-pro:0813": ["off", "low", "high", "max"],
+        "deepseek-v4.1-flash:1017": ["off", "low", "high", "max"],
+        "glm-5.3": ["low", "high", "max"],
+        "glm-5.3-flash": ["low", "high", "max"],
+        "gpt-oss:120b": ["low", "medium", "high"],
+        "gemma4:31b": ["off", "on"],
+        "hy4": ["off", "on"],
+        "mimo-v2.6-pro": ["off", "on"],
+        "minimax-m3.1-flash": [],
+        "mistral-large-4": []
+      };
+
+      function getTargetThinkingCapabilities(provider, modelId) {
+        const norm = canonicalizeId(modelId);
+        if (provider === "gemini") {
+          if (norm === "gemini-4-carbon" || norm === "gemini-4-argon" || norm === "gemini-3.8-flash") {
+            return ["low", "medium", "high"];
+          }
+          return ["low", "medium", "high", "xhigh"];
+        }
+        if (provider === "openai-codex") {
+          if (norm === "gpt-6.1-terra" || norm === "gpt-6-luna") {
+            return ["off", "low", "medium", "high"];
+          }
+          return ["off", "low", "medium", "high", "xhigh"];
+        }
+        if (provider === "ollama") {
+          return OLLAMA_THINKING_CAPS[norm] ? [...OLLAMA_THINKING_CAPS[norm]] : [];
+        }
+        if (provider === "antigravity") {
+          if (norm === "gemini-4-hydrogen" || norm === "gemini-4-neon") {
+            return ["low", "medium", "high", "xhigh"];
+          }
+          return ["low", "medium", "high"];
+        }
+        return [];
+      }
+
+      function resolveEffectiveThinking(provider, targetModel, ruleThinkingLevel, incomingLevel) {
+        const caps = getTargetThinkingCapabilities(provider, targetModel);
+        if (ruleThinkingLevel) {
+          return {
+            level: ruleThinkingLevel,
+            label: THINKING_LEVEL_LABELS[ruleThinkingLevel] ?? ruleThinkingLevel,
+            mode: "override",
+            detail: (THINKING_LEVEL_LABELS[ruleThinkingLevel] ?? ruleThinkingLevel) + " (override)"
+          };
+        }
+        if (caps.length === 0) {
+          return { level: null, label: "Omitted", mode: "none", detail: "Not supported (omitted)" };
+        }
+        const inc = incomingLevel || "high";
+        const incLabel = THINKING_LEVEL_LABELS[inc] ?? inc;
+        if (provider === "gemini" || provider === "antigravity") {
+          if (inc === "off" || inc === "minimal") {
+            return { level: "low", label: "Low", mode: "clamped", detail: "Low (clamped from " + (inc === "minimal" ? "Minimal" : incLabel) + ")" };
+          }
+          if (inc === "xhigh" && !caps.includes("xhigh")) {
+            return { level: "high", label: "High", mode: "clamped", detail: "High (clamped from XHigh)" };
+          }
+          return { level: inc, label: incLabel, mode: "matched", detail: incLabel + " (matched)" };
+        }
+        if (provider === "openai-codex") {
+          if (inc === "off") {
+            return { level: "off", label: "Off", mode: "matched", detail: "Off (reasoning omitted)" };
+          }
+          if (inc === "minimal") {
+            return { level: "low", label: "Low", mode: "clamped", detail: "Low (clamped from Minimal)" };
+          }
+          if (inc === "xhigh" && !caps.includes("xhigh")) {
+            return { level: "high", label: "High", mode: "clamped", detail: "High (clamped from XHigh)" };
+          }
+          return { level: inc, label: incLabel, mode: "matched", detail: incLabel + " (matched)" };
+        }
+        if (provider === "ollama") {
+          if (caps.length === 2 && caps[0] === "off" && caps[1] === "on") {
+            return inc === "off"
+              ? { level: "off", label: "Off", mode: "matched", detail: "Off (think: false)" }
+              : { level: "on", label: "On", mode: "matched", detail: "On (think: true from " + (inc === "minimal" ? "Minimal" : incLabel) + ")" };
+          }
+          if (inc === "off") {
+            return caps.includes("off")
+              ? { level: "off", label: "Off", mode: "matched", detail: "Off (think: false)" }
+              : { level: null, label: "Default", mode: "clamped", detail: "Default (disable not allowed)" };
+          }
+          if (inc === "minimal") {
+            return { level: "low", label: "Low", mode: "clamped", detail: "Low (clamped from Minimal)" };
+          }
+          if (inc === "xhigh" && !caps.includes("xhigh")) {
+            const clamped = caps.includes("max") ? "max" : "high";
+            return { level: clamped, label: THINKING_LEVEL_LABELS[clamped], mode: "clamped", detail: THINKING_LEVEL_LABELS[clamped] + " (clamped from XHigh)" };
+          }
+          if (caps.includes(inc)) {
+            return { level: inc, label: incLabel, mode: "matched", detail: incLabel + " (matched)" };
+          }
+          const fallback = caps.includes("low") ? "low" : caps[0];
+          return { level: fallback, label: THINKING_LEVEL_LABELS[fallback], mode: "clamped", detail: THINKING_LEVEL_LABELS[fallback] + " (clamped from " + incLabel + ")" };
+        }
+        return { level: inc, label: incLabel, mode: "matched", detail: incLabel };
+      }
+
+      function lookupDisplayName(provider, modelId) {
+        const norm = canonicalizeId(modelId);
+        if (provider === "gemini") {
+          return CURATED_GEMINI_MODELS.find((m) => m.id === norm)?.displayName ?? modelId;
+        }
+        if (provider === "openai-codex") {
+          return CURATED_CODEX_MODELS.find((m) => m.id === norm)?.displayName ?? modelId;
+        }
+        if (provider === "ollama") {
+          return CURATED_OLLAMA_MODELS.find((m) => m.id === norm)?.displayName ?? modelId;
+        }
+        return BUILTIN_CATALOG_MODELS.find((m) => m.id === norm)?.displayName ?? modelId;
+      }
+
+      function formatTargetResetName(provider, modelId) {
+        const trimmed = String(modelId || "").trim();
+        if (!trimmed || trimmed === "__custom__") return "this custom model";
+        return lookupDisplayName(provider, trimmed) || "this custom model";
+      }
+
+      function getTargetOptionsForProvider(provider) {
+        if (provider === "gemini") {
+          return CURATED_GEMINI_MODELS.map((m) => ({ id: m.id, label: m.displayName + " (AI Studio)", ctx: 1000000 }));
+        }
+        if (provider === "openai-codex") {
+          return CURATED_CODEX_MODELS.map((m) => ({ id: m.id, label: m.displayName + " (Codex)", ctx: m.ctx }));
+        }
+        if (provider === "ollama") {
+          return OLLAMA_CAPABILITY_ORDER.map((id) => {
+            const m = CURATED_OLLAMA_MODELS.find((x) => x.id === id);
+            return { id: m.id, label: m.displayName + " (Ollama)", ctx: m.ctx };
+          });
+        }
+        return BUILTIN_CATALOG_MODELS.map((m) => ({ id: m.id, label: m.displayName + " (Built-in)", ctx: 1000000 }));
+      }
+
+      function getTargetContextWindow(provider, targetModelId) {
+        const norm = canonicalizeId(targetModelId);
+        if (provider === "ollama") {
+          return CURATED_OLLAMA_MODELS.find((x) => x.id === norm)?.ctx ?? 131072;
+        }
+        if (provider === "openai-codex") {
+          return CURATED_CODEX_MODELS.find((x) => x.id === norm)?.ctx ?? 1050000;
+        }
+        return 1000000;
+      }
+
+      function getCapabilityHint(sourceId, targetProvider, targetModelId) {
+        if (targetProvider === "ollama") {
+          const ctx = getTargetContextWindow("ollama", targetModelId);
+          if (ctx < 1000000) {
+            return Math.round(ctx / 1000) + "K context window (smaller than 1M built-in); no PDF/video or responseSchema.";
+          }
+          return "No PDF/video or responseSchema support on Ollama Cloud.";
+        }
+        if (targetProvider === "openai-codex") {
+          return "Text & images supported; PDF/video inputs are rejected by Codex.";
+        }
+        if (targetProvider === "antigravity" && canonicalizeId(targetModelId).startsWith("claude-")) {
+          return "Thinking overrides apply to Gemini-shaped payloads only; Anthropic/OpenAI payloads keep native thinking.";
+        }
+        if (sourceId.startsWith("claude-") && targetProvider !== "antigravity") {
+          return "Only Gemini-shaped CloudCode requests map cross-provider; non-Gemini payloads fail closed (400).";
+        }
+        return null;
+      }
+
+      /* =====================================================================
+       * Scenario Presets (100% Synthetic Data)
+       * ===================================================================== */
+      function makeBaseUsageRows() {
+        return [
+          {
+            provider: "antigravity",
+            source: "builtin",
+            project: "agy-companion",
+            model: "gemini-4-hydrogen",
+            displayName: "Gemini 4 Hydrogen",
+            mappedFrom: null,
+            requests: 1165,
+            subRequests: 1157,
+            input: 224400000,
+            cached: 213180000,
+            output: 915000,
+            subInput: 222800000,
+            subCached: 211700000,
+            subOutput: 905000
+          },
+          {
+            provider: "antigravity",
+            source: "builtin",
+            project: "agy-companion",
+            model: "gemini-4-neon",
+            displayName: "Gemini 4 Neon",
+            mappedFrom: null,
+            requests: 42,
+            subRequests: 0,
+            input: 3900000,
+            cached: 3042000,
+            output: 13000,
+            subInput: 0,
+            subCached: 0,
+            subOutput: 0
+          },
+          {
+            provider: "antigravity",
+            source: "builtin",
+            project: "agy-companion",
+            model: "gemini-3.5-flash-lite",
+            displayName: "gemini-3.5-flash-lite",
+            mappedFrom: null,
+            requests: 226,
+            subRequests: 62,
+            input: 2000000,
+            cached: 0,
+            output: 13000,
+            subInput: 550000,
+            subCached: 0,
+            subOutput: 4000
+          }
+        ];
+      }
+
+      function createScenarioState(name) {
+        const commonObserved = [
+          { id: "gemini-4-hydrogen", displayName: "Gemini 4 Hydrogen", calls: 1165 },
+          { id: "gemini-4-neon", displayName: "Gemini 4 Neon", calls: 42 },
+          { id: "gemini-3.5-flash-lite", displayName: "gemini-3.5-flash-lite", calls: 226 }
+        ];
+        if (name === "empty") {
+          return {
+            scenario: "empty",
+            geminiConfigured: true,
+            geminiHint: "AIza...1234",
+            geminiModels: ["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"],
+            codexSignedIn: false,
+            codexPlan: null,
+            codexHint: null,
+            codexModels: ["gpt-6.2-astra", "gpt-6.2-sol"],
+            ollamaConfigured: false,
+            ollamaHint: null,
+            ollamaModels: ["deepseek-v4.1-flash:1017", "gemma4:31b", "glm-5.3", "kimi-k3.1-pro"],
+            proxyEnabled: true,
+            hybridActive: true,
+            planMode: "auto",
+            autoCheckUpdates: true,
+            observedBuiltins: commonObserved,
+            mappings: [],
+            usageRows: makeBaseUsageRows(),
+            simCycle: 0
+          };
+        }
+        if (name === "reopen") {
+          return {
+            scenario: "reopen",
+            geminiConfigured: true,
+            geminiHint: "AIza...1234",
+            geminiModels: ["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"],
+            codexSignedIn: true,
+            codexPlan: "Plus",
+            codexHint: "user@example.com",
+            codexModels: ["gpt-6.2-astra", "gpt-6.2-sol"],
+            ollamaConfigured: true,
+            ollamaHint: "ollm...9876",
+            ollamaModels: ["deepseek-v4.1-flash:1017", "gemma4:31b", "glm-5.3", "kimi-k3.1-pro"],
+            proxyEnabled: false,
+            hybridActive: false,
+            planMode: "auto",
+            autoCheckUpdates: true,
+            observedBuiltins: commonObserved,
+            mappings: [
+              { source_model: "gemini-4-hydrogen", target_provider: "openai-codex", target_model: "gpt-6.2-sol", target_thinking_level: "high", enabled: true },
+              { source_model: "gemini-3.5-flash-lite", target_provider: "ollama", target_model: "glm-5.3-flash", target_thinking_level: null, enabled: true }
+            ],
+            usageRows: makeBaseUsageRows(),
+            simCycle: 0
+          };
+        }
+        return {
+          scenario: "active",
+          geminiConfigured: true,
+          geminiHint: "AIza...1234",
+          geminiModels: ["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"],
+          codexSignedIn: true,
+          codexPlan: "Plus",
+          codexHint: "user@example.com",
+          codexModels: ["gpt-6.2-astra", "gpt-6.2-sol"],
+          ollamaConfigured: true,
+          ollamaHint: "ollm...9876",
+          ollamaModels: ["deepseek-v4.1-flash:1017", "gemma4:31b", "glm-5.3", "kimi-k3.1-pro"],
+          proxyEnabled: true,
+          hybridActive: true,
+          planMode: "auto",
+          autoCheckUpdates: true,
+          observedBuiltins: commonObserved,
+          mappings: [
+            { source_model: "gemini-4-hydrogen", target_provider: "openai-codex", target_model: "gpt-6.2-sol", target_thinking_level: "high", enabled: true },
+            { source_model: "gemini-3.5-flash-lite", target_provider: "ollama", target_model: "glm-5.3-flash", target_thinking_level: null, enabled: true }
+          ],
+          usageRows: makeBaseUsageRows(),
+          simCycle: 0
+        };
+      }
+
+      /* =====================================================================
+       * App State
+       * ===================================================================== */
+      const uiState = {
+        theme: "dark",
+        paneWidth: 460,
+        activeTab: "settings",
+        usageRange: "7d",
+        usageUnit: "usd",
+        usageGroup: "model",
+        advOpen: false,
+        verPopOpen: false,
+        statusPopOpen: false,
+        catalogBannerVisible: false,
+        geminiKeyEdit: false,
+        geminiClearConfirm: false,
+        codexSignOutConfirm: false,
+        ollamaKeyEdit: false,
+        ollamaClearConfirm: false,
+        disableProxyConfirm: false,
+        clearMappingsConfirm: false,
+        editorOpen: false,
+        editingSource: null,
+        editorSourceSelect: "gemini-4-neon",
+        editorSourceCustom: "",
+        editorTargetProvider: "openai-codex",
+        editorTargetModelSelect: "gpt-6.2-sol",
+        editorTargetModelCustom: "",
+        editorTargetThinking: "",
+        editorThinkingResetNotice: null,
+        editorError: null,
+        mappingFeedback: null,
+        simIncomingThinking: "xhigh",
+        toast: null,
+        recentCalls: [
+          { model: "gemini-4-hydrogen", provider: "antigravity", source: "builtin", mappedFrom: null, thinkingNote: "High", inTok: 185000, cachedTok: 176000, outTok: 780, latencyMs: 1420, cls: "" },
+          { model: "gemini-4-hydrogen", provider: "antigravity", source: "builtin", mappedFrom: null, thinkingNote: "High", inTok: 192000, cachedTok: 182000, outTok: 810, latencyMs: 1380, cls: "" },
+          { model: "gemini-3.5-flash-lite", provider: "antigravity", source: "builtin", mappedFrom: null, thinkingNote: "Minimal", inTok: 9400, cachedTok: 0, outTok: 210, latencyMs: 520, cls: "cold" },
+          { model: "gemini-4-neon", provider: "antigravity", source: "builtin", mappedFrom: null, thinkingNote: "High", inTok: 92000, cachedTok: 72000, outTok: 440, latencyMs: 1950, cls: "" }
+        ],
+        data: createScenarioState("active")
+      };
+
+      function isTargetProviderConfigured(provider) {
+        const d = uiState.data;
+        if (provider === "antigravity") return true;
+        if (provider === "gemini") return d.geminiConfigured;
+        if (provider === "openai-codex") return d.codexSignedIn;
+        if (provider === "ollama") return d.ollamaConfigured;
+        return false;
+      }
+
+      function defaultProviderForEditor() {
+        if (uiState.data.codexSignedIn) return "openai-codex";
+        if (uiState.data.ollamaConfigured) return "ollama";
+        if (uiState.data.geminiConfigured) return "gemini";
+        return "openai-codex";
+      }
+
+      function showToast(msg) {
+        uiState.toast = msg;
+        render();
+        window.setTimeout(() => {
+          if (uiState.toast === msg) {
+            uiState.toast = null;
+            render();
+          }
+        }, 2600);
+      }
+
+      function setTheme(theme) {
+        uiState.theme = theme;
+        document.documentElement.dataset.theme = theme;
+        document.documentElement.style.colorScheme = theme;
+      }
+
+      /* =====================================================================
+       * Floating Tooltip & Quota Popover Controllers
+       * ===================================================================== */
+      const tooltipEl = el("div", "model-tooltip");
+      tooltipEl.setAttribute("role", "tooltip");
+      let tooltipHideTimer = null;
+
+      function showModelTooltip(anchor, model) {
+        if (tooltipHideTimer) {
+          window.clearTimeout(tooltipHideTimer);
+          tooltipHideTimer = null;
+        }
+        const nodes = [];
+        const title = el("div", "tip-title");
+        title.append(el("span", null, model.displayName), el("span", "tip-id", model.id));
+        nodes.push(title);
+        nodes.push(el("p", "tip-desc", model.desc));
+        if (model.meta) nodes.push(el("div", "tip-meta", model.meta));
+        if (model.price) {
+          const block = el("div", "tip-price");
+          block.append(el("span", "tip-price-cap", "list price"), el("span", "tip-price-unit num", "USD / 1M tok"));
+          const cols = el("div", "tip-price-cols num");
+          for (const [k, v] of [["in", model.price.in], ["cached", model.price.cached], ["out", model.price.out]]) {
+            const cell = el("span", "tip-price-cell");
+            cell.append(el("span", "k", k), el("span", "v", "$" + v));
+            cols.append(cell);
+          }
+          block.append(cols);
+          nodes.push(block);
+        }
+        tooltipEl.replaceChildren(...nodes);
+        tooltipEl.style.left = "0px";
+        tooltipEl.style.top = "0px";
+        const ar = anchor.getBoundingClientRect();
+        const tr = tooltipEl.getBoundingClientRect();
+        const left = Math.max(10, Math.min(ar.left, window.innerWidth - tr.width - 10));
+        let top = ar.bottom + 6;
+        if (top + tr.height > window.innerHeight - 10) {
+          top = Math.max(10, ar.top - tr.height - 6);
+        }
+        tooltipEl.style.left = Math.round(left) + "px";
+        tooltipEl.style.top = Math.round(top) + "px";
+        tooltipEl.classList.add("visible");
+      }
+
+      function hideModelTooltip(immediate) {
+        if (tooltipHideTimer) {
+          window.clearTimeout(tooltipHideTimer);
+          tooltipHideTimer = null;
+        }
+        if (immediate) {
+          tooltipEl.classList.remove("visible");
+        } else {
+          tooltipHideTimer = window.setTimeout(() => tooltipEl.classList.remove("visible"), 100);
+        }
+      }
+
+      const quotaPopEl = el("div", "quota-popover");
+      quotaPopEl.setAttribute("role", "tooltip");
+      function showQuotaPop(anchor, label, pct, resetText) {
+        const hdr = el("div", "quota-pop-hdr");
+        hdr.append(el("span", null, label), el("span", "quota-pop-pct", pct + "% left"));
+        quotaPopEl.replaceChildren(hdr, el("p", "quota-pop-detail", resetText));
+        const ar = anchor.getBoundingClientRect();
+        const pr = quotaPopEl.getBoundingClientRect();
+        const left = Math.max(10, Math.min(ar.left + (ar.width - pr.width) / 2, window.innerWidth - pr.width - 10));
+        let top = ar.top - pr.height - 6;
+        if (top < 48) top = ar.bottom + 6;
+        quotaPopEl.style.left = Math.round(left) + "px";
+        quotaPopEl.style.top = Math.round(top) + "px";
+        quotaPopEl.classList.add("visible");
+      }
+
+      function hideQuotaPop() {
+        quotaPopEl.classList.remove("visible");
+      }
+
+      /* =====================================================================
+       * Helpers for Quota Tiles & Provider Model Chips
+       * ===================================================================== */
+      function buildQuotaTile(label, pct, subtext, resetFullText) {
+        const tile = el("div", "codex-limit");
+        tile.setAttribute("tabindex", "0");
+        const fill = el("div", "quota-fill");
+        fill.style.width = pct + "%";
+        const top = el("div", "quota-top");
+        top.append(el("span", "quota-label", label), el("strong", "quota-pct", pct + "%"));
+        tile.append(fill, top, el("span", "quota-reset", subtext));
+        tile.addEventListener("mouseenter", () => showQuotaPop(tile, label, pct, resetFullText));
+        tile.addEventListener("mouseleave", hideQuotaPop);
+        tile.addEventListener("focus", () => showQuotaPop(tile, label, pct, resetFullText));
+        tile.addEventListener("blur", hideQuotaPop);
+        return tile;
+      }
+
+      function buildModelChips(catalog, enabledIds, onToggle) {
+        const strip = el("div", "chip-strip");
+        for (const m of catalog) {
+          const checked = enabledIds.includes(m.id);
+          const chip = el("button", "m-chip");
+          chip.type = "button";
+          chip.setAttribute("role", "checkbox");
+          chip.setAttribute("aria-checked", String(checked));
+          const chk = el("span", "chk");
+          chk.append(createIcon("check"));
+          chip.append(chk, el("span", null, m.label));
+          chip.addEventListener("mouseenter", () => showModelTooltip(chip, m));
+          chip.addEventListener("mouseleave", () => hideModelTooltip(false));
+          chip.addEventListener("focus", () => showModelTooltip(chip, m));
+          chip.addEventListener("blur", () => hideModelTooltip(true));
+          chip.addEventListener("click", () => {
+            hideModelTooltip(true);
+            onToggle(m.id);
+          });
+          strip.append(chip);
+        }
+        return strip;
+      }
+
+      /* =====================================================================
+       * Simulate /teamwork Call Action
+       * ===================================================================== */
+      function simulateTeamworkCall() {
+        const d = uiState.data;
+        const pool = ["gemini-4-hydrogen", "gemini-4-neon", "gemini-3.5-flash-lite"];
+        const srcId = pool[d.simCycle % pool.length];
+        d.simCycle += 1;
+        const incomingLevel = uiState.simIncomingThinking || "xhigh";
+        const incLabel = incomingLevel === "minimal" ? "Minimal" : (THINKING_LEVEL_LABELS[incomingLevel] ?? incomingLevel);
+
+        const rule = d.mappings.find((r) => r.enabled && canonicalizeId(r.source_model) === srcId);
+        let effProvider = "antigravity";
+        let effSource = "builtin";
+        let effModel = srcId;
+        let mappedFrom = null;
+        let effThinking = resolveEffectiveThinking("antigravity", srcId, null, incomingLevel);
+
+        if (rule) {
+          if (!d.hybridActive) {
+            showToast("Proxy inactive (" + srcId + ") \u2014 reopen Antigravity (\u2318Q) to intercept built-in calls.");
+            return;
+          }
+          if (!isTargetProviderConfigured(rule.target_provider)) {
+            showToast("401 Blocked: " + PROVIDER_META[rule.target_provider].label + " is not configured for " + srcId);
+            return;
+          }
+          effProvider = rule.target_provider;
+          effSource = effProvider === "antigravity" ? "builtin" : "proxy";
+          effModel = rule.target_model;
+          mappedFrom = srcId;
+          effThinking = resolveEffectiveThinking(effProvider, effModel, rule.target_thinking_level ?? null, incomingLevel);
+        }
+
+        const addIn = 96000;
+        const addCached = 84000;
+        const addOut = 1400;
+
+        let row = d.usageRows.find((r) => r.provider === effProvider && r.source === effSource && r.model === effModel);
+        if (!row) {
+          row = {
+            provider: effProvider,
+            source: effSource,
+            project: "agy-companion",
+            model: effModel,
+            displayName: lookupDisplayName(effProvider, effModel),
+            mappedFrom,
+            requests: 0,
+            subRequests: 0,
+            input: 0,
+            cached: 0,
+            output: 0,
+            subInput: 0,
+            subCached: 0,
+            subOutput: 0
+          };
+          d.usageRows.push(row);
+        } else if (mappedFrom && !row.mappedFrom) {
+          row.mappedFrom = mappedFrom;
+        }
+        row.requests += 1;
+        row.subRequests += 1;
+        row.input += addIn;
+        row.cached += addCached;
+        row.output += addOut;
+        row.subInput += addIn;
+        row.subCached += addCached;
+        row.subOutput += addOut;
+
+        uiState.recentCalls.push({
+          model: effModel,
+          provider: effProvider,
+          source: effSource,
+          mappedFrom,
+          thinkingNote: effThinking.detail,
+          inTok: addIn,
+          cachedTok: addCached,
+          outTok: addOut,
+          latencyMs: 740,
+          cls: ""
+        });
+        if (uiState.recentCalls.length > 20) uiState.recentCalls.shift();
+
+        if (mappedFrom) {
+          showToast("/teamwork " + srcId + " (in: " + incLabel + ") \u2192 " + PROVIDER_META[effProvider].badge + " " + lookupDisplayName(effProvider, effModel) + " \u00b7 " + effThinking.detail);
+        } else {
+          showToast("/teamwork " + srcId + " (in: " + incLabel + ") routed to Antigravity built-in \u00b7 " + effThinking.detail);
+        }
+        render();
+      }
+
+      /* =====================================================================
+       * Build Settings Tab (Section A: Providers, Section B: Model mapping, Section C: Advanced)
+       * ===================================================================== */
+      function buildSettingsPanel() {
+        const d = uiState.data;
+        const panel = el("div", "settings-panel");
+        panel.id = "panel-settings";
+
+        // Section A: Model providers
+        panel.append(el("h2", "sec-kicker", "Model providers"));
+        const stack = el("div", "provider-stack");
+
+        // 1. Antigravity Card
+        const agyCard = el("section", "card prov-card");
+        agyCard.setAttribute("data-provider", "antigravity");
+        const agyHdr = el("div", "prov-hdr");
+        const agyId = el("div", "prov-id");
+        const agyTag = el("span", "tag tag-ok");
+        agyTag.append(el("span", "sdot ok"), el("span", null, "Google AI Pro \u00b7 user@example.com"));
+        agyId.append(el("h3", "prov-title", "Antigravity"), agyTag);
+        agyHdr.append(agyId);
+        agyCard.append(agyHdr);
+
+        const gSec = el("section", "divider");
+        gSec.append(el("h4", "sec-t", "Gemini Models"));
+        const gGrid = el("div", "quota-grid");
+        gGrid.append(
+          buildQuotaTile("5h limit", 92, "18:45", "Resets today at 18:45"),
+          buildQuotaTile("Weekly limit", 78, "Mon 09:00", "Resets Mon at 09:00")
+        );
+        gSec.append(gGrid);
+
+        const cSec = el("section", "divider");
+        cSec.append(el("h4", "sec-t", "Claude and GPT models"));
+        const cGrid = el("div", "quota-grid");
+        cGrid.append(
+          buildQuotaTile("5h limit", 100, "Ready", "Resets 5h after first use"),
+          buildQuotaTile("Weekly limit", 84, "Tue 11:00", "Resets Tue at 11:00")
+        );
+        cSec.append(cGrid);
+        agyCard.append(gSec, cSec);
+        stack.append(agyCard);
+
+        // 2. Google AI Studio Card
+        const gemCard = el("section", "card prov-card");
+        gemCard.setAttribute("data-provider", "gemini");
+        const gemHdr = el("div", "prov-hdr");
+        const gemId = el("div", "prov-id");
+        gemId.append(el("h3", "prov-title", "Google AI Studio"));
+        const gemTag = el("span", d.geminiConfigured ? "tag tag-ok mono" : "tag");
+        if (d.geminiConfigured) gemTag.append(el("span", "sdot ok"));
+        gemTag.append(el("span", null, d.geminiConfigured ? d.geminiHint : "Not set"));
+        gemId.append(gemTag);
+
+        const gemAct = el("div", "prov-actions");
+        if (!d.geminiConfigured || uiState.geminiKeyEdit) {
+          const getKey = el("button", "lnk", "Get API key \u2197");
+          getKey.type = "button";
+          getKey.addEventListener("click", () => showToast("Opens aistudio.google.com/api-keys"));
+          gemAct.append(getKey);
+        } else {
+          const tBtn = el("button", "btn btn-sm", "Test");
+          tBtn.type = "button";
+          tBtn.addEventListener("click", () => showToast("Google AI Studio connection OK"));
+          const rBtn = el("button", "lnk", "Replace");
+          rBtn.type = "button";
+          rBtn.addEventListener("click", () => { uiState.geminiKeyEdit = true; render(); });
+          const clBtn = el("button", "lnk-danger", "Clear");
+          clBtn.type = "button";
+          clBtn.addEventListener("click", () => { uiState.geminiClearConfirm = !uiState.geminiClearConfirm; render(); });
+          gemAct.append(tBtn, rBtn, clBtn);
+        }
+        gemHdr.append(gemId, gemAct);
+        gemCard.append(gemHdr);
+
+        if (!d.geminiConfigured || uiState.geminiKeyEdit) {
+          const kr = el("div", "key-row");
+          const inp = el("input", "inp mono");
+          inp.type = "password";
+          inp.placeholder = d.geminiConfigured ? "Paste new key to replace" : "Paste Google AI Studio API key";
+          const kar = el("div", "act-row key-act-row");
+          const saveB = el("button", "btn btn-primary btn-sm", "Save");
+          saveB.type = "button";
+          saveB.addEventListener("click", () => {
+            d.geminiConfigured = true;
+            d.geminiHint = "AIza...1234";
+            uiState.geminiKeyEdit = false;
+            uiState.catalogBannerVisible = true;
+            render();
+          });
+          kar.append(saveB);
+          if (d.geminiConfigured) {
+            const canB = el("button", "btn btn-sm", "Cancel");
+            canB.type = "button";
+            canB.addEventListener("click", () => { uiState.geminiKeyEdit = false; render(); });
+            kar.append(canB);
+          }
+          kr.append(inp, kar);
+          gemCard.append(kr);
+        }
+        if (uiState.geminiClearConfirm && d.geminiConfigured) {
+          const cr = el("div", "confirm-row");
+          cr.append(el("span", null, "Remove stored Google AI Studio key?"));
+          const c1 = el("button", "btn btn-sm btn-danger-solid", "Confirm clear");
+          c1.type = "button";
+          c1.addEventListener("click", () => {
+            d.geminiConfigured = false;
+            d.geminiHint = null;
+            uiState.geminiClearConfirm = false;
+            render();
+          });
+          const c2 = el("button", "btn btn-sm", "Cancel");
+          c2.type = "button";
+          c2.addEventListener("click", () => { uiState.geminiClearConfirm = false; render(); });
+          cr.append(c1, c2);
+          gemCard.append(cr);
+        }
+        if (d.geminiConfigured) {
+          const modSec = el("div", "divider");
+          const mh = el("div", "sec-h");
+          mh.append(el("h4", "sec-t", "Enabled models"), el("span", "sec-right sec-count num", d.geminiModels.length + " enabled"));
+          modSec.append(mh, buildModelChips(CURATED_GEMINI_MODELS, d.geminiModels, (id) => {
+            if (d.geminiModels.includes(id)) {
+              d.geminiModels = d.geminiModels.filter((x) => x !== id);
+            } else {
+              d.geminiModels.push(id);
+            }
+            uiState.catalogBannerVisible = true;
+            render();
+          }));
+          gemCard.append(modSec);
+        }
+        stack.append(gemCard);
+
+        // 3. OpenAI Codex Card
+        const codexCard = el("section", "card prov-card");
+        codexCard.setAttribute("data-provider", "codex");
+        const cxHdr = el("div", "prov-hdr");
+        const cxId = el("div", "prov-id");
+        cxId.append(el("h3", "prov-title", "OpenAI Codex"));
+        const cxTag = el("span", d.codexSignedIn ? "tag tag-ok" : "tag");
+        if (d.codexSignedIn) cxTag.append(el("span", "sdot ok"));
+        cxTag.append(el("span", null, d.codexSignedIn ? d.codexPlan + " \u00b7 " + d.codexHint : "Not signed in"));
+        cxId.append(cxTag);
+
+        const cxAct = el("div", "prov-actions");
+        if (!d.codexSignedIn) {
+          const siBtn = el("button", "btn btn-primary btn-sm", "Sign in with ChatGPT \u2197");
+          siBtn.type = "button";
+          siBtn.addEventListener("click", () => {
+            d.codexSignedIn = true;
+            d.codexPlan = "Plus";
+            d.codexHint = "user@example.com";
+            uiState.catalogBannerVisible = true;
+            render();
+          });
+          cxAct.append(siBtn);
+        } else {
+          const tBtn = el("button", "btn btn-sm", "Test");
+          tBtn.type = "button";
+          tBtn.addEventListener("click", () => showToast("OpenAI Codex session valid"));
+          const soBtn = el("button", "lnk-danger", "Sign out");
+          soBtn.type = "button";
+          soBtn.addEventListener("click", () => { uiState.codexSignOutConfirm = !uiState.codexSignOutConfirm; render(); });
+          cxAct.append(tBtn, soBtn);
+        }
+        cxHdr.append(cxId, cxAct);
+        codexCard.append(cxHdr);
+
+        if (uiState.codexSignOutConfirm && d.codexSignedIn) {
+          const cr = el("div", "confirm-row");
+          cr.append(el("span", null, "Sign out of OpenAI Codex?"));
+          const c1 = el("button", "btn btn-sm btn-danger-solid", "Confirm sign out");
+          c1.type = "button";
+          c1.addEventListener("click", () => {
+            d.codexSignedIn = false;
+            d.codexPlan = null;
+            d.codexHint = null;
+            uiState.codexSignOutConfirm = false;
+            render();
+          });
+          const c2 = el("button", "btn btn-sm", "Cancel");
+          c2.type = "button";
+          c2.addEventListener("click", () => { uiState.codexSignOutConfirm = false; render(); });
+          cr.append(c1, c2);
+          codexCard.append(cr);
+        }
+        if (d.codexSignedIn) {
+          const cxMod = el("div", "divider");
+          const cmh = el("div", "sec-h");
+          cmh.append(el("h4", "sec-t", "Enabled models"), el("span", "sec-right sec-count num", d.codexModels.length + " enabled"));
+          cxMod.append(cmh, buildModelChips(CURATED_CODEX_MODELS, d.codexModels, (id) => {
+            if (d.codexModels.includes(id)) {
+              d.codexModels = d.codexModels.filter((x) => x !== id);
+            } else {
+              d.codexModels.push(id);
+            }
+            uiState.catalogBannerVisible = true;
+            render();
+          }));
+          const cxLim = el("section", "divider");
+          cxLim.append(el("h4", "sec-t", "Usage limits"));
+          const cxGrid = el("div", "quota-grid");
+          cxGrid.append(
+            buildQuotaTile("5h limit", 88, "20:10", "Resets today at 20:10"),
+            buildQuotaTile("Weekly limit", 64, "Thu 14:00", "Resets Thu at 14:00")
+          );
+          cxLim.append(cxGrid);
+          codexCard.append(cxMod, cxLim);
+        }
+        stack.append(codexCard);
+
+        // 4. Ollama Card
+        const olCard = el("section", "card prov-card");
+        olCard.setAttribute("data-provider", "ollama");
+        const olHdr = el("div", "prov-hdr");
+        const olId = el("div", "prov-id");
+        olId.append(el("h3", "prov-title", "Ollama"));
+        const olTag = el("span", d.ollamaConfigured ? "tag tag-ok mono" : "tag");
+        if (d.ollamaConfigured) olTag.append(el("span", "sdot ok"));
+        olTag.append(el("span", null, d.ollamaConfigured ? d.ollamaHint : "Not set"));
+        olId.append(olTag);
+
+        const olAct = el("div", "prov-actions");
+        if (!d.ollamaConfigured || uiState.ollamaKeyEdit) {
+          const gk = el("button", "lnk", "Get API key \u2197");
+          gk.type = "button";
+          gk.addEventListener("click", () => showToast("Opens ollama.com/settings/keys"));
+          olAct.append(gk);
+        } else {
+          const tb = el("button", "btn btn-sm", "Test");
+          tb.type = "button";
+          tb.addEventListener("click", () => showToast("Ollama Cloud connection OK"));
+          const rb = el("button", "lnk", "Replace");
+          rb.type = "button";
+          rb.addEventListener("click", () => { uiState.ollamaKeyEdit = true; render(); });
+          const cb = el("button", "lnk-danger", "Clear");
+          cb.type = "button";
+          cb.addEventListener("click", () => { uiState.ollamaClearConfirm = !uiState.ollamaClearConfirm; render(); });
+          olAct.append(tb, rb, cb);
+        }
+        olHdr.append(olId, olAct);
+        olCard.append(olHdr);
+
+        if (!d.ollamaConfigured || uiState.ollamaKeyEdit) {
+          const kr = el("div", "key-row");
+          const inp = el("input", "inp mono");
+          inp.type = "password";
+          inp.placeholder = d.ollamaConfigured ? "Paste new key to replace" : "Paste Ollama API key";
+          const kar = el("div", "act-row key-act-row");
+          const sb = el("button", "btn btn-primary btn-sm", "Save");
+          sb.type = "button";
+          sb.addEventListener("click", () => {
+            d.ollamaConfigured = true;
+            d.ollamaHint = "ollm...9876";
+            uiState.ollamaKeyEdit = false;
+            uiState.catalogBannerVisible = true;
+            render();
+          });
+          kar.append(sb);
+          if (d.ollamaConfigured) {
+            const cb = el("button", "btn btn-sm", "Cancel");
+            cb.type = "button";
+            cb.addEventListener("click", () => { uiState.ollamaKeyEdit = false; render(); });
+            kar.append(cb);
+          }
+          kr.append(inp, kar);
+          olCard.append(kr);
+        }
+        if (uiState.ollamaClearConfirm && d.ollamaConfigured) {
+          const cr = el("div", "confirm-row");
+          cr.append(el("span", null, "Remove stored Ollama API key?"));
+          const c1 = el("button", "btn btn-sm btn-danger-solid", "Confirm clear");
+          c1.type = "button";
+          c1.addEventListener("click", () => {
+            d.ollamaConfigured = false;
+            d.ollamaHint = null;
+            uiState.ollamaClearConfirm = false;
+            render();
+          });
+          const c2 = el("button", "btn btn-sm", "Cancel");
+          c2.type = "button";
+          c2.addEventListener("click", () => { uiState.ollamaClearConfirm = false; render(); });
+          cr.append(c1, c2);
+          olCard.append(cr);
+        }
+        if (d.ollamaConfigured) {
+          const olMod = el("div", "divider");
+          const omh = el("div", "sec-h");
+          omh.append(el("h4", "sec-t", "Enabled models"), el("span", "sec-right sec-count num", d.ollamaModels.length + " enabled"));
+          olMod.append(omh, buildModelChips(CURATED_OLLAMA_MODELS, d.ollamaModels, (id) => {
+            if (d.ollamaModels.includes(id)) {
+              d.ollamaModels = d.ollamaModels.filter((x) => x !== id);
+            } else {
+              d.ollamaModels.push(id);
+            }
+            uiState.catalogBannerVisible = true;
+            render();
+          }));
+          const olLim = el("section", "divider");
+          olLim.append(el("h4", "sec-t", "Usage limits"));
+          const olGrid = el("div", "quota-grid");
+          olGrid.append(
+            buildQuotaTile("Included", 76, "20d left", "$15.20 / $20.00 included"),
+            buildQuotaTile("Purchased", 100, "$18.50", "Top-up balance: $18.50")
+          );
+          olLim.append(olGrid);
+          olCard.append(olMod, olLim);
+        }
+        stack.append(olCard);
+
+        panel.append(stack);
+
+        // =====================================================================
+        // NEW Section B: Model mapping
+        // =====================================================================
+        panel.append(el("h2", "sec-kicker", "Model mapping"));
+        const mapCard = el("section", "card prov-card mapping-card");
+        mapCard.setAttribute("data-section", "model-mapping");
+
+        const activeCount = d.mappings.filter((r) => r.enabled).length;
+        const mapHdr = el("div", "prov-hdr");
+        const mapId = el("div", "prov-id");
+        mapId.append(el("h3", "prov-title", "Antigravity built-in routes"));
+        const countPill = el("span", activeCount > 0 ? "tag tag-brand num" : "tag num", activeCount + " active");
+        mapId.append(countPill);
+
+        const mapActs = el("div", "prov-actions");
+        if (d.mappings.length > 0 && !uiState.clearMappingsConfirm) {
+          const clrBtn = el("button", "lnk-danger", "Clear all");
+          clrBtn.type = "button";
+          clrBtn.addEventListener("click", () => {
+            uiState.clearMappingsConfirm = true;
+            render();
+          });
+          mapActs.append(clrBtn);
+        }
+        const addBtn = el("button", "btn btn-primary btn-sm", "+ Add rule");
+        addBtn.type = "button";
+        addBtn.id = "btn-add-mapping";
+        addBtn.addEventListener("click", () => {
+          const mappedSet = new Set(d.mappings.map((r) => canonicalizeId(r.source_model)));
+          const firstUnmapped = d.observedBuiltins.find((o) => !mappedSet.has(o.id))
+            ?? BUILTIN_CATALOG_MODELS.find((m) => !mappedSet.has(m.id));
+          const prov = defaultProviderForEditor();
+          const targets = getTargetOptionsForProvider(prov);
+          uiState.editorOpen = true;
+          uiState.editingSource = null;
+          uiState.editorSourceSelect = firstUnmapped ? firstUnmapped.id : "__custom__";
+          uiState.editorSourceCustom = "";
+          uiState.editorTargetProvider = prov;
+          uiState.editorTargetModelSelect = targets[0]?.id ?? "__custom__";
+          uiState.editorTargetModelCustom = "";
+          uiState.editorTargetThinking = "";
+          uiState.editorThinkingResetNotice = null;
+          uiState.editorError = null;
+          uiState.clearMappingsConfirm = false;
+          render();
+        });
+        mapActs.append(addBtn);
+        mapHdr.append(mapId, mapActs);
+        mapCard.append(mapHdr);
+
+        mapCard.append(
+          el("p", "mapping-sub", "Redirect Antigravity built-in base models (including /teamwork sub-agents) to your configured providers. One rule matches all thinking levels.")
+        );
+
+        if (!d.hybridActive && d.mappings.length > 0) {
+          const warnProxy = el("div", "status-line warn");
+          warnProxy.append(el("span", null, "Reopen Antigravity (\u2318Q) so built-in requests route through the local proxy."));
+          mapCard.append(warnProxy);
+        }
+
+        if (uiState.clearMappingsConfirm) {
+          const cRow = el("div", "confirm-row");
+          cRow.append(el("span", null, "Remove all built-in model mapping rules?"));
+          const cYes = el("button", "btn btn-sm btn-danger-solid", "Confirm clear");
+          cYes.type = "button";
+          cYes.addEventListener("click", () => {
+            d.mappings = [];
+            uiState.clearMappingsConfirm = false;
+            uiState.editorOpen = false;
+            uiState.editingSource = null;
+            uiState.editorError = null;
+            uiState.mappingFeedback = { tone: "ok", text: "Cleared all model mapping rules" };
+            render();
+          });
+          const cNo = el("button", "btn btn-sm", "Cancel");
+          cNo.type = "button";
+          cNo.addEventListener("click", () => {
+            uiState.clearMappingsConfirm = false;
+            render();
+          });
+          cRow.append(cYes, cNo);
+          mapCard.append(cRow);
+        }
+
+        // Observed built-in quick-add chips
+        const mappedSources = new Set(d.mappings.map((r) => canonicalizeId(r.source_model)));
+        const unmappedObserved = d.observedBuiltins.filter((o) => !mappedSources.has(o.id));
+        if (unmappedObserved.length > 0) {
+          const obsWrap = el("div", "map-observed-wrap");
+          obsWrap.append(el("span", "map-observed-lbl", "Observed built-in:"));
+          for (const obs of unmappedObserved) {
+            const chip = el("button", "map-obs-chip");
+            chip.type = "button";
+            chip.setAttribute("data-observed-id", obs.id);
+            chip.title = "Create mapping rule for " + obs.id;
+            chip.append(
+              el("span", null, "+ " + obs.displayName),
+              el("span", "map-obs-count num", String(obs.calls))
+            );
+            chip.addEventListener("click", () => {
+              const prov = defaultProviderForEditor();
+              const targets = getTargetOptionsForProvider(prov);
+              uiState.editorOpen = true;
+              uiState.editingSource = null;
+              uiState.editorSourceSelect = obs.id;
+              uiState.editorSourceCustom = "";
+              uiState.editorTargetProvider = prov;
+              uiState.editorTargetModelSelect = targets[0]?.id ?? "__custom__";
+              uiState.editorTargetModelCustom = "";
+              uiState.editorTargetThinking = "";
+              uiState.editorThinkingResetNotice = null;
+              uiState.editorError = null;
+              render();
+            });
+            obsWrap.append(chip);
+          }
+          mapCard.append(obsWrap);
+        }
+
+        // Mapping rules list
+        const listEl = el("div", "mapping-list");
+        if (d.mappings.length === 0) {
+          listEl.append(
+            el("div", "map-empty", "No model mappings configured \u2014 built-in models use Antigravity directly.")
+          );
+        } else {
+          d.mappings.forEach((rule, idx) => {
+            const targetReady = isTargetProviderConfigured(rule.target_provider);
+            const cls = ["map-row"];
+            if (!rule.enabled) cls.push("is-paused");
+            if (rule.enabled && !targetReady) cls.push("is-warn");
+
+            const rowEl = el("div", cls.join(" "));
+            rowEl.setAttribute("data-rule-source", rule.source_model);
+
+            const mainRow = el("div", "map-row-main");
+            const route = el("div", "map-route");
+
+            const srcEp = el("span", "map-endpoint");
+            const srcLabel = lookupDisplayName("antigravity", rule.source_model);
+            srcEp.append(
+              el("span", "tag", "Antigravity"),
+              el("span", "map-model-name", srcLabel)
+            );
+            if (srcLabel.toLowerCase() !== rule.source_model.toLowerCase()) {
+              srcEp.append(el("span", "map-model-id", rule.source_model));
+            }
+
+            const dstEp = el("span", "map-endpoint");
+            const arrow = el("span", "map-arrow", "\u2192");
+            arrow.setAttribute("aria-hidden", "true");
+            const dstBadge = PROVIDER_META[rule.target_provider]?.badge ?? rule.target_provider;
+            const dstLabel = lookupDisplayName(rule.target_provider, rule.target_model);
+            dstEp.append(
+              arrow,
+              el("span", "tag tag-brand", dstBadge),
+              el("span", "map-model-name", dstLabel)
+            );
+            if (dstLabel.toLowerCase() !== rule.target_model.toLowerCase()) {
+              dstEp.append(el("span", "map-model-id", rule.target_model));
+            }
+            if (rule.target_thinking_level) {
+              const tLbl = THINKING_LEVEL_LABELS[rule.target_thinking_level] ?? rule.target_thinking_level;
+              dstEp.append(el("span", "tag", tLbl));
+            }
+
+            route.append(srcEp, dstEp);
+
+            const ctrls = el("div", "map-controls");
+            const sw = el("button", "ui-switch");
+            sw.type = "button";
+            sw.setAttribute("role", "switch");
+            sw.setAttribute("aria-checked", String(rule.enabled));
+            sw.setAttribute("aria-label", "Toggle mapping for " + rule.source_model);
+            const thumb = el("span", "ui-switch-thumb");
+            thumb.setAttribute("aria-hidden", "true");
+            sw.append(thumb);
+            sw.addEventListener("click", () => {
+              rule.enabled = !rule.enabled;
+              uiState.mappingFeedback = {
+                tone: "ok",
+                text: (rule.enabled ? "Enabled " : "Paused ") + rule.source_model
+              };
+              render();
+            });
+
+            const editBtn = el("button", "lnk", "Edit");
+            editBtn.type = "button";
+            editBtn.addEventListener("click", () => {
+              uiState.editorOpen = true;
+              uiState.editingSource = canonicalizeId(rule.source_model);
+              const knownSrc =
+                d.observedBuiltins.some((o) => o.id === rule.source_model) ||
+                BUILTIN_CATALOG_MODELS.some((m) => m.id === rule.source_model);
+              uiState.editorSourceSelect = knownSrc ? rule.source_model : "__custom__";
+              uiState.editorSourceCustom = knownSrc ? "" : rule.source_model;
+              uiState.editorTargetProvider = rule.target_provider;
+              const opts = getTargetOptionsForProvider(rule.target_provider);
+              const knownDst = opts.some((o) => o.id === rule.target_model);
+              uiState.editorTargetModelSelect = knownDst ? rule.target_model : "__custom__";
+              uiState.editorTargetModelCustom = knownDst ? "" : rule.target_model;
+              uiState.editorTargetThinking = rule.target_thinking_level ?? "";
+              uiState.editorThinkingResetNotice = null;
+              uiState.editorError = null;
+              render();
+            });
+
+            const remBtn = el("button", "lnk-danger", "Remove");
+            remBtn.type = "button";
+            remBtn.addEventListener("click", () => {
+              const removedSource = canonicalizeId(rule.source_model);
+              d.mappings.splice(idx, 1);
+              if (uiState.editingSource === removedSource) {
+                uiState.editorOpen = false;
+                uiState.editingSource = null;
+                uiState.editorError = null;
+              }
+              uiState.mappingFeedback = { tone: "ok", text: "Removed rule for " + rule.source_model };
+              render();
+            });
+
+            ctrls.append(sw, editBtn, remBtn);
+            mainRow.append(route, ctrls);
+            rowEl.append(mainRow);
+
+            if (!rule.enabled) {
+              rowEl.append(el("div", "map-row-note", "Paused \u2014 using built-in Antigravity"));
+            } else if (!targetReady) {
+              const pName = PROVIDER_META[rule.target_provider]?.label ?? rule.target_provider;
+              rowEl.append(
+                el("div", "map-row-note warn", pName + " is not configured \u2014 built-in calls fail (401) until configured or paused.")
+              );
+            } else {
+              const capHint = getCapabilityHint(rule.source_model, rule.target_provider, rule.target_model);
+              if (capHint) {
+                const targetCtx = getTargetContextWindow(rule.target_provider, rule.target_model);
+                const noteCls = targetCtx < 1000000 || rule.target_provider === "openai-codex" || rule.target_provider === "ollama"
+                  ? "map-row-note warn"
+                  : "map-row-note";
+                rowEl.append(el("div", noteCls, capHint));
+              }
+            }
+
+            listEl.append(rowEl);
+          });
+        }
+        mapCard.append(listEl);
+
+        // Inline Add / Edit Rule Editor
+        if (uiState.editorOpen) {
+          const ed = el("div", "map-editor");
+          ed.id = "map-rule-editor";
+          const edHdr = el("div", "map-editor-hdr");
+          edHdr.append(
+            el("span", "map-editor-title", uiState.editingSource === null ? "Add mapping rule" : "Edit mapping rule")
+          );
+          ed.append(edHdr);
+
+          // From selector (strictly base-model-only)
+          const fromField = el("div", "map-field");
+          const fromLbl = el("label", "map-field-lbl", "From (Antigravity built-in base model)");
+          fromLbl.setAttribute("for", "map-src-select");
+          const srcSelect = el("select", "inp");
+          srcSelect.id = "map-src-select";
+
+          const obsGroup = el("optgroup");
+          obsGroup.label = "Observed in recent sessions";
+          for (const obs of d.observedBuiltins) {
+            const opt = el("option", null, obs.displayName + " (" + obs.id + " \u00b7 " + obs.calls + " calls)");
+            opt.value = obs.id;
+            obsGroup.append(opt);
+          }
+          srcSelect.append(obsGroup);
+
+          const catGroup = el("optgroup");
+          catGroup.label = "Antigravity built-in catalog";
+          const obsIds = new Set(d.observedBuiltins.map((o) => o.id));
+          for (const m of BUILTIN_CATALOG_MODELS) {
+            if (obsIds.has(m.id)) continue;
+            const label = m.displayName === m.id ? m.id : m.displayName + " (" + m.id + ")";
+            const opt = el("option", null, label);
+            opt.value = m.id;
+            catGroup.append(opt);
+          }
+          srcSelect.append(catGroup);
+
+          const customSrcOpt = el("option", null, "Custom model ID\u2026");
+          customSrcOpt.value = "__custom__";
+          srcSelect.append(customSrcOpt);
+          srcSelect.value = uiState.editorSourceSelect;
+          srcSelect.addEventListener("change", () => {
+            uiState.editorSourceSelect = srcSelect.value;
+            uiState.editorError = null;
+            render();
+          });
+          fromField.append(fromLbl, srcSelect);
+
+          if (uiState.editorSourceSelect === "__custom__") {
+            const srcCustomInp = el("input", "inp mono");
+            srcCustomInp.id = "map-src-custom";
+            srcCustomInp.setAttribute("aria-label", "Custom source model ID");
+            srcCustomInp.placeholder = "e.g. gemini-3.5-flash-lite";
+            srcCustomInp.value = uiState.editorSourceCustom;
+            srcCustomInp.addEventListener("input", () => {
+              uiState.editorSourceCustom = srcCustomInp.value;
+              uiState.editorError = null;
+              ed.querySelectorAll(".status-line.err").forEach((n) => n.remove());
+            });
+            fromField.append(srcCustomInp);
+          }
+          fromField.append(el("div", "opt-sub", "Matches all incoming thinking levels and suffixes for this base model."));
+          ed.append(fromField);
+
+          // Thinking level helper (declared upfront so target changes & custom typing stay synced)
+          const thinkField = el("div", "map-field");
+          const thinkLbl = el("label", "map-field-lbl", "Thinking level");
+          thinkLbl.setAttribute("for", "map-dst-thinking");
+          const thinkSel = el("select", "inp");
+          thinkSel.id = "map-dst-thinking";
+          const thinkHint = el("div", "opt-sub");
+          thinkHint.id = "map-dst-thinking-hint";
+
+          function syncThinkingField(provider, modelId) {
+            const caps = getTargetThinkingCapabilities(provider, modelId);
+            if (caps.length === 0) {
+              if (uiState.editorTargetThinking) {
+                const oldLbl = THINKING_LEVEL_LABELS[uiState.editorTargetThinking] ?? uiState.editorTargetThinking;
+                uiState.editorTargetThinking = "";
+                uiState.editorThinkingResetNotice = "Thinking level reset to Match incoming \u2014 " + oldLbl + " is not supported on " + formatTargetResetName(provider, modelId) + ".";
+              }
+              thinkSel.disabled = true;
+              const noneOpt = el("option", null, "Not supported by this model");
+              noneOpt.value = "";
+              thinkSel.replaceChildren(noneOpt);
+              thinkSel.value = "";
+              thinkHint.textContent = uiState.editorThinkingResetNotice || "This target model has no configurable thinking control.";
+              return;
+            }
+            if (uiState.editorTargetThinking && !caps.includes(uiState.editorTargetThinking)) {
+              const oldLbl = THINKING_LEVEL_LABELS[uiState.editorTargetThinking] ?? uiState.editorTargetThinking;
+              uiState.editorTargetThinking = "";
+              uiState.editorThinkingResetNotice = "Thinking level reset to Match incoming \u2014 " + oldLbl + " is not supported on " + formatTargetResetName(provider, modelId) + ".";
+            }
+            thinkSel.disabled = false;
+            const opts = [];
+            const autoOpt = el("option", null, "Match incoming (auto)");
+            autoOpt.value = "";
+            opts.push(autoOpt);
+            for (const lvl of caps) {
+              const o = el("option", null, THINKING_LEVEL_LABELS[lvl] ?? lvl);
+              o.value = lvl;
+              opts.push(o);
+            }
+            thinkSel.replaceChildren(...opts);
+            thinkSel.value = uiState.editorTargetThinking;
+            thinkHint.textContent = uiState.editorThinkingResetNotice
+              || (uiState.editorTargetThinking
+                ? "Overrides incoming thinking level for all calls matching this base model."
+                : "Preserves incoming thinking level, clamped to this model's supported limits.");
+          }
+
+          // To selector (Provider + Model)
+          const toField = el("div", "map-field");
+          const toLbl = el("label", "map-field-lbl", "To (Target provider & model)");
+          toLbl.setAttribute("for", "map-dst-provider");
+          const grid = el("div", "map-target-grid");
+
+          const provSel = el("select", "inp");
+          provSel.id = "map-dst-provider";
+          const providersOrder = ["openai-codex", "ollama", "gemini", "antigravity"];
+          for (const pKey of providersOrder) {
+            const ready = isTargetProviderConfigured(pKey);
+            const suffix = pKey === "antigravity" || ready ? "" : " (Not set)";
+            const opt = el("option", null, PROVIDER_META[pKey].label + suffix);
+            opt.value = pKey;
+            provSel.append(opt);
+          }
+          provSel.value = uiState.editorTargetProvider;
+          provSel.addEventListener("change", () => {
+            uiState.editorTargetProvider = provSel.value;
+            const opts = getTargetOptionsForProvider(provSel.value);
+            const nextModel = opts[0]?.id ?? "__custom__";
+            uiState.editorTargetModelSelect = nextModel;
+            uiState.editorTargetModelCustom = "";
+            uiState.editorThinkingResetNotice = null;
+            if (uiState.editorTargetThinking) {
+              const nextCaps = getTargetThinkingCapabilities(provSel.value, nextModel);
+              if (!nextCaps.includes(uiState.editorTargetThinking)) {
+                const oldLbl = THINKING_LEVEL_LABELS[uiState.editorTargetThinking] ?? uiState.editorTargetThinking;
+                uiState.editorTargetThinking = "";
+                uiState.editorThinkingResetNotice = "Thinking level reset to Match incoming \u2014 " + oldLbl + " is not supported on " + formatTargetResetName(provSel.value, nextModel) + ".";
+              }
+            }
+            uiState.editorError = null;
+            render();
+          });
+
+          const dstSel = el("select", "inp");
+          dstSel.id = "map-dst-model";
+          dstSel.setAttribute("aria-label", "Target model");
+          for (const optInfo of getTargetOptionsForProvider(uiState.editorTargetProvider)) {
+            const opt = el("option", null, optInfo.label);
+            opt.value = optInfo.id;
+            dstSel.append(opt);
+          }
+          const customDstOpt = el("option", null, "Custom model ID\u2026");
+          customDstOpt.value = "__custom__";
+          dstSel.append(customDstOpt);
+          dstSel.value = uiState.editorTargetModelSelect;
+          dstSel.addEventListener("change", () => {
+            uiState.editorTargetModelSelect = dstSel.value;
+            uiState.editorThinkingResetNotice = null;
+            const nextModel = dstSel.value === "__custom__" ? uiState.editorTargetModelCustom : dstSel.value;
+            if (uiState.editorTargetThinking) {
+              const nextCaps = getTargetThinkingCapabilities(uiState.editorTargetProvider, nextModel);
+              if (!nextCaps.includes(uiState.editorTargetThinking)) {
+                const oldLbl = THINKING_LEVEL_LABELS[uiState.editorTargetThinking] ?? uiState.editorTargetThinking;
+                uiState.editorTargetThinking = "";
+                uiState.editorThinkingResetNotice = "Thinking level reset to Match incoming \u2014 " + oldLbl + " is not supported on " + formatTargetResetName(uiState.editorTargetProvider, nextModel) + ".";
+              }
+            }
+            uiState.editorError = null;
+            render();
+          });
+
+          grid.append(provSel, dstSel);
+          toField.append(toLbl, grid);
+
+          if (uiState.editorTargetModelSelect === "__custom__") {
+            const dstCustomInp = el("input", "inp mono");
+            dstCustomInp.id = "map-dst-custom";
+            dstCustomInp.setAttribute("aria-label", "Custom target model ID");
+            dstCustomInp.placeholder = "Enter target model ID";
+            dstCustomInp.value = uiState.editorTargetModelCustom;
+            dstCustomInp.addEventListener("input", () => {
+              uiState.editorTargetModelCustom = dstCustomInp.value;
+              uiState.editorThinkingResetNotice = null;
+              uiState.editorError = null;
+              ed.querySelectorAll(".status-line.err").forEach((n) => n.remove());
+              syncThinkingField(uiState.editorTargetProvider, dstCustomInp.value);
+            });
+            toField.append(dstCustomInp);
+          }
+          ed.append(toField);
+
+          const effSource = uiState.editorSourceSelect === "__custom__" ? uiState.editorSourceCustom : uiState.editorSourceSelect;
+          const effTarget = uiState.editorTargetModelSelect === "__custom__" ? uiState.editorTargetModelCustom : uiState.editorTargetModelSelect;
+
+          syncThinkingField(uiState.editorTargetProvider, effTarget);
+          thinkSel.addEventListener("change", () => {
+            uiState.editorTargetThinking = thinkSel.value;
+            uiState.editorThinkingResetNotice = null;
+            uiState.editorError = null;
+            render();
+          });
+          thinkField.append(thinkLbl, thinkSel, thinkHint);
+          ed.append(thinkField);
+
+          if (!isTargetProviderConfigured(uiState.editorTargetProvider)) {
+            ed.append(el("div", "status-line warn", PROVIDER_META[uiState.editorTargetProvider].label + " is not configured yet \u2014 calls using this rule will fail (401) until configured."));
+          } else {
+            const capHint = getCapabilityHint(canonicalizeId(effSource), uiState.editorTargetProvider, effTarget);
+            if (capHint) {
+              ed.append(el("div", "status-line info", capHint));
+            }
+          }
+
+          if (uiState.editorError) {
+            ed.append(el("div", "status-line err", uiState.editorError));
+          }
+
+          const edAct = el("div", "act-row");
+          const saveRuleBtn = el("button", "btn btn-primary btn-sm", "Save rule");
+          saveRuleBtn.type = "button";
+          saveRuleBtn.id = "btn-save-rule";
+          saveRuleBtn.addEventListener("click", () => {
+            const rawSrc = uiState.editorSourceSelect === "__custom__" ? uiState.editorSourceCustom : uiState.editorSourceSelect;
+            const rawDst = uiState.editorTargetModelSelect === "__custom__" ? uiState.editorTargetModelCustom : uiState.editorTargetModelSelect;
+            const srcCheck = validateSourceModelInput(rawSrc);
+            if (!srcCheck.ok) {
+              uiState.editorError = srcCheck.error;
+              render();
+              return;
+            }
+            const normSrc = srcCheck.id;
+
+            const dstCheck = validateTargetModelForProvider(uiState.editorTargetProvider, rawDst);
+            if (!dstCheck.ok) {
+              uiState.editorError = dstCheck.error;
+              render();
+              return;
+            }
+            const normDst = dstCheck.id;
+
+            if (uiState.editorTargetProvider === "antigravity" && canonicalizeId(normSrc) === canonicalizeId(normDst)) {
+              uiState.editorError = "Self-loop rejected: source and target built-in model cannot be the same.";
+              render();
+              return;
+            }
+            const editIdx = uiState.editingSource !== null
+              ? d.mappings.findIndex((r) => canonicalizeId(r.source_model) === uiState.editingSource)
+              : -1;
+            const dupIdx = d.mappings.findIndex((r, i) => i !== editIdx && canonicalizeId(r.source_model) === normSrc);
+            if (dupIdx !== -1) {
+              uiState.editorError = "A rule for " + normSrc + " already exists \u2014 edit it instead.";
+              render();
+              return;
+            }
+
+            const allowedThinking = getTargetThinkingCapabilities(uiState.editorTargetProvider, normDst);
+            const chosenThinking = uiState.editorTargetThinking && allowedThinking.includes(uiState.editorTargetThinking)
+              ? uiState.editorTargetThinking
+              : null;
+
+            const existingEnabled = editIdx !== -1 ? d.mappings[editIdx].enabled : true;
+            const newRule = {
+              source_model: normSrc,
+              target_provider: uiState.editorTargetProvider,
+              target_model: normDst,
+              target_thinking_level: chosenThinking,
+              enabled: existingEnabled
+            };
+            if (editIdx !== -1) {
+              d.mappings[editIdx] = newRule;
+            } else {
+              d.mappings.push(newRule);
+            }
+            uiState.editorOpen = false;
+            uiState.editingSource = null;
+            uiState.editorTargetThinking = "";
+            uiState.editorThinkingResetNotice = null;
+            uiState.editorError = null;
+            const tSuffix = chosenThinking ? " \u00b7 " + (THINKING_LEVEL_LABELS[chosenThinking] ?? chosenThinking) : "";
+            uiState.mappingFeedback = {
+              tone: "ok",
+              text: "Saved \u00b7 " + lookupDisplayName("antigravity", normSrc) + " \u2192 " + lookupDisplayName(newRule.target_provider, normDst) + " (" + PROVIDER_META[newRule.target_provider].badge + tSuffix + ")"
+            };
+            render();
+          });
+
+          const cancelRuleBtn = el("button", "btn btn-sm", "Cancel");
+          cancelRuleBtn.type = "button";
+          cancelRuleBtn.addEventListener("click", () => {
+            uiState.editorOpen = false;
+            uiState.editingSource = null;
+            uiState.editorTargetThinking = "";
+            uiState.editorThinkingResetNotice = null;
+            uiState.editorError = null;
+            render();
+          });
+          edAct.append(saveRuleBtn, cancelRuleBtn);
+          ed.append(edAct);
+          mapCard.append(ed);
+        }
+
+        if (uiState.mappingFeedback) {
+          mapCard.append(el("div", "status-line " + uiState.mappingFeedback.tone, uiState.mappingFeedback.text));
+        }
+
+        panel.append(mapCard);
+
+        // Section C: Collapsed Advanced Disclosure
+        const adv = el("details", "adv-details");
+        adv.open = uiState.advOpen;
+        adv.addEventListener("toggle", () => {
+          uiState.advOpen = adv.open;
+        });
+
+        const advSum = el("summary", "adv-sum");
+        const chev = createIcon("chev");
+        chev.setAttribute("class", "adv-chev");
+        advSum.append(chev, el("span", "adv-title", "Advanced"), el("span", "adv-hint", "Plan \u00b7 Updates \u00b7 Local proxy"));
+        adv.append(advSum);
+
+        const advBody = el("div", "adv-body");
+
+        // 1. Antigravity plan radio cards
+        const planFs = el("fieldset", "plan-fieldset");
+        planFs.append(el("legend", "field-lbl", "Antigravity plan"));
+        const pr = el("div", "pr");
+        const plans = [
+          { id: "auto", title: "Auto", hint: "Detect from your signed-in Antigravity account", badge: "Personal" },
+          { id: "personal", title: "Personal", hint: "Google AI Pro or personal Google account", badge: null },
+          { id: "organization", title: "Organization", hint: "Managed organization, Workspace, or PayGo plan", badge: null }
+        ];
+        for (const p of plans) {
+          const lbl = el("label", "pr-row");
+          const rWrap = el("span", "pr-radio");
+          const inp = el("input", "pr-inp");
+          inp.type = "radio";
+          inp.name = "mock-plan";
+          inp.checked = d.planMode === p.id;
+          inp.addEventListener("change", () => {
+            if (inp.checked) {
+              d.planMode = p.id;
+              render();
+            }
+          });
+          rWrap.append(inp, el("span", "pr-dot"));
+          const rBody = el("div", "pr-body");
+          const pt = el("div", "pr-t");
+          pt.append(el("span", null, p.title));
+          if (p.badge) pt.append(el("span", "tag tag-brand", p.badge));
+          rBody.append(pt, el("div", "pr-h", p.hint));
+          lbl.append(rWrap, rBody);
+          pr.append(lbl);
+        }
+        planFs.append(pr);
+        advBody.append(planFs);
+
+        // 2. Auto-check for updates
+        const updWrap = el("div", "adv-sep");
+        const updRow = el("div", "updates-ctrl-row");
+        const updInfo = el("div", "updates-ctrl-info");
+        updInfo.append(el("h3", "sec-t", "Auto-check for updates"), el("div", "opt-sub", "Checks hourly while running"));
+        const updSw = el("button", "ui-switch");
+        updSw.type = "button";
+        updSw.setAttribute("role", "switch");
+        updSw.setAttribute("aria-label", "Auto-check for updates");
+        updSw.setAttribute("aria-checked", String(d.autoCheckUpdates));
+        const updThumb = el("span", "ui-switch-thumb");
+        updSw.append(updThumb);
+        updSw.addEventListener("click", () => {
+          d.autoCheckUpdates = !d.autoCheckUpdates;
+          render();
+        });
+        updRow.append(updInfo, updSw);
+        updWrap.append(updRow);
+        advBody.append(updWrap);
+
+        // 3. Local proxy
+        const pWrap = el("div", "adv-sep");
+        const pRow = el("div", "proxy-ctrl-row");
+        const pInfo = el("div", "proxy-ctrl-info");
+        const pHdr = el("div", "sec-h proxy-ctrl-hdr");
+        const pBadge = el(
+          "span",
+          d.proxyEnabled ? (d.hybridActive ? "tag tag-ok" : "tag tag-warn") : "tag tag-warn",
+          d.proxyEnabled ? (d.hybridActive ? "Active" : "Reopen Antigravity") : "Disabled"
+        );
+        pHdr.append(el("h3", "sec-t", "Local proxy"), pBadge);
+        pInfo.append(
+          pHdr,
+          el(
+            "div",
+            "opt-sub",
+            d.proxyEnabled
+              ? "Not recommended to disable \u2014 Antigravity needs the local proxy to load your enabled models."
+              : "Local proxy is disabled. Re-enable it, then quit (\u2318Q) and reopen Antigravity."
+          )
+        );
+        pRow.append(pInfo);
+        if (d.proxyEnabled) {
+          const disBtn = el("button", "btn btn-sm btn-danger-outline", "Disable proxy");
+          disBtn.type = "button";
+          disBtn.addEventListener("click", () => { uiState.disableProxyConfirm = !uiState.disableProxyConfirm; render(); });
+          pRow.append(disBtn);
+        } else {
+          const enBtn = el("button", "btn btn-primary btn-sm", "Re-enable proxy");
+          enBtn.type = "button";
+          enBtn.addEventListener("click", () => {
+            d.proxyEnabled = true;
+            d.hybridActive = true;
+            render();
+          });
+          pRow.append(enBtn);
+        }
+        pWrap.append(pRow);
+
+        if (uiState.disableProxyConfirm && d.proxyEnabled) {
+          const cr = el("div", "confirm-row");
+          cr.append(el("span", null, "Disable local proxy? Models won't load after you reopen Antigravity."));
+          const c1 = el("button", "btn btn-danger-solid btn-sm", "Confirm disable");
+          c1.type = "button";
+          c1.addEventListener("click", () => {
+            d.proxyEnabled = false;
+            d.hybridActive = false;
+            uiState.disableProxyConfirm = false;
+            render();
+          });
+          const c2 = el("button", "btn btn-sm", "Cancel");
+          c2.type = "button";
+          c2.addEventListener("click", () => { uiState.disableProxyConfirm = false; render(); });
+          cr.append(c1, c2);
+          pWrap.append(cr);
+        }
+
+        advBody.append(pWrap);
+        adv.append(advBody);
+        panel.append(adv);
+        return panel;
+      }
+
+      /* =====================================================================
+       * Monitor Tab (Reflects /teamwork screenshot + live mapped calls)
+       * ===================================================================== */
+      function buildMonitorPanel() {
+        const d = uiState.data;
+        const panel = el("div", "tab-panel");
+        panel.id = "panel-monitor";
+
+        const latest = uiState.recentCalls[uiState.recentCalls.length - 1];
+        const latestLabel = lookupDisplayName(latest.provider, latest.model);
+        const latestBadge = PROVIDER_META[latest.provider]?.badge ?? "Antigravity";
+
+        // Card 1: Main Session
+        const topCard = el("section", "card");
+        const hdr = el("div", "mon-model-hdr");
+        hdr.append(
+          el("span", latest.provider === "antigravity" ? "tag" : "tag tag-brand", latestBadge),
+          el("h2", "mon-model-name", latestLabel)
+        );
+        const hdrMeta = el("div", "mon-hdr-meta");
+        hdrMeta.append(el("span", "mon-scope-pill", "Main"), el("span", "mon-meta-sep", "\u00b7"), el("span", "mon-time num", "just now"));
+        hdr.append(hdrMeta);
+        topCard.append(hdr);
+
+        const heroRow = el("div", "hero-row");
+        const heroLeft = el("div");
+        heroLeft.append(el("span", "hero-val num", formatCompactTokens(latest.inTok)), el("span", "hero-sub", "in latest prompt / 1M"));
+        heroRow.append(heroLeft, el("span", "hero-pct num", Math.round((latest.inTok / 1000000) * 100) + "%"));
+        topCard.append(heroRow);
+
+        const pBar = el("div", "prop-bar");
+        const segTotal = latest.inTok + latest.outTok;
+        const newIn = Math.max(0, latest.inTok - latest.cachedTok);
+        const s1 = el("div", "prop-seg seg-cache");
+        s1.style.width = ((latest.cachedTok / segTotal) * 100).toFixed(1) + "%";
+        const s2 = el("div", "prop-seg seg-new");
+        s2.style.width = ((newIn / segTotal) * 100).toFixed(1) + "%";
+        const s3 = el("div", "prop-seg seg-out");
+        s3.style.width = ((latest.outTok / segTotal) * 100).toFixed(1) + "%";
+        pBar.append(s1, s2, s3);
+        topCard.append(pBar);
+
+        const leg = el("div", "legend-row");
+        for (const [c, lbl] of [["seg-cache", "read from cache"], ["seg-new", "new input"], ["seg-out", "output"]]) {
+          const item = el("span", "legend-item");
+          item.append(el("span", "ldot " + c), el("span", null, lbl));
+          leg.append(item);
+        }
+        topCard.append(leg);
+
+        const strip = el("div", "call-strip-row");
+        const dots = el("div", "call-dots");
+        for (const call of uiState.recentCalls) {
+          const dot = el("button", call.cls ? "cdot " + call.cls : "cdot");
+          dot.type = "button";
+          dot.title = lookupDisplayName(call.provider, call.model)
+            + " (" + PROVIDER_META[call.provider].badge + ")"
+            + (call.mappedFrom ? " \u2014 mapped from " + call.mappedFrom : "")
+            + (call.thinkingNote ? " \u00b7 Thinking: " + call.thinkingNote : "");
+          dots.append(dot);
+        }
+        strip.append(dots, el("span", "num", "no breaks"));
+        topCard.append(strip);
+
+        // Compute main thread totals
+        let mainReqs = 0, mainIn = 0, mainCached = 0, mainOut = 0, mainCost = 0;
+        let treeCost = 0;
+        let hasUnpriced = false;
+        for (const r of d.usageRows) {
+          const c = estimateCost(r.model, r);
+          if (c !== null) treeCost += c; else hasUnpriced = true;
+          const mReq = Math.max(0, r.requests - r.subRequests);
+          const mIn = Math.max(0, r.input - r.subInput);
+          const mCached = Math.max(0, r.cached - r.subCached);
+          const mOut = Math.max(0, r.output - r.subOutput);
+          mainReqs += mReq;
+          mainIn += mIn;
+          mainCached += mCached;
+          mainOut += mOut;
+          const mc = estimateCost(r.model, { input: mIn, cached: mCached, output: mOut });
+          if (mc !== null) mainCost += mc;
+        }
+        const cachePct = mainIn > 0 ? Math.round((mainCached / mainIn) * 100) : 0;
+
+        const tiles = el("div", "tile-grid");
+        const addTile = (k, v, s) => {
+          const t = el("div", "tile");
+          t.append(el("div", "tile-k", k), el("div", "tile-v num", v), el("div", "tile-s num", s));
+          tiles.append(t);
+        };
+        addTile("Session cache", cachePct + "%", "latest " + Math.round((latest.cachedTok / latest.inTok) * 100) + "%");
+        addTile("Input", formatCompactTokens(mainIn), mainReqs + " calls");
+        addTile("Output", formatCompactTokens(mainOut), latest.thinkingNote ? "think: " + latest.thinkingNote : "incl. 8K think");
+        topCard.append(tiles);
+
+        const foot = el("div", "cost-foot");
+        const fHdr = el("div", "cost-foot-hdr");
+        fHdr.append(el("span", null, "Main session \u00b7 est. list price"), el("span", "cost-foot-val num", formatUsd(mainCost)));
+        foot.append(fHdr);
+        topCard.append(foot);
+        panel.append(topCard);
+
+        // Card 2: Overall usage (matching user screenshot + mapped attributions)
+        const bmCard = el("section", "card");
+        const bmHdr = el("div", "sec-h");
+        const totStr = (hasUnpriced ? "\u2265 " + formatUsd(treeCost).replace(/^\u2248\s*/, "") : formatUsd(treeCost));
+        bmHdr.append(el("h2", "sec-t", "Overall usage"), el("span", "sec-total num", totStr));
+        const bmLeg = el("span", "sec-right bk-legend");
+        const mLeg = el("span", "bk-legend-item");
+        mLeg.append(el("span", "bk-legend-dot is-main"), el("span", null, "Main"));
+        const sLeg = el("span", "bk-legend-item");
+        sLeg.append(el("span", "bk-legend-dot is-sub"), el("span", null, "Sub-agents"));
+        bmLeg.append(mLeg, sLeg);
+        bmHdr.append(bmLeg);
+        bmCard.append(bmHdr);
+
+        const list = el("div", "breakdown-list");
+        const sorted = [...d.usageRows].sort((a, b) => (estimateCost(b.model, b) ?? 0) - (estimateCost(a.model, a) ?? 0));
+        for (const row of sorted) {
+          const cost = estimateCost(row.model, row);
+          const share = treeCost > 0 && cost !== null ? Math.round((cost / treeCost) * 100) : 0;
+          const rightVal = cost !== null ? formatUsd(cost) + " \u00b7 " + share + "%" : formatCompactTokens(row.input + row.output);
+          const item = el("div");
+          const top = el("div", "bk-row-top");
+          const left = el("span", "bk-name");
+          const isBuiltin = row.provider === "antigravity";
+          left.append(
+            el("span", isBuiltin ? "tag" : "tag tag-brand", PROVIDER_META[row.provider].badge),
+            el("span", "bk-name-text", row.displayName)
+          );
+          top.append(left, el("span", "bk-val num", rightVal));
+
+          const bar = el("div", "bk-bar");
+          const mainR = Math.max(0, row.requests - row.subRequests);
+          const barW = Math.max(2, share);
+          if (row.subRequests === 0) {
+            const f = el("div", "bk-bar-fill");
+            f.style.width = barW + "%";
+            bar.append(f);
+          } else if (mainR === 0) {
+            const sf = el("div", "bk-bar-sub");
+            sf.style.width = barW + "%";
+            bar.append(sf);
+          } else {
+            const mPct = (mainR / row.requests) * barW;
+            const sPct = (row.subRequests / row.requests) * barW;
+            const f = el("div", "bk-bar-fill");
+            f.style.width = mPct.toFixed(1) + "%";
+            const sf = el("div", "bk-bar-sub");
+            sf.style.width = sPct.toFixed(1) + "%";
+            bar.append(f, el("div", "bk-bar-gap"), sf);
+          }
+
+          const cPct = row.input > 0 ? Math.round((row.cached / row.input) * 100) : 0;
+          const callsTxt = row.subRequests > 0
+            ? (mainR === 0 ? row.subRequests + " sub-agent call" + (row.subRequests === 1 ? "" : "s") : row.requests + " calls (" + mainR + " main \u00b7 " + row.subRequests + " sub-agents)")
+            : row.requests + " calls";
+          const metaTxt = callsTxt + " \u00b7 " + formatCompactTokens(row.input) + " in (" + cPct + "% cache) \u00b7 " + formatCompactTokens(row.output) + " out";
+          item.append(top, bar, el("div", "bk-meta num", metaTxt));
+          if (row.mappedFrom) {
+            item.append(el("div", "bk-mapped-via", "mapped from " + lookupDisplayName("antigravity", row.mappedFrom) + " (" + row.mappedFrom + ")"));
+          }
+          list.append(item);
+        }
+        bmCard.append(list);
+        panel.append(bmCard);
+        return panel;
+      }
+
+      /* =====================================================================
+       * Usage & Costs Tab
+       * ===================================================================== */
+      function buildUsagePanel() {
+        const d = uiState.data;
+        const panel = el("div", "tab-panel");
+        panel.id = "panel-usage";
+
+        const filters = el("div", "usage-filters");
+        const rSeg = el("div", "pill-seg");
+        for (const r of [["1d", "Today"], ["7d", "7d"], ["30d", "30d"]]) {
+          const b = el("button", null, r[1]);
+          b.type = "button";
+          b.setAttribute("aria-pressed", String(uiState.usageRange === r[0]));
+          b.addEventListener("click", () => { uiState.usageRange = r[0]; render(); });
+          rSeg.append(b);
+        }
+        const uSeg = el("div", "pill-seg");
+        for (const u of [["usd", "USD"], ["tok", "Tokens"]]) {
+          const b = el("button", null, u[1]);
+          b.type = "button";
+          b.setAttribute("aria-pressed", String(uiState.usageUnit === u[0]));
+          b.addEventListener("click", () => { uiState.usageUnit = u[0]; render(); });
+          uSeg.append(b);
+        }
+        filters.append(rSeg, uSeg);
+        panel.append(filters);
+
+        let totalUsd = 0, totalIn = 0, totalCached = 0, totalOut = 0, totalReqs = 0;
+        for (const r of d.usageRows) {
+          totalIn += r.input;
+          totalCached += r.cached;
+          totalOut += r.output;
+          totalReqs += r.requests;
+          const c = estimateCost(r.model, r);
+          if (c !== null) totalUsd += c;
+        }
+        const sumCard = el("section", "card");
+        const hr = el("div", "hero-row");
+        const hl = el("div");
+        hl.append(
+          el("span", "hero-val num", uiState.usageUnit === "usd" ? formatUsd(totalUsd) : formatCompactTokens(totalIn + totalOut)),
+          el("span", "hero-sub", uiState.usageUnit === "usd" ? "est. list price" : "total tokens")
+        );
+        hr.append(hl, el("span", "opt-sub", uiState.usageRange === "1d" ? "today" : "last " + uiState.usageRange));
+        sumCard.append(hr);
+        const pctC = totalIn > 0 ? Math.round((totalCached / totalIn) * 100) : 0;
+        sumCard.append(el("div", "bk-meta num", formatCompactTokens(totalIn) + " tokens in \u00b7 " + formatCompactTokens(totalOut) + " out \u00b7 " + totalReqs + " calls \u00b7 " + pctC + "% cached"));
+
+        const pBar = el("div", "prop-bar");
+        const s1 = el("div", "prop-seg seg-cache"); s1.style.width = "62%";
+        const s2 = el("div", "prop-seg seg-new"); s2.style.width = "26%";
+        const s3 = el("div", "prop-seg seg-out"); s3.style.width = "12%";
+        pBar.append(s1, s2, s3);
+        sumCard.append(pBar);
+
+        const chHdr = el("div", "daily-chart-hdr");
+        chHdr.append(el("span", null, "Last " + uiState.usageRange), el("span", "num", "Peak Today \u00b7 " + formatUsd(totalUsd)));
+        sumCard.append(chHdr);
+        const bars = el("div", "daily-bars");
+        for (const pct of [18, 32, 24, 48, 41, 68, 100]) {
+          const col = el("div", "dbar-col");
+          const st = el("div", "dbar-stack");
+          st.style.height = pct + "%";
+          const b1 = el("div", "seg-cache"); b1.style.height = "60%";
+          const b2 = el("div", "seg-new"); b2.style.height = "25%";
+          const b3 = el("div", "seg-out"); b3.style.height = "15%";
+          st.append(b1, b2, b3);
+          col.append(st);
+          bars.append(col);
+        }
+        sumCard.append(bars);
+        const axis = el("div", "daily-axis num");
+        axis.append(el("span", null, "6d ago"), el("span", null, "3d ago"), el("span", null, "Today"));
+        sumCard.append(axis);
+        panel.append(sumCard);
+
+        // Breakdown card
+        const bkCard = el("section", "card");
+        const gSeg = el("div", "pill-seg");
+        for (const g of [["model", "Model"], ["provider", "Provider"], ["project", "Project"]]) {
+          const b = el("button", null, g[1]);
+          b.type = "button";
+          b.setAttribute("aria-pressed", String(uiState.usageGroup === g[0]));
+          b.addEventListener("click", () => { uiState.usageGroup = g[0]; render(); });
+          gSeg.append(b);
+        }
+        bkCard.append(gSeg);
+
+        const list = el("div", "breakdown-list");
+        if (uiState.usageGroup === "model") {
+          for (const row of d.usageRows) {
+            const c = estimateCost(row.model, row);
+            const item = el("div");
+            const top = el("div", "bk-row-top");
+            const left = el("span", "bk-name");
+            left.append(
+              el("span", row.provider === "antigravity" ? "tag" : "tag tag-brand", PROVIDER_META[row.provider].badge),
+              el("span", "bk-name-text", row.displayName)
+            );
+            const val = uiState.usageUnit === "usd" ? (c !== null ? formatUsd(c) : "\u2014") : formatCompactTokens(row.input + row.output);
+            top.append(left, el("span", "bk-val num", val));
+            const bar = el("div", "bk-bar");
+            const fill = el("div", "bk-bar-fill");
+            fill.style.width = totalUsd > 0 && c !== null ? Math.max(4, Math.round((c / totalUsd) * 100)) + "%" : "12%";
+            bar.append(fill);
+            item.append(top, bar, el("div", "bk-meta num", row.requests + " calls \u00b7 " + formatCompactTokens(row.input) + " in"));
+            list.append(item);
+          }
+        } else if (uiState.usageGroup === "provider") {
+          const byProv = new Map();
+          for (const r of d.usageRows) {
+            const cur = byProv.get(r.provider) ?? { reqs: 0, tok: 0, usd: 0 };
+            cur.reqs += r.requests;
+            cur.tok += r.input + r.output;
+            cur.usd += estimateCost(r.model, r) ?? 0;
+            byProv.set(r.provider, cur);
+          }
+          for (const [prov, agg] of byProv.entries()) {
+            const item = el("div");
+            const top = el("div", "bk-row-top");
+            top.append(
+              el("span", "bk-name", PROVIDER_META[prov].label),
+              el("span", "bk-val num", uiState.usageUnit === "usd" ? formatUsd(agg.usd) : formatCompactTokens(agg.tok))
+            );
+            const bar = el("div", "bk-bar");
+            const fill = el("div", "bk-bar-fill");
+            fill.style.width = totalUsd > 0 ? Math.max(6, Math.round((agg.usd / totalUsd) * 100)) + "%" : "20%";
+            bar.append(fill);
+            item.append(top, bar, el("div", "bk-meta num", agg.reqs + " calls"));
+            list.append(item);
+          }
+        } else {
+          const byProj = new Map();
+          for (const r of d.usageRows) {
+            const proj = r.project || "agy-companion";
+            const cur = byProj.get(proj) ?? { reqs: 0, tok: 0, usd: 0 };
+            cur.reqs += r.requests;
+            cur.tok += r.input + r.output;
+            cur.usd += estimateCost(r.model, r) ?? 0;
+            byProj.set(proj, cur);
+          }
+          for (const [proj, agg] of byProj.entries()) {
+            const item = el("div");
+            const top = el("div", "bk-row-top");
+            top.append(
+              el("span", "bk-name mono", proj),
+              el("span", "bk-val num", uiState.usageUnit === "usd" ? formatUsd(agg.usd) : formatCompactTokens(agg.tok))
+            );
+            const bar = el("div", "bk-bar");
+            const fill = el("div", "bk-bar-fill");
+            fill.style.width = totalUsd > 0 ? Math.max(6, Math.round((agg.usd / totalUsd) * 100)) + "%" : "20%";
+            bar.append(fill);
+            item.append(top, bar, el("div", "bk-meta num", agg.reqs + " calls"));
+            list.append(item);
+          }
+        }
+        bkCard.append(list);
+        panel.append(bkCard);
+        return panel;
+      }
+
+      /* =====================================================================
+       * Main Render (Outer Mock Bar + Full Unabbreviated #app.companion-root)
+       * ===================================================================== */
+      let lastRenderedTab = null;
+
+      function render() {
+        const mount = document.getElementById("mock-mount");
+        const d = uiState.data;
+        const prevPane = mount.querySelector(".pane-scroll");
+        const prevScrollTop = prevPane ? prevPane.scrollTop : 0;
+        const sameTab = lastRenderedTab === uiState.activeTab;
+
+        document.documentElement.style.setProperty("--mock-pane-w", uiState.paneWidth + "px");
+
+        // Outer Mock Control Bar
+        const bar = el("div", "mock-bar");
+        const titleWrap = el("div", "mock-title-wrap");
+        titleWrap.append(el("span", "mock-badge", "UX Mock"), el("span", "mock-title", "Built-in Model Mapping"));
+        bar.append(titleWrap);
+
+        // Theme toggle
+        const thGrp = el("div", "mock-group");
+        thGrp.append(el("span", "mock-lbl", "Theme"));
+        const thSeg = el("div", "mock-seg");
+        for (const t of [["dark", "Dark"], ["light", "Light"]]) {
+          const b = el("button", null, t[1]);
+          b.type = "button";
+          b.setAttribute("aria-pressed", String(uiState.theme === t[0]));
+          b.addEventListener("click", () => { setTheme(t[0]); render(); });
+          thSeg.append(b);
+        }
+        thGrp.append(thSeg);
+        bar.append(thGrp);
+
+        // Width presets
+        const wGrp = el("div", "mock-group");
+        wGrp.append(el("span", "mock-lbl", "Width"));
+        const wSeg = el("div", "mock-seg");
+        for (const w of [[380, "380px"], [460, "460px"], [760, "760px"]]) {
+          const b = el("button", null, w[1]);
+          b.type = "button";
+          b.setAttribute("aria-pressed", String(uiState.paneWidth === w[0]));
+          b.addEventListener("click", () => { uiState.paneWidth = w[0]; render(); });
+          wSeg.append(b);
+        }
+        wGrp.append(wSeg);
+        bar.append(wGrp);
+
+        // Scenario preset selector
+        const scGrp = el("div", "mock-group");
+        const scLbl = el("label", "mock-lbl", "Scenario");
+        scLbl.setAttribute("for", "mock-scenario");
+        const scSel = el("select", "mock-select");
+        scSel.id = "mock-scenario";
+        for (const opt of [
+          ["active", "Active \u00b7 /teamwork observed"],
+          ["empty", "Empty \u00b7 First setup"],
+          ["reopen", "Proxy disabled / Reopen needed"]
+        ]) {
+          const o = el("option", null, opt[1]);
+          o.value = opt[0];
+          scSel.append(o);
+        }
+        scSel.value = d.scenario;
+        scSel.addEventListener("change", () => {
+          uiState.data = createScenarioState(scSel.value);
+          uiState.editorOpen = false;
+          uiState.editingSource = null;
+          uiState.editorTargetThinking = "";
+          uiState.editorThinkingResetNotice = null;
+          uiState.editorError = null;
+          uiState.mappingFeedback = null;
+          uiState.catalogBannerVisible = false;
+          uiState.clearMappingsConfirm = false;
+          render();
+        });
+        scGrp.append(scLbl, scSel);
+        bar.append(scGrp);
+
+        // Incoming thinking selector + Simulate /teamwork call button
+        const incGrp = el("div", "mock-group");
+        const incLbl = el("label", "mock-lbl", "Incoming");
+        incLbl.setAttribute("for", "mock-incoming-thinking");
+        const incSel = el("select", "mock-select");
+        incSel.id = "mock-incoming-thinking";
+        for (const opt of [
+          ["xhigh", "XHigh thinking"],
+          ["high", "High thinking"],
+          ["low", "Low thinking"],
+          ["minimal", "Minimal thinking"],
+          ["off", "Thinking off"]
+        ]) {
+          const o = el("option", null, opt[1]);
+          o.value = opt[0];
+          incSel.append(o);
+        }
+        incSel.value = uiState.simIncomingThinking;
+        incSel.addEventListener("change", () => {
+          uiState.simIncomingThinking = incSel.value;
+        });
+        incGrp.append(incLbl, incSel);
+        bar.append(incGrp);
+
+        const simBtn = el("button", "btn btn-sm", "Simulate /teamwork call");
+        simBtn.type = "button";
+        simBtn.id = "btn-simulate-call";
+        simBtn.addEventListener("click", simulateTeamworkCall);
+        bar.append(simBtn);
+
+        // Stage & Viewport
+        const stage = el("div", "mock-stage");
+        const viewport = el("div", "mock-viewport");
+
+        const appRoot = el("div", "companion-root");
+        appRoot.id = "app";
+        appRoot.setAttribute("data-theme", uiState.theme);
+
+        // Zone 1: Pinned Header (44px)
+        const hdr = el("header", "hdr");
+        const brand = el("div", "brand");
+        const mark = el("span", "brand-mark");
+        mark.append(createBrandMarkSvg());
+        const verBtn = el("button", "hdr-ver", "v0.2.1-dev.1");
+        verBtn.type = "button";
+        verBtn.setAttribute("aria-expanded", String(uiState.verPopOpen));
+        verBtn.addEventListener("click", () => {
+          uiState.verPopOpen = !uiState.verPopOpen;
+          uiState.statusPopOpen = false;
+          render();
+        });
+        const updPill = el("button", "hdr-action-pill is-idle", "Check for updates");
+        updPill.type = "button";
+        updPill.addEventListener("click", () => showToast("Up to date (v0.2.1-dev.1)"));
+        brand.append(mark, el("h1", "brand-name", "Antigravity Companion"), verBtn, updPill);
+
+        const nav = el("nav", "hdr-nav");
+        const tablist = el("div", "hdr-tabs");
+        tablist.setAttribute("role", "tablist");
+        for (const spec of [
+          { id: "monitor", icon: "pulse", label: "Monitor" },
+          { id: "usage", icon: "bars", label: "Usage & Costs" },
+          { id: "settings", icon: "gear", label: "Settings" }
+        ]) {
+          const btn = el("button", "icon-tab");
+          btn.id = "tab-" + spec.id;
+          btn.type = "button";
+          btn.setAttribute("role", "tab");
+          btn.setAttribute("aria-label", spec.label);
+          btn.setAttribute("aria-selected", String(uiState.activeTab === spec.id));
+          btn.title = spec.label;
+          btn.append(createIcon(spec.icon));
+          if (spec.id === "settings" && !d.hybridActive && uiState.activeTab !== "settings") {
+            btn.append(el("span", "tab-dot"));
+          }
+          btn.addEventListener("click", () => {
+            uiState.activeTab = spec.id;
+            uiState.verPopOpen = false;
+            uiState.statusPopOpen = false;
+            render();
+          });
+          tablist.append(btn);
+        }
+        nav.append(tablist);
+        hdr.append(brand, nav);
+        appRoot.append(hdr);
+
+        if (uiState.verPopOpen) {
+          const vPop = el("div", "hdr-popover");
+          const vm = el("div", "hdr-pop-meta");
+          vm.append(el("span", "hdr-pop-title", "v0.2.1-dev.1 \u00b7 local dev"), el("span", "hdr-pop-status is-ok", "Up to date"));
+          vPop.append(vm, el("p", "hdr-pop-sub", "Checked just now"));
+          const wn = el("div", "whats-new-body");
+          const wh = el("div", "whats-new-hdr");
+          wh.append(el("span", "whats-new-title", "What's new in 0.2"), el("span", "whats-new-diff-pill", "vs v0.1"));
+          wn.append(wh);
+          const item = el("div", "whats-new-item");
+          item.append(
+            el("div", "whats-new-item-title", "Built-in model mapping (proposed)"),
+            el("div", "whats-new-item-detail", "Redirect Antigravity built-in models and /teamwork sub-agents to your configured providers.")
+          );
+          wn.append(item);
+          vPop.append(wn);
+          appRoot.append(vPop);
+        }
+
+        // Zone 2: Scrollable Body
+        const pane = el("main", "pane-scroll");
+        const wrap = el("div", "content-wrap");
+
+        const bannerSlot = el("div", "banner-slot");
+        if (!d.proxyEnabled) {
+          const b = el("div", "banner warn");
+          const ic = el("span", "ic"); ic.append(createIcon("warn"));
+          const txt = el("div", "txt");
+          txt.append(
+            el("b", null, "Local proxy is disabled"),
+            el("span", "sub", "Your enabled models and built-in routes won't apply. Re-enable the proxy, then quit (\u2318Q) and reopen Antigravity.")
+          );
+          const act = el("div", "b-act");
+          const row = el("div", "b-act-row");
+          const eb = el("button", "btn btn-primary btn-sm", "Re-enable proxy");
+          eb.type = "button";
+          eb.addEventListener("click", () => {
+            d.proxyEnabled = true;
+            d.hybridActive = true;
+            render();
+          });
+          row.append(eb);
+          act.append(row);
+          b.append(ic, txt, act);
+          bannerSlot.append(b);
+        } else if (!d.hybridActive) {
+          const b = el("aside", "banner warn");
+          const ic = el("span", "ic"); ic.append(createIcon("warn"));
+          const txt = el("div", "txt");
+          txt.append(
+            el("b", null, "Quit (\u2318Q) and reopen Antigravity"),
+            el("span", "sub", "The local proxy is enabled. Quit (\u2318Q) and reopen Antigravity to route built-in and custom models.")
+          );
+          b.append(ic, txt);
+          bannerSlot.append(b);
+        } else if (uiState.catalogBannerVisible) {
+          const b = el("div", "banner info banner-dismissible");
+          const ic = el("span", "ic"); ic.append(createIcon("info"));
+          const txt = el("div", "txt");
+          txt.append(
+            el("b", null, "Model list updated"),
+            el("span", "sub", "Quit (\u2318Q) & reopen Antigravity, or wait ~20m for the model list to update.")
+          );
+          const dis = el("button", "banner-dismiss");
+          dis.type = "button";
+          dis.setAttribute("aria-label", "Dismiss");
+          dis.append(createIcon("close"));
+          dis.addEventListener("click", () => { uiState.catalogBannerVisible = false; render(); });
+          b.append(ic, txt, dis);
+          bannerSlot.append(b);
+        }
+        wrap.append(bannerSlot);
+
+        if (uiState.activeTab === "monitor") {
+          wrap.append(buildMonitorPanel());
+        } else if (uiState.activeTab === "usage") {
+          wrap.append(buildUsagePanel());
+        } else {
+          wrap.append(buildSettingsPanel());
+        }
+
+        pane.append(wrap);
+        appRoot.append(pane);
+
+        // Zone 3: Pinned Footer (36px)
+        const footer = el("footer", "status-bar");
+        const unhealthy = !d.proxyEnabled || !d.hybridActive;
+        const trig = el("button", unhealthy ? "status-trigger is-warn" : "status-trigger");
+        trig.type = "button";
+        trig.setAttribute("aria-expanded", String(uiState.statusPopOpen));
+        trig.append(
+          el("span", unhealthy ? "sdot warn" : "sdot ok"),
+          el("span", null, !d.proxyEnabled ? "Proxy disabled" : !d.hybridActive ? "Reopen needed" : "Live")
+        );
+        trig.addEventListener("click", () => {
+          uiState.statusPopOpen = !uiState.statusPopOpen;
+          uiState.verPopOpen = false;
+          render();
+        });
+        footer.append(trig, el("span", "footer-ram mono num", "24 MB RAM"));
+        appRoot.append(footer);
+
+        if (uiState.statusPopOpen) {
+          const sp = el("div", "footer-popover");
+          const ph = el("div", "pop-hdr");
+          ph.append(el("span", null, "Companion"), el("span", unhealthy ? "tag tag-warn" : "tag tag-ok", unhealthy ? "Attention" : "Live"));
+          const kv = el("div", "kv-list");
+          for (const [k, v, cls] of [
+            ["Address", "127.0.0.1:24141", "mono num"],
+            ["Plan", d.planMode === "auto" ? "Personal (Auto)" : d.planMode, ""],
+            ["Version", "v0.2.1-dev.1", "mono num"],
+            ["Memory", "24 MB", "mono num"]
+          ]) {
+            const r = el("div", "kv-row");
+            r.append(el("span", "kv-k", k), el("span", cls ? "kv-v " + cls : "kv-v", v));
+            kv.append(r);
+          }
+          if (unhealthy) {
+            const r = el("div", "kv-row");
+            r.append(el("span", "kv-k", "Issue"), el("span", "kv-v warn", !d.proxyEnabled ? "Local proxy is disabled" : "Reopen Antigravity (\u2318Q)"));
+            kv.append(r);
+          }
+          sp.append(ph, kv);
+          appRoot.append(sp);
+        }
+
+        if (uiState.toast) {
+          appRoot.append(el("div", "host-toast", uiState.toast));
+        }
+
+        viewport.append(appRoot);
+        stage.append(viewport);
+        mount.replaceChildren(bar, stage, tooltipEl, quotaPopEl);
+        pane.scrollTop = sameTab ? prevScrollTop : 0;
+        lastRenderedTab = uiState.activeTab;
+      }
+
+      render();
+    })();
+  </script>
+</body>
+</html>
