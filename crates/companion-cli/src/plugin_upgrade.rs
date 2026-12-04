@@ -320,7 +320,13 @@ pub(crate) fn parse_cli_version_output(stdout: &str) -> Option<String> {
     Some(version.to_string())
 }
 
-fn probe_binary_version_with_timeout(candidate: &Path, timeout: Duration) -> Option<String> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ProbeOutcome {
+    Resolved(Option<String>),
+    TimedOut,
+}
+
+fn probe_binary_version_with_timeout(candidate: &Path, timeout: Duration) -> ProbeOutcome {
     let mut cmd = Command::new(candidate);
     let working_dir = candidate
         .parent()
@@ -352,7 +358,9 @@ fn probe_binary_version_with_timeout(candidate: &Path, timeout: Duration) -> Opt
             .env_remove(TEST_PLUGIN_POLL_MS_ENV);
     }
 
-    let mut child = cmd.spawn().ok()?;
+    let Ok(mut child) = cmd.spawn() else {
+        return ProbeOutcome::Resolved(None);
+    };
     let mut stdout_pipe = child.stdout.take();
     let deadline = Instant::now() + timeout;
     let status = loop {
@@ -362,28 +370,30 @@ fn probe_binary_version_with_timeout(candidate: &Path, timeout: Duration) -> Opt
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return None;
+                    return ProbeOutcome::TimedOut;
                 }
                 std::thread::sleep(VERSION_PROBE_POLL_STEP);
             }
             Err(_) => {
                 let _ = child.kill();
                 let _ = child.wait();
-                return None;
+                return ProbeOutcome::Resolved(None);
             }
         }
     };
 
     if !status.success() {
-        return None;
+        return ProbeOutcome::Resolved(None);
     }
 
     let mut buf = Vec::new();
     if let Some(pipe) = stdout_pipe.as_mut() {
         let _ = pipe.take(MAX_VERSION_STDOUT_BYTES).read_to_end(&mut buf);
     }
-    let stdout_str = String::from_utf8(buf).ok()?;
-    parse_cli_version_output(&stdout_str)
+    let Ok(stdout_str) = String::from_utf8(buf) else {
+        return ProbeOutcome::Resolved(None);
+    };
+    ProbeOutcome::Resolved(parse_cli_version_output(&stdout_str))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -423,6 +433,20 @@ impl BinaryVersionProbeCache {
         target_version: &str,
         timeout: Duration,
     ) -> Option<PathBuf> {
+        self.find_matching_binary_with_prober(candidates, target_version, |candidate| {
+            probe_binary_version_with_timeout(candidate, timeout)
+        })
+    }
+
+    fn find_matching_binary_with_prober<F>(
+        &mut self,
+        candidates: &[PathBuf],
+        target_version: &str,
+        mut prober: F,
+    ) -> Option<PathBuf>
+    where
+        F: FnMut(&Path) -> ProbeOutcome,
+    {
         for candidate in candidates {
             if !is_executable_regular_file(candidate) {
                 self.entries.remove(candidate);
@@ -449,7 +473,13 @@ impl BinaryVersionProbeCache {
             {
                 self.probe_invocations += 1;
             }
-            let detected_version = probe_binary_version_with_timeout(candidate, timeout);
+            let detected_version = match prober(candidate) {
+                ProbeOutcome::Resolved(version) => version,
+                ProbeOutcome::TimedOut => {
+                    self.entries.remove(candidate);
+                    continue;
+                }
+            };
             if self.entries.len() >= MAX_PROBE_CACHE_ENTRIES
                 && !self.entries.contains_key(candidate)
             {
@@ -934,5 +964,85 @@ mod tests {
             Some(fake_bin_01)
         );
         assert_eq!(cache.probe_invocations, 5);
+    }
+
+    #[test]
+    fn probe_cache_does_not_cache_timeouts_but_caches_resolved_none_and_matches() {
+        let temp = TempDir::new().expect("tempdir");
+        let timed_out_then_ok = temp.path().join("agy-companion-slow");
+        let broken_bin = temp.path().join("agy-companion-broken");
+        fs::write(&timed_out_then_ok, b"binary-1").expect("write slow");
+        fs::write(&broken_bin, b"binary-2").expect("write broken");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&timed_out_then_ok, fs::Permissions::from_mode(0o755))
+                .expect("chmod slow");
+            fs::set_permissions(&broken_bin, fs::Permissions::from_mode(0o755))
+                .expect("chmod broken");
+        }
+
+        let mut cache = BinaryVersionProbeCache::new();
+
+        // 1. Timeout on first attempt is NOT cached; subsequent poll re-probes and matches.
+        let mut slow_calls = 0usize;
+        let slow_candidates = vec![timed_out_then_ok.clone()];
+        let first = cache.find_matching_binary_with_prober(&slow_candidates, "0.2.1", |_| {
+            slow_calls += 1;
+            ProbeOutcome::TimedOut
+        });
+        assert_eq!(first, None);
+        assert_eq!(slow_calls, 1);
+
+        // Unchanged (len, mtime): must re-probe instead of returning cached None.
+        let second = cache.find_matching_binary_with_prober(&slow_candidates, "0.2.1", |_| {
+            slow_calls += 1;
+            ProbeOutcome::Resolved(Some("0.2.1".to_string()))
+        });
+        assert_eq!(second, Some(timed_out_then_ok.clone()));
+        assert_eq!(slow_calls, 2);
+
+        // Unchanged (len, mtime) after Resolved(Some("0.2.1")): cache hit (still 2 calls).
+        let third = cache.find_matching_binary_with_prober(&slow_candidates, "0.2.1", |_| {
+            slow_calls += 1;
+            ProbeOutcome::TimedOut
+        });
+        assert_eq!(third, Some(timed_out_then_ok.clone()));
+        assert_eq!(slow_calls, 2);
+
+        // 2. Mutating binary then hitting TimedOut evicts stale cache entry without caching TimedOut.
+        fs::write(&timed_out_then_ok, b"binary-1-mutated").expect("rewrite slow");
+        let fourth = cache.find_matching_binary_with_prober(&slow_candidates, "0.2.2", |_| {
+            slow_calls += 1;
+            ProbeOutcome::TimedOut
+        });
+        assert_eq!(fourth, None);
+        assert_eq!(slow_calls, 3);
+        let fifth = cache.find_matching_binary_with_prober(&slow_candidates, "0.2.2", |_| {
+            slow_calls += 1;
+            ProbeOutcome::Resolved(Some("0.2.2".to_string()))
+        });
+        assert_eq!(fifth, Some(timed_out_then_ok));
+        assert_eq!(slow_calls, 4);
+
+        // 3. Resolved(None) IS cached for unchanged (len, mtime).
+        let mut broken_calls = 0usize;
+        let broken_candidates = vec![broken_bin];
+        assert_eq!(
+            cache.find_matching_binary_with_prober(&broken_candidates, "0.2.2", |_| {
+                broken_calls += 1;
+                ProbeOutcome::Resolved(None)
+            }),
+            None
+        );
+        assert_eq!(broken_calls, 1);
+        assert_eq!(
+            cache.find_matching_binary_with_prober(&broken_candidates, "0.2.2", |_| {
+                broken_calls += 1;
+                ProbeOutcome::Resolved(Some("0.2.2".to_string()))
+            }),
+            None
+        );
+        assert_eq!(broken_calls, 1);
     }
 }

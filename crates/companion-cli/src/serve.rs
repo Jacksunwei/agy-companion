@@ -13,7 +13,8 @@ use companion_proxy::{ProxyError, ProxyState, ProxyStateOptions};
 use crate::daemon::{
     DEFAULT_IDLE_SHUTDOWN_SECS, DetachedDaemonOptions, MAX_PROXY_LOG_BYTES, PROXY_LOG_FILENAME,
     PROXY_LOG_ROTATED_FILENAME, PROXY_PID_FILENAME, PendingPortStartupLock, PortStartupLockAttempt,
-    PortStartupLockGuard, ProxyPidInfo, RotatingFileWriter, ServeLogTarget, read_proxy_pid,
+    PortStartupLockGuard, ProxyPidGuard, ProxyPidInfo, RotatingFileWriter,
+    STARTUP_LOCK_POLL_INTERVAL, STARTUP_LOCK_TIMEOUT, ServeLogTarget, read_proxy_pid,
     reject_non_regular_target, resolve_runtime_data_dir,
     spawn_detached_proxy_daemon_with_exe_configured, write_proxy_pid,
 };
@@ -29,11 +30,12 @@ mod codex_quota;
 
 pub const ADOPT_RUNNING_POLL_INTERVAL: Duration = Duration::from_millis(500);
 pub const WATCH_PID_POLL_INTERVAL: Duration = Duration::from_millis(500);
-const STARTUP_LOCK_POLL_INTERVAL: Duration = Duration::from_millis(10);
-const STARTUP_LOCK_TIMEOUT: Duration = Duration::from_secs(6);
 const REPLACE_STALE_BIND_POLL_INTERVAL: Duration = Duration::from_millis(10);
 const REPLACE_STALE_BIND_TIMEOUT: Duration = Duration::from_secs(3);
 const REPLACE_STALE_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
+const REPLACE_STALE_HEALTH_RETRY_TIMEOUT: Duration = Duration::from_millis(1_500);
+const REPLACE_STALE_HEALTH_PER_PROBE_TIMEOUT: Duration = Duration::from_millis(750);
+const REPLACE_STALE_HEALTH_RETRY_INTERVAL: Duration = Duration::from_millis(25);
 const ADOPT_REPLACE_COOLDOWN: Duration = Duration::from_secs(10);
 const ADOPT_RECOVERY_INITIAL_BACKOFF: Duration = Duration::from_secs(2);
 const ADOPT_RECOVERY_MAX_BACKOFF: Duration = Duration::from_secs(30);
@@ -520,6 +522,102 @@ where
     }
 }
 
+enum ReplaceStaleHealthProbe {
+    Companion(companion_core::HealthResponse),
+    NotCompanion,
+    Shutdown,
+}
+
+async fn probe_stale_companion_health<F>(
+    probe: &LoopbackProxyClient,
+    listen_port: u16,
+    signal_shutdown_fut: &mut F,
+    total_timeout: Duration,
+    per_probe_timeout: Duration,
+    retry_interval: Duration,
+) -> ReplaceStaleHealthProbe
+where
+    F: std::future::Future<Output = ()> + Unpin,
+{
+    let deadline = Instant::now() + total_timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return ReplaceStaleHealthProbe::NotCompanion;
+        }
+        let attempt_timeout = remaining
+            .min(per_probe_timeout)
+            .max(Duration::from_millis(1));
+        match probe.probe_health(listen_port, Some(attempt_timeout)).await {
+            Ok(health) => {
+                if health.status == "ok" && health.protocol_version > 0 {
+                    return ReplaceStaleHealthProbe::Companion(health);
+                }
+                return ReplaceStaleHealthProbe::NotCompanion;
+            }
+            Err(
+                companion_providers::ProbeError::Timeout { .. }
+                | companion_providers::ProbeError::Connect { .. },
+            ) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    return ReplaceStaleHealthProbe::NotCompanion;
+                }
+                tokio::select! {
+                    _ = &mut *signal_shutdown_fut => {
+                        return ReplaceStaleHealthProbe::Shutdown;
+                    }
+                    _ = tokio::time::sleep(retry_interval.min(remaining)) => {}
+                }
+            }
+            Err(
+                companion_providers::ProbeError::UnexpectedStatus { .. }
+                | companion_providers::ProbeError::Redirect { .. }
+                | companion_providers::ProbeError::InvalidJson { .. }
+                | companion_providers::ProbeError::BodyTooLarge { .. }
+                | companion_providers::ProbeError::Transport { .. }
+                | companion_providers::ProbeError::ClientBuild,
+            ) => {
+                return ReplaceStaleHealthProbe::NotCompanion;
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_serve_proxy_state(
+    config: companion_core::Config,
+    usage_sink: Arc<dyn UsageSink>,
+    config_path: PathBuf,
+    auth_store: Arc<dyn AuthStore>,
+    proxy_role: &str,
+    upstream_catalog: Arc<companion_core::UpstreamModelCatalog>,
+    quota_tx: tokio::sync::mpsc::Sender<companion_core::CodexRateLimitObservation>,
+    codex_auth: Arc<CodexAuthManager>,
+    #[cfg(debug_assertions)] health_version_override: Option<String>,
+) -> Result<ProxyState, CliError> {
+    #[allow(unused_mut)]
+    let mut state_opts = ProxyStateOptions {
+        config_path: Some(config_path),
+        auth_store: Some(auth_store),
+        role: Some(proxy_role.to_string()),
+        upstream_catalog: Some(upstream_catalog),
+        codex_quota_publisher: Some(CodexQuotaPublisher::new(quota_tx)),
+        ..Default::default()
+    };
+    #[cfg(debug_assertions)]
+    {
+        state_opts.health_version_override = health_version_override;
+    }
+    ProxyState::from_config_with_codex_auth(
+        config,
+        usage_sink,
+        state_opts,
+        codex_auth as Arc<dyn CodexAuth>,
+    )
+    .map_err(CliError::from)
+}
+
 #[derive(Default)]
 pub struct ServeOptions {
     pub port_override: Option<u16>,
@@ -832,28 +930,29 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
     let proxy_role = resolve_proxy_role(&options);
     let bind_config = config.clone();
     let (quota_tx, quota_rx) = tokio::sync::mpsc::channel(codex_quota::QUEUE_CAPACITY);
+    let mut pending_quota_tx = Some(quota_tx);
 
-    // Pre-initialize ProxyState before any `--replace-stale` SIGTERM so TLS roots and
-    // HTTP clients are warm before the old daemon drops its listener (~10-20ms handoff).
-    #[allow(unused_mut)]
-    let mut state_opts = ProxyStateOptions {
-        config_path: Some(config_path.clone()),
-        auth_store: Some(Arc::clone(&auth_store)),
-        role: Some(proxy_role.to_string()),
-        upstream_catalog: Some(Arc::clone(&upstream_catalog)),
-        codex_quota_publisher: Some(CodexQuotaPublisher::new(quota_tx)),
-        ..Default::default()
+    // Pre-initialize ProxyState only for `--replace-stale` before SIGTERM so TLS roots and
+    // HTTP clients are warm before the old daemon drops its listener (~10-20ms handoff) and
+    // stale stats can transfer pre-bind. Otherwise defer ProxyState until after bind succeeds.
+    let mut prebuilt_state = if options.replace_stale {
+        Some(build_serve_proxy_state(
+            config.clone(),
+            Arc::clone(&usage_sink),
+            config_path.clone(),
+            Arc::clone(&auth_store),
+            proxy_role,
+            Arc::clone(&upstream_catalog),
+            pending_quota_tx
+                .take()
+                .expect("quota_tx must be available for replace_stale prebuild"),
+            Arc::clone(&codex_auth),
+            #[cfg(debug_assertions)]
+            health_version_override.clone(),
+        )?)
+    } else {
+        None
     };
-    #[cfg(debug_assertions)]
-    {
-        state_opts.health_version_override = health_version_override.clone();
-    }
-    let state = ProxyState::from_config_with_codex_auth(
-        config.clone(),
-        Arc::clone(&usage_sink),
-        state_opts,
-        Arc::clone(&codex_auth) as Arc<dyn CodexAuth>,
-    )?;
 
     let probe_client = if options.replace_stale {
         Some(LoopbackProxyClient::with_default_timeouts()?)
@@ -871,6 +970,9 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
     };
     let listen_addr = companion_proxy::loopback_socket_addr(&bind_config)?;
 
+    // Declare `pid_guard` BEFORE `port_startup_lock` so reverse drop order releases
+    // `proxy.<port>.lock` before `ProxyPidGuard::drop` acquires it on unwind/early return.
+    let mut pid_guard: Option<ProxyPidGuard> = None;
     let port_startup_lock = match acquire_port_startup_lock(
         &runtime_data_dir,
         listen_port,
@@ -894,11 +996,19 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
                 let probe = probe_client
                     .as_ref()
                     .expect("replace_stale guarantees LoopbackProxyClient");
-                match probe
-                    .probe_healthy_companion(listen_port, Some(REPLACE_STALE_PROBE_TIMEOUT))
-                    .await
+                match probe_stale_companion_health(
+                    probe,
+                    listen_port,
+                    &mut signal_shutdown_fut,
+                    REPLACE_STALE_HEALTH_RETRY_TIMEOUT,
+                    REPLACE_STALE_HEALTH_PER_PROBE_TIMEOUT,
+                    REPLACE_STALE_HEALTH_RETRY_INTERVAL,
+                )
+                .await
                 {
-                    Some(health) if health.version == expected_version => {
+                    ReplaceStaleHealthProbe::Companion(health)
+                        if health.version == expected_version =>
+                    {
                         tracing::info!(
                             addr = %addr,
                             version = %health.version,
@@ -906,13 +1016,14 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
                         );
                         return Ok(());
                     }
-                    Some(stale_health) => {
+                    ReplaceStaleHealthProbe::Companion(stale_health) => {
                         if let Ok(stale_stats) = probe
                             .probe_stats(listen_port, Some(REPLACE_STALE_PROBE_TIMEOUT))
                             .await
                             && let Some(ts) = stale_stats.cloudcode.last_catalog_refresh_at_ms
+                            && let Some(ref prebuilt) = prebuilt_state
                         {
-                            state.stats().record_catalog_refresh(
+                            prebuilt.stats().record_catalog_refresh(
                                 ts,
                                 stale_stats
                                     .cloudcode
@@ -1021,12 +1132,15 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
                             }
                         }
                     }
-                    None => {
+                    ReplaceStaleHealthProbe::NotCompanion => {
                         tracing::warn!(
                             addr = %addr,
                             "refusing --replace-stale signal: port occupant did not answer companion /health"
                         );
                         return Err(CliError::Proxy(ProxyError::Bind { addr, source }));
+                    }
+                    ReplaceStaleHealthProbe::Shutdown => {
+                        return Ok(());
                     }
                 }
             }
@@ -1035,6 +1149,23 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
     };
 
     let bound_addr = listener.local_addr().map_err(ProxyError::Serve)?;
+    let state = match prebuilt_state.take() {
+        Some(state) => state,
+        None => build_serve_proxy_state(
+            config,
+            usage_sink,
+            config_path,
+            auth_store,
+            proxy_role,
+            upstream_catalog,
+            pending_quota_tx
+                .take()
+                .expect("quota_tx must be available for post-bind ProxyState"),
+            codex_auth,
+            #[cfg(debug_assertions)]
+            health_version_override,
+        )?,
+    };
     let log_writer = RotatingFileWriter::open(
         runtime_data_dir.join(PROXY_LOG_FILENAME),
         MAX_PROXY_LOG_BYTES,
@@ -1043,13 +1174,13 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
         .log_target
         .as_ref()
         .map(|target| target.attach(log_writer));
-    let pid_guard = write_proxy_pid(
+    pid_guard.replace(write_proxy_pid(
         &runtime_data_dir.join(PROXY_PID_FILENAME),
         &ProxyPidInfo::for_current_process_with_version(
             bound_addr.port(),
             expected_version.clone(),
         ),
-    )?;
+    )?);
 
     tracing::info!(
         addr = %bound_addr,
@@ -1381,5 +1512,159 @@ mod tests {
             CliError::Proxy(ProxyError::Bind { addr: err_addr, source })
                 if err_addr == addr && source.kind() == ErrorKind::TimedOut
         ));
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn probe_stale_companion_health_retries_only_transient_timeout_or_connect() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use axum::http::StatusCode;
+        use axum::response::IntoResponse;
+        use axum::routing::get;
+
+        // 1. Slow first /health (Timeout) followed by healthy stale response -> retries and succeeds.
+        let hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&hits);
+        let retry_router = axum::Router::new().route(
+            "/health",
+            get(move || {
+                let n = hits_clone.fetch_add(1, Ordering::SeqCst) + 1;
+                async move {
+                    if n == 1 {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                    }
+                    axum::Json(companion_core::HealthResponse::ok("0.0.1-stale"))
+                }
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind retry server");
+        let port = listener.local_addr().expect("addr").port();
+        let handle = tokio::spawn(async move {
+            let _ = axum::serve(listener, retry_router).await;
+        });
+        tokio::task::yield_now().await;
+
+        let probe = LoopbackProxyClient::with_default_timeouts().expect("probe");
+        let mut shutdown_fut = Box::pin(std::future::pending::<()>());
+        let outcome = probe_stale_companion_health(
+            &probe,
+            port,
+            &mut shutdown_fut,
+            Duration::from_millis(1_200),
+            Duration::from_millis(80),
+            Duration::from_millis(15),
+        )
+        .await;
+        handle.abort();
+
+        match outcome {
+            ReplaceStaleHealthProbe::Companion(health) => {
+                assert_eq!(health.version, "0.0.1-stale");
+            }
+            ReplaceStaleHealthProbe::NotCompanion => panic!("expected Companion after retry"),
+            ReplaceStaleHealthProbe::Shutdown => panic!("unexpected Shutdown"),
+        }
+        assert!(
+            hits.load(Ordering::SeqCst) >= 2,
+            "expected at least 2 probes after transient timeout"
+        );
+
+        // 2. Non-transient responses fail closed immediately (single probe, no retry loop).
+        for case in ["404", "302", "invalid_json", "degraded", "proto_zero"] {
+            let case_hits = Arc::new(AtomicUsize::new(0));
+            let case_hits_clone = Arc::clone(&case_hits);
+            let router = axum::Router::new().route(
+                "/health",
+                get(move || {
+                    case_hits_clone.fetch_add(1, Ordering::SeqCst);
+                    async move {
+                        match case {
+                            "404" => StatusCode::NOT_FOUND.into_response(),
+                            "302" => (
+                                StatusCode::FOUND,
+                                [(axum::http::header::LOCATION, "http://127.0.0.1/other")],
+                            )
+                                .into_response(),
+                            "invalid_json" => (StatusCode::OK, "not-json").into_response(),
+                            "degraded" => {
+                                let mut h = companion_core::HealthResponse::ok("0.0.1-stale");
+                                h.status = "degraded".to_string();
+                                axum::Json(h).into_response()
+                            }
+                            "proto_zero" => {
+                                let mut h = companion_core::HealthResponse::ok("0.0.1-stale");
+                                h.protocol_version = 0;
+                                axum::Json(h).into_response()
+                            }
+                            _ => unreachable!(),
+                        }
+                    }
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+                .await
+                .expect("bind fail-closed server");
+            let port = listener.local_addr().expect("addr").port();
+            let handle = tokio::spawn(async move {
+                let _ = axum::serve(listener, router).await;
+            });
+            tokio::task::yield_now().await;
+
+            let started = Instant::now();
+            let outcome = probe_stale_companion_health(
+                &probe,
+                port,
+                &mut shutdown_fut,
+                Duration::from_millis(1_500),
+                Duration::from_millis(750),
+                Duration::from_millis(25),
+            )
+            .await;
+            handle.abort();
+
+            assert!(
+                matches!(outcome, ReplaceStaleHealthProbe::NotCompanion),
+                "case {case} must fail closed as NotCompanion"
+            );
+            assert_eq!(
+                case_hits.load(Ordering::SeqCst),
+                1,
+                "case {case} must not retry after non-transient response"
+            );
+            assert!(
+                started.elapsed() < Duration::from_millis(200),
+                "case {case} took {:?}, expected immediate fail-closed",
+                started.elapsed()
+            );
+        }
+
+        // 3. Connect error retries and exits promptly on shutdown signal.
+        let closed_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind closed");
+        let closed_port = closed_listener.local_addr().expect("addr").port();
+        drop(closed_listener);
+
+        let (tx, rx) = tokio::sync::oneshot::channel::<()>();
+        let mut cancel_fut = Box::pin(async move {
+            let _ = rx.await;
+        });
+        let trigger = tokio::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            let _ = tx.send(());
+        });
+        let outcome = probe_stale_companion_health(
+            &probe,
+            closed_port,
+            &mut cancel_fut,
+            Duration::from_millis(1_500),
+            Duration::from_millis(750),
+            Duration::from_millis(50),
+        )
+        .await;
+        let _ = trigger.await;
+        assert!(matches!(outcome, ReplaceStaleHealthProbe::Shutdown));
     }
 }
