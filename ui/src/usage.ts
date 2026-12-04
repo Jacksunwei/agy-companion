@@ -237,10 +237,11 @@ export function buildUsageView(
 
   if (!summary || summary.totals.requests <= 0) {
     const emptyCard = el("section", "card empty-card");
+    const displayRange = summary?.range ?? state.usageRange;
     const rangeDesc =
-      state.usageRange === "1d"
+      displayRange === "1d"
         ? "today"
-        : state.usageRange === "7d"
+        : displayRange === "7d"
           ? "in the last 7 days"
           : "in the last 30 days";
     emptyCard.append(

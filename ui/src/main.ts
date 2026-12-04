@@ -16,17 +16,23 @@ import { createSettingsView } from "./settings.ts";
 import {
   FEEDBACK_AUTO_DISMISS_MS,
   UNHEALTHY_BACKOFF_MS,
+  USAGE_REFRESH_DIM_DELAY_MS,
   chooseInitialTab,
   createAutoDismissTimer,
   createCatalogRefreshReminder,
   detectTimerDriftWake,
+  getValidCachedUsage,
+  invalidateUsageCacheEntries,
   needsSettingsAttention,
   nextPollDelayMs,
   nextSidecarFailureState,
   nextTabForKey,
   reconcileCatalogRefreshReminder,
   shouldApplyRefresh,
+  shouldInvalidateUsageOnSnapshot,
   toggleEnabledModel,
+  usageTotalsEqual,
+  utcDateKey,
 } from "./state.ts";
 import "./style.css";
 import {
@@ -48,6 +54,7 @@ import {
   type SaveSettingsArgs,
   type SettingsSnapshot,
   type UpdateStatusSnapshot,
+  type UsageCache,
   type UsageGroup,
   type UsageRange,
   type UsageUnit,
@@ -151,6 +158,10 @@ async function main(): Promise<void> {
   let lastUsageSig: string | null = null;
   let checkingUpdate = false;
   let optimisticUpdate: UpdateStatusSnapshot | null = null;
+  const usageCache: UsageCache = {};
+  let usageInvalidatedBeforeEpoch = 0;
+  const usageRangeEpochs: Record<UsageRange, number> = { "1d": 0, "7d": 0, "30d": 0 };
+  const usageRefreshDimTimer = createAutoDismissTimer();
 
   function setKeyFeedback(feedback: InlineFeedback | null, autoDismissMs?: number): void {
     keyFeedbackTimer.cancel();
@@ -296,6 +307,22 @@ async function main(): Promise<void> {
   usagePanel.id = "panel-usage";
   usagePanel.setAttribute("role", "tabpanel");
   usagePanel.setAttribute("aria-labelledby", "tab-usage");
+
+  function clearUsageRefreshDim(): void {
+    usageRefreshDimTimer.cancel();
+    usagePanel.classList.remove("is-refreshing");
+    usagePanel.removeAttribute("aria-busy");
+  }
+
+  function invalidateUsageCache(keepRange?: UsageRange, maxBlockedEpoch?: number): void {
+    const threshold = maxBlockedEpoch ?? state.usageEpoch;
+    usageInvalidatedBeforeEpoch = Math.max(usageInvalidatedBeforeEpoch, threshold);
+    const siblingBeforeEpoch =
+      keepRange !== undefined && maxBlockedEpoch !== undefined
+        ? maxBlockedEpoch + 1
+        : undefined;
+    invalidateUsageCacheEntries(usageCache, keepRange, siblingBeforeEpoch);
+  }
 
   root.replaceChildren(hdr, scroll);
 
@@ -591,12 +618,26 @@ async function main(): Promise<void> {
         usagePanel.replaceChildren(
           buildUsageView(state, {
             onSelectRange: (range: UsageRange) => {
-              if (state.usageRange !== range) {
-                state.usageRange = range;
-                state.usageSummary = null;
-                renderActiveTab();
-                void loadUsage(range, false);
+              const retryActiveError =
+                state.usageRange === range && state.usageError !== null && !state.usageLoading;
+              if (state.usageRange === range && !retryActiveError) {
+                return;
               }
+              const cached = retryActiveError
+                ? null
+                : getValidCachedUsage(usageCache, range, Date.now());
+              if (cached) {
+                clearUsageRefreshDim();
+                state.usageRange = range;
+                state.usageSummary = cached.summary;
+                state.usageLoading = false;
+                state.usageError = null;
+                renderActiveTab();
+                void loadUsage(range, true);
+                return;
+              }
+              state.usageRange = range;
+              void loadUsage(range, false);
             },
             onSelectUnit: (unit: UsageUnit) => {
               state.usageUnit = unit;
@@ -636,20 +677,36 @@ async function main(): Promise<void> {
     if (state.activeTab !== tab) {
       if (state.activeTab === "monitor") {
         monitorCtrl.clearPending();
+      } else if (state.activeTab === "usage") {
+        clearUsageRefreshDim();
       }
       tooltip.hideNow();
       hideQuotaPopover();
       state.activeTab = tab;
       scroll.scrollTop = 0;
     }
+    if (tab === "usage") {
+      const cached = getValidCachedUsage(usageCache, state.usageRange, Date.now());
+      if (cached) {
+        clearUsageRefreshDim();
+        state.usageSummary = cached.summary;
+        state.usageLoading = false;
+        state.usageError = null;
+      }
+    }
     renderAll();
     if (tab === "usage" && state.connected && !state.standalone) {
-      void loadUsage(state.usageRange, state.usageSummary !== null);
+      const silent =
+        state.usageSummary !== null && state.usageSummary.range === state.usageRange;
+      void loadUsage(state.usageRange, silent);
     }
   }
 
   function applySnapshot(snap: SettingsSnapshot): void {
     const prevSnap = state.snapshot;
+    if (shouldInvalidateUsageOnSnapshot(prevSnap, snap)) {
+      invalidateUsageCache();
+    }
     const wasCodexAuthed = prevSnap?.config.providers.codex.authenticated === true;
     const wasCodexPending =
       prevSnap?.codex_login_pending === true || state.codexAuthorizeUrl !== null;
@@ -724,6 +781,7 @@ async function main(): Promise<void> {
     state.sidecarFailStreak = next.failStreak;
     if (state.sidecarStatus === "session_expired") {
       clearPollTimer();
+      clearUsageRefreshDim();
       upgradePoller.destroy();
     }
   }
@@ -884,7 +942,7 @@ async function main(): Promise<void> {
     if (outcome.ok) {
       recordSidecarSuccess();
       applySnapshot(outcome.data);
-      if (state.activeTab === "usage") {
+      if (state.activeTab === "usage" && !state.usageLoading) {
         void loadUsage(state.usageRange, true);
       }
     } else {
@@ -902,27 +960,69 @@ async function main(): Promise<void> {
   }
 
   async function loadUsage(range: UsageRange, silent: boolean): Promise<void> {
-    if (!state.connected || state.standalone) return;
+    if (!state.connected || state.standalone || destroyed) return;
     state.usageEpoch += 1;
     const epoch = state.usageEpoch;
+    usageRangeEpochs[range] += 1;
+    const rangeEpoch = usageRangeEpochs[range];
+    const startedAtMs = Date.now();
 
     if (!silent) {
+      clearUsageRefreshDim();
       state.usageLoading = true;
       state.usageError = null;
       if (state.activeTab === "usage") {
         renderActiveTab();
       }
+      if (state.usageSummary !== null && state.activeTab === "usage") {
+        usageRefreshDimTimer.schedule(USAGE_REFRESH_DIM_DELAY_MS, () => {
+          if (
+            !destroyed &&
+            state.sidecarStatus !== "session_expired" &&
+            state.usageEpoch === epoch &&
+            state.usageLoading &&
+            state.activeTab === "usage"
+          ) {
+            usagePanel.classList.add("is-refreshing");
+            usagePanel.setAttribute("aria-busy", "true");
+          }
+        });
+      }
     }
 
     const outcome = await callTool("get_usage", { range }, parseUsageSummary);
+    if (destroyed) return;
+
+    if (
+      outcome.ok &&
+      state.sidecarStatus !== "session_expired" &&
+      epoch > usageInvalidatedBeforeEpoch &&
+      rangeEpoch === usageRangeEpochs[range]
+    ) {
+      const prevCached = usageCache[range];
+      if (prevCached && !usageTotalsEqual(prevCached.summary.totals, outcome.data.totals)) {
+        invalidateUsageCache(range, epoch - 1);
+      }
+      usageCache[range] = {
+        summary: outcome.data,
+        fetchedAtMs: startedAtMs,
+        utcDate: utcDateKey(startedAtMs),
+        epoch,
+      };
+    }
+
     if (state.usageEpoch !== epoch) {
       return;
     }
 
+    clearUsageRefreshDim();
     state.usageLoading = false;
     if (outcome.ok) {
       state.usageSummary = outcome.data;
       state.usageError = null;
+    } else if (state.usageSummary !== null && state.usageSummary.range !== range) {
+      state.usageSummary = null;
+      state.usageError = outcome.error;
     } else if (!silent || !state.usageSummary) {
       state.usageError = outcome.error;
     }
@@ -1814,6 +1914,7 @@ async function main(): Promise<void> {
 
   window.addEventListener("pagehide", (event: PageTransitionEvent) => {
     clearPollTimer();
+    clearUsageRefreshDim();
     if (event.persisted) {
       return;
     }
@@ -1880,6 +1981,7 @@ async function main(): Promise<void> {
         themeCtrl.applyHostTheme(theme);
       }
     } else if (msg.type === "companion-refresh") {
+      invalidateUsageCache();
       void refreshSettings(false);
     }
   });
