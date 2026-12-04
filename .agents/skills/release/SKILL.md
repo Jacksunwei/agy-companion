@@ -27,7 +27,7 @@ All four synced manifests (`Cargo.toml`, `plugin/plugin.json`, `packages/npm/agy
 
 Key invariants:
 - **PEP 440 wheel normalization:** `packages/python/pyproject.toml` keeps exact 4-way SemVer parity (e.g., `"0.2.0-dev.0"`). `maturin` normalizes `-dev.N` to PEP 440 `.devN` inside built wheel filenames, `METADATA`, and `.data/scripts/` paths (`agy_companion-0.2.0.dev0.data/scripts/agy-companion`), while the compiled Rust binary prints `agy-companion 0.2.0-dev.0`. `scripts/package_release_asset.py` uses `versioning.to_pep440()` for wheel extraction and raw SemVer for `--version` smoke tests and archive names.
-- **Fail-closed live publish guard:** `.github/workflows/release.yml` allows `X.Y.Z-dev.N` on `dry_run: true` runs from `main`, and **strictly refuses** live publishing (`publish == true`) for any `-dev.N` version (enforced both in `scripts/package_release_asset.py resolve-release` and via job-level `!contains(needs.verify.outputs.version, '-')` guards on `github-release`, `publish-npm`, and `publish-pypi`).
+- **Fail-closed live publish guard:** `.github/workflows/release.yml` allows `X.Y.Z-dev.N` on `dry_run: true` runs from `main`, and **strictly refuses** live publishing (`publish == true`) for any `-dev.N` version (enforced both in `scripts/package_release_asset.py resolve-release` and via job-level `success() && !contains(needs.verify.outputs.version, '-')` guards on `github-release`, `publish-npm-platform`, `publish-npm-meta`, and `publish-pypi`).
 - **Fail-closed `whats_new.json` guard:** `scripts/check.py` (`[repo 6/7]`) validates `ui/src/whats_new.json` schema on every run and **fails closed** on final `X.Y.Z` releases if `MAJOR.MINOR` is missing (while allowing `-dev.N` builds to omit an in-progress minor).
 - **Authorization boundary:** Regular PRs to `main` and `dry_run=true` workflow dispatches are covered by repo standing authorization (`.agents/rules/workflow.md`). **Pushing a live `v*` tag or publishing live to GitHub Releases, npm, and PyPI requires explicit human authorization.**
 
@@ -43,7 +43,7 @@ gh run watch <run_id>
 
 Expected positive signal:
 - `verify`, all 5 `build` matrix jobs (`darwin-arm64`, `darwin-x64`, `linux-x64`, `linux-arm64`, `win32-x64`), and `package-verify` (`checksums.txt`, `run-companion.sh` extraction, win32 zip verification, `npm pack` + offline install smoke, `twine check --strict` + venv wheel smoke) succeed.
-- All 3 publish jobs (`github-release`, `publish-npm`, `publish-pypi`) are **skipped**.
+- All 4 publish jobs (`github-release`, `publish-npm-platform`, `publish-npm-meta`, `publish-pypi`) are **skipped**.
 
 ## 3. Release-Prep PR Checklist
 
@@ -119,7 +119,8 @@ gh run watch <run_id>
 
 Idempotent failure recovery:
 - `github-release` checks `gh release view` and uses `--clobber` if the release already exists.
-- `publish-npm` checks `npm view "${pkg_name}@${VERSION}" version` and skips packages already published at that version.
+- `publish-npm-platform` (`fail-fast: false`, 5-target matrix) and `publish-npm-meta` (both via `scripts/npm_publish.py`) check `npm view "${pkg_name}@${VERSION}" version --prefer-online` and skip packages already published at that version, so `gh run rerun <run_id> --failed` only reruns failed platform job(s) and `publish-npm-meta`.
+- `publish-npm-meta` starts only after all 5 `publish-npm-platform` matrix jobs confirm their packages resolve and serve tarballs, re-verifies all 5 `@agy-companion/*` packages with a belt-and-braces `platform_ready` gate and monotonic SemVer guard, and then publishes `agy-companion` directly to default `latest` (and verifies its tarball serves). **Note:** npm OIDC Trusted Publishing authorizes `npm publish` only and rejects `npm dist-tag` mutations (`add`/`rm`) with `E401 Unauthorized` — `latest` moves at `npm publish` time and cannot be retracted with OIDC, which is why all 5 platform packages are gated first.
 - `publish-pypi` sets `skip-existing: true`.
 - Recover transient runner or registry failures safely with:
   ```bash

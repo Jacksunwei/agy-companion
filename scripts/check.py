@@ -518,19 +518,20 @@ class CheckRunner:
                 )
                 failed = True
 
-        # 5c. Release packaging helper script existence & executable bit
-        release_helper = self.repo_root / "scripts" / "package_release_asset.py"
-        if not release_helper.is_file():
-            self.fail(
-                f"{tag} Version sync & packaging: missing scripts/package_release_asset.py"
-            )
-            failed = True
-        elif not self.is_executable(release_helper):
-            self.fail(
-                f"{tag} Version sync & packaging: "
-                "scripts/package_release_asset.py is not executable (expected 0755)"
-            )
-            failed = True
+        # 5c. Release packaging & npm publish helper scripts existence & executable bit
+        for rel_script in ("package_release_asset.py", "npm_publish.py"):
+            helper_path = self.repo_root / "scripts" / rel_script
+            if not helper_path.is_file():
+                self.fail(
+                    f"{tag} Version sync & packaging: missing scripts/{rel_script}"
+                )
+                failed = True
+            elif not self.is_executable(helper_path):
+                self.fail(
+                    f"{tag} Version sync & packaging: "
+                    f"scripts/{rel_script} is not executable (expected 0755)"
+                )
+                failed = True
 
         # 5d. Registry-safe README.md links/images (no relative paths that break on PyPI/npmjs.com)
         readme_errors = _validate_readme_absolute_urls(self.repo_root / "README.md")
@@ -945,6 +946,7 @@ class CheckRunner:
             self.repo_root / "scripts" / "test_release_packaging.py",
             self.repo_root / "scripts" / "test_pr_screenshots.py",
             self.repo_root / "scripts" / "test_whats_new.py",
+            self.repo_root / "scripts" / "test_npm_publish.py",
         )
         failed = False
         for test_script in test_scripts:
