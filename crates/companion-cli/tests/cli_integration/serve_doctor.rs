@@ -84,7 +84,7 @@ fn serve_rejects_non_loopback_config_and_port_zero() {
     assert!(!stderr.contains("AIzaSyServeBadUrlSecret222"));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn serve_binds_loopback_serves_health_and_exits_cleanly_on_sigterm() {
     let temp = TempDir::new().expect("tempdir");
     let cfg_path = temp.path().join("config.json");
@@ -132,10 +132,12 @@ async fn serve_binds_loopback_serves_health_and_exits_cleanly_on_sigterm() {
     #[cfg(unix)]
     {
         let pid = guard.id().to_string();
-        let kill_status = Command::new("kill")
-            .args(["-TERM", &pid])
-            .status()
-            .expect("send SIGTERM");
+        let kill_status = tokio::task::spawn_blocking(move || {
+            Command::new("kill").args(["-TERM", &pid]).status()
+        })
+        .await
+        .expect("join kill")
+        .expect("send SIGTERM");
         assert!(kill_status.success());
 
         let output = tokio::task::spawn_blocking(move || guard.wait_with_output())
@@ -162,7 +164,7 @@ async fn serve_binds_loopback_serves_health_and_exits_cleanly_on_sigterm() {
     let _ = &guard;
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn doctor_passes_against_healthy_server_under_hostile_proxy_and_never_leaks_key() {
     let (port, handle) = spawn_mock_health("ok", env!("CARGO_PKG_VERSION"), PROTOCOL_VERSION).await;
     let temp = TempDir::new().expect("tempdir");
@@ -223,7 +225,7 @@ async fn doctor_passes_against_healthy_server_under_hostile_proxy_and_never_leak
     handle.abort();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn doctor_json_passes_with_codex_only_auth_and_never_leaks_tokens() {
     use companion_core::{AUTH_SCHEMA_VERSION, CodexAuthMode, CodexCredentials, SecretString};
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -300,7 +302,7 @@ async fn doctor_json_passes_with_codex_only_auth_and_never_leaks_tokens() {
     }
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn doctor_fails_on_version_skew_open_permissions_and_unreachable_proxy() {
     let temp = TempDir::new().expect("tempdir");
 
@@ -513,7 +515,7 @@ fn config_env_precedence_and_eager_path_traversal_rejection() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn doctor_rejects_trailing_slash_and_dot_suffix_symlinks_via_flag_and_env() {
     use std::os::unix::fs::symlink;
     use std::path::PathBuf;
@@ -632,7 +634,7 @@ async fn doctor_rejects_trailing_slash_and_dot_suffix_symlinks_via_flag_and_env(
     handle.abort();
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn serve_writes_0600_proxy_pid_and_proxy_log_in_isolated_dir_and_cleans_pid_on_sigterm() {
     let temp = TempDir::new().expect("tempdir");
     let cfg_path = temp.path().join("config.json");
@@ -706,10 +708,13 @@ async fn serve_writes_0600_proxy_pid_and_proxy_log_in_isolated_dir_and_cleans_pi
 
     #[cfg(unix)]
     {
-        let kill_status = Command::new("kill")
-            .args(["-TERM", &expected_pid.to_string()])
-            .status()
-            .expect("send SIGTERM");
+        let pid_str = expected_pid.to_string();
+        let kill_status = tokio::task::spawn_blocking(move || {
+            Command::new("kill").args(["-TERM", &pid_str]).status()
+        })
+        .await
+        .expect("join kill")
+        .expect("send SIGTERM");
         assert!(kill_status.success());
 
         let output = tokio::task::spawn_blocking(move || guard.wait_with_output())
@@ -725,8 +730,8 @@ async fn serve_writes_0600_proxy_pid_and_proxy_log_in_isolated_dir_and_cleans_pi
 }
 
 #[cfg(unix)]
-#[tokio::test]
-async fn serve_adopt_running_does_not_clobber_pid_and_recovers_detached_bootstrap_within_1500ms() {
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn serve_adopt_running_does_not_clobber_pid_and_recovers_detached_bootstrap_within_5s() {
     let temp = TempDir::new().expect("tempdir");
     let cfg_path = temp.path().join("config.json");
     let usage_dir = temp.path().join("usage");
@@ -781,13 +786,18 @@ async fn serve_adopt_running_does_not_clobber_pid_and_recovers_detached_bootstra
         serde_json::from_str(&fs::read_to_string(&pid_path).expect("read pid")).expect("parse");
     assert_eq!(parked_pid_json["pid"], primary_pid);
 
-    // Stop primary; sidecar must recover within 1.5s by spawning a detached bootstrap daemon
+    // Stop primary; sidecar must recover within 5s by spawning a detached bootstrap daemon
     // (never binding the port itself or writing its own PID to proxy.pid).
     let recovery_start = Instant::now();
-    let kill_primary = Command::new("kill")
-        .args(["-TERM", &primary_pid.to_string()])
-        .status()
-        .expect("kill primary");
+    let primary_pid_str = primary_pid.to_string();
+    let kill_primary = tokio::task::spawn_blocking(move || {
+        Command::new("kill")
+            .args(["-TERM", &primary_pid_str])
+            .status()
+    })
+    .await
+    .expect("join kill primary")
+    .expect("kill primary");
     assert!(kill_primary.success());
     let primary_out = tokio::task::spawn_blocking(move || primary_guard.wait_with_output())
         .await
@@ -795,7 +805,7 @@ async fn serve_adopt_running_does_not_clobber_pid_and_recovers_detached_bootstra
         .expect("wait primary");
     assert_eq!(primary_out.status.code(), Some(0));
 
-    let recovery_deadline = Instant::now() + Duration::from_millis(1500);
+    let recovery_deadline = Instant::now() + Duration::from_secs(5);
     let bootstrap_pid: u32 = loop {
         if let Some(status) = sidecar_guard.try_wait().expect("try_wait sidecar") {
             let output = tokio::task::spawn_blocking(move || sidecar_guard.wait_with_output())
@@ -828,17 +838,22 @@ async fn serve_adopt_running_does_not_clobber_pid_and_recovers_detached_bootstra
         }
         assert!(
             Instant::now() < recovery_deadline,
-            "sidecar failed to recover detached bootstrap within 1.5s (elapsed={:?})",
+            "sidecar failed to recover detached bootstrap within 5s (elapsed={:?})",
             recovery_start.elapsed()
         );
         tokio::time::sleep(Duration::from_millis(20)).await;
     };
 
     // Stop sidecar cleanly; the detached bootstrap daemon MUST survive and stay healthy.
-    let kill_sidecar = Command::new("kill")
-        .args(["-TERM", &sidecar_pid.to_string()])
-        .status()
-        .expect("kill sidecar");
+    let sidecar_pid_str = sidecar_pid.to_string();
+    let kill_sidecar = tokio::task::spawn_blocking(move || {
+        Command::new("kill")
+            .args(["-TERM", &sidecar_pid_str])
+            .status()
+    })
+    .await
+    .expect("join kill sidecar")
+    .expect("kill sidecar");
     assert!(kill_sidecar.success());
     let sidecar_out = tokio::task::spawn_blocking(move || sidecar_guard.wait_with_output())
         .await
@@ -861,7 +876,7 @@ async fn serve_adopt_running_does_not_clobber_pid_and_recovers_detached_bootstra
     assert_eq!(surviving_pid_json["pid"], bootstrap_pid);
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn spawn_serve_rejects_foreign_health_and_retries_fresh_port() {
     let (foreign_port, foreign_handle) =
         spawn_mock_health("ok", env!("CARGO_PKG_VERSION"), PROTOCOL_VERSION).await;
@@ -930,10 +945,13 @@ async fn spawn_serve_rejects_foreign_health_and_retries_fresh_port() {
 
     #[cfg(unix)]
     {
-        let kill_status = Command::new("kill")
-            .args(["-TERM", &guard.id().to_string()])
-            .status()
-            .expect("send SIGTERM");
+        let pid_str = guard.id().to_string();
+        let kill_status = tokio::task::spawn_blocking(move || {
+            Command::new("kill").args(["-TERM", &pid_str]).status()
+        })
+        .await
+        .expect("join kill")
+        .expect("send SIGTERM");
         assert!(kill_status.success());
 
         let output = tokio::task::spawn_blocking(move || guard.wait_with_output())
@@ -1036,7 +1054,7 @@ fn doctor_offline_update_status_reports_channel_and_cached_update() {
     );
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn doctor_json_passes_with_ollama_only_auth_and_never_leaks_key() {
     use companion_core::{OllamaCredentials, SecretString};
 

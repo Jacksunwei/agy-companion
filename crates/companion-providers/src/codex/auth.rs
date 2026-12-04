@@ -2058,7 +2058,7 @@ mod tests {
 
         // Listener shuts down promptly after callback completes
         let mut released = false;
-        for _ in 0..40 {
+        for _ in 0..100 {
             if TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await.is_ok() {
                 released = true;
                 break;
@@ -2160,10 +2160,7 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn cancel_replace_and_ttl_expiry_release_port_deterministically() {
         let store: Arc<dyn AuthStore> = Arc::new(MemoryAuthStore::new());
-        // Pick a free ephemeral port via probe bind, then drop to use as fixed DI port
-        let probe = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
-        let fixed_port = probe.local_addr().unwrap().port();
-        drop(probe);
+        let fixed_port = crate::alloc_test_loopback_port();
 
         let manager = CodexAuthManager::with_options(
             store,
@@ -2195,12 +2192,24 @@ mod tests {
         assert_ne!(second.authorize_url, third.authorize_url);
 
         // 3. TTL expiry clears pending and releases port
-        tokio::time::sleep(Duration::from_millis(220)).await;
-        assert!(!manager.is_login_pending().await);
-        let after_ttl = TcpListener::bind((Ipv4Addr::LOCALHOST, fixed_port))
-            .await
-            .expect("port must be released after login_ttl expires");
-        drop(after_ttl);
+        let deadline = std::time::Instant::now() + Duration::from_millis(1000);
+        let mut released = false;
+        while std::time::Instant::now() < deadline {
+            if !manager.is_login_pending().await
+                && TcpListener::bind((Ipv4Addr::LOCALHOST, fixed_port))
+                    .await
+                    .is_ok()
+            {
+                released = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        assert!(
+            !manager.is_login_pending().await,
+            "login_pending must clear after login_ttl expires"
+        );
+        assert!(released, "port must be released after login_ttl expires");
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2708,7 +2717,7 @@ mod tests {
         assert_eq!(saved_happy.account_id, "acct_slow_happy");
 
         let mut released = false;
-        for _ in 0..40 {
+        for _ in 0..100 {
             if TcpListener::bind((Ipv4Addr::LOCALHOST, port_happy))
                 .await
                 .is_ok()

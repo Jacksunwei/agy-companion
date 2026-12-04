@@ -919,7 +919,7 @@ mod tests {
         assert!(!debug_str.contains(secret));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn health_check_uses_balance_and_maps_401_403_429_500() {
         let status_code = Arc::new(Mutex::new(StatusCode::UNAUTHORIZED));
         let sc = status_code.clone();
@@ -954,6 +954,7 @@ mod tests {
         tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
+        tokio::task::yield_now().await;
 
         let provider =
             OllamaProvider::new(format!("http://{addr}"), Some("ollama_valid_key".into()), 5)
@@ -987,7 +988,7 @@ mod tests {
         ));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn list_models_parses_tags_annotates_curated_thinking_and_excludes_non_chat() {
         let app = Router::new().route(
             "/api/tags",
@@ -1015,6 +1016,7 @@ mod tests {
         tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
+        tokio::task::yield_now().await;
 
         let provider = OllamaProvider::new(format!("http://{addr}"), None, 5).unwrap();
         let list = provider.list_models(None).await.expect("list_models");
@@ -1033,7 +1035,7 @@ mod tests {
         assert_eq!(list.models[2].thinking, Some(false));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn forward_gemini_streaming_unary_and_redirect_policy() {
         let captured_auth = Arc::new(Mutex::new(Vec::<String>::new()));
         let auth_cap = captured_auth.clone();
@@ -1098,6 +1100,7 @@ mod tests {
         tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
+        tokio::task::yield_now().await;
 
         let provider = OllamaProvider::new(
             format!("http://{addr}"),
@@ -1181,7 +1184,7 @@ mod tests {
         assert_eq!(redir_resp.status, 502);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn forward_gemini_sanitizes_non_2xx_and_200_error_without_secret_leakage() {
         let mode = Arc::new(Mutex::new("401"));
         let mode_ref = mode.clone();
@@ -1219,6 +1222,7 @@ mod tests {
         tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
+        tokio::task::yield_now().await;
 
         let provider =
             OllamaProvider::new(format!("http://{addr}"), Some("ollama_test_key".into()), 5)

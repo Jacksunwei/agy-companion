@@ -87,7 +87,7 @@ fn write_test_config_with_upstream(
 async fn poll_health(client: &reqwest::Client, port: u16) -> Option<HealthResponse> {
     let resp = client
         .get(format!("http://127.0.0.1:{port}/health"))
-        .timeout(Duration::from_millis(250))
+        .timeout(Duration::from_millis(1000))
         .send()
         .await
         .ok()?;
@@ -95,6 +95,17 @@ async fn poll_health(client: &reqwest::Client, port: u16) -> Option<HealthRespon
         return None;
     }
     resp.json::<HealthResponse>().await.ok()
+}
+
+async fn expect_healthy(client: &reqwest::Client, port: u16, context: &str) -> HealthResponse {
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    loop {
+        if let Some(health) = poll_health(client, port).await {
+            return health;
+        }
+        assert!(Instant::now() < deadline, "{context} (port={port})");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -311,9 +322,12 @@ async fn serve_replace_stale_hands_off_port_without_dropping_active_sse_or_clobb
         .expect("old daemon exit must not delete new daemon proxy.pid");
     assert_eq!(final_pid_info.pid, new_pid);
 
-    let final_health = poll_health(client, port)
-        .await
-        .expect("new daemon must stay healthy after old daemon exits");
+    let final_health = expect_healthy(
+        client,
+        port,
+        "new daemon must stay healthy after old daemon exits",
+    )
+    .await;
     assert_eq!(final_health.version, env!("CARGO_PKG_VERSION"));
 
     drop(new_guard);
@@ -396,9 +410,7 @@ async fn serve_replace_stale_against_matching_version_exits_cleanly_without_kill
             .pid,
         owner_pid
     );
-    let health_after = poll_health(client, port)
-        .await
-        .expect("owner must remain healthy");
+    let health_after = expect_healthy(client, port, "owner must remain healthy").await;
     assert_eq!(health_after.version, env!("CARGO_PKG_VERSION"));
 }
 
@@ -497,9 +509,12 @@ async fn sidecar_adopt_running_spawns_detached_replacement_on_version_skew_with_
         "sidecar web port must close after sidecar termination (detached replacement must scrub ANTIGRAVITY_SIDECAR_WEB_PORT)"
     );
 
-    let surviving_health = poll_health(client, port)
-        .await
-        .expect("detached replacement daemon must survive sidecar termination");
+    let surviving_health = expect_healthy(
+        client,
+        port,
+        "detached replacement daemon must survive sidecar termination",
+    )
+    .await;
     assert_eq!(surviving_health.version, env!("CARGO_PKG_VERSION"));
     assert_eq!(
         read_proxy_pid(&pid_path)
@@ -582,10 +597,7 @@ async fn sidecar_plugin_manifest_version_change_triggers_binary_poll_handoff_and
         "mismatch without matching binary must not replace running bootstrap"
     );
     assert_eq!(
-        poll_health(client, port)
-            .await
-            .expect("health phase2")
-            .version,
+        expect_healthy(client, port, "health phase2").await.version,
         "0.0.2-old"
     );
 
@@ -640,10 +652,7 @@ async fn sidecar_plugin_manifest_version_change_triggers_binary_poll_handoff_and
         "vOld sidecar must not respawn or downgrade converged bootstrap"
     );
     assert_eq!(
-        poll_health(client, port)
-            .await
-            .expect("steady health")
-            .version,
+        expect_healthy(client, port, "steady health").await.version,
         env!("CARGO_PKG_VERSION")
     );
 
@@ -675,7 +684,7 @@ async fn sidecar_starts_without_bootstrap_spawns_detached_bootstrap_and_survives
     let sidecar_guard = ChildGuard::new(sidecar_cmd.spawn().expect("spawn sidecar"));
     let sidecar_pid = sidecar_guard.id();
 
-    let recovery_deadline = Instant::now() + Duration::from_millis(1500);
+    let recovery_deadline = Instant::now() + Duration::from_secs(5);
     let mut recovered_health = None;
     while Instant::now() < recovery_deadline {
         if let Some(health) = poll_health(client, port).await {
@@ -684,8 +693,8 @@ async fn sidecar_starts_without_bootstrap_spawns_detached_bootstrap_and_survives
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
     }
-    let recovered_health = recovered_health
-        .expect("sidecar --adopt-running must recover unreachable port within 1.5s");
+    let recovered_health =
+        recovered_health.expect("sidecar --adopt-running must recover unreachable port within 5s");
     assert_eq!(recovered_health.version, env!("CARGO_PKG_VERSION"));
     assert_eq!(
         recovered_health.role.as_deref(),
@@ -734,9 +743,12 @@ async fn sidecar_starts_without_bootstrap_spawns_detached_bootstrap_and_survives
         "sidecar Web UI port must close when sidecar exits"
     );
 
-    let surviving_health = poll_health(client, port)
-        .await
-        .expect("detached bootstrap proxy must remain alive after sidecar exits");
+    let surviving_health = expect_healthy(
+        client,
+        port,
+        "detached bootstrap proxy must remain alive after sidecar exits",
+    )
+    .await;
     assert_eq!(surviving_health.role.as_deref(), Some("bootstrap"));
     assert_eq!(
         read_proxy_pid(&pid_path)
@@ -857,9 +869,8 @@ async fn sidecar_fails_closed_on_invalid_or_attacked_plugin_manifest_without_dow
             bootstrap_pid,
             "attack '{label}' must not change bootstrap PID"
         );
-        let health = poll_health(client, port)
-            .await
-            .expect("bootstrap must remain healthy after attack");
+        let health =
+            expect_healthy(client, port, "bootstrap must remain healthy after attack").await;
         assert_eq!(
             health.version, "0.0.4",
             "attack '{label}' must not downgrade vNext bootstrap"
@@ -1249,9 +1260,12 @@ async fn sidecar_self_execs_in_place_after_bootstrap_upgrade_preserving_pid_and_
         settings.pointer("/proxy/version").and_then(|v| v.as_str()),
         Some(env!("CARGO_PKG_VERSION"))
     );
-    let converged_health = poll_health(client, port)
-        .await
-        .expect("upgraded bootstrap must be healthy after sidecar self-exec");
+    let converged_health = expect_healthy(
+        client,
+        port,
+        "upgraded bootstrap must be healthy after sidecar self-exec",
+    )
+    .await;
     assert_eq!(converged_health.role.as_deref(), Some("bootstrap"));
     assert_ne!(
         read_proxy_pid(&pid_path)

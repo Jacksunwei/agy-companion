@@ -291,3 +291,49 @@ pub trait ProviderAdapter: Send + Sync {
         })
     }
 }
+
+#[cfg(test)]
+pub(crate) fn alloc_test_loopback_port() -> u16 {
+    use std::collections::HashSet;
+    use std::net::{Ipv4Addr, TcpListener as StdTcpListener};
+    use std::sync::{Mutex, OnceLock};
+
+    const RANGE_START: u16 = 16_000;
+    const RANGE_END: u16 = 19_999;
+    const RANGE_SPAN: u16 = RANGE_END - RANGE_START + 1;
+    const BLOCK_STRIDE: u32 = 50;
+
+    struct PortAllocator {
+        cursor: u16,
+        claimed: HashSet<u16>,
+    }
+
+    static ALLOCATOR: OnceLock<Mutex<PortAllocator>> = OnceLock::new();
+    let allocator = ALLOCATOR.get_or_init(|| {
+        let blocks = u32::from(RANGE_SPAN) / BLOCK_STRIDE;
+        let initial_offset =
+            u16::try_from((std::process::id() % blocks) * BLOCK_STRIDE).unwrap_or(0);
+        Mutex::new(PortAllocator {
+            cursor: initial_offset,
+            claimed: HashSet::new(),
+        })
+    });
+
+    let mut state = allocator.lock().expect("lock test loopback port allocator");
+    for _ in 0..RANGE_SPAN {
+        let candidate = RANGE_START + state.cursor;
+        state.cursor = (state.cursor + 1) % RANGE_SPAN;
+        if state.claimed.contains(&candidate) {
+            continue;
+        }
+        if StdTcpListener::bind((Ipv4Addr::LOCALHOST, candidate)).is_ok() {
+            state.claimed.insert(candidate);
+            return candidate;
+        }
+    }
+
+    panic!(
+        "unable to allocate loopback port in {RANGE_START}..={RANGE_END} (claimed={})",
+        state.claimed.len()
+    );
+}

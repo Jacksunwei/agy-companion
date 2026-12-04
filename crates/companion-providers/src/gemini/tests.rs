@@ -34,6 +34,7 @@ async fn spawn_mock_server(router: Router) -> MockServer {
     let handle = tokio::spawn(async move {
         let _ = axum::serve(listener, router).await;
     });
+    tokio::task::yield_now().await;
     MockServer {
         base_url: format!("http://{addr}"),
         handle,
@@ -75,7 +76,7 @@ struct CapturedRequest {
 }
 
 // 1. Task 2 Core: byte-for-byte forwarding + x-goog-api-key header + ?key= strip
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn forwards_exact_request_bytes_and_sets_x_goog_api_key_header() {
     let captured = Arc::new(Mutex::new(None::<CapturedRequest>));
     let captured_clone = Arc::clone(&captured);
@@ -167,7 +168,7 @@ async fn forwards_exact_request_bytes_and_sets_x_goog_api_key_header() {
 }
 
 // 2. Task 2 Core: true unbuffered SSE streaming proof before EOF
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn streams_sse_chunks_without_mutating_payload() {
     let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(4);
     let rx_slot = Arc::new(Mutex::new(Some(rx)));
@@ -300,7 +301,7 @@ async fn propagates_upstream_error_status_and_body() {
 }
 
 // 4. Task 2 Core: rejects path traversal & non-/v1beta/models/ paths
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rejects_path_traversal_in_model_path() {
     let hits = Arc::new(AtomicUsize::new(0));
     let hits_clone = Arc::clone(&hits);
@@ -363,7 +364,7 @@ async fn rejects_path_traversal_in_model_path() {
 }
 
 // 5. Base URL normalization matrix & config validation
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn normalizes_base_url_with_and_without_v1beta_and_trailing_slashes() {
     let cases = [
         (
@@ -550,7 +551,7 @@ async fn normalizes_base_url_with_and_without_v1beta_and_trailing_slashes() {
 }
 
 // 6. Query hygiene: strip any key variant, preserve safe params, reject smuggled/malformed queries
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn strips_key_query_params_case_insensitively_and_preserves_alt_sse() {
     let seen_uri = Arc::new(Mutex::new(None::<String>));
     let seen_clone = Arc::clone(&seen_uri);
@@ -662,7 +663,7 @@ async fn strips_key_query_params_case_insensitively_and_preserves_alt_sse() {
 }
 
 // 7. Hardened path security + exhaustive 256-byte path-segment probe
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rejects_encoded_traversal_matrix_fragment_empty_and_malformed_paths() {
     let hits = Arc::new(AtomicUsize::new(0));
     let hits_clone = Arc::clone(&hits);
@@ -829,7 +830,7 @@ fn exhaustive_256_byte_path_segment_probe_matches_rfc3986_closed_set() {
 }
 
 // 8. Edition 2024 zero-unsafe API key precedence & MissingApiKey
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn resolves_api_key_precedence_and_returns_missing_api_key_without_unsafe() {
     let seen_key = Arc::new(Mutex::new(None::<String>));
     let hits = Arc::new(AtomicUsize::new(0));
@@ -941,7 +942,7 @@ async fn resolves_api_key_precedence_and_returns_missing_api_key_without_unsafe(
 }
 
 // 9. M1 carry-forward: reject non-ASCII & control-char API keys across all 3 sources without secret echo
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rejects_non_ascii_and_control_api_keys_without_leaking_secret() {
     let bad_keys = [
         "AIzaSySecretNonAscii\u{1F511}1234",
@@ -1072,7 +1073,7 @@ fn debug_redacts_api_keys_on_gemini_provider_and_forward_request() {
 }
 
 // 11. Content-Type default and invalid header handling
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn handles_default_and_invalid_content_type_header() {
     let seen_ct = Arc::new(Mutex::new(None::<String>));
     let hits = Arc::new(AtomicUsize::new(0));
@@ -1154,7 +1155,7 @@ async fn handles_default_and_invalid_content_type_header() {
 }
 
 // 12. health_check: 200 OK, Gemini 400 API_KEY_INVALID, key-reflection resistance (incl. all-caps key), non-2xx, closed port
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn health_check_succeeds_on_200_and_sanitizes_errors_including_key_reflection() {
     // (a) 200 OK on GET /v1beta/models?pageSize=1 with x-goog-api-key
     let seen = Arc::new(Mutex::new(None::<(String, Option<String>)>));
@@ -1281,13 +1282,9 @@ async fn health_check_succeeds_on_200_and_sanitizes_errors_including_key_reflect
     }
 
     // (e) Closed loopback port -> Upstream with zero key/URL leak
-    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind ephemeral port");
-    let closed_addr = listener.local_addr().unwrap();
-    drop(listener);
+    let closed_port = crate::alloc_test_loopback_port();
     let p = provider_for(
-        &format!("http://{closed_addr}"),
+        &format!("http://127.0.0.1:{closed_port}"),
         Some("AIzaSyClosedPortKey99"),
         None,
     );
@@ -1301,7 +1298,7 @@ async fn health_check_succeeds_on_200_and_sanitizes_errors_including_key_reflect
 }
 
 // 13. Redirect refusal: 2-server 302 test proving redirect target is NEVER contacted
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn refuses_redirects_and_never_forwards_api_key_to_redirect_target() {
     let target_hits = Arc::new(AtomicUsize::new(0));
     let target_hits_clone = Arc::clone(&target_hits);
@@ -1357,7 +1354,7 @@ async fn refuses_redirects_and_never_forwards_api_key_to_redirect_target() {
 }
 
 // 14. Request timeout enforcement & sanitized error
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn enforces_request_timeout_and_sanitizes_timeout_error() {
     let slow_server = spawn_mock_server(Router::new().route(
         "/v1beta/models/{*rest}",
@@ -1401,7 +1398,7 @@ async fn enforces_request_timeout_and_sanitizes_timeout_error() {
 }
 
 // 15. Dyn-compatibility (`Arc<dyn ProviderAdapter>`)
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn provider_adapter_is_object_safe_behind_arc_dyn() {
     let server = spawn_mock_server(
         Router::new()
@@ -1434,7 +1431,7 @@ async fn provider_adapter_is_object_safe_behind_arc_dyn() {
 
 // 16. Regression: reject non-ASCII Unicode whitespace in API keys across all 3 sources
 // without silent credential fallback or secret echo, while preserving ASCII space trimming.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rejects_unicode_whitespace_in_api_keys_without_silent_fallback_or_echo() {
     let seen_key = Arc::new(Mutex::new(None::<String>));
     let hits = Arc::new(AtomicUsize::new(0));
@@ -1630,7 +1627,7 @@ async fn rejects_unicode_whitespace_in_api_keys_without_silent_fallback_or_echo(
 
 // 17. Regression: reject non-ASCII Unicode whitespace in Content-Type with 0 hits,
 // while trimming ASCII spaces cleanly.
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn rejects_unicode_whitespace_in_content_type_and_trims_ascii_spaces() {
     let seen_ct = Arc::new(Mutex::new(None::<String>));
     let hits = Arc::new(AtomicUsize::new(0));
@@ -1719,7 +1716,7 @@ async fn rejects_unicode_whitespace_in_content_type_and_trims_ascii_spaces() {
     assert_eq!(seen_ct.lock().await.as_deref(), Some("application/json"));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn list_models_filters_to_chat_gemini_3_and_4_and_preserves_metadata() {
     let seen_key = Arc::new(Mutex::new(None::<String>));
     let seen_key_handler = Arc::clone(&seen_key);
@@ -1802,7 +1799,7 @@ async fn list_models_filters_to_chat_gemini_3_and_4_and_preserves_metadata() {
     assert_eq!(list.models[0].thinking, Some(true));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn list_models_rejects_non_200_invalid_json_and_missing_key_without_leaking_secret() {
     let router = Router::new().route(
         "/v1beta/models",
@@ -1827,7 +1824,7 @@ async fn list_models_rejects_non_200_invalid_json_and_missing_key_without_leakin
     ));
 }
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn quarantines_placeholder_api_key_across_config_override_and_env() {
     let hits = Arc::new(AtomicUsize::new(0));
     let seen_key = Arc::new(Mutex::new(None::<String>));

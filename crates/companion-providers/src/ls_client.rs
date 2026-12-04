@@ -1453,6 +1453,7 @@ mod tests {
         let handle = tokio::spawn(async move {
             let _ = axum::serve(listener, router).await;
         });
+        tokio::task::yield_now().await;
         (port, handle)
     }
 
@@ -1503,7 +1504,7 @@ mod tests {
         assert!(!debug.contains(TEST_CSRF_SECRET));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn dual_csrf_headers_identity_encoding_and_redacted_errors() {
         let captured = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
         let captured_clone = Arc::clone(&captured);
@@ -1639,13 +1640,24 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn ipv4_to_ipv6_loopback_latch_retries_once_and_latches_ipv6() {
-        let Ok(v6_listener) = TcpListener::bind(("::1", 0)).await else {
-            // Host environment lacks IPv6 loopback; skip cleanly without failing.
-            return;
-        };
-        let port = v6_listener.local_addr().expect("v6 local addr").port();
+        let mut bound = None;
+        for _ in 0..16 {
+            let candidate = crate::alloc_test_loopback_port();
+            match TcpListener::bind((std::net::Ipv6Addr::LOCALHOST, candidate)).await {
+                Ok(listener) => {
+                    bound = Some((candidate, listener));
+                    break;
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::AddrInUse => continue,
+                Err(_) => {
+                    // Host environment lacks IPv6 loopback; skip cleanly without failing.
+                    return;
+                }
+            }
+        }
+        let (port, v6_listener) = bound.expect("allocate free [::1] loopback port within 16 tries");
         let hits = Arc::new(AtomicUsize::new(0));
         let hits_clone = Arc::clone(&hits);
         let router = Router::new().route(
@@ -1665,6 +1677,7 @@ mod tests {
         let handle = tokio::spawn(async move {
             let _ = axum::serve(v6_listener, router).await;
         });
+        tokio::task::yield_now().await;
 
         let endpoint = LsEndpoint::parse(&format!("localhost:{port}")).unwrap();
         let token = CsrfToken::parse(TEST_CSRF_SECRET).unwrap();
@@ -1697,7 +1710,7 @@ mod tests {
         handle.abort();
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn rejects_302_redirects_and_compressed_content_encoding_fail_closed() {
         // 302 redirect MUST NOT be followed
         let target_hits = Arc::new(AtomicUsize::new(0));
@@ -1814,7 +1827,7 @@ mod tests {
         connect_gzip_handle.abort();
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn enforces_unary_512_kib_and_4_mib_response_size_caps() {
         // (a) GetCascadeModelConfigData > 512 KiB rejected via streaming chunked body
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
@@ -1841,6 +1854,7 @@ mod tests {
                 let _ = sock.write_all(b"0\r\n\r\n").await;
             }
         });
+        tokio::task::yield_now().await;
 
         let client = LsClient::new(
             LsEndpoint::parse(&format!("127.0.0.1:{port}")).unwrap(),
@@ -1874,6 +1888,7 @@ mod tests {
                 tokio::time::sleep(Duration::from_secs(2)).await;
             }
         });
+        tokio::task::yield_now().await;
         let cl_client = LsClient::new(
             LsEndpoint::parse(&format!("127.0.0.1:{cl_port}")).unwrap(),
             CsrfToken::parse(TEST_CSRF_SECRET).unwrap(),
@@ -1892,7 +1907,7 @@ mod tests {
         cl_handle.abort();
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn allowlist_dtos_parse_string_and_numeric_int64_ignore_prompts_and_parse_3way_fingerprints()
      {
         let captured_steps_req = Arc::new(Mutex::new(String::new()));
@@ -2160,7 +2175,7 @@ mod tests {
         handle.abort();
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn connect_stream_parses_split_chunks_clean_endstream_and_error_codes_fail_closed() {
         // (a) Multi-frame response split across odd/1-byte TCP chunks + clean 0x02 EndStream
         let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
@@ -2225,6 +2240,7 @@ mod tests {
                 let _ = sock.write_all(b"0\r\n\r\n").await;
             }
         });
+        tokio::task::yield_now().await;
 
         let client = LsClient::new(
             LsEndpoint::parse(&format!("127.0.0.1:{port}")).unwrap(),
