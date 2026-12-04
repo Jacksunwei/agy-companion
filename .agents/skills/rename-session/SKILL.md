@@ -1,6 +1,6 @@
 ---
 name: rename-session
-description: Rename the current Antigravity session to a concise title reflecting what the session is doing via ConversationService/UpdateConversation. Use when asked to rename or retitle the session, or once a session pivots from a slash command or generic start to concrete design, implementation, debugging, or PR review work. Don't use for renaming files, branches, PRs, or other conversations.
+description: Rename the current Antigravity Desktop session via UpdateConversation when asked or when task scope shifts. Desktop-only (Jetski CLI uses jetski-rename-session).
 ---
 
 # Rename Session
