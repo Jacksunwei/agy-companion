@@ -17,7 +17,7 @@ use crate::common::{
     run_with_captured_files,
 };
 
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn hook_env_cold_starts_detached_daemon_and_fails_open_when_plugin_missing_or_port_occupied()
 {
     let temp = TempDir::new().expect("tempdir");
@@ -27,15 +27,18 @@ async fn hook_env_cold_starts_detached_daemon_and_fails_open_when_plugin_missing
     // 1. Missing plugin -> fail-open 0 stdout, exit 0
     let empty_plugins = temp.path().join("empty-plugins");
     fs::create_dir_all(&empty_plugins).expect("mkdir");
-    let missing_out = isolated_cli_command(&home)
+    let mut missing_cmd = isolated_cli_command(&home);
+    missing_cmd
         .args([
             "hook-env",
             "--ensure-running",
             "--print-port",
             "--plugins-dir",
         ])
-        .arg(&empty_plugins)
-        .output()
+        .arg(&empty_plugins);
+    let missing_out = tokio::task::spawn_blocking(move || missing_cmd.output())
+        .await
+        .expect("join missing hook-env")
         .expect("run hook-env missing plugin");
     assert_eq!(missing_out.status.code(), Some(0));
     assert!(missing_out.stdout.is_empty());
@@ -74,8 +77,13 @@ async fn hook_env_cold_starts_detached_daemon_and_fails_open_when_plugin_missing
         .arg(&cfg_path)
         .arg("--plugins-dir")
         .arg(&plugins_dir);
-    let cold = run_with_captured_files(&mut cold_cmd, temp.path(), "hook-env-cold")
-        .expect("run cold hook-env");
+    let capture_dir = temp.path().to_path_buf();
+    let cold = tokio::task::spawn_blocking(move || {
+        run_with_captured_files(&mut cold_cmd, &capture_dir, "hook-env-cold")
+    })
+    .await
+    .expect("join cold hook-env")
+    .expect("run cold hook-env");
     assert_eq!(cold.status.code(), Some(0));
     assert_eq!(
         String::from_utf8(cold.stdout).expect("utf8"),
@@ -103,7 +111,8 @@ async fn hook_env_cold_starts_detached_daemon_and_fails_open_when_plugin_missing
     }
 
     // Warm re-run prints same port and keeps the exact same daemon PID
-    let warm = isolated_cli_command(&home)
+    let mut warm_cmd = isolated_cli_command(&home);
+    warm_cmd
         .args([
             "hook-env",
             "--ensure-running",
@@ -114,8 +123,10 @@ async fn hook_env_cold_starts_detached_daemon_and_fails_open_when_plugin_missing
         ])
         .arg(&cfg_path)
         .arg("--plugins-dir")
-        .arg(&plugins_dir)
-        .output()
+        .arg(&plugins_dir);
+    let warm = tokio::task::spawn_blocking(move || warm_cmd.output())
+        .await
+        .expect("join warm hook-env")
         .expect("run warm hook-env");
     assert_eq!(warm.status.code(), Some(0));
     assert_eq!(
@@ -138,7 +149,8 @@ async fn hook_env_cold_starts_detached_daemon_and_fails_open_when_plugin_missing
         let _ = axum::serve(listener, router).await;
     });
     tokio::task::yield_now().await;
-    let occupied = isolated_cli_command(&home)
+    let mut occupied_cmd = isolated_cli_command(&home);
+    occupied_cmd
         .args([
             "hook-env",
             "--ensure-running",
@@ -149,8 +161,10 @@ async fn hook_env_cold_starts_detached_daemon_and_fails_open_when_plugin_missing
         ])
         .arg(&cfg_path)
         .arg("--plugins-dir")
-        .arg(&plugins_dir)
-        .output()
+        .arg(&plugins_dir);
+    let occupied = tokio::task::spawn_blocking(move || occupied_cmd.output())
+        .await
+        .expect("join occupied hook-env")
         .expect("run occupied hook-env");
     foreign_handle.abort();
     assert_eq!(occupied.status.code(), Some(0));
@@ -295,7 +309,7 @@ fn integration_cli_lifecycle_handles_shells_symlinks_and_corrupted_markers() {
 }
 
 #[cfg(unix)]
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn launch_subcommand_spawns_detached_daemon_and_sets_restore_env_preserving_real_keys() {
     use std::os::unix::fs::PermissionsExt;
 
@@ -304,7 +318,8 @@ async fn launch_subcommand_spawns_detached_daemon_and_sets_restore_env_preservin
     fs::create_dir_all(&home).expect("mkdir home");
 
     // 1. --print-env with real GEMINI_API_KEY + GOOGLE_API_KEY + custom restore prefix/vars
-    let print_out = isolated_cli_command(&home)
+    let mut print_cmd = isolated_cli_command(&home);
+    print_cmd
         .args([
             "launch",
             "--port",
@@ -316,8 +331,10 @@ async fn launch_subcommand_spawns_detached_daemon_and_sets_restore_env_preservin
         .env("GEMINI_API_KEY", "real-user-gemini-key")
         .env("GOOGLE_API_KEY", "real-user-google-key")
         .env("JETSKI_MCP_ENV_RESTORE_PREFIX", "MY_")
-        .env("JETSKI_MCP_ENV_RESTORE_VARS", "EXISTING")
-        .output()
+        .env("JETSKI_MCP_ENV_RESTORE_VARS", "EXISTING");
+    let print_out = tokio::task::spawn_blocking(move || print_cmd.output())
+        .await
+        .expect("join launch --print-env")
         .expect("launch --print-env");
     assert_eq!(print_out.status.code(), Some(0));
     let printed = String::from_utf8(print_out.stdout).expect("utf8");
@@ -354,13 +371,16 @@ async fn launch_subcommand_spawns_detached_daemon_and_sets_restore_env_preservin
     .expect("write script");
     fs::set_permissions(&app_script, fs::Permissions::from_mode(0o755)).expect("chmod");
 
-    let launched = isolated_cli_command(&home)
+    let mut launch_cmd = isolated_cli_command(&home);
+    launch_cmd
         .args(["launch", "--port", &port.to_string(), "--config"])
         .arg(&cfg_path)
         .arg("--app")
         .arg(&app_script)
-        .env("GOOGLE_API_KEY", "keep-google-secret")
-        .output()
+        .env("GOOGLE_API_KEY", "keep-google-secret");
+    let launched = tokio::task::spawn_blocking(move || launch_cmd.output())
+        .await
+        .expect("join launch")
         .expect("run launch");
     assert_eq!(
         launched.status.code(),
@@ -384,6 +404,128 @@ async fn launch_subcommand_spawns_detached_daemon_and_sets_restore_env_preservin
     assert!(dumped.contains(
         "JETSKI_MCP_ENV_RESTORE_VARS=CLOUD_CODE_URL,GOOGLE_GEMINI_BASE_URL,GEMINI_API_KEY"
     ));
+}
+
+#[cfg(target_os = "linux")]
+fn count_live_serve_children_for_config(cfg_path: &std::path::Path) -> usize {
+    let Some(cfg_str) = cfg_path.to_str() else {
+        return 0;
+    };
+    let self_pid = std::process::id();
+    let Ok(entries) = fs::read_dir("/proc") else {
+        return 0;
+    };
+    let mut count = 0usize;
+    for entry in entries.flatten() {
+        let Ok(pid) = entry.file_name().to_string_lossy().parse::<u32>() else {
+            continue;
+        };
+        if pid == self_pid {
+            continue;
+        }
+        if let Ok(stat) = fs::read_to_string(format!("/proc/{pid}/stat"))
+            && let Some(rparen) = stat.rfind(')')
+        {
+            let state = stat[rparen + 1..].trim_start().chars().next();
+            if matches!(state, Some('Z' | 'X' | 'x')) {
+                continue;
+            }
+        }
+        let Ok(raw) = fs::read(format!("/proc/{pid}/cmdline")) else {
+            continue;
+        };
+        if raw.is_empty() {
+            continue;
+        }
+        let parts: Vec<String> = raw
+            .split(|b| *b == 0)
+            .filter(|s| !s.is_empty())
+            .map(|s| String::from_utf8_lossy(s).into_owned())
+            .collect();
+        if parts.first().is_some_and(|b| b.contains("agy-companion"))
+            && parts.get(1).is_some_and(|sub| sub == "serve")
+            && parts
+                .windows(2)
+                .any(|w| w[0] == "--config" && w[1] == cfg_str)
+        {
+            count += 1;
+        }
+    }
+    count
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+fn count_live_serve_children_for_config(cfg_path: &std::path::Path) -> usize {
+    let Some(cfg_str) = cfg_path.to_str() else {
+        return 0;
+    };
+    let self_pid = std::process::id();
+    let ps_args = ["-ww", "-axo", "pid=,state=,args="];
+    let output = match std::process::Command::new("/bin/ps").args(ps_args).output() {
+        Ok(out) => out,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            match std::process::Command::new("ps").args(ps_args).output() {
+                Ok(out) => out,
+                Err(_) => return 0,
+            }
+        }
+        Err(_) => return 0,
+    };
+    if !output.status.success() {
+        return 0;
+    }
+    let needle = format!("--config {cfg_str}");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut count = 0usize;
+    for line in stdout.lines() {
+        let trimmed = line.trim_start();
+        let Some((pid_str, rest)) = trimmed.split_once(char::is_whitespace) else {
+            continue;
+        };
+        let Ok(pid) = pid_str.parse::<u32>() else {
+            continue;
+        };
+        if pid == self_pid {
+            continue;
+        }
+        let rest = rest.trim_start();
+        let Some((state, args)) = rest.split_once(char::is_whitespace) else {
+            continue;
+        };
+        if state.starts_with('Z') || state.starts_with('X') {
+            continue;
+        }
+        let args = args.trim_start();
+        let has_config = args.ends_with(&needle) || args.contains(&format!("{needle} "));
+        if args.contains("agy-companion")
+            && args.split_ascii_whitespace().any(|t| t == "serve")
+            && has_config
+        {
+            count += 1;
+        }
+    }
+    count
+}
+
+#[cfg(unix)]
+async fn wait_for_at_most_one_serve_child(cfg_path: &std::path::Path) {
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let cfg_clone = cfg_path.to_path_buf();
+        let count =
+            tokio::task::spawn_blocking(move || count_live_serve_children_for_config(&cfg_clone))
+                .await
+                .expect("join serve child poll");
+        if count <= 1 {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "expected bind-race serve losers for {} to exit within 5s, still found {count}",
+            cfg_path.display()
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
 }
 
 #[cfg(unix)]
@@ -434,7 +576,10 @@ async fn concurrent_cold_start_hook_env_leaves_no_zombie_standby_after_uninstall
     }
 
     for (idx, guard) in children.into_iter().enumerate() {
-        let out = guard.wait_with_output().expect("wait hook-env");
+        let out = tokio::task::spawn_blocking(move || guard.wait_with_output())
+            .await
+            .expect("join hook-env wait")
+            .expect("wait hook-env");
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -448,10 +593,11 @@ async fn concurrent_cold_start_hook_env_leaves_no_zombie_standby_after_uninstall
         );
     }
 
-    // Allow bind-race losers to exit cleanly on AddrInUse.
-    tokio::time::sleep(Duration::from_millis(50)).await;
+    // Wait for bind-race losers to exit cleanly on AddrInUse before uninstall --purge.
+    wait_for_at_most_one_serve_child(&cfg_path).await;
 
-    let uninst = isolated_cli_command(&home)
+    let mut uninst_cmd = isolated_cli_command(&home);
+    uninst_cmd
         .env("XDG_CONFIG_HOME", &xdg_config)
         .env("XDG_DATA_HOME", &xdg_data)
         .env("ZDOTDIR", &home)
@@ -461,8 +607,10 @@ async fn concurrent_cold_start_hook_env_leaves_no_zombie_standby_after_uninstall
             plugins_dir.to_str().unwrap(),
             "--purge",
             "--json",
-        ])
-        .output()
+        ]);
+    let uninst = tokio::task::spawn_blocking(move || uninst_cmd.output())
+        .await
+        .expect("join uninstall --purge")
         .expect("run uninstall --purge");
     assert_eq!(
         uninst.status.code(),
@@ -616,7 +764,7 @@ fn cli_integration_enable_disable_persist_launcher_auto_start_and_validate_confi
 }
 
 #[cfg(unix)]
-#[tokio::test]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cli_serve_auto_enable_launcher_runs_once_and_standalone_serve_never_mutates_rc() {
     let temp = TempDir::new().expect("tempdir");
     let home = temp.path().join("home");
@@ -694,7 +842,8 @@ async fn cli_serve_auto_enable_launcher_runs_once_and_standalone_serve_never_mut
     }
 
     // 3. After `integration disable` sets Some(false), `serve --auto-enable-launcher` does NOT re-enable!
-    let dis_out = isolated_cli_command(&home)
+    let mut dis_cmd = isolated_cli_command(&home);
+    dis_cmd
         .env("XDG_DATA_HOME", &xdg_data)
         .env("ZDOTDIR", &home)
         .env("SHELL", "/bin/zsh")
@@ -704,8 +853,10 @@ async fn cli_serve_auto_enable_launcher_runs_once_and_standalone_serve_never_mut
             "--config",
             cfg_path.to_str().unwrap(),
             "--json",
-        ])
-        .output()
+        ]);
+    let dis_out = tokio::task::spawn_blocking(move || dis_cmd.output())
+        .await
+        .expect("join integration disable")
         .expect("run integration disable");
     assert_eq!(dis_out.status.code(), Some(0));
     assert!(!home.join(".zlogin").exists());

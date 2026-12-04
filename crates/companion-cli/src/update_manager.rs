@@ -4699,7 +4699,8 @@ mod tests {
                 "unexpected error: {:?}",
                 started.error
             );
-            for _ in 0..80 {
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            while std::time::Instant::now() < deadline {
                 if mgr_ch.get_status().state == UpdateLifecycleState::Upgraded {
                     break;
                 }
@@ -4871,7 +4872,8 @@ mod tests {
         // Simulate overnight Unix sleep (+31m wall, 0s mono) -> dual-clock waiter reaps child!
         clock.sleep_unix(Duration::from_secs(31 * 60));
 
-        for _ in 0..40 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
             if mgr_t.get_status().state == UpdateLifecycleState::Failed {
                 break;
             }
@@ -4920,7 +4922,8 @@ mod tests {
             inner.state.latest_version = Some("0.2.0".to_string());
         }
         let _ = mgr_ok.start_upgrade().await;
-        for _ in 0..80 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
             if mgr_ok.get_status().state == UpdateLifecycleState::Upgraded {
                 break;
             }
@@ -4957,7 +4960,8 @@ mod tests {
             inner.state.latest_version = Some("0.2.0".to_string());
         }
         let _ = mgr_fail.start_upgrade().await;
-        for _ in 0..80 {
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while std::time::Instant::now() < deadline {
             if mgr_fail.get_status().state == UpdateLifecycleState::Failed {
                 break;
             }

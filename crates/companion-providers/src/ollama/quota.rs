@@ -611,7 +611,7 @@ mod tests {
         assert_eq!(parse_retry_after_ms(Some("-1"), 0), None);
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fetch_balance_extracts_429_retry_after_and_401_without_string_parsing() {
         let app = Router::new()
             .route(
@@ -641,6 +641,7 @@ mod tests {
         tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
+        tokio::task::yield_now().await;
 
         let client = OllamaQuotaClient::new(
             format!("http://{addr}"),
@@ -659,7 +660,7 @@ mod tests {
         assert!(matches!(err2, OllamaQuotaError::NotAuthenticated(_)));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn fetch_balance_parses_200_and_http_date_429() {
         let mode = Arc::new(std::sync::Mutex::new("ok"));
         let mode_ref = mode.clone();
@@ -699,6 +700,7 @@ mod tests {
         tokio::spawn(async move {
             axum::serve(listener, app).await.unwrap();
         });
+        tokio::task::yield_now().await;
 
         let client = OllamaQuotaClient::new(
             format!("http://{addr}"),

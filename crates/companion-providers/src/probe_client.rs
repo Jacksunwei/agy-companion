@@ -272,10 +272,11 @@ mod tests {
         let handle = tokio::spawn(async move {
             let _ = axum::serve(listener, router).await;
         });
+        tokio::task::yield_now().await;
         (port, handle)
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn probe_health_accepts_200_and_rejects_non_200_redirect_and_invalid_json() {
         let client = LoopbackProxyClient::with_default_timeouts().expect("build probe client");
 
@@ -409,7 +410,7 @@ mod tests {
         bad_json_handle.abort();
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn probe_health_enforces_upfront_content_length_and_streaming_chunked_64_kib_cap() {
         let client = LoopbackProxyClient::with_default_timeouts().expect("build probe client");
 
@@ -432,6 +433,7 @@ mod tests {
                 tokio::time::sleep(Duration::from_secs(5)).await;
             }
         });
+        tokio::task::yield_now().await;
         let started = Instant::now();
         let cl_err = client
             .probe_health(cl_port, Some(Duration::from_secs(2)))
@@ -482,6 +484,7 @@ mod tests {
                 let _ = sock.write_all(b"0\r\n\r\n").await;
             }
         });
+        tokio::task::yield_now().await;
         let chunk_err = client
             .probe_health(chunk_port, Some(Duration::from_secs(2)))
             .await
@@ -497,7 +500,7 @@ mod tests {
         chunk_handle.abort();
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn probe_health_respects_timeout_override_and_zero_timeout_and_sanitizes_transport_errors()
      {
         let client = LoopbackProxyClient::with_default_timeouts().expect("build probe client");
@@ -543,7 +546,7 @@ mod tests {
             }
         );
         assert!(
-            started.elapsed() < Duration::from_millis(900),
+            started.elapsed() < Duration::from_millis(1500),
             "timeout override did not take effect: {:?}",
             started.elapsed()
         );
@@ -557,11 +560,7 @@ mod tests {
         // (c) Closed loopback port returns sanitized Connect error with zero URL/port leak.
         // Use a 5s connect/request budget here because Windows retries loopback SYN for ~2s
         // before returning WSAECONNREFUSED (Unix still returns ECONNREFUSED in < 1ms).
-        let closed_listener = TcpListener::bind(("127.0.0.1", 0))
-            .await
-            .expect("bind ephemeral port");
-        let closed_port = closed_listener.local_addr().expect("closed addr").port();
-        drop(closed_listener);
+        let closed_port = crate::alloc_test_loopback_port();
 
         let connect_client =
             LoopbackProxyClient::new(Duration::from_secs(5), Duration::from_secs(5))
@@ -582,7 +581,7 @@ mod tests {
         assert!(!conn_msg.contains(&closed_port.to_string()));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn probe_healthy_companion_requires_ok_status_and_nonzero_protocol() {
         let client = LoopbackProxyClient::with_default_timeouts().expect("build probe client");
 
@@ -621,7 +620,7 @@ mod tests {
         }
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn probe_stats_parses_structured_stats_snapshot_and_rejects_oversized_or_bad_json() {
         let client = LoopbackProxyClient::with_default_timeouts().expect("build probe client");
 

@@ -816,22 +816,37 @@ async fn install_same_version_replaces_proxy_on_binary_change_or_relocated_pid_a
     let _pid_guard = DetachedPidFileGuard::new(pid_path.clone());
     let stable_bin = data_dir.join("bin").join("agy-companion");
 
-    let run_install = |label: &str, extra_args: &[&str]| -> Value {
-        let mut cmd = isolated_cli_command(&home);
-        cmd.env("XDG_CONFIG_HOME", &xdg_config)
-            .env("XDG_DATA_HOME", &xdg_data)
-            .env("ZDOTDIR", &home)
+    struct InstallPaths<'a> {
+        home: &'a std::path::Path,
+        xdg_config: &'a std::path::Path,
+        xdg_data: &'a std::path::Path,
+        cfg_path: &'a std::path::Path,
+        plugins_dir: &'a std::path::Path,
+        capture_dir: &'a std::path::Path,
+    }
+
+    async fn run_install(paths: &InstallPaths<'_>, label: &str, extra_args: &[&str]) -> Value {
+        let mut cmd = isolated_cli_command(paths.home);
+        cmd.env("XDG_CONFIG_HOME", paths.xdg_config)
+            .env("XDG_DATA_HOME", paths.xdg_data)
+            .env("ZDOTDIR", paths.home)
             .args([
                 "install",
                 "--config",
-                cfg_path.to_str().expect("utf8 cfg"),
+                paths.cfg_path.to_str().expect("utf8 cfg"),
                 "--plugins-dir",
-                plugins_dir.to_str().expect("utf8 plugins"),
+                paths.plugins_dir.to_str().expect("utf8 plugins"),
                 "--no-launcher-hook",
                 "--json",
             ])
             .args(extra_args);
-        let out = run_with_captured_files(&mut cmd, &capture_dir, label).expect("run install");
+        let dir = paths.capture_dir.to_path_buf();
+        let lbl = label.to_string();
+        let out =
+            tokio::task::spawn_blocking(move || run_with_captured_files(&mut cmd, &dir, &lbl))
+                .await
+                .expect("join install")
+                .expect("run install");
         assert_eq!(
             out.status.code(),
             Some(0),
@@ -840,10 +855,19 @@ async fn install_same_version_replaces_proxy_on_binary_change_or_relocated_pid_a
             String::from_utf8_lossy(&out.stderr)
         );
         serde_json::from_slice(&out.stdout).expect("parse install json")
+    }
+
+    let install_paths = InstallPaths {
+        home: &home,
+        xdg_config: &xdg_config,
+        xdg_data: &xdg_data,
+        cfg_path: &cfg_path,
+        plugins_dir: &plugins_dir,
+        capture_dir: &capture_dir,
     };
 
     // 1. Fresh install starts the background proxy daemon from stable_bin.
-    let rep1 = run_install("install_fresh", &[]);
+    let rep1 = run_install(&install_paths, "install_fresh", &[]).await;
     assert_eq!(rep1["ok"], true);
     assert_eq!(rep1["proxy_started"], true);
     assert_eq!(rep1["proxy_replaced"], false);
@@ -856,7 +880,12 @@ async fn install_same_version_replaces_proxy_on_binary_change_or_relocated_pid_a
 
     // 2. Identical --no-start-proxy preserves stable_bin (no mtime/inode bump) and a
     //    subsequent identical install keeps the up-to-date proxy running untouched.
-    let rep_nostart = run_install("install_identical_no_start", &["--no-start-proxy"]);
+    let rep_nostart = run_install(
+        &install_paths,
+        "install_identical_no_start",
+        &["--no-start-proxy"],
+    )
+    .await;
     assert_eq!(rep_nostart["ok"], true);
     assert_eq!(rep_nostart["proxy_started"], false, "rep={rep_nostart}");
     assert_eq!(rep_nostart["proxy_replaced"], false, "rep={rep_nostart}");
@@ -872,7 +901,7 @@ async fn install_same_version_replaces_proxy_on_binary_change_or_relocated_pid_a
         "identical --no-start-proxy must preserve stable_bin mtime"
     );
 
-    let rep2 = run_install("install_identical", &[]);
+    let rep2 = run_install(&install_paths, "install_identical", &[]).await;
     assert_eq!(rep2["ok"], true);
     assert_eq!(rep2["proxy_started"], false, "rep2={rep2}");
     assert_eq!(rep2["proxy_replaced"], false, "rep2={rep2}");
@@ -888,7 +917,7 @@ async fn install_same_version_replaces_proxy_on_binary_change_or_relocated_pid_a
     let mutated_tmp = data_dir.join("bin").join(".agy-companion.mutated");
     fs::write(&mutated_tmp, b"mutated-stale-binary-bytes").expect("write mutated tmp");
     fs::rename(&mutated_tmp, &stable_bin).expect("atomic mutate stable_bin");
-    let rep3 = run_install("install_bytes_changed", &[]);
+    let rep3 = run_install(&install_paths, "install_bytes_changed", &[]).await;
     assert_eq!(rep3["ok"], true);
     assert_eq!(rep3["proxy_started"], true, "rep3={rep3}");
     assert_eq!(rep3["proxy_replaced"], true, "rep3={rep3}");
@@ -923,7 +952,7 @@ async fn install_same_version_replaces_proxy_on_binary_change_or_relocated_pid_a
         &serde_json::to_vec(&relocated_pid).expect("serialize relocated pid"),
     )
     .expect("rewrite relocated proxy.pid");
-    let rep4 = run_install("install_relocated_pid", &[]);
+    let rep4 = run_install(&install_paths, "install_relocated_pid", &[]).await;
     assert_eq!(rep4["ok"], true);
     assert_eq!(rep4["proxy_started"], true, "rep4={rep4}");
     assert_eq!(rep4["proxy_replaced"], true, "rep4={rep4}");
