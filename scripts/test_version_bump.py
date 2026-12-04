@@ -444,11 +444,104 @@ class TestCheckPrVersionBump(unittest.TestCase):
                 self.assertIsNone(runner._check_pr_version_bump("0.2.0-dev.3"))
                 self.assertIsNotNone(runner._check_pr_version_bump("0.2.0-dev.2"))
 
-                (root / "README.md").write_text("changed\n", encoding="utf-8")
+                (root / "plugin" / "README.md").write_text("changed\n", encoding="utf-8")
                 err = runner._check_pr_version_bump("0.2.0-dev.3")
                 self.assertIsNotNone(err)
                 assert err is not None
                 self.assertIn("PR version bump required", err)
+        finally:
+            self._restore_ci_env(saved)
+
+    def test_exempts_docs_only_prs_and_rejects_mixed_or_downgrade(self) -> None:
+        saved = self._clean_ci_env()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                root = pathlib.Path(td)
+                _init_git_repo_with_origin_main(root, version="0.2.1-dev.8")
+                _git(root, "checkout", "-b", "docs/update-docs-only")
+
+                (root / "docs" / "proposals").mkdir(parents=True, exist_ok=True)
+                (root / "docs" / "design").mkdir(parents=True, exist_ok=True)
+                (root / "docs" / "README.md").write_text("# Docs\n", encoding="utf-8")
+                (root / "docs" / "proposals" / "spec.md").write_text("# Spec\n", encoding="utf-8")
+                (root / "docs" / "design" / "mock.html").write_text("<html></html>\n", encoding="utf-8")
+                _git(root, "add", "docs")
+                _git(root, "commit", "-m", "docs: add docs index, proposal, and mock")
+
+                runner = check.CheckRunner(root, verify_ui_build=False, with_e2e=False)
+                self.assertIsNone(runner._check_pr_version_bump("0.2.1-dev.8"))
+                self.assertIsNotNone(runner._check_pr_version_bump("0.2.1-dev.7"))
+
+                # Uncommitted docs/ change remains exempt
+                (root / "docs" / "design" / "architecture.md").write_text("# Arch\n", encoding="utf-8")
+                self.assertIsNone(runner._check_pr_version_bump("0.2.1-dev.8"))
+
+                # Mixing in a non-exempt file fails
+                (root / "scripts").mkdir(parents=True, exist_ok=True)
+                (root / "scripts" / "helper.py").write_text("x = 1\n", encoding="utf-8")
+                err = runner._check_pr_version_bump("0.2.1-dev.8")
+                self.assertIsNotNone(err)
+                assert err is not None
+                self.assertIn("PR version bump required", err)
+        finally:
+            self._restore_ci_env(saved)
+
+    def test_exempts_root_markdown_only_prs_and_rejects_mixed_or_downgrade(self) -> None:
+        saved = self._clean_ci_env()
+        try:
+            with tempfile.TemporaryDirectory() as td:
+                root = pathlib.Path(td)
+                _init_git_repo_with_origin_main(root, version="0.2.1-dev.8")
+                _git(root, "checkout", "-b", "docs/root-markdown")
+
+                for name in ("README.md", "AGENTS.md", "CONTRIBUTING.md", "SECURITY.md"):
+                    (root / name).write_text(f"# {name}\n", encoding="utf-8")
+                _git(root, "add", "README.md", "AGENTS.md", "CONTRIBUTING.md", "SECURITY.md")
+                _git(root, "commit", "-m", "docs: refresh root markdown files")
+
+                runner = check.CheckRunner(root, verify_ui_build=False, with_e2e=False)
+                self.assertIsNone(runner._check_pr_version_bump("0.2.1-dev.8"))
+                self.assertIsNotNone(runner._check_pr_version_bump("0.2.1-dev.7"))
+
+                # Uncommitted root markdown edit remains exempt
+                (root / "CHANGELOG.md").write_text("# Changelog\n", encoding="utf-8")
+                self.assertIsNone(runner._check_pr_version_bump("0.2.1-dev.8"))
+
+                # Mixing in a non-exempt root file fails
+                (root / "notes.txt").write_text("not markdown\n", encoding="utf-8")
+                err = runner._check_pr_version_bump("0.2.1-dev.8")
+                self.assertIsNotNone(err)
+                assert err is not None
+                self.assertIn("PR version bump required", err)
+        finally:
+            self._restore_ci_env(saved)
+
+    def test_rejects_non_exempt_nested_readmes_without_bump(self) -> None:
+        saved = self._clean_ci_env()
+        try:
+            for rel_path in (
+                "crates/companion-ui/README.md",
+                "plugin/README.md",
+                "e2e/README.md",
+            ):
+                for commit_change in (False, True):
+                    with self.subTest(path=rel_path, committed=commit_change):
+                        with tempfile.TemporaryDirectory() as td:
+                            root = pathlib.Path(td)
+                            _init_git_repo_with_origin_main(root, version="0.2.1-dev.8")
+                            _git(root, "checkout", "-b", "docs/nested-readme")
+                            target = root / rel_path
+                            target.parent.mkdir(parents=True, exist_ok=True)
+                            target.write_text("# Nested README\n", encoding="utf-8")
+                            if commit_change:
+                                _git(root, "add", rel_path)
+                                _git(root, "commit", "-m", f"docs: update {rel_path}")
+
+                            runner = check.CheckRunner(root, verify_ui_build=False, with_e2e=False)
+                            err = runner._check_pr_version_bump("0.2.1-dev.8")
+                            self.assertIsNotNone(err, f"expected bump failure for {rel_path}")
+                            assert err is not None
+                            self.assertIn("PR version bump required", err)
         finally:
             self._restore_ci_env(saved)
 
