@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import datetime
 import io
 import json
 import os
@@ -37,6 +38,17 @@ if str(SCRIPTS_DIR) not in sys.path:
 import versioning  # noqa: E402
 
 MAX_UI_BUNDLE_BYTES = 512_000
+
+ENFORCE_AGENTS_BUDGETS = False
+ENFORCE_DOCS_LIFECYCLE = False
+
+AGENTS_ALWAYS_ON_ADVISORY_BYTES = 14_000
+AGENTS_ALWAYS_ON_MAX_BYTES = 16_384
+SKILL_DESC_ADVISORY_BYTES = 300
+SKILL_DESC_MAX_BYTES = 450
+SKILL_DESC_TOTAL_ADVISORY_BYTES = 1_700
+SKILL_DESC_TOTAL_MAX_BYTES = 2_200
+SKILL_FILE_MAX_BYTES = 16_384
 
 FORBIDDEN_TRACKED_RE = re.compile(
     r"(^|/)\.DS_Store$"
@@ -83,9 +95,9 @@ UI_EXTERNAL_TAG_RE = re.compile(
 )
 
 _RUST_TOKEN_RE = re.compile(
-    r'b?r(#*)"[\s\S]*?"\1'
+    r'[bc]?r(#*)"[\s\S]*?"\1'
     r"|b?'(?:\\(?:x[0-9A-Fa-f]{2}|u\{[0-9A-Fa-f_]+\}|.)|[^'\\])'"
-    r'|b?"(?:\\[\s\S]|[^"\\])*"'
+    r'|[bc]?"(?:\\[\s\S]|[^"\\])*"'
     r"|//[^\n]*"
     r"|/\*[\s\S]*?\*/"
 )
@@ -188,16 +200,45 @@ class CheckRunner:
         missing = [f for f in required if not (self.repo_root / f).is_file()]
         if missing:
             self.fail(f"{tag} Governance files: missing {' '.join(missing)}")
-        elif (self.repo_root / "GEMINI.md").is_file():
+            return
+        if (self.repo_root / "GEMINI.md").is_file():
             self.fail(
                 f"{tag} Governance files: redundant GEMINI.md present "
                 "(use AGENTS.md + .agents/rules/)"
             )
-        else:
-            self.pass_(
-                f"{tag} Governance files: all {len(required)} required files present "
-                "(Antigravity-native layout)"
+            return
+
+        agent_errors, agent_advisories = _validate_agents_layout(
+            self.repo_root, enforce_budgets=ENFORCE_AGENTS_BUDGETS
+        )
+        link_errors = _validate_markdown_relative_links(self.repo_root)
+        docs_errors = _validate_docs_lifecycle(self.repo_root)
+
+        for advisory in agent_advisories:
+            print(f"NOTE {tag} {advisory}", flush=True)
+        if not ENFORCE_DOCS_LIFECYCLE and docs_errors:
+            print(
+                f"NOTE {tag} Docs lifecycle (advisory, gated off): {len(docs_errors)} finding(s) "
+                "(run 'python3 -B scripts/check.py --audit' for details)",
+                flush=True,
             )
+
+        all_errors = [*agent_errors, *link_errors]
+        if ENFORCE_DOCS_LIFECYCLE:
+            all_errors.extend(docs_errors)
+
+        if all_errors:
+            self.fail(
+                f"{tag} Governance files: validation failed ({len(all_errors)} issue(s))",
+                all_errors,
+            )
+            return
+
+        self.pass_(
+            f"{tag} Governance files: all {len(required)} required files present, "
+            ".agents/ frontmatter valid, and 0 broken relative Markdown links "
+            "(Antigravity-native layout)"
+        )
 
     def check_tracked_hygiene_and_secrets(self, tag: str) -> None:
         git = self.tool("git")
@@ -656,7 +697,9 @@ class CheckRunner:
         return True
 
     def _is_version_bump_exempt_change(self, git: str, base_ref: str) -> bool:
-        """Return True iff every changed/untracked path relative to base_ref is under .github/ or .agents/."""
+        """Return True iff every changed/untracked path relative to base_ref is exempt
+        (docs/**, .agents/**, .github/**, or root *.md), matching .github/workflows/ci.yml.
+        """
         diff_proc = self.run_capture(
             [git, "diff", "-z", "--name-only", f"{base_ref}...HEAD"],
             c_locale=True,
@@ -700,9 +743,13 @@ class CheckRunner:
 
         for raw_path in changed:
             norm = raw_path.replace("\\", "/")
-            if not norm.startswith((".github/", ".agents/")):
-                return False
             if ".." in norm.split("/"):
+                return False
+            is_exempt = (
+                norm.startswith((".github/", ".agents/", "docs/"))
+                or ("/" not in norm and norm.endswith(".md"))
+            )
+            if not is_exempt:
                 return False
         return True
 
@@ -942,6 +989,7 @@ class CheckRunner:
     def check_svg_validator_unit_tests(self, tag: str) -> None:
         test_scripts = (
             self.repo_root / "scripts" / "test_check_plugin_logo.py",
+            self.repo_root / "scripts" / "test_check_guards.py",
             self.repo_root / "scripts" / "test_version_bump.py",
             self.repo_root / "scripts" / "test_release_packaging.py",
             self.repo_root / "scripts" / "test_pr_screenshots.py",
@@ -1339,6 +1387,471 @@ def _validate_generated_platform_pkgs(out_dir: pathlib.Path, expected_ver: str) 
     return errors
 
 
+_INLINE_CODE_RE = re.compile(r"(`+)(?:(?!\1).)*?\1")
+_ISO_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_CFG_TEST_ATTR_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
+_VALID_RULE_TRIGGERS = frozenset({"always_on", "model_decision", "manual", "glob"})
+
+
+def _unescape_yaml_double_quoted(raw: str) -> str:
+    out: list[str] = []
+    i = 0
+    while i < len(raw):
+        ch = raw[i]
+        if ch == "\\" and i + 1 < len(raw):
+            nxt = raw[i + 1]
+            escapes = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\", '"': '"'}
+            out.append(escapes.get(nxt, nxt))
+            i += 2
+        else:
+            out.append(ch)
+            i += 1
+    return "".join(out)
+
+
+def _parse_yaml_frontmatter(text: str) -> tuple[dict[str, str] | None, str | None]:
+    norm = text.replace("\r\n", "\n")
+    if not norm.startswith("---\n"):
+        return None, "missing leading '---' YAML frontmatter delimiter"
+    lines = norm.split("\n")
+    end_idx: int | None = None
+    for idx in range(1, len(lines)):
+        if lines[idx].strip() == "---":
+            end_idx = idx
+            break
+    if end_idx is None:
+        return None, "missing closing '---' YAML frontmatter delimiter"
+
+    data: dict[str, str] = {}
+    fm_lines = lines[1:end_idx]
+    i = 0
+    current_key: str | None = None
+    while i < len(fm_lines):
+        line = fm_lines[i]
+        i += 1
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if line[0].isspace():
+            if current_key is None:
+                return None, f"unexpected indented line in YAML frontmatter: {line!r}"
+            data[current_key] = f"{data[current_key]} {stripped}".strip()
+            continue
+
+        m = re.match(r"^([A-Za-z0-9_-]+):(?:\s*(.*))?$", line)
+        if not m:
+            return None, f"invalid YAML frontmatter line: {line!r}"
+        key = m.group(1)
+        if key in data:
+            return None, f"duplicate YAML frontmatter key {key!r}"
+        raw_val = (m.group(2) or "").strip()
+        current_key = key
+
+        if raw_val in ("|", "|-", ">", ">-"):
+            block_lines: list[str] = []
+            while i < len(fm_lines):
+                nxt = fm_lines[i]
+                if not nxt.strip():
+                    block_lines.append("")
+                    i += 1
+                elif nxt[0].isspace():
+                    block_lines.append(nxt)
+                    i += 1
+                else:
+                    break
+            non_empty_indents = [
+                len(bl) - len(bl.lstrip(" \t")) for bl in block_lines if bl.strip()
+            ]
+            min_indent = min(non_empty_indents) if non_empty_indents else 0
+            dedented = [bl[min_indent:] if len(bl) >= min_indent else "" for bl in block_lines]
+            while dedented and not dedented[-1].strip():
+                dedented.pop()
+            if raw_val.startswith(">"):
+                paragraphs: list[str] = []
+                buf: list[str] = []
+                for bl in dedented:
+                    if not bl.strip():
+                        if buf:
+                            paragraphs.append(" ".join(buf))
+                            buf = []
+                    else:
+                        buf.append(bl.strip())
+                if buf:
+                    paragraphs.append(" ".join(buf))
+                data[key] = "\n".join(paragraphs)
+            else:
+                data[key] = "\n".join(dedented)
+            current_key = None
+        elif len(raw_val) >= 2 and raw_val[0] == '"' and raw_val[-1] == '"':
+            data[key] = _unescape_yaml_double_quoted(raw_val[1:-1])
+            current_key = None
+        elif len(raw_val) >= 2 and raw_val[0] == "'" and raw_val[-1] == "'":
+            data[key] = raw_val[1:-1].replace("''", "'")
+            current_key = None
+        else:
+            data[key] = raw_val
+
+    return data, None
+
+
+def _collect_agents_budget_stats(root: pathlib.Path) -> dict[str, object]:
+    agents_md = root / "AGENTS.md"
+    agents_md_bytes = agents_md.stat().st_size if agents_md.is_file() else 0
+    always_on_rules: list[tuple[str, int]] = []
+
+    rules_dir = root / ".agents" / "rules"
+    if rules_dir.is_dir():
+        for rule_path in sorted(rules_dir.glob("*.md")):
+            fm, _ = _parse_yaml_frontmatter(rule_path.read_text(encoding="utf-8", errors="replace"))
+            if fm is not None and fm.get("trigger", "").strip() == "always_on":
+                always_on_rules.append(
+                    (rule_path.relative_to(root).as_posix(), rule_path.stat().st_size)
+                )
+
+    always_on_bytes = agents_md_bytes + sum(size for _, size in always_on_rules)
+
+    skills: list[tuple[str, int, int]] = []
+    skills_dir = root / ".agents" / "skills"
+    if skills_dir.is_dir():
+        for skill_dir in sorted(p for p in skills_dir.iterdir() if p.is_dir()):
+            skill_md = skill_dir / "SKILL.md"
+            if not skill_md.is_file():
+                continue
+            file_bytes = skill_md.stat().st_size
+            fm, _ = _parse_yaml_frontmatter(skill_md.read_text(encoding="utf-8", errors="replace"))
+            desc = fm.get("description", "").strip() if fm is not None else ""
+            desc_bytes = len(desc.encode("utf-8"))
+            skills.append((skill_dir.name, desc_bytes, file_bytes))
+
+    return {
+        "agents_md_bytes": agents_md_bytes,
+        "always_on_rules": always_on_rules,
+        "always_on_bytes": always_on_bytes,
+        "skills": skills,
+        "skills_total_desc_bytes": sum(item[1] for item in skills),
+    }
+
+
+def _validate_agents_layout(
+    root: pathlib.Path, *, enforce_budgets: bool = ENFORCE_AGENTS_BUDGETS
+) -> tuple[list[str], list[str]]:
+    errors: list[str] = []
+    advisories: list[str] = []
+
+    agents_dir = root / ".agents"
+    if not agents_dir.is_dir():
+        return ["missing .agents/ directory"], advisories
+
+    rules_dir = agents_dir / "rules"
+    if rules_dir.is_dir():
+        for rule_path in sorted(rules_dir.glob("*.md")):
+            rel = rule_path.relative_to(root).as_posix()
+            fm, err = _parse_yaml_frontmatter(
+                rule_path.read_text(encoding="utf-8", errors="replace")
+            )
+            if fm is None:
+                errors.append(f"{rel}: {err}")
+                continue
+            trigger = fm.get("trigger", "").strip()
+            if trigger not in _VALID_RULE_TRIGGERS:
+                errors.append(
+                    f"{rel}: frontmatter 'trigger' must be one of {sorted(_VALID_RULE_TRIGGERS)}, got {trigger!r}"
+                )
+            elif trigger == "model_decision" and not fm.get("description", "").strip():
+                errors.append(
+                    f"{rel}: frontmatter 'description' is required when trigger == 'model_decision'"
+                )
+
+    skills_dir = agents_dir / "skills"
+    if skills_dir.is_dir():
+        for skill_dir in sorted(p for p in skills_dir.iterdir() if p.is_dir()):
+            skill_md = skill_dir / "SKILL.md"
+            if not skill_md.is_file():
+                errors.append(f".agents/skills/{skill_dir.name}: missing SKILL.md")
+                continue
+            rel = skill_md.relative_to(root).as_posix()
+            fm, err = _parse_yaml_frontmatter(
+                skill_md.read_text(encoding="utf-8", errors="replace")
+            )
+            if fm is None:
+                errors.append(f"{rel}: {err}")
+                continue
+            name = fm.get("name", "").strip()
+            if name != skill_dir.name:
+                errors.append(
+                    f"{rel}: frontmatter 'name' ({name!r}) must match directory name ({skill_dir.name!r})"
+                )
+            if not fm.get("description", "").strip():
+                errors.append(f"{rel}: frontmatter 'description' must be non-empty")
+
+    stats = _collect_agents_budget_stats(root)
+    always_on_bytes = int(stats["always_on_bytes"])  # type: ignore[arg-type]
+    if always_on_bytes > AGENTS_ALWAYS_ON_MAX_BYTES:
+        msg = (
+            f".agents/ always_on prose {always_on_bytes} B exceeds "
+            f"{AGENTS_ALWAYS_ON_MAX_BYTES} B hard cap"
+        )
+        (errors if enforce_budgets else advisories).append(msg)
+    elif always_on_bytes > AGENTS_ALWAYS_ON_ADVISORY_BYTES:
+        advisories.append(
+            f".agents/ always_on prose {always_on_bytes} B exceeds "
+            f"{AGENTS_ALWAYS_ON_ADVISORY_BYTES} B advisory target (cap {AGENTS_ALWAYS_ON_MAX_BYTES} B)"
+        )
+
+    skills_stats: list[tuple[str, int, int]] = stats["skills"]  # type: ignore[assignment]
+    for skill_name, desc_bytes, file_bytes in skills_stats:
+        if desc_bytes > SKILL_DESC_MAX_BYTES:
+            msg = (
+                f".agents/skills/{skill_name}/SKILL.md: description {desc_bytes} B exceeds "
+                f"{SKILL_DESC_MAX_BYTES} B cap"
+            )
+            (errors if enforce_budgets else advisories).append(msg)
+        elif desc_bytes > SKILL_DESC_ADVISORY_BYTES:
+            advisories.append(
+                f".agents/skills/{skill_name}/SKILL.md: description {desc_bytes} B exceeds "
+                f"{SKILL_DESC_ADVISORY_BYTES} B advisory target (cap {SKILL_DESC_MAX_BYTES} B)"
+            )
+        if file_bytes > SKILL_FILE_MAX_BYTES:
+            msg = (
+                f".agents/skills/{skill_name}/SKILL.md: file size {file_bytes} B exceeds "
+                f"{SKILL_FILE_MAX_BYTES} B cap"
+            )
+            (errors if enforce_budgets else advisories).append(msg)
+
+    total_desc_bytes = int(stats["skills_total_desc_bytes"])  # type: ignore[arg-type]
+    if total_desc_bytes > SKILL_DESC_TOTAL_MAX_BYTES:
+        msg = (
+            f".agents/skills/ total description {total_desc_bytes} B exceeds "
+            f"{SKILL_DESC_TOTAL_MAX_BYTES} B cap"
+        )
+        (errors if enforce_budgets else advisories).append(msg)
+    elif total_desc_bytes > SKILL_DESC_TOTAL_ADVISORY_BYTES:
+        advisories.append(
+            f".agents/skills/ total description {total_desc_bytes} B exceeds "
+            f"{SKILL_DESC_TOTAL_ADVISORY_BYTES} B advisory target (cap {SKILL_DESC_TOTAL_MAX_BYTES} B)"
+        )
+
+    return errors, advisories
+
+
+def _iter_markdown_links(text: str) -> list[tuple[int, str]]:
+    """Return (1-based line_no, link_target) tuples, skipping fenced code blocks and inline code spans."""
+    results: list[tuple[int, str]] = []
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+    for line_no, line in enumerate(text.splitlines(), start=1):
+        stripped = line.lstrip()
+        if not in_fence:
+            fence_open = re.match(r"^(`{3,}|~{3,})", stripped)
+            if fence_open:
+                in_fence = True
+                fence_char = fence_open.group(1)[0]
+                fence_len = len(fence_open.group(1))
+                continue
+        else:
+            fence_close = re.match(r"^(`{3,}|~{3,})\s*$", stripped)
+            if (
+                fence_close
+                and fence_close.group(1)[0] == fence_char
+                and len(fence_close.group(1)) >= fence_len
+            ):
+                in_fence = False
+            continue
+
+        cleaned = _INLINE_CODE_RE.sub(" ", line)
+        for match in _README_MD_LINK_RE.finditer(cleaned):
+            results.append((line_no, match.group(1).strip()))
+    return results
+
+
+def _validate_markdown_relative_links(root: pathlib.Path) -> list[str]:
+    root_resolved = root.resolve()
+    candidates: list[pathlib.Path] = []
+    for single in ("AGENTS.md", "CONTRIBUTING.md", "SECURITY.md", "e2e/README.md"):
+        p = root / single
+        if p.is_file():
+            candidates.append(p)
+    for base_rel, glob_pat in (
+        (".agents", "*.md"),
+        ("docs", "*.md"),
+        ("crates", "README.md"),
+        ("plugin", "*.md"),
+    ):
+        base_dir = root / base_rel
+        if base_dir.is_dir():
+            candidates.extend(sorted(p for p in base_dir.rglob(glob_pat) if p.is_file()))
+
+    seen: set[pathlib.Path] = set()
+    md_files: list[pathlib.Path] = []
+    for p in candidates:
+        rp = p.resolve()
+        if rp not in seen:
+            seen.add(rp)
+            md_files.append(p)
+    md_files.sort(key=lambda p: p.relative_to(root).as_posix())
+
+    errors: list[str] = []
+    for md_path in md_files:
+        rel = md_path.relative_to(root).as_posix()
+        text = md_path.read_text(encoding="utf-8", errors="replace")
+        for line_no, raw_target in _iter_markdown_links(text):
+            lower = raw_target.lower()
+            if lower.startswith(("http://", "https://", "mailto:", "sidecar://")) or raw_target.startswith("#"):
+                continue
+            target = raw_target.split("#", 1)[0].split("?", 1)[0]
+            if not target:
+                continue
+            if target.startswith("/"):
+                errors.append(
+                    f"{rel}:{line_no}: relative Markdown link {raw_target!r} must not start with '/'"
+                )
+                continue
+            resolved = (md_path.parent / target).resolve()
+            try:
+                resolved.relative_to(root_resolved)
+            except ValueError:
+                errors.append(
+                    f"{rel}:{line_no}: relative Markdown link {raw_target!r} escapes repository root"
+                )
+                continue
+            if not resolved.exists():
+                errors.append(
+                    f"{rel}:{line_no}: broken relative Markdown link {raw_target!r} "
+                    f"(resolved to {resolved.relative_to(root_resolved).as_posix()})"
+                )
+    return errors
+
+
+def _is_valid_iso_date(value: str) -> bool:
+    if not _ISO_DATE_RE.match(value):
+        return False
+    try:
+        datetime.date.fromisoformat(value)
+    except ValueError:
+        return False
+    return True
+
+
+def _validate_docs_lifecycle(root: pathlib.Path) -> list[str]:
+    errors: list[str] = []
+    docs_dir = root / "docs"
+    if not docs_dir.is_dir():
+        return ["missing docs/ directory"]
+
+    docs_resolved = docs_dir.resolve()
+    if (docs_dir / "archive").exists():
+        errors.append("docs/archive/ directory is banned (close superseded work into git/GH issues)")
+
+    for todo_file in sorted(docs_dir.rglob("*-todo.md")):
+        if todo_file.is_file():
+            errors.append(
+                f"{todo_file.relative_to(root).as_posix()}: '*-todo.md' docs are banned "
+                "(track work items in GitHub Issues)"
+            )
+
+    design_dir = docs_dir / "design"
+    if design_dir.is_dir():
+        for md in sorted(design_dir.glob("*.md")):
+            rel = md.relative_to(root).as_posix()
+            fm, err = _parse_yaml_frontmatter(md.read_text(encoding="utf-8", errors="replace"))
+            if fm is None:
+                errors.append(f"{rel}: {err}")
+                continue
+            if fm.get("status", "").strip() != "canonical":
+                errors.append(
+                    f"{rel}: docs/design/*.md frontmatter 'status' must be 'canonical', "
+                    f"got {fm.get('status', '')!r}"
+                )
+            lv = fm.get("last_verified", "").strip()
+            if not _is_valid_iso_date(lv):
+                errors.append(
+                    f"{rel}: docs/design/*.md frontmatter 'last_verified' must be YYYY-MM-DD, got {lv!r}"
+                )
+
+    proposals_dir = docs_dir / "proposals"
+    if proposals_dir.is_dir():
+        for md in sorted(proposals_dir.glob("*.md")):
+            rel = md.relative_to(root).as_posix()
+            fm, err = _parse_yaml_frontmatter(md.read_text(encoding="utf-8", errors="replace"))
+            if fm is None:
+                errors.append(f"{rel}: {err}")
+                continue
+            status = fm.get("status", "").strip()
+            if status not in ("proposed", "deferred"):
+                errors.append(
+                    f"{rel}: docs/proposals/*.md frontmatter 'status' must be 'proposed' or 'deferred', "
+                    f"got {status!r}"
+                )
+            lv = fm.get("last_verified", "").strip()
+            if status == "deferred" and not _is_valid_iso_date(lv):
+                errors.append(
+                    f"{rel}: deferred proposal frontmatter 'last_verified' must be YYYY-MM-DD, got {lv!r}"
+                )
+            elif lv and not _is_valid_iso_date(lv):
+                errors.append(
+                    f"{rel}: proposal frontmatter 'last_verified' must be YYYY-MM-DD when present, got {lv!r}"
+                )
+
+    decisions_dir = docs_dir / "decisions"
+    if decisions_dir.is_dir():
+        for md in sorted(decisions_dir.glob("*.md")):
+            rel = md.relative_to(root).as_posix()
+            fm, err = _parse_yaml_frontmatter(md.read_text(encoding="utf-8", errors="replace"))
+            if fm is None:
+                errors.append(f"{rel}: {err}")
+                continue
+            status = fm.get("status", "").strip()
+            if status not in ("accepted", "superseded"):
+                errors.append(
+                    f"{rel}: docs/decisions/*.md frontmatter 'status' must be 'accepted' or 'superseded', "
+                    f"got {status!r}"
+                )
+            lv = fm.get("last_verified", "").strip()
+            if not _is_valid_iso_date(lv):
+                errors.append(
+                    f"{rel}: docs/decisions/*.md frontmatter 'last_verified' must be YYYY-MM-DD, got {lv!r}"
+                )
+
+    docs_readme = docs_dir / "README.md"
+    if not docs_readme.is_file():
+        errors.append("missing docs/README.md")
+    else:
+        linked_docs: set[str] = set()
+        readme_text = docs_readme.read_text(encoding="utf-8", errors="replace")
+        for line_no, raw_target in _iter_markdown_links(readme_text):
+            lower = raw_target.lower()
+            if lower.startswith(("http://", "https://", "mailto:", "sidecar://")) or raw_target.startswith("#"):
+                continue
+            target = raw_target.split("#", 1)[0].split("?", 1)[0]
+            if not target:
+                continue
+            if target.startswith("/"):
+                errors.append(f"docs/README.md:{line_no}: relative link {raw_target!r} must not start with '/'")
+                continue
+            resolved = (docs_dir / target).resolve()
+            try:
+                rel_under_docs = resolved.relative_to(docs_resolved).as_posix()
+            except ValueError:
+                continue
+            linked_docs.add(rel_under_docs)
+            if not resolved.exists():
+                errors.append(f"docs/README.md:{line_no}: broken link to docs/{rel_under_docs}")
+
+        for subdir in ("design", "proposals", "decisions", "assets"):
+            sub_path = docs_dir / subdir
+            if not sub_path.is_dir():
+                continue
+            for item in sorted(sub_path.rglob("*")):
+                if not item.is_file():
+                    continue
+                rel_under_docs = item.relative_to(docs_dir).as_posix()
+                if rel_under_docs not in linked_docs:
+                    errors.append(f"docs/README.md: missing link to docs/{rel_under_docs}")
+
+    return errors
+
+
 _README_HTML_ATTR_RE = re.compile(r"""\b(?:src|href)\s*=\s*(?:"([^"]+)"|'([^']+)')""", re.IGNORECASE)
 _README_MD_LINK_RE = re.compile(r"""!?\[[^\]]*\]\(\s*<?([^)\s>]+)>?(?:\s+["'][^"']*["'])?\s*\)""")
 
@@ -1415,6 +1928,89 @@ def _strip_rust_comments(text: str) -> str:
         return tok
 
     return _RUST_TOKEN_RE.sub(_repl, text)
+
+
+def _mask_rust_strings_and_comments(text: str) -> str:
+    """Replace comments and string/char literals with spaces while preserving offsets and newlines."""
+    return _RUST_TOKEN_RE.sub(
+        lambda m: "".join("\n" if ch == "\n" else " " for ch in m.group(0)),
+        text,
+    )
+
+
+def _extract_cfg_test_spans(raw_text: str) -> list[tuple[int, str]]:
+    """Extract (start_offset, raw_slice) spans for braced items/blocks gated by #[cfg(test)].
+
+    Ignores #[cfg(test)] inside comments/strings, skips ;-terminated declarations
+    (e.g. #[cfg(test)] mod tests;) and non-braced fields/enum variants/match arms
+    terminated by ',' or ';', and returns balanced { ... } spans (including any
+    trailing else / else if blocks).
+    """
+    masked = _mask_rust_strings_and_comments(raw_text)
+    spans: list[tuple[int, str]] = []
+    n = len(masked)
+    pos = 0
+
+    while pos < n:
+        match = _CFG_TEST_ATTR_RE.search(masked, pos)
+        if match is None:
+            break
+
+        attr_start = match.start()
+        i = match.end()
+        paren_depth = 0
+        bracket_depth = 0
+        span_end: int | None = None
+
+        while i < n:
+            ch = masked[i]
+            if ch == "(":
+                paren_depth += 1
+                i += 1
+            elif ch == ")":
+                paren_depth = max(0, paren_depth - 1)
+                i += 1
+            elif ch == "[":
+                bracket_depth += 1
+                i += 1
+            elif ch == "]":
+                bracket_depth = max(0, bracket_depth - 1)
+                i += 1
+            elif paren_depth == 0 and bracket_depth == 0:
+                if ch in (";", ",", "}"):
+                    pos = i + 1
+                    span_end = None
+                    break
+                if ch == "{":
+                    brace_depth = 1
+                    j = i + 1
+                    while j < n and brace_depth > 0:
+                        if masked[j] == "{":
+                            brace_depth += 1
+                        elif masked[j] == "}":
+                            brace_depth -= 1
+                        j += 1
+                    span_end = j
+                    k = j
+                    while k < n and masked[k].isspace():
+                        k += 1
+                    if masked.startswith("else", k) and (
+                        k + 4 >= n or not (masked[k + 4].isalnum() or masked[k + 4] == "_")
+                    ):
+                        i = k + 4
+                        continue
+                    break
+                i += 1
+            else:
+                i += 1
+
+        if span_end is not None:
+            spans.append((attr_start, raw_text[attr_start:span_end]))
+            pos = span_end
+        elif i >= n:
+            break
+
+    return spans
 
 
 def _strip_py_comments(text: str) -> str:
@@ -1544,25 +2140,24 @@ def _run_static_hermeticity_guards(root: pathlib.Path) -> list[str]:
         raw_text = rs_file.read_text(encoding="utf-8")
         is_test_file = "tests" in rel.parts or rs_file.name == "tests.rs"
         if is_test_file:
-            test_offset = 0
-            test_text = _strip_rust_comments(raw_text)
+            spans = [(0, _strip_rust_comments(raw_text))]
         else:
-            cfg_idx = raw_text.find("#[cfg(test)]")
-            if cfg_idx == -1:
+            raw_spans = _extract_cfg_test_spans(raw_text)
+            if not raw_spans:
                 continue
-            test_offset = cfg_idx
-            test_text = _strip_rust_comments(raw_text[cfg_idx:])
-        for pat in rust_port_patterns:
-            for match in pat.finditer(test_text):
-                line_no = (
-                    raw_text.count("\n", 0, test_offset)
-                    + test_text.count("\n", 0, match.start())
-                    + 1
-                )
-                errors.append(
-                    f"Guard 3 ({rel.as_posix()}:{line_no}): "
-                    "direct 24141 bind/port literal in Rust test"
-                )
+            spans = [(offset, _strip_rust_comments(span_raw)) for offset, span_raw in raw_spans]
+        for test_offset, test_text in spans:
+            for pat in rust_port_patterns:
+                for match in pat.finditer(test_text):
+                    line_no = (
+                        raw_text.count("\n", 0, test_offset)
+                        + test_text.count("\n", 0, match.start())
+                        + 1
+                    )
+                    errors.append(
+                        f"Guard 3 ({rel.as_posix()}:{line_no}): "
+                        "direct 24141 bind/port literal in Rust test"
+                    )
 
     py_port_patterns = (
         re.compile(r"\bbind\s*\([^;\n]{0,200}24141\b"),
@@ -1585,9 +2180,9 @@ def _run_static_hermeticity_guards(root: pathlib.Path) -> list[str]:
 
     # Guard 4 & Guard 5: e2e opaque-box hygiene & explicit non-None env= on run_cli().
     forbidden_repo_substr = re.compile(
-        r"(?:^|/)(?:crates|docs|ui/src)(?:/|$)|(?:^|/)(?:README\.md|AGENTS\.md)$"
+        r"(?:^|/)(?:crates|docs|\.agents|ui/src)(?:/|$)|(?:^|/)(?:README\.md|AGENTS\.md)$"
     )
-    forbidden_repo_segments = frozenset({"crates", "docs", "README.md", "AGENTS.md"})
+    forbidden_repo_segments = frozenset({"crates", "docs", ".agents", "README.md", "AGENTS.md"})
     forbidden_gate_refs = ("agent_check.sh", "scripts/check.py")
 
     if e2e_dir.is_dir():
@@ -1758,6 +2353,165 @@ def _run_static_hermeticity_guards(root: pathlib.Path) -> list[str]:
     return errors
 
 
+def _audit_readme_table_cells(root: pathlib.Path, max_chars: int = 120) -> list[str]:
+    findings: list[str] = []
+    crates_dir = root / "crates"
+    if not crates_dir.is_dir():
+        return findings
+    for readme in sorted(crates_dir.glob("*/README.md")):
+        rel = readme.relative_to(root).as_posix()
+        for line_no, line in enumerate(readme.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            stripped = line.strip()
+            if not stripped.startswith("|"):
+                continue
+            raw_cells = stripped.strip("|").split("|")
+            if all(re.fullmatch(r":?-{3,}:?", c.strip()) or not c.strip() for c in raw_cells):
+                continue
+            for col_idx, cell in enumerate(raw_cells, start=1):
+                cell_text = cell.strip()
+                if len(cell_text) > max_chars:
+                    findings.append(f"{rel}:{line_no} col {col_idx}: {len(cell_text)} chars (> {max_chars})")
+    return findings
+
+
+def _collect_loc_leaderboard(root: pathlib.Path) -> list[tuple[str, str, int, int]]:
+    rows: list[tuple[str, str, int, int]] = []
+
+    crates_dir = root / "crates"
+    if crates_dir.is_dir():
+        for rs_file in sorted(crates_dir.rglob("*.rs")):
+            rel = rs_file.relative_to(root)
+            text = rs_file.read_text(encoding="utf-8", errors="replace")
+            total_loc = len(text.splitlines())
+            is_test_file = "tests" in rel.parts or rs_file.name == "tests.rs"
+            if is_test_file:
+                prod_loc, test_loc = 0, total_loc
+            else:
+                spans = _extract_cfg_test_spans(text)
+                test_loc = min(total_loc, sum(span.count("\n") + 1 for _, span in spans))
+                prod_loc = total_loc - test_loc
+            rows.append(("rust", rel.as_posix(), prod_loc, test_loc))
+
+    for ui_dir_rel, is_test in (("ui/src", False), ("ui/tests", True)):
+        ui_dir = root / ui_dir_rel
+        if ui_dir.is_dir():
+            for ts_file in sorted(ui_dir.rglob("*.ts")):
+                rel = ts_file.relative_to(root).as_posix()
+                loc = len(ts_file.read_text(encoding="utf-8", errors="replace").splitlines())
+                rows.append(("ts", rel, 0 if is_test else loc, loc if is_test else 0))
+
+    for py_dir_rel in ("scripts", "e2e"):
+        py_dir = root / py_dir_rel
+        if py_dir.is_dir():
+            for py_file in sorted(py_dir.glob("*.py")):
+                rel = py_file.relative_to(root).as_posix()
+                loc = len(py_file.read_text(encoding="utf-8", errors="replace").splitlines())
+                is_test = py_file.name.startswith("test_")
+                rows.append(("py", rel, 0 if is_test else loc, loc if is_test else 0))
+
+    return rows
+
+
+def run_audit(root: pathlib.Path) -> int:
+    root = root.resolve()
+    today = datetime.date.today()
+    stats = _collect_agents_budget_stats(root)
+    always_on_bytes = int(stats["always_on_bytes"])  # type: ignore[arg-type]
+    agents_md_bytes = int(stats["agents_md_bytes"])  # type: ignore[arg-type]
+    always_on_rules: list[tuple[str, int]] = stats["always_on_rules"]  # type: ignore[assignment]
+    skills: list[tuple[str, int, int]] = stats["skills"]  # type: ignore[assignment]
+    skills_total_desc = int(stats["skills_total_desc_bytes"])  # type: ignore[arg-type]
+
+    print("=== agy-companion Repo Audit (read-only) ===", flush=True)
+    print(
+        f"\n[1] always_on context budget: {always_on_bytes} B / {AGENTS_ALWAYS_ON_MAX_BYTES} B cap "
+        f"(advisory {AGENTS_ALWAYS_ON_ADVISORY_BYTES} B)",
+        flush=True,
+    )
+    print(f"    - AGENTS.md: {agents_md_bytes} B", flush=True)
+    for rule_rel, rule_bytes in always_on_rules:
+        print(f"    - {rule_rel}: {rule_bytes} B", flush=True)
+
+    print(
+        f"\n[2] .agents/skills/ budgets: total desc {skills_total_desc} B / {SKILL_DESC_TOTAL_MAX_BYTES} B cap "
+        f"(advisory {SKILL_DESC_TOTAL_ADVISORY_BYTES} B)",
+        flush=True,
+    )
+    for name, desc_b, file_b in skills:
+        flags: list[str] = []
+        if desc_b > SKILL_DESC_MAX_BYTES:
+            flags.append(f"desc>{SKILL_DESC_MAX_BYTES}")
+        elif desc_b > SKILL_DESC_ADVISORY_BYTES:
+            flags.append(f"desc>{SKILL_DESC_ADVISORY_BYTES}")
+        if file_b > SKILL_FILE_MAX_BYTES:
+            flags.append(f"file>{SKILL_FILE_MAX_BYTES}")
+        flag_note = f" [{', '.join(flags)}]" if flags else ""
+        print(
+            f"    - {name}: desc {desc_b} B (cap {SKILL_DESC_MAX_BYTES} B), "
+            f"file {file_b} B (cap {SKILL_FILE_MAX_BYTES} B){flag_note}",
+            flush=True,
+        )
+
+    print("\n[3] docs/ lifecycle audit:", flush=True)
+    docs_dir = root / "docs"
+    proposals_dir = docs_dir / "proposals"
+    if proposals_dir.is_dir():
+        proposal_files = sorted(proposals_dir.glob("*.md"))
+        print(f"    - docs/proposals/: {len(proposal_files)} file(s)", flush=True)
+        for p in proposal_files:
+            fm, _ = _parse_yaml_frontmatter(p.read_text(encoding="utf-8", errors="replace"))
+            status = fm.get("status", "?") if fm else "no-frontmatter"
+            lv = fm.get("last_verified", "") if fm else ""
+            age_note = ""
+            if status == "deferred" and _is_valid_iso_date(lv):
+                age_days = (today - datetime.date.fromisoformat(lv)).days
+                age_note = f", deferred age={age_days}d"
+            print(f"      * {p.name}: status={status}, last_verified={lv or 'none'}{age_note}", flush=True)
+    else:
+        print("    - docs/proposals/: not present", flush=True)
+
+    archive_exists = (docs_dir / "archive").exists()
+    todo_files = [p.relative_to(root).as_posix() for p in sorted(docs_dir.rglob("*-todo.md"))] if docs_dir.is_dir() else []
+    print(f"    - docs/archive/ present: {archive_exists}; *-todo.md count: {len(todo_files)}", flush=True)
+
+    decisions_dir = docs_dir / "decisions"
+    decision_files = sorted(decisions_dir.glob("*.md")) if decisions_dir.is_dir() else []
+    print(f"    - docs/decisions/: {len(decision_files)} ADR(s)", flush=True)
+    for d in decision_files:
+        fm, _ = _parse_yaml_frontmatter(d.read_text(encoding="utf-8", errors="replace"))
+        status = fm.get("status", "missing") if fm else "no-frontmatter"
+        lv = fm.get("last_verified", "none") if fm else "none"
+        print(f"      * {d.name}: status={status}, last_verified={lv}", flush=True)
+
+    docs_findings = _validate_docs_lifecycle(root)
+    print(
+        f"    - docs/ lifecycle & docs/README.md sync findings (ENFORCE_DOCS_LIFECYCLE={ENFORCE_DOCS_LIFECYCLE}): "
+        f"{len(docs_findings)}",
+        flush=True,
+    )
+    for finding in docs_findings[:20]:
+        print(f"      * {finding}", flush=True)
+    if len(docs_findings) > 20:
+        print(f"      * ... ({len(docs_findings) - 20} more)", flush=True)
+
+    table_findings = _audit_readme_table_cells(root, max_chars=120)
+    print(f"\n[4] crates/*/README.md table cells > 120 chars: {len(table_findings)}", flush=True)
+    for tf in table_findings:
+        print(f"    - {tf}", flush=True)
+
+    loc_rows = _collect_loc_leaderboard(root)
+    top_prod = sorted(loc_rows, key=lambda r: (r[2], r[3]), reverse=True)[:15]
+    top_test = sorted(loc_rows, key=lambda r: (r[3], r[2]), reverse=True)[:10]
+    print("\n[5] Top files by production LOC (Rust/TS/Python):", flush=True)
+    for lang, rel, prod_loc, test_loc in top_prod:
+        print(f"    - [{lang}] {rel}: prod={prod_loc}, test={test_loc}", flush=True)
+    print("    Top files by test LOC:", flush=True)
+    for lang, rel, prod_loc, test_loc in top_test:
+        print(f"    - [{lang}] {rel}: test={test_loc}, prod={prod_loc}", flush=True)
+
+    return 0
+
+
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser = argparse.ArgumentParser(
         description="Unified cross-platform verification runner for agy-companion."
@@ -1779,6 +2533,11 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         help="Build companion-cli and run the parallel opaque-box E2E suite (--suite all --workers 4).",
     )
     parser.add_argument(
+        "--audit",
+        action="store_true",
+        help="Print read-only governance, doc lifecycle, README table width, and LOC audit metrics (always exits 0).",
+    )
+    parser.add_argument(
         "--repo-root",
         type=pathlib.Path,
         default=pathlib.Path(__file__).resolve().parent.parent,
@@ -1789,6 +2548,8 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
 
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
+    if args.audit:
+        return run_audit(args.repo_root)
     runner = CheckRunner(
         repo_root=args.repo_root,
         verify_ui_build=args.verify_ui_build,
