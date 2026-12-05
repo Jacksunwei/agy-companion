@@ -1173,3 +1173,189 @@ fn install_channel_precedence_persistence_and_output_contract() {
         .expect("state exists");
     assert_eq!(recovered_state.install_channel, InstallChannel::Uvx);
 }
+
+#[cfg(windows)]
+#[test]
+fn windows_install_upgrade_ordering_and_uninstall_continuation_under_handle_locks() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_SHARE_READ: u32 = 0x1;
+    const FILE_SHARE_WRITE: u32 = 0x2;
+
+    struct HandleLockGuard(Option<fs::File>);
+    impl Drop for HandleLockGuard {
+        fn drop(&mut self) {
+            drop(self.0.take());
+        }
+    }
+
+    let temp = TempDir::new().expect("tempdir");
+    let home = temp.path().join("home");
+    let plugins_dir = temp.path().join("plugins");
+    fs::create_dir_all(&home).expect("mkdir home");
+    fs::create_dir_all(&plugins_dir).expect("mkdir plugins");
+
+    let xdg_config = home.join("xdg-config");
+    let xdg_data = home.join("xdg-data");
+    let cfg_path = xdg_config.join("agy-companion").join("config.json");
+    config_with_port(free_loopback_port())
+        .save_secure(&cfg_path)
+        .expect("save isolated config");
+
+    // 1. Fresh isolated install establishes v1 plugin_target, stable_bin, and .version.
+    let fresh_out = isolated_cli_command(&home)
+        .args([
+            "install",
+            "--config",
+            cfg_path.to_str().expect("utf8 cfg"),
+            "--plugins-dir",
+            plugins_dir.to_str().expect("utf8 plugins"),
+            "--no-launcher-hook",
+            "--no-start-proxy",
+            "--json",
+        ])
+        .output()
+        .expect("run fresh install");
+    assert_eq!(
+        fresh_out.status.code(),
+        Some(0),
+        "fresh install failed: stderr={}",
+        String::from_utf8_lossy(&fresh_out.stderr)
+    );
+    let fresh_json: Value = serde_json::from_slice(&fresh_out.stdout).expect("parse fresh JSON");
+    assert_eq!(fresh_json["ok"], true);
+
+    let plugin_target = plugins_dir.join("agy-companion");
+    let plugin_json_path = plugin_target.join("plugin.json");
+    let bin_dir = xdg_data.join("agy-companion").join("bin");
+    let stable_bin = bin_dir.join("agy-companion.exe");
+    let version_file = bin_dir.join(".version");
+    assert!(plugin_json_path.is_file(), "plugin.json must be installed");
+    assert!(stable_bin.is_file(), "stable_bin must be installed");
+    assert!(version_file.is_file(), ".version must be installed");
+
+    // 2. Downgrade on-disk plugin.json, .version, and stable_bin to v0.0.1 sentinels,
+    //    then lock plugin.json (FILE_SHARE_READ only, no FILE_SHARE_DELETE) and upgrade.
+    //    Decision 5: plugin_target runs BEFORE stable_bin/.version on Windows upgrades,
+    //    so failing on locked plugin.json must leave .version and stable_bin untouched.
+    let mut manifest: Value = serde_json::from_str(
+        &fs::read_to_string(&plugin_json_path).expect("read installed plugin.json"),
+    )
+    .expect("parse installed plugin.json");
+    manifest["version"] = Value::String("0.0.1".to_string());
+    let v1_manifest = serde_json::to_string_pretty(&manifest).expect("serialize v1 plugin.json");
+    fs::write(&plugin_json_path, format!("{v1_manifest}\n")).expect("write v1 plugin.json");
+    fs::write(&version_file, "0.0.1\n").expect("write v1 .version");
+    let sentinel_exe = b"v0.0.1-sentinel-exe";
+    fs::write(&stable_bin, sentinel_exe).expect("write sentinel stable_bin");
+
+    {
+        let _plugin_json_lock = HandleLockGuard(Some(
+            fs::OpenOptions::new()
+                .read(true)
+                .share_mode(FILE_SHARE_READ)
+                .open(&plugin_json_path)
+                .expect("lock plugin.json with FILE_SHARE_READ"),
+        ));
+
+        let upgrade_out = isolated_cli_command(&home)
+            .args([
+                "install",
+                "--config",
+                cfg_path.to_str().expect("utf8 cfg"),
+                "--plugins-dir",
+                plugins_dir.to_str().expect("utf8 plugins"),
+                "--no-launcher-hook",
+                "--no-start-proxy",
+                "--json",
+            ])
+            .output()
+            .expect("run locked-plugin upgrade");
+        assert_ne!(
+            upgrade_out.status.code(),
+            Some(0),
+            "upgrade with locked plugin.json must fail: stdout={}, stderr={}",
+            String::from_utf8_lossy(&upgrade_out.stdout),
+            String::from_utf8_lossy(&upgrade_out.stderr)
+        );
+
+        let combined_err = format!(
+            "{}\n{}",
+            String::from_utf8_lossy(&upgrade_out.stdout),
+            String::from_utf8_lossy(&upgrade_out.stderr)
+        );
+        assert!(
+            combined_err.contains("Quit Antigravity"),
+            "expected actionable 'Quit Antigravity' guidance, got: {combined_err}"
+        );
+        assert_eq!(
+            fs::read_to_string(&version_file).expect("read .version after failed upgrade"),
+            "0.0.1\n",
+            "Decision 5: bin/.version must NOT be overwritten when plugin upgrade fails"
+        );
+        assert_eq!(
+            fs::read(&stable_bin).expect("read stable_bin after failed upgrade"),
+            sentinel_exe,
+            "Decision 5: bin/agy-companion.exe must NOT be overwritten when plugin upgrade fails"
+        );
+    }
+
+    // 3. Decision 2: Lock plugin_target directory handle (FILE_SHARE_READ | FILE_SHARE_WRITE,
+    //    no FILE_SHARE_DELETE), then run `uninstall` (without --purge on Windows).
+    //    Uninstall must delete plugin files + stable_bin/.version, warn about the locked empty
+    //    directory, and succeed with plugin_dir_removed == false and binary_removed == true.
+    {
+        let _plugin_dir_lock = HandleLockGuard(Some(
+            fs::OpenOptions::new()
+                .read(true)
+                .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+                .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                .open(&plugin_target)
+                .expect("lock plugin_target directory handle"),
+        ));
+
+        let uninst_out = isolated_cli_command(&home)
+            .args([
+                "uninstall",
+                "--config",
+                cfg_path.to_str().expect("utf8 cfg"),
+                "--plugins-dir",
+                plugins_dir.to_str().expect("utf8 plugins"),
+                "--json",
+            ])
+            .output()
+            .expect("run uninstall under locked plugin_target");
+        assert_eq!(
+            uninst_out.status.code(),
+            Some(0),
+            "uninstall under locked plugin_target must succeed: stdout={}, stderr={}",
+            String::from_utf8_lossy(&uninst_out.stdout),
+            String::from_utf8_lossy(&uninst_out.stderr)
+        );
+        let uninst_json: Value =
+            serde_json::from_slice(&uninst_out.stdout).expect("parse uninstall JSON");
+        assert_eq!(uninst_json["ok"], true);
+        assert_eq!(uninst_json["plugin_dir_removed"], false);
+        assert_eq!(uninst_json["binary_removed"], true);
+        assert!(
+            !plugin_json_path.exists(),
+            "plugin.json must be deleted even when plugin_target dir is locked"
+        );
+        assert!(!stable_bin.exists(), "stable_bin must be removed");
+        assert!(!version_file.exists(), ".version must be removed");
+
+        let warnings = uninst_json["warnings"]
+            .as_array()
+            .expect("uninstall warnings array");
+        assert!(
+            warnings.iter().any(|w| {
+                w.as_str().is_some_and(|s| {
+                    let lower = s.to_ascii_lowercase();
+                    lower.contains("quit antigravity") && lower.contains("empty directory")
+                })
+            }),
+            "expected warning instructing user to quit Antigravity to remove empty directory, got: {warnings:?}"
+        );
+    }
+}

@@ -21,6 +21,11 @@ use super::safety::{
 };
 #[cfg(windows)]
 use super::windows::remove_windows_start_menu_shortcut;
+#[cfg(windows)]
+use super::windows_plugin::{
+    WindowsPluginUninstallStep3, finalize_plugin_dir_cleanup_windows,
+    uninstall_plugin_dir_step3_windows,
+};
 use super::{INSTALL_HEALTH_PROBE_TIMEOUT, UninstallOptions, UninstallReport};
 use crate::daemon::{
     PROXY_LOG_FILENAME, PROXY_LOG_ROTATED_FILENAME, PROXY_PID_FILENAME, resolve_runtime_data_dir,
@@ -115,6 +120,8 @@ pub async fn run_uninstall<W: Write>(opts: UninstallOptions, out: &mut W) -> Res
     // Step 3: CRITICAL ORDER — delete plugin dir BEFORE stopping proxy to beat SidecarManager respawn race.
     // Never traverse a symlinked or non-directory plugins_root (applies to both normal and --dry-run).
     let mut plugin_dir_removed = false;
+    #[cfg(windows)]
+    let mut pending_plugin_dir_cleanup = false;
     let default_plugins_under_home = home.join(".gemini").join("config").join("plugins");
     let plugins_root_safe = if opts.plugins_dir.is_none()
         && normalized_metadata_path(&plugins_root)
@@ -141,10 +148,28 @@ pub async fn run_uninstall<W: Write>(opts: UninstallOptions, out: &mut W) -> Res
             }
             Ok(PathLeafKind::Directory) => match is_companion_plugin_dir(&plugin_target) {
                 Ok(true) => {
-                    if !opts.dry_run {
-                        fs::remove_dir_all(&plugin_target)?;
+                    #[cfg(not(windows))]
+                    {
+                        if !opts.dry_run {
+                            fs::remove_dir_all(&plugin_target)?;
+                        }
+                        plugin_dir_removed = true;
                     }
-                    plugin_dir_removed = true;
+                    #[cfg(windows)]
+                    {
+                        if opts.dry_run {
+                            plugin_dir_removed = true;
+                        } else {
+                            match uninstall_plugin_dir_step3_windows(&plugin_target)? {
+                                WindowsPluginUninstallStep3::Removed => {
+                                    plugin_dir_removed = true;
+                                }
+                                WindowsPluginUninstallStep3::PendingLockedDir => {
+                                    pending_plugin_dir_cleanup = true;
+                                }
+                            }
+                        }
+                    }
                 }
                 Ok(false) => {
                     warnings.push(format!(
@@ -195,6 +220,11 @@ pub async fn run_uninstall<W: Write>(opts: UninstallOptions, out: &mut W) -> Res
     let windows_shortcut_removed = remove_windows_start_menu_shortcut(opts.dry_run, &mut warnings)?;
     #[cfg(not(windows))]
     let windows_shortcut_removed = false;
+
+    #[cfg(windows)]
+    if pending_plugin_dir_cleanup {
+        plugin_dir_removed = finalize_plugin_dir_cleanup_windows(&plugin_target, &mut warnings)?;
+    }
 
     // Step 5: Validate bin_dir before checking ~/.local/bin/agy-companion symlink ownership
     // (macOS /var -> /private/var canonicalization needs stable_bin to still exist) or deleting
