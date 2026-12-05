@@ -1,6 +1,6 @@
 ---
 status: canonical
-last_verified: 2026-12-04
+last_verified: 2026-12-05
 ---
 
 # Antigravity Companion — Aux Panel UI Design Spec
@@ -92,7 +92,7 @@ Rendered above the active tab's content whenever attention is needed, in strict 
 | 1 | `manual_required === true` (symlinked/read-only shell profile, S8) | **One manual step needed** | Copyable `env.sh` source snippet + **Copy** & **Re-check** buttons. *(Rare; only for symlinked/read-only profiles.)* |
 | 2 | `!proxy.reachable` | **Local proxy offline** | Background retry notice (platform-aware quit/reopen hint). |
 | 3 | `!suppressProxySetupNags && !launcher.enabled` (Unix explicit opt-out) | **Local proxy is disabled** | Re-enable warning + inline **`Re-enable proxy`** button (transitions to Priority 4). |
-| 4 | `!suppressProxySetupNags && !hybrid_active` | **macOS:** `Quit (⌘Q) and reopen Antigravity` / **Linux:** `Quit and reopen Antigravity` / **Windows:** `Reopen Antigravity via Companion shortcut` | Explains how to launch with the local proxy active so enabled models load. |
+| 4 | `!suppressProxySetupNags && !hybrid_active` | **macOS:** `Quit (⌘Q) and reopen Antigravity` / **Linux:** `Quit and reopen Antigravity` / **Windows:** `Your enabled models aren't loaded yet` (idle) or `Waiting for Antigravity to quit…` (pending `reopen_pending`) | **Unix:** explains how to reopen with the local proxy active. **Windows:** explains that the taskbar/regular shortcut skips Companion, offers **Reopen with Companion** (spawns detached helper; pending state shows spinner + **Cancel**), and tucks manual quit / Start Menu / taskbar-pin steps under collapsed `<details>` (`Prefer to do it yourself?`). |
 | 5 | `hybrid_active && catalogRefreshReminder` | **Model list updated** *(dismissible `.banner.info`, `role="status"`)* | Platform-aware reopen hint or live wait hint (`~Xm`, `<1m`, `up to ~5m`) based on `last_catalog_refresh_at_ms`, auto-dismissing when a newer catalog poll arrives or via `Dismiss`. |
 
 *(When `ls_telemetry_active` is true and no BYOM provider is configured, setup nags Priorities 3–4 are suppressed so built-in monitoring works cleanly without pestering the user.)*
@@ -162,6 +162,6 @@ Closed by default; contains:
 
 ## 5. Sidecar Web UI API & Security Invariants (`S1–S8`)
 
-- **Transport (`ui/src/transport.ts` → `crates/companion-cli/src/sidecar_ui.rs`):** Same-origin `POST /_api/*` with `X-Sidecar-Token` (`401` on mismatch) and `Content-Type: application/json` (`415` otherwise): `get_settings`, `get_usage`, `save_settings`, `test_connection`, `set_launcher_integration`, `start_codex_login`, `cancel_codex_login`, `complete_codex_login`, `disconnect_codex`, `get_update_status`, `check_update`, and `start_upgrade`.
+- **Transport (`ui/src/transport.ts` → `crates/companion-cli/src/sidecar_ui/`):** Same-origin `POST /_api/*` with `X-Sidecar-Token` (`401` on mismatch) and `Content-Type: application/json` (`415` otherwise): `get_settings`, `get_usage`, `save_settings`, `test_connection`, `set_launcher_integration`, `reopen_with_companion`, `cancel_reopen_with_companion`, `start_codex_login`, `cancel_codex_login`, `complete_codex_login`, `disconnect_codex`, `get_update_status`, `check_update`, and `start_upgrade`.
 - **S5 Pure DOM & Strict CSP:** Zero `innerHTML`, `outerHTML`, `document.write`, `eval`, `localStorage`, `window.confirm`, or external CDN tags; bundle (`ui/dist/index.html`) stays `< 512,000` bytes; UI tests live outside `ui/src/` in `ui/tests/`.
 - **S1–S4, S6–S8:** Loopback `127.0.0.1` binding only, redacted `SettingsSnapshot` (zero plaintext secrets), `#[serde(deny_unknown_fields)]` on mutations, `AuthStore` `0600` atomic writes, `fs_safe` symlink/FIFO guards, and zero-compression proxy pass-through.

@@ -23,6 +23,7 @@ use tokio::net::TcpListener;
 use crate::CliError;
 use crate::daemon::resolve_runtime_data_dir;
 use crate::ls_collector::LsCollectorHandle;
+use crate::reopen::{REOPEN_UNSUPPORTED_MESSAGE, ReopenManager};
 use crate::update_manager::{UpdateManager, UpdateManagerOptions};
 
 pub const SIDECAR_WEB_PORT_ENV: &str = "ANTIGRAVITY_SIDECAR_WEB_PORT";
@@ -58,6 +59,7 @@ struct SidecarUiState {
     ollama_balance: Arc<OllamaBalanceCache>,
     session_usage: Arc<SessionUsageCache>,
     update_manager: Option<Arc<UpdateManager>>,
+    reopen_manager: Option<Arc<ReopenManager>>,
 }
 
 /// Short-lived cache for the DB-backed session totals.
@@ -392,6 +394,12 @@ async fn apply_sidecar_overlays(
     // requests leave the field `None` rather than reporting some other conversation.
     if let Some(conversation_id) = conversation_id {
         snapshot.session_usage = state.session_usage.get(conversation_id).await;
+    }
+    if let Some(ref manager) = state.reopen_manager {
+        let manager = Arc::clone(manager);
+        snapshot.reopen_pending = tokio::task::spawn_blocking(move || manager.is_pending())
+            .await
+            .unwrap_or(false);
     }
     snapshot
 }
@@ -903,6 +911,69 @@ async fn start_upgrade_handler(
     api_ok(&snapshot)
 }
 
+async fn handle_reopen_action(
+    state: SidecarUiState,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+    action: fn(&ReopenManager) -> Result<(), String>,
+) -> Response {
+    if let Some(resp) = reject_invalid_api_request(&state, &headers) {
+        return resp;
+    }
+    let args: ConversationIdHttpArgs = if body.is_empty() {
+        ConversationIdHttpArgs::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                return api_error(StatusCode::BAD_REQUEST, format!("invalid request: {err}"));
+            }
+        }
+    };
+    let Some(ref manager) = state.reopen_manager else {
+        return api_error(StatusCode::BAD_REQUEST, REOPEN_UNSUPPORTED_MESSAGE);
+    };
+    let manager = Arc::clone(manager);
+    match tokio::task::spawn_blocking(move || action(&manager)).await {
+        Ok(Ok(())) => {}
+        Ok(Err(msg)) => return api_error(StatusCode::BAD_REQUEST, msg),
+        Err(err) => {
+            return api_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("reopen task failed: {err}"),
+            );
+        }
+    }
+    match state
+        .ui
+        .get_settings_snapshot(args.conversation_id.as_deref())
+        .await
+    {
+        Ok(snapshot) => {
+            let overlaid =
+                apply_sidecar_overlays(&state, snapshot, args.conversation_id.as_deref()).await;
+            api_ok(&overlaid)
+        }
+        Err(msg) => api_error(StatusCode::BAD_REQUEST, msg),
+    }
+}
+
+async fn reopen_with_companion_handler(
+    State(state): State<SidecarUiState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    handle_reopen_action(state, headers, body, ReopenManager::start).await
+}
+
+async fn cancel_reopen_with_companion_handler(
+    State(state): State<SidecarUiState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    handle_reopen_action(state, headers, body, ReopenManager::cancel).await
+}
+
 pub fn build_sidecar_ui_router(ui: Arc<CompanionUiServer>, token: Option<String>) -> Router {
     build_sidecar_ui_router_with_ls_and_update(ui, token, None, None)
 }
@@ -921,6 +992,16 @@ pub fn build_sidecar_ui_router_with_ls_and_update(
     ls_collector: Option<LsCollectorHandle>,
     update_manager: Option<Arc<UpdateManager>>,
 ) -> Router {
+    build_sidecar_ui_router_with_reopen(ui, token, ls_collector, update_manager, None)
+}
+
+pub(crate) fn build_sidecar_ui_router_with_reopen(
+    ui: Arc<CompanionUiServer>,
+    token: Option<String>,
+    ls_collector: Option<LsCollectorHandle>,
+    update_manager: Option<Arc<UpdateManager>>,
+    reopen_manager: Option<Arc<ReopenManager>>,
+) -> Router {
     let ollama_balance = Arc::new(OllamaBalanceCache::new(Arc::clone(&ui)));
     let session_usage = Arc::new(SessionUsageCache::new(Arc::clone(&ui)));
     let state = SidecarUiState {
@@ -933,6 +1014,7 @@ pub fn build_sidecar_ui_router_with_ls_and_update(
         session_usage,
         ls_collector,
         update_manager,
+        reopen_manager,
     };
     Router::new()
         .route("/", get(index_handler))
@@ -954,6 +1036,14 @@ pub fn build_sidecar_ui_router_with_ls_and_update(
         .route("/_api/get_update_status", post(get_update_status_handler))
         .route("/_api/check_update", post(check_update_handler))
         .route("/_api/start_upgrade", post(start_upgrade_handler))
+        .route(
+            "/_api/reopen_with_companion",
+            post(reopen_with_companion_handler),
+        )
+        .route(
+            "/_api/cancel_reopen_with_companion",
+            post(cancel_reopen_with_companion_handler),
+        )
         .layer(DefaultBodyLimit::max(MAX_SIDECAR_API_BODY_BYTES))
         .with_state(state)
 }
@@ -1001,22 +1091,33 @@ pub async fn bind_and_spawn_sidecar_ui_with_auth_and_ls<F>(
 where
     F: Future<Output = ()> + Send + 'static,
 {
-    let update_manager = {
+    let (update_manager, reopen_manager) = {
         let cfg = Config::load_or_default(&config_path).unwrap_or_default();
         match resolve_runtime_data_dir(&cfg) {
             Ok(runtime_data_dir) => {
-                let opts = UpdateManagerOptions::for_paths(config_path.clone(), runtime_data_dir);
-                match UpdateManager::new(opts) {
+                let opts =
+                    UpdateManagerOptions::for_paths(config_path.clone(), runtime_data_dir.clone());
+                let update_manager = match UpdateManager::new(opts) {
                     Ok(mgr) => Some(Arc::new(mgr)),
                     Err(err) => {
                         tracing::debug!(error = %err, "failed to initialize UpdateManager");
                         None
                     }
+                };
+                let reopen_manager =
+                    ReopenManager::for_current_process(&runtime_data_dir, config_path.clone())
+                        .map(Arc::new);
+                if reopen_manager.is_none() {
+                    tracing::debug!("failed to initialize ReopenManager");
                 }
+                (update_manager, reopen_manager)
             }
             Err(err) => {
-                tracing::debug!(error = %err, "failed to resolve runtime data dir for UpdateManager");
-                None
+                tracing::debug!(
+                    error = %err,
+                    "failed to resolve runtime data dir for sidecar managers"
+                );
+                (None, None)
             }
         }
     };
@@ -1052,11 +1153,12 @@ where
         .as_ref()
         .map(|mgr| mgr.spawn_background_loop(update_shutdown_rx));
 
-    let router = build_sidecar_ui_router_with_ls_and_update(
+    let router = build_sidecar_ui_router_with_reopen(
         ui,
         sidecar_cfg.token,
         ls_collector,
         update_manager,
+        reopen_manager,
     );
     tracing::info!(
         addr = %bound_addr,

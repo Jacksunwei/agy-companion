@@ -1,6 +1,6 @@
 use std::fs;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use companion_core::Config;
 use companion_core::fs_safe::{FsError, PathLeafKind, inspect_leaf_kind, unlink_symlink};
@@ -34,6 +34,63 @@ use crate::process::stop_proxy_from_pid_files;
 use crate::{
     BINARY_NAME, CliError, load_config_checked, normalized_metadata_path, resolve_cli_config_path,
 };
+
+const PURGED_RUNTIME_FILENAMES: &[&str] = &[
+    PROXY_LOG_FILENAME,
+    PROXY_LOG_ROTATED_FILENAME,
+    companion_core::UPDATE_STATE_FILENAME,
+    companion_core::UPDATE_STATE_LOCK_FILENAME,
+    companion_core::UPDATE_CHECK_LOCK_FILENAME,
+    crate::update_manager::UPGRADE_LOCK_FILENAME,
+    crate::update_manager::UPGRADE_LOG_FILENAME,
+    crate::reopen::REOPEN_LOCK_FILENAME,
+];
+
+fn safe_runtime_dir_candidates(
+    runtime_data_dir: &Path,
+    runtime_data_dir_safety: ExistingDirSafety,
+    data_dir: &Path,
+    data_dir_safety: ExistingDirSafety,
+) -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if runtime_data_dir_safety == ExistingDirSafety::SafeDir {
+        dirs.push(runtime_data_dir.to_path_buf());
+    }
+    if data_dir_safety == ExistingDirSafety::SafeDir {
+        dirs.push(data_dir.to_path_buf());
+    }
+    deduplicate_paths(dirs)
+}
+
+fn cancel_pending_reopen_in_dirs<F: FnMut(&Path)>(
+    dirs: &[PathBuf],
+    dry_run: bool,
+    mut cancel_fn: F,
+) {
+    if dry_run {
+        return;
+    }
+    for dir in dirs {
+        cancel_fn(dir);
+    }
+}
+
+fn purge_runtime_files_in_dirs(
+    dirs: &[PathBuf],
+    dry_run: bool,
+    warnings: &mut Vec<String>,
+    purged_paths: &mut Vec<PathBuf>,
+) -> Result<(), CliError> {
+    for dir in dirs {
+        for fname in PURGED_RUNTIME_FILENAMES {
+            let state_or_log_path = dir.join(fname);
+            if remove_regular_file_if_present(&state_or_log_path, dry_run, warnings)? {
+                purged_paths.push(state_or_log_path);
+            }
+        }
+    }
+    Ok(())
+}
 
 pub async fn run_uninstall<W: Write>(opts: UninstallOptions, out: &mut W) -> Result<(), CliError> {
     let mut warnings: Vec<String> = Vec::new();
@@ -196,7 +253,8 @@ pub async fn run_uninstall<W: Write>(opts: UninstallOptions, out: &mut W) -> Res
         }
     }
 
-    // Step 4: Stop verified companion proxy via 4-layer zero-unsafe PID check + remove Windows .lnk.
+    // Step 4: Stop verified companion proxy via 4-layer zero-unsafe PID check, cancel any pending
+    // reopen helper in safe runtime/data dirs, + remove Windows .lnk.
     let mut pid_paths = Vec::new();
     if runtime_data_dir_safety == ExistingDirSafety::SafeDir {
         pid_paths.push(runtime_data_dir.join(PROXY_PID_FILENAME));
@@ -215,6 +273,20 @@ pub async fn run_uninstall<W: Write>(opts: UninstallOptions, out: &mut W) -> Res
     } else {
         (false, None)
     };
+    let reopen_dirs = safe_runtime_dir_candidates(
+        &runtime_data_dir,
+        runtime_data_dir_safety,
+        &data_dir,
+        data_dir_safety,
+    );
+    if !opts.dry_run && !reopen_dirs.is_empty() {
+        let _ = tokio::task::spawn_blocking(move || {
+            cancel_pending_reopen_in_dirs(&reopen_dirs, false, |dir| {
+                crate::reopen::cancel_pending_reopen_in_dir(dir);
+            });
+        })
+        .await;
+    }
 
     #[cfg(windows)]
     let windows_shortcut_removed = remove_windows_start_menu_shortcut(opts.dry_run, &mut warnings)?;
@@ -369,30 +441,13 @@ pub async fn run_uninstall<W: Write>(opts: UninstallOptions, out: &mut W) -> Res
                 purged_paths.push(usage_dir.clone());
             }
         }
-        let mut log_dirs = Vec::new();
-        if runtime_data_dir_safety == ExistingDirSafety::SafeDir {
-            log_dirs.push(runtime_data_dir.clone());
-        }
-        if data_dir_safety == ExistingDirSafety::SafeDir {
-            log_dirs.push(data_dir.clone());
-        }
-        for dir in deduplicate_paths(log_dirs) {
-            for fname in [
-                PROXY_LOG_FILENAME,
-                PROXY_LOG_ROTATED_FILENAME,
-                companion_core::UPDATE_STATE_FILENAME,
-                companion_core::UPDATE_STATE_LOCK_FILENAME,
-                companion_core::UPDATE_CHECK_LOCK_FILENAME,
-                crate::update_manager::UPGRADE_LOCK_FILENAME,
-                crate::update_manager::UPGRADE_LOG_FILENAME,
-            ] {
-                let state_or_log_path = dir.join(fname);
-                if remove_regular_file_if_present(&state_or_log_path, opts.dry_run, &mut warnings)?
-                {
-                    purged_paths.push(state_or_log_path);
-                }
-            }
-        }
+        let log_dirs = safe_runtime_dir_candidates(
+            &runtime_data_dir,
+            runtime_data_dir_safety,
+            &data_dir,
+            data_dir_safety,
+        );
+        purge_runtime_files_in_dirs(&log_dirs, opts.dry_run, &mut warnings, &mut purged_paths)?;
         if data_dir_safety == ExistingDirSafety::SafeDir {
             let lock_path = data_dir.join(companion_core::integration::INTEGRATION_LOCK_FILENAME);
             if remove_regular_file_if_present(&lock_path, opts.dry_run, &mut warnings)? {
@@ -474,4 +529,78 @@ pub async fn run_uninstall<W: Write>(opts: UninstallOptions, out: &mut W) -> Res
     };
 
     format_uninstall_report(&report, opts.json, out)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    #[test]
+    fn safe_runtime_dir_candidates_gates_on_safe_dir_and_deduplicates() {
+        let tmp = TempDir::new().unwrap();
+        let runtime_dir = tmp.path().join("runtime");
+        let data_dir = tmp.path().join("data");
+
+        assert_eq!(
+            safe_runtime_dir_candidates(
+                &runtime_dir,
+                ExistingDirSafety::SafeDir,
+                &runtime_dir,
+                ExistingDirSafety::SafeDir
+            ),
+            vec![runtime_dir.clone()]
+        );
+        assert_eq!(
+            safe_runtime_dir_candidates(
+                &runtime_dir,
+                ExistingDirSafety::Unsafe,
+                &data_dir,
+                ExistingDirSafety::SafeDir
+            ),
+            vec![data_dir.clone()]
+        );
+        assert!(
+            safe_runtime_dir_candidates(
+                &runtime_dir,
+                ExistingDirSafety::NotFound,
+                &data_dir,
+                ExistingDirSafety::Unsafe
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn cancel_pending_reopen_in_dirs_respects_dry_run() {
+        let tmp = TempDir::new().unwrap();
+        let dirs = vec![tmp.path().to_path_buf()];
+        let mut called = Vec::new();
+        cancel_pending_reopen_in_dirs(&dirs, true, |d| called.push(d.to_path_buf()));
+        assert!(called.is_empty(), "dry_run must not cancel reopen helper");
+        cancel_pending_reopen_in_dirs(&dirs, false, |d| called.push(d.to_path_buf()));
+        assert_eq!(called, dirs);
+    }
+
+    #[test]
+    fn purge_runtime_files_in_dirs_includes_reopen_lock_and_honors_dry_run() {
+        let tmp = TempDir::new().unwrap();
+        let lock_path = tmp.path().join(crate::reopen::REOPEN_LOCK_FILENAME);
+        fs::write(&lock_path, b"{}").unwrap();
+        let dirs = vec![tmp.path().to_path_buf()];
+
+        let mut warnings = Vec::new();
+        let mut dry_purged = Vec::new();
+        purge_runtime_files_in_dirs(&dirs, true, &mut warnings, &mut dry_purged).unwrap();
+        assert_eq!(dry_purged, vec![lock_path.clone()]);
+        assert!(lock_path.exists());
+
+        let mut purged = Vec::new();
+        purge_runtime_files_in_dirs(&dirs, false, &mut warnings, &mut purged).unwrap();
+        assert_eq!(purged, vec![lock_path.clone()]);
+        assert!(!lock_path.exists());
+    }
 }

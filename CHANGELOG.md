@@ -4,6 +4,9 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **One-click Windows reopen with Companion** — When Antigravity is opened from a Windows taskbar pin or the regular shortcut without Companion connected, the warning banner now explains why models aren't loaded, offers a **Reopen with Companion** button (with a cancellable wait state until you quit Antigravity), and tucks manual Start Menu and taskbar-pinning steps underneath.
+
 ## [0.2.1] - 2026-12-04
 
 ### Added

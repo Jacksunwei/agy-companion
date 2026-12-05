@@ -404,6 +404,7 @@ impl CompanionUiServer {
             supported_codex_models: curated_codex_model_presets(),
             supported_ollama_models: curated_ollama_model_presets(),
             codex_login_pending,
+            reopen_pending: false,
             codex_usage_limits,
             ollama_balance,
             platform: HostPlatform::current(),

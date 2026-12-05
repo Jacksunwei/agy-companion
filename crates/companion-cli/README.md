@@ -32,6 +32,9 @@ Unified `agy-companion` binary wiring together the loopback proxy, Sidecar Web U
 | `src/doctor.rs` | Local diagnostics for config, `auth/*.json`, `/health`, 3-provider auth, and offline `update-state.json` |
 | `src/models.rs` | `customModelsConfig` generator for Antigravity Gateway Mode (Gemini plus enabled Ollama models) |
 | `src/launch.rs` | `agy-companion launch` Hybrid Mode launcher with MCP env restoration |
+| `src/reopen/mod.rs` | Windows "Reopen with Companion" (`ReopenManager`, `reopen.lock`, ancestor walk, `launch --after-exit`) |
+| `src/reopen/windows.rs` | WMI `Win32_Process.Create`/`Terminate` and `CreationDate` token queries via hidden `powershell.exe` |
+| `src/reopen/tests.rs` | Unit tests for ancestor filtering, path quoting, `reopen.lock` lifecycle, and exit-wait behavior |
 | `src/hook_env.rs` | Fast `hook-env` helper detecting Antigravity parent PIDs, ensuring daemon startup, and printing port |
 | `src/integration.rs` | `integration` CLI subcommand (`enable`, `disable`, `status`) formatting and orchestration |
 | `src/install/mod.rs` | `run_install` orchestration, install-channel detection/persistence, and `InstallOptions`/`InstallReport` |

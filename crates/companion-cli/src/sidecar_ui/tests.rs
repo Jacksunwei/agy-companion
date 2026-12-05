@@ -2486,6 +2486,7 @@ async fn overlays_attach_session_usage_only_for_a_scoped_request() {
         ollama_balance: Arc::new(OllamaBalanceCache::new(Arc::clone(&ui))),
         session_usage: Arc::new(SessionUsageCache::new(Arc::clone(&ui))),
         update_manager: None,
+        reopen_manager: None,
     };
 
     let scoped = apply_sidecar_overlays(
@@ -2524,4 +2525,395 @@ async fn a_readable_log_with_no_calls_yields_zero_totals_not_unavailable() {
         .expect("a readable log is an answer, not an outage");
     assert_eq!(usage.totals.requests, 0);
     assert_eq!(usage.scope.as_ref().map(|s| s.conversation_count), Some(0));
+}
+
+#[derive(Default)]
+struct FakeSidecarReopenState {
+    live: std::collections::HashMap<u32, String>,
+    killed: Vec<(u32, String)>,
+    next_pid: u32,
+    main_result: Option<Result<crate::reopen::AntigravityMain, String>>,
+}
+
+#[derive(Clone, Default)]
+struct FakeSidecarReopenPlatform(Arc<std::sync::Mutex<FakeSidecarReopenState>>);
+
+impl FakeSidecarReopenPlatform {
+    fn new_failing(message: &str) -> Self {
+        let fake = Self::default();
+        {
+            let mut s = fake.0.lock().unwrap();
+            s.next_pid = 7000;
+            s.main_result = Some(Err(message.to_string()));
+        }
+        fake
+    }
+
+    fn set_main(&self, pid: u32) {
+        let mut s = self.0.lock().unwrap();
+        s.live.insert(pid, format!("main-token-{pid}"));
+        s.main_result = Some(Ok(crate::reopen::AntigravityMain {
+            pid,
+            exe: std::env::temp_dir().join("Antigravity.exe"),
+        }));
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, FakeSidecarReopenState> {
+        self.0.lock().unwrap()
+    }
+}
+
+impl crate::reopen::ReopenPlatform for FakeSidecarReopenPlatform {
+    fn find_antigravity_main(&self) -> Result<crate::reopen::AntigravityMain, String> {
+        self.state()
+            .main_result
+            .clone()
+            .unwrap_or_else(|| Err("Antigravity main process not found.".to_string()))
+    }
+
+    fn spawn_helper(
+        &self,
+        _command_line: &str,
+        _cwd: &std::path::Path,
+    ) -> Result<crate::reopen::SpawnedHelper, String> {
+        let mut s = self.state();
+        s.next_pid += 1;
+        let pid = s.next_pid;
+        let token = format!("token-{pid}");
+        s.live.insert(pid, token.clone());
+        Ok(crate::reopen::SpawnedHelper {
+            pid,
+            start_token: Some(token),
+        })
+    }
+
+    fn process_start_token(&self, pid: u32) -> Option<String> {
+        self.state().live.get(&pid).cloned()
+    }
+
+    fn kill_process(&self, pid: u32, start_token: &str) {
+        let mut s = self.state();
+        s.killed.push((pid, start_token.to_string()));
+        if s.live.get(&pid).map(String::as_str) == Some(start_token) {
+            s.live.remove(&pid);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sidecar_ui_reopen_endpoints_enforce_auth_ct_schema_and_unavailable_state() {
+    let tmp = TempDir::new().expect("tmp");
+    let ui = isolated_ui_server(&tmp);
+    let token = "reopen-auth-token";
+    let router = build_sidecar_ui_router(ui, Some(token.to_string()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    tokio::task::yield_now().await;
+
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("client");
+
+    for path in [
+        "/_api/reopen_with_companion",
+        "/_api/cancel_reopen_with_companion",
+    ] {
+        // Missing token -> 401.
+        let missing_tok = client
+            .post(format!("http://{addr}{path}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body("{}")
+            .send()
+            .await
+            .expect("missing_tok");
+        assert_eq!(
+            missing_tok.status(),
+            StatusCode::UNAUTHORIZED,
+            "{path} missing token 401"
+        );
+
+        // Invalid token -> 401.
+        let bad_tok = client
+            .post(format!("http://{addr}{path}"))
+            .header(SIDECAR_TOKEN_HEADER, "wrong-token")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body("{}")
+            .send()
+            .await
+            .expect("bad_tok");
+        assert_eq!(
+            bad_tok.status(),
+            StatusCode::UNAUTHORIZED,
+            "{path} bad token 401"
+        );
+
+        // Non-JSON Content-Type -> 415.
+        let wrong_ct = client
+            .post(format!("http://{addr}{path}"))
+            .header(SIDECAR_TOKEN_HEADER, token)
+            .header(header::CONTENT_TYPE, "text/plain")
+            .body("{}")
+            .send()
+            .await
+            .expect("wrong_ct");
+        assert_eq!(
+            wrong_ct.status(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "{path} 415"
+        );
+
+        // Unknown fields (deny_unknown_fields) -> 400 {"ok":false,"error":...}.
+        let unknown = client
+            .post(format!("http://{addr}{path}"))
+            .header(SIDECAR_TOKEN_HEADER, token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(r#"{"conversation_id":"conv-1","extra_field":true}"#)
+            .send()
+            .await
+            .expect("unknown");
+        assert_eq!(unknown.status(), StatusCode::BAD_REQUEST, "{path} 400");
+        let unknown_json: serde_json::Value = unknown.json().await.expect("unknown json");
+        assert_eq!(unknown_json["ok"], false);
+        assert!(unknown_json["error"].as_str().is_some());
+
+        // Malformed JSON -> 400 {"ok":false,"error":...}.
+        let malformed = client
+            .post(format!("http://{addr}{path}"))
+            .header(SIDECAR_TOKEN_HEADER, token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body("{bad")
+            .send()
+            .await
+            .expect("malformed");
+        assert_eq!(
+            malformed.status(),
+            StatusCode::BAD_REQUEST,
+            "{path} malformed 400"
+        );
+        let malformed_json: serde_json::Value = malformed.json().await.expect("malformed json");
+        assert_eq!(malformed_json["ok"], false);
+
+        // Missing reopen_manager -> 400 {"ok":false,"error": REOPEN_UNSUPPORTED_MESSAGE}.
+        let unavailable = client
+            .post(format!("http://{addr}{path}"))
+            .header(SIDECAR_TOKEN_HEADER, token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body("{}")
+            .send()
+            .await
+            .expect("unavailable");
+        assert_eq!(
+            unavailable.status(),
+            StatusCode::BAD_REQUEST,
+            "{path} unavailable 400"
+        );
+        let unavailable_json: serde_json::Value =
+            unavailable.json().await.expect("unavailable json");
+        assert_eq!(unavailable_json["ok"], false);
+        assert_eq!(
+            unavailable_json["error"].as_str(),
+            Some(REOPEN_UNSUPPORTED_MESSAGE)
+        );
+    }
+
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sidecar_ui_reopen_lifecycle_overlays_pending_forwards_conversation_id_and_never_kills_main()
+ {
+    let tmp = TempDir::new().expect("tmp");
+    let usage_dir = tmp.path().join("usage");
+    seed_usage_rows(&usage_dir, SESSION_USAGE_TEST_CONV, 2);
+    write_usage_config(&tmp, &usage_dir);
+    let ui = isolated_ui_server(&tmp);
+
+    let fake = FakeSidecarReopenPlatform::new_failing(REOPEN_UNSUPPORTED_MESSAGE);
+    let reopen_mgr = Arc::new(ReopenManager::with_platform(
+        tmp.path(),
+        tmp.path().join("config.json"),
+        std::env::temp_dir().join("agy-companion.exe"),
+        Arc::new(fake.clone()),
+    ));
+
+    let token = "reopen-lifecycle-tok";
+    let router = build_sidecar_ui_router_with_reopen(
+        ui,
+        Some(token.to_string()),
+        None,
+        None,
+        Some(reopen_mgr),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    tokio::task::yield_now().await;
+
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("client");
+
+    // 1. Platform error (non-Windows / missing main) -> 400 {"ok":false,"error":...}.
+    let err_resp = client
+        .post(format!("http://{addr}/_api/reopen_with_companion"))
+        .header(SIDECAR_TOKEN_HEADER, token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body("{}")
+        .send()
+        .await
+        .expect("platform error");
+    assert_eq!(err_resp.status(), StatusCode::BAD_REQUEST);
+    let err_json: serde_json::Value = err_resp.json().await.expect("err json");
+    assert_eq!(err_json["ok"], false);
+    assert_eq!(err_json["error"].as_str(), Some(REOPEN_UNSUPPORTED_MESSAGE));
+
+    // Switch fake platform to a live Antigravity main process.
+    let main_pid = 4242;
+    fake.set_main(main_pid);
+
+    // 2. Baseline get_settings omits reopen_pending (reads as false).
+    let initial_resp = client
+        .post(format!("http://{addr}/_api/get_settings"))
+        .header(SIDECAR_TOKEN_HEADER, token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body("{}")
+        .send()
+        .await
+        .expect("initial get_settings");
+    assert_eq!(initial_resp.status(), StatusCode::OK);
+    let initial_val: serde_json::Value = initial_resp.json().await.expect("initial json");
+    assert!(initial_val.get("reopen_pending").is_none());
+    let initial_snap: SettingsSnapshot =
+        serde_json::from_value(initial_val).expect("initial snapshot");
+    assert!(!initial_snap.reopen_pending);
+
+    // 3. POST /_api/reopen_with_companion {} -> 200 with reopen_pending: true.
+    let start_resp = client
+        .post(format!("http://{addr}/_api/reopen_with_companion"))
+        .header(SIDECAR_TOKEN_HEADER, token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body("{}")
+        .send()
+        .await
+        .expect("start reopen");
+    assert_eq!(start_resp.status(), StatusCode::OK);
+    let start_val: serde_json::Value = start_resp.json().await.expect("start json");
+    assert_eq!(start_val["reopen_pending"].as_bool(), Some(true));
+    assert!(start_val.get("session_usage").is_none());
+
+    // 4. Subsequent get_settings + save_settings observe reopen_pending: true and forward conversation_id.
+    let poll_resp = client
+        .post(format!("http://{addr}/_api/get_settings"))
+        .header(SIDECAR_TOKEN_HEADER, token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(serde_json::json!({ "conversation_id": SESSION_USAGE_TEST_CONV }).to_string())
+        .send()
+        .await
+        .expect("poll get_settings");
+    assert_eq!(poll_resp.status(), StatusCode::OK);
+    let poll_snap: SettingsSnapshot = poll_resp.json().await.expect("poll snap");
+    assert!(poll_snap.reopen_pending);
+    assert_eq!(
+        poll_snap.session_usage.as_ref().map(|u| u.totals.requests),
+        Some(2)
+    );
+
+    let save_resp = client
+        .post(format!("http://{addr}/_api/save_settings"))
+        .header(SIDECAR_TOKEN_HEADER, token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(r#"{"providers":{"gemini":{"default_model":"gemini-4-neon"}}}"#)
+        .send()
+        .await
+        .expect("save_settings while pending");
+    assert_eq!(save_resp.status(), StatusCode::OK);
+    let save_snap: SettingsSnapshot = save_resp.json().await.expect("save snap");
+    assert!(save_snap.reopen_pending);
+
+    // 5. POST /_api/cancel_reopen_with_companion {"conversation_id":...} -> kills only helper, not main.
+    let cancel_resp = client
+        .post(format!("http://{addr}/_api/cancel_reopen_with_companion"))
+        .header(SIDECAR_TOKEN_HEADER, token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(serde_json::json!({ "conversation_id": SESSION_USAGE_TEST_CONV }).to_string())
+        .send()
+        .await
+        .expect("cancel reopen");
+    assert_eq!(cancel_resp.status(), StatusCode::OK);
+    let cancel_val: serde_json::Value = cancel_resp.json().await.expect("cancel json");
+    assert!(cancel_val.get("reopen_pending").is_none());
+    let cancel_snap: SettingsSnapshot =
+        serde_json::from_value(cancel_val).expect("cancel snapshot");
+    assert!(!cancel_snap.reopen_pending);
+    assert_eq!(
+        cancel_snap
+            .session_usage
+            .as_ref()
+            .and_then(|u| u.scope.as_ref())
+            .map(|s| s.conversation_id.as_str()),
+        Some(SESSION_USAGE_TEST_CONV)
+    );
+    {
+        let s = fake.state();
+        assert_eq!(s.killed, vec![(7001, "token-7001".to_string())]);
+        assert!(
+            s.live.contains_key(&main_pid),
+            "Antigravity main PID must never be killed"
+        );
+    }
+
+    // 6. Start again with conversation_id, then cancel with empty body "".
+    let start_scoped = client
+        .post(format!("http://{addr}/_api/reopen_with_companion"))
+        .header(SIDECAR_TOKEN_HEADER, token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(serde_json::json!({ "conversation_id": SESSION_USAGE_TEST_CONV }).to_string())
+        .send()
+        .await
+        .expect("start scoped");
+    assert_eq!(start_scoped.status(), StatusCode::OK);
+    let start_scoped_snap: SettingsSnapshot = start_scoped.json().await.expect("scoped snap");
+    assert!(start_scoped_snap.reopen_pending);
+    assert_eq!(
+        start_scoped_snap
+            .session_usage
+            .as_ref()
+            .and_then(|u| u.scope.as_ref())
+            .map(|s| s.conversation_id.as_str()),
+        Some(SESSION_USAGE_TEST_CONV)
+    );
+
+    let cancel_empty = client
+        .post(format!("http://{addr}/_api/cancel_reopen_with_companion"))
+        .header(SIDECAR_TOKEN_HEADER, token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body("")
+        .send()
+        .await
+        .expect("cancel empty body");
+    assert_eq!(cancel_empty.status(), StatusCode::OK);
+    let cancel_empty_snap: SettingsSnapshot = cancel_empty.json().await.expect("cancel empty snap");
+    assert!(!cancel_empty_snap.reopen_pending);
+
+    let final_poll = client
+        .post(format!("http://{addr}/_api/get_settings"))
+        .header(SIDECAR_TOKEN_HEADER, token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body("{}")
+        .send()
+        .await
+        .expect("final get_settings");
+    assert_eq!(final_poll.status(), StatusCode::OK);
+    let final_snap: SettingsSnapshot = final_poll.json().await.expect("final snap");
+    assert!(!final_snap.reopen_pending);
+    assert!(fake.state().live.contains_key(&main_pid));
+
+    server.abort();
 }

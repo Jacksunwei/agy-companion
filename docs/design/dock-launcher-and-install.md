@@ -1,6 +1,6 @@
 ---
 status: canonical
-last_verified: 2026-12-04
+last_verified: 2026-12-05
 ---
 
 # Native Dock/Launcher Integration, CloudCode Transparency, Install & Upgrade Lifecycle
@@ -172,6 +172,14 @@ Standalone web bootstrap scripts are intentionally omitted to avoid duplicate do
 
 - `plugin/scripts/run-companion.sh` (Bash 3.2 `/bin/bash -n` & S8 clean): scrubs injected proxy env vars via `exec_clean` before every `exec` (preserving real `GEMINI_API_KEY` and `GOOGLE_API_KEY`), honors `XDG_DATA_HOME` (absolute, no `..`), and checks version-matched cache directories **before** unversioned `$PATH` (falling back to `$PATH` when `.version` mismatches or cache is missing).
 - **Windows parity:** `launch.rs` auto-discovers `%LOCALAPPDATA%\Programs\Antigravity\Antigravity.exe` and `%ProgramFiles%\Antigravity\Antigravity.exe`; `install/windows.rs` synthesizes direct-`.exe` `sidecars/proxy/sidecar.json` on `#[cfg(windows)]` (zero `bash` dependency) and manages a reversible Start Menu shortcut `Antigravity (Companion).lnk` (`CREATE_NO_WINDOW`, `WindowStyle = 7`). Registry environment mutations and `setx`-style global overrides are strictly prohibited.
+
+### 4.5 Windows "Reopen with Companion" (`reopen/{mod,windows}.rs`)
+
+When Antigravity is opened on Windows from a taskbar pin or the regular `Antigravity` shortcut, `CLOUD_CODE_URL` is unset, so the Aux Panel offers a one-click **Reopen with Companion** action (`POST /_api/reopen_with_companion`):
+
+- **Why WMI `Win32_Process.Create` is required:** `Antigravity.exe` places the plugin sidecar inside a Windows Job Object with `LimitFlags = 0x2000` (`KILL_ON_JOB_CLOSE`) without `BREAKAWAY_OK`, so `CreateProcess` with `CREATE_BREAKAWAY_FROM_JOB` fails with `ERROR_ACCESS_DENIED (5)`. Spawning via `powershell.exe` `Invoke-CimMethod` (`Win32_Process.Create`) runs the helper as a child of `WmiPrvSE.exe` outside the job, surviving when the user quits Antigravity (zero new crates; `#![forbid(unsafe_code)]`).
+- **Hidden, clean-env, zero-interpolation spawn:** Launches `agy-companion launch --after-exit <antigravity-pid> --config <cfg> --app <exe>` with `ShowWindow = 0`, `CreateFlags = 8` (`DETACHED_PROCESS`), and `CREATE_NO_WINDOW`. Omitting `Win32_ProcessStartup.EnvironmentVariables` gives the helper a clean user default environment (never inheriting `CLOUD_CODE_URL` or sidecar secrets/vars), with an explicit live `CurrentDirectory` (`config` dir -> home -> temp) and validated, double-quoted absolute paths + integer PID passed via `AGY_COMPANION_REOPEN_CMDLINE` / `AGY_COMPANION_REOPEN_CWD` env vars (zero PowerShell string interpolation).
+- **Ancestor discovery, `reopen.lock`, cancel & wait-then-launch:** `Win32_Process` parent traversal (`MAX_ANCESTOR_HOPS = 8`) locates the `Antigravity.exe` main process while excluding `--type=*` workers and Electron-as-Node script runners (`--ms-enable-electron-run-as-node`, `--import`, `--require`, `-e`, `--eval`) and preserving `-r`. `reopen.lock` (`0600` atomic JSON `{ pid, start_token, antigravity_pid }` in `runtime_data_dir`) tracks the helper by PID + OS `CreationDate` FileTimeUtc token so dead or recycled PIDs never stick `reopen_pending`. **Cancel** (`POST /_api/cancel_reopen_with_companion`) and `uninstall` Step 4 terminate only the start-token-verified helper via `Win32_Process.Terminate` (never Antigravity), and `uninstall --purge` deletes `reopen.lock`. `launch --after-exit` polls `process_start_token` inside `spawn_blocking` until Antigravity exits or the token changes (PID-reuse-safe), waits briefly for Electron's single-instance lock to clear, releases owned `reopen.lock`, and delegates to `run_launch`.
 
 ---
 
