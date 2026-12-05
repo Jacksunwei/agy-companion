@@ -300,14 +300,17 @@ fn codex_preheader_connect_error_emits_single_redacted_warn() {
     let captured = Arc::clone(&sub.events);
     let _parallel_dispatch = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
 
-    let closed_port = crate::alloc_test_loopback_port();
     let secret_tok = "codex-access-secret-never-log";
     let auth = Arc::new(StaticCodexAuth::new(secret_tok));
-    let provider =
-        CodexProvider::new(format!("http://127.0.0.1:{closed_port}"), auth, 5).expect("provider");
 
     tracing::subscriber::with_default(sub, || {
         rt.block_on(async {
+            let (fail_base_url, accepted, fail_server) =
+                crate::spawn_instant_connect_fail_https_server().await;
+            let provider = CodexProvider::new(fail_base_url, auth, 5)
+                .expect("provider")
+                .with_connect_retry_delay(Duration::from_millis(15));
+
             let err = provider
                 .forward_gemini(ForwardRequest {
                     path_and_query: format!("/v1beta/models/{DEFAULT_CODEX_MODEL}:generateContent"),
@@ -317,8 +320,10 @@ fn codex_preheader_connect_error_emits_single_redacted_warn() {
                     conversation_id: None,
                 })
                 .await
-                .expect_err("closed port must fail");
+                .expect_err("instant-fail TLS server must fail");
             assert!(matches!(err, ProviderError::Upstream(_)));
+            assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 2);
+            fail_server.abort();
         });
     });
 
@@ -330,9 +335,12 @@ fn codex_preheader_connect_error_emits_single_redacted_warn() {
         line.contains(&format!("model={DEFAULT_CODEX_MODEL}")),
         "line: {line}"
     );
-    assert!(line.contains("error_kind=connect"), "line: {line}");
+    assert!(
+        line.contains("error_kind=tls") || line.contains("error_kind=connect"),
+        "line: {line}"
+    );
     assert!(line.contains("elapsed_ms="), "line: {line}");
-    assert!(line.contains("retried=false"), "line: {line}");
+    assert!(line.contains("retried=true"), "line: {line}");
     assert!(line.contains("wake_epoch=0"), "line: {line}");
     assert!(!line.contains(secret_tok), "secret leaked: {line}");
     assert!(!line.contains("/responses"), "URL leaked: {line}");
@@ -704,4 +712,32 @@ async fn codex_unary_preserves_response_failed_statuses_and_rejects_premature_eo
     assert!(tr.finish().is_ok());
 
     server.abort();
+}
+
+#[tokio::test]
+async fn codex_health_check_does_not_sleep_or_retry_on_closed_port() {
+    let (fail_base_url, accepted, fail_server) =
+        crate::spawn_instant_connect_fail_https_server().await;
+    let auth = Arc::new(StaticCodexAuth::new("codex-health-check-token"));
+    // Keep production 750ms connect_retry_delay to verify health_check() bypasses Layer 3 retry.
+    let provider = CodexProvider::new(fail_base_url, auth, 10).expect("provider");
+
+    let started = std::time::Instant::now();
+    let err = provider
+        .health_check()
+        .await
+        .expect_err("instant-fail TLS server must fail health check");
+    let elapsed = started.elapsed();
+
+    assert!(matches!(err, ProviderError::Upstream(_)));
+    assert_eq!(
+        accepted.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "health_check must issue strictly 1 connect attempt"
+    );
+    assert!(
+        elapsed < Duration::from_millis(500),
+        "health_check must fail fast without 750ms connect-retry sleep, elapsed={elapsed:?}"
+    );
+    fail_server.abort();
 }

@@ -41,10 +41,12 @@ pub use codex::translate::{
 };
 pub use gemini::{GEMINI_API_KEY_ENV_VAR, GeminiProvider};
 pub use http_client::{
-    CODEX_H2_KEEPALIVE_INTERVAL, CODEX_H2_KEEPALIVE_TIMEOUT, MAX_RETRY_AFTER_HEADER_BYTES,
-    MAX_RETRY_INFO_DELAY_SECS, OUTBOUND_MAX_CONNECT_TIMEOUT, OUTBOUND_POOL_IDLE_TIMEOUT,
-    OUTBOUND_TCP_KEEPALIVE, RotatingHttpClient, attach_retry_info, classify_reqwest_error_kind,
-    parse_retry_after_ms, validate_retry_after_header,
+    CODEX_H2_KEEPALIVE_INTERVAL, CODEX_H2_KEEPALIVE_TIMEOUT, ConnectRetryError,
+    MAX_RETRY_AFTER_HEADER_BYTES, MAX_RETRY_INFO_DELAY_SECS, OUTBOUND_MAX_CONNECT_TIMEOUT,
+    OUTBOUND_POOL_IDLE_TIMEOUT, OUTBOUND_TCP_KEEPALIVE, PRECOMMIT_CONNECT_RETRY_DELAY,
+    PRECOMMIT_CONNECT_RETRY_MAX_ELAPSED, RotatingHttpClient, attach_retry_info,
+    classify_reqwest_error_kind, is_precommit_connect_retryable, parse_retry_after_ms,
+    send_with_connect_retry, validate_retry_after_header,
 };
 pub use ls_client::{
     ANTIGRAVITY_CSRF_TOKEN_ENV_VAR, ANTIGRAVITY_LS_ADDRESS_ENV_VAR, DEFAULT_LS_CONNECT_TIMEOUT,
@@ -345,4 +347,37 @@ pub(crate) fn alloc_test_loopback_port() -> u16 {
         "unable to allocate loopback port in {RANGE_START}..={RANGE_END} (claimed={})",
         state.claimed.len()
     );
+}
+
+/// Spawns a loopback TCP server that immediately writes invalid TLS bytes (`NOT_TLS\r\n`) and
+/// closes each accepted socket, causing `reqwest` `https://` clients to fail in `< 2ms` with
+/// `err.is_connect() && !err.is_timeout()` deterministically across macOS, Linux, and Windows
+/// (avoiding Windows' ~2s loopback `WSAECONNREFUSED` SYN-retransmit latency).
+#[cfg(test)]
+pub(crate) async fn spawn_instant_connect_fail_https_server() -> (
+    String,
+    std::sync::Arc<std::sync::atomic::AtomicUsize>,
+    tokio::task::JoinHandle<()>,
+) {
+    use std::net::{Ipv4Addr, SocketAddr};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use tokio::io::AsyncWriteExt;
+    use tokio::net::TcpListener;
+
+    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .expect("bind instant-fail TLS loopback listener");
+    let addr = listener.local_addr().expect("instant-fail local addr");
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let accepted_clone = Arc::clone(&accepted);
+    let handle = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            accepted_clone.fetch_add(1, Ordering::SeqCst);
+            let _ = socket.write_all(b"NOT_TLS\r\n").await;
+            let _ = socket.shutdown().await;
+        }
+    });
+    (format!("https://{addr}"), accepted, handle)
 }
