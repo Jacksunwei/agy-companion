@@ -2138,16 +2138,15 @@ fn gemini_preheader_connect_error_emits_single_redacted_warn_with_safe_model() {
     let captured = Arc::clone(&sub.events);
     let _parallel_dispatch = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
 
-    let closed_port = crate::alloc_test_loopback_port();
     let secret_key = "AIzaSyGeminiSecretNeverLog9999";
-    let provider = provider_for(
-        &format!("http://127.0.0.1:{closed_port}"),
-        Some(secret_key),
-        None,
-    );
 
     tracing::subscriber::with_default(sub, || {
         rt.block_on(async {
+            let (fail_base_url, accepted, fail_server) =
+                crate::spawn_instant_connect_fail_https_server().await;
+            let provider = provider_for(&fail_base_url, Some(secret_key), None)
+                .with_connect_retry_delay(Duration::from_millis(15));
+
             let err = provider
                 .forward_gemini(ForwardRequest {
                     path_and_query:
@@ -2159,8 +2158,10 @@ fn gemini_preheader_connect_error_emits_single_redacted_warn_with_safe_model() {
                     conversation_id: None,
                 })
                 .await
-                .expect_err("closed port must fail");
+                .expect_err("instant-fail TLS server must fail");
             assert!(matches!(err, ProviderError::Upstream(_)));
+            assert_eq!(accepted.load(Ordering::SeqCst), 2);
+            fail_server.abort();
         });
     });
 
@@ -2169,9 +2170,12 @@ fn gemini_preheader_connect_error_emits_single_redacted_warn_with_safe_model() {
     let line = &logged[0];
     assert!(line.contains("provider=gemini"), "line: {line}");
     assert!(line.contains("model=gemini-4-hydrogen"), "line: {line}");
-    assert!(line.contains("error_kind=connect"), "line: {line}");
+    assert!(
+        line.contains("error_kind=tls") || line.contains("error_kind=connect"),
+        "line: {line}"
+    );
     assert!(line.contains("elapsed_ms="), "line: {line}");
-    assert!(line.contains("retried=false"), "line: {line}");
+    assert!(line.contains("retried=true"), "line: {line}");
     assert!(line.contains("wake_epoch=0"), "line: {line}");
     assert!(
         !line.contains("QUERY_SECRET_VALUE"),

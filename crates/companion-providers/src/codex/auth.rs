@@ -13,6 +13,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use bytes::Bytes;
 use chrono::{SecondsFormat, Utc};
 use companion_core::{
     AUTH_SCHEMA_VERSION, AuthStore, CodexAuthMode, CodexCredentials, CodexRefreshLock,
@@ -29,8 +30,8 @@ use url::{Origin, Url, form_urlencoded};
 use crate::gemini::url::is_loopback_url;
 use crate::http_client::{
     CODEX_H2_KEEPALIVE_INTERVAL, CODEX_H2_KEEPALIVE_TIMEOUT, OUTBOUND_MAX_CONNECT_TIMEOUT,
-    OUTBOUND_POOL_IDLE_TIMEOUT, OUTBOUND_TCP_KEEPALIVE, RotatingHttpClient,
-    classify_reqwest_error_kind, duration_to_ms_u64,
+    OUTBOUND_POOL_IDLE_TIMEOUT, OUTBOUND_TCP_KEEPALIVE, PRECOMMIT_CONNECT_RETRY_DELAY,
+    RotatingHttpClient, duration_to_ms_u64, send_with_connect_retry,
 };
 use crate::{BoxFuture, ProviderError};
 
@@ -728,38 +729,38 @@ impl CodexAuthManager {
         &self,
         current: &CodexCredentials,
     ) -> Result<CodexCredentials, ProviderError> {
-        let form_body = form_urlencoded::Serializer::new(String::new())
-            .append_pair("grant_type", "refresh_token")
-            .append_pair("client_id", CODEX_OAUTH_CLIENT_ID)
-            .append_pair("refresh_token", current.refresh_token.expose())
-            .finish();
+        let form_body = Bytes::from(
+            form_urlencoded::Serializer::new(String::new())
+                .append_pair("grant_type", "refresh_token")
+                .append_pair("client_id", CODEX_OAUTH_CLIENT_ID)
+                .append_pair("refresh_token", current.refresh_token.expose())
+                .finish(),
+        );
 
         let started_at = Instant::now();
-        let resp = self
-            .inner
-            .client
-            .client()
-            .post(self.inner.token_url.clone())
-            .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
-            .body(form_body)
-            .send()
-            .await
-            .map_err(|err| {
-                let sanitized = err.without_url();
-                warn!(
-                    provider = "openai-codex",
-                    model = "oauth-refresh",
-                    error_kind = classify_reqwest_error_kind(&sanitized),
-                    elapsed_ms = duration_to_ms_u64(started_at.elapsed()),
-                    retried = false,
-                    wake_epoch = self.inner.client.wake_epoch(),
-                    error = %sanitized,
-                    "OpenAI OAuth token refresh request failed"
-                );
-                ProviderError::Upstream(format!(
-                    "OpenAI OAuth token refresh request failed: {sanitized}"
-                ))
-            })?;
+        let wake_epoch = self.inner.client.wake_detector().check_and_advance();
+        let resp = send_with_connect_retry(
+            || {
+                self.inner
+                    .client
+                    .client()
+                    .post(self.inner.token_url.clone())
+                    .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .body(form_body.clone())
+            },
+            "openai-codex",
+            "oauth-refresh",
+            wake_epoch,
+            PRECOMMIT_CONNECT_RETRY_DELAY,
+            self.inner.options.request_timeout,
+        )
+        .await
+        .map_err(|err| {
+            ProviderError::Upstream(format!(
+                "OpenAI OAuth token refresh request failed: {}",
+                err.error
+            ))
+        })?;
 
         let status = resp.status();
         if status == StatusCode::UNAUTHORIZED {

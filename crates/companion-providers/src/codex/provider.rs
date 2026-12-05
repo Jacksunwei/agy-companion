@@ -5,7 +5,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bytes::Bytes;
 use companion_core::{
@@ -30,9 +30,9 @@ use crate::codex::translate::{
 use crate::gemini::url::is_loopback_url;
 use crate::http_client::{
     CODEX_H2_KEEPALIVE_INTERVAL, CODEX_H2_KEEPALIVE_TIMEOUT, OUTBOUND_MAX_CONNECT_TIMEOUT,
-    OUTBOUND_POOL_IDLE_TIMEOUT, OUTBOUND_TCP_KEEPALIVE, RotatingHttpClient, attach_retry_info,
-    classify_reqwest_error_kind, current_epoch_ms, duration_to_ms_u64, parse_retry_after_ms,
-    validate_retry_after_header,
+    OUTBOUND_POOL_IDLE_TIMEOUT, OUTBOUND_TCP_KEEPALIVE, PRECOMMIT_CONNECT_RETRY_DELAY,
+    RotatingHttpClient, attach_retry_info, current_epoch_ms, parse_retry_after_ms,
+    send_with_connect_retry, validate_retry_after_header,
 };
 use crate::{
     BoxFuture, ByteStream, ForwardRequest, ForwardResponse, GeminiModelInfo, GeminiModelList,
@@ -110,6 +110,8 @@ pub struct CodexProvider {
     default_backend: bool,
     #[cfg(any(test, debug_assertions))]
     quota_loopback_fixture: bool,
+    #[cfg(test)]
+    connect_retry_delay: Duration,
 }
 
 impl fmt::Debug for CodexProvider {
@@ -248,7 +250,26 @@ impl CodexProvider {
             default_backend,
             #[cfg(any(test, debug_assertions))]
             quota_loopback_fixture: false,
+            #[cfg(test)]
+            connect_retry_delay: PRECOMMIT_CONNECT_RETRY_DELAY,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_connect_retry_delay(mut self, delay: Duration) -> Self {
+        self.connect_retry_delay = delay;
+        self
+    }
+
+    fn connect_retry_delay(&self) -> Duration {
+        #[cfg(test)]
+        {
+            self.connect_retry_delay
+        }
+        #[cfg(not(test))]
+        {
+            PRECOMMIT_CONNECT_RETRY_DELAY
+        }
     }
 
     /// Enables passive quota capture without changing forwarding or issuing extra requests.
@@ -291,42 +312,43 @@ impl CodexProvider {
     ) -> Result<reqwest::Response, ProviderError> {
         let auth_header = build_bearer_header(creds.access_token.expose())?;
         let account_header = build_account_id_header(&creds.account_id)?;
+        let session_id_header = session_id.map(build_session_id_header).transpose()?;
 
-        let mut req = self
-            .client
-            .client()
-            .post(self.responses_url.clone())
-            .header(header::AUTHORIZATION, auth_header)
-            .header(CHATGPT_ACCOUNT_ID_HEADER, account_header)
-            .header(
-                OPENAI_BETA_HEADER,
-                HeaderValue::from_static(CODEX_OPENAI_BETA_HEADER),
-            )
-            .header(
-                ORIGINATOR_HEADER,
-                HeaderValue::from_static(CODEX_ORIGINATOR_HEADER),
-            )
-            .header(
-                VERSION_HEADER,
-                HeaderValue::from_static(CODEX_CLIENT_VERSION),
-            )
-            .header(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("application/json"),
-            )
-            .header(
-                header::ACCEPT,
-                HeaderValue::from_static("text/event-stream"),
-            )
-            .body(body);
+        let build_request = || {
+            let mut req = self
+                .client
+                .client()
+                .post(self.responses_url.clone())
+                .header(header::AUTHORIZATION, auth_header.clone())
+                .header(CHATGPT_ACCOUNT_ID_HEADER, account_header.clone())
+                .header(
+                    OPENAI_BETA_HEADER,
+                    HeaderValue::from_static(CODEX_OPENAI_BETA_HEADER),
+                )
+                .header(
+                    ORIGINATOR_HEADER,
+                    HeaderValue::from_static(CODEX_ORIGINATOR_HEADER),
+                )
+                .header(
+                    VERSION_HEADER,
+                    HeaderValue::from_static(CODEX_CLIENT_VERSION),
+                )
+                .header(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/json"),
+                )
+                .header(
+                    header::ACCEPT,
+                    HeaderValue::from_static("text/event-stream"),
+                )
+                .body(body.clone());
 
-        if let Some(sid) = session_id {
-            req = req.header(SESSION_ID_HEADER, build_session_id_header(sid)?);
-        }
+            if let Some(ref sid_header) = session_id_header {
+                req = req.header(SESSION_ID_HEADER, sid_header.clone());
+            }
 
-        if let Some(timeout) = timeout_override {
-            req = req.timeout(timeout);
-        }
+            req
+        };
 
         let capture = self
             .quota_publisher
@@ -340,23 +362,28 @@ impl CodexProvider {
                     publisher.next_seq.fetch_add(1, Ordering::Relaxed),
                 )
             });
-        let started_at = Instant::now();
-        let response = req.send().await.map_err(|err| {
-            let sanitized = err.without_url();
-            if timeout_override.is_none() {
-                tracing::warn!(
-                    provider = "openai-codex",
-                    model = %model,
-                    error_kind = classify_reqwest_error_kind(&sanitized),
-                    elapsed_ms = duration_to_ms_u64(started_at.elapsed()),
-                    retried = false,
-                    wake_epoch = self.client.wake_epoch(),
-                    error = %sanitized,
-                    "upstream provider request failed"
-                );
-            }
-            sanitize_reqwest_error(sanitized)
-        })?;
+
+        // Gate Layer 3 connect retry strictly on inference (`timeout_override.is_none()`) so
+        // `health_check()` fails fast on closed ports without sleeping.
+        let response = if let Some(timeout) = timeout_override {
+            build_request()
+                .timeout(timeout)
+                .send()
+                .await
+                .map_err(sanitize_reqwest_error)?
+        } else {
+            let wake_epoch = self.client.wake_detector().check_and_advance();
+            send_with_connect_retry(
+                build_request,
+                "openai-codex",
+                model,
+                wake_epoch,
+                self.connect_retry_delay(),
+                self.timeout,
+            )
+            .await
+            .map_err(|err| sanitize_reqwest_error(err.error))?
+        };
         if let Some((publisher, binding, dispatch_seq)) = capture {
             publisher.observe(binding, dispatch_seq, &response);
         }
