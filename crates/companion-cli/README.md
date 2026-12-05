@@ -12,7 +12,13 @@ Unified `agy-companion` binary wiring together the loopback proxy, Sidecar Web U
 | `src/serve.rs` | `run_serve` orchestration, `--adopt-running`, `--replace-stale`, `--watch-pid`, and startup locks |
 | `src/serve/codex_quota.rs` | Async `CodexQuotaStore` background writer draining rate-limit observations on shutdown |
 | `src/plugin_upgrade.rs` | S6-validated plugin directory resolution, `plugin.json` reader, and cached `--version` probing |
-| `src/ls_collector.rs` | Per-window Antigravity LS telemetry collector, `CHECKPOINT` fold, subagent rollup, and project backfill |
+| `src/ls_collector/mod.rs` | Public `LsCollectorHandle`, `LsCollectorConfig`, `PerPortCollectorLock`, `spawn_ls_collector*`, and re-exports |
+| `src/ls_collector/catalog.rs` | `ModelCatalog` alias resolution, 3-tier `resolve_attribution`, and generator-metadata model lookup |
+| `src/ls_collector/steps.rs` | Step/summary predicates, project and root-conversation resolution, `process_steps_slice*`, and `CascadeFoldState` |
+| `src/ls_collector/state.rs` | In-memory `CollectorState` machine (boot baselines, dirty queue, circuit breaker, and backfill/repair queues) |
+| `src/ls_collector/hydrate.rs` | Catalog refresh, discovery error handling, generator-metadata tail-seeking, and Monitor cascade hydration |
+| `src/ls_collector/worker.rs` | Background summary stream/poll loop, dirty cascade ingestion, and async project backfill/root repair tasks |
+| `src/ls_collector/tests.rs` | Unit tests for LS catalog attribution, step folding, state transitions, hydration, and background ingestion |
 | `src/sidecar_ui/mod.rs` | Token-gated Sidecar Web UI Axum server (`GET /`, `POST /_api/*`) with LS/Ollama/update/session-usage overlays |
 | `src/sidecar_ui/tests.rs` | Unit tests for Sidecar Web UI auth/CSP contracts, LS/subscription/Ollama/session-usage overlays, Codex OAuth, and update lifecycle |
 | `src/update_manager.rs` | Background version checker (`UpdateScheduler`) and detached static-argv one-click upgrader (`upgrade.lock`) |
