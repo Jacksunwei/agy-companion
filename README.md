@@ -29,11 +29,44 @@
   <a href="#contributing">Contributing</a>
 </p>
 
-<p align="center">
-  <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/model-picker.png" width="282" alt="Antigravity's native model picker showing built-in Gemini and Claude models alongside AI Studio, OpenAI Codex, and Ollama Cloud models with provider icons" />
-  <br />
-  <sub><strong>Built-in Antigravity, Gemini API (AI Studio), ChatGPT (Codex), and Ollama Cloud models side by side in one native picker</strong></sub>
-</p>
+<table>
+  <thead>
+    <tr valign="top">
+      <td align="center" width="25%">
+        <strong>Model Picker</strong><br />
+        <sub>Built-in, AI Studio, Codex &amp; Ollama</sub>
+      </td>
+      <td align="center" width="25%">
+        <strong>Settings</strong><br />
+        <sub>Connect ChatGPT, Ollama &amp; Gemini</sub>
+      </td>
+      <td align="center" width="25%">
+        <strong>Monitor</strong><br />
+        <sub>Live context, cache hits &amp; cost</sub>
+      </td>
+      <td align="center" width="25%">
+        <strong>Usage</strong><br />
+        <sub>Multi-day spend &amp; cache savings</sub>
+      </td>
+    </tr>
+  </thead>
+  <tbody>
+    <tr valign="top">
+      <td align="center" width="25%">
+        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/model-picker.png" alt="Antigravity's native model picker showing built-in Gemini and Claude models alongside AI Studio, OpenAI Codex, and Ollama Cloud models with provider icons" />
+      </td>
+      <td align="center" width="25%">
+        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/settings.png" alt="Settings tab — connect ChatGPT, Ollama Cloud and Gemini API, check your usage allowance, and choose enabled models" />
+      </td>
+      <td align="center" width="25%">
+        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/monitor.png" alt="Monitor tab — live context fill, prompt cache hit rate, call health, and per-model breakdown" />
+      </td>
+      <td align="center" width="25%">
+        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/usage.png" alt="Usage tab — 7-day token and cost chart with model and provider breakdown" />
+      </td>
+    </tr>
+  </tbody>
+</table>
 
 ---
 
@@ -123,26 +156,6 @@ See [`docs/design/dock-launcher-and-install.md`](https://github.com/Jacksunwei/a
    - **Ollama Cloud:** Paste your [Ollama API key](https://ollama.com/settings/keys), click **Save**, then **Test** to confirm the connection. Toggle the curated models you want in your picker. The same card shows how much of your included usage allowance is left and when it resets, plus a purchased-credit balance only when your account has one.
    - **Gemini API:** Paste your [Gemini API key](https://aistudio.google.com/api-keys) and click **Save** — your enabled Gemini models appear right alongside Antigravity's built-in models.
 4. **Pick a model and work** — open the model picker and choose any enabled proxy model, or switch back to a built-in Antigravity model mid-conversation.
-
-<table>
-  <tr>
-    <td align="center" width="33%">
-      <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/settings.png" alt="Settings tab — connect ChatGPT, Ollama Cloud and Gemini API, check your usage allowance, and choose enabled models" />
-      <br />
-      <sub><strong>Settings</strong> — Connect ChatGPT, Ollama Cloud &amp; Gemini API, toggle models</sub>
-    </td>
-    <td align="center" width="33%">
-      <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/monitor.png" alt="Monitor tab — live context fill, prompt cache hit rate, call health, and per-model breakdown" />
-      <br />
-      <sub><strong>Monitor</strong> — Live context, cache hits &amp; session cost</sub>
-    </td>
-    <td align="center" width="33%">
-      <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/usage.png" alt="Usage tab — 7-day token and cost chart with model and provider breakdown" />
-      <br />
-      <sub><strong>Usage</strong> — Multi-day spend, cache savings &amp; trends</sub>
-    </td>
-  </tr>
-</table>
 
 ---
 
