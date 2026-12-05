@@ -37,3 +37,7 @@ Always-on code, debugging, and architecture guardrails. Boundaries: UI copy/layo
 
 - **Never abbreviate unchanged context:** Render real, unabbreviated surrounding controls in UI mocks/prototypes so diffs stay clear.
 - **Surface multi-branch logic upfront:** Write the full decision matrix or truth table for channel/platform/fallback branches before coding.
+
+## 7. Module & Test File Boundaries
+
+- **Prevent monolith creep:** Before adding a new responsibility to a file already over `~1,200` prod LOC—or growing an inline `#[cfg(test)]` block past `~200` LOC—extract a focused submodule or sibling `tests.rs` (`#[cfg(test)] mod tests;`) instead of appending.
