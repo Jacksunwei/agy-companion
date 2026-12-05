@@ -41,8 +41,10 @@ pub use codex::translate::{
 };
 pub use gemini::{GEMINI_API_KEY_ENV_VAR, GeminiProvider};
 pub use http_client::{
-    MAX_RETRY_AFTER_HEADER_BYTES, MAX_RETRY_INFO_DELAY_SECS, attach_retry_info,
-    classify_reqwest_error_kind, parse_retry_after_ms, validate_retry_after_header,
+    CODEX_H2_KEEPALIVE_INTERVAL, CODEX_H2_KEEPALIVE_TIMEOUT, MAX_RETRY_AFTER_HEADER_BYTES,
+    MAX_RETRY_INFO_DELAY_SECS, OUTBOUND_MAX_CONNECT_TIMEOUT, OUTBOUND_POOL_IDLE_TIMEOUT,
+    OUTBOUND_TCP_KEEPALIVE, RotatingHttpClient, attach_retry_info, classify_reqwest_error_kind,
+    parse_retry_after_ms, validate_retry_after_header,
 };
 pub use ls_client::{
     ANTIGRAVITY_CSRF_TOKEN_ENV_VAR, ANTIGRAVITY_LS_ADDRESS_ENV_VAR, DEFAULT_LS_CONNECT_TIMEOUT,

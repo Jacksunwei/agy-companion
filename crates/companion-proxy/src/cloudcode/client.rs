@@ -4,9 +4,12 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use companion_core::{
     CLOUDCODE_DAILY_UPSTREAM_URL, CLOUDCODE_PROD_UPSTREAM_URL, DEFAULT_CLOUDCODE_UPSTREAM_URL,
-    DEFAULT_TIMEOUT_SECS, validate_cloudcode_upstream_url, validate_upstream_url,
+    DEFAULT_TIMEOUT_SECS, WakeDetector, validate_cloudcode_upstream_url, validate_upstream_url,
 };
-use companion_providers::ByteStream;
+use companion_providers::{
+    ByteStream, OUTBOUND_MAX_CONNECT_TIMEOUT, OUTBOUND_POOL_IDLE_TIMEOUT, OUTBOUND_TCP_KEEPALIVE,
+    RotatingHttpClient,
+};
 use futures_util::TryStreamExt;
 use http::header::HeaderMap;
 use http::{Method, StatusCode};
@@ -20,7 +23,6 @@ use super::{
     CloudCodeBufferedResponse, CloudCodeError, CloudCodeStreamResponse, MAX_CLOUDCODE_CATALOG_BYTES,
 };
 
-const CLOUDCODE_CONNECT_TIMEOUT_SECS: u64 = 15;
 const BUFFERED_REQUEST_TIMEOUT_SECS: u64 = 60;
 const MIN_STREAM_READ_TIMEOUT_SECS: u64 = 600;
 
@@ -43,22 +45,31 @@ pub(super) struct CloudCodeClientInner {
 #[derive(Clone)]
 pub struct CloudCodeClient {
     pub(super) inner: Arc<CloudCodeClientInner>,
-    pub(super) http: reqwest::Client,
+    pub(super) http: RotatingHttpClient,
     pub(super) buffered_timeout: Duration,
 }
 
 impl CloudCodeClient {
     pub fn new(base_url: &str, timeout_secs: u64) -> Result<Self, CloudCodeError> {
+        Self::new_with_wake_detector(base_url, timeout_secs, Arc::new(WakeDetector::new()))
+    }
+
+    pub fn new_with_wake_detector(
+        base_url: &str,
+        timeout_secs: u64,
+        wake_detector: Arc<WakeDetector>,
+    ) -> Result<Self, CloudCodeError> {
         validate_cloudcode_upstream_url(base_url)?;
         if base_url == DEFAULT_CLOUDCODE_UPSTREAM_URL {
-            return Self::new_auto_with_urls(
+            return Self::new_auto_with_urls_and_wake_detector(
                 CLOUDCODE_DAILY_UPSTREAM_URL,
                 CLOUDCODE_PROD_UPSTREAM_URL,
                 timeout_secs,
+                wake_detector,
             );
         }
         let no_proxy = is_loopback_url(base_url);
-        let http = build_http_client(timeout_secs, no_proxy)?;
+        let http = build_http_client(timeout_secs, no_proxy, wake_detector)?;
         Ok(Self {
             inner: Arc::new(CloudCodeClientInner {
                 target: CloudCodeTarget::Fixed(base_url.trim_end_matches('/').to_string()),
@@ -74,10 +85,24 @@ impl CloudCodeClient {
         prod_url: &str,
         timeout_secs: u64,
     ) -> Result<Self, CloudCodeError> {
+        Self::new_auto_with_urls_and_wake_detector(
+            daily_url,
+            prod_url,
+            timeout_secs,
+            Arc::new(WakeDetector::new()),
+        )
+    }
+
+    pub fn new_auto_with_urls_and_wake_detector(
+        daily_url: &str,
+        prod_url: &str,
+        timeout_secs: u64,
+        wake_detector: Arc<WakeDetector>,
+    ) -> Result<Self, CloudCodeError> {
         validate_upstream_url(daily_url)?;
         validate_upstream_url(prod_url)?;
         let no_proxy = is_loopback_url(daily_url) && is_loopback_url(prod_url);
-        let http = build_http_client(timeout_secs, no_proxy)?;
+        let http = build_http_client(timeout_secs, no_proxy, wake_detector)?;
         Ok(Self {
             inner: Arc::new(CloudCodeClientInner {
                 target: CloudCodeTarget::Auto {
@@ -89,6 +114,10 @@ impl CloudCodeClient {
             http,
             buffered_timeout: Duration::from_secs(BUFFERED_REQUEST_TIMEOUT_SECS),
         })
+    }
+
+    pub fn wake_detector(&self) -> &Arc<WakeDetector> {
+        self.http.wake_detector()
     }
 
     #[cfg(test)]
@@ -231,7 +260,7 @@ impl CloudCodeClient {
         };
 
         let target_url = format!("{target_base}{path_and_query}");
-        let mut req_builder = self.http.request(method, target_url);
+        let mut req_builder = self.http.client().request(method, target_url);
         for (name, value) in copy_safe_request_headers(inbound_headers, false, strip_user_project) {
             req_builder = req_builder.header(name, value);
         }
@@ -251,7 +280,7 @@ impl CloudCodeClient {
                 error_kind,
                 elapsed_ms,
                 retried = false,
-                wake_epoch = 0u64,
+                wake_epoch = self.http.wake_epoch(),
                 error = %err,
                 "cloudcode upstream request failed"
             );
@@ -350,7 +379,7 @@ impl CloudCodeClient {
         opts: BufferedRequestOptions,
     ) -> Result<CloudCodeBufferedResponse, CloudCodeError> {
         let target_url = format!("{base_url}{path_and_query}");
-        let mut req_builder = self.http.request(method, target_url);
+        let mut req_builder = self.http.client().request(method, target_url);
         for (name, value) in copy_safe_request_headers(
             inbound_headers,
             opts.force_identity_encoding,
@@ -377,7 +406,7 @@ impl CloudCodeClient {
                     error_kind,
                     elapsed_ms,
                     retried = false,
-                    wake_epoch = 0u64,
+                    wake_epoch = self.http.wake_epoch(),
                     error = %err,
                     "cloudcode metadata upstream request failed"
                 );
@@ -399,7 +428,7 @@ impl CloudCodeClient {
                     error_kind,
                     elapsed_ms,
                     retried = false,
-                    wake_epoch = 0u64,
+                    wake_epoch = self.http.wake_epoch(),
                     error = %err,
                     "cloudcode metadata upstream body read failed"
                 );
@@ -427,7 +456,7 @@ impl CloudCodeClient {
                 error_kind = "timeout",
                 elapsed_ms,
                 retried = false,
-                wake_epoch = 0u64,
+                wake_epoch = self.http.wake_epoch(),
                 "cloudcode metadata request timed out"
             );
             CloudCodeError::Upstream(format!(
@@ -457,21 +486,30 @@ pub(super) fn sanitize_reqwest_error(err: reqwest::Error) -> CloudCodeError {
     CloudCodeError::Upstream(err.without_url().to_string())
 }
 
-fn build_http_client(timeout_secs: u64, no_proxy: bool) -> Result<reqwest::Client, CloudCodeError> {
+fn build_http_client(
+    timeout_secs: u64,
+    no_proxy: bool,
+    wake_detector: Arc<WakeDetector>,
+) -> Result<RotatingHttpClient, CloudCodeError> {
     let effective_timeout = if timeout_secs == 0 {
         DEFAULT_TIMEOUT_SECS
     } else {
         timeout_secs
     };
-    let mut builder = reqwest::Client::builder()
-        .http1_only()
-        .redirect(reqwest::redirect::Policy::none())
-        .connect_timeout(Duration::from_secs(CLOUDCODE_CONNECT_TIMEOUT_SECS))
-        .read_timeout(Duration::from_secs(
-            effective_timeout.max(MIN_STREAM_READ_TIMEOUT_SECS),
-        ));
-    if no_proxy {
-        builder = builder.no_proxy();
-    }
-    builder.build().map_err(sanitize_reqwest_error)
+    let connect_timeout = Duration::from_secs(effective_timeout).min(OUTBOUND_MAX_CONNECT_TIMEOUT);
+    let read_timeout = Duration::from_secs(effective_timeout.max(MIN_STREAM_READ_TIMEOUT_SECS));
+    RotatingHttpClient::new(wake_detector, move || {
+        let mut builder = reqwest::Client::builder()
+            .http1_only()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(connect_timeout)
+            .read_timeout(read_timeout)
+            .pool_idle_timeout(OUTBOUND_POOL_IDLE_TIMEOUT)
+            .tcp_keepalive(OUTBOUND_TCP_KEEPALIVE);
+        if no_proxy {
+            builder = builder.no_proxy();
+        }
+        builder.build()
+    })
+    .map_err(sanitize_reqwest_error)
 }

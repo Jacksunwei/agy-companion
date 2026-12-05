@@ -3,7 +3,7 @@ use std::time::Duration;
 
 use companion_core::{
     AuthStore, OllamaBalanceSnapshot, OllamaConfig, OllamaCredentials, OllamaIncludedUsdBalance,
-    OllamaLegacyQuotaWindow,
+    OllamaLegacyQuotaWindow, WakeDetector,
 };
 use http::header;
 use serde::{Deserialize, Serialize};
@@ -150,6 +150,7 @@ impl OllamaQuotaClient {
             &config.base_url,
             OllamaAuthSource::from_static_creds(creds)?,
             timeout,
+            Arc::new(WakeDetector::new()),
         )?;
         Ok(Self { core, timeout })
     }
@@ -163,6 +164,7 @@ impl OllamaQuotaClient {
             &config.base_url,
             OllamaAuthSource::Store(auth_store),
             timeout,
+            Arc::new(WakeDetector::new()),
         )?;
         Ok(Self { core, timeout })
     }
@@ -174,7 +176,8 @@ impl OllamaQuotaClient {
     ) -> Result<Self, ProviderError> {
         let raw_base = base_url.into();
         let auth = OllamaAuthSource::from_raw_api_key(api_key)?;
-        let core = OllamaClientCore::build(&raw_base, auth, timeout)?;
+        let core =
+            OllamaClientCore::build(&raw_base, auth, timeout, Arc::new(WakeDetector::new()))?;
         Ok(Self { core, timeout })
     }
 
@@ -249,6 +252,7 @@ impl OllamaQuotaClient {
         let response = self
             .core
             .client
+            .client()
             .get(url)
             .timeout(self.timeout)
             .header(header::AUTHORIZATION, auth_header)

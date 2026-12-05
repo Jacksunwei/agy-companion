@@ -1,13 +1,16 @@
 use std::fmt;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use ::url::Url;
-use companion_core::{ApiKey, GeminiConfig, api_key_hint};
+use companion_core::{ApiKey, GeminiConfig, WakeDetector, api_key_hint};
 use futures_util::TryStreamExt;
 use http::header::{self, HeaderName, HeaderValue};
 
 use crate::http_client::{
-    classify_reqwest_error_kind, duration_to_ms_u64, validate_retry_after_header,
+    OUTBOUND_MAX_CONNECT_TIMEOUT, OUTBOUND_POOL_IDLE_TIMEOUT, OUTBOUND_TCP_KEEPALIVE,
+    RotatingHttpClient, classify_reqwest_error_kind, duration_to_ms_u64,
+    validate_retry_after_header,
 };
 use crate::{
     BoxFuture, ByteStream, ForwardRequest, ForwardResponse, GeminiModelList, ProviderAdapter,
@@ -27,7 +30,7 @@ use self::url::{
 pub const GEMINI_API_KEY_ENV_VAR: &str = "GEMINI_API_KEY";
 
 const GEMINI_API_KEY_HEADER: HeaderName = HeaderName::from_static("x-goog-api-key");
-const MAX_CONNECT_TIMEOUT_SECS: u64 = 30;
+const HEALTH_CHECK_TIMEOUT_SECS: u64 = 10;
 const HEALTH_CHECK_ERROR_BODY_LIMIT: usize = 8 * 1024;
 const LIST_MODELS_TIMEOUT_SECS: u64 = 10;
 const LIST_MODELS_BODY_LIMIT: usize = 4 * 1024 * 1024;
@@ -48,7 +51,7 @@ const KNOWN_GEMINI_ERROR_CODES: &[&str] = &[
 
 #[derive(Clone)]
 pub struct GeminiProvider {
-    client: reqwest::Client,
+    client: RotatingHttpClient,
     base_url: Url,
     normalized_base_url: String,
     normalized_base_path: String,
@@ -74,7 +77,23 @@ impl GeminiProvider {
         config: &GeminiConfig,
         api_key: Option<&ApiKey>,
     ) -> Result<Self, ProviderError> {
-        Self::from_config_with_timeout(config, api_key, Duration::from_secs(config.timeout_secs))
+        Self::from_config_with_wake_detector(config, api_key, Arc::new(WakeDetector::new()))
+    }
+
+    /// Constructs a validated `GeminiProvider` sharing an injected [`WakeDetector`] for
+    /// post-wake HTTP pool rotation without constructing a throwaway client.
+    pub fn from_config_with_wake_detector(
+        config: &GeminiConfig,
+        api_key: Option<&ApiKey>,
+        wake_detector: Arc<WakeDetector>,
+    ) -> Result<Self, ProviderError> {
+        Self::build_with_wake_detector(
+            config.base_url.clone(),
+            api_key.map(|k| k.expose().to_string()),
+            Duration::from_secs(config.timeout_secs),
+            EnvKeySource::ProcessEnv,
+            wake_detector,
+        )
     }
 
     /// Constructs a validated `GeminiProvider` from `companion_core::GeminiConfig`
@@ -140,6 +159,22 @@ impl GeminiProvider {
         timeout: Duration,
         env_key_source: EnvKeySource,
     ) -> Result<Self, ProviderError> {
+        Self::build_with_wake_detector(
+            raw_base_url,
+            api_key,
+            timeout,
+            env_key_source,
+            Arc::new(WakeDetector::new()),
+        )
+    }
+
+    fn build_with_wake_detector(
+        raw_base_url: String,
+        api_key: Option<String>,
+        timeout: Duration,
+        env_key_source: EnvKeySource,
+        wake_detector: Arc<WakeDetector>,
+    ) -> Result<Self, ProviderError> {
         if timeout.is_zero() {
             return Err(ProviderError::InvalidConfig(
                 "timeout must be greater than 0".to_string(),
@@ -154,21 +189,28 @@ impl GeminiProvider {
             None => None,
         };
 
-        let connect_timeout = timeout.min(Duration::from_secs(MAX_CONNECT_TIMEOUT_SECS));
+        let connect_timeout = timeout.min(OUTBOUND_MAX_CONNECT_TIMEOUT);
+        let is_loopback = is_loopback_url(&base_url);
 
-        let mut builder = reqwest::Client::builder()
-            .timeout(timeout)
-            .connect_timeout(connect_timeout)
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("agy-companion/", env!("CARGO_PKG_VERSION")));
+        let client = RotatingHttpClient::new(wake_detector, move || {
+            let mut builder = reqwest::Client::builder()
+                .read_timeout(timeout)
+                .connect_timeout(connect_timeout)
+                .pool_idle_timeout(OUTBOUND_POOL_IDLE_TIMEOUT)
+                .tcp_keepalive(OUTBOUND_TCP_KEEPALIVE)
+                .http1_only()
+                .redirect(reqwest::redirect::Policy::none())
+                .user_agent(concat!("agy-companion/", env!("CARGO_PKG_VERSION")));
 
-        // Bypass ambient HTTP_PROXY/HTTPS_PROXY strictly for loopback upstreams so local
-        // providers and tests are not hijacked while remote HTTPS still honors proxy settings.
-        if is_loopback_url(&base_url) {
-            builder = builder.no_proxy();
-        }
+            // Bypass ambient HTTP_PROXY/HTTPS_PROXY strictly for loopback upstreams so local
+            // providers and tests are not hijacked while remote HTTPS still honors proxy settings.
+            if is_loopback {
+                builder = builder.no_proxy();
+            }
 
-        let client = builder.build().map_err(|err| {
+            builder.build()
+        })
+        .map_err(|err| {
             ProviderError::InvalidConfig(format!(
                 "failed to initialize HTTP client: {}",
                 err.without_url()
@@ -259,6 +301,7 @@ impl ProviderAdapter for GeminiProvider {
             let started_at = Instant::now();
             let response = self
                 .client
+                .client()
                 .post(target_url)
                 .header(GEMINI_API_KEY_HEADER, api_key_header)
                 .header(header::CONTENT_TYPE, content_type_header)
@@ -273,7 +316,7 @@ impl ProviderAdapter for GeminiProvider {
                         error_kind = classify_reqwest_error_kind(&sanitized),
                         elapsed_ms = duration_to_ms_u64(started_at.elapsed()),
                         retried = false,
-                        wake_epoch = 0_u64,
+                        wake_epoch = self.client.wake_epoch(),
                         error = %sanitized,
                         "upstream provider request failed"
                     );
@@ -319,9 +362,14 @@ impl ProviderAdapter for GeminiProvider {
                 "running Gemini upstream health check"
             );
 
+            let timeout = self
+                .timeout
+                .min(Duration::from_secs(HEALTH_CHECK_TIMEOUT_SECS));
             let response = self
                 .client
+                .client()
                 .get(target_url)
+                .timeout(timeout)
                 .header(GEMINI_API_KEY_HEADER, api_key_header)
                 .send()
                 .await
@@ -368,6 +416,7 @@ impl ProviderAdapter for GeminiProvider {
                 .min(Duration::from_secs(LIST_MODELS_TIMEOUT_SECS));
             let response = self
                 .client
+                .client()
                 .get(target_url)
                 .timeout(timeout)
                 .header(GEMINI_API_KEY_HEADER, api_key_header)
