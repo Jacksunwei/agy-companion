@@ -12,7 +12,12 @@ Upstream LLM provider adapters, translators, Language Server RPC client, and loo
 | `src/gemini/url.rs` | `EnvKeySource`, upstream URL normalization, SSRF/HTTPS/no-redirect guards (`S3`), and `?key=` stripping |
 | `src/gemini/tests.rs` | Unit tests for `GeminiProvider` URL/header validation, auth, streaming pass-through, and model discovery |
 | `src/codex/mod.rs` & `auth.rs` | Codex OAuth 2.0 + PKCE S256 login (`CodexAuthManager`), loopback callback, JWT decoding, and refresh lock |
-| `src/codex/translate.rs` | Direct `Gemini GenerateContent <-> OpenAI Codex Responses API` request/SSE/unary translator and schema normalizer |
+| `src/codex/translate/mod.rs` | Codex translator facade re-exporting request, reasoning, SSE, unary, and error contracts |
+| `src/codex/translate/request.rs` | Gemini GenerateContent -> Codex Responses request mapper, `CallIdCorrelator`, and schema normalizer |
+| `src/codex/translate/reasoning.rs` | Codex `thinkingConfig` effort mapping and `agyc:codex:v1:` encrypted `thoughtSignature` codec |
+| `src/codex/translate/response.rs` | Bounded `UnaryGeminiAggregator` and sanitized Codex error JSON/slug extractors (`S2`) |
+| `src/codex/translate/sse.rs` | Bounded `CodexSseTranslator` (`Codex Responses SSE -> Gemini SSE`) and `format_gemini_sse_frame` |
+| `src/codex/translate/tests.rs` | Unit tests for Codex request/schema/reasoning translation, SSE/unary streaming, and error sanitization |
 | `src/codex/provider.rs` | `CodexProvider` implementing `ProviderAdapter` with S3/S4 HTTP client and single `401` forced-refresh retry |
 | `src/ollama/mod.rs` & `provider.rs` | `OllamaProvider` implementing `ProviderAdapter` (`/api/chat`, Bearer auth, `/api/tags`, `/api/show`, `/api/balance`) |
 | `src/ollama/translate.rs` | Direct `Gemini GenerateContent <-> Ollama /api/chat` translator, tool `CallIdCorrelator`, and thinking mapping |
