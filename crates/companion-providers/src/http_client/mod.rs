@@ -1,7 +1,7 @@
 use std::error::Error as StdError;
 use std::fmt;
 use std::sync::{Arc, RwLock};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use companion_core::WakeDetector;
 use http::HeaderValue;
@@ -32,7 +32,124 @@ pub const CODEX_H2_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 /// HTTP/2 PING keepalive response timeout for Codex ALPN clients.
 pub const CODEX_H2_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(10);
 
+/// Maximum Attempt 1 elapsed duration eligible for a bounded pre-commit connect retry.
+pub const PRECOMMIT_CONNECT_RETRY_MAX_ELAPSED: Duration = Duration::from_secs(2);
+
+/// Wake-grace delay inserted before Attempt 2 on an eligible pre-commit connect failure.
+pub const PRECOMMIT_CONNECT_RETRY_DELAY: Duration = Duration::from_millis(750);
+
 const RETRY_INFO_TYPE_URL: &str = "type.googleapis.com/google.rpc.RetryInfo";
+
+/// Failure returned by [`send_with_connect_retry`] after exhausting the bounded pre-commit
+/// connect retry budget (at most 1 retry / 2 attempts).
+#[derive(Debug)]
+pub struct ConnectRetryError {
+    pub error: reqwest::Error,
+    pub error_kind: &'static str,
+    pub elapsed: Duration,
+    pub retried: bool,
+}
+
+/// Returns `true` iff a pre-commit `reqwest::Error` is eligible for a single bounded wake-grace
+/// connect retry without exceeding `PRECOMMIT_CONNECT_RETRY_MAX_ELAPSED` or `effective_timeout`.
+pub fn is_precommit_connect_retryable(
+    err: &reqwest::Error,
+    attempt1_elapsed: Duration,
+    retry_delay: Duration,
+    effective_timeout: Duration,
+) -> bool {
+    err.is_connect()
+        && !err.is_timeout()
+        && attempt1_elapsed <= PRECOMMIT_CONNECT_RETRY_MAX_ELAPSED
+        && attempt1_elapsed.saturating_add(retry_delay) < effective_timeout
+}
+
+/// Executes an outbound request with at most **1** bounded pre-commit connect retry (2 attempts
+/// total) and emits **one** authoritative redacted `tracing::warn!` on final failure.
+pub async fn send_with_connect_retry<F>(
+    build_request: F,
+    provider: &'static str,
+    model: &str,
+    wake_epoch: u64,
+    retry_delay: Duration,
+    effective_timeout: Duration,
+) -> Result<reqwest::Response, ConnectRetryError>
+where
+    F: Fn() -> reqwest::RequestBuilder,
+{
+    let started_at = Instant::now();
+    match build_request().send().await {
+        Ok(resp) => Ok(resp),
+        Err(err) => {
+            let attempt1_elapsed = started_at.elapsed();
+            if is_precommit_connect_retryable(
+                &err,
+                attempt1_elapsed,
+                retry_delay,
+                effective_timeout,
+            ) {
+                let sanitized = err.without_url();
+                let error_kind = classify_reqwest_error_kind(&sanitized);
+                tracing::debug!(
+                    provider,
+                    model = %model,
+                    error_kind,
+                    elapsed_ms = duration_to_ms_u64(attempt1_elapsed),
+                    retry_delay_ms = duration_to_ms_u64(retry_delay),
+                    wake_epoch,
+                    error = %sanitized,
+                    "pre-commit connect failure eligible for single wake-grace retry"
+                );
+                if !retry_delay.is_zero() {
+                    tokio::time::sleep(retry_delay).await;
+                }
+                match build_request().send().await {
+                    Ok(resp) => Ok(resp),
+                    Err(err2) => {
+                        let sanitized2 = err2.without_url();
+                        let error_kind2 = classify_reqwest_error_kind(&sanitized2);
+                        let total_elapsed = started_at.elapsed();
+                        tracing::warn!(
+                            provider,
+                            model = %model,
+                            error_kind = error_kind2,
+                            elapsed_ms = duration_to_ms_u64(total_elapsed),
+                            retried = true,
+                            wake_epoch,
+                            error = %sanitized2,
+                            "upstream provider request failed"
+                        );
+                        Err(ConnectRetryError {
+                            error: sanitized2,
+                            error_kind: error_kind2,
+                            elapsed: total_elapsed,
+                            retried: true,
+                        })
+                    }
+                }
+            } else {
+                let sanitized = err.without_url();
+                let error_kind = classify_reqwest_error_kind(&sanitized);
+                tracing::warn!(
+                    provider,
+                    model = %model,
+                    error_kind,
+                    elapsed_ms = duration_to_ms_u64(attempt1_elapsed),
+                    retried = false,
+                    wake_epoch,
+                    error = %sanitized,
+                    "upstream provider request failed"
+                );
+                Err(ConnectRetryError {
+                    error: sanitized,
+                    error_kind,
+                    elapsed: attempt1_elapsed,
+                    retried: false,
+                })
+            }
+        }
+    }
+}
 
 type ClientBuilderFn = Box<dyn Fn() -> Result<reqwest::Client, reqwest::Error> + Send + Sync>;
 

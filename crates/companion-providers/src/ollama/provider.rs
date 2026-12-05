@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use bytes::Bytes;
 use companion_core::{
@@ -24,8 +24,8 @@ use super::translate::{
 use crate::gemini::url::is_loopback_url;
 use crate::http_client::{
     OUTBOUND_MAX_CONNECT_TIMEOUT, OUTBOUND_POOL_IDLE_TIMEOUT, OUTBOUND_TCP_KEEPALIVE,
-    RotatingHttpClient, attach_retry_info, classify_reqwest_error_kind, current_epoch_ms,
-    duration_to_ms_u64, parse_retry_after_ms, validate_retry_after_header,
+    PRECOMMIT_CONNECT_RETRY_DELAY, RotatingHttpClient, attach_retry_info, current_epoch_ms,
+    parse_retry_after_ms, send_with_connect_retry, validate_retry_after_header,
 };
 use crate::{
     BoxFuture, ByteStream, ForwardRequest, ForwardResponse, GeminiModelInfo, GeminiModelList,
@@ -193,6 +193,8 @@ pub struct OllamaProvider {
     chat_url: Url,
     tags_url: Url,
     default_model: String,
+    #[cfg(test)]
+    connect_retry_delay: Duration,
 }
 
 impl fmt::Debug for OllamaProvider {
@@ -336,7 +338,26 @@ impl OllamaProvider {
             chat_url,
             tags_url,
             default_model,
+            #[cfg(test)]
+            connect_retry_delay: PRECOMMIT_CONNECT_RETRY_DELAY,
         })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_connect_retry_delay(mut self, delay: Duration) -> Self {
+        self.connect_retry_delay = delay;
+        self
+    }
+
+    fn connect_retry_delay(&self) -> Duration {
+        #[cfg(test)]
+        {
+            self.connect_retry_delay
+        }
+        #[cfg(not(test))]
+        {
+            PRECOMMIT_CONNECT_RETRY_DELAY
+        }
     }
 
     pub fn with_credentials(
@@ -403,32 +424,26 @@ impl ProviderAdapter for OllamaProvider {
                 "forwarding Gemini request to Ollama Native /api/chat"
             );
 
-            let started_at = Instant::now();
-            let response = self
-                .core
-                .client
-                .client()
-                .post(self.chat_url.clone())
-                .header(header::AUTHORIZATION, auth_header)
-                .header(header::CONTENT_TYPE, "application/json")
-                .header(header::ACCEPT, accept)
-                .body(ollama_body)
-                .send()
-                .await
-                .map_err(|err| {
-                    let sanitized = err.without_url();
-                    tracing::warn!(
-                        provider = "ollama",
-                        model = %model,
-                        error_kind = classify_reqwest_error_kind(&sanitized),
-                        elapsed_ms = duration_to_ms_u64(started_at.elapsed()),
-                        retried = false,
-                        wake_epoch = self.core.client.wake_epoch(),
-                        error = %sanitized,
-                        "upstream provider request failed"
-                    );
-                    sanitize_ollama_reqwest_error(sanitized)
-                })?;
+            let wake_epoch = self.core.client.wake_detector().check_and_advance();
+            let response = send_with_connect_retry(
+                || {
+                    self.core
+                        .client
+                        .client()
+                        .post(self.chat_url.clone())
+                        .header(header::AUTHORIZATION, auth_header.clone())
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .header(header::ACCEPT, accept)
+                        .body(ollama_body.clone())
+                },
+                "ollama",
+                &model,
+                wake_epoch,
+                self.connect_retry_delay(),
+                self.core.timeout,
+            )
+            .await
+            .map_err(|err| sanitize_ollama_reqwest_error(err.error))?;
 
             let status = response.status();
             if !status.is_success() {

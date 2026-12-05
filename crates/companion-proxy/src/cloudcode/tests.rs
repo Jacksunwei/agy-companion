@@ -4550,3 +4550,56 @@ async fn wake_rotation_advances_epoch_while_preserving_routing_cache() {
     daily_task.abort();
     prod_task.abort();
 }
+
+#[tokio::test]
+async fn forward_raw_remains_strictly_single_attempt_on_connect_refusal() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use tokio::io::AsyncWriteExt;
+
+    // Bind a real loopback listener and point `CloudCodeClient` at `https://` so TCP connects
+    // immediately (< 1ms on macOS, Linux, AND Windows — avoiding Windows's ~2s loopback SYN
+    // retransmit delay on unbound ports) while the TLS handshake aborts immediately with a
+    // pre-header connect error (`err.is_connect() && !err.is_timeout()`).
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let accepted = Arc::new(AtomicUsize::new(0));
+    let accepted_srv = Arc::clone(&accepted);
+    let server = tokio::spawn(async move {
+        while let Ok((mut socket, _)) = listener.accept().await {
+            accepted_srv.fetch_add(1, Ordering::SeqCst);
+            let _ = socket.write_all(b"NOT_TLS\r\n").await;
+            drop(socket);
+        }
+    });
+
+    let client = CloudCodeClient::new(&format!("https://{addr}"), 10)
+        .expect("build fixed HTTPS loopback CloudCodeClient");
+    let started = std::time::Instant::now();
+    let err = client
+        .forward_raw(
+            Method::POST,
+            "/v1internal:streamGenerateContent",
+            &HeaderMap::new(),
+            Bytes::from_static(b"{}"),
+        )
+        .await
+        .err()
+        .expect("invalid TLS handshake must return Err");
+
+    server.abort();
+
+    assert!(
+        matches!(err, CloudCodeError::Upstream(_)),
+        "expected CloudCodeError::Upstream, got {err:?}"
+    );
+    assert_eq!(
+        accepted.load(Ordering::SeqCst),
+        1,
+        "CloudCodeClient::forward_raw must stay strictly single-attempt (zero retries)"
+    );
+    assert!(
+        started.elapsed() < std::time::Duration::from_millis(500),
+        "forward_raw took {:?}; expected immediate single-attempt failure without retry backoff",
+        started.elapsed()
+    );
+}
