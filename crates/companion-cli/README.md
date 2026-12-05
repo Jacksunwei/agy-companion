@@ -20,8 +20,13 @@ Unified `agy-companion` binary wiring together the loopback proxy, Sidecar Web U
 | `src/ls_collector/worker.rs` | Background summary stream/poll loop, dirty cascade ingestion, and async project backfill/root repair tasks |
 | `src/ls_collector/tests.rs` | Unit tests for LS catalog attribution, step folding, state transitions, hydration, and background ingestion |
 | `src/sidecar_ui/mod.rs` | Token-gated Sidecar Web UI Axum server (`GET /`, `POST /_api/*`) with LS/Ollama/update/session-usage overlays |
-| `src/sidecar_ui/tests.rs` | Unit tests for Sidecar Web UI auth/CSP contracts, LS/subscription/Ollama/session-usage overlays, Codex OAuth, and update lifecycle |
-| `src/update_manager.rs` | Background version checker (`UpdateScheduler`) and detached static-argv one-click upgrader (`upgrade.lock`) |
+| `src/sidecar_ui/tests.rs` | Unit tests for Sidecar Web UI auth/CSP, LS/subscription/Ollama/session overlays, Codex OAuth, and update lifecycle |
+| `src/update_manager/mod.rs` | `UpdateManager`, `UpdateManagerOptions`, status snapshots, disk-state reload/commit, and public re-exports |
+| `src/update_manager/fetcher.rs` | `VersionFetcher`/`HttpVersionFetcher`, S3 host allow-list, bounded HTTP fetches, and npm/PyPI/GitHub parsers |
+| `src/update_manager/runner.rs` | Safe `PATH`/Homebrew/fnm/nvm executable resolution, `build_child_path`, and env-scrubbed `build_upgrade_command` |
+| `src/update_manager/scheduler.rs` | Background `UpdateScheduler` loop, trigger evaluation, manual preemption, and `UpdateCheckLock` orchestration |
+| `src/update_manager/upgrade.rs` | `UpgradeLockInfo` (`upgrade.lock`), detached one-click upgrade waiter, external reconcile, and `upgrade.log` hints |
+| `src/update_manager/tests.rs` | Unit tests for version fetchers, runner resolution, scheduler timing, multi-window locking, and detached upgrades |
 | `src/daemon.rs` | Detached daemon spawning with env scrubbing, `wait_for_daemon_healthy`, `proxy.<port>.lock`, and `proxy.pid` |
 | `src/process.rs` | Zero-unsafe 4-layer PID verification, OS process inspection, graceful `SIGTERM`, and Antigravity ancestor walk |
 | `src/doctor.rs` | Local diagnostics for config, `auth/*.json`, `/health`, 3-provider auth, and offline `update-state.json` |
