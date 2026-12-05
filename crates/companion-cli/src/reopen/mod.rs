@@ -138,6 +138,19 @@ fn is_antigravity_main_row(row: &ProcessRow) -> bool {
     is_antigravity && !is_child_or_script_runner
 }
 
+fn is_windows_absolute_path(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    let is_drive = bytes.len() >= 3
+        && bytes[0].is_ascii_alphabetic()
+        && bytes[1] == b':'
+        && matches!(bytes[2], b'\\' | b'/');
+    let is_unc = raw.strip_prefix(r"\\").is_some_and(|rest| {
+        let mut parts = rest.split('\\');
+        matches!((parts.next(), parts.next()), (Some(s), Some(sh)) if !s.is_empty() && !sh.is_empty())
+    });
+    is_drive || is_unc
+}
+
 /// Walks parents from `self_pid` to the first Antigravity main process.
 #[cfg(any(windows, test))]
 pub(crate) fn find_antigravity_main_in(
@@ -155,9 +168,9 @@ pub(crate) fn find_antigravity_main_in(
         }
         let row = by_pid.get(&current)?;
         if is_antigravity_main_row(row) {
-            let exe = PathBuf::from(row.exe.as_deref().filter(|e| !e.trim().is_empty())?);
-            return exe
-                .is_absolute()
+            let exe_raw = row.exe.as_deref().filter(|e| !e.trim().is_empty())?;
+            let exe = PathBuf::from(exe_raw);
+            return (exe.is_absolute() || is_windows_absolute_path(exe_raw))
                 .then_some(AntigravityMain { pid: row.pid, exe });
         }
         current = row.parent_pid;
@@ -172,7 +185,7 @@ fn quote_windows_path_arg(path: &Path) -> Result<String, String> {
     // Quoting is only unambiguous for absolute paths without quotes, control characters, or a
     // trailing backslash (which would escape the closing quote under CommandLineToArgvW rules).
     if raw.is_empty()
-        || !path.is_absolute()
+        || !(path.is_absolute() || is_windows_absolute_path(raw))
         || raw.ends_with('\\')
         || raw.chars().any(|c| c == '"' || c.is_control())
     {

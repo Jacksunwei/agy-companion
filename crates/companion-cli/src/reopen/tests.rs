@@ -165,14 +165,14 @@ fn helper_command_line_quotes_validated_absolute_paths_only() {
     };
     let exe = Path::new(r"C:\Users\O'Brien\AppData\Local\agy-companion\bin\agy-companion.exe");
     let config = Path::new(r"C:\Users\O'Brien\AppData\Roaming\agy-companion\config.json");
-    if cfg!(windows) {
-        assert_eq!(
-            build_helper_command_line(exe, &ag, config).expect("valid paths"),
-            "\"C:\\Users\\O'Brien\\AppData\\Local\\agy-companion\\bin\\agy-companion.exe\" launch --after-exit 4242 --config \"C:\\Users\\O'Brien\\AppData\\Roaming\\agy-companion\\config.json\" --app \"C:\\Program Files\\Antigravity\\Antigravity.exe\""
-        );
-    }
+    assert_eq!(
+        build_helper_command_line(exe, &ag, config).expect("valid paths"),
+        "\"C:\\Users\\O'Brien\\AppData\\Local\\agy-companion\\bin\\agy-companion.exe\" launch --after-exit 4242 --config \"C:\\Users\\O'Brien\\AppData\\Roaming\\agy-companion\\config.json\" --app \"C:\\Program Files\\Antigravity\\Antigravity.exe\""
+    );
     for bad in [
         "relative\\agy-companion.exe",
+        "C:relative\\a.exe",
+        "\\relative",
         "C:\\dir\\",
         "C:\\dir\\a\"b.exe",
         "C:\\dir\\a\nb.exe",

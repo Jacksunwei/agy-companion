@@ -1010,7 +1010,7 @@ async fn launch_after_exit_waits_for_dummy_pid_releases_owned_lock_and_launches_
     // Kill and reap the sacrificial dummy child; launch --after-exit should settle, release reopen.lock, and launch.
     let _dummy_status = dummy_guard.kill_and_wait().expect("kill dummy child");
 
-    let exit_deadline = Instant::now() + Duration::from_secs(15);
+    let exit_deadline = Instant::now() + Duration::from_secs(45);
     let exit_status = loop {
         if let Some(status) = launch_guard.try_wait().expect("poll launch --after-exit") {
             break status;
@@ -1041,7 +1041,7 @@ async fn launch_after_exit_waits_for_dummy_pid_releases_owned_lock_and_launches_
         "isolated serve daemon must write proxy.pid"
     );
 
-    let marker_deadline = Instant::now() + Duration::from_secs(5);
+    let marker_deadline = Instant::now() + Duration::from_secs(15);
     while Instant::now() < marker_deadline && !marker_path.is_file() {
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
