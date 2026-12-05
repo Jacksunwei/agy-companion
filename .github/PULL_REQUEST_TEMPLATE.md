@@ -1,6 +1,6 @@
 ## Summary
 
-<!-- Why does this change exist and what does it accomplish? -->
+<!-- 1–2 sentences on the user-visible problem and outcome first, then high-level approach and short scannable bullets. Avoid narrating the diff or dumping file paths/regexes/internal symbols. -->
 
 -
 
