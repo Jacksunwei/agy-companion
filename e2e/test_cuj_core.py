@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import concurrent.futures
 import hashlib
+import http.client
 import json
 import os
 import re
@@ -404,6 +405,156 @@ class TestCujGeminiProxy(E2ETestCase):
 
         _, events = poll_usage_events(env.usage_dir, min_count=5, timeout=3.0)
         self.assertGreaterEqual(len(events), 5)
+
+    def test_cuj_gemini_read_timeout_stalled_headers_and_midstream_abort(self) -> None:
+        """timeout_secs=1 returns 503 UNAVAILABLE on stalled headers and aborts mid-stream stalls without recording partial usage."""
+        env = self.make_env()
+        mock = self.start_mock_gemini()
+        api_key = "AIzaSyCujStallKey9012"
+        cfg = env.write_config(
+            env.make_config_dict(
+                base_url=mock.base_url,
+                timeout_secs=1,
+            )
+        )
+        env.write_gemini_auth(api_key, config_path=cfg)
+        proxy = self.start_proxy(env, config_path=cfg)
+
+        stall_delay_s = 4.0
+        first_chunk = build_sse_events(
+            [
+                {
+                    "candidates": [
+                        {"content": {"role": "model", "parts": [{"text": "stall-first-chunk"}]}}
+                    ],
+                    "usageMetadata": {
+                        "promptTokenCount": 999,
+                        "candidatesTokenCount": 888,
+                        "cachedContentTokenCount": 0,
+                        "thoughtsTokenCount": 0,
+                    },
+                }
+            ]
+        )
+        second_chunk = build_sse_events(
+            [
+                {
+                    "candidates": [
+                        {"content": {"role": "model", "parts": [{"text": "stall-second-chunk-never-sent"}]}}
+                    ]
+                }
+            ]
+        )
+        mock.enqueue(
+            JsonAction(status=200, payload={"candidates": []}, delay_s=stall_delay_s),
+            path_contains=":generateContent",
+        )
+        mock.enqueue(
+            SseStreamAction(chunks=[first_chunk, second_chunk], chunk_delay_s=stall_delay_s),
+            path_contains=":streamGenerateContent",
+        )
+
+        def _stalled_headers() -> tuple[Any, float]:
+            t0 = time.monotonic()
+            resp = http_raw_request(
+                "127.0.0.1",
+                proxy.port,
+                "POST",
+                "/v1beta/models/gemini-4-hydrogen:generateContent",
+                headers={"Content-Type": "application/json"},
+                body=b'{"contents":[]}',
+                timeout=6.0,
+            )
+            return resp, time.monotonic() - t0
+
+        def _midstream_stall() -> tuple[int, bytes, Exception | None, float]:
+            t0 = time.monotonic()
+            chunks: list[bytes] = []
+            abort_exc: Exception | None = None
+            with http_stream_request(
+                "127.0.0.1",
+                proxy.port,
+                "POST",
+                "/v1beta/models/gemini-4-hydrogen:streamGenerateContent?alt=sse",
+                headers={"Content-Type": "application/json"},
+                body=b'{"contents":[]}',
+                timeout=6.0,
+            ) as stream:
+                status = stream.status
+                try:
+                    for chunk, _ in stream.iter_chunks():
+                        chunks.append(chunk)
+                except (http.client.IncompleteRead, http.client.HTTPException, OSError) as exc:
+                    abort_exc = exc
+            return status, b"".join(chunks), abort_exc, time.monotonic() - t0
+
+        # Overlap both 1s read_timeouts so the test stays well under the per-test SLO.
+        with concurrent.futures.ThreadPoolExecutor(max_workers=2) as pool:
+            f_hdr = pool.submit(_stalled_headers)
+            f_sse = pool.submit(_midstream_stall)
+            r_hdr, hdr_elapsed = f_hdr.result()
+            stream_status, stream_body, abort_exc, stream_elapsed = f_sse.result()
+
+        # (1) Stalled response headers -> HTTP 503 with canonical Google APIError JSON.
+        self.assertEqual(r_hdr.status, 503, r_hdr.text)
+        self.assertNotIn(api_key, r_hdr.text)
+        hdr_err = r_hdr.json().get("error", {})
+        self.assertEqual(hdr_err.get("code"), 503, r_hdr.text)
+        self.assertEqual(hdr_err.get("status"), "UNAVAILABLE", r_hdr.text)
+        self.assertTrue(isinstance(hdr_err.get("message"), str) and hdr_err["message"], r_hdr.text)
+        self.assertLess(
+            hdr_elapsed,
+            stall_delay_s,
+            f"Expected ~1s read_timeout on stalled headers, took {hdr_elapsed:.2f}s",
+        )
+
+        # (2) Mid-stream SSE stall -> first chunk arrives, then chunked stream aborts cleanly.
+        self.assertEqual(stream_status, 200)
+        self.assertEqual(stream_body, first_chunk)
+        self.assertIsNotNone(
+            abort_exc,
+            "Mid-stream read_timeout must abort the chunked SSE stream without a clean 0-length terminator",
+        )
+        self.assertLess(
+            stream_elapsed,
+            stall_delay_s,
+            f"Expected ~1s read_timeout on mid-stream stall, took {stream_elapsed:.2f}s",
+        )
+
+        # (3) Zero fake/partial usage immediately, plus a healthy recovery call as a FIFO flush fence.
+        stats_before = http_raw_request("127.0.0.1", proxy.port, "GET", "/api/stats").json()
+        self.assertEqual(stats_before.get("usage", {}).get("requests"), 0, stats_before)
+        self.assertEqual(env.read_usage_events(), [])
+
+        mock.enqueue(
+            EchoChecksumAction(
+                usage={
+                    "promptTokenCount": 7,
+                    "candidatesTokenCount": 3,
+                    "cachedContentTokenCount": 0,
+                    "thoughtsTokenCount": 0,
+                }
+            )
+        )
+        r_ok = http_raw_request(
+            "127.0.0.1",
+            proxy.port,
+            "POST",
+            "/v1beta/models/gemini-4-hydrogen:generateContent",
+            headers={"Content-Type": "application/json"},
+            body=b'{"contents":[{"parts":[{"text":"post-stall-recovery"}]}]}',
+        )
+        self.assertEqual(r_ok.status, 200, r_ok.text)
+
+        stats_after = poll_stats(proxy.port, min_requests=1, timeout=3.0)
+        self.assertEqual(stats_after.get("usage", {}).get("requests"), 1, stats_after)
+        self.assertEqual(stats_after.get("usage", {}).get("prompt_tokens"), 7, stats_after)
+        self.assertEqual(stats_after.get("usage", {}).get("output_tokens"), 3, stats_after)
+
+        _, events = poll_usage_events(env.usage_dir, min_count=1, timeout=3.0)
+        self.assertEqual(len(events), 1, events)
+        self.assertEqual(events[0]["input_tokens"], 7, events)
+        self.assertEqual(events[0]["output_tokens"], 3, events)
 
     def test_cuj_gemini_models_discovery_and_5_x_routing(self) -> None:
         """GET /v1beta/models filters Gemini 3.8+/4+/5+ with fallback; 5.x/3.9 route 200; legacy models fail 400."""

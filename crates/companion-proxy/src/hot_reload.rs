@@ -6,7 +6,7 @@ use companion_core::fs_safe::{inspect_file_stamp, read_verified_bytes_for_stamp}
 use companion_core::{
     AuthStore, CODEX_AUTH_FILENAME, CodexCredentials, Config, CoreError, FileStamp, FsError,
     GEMINI_AUTH_FILENAME, GeminiCredentials, MAX_AUTH_FILE_BYTES, MAX_CONFIG_FILE_BYTES,
-    OLLAMA_AUTH_FILENAME, OllamaCredentials, RejectedReason, inspect_auth_file_stamp,
+    OLLAMA_AUTH_FILENAME, OllamaCredentials, RejectedReason, WakeDetector, inspect_auth_file_stamp,
     read_verified_auth_bytes_for_stamp, validate_path,
 };
 use companion_providers::{CodexAuth, CodexQuotaPublisher};
@@ -241,6 +241,7 @@ pub(crate) struct HotReloadProvider {
     auth_dir: Option<PathBuf>,
     env_fallback: bool,
     codex_quota_publisher: Option<CodexQuotaPublisher>,
+    wake_detector: Arc<WakeDetector>,
     inner: RwLock<HotReloadInner>,
     reload_lock: tokio::sync::Mutex<()>,
 }
@@ -274,6 +275,7 @@ impl HotReloadProvider {
         active: ActiveProvider,
         env_fallback: bool,
         codex_quota_publisher: Option<CodexQuotaPublisher>,
+        wake_detector: Arc<WakeDetector>,
     ) -> Result<Self, ProxyError> {
         validate_path(&config_path)?;
         let config_stamp = inspect_file_stamp(&config_path);
@@ -368,6 +370,7 @@ impl HotReloadProvider {
             auth_dir,
             env_fallback,
             codex_quota_publisher,
+            wake_detector,
             inner: RwLock::new(HotReloadInner {
                 active,
                 config_state: WatchedFileState::new(initial_config, config_stamp, config_raw_bytes),
@@ -547,6 +550,7 @@ impl HotReloadProvider {
         let reload_codex_auth = Arc::clone(&self.codex_auth);
         let env_fallback = self.env_fallback;
         let codex_quota_publisher = self.codex_quota_publisher.clone();
+        let reload_wake_detector = Arc::clone(&self.wake_detector);
         let outcome = match tokio::task::spawn_blocking(move || {
             evaluate_reload(
                 reload_config_path,
@@ -555,6 +559,7 @@ impl HotReloadProvider {
                 reload_codex_auth,
                 env_fallback,
                 codex_quota_publisher.as_ref(),
+                &reload_wake_detector,
                 baseline,
             )
         })
@@ -780,6 +785,7 @@ fn evaluate_file<T>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn evaluate_reload(
     config_path: PathBuf,
     auth_dir: Option<PathBuf>,
@@ -787,6 +793,7 @@ fn evaluate_reload(
     codex_auth: Arc<dyn CodexAuth>,
     env_fallback: bool,
     codex_quota_publisher: Option<&CodexQuotaPublisher>,
+    wake_detector: &Arc<WakeDetector>,
     baseline: ReloadBaseline,
 ) -> CombinedReloadOutcome {
     let cfg_stamp = inspect_file_stamp(&config_path);
@@ -907,6 +914,7 @@ fn evaluate_reload(
             ollama_changed || baseline.ollama_auth.is_none(),
             env_fallback,
             codex_quota_publisher,
+            wake_detector,
             Some(&baseline.active),
         ) {
             Ok(active) => Some(active),
