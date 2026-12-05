@@ -973,7 +973,8 @@ fn separates_multiple_reasoning_summary_parts_with_paragraph_breaks() {
         "data: {\"type\":\"response.reasoning_summary_part.done\",\"item_id\":\"rs_1\",\"output_index\":0,\"summary_index\":1,\"part\":{\"type\":\"summary_text\",\"text\":\"**Step 2** Applying fix.\\n\"}}\n\n",
         "data: {\"type\":\"response.reasoning_summary_part.added\",\"item_id\":\"rs_1\",\"output_index\":0,\"summary_index\":2,\"part\":{\"type\":\"summary_text\",\"text\":\"\"}}\n\n",
         "data: {\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_1\",\"output_index\":0,\"summary_index\":2,\"delta\":\"**Step 3** Running tests.\"}\n\n",
-        "data: {\"type\":\"response.reasoning_summary_part.done\",\"item_id\":\"rs_1\",\"output_index\":0,\"summary_index\":2,\"part\":{\"type\":\"summary_text\",\"text\":\"**Step 3** Running tests.\"}}\n\n"
+        "data: {\"type\":\"response.reasoning_summary_part.done\",\"item_id\":\"rs_1\",\"output_index\":0,\"summary_index\":2,\"part\":{\"type\":\"summary_text\",\"text\":\"**Step 3** Running tests.\"}}\n\n",
+        "data: {\"type\":\"response.completed\",\"response\":{}}\n\n"
     );
     let mut tr = CodexSseTranslator::new();
     let mut chunks = tr.push_chunk(stream.as_bytes()).expect("push");
