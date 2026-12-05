@@ -2,6 +2,7 @@
 
 pub mod codex;
 pub mod gemini;
+pub mod http_client;
 pub mod ls_client;
 pub mod ollama;
 pub mod probe_client;
@@ -39,6 +40,10 @@ pub use codex::translate::{
     translate_gemini_to_codex_request_with_cache_key,
 };
 pub use gemini::{GEMINI_API_KEY_ENV_VAR, GeminiProvider};
+pub use http_client::{
+    MAX_RETRY_AFTER_HEADER_BYTES, MAX_RETRY_INFO_DELAY_SECS, attach_retry_info,
+    classify_reqwest_error_kind, parse_retry_after_ms, validate_retry_after_header,
+};
 pub use ls_client::{
     ANTIGRAVITY_CSRF_TOKEN_ENV_VAR, ANTIGRAVITY_LS_ADDRESS_ENV_VAR, DEFAULT_LS_CONNECT_TIMEOUT,
     DEFAULT_LS_UNARY_TIMEOUT, HEADER_ANTIGRAVITY_CSRF_TOKEN, HEADER_CODEIUM_CSRF_TOKEN,
@@ -58,7 +63,7 @@ pub use ollama::{
     OllamaResponseToolCall, OllamaResponseToolFunction, OllamaStreamTranslation, OllamaThinkValue,
     OllamaTool, OllamaToolCall, OllamaToolCallFunction, OllamaToolFunction, OllamaUsageBucket,
     OllamaUsageRange, OllamaUsageSnapshot, OllamaUsageTotals, curated_ollama_models_list,
-    parse_balance_response, parse_gemini_ollama_path, parse_retry_after_ms, parse_usage_response,
+    parse_balance_response, parse_gemini_ollama_path, parse_usage_response,
     sanitize_ollama_error_json, synthesize_ollama_response_id, translate_gemini_to_ollama_request,
     translate_ollama_unary_response,
 };
@@ -135,6 +140,7 @@ impl fmt::Debug for ForwardRequest {
 pub struct ForwardResponse {
     pub status: u16,
     pub content_type: Option<String>,
+    pub retry_after: Option<String>,
     pub stream: ByteStream,
 }
 
@@ -143,6 +149,7 @@ impl fmt::Debug for ForwardResponse {
         f.debug_struct("ForwardResponse")
             .field("status", &self.status)
             .field("content_type", &self.content_type)
+            .field("retry_after", &self.retry_after)
             .field("stream", &"<ByteStream>")
             .finish()
     }

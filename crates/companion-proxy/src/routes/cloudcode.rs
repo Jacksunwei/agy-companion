@@ -85,6 +85,7 @@ pub(super) async fn fetch_available_models_handler(
         return json_error_response(StatusCode::BAD_REQUEST, "invalid request path");
     }
 
+    let started_at = Instant::now();
     let active = state.active_provider().await;
     let upstream = match active
         .cloudcode
@@ -101,10 +102,26 @@ pub(super) async fn fetch_available_models_handler(
                 "provider configuration error",
             );
         }
-        Err(CloudCodeError::ResponseTooLarge | CloudCodeError::Upstream(_)) => {
+        Err(CloudCodeError::ResponseTooLarge) => {
+            let elapsed_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+            tracing::warn!(
+                provider = "antigravity",
+                model = "cloudcode-metadata",
+                error_kind = "response_too_large",
+                elapsed_ms,
+                retried = false,
+                wake_epoch = 0u64,
+                "upstream cloudcode response exceeded maximum allowed size"
+            );
             return json_error_response(
-                StatusCode::BAD_GATEWAY,
-                "upstream cloudcode request failed",
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "upstream cloudcode response too large",
+            );
+        }
+        Err(CloudCodeError::Upstream(_)) => {
+            return json_error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "upstream provider temporarily unavailable",
             );
         }
     };
@@ -287,10 +304,27 @@ pub(super) async fn cloudcode_or_not_found_handler(
                 "provider configuration error",
             );
         }
-        Err(CloudCodeError::ResponseTooLarge | CloudCodeError::Upstream(_)) => {
+        Err(CloudCodeError::ResponseTooLarge) => {
+            let elapsed_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let model_label = builtin_model.as_deref().unwrap_or("cloudcode-metadata");
+            tracing::warn!(
+                provider = "antigravity",
+                model = %model_label,
+                error_kind = "response_too_large",
+                elapsed_ms,
+                retried = false,
+                wake_epoch = 0u64,
+                "upstream cloudcode response exceeded maximum allowed size"
+            );
             return json_error_response(
-                StatusCode::BAD_GATEWAY,
-                "upstream cloudcode request failed",
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "upstream cloudcode response too large",
+            );
+        }
+        Err(CloudCodeError::Upstream(_)) => {
+            return json_error_response(
+                StatusCode::SERVICE_UNAVAILABLE,
+                "upstream provider temporarily unavailable",
             );
         }
     };
@@ -320,6 +354,7 @@ pub(super) async fn cloudcode_or_not_found_handler(
             conversation_id,
             project,
             started_at,
+            bytes_forwarded: 0,
             finalized: false,
             errored: false,
             guard: stream_guard,

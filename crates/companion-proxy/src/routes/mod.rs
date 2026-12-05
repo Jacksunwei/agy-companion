@@ -77,10 +77,27 @@ pub fn build_router(state: ProxyState) -> Router {
         .with_state(state)
 }
 
+pub(super) const fn google_rpc_status(status: StatusCode) -> &'static str {
+    match status.as_u16() {
+        401 => "UNAUTHENTICATED",
+        403 => "PERMISSION_DENIED",
+        404 => "NOT_FOUND",
+        408 | 504 => "DEADLINE_EXCEEDED",
+        429 => "RESOURCE_EXHAUSTED",
+        501 => "UNIMPLEMENTED",
+        502 | 503 => "UNAVAILABLE",
+        400..=499 => "INVALID_ARGUMENT",
+        500..=599 => "INTERNAL",
+        _ => "UNKNOWN",
+    }
+}
+
 pub(super) fn json_error_response(status: StatusCode, message: &str) -> Response {
     let payload = serde_json::json!({
         "error": {
+            "code": status.as_u16(),
             "message": message,
+            "status": google_rpc_status(status),
         }
     });
     let body = Body::from(payload.to_string());

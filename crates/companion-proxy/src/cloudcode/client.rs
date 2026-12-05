@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use companion_core::{
@@ -239,7 +239,24 @@ impl CloudCodeClient {
             req_builder = req_builder.body(body);
         }
 
-        let resp = req_builder.send().await.map_err(sanitize_reqwest_error)?;
+        let started_at = Instant::now();
+        let resp = req_builder.send().await.map_err(|err| {
+            let error_kind = companion_providers::classify_reqwest_error_kind(&err);
+            let err = err.without_url();
+            let elapsed_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+            let model = safe_cloudcode_model_label(path_only, "antigravity-builtin");
+            tracing::warn!(
+                provider = "antigravity",
+                model = %model,
+                error_kind,
+                elapsed_ms,
+                retried = false,
+                wake_epoch = 0u64,
+                error = %err,
+                "cloudcode upstream request failed"
+            );
+            sanitize_reqwest_error(err)
+        })?;
         let status = resp.status();
         let response_is_uncompressed = is_uncompressed_content_encoding(resp.headers());
         let headers = copy_safe_response_headers(resp.headers());
@@ -346,14 +363,48 @@ impl CloudCodeClient {
         }
 
         let timeout = self.buffered_timeout;
-        tokio::time::timeout(timeout, async move {
-            let mut resp = req_builder.send().await.map_err(sanitize_reqwest_error)?;
+        let started_at = Instant::now();
+        let model = safe_cloudcode_model_label(path_and_query, "cloudcode-metadata");
+        tokio::time::timeout(timeout, async {
+            let mut resp = req_builder.send().await.map_err(|err| {
+                let error_kind = companion_providers::classify_reqwest_error_kind(&err);
+                let err = err.without_url();
+                let elapsed_ms =
+                    u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+                tracing::warn!(
+                    provider = "antigravity",
+                    model = %model,
+                    error_kind,
+                    elapsed_ms,
+                    retried = false,
+                    wake_epoch = 0u64,
+                    error = %err,
+                    "cloudcode metadata upstream request failed"
+                );
+                sanitize_reqwest_error(err)
+            })?;
             let status = resp.status();
             let response_is_uncompressed = is_uncompressed_content_encoding(resp.headers());
             let headers = copy_safe_response_headers(resp.headers());
 
             let mut collected = Vec::new();
-            while let Some(chunk) = resp.chunk().await.map_err(sanitize_reqwest_error)? {
+            while let Some(chunk) = resp.chunk().await.map_err(|err| {
+                let error_kind = companion_providers::classify_reqwest_error_kind(&err);
+                let err = err.without_url();
+                let elapsed_ms =
+                    u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+                tracing::warn!(
+                    provider = "antigravity",
+                    model = %model,
+                    error_kind,
+                    elapsed_ms,
+                    retried = false,
+                    wake_epoch = 0u64,
+                    error = %err,
+                    "cloudcode metadata upstream body read failed"
+                );
+                sanitize_reqwest_error(err)
+            })? {
                 if collected.len().saturating_add(chunk.len()) > MAX_CLOUDCODE_CATALOG_BYTES {
                     return Err(CloudCodeError::ResponseTooLarge);
                 }
@@ -369,12 +420,37 @@ impl CloudCodeClient {
         })
         .await
         .map_err(|_| {
+            let elapsed_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+            tracing::warn!(
+                provider = "antigravity",
+                model = %model,
+                error_kind = "timeout",
+                elapsed_ms,
+                retried = false,
+                wake_epoch = 0u64,
+                "cloudcode metadata request timed out"
+            );
             CloudCodeError::Upstream(format!(
                 "cloudcode metadata request timed out after {}ms",
                 timeout.as_millis()
             ))
         })?
     }
+}
+
+fn safe_cloudcode_model_label(path_and_query: &str, default_label: &'static str) -> String {
+    let path_only = path_and_query
+        .split_once('?')
+        .map_or(path_and_query, |(p, _)| p);
+    if let Some((_, after_models)) = path_only.rsplit_once("/models/") {
+        let candidate = after_models
+            .rsplit_once(':')
+            .map_or(after_models, |(m, _)| m);
+        if let Some(model) = companion_core::try_canonicalize_model_id(candidate) {
+            return model;
+        }
+    }
+    default_label.to_string()
 }
 
 pub(super) fn sanitize_reqwest_error(err: reqwest::Error) -> CloudCodeError {
