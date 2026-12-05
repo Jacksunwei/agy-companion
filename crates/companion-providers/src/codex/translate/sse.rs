@@ -45,6 +45,13 @@ pub(crate) fn format_gemini_sse_frame(chunk: &Value) -> Result<Bytes, ProviderEr
     Ok(Bytes::from(frame))
 }
 
+/// Result of feeding a chunk (or EOF flush) into `CodexSseTranslator` for streaming consumers.
+#[derive(Debug)]
+pub struct CodexStreamTranslation {
+    pub chunks: Vec<Value>,
+    pub terminal_error: Option<ProviderError>,
+}
+
 /// Bounded incremental SSE parser and translator (`Codex Responses SSE → Gemini SSE JSON chunks`).
 #[derive(Debug)]
 pub struct CodexSseTranslator {
@@ -63,6 +70,8 @@ pub struct CodexSseTranslator {
     streamed_reasoning_items: Vec<StreamedReasoningItem>,
     needs_reasoning_part_separator: bool,
     reasoning_trailing_newlines: u8,
+    saw_terminal_event: bool,
+    terminal_error: Option<ProviderError>,
 }
 
 impl Default for CodexSseTranslator {
@@ -100,6 +109,8 @@ impl CodexSseTranslator {
             streamed_reasoning_items: Vec::new(),
             needs_reasoning_part_separator: false,
             reasoning_trailing_newlines: 0,
+            saw_terminal_event: false,
+            terminal_error: None,
         }
     }
 
@@ -141,7 +152,23 @@ impl CodexSseTranslator {
         Ok(out)
     }
 
+    /// Feeds raw bytes from the upstream Codex SSE stream for streaming callers, surfacing any
+    /// terminal `response.failed`/`error` event separately so the HTTP stream can abort cleanly.
+    pub fn push_chunk_stream(
+        &mut self,
+        chunk: &[u8],
+    ) -> Result<CodexStreamTranslation, ProviderError> {
+        let chunks = self.push_chunk(chunk)?;
+        Ok(CodexStreamTranslation {
+            chunks,
+            terminal_error: self.terminal_error.take(),
+        })
+    }
+
     /// Flushes any unterminated trailing line or event at EOF.
+    ///
+    /// Fails with `ProviderError::Upstream` if the stream ended before a terminal
+    /// `response.completed`, `response.incomplete`, `response.failed`, or `error` event.
     pub fn finish(&mut self) -> Result<Vec<Value>, ProviderError> {
         let mut out = Vec::new();
         self.pending_cr = false;
@@ -153,7 +180,21 @@ impl CodexSseTranslator {
             self.process_line(&line, &mut out)?;
         }
         self.flush_event(&mut out)?;
+        if !self.saw_terminal_event {
+            return Err(ProviderError::Upstream(
+                "upstream Codex SSE stream ended before response.completed".to_string(),
+            ));
+        }
         Ok(out)
+    }
+
+    /// Flushes any unterminated trailing line or event at EOF for streaming callers.
+    pub fn finish_stream(&mut self) -> Result<CodexStreamTranslation, ProviderError> {
+        let chunks = self.finish()?;
+        Ok(CodexStreamTranslation {
+            chunks,
+            terminal_error: self.terminal_error.take(),
+        })
     }
 
     fn append_line_bytes(&mut self, segment: &[u8]) -> Result<(), ProviderError> {
@@ -674,6 +715,7 @@ impl CodexSseTranslator {
                 }
             }
             "response.completed" | "response.incomplete" => {
+                self.saw_terminal_event = true;
                 let resp = event.get("response").unwrap_or(&event);
                 let incomplete_reason = resp
                     .get("incomplete_details")
@@ -741,13 +783,14 @@ impl CodexSseTranslator {
                 out.push(Value::Object(chunk));
             }
             "response.failed" | "error" => {
-                let (mapped_status, err_json) = sanitize_codex_error_json(502, payload);
+                self.saw_terminal_event = true;
+                let (mapped_status, err_json) = sanitize_codex_error_json(503, payload);
                 let (error_code, error_type) = extract_safe_codex_error_fields_from_value(&event);
                 let grpc_status = err_json
                     .get("error")
                     .and_then(|e| e.get("status"))
                     .and_then(Value::as_str)
-                    .unwrap_or("INTERNAL");
+                    .unwrap_or("UNAVAILABLE");
                 tracing::warn!(
                     event_type,
                     mapped_status,
@@ -756,6 +799,9 @@ impl CodexSseTranslator {
                     error_type = error_type.as_deref().unwrap_or("none"),
                     "OpenAI Codex SSE stream reported error event"
                 );
+                self.terminal_error = Some(ProviderError::Upstream(format!(
+                    "upstream Codex SSE stream reported {event_type} (mapped HTTP {mapped_status})"
+                )));
                 out.push(err_json);
             }
             _ => {}

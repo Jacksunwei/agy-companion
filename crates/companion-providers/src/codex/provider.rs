@@ -23,8 +23,9 @@ use url::{Origin, Url};
 
 use crate::codex::auth::CodexAuth;
 use crate::codex::translate::{
-    CodexSseTranslator, UnaryGeminiAggregator, extract_safe_codex_error_fields,
-    sanitize_codex_error_json, translate_gemini_to_codex_request_with_cache_key,
+    CodexSseTranslator, CodexStreamTranslation, UnaryGeminiAggregator,
+    extract_safe_codex_error_fields, sanitize_codex_error_json,
+    translate_gemini_to_codex_request_with_cache_key,
 };
 use crate::gemini::url::is_loopback_url;
 use crate::http_client::{
@@ -473,8 +474,14 @@ impl ProviderAdapter for CodexProvider {
                         aggregator.push_chunk(translated_chunk)?;
                     }
                 }
-                for translated_chunk in translator.finish()? {
-                    aggregator.push_chunk(translated_chunk)?;
+                match translator.finish() {
+                    Ok(trailing_chunks) => {
+                        for translated_chunk in trailing_chunks {
+                            aggregator.push_chunk(translated_chunk)?;
+                        }
+                    }
+                    Err(_) if aggregator.has_error_frame() => {}
+                    Err(err) => return Err(err),
                 }
 
                 let (final_status, final_json) = aggregator.finish()?;
@@ -605,9 +612,20 @@ impl Stream for CodexSseByteStream {
 
             match Pin::new(&mut this.inner).poll_next(cx) {
                 Poll::Pending => return Poll::Pending,
-                Poll::Ready(Some(Ok(chunk))) => match this.translator.push_chunk(&chunk) {
-                    Ok(translated) => {
-                        for item in translated {
+                Poll::Ready(Some(Ok(chunk))) => match this.translator.push_chunk_stream(&chunk) {
+                    Ok(CodexStreamTranslation {
+                        chunks,
+                        terminal_error,
+                    }) => {
+                        if let Some(err) = terminal_error {
+                            tracing::warn!(
+                                error = %err,
+                                "OpenAI Codex SSE stream terminated with error"
+                            );
+                            this.failed = true;
+                            return Poll::Ready(Some(Err(err)));
+                        }
+                        for item in chunks {
                             match CodexSseTranslator::format_gemini_sse_frame(&item) {
                                 Ok(frame) => this.buffered_frames.push_back(frame),
                                 Err(err) => {
@@ -641,9 +659,20 @@ impl Stream for CodexSseByteStream {
                 }
                 Poll::Ready(None) => {
                     this.inner_done = true;
-                    match this.translator.finish() {
-                        Ok(translated) => {
-                            for item in translated {
+                    match this.translator.finish_stream() {
+                        Ok(CodexStreamTranslation {
+                            chunks,
+                            terminal_error,
+                        }) => {
+                            if let Some(err) = terminal_error {
+                                tracing::warn!(
+                                    error = %err,
+                                    "OpenAI Codex SSE stream terminated with error"
+                                );
+                                this.failed = true;
+                                return Poll::Ready(Some(Err(err)));
+                            }
+                            for item in chunks {
                                 match CodexSseTranslator::format_gemini_sse_frame(&item) {
                                     Ok(frame) => this.buffered_frames.push_back(frame),
                                     Err(err) => {

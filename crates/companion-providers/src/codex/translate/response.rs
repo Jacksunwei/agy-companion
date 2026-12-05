@@ -292,6 +292,10 @@ impl UnaryGeminiAggregator {
         Ok(())
     }
 
+    pub fn has_error_frame(&self) -> bool {
+        self.error_frame.is_some()
+    }
+
     pub fn finish(self) -> Result<(u16, Value), ProviderError> {
         if let Some((status, err_json)) = self.error_frame {
             return Ok((status, err_json));
