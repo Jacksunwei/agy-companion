@@ -194,7 +194,7 @@ export function quitReopenSentence(platform: HostPlatform): string {
     return "quit (\u2318Q) and reopen Antigravity";
   }
   if (platform === "windows") {
-    return 'close Antigravity and launch it from the "Antigravity (Companion)" Start Menu shortcut';
+    return 'quit Antigravity (File \u2192 Exit) and reopen it from the "Antigravity (Companion)" Start Menu shortcut';
   }
   return "quit and reopen Antigravity";
 }
@@ -204,7 +204,7 @@ export function quitReopenCapitalized(platform: HostPlatform): string {
     return "Quit (\u2318Q) and reopen Antigravity";
   }
   if (platform === "windows") {
-    return 'Close Antigravity and launch it from the "Antigravity (Companion)" Start Menu shortcut';
+    return 'Quit Antigravity (File \u2192 Exit) and reopen it from the "Antigravity (Companion)" Start Menu shortcut';
   }
   return "Quit and reopen Antigravity";
 }

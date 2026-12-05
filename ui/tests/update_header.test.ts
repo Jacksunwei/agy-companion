@@ -83,6 +83,7 @@ function makeAppState(snapshot: SettingsSnapshot): AppState {
     testing: false,
     clearing: false,
     updatingIntegration: false,
+    reopenBusy: false,
     unhealthyStreak: 0,
     apiKeyDraft: "",
     geminiKeyEditOpen: false,
@@ -627,7 +628,7 @@ describe("createUpdateHeaderController morphing action pill & honest popovers", 
     assert.equal(h.reloadCalls, 0);
     assert.match(
       h.ctrl.upgradePopover.textContent ?? "",
-      /Proxy updated to v0\.2\.0\. Close Antigravity and launch it from the "Antigravity \(Companion\)" Start Menu shortcut/,
+      /Proxy updated to v0\.2\.0\. Quit Antigravity \(File \u2192 Exit\) and reopen it from the "Antigravity \(Companion\)" Start Menu shortcut/,
     );
 
     // Unix upgraded (seen without initiating from this tab)

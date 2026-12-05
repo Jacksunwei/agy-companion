@@ -17,7 +17,9 @@ export type AllowedSidecarTool =
   | "disconnect_codex"
   | "get_update_status"
   | "check_update"
-  | "start_upgrade";
+  | "start_upgrade"
+  | "reopen_with_companion"
+  | "cancel_reopen_with_companion";
 
 const ALLOWED_SIDECAR_TOOLS: ReadonlySet<string> = new Set<AllowedSidecarTool>([
   "get_settings",
@@ -32,6 +34,8 @@ const ALLOWED_SIDECAR_TOOLS: ReadonlySet<string> = new Set<AllowedSidecarTool>([
   "get_update_status",
   "check_update",
   "start_upgrade",
+  "reopen_with_companion",
+  "cancel_reopen_with_companion",
 ]);
 
 const CONVERSATION_SCOPED_TOOLS: ReadonlySet<string> = new Set<AllowedSidecarTool>([
@@ -41,6 +45,8 @@ const CONVERSATION_SCOPED_TOOLS: ReadonlySet<string> = new Set<AllowedSidecarToo
   "cancel_codex_login",
   "complete_codex_login",
   "disconnect_codex",
+  "reopen_with_companion",
+  "cancel_reopen_with_companion",
 ]);
 
 const CONVERSATION_ID_RE = /^[0-9A-Za-z_-]{6,64}$/;

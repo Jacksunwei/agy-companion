@@ -812,6 +812,7 @@ export function createSettingsView(
       state.saving ||
       state.clearing ||
       state.updatingIntegration ||
+      state.reopenBusy ||
       state.codexBusy ||
       state.ollamaSaving ||
       state.ollamaClearing;

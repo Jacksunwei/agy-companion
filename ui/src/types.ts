@@ -282,6 +282,8 @@ export interface SettingsSnapshot {
   account_plan: AccountPlanStatus;
   proxy_rss_bytes: number | null;
   ls_telemetry_active: boolean;
+  /** Windows: a detached helper is waiting for Antigravity to quit, then relaunches it via Companion. */
+  reopen_pending: boolean;
   last_catalog_refresh_at_ms: number | null;
   update?: UpdateStatusSnapshot | null;
 }
@@ -432,6 +434,7 @@ export interface AppState {
   testing: boolean;
   clearing: boolean;
   updatingIntegration: boolean;
+  reopenBusy: boolean;
   unhealthyStreak: number;
 
   apiKeyDraft: string;
@@ -1474,6 +1477,7 @@ export function parseSettingsSnapshot(raw: unknown): SettingsSnapshot | null {
   const topRss = asOptionalNullableNumber(raw.proxy_rss_bytes);
   const proxyRssBytes = topRss !== null ? topRss : (stats?.proxy_rss_bytes ?? null);
   const lsTelemetryActive = asBoolean(raw.ls_telemetry_active) ?? false;
+  const reopenPending = asBoolean(raw.reopen_pending) ?? false;
   const lastCatalogRefreshAtMs = asOptionalNullableNumber(raw.last_catalog_refresh_at_ms);
   const update =
     raw.update !== undefined && raw.update !== null
@@ -1505,6 +1509,7 @@ export function parseSettingsSnapshot(raw: unknown): SettingsSnapshot | null {
     account_plan: accountPlan,
     proxy_rss_bytes: proxyRssBytes,
     ls_telemetry_active: lsTelemetryActive,
+    reopen_pending: reopenPending,
     last_catalog_refresh_at_ms: lastCatalogRefreshAtMs,
     update,
   };

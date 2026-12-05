@@ -102,6 +102,7 @@ async function main(): Promise<void> {
     testing: false,
     clearing: false,
     updatingIntegration: false,
+    reopenBusy: false,
     unhealthyStreak: 0,
 
     apiKeyDraft: "",
@@ -224,6 +225,7 @@ async function main(): Promise<void> {
       state.saving ||
       state.clearing ||
       state.updatingIntegration ||
+      state.reopenBusy ||
       state.codexBusy ||
       state.ollamaSaving ||
       state.ollamaClearing
@@ -588,6 +590,12 @@ async function main(): Promise<void> {
         onToast: showToast,
         onReloadPanel: () => {
           window.location.reload();
+        },
+        onReopenWithCompanion: () => {
+          void handleReopenWithCompanion("reopen_with_companion");
+        },
+        onCancelReopen: () => {
+          void handleReopenWithCompanion("cancel_reopen_with_companion");
         },
       },
       nowMs,
@@ -1838,6 +1846,29 @@ async function main(): Promise<void> {
       applySnapshot(outcome.data);
     } else {
       state.advFeedback = { tone: "err", text: outcome.error };
+      renderAll();
+    }
+  }
+
+  async function handleReopenWithCompanion(
+    tool: "reopen_with_companion" | "cancel_reopen_with_companion",
+  ): Promise<void> {
+    if (!state.connected || state.standalone || isWriteInFlight()) return;
+    state.snapshotEpoch += 1;
+    state.reopenBusy = true;
+    renderBanner();
+    settingsView.update(state);
+
+    const outcome = await callTool(tool, {}, parseSettingsSnapshot);
+    state.reopenBusy = false;
+
+    if (outcome.ok) {
+      recordSidecarSuccess();
+      state.snapshotEpoch += 1;
+      applySnapshot(outcome.data);
+    } else {
+      recordSidecarFailure(outcome);
+      showToast(outcome.error);
       renderAll();
     }
   }
