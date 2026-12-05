@@ -7,8 +7,8 @@ use bytes::Bytes;
 use companion_core::{
     AuthStore, CURATED_OLLAMA_MODELS, CoreError, DEFAULT_OLLAMA_MODEL,
     FALLBACK_OLLAMA_CONTEXT_WINDOW, FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS, OllamaConfig,
-    OllamaCredentials, OllamaThinkingSupport, find_curated_ollama_model, is_ollama_model,
-    is_placeholder_api_key, is_printable_ascii_with_space, validate_ollama_model,
+    OllamaCredentials, OllamaThinkingSupport, WakeDetector, find_curated_ollama_model,
+    is_ollama_model, is_placeholder_api_key, is_printable_ascii_with_space, validate_ollama_model,
     validate_upstream_url, validate_url_path,
 };
 use http::header::{self, HeaderValue};
@@ -23,8 +23,9 @@ use super::translate::{
 };
 use crate::gemini::url::is_loopback_url;
 use crate::http_client::{
-    attach_retry_info, classify_reqwest_error_kind, current_epoch_ms, duration_to_ms_u64,
-    parse_retry_after_ms, validate_retry_after_header,
+    OUTBOUND_MAX_CONNECT_TIMEOUT, OUTBOUND_POOL_IDLE_TIMEOUT, OUTBOUND_TCP_KEEPALIVE,
+    RotatingHttpClient, attach_retry_info, classify_reqwest_error_kind, current_epoch_ms,
+    duration_to_ms_u64, parse_retry_after_ms, validate_retry_after_header,
 };
 use crate::{
     BoxFuture, ByteStream, ForwardRequest, ForwardResponse, GeminiModelInfo, GeminiModelList,
@@ -32,7 +33,6 @@ use crate::{
 };
 
 const GEMINI_MODELS_PREFIX: &str = "/v1beta/models/";
-const MAX_CONNECT_TIMEOUT_SECS: u64 = 30;
 const LIST_MODELS_TIMEOUT_SECS: u64 = 10;
 const LIST_MODELS_BODY_LIMIT: usize = 4 * 1024 * 1024;
 const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
@@ -121,7 +121,7 @@ impl OllamaAuthSource {
 
 #[derive(Clone)]
 pub(super) struct OllamaClientCore {
-    pub(super) client: reqwest::Client,
+    pub(super) client: RotatingHttpClient,
     pub(super) base_url: Url,
     pub(super) normalized_base_url: String,
     pub(super) normalized_base_path: String,
@@ -134,6 +134,7 @@ impl OllamaClientCore {
         raw_base_url: &str,
         auth: OllamaAuthSource,
         timeout: Duration,
+        wake_detector: Arc<WakeDetector>,
     ) -> Result<Self, ProviderError> {
         if timeout.is_zero() {
             return Err(ProviderError::InvalidConfig(
@@ -144,19 +145,27 @@ impl OllamaClientCore {
         let (base_url, normalized_base_url, normalized_base_path) =
             normalize_ollama_base_url(raw_base_url)?;
 
-        let connect_timeout = timeout.min(Duration::from_secs(MAX_CONNECT_TIMEOUT_SECS));
-        let mut builder = reqwest::Client::builder()
-            .timeout(timeout)
-            .connect_timeout(connect_timeout)
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("agy-companion/", env!("CARGO_PKG_VERSION")));
+        let connect_timeout = timeout.min(OUTBOUND_MAX_CONNECT_TIMEOUT);
+        let is_loopback = is_loopback_url(&base_url);
 
-        // Bypass ambient HTTP_PROXY/HTTPS_PROXY strictly on loopback upstreams (S3).
-        if is_loopback_url(&base_url) {
-            builder = builder.no_proxy();
-        }
+        let client = RotatingHttpClient::new(wake_detector, move || {
+            let mut builder = reqwest::Client::builder()
+                .read_timeout(timeout)
+                .connect_timeout(connect_timeout)
+                .pool_idle_timeout(OUTBOUND_POOL_IDLE_TIMEOUT)
+                .tcp_keepalive(OUTBOUND_TCP_KEEPALIVE)
+                .http1_only()
+                .redirect(reqwest::redirect::Policy::none())
+                .user_agent(concat!("agy-companion/", env!("CARGO_PKG_VERSION")));
 
-        let client = builder.build().map_err(|err| {
+            // Bypass ambient HTTP_PROXY/HTTPS_PROXY strictly on loopback upstreams (S3).
+            if is_loopback {
+                builder = builder.no_proxy();
+            }
+
+            builder.build()
+        })
+        .map_err(|err| {
             ProviderError::InvalidConfig(format!(
                 "failed to initialize Ollama HTTP client: {}",
                 err.without_url()
@@ -202,7 +211,29 @@ impl OllamaProvider {
         config: &OllamaConfig,
         creds: Option<&OllamaCredentials>,
     ) -> Result<Self, ProviderError> {
-        Self::from_config_with_timeout(config, creds, Duration::from_secs(config.timeout_secs))
+        Self::from_config_with_wake_detector(config, creds, Arc::new(WakeDetector::new()))
+    }
+
+    /// Constructs a validated `OllamaProvider` sharing an injected [`WakeDetector`] for
+    /// post-wake HTTP pool rotation without constructing a throwaway client.
+    pub fn from_config_with_wake_detector(
+        config: &OllamaConfig,
+        creds: Option<&OllamaCredentials>,
+        wake_detector: Arc<WakeDetector>,
+    ) -> Result<Self, ProviderError> {
+        let auth = OllamaAuthSource::from_static_creds(creds)?;
+        let default_model = if is_ollama_model(&config.default_model) {
+            config.default_model.clone()
+        } else {
+            DEFAULT_OLLAMA_MODEL.to_string()
+        };
+        Self::build(
+            config.base_url.as_str(),
+            auth,
+            Duration::from_secs(config.timeout_secs),
+            default_model,
+            wake_detector,
+        )
     }
 
     pub fn from_config_with_timeout(
@@ -216,7 +247,13 @@ impl OllamaProvider {
         } else {
             DEFAULT_OLLAMA_MODEL.to_string()
         };
-        Self::build(config.base_url.as_str(), auth, timeout, default_model)
+        Self::build(
+            config.base_url.as_str(),
+            auth,
+            timeout,
+            default_model,
+            Arc::new(WakeDetector::new()),
+        )
     }
 
     pub fn from_config_and_auth_store(
@@ -245,6 +282,7 @@ impl OllamaProvider {
             OllamaAuthSource::Store(auth_store),
             timeout,
             default_model,
+            Arc::new(WakeDetector::new()),
         )
     }
 
@@ -267,6 +305,7 @@ impl OllamaProvider {
             auth,
             timeout,
             DEFAULT_OLLAMA_MODEL.to_string(),
+            Arc::new(WakeDetector::new()),
         )
     }
 
@@ -275,8 +314,9 @@ impl OllamaProvider {
         auth: OllamaAuthSource,
         timeout: Duration,
         default_model: String,
+        wake_detector: Arc<WakeDetector>,
     ) -> Result<Self, ProviderError> {
-        let core = OllamaClientCore::build(raw_base_url, auth, timeout)?;
+        let core = OllamaClientCore::build(raw_base_url, auth, timeout, wake_detector)?;
         let chat_url = build_ollama_endpoint_url(
             &core.base_url,
             &core.normalized_base_url,
@@ -367,6 +407,7 @@ impl ProviderAdapter for OllamaProvider {
             let response = self
                 .core
                 .client
+                .client()
                 .post(self.chat_url.clone())
                 .header(header::AUTHORIZATION, auth_header)
                 .header(header::CONTENT_TYPE, "application/json")
@@ -382,7 +423,7 @@ impl ProviderAdapter for OllamaProvider {
                         error_kind = classify_reqwest_error_kind(&sanitized),
                         elapsed_ms = duration_to_ms_u64(started_at.elapsed()),
                         retried = false,
-                        wake_epoch = 0_u64,
+                        wake_epoch = self.core.client.wake_epoch(),
                         error = %sanitized,
                         "upstream provider request failed"
                     );
@@ -483,6 +524,7 @@ impl ProviderAdapter for OllamaProvider {
             let mut req = self
                 .core
                 .client
+                .client()
                 .get(self.tags_url.clone())
                 .timeout(timeout)
                 .header(header::ACCEPT, "application/json");

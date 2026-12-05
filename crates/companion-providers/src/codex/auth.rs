@@ -16,7 +16,7 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use chrono::{SecondsFormat, Utc};
 use companion_core::{
     AUTH_SCHEMA_VERSION, AuthStore, CodexAuthMode, CodexCredentials, CodexRefreshLock,
-    CodexSignInBinding, SecretString, validate_upstream_url,
+    CodexSignInBinding, SecretString, WakeDetector, validate_upstream_url,
 };
 use ring::digest;
 use serde::Deserialize;
@@ -27,7 +27,11 @@ use tracing::{debug, warn};
 use url::{Origin, Url, form_urlencoded};
 
 use crate::gemini::url::is_loopback_url;
-use crate::http_client::{classify_reqwest_error_kind, duration_to_ms_u64};
+use crate::http_client::{
+    CODEX_H2_KEEPALIVE_INTERVAL, CODEX_H2_KEEPALIVE_TIMEOUT, OUTBOUND_MAX_CONNECT_TIMEOUT,
+    OUTBOUND_POOL_IDLE_TIMEOUT, OUTBOUND_TCP_KEEPALIVE, RotatingHttpClient,
+    classify_reqwest_error_kind, duration_to_ms_u64,
+};
 use crate::{BoxFuture, ProviderError};
 
 pub const DEFAULT_CODEX_OAUTH_ISSUER: &str = "https://auth.openai.com";
@@ -44,7 +48,6 @@ const MAX_OAUTH_RESPONSE_BYTES: usize = 128 * 1024;
 const MAX_OAUTH_ERROR_BODY_BYTES: usize = 16 * 1024;
 const MAX_JWT_PAYLOAD_BYTES: usize = 64 * 1024;
 const MAX_MANUAL_CALLBACK_INPUT_BYTES: usize = 8 * 1024;
-const MAX_CONNECT_TIMEOUT_SECS: u64 = 30;
 const MAX_ACCOUNT_ID_LEN: usize = 128;
 const MAX_PLAN_TYPE_LEN: usize = 32;
 const MAX_EMAIL_LEN: usize = 254;
@@ -80,6 +83,7 @@ pub struct CodexAuthOptions {
     pub login_ttl: Duration,
     pub refresh_margin: Duration,
     pub request_timeout: Duration,
+    pub wake_detector: Option<Arc<WakeDetector>>,
 }
 
 impl Default for CodexAuthOptions {
@@ -90,6 +94,7 @@ impl Default for CodexAuthOptions {
             login_ttl: DEFAULT_CODEX_LOGIN_TTL,
             refresh_margin: DEFAULT_CODEX_REFRESH_MARGIN,
             request_timeout: DEFAULT_CODEX_OAUTH_TIMEOUT,
+            wake_detector: None,
         }
     }
 }
@@ -119,7 +124,7 @@ struct CodexAuthInner {
     options: CodexAuthOptions,
     authorize_endpoint: String,
     token_url: Url,
-    client: reqwest::Client,
+    client: RotatingHttpClient,
     refresh_mutex: Arc<Mutex<()>>,
     login_op_mutex: Arc<Mutex<()>>,
     pending: Mutex<Option<PendingLogin>>,
@@ -172,23 +177,36 @@ impl CodexAuthManager {
         let (issuer_url, authorize_endpoint, token_url) =
             normalize_and_build_issuer_endpoints(&options.oauth_issuer)?;
 
-        let connect_timeout = options
-            .request_timeout
-            .min(Duration::from_secs(MAX_CONNECT_TIMEOUT_SECS));
+        let request_timeout = options.request_timeout;
+        let connect_timeout = request_timeout.min(OUTBOUND_MAX_CONNECT_TIMEOUT);
+        let is_loopback = is_loopback_url(&issuer_url);
+        let wake_detector = options
+            .wake_detector
+            .clone()
+            .unwrap_or_else(|| Arc::new(WakeDetector::new()));
 
-        let mut builder = reqwest::Client::builder()
-            .timeout(options.request_timeout)
-            .connect_timeout(connect_timeout)
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("agy-companion/", env!("CARGO_PKG_VERSION")));
+        let client = RotatingHttpClient::new(wake_detector, move || {
+            let mut builder = reqwest::Client::builder()
+                .timeout(request_timeout)
+                .read_timeout(request_timeout)
+                .connect_timeout(connect_timeout)
+                .pool_idle_timeout(OUTBOUND_POOL_IDLE_TIMEOUT)
+                .tcp_keepalive(OUTBOUND_TCP_KEEPALIVE)
+                .http2_keep_alive_interval(CODEX_H2_KEEPALIVE_INTERVAL)
+                .http2_keep_alive_timeout(CODEX_H2_KEEPALIVE_TIMEOUT)
+                .http2_keep_alive_while_idle(true)
+                .redirect(reqwest::redirect::Policy::none())
+                .user_agent(concat!("agy-companion/", env!("CARGO_PKG_VERSION")));
 
-        // Bypass ambient HTTP_PROXY/HTTPS_PROXY strictly for loopback test issuers so
-        // hostile proxy envs never hijack local tests while remote HTTPS honors proxies.
-        if is_loopback_url(&issuer_url) {
-            builder = builder.no_proxy();
-        }
+            // Bypass ambient HTTP_PROXY/HTTPS_PROXY strictly for loopback test issuers so
+            // hostile proxy envs never hijack local tests while remote HTTPS honors proxies.
+            if is_loopback {
+                builder = builder.no_proxy();
+            }
 
-        let client = builder.build().map_err(|err| {
+            builder.build()
+        })
+        .map_err(|err| {
             ProviderError::InvalidConfig(format!(
                 "failed to initialize OAuth HTTP client: {}",
                 err.without_url()
@@ -676,6 +694,7 @@ impl CodexAuthManager {
         let resp = self
             .inner
             .client
+            .client()
             .post(self.inner.token_url.clone())
             .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(form_body)
@@ -719,6 +738,7 @@ impl CodexAuthManager {
         let resp = self
             .inner
             .client
+            .client()
             .post(self.inner.token_url.clone())
             .header(CONTENT_TYPE, "application/x-www-form-urlencoded")
             .body(form_body)
@@ -732,7 +752,7 @@ impl CodexAuthManager {
                     error_kind = classify_reqwest_error_kind(&sanitized),
                     elapsed_ms = duration_to_ms_u64(started_at.elapsed()),
                     retried = false,
-                    wake_epoch = 0_u64,
+                    wake_epoch = self.inner.client.wake_epoch(),
                     error = %sanitized,
                     "OpenAI OAuth token refresh request failed"
                 );
@@ -763,7 +783,7 @@ impl CodexAuthManager {
                 error_kind = "status",
                 elapsed_ms = duration_to_ms_u64(started_at.elapsed()),
                 retried = false,
-                wake_epoch = 0_u64,
+                wake_epoch = self.inner.client.wake_epoch(),
                 upstream_status = status.as_u16(),
                 "OpenAI OAuth token refresh returned transient non-2xx status"
             );
@@ -780,7 +800,7 @@ impl CodexAuthManager {
                 error_kind = "status",
                 elapsed_ms = duration_to_ms_u64(started_at.elapsed()),
                 retried = false,
-                wake_epoch = 0_u64,
+                wake_epoch = self.inner.client.wake_epoch(),
                 upstream_status = status.as_u16(),
                 "OpenAI OAuth token refresh returned transient non-2xx status"
             );
@@ -803,7 +823,7 @@ impl CodexAuthManager {
                     error_kind = "transport",
                     elapsed_ms = duration_to_ms_u64(started_at.elapsed()),
                     retried = false,
-                    wake_epoch = 0_u64,
+                    wake_epoch = self.inner.client.wake_epoch(),
                     error = %msg,
                     "OpenAI OAuth token refresh response body read failed"
                 );
@@ -2485,6 +2505,7 @@ mod tests {
             login_ttl: Duration::from_secs(30),
             refresh_margin: Duration::from_secs(300),
             request_timeout: Duration::from_secs(5),
+            wake_detector: None,
         };
         let mgr1 = CodexAuthManager::with_options(store1.clone(), opts.clone()).unwrap();
         let mgr2 = CodexAuthManager::with_options(store2.clone(), opts).unwrap();
@@ -2989,6 +3010,7 @@ mod tests {
                 login_ttl: Duration::from_secs(30),
                 refresh_margin: Duration::from_secs(300),
                 request_timeout: Duration::from_secs(10),
+                wake_detector: None,
             },
         )
         .expect("manager");

@@ -11,8 +11,8 @@ use bytes::Bytes;
 use companion_core::{
     CURATED_CODEX_MODELS, CodexConfig, CodexCredentials, CodexRateLimitObservation,
     CodexRateLimitWindow, CodexRateLimitsSnapshot, CodexSignInBinding, CoreError,
-    DEFAULT_CODEX_BASE_URL, DEFAULT_CODEX_MODEL, is_codex_model, validate_upstream_url,
-    validate_url_path,
+    DEFAULT_CODEX_BASE_URL, DEFAULT_CODEX_MODEL, WakeDetector, is_codex_model,
+    validate_upstream_url, validate_url_path,
 };
 use futures_util::{Stream, StreamExt};
 use http::HeaderMap;
@@ -29,8 +29,10 @@ use crate::codex::translate::{
 };
 use crate::gemini::url::is_loopback_url;
 use crate::http_client::{
-    attach_retry_info, classify_reqwest_error_kind, current_epoch_ms, duration_to_ms_u64,
-    parse_retry_after_ms, validate_retry_after_header,
+    CODEX_H2_KEEPALIVE_INTERVAL, CODEX_H2_KEEPALIVE_TIMEOUT, OUTBOUND_MAX_CONNECT_TIMEOUT,
+    OUTBOUND_POOL_IDLE_TIMEOUT, OUTBOUND_TCP_KEEPALIVE, RotatingHttpClient, attach_retry_info,
+    classify_reqwest_error_kind, current_epoch_ms, duration_to_ms_u64, parse_retry_after_ms,
+    validate_retry_after_header,
 };
 use crate::{
     BoxFuture, ByteStream, ForwardRequest, ForwardResponse, GeminiModelInfo, GeminiModelList,
@@ -51,7 +53,6 @@ const ORIGINATOR_HEADER: HeaderName = HeaderName::from_static("originator");
 const VERSION_HEADER: HeaderName = HeaderName::from_static("version");
 const SESSION_ID_HEADER: HeaderName = HeaderName::from_static("session_id");
 
-const MAX_CONNECT_TIMEOUT_SECS: u64 = 30;
 const HEALTH_CHECK_TIMEOUT_SECS: u64 = 15;
 const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
 const CODEX_SESSION_EXPIRED_MSG: &str = "OpenAI Codex session expired — sign in again";
@@ -99,7 +100,7 @@ impl CodexQuotaPublisher {
 /// Direct 1-hop OpenAI Codex Responses API adapter implementing [`ProviderAdapter`].
 #[derive(Clone)]
 pub struct CodexProvider {
-    client: reqwest::Client,
+    client: RotatingHttpClient,
     responses_url: Url,
     normalized_base_url: String,
     auth: Arc<dyn CodexAuth>,
@@ -132,7 +133,26 @@ impl CodexProvider {
         config: &CodexConfig,
         auth: Arc<dyn CodexAuth>,
     ) -> Result<Self, ProviderError> {
-        Self::from_config_with_timeout(config, auth, Duration::from_secs(config.timeout_secs))
+        Self::from_config_with_wake_detector(config, auth, Arc::new(WakeDetector::new()))
+    }
+
+    /// Constructs a validated `CodexProvider` sharing an injected [`WakeDetector`] for
+    /// post-wake HTTP pool rotation without constructing a throwaway client.
+    pub fn from_config_with_wake_detector(
+        config: &CodexConfig,
+        auth: Arc<dyn CodexAuth>,
+        wake_detector: Arc<WakeDetector>,
+    ) -> Result<Self, ProviderError> {
+        let mut provider = Self::new_with_timeout_and_wake_detector(
+            config.base_url.as_str(),
+            auth,
+            Duration::from_secs(config.timeout_secs),
+            wake_detector,
+        )?;
+        if is_codex_model(&config.default_model) {
+            provider.default_model = config.default_model.clone();
+        }
+        Ok(provider)
     }
 
     /// Constructs a validated `CodexProvider` from [`CodexConfig`] using an explicit timeout.
@@ -163,6 +183,21 @@ impl CodexProvider {
         auth: Arc<dyn CodexAuth>,
         timeout: Duration,
     ) -> Result<Self, ProviderError> {
+        Self::new_with_timeout_and_wake_detector(
+            base_url,
+            auth,
+            timeout,
+            Arc::new(WakeDetector::new()),
+        )
+    }
+
+    /// Constructs a validated `CodexProvider` from explicit parameters and a shared [`WakeDetector`].
+    pub fn new_with_timeout_and_wake_detector(
+        base_url: impl Into<String>,
+        auth: Arc<dyn CodexAuth>,
+        timeout: Duration,
+        wake_detector: Arc<WakeDetector>,
+    ) -> Result<Self, ProviderError> {
         if timeout.is_zero() {
             return Err(ProviderError::InvalidConfig(
                 "timeout must be greater than 0".to_string(),
@@ -173,20 +208,29 @@ impl CodexProvider {
         let default_backend = Self::uses_default_backend(&base_url);
         let (base_url, normalized_base_url, responses_url) = normalize_codex_base_url(&base_url)?;
 
-        let connect_timeout = timeout.min(Duration::from_secs(MAX_CONNECT_TIMEOUT_SECS));
+        let connect_timeout = timeout.min(OUTBOUND_MAX_CONNECT_TIMEOUT);
+        let is_loopback = is_loopback_url(&base_url);
 
-        let mut builder = reqwest::Client::builder()
-            .timeout(timeout)
-            .connect_timeout(connect_timeout)
-            .redirect(reqwest::redirect::Policy::none())
-            .user_agent(concat!("agy-companion/", env!("CARGO_PKG_VERSION")));
+        let client = RotatingHttpClient::new(wake_detector, move || {
+            let mut builder = reqwest::Client::builder()
+                .read_timeout(timeout)
+                .connect_timeout(connect_timeout)
+                .pool_idle_timeout(OUTBOUND_POOL_IDLE_TIMEOUT)
+                .tcp_keepalive(OUTBOUND_TCP_KEEPALIVE)
+                .http2_keep_alive_interval(CODEX_H2_KEEPALIVE_INTERVAL)
+                .http2_keep_alive_timeout(CODEX_H2_KEEPALIVE_TIMEOUT)
+                .http2_keep_alive_while_idle(true)
+                .redirect(reqwest::redirect::Policy::none())
+                .user_agent(concat!("agy-companion/", env!("CARGO_PKG_VERSION")));
 
-        // Bypass ambient HTTP_PROXY/HTTPS_PROXY strictly on loopback upstreams (S3).
-        if is_loopback_url(&base_url) {
-            builder = builder.no_proxy();
-        }
+            // Bypass ambient HTTP_PROXY/HTTPS_PROXY strictly on loopback upstreams (S3).
+            if is_loopback {
+                builder = builder.no_proxy();
+            }
 
-        let client = builder.build().map_err(|err| {
+            builder.build()
+        })
+        .map_err(|err| {
             ProviderError::InvalidConfig(format!(
                 "failed to initialize Codex HTTP client: {}",
                 err.without_url()
@@ -250,6 +294,7 @@ impl CodexProvider {
 
         let mut req = self
             .client
+            .client()
             .post(self.responses_url.clone())
             .header(header::AUTHORIZATION, auth_header)
             .header(CHATGPT_ACCOUNT_ID_HEADER, account_header)
@@ -305,7 +350,7 @@ impl CodexProvider {
                     error_kind = classify_reqwest_error_kind(&sanitized),
                     elapsed_ms = duration_to_ms_u64(started_at.elapsed()),
                     retried = false,
-                    wake_epoch = 0_u64,
+                    wake_epoch = self.client.wake_epoch(),
                     error = %sanitized,
                     "upstream provider request failed"
                 );

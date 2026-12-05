@@ -22,12 +22,12 @@ use companion_core::{
     ApiKey, AuthStore, CloudCodeUpstream, Config, CoreError, DEFAULT_CLOUDCODE_UPSTREAM_URL,
     DEFAULT_CODEX_BASE_URL, DEFAULT_CODEX_MODEL, DEFAULT_GEMINI_MODEL, DEFAULT_OLLAMA_BASE_URL,
     DEFAULT_OLLAMA_MODEL, DEFAULT_TIMEOUT_SECS, FileAuthStore, FsError, MemoryAuthStore,
-    OllamaCredentials, UpstreamModelCatalog, UsageSink, default_enabled_gemini_models,
-    is_placeholder_api_key,
+    OllamaCredentials, UpstreamModelCatalog, UsageSink, WakeDetector,
+    default_enabled_gemini_models, is_placeholder_api_key,
 };
 use companion_providers::{
-    CodexAuth, CodexAuthManager, CodexProvider, CodexQuotaPublisher, GeminiProvider,
-    OllamaProvider, ProviderAdapter, ProviderError,
+    CodexAuth, CodexAuthManager, CodexAuthOptions, CodexProvider, CodexQuotaPublisher,
+    GeminiProvider, OllamaProvider, ProviderAdapter, ProviderError,
 };
 use thiserror::Error;
 use tokio::net::TcpListener;
@@ -107,6 +107,7 @@ pub struct ProxyStateOptions {
     pub role: Option<String>,
     pub upstream_catalog: Option<Arc<UpstreamModelCatalog>>,
     pub codex_quota_publisher: Option<CodexQuotaPublisher>,
+    pub wake_detector: Option<Arc<WakeDetector>>,
     #[cfg(debug_assertions)]
     pub health_version_override: Option<String>,
 }
@@ -121,7 +122,8 @@ impl fmt::Debug for ProxyStateOptions {
             )
             .field("env_fallback", &self.env_fallback)
             .field("role", &self.role)
-            .field("has_upstream_catalog", &self.upstream_catalog.is_some());
+            .field("has_upstream_catalog", &self.upstream_catalog.is_some())
+            .field("has_wake_detector", &self.wake_detector.is_some());
         #[cfg(debug_assertions)]
         s.field("health_version_override", &self.health_version_override);
         s.finish()
@@ -137,6 +139,7 @@ impl Default for ProxyStateOptions {
             role: None,
             upstream_catalog: None,
             codex_quota_publisher: None,
+            wake_detector: None,
             #[cfg(debug_assertions)]
             health_version_override: None,
         }
@@ -149,6 +152,7 @@ struct ProxyStateInner {
     usage_sink: Arc<dyn UsageSink>,
     upstream_catalog: Arc<UpstreamModelCatalog>,
     activity: Arc<ActivityTracker>,
+    wake_detector: Arc<WakeDetector>,
     rss: rss::RssSampler,
     role: Option<String>,
     #[cfg(debug_assertions)]
@@ -166,9 +170,11 @@ impl ProxyState {
         usage_sink: Arc<dyn UsageSink>,
         has_configured_api_key: bool,
     ) -> Result<Self, ProxyError> {
-        let cloudcode = Arc::new(CloudCodeClient::new(
+        let wake_detector = Arc::new(WakeDetector::new());
+        let cloudcode = Arc::new(CloudCodeClient::new_with_wake_detector(
             DEFAULT_CLOUDCODE_UPSTREAM_URL,
             DEFAULT_TIMEOUT_SECS,
+            wake_detector,
         )?);
         Ok(Self::with_cloudcode(
             provider,
@@ -184,6 +190,7 @@ impl ProxyState {
         usage_sink: Arc<dyn UsageSink>,
         has_configured_api_key: bool,
     ) -> Self {
+        let wake_detector = Arc::clone(cloudcode.wake_detector());
         Self {
             inner: Arc::new(ProxyStateInner {
                 source: ProviderSource::Static(Box::new(ActiveProvider {
@@ -211,6 +218,7 @@ impl ProxyState {
                 usage_sink,
                 upstream_catalog: Arc::new(UpstreamModelCatalog::new()),
                 activity: Arc::new(ActivityTracker::new()),
+                wake_detector,
                 rss: rss::RssSampler::new(),
                 role: None,
                 #[cfg(debug_assertions)]
@@ -247,6 +255,9 @@ impl ProxyState {
         codex_auth_override: Option<Arc<dyn CodexAuth>>,
     ) -> Result<Self, ProxyError> {
         config.validate()?;
+        let wake_detector = options
+            .wake_detector
+            .unwrap_or_else(|| Arc::new(WakeDetector::new()));
         let auth_store: Arc<dyn AuthStore> = match options.auth_store {
             Some(store) => store,
             None => match options.config_path.as_deref() {
@@ -256,7 +267,13 @@ impl ProxyState {
         };
         let codex_auth: Arc<dyn CodexAuth> = match codex_auth_override {
             Some(auth) => auth,
-            None => Arc::new(CodexAuthManager::new(Arc::clone(&auth_store))?),
+            None => Arc::new(CodexAuthManager::with_options(
+                Arc::clone(&auth_store),
+                CodexAuthOptions {
+                    wake_detector: Some(Arc::clone(&wake_detector)),
+                    ..CodexAuthOptions::default()
+                },
+            )?),
         };
         let initial_gemini_creds = auth_store.load_gemini()?;
         let initial_codex_creds = auth_store.load_codex()?;
@@ -270,6 +287,7 @@ impl ProxyState {
             true,
             options.env_fallback,
             options.codex_quota_publisher.as_ref(),
+            &wake_detector,
             None,
         )?;
 
@@ -285,6 +303,7 @@ impl ProxyState {
                 active,
                 options.env_fallback,
                 options.codex_quota_publisher,
+                Arc::clone(&wake_detector),
             )?)),
             None => ProviderSource::Static(Box::new(active)),
         };
@@ -298,6 +317,7 @@ impl ProxyState {
                     .upstream_catalog
                     .unwrap_or_else(|| Arc::new(UpstreamModelCatalog::new())),
                 activity: Arc::new(ActivityTracker::new()),
+                wake_detector,
                 rss: rss::RssSampler::new(),
                 role: options.role,
                 #[cfg(debug_assertions)]
@@ -324,6 +344,10 @@ impl ProxyState {
 
     pub fn idle_duration(&self) -> Duration {
         self.inner.activity.idle_duration()
+    }
+
+    pub fn wake_epoch(&self) -> u64 {
+        self.inner.wake_detector.epoch()
     }
 
     pub(crate) fn role(&self) -> Option<&str> {
@@ -368,10 +392,15 @@ pub(crate) fn build_active_provider(
     ollama_auth_changed: bool,
     env_fallback: bool,
     codex_quota_publisher: Option<&CodexQuotaPublisher>,
+    wake_detector: &Arc<WakeDetector>,
     previous_active: Option<&ActiveProvider>,
 ) -> Result<ActiveProvider, ProxyError> {
-    let provider = GeminiProvider::from_config(&config.providers.gemini, gemini_api_key)?
-        .with_env_fallback(env_fallback);
+    let provider = GeminiProvider::from_config_with_wake_detector(
+        &config.providers.gemini,
+        gemini_api_key,
+        Arc::clone(wake_detector),
+    )?
+    .with_env_fallback(env_fallback);
     let codex_provider: Arc<dyn ProviderAdapter> = match previous_active {
         Some(prev)
             if prev.codex_base_url == config.providers.codex.base_url
@@ -382,8 +411,11 @@ pub(crate) fn build_active_provider(
             Arc::clone(existing)
         }
         _ => {
-            let provider =
-                CodexProvider::from_config(&config.providers.codex, Arc::clone(codex_auth))?;
+            let provider = CodexProvider::from_config_with_wake_detector(
+                &config.providers.codex,
+                Arc::clone(codex_auth),
+                Arc::clone(wake_detector),
+            )?;
             let provider = match codex_quota_publisher {
                 Some(publisher) => provider.with_quota_publisher(publisher.clone()),
                 None => provider,
@@ -405,9 +437,10 @@ pub(crate) fn build_active_provider(
         {
             Some(Arc::clone(existing))
         }
-        _ => Some(Arc::new(OllamaProvider::from_config(
+        _ => Some(Arc::new(OllamaProvider::from_config_with_wake_detector(
             &config.providers.ollama,
             ollama_creds,
+            Arc::clone(wake_detector),
         )?)),
     };
     let cloudcode = match previous_active {
@@ -417,9 +450,10 @@ pub(crate) fn build_active_provider(
         {
             Arc::clone(&prev.cloudcode)
         }
-        _ => Arc::new(CloudCodeClient::new(
+        _ => Arc::new(CloudCodeClient::new_with_wake_detector(
             config.cloudcode.upstream.as_str(),
             config.providers.gemini.timeout_secs,
+            Arc::clone(wake_detector),
         )?),
     };
     let has_configured_api_key = provider.api_key_hint().is_some();

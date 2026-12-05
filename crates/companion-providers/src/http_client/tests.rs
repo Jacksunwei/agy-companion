@@ -1,11 +1,14 @@
 use std::error::Error as StdError;
 use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Barrier};
 use std::time::Duration;
 
 use axum::Router;
 use axum::http::StatusCode;
 use axum::routing::get;
+use companion_core::{Clock, FakeClock, WakeDetector};
 use serde_json::json;
 use tokio::net::TcpListener;
 
@@ -247,4 +250,62 @@ async fn classify_reqwest_error_kind_classifies_real_connect_timeout_and_status_
     assert_eq!(classify_reqwest_error_kind(&status_err), "status");
 
     server.abort();
+}
+
+#[test]
+fn rotating_http_client_fast_path_reuses_and_cas_rebuilds_exactly_once_per_wake_epoch() {
+    let clock = Arc::new(FakeClock::new(1_700_000_000_000));
+    let detector = Arc::new(WakeDetector::with_clock(
+        Arc::clone(&clock) as Arc<dyn Clock>
+    ));
+    let build_count = Arc::new(AtomicUsize::new(0));
+    let build_count_clone = Arc::clone(&build_count);
+
+    let rotating = RotatingHttpClient::new(Arc::clone(&detector), move || {
+        build_count_clone.fetch_add(1, Ordering::SeqCst);
+        reqwest::Client::builder().no_proxy().build()
+    })
+    .expect("init rotating client");
+
+    assert_eq!(build_count.load(Ordering::SeqCst), 1);
+    assert_eq!(rotating.wake_epoch(), 0);
+
+    // Fast-path calls with normal awake ticks must reuse the initial client without rebuilding.
+    for _ in 0..8 {
+        clock.advance_awake(Duration::from_secs(5));
+        let _ = rotating.client();
+    }
+    assert_eq!(build_count.load(Ordering::SeqCst), 1);
+    assert_eq!(rotating.wake_epoch(), 0);
+
+    // Trigger a Unix sleep wake (> 3s drift) and hammer client() concurrently from N threads.
+    clock.sleep_unix(Duration::from_secs(10));
+    const THREADS: usize = 8;
+    let barrier = Arc::new(Barrier::new(THREADS));
+    let mut handles = Vec::with_capacity(THREADS);
+    for _ in 0..THREADS {
+        let rotating = rotating.clone();
+        let barrier = Arc::clone(&barrier);
+        handles.push(std::thread::spawn(move || {
+            barrier.wait();
+            let _ = rotating.client();
+        }));
+    }
+    for handle in handles {
+        handle.join().expect("worker join");
+    }
+
+    // CAS double-check guarantees exactly ONE rebuild for wake epoch 1 across all N threads.
+    assert_eq!(rotating.wake_epoch(), 1);
+    assert_eq!(build_count.load(Ordering::SeqCst), 2);
+
+    // Subsequent calls in epoch 1 stay on the fast path.
+    let _ = rotating.client();
+    assert_eq!(build_count.load(Ordering::SeqCst), 2);
+
+    // Second wake epoch triggers exactly one more rebuild.
+    clock.sleep_windows_s0ix(Duration::from_secs(200));
+    let _ = rotating.client();
+    assert_eq!(rotating.wake_epoch(), 2);
+    assert_eq!(build_count.load(Ordering::SeqCst), 3);
 }

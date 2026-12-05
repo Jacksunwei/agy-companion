@@ -4418,3 +4418,135 @@ fn merge_available_models_all_providers_injects_icons_preserves_builtins_and_bou
         full_bytes.len()
     );
 }
+
+#[tokio::test]
+async fn wake_rotation_advances_epoch_while_preserving_routing_cache() {
+    use companion_core::{Clock, FakeClock, WakeDetector};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let daily_hits = Arc::new(AtomicUsize::new(0));
+    let prod_hits = Arc::new(AtomicUsize::new(0));
+    let daily_hits_srv = Arc::clone(&daily_hits);
+    let prod_hits_srv = Arc::clone(&prod_hits);
+
+    let daily_router = axum::Router::new().fallback(move || {
+        let hits = Arc::clone(&daily_hits_srv);
+        async move {
+            hits.fetch_add(1, Ordering::SeqCst);
+            (StatusCode::FORBIDDEN, "forbidden on daily")
+        }
+    });
+    let prod_router = axum::Router::new()
+        .route(
+            "/v1internal:fetchAvailableModels",
+            axum::routing::post({
+                let hits = Arc::clone(&prod_hits_srv);
+                move || {
+                    let hits = Arc::clone(&hits);
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        (
+                            StatusCode::OK,
+                            [(header::CONTENT_TYPE, "application/json")],
+                            r#"{"models":{"gemini-4-hydrogen":{"model":"MODEL_PLACEHOLDER_M334"}}}"#,
+                        )
+                    }
+                }
+            }),
+        )
+        .route(
+            "/v1internal:streamGenerateContent",
+            axum::routing::post({
+                let hits = Arc::clone(&prod_hits_srv);
+                move || {
+                    let hits = Arc::clone(&hits);
+                    async move {
+                        hits.fetch_add(1, Ordering::SeqCst);
+                        (
+                            StatusCode::OK,
+                            [(header::CONTENT_TYPE, "application/json")],
+                            r#"{"candidates":[]}"#,
+                        )
+                    }
+                }
+            }),
+        );
+
+    let daily_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let daily_url = format!("http://{}", daily_listener.local_addr().unwrap());
+    let daily_task = tokio::spawn(async move {
+        let _ = axum::serve(daily_listener, daily_router).await;
+    });
+
+    let prod_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let prod_url = format!("http://{}", prod_listener.local_addr().unwrap());
+    let prod_task = tokio::spawn(async move {
+        let _ = axum::serve(prod_listener, prod_router).await;
+    });
+
+    let clock = Arc::new(FakeClock::new(1_700_000_000_000));
+    let wake_detector = Arc::new(WakeDetector::with_clock(
+        Arc::clone(&clock) as Arc<dyn Clock>
+    ));
+    let client = CloudCodeClient::new_auto_with_urls_and_wake_detector(
+        &daily_url,
+        &prod_url,
+        10,
+        Arc::clone(&wake_detector),
+    )
+    .expect("build auto CloudCodeClient with wake detector");
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::AUTHORIZATION,
+        HeaderValue::from_static("Bearer fake-cloudcode-account-token"),
+    );
+
+    // 1. Cold request probes daily (403), falls back to prod (200), and caches prod route.
+    let meta = client
+        .forward_fetch_available_models(
+            "/v1internal:fetchAvailableModels",
+            &headers,
+            Bytes::from_static(b"{}"),
+        )
+        .await
+        .expect("fetchAvailableModels succeeds via prod fallback");
+    assert_eq!(meta.status, StatusCode::OK);
+    assert_eq!(wake_detector.epoch(), 0);
+    assert_eq!(daily_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(prod_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        client.resolved_upstream_url().as_deref(),
+        Some(prod_url.as_str())
+    );
+
+    // 2. Simulate system sleep (> 3s wall-clock drift over paused monotonic clock).
+    clock.sleep_unix(std::time::Duration::from_secs(10));
+
+    // 3. Subsequent streaming request rotates the HTTP client pool (epoch 0 -> 1)
+    //    while preserving CloudCodeRoutingCache (goes straight to prod, 0 extra daily hits).
+    let raw = client
+        .forward_raw(
+            Method::POST,
+            "/v1internal:streamGenerateContent",
+            &headers,
+            Bytes::from_static(b"{}"),
+        )
+        .await
+        .expect("post-wake forward_raw succeeds on cached prod route");
+    assert_eq!(raw.status, StatusCode::OK);
+    assert_eq!(wake_detector.epoch(), 1);
+    assert_eq!(
+        daily_hits.load(Ordering::SeqCst),
+        1,
+        "routing cache must survive wake rotation without re-probing daily"
+    );
+    assert_eq!(prod_hits.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        client.resolved_upstream_url().as_deref(),
+        Some(prod_url.as_str())
+    );
+
+    daily_task.abort();
+    prod_task.abort();
+}

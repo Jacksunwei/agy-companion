@@ -110,7 +110,7 @@ pub(super) async fn fetch_available_models_handler(
                 error_kind = "response_too_large",
                 elapsed_ms,
                 retried = false,
-                wake_epoch = 0u64,
+                wake_epoch = state.wake_epoch(),
                 "upstream cloudcode response exceeded maximum allowed size"
             );
             return json_error_response(
@@ -313,7 +313,7 @@ pub(super) async fn cloudcode_or_not_found_handler(
                 error_kind = "response_too_large",
                 elapsed_ms,
                 retried = false,
-                wake_epoch = 0u64,
+                wake_epoch = state.wake_epoch(),
                 "upstream cloudcode response exceeded maximum allowed size"
             );
             return json_error_response(
