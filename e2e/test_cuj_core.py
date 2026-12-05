@@ -322,6 +322,7 @@ class TestCujGeminiProxy(E2ETestCase):
             self.assertEqual(r.status, expected_status, r.text)
             self.assertNotIn(api_key, r.text)
 
+        rst_requests_before = len(mock.requests)
         r_rst = http_raw_request(
             "127.0.0.1",
             proxy.port,
@@ -336,6 +337,14 @@ class TestCujGeminiProxy(E2ETestCase):
         self.assertEqual(rst_err.get("code"), 503, r_rst.text)
         self.assertEqual(rst_err.get("status"), "UNAVAILABLE", r_rst.text)
         self.assertTrue(isinstance(rst_err.get("message"), str) and rst_err["message"], r_rst.text)
+        # Post-connect TCP RST must NOT trigger a duplicate-billing retry POST.
+        rst_delta = mock.requests[rst_requests_before:]
+        self.assertEqual(
+            len(rst_delta),
+            1,
+            f"Expected exactly 1 upstream POST on post-connect TCP RST, got {len(rst_delta)}",
+        )
+        self.assertEqual(rst_delta[0].method, "POST")
 
         # Immediate recovery to 200.
         r_ok = http_raw_request(

@@ -1,6 +1,6 @@
 use std::fmt;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use ::url::Url;
 use companion_core::{ApiKey, GeminiConfig, WakeDetector, api_key_hint};
@@ -9,7 +9,7 @@ use http::header::{self, HeaderName, HeaderValue};
 
 use crate::http_client::{
     OUTBOUND_MAX_CONNECT_TIMEOUT, OUTBOUND_POOL_IDLE_TIMEOUT, OUTBOUND_TCP_KEEPALIVE,
-    RotatingHttpClient, classify_reqwest_error_kind, duration_to_ms_u64,
+    PRECOMMIT_CONNECT_RETRY_DELAY, RotatingHttpClient, send_with_connect_retry,
     validate_retry_after_header,
 };
 use crate::{
@@ -58,6 +58,8 @@ pub struct GeminiProvider {
     api_key: Option<String>,
     timeout: Duration,
     env_key_source: EnvKeySource,
+    #[cfg(test)]
+    connect_retry_delay: Duration,
 }
 
 impl fmt::Debug for GeminiProvider {
@@ -137,6 +139,23 @@ impl GeminiProvider {
             EnvKeySource::Disabled
         };
         self
+    }
+
+    #[cfg(test)]
+    pub(crate) fn with_connect_retry_delay(mut self, delay: Duration) -> Self {
+        self.connect_retry_delay = delay;
+        self
+    }
+
+    fn connect_retry_delay(&self) -> Duration {
+        #[cfg(test)]
+        {
+            self.connect_retry_delay
+        }
+        #[cfg(not(test))]
+        {
+            PRECOMMIT_CONNECT_RETRY_DELAY
+        }
     }
 
     #[cfg(test)]
@@ -225,6 +244,8 @@ impl GeminiProvider {
             api_key: validated_api_key,
             timeout,
             env_key_source,
+            #[cfg(test)]
+            connect_retry_delay: PRECOMMIT_CONNECT_RETRY_DELAY,
         })
     }
 
@@ -298,30 +319,25 @@ impl ProviderAdapter for GeminiProvider {
                 "forwarding Gemini request"
             );
 
-            let started_at = Instant::now();
-            let response = self
-                .client
-                .client()
-                .post(target_url)
-                .header(GEMINI_API_KEY_HEADER, api_key_header)
-                .header(header::CONTENT_TYPE, content_type_header)
-                .body(req.body)
-                .send()
-                .await
-                .map_err(|err| {
-                    let sanitized = err.without_url();
-                    tracing::warn!(
-                        provider = "gemini",
-                        model = %model,
-                        error_kind = classify_reqwest_error_kind(&sanitized),
-                        elapsed_ms = duration_to_ms_u64(started_at.elapsed()),
-                        retried = false,
-                        wake_epoch = self.client.wake_epoch(),
-                        error = %sanitized,
-                        "upstream provider request failed"
-                    );
-                    sanitize_reqwest_error(sanitized)
-                })?;
+            let wake_epoch = self.client.wake_detector().check_and_advance();
+            let body = req.body;
+            let response = send_with_connect_retry(
+                || {
+                    self.client
+                        .client()
+                        .post(target_url.clone())
+                        .header(GEMINI_API_KEY_HEADER, api_key_header.clone())
+                        .header(header::CONTENT_TYPE, content_type_header.clone())
+                        .body(body.clone())
+                },
+                "gemini",
+                &model,
+                wake_epoch,
+                self.connect_retry_delay(),
+                self.timeout,
+            )
+            .await
+            .map_err(|err| sanitize_reqwest_error(err.error))?;
 
             let status = response.status().as_u16();
             let content_type = response

@@ -2,12 +2,13 @@ use std::error::Error as StdError;
 use std::fmt;
 use std::net::{Ipv4Addr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Barrier};
+use std::sync::{Arc, Barrier, Mutex};
 use std::time::Duration;
 
 use axum::Router;
+use axum::body::Bytes;
 use axum::http::StatusCode;
-use axum::routing::get;
+use axum::routing::{get, post};
 use companion_core::{Clock, FakeClock, WakeDetector};
 use serde_json::json;
 use tokio::net::TcpListener;
@@ -308,4 +309,346 @@ fn rotating_http_client_fast_path_reuses_and_cas_rebuilds_exactly_once_per_wake_
     let _ = rotating.client();
     assert_eq!(rotating.wake_epoch(), 2);
     assert_eq!(build_count.load(Ordering::SeqCst), 3);
+}
+
+#[derive(Clone, Default)]
+struct CapturingWarnSubscriber {
+    events: Arc<Mutex<Vec<String>>>,
+}
+
+#[derive(Default)]
+struct FieldCollector(Vec<String>);
+
+impl tracing::field::Visit for FieldCollector {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn fmt::Debug) {
+        self.0.push(format!("{}={value:?}", field.name()));
+    }
+
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        self.0.push(format!("{}={value}", field.name()));
+    }
+}
+
+impl tracing::Subscriber for CapturingWarnSubscriber {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() <= tracing::Level::WARN
+    }
+
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        if *event.metadata().level() <= tracing::Level::WARN {
+            let mut collector = FieldCollector::default();
+            event.record(&mut collector);
+            self.events.lock().unwrap().push(collector.0.join(" "));
+        }
+    }
+
+    fn enter(&self, _span: &tracing::span::Id) {}
+
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
+#[tokio::test]
+async fn is_precommit_connect_retryable_enforces_elapsed_budget_and_error_kind() {
+    let connect_client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .expect("connect client");
+    let timeout_client = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_millis(120))
+        .build()
+        .expect("timeout client");
+
+    let (fail_base_url, accepted, fail_server) =
+        crate::spawn_instant_connect_fail_https_server().await;
+    let connect_err = connect_client
+        .get(format!("{fail_base_url}/connect"))
+        .send()
+        .await
+        .expect_err("instant-fail TLS server must fail during connect");
+    assert_eq!(accepted.load(Ordering::SeqCst), 1);
+    assert!(connect_err.is_connect() && !connect_err.is_timeout());
+    fail_server.abort();
+
+    // Within <= 2s elapsed and strictly below effective_timeout -> eligible.
+    assert!(is_precommit_connect_retryable(
+        &connect_err,
+        Duration::from_millis(0),
+        PRECOMMIT_CONNECT_RETRY_DELAY,
+        Duration::from_secs(10),
+    ));
+    assert!(is_precommit_connect_retryable(
+        &connect_err,
+        PRECOMMIT_CONNECT_RETRY_MAX_ELAPSED,
+        PRECOMMIT_CONNECT_RETRY_DELAY,
+        Duration::from_secs(10),
+    ));
+    // > 2s elapsed -> ineligible.
+    assert!(!is_precommit_connect_retryable(
+        &connect_err,
+        PRECOMMIT_CONNECT_RETRY_MAX_ELAPSED + Duration::from_millis(1),
+        PRECOMMIT_CONNECT_RETRY_DELAY,
+        Duration::from_secs(10),
+    ));
+    // Budget guard: attempt1_elapsed + retry_delay >= effective_timeout -> ineligible.
+    assert!(!is_precommit_connect_retryable(
+        &connect_err,
+        Duration::from_millis(500),
+        Duration::from_millis(750),
+        Duration::from_millis(1_250),
+    ));
+    assert!(is_precommit_connect_retryable(
+        &connect_err,
+        Duration::from_millis(500),
+        Duration::from_millis(750),
+        Duration::from_millis(1_251),
+    ));
+    assert!(!is_precommit_connect_retryable(
+        &connect_err,
+        Duration::from_millis(10),
+        PRECOMMIT_CONNECT_RETRY_DELAY,
+        Duration::from_millis(150),
+    ));
+
+    // Timeout errors are NEVER retryable even when elapsed + delay < effective_timeout.
+    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        let router = Router::new().route(
+            "/slow",
+            get(|| async {
+                tokio::time::sleep(Duration::from_millis(400)).await;
+                StatusCode::OK
+            }),
+        );
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let timeout_err = timeout_client
+        .get(format!("http://{addr}/slow"))
+        .send()
+        .await
+        .expect_err("slow route timeout");
+    assert!(timeout_err.is_timeout());
+    assert!(!is_precommit_connect_retryable(
+        &timeout_err,
+        Duration::from_millis(10),
+        Duration::from_millis(10),
+        Duration::from_secs(10),
+    ));
+
+    server.abort();
+}
+
+#[test]
+fn send_with_connect_retry_heals_on_attempt_2_with_exact_body_and_zero_warns() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let sub = CapturingWarnSubscriber::default();
+    let captured_warns = Arc::clone(&sub.events);
+    let _parallel_dispatch = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+
+    let expected_body =
+        Bytes::from_static(br#"{"contents":[{"role":"user","parts":[{"text":"wake-heal"}]}]}"#);
+    let received_body = Arc::new(Mutex::new(None::<Bytes>));
+    let attempts = Arc::new(AtomicUsize::new(0));
+
+    tracing::subscriber::with_default(sub, || {
+        rt.block_on(async {
+            // Attempt 1 hits an instant-fail TLS loopback server (< 2ms on macOS/Linux/Windows);
+            // Attempt 2 hits the healthy mock HTTP server and delivers the untouched Bytes body.
+            let (fail_base_url, fail_accepted, fail_server) =
+                crate::spawn_instant_connect_fail_https_server().await;
+
+            let ok_listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+                .await
+                .expect("bind heal listener");
+            let ok_addr = ok_listener.local_addr().expect("heal addr");
+            let received_inner = Arc::clone(&received_body);
+            let ok_server = tokio::spawn(async move {
+                let router = Router::new().route(
+                    "/heal",
+                    post(move |body: Bytes| {
+                        let received_inner = Arc::clone(&received_inner);
+                        async move {
+                            *received_inner.lock().unwrap() = Some(body);
+                            StatusCode::OK
+                        }
+                    }),
+                );
+                let _ = axum::serve(ok_listener, router).await;
+            });
+
+            let client = reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .expect("client");
+
+            let attempts_ref = Arc::clone(&attempts);
+            let body_ref = expected_body.clone();
+            let fail_url = format!("{fail_base_url}/heal");
+            let ok_url = format!("http://{ok_addr}/heal");
+
+            let resp = send_with_connect_retry(
+                move || {
+                    let attempt_idx = attempts_ref.fetch_add(1, Ordering::SeqCst);
+                    let target = if attempt_idx == 0 { &fail_url } else { &ok_url };
+                    client.post(target).body(body_ref.clone())
+                },
+                "gemini",
+                "gemini-4-hydrogen",
+                3,
+                Duration::from_millis(15),
+                Duration::from_secs(5),
+            )
+            .await
+            .expect("attempt 2 must heal");
+
+            assert_eq!(resp.status(), reqwest::StatusCode::OK);
+            assert_eq!(fail_accepted.load(Ordering::SeqCst), 1);
+            fail_server.abort();
+            ok_server.abort();
+        });
+    });
+
+    assert_eq!(attempts.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        received_body.lock().unwrap().as_ref(),
+        Some(&expected_body),
+        "Attempt 2 must send untouched Bytes body"
+    );
+    assert!(
+        captured_warns.lock().unwrap().is_empty(),
+        "healed Attempt 2 must emit zero WARN logs, got: {:?}",
+        captured_warns.lock().unwrap()
+    );
+}
+
+#[test]
+fn send_with_connect_retry_skips_timeout_and_caps_sustained_offline_at_two_attempts() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let sub = CapturingWarnSubscriber::default();
+    let captured_warns = Arc::clone(&sub.events);
+    let _parallel_dispatch = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+
+    tracing::subscriber::with_default(sub, || {
+        rt.block_on(async {
+            // 1. Timeout -> strictly 1 attempt, retried=false, single warn.
+            let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+                .await
+                .expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            let server = tokio::spawn(async move {
+                let router = Router::new().route(
+                    "/slow",
+                    post(|| async {
+                        tokio::time::sleep(Duration::from_millis(400)).await;
+                        StatusCode::OK
+                    }),
+                );
+                let _ = axum::serve(listener, router).await;
+            });
+
+            let timeout_client = reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_millis(80))
+                .build()
+                .expect("timeout client");
+            let timeout_attempts = Arc::new(AtomicUsize::new(0));
+            let ta = Arc::clone(&timeout_attempts);
+            let timeout_err = send_with_connect_retry(
+                move || {
+                    ta.fetch_add(1, Ordering::SeqCst);
+                    timeout_client.post(format!("http://{addr}/slow?key=SECRET_TIMEOUT_KEY"))
+                },
+                "ollama",
+                "test-model",
+                2,
+                Duration::from_millis(15),
+                Duration::from_secs(5),
+            )
+            .await
+            .expect_err("slow route must time out");
+
+            assert_eq!(timeout_attempts.load(Ordering::SeqCst), 1);
+            assert!(!timeout_err.retried);
+            assert_eq!(timeout_err.error_kind, "timeout");
+            server.abort();
+
+            // 2. Sustained connect failure -> capped at 2 attempts, retried=true, single redacted warn.
+            let (fail_base_url, fail_accepted, fail_server) =
+                crate::spawn_instant_connect_fail_https_server().await;
+            let offline_client = reqwest::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .expect("offline client");
+            let offline_attempts = Arc::new(AtomicUsize::new(0));
+            let oa = Arc::clone(&offline_attempts);
+            let offline_err = send_with_connect_retry(
+                move || {
+                    oa.fetch_add(1, Ordering::SeqCst);
+                    offline_client.post(format!("{fail_base_url}/offline?key=SECRET_OFFLINE_KEY"))
+                },
+                "openai-codex",
+                "gpt-6.2-sol",
+                7,
+                Duration::from_millis(15),
+                Duration::from_secs(5),
+            )
+            .await
+            .expect_err("sustained connect failure must fail");
+
+            assert_eq!(offline_attempts.load(Ordering::SeqCst), 2);
+            assert_eq!(fail_accepted.load(Ordering::SeqCst), 2);
+            assert!(offline_err.retried);
+            assert!(
+                matches!(offline_err.error_kind, "tls" | "connect"),
+                "unexpected error_kind: {}",
+                offline_err.error_kind
+            );
+            fail_server.abort();
+        });
+    });
+
+    let logged = captured_warns.lock().unwrap();
+    assert_eq!(
+        logged.len(),
+        2,
+        "expected exactly 1 warn per failed request (2 total), got: {logged:?}"
+    );
+    assert!(logged[0].contains("provider=ollama"));
+    assert!(logged[0].contains("error_kind=timeout"));
+    assert!(logged[0].contains("retried=false"));
+    assert!(logged[0].contains("wake_epoch=2"));
+    assert!(!logged[0].contains("SECRET_TIMEOUT_KEY"));
+
+    assert!(logged[1].contains("provider=openai-codex"));
+    assert!(logged[1].contains("model=gpt-6.2-sol"));
+    assert!(
+        logged[1].contains("error_kind=tls") || logged[1].contains("error_kind=connect"),
+        "line: {}",
+        logged[1]
+    );
+    assert!(logged[1].contains("retried=true"));
+    assert!(logged[1].contains("wake_epoch=7"));
+    assert!(!logged[1].contains("SECRET_OFFLINE_KEY"));
+    assert!(!logged[1].contains("/offline"));
 }

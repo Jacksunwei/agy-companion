@@ -7,6 +7,7 @@ Upstream LLM provider adapters, translators, Language Server RPC client, and loo
 | File | Responsibility |
 | --- | --- |
 | `src/lib.rs` | `ProviderAdapter` trait, `ForwardRequest`/`ForwardResponse`, Gemini catalog helpers, and module re-exports |
+| `src/http_client/` | `RotatingHttpClient`, outbound timeouts/keepalives, `Retry-After`/`RetryInfo`, and pre-commit connect retry |
 | `src/ls_client.rs` | Loopback zero-DNS Antigravity LS RPC client (`LsClient`, `LsSummaryStream`, quota & user-status lookups) |
 | `src/gemini/mod.rs` | Raw `reqwest` `GeminiProvider` with zero compression (`S4`), `x-goog-api-key` auth, and sanitized errors |
 | `src/gemini/url.rs` | `EnvKeySource`, upstream URL normalization, SSRF/HTTPS/no-redirect guards (`S3`), and `?key=` stripping |

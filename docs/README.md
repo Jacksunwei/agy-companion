@@ -11,6 +11,7 @@ Keep canonical design specs, architecture decisions, and active proposals close 
 - [Usage Accounting](design/usage-accounting.md) — Single-source `usage_events` (`usage.db` `v4`) invariant, recursive `parent_conversation_id` tree walk (`Main session` vs `Overall usage`), `agy_projects.rs` workspace attribution, and sibling quota caches (`codex-quota.db`, `ollama-quota.db`).
 - [Testing Strategy & CUJ Verification Guide](design/testing-strategy.md) — CUJ-first Testing Trophy, 5 Iron Rules, Single-Owner Layer Matrix, Symlink-Ancestor Wiring & SVG red lines, CUJ 0–6, 6 public boundary interfaces, 5 static guards, and latency SLOs.
 - [Release Pipeline (GitHub Releases, npm & PyPI)](design/release-pipeline.md) — Hermetic 5-target build-once release automation, `X.Y.Z-dev.N` vs final `X.Y.Z` SemVer lifecycle, SHA-pinned GitHub Actions, SLSA Build Provenance (`actions/attest`), npm publish gate & runtime self-healing, OIDC Trusted Publishing, and `.agents/skills/release/SKILL.md`.
+- [Sleep/Wake & Lid-Close Resilience](design/sleep-wake-resilience.md) — 4-layer sleep/wake resilience (`503 UNAVAILABLE` Google `APIError` contract, bounded `RetryInfo`, `CodexSseTranslator` EOF abort, dual-clock `WakeDetector` + `RotatingHttpClient` pool eviction, bounded pre-commit connect retry, and single-owner redacted `tracing::warn!` logging).
 
 ## Architecture Decisions (`docs/decisions/`)
 
@@ -21,7 +22,6 @@ Record significant trade-offs and why chosen approaches beat alternatives as the
 ## Active Proposals (`docs/proposals/`)
 
 - [Antigravity Built-in Model Mapping](proposals/builtin-model-mapping.md) — Proxy-side `/v1internal:*` interception mapping Antigravity built-in models (including `/teamwork` sub-agents) to configured providers (`antigravity`, `gemini`, `openai-codex`, `ollama`) with optional thinking overrides, CloudCode envelope & S3 credential isolation, `usage.db` attribution, and [interactive UX mock](proposals/builtin-model-mapping-mock.html).
-- [Sleep/Wake & Lid-Close Resilience](proposals/sleep-wake-resilience.md) — Root-cause analysis and 4-layer architecture (`503 UNAVAILABLE` canonical error contract, `CodexSseTranslator` EOF abort, dual-clock `WakeDetector` + pool eviction, and bounded pre-commit connect retry).
 
 ## Visual Assets (`docs/assets/`)
 
