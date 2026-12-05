@@ -16,7 +16,7 @@ Shared domain types, config/auth persistence, quota stores, usage accounting, an
 | `src/redaction.rs` | `RedactedConfig` projections and `mask_api_key` / `api_key_hint` / `mask_account_id` helpers |
 | `src/update.rs` | `InstallChannel`, strict `SemVer` parser/comparator, `UpdateState` v2 persistence, and `0600` update locks |
 | `src/update_policy.rs` | Sans-I/O `UpdateScheduler` with dual-clock wake detection, jittered TTL, backoff, and `304` state merging |
-| `src/usage/` | `UsageEvent`/`UsageSummary` types, `sqlite` `usage.db` v4 sink, `session` tree totals, and `agy_projects` lookup |
+| `src/usage/` | `UsageEvent`/`UsageSummary` types, modular `sqlite/` v4 sink, `session` tree totals, and `agy_projects` lookup |
 | `src/codex_quota.rs` | Passive Codex rate-limit DTOs and optional `0600` `codex-quota.db` store scoped by opaque sign-in binding |
 | `src/ollama_quota/` | Ollama Cloud balance/quota DTOs and optional `0600` `ollama-quota.db` cache with poll cooldowns |
 | `src/integration/` | Modular zero-`eval` shell hooks (`mod`, `templates`, `markers`, `fs_inspect`, `lifecycle`, `enable`, `disable`, `strip`) |
