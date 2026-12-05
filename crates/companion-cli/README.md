@@ -40,6 +40,7 @@ Unified `agy-companion` binary wiring together the loopback proxy, Sidecar Web U
 | `src/install/safety.rs` | Directory-chain symlink checks (`companion-core::fs_safe`), safe removal guards, and path normalization |
 | `src/install/proxy.rs` | Install-time proxy startup and same-version/version-skew daemon replacement |
 | `src/install/windows.rs` | Windows `sidecar.json` manifest derivation and Start Menu `.lnk` shortcut management |
+| `src/install/windows_plugin.rs` | Windows sibling-staged plugin swaps, S6-safe in-place sync fallback, and locked-dir uninstall recovery |
 | `src/install/format.rs` | Human-readable and JSON formatting for install/uninstall reports |
 | `src/install/tests.rs` | Unit tests for embedded bundle parity, plugin docs/skill contracts, Windows manifest, and swap rollback |
 | `tests/common/mod.rs` | Shared integration test harness (`ChildGuard`, `DetachedPidFileGuard`, port allocator, `spawn_serve_*`) |

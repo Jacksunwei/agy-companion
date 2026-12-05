@@ -4,6 +4,8 @@ mod proxy;
 mod safety;
 mod uninstall;
 mod windows;
+#[cfg(windows)]
+mod windows_plugin;
 
 #[cfg(test)]
 mod tests;
@@ -24,10 +26,17 @@ use serde::{Deserialize, Serialize};
 
 #[cfg(unix)]
 use bundle::install_local_bin_symlink;
+#[cfg(not(windows))]
 use bundle::{
     STABLE_BIN_NAME, files_have_identical_bytes, is_companion_plugin_dir, is_same_file_path,
     is_stable_bin_ready_exact, select_fresh_install_port, stage_binary_copy, stage_version_file,
     swap_plugin_dir_two_step, swap_staged_binary_and_version, write_staged_plugin_dir,
+};
+#[cfg(windows)]
+use bundle::{
+    STABLE_BIN_NAME, files_have_identical_bytes, is_companion_plugin_dir, is_same_file_path,
+    is_stable_bin_ready_exact, select_fresh_install_port, stage_binary_copy, stage_version_file,
+    swap_staged_binary_and_version,
 };
 use format::format_install_report;
 use proxy::{InstallProxyContext, InstallProxyOutcome, ensure_installed_proxy_running};
@@ -236,6 +245,13 @@ pub async fn run_install<W: Write>(opts: InstallOptions, out: &mut W) -> Result<
         }
     }
 
+    #[cfg(windows)]
+    let is_plugin_upgrade = plugins_root_safety == ExistingDirSafety::SafeDir
+        && matches!(
+            inspect_leaf_kind(&plugin_target),
+            Ok(PathLeafKind::Directory)
+        );
+
     let config_path = resolve_cli_config_path(opts.config.as_deref())?;
     let norm_config_path = normalized_metadata_path(&config_path);
     let data_dir = companion_core::default_data_dir()?;
@@ -410,27 +426,61 @@ pub async fn run_install<W: Write>(opts: InstallOptions, out: &mut W) -> Result<
         Some(stage_binary_copy(&current_exe, &bin_dir)?)
     };
     let staged_ver = stage_version_file(&bin_dir, &version)?;
+    #[cfg(not(windows))]
     let (stage_dir, stage_guard) = write_staged_plugin_dir(&plugins_root, &stable_bin)?;
+    #[cfg(windows)]
+    let prepared_plugin =
+        windows_plugin::prepare_windows_plugin_install(&plugins_root, &stable_bin)?;
 
     // 3. Tight atomic swap: binary + .version, optional ~/.local/bin symlink, 2-step plugin swap,
     //    and deferred config.json persistence if fresh-install port fallback was selected.
-    swap_staged_binary_and_version(staged_bin, &stable_bin, staged_ver, &version_file)?;
+    #[cfg(not(windows))]
+    let local_bin_symlink = {
+        swap_staged_binary_and_version(staged_bin, &stable_bin, staged_ver, &version_file)?;
 
-    #[cfg(unix)]
-    let local_bin_symlink = install_local_bin_symlink(&home, &stable_bin, &mut warnings);
-    #[cfg(not(unix))]
-    let local_bin_symlink: Option<PathBuf> = {
-        let _ = &home;
-        None
+        #[cfg(unix)]
+        let local_bin_symlink = install_local_bin_symlink(&home, &stable_bin, &mut warnings);
+        #[cfg(not(unix))]
+        let local_bin_symlink: Option<PathBuf> = {
+            let _ = &home;
+            None
+        };
+
+        swap_plugin_dir_two_step(
+            &plugins_root,
+            &plugin_target,
+            &stage_dir,
+            stage_guard,
+            &mut warnings,
+        )?;
+        local_bin_symlink
     };
 
-    swap_plugin_dir_two_step(
-        &plugins_root,
-        &plugin_target,
-        &stage_dir,
-        stage_guard,
-        &mut warnings,
-    )?;
+    #[cfg(windows)]
+    let local_bin_symlink: Option<PathBuf> = {
+        let _ = &home;
+        if is_plugin_upgrade {
+            // Decision 5: update plugin_target BEFORE stable_bin/.version on Windows upgrades
+            // so a plugin lock failure never leaves agy-companion.exe / .version ahead of plugin.json.
+            windows_plugin::apply_windows_plugin_install(
+                prepared_plugin,
+                &plugins_root,
+                &plugin_target,
+                &mut warnings,
+            )?;
+            swap_staged_binary_and_version(staged_bin, &stable_bin, staged_ver, &version_file)?;
+        } else {
+            // Fresh install / symlink replace: stable_bin MUST land before sidecar.json becomes visible.
+            swap_staged_binary_and_version(staged_bin, &stable_bin, staged_ver, &version_file)?;
+            windows_plugin::apply_windows_plugin_install(
+                prepared_plugin,
+                &plugins_root,
+                &plugin_target,
+                &mut warnings,
+            )?;
+        }
+        None
+    };
 
     if port_auto_selected {
         config.save_secure(&config_path)?;

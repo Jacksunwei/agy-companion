@@ -1576,3 +1576,682 @@ fn run_companion_sh_preserves_parent_hybrid_active_across_env_scrub() {
         );
     }
 }
+
+#[cfg(windows)]
+mod windows_plugin_tests {
+    use std::fs::{self, File, OpenOptions};
+    use std::os::windows::fs::OpenOptionsExt;
+    use std::path::Path;
+    use std::process::Command;
+    use std::time::Duration;
+
+    use tempfile::TempDir;
+
+    use super::super::bundle::{PLUGIN_DIR_NAME, STABLE_BIN_NAME, is_companion_plugin_dir};
+    use super::super::windows_plugin::{
+        RenderedPluginFile, WindowsPluginUninstallStep3, apply_windows_plugin_install,
+        apply_windows_plugin_install_with_backoffs,
+        finalize_plugin_dir_cleanup_windows_with_backoffs, is_windows_lock_error,
+        prepare_windows_plugin_install, prepare_windows_plugin_install_with_bundle,
+        uninstall_plugin_dir_step3_windows,
+    };
+
+    const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const FILE_SHARE_READ: u32 = 0x1;
+    const FILE_SHARE_WRITE: u32 = 0x2;
+    const FILE_SHARE_DELETE: u32 = 0x4;
+    const FAST_BACKOFFS: [Duration; 2] = [Duration::from_millis(1), Duration::from_millis(2)];
+
+    struct HandleLockGuard(Option<File>);
+    impl Drop for HandleLockGuard {
+        fn drop(&mut self) {
+            drop(self.0.take());
+        }
+    }
+
+    fn open_locked_dir_handle(path: &Path, share_mode: u32) -> HandleLockGuard {
+        let file = OpenOptions::new()
+            .read(true)
+            .custom_flags(FILE_FLAG_BACKUP_SEMANTICS)
+            .share_mode(share_mode)
+            .open(path)
+            .unwrap_or_else(|e| panic!("open_locked_dir_handle({}): {e}", path.display()));
+        HandleLockGuard(Some(file))
+    }
+
+    fn open_locked_file_handle(path: &Path, share_mode: u32) -> HandleLockGuard {
+        let file = OpenOptions::new()
+            .read(true)
+            .share_mode(share_mode)
+            .open(path)
+            .unwrap_or_else(|e| panic!("open_locked_file_handle({}): {e}", path.display()));
+        HandleLockGuard(Some(file))
+    }
+
+    fn create_ntfs_junction(link: &Path, target: &Path) {
+        let status = Command::new("cmd")
+            .args([
+                "/C",
+                "mklink",
+                "/J",
+                &link.to_string_lossy(),
+                &target.to_string_lossy(),
+            ])
+            .status()
+            .expect("spawn cmd mklink /J");
+        assert!(
+            status.success(),
+            "mklink /J {} -> {} failed",
+            link.display(),
+            target.display()
+        );
+    }
+
+    fn synthetic_bundle(
+        version: &str,
+        readme_body: &str,
+        lowercase_case: bool,
+    ) -> Vec<RenderedPluginFile> {
+        let readme_path = if lowercase_case {
+            "readme.md"
+        } else {
+            "README.md"
+        };
+        let logo_path = if lowercase_case {
+            "Assets/logo.svg"
+        } else {
+            "assets/logo.svg"
+        };
+        vec![
+            RenderedPluginFile {
+                rel_path: readme_path.to_string(),
+                bytes: readme_body.as_bytes().to_vec(),
+            },
+            RenderedPluginFile {
+                rel_path: logo_path.to_string(),
+                bytes: b"<svg>logo-v1</svg>".to_vec(),
+            },
+            RenderedPluginFile {
+                rel_path: "sidecars/proxy/sidecar.json".to_string(),
+                bytes: format!(r#"{{"command":"agy.exe","version":"{version}"}}"#).into_bytes(),
+            },
+            RenderedPluginFile {
+                rel_path: "skills/companion/SKILL.md".to_string(),
+                bytes: format!("# Skill {version}\n").into_bytes(),
+            },
+            RenderedPluginFile {
+                rel_path: "scripts/run-companion.sh".to_string(),
+                bytes: b"#!/bin/sh\n".to_vec(),
+            },
+            RenderedPluginFile {
+                rel_path: "plugin.json".to_string(),
+                bytes: format!(r#"{{"name":"agy-companion","version":"{version}"}}"#).into_bytes(),
+            },
+        ]
+    }
+
+    fn assert_no_temp_leftovers(dir: &Path) {
+        for entry in fs::read_dir(dir).expect("read_dir") {
+            let name = entry
+                .expect("entry")
+                .file_name()
+                .to_string_lossy()
+                .into_owned();
+            assert!(
+                !name.contains(".stage.") && !name.contains(".backup.") && !name.contains(".tmp."),
+                "unexpected leftover temp entry '{name}' in {}",
+                dir.display()
+            );
+        }
+    }
+
+    #[test]
+    fn live_upgrade_succeeds_under_descendant_and_dir_cwd_locks_with_case_normalization() {
+        let tmp = TempDir::new().expect("tempdir");
+
+        // (a) Descendant lock (os error 5) + stale file & stale subdir pruning.
+        {
+            let config_root = tmp.path().join("case_a_config");
+            let plugins_root = config_root.join("plugins");
+            fs::create_dir_all(&plugins_root).expect("mkdir plugins_root");
+            let plugin_target = plugins_root.join(PLUGIN_DIR_NAME);
+
+            let v1 = synthetic_bundle("0.1.0", "v1 readme\n", false);
+            let prep1 =
+                prepare_windows_plugin_install_with_bundle(&plugins_root, v1).expect("prep1");
+            let mut w1 = Vec::new();
+            apply_windows_plugin_install_with_backoffs(
+                prep1,
+                &plugins_root,
+                &plugin_target,
+                &mut w1,
+                &FAST_BACKOFFS,
+            )
+            .expect("install v1");
+            assert!(w1.is_empty());
+
+            fs::write(plugin_target.join("stale_marker.txt"), "stale").expect("write stale");
+            let stale_sub = plugin_target.join("skills").join("stale_dir");
+            fs::create_dir_all(&stale_sub).expect("mkdir stale_sub");
+            fs::write(stale_sub.join("old.txt"), "old").expect("write old");
+
+            let _desc_lock = open_locked_dir_handle(
+                &plugin_target.join("sidecars").join("proxy"),
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            );
+            let probe_backup = config_root.join(".probe_backup_a");
+            let rename_err = fs::rename(&plugin_target, &probe_backup)
+                .expect_err("descendant handle must block directory rename");
+            assert_eq!(
+                rename_err.raw_os_error(),
+                Some(5),
+                "expected ERROR_ACCESS_DENIED (5), got: {rename_err:?}"
+            );
+
+            let v2 = synthetic_bundle("0.2.0", "v2 readme\n", false);
+            let prep2 = prepare_windows_plugin_install_with_bundle(&plugins_root, v2.clone())
+                .expect("prep2");
+            let mut w2 = Vec::new();
+            apply_windows_plugin_install_with_backoffs(
+                prep2,
+                &plugins_root,
+                &plugin_target,
+                &mut w2,
+                &FAST_BACKOFFS,
+            )
+            .expect("upgrade under descendant lock");
+            assert!(
+                w2.iter()
+                    .any(|w| w.contains("updated plugin files in place")),
+                "expected in-place fallback warning, got: {w2:?}"
+            );
+            assert!(!plugin_target.join("stale_marker.txt").exists());
+            assert!(!stale_sub.exists());
+            for expected in &v2 {
+                assert_eq!(
+                    fs::read(plugin_target.join(&expected.rel_path)).expect("read v2 file"),
+                    expected.bytes
+                );
+            }
+            assert_no_temp_leftovers(&plugins_root);
+            assert_no_temp_leftovers(&config_root);
+        }
+
+        // (b) Dir cwd lock (os error 32) + NTFS case-insensitive matching.
+        {
+            let config_root = tmp.path().join("case_b_config");
+            let plugins_root = config_root.join("plugins");
+            fs::create_dir_all(&plugins_root).expect("mkdir plugins_root");
+            let plugin_target = plugins_root.join(PLUGIN_DIR_NAME);
+
+            let v1_mixed = synthetic_bundle("0.1.0", "v1 mixed\n", true);
+            let prep1 =
+                prepare_windows_plugin_install_with_bundle(&plugins_root, v1_mixed).expect("prep1");
+            let mut w1 = Vec::new();
+            apply_windows_plugin_install(prep1, &plugins_root, &plugin_target, &mut w1)
+                .expect("install v1 mixed");
+
+            let _dir_lock =
+                open_locked_dir_handle(&plugin_target, FILE_SHARE_READ | FILE_SHARE_WRITE);
+            let probe_backup = config_root.join(".probe_backup_b");
+            let rename_err = fs::rename(&plugin_target, &probe_backup)
+                .expect_err("dir cwd handle must block directory rename");
+            assert_eq!(
+                rename_err.raw_os_error(),
+                Some(32),
+                "expected ERROR_SHARING_VIOLATION (32), got: {rename_err:?}"
+            );
+
+            let v2_canon = synthetic_bundle("0.2.0", "v2 canonical\n", false);
+            let prep2 = prepare_windows_plugin_install_with_bundle(&plugins_root, v2_canon.clone())
+                .expect("prep2");
+            let mut w2 = Vec::new();
+            apply_windows_plugin_install(prep2, &plugins_root, &plugin_target, &mut w2)
+                .expect("upgrade under dir cwd lock");
+            assert!(
+                w2.iter()
+                    .any(|w| w.contains("updated plugin files in place")),
+                "expected in-place fallback warning, got: {w2:?}"
+            );
+            for expected in &v2_canon {
+                assert_eq!(
+                    fs::read(plugin_target.join(&expected.rel_path)).expect("read v2 file"),
+                    expected.bytes
+                );
+            }
+            assert_no_temp_leftovers(&plugins_root);
+            assert_no_temp_leftovers(&config_root);
+        }
+    }
+
+    #[test]
+    fn in_place_skips_locked_unchanged_warns_on_locked_stale_subdir_and_rolls_back_on_locked_stale_file()
+     {
+        let tmp = TempDir::new().expect("tempdir");
+
+        // Sub-case A: locked unchanged logo.svg skipped + locked nested stale subdir warns & succeeds (os error 145 cascade).
+        {
+            let config_root = tmp.path().join("lenient_config");
+            let plugins_root = config_root.join("plugins");
+            fs::create_dir_all(&plugins_root).expect("mkdir plugins_root");
+            let plugin_target = plugins_root.join(PLUGIN_DIR_NAME);
+
+            let v1 = synthetic_bundle("0.1.0", "v1\n", false);
+            let prep1 =
+                prepare_windows_plugin_install_with_bundle(&plugins_root, v1).expect("prep1");
+            let mut w1 = Vec::new();
+            apply_windows_plugin_install_with_backoffs(
+                prep1,
+                &plugins_root,
+                &plugin_target,
+                &mut w1,
+                &FAST_BACKOFFS,
+            )
+            .expect("install v1");
+
+            let old_outer = plugin_target.join("skills").join("old_outer");
+            let old_inner = old_outer.join("old_inner");
+            fs::create_dir_all(&old_inner).expect("mkdir old_inner");
+            let old_file = old_inner.join("old.txt");
+            fs::write(&old_file, "stale").expect("write old.txt");
+
+            let _root_lock =
+                open_locked_dir_handle(&plugin_target, FILE_SHARE_READ | FILE_SHARE_WRITE);
+            let _logo_lock = open_locked_file_handle(
+                &plugin_target.join("assets").join("logo.svg"),
+                FILE_SHARE_READ,
+            );
+            let _inner_dir_lock =
+                open_locked_dir_handle(&old_inner, FILE_SHARE_READ | FILE_SHARE_WRITE);
+
+            let v2 = synthetic_bundle("0.2.0", "v2\n", false);
+            let prep2 = prepare_windows_plugin_install_with_bundle(&plugins_root, v2.clone())
+                .expect("prep2");
+            let mut w2 = Vec::new();
+            apply_windows_plugin_install_with_backoffs(
+                prep2,
+                &plugins_root,
+                &plugin_target,
+                &mut w2,
+                &FAST_BACKOFFS,
+            )
+            .expect(
+                "upgrade must succeed with locked unchanged file and locked empty stale subdir",
+            );
+
+            assert!(
+                !old_file.exists(),
+                "stale file inside locked dir must be deleted"
+            );
+            assert!(old_inner.is_dir(), "locked empty subdir retained");
+            assert!(
+                old_outer.is_dir(),
+                "ancestor of locked empty subdir retained"
+            );
+            assert!(
+                w2.iter().any(|w| w.contains("stale plugin subdirectory")),
+                "expected stale subdir warning, got: {w2:?}"
+            );
+            assert!(
+                w2.iter()
+                    .any(|w| w.contains("updated plugin files in place")),
+                "expected in-place warning, got: {w2:?}"
+            );
+            assert_eq!(
+                fs::read(plugin_target.join("plugin.json")).expect("read v2 plugin.json"),
+                v2.last().expect("plugin.json").bytes
+            );
+        }
+
+        // Sub-case B: locked stale file fails and rolls back v2 edits to v1.
+        {
+            let config_root = tmp.path().join("stale_file_rb_config");
+            let plugins_root = config_root.join("plugins");
+            fs::create_dir_all(&plugins_root).expect("mkdir plugins_root");
+            let plugin_target = plugins_root.join(PLUGIN_DIR_NAME);
+
+            let v1 = synthetic_bundle("0.1.0", "v1 keep\n", false);
+            let prep1 = prepare_windows_plugin_install_with_bundle(&plugins_root, v1.clone())
+                .expect("prep1");
+            let mut w1 = Vec::new();
+            apply_windows_plugin_install_with_backoffs(
+                prep1,
+                &plugins_root,
+                &plugin_target,
+                &mut w1,
+                &FAST_BACKOFFS,
+            )
+            .expect("install v1");
+
+            let stale_locked = plugin_target.join("stale_locked.txt");
+            fs::write(&stale_locked, "locked").expect("write stale_locked");
+
+            let _dir_lock =
+                open_locked_dir_handle(&plugin_target, FILE_SHARE_READ | FILE_SHARE_WRITE);
+            let _file_lock = open_locked_file_handle(&stale_locked, FILE_SHARE_READ);
+            let rm_err = fs::remove_file(&stale_locked)
+                .expect_err("FILE_SHARE_READ without DELETE must block remove_file");
+            assert!(
+                is_windows_lock_error(&rm_err),
+                "expected lock err, got: {rm_err:?}"
+            );
+
+            let v2 = synthetic_bundle("0.2.0", "v2 must rollback\n", false);
+            let prep2 =
+                prepare_windows_plugin_install_with_bundle(&plugins_root, v2).expect("prep2");
+            let mut w2 = Vec::new();
+            let err = apply_windows_plugin_install_with_backoffs(
+                prep2,
+                &plugins_root,
+                &plugin_target,
+                &mut w2,
+                &FAST_BACKOFFS,
+            )
+            .expect_err("locked stale file must fail and roll back");
+
+            assert!(
+                err.to_string().contains("Quit Antigravity"),
+                "expected quit guidance: {err}"
+            );
+            assert!(
+                w2.is_empty(),
+                "warnings must not be polluted on rollback, got: {w2:?}"
+            );
+            assert_eq!(
+                fs::read_to_string(plugin_target.join("README.md")).expect("readme rolled back"),
+                "v1 keep\n"
+            );
+            assert_eq!(
+                fs::read(plugin_target.join("plugin.json")).expect("plugin.json rolled back"),
+                v1.last().expect("plugin.json").bytes
+            );
+        }
+    }
+
+    #[test]
+    fn locked_plugin_json_fails_with_guidance_and_rolls_back_all_modified_files() {
+        let tmp = TempDir::new().expect("tempdir");
+        let config_root = tmp.path().join("cfg");
+        let plugins_root = config_root.join("plugins");
+        fs::create_dir_all(&plugins_root).expect("mkdir plugins_root");
+        let plugin_target = plugins_root.join(PLUGIN_DIR_NAME);
+
+        let v1 = synthetic_bundle("0.1.0", "v1 readme\n", false);
+        let prep1 =
+            prepare_windows_plugin_install_with_bundle(&plugins_root, v1.clone()).expect("prep1");
+        let mut w1 = Vec::new();
+        apply_windows_plugin_install_with_backoffs(
+            prep1,
+            &plugins_root,
+            &plugin_target,
+            &mut w1,
+            &FAST_BACKOFFS,
+        )
+        .expect("install v1");
+
+        let manifest_path = plugin_target.join("plugin.json");
+        let _dir_lock = open_locked_dir_handle(&plugin_target, FILE_SHARE_READ | FILE_SHARE_WRITE);
+        let _manifest_lock = open_locked_file_handle(&manifest_path, FILE_SHARE_READ);
+
+        let probe_tmp = config_root.join("probe_manifest.tmp");
+        fs::write(&probe_tmp, b"probe").expect("write probe");
+        let ren_err = fs::rename(&probe_tmp, &manifest_path)
+            .expect_err("FILE_SHARE_READ without DELETE must block rename onto plugin.json");
+        assert!(
+            is_windows_lock_error(&ren_err),
+            "expected lock err, got: {ren_err:?}"
+        );
+        let _ = fs::remove_file(&probe_tmp);
+
+        let v2 = synthetic_bundle("0.2.0", "v2 readme\n", false);
+        let prep2 = prepare_windows_plugin_install_with_bundle(&plugins_root, v2).expect("prep2");
+        let mut w2 = Vec::new();
+        // Exercise production-default backoffs in this rollback test (~400ms).
+        let err = apply_windows_plugin_install(prep2, &plugins_root, &plugin_target, &mut w2)
+            .expect_err("locked plugin.json must fail");
+
+        assert!(
+            err.to_string().contains("Quit Antigravity"),
+            "expected Quit Antigravity guidance: {err}"
+        );
+        assert!(
+            w2.is_empty(),
+            "warnings must not contain spurious in-place message on rollback: {w2:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(plugin_target.join("README.md")).expect("readme rolled back"),
+            "v1 readme\n"
+        );
+        assert_eq!(
+            fs::read(plugin_target.join("sidecars/proxy/sidecar.json"))
+                .expect("sidecar rolled back"),
+            v1[2].bytes
+        );
+        assert_eq!(
+            fs::read(&manifest_path).expect("plugin.json rolled back"),
+            v1[5].bytes
+        );
+    }
+
+    #[test]
+    fn fresh_install_under_plugins_root_lock_sibling_edge_cases_and_junction_rejection() {
+        let tmp = TempDir::new().expect("tempdir");
+
+        // 1. Fresh install succeeds while plugins_root itself is locked via sibling staging.
+        {
+            let config_root = tmp.path().join("fresh_cfg");
+            let plugins_root = config_root.join("plugins");
+            fs::create_dir_all(&plugins_root).expect("mkdir plugins_root");
+            let plugin_target = plugins_root.join(PLUGIN_DIR_NAME);
+            let stable_bin = tmp.path().join("bin").join(STABLE_BIN_NAME);
+
+            let _plugins_root_lock =
+                open_locked_dir_handle(&plugins_root, FILE_SHARE_READ | FILE_SHARE_WRITE);
+            let prepared =
+                prepare_windows_plugin_install(&plugins_root, &stable_bin).expect("prepare fresh");
+            assert!(prepared.staged.is_some(), "should stage in sibling parent");
+            let mut warnings = Vec::new();
+            apply_windows_plugin_install(prepared, &plugins_root, &plugin_target, &mut warnings)
+                .expect("fresh install under plugins_root lock");
+            assert!(warnings.is_empty());
+            assert!(is_companion_plugin_dir(&plugin_target).expect("valid plugin"));
+            assert_no_temp_leftovers(&plugins_root);
+            assert_no_temp_leftovers(&config_root);
+        }
+
+        // 2. Junctioned parent falls back to direct-create without traversing the junction,
+        //    and locked target directory returns actionable Quit Antigravity error.
+        {
+            let outside_parent = tmp.path().join("outside_parent");
+            fs::create_dir_all(&outside_parent).expect("mkdir outside_parent");
+            let junction_parent = tmp.path().join("junction_parent");
+            create_ntfs_junction(&junction_parent, &outside_parent);
+
+            let plugins_root = junction_parent.join("plugins");
+            fs::create_dir_all(&plugins_root).expect("mkdir plugins");
+            let plugin_target = plugins_root.join(PLUGIN_DIR_NAME);
+
+            let v1 = synthetic_bundle("0.1.0", "direct create\n", false);
+            let prepared =
+                prepare_windows_plugin_install_with_bundle(&plugins_root, v1).expect("prepare");
+            assert!(
+                prepared.sibling_root.is_none() && prepared.staged.is_none(),
+                "junctioned parent must not be used for sibling staging"
+            );
+            let mut warnings = Vec::new();
+            apply_windows_plugin_install_with_backoffs(
+                prepared,
+                &plugins_root,
+                &plugin_target,
+                &mut warnings,
+                &FAST_BACKOFFS,
+            )
+            .expect("direct-create fallback should succeed");
+            assert!(plugin_target.join("plugin.json").is_file());
+            assert_no_temp_leftovers(&outside_parent);
+
+            // 2b. Missing parent yields None sibling staging, and a locked target returns actionable Quit Antigravity error.
+            let missing_parent_plugins = tmp.path().join("missing_parent").join("plugins");
+            let prep_missing_parent = prepare_windows_plugin_install_with_bundle(
+                &missing_parent_plugins,
+                synthetic_bundle("0.1.0", "missing parent\n", false),
+            )
+            .expect("prepare with missing parent");
+            assert!(
+                prep_missing_parent.sibling_root.is_none() && prep_missing_parent.staged.is_none(),
+                "missing parent must not yield sibling staging"
+            );
+
+            const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+            let locked_plugins_root = tmp.path().join("locked_target_cfg").join("plugins");
+            fs::create_dir_all(&locked_plugins_root).expect("mkdir locked_plugins_root");
+            let locked_target = locked_plugins_root.join(PLUGIN_DIR_NAME);
+            let junc_real = tmp.path().join("locked_junc_real");
+            fs::create_dir_all(&junc_real).expect("mkdir junc_real");
+            create_ntfs_junction(&locked_target, &junc_real);
+            let _locked_junc_guard = HandleLockGuard(Some(
+                OpenOptions::new()
+                    .read(true)
+                    .custom_flags(FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT)
+                    .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+                    .open(&locked_target)
+                    .expect("lock junction handle without FILE_SHARE_DELETE"),
+            ));
+            let prep_locked = prepare_windows_plugin_install_with_bundle(
+                &locked_plugins_root,
+                synthetic_bundle("0.1.0", "locked target\n", false),
+            )
+            .expect("prepare");
+            let mut locked_warnings = Vec::new();
+            let err = apply_windows_plugin_install_with_backoffs(
+                prep_locked,
+                &locked_plugins_root,
+                &locked_target,
+                &mut locked_warnings,
+                &FAST_BACKOFFS,
+            )
+            .expect_err("locked target must fail with Quit Antigravity guidance");
+            assert!(
+                err.to_string().contains("Quit Antigravity"),
+                "expected Quit Antigravity guidance, got: {err}"
+            );
+        }
+
+        // 3. NTFS junction inside plugin_target is rejected fail-closed before any mutation.
+        {
+            let config_root = tmp.path().join("junc_inside_cfg");
+            let plugins_root = config_root.join("plugins");
+            fs::create_dir_all(&plugins_root).expect("mkdir plugins_root");
+            let plugin_target = plugins_root.join(PLUGIN_DIR_NAME);
+            fs::create_dir_all(&plugin_target).expect("mkdir plugin_target");
+            fs::write(plugin_target.join("README.md"), "UNTOUCHED\n").expect("write readme");
+            fs::write(
+                plugin_target.join("plugin.json"),
+                r#"{"name":"agy-companion","version":"0.1.0"}"#,
+            )
+            .expect("write plugin.json");
+
+            let outside_dir = tmp.path().join("outside_victim");
+            fs::create_dir_all(&outside_dir).expect("mkdir outside_dir");
+            fs::write(outside_dir.join("secret.txt"), "DO_NOT_TOUCH\n").expect("write secret");
+            create_ntfs_junction(&plugin_target.join("skills"), &outside_dir);
+
+            let _dir_lock =
+                open_locked_dir_handle(&plugin_target, FILE_SHARE_READ | FILE_SHARE_WRITE);
+            let v2 = synthetic_bundle("0.2.0", "SHOULD NOT WRITE\n", false);
+            let prepared =
+                prepare_windows_plugin_install_with_bundle(&plugins_root, v2).expect("prepare");
+            let mut warnings = Vec::new();
+            let err = apply_windows_plugin_install_with_backoffs(
+                prepared,
+                &plugins_root,
+                &plugin_target,
+                &mut warnings,
+                &FAST_BACKOFFS,
+            )
+            .expect_err("junction inside plugin_target must be rejected fail-closed");
+            assert!(
+                err.to_string().to_lowercase().contains("symbolic link"),
+                "expected symlink/junction rejection error, got: {err}"
+            );
+            assert_eq!(
+                fs::read_to_string(plugin_target.join("README.md")).expect("readme untouched"),
+                "UNTOUCHED\n"
+            );
+            assert_eq!(
+                fs::read_to_string(outside_dir.join("secret.txt")).expect("outside untouched"),
+                "DO_NOT_TOUCH\n"
+            );
+        }
+    }
+
+    #[test]
+    fn windows_uninstall_handles_locked_root_and_descendant_cascade_then_cleans_up() {
+        let tmp = TempDir::new().expect("tempdir");
+        let plugins_root = tmp.path().join("plugins");
+        fs::create_dir_all(&plugins_root).expect("mkdir plugins");
+        let plugin_target = plugins_root.join(PLUGIN_DIR_NAME);
+        let stable_bin = tmp.path().join("bin").join(STABLE_BIN_NAME);
+
+        let prepared = prepare_windows_plugin_install(&plugins_root, &stable_bin).expect("prepare");
+        let mut install_warnings = Vec::new();
+        apply_windows_plugin_install(
+            prepared,
+            &plugins_root,
+            &plugin_target,
+            &mut install_warnings,
+        )
+        .expect("install plugin");
+
+        let proxy_dir = plugin_target.join("sidecars").join("proxy");
+        let manifest_path = plugin_target.join("plugin.json");
+        let sidecar_path = proxy_dir.join("sidecar.json");
+
+        {
+            let _root_lock =
+                open_locked_dir_handle(&plugin_target, FILE_SHARE_READ | FILE_SHARE_WRITE);
+            let _desc_lock = open_locked_dir_handle(
+                &proxy_dir,
+                FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+            );
+
+            let step3 = uninstall_plugin_dir_step3_windows(&plugin_target)
+                .expect("step3 must return PendingLockedDir without error");
+            assert_eq!(step3, WindowsPluginUninstallStep3::PendingLockedDir);
+            assert!(
+                !manifest_path.exists(),
+                "plugin.json must be removed in Step 3"
+            );
+            assert!(
+                !sidecar_path.exists(),
+                "sidecar.json must be removed in Step 3"
+            );
+
+            let mut warnings = Vec::new();
+            let removed_while_locked = finalize_plugin_dir_cleanup_windows_with_backoffs(
+                &plugin_target,
+                &mut warnings,
+                &FAST_BACKOFFS,
+            )
+            .expect("finalize while locked");
+            assert!(!removed_while_locked);
+            assert!(
+                warnings.iter().any(
+                    |w| w.contains("quit Antigravity completely to remove the empty directory")
+                ),
+                "expected empty directory warning, got: {warnings:?}"
+            );
+        }
+
+        let mut final_warnings = Vec::new();
+        let removed_after_drop = finalize_plugin_dir_cleanup_windows_with_backoffs(
+            &plugin_target,
+            &mut final_warnings,
+            &FAST_BACKOFFS,
+        )
+        .expect("finalize after lock drop");
+        assert!(removed_after_drop);
+        assert!(final_warnings.is_empty());
+        assert!(!plugin_target.exists());
+    }
+}
