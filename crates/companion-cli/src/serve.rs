@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use companion_core::{AuthStore, FileAuthStore, SqliteUsageSink, UsageSink};
+use companion_core::{AuthStore, FileAuthStore, SqliteUsageSink, UsageSink, WakeDetector};
 use companion_providers::{
     CodexAuth, CodexAuthManager, CodexAuthOptions, CodexQuotaPublisher, LoopbackProxyClient,
 };
@@ -594,6 +594,7 @@ fn build_serve_proxy_state(
     upstream_catalog: Arc<companion_core::UpstreamModelCatalog>,
     quota_tx: tokio::sync::mpsc::Sender<companion_core::CodexRateLimitObservation>,
     codex_auth: Arc<CodexAuthManager>,
+    wake_detector: Arc<WakeDetector>,
     #[cfg(debug_assertions)] health_version_override: Option<String>,
 ) -> Result<ProxyState, CliError> {
     #[allow(unused_mut)]
@@ -603,6 +604,7 @@ fn build_serve_proxy_state(
         role: Some(proxy_role.to_string()),
         upstream_catalog: Some(upstream_catalog),
         codex_quota_publisher: Some(CodexQuotaPublisher::new(quota_tx)),
+        wake_detector: Some(wake_detector),
         ..Default::default()
     };
     #[cfg(debug_assertions)]
@@ -747,7 +749,9 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
     }
     let usage_sink: Arc<dyn UsageSink> = Arc::clone(&sqlite_sink) as Arc<dyn UsageSink>;
     let auth_store: Arc<dyn AuthStore> = Arc::new(FileAuthStore::for_config_path(&config_path)?);
-    let codex_auth_options = codex_auth_options_from_env()?;
+    let wake_detector = Arc::new(WakeDetector::new());
+    let mut codex_auth_options = codex_auth_options_from_env()?;
+    codex_auth_options.wake_detector = Some(Arc::clone(&wake_detector));
     let codex_auth = Arc::new(
         CodexAuthManager::with_options(Arc::clone(&auth_store), codex_auth_options)
             .map_err(|err| CliError::Proxy(ProxyError::Provider(err)))?,
@@ -947,6 +951,7 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
                 .take()
                 .expect("quota_tx must be available for replace_stale prebuild"),
             Arc::clone(&codex_auth),
+            Arc::clone(&wake_detector),
             #[cfg(debug_assertions)]
             health_version_override.clone(),
         )?)
@@ -1162,6 +1167,7 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
                 .take()
                 .expect("quota_tx must be available for post-bind ProxyState"),
             codex_auth,
+            wake_detector,
             #[cfg(debug_assertions)]
             health_version_override,
         )?,

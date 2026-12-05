@@ -157,7 +157,7 @@ pub(super) async fn proxy_gemini_handler(
                 error_kind = "oauth",
                 elapsed_ms,
                 retried = false,
-                wake_epoch = 0u64,
+                wake_epoch = state.wake_epoch(),
                 "upstream OAuth error"
             );
             return json_error_response(

@@ -13,6 +13,7 @@ pub mod update;
 pub mod update_policy;
 pub mod usage;
 pub mod validation;
+pub mod wake;
 
 pub use auth::{
     AUTH_DIR_NAME, AUTH_SCHEMA_VERSION, AuthStore, CODEX_AUTH_FILENAME,
@@ -130,3 +131,4 @@ pub use validation::{
     validate_api_key_str, validate_cloudcode_upstream_url, validate_listen_host,
     validate_trimmed_ascii_field, validate_upstream_url, validate_url_path,
 };
+pub use wake::{DEFAULT_WAKE_S0IX_JUMP_THRESHOLD, DEFAULT_WAKE_UNIX_DRIFT_THRESHOLD, WakeDetector};

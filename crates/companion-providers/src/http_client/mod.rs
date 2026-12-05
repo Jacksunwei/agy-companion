@@ -1,6 +1,9 @@
 use std::error::Error as StdError;
+use std::fmt;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
+use companion_core::WakeDetector;
 use http::HeaderValue;
 use serde_json::{Value, json};
 
@@ -14,7 +17,114 @@ pub const MAX_RETRY_INFO_DELAY_SECS: u64 = 120;
 /// Maximum accepted byte length for an inbound/outbound `Retry-After` header value.
 pub const MAX_RETRY_AFTER_HEADER_BYTES: usize = 128;
 
+/// Maximum TCP/TLS connect timeout for outbound provider and CloudCode HTTP clients.
+pub const OUTBOUND_MAX_CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Idle connection pool expiry so half-open NAT/VPN sockets are evicted proactively.
+pub const OUTBOUND_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// OS TCP keepalive interval for outbound provider and CloudCode sockets.
+pub const OUTBOUND_TCP_KEEPALIVE: Duration = Duration::from_secs(15);
+
+/// HTTP/2 PING keepalive interval for Codex ALPN clients.
+pub const CODEX_H2_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+
+/// HTTP/2 PING keepalive response timeout for Codex ALPN clients.
+pub const CODEX_H2_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(10);
+
 const RETRY_INFO_TYPE_URL: &str = "type.googleapis.com/google.rpc.RetryInfo";
+
+type ClientBuilderFn = Box<dyn Fn() -> Result<reqwest::Client, reqwest::Error> + Send + Sync>;
+
+struct RotatingHttpClientInner {
+    wake_detector: Arc<WakeDetector>,
+    build_client: ClientBuilderFn,
+    state: RwLock<(u64, reqwest::Client)>,
+}
+
+/// Thread-safe `reqwest::Client` holder that atomically rotates its underlying connection pool
+/// whenever the shared [`WakeDetector`] advances to a new sleep/wake epoch.
+#[derive(Clone)]
+pub struct RotatingHttpClient {
+    inner: Arc<RotatingHttpClientInner>,
+}
+
+impl fmt::Debug for RotatingHttpClient {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("RotatingHttpClient")
+            .field("wake_epoch", &self.wake_epoch())
+            .finish_non_exhaustive()
+    }
+}
+
+impl RotatingHttpClient {
+    /// Initializes a `RotatingHttpClient` by building its initial `reqwest::Client` once.
+    pub fn new<F>(wake_detector: Arc<WakeDetector>, build_client: F) -> Result<Self, reqwest::Error>
+    where
+        F: Fn() -> Result<reqwest::Client, reqwest::Error> + Send + Sync + 'static,
+    {
+        let initial_epoch = wake_detector.epoch();
+        let initial_client = build_client()?;
+        Ok(Self {
+            inner: Arc::new(RotatingHttpClientInner {
+                wake_detector,
+                build_client: Box::new(build_client),
+                state: RwLock::new((initial_epoch, initial_client)),
+            }),
+        })
+    }
+
+    /// Returns a cloned `reqwest::Client`, rotating the connection pool at most once per wake
+    /// epoch via fast-path `read()` and double-checked `write()` CAS.
+    pub fn client(&self) -> reqwest::Client {
+        let target_epoch = self.inner.wake_detector.check_and_advance();
+        {
+            let guard = self
+                .inner
+                .state
+                .read()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if guard.0 >= target_epoch {
+                return guard.1.clone();
+            }
+        }
+
+        let mut guard = self
+            .inner
+            .state
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if guard.0 >= target_epoch {
+            return guard.1.clone();
+        }
+
+        match (self.inner.build_client)() {
+            Ok(fresh) => {
+                *guard = (target_epoch, fresh.clone());
+                fresh
+            }
+            Err(err) => {
+                tracing::warn!(
+                    error = %err.without_url(),
+                    wake_epoch = target_epoch,
+                    "failed to rebuild HTTP client after wake; retaining previous pool"
+                );
+                guard.0 = target_epoch;
+                guard.1.clone()
+            }
+        }
+    }
+
+    /// Returns the current wake epoch from the shared [`WakeDetector`].
+    pub fn wake_epoch(&self) -> u64 {
+        self.inner.wake_detector.epoch()
+    }
+
+    /// Returns a reference to the underlying shared [`WakeDetector`].
+    pub fn wake_detector(&self) -> &Arc<WakeDetector> {
+        &self.inner.wake_detector
+    }
+}
 
 /// Parses an HTTP `Retry-After` header (delta-seconds or RFC 2822 / IMF-fixdate HTTP-date)
 /// into a relative delay in milliseconds from `now_ms`.
