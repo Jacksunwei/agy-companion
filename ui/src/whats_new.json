@@ -29,8 +29,13 @@
   {
     "minor": "0.2",
     "prevLabel": "0.1",
-    "compareUrl": "https://github.com/Jacksunwei/agy-companion/compare/v0.1.0...v0.2.0",
+    "compareUrl": "https://github.com/Jacksunwei/agy-companion/compare/v0.1.0...v0.2.1",
     "highlights": [
+      {
+        "kind": "new",
+        "title": "Provider icons in the model picker",
+        "detail": "Family icons for Codex, Ollama, and Gemini models."
+      },
       {
         "kind": "new",
         "title": "Ollama Cloud & usage limits",
