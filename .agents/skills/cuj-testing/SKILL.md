@@ -53,6 +53,7 @@ Tests MUST NEVER read, depend on, or mutate real developer state (`~/.config/agy
 
 ## 5. Adding Tests for New Interfaces
 
+- **Rust Test Placement:** Keep inline `#[cfg(test)] mod tests { ... }` only for small (`< ~150` LOC) localized pure-logic tests. Once a module's unit tests exceed `~150–200` LOC, extract a sibling `tests.rs` submodule (`foo/{mod.rs, tests.rs}` via `#[cfg(test)] mod tests;`, avoiding `#[path = ...]`) to preserve private access and fast single-binary `--lib` compilation without bloating production files. Keep top-level `tests/` strictly for consolidated black-box integration harnesses (one entry file + submodules, matching `tests/cli_integration.rs`).
 - **Config / Proxy / CLI:** Table-driven Rust unit/proxy tests for state transitions + 1 concurrency test for `0600` lock serialization.
 - **SQLite / Telemetry:** In-memory/tempdir Rust tests for empty DB, UTC day boundaries, cache-savings math, and malformed/zero-token rows.
 - **Sidecar API ↔ UI Wire:** Update golden fixtures in `ui/tests/fixtures/*.json`, assert `serde_json::to_value` parity in `crates/companion-ui/src/tests.rs`, and parse them in `ui/tests/protocol.test.ts`.

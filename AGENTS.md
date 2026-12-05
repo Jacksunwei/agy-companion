@@ -9,7 +9,7 @@ This repo uses **Antigravity customization conventions** (`AGENTS.md` + `.agents
 | `AGENTS.md` | Canonical repo contract (single root entrypoint). |
 | `README.md` | User overview, quickstarts, XDG/Windows paths, security summary. |
 | `.agents/rules/` | `workflow.md` (`always_on`: PR auto-merge, TDD, secrets, docs), `engineering-craft.md` (`always_on`: root-cause & anti-slop), `product-ux.md` (`model_decision`: Aux Panel UX & catalogs). |
-| `.agents/skills/` | On-demand skills: `cuj-testing/SKILL.md`, `local-dev/SKILL.md`, `release/SKILL.md`, `root-cause-engineering/SKILL.md`, `repo-hygiene/SKILL.md`, Desktop-only `rename-session/SKILL.md`. |
+| `.agents/skills/` | On-demand skills: `cuj-testing/SKILL.md`, `local-dev/SKILL.md`, `release/SKILL.md`, `root-cause-engineering/SKILL.md`, `repo-hygiene/SKILL.md`, `rust-craft/SKILL.md`, Desktop-only `rename-session/SKILL.md`. |
 | `Cargo.toml`, `Cargo.lock` | Rust workspace root (`edition = "2024"`, single SemVer source, Apache-2.0). |
 | `crates/` | 5-crate Rust workspace (`#![forbid(unsafe_code)]`): `companion-core`, `companion-providers`, `companion-proxy`, `companion-ui`, `companion-cli`. |
 | `ui/` | Vite + TypeScript + `vite-plugin-singlefile` Aux Panel UI (`ui/tests/` outside `ui/src/`), compiled to `ui/dist/index.html` (`< 512,000` B). |
