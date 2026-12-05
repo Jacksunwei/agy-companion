@@ -288,55 +288,86 @@ async fn auto_mode_falls_back_between_daily_and_prod_to_preserve_original_models
 }
 
 #[test]
-fn merge_available_models_omits_grouped_models_when_upstream_omits_or_empties_it() {
+fn merge_available_models_synthesizes_grouped_models_when_upstream_omits_or_empties_it() {
     for upstream in [
         json!({
             "models": {
+                "gemini-4-neon-xhigh": { "model": "MODEL_PLACEHOLDER_M402", "displayName": "Gemini 4 Neon (XHigh)" },
                 "gemini-4-neon-low": { "model": "MODEL_PLACEHOLDER_M400", "displayName": "Gemini 4 Neon (Low)" },
-                "gemini-4-neon-high": { "model": "MODEL_PLACEHOLDER_M401", "displayName": "Gemini 4 Neon (High)" }
+                "gemini-4-neon-high": { "model": "MODEL_PLACEHOLDER_M401", "displayName": "Gemini 4 Neon (High)" },
+                "gemini-pro-orchestrator": { "model": "MODEL_PLACEHOLDER_M403", "displayName": "Orchestrator" }
             },
             "agentModelSorts": [{
                 "displayName": "Recommended",
-                "groups": [{ "displayName": "Models", "modelIds": ["gemini-4-neon-low", "gemini-4-neon-high"] }]
+                "groups": [{ "displayName": "Models", "modelIds": ["gemini-4-neon-low", "gemini-4-neon-high", "gemini-4-neon-xhigh", "gemini-pro-orchestrator"] }]
             }]
         }),
         json!({
             "models": {
+                "gemini-4-neon-xhigh": { "model": "MODEL_PLACEHOLDER_M402", "displayName": "Gemini 4 Neon (XHigh)" },
                 "gemini-4-neon-low": { "model": "MODEL_PLACEHOLDER_M400", "displayName": "Gemini 4 Neon (Low)" },
-                "gemini-4-neon-high": { "model": "MODEL_PLACEHOLDER_M401", "displayName": "Gemini 4 Neon (High)" }
+                "gemini-4-neon-high": { "model": "MODEL_PLACEHOLDER_M401", "displayName": "Gemini 4 Neon (High)" },
+                "gemini-pro-orchestrator": { "model": "MODEL_PLACEHOLDER_M403", "displayName": "Orchestrator" }
             },
             "agentModelSorts": [{
                 "displayName": "Recommended",
-                "groups": [{ "displayName": "Models", "modelIds": ["gemini-4-neon-low", "gemini-4-neon-high"] }]
+                "groups": [{ "displayName": "Models", "modelIds": ["gemini-4-neon-low", "gemini-4-neon-high", "gemini-4-neon-xhigh", "gemini-pro-orchestrator"] }]
             }],
             "groupedModels": {}
         }),
     ] {
-        let merged_bytes = merge_available_models(
+        let merged_bytes = merge_available_models_all_providers(
             &serde_json::to_vec(&upstream).unwrap(),
             &["gemini-4-hydrogen".to_string()],
             "gemini-4-hydrogen",
+            &[],
+            "",
+            &["gemma4:31b".to_string(), "glm-5.3".to_string()],
+            "gemma4:31b",
         )
         .expect("merge succeeds");
         let merged: Value = serde_json::from_slice(&merged_bytes).unwrap();
+        let grouped = merged["groupedModels"]
+            .as_object()
+            .expect("synthesized groupedModels map");
 
-        // Must NOT synthesize a non-empty groupedModels map when upstream had none,
-        // otherwise Antigravity disables its label parser and flattens all original models.
-        let grouped_is_empty_or_absent = merged
-            .get("groupedModels")
-            .and_then(Value::as_object)
-            .is_none_or(Map::is_empty);
-        assert!(
-            grouped_is_empty_or_absent,
-            "expected absent/empty groupedModels, got: {:?}",
-            merged.get("groupedModels")
-        );
-
-        // Proxy variants are still present in models & groups[0] with label-parser-compatible names.
+        // Upstream multi-variant built-ins are synthesized in canonical low..max order with
+        // Antigravity's EFFORT_LABELS ("Extra" for xhigh) and no defaultThinkingSuffix override.
         assert_eq!(
-            merged["models"]["companion/gemini-4-hydrogen-xhigh"]["displayName"],
-            "Gemini 4 Hydrogen (AI Studio) (XHigh)"
+            grouped["gemini-4-neon"],
+            json!({
+                "displayName": "Gemini 4 Neon",
+                "supportedThinkingLevels": [
+                    { "thinkingSuffix": "low", "thinkingDisplayName": "Low" },
+                    { "thinkingSuffix": "high", "thinkingDisplayName": "High" },
+                    { "thinkingSuffix": "xhigh", "thinkingDisplayName": "Extra" }
+                ]
+            })
         );
+        // Standalone non-effort upstream models remain ungrouped plain rows.
+        assert!(!grouped.contains_key("gemini-pro-orchestrator"));
+
+        // Injected Gemini + Ollama Bool (Off/On) + Ollama Levels (High default) groups are emitted.
+        assert_eq!(
+            grouped["companion/gemini-4-hydrogen"]["displayName"],
+            "Gemini 4 Hydrogen (AI Studio)"
+        );
+        assert_eq!(
+            grouped["companion/gemma4:31b"],
+            json!({
+                "displayName": "Gemma 4 31B (Ollama)",
+                "supportedThinkingLevels": [
+                    { "thinkingSuffix": "off", "thinkingDisplayName": "Off" },
+                    { "thinkingSuffix": "on", "thinkingDisplayName": "On" }
+                ],
+                "defaultThinkingSuffix": "on"
+            })
+        );
+        assert_eq!(
+            grouped["companion/glm-5.3"]["defaultThinkingSuffix"],
+            json!("high")
+        );
+
         let group0 = merged["agentModelSorts"][0]["groups"][0]["modelIds"]
             .as_array()
             .unwrap();
@@ -347,6 +378,46 @@ fn merge_available_models_omits_grouped_models_when_upstream_omits_or_empties_it
                 .any(|v| v == "companion/gemini-4-hydrogen-xhigh")
         );
     }
+}
+
+#[test]
+fn merge_available_models_omits_grouped_models_when_upstream_ids_do_not_match_effort_suffixes() {
+    // Legacy catalog where display labels form a multi-variant family ("Gemini 3.5 Flash")
+    // but model IDs do not decompose as `<baseId>-<effort>` (no `-high` suffix).
+    let upstream = json!({
+        "models": {
+            "gemini-3.5-flash": { "model": "MODEL_PLACEHOLDER_M400", "displayName": "Gemini 3.5 Flash (High)" },
+            "gemini-3.5-flash-low": { "model": "MODEL_PLACEHOLDER_M401", "displayName": "Gemini 3.5 Flash (Medium)" },
+            "gemini-3.5-flash-extra-low": { "model": "MODEL_PLACEHOLDER_M402", "displayName": "Gemini 3.5 Flash (Low)" }
+        },
+        "agentModelSorts": [{
+            "displayName": "Recommended",
+            "groups": [{ "displayName": "Models", "modelIds": ["gemini-3.5-flash-extra-low", "gemini-3.5-flash-low", "gemini-3.5-flash"] }]
+        }]
+    });
+
+    let merged_bytes = merge_available_models_all_providers(
+        &serde_json::to_vec(&upstream).unwrap(),
+        &["gemini-4-hydrogen".to_string()],
+        "gemini-4-hydrogen",
+        &[],
+        "",
+        &["gemma4:31b".to_string()],
+        "gemma4:31b",
+    )
+    .expect("merge succeeds");
+    let merged: Value = serde_json::from_slice(&merged_bytes).unwrap();
+
+    // Must fail closed and omit groupedModels so Antigravity's legacy label parser stays active
+    // rather than flattening the legacy built-in family.
+    assert!(
+        merged
+            .get("groupedModels")
+            .and_then(Value::as_object)
+            .is_none_or(Map::is_empty),
+        "expected absent/empty groupedModels on legacy non-suffix upstream IDs, got: {:?}",
+        merged.get("groupedModels")
+    );
 }
 
 #[tokio::test]

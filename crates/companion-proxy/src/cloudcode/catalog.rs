@@ -525,6 +525,150 @@ fn build_injected_variant_details(
     Value::Object(details_map)
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct UpstreamEffort {
+    rank: u8,
+    suffix: &'static str,
+    display_name: &'static str,
+}
+
+/// Parses Antigravity's legacy trailing effort parenthetical:
+/// `/^(.*?)\s*\((low|medium|high|xhigh|max)(?:\s+thinking)?\)\s*$/i`.
+fn parse_upstream_effort_label(label: &str) -> Option<(&str, UpstreamEffort)> {
+    let trimmed = label.trim_end();
+    let without_close = trimmed.strip_suffix(')')?;
+    let (prefix, inner) = without_close.rsplit_once('(')?;
+    let base = prefix.trim();
+    if base.is_empty() {
+        return None;
+    }
+
+    let mut token = inner.trim();
+    if token.len() > "thinking".len()
+        && token[token.len() - "thinking".len()..].eq_ignore_ascii_case("thinking")
+    {
+        let before = &token[..token.len() - "thinking".len()];
+        if before.chars().last().is_some_and(char::is_whitespace) {
+            token = before.trim_end();
+        }
+    }
+
+    let effort = match token.to_ascii_lowercase().as_str() {
+        "low" => UpstreamEffort {
+            rank: 0,
+            suffix: "low",
+            display_name: "Low",
+        },
+        "medium" => UpstreamEffort {
+            rank: 1,
+            suffix: "medium",
+            display_name: "Medium",
+        },
+        "high" => UpstreamEffort {
+            rank: 2,
+            suffix: "high",
+            display_name: "High",
+        },
+        "xhigh" => UpstreamEffort {
+            rank: 3,
+            suffix: "xhigh",
+            display_name: "Extra",
+        },
+        "max" => UpstreamEffort {
+            rank: 4,
+            suffix: "max",
+            display_name: "Max",
+        },
+        _ => return None,
+    };
+
+    Some((base, effort))
+}
+
+/// Synthesizes `groupedModels` for upstream built-in multi-variant families when
+/// upstream omitted `groupedModels` (for example, prod/enterprise `cloudcode-pa`
+/// responses prior to server-side `groupedModels` rollout).
+///
+/// Fails closed (returns `None`) if any multi-variant upstream label family has
+/// a model ID that does not decompose cleanly as `<baseId>-<effort>`, so
+/// Antigravity's legacy label parser is never disabled at the expense of
+/// flattening built-in models.
+fn synthesize_upstream_grouped_models(
+    upstream_models: &Map<String, Value>,
+) -> Option<Map<String, Value>> {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    // Group parsed upstream variants by their display base label (mirroring
+    // Antigravity's client-side label parser).
+    let mut by_label: BTreeMap<String, Vec<(&str, UpstreamEffort)>> = BTreeMap::new();
+    for (model_id, details) in upstream_models {
+        if model_id.starts_with("companion/") {
+            continue;
+        }
+        let Some(display_name) = details.get("displayName").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some((base_label, effort)) = parse_upstream_effort_label(display_name) else {
+            continue;
+        };
+        by_label
+            .entry(base_label.to_string())
+            .or_default()
+            .push((model_id.as_str(), effort));
+    }
+
+    let mut synthesized = Map::new();
+    for (base_label, entries) in by_label {
+        let distinct_efforts: BTreeSet<UpstreamEffort> =
+            entries.iter().map(|(_, effort)| *effort).collect();
+        if distinct_efforts.len() < 2 {
+            // Single-variant upstream models render as plain rows in both
+            // legacy and server-grouped modes.
+            continue;
+        }
+
+        let mut by_base_id: BTreeMap<String, BTreeSet<UpstreamEffort>> = BTreeMap::new();
+        for (model_id, effort) in entries {
+            let suffix_with_dash = format!("-{}", effort.suffix);
+            let base_id = model_id.strip_suffix(&suffix_with_dash)?;
+            if base_id.is_empty() {
+                return None;
+            }
+            by_base_id
+                .entry(base_id.to_string())
+                .or_default()
+                .insert(effort);
+        }
+
+        // Every `<baseId>` derived from a multi-variant label family must have
+        // at least 2 distinct efforts so no built-in variant is orphaned.
+        if by_base_id.values().any(|efforts| efforts.len() < 2) {
+            return None;
+        }
+
+        for (base_id, efforts) in by_base_id {
+            let level_entries: Vec<Value> = efforts
+                .into_iter()
+                .map(|effort| {
+                    json!({
+                        "thinkingSuffix": effort.suffix,
+                        "thinkingDisplayName": effort.display_name
+                    })
+                })
+                .collect();
+            synthesized.insert(
+                base_id,
+                json!({
+                    "displayName": base_label,
+                    "supportedThinkingLevels": level_entries
+                }),
+            );
+        }
+    }
+
+    Some(synthesized)
+}
+
 fn append_injected_model_ids_to_sorts(
     root_obj: &mut Map<String, Value>,
     injected_model_ids: Vec<String>,
@@ -653,9 +797,11 @@ pub fn merge_available_models_all_providers(
     if !root_obj.get("models").is_some_and(Value::is_object) {
         root_obj.insert("models".to_string(), Value::Object(Map::new()));
     }
-    // Only populate `groupedModels` when upstream already returned a non-empty map.
-    // Creating a partial `groupedModels` when upstream omitted it disables Antigravity's
-    // legacy label parser and flattens all original models that are not in `groupedModels`.
+    // Preserve upstream `groupedModels` verbatim when present. When upstream
+    // omits it (e.g., prod/enterprise `cloudcode-pa` before server rollout),
+    // synthesize complete upstream built-in entries alongside `injected_groups`
+    // so Antigravity can switch to server-grouped submenus (including `Off`/`On`
+    // and `defaultThinkingSuffix`) without flattening any built-in model.
     let upstream_has_grouped_models = root_obj
         .get("groupedModels")
         .and_then(Value::as_object)
@@ -841,14 +987,22 @@ pub fn merge_available_models_all_providers(
         }
     }
 
-    if upstream_has_grouped_models
-        && let Some(grouped_obj) = root_obj
+    if upstream_has_grouped_models {
+        if let Some(grouped_obj) = root_obj
             .get_mut("groupedModels")
             .and_then(Value::as_object_mut)
+        {
+            for (base_id, group_val) in injected_groups {
+                grouped_obj.insert(base_id, group_val);
+            }
+        }
+    } else if !injected_groups.is_empty()
+        && let Some(mut synthesized) = synthesize_upstream_grouped_models(&upstream_models_snapshot)
     {
         for (base_id, group_val) in injected_groups {
-            grouped_obj.insert(base_id, group_val);
+            synthesized.insert(base_id, group_val);
         }
+        root_obj.insert("groupedModels".to_string(), Value::Object(synthesized));
     }
 
     append_injected_model_ids_to_sorts(root_obj, injected_model_ids);
