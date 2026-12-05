@@ -3,6 +3,9 @@ pub mod provider;
 pub mod quota;
 pub mod translate;
 
+#[cfg(test)]
+mod resilience_tests;
+
 pub use ndjson::{
     DEFAULT_MAX_NDJSON_LINE_BYTES, NdjsonByteStream, NdjsonLineDecoder, NdjsonToGeminiSseStream,
 };

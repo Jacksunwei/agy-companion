@@ -105,15 +105,30 @@ pub fn sanitize_codex_error_json(status: u16, upstream_body: &[u8]) -> (u16, Val
             "OpenAI Codex access denied for this account or model",
         ),
         (404, _) => (404, "NOT_FOUND", "OpenAI Codex endpoint or model not found"),
+        (408, _) => (
+            408,
+            "DEADLINE_EXCEEDED",
+            "OpenAI Codex upstream request timed out",
+        ),
         (code, _) if (400..500).contains(&code) => (
             code,
             "INVALID_ARGUMENT",
             "OpenAI Codex rejected the request",
         ),
+        (501, _) => (
+            501,
+            "UNIMPLEMENTED",
+            "OpenAI Codex upstream endpoint is not implemented",
+        ),
+        (504, _) => (
+            504,
+            "DEADLINE_EXCEEDED",
+            "OpenAI Codex upstream request timed out",
+        ),
         (code, _) if (500..600).contains(&code) => {
-            (code, "INTERNAL", "OpenAI Codex upstream service error")
+            (503, "UNAVAILABLE", "OpenAI Codex upstream service error")
         }
-        _ => (502, "INTERNAL", "OpenAI Codex upstream service error"),
+        _ => (503, "UNAVAILABLE", "OpenAI Codex upstream service error"),
     };
 
     (
@@ -170,7 +185,7 @@ impl UnaryGeminiAggregator {
                 .get("code")
                 .and_then(Value::as_u64)
                 .and_then(|c| u16::try_from(c).ok())
-                .unwrap_or(502);
+                .unwrap_or(503);
             self.error_frame = Some((code, chunk));
             return Ok(());
         }

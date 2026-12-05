@@ -234,6 +234,8 @@ pub(super) fn validate_inbound_api_key(
     }
 }
 
+const MAX_OUTBOUND_RETRY_AFTER_BYTES: usize = 128;
+
 pub(super) fn sanitize_outbound_content_type(raw: Option<&str>) -> Option<HeaderValue> {
     let raw = raw?;
     if !is_printable_ascii_with_space(raw.as_bytes()) {
@@ -241,6 +243,18 @@ pub(super) fn sanitize_outbound_content_type(raw: Option<&str>) -> Option<Header
     }
     let trimmed = raw.trim_matches(' ');
     if trimmed.is_empty() {
+        return None;
+    }
+    HeaderValue::from_str(trimmed).ok()
+}
+
+pub(super) fn sanitize_outbound_retry_after(raw: Option<&str>) -> Option<HeaderValue> {
+    let raw = raw?;
+    if !is_printable_ascii_with_space(raw.as_bytes()) {
+        return None;
+    }
+    let trimmed = raw.trim_matches(' ');
+    if trimmed.is_empty() || trimmed.len() > MAX_OUTBOUND_RETRY_AFTER_BYTES {
         return None;
     }
     HeaderValue::from_str(trimmed).ok()

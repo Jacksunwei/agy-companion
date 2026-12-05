@@ -1,11 +1,14 @@
 use std::fmt;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use ::url::Url;
 use companion_core::{ApiKey, GeminiConfig, api_key_hint};
 use futures_util::TryStreamExt;
 use http::header::{self, HeaderName, HeaderValue};
 
+use crate::http_client::{
+    classify_reqwest_error_kind, duration_to_ms_u64, validate_retry_after_header,
+};
 use crate::{
     BoxFuture, ByteStream, ForwardRequest, ForwardResponse, GeminiModelList, ProviderAdapter,
     ProviderError, filter_and_order_models,
@@ -244,6 +247,8 @@ impl ProviderAdapter for GeminiProvider {
             let api_key_header = self.resolve_api_key_header(req.api_key_override.as_deref())?;
             let content_type_header = resolve_content_type_header(req.content_type.as_deref())?;
 
+            let model = extract_safe_gemini_model(target_url.path());
+
             tracing::debug!(
                 base_url = %self.normalized_base_url,
                 path = %target_url.path(),
@@ -251,6 +256,7 @@ impl ProviderAdapter for GeminiProvider {
                 "forwarding Gemini request"
             );
 
+            let started_at = Instant::now();
             let response = self
                 .client
                 .post(target_url)
@@ -259,7 +265,20 @@ impl ProviderAdapter for GeminiProvider {
                 .body(req.body)
                 .send()
                 .await
-                .map_err(sanitize_reqwest_error)?;
+                .map_err(|err| {
+                    let sanitized = err.without_url();
+                    tracing::warn!(
+                        provider = "gemini",
+                        model = %model,
+                        error_kind = classify_reqwest_error_kind(&sanitized),
+                        elapsed_ms = duration_to_ms_u64(started_at.elapsed()),
+                        retried = false,
+                        wake_epoch = 0_u64,
+                        error = %sanitized,
+                        "upstream provider request failed"
+                    );
+                    sanitize_reqwest_error(sanitized)
+                })?;
 
             let status = response.status().as_u16();
             let content_type = response
@@ -267,12 +286,19 @@ impl ProviderAdapter for GeminiProvider {
                 .get(header::CONTENT_TYPE)
                 .and_then(|value| value.to_str().ok())
                 .map(str::to_owned);
+            let retry_after = validate_retry_after_header(
+                response
+                    .headers()
+                    .get(header::RETRY_AFTER)
+                    .and_then(|value| value.to_str().ok()),
+            );
             let stream: ByteStream =
                 Box::pin(response.bytes_stream().map_err(sanitize_reqwest_error));
 
             Ok(ForwardResponse {
                 status,
                 content_type,
+                retry_after,
                 stream,
             })
         })
@@ -366,6 +392,24 @@ impl ProviderAdapter for GeminiProvider {
             Ok(filter_and_order_models(parsed.models, None))
         })
     }
+}
+
+fn extract_safe_gemini_model(path: &str) -> String {
+    const PREFIX: &str = "/v1beta/models/";
+    let Some((_, tail)) = path.split_once(PREFIX) else {
+        return "unknown".to_string();
+    };
+    let target = tail.strip_prefix("models/").unwrap_or(tail);
+    let model = target.split_once(':').map_or(target, |(m, _)| m);
+    if model.is_empty()
+        || model.len() > 128
+        || !model
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+    {
+        return "unknown".to_string();
+    }
+    model.to_string()
 }
 
 fn sanitize_reqwest_error(err: reqwest::Error) -> ProviderError {

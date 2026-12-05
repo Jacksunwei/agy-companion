@@ -15,6 +15,8 @@ use super::provider::{
     read_bounded_body_strict, sanitize_ollama_reqwest_error,
 };
 use crate::ProviderError;
+use crate::http_client::current_epoch_ms;
+pub use crate::http_client::parse_retry_after_ms;
 
 pub const DEFAULT_OLLAMA_QUOTA_TIMEOUT: Duration = Duration::from_secs(10);
 pub const MAX_OLLAMA_QUOTA_BODY_BYTES: usize = 1024 * 1024;
@@ -424,27 +426,6 @@ pub fn parse_usage_response(
     })
 }
 
-pub fn parse_retry_after_ms(raw: Option<&str>, now_ms: u64) -> Option<u64> {
-    let trimmed = raw?.trim();
-    if trimmed.is_empty() {
-        return None;
-    }
-
-    if let Ok(secs) = trimmed.parse::<u64>() {
-        return Some(secs.saturating_mul(1_000));
-    }
-
-    let dt = chrono::DateTime::parse_from_rfc2822(trimmed)
-        .ok()
-        .or_else(|| {
-            chrono::NaiveDateTime::parse_from_str(trimmed, "%a, %d %b %Y %H:%M:%S GMT")
-                .ok()
-                .map(|naive| naive.and_utc().fixed_offset())
-        })?;
-    let target_ms = u64::try_from(dt.timestamp_millis().max(0)).unwrap_or(u64::MAX);
-    Some(target_ms.saturating_sub(now_ms))
-}
-
 fn extract_non_negative_finite_f64(val: Option<&Value>) -> Option<f64> {
     let num = val?.as_f64()?;
     if num.is_finite() {
@@ -493,10 +474,6 @@ fn sanitize_short_text(raw: &str) -> Option<String> {
         .collect();
     let trimmed = cleaned.trim();
     (!trimmed.is_empty()).then(|| trimmed.to_string())
-}
-
-fn current_epoch_ms() -> u64 {
-    u64::try_from(chrono::Utc::now().timestamp_millis().max(0)).unwrap_or(0)
 }
 
 #[cfg(test)]

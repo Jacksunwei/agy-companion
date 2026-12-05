@@ -13,8 +13,8 @@ use crate::ProxyState;
 
 use super::json_error_response;
 use super::middleware::{
-    body_read_error_response, sanitize_outbound_content_type, unwrap_bytes_body,
-    validate_inbound_api_key, validate_inbound_content_type,
+    body_read_error_response, sanitize_outbound_content_type, sanitize_outbound_retry_after,
+    unwrap_bytes_body, validate_inbound_api_key, validate_inbound_content_type,
 };
 use super::tee::{TrackedStream, UsageCollector, UsageOrigin, UsageTeeStream, select_tee_mode};
 use super::thought_sig::{
@@ -150,8 +150,18 @@ pub(super) async fn proxy_gemini_handler(
             return json_error_response(StatusCode::UNAUTHORIZED, message);
         }
         Err(ProviderError::OAuth(_)) => {
+            let elapsed_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+            tracing::warn!(
+                provider = origin.provider(),
+                model = %model,
+                error_kind = "oauth",
+                elapsed_ms,
+                retried = false,
+                wake_epoch = 0u64,
+                "upstream OAuth error"
+            );
             return json_error_response(
-                StatusCode::BAD_GATEWAY,
+                StatusCode::SERVICE_UNAVAILABLE,
                 "upstream OAuth authentication failed",
             );
         }
@@ -169,8 +179,8 @@ pub(super) async fn proxy_gemini_handler(
         }
         Err(ProviderError::Upstream(_)) => {
             return json_error_response(
-                StatusCode::BAD_GATEWAY,
-                "upstream provider request failed",
+                StatusCode::SERVICE_UNAVAILABLE,
+                "upstream provider temporarily unavailable",
             );
         }
     };
@@ -220,10 +230,14 @@ pub(super) async fn proxy_gemini_handler(
         }
     }
 
-    let status = StatusCode::from_u16(upstream.status).unwrap_or(StatusCode::BAD_GATEWAY);
+    let status = StatusCode::from_u16(upstream.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
     let mut response_builder = Response::builder().status(status);
     if let Some(ct_header) = sanitize_outbound_content_type(upstream.content_type.as_deref()) {
         response_builder = response_builder.header(header::CONTENT_TYPE, ct_header);
+    }
+    if let Some(retry_after_header) = sanitize_outbound_retry_after(upstream.retry_after.as_deref())
+    {
+        response_builder = response_builder.header(header::RETRY_AFTER, retry_after_header);
     }
 
     let stream_guard = state.enter_request();
@@ -243,6 +257,7 @@ pub(super) async fn proxy_gemini_handler(
             conversation_id,
             project,
             started_at,
+            bytes_forwarded: 0,
             finalized: false,
             errored: false,
             guard: stream_guard,

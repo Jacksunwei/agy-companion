@@ -189,6 +189,7 @@ pub(super) struct UsageTeeStream {
     pub(super) conversation_id: Option<String>,
     pub(super) project: Option<String>,
     pub(super) started_at: Instant,
+    pub(super) bytes_forwarded: u64,
     pub(super) finalized: bool,
     pub(super) errored: bool,
     pub(super) guard: InFlightGuard,
@@ -203,6 +204,7 @@ impl Stream for UsageTeeStream {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Some(Ok(bytes))) => {
                 this.guard.touch();
+                this.bytes_forwarded = this.bytes_forwarded.saturating_add(bytes.len() as u64);
                 this.collector.push_chunk(bytes.as_ref());
                 Poll::Ready(Some(Ok(bytes)))
             }
@@ -210,6 +212,27 @@ impl Stream for UsageTeeStream {
                 this.guard.touch();
                 this.errored = true;
                 this.finalized = true;
+                let elapsed_ms =
+                    u64::try_from(this.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+                let error_kind = match &err {
+                    ProviderError::Upstream(_) => "stream_abort",
+                    ProviderError::OAuth(_) => "oauth",
+                    ProviderError::AuthExpired(_) => "auth_expired",
+                    ProviderError::NotAuthenticated(_) => "not_authenticated",
+                    ProviderError::MissingApiKey => "missing_api_key",
+                    ProviderError::InvalidPath(_) => "invalid_path",
+                    ProviderError::InvalidRequest(_) => "invalid_request",
+                    ProviderError::AuthStore(_) => "auth_store",
+                    ProviderError::InvalidConfig(_) => "invalid_config",
+                };
+                tracing::warn!(
+                    provider = this.origin.provider(),
+                    model = %this.model,
+                    bytes_forwarded = this.bytes_forwarded,
+                    error_kind,
+                    elapsed_ms,
+                    "upstream response stream aborted mid-stream"
+                );
                 Poll::Ready(Some(Err(err)))
             }
             Poll::Ready(None) => {

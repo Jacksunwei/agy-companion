@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use companion_core::{
@@ -22,6 +22,10 @@ use super::translate::{
     translate_ollama_unary_response,
 };
 use crate::gemini::url::is_loopback_url;
+use crate::http_client::{
+    attach_retry_info, classify_reqwest_error_kind, current_epoch_ms, duration_to_ms_u64,
+    parse_retry_after_ms, validate_retry_after_header,
+};
 use crate::{
     BoxFuture, ByteStream, ForwardRequest, ForwardResponse, GeminiModelInfo, GeminiModelList,
     ProviderAdapter, ProviderError,
@@ -359,6 +363,7 @@ impl ProviderAdapter for OllamaProvider {
                 "forwarding Gemini request to Ollama Native /api/chat"
             );
 
+            let started_at = Instant::now();
             let response = self
                 .core
                 .client
@@ -369,13 +374,39 @@ impl ProviderAdapter for OllamaProvider {
                 .body(ollama_body)
                 .send()
                 .await
-                .map_err(sanitize_ollama_reqwest_error)?;
+                .map_err(|err| {
+                    let sanitized = err.without_url();
+                    tracing::warn!(
+                        provider = "ollama",
+                        model = %model,
+                        error_kind = classify_reqwest_error_kind(&sanitized),
+                        elapsed_ms = duration_to_ms_u64(started_at.elapsed()),
+                        retried = false,
+                        wake_epoch = 0_u64,
+                        error = %sanitized,
+                        "upstream provider request failed"
+                    );
+                    sanitize_ollama_reqwest_error(sanitized)
+                })?;
 
             let status = response.status();
             if !status.is_success() {
+                let retry_after = validate_retry_after_header(
+                    response
+                        .headers()
+                        .get(header::RETRY_AFTER)
+                        .and_then(|v| v.to_str().ok()),
+                );
                 let err_body = read_bounded_body(response, MAX_ERROR_BODY_BYTES).await;
-                let (mapped_status, err_json) =
+                let (mapped_status, mut err_json) =
                     sanitize_ollama_error_json(status.as_u16(), &err_body);
+                let forwarded_retry_after = if mapped_status == 429 || mapped_status == 503 {
+                    let delay_ms = parse_retry_after_ms(retry_after.as_deref(), current_epoch_ms());
+                    attach_retry_info(&mut err_json, delay_ms);
+                    retry_after
+                } else {
+                    None
+                };
                 tracing::warn!(
                     base_url = %self.core.normalized_base_url,
                     model = %model,
@@ -385,11 +416,12 @@ impl ProviderAdapter for OllamaProvider {
                     "Ollama upstream returned non-2xx response"
                 );
                 let payload = Bytes::from(serde_json::to_vec(&err_json).unwrap_or_else(|_| {
-                    br#"{"error":{"code":502,"message":"Ollama upstream service error","status":"UNAVAILABLE"}}"#.to_vec()
+                    br#"{"error":{"code":503,"message":"Ollama upstream service error","status":"UNAVAILABLE"}}"#.to_vec()
                 }));
                 return Ok(ForwardResponse {
                     status: mapped_status,
                     content_type: Some("application/json".to_string()),
+                    retry_after: forwarded_retry_after,
                     stream: single_bytes_stream(payload),
                 });
             }
@@ -403,6 +435,7 @@ impl ProviderAdapter for OllamaProvider {
                 Ok(ForwardResponse {
                     status: 200,
                     content_type: Some("text/event-stream".to_string()),
+                    retry_after: None,
                     stream: sse_stream,
                 })
             } else {
@@ -421,6 +454,7 @@ impl ProviderAdapter for OllamaProvider {
                 Ok(ForwardResponse {
                     status: final_status,
                     content_type: Some("application/json".to_string()),
+                    retry_after: None,
                     stream: single_bytes_stream(payload),
                 })
             }
