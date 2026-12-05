@@ -21,6 +21,7 @@ pub use response::{
 };
 pub(crate) use sse::format_gemini_sse_frame;
 pub use sse::{
-    CodexSseTranslator, DEFAULT_MAX_CODEX_SSE_EVENT_BYTES, DEFAULT_MAX_TOOL_CALL_ARGS_BYTES,
-    DEFAULT_MAX_TOTAL_TOOL_CALL_ARGS_BYTES, MAX_CONCURRENT_TOOL_CALLS,
+    CodexSseTranslator, CodexStreamTranslation, DEFAULT_MAX_CODEX_SSE_EVENT_BYTES,
+    DEFAULT_MAX_TOOL_CALL_ARGS_BYTES, DEFAULT_MAX_TOTAL_TOOL_CALL_ARGS_BYTES,
+    MAX_CONCURRENT_TOOL_CALLS,
 };
