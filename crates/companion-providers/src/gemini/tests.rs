@@ -1066,10 +1066,12 @@ fn debug_redacts_api_keys_on_gemini_provider_and_forward_request() {
     let resp = ForwardResponse {
         status: 200,
         content_type: Some("application/json".to_string()),
+        retry_after: Some("30".to_string()),
         stream: Box::pin(stream::empty()),
     };
     let resp_dbg = format!("{resp:?}");
     assert!(resp_dbg.contains("<ByteStream>"));
+    assert!(resp_dbg.contains("retry_after: Some(\"30\")"));
 }
 
 // 11. Content-Type default and invalid header handling
@@ -1990,4 +1992,191 @@ async fn quarantines_placeholder_api_key_across_config_override_and_env() {
         .expect("falls back from placeholder config to real env key");
     assert_eq!(seen_key.lock().await.as_deref(), Some("AIzaSyRealEnv12345"));
     assert_eq!(hits.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn forwards_validated_retry_after_and_preserves_status_and_bytes_untouched() {
+    let router = Router::new().route(
+        "/v1beta/models/{*rest}",
+        post(|body: Bytes| async move {
+            let mode = std::str::from_utf8(&body).unwrap_or("");
+            let (status, retry_after, payload): (StatusCode, Option<HeaderValue>, &'static [u8]) =
+                match mode {
+                    "429-delta" => (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        Some(HeaderValue::from_static("30")),
+                        br#"{"error":{"code":429,"raw":"exact-429-bytes"}}"#,
+                    ),
+                    "503-date" => (
+                        StatusCode::SERVICE_UNAVAILABLE,
+                        Some(HeaderValue::from_static("Wed, 21 Oct 2015 07:28:00 GMT")),
+                        br#"{"error":{"code":503,"raw":"exact-503-bytes"}}"#,
+                    ),
+                    "500-passthrough" => (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        None,
+                        br#"{"error":{"code":500,"status":"INTERNAL"}}"#,
+                    ),
+                    "429-tab-invalid" => (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        Some(HeaderValue::from_bytes(b"15\tbad").expect("tab header")),
+                        br#"{"error":{"code":429}}"#,
+                    ),
+                    "429-oversized" => (
+                        StatusCode::TOO_MANY_REQUESTS,
+                        Some(HeaderValue::from_str(&"9".repeat(200)).expect("long header")),
+                        br#"{"error":{"code":429}}"#,
+                    ),
+                    _ => (StatusCode::OK, None, b"{}"),
+                };
+
+            let mut builder = Response::builder()
+                .status(status)
+                .header(http::header::CONTENT_TYPE, "application/json");
+            if let Some(ra) = retry_after {
+                builder = builder.header(http::header::RETRY_AFTER, ra);
+            }
+            builder.body(Body::from(payload)).expect("response")
+        }),
+    );
+    let server = spawn_mock_server(router).await;
+    let provider = provider_for(&server.base_url, Some("AIzaSyRetryTest12345"), None);
+
+    let call = |mode: &'static str| {
+        let provider = provider.clone();
+        async move {
+            let resp = provider
+                .forward_gemini(ForwardRequest {
+                    path_and_query: "/v1beta/models/gemini-4-hydrogen:generateContent".to_string(),
+                    body: Bytes::from_static(mode.as_bytes()),
+                    content_type: Some("application/json".to_string()),
+                    api_key_override: None,
+                    conversation_id: None,
+                })
+                .await
+                .expect("forward response");
+            let status = resp.status;
+            let retry_after = resp.retry_after.clone();
+            let raw = collect_stream(resp).await;
+            (status, retry_after, raw)
+        }
+    };
+
+    let (status, ra, raw) = call("429-delta").await;
+    assert_eq!(status, 429);
+    assert_eq!(ra.as_deref(), Some("30"));
+    assert_eq!(raw, br#"{"error":{"code":429,"raw":"exact-429-bytes"}}"#);
+
+    let (status, ra, raw) = call("503-date").await;
+    assert_eq!(status, 503);
+    assert_eq!(ra.as_deref(), Some("Wed, 21 Oct 2015 07:28:00 GMT"));
+    assert_eq!(raw, br#"{"error":{"code":503,"raw":"exact-503-bytes"}}"#);
+
+    // S4: upstream 500 stays 500 with untouched bytes.
+    let (status, ra, raw) = call("500-passthrough").await;
+    assert_eq!(status, 500);
+    assert_eq!(ra, None);
+    assert_eq!(raw, br#"{"error":{"code":500,"status":"INTERNAL"}}"#);
+
+    // Control-char and oversized Retry-After headers are stripped.
+    let (status, ra, _) = call("429-tab-invalid").await;
+    assert_eq!(status, 429);
+    assert_eq!(ra, None);
+
+    let (status, ra, _) = call("429-oversized").await;
+    assert_eq!(status, 429);
+    assert_eq!(ra, None);
+
+    // CRLF injection rejected directly by validator.
+    assert_eq!(
+        crate::validate_retry_after_header(Some("30\r\nX-Injected: 1")),
+        None
+    );
+}
+
+#[test]
+fn gemini_preheader_connect_error_emits_single_redacted_warn_with_safe_model() {
+    #[derive(Clone, Default)]
+    struct CapturingWarnSubscriber {
+        events: Arc<std::sync::Mutex<Vec<String>>>,
+    }
+    #[derive(Default)]
+    struct FieldCollector(Vec<String>);
+    impl tracing::field::Visit for FieldCollector {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn fmt::Debug) {
+            self.0.push(format!("{}={value:?}", field.name()));
+        }
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            self.0.push(format!("{}={value}", field.name()));
+        }
+    }
+    impl tracing::Subscriber for CapturingWarnSubscriber {
+        fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+            *metadata.level() <= tracing::Level::WARN
+        }
+        fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            tracing::span::Id::from_u64(1)
+        }
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            if *event.metadata().level() <= tracing::Level::WARN {
+                let mut collector = FieldCollector::default();
+                event.record(&mut collector);
+                self.events.lock().unwrap().push(collector.0.join(" "));
+            }
+        }
+        fn enter(&self, _span: &tracing::span::Id) {}
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let sub = CapturingWarnSubscriber::default();
+    let captured = Arc::clone(&sub.events);
+    let _parallel_dispatch = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+
+    let closed_port = crate::alloc_test_loopback_port();
+    let secret_key = "AIzaSyGeminiSecretNeverLog9999";
+    let provider = provider_for(
+        &format!("http://127.0.0.1:{closed_port}"),
+        Some(secret_key),
+        None,
+    );
+
+    tracing::subscriber::with_default(sub, || {
+        rt.block_on(async {
+            let err = provider
+                .forward_gemini(ForwardRequest {
+                    path_and_query:
+                        "/v1beta/models/gemini-4-hydrogen:streamGenerateContent?key=QUERY_SECRET_VALUE&alt=sse"
+                            .to_string(),
+                    body: Bytes::from_static(b"{}"),
+                    content_type: Some("application/json".to_string()),
+                    api_key_override: None,
+                    conversation_id: None,
+                })
+                .await
+                .expect_err("closed port must fail");
+            assert!(matches!(err, ProviderError::Upstream(_)));
+        });
+    });
+
+    let logged = captured.lock().unwrap();
+    assert_eq!(logged.len(), 1, "expected exactly 1 warn, got: {logged:?}");
+    let line = &logged[0];
+    assert!(line.contains("provider=gemini"), "line: {line}");
+    assert!(line.contains("model=gemini-4-hydrogen"), "line: {line}");
+    assert!(line.contains("error_kind=connect"), "line: {line}");
+    assert!(line.contains("elapsed_ms="), "line: {line}");
+    assert!(line.contains("retried=false"), "line: {line}");
+    assert!(line.contains("wake_epoch=0"), "line: {line}");
+    assert!(
+        !line.contains("QUERY_SECRET_VALUE"),
+        "query secret leaked: {line}"
+    );
+    assert!(!line.contains(secret_key), "api key leaked: {line}");
+    assert!(!line.contains("/v1beta/models/"), "raw URL leaked: {line}");
 }

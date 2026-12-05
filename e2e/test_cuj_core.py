@@ -294,7 +294,7 @@ class TestCujGeminiProxy(E2ETestCase):
                 self.assertEqual(stat.S_IMODE(os.lstat(sf).st_mode), 0o600, f"Bad mode on {sf}")
 
     def test_cuj_gemini_upstream_fault_recovery_and_concurrency(self) -> None:
-        """Proxy propagates 400/429/500 verbatim, returns 502 on TCP RST, recovers, and isolates 4 concurrent calls."""
+        """Proxy propagates 400/429/500 verbatim, returns 503 UNAVAILABLE on TCP RST, recovers, and isolates 4 concurrent calls."""
         env = self.make_env()
         mock = self.start_mock_gemini()
         api_key = "AIzaSyCujFaultKey5678"
@@ -329,8 +329,12 @@ class TestCujGeminiProxy(E2ETestCase):
             headers={"Content-Type": "application/json"},
             body=b'{"contents":[]}',
         )
-        self.assertEqual(r_rst.status, 502, r_rst.text)
+        self.assertEqual(r_rst.status, 503, r_rst.text)
         self.assertNotIn(api_key, r_rst.text)
+        rst_err = r_rst.json().get("error", {})
+        self.assertEqual(rst_err.get("code"), 503, r_rst.text)
+        self.assertEqual(rst_err.get("status"), "UNAVAILABLE", r_rst.text)
+        self.assertTrue(isinstance(rst_err.get("message"), str) and rst_err["message"], r_rst.text)
 
         # Immediate recovery to 200.
         r_ok = http_raw_request(

@@ -27,6 +27,7 @@ use tracing::{debug, warn};
 use url::{Origin, Url, form_urlencoded};
 
 use crate::gemini::url::is_loopback_url;
+use crate::http_client::{classify_reqwest_error_kind, duration_to_ms_u64};
 use crate::{BoxFuture, ProviderError};
 
 pub const DEFAULT_CODEX_OAUTH_ISSUER: &str = "https://auth.openai.com";
@@ -714,6 +715,7 @@ impl CodexAuthManager {
             .append_pair("refresh_token", current.refresh_token.expose())
             .finish();
 
+        let started_at = Instant::now();
         let resp = self
             .inner
             .client
@@ -723,9 +725,19 @@ impl CodexAuthManager {
             .send()
             .await
             .map_err(|err| {
+                let sanitized = err.without_url();
+                warn!(
+                    provider = "openai-codex",
+                    model = "oauth-refresh",
+                    error_kind = classify_reqwest_error_kind(&sanitized),
+                    elapsed_ms = duration_to_ms_u64(started_at.elapsed()),
+                    retried = false,
+                    wake_epoch = 0_u64,
+                    error = %sanitized,
+                    "OpenAI OAuth token refresh request failed"
+                );
                 ProviderError::Upstream(format!(
-                    "OpenAI OAuth token refresh request failed: {}",
-                    err.without_url()
+                    "OpenAI OAuth token refresh request failed: {sanitized}"
                 ))
             })?;
 
@@ -745,6 +757,16 @@ impl CodexAuthManager {
                     CODEX_SESSION_EXPIRED_MSG.to_string(),
                 ));
             }
+            warn!(
+                provider = "openai-codex",
+                model = "oauth-refresh",
+                error_kind = "status",
+                elapsed_ms = duration_to_ms_u64(started_at.elapsed()),
+                retried = false,
+                wake_epoch = 0_u64,
+                upstream_status = status.as_u16(),
+                "OpenAI OAuth token refresh returned transient non-2xx status"
+            );
             return Err(ProviderError::Upstream(format!(
                 "OpenAI OAuth token refresh failed with HTTP {}",
                 status.as_u16()
@@ -752,13 +774,41 @@ impl CodexAuthManager {
         }
         if !status.is_success() {
             let _ = read_bounded_body(resp, MAX_OAUTH_ERROR_BODY_BYTES).await;
+            warn!(
+                provider = "openai-codex",
+                model = "oauth-refresh",
+                error_kind = "status",
+                elapsed_ms = duration_to_ms_u64(started_at.elapsed()),
+                retried = false,
+                wake_epoch = 0_u64,
+                upstream_status = status.as_u16(),
+                "OpenAI OAuth token refresh returned transient non-2xx status"
+            );
             return Err(ProviderError::Upstream(format!(
                 "OpenAI OAuth token refresh failed with HTTP {}",
                 status.as_u16()
             )));
         }
 
-        let bytes = read_bounded_body(resp, MAX_OAUTH_RESPONSE_BYTES).await?;
+        let bytes = read_bounded_body(resp, MAX_OAUTH_RESPONSE_BYTES)
+            .await
+            .map_err(|err| {
+                let msg = match err {
+                    ProviderError::OAuth(m) => m,
+                    other => other.to_string(),
+                };
+                warn!(
+                    provider = "openai-codex",
+                    model = "oauth-refresh",
+                    error_kind = "transport",
+                    elapsed_ms = duration_to_ms_u64(started_at.elapsed()),
+                    retried = false,
+                    wake_epoch = 0_u64,
+                    error = %msg,
+                    "OpenAI OAuth token refresh response body read failed"
+                );
+                ProviderError::Upstream(msg)
+            })?;
         let token_resp: OAuthTokenResponse = serde_json::from_slice(&bytes).map_err(|_| {
             ProviderError::Upstream(
                 "OpenAI OAuth token refresh returned malformed JSON".to_string(),

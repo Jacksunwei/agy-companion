@@ -5,7 +5,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::task::{Context, Poll};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use bytes::Bytes;
 use companion_core::{
@@ -27,6 +27,10 @@ use crate::codex::translate::{
     sanitize_codex_error_json, translate_gemini_to_codex_request_with_cache_key,
 };
 use crate::gemini::url::is_loopback_url;
+use crate::http_client::{
+    attach_retry_info, classify_reqwest_error_kind, current_epoch_ms, duration_to_ms_u64,
+    parse_retry_after_ms, validate_retry_after_header,
+};
 use crate::{
     BoxFuture, ByteStream, ForwardRequest, ForwardResponse, GeminiModelInfo, GeminiModelList,
     ProviderAdapter, ProviderError,
@@ -234,6 +238,7 @@ impl CodexProvider {
 
     async fn send_responses_request(
         &self,
+        model: &str,
         body: Bytes,
         creds: &CodexCredentials,
         session_id: Option<&str>,
@@ -289,7 +294,23 @@ impl CodexProvider {
                     publisher.next_seq.fetch_add(1, Ordering::Relaxed),
                 )
             });
-        let response = req.send().await.map_err(sanitize_reqwest_error)?;
+        let started_at = Instant::now();
+        let response = req.send().await.map_err(|err| {
+            let sanitized = err.without_url();
+            if timeout_override.is_none() {
+                tracing::warn!(
+                    provider = "openai-codex",
+                    model = %model,
+                    error_kind = classify_reqwest_error_kind(&sanitized),
+                    elapsed_ms = duration_to_ms_u64(started_at.elapsed()),
+                    retried = false,
+                    wake_epoch = 0_u64,
+                    error = %sanitized,
+                    "upstream provider request failed"
+                );
+            }
+            sanitize_reqwest_error(sanitized)
+        })?;
         if let Some((publisher, binding, dispatch_seq)) = capture {
             publisher.observe(binding, dispatch_seq, &response);
         }
@@ -298,13 +319,14 @@ impl CodexProvider {
 
     async fn send_with_single_401_retry(
         &self,
+        model: &str,
         body: Bytes,
         session_id: Option<&str>,
         timeout_override: Option<Duration>,
     ) -> Result<reqwest::Response, ProviderError> {
         let creds = self.auth.valid_credentials(false).await?;
         let response = self
-            .send_responses_request(body.clone(), &creds, session_id, timeout_override)
+            .send_responses_request(model, body.clone(), &creds, session_id, timeout_override)
             .await?;
 
         if response.status() == reqwest::StatusCode::UNAUTHORIZED {
@@ -314,7 +336,7 @@ impl CodexProvider {
             );
             let refreshed = self.auth.valid_credentials(true).await?;
             return self
-                .send_responses_request(body, &refreshed, session_id, timeout_override)
+                .send_responses_request(model, body, &refreshed, session_id, timeout_override)
                 .await;
         }
 
@@ -388,14 +410,27 @@ impl ProviderAdapter for CodexProvider {
             );
 
             let response = self
-                .send_with_single_401_retry(codex_body, session_id, None)
+                .send_with_single_401_retry(&model, codex_body, session_id, None)
                 .await?;
             let status = response.status();
 
             if !status.is_success() {
+                let retry_after = validate_retry_after_header(
+                    response
+                        .headers()
+                        .get(header::RETRY_AFTER)
+                        .and_then(|v| v.to_str().ok()),
+                );
                 let err_body = read_bounded_body(response, MAX_ERROR_BODY_BYTES).await;
-                let (mapped_status, err_json) =
+                let (mapped_status, mut err_json) =
                     sanitize_codex_error_json(status.as_u16(), &err_body);
+                let forwarded_retry_after = if mapped_status == 429 || mapped_status == 503 {
+                    let delay_ms = parse_retry_after_ms(retry_after.as_deref(), current_epoch_ms());
+                    attach_retry_info(&mut err_json, delay_ms);
+                    retry_after
+                } else {
+                    None
+                };
                 let (error_code, error_type) = extract_safe_codex_error_fields(&err_body);
                 tracing::warn!(
                     base_url = %self.normalized_base_url,
@@ -408,11 +443,12 @@ impl ProviderAdapter for CodexProvider {
                     "OpenAI Codex returned non-2xx response"
                 );
                 let payload = Bytes::from(serde_json::to_vec(&err_json).unwrap_or_else(|_| {
-                    br#"{"error":{"code":502,"message":"OpenAI Codex upstream service error","status":"INTERNAL"}}"#.to_vec()
+                    br#"{"error":{"code":503,"message":"OpenAI Codex upstream service error","status":"UNAVAILABLE"}}"#.to_vec()
                 }));
                 return Ok(ForwardResponse {
                     status: mapped_status,
                     content_type: Some("application/json".to_string()),
+                    retry_after: forwarded_retry_after,
                     stream: single_bytes_stream(payload),
                 });
             }
@@ -423,6 +459,7 @@ impl ProviderAdapter for CodexProvider {
                 Ok(ForwardResponse {
                     status: 200,
                     content_type: Some("text/event-stream".to_string()),
+                    retry_after: None,
                     stream: translated_stream,
                 })
             } else {
@@ -449,6 +486,7 @@ impl ProviderAdapter for CodexProvider {
                 Ok(ForwardResponse {
                     status: final_status,
                     content_type: Some("application/json".to_string()),
+                    retry_after: None,
                     stream: single_bytes_stream(payload),
                 })
             }
@@ -487,7 +525,7 @@ impl ProviderAdapter for CodexProvider {
                 .timeout
                 .min(Duration::from_secs(HEALTH_CHECK_TIMEOUT_SECS));
             let response = self
-                .send_with_single_401_retry(probe_body, None, Some(timeout))
+                .send_with_single_401_retry(&self.default_model, probe_body, None, Some(timeout))
                 .await?;
 
             if response.status().is_success() {

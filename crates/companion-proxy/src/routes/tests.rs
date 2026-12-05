@@ -28,7 +28,10 @@ use super::thought_sig::{
     SniffedErrorPrefix, THOUGHT_SIG_ERROR_SNIFF_MAX_BYTES, replay_buffered_stream,
     sniff_error_prefix,
 };
-use super::{DEFAULT_MAX_JSON_TEE_BYTES, MAX_PROXY_BODY_BYTES, build_router};
+use super::{
+    DEFAULT_MAX_JSON_TEE_BYTES, MAX_PROXY_BODY_BYTES, build_router, google_rpc_status,
+    json_error_response,
+};
 use crate::{PROTOCOL_VERSION, ProxyState, ProxyStateOptions, StatsSnapshot};
 
 fn test_proxy_state(
@@ -60,6 +63,7 @@ impl UsageSink for RecordingSink {
 struct StubProvider {
     status: u16,
     content_type: Option<String>,
+    retry_after: Option<String>,
     chunks: Vec<Result<Bytes, String>>,
     error_kind: Option<StubError>,
     hits: AtomicUsize,
@@ -70,6 +74,8 @@ struct StubProvider {
 enum StubError {
     InvalidPath,
     MissingApiKey,
+    AuthExpired,
+    OAuth,
     InvalidConfig,
     Upstream,
 }
@@ -79,6 +85,7 @@ impl StubProvider {
         Self {
             status: 200,
             content_type: content_type.map(str::to_string),
+            retry_after: None,
             chunks: chunks.into_iter().map(Ok).collect(),
             error_kind: None,
             hits: AtomicUsize::new(0),
@@ -90,6 +97,24 @@ impl StubProvider {
         Self {
             status,
             content_type: content_type.map(str::to_string),
+            retry_after: None,
+            chunks: vec![Ok(body)],
+            error_kind: None,
+            hits: AtomicUsize::new(0),
+            captured: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn with_status_and_retry_after(
+        status: u16,
+        content_type: Option<&str>,
+        retry_after: Option<&str>,
+        body: Bytes,
+    ) -> Self {
+        Self {
+            status,
+            content_type: content_type.map(str::to_string),
+            retry_after: retry_after.map(str::to_string),
             chunks: vec![Ok(body)],
             error_kind: None,
             hits: AtomicUsize::new(0),
@@ -101,6 +126,7 @@ impl StubProvider {
         Self {
             status: 200,
             content_type: None,
+            retry_after: None,
             chunks: Vec::new(),
             error_kind: Some(err),
             hits: AtomicUsize::new(0),
@@ -131,6 +157,7 @@ impl ProviderAdapter for StubProvider {
         let error_kind = self.error_kind;
         let status = self.status;
         let content_type = self.content_type.clone();
+        let retry_after = self.retry_after.clone();
         let chunks: Vec<Result<Bytes, ProviderError>> = self
             .chunks
             .iter()
@@ -147,6 +174,13 @@ impl ProviderAdapter for StubProvider {
                         ProviderError::InvalidPath("SECRET_PATH_TOKEN /etc/passwd".to_string())
                     }
                     StubError::MissingApiKey => ProviderError::MissingApiKey,
+                    StubError::AuthExpired => {
+                        ProviderError::AuthExpired("session expired".to_string())
+                    }
+                    StubError::OAuth => ProviderError::OAuth(
+                        "oauth token refresh failed OAUTH_SECRET_TOKEN https://auth.example/token"
+                            .to_string(),
+                    ),
                     StubError::InvalidConfig => {
                         ProviderError::InvalidConfig("AIzaSUPERSECRETCONFIG".to_string())
                     }
@@ -158,6 +192,7 @@ impl ProviderAdapter for StubProvider {
             Ok(ForwardResponse {
                 status,
                 content_type,
+                retry_after,
                 stream: Box::pin(stream::iter(chunks)),
             })
         })
@@ -339,6 +374,7 @@ async fn streams_sse_unbuffered_incrementally_before_upstream_closes() {
                 Ok(ForwardResponse {
                     status: 200,
                     content_type: Some("text/event-stream; charset=utf-8".to_string()),
+                    retry_after: None,
                     stream: Box::pin(stream),
                 })
             })
@@ -713,13 +749,39 @@ async fn rejects_malformed_or_duplicate_inbound_headers_with_400_and_zero_upstre
 #[tokio::test]
 async fn maps_provider_errors_and_traversal_paths_to_sanitized_json_statuses() {
     let cases = [
-        (StubError::InvalidPath, StatusCode::BAD_REQUEST),
-        (StubError::MissingApiKey, StatusCode::UNAUTHORIZED),
-        (StubError::InvalidConfig, StatusCode::INTERNAL_SERVER_ERROR),
-        (StubError::Upstream, StatusCode::BAD_GATEWAY),
+        (
+            StubError::InvalidPath,
+            StatusCode::BAD_REQUEST,
+            "INVALID_ARGUMENT",
+        ),
+        (
+            StubError::MissingApiKey,
+            StatusCode::UNAUTHORIZED,
+            "UNAUTHENTICATED",
+        ),
+        (
+            StubError::AuthExpired,
+            StatusCode::UNAUTHORIZED,
+            "UNAUTHENTICATED",
+        ),
+        (
+            StubError::OAuth,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "UNAVAILABLE",
+        ),
+        (
+            StubError::InvalidConfig,
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "INTERNAL",
+        ),
+        (
+            StubError::Upstream,
+            StatusCode::SERVICE_UNAVAILABLE,
+            "UNAVAILABLE",
+        ),
     ];
 
-    for (err_kind, expected_status) in cases {
+    for (err_kind, expected_status, expected_rpc_status) in cases {
         let provider = Arc::new(StubProvider::with_error(err_kind));
         let app = build_router(test_proxy_state(provider, Arc::new(NoopUsageSink), true));
         let resp = app
@@ -737,8 +799,11 @@ async fn maps_provider_errors_and_traversal_paths_to_sanitized_json_statuses() {
         let body = resp.into_body().collect().await.unwrap().to_bytes();
         let text = String::from_utf8(body.to_vec()).unwrap();
         let json: serde_json::Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(json["error"]["code"], expected_status.as_u16());
+        assert_eq!(json["error"]["status"], expected_rpc_status);
         assert!(json["error"]["message"].as_str().is_some());
         assert!(!text.contains("SECRET_PATH_TOKEN"));
+        assert!(!text.contains("OAUTH_SECRET_TOKEN"));
         assert!(!text.contains("AIzaSUPERSECRETCONFIG"));
         assert!(!text.contains("AIzaUPSTREAMSECRET"));
     }
@@ -1063,6 +1128,7 @@ async fn mid_stream_upstream_error_and_early_client_disconnect_do_not_record_par
     let provider_err = Arc::new(StubProvider {
         status: 200,
         content_type: Some("text/event-stream".to_string()),
+        retry_after: None,
         chunks: vec![
             Ok(Bytes::from_static(
                 b"data: {\"usageMetadata\":{\"promptTokenCount\":100,\"candidatesTokenCount\":5}}\n\n",
@@ -2160,6 +2226,7 @@ async fn retries_once_without_thought_signature_on_400_invalid_thought_signature
                     Ok(ForwardResponse {
                         status: 400,
                         content_type: Some("application/json".to_string()),
+                        retry_after: None,
                         stream: Box::pin(futures_util::stream::once(async move { Ok(err_body) })),
                     })
                 } else {
@@ -2169,6 +2236,7 @@ async fn retries_once_without_thought_signature_on_400_invalid_thought_signature
                     Ok(ForwardResponse {
                         status: 200,
                         content_type: Some("application/json".to_string()),
+                        retry_after: None,
                         stream: Box::pin(futures_util::stream::once(async move { Ok(ok_body) })),
                     })
                 }
@@ -2252,6 +2320,7 @@ async fn retries_once_stripping_codex_thought_signatures_and_empty_thought_only_
                     Ok(ForwardResponse {
                         status: 400,
                         content_type: Some("application/json".to_string()),
+                        retry_after: None,
                         stream: Box::pin(futures_util::stream::once(
                             async move { Ok(first_error) },
                         )),
@@ -2263,6 +2332,7 @@ async fn retries_once_stripping_codex_thought_signatures_and_empty_thought_only_
                     Ok(ForwardResponse {
                         status: 200,
                         content_type: Some("application/json".to_string()),
+                        retry_after: None,
                         stream: Box::pin(futures_util::stream::once(async move { Ok(ok_body) })),
                     })
                 }
@@ -2396,12 +2466,14 @@ async fn thought_sig_400_marker_past_64kib_does_not_retry_and_replays_256kib_int
                     Ok(ForwardResponse {
                         status: 400,
                         content_type: Some("application/json".to_string()),
+                        retry_after: None,
                         stream: Box::pin(futures_util::stream::once(async move { Ok(err_body) })),
                     })
                 } else {
                     Ok(ForwardResponse {
                         status: 200,
                         content_type: Some("application/json".to_string()),
+                        retry_after: None,
                         stream: Box::pin(futures_util::stream::once(async {
                             Ok(Bytes::from_static(b"{\"candidates\":[]}"))
                         })),
@@ -2567,6 +2639,7 @@ async fn thought_sig_non_matching_256kib_400_and_retry_failure_replay_byte_for_b
     let stub = Arc::new(StubProvider {
         status: 400,
         content_type: Some("application/json".to_string()),
+        retry_after: None,
         chunks: vec![Ok(Bytes::from(chunk1)), Ok(Bytes::from(chunk2))],
         error_kind: None,
         hits: AtomicUsize::new(0),
@@ -2618,6 +2691,7 @@ async fn thought_sig_non_matching_256kib_400_and_retry_failure_replay_byte_for_b
                     Ok(ForwardResponse {
                         status: 400,
                         content_type: Some("application/json".to_string()),
+                        retry_after: None,
                         stream: Box::pin(stream::once(async move { Ok(err_body) })),
                     })
                 } else {
@@ -5394,6 +5468,7 @@ async fn tier2_heals_unsigned_ollama_and_foreign_fc_turns_with_sentinel_and_pres
                     Ok(ForwardResponse {
                         status: 400,
                         content_type: Some("application/json".to_string()),
+                        retry_after: None,
                         stream: Box::pin(futures_util::stream::once(
                             async move { Ok(first_error) },
                         )),
@@ -5405,6 +5480,7 @@ async fn tier2_heals_unsigned_ollama_and_foreign_fc_turns_with_sentinel_and_pres
                     Ok(ForwardResponse {
                         status: 200,
                         content_type: Some("application/json".to_string()),
+                        retry_after: None,
                         stream: Box::pin(futures_util::stream::once(async move { Ok(ok_body) })),
                     })
                 }
@@ -5657,4 +5733,587 @@ async fn ollama_bool_models_forward_on_off_think_wire_contract() {
     }
 
     handle.abort();
+}
+
+struct CapturedEvent {
+    level: tracing::Level,
+    fields: std::collections::BTreeMap<String, String>,
+}
+
+struct CaptureFieldVisitor {
+    fields: std::collections::BTreeMap<String, String>,
+}
+
+impl tracing::field::Visit for CaptureFieldVisitor {
+    fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+        self.fields
+            .insert(field.name().to_string(), value.to_string());
+    }
+
+    fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
+        self.fields
+            .insert(field.name().to_string(), value.to_string());
+    }
+
+    fn record_bool(&mut self, field: &tracing::field::Field, value: bool) {
+        self.fields
+            .insert(field.name().to_string(), value.to_string());
+    }
+
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        self.fields
+            .insert(field.name().to_string(), value.to_string());
+    }
+
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.fields
+            .insert(field.name().to_string(), format!("{value:?}"));
+    }
+}
+
+struct CaptureSubscriber {
+    events: Arc<Mutex<Vec<CapturedEvent>>>,
+}
+
+impl CaptureSubscriber {
+    fn new() -> (Self, Arc<Mutex<Vec<CapturedEvent>>>) {
+        let events = Arc::new(Mutex::new(Vec::new()));
+        (
+            Self {
+                events: Arc::clone(&events),
+            },
+            events,
+        )
+    }
+}
+
+impl tracing::Subscriber for CaptureSubscriber {
+    fn register_callsite(
+        &self,
+        _metadata: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() <= tracing::Level::WARN
+    }
+
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        let mut visitor = CaptureFieldVisitor {
+            fields: std::collections::BTreeMap::new(),
+        };
+        event.record(&mut visitor);
+        self.events.lock().unwrap().push(CapturedEvent {
+            level: *event.metadata().level(),
+            fields: visitor.fields,
+        });
+    }
+
+    fn enter(&self, _span: &tracing::span::Id) {}
+
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
+#[tokio::test]
+async fn google_rpc_status_and_json_error_response_emit_canonical_api_error_schema() {
+    let cases = [
+        (StatusCode::BAD_REQUEST, "INVALID_ARGUMENT"),
+        (StatusCode::UNAUTHORIZED, "UNAUTHENTICATED"),
+        (StatusCode::FORBIDDEN, "PERMISSION_DENIED"),
+        (StatusCode::NOT_FOUND, "NOT_FOUND"),
+        (StatusCode::METHOD_NOT_ALLOWED, "INVALID_ARGUMENT"),
+        (StatusCode::REQUEST_TIMEOUT, "DEADLINE_EXCEEDED"),
+        (StatusCode::PAYLOAD_TOO_LARGE, "INVALID_ARGUMENT"),
+        (StatusCode::TOO_MANY_REQUESTS, "RESOURCE_EXHAUSTED"),
+        (StatusCode::INTERNAL_SERVER_ERROR, "INTERNAL"),
+        (StatusCode::NOT_IMPLEMENTED, "UNIMPLEMENTED"),
+        (StatusCode::BAD_GATEWAY, "UNAVAILABLE"),
+        (StatusCode::SERVICE_UNAVAILABLE, "UNAVAILABLE"),
+        (StatusCode::GATEWAY_TIMEOUT, "DEADLINE_EXCEEDED"),
+        (StatusCode::IM_A_TEAPOT, "INVALID_ARGUMENT"),
+        (StatusCode::HTTP_VERSION_NOT_SUPPORTED, "INTERNAL"),
+        (StatusCode::OK, "UNKNOWN"),
+    ];
+
+    for (status, expected_rpc) in cases {
+        assert_eq!(google_rpc_status(status), expected_rpc, "status={status}");
+        let resp = json_error_response(status, "sanitized error");
+        assert_eq!(resp.status(), status);
+        assert_security_headers(resp.headers());
+        assert_eq!(
+            resp.headers()
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("application/json")
+        );
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error"]["code"], status.as_u16());
+        assert_eq!(json["error"]["message"], "sanitized error");
+        assert_eq!(json["error"]["status"], expected_rpc);
+    }
+}
+
+#[tokio::test]
+async fn gemini_route_forwards_valid_retry_after_and_strips_malformed_or_oversized_values() {
+    let err_body = Bytes::from_static(
+        br#"{"error":{"code":429,"message":"rate limited","status":"RESOURCE_EXHAUSTED"}}"#,
+    );
+
+    // Valid delta-seconds and HTTP-date values pass through cleanly.
+    for (raw, expected) in [
+        ("15", "15"),
+        ("  30  ", "30"),
+        (
+            "Wed, 21 Oct 2015 07:28:00 GMT",
+            "Wed, 21 Oct 2015 07:28:00 GMT",
+        ),
+    ] {
+        let provider = Arc::new(StubProvider::with_status_and_retry_after(
+            429,
+            Some("application/json"),
+            Some(raw),
+            err_body.clone(),
+        ));
+        let app = build_router(test_proxy_state(provider, Arc::new(NoopUsageSink), true));
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1beta/models/gemini-4-hydrogen:generateContent")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::TOO_MANY_REQUESTS);
+        assert_eq!(
+            resp.headers()
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            Some(expected),
+            "raw={raw:?}"
+        );
+    }
+
+    // Malformed (CRLF injection, control chars, non-ASCII, empty, > 128 bytes) are stripped.
+    let oversized = "9".repeat(129);
+    for bad in [
+        "5\r\nX-Injected: evil",
+        "5\nX-Injected: evil",
+        "5\tsec",
+        "5\u{00A0}",
+        "   ",
+        "",
+        oversized.as_str(),
+    ] {
+        let provider = Arc::new(StubProvider::with_status_and_retry_after(
+            503,
+            Some("application/json"),
+            Some(bad),
+            err_body.clone(),
+        ));
+        let app = build_router(test_proxy_state(provider, Arc::new(NoopUsageSink), true));
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1beta/models/gemini-4-hydrogen:generateContent")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+        assert!(
+            resp.headers().get(header::RETRY_AFTER).is_none(),
+            "malformed Retry-After must be omitted for {bad:?}"
+        );
+        assert!(resp.headers().get("x-injected").is_none());
+    }
+}
+
+#[tokio::test]
+async fn cloudcode_routes_map_response_too_large_to_500_internal_and_upstream_to_503_unavailable() {
+    let oversized_len = crate::cloudcode::MAX_CLOUDCODE_CATALOG_BYTES + 1;
+    let oversized_body = Bytes::from(vec![b'x'; oversized_len]);
+    let oversized_fetch = oversized_body.clone();
+    let oversized_load = oversized_body;
+
+    let mock_cloudcode = Router::new()
+        .route(
+            "/v1internal:fetchAvailableModels",
+            post(move || {
+                let payload = oversized_fetch.clone();
+                async move {
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(payload))
+                        .unwrap()
+                }
+            }),
+        )
+        .route(
+            "/v1internal:loadCodeAssist",
+            post(move || {
+                let payload = oversized_load.clone();
+                async move {
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(payload))
+                        .unwrap()
+                }
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_cloudcode).await;
+    });
+
+    let mut cfg = companion_core::Config::default();
+    cfg.cloudcode.upstream = CloudCodeUpstream::Fixed(format!("http://{addr}"));
+    let state = ProxyState::from_config_with_options(
+        cfg,
+        Arc::new(NoopUsageSink),
+        ProxyStateOptions {
+            config_path: None,
+            auth_store: None,
+            env_fallback: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let app = build_router(state);
+
+    // 1. ResponseTooLarge on fetchAvailableModels and loadCodeAssist -> 500 INTERNAL + single warn.
+    let (subscriber, events) = CaptureSubscriber::new();
+    let _parallel_dispatch = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let _guard = tracing::subscriber::set_default(subscriber);
+    tracing::callsite::rebuild_interest_cache();
+
+    for uri in [
+        "/v1internal:fetchAvailableModels",
+        "/v1internal:loadCodeAssist",
+    ] {
+        events.lock().unwrap().clear();
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(
+            resp.status(),
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "uri={uri}"
+        );
+        assert_security_headers(resp.headers());
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error"]["code"], 500);
+        assert_eq!(json["error"]["status"], "INTERNAL");
+
+        let captured = events.lock().unwrap();
+        let warns: Vec<&CapturedEvent> = captured
+            .iter()
+            .filter(|e| e.level == tracing::Level::WARN)
+            .collect();
+        assert_eq!(warns.len(), 1, "expected single-owner warn for {uri}");
+        assert_eq!(
+            warns[0].fields.get("provider").map(String::as_str),
+            Some("antigravity")
+        );
+        assert_eq!(
+            warns[0].fields.get("model").map(String::as_str),
+            Some("cloudcode-metadata")
+        );
+        assert_eq!(
+            warns[0].fields.get("error_kind").map(String::as_str),
+            Some("response_too_large")
+        );
+        assert_eq!(
+            warns[0].fields.get("retried").map(String::as_str),
+            Some("false")
+        );
+        assert_eq!(
+            warns[0].fields.get("wake_epoch").map(String::as_str),
+            Some("0")
+        );
+        assert!(warns[0].fields.contains_key("elapsed_ms"));
+    }
+
+    server.abort();
+
+    // 2. CloudCodeError::Upstream (instant TLS-abort loopback listener so Windows does not stall ~2s
+    //    on unbound loopback SYN retransmits) -> 503 UNAVAILABLE + single warn from CloudCodeClient.
+    let bad_tls_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let closed_addr = bad_tls_listener.local_addr().unwrap();
+    let bad_tls_server = tokio::spawn(async move {
+        use tokio::io::AsyncWriteExt;
+        while let Ok((mut socket, _)) = bad_tls_listener.accept().await {
+            let _ = socket.write_all(b"NOT_TLS\r\n").await;
+            drop(socket);
+        }
+    });
+
+    let mut closed_cfg = companion_core::Config::default();
+    closed_cfg.cloudcode.upstream = CloudCodeUpstream::Fixed(format!("https://{closed_addr}"));
+    let closed_state = ProxyState::from_config_with_options(
+        closed_cfg,
+        Arc::new(NoopUsageSink),
+        ProxyStateOptions {
+            config_path: None,
+            auth_store: None,
+            env_fallback: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let closed_app = build_router(closed_state);
+
+    for (uri, expected_model) in [
+        ("/v1internal:fetchAvailableModels", "cloudcode-metadata"),
+        (
+            "/v1internal:streamGenerateContent?key=SECRET_QUERY_TOKEN",
+            "antigravity-builtin",
+        ),
+    ] {
+        events.lock().unwrap().clear();
+        let resp = closed_app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::SERVICE_UNAVAILABLE, "uri={uri}");
+        assert_security_headers(resp.headers());
+        let body = resp.into_body().collect().await.unwrap().to_bytes();
+        let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(json["error"]["code"], 503);
+        assert_eq!(json["error"]["status"], "UNAVAILABLE");
+        assert_eq!(
+            json["error"]["message"],
+            "upstream provider temporarily unavailable"
+        );
+
+        let captured = events.lock().unwrap();
+        let warns: Vec<&CapturedEvent> = captured
+            .iter()
+            .filter(|e| e.level == tracing::Level::WARN)
+            .collect();
+        assert_eq!(
+            warns.len(),
+            1,
+            "CloudCodeClient must be the single WARN owner for {uri} (no duplicate route warn)"
+        );
+        assert_eq!(
+            warns[0].fields.get("provider").map(String::as_str),
+            Some("antigravity")
+        );
+        assert_eq!(
+            warns[0].fields.get("model").map(String::as_str),
+            Some(expected_model)
+        );
+        assert_eq!(
+            warns[0].fields.get("retried").map(String::as_str),
+            Some("false")
+        );
+        assert_eq!(
+            warns[0].fields.get("wake_epoch").map(String::as_str),
+            Some("0")
+        );
+        assert!(warns[0].fields.contains_key("error_kind"));
+        assert!(warns[0].fields.contains_key("elapsed_ms"));
+        for val in warns[0].fields.values() {
+            assert!(
+                !val.contains("SECRET_QUERY_TOKEN"),
+                "warn log must never contain query secrets: {val}"
+            );
+            assert!(
+                !val.contains(&format!("https://{closed_addr}")),
+                "warn log must redact URLs: {val}"
+            );
+        }
+    }
+    bad_tls_server.abort();
+}
+
+#[tokio::test]
+async fn redacted_single_owner_warn_logging_for_oauth_upstream_and_midstream_tee_abort() {
+    let (subscriber, events) = CaptureSubscriber::new();
+    let _parallel_dispatch = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let _guard = tracing::subscriber::set_default(subscriber);
+    tracing::callsite::rebuild_interest_cache();
+
+    // 1. ProviderError::OAuth -> single redacted WARN from routes/gemini.rs + 503 UNAVAILABLE.
+    let oauth_provider = Arc::new(StubProvider::with_error(StubError::OAuth));
+    let oauth_app = build_router(test_proxy_state(
+        oauth_provider,
+        Arc::new(NoopUsageSink),
+        true,
+    ));
+    let oauth_resp = oauth_app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1beta/models/gemini-4-hydrogen:generateContent")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(oauth_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    {
+        let captured = events.lock().unwrap();
+        let warns: Vec<&CapturedEvent> = captured
+            .iter()
+            .filter(|e| e.level == tracing::Level::WARN)
+            .collect();
+        assert_eq!(warns.len(), 1);
+        assert_eq!(
+            warns[0].fields.get("provider").map(String::as_str),
+            Some("gemini")
+        );
+        assert_eq!(
+            warns[0].fields.get("model").map(String::as_str),
+            Some("gemini-4-hydrogen")
+        );
+        assert_eq!(
+            warns[0].fields.get("error_kind").map(String::as_str),
+            Some("oauth")
+        );
+        assert_eq!(
+            warns[0].fields.get("retried").map(String::as_str),
+            Some("false")
+        );
+        assert_eq!(
+            warns[0].fields.get("wake_epoch").map(String::as_str),
+            Some("0")
+        );
+        assert!(warns[0].fields.contains_key("elapsed_ms"));
+        for val in warns[0].fields.values() {
+            assert!(!val.contains("OAUTH_SECRET_TOKEN"));
+            assert!(!val.contains("https://auth.example"));
+        }
+    }
+
+    // 2. ProviderError::Upstream -> ZERO WARN emitted by routes/gemini.rs (single-owner is provider reqwest boundary).
+    events.lock().unwrap().clear();
+    let upstream_provider = Arc::new(StubProvider::with_error(StubError::Upstream));
+    let upstream_app = build_router(test_proxy_state(
+        upstream_provider,
+        Arc::new(NoopUsageSink),
+        true,
+    ));
+    let upstream_resp = upstream_app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1beta/models/gemini-4-hydrogen:generateContent")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(upstream_resp.status(), StatusCode::SERVICE_UNAVAILABLE);
+    {
+        let captured = events.lock().unwrap();
+        let warn_count = captured
+            .iter()
+            .filter(|e| e.level == tracing::Level::WARN)
+            .count();
+        assert_eq!(
+            warn_count, 0,
+            "routes/gemini.rs must NOT re-log ProviderError::Upstream"
+        );
+    }
+
+    // 3. Mid-stream abort inside UsageTeeStream -> single redacted WARN with exact bytes_forwarded and zero usage.
+    events.lock().unwrap().clear();
+    let chunk1 = Bytes::from_static(b"data: {\"candidates\":[{\"text\":\"hello\"}]}\n\n");
+    let expected_bytes = chunk1.len() as u64;
+    let sink = Arc::new(RecordingSink::default());
+    let stream_abort_provider = Arc::new(StubProvider {
+        status: 200,
+        content_type: Some("text/event-stream".to_string()),
+        retry_after: None,
+        chunks: vec![
+            Ok(chunk1),
+            Err("reset https://secret.example/v1?key=SECRET_STREAM_KEY".to_string()),
+        ],
+        error_kind: None,
+        hits: AtomicUsize::new(0),
+        captured: Mutex::new(Vec::new()),
+    });
+    let state = test_proxy_state(stream_abort_provider, sink.clone(), true);
+    let app = build_router(state.clone());
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1beta/models/gemini-4-hydrogen:streamGenerateContent?alt=sse")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    assert!(resp.into_body().collect().await.is_err());
+    assert!(sink.snapshot().is_empty());
+    assert_eq!(state.stats().snapshot().usage.requests, 0);
+
+    {
+        let captured = events.lock().unwrap();
+        let warns: Vec<&CapturedEvent> = captured
+            .iter()
+            .filter(|e| e.level == tracing::Level::WARN)
+            .collect();
+        assert_eq!(warns.len(), 1);
+        assert_eq!(
+            warns[0].fields.get("provider").map(String::as_str),
+            Some("gemini")
+        );
+        assert_eq!(
+            warns[0].fields.get("model").map(String::as_str),
+            Some("gemini-4-hydrogen")
+        );
+        assert_eq!(
+            warns[0].fields.get("bytes_forwarded").map(String::as_str),
+            Some(expected_bytes.to_string().as_str())
+        );
+        assert_eq!(
+            warns[0].fields.get("error_kind").map(String::as_str),
+            Some("stream_abort")
+        );
+        assert!(warns[0].fields.contains_key("elapsed_ms"));
+        for val in warns[0].fields.values() {
+            assert!(!val.contains("SECRET_STREAM_KEY"));
+            assert!(!val.contains("https://secret.example"));
+        }
+    }
 }

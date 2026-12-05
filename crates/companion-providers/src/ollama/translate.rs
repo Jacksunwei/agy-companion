@@ -1193,6 +1193,11 @@ pub fn sanitize_ollama_error_json(status: u16, _upstream_body: &[u8]) -> (u16, V
             "NOT_FOUND",
             "Requested Ollama model or endpoint was not found",
         ),
+        408 => (
+            408,
+            "DEADLINE_EXCEEDED",
+            "Ollama upstream request timed out",
+        ),
         429 => (
             429,
             "RESOURCE_EXHAUSTED",
@@ -1206,10 +1211,20 @@ pub fn sanitize_ollama_error_json(status: u16, _upstream_body: &[u8]) -> (u16, V
         code if (400..500).contains(&code) => {
             (code, "INVALID_ARGUMENT", "Ollama rejected the request")
         }
+        500 => (503, "UNAVAILABLE", "Ollama upstream service error"),
+        501 => (
+            501,
+            "UNIMPLEMENTED",
+            "Ollama upstream endpoint is not implemented",
+        ),
         502 => (502, "UNAVAILABLE", "Ollama upstream service error"),
-        code if (500..600).contains(&code) => {
-            (code, "UNAVAILABLE", "Ollama upstream service error")
-        }
+        503 => (503, "UNAVAILABLE", "Ollama upstream service error"),
+        504 => (
+            504,
+            "DEADLINE_EXCEEDED",
+            "Ollama upstream request timed out",
+        ),
+        code if (505..600).contains(&code) => (503, "UNAVAILABLE", "Ollama upstream service error"),
         _ => (502, "UNAVAILABLE", "Ollama upstream service error"),
     };
 
