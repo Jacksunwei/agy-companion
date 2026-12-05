@@ -13,7 +13,8 @@ Unified `agy-companion` binary wiring together the loopback proxy, Sidecar Web U
 | `src/serve/codex_quota.rs` | Async `CodexQuotaStore` background writer draining rate-limit observations on shutdown |
 | `src/plugin_upgrade.rs` | S6-validated plugin directory resolution, `plugin.json` reader, and cached `--version` probing |
 | `src/ls_collector.rs` | Per-window Antigravity LS telemetry collector, `CHECKPOINT` fold, subagent rollup, and project backfill |
-| `src/sidecar_ui.rs` | Token-gated Sidecar Web UI Axum server (`GET /`, `POST /_api/*`) with LS/Ollama/update overlays |
+| `src/sidecar_ui/mod.rs` | Token-gated Sidecar Web UI Axum server (`GET /`, `POST /_api/*`) with LS/Ollama/update/session-usage overlays |
+| `src/sidecar_ui/tests.rs` | Unit tests for Sidecar Web UI auth/CSP contracts, LS/subscription/Ollama/session-usage overlays, Codex OAuth, and update lifecycle |
 | `src/update_manager.rs` | Background version checker (`UpdateScheduler`) and detached static-argv one-click upgrader (`upgrade.lock`) |
 | `src/daemon.rs` | Detached daemon spawning with env scrubbing, `wait_for_daemon_healthy`, `proxy.<port>.lock`, and `proxy.pid` |
 | `src/process.rs` | Zero-unsafe 4-layer PID verification, OS process inspection, graceful `SIGTERM`, and Antigravity ancestor walk |
