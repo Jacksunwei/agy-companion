@@ -16,7 +16,7 @@ This repo uses **Antigravity customization conventions** (`AGENTS.md` + `.agents
 | `plugin/` | 6-file Antigravity plugin bundle (`plugin.json`, `assets/logo.svg`, `sidecars/proxy/sidecar.json`, `scripts/run-companion.sh`, `skills/companion/SKILL.md`, `README.md`), embedded into `companion-cli`. |
 | `packages/` | npm (`packages/npm/agy-companion/` + 5-target generator) and Python (`packages/python/` `maturin` `bindings = "bin"`) shims. |
 | `e2e/` | Stdlib-only opaque-box Python 3 E2E & Chrome CDP UI smoke suite. Never read repo source/docs inside `e2e/`. |
-| `scripts/` | Verification (`check.py`, `agent_check.sh`), versioning (`versioning.py`, `bump_version.py`), packaging/release (`check_plugin_logo.py`, `package_release_asset.py`, `npm_publish.py`), screenshots (`pr_screenshots.py`), local install (`dev-install.sh`), and unit tests. |
+| `scripts/` | Verification (`check.py`, `agent_check.sh`), versioning (`versioning.py`, `bump_version.py`), packaging/release (`check_plugin_logo.py`, `package_release_asset.py`, `npm_publish.py`), screenshots (`pr_screenshots.py`), local install (`dev_install.py`, `dev-install.sh`, `dev-install.ps1`), and unit tests. |
 | `.github/` | PR template, Dependabot, `workflows/ci.yml`, `workflows/release.yml`. |
 | `docs/` | Canonical specs (`docs/design/`), ADRs (`docs/decisions/`), active proposals (`docs/proposals/`), assets (`docs/assets/`). Index: [`docs/README.md`](docs/README.md). |
 

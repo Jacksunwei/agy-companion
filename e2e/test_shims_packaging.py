@@ -73,6 +73,10 @@ def _build_safe_bin_dir(env: IsolatedEnv, name: str = "safe_bin") -> Path:
                 if not dst.exists():
                     os.symlink(cand, dst)
                 break
+    py3_dst = safe_bin / "python3"
+    if os.name != "nt" and not py3_dst.exists():
+        py3_dst.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} \"$@\"\n", encoding="utf-8")
+        os.chmod(py3_dst, 0o755)
     return safe_bin
 
 
@@ -739,6 +743,132 @@ class TestShimDevInstall(E2ETestCase):
         self.assertEqual(r_leg_rm.returncode, 0, r_leg_rm.stderr)
         self.assertFalse(legacy_only_link.exists() or legacy_only_link.is_symlink())
         self.assertTrue((self.repo_root / "plugin" / "plugin.json").is_file())
+
+    def test_shim_dev_install_py_dry_run_deploy_and_uninstall(self) -> None:
+        """dev_install.py deploys real plugin files across Windows/POSIX, respects --dry-run, uninstalls cleanly, and never mutates Antigravity config.json."""
+        binary = self.require_binary()
+        script = self.repo_root / "scripts" / "dev_install.py"
+        env = self.make_env()
+        env.write_config(env.make_config_dict())
+        proc_env = env.build_env(extra={"AGY_COMPANION_BIN": str(binary)})
+        gemini_cfg = env.home_dir / ".gemini" / "config" / "config.json"
+        gemini_cfg.parent.mkdir(parents=True, exist_ok=True)
+        canary = '{"custom":"do-not-touch"}\n'
+        gemini_cfg.write_text(canary, encoding="utf-8")
+
+        pdir = env.root / "dev_plugins_py"
+        deployed = pdir / "agy-companion"
+        bin_name = "agy-companion.exe" if os.name == "nt" else "agy-companion"
+        stable_bin = env.data_dir / "bin" / bin_name
+
+        r_dry = run_cli(
+            [
+                sys.executable,
+                "-B",
+                str(script),
+                "--no-build",
+                "--dry-run",
+                "--no-launcher-hook",
+                "--no-start-proxy",
+                "--plugins-dir",
+                str(pdir),
+            ],
+            env=proc_env,
+        )
+        self.assertEqual(r_dry.returncode, 0, r_dry.stderr)
+        self.assertIn("[dry-run]", r_dry.stdout)
+        self.assertIn("install --channel local", r_dry.stdout)
+        self.assertFalse(deployed.exists() or deployed.is_symlink())
+        self.assertFalse(stable_bin.exists())
+
+        r_dry_json = run_cli(
+            [
+                sys.executable,
+                "-B",
+                str(script),
+                "--no-build",
+                "--dry-run",
+                "--json",
+                "--plugins-dir",
+                str(pdir),
+            ],
+            env=proc_env,
+        )
+        self.assertEqual(r_dry_json.returncode, 2, r_dry_json.stderr)
+
+        r_inst = run_cli(
+            [
+                sys.executable,
+                "-B",
+                str(script),
+                "--no-build",
+                "--no-launcher-hook",
+                "--no-start-proxy",
+                "--plugins-dir",
+                str(pdir),
+                "--json",
+            ],
+            env=proc_env,
+        )
+        self.assertEqual(r_inst.returncode, 0, f"{r_inst.stdout}\n{r_inst.stderr}")
+        self.assertIs(r_inst.json_stdout().get("ok"), True)
+        self.assertTrue(deployed.is_dir() and not deployed.is_symlink())
+        self.assertTrue((deployed / "plugin.json").is_file())
+        self.assertTrue((deployed / "sidecars" / "proxy" / "sidecar.json").is_file())
+        self.assertTrue(stable_bin.is_file())
+        self.assertTrue((env.data_dir / "bin" / ".version").is_file())
+
+        r_udry = run_cli(
+            [
+                sys.executable,
+                "-B",
+                str(script),
+                "--uninstall",
+                "--dry-run",
+                "--plugins-dir",
+                str(pdir),
+                "--json",
+            ],
+            env=proc_env,
+        )
+        self.assertEqual(r_udry.returncode, 0, r_udry.stderr)
+        self.assertIs(r_udry.json_stdout().get("dry_run"), True)
+        self.assertTrue(deployed.is_dir())
+        self.assertTrue(stable_bin.is_file())
+
+        r_un1 = run_cli(
+            [
+                sys.executable,
+                "-B",
+                str(script),
+                "--uninstall",
+                "--plugins-dir",
+                str(pdir),
+                "--json",
+            ],
+            env=proc_env,
+        )
+        self.assertEqual(r_un1.returncode, 0, f"{r_un1.stdout}\n{r_un1.stderr}")
+        self.assertIs(r_un1.json_stdout().get("plugin_dir_removed"), True)
+        self.assertFalse(deployed.exists() or deployed.is_symlink())
+        self.assertFalse(stable_bin.exists())
+
+        r_un2 = run_cli(
+            [
+                sys.executable,
+                "-B",
+                str(script),
+                "--uninstall",
+                "--plugins-dir",
+                str(pdir),
+                "--json",
+            ],
+            env=proc_env,
+        )
+        self.assertEqual(r_un2.returncode, 0, f"{r_un2.stdout}\n{r_un2.stderr}")
+        self.assertIs(r_un2.json_stdout().get("ok"), True)
+        self.assertIs(r_un2.json_stdout().get("plugin_dir_removed"), False)
+        self.assertEqual(gemini_cfg.read_text(encoding="utf-8"), canary)
 
 
 class TestShimNpmPackaging(E2ETestCase):

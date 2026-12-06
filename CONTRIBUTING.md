@@ -13,7 +13,8 @@ Thanks for helping improve `agy-companion`! For large changes or new provider ad
 
 ```bash
 # Build UI + Rust debug binary and deploy via `agy-companion install` (real files, no symlinks)
-./scripts/dev-install.sh
+./scripts/dev-install.sh                # macOS / Linux
+# Windows PowerShell: .\scripts\dev-install.ps1  (or: python -B scripts/dev_install.py)
 
 # Or run the full installer directly from source
 cargo run -p companion-cli -- install
