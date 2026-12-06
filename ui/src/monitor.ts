@@ -752,10 +752,10 @@ function buildByModelCard(
     totalEl.setAttribute("title", unpricedLabel);
     totalEl.setAttribute("aria-label", `${unpricedLabel}; this total is a lower bound`);
   }
-  bmHdr.append(el("h2", "sec-t", "Overall usage"), totalEl);
+  bmHdr.append(el("h2", "sec-t", "Overall usage"));
 
   if (hasAnySubagents) {
-    const bmLegend = el("span", "sec-right bk-legend");
+    const bmLegend = el("span", "bk-legend");
     const mainLeg = el("span", "bk-legend-item");
     const mainDot = el("span", "bk-legend-dot is-main");
     mainDot.setAttribute("aria-hidden", "true");
@@ -767,6 +767,7 @@ function buildByModelCard(
     bmLegend.append(mainLeg, subLeg);
     bmHdr.append(bmLegend);
   }
+  bmHdr.append(totalEl);
   byModelCard.append(bmHdr);
 
   const costs = estimateSessionSummary(byModel);

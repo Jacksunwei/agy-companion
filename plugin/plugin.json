@@ -3,7 +3,7 @@
   "name": "agy-companion",
   "displayName": "Antigravity Companion",
   "logo": "assets/logo.svg",
-  "version": "0.2.3-dev.5",
+  "version": "0.2.3-dev.6",
   "description": "A tiny, blazing-fast Rust proxy that brings your ChatGPT, Ollama Cloud, and Gemini API subscriptions into Antigravity's model picker \u2014 with live context, cache, and cost tracking.",
   "suggestedPrompts": [
     "Open the Antigravity Companion settings panel",

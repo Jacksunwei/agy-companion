@@ -1720,7 +1720,8 @@ input {
   font-size: 0.8125rem;
   font-weight: 650;
   color: var(--fg);
-  margin-left: 2px;
+  margin-left: auto;
+  flex: none;
   white-space: nowrap;
 }
 
