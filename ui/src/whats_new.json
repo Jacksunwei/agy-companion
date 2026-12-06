@@ -29,7 +29,7 @@
   {
     "minor": "0.2",
     "prevLabel": "0.1",
-    "compareUrl": "https://github.com/Jacksunwei/agy-companion/compare/v0.1.0...v0.2.1",
+    "compareUrl": "https://github.com/Jacksunwei/agy-companion/compare/v0.1.0...v0.2.2",
     "highlights": [
       {
         "kind": "new",
@@ -53,8 +53,8 @@
       },
       {
         "kind": "improved",
-        "title": "One-click updates & setup",
-        "detail": "From manual CLI updates \u2192 to one-click upgrades, guided setup, and self-healing installs."
+        "title": "Windows reopen & sleep recovery",
+        "detail": "Reopen Antigravity with Companion in one click on Windows, and reconnect more reliably after sleep."
       }
     ]
   }
