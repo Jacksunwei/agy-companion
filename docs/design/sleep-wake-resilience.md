@@ -69,7 +69,7 @@ sequenceDiagram
    - `ProviderError::Upstream(_)` and inference-route `ProviderError::OAuth(_)` map to **HTTP `503 UNAVAILABLE`**.
    - `ProviderError::AuthExpired(_)` maps to **HTTP `401 UNAUTHENTICATED`**.
    - `CloudCodeError::Upstream(_)` maps to **HTTP `503 UNAVAILABLE`**, separated from `CloudCodeError::ResponseTooLarge` -> **HTTP `500 INTERNAL`** so oversized catalog responses are not retried 8 times.
-   - `CodexAuthManager::refresh_access_token` (`crates/companion-providers/src/codex/auth.rs`) maps `read_bounded_body` transport/chunk failures to `ProviderError::Upstream` (retaining `ProviderError::OAuth` for interactive PKCE login).
+   - `CodexAuthManager::refresh_access_token` (`crates/companion-providers/src/codex/auth/mod.rs`) maps `read_bounded_body` transport/chunk failures to `ProviderError::Upstream` (retaining `ProviderError::OAuth` for interactive PKCE login).
    - **S2 redaction:** error JSON never reflects raw URLs, hostnames, API keys, or upstream error bodies.
 
 3. **Translated Provider Normalization, `Retry-After` Forwarding & Bounded `RetryInfo`:**
@@ -108,7 +108,7 @@ sequenceDiagram
 | `OllamaClientCore` | `companion-providers/src/ollama/provider.rs` | Yes | Per-request `.timeout(timeout.min(10s))` on `list_models()` | `timeout` | `timeout.min(10s)` | `30s` | `15s` | `.http1_only()` |
 | `OllamaQuotaClient` | `companion-providers/src/ollama/quota.rs` | Shared with `OllamaClientCore` | Per-request `.timeout(timeout.min(10s))` | `timeout` | `timeout.min(10s)` | `30s` | `15s` | `.http1_only()` |
 | `CodexProvider` | `companion-providers/src/codex/provider.rs` | Yes | Per-request `.timeout(timeout.min(15s))` on `health_check()` | `timeout` | `timeout.min(10s)` | `30s` | `15s` | ALPN + H2 keepalive (`15s` interval / `10s` timeout / while idle) |
-| `CodexAuthManager` | `companion-providers/src/codex/auth.rs` | Yes (preserves mutexes & login state) | `.timeout(request_timeout)` (`30s` default) | `request_timeout` | `request_timeout.min(10s)` | `30s` | `15s` | ALPN + H2 keepalive (`15s` interval / `10s` timeout / while idle) |
+| `CodexAuthManager` | `companion-providers/src/codex/auth/mod.rs` | Yes (preserves mutexes & login state) | `.timeout(request_timeout)` (`30s` default) | `request_timeout` | `request_timeout.min(10s)` | `30s` | `15s` | ALPN + H2 keepalive (`15s` interval / `10s` timeout / while idle) |
 
 ### 2.3 Layer 3 — Strictly Bounded Pre-Commit Connect Retry
 

@@ -12,7 +12,11 @@ Upstream LLM provider adapters, translators, Language Server RPC client, and loo
 | `src/gemini/mod.rs` | Raw `reqwest` `GeminiProvider` with zero compression (`S4`), `x-goog-api-key` auth, and sanitized errors |
 | `src/gemini/url.rs` | `EnvKeySource`, upstream URL normalization, SSRF/HTTPS/no-redirect guards (`S3`), and `?key=` stripping |
 | `src/gemini/tests.rs` | Unit tests for `GeminiProvider` URL/header validation, auth, streaming pass-through, and model discovery |
-| `src/codex/mod.rs` & `auth.rs` | Codex OAuth 2.0 + PKCE S256 login (`CodexAuthManager`), loopback callback, JWT decoding, and refresh lock |
+| `src/codex/mod.rs` | Codex module facade wiring `auth`, `provider`, `translate`, and `resilience_tests` |
+| `src/codex/auth/mod.rs` | `CodexAuthManager` OAuth 2.0 + PKCE S256 login, S3 issuer checks, token exchange, and cross-process refresh lock |
+| `src/codex/auth/callback.rs` | Loopback `127.0.0.1` callback listener (`S1`), static HTML responses, teardown, and 4-form manual paste parser |
+| `src/codex/auth/jwt.rs` | Bounded JWT payload decoder, OpenAI claim/email sanitizers, and `CodexCredentials` builder |
+| `src/codex/auth/tests.rs` | Unit tests for PKCE, S3 issuer validation, loopback/manual callback flows, JWT decoding, and refresh locking |
 | `src/codex/translate/mod.rs` | Codex translator facade re-exporting request, reasoning, SSE, unary, and error contracts |
 | `src/codex/translate/request.rs` | Gemini GenerateContent -> Codex Responses request mapper, `CallIdCorrelator`, and schema normalizer |
 | `src/codex/translate/reasoning.rs` | Codex `thinkingConfig` effort mapping and `agyc:codex:v1:` encrypted `thoughtSignature` codec |
