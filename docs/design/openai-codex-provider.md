@@ -45,7 +45,7 @@ Deriving `auth_dir = config_path.parent().unwrap_or(Path::new(".")).join("auth")
 
 ### 2.2 Clean Pre-Release Schema Break (Zero Legacy Shim)
 
-- Remove `api_key: Option<ApiKey>` from `GeminiConfig` and `RawGeminiConfig` in `crates/companion-core/src/config.rs`.
+- Remove `api_key: Option<ApiKey>` from `GeminiConfig` and `RawGeminiConfig` in `crates/companion-core/src/config/mod.rs`.
 - Because `RawGeminiConfig` uses standard serde deserialization (without `deny_unknown_fields`), any pre-existing developer `config.json` containing an old `"api_key"` field will simply ignore it on load and omit it on the next save—zero crash, zero migration code.
 - `Config::redacted_with_auth(&auth_snapshot)` (or `RedactedConfig::from_config_and_auth(&config, &auth_status)`) builds the redacted snapshot from non-secret `Config` plus `AuthStore` metadata so `companion-ui` and `ui/` keep their exact redacted wire contract (`providers.gemini.api_key_configured`, `providers.gemini.api_key_hint`) plus new redacted `providers.codex` auth status.
 - `save_settings` in `companion-ui` continues to accept `providers.gemini.api_key: Option<ApiKeyPatch>`, routing that patch directly to `AuthStore::save_gemini` / `clear_gemini` instead of `config.json`.

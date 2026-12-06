@@ -181,7 +181,7 @@ Every mapped rule carries `target_thinking_level: Option<TargetThinkingLevel>` (
 
 ## 4. Config Schema, Redaction & Sidecar API Contract
 
-### 4.1 `config.json` Schema (`crates/companion-core/src/config.rs`, `schema_version = 1`)
+### 4.1 `config.json` Schema (`crates/companion-core/src/config/mod.rs`, `schema_version = 1`)
 
 Store mappings as an ordered `Vec<ModelMappingRule>` at the top level of `Config` (`#[serde(default)]`, preserving backward compatibility without bumping `schema_version`):
 
