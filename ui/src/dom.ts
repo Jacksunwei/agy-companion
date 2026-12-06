@@ -155,6 +155,12 @@ export function formatUsdCompact(usd: number): string {
   return `\u2248 $${usd.toFixed(2)}`;
 }
 
+export function formatUsdTerm(usd: number): string {
+  if (!Number.isFinite(usd) || usd <= 0) return "$0.00";
+  if (usd < 0.01) return "<$0.01";
+  return `$${usd.toFixed(2)}`;
+}
+
 const MONTH_NAMES = [
   "Jan",
   "Feb",
@@ -290,9 +296,18 @@ export interface TooltipContent {
   price?: TooltipPriceRates | null;
 }
 
+export interface RichTooltipOptions {
+  caret?: boolean;
+  pad?: number;
+  gap?: number;
+  extraClass?: string;
+  onDismiss?: () => void;
+}
+
 export interface TooltipController {
   show: (anchorBtn: HTMLElement, model: CuratedModelInfo) => void;
   showInfo: (anchorBtn: HTMLElement, content: TooltipContent) => void;
+  showRich: (anchorBtn: HTMLElement, content: Node, options?: RichTooltipOptions) => void;
   isOpenInside: (ancestor: HTMLElement) => boolean;
   onHide: (listener: () => void) => () => void;
   hideIfInside: (ancestor: HTMLElement) => void;
@@ -330,6 +345,8 @@ export function createTooltipController(container: HTMLElement): TooltipControll
 
   let hideTimer: number | null = null;
   let activeAnchor: HTMLElement | null = null;
+  let activeExtraClasses: string[] = [];
+  let activeOnDismiss: (() => void) | null = null;
   const hideListeners = new Set<() => void>();
 
   const cancelHide = () => {
@@ -346,10 +363,36 @@ export function createTooltipController(container: HTMLElement): TooltipControll
     }
   };
 
+  const clearExtraClasses = () => {
+    if (activeExtraClasses.length > 0) {
+      tip.classList.remove(...activeExtraClasses);
+      activeExtraClasses = [];
+    }
+  };
+
+  const fireOnDismiss = () => {
+    const dismiss = activeOnDismiss;
+    activeOnDismiss = null;
+    if (dismiss) dismiss();
+  };
+
+  const resetTipState = () => {
+    clearActiveAnchor();
+    tip.classList.remove("visible", "is-below");
+    clearExtraClasses();
+    tip.style.left = "0px";
+    tip.style.top = "0px";
+    tip.replaceChildren();
+  };
+
   const commitHide = () => {
     const wasOpen = activeAnchor !== null || tip.classList.contains("visible");
-    clearActiveAnchor();
-    tip.classList.remove("visible");
+    if (!wasOpen && activeExtraClasses.length === 0 && tip.childNodes.length === 0) {
+      fireOnDismiss();
+      return;
+    }
+    resetTipState();
+    fireOnDismiss();
     if (wasOpen) {
       for (const listener of [...hideListeners]) {
         listener();
@@ -373,14 +416,89 @@ export function createTooltipController(container: HTMLElement): TooltipControll
   tip.addEventListener("mouseenter", cancelHide);
   tip.addEventListener("mouseleave", scheduleHide);
 
-  const showInfo = (anchorBtn: HTMLElement, content: TooltipContent) => {
+  const present = (
+    anchorBtn: HTMLElement,
+    nodes: ReadonlyArray<Node>,
+    options?: RichTooltipOptions,
+  ) => {
     cancelHide();
+    fireOnDismiss();
+    clearExtraClasses();
+    tip.classList.remove("is-below");
+
     if (activeAnchor && activeAnchor !== anchorBtn) {
       activeAnchor.removeAttribute("aria-describedby");
     }
     activeAnchor = anchorBtn;
     anchorBtn.setAttribute("aria-describedby", "model-tooltip");
+    activeOnDismiss = options?.onDismiss ?? null;
 
+    const extraTokens = options?.extraClass
+      ? options.extraClass
+          .trim()
+          .split(/\s+/)
+          .filter(
+            (token) =>
+              token.length > 0 &&
+              token !== "model-tooltip" &&
+              token !== "visible" &&
+              token !== "is-below",
+          )
+      : [];
+    if (extraTokens.length > 0) {
+      tip.classList.add(...extraTokens);
+      activeExtraClasses = extraTokens;
+    }
+
+    tip.replaceChildren(...nodes);
+    let caretEl: HTMLElement | null = null;
+    if (options?.caret) {
+      caretEl = el("span", "bar-tip-caret");
+      caretEl.setAttribute("aria-hidden", "true");
+      tip.append(caretEl);
+    }
+
+    tip.style.left = "0px";
+    tip.style.top = "0px";
+    tip.classList.add("visible");
+
+    const frameRect = container.getBoundingClientRect();
+    const anchorRect = anchorBtn.getBoundingClientRect();
+    const tipRect = tip.getBoundingClientRect();
+
+    const pad =
+      options?.pad !== undefined && Number.isFinite(options.pad) ? Math.max(0, options.pad) : 10;
+    const gap =
+      options?.gap !== undefined && Number.isFinite(options.gap) ? Math.max(0, options.gap) : 8;
+    const anchorCenterX = anchorRect.left - frameRect.left + anchorRect.width / 2;
+    const rawLeft = anchorCenterX - tipRect.width / 2;
+    const maxLeft = Math.max(pad, frameRect.width - tipRect.width - pad);
+    const left = Math.max(pad, Math.min(rawLeft, maxLeft));
+
+    const headerClearance = 48;
+    const footerClearance = options?.caret ? 40 : 42;
+    let top = anchorRect.top - frameRect.top - tipRect.height - gap;
+    let isBelow = false;
+    if (top < headerClearance) {
+      top = anchorRect.bottom - frameRect.top + gap;
+      isBelow = true;
+    }
+    const maxTop = Math.max(headerClearance, frameRect.height - footerClearance - tipRect.height);
+    top = Math.max(headerClearance, Math.min(top, maxTop));
+
+    tip.classList.toggle("is-below", Boolean(options?.caret) && isBelow);
+    tip.style.left = `${Math.round(left)}px`;
+    tip.style.top = `${Math.round(top)}px`;
+
+    if (caretEl) {
+      const caretMin = Math.min(12, Math.max(0, tipRect.width / 2));
+      const caretMax = Math.max(caretMin, tipRect.width - caretMin);
+      const caretLeft = Math.max(caretMin, Math.min(caretMax, anchorCenterX - left));
+      caretEl.style.left = `${Math.round(caretLeft)}px`;
+    }
+  };
+
+  const showInfo = (anchorBtn: HTMLElement, content: TooltipContent) => {
     const titleClass = content.titleTone ? `tip-title is-${content.titleTone}` : "tip-title";
     const titleRow = el("div", titleClass);
     titleRow.append(el("span", null, content.title));
@@ -399,37 +517,11 @@ export function createTooltipController(container: HTMLElement): TooltipControll
     if (content.price) {
       nodes.push(buildTooltipPrice(content.price));
     }
-    tip.replaceChildren(...nodes);
+    present(anchorBtn, nodes);
+  };
 
-    tip.style.left = "0px";
-    tip.style.top = "0px";
-    tip.classList.add("visible");
-
-    const frameRect = container.getBoundingClientRect();
-    const chipRect = anchorBtn.getBoundingClientRect();
-    const tipRect = tip.getBoundingClientRect();
-
-    const pad = 10;
-    const chipCenterX = chipRect.left - frameRect.left + chipRect.width / 2;
-    let left = chipCenterX - tipRect.width / 2;
-    const maxLeft = Math.max(pad, frameRect.width - tipRect.width - pad);
-    left = Math.max(pad, Math.min(left, maxLeft));
-
-    const headerClearance = 48;
-    const footerClearance = 42;
-    const chipTopRel = chipRect.top - frameRect.top;
-    const chipBottomRel = chipRect.bottom - frameRect.top;
-    let top = chipTopRel - tipRect.height - 8;
-    if (top < headerClearance) {
-      top = chipBottomRel + 8;
-    }
-    const maxTop = frameRect.height - footerClearance - tipRect.height;
-    if (top > maxTop) {
-      top = Math.max(headerClearance, maxTop);
-    }
-
-    tip.style.left = `${Math.round(left)}px`;
-    tip.style.top = `${Math.round(top)}px`;
+  const showRich = (anchorBtn: HTMLElement, content: Node, options?: RichTooltipOptions) => {
+    present(anchorBtn, [content], options);
   };
 
   const show = (anchorBtn: HTMLElement, model: CuratedModelInfo) => {
@@ -461,13 +553,23 @@ export function createTooltipController(container: HTMLElement): TooltipControll
 
   const destroy = () => {
     cancelHide();
-    clearActiveAnchor();
-    tip.classList.remove("visible");
+    resetTipState();
     hideListeners.clear();
+    fireOnDismiss();
     tip.remove();
   };
 
-  return { show, showInfo, isOpenInside, onHide, hideIfInside, scheduleHide, hideNow, destroy };
+  return {
+    show,
+    showInfo,
+    showRich,
+    isOpenInside,
+    onHide,
+    hideIfInside,
+    scheduleHide,
+    hideNow,
+    destroy,
+  };
 }
 
 export type ThemeMode = "dark" | "light";

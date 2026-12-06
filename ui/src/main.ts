@@ -69,7 +69,7 @@ import {
   createUpdateHeaderController,
   createUpgradePoller,
 } from "./update_header.ts";
-import { buildUsageView, computeUsageSignature } from "./usage.ts";
+import { createUsageController, type UsageViewActions } from "./usage.ts";
 
 type ToolOutcome<T> = SidecarApiOutcome<T>;
 
@@ -149,7 +149,6 @@ async function main(): Promise<void> {
     ollamaModelFeedback: createAutoDismissTimer(),
   };
   let lastBannerSig: string | null = null;
-  let lastUsageSig: string | null = null;
   let checkingUpdate = false;
   let optimisticUpdate: UpdateStatusSnapshot | null = null;
   const usageCache: UsageCache = {};
@@ -323,6 +322,14 @@ async function main(): Promise<void> {
 
   const tooltip = createTooltipController(root);
   const monitorCtrl = createMonitorController(monitorPanel, tooltip);
+  const usageCtrl = createUsageController(usagePanel, tooltip);
+  const hideTooltipOnViewportChange = (): void => {
+    tooltip.hideNow();
+  };
+  scroll.addEventListener("scroll", hideTooltipOnViewportChange, { passive: true });
+  if (typeof window.addEventListener === "function") {
+    window.addEventListener("resize", hideTooltipOnViewportChange);
+  }
   const settingsView = createSettingsView(
     {
       onOpenExternalUrl: (url, displayUrl) => {
@@ -600,7 +607,40 @@ async function main(): Promise<void> {
     }
   }
 
-  function renderActiveTab(): void {
+  const usageActions: UsageViewActions = {
+    onSelectRange: (range: UsageRange) => {
+      const retryActiveError =
+        state.usageRange === range && state.usageError !== null && !state.usageLoading;
+      if (state.usageRange === range && !retryActiveError) {
+        return;
+      }
+      const cached = retryActiveError
+        ? null
+        : getValidCachedUsage(usageCache, range, Date.now());
+      if (cached) {
+        clearUsageRefreshDim();
+        state.usageRange = range;
+        state.usageSummary = cached.summary;
+        state.usageLoading = false;
+        state.usageError = null;
+        renderActiveTab(true);
+        void loadUsage(range, true);
+        return;
+      }
+      state.usageRange = range;
+      void loadUsage(range, false);
+    },
+    onSelectUnit: (unit: UsageUnit) => {
+      state.usageUnit = unit;
+      renderActiveTab(true);
+    },
+    onSelectGroup: (group: UsageGroup) => {
+      state.usageGroup = group;
+      renderActiveTab(true);
+    },
+  };
+
+  function renderActiveTab(immediate = false): void {
     monitorPanel.hidden = state.activeTab !== "monitor";
     usagePanel.hidden = state.activeTab !== "usage";
     settingsView.root.hidden = state.activeTab !== "settings";
@@ -608,57 +648,7 @@ async function main(): Promise<void> {
     if (state.activeTab === "monitor") {
       monitorCtrl.update(state, sidecarCtx?.conversationId != null);
     } else if (state.activeTab === "usage") {
-      const usageSig = computeUsageSignature(state);
-      if (usageSig !== lastUsageSig) {
-        lastUsageSig = usageSig;
-        const activeEl = document.activeElement;
-        const focusedCtrl =
-          activeEl instanceof HTMLElement && usagePanel.contains(activeEl)
-            ? activeEl.getAttribute("data-usage-ctrl")
-            : null;
-        usagePanel.replaceChildren(
-          buildUsageView(state, {
-            onSelectRange: (range: UsageRange) => {
-              const retryActiveError =
-                state.usageRange === range && state.usageError !== null && !state.usageLoading;
-              if (state.usageRange === range && !retryActiveError) {
-                return;
-              }
-              const cached = retryActiveError
-                ? null
-                : getValidCachedUsage(usageCache, range, Date.now());
-              if (cached) {
-                clearUsageRefreshDim();
-                state.usageRange = range;
-                state.usageSummary = cached.summary;
-                state.usageLoading = false;
-                state.usageError = null;
-                renderActiveTab();
-                void loadUsage(range, true);
-                return;
-              }
-              state.usageRange = range;
-              void loadUsage(range, false);
-            },
-            onSelectUnit: (unit: UsageUnit) => {
-              state.usageUnit = unit;
-              renderActiveTab();
-            },
-            onSelectGroup: (group: UsageGroup) => {
-              state.usageGroup = group;
-              renderActiveTab();
-            },
-          }),
-        );
-        if (focusedCtrl) {
-          const nextCtrl = Array.from(
-            usagePanel.querySelectorAll("button[data-usage-ctrl]"),
-          ).find((btn) => btn.getAttribute("data-usage-ctrl") === focusedCtrl);
-          if (nextCtrl instanceof HTMLElement) {
-            nextCtrl.focus();
-          }
-        }
-      }
+      usageCtrl.update(state, usageActions, immediate);
     } else {
       settingsView.update(state);
     }
@@ -680,6 +670,7 @@ async function main(): Promise<void> {
         monitorCtrl.clearPending();
       } else if (state.activeTab === "usage") {
         clearUsageRefreshDim();
+        usageCtrl.clearPending();
       }
       tooltip.hideNow();
       hideQuotaPopover();
@@ -973,7 +964,7 @@ async function main(): Promise<void> {
       state.usageLoading = true;
       state.usageError = null;
       if (state.activeTab === "usage") {
-        renderActiveTab();
+        renderActiveTab(true);
       }
       if (state.usageSummary !== null && state.activeTab === "usage") {
         usageRefreshDimTimer.schedule(USAGE_REFRESH_DIM_DELAY_MS, () => {
@@ -1029,7 +1020,7 @@ async function main(): Promise<void> {
     }
 
     if (state.activeTab === "usage") {
-      renderActiveTab();
+      renderActiveTab(!silent);
     }
   }
 
@@ -1886,6 +1877,7 @@ async function main(): Promise<void> {
     },
     onPageHide: () => {
       clearUsageRefreshDim();
+      tooltip.hideNow();
     },
     onDestroy: () => {
       clearUsageRefreshDim();
@@ -1894,9 +1886,14 @@ async function main(): Promise<void> {
       codexFeedbackTimer.cancel();
       ollamaKeyFeedbackTimer.cancel();
       for (const timer of Object.values(modelFeedbackTimers)) timer.cancel();
+      scroll.removeEventListener("scroll", hideTooltipOnViewportChange);
+      if (typeof window.removeEventListener === "function") {
+        window.removeEventListener("resize", hideTooltipOnViewportChange);
+      }
       toastCtrl.destroy();
       themeCtrl.destroy();
       monitorCtrl.destroy();
+      usageCtrl.destroy();
       tooltip.destroy();
       destroyQuotaPopover();
       updateHeaderCtrl.destroy();

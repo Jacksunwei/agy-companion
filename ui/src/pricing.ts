@@ -678,6 +678,7 @@ export function estimateUsageSummaryCosts(summary: UsageSummary): UsageCostSumma
   const effCachedRate = pricedCachedTokens > 0 ? cachedReadUsd / pricedCachedTokens : 0;
   const effNewRate = pricedNewInputTokens > 0 ? newInputUsd / pricedNewInputTokens : 0;
   const effOutRate = pricedOutputTokens > 0 ? outputUsd / pricedOutputTokens : 0;
+  const effCacheSavingsRate = pricedCachedTokens > 0 ? cacheSavingsUsd / pricedCachedTokens : 0;
 
   const bucketCosts = summary.buckets.map((b: UsageBucket): CostBreakdown | null => {
     if (!hasPricedModels) return null;
@@ -694,7 +695,7 @@ export function estimateUsageSummaryCosts(summary: UsageSummary): UsageCostSumma
       cachedReadUsd: bCachedUsd,
       newInputUsd: bNewUsd,
       outputUsd: bOutUsd,
-      cacheSavingsUsd: 0,
+      cacheSavingsUsd: cached * effCacheSavingsRate,
     };
   });
 
