@@ -11,6 +11,7 @@ import {
   quitReopenSentence,
 } from "./dom.ts";
 import { createFooterController } from "./footer.ts";
+import { createLifecycleController } from "./lifecycle.ts";
 import { createMonitorController } from "./monitor.ts";
 import { createSettingsView } from "./settings.ts";
 import {
@@ -20,11 +21,9 @@ import {
   chooseInitialTab,
   createAutoDismissTimer,
   createCatalogRefreshReminder,
-  detectTimerDriftWake,
   getValidCachedUsage,
   invalidateUsageCacheEntries,
   needsSettingsAttention,
-  nextPollDelayMs,
   nextSidecarFailureState,
   nextTabForKey,
   reconcileCatalogRefreshReminder,
@@ -62,7 +61,6 @@ import {
 import {
   callSidecarApi,
   detectSidecarContext,
-  inferThemeFromCssVars,
   isPluginHostProtocol,
   type SidecarApiOutcome,
 } from "./transport.ts";
@@ -72,8 +70,6 @@ import {
   createUpgradePoller,
 } from "./update_header.ts";
 import { buildUsageView, computeUsageSignature } from "./usage.ts";
-
-const FOCUS_RECHECK_MIN_GAP_MS = 2_000;
 
 type ToolOutcome<T> = SidecarApiOutcome<T>;
 
@@ -144,8 +140,6 @@ async function main(): Promise<void> {
     toastMessage: null,
   };
 
-  let pollTimer: number | null = null;
-  let destroyed = false;
   const keyFeedbackTimer = createAutoDismissTimer();
   const codexFeedbackTimer = createAutoDismissTimer();
   const ollamaKeyFeedbackTimer = createAutoDismissTimer();
@@ -154,7 +148,6 @@ async function main(): Promise<void> {
     codexModelFeedback: createAutoDismissTimer(),
     ollamaModelFeedback: createAutoDismissTimer(),
   };
-  let lastPollCompletedAt = 0;
   let lastBannerSig: string | null = null;
   let lastUsageSig: string | null = null;
   let checkingUpdate = false;
@@ -788,7 +781,7 @@ async function main(): Promise<void> {
     state.sidecarStatus = next.status;
     state.sidecarFailStreak = next.failStreak;
     if (state.sidecarStatus === "session_expired") {
-      clearPollTimer();
+      lifecycle.clearPollTimer();
       clearUsageRefreshDim();
       upgradePoller.destroy();
     }
@@ -938,11 +931,11 @@ async function main(): Promise<void> {
 
     const outcome = await callTool("get_settings", args, parseSettingsSnapshot);
     state.refreshing = false;
-    lastPollCompletedAt = Date.now();
+    lifecycle.markPollCompleted();
 
     if (!shouldApplyRefresh(epoch, state.snapshotEpoch, isWriteInFlight())) {
       if (state.sidecarStatus !== "session_expired") {
-        scheduleNextPoll();
+        lifecycle.scheduleNextPoll();
       }
       return;
     }
@@ -963,12 +956,12 @@ async function main(): Promise<void> {
     }
 
     if (state.sidecarStatus !== "session_expired") {
-      scheduleNextPoll();
+      lifecycle.scheduleNextPoll();
     }
   }
 
   async function loadUsage(range: UsageRange, silent: boolean): Promise<void> {
-    if (!state.connected || state.standalone || destroyed) return;
+    if (!state.connected || state.standalone || lifecycle.isDestroyed()) return;
     state.usageEpoch += 1;
     const epoch = state.usageEpoch;
     usageRangeEpochs[range] += 1;
@@ -985,7 +978,7 @@ async function main(): Promise<void> {
       if (state.usageSummary !== null && state.activeTab === "usage") {
         usageRefreshDimTimer.schedule(USAGE_REFRESH_DIM_DELAY_MS, () => {
           if (
-            !destroyed &&
+            !lifecycle.isDestroyed() &&
             state.sidecarStatus !== "session_expired" &&
             state.usageEpoch === epoch &&
             state.usageLoading &&
@@ -999,7 +992,7 @@ async function main(): Promise<void> {
     }
 
     const outcome = await callTool("get_usage", { range }, parseUsageSummary);
-    if (destroyed) return;
+    if (lifecycle.isDestroyed()) return;
 
     if (
       outcome.ok &&
@@ -1306,7 +1299,7 @@ async function main(): Promise<void> {
         });
       }
       renderAll();
-      scheduleNextPoll();
+      lifecycle.scheduleNextPoll();
     } else {
       setCodexFeedback({ tone: "err", text: outcome.error });
       renderAll();
@@ -1331,7 +1324,7 @@ async function main(): Promise<void> {
       settingsView.clearCodexManualInputDom();
       setCodexFeedback({ tone: "info", text: "Sign-in canceled" }, FEEDBACK_AUTO_DISMISS_MS);
       applySnapshot(outcome.data);
-      scheduleNextPoll();
+      lifecycle.scheduleNextPoll();
     } else {
       setCodexFeedback({ tone: "err", text: outcome.error });
       renderAll();
@@ -1372,7 +1365,7 @@ async function main(): Promise<void> {
         Date.now(),
       );
       applySnapshot(outcome.data);
-      scheduleNextPoll();
+      lifecycle.scheduleNextPoll();
     } else {
       setCodexFeedback({ tone: "err", text: outcome.error });
       renderAll();
@@ -1393,7 +1386,7 @@ async function main(): Promise<void> {
       parseTestConnectionPayload,
     );
     state.codexTesting = false;
-    if (destroyed) return;
+    if (lifecycle.isDestroyed()) return;
 
     if (state.codexFeedback === pendingFeedback) {
       if (outcome.ok) {
@@ -1422,8 +1415,11 @@ async function main(): Promise<void> {
     state.snapshotEpoch += 1;
     const refreshEpoch = state.snapshotEpoch;
     const snapOutcome = await callTool("get_settings", {}, parseSettingsSnapshot);
-    lastPollCompletedAt = Date.now();
-    if (destroyed || !shouldApplyRefresh(refreshEpoch, state.snapshotEpoch, isWriteInFlight())) {
+    lifecycle.markPollCompleted();
+    if (
+      lifecycle.isDestroyed() ||
+      !shouldApplyRefresh(refreshEpoch, state.snapshotEpoch, isWriteInFlight())
+    ) {
       return;
     }
 
@@ -1435,7 +1431,7 @@ async function main(): Promise<void> {
       state.unhealthyStreak = Math.min(state.unhealthyStreak + 1, UNHEALTHY_BACKOFF_MS.length);
       renderAll();
     }
-    scheduleNextPoll();
+    lifecycle.scheduleNextPoll();
   }
 
   async function handleDisconnectCodex(): Promise<void> {
@@ -1468,7 +1464,7 @@ async function main(): Promise<void> {
       setCodexFeedback({ tone: "err", text: outcome.error });
       renderAll();
     }
-    if (!state.refreshing) scheduleNextPoll();
+    if (!state.refreshing) lifecycle.scheduleNextPoll();
   }
 
   async function saveEnabledCodexModels(
@@ -1639,7 +1635,7 @@ async function main(): Promise<void> {
       parseTestConnectionPayload,
     );
     state.ollamaTesting = false;
-    if (destroyed) return;
+    if (lifecycle.isDestroyed()) return;
 
     if (state.ollamaKeyFeedback === pendingFeedback) {
       if (outcome.ok) {
@@ -1668,8 +1664,11 @@ async function main(): Promise<void> {
     state.snapshotEpoch += 1;
     const refreshEpoch = state.snapshotEpoch;
     const snapOutcome = await callTool("get_settings", {}, parseSettingsSnapshot);
-    lastPollCompletedAt = Date.now();
-    if (destroyed || !shouldApplyRefresh(refreshEpoch, state.snapshotEpoch, isWriteInFlight())) {
+    lifecycle.markPollCompleted();
+    if (
+      lifecycle.isDestroyed() ||
+      !shouldApplyRefresh(refreshEpoch, state.snapshotEpoch, isWriteInFlight())
+    ) {
       return;
     }
 
@@ -1681,7 +1680,7 @@ async function main(): Promise<void> {
       state.unhealthyStreak = Math.min(state.unhealthyStreak + 1, UNHEALTHY_BACKOFF_MS.length);
       renderAll();
     }
-    scheduleNextPoll();
+    lifecycle.scheduleNextPoll();
   }
 
   async function saveEnabledOllamaModels(
@@ -1874,104 +1873,36 @@ async function main(): Promise<void> {
   }
 
   /* =========================================================================
-   * VISIBILITY-AWARE BACKGROUND POLLING
+   * VISIBILITY-AWARE BACKGROUND POLLING & LIFECYCLE CONTROLLER
    * ========================================================================= */
-  function clearPollTimer(): void {
-    if (pollTimer !== null) {
-      window.clearTimeout(pollTimer);
-      pollTimer = null;
-    }
-  }
-
-  function scheduleNextPoll(): void {
-    clearPollTimer();
-    if (
-      destroyed ||
-      !state.connected ||
-      state.standalone ||
-      document.hidden ||
-      state.sidecarStatus === "session_expired"
-    ) {
-      return;
-    }
-    const reachable = state.snapshot?.proxy.reachable ?? true;
-    const codexPending =
-      state.snapshot?.codex_login_pending === true ||
-      (state.codexAuthorizeUrl !== null &&
-        state.snapshot?.config.providers.codex.authenticated !== true);
-    const delayMs = nextPollDelayMs(reachable, state.unhealthyStreak, codexPending);
-    const scheduledAtMs = Date.now();
-    pollTimer = window.setTimeout(() => {
-      pollTimer = null;
-      if (!document.hidden && state.sidecarStatus !== "session_expired") {
-        const drifted = detectTimerDriftWake(scheduledAtMs, delayMs, Date.now());
-        void refreshSettings(true, drifted ? { wake: true } : undefined);
-      }
-    }, delayMs);
-  }
-
-  function triggerWakeRecheck(online = false): void {
-    if (
-      !state.connected ||
-      state.standalone ||
-      document.hidden ||
-      state.sidecarStatus === "session_expired"
-    ) {
-      return;
-    }
-    upgradePoller.onWake();
-    if (online || Date.now() - lastPollCompletedAt >= FOCUS_RECHECK_MIN_GAP_MS) {
-      void refreshSettings(true, online ? { wake: true, online: true } : { wake: true });
-    } else {
-      scheduleNextPoll();
-    }
-  }
-
-  document.addEventListener("visibilitychange", () => {
-    if (document.hidden) {
-      clearPollTimer();
-    } else {
-      triggerWakeRecheck(false);
-    }
-  });
-
-  window.addEventListener("focus", () => {
-    triggerWakeRecheck(false);
-  });
-
-  window.addEventListener("online", () => {
-    triggerWakeRecheck(true);
-  });
-
-  window.addEventListener("pagehide", (event: PageTransitionEvent) => {
-    clearPollTimer();
-    clearUsageRefreshDim();
-    if (event.persisted) {
-      return;
-    }
-    destroyed = true;
-    upgradePoller.destroy();
-    keyFeedbackTimer.cancel();
-    codexFeedbackTimer.cancel();
-    ollamaKeyFeedbackTimer.cancel();
-    for (const timer of Object.values(modelFeedbackTimers)) timer.cancel();
-    toastCtrl.destroy();
-    themeCtrl.destroy();
-    monitorCtrl.destroy();
-    tooltip.destroy();
-    destroyQuotaPopover();
-    updateHeaderCtrl.destroy();
-    footerCtrl.destroy();
-  });
-
-  window.addEventListener("pageshow", (event: PageTransitionEvent) => {
-    if (event.persisted) {
-      triggerWakeRecheck(false);
-    }
-  });
-
-  document.addEventListener("keydown", (e: KeyboardEvent) => {
-    if (e.key === "Escape") {
+  const lifecycle = createLifecycleController({
+    state,
+    enableHostMessages: sidecarCtx !== null,
+    onRefresh: (isBackgroundPoll, wakeOpts) => {
+      void refreshSettings(isBackgroundPoll, wakeOpts);
+    },
+    onWake: () => {
+      upgradePoller.onWake();
+    },
+    onPageHide: () => {
+      clearUsageRefreshDim();
+    },
+    onDestroy: () => {
+      clearUsageRefreshDim();
+      upgradePoller.destroy();
+      keyFeedbackTimer.cancel();
+      codexFeedbackTimer.cancel();
+      ollamaKeyFeedbackTimer.cancel();
+      for (const timer of Object.values(modelFeedbackTimers)) timer.cancel();
+      toastCtrl.destroy();
+      themeCtrl.destroy();
+      monitorCtrl.destroy();
+      tooltip.destroy();
+      destroyQuotaPopover();
+      updateHeaderCtrl.destroy();
+      footerCtrl.destroy();
+    },
+    onEscapeKey: () => {
       tooltip.hideNow();
       hideQuotaPopover();
       if (updateHeaderCtrl.isAnyPopoverOpen()) {
@@ -1980,7 +1911,14 @@ async function main(): Promise<void> {
       if (footerCtrl.isPopoverOpen()) {
         footerCtrl.closePopover();
       }
-    }
+    },
+    onHostTheme: (theme) => {
+      themeCtrl.applyHostTheme(theme);
+    },
+    onHostRefresh: () => {
+      invalidateUsageCache();
+      void refreshSettings(false);
+    },
   });
 
   /* =========================================================================
@@ -1992,30 +1930,6 @@ async function main(): Promise<void> {
     renderAll();
     return;
   }
-
-  window.addEventListener("message", (event: MessageEvent) => {
-    const msg = event.data as
-      | { type?: unknown; payload?: { cssVariables?: Record<string, string> } }
-      | null
-      | undefined;
-    if (!msg) return;
-    if (msg.type === "theme-change") {
-      const vars = msg.payload?.cssVariables;
-      if (!vars || typeof vars !== "object") return;
-      for (const [key, value] of Object.entries(vars)) {
-        if (key.startsWith("--") && typeof value === "string") {
-          document.documentElement.style.setProperty(key, value);
-        }
-      }
-      const theme = inferThemeFromCssVars(vars);
-      if (theme) {
-        themeCtrl.applyHostTheme(theme);
-      }
-    } else if (msg.type === "companion-refresh") {
-      invalidateUsageCache();
-      void refreshSettings(false);
-    }
-  });
 
   state.connected = true;
   state.standalone = false;
