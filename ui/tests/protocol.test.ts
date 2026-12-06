@@ -760,6 +760,24 @@ describe("parseSettingsSnapshot defensive invariants", () => {
     assert.equal(parseSettingsSnapshot(nonBoolLs)?.ls_telemetry_active, false);
   });
 
+  it("parses reopen_pending true, false, omitted, and non-boolean safely", () => {
+    const pending = cloneJson(activeBase);
+    pending.reopen_pending = true;
+    assert.equal(parseSettingsSnapshot(pending)?.reopen_pending, true);
+
+    const idle = cloneJson(activeBase);
+    idle.reopen_pending = false;
+    assert.equal(parseSettingsSnapshot(idle)?.reopen_pending, false);
+
+    const omitted = cloneJson(activeBase);
+    delete omitted.reopen_pending;
+    assert.equal(parseSettingsSnapshot(omitted)?.reopen_pending, false);
+
+    const nonBool = cloneJson(activeBase);
+    nonBool.reopen_pending = "true";
+    assert.equal(parseSettingsSnapshot(nonBool)?.reopen_pending, false);
+  });
+
   it("parses top-level last_catalog_refresh_at_ms safely across number, null, omitted, and invalid inputs", () => {
     const withTs = cloneJson(activeBase);
     withTs.last_catalog_refresh_at_ms = 1_750_000_000_000;

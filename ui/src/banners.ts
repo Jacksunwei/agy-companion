@@ -18,6 +18,8 @@ export interface BannerActions {
   onDismissCatalogReminder: () => void;
   onToast: (message: string) => void;
   onReloadPanel?: () => void;
+  onReopenWithCompanion: () => void;
+  onCancelReopen: () => void;
 }
 
 const DEFAULT_MANUAL_SNIPPET =
@@ -52,6 +54,7 @@ export function computeBannerSignature(
     state.saving ||
     state.clearing ||
     state.updatingIntegration ||
+    state.reopenBusy ||
     state.codexBusy ||
     state.ollamaSaving ||
     state.ollamaClearing;
@@ -91,7 +94,11 @@ export function computeBannerSignature(
   }
 
   if (!suppressProxySetupNags && platform === "windows" && !hybridActive) {
-    return "reopen_windows";
+    return JSON.stringify([
+      "reopen_windows",
+      snap.reopen_pending,
+      !state.connected || writeBusy,
+    ]);
   }
 
   if (!suppressProxySetupNags && platform !== "windows" && li && li.enabled && !hybridActive) {
@@ -215,6 +222,7 @@ export function buildBannerNode(
     state.saving ||
     state.clearing ||
     state.updatingIntegration ||
+    state.reopenBusy ||
     state.codexBusy ||
     state.ollamaSaving ||
     state.ollamaClearing;
@@ -339,21 +347,11 @@ export function buildBannerNode(
 
   // Priority 4: Enabled (or Windows) but Antigravity has not reconnected yet
   if (!suppressProxySetupNags && platform === "windows" && !hybridActive) {
-    const b = el("aside", "banner warn");
-    b.setAttribute("aria-label", "Reopen Antigravity");
-    const ic = el("span", "ic");
-    ic.append(createIcon("warn"));
-    const txt = el("div", "txt");
-    txt.append(
-      el("b", null, "Reopen Antigravity via Companion shortcut"),
-      el(
-        "span",
-        "sub",
-        'Close Antigravity and launch it from the "Antigravity (Companion)" Start Menu shortcut to use your enabled models.',
-      ),
+    return buildWindowsReopenBanner(
+      snap.reopen_pending,
+      !state.connected || writeBusy,
+      actions,
     );
-    b.append(ic, txt);
-    return b;
   }
 
   if (!suppressProxySetupNags && platform !== "windows" && li && li.enabled && !hybridActive) {
@@ -397,4 +395,92 @@ export function buildBannerNode(
   }
 
   return null;
+}
+
+function kbd(text: string): HTMLElement {
+  return el("b", "kbd", text);
+}
+
+// Windows: Antigravity was opened without the Companion launcher (taskbar pin or regular
+// shortcut). Offer a one-click reopen (a detached helper waits for the user to quit, then
+// relaunches via Companion) plus collapsed manual steps; pending state is cancellable.
+function buildWindowsReopenBanner(
+  pending: boolean,
+  disabled: boolean,
+  actions: BannerActions,
+): HTMLElement {
+  const b = el("aside", pending ? "banner info" : "banner warn");
+  b.setAttribute("aria-label", "Reopen Antigravity");
+  const ic = el("span", "ic");
+  const txt = el("div", "txt");
+  const act = el("div", "b-act");
+  const row = el("div", "b-act-row");
+  act.append(row);
+
+  if (pending) {
+    b.setAttribute("role", "status");
+    const spin = el("span", "spin");
+    spin.setAttribute("aria-hidden", "true");
+    ic.append(spin);
+    const sub = el("span", "sub");
+    sub.append(
+      "Quit Antigravity (",
+      kbd("File \u2192 Exit"),
+      " or tray icon \u2192 ",
+      kbd("Quit"),
+      "). Companion will reopen it with your models automatically.",
+    );
+    txt.append(el("b", null, "Waiting for Antigravity to quit\u2026"), sub);
+    const cancelBtn = el("button", "btn btn-sm", "Cancel");
+    cancelBtn.type = "button";
+    cancelBtn.disabled = disabled;
+    cancelBtn.addEventListener("click", () => actions.onCancelReopen());
+    row.append(cancelBtn);
+    b.append(ic, txt, act);
+    return b;
+  }
+
+  ic.append(createIcon("warn"));
+  txt.append(
+    el("b", null, "Your enabled models aren't loaded yet"),
+    el(
+      "span",
+      "sub",
+      "This Antigravity window was opened from the taskbar or the regular Antigravity shortcut, which skips Companion.",
+    ),
+  );
+  const reopenBtn = el("button", "btn btn-primary btn-sm", "Reopen with Companion");
+  reopenBtn.type = "button";
+  reopenBtn.disabled = disabled;
+  reopenBtn.addEventListener("click", () => actions.onReopenWithCompanion());
+  row.append(reopenBtn);
+
+  const details = el("details", "b-hint");
+  const summary = el("summary");
+  const chev = el("span", "b-hint-chev", "\u203a");
+  chev.setAttribute("aria-hidden", "true");
+  summary.append(chev, el("span", null, "Prefer to do it yourself?"));
+  const steps = el("ol");
+  const quit = el("li");
+  quit.append(
+    "Fully quit Antigravity \u2014 ",
+    kbd("File \u2192 Exit"),
+    ", or right-click its tray icon \u2192 ",
+    kbd("Quit"),
+    ".",
+  );
+  const open = el("li");
+  open.append("Open ", kbd("Antigravity (Companion)"), " from the Start Menu.");
+  const pin = el("li");
+  pin.append(
+    "Tip: right-click that shortcut \u2192 ",
+    kbd("Pin to taskbar"),
+    ", and unpin the regular Antigravity icon so this doesn't happen again.",
+  );
+  steps.append(quit, open, pin);
+  details.append(summary, steps);
+  act.append(details);
+
+  b.append(ic, txt, act);
+  return b;
 }

@@ -11,6 +11,7 @@ pub mod ls_collector;
 pub mod models;
 pub mod plugin_upgrade;
 pub mod process;
+pub mod reopen;
 pub mod serve;
 pub mod sidecar_ui;
 pub mod update_manager;

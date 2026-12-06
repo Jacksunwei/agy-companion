@@ -20,6 +20,14 @@ pub use companion_providers::{
 };
 const HEALTH_POLL_TIMEOUT: Duration = Duration::from_secs(5);
 const HEALTH_POLL_INTERVAL: Duration = Duration::from_millis(100);
+const SCRUBBED_LAUNCH_ENV_VARS: &[&str] = &[
+    "ANTIGRAVITY_SIDECAR_WEB_PORT",
+    "ANTIGRAVITY_SIDECAR_UI_TOKEN",
+    "ANTIGRAVITY_LS_ADDRESS",
+    "ANTIGRAVITY_CSRF_TOKEN",
+    "AGY_COMPANION_PLUGIN_DIR",
+    "AGY_COMPANION_HOOK_ACTIVE",
+];
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct LaunchEnvSnapshot {
@@ -316,6 +324,18 @@ pub async fn run_launch<W: Write>(
     .await
 }
 
+fn apply_hybrid_launch_env_to_command(app_cmd: &mut Command, hybrid_env: &HybridLaunchEnv) {
+    for var in SCRUBBED_LAUNCH_ENV_VARS {
+        app_cmd.env_remove(var);
+    }
+    for var in &hybrid_env.unset {
+        app_cmd.env_remove(var);
+    }
+    for (key, val) in &hybrid_env.set {
+        app_cmd.env(key, val);
+    }
+}
+
 pub async fn run_launch_with_env<W: Write>(
     port_override: Option<u16>,
     config_override: Option<PathBuf>,
@@ -389,12 +409,7 @@ pub async fn run_launch_with_env<W: Write>(
     let proxy_url = format!("http://127.0.0.1:{port}");
     let hybrid_env = build_hybrid_launch_env(port, snapshot);
     let mut app_cmd = Command::new(&app_path);
-    for var in &hybrid_env.unset {
-        app_cmd.env_remove(var);
-    }
-    for (key, val) in &hybrid_env.set {
-        app_cmd.env(key, val);
-    }
+    apply_hybrid_launch_env_to_command(&mut app_cmd, &hybrid_env);
     app_cmd
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -721,6 +736,27 @@ mod tests {
             assert_eq!(probe_running_companion_proxy(err_port).await, None);
             err_handle.abort();
         }
+    }
+
+    #[test]
+    fn apply_hybrid_launch_env_to_command_scrubs_sidecar_and_hook_vars() {
+        let hybrid_env = build_hybrid_launch_env(4141, &LaunchEnvSnapshot::default());
+        let mut cmd = Command::new("antigravity");
+        apply_hybrid_launch_env_to_command(&mut cmd, &hybrid_env);
+
+        let envs: std::collections::HashMap<&std::ffi::OsStr, Option<&std::ffi::OsStr>> =
+            cmd.get_envs().collect();
+        for scrubbed in SCRUBBED_LAUNCH_ENV_VARS {
+            assert_eq!(
+                envs.get(std::ffi::OsStr::new(scrubbed)),
+                Some(&None),
+                "{scrubbed} must be explicitly removed on launched app command"
+            );
+        }
+        assert_eq!(
+            envs.get(std::ffi::OsStr::new("CLOUD_CODE_URL")),
+            Some(&Some(std::ffi::OsStr::new("http://127.0.0.1:4141")))
+        );
     }
 
     #[test]

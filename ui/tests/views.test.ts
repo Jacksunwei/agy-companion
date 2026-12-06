@@ -109,6 +109,7 @@ function makeState(overrides: Partial<AppState> = {}): AppState {
     testing: false,
     clearing: false,
     updatingIntegration: false,
+    reopenBusy: false,
     unhealthyStreak: 0,
 
     apiKeyDraft: "",
@@ -174,6 +175,8 @@ describe("buildBannerNode priority queue & interactions", () => {
       enableProxy: 0,
       dismissCatalog: 0,
       reloadPanel: 0,
+      reopen: 0,
+      cancelReopen: 0,
       toasts: [] as string[],
     };
     return {
@@ -194,9 +197,119 @@ describe("buildBannerNode priority queue & interactions", () => {
         onReloadPanel: () => {
           calls.reloadPanel += 1;
         },
+        onReopenWithCompanion: () => {
+          calls.reopen += 1;
+        },
+        onCancelReopen: () => {
+          calls.cancelReopen += 1;
+        },
       },
     };
   };
+
+  it("Windows !hybrid_active offers one-click Reopen with Companion, manual steps, and a cancellable pending state", () => {
+    const { actions, calls } = noopActions();
+    const base = loadActiveSnapshot();
+    const winIdle: SettingsSnapshot = {
+      ...base,
+      platform: "windows",
+      reopen_pending: false,
+      launcher_integration: base.launcher_integration
+        ? { ...base.launcher_integration, hybrid_active: false }
+        : null,
+    };
+
+    // Idle: explains why and offers the one-click fix
+    const idle = buildBannerNode(makeState({ snapshot: winIdle }), actions) as unknown as FakeElement;
+    assert.equal(idle.tagName, "ASIDE");
+    assert.equal(idle.className, "banner warn");
+    assert.equal(idle.getAttribute("aria-label"), "Reopen Antigravity");
+    assert.equal(idle.querySelector("b")?.textContent, "Your enabled models aren't loaded yet");
+    assert.equal(
+      idle.querySelector(".sub")?.textContent,
+      "This Antigravity window was opened from the taskbar or the regular Antigravity shortcut, which skips Companion.",
+    );
+    assert.equal(idle.textContent.includes("Reopen Antigravity via Companion shortcut"), false);
+    const buttons = idle.querySelectorAll("button");
+    assert.equal(buttons.length, 1);
+    const reopenBtn = buttons[0];
+    assert.equal(reopenBtn.textContent, "Reopen with Companion");
+    assert.equal(reopenBtn.className, "btn btn-primary btn-sm");
+    assert.equal(reopenBtn.disabled, false);
+    reopenBtn.click();
+    assert.equal(calls.reopen, 1);
+
+    // Manual fallback lives in a collapsed native <details>
+    const details = idle.querySelector("details");
+    assert.ok(details);
+    assert.equal(details.getAttribute("open"), null);
+    assert.ok(details.querySelector("summary")?.textContent.includes("Prefer to do it yourself?"));
+    const steps = details.querySelectorAll("li").map((li) => li.textContent);
+    assert.deepEqual(steps, [
+      "Fully quit Antigravity \u2014 File \u2192 Exit, or right-click its tray icon \u2192 Quit.",
+      "Open Antigravity (Companion) from the Start Menu.",
+      "Tip: right-click that shortcut \u2192 Pin to taskbar, and unpin the regular Antigravity icon so this doesn't happen again.",
+    ]);
+
+    // Write in flight (or disconnected) disables the action
+    const busy = buildBannerNode(
+      makeState({ snapshot: winIdle, reopenBusy: true }),
+      actions,
+    ) as unknown as FakeElement;
+    assert.equal(busy.querySelector("button")?.disabled, true);
+    const otherWrite = buildBannerNode(
+      makeState({ snapshot: winIdle, saving: true }),
+      actions,
+    ) as unknown as FakeElement;
+    assert.equal(otherWrite.querySelector("button")?.disabled, true);
+    const offline = buildBannerNode(
+      makeState({ snapshot: winIdle, connected: false }),
+      actions,
+    ) as unknown as FakeElement;
+    assert.equal(offline.querySelector("button")?.disabled, true);
+
+    // Pending: helper is waiting for the user to quit; Cancel stops it
+    const winPending: SettingsSnapshot = { ...winIdle, reopen_pending: true };
+    const pending = buildBannerNode(makeState({ snapshot: winPending }), actions) as unknown as FakeElement;
+    assert.equal(pending.className, "banner info");
+    assert.equal(pending.getAttribute("role"), "status");
+    assert.ok(pending.querySelector(".ic .spin"));
+    assert.equal(pending.querySelector("b")?.textContent, "Waiting for Antigravity to quit\u2026");
+    assert.equal(
+      pending.querySelector(".sub")?.textContent,
+      "Quit Antigravity (File \u2192 Exit or tray icon \u2192 Quit). Companion will reopen it with your models automatically.",
+    );
+    assert.equal(pending.querySelector("details"), null);
+    const pendingButtons = pending.querySelectorAll("button");
+    assert.equal(pendingButtons.length, 1);
+    assert.equal(pendingButtons[0].textContent, "Cancel");
+    assert.equal(pendingButtons[0].className, "btn btn-sm");
+    pendingButtons[0].click();
+    assert.equal(calls.cancelReopen, 1);
+    const pendingBusy = buildBannerNode(
+      makeState({ snapshot: winPending, reopenBusy: true }),
+      actions,
+    ) as unknown as FakeElement;
+    assert.equal(pendingBusy.querySelector("button")?.disabled, true);
+
+    // Signature tracks pending + busy so the banner re-renders on each transition
+    const sigs = new Set([
+      computeBannerSignature(makeState({ snapshot: winIdle })),
+      computeBannerSignature(makeState({ snapshot: winIdle, reopenBusy: true })),
+      computeBannerSignature(makeState({ snapshot: winPending })),
+      computeBannerSignature(makeState({ snapshot: winPending, reopenBusy: true })),
+    ]);
+    assert.equal(sigs.size, 4);
+
+    // Hybrid active: banner disappears even if a stale pending flag lingers
+    const winHybrid: SettingsSnapshot = {
+      ...winPending,
+      launcher_integration: base.launcher_integration
+        ? { ...base.launcher_integration, hybrid_active: true }
+        : null,
+    };
+    assert.equal(buildBannerNode(makeState({ snapshot: winHybrid }), actions), null);
+  });
 
   it("enforces Priority 0 session_expired (401) and disconnected sidecar banners even when a pre-sleep snapshot exists", () => {
     const { actions, calls } = noopActions();
@@ -419,7 +532,7 @@ describe("buildBannerNode priority queue & interactions", () => {
     assert.equal(p4Win.tagName, "ASIDE");
     assert.equal(p4Win.getAttribute("role"), null);
     assert.equal(p4Win.getAttribute("aria-label"), "Reopen Antigravity");
-    assert.ok(p4Win.textContent.includes("Reopen Antigravity via Companion shortcut"));
+    assert.ok(p4Win.textContent.includes("Your enabled models aren't loaded yet"));
 
     // Priority 4b: macOS enabled && !hybrid_active
     const macNotHybrid: SettingsSnapshot = {

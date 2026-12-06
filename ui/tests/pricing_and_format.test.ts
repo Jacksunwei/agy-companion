@@ -935,12 +935,13 @@ describe("dom.ts pure formatters", () => {
   it("formats platform reopen copy and account plan summaries", () => {
     assert.equal(quitReopenSentence("macos"), "quit (\u2318Q) and reopen Antigravity");
     assert.equal(quitReopenSentence("linux"), "quit and reopen Antigravity");
-    assert.ok(quitReopenSentence("windows").includes('"Antigravity (Companion)" Start Menu shortcut'));
+    assert.equal(quitReopenSentence("windows"), 'quit Antigravity (File \u2192 Exit) and reopen it from the "Antigravity (Companion)" Start Menu shortcut');
 
     assert.equal(quitReopenCapitalized("macos"), "Quit (\u2318Q) and reopen Antigravity");
     assert.equal(quitReopenCapitalized("linux"), "Quit and reopen Antigravity");
-    assert.ok(
-      quitReopenCapitalized("windows").startsWith("Close Antigravity and launch it from"),
+    assert.equal(
+      quitReopenCapitalized("windows"),
+      'Quit Antigravity (File \u2192 Exit) and reopen it from the "Antigravity (Companion)" Start Menu shortcut',
     );
 
     assert.equal(

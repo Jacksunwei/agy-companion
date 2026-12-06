@@ -83,6 +83,9 @@ pub enum Commands {
         /// Print the shell launch command without starting Antigravity.
         #[arg(long = "print-env")]
         print_env: bool,
+        /// Wait for this Antigravity process PID to exit before launching.
+        #[arg(long = "after-exit", value_parser = parse_watch_pid, conflicts_with = "print_env")]
+        after_exit: Option<u32>,
     },
     /// Ensure the local proxy daemon is running for login-shell hooks and print its port (fail-open).
     #[command(name = "hook-env")]
@@ -326,7 +329,22 @@ mod tests {
                 Cli::try_parse_from(["agy-companion", "serve", "--watch-pid", bad_pid]).is_err(),
                 "invalid --watch-pid '{bad_pid}' must fail"
             );
+            assert!(
+                Cli::try_parse_from(["agy-companion", "launch", "--after-exit", bad_pid]).is_err(),
+                "invalid --after-exit '{bad_pid}' must fail"
+            );
         }
+        assert!(
+            Cli::try_parse_from([
+                "agy-companion",
+                "launch",
+                "--print-env",
+                "--after-exit",
+                "4242"
+            ])
+            .is_err(),
+            "--print-env and --after-exit must conflict"
+        );
         assert!(
             Cli::try_parse_from([
                 "agy-companion",
@@ -391,6 +409,26 @@ mod tests {
                 idle_shutdown_secs: Some(1800),
                 watch_pid: Some(4242),
                 replace_stale: true,
+            }
+        );
+
+        assert_eq!(
+            Cli::try_parse_from([
+                "agy-companion",
+                "launch",
+                "--port=4321",
+                "--config=/tmp/c.json",
+                "--app=/opt/Antigravity",
+                "--after-exit=4242",
+            ])
+            .expect("launch after-exit equals form")
+            .command,
+            Commands::Launch {
+                port: Some(4321),
+                config: Some(PathBuf::from("/tmp/c.json")),
+                app: Some(PathBuf::from("/opt/Antigravity")),
+                print_env: false,
+                after_exit: Some(4242),
             }
         );
 

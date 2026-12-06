@@ -1,5 +1,5 @@
 use std::fs;
-#[cfg(unix)]
+use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 use axum::Router;
@@ -13,7 +13,7 @@ use crate::common::{
     CapturedChild, loopback_http_client, spawn_serve_and_wait_healthy, spawn_with_captured_files,
 };
 use crate::common::{
-    DetachedPidFileGuard, config_with_port, free_loopback_port, isolated_cli_command,
+    ChildGuard, DetachedPidFileGuard, config_with_port, free_loopback_port, isolated_cli_command,
     run_with_captured_files,
 };
 
@@ -895,4 +895,180 @@ async fn cli_serve_auto_enable_launcher_runs_once_and_standalone_serve_never_mut
             Some(false)
         );
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn launch_after_exit_waits_for_dummy_pid_releases_owned_lock_and_launches_fake_app_with_clean_env()
+ {
+    let temp = TempDir::new().expect("tempdir");
+    let home = temp.path().join("home");
+    fs::create_dir_all(&home).expect("mkdir home");
+
+    let port = free_loopback_port();
+    let cfg_path = temp.path().join("config.json");
+    let runtime_dir = temp.path().join("runtime");
+    let mut cfg = config_with_port(port);
+    cfg.usage_dir = Some(runtime_dir.join("usage"));
+    cfg.save_secure(&cfg_path).expect("save config");
+
+    let pid_path = runtime_dir.join(companion_cli::daemon::PROXY_PID_FILENAME);
+    let _pid_guard = DetachedPidFileGuard::new(pid_path.clone());
+    let lock_path = runtime_dir.join(companion_cli::reopen::REOPEN_LOCK_FILENAME);
+
+    let marker_tmp = temp.path().join("reopen-marker.txt.tmp");
+    let marker_path = temp.path().join("reopen-marker.txt");
+
+    #[cfg(windows)]
+    let fake_app = {
+        let script = temp.path().join("fake-antigravity.cmd");
+        let body = format!(
+            "@echo off\r\n(\r\n  echo CLOUD_CODE_URL=%CLOUD_CODE_URL%\r\n  echo GOOGLE_GEMINI_BASE_URL=%GOOGLE_GEMINI_BASE_URL%\r\n  echo AGY_COMPANION_PARENT_HYBRID_ACTIVE=%AGY_COMPANION_PARENT_HYBRID_ACTIVE%\r\n  echo ANTIGRAVITY_SIDECAR_WEB_PORT=%ANTIGRAVITY_SIDECAR_WEB_PORT%\r\n  echo ANTIGRAVITY_SIDECAR_UI_TOKEN=%ANTIGRAVITY_SIDECAR_UI_TOKEN%\r\n) > \"{}\"\r\nmove /Y \"{}\" \"{}\" >nul\r\n",
+            marker_tmp.display(),
+            marker_tmp.display(),
+            marker_path.display()
+        );
+        fs::write(&script, body).expect("write fake .cmd app");
+        script
+    };
+    #[cfg(unix)]
+    let fake_app = {
+        use std::os::unix::fs::PermissionsExt;
+        let script = temp.path().join("fake-antigravity.sh");
+        let body = format!(
+            "#!/bin/sh\n{{\n  printf 'CLOUD_CODE_URL=%s\\n' \"${{CLOUD_CODE_URL:-}}\"\n  printf 'GOOGLE_GEMINI_BASE_URL=%s\\n' \"${{GOOGLE_GEMINI_BASE_URL:-}}\"\n  printf 'AGY_COMPANION_PARENT_HYBRID_ACTIVE=%s\\n' \"${{AGY_COMPANION_PARENT_HYBRID_ACTIVE:-}}\"\n  printf 'ANTIGRAVITY_SIDECAR_WEB_PORT=%s\\n' \"${{ANTIGRAVITY_SIDECAR_WEB_PORT:-}}\"\n  printf 'ANTIGRAVITY_SIDECAR_UI_TOKEN=%s\\n' \"${{ANTIGRAVITY_SIDECAR_UI_TOKEN:-}}\"\n}} > '{}' && mv '{}' '{}'\n",
+            marker_tmp.display(),
+            marker_tmp.display(),
+            marker_path.display()
+        );
+        fs::write(&script, body).expect("write fake .sh app");
+        fs::set_permissions(&script, fs::Permissions::from_mode(0o755)).expect("chmod fake app");
+        script
+    };
+
+    // Host safety: NEVER touch or query the real Antigravity process; watch a sacrificial dummy child.
+    #[cfg(windows)]
+    let dummy_child = Command::new("ping")
+        .args(["-n", "30", "127.0.0.1"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn dummy ping child");
+    #[cfg(unix)]
+    let dummy_child = Command::new("sleep")
+        .arg("30")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn dummy sleep child");
+    let dummy_guard = ChildGuard::new(dummy_child);
+    let dummy_pid = dummy_guard.id();
+
+    let launch_stdout_path = temp.path().join("launch-after-exit.stdout");
+    let launch_stderr_path = temp.path().join("launch-after-exit.stderr");
+    let launch_stdout_file = fs::File::create(&launch_stdout_path).expect("create launch stdout");
+    let launch_stderr_file = fs::File::create(&launch_stderr_path).expect("create launch stderr");
+
+    let mut launch_cmd = isolated_cli_command(&home);
+    launch_cmd
+        .args(["launch", "--after-exit", &dummy_pid.to_string(), "--config"])
+        .arg(&cfg_path)
+        .arg("--app")
+        .arg(&fake_app)
+        .env("ANTIGRAVITY_SIDECAR_WEB_PORT", "55555")
+        .env("ANTIGRAVITY_SIDECAR_UI_TOKEN", "test-sidecar-secret")
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(launch_stdout_file))
+        .stderr(Stdio::from(launch_stderr_file));
+    let mut launch_guard = ChildGuard::new(launch_cmd.spawn().expect("spawn launch --after-exit"));
+    let launch_pid = launch_guard.id();
+
+    let lock_payload = serde_json::json!({
+        "pid": launch_pid,
+        "start_token": "test-helper-token",
+        "antigravity_pid": dummy_pid,
+    });
+    companion_core::write_atomic_secure(&lock_path, format!("{lock_payload}\n").as_bytes())
+        .expect("write pre-populated reopen.lock");
+
+    // While the dummy child is alive, launch --after-exit must keep waiting and not spawn fake_app.
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        !marker_path.exists(),
+        "fake app marker must not exist while watched dummy PID {dummy_pid} is alive"
+    );
+    assert!(
+        launch_guard.try_wait().expect("try_wait launch").is_none(),
+        "launch --after-exit must still be waiting while dummy PID {dummy_pid} is alive"
+    );
+    assert!(
+        lock_path.is_file(),
+        "owned reopen.lock must remain present while waiting"
+    );
+
+    // Kill and reap the sacrificial dummy child; launch --after-exit should settle, release reopen.lock, and launch.
+    let _dummy_status = dummy_guard.kill_and_wait().expect("kill dummy child");
+
+    let exit_deadline = Instant::now() + Duration::from_secs(45);
+    let exit_status = loop {
+        if let Some(status) = launch_guard.try_wait().expect("poll launch --after-exit") {
+            break status;
+        }
+        assert!(
+            Instant::now() < exit_deadline,
+            "timed out waiting for launch --after-exit to exit; stdout={}, stderr={}",
+            fs::read_to_string(&launch_stdout_path).unwrap_or_default(),
+            fs::read_to_string(&launch_stderr_path).unwrap_or_default()
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    };
+    let _ = launch_guard.wait();
+
+    let launch_stdout = fs::read_to_string(&launch_stdout_path).unwrap_or_default();
+    let launch_stderr = fs::read_to_string(&launch_stderr_path).unwrap_or_default();
+    assert_eq!(
+        exit_status.code(),
+        Some(0),
+        "launch --after-exit failed: stdout={launch_stdout:?}, stderr={launch_stderr:?}"
+    );
+    assert!(
+        !lock_path.exists(),
+        "launch --after-exit must release owned reopen.lock before launching"
+    );
+    assert!(
+        pid_path.is_file(),
+        "isolated serve daemon must write proxy.pid"
+    );
+
+    let marker_deadline = Instant::now() + Duration::from_secs(15);
+    while Instant::now() < marker_deadline && !marker_path.is_file() {
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let marker_contents = fs::read_to_string(&marker_path).expect("read fake app marker file");
+    let marker_lines: Vec<&str> = marker_contents.lines().map(str::trim).collect();
+    assert!(
+        marker_lines.contains(&format!("CLOUD_CODE_URL=http://127.0.0.1:{port}").as_str()),
+        "missing CLOUD_CODE_URL in marker: {marker_contents:?}"
+    );
+    assert!(
+        marker_lines.contains(&format!("GOOGLE_GEMINI_BASE_URL=http://127.0.0.1:{port}").as_str()),
+        "missing GOOGLE_GEMINI_BASE_URL in marker: {marker_contents:?}"
+    );
+    assert!(
+        marker_lines.contains(&"AGY_COMPANION_PARENT_HYBRID_ACTIVE=1"),
+        "missing AGY_COMPANION_PARENT_HYBRID_ACTIVE=1 in marker: {marker_contents:?}"
+    );
+    assert!(
+        marker_lines.contains(&"ANTIGRAVITY_SIDECAR_WEB_PORT="),
+        "ANTIGRAVITY_SIDECAR_WEB_PORT must be scrubbed/empty: {marker_contents:?}"
+    );
+    assert!(
+        marker_lines.contains(&"ANTIGRAVITY_SIDECAR_UI_TOKEN="),
+        "ANTIGRAVITY_SIDECAR_UI_TOKEN must be scrubbed/empty: {marker_contents:?}"
+    );
+    assert!(
+        !marker_contents.contains("test-sidecar-secret"),
+        "sidecar secret leaked into fake app env: {marker_contents:?}"
+    );
 }

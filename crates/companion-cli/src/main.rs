@@ -11,6 +11,7 @@ use companion_cli::install::{InstallOptions, UninstallOptions, run_install, run_
 use companion_cli::integration::run_integration;
 use companion_cli::launch::run_launch;
 use companion_cli::models::run_models;
+use companion_cli::reopen::run_launch_after_exit;
 use companion_cli::{ServeOptions, run_serve_configured};
 use tracing_subscriber::filter::{FilterExt, filter_fn};
 use tracing_subscriber::layer::SubscriberExt;
@@ -100,10 +101,15 @@ async fn main() -> ExitCode {
             config,
             app,
             print_env,
+            after_exit,
         } => {
             init_tracing("warn", std::io::stderr);
             let mut stdout = std::io::stdout().lock();
-            if let Err(err) = run_launch(port, config, app, print_env, &mut stdout).await {
+            let res = match after_exit {
+                Some(pid) => run_launch_after_exit(pid, port, config, app, &mut stdout).await,
+                None => run_launch(port, config, app, print_env, &mut stdout).await,
+            };
+            if let Err(err) = res {
                 eprintln!("error: {err}");
                 return ExitCode::FAILURE;
             }

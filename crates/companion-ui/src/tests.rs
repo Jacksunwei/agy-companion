@@ -1096,6 +1096,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
         supported_codex_models: curated_codex_model_presets(),
         supported_ollama_models: curated_ollama_model_presets(),
         codex_login_pending: false,
+        reopen_pending: false,
         codex_usage_limits: None,
         ollama_balance: None,
         antigravity_subscription: None,
@@ -1170,6 +1171,20 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
         with_ollama_balance
     );
 
+    // 1d. Windows "Reopen with Companion" pending flag: omitted while false (fixtures above
+    // stay verbatim), serialized as `true` while a helper waits, and missing reads as false.
+    assert!(expected_active.get("reopen_pending").is_none());
+    assert!(!active_snapshot.reopen_pending);
+    let mut with_reopen = expected_active.clone();
+    with_reopen["reopen_pending"] = json!(true);
+    let snapshot_with_reopen: SettingsSnapshot =
+        serde_json::from_value(with_reopen.clone()).expect("deserialize reopen pending");
+    assert!(snapshot_with_reopen.reopen_pending);
+    assert_eq!(
+        serde_json::to_value(snapshot_with_reopen).expect("serialize reopen pending"),
+        with_reopen
+    );
+
     // 2. settings_snapshot_day0_offline.json
     const DAY0_FIXTURE: &str =
         include_str!("../../../ui/tests/fixtures/settings_snapshot_day0_offline.json");
@@ -1207,6 +1222,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
         supported_codex_models: curated_codex_model_presets(),
         supported_ollama_models: curated_ollama_model_presets(),
         codex_login_pending: false,
+        reopen_pending: false,
         codex_usage_limits: None,
         ollama_balance: None,
         antigravity_subscription: None,
