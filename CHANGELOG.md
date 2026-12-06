@@ -4,8 +4,16 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-05
+
 ### Added
-- **One-click Windows reopen with Companion** — When Antigravity is opened from a Windows taskbar pin or the regular shortcut without Companion connected, the warning banner now explains why models aren't loaded, offers a **Reopen with Companion** button (with a cancellable wait state until you quit Antigravity), and tucks manual Start Menu and taskbar-pinning steps underneath.
+- **One-click Windows reopen with Companion** — If you open Antigravity from a taskbar pin or standard shortcut and Companion isn't connected, the banner explains why models aren't loaded and offers **Reopen with Companion**. Companion waits for you to quit Antigravity before relaunching it, and you can cancel while it waits.
+
+### Fixed
+- **More reliable Windows installs, upgrades, and uninstalls** — Companion handles cases where Windows keeps the plugin folder open while Antigravity is running.
+- **Better recovery after sleep** — Companion drops stale connections when your Mac or Windows PC wakes and can retry brief connection failures before the request reaches the provider. Healthy long-running responses are no longer cut off by a total time limit.
+- **Interrupted Codex streams can retry** — Antigravity now recognizes an interrupted response as a failure instead of treating partial output as a completed answer.
+- **Off and On appear under one model** — Affected models in the picker now show their thinking options in a submenu instead of as separate rows when the upstream catalog omits grouping information.
 
 ## [0.2.1] - 2026-12-04
 
@@ -135,7 +143,8 @@ Initial public release.
 - **Monitor, Usage & Settings panel** — Native side panel showing live context window fill, prompt cache hit rate, session spend, and 7-day usage breakdowns, including automatic tracking for built-in Antigravity models with zero setup.
 - **One-command install & uninstall** — Install via `npx -y agy-companion@latest install` or `uvx --refresh agy-companion install` on macOS, Linux, and Windows, with automatic upgrades and clean uninstall (`uninstall [--purge]`).
 
-[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.2.1...HEAD
+[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.2.2...HEAD
+[0.2.2]: https://github.com/Jacksunwei/agy-companion/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/Jacksunwei/agy-companion/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.0...v0.2.0
 [0.1.8]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.7...v0.1.8
