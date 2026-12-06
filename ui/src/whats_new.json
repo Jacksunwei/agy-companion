@@ -53,8 +53,8 @@
       },
       {
         "kind": "improved",
-        "title": "One-click updates & setup",
-        "detail": "From manual CLI updates \u2192 to one-click upgrades, guided setup, and self-healing installs."
+        "title": "Windows reopen & sleep recovery",
+        "detail": "Reopen Antigravity with Companion in one click on Windows, and reconnect more reliably after sleep."
       }
     ]
   }
