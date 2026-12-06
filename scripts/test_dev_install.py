@@ -49,13 +49,14 @@ def _make_executable(path: pathlib.Path) -> pathlib.Path:
 class TestDevInstallFlagsAndValidation(unittest.TestCase):
     def test_help_prints_usage_and_exits_zero(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            repo = _make_fake_repo(pathlib.Path(td) / "repo")
+            base = pathlib.Path(td).resolve()
+            repo = _make_fake_repo(base / "repo")
             out = io.StringIO()
             err = io.StringIO()
             rc = dev_install.main(
                 ["--help"],
                 repo_root=repo,
-                env={"HOME": td},
+                env={"HOME": str(base)},
                 stdout=out,
                 stderr=err,
             )
@@ -67,7 +68,7 @@ class TestDevInstallFlagsAndValidation(unittest.TestCase):
             rc2 = dev_install.main(
                 ["-h"],
                 repo_root=repo,
-                env={"HOME": td},
+                env={"HOME": str(base)},
                 stdout=out2,
                 stderr=io.StringIO(),
             )
@@ -76,7 +77,8 @@ class TestDevInstallFlagsAndValidation(unittest.TestCase):
 
     def test_invalid_flag_combinations_fail_closed(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            repo = _make_fake_repo(pathlib.Path(td) / "repo")
+            base = pathlib.Path(td).resolve()
+            repo = _make_fake_repo(base / "repo")
             cases = [
                 (["--purge"], 1),
                 (["--dry-run", "--json"], 2),
@@ -99,7 +101,7 @@ class TestDevInstallFlagsAndValidation(unittest.TestCase):
                     rc = dev_install.main(
                         argv,
                         repo_root=repo,
-                        env={"HOME": td},
+                        env={"HOME": str(base)},
                         stdout=io.StringIO(),
                         stderr=err,
                     )
@@ -108,7 +110,8 @@ class TestDevInstallFlagsAndValidation(unittest.TestCase):
 
     def test_env_validation_and_windows_paths(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            base = pathlib.Path(td)
+            base = pathlib.Path(td).resolve()
+            td_str = str(base)
             repo = _make_fake_repo(base / "repo")
             win_profile = base / "win_profile"
             win_local = base / "win_local"
@@ -140,22 +143,22 @@ class TestDevInstallFlagsAndValidation(unittest.TestCase):
             # AGY_PLUGINS_DIR blank, CARGO_TARGET_DIR blank, XDG_DATA_HOME '..' traversal,
             # and invalid AGY_COMPANION_BIN values all fail closed.
             bad_envs = [
-                ({"HOME": td, "AGY_PLUGINS_DIR": "  "}, ["--no-build", "--dry-run"]),
-                ({"HOME": td, "CARGO_TARGET_DIR": ""}, ["--no-build", "--dry-run"]),
-                ({"HOME": td, "CARGO_TARGET_DIR": "   "}, ["--no-build", "--dry-run"]),
-                ({"HOME": td, "XDG_DATA_HOME": "/tmp/../escape"}, ["--no-build", "--dry-run"]),
-                ({"HOME": td, "AGY_COMPANION_BIN": "   "}, ["--uninstall", "--dry-run"]),
+                ({"HOME": td_str, "AGY_PLUGINS_DIR": "  "}, ["--no-build", "--dry-run"]),
+                ({"HOME": td_str, "CARGO_TARGET_DIR": ""}, ["--no-build", "--dry-run"]),
+                ({"HOME": td_str, "CARGO_TARGET_DIR": "   "}, ["--no-build", "--dry-run"]),
+                ({"HOME": td_str, "XDG_DATA_HOME": "/tmp/../escape"}, ["--no-build", "--dry-run"]),
+                ({"HOME": td_str, "AGY_COMPANION_BIN": "   "}, ["--uninstall", "--dry-run"]),
                 (
-                    {"HOME": td, "AGY_COMPANION_BIN": str(base / "missing-bin")},
+                    {"HOME": td_str, "AGY_COMPANION_BIN": str(base / "missing-bin")},
                     ["--uninstall", "--dry-run"],
                 ),
                 (
-                    {"HOME": td, "AGY_COMPANION_BIN": str(base)},
+                    {"HOME": td_str, "AGY_COMPANION_BIN": str(base)},
                     ["--uninstall", "--dry-run"],
                 ),
                 (
                     {
-                        "HOME": td,
+                        "HOME": td_str,
                         "AGY_COMPANION_BIN": str(SCRIPTS_DIR / "dev_install.py"),
                     },
                     ["--uninstall", "--dry-run"],
@@ -198,7 +201,7 @@ class TestDevInstallFlagsAndValidation(unittest.TestCase):
 class TestDevInstallGuardsAndCommands(unittest.TestCase):
     def test_overwrite_and_symlink_guards_run_before_builds(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            base = pathlib.Path(td)
+            base = pathlib.Path(td).resolve()
             repo = _make_fake_repo(base / "repo")
             built_bin = _make_executable(repo / "target" / "debug" / "agy-companion")
             called: list[list[str]] = []
@@ -323,7 +326,7 @@ class TestDevInstallGuardsAndCommands(unittest.TestCase):
 
     def test_windows_junction_guard_rejects_junction_plugins_dir(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            base = pathlib.Path(td)
+            base = pathlib.Path(td).resolve()
             repo = _make_fake_repo(base / "repo")
             junc_dir = base / "junc_plugins"
             junc_dir.mkdir()
@@ -333,7 +336,7 @@ class TestDevInstallGuardsAndCommands(unittest.TestCase):
                 rc = dev_install.main(
                     ["--no-build", "--plugins-dir", str(junc_dir)],
                     repo_root=repo,
-                    env={"USERPROFILE": td},
+                    env={"USERPROFILE": str(base)},
                     os_name="nt",
                     stdout=io.StringIO(),
                     stderr=err,
@@ -343,7 +346,7 @@ class TestDevInstallGuardsAndCommands(unittest.TestCase):
 
     def test_build_and_install_commands_for_windows_and_json(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            base = pathlib.Path(td)
+            base = pathlib.Path(td).resolve()
             repo = _make_fake_repo(base / "repo", with_node_modules=False)
             release_bin = _make_executable(repo / "target" / "release" / "agy-companion.exe")
             pdir = base / "plugins"
@@ -369,7 +372,7 @@ class TestDevInstallGuardsAndCommands(unittest.TestCase):
                     "--json",
                 ],
                 repo_root=repo,
-                env={"USERPROFILE": td},
+                env={"USERPROFILE": str(base)},
                 os_name="nt",
                 which=which_map.get,
                 runner=fake_run,
@@ -415,7 +418,7 @@ class TestDevInstallGuardsAndCommands(unittest.TestCase):
 
     def test_skip_ui_skips_npm_and_dry_run_does_not_execute(self) -> None:
         with tempfile.TemporaryDirectory() as td:
-            base = pathlib.Path(td)
+            base = pathlib.Path(td).resolve()
             repo = _make_fake_repo(base / "repo")
             out = io.StringIO()
             calls: list[list[str]] = []
@@ -427,7 +430,7 @@ class TestDevInstallGuardsAndCommands(unittest.TestCase):
             rc = dev_install.main(
                 ["--skip-ui", "--dry-run", "--plugins-dir", str(base / "p")],
                 repo_root=repo,
-                env={"USERPROFILE": td},
+                env={"USERPROFILE": str(base)},
                 os_name="nt",
                 runner=fake_run,
                 stdout=out,
