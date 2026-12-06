@@ -20,10 +20,12 @@ cargo build -p companion-cli
 
 ## 2. Build & Deploy Locally into Antigravity App
 
-`scripts/dev-install.sh` builds UI + Rust binary and deploys real files via `agy-companion install` (no repo symlinks, migrates legacy symlinks, and restarts the running proxy when binary bytes change):
+`scripts/dev_install.py` (invoked via `./scripts/dev-install.sh` on macOS/Linux or `.\scripts\dev-install.ps1` on Windows) builds UI + Rust binary and deploys real files via `agy-companion install` (no repo symlinks, migrates legacy symlinks, and restarts the running proxy when binary bytes change):
 
 ```bash
-./scripts/dev-install.sh              # build UI + debug binary and install
+./scripts/dev-install.sh              # build UI + debug binary and install (macOS/Linux)
+.\scripts\dev-install.ps1             # build UI + debug binary and install (Windows PowerShell)
+python -B scripts/dev_install.py      # direct cross-platform invocation
 ./scripts/dev-install.sh --release    # build UI + release binary and install
 ./scripts/dev-install.sh --no-build   # deploy existing compiled binary
 ./scripts/dev-install.sh --dry-run    # preview commands without touching disk
