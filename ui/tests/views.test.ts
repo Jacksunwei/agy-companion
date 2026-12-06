@@ -6816,4 +6816,158 @@ describe("Monitor conversation totals come from the usage log", () => {
       resetMonitorTotalsGuard();
     }
   });
+
+  it("orders Overall usage header [h2.sec-t, span.sec-total.num] without legend when hasAnySubagents is false", () => {
+    const base = loadActiveSnapshot();
+    resetMonitorTotalsGuard();
+    const host = render({
+      ...base,
+      stats: statsWithFold(2, 2_000),
+      session_usage: session({
+        totals: { requests: 2, input: 2_000, cached: 1_800, output: 20, reasoning: 0, cache_hit_ratio: 0.9 },
+        by_model: [
+          modelRow({ requests: 1, input_tokens: 1_000, cached_tokens: 900 }),
+          modelRow({
+            model: "unpriced-model-xyz",
+            provider: "custom",
+            source: "proxy",
+            requests: 1,
+            input_tokens: 1_000,
+            cached_tokens: 900,
+          }),
+        ],
+      }),
+    });
+
+    const bottomCard = host.querySelectorAll(".card")[1];
+    const hdr = bottomCard.querySelector(".sec-h");
+    assert.ok(hdr, "expected .sec-h header in Overall usage card");
+    assert.equal(bottomCard.querySelector(".bk-legend"), null, "expected no .bk-legend when hasAnySubagents is false");
+    assert.deepEqual(
+      hdr.children.map((c) => c.tagName),
+      ["H2", "SPAN"],
+    );
+    const [titleEl, totalEl] = hdr.children;
+    assert.ok(titleEl.classList.contains("sec-t"));
+    assert.equal(titleEl.textContent, "Overall usage");
+    assert.ok(totalEl.classList.contains("sec-total"));
+    assert.ok(totalEl.classList.contains("num"));
+    assert.equal(totalEl.getAttribute("title"), "1 unpriced model");
+    assert.equal(totalEl.getAttribute("aria-label"), "1 unpriced model; this total is a lower bound");
+  });
+
+  it("orders Overall usage header [h2.sec-t, span.bk-legend, span.sec-total.num] without .sec-right on legend when hasAnySubagents is true", () => {
+    const base = loadActiveSnapshot();
+    const subOnlyHost = render({
+      ...base,
+      stats: statsWithFold(5, 5_000),
+      session_usage: session({
+        totals: { requests: 5, input: 5_000, cached: 4_500, output: 50, reasoning: 0, cache_hit_ratio: 0.9 },
+        by_model: [
+          modelRow({
+            requests: 5,
+            input_tokens: 5_000,
+            cached_tokens: 4_500,
+            output_tokens: 50,
+            subagent: {
+              requests: 5,
+              input_tokens: 5_000,
+              cached_tokens: 4_500,
+              output_tokens: 50,
+              reasoning_tokens: 0,
+            },
+          }),
+        ],
+      }),
+    });
+
+    const mixedUnpricedHost = render({
+      ...base,
+      stats: statsWithFold(4, 4_000),
+      session_usage: session({
+        totals: { requests: 4, input: 4_000, cached: 3_600, output: 40, reasoning: 0, cache_hit_ratio: 0.9 },
+        by_model: [
+          modelRow({
+            requests: 3,
+            input_tokens: 3_000,
+            cached_tokens: 2_700,
+            output_tokens: 30,
+            subagent: {
+              requests: 2,
+              input_tokens: 2_000,
+              cached_tokens: 1_800,
+              output_tokens: 20,
+              reasoning_tokens: 0,
+            },
+          }),
+          modelRow({
+            model: "unpriced-model-xyz",
+            provider: "custom",
+            source: "proxy",
+            requests: 1,
+            input_tokens: 1_000,
+            cached_tokens: 900,
+          }),
+        ],
+      }),
+    });
+
+    for (const [label, host, expectUnpriced] of [
+      ["sub-only", subOnlyHost, false],
+      ["mixed main+sub with unpriced", mixedUnpricedHost, true],
+    ] as const) {
+      const bottomCard = host.querySelectorAll(".card")[1];
+      const hdr = bottomCard.querySelector(".sec-h");
+      assert.ok(hdr, `${label}: expected .sec-h header`);
+      assert.deepEqual(
+        hdr.children.map((c) => c.tagName),
+        ["H2", "SPAN", "SPAN"],
+        `${label}: expected [h2.sec-t, span.bk-legend, span.sec-total.num]`,
+      );
+      const [titleEl, legendEl, totalEl] = hdr.children;
+      assert.ok(titleEl.classList.contains("sec-t"), `${label}: first child must be .sec-t`);
+      assert.ok(legendEl.classList.contains("bk-legend"), `${label}: second child must be .bk-legend`);
+      assert.equal(
+        legendEl.classList.contains("sec-right"),
+        false,
+        `${label}: .bk-legend must not have .sec-right`,
+      );
+      assert.ok(totalEl.classList.contains("sec-total"), `${label}: final child must be .sec-total`);
+      assert.ok(totalEl.classList.contains("num"), `${label}: .sec-total must keep .num`);
+      assert.equal(
+        hdr.children[hdr.children.length - 1],
+        totalEl,
+        `${label}: .sec-total must be the final child after .bk-legend`,
+      );
+      if (expectUnpriced) {
+        assert.equal(totalEl.getAttribute("title"), "1 unpriced model");
+        assert.equal(totalEl.getAttribute("aria-label"), "1 unpriced model; this total is a lower bound");
+      }
+    }
+  });
+});
+
+describe("Overall usage header CSS alignment contract", () => {
+  it("declares flex + flex-wrap on .sec-h and margin-left: auto, flex: none, white-space: nowrap on .sec-total in style.css", () => {
+    const css = fs
+      .readFileSync(new URL("../src/style.css", import.meta.url), "utf8")
+      .replace(/\/\*[\s\S]*?\*\//g, "");
+
+    const secHMatch = /(?:^|\})\s*\.sec-h\s*\{([^}]*)\}/.exec(css);
+    assert.ok(secHMatch, "Expected .sec-h rule in ui/src/style.css");
+    assert.ok(/\bdisplay\s*:\s*flex\s*;/.test(secHMatch[1]), "Expected .sec-h to declare display: flex;");
+    assert.ok(/\bflex-wrap\s*:\s*wrap\s*;/.test(secHMatch[1]), "Expected .sec-h to declare flex-wrap: wrap;");
+
+    const secTotalMatch = /(?:^|\})\s*\.sec-total\s*\{([^}]*)\}/.exec(css);
+    assert.ok(secTotalMatch, "Expected .sec-total rule in ui/src/style.css");
+    assert.ok(
+      /\bmargin-left\s*:\s*auto\s*;/.test(secTotalMatch[1]),
+      "Expected .sec-total to declare margin-left: auto;",
+    );
+    assert.ok(/\bflex\s*:\s*none\s*;/.test(secTotalMatch[1]), "Expected .sec-total to declare flex: none;");
+    assert.ok(
+      /\bwhite-space\s*:\s*nowrap\s*;/.test(secTotalMatch[1]),
+      "Expected .sec-total to declare white-space: nowrap;",
+    );
+  });
 });
