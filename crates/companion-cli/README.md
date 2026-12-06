@@ -29,7 +29,8 @@ Unified `agy-companion` binary wiring together the loopback proxy, Sidecar Web U
 | `src/update_manager/tests.rs` | Unit tests for version fetchers, runner resolution, scheduler timing, multi-window locking, and detached upgrades |
 | `src/daemon.rs` | Detached daemon spawning with env scrubbing, `wait_for_daemon_healthy`, `proxy.<port>.lock`, and `proxy.pid` |
 | `src/process.rs` | Zero-unsafe 4-layer PID verification, OS process inspection, graceful `SIGTERM`, and Antigravity ancestor walk |
-| `src/doctor.rs` | Local diagnostics for config, `auth/*.json`, `/health`, 3-provider auth, and offline `update-state.json` |
+| `src/doctor/mod.rs` | Local diagnostics for config, `auth/*.json`, `/health`, 3-provider auth, and offline `update-state.json` |
+| `src/doctor/tests.rs` | Unit tests for `doctor` permissions, symlink/size guards, key redaction, multi-provider auth, and health probes |
 | `src/models.rs` | `customModelsConfig` generator for Antigravity Gateway Mode (Gemini plus enabled Ollama models) |
 | `src/launch.rs` | `agy-companion launch` Hybrid Mode launcher with MCP env restoration |
 | `src/reopen/mod.rs` | Windows "Reopen with Companion" (`ReopenManager`, `reopen.lock`, ancestor walk, `launch --after-exit`) |
