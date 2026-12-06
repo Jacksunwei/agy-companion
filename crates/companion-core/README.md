@@ -7,7 +7,8 @@ Shared domain types, config/auth persistence, quota stores, usage accounting, an
 | File | Responsibility |
 | --- | --- |
 | `src/lib.rs` | Crate re-exports and `#![forbid(unsafe_code)]` enforcement |
-| `src/config.rs` | Nested v1 non-secret `Config`, `apply_patch`, XDG/Windows paths (`S6`), and atomic `0600` persistence (`S2`) |
+| `src/config/mod.rs` | Nested v1 non-secret `Config`, `apply_patch`, XDG/Windows paths (`S6`), and atomic `0600` persistence (`S2`) |
+| `src/config/tests.rs` | Unit tests for `Config` schema v1, transactional `apply_patch`, XDG/Windows path precedence, and `0600` I/O |
 | `src/auth.rs` | `AuthStore` (`auth/{gemini,codex,ollama}.json`), `SecretString`, `0700`/`0600` writes, and `.codex-refresh.lock` |
 | `src/fs_safe.rs` | `FsError`, path validation, atomic writes with Windows retry, symlink/FIFO guards, and TOCTOU bounded reads |
 | `src/protocol.rs` | Shared compiled wire DTOs (`HealthResponse`, `StatsSnapshot`, `ProxyHealthSummary`, `CloudCodeStatus`) |
