@@ -6,6 +6,8 @@ import {
   formatShortDateUtc,
   formatUsd,
   formatUsdCompact,
+  formatUsdTerm,
+  type TooltipController,
 } from "./dom.ts";
 import {
   estimateUsageSummaryCosts,
@@ -14,6 +16,7 @@ import {
   formatProviderFullName,
   isBuiltinProvider,
   usageModelKey,
+  type CostBreakdown,
 } from "./pricing.ts";
 import {
   DEFAULT_CODEX_MODEL_PRESETS,
@@ -21,6 +24,7 @@ import {
   DEFAULT_OLLAMA_MODEL_PRESETS,
   type AppState,
   type UsageBreakdownRow,
+  type UsageBucket,
   type UsageGroup,
   type UsageRange,
   type UsageUnit,
@@ -30,6 +34,95 @@ export interface UsageViewActions {
   onSelectRange: (range: UsageRange) => void;
   onSelectUnit: (unit: UsageUnit) => void;
   onSelectGroup: (group: UsageGroup) => void;
+}
+
+export interface UsageController {
+  update: (state: AppState, actions: UsageViewActions, immediate?: boolean) => void;
+  clearPending: () => void;
+  destroy: () => void;
+}
+
+interface BucketMetric {
+  bucket: UsageBucket;
+  label: string;
+  requests: number;
+  bIn: number;
+  bCached: number;
+  bNew: number;
+  bOut: number;
+  bTok: number;
+  bCost: CostBreakdown | null;
+  total: number;
+  segCache: number;
+  segNew: number;
+  segOut: number;
+  displayVal: string;
+}
+
+function formatBucketCalls(requests: number): string {
+  const safeRequests = safeNonNeg(requests);
+  return safeRequests === 1 ? "1 call" : `${safeRequests.toLocaleString("en-US")} calls`;
+}
+
+function buildUsageBarTooltipContent(
+  metric: BucketMetric,
+  isPeak: boolean,
+  useCostScale: boolean,
+): DocumentFragment {
+  const frag = document.createDocumentFragment();
+
+  const hdr = el("div", "bt-hdr");
+  const title = el("span", "bt-title");
+  title.append(el("span", null, metric.label));
+  if (isPeak && metric.requests > 0) {
+    title.append(el("span", "tag tag-brand tag-xs", "Peak"));
+  }
+  hdr.append(title, el("span", "bt-total num", metric.displayVal));
+  frag.append(hdr);
+
+  if (metric.requests <= 0) {
+    frag.append(el("div", "bt-empty", "No activity \u00b7 0 calls"));
+    return frag;
+  }
+
+  const rows = el("div", "bt-rows num");
+  const rowSpecs: ReadonlyArray<readonly [string, string, number, number | null]> = [
+    ["seg-cache", "Cache read", metric.bCached, metric.bCost ? metric.bCost.cachedReadUsd : null],
+    ["seg-new", "New input", metric.bNew, metric.bCost ? metric.bCost.newInputUsd : null],
+    ["seg-out", "Output", metric.bOut, metric.bCost ? metric.bCost.outputUsd : null],
+  ];
+  for (const [dotCls, name, segTok, segUsd] of rowSpecs) {
+    const k = el("span", "bt-k");
+    k.append(el("span", `ldot ${dotCls}`), el("span", null, name));
+    const tokStr = formatCompactTokens(segTok);
+    if (segUsd === null) {
+      const row = el("div", "bt-row is-tok-only");
+      row.append(k, el("span", "bt-val", tokStr));
+      rows.append(row);
+    } else {
+      const usdStr = formatUsdTerm(segUsd);
+      const row = el("div", "bt-row");
+      row.append(
+        k,
+        el("span", "bt-tok", useCostScale ? tokStr : usdStr),
+        el("span", "bt-val", useCostScale ? usdStr : tokStr),
+      );
+      rows.append(row);
+    }
+  }
+  frag.append(rows);
+
+  const footParts: string[] = [formatBucketCalls(metric.requests)];
+  if (metric.bIn > 0) {
+    const bCachePct = Math.min(100, Math.round((metric.bCached / metric.bIn) * 100));
+    footParts.push(`${bCachePct}% cache`);
+  }
+  if (metric.bCost !== null && metric.bCost.cacheSavingsUsd >= 0.01) {
+    footParts.push(`${formatUsdCompact(metric.bCost.cacheSavingsUsd)} saved`);
+  }
+  frag.append(el("div", "bt-foot num", footParts.join(" \u00b7 ")));
+
+  return frag;
 }
 
 function setSegmentWidth(node: HTMLElement, value: number, total: number): void {
@@ -168,9 +261,83 @@ export function computeUsageSignature(state: AppState): string {
   ]);
 }
 
+export function createUsageController(
+  panel: HTMLElement,
+  tooltip: TooltipController,
+): UsageController {
+  let lastSig: string | null = null;
+  let pendingState: AppState | null = null;
+  let pendingActions: UsageViewActions | null = null;
+  let destroyed = false;
+
+  const commit = (state: AppState, actions: UsageViewActions, sig: string): void => {
+    const activeEl = document.activeElement;
+    const focusedCtrl =
+      activeEl instanceof HTMLElement && panel.contains(activeEl)
+        ? activeEl.getAttribute("data-usage-ctrl")
+        : null;
+
+    pendingState = null;
+    pendingActions = null;
+    tooltip.hideIfInside(panel);
+    panel.replaceChildren(buildUsageView(state, actions, tooltip));
+    lastSig = sig;
+
+    if (focusedCtrl) {
+      const nextCtrl = Array.from(
+        panel.querySelectorAll("button[data-usage-ctrl]"),
+      ).find((btn) => btn.getAttribute("data-usage-ctrl") === focusedCtrl);
+      if (nextCtrl instanceof HTMLElement) {
+        nextCtrl.focus();
+      }
+    }
+  };
+
+  const unsubscribeHide = tooltip.onHide(() => {
+    if (destroyed || panel.hidden || pendingState === null || pendingActions === null) return;
+    const nextState = pendingState;
+    const nextActions = pendingActions;
+    pendingState = null;
+    pendingActions = null;
+    const nextSig = computeUsageSignature(nextState);
+    if (nextSig !== lastSig) {
+      commit(nextState, nextActions, nextSig);
+    }
+  });
+
+  return {
+    update: (state: AppState, actions: UsageViewActions, immediate = false): void => {
+      if (destroyed) return;
+      const sig = computeUsageSignature(state);
+      if (sig === lastSig) {
+        pendingState = null;
+        pendingActions = null;
+        return;
+      }
+      if (!immediate && tooltip.isOpenInside(panel)) {
+        pendingState = state;
+        pendingActions = actions;
+        return;
+      }
+      commit(state, actions, sig);
+    },
+    clearPending: (): void => {
+      pendingState = null;
+      pendingActions = null;
+    },
+    destroy: (): void => {
+      destroyed = true;
+      pendingState = null;
+      pendingActions = null;
+      unsubscribeHide();
+    },
+  };
+}
+
 export function buildUsageView(
   state: AppState,
   actions: UsageViewActions,
+  tooltip?: TooltipController,
 ): DocumentFragment {
   const frag = document.createDocumentFragment();
 
@@ -343,15 +510,26 @@ export function buildUsageView(
   // Stacked Daily / Hourly Bar Chart
   if (summary.buckets.length > 0) {
     const useCostScale = state.usageUnit === "usd" && costs.hasPricedModels;
-    const bucketMetrics = summary.buckets.map((b, idx) => {
-      const bIn = Math.max(0, b.input_tokens);
-      const bCached = Math.min(bIn, Math.max(0, b.cached_tokens));
+    const bucketMetrics: BucketMetric[] = summary.buckets.map((b, idx) => {
+      const label = formatBucketLabel(b.label, summary.range);
+      const requests = safeNonNeg(b.requests);
+      const bIn = safeNonNeg(b.input_tokens);
+      const bCached = Math.min(bIn, safeNonNeg(b.cached_tokens));
       const bNew = Math.max(0, bIn - bCached);
-      const bOut = Math.max(0, b.output_tokens);
-      const bCost = costs.bucketCosts[idx];
+      const bOut = safeNonNeg(b.output_tokens);
+      const bTok = bIn + bOut;
+      const bCost = costs.bucketCosts[idx] ?? null;
       if (useCostScale && bCost) {
         return {
           bucket: b,
+          label,
+          requests,
+          bIn,
+          bCached,
+          bNew,
+          bOut,
+          bTok,
+          bCost,
           total: bCost.totalUsd,
           segCache: bCost.cachedReadUsd,
           segNew: bCost.newInputUsd,
@@ -359,9 +537,16 @@ export function buildUsageView(
           displayVal: formatUsd(bCost.totalUsd),
         };
       }
-      const bTok = bIn + bOut;
       return {
         bucket: b,
+        label,
+        requests,
+        bIn,
+        bCached,
+        bNew,
+        bOut,
+        bTok,
+        bCost,
         total: bTok,
         segCache: bCached,
         segNew: bNew,
@@ -388,23 +573,88 @@ export function buildUsageView(
           : "Last 30 days";
     const peakText =
       peakIdx >= 0 && maxVal > 0
-        ? `Peak ${formatBucketLabel(bucketMetrics[peakIdx].bucket.label, summary.range)} \u00b7 ${bucketMetrics[peakIdx].displayVal}`
+        ? `Peak ${bucketMetrics[peakIdx].label} \u00b7 ${bucketMetrics[peakIdx].displayVal}`
         : "";
     chHdr.append(el("span", null, chartLabel), el("span", "num", peakText));
     sumCard.append(chHdr);
 
-    const barsWrap = el("div", "daily-bars");
-    barsWrap.setAttribute("role", "img");
+    const barsWrap = el(
+      "div",
+      summary.buckets.length > 14 ? "daily-bars is-dense" : "daily-bars",
+    );
+    barsWrap.setAttribute("role", "group");
     barsWrap.setAttribute("aria-label", `${chartLabel} usage bar chart`);
-    for (const m of bucketMetrics) {
-      const col = el("div", "dbar-col");
+
+    const defaultTabIdx = peakIdx >= 0 ? peakIdx : bucketMetrics.length - 1;
+    const barBtns: HTMLButtonElement[] = [];
+    let activeBarIdx: number | null = null;
+
+    const clearVisualActiveBar = (): void => {
+      activeBarIdx = null;
+      barsWrap.classList.remove("has-active");
+      for (const btn of barBtns) {
+        btn.classList.remove("is-active");
+      }
+    };
+
+    const setVisualActiveBar = (idx: number): void => {
+      activeBarIdx = idx;
+      barsWrap.classList.add("has-active");
+      for (let j = 0; j < barBtns.length; j += 1) {
+        barBtns[j].classList.toggle("is-active", j === idx);
+      }
+    };
+
+    const updateRovingTabindex = (targetIdx: number): void => {
+      for (let j = 0; j < barBtns.length; j += 1) {
+        barBtns[j].setAttribute("tabindex", j === targetIdx ? "0" : "-1");
+      }
+    };
+
+    const openBarTooltip = (idx: number): void => {
+      const metric = bucketMetrics[idx];
+      const anchor = barBtns[idx];
+      if (!metric || !anchor) return;
+      const content = buildUsageBarTooltipContent(
+        metric,
+        idx === peakIdx && maxVal > 0,
+        useCostScale,
+      );
+      tooltip?.showRich(anchor, content, {
+        caret: true,
+        pad: 8,
+        gap: 9,
+        extraClass: "bar-tooltip",
+        onDismiss: () => {
+          if (activeBarIdx === idx) {
+            clearVisualActiveBar();
+          }
+        },
+      });
+      setVisualActiveBar(idx);
+    };
+
+    for (let idx = 0; idx < bucketMetrics.length; idx += 1) {
+      const m = bucketMetrics[idx];
+      const col = el("button", "dbar-col");
+      col.type = "button";
+      col.setAttribute("data-bar-idx", String(idx));
+      col.setAttribute("data-bar-label", m.label);
+      col.setAttribute("tabindex", idx === defaultTabIdx ? "0" : "-1");
+      const callsLabel = formatBucketCalls(m.requests);
+      col.setAttribute(
+        "aria-label",
+        m.requests > 0
+          ? `${m.label}: ${m.displayVal}, ${callsLabel}`
+          : `${m.label}: No activity, 0 calls`,
+      );
+
       const stack = el("div", "dbar-stack");
       const heightPct = maxVal > 0 && m.total > 0 ? Math.max(3, (m.total / maxVal) * 100) : 0;
       stack.style.height = `${Math.min(100, heightPct).toFixed(1)}%`;
       if (m.total <= 0) {
         stack.classList.add("is-empty");
       }
-      col.title = `${formatBucketLabel(m.bucket.label, summary.range)}: ${m.displayVal} (${m.bucket.requests} calls)`;
 
       const bCache = el("div", "seg-cache");
       const bNew = el("div", "seg-new");
@@ -415,8 +665,71 @@ export function buildUsageView(
       setSegmentHeight(bOut, m.segOut, segTotal);
       stack.append(bCache, bNew, bOut);
       col.append(stack);
+
+      col.addEventListener("mouseenter", () => {
+        openBarTooltip(idx);
+      });
+      col.addEventListener("mouseleave", () => {
+        if (tooltip) {
+          tooltip.scheduleHide();
+        } else {
+          clearVisualActiveBar();
+        }
+      });
+      col.addEventListener("focus", () => {
+        updateRovingTabindex(idx);
+        openBarTooltip(idx);
+      });
+      col.addEventListener("blur", (event: FocusEvent) => {
+        if (barBtns.includes(event.relatedTarget as HTMLButtonElement)) {
+          return;
+        }
+        if (tooltip) {
+          tooltip.hideNow();
+        }
+        clearVisualActiveBar();
+      });
+      col.addEventListener("click", () => {
+        openBarTooltip(idx);
+      });
+
+      barBtns.push(col);
       barsWrap.append(col);
     }
+
+    barsWrap.addEventListener("keydown", (event: KeyboardEvent) => {
+      if (event.altKey || event.ctrlKey || event.metaKey) return;
+      if (event.key === "Escape") {
+        tooltip?.hideNow();
+        clearVisualActiveBar();
+        return;
+      }
+      if (
+        event.key !== "ArrowLeft" &&
+        event.key !== "ArrowRight" &&
+        event.key !== "Home" &&
+        event.key !== "End"
+      ) {
+        return;
+      }
+      event.preventDefault();
+      if (barBtns.length === 0) return;
+      const activeIdx = barBtns.indexOf(document.activeElement as HTMLButtonElement);
+      const curIdx = activeIdx === -1 ? defaultTabIdx : activeIdx;
+      let nextIdx = curIdx;
+      if (event.key === "ArrowLeft") {
+        nextIdx = Math.max(0, curIdx - 1);
+      } else if (event.key === "ArrowRight") {
+        nextIdx = Math.min(barBtns.length - 1, curIdx + 1);
+      } else if (event.key === "Home") {
+        nextIdx = 0;
+      } else if (event.key === "End") {
+        nextIdx = barBtns.length - 1;
+      }
+      updateRovingTabindex(nextIdx);
+      barBtns[nextIdx]?.focus();
+    });
+
     sumCard.append(barsWrap);
 
     const axisLabels = pickAxisLabels(
@@ -446,7 +759,7 @@ export function buildUsageView(
       const tr = el("tr");
       const labelCell = el("th", null, formatBucketLabel(m.bucket.label, summary.range));
       labelCell.setAttribute("scope", "row");
-      const callLabel = m.bucket.requests === 1 ? "1 call" : `${m.bucket.requests} calls`;
+      const callLabel = m.requests === 1 ? "1 call" : `${m.requests} calls`;
       tr.append(labelCell, el("td", null, m.displayVal), el("td", null, callLabel));
       tbody.append(tr);
     }

@@ -12,6 +12,7 @@ import {
   formatTimeHHMM,
   formatUsd,
   formatUsdCompact,
+  formatUsdTerm,
   quitReopenCapitalized,
   quitReopenSentence,
 } from "../src/dom.ts";
@@ -541,7 +542,21 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
 
     assert.equal(costs.bucketCosts.length, 7);
     assert.equal(costs.bucketCosts[0]?.totalUsd, 0);
-    assert.equal(costs.bucketCosts[3]?.cacheSavingsUsd, 0);
+    assert.equal(costs.bucketCosts[0]?.cacheSavingsUsd, 0);
+    // Bucket cacheSavingsUsd is proportional to cached_tokens and conserves total cacheSavingsUsd
+    const expectedBucket3Savings = costs.cacheSavingsUsd * (100 / 2000);
+    const expectedBucket6Savings = costs.cacheSavingsUsd * (1900 / 2000);
+    assert.ok(
+      Math.abs((costs.bucketCosts[3]?.cacheSavingsUsd ?? -1) - expectedBucket3Savings) < 1e-12,
+    );
+    assert.ok(
+      Math.abs((costs.bucketCosts[6]?.cacheSavingsUsd ?? -1) - expectedBucket6Savings) < 1e-12,
+    );
+    const bucketSavingsSum = costs.bucketCosts.reduce(
+      (acc, b) => acc + (b?.cacheSavingsUsd ?? 0),
+      0,
+    );
+    assert.ok(Math.abs(bucketSavingsSum - costs.cacheSavingsUsd) < 1e-12);
     assert.ok((costs.bucketCosts[3]?.totalUsd ?? 0) > 0);
     assert.ok((costs.bucketCosts[6]?.totalUsd ?? 0) > (costs.bucketCosts[3]?.totalUsd ?? 0));
 
@@ -641,6 +656,8 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.ok(Math.abs(nonFiniteCosts.totalUsd - 4.0) < 1e-12);
     assert.ok(Number.isFinite(nonFiniteCosts.bucketCosts[0]?.totalUsd ?? Number.NaN));
     assert.equal(nonFiniteCosts.bucketCosts[0]?.totalUsd, 0);
+    assert.ok(Number.isFinite(nonFiniteCosts.bucketCosts[0]?.cacheSavingsUsd ?? Number.NaN));
+    assert.equal(nonFiniteCosts.bucketCosts[0]?.cacheSavingsUsd, 0);
 
     // Ollama Cloud usage rollup across model, provider, and project breakdowns
     const ollamaUsage: UsageSummary = {
@@ -758,6 +775,95 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.ok(Math.abs((ollamaCosts.byProviderKey.get("ollama") ?? 0) - 3.008) < 1e-12);
     assert.ok(Math.abs((ollamaCosts.byProjectKey.get("agy:proj-ollama") ?? 0) - 3.008) < 1e-12);
     assert.ok(Math.abs((ollamaCosts.bucketCosts[0]?.totalUsd ?? 0) - 3.008) < 1e-12);
+    assert.ok(Math.abs((ollamaCosts.bucketCosts[0]?.cacheSavingsUsd ?? 0) - 1.208) < 1e-12);
+
+    // 100% cache-hit (pricedNewInputTokens === 0): effCacheSavingsRate still computes exact savings
+    const fullCacheHitSummary: UsageSummary = {
+      ...usage,
+      buckets: [
+        {
+          label: "2026-05-14",
+          requests: 1,
+          input_tokens: 400_000,
+          cached_tokens: 400_000,
+          output_tokens: 10_000,
+          reasoning_tokens: 0,
+        },
+        {
+          label: "2026-05-15",
+          requests: 2,
+          input_tokens: 600_000,
+          cached_tokens: 900_000, // clamped to input_tokens (600K)
+          output_tokens: 20_000,
+          reasoning_tokens: 0,
+        },
+        {
+          label: "2026-05-16",
+          requests: 1,
+          input_tokens: 0,
+          cached_tokens: 0,
+          output_tokens: 5_000,
+          reasoning_tokens: 0,
+        },
+      ],
+      by_model: [
+        {
+          key: "gemini-4-carbon",
+          provider: "gemini",
+          source: "proxy",
+          model_display_name: null,
+          project_display_name: null,
+          model_count: null,
+          requests: 4,
+          input_tokens: 1_000_000,
+          cached_tokens: 1_000_000,
+          output_tokens: 35_000,
+          reasoning_tokens: 0,
+          avg_latency_ms: 200,
+        },
+      ],
+    };
+    const fullCacheCosts = estimateUsageSummaryCosts(fullCacheHitSummary);
+    assert.equal(fullCacheCosts.hasPricedModels, true);
+    assert.equal(fullCacheCosts.newInputUsd, 0);
+    // gemini-4-carbon: inputPerM = $4.00, cachedPerM = $0.20 => $3.80 saved per 1M cached tokens
+    assert.ok(Math.abs(fullCacheCosts.cacheSavingsUsd - 3.8) < 1e-12);
+    assert.ok(Math.abs((fullCacheCosts.bucketCosts[0]?.cacheSavingsUsd ?? -1) - 1.52) < 1e-12);
+    assert.ok(Math.abs((fullCacheCosts.bucketCosts[1]?.cacheSavingsUsd ?? -1) - 2.28) < 1e-12);
+    assert.equal(fullCacheCosts.bucketCosts[2]?.cacheSavingsUsd, 0);
+    const fullCacheSum = fullCacheCosts.bucketCosts.reduce(
+      (acc, b) => acc + (b?.cacheSavingsUsd ?? 0),
+      0,
+    );
+    assert.ok(Math.abs(fullCacheSum - fullCacheCosts.cacheSavingsUsd) < 1e-12);
+
+    // Zero priced cached tokens across summary yields 0 per-bucket cacheSavingsUsd without NaN
+    const zeroCacheSummary: UsageSummary = {
+      ...usage,
+      buckets: [
+        {
+          label: "2026-05-15",
+          requests: 1,
+          input_tokens: 500_000,
+          cached_tokens: 0,
+          output_tokens: 100_000,
+          reasoning_tokens: 0,
+        },
+      ],
+      by_model: [
+        {
+          ...usage.by_model[0],
+          input_tokens: 500_000,
+          cached_tokens: 0,
+          output_tokens: 100_000,
+          reasoning_tokens: 0,
+        },
+      ],
+    };
+    const zeroCacheCosts = estimateUsageSummaryCosts(zeroCacheSummary);
+    assert.equal(zeroCacheCosts.hasPricedModels, true);
+    assert.equal(zeroCacheCosts.cacheSavingsUsd, 0);
+    assert.equal(zeroCacheCosts.bucketCosts[0]?.cacheSavingsUsd, 0);
   });
 
   it("formats model labels and provider names/badges accurately", () => {
@@ -895,6 +1001,14 @@ describe("dom.ts pure formatters", () => {
     assert.equal(formatUsdCompact(4.25), "\u2248 $4.25");
     assert.equal(formatUsdCompact(10), "\u2248 $10");
     assert.equal(formatUsdCompact(29.6), "\u2248 $30");
+
+    assert.equal(formatUsdTerm(Number.NaN), "$0.00");
+    assert.equal(formatUsdTerm(Number.POSITIVE_INFINITY), "$0.00");
+    assert.equal(formatUsdTerm(-1), "$0.00");
+    assert.equal(formatUsdTerm(0), "$0.00");
+    assert.equal(formatUsdTerm(0.004), "<$0.01");
+    assert.equal(formatUsdTerm(0.01), "$0.01");
+    assert.equal(formatUsdTerm(25.55), "$25.55");
   });
 
   it("formats per-1M list rates without collapsing sub-cent prices to $0.00", () => {

@@ -1600,3 +1600,261 @@ class TestUiSmoke(E2ETestCase):
                     )
 
             session.assert_no_console_errors()
+
+    def test_ui_smoke_usage_bar_hover_tooltip_360px_clamping_and_dismissal(self) -> None:
+        """Usage tab at 360px: leftmost & peak .dbar-col open clamped #model-tooltip.bar-tooltip.visible (>= 8px inset) with caret, dim siblings, zero overflow, and clean Escape + viewport-shrink reset."""
+        chrome_bin = require_chrome_or_skip(self)
+        env = self.make_env()
+        html = self._load_dist_html()
+
+        usage_7d = {
+            **_make_usage_7d(),
+            "totals": {
+                "label": "",
+                "requests": 920,
+                "input_tokens": 170_000_000,
+                "cached_tokens": 150_000_000,
+                "output_tokens": 1_600_000,
+                "reasoning_tokens": 120_000,
+            },
+            "buckets": [
+                {"label": "2026-05-09", "requests": 0, "input_tokens": 0, "cached_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0},
+                {"label": "2026-05-10", "requests": 12, "input_tokens": 2_000_000, "cached_tokens": 1_000_000, "output_tokens": 40_000, "reasoning_tokens": 0},
+                {"label": "2026-05-11", "requests": 0, "input_tokens": 0, "cached_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0},
+                {"label": "2026-05-12", "requests": 24, "input_tokens": 4_000_000, "cached_tokens": 3_000_000, "output_tokens": 60_000, "reasoning_tokens": 0},
+                {"label": "2026-05-13", "requests": 0, "input_tokens": 0, "cached_tokens": 0, "output_tokens": 0, "reasoning_tokens": 0},
+                {"label": "2026-05-14", "requests": 42, "input_tokens": 6_000_000, "cached_tokens": 6_000_000, "output_tokens": 100_000, "reasoning_tokens": 0},
+                {"label": "2026-05-15", "requests": 842, "input_tokens": 158_000_000, "cached_tokens": 140_000_000, "output_tokens": 1_400_000, "reasoning_tokens": 120_000},
+            ],
+            "by_model": [
+                {
+                    "key": "gemini-4-carbon",
+                    "provider": "gemini",
+                    "source": "proxy",
+                    "model_count": None,
+                    "requests": 920,
+                    "input_tokens": 170_000_000,
+                    "cached_tokens": 150_000_000,
+                    "output_tokens": 1_600_000,
+                    "reasoning_tokens": 120_000,
+                    "avg_latency_ms": 480,
+                },
+            ],
+        }
+        boot = {
+            "theme": "dark",
+            "initialSnapshot": _make_snapshot(reachable=True, rss_bytes=25_165_824),
+            "initialUsage": {"7d": usage_7d},
+        }
+
+        with UiCdpSession(
+            html,
+            chrome_bin=chrome_bin,
+            boot_config=boot,
+            viewport=(360, 720),
+            user_data_dir=env.root / "chrome-profile",
+        ) as session:
+            session.eval_app("document.getElementById('tab-usage').click();")
+            session.wait_for(
+                """(() => {
+                  const panel = document.getElementById('panel-usage');
+                  const bars = panel ? panel.querySelectorAll('.daily-bars button.dbar-col') : [];
+                  return Boolean(panel && !panel.hidden && bars.length === 7);
+                })()""",
+                timeout=5.0,
+            )
+
+            inspect_tip_js = """(() => {
+              const docEl = document.documentElement;
+              const scroll = document.querySelector('.pane-scroll');
+              const barsWrap = document.querySelector('#panel-usage .daily-bars');
+              const bars = [...document.querySelectorAll('#panel-usage .daily-bars button.dbar-col')];
+              const tip = document.getElementById('model-tooltip');
+              const caret = tip ? tip.querySelector('.bar-tip-caret') : null;
+              const r = tip ? tip.getBoundingClientRect() : null;
+              const sibling = bars.find((b) => !b.classList.contains('is-active'));
+              return {
+                viewportWidth: window.innerWidth,
+                docOverflow: docEl.scrollWidth - docEl.clientWidth,
+                scrollOverflow: scroll ? scroll.scrollWidth - scroll.clientWidth : 0,
+                hasActive: Boolean(barsWrap && barsWrap.classList.contains('has-active')),
+                activeIdx: bars.findIndex((b) => b.classList.contains('is-active')),
+                siblingOpacity: sibling ? Number.parseFloat(getComputedStyle(sibling).opacity) : null,
+                tipVisible: Boolean(tip && tip.classList.contains('visible')),
+                tipBarClass: Boolean(tip && tip.classList.contains('bar-tooltip')),
+                tipVisibility: tip ? getComputedStyle(tip).visibility : null,
+                tipRect: r ? { left: r.left, right: r.right, width: r.width, height: r.height } : null,
+                hasCaret: Boolean(caret),
+                tipText: tip ? (tip.innerText || '').trim() : '',
+                tipChildCount: tip ? tip.childNodes.length : -1,
+              };
+            })()"""
+
+            # 1. Click leftmost bar (index 0) via real CDP pointer event at 360px -> focuses iframe, opens clamped popover (>= 8px inset), caret present, siblings dimmed, zero overflow
+            left_pt = session.eval_app(
+                """(() => {
+                  const bar = document.querySelectorAll('#panel-usage .daily-bars button.dbar-col')[0];
+                  const r = bar.getBoundingClientRect();
+                  return { cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+                })()"""
+            )
+            session.click_point(left_pt["cx"], left_pt["cy"])
+            session.wait_for(
+                """(() => {
+                  const tip = document.getElementById('model-tooltip');
+                  const sibling = [...document.querySelectorAll('#panel-usage .daily-bars button.dbar-col')].find(
+                    (b) => !b.classList.contains('is-active')
+                  );
+                  return Boolean(
+                    tip &&
+                    tip.classList.contains('bar-tooltip') &&
+                    tip.classList.contains('visible') &&
+                    sibling &&
+                    Number.parseFloat(getComputedStyle(sibling).opacity) < 0.8
+                  );
+                })()""",
+                timeout=3.0,
+            )
+            left_state = session.eval_app(inspect_tip_js)
+            self.assertTrue(left_state["tipVisible"])
+            self.assertTrue(left_state["tipBarClass"])
+            self.assertNotEqual(left_state["tipVisibility"], "hidden")
+            self.assertTrue(left_state["hasCaret"])
+            self.assertTrue(left_state["hasActive"])
+            self.assertEqual(left_state["activeIdx"], 0)
+            self.assertLess(left_state["siblingOpacity"], 0.8)
+            self.assertGreaterEqual(left_state["tipRect"]["left"], 8.0 - 0.5, f"left bar clipped left: {left_state}")
+            self.assertLessEqual(
+                left_state["tipRect"]["right"],
+                left_state["viewportWidth"] - 8.0 + 0.5,
+                f"left bar clipped right: {left_state}",
+            )
+            self.assertLessEqual(left_state["docOverflow"], 1, f"left bar docOverflow: {left_state}")
+            self.assertLessEqual(left_state["scrollOverflow"], 1, f"left bar scrollOverflow: {left_state}")
+            self.assertIn("No activity", left_state["tipText"])
+
+            # 1b. Keyboard ArrowRight transfers focus & tooltip cleanly from bar 0 -> bar 1 (May 10)
+            session.press_key("ArrowRight")
+            session.wait_for(
+                """(() => {
+                  const tip = document.getElementById('model-tooltip');
+                  const bars = document.querySelectorAll('#panel-usage .daily-bars button.dbar-col');
+                  return Boolean(
+                    document.activeElement === bars[1] &&
+                    bars[1].classList.contains('is-active') &&
+                    tip &&
+                    tip.classList.contains('bar-tooltip') &&
+                    tip.classList.contains('visible') &&
+                    /May 10/.test(tip.innerText || '')
+                  );
+                })()""",
+                timeout=3.0,
+            )
+            arrow_state = session.eval_app(inspect_tip_js)
+            self.assertEqual(arrow_state["activeIdx"], 1)
+            self.assertTrue(arrow_state["hasActive"])
+            self.assertGreaterEqual(arrow_state["tipRect"]["left"], 8.0 - 0.5, f"bar 1 clipped left: {arrow_state}")
+            self.assertLessEqual(
+                arrow_state["tipRect"]["right"],
+                arrow_state["viewportWidth"] - 8.0 + 0.5,
+                f"bar 1 clipped right: {arrow_state}",
+            )
+
+            # 2. Hover / click rightmost peak bar (index 6) via real pointer event at 360px -> clamped, Peak pill + breakdown + savings
+            peak_pt = session.eval_app(
+                """(() => {
+                  const bar = document.querySelectorAll('#panel-usage .daily-bars button.dbar-col')[6];
+                  const r = bar.getBoundingClientRect();
+                  return { cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+                })()"""
+            )
+            session.click_point(peak_pt["cx"], peak_pt["cy"])
+            session.wait_for(
+                """(() => {
+                  const tip = document.getElementById('model-tooltip');
+                  const bars = [...document.querySelectorAll('#panel-usage .daily-bars button.dbar-col')];
+                  const sibling = bars.find((b) => !b.classList.contains('is-active'));
+                  return Boolean(
+                    tip &&
+                    tip.classList.contains('bar-tooltip') &&
+                    tip.classList.contains('visible') &&
+                    bars[6] &&
+                    bars[6].classList.contains('is-active') &&
+                    sibling &&
+                    Number.parseFloat(getComputedStyle(sibling).opacity) < 0.8
+                  );
+                })()""",
+                timeout=3.0,
+            )
+            peak_state = session.eval_app(inspect_tip_js)
+            self.assertTrue(peak_state["tipVisible"])
+            self.assertTrue(peak_state["tipBarClass"])
+            self.assertTrue(peak_state["hasCaret"])
+            self.assertTrue(peak_state["hasActive"])
+            self.assertEqual(peak_state["activeIdx"], 6)
+            self.assertLess(peak_state["siblingOpacity"], 0.8)
+            self.assertGreaterEqual(peak_state["tipRect"]["left"], 8.0 - 0.5, f"peak bar clipped left: {peak_state}")
+            self.assertLessEqual(
+                peak_state["tipRect"]["right"],
+                peak_state["viewportWidth"] - 8.0 + 0.5,
+                f"peak bar clipped right: {peak_state}",
+            )
+            self.assertLessEqual(peak_state["docOverflow"], 1, f"peak bar docOverflow: {peak_state}")
+            self.assertLessEqual(peak_state["scrollOverflow"], 1, f"peak bar scrollOverflow: {peak_state}")
+            for token in ("May 15", "Peak", "Cache read", "New input", "Output", "842 calls", "saved"):
+                self.assertIn(token, peak_state["tipText"], f"missing {token!r} in peak tooltip: {peak_state}")
+
+            # 3. Escape key dismisses tooltip and resets bar dimming cleanly
+            session.press_key("Escape")
+            session.wait_for(
+                """(() => {
+                  const tip = document.getElementById('model-tooltip');
+                  const barsWrap = document.querySelector('#panel-usage .daily-bars');
+                  return Boolean(
+                    tip &&
+                    !tip.classList.contains('visible') &&
+                    !tip.classList.contains('bar-tooltip') &&
+                    barsWrap &&
+                    !barsWrap.classList.contains('has-active')
+                  );
+                })()""",
+                timeout=3.0,
+            )
+            esc_state = session.eval_app(inspect_tip_js)
+            self.assertFalse(esc_state["tipVisible"])
+            self.assertFalse(esc_state["tipBarClass"])
+            self.assertFalse(esc_state["hasActive"])
+            self.assertEqual(esc_state["tipChildCount"], 0)
+
+            # 4. Re-open on peak bar via click (already focused after Escape), then shrink viewport -> resize hides & resets cleanly with zero overflow
+            session.click_point(peak_pt["cx"], peak_pt["cy"])
+            session.wait_for(
+                "Boolean(document.getElementById('model-tooltip')?.classList.contains('visible'))",
+                timeout=3.0,
+            )
+            session.set_viewport(320, 640)
+            # Pump headless Chromium's BeginMainFrame so Blink dispatches the real queued window.resize event.
+            session.capture_screenshot()
+            session.wait_for(
+                """(() => {
+                  const tip = document.getElementById('model-tooltip');
+                  const barsWrap = document.querySelector('#panel-usage .daily-bars');
+                  return Boolean(
+                    tip &&
+                    !tip.classList.contains('visible') &&
+                    !tip.classList.contains('bar-tooltip') &&
+                    barsWrap &&
+                    !barsWrap.classList.contains('has-active')
+                  );
+                })()""",
+                timeout=3.0,
+            )
+            shrunk = session.eval_app(inspect_tip_js)
+            self.assertFalse(shrunk["tipVisible"])
+            self.assertFalse(shrunk["tipBarClass"])
+            self.assertFalse(shrunk["hasActive"])
+            self.assertEqual(shrunk["tipChildCount"], 0)
+            self.assertLessEqual(shrunk["docOverflow"], 1, f"post-shrink docOverflow: {shrunk}")
+            self.assertLessEqual(shrunk["scrollOverflow"], 1, f"post-shrink scrollOverflow: {shrunk}")
+
+            session.assert_no_console_errors()

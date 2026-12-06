@@ -690,12 +690,6 @@ input {
   scrollbar-color: color-mix(in srgb, var(--fg-3) 40%, transparent) transparent;
 }
 
-@media (prefers-contrast: more) {
-  .pane-scroll {
-    scrollbar-color: var(--fg) var(--surface);
-  }
-}
-
 .content-wrap {
   width: 100%;
   padding: 10px 14px 14px;
@@ -1145,6 +1139,12 @@ input {
   background: color-mix(in srgb, var(--brand) 14%, transparent);
 }
 
+.tag-xs {
+  font-size: 0.625rem;
+  line-height: 15px;
+  padding: 0 5px;
+}
+
 .sdot {
   width: 7px;
   height: 7px;
@@ -1544,15 +1544,36 @@ input {
   height: 68px;
   padding-top: 4px;
   border-bottom: 1px dashed var(--line);
+  position: relative;
+}
+
+.daily-bars.is-dense {
+  gap: 2px;
 }
 
 .dbar-col {
   flex: 1 1 0;
   height: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
   min-width: 0;
+  cursor: pointer;
+  position: relative;
+  border-radius: 3px 3px 0 0;
+  transition: opacity 0.12s ease;
+}
+
+.dbar-col:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 1px;
+}
+
+.daily-bars.has-active .dbar-col:not(.is-active) {
+  opacity: 0.55;
 }
 
 .dbar-stack {
@@ -2675,6 +2696,7 @@ legend.field-lbl {
   font-size: 0.71875rem;
   line-height: 1.4;
   opacity: 0;
+  visibility: hidden;
   pointer-events: none;
   transform: translateY(3px);
   transition: opacity 0.12s ease, transform 0.12s ease;
@@ -2682,8 +2704,108 @@ legend.field-lbl {
 
 .model-tooltip.visible {
   opacity: 1;
+  visibility: visible;
   pointer-events: auto;
   transform: translateY(0);
+}
+
+.model-tooltip.bar-tooltip {
+  width: max-content;
+  max-width: min(268px, calc(100% - 16px));
+  line-height: 1.38;
+}
+
+.bar-tip-caret {
+  position: absolute;
+  width: 8px;
+  height: 8px;
+  background: var(--surface-2);
+  border-right: 1px solid var(--line-strong);
+  border-bottom: 1px solid var(--line-strong);
+  transform: translateX(-50%) rotate(45deg);
+  bottom: -5px;
+  left: 50%;
+  pointer-events: none;
+}
+
+.model-tooltip.bar-tooltip.is-below .bar-tip-caret {
+  bottom: auto;
+  top: -5px;
+  transform: translateX(-50%) rotate(225deg);
+}
+
+.bt-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 6px;
+}
+
+.bt-title {
+  font-weight: 600;
+  color: var(--fg);
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.bt-total {
+  font-weight: 650;
+  color: var(--fg);
+  white-space: nowrap;
+}
+
+.bt-rows {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.bt-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  gap: 8px;
+  align-items: center;
+  font-size: 0.6875rem;
+}
+
+.bt-row.is-tok-only {
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.bt-k {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--fg-2);
+  white-space: nowrap;
+}
+
+.bt-tok {
+  color: var(--fg-3);
+  text-align: right;
+  white-space: nowrap;
+}
+
+.bt-val {
+  color: var(--fg);
+  font-weight: 600;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.bt-foot {
+  margin-top: 6px;
+  padding-top: 5px;
+  border-top: 1px solid var(--line);
+  font-size: 0.65625rem;
+  color: var(--fg-3);
+}
+
+.bt-empty {
+  font-size: 0.6875rem;
+  color: var(--fg-3);
 }
 
 .tip-title {
@@ -2841,6 +2963,7 @@ legend.field-lbl {
 }
 
 @media (prefers-contrast: more) {
+  .pane-scroll,
   .whats-new-body {
     scrollbar-color: var(--fg) var(--surface);
   }
@@ -2850,6 +2973,7 @@ legend.field-lbl {
   }
 
   .model-tooltip,
+  .bar-tip-caret,
   .quota-popover {
     border-color: var(--fg);
   }
@@ -2865,6 +2989,7 @@ legend.field-lbl {
   .banner-dismiss,
   .ctx-info-btn,
   .cdot::before,
+  .dbar-col,
   .inp,
   .btn,
   .m-chip,

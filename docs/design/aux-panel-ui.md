@@ -120,7 +120,7 @@ See [`usage-accounting.md`](usage-accounting.md) for the authoritative `usage_ev
 Backed by `crates/companion-core/src/usage/query.rs` (`get_usage` over `usage_events` + `agy_projects.rs` project name resolution):
 
 1. **Filter row:** Range segmented control (**`Today`** | **`7 days`** | **`30 days`**) + unit toggle (**`$` | `Tokens`**).
-2. **Summary & Daily Chart Card:** Hero total (`≈ $X.XX est. list price` or `XM total tokens`) + date anchor + summary line (`in · out · calls · % cached (≈ $saved)`) + proportional breakdown bar + **stacked daily/hourly bar chart** with peak callout.
+2. **Summary & Daily Chart Card:** Hero total (`≈ $X.XX est. list price` or `XM total tokens`) + date anchor + summary line (`in · out · calls · % cached (≈ $saved)`) + proportional breakdown bar + interactive **stacked daily/hourly bar chart** (`role="group"`, keyboard roving `tabindex` with `ArrowLeft`/`ArrowRight`/`Home`/`End`/`Escape`, sibling dimming, and a viewport-clamped floating popover with caret showing the bucket total, optional `Peak` badge, color-coded `Cache read` / `New input` / `Output` breakdown, and calls / cache % / cache savings footer; background poll rebuilds defer while a bar popover is open).
 3. **Breakdown Card:** Segmented switcher (**`Model`** | **`Provider`** | **`Project`**) with proportional horizontal bars (scaled to top row; unpriced rows render `0%` bars when any priced row exists) and per-row calls, cache %, and average latency.
 
 ### 4.4 Tab 3 — Settings

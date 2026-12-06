@@ -966,7 +966,12 @@ describe("ui/src/style.css theme tokens & WCAG AA contrast", () => {
       "Must not reserve an asymmetric scrollbar-gutter on .pane-scroll",
     );
 
-    assert.ok(/@media\s*\(prefers-contrast:\s*more\)/.test(css));
+    const contrastBlock = /@media\s*\(prefers-contrast:\s*more\)\s*\{([\s\S]*?)\n\}/.exec(css);
+    assert.ok(contrastBlock, "Expected @media (prefers-contrast: more) block");
+    assert.ok(
+      /\.bar-tip-caret[^{]*\{[^}]*\bborder-color\s*:\s*var\(--fg\)\s*;/.test(contrastBlock[1]),
+      "prefers-contrast: more must give .bar-tip-caret a high-contrast var(--fg) border",
+    );
     assert.ok(/@media\s*\(prefers-reduced-motion:\s*reduce\)/.test(css));
     assert.equal(
       /\*\s*\{\s*animation-duration\s*:/.test(css),
@@ -991,6 +996,10 @@ describe("ui/src/style.css theme tokens & WCAG AA contrast", () => {
     assert.ok(
       reducedBlock[1].includes(".ctx-info-btn"),
       "prefers-reduced-motion must disable .ctx-info-btn transitions",
+    );
+    assert.ok(
+      /\.dbar-col[^{]*\{[^}]*\btransition\s*:\s*none\s*;/.test(reducedBlock[1]),
+      "prefers-reduced-motion must disable .dbar-col transitions",
     );
 
     assert.ok(css.includes("interpolate-size: allow-keywords"));
