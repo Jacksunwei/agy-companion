@@ -50,7 +50,7 @@ Deriving `auth_dir = config_path.parent().unwrap_or(Path::new(".")).join("auth")
 - `Config::redacted_with_auth(&auth_snapshot)` (or `RedactedConfig::from_config_and_auth(&config, &auth_status)`) builds the redacted snapshot from non-secret `Config` plus `AuthStore` metadata so `companion-ui` and `ui/` keep their exact redacted wire contract (`providers.gemini.api_key_configured`, `providers.gemini.api_key_hint`) plus new redacted `providers.codex` auth status.
 - `save_settings` in `companion-ui` continues to accept `providers.gemini.api_key: Option<ApiKeyPatch>`, routing that patch directly to `AuthStore::save_gemini` / `clear_gemini` instead of `config.json`.
 
-### 2.3 `AuthStore` Trait & Implementations (`crates/companion-core/src/auth.rs`)
+### 2.3 `AuthStore` Trait & Implementations (`crates/companion-core/src/auth/mod.rs`)
 
 ```rust
 pub const AUTH_SCHEMA_VERSION: u32 = 1;

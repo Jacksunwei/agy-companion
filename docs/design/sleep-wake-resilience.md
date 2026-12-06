@@ -87,7 +87,7 @@ sequenceDiagram
 ### 2.2 Layer 2 — Dual-Clock `WakeDetector`, `RotatingHttpClient` & Outbound Hardening
 
 1. **Pure-Domain `WakeDetector` (`crates/companion-core/src/wake.rs`):**
-   - Reuses `Clock` / `SystemClock` / `FakeClock` from `crates/companion-core/src/update_policy.rs` without altering `UpdateScheduler`.
+   - Reuses `Clock` / `SystemClock` / `FakeClock` from `crates/companion-core/src/update_policy/mod.rs` without altering `UpdateScheduler`.
    - `check_and_advance() -> u64` advances `wake_epoch` when either:
      - `wall_delta_ms - mono_delta_ms > 3_000` (macOS/Linux/S4 sleep where monotonic time pauses; backward NTP jumps are naturally ignored), **OR**
      - `wall_delta_ms > 180_000 && mono_delta_ms > 180_000` (Windows S0ix dual jump).
