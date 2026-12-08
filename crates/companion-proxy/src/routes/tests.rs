@@ -6317,3 +6317,298 @@ async fn redacted_single_owner_warn_logging_for_oauth_upstream_and_midstream_tee
         }
     }
 }
+
+#[tokio::test]
+async fn openrouter_route_streaming_canonical_usage_cost_observer_and_gating() {
+    use companion_core::{
+        AuthStore, Config, MemoryAuthStore, OPENROUTER_PROXY_SLUG_PREFIX, OpenRouterCredentials,
+        SecretString,
+    };
+    use companion_providers::{ObservedCallCost, UsageCostObserver};
+
+    struct RecordingCostObserver(Mutex<Vec<ObservedCallCost>>);
+    impl UsageCostObserver for RecordingCostObserver {
+        fn on_call_usage(&self, observed: ObservedCallCost) {
+            self.0.lock().unwrap().push(observed);
+        }
+    }
+
+    // 1. Mock OpenRouter /chat/completions + mock CloudCode /v1internal:fetchAvailableModels.
+    type CapturedHeaders = Arc<Mutex<Vec<(Option<String>, Option<String>)>>>;
+    let captured_headers: CapturedHeaders = Arc::new(Mutex::new(Vec::new()));
+    let captured_headers_srv = Arc::clone(&captured_headers);
+    let openrouter_app = axum::Router::new().route(
+        "/chat/completions",
+        axum::routing::post(move |headers: HeaderMap| {
+            let captured_headers_srv = Arc::clone(&captured_headers_srv);
+            async move {
+                let auth = headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                let goog = headers
+                    .get("x-goog-api-key")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                captured_headers_srv.lock().unwrap().push((auth, goog));
+                let sse = concat!(
+                    ": OPENROUTER PROCESSING\n\n",
+                    "data: {\"id\":\"gen-or-123\",\"model\":\"anthropic/claude-sonnet-4.6\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"hello\"}}]}\n\n",
+                    "data: {\"id\":\"gen-or-123\",\"model\":\"anthropic/claude-sonnet-4.6\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                    "data: {\"id\":\"gen-or-123\",\"model\":\"anthropic/claude-sonnet-4.6\",\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":25,\"total_tokens\":125,\"cost\":0.00123}}\n\n",
+                    "data: [DONE]\n\n"
+                );
+                axum::response::Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, "text/event-stream")
+                    .body(Body::from(sse))
+                    .unwrap()
+            }
+        }),
+    );
+    let or_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let or_addr = or_listener.local_addr().unwrap();
+    let or_handle = tokio::spawn(async move {
+        axum::serve(or_listener, openrouter_app).await.unwrap();
+    });
+
+    let cc_app = axum::Router::new().route(
+        "/v1internal:fetchAvailableModels",
+        axum::routing::post(|| async {
+            (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "application/json")],
+                r#"{"models":{"builtin-model":{"model":"MODEL_PLACEHOLDER_M410","displayName":"Builtin"}},"agentModelSorts":[{"displayName":"Recommended","groups":[{"displayName":"Models","modelIds":["builtin-model"]}]}]}"#,
+            )
+        }),
+    );
+    let cc_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cc_addr = cc_listener.local_addr().unwrap();
+    let cc_handle = tokio::spawn(async move {
+        axum::serve(cc_listener, cc_app).await.unwrap();
+    });
+
+    // 2. Unauthenticated OpenRouter: 401 on /v1beta/models/or--*, dark on /v1beta/models and CloudCode.
+    let mut cfg = Config::default();
+    cfg.providers.gemini.enabled_models = Vec::new();
+    cfg.providers.openrouter.base_url = format!("http://{or_addr}");
+    cfg.cloudcode.upstream = companion_core::CloudCodeUpstream::Fixed(format!("http://{cc_addr}"));
+    let unauth_store = Arc::new(MemoryAuthStore::new());
+    let unauth_state = ProxyState::from_config_with_options(
+        cfg.clone(),
+        Arc::new(NoopUsageSink),
+        ProxyStateOptions {
+            auth_store: Some(unauth_store),
+            env_fallback: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let unauth_app = build_router(unauth_state);
+
+    let unauth_gen = unauth_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1beta/models/or--anthropic~sclaude-sonnet-4.6~ehigh:streamGenerateContent?alt=sse")
+                .body(Body::from(r#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(unauth_gen.status(), StatusCode::UNAUTHORIZED);
+
+    let unauth_models_resp = unauth_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1beta/models")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let unauth_models_body = unauth_models_resp
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes();
+    let unauth_models_json: serde_json::Value =
+        serde_json::from_slice(&unauth_models_body).unwrap();
+    assert!(
+        unauth_models_json["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|m| !m["name"]
+                .as_str()
+                .unwrap_or("")
+                .contains(OPENROUTER_PROXY_SLUG_PREFIX)),
+        "unauthenticated /v1beta/models must not include OpenRouter slugs"
+    );
+
+    let unauth_cc = unauth_app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1internal:fetchAvailableModels")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let unauth_cc_body = unauth_cc.into_body().collect().await.unwrap().to_bytes();
+    let unauth_cc_json: serde_json::Value = serde_json::from_slice(&unauth_cc_body).unwrap();
+    assert_eq!(unauth_cc_json["models"].as_object().unwrap().len(), 1);
+
+    // 3. Authenticated + paused (`enabled_models: []`): still dark on /v1beta/models & CloudCode.
+    let auth_store = Arc::new(MemoryAuthStore::new());
+    auth_store
+        .save_openrouter(&OpenRouterCredentials::new(SecretString::new(
+            "sk-or-v1-test-route-key",
+        )))
+        .unwrap();
+    let mut paused_cfg = cfg.clone();
+    paused_cfg.providers.openrouter.enabled_models = Vec::new();
+    let paused_state = ProxyState::from_config_with_options(
+        paused_cfg,
+        Arc::new(NoopUsageSink),
+        ProxyStateOptions {
+            auth_store: Some(auth_store.clone()),
+            env_fallback: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let paused_app = build_router(paused_state);
+    let paused_cc = paused_app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1internal:fetchAvailableModels")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let paused_cc_json: serde_json::Value =
+        serde_json::from_slice(&paused_cc.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert_eq!(
+        paused_cc_json["models"].as_object().unwrap().len(),
+        1,
+        "paused OpenRouter (enabled_models: []) must inject zero CloudCode models"
+    );
+
+    // 4. Authenticated + enabled models: routes OpenRouter, records canonical ID, fires observer,
+    //    never forwards x-goog-api-key, injects into /v1beta/models & CloudCode, leaves /health unchanged.
+    let sink = Arc::new(RecordingSink::default());
+    let cost_observer = Arc::new(RecordingCostObserver(Mutex::new(Vec::new())));
+    let active_state = ProxyState::from_config_with_options(
+        cfg,
+        sink.clone(),
+        ProxyStateOptions {
+            auth_store: Some(auth_store),
+            env_fallback: false,
+            openrouter_cost_observer: Some(cost_observer.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let app = build_router(active_state);
+
+    let gen_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1beta/models/or--anthropic~sclaude-sonnet-4.6~ehigh:streamGenerateContent?alt=sse")
+                .header("x-goog-api-key", "AIzaIgnoredKey01")
+                .body(Body::from(r#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(gen_resp.status(), StatusCode::OK);
+    let _ = gen_resp.into_body().collect().await.unwrap().to_bytes();
+
+    // Verify S2/S3: Authorization Bearer sent, x-goog-api-key NOT forwarded.
+    {
+        let hdrs = captured_headers.lock().unwrap();
+        assert_eq!(hdrs.len(), 1);
+        assert_eq!(hdrs[0].0.as_deref(), Some("Bearer sk-or-v1-test-route-key"));
+        assert_eq!(
+            hdrs[0].1, None,
+            "x-goog-api-key must never leak to OpenRouter"
+        );
+    }
+
+    // Verify UsageTeeStream recorded canonical OpenRouter model ID + provider="openrouter".
+    let events = sink.snapshot();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].provider, "openrouter");
+    assert_eq!(events[0].source, "proxy");
+    assert_eq!(events[0].model, "anthropic/claude-sonnet-4.6");
+    assert_eq!(events[0].input_tokens, 100);
+    assert_eq!(events[0].output_tokens, 25);
+    assert_eq!(events[0].response_id.as_deref(), Some("gen-or-123"));
+
+    // Verify UsageCostObserver received matching response_id & exact cost_usd.
+    {
+        let costs = cost_observer.0.lock().unwrap();
+        assert_eq!(costs.len(), 1);
+        assert_eq!(costs[0].canonical_model, "anthropic/claude-sonnet-4.6");
+        assert_eq!(costs[0].response_id.as_deref(), Some("gen-or-123"));
+        assert!((costs[0].cost_usd.unwrap() - 0.00123).abs() < 1e-9);
+    }
+
+    // Verify GET /v1beta/models appends enabled OpenRouter proxy slugs.
+    let models_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1beta/models")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let models_json: serde_json::Value =
+        serde_json::from_slice(&models_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
+    assert!(
+        models_json["models"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|m| m["name"] == "models/or--anthropic~sclaude-sonnet-4.6"),
+        "authenticated /v1beta/models must include enabled OpenRouter proxy slugs"
+    );
+
+    // Verify CloudCode injects OpenRouter models when authenticated & non-empty.
+    let cc_resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1internal:fetchAvailableModels")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    let cc_json: serde_json::Value =
+        serde_json::from_slice(&cc_resp.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    assert!(
+        cc_json["models"]
+            .as_object()
+            .unwrap()
+            .contains_key("companion/or--anthropic~sclaude-sonnet-4.6-high")
+    );
+
+    or_handle.abort();
+    cc_handle.abort();
+}

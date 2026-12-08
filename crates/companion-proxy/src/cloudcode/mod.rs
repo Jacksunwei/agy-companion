@@ -17,7 +17,8 @@ mod tests;
 
 pub use catalog::{
     merge_available_models, merge_available_models_all_providers,
-    merge_available_models_multi_provider, pretty_model_name,
+    merge_available_models_multi_provider, merge_available_models_with_openrouter,
+    pretty_model_name,
 };
 pub use client::CloudCodeClient;
 pub(crate) use routing::is_uncompressed_content_encoding;

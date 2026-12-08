@@ -1100,6 +1100,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
         reopen_pending: false,
         codex_usage_limits: None,
         ollama_balance: None,
+        openrouter_key_status: None,
         antigravity_subscription: None,
         platform: HostPlatform::Macos,
         account_plan: AccountPlanStatus {
@@ -1226,6 +1227,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
         reopen_pending: false,
         codex_usage_limits: None,
         ollama_balance: None,
+        openrouter_key_status: None,
         antigravity_subscription: None,
         platform: HostPlatform::Macos,
         account_plan: AccountPlanStatus::from_config_and_stats(&CloudCodeUpstream::Auto, None),
@@ -2839,6 +2841,7 @@ async fn get_settings_latches_hybrid_active_in_production_and_respects_override(
             None,
             None,
             None,
+            None,
             Some(make_non_hybrid_enabled()),
             None,
         )
@@ -2850,6 +2853,7 @@ async fn get_settings_latches_hybrid_active_in_production_and_respects_override(
     let snap2 = prod_server
         .build_snapshot_with_session(
             &cfg,
+            None,
             None,
             None,
             None,
@@ -2875,6 +2879,7 @@ async fn get_settings_latches_hybrid_active_in_production_and_respects_override(
             None,
             None,
             None,
+            None,
             Some(make_non_hybrid_enabled()),
             None,
         )
@@ -2886,6 +2891,7 @@ async fn get_settings_latches_hybrid_active_in_production_and_respects_override(
     let ov2 = override_server
         .build_snapshot_with_session(
             &cfg,
+            None,
             None,
             None,
             None,
@@ -3947,4 +3953,595 @@ fn settings_payload_carries_session_usage_only_when_the_log_was_readable() {
     assert_eq!(block["scope"]["since_utc"], serde_json::Value::Null);
     assert_eq!(block["last_persisted_at_utc"], "2026-12-03T05:58:12Z");
     assert_eq!(block["generated_at_utc"], "2026-12-03T05:58:14Z");
+}
+
+#[test]
+fn openrouter_patch_and_query_dtos_enforce_deny_unknown_fields_and_serde_names() {
+    use crate::types::{GetOpenRouterKeyArgs, GetOpenRouterModelsArgs, OpenRouterSettingsPatch};
+
+    // TestConnectionProvider::OpenRouter uses exact "openrouter" wire tag.
+    let tc_args: TestConnectionArgs =
+        serde_json::from_str(r#"{"provider":"openrouter"}"#).expect("parse openrouter provider");
+    assert_eq!(tc_args.provider, TestConnectionProvider::OpenRouter);
+    assert_eq!(
+        serde_json::to_string(&TestConnectionProvider::OpenRouter).expect("serialize"),
+        r#""openrouter""#
+    );
+
+    // Valid OpenRouterSettingsPatch parses cleanly.
+    let valid_patch: SaveSettingsArgs = serde_json::from_str(
+        r#"{"providers":{"openrouter":{"api_key":{"set":"sk-or-v1-test-123456"},"base_url":"https://openrouter.ai/api/v1","enabled_models":[],"timeout_secs":120}}}"#,
+    )
+    .expect("valid openrouter patch");
+    let or_patch = valid_patch
+        .providers
+        .as_ref()
+        .and_then(|p| p.openrouter.as_ref())
+        .expect("openrouter patch");
+    assert_eq!(or_patch.enabled_models, Some(Vec::new()));
+    assert_eq!(or_patch.timeout_secs, Some(120));
+
+    // Unknown fields rejected (S2 deny_unknown_fields).
+    assert!(serde_json::from_str::<OpenRouterSettingsPatch>(r#"{"unknown":true}"#).is_err());
+    assert!(
+        serde_json::from_str::<SaveSettingsArgs>(
+            r#"{"providers":{"openrouter":{"extra_field":1}}}"#
+        )
+        .is_err()
+    );
+    assert!(serde_json::from_str::<GetOpenRouterModelsArgs>(r#"{"unknown":"x"}"#).is_err());
+    assert!(serde_json::from_str::<GetOpenRouterKeyArgs>(r#"{"unknown":1}"#).is_err());
+
+    // Empty objects deserialize to defaults cleanly.
+    assert_eq!(
+        serde_json::from_str::<GetOpenRouterModelsArgs>("{}").unwrap(),
+        GetOpenRouterModelsArgs::default()
+    );
+    assert_eq!(
+        serde_json::from_str::<GetOpenRouterKeyArgs>("{}").unwrap(),
+        GetOpenRouterKeyArgs::default()
+    );
+}
+
+#[tokio::test]
+async fn openrouter_save_settings_dark_when_unconfigured_validates_keys_and_pauses_models() {
+    use crate::types::OpenRouterSettingsPatch;
+    use companion_core::PROXY_PLACEHOLDER_API_KEY;
+
+    let tmp = TempDir::new().expect("tmp");
+    let cfg_path = tmp.path().join("config.json");
+    let usage_dir = tmp.path().join("usage");
+    let mut cfg = config_with_port(free_closed_port().await);
+    cfg.usage_dir = Some(usage_dir.clone());
+    cfg.save_secure(&cfg_path).expect("save config");
+    let auth_store = FileAuthStore::for_config_path(&cfg_path).expect("auth store");
+
+    let server = isolated_ui_server(&tmp, cfg_path.clone());
+
+    // 1. Unconfigured snapshot omits both `config.providers.openrouter` and `openrouter_key_status`.
+    let unconfigured = server.get_settings_snapshot(None).await.expect("snapshot");
+    let unconfigured_val = serde_json::to_value(&unconfigured).expect("serialize unconfigured");
+    assert!(
+        unconfigured_val["config"]["providers"]
+            .get("openrouter")
+            .is_none(),
+        "unconfigured default must omit config.providers.openrouter: {unconfigured_val}"
+    );
+    assert!(
+        unconfigured_val.get("openrouter_key_status").is_none(),
+        "unconfigured default must omit openrouter_key_status"
+    );
+
+    // 2. Reject placeholder, empty, and control-char API keys before mutating disk.
+    for bad_key in [
+        "",
+        "   ",
+        PROXY_PLACEHOLDER_API_KEY,
+        "sk-or-v1-bad\nnewline",
+        "sk-or-v1-has space",
+    ] {
+        let res = server
+            .save_settings_snapshot(
+                SaveSettingsArgs {
+                    providers: Some(ProvidersSettingsPatch {
+                        openrouter: Some(OpenRouterSettingsPatch {
+                            api_key: Some(ApiKeyPatch::Set(bad_key.to_string())),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await;
+        assert!(res.is_err(), "expected rejection for bad key '{bad_key:?}'");
+    }
+    assert!(auth_store.load_openrouter().unwrap().is_none());
+
+    // 3. Reject non-HTTPS remote base_url (S3).
+    assert!(
+        server
+            .save_settings_snapshot(
+                SaveSettingsArgs {
+                    providers: Some(ProvidersSettingsPatch {
+                        openrouter: Some(OpenRouterSettingsPatch {
+                            base_url: Some("http://evil.example.com/api/v1".to_string()),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .is_err()
+    );
+
+    // 4. Save valid key + paused enabled_models: [] + custom timeout_secs.
+    let secret = "sk-or-v1-super-secret-live-key-9876";
+    let saved = server
+        .save_settings_snapshot(
+            SaveSettingsArgs {
+                providers: Some(ProvidersSettingsPatch {
+                    openrouter: Some(OpenRouterSettingsPatch {
+                        api_key: Some(ApiKeyPatch::Set(secret.to_string())),
+                        base_url: None,
+                        enabled_models: Some(Vec::new()),
+                        timeout_secs: Some(300),
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .expect("save valid openrouter settings");
+    assert!(saved.config.providers.openrouter.api_key_configured);
+    assert_eq!(
+        saved.config.providers.openrouter.api_key_hint.as_deref(),
+        Some("sk-o...9876")
+    );
+    assert!(
+        saved.config.providers.openrouter.enabled_models.is_empty(),
+        "explicit enabled_models: [] must persist as non-destructive pause"
+    );
+    assert_eq!(saved.config.providers.openrouter.timeout_secs, 300);
+
+    let serialized = serde_json::to_string(&saved).expect("serialize saved");
+    assert!(
+        !serialized.contains(secret) && !serialized.contains("super-secret-live-key"),
+        "plaintext OpenRouter key leaked in SettingsSnapshot"
+    );
+    let raw_cfg = fs::read_to_string(&cfg_path).expect("read config.json");
+    assert!(!raw_cfg.contains(secret));
+    assert_eq!(
+        auth_store
+            .load_openrouter()
+            .expect("load auth")
+            .expect("saved creds")
+            .api_key
+            .expose(),
+        secret
+    );
+    #[cfg(unix)]
+    assert_eq!(
+        fs::metadata(auth_store.openrouter_path())
+            .expect("auth file metadata")
+            .permissions()
+            .mode()
+            & 0o777,
+        0o600
+    );
+
+    // 5. Clear removes auth/openrouter.json cleanly.
+    let cleared = server
+        .save_settings_snapshot(
+            SaveSettingsArgs {
+                providers: Some(ProvidersSettingsPatch {
+                    openrouter: Some(OpenRouterSettingsPatch {
+                        api_key: Some(ApiKeyPatch::Clear),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .expect("clear openrouter key");
+    assert!(!cleared.config.providers.openrouter.api_key_configured);
+    assert_eq!(cleared.config.providers.openrouter.api_key_hint, None);
+    assert!(auth_store.load_openrouter().unwrap().is_none());
+}
+
+#[tokio::test]
+async fn openrouter_test_connection_and_get_models_and_key_lifecycle() {
+    use crate::types::{GetOpenRouterKeyArgs, GetOpenRouterModelsArgs, OpenRouterSettingsPatch};
+    use axum::response::IntoResponse;
+
+    let tmp = TempDir::new().expect("tmp");
+    let cfg_path = tmp.path().join("config.json");
+    let usage_dir = tmp.path().join("usage");
+
+    let key_hits = Arc::new(AtomicUsize::new(0));
+    let models_hits = Arc::new(AtomicUsize::new(0));
+    let key_mode = Arc::new(std::sync::Mutex::new("ok"));
+
+    let key_hits_c = Arc::clone(&key_hits);
+    let key_mode_c = Arc::clone(&key_mode);
+    let models_hits_c = Arc::clone(&models_hits);
+
+    let secret = "sk-or-v1-mock-key-alpha-5555";
+    let expected_auth = format!("Bearer {secret}");
+
+    let router = Router::new()
+        .route(
+            "/api/v1/key",
+            get(move |headers: axum::http::HeaderMap| {
+                let hits = Arc::clone(&key_hits_c);
+                let mode = Arc::clone(&key_mode_c);
+                let expected = expected_auth.clone();
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    let auth = headers
+                        .get("authorization")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("");
+                    let m = *mode.lock().unwrap();
+                    match m {
+                        "ok" if auth == expected => (
+                            StatusCode::OK,
+                            r#"{"data":{"label":"dev-key","limit":50.0,"limit_remaining":31.4,"limit_reset":"monthly","include_byok_in_limit":false,"usage":18.6,"usage_daily":1.42,"usage_weekly":6.1,"usage_monthly":18.6,"byok_usage":0.85,"byok_usage_daily":0.2,"byok_usage_weekly":0.5,"byok_usage_monthly":0.85,"is_free_tier":false,"is_provisioning_key":false,"free_model_daily_requests":1000}}"#,
+                        )
+                            .into_response(),
+                        "ok_updated" if auth == expected => (
+                            StatusCode::OK,
+                            r#"{"data":{"label":"dev-key","limit":50.0,"limit_remaining":29.0,"limit_reset":"monthly","include_byok_in_limit":false,"usage":21.0,"usage_daily":3.82,"usage_weekly":8.5,"usage_monthly":21.0,"byok_usage":0.85,"byok_usage_daily":0.2,"byok_usage_weekly":0.5,"byok_usage_monthly":0.85,"is_free_tier":false,"is_provisioning_key":false,"free_model_daily_requests":1000}}"#,
+                        )
+                            .into_response(),
+                        "401" => (StatusCode::UNAUTHORIZED, r#"{"error":{"code":401,"message":"Invalid key"}}"#)
+                            .into_response(),
+                        "429" => (
+                            StatusCode::TOO_MANY_REQUESTS,
+                            r#"{"error":{"code":429,"message":"Rate limited"}}"#,
+                        )
+                            .into_response(),
+                        _ => (
+                            StatusCode::INTERNAL_SERVER_ERROR,
+                            r#"{"error":{"code":500,"message":"Internal"}}"#,
+                        )
+                            .into_response(),
+                    }
+                }
+            }),
+        )
+        .route(
+            "/api/v1/models",
+            get(move || {
+                let hits = Arc::clone(&models_hits_c);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    (
+                        StatusCode::OK,
+                        r#"{"data":[
+                            {"id":"anthropic/claude-sonnet-4.6","name":"Anthropic: Claude Sonnet 4.6","context_length":200000,"top_provider":{"max_completion_tokens":32768},"pricing":{"prompt":"0.000003","completion":"0.000015","input_cache_read":"0.0000003"},"supported_parameters":["tools","reasoning","structured_outputs"],"architecture":{"input_modalities":["text","image"]}},
+                            {"id":"deepseek/deepseek-r1","name":"DeepSeek: R1","context_length":163840,"top_provider":{"max_completion_tokens":32768},"pricing":{"prompt":"0.00000055","completion":"0.00000219"},"supported_parameters":["reasoning"],"architecture":{"input_modalities":["text"]}},
+                            {"id":"openrouter/auto","name":"Auto Router","context_length":200000,"pricing":{"prompt":"-1","completion":"-1"},"supported_parameters":[],"architecture":{"input_modalities":["text"]}}
+                        ]}"#,
+                    )
+                        .into_response()
+                }
+            }),
+        );
+
+    let (mock_port, mock_handle) = spawn_mock_http(router).await;
+    tokio::task::yield_now().await;
+
+    let mut cfg = config_with_port(free_closed_port().await);
+    cfg.usage_dir = Some(usage_dir.clone());
+    cfg.providers.openrouter.base_url = format!("http://127.0.0.1:{mock_port}/api/v1");
+    cfg.save_secure(&cfg_path).expect("save config");
+
+    let server = isolated_ui_server(&tmp, cfg_path.clone());
+
+    // 1. Unconfigured: test_connection(OpenRouter) & get_openrouter_key make 0 HTTP calls and never create usage_dir/DB.
+    let unauth_test = server
+        .test_connection_payload(TestConnectionProvider::OpenRouter)
+        .await
+        .expect("unauth test_connection");
+    assert!(!unauth_test.ok);
+    assert_eq!(key_hits.load(Ordering::SeqCst), 0);
+
+    let unauth_key = server
+        .get_openrouter_key(GetOpenRouterKeyArgs::default())
+        .await
+        .expect("unauth get_openrouter_key");
+    assert!(!unauth_key.configured);
+    assert!(unauth_key.key_status.is_none());
+    assert!(!unauth_key.stale);
+    assert_eq!(unauth_key.last_error, None);
+    assert_eq!(key_hits.load(Ordering::SeqCst), 0);
+    assert!(!usage_dir.exists());
+
+    // 2. Public get_openrouter_models works unconfigured without creating openrouter-quota.db, caches, and filters.
+    let models_1 = server
+        .get_openrouter_models(GetOpenRouterModelsArgs::default())
+        .await
+        .expect("models initial fetch");
+    assert!(!models_1.cached);
+    assert_eq!(models_1.total_count, 3);
+    assert_eq!(models_1.models.len(), 3);
+    assert!(models_1.fetched_at_ms.is_some());
+    assert!(!models_1.curated_models.is_empty());
+    assert_eq!(models_hits.load(Ordering::SeqCst), 1);
+    let auto_model = models_1
+        .models
+        .iter()
+        .find(|m| m.id == "openrouter/auto")
+        .expect("openrouter/auto");
+    assert_eq!(auto_model.pricing.prompt, None, "'-1' must map to None");
+    assert!(
+        !usage_dir.exists(),
+        "unconfigured /models must not create quota DB"
+    );
+
+    let filtered = server
+        .get_openrouter_models(GetOpenRouterModelsArgs {
+            query: Some("SONNET".to_string()),
+            force_refresh: Some(false),
+        })
+        .await
+        .expect("models cached filter");
+    assert!(filtered.cached);
+    assert_eq!(filtered.total_count, 3);
+    assert_eq!(filtered.models.len(), 1);
+    assert_eq!(filtered.models[0].id, "anthropic/claude-sonnet-4.6");
+    assert!(filtered.models[0].supports_reasoning);
+    assert!(filtered.models[0].supports_vision);
+    assert!(filtered.models[0].supports_tools);
+    assert_eq!(
+        models_hits.load(Ordering::SeqCst),
+        1,
+        "cache hit must not hit upstream"
+    );
+
+    // 3. Configure API key via save_settings -> test_connection(OpenRouter) 200.
+    server
+        .save_settings_snapshot(
+            SaveSettingsArgs {
+                providers: Some(ProvidersSettingsPatch {
+                    openrouter: Some(OpenRouterSettingsPatch {
+                        api_key: Some(ApiKeyPatch::Set(secret.to_string())),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .expect("save openrouter key");
+
+    let ok_test = server
+        .test_connection_payload(TestConnectionProvider::OpenRouter)
+        .await
+        .expect("authed test_connection");
+    assert!(ok_test.ok, "expected ok, got: {}", ok_test.message);
+    assert_eq!(ok_test.message, "Connected \u{00b7} OpenRouter");
+    assert_eq!(key_hits.load(Ordering::SeqCst), 1);
+
+    // Force-refreshing models while authenticated persists prices into openrouter-quota.db (when sqlite enabled).
+    let refreshed_models = server
+        .get_openrouter_models(GetOpenRouterModelsArgs {
+            query: None,
+            force_refresh: Some(true),
+        })
+        .await
+        .expect("force refresh models");
+    assert!(!refreshed_models.cached);
+    assert_eq!(models_hits.load(Ordering::SeqCst), 2);
+
+    #[cfg(feature = "sqlite")]
+    {
+        use companion_core::openrouter_quota::OpenRouterQuotaStore;
+
+        let store = OpenRouterQuotaStore::new(&usage_dir).expect("quota store");
+        let saved_price = store
+            .load_model_price("anthropic/claude-sonnet-4.6")
+            .expect("load price")
+            .expect("price persisted");
+        assert!((saved_price.prompt_usd_per_token.unwrap() - 0.000003).abs() < 1e-12);
+
+        // SettingsSnapshot now carries cached openrouter_key_status from test_connection.
+        let snap = server
+            .get_settings_snapshot(None)
+            .await
+            .expect("snapshot with key status");
+        let status = snap
+            .openrouter_key_status
+            .expect("openrouter_key_status populated");
+        assert_eq!(status.label.as_deref(), Some("dev-key"));
+        assert_eq!(status.limit_usd, Some(50.0));
+        assert_eq!(status.limit_remaining_usd, Some(31.4));
+        assert!((status.usage_daily_usd - 1.42).abs() < 1e-9);
+        assert_eq!(status.free_model_daily_requests, Some(1000));
+
+        // 4. get_openrouter_key respects 60s cooldown (0 extra HTTP calls when force_refresh is false).
+        let cached_key = server
+            .get_openrouter_key(GetOpenRouterKeyArgs::default())
+            .await
+            .expect("cooldown cached key");
+        assert!(cached_key.configured);
+        assert!(!cached_key.stale);
+        assert_eq!(cached_key.last_error, None);
+        assert_eq!(
+            cached_key.key_status.as_ref().unwrap().limit_remaining_usd,
+            Some(31.4)
+        );
+        assert_eq!(key_hits.load(Ordering::SeqCst), 1);
+
+        // 5. force_refresh: true bypasses normal 60s cooldown when NOT in hard backoff.
+        *key_mode.lock().unwrap() = "ok_updated";
+        let forced_key = server
+            .get_openrouter_key(GetOpenRouterKeyArgs {
+                force_refresh: Some(true),
+            })
+            .await
+            .expect("force refresh key");
+        assert!(forced_key.configured);
+        assert!(!forced_key.stale);
+        assert_eq!(
+            forced_key.key_status.as_ref().unwrap().limit_remaining_usd,
+            Some(29.0)
+        );
+        assert_eq!(key_hits.load(Ordering::SeqCst), 2);
+
+        // 6. HTTP 401 on test_connection returns ok=false without leaking secret and preserves prior snapshot.
+        *key_mode.lock().unwrap() = "401";
+        let rejected = server
+            .test_connection_payload(TestConnectionProvider::OpenRouter)
+            .await
+            .expect("401 test_connection");
+        assert!(!rejected.ok);
+        assert!(!rejected.message.contains(secret));
+        assert_eq!(key_hits.load(Ordering::SeqCst), 3);
+
+        // 7. HTTP 429 triggers hard backoff (>= 120s) -> even force_refresh: true does not hit upstream!
+        *key_mode.lock().unwrap() = "429";
+        let rate_limited = server
+            .get_openrouter_key(GetOpenRouterKeyArgs {
+                force_refresh: Some(true),
+            })
+            .await
+            .expect("429 key");
+        assert!(rate_limited.configured);
+        assert!(rate_limited.stale);
+        assert!(rate_limited.last_error.is_some());
+        assert_eq!(
+            rate_limited
+                .key_status
+                .as_ref()
+                .unwrap()
+                .limit_remaining_usd,
+            Some(29.0),
+            "stale snapshot must be preserved on transient error"
+        );
+        assert_eq!(key_hits.load(Ordering::SeqCst), 4);
+
+        let blocked_force = server
+            .get_openrouter_key(GetOpenRouterKeyArgs {
+                force_refresh: Some(true),
+            })
+            .await
+            .expect("hard backoff blocks force_refresh");
+        assert!(blocked_force.configured);
+        assert!(blocked_force.stale);
+        assert!(blocked_force.last_error.is_some());
+        assert_eq!(
+            key_hits.load(Ordering::SeqCst),
+            4,
+            "hard backoff must suppress upstream hit even with force_refresh=true"
+        );
+
+        // 8. Clearing key clears openrouter-quota.db key status and omits openrouter_key_status from SettingsSnapshot.
+        let cleared = server
+            .save_settings_snapshot(
+                SaveSettingsArgs {
+                    providers: Some(ProvidersSettingsPatch {
+                        openrouter: Some(OpenRouterSettingsPatch {
+                            api_key: Some(ApiKeyPatch::Clear),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .expect("clear key");
+        assert!(cleared.openrouter_key_status.is_none());
+        assert!(store.load_key_status().expect("load cleared").is_none());
+    }
+
+    mock_handle.abort();
+}
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn openrouter_key_persisted_rate_limit_blocks_force_refresh_after_restart_in_final_60s() {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use crate::types::GetOpenRouterKeyArgs;
+    use axum::response::IntoResponse;
+    use companion_core::OpenRouterCredentials;
+    use companion_core::openrouter_quota::OpenRouterQuotaStore;
+
+    let tmp = TempDir::new().expect("tmp");
+    let cfg_path = tmp.path().join("config.json");
+    let usage_dir = tmp.path().join("usage");
+
+    let key_hits = Arc::new(AtomicUsize::new(0));
+    let key_hits_c = Arc::clone(&key_hits);
+    let router = Router::new().route(
+        "/api/v1/key",
+        get(move || {
+            let hits = Arc::clone(&key_hits_c);
+            async move {
+                hits.fetch_add(1, Ordering::SeqCst);
+                (StatusCode::OK, r#"{"data":{"usage":0.0}}"#).into_response()
+            }
+        }),
+    );
+    let (mock_port, mock_handle) = spawn_mock_http(router).await;
+    tokio::task::yield_now().await;
+
+    let mut cfg = config_with_port(free_closed_port().await);
+    cfg.usage_dir = Some(usage_dir.clone());
+    cfg.providers.openrouter.base_url = format!("http://127.0.0.1:{mock_port}/api/v1");
+    cfg.save_secure(&cfg_path).expect("save config");
+
+    let auth_store = FileAuthStore::for_config_path(&cfg_path).expect("auth store");
+    auth_store
+        .save_openrouter(&OpenRouterCredentials::parse("sk-or-v1-restart-429-key-7777").unwrap())
+        .expect("save openrouter creds");
+
+    let now_ms = u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+    )
+    .unwrap_or(u64::MAX);
+    let rate_limit_msg = "OpenRouter rate limit exceeded while checking API key status";
+    OpenRouterQuotaStore::new(&usage_dir)
+        .expect("quota store")
+        .record_poll_error(now_ms.saturating_add(30_000), rate_limit_msg)
+        .expect("seed 429 cooldown");
+
+    // Fresh CompanionUiServer simulates a restart (`openrouter_key_error_streak == 0`) with
+    // only 30s remaining in the persisted 429 backoff window (<= 60s min poll interval).
+    let fresh_server = isolated_ui_server(&tmp, cfg_path);
+    let result = fresh_server
+        .get_openrouter_key(GetOpenRouterKeyArgs {
+            force_refresh: Some(true),
+        })
+        .await
+        .expect("get_openrouter_key during persisted 429 backoff");
+
+    assert!(result.configured);
+    assert!(result.stale);
+    assert_eq!(result.last_error.as_deref(), Some(rate_limit_msg));
+    assert_eq!(
+        key_hits.load(Ordering::SeqCst),
+        0,
+        "persisted 429 rate-limit backoff must block force_refresh even after restart in final 60s"
+    );
+
+    mock_handle.abort();
 }

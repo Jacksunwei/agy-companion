@@ -21,13 +21,14 @@ use std::time::Duration;
 use companion_core::{
     ApiKey, AuthStore, CloudCodeUpstream, Config, CoreError, DEFAULT_CLOUDCODE_UPSTREAM_URL,
     DEFAULT_CODEX_BASE_URL, DEFAULT_CODEX_MODEL, DEFAULT_GEMINI_MODEL, DEFAULT_OLLAMA_BASE_URL,
-    DEFAULT_OLLAMA_MODEL, DEFAULT_TIMEOUT_SECS, FileAuthStore, FsError, MemoryAuthStore,
-    OllamaCredentials, UpstreamModelCatalog, UsageSink, WakeDetector,
-    default_enabled_gemini_models, is_placeholder_api_key,
+    DEFAULT_OLLAMA_MODEL, DEFAULT_OPENROUTER_BASE_URL, DEFAULT_TIMEOUT_SECS, FileAuthStore,
+    FsError, MemoryAuthStore, OllamaCredentials, OpenRouterCredentials, UpstreamModelCatalog,
+    UsageSink, WakeDetector, default_enabled_gemini_models, is_placeholder_api_key,
 };
 use companion_providers::{
     CodexAuth, CodexAuthManager, CodexAuthOptions, CodexProvider, CodexQuotaPublisher,
-    GeminiProvider, OllamaProvider, ProviderAdapter, ProviderError,
+    GeminiProvider, OllamaProvider, OpenRouterCatalogPriceObserver, OpenRouterProvider,
+    ProviderAdapter, ProviderError, UsageCostObserver,
 };
 use thiserror::Error;
 use tokio::net::TcpListener;
@@ -39,7 +40,8 @@ use hot_reload::HotReloadProvider;
 pub use cloudcode::{
     CloudCodeClient, CloudCodeError, MAX_CLOUDCODE_CATALOG_BYTES, is_cloudcode_path,
     merge_available_models, merge_available_models_all_providers,
-    merge_available_models_multi_provider, validate_cloudcode_path,
+    merge_available_models_multi_provider, merge_available_models_with_openrouter,
+    validate_cloudcode_path,
 };
 pub use companion_core::protocol::{HealthResponse, PROTOCOL_VERSION, StatsSnapshot};
 pub use routes::{DEFAULT_MAX_JSON_TEE_BYTES, MAX_PROXY_BODY_BYTES, build_router};
@@ -76,6 +78,8 @@ pub(crate) struct ActiveProvider {
     pub(crate) provider: Arc<dyn ProviderAdapter>,
     pub(crate) codex_provider: Option<Arc<dyn ProviderAdapter>>,
     pub(crate) ollama_provider: Option<Arc<dyn ProviderAdapter>>,
+    pub(crate) openrouter_provider: Option<Arc<dyn ProviderAdapter>>,
+    pub(crate) openrouter_client: Option<Arc<OpenRouterProvider>>,
     pub(crate) cloudcode: Arc<CloudCodeClient>,
     pub(crate) cloudcode_upstream: CloudCodeUpstream,
     pub(crate) cloudcode_timeout_secs: u64,
@@ -92,6 +96,10 @@ pub(crate) struct ActiveProvider {
     pub(crate) ollama_timeout_secs: u64,
     pub(crate) ollama_default_model: String,
     pub(crate) ollama_enabled_models: Vec<String>,
+    pub(crate) openrouter_authenticated: bool,
+    pub(crate) openrouter_base_url: String,
+    pub(crate) openrouter_timeout_secs: u64,
+    pub(crate) openrouter_enabled_models: Vec<String>,
 }
 
 enum ProviderSource {
@@ -107,6 +115,8 @@ pub struct ProxyStateOptions {
     pub role: Option<String>,
     pub upstream_catalog: Option<Arc<UpstreamModelCatalog>>,
     pub codex_quota_publisher: Option<CodexQuotaPublisher>,
+    pub openrouter_cost_observer: Option<Arc<dyn UsageCostObserver>>,
+    pub openrouter_price_observer: Option<Arc<dyn OpenRouterCatalogPriceObserver>>,
     pub wake_detector: Option<Arc<WakeDetector>>,
     #[cfg(debug_assertions)]
     pub health_version_override: Option<String>,
@@ -123,6 +133,14 @@ impl fmt::Debug for ProxyStateOptions {
             .field("env_fallback", &self.env_fallback)
             .field("role", &self.role)
             .field("has_upstream_catalog", &self.upstream_catalog.is_some())
+            .field(
+                "has_openrouter_cost_observer",
+                &self.openrouter_cost_observer.is_some(),
+            )
+            .field(
+                "has_openrouter_price_observer",
+                &self.openrouter_price_observer.is_some(),
+            )
             .field("has_wake_detector", &self.wake_detector.is_some());
         #[cfg(debug_assertions)]
         s.field("health_version_override", &self.health_version_override);
@@ -139,6 +157,8 @@ impl Default for ProxyStateOptions {
             role: None,
             upstream_catalog: None,
             codex_quota_publisher: None,
+            openrouter_cost_observer: None,
+            openrouter_price_observer: None,
             wake_detector: None,
             #[cfg(debug_assertions)]
             health_version_override: None,
@@ -197,6 +217,8 @@ impl ProxyState {
                     provider,
                     codex_provider: None,
                     ollama_provider: None,
+                    openrouter_provider: None,
+                    openrouter_client: None,
                     cloudcode,
                     cloudcode_upstream: CloudCodeUpstream::Auto,
                     cloudcode_timeout_secs: DEFAULT_TIMEOUT_SECS,
@@ -213,6 +235,10 @@ impl ProxyState {
                     ollama_timeout_secs: DEFAULT_TIMEOUT_SECS,
                     ollama_default_model: DEFAULT_OLLAMA_MODEL.to_string(),
                     ollama_enabled_models: Vec::new(),
+                    openrouter_authenticated: false,
+                    openrouter_base_url: DEFAULT_OPENROUTER_BASE_URL.to_string(),
+                    openrouter_timeout_secs: DEFAULT_TIMEOUT_SECS,
+                    openrouter_enabled_models: Vec::new(),
                 })),
                 stats: Arc::new(ProxyStats::new()),
                 usage_sink,
@@ -278,6 +304,7 @@ impl ProxyState {
         let initial_gemini_creds = auth_store.load_gemini()?;
         let initial_codex_creds = auth_store.load_codex()?;
         let initial_ollama_creds = auth_store.load_ollama()?;
+        let initial_openrouter_creds = auth_store.load_openrouter()?;
         let active = build_active_provider(
             &config,
             initial_gemini_creds.as_ref().map(|c| &c.api_key),
@@ -285,8 +312,12 @@ impl ProxyState {
             &codex_auth,
             initial_ollama_creds.as_ref(),
             true,
+            initial_openrouter_creds.as_ref(),
+            true,
             options.env_fallback,
             options.codex_quota_publisher.as_ref(),
+            options.openrouter_cost_observer.as_ref(),
+            options.openrouter_price_observer.as_ref(),
             &wake_detector,
             None,
         )?;
@@ -300,9 +331,12 @@ impl ProxyState {
                 initial_gemini_creds,
                 initial_codex_creds,
                 initial_ollama_creds,
+                initial_openrouter_creds,
                 active,
                 options.env_fallback,
                 options.codex_quota_publisher,
+                options.openrouter_cost_observer,
+                options.openrouter_price_observer,
                 Arc::clone(&wake_detector),
             )?)),
             None => ProviderSource::Static(Box::new(active)),
@@ -350,6 +384,11 @@ impl ProxyState {
         self.inner.wake_detector.epoch()
     }
 
+    /// Returns the currently active, hot-reloaded [`OpenRouterProvider`] when authenticated.
+    pub async fn openrouter_provider(&self) -> Option<Arc<OpenRouterProvider>> {
+        self.active_provider().await.openrouter_client
+    }
+
     pub(crate) fn role(&self) -> Option<&str> {
         self.inner.role.as_deref()
     }
@@ -390,8 +429,12 @@ pub(crate) fn build_active_provider(
     codex_auth: &Arc<dyn CodexAuth>,
     ollama_creds: Option<&OllamaCredentials>,
     ollama_auth_changed: bool,
+    openrouter_creds: Option<&OpenRouterCredentials>,
+    openrouter_auth_changed: bool,
     env_fallback: bool,
     codex_quota_publisher: Option<&CodexQuotaPublisher>,
+    openrouter_cost_observer: Option<&Arc<dyn UsageCostObserver>>,
+    openrouter_price_observer: Option<&Arc<dyn OpenRouterCatalogPriceObserver>>,
     wake_detector: &Arc<WakeDetector>,
     previous_active: Option<&ActiveProvider>,
 ) -> Result<ActiveProvider, ProxyError> {
@@ -443,6 +486,47 @@ pub(crate) fn build_active_provider(
             Arc::clone(wake_detector),
         )?)),
     };
+    let openrouter_authenticated = openrouter_creds.is_some_and(|creds| {
+        !is_placeholder_api_key(creds.api_key.expose()) && creds.validate().is_ok()
+    });
+    let (openrouter_client, openrouter_provider): (
+        Option<Arc<OpenRouterProvider>>,
+        Option<Arc<dyn ProviderAdapter>>,
+    ) = if !openrouter_authenticated {
+        (None, None)
+    } else {
+        match previous_active {
+            Some(prev)
+                if !openrouter_auth_changed
+                    && prev.openrouter_authenticated
+                    && prev.openrouter_base_url == config.providers.openrouter.base_url
+                    && prev.openrouter_timeout_secs == config.providers.openrouter.timeout_secs
+                    && let Some(ref existing) = prev.openrouter_client =>
+            {
+                let client = Arc::clone(existing);
+                let adapter: Arc<dyn ProviderAdapter> =
+                    Arc::clone(&client) as Arc<dyn ProviderAdapter>;
+                (Some(client), Some(adapter))
+            }
+            _ => {
+                let mut client = OpenRouterProvider::from_config_with_wake_detector(
+                    &config.providers.openrouter,
+                    openrouter_creds,
+                    Arc::clone(wake_detector),
+                )?;
+                if let Some(observer) = openrouter_cost_observer {
+                    client = client.with_usage_cost_observer(Arc::clone(observer));
+                }
+                if let Some(observer) = openrouter_price_observer {
+                    client = client.with_catalog_price_observer(Arc::clone(observer));
+                }
+                let client = Arc::new(client);
+                let adapter: Arc<dyn ProviderAdapter> =
+                    Arc::clone(&client) as Arc<dyn ProviderAdapter>;
+                (Some(client), Some(adapter))
+            }
+        }
+    };
     let cloudcode = match previous_active {
         Some(prev)
             if prev.cloudcode_upstream == config.cloudcode.upstream
@@ -461,6 +545,8 @@ pub(crate) fn build_active_provider(
         provider: Arc::new(provider),
         codex_provider: Some(codex_provider),
         ollama_provider,
+        openrouter_provider,
+        openrouter_client,
         cloudcode,
         cloudcode_upstream: config.cloudcode.upstream.clone(),
         cloudcode_timeout_secs: config.providers.gemini.timeout_secs,
@@ -477,6 +563,10 @@ pub(crate) fn build_active_provider(
         ollama_timeout_secs: config.providers.ollama.timeout_secs,
         ollama_default_model: config.providers.ollama.default_model.clone(),
         ollama_enabled_models: config.providers.ollama.enabled_models.clone(),
+        openrouter_authenticated,
+        openrouter_base_url: config.providers.openrouter.base_url.clone(),
+        openrouter_timeout_secs: config.providers.openrouter.timeout_secs,
+        openrouter_enabled_models: config.providers.openrouter.enabled_models.clone(),
     })
 }
 

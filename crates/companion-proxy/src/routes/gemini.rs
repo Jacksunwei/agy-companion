@@ -48,7 +48,8 @@ pub(super) async fn proxy_gemini_handler(
     let model = extract_model_name(path_and_query);
     let max_model_len = companion_core::MAX_GEMINI_MODEL_LEN
         .max(companion_core::MAX_CODEX_MODEL_LEN)
-        .max(companion_core::MAX_OLLAMA_MODEL_LEN);
+        .max(companion_core::MAX_OLLAMA_MODEL_LEN)
+        .max(companion_core::MAX_OPENROUTER_SLUG_LEN);
     if model == "unknown"
         || model.len() > max_model_len
         || model == "."
@@ -58,13 +59,15 @@ pub(super) async fn proxy_gemini_handler(
     {
         return json_error_response(StatusCode::BAD_REQUEST, "invalid request path");
     }
-    let is_gemini = companion_core::is_supported_gemini_model(&model);
-    let is_ollama = !is_gemini && companion_core::is_ollama_model(&model);
-    let is_codex = !is_gemini && !is_ollama && companion_core::is_codex_model(&model);
-    if !is_gemini && !is_ollama && !is_codex {
+    let is_openrouter = companion_core::is_openrouter_proxy_slug(&model);
+    let is_gemini = !is_openrouter && companion_core::is_supported_gemini_model(&model);
+    let is_ollama = !is_openrouter && !is_gemini && companion_core::is_ollama_model(&model);
+    let is_codex =
+        !is_openrouter && !is_gemini && !is_ollama && companion_core::is_codex_model(&model);
+    if !is_openrouter && !is_gemini && !is_ollama && !is_codex {
         return json_error_response(
             StatusCode::BAD_REQUEST,
-            "unsupported model: only Gemini 3.8+ and Gemini 4+, supported OpenAI Codex, or supported Ollama models are supported (unset GOOGLE_GEMINI_BASE_URL to reach Gemini API directly)",
+            "unsupported model: only Gemini 3.8+ and Gemini 4+, supported OpenAI Codex, Ollama, or OpenRouter models are supported (unset GOOGLE_GEMINI_BASE_URL to reach Gemini API directly)",
         );
     }
 
@@ -83,7 +86,15 @@ pub(super) async fn proxy_gemini_handler(
         None
     };
 
-    let (target_provider, origin) = if is_gemini {
+    let (target_provider, origin) = if is_openrouter {
+        let Some(openrouter) = active.openrouter_provider.as_ref() else {
+            return json_error_response(
+                StatusCode::UNAUTHORIZED,
+                "OpenRouter API key is not configured — add it in Antigravity Companion settings",
+            );
+        };
+        (Arc::clone(openrouter), UsageOrigin::OpenRouterProxy)
+    } else if is_gemini {
         (Arc::clone(&active.provider), UsageOrigin::GeminiProxy)
     } else if is_ollama {
         let Some(ollama) = active.ollama_provider.as_ref() else {
@@ -246,7 +257,13 @@ pub(super) async fn proxy_gemini_handler(
             upstream.content_type.as_deref(),
             path_and_query,
         ));
-        let model = companion_core::canonicalize_model_id(&model);
+        let model = if is_openrouter {
+            companion_core::parse_openrouter_proxy_slug(&model)
+                .map(|(canonical, _)| canonical)
+                .unwrap_or_else(|| companion_core::canonicalize_model_id(&model))
+        } else {
+            companion_core::canonicalize_model_id(&model)
+        };
         Body::from_stream(UsageTeeStream {
             inner: upstream.stream,
             collector,

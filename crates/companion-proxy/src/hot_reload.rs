@@ -6,10 +6,13 @@ use companion_core::fs_safe::{inspect_file_stamp, read_verified_bytes_for_stamp}
 use companion_core::{
     AuthStore, CODEX_AUTH_FILENAME, CodexCredentials, Config, CoreError, FileStamp, FsError,
     GEMINI_AUTH_FILENAME, GeminiCredentials, MAX_AUTH_FILE_BYTES, MAX_CONFIG_FILE_BYTES,
-    OLLAMA_AUTH_FILENAME, OllamaCredentials, RejectedReason, WakeDetector, inspect_auth_file_stamp,
-    read_verified_auth_bytes_for_stamp, validate_path,
+    OLLAMA_AUTH_FILENAME, OPENROUTER_AUTH_FILENAME, OllamaCredentials, OpenRouterCredentials,
+    RejectedReason, WakeDetector, inspect_auth_file_stamp, read_verified_auth_bytes_for_stamp,
+    validate_path,
 };
-use companion_providers::{CodexAuth, CodexQuotaPublisher};
+use companion_providers::{
+    CodexAuth, CodexQuotaPublisher, OpenRouterCatalogPriceObserver, UsageCostObserver,
+};
 
 use crate::{ActiveProvider, ProxyError, build_active_provider};
 
@@ -232,6 +235,7 @@ struct HotReloadInner {
     auth_state: Option<WatchedFileState<Option<GeminiCredentials>>>,
     codex_auth_state: Option<WatchedFileState<Option<CodexCredentials>>>,
     ollama_auth_state: Option<WatchedFileState<Option<OllamaCredentials>>>,
+    openrouter_auth_state: Option<WatchedFileState<Option<OpenRouterCredentials>>>,
 }
 
 pub(crate) struct HotReloadProvider {
@@ -241,6 +245,8 @@ pub(crate) struct HotReloadProvider {
     auth_dir: Option<PathBuf>,
     env_fallback: bool,
     codex_quota_publisher: Option<CodexQuotaPublisher>,
+    openrouter_cost_observer: Option<Arc<dyn UsageCostObserver>>,
+    openrouter_price_observer: Option<Arc<dyn OpenRouterCatalogPriceObserver>>,
     wake_detector: Arc<WakeDetector>,
     inner: RwLock<HotReloadInner>,
     reload_lock: tokio::sync::Mutex<()>,
@@ -252,6 +258,7 @@ struct ReloadBaseline {
     auth: Option<WatchedFileBaseline<Option<GeminiCredentials>>>,
     codex_auth: Option<WatchedFileBaseline<Option<CodexCredentials>>>,
     ollama_auth: Option<WatchedFileBaseline<Option<OllamaCredentials>>>,
+    openrouter_auth: Option<WatchedFileBaseline<Option<OpenRouterCredentials>>>,
 }
 
 struct CombinedReloadOutcome {
@@ -259,6 +266,7 @@ struct CombinedReloadOutcome {
     auth_outcome: Option<FileEvalOutcome<Option<GeminiCredentials>>>,
     codex_auth_outcome: Option<FileEvalOutcome<Option<CodexCredentials>>>,
     ollama_auth_outcome: Option<FileEvalOutcome<Option<OllamaCredentials>>>,
+    openrouter_auth_outcome: Option<FileEvalOutcome<Option<OpenRouterCredentials>>>,
     new_active: Option<ActiveProvider>,
 }
 
@@ -272,9 +280,12 @@ impl HotReloadProvider {
         initial_gemini_creds: Option<GeminiCredentials>,
         initial_codex_creds: Option<CodexCredentials>,
         initial_ollama_creds: Option<OllamaCredentials>,
+        initial_openrouter_creds: Option<OpenRouterCredentials>,
         active: ActiveProvider,
         env_fallback: bool,
         codex_quota_publisher: Option<CodexQuotaPublisher>,
+        openrouter_cost_observer: Option<Arc<dyn UsageCostObserver>>,
+        openrouter_price_observer: Option<Arc<dyn OpenRouterCatalogPriceObserver>>,
         wake_detector: Arc<WakeDetector>,
     ) -> Result<Self, ProxyError> {
         validate_path(&config_path)?;
@@ -293,75 +304,107 @@ impl HotReloadProvider {
                 .flatten();
 
         let auth_dir = auth_store.auth_dir().map(Path::to_path_buf);
-        let (auth_state, codex_auth_state, ollama_auth_state) = if let Some(ref dir) = auth_dir {
-            validate_path(dir)?;
-            let auth_stamp = inspect_auth_file_stamp(dir, GEMINI_AUTH_FILENAME);
-            if let FileStamp::Rejected(reason) = auth_stamp {
-                let auth_path = dir.join(GEMINI_AUTH_FILENAME);
-                return Err(match reason {
-                    RejectedReason::Symlink => FsError::SymlinkRejected { path: auth_path }.into(),
-                    RejectedReason::NotRegularFile => {
-                        FsError::NotRegularFile { path: auth_path }.into()
-                    }
-                });
-            }
-            let auth_raw_bytes =
-                read_verified_auth_bytes_for_stamp(dir, GEMINI_AUTH_FILENAME, &auth_stamp)
-                    .ok()
-                    .flatten();
+        let (auth_state, codex_auth_state, ollama_auth_state, openrouter_auth_state) =
+            if let Some(ref dir) = auth_dir {
+                validate_path(dir)?;
+                let auth_stamp = inspect_auth_file_stamp(dir, GEMINI_AUTH_FILENAME);
+                if let FileStamp::Rejected(reason) = auth_stamp {
+                    let auth_path = dir.join(GEMINI_AUTH_FILENAME);
+                    return Err(match reason {
+                        RejectedReason::Symlink => {
+                            FsError::SymlinkRejected { path: auth_path }.into()
+                        }
+                        RejectedReason::NotRegularFile => {
+                            FsError::NotRegularFile { path: auth_path }.into()
+                        }
+                    });
+                }
+                let auth_raw_bytes =
+                    read_verified_auth_bytes_for_stamp(dir, GEMINI_AUTH_FILENAME, &auth_stamp)
+                        .ok()
+                        .flatten();
 
-            let codex_stamp = inspect_auth_file_stamp(dir, CODEX_AUTH_FILENAME);
-            if let FileStamp::Rejected(reason) = codex_stamp {
-                let codex_path = dir.join(CODEX_AUTH_FILENAME);
-                return Err(match reason {
-                    RejectedReason::Symlink => FsError::SymlinkRejected { path: codex_path }.into(),
-                    RejectedReason::NotRegularFile => {
-                        FsError::NotRegularFile { path: codex_path }.into()
-                    }
-                });
-            }
-            let codex_raw_bytes =
-                read_verified_auth_bytes_for_stamp(dir, CODEX_AUTH_FILENAME, &codex_stamp)
-                    .ok()
-                    .flatten();
+                let codex_stamp = inspect_auth_file_stamp(dir, CODEX_AUTH_FILENAME);
+                if let FileStamp::Rejected(reason) = codex_stamp {
+                    let codex_path = dir.join(CODEX_AUTH_FILENAME);
+                    return Err(match reason {
+                        RejectedReason::Symlink => {
+                            FsError::SymlinkRejected { path: codex_path }.into()
+                        }
+                        RejectedReason::NotRegularFile => {
+                            FsError::NotRegularFile { path: codex_path }.into()
+                        }
+                    });
+                }
+                let codex_raw_bytes =
+                    read_verified_auth_bytes_for_stamp(dir, CODEX_AUTH_FILENAME, &codex_stamp)
+                        .ok()
+                        .flatten();
 
-            let ollama_stamp = inspect_auth_file_stamp(dir, OLLAMA_AUTH_FILENAME);
-            if let FileStamp::Rejected(reason) = ollama_stamp {
-                let ollama_path = dir.join(OLLAMA_AUTH_FILENAME);
-                return Err(match reason {
-                    RejectedReason::Symlink => {
-                        FsError::SymlinkRejected { path: ollama_path }.into()
-                    }
-                    RejectedReason::NotRegularFile => {
-                        FsError::NotRegularFile { path: ollama_path }.into()
-                    }
-                });
-            }
-            let ollama_raw_bytes =
-                read_verified_auth_bytes_for_stamp(dir, OLLAMA_AUTH_FILENAME, &ollama_stamp)
-                    .ok()
-                    .flatten();
+                let ollama_stamp = inspect_auth_file_stamp(dir, OLLAMA_AUTH_FILENAME);
+                if let FileStamp::Rejected(reason) = ollama_stamp {
+                    let ollama_path = dir.join(OLLAMA_AUTH_FILENAME);
+                    return Err(match reason {
+                        RejectedReason::Symlink => {
+                            FsError::SymlinkRejected { path: ollama_path }.into()
+                        }
+                        RejectedReason::NotRegularFile => {
+                            FsError::NotRegularFile { path: ollama_path }.into()
+                        }
+                    });
+                }
+                let ollama_raw_bytes =
+                    read_verified_auth_bytes_for_stamp(dir, OLLAMA_AUTH_FILENAME, &ollama_stamp)
+                        .ok()
+                        .flatten();
 
-            (
-                Some(WatchedFileState::new(
-                    initial_gemini_creds,
-                    auth_stamp,
-                    auth_raw_bytes,
-                )),
-                Some(WatchedFileState::new(
-                    initial_codex_creds,
-                    codex_stamp,
-                    codex_raw_bytes,
-                )),
-                Some(WatchedFileState::new(
-                    initial_ollama_creds,
-                    ollama_stamp,
-                    ollama_raw_bytes,
-                )),
-            )
-        } else {
-            (None, None, None)
-        };
+                let openrouter_stamp = inspect_auth_file_stamp(dir, OPENROUTER_AUTH_FILENAME);
+                if let FileStamp::Rejected(reason) = openrouter_stamp {
+                    let openrouter_path = dir.join(OPENROUTER_AUTH_FILENAME);
+                    return Err(match reason {
+                        RejectedReason::Symlink => FsError::SymlinkRejected {
+                            path: openrouter_path,
+                        }
+                        .into(),
+                        RejectedReason::NotRegularFile => FsError::NotRegularFile {
+                            path: openrouter_path,
+                        }
+                        .into(),
+                    });
+                }
+                let openrouter_raw_bytes = read_verified_auth_bytes_for_stamp(
+                    dir,
+                    OPENROUTER_AUTH_FILENAME,
+                    &openrouter_stamp,
+                )
+                .ok()
+                .flatten();
+
+                (
+                    Some(WatchedFileState::new(
+                        initial_gemini_creds,
+                        auth_stamp,
+                        auth_raw_bytes,
+                    )),
+                    Some(WatchedFileState::new(
+                        initial_codex_creds,
+                        codex_stamp,
+                        codex_raw_bytes,
+                    )),
+                    Some(WatchedFileState::new(
+                        initial_ollama_creds,
+                        ollama_stamp,
+                        ollama_raw_bytes,
+                    )),
+                    Some(WatchedFileState::new(
+                        initial_openrouter_creds,
+                        openrouter_stamp,
+                        openrouter_raw_bytes,
+                    )),
+                )
+            } else {
+                (None, None, None, None)
+            };
 
         Ok(Self {
             config_path,
@@ -370,6 +413,8 @@ impl HotReloadProvider {
             auth_dir,
             env_fallback,
             codex_quota_publisher,
+            openrouter_cost_observer,
+            openrouter_price_observer,
             wake_detector,
             inner: RwLock::new(HotReloadInner {
                 active,
@@ -377,18 +422,19 @@ impl HotReloadProvider {
                 auth_state,
                 codex_auth_state,
                 ollama_auth_state,
+                openrouter_auth_state,
             }),
             reload_lock: tokio::sync::Mutex::new(()),
         })
     }
 
     pub(crate) async fn active_provider(&self) -> ActiveProvider {
-        // Immediate off-thread stat of config.json + sibling auth/{gemini,codex,ollama}.json in
-        // one blocking call so config or credential changes are observed instantaneously without
+        // Immediate off-thread stat of config.json + sibling auth/{gemini,codex,ollama,openrouter}.json
+        // in one blocking call so config or credential changes are observed instantaneously without
         // holding locks.
         let stat_config_path = self.config_path.clone();
         let stat_auth_dir = self.auth_dir.clone();
-        let (cfg_stamp, auth_stamp, codex_stamp, ollama_stamp) =
+        let (cfg_stamp, auth_stamp, codex_stamp, ollama_stamp, openrouter_stamp) =
             match tokio::task::spawn_blocking(move || {
                 let cfg = inspect_file_stamp(&stat_config_path);
                 let auth = stat_auth_dir
@@ -400,7 +446,10 @@ impl HotReloadProvider {
                 let ollama = stat_auth_dir
                     .as_deref()
                     .map(|dir| inspect_auth_file_stamp(dir, OLLAMA_AUTH_FILENAME));
-                (cfg, auth, codex, ollama)
+                let openrouter = stat_auth_dir
+                    .as_deref()
+                    .map(|dir| inspect_auth_file_stamp(dir, OPENROUTER_AUTH_FILENAME));
+                (cfg, auth, codex, ollama, openrouter)
             })
             .await
             {
@@ -414,7 +463,7 @@ impl HotReloadProvider {
                 }
             };
 
-        let (cfg_dec, auth_dec, codex_dec, ollama_dec) = {
+        let (cfg_dec, auth_dec, codex_dec, ollama_dec, openrouter_dec) = {
             let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
             let cfg_dec = guard.config_state.fast_check(&cfg_stamp);
             let auth_dec = match (&guard.auth_state, &auth_stamp) {
@@ -429,20 +478,26 @@ impl HotReloadProvider {
                 (Some(st), Some(stamp)) => st.fast_check(stamp),
                 _ => FileFastDecision::Cached,
             };
+            let openrouter_dec = match (&guard.openrouter_auth_state, &openrouter_stamp) {
+                (Some(st), Some(stamp)) => st.fast_check(stamp),
+                _ => FileFastDecision::Cached,
+            };
             if cfg_dec == FileFastDecision::Cached
                 && auth_dec == FileFastDecision::Cached
                 && codex_dec == FileFastDecision::Cached
                 && ollama_dec == FileFastDecision::Cached
+                && openrouter_dec == FileFastDecision::Cached
             {
                 return guard.active.clone();
             }
-            (cfg_dec, auth_dec, codex_dec, ollama_dec)
+            (cfg_dec, auth_dec, codex_dec, ollama_dec, openrouter_dec)
         };
 
         if cfg_dec != FileFastDecision::NeedsReload
             && auth_dec != FileFastDecision::NeedsReload
             && codex_dec != FileFastDecision::NeedsReload
             && ollama_dec != FileFastDecision::NeedsReload
+            && openrouter_dec != FileFastDecision::NeedsReload
         {
             let verify_cfg = matches!(cfg_dec, FileFastDecision::VerifySameStampBytes { .. })
                 .then(|| (self.config_path.clone(), cfg_stamp.clone()));
@@ -455,6 +510,12 @@ impl HotReloadProvider {
             let verify_ollama = matches!(ollama_dec, FileFastDecision::VerifySameStampBytes { .. })
                 .then(|| self.auth_dir.clone().zip(ollama_stamp.clone()))
                 .flatten();
+            let verify_openrouter = matches!(
+                openrouter_dec,
+                FileFastDecision::VerifySameStampBytes { .. }
+            )
+            .then(|| self.auth_dir.clone().zip(openrouter_stamp.clone()))
+            .flatten();
 
             let verify_res = tokio::task::spawn_blocking(move || {
                 let cfg_bytes = verify_cfg.map(|(path, stamp)| {
@@ -469,12 +530,27 @@ impl HotReloadProvider {
                 let ollama_bytes = verify_ollama.map(|(dir, stamp)| {
                     read_verified_auth_bytes_for_stamp(&dir, OLLAMA_AUTH_FILENAME, &stamp)
                 });
-                (cfg_bytes, auth_bytes, codex_bytes, ollama_bytes)
+                let openrouter_bytes = verify_openrouter.map(|(dir, stamp)| {
+                    read_verified_auth_bytes_for_stamp(&dir, OPENROUTER_AUTH_FILENAME, &stamp)
+                });
+                (
+                    cfg_bytes,
+                    auth_bytes,
+                    codex_bytes,
+                    ollama_bytes,
+                    openrouter_bytes,
+                )
             })
             .await;
 
             match verify_res {
-                Ok((cfg_bytes_opt, auth_bytes_opt, codex_bytes_opt, ollama_bytes_opt)) => {
+                Ok((
+                    cfg_bytes_opt,
+                    auth_bytes_opt,
+                    codex_bytes_opt,
+                    ollama_bytes_opt,
+                    openrouter_bytes_opt,
+                )) => {
                     let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
                     let cfg_ok = match (cfg_dec, cfg_bytes_opt) {
                         (FileFastDecision::Cached, _) => true,
@@ -528,7 +604,22 @@ impl HotReloadProvider {
                         ) => st.matches_cached_bytes(stamp, &bytes, match_failed_bytes),
                         _ => false,
                     };
-                    if cfg_ok && auth_ok && codex_ok && ollama_ok {
+                    let openrouter_ok = match (
+                        openrouter_dec,
+                        openrouter_bytes_opt,
+                        &guard.openrouter_auth_state,
+                        &openrouter_stamp,
+                    ) {
+                        (FileFastDecision::Cached, _, _, _) => true,
+                        (
+                            FileFastDecision::VerifySameStampBytes { match_failed_bytes },
+                            Some(Ok(Some(bytes))),
+                            Some(st),
+                            Some(stamp),
+                        ) => st.matches_cached_bytes(stamp, &bytes, match_failed_bytes),
+                        _ => false,
+                    };
+                    if cfg_ok && auth_ok && codex_ok && ollama_ok && openrouter_ok {
                         return guard.active.clone();
                     }
                 }
@@ -550,6 +641,8 @@ impl HotReloadProvider {
         let reload_codex_auth = Arc::clone(&self.codex_auth);
         let env_fallback = self.env_fallback;
         let codex_quota_publisher = self.codex_quota_publisher.clone();
+        let openrouter_cost_observer = self.openrouter_cost_observer.clone();
+        let openrouter_price_observer = self.openrouter_price_observer.clone();
         let reload_wake_detector = Arc::clone(&self.wake_detector);
         let outcome = match tokio::task::spawn_blocking(move || {
             evaluate_reload(
@@ -559,6 +652,8 @@ impl HotReloadProvider {
                 reload_codex_auth,
                 env_fallback,
                 codex_quota_publisher.as_ref(),
+                openrouter_cost_observer.as_ref(),
+                openrouter_price_observer.as_ref(),
                 &reload_wake_detector,
                 baseline,
             )
@@ -600,6 +695,10 @@ impl HotReloadProvider {
                 .ollama_auth_state
                 .as_ref()
                 .map(WatchedFileState::snapshot_baseline),
+            openrouter_auth: guard
+                .openrouter_auth_state
+                .as_ref()
+                .map(WatchedFileState::snapshot_baseline),
         }
     }
 
@@ -620,6 +719,12 @@ impl HotReloadProvider {
             (&mut guard.ollama_auth_state, outcome.ollama_auth_outcome)
         {
             ollama_state.apply_outcome(ollama_outcome);
+        }
+        if let (Some(openrouter_state), Some(openrouter_outcome)) = (
+            &mut guard.openrouter_auth_state,
+            outcome.openrouter_auth_outcome,
+        ) {
+            openrouter_state.apply_outcome(openrouter_outcome);
         }
         if let Some(new_active) = outcome.new_active {
             guard.active = new_active;
@@ -793,6 +898,8 @@ fn evaluate_reload(
     codex_auth: Arc<dyn CodexAuth>,
     env_fallback: bool,
     codex_quota_publisher: Option<&CodexQuotaPublisher>,
+    openrouter_cost_observer: Option<&Arc<dyn UsageCostObserver>>,
+    openrouter_price_observer: Option<&Arc<dyn OpenRouterCatalogPriceObserver>>,
     wake_detector: &Arc<WakeDetector>,
     baseline: ReloadBaseline,
 ) -> CombinedReloadOutcome {
@@ -858,6 +965,24 @@ fn evaluate_reload(
         _ => None,
     };
 
+    let mut openrouter_auth_outcome = match (auth_dir.as_deref(), baseline.openrouter_auth.as_ref())
+    {
+        (Some(dir), Some(openrouter_baseline)) => {
+            let openrouter_path = dir.join(OPENROUTER_AUTH_FILENAME);
+            let openrouter_stamp = inspect_auth_file_stamp(dir, OPENROUTER_AUTH_FILENAME);
+            Some(evaluate_file(
+                "auth/openrouter.json",
+                MAX_AUTH_FILE_BYTES,
+                openrouter_baseline,
+                openrouter_stamp,
+                |stamp| read_verified_auth_bytes_for_stamp(dir, OPENROUTER_AUTH_FILENAME, stamp),
+                || None,
+                |bytes| OpenRouterCredentials::from_json_bytes(bytes, &openrouter_path),
+            ))
+        }
+        _ => None,
+    };
+
     let cfg_changed = config_outcome.changed_value();
     let auth_changed = auth_outcome
         .as_ref()
@@ -868,8 +993,16 @@ fn evaluate_reload(
     let ollama_changed = ollama_auth_outcome
         .as_ref()
         .is_some_and(FileEvalOutcome::changed_value);
+    let openrouter_changed = openrouter_auth_outcome
+        .as_ref()
+        .is_some_and(FileEvalOutcome::changed_value);
 
-    let new_active = if cfg_changed || auth_changed || codex_changed || ollama_changed {
+    let new_active = if cfg_changed
+        || auth_changed
+        || codex_changed
+        || ollama_changed
+        || openrouter_changed
+    {
         let effective_config = config_outcome.effective_value(&baseline.config.value);
         let fallback_memory_creds;
         let effective_creds: &Option<GeminiCredentials> =
@@ -904,6 +1037,19 @@ fn evaluate_reload(
                     &fallback_memory_ollama
                 }
             };
+        let fallback_memory_openrouter;
+        let effective_openrouter_creds: &Option<OpenRouterCredentials> = match (
+            openrouter_auth_outcome.as_ref(),
+            baseline.openrouter_auth.as_ref(),
+        ) {
+            (Some(outcome), Some(openrouter_baseline)) => {
+                outcome.effective_value(&openrouter_baseline.value)
+            }
+            _ => {
+                fallback_memory_openrouter = auth_store.load_openrouter().ok().flatten();
+                &fallback_memory_openrouter
+            }
+        };
 
         match build_active_provider(
             effective_config,
@@ -912,8 +1058,12 @@ fn evaluate_reload(
             &codex_auth,
             effective_ollama_creds.as_ref(),
             ollama_changed || baseline.ollama_auth.is_none(),
+            effective_openrouter_creds.as_ref(),
+            openrouter_changed || baseline.openrouter_auth.is_none(),
             env_fallback,
             codex_quota_publisher,
+            openrouter_cost_observer,
+            openrouter_price_observer,
             wake_detector,
             Some(&baseline.active),
         ) {
@@ -937,6 +1087,10 @@ fn evaluate_reload(
                     ollama_auth_outcome =
                         ollama_auth_outcome.map(FileEvalOutcome::into_failed_after_rebuild_error);
                 }
+                if openrouter_changed {
+                    openrouter_auth_outcome = openrouter_auth_outcome
+                        .map(FileEvalOutcome::into_failed_after_rebuild_error);
+                }
                 None
             }
         }
@@ -949,6 +1103,7 @@ fn evaluate_reload(
         auth_outcome,
         codex_auth_outcome,
         ollama_auth_outcome,
+        openrouter_auth_outcome,
         new_active,
     }
 }

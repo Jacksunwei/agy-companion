@@ -4,8 +4,11 @@ use axum::Json;
 use axum::extract::{Query, State};
 use axum::response::{IntoResponse, Response};
 use companion_core::{
-    FALLBACK_OLLAMA_CONTEXT_WINDOW, FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS, HealthResponse,
-    OllamaThinkingSupport, find_curated_ollama_model, is_ollama_model,
+    FALLBACK_OLLAMA_CONTEXT_WINDOW, FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS,
+    FALLBACK_OPENROUTER_CONTEXT_WINDOW, FALLBACK_OPENROUTER_MAX_OUTPUT_TOKENS, HealthResponse,
+    OllamaThinkingSupport, find_curated_ollama_model, find_curated_openrouter_model,
+    is_ollama_model, openrouter_display_name, openrouter_to_proxy_slug,
+    validate_openrouter_model_id,
 };
 use companion_providers::{GeminiModelInfo, curated_gemini_models, filter_and_order_models};
 use http::{HeaderMap, StatusCode};
@@ -114,6 +117,43 @@ pub(super) async fn list_models_handler(
                     description: None,
                     input_token_limit: Some(FALLBACK_OLLAMA_CONTEXT_WINDOW),
                     output_token_limit: Some(FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS),
+                    supported_generation_methods: vec!["generateContent".to_string()],
+                    thinking: Some(false),
+                }
+            };
+            catalog.models.push(info);
+        }
+    }
+
+    if active.openrouter_authenticated && !active.openrouter_enabled_models.is_empty() {
+        let mut seen: HashSet<String> = catalog.models.iter().map(|m| m.name.clone()).collect();
+        for raw_id in &active.openrouter_enabled_models {
+            let trimmed = raw_id.trim();
+            if validate_openrouter_model_id(trimmed).is_err() {
+                continue;
+            }
+            let slug = openrouter_to_proxy_slug(trimmed, None);
+            let name = format!("models/{slug}");
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let info = if let Some(curated) = find_curated_openrouter_model(trimmed) {
+                GeminiModelInfo {
+                    name,
+                    display_name: Some(curated.display_name.to_string()),
+                    description: None,
+                    input_token_limit: Some(curated.context_window),
+                    output_token_limit: Some(curated.max_output_tokens),
+                    supported_generation_methods: vec!["generateContent".to_string()],
+                    thinking: Some(curated.default_reasoning),
+                }
+            } else {
+                GeminiModelInfo {
+                    name,
+                    display_name: Some(openrouter_display_name(trimmed)),
+                    description: None,
+                    input_token_limit: Some(FALLBACK_OPENROUTER_CONTEXT_WINDOW),
+                    output_token_limit: Some(FALLBACK_OPENROUTER_MAX_OUTPUT_TOKENS),
                     supported_generation_methods: vec!["generateContent".to_string()],
                     thinking: Some(false),
                 }

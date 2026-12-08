@@ -11,6 +11,7 @@ Unified `agy-companion` binary wiring together the loopback proxy, Sidecar Web U
 | `src/cli.rs` | `clap` CLI subcommands, arguments, and flag definitions |
 | `src/serve.rs` | `run_serve` orchestration, `--adopt-running`, `--replace-stale`, `--watch-pid`, and startup locks |
 | `src/serve/codex_quota.rs` | Async `CodexQuotaStore` background writer draining rate-limit observations on shutdown |
+| `src/serve/openrouter_quota.rs` | Lazy `OpenRouterQuotaStore` background writer draining call costs and catalog prices on shutdown |
 | `src/plugin_upgrade.rs` | S6-validated plugin directory resolution, `plugin.json` reader, and cached `--version` probing |
 | `src/ls_collector/mod.rs` | Public `LsCollectorHandle`, `LsCollectorConfig`, `PerPortCollectorLock`, `spawn_ls_collector*`, and re-exports |
 | `src/ls_collector/catalog.rs` | `ModelCatalog` alias resolution, 3-tier `resolve_attribution`, and generator-metadata model lookup |
@@ -19,7 +20,7 @@ Unified `agy-companion` binary wiring together the loopback proxy, Sidecar Web U
 | `src/ls_collector/hydrate.rs` | Catalog refresh, discovery error handling, generator-metadata tail-seeking, and Monitor cascade hydration |
 | `src/ls_collector/worker.rs` | Background summary stream/poll loop, dirty cascade ingestion, and async project backfill/root repair tasks |
 | `src/ls_collector/tests.rs` | Unit tests for LS catalog attribution, step folding, state transitions, hydration, and background ingestion |
-| `src/sidecar_ui/mod.rs` | Token-gated Sidecar Web UI Axum server (`GET /`, `POST /_api/*`) with LS/Ollama/update/session-usage overlays |
+| `src/sidecar_ui/mod.rs` | Token-gated Sidecar Web UI Axum server (`GET /`, `POST /_api/*`) with OpenRouter, LS, Ollama, and update handlers |
 | `src/sidecar_ui/tests.rs` | Unit tests for Sidecar Web UI auth/CSP, LS/subscription/Ollama/session overlays, Codex OAuth, and update lifecycle |
 | `src/update_manager/mod.rs` | `UpdateManager`, `UpdateManagerOptions`, status snapshots, disk-state reload/commit, and public re-exports |
 | `src/update_manager/fetcher.rs` | `VersionFetcher`/`HttpVersionFetcher`, S3 host allow-list, bounded HTTP fetches, and npm/PyPI/GitHub parsers |
@@ -29,9 +30,9 @@ Unified `agy-companion` binary wiring together the loopback proxy, Sidecar Web U
 | `src/update_manager/tests.rs` | Unit tests for version fetchers, runner resolution, scheduler timing, multi-window locking, and detached upgrades |
 | `src/daemon.rs` | Detached daemon spawning with env scrubbing, `wait_for_daemon_healthy`, `proxy.<port>.lock`, and `proxy.pid` |
 | `src/process.rs` | Zero-unsafe 4-layer PID verification, OS process inspection, graceful `SIGTERM`, and Antigravity ancestor walk |
-| `src/doctor/mod.rs` | Local diagnostics for config, `auth/*.json`, `/health`, 3-provider auth, and offline `update-state.json` |
+| `src/doctor/mod.rs` | Local diagnostics for config, `auth/*.json`, `/health`, 4-provider auth, and offline `update-state.json` |
 | `src/doctor/tests.rs` | Unit tests for `doctor` permissions, symlink/size guards, key redaction, multi-provider auth, and health probes |
-| `src/models.rs` | `customModelsConfig` generator for Antigravity Gateway Mode (Gemini plus enabled Ollama models) |
+| `src/models.rs` | `customModelsConfig` generator for Antigravity Gateway Mode (Gemini plus enabled Ollama/OpenRouter models) |
 | `src/launch.rs` | `agy-companion launch` Hybrid Mode launcher with MCP env restoration |
 | `src/reopen/mod.rs` | Windows "Reopen with Companion" (`ReopenManager`, `reopen.lock`, ancestor walk, `launch --after-exit`) |
 | `src/reopen/windows.rs` | WMI `Win32_Process.Create`/`Terminate` and `CreationDate` token queries via hidden `powershell.exe` |

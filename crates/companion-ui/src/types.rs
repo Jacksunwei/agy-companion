@@ -5,19 +5,23 @@ use std::time::Duration;
 
 use companion_core::config::{
     CloudCodeConfigPatch, CodexConfigPatch, ConfigPatch, GeminiConfigPatch, OllamaConfigPatch,
-    ProvidersConfigPatch, ProxyConfigPatch,
+    OpenRouterConfigPatch, ProvidersConfigPatch, ProxyConfigPatch,
 };
 use companion_core::integration::{IntegrationOptions, IntegrationStatus};
 use companion_core::{
     AuthStore, CLOUDCODE_DAILY_UPSTREAM_URL, CLOUDCODE_PROD_UPSTREAM_URL, CloudCodeStatsSnapshot,
     CloudCodeStatus, CloudCodeUpstream, Config, DEFAULT_CLOUDCODE_UPSTREAM_URL, HostPlatform,
-    InstallChannel, ModelPreset, OllamaBalanceSnapshot, OllamaQuotaRecord, ProxyHealthSummary,
-    RedactedConfig, SessionUsage, StatsSnapshot, UsageRange, api_key_hint,
-    curated_codex_model_presets, curated_model_presets, curated_ollama_model_presets,
+    InstallChannel, ModelPreset, OllamaBalanceSnapshot, OllamaQuotaRecord,
+    OpenRouterKeyStatusRecord, ProxyHealthSummary, RedactedConfig, SessionUsage, StatsSnapshot,
+    UsageRange, api_key_hint, curated_codex_model_presets, curated_model_presets,
+    curated_ollama_model_presets,
 };
 #[cfg(not(test))]
 use companion_providers::DEFAULT_PROBE_TIMEOUT;
-use companion_providers::{CodexAuthManager, LsQuotaBucket, LsUserQuotaSummary, LsUserStatus};
+use companion_providers::{
+    CodexAuthManager, LsQuotaBucket, LsUserQuotaSummary, LsUserStatus, OpenRouterKeyInfo,
+    OpenRouterModelInfo,
+};
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
@@ -301,6 +305,71 @@ impl OllamaBalanceStatus {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct OpenRouterKeyStatusSnapshot {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub label: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_remaining_usd: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit_reset: Option<String>,
+    pub include_byok_in_limit: bool,
+    pub usage_usd: f64,
+    pub usage_daily_usd: f64,
+    pub usage_weekly_usd: f64,
+    pub usage_monthly_usd: f64,
+    pub byok_usage_usd: f64,
+    pub byok_usage_daily_usd: f64,
+    pub byok_usage_weekly_usd: f64,
+    pub byok_usage_monthly_usd: f64,
+    pub is_free_tier: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limit_requests: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rate_limit_interval: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub free_model_daily_requests: Option<u64>,
+    pub fetched_at_ms: u64,
+    pub next_allowed_poll_at_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
+}
+
+impl From<OpenRouterKeyStatusRecord> for OpenRouterKeyStatusSnapshot {
+    fn from(record: OpenRouterKeyStatusRecord) -> Self {
+        Self {
+            label: record.label,
+            limit_usd: record.limit_usd,
+            limit_remaining_usd: record.limit_remaining_usd,
+            limit_reset: record.limit_reset,
+            include_byok_in_limit: record.include_byok_in_limit,
+            usage_usd: record.usage_usd,
+            usage_daily_usd: record.usage_daily_usd,
+            usage_weekly_usd: record.usage_weekly_usd,
+            usage_monthly_usd: record.usage_monthly_usd,
+            byok_usage_usd: record.byok_usage_usd,
+            byok_usage_daily_usd: record.byok_usage_daily_usd,
+            byok_usage_weekly_usd: record.byok_usage_weekly_usd,
+            byok_usage_monthly_usd: record.byok_usage_monthly_usd,
+            is_free_tier: record.is_free_tier,
+            rate_limit_requests: record.rate_limit_requests,
+            rate_limit_interval: record.rate_limit_interval,
+            free_model_daily_requests: record.free_model_daily_requests,
+            fetched_at_ms: record.fetched_at_ms,
+            next_allowed_poll_at_ms: record.next_allowed_poll_at_ms,
+            last_error: record.last_error,
+        }
+    }
+}
+
+impl OpenRouterKeyStatusSnapshot {
+    pub fn from_key_info(info: &OpenRouterKeyInfo, next_allowed_poll_at_ms: u64) -> Self {
+        Self::from(info.to_status_record(next_allowed_poll_at_ms))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SettingsSnapshot {
     pub config: RedactedConfig,
@@ -332,6 +401,8 @@ pub struct SettingsSnapshot {
     pub codex_usage_limits: Option<companion_core::CodexRateLimitsSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ollama_balance: Option<OllamaBalanceStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub openrouter_key_status: Option<OpenRouterKeyStatusSnapshot>,
     #[serde(default)]
     pub platform: HostPlatform,
     #[serde(default)]
@@ -552,10 +623,20 @@ pub struct OllamaSettingsPatch {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+pub struct OpenRouterSettingsPatch {
+    pub api_key: Option<ApiKeyPatch>,
+    pub base_url: Option<String>,
+    pub enabled_models: Option<Vec<String>>,
+    pub timeout_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
 pub struct ProvidersSettingsPatch {
     pub gemini: Option<GeminiSettingsPatch>,
     pub codex: Option<CodexSettingsPatch>,
     pub ollama: Option<OllamaSettingsPatch>,
+    pub openrouter: Option<OpenRouterSettingsPatch>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -619,10 +700,21 @@ impl From<OllamaSettingsPatch> for OllamaConfigPatch {
     }
 }
 
+impl From<OpenRouterSettingsPatch> for OpenRouterConfigPatch {
+    fn from(patch: OpenRouterSettingsPatch) -> Self {
+        Self {
+            base_url: patch.base_url,
+            enabled_models: patch.enabled_models,
+            timeout_secs: patch.timeout_secs,
+        }
+    }
+}
+
 pub(crate) struct SplitSettingsPatch {
     pub config_patch: ConfigPatch,
     pub gemini_api_key: Option<ApiKeyPatch>,
     pub ollama_api_key: Option<ApiKeyPatch>,
+    pub openrouter_api_key: Option<ApiKeyPatch>,
     pub has_config_changes: bool,
 }
 
@@ -637,6 +729,11 @@ impl SaveSettingsArgs {
             .providers
             .as_mut()
             .and_then(|p| p.ollama.as_mut())
+            .and_then(|o| o.api_key.take());
+        let openrouter_api_key = self
+            .providers
+            .as_mut()
+            .and_then(|p| p.openrouter.as_mut())
             .and_then(|o| o.api_key.take());
 
         let has_config_changes = self
@@ -669,6 +766,13 @@ impl SaveSettingsArgs {
                 .is_some_and(|o| {
                     o.base_url.is_some() || o.default_model.is_some() || o.enabled_models.is_some()
                 })
+            || self
+                .providers
+                .as_ref()
+                .and_then(|p| p.openrouter.as_ref())
+                .is_some_and(|o| {
+                    o.base_url.is_some() || o.enabled_models.is_some() || o.timeout_secs.is_some()
+                })
             || self.check_for_updates.is_some();
 
         let config_patch = ConfigPatch::try_from(self)?;
@@ -676,6 +780,7 @@ impl SaveSettingsArgs {
             config_patch,
             gemini_api_key,
             ollama_api_key,
+            openrouter_api_key,
             has_config_changes,
         })
     }
@@ -687,7 +792,7 @@ impl From<ProvidersSettingsPatch> for ProvidersConfigPatch {
             gemini: patch.gemini.map(Into::into),
             codex: patch.codex.map(Into::into),
             ollama: patch.ollama.map(Into::into),
-            openrouter: None,
+            openrouter: patch.openrouter.map(Into::into),
         }
     }
 }
@@ -729,6 +834,8 @@ pub enum TestConnectionProvider {
     Gemini,
     Codex,
     Ollama,
+    #[serde(rename = "openrouter")]
+    OpenRouter,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -741,6 +848,39 @@ pub struct TestConnectionArgs {
 pub struct TestConnectionPayload {
     pub ok: bool,
     pub message: String,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GetOpenRouterModelsArgs {
+    pub query: Option<String>,
+    pub force_refresh: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GetOpenRouterModelsResult {
+    pub models: Vec<OpenRouterModelInfo>,
+    pub total_count: usize,
+    pub cached: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fetched_at_ms: Option<u64>,
+    pub curated_models: Vec<ModelPreset>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GetOpenRouterKeyArgs {
+    pub force_refresh: Option<bool>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct GetOpenRouterKeyResult {
+    pub configured: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_status: Option<OpenRouterKeyStatusSnapshot>,
+    pub stale: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_error: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

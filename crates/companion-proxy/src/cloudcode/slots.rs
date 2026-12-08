@@ -1,8 +1,10 @@
 use std::collections::{HashMap, HashSet};
 
 use companion_core::{
-    CURATED_CODEX_MODELS, CURATED_OLLAMA_MODELS, OllamaThinkingSupport, find_curated_ollama_model,
+    CURATED_CODEX_MODELS, CURATED_OLLAMA_MODELS, CURATED_OPENROUTER_MODELS, OllamaThinkingSupport,
+    OpenRouterReasoningEffort, find_curated_ollama_model, find_curated_openrouter_model,
     is_codex_model, is_ollama_model, is_supported_gemini_model, model_capability_sort_key,
+    validate_openrouter_model_id,
 };
 use serde_json::{Map, Value};
 
@@ -10,6 +12,18 @@ use serde_json::{Map, Value};
 const PLACEHOLDER_ENUM_START: u32 = 334;
 const PLACEHOLDER_ENUM_END: u32 = 399;
 const PLACEHOLDER_ENUM_COUNT: u32 = PLACEHOLDER_ENUM_END - PLACEHOLDER_ENUM_START + 1;
+
+// Disjoint OpenRouter placeholder enum band (MODEL_PLACEHOLDER_M700..=M799, 100 slots):
+// - M700..=M759 (60 slots): pinned curated OpenRouter models & effort variants.
+// - M760..=M799 (40 slots): deterministic FNV-1a hashed dynamic/user-added OpenRouter models.
+// Leaves M334..=M399 completely untouched (zero shift to Gemini/Codex/Ollama) and preserves an
+// 18-slot safety buffer (M682..=M699) above known Antigravity built-ins.
+pub(super) const OPENROUTER_ENUM_START: u32 = 700;
+pub(super) const OPENROUTER_CURATED_END: u32 = 759;
+pub(super) const OPENROUTER_DYNAMIC_START: u32 = 760;
+pub(super) const OPENROUTER_ENUM_END: u32 = 799;
+const OPENROUTER_CURATED_SPAN: u32 = OPENROUTER_CURATED_END - OPENROUTER_ENUM_START + 1;
+const OPENROUTER_DYNAMIC_SPAN: u32 = OPENROUTER_ENUM_END - OPENROUTER_DYNAMIC_START + 1;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ThinkingVariant {
@@ -92,6 +106,38 @@ const OLLAMA_LOW_MED_HIGH_MAX_LEVELS: &[ThinkingVariant] =
 const OLLAMA_LOW_HIGH_MAX_LEVELS: &[ThinkingVariant] = &[LOW_VARIANT, HIGH_VARIANT, MAX_VARIANT];
 
 const OLLAMA_OFF_ON_LEVELS: &[ThinkingVariant] = &[OFF_VARIANT, ON_VARIANT];
+
+const OPENROUTER_MED_HIGH_LEVELS: &[ThinkingVariant] = &[MEDIUM_VARIANT, HIGH_VARIANT];
+
+// Canonical collision-free preferred offsets inside M700..=M759 for curated OpenRouter models.
+// Offsets are relative to OPENROUTER_ENUM_START (700) so persisted bindings never shift.
+const OPENROUTER_CURATED_SLOT_TABLE: &[(&str, u32)] = &[
+    // anthropic/claude-opus-4.6 (M700..=M703)
+    ("anthropic/claude-opus-4.6-low", 0),
+    ("anthropic/claude-opus-4.6-medium", 1),
+    ("anthropic/claude-opus-4.6-high", 2),
+    ("anthropic/claude-opus-4.6-xhigh", 3),
+    // anthropic/claude-sonnet-4.6 (M704..=M706)
+    ("anthropic/claude-sonnet-4.6-low", 4),
+    ("anthropic/claude-sonnet-4.6-medium", 5),
+    ("anthropic/claude-sonnet-4.6-high", 6),
+    // openai/gpt-5.4 (M707..=M710)
+    ("openai/gpt-5.4-low", 7),
+    ("openai/gpt-5.4-medium", 8),
+    ("openai/gpt-5.4-high", 9),
+    ("openai/gpt-5.4-xhigh", 10),
+    // google/gemini-3.1-pro-preview (M711..=M713)
+    ("google/gemini-3.1-pro-preview-low", 11),
+    ("google/gemini-3.1-pro-preview-medium", 12),
+    ("google/gemini-3.1-pro-preview-high", 13),
+    // deepseek/deepseek-r1 (M714..=M715)
+    ("deepseek/deepseek-r1-medium", 14),
+    ("deepseek/deepseek-r1-high", 15),
+    // Single-variant curated OpenRouter models (M716..=M718)
+    ("deepseek/deepseek-v3.2", 16),
+    ("qwen/qwen3-coder", 17),
+    ("meta-llama/llama-4-maverick", 18),
+];
 
 // Canonical collision-free preferred offsets for all 62 curated slots:
 // - Gemini (0..=16 -> M334..=M350, 17 slots): unchanged so persisted Gemini enum bindings never shift.
@@ -227,6 +273,64 @@ pub(super) fn ollama_model_sort_key(model_id: &str) -> (usize, &str) {
         .position(|m| m.id == model_id)
         .unwrap_or(CURATED_OLLAMA_MODELS.len());
     (tier, model_id)
+}
+
+pub(super) fn openrouter_variants_for_model(canonical_id: &str) -> &'static [ThinkingVariant] {
+    let Some(curated) = find_curated_openrouter_model(canonical_id) else {
+        return &[];
+    };
+    match curated.effort_variants {
+        [
+            OpenRouterReasoningEffort::Low,
+            OpenRouterReasoningEffort::Medium,
+            OpenRouterReasoningEffort::High,
+            OpenRouterReasoningEffort::XHigh,
+        ] => XHIGH_GEMINI_LEVELS,
+        [
+            OpenRouterReasoningEffort::Low,
+            OpenRouterReasoningEffort::Medium,
+            OpenRouterReasoningEffort::High,
+        ] => STANDARD_GEMINI_LEVELS,
+        [
+            OpenRouterReasoningEffort::Medium,
+            OpenRouterReasoningEffort::High,
+        ] => OPENROUTER_MED_HIGH_LEVELS,
+        _ => &[],
+    }
+}
+
+pub(super) fn openrouter_default_thinking_suffix(canonical_id: &str) -> Option<&'static str> {
+    find_curated_openrouter_model(canonical_id)?
+        .default_effort
+        .map(OpenRouterReasoningEffort::as_str)
+}
+
+pub(super) fn openrouter_effort_for_suffix(suffix: &str) -> Option<OpenRouterReasoningEffort> {
+    suffix.parse::<OpenRouterReasoningEffort>().ok()
+}
+
+pub(super) fn openrouter_model_sort_key(model_id: &str) -> (usize, &str) {
+    let tier = CURATED_OPENROUTER_MODELS
+        .iter()
+        .position(|m| m.id == model_id)
+        .unwrap_or(CURATED_OPENROUTER_MODELS.len());
+    (tier, model_id)
+}
+
+pub(super) fn select_openrouter_models(openrouter_models: &[String]) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut selected: Vec<String> = Vec::new();
+    for raw in openrouter_models {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty()
+            && validate_openrouter_model_id(trimmed).is_ok()
+            && seen.insert(trimmed.to_string())
+        {
+            selected.push(trimmed.to_string());
+        }
+    }
+    selected.sort_by(|a, b| openrouter_model_sort_key(a).cmp(&openrouter_model_sort_key(b)));
+    selected
 }
 
 pub(super) fn normalize_model_id(raw: &str) -> String {
@@ -516,6 +620,137 @@ pub(super) fn assign_deterministic_placeholder_enums(
                 }
             }
         }
+    }
+
+    assigned
+}
+
+fn claim_range_slot(
+    range_start: u32,
+    range_span: u32,
+    preferred_offset: u32,
+    used: &mut HashSet<String>,
+) -> Option<String> {
+    let start = preferred_offset % range_span;
+    for delta in 0..range_span {
+        let offset = (start + delta) % range_span;
+        let name = format!("MODEL_PLACEHOLDER_M{}", range_start + offset);
+        if used.insert(name.clone()) {
+            return Some(name);
+        }
+    }
+    None
+}
+
+/// Assigns deterministic placeholder enums inside the disjoint `M700..=M799` OpenRouter band:
+/// - Atomically admits models whose full variant set fits in the remaining free slots of
+///   `M700..=M799` (never partially allocating a subset of a multi-variant model's efforts).
+/// - Pass 1: curated OpenRouter models/variants in `M700..=M759` (spilling to `M760..=M799` only
+///   if an upstream built-in occupies all curated slots).
+/// - Pass 2: dynamic/user-added OpenRouter models via `760 + (fnv1a_64(key) % 40)` with linear
+///   probing over `M760..=M799`, spilling over into free `M700..=M759` if `M760..=M799` is full.
+/// - Never overwrites any enum already present in `used_enums`; logs a single warning and skips
+///   excess models gracefully if `M700..=M799` lacks enough free slots.
+pub(super) fn assign_openrouter_placeholder_enums(
+    selected_models: &[String],
+    used_enums: &HashSet<String>,
+) -> HashMap<String, String> {
+    let mut remaining_slots = (OPENROUTER_ENUM_START..=OPENROUTER_ENUM_END)
+        .filter(|n| !used_enums.contains(&format!("MODEL_PLACEHOLDER_M{n}")))
+        .count();
+
+    let mut admitted_models: Vec<&String> = Vec::with_capacity(selected_models.len());
+    let mut skipped_count: usize = 0;
+    for canonical_id in selected_models {
+        let needed_for_model = openrouter_variants_for_model(canonical_id).len().max(1);
+        if remaining_slots >= needed_for_model {
+            remaining_slots -= needed_for_model;
+            admitted_models.push(canonical_id);
+        } else {
+            skipped_count += 1;
+        }
+    }
+
+    let mut used = used_enums.clone();
+    let mut needed: HashSet<String> = HashSet::new();
+    for canonical_id in &admitted_models {
+        let variants = openrouter_variants_for_model(canonical_id);
+        if variants.is_empty() {
+            needed.insert((*canonical_id).clone());
+        } else {
+            for variant in variants {
+                needed.insert(format!("{canonical_id}-{}", variant.suffix));
+            }
+        }
+    }
+
+    let mut assigned = HashMap::with_capacity(needed.len());
+
+    // Pass 1: Curated variants in fixed canonical order inside M700..=M759.
+    for &(slot_key, preferred_offset) in OPENROUTER_CURATED_SLOT_TABLE {
+        if needed.remove(slot_key) {
+            let slot = claim_range_slot(
+                OPENROUTER_ENUM_START,
+                OPENROUTER_CURATED_SPAN,
+                preferred_offset,
+                &mut used,
+            )
+            .or_else(|| {
+                claim_range_slot(
+                    OPENROUTER_DYNAMIC_START,
+                    OPENROUTER_DYNAMIC_SPAN,
+                    0,
+                    &mut used,
+                )
+            });
+            if let Some(enum_name) = slot {
+                assigned.insert(slot_key.to_string(), enum_name);
+            } else {
+                skipped_count += 1;
+            }
+        }
+    }
+
+    // Pass 2: Remaining (dynamic/user-added) models in canonical lexicographical order inside M760..=M799.
+    let mut remaining_models: Vec<&String> = admitted_models;
+    remaining_models.sort();
+    for canonical_id in remaining_models {
+        let variants = openrouter_variants_for_model(canonical_id);
+        let keys: Vec<String> = if variants.is_empty() {
+            vec![canonical_id.clone()]
+        } else {
+            variants
+                .iter()
+                .map(|v| format!("{canonical_id}-{}", v.suffix))
+                .collect()
+        };
+        for slot_key in keys {
+            if needed.remove(&slot_key) {
+                let preferred_offset =
+                    (fnv1a_64(slot_key.as_bytes()) as u32) % OPENROUTER_DYNAMIC_SPAN;
+                let slot = claim_range_slot(
+                    OPENROUTER_DYNAMIC_START,
+                    OPENROUTER_DYNAMIC_SPAN,
+                    preferred_offset,
+                    &mut used,
+                )
+                .or_else(|| {
+                    claim_range_slot(OPENROUTER_ENUM_START, OPENROUTER_CURATED_SPAN, 0, &mut used)
+                });
+                if let Some(enum_name) = slot {
+                    assigned.insert(slot_key, enum_name);
+                } else {
+                    skipped_count += 1;
+                }
+            }
+        }
+    }
+
+    if skipped_count > 0 {
+        tracing::warn!(
+            skipped = skipped_count,
+            "OpenRouter placeholder band M700..=M799 lacks free slots; skipped excess OpenRouter models"
+        );
     }
 
     assigned

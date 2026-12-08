@@ -11,6 +11,7 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use companion_core::{AuthStore, CheckTrigger, Config, InstallChannel, SessionUsage, UsageRange};
 use companion_providers::{CodexAuthManager, LsClient};
+use companion_ui::types::{GetOpenRouterKeyArgs, GetOpenRouterModelsArgs};
 use companion_ui::{
     AntigravitySubscription, CompanionUiServer, GetUsageArgs, OllamaBalanceStatus,
     SaveSettingsArgs, SettingsSnapshot, TestConnectionArgs, TestConnectionProvider,
@@ -681,6 +682,54 @@ async fn save_settings_handler(
     }
 }
 
+async fn get_openrouter_models_handler(
+    State(state): State<SidecarUiState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Some(resp) = reject_invalid_api_request(&state, &headers) {
+        return resp;
+    }
+    let args: GetOpenRouterModelsArgs = if body.is_empty() {
+        GetOpenRouterModelsArgs::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                return api_error(StatusCode::BAD_REQUEST, format!("invalid request: {err}"));
+            }
+        }
+    };
+    match state.ui.get_openrouter_models(args).await {
+        Ok(result) => api_ok(&result),
+        Err(msg) => api_error(StatusCode::BAD_REQUEST, msg),
+    }
+}
+
+async fn get_openrouter_key_handler(
+    State(state): State<SidecarUiState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Some(resp) = reject_invalid_api_request(&state, &headers) {
+        return resp;
+    }
+    let args: GetOpenRouterKeyArgs = if body.is_empty() {
+        GetOpenRouterKeyArgs::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                return api_error(StatusCode::BAD_REQUEST, format!("invalid request: {err}"));
+            }
+        }
+    };
+    match state.ui.get_openrouter_key(args).await {
+        Ok(result) => api_ok(&result),
+        Err(msg) => api_error(StatusCode::BAD_REQUEST, msg),
+    }
+}
+
 async fn test_connection_handler(
     State(state): State<SidecarUiState>,
     headers: HeaderMap,
@@ -1022,6 +1071,11 @@ pub(crate) fn build_sidecar_ui_router_with_reopen(
         .route("/_api/get_usage", post(get_usage_handler))
         .route("/_api/save_settings", post(save_settings_handler))
         .route("/_api/test_connection", post(test_connection_handler))
+        .route(
+            "/_api/get_openrouter_models",
+            post(get_openrouter_models_handler),
+        )
+        .route("/_api/get_openrouter_key", post(get_openrouter_key_handler))
         .route(
             "/_api/set_launcher_integration",
             post(set_launcher_integration_handler),

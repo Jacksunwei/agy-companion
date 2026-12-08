@@ -2917,3 +2917,275 @@ async fn sidecar_ui_reopen_lifecycle_overlays_pending_forwards_conversation_id_a
 
     server.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sidecar_ui_openrouter_routes_enforce_s2_guards_and_serve_catalog_and_key() {
+    let mock_or_router = Router::new()
+        .route(
+            "/models",
+            get(|| async {
+                axum::Json(serde_json::json!({
+                    "data": [
+                        {
+                            "id": "anthropic/claude-sonnet-4.6",
+                            "name": "Anthropic: Claude Sonnet 4.6",
+                            "context_length": 200000,
+                            "top_provider": { "max_completion_tokens": 32768 },
+                            "pricing": {
+                                "prompt": "0.000003",
+                                "completion": "0.000015",
+                                "input_cache_read": "0.0000003"
+                            },
+                            "supported_parameters": ["reasoning", "tools", "response_format"],
+                            "architecture": { "input_modalities": ["text", "image"] }
+                        },
+                        {
+                            "id": "deepseek/deepseek-r1",
+                            "name": "DeepSeek: R1",
+                            "context_length": 163840,
+                            "pricing": {
+                                "prompt": "0.00000055",
+                                "completion": "0.00000219"
+                            },
+                            "supported_parameters": ["reasoning"]
+                        }
+                    ]
+                }))
+            }),
+        )
+        .route(
+            "/key",
+            get(|headers: HeaderMap| async move {
+                let auth = headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or("");
+                if auth != "Bearer sk-or-v1-sidecar-test-secret-9999" {
+                    return (
+                        StatusCode::UNAUTHORIZED,
+                        axum::Json(
+                            serde_json::json!({ "error": { "code": 401, "message": "bad key" } }),
+                        ),
+                    );
+                }
+                (
+                    StatusCode::OK,
+                    axum::Json(serde_json::json!({
+                        "data": {
+                            "label": "sk-or-v1-sidecar",
+                            "limit": 50.0,
+                            "limit_remaining": 31.4,
+                            "limit_reset": "monthly",
+                            "include_byok_in_limit": false,
+                            "usage": 18.6,
+                            "usage_daily": 1.42,
+                            "usage_weekly": 6.1,
+                            "usage_monthly": 18.6,
+                            "byok_usage": 0.85,
+                            "byok_usage_daily": 0.2,
+                            "byok_usage_weekly": 0.5,
+                            "byok_usage_monthly": 0.85,
+                            "is_free_tier": false
+                        }
+                    })),
+                )
+            }),
+        );
+    let or_listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind mock openrouter");
+    let or_addr = or_listener.local_addr().expect("mock openrouter addr");
+    let or_srv = tokio::spawn(async move {
+        let _ = axum::serve(or_listener, mock_or_router).await;
+    });
+
+    let tmp = TempDir::new().expect("tmp");
+    let ui = isolated_ui_server(&tmp);
+    let token = "or-sidecar-token-789";
+    let router = build_sidecar_ui_router(ui, Some(token.to_string()));
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+
+    let client = reqwest::Client::builder()
+        .no_proxy()
+        .build()
+        .expect("client");
+
+    for path in ["/_api/get_openrouter_models", "/_api/get_openrouter_key"] {
+        // 1. Missing token -> 401
+        let no_token = client
+            .post(format!("http://{addr}{path}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body("{}")
+            .send()
+            .await
+            .expect("no token");
+        assert_eq!(
+            no_token.status(),
+            StatusCode::UNAUTHORIZED,
+            "{path} missing token"
+        );
+
+        // 2. Wrong token -> 401
+        let bad_token = client
+            .post(format!("http://{addr}{path}"))
+            .header(SIDECAR_TOKEN_HEADER, "wrong-token")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body("{}")
+            .send()
+            .await
+            .expect("bad token");
+        assert_eq!(
+            bad_token.status(),
+            StatusCode::UNAUTHORIZED,
+            "{path} bad token"
+        );
+
+        // 3. Wrong Content-Type -> 415
+        let bad_ct = client
+            .post(format!("http://{addr}{path}"))
+            .header(SIDECAR_TOKEN_HEADER, token)
+            .header(header::CONTENT_TYPE, "text/plain")
+            .body("{}")
+            .send()
+            .await
+            .expect("bad ct");
+        assert_eq!(
+            bad_ct.status(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "{path} non-json content-type"
+        );
+
+        // 4. GET rejected -> 405
+        let get_resp = client
+            .get(format!("http://{addr}{path}"))
+            .header(SIDECAR_TOKEN_HEADER, token)
+            .send()
+            .await
+            .expect("get");
+        assert_eq!(
+            get_resp.status(),
+            StatusCode::METHOD_NOT_ALLOWED,
+            "{path} GET must return 405"
+        );
+
+        // 5. Unknown field -> 400 (deny_unknown_fields)
+        let unknown = client
+            .post(format!("http://{addr}{path}"))
+            .header(SIDECAR_TOKEN_HEADER, token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(r#"{"unknown_field":true}"#)
+            .send()
+            .await
+            .expect("unknown");
+        assert_eq!(
+            unknown.status(),
+            StatusCode::BAD_REQUEST,
+            "{path} unknown field must return 400"
+        );
+    }
+
+    // 6. Unconfigured get_openrouter_key -> 200 with configured: false.
+    let unconfigured_key = client
+        .post(format!("http://{addr}/_api/get_openrouter_key"))
+        .header(SIDECAR_TOKEN_HEADER, token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body("{}")
+        .send()
+        .await
+        .expect("unconfigured key");
+    assert_eq!(unconfigured_key.status(), StatusCode::OK);
+    let unconfigured_json: serde_json::Value =
+        unconfigured_key.json().await.expect("unconfigured json");
+    assert_eq!(unconfigured_json["configured"].as_bool(), Some(false));
+    assert!(unconfigured_json.get("key_status").is_none());
+
+    // 7. Save OpenRouter settings via POST /_api/save_settings without leaking plaintext key.
+    let save_resp = client
+        .post(format!("http://{addr}/_api/save_settings"))
+        .header(SIDECAR_TOKEN_HEADER, token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(
+            serde_json::json!({
+                "providers": {
+                    "openrouter": {
+                        "api_key": { "set": "sk-or-v1-sidecar-test-secret-9999" },
+                        "base_url": format!("http://127.0.0.1:{}", or_addr.port()),
+                        "enabled_models": ["anthropic/claude-sonnet-4.6"]
+                    }
+                }
+            })
+            .to_string(),
+        )
+        .send()
+        .await
+        .expect("save openrouter settings");
+    assert_eq!(save_resp.status(), StatusCode::OK);
+    let save_text = save_resp.text().await.expect("save text");
+    assert!(
+        !save_text.contains("sk-or-v1-sidecar-test-secret-9999"),
+        "save_settings must never echo plaintext OpenRouter API key"
+    );
+    let save_json: serde_json::Value = serde_json::from_str(&save_text).expect("save json");
+    assert_eq!(
+        save_json["config"]["providers"]["openrouter"]["api_key_configured"].as_bool(),
+        Some(true)
+    );
+
+    // 8. POST /_api/get_openrouter_models -> 200 with live filtered catalog.
+    let models_resp = client
+        .post(format!("http://{addr}/_api/get_openrouter_models"))
+        .header(SIDECAR_TOKEN_HEADER, token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(r#"{"query":"claude","force_refresh":true}"#)
+        .send()
+        .await
+        .expect("get_openrouter_models");
+    assert_eq!(models_resp.status(), StatusCode::OK);
+    let models_json: serde_json::Value = models_resp.json().await.expect("models json");
+    assert_eq!(models_json["total_count"].as_u64(), Some(2));
+    let filtered = models_json["models"].as_array().expect("models array");
+    assert_eq!(filtered.len(), 1);
+    assert_eq!(
+        filtered[0]["id"].as_str(),
+        Some("anthropic/claude-sonnet-4.6")
+    );
+
+    // 9. POST /_api/get_openrouter_key -> 200 with live spend/limit snapshot.
+    let key_resp = client
+        .post(format!("http://{addr}/_api/get_openrouter_key"))
+        .header(SIDECAR_TOKEN_HEADER, token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(r#"{"force_refresh":true}"#)
+        .send()
+        .await
+        .expect("get_openrouter_key");
+    assert_eq!(key_resp.status(), StatusCode::OK);
+    let key_json: serde_json::Value = key_resp.json().await.expect("key json");
+    assert_eq!(key_json["configured"].as_bool(), Some(true));
+    assert_eq!(key_json["stale"].as_bool(), Some(false));
+    assert_eq!(key_json["key_status"]["limit_usd"].as_f64(), Some(50.0));
+    assert_eq!(
+        key_json["key_status"]["limit_remaining_usd"].as_f64(),
+        Some(31.4)
+    );
+
+    // 10. POST /_api/test_connection for OpenRouter -> 200 ok.
+    let test_conn = client
+        .post(format!("http://{addr}/_api/test_connection"))
+        .header(SIDECAR_TOKEN_HEADER, token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(r#"{"provider":"openrouter"}"#)
+        .send()
+        .await
+        .expect("test_connection openrouter");
+    assert_eq!(test_conn.status(), StatusCode::OK);
+    let test_json: serde_json::Value = test_conn.json().await.expect("test json");
+    assert_eq!(test_json["ok"].as_bool(), Some(true));
+
+    server.abort();
+    or_srv.abort();
+}

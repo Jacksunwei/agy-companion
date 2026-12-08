@@ -5392,3 +5392,167 @@ fn recorded_root_is_the_resolved_root_never_the_direct_parent() {
         Some("conv-root-1")
     );
 }
+
+#[test]
+fn openrouter_models_classify_before_ollama_codex_and_gemini_without_regressing_other_providers() {
+    let mut catalog = make_catalog();
+    catalog.update(
+        vec![
+            LsModelConfig {
+                label: Some("GPT-5.4 (OpenRouter)".to_string()),
+                model_or_alias: Some(LsModelOrAlias {
+                    model: Some("MODEL_PLACEHOLDER_M708".to_string()),
+                    alias: None,
+                }),
+                provider: Some("MODEL_PROVIDER_GOOGLE".to_string()),
+                model_url: Some("gemini-api://or--openai~sgpt-5.4~ehigh".to_string()),
+                model_id: Some("companion/or--openai~sgpt-5.4-high".to_string()),
+                context_window_options: Vec::new(),
+            },
+            LsModelConfig {
+                label: Some("DeepSeek R1 (OpenRouter)".to_string()),
+                model_or_alias: Some(LsModelOrAlias {
+                    model: Some("MODEL_PLACEHOLDER_M715".to_string()),
+                    alias: None,
+                }),
+                provider: Some("MODEL_PROVIDER_GOOGLE".to_string()),
+                model_url: Some("gemini-api://or--deepseek~sdeepseek-r1~ehigh".to_string()),
+                model_id: Some("companion/or--deepseek~sdeepseek-r1-high".to_string()),
+                context_window_options: Vec::new(),
+            },
+            LsModelConfig {
+                label: Some("Gemini 3.1 Pro (OpenRouter)".to_string()),
+                model_or_alias: Some(LsModelOrAlias {
+                    model: Some("MODEL_PLACEHOLDER_M712".to_string()),
+                    alias: None,
+                }),
+                provider: Some("MODEL_PROVIDER_GOOGLE".to_string()),
+                model_url: Some(
+                    "gemini-api://or--google~sgemini-3.1-pro-preview~ehigh".to_string(),
+                ),
+                model_id: Some("companion/or--google~sgemini-3.1-pro-preview-high".to_string()),
+                context_window_options: Vec::new(),
+            },
+            LsModelConfig {
+                label: Some("Claude Sonnet 4.6 (OpenRouter)".to_string()),
+                model_or_alias: Some(LsModelOrAlias {
+                    model: Some("MODEL_PLACEHOLDER_M704".to_string()),
+                    alias: None,
+                }),
+                provider: Some("MODEL_PROVIDER_GOOGLE".to_string()),
+                model_url: Some("gemini-api://or--anthropic~sclaude-sonnet-4.6".to_string()),
+                model_id: Some("companion/or--anthropic~sclaude-sonnet-4.6".to_string()),
+                context_window_options: Vec::new(),
+            },
+            // Sibling providers that must stay unchanged.
+            LsModelConfig {
+                label: Some("GPT-5.4 (Codex)".to_string()),
+                model_or_alias: Some(LsModelOrAlias {
+                    model: Some("MODEL_PLACEHOLDER_M351".to_string()),
+                    alias: None,
+                }),
+                provider: Some("MODEL_PROVIDER_GOOGLE".to_string()),
+                model_url: Some("gemini-api://gpt-5.4".to_string()),
+                model_id: Some("companion/gpt-5.4-high".to_string()),
+                context_window_options: Vec::new(),
+            },
+            LsModelConfig {
+                label: Some("DeepSeek V4 Pro (Ollama)".to_string()),
+                model_or_alias: Some(LsModelOrAlias {
+                    model: Some("MODEL_PLACEHOLDER_M365".to_string()),
+                    alias: None,
+                }),
+                provider: Some("MODEL_PROVIDER_GOOGLE".to_string()),
+                model_url: Some("gemini-api://deepseek-v4-pro:0813".to_string()),
+                model_id: Some("companion/deepseek-v4-pro:0813".to_string()),
+                context_window_options: Vec::new(),
+            },
+        ],
+        Instant::now(),
+    );
+
+    let proxy_usage = LsModelUsage {
+        api_provider: Some("API_PROVIDER_GOOGLE_GEMINI".to_string()),
+        response_header: Some(LsResponseHeaderFingerprint {
+            response_id: Some("agyc-or-1".to_string()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    // 1. Companion catalog OpenRouter models must all classify as "openrouter".
+    for (enum_id, expected_model) in [
+        ("MODEL_PLACEHOLDER_M708", "openai/gpt-5.4"),
+        ("MODEL_PLACEHOLDER_M715", "deepseek/deepseek-r1"),
+        ("MODEL_PLACEHOLDER_M712", "google/gemini-3.1-pro-preview"),
+        ("MODEL_PLACEHOLDER_M704", "anthropic/claude-sonnet-4.6"),
+    ] {
+        let attr = resolve_attribution(
+            &LsStepMetadata {
+                generator_model: Some(enum_id.to_string()),
+                ..Default::default()
+            },
+            &proxy_usage,
+            &catalog,
+        );
+        assert_eq!(attr.source, "proxy", "{enum_id}");
+        assert_eq!(attr.provider, "openrouter", "{enum_id}");
+        assert_eq!(attr.model, expected_model, "{enum_id}");
+    }
+
+    // 2. Non-catalog proxy turns with canonical <org>/<model>, raw or-- slug, or "(OpenRouter)" display name.
+    for (model_id, display_name, expected_model) in [
+        ("openai/gpt-5.4", None, "openai/gpt-5.4"),
+        ("deepseek/deepseek-r1", None, "deepseek/deepseek-r1"),
+        (
+            "google/gemini-3.1-pro-preview",
+            None,
+            "google/gemini-3.1-pro-preview",
+        ),
+        (
+            "or--anthropic~sclaude-sonnet-4.6",
+            None,
+            "anthropic/claude-sonnet-4.6",
+        ),
+        (
+            "custom-alias",
+            Some("Custom Model (OpenRouter)"),
+            "custom-alias",
+        ),
+    ] {
+        let attr = resolve_attribution(
+            &LsStepMetadata {
+                model_info: Some(LsModelInfo {
+                    model_id: Some(model_id.to_string()),
+                    display_name: display_name.map(str::to_string),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            &proxy_usage,
+            &catalog,
+        );
+        assert_eq!(attr.source, "proxy", "{model_id}");
+        assert_eq!(attr.provider, "openrouter", "{model_id}");
+        assert_eq!(attr.model, expected_model, "{model_id}");
+    }
+
+    // 3. Existing Gemini, Codex, and Ollama catalog models remain unchanged.
+    for (enum_id, expected_provider, expected_model) in [
+        ("MODEL_PLACEHOLDER_M335", "gemini", "gemini-4-hydrogen"),
+        ("MODEL_PLACEHOLDER_M351", "openai-codex", "gpt-5.4"),
+        ("MODEL_PLACEHOLDER_M365", "ollama", "deepseek-v4-pro:0813"),
+    ] {
+        let attr = resolve_attribution(
+            &LsStepMetadata {
+                generator_model: Some(enum_id.to_string()),
+                ..Default::default()
+            },
+            &proxy_usage,
+            &catalog,
+        );
+        assert_eq!(attr.source, "proxy", "{enum_id}");
+        assert_eq!(attr.provider, expected_provider, "{enum_id}");
+        assert_eq!(attr.model, expected_model, "{enum_id}");
+    }
+}
