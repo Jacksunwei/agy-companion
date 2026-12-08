@@ -6,6 +6,7 @@ import {
   formatLatencyMs,
   formatTimeHHMM,
   formatUsd,
+  formatUsdTerm,
   quitReopenCapitalized,
   type TooltipContent,
   type TooltipController,
@@ -298,16 +299,20 @@ export function buildLiveCard(
   const badgeClass = isBuiltinProvider(activeProvider, activeSource) ? "tag" : "tag tag-brand";
 
   const mHdr = el("div", "mon-model-hdr");
-  mHdr.append(el("span", badgeClass, providerBadgeText), el("h2", "mon-model-name", activeModelLabel));
-  const hdrMeta = el("span", "mon-hdr-meta");
-  hdrMeta.append(el("span", "mon-scope-pill", isSubagentFocus ? "Sub-agent" : "Main"));
+  const hdrScope = el("div", "mon-hdr-scope");
+  hdrScope.append(el("h2", "sec-t mon-scope-title", isSubagentFocus ? "Sub-agent" : "Main"));
   const latestTime = latest ? formatTimeHHMM(latest.timestamp_ms) : "";
   if (latestTime) {
     const sep = el("span", "mon-meta-sep", "\u00b7");
     sep.setAttribute("aria-hidden", "true");
-    hdrMeta.append(sep, el("span", "mon-time mono num", latestTime));
+    hdrScope.append(sep, el("span", "mon-time mono num", latestTime));
   }
-  mHdr.append(hdrMeta);
+  const hdrModel = el("div", "mon-hdr-model");
+  hdrModel.append(
+    el("span", badgeClass, providerBadgeText),
+    el("span", "mon-model-name", activeModelLabel),
+  );
+  mHdr.append(hdrScope, hdrModel);
   frag.append(mHdr);
 
   // Latest prompt context & cache breakdown bar
@@ -631,6 +636,7 @@ function sumRows(rows: ReadonlyArray<ModelSessionStats>): {
 function scopedCostText(rows: ReadonlyArray<ModelSessionStats>): {
   text: string;
   unpriced: number;
+  costs: ReturnType<typeof estimateSessionSummary>;
 } {
   const costs = estimateSessionSummary(rows);
   const unpriced = rows.filter((row) => getModelListPrice(row.model) === null).length;
@@ -640,13 +646,14 @@ function scopedCostText(rows: ReadonlyArray<ModelSessionStats>): {
     : unpriced > 0
       ? `\u2265 ${usdText.replace(/^\u2248\s*/, "")}`
       : usdText;
-  return { text, unpriced };
+  return { text, unpriced, costs };
 }
 
 /** The conversation (top) card: the **main thread only**, from the log payload. */
 export function buildConversationCard(
   session: SessionUsage,
   latestCachePct: number | null,
+  tooltip?: TooltipController,
 ): DocumentFragment {
   const frag = document.createDocumentFragment();
   const mainRows = mainThreadRows(session.by_model ?? []);
@@ -690,8 +697,7 @@ export function buildConversationCard(
   addTile("Output", formatCompactTokens(output), reasoning > 0 ? `incl. ${formatCompactTokens(reasoning)} think` : "0 think");
   frag.append(tiles);
 
-  const { text: costText, unpriced } = scopedCostText(mainRows);
-  const costs = estimateSessionSummary(mainRows);
+  const { text: costText, unpriced, costs } = scopedCostText(mainRows);
 
   const costFoot = el("div", decreasing ? "cost-foot is-decreasing" : "cost-foot");
   if (decreasing) {
@@ -702,12 +708,31 @@ export function buildConversationCard(
   }
   const costHdr = el("div", "cost-foot-hdr");
   const label = session.scope?.is_subagent
-    ? `Sub-agent of ${(session.scope?.root_conversation_id ?? "").slice(0, 8)} \u00b7 est. list price`
-    : "Main session \u00b7 est. list price";
-  costHdr.append(el("span", null, label), el("span", "cost-foot-val num", costText));
+    ? `Sub-agent of ${(session.scope?.root_conversation_id ?? "").slice(0, 8)} \u00b7 est. cost`
+    : "Est. cost";
+  const labelWrap = el("span", "cost-foot-label");
+  labelWrap.append(el("span", null, label));
+  const costInfoBtn = el("button", "cost-info-btn");
+  costInfoBtn.type = "button";
+  costInfoBtn.setAttribute("aria-label", "How estimated session cost is calculated");
+  costInfoBtn.append(createIcon("info"));
+  if (tooltip) {
+    const tipContent = {
+      title: "Estimated cost",
+      desc: "Priced at public API list rates. Actual plan or subscription billing may differ.",
+    };
+    costInfoBtn.addEventListener("mouseenter", () => tooltip.showInfo(costInfoBtn, tipContent));
+    costInfoBtn.addEventListener("mouseleave", () => tooltip.scheduleHide());
+    costInfoBtn.addEventListener("focus", () => tooltip.showInfo(costInfoBtn, tipContent));
+    costInfoBtn.addEventListener("blur", () => tooltip.hideNow());
+  }
+  labelWrap.append(costInfoBtn);
+  costHdr.append(labelWrap, el("span", "cost-foot-val num", costText));
   if (unpriced > 0) {
     costHdr.append(el("span", "cost-foot-unpriced", `${unpriced} unpriced ${unpriced === 1 ? "model" : "models"}`));
   }
+  const newInput = Math.max(0, input - cached);
+  const totalTok = cached + newInput + output;
   const costBar = el("div", "prop-bar");
   const cCache = el("div", "prop-seg seg-cache");
   const cNew = el("div", "prop-seg seg-new");
@@ -717,13 +742,35 @@ export function buildConversationCard(
     setSegmentWidth(cNew, costs.newInputUsd, costs.totalUsd);
     setSegmentWidth(cOut, costs.outputUsd, costs.totalUsd);
   } else {
-    const totalTok = cached + Math.max(0, input - cached) + output;
     setSegmentWidth(cCache, cached, totalTok);
-    setSegmentWidth(cNew, Math.max(0, input - cached), totalTok);
+    setSegmentWidth(cNew, newInput, totalTok);
     setSegmentWidth(cOut, output, totalTok);
   }
   costBar.append(cCache, cNew, cOut);
   costFoot.append(costHdr, costBar);
+
+  if (costs.hasPricedModels || totalTok > 0) {
+    const costLegend = el("div", "legend-row cost-foot-legend num");
+    const items: ReadonlyArray<readonly [string, string]> = costs.hasPricedModels
+      ? [
+          ["seg-cache", `${formatUsdTerm(costs.cachedReadUsd)} cache`],
+          ["seg-new", `${formatUsdTerm(costs.newInputUsd)} new`],
+          ["seg-out", `${formatUsdTerm(costs.outputUsd)} output`],
+        ]
+      : [
+          ["seg-cache", `${formatCompactTokens(cached)} cache`],
+          ["seg-new", `${formatCompactTokens(newInput)} new`],
+          ["seg-out", `${formatCompactTokens(output)} output`],
+        ];
+    for (const [cls, text] of items) {
+      const item = el("span", "legend-item");
+      const dot = el("span", `ldot ${cls}`);
+      dot.setAttribute("aria-hidden", "true");
+      item.append(dot, el("span", null, text));
+      costLegend.append(item);
+    }
+    costFoot.append(costLegend);
+  }
 
   frag.append(costFoot);
   return frag;
@@ -745,7 +792,7 @@ function buildByModelCard(
   // The card's one figure: the whole tree's estimate, in the header, where it summarises
   // the rows beneath it. The unpriced count cannot fit beside the legend at 420 px, so it
   // lives in the element's title/aria-label and the `\u2265` glyph carries the same signal.
-  const { text: overallCostText, unpriced: overallUnpriced } = scopedCostText(byModel);
+  const { text: overallCostText, unpriced: overallUnpriced, costs } = scopedCostText(byModel);
   const totalEl = el("span", "sec-total num", overallCostText);
   if (overallUnpriced > 0) {
     const unpricedLabel = `${overallUnpriced} unpriced ${overallUnpriced === 1 ? "model" : "models"}`;
@@ -770,7 +817,6 @@ function buildByModelCard(
   bmHdr.append(totalEl);
   byModelCard.append(bmHdr);
 
-  const costs = estimateSessionSummary(byModel);
   const fmtCalls = (n: number): string => (n === 1 ? "1 call" : `${n} calls`);
 
   const rankedModels = rankBreakdownRows(
@@ -971,7 +1017,7 @@ export function buildMonitorView(
   const presets = modelPresets(snap);
   const card = el("section", "card");
   card.append(buildLiveCard(stats, presets, session.scope?.is_subagent === true, tooltip));
-  card.append(buildConversationCard(session, latestCallCachePct(stats)));
+  card.append(buildConversationCard(session, latestCallCachePct(stats), tooltip));
   frag.append(card);
 
   const byModelCard = buildByModelCard(session, presets);

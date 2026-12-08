@@ -62,7 +62,7 @@ never the parent; `NULL` is detectable and repairable, a wrong root is not.
 | totals present | `Some` | the numbers |
 
 Two scopes are on screen, each with one figure: the top card's **main thread** (its foot,
-`Main session · est. list price`) and the by-model card's **whole tree** (its header, next to
+`Est. cost`) and the by-model card's **whole tree** (its header, next to
 `Overall usage`). `main = Σ(row.total − row.subagent)`, `tree = Σ(row.total)`. A partially
 priced session renders `≥ $X` and carries the unpriced count in the element's title. There is
 no freshness line: the cost foot does not narrate when the log was last written.
