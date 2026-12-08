@@ -625,6 +625,14 @@ impl UsageEvent {
         Self::from_parts("ollama", "proxy", model, usage, latency_ms)
     }
 
+    pub fn from_openrouter(
+        model: impl Into<String>,
+        usage: &GeminiUsageMetadata,
+        latency_ms: u64,
+    ) -> Self {
+        Self::from_parts("openrouter", "proxy", model, usage, latency_ms)
+    }
+
     pub fn from_antigravity_builtin(
         model: impl Into<String>,
         usage: &GeminiUsageMetadata,
@@ -1315,6 +1323,29 @@ mod tests {
             UsageEvent::from_ollama("qwen3-max", &usage, 10).model,
             "qwen3-max"
         );
+        let or_ev = UsageEvent::from_openrouter(
+            "or--anthropic~sclaude-sonnet-4.6~ehigh",
+            &GeminiUsageMetadata {
+                prompt_token_count: 100,
+                candidates_token_count: 50,
+                cached_content_token_count: 25,
+                thoughts_token_count: 10,
+            },
+            42,
+        );
+        assert_eq!(or_ev.provider, "openrouter");
+        assert_eq!(or_ev.source, "proxy");
+        assert_eq!(or_ev.model, "anthropic/claude-sonnet-4.6");
+        assert_eq!(or_ev.input_tokens, 100);
+        assert_eq!(or_ev.output_tokens, 50);
+        assert_eq!(or_ev.cached_tokens, 25);
+        assert_eq!(or_ev.reasoning_tokens, 10);
+        assert_eq!(or_ev.latency_ms, 42);
+        assert_eq!(
+            UsageEvent::from_openrouter("openai/o3-mini-high", &usage, 10).model,
+            "openai/o3-mini-high"
+        );
+        assert_eq!(USAGE_DB_SCHEMA_VERSION, 4);
         assert_eq!(
             UsageEvent::from_antigravity_builtin("Gemini 5 Nova (High)", &usage, 10).model,
             "Gemini 5 Nova (High)"

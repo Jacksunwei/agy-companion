@@ -1368,3 +1368,173 @@ fn memory_auth_store_ollama_roundtrip_and_validation() {
         "ol_seeded_12345678"
     );
 }
+
+#[test]
+fn openrouter_auth_path_and_credentials_validation_redaction_and_disk_parsing() {
+    assert_eq!(
+        openrouter_auth_path(Path::new("/tmp/agy-companion/config.json")).unwrap(),
+        PathBuf::from("/tmp/agy-companion/auth/openrouter.json")
+    );
+    assert!(openrouter_auth_path(Path::new("../config.json")).is_err());
+
+    // validate_openrouter_api_key accepts valid keys, trims ASCII spaces, and rejects invalid/oversized/placeholder
+    assert_eq!(
+        validate_openrouter_api_key("  sk-or-v1-abc123456789xyz  ").unwrap(),
+        "sk-or-v1-abc123456789xyz"
+    );
+    let exact_max = "k".repeat(MAX_OPENROUTER_API_KEY_BYTES);
+    assert_eq!(validate_openrouter_api_key(&exact_max).unwrap(), exact_max);
+
+    let too_long = "k".repeat(MAX_OPENROUTER_API_KEY_BYTES + 1);
+    for bad in [
+        "",
+        "   ",
+        "sk-or-v1 bad key",
+        "sk-or-v1\nkey",
+        "sk-or-v1\r\nkey",
+        "sk-or-v1\tkey",
+        "sk-or-v1\0key",
+        "sk-or-v1-émoji",
+        PROXY_PLACEHOLDER_API_KEY,
+        "  agy-companion-local  ",
+        too_long.as_str(),
+    ] {
+        let err =
+            validate_openrouter_api_key(bad).expect_err(&format!("expected rejection for {bad:?}"));
+        assert!(matches!(err, CoreError::InvalidAuthCredentials { .. }));
+        assert!(!err.to_string().contains("sk-or-v1"));
+    }
+
+    // Custom Debug never leaks plaintext secret
+    let creds = OpenRouterCredentials::parse("sk-or-v1-super-secret-value-9999").unwrap();
+    assert_eq!(creds.schema_version, OPENROUTER_CREDENTIALS_SCHEMA_VERSION);
+    assert_eq!(creds.api_key_hint().as_deref(), Some("sk-o...9999"));
+    let dbg = format!("{creds:?}");
+    assert!(dbg.contains("[REDACTED]"));
+    assert!(!dbg.contains("super-secret-value"));
+    assert!(!dbg.contains("sk-or-v1"));
+
+    // Disk parser handles missing/null/empty/placeholder as Ok(None), rejects future schema and control chars
+    let path = Path::new("openrouter.json");
+    for none_json in [
+        r#"{}"#,
+        r#"{"schema_version": 1}"#,
+        r#"{"schema_version": 1, "api_key": null}"#,
+        r#"{"schema_version": 1, "api_key": ""}"#,
+        r#"{"schema_version": 1, "api_key": "   "}"#,
+        &format!(r#"{{"schema_version": 1, "api_key": "{PROXY_PLACEHOLDER_API_KEY}"}}"#),
+        &format!(r#"{{"schema_version": 1, "api_key": "  {PROXY_PLACEHOLDER_API_KEY}  "}}"#),
+    ] {
+        assert_eq!(
+            OpenRouterCredentials::from_json_str(none_json, path).unwrap(),
+            None
+        );
+    }
+
+    let loaded = OpenRouterCredentials::from_json_str(
+        r#"{"schema_version": 1, "api_key": "  sk-or-v1-diskkey1234  "}"#,
+        path,
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(loaded.api_key.expose(), "sk-or-v1-diskkey1234");
+
+    assert!(matches!(
+        OpenRouterCredentials::from_json_str(
+            r#"{"schema_version": 2, "api_key": "sk-or-v1-valid"}"#,
+            path
+        ),
+        Err(CoreError::UnsupportedAuthSchemaVersion {
+            found: 2,
+            supported: 1
+        })
+    ));
+    let parse_err =
+        OpenRouterCredentials::from_json_str(r#"{"api_key": "sk-or-v1-secret-bad"#, path)
+            .unwrap_err();
+    assert!(matches!(parse_err, CoreError::ParseAuth { .. }));
+    assert!(!parse_err.to_string().contains("sk-or-v1-secret-bad"));
+}
+
+#[test]
+fn file_and_memory_auth_store_openrouter_roundtrip_0600_and_symlink_guards() {
+    let tmp = TempDir::new().unwrap();
+    let cfg_path = tmp.path().join("config.json");
+    let store = FileAuthStore::for_config_path(&cfg_path).unwrap();
+
+    assert_eq!(store.load_openrouter().unwrap(), None);
+    assert_eq!(store.inspect_openrouter_stamp(), FileStamp::Missing);
+    let (stamp, creds_opt) = store.load_openrouter_with_stamp().unwrap();
+    assert_eq!(stamp, FileStamp::Missing);
+    assert_eq!(creds_opt, None);
+    store.clear_openrouter().unwrap();
+
+    let creds = OpenRouterCredentials::parse("sk-or-v1-file-roundtrip-8888").unwrap();
+    store.save_openrouter(&creds).unwrap();
+    assert_eq!(store.load_openrouter().unwrap(), Some(creds.clone()));
+    let (present_stamp, loaded_opt) = store.load_openrouter_with_stamp().unwrap();
+    assert!(matches!(present_stamp, FileStamp::Present { .. }));
+    assert_eq!(loaded_opt, Some(creds.clone()));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let auth_mode = fs::metadata(store.auth_dir().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        let file_mode = fs::metadata(store.openrouter_path())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(auth_mode, 0o700);
+        assert_eq!(file_mode, 0o600);
+
+        // Symlinked openrouter.json rejected
+        let victim = tmp.path().join("victim.txt");
+        fs::write(&victim, b"untouched").unwrap();
+        fs::remove_file(store.openrouter_path()).unwrap();
+        symlink(&victim, store.openrouter_path()).unwrap();
+        assert!(matches!(
+            store.load_openrouter(),
+            Err(CoreError::Fs(FsError::SymlinkRejected { .. }))
+        ));
+        assert!(matches!(
+            store.save_openrouter(&creds),
+            Err(CoreError::Fs(FsError::SymlinkRejected { .. }))
+        ));
+        assert!(matches!(
+            store.clear_openrouter(),
+            Err(CoreError::Fs(FsError::SymlinkRejected { .. }))
+        ));
+        assert_eq!(fs::read(&victim).unwrap(), b"untouched");
+        fs::remove_file(store.openrouter_path()).unwrap();
+    }
+
+    // Re-save and clear
+    store.save_openrouter(&creds).unwrap();
+    store.clear_openrouter().unwrap();
+    assert_eq!(store.load_openrouter().unwrap(), None);
+
+    // MemoryAuthStore roundtrip
+    let mem = MemoryAuthStore::new();
+    assert_eq!(mem.load_openrouter().unwrap(), None);
+    mem.save_openrouter(&creds).unwrap();
+    assert_eq!(mem.load_openrouter().unwrap(), Some(creds.clone()));
+    let mut bad = creds;
+    bad.api_key = SecretString::new("sk-or-v1-bad\nkey");
+    assert!(matches!(
+        mem.save_openrouter(&bad),
+        Err(CoreError::InvalidAuthCredentials { .. })
+    ));
+    mem.clear_openrouter().unwrap();
+    assert_eq!(mem.load_openrouter().unwrap(), None);
+
+    let seeded = MemoryAuthStore::with_openrouter_key(SecretString::new("sk-or-v1-seeded-1234"));
+    assert_eq!(
+        seeded.load_openrouter().unwrap().unwrap().api_key.expose(),
+        "sk-or-v1-seeded-1234"
+    );
+}

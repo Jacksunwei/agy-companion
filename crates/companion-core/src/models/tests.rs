@@ -1172,6 +1172,41 @@ fn canonicalize_model_id_unifies_variants_prefixes_ollama_and_sanitizes() {
         ("companion/mistral-large-4-on", Some("mistral-large-4-on")),
         ("companion/kimi-k3.1-pro-on", Some("kimi-k3.1-pro-on")),
         ("gemini-4-hydrogen-on", Some("gemini-4-hydrogen-on")),
+        // OpenRouter proxy slugs, curated companion effort variants, and canonical <org>/<model> IDs
+        (
+            "or--anthropic~sclaude-sonnet-4.6",
+            Some("anthropic/claude-sonnet-4.6"),
+        ),
+        (
+            "gemini-api://or--anthropic~sclaude-sonnet-4.6~ehigh",
+            Some("anthropic/claude-sonnet-4.6"),
+        ),
+        (
+            "companion/or--anthropic~sclaude-sonnet-4.6-high",
+            Some("anthropic/claude-sonnet-4.6"),
+        ),
+        (
+            "companion/or--openai~sgpt-5.4-xhigh",
+            Some("openai/gpt-5.4"),
+        ),
+        (
+            "or--meta-llama~sllama-4-maverick~cfree",
+            Some("meta-llama/llama-4-maverick:free"),
+        ),
+        (
+            "or--openai~so3-mini-high~ehigh",
+            Some("openai/o3-mini-high"),
+        ),
+        (
+            "companion/or--openai~so3-mini-high",
+            Some("openai/o3-mini-high"),
+        ),
+        ("openai/o3-mini-high", Some("openai/o3-mini-high")),
+        ("vendor/model-low", Some("vendor/model-low")),
+        ("vendor/model-tiered", Some("vendor/model-tiered")),
+        ("vendor/model-max", Some("vendor/model-max")),
+        ("OpenAI/GPT-4o-Mini", Some("OpenAI/GPT-4o-Mini")),
+        ("or--malformed-high", Some("or--malformed-high")),
         // Sanitization & empty fallbacks
         ("  mod\"el\\\n\r\t\x00🌍-ok  ", Some("model-ok")),
         ("gemini-4-hydrogen-high\n\x00", Some("gemini-4-hydrogen")),
@@ -1235,4 +1270,279 @@ fn canonicalize_model_id_unifies_variants_prefixes_ollama_and_sanitizes() {
     assert_eq!(canonicalize_model_id(&canon_long), canon_long);
     assert_eq!(sanitize_model_id("mod\"el\\\n\r\t\x00🌍-ok"), "model-ok");
     assert_eq!(sanitize_model_id(" \n\t\"\\"), "unknown");
+}
+
+#[test]
+fn validate_openrouter_model_id_accepts_valid_and_preserves_case() {
+    for valid in [
+        "a/b",
+        "anthropic/claude-opus-4.6",
+        "anthropic/claude-sonnet-4.6",
+        "openai/gpt-5.4",
+        "openai/o3-mini-high",
+        "google/gemini-3.1-pro-preview",
+        "meta-llama/llama-4-maverick:free",
+        "anthropic/claude-3.7-sonnet:thinking",
+        "OpenAI/GPT-4o-Mini",
+        "vendor.1_2-3/model_v1.2:beta:fast",
+        "z-ai/glm-5",
+        "0org/0model",
+    ] {
+        validate_openrouter_model_id(valid)
+            .unwrap_or_else(|e| panic!("expected valid for {valid:?}: {e}"));
+    }
+
+    let exact_max = format!("org/{}", "a".repeat(MAX_OPENROUTER_MODEL_LEN - 4));
+    assert_eq!(exact_max.len(), MAX_OPENROUTER_MODEL_LEN);
+    validate_openrouter_model_id(&exact_max).expect("exact max length valid");
+}
+
+#[test]
+fn validate_openrouter_model_id_rejects_malformed_inputs() {
+    let too_long = format!("org/{}", "a".repeat(MAX_OPENROUTER_MODEL_LEN - 3));
+    assert_eq!(too_long.len(), MAX_OPENROUTER_MODEL_LEN + 1);
+
+    for invalid in [
+        "",
+        "a/",
+        "/b",
+        "ab",
+        "anthropic",
+        "a/b/c",
+        "anthropic//claude",
+        "-vendor/model",
+        "vendor-/model",
+        ".vendor/model",
+        "vendor./model",
+        "_vendor/model",
+        "vendor_/model",
+        "vendor/-model",
+        "vendor/.model",
+        "vendor/:free",
+        "vendor/model:",
+        "vendor/model::free",
+        "vendor:tag/model",
+        "vendor/../model",
+        "vendor/model..v2",
+        "vendor/model name",
+        "vendor/model\n",
+        "vendor/model~1",
+        "vendor/model?foo=1",
+        "vendor/model#frag",
+        "vendor/model%20",
+        too_long.as_str(),
+    ] {
+        let err = validate_openrouter_model_id(invalid)
+            .expect_err(&format!("expected rejection for {invalid:?}"));
+        assert!(matches!(err, CoreError::InvalidModel { .. }), "{err:?}");
+    }
+}
+
+#[test]
+fn proxy_slug_is_strictly_bijective_and_rfc3986_reg_name_safe() {
+    let ids = [
+        "anthropic/claude-opus-4.6",
+        "anthropic/claude-sonnet-4.6",
+        "openai/gpt-5.4",
+        "openai/o3-mini-high",
+        "meta-llama/llama-4-maverick:free",
+        "anthropic/claude-3.7-sonnet:thinking",
+        "OpenAI/GPT-4o-Mini",
+        "vendor.a_b-c/model-1.2_3:beta:v2",
+        "z-ai/glm-5",
+        "a/b",
+    ];
+    let efforts: [Option<OpenRouterReasoningEffort>; 6] = [
+        None,
+        Some(OpenRouterReasoningEffort::Minimal),
+        Some(OpenRouterReasoningEffort::Low),
+        Some(OpenRouterReasoningEffort::Medium),
+        Some(OpenRouterReasoningEffort::High),
+        Some(OpenRouterReasoningEffort::XHigh),
+    ];
+
+    let mut seen_slugs = HashSet::new();
+    for id in ids {
+        for effort in efforts {
+            let slug = openrouter_to_proxy_slug(id, effort);
+            assert!(slug.starts_with("or--"), "missing prefix: {slug}");
+            assert!(slug.len() <= MAX_OPENROUTER_SLUG_LEN);
+            assert!(
+                slug.bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'-')),
+                "non-reg-name byte in slug: {slug}"
+            );
+            assert!(
+                seen_slugs.insert(slug.clone()),
+                "slug collision detected: {slug}"
+            );
+            assert!(is_openrouter_proxy_slug(&slug));
+            let decoded = parse_openrouter_proxy_slug(&slug)
+                .unwrap_or_else(|| panic!("failed to decode {slug}"));
+            assert_eq!(decoded, (id.to_string(), effort));
+            assert_eq!(openrouter_to_proxy_slug(&decoded.0, decoded.1), slug);
+        }
+    }
+
+    assert_eq!(
+        openrouter_to_proxy_slug("anthropic/claude-sonnet-4.6", None),
+        "or--anthropic~sclaude-sonnet-4.6"
+    );
+    assert_eq!(
+        openrouter_to_proxy_slug(
+            "anthropic/claude-sonnet-4.6",
+            Some(OpenRouterReasoningEffort::High)
+        ),
+        "or--anthropic~sclaude-sonnet-4.6~ehigh"
+    );
+    assert_eq!(
+        openrouter_to_proxy_slug("meta-llama/llama-4-maverick:free", None),
+        "or--meta-llama~sllama-4-maverick~cfree"
+    );
+    assert_eq!(
+        openrouter_to_proxy_slug("openai/o3-mini-high", Some(OpenRouterReasoningEffort::High)),
+        "or--openai~so3-mini-high~ehigh"
+    );
+    assert_ne!(
+        openrouter_to_proxy_slug("vendor-a/model", None),
+        openrouter_to_proxy_slug("vendor/a-model", None)
+    );
+}
+
+#[test]
+fn proxy_slug_preserves_bijectivity_for_max_length_colon_dense_openrouter_ids() {
+    let efforts: [Option<OpenRouterReasoningEffort>; 6] = [
+        None,
+        Some(OpenRouterReasoningEffort::Minimal),
+        Some(OpenRouterReasoningEffort::Low),
+        Some(OpenRouterReasoningEffort::Medium),
+        Some(OpenRouterReasoningEffort::High),
+        Some(OpenRouterReasoningEffort::XHigh),
+    ];
+
+    for colon_count in [47usize, 56, 78] {
+        // Construct an exact MAX_OPENROUTER_MODEL_LEN (160) ID with `colon_count` colons:
+        // "a/" (2) + "b:".repeat(colon_count) (2 * colon_count) + "b".repeat(158 - 2 * colon_count).
+        let tail_len = MAX_OPENROUTER_MODEL_LEN - 2 - 2 * colon_count;
+        let id = format!("a/{}{}", "b:".repeat(colon_count), "b".repeat(tail_len));
+        assert_eq!(id.len(), MAX_OPENROUTER_MODEL_LEN);
+        assert_eq!(id.bytes().filter(|&b| b == b':').count(), colon_count);
+        assert!(
+            validate_openrouter_model_id(&id).is_ok(),
+            "expected valid 160-char id with {colon_count} colons"
+        );
+
+        for effort in efforts {
+            let slug = openrouter_to_proxy_slug(&id, effort);
+            assert!(
+                slug.len() <= MAX_OPENROUTER_SLUG_LEN,
+                "slug len {} exceeded MAX_OPENROUTER_SLUG_LEN ({MAX_OPENROUTER_SLUG_LEN}) for {colon_count} colons and effort {effort:?}",
+                slug.len()
+            );
+            assert!(is_openrouter_proxy_slug(&slug));
+            assert_eq!(
+                parse_openrouter_proxy_slug(&slug),
+                Some((id.clone(), effort)),
+                "round-trip failed for {colon_count} colons and effort {effort:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn parse_openrouter_proxy_slug_rejects_malformed_escapes_and_non_canonical_forms() {
+    let too_long_slug = format!("or--org~s{}", "a".repeat(MAX_OPENROUTER_SLUG_LEN));
+    for bad in [
+        "",
+        "or--",
+        "anthropic/claude-sonnet-4.6",
+        "OR--anthropic~sclaude-sonnet-4.6",
+        "or--anthropic/claude-sonnet-4.6",
+        "or--anthropic~sclaude:free",
+        "or--anthropic~xclaude",
+        "or--anthropic~sclaude~",
+        "or--anthropic~sclaude~e",
+        "or--anthropic~sclaude~eHIGH",
+        "or--anthropic~sclaude~eultra",
+        "or--anthropic~sclaude~ehigh~elow",
+        "or--anthropic~sclaude~ehigh~sfoo",
+        "or--anthropic~0~sclaude",
+        "or--anthropic~sfoo~sbar",
+        "or--anthropic~sclaude~c",
+        "or--anthropic~sclaude~c~cfree",
+        "or--vendor-~smodel",
+        "or--vendor~s-model",
+        too_long_slug.as_str(),
+    ] {
+        assert_eq!(
+            parse_openrouter_proxy_slug(bad),
+            None,
+            "expected None for malformed slug {bad:?}"
+        );
+        assert!(!is_openrouter_proxy_slug(bad));
+    }
+}
+
+#[test]
+fn curated_openrouter_catalog_is_valid_unique_and_normalized_respects_64_cap() {
+    assert_eq!(CURATED_OPENROUTER_MODELS.len(), 8);
+    let mut seen = HashSet::new();
+    for model in CURATED_OPENROUTER_MODELS {
+        validate_openrouter_model_id(model.id).expect("curated model ID must be valid");
+        assert!(seen.insert(model.id), "duplicate curated id {}", model.id);
+        assert!(model.display_name.ends_with(" (OpenRouter)"));
+        assert_eq!(openrouter_display_name(model.id), model.display_name);
+        assert_eq!(openrouter_family_hint(model.id), model.family_hint);
+        if let Some(def) = model.default_effort {
+            assert!(model.effort_variants.contains(&def));
+        }
+    }
+    assert_eq!(default_enabled_openrouter_models().len(), 8);
+    assert_eq!(curated_openrouter_model_presets().len(), 8);
+
+    assert_eq!(openrouter_family_hint("anthropic/claude-3.5"), "claude");
+    assert_eq!(openrouter_family_hint("OpenAI/o4-mini"), "openai");
+    assert_eq!(openrouter_family_hint("google/gemma-3"), "gemini");
+    assert_eq!(openrouter_family_hint("deepseek/deepseek-chat"), "deepseek");
+    assert_eq!(openrouter_family_hint("qwen/qwen-2.5"), "qwen");
+    assert_eq!(openrouter_family_hint("meta-llama/llama-3.3"), "meta");
+    assert_eq!(openrouter_family_hint("mistralai/mistral-large"), "mistral");
+    assert_eq!(openrouter_family_hint("nvidia/nemotron"), "nvidia");
+    assert_eq!(openrouter_family_hint("z-ai/glm-5"), "zai");
+    assert_eq!(openrouter_family_hint("minimax/minimax-m1"), "minimax");
+    assert_eq!(openrouter_family_hint("x-ai/grok-4"), "openrouter");
+    assert_eq!(
+        openrouter_display_name("x-ai/grok-4"),
+        "x-ai/grok-4 (OpenRouter)"
+    );
+
+    assert_eq!(
+        normalize_enabled_openrouter_models(vec![]).unwrap(),
+        Vec::<String>::new()
+    );
+    let deduped = normalize_enabled_openrouter_models(vec![
+        "openai/gpt-5.4".to_string(),
+        "anthropic/claude-sonnet-4.6".to_string(),
+        "openai/gpt-5.4".to_string(),
+    ])
+    .unwrap();
+    assert_eq!(
+        deduped,
+        vec!["openai/gpt-5.4", "anthropic/claude-sonnet-4.6"]
+    );
+
+    let exact_cap: Vec<String> = (0..MAX_OPENROUTER_ENABLED_MODELS)
+        .map(|i| format!("org/model-{i}"))
+        .collect();
+    assert_eq!(
+        normalize_enabled_openrouter_models(exact_cap.clone())
+            .unwrap()
+            .len(),
+        MAX_OPENROUTER_ENABLED_MODELS
+    );
+
+    let mut over_cap = exact_cap;
+    over_cap.push("org/model-overflow".to_string());
+    let err = normalize_enabled_openrouter_models(over_cap).unwrap_err();
+    assert!(matches!(err, CoreError::InvalidModel { .. }));
 }

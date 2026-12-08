@@ -1,6 +1,6 @@
 ---
 status: canonical
-last_verified: 2026-12-04
+last_verified: 2026-12-08
 ---
 
 # Usage accounting
@@ -82,4 +82,8 @@ out of the user's log. Every change here reverts with `git revert` and no data m
 ## Related attribution & sibling quota stores
 
 - **Workspace project attribution (`crates/companion-core/src/usage/agy_projects.rs`):** Enriches the **Usage** tab's `Project` breakdown with friendly workspace names from `~/.gemini/config/projects/*.json` and `~/.gemini/antigravity/conversation_summaries.db` via bounded `fs_safe` / read-only lookups.
-- **Sibling quota caches:** Codex rate-limit headers (`crates/companion-core/src/codex_quota/`) and Ollama Cloud balance/cooldown state (`crates/companion-core/src/ollama_quota/`) live in dedicated `0600` SQLite databases (`codex-quota.db`, `ollama-quota.db`) beside `usage.db` so quota updates never mutate `usage.db`'s schema.
+- **Sibling quota & pricing caches (`usage.db` stays at `v4`):** Codex rate-limit headers (`crates/companion-core/src/codex_quota/`), Ollama Cloud balance/cooldown state (`crates/companion-core/src/ollama_quota/`), and OpenRouter spend/rate/cost data (`crates/companion-core/src/openrouter_quota/`) live in dedicated `0600` SQLite databases (`codex-quota.db`, `ollama-quota.db`, `openrouter-quota.db`) beside `usage.db` so provider-specific quota or billing metadata never bumps `USAGE_DB_SCHEMA_VERSION` beyond `4`.
+- **OpenRouter 3-tier cost resolution (`openrouter-quota.db`, see [ADR 0002](../decisions/0002-chat-completions-adapter-and-openrouter.md)):** `usage_events` records OpenRouter token counts and `response_id` under `provider = "openrouter"`, `source = "proxy"`, while `openrouter-quota.db` stores `openrouter_key_status` (`GET /api/v1/key`), `openrouter_model_prices` (`GET /api/v1/models` live rates), and `openrouter_call_costs` (exact `usage.cost` and BYOK `upstream_inference_cost` keyed by `response_id`). Cost resolution follows three ordered tiers:
+  1. **Exact call cost:** `openrouter_call_costs.cost_usd` matched by `response_id` (displaying `upstream_inference_cost_usd` distinctly when `is_byok == true`; never double-adding it when `is_byok == false`).
+  2. **Live-rate estimate fallback:** Multiply `usage_events` tokens by cached `openrouter_model_prices` rates (`prompt`, `completion`, `cache_read`, `cache_write`) when exact `usage.cost` is absent.
+  3. **Unpriced fallback:** Render unpriced (`—`) rather than fabricating a stale static rate.
