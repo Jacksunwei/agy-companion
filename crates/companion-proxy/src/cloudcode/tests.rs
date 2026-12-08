@@ -3839,11 +3839,12 @@ fn model_icon_families_enforce_svg_allowlist_encoding_caps_and_wcag_contrast() {
         (ModelIconFamily::Qwen, ("#082DFF", "#7C78FF")),
         (ModelIconFamily::Nvidia, ("#5A9312", "#74B71B")),
         (ModelIconFamily::Ollama, ("#18181B", "#F4F4F5")),
+        (ModelIconFamily::OpenRouter, ("#18181B", "#F4F4F5")),
     ]);
 
-    assert_eq!(ModelIconFamily::ALL.len(), 14);
+    assert_eq!(ModelIconFamily::ALL.len(), 16);
     let unique_families: HashSet<ModelIconFamily> = ModelIconFamily::ALL.into_iter().collect();
-    assert_eq!(unique_families.len(), 14);
+    assert_eq!(unique_families.len(), 16);
 
     for family in ModelIconFamily::ALL {
         assert_eq!(
@@ -4601,5 +4602,358 @@ async fn forward_raw_remains_strictly_single_attempt_on_connect_refusal() {
         started.elapsed() < std::time::Duration::from_millis(500),
         "forward_raw took {:?}; expected immediate single-attempt failure without retry backoff",
         started.elapsed()
+    );
+}
+
+#[test]
+fn openrouter_icon_family_maps_provider_prefixes_and_fallback_deterministically() {
+    use super::icons::{ModelIconFamily, openrouter_icon_family};
+
+    let cases = [
+        ("anthropic/claude-opus-4.6", ModelIconFamily::Claude),
+        ("anthropic/claude-sonnet-4.6", ModelIconFamily::Claude),
+        ("ANTHROPIC/claude-haiku-4.5", ModelIconFamily::Claude),
+        ("openai/gpt-5.4", ModelIconFamily::OpenAi),
+        ("openai/o3-mini-high", ModelIconFamily::OpenAi),
+        ("google/gemini-3.1-pro-preview", ModelIconFamily::Gemini),
+        ("deepseek/deepseek-r1", ModelIconFamily::DeepSeek),
+        ("deepseek/deepseek-v3.2", ModelIconFamily::DeepSeek),
+        ("qwen/qwen3-coder", ModelIconFamily::Qwen),
+        ("meta-llama/llama-4-maverick", ModelIconFamily::Meta),
+        ("mistralai/mistral-large:free", ModelIconFamily::Mistral),
+        ("nvidia/nemotron-ultra", ModelIconFamily::Nvidia),
+        ("z-ai/glm-5", ModelIconFamily::Zai),
+        ("minimax/minimax-m2", ModelIconFamily::MiniMax),
+        ("x-ai/grok-4", ModelIconFamily::OpenRouter),
+        ("openrouter/auto", ModelIconFamily::OpenRouter),
+    ];
+    for (id, expected) in cases {
+        assert_eq!(
+            openrouter_icon_family(id),
+            expected,
+            "wrong icon family for OpenRouter model {id:?}"
+        );
+    }
+}
+
+#[test]
+fn merge_available_models_with_openrouter_uses_disjoint_m700_band_decoupled_keys_and_zero_shift() {
+    use super::icons::{ModelIconFamily, model_icon_details_json};
+
+    let upstream = json!({
+        "models": {
+            "gemini-3.1-pro-low": {
+                "model": "MODEL_PLACEHOLDER_M410",
+                "displayName": "Gemini 3.1 Pro (Low)"
+            },
+            "future-builtin-collision": {
+                "model": "MODEL_PLACEHOLDER_M700",
+                "displayName": "Future Builtin"
+            }
+        },
+        "agentModelSorts": [{
+            "displayName": "Recommended",
+            "groups": [{
+                "displayName": "Models",
+                "modelIds": ["gemini-3.1-pro-low", "future-builtin-collision"]
+            }]
+        }],
+        "groupedModels": {}
+    });
+
+    // 1. Empty openrouter_models with empty other providers leaves upstream untouched.
+    let empty_bytes = merge_available_models_with_openrouter(
+        &serde_json::to_vec(&upstream).unwrap(),
+        &[],
+        "",
+        &[],
+        "",
+        &[],
+        "",
+        &[],
+    )
+    .unwrap();
+    let empty_val: Value = serde_json::from_slice(&empty_bytes).unwrap();
+    assert_eq!(empty_val["models"].as_object().unwrap().len(), 2);
+
+    // 2. Full Gemini/Codex/Ollama (M334..=M395) + all 8 curated OpenRouter + 2 dynamic OpenRouter.
+    let all_gemini: Vec<String> = companion_core::CURATED_GEMINI_MODELS
+        .iter()
+        .map(|m| m.id.to_string())
+        .collect();
+    let all_codex: Vec<String> = companion_core::CURATED_CODEX_MODELS
+        .iter()
+        .map(|m| m.id.to_string())
+        .collect();
+    let all_ollama: Vec<String> = companion_core::CURATED_OLLAMA_MODELS
+        .iter()
+        .map(|m| m.id.to_string())
+        .collect();
+    let mut openrouter_models = companion_core::default_enabled_openrouter_models();
+    openrouter_models.push("mistralai/mistral-large:free".to_string());
+    openrouter_models.push("openai/o3-mini-high".to_string());
+
+    let merged_bytes = merge_available_models_with_openrouter(
+        &serde_json::to_vec(&upstream).unwrap(),
+        &all_gemini,
+        "gemini-4-hydrogen",
+        &all_codex,
+        "gpt-6.2-astra",
+        &all_ollama,
+        "kimi-k3.1-pro",
+        &openrouter_models,
+    )
+    .expect("merge with openrouter");
+    let merged: Value = serde_json::from_slice(&merged_bytes).unwrap();
+    let models = merged["models"].as_object().unwrap();
+    let grouped = merged["groupedModels"].as_object().unwrap();
+    let sort_ids: Vec<&str> = merged["agentModelSorts"][0]["groups"][0]["modelIds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+
+    // Existing Gemini/Codex/Ollama curated bindings in M334..=M395 remain 100% unshifted!
+    assert_eq!(
+        models["companion/gemini-4-hydrogen-low"]["model"],
+        "MODEL_PLACEHOLDER_M334"
+    );
+    assert_eq!(
+        models["companion/gpt-6.2-astra-low"]["model"],
+        "MODEL_PLACEHOLDER_M351"
+    );
+    assert_eq!(
+        models["companion/kimi-k3.1-pro-max"]["model"],
+        "MODEL_PLACEHOLDER_M365"
+    );
+    assert_eq!(
+        models["companion/gemma4:31b-off"]["model"],
+        "MODEL_PLACEHOLDER_M395"
+    );
+
+    // Upstream M700 collision is preserved untouched; claude-opus-4.6-low probes to M701+ instead.
+    assert_eq!(
+        models["future-builtin-collision"]["model"],
+        "MODEL_PLACEHOLDER_M700"
+    );
+    assert_ne!(
+        models["companion/or--anthropic~sclaude-opus-4.6-low"]["model"],
+        "MODEL_PLACEHOLDER_M700"
+    );
+
+    // Critical B3 key decoupling for effort variants:
+    // - groupedModels key = companion/<base_slug>
+    // - models{} & agentModelSorts key = companion/<base_slug>-<effort>
+    // - modelUrl = gemini-api://<base_slug>~e<effort>
+    let sonnet_base = "companion/or--anthropic~sclaude-sonnet-4.6";
+    let sonnet_high = "companion/or--anthropic~sclaude-sonnet-4.6-high";
+    assert!(grouped.contains_key(sonnet_base));
+    assert_eq!(
+        grouped[sonnet_base]["displayName"],
+        "Claude Sonnet 4.6 (OpenRouter)"
+    );
+    assert_eq!(grouped[sonnet_base]["defaultThinkingSuffix"], "medium");
+    assert_eq!(
+        models[sonnet_high]["modelUrl"],
+        "gemini-api://or--anthropic~sclaude-sonnet-4.6~ehigh"
+    );
+    assert_eq!(
+        models[sonnet_high]["displayName"],
+        "Claude Sonnet 4.6 (OpenRouter) (High)"
+    );
+    assert_eq!(
+        models[sonnet_high]["iconDetails"],
+        model_icon_details_json(ModelIconFamily::Claude)
+    );
+    assert!(sort_ids.contains(&sonnet_high));
+
+    // Single-variant curated & dynamic models (including :free and -high):
+    let v32_key = "companion/or--deepseek~sdeepseek-v3.2";
+    assert_eq!(
+        models[v32_key]["modelUrl"],
+        "gemini-api://or--deepseek~sdeepseek-v3.2"
+    );
+    assert_eq!(models[v32_key]["displayName"], "DeepSeek V3.2 (OpenRouter)");
+    assert!(!grouped.contains_key(v32_key));
+    assert_eq!(
+        models[v32_key]["iconDetails"],
+        model_icon_details_json(ModelIconFamily::DeepSeek)
+    );
+
+    let mistral_free = "companion/or--mistralai~smistral-large~cfree";
+    assert_eq!(
+        models[mistral_free]["modelUrl"],
+        "gemini-api://or--mistralai~smistral-large~cfree"
+    );
+    assert_eq!(
+        models[mistral_free]["iconDetails"],
+        model_icon_details_json(ModelIconFamily::Mistral)
+    );
+    let mistral_enum = models[mistral_free]["model"].as_str().unwrap();
+    let mistral_num: u32 = mistral_enum
+        .strip_prefix("MODEL_PLACEHOLDER_M")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(
+        (760..=799).contains(&mistral_num),
+        "dynamic OpenRouter model must land in M760..=M799, got {mistral_enum}"
+    );
+
+    let o3_high = "companion/or--openai~so3-mini-high";
+    assert_eq!(
+        models[o3_high]["modelUrl"],
+        "gemini-api://or--openai~so3-mini-high"
+    );
+    assert_eq!(
+        models[o3_high]["iconDetails"],
+        model_icon_details_json(ModelIconFamily::OpenAi)
+    );
+
+    // Every enum across the entire merged catalog must be globally unique.
+    let mut all_enums = HashSet::new();
+    for (k, v) in models {
+        let e = v["model"].as_str().unwrap().to_string();
+        assert!(all_enums.insert(e.clone()), "duplicate enum {e} on {k}");
+    }
+}
+
+#[test]
+fn openrouter_slot_band_spills_dynamic_into_curated_and_skips_safely_when_all_100_occupied() {
+    use super::slots::{
+        OPENROUTER_ENUM_END, OPENROUTER_ENUM_START, assign_openrouter_placeholder_enums,
+    };
+
+    // 1. Occupy all 40 dynamic slots (M760..=M799) via upstream -> dynamic model spills to M700..=M759.
+    let mut used_dynamic: HashSet<String> = (760..=799)
+        .map(|n| format!("MODEL_PLACEHOLDER_M{n}"))
+        .collect();
+    let dynamic_only = vec!["x-ai/grok-4".to_string()];
+    let spilled = assign_openrouter_placeholder_enums(&dynamic_only, &used_dynamic);
+    let spilled_enum = spilled
+        .get("x-ai/grok-4")
+        .expect("must spill into M700..=M759");
+    let num: u32 = spilled_enum
+        .strip_prefix("MODEL_PLACEHOLDER_M")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!((700..=759).contains(&num), "got {spilled_enum}");
+
+    // 2. Occupy ALL 100 slots (M700..=M799) -> fails safely without panicking or overwriting.
+    for n in OPENROUTER_ENUM_START..=OPENROUTER_ENUM_END {
+        used_dynamic.insert(format!("MODEL_PLACEHOLDER_M{n}"));
+    }
+    let full_models = vec![
+        "anthropic/claude-opus-4.6".to_string(),
+        "x-ai/grok-4".to_string(),
+    ];
+    let assigned_when_full = assign_openrouter_placeholder_enums(&full_models, &used_dynamic);
+    assert!(
+        assigned_when_full.is_empty(),
+        "must skip all OpenRouter slots when M700..=M799 are already occupied"
+    );
+}
+
+#[test]
+fn openrouter_multi_variant_model_skips_atomically_under_slot_pressure_without_dangling_default_suffix()
+ {
+    // Occupy M700..=M797 (leaving only 2 free slots: M798 and M799).
+    // `anthropic/claude-opus-4.6` requires 4 slots (low, medium, high, xhigh) with default "high",
+    // so it must be skipped atomically rather than partially emitting low/medium with a dangling
+    // `defaultThinkingSuffix: "high"`. Meanwhile, a 2-slot model (`deepseek/deepseek-r1`) or
+    // 1-slot model (`deepseek/deepseek-v3.2`) must still fit cleanly.
+    let mut upstream_models = serde_json::Map::new();
+    for n in 700..=797 {
+        upstream_models.insert(
+            format!("builtin-m{n}"),
+            json!({
+                "model": format!("MODEL_PLACEHOLDER_M{n}"),
+                "displayName": format!("Builtin M{n}")
+            }),
+        );
+    }
+    let upstream = json!({
+        "models": upstream_models,
+        "agentModelSorts": [{
+            "displayName": "Recommended",
+            "groups": [{ "displayName": "Models", "modelIds": ["builtin-m700"] }]
+        }],
+        "groupedModels": {}
+    });
+
+    // 1. Only claude-opus-4.6 enabled with 2 slots free -> skipped atomically, zero dangling entries.
+    let opus_only_bytes = merge_available_models_with_openrouter(
+        &serde_json::to_vec(&upstream).unwrap(),
+        &[],
+        "",
+        &[],
+        "",
+        &[],
+        "",
+        &["anthropic/claude-opus-4.6".to_string()],
+    )
+    .unwrap();
+    let opus_only: Value = serde_json::from_slice(&opus_only_bytes).unwrap();
+    let opus_models = opus_only["models"].as_object().unwrap();
+    assert!(
+        !opus_models
+            .keys()
+            .any(|k| k.starts_with("companion/or--anthropic~sclaude-opus-4.6")),
+        "claude-opus-4.6 must be skipped atomically when fewer than 4 slots remain"
+    );
+    assert!(
+        !opus_only["groupedModels"]
+            .as_object()
+            .unwrap()
+            .contains_key("companion/or--anthropic~sclaude-opus-4.6"),
+        "skipped multi-variant model must not emit a groupedModels entry"
+    );
+
+    // 2. claude-opus-4.6 (needs 4) + deepseek-r1 (needs 2) with 2 slots free -> opus skipped,
+    //    deepseek-r1 admitted cleanly into M798..=M799 with non-dangling defaultThinkingSuffix.
+    let mixed_bytes = merge_available_models_with_openrouter(
+        &serde_json::to_vec(&upstream).unwrap(),
+        &[],
+        "",
+        &[],
+        "",
+        &[],
+        "",
+        &[
+            "anthropic/claude-opus-4.6".to_string(),
+            "deepseek/deepseek-r1".to_string(),
+        ],
+    )
+    .unwrap();
+    let mixed: Value = serde_json::from_slice(&mixed_bytes).unwrap();
+    let mixed_models = mixed["models"].as_object().unwrap();
+    let mixed_groups = mixed["groupedModels"].as_object().unwrap();
+    assert!(
+        !mixed_models
+            .keys()
+            .any(|k| k.starts_with("companion/or--anthropic~sclaude-opus-4.6"))
+    );
+    let r1_base = "companion/or--deepseek~sdeepseek-r1";
+    let r1_group = mixed_groups
+        .get(r1_base)
+        .expect("deepseek-r1 must fit cleanly in remaining 2 slots");
+    let default_suffix = r1_group["defaultThinkingSuffix"]
+        .as_str()
+        .expect("deepseek-r1 defaultThinkingSuffix");
+    let suffixes: Vec<&str> = r1_group["supportedThinkingLevels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e.get("thinkingSuffix").and_then(Value::as_str))
+        .collect();
+    assert!(
+        suffixes.contains(&default_suffix),
+        "defaultThinkingSuffix {default_suffix:?} missing from supportedThinkingLevels {suffixes:?}"
+    );
+    assert!(
+        mixed_models.contains_key(&format!("{r1_base}-{default_suffix}")),
+        "defaultThinkingSuffix variant missing from models{{}}"
     );
 }

@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Instant;
 
 #[cfg(feature = "sqlite")]
 use companion_core::codex_quota::CodexQuotaStore;
@@ -9,23 +10,27 @@ use companion_core::fs_safe::FileStamp;
 use companion_core::integration::{IntegrationOptions, IntegrationStatus};
 #[cfg(feature = "sqlite")]
 use companion_core::ollama_quota::OllamaQuotaStore;
+#[cfg(feature = "sqlite")]
+use companion_core::openrouter_quota::OpenRouterQuotaStore;
 use companion_core::protocol::PROTOCOL_VERSION;
 use companion_core::{
     AuthStore, CloudCodeStatus, CodexCredentials, CodexRateLimitsSnapshot, Config, CoreError,
-    FileAuthStore, GeminiCredentials, HostPlatform, OllamaCredentials, ProxyHealthSummary,
-    StatsSnapshot, curated_codex_model_presets, curated_model_presets,
-    curated_ollama_model_presets,
+    FileAuthStore, GeminiCredentials, HostPlatform, OllamaCredentials, OpenRouterCredentials,
+    ProxyHealthSummary, SecretString, StatsSnapshot, curated_codex_model_presets,
+    curated_model_presets, curated_ollama_model_presets,
 };
 #[cfg(feature = "sqlite")]
 use companion_core::{CODEX_AUTH_FILENAME, inspect_auth_file_stamp};
 #[cfg(feature = "sqlite")]
 use companion_providers::CodexProvider;
 use companion_providers::{
-    CodexAuthManager, DEFAULT_PROBE_TIMEOUT, LoopbackProxyClient, evaluate_health,
+    CodexAuthManager, DEFAULT_PROBE_TIMEOUT, LoopbackProxyClient, OpenRouterCatalogCache,
+    evaluate_health,
 };
 
 use crate::types::{
-    AccountPlanStatus, OllamaBalanceStatus, SettingsSnapshot, UiError, UiServerOptions,
+    AccountPlanStatus, OllamaBalanceStatus, OpenRouterKeyStatusSnapshot, SettingsSnapshot, UiError,
+    UiServerOptions,
 };
 use crate::ui_resource::{EMBEDDED_UI_HTML, load_ui_html_override, resolve_ui_html_override_path};
 
@@ -56,6 +61,22 @@ fn codex_auth_stamp(store: &dyn AuthStore) -> Option<FileStamp> {
         .map(|dir| inspect_auth_file_stamp(dir, CODEX_AUTH_FILENAME))
 }
 
+pub(crate) struct LoadedConfigAndAuth {
+    pub(crate) cfg: Config,
+    pub(crate) gemini_creds: Option<GeminiCredentials>,
+    pub(crate) codex_auth: LoadedCodexAuth,
+    pub(crate) ollama_creds: Option<OllamaCredentials>,
+    pub(crate) openrouter_creds: Option<OpenRouterCredentials>,
+}
+
+pub(crate) struct OpenRouterCatalogSlot {
+    pub(crate) base_url: String,
+    pub(crate) api_key: Option<SecretString>,
+    pub(crate) cache: OpenRouterCatalogCache,
+    pub(crate) fetched_at: Option<Instant>,
+    pub(crate) fetched_at_ms: Option<u64>,
+}
+
 #[derive(Clone)]
 pub struct CompanionUiServer {
     pub(crate) config_path: PathBuf,
@@ -65,6 +86,8 @@ pub struct CompanionUiServer {
     pub(crate) config_write_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) integration_write_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) latched_hybrid_active: Arc<AtomicBool>,
+    pub(crate) openrouter_catalog: Arc<Mutex<Option<OpenRouterCatalogSlot>>>,
+    pub(crate) openrouter_key_error_streak: Arc<AtomicU32>,
     pub(crate) options: UiServerOptions,
 }
 
@@ -114,6 +137,8 @@ impl CompanionUiServer {
             config_write_lock: Arc::new(tokio::sync::Mutex::new(())),
             integration_write_lock: Arc::new(tokio::sync::Mutex::new(())),
             latched_hybrid_active: Arc::new(AtomicBool::new(false)),
+            openrouter_catalog: Arc::new(Mutex::new(None)),
+            openrouter_key_error_streak: Arc::new(AtomicU32::new(0)),
             options,
         })
     }
@@ -140,15 +165,7 @@ impl CompanionUiServer {
 
     pub(crate) async fn load_config_and_auth_blocking(
         &self,
-    ) -> Result<
-        (
-            Config,
-            Option<GeminiCredentials>,
-            LoadedCodexAuth,
-            Option<OllamaCredentials>,
-        ),
-        String,
-    > {
+    ) -> Result<LoadedConfigAndAuth, String> {
         let config_path = self.config_path.clone();
         let auth_store = Arc::clone(&self.auth_store);
         tokio::task::spawn_blocking(move || {
@@ -156,10 +173,32 @@ impl CompanionUiServer {
             let gemini_creds = auth_store.load_gemini()?;
             let codex_auth = LoadedCodexAuth::load(auth_store.as_ref())?;
             let ollama_creds = auth_store.load_ollama()?;
-            Ok::<_, CoreError>((cfg, gemini_creds, codex_auth, ollama_creds))
+            let openrouter_creds = auth_store.load_openrouter()?;
+            Ok::<_, CoreError>(LoadedConfigAndAuth {
+                cfg,
+                gemini_creds,
+                codex_auth,
+                ollama_creds,
+                openrouter_creds,
+            })
         })
         .await
         .map_err(|err| format!("config/auth load task failed: {err}"))?
+        .map_err(|err| err.to_string())
+    }
+
+    pub(crate) async fn load_openrouter_config_and_auth_blocking(
+        &self,
+    ) -> Result<(Config, Option<OpenRouterCredentials>), String> {
+        let config_path = self.config_path.clone();
+        let auth_store = Arc::clone(&self.auth_store);
+        tokio::task::spawn_blocking(move || {
+            let cfg = Config::load_or_default(&config_path)?;
+            let openrouter_creds = auth_store.load_openrouter()?;
+            Ok::<_, CoreError>((cfg, openrouter_creds))
+        })
+        .await
+        .map_err(|err| format!("openrouter config/auth load task failed: {err}"))?
         .map_err(|err| err.to_string())
     }
 
@@ -295,12 +334,46 @@ impl CompanionUiServer {
         .flatten()
     }
 
+    #[cfg(feature = "sqlite")]
+    async fn read_openrouter_key_status(
+        &self,
+        cfg: &Config,
+        openrouter_creds: Option<&OpenRouterCredentials>,
+    ) -> Option<OpenRouterKeyStatusSnapshot> {
+        let creds = openrouter_creds?;
+        if creds.validate().is_err() {
+            return None;
+        }
+        let expected_key = creds.api_key.expose().to_string();
+        let cfg = cfg.clone();
+        let store = Arc::clone(&self.auth_store);
+        tokio::task::spawn_blocking(move || {
+            let current = store.load_openrouter().ok().flatten()?;
+            if current.api_key.expose() != expected_key {
+                return None;
+            }
+            let cache = OpenRouterQuotaStore::new(cfg.effective_usage_dir().ok()?).ok()?;
+            let record = cache.load_key_status().ok().flatten()?;
+            if record.fetched_at_ms == 0 {
+                return None;
+            }
+            let after = store.load_openrouter().ok().flatten()?;
+            (after.api_key.expose() == expected_key)
+                .then(|| OpenRouterKeyStatusSnapshot::from(record))
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub(crate) async fn build_snapshot_with_session(
         &self,
         cfg: &Config,
         gemini_creds: Option<&GeminiCredentials>,
         codex_auth: Option<&LoadedCodexAuth>,
         ollama_creds: Option<&OllamaCredentials>,
+        openrouter_creds: Option<&OpenRouterCredentials>,
         integration_override: Option<IntegrationStatus>,
         conversation_id: Option<&str>,
     ) -> SettingsSnapshot {
@@ -389,10 +462,19 @@ impl CompanionUiServer {
         let ollama_balance = self.read_ollama_balance(cfg, ollama_creds).await;
         #[cfg(not(feature = "sqlite"))]
         let ollama_balance: Option<OllamaBalanceStatus> = None;
+        #[cfg(feature = "sqlite")]
+        let openrouter_key_status = self.read_openrouter_key_status(cfg, openrouter_creds).await;
+        #[cfg(not(feature = "sqlite"))]
+        let openrouter_key_status: Option<OpenRouterKeyStatusSnapshot> = None;
         let codex_creds = codex_auth.and_then(|auth| auth.credentials.as_ref());
 
         SettingsSnapshot {
-            config: cfg.redacted_with_auth(gemini_creds, codex_creds, ollama_creds),
+            config: cfg.redacted_with_all_auth(
+                gemini_creds,
+                codex_creds,
+                ollama_creds,
+                openrouter_creds,
+            ),
             binary_version,
             proxy,
             version_skew,
@@ -407,6 +489,7 @@ impl CompanionUiServer {
             reopen_pending: false,
             codex_usage_limits,
             ollama_balance,
+            openrouter_key_status,
             platform: HostPlatform::current(),
             account_plan,
             proxy_rss_bytes,

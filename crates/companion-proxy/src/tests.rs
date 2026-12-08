@@ -1740,3 +1740,227 @@ async fn hot_reloads_ollama_auth_key_rotation_revocation_and_base_url() {
     upstream1_handle.abort();
     upstream2_handle.abort();
 }
+
+#[tokio::test]
+async fn hot_reloads_openrouter_auth_key_rotation_revocation_and_base_url() {
+    use companion_core::{OPENROUTER_AUTH_FILENAME, OpenRouterCredentials, SecretString};
+    use companion_providers::{ForwardRequest, ObservedCallCost, UsageCostObserver};
+
+    struct RecordingObserver(Mutex<Vec<ObservedCallCost>>);
+    impl UsageCostObserver for RecordingObserver {
+        fn on_call_usage(&self, observed: ObservedCallCost) {
+            self.0.lock().unwrap().push(observed);
+        }
+    }
+
+    async fn spawn_openrouter_mock(
+        tag: &'static str,
+    ) -> (
+        SocketAddr,
+        Arc<Mutex<Vec<Option<String>>>>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let auths = Arc::new(Mutex::new(Vec::new()));
+        let auths_srv = Arc::clone(&auths);
+        let app = Router::new().route(
+            "/chat/completions",
+            post(move |headers: HeaderMap| {
+                let auths_srv = Arc::clone(&auths_srv);
+                async move {
+                    let auth = headers
+                        .get(header::AUTHORIZATION)
+                        .and_then(|v| v.to_str().ok())
+                        .map(str::to_string);
+                    auths_srv.lock().unwrap().push(auth);
+                    let body = serde_json::json!({
+                        "id": format!("gen-{tag}"),
+                        "model": "anthropic/claude-sonnet-4.6",
+                        "choices": [{
+                            "index": 0,
+                            "message": { "role": "assistant", "content": tag },
+                            "finish_reason": "stop"
+                        }],
+                        "usage": {
+                            "prompt_tokens": 10,
+                            "completion_tokens": 5,
+                            "total_tokens": 15,
+                            "cost": 0.0005
+                        }
+                    })
+                    .to_string();
+                    Response::builder()
+                        .status(StatusCode::OK)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(body))
+                        .unwrap()
+                }
+            }),
+        );
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let handle = tokio::spawn(async move {
+            axum::serve(listener, app).await.unwrap();
+        });
+        (addr, auths, handle)
+    }
+
+    let (upstream1_addr, upstream1_auths, upstream1_handle) =
+        spawn_openrouter_mock("openrouter-1").await;
+    let (upstream2_addr, upstream2_auths, upstream2_handle) =
+        spawn_openrouter_mock("openrouter-2").await;
+
+    let tmp = TempDir::new().unwrap();
+    let cfg_path = tmp.path().join("config.json");
+    let auth_store = Arc::new(FileAuthStore::for_config_path(&cfg_path).unwrap());
+    let observer = Arc::new(RecordingObserver(Mutex::new(Vec::new())));
+
+    let mut cfg = Config::default();
+    cfg.providers.openrouter.base_url = format!("http://{upstream1_addr}");
+    cfg.save_secure(&cfg_path).unwrap();
+
+    let state = ProxyState::from_config_with_options(
+        cfg.clone(),
+        Arc::new(NoopUsageSink),
+        ProxyStateOptions {
+            config_path: Some(cfg_path.clone()),
+            auth_store: Some(auth_store.clone()),
+            env_fallback: false,
+            openrouter_cost_observer: Some(observer.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // 1. Starts unauthenticated when auth/openrouter.json is absent.
+    let initial = state.active_provider().await;
+    assert!(!initial.openrouter_authenticated);
+    assert!(initial.openrouter_provider.is_none());
+    assert!(state.openrouter_provider().await.is_none());
+
+    // 2. Writing auth/openrouter.json hot-reloads immediately to authenticated + attaches observer.
+    auth_store
+        .save_openrouter(&OpenRouterCredentials::new(SecretString::new(
+            "sk-or-v1-hot-reload-1",
+        )))
+        .unwrap();
+    let active1 = state.active_provider().await;
+    assert!(active1.openrouter_authenticated);
+    assert!(state.openrouter_provider().await.is_some());
+    let _ = active1
+        .openrouter_provider
+        .as_ref()
+        .expect("openrouter_provider must exist")
+        .forward_gemini(ForwardRequest {
+            path_and_query: "/v1beta/models/or--anthropic~sclaude-sonnet-4.6:generateContent"
+                .to_string(),
+            body: bytes::Bytes::from_static(
+                br#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#,
+            ),
+            content_type: Some("application/json".to_string()),
+            api_key_override: None,
+            conversation_id: None,
+        })
+        .await
+        .expect("forward openrouter 1");
+    assert_eq!(
+        upstream1_auths.lock().unwrap().last().cloned().flatten(),
+        Some("Bearer sk-or-v1-hot-reload-1".to_string())
+    );
+    assert_eq!(observer.0.lock().unwrap().len(), 1);
+
+    // 3. Rotating auth/openrouter.json rebuilds OpenRouterProvider (never caching stale credentials).
+    auth_store
+        .save_openrouter(&OpenRouterCredentials::new(SecretString::new(
+            "sk-or-v1-hot-reload-2",
+        )))
+        .unwrap();
+    let active2 = state.active_provider().await;
+    assert!(active2.openrouter_authenticated);
+    let _ = active2
+        .openrouter_provider
+        .as_ref()
+        .expect("openrouter_provider must exist")
+        .forward_gemini(ForwardRequest {
+            path_and_query: "/v1beta/models/or--anthropic~sclaude-sonnet-4.6:generateContent"
+                .to_string(),
+            body: bytes::Bytes::from_static(
+                br#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#,
+            ),
+            content_type: Some("application/json".to_string()),
+            api_key_override: None,
+            conversation_id: None,
+        })
+        .await
+        .expect("forward openrouter 2");
+    assert_eq!(
+        upstream1_auths.lock().unwrap().last().cloned().flatten(),
+        Some("Bearer sk-or-v1-hot-reload-2".to_string())
+    );
+
+    // 4. Updating providers.openrouter.base_url in config.json switches target while keeping key.
+    cfg.providers.openrouter.base_url = format!("http://{upstream2_addr}");
+    cfg.save_secure(&cfg_path).unwrap();
+    let active3 = state.active_provider().await;
+    assert!(active3.openrouter_authenticated);
+    assert_eq!(
+        active3.openrouter_base_url,
+        format!("http://{upstream2_addr}")
+    );
+    let _ = active3
+        .openrouter_provider
+        .as_ref()
+        .expect("openrouter_provider must exist")
+        .forward_gemini(ForwardRequest {
+            path_and_query: "/v1beta/models/or--anthropic~sclaude-sonnet-4.6:generateContent"
+                .to_string(),
+            body: bytes::Bytes::from_static(
+                br#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#,
+            ),
+            content_type: Some("application/json".to_string()),
+            api_key_override: None,
+            conversation_id: None,
+        })
+        .await
+        .expect("forward openrouter 3");
+    assert_eq!(
+        upstream2_auths.lock().unwrap().last().cloned().flatten(),
+        Some("Bearer sk-or-v1-hot-reload-2".to_string())
+    );
+
+    // 5. Corrupt auth/openrouter.json retains previous authenticated state fail-closed.
+    let or_path = auth_store
+        .auth_dir()
+        .unwrap()
+        .join(OPENROUTER_AUTH_FILENAME);
+    fs::write(&or_path, "{corrupt-json").unwrap();
+    let after_corrupt = state.active_provider().await;
+    assert!(after_corrupt.openrouter_authenticated);
+
+    // 6. Deleting auth/openrouter.json via clear_openrouter clears active provider immediately.
+    auth_store.clear_openrouter().unwrap();
+    let signed_out = state.active_provider().await;
+    assert!(!signed_out.openrouter_authenticated);
+    assert!(signed_out.openrouter_provider.is_none());
+    assert!(state.openrouter_provider().await.is_none());
+
+    // 7. Post-startup symlinked auth/openrouter.json is rejected fail-closed on Unix.
+    #[cfg(unix)]
+    {
+        let victim = tmp.path().join("victim_openrouter.json");
+        fs::write(
+            &victim,
+            serde_json::json!({ "schema_version": 1, "api_key": "sk-or-v1-victim" }).to_string(),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&victim, &or_path).unwrap();
+        let after_symlink = state.active_provider().await;
+        assert!(
+            !after_symlink.openrouter_authenticated,
+            "symlinked auth/openrouter.json must be rejected fail-closed"
+        );
+        assert!(after_symlink.openrouter_provider.is_none());
+    }
+
+    upstream1_handle.abort();
+    upstream2_handle.abort();
+}

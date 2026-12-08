@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod openrouter;
 pub mod server;
 mod tools;
 pub mod types;

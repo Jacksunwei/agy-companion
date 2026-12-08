@@ -1,7 +1,10 @@
 use std::io::Write;
 use std::path::PathBuf;
 
-use companion_core::{AuthStore, CURATED_GEMINI_MODELS, FileAuthStore};
+use companion_core::{
+    AuthStore, CURATED_GEMINI_MODELS, FileAuthStore, openrouter_to_proxy_slug,
+    validate_openrouter_model_id,
+};
 use serde::{Deserialize, Serialize};
 
 use crate::{CliError, load_config_checked, resolve_cli_config_path};
@@ -39,6 +42,22 @@ pub fn build_custom_models_config_with_providers(
     ollama_enabled_models: &[String],
     ollama_default_model: &str,
 ) -> Result<ModelsConfigSnippet, CliError> {
+    build_custom_models_config_with_all_providers(
+        port,
+        default_model,
+        ollama_enabled_models,
+        ollama_default_model,
+        &[],
+    )
+}
+
+pub fn build_custom_models_config_with_all_providers(
+    port: u16,
+    default_model: &str,
+    ollama_enabled_models: &[String],
+    ollama_default_model: &str,
+    openrouter_enabled_models: &[String],
+) -> Result<ModelsConfigSnippet, CliError> {
     if port == 0 {
         return Err(CliError::InvalidPort(0));
     }
@@ -75,13 +94,32 @@ pub fn build_custom_models_config_with_providers(
         }
     }
 
-    let custom_models = ordered_models
+    let mut custom_models: Vec<CustomModelEntry> = ordered_models
         .into_iter()
         .map(|model| CustomModelEntry {
             model_name: format!("gemini-api://http://127.0.0.1:{port}/models/{model}"),
             label: format!("Antigravity Companion ({model})"),
         })
         .collect();
+
+    if !openrouter_enabled_models.is_empty() {
+        let mut seen_openrouter: Vec<String> = Vec::with_capacity(openrouter_enabled_models.len());
+        for model in openrouter_enabled_models {
+            let trimmed = model.trim();
+            if trimmed.is_empty()
+                || validate_openrouter_model_id(trimmed).is_err()
+                || seen_openrouter.iter().any(|existing| existing == trimmed)
+            {
+                continue;
+            }
+            seen_openrouter.push(trimmed.to_string());
+            let slug = openrouter_to_proxy_slug(trimmed, None);
+            custom_models.push(CustomModelEntry {
+                model_name: format!("gemini-api://http://127.0.0.1:{port}/models/{slug}"),
+                label: format!("Antigravity Companion ({trimmed})"),
+            });
+        }
+    }
 
     Ok(ModelsConfigSnippet {
         model_provider: "gemini".to_string(),
@@ -120,19 +158,25 @@ pub fn run_models(
     let config_path = resolve_cli_config_path(config_override.as_deref())?;
     let config = load_config_checked(&config_path)?;
     let port = port_override.unwrap_or(config.proxy.port.get());
-    let ollama_authenticated = FileAuthStore::for_config_path(&config_path)?
-        .load_ollama()?
-        .is_some();
+    let auth_store = FileAuthStore::for_config_path(&config_path)?;
+    let ollama_authenticated = auth_store.load_ollama()?.is_some();
     let ollama_enabled: &[String] = if ollama_authenticated {
         &config.providers.ollama.enabled_models
     } else {
         &[]
     };
-    let snippet = build_custom_models_config_with_providers(
+    let openrouter_authenticated = auth_store.load_openrouter()?.is_some();
+    let openrouter_enabled: &[String] = if openrouter_authenticated {
+        &config.providers.openrouter.enabled_models
+    } else {
+        &[]
+    };
+    let snippet = build_custom_models_config_with_all_providers(
         port,
         &config.providers.gemini.default_model,
         ollama_enabled,
         &config.providers.ollama.default_model,
+        openrouter_enabled,
     )?;
     let formatted = format_models_output(&snippet, port, json_only)?;
 
@@ -146,7 +190,8 @@ mod tests {
     use serde_json::Value;
 
     use super::{
-        build_custom_models_config, build_custom_models_config_with_providers, format_models_output,
+        build_custom_models_config, build_custom_models_config_with_all_providers,
+        build_custom_models_config_with_providers, format_models_output,
     };
     use crate::CliError;
 
@@ -285,5 +330,44 @@ mod tests {
             build_custom_models_config_with_providers(4141, "gemini-4-hydrogen", &[], "gemma4:31b")
                 .expect("paused ollama omits ollama entries");
         assert_eq!(paused.custom_models_config.custom_models.len(), 5);
+    }
+
+    #[test]
+    fn models_appends_authenticated_openrouter_slugs_and_omits_when_paused() {
+        let snippet = build_custom_models_config_with_all_providers(
+            4141,
+            "gemini-4-hydrogen",
+            &[],
+            "",
+            &[
+                "anthropic/claude-sonnet-4.6".to_string(),
+                "meta-llama/llama-4-maverick:free".to_string(),
+                "anthropic/claude-sonnet-4.6".to_string(),
+            ],
+        )
+        .expect("build openrouter custom models");
+        let entries = &snippet.custom_models_config.custom_models;
+        assert_eq!(entries.len(), 7);
+        assert_eq!(
+            entries[5].model_name,
+            "gemini-api://http://127.0.0.1:4141/models/or--anthropic~sclaude-sonnet-4.6"
+        );
+        assert_eq!(
+            entries[5].label,
+            "Antigravity Companion (anthropic/claude-sonnet-4.6)"
+        );
+        assert_eq!(
+            entries[6].model_name,
+            "gemini-api://http://127.0.0.1:4141/models/or--meta-llama~sllama-4-maverick~cfree"
+        );
+        assert_eq!(
+            entries[6].label,
+            "Antigravity Companion (meta-llama/llama-4-maverick:free)"
+        );
+
+        let unconfigured =
+            build_custom_models_config_with_all_providers(4141, "gemini-4-hydrogen", &[], "", &[])
+                .expect("unconfigured openrouter omits openrouter entries");
+        assert_eq!(unconfigured.custom_models_config.custom_models.len(), 5);
     }
 }

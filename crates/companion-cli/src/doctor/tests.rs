@@ -1622,3 +1622,278 @@ async fn doctor_checks_ollama_auth_valid_multi_provider_corrupt_oversized_and_un
 
     handle.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn doctor_checks_openrouter_auth_absent_valid_multi_provider_corrupt_and_unix_guards() {
+    use super::current_utc_epoch_ms;
+    use companion_core::{
+        AUTH_SCHEMA_VERSION, CodexAuthMode, CodexCredentials, GeminiCredentials,
+        OPENROUTER_AUTH_FILENAME, OllamaCredentials, OpenRouterCredentials, SecretString,
+    };
+
+    let (port, handle) = spawn_mock_health_router(healthy_router()).await;
+    let temp = TempDir::new().expect("tempdir");
+
+    // 1. Absent auth/openrouter.json -> Pass ("OpenRouter credentials file not present"),
+    //    and OpenRouter is not mentioned in provider_auth warning/pass.
+    let absent_cfg = temp.path().join("openrouter_absent").join("config.json");
+    Config::default().save_secure(&absent_cfg).unwrap();
+    let rep_absent = run_doctor(
+        DoctorOptions {
+            config_override: Some(absent_cfg),
+            port_override: Some(port),
+            ..DoctorOptions::default()
+        },
+        DoctorEnv::from_raw_values(None, None),
+    )
+    .await
+    .unwrap();
+    assert!(rep_absent.ok);
+    let or_absent = rep_absent
+        .checks
+        .iter()
+        .find(|c| c.name == "auth_openrouter")
+        .expect("auth_openrouter check");
+    assert_eq!(or_absent.status, CheckStatus::Pass);
+    assert_eq!(or_absent.message, "OpenRouter credentials file not present");
+    let pa_absent = rep_absent
+        .checks
+        .iter()
+        .find(|c| c.name == "provider_auth")
+        .expect("provider_auth check");
+    assert!(!pa_absent.message.contains("OpenRouter"));
+
+    // 2. OpenRouter-only valid auth -> ok == true, auth_openrouter == Pass, provider_auth == Pass,
+    //    env_gemini_api_key == Info, zero raw key leak.
+    let or_cfg = temp.path().join("openrouter_only").join("config.json");
+    Config::default().save_secure(&or_cfg).unwrap();
+    let store = FileAuthStore::for_config_path(&or_cfg).unwrap();
+    store
+        .save_openrouter(&OpenRouterCredentials::new(SecretString::new(
+            "sk-or-v1-doctor-secret-key-987654",
+        )))
+        .unwrap();
+    let rep_or = run_doctor(
+        DoctorOptions {
+            config_override: Some(or_cfg.clone()),
+            port_override: Some(port),
+            ..DoctorOptions::default()
+        },
+        DoctorEnv::from_raw_values(None, None),
+    )
+    .await
+    .unwrap();
+    assert!(rep_or.ok);
+    let or_check = rep_or
+        .checks
+        .iter()
+        .find(|c| c.name == "auth_openrouter")
+        .expect("auth_openrouter");
+    assert_eq!(or_check.status, CheckStatus::Pass);
+    let pa_or = rep_or
+        .checks
+        .iter()
+        .find(|c| c.name == "provider_auth")
+        .expect("provider_auth");
+    assert_eq!(pa_or.status, CheckStatus::Pass);
+    assert!(pa_or.message.contains("OpenRouter"));
+    let env_key = rep_or
+        .checks
+        .iter()
+        .find(|c| c.name == "env_gemini_api_key")
+        .expect("env_gemini_api_key");
+    assert_eq!(env_key.status, CheckStatus::Info);
+    assert!(
+        env_key
+            .message
+            .contains("OpenRouter is configured in auth/openrouter.json")
+    );
+    let json = format_doctor_json(&rep_or).unwrap();
+    let human = format_doctor_human(&rep_or);
+    assert!(!json.contains("sk-or-v1-doctor-secret-key-987654"));
+    assert!(!human.contains("sk-or-v1-doctor-secret-key-987654"));
+
+    // 3. All 4 providers (Gemini + Codex + Ollama + OpenRouter) -> provider_auth lists all 4.
+    store
+        .save_gemini(&GeminiCredentials::new(
+            ApiKey::parse_strict("AIzaSyDocAllFourKey11").unwrap(),
+        ))
+        .unwrap();
+    store
+        .save_codex(&CodexCredentials {
+            schema_version: AUTH_SCHEMA_VERSION,
+            auth_mode: CodexAuthMode::ChatGptOAuth,
+            access_token: SecretString::new("codex_tok_4"),
+            refresh_token: SecretString::new("codex_ref_4"),
+            id_token: None,
+            account_id: "acct_doc_4".to_string(),
+            expires_at_ms: current_utc_epoch_ms() + 3_600_000,
+            quota_binding: None,
+            plan_type: Some("pro".to_string()),
+            email_hint: None,
+            last_refresh_utc: "2026-11-26T22:00:00Z".to_string(),
+        })
+        .unwrap();
+    store
+        .save_ollama(&OllamaCredentials::new(SecretString::new(
+            "ollama_doc_all_4_key",
+        )))
+        .unwrap();
+    let rep_all = run_doctor(
+        DoctorOptions {
+            config_override: Some(or_cfg),
+            port_override: Some(port),
+            ..DoctorOptions::default()
+        },
+        DoctorEnv::from_raw_values(None, None),
+    )
+    .await
+    .unwrap();
+    assert!(rep_all.ok);
+    let pa_all = rep_all
+        .checks
+        .iter()
+        .find(|c| c.name == "provider_auth")
+        .unwrap();
+    assert_eq!(pa_all.status, CheckStatus::Pass);
+    assert!(
+        pa_all.message.contains("Gemini")
+            && pa_all.message.contains("OpenAI Codex")
+            && pa_all.message.contains("Ollama")
+            && pa_all.message.contains("OpenRouter")
+    );
+
+    // 4. Corrupt and oversized auth/openrouter.json -> ok == false, auth_openrouter == Fail, zero leak.
+    for (case, bytes) in [
+        (
+            "corrupt",
+            br#"{"schema_version":1,"api_key":"sk-or-v1-never-leak-doc", broken"#.to_vec(),
+        ),
+        ("oversized", vec![b' '; (MAX_AUTH_FILE_BYTES as usize) + 1]),
+    ] {
+        let cfg = temp
+            .path()
+            .join(format!("openrouter_{case}"))
+            .join("config.json");
+        Config::default().save_secure(&cfg).unwrap();
+        let adir = auth_dir_for_config_path(&cfg).unwrap();
+        fs::create_dir_all(&adir).unwrap();
+        let or_file = adir.join(OPENROUTER_AUTH_FILENAME);
+        fs::write(&or_file, bytes).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&adir, fs::Permissions::from_mode(0o700)).unwrap();
+            fs::set_permissions(&or_file, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let rep = run_doctor(
+            DoctorOptions {
+                config_override: Some(cfg),
+                port_override: Some(port),
+                ..DoctorOptions::default()
+            },
+            DoctorEnv::from_raw_values(None, None),
+        )
+        .await
+        .unwrap();
+        assert!(!rep.ok, "{case}: doctor must fail");
+        assert_eq!(
+            rep.checks
+                .iter()
+                .find(|c| c.name == "auth_openrouter")
+                .unwrap()
+                .status,
+            CheckStatus::Fail
+        );
+        assert!(
+            !format_doctor_json(&rep)
+                .unwrap()
+                .contains("sk-or-v1-never-leak-doc")
+        );
+    }
+
+    // 5. Unix 0644 permissions + symlink + dangling symlink on auth/openrouter.json.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let perm_cfg = temp.path().join("openrouter_0644").join("config.json");
+        Config::default().save_secure(&perm_cfg).unwrap();
+        let perm_store = FileAuthStore::for_config_path(&perm_cfg).unwrap();
+        perm_store
+            .save_openrouter(&OpenRouterCredentials::new(SecretString::new(
+                "sk-or-v1-perm-key-0644",
+            )))
+            .unwrap();
+        fs::set_permissions(
+            perm_store.openrouter_path(),
+            fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        let rep_perm = run_doctor(
+            DoctorOptions {
+                config_override: Some(perm_cfg),
+                port_override: Some(port),
+                ..DoctorOptions::default()
+            },
+            DoctorEnv::from_raw_values(None, None),
+        )
+        .await
+        .unwrap();
+        assert!(!rep_perm.ok);
+        let perm_chk = rep_perm
+            .checks
+            .iter()
+            .find(|c| c.name == "auth_permissions")
+            .unwrap();
+        assert_eq!(perm_chk.status, CheckStatus::Fail);
+        assert!(perm_chk.message.contains("chmod 600"));
+
+        let victim = temp.path().join("openrouter_victim.json");
+        fs::write(&victim, "keep-openrouter-victim").unwrap();
+        for (case, target) in [
+            ("sym_openrouter", victim.clone()),
+            ("dangling_openrouter", temp.path().join("does-not-exist")),
+        ] {
+            let cfg = temp.path().join(case).join("config.json");
+            Config::default().save_secure(&cfg).unwrap();
+            let adir = auth_dir_for_config_path(&cfg).unwrap();
+            fs::create_dir_all(&adir).unwrap();
+            fs::set_permissions(&adir, fs::Permissions::from_mode(0o700)).unwrap();
+            symlink(&target, adir.join(OPENROUTER_AUTH_FILENAME)).unwrap();
+            let rep = run_doctor(
+                DoctorOptions {
+                    config_override: Some(cfg),
+                    port_override: Some(port),
+                    ..DoctorOptions::default()
+                },
+                DoctorEnv::from_raw_values(None, None),
+            )
+            .await
+            .unwrap();
+            assert!(!rep.ok, "{case}: doctor must fail");
+            assert_eq!(
+                rep.checks
+                    .iter()
+                    .find(|c| c.name == "auth_permissions")
+                    .unwrap()
+                    .status,
+                CheckStatus::Fail
+            );
+            assert_eq!(
+                rep.checks
+                    .iter()
+                    .find(|c| c.name == "auth_openrouter")
+                    .unwrap()
+                    .status,
+                CheckStatus::Fail
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(&victim).unwrap(),
+            "keep-openrouter-victim"
+        );
+    }
+
+    handle.abort();
+}

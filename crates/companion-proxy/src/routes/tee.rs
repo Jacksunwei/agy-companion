@@ -19,6 +19,7 @@ pub(super) enum UsageOrigin {
     GeminiProxy,
     CodexProxy,
     OllamaProxy,
+    OpenRouterProxy,
     AntigravityBuiltin,
 }
 
@@ -28,13 +29,16 @@ impl UsageOrigin {
             Self::GeminiProxy => "gemini",
             Self::CodexProxy => "openai-codex",
             Self::OllamaProxy => "ollama",
+            Self::OpenRouterProxy => "openrouter",
             Self::AntigravityBuiltin => "antigravity",
         }
     }
 
     pub(super) const fn source(self) -> &'static str {
         match self {
-            Self::GeminiProxy | Self::CodexProxy | Self::OllamaProxy => "proxy",
+            Self::GeminiProxy | Self::CodexProxy | Self::OllamaProxy | Self::OpenRouterProxy => {
+                "proxy"
+            }
             Self::AntigravityBuiltin => "builtin",
         }
     }
@@ -259,6 +263,9 @@ impl Stream for UsageTeeStream {
                             }
                             UsageOrigin::OllamaProxy => {
                                 UsageEvent::from_ollama(&this.model, &usage, latency_ms)
+                            }
+                            UsageOrigin::OpenRouterProxy => {
+                                UsageEvent::from_openrouter(&this.model, &usage, latency_ms)
                             }
                             UsageOrigin::AntigravityBuiltin => {
                                 UsageEvent::from_antigravity_builtin(

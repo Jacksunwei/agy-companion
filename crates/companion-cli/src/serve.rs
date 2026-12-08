@@ -7,6 +7,7 @@ use std::time::{Duration, Instant};
 use companion_core::{AuthStore, FileAuthStore, SqliteUsageSink, UsageSink, WakeDetector};
 use companion_providers::{
     CodexAuth, CodexAuthManager, CodexAuthOptions, CodexQuotaPublisher, LoopbackProxyClient,
+    OpenRouterCatalogPriceObserver, UsageCostObserver,
 };
 use companion_proxy::{ProxyError, ProxyState, ProxyStateOptions};
 
@@ -27,6 +28,7 @@ use crate::process::GracefulStopOutcome;
 use crate::{CliError, load_config_checked, precheck_existing_data_dir, resolve_cli_config_path};
 
 mod codex_quota;
+mod openrouter_quota;
 
 pub const ADOPT_RUNNING_POLL_INTERVAL: Duration = Duration::from_millis(500);
 pub const WATCH_PID_POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -593,10 +595,14 @@ fn build_serve_proxy_state(
     proxy_role: &str,
     upstream_catalog: Arc<companion_core::UpstreamModelCatalog>,
     quota_tx: tokio::sync::mpsc::Sender<companion_core::CodexRateLimitObservation>,
+    openrouter_tx: tokio::sync::mpsc::Sender<openrouter_quota::OpenRouterQuotaEvent>,
     codex_auth: Arc<CodexAuthManager>,
     wake_detector: Arc<WakeDetector>,
     #[cfg(debug_assertions)] health_version_override: Option<String>,
 ) -> Result<ProxyState, CliError> {
+    let openrouter_publisher = Arc::new(openrouter_quota::OpenRouterQuotaPublisher::new(
+        openrouter_tx,
+    ));
     #[allow(unused_mut)]
     let mut state_opts = ProxyStateOptions {
         config_path: Some(config_path),
@@ -604,6 +610,12 @@ fn build_serve_proxy_state(
         role: Some(proxy_role.to_string()),
         upstream_catalog: Some(upstream_catalog),
         codex_quota_publisher: Some(CodexQuotaPublisher::new(quota_tx)),
+        openrouter_cost_observer: Some(
+            Arc::clone(&openrouter_publisher) as Arc<dyn UsageCostObserver>
+        ),
+        openrouter_price_observer: Some(
+            openrouter_publisher as Arc<dyn OpenRouterCatalogPriceObserver>,
+        ),
         wake_detector: Some(wake_detector),
         ..Default::default()
     };
@@ -935,6 +947,9 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
     let bind_config = config.clone();
     let (quota_tx, quota_rx) = tokio::sync::mpsc::channel(codex_quota::QUEUE_CAPACITY);
     let mut pending_quota_tx = Some(quota_tx);
+    let (openrouter_tx, openrouter_rx) =
+        tokio::sync::mpsc::channel(openrouter_quota::QUEUE_CAPACITY);
+    let mut pending_openrouter_tx = Some(openrouter_tx);
 
     // Pre-initialize ProxyState only for `--replace-stale` before SIGTERM so TLS roots and
     // HTTP clients are warm before the old daemon drops its listener (~10-20ms handoff) and
@@ -950,6 +965,9 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
             pending_quota_tx
                 .take()
                 .expect("quota_tx must be available for replace_stale prebuild"),
+            pending_openrouter_tx
+                .take()
+                .expect("openrouter_tx must be available for replace_stale prebuild"),
             Arc::clone(&codex_auth),
             Arc::clone(&wake_detector),
             #[cfg(debug_assertions)]
@@ -1166,6 +1184,9 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
             pending_quota_tx
                 .take()
                 .expect("quota_tx must be available for post-bind ProxyState"),
+            pending_openrouter_tx
+                .take()
+                .expect("openrouter_tx must be available for post-bind ProxyState"),
             codex_auth,
             wake_detector,
             #[cfg(debug_assertions)]
@@ -1265,6 +1286,8 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
     // Reserve cache ordering while we own the listener, before any responses can arrive.
     let quota_writer =
         codex_quota::start_writer(sqlite_sink.usage_dir().to_path_buf(), quota_rx).await;
+    let mut openrouter_writer =
+        openrouter_quota::start_writer(sqlite_sink.usage_dir().to_path_buf(), openrouter_rx);
     drop(port_startup_lock);
     let proxy_result = companion_proxy::serve_on_listener(listener, state, graceful_shutdown).await;
     drop(pid_guard);
@@ -1275,6 +1298,12 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
             .is_err()
     {
         writer.abort();
+    }
+    if tokio::time::timeout(openrouter_quota::DRAIN_TIMEOUT, &mut openrouter_writer)
+        .await
+        .is_err()
+    {
+        openrouter_writer.abort();
     }
     proxy_result?;
     if let Some(handle) = sidecar_ui_handle.take() {

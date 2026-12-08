@@ -7,8 +7,9 @@ use companion_core::fs_safe::{self, FsError};
 use companion_core::{
     AuthStore, CODEX_AUTH_FILENAME, CODEX_REFRESH_LOCK_FILENAME, Config, DEFAULT_LISTEN_PORT,
     FileAuthStore, GEMINI_AUTH_FILENAME, InstallChannel, MAX_AUTH_FILE_BYTES, OLLAMA_AUTH_FILENAME,
-    PROTOCOL_VERSION, ProxyHealthSummary, SemVer, auth_dir_for_config_path, is_placeholder_api_key,
-    load_update_state, sanitize_base_url, sanitize_check_error, update_state_path,
+    OPENROUTER_AUTH_FILENAME, PROTOCOL_VERSION, ProxyHealthSummary, SemVer,
+    auth_dir_for_config_path, is_placeholder_api_key, load_update_state, sanitize_base_url,
+    sanitize_check_error, update_state_path,
 };
 use companion_providers::LoopbackProxyClient;
 use serde::{Deserialize, Serialize};
@@ -429,6 +430,7 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
     let mut has_stored_gemini_key = false;
     let mut has_valid_codex_auth = false;
     let mut has_valid_ollama_auth = false;
+    let mut has_valid_openrouter_auth = false;
     match resolved_config_path.as_deref() {
         None => {
             checks.push(DoctorCheck {
@@ -451,6 +453,12 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
             });
             checks.push(DoctorCheck {
                 name: "auth_ollama".to_string(),
+                status: CheckStatus::Skip,
+                critical: true,
+                message: "skipped because config path is invalid".to_string(),
+            });
+            checks.push(DoctorCheck {
+                name: "auth_openrouter".to_string(),
                 status: CheckStatus::Skip,
                 critical: true,
                 message: "skipped because config path is invalid".to_string(),
@@ -479,6 +487,12 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                 });
                 checks.push(DoctorCheck {
                     name: "auth_ollama".to_string(),
+                    status: CheckStatus::Fail,
+                    critical: true,
+                    message: msg.clone(),
+                });
+                checks.push(DoctorCheck {
+                    name: "auth_openrouter".to_string(),
                     status: CheckStatus::Fail,
                     critical: true,
                     message: msg,
@@ -511,6 +525,12 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                         critical: true,
                         message: "Ollama credentials file not present".to_string(),
                     });
+                    checks.push(DoctorCheck {
+                        name: "auth_openrouter".to_string(),
+                        status: CheckStatus::Pass,
+                        critical: true,
+                        message: "OpenRouter credentials file not present".to_string(),
+                    });
                 }
                 Err(FsError::SymlinkRejected { .. }) => {
                     checks.push(DoctorCheck {
@@ -541,6 +561,14 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                         message: "refused to load Ollama credentials from symlinked auth directory"
                             .to_string(),
                     });
+                    checks.push(DoctorCheck {
+                        name: "auth_openrouter".to_string(),
+                        status: CheckStatus::Fail,
+                        critical: true,
+                        message:
+                            "refused to load OpenRouter credentials from symlinked auth directory"
+                                .to_string(),
+                    });
                 }
                 Err(FsError::NotDirectory { .. }) => {
                     checks.push(DoctorCheck {
@@ -566,6 +594,12 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                         status: CheckStatus::Fail,
                         critical: true,
                         message: "refused to load Ollama credentials because auth path is not a directory".to_string(),
+                    });
+                    checks.push(DoctorCheck {
+                        name: "auth_openrouter".to_string(),
+                        status: CheckStatus::Fail,
+                        critical: true,
+                        message: "refused to load OpenRouter credentials because auth path is not a directory".to_string(),
                     });
                 }
                 Err(FsError::Io { source, .. }) => {
@@ -596,6 +630,12 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                         critical: true,
                         message: "auth directory metadata unreadable".to_string(),
                     });
+                    checks.push(DoctorCheck {
+                        name: "auth_openrouter".to_string(),
+                        status: CheckStatus::Fail,
+                        critical: true,
+                        message: "auth directory metadata unreadable".to_string(),
+                    });
                 }
                 Err(err) => {
                     let msg = err.to_string();
@@ -619,6 +659,12 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                     });
                     checks.push(DoctorCheck {
                         name: "auth_ollama".to_string(),
+                        status: CheckStatus::Fail,
+                        critical: true,
+                        message: msg.clone(),
+                    });
+                    checks.push(DoctorCheck {
+                        name: "auth_openrouter".to_string(),
                         status: CheckStatus::Fail,
                         critical: true,
                         message: msg,
@@ -652,6 +698,11 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                     );
                     let ollama_insp =
                         inspect_auth_file(&auth_dir, OLLAMA_AUTH_FILENAME, "auth/ollama.json");
+                    let openrouter_insp = inspect_auth_file(
+                        &auth_dir,
+                        OPENROUTER_AUTH_FILENAME,
+                        "auth/openrouter.json",
+                    );
 
                     #[cfg(unix)]
                     let mut ok_parts: Vec<String> =
@@ -662,6 +713,7 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                         ("auth/codex.json", &codex_insp),
                         ("auth/.codex-refresh.lock", &lock_insp),
                         ("auth/ollama.json", &ollama_insp),
+                        ("auth/openrouter.json", &openrouter_insp),
                     ] {
                         match insp {
                             AuthFileInspection::Missing => {}
@@ -894,6 +946,61 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                             }
                         }
                     }
+
+                    // OpenRouter credentials check
+                    match openrouter_insp {
+                        AuthFileInspection::Missing => {
+                            checks.push(DoctorCheck {
+                                name: "auth_openrouter".to_string(),
+                                status: CheckStatus::Pass,
+                                critical: true,
+                                message: "OpenRouter credentials file not present".to_string(),
+                            });
+                        }
+                        AuthFileInspection::Rejected { file_err, .. } => {
+                            checks.push(DoctorCheck {
+                                name: "auth_openrouter".to_string(),
+                                status: CheckStatus::Fail,
+                                critical: true,
+                                message: file_err,
+                            });
+                        }
+                        AuthFileInspection::Present { .. } => {
+                            match FileAuthStore::for_config_path(config_path)
+                                .and_then(|store| store.load_openrouter())
+                            {
+                                Ok(Some(_)) => {
+                                    has_valid_openrouter_auth = true;
+                                    checks.push(DoctorCheck {
+                                        name: "auth_openrouter".to_string(),
+                                        status: CheckStatus::Pass,
+                                        critical: true,
+                                        message:
+                                            "OpenRouter credentials valid (stored in auth/openrouter.json)"
+                                                .to_string(),
+                                    });
+                                }
+                                Ok(None) => {
+                                    checks.push(DoctorCheck {
+                                        name: "auth_openrouter".to_string(),
+                                        status: CheckStatus::Pass,
+                                        critical: true,
+                                        message:
+                                            "OpenRouter credentials file contains no active API key"
+                                                .to_string(),
+                                    });
+                                }
+                                Err(err) => {
+                                    checks.push(DoctorCheck {
+                                        name: "auth_openrouter".to_string(),
+                                        status: CheckStatus::Fail,
+                                        critical: true,
+                                        message: err.to_string(),
+                                    });
+                                }
+                            }
+                        }
+                    }
                 }
             },
         },
@@ -970,11 +1077,23 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
         has_stored_gemini_key || matches!(env.gemini_api_key, EnvKeyState::Set);
     let has_codex_configured = has_valid_codex_auth;
     let has_ollama_configured = has_valid_ollama_auth;
-    let alt_provider_summary = match (has_codex_configured, has_ollama_configured) {
-        (true, true) => Some("OpenAI Codex in auth/codex.json and Ollama in auth/ollama.json"),
-        (true, false) => Some("OpenAI Codex is configured in auth/codex.json"),
-        (false, true) => Some("Ollama is configured in auth/ollama.json"),
-        (false, false) => None,
+    let has_openrouter_configured = has_valid_openrouter_auth;
+    let mut alt_parts: Vec<&str> = Vec::with_capacity(3);
+    if has_codex_configured {
+        alt_parts.push("OpenAI Codex in auth/codex.json");
+    }
+    if has_ollama_configured {
+        alt_parts.push("Ollama in auth/ollama.json");
+    }
+    if has_openrouter_configured {
+        alt_parts.push("OpenRouter in auth/openrouter.json");
+    }
+    let alt_provider_summary: Option<String> = match alt_parts.as_slice() {
+        [] => None,
+        [only] => Some(only.replacen(" in ", " is configured in ", 1)),
+        [a, b] => Some(format!("{a} and {b}")),
+        [a, b, c] => Some(format!("{a}, {b}, and {c}")),
+        _ => None,
     };
     let (api_key_status, api_key_message) = match env.gemini_api_key {
         EnvKeyState::Set => (CheckStatus::Pass, "GEMINI_API_KEY is set".to_string()),
@@ -991,7 +1110,7 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
             CheckStatus::Info,
             format!(
                 "GEMINI_API_KEY is set to the local proxy placeholder ({})",
-                alt_provider_summary.unwrap_or_default()
+                alt_provider_summary.as_deref().unwrap_or_default()
             ),
         ),
         EnvKeyState::Placeholder => (
@@ -1007,7 +1126,7 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
             CheckStatus::Info,
             format!(
                 "GEMINI_API_KEY is unset ({})",
-                alt_provider_summary.unwrap_or_default()
+                alt_provider_summary.as_deref().unwrap_or_default()
             ),
         ),
         EnvKeyState::Unset => (
@@ -1022,7 +1141,7 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
         message: api_key_message,
     });
 
-    let mut active_providers = Vec::with_capacity(3);
+    let mut active_providers = Vec::with_capacity(4);
     if has_gemini_configured {
         active_providers.push("Google AI Studio (Gemini)");
     }
@@ -1031,6 +1150,9 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
     }
     if has_ollama_configured {
         active_providers.push("Ollama");
+    }
+    if has_openrouter_configured {
+        active_providers.push("OpenRouter");
     }
     let (provider_auth_status, provider_auth_message) = if active_providers.is_empty() {
         (
