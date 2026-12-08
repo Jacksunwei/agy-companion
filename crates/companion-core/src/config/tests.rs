@@ -336,6 +336,7 @@ fn apply_patch_is_transactional_trims_host_and_rolls_back_on_error() {
             }),
             codex: None,
             ollama: None,
+            openrouter: None,
         }),
         launcher_auto_start: None,
         check_for_updates: None,
@@ -367,6 +368,7 @@ fn apply_patch_is_transactional_trims_host_and_rolls_back_on_error() {
                 }),
                 codex: None,
                 ollama: None,
+                openrouter: None,
             }),
             launcher_auto_start: None,
             check_for_updates: None,
@@ -1572,6 +1574,7 @@ fn apply_patch_updates_enabled_models_and_launcher_auto_start_transactionally() 
             }),
             codex: None,
             ollama: None,
+            openrouter: None,
         }),
         launcher_auto_start: Some(Some(false)),
         ..Default::default()
@@ -1592,6 +1595,7 @@ fn apply_patch_updates_enabled_models_and_launcher_auto_start_transactionally() 
             }),
             codex: None,
             ollama: None,
+            openrouter: None,
         }),
         launcher_auto_start: None,
         ..Default::default()
@@ -1611,6 +1615,7 @@ fn apply_patch_updates_enabled_models_and_launcher_auto_start_transactionally() 
                 }),
                 codex: None,
                 ollama: None,
+                openrouter: None,
             }),
             launcher_auto_start: Some(Some(true)),
             ..Default::default()
@@ -1699,6 +1704,7 @@ fn codex_config_defaults_additive_v1_load_validation_and_transactional_patch() {
                 timeout_secs: Some(120),
             }),
             ollama: None,
+            openrouter: None,
         }),
         ..Default::default()
     })
@@ -1724,6 +1730,7 @@ fn codex_config_defaults_additive_v1_load_validation_and_transactional_patch() {
                     ..Default::default()
                 }),
                 ollama: None,
+                openrouter: None,
             }),
             ..Default::default()
         })
@@ -1836,6 +1843,7 @@ fn ollama_config_defaults_additive_v1_load_validation_and_transactional_patch() 
                 ]),
                 timeout_secs: Some(120),
             }),
+            openrouter: None,
         }),
         ..Default::default()
     })
@@ -1861,10 +1869,169 @@ fn ollama_config_defaults_additive_v1_load_validation_and_transactional_patch() 
                     enabled_models: Some(vec!["gemini-4-carbon".to_string()]),
                     ..Default::default()
                 }),
+                openrouter: None,
             }),
             ..Default::default()
         })
         .expect_err("gemini collision in ollama patch must fail");
     assert!(matches!(err, CoreError::InvalidModel { .. }));
     assert_eq!(cfg, before, "failed ollama patch must roll back completely");
+}
+
+#[test]
+fn openrouter_config_defaults_default_omission_pause_validation_and_transactional_patch() {
+    let def = Config::default();
+    assert_eq!(
+        def.providers.openrouter.base_url,
+        DEFAULT_OPENROUTER_BASE_URL
+    );
+    assert_eq!(
+        def.providers.openrouter.enabled_models,
+        default_enabled_openrouter_models()
+    );
+    assert_eq!(def.providers.openrouter.timeout_secs, DEFAULT_TIMEOUT_SECS);
+    assert!(def.providers.openrouter.is_default());
+    def.validate().expect("default openrouter config validates");
+
+    // Default OpenRouterConfig is omitted from serialized config.json
+    let def_val = serde_json::to_value(&def).expect("serialize default config");
+    assert!(
+        def_val["providers"].get("openrouter").is_none(),
+        "default openrouter config must be omitted from config.json: {def_val}"
+    );
+
+    // Existing v1 JSON omitting `providers.openrouter` loads defaults seamlessly; unknown fields tolerated (forward-compat)
+    let v1_without_or = r#"{
+        "schema_version": 1,
+        "proxy": { "host": "127.0.0.1", "port": 24141 },
+        "providers": { "openrouter": { "future_field": true } }
+    }"#;
+    let loaded = Config::from_json_str(v1_without_or, Path::new("v1-no-or.json")).unwrap();
+    assert_eq!(loaded.providers.openrouter, OpenRouterConfig::default());
+
+    // Explicit `enabled_models: []` is non-destructive pause (is_default() == false, preserved across save/load)
+    let paused_json = r#"{
+        "schema_version": 1,
+        "providers": { "openrouter": { "enabled_models": [] } }
+    }"#;
+    let paused = Config::from_json_str(paused_json, Path::new("or-paused.json")).unwrap();
+    assert!(paused.providers.openrouter.enabled_models.is_empty());
+    assert!(!paused.providers.openrouter.is_default());
+    let paused_val = serde_json::to_value(&paused).unwrap();
+    assert_eq!(
+        paused_val["providers"]["openrouter"]["enabled_models"],
+        serde_json::json!([])
+    );
+
+    // Deduplicates enabled_models preserving order, rejects > 64 models, rejects non-HTTPS remote URLs, allows loopback HTTP
+    let with_or = r#"{
+        "schema_version": 1,
+        "providers": {
+            "openrouter": {
+                "api_key": "sk-or-v1-rogue-field-ignored",
+                "base_url": "https://openrouter.ai/api/v1",
+                "enabled_models": ["openai/gpt-5.4", "anthropic/claude-sonnet-4.6", "openai/gpt-5.4"],
+                "timeout_secs": 300
+            }
+        }
+    }"#;
+    let parsed = Config::from_json_str(with_or, Path::new("or.json")).unwrap();
+    assert_eq!(
+        parsed.providers.openrouter.enabled_models,
+        vec![
+            "openai/gpt-5.4".to_string(),
+            "anthropic/claude-sonnet-4.6".to_string()
+        ]
+    );
+    assert_eq!(parsed.providers.openrouter.timeout_secs, 300);
+
+    let mut bad_timeout = Config::default();
+    bad_timeout.providers.openrouter.timeout_secs = 0;
+    assert!(matches!(
+        bad_timeout.validate(),
+        Err(CoreError::InvalidTimeout)
+    ));
+
+    let mut bad_url = Config::default();
+    bad_url.providers.openrouter.base_url = "http://openrouter.ai/api/v1".to_string();
+    assert!(matches!(
+        bad_url.validate(),
+        Err(CoreError::InvalidBaseUrl { .. })
+    ));
+
+    let mut ipv6_http = Config::default();
+    ipv6_http.providers.openrouter.base_url = "http://[::1]:8080/api/v1".to_string();
+    assert!(matches!(
+        ipv6_http.validate(),
+        Err(CoreError::InvalidBaseUrl { .. })
+    ));
+
+    let mut loopback_http = Config::default();
+    loopback_http.providers.openrouter.base_url = "http://127.0.0.1:8080/api/v1".to_string();
+    loopback_http
+        .validate()
+        .expect("127.0.0.1 HTTP allowed per S3");
+
+    let mut over_cap = Config::default();
+    over_cap.providers.openrouter.enabled_models = (0..=MAX_OPENROUTER_ENABLED_MODELS)
+        .map(|i| format!("org/model-{i}"))
+        .collect();
+    assert!(matches!(
+        over_cap.validate(),
+        Err(CoreError::InvalidModel { .. })
+    ));
+
+    // Transactional patch trims fields and rolls back completely on failure
+    let mut cfg = Config::default();
+    cfg.apply_patch(ConfigPatch {
+        providers: Some(ProvidersConfigPatch {
+            openrouter: Some(OpenRouterConfigPatch {
+                base_url: Some("  http://localhost:9090/api/v1  ".to_string()),
+                enabled_models: Some(vec![
+                    "  openai/o3-mini-high  ".to_string(),
+                    "meta-llama/llama-4-maverick:free".to_string(),
+                    "openai/o3-mini-high".to_string(),
+                ]),
+                timeout_secs: Some(180),
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+    .expect("valid openrouter patch succeeds");
+    assert_eq!(
+        cfg.providers.openrouter.base_url,
+        "http://localhost:9090/api/v1"
+    );
+    assert_eq!(
+        cfg.providers.openrouter.enabled_models,
+        vec![
+            "openai/o3-mini-high".to_string(),
+            "meta-llama/llama-4-maverick:free".to_string()
+        ]
+    );
+    assert_eq!(cfg.providers.openrouter.timeout_secs, 180);
+
+    let before = cfg.clone();
+    let err = cfg
+        .apply_patch(ConfigPatch {
+            providers: Some(ProvidersConfigPatch {
+                gemini: Some(GeminiConfigPatch {
+                    timeout_secs: Some(300),
+                    ..Default::default()
+                }),
+                openrouter: Some(OpenRouterConfigPatch {
+                    enabled_models: Some(vec!["invalid-no-slash".to_string()]),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .expect_err("invalid openrouter model must fail");
+    assert!(matches!(err, CoreError::InvalidModel { .. }));
+    assert_eq!(
+        cfg, before,
+        "failed openrouter patch must roll back completely"
+    );
 }

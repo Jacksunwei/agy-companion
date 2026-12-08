@@ -6,17 +6,19 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
-use crate::auth::{CodexCredentials, GeminiCredentials, OllamaCredentials};
+use crate::auth::{CodexCredentials, GeminiCredentials, OllamaCredentials, OpenRouterCredentials};
 use crate::fs_safe::{self, FsError, SymlinkPolicy};
 use crate::models::{
     DEFAULT_CODEX_MODEL, DEFAULT_GEMINI_MODEL, DEFAULT_OLLAMA_MODEL, default_enabled_codex_models,
-    default_enabled_gemini_models, default_enabled_ollama_models, normalize_enabled_codex_models,
-    normalize_enabled_gemini_models, normalize_enabled_ollama_models, validate_codex_model,
-    validate_gemini_model, validate_ollama_model,
+    default_enabled_gemini_models, default_enabled_ollama_models,
+    default_enabled_openrouter_models, normalize_enabled_codex_models,
+    normalize_enabled_gemini_models, normalize_enabled_ollama_models,
+    normalize_enabled_openrouter_models, validate_codex_model, validate_gemini_model,
+    validate_ollama_model, validate_openrouter_model_id,
 };
 use crate::redaction::{
     RedactedCodexConfig, RedactedConfig, RedactedGeminiConfig, RedactedOllamaConfig,
-    RedactedProvidersConfig, api_key_hint,
+    RedactedOpenRouterConfig, RedactedProvidersConfig, api_key_hint,
 };
 use crate::validation::{validate_trimmed_ascii_field, validate_upstream_url};
 
@@ -28,6 +30,8 @@ pub const DEFAULT_LISTEN_PORT_NONZERO: NonZeroU16 =
 pub const DEFAULT_GEMINI_BASE_URL: &str = "https://generativelanguage.googleapis.com";
 pub const DEFAULT_CODEX_BASE_URL: &str = "https://chatgpt.com/backend-api/codex";
 pub const DEFAULT_OLLAMA_BASE_URL: &str = "https://ollama.com";
+pub const DEFAULT_OPENROUTER_BASE_URL: &str = "https://openrouter.ai/api/v1";
+pub const MAX_OPENROUTER_ENABLED_MODELS: usize = crate::models::MAX_OPENROUTER_ENABLED_MODELS;
 pub const CLOUDCODE_DAILY_UPSTREAM_URL: &str = "https://daily-cloudcode-pa.googleapis.com";
 pub const CLOUDCODE_PROD_UPSTREAM_URL: &str = "https://cloudcode-pa.googleapis.com";
 pub const DEFAULT_CLOUDCODE_UPSTREAM_URL: &str = "auto";
@@ -310,12 +314,72 @@ impl Default for OllamaConfig {
     }
 }
 
+fn default_openrouter_base_url() -> String {
+    DEFAULT_OPENROUTER_BASE_URL.to_string()
+}
+
+fn is_default_openrouter_base_url(url: &str) -> bool {
+    url == DEFAULT_OPENROUTER_BASE_URL
+}
+
+fn is_default_enabled_openrouter_models(models: &[String]) -> bool {
+    models == default_enabled_openrouter_models().as_slice()
+}
+
+fn default_timeout_secs() -> u64 {
+    DEFAULT_TIMEOUT_SECS
+}
+
+fn is_default_timeout_secs(secs: &u64) -> bool {
+    *secs == DEFAULT_TIMEOUT_SECS
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OpenRouterConfig {
+    #[serde(
+        default = "default_openrouter_base_url",
+        skip_serializing_if = "is_default_openrouter_base_url"
+    )]
+    pub base_url: String,
+    #[serde(
+        default = "default_enabled_openrouter_models",
+        skip_serializing_if = "is_default_enabled_openrouter_models"
+    )]
+    pub enabled_models: Vec<String>,
+    #[serde(
+        default = "default_timeout_secs",
+        skip_serializing_if = "is_default_timeout_secs"
+    )]
+    pub timeout_secs: u64,
+}
+
+impl Default for OpenRouterConfig {
+    fn default() -> Self {
+        Self {
+            base_url: DEFAULT_OPENROUTER_BASE_URL.to_string(),
+            enabled_models: default_enabled_openrouter_models(),
+            timeout_secs: DEFAULT_TIMEOUT_SECS,
+        }
+    }
+}
+
+impl OpenRouterConfig {
+    pub fn is_default(&self) -> bool {
+        self.base_url == DEFAULT_OPENROUTER_BASE_URL
+            && self.enabled_models == default_enabled_openrouter_models()
+            && self.timeout_secs == DEFAULT_TIMEOUT_SECS
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProvidersConfig {
     pub gemini: GeminiConfig,
     pub codex: CodexConfig,
     pub ollama: OllamaConfig,
+    #[serde(default, skip_serializing_if = "OpenRouterConfig::is_default")]
+    pub openrouter: OpenRouterConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -401,10 +465,18 @@ pub struct OllamaConfigPatch {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OpenRouterConfigPatch {
+    pub base_url: Option<String>,
+    pub enabled_models: Option<Vec<String>>,
+    pub timeout_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ProvidersConfigPatch {
     pub gemini: Option<GeminiConfigPatch>,
     pub codex: Option<CodexConfigPatch>,
     pub ollama: Option<OllamaConfigPatch>,
+    pub openrouter: Option<OpenRouterConfigPatch>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -506,12 +578,31 @@ impl Default for RawOllamaConfig {
     }
 }
 
+#[derive(Deserialize)]
+#[serde(default)]
+struct RawOpenRouterConfig {
+    base_url: String,
+    enabled_models: Vec<String>,
+    timeout_secs: u64,
+}
+
+impl Default for RawOpenRouterConfig {
+    fn default() -> Self {
+        Self {
+            base_url: DEFAULT_OPENROUTER_BASE_URL.to_string(),
+            enabled_models: default_enabled_openrouter_models(),
+            timeout_secs: DEFAULT_TIMEOUT_SECS,
+        }
+    }
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 struct RawProvidersConfig {
     gemini: RawGeminiConfig,
     codex: RawCodexConfig,
     ollama: RawOllamaConfig,
+    openrouter: RawOpenRouterConfig,
 }
 
 #[derive(Deserialize)]
@@ -863,6 +954,7 @@ impl Config {
         if self.providers.gemini.timeout_secs == 0
             || self.providers.codex.timeout_secs == 0
             || self.providers.ollama.timeout_secs == 0
+            || self.providers.openrouter.timeout_secs == 0
         {
             return Err(CoreError::InvalidTimeout);
         }
@@ -884,6 +976,18 @@ impl Config {
             validate_ollama_model(model)?;
         }
         validate_upstream_url(&self.providers.ollama.base_url)?;
+
+        if self.providers.openrouter.enabled_models.len() > MAX_OPENROUTER_ENABLED_MODELS {
+            return Err(CoreError::InvalidModel {
+                reason: format!(
+                    "openrouter enabled_models exceeds maximum of {MAX_OPENROUTER_ENABLED_MODELS} models"
+                ),
+            });
+        }
+        for model in &self.providers.openrouter.enabled_models {
+            validate_openrouter_model_id(model)?;
+        }
+        validate_upstream_url(&self.providers.openrouter.base_url)?;
 
         if let CloudCodeUpstream::Fixed(ref url) = self.cloudcode.upstream {
             validate_upstream_url(url)?;
@@ -914,8 +1018,19 @@ impl Config {
         codex_creds: Option<&CodexCredentials>,
         ollama_creds: Option<&OllamaCredentials>,
     ) -> RedactedConfig {
+        self.redacted_with_all_auth(gemini_creds, codex_creds, ollama_creds, None)
+    }
+
+    pub fn redacted_with_all_auth(
+        &self,
+        gemini_creds: Option<&GeminiCredentials>,
+        codex_creds: Option<&CodexCredentials>,
+        ollama_creds: Option<&OllamaCredentials>,
+        openrouter_creds: Option<&OpenRouterCredentials>,
+    ) -> RedactedConfig {
         let hint = gemini_creds.map(|creds| creds.api_key.hint());
         let ollama_hint = ollama_creds.and_then(OllamaCredentials::api_key_hint);
+        let openrouter_hint = openrouter_creds.and_then(OpenRouterCredentials::api_key_hint);
         let (codex_authenticated, codex_account_hint, codex_plan_type, codex_expires_at_ms) =
             match codex_creds {
                 Some(creds) => (
@@ -957,6 +1072,13 @@ impl Config {
                     api_key_configured: ollama_hint.is_some(),
                     api_key_hint: ollama_hint,
                 },
+                openrouter: RedactedOpenRouterConfig {
+                    base_url: self.providers.openrouter.base_url.clone(),
+                    api_key_configured: openrouter_hint.is_some(),
+                    api_key_hint: openrouter_hint,
+                    enabled_models: self.providers.openrouter.enabled_models.clone(),
+                    timeout_secs: self.providers.openrouter.timeout_secs,
+                },
             },
             launcher_auto_start: self.launcher_auto_start,
             check_for_updates: self.check_for_updates,
@@ -990,6 +1112,8 @@ impl Config {
             normalize_enabled_codex_models(raw_cfg.providers.codex.enabled_models)?;
         let ollama_enabled_models =
             normalize_enabled_ollama_models(raw_cfg.providers.ollama.enabled_models)?;
+        let openrouter_enabled_models =
+            normalize_enabled_openrouter_models(raw_cfg.providers.openrouter.enabled_models)?;
 
         let config = Config {
             schema_version: raw_cfg.schema_version,
@@ -1013,6 +1137,11 @@ impl Config {
                     default_model: raw_cfg.providers.ollama.default_model,
                     enabled_models: ollama_enabled_models,
                     timeout_secs: raw_cfg.providers.ollama.timeout_secs,
+                },
+                openrouter: OpenRouterConfig {
+                    base_url: raw_cfg.providers.openrouter.base_url,
+                    enabled_models: openrouter_enabled_models,
+                    timeout_secs: raw_cfg.providers.openrouter.timeout_secs,
                 },
             },
             usage_dir: raw_cfg.usage_dir,
@@ -1144,6 +1273,30 @@ impl Config {
                         return Err(CoreError::InvalidTimeout);
                     }
                     next.providers.ollama.timeout_secs = secs;
+                }
+            }
+            if let Some(openrouter) = providers.openrouter {
+                if let Some(raw_models) = openrouter.enabled_models {
+                    let mut trimmed_models = Vec::with_capacity(raw_models.len());
+                    for raw_model in raw_models {
+                        let trimmed =
+                            validate_trimmed_ascii_field(&raw_model, "openrouter.enabled_models")?;
+                        trimmed_models.push(trimmed);
+                    }
+                    next.providers.openrouter.enabled_models =
+                        normalize_enabled_openrouter_models(trimmed_models)?;
+                }
+                if let Some(raw_base_url) = openrouter.base_url {
+                    let trimmed =
+                        validate_trimmed_ascii_field(&raw_base_url, "openrouter.base_url")?;
+                    validate_upstream_url(&trimmed)?;
+                    next.providers.openrouter.base_url = trimmed;
+                }
+                if let Some(secs) = openrouter.timeout_secs {
+                    if secs == 0 {
+                        return Err(CoreError::InvalidTimeout);
+                    }
+                    next.providers.openrouter.timeout_secs = secs;
                 }
             }
         }
