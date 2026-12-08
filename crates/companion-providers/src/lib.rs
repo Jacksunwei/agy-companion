@@ -1,11 +1,14 @@
 #![forbid(unsafe_code)]
 
+pub mod chat_completions;
 pub mod codex;
 pub mod gemini;
 pub mod http_client;
 pub mod ls_client;
 pub mod ollama;
+pub mod openrouter;
 pub mod probe_client;
+pub(crate) mod translate_common;
 
 use std::borrow::Cow;
 use std::fmt;
@@ -21,6 +24,15 @@ use futures_util::Stream;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub use chat_completions::{
+    CHAT_THOUGHT_SIGNATURE_PREFIX, ChatCompletionAdapter, ChatCompletionDialect,
+    ChatCompletionSseTranslator, MAX_CHAT_REASONING_SIGNATURE_BYTES, MAX_REASONING_DETAILS_ITEMS,
+    MaxTokensField, ObservedCallCost, ReasoningDetailsAccumulator, ReasoningRequestFormat,
+    ResolvedChatModel, UsageCostObserver, decode_reasoning_details_signature,
+    encode_reasoning_details_signature, parse_gemini_chat_path,
+    sanitize_chat_completion_error_json, synthesize_chat_response_id,
+    translate_chat_completion_unary_response, translate_gemini_to_chat_completions_request,
+};
 pub use codex::CodexQuotaPublisher;
 pub use codex::auth::{
     CODEX_CALLBACK_PATH, CODEX_CALLBACK_PORT, CODEX_OAUTH_CLIENT_ID, CODEX_OAUTH_ORIGINATOR,
@@ -70,6 +82,14 @@ pub use ollama::{
     parse_balance_response, parse_gemini_ollama_path, parse_usage_response,
     sanitize_ollama_error_json, synthesize_ollama_response_id, translate_gemini_to_ollama_request,
     translate_ollama_unary_response,
+};
+pub use openrouter::{
+    DEFAULT_OPENROUTER_CATALOG_TTL, DEFAULT_OPENROUTER_METADATA_TIMEOUT,
+    MAX_OPENROUTER_KEY_BODY_BYTES, MAX_OPENROUTER_MODELS_BODY_BYTES, OPENROUTER_HTTP_REFERER,
+    OPENROUTER_X_TITLE, OpenRouterCatalogCache, OpenRouterCatalogPriceObserver, OpenRouterDialect,
+    OpenRouterKeyInfo, OpenRouterModelInfo, OpenRouterModelPricing, OpenRouterProvider,
+    curated_openrouter_models_list, fetch_openrouter_key_info, filter_openrouter_models,
+    parse_non_negative_usd_rate, parse_openrouter_key_info, parse_openrouter_models_response,
 };
 pub use probe_client::{
     DEFAULT_PROBE_TIMEOUT, HealthEvaluation, LoopbackProxyClient, MAX_PROBE_BODY_BYTES, ProbeError,

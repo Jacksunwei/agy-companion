@@ -1,0 +1,129 @@
+use std::sync::Arc;
+
+use companion_core::{OpenRouterReasoningEffort, SecretString};
+use http::header::{HeaderName, HeaderValue};
+use serde_json::{Map, Value};
+
+use crate::ProviderError;
+
+/// Exact per-call token and USD cost observation emitted on completed Chat Completions responses.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ObservedCallCost {
+    pub response_id: Option<String>,
+    pub upstream_model: String,
+    pub canonical_model: String,
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub cached_tokens: u64,
+    pub cache_write_tokens: u64,
+    pub reasoning_tokens: u64,
+    /// Exact USD billed by OpenRouter (`usage.cost`), if finite & >= 0.0.
+    /// Semantics: when `is_byok == false`, this is the TOTAL billed USD (do NOT add
+    /// `upstream_inference_cost_usd` on top); when `is_byok == true`, this is OpenRouter's
+    /// platform fee and `upstream_inference_cost_usd` is the separate upstream inference cost.
+    pub cost_usd: Option<f64>,
+    /// Upstream inference cost (`usage.cost_details.upstream_inference_cost`), finite & >= 0.0.
+    /// For BYOK calls (`is_byok == true`), represents the upstream provider inference charge.
+    pub upstream_inference_cost_usd: Option<f64>,
+    pub is_byok: bool,
+}
+
+/// Pure non-SQLite observer callback invoked by `ChatCompletionAdapter` on completed responses.
+pub trait UsageCostObserver: Send + Sync {
+    fn on_call_usage(&self, observed: ObservedCallCost);
+}
+
+/// Resolved upstream/canonical model identifiers and optional reasoning effort override
+/// decoded from an incoming Gemini proxy URL segment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedChatModel {
+    pub upstream_model: String,
+    pub canonical_model: String,
+    pub effort_override: Option<OpenRouterReasoningEffort>,
+}
+
+/// Controls whether `generationConfig.maxOutputTokens` maps to `max_tokens` or
+/// `max_completion_tokens`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MaxTokensField {
+    MaxTokens,
+    MaxCompletionTokens,
+}
+
+/// Controls how Gemini `thinkingConfig` and slug effort overrides are encoded in
+/// outbound `/v1/chat/completions` JSON bodies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReasoningRequestFormat {
+    /// No reasoning field emitted.
+    None,
+    /// OpenAI standard: `"reasoning_effort": "low"|"medium"|"high"`.
+    OpenAiEffort,
+    /// OpenRouter unified: `"reasoning": { "effort": ... }` or `"reasoning": { "max_tokens": ... }`.
+    OpenRouterObject,
+}
+
+/// Provider-specific dialect parameterizing [`super::ChatCompletionAdapter`].
+pub trait ChatCompletionDialect: Send + Sync {
+    /// Short provider identifier for logs/errors (e.g. `"openrouter"`).
+    fn provider_name(&self) -> &'static str;
+
+    /// Human-readable label for sanitized Gemini error messages (e.g. `"OpenRouter"`).
+    fn provider_display_name(&self) -> &'static str;
+
+    /// Relative path appended to `base_url` (e.g. `"/chat/completions"`).
+    fn completions_path(&self) -> &'static str {
+        "/chat/completions"
+    }
+
+    /// Synthetic `responseId` prefix when upstream omits/invalidates `id` (e.g. `"agyc-or-"`).
+    fn synthetic_response_id_prefix(&self) -> &'static str {
+        "agyc-cc-"
+    }
+
+    /// Base64-encoded `thoughtSignature` namespace prefix (e.g. `"agyc:chat:v1:"`).
+    fn thought_signature_prefix(&self) -> &'static str {
+        super::reasoning::CHAT_THOUGHT_SIGNATURE_PREFIX
+    }
+
+    /// Resolves incoming Gemini URL model slug into upstream/canonical model IDs and effort override.
+    fn resolve_model(&self, url_model: &str) -> Result<ResolvedChatModel, ProviderError>;
+
+    /// Retrieves Bearer token (if required). Returns `Err(ProviderError::NotAuthenticated(..))` when missing.
+    fn bearer_token(&self) -> Result<Option<SecretString>, ProviderError>;
+
+    /// Static extra HTTP headers (e.g., `HTTP-Referer`, `X-Title` for OpenRouter).
+    fn extra_headers(&self) -> Vec<(HeaderName, HeaderValue)> {
+        Vec::new()
+    }
+
+    fn max_tokens_field(&self) -> MaxTokensField {
+        MaxTokensField::MaxTokens
+    }
+
+    fn send_stream_options_include_usage(&self) -> bool {
+        true
+    }
+
+    fn reasoning_request_format(&self, upstream_model: &str) -> ReasoningRequestFormat {
+        let _ = upstream_model;
+        ReasoningRequestFormat::None
+    }
+
+    /// Whether this dialect supports round-tripping `reasoning_details[]` on assistant messages.
+    fn supports_reasoning_details_roundtrip(&self) -> bool {
+        false
+    }
+
+    /// Optional provider-specific body customization hook (e.g., `usage: { include: true }`).
+    fn customize_request_body(
+        &self,
+        _body: &mut Map<String, Value>,
+        _resolved: &ResolvedChatModel,
+    ) {
+    }
+
+    /// Optional observer invoked once per completed stream/unary response carrying `usage`.
+    fn usage_cost_observer(&self) -> Option<Arc<dyn UsageCostObserver>> {
+        None
+    }
+}

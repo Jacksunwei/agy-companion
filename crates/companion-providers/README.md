@@ -7,6 +7,9 @@ Upstream LLM provider adapters, translators, Language Server RPC client, and loo
 | File | Responsibility |
 | --- | --- |
 | `src/lib.rs` | `ProviderAdapter` trait, `ForwardRequest`/`ForwardResponse`, Gemini catalog helpers, and module re-exports |
+| `src/translate_common.rs` | Shared `CallIdCorrelator`, `normalize_gemini_schema`, `format_gemini_sse_frame`, and error-slug helpers |
+| `src/chat_completions/` | Reusable `ChatCompletionAdapter<D>` + `ChatCompletionDialect`, SSE/unary translation, and `reasoning_details` codec |
+| `src/openrouter/` | `OpenRouterProvider` composing `ChatCompletionAdapter`, `/models` TTL catalog cache, and `/key` spend/limit fetcher |
 | `src/http_client/` | `RotatingHttpClient`, outbound timeouts/keepalives, `Retry-After`/`RetryInfo`, and pre-commit connect retry |
 | `src/ls_client/mod.rs` | Loopback zero-DNS Antigravity LS RPC client (`LsClient`, `LsSummaryStream`, quota & user-status lookups) |
 | `src/ls_client/tests.rs` | Unit tests for `LsClient` CSRF headers, IPv6 latch, size/redirect guards, Connect streams, and quota DTOs |
