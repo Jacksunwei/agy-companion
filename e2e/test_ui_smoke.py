@@ -12,6 +12,7 @@ Sidecar Web UI host and verifies:
 
 from __future__ import annotations
 
+from datetime import datetime, timedelta, timezone
 import json
 import os
 import re
@@ -1486,12 +1487,15 @@ class TestUiSmoke(E2ETestCase):
                 "api_key_configured": True,
                 "api_key_hint": "ol_t...5678",
             }
+            period_until = (datetime.now(timezone.utc) + timedelta(days=20)).strftime(
+                "%Y-%m-%dT%H:%M:%SZ"
+            )
             snap["ollama_balance"] = {
                 "snapshot": {
                     "included": {
                         "balance_usd": 59.9,
                         "allowance_usd": 60.0,
-                        "period_until": "2027-01-01T00:00:00Z",
+                        "period_until": period_until,
                     },
                     "purchased_balance_usd": purchased_usd,
                     "session": None,
@@ -1532,16 +1536,97 @@ class TestUiSmoke(E2ETestCase):
               const grid = document.querySelector('[data-provider="ollama"] .quota-grid');
               const tiles = [...document.querySelectorAll('[data-provider="ollama"] .quota-grid .codex-limit')];
               const gRect = grid ? grid.getBoundingClientRect() : null;
+              const rectObj = (el) => {
+                if (!el) return null;
+                const r = el.getBoundingClientRect();
+                return { width: r.width, top: r.top, left: r.left, right: r.right, bottom: r.bottom };
+              };
               return {
                 docOverflow: docEl.scrollWidth - docEl.clientWidth,
                 wrapOverflow: wrap ? wrap.scrollWidth - wrap.clientWidth : 0,
                 gridRect: gRect ? { width: gRect.width, left: gRect.left, right: gRect.right } : null,
                 tiles: tiles.map((t) => {
                   const r = t.getBoundingClientRect();
-                  return { width: r.width, top: r.top, left: r.left, right: r.right };
+                  const bottom = t.querySelector('.quota-bottom');
+                  const subtext = t.querySelector('.quota-subtext');
+                  const reset = t.querySelector('.quota-reset');
+                  return {
+                    width: r.width,
+                    top: r.top,
+                    left: r.left,
+                    right: r.right,
+                    scrollWidth: t.scrollWidth,
+                    clientWidth: t.clientWidth,
+                    bottom: bottom
+                      ? { scrollWidth: bottom.scrollWidth, clientWidth: bottom.clientWidth }
+                      : null,
+                    subtext: subtext
+                      ? {
+                          rect: rectObj(subtext),
+                          scrollWidth: subtext.scrollWidth,
+                          clientWidth: subtext.clientWidth,
+                          text: subtext.textContent || '',
+                        }
+                      : null,
+                    reset: reset
+                      ? {
+                          rect: rectObj(reset),
+                          scrollWidth: reset.scrollWidth,
+                          clientWidth: reset.clientWidth,
+                          text: reset.textContent || '',
+                        }
+                      : null,
+                  };
                 }),
               };
             })()"""
+
+            def _assert_included_row2(
+                tile: dict[str, Any], ctx: str, *, check_reset_no_truncate: bool
+            ) -> None:
+                self.assertLessEqual(
+                    tile["scrollWidth"],
+                    tile["clientWidth"],
+                    f"tile horizontal overflow ({ctx}): {tile}",
+                )
+                bottom = tile["bottom"]
+                self.assertIsNotNone(bottom, f"missing .quota-bottom ({ctx})")
+                self.assertLessEqual(
+                    bottom["scrollWidth"],
+                    bottom["clientWidth"],
+                    f".quota-bottom overflow ({ctx}): {bottom}",
+                )
+                subtext = tile["subtext"]
+                reset = tile["reset"]
+                self.assertIsNotNone(subtext, f"missing .quota-subtext ({ctx})")
+                self.assertIsNotNone(reset, f"missing .quota-reset ({ctx})")
+                self.assertEqual(subtext["text"], "$59.90 / $60.00", f"subtext copy ({ctx})")
+                self.assertTrue(
+                    reset["text"].startswith("Resets ")
+                    and bool(re.search(r"\d:\d{2}", reset["text"])),
+                    f"expected 'Resets ... <time>' copy ({ctx}): {reset}",
+                )
+                self.assertGreaterEqual(
+                    reset["rect"]["left"],
+                    subtext["rect"]["right"],
+                    f".quota-reset must sit right of .quota-subtext ({ctx}): subtext={subtext} reset={reset}",
+                )
+                self.assertLessEqual(
+                    abs(subtext["rect"]["top"] - reset["rect"]["top"]),
+                    3.0,
+                    f".quota-subtext and .quota-reset must share row 2 baseline ({ctx}): subtext={subtext} reset={reset}",
+                )
+                self.assertLessEqual(
+                    subtext["scrollWidth"],
+                    subtext["clientWidth"],
+                    f".quota-subtext truncated ({ctx}): {subtext}",
+                )
+                if check_reset_no_truncate:
+                    self.assertLessEqual(
+                        reset["scrollWidth"],
+                        reset["clientWidth"],
+                        f".quota-reset truncated ({ctx}): {reset}",
+                    )
 
             # 1-tile Ollama: occupies full .quota-grid width across all viewports & themes
             for width, height in ((360, 720), (460, 760), (760, 760)):
@@ -1563,14 +1648,15 @@ class TestUiSmoke(E2ETestCase):
                         1.0,
                         f"single tile must span full .quota-grid width ({ctx}): tile={tile_rect} grid={grid_rect}",
                     )
+                    _assert_included_row2(tile_rect, ctx, check_reset_no_truncate=True)
 
-            # 2-tile Ollama (included + purchased): remains side-by-side in 2 columns at 460px & 760px
+            # 2-tile Ollama (included + purchased): remains side-by-side in 2 columns at >= 360px
             session.set_snapshot(two_tile_snap)
             session.wait_for(
                 "document.querySelectorAll('[data-provider=\"ollama\"] .quota-grid .codex-limit').length === 2",
                 timeout=5.0,
             )
-            for width, height in ((460, 760), (760, 760)):
+            for width, height in ((360, 720), (460, 760), (760, 760)):
                 session.set_viewport(width, height)
                 for theme in ("dark", "light"):
                     session.set_theme(theme)
@@ -1597,6 +1683,9 @@ class TestUiSmoke(E2ETestCase):
                         t1["width"],
                         grid_rect["width"] * 0.55,
                         f"tile 1 too wide for 2-column grid ({ctx}): t1={t1} grid={grid_rect}",
+                    )
+                    _assert_included_row2(
+                        t0, ctx, check_reset_no_truncate=(width >= 760)
                     )
 
             session.assert_no_console_errors()

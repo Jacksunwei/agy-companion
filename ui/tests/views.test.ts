@@ -4423,6 +4423,7 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
         "20%",
       ]);
       const wedShort = wednesday.toLocaleDateString(undefined, { weekday: "short" });
+      assert.deepEqual(tiles.map((tile) => tile.querySelector(".quota-subtext")), [null, null]);
       assert.deepEqual(tiles.map((tile) => tile.querySelector(".quota-reset")?.textContent), [
         timeLabel(today),
         `${wedShort} ${timeLabel(wednesday)}`,
@@ -4632,6 +4633,7 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
         "a disabled bucket still shows its compact reset time");
       const wedShort = wednesday.toLocaleDateString(undefined, { weekday: "short" });
       assert.equal(rows[3].querySelector(".quota-reset")?.textContent, `${wedShort} ${timeLabel(wednesday)}`);
+      assert.equal(rows.every((row) => row.querySelector(".quota-subtext") === null), true);
       assert.equal(card.querySelector("progress"), null);
     });
 
@@ -5541,11 +5543,30 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     tooltip.destroy();
   });
 
-  it("renders buildQuotaRow subtext/detailLines and createOllamaLimitsView across USD, legacy, loading, error, and disconnected states", () => {
+  it("renders buildQuotaRow subtext/detailLines and createOllamaLimitsView across USD, legacy, loading, error, and disconnected states", (t) => {
     const now = new Date(2026, 3, 6, 12, 0);
-    const futureIso = new Date(2026, 3, 8, 23, 0).toISOString();
+    t.mock.method(Date, "now", () => now.getTime());
+    const todayReset = new Date(2026, 3, 6, 20, 20);
+    const futureReset = new Date(2026, 3, 8, 23, 0);
+    const futureIso = futureReset.toISOString();
+    const sameYearMonthReset = new Date(2026, 4, 15, 1, 57);
+    const farOutReset = new Date(2027, 0, 2, 1, 57);
+    const decNow = new Date(2026, 11, 8, 12, 0);
+    const crossYearReset = new Date(2027, 0, 2, 1, 57);
 
-    // 1. buildQuotaRow subtext + detailLines + USD severity thresholds
+    const timeLabel = (date: Date) =>
+      date.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+    const weekdayLabel = (date: Date) =>
+      date.toLocaleDateString(undefined, { weekday: "short" });
+    const monthDayLabel = (date: Date, includeYear: boolean) =>
+      date.toLocaleDateString(
+        undefined,
+        includeYear
+          ? { month: "short", day: "numeric", year: "numeric" }
+          : { month: "short", day: "numeric" },
+      );
+
+    // 1. buildQuotaRow subtext + detailLines + paired reset windows + USD severity thresholds
     const host = env.document.createElement("div");
     env.document.body.append(host);
     const usdWarnRow = buildQuotaRow(
@@ -5561,7 +5582,8 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     ) as unknown as FakeElement;
     host.append(usdWarnRow);
     assert.equal(usdWarnRow.classList.contains("is-warn"), true);
-    assert.equal(usdWarnRow.querySelector(".quota-reset")?.textContent, "$12.00 / $60.00");
+    assert.equal(usdWarnRow.querySelector(".quota-bottom .quota-subtext")?.textContent, "$12.00 / $60.00");
+    assert.equal(usdWarnRow.querySelector(".quota-reset"), null);
 
     usdWarnRow.dispatchEvent(new FakeEvent("mouseenter"));
     const pop = env.document.getElementById("quota-popover")!;
@@ -5570,6 +5592,80 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     assert.equal(detailEls[0].textContent, "$12.00 / $60.00 remaining");
     assert.equal(detailEls[0].classList.contains("is-muted"), false);
     usdWarnRow.dispatchEvent(new FakeEvent("mouseleave"));
+
+    const pairedCases: Array<{
+      name: string;
+      resetMs: number;
+      refNow: Date;
+      expectedReset: string | null;
+    }> = [
+      {
+        name: "same day",
+        resetMs: todayReset.getTime(),
+        refNow: now,
+        expectedReset: `Resets ${timeLabel(todayReset)}`,
+      },
+      {
+        name: "within 7 days",
+        resetMs: futureReset.getTime(),
+        refNow: now,
+        expectedReset: `Resets ${weekdayLabel(futureReset)} ${timeLabel(futureReset)}`,
+      },
+      {
+        name: ">= 7 days and < 180 days (same year)",
+        resetMs: sameYearMonthReset.getTime(),
+        refNow: now,
+        expectedReset: `Resets ${monthDayLabel(sameYearMonthReset, false)} ${timeLabel(sameYearMonthReset)}`,
+      },
+      {
+        name: ">= 7 days and < 180 days (cross-year omits year)",
+        resetMs: crossYearReset.getTime(),
+        refNow: decNow,
+        expectedReset: `Resets ${monthDayLabel(crossYearReset, false)} ${timeLabel(crossYearReset)}`,
+      },
+      {
+        name: ">= 180 days (includes year)",
+        resetMs: farOutReset.getTime(),
+        refNow: now,
+        expectedReset: `Resets ${monthDayLabel(farOutReset, true)} ${timeLabel(farOutReset)}`,
+      },
+      {
+        name: "elapsed at now",
+        resetMs: now.getTime(),
+        refNow: now,
+        expectedReset: null,
+      },
+      {
+        name: "elapsed before now",
+        resetMs: now.getTime() - 60_000,
+        refNow: now,
+        expectedReset: null,
+      },
+    ];
+
+    for (const tc of pairedCases) {
+      const row = buildQuotaRow(
+        {
+          label: "Included credits",
+          ariaLabel: "Included credits remaining",
+          remainingPercent: 65,
+          resetsAtMs: tc.resetMs,
+          subtext: "$39.25 / $60.00",
+        },
+        tc.refNow,
+      ) as unknown as FakeElement;
+      assert.ok(row.querySelector(".quota-bottom"), `missing .quota-bottom (${tc.name})`);
+      assert.equal(
+        row.querySelector(".quota-bottom .quota-subtext")?.textContent,
+        "$39.25 / $60.00",
+        `subtext (${tc.name})`,
+      );
+      assert.equal(
+        row.querySelector(".quota-bottom .quota-reset")?.textContent ?? null,
+        tc.expectedReset,
+        `reset (${tc.name})`,
+      );
+    }
 
     // 2. createOllamaLimitsView states
     const limitsView = createOllamaLimitsView();
@@ -5603,6 +5699,9 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
       "Ollama Cloud rate limit exceeded (HTTP 429)",
     );
 
+    const expectedPairedReset = `Resets ${weekdayLabel(futureReset)} ${timeLabel(futureReset)}`;
+    const expectedFullReset = `Resets ${weekdayLabel(futureReset)} at ${timeLabel(futureReset)}`;
+
     // USD included (5% -> is-danger) + purchased top-up (non-progressbar) + stale error note
     limitsView.update(true, {
       snapshot: {
@@ -5625,11 +5724,22 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     assert.equal(tiles[0].getAttribute("role"), "progressbar");
     assert.equal(tiles[0].classList.contains("is-danger"), true);
     assert.equal(tiles[0].querySelector(".quota-pct")?.textContent, "5%");
-    assert.equal(tiles[0].querySelector(".quota-reset")?.textContent, "$3.00 / $60.00");
+    assert.ok(tiles[0].querySelector(".quota-bottom"));
+    assert.equal(tiles[0].querySelector(".quota-bottom .quota-subtext")?.textContent, "$3.00 / $60.00");
+    assert.equal(tiles[0].querySelector(".quota-bottom .quota-reset")?.textContent, expectedPairedReset);
+
+    tiles[0].dispatchEvent(new FakeEvent("mouseenter"));
+    assert.equal(pop.classList.contains("visible"), true);
+    const includedDetails = pop.querySelectorAll(".quota-pop-detail").map((el) => el.textContent);
+    assert.equal(includedDetails.length, 2);
+    assert.equal(includedDetails.includes("$3.00 / $60.00 remaining"), true);
+    assert.equal(includedDetails.includes(expectedFullReset), true);
+    tiles[0].dispatchEvent(new FakeEvent("mouseleave"));
 
     assert.equal(tiles[1].getAttribute("role"), null);
     assert.equal(tiles[1].querySelector(".quota-label")?.textContent, "Purchased");
     assert.equal(tiles[1].querySelector(".quota-pct")?.textContent, "$12.50");
+    assert.equal(tiles[1].querySelector(".quota-subtext"), null);
     assert.equal(tiles[1].querySelector(".quota-reset")?.textContent, "Top-up balance");
     assert.equal(limitsRoot.querySelector(".codex-limit-note")?.textContent, "Stale warning");
 
@@ -5642,7 +5752,7 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     );
     tiles[1].dispatchEvent(new FakeEvent("mouseleave"));
 
-    // Legacy session/weekly % windows
+    // Legacy session/weekly % windows (no subtext -> omits .quota-subtext, keeps formatCompactResetTime without "Resets ")
     limitsView.update(true, {
       snapshot: {
         session: { remaining_percent: 18, resets_at: futureIso },
@@ -5658,6 +5768,11 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     assert.equal(legacyTiles.length, 2);
     assert.equal(legacyTiles[0].classList.contains("is-warn"), true);
     assert.equal(legacyTiles[1].classList.contains("is-danger"), true);
+    assert.equal(legacyTiles[0].querySelector(".quota-subtext"), null);
+    assert.equal(
+      legacyTiles[0].querySelector(".quota-reset")?.textContent,
+      `${weekdayLabel(futureReset)} ${timeLabel(futureReset)}`,
+    );
 
     // Single usage limit tile (included only, no purchased/session/weekly) renders a single child in .quota-grid
     limitsView.update(true, {
@@ -5683,7 +5798,9 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     assert.equal(singleTiles.length, 1);
     assert.equal(singleTiles[0].querySelector(".quota-label")?.textContent, "Included");
     assert.equal(singleTiles[0].querySelector(".quota-pct")?.textContent, ">99%");
-    assert.equal(singleTiles[0].querySelector(".quota-reset")?.textContent, "$59.90 / $60.00");
+    assert.ok(singleTiles[0].querySelector(".quota-bottom"));
+    assert.equal(singleTiles[0].querySelector(".quota-bottom .quota-subtext")?.textContent, "$59.90 / $60.00");
+    assert.equal(singleTiles[0].querySelector(".quota-bottom .quota-reset")?.textContent, expectedPairedReset);
   });
 
   it("drives symmetric Cloud-only Ollama card across unconfigured, configured, Replace/Cancel/Escape, 2-click Clear, 12 model chips & Usage limits", () => {

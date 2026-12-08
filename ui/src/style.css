@@ -2136,6 +2136,7 @@ input {
 }
 
 .quota-top,
+.quota-bottom,
 .quota-reset {
   position: relative;
   z-index: 1;
@@ -2167,6 +2168,17 @@ input {
   flex: none;
 }
 
+.quota-bottom {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 6px;
+  min-width: 0;
+  font-size: 0.65625rem;
+  line-height: 1.25;
+}
+
+.quota-subtext,
 .quota-reset {
   font-size: 0.65625rem;
   line-height: 1.25;
@@ -2175,6 +2187,23 @@ input {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  min-width: 0;
+}
+
+.quota-subtext {
+  font-weight: 500;
+  flex: 0 0 auto;
+  max-width: 100%;
+}
+
+.quota-bottom .quota-reset {
+  flex: 0 1 auto;
+  min-width: 0;
+  text-align: right;
+}
+
+.quota-bottom > .quota-reset:only-child {
+  text-align: left;
 }
 
 .codex-limit.is-warn .quota-fill {
@@ -2214,6 +2243,7 @@ input {
 
 .codex-limit.is-disabled .quota-label,
 .codex-limit.is-disabled .quota-pct,
+.codex-limit.is-disabled .quota-subtext,
 .codex-limit.is-disabled .quota-reset {
   color: var(--fg-3);
 }
