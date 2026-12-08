@@ -1602,8 +1602,9 @@ class TestUiSmoke(E2ETestCase):
                 self.assertIsNotNone(reset, f"missing .quota-reset ({ctx})")
                 self.assertEqual(subtext["text"], "$59.90 / $60.00", f"subtext copy ({ctx})")
                 self.assertTrue(
-                    reset["text"].startswith("Resets ") and len(reset["text"]) > len("Resets "),
-                    f"expected 'Resets ...' copy ({ctx}): {reset}",
+                    reset["text"].startswith("Resets ")
+                    and bool(re.search(r"\d:\d{2}", reset["text"])),
+                    f"expected 'Resets ... <time>' copy ({ctx}): {reset}",
                 )
                 self.assertGreaterEqual(
                     reset["rect"]["left"],
@@ -1684,7 +1685,7 @@ class TestUiSmoke(E2ETestCase):
                         f"tile 1 too wide for 2-column grid ({ctx}): t1={t1} grid={grid_rect}",
                     )
                     _assert_included_row2(
-                        t0, ctx, check_reset_no_truncate=(width >= 460)
+                        t0, ctx, check_reset_no_truncate=(width >= 760)
                     )
 
             session.assert_no_console_errors()

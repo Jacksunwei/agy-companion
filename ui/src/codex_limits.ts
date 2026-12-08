@@ -49,7 +49,7 @@ function formatSubtextResetTime(reset: Date, now: Date): string {
     day: "numeric",
     year: farOut ? "numeric" : undefined,
   });
-  return `Resets ${monthDayOrYear}`;
+  return `Resets ${monthDayOrYear} ${time}`;
 }
 
 function compactLimitLabel(label: string): string {

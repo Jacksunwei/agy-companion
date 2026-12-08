@@ -5615,19 +5615,19 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
         name: ">= 7 days and < 180 days (same year)",
         resetMs: sameYearMonthReset.getTime(),
         refNow: now,
-        expectedReset: `Resets ${monthDayLabel(sameYearMonthReset, false)}`,
+        expectedReset: `Resets ${monthDayLabel(sameYearMonthReset, false)} ${timeLabel(sameYearMonthReset)}`,
       },
       {
         name: ">= 7 days and < 180 days (cross-year omits year)",
         resetMs: crossYearReset.getTime(),
         refNow: decNow,
-        expectedReset: `Resets ${monthDayLabel(crossYearReset, false)}`,
+        expectedReset: `Resets ${monthDayLabel(crossYearReset, false)} ${timeLabel(crossYearReset)}`,
       },
       {
         name: ">= 180 days (includes year)",
         resetMs: farOutReset.getTime(),
         refNow: now,
-        expectedReset: `Resets ${monthDayLabel(farOutReset, true)}`,
+        expectedReset: `Resets ${monthDayLabel(farOutReset, true)} ${timeLabel(farOutReset)}`,
       },
       {
         name: "elapsed at now",
