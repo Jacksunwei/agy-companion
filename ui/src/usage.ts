@@ -1,6 +1,7 @@
 import { rankBreakdownRows, safeNonNeg } from "./breakdown.ts";
 import {
   el,
+  formatBarUsd,
   formatCompactTokens,
   formatLatencyMs,
   formatShortDateUtc,
@@ -57,6 +58,7 @@ interface BucketMetric {
   segNew: number;
   segOut: number;
   displayVal: string;
+  barVal: string;
 }
 
 function formatBucketCalls(requests: number): string {
@@ -535,6 +537,7 @@ export function buildUsageView(
           segNew: bCost.newInputUsd,
           segOut: bCost.outputUsd,
           displayVal: formatUsd(bCost.totalUsd),
+          barVal: formatBarUsd(bCost.totalUsd),
         };
       }
       return {
@@ -552,6 +555,7 @@ export function buildUsageView(
         segNew: bNew,
         segOut: bOut,
         displayVal: formatCompactTokens(bTok),
+        barVal: formatCompactTokens(bTok),
       };
     });
 
@@ -578,10 +582,13 @@ export function buildUsageView(
     chHdr.append(el("span", null, chartLabel), el("span", "num", peakText));
     sumCard.append(chHdr);
 
-    const barsWrap = el(
-      "div",
-      summary.buckets.length > 14 ? "daily-bars is-dense" : "daily-bars",
-    );
+    const isDense = summary.buckets.length > 14;
+    const showBarValues = summary.buckets.length <= 8;
+    const hasBarVals = showBarValues && maxVal > 0;
+    const barsClasses = ["daily-bars"];
+    if (isDense) barsClasses.push("is-dense");
+    if (hasBarVals) barsClasses.push("has-bar-vals");
+    const barsWrap = el("div", barsClasses.join(" "));
     barsWrap.setAttribute("role", "group");
     barsWrap.setAttribute("aria-label", `${chartLabel} usage bar chart`);
 
@@ -664,6 +671,11 @@ export function buildUsageView(
       setSegmentHeight(bNew, m.segNew, segTotal);
       setSegmentHeight(bOut, m.segOut, segTotal);
       stack.append(bCache, bNew, bOut);
+      if (showBarValues && m.total > 0) {
+        const valEl = el("span", "dbar-val num", m.barVal);
+        valEl.setAttribute("aria-hidden", "true");
+        col.append(valEl);
+      }
       col.append(stack);
 
       col.addEventListener("mouseenter", () => {

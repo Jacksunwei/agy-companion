@@ -3,6 +3,7 @@ import fs from "node:fs";
 import { describe, it } from "node:test";
 import {
   formatAccountPlanSummary,
+  formatBarUsd,
   formatCompactTokens,
   formatLatencyMs,
   formatMb,
@@ -1009,6 +1010,43 @@ describe("dom.ts pure formatters", () => {
     assert.equal(formatUsdTerm(0.004), "<$0.01");
     assert.equal(formatUsdTerm(0.01), "$0.01");
     assert.equal(formatUsdTerm(25.55), "$25.55");
+  });
+
+  it("formats compact bar-top USD labels across boundaries within 6 chars", () => {
+    const cases: ReadonlyArray<[number, string]> = [
+      [Number.NaN, "$0"],
+      [Number.POSITIVE_INFINITY, "$0"],
+      [Number.NEGATIVE_INFINITY, "$0"],
+      [-1, "$0"],
+      [0, "$0"],
+      [0.0001, "<$0.01"],
+      [0.009, "<$0.01"],
+      [0.01, "$0.01"],
+      [1.9, "$1.90"],
+      [9.99, "$9.99"],
+      [9.994, "$9.99"],
+      [9.995, "$10"],
+      [10, "$10"],
+      [117.88, "$118"],
+      [999.4, "$999"],
+      [999.5, "$1K"],
+      [1_000, "$1K"],
+      [1_240, "$1.2K"],
+      [9_949, "$9.9K"],
+      [9_950, "$10K"],
+      [10_000, "$10K"],
+      [12_400, "$12K"],
+      [450_000, "$450K"],
+      [999_499, "$999K"],
+      [999_500, "$1M"],
+      [1_250_000, "$1.3M"],
+      [2_000_000, "$2M"],
+    ];
+    for (const [input, expected] of cases) {
+      const actual = formatBarUsd(input);
+      assert.equal(actual, expected, `formatBarUsd(${String(input)})`);
+      assert.ok(actual.length <= 6, `formatBarUsd(${String(input)}) = ${actual} exceeds 6 chars`);
+    }
   });
 
   it("formats per-1M list rates without collapsing sub-cent prices to $0.00", () => {

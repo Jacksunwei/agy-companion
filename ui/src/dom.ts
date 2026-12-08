@@ -161,6 +161,20 @@ export function formatUsdTerm(usd: number): string {
   return `$${usd.toFixed(2)}`;
 }
 
+export function formatBarUsd(usd: number): string {
+  if (!Number.isFinite(usd) || usd <= 0) return "$0";
+  if (usd < 0.01) return "<$0.01";
+  if (usd < 9.995) return `$${usd.toFixed(2)}`;
+  if (usd < 999.5) return `$${Math.round(usd)}`;
+  if (usd >= 999_500) {
+    const tenths = Math.round(usd / 100_000);
+    return tenths % 10 === 0 ? `$${tenths / 10}M` : `$${(tenths / 10).toFixed(1)}M`;
+  }
+  if (usd >= 9_950) return `$${Math.round(usd / 1000)}K`;
+  const tenths = Math.round(usd / 100);
+  return tenths % 10 === 0 ? `$${tenths / 10}K` : `$${(tenths / 10).toFixed(1)}K`;
+}
+
 const MONTH_NAMES = [
   "Jan",
   "Feb",
