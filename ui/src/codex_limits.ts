@@ -33,6 +33,25 @@ function formatCompactResetTime(reset: Date, now: Date): string {
   return day === "today" ? time : `${day} ${time}`;
 }
 
+function formatSubtextResetTime(reset: Date, now: Date): string {
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const nextWeek = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 7);
+  const time = reset.toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" });
+  if (reset >= today && reset < tomorrow) return `Resets ${time}`;
+  if (reset < nextWeek) {
+    const weekday = reset.toLocaleDateString(undefined, { weekday: "short" });
+    return `Resets ${weekday} ${time}`;
+  }
+  const farOut = reset.getTime() - now.getTime() >= 180 * 86_400_000;
+  const monthDayOrYear = reset.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: farOut ? "numeric" : undefined,
+  });
+  return `Resets ${monthDayOrYear}`;
+}
+
 function compactLimitLabel(label: string): string {
   if (label === "5-hour limit") return "5h limit";
   if (label === "Included credits") return "Included";
@@ -276,17 +295,24 @@ export function buildQuotaRow(input: QuotaRowInput, now: Date): HTMLElement {
 
   tile.append(fill, top);
 
+  const subtext = input.subtext?.trim() ? input.subtext : null;
   const reset = input.resetsAtMs == null ? null : new Date(input.resetsAtMs);
-  const hasUpcomingReset = reset !== null && reset > now;
+  const hasUpcomingReset = reset !== null && Number.isFinite(reset.getTime()) && reset > now;
   const fullResetText = hasUpcomingReset ? formatResetTime(reset, now) : null;
-  const tileSubtext =
-    input.subtext && input.subtext.length > 0
-      ? input.subtext
-      : hasUpcomingReset
-        ? formatCompactResetTime(reset, now)
-        : null;
-  if (tileSubtext) {
-    tile.append(el("span", "quota-reset", tileSubtext));
+  const compactResetText = hasUpcomingReset
+    ? subtext
+      ? formatSubtextResetTime(reset, now)
+      : formatCompactResetTime(reset, now)
+    : null;
+  if (subtext || compactResetText) {
+    const bottom = el("div", "quota-bottom");
+    if (subtext) {
+      bottom.append(el("span", "quota-subtext", subtext));
+    }
+    if (compactResetText) {
+      bottom.append(el("span", "quota-reset", compactResetText));
+    }
+    tile.append(bottom);
   }
 
   attachQuotaPopoverEvents(tile, () => {
