@@ -110,7 +110,7 @@ See [`usage-accounting.md`](usage-accounting.md) for the authoritative `usage_ev
      - **Latest prompt bar (`ls_collector` gauges):** Hero input token count (`148K of 1M · 15%`) + proportional stacked bar (**from cache** green · **new input** amber · **output** blue) + info icon explaining compaction windows when `max_context_tokens` is below the model's full context window.
      - **Call health strip:** `Last N calls` + compact pill strip (green = cache hit, amber = cold prompt / cache break) + summary (`no breaks` or `N breaks`).
      - **3 borderless recessed `.tile` cells (`tabular-nums`):** `Session cache`, `Input`, and `Output` derived strictly from `SessionUsage`.
-     - **Main-thread cost foot:** **`Main session · est. list price`** → `≈ $X.XX` (or `≥ $X.XX` when partially priced) + proportional cost bar (`read from cache` · `new input` · `output`).
+     - **Main-thread cost foot:** **`Cost (est. list price)`** (or `Sub-agent of <root> · est. list price` on sub-agent focus) → `≈ $X.XX` (or `≥ $X.XX` when partially priced) + proportional cost bar + inline breakdown legend below it (`$X.XX cache · $X.XX new · $X.XX output`, falling back to compact token shares for unpriced-only sessions and omitted when the main scope has zero calls).
   2. **Overall Usage Card (Whole Tree):**
      - Header: **`Overall usage`** + whole-tree total (`main + sub-agents` from `SessionUsage.by_model`).
      - Ranked list of models sorted by estimated USD cost descending (priced rows — including `$0.00` — before unpriced rows; ties break deterministically by `input + output` → `requests` → label/key), showing optional sub-agent cost splits when descendants exist.

@@ -1485,6 +1485,10 @@ input {
   color: var(--warn);
 }
 
+.cost-foot-legend {
+  margin-bottom: 0;
+}
+
 .empty-card.is-partial .empty-title {
   color: var(--warn);
 }
