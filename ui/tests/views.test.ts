@@ -3347,6 +3347,149 @@ describe("Usage & Costs stacked bar hover tooltip (Option T1), keyboard nav, cla
     m15.tooltip.destroy();
   });
 
+  it("renders .dbar-val labels above non-zero bars in $ and Tokens views, falls back on unpriced models, and respects <= 8 and all-zero thresholds", () => {
+    const summary = makeStandardSummary();
+
+    // 1. $ view (useCostScale === true) -> .has-bar-vals, .dbar-val directly before .dbar-stack on non-zero bars only
+    const container = env.document.createElement("div");
+    container.rect = { left: 0, top: 0, right: 360, bottom: 640, width: 360, height: 640 };
+    const panel = env.document.createElement("div");
+    container.append(panel);
+    env.document.body.append(container);
+    const tooltip = createTooltipController(container as unknown as HTMLElement);
+    const ctrl = createUsageController(panel as unknown as HTMLElement, tooltip);
+    const actions = makeActions();
+
+    ctrl.update(makeState({ usageRange: "7d", usageUnit: "usd", usageSummary: summary }), actions);
+    const usdWrap = panel.querySelector(".daily-bars")!;
+    assert.equal(usdWrap.classList.contains("has-bar-vals"), true);
+    assert.equal(usdWrap.classList.contains("is-dense"), false);
+
+    const usdCols = usdWrap.querySelectorAll(".dbar-col");
+    assert.equal(usdCols.length, 5);
+    assert.equal(usdCols[0].querySelector(".dbar-val"), null, "zero bar must omit .dbar-val");
+    assert.equal(usdCols[0].getAttribute("aria-label"), "May 9: No activity, 0 calls");
+
+    const expectedUsdVals: ReadonlyArray<[number, string]> = [
+      [1, "$0.01"],
+      [2, "<$0.01"],
+      [3, "$128"],
+      [4, "$4.10"],
+    ];
+    for (const [idx, expected] of expectedUsdVals) {
+      const col = usdCols[idx];
+      const valEl = col.querySelector(".dbar-val");
+      const stackEl = col.querySelector(".dbar-stack");
+      assert.ok(valEl, `bar ${idx} must render .dbar-val`);
+      assert.ok(stackEl, `bar ${idx} must render .dbar-stack`);
+      assert.equal(valEl.tagName, "SPAN");
+      assert.equal(valEl.classList.contains("num"), true);
+      assert.equal(valEl.getAttribute("aria-hidden"), "true");
+      assert.equal(valEl.textContent, expected);
+      assert.equal(
+        col.children.indexOf(valEl) < col.children.indexOf(stackEl),
+        true,
+        `bar ${idx} .dbar-val must appear before .dbar-stack`,
+      );
+    }
+
+    // 2. Switching to Tokens view (!useCostScale) updates .dbar-val text to formatCompactTokens(...)
+    ctrl.update(makeState({ usageRange: "7d", usageUnit: "tok", usageSummary: summary }), actions);
+    const tokWrap = panel.querySelector(".daily-bars")!;
+    assert.equal(tokWrap.classList.contains("has-bar-vals"), true);
+    const tokCols = tokWrap.querySelectorAll(".dbar-col");
+    assert.equal(tokCols[0].querySelector(".dbar-val"), null, "zero bar must omit .dbar-val in Tokens view");
+    assert.deepEqual(
+      tokCols.slice(1).map((c) => c.querySelector(".dbar-val")?.textContent),
+      ["500", "2.1K", "159.4M", "1.1M"],
+    );
+    tooltip.destroy();
+
+    // 3. Unpriced-model fallback in $ view (useCostScale === false) renders compact token labels
+    const unpricedSummary = makeStandardSummary("custom-unpriced-endpoint-model");
+    const unpriced = mountUsage(
+      makeState({ usageRange: "7d", usageUnit: "usd", usageSummary: unpricedSummary }),
+    );
+    const unpricedWrap = unpriced.panel.querySelector(".daily-bars")!;
+    assert.equal(unpricedWrap.classList.contains("has-bar-vals"), true);
+    const unpricedCols = unpricedWrap.querySelectorAll(".dbar-col");
+    assert.equal(unpricedCols[0].querySelector(".dbar-val"), null);
+    assert.deepEqual(
+      unpricedCols.slice(1).map((c) => c.querySelector(".dbar-val")?.textContent),
+      ["500", "2.1K", "159.4M", "1.1M"],
+    );
+    unpriced.tooltip.destroy();
+
+    // 4. Bucket-count thresholds: <= 8 shows labels, 9..=14 omits labels without .is-dense, > 14 sets .is-dense and omits labels
+    const makeNBuckets = (n: number, hourly = false) =>
+      Array.from({ length: n }, (_, i) =>
+        makeBucket(
+          hourly ? `${String(i).padStart(2, "0")}:00` : `2026-05-${String(i + 1).padStart(2, "0")}`,
+          i === 0 ? 2 : 0,
+          i === 0 ? 500_000 : 0,
+          0,
+          i === 0 ? 100_000 : 0,
+        ),
+      );
+
+    const thresholdCases: ReadonlyArray<{
+      range: UsageRange;
+      n: number;
+      hourly?: boolean;
+      expectBarVals: boolean;
+      expectDense: boolean;
+    }> = [
+      { range: "1d", n: 8, hourly: true, expectBarVals: true, expectDense: false },
+      { range: "1d", n: 9, hourly: true, expectBarVals: false, expectDense: false },
+      { range: "30d", n: 14, expectBarVals: false, expectDense: false },
+      { range: "1d", n: 24, hourly: true, expectBarVals: false, expectDense: true },
+      { range: "30d", n: 30, expectBarVals: false, expectDense: true },
+    ];
+    for (const tc of thresholdCases) {
+      const mounted = mountUsage(
+        makeState({
+          usageRange: tc.range,
+          usageUnit: "usd",
+          usageSummary: makeSummaryFromBuckets(tc.range, makeNBuckets(tc.n, tc.hourly)),
+        }),
+      );
+      const wrap = mounted.panel.querySelector(".daily-bars")!;
+      assert.equal(
+        wrap.classList.contains("has-bar-vals"),
+        tc.expectBarVals,
+        `${tc.n} buckets has-bar-vals`,
+      );
+      assert.equal(
+        wrap.classList.contains("is-dense"),
+        tc.expectDense,
+        `${tc.n} buckets is-dense`,
+      );
+      assert.equal(
+        wrap.querySelectorAll(".dbar-val").length,
+        tc.expectBarVals ? 1 : 0,
+        `${tc.n} buckets .dbar-val count`,
+      );
+      mounted.tooltip.destroy();
+    }
+
+    // 5. All-zero buckets (maxVal === 0) omits .has-bar-vals and .dbar-val even when bucket count <= 8
+    const allZeroSummary: UsageSummary = {
+      ...makeSummaryFromBuckets("7d", [
+        makeBucket("2026-05-13", 0, 0, 0, 0),
+        makeBucket("2026-05-14", 0, 0, 0, 0),
+        makeBucket("2026-05-15", 0, 0, 0, 0),
+      ]),
+      totals: makeBucket("", 1, 100, 0, 10),
+    };
+    const allZero = mountUsage(
+      makeState({ usageRange: "7d", usageUnit: "usd", usageSummary: allZeroSummary }),
+    );
+    const zeroWrap = allZero.panel.querySelector(".daily-bars")!;
+    assert.equal(zeroWrap.classList.contains("has-bar-vals"), false);
+    assert.equal(zeroWrap.querySelectorAll(".dbar-val").length, 0);
+    allZero.tooltip.destroy();
+  });
+
   it("renders Option T1 popover content across 1d/7d/30d, USD vs Tokens swap, Peak pill edge cases, unpriced models, empty/zero-input/sub-cent buckets, and singular vs plural calls", () => {
     const summary = makeStandardSummary();
 

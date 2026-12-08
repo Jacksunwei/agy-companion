@@ -1551,6 +1551,10 @@ input {
   gap: 2px;
 }
 
+.daily-bars.has-bar-vals {
+  height: calc(68px + 1.25rem);
+}
+
 .dbar-col {
   flex: 1 1 0;
   height: 100%;
@@ -1560,11 +1564,16 @@ input {
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
+  align-items: center;
   min-width: 0;
   cursor: pointer;
   position: relative;
   border-radius: 3px 3px 0 0;
   transition: opacity 0.12s ease;
+}
+
+.daily-bars.has-bar-vals .dbar-col {
+  padding-top: 1.25rem;
 }
 
 .dbar-col:focus-visible {
@@ -1577,6 +1586,7 @@ input {
 }
 
 .dbar-stack {
+  flex: 0 0 auto;
   width: 100%;
   border-radius: 3px 3px 0 0;
   overflow: hidden;
@@ -1587,6 +1597,27 @@ input {
 
 .dbar-stack.is-empty {
   min-height: 0;
+}
+
+.dbar-val {
+  flex: 0 0 auto;
+  height: 1rem;
+  line-height: 1rem;
+  margin-top: -1.25rem;
+  margin-bottom: 0.25rem;
+  font-size: 0.625rem;
+  font-weight: 500;
+  color: var(--fg-2);
+  text-align: center;
+  white-space: nowrap;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  user-select: none;
+}
+
+.dbar-col.is-active .dbar-val {
+  color: var(--fg);
 }
 
 .daily-axis {
