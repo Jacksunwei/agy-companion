@@ -1,9 +1,8 @@
 use serde_json::{Map, Value, json};
 
 use crate::ProviderError;
-
-/// Maximum aggregated payload budget for unary `:generateContent` translation.
-pub const DEFAULT_MAX_UNARY_RESPONSE_BYTES: usize = 16 * 1024 * 1024;
+pub use crate::translate_common::DEFAULT_MAX_UNARY_RESPONSE_BYTES;
+pub(super) use crate::translate_common::sanitize_upstream_error_slug as sanitize_codex_error_slug;
 
 /// Extracts strictly sanitized `(error_code, error_type)` slug metadata from an upstream Codex
 /// error JSON payload (`error.{code,type}` or `response.error.{code,type}`) for safe logging (S2).
@@ -27,27 +26,6 @@ pub(super) fn extract_safe_codex_error_fields_from_value(
     let code = sanitize_codex_error_slug(err_obj.get("code").and_then(Value::as_str));
     let err_type = sanitize_codex_error_slug(err_obj.get("type").and_then(Value::as_str));
     (code, err_type)
-}
-
-pub(super) fn sanitize_codex_error_slug(raw: Option<&str>) -> Option<String> {
-    let trimmed = raw?.trim();
-    if trimmed.is_empty() || trimmed.len() > 64 {
-        return None;
-    }
-    if trimmed.starts_with("AIza")
-        || trimmed.starts_with("sk-")
-        || trimmed.starts_with("eyJ")
-        || trimmed.starts_with("ghp_")
-    {
-        return None;
-    }
-    if !trimmed
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
-    {
-        return None;
-    }
-    Some(trimmed.to_string())
 }
 
 /// Maps an upstream Codex HTTP status and bounded error body (or SSE `response.failed`/`error`
