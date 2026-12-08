@@ -718,8 +718,8 @@ export function buildConversationCard(
   costInfoBtn.append(createIcon("info"));
   if (tooltip) {
     const tipContent = {
-      title: "Estimated list price",
-      desc: "Based on public API rates; actual plan or subscription billing may differ.",
+      title: "Estimated cost",
+      desc: "Priced at public API list rates. Actual plan or subscription billing may differ.",
     };
     costInfoBtn.addEventListener("mouseenter", () => tooltip.showInfo(costInfoBtn, tipContent));
     costInfoBtn.addEventListener("mouseleave", () => tooltip.scheduleHide());

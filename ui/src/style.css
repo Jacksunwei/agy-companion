@@ -1273,7 +1273,6 @@ input {
   width: 16px;
   height: 16px;
   margin-left: 3px;
-  transform: translateY(-2px);
 }
 
 .cost-info-btn svg {
@@ -1485,6 +1484,10 @@ input {
   display: inline-flex;
   align-items: center;
   min-width: 0;
+}
+
+.cost-foot-label > span {
+  text-box: trim-both cap alphabetic;
 }
 
 .cost-foot-val {
