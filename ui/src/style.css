@@ -1172,40 +1172,33 @@ input {
 .mon-model-hdr {
   display: flex;
   align-items: center;
-  gap: 7px;
+  justify-content: space-between;
+  gap: 6px 10px;
   flex-wrap: wrap;
   margin-bottom: 10px;
 }
 
-.mon-model-name {
-  margin: 0;
-  font-size: 0.84375rem;
-  font-weight: 600;
-  color: var(--fg);
-  min-width: 0;
-  overflow-wrap: anywhere;
-}
-
-.mon-hdr-meta {
-  margin-left: auto;
+.mon-hdr-scope {
   display: inline-flex;
   align-items: center;
   gap: 5px;
   flex: none;
 }
 
-.mon-scope-pill {
+.mon-hdr-model {
   display: inline-flex;
   align-items: center;
-  font-size: 0.65625rem;
-  font-weight: 500;
-  line-height: 1.45;
-  padding: 1px 6px;
-  border-radius: 999px;
-  background: var(--surface-2);
-  border: 1px solid var(--line);
-  color: var(--fg-3);
-  white-space: nowrap;
+  gap: 6px;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.mon-model-name {
+  font-size: 0.8125rem;
+  font-weight: 600;
+  color: var(--fg);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .mon-meta-sep {

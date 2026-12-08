@@ -299,16 +299,20 @@ export function buildLiveCard(
   const badgeClass = isBuiltinProvider(activeProvider, activeSource) ? "tag" : "tag tag-brand";
 
   const mHdr = el("div", "mon-model-hdr");
-  mHdr.append(el("span", badgeClass, providerBadgeText), el("h2", "mon-model-name", activeModelLabel));
-  const hdrMeta = el("span", "mon-hdr-meta");
-  hdrMeta.append(el("span", "mon-scope-pill", isSubagentFocus ? "Sub-agent" : "Main"));
+  const hdrScope = el("div", "mon-hdr-scope");
+  hdrScope.append(el("h2", "sec-t mon-scope-title", isSubagentFocus ? "Sub-agent" : "Main"));
   const latestTime = latest ? formatTimeHHMM(latest.timestamp_ms) : "";
   if (latestTime) {
     const sep = el("span", "mon-meta-sep", "\u00b7");
     sep.setAttribute("aria-hidden", "true");
-    hdrMeta.append(sep, el("span", "mon-time mono num", latestTime));
+    hdrScope.append(sep, el("span", "mon-time mono num", latestTime));
   }
-  mHdr.append(hdrMeta);
+  const hdrModel = el("div", "mon-hdr-model");
+  hdrModel.append(
+    el("span", badgeClass, providerBadgeText),
+    el("span", "mon-model-name", activeModelLabel),
+  );
+  mHdr.append(hdrScope, hdrModel);
   frag.append(mHdr);
 
   // Latest prompt context & cache breakdown bar

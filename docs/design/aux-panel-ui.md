@@ -106,7 +106,7 @@ See [`usage-accounting.md`](usage-accounting.md) for the authoritative `usage_ev
   - `totals.requests === 0`: **`No calls yet · waiting for your first response`** (never asks to configure an API key).
 - **Active state (`totals.requests > 0`):** Tracks built-in Antigravity models (`provider = "antigravity"`, `source = "builtin"`), Google AI Studio (`"gemini"`), OpenAI Codex (`"openai-codex"`), and Ollama Cloud (`"ollama"`):
   1. **Live Session Card:**
-     - Header: Provider badge (`Antigravity`, `AI Studio`, `OpenAI Codex`, `Ollama Cloud`), latest active model, sub-agent indicator when focused on a child conversation (`Sub-agent of <root>`), and latest call time (`HH:MM`).
+     - Header: Scope title (`Main` or `Sub-agent` when focused on a child conversation) + latest call time (`HH:MM`) on the left, paired with provider badge (`Antigravity`, `AI Studio`, `OpenAI Codex`, `Ollama Cloud`) + latest active model on the right.
      - **Latest prompt bar (`ls_collector` gauges):** Hero input token count (`148K of 1M · 15%`) + proportional stacked bar (**from cache** green · **new input** amber · **output** blue) + info icon explaining compaction windows when `max_context_tokens` is below the model's full context window.
      - **Call health strip:** `Last N calls` + compact pill strip (green = cache hit, amber = cold prompt / cache break) + summary (`no breaks` or `N breaks`).
      - **3 borderless recessed `.tile` cells (`tabular-nums`):** `Session cache`, `Input`, and `Output` derived strictly from `SessionUsage`.
