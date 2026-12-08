@@ -7188,8 +7188,8 @@ describe("Monitor conversation totals come from the usage log", () => {
     const tipEl = container.querySelector("#model-tooltip")!;
     infoBtn.dispatchEvent(new FakeEvent("focus"));
     assert.ok(tipEl.classList.contains("visible"));
-    assert.equal(tipEl.querySelector(".tip-title")?.textContent, "Estimated API list cost");
-    assert.ok((tipEl.querySelector(".tip-desc")?.textContent ?? "").includes("public"));
+    assert.equal(tipEl.querySelector(".tip-title")?.textContent, "Estimated list price");
+    assert.ok((tipEl.querySelector(".tip-desc")?.textContent ?? "").includes("public API rates"));
     infoBtn.dispatchEvent(new FakeEvent("blur"));
     assert.equal(tipEl.classList.contains("visible"), false);
     tooltip.destroy();
