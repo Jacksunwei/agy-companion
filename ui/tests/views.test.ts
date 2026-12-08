@@ -1921,7 +1921,7 @@ describe("buildMonitorView empty states & active mixed session", () => {
     assert.ok(mainOnlyCard1.querySelector(".mon-hdr-model .mon-model-name")?.textContent);
     assert.equal(
       mainOnlyCard1.querySelector(".cost-foot-hdr")?.children[0]?.textContent,
-      "Cost (est. list price)",
+      "Est. cost",
     );
     assert.equal(mainOnlyCard.querySelector("h2.sec-t")?.textContent, "Overall usage");
     assert.equal(mainOnlyCard.querySelector(".sec-count"), null);
@@ -1995,7 +1995,7 @@ describe("buildMonitorView empty states & active mixed session", () => {
     assert.equal(subOnlyCard1.querySelectorAll(".tile .tile-k")[0]?.textContent, "Session cache");
     assert.equal(
       subOnlyCard1.querySelector(".cost-foot-hdr")?.children[0]?.textContent,
-      "Sub-agent of test-roo \u00b7 est. list price",
+      "Sub-agent of test-roo \u00b7 est. cost",
     );
     // Every row in this fixture is pure sub-agent spend, so the main-thread scope has
     // nothing to price; the money is on the overall foot below it.
@@ -2090,7 +2090,7 @@ describe("buildMonitorView empty states & active mixed session", () => {
     assert.equal(mixedCard1.querySelectorAll(".tile .tile-k")[0]?.textContent, "Session cache");
     assert.equal(
       mixedCard1.querySelector(".cost-foot-hdr")?.children[0]?.textContent,
-      "Cost (est. list price)",
+      "Est. cost",
     );
     assert.equal(mixedCard.querySelector("h2.sec-t")?.textContent, "Overall usage");
     assert.ok(mixedCard.querySelector(".bk-legend"));
@@ -5938,7 +5938,7 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     assert.equal(monHost.querySelector(".mon-model-name")?.textContent, "Gemma 4 31B");
     assert.equal(monHost.querySelector(".hero-sub")?.textContent, "of 262K");
     // 10K input ($0.14/1M) + 600 output+reasoning ($0.40/1M) = $0.00164 -> ≈ <$0.01
-    assert.equal(monHost.querySelector(".cost-foot-hdr span")?.textContent, "Cost (est. list price)");
+    assert.equal(monHost.querySelector(".cost-foot-hdr span")?.textContent, "Est. cost");
     assert.equal(monHost.querySelector(".cost-foot-val")?.textContent, "\u2248 <$0.01");
 
     const usageSummary: UsageSummary = {
@@ -6067,7 +6067,7 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     };
     const richMonHost = env.document.createElement("div");
     richMonHost.append(buildMonitorView(makeState({ snapshot: richSnap })) as unknown as FakeElement);
-    assert.equal(richMonHost.querySelector(".cost-foot-hdr span")?.textContent, "Cost (est. list price)");
+    assert.equal(richMonHost.querySelector(".cost-foot-hdr span")?.textContent, "Est. cost");
     assert.equal(richMonHost.querySelector(".cost-foot-val")?.textContent, "\u2248 $2.72");
     const richMonRows = richMonHost.querySelectorAll(".card")[1].querySelectorAll(".bk-val");
     assert.equal(richMonRows[0]?.textContent, "\u2248 $2.42 \u00b7 89%");
@@ -6542,7 +6542,7 @@ describe("Monitor conversation totals come from the usage log", () => {
     const host = render({ ...base, stats: statsWithFold(1_444, 216_300_000), session_usage: session() });
     assert.equal(
       host.querySelector(".cost-foot-hdr span")?.textContent,
-      "Cost (est. list price)",
+      "Est. cost",
     );
     assert.equal(host.querySelector(".cost-foot-note"), null);
 
@@ -6555,7 +6555,7 @@ describe("Monitor conversation totals come from the usage log", () => {
     });
     assert.equal(
       subHost.querySelector(".cost-foot-hdr span")?.textContent,
-      "Sub-agent of 01234567 \u00b7 est. list price",
+      "Sub-agent of 01234567 \u00b7 est. cost",
     );
   });
 
@@ -6775,7 +6775,7 @@ describe("Monitor conversation totals come from the usage log", () => {
     );
     assert.equal(
       topCard.querySelector(".cost-foot-hdr span")?.textContent,
-      "Cost (est. list price)",
+      "Est. cost",
     );
 
     // tree == Σ(total), rendered in the bottom card's header and nowhere on the top card.
@@ -7137,39 +7137,63 @@ describe("Monitor conversation totals come from the usage log", () => {
     return costFoot;
   }
 
-  it("renders Cost (est. list price) header and 3-segment USD breakdown legend below the cost bar", () => {
+  it("renders Est. cost header with info tooltip and 3-segment USD breakdown legend below the cost bar", () => {
     const base = loadActiveSnapshot();
     resetMonitorTotalsGuard();
     // gemini-4-neon ($3.00 / $0.15 / $15.00 per 1M):
     // 280K cached = $0.042 -> $0.04; 120K new = $0.36; 14K out+reasoning = $0.21; total = $0.612 -> ≈ $0.61
-    const host = render({
-      ...base,
-      stats: null,
-      session_usage: session({
-        totals: {
-          requests: 7,
-          input: 400_000,
-          cached: 280_000,
-          output: 12_000,
-          reasoning: 2_000,
-          cache_hit_ratio: 0.7,
-        },
-        by_model: [
-          modelRow({
-            provider: "antigravity",
-            source: "builtin",
-            model: "gemini-4-neon",
-            requests: 7,
-            input_tokens: 400_000,
-            cached_tokens: 280_000,
-            output_tokens: 12_000,
-            reasoning_tokens: 2_000,
-          }),
-        ],
-      }),
-    });
+    const container = env.document.createElement("div");
+    const tooltip = createTooltipController(container as unknown as HTMLElement);
+    const host = env.document.createElement("div");
+    container.append(host);
+    host.append(
+      buildMonitorView(
+        makeState({
+          snapshot: {
+            ...base,
+            stats: null,
+            session_usage: session({
+              totals: {
+                requests: 7,
+                input: 400_000,
+                cached: 280_000,
+                output: 12_000,
+                reasoning: 2_000,
+                cache_hit_ratio: 0.7,
+              },
+              by_model: [
+                modelRow({
+                  provider: "antigravity",
+                  source: "builtin",
+                  model: "gemini-4-neon",
+                  requests: 7,
+                  input_tokens: 400_000,
+                  cached_tokens: 280_000,
+                  output_tokens: 12_000,
+                  reasoning_tokens: 2_000,
+                }),
+              ],
+            }),
+          },
+        }),
+        tooltip,
+      ) as unknown as FakeElement,
+    );
 
-    assert.equal(host.querySelector(".cost-foot-hdr")?.children[0]?.textContent, "Cost (est. list price)");
+    assert.equal(host.querySelector(".cost-foot-hdr")?.children[0]?.textContent, "Est. cost");
+    const infoBtn = host.querySelector(".cost-foot-label .cost-info-btn");
+    assert.ok(infoBtn, "expected .cost-info-btn beside Est. cost");
+    assert.equal(infoBtn.getAttribute("type"), "button");
+    assert.equal(infoBtn.getAttribute("aria-label"), "How estimated session cost is calculated");
+    const tipEl = container.querySelector("#model-tooltip")!;
+    infoBtn.dispatchEvent(new FakeEvent("focus"));
+    assert.ok(tipEl.classList.contains("visible"));
+    assert.equal(tipEl.querySelector(".tip-title")?.textContent, "Estimated API list cost");
+    assert.ok((tipEl.querySelector(".tip-desc")?.textContent ?? "").includes("public"));
+    infoBtn.dispatchEvent(new FakeEvent("blur"));
+    assert.equal(tipEl.classList.contains("visible"), false);
+    tooltip.destroy();
+
     assert.equal(host.querySelector(".cost-foot-val")?.textContent, "\u2248 $0.61");
     assertCostFootLegend(host, ["$0.04 cache", "$0.36 new", "$0.21 output"], "normal priced");
   });
@@ -7274,7 +7298,7 @@ describe("Monitor conversation totals come from the usage log", () => {
         ],
       }),
     });
-    assert.equal(zeroOnlyHost.querySelector(".cost-foot-hdr")?.children[0]?.textContent, "Cost (est. list price)");
+    assert.equal(zeroOnlyHost.querySelector(".cost-foot-hdr")?.children[0]?.textContent, "Est. cost");
     assert.equal(zeroOnlyHost.querySelector(".cost-foot-val")?.textContent, "\u2248 $0.00");
     assertCostFootLegend(zeroOnlyHost, ["$0.00 cache", "$0.00 new", "$0.00 output"], "priced zero tokens");
 
@@ -7365,7 +7389,7 @@ describe("Monitor conversation totals come from the usage log", () => {
       }),
     });
 
-    assert.equal(host.querySelector(".cost-foot-hdr")?.children[0]?.textContent, "Cost (est. list price)");
+    assert.equal(host.querySelector(".cost-foot-hdr")?.children[0]?.textContent, "Est. cost");
     assert.equal(host.querySelector(".cost-foot-val")?.textContent, "\u2265 $0.61");
     assert.equal(host.querySelector(".cost-foot-unpriced")?.textContent, "1 unpriced model");
     assertCostFootLegend(host, ["$0.04 cache", "$0.36 new", "$0.21 output"], "partially priced");
@@ -7401,7 +7425,7 @@ describe("Monitor conversation totals come from the usage log", () => {
       }),
     });
 
-    assert.equal(host.querySelector(".cost-foot-hdr")?.children[0]?.textContent, "Cost (est. list price)");
+    assert.equal(host.querySelector(".cost-foot-hdr")?.children[0]?.textContent, "Est. cost");
     assert.equal(host.querySelector(".cost-foot-val")?.textContent, "\u2014");
     assert.equal(host.querySelector(".cost-foot-unpriced")?.textContent, "1 unpriced model");
     const costFoot = assertCostFootLegend(host, ["54K cache", "46K new", "1K output"], "unpriced only");
@@ -7484,7 +7508,7 @@ describe("Monitor conversation totals come from the usage log", () => {
 
     assert.equal(
       host.querySelector(".cost-foot-hdr")?.children[0]?.textContent,
-      "Sub-agent of 01234567 \u00b7 est. list price",
+      "Sub-agent of 01234567 \u00b7 est. cost",
     );
     assert.equal(host.querySelector(".cost-foot-val")?.textContent, "\u2248 $0.61");
     assertCostFootLegend(host, ["$0.04 cache", "$0.36 new", "$0.21 output"], "sub-agent focus with main spend");

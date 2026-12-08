@@ -1233,7 +1233,8 @@ input {
   white-space: nowrap;
 }
 
-.ctx-info-btn {
+.ctx-info-btn,
+.cost-info-btn {
   width: 18px;
   height: 18px;
   padding: 0;
@@ -1251,12 +1252,15 @@ input {
 }
 
 .ctx-info-btn:hover,
-.ctx-info-btn:focus-visible {
+.ctx-info-btn:focus-visible,
+.cost-info-btn:hover,
+.cost-info-btn:focus-visible {
   background: var(--surface-2);
   color: var(--fg);
 }
 
-.ctx-info-btn svg {
+.ctx-info-btn svg,
+.cost-info-btn svg {
   width: 13px;
   height: 13px;
   stroke: currentColor;
@@ -1455,10 +1459,16 @@ input {
 
 .cost-foot-hdr {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   font-size: 0.71875rem;
   color: var(--fg-2);
+}
+
+.cost-foot-label {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
 }
 
 .cost-foot-val {
@@ -3017,6 +3027,7 @@ legend.field-lbl {
   .ui-switch-thumb,
   .banner-dismiss,
   .ctx-info-btn,
+  .cost-info-btn,
   .cdot::before,
   .dbar-col,
   .inp,

@@ -653,6 +653,7 @@ function scopedCostText(rows: ReadonlyArray<ModelSessionStats>): {
 export function buildConversationCard(
   session: SessionUsage,
   latestCachePct: number | null,
+  tooltip?: TooltipController,
 ): DocumentFragment {
   const frag = document.createDocumentFragment();
   const mainRows = mainThreadRows(session.by_model ?? []);
@@ -707,9 +708,26 @@ export function buildConversationCard(
   }
   const costHdr = el("div", "cost-foot-hdr");
   const label = session.scope?.is_subagent
-    ? `Sub-agent of ${(session.scope?.root_conversation_id ?? "").slice(0, 8)} \u00b7 est. list price`
-    : "Cost (est. list price)";
-  costHdr.append(el("span", null, label), el("span", "cost-foot-val num", costText));
+    ? `Sub-agent of ${(session.scope?.root_conversation_id ?? "").slice(0, 8)} \u00b7 est. cost`
+    : "Est. cost";
+  const labelWrap = el("span", "cost-foot-label");
+  labelWrap.append(el("span", null, label));
+  const costInfoBtn = el("button", "cost-info-btn");
+  costInfoBtn.type = "button";
+  costInfoBtn.setAttribute("aria-label", "How estimated session cost is calculated");
+  costInfoBtn.append(createIcon("info"));
+  if (tooltip) {
+    const tipContent = {
+      title: "Estimated API list cost",
+      desc: "Calculated from public per-token API list rates across cached reads, new input, and output (incl. thinking). Subscription or enterprise billing may differ.",
+    };
+    costInfoBtn.addEventListener("mouseenter", () => tooltip.showInfo(costInfoBtn, tipContent));
+    costInfoBtn.addEventListener("mouseleave", () => tooltip.scheduleHide());
+    costInfoBtn.addEventListener("focus", () => tooltip.showInfo(costInfoBtn, tipContent));
+    costInfoBtn.addEventListener("blur", () => tooltip.hideNow());
+  }
+  labelWrap.append(costInfoBtn);
+  costHdr.append(labelWrap, el("span", "cost-foot-val num", costText));
   if (unpriced > 0) {
     costHdr.append(el("span", "cost-foot-unpriced", `${unpriced} unpriced ${unpriced === 1 ? "model" : "models"}`));
   }
@@ -999,7 +1017,7 @@ export function buildMonitorView(
   const presets = modelPresets(snap);
   const card = el("section", "card");
   card.append(buildLiveCard(stats, presets, session.scope?.is_subagent === true, tooltip));
-  card.append(buildConversationCard(session, latestCallCachePct(stats)));
+  card.append(buildConversationCard(session, latestCallCachePct(stats), tooltip));
   frag.append(card);
 
   const byModelCard = buildByModelCard(session, presets);
