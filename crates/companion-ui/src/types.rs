@@ -687,6 +687,7 @@ impl From<ProvidersSettingsPatch> for ProvidersConfigPatch {
             gemini: patch.gemini.map(Into::into),
             codex: patch.codex.map(Into::into),
             ollama: patch.ollama.map(Into::into),
+            openrouter: None,
         }
     }
 }

@@ -7,6 +7,7 @@ pub mod fs_safe;
 pub mod integration;
 pub mod models;
 pub mod ollama_quota;
+pub mod openrouter_quota;
 pub mod protocol;
 pub mod redaction;
 pub mod update;
@@ -18,9 +19,11 @@ pub mod wake;
 pub use auth::{
     AUTH_DIR_NAME, AUTH_SCHEMA_VERSION, AuthStore, CODEX_AUTH_FILENAME,
     CODEX_REFRESH_LOCK_FILENAME, CodexAuthMode, CodexCredentials, CodexRefreshLock, FileAuthStore,
-    GEMINI_AUTH_FILENAME, GeminiCredentials, MAX_AUTH_FILE_BYTES, MemoryAuthStore,
-    OLLAMA_AUTH_FILENAME, OllamaCredentials, SecretString, auth_dir_for_config_path,
-    inspect_auth_file_stamp, read_verified_auth_bytes_for_stamp,
+    GEMINI_AUTH_FILENAME, GeminiCredentials, MAX_AUTH_FILE_BYTES, MAX_OPENROUTER_API_KEY_BYTES,
+    MemoryAuthStore, OLLAMA_AUTH_FILENAME, OPENROUTER_AUTH_FILENAME,
+    OPENROUTER_CREDENTIALS_SCHEMA_VERSION, OllamaCredentials, OpenRouterCredentials, SecretString,
+    auth_dir_for_config_path, inspect_auth_file_stamp, openrouter_auth_path,
+    read_verified_auth_bytes_for_stamp, validate_openrouter_api_key,
 };
 pub use codex_quota::{
     CodexRateLimitObservation, CodexRateLimitWindow, CodexRateLimitsSnapshot, CodexSignInBinding,
@@ -30,10 +33,11 @@ pub use config::{
     CURRENT_SCHEMA_VERSION, CloudCodeConfig, CloudCodeConfigPatch, CloudCodeUpstream, CodexConfig,
     CodexConfigPatch, Config, ConfigPatch, CoreError, DEFAULT_CLOUDCODE_UPSTREAM_URL,
     DEFAULT_CODEX_BASE_URL, DEFAULT_GEMINI_BASE_URL, DEFAULT_LISTEN_HOST, DEFAULT_LISTEN_PORT,
-    DEFAULT_LISTEN_PORT_NONZERO, DEFAULT_OLLAMA_BASE_URL, DEFAULT_TIMEOUT_SECS, GeminiConfig,
-    GeminiConfigPatch, LoopbackHost, MAX_CONFIG_FILE_BYTES, OllamaConfig, OllamaConfigPatch,
-    ProvidersConfig, ProvidersConfigPatch, ProxyConfig, ProxyConfigPatch, default_config_path,
-    default_data_dir, default_plugins_dir, default_usage_dir,
+    DEFAULT_LISTEN_PORT_NONZERO, DEFAULT_OLLAMA_BASE_URL, DEFAULT_OPENROUTER_BASE_URL,
+    DEFAULT_TIMEOUT_SECS, GeminiConfig, GeminiConfigPatch, LoopbackHost, MAX_CONFIG_FILE_BYTES,
+    MAX_OPENROUTER_ENABLED_MODELS, OllamaConfig, OllamaConfigPatch, OpenRouterConfig,
+    OpenRouterConfigPatch, ProvidersConfig, ProvidersConfigPatch, ProxyConfig, ProxyConfigPatch,
+    default_config_path, default_data_dir, default_plugins_dir, default_usage_dir,
 };
 pub use fs_safe::{
     AtomicWriteOptions, BoundedReadResult, DirChainStatus, FileStamp, FsError, OpenRegularMode,
@@ -51,29 +55,42 @@ pub use integration::{
 };
 pub use models::{
     COMPACTION_WINDOW_PERCENT, CURATED_CODEX_MODELS, CURATED_GEMINI_MODELS, CURATED_OLLAMA_MODELS,
-    CuratedCodexModel, CuratedGeminiModel, CuratedOllamaModel, DEFAULT_CODEX_MODEL,
-    DEFAULT_ENABLED_CODEX_MODELS, DEFAULT_ENABLED_GEMINI_MODELS, DEFAULT_ENABLED_OLLAMA_MODELS,
-    DEFAULT_GEMINI_CONTEXT_WINDOW, DEFAULT_GEMINI_MAX_OUTPUT_TOKENS, DEFAULT_GEMINI_MODEL,
-    DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS, DEFAULT_OLLAMA_MODEL, FALLBACK_CODEX_CONTEXT_WINDOW,
-    FALLBACK_CODEX_MAX_OUTPUT_TOKENS, FALLBACK_OLLAMA_CONTEXT_WINDOW,
-    FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS, MAX_CODEX_MODEL_LEN, MAX_GEMINI_MODEL_LEN, MAX_MODEL_ID_LEN,
-    MAX_OLLAMA_MODEL_LEN, ModelPreset, OLLAMA_BACKEND_LABEL, OllamaThinkingSupport,
+    CURATED_OPENROUTER_MODELS, CuratedCodexModel, CuratedGeminiModel, CuratedOllamaModel,
+    CuratedOpenRouterModel, DEFAULT_CODEX_MODEL, DEFAULT_ENABLED_CODEX_MODELS,
+    DEFAULT_ENABLED_GEMINI_MODELS, DEFAULT_ENABLED_OLLAMA_MODELS, DEFAULT_GEMINI_CONTEXT_WINDOW,
+    DEFAULT_GEMINI_MAX_OUTPUT_TOKENS, DEFAULT_GEMINI_MODEL, DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS,
+    DEFAULT_OLLAMA_MODEL, FALLBACK_CODEX_CONTEXT_WINDOW, FALLBACK_CODEX_MAX_OUTPUT_TOKENS,
+    FALLBACK_OLLAMA_CONTEXT_WINDOW, FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS,
+    FALLBACK_OPENROUTER_CONTEXT_WINDOW, FALLBACK_OPENROUTER_MAX_OUTPUT_TOKENS, MAX_CODEX_MODEL_LEN,
+    MAX_GEMINI_MODEL_LEN, MAX_MODEL_ID_LEN, MAX_OLLAMA_MODEL_LEN, MAX_OPENROUTER_MODEL_LEN,
+    MAX_OPENROUTER_SLUG_LEN, ModelPreset, OLLAMA_BACKEND_LABEL, OPENROUTER_BACKEND_LABEL,
+    OPENROUTER_PROXY_SLUG_PREFIX, OllamaThinkingSupport, OpenRouterReasoningEffort,
     StaticPlaceholderMapping, UpstreamModelCatalog, UpstreamModelEntry, canonicalize_model_id,
     compute_compaction_window, curated_codex_model_presets, curated_model_presets,
-    curated_ollama_model_presets, default_enabled_codex_models, default_enabled_gemini_models,
-    default_enabled_ollama_models, find_curated_codex_model, find_curated_ollama_model,
-    is_codex_model, is_discoverable_chat_model, is_ollama_model, is_supported_gemini_model,
-    lookup_static_placeholder, model_capability_sort_key, normalize_enabled_codex_models,
-    normalize_enabled_gemini_models, normalize_enabled_ollama_models,
-    normalize_placeholder_enum_key, ollama_picker_display_name, parse_gemini_version_pair,
-    placeholder_numeric_alias, sanitize_model_id, try_canonicalize_model_id, validate_codex_model,
-    validate_gemini_model, validate_ollama_model,
+    curated_ollama_model_presets, curated_openrouter_model_presets, default_enabled_codex_models,
+    default_enabled_gemini_models, default_enabled_ollama_models,
+    default_enabled_openrouter_models, find_curated_codex_model, find_curated_ollama_model,
+    find_curated_openrouter_model, is_codex_model, is_discoverable_chat_model, is_ollama_model,
+    is_openrouter_proxy_slug, is_supported_gemini_model, lookup_static_placeholder,
+    model_capability_sort_key, normalize_enabled_codex_models, normalize_enabled_gemini_models,
+    normalize_enabled_ollama_models, normalize_enabled_openrouter_models,
+    normalize_placeholder_enum_key, ollama_picker_display_name, openrouter_display_name,
+    openrouter_family_hint, openrouter_to_proxy_slug, parse_gemini_version_pair,
+    parse_openrouter_proxy_slug, placeholder_numeric_alias, sanitize_model_id,
+    try_canonicalize_model_id, validate_codex_model, validate_gemini_model, validate_ollama_model,
+    validate_openrouter_model_id,
 };
 #[cfg(feature = "sqlite")]
 pub use ollama_quota::OllamaQuotaStore;
 pub use ollama_quota::{
     OLLAMA_QUOTA_DB_FILENAME, OllamaBalanceSnapshot, OllamaIncludedUsdBalance,
     OllamaLegacyQuotaWindow, OllamaQuotaRecord,
+};
+#[cfg(feature = "sqlite")]
+pub use openrouter_quota::OpenRouterQuotaStore;
+pub use openrouter_quota::{
+    OPENROUTER_QUOTA_DB_FILENAME, OPENROUTER_QUOTA_DB_SCHEMA_VERSION, OpenRouterCallCostRecord,
+    OpenRouterCallCostTotals, OpenRouterKeyStatusRecord, OpenRouterModelPriceRecord,
 };
 pub use protocol::{
     CloudCodeStatsSnapshot, CloudCodeStatus, HealthResponse, HostPlatform, MAX_RECENT_CALLS,
@@ -82,7 +99,7 @@ pub use protocol::{
 };
 pub use redaction::{
     RedactedCodexConfig, RedactedConfig, RedactedGeminiConfig, RedactedOllamaConfig,
-    RedactedProvidersConfig, api_key_hint, mask_account_id, mask_api_key,
+    RedactedOpenRouterConfig, RedactedProvidersConfig, api_key_hint, mask_account_id, mask_api_key,
 };
 pub use update::{
     CheckBackoffKind, INSTALL_CHANNEL_ENV_VAR, InstallChannel, LastUpgradeRecord, MAX_ETAG_BYTES,

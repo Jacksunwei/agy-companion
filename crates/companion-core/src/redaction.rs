@@ -1,12 +1,13 @@
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
-    CloudCodeConfig, DEFAULT_CODEX_BASE_URL, DEFAULT_OLLAMA_BASE_URL, DEFAULT_TIMEOUT_SECS,
-    ProxyConfig,
+    CloudCodeConfig, DEFAULT_CODEX_BASE_URL, DEFAULT_OLLAMA_BASE_URL, DEFAULT_OPENROUTER_BASE_URL,
+    DEFAULT_TIMEOUT_SECS, ProxyConfig,
 };
 use crate::models::{
     DEFAULT_CODEX_MODEL, DEFAULT_OLLAMA_MODEL, default_enabled_codex_models,
     default_enabled_gemini_models, default_enabled_ollama_models,
+    default_enabled_openrouter_models,
 };
 use crate::validation::is_placeholder_api_key;
 
@@ -74,12 +75,47 @@ impl Default for RedactedOllamaConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RedactedOpenRouterConfig {
+    pub base_url: String,
+    pub api_key_configured: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_hint: Option<String>,
+    #[serde(default = "default_enabled_openrouter_models")]
+    pub enabled_models: Vec<String>,
+    pub timeout_secs: u64,
+}
+
+impl Default for RedactedOpenRouterConfig {
+    fn default() -> Self {
+        Self {
+            base_url: DEFAULT_OPENROUTER_BASE_URL.to_string(),
+            api_key_configured: false,
+            api_key_hint: None,
+            enabled_models: default_enabled_openrouter_models(),
+            timeout_secs: DEFAULT_TIMEOUT_SECS,
+        }
+    }
+}
+
+impl RedactedOpenRouterConfig {
+    pub fn is_default(&self) -> bool {
+        !self.api_key_configured
+            && self.api_key_hint.is_none()
+            && self.base_url == DEFAULT_OPENROUTER_BASE_URL
+            && self.enabled_models == default_enabled_openrouter_models()
+            && self.timeout_secs == DEFAULT_TIMEOUT_SECS
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RedactedProvidersConfig {
     pub gemini: RedactedGeminiConfig,
     #[serde(default)]
     pub codex: RedactedCodexConfig,
     #[serde(default)]
     pub ollama: RedactedOllamaConfig,
+    #[serde(default, skip_serializing_if = "RedactedOpenRouterConfig::is_default")]
+    pub openrouter: RedactedOpenRouterConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -367,5 +403,62 @@ mod tests {
         let unconfigured = cfg.redacted_with_auth(None, None, placeholder_creds.as_ref());
         assert!(!unconfigured.providers.ollama.api_key_configured);
         assert_eq!(unconfigured.providers.ollama.api_key_hint, None);
+    }
+
+    #[test]
+    fn redacted_openrouter_config_omits_when_default_and_redacts_when_configured() {
+        let cfg = Config::default();
+        let default_redacted = cfg.redacted_with_all_auth(None, None, None, None);
+        assert!(default_redacted.providers.openrouter.is_default());
+        assert_eq!(default_redacted, cfg.redacted_with_auth(None, None, None));
+
+        // Unconfigured default MUST omit `providers.openrouter` so golden JSON fixtures stay byte-identical
+        let default_val = serde_json::to_value(&default_redacted).expect("serialize default");
+        assert!(
+            default_val["providers"].get("openrouter").is_none(),
+            "default RedactedOpenRouterConfig must be omitted from JSON: {default_val}"
+        );
+        let roundtrip: RedactedConfig =
+            serde_json::from_value(default_val).expect("deserialize without openrouter");
+        assert_eq!(roundtrip, default_redacted);
+
+        // Configured credentials serialize `providers.openrouter` with masked hint and zero plaintext leak
+        let secret = "sk-or-v1-super-secret-token-7777";
+        let creds = crate::OpenRouterCredentials::parse(secret).unwrap();
+        let configured = cfg.redacted_with_all_auth(None, None, None, Some(&creds));
+        assert!(!configured.providers.openrouter.is_default());
+        assert!(configured.providers.openrouter.api_key_configured);
+        assert_eq!(
+            configured.providers.openrouter.api_key_hint.as_deref(),
+            Some("sk-o...7777")
+        );
+        let configured_json = serde_json::to_string(&configured).expect("serialize configured");
+        assert!(!configured_json.contains(secret));
+        assert!(!configured_json.contains("super-secret-token"));
+        let configured_val: serde_json::Value = serde_json::from_str(&configured_json).unwrap();
+        assert_eq!(
+            configured_val["providers"]["openrouter"]["api_key_configured"],
+            true
+        );
+        assert_eq!(
+            configured_val["providers"]["openrouter"]["api_key_hint"],
+            "sk-o...7777"
+        );
+
+        // Non-default OpenRouterConfig (e.g. paused enabled_models: []) serializes `providers.openrouter`
+        let mut paused_cfg = Config::default();
+        paused_cfg.providers.openrouter.enabled_models = Vec::new();
+        let paused_redacted = paused_cfg.redacted_with_all_auth(None, None, None, None);
+        assert!(!paused_redacted.providers.openrouter.is_default());
+        let paused_val = serde_json::to_value(&paused_redacted).expect("serialize paused");
+        assert_eq!(
+            paused_val["providers"]["openrouter"]["enabled_models"],
+            serde_json::json!([])
+        );
+        assert!(
+            paused_val["providers"]["openrouter"]
+                .get("api_key_hint")
+                .is_none()
+        );
     }
 }

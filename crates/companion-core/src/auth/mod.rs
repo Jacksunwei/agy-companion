@@ -16,6 +16,13 @@ use crate::fs_safe::{
 use crate::redaction::mask_account_id;
 use crate::validation::{ApiKey, is_placeholder_api_key, is_printable_ascii_with_space};
 
+mod openrouter;
+
+pub use openrouter::{
+    MAX_OPENROUTER_API_KEY_BYTES, OPENROUTER_AUTH_FILENAME, OPENROUTER_CREDENTIALS_SCHEMA_VERSION,
+    OpenRouterCredentials, openrouter_auth_path, validate_openrouter_api_key,
+};
+
 pub const AUTH_SCHEMA_VERSION: u32 = 1;
 pub const MAX_AUTH_FILE_BYTES: u64 = 64 * 1024;
 pub const AUTH_DIR_NAME: &str = "auth";
@@ -765,6 +772,9 @@ pub trait AuthStore: Send + Sync {
     fn load_ollama(&self) -> Result<Option<OllamaCredentials>, CoreError>;
     fn save_ollama(&self, creds: &OllamaCredentials) -> Result<(), CoreError>;
     fn clear_ollama(&self) -> Result<(), CoreError>;
+    fn load_openrouter(&self) -> Result<Option<OpenRouterCredentials>, CoreError>;
+    fn save_openrouter(&self, creds: &OpenRouterCredentials) -> Result<(), CoreError>;
+    fn clear_openrouter(&self) -> Result<(), CoreError>;
 }
 
 /// Filesystem-backed `AuthStore` persisting provider secrets under `<config_dir>/auth/`
@@ -797,6 +807,10 @@ impl FileAuthStore {
         self.auth_dir.join(OLLAMA_AUTH_FILENAME)
     }
 
+    pub fn openrouter_path(&self) -> PathBuf {
+        self.auth_dir.join(OPENROUTER_AUTH_FILENAME)
+    }
+
     pub fn codex_refresh_lock_path(&self) -> PathBuf {
         self.auth_dir.join(CODEX_REFRESH_LOCK_FILENAME)
     }
@@ -821,6 +835,10 @@ impl FileAuthStore {
 
     pub fn inspect_ollama_stamp(&self) -> FileStamp {
         inspect_auth_file_stamp(&self.auth_dir, OLLAMA_AUTH_FILENAME)
+    }
+
+    pub fn inspect_openrouter_stamp(&self) -> FileStamp {
+        inspect_auth_file_stamp(&self.auth_dir, OPENROUTER_AUTH_FILENAME)
     }
 
     pub fn load_gemini_with_stamp(
@@ -871,6 +889,23 @@ impl FileAuthStore {
             return Ok((FileStamp::Missing, None));
         };
         let creds = OllamaCredentials::from_json_bytes(&bytes, &path)?;
+        Ok((stamp, creds))
+    }
+
+    pub fn load_openrouter_with_stamp(
+        &self,
+    ) -> Result<(FileStamp, Option<OpenRouterCredentials>), CoreError> {
+        if fs_safe::inspect_existing_dir(&self.auth_dir)?.is_none() {
+            return Ok((FileStamp::Missing, None));
+        }
+        let path = self.openrouter_path();
+        let stamp = fs_safe::inspect_file_stamp(&path);
+        let Some(bytes) =
+            fs_safe::read_verified_bytes_for_stamp(&path, &stamp, MAX_AUTH_FILE_BYTES)?
+        else {
+            return Ok((FileStamp::Missing, None));
+        };
+        let creds = OpenRouterCredentials::from_json_bytes(&bytes, &path)?;
         Ok((stamp, creds))
     }
 }
@@ -1024,6 +1059,55 @@ impl AuthStore for FileAuthStore {
             Err(source) => Err(CoreError::Io { path, source }),
         }
     }
+
+    fn load_openrouter(&self) -> Result<Option<OpenRouterCredentials>, CoreError> {
+        if fs_safe::inspect_existing_dir(&self.auth_dir)?.is_none() {
+            return Ok(None);
+        }
+        let path = self.openrouter_path();
+        let Some((raw, _meta)) = fs_safe::read_regular_file_utf8_bounded(
+            &path,
+            MAX_AUTH_FILE_BYTES,
+            SymlinkPolicy::Reject,
+        )?
+        else {
+            return Ok(None);
+        };
+        OpenRouterCredentials::from_json_str(&raw, &path)
+    }
+
+    fn save_openrouter(&self, creds: &OpenRouterCredentials) -> Result<(), CoreError> {
+        creds.validate()?;
+        fs_safe::inspect_existing_dir(&self.auth_dir)?;
+
+        let mut payload =
+            serde_json::to_string_pretty(creds).map_err(|err| CoreError::SerializeAuth {
+                reason: err.to_string(),
+            })?;
+        payload.push('\n');
+
+        fs_safe::write_atomic(
+            &self.openrouter_path(),
+            payload.as_bytes(),
+            AUTH_WRITE_OPTIONS,
+        )?;
+        Ok(())
+    }
+
+    fn clear_openrouter(&self) -> Result<(), CoreError> {
+        if fs_safe::inspect_existing_dir(&self.auth_dir)?.is_none() {
+            return Ok(());
+        }
+        let path = self.openrouter_path();
+        if fs_safe::inspect_regular_file_if_exists(&path, None)?.is_none() {
+            return Ok(());
+        }
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(CoreError::Io { path, source }),
+        }
+    }
 }
 
 /// In-memory `AuthStore` for fast hermetic unit tests.
@@ -1032,6 +1116,7 @@ pub struct MemoryAuthStore {
     gemini: RwLock<Option<GeminiCredentials>>,
     codex: RwLock<Option<CodexCredentials>>,
     ollama: RwLock<Option<OllamaCredentials>>,
+    openrouter: RwLock<Option<OpenRouterCredentials>>,
 }
 
 impl MemoryAuthStore {
@@ -1044,6 +1129,7 @@ impl MemoryAuthStore {
             gemini: RwLock::new(Some(GeminiCredentials::new(api_key))),
             codex: RwLock::new(None),
             ollama: RwLock::new(None),
+            openrouter: RwLock::new(None),
         }
     }
 
@@ -1052,6 +1138,7 @@ impl MemoryAuthStore {
             gemini: RwLock::new(None),
             codex: RwLock::new(Some(creds)),
             ollama: RwLock::new(None),
+            openrouter: RwLock::new(None),
         }
     }
 
@@ -1060,6 +1147,7 @@ impl MemoryAuthStore {
             gemini: RwLock::new(None),
             codex: RwLock::new(None),
             ollama: RwLock::new(Some(OllamaCredentials::new(api_key))),
+            openrouter: RwLock::new(None),
         }
     }
 
@@ -1068,6 +1156,25 @@ impl MemoryAuthStore {
             gemini: RwLock::new(None),
             codex: RwLock::new(None),
             ollama: RwLock::new(Some(creds)),
+            openrouter: RwLock::new(None),
+        }
+    }
+
+    pub fn with_openrouter_key(api_key: SecretString) -> Self {
+        Self {
+            gemini: RwLock::new(None),
+            codex: RwLock::new(None),
+            ollama: RwLock::new(None),
+            openrouter: RwLock::new(Some(OpenRouterCredentials::new(api_key))),
+        }
+    }
+
+    pub fn with_openrouter_credentials(creds: OpenRouterCredentials) -> Self {
+        Self {
+            gemini: RwLock::new(None),
+            codex: RwLock::new(None),
+            ollama: RwLock::new(None),
+            openrouter: RwLock::new(Some(creds)),
         }
     }
 }
@@ -1141,6 +1248,24 @@ impl AuthStore for MemoryAuthStore {
 
     fn clear_ollama(&self) -> Result<(), CoreError> {
         let mut guard = self.ollama.write().unwrap_or_else(|e| e.into_inner());
+        *guard = None;
+        Ok(())
+    }
+
+    fn load_openrouter(&self) -> Result<Option<OpenRouterCredentials>, CoreError> {
+        let guard = self.openrouter.read().unwrap_or_else(|e| e.into_inner());
+        Ok(guard.clone())
+    }
+
+    fn save_openrouter(&self, creds: &OpenRouterCredentials) -> Result<(), CoreError> {
+        creds.validate()?;
+        let mut guard = self.openrouter.write().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(creds.clone());
+        Ok(())
+    }
+
+    fn clear_openrouter(&self) -> Result<(), CoreError> {
+        let mut guard = self.openrouter.write().unwrap_or_else(|e| e.into_inner());
         *guard = None;
         Ok(())
     }

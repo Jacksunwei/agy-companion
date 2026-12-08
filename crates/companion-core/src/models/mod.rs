@@ -9,6 +9,18 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::config::CoreError;
 
+mod openrouter;
+
+pub use openrouter::{
+    CURATED_OPENROUTER_MODELS, CuratedOpenRouterModel, FALLBACK_OPENROUTER_CONTEXT_WINDOW,
+    FALLBACK_OPENROUTER_MAX_OUTPUT_TOKENS, MAX_OPENROUTER_ENABLED_MODELS, MAX_OPENROUTER_MODEL_LEN,
+    MAX_OPENROUTER_SLUG_LEN, OPENROUTER_BACKEND_LABEL, OPENROUTER_PROXY_SLUG_PREFIX,
+    OpenRouterReasoningEffort, curated_openrouter_model_presets, default_enabled_openrouter_models,
+    find_curated_openrouter_model, is_openrouter_proxy_slug, normalize_enabled_openrouter_models,
+    openrouter_display_name, openrouter_family_hint, openrouter_to_proxy_slug,
+    parse_openrouter_proxy_slug, validate_openrouter_model_id,
+};
+
 pub const DEFAULT_GEMINI_MODEL: &str = "gemini-4-hydrogen";
 pub const MAX_GEMINI_MODEL_LEN: usize = 128;
 
@@ -1152,6 +1164,7 @@ fn is_vertex_or_gemini_models_prefix(prefix_lower: &str) -> bool {
 
 fn canonicalize_model_id_step(raw: &str) -> Option<String> {
     let mut s = raw.trim();
+    let mut had_companion_prefix = false;
     loop {
         let lower = s.to_ascii_lowercase();
         if lower.starts_with("gemini-api://") {
@@ -1159,6 +1172,7 @@ fn canonicalize_model_id_step(raw: &str) -> Option<String> {
             continue;
         }
         if lower.starts_with("companion/") {
+            had_companion_prefix = true;
             s = s["companion/".len()..].trim_start_matches('/');
             continue;
         }
@@ -1181,6 +1195,23 @@ fn canonicalize_model_id_step(raw: &str) -> Option<String> {
         .collect();
     if cleaned.is_empty() {
         return None;
+    }
+
+    if cleaned.starts_with(OPENROUTER_PROXY_SLUG_PREFIX) {
+        if had_companion_prefix
+            && let Some(canonical) =
+                openrouter::canonicalize_companion_openrouter_effort_slug(&cleaned)
+        {
+            return Some(truncate_model_id(&canonical));
+        }
+        if let Some((canonical, _effort)) = parse_openrouter_proxy_slug(&cleaned) {
+            return Some(truncate_model_id(&canonical));
+        }
+        return Some(truncate_model_id(&cleaned));
+    }
+
+    if cleaned.contains('/') && validate_openrouter_model_id(&cleaned).is_ok() {
+        return Some(truncate_model_id(&cleaned));
     }
 
     let lower = cleaned.to_ascii_lowercase();
