@@ -1,0 +1,1064 @@
+use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use axum::Router;
+use axum::body::{Body, Bytes};
+use axum::http::{HeaderMap, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::post;
+use companion_core::{OpenRouterReasoningEffort, SecretString, WakeDetector};
+use futures_util::StreamExt;
+use http::header::{HeaderName, HeaderValue};
+use serde_json::{Map, Value, json};
+use tokio::net::TcpListener;
+
+use super::*;
+use crate::{
+    ForwardRequest, ProviderAdapter, ProviderError, spawn_instant_connect_fail_https_server,
+};
+
+#[derive(Clone, Default)]
+struct RecordingObserver {
+    events: Arc<Mutex<Vec<ObservedCallCost>>>,
+}
+
+impl RecordingObserver {
+    fn snapshot(&self) -> Vec<ObservedCallCost> {
+        self.events.lock().unwrap().clone()
+    }
+}
+
+impl UsageCostObserver for RecordingObserver {
+    fn on_call_usage(&self, observed: ObservedCallCost) {
+        self.events.lock().unwrap().push(observed);
+    }
+}
+
+#[derive(Clone)]
+struct TestDialect {
+    token: Option<String>,
+    max_tokens_field: MaxTokensField,
+    reasoning_format: ReasoningRequestFormat,
+    roundtrip_reasoning: bool,
+    extra_headers: Vec<(HeaderName, HeaderValue)>,
+    inject_usage_include: bool,
+    effort_override: Option<OpenRouterReasoningEffort>,
+    observer: Option<Arc<dyn UsageCostObserver>>,
+}
+
+impl Default for TestDialect {
+    fn default() -> Self {
+        Self {
+            token: Some("sk-test-token-123".to_string()),
+            max_tokens_field: MaxTokensField::MaxTokens,
+            reasoning_format: ReasoningRequestFormat::OpenRouterObject,
+            roundtrip_reasoning: true,
+            extra_headers: vec![(
+                HeaderName::from_static("x-test-dialect"),
+                HeaderValue::from_static("ok"),
+            )],
+            inject_usage_include: true,
+            effort_override: None,
+            observer: None,
+        }
+    }
+}
+
+impl ChatCompletionDialect for TestDialect {
+    fn provider_name(&self) -> &'static str {
+        "testchat"
+    }
+
+    fn provider_display_name(&self) -> &'static str {
+        "TestChat"
+    }
+
+    fn synthetic_response_id_prefix(&self) -> &'static str {
+        "agyc-tc-"
+    }
+
+    fn resolve_model(&self, url_model: &str) -> Result<ResolvedChatModel, ProviderError> {
+        if url_model == "invalid" {
+            return Err(ProviderError::InvalidPath("invalid test model".to_string()));
+        }
+        Ok(ResolvedChatModel {
+            upstream_model: format!("vendor/{url_model}"),
+            canonical_model: format!("vendor/{url_model}"),
+            effort_override: self.effort_override,
+        })
+    }
+
+    fn bearer_token(&self) -> Result<Option<SecretString>, ProviderError> {
+        match &self.token {
+            Some(tok) => Ok(Some(SecretString::new(tok))),
+            None => Err(ProviderError::NotAuthenticated("missing token".to_string())),
+        }
+    }
+
+    fn extra_headers(&self) -> Vec<(HeaderName, HeaderValue)> {
+        self.extra_headers.clone()
+    }
+
+    fn max_tokens_field(&self) -> MaxTokensField {
+        self.max_tokens_field
+    }
+
+    fn reasoning_request_format(&self, _upstream_model: &str) -> ReasoningRequestFormat {
+        self.reasoning_format
+    }
+
+    fn supports_reasoning_details_roundtrip(&self) -> bool {
+        self.roundtrip_reasoning
+    }
+
+    fn customize_request_body(&self, body: &mut Map<String, Value>, _resolved: &ResolvedChatModel) {
+        if self.inject_usage_include {
+            body.insert("usage".to_string(), json!({ "include": true }));
+        }
+    }
+
+    fn usage_cost_observer(&self) -> Option<Arc<dyn UsageCostObserver>> {
+        self.observer.clone()
+    }
+}
+
+fn resolved(model: &str, effort: Option<OpenRouterReasoningEffort>) -> ResolvedChatModel {
+    ResolvedChatModel {
+        upstream_model: model.to_string(),
+        canonical_model: model.to_string(),
+        effort_override: effort,
+    }
+}
+
+#[test]
+fn request_flushes_tool_messages_before_trailing_user_parts_and_normalizes_schema() {
+    let dialect = TestDialect::default();
+    let body = serde_json::to_vec(&json!({
+        "systemInstruction": { "parts": [{ "text": "Be concise." }] },
+        "contents": [
+            { "role": "user", "parts": [{ "text": "Check weather" }] },
+            {
+                "role": "model",
+                "parts": [
+                    { "thought": true, "text": "internal thought should not leak as visible content" },
+                    { "functionCall": { "name": "get_weather", "args": { "city": "NYC" } } }
+                ]
+            },
+            {
+                "role": "user",
+                "parts": [
+                    { "text": "And tell me what to wear." },
+                    { "functionResponse": { "name": "get_weather", "response": { "temp": 72 } } }
+                ]
+            }
+        ],
+        "tools": [{
+            "functionDeclarations": [{
+                "name": "get_weather",
+                "description": "Fetch weather",
+                "parameters": {
+                    "type": "OBJECT",
+                    "propertyOrdering": ["city"],
+                    "properties": {
+                        "city": { "type": "STRING", "nullable": true, "format": "unsupported" }
+                    },
+                    "required": ["city"]
+                }
+            }]
+        }],
+        "toolConfig": {
+            "functionCallingConfig": {
+                "mode": "ANY",
+                "allowedFunctionNames": ["get_weather"]
+            }
+        },
+        "generationConfig": {
+            "temperature": 0.4,
+            "topP": 0.9,
+            "maxOutputTokens": 1024,
+            "stopSequences": ["END"],
+            "responseSchema": {
+                "type": "OBJECT",
+                "properties": { "answer": { "type": "STRING" } }
+            },
+            "thinkingConfig": { "thinkingLevel": "HIGH" }
+        }
+    }))
+    .unwrap();
+
+    let out = translate_gemini_to_chat_completions_request(
+        &dialect,
+        &resolved("anthropic/claude-sonnet-4.6", None),
+        &body,
+        true,
+    )
+    .unwrap();
+
+    assert_eq!(out["model"], "anthropic/claude-sonnet-4.6");
+    assert_eq!(out["stream"], true);
+    assert_eq!(out["stream_options"]["include_usage"], true);
+    assert_eq!(out["usage"]["include"], true);
+    assert_eq!(out["max_tokens"], 1024);
+    assert_eq!(out["reasoning"]["effort"], "high");
+    assert_eq!(out["reasoning"]["exclude"], false);
+    assert_eq!(out["response_format"]["type"], "json_schema");
+    assert_eq!(out["response_format"]["json_schema"]["strict"], false);
+    assert_eq!(
+        out["response_format"]["json_schema"]["schema"]["type"],
+        "object"
+    );
+
+    let messages = out["messages"].as_array().unwrap();
+    assert_eq!(messages.len(), 5);
+    assert_eq!(messages[0]["role"], "system");
+    assert_eq!(messages[0]["content"], "Be concise.");
+    assert_eq!(messages[1]["role"], "user");
+    assert_eq!(messages[2]["role"], "assistant");
+    assert!(messages[2]["content"].is_null());
+    let call_id = messages[2]["tool_calls"][0]["id"].as_str().unwrap();
+    // Ordering invariant: `role: "tool"` MUST precede trailing `role: "user"` text.
+    assert_eq!(messages[3]["role"], "tool");
+    assert_eq!(messages[3]["tool_call_id"], call_id);
+    assert_eq!(messages[4]["role"], "user");
+    assert_eq!(messages[4]["content"], "And tell me what to wear.");
+
+    // Schema normalization & single-function tool_choice.
+    let city_schema = &out["tools"][0]["function"]["parameters"]["properties"]["city"];
+    assert_eq!(city_schema["type"], json!(["string", "null"]));
+    assert!(city_schema.get("nullable").is_none());
+    assert!(city_schema.get("format").is_none());
+    assert_eq!(
+        out["tool_choice"],
+        json!({ "type": "function", "function": { "name": "get_weather" } })
+    );
+}
+
+#[test]
+fn request_handles_images_rejects_file_data_and_supports_reasoning_formats() {
+    let mut dialect = TestDialect {
+        max_tokens_field: MaxTokensField::MaxCompletionTokens,
+        reasoning_format: ReasoningRequestFormat::OpenAiEffort,
+        ..TestDialect::default()
+    };
+
+    let image_req = serde_json::to_vec(&json!({
+        "contents": [{
+            "role": "user",
+            "parts": [
+                { "text": "describe" },
+                { "inlineData": { "mimeType": "image/png", "data": "iVBORw0KGgo=" } }
+            ]
+        }],
+        "generationConfig": {
+            "maxOutputTokens": 512,
+            "responseMimeType": "application/json",
+            "thinkingConfig": { "thinkingBudget": 4096 }
+        }
+    }))
+    .unwrap();
+
+    let out = translate_gemini_to_chat_completions_request(
+        &dialect,
+        &resolved("openai/o3", None),
+        &image_req,
+        false,
+    )
+    .unwrap();
+    assert_eq!(out["max_completion_tokens"], 512);
+    assert_eq!(out["reasoning_effort"], "medium");
+    assert_eq!(out["response_format"], json!({ "type": "json_object" }));
+    assert!(out.get("stream_options").is_none());
+    let content = out["messages"][0]["content"].as_array().unwrap();
+    assert_eq!(content[0]["type"], "text");
+    assert_eq!(content[1]["type"], "image_url");
+    assert_eq!(
+        content[1]["image_url"]["url"],
+        "data:image/png;base64,iVBORw0KGgo="
+    );
+
+    // Slug effort override takes precedence in OpenRouterObject mode.
+    dialect.reasoning_format = ReasoningRequestFormat::OpenRouterObject;
+    let out_override = translate_gemini_to_chat_completions_request(
+        &dialect,
+        &resolved(
+            "anthropic/claude-opus-4.6",
+            Some(OpenRouterReasoningEffort::XHigh),
+        ),
+        &image_req,
+        false,
+    )
+    .unwrap();
+    assert_eq!(out_override["reasoning"]["effort"], "xhigh");
+
+    // Disabled thinking (`thinkingBudget: 0`) emits `effort: "none"`.
+    let disabled_req = serde_json::to_vec(&json!({
+        "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }],
+        "generationConfig": { "thinkingConfig": { "thinkingBudget": 0 } }
+    }))
+    .unwrap();
+    let out_disabled = translate_gemini_to_chat_completions_request(
+        &dialect,
+        &resolved("anthropic/claude-sonnet-4.6", None),
+        &disabled_req,
+        false,
+    )
+    .unwrap();
+    assert_eq!(out_disabled["reasoning"]["effort"], "none");
+
+    // Dynamic thinking (`thinkingBudget: -1`) MUST NOT disable reasoning.
+    let dynamic_req = serde_json::to_vec(&json!({
+        "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }],
+        "generationConfig": { "thinkingConfig": { "thinkingBudget": -1 } }
+    }))
+    .unwrap();
+    let out_dynamic = translate_gemini_to_chat_completions_request(
+        &dialect,
+        &resolved("anthropic/claude-sonnet-4.6", None),
+        &dynamic_req,
+        false,
+    )
+    .unwrap();
+    assert!(out_dynamic.get("reasoning").is_none());
+
+    // Reject fileData and unsupported MIME types fail-closed.
+    let bad_file = serde_json::to_vec(&json!({
+        "contents": [{ "role": "user", "parts": [{ "fileData": { "fileUri": "gs://x" } }] }]
+    }))
+    .unwrap();
+    assert!(matches!(
+        translate_gemini_to_chat_completions_request(
+            &dialect,
+            &resolved("a/b", None),
+            &bad_file,
+            false
+        ),
+        Err(ProviderError::InvalidRequest(_))
+    ));
+
+    let bad_mime = serde_json::to_vec(&json!({
+        "contents": [{ "role": "user", "parts": [{ "inlineData": { "mimeType": "application/pdf", "data": "AA==" } }] }]
+    }))
+    .unwrap();
+    assert!(matches!(
+        translate_gemini_to_chat_completions_request(
+            &dialect,
+            &resolved("a/b", None),
+            &bad_mime,
+            false
+        ),
+        Err(ProviderError::InvalidRequest(_))
+    ));
+}
+
+#[test]
+fn reasoning_details_codec_merges_polymorphically_and_ignores_foreign_signatures() {
+    let mut acc = ReasoningDetailsAccumulator::new();
+    let v1 = acc.push_details(&[
+        json!({ "type": "reasoning.summary", "index": 0, "id": "rs_1", "summary": "Step 1. " }),
+        json!({ "type": "reasoning.text", "index": 1, "id": "rt_1", "text": "Thinking ", "format": "anthropic-claude-v1" }),
+        json!({ "type": "reasoning.encrypted", "index": 2, "id": "re_1", "data": "cipherA==", "vendor_ext": 42 }),
+    ]);
+    assert_eq!(v1, vec!["Step 1. ", "Thinking "]);
+
+    let v2 = acc.push_details(&[
+        json!({ "type": "reasoning.summary", "index": 0, "id": "rs_1", "summary": "Step 2." }),
+        json!({ "type": "reasoning.text", "index": 1, "id": "rt_1", "text": "hard.", "signature": "sig_abc" }),
+    ]);
+    assert_eq!(v2, vec!["Step 2.", "hard."]);
+
+    let sig = acc.encode_signature(CHAT_THOUGHT_SIGNATURE_PREFIX).unwrap();
+    // Standard base64 only (passes Go protojson bytes decoder).
+    assert!(
+        sig.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'='))
+    );
+
+    let decoded = decode_reasoning_details_signature(CHAT_THOUGHT_SIGNATURE_PREFIX, &sig).unwrap();
+    assert_eq!(decoded.len(), 3);
+    assert_eq!(decoded[0]["summary"], "Step 1. Step 2.");
+    assert_eq!(decoded[1]["text"], "Thinking hard.");
+    assert_eq!(decoded[1]["signature"], "sig_abc");
+    assert_eq!(decoded[2]["data"], "cipherA==");
+    assert_eq!(decoded[2]["vendor_ext"], 42);
+
+    // Foreign signatures are ignored cleanly.
+    assert!(
+        decode_reasoning_details_signature(
+            CHAT_THOUGHT_SIGNATURE_PREFIX,
+            "YWd5Yzpjb2RleDp2MTp7fQ=="
+        )
+        .is_none()
+    );
+    assert!(
+        decode_reasoning_details_signature(CHAT_THOUGHT_SIGNATURE_PREFIX, "not-valid").is_none()
+    );
+
+    // Oversized signature (> 512 KiB) rejected cleanly.
+    let huge = "A".repeat(MAX_CHAT_REASONING_SIGNATURE_BYTES + 16);
+    assert!(decode_reasoning_details_signature(CHAT_THOUGHT_SIGNATURE_PREFIX, &huge).is_none());
+
+    // Replay into outbound request deduplicates & ignores foreign signatures.
+    let dialect = TestDialect::default();
+    let req_body = serde_json::to_vec(&json!({
+        "contents": [
+            {
+                "role": "model",
+                "parts": [
+                    { "thought": true, "text": "Step 1.", "thoughtSignature": sig },
+                    { "text": "Final answer", "thoughtSignature": "YWd5Yzpjb2RleDp2MTp7fQ==" }
+                ]
+            },
+            { "role": "user", "parts": [{ "text": "follow-up" }] }
+        ]
+    }))
+    .unwrap();
+    let translated = translate_gemini_to_chat_completions_request(
+        &dialect,
+        &resolved("anthropic/claude-opus-4.6", None),
+        &req_body,
+        false,
+    )
+    .unwrap();
+    let replayed = translated["messages"][0]["reasoning_details"]
+        .as_array()
+        .unwrap();
+    assert_eq!(replayed.len(), 3);
+    assert_eq!(replayed[2]["vendor_ext"], 42);
+    assert_eq!(translated["messages"][0]["content"], "Final answer");
+}
+
+#[test]
+fn sse_translator_handles_keepalives_post_finish_usage_and_byok_cost_once() {
+    let observer = Arc::new(RecordingObserver::default());
+    let dialect = TestDialect {
+        observer: Some(observer.clone()),
+        ..TestDialect::default()
+    };
+    let mut tx = ChatCompletionSseTranslator::from_dialect(
+        &dialect,
+        &resolved("anthropic/claude-sonnet-4.6", None),
+    );
+
+    let sse = concat!(
+        ": OPENROUTER PROCESSING\n\n",
+        "data: {\"id\":\"gen-12345\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning\":\"dup\",\"reasoning_details\":[{\"type\":\"reasoning.text\",\"index\":0,\"text\":\"plan\"}]}}]}\n\n",
+        "data: {\"id\":\"gen-12345\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hello\"}}]}\n\n",
+        "data: {\"id\":\"gen-12345\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: {\"id\":\"gen-12345\",\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":25,\"total_tokens\":125,\"prompt_tokens_details\":{\"cached_tokens\":40,\"cache_write_tokens\":10},\"completion_tokens_details\":{\"reasoning_tokens\":15},\"cost\":0.0005,\"cost_details\":{\"upstream_inference_cost\":0.0042},\"is_byok\":true}}\n\n",
+        "data: [DONE]\n\n"
+    );
+
+    let mut chunks = tx.push_chunk(sse.as_bytes()).unwrap();
+    chunks.extend(tx.finish().unwrap());
+
+    // Expected chunks: thought("plan"), thoughtSignature, text("Hello"), finish("STOP"), usageMetadata.
+    assert_eq!(chunks.len(), 5);
+    assert_eq!(
+        chunks[0]["candidates"][0]["content"]["parts"][0]["thought"],
+        true
+    );
+    assert_eq!(
+        chunks[0]["candidates"][0]["content"]["parts"][0]["text"],
+        "plan"
+    );
+    assert!(chunks[1]["candidates"][0]["content"]["parts"][0]["thoughtSignature"].is_string());
+    assert_eq!(
+        chunks[2]["candidates"][0]["content"]["parts"][0]["text"],
+        "Hello"
+    );
+    assert_eq!(chunks[3]["candidates"][0]["finishReason"], "STOP");
+    assert!(chunks[3].get("usageMetadata").is_none());
+    // Trailing usage chunk must NOT duplicate finishReason.
+    assert!(chunks[4].get("candidates").is_none());
+    assert_eq!(chunks[4]["usageMetadata"]["promptTokenCount"], 100);
+    assert_eq!(chunks[4]["usageMetadata"]["cachedContentTokenCount"], 40);
+    assert_eq!(chunks[4]["usageMetadata"]["candidatesTokenCount"], 25);
+    assert_eq!(chunks[4]["usageMetadata"]["thoughtsTokenCount"], 15);
+    assert_eq!(chunks[4]["usageMetadata"]["totalTokenCount"], 125);
+    for c in &chunks {
+        assert_eq!(c["responseId"], "gen-12345");
+    }
+
+    let observed = observer.snapshot();
+    assert_eq!(observed.len(), 1);
+    assert_eq!(observed[0].response_id.as_deref(), Some("gen-12345"));
+    assert_eq!(observed[0].cache_write_tokens, 10);
+    assert_eq!(observed[0].cost_usd, Some(0.0005));
+    assert_eq!(observed[0].upstream_inference_cost_usd, Some(0.0042));
+    assert!(observed[0].is_byok);
+}
+
+#[test]
+fn sse_translator_handles_tool_calls_empty_vs_malformed_and_encrypted_sig_on_call() {
+    let dialect = TestDialect::default();
+    let mut tx =
+        ChatCompletionSseTranslator::from_dialect(&dialect, &resolved("openai/gpt-5.4", None));
+
+    // Encrypted reasoning only + 0-arg tool call (`arguments: ""` -> `{}`).
+    let sse = concat!(
+        "data: {\"id\":\"gen-tool\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_details\":[{\"type\":\"reasoning.encrypted\",\"index\":0,\"data\":\"enc_blob\"}]}}]}\n\n",
+        "data: {\"id\":\"gen-tool\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_0\",\"type\":\"function\",\"function\":{\"name\":\"ping\",\"arguments\":\"\"}}]}}]}\n\n",
+        "data: {\"id\":\"gen-tool\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let mut chunks = tx.push_chunk(sse.as_bytes()).unwrap();
+    chunks.extend(tx.finish().unwrap());
+    assert_eq!(chunks.len(), 1);
+    let part = &chunks[0]["candidates"][0]["content"]["parts"][0];
+    assert_eq!(part["functionCall"]["id"], "call_0");
+    assert_eq!(part["functionCall"]["name"], "ping");
+    assert_eq!(part["functionCall"]["args"], json!({}));
+    assert!(part["thoughtSignature"].is_string());
+    assert_eq!(chunks[0]["candidates"][0]["finishReason"], "STOP");
+
+    // Malformed JSON tool arguments fail closed.
+    let mut bad_tx =
+        ChatCompletionSseTranslator::from_dialect(&dialect, &resolved("openai/gpt-5.4", None));
+    let bad_sse = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"f\",\"arguments\":\"{bad\"}}]}}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n"
+    );
+    assert!(matches!(
+        bad_tx.push_chunk(bad_sse.as_bytes()),
+        Err(ProviderError::Upstream(_))
+    ));
+
+    // Non-object JSON tool arguments fail closed.
+    let mut arr_tx =
+        ChatCompletionSseTranslator::from_dialect(&dialect, &resolved("openai/gpt-5.4", None));
+    let arr_sse = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"f\",\"arguments\":\"[1,2]\"}}]}}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n"
+    );
+    assert!(matches!(
+        arr_tx.push_chunk(arr_sse.as_bytes()),
+        Err(ProviderError::Upstream(_))
+    ));
+}
+
+#[test]
+fn sse_translator_aborts_on_eof_or_done_before_finish_or_midstream_error() {
+    let dialect = TestDialect::default();
+
+    // 1. Mid-stream EOF before finish_reason.
+    let mut tx1 = ChatCompletionSseTranslator::from_dialect(&dialect, &resolved("a/b", None));
+    tx1.push_chunk(b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\n")
+        .unwrap();
+    assert!(matches!(tx1.finish(), Err(ProviderError::Upstream(_))));
+
+    // 2. Bare [DONE] before finish_reason.
+    let mut tx2 = ChatCompletionSseTranslator::from_dialect(&dialect, &resolved("a/b", None));
+    tx2.push_chunk(
+        b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}]}\n\ndata: [DONE]\n\n",
+    )
+    .unwrap();
+    assert!(matches!(tx2.finish(), Err(ProviderError::Upstream(_))));
+
+    // 3. finish_reason == "error".
+    let mut tx3 = ChatCompletionSseTranslator::from_dialect(&dialect, &resolved("a/b", None));
+    assert!(matches!(
+        tx3.push_chunk(
+            b"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"error\"}]}\n\n"
+        ),
+        Err(ProviderError::Upstream(_))
+    ));
+
+    // 4. Mid-stream HTTP 200 JSON error (integer code + secret message/metadata stripped).
+    let mut tx4 = ChatCompletionSseTranslator::from_dialect(&dialect, &resolved("a/b", None));
+    let err = tx4
+        .push_chunk(
+            b"data: {\"error\":{\"code\":502,\"message\":\"SECRET_PROMPT_LEAK\",\"metadata\":{\"raw\":\"SECRET_META\"}}}\n\n",
+        )
+        .unwrap_err();
+    let msg = err.to_string();
+    assert!(!msg.contains("SECRET_PROMPT_LEAK"));
+    assert!(!msg.contains("SECRET_META"));
+}
+
+#[test]
+fn error_sanitization_handles_integer_and_string_codes_and_strips_message_metadata() {
+    // OpenRouter 402 integer code.
+    let (status, json) = sanitize_chat_completion_error_json(
+        "OpenRouter",
+        402,
+        br#"{"error":{"code":402,"message":"Insufficient credits for user@example.com","metadata":{"raw":"sk-or-secret"}}}"#,
+    );
+    assert_eq!(status, 402);
+    assert_eq!(json["error"]["status"], "RESOURCE_EXHAUSTED");
+    assert_eq!(
+        json["error"]["message"],
+        "OpenRouter account has insufficient credits"
+    );
+    let dumped = json.to_string();
+    assert!(!dumped.contains("user@example.com"));
+    assert!(!dumped.contains("sk-or-secret"));
+
+    // HTTP 200 with embedded integer code 502.
+    let (status_502, json_502) = sanitize_chat_completion_error_json(
+        "OpenRouter",
+        200,
+        br#"{"error":{"code":502,"message":"provider raw crash","metadata":{"provider":"x"}}}"#,
+    );
+    assert_eq!(status_502, 503);
+    assert_eq!(json_502["error"]["status"], "UNAVAILABLE");
+    assert!(!json_502.to_string().contains("provider raw crash"));
+
+    // String error code mapping.
+    let (status_ctx, json_ctx) = sanitize_chat_completion_error_json(
+        "OpenRouter",
+        400,
+        br#"{"error":{"code":"context_length_exceeded","message":"too many tokens"}}"#,
+    );
+    assert_eq!(status_ctx, 400);
+    assert_eq!(json_ctx["error"]["status"], "INVALID_ARGUMENT");
+    assert!(
+        json_ctx["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("context limit")
+    );
+}
+
+#[test]
+fn unary_response_translation_synthesizes_response_id_and_invokes_observer() {
+    let observer = Arc::new(RecordingObserver::default());
+    let dialect = TestDialect {
+        observer: Some(observer.clone()),
+        ..TestDialect::default()
+    };
+
+    let body = serde_json::to_vec(&json!({
+        "choices": [{
+            "index": 0,
+            "finish_reason": "stop",
+            "message": {
+                "role": "assistant",
+                "content": "42",
+                "reasoning_details": [
+                    { "type": "reasoning.summary", "summary": "Computed." },
+                    { "type": "reasoning.encrypted", "data": "xyz" }
+                ]
+            }
+        }],
+        "usage": {
+            "prompt_tokens": 12,
+            "completion_tokens": 3,
+            "cost": 0.0012
+        }
+    }))
+    .unwrap();
+
+    let (status, out) = translate_chat_completion_unary_response(
+        &dialect,
+        &resolved("anthropic/claude-sonnet-4.6", None),
+        &body,
+    )
+    .unwrap();
+    assert_eq!(status, 200);
+    let resp_id = out["responseId"].as_str().unwrap();
+    assert!(resp_id.starts_with("agyc-tc-"));
+    let parts = out["candidates"][0]["content"]["parts"].as_array().unwrap();
+    assert_eq!(parts[0]["thought"], true);
+    assert_eq!(parts[0]["text"], "Computed.");
+    assert!(parts[0]["thoughtSignature"].is_string());
+    assert_eq!(parts[1]["text"], "42");
+    assert_eq!(out["usageMetadata"]["totalTokenCount"], 15);
+
+    let events = observer.snapshot();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].response_id.as_deref(), Some(resp_id));
+    assert_eq!(events[0].cost_usd, Some(0.0012));
+    assert!(!events[0].is_byok);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adapter_forwards_sse_unary_errors_retry_after_and_ignores_api_key_override() {
+    type SeenHeaderPair = (Option<String>, Option<String>);
+    let seen_headers: Arc<Mutex<Vec<SeenHeaderPair>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_clone = seen_headers.clone();
+
+    let app = Router::new().route(
+        "/v1/chat/completions",
+        post(move |headers: HeaderMap, body: Bytes| {
+            let seen = seen_clone.clone();
+            async move {
+                let auth = headers
+                    .get(header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                let custom = headers
+                    .get("x-test-dialect")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_string);
+                seen.lock().unwrap().push((auth, custom));
+
+                let req: Value = serde_json::from_slice(&body).unwrap();
+                let model = req["model"].as_str().unwrap_or("");
+                if model.ends_with("rate-limit") {
+                    return Response::builder()
+                        .status(StatusCode::TOO_MANY_REQUESTS)
+                        .header(header::RETRY_AFTER, "7")
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(r#"{"error":{"code":429,"message":"raw"}}"#))
+                        .unwrap();
+                }
+                if req["stream"].as_bool() == Some(true) {
+                    let sse = concat!(
+                        ": keep-alive\n\n",
+                        "data: {\"id\":\"gen-wire\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"ok\"}}]}\n\n",
+                        "data: {\"id\":\"gen-wire\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                        "data: {\"id\":\"gen-wire\",\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2,\"cost\":0.0001}}\n\n",
+                        "data: [DONE]\n\n"
+                    );
+                    (
+                        StatusCode::OK,
+                        [(header::CONTENT_TYPE, "text/event-stream")],
+                        sse,
+                    )
+                        .into_response()
+                } else {
+                    (
+                        StatusCode::OK,
+                        [(header::CONTENT_TYPE, "application/json")],
+                        r#"{"id":"gen-unary","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"pong"}}],"usage":{"prompt_tokens":4,"completion_tokens":1}}"#,
+                    )
+                        .into_response()
+                }
+            }
+        }),
+    );
+
+    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let observer = Arc::new(RecordingObserver::default());
+    let dialect = TestDialect {
+        observer: Some(observer.clone()),
+        ..TestDialect::default()
+    };
+    let adapter = ChatCompletionAdapter::new(
+        &format!("http://{addr}/v1"),
+        dialect,
+        Duration::from_secs(10),
+        Arc::new(WakeDetector::new()),
+    )
+    .unwrap();
+
+    // 1. Streaming call with decoy `api_key_override` that MUST be ignored.
+    let resp = adapter
+        .forward_gemini(ForwardRequest {
+            path_and_query: "/v1beta/models/demo:streamGenerateContent?alt=sse".into(),
+            body: Bytes::from_static(br#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#),
+            content_type: Some("application/json".into()),
+            api_key_override: Some("AIzaShouldNeverBeSentToChatUpstream".into()),
+            conversation_id: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.content_type.as_deref(), Some("text/event-stream"));
+    let mut stream = resp.stream;
+    let mut wire = Vec::new();
+    while let Some(item) = stream.next().await {
+        wire.extend_from_slice(&item.unwrap());
+    }
+    let wire_str = String::from_utf8(wire).unwrap();
+    assert!(wire_str.contains("\"text\":\"ok\""));
+    assert!(wire_str.contains("\"promptTokenCount\":5"));
+
+    // 2. Unary call.
+    let unary = adapter
+        .forward_gemini(ForwardRequest {
+            path_and_query: "/v1beta/models/demo:generateContent".into(),
+            body: Bytes::from_static(
+                br#"{"contents":[{"role":"user","parts":[{"text":"ping"}]}]}"#,
+            ),
+            content_type: Some("application/json".into()),
+            api_key_override: None,
+            conversation_id: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(unary.status, 200);
+    let mut u_bytes = Vec::new();
+    let mut u_stream = unary.stream;
+    while let Some(item) = u_stream.next().await {
+        u_bytes.extend_from_slice(&item.unwrap());
+    }
+    let u_json: Value = serde_json::from_slice(&u_bytes).unwrap();
+    assert_eq!(
+        u_json["candidates"][0]["content"]["parts"][0]["text"],
+        "pong"
+    );
+
+    // 3. 429 + Retry-After -> attaches google.rpc.RetryInfo.
+    let rl = adapter
+        .forward_gemini(ForwardRequest {
+            path_and_query: "/v1beta/models/rate-limit:generateContent".into(),
+            body: Bytes::from_static(br#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#),
+            content_type: Some("application/json".into()),
+            api_key_override: None,
+            conversation_id: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(rl.status, 429);
+    assert_eq!(rl.retry_after.as_deref(), Some("7"));
+    let mut rl_bytes = Vec::new();
+    let mut rl_stream = rl.stream;
+    while let Some(item) = rl_stream.next().await {
+        rl_bytes.extend_from_slice(&item.unwrap());
+    }
+    let rl_json: Value = serde_json::from_slice(&rl_bytes).unwrap();
+    assert_eq!(
+        rl_json["error"]["details"][0]["@type"],
+        "type.googleapis.com/google.rpc.RetryInfo"
+    );
+    assert_eq!(rl_json["error"]["details"][0]["retryDelay"], "7s");
+
+    // Verify Bearer header came strictly from dialect, never `api_key_override`.
+    let recorded = seen_headers.lock().unwrap();
+    assert_eq!(recorded.len(), 3);
+    for (auth, custom) in recorded.iter() {
+        assert_eq!(auth.as_deref(), Some("Bearer sk-test-token-123"));
+        assert_eq!(custom.as_deref(), Some("ok"));
+    }
+    assert_eq!(observer.snapshot().len(), 2);
+}
+
+#[tokio::test]
+async fn adapter_enforces_s3_and_retries_precommit_connect_once() {
+    for bad_url in [
+        "http://example.com/v1",
+        "http://[::1]:8080/v1",
+        "https://user:pass@example.com/v1",
+    ] {
+        assert!(
+            matches!(
+                ChatCompletionAdapter::new(
+                    bad_url,
+                    TestDialect::default(),
+                    Duration::from_secs(5),
+                    Arc::new(WakeDetector::new()),
+                ),
+                Err(ProviderError::InvalidConfig(_))
+            ),
+            "expected InvalidConfig for {bad_url}"
+        );
+    }
+
+    let (url, accepted, handle) = spawn_instant_connect_fail_https_server().await;
+    let adapter = ChatCompletionAdapter::new(
+        &url,
+        TestDialect::default(),
+        Duration::from_secs(5),
+        Arc::new(WakeDetector::new()),
+    )
+    .unwrap()
+    .with_connect_retry_delay(Duration::from_millis(5));
+
+    let err = adapter
+        .forward_gemini(ForwardRequest {
+            path_and_query: "/v1beta/models/demo:generateContent".into(),
+            body: Bytes::from_static(br#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#),
+            content_type: Some("application/json".into()),
+            api_key_override: None,
+            conversation_id: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(matches!(err, ProviderError::Upstream(_)));
+    assert_eq!(accepted.load(std::sync::atomic::Ordering::SeqCst), 2);
+    handle.abort();
+}
+
+#[test]
+fn reasoning_details_many_small_deltas_do_not_trigger_premature_overflow_and_genuine_overflow_drops_signature()
+ {
+    let mut acc = ReasoningDetailsAccumulator::new();
+    for _ in 0..5_000 {
+        let visible = acc.push_details(&[json!({
+            "type": "reasoning.text",
+            "index": 0,
+            "id": "rt_many",
+            "format": "anthropic-claude-v1",
+            "text": "abcd"
+        })]);
+        assert_eq!(visible, vec!["abcd"]);
+    }
+    acc.push_details(&[json!({
+        "type": "reasoning.text",
+        "index": 0,
+        "id": "rt_many",
+        "signature": "sig_final_anthropic_crypto"
+    })]);
+
+    let sig = acc
+        .encode_signature(CHAT_THOUGHT_SIGNATURE_PREFIX)
+        .expect("5,000 small deltas (20 KB) must not prematurely overflow");
+    let decoded = decode_reasoning_details_signature(CHAT_THOUGHT_SIGNATURE_PREFIX, &sig).unwrap();
+    assert_eq!(decoded.len(), 1);
+    assert_eq!(decoded[0]["text"].as_str().unwrap().len(), 20_000);
+    assert_eq!(decoded[0]["signature"], "sig_final_anthropic_crypto");
+
+    // Genuine > 380 KiB overflow clears items and returns None from encode_signature(),
+    // while continuing to stream visible text.
+    let mut overflow_acc = ReasoningDetailsAccumulator::new();
+    let big_chunk = "x".repeat(40 * 1024);
+    for _ in 0..11 {
+        let visible = overflow_acc.push_details(&[json!({
+            "type": "reasoning.text",
+            "index": 0,
+            "id": "rt_big",
+            "text": big_chunk
+        })]);
+        assert_eq!(visible.len(), 1);
+        assert_eq!(visible[0].len(), 40 * 1024);
+    }
+    assert!(overflow_acc.to_values().is_empty());
+    assert!(
+        overflow_acc
+            .encode_signature(CHAT_THOUGHT_SIGNATURE_PREFIX)
+            .is_none()
+    );
+}
+
+#[test]
+fn reasoning_details_merge_overwrites_initial_null_metadata_fields() {
+    let mut acc = ReasoningDetailsAccumulator::new();
+    acc.push_details(&[json!({
+        "type": "reasoning.text",
+        "index": 0,
+        "id": "rt_null",
+        "format": null,
+        "vendor_ext": null,
+        "text": "part1 "
+    })]);
+    acc.push_details(&[json!({
+        "type": "reasoning.text",
+        "index": 0,
+        "id": "rt_null",
+        "format": "anthropic-claude-v1",
+        "vendor_ext": { "k": "v" },
+        "text": "part2"
+    })]);
+
+    let values = acc.to_values();
+    assert_eq!(values.len(), 1);
+    assert_eq!(values[0]["text"], "part1 part2");
+    assert_eq!(values[0]["format"], "anthropic-claude-v1");
+    assert_eq!(values[0]["vendor_ext"], json!({ "k": "v" }));
+}
+
+#[test]
+fn sse_translator_observer_uses_final_usage_and_skips_aborted_streams() {
+    // 1. Intermediate usage chunk followed by final choices: [] usage chunk with cost ->
+    // observer fires ONCE on completion with the FINAL usage & cost.
+    let observer = Arc::new(RecordingObserver::default());
+    let dialect = TestDialect {
+        observer: Some(observer.clone()),
+        ..TestDialect::default()
+    };
+    let mut tx = ChatCompletionSseTranslator::from_dialect(
+        &dialect,
+        &resolved("anthropic/claude-sonnet-4.6", None),
+    );
+    let sse = concat!(
+        "data: {\"id\":\"gen-final\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2}}\n\n",
+        "data: {\"id\":\"gen-final\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+        "data: {\"id\":\"gen-final\",\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":25,\"total_tokens\":35,\"cost\":0.0042}}\n\n",
+        "data: [DONE]\n\n"
+    );
+    tx.push_chunk(sse.as_bytes()).unwrap();
+    tx.finish().unwrap();
+
+    let observed = observer.snapshot();
+    assert_eq!(observed.len(), 1);
+    assert_eq!(observed[0].completion_tokens, 25);
+    assert_eq!(observed[0].cost_usd, Some(0.0042));
+
+    // 2. Mid-stream EOF after an intermediate usage chunk -> observer MUST NOT fire.
+    let abort_observer = Arc::new(RecordingObserver::default());
+    let abort_dialect = TestDialect {
+        observer: Some(abort_observer.clone()),
+        ..TestDialect::default()
+    };
+    let mut abort_tx = ChatCompletionSseTranslator::from_dialect(
+        &abort_dialect,
+        &resolved("anthropic/claude-sonnet-4.6", None),
+    );
+    abort_tx
+        .push_chunk(
+            b"data: {\"id\":\"gen-abort\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"cost\":0.001}}\n\n",
+        )
+        .unwrap();
+    assert!(matches!(abort_tx.finish(), Err(ProviderError::Upstream(_))));
+    assert!(abort_observer.snapshot().is_empty());
+
+    // 3. Mid-stream HTTP 200 JSON error after a usage chunk -> observer MUST NOT fire.
+    let err_observer = Arc::new(RecordingObserver::default());
+    let err_dialect = TestDialect {
+        observer: Some(err_observer.clone()),
+        ..TestDialect::default()
+    };
+    let mut err_tx = ChatCompletionSseTranslator::from_dialect(
+        &err_dialect,
+        &resolved("anthropic/claude-sonnet-4.6", None),
+    );
+    err_tx
+        .push_chunk(
+            b"data: {\"id\":\"gen-err\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"}}],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"cost\":0.001}}\n\n",
+        )
+        .unwrap();
+    assert!(matches!(
+        err_tx.push_chunk(b"data: {\"error\":{\"code\":502,\"message\":\"boom\"}}\n\n"),
+        Err(ProviderError::Upstream(_))
+    ));
+    assert!(err_observer.snapshot().is_empty());
+}
+
+#[test]
+fn sse_translator_rejects_oversized_tool_call_name_and_id() {
+    let dialect = TestDialect::default();
+
+    // Oversized tool call id (> 256 bytes) fails closed.
+    let mut id_tx =
+        ChatCompletionSseTranslator::from_dialect(&dialect, &resolved("openai/gpt-5.4", None));
+    let long_id = "c".repeat(300);
+    let id_sse = format!(
+        "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"tool_calls\":[{{\"index\":0,\"id\":\"{long_id}\",\"function\":{{\"name\":\"f\",\"arguments\":\"\"}}}}]}}}}]}}\n\n"
+    );
+    assert!(matches!(
+        id_tx.push_chunk(id_sse.as_bytes()),
+        Err(ProviderError::Upstream(_))
+    ));
+
+    // Oversized incremental tool call name (> 1024 bytes) fails closed.
+    let mut name_tx =
+        ChatCompletionSseTranslator::from_dialect(&dialect, &resolved("openai/gpt-5.4", None));
+    let chunk_name = "n".repeat(400);
+    let mut overflowed = false;
+    for i in 0..4 {
+        let piece = format!("{chunk_name}{i}");
+        let name_sse = format!(
+            "data: {{\"choices\":[{{\"index\":0,\"delta\":{{\"tool_calls\":[{{\"index\":0,\"function\":{{\"name\":\"{piece}\"}}}}]}}}}]}}\n\n"
+        );
+        if matches!(
+            name_tx.push_chunk(name_sse.as_bytes()),
+            Err(ProviderError::Upstream(_))
+        ) {
+            overflowed = true;
+            break;
+        }
+    }
+    assert!(
+        overflowed,
+        "expected oversized tool call name to fail closed"
+    );
+}

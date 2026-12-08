@@ -4,15 +4,12 @@ use serde_json::{Map, Value, json};
 use super::reasoning::encode_codex_reasoning_signature;
 use super::response::{extract_safe_codex_error_fields_from_value, sanitize_codex_error_json};
 use crate::ProviderError;
-
-/// Maximum per-line / per-event byte buffer in [`CodexSseTranslator`] (S4/S7 OOM guard).
-pub const DEFAULT_MAX_CODEX_SSE_EVENT_BYTES: usize = 2 * 1024 * 1024;
-/// Maximum buffered JSON arguments size for a single streamed `function_call` item.
-pub const DEFAULT_MAX_TOOL_CALL_ARGS_BYTES: usize = 2 * 1024 * 1024;
-/// Maximum aggregate buffered JSON arguments across all concurrently open tool calls.
-pub const DEFAULT_MAX_TOTAL_TOOL_CALL_ARGS_BYTES: usize = 4 * 1024 * 1024;
-/// Maximum simultaneously open tool calls in a single Codex response stream.
-pub const MAX_CONCURRENT_TOOL_CALLS: usize = 128;
+pub use crate::translate_common::{
+    DEFAULT_MAX_SSE_EVENT_BYTES as DEFAULT_MAX_CODEX_SSE_EVENT_BYTES,
+    DEFAULT_MAX_TOOL_CALL_ARGS_BYTES, DEFAULT_MAX_TOTAL_TOOL_CALL_ARGS_BYTES,
+    MAX_CONCURRENT_TOOL_CALLS,
+};
+pub(crate) use crate::translate_common::{format_gemini_sse_frame, trim_ascii_whitespace};
 /// Maximum simultaneously tracked in-flight reasoning items for summary deduplication.
 const MAX_TRACKED_REASONING_ITEMS: usize = 128;
 
@@ -32,17 +29,6 @@ struct PendingFunctionCall {
 struct StreamedReasoningItem {
     item_id: Option<String>,
     output_index: Option<u64>,
-}
-
-pub(crate) fn format_gemini_sse_frame(chunk: &Value) -> Result<Bytes, ProviderError> {
-    let json_str = serde_json::to_string(chunk).map_err(|_| {
-        ProviderError::Upstream("failed to serialize translated Gemini SSE chunk".to_string())
-    })?;
-    let mut frame = String::with_capacity(json_str.len() + 8);
-    frame.push_str("data: ");
-    frame.push_str(&json_str);
-    frame.push_str("\n\n");
-    Ok(Bytes::from(frame))
 }
 
 /// Result of feeding a chunk (or EOF flush) into `CodexSseTranslator` for streaming consumers.
@@ -878,16 +864,4 @@ fn update_trailing_newlines(prev: u8, emitted: &str) -> u8 {
         }
     }
     count
-}
-
-fn trim_ascii_whitespace(bytes: &[u8]) -> &[u8] {
-    let start = bytes
-        .iter()
-        .position(|b| !b.is_ascii_whitespace())
-        .unwrap_or(bytes.len());
-    let end = bytes
-        .iter()
-        .rposition(|b| !b.is_ascii_whitespace())
-        .map_or(start, |i| i + 1);
-    &bytes[start..end]
 }
