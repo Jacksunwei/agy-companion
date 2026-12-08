@@ -1825,9 +1825,14 @@ async fn start_upgrade_guards_idempotency_0600_log_window_b_reconcile_and_dual_c
         UpdateLifecycleState::Upgrading
     );
 
+    // Wait for both managers to reach Upgraded AND for Window A's post-commit unlink of
+    // upgrade.lock to complete (Window A intentionally commits terminal state to update-state.json
+    // before removing upgrade.lock so Window B never observes a missing lock with Upgrading state).
+    let lock_path = data_dir.join(UPGRADE_LOCK_FILENAME);
     for _ in 0..120 {
         if mgr_a.get_status().state == UpdateLifecycleState::Upgraded
             && mgr_b.get_status().state == UpdateLifecycleState::Upgraded
+            && !lock_path.exists()
         {
             break;
         }
@@ -1844,7 +1849,7 @@ async fn start_upgrade_guards_idempotency_0600_log_window_b_reconcile_and_dual_c
         UpdateLifecycleState::Upgraded,
         "Window B must fast-reconcile out of Upgrading once Window A completes"
     );
-    assert!(!data_dir.join(UPGRADE_LOCK_FILENAME).exists());
+    assert!(!lock_path.exists());
 
     let log_path = data_dir.join(UPGRADE_LOG_FILENAME);
     let log_mode = fs::metadata(&log_path).unwrap().permissions().mode() & 0o777;
