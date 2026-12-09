@@ -3,8 +3,10 @@ import {
   CURATED_CODEX_MODEL_CATALOG,
   CURATED_MODEL_CATALOG,
   CURATED_OLLAMA_MODEL_CATALOG,
+  CURATED_OPENROUTER_MODEL_CATALOG,
   type ModelPreset,
   type ModelSessionStats,
+  type OpenRouterModelInfo,
   type UsageBreakdownRow,
   type UsageBucket,
   type UsageSummary,
@@ -329,7 +331,129 @@ export const MODEL_LIST_PRICES: Readonly<Record<string, ModelListPrice>> = {
     outputPerM: 0.6,
     contextWindow: 131_072,
   },
+
+  // OpenRouter curated models (overridden by live /api/v1/models rates when loaded)
+  "anthropic/claude-opus-5.5": {
+    inputPerM: 4.0,
+    cachedPerM: 0.2,
+    outputPerM: 20.0,
+    contextWindow: 1_000_000,
+  },
+  "anthropic/claude-sonnet-5.5": {
+    inputPerM: 2.0,
+    cachedPerM: 0.1,
+    outputPerM: 10.0,
+    contextWindow: 1_000_000,
+  },
+  "openai/gpt-6.2-astra": {
+    inputPerM: 8.0,
+    cachedPerM: 0.4,
+    outputPerM: 40.0,
+    contextWindow: 1_050_000,
+  },
+  "google/gemini-4-neon": {
+    inputPerM: 3.0,
+    cachedPerM: 0.15,
+    outputPerM: 15.0,
+    contextWindow: 1_048_576,
+  },
+  "moonshotai/kimi-k3.1-pro": {
+    inputPerM: 0.25,
+    cachedPerM: 0.025,
+    outputPerM: 8.1,
+    contextWindow: 1_048_576,
+  },
+  "deepseek/deepseek-v4.1-flash": {
+    inputPerM: 0.05,
+    cachedPerM: 0.005,
+    outputPerM: 0.48,
+    contextWindow: 1_048_576,
+  },
+  "z-ai/glm-5.4": {
+    inputPerM: 1.4,
+    cachedPerM: 0.26,
+    outputPerM: 4.4,
+    contextWindow: 1_048_576,
+  },
+  "qwen/qwen4-max": {
+    inputPerM: 1.42,
+    cachedPerM: 0.142,
+    outputPerM: 4.27,
+    contextWindow: 1_000_000,
+  },
 };
+
+const liveOpenRouterPrices = new Map<string, ModelListPrice>();
+let liveOpenRouterPriceRevision = 0;
+
+export function setLiveOpenRouterModelPrices(
+  models: ReadonlyArray<OpenRouterModelInfo>,
+): void {
+  const next = new Map<string, ModelListPrice>();
+  for (const model of models) {
+    const id = normalizeModelId(model.id);
+    if (!id) continue;
+    const prompt = model.pricing.prompt;
+    const completion = model.pricing.completion;
+    if (
+      prompt == null ||
+      completion == null ||
+      !Number.isFinite(prompt) ||
+      !Number.isFinite(completion) ||
+      prompt < 0 ||
+      completion < 0
+    ) {
+      continue;
+    }
+    const inputPerM = prompt * 1_000_000;
+    const outputPerM = completion * 1_000_000;
+    const rawCache = model.pricing.input_cache_read;
+    const cachedPerM =
+      rawCache != null && Number.isFinite(rawCache) && rawCache >= 0
+        ? rawCache * 1_000_000
+        : inputPerM;
+    const contextWindow =
+      model.context_length != null &&
+      Number.isFinite(model.context_length) &&
+      model.context_length > 0
+        ? model.context_length
+        : 128_000;
+    next.set(id, {
+      inputPerM,
+      cachedPerM,
+      outputPerM,
+      contextWindow,
+    });
+  }
+
+  let changed = next.size !== liveOpenRouterPrices.size;
+  if (!changed) {
+    for (const [id, rate] of next) {
+      const prev = liveOpenRouterPrices.get(id);
+      if (
+        !prev ||
+        prev.inputPerM !== rate.inputPerM ||
+        prev.cachedPerM !== rate.cachedPerM ||
+        prev.outputPerM !== rate.outputPerM ||
+        prev.contextWindow !== rate.contextWindow
+      ) {
+        changed = true;
+        break;
+      }
+    }
+  }
+  if (!changed) return;
+
+  liveOpenRouterPrices.clear();
+  for (const [id, rate] of next) {
+    liveOpenRouterPrices.set(id, rate);
+  }
+  liveOpenRouterPriceRevision += 1;
+}
+
+export function getLiveOpenRouterPriceRevision(): number {
+  return liveOpenRouterPriceRevision;
+}
 
 const STATIC_PLACEHOLDER_MAP: Readonly<
   Record<number, { id: string; displayName: string }>
@@ -437,10 +561,16 @@ export function getModelListPrice(modelId: string): ModelListPrice | null {
   if (!rawNorm) return null;
   const norm = lookupStaticPlaceholder(rawNorm)?.id ?? rawNorm;
 
+  const liveExact = liveOpenRouterPrices.get(norm);
+  if (liveExact) return liveExact;
+
   const exact = MODEL_LIST_PRICES[norm];
   if (exact) return exact;
 
   const canonical = canonicalizeForPricing(norm);
+  const liveCanonical = liveOpenRouterPrices.get(canonical);
+  if (liveCanonical) return liveCanonical;
+
   const canonicalMatch = MODEL_LIST_PRICES[canonical];
   if (canonicalMatch) return canonicalMatch;
 
@@ -729,6 +859,9 @@ function findKnownModelDisplayName(
   const curatedOllama = CURATED_OLLAMA_MODEL_CATALOG.find((m) => m.id === candidate);
   if (curatedOllama) return curatedOllama.displayName;
 
+  const curatedOpenRouter = CURATED_OPENROUTER_MODEL_CATALOG.find((m) => m.id === candidate);
+  if (curatedOpenRouter) return curatedOpenRouter.displayName;
+
   if (candidate === "antigravity-builtin") return "Antigravity Built-in";
   return EXTRA_MODEL_DISPLAY_NAMES[candidate] ?? null;
 }
@@ -767,6 +900,7 @@ export function formatProviderBadge(provider: string, source: string | null): st
   if (p === "gemini") return "AI Studio";
   if (p === "openai-codex" || p === "codex") return "OpenAI Codex";
   if (p === "ollama") return "Ollama";
+  if (p === "openrouter") return "OpenRouter";
   if (!p) return "Antigravity";
   return p.charAt(0).toUpperCase() + p.slice(1);
 }
@@ -790,6 +924,7 @@ export function formatProviderFullName(provider: string, source?: string | null)
   if (p === "gemini") return "Google AI Studio";
   if (p === "openai-codex" || p === "codex") return "OpenAI Codex";
   if (p === "ollama") return "Ollama Cloud";
+  if (p === "openrouter") return "OpenRouter";
   if (!p) return "Antigravity";
   return p.charAt(0).toUpperCase() + p.slice(1);
 }

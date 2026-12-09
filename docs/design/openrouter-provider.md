@@ -1,13 +1,13 @@
 ---
 status: canonical
-last_verified: 2026-12-08
+last_verified: 2026-12-09
 ---
 
 # OpenRouter Provider & Reusable `ChatCompletionAdapter` Specification
 
-> **Status:** Canonical (`v0.2.x` backend specification — see [ADR 0002](../decisions/0002-chat-completions-adapter-and-openrouter.md))
-> **Scope:** Reusable composition-based `ChatCompletionAdapter` + `ChatCompletionDialect` in `companion-providers`, `OpenRouterProvider` (`auth/openrouter.json`, `/api/v1/chat/completions`, `/api/v1/models` pricing cache, `/api/v1/key` spend/limit polling), `openrouter-quota.db` exact cost & rate storage (`usage.db` stays at `v4`), CloudCode `M700..=M799` slot injection & bijective `or--` proxy slugs, Sidecar backend APIs (`POST /_api/get_openrouter_{models,key}`), `ls_collector` precedence, and `doctor` checks.
-> **Deferred / Out of Scope for Backend Rollout:** Aux Panel Settings UI controls (`ui/` remains untouched pending human decision on [`docs/proposals/openrouter-settings-ui.md`](../proposals/openrouter-settings-ui.md)). When `auth/openrouter.json` is absent, OpenRouter remains completely dark/dormant with zero user-visible impact.
+> **Status:** Canonical (`v0.2.x` — see [ADR 0002](../decisions/0002-chat-completions-adapter-and-openrouter.md) and [`aux-panel-ui.md`](aux-panel-ui.md))
+> **Scope:** Reusable composition-based `ChatCompletionAdapter` + `ChatCompletionDialect` in `companion-providers`, `OpenRouterProvider` (`auth/openrouter.json`, `/api/v1/chat/completions`, Policy 3 coding-fitness tagging over `/api/v1/models`, parallel best-effort `/api/v1/endpoints/zdr` join, Tier 3 `zdr_only` enforcement, `/api/v1/key` spend/limit polling), `openrouter-quota.db` (`user_version = 1`; `usage.db` stays `v4`), CloudCode `M700..=M799` slot injection, dynamic vision/metadata hydration & `maxOutputTokens` cap, bijective `or--` proxy slugs, Sidecar backend APIs (`POST /_api/get_openrouter_{models,key}`), `ls_collector` precedence, and `doctor` checks.
+> **Dark/Dormant Unconfigured Guarantee:** When `auth/openrouter.json` is absent and OpenRouter config is at defaults, OpenRouter remains dormant with zero CloudCode injection and no `openrouter-quota.db` created on disk. Aux Panel Settings UI and Monitor/Usage live pricing integration are specified in [`aux-panel-ui.md`](aux-panel-ui.md).
 
 ---
 
@@ -18,11 +18,12 @@ OpenRouter integrates into `agy-companion`'s direct 1-hop `Gemini ↔ Provider` 
 ```mermaid
 flowchart LR
     AGY["Antigravity App / CLI<br/>POST /v1beta/models/or--...:streamGenerateContent?alt=sse"] --> Route["companion-proxy/src/routes/gemini.rs<br/>Decode or-- slug -> canonical OpenRouter ID"]
-    Route --> Adapter["ChatCompletionAdapter&lt;OpenRouterDialect&gt;<br/>1-hop Gemini &lt;-&gt; /api/v1/chat/completions"]
+    Route --> Adapter["ChatCompletionAdapter&lt;OpenRouterDialect&gt;<br/>1-hop Gemini &lt;-&gt; /api/v1/chat/completions (+ optional ZDR)"]
     Adapter --> OR["OpenRouter API<br/>https://openrouter.ai/api/v1"]
     Adapter -.->|"Gemini usageMetadata<br/>(provider=openrouter)"| Tee["UsageTeeStream -> usage.db (v4)"]
-    Adapter -.->|"ObservedCallCost<br/>(UsageCostObserver)"| QWriter["companion-cli mpsc + spawn_blocking<br/>-> openrouter-quota.db (0600)"]
-    ORCat["OpenRouterCatalogCache<br/>GET /api/v1/models + /api/v1/key"] -.->|"OpenRouterCatalogPriceObserver"| QWriter
+    Adapter -.->|"ObservedCallCost<br/>(UsageCostObserver)"| QWriter["companion-cli mpsc + spawn_blocking<br/>-> openrouter-quota.db (0600, v1)"]
+    ORCat["OpenRouterCatalogCache<br/>/models + parallel /endpoints/zdr + /key"] -.->|"OpenRouterCatalogPriceObserver<br/>(all valid-ID models)"| QWriter
+    ORCat -.->|"OpenRouterMetadataCache<br/>(SQLite-free in-memory + mtime loader)"| CC["companion-proxy CloudCode<br/>openrouter_meta.rs hydration"]
 ```
 
 ### Dark/Dormant Unconfigured Guarantees
@@ -50,14 +51,16 @@ Managed via `AuthStore` (`crates/companion-core/src/auth/mod.rs`) alongside `gem
 
 ### 2.2 Config & Redacted Snapshot (`config.json` `schema_version = 1`)
 
-- **Defaults:** `DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"`, `DEFAULT_TIMEOUT_SECS = 900`, `MAX_OPENROUTER_ENABLED_MODELS = 64`.
+- **Defaults:** `DEFAULT_OPENROUTER_BASE_URL = "https://openrouter.ai/api/v1"`, `DEFAULT_TIMEOUT_SECS = 900`, `MAX_OPENROUTER_ENABLED_MODELS = 64`, `zdr_only = false`.
 - **`OpenRouterConfig`** (`crates/companion-core/src/config/mod.rs`, paired with `RawOpenRouterConfig` for non-leaking dual-layer parsing and `OpenRouterConfigPatch` — **no** `deny_unknown_fields` on `config.json` structs to preserve downgrade forward-compatibility):
   - `base_url: String` (validated by `companion_core::validate_upstream_url`: `https://` remotely; `http://` strictly for literal `127.0.0.1` and `localhost` per S3).
-  - `enabled_models: Vec<String>` (canonical OpenRouter IDs validated by `validate_openrouter_model_id`, deduplicated, capped at `64`). Defaults to `default_enabled_openrouter_models()` (the curated starter set). **Explicit `enabled_models: []` is a non-destructive pause (`0` models injected)** — identical to Gemini, Codex, and Ollama.
+  - `enabled_models: Vec<String>` (canonical OpenRouter IDs validated by `validate_openrouter_model_id`, deduplicated, capped at `64`). Defaults to `default_enabled_openrouter_models()` (the 6 default-ON curated models). **Explicit `enabled_models: []` is a non-destructive pause (`0` models injected)** — identical to Gemini, Codex, and Ollama.
   - `timeout_secs: u64` (validated identically to `OllamaConfig`).
+  - `zdr_only: bool` (`#[serde(default, skip_serializing_if = "std::ops::Not::not")]`, included in `OpenRouterConfig::is_default()`): Tier 3 request-time Zero Data Retention toggle.
 - **`RedactedOpenRouterConfig`** (`crates/companion-core/src/redaction.rs`):
-  - Exposes `base_url`, `api_key_configured: bool`, masked `api_key_hint: Option<String>` (e.g. `"sk-o...abcd"` via `mask_secret_hint`), `enabled_models`, and `timeout_secs`. Plaintext keys never enter `RedactedConfig`, `SettingsSnapshot`, logs, or error strings.
+  - Exposes `base_url`, `api_key_configured: bool`, masked `api_key_hint: Option<String>` (e.g. `"sk-o...abcd"` via `mask_secret_hint`, omitted when `None`), `enabled_models`, `timeout_secs`, and `zdr_only: bool` (omitted when `false`, included in `is_default()`). Plaintext keys never enter `RedactedConfig`, `SettingsSnapshot`, logs, or error strings.
   - `Config::redacted_with_all_auth(gemini, codex, ollama, openrouter)` builds the 4-provider redacted view while existing 3-argument `Config::redacted_with_auth` delegates with `None`.
+- **`ActiveProvider` hot-reload guard (`crates/companion-proxy/src/lib.rs`):** `ActiveProvider` tracks `openrouter_zdr_only: bool`, and `build_active_provider` includes `prev.openrouter_zdr_only == config.providers.openrouter.zdr_only` in the `openrouter_client` reuse check so toggling `zdr_only` in `config.json` immediately rebuilds `OpenRouterProvider` and never reuses a stale client.
 
 ---
 
@@ -87,7 +90,8 @@ Shared pure helpers are lifted from `codex::translate::{request,sse,response}` i
 | `send_stream_options_include_usage()` | Emits `stream_options: { include_usage: true }` on streams | `true` |
 | `reasoning_request_format(model)` | `None` \| `OpenAiEffort` \| `OpenRouterObject` | `OpenRouterObject` |
 | `supports_reasoning_details_roundtrip()` | Enables polymorphic `reasoning_details[]` replay | `true` |
-| `customize_request_body(&mut body, &resolved)` | Provider-specific JSON body extensions | Injects `"usage": { "include": true }` so OpenRouter returns exact `usage.cost` & `cost_details` |
+| `customize_request_body(&mut body, &resolved)` | Provider-specific JSON body extensions | Injects `"usage": { "include": true }`; when `zdr_only == true`, also injects `"provider": { "zdr": true, "data_collection": "deny" }` (fail-closed HTTP `404` if no eligible ZDR endpoint exists) |
+| `not_found_error_hint()` | Optional provider hint appended to sanitized HTTP `404` messages | Returns ZDR guidance when `zdr_only == true` via `sanitize_chat_completion_error_json_with_hint` (`"Zero Data Retention is enabled — this model may have no eligible ZDR endpoint for your account"`) |
 | `usage_cost_observer()` | Optional `Arc<dyn UsageCostObserver>` callback | Bridges `ObservedCallCost` to `companion-cli`'s bounded `mpsc` `OpenRouterQuotaStore` writer |
 
 `ObservedCallCost` captures `response_id`, `upstream_model`, `canonical_model`, `prompt_tokens`, `completion_tokens`, `cached_tokens`, `cache_write_tokens`, `reasoning_tokens`, `cost_usd: Option<f64>`, `upstream_inference_cost_usd: Option<f64>`, and `is_byok: bool`.
@@ -111,41 +115,62 @@ Shared pure helpers are lifted from `codex::translate::{request,sse,response}` i
 | `finish_reason` | `"stop"` / `"tool_calls"` / `"function_call"` → `"STOP"`, `"length"` → `"MAX_TOKENS"`, `"content_filter"` → `"SAFETY"`, `"error"` → stream abort / `503` | Matches `codex` and `ollama` Gemini semantics. |
 | `responseId` | `sanitize_response_id(&id)` or once-per-request `<prefix><uuid_v4>` (`agyc-or-<uuid>`) | Emitted on every SSE frame and unary response so `UsageTeeStream` and `openrouter_call_costs` join deterministically on `response_id`. |
 | `usage` token mapping | `prompt_tokens` → `promptTokenCount`, `completion_tokens` → `candidatesTokenCount`, `total_tokens` → `totalTokenCount`, `prompt_tokens_details.cached_tokens` → `cachedContentTokenCount`, `completion_tokens_details.reasoning_tokens` → `thoughtsTokenCount` | Uses `saturating_sub` if `prompt_tokens < cached_tokens`; `prompt_tokens_details.cache_write_tokens` flows into `ObservedCallCost` without mutating Gemini wire fields. |
-| Upstream HTTP errors (`4xx`/`5xx`) | Bounded body read (`<= 64 KiB`); parse `error.code` accepting **both JSON integers** (e.g. `402`) **and strings** (`sanitize_upstream_error_slug`); strip `error.message` and `error.metadata` completely; propagate validated `Retry-After` via `attach_retry_info`. | Maps `402` → `402 RESOURCE_EXHAUSTED` (`"OpenRouter account has insufficient credits"`), `401` → `UNAUTHENTICATED`, `429` → `RESOURCE_EXHAUSTED`, `408`/`504` → `DEADLINE_EXCEEDED`, `502`/`503` → `UNAVAILABLE`. |
+| Upstream HTTP errors (`4xx`/`5xx`) | Bounded body read (`<= 64 KiB`); parse `error.code` accepting **both JSON integers** (e.g. `402`) **and strings** (`sanitize_upstream_error_slug`); strip `error.message` and `error.metadata` completely; propagate validated `Retry-After` via `attach_retry_info`. | Maps `402` → `402 RESOURCE_EXHAUSTED` (`"OpenRouter account has insufficient credits"`), `401` → `UNAUTHENTICATED`, `404` / `model_not_found` → `NOT_FOUND` (appending `dialect.not_found_error_hint()` via `sanitize_chat_completion_error_json_with_hint` when `zdr_only == true`), `429` → `RESOURCE_EXHAUSTED`, `408`/`504` → `DEADLINE_EXCEEDED`, `502`/`503` → `UNAVAILABLE`. |
 
 ### 3.4 Transport & Sleep/Wake Resilience
 
 - Injects the shared `Arc<WakeDetector>` into `RotatingHttpClient::new(wake_detector, ...)` (`10s` connect timeout, `30s` idle pool timeout, `15s` TCP keepalive, `Policy::none()`, zero compression per S4) so macOS/Linux wake events rotate OpenRouter's connection pool automatically.
 - `POST /chat/completions` uses `send_with_connect_retry` (retries **once** after `750ms` strictly on pre-commit connect errors).
-- Read-only metadata RPCs (`GET /api/v1/models`, `GET /api/v1/key`) use `15s` bounded timeouts and retry once on transient connect errors only (S3).
+- Read-only metadata RPCs (`GET /api/v1/models`, `GET /api/v1/endpoints/zdr`, `GET /api/v1/key`) use `15s` bounded timeouts and retry once on transient connect errors only (S3).
 
 ---
 
-## 4. `OpenRouterProvider` Catalog, Pricing & Key Spend Polling
+## 4. `OpenRouterProvider` Catalog, Policy 3 Tagging, ZDR Discovery & Key Polling
 
-Module layout: `crates/companion-providers/src/openrouter/{mod,provider,catalog,key_info,tests}.rs`.
+Module layout: `crates/companion-providers/src/openrouter/{mod,provider,catalog,classify,key_info,tests}.rs`.
 
-### 4.1 Live `/api/v1/models` Cache & Defensive Pricing (`catalog.rs`)
+### 4.1 Live `/api/v1/models` Cache, Policy 3 Coding-Fitness Tagging & Parallel `/endpoints/zdr` (`catalog.rs`, `classify.rs`)
 
-- **Request:** `GET <base_url>/models` (with `Authorization: Bearer <key>` when available so account-scoped routing is reflected), bounded streaming body cap `MAX_OPENROUTER_MODELS_BODY_BYTES = 16 MiB`.
-- **Defensive parsing:** Skips individual malformed `data[]` items rather than failing the whole catalog. Parses `id` (validated via `validate_openrouter_model_id`), sanitized `name`, `context_length`, `top_provider.max_completion_tokens`, `pricing.{prompt,completion,input_cache_read,input_cache_write,request,image}`, `supported_parameters` (`supports_reasoning`, `supports_tools`, `supports_structured_outputs`), and `architecture.input_modalities` (`supports_vision`).
+- **Parallel Fetch:** `OpenRouterCatalogCache::fetch_and_store` executes `GET <base_url>/models` (with `Authorization: Bearer <key>` when available, `MAX_OPENROUTER_MODELS_BODY_BYTES = 16 MiB`) and public `GET <base_url>/endpoints/zdr` (no `Authorization` header, `MAX_OPENROUTER_ZDR_BODY_BYTES = 16 MiB`, S3-validated URL) concurrently via `tokio::join!` with a `15`-minute TTL (`DEFAULT_OPENROUTER_CATALOG_TTL`) and stale-while-error fallback.
+- **Defensive parsing:** Skips individual malformed `data[]` items rather than failing the whole catalog. Parses `id` (validated via `validate_openrouter_model_id`), sanitized `name`, `context_length`, `top_provider.max_completion_tokens`, `pricing.{prompt,completion,input_cache_read,input_cache_write,request,image}`, `supported_parameters` (`supports_reasoning`, `supports_tools`, `supports_structured_outputs`), and `architecture.{input_modalities,output_modalities}` (`supports_vision`).
 - **Negative / dynamic pricing guard:** `parse_non_negative_usd_rate` accepts JSON string (`"0.000003"`) or numeric values and maps `< 0.0`, `NaN`, or infinite values to `None` (dynamic/unpriced — OpenRouter uses `"-1"` on `openrouter/auto`, which must **never** be treated as `$0.00` free).
-- **Caching:** In-memory `RwLock<Option<CachedCatalog>>` with `15`-minute TTL and stale-while-error fallback. Successful refreshes invoke `OpenRouterCatalogPriceObserver::on_catalog_prices` to sync live rates into `openrouter-quota.db`.
+- **Unconditional price observer:** `OpenRouterCatalogPriceObserver::on_catalog_prices` ALWAYS receives **all** valid-ID models parsed from `/models` (never pre-filtered by `coding_ready` or `zdr_supported`) so `openrouter_model_prices` and the in-memory proxy metadata cache stay complete even for manually pinned models.
+- **Policy 3 non-destructive coding-fitness tagging (`classify_coding_fitness` in `classify.rs`):** Every valid-ID `OpenRouterModelInfo` is tagged with `coding_ready: bool` (`coding_filter_reasons.is_empty()`) and `coding_filter_reasons: Vec<CodingFilterReason>` without dropping models from the cache:
+
+| Gate | Input Signal | Rule for `coding_ready == true` | `CodingFilterReason` |
+| :---: | --- | --- | --- |
+| **G1** | `architecture.input_modalities` | If present and non-empty, contains `"text"` (case-insensitive); fail-open when absent/empty | `non_text_input` |
+| **G2** | `architecture.output_modalities` | If present and non-empty, contains `"text"` and excludes `"image"`, `"audio"`, `"video"`; fail-open when absent/empty | `non_text_output` |
+| **G3** | `supports_tools` | `"tools"` present in `supported_parameters` | `no_tools` |
+| **G4** | `context_length` | `>= 64_000` (fail-closed if `None`) | `low_context` |
+| **G5** | `max_output_tokens` | `None` or `>= 8_192` | `low_max_output` |
+| **G6** | Meta-routers & dynamic pricing | `!id.starts_with("openrouter/")` (case-insensitive) and both `pricing.prompt` and `pricing.completion` are `Some` | `dynamic_router` |
+| **G7** | `:batch` modifier | `!has_colon_modifier(id, "batch")` (colon-token check after first `:`) | `batch_only` |
+| **`:online`** | `:online` modifier | `!has_colon_modifier(id, "online")` (avoids default web-search surcharge) | `web_search_surcharge` |
+| **G8** | Token-bounded slug denylist | Case-insensitive delimiter-bounded (`/`, `-`, `_`, `:`, `.`) match against safety/roleplay/utility tokens (`llama-guard`, `gpt-oss-safeguard`, `safeguard`, `moderation`, `shieldgemma`, `mythomax`, `euryale`, `rocinante`, `lumimaid`, `unslopnemo`, `hy-mt2`, `schematron`, `deep-research`, `sonar`), left-bounded prefixes (`unslop*`, `hy-mt*`), and `scaledown/{summarize,extract,toolcall}` (verified zero false positives on `anthropic/claude-mythos-5*`) | `non_coding_specialty` |
+
+- Modifiers `:free`, `:tee`, `:exacto`, `:nitro`, `:floor`, `:extended`, and `:thinking` remain allowed when `G1–G8` pass; rolling `~<org>/*-latest` aliases continue to be rejected at ID validation.
+- **Best-effort active `/endpoints/zdr` join (`parse_openrouter_zdr_endpoints_response`):**
+  - Joins only active endpoints (`status == 0`) by exact `model_id`: `zdr_supported = true` if at least one active endpoint exists; `zdr_strict = true` if at least one active endpoint has `safety_retention == Some(false)` (missing/null `safety_retention` treated fail-safely as non-strict `ZDR*`).
+  - **Non-fatal failure semantics (`OpenRouterCatalogSnapshot`):** If `/endpoints/zdr` fails while `/models` succeeds, a warm cache re-joins fresh models against the preserved prior `zdr_map` (`zdr_fetched = true`, `zdr_error = Some(...)`), while a cold start leaves `zdr_supported = false, zdr_strict = false`, sets `zdr_fetched = false`, and records `zdr_error = Some(...)`. Outbound request enforcement (`zdr_only`) is unaffected by discovery outages.
+  - ZDR status is volatile routing metadata held strictly in memory — never persisted to `openrouter-quota.db` (which stays at `PRAGMA user_version = 1`).
 
 ### 4.2 Curated Starter Catalog (`companion-core/src/models/openrouter.rs`)
 
-Capability-ordered frontier models following [`.agents/rules/product-ux.md`](../../.agents/rules/product-ux.md) with `(OpenRouter)` suffix and per-family icon hints (any valid user-configured `/api/v1/models` ID is also supported dynamically):
+Capability-ordered frontier coding models (`6` default-ON + `2` optional, all vision- and reasoning-capable) following [`.agents/rules/product-ux.md`](../../.agents/rules/product-ux.md) with `(OpenRouter)` suffix and per-family icon hints (any valid `/api/v1/models` ID is also supported dynamically):
 
-| Canonical OpenRouter ID | Display Name | Family Icon Hint | Effort Variants | Default Reasoning |
-| --- | --- | --- | --- | --- |
-| `anthropic/claude-opus-4.6` | `Claude Opus 4.6 (OpenRouter)` | `claude` | `low`, `medium`, `high`, `xhigh` | Yes |
-| `anthropic/claude-sonnet-4.6` | `Claude Sonnet 4.6 (OpenRouter)` | `claude` | `low`, `medium`, `high` | Yes |
-| `openai/gpt-5.4` | `GPT-5.4 (OpenRouter)` | `openai` | `low`, `medium`, `high`, `xhigh` | Yes |
-| `google/gemini-3.1-pro-preview` | `Gemini 3.1 Pro (OpenRouter)` | `gemini` | `low`, `medium`, `high` | Yes |
-| `deepseek/deepseek-r1` | `DeepSeek R1 (OpenRouter)` | `deepseek` | `medium`, `high` | Yes |
-| `deepseek/deepseek-v3.2` | `DeepSeek V3.2 (OpenRouter)` | `deepseek` | — | Optional |
-| `qwen/qwen3-coder` | `Qwen3 Coder (OpenRouter)` | `qwen` | — | Optional |
-| `meta-llama/llama-4-maverick` | `Llama 4 Maverick (OpenRouter)` | `meta` | — | No |
+| Canonical OpenRouter ID | Display Name | Family Icon Hint | Context / Max Out | Effort Variants | Default ON |
+| --- | --- | --- | --- | --- | :---: |
+| `anthropic/claude-opus-5.5` | `Claude Opus 5.5 (OpenRouter)` | `claude` | `1M` / `128k` | `low`, `medium`, `high`, `xhigh` | Yes |
+| `anthropic/claude-sonnet-5.5` | `Claude Sonnet 5.5 (OpenRouter)` | `claude` | `1M` / `128k` | `low`, `medium`, `high` | Yes |
+| `openai/gpt-6.2-astra` | `GPT-6.2 Astra (OpenRouter)` | `openai` | `1.05M` / `128k` | `low`, `medium`, `high`, `xhigh` | Yes |
+| `google/gemini-4-neon` | `Gemini 4 Neon (OpenRouter)` | `gemini` | `1.05M` / `65k` | `low`, `medium`, `high` | Yes |
+| `moonshotai/kimi-k3.1-pro` | `Kimi K3.1 Pro (OpenRouter)` | `kimi` | `1.05M` / `65k` | `medium`, `high` | Yes |
+| `deepseek/deepseek-v4.1-flash` | `DeepSeek V4.1 Flash (OpenRouter)` | `deepseek` | `1.05M` / `65k` | `medium`, `high` | Yes |
+| `z-ai/glm-5.4` | `GLM-5.4 (OpenRouter)` | `zai` | `1.05M` / `65k` | `medium`, `high` | No |
+| `qwen/qwen4-max` | `Qwen4 Max (OpenRouter)` | `qwen` | `1M` / `128k` | `medium`, `high` | No |
+
+`default_enabled_openrouter_models()` returns the 6 default-ON IDs. `openrouter_family_hint` maps vendor prefixes `anthropic`, `openai`, `google`, `deepseek`, `qwen`, `meta-llama`/`meta`, `mistralai`, `nvidia`, `z-ai`, `minimax`, `moonshotai` (`kimi`), `tencent` (`hunyuan`), `xiaomi`, and `x-ai` (`xai`), falling back to `openrouter`.
 
 ### 4.3 `GET /api/v1/key` Spend & Limit Polling (`key_info.rs`)
 
@@ -165,21 +190,21 @@ Capability-ordered frontier models following [`.agents/rules/product-ux.md`](../
   2. Prepend `"or--"`
   3. Append optional `~e<effort>` (`minimal` | `low` | `medium` | `high` | `xhigh`) for `modelUrl` only.
 - **Examples:**
-  - `anthropic/claude-sonnet-4.6` → `or--anthropic~sclaude-sonnet-4.6` (with `high`: `or--anthropic~sclaude-sonnet-4.6~ehigh`)
+  - `anthropic/claude-sonnet-5.5` → `or--anthropic~sclaude-sonnet-5.5` (with `high`: `or--anthropic~sclaude-sonnet-5.5~ehigh`)
   - `meta-llama/llama-4-maverick:free` → `or--meta-llama~sllama-4-maverick~cfree`
   - `openai/o3-mini-high` → `or--openai~so3-mini-high`
 - **Canonicalization short-circuit (`canonicalize_model_id_step`):** Short-circuits `or--*` proxy slugs (bijective decode + curated `companion/<base_slug>-<effort>` lookup) and canonical `<org>/<model>` IDs containing `/` right after prefix stripping so real model names like `openai/o3-mini-high` are never truncated by generic `-high`/`-low`/`-max` stripping.
 
-### 5.2 Disjoint `M700..=M799` Slots & CloudCode Injection (`companion-proxy`)
+### 5.2 Disjoint `M700..=M799` Slots, Dynamic Metadata Hydration & Icons (`companion-proxy`)
 
 - **`slots.rs`:** Leaves `M334..=M399` completely untouched (zero shift to Gemini `M334..=M350`, Codex `M351..=M364`, Ollama `M365..=M395`). Allocates **`M700..=M799`** (100 contiguous slots above Antigravity's `M681` built-in ceiling with an 18-slot buffer):
-  - `M700..=M759` (60 slots): pinned curated OpenRouter models & effort variants (`OPENROUTER_CURATED_SLOT_TABLE`).
+  - `M700..=M759` (60 slots): pinned curated OpenRouter models & effort variants (`OPENROUTER_CURATED_SLOT_TABLE`). Legacy offsets `0..=18` (`M700..=M718`) remain reserved untouched so historical slot bindings never collide; the refreshed 8 curated frontier models occupy contiguous offsets **`19..=40`** (`M719..=M740`, 22 effort-variant slots).
   - `M760..=M799` (40 slots): deterministic `760 + (fnv1a_64(key) as u32 % 40)` linear-probing dynamic slots skipping any live upstream `used_enums`, spilling into unused `M700..=M759` slots before warning cleanly if saturated.
-- **`catalog.rs` `groupedModels` decoupling:**
-  - `groupedModels` key: `companion/<base_slug>` with `thinkingSuffix: "<effort>"`
-  - `models{}` key & `agentModelSorts`: `companion/<base_slug>-<effort>`
-  - `modelUrl`: `gemini-api://<base_slug>~e<effort>`
-- **`icons.rs`:** Adds `ModelIconFamily::Claude` and `ModelIconFamily::OpenRouter` fallback SVGs (each `<= 4_096 B` data URI, bumping `ALL` and `ICON_CACHE` to 16 entries) and maps OpenRouter vendor prefixes (`anthropic/*`, `openai/*`, `google/*`, `deepseek/*`, `qwen/*`, `meta-llama/*`, `mistralai/*`, `nvidia/*`, `z-ai/*`, `minimax/*`, fallback `OpenRouter`).
+- **`catalog.rs` & `openrouter_meta.rs` (`groupedModels`, hydration & output cap):**
+  - `groupedModels` key: `companion/<base_slug>` with `thinkingSuffix: "<effort>"`; `models{}` key & `agentModelSorts`: `companion/<base_slug>-<effort>`; `modelUrl`: `gemini-api://<base_slug>~e<effort>`.
+  - **SQLite-free in-memory metadata hydration:** `companion-proxy` stays SQLite-free via `OpenRouterMetadataCache` (`Arc<RwLock<HashMap<String, OpenRouterModelPriceRecord>>>`) and an optional mtime-gated `OpenRouterMetadataLoader` injected via `ProxyStateOptions`. At proxy startup (`companion-cli/src/serve.rs`), `metadata_cache` seeds read-only only when `openrouter-quota.db` already exists (S6 dormant — never creates the DB) and updates in-memory on every `on_catalog_prices` call. When `sidecar_ui` runs in a separate `--adopt-running` process, `routes/cloudcode.rs` invokes the mtime-gated loader via `spawn_blocking` (throttled and checking `openrouter-quota.db` / `-wal` `FileStamp`) whenever an enabled non-curated model is absent from `metadata_cache`.
+  - **Precedence & unconditional `maxOutputTokens` cap:** `merge_available_models_with_openrouter_and_metadata` (with `merge_available_models_with_openrouter` kept as a backward-compatible wrapper) resolves curated models first, then `openrouter_metadata` (`context_length`, `max_output_tokens`, `supports_vision` → `supportsImages` + `image/{png,jpeg,webp,gif}` MIME types, `supports_reasoning` → `supportsThinking`), then fallback defaults (`128_000` / `16_384`, `supportsImages: false`). Every path unconditionally clamps `maxOutputTokens` via `raw.min(MAX_INJECTED_OPENROUTER_OUTPUT_TOKENS).min((max_tokens / 2).max(1))` (`MAX_INJECTED_OPENROUTER_OUTPUT_TOKENS = 128_000`) so huge advertised output caps cannot collapse Antigravity's compaction window. `supportsVideo` and `supportsPdf` remain `false`.
+- **`icons.rs`:** Maps OpenRouter family hints (`claude`, `openai`, `gemini`, `deepseek`, `qwen`, `meta`, `mistral`, `nvidia`, `zai`, `minimax`, `kimi`, `hunyuan`, `xiaomi`, with `xai` and unknown hints falling back to `ModelIconFamily::OpenRouter`) to bundled SVG `data:image/svg+xml` icons.
 - **`routes/gemini.rs` & `routes/internal.rs`:** Routes `is_openrouter_proxy_slug(&model)` to `active.openrouter_provider` under `UsageOrigin::OpenRouterProxy` (`provider = "openrouter"`, `source = "proxy"`), decodes the slug back to canonical OpenRouter ID for `UsageTeeStream`, leaves `/health` unchanged, and appends enabled OpenRouter proxy slugs to `GET /v1beta/models` only when authenticated & non-empty.
 
 ---
@@ -188,7 +213,7 @@ Capability-ordered frontier models following [`.agents/rules/product-ux.md`](../
 
 ### 6.1 `openrouter-quota.db` Schema (`companion-core/src/openrouter_quota/`)
 
-Pure record DTOs compile unconditionally (keeping `companion-providers` SQLite-free); `#[cfg(feature = "sqlite")] OpenRouterQuotaStore` persists `<usage_dir>/openrouter-quota.db` (`0600`, WAL, `busy_timeout = 5000`, `PRAGMA user_version = 1`, `fs_safe` guards) while leaving `usage.db` at `PRAGMA user_version = 4`:
+Pure record DTOs compile unconditionally (keeping `companion-providers` and `companion-proxy` SQLite-free); `#[cfg(feature = "sqlite")] OpenRouterQuotaStore` persists `<usage_dir>/openrouter-quota.db` (`0600`, WAL, `busy_timeout = 5000`, `PRAGMA user_version = 1`, `fs_safe` guards) while leaving `usage.db` at `PRAGMA user_version = 4`. Volatile ZDR endpoint availability is intentionally never persisted in SQLite so `openrouter-quota.db` remains at `user_version = 1`.
 
 | Table | Primary Key | Stored Data |
 | --- | --- | --- |
@@ -200,11 +225,12 @@ See [`usage-accounting.md`](usage-accounting.md) for the 3-tier cost resolution 
 
 ### 6.2 Sidecar Backend APIs, `ls_collector` & `doctor`
 
-- **`companion-ui` (`types.rs`, `tools.rs`, `server.rs`):**
-  - `SaveSettingsArgs` gains `providers.openrouter: Option<OpenRouterSettingsPatch>` (`#[serde(default, deny_unknown_fields)]`: write-only `api_key: Option<ApiKeyPatch>`, `base_url`, `enabled_models`).
+- **`companion-ui` (`types.rs`, `openrouter.rs`, `tools.rs`, `server.rs`):**
+  - `SaveSettingsArgs` accepts `providers.openrouter: Option<OpenRouterSettingsPatch>` (`#[serde(default, deny_unknown_fields)]`: write-only `api_key: Option<ApiKeyPatch>`, `base_url`, `enabled_models`, `zdr_only`).
   - `TestConnectionProvider::OpenRouter` validates credentials via `GET /api/v1/key`.
-  - `SettingsSnapshot` gains `#[serde(default, skip_serializing_if = "Option::is_none")] pub openrouter_key_status: Option<OpenRouterKeyStatusSnapshot>`.
-  - `CompanionUiServer` exposes `get_openrouter_models` and `get_openrouter_key`.
+  - `SettingsSnapshot` exposes `#[serde(default, skip_serializing_if = "Option::is_none")] pub openrouter_key_status: Option<OpenRouterKeyStatusSnapshot>`.
+  - `POST /_api/get_openrouter_models` accepts `GetOpenRouterModelsArgs { query?, scope?: "all" (default) | "coding", free_only?, force_refresh? }` (`deny_unknown_fields`) and returns `GetOpenRouterModelsResult { models, total_count, coding_ready_count, zdr_fetched, zdr_error?, cached, fetched_at_ms?, curated_models }`. Refreshes update the in-memory `openrouter_metadata_cache` unconditionally while preserving the S6 dormant-DB guard before writing `openrouter_model_prices` to SQLite.
+  - `POST /_api/get_openrouter_key` returns cached or refreshed `OpenRouterKeyStatusSnapshot`.
 - **`companion-cli/src/sidecar_ui/mod.rs`:** Mounts `POST /_api/get_openrouter_models` and `POST /_api/get_openrouter_key` on the Sidecar Axum router, both guarded by `reject_invalid_api_request` (`X-Sidecar-Token` `401` + `Content-Type: application/json` `415`, S2).
 - **`companion-cli/src/ls_collector/catalog.rs`:** Checks `is_openrouter_model_candidate` **FIRST** (before Ollama, Codex, and Gemini) matching `or--` slugs, canonical `<org>/<model>` containing `/`, or `"(OpenRouter)"` display names so OpenRouter turns for `openai/*`, `google/*`, or `deepseek/*` models are never misattributed to Codex, Gemini, or Ollama.
 - **`companion-cli/src/doctor/mod.rs`:** Adds `auth_openrouter` (passing silently when absent, reporting redacted status & adding `"OpenRouter"` to active providers when present).
@@ -217,9 +243,9 @@ See [`usage-accounting.md`](usage-accounting.md) for the 3-tier cost resolution 
 | --- | --- |
 | **S1 (Loopback only)** | No new listener; reuses `127.0.0.1` proxy & Sidecar Web UI binds. |
 | **S2 (Secret redaction & `0600`)** | `0700` `auth/` + `0600` atomic `auth/openrouter.json`; `SecretString` in memory; write-only `ApiKeyPatch`; `PROXY_PLACEHOLDER_API_KEY` quarantined; `ForwardRequest::api_key_override` ignored; `#[serde(deny_unknown_fields)]` on `/_api/*` patches; `POST /_api/get_openrouter_{models,key}` gated by `X-Sidecar-Token` (`401`) + `application/json` (`415`); `0600` `openrouter-quota.db`; `hyper`/`reqwest` capped at `INFO`; sanitized upstream errors strip raw `message`/`metadata`. |
-| **S3 (SSRF & upstream auth)** | `Authorization: Bearer` header only (never `?key=`); `validate_upstream_url` enforces `https://` remotely (`http://` strictly for `127.0.0.1`/`localhost`); `Policy::none()` redirects; read-only retries on `/models` & `/key`, single pre-commit connect retry on `/chat/completions`. |
+| **S3 (SSRF & upstream auth)** | `Authorization: Bearer` header only (never `?key=`); `validate_upstream_url` enforces `https://` remotely (`http://` strictly for `127.0.0.1`/`localhost`); `Policy::none()` redirects; read-only retries on `/models`, `/endpoints/zdr` & `/key`, single pre-commit connect retry on `/chat/completions`. |
 | **S4 (Zero compression & streaming)** | Shared zero-compression `reqwest` client; Gemini pass-through bytes untouched; token-by-token SSE translation without full-response buffering. |
-| **S5 (Pure DOM & strict CSP)** | `ui/` is completely untouched in the backend rollout; future UI PR must satisfy zero `innerHTML`, same-origin `/_api/*` only in `ui/src/transport.ts`, and `< 512 KiB` single-file bundle. |
-| **S6 (XDG + Windows & fail-closed I/O)** | `auth/openrouter.json` derives from resolved `config.json` parent; `openrouter-quota.db` lives under resolved `usage_dir`; `fs_safe` rejects symlinks, FIFOs, `..`, NUL, and oversized files. |
-| **S7 (Minimal HTTP & body limits)** | Reuses `GET`/`POST` routes, `64 MiB` inbound cap, `nosniff`, `no-store`; outbound metadata & error bodies use strict streaming byte caps (`16 MiB` `/models`, `128 KiB` `/key`, `64 KiB` errors). |
-| **S8 (Packaging & zero-prereq)** | Pure Rust (`#![forbid(unsafe_code)]`) with zero new runtime dependencies; `companion-providers` stays SQLite-free. |
+| **S5 (Pure DOM & strict CSP)** | OpenRouter Settings UI (`ui/src/openrouter_{limits,settings}.ts`) uses pure DOM APIs (`createElement`, `textContent`, `replaceChildren`), same-origin `/_api/get_openrouter_{models,key}` allowlisted only in `ui/src/transport.ts`, and keeps `ui/dist/index.html` under the single-file budget. |
+| **S6 (XDG + Windows & fail-closed I/O)** | `auth/openrouter.json` derives from resolved `config.json` parent; `openrouter-quota.db` lives under resolved `usage_dir` and stays dormant when unconfigured (`open_ro_if_exists()`); `fs_safe` rejects symlinks, FIFOs, `..`, NUL, and oversized files. |
+| **S7 (Minimal HTTP & body limits)** | Reuses `GET`/`POST` routes, `64 MiB` inbound cap, `nosniff`, `no-store`; outbound metadata & error bodies use strict streaming byte caps (`16 MiB` `/models` and `/endpoints/zdr`, `128 KiB` `/key`, `64 KiB` errors). |
+| **S8 (Packaging & zero-prereq)** | Pure Rust (`#![forbid(unsafe_code)]`) with zero new runtime dependencies; `companion-providers` and `companion-proxy` stay SQLite-free. |

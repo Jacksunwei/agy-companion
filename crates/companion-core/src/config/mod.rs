@@ -352,6 +352,8 @@ pub struct OpenRouterConfig {
         skip_serializing_if = "is_default_timeout_secs"
     )]
     pub timeout_secs: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub zdr_only: bool,
 }
 
 impl Default for OpenRouterConfig {
@@ -360,6 +362,7 @@ impl Default for OpenRouterConfig {
             base_url: DEFAULT_OPENROUTER_BASE_URL.to_string(),
             enabled_models: default_enabled_openrouter_models(),
             timeout_secs: DEFAULT_TIMEOUT_SECS,
+            zdr_only: false,
         }
     }
 }
@@ -369,6 +372,7 @@ impl OpenRouterConfig {
         self.base_url == DEFAULT_OPENROUTER_BASE_URL
             && self.enabled_models == default_enabled_openrouter_models()
             && self.timeout_secs == DEFAULT_TIMEOUT_SECS
+            && !self.zdr_only
     }
 }
 
@@ -469,6 +473,7 @@ pub struct OpenRouterConfigPatch {
     pub base_url: Option<String>,
     pub enabled_models: Option<Vec<String>>,
     pub timeout_secs: Option<u64>,
+    pub zdr_only: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -584,6 +589,7 @@ struct RawOpenRouterConfig {
     base_url: String,
     enabled_models: Vec<String>,
     timeout_secs: u64,
+    zdr_only: bool,
 }
 
 impl Default for RawOpenRouterConfig {
@@ -592,6 +598,7 @@ impl Default for RawOpenRouterConfig {
             base_url: DEFAULT_OPENROUTER_BASE_URL.to_string(),
             enabled_models: default_enabled_openrouter_models(),
             timeout_secs: DEFAULT_TIMEOUT_SECS,
+            zdr_only: false,
         }
     }
 }
@@ -1078,6 +1085,7 @@ impl Config {
                     api_key_hint: openrouter_hint,
                     enabled_models: self.providers.openrouter.enabled_models.clone(),
                     timeout_secs: self.providers.openrouter.timeout_secs,
+                    zdr_only: self.providers.openrouter.zdr_only,
                 },
             },
             launcher_auto_start: self.launcher_auto_start,
@@ -1142,6 +1150,7 @@ impl Config {
                     base_url: raw_cfg.providers.openrouter.base_url,
                     enabled_models: openrouter_enabled_models,
                     timeout_secs: raw_cfg.providers.openrouter.timeout_secs,
+                    zdr_only: raw_cfg.providers.openrouter.zdr_only,
                 },
             },
             usage_dir: raw_cfg.usage_dir,
@@ -1297,6 +1306,9 @@ impl Config {
                         return Err(CoreError::InvalidTimeout);
                     }
                     next.providers.openrouter.timeout_secs = secs;
+                }
+                if let Some(zdr_only) = openrouter.zdr_only {
+                    next.providers.openrouter.zdr_only = zdr_only;
                 }
             }
         }

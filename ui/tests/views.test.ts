@@ -4339,6 +4339,18 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
         onClearOllamaKey: () => calls.push("clearOllamaKey"),
         onToggleOllamaModel: (id) => calls.push(`toggleOllamaModel:${id}`),
         onRestoreDefaultOllamaModels: () => calls.push("restoreOllamaDefaults"),
+        onOpenRouterDraftChange: (d) => calls.push(`openrouterDraft:${d}`),
+        onOpenOpenRouterKeyEdit: () => calls.push("openOpenRouterKeyEdit"),
+        onCancelOpenRouterKeyEdit: () => calls.push("cancelOpenRouterKeyEdit"),
+        onSaveOpenRouterKey: () => calls.push("saveOpenRouterKey"),
+        onTestOpenRouterConnection: () => calls.push("testOpenRouterConn"),
+        onToggleOpenRouterClearConfirm: () => calls.push("toggleOpenRouterClear"),
+        onCancelOpenRouterClear: () => calls.push("cancelOpenRouterClear"),
+        onClearOpenRouterKey: () => calls.push("clearOpenRouterKey"),
+        onToggleOpenRouterZdr: (enabled) => calls.push(`openrouterZdr:${enabled}`),
+        onToggleOpenRouterModel: (id) => calls.push(`toggleOpenRouterModel:${id}`),
+        onRestoreDefaultOpenRouterModels: () => calls.push("restoreOpenRouterDefaults"),
+        onRefreshOpenRouterCatalog: () => calls.push("refreshOpenRouterCatalog"),
         onSelectAccountPlan: (p) => calls.push(`plan:${p}`),
         onToggleAutoCheckUpdates: (enabled) => calls.push(`autoCheckUpdates:${enabled}`),
         onToggleAdvOpen: (o) => calls.push(`advOpen:${o}`),
@@ -5809,7 +5821,8 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
 
     view.update(makeState({ snapshot: offline }));
     const cards = root.querySelectorAll(".provider-stack > .prov-card");
-    assert.equal(cards[cards.length - 1]?.getAttribute("data-provider"), "ollama");
+    assert.equal(cards[cards.length - 1]?.getAttribute("data-provider"), "openrouter");
+    assert.equal(cards[cards.length - 2]?.getAttribute("data-provider"), "ollama");
     const ollamaCard = root.querySelector('[data-provider="ollama"]')!;
     assert.equal(ollamaCard.querySelector("h3.prov-title")?.textContent, "Ollama");
 

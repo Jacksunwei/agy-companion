@@ -13,6 +13,7 @@ import {
 import { createFooterController } from "./footer.ts";
 import { createLifecycleController } from "./lifecycle.ts";
 import { createMonitorController } from "./monitor.ts";
+import { setLiveOpenRouterModelPrices } from "./pricing.ts";
 import { createSettingsView } from "./settings.ts";
 import {
   FEEDBACK_AUTO_DISMISS_MS,
@@ -37,9 +38,13 @@ import "./style.css";
 import {
   CURATED_CODEX_MODEL_CATALOG,
   CURATED_OLLAMA_MODEL_CATALOG,
+  CURATED_OPENROUTER_MODEL_CATALOG,
   DEFAULT_ENABLED_CODEX_MODELS,
   DEFAULT_ENABLED_MODELS,
   DEFAULT_ENABLED_OLLAMA_MODELS,
+  DEFAULT_ENABLED_OPENROUTER_MODELS,
+  parseGetOpenRouterKeyResult,
+  parseGetOpenRouterModelsResult,
   parseSettingsSnapshot,
   parseStartCodexLoginPayload,
   parseTestConnectionPayload,
@@ -129,6 +134,26 @@ async function main(): Promise<void> {
     ollamaKeyFeedback: null,
     ollamaModelFeedback: null,
 
+    openrouterApiKeyDraft: "",
+    openrouterKeyEditOpen: false,
+    openrouterClearConfirmOpen: false,
+    openrouterSaving: false,
+    openrouterTesting: false,
+    openrouterClearing: false,
+    openrouterKeyFeedback: null,
+    openrouterModelFeedback: null,
+    openrouterKeyStatus: null,
+    openrouterKeyStaleError: null,
+    openrouterCatalog: null,
+    openrouterCatalogTotalCount: 0,
+    openrouterCatalogCodingReadyCount: 0,
+    openrouterCatalogLoading: false,
+    openrouterCatalogError: null,
+    openrouterCatalogNote: null,
+    openrouterZdrFetched: false,
+    openrouterZdrError: null,
+    openrouterZdrSaving: false,
+
     usageRange: "7d",
     usageUnit: "usd",
     usageGroup: "model",
@@ -143,11 +168,16 @@ async function main(): Promise<void> {
   const keyFeedbackTimer = createAutoDismissTimer();
   const codexFeedbackTimer = createAutoDismissTimer();
   const ollamaKeyFeedbackTimer = createAutoDismissTimer();
+  const openrouterKeyFeedbackTimer = createAutoDismissTimer();
+  const openrouterCatalogNoteTimer = createAutoDismissTimer();
   const modelFeedbackTimers = {
     modelFeedback: createAutoDismissTimer(),
     codexModelFeedback: createAutoDismissTimer(),
     ollamaModelFeedback: createAutoDismissTimer(),
+    openrouterModelFeedback: createAutoDismissTimer(),
   };
+  let openrouterCatalogReqId = 0;
+  let openrouterKeyReqId = 0;
   let lastBannerSig: string | null = null;
   let checkingUpdate = false;
   let optimisticUpdate: UpdateStatusSnapshot | null = null;
@@ -195,8 +225,38 @@ async function main(): Promise<void> {
     }
   }
 
+  function setOpenRouterKeyFeedback(feedback: InlineFeedback | null, autoDismissMs?: number): void {
+    openrouterKeyFeedbackTimer.cancel();
+    state.openrouterKeyFeedback = feedback;
+    if (feedback !== null && autoDismissMs && autoDismissMs > 0) {
+      openrouterKeyFeedbackTimer.schedule(autoDismissMs, () => {
+        if (state.openrouterKeyFeedback === feedback) {
+          state.openrouterKeyFeedback = null;
+          settingsView.update(state);
+        }
+      });
+    }
+  }
+
+  function setOpenRouterCatalogNote(note: string | null, autoDismissMs?: number): void {
+    openrouterCatalogNoteTimer.cancel();
+    state.openrouterCatalogNote = note;
+    if (note !== null && autoDismissMs && autoDismissMs > 0) {
+      openrouterCatalogNoteTimer.schedule(autoDismissMs, () => {
+        if (state.openrouterCatalogNote === note) {
+          state.openrouterCatalogNote = null;
+          settingsView.update(state);
+        }
+      });
+    }
+  }
+
   function setModelFeedback(
-    field: "modelFeedback" | "codexModelFeedback" | "ollamaModelFeedback",
+    field:
+      | "modelFeedback"
+      | "codexModelFeedback"
+      | "ollamaModelFeedback"
+      | "openrouterModelFeedback",
     feedback: InlineFeedback | null,
   ): void {
     const timer = modelFeedbackTimers[field];
@@ -220,7 +280,10 @@ async function main(): Promise<void> {
       state.reopenBusy ||
       state.codexBusy ||
       state.ollamaSaving ||
-      state.ollamaClearing
+      state.ollamaClearing ||
+      state.openrouterSaving === true ||
+      state.openrouterClearing === true ||
+      state.openrouterZdrSaving === true
     );
   }
 
@@ -461,6 +524,54 @@ async function main(): Promise<void> {
       onRestoreDefaultOllamaModels: () => {
         void handleRestoreDefaultOllamaModels();
       },
+      onOpenRouterDraftChange: (draft) => {
+        state.openrouterApiKeyDraft = draft;
+        settingsView.update(state);
+      },
+      onOpenOpenRouterKeyEdit: () => {
+        state.openrouterKeyEditOpen = true;
+        state.openrouterClearConfirmOpen = false;
+        settingsView.update(state);
+        settingsView.focusOpenRouterKeyInput();
+      },
+      onCancelOpenRouterKeyEdit: () => {
+        state.openrouterKeyEditOpen = false;
+        state.openrouterApiKeyDraft = "";
+        settingsView.clearOpenRouterKeyInputDom();
+        settingsView.update(state);
+      },
+      onSaveOpenRouterKey: () => {
+        void handleSaveOpenRouterKey();
+      },
+      onTestOpenRouterConnection: () => {
+        void handleTestOpenRouterConnection();
+      },
+      onToggleOpenRouterClearConfirm: () => {
+        state.openrouterClearConfirmOpen = !state.openrouterClearConfirmOpen;
+        if (state.openrouterClearConfirmOpen) {
+          state.openrouterKeyEditOpen = false;
+        }
+        settingsView.update(state);
+      },
+      onCancelOpenRouterClear: () => {
+        state.openrouterClearConfirmOpen = false;
+        settingsView.update(state);
+      },
+      onClearOpenRouterKey: () => {
+        void handleClearOpenRouterKey();
+      },
+      onToggleOpenRouterZdr: (enabled) => {
+        void handleToggleOpenRouterZdr(enabled);
+      },
+      onToggleOpenRouterModel: (modelId) => {
+        void handleToggleOpenRouterModel(modelId);
+      },
+      onRestoreDefaultOpenRouterModels: () => {
+        void handleRestoreDefaultOpenRouterModels();
+      },
+      onRefreshOpenRouterCatalog: () => {
+        void loadOpenRouterCatalog(true);
+      },
       onSelectAccountPlan: (plan) => {
         void handleSelectAccountPlan(plan);
       },
@@ -671,6 +782,8 @@ async function main(): Promise<void> {
       } else if (state.activeTab === "usage") {
         clearUsageRefreshDim();
         usageCtrl.clearPending();
+      } else if (state.activeTab === "settings") {
+        settingsView.closeOpenRouterTray();
       }
       tooltip.hideNow();
       hideQuotaPopover();
@@ -702,6 +815,8 @@ async function main(): Promise<void> {
     const wasCodexAuthed = prevSnap?.config.providers.codex.authenticated === true;
     const wasCodexPending =
       prevSnap?.codex_login_pending === true || state.codexAuthorizeUrl !== null;
+    const wasOpenRouterConfigured =
+      prevSnap?.config.providers.openrouter.api_key_configured === true;
 
     state.snapshot = snap;
     state.loadError = null;
@@ -711,6 +826,16 @@ async function main(): Promise<void> {
     if (!snap.config.providers.ollama.api_key_configured) {
       state.ollamaKeyEditOpen = false;
       state.ollamaClearConfirmOpen = false;
+    }
+    const isOpenRouterConfigured = snap.config.providers.openrouter.api_key_configured === true;
+    if (!isOpenRouterConfigured) {
+      state.openrouterKeyEditOpen = false;
+      state.openrouterClearConfirmOpen = false;
+      state.openrouterKeyStatus = null;
+      state.openrouterKeyStaleError = null;
+    } else if (snap.openrouter_key_status !== undefined && snap.openrouter_key_status !== null) {
+      state.openrouterKeyStatus = snap.openrouter_key_status;
+      state.openrouterKeyStaleError = snap.openrouter_key_status.last_error ?? null;
     }
     if (snap.proxy.reachable) {
       state.unhealthyStreak = 0;
@@ -751,6 +876,13 @@ async function main(): Promise<void> {
     upgradePoller.syncSettingsSnapshot(snap);
 
     renderAll();
+
+    // Lazy polling hygiene: fetch OpenRouter catalog & key status ONLY when transitioning
+    // into configured state — never on every 10s get_settings background poll.
+    if (!wasOpenRouterConfigured && isOpenRouterConfigured && state.connected && !state.standalone) {
+      void loadOpenRouterCatalog(false);
+      void loadOpenRouterKeyStatus(false);
+    }
   }
 
   function recordSidecarSuccess(): void {
@@ -1741,6 +1873,325 @@ async function main(): Promise<void> {
     );
   }
 
+  async function loadOpenRouterCatalog(forceRefresh: boolean): Promise<void> {
+    if (!state.connected || state.standalone || lifecycle.isDestroyed()) return;
+    if (state.sidecarStatus === "session_expired") return;
+    openrouterCatalogReqId += 1;
+    const reqId = openrouterCatalogReqId;
+    state.openrouterCatalogLoading = true;
+    if (forceRefresh) {
+      state.openrouterCatalogError = null;
+    }
+    settingsView.update(state);
+
+    const args: Record<string, unknown> = forceRefresh
+      ? { scope: "all", force_refresh: true }
+      : { scope: "all" };
+    const outcome = await callTool(
+      "get_openrouter_models",
+      args,
+      parseGetOpenRouterModelsResult,
+    );
+    if (lifecycle.isDestroyed() || reqId !== openrouterCatalogReqId) return;
+    state.openrouterCatalogLoading = false;
+
+    if (outcome.ok) {
+      state.openrouterCatalog = outcome.data.models;
+      state.openrouterCatalogTotalCount = outcome.data.total_count;
+      state.openrouterCatalogCodingReadyCount = outcome.data.coding_ready_count;
+      state.openrouterZdrFetched = outcome.data.zdr_fetched;
+      state.openrouterZdrError = outcome.data.zdr_error;
+      state.openrouterCatalogError = null;
+      setLiveOpenRouterModelPrices(outcome.data.models);
+      if (forceRefresh) {
+        setOpenRouterCatalogNote(
+          `Synced ${outcome.data.total_count} models (${outcome.data.coding_ready_count} coding-ready)`,
+          FEEDBACK_AUTO_DISMISS_MS,
+        );
+      }
+      renderActiveTab();
+    } else {
+      state.openrouterCatalogError = outcome.error;
+      settingsView.update(state);
+    }
+  }
+
+  async function loadOpenRouterKeyStatus(forceRefresh: boolean): Promise<void> {
+    if (!state.connected || state.standalone || lifecycle.isDestroyed()) return;
+    if (state.sidecarStatus === "session_expired") return;
+    openrouterKeyReqId += 1;
+    const reqId = openrouterKeyReqId;
+
+    const args: Record<string, unknown> = forceRefresh ? { force_refresh: true } : {};
+    const outcome = await callTool("get_openrouter_key", args, parseGetOpenRouterKeyResult);
+    if (lifecycle.isDestroyed() || reqId !== openrouterKeyReqId) return;
+
+    const stillConfigured = state.snapshot?.config.providers.openrouter.api_key_configured === true;
+    if (!stillConfigured) {
+      state.openrouterKeyStatus = null;
+      state.openrouterKeyStaleError = null;
+      settingsView.update(state);
+      return;
+    }
+
+    if (outcome.ok) {
+      if (!outcome.data.configured) {
+        state.openrouterKeyStatus = null;
+        state.openrouterKeyStaleError = null;
+      } else {
+        state.openrouterKeyStatus = outcome.data.key_status;
+        state.openrouterKeyStaleError =
+          outcome.data.last_error ?? outcome.data.key_status?.last_error ?? null;
+      }
+    } else {
+      state.openrouterKeyStaleError = outcome.error;
+    }
+    settingsView.update(state);
+  }
+
+  async function handleSaveOpenRouterKey(): Promise<void> {
+    if (!state.connected || state.standalone || isWriteInFlight()) return;
+    const validationErr = validateApiKey(state.openrouterApiKeyDraft ?? "", "openrouter");
+    if (validationErr) {
+      setOpenRouterKeyFeedback({ tone: "err", text: validationErr });
+      settingsView.update(state);
+      return;
+    }
+
+    const trimmed = (state.openrouterApiKeyDraft ?? "").trim();
+    const wasAlreadyConfigured =
+      state.snapshot?.config.providers.openrouter.api_key_configured === true;
+    state.snapshotEpoch += 1;
+    state.openrouterSaving = true;
+    setOpenRouterKeyFeedback(null);
+    settingsView.update(state);
+
+    const args: SaveSettingsArgs = {
+      providers: {
+        openrouter: {
+          api_key: { set: trimmed },
+        },
+      },
+    };
+    const outcome = await callTool(
+      "save_settings",
+      args as unknown as Record<string, unknown>,
+      parseSettingsSnapshot,
+    );
+    state.openrouterSaving = false;
+
+    if (outcome.ok) {
+      state.snapshotEpoch += 1;
+      openrouterKeyReqId += 1;
+      state.openrouterKeyStatus = null;
+      state.openrouterKeyStaleError = null;
+      state.openrouterApiKeyDraft = "";
+      state.openrouterKeyEditOpen = false;
+      state.openrouterClearConfirmOpen = false;
+      settingsView.clearOpenRouterKeyInputDom();
+      setOpenRouterKeyFeedback({ tone: "ok", text: "Key saved" }, FEEDBACK_AUTO_DISMISS_MS);
+      state.catalogRefreshReminder = createCatalogRefreshReminder(
+        state.snapshot,
+        outcome.data,
+        Date.now(),
+      );
+      applySnapshot(outcome.data);
+      // If replacing an already-configured key, applySnapshot won't see a transition,
+      // so explicitly refresh key status (and catalog if not yet loaded).
+      if (wasAlreadyConfigured && outcome.data.config.providers.openrouter.api_key_configured) {
+        void loadOpenRouterKeyStatus(true);
+        if (state.openrouterCatalog === null) {
+          void loadOpenRouterCatalog(false);
+        }
+      }
+    } else {
+      setOpenRouterKeyFeedback({ tone: "err", text: outcome.error });
+      renderAll();
+    }
+  }
+
+  async function handleClearOpenRouterKey(): Promise<void> {
+    if (!state.connected || state.standalone || isWriteInFlight()) return;
+    state.snapshotEpoch += 1;
+    openrouterKeyReqId += 1;
+    state.openrouterClearing = true;
+    state.openrouterKeyStatus = null;
+    state.openrouterKeyStaleError = null;
+    if (state.snapshot?.openrouter_key_status) {
+      state.snapshot = { ...state.snapshot, openrouter_key_status: null };
+    }
+    setOpenRouterKeyFeedback(null);
+    settingsView.update(state);
+
+    const args: SaveSettingsArgs = {
+      providers: {
+        openrouter: {
+          api_key: "clear",
+        },
+      },
+    };
+    const outcome = await callTool(
+      "save_settings",
+      args as unknown as Record<string, unknown>,
+      parseSettingsSnapshot,
+    );
+    state.openrouterClearing = false;
+
+    if (outcome.ok) {
+      state.snapshotEpoch += 1;
+      state.openrouterKeyEditOpen = false;
+      state.openrouterClearConfirmOpen = false;
+      state.openrouterKeyStatus = null;
+      state.openrouterKeyStaleError = null;
+      setOpenRouterKeyFeedback({ tone: "warn", text: "Key cleared" }, FEEDBACK_AUTO_DISMISS_MS);
+      state.catalogRefreshReminder = createCatalogRefreshReminder(
+        state.snapshot,
+        outcome.data,
+        Date.now(),
+      );
+      applySnapshot(outcome.data);
+    } else {
+      setOpenRouterKeyFeedback({ tone: "err", text: outcome.error });
+      renderAll();
+    }
+  }
+
+  async function handleTestOpenRouterConnection(): Promise<void> {
+    if (!state.connected || state.standalone || state.openrouterTesting || isWriteInFlight()) return;
+    const pendingFeedback: InlineFeedback = { tone: "info", text: "Testing connection\u2026" };
+    state.openrouterTesting = true;
+    setOpenRouterKeyFeedback(pendingFeedback);
+    settingsView.update(state);
+
+    const outcome = await callTool(
+      "test_connection",
+      { provider: "openrouter" },
+      parseTestConnectionPayload,
+    );
+    state.openrouterTesting = false;
+    if (lifecycle.isDestroyed()) return;
+
+    if (state.openrouterKeyFeedback === pendingFeedback) {
+      if (outcome.ok) {
+        setOpenRouterKeyFeedback(
+          {
+            tone: outcome.data.ok ? "ok" : "err",
+            text: outcome.data.message,
+          },
+          outcome.data.ok ? FEEDBACK_AUTO_DISMISS_MS : undefined,
+        );
+      } else {
+        setOpenRouterKeyFeedback({ tone: "err", text: outcome.error });
+      }
+    }
+    settingsView.update(state);
+
+    if (outcome.ok && state.sidecarStatus !== "session_expired") {
+      void loadOpenRouterKeyStatus(true);
+      if (state.openrouterCatalog === null) {
+        void loadOpenRouterCatalog(false);
+      }
+    }
+  }
+
+  async function handleToggleOpenRouterZdr(enabled: boolean): Promise<void> {
+    if (!state.connected || state.standalone || isWriteInFlight()) return;
+    state.snapshotEpoch += 1;
+    state.openrouterZdrSaving = true;
+    settingsView.update(state);
+
+    const args: SaveSettingsArgs = {
+      providers: {
+        openrouter: {
+          zdr_only: enabled,
+        },
+      },
+    };
+    const outcome = await callTool(
+      "save_settings",
+      args as unknown as Record<string, unknown>,
+      parseSettingsSnapshot,
+    );
+    state.openrouterZdrSaving = false;
+
+    if (outcome.ok) {
+      state.snapshotEpoch += 1;
+      applySnapshot(outcome.data);
+    } else {
+      setModelFeedback("openrouterModelFeedback", { tone: "err", text: outcome.error });
+      renderAll();
+    }
+  }
+
+  async function saveEnabledOpenRouterModels(
+    nextModels: string[],
+    successText: string | null,
+  ): Promise<void> {
+    if (!state.connected || state.standalone || isWriteInFlight()) return;
+    state.snapshotEpoch += 1;
+    state.openrouterSaving = true;
+    settingsView.update(state);
+
+    const args: SaveSettingsArgs = {
+      providers: {
+        openrouter: {
+          enabled_models: nextModels,
+        },
+      },
+    };
+    const outcome = await callTool(
+      "save_settings",
+      args as unknown as Record<string, unknown>,
+      parseSettingsSnapshot,
+    );
+    state.openrouterSaving = false;
+
+    if (outcome.ok) {
+      state.snapshotEpoch += 1;
+      const count = outcome.data.config.providers.openrouter.enabled_models.length;
+      setModelFeedback(
+        "openrouterModelFeedback",
+        count > 0
+          ? {
+              tone: "ok",
+              text:
+                successText ??
+                `Saved \u00b7 ${count} ${count === 1 ? "model" : "models"} enabled`,
+            }
+          : null,
+      );
+      if (outcome.data.config.providers.openrouter.api_key_configured) {
+        state.catalogRefreshReminder = createCatalogRefreshReminder(
+          state.snapshot,
+          outcome.data,
+          Date.now(),
+        );
+      }
+      applySnapshot(outcome.data);
+    } else {
+      setModelFeedback("openrouterModelFeedback", { tone: "err", text: outcome.error });
+      renderAll();
+    }
+  }
+
+  async function handleToggleOpenRouterModel(modelId: string): Promise<void> {
+    const current =
+      state.snapshot?.config.providers.openrouter.enabled_models ?? [
+        ...DEFAULT_ENABLED_OPENROUTER_MODELS,
+      ];
+    await saveEnabledOpenRouterModels(
+      toggleEnabledModel(current, modelId, CURATED_OPENROUTER_MODEL_CATALOG),
+      null,
+    );
+  }
+
+  async function handleRestoreDefaultOpenRouterModels(): Promise<void> {
+    await saveEnabledOpenRouterModels(
+      [...DEFAULT_ENABLED_OPENROUTER_MODELS],
+      `Restored default OpenRouter models (${DEFAULT_ENABLED_OPENROUTER_MODELS.length} enabled)`,
+    );
+  }
+
   async function handleSelectAccountPlan(plan: AccountPlanChoice): Promise<void> {
     if (!state.connected || state.standalone || isWriteInFlight()) return;
     state.snapshotEpoch += 1;
@@ -1885,11 +2336,14 @@ async function main(): Promise<void> {
       keyFeedbackTimer.cancel();
       codexFeedbackTimer.cancel();
       ollamaKeyFeedbackTimer.cancel();
+      openrouterKeyFeedbackTimer.cancel();
+      openrouterCatalogNoteTimer.cancel();
       for (const timer of Object.values(modelFeedbackTimers)) timer.cancel();
       scroll.removeEventListener("scroll", hideTooltipOnViewportChange);
       if (typeof window.removeEventListener === "function") {
         window.removeEventListener("resize", hideTooltipOnViewportChange);
       }
+      settingsView.destroy();
       toastCtrl.destroy();
       themeCtrl.destroy();
       monitorCtrl.destroy();
@@ -1902,6 +2356,7 @@ async function main(): Promise<void> {
     onEscapeKey: () => {
       tooltip.hideNow();
       hideQuotaPopover();
+      settingsView.closeOpenRouterTray();
       if (updateHeaderCtrl.isAnyPopoverOpen()) {
         updateHeaderCtrl.closePopovers();
       }

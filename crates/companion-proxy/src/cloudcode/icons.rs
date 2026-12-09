@@ -335,6 +335,10 @@ pub(crate) fn openrouter_icon_family(canonical_id: &str) -> ModelIconFamily {
         "nvidia" => ModelIconFamily::Nvidia,
         "zai" => ModelIconFamily::Zai,
         "minimax" => ModelIconFamily::MiniMax,
+        "kimi" => ModelIconFamily::Kimi,
+        "hunyuan" => ModelIconFamily::Hunyuan,
+        "xiaomi" => ModelIconFamily::Xiaomi,
+        "xai" => ModelIconFamily::OpenRouter,
         _ => ModelIconFamily::OpenRouter,
     }
 }

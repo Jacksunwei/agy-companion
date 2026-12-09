@@ -1,6 +1,7 @@
+use std::collections::HashMap;
 use std::fmt;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use companion_core::config::{
@@ -12,9 +13,9 @@ use companion_core::{
     AuthStore, CLOUDCODE_DAILY_UPSTREAM_URL, CLOUDCODE_PROD_UPSTREAM_URL, CloudCodeStatsSnapshot,
     CloudCodeStatus, CloudCodeUpstream, Config, DEFAULT_CLOUDCODE_UPSTREAM_URL, HostPlatform,
     InstallChannel, ModelPreset, OllamaBalanceSnapshot, OllamaQuotaRecord,
-    OpenRouterKeyStatusRecord, ProxyHealthSummary, RedactedConfig, SessionUsage, StatsSnapshot,
-    UsageRange, api_key_hint, curated_codex_model_presets, curated_model_presets,
-    curated_ollama_model_presets,
+    OpenRouterKeyStatusRecord, OpenRouterModelPriceRecord, ProxyHealthSummary, RedactedConfig,
+    SessionUsage, StatsSnapshot, UsageRange, api_key_hint, curated_codex_model_presets,
+    curated_model_presets, curated_ollama_model_presets,
 };
 #[cfg(not(test))]
 use companion_providers::DEFAULT_PROBE_TIMEOUT;
@@ -41,6 +42,9 @@ pub enum UiHtmlSource {
 }
 
 pub type UpdateStatusProvider = Arc<dyn Fn(&Config) -> Option<UpdateStatusSnapshot> + Send + Sync>;
+
+/// Shared in-memory OpenRouter `/api/v1/models` metadata cache updated on sidecar catalog refreshes.
+pub type OpenRouterMetadataCache = Arc<RwLock<HashMap<String, OpenRouterModelPriceRecord>>>;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -96,6 +100,7 @@ pub struct UiServerOptions {
     pub codex_auth_override: Option<Arc<CodexAuthManager>>,
     pub update_status_provider: Option<UpdateStatusProvider>,
     pub agy_projects_dir: Option<PathBuf>,
+    pub openrouter_metadata_cache: Option<OpenRouterMetadataCache>,
     #[cfg(all(test, feature = "sqlite"))]
     pub(crate) trust_loopback_codex_quota_fixture: bool,
 }
@@ -134,6 +139,10 @@ impl fmt::Debug for UiServerOptions {
                     .map(|_| "<UpdateStatusProvider>"),
             )
             .field("agy_projects_dir", &self.agy_projects_dir)
+            .field(
+                "has_openrouter_metadata_cache",
+                &self.openrouter_metadata_cache.is_some(),
+            )
             .finish()
     }
 }
@@ -152,6 +161,7 @@ impl Default for UiServerOptions {
             codex_auth_override: None,
             update_status_provider: None,
             agy_projects_dir: None,
+            openrouter_metadata_cache: None,
             #[cfg(all(test, feature = "sqlite"))]
             trust_loopback_codex_quota_fixture: false,
         }
@@ -186,6 +196,11 @@ impl UiServerOptions {
 
     pub fn with_agy_projects_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.agy_projects_dir = Some(dir.into());
+        self
+    }
+
+    pub fn with_openrouter_metadata_cache(mut self, cache: OpenRouterMetadataCache) -> Self {
+        self.openrouter_metadata_cache = Some(cache);
         self
     }
 }
@@ -628,6 +643,7 @@ pub struct OpenRouterSettingsPatch {
     pub base_url: Option<String>,
     pub enabled_models: Option<Vec<String>>,
     pub timeout_secs: Option<u64>,
+    pub zdr_only: Option<bool>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -706,6 +722,7 @@ impl From<OpenRouterSettingsPatch> for OpenRouterConfigPatch {
             base_url: patch.base_url,
             enabled_models: patch.enabled_models,
             timeout_secs: patch.timeout_secs,
+            zdr_only: patch.zdr_only,
         }
     }
 }
@@ -771,7 +788,10 @@ impl SaveSettingsArgs {
                 .as_ref()
                 .and_then(|p| p.openrouter.as_ref())
                 .is_some_and(|o| {
-                    o.base_url.is_some() || o.enabled_models.is_some() || o.timeout_secs.is_some()
+                    o.base_url.is_some()
+                        || o.enabled_models.is_some()
+                        || o.timeout_secs.is_some()
+                        || o.zdr_only.is_some()
                 })
             || self.check_for_updates.is_some();
 
@@ -850,10 +870,20 @@ pub struct TestConnectionPayload {
     pub message: String,
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OpenRouterCatalogScope {
+    #[default]
+    All,
+    Coding,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct GetOpenRouterModelsArgs {
     pub query: Option<String>,
+    pub scope: Option<OpenRouterCatalogScope>,
+    pub free_only: Option<bool>,
     pub force_refresh: Option<bool>,
 }
 
@@ -861,6 +891,10 @@ pub struct GetOpenRouterModelsArgs {
 pub struct GetOpenRouterModelsResult {
     pub models: Vec<OpenRouterModelInfo>,
     pub total_count: usize,
+    pub coding_ready_count: usize,
+    pub zdr_fetched: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub zdr_error: Option<String>,
     pub cached: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fetched_at_ms: Option<u64>,

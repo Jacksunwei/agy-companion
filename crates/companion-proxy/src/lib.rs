@@ -11,19 +11,21 @@ pub mod stats;
 #[cfg(test)]
 mod tests;
 
+use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex, RwLock};
+use std::time::{Duration, Instant};
 
 use companion_core::{
     ApiKey, AuthStore, CloudCodeUpstream, Config, CoreError, DEFAULT_CLOUDCODE_UPSTREAM_URL,
     DEFAULT_CODEX_BASE_URL, DEFAULT_CODEX_MODEL, DEFAULT_GEMINI_MODEL, DEFAULT_OLLAMA_BASE_URL,
     DEFAULT_OLLAMA_MODEL, DEFAULT_OPENROUTER_BASE_URL, DEFAULT_TIMEOUT_SECS, FileAuthStore,
-    FsError, MemoryAuthStore, OllamaCredentials, OpenRouterCredentials, UpstreamModelCatalog,
-    UsageSink, WakeDetector, default_enabled_gemini_models, is_placeholder_api_key,
+    FsError, MemoryAuthStore, OllamaCredentials, OpenRouterCredentials, OpenRouterModelPriceRecord,
+    UpstreamModelCatalog, UsageSink, WakeDetector, default_enabled_gemini_models,
+    find_curated_openrouter_model, is_placeholder_api_key,
 };
 use companion_providers::{
     CodexAuth, CodexAuthManager, CodexAuthOptions, CodexProvider, CodexQuotaPublisher,
@@ -41,8 +43,19 @@ pub use cloudcode::{
     CloudCodeClient, CloudCodeError, MAX_CLOUDCODE_CATALOG_BYTES, is_cloudcode_path,
     merge_available_models, merge_available_models_all_providers,
     merge_available_models_multi_provider, merge_available_models_with_openrouter,
-    validate_cloudcode_path,
+    merge_available_models_with_openrouter_and_metadata, validate_cloudcode_path,
 };
+
+/// SQLite-free in-memory cache of `/api/v1/models` metadata used to hydrate dynamic OpenRouter
+/// models in `fetchAvailableModels` without pulling SQLite into `companion-proxy`.
+pub type OpenRouterMetadataCache = Arc<RwLock<HashMap<String, OpenRouterModelPriceRecord>>>;
+
+/// Optional cross-process reload hook invoked inside `spawn_blocking` when a non-curated enabled
+/// OpenRouter model is absent from [`OpenRouterMetadataCache`].
+pub type OpenRouterMetadataLoader =
+    Arc<dyn Fn() -> Option<Vec<OpenRouterModelPriceRecord>> + Send + Sync>;
+
+const OPENROUTER_METADATA_RELOAD_THROTTLE: Duration = Duration::from_secs(5);
 pub use companion_core::protocol::{HealthResponse, PROTOCOL_VERSION, StatsSnapshot};
 pub use routes::{DEFAULT_MAX_JSON_TEE_BYTES, MAX_PROXY_BODY_BYTES, build_router};
 pub use session::{extract_conversation_id, sanitize_conversation_id};
@@ -99,6 +112,7 @@ pub(crate) struct ActiveProvider {
     pub(crate) openrouter_authenticated: bool,
     pub(crate) openrouter_base_url: String,
     pub(crate) openrouter_timeout_secs: u64,
+    pub(crate) openrouter_zdr_only: bool,
     pub(crate) openrouter_enabled_models: Vec<String>,
 }
 
@@ -117,6 +131,8 @@ pub struct ProxyStateOptions {
     pub codex_quota_publisher: Option<CodexQuotaPublisher>,
     pub openrouter_cost_observer: Option<Arc<dyn UsageCostObserver>>,
     pub openrouter_price_observer: Option<Arc<dyn OpenRouterCatalogPriceObserver>>,
+    pub openrouter_metadata_cache: Option<OpenRouterMetadataCache>,
+    pub openrouter_metadata_loader: Option<OpenRouterMetadataLoader>,
     pub wake_detector: Option<Arc<WakeDetector>>,
     #[cfg(debug_assertions)]
     pub health_version_override: Option<String>,
@@ -141,6 +157,14 @@ impl fmt::Debug for ProxyStateOptions {
                 "has_openrouter_price_observer",
                 &self.openrouter_price_observer.is_some(),
             )
+            .field(
+                "has_openrouter_metadata_cache",
+                &self.openrouter_metadata_cache.is_some(),
+            )
+            .field(
+                "has_openrouter_metadata_loader",
+                &self.openrouter_metadata_loader.is_some(),
+            )
             .field("has_wake_detector", &self.wake_detector.is_some());
         #[cfg(debug_assertions)]
         s.field("health_version_override", &self.health_version_override);
@@ -159,6 +183,8 @@ impl Default for ProxyStateOptions {
             codex_quota_publisher: None,
             openrouter_cost_observer: None,
             openrouter_price_observer: None,
+            openrouter_metadata_cache: None,
+            openrouter_metadata_loader: None,
             wake_detector: None,
             #[cfg(debug_assertions)]
             health_version_override: None,
@@ -171,6 +197,9 @@ struct ProxyStateInner {
     stats: Arc<ProxyStats>,
     usage_sink: Arc<dyn UsageSink>,
     upstream_catalog: Arc<UpstreamModelCatalog>,
+    openrouter_metadata_cache: OpenRouterMetadataCache,
+    openrouter_metadata_loader: Option<OpenRouterMetadataLoader>,
+    last_openrouter_metadata_reload: Mutex<Option<Instant>>,
     activity: Arc<ActivityTracker>,
     wake_detector: Arc<WakeDetector>,
     rss: rss::RssSampler,
@@ -238,11 +267,15 @@ impl ProxyState {
                     openrouter_authenticated: false,
                     openrouter_base_url: DEFAULT_OPENROUTER_BASE_URL.to_string(),
                     openrouter_timeout_secs: DEFAULT_TIMEOUT_SECS,
+                    openrouter_zdr_only: false,
                     openrouter_enabled_models: Vec::new(),
                 })),
                 stats: Arc::new(ProxyStats::new()),
                 usage_sink,
                 upstream_catalog: Arc::new(UpstreamModelCatalog::new()),
+                openrouter_metadata_cache: Arc::new(RwLock::new(HashMap::new())),
+                openrouter_metadata_loader: None,
+                last_openrouter_metadata_reload: Mutex::new(None),
                 activity: Arc::new(ActivityTracker::new()),
                 wake_detector,
                 rss: rss::RssSampler::new(),
@@ -350,6 +383,11 @@ impl ProxyState {
                 upstream_catalog: options
                     .upstream_catalog
                     .unwrap_or_else(|| Arc::new(UpstreamModelCatalog::new())),
+                openrouter_metadata_cache: options
+                    .openrouter_metadata_cache
+                    .unwrap_or_else(|| Arc::new(RwLock::new(HashMap::new()))),
+                openrouter_metadata_loader: options.openrouter_metadata_loader,
+                last_openrouter_metadata_reload: Mutex::new(None),
                 activity: Arc::new(ActivityTracker::new()),
                 wake_detector,
                 rss: rss::RssSampler::new(),
@@ -370,6 +408,85 @@ impl ProxyState {
 
     pub fn upstream_catalog(&self) -> &Arc<UpstreamModelCatalog> {
         &self.inner.upstream_catalog
+    }
+
+    pub fn openrouter_metadata_cache(&self) -> &OpenRouterMetadataCache {
+        &self.inner.openrouter_metadata_cache
+    }
+
+    /// Snapshots cached OpenRouter `/api/v1/models` metadata for `openrouter_models`.
+    ///
+    /// If any non-curated enabled model is absent from memory and a cross-process loader is
+    /// configured (and outside the throttle window), reloads via `spawn_blocking` and merges
+    /// the returned records into memory before snapshotting.
+    pub(crate) async fn snapshot_openrouter_metadata(
+        &self,
+        openrouter_models: &[String],
+    ) -> HashMap<String, OpenRouterModelPriceRecord> {
+        if openrouter_models.is_empty() {
+            return HashMap::new();
+        }
+        let missing_dynamic = {
+            let guard = self
+                .inner
+                .openrouter_metadata_cache
+                .read()
+                .unwrap_or_else(|e| e.into_inner());
+            openrouter_models.iter().any(|id| {
+                let trimmed = id.trim();
+                !trimmed.is_empty()
+                    && find_curated_openrouter_model(trimmed).is_none()
+                    && !guard.contains_key(trimmed)
+            })
+        };
+
+        if missing_dynamic
+            && let Some(loader) = self
+                .inner
+                .openrouter_metadata_loader
+                .as_ref()
+                .map(Arc::clone)
+        {
+            let should_reload = {
+                let mut last = self
+                    .inner
+                    .last_openrouter_metadata_reload
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let due = last.is_none_or(|ts| ts.elapsed() >= OPENROUTER_METADATA_RELOAD_THROTTLE);
+                if due {
+                    *last = Some(Instant::now());
+                }
+                due
+            };
+            if should_reload
+                && let Ok(Some(records)) = tokio::task::spawn_blocking(move || loader()).await
+                && !records.is_empty()
+            {
+                let mut guard = self
+                    .inner
+                    .openrouter_metadata_cache
+                    .write()
+                    .unwrap_or_else(|e| e.into_inner());
+                for rec in records {
+                    guard.insert(rec.model_id.clone(), rec);
+                }
+            }
+        }
+
+        let guard = self
+            .inner
+            .openrouter_metadata_cache
+            .read()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut snapshot = HashMap::with_capacity(openrouter_models.len());
+        for raw_id in openrouter_models {
+            let trimmed = raw_id.trim();
+            if let Some(rec) = guard.get(trimmed) {
+                snapshot.insert(trimmed.to_string(), rec.clone());
+            }
+        }
+        snapshot
     }
 
     pub fn in_flight_requests(&self) -> usize {
@@ -501,6 +618,7 @@ pub(crate) fn build_active_provider(
                     && prev.openrouter_authenticated
                     && prev.openrouter_base_url == config.providers.openrouter.base_url
                     && prev.openrouter_timeout_secs == config.providers.openrouter.timeout_secs
+                    && prev.openrouter_zdr_only == config.providers.openrouter.zdr_only
                     && let Some(ref existing) = prev.openrouter_client =>
             {
                 let client = Arc::clone(existing);
@@ -566,6 +684,7 @@ pub(crate) fn build_active_provider(
         openrouter_authenticated,
         openrouter_base_url: config.providers.openrouter.base_url.clone(),
         openrouter_timeout_secs: config.providers.openrouter.timeout_secs,
+        openrouter_zdr_only: config.providers.openrouter.zdr_only,
         openrouter_enabled_models: config.providers.openrouter.enabled_models.clone(),
     })
 }

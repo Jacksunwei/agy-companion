@@ -17,6 +17,7 @@ import {
   estimateTokensCost,
   formatModelLabel,
   formatProviderBadge,
+  getLiveOpenRouterPriceRevision,
   getModelContextWindow,
   getModelListPrice,
   isBuiltinProvider,
@@ -26,6 +27,7 @@ import {
   DEFAULT_CODEX_MODEL_PRESETS,
   DEFAULT_MODEL_PRESETS,
   DEFAULT_OLLAMA_MODEL_PRESETS,
+  DEFAULT_OPENROUTER_MODEL_PRESETS,
   type AppState,
   type ModelPreset,
   type ModelSessionStats,
@@ -224,6 +226,7 @@ export function computeMonitorSignature(state: AppState, scoped = true): string 
     // `generated_at_utc` changes on every read and would drop focus/observers every poll.
     sessionSignature(snap?.session_usage ?? null),
     scoped,
+    getLiveOpenRouterPriceRevision(),
   ]);
 }
 
@@ -259,6 +262,7 @@ function modelPresets(snap: AppState["snapshot"]): ModelPreset[] {
     ...(snap && snap.supported_ollama_models.length > 0
       ? snap.supported_ollama_models
       : DEFAULT_OLLAMA_MODEL_PRESETS),
+    ...DEFAULT_OPENROUTER_MODEL_PRESETS,
   ];
 }
 

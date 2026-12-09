@@ -46,6 +46,7 @@ fn isolated_ui_server_options(tmp: &TempDir) -> UiServerOptions {
         codex_auth_override: None,
         update_status_provider: None,
         agy_projects_dir: None,
+        openrouter_metadata_cache: None,
         #[cfg(feature = "sqlite")]
         trust_loopback_codex_quota_fixture: false,
     }
@@ -4090,6 +4091,7 @@ async fn openrouter_save_settings_dark_when_unconfigured_validates_keys_and_paus
                         base_url: None,
                         enabled_models: Some(Vec::new()),
                         timeout_secs: Some(300),
+                        zdr_only: None,
                     }),
                     ..Default::default()
                 }),
@@ -4293,6 +4295,7 @@ async fn openrouter_test_connection_and_get_models_and_key_lifecycle() {
         .get_openrouter_models(GetOpenRouterModelsArgs {
             query: Some("SONNET".to_string()),
             force_refresh: Some(false),
+            ..Default::default()
         })
         .await
         .expect("models cached filter");
@@ -4340,6 +4343,7 @@ async fn openrouter_test_connection_and_get_models_and_key_lifecycle() {
         .get_openrouter_models(GetOpenRouterModelsArgs {
             query: None,
             force_refresh: Some(true),
+            ..Default::default()
         })
         .await
         .expect("force refresh models");
@@ -4544,4 +4548,260 @@ async fn openrouter_key_persisted_rate_limit_blocks_force_refresh_after_restart_
     );
 
     mock_handle.abort();
+}
+
+#[tokio::test]
+async fn openrouter_zdr_only_patch_and_redacted_config_serde_parity() {
+    use crate::types::OpenRouterSettingsPatch;
+    use companion_core::RedactedOpenRouterConfig;
+
+    let tmp = TempDir::new().expect("tmp");
+    let cfg_path = tmp.path().join("config.json");
+    config_with_port(free_closed_port().await)
+        .save_secure(&cfg_path)
+        .expect("save initial");
+
+    let server = isolated_ui_server(&tmp, cfg_path.clone());
+
+    // 1. Toggling ONLY zdr_only=true must mark has_config_changes=true, persist, and serialize
+    //    `zdr_only: true` while omitting `api_key_hint` when unconfigured.
+    let saved_on = server
+        .save_settings_snapshot(
+            SaveSettingsArgs {
+                providers: Some(ProvidersSettingsPatch {
+                    openrouter: Some(OpenRouterSettingsPatch {
+                        zdr_only: Some(true),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .expect("save zdr_only=true");
+
+    assert!(saved_on.config.providers.openrouter.zdr_only);
+    assert!(!saved_on.config.providers.openrouter.api_key_configured);
+    assert_eq!(saved_on.config.providers.openrouter.api_key_hint, None);
+
+    let snap_val = serde_json::to_value(&saved_on).expect("serialize snapshot");
+    let or_obj = snap_val["config"]["providers"]["openrouter"]
+        .as_object()
+        .expect("non-default zdr_only=true must serialize providers.openrouter");
+    assert_eq!(or_obj.get("zdr_only"), Some(&json!(true)));
+    assert_eq!(or_obj.get("api_key_configured"), Some(&json!(false)));
+    assert!(
+        !or_obj.contains_key("api_key_hint"),
+        "api_key_hint must be omitted when unconfigured (serde parity with TS parser)"
+    );
+
+    let roundtrip: RedactedOpenRouterConfig = serde_json::from_value(Value::Object(or_obj.clone()))
+        .expect("roundtrip redacted openrouter");
+    assert_eq!(roundtrip, saved_on.config.providers.openrouter);
+
+    // 2. Toggling zdr_only=false returns openrouter to default (omitted from providers JSON).
+    let saved_off = server
+        .save_settings_snapshot(
+            SaveSettingsArgs {
+                providers: Some(ProvidersSettingsPatch {
+                    openrouter: Some(OpenRouterSettingsPatch {
+                        zdr_only: Some(false),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .expect("save zdr_only=false");
+    assert!(!saved_off.config.providers.openrouter.zdr_only);
+    let off_val = serde_json::to_value(&saved_off).expect("serialize off snapshot");
+    assert!(
+        off_val["config"]["providers"]
+            .as_object()
+            .unwrap()
+            .get("openrouter")
+            .is_none(),
+        "default unconfigured openrouter with zdr_only=false must remain omitted"
+    );
+}
+
+#[tokio::test]
+async fn openrouter_models_scope_free_only_zdr_propagation_and_memory_cache_sync() {
+    use std::collections::HashMap;
+    use std::sync::RwLock;
+
+    use crate::types::{GetOpenRouterModelsArgs, OpenRouterCatalogScope};
+    use axum::response::IntoResponse;
+
+    let tmp = TempDir::new().expect("tmp");
+    let cfg_path = tmp.path().join("config.json");
+    let usage_dir = tmp.path().join("usage");
+
+    let router = Router::new()
+        .route(
+            "/api/v1/models",
+            get(|| async {
+                (
+                    StatusCode::OK,
+                    r#"{"data":[
+                        {"id":"anthropic/claude-opus-5.5","name":"Anthropic: Claude Opus 5.5","context_length":1000000,"top_provider":{"max_completion_tokens":128000},"pricing":{"prompt":"0.000005","completion":"0.000025"},"supported_parameters":["tools","reasoning","structured_outputs"],"architecture":{"input_modalities":["text","image"],"output_modalities":["text"]}},
+                        {"id":"anthropic/claude-sonnet-5.5","name":"Anthropic: Claude Sonnet 5.5","context_length":1000000,"top_provider":{"max_completion_tokens":128000},"pricing":{"prompt":"0.000003","completion":"0.000015"},"supported_parameters":["tools","reasoning"],"architecture":{"input_modalities":["text","image"],"output_modalities":["text"]}},
+                        {"id":"qwen/qwen4-coder:free","name":"Qwen: Qwen4 Coder (free)","context_length":131072,"top_provider":{"max_completion_tokens":32768},"pricing":{"prompt":"0","completion":"0"},"supported_parameters":["tools"],"architecture":{"input_modalities":["text"],"output_modalities":["text"]}},
+                        {"id":"openrouter/auto","name":"Auto Router","context_length":200000,"pricing":{"prompt":"-1","completion":"-1"},"supported_parameters":[],"architecture":{"input_modalities":["text"],"output_modalities":["text"]}},
+                        {"id":"black-forest-labs/flux-2-pro","name":"FLUX.2 Pro","context_length":4096,"pricing":{"prompt":"0","completion":"0"},"supported_parameters":[],"architecture":{"input_modalities":["text"],"output_modalities":["image"]}}
+                    ]}"#,
+                )
+                    .into_response()
+            }),
+        )
+        .route(
+            "/api/v1/endpoints/zdr",
+            get(|| async {
+                (
+                    StatusCode::OK,
+                    r#"{"data":[
+                        {"model_id":"anthropic/claude-opus-5.5","status":0,"safety_retention":false},
+                        {"model_id":"anthropic/claude-sonnet-5.5","status":0,"safety_retention":true},
+                        {"model_id":"qwen/qwen4-coder:free","status":-2,"safety_retention":false}
+                    ]}"#,
+                )
+                    .into_response()
+            }),
+        );
+
+    let (mock_port, mock_handle) = spawn_mock_http(router).await;
+    tokio::task::yield_now().await;
+
+    let mut cfg = config_with_port(free_closed_port().await);
+    cfg.usage_dir = Some(usage_dir.clone());
+    cfg.providers.openrouter.base_url = format!("http://127.0.0.1:{mock_port}/api/v1");
+    cfg.save_secure(&cfg_path).expect("save config");
+
+    let shared_cache = Arc::new(RwLock::new(HashMap::new()));
+    let server = isolated_ui_server_with(&tmp, cfg_path, |opts| {
+        opts.openrouter_metadata_cache = Some(Arc::clone(&shared_cache));
+    });
+
+    // 1. Omitted scope defaults to All, propagates zdr_fetched/zdr_error/coding_ready_count,
+    //    updates shared in-memory metadata cache, and preserves S6 dormant DB when unconfigured.
+    let all_res = server
+        .get_openrouter_models(GetOpenRouterModelsArgs::default())
+        .await
+        .expect("all scope fetch");
+    assert_eq!(all_res.total_count, 5);
+    assert_eq!(all_res.coding_ready_count, 3);
+    assert_eq!(all_res.models.len(), 5);
+    assert!(all_res.zdr_fetched);
+    assert_eq!(all_res.zdr_error, None);
+    assert!(
+        !usage_dir.exists(),
+        "unconfigured get_openrouter_models must never create usage_dir or openrouter-quota.db"
+    );
+    {
+        let cache_guard = shared_cache.read().unwrap();
+        assert_eq!(
+            cache_guard.len(),
+            5,
+            "in-memory metadata cache must be populated on fresh fetch even when unconfigured"
+        );
+        assert!(cache_guard["anthropic/claude-opus-5.5"].supports_vision);
+    }
+
+    let opus = all_res
+        .models
+        .iter()
+        .find(|m| m.id == "anthropic/claude-opus-5.5")
+        .unwrap();
+    assert!(opus.coding_ready && opus.zdr_supported && opus.zdr_strict);
+    let sonnet = all_res
+        .models
+        .iter()
+        .find(|m| m.id == "anthropic/claude-sonnet-5.5")
+        .unwrap();
+    assert!(sonnet.coding_ready && sonnet.zdr_supported && !sonnet.zdr_strict);
+    let qwen_free = all_res
+        .models
+        .iter()
+        .find(|m| m.id == "qwen/qwen4-coder:free")
+        .unwrap();
+    assert!(qwen_free.coding_ready && !qwen_free.zdr_supported);
+
+    // 2. scope = Coding filters to coding_ready models while preserving total_count & coding_ready_count.
+    let coding_res = server
+        .get_openrouter_models(GetOpenRouterModelsArgs {
+            scope: Some(OpenRouterCatalogScope::Coding),
+            ..Default::default()
+        })
+        .await
+        .expect("coding scope cached");
+    assert!(coding_res.cached);
+    assert_eq!(coding_res.total_count, 5);
+    assert_eq!(coding_res.coding_ready_count, 3);
+    assert_eq!(coding_res.models.len(), 3);
+    assert!(coding_res.models.iter().all(|m| m.coding_ready));
+
+    // 3. scope = Coding + free_only = true returns only free coding-ready models.
+    let free_coding = server
+        .get_openrouter_models(GetOpenRouterModelsArgs {
+            scope: Some(OpenRouterCatalogScope::Coding),
+            free_only: Some(true),
+            ..Default::default()
+        })
+        .await
+        .expect("free coding scope cached");
+    assert_eq!(free_coding.models.len(), 1);
+    assert_eq!(free_coding.models[0].id, "qwen/qwen4-coder:free");
+
+    mock_handle.abort();
+}
+
+#[test]
+fn openrouter_golden_fixtures_round_trip() {
+    use crate::types::{GetOpenRouterKeyResult, GetOpenRouterModelsResult};
+
+    const MODELS_FIXTURE: &str =
+        include_str!("../../../ui/tests/fixtures/openrouter_models_catalog.json");
+    const KEY_FIXTURE: &str = include_str!("../../../ui/tests/fixtures/openrouter_key_status.json");
+
+    let expected_models: Value =
+        serde_json::from_str(MODELS_FIXTURE).expect("parse models fixture JSON");
+    let parsed_models: GetOpenRouterModelsResult =
+        serde_json::from_value(expected_models.clone()).expect("deserialize models fixture");
+    assert_eq!(
+        serde_json::to_value(&parsed_models).expect("re-serialize models fixture"),
+        expected_models,
+        "openrouter_models_catalog.json must round-trip identically through GetOpenRouterModelsResult"
+    );
+    assert_eq!(
+        parsed_models.curated_models,
+        companion_core::curated_openrouter_model_presets(),
+        "fixture curated_models must match curated_openrouter_model_presets()"
+    );
+    assert_eq!(parsed_models.total_count, parsed_models.models.len());
+    assert_eq!(
+        parsed_models.coding_ready_count,
+        parsed_models
+            .models
+            .iter()
+            .filter(|m| m.coding_ready)
+            .count()
+    );
+    assert!(parsed_models.zdr_fetched);
+
+    let expected_key: Value = serde_json::from_str(KEY_FIXTURE).expect("parse key fixture JSON");
+    let parsed_key: GetOpenRouterKeyResult =
+        serde_json::from_value(expected_key.clone()).expect("deserialize key fixture");
+    assert_eq!(
+        serde_json::to_value(&parsed_key).expect("re-serialize key fixture"),
+        expected_key,
+        "openrouter_key_status.json must round-trip identically through GetOpenRouterKeyResult"
+    );
+    assert!(parsed_key.configured);
+    assert!(!parsed_key.stale);
+    assert!(parsed_key.key_status.is_some());
 }

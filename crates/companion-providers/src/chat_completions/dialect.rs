@@ -126,4 +126,10 @@ pub trait ChatCompletionDialect: Send + Sync {
     fn usage_cost_observer(&self) -> Option<Arc<dyn UsageCostObserver>> {
         None
     }
+
+    /// Optional actionable hint appended to sanitized HTTP `404` / `model_not_found` error
+    /// messages (e.g., when Zero Data Retention enforcement is active).
+    fn not_found_error_hint(&self) -> Option<&'static str> {
+        None
+    }
 }

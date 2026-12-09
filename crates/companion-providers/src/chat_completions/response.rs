@@ -180,6 +180,22 @@ pub fn sanitize_chat_completion_error_json(
     status: u16,
     upstream_body: &[u8],
 ) -> (u16, Value) {
+    sanitize_chat_completion_error_json_with_hint(
+        provider_display_name,
+        status,
+        upstream_body,
+        None,
+    )
+}
+
+/// Same as [`sanitize_chat_completion_error_json`], appending an optional actionable parenthetical
+/// hint when the sanitized response maps to HTTP `404` (`NOT_FOUND`).
+pub fn sanitize_chat_completion_error_json_with_hint(
+    provider_display_name: &str,
+    status: u16,
+    upstream_body: &[u8],
+    not_found_hint: Option<&str>,
+) -> (u16, Value) {
     let parsed = serde_json::from_slice::<Value>(upstream_body).ok();
     let err_obj = parsed
         .as_ref()
@@ -213,7 +229,7 @@ pub fn sanitize_chat_completion_error_json(
         status
     };
 
-    let (mapped_status, grpc_status, message) = match (effective_status, code_str) {
+    let (mapped_status, grpc_status, base_message) = match (effective_status, code_str) {
         (402, _) | (_, "insufficient_credits" | "payment_required") => (
             402,
             "RESOURCE_EXHAUSTED",
@@ -293,6 +309,14 @@ pub fn sanitize_chat_completion_error_json(
         ),
     };
 
+    let message = if mapped_status == 404
+        && let Some(hint) = not_found_hint.map(str::trim).filter(|s| !s.is_empty())
+    {
+        format!("{base_message} ({hint})")
+    } else {
+        base_message
+    };
+
     (
         mapped_status,
         json!({
@@ -325,10 +349,11 @@ pub fn translate_chat_completion_unary_response<D: ChatCompletionDialect>(
     })?;
 
     if root.get("error").is_some_and(|v| !v.is_null()) {
-        return Ok(sanitize_chat_completion_error_json(
+        return Ok(sanitize_chat_completion_error_json_with_hint(
             provider_display,
             200,
             body,
+            dialect.not_found_error_hint(),
         ));
     }
 

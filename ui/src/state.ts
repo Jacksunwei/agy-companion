@@ -114,7 +114,8 @@ export function hasConfiguredByomProvider(snapshot: SettingsSnapshot): boolean {
   return (
     snapshot.config.providers.gemini.api_key_configured ||
     snapshot.config.providers.codex.authenticated ||
-    snapshot.config.providers.ollama.api_key_configured
+    snapshot.config.providers.ollama.api_key_configured ||
+    snapshot.config.providers.openrouter.api_key_configured
   );
 }
 

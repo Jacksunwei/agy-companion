@@ -10,6 +10,8 @@ export type AllowedSidecarTool =
   | "get_usage"
   | "save_settings"
   | "test_connection"
+  | "get_openrouter_models"
+  | "get_openrouter_key"
   | "set_launcher_integration"
   | "start_codex_login"
   | "cancel_codex_login"
@@ -26,6 +28,8 @@ const ALLOWED_SIDECAR_TOOLS: ReadonlySet<string> = new Set<AllowedSidecarTool>([
   "get_usage",
   "save_settings",
   "test_connection",
+  "get_openrouter_models",
+  "get_openrouter_key",
   "set_launcher_integration",
   "start_codex_login",
   "cancel_codex_login",

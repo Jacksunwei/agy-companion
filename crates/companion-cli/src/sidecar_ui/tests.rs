@@ -3135,23 +3135,41 @@ async fn sidecar_ui_openrouter_routes_enforce_s2_guards_and_serve_catalog_and_ke
         Some(true)
     );
 
-    // 8. POST /_api/get_openrouter_models -> 200 with live filtered catalog.
+    // 8. POST /_api/get_openrouter_models -> 200 with live filtered catalog + Policy 3 fields.
     let models_resp = client
         .post(format!("http://{addr}/_api/get_openrouter_models"))
         .header(SIDECAR_TOKEN_HEADER, token)
         .header(header::CONTENT_TYPE, "application/json")
-        .body(r#"{"query":"claude","force_refresh":true}"#)
+        .body(r#"{"query":"claude","scope":"coding","force_refresh":true}"#)
         .send()
         .await
         .expect("get_openrouter_models");
     assert_eq!(models_resp.status(), StatusCode::OK);
     let models_json: serde_json::Value = models_resp.json().await.expect("models json");
     assert_eq!(models_json["total_count"].as_u64(), Some(2));
+    assert!(models_json["coding_ready_count"].as_u64().is_some());
+    assert!(models_json["zdr_fetched"].as_bool().is_some());
     let filtered = models_json["models"].as_array().expect("models array");
     assert_eq!(filtered.len(), 1);
     assert_eq!(
         filtered[0]["id"].as_str(),
         Some("anthropic/claude-sonnet-4.6")
+    );
+
+    // 8b. Toggling zdr_only via POST /_api/save_settings persists and echoes zdr_only: true.
+    let zdr_resp = client
+        .post(format!("http://{addr}/_api/save_settings"))
+        .header(SIDECAR_TOKEN_HEADER, token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(r#"{"providers":{"openrouter":{"zdr_only":true}}}"#)
+        .send()
+        .await
+        .expect("save zdr_only");
+    assert_eq!(zdr_resp.status(), StatusCode::OK);
+    let zdr_json: serde_json::Value = zdr_resp.json().await.expect("zdr json");
+    assert_eq!(
+        zdr_json["config"]["providers"]["openrouter"]["zdr_only"].as_bool(),
+        Some(true)
     );
 
     // 9. POST /_api/get_openrouter_key -> 200 with live spend/limit snapshot.

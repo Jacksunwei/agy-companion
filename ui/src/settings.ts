@@ -8,6 +8,10 @@ import {
   type TooltipController,
 } from "./dom.ts";
 import {
+  createOpenRouterSettingsCard,
+  type OpenRouterSettingsActions,
+} from "./openrouter_settings.ts";
+import {
   CURATED_CODEX_MODEL_CATALOG,
   CURATED_OLLAMA_MODEL_CATALOG,
   DEFAULT_ENABLED_CODEX_MODELS,
@@ -19,7 +23,7 @@ import {
   type CuratedModelInfo,
 } from "./types.ts";
 
-export interface SettingsViewActions {
+export interface SettingsViewActions extends OpenRouterSettingsActions {
   onOpenExternalUrl: (url: string, displayUrl: string) => void;
   onDraftChange: (draft: string) => void;
   onOpenGeminiKeyEdit: () => void;
@@ -72,6 +76,10 @@ export interface SettingsViewController {
   clearCodexManualInputDom: () => void;
   clearOllamaKeyInputDom: () => void;
   focusOllamaKeyInput: () => void;
+  clearOpenRouterKeyInputDom: () => void;
+  focusOpenRouterKeyInput: () => void;
+  closeOpenRouterTray: () => void;
+  destroy: () => void;
 }
 
 export function formatCodexStatusBadge(
@@ -649,6 +657,11 @@ export function createSettingsView(
   const ollamaLimitsView = createOllamaLimitsView();
   ollamaCard.append(ollamaModSec, ollamaLimitsView.root);
   providerStack.append(ollamaCard);
+
+  // Provider 4: OpenRouter
+  const openRouterCard = createOpenRouterSettingsCard(actions);
+  providerStack.append(openRouterCard.root);
+
   root.append(providerStack);
 
   // Section B: Collapsed Advanced Disclosure (Antigravity plan + Auto-check updates + Unix-only Local proxy)
@@ -815,7 +828,10 @@ export function createSettingsView(
       state.reopenBusy ||
       state.codexBusy ||
       state.ollamaSaving ||
-      state.ollamaClearing;
+      state.ollamaClearing ||
+      state.openrouterSaving === true ||
+      state.openrouterClearing === true ||
+      state.openrouterZdrSaving === true;
     const hasDraft = state.apiKeyDraft.trim().length > 0;
 
     // Status pill & symmetric header actions
@@ -1141,6 +1157,8 @@ export function createSettingsView(
       snap?.ollama_balance,
     );
 
+    openRouterCard.update(state, writeBusy);
+
     // Advanced disclosure
     if (advDetails.open !== state.advOpen) {
       advDetails.open = state.advOpen;
@@ -1273,6 +1291,22 @@ export function createSettingsView(
     ollamaKeyInput.focus();
   };
 
+  const clearOpenRouterKeyInputDom = () => {
+    openRouterCard.clearKeyInputDom();
+  };
+
+  const focusOpenRouterKeyInput = () => {
+    openRouterCard.focusKeyInput();
+  };
+
+  const closeOpenRouterTray = () => {
+    openRouterCard.closeTray();
+  };
+
+  const destroy = () => {
+    openRouterCard.destroy();
+  };
+
   return {
     root,
     update,
@@ -1281,5 +1315,9 @@ export function createSettingsView(
     clearCodexManualInputDom,
     clearOllamaKeyInputDom,
     focusOllamaKeyInput,
+    clearOpenRouterKeyInputDom,
+    focusOpenRouterKeyInput,
+    closeOpenRouterTray,
+    destroy,
   };
 }

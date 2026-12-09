@@ -1964,3 +1964,169 @@ async fn hot_reloads_openrouter_auth_key_rotation_revocation_and_base_url() {
     upstream1_handle.abort();
     upstream2_handle.abort();
 }
+
+#[tokio::test]
+async fn hot_reload_rebuilds_openrouter_provider_when_zdr_only_toggles() {
+    use companion_core::{OpenRouterCredentials, SecretString};
+    use companion_providers::ForwardRequest;
+
+    let captured_bodies: Arc<Mutex<Vec<serde_json::Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured_srv = Arc::clone(&captured_bodies);
+    let app = Router::new().route(
+        "/chat/completions",
+        post(move |body: bytes::Bytes| {
+            let captured_srv = Arc::clone(&captured_srv);
+            async move {
+                let parsed: serde_json::Value =
+                    serde_json::from_slice(&body).expect("valid chat completions request JSON");
+                captured_srv.lock().unwrap().push(parsed);
+                let resp_body = serde_json::json!({
+                    "id": "gen-zdr-reload",
+                    "model": "anthropic/claude-sonnet-5.5",
+                    "choices": [{
+                        "index": 0,
+                        "message": { "role": "assistant", "content": "ok" },
+                        "finish_reason": "stop"
+                    }],
+                    "usage": {
+                        "prompt_tokens": 10,
+                        "completion_tokens": 5,
+                        "total_tokens": 15
+                    }
+                })
+                .to_string();
+                Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(resp_body))
+                    .unwrap()
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+
+    let tmp = TempDir::new().unwrap();
+    let cfg_path = tmp.path().join("config.json");
+    let auth_store = Arc::new(FileAuthStore::for_config_path(&cfg_path).unwrap());
+    auth_store
+        .save_openrouter(&OpenRouterCredentials::new(SecretString::new(
+            "sk-or-v1-zdr-reload-key",
+        )))
+        .unwrap();
+
+    let mut cfg = Config::default();
+    cfg.providers.openrouter.base_url = format!("http://{addr}");
+    cfg.providers.openrouter.zdr_only = false;
+    cfg.save_secure(&cfg_path).unwrap();
+
+    let state = ProxyState::from_config_with_options(
+        cfg.clone(),
+        Arc::new(NoopUsageSink),
+        ProxyStateOptions {
+            config_path: Some(cfg_path.clone()),
+            auth_store: Some(auth_store),
+            env_fallback: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    // 1. Starts with zdr_only == false and omits `"provider"` from outbound payload.
+    let active_off = state.active_provider().await;
+    let client_off = active_off
+        .openrouter_client
+        .as_ref()
+        .expect("initial openrouter client")
+        .clone();
+    assert!(!active_off.openrouter_zdr_only);
+    assert!(!client_off.zdr_only());
+
+    active_off
+        .openrouter_provider
+        .as_ref()
+        .unwrap()
+        .forward_gemini(ForwardRequest {
+            path_and_query: "/v1beta/models/or--anthropic~sclaude-sonnet-5.5:generateContent"
+                .to_string(),
+            body: bytes::Bytes::from_static(
+                br#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#,
+            ),
+            content_type: Some("application/json".to_string()),
+            api_key_override: None,
+            conversation_id: None,
+        })
+        .await
+        .expect("forward with zdr_only=false");
+    assert!(
+        captured_bodies
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .get("provider")
+            .is_none(),
+        "zdr_only=false must not inject provider.zdr"
+    );
+
+    // 2. Toggling ONLY zdr_only -> true in config.json MUST rebuild OpenRouterProvider (never reuse stale client).
+    cfg.providers.openrouter.zdr_only = true;
+    cfg.save_secure(&cfg_path).unwrap();
+    let active_on = state.active_provider().await;
+    let client_on = active_on
+        .openrouter_client
+        .as_ref()
+        .expect("reloaded openrouter client")
+        .clone();
+    assert!(active_on.openrouter_zdr_only);
+    assert!(client_on.zdr_only());
+    assert!(
+        !Arc::ptr_eq(&client_off, &client_on),
+        "toggling zdr_only must rebuild OpenRouterProvider rather than reusing stale client"
+    );
+
+    active_on
+        .openrouter_provider
+        .as_ref()
+        .unwrap()
+        .forward_gemini(ForwardRequest {
+            path_and_query: "/v1beta/models/or--anthropic~sclaude-sonnet-5.5:generateContent"
+                .to_string(),
+            body: bytes::Bytes::from_static(
+                br#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#,
+            ),
+            content_type: Some("application/json".to_string()),
+            api_key_override: None,
+            conversation_id: None,
+        })
+        .await
+        .expect("forward with zdr_only=true");
+    assert_eq!(
+        captured_bodies
+            .lock()
+            .unwrap()
+            .last()
+            .unwrap()
+            .get("provider"),
+        Some(&serde_json::json!({ "zdr": true, "data_collection": "deny" })),
+        "zdr_only=true must inject provider.zdr and data_collection=deny"
+    );
+
+    // 3. Toggling zdr_only -> false rebuilds again and stops injecting `"provider"`.
+    cfg.providers.openrouter.zdr_only = false;
+    cfg.save_secure(&cfg_path).unwrap();
+    let active_off_again = state.active_provider().await;
+    let client_off_again = active_off_again
+        .openrouter_client
+        .as_ref()
+        .expect("reloaded openrouter client off")
+        .clone();
+    assert!(!active_off_again.openrouter_zdr_only);
+    assert!(!client_off_again.zdr_only());
+    assert!(!Arc::ptr_eq(&client_on, &client_off_again));
+
+    handle.abort();
+}

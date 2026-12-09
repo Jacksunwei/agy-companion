@@ -110,33 +110,65 @@ const OLLAMA_OFF_ON_LEVELS: &[ThinkingVariant] = &[OFF_VARIANT, ON_VARIANT];
 const OPENROUTER_MED_HIGH_LEVELS: &[ThinkingVariant] = &[MEDIUM_VARIANT, HIGH_VARIANT];
 
 // Canonical collision-free preferred offsets inside M700..=M759 for curated OpenRouter models.
-// Offsets are relative to OPENROUTER_ENUM_START (700) so persisted bindings never shift.
+// Offsets are relative to OPENROUTER_ENUM_START (700) so persisted bindings never shift:
+// - 0..=18  (M700..=M718): reserved legacy curated OpenRouter slots (kept untouched).
+// - 19..=40 (M719..=M740): current 8 curated OpenRouter models (22 effort-variant slots).
 const OPENROUTER_CURATED_SLOT_TABLE: &[(&str, u32)] = &[
-    // anthropic/claude-opus-4.6 (M700..=M703)
+    // Legacy anthropic/claude-opus-4.6 (M700..=M703, reserved)
     ("anthropic/claude-opus-4.6-low", 0),
     ("anthropic/claude-opus-4.6-medium", 1),
     ("anthropic/claude-opus-4.6-high", 2),
     ("anthropic/claude-opus-4.6-xhigh", 3),
-    // anthropic/claude-sonnet-4.6 (M704..=M706)
+    // Legacy anthropic/claude-sonnet-4.6 (M704..=M706, reserved)
     ("anthropic/claude-sonnet-4.6-low", 4),
     ("anthropic/claude-sonnet-4.6-medium", 5),
     ("anthropic/claude-sonnet-4.6-high", 6),
-    // openai/gpt-5.4 (M707..=M710)
+    // Legacy openai/gpt-5.4 (M707..=M710, reserved)
     ("openai/gpt-5.4-low", 7),
     ("openai/gpt-5.4-medium", 8),
     ("openai/gpt-5.4-high", 9),
     ("openai/gpt-5.4-xhigh", 10),
-    // google/gemini-3.1-pro-preview (M711..=M713)
+    // Legacy google/gemini-3.1-pro-preview (M711..=M713, reserved)
     ("google/gemini-3.1-pro-preview-low", 11),
     ("google/gemini-3.1-pro-preview-medium", 12),
     ("google/gemini-3.1-pro-preview-high", 13),
-    // deepseek/deepseek-r1 (M714..=M715)
+    // Legacy deepseek/deepseek-r1 (M714..=M715, reserved)
     ("deepseek/deepseek-r1-medium", 14),
     ("deepseek/deepseek-r1-high", 15),
-    // Single-variant curated OpenRouter models (M716..=M718)
+    // Legacy single-variant curated OpenRouter models (M716..=M718, reserved)
     ("deepseek/deepseek-v3.2", 16),
     ("qwen/qwen3-coder", 17),
     ("meta-llama/llama-4-maverick", 18),
+    // anthropic/claude-opus-5.5 (M719..=M722)
+    ("anthropic/claude-opus-5.5-low", 19),
+    ("anthropic/claude-opus-5.5-medium", 20),
+    ("anthropic/claude-opus-5.5-high", 21),
+    ("anthropic/claude-opus-5.5-xhigh", 22),
+    // anthropic/claude-sonnet-5.5 (M723..=M725)
+    ("anthropic/claude-sonnet-5.5-low", 23),
+    ("anthropic/claude-sonnet-5.5-medium", 24),
+    ("anthropic/claude-sonnet-5.5-high", 25),
+    // openai/gpt-6.2-astra (M726..=M729)
+    ("openai/gpt-6.2-astra-low", 26),
+    ("openai/gpt-6.2-astra-medium", 27),
+    ("openai/gpt-6.2-astra-high", 28),
+    ("openai/gpt-6.2-astra-xhigh", 29),
+    // google/gemini-4-neon (M730..=M732)
+    ("google/gemini-4-neon-low", 30),
+    ("google/gemini-4-neon-medium", 31),
+    ("google/gemini-4-neon-high", 32),
+    // moonshotai/kimi-k3.1-pro (M733..=M734)
+    ("moonshotai/kimi-k3.1-pro-medium", 33),
+    ("moonshotai/kimi-k3.1-pro-high", 34),
+    // deepseek/deepseek-v4.1-flash (M735..=M736)
+    ("deepseek/deepseek-v4.1-flash-medium", 35),
+    ("deepseek/deepseek-v4.1-flash-high", 36),
+    // z-ai/glm-5.4 (M737..=M738)
+    ("z-ai/glm-5.4-medium", 37),
+    ("z-ai/glm-5.4-high", 38),
+    // qwen/qwen4-max (M739..=M740)
+    ("qwen/qwen4-max-medium", 39),
+    ("qwen/qwen4-max-high", 40),
 ];
 
 // Canonical collision-free preferred offsets for all 62 curated slots:

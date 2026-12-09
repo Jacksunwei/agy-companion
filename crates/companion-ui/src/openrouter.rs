@@ -6,14 +6,13 @@ use std::time::{Duration, Instant};
 #[cfg(feature = "sqlite")]
 use companion_core::openrouter_quota::OpenRouterQuotaStore;
 #[cfg(feature = "sqlite")]
+use companion_core::{AuthStore, CoreError, OpenRouterCredentials, OpenRouterKeyStatusRecord};
 use companion_core::{
-    AuthStore, CoreError, OpenRouterCredentials, OpenRouterKeyStatusRecord,
-    OpenRouterModelPriceRecord,
+    Config, OpenRouterModelPriceRecord, SecretString, curated_openrouter_model_presets,
 };
-use companion_core::{Config, SecretString, curated_openrouter_model_presets};
 use companion_providers::{
-    DEFAULT_OPENROUTER_CATALOG_TTL, DEFAULT_OPENROUTER_METADATA_TIMEOUT, OpenRouterProvider,
-    filter_openrouter_models,
+    DEFAULT_OPENROUTER_CATALOG_TTL, DEFAULT_OPENROUTER_METADATA_TIMEOUT, OpenRouterCatalogSnapshot,
+    OpenRouterProvider, filter_openrouter_models,
 };
 #[cfg(feature = "sqlite")]
 use companion_providers::{OpenRouterKeyInfo, ProviderError};
@@ -22,7 +21,7 @@ use crate::server::{CompanionUiServer, OpenRouterCatalogSlot};
 use crate::tools::{MAX_TEST_CONNECTION_TIMEOUT_SECS, current_epoch_ms};
 use crate::types::{
     GetOpenRouterKeyArgs, GetOpenRouterKeyResult, GetOpenRouterModelsArgs,
-    GetOpenRouterModelsResult, OpenRouterKeyStatusSnapshot,
+    GetOpenRouterModelsResult, OpenRouterCatalogScope, OpenRouterKeyStatusSnapshot,
 };
 
 pub const DEFAULT_OPENROUTER_KEY_POLL_MIN_INTERVAL_MS: u64 = 60_000;
@@ -36,6 +35,37 @@ fn same_optional_secret(a: Option<&SecretString>, b: Option<&SecretString>) -> b
         (Some(x), Some(y)) => x.expose() == y.expose(),
         (None, None) => true,
         _ => false,
+    }
+}
+
+fn build_openrouter_models_result(
+    snapshot: &OpenRouterCatalogSnapshot,
+    args: &GetOpenRouterModelsArgs,
+    cached: bool,
+    fetched_at_ms: Option<u64>,
+) -> GetOpenRouterModelsResult {
+    let total_count = snapshot.models.len();
+    let coding_ready_count = snapshot.models.iter().filter(|m| m.coding_ready).count();
+    let scope = args.scope.unwrap_or_default();
+    let free_only = args.free_only.unwrap_or(false);
+
+    let mut filtered = filter_openrouter_models(&snapshot.models, args.query.as_deref());
+    if scope == OpenRouterCatalogScope::Coding {
+        filtered.retain(|m| m.coding_ready);
+    }
+    if free_only {
+        filtered.retain(|m| m.pricing.prompt == Some(0.0) && m.pricing.completion == Some(0.0));
+    }
+
+    GetOpenRouterModelsResult {
+        models: filtered,
+        total_count,
+        coding_ready_count,
+        zdr_fetched: snapshot.zdr_fetched,
+        zdr_error: snapshot.zdr_error.clone(),
+        cached,
+        fetched_at_ms,
+        curated_models: curated_openrouter_model_presets(),
     }
 }
 
@@ -189,7 +219,6 @@ impl CompanionUiServer {
     ) -> Result<GetOpenRouterModelsResult, String> {
         let (cfg, openrouter_creds) = self.load_openrouter_config_and_auth_blocking().await?;
         let force_refresh = args.force_refresh.unwrap_or(false);
-        let query = args.query.as_deref();
         let timeout = self
             .options
             .test_connection_timeout_override
@@ -257,19 +286,18 @@ impl CompanionUiServer {
 
         if !force_refresh
             && is_fresh
-            && let Some(cached_all) = cache.cached_models()
+            && let Some(cached_snapshot) = cache.cached_snapshot()
         {
-            return Ok(GetOpenRouterModelsResult {
-                total_count: cached_all.len(),
-                models: filter_openrouter_models(&cached_all, query),
-                cached: true,
-                fetched_at_ms: prev_fetched_at_ms,
-                curated_models: curated_openrouter_model_presets(),
-            });
+            return Ok(build_openrouter_models_result(
+                &cached_snapshot,
+                &args,
+                true,
+                prev_fetched_at_ms,
+            ));
         }
 
-        match cache.force_refresh().await {
-            Ok(all_models) => {
+        match cache.force_refresh_snapshot().await {
+            Ok(snapshot) => {
                 let now_ms = current_epoch_ms();
                 {
                     let mut guard = self
@@ -285,12 +313,23 @@ impl CompanionUiServer {
                     }
                 }
 
+                let records: Vec<OpenRouterModelPriceRecord> = snapshot
+                    .models
+                    .iter()
+                    .map(|m| m.to_price_record(now_ms))
+                    .collect();
+
+                if let Some(ref metadata_cache) = self.options.openrouter_metadata_cache
+                    && !records.is_empty()
+                {
+                    let mut guard = metadata_cache.write().unwrap_or_else(|e| e.into_inner());
+                    for record in &records {
+                        guard.insert(record.model_id.clone(), record.clone());
+                    }
+                }
+
                 #[cfg(feature = "sqlite")]
                 if let Some(ref creds) = openrouter_creds {
-                    let records: Vec<OpenRouterModelPriceRecord> = all_models
-                        .iter()
-                        .map(|m| m.to_price_record(now_ms))
-                        .collect();
                     let expected_key = creds.api_key.expose().to_string();
                     let expected_base_url = base_url.clone();
                     let config_path = self.config_path.clone();
@@ -313,28 +352,26 @@ impl CompanionUiServer {
                     }
                 }
 
-                Ok(GetOpenRouterModelsResult {
-                    total_count: all_models.len(),
-                    models: filter_openrouter_models(&all_models, query),
-                    cached: false,
-                    fetched_at_ms: Some(now_ms),
-                    curated_models: curated_openrouter_model_presets(),
-                })
+                Ok(build_openrouter_models_result(
+                    &snapshot,
+                    &args,
+                    false,
+                    Some(now_ms),
+                ))
             }
             Err(err) => {
-                if !force_refresh && let Some(stale_all) = cache.cached_models() {
+                if !force_refresh && let Some(stale_snapshot) = cache.cached_snapshot() {
                     tracing::warn!(
                         error = %err,
-                        stale_count = stale_all.len(),
+                        stale_count = stale_snapshot.models.len(),
                         "OpenRouter /models refresh failed; returning stale cached catalog"
                     );
-                    return Ok(GetOpenRouterModelsResult {
-                        total_count: stale_all.len(),
-                        models: filter_openrouter_models(&stale_all, query),
-                        cached: true,
-                        fetched_at_ms: prev_fetched_at_ms,
-                        curated_models: curated_openrouter_model_presets(),
-                    });
+                    return Ok(build_openrouter_models_result(
+                        &stale_snapshot,
+                        &args,
+                        true,
+                        prev_fetched_at_ms,
+                    ));
                 }
                 Err(err.to_string())
             }

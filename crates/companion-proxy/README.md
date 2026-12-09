@@ -20,6 +20,7 @@ Loopback-only Axum HTTP proxy routing multi-provider requests and bridging Antig
 | `src/cloudcode/slots.rs` | `ThinkingVariant`, `M334..=M399` Gemini/Codex/Ollama slots, and disjoint `M700..=M799` OpenRouter slot band |
 | `src/cloudcode/icons.rs` | 16-family `ModelIconFamily` SVG `data:image/svg+xml` registry (incl. Claude/OpenRouter) and icon sanitizer |
 | `src/cloudcode/catalog.rs` | Multi-provider `fetchAvailableModels` merging, compaction windows, and decoupled OpenRouter `groupedModels` |
+| `src/cloudcode/openrouter_meta.rs` | OpenRouter CloudCode variant metadata hydration (vision, reasoning, and capped `maxOutputTokens`) |
 | `src/routes/mod.rs` | `MAX_PROXY_BODY_BYTES` (`64 MiB`), `build_router`, `google_rpc_status`, `json_error_response`, `S7` headers |
 | `src/routes/middleware.rs` | `GET`/`POST` guard (`405`), upfront/streaming `64 MiB` body limits (`413`), and inbound key/content-type checks |
 | `src/routes/internal.rs` | `GET /health`, `GET /api/stats`, and `GET /v1beta/models` (Gemini plus enabled Ollama and OpenRouter models) |

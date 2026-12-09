@@ -68,7 +68,9 @@ _KEY_DEFAULTS: dict[str, tuple[str, int]] = {
     "Enter": ("Enter", 13),
     " ": ("Space", 32),
     "ArrowLeft": ("ArrowLeft", 37),
+    "ArrowUp": ("ArrowUp", 38),
     "ArrowRight": ("ArrowRight", 39),
+    "ArrowDown": ("ArrowDown", 40),
     "Home": ("Home", 36),
     "End": ("End", 35),
 }
@@ -774,12 +776,16 @@ class MockSidecarHostServer:
         *,
         initial_snapshot: dict[str, Any] | None = None,
         initial_usage: dict[str, Any] | None = None,
+        initial_openrouter_models: dict[str, Any] | None = None,
+        initial_openrouter_key: dict[str, Any] | None = None,
     ) -> None:
         self._app_html = app_html_bytes
         self._host_html = _MOCK_HOST_HTML.encode("utf-8")
         self._lock = threading.Lock()
         self._snapshot: dict[str, Any] | None = initial_snapshot
         self._usage_by_range: dict[str, Any] = dict(initial_usage or {})
+        self._openrouter_models: dict[str, Any] | None = initial_openrouter_models
+        self._openrouter_key: dict[str, Any] | None = initial_openrouter_key
         self._server: _ThreadingHttpServer | None = None
         self._thread: threading.Thread | None = None
         self.port: int = 0
@@ -862,6 +868,73 @@ class MockSidecarHostServer:
                     self._send(200, "application/json", json.dumps(usage).encode("utf-8"))
                     return
 
+                if path == "/_api/get_openrouter_models":
+                    with owner._lock:
+                        models_payload = (
+                            owner._openrouter_models
+                            if owner._openrouter_models is not None
+                            else {
+                                "models": [],
+                                "total_count": 0,
+                                "coding_ready_count": 0,
+                                "zdr_fetched": True,
+                                "cached": True,
+                                "fetched_at_ms": 1_747_300_000_000,
+                                "curated_models": [],
+                            }
+                        )
+                    self._send(200, "application/json", json.dumps(models_payload).encode("utf-8"))
+                    return
+
+                if path == "/_api/get_openrouter_key":
+                    with owner._lock:
+                        if owner._openrouter_key is not None:
+                            key_payload = owner._openrouter_key
+                        else:
+                            snap = owner._snapshot or {}
+                            or_cfg = (
+                                ((snap.get("config") or {}).get("providers") or {}).get("openrouter")
+                                or {}
+                            )
+                            configured = bool(or_cfg.get("api_key_configured"))
+                            key_payload = {
+                                "configured": configured,
+                                "key_status": snap.get("openrouter_key_status") if configured else None,
+                                "stale": False,
+                            }
+                    self._send(200, "application/json", json.dumps(key_payload).encode("utf-8"))
+                    return
+
+                if path == "/_api/save_settings":
+                    with owner._lock:
+                        snap = owner._snapshot
+                        if isinstance(snap, dict) and isinstance(req_json, dict):
+                            patch_providers = req_json.get("providers")
+                            if isinstance(patch_providers, dict):
+                                or_patch = patch_providers.get("openrouter")
+                                if isinstance(or_patch, dict):
+                                    cfg_providers = snap.setdefault("config", {}).setdefault(
+                                        "providers", {}
+                                    )
+                                    or_cfg = cfg_providers.setdefault("openrouter", {})
+                                    if "zdr_only" in or_patch:
+                                        or_cfg["zdr_only"] = bool(or_patch["zdr_only"])
+                                    if "enabled_models" in or_patch and isinstance(
+                                        or_patch["enabled_models"], list
+                                    ):
+                                        or_cfg["enabled_models"] = list(or_patch["enabled_models"])
+                                    if or_patch.get("api_key") == "clear":
+                                        or_cfg["api_key_configured"] = False
+                                        or_cfg["api_key_hint"] = None
+                                        snap["openrouter_key_status"] = None
+                                    elif isinstance(or_patch.get("api_key"), dict) and or_patch[
+                                        "api_key"
+                                    ].get("set"):
+                                        or_cfg["api_key_configured"] = True
+                        out_snap = snap or {}
+                    self._send(200, "application/json", json.dumps(out_snap).encode("utf-8"))
+                    return
+
                 self._send(404, "application/json", b'{"ok":false,"error":"unknown endpoint"}')
 
         skipped: list[_ThreadingHttpServer] = []
@@ -934,10 +1007,33 @@ class UiCdpSession:
 
     def __enter__(self) -> UiCdpSession:
         try:
+            def _pick_boot(keys: tuple[str, ...]) -> dict[str, Any] | None:
+                for key in keys:
+                    val = self._boot_config.get(key)
+                    if val is not None:
+                        return val
+                return None
+
             self._server = MockSidecarHostServer(
                 self._app_html,
                 initial_snapshot=self._boot_config.get("initialSnapshot"),
                 initial_usage=self._boot_config.get("initialUsage"),
+                initial_openrouter_models=_pick_boot(
+                    (
+                        "initial_openrouter_models",
+                        "openrouter_models",
+                        "initialOpenRouterModels",
+                        "openrouterModels",
+                    )
+                ),
+                initial_openrouter_key=_pick_boot(
+                    (
+                        "initial_openrouter_key",
+                        "openrouter_key",
+                        "initialOpenRouterKey",
+                        "openrouterKey",
+                    )
+                ),
             ).start()
             self._browser = ChromeBrowser(
                 self._chrome_bin, self._user_data_dir, startup_timeout=self._timeout
