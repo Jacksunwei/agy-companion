@@ -297,7 +297,8 @@ fn request_handles_images_rejects_file_data_and_supports_reasoning_formats() {
     .unwrap();
     assert_eq!(out_override["reasoning"]["effort"], "xhigh");
 
-    // Disabled thinking (`thinkingBudget: 0`) emits `effort: "none"`.
+    // Disabled thinking (`thinkingBudget: 0` or `thinkingLevel: "NONE"`) omits `reasoning`
+    // because mandatory-reasoning OpenRouter endpoints reject `effort: "none"` with HTTP 400.
     let disabled_req = serde_json::to_vec(&json!({
         "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }],
         "generationConfig": { "thinkingConfig": { "thinkingBudget": 0 } }
@@ -305,12 +306,26 @@ fn request_handles_images_rejects_file_data_and_supports_reasoning_formats() {
     .unwrap();
     let out_disabled = translate_gemini_to_chat_completions_request(
         &dialect,
-        &resolved("anthropic/claude-sonnet-4.6", None),
+        &resolved("meta/muse-ember-1.1:free", None),
         &disabled_req,
         false,
     )
     .unwrap();
-    assert_eq!(out_disabled["reasoning"]["effort"], "none");
+    assert!(out_disabled.get("reasoning").is_none());
+
+    let disabled_level_req = serde_json::to_vec(&json!({
+        "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }],
+        "generationConfig": { "thinkingConfig": { "thinkingLevel": "NONE" } }
+    }))
+    .unwrap();
+    let out_disabled_level = translate_gemini_to_chat_completions_request(
+        &dialect,
+        &resolved("meta/muse-ember-1.1:free", None),
+        &disabled_level_req,
+        false,
+    )
+    .unwrap();
+    assert!(out_disabled_level.get("reasoning").is_none());
 
     // Dynamic thinking (`thinkingBudget: -1`) MUST NOT disable reasoning.
     let dynamic_req = serde_json::to_vec(&json!({

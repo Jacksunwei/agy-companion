@@ -428,9 +428,9 @@ pub(super) fn apply_reasoning_config<D: ChatCompletionDialect>(
         ReasoningRequestFormat::OpenRouterObject => {
             let mut reasoning = Map::new();
             match intent {
-                ParsedReasoningIntent::Disabled => {
-                    reasoning.insert("effort".to_string(), Value::String("none".to_string()));
-                }
+                // Omit `reasoning` when disabled: mandatory-reasoning OpenRouter endpoints
+                // (e.g. `meta/muse-ember-1.1:free`, o-series) reject `effort: "none"` with 400.
+                ParsedReasoningIntent::Disabled => return,
                 ParsedReasoningIntent::Effort(eff) => {
                     reasoning.insert(
                         "effort".to_string(),
