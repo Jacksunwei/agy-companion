@@ -4,6 +4,16 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+## [0.2.3] - 2026-12-08
+
+### Added
+- **Usage chart bar totals & hover breakdowns** — The Usage & Costs chart now shows compact totals above each bar in both cost and token views. Hovering or focusing a bar opens a breakdown popover with cache read, new input, and output amounts, call counts, cache hit rate, and estimated cache savings.
+- **Inline Monitor cost breakdown** — The Monitor card now displays a color-keyed cache, new input, and output breakdown directly under the session cost bar, paired with a cleaner header layout and an info tooltip explaining estimated list-price costs.
+
+### Fixed
+- **Ollama reset time shown alongside credit balance** — Ollama Cloud included-usage bars now display the reset timestamp next to the remaining credit balance instead of hiding it.
+- **Aligned Overall usage header total** — The total in the Overall usage card header now right-aligns with the per-model amounts below it.
+
 ## [0.2.2] - 2026-12-05
 
 ### Added
@@ -143,7 +153,8 @@ Initial public release.
 - **Monitor, Usage & Settings panel** — Native side panel showing live context window fill, prompt cache hit rate, session spend, and 7-day usage breakdowns, including automatic tracking for built-in Antigravity models with zero setup.
 - **One-command install & uninstall** — Install via `npx -y agy-companion@latest install` or `uvx --refresh agy-companion install` on macOS, Linux, and Windows, with automatic upgrades and clean uninstall (`uninstall [--purge]`).
 
-[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.2.2...HEAD
+[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.2.3...HEAD
+[0.2.3]: https://github.com/Jacksunwei/agy-companion/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/Jacksunwei/agy-companion/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/Jacksunwei/agy-companion/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Jacksunwei/agy-companion/compare/v0.1.0...v0.2.0
