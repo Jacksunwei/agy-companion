@@ -4,6 +4,9 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **OpenRouter tool results** — OpenRouter models now receive tool results that Antigravity sends in model turns.
+
 ## [0.2.3] - 2026-12-08
 
 ### Added
