@@ -1215,6 +1215,16 @@ fn canonicalize_model_id_step(raw: &str) -> Option<String> {
         return Some(truncate_model_id(&cleaned));
     }
 
+    // Namespaced OpenCode Go IDs: strip real picker effort suffixes (e.g.
+    // `ocgo-deepseek-v4.1-flash-max` -> `ocgo-deepseek-v4.1-flash`) while keeping literal
+    // catalog IDs that end with an effort-like word (e.g. `ocgo-qwen4-max`) intact.
+    if let Some(upstream) = crate::opencode_go::opencode_go_upstream_model(&cleaned) {
+        let (base, _) = crate::opencode_go::split_opencode_go_effort_suffix(upstream);
+        return Some(truncate_model_id(
+            &crate::opencode_go::opencode_go_picker_model_id(base),
+        ));
+    }
+
     let lower = cleaned.to_ascii_lowercase();
     if let Some(suffix_len) = if lower.ends_with("-on") {
         Some(3)

@@ -3,7 +3,8 @@ use std::collections::{HashMap, HashSet};
 use companion_core::{
     CURATED_CODEX_MODELS, CURATED_OLLAMA_MODELS, CURATED_OPENROUTER_MODELS, OllamaThinkingSupport,
     OpenRouterReasoningEffort, find_curated_ollama_model, find_curated_openrouter_model,
-    is_codex_model, is_ollama_model, is_supported_gemini_model, model_capability_sort_key,
+    is_codex_model, is_ollama_model, is_opencode_go_model, is_supported_gemini_model,
+    model_capability_sort_key, opencode_go_picker_efforts, opencode_go_upstream_model,
     validate_openrouter_model_id,
 };
 use serde_json::{Map, Value};
@@ -24,6 +25,15 @@ pub(super) const OPENROUTER_DYNAMIC_START: u32 = 760;
 pub(super) const OPENROUTER_ENUM_END: u32 = 799;
 const OPENROUTER_CURATED_SPAN: u32 = OPENROUTER_CURATED_END - OPENROUTER_ENUM_START + 1;
 const OPENROUTER_DYNAMIC_SPAN: u32 = OPENROUTER_ENUM_END - OPENROUTER_DYNAMIC_START + 1;
+
+// Disjoint OpenCode Go placeholder enum band (MODEL_PLACEHOLDER_M800..=M899, 100 slots), right
+// after the OpenRouter band. OpenCode Go mirrors a live upstream catalog (dozens of models, each
+// effort variant taking one slot), so it gets its own band instead of competing with the
+// curated Gemini/Codex/Ollama slots in M334..=M399. Slots are FNV-1a hashed per variant key with
+// linear probing, so a model keeps its enum across catalog refreshes.
+pub(super) const OPENCODE_GO_ENUM_START: u32 = 800;
+pub(super) const OPENCODE_GO_ENUM_END: u32 = 899;
+const OPENCODE_GO_ENUM_SPAN: u32 = OPENCODE_GO_ENUM_END - OPENCODE_GO_ENUM_START + 1;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ThinkingVariant {
@@ -329,6 +339,96 @@ pub(super) fn openrouter_variants_for_model(canonical_id: &str) -> &'static [Thi
         ] => OPENROUTER_MED_HIGH_LEVELS,
         _ => &[],
     }
+}
+
+/// Picker effort variants for an `ocgo-<id>` model, from the OpenCode Go catalog in effect.
+pub(super) fn opencode_go_variants_for_model(picker_id: &str) -> Vec<&'static ThinkingVariant> {
+    let Some(upstream) = opencode_go_upstream_model(picker_id) else {
+        return Vec::new();
+    };
+    opencode_go_picker_efforts(upstream)
+        .into_iter()
+        .filter_map(|effort| match effort {
+            "low" => Some(&LOW_VARIANT),
+            "medium" => Some(&MEDIUM_VARIANT),
+            "high" => Some(&HIGH_VARIANT),
+            "xhigh" => Some(&XHIGH_VARIANT),
+            "max" => Some(&MAX_VARIANT),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Slot keys an `ocgo-<id>` model needs: one per effort variant, or the bare ID.
+pub(super) fn opencode_go_slot_keys(picker_id: &str) -> Vec<String> {
+    let variants = opencode_go_variants_for_model(picker_id);
+    if variants.is_empty() {
+        vec![picker_id.to_string()]
+    } else {
+        variants
+            .iter()
+            .map(|variant| format!("{picker_id}-{}", variant.suffix))
+            .collect()
+    }
+}
+
+/// Valid, de-duplicated `ocgo-*` picker IDs in configured order.
+pub(super) fn select_opencode_go_models(opencode_go_models: &[String]) -> Vec<String> {
+    let mut selected: Vec<String> = Vec::new();
+    for raw in opencode_go_models {
+        let id = raw.trim();
+        if is_opencode_go_model(id) && !selected.iter().any(|m| m == id) {
+            selected.push(id.to_string());
+        }
+    }
+    selected
+}
+
+/// Assigns placeholder enums for OpenCode Go models inside `M800..=M899`:
+/// - Models are admitted in configured order, each with its whole variant set or not at all,
+///   so the picker never shows a partial effort menu; skipped models are logged.
+/// - Each slot key hashes to a preferred offset (FNV-1a) with linear probing, never reusing an
+///   enum already present upstream.
+pub(super) fn assign_opencode_go_placeholder_enums(
+    selected_models: &[String],
+    used_enums: &HashSet<String>,
+) -> HashMap<String, String> {
+    let mut remaining_slots = (OPENCODE_GO_ENUM_START..=OPENCODE_GO_ENUM_END)
+        .filter(|n| !used_enums.contains(&format!("MODEL_PLACEHOLDER_M{n}")))
+        .count();
+    let mut admitted_keys: Vec<String> = Vec::new();
+    for picker_id in selected_models {
+        let keys = opencode_go_slot_keys(picker_id);
+        if keys.len() <= remaining_slots {
+            remaining_slots -= keys.len();
+            admitted_keys.extend(keys);
+        } else {
+            tracing::warn!(
+                model = %picker_id,
+                needed_slots = keys.len(),
+                free_slots = remaining_slots,
+                "OpenCode Go picker slot band is full; model not shown"
+            );
+        }
+    }
+    // Canonical order keeps probing collisions independent of the configured order.
+    admitted_keys.sort();
+    admitted_keys.dedup();
+
+    let mut used = used_enums.clone();
+    let mut assigned = HashMap::with_capacity(admitted_keys.len());
+    for key in admitted_keys {
+        let preferred = (fnv1a_64(key.as_bytes()) % u64::from(OPENCODE_GO_ENUM_SPAN)) as u32;
+        if let Some(slot) = claim_range_slot(
+            OPENCODE_GO_ENUM_START,
+            OPENCODE_GO_ENUM_SPAN,
+            preferred,
+            &mut used,
+        ) {
+            assigned.insert(key, slot);
+        }
+    }
+    assigned
 }
 
 pub(super) fn openrouter_default_thinking_suffix(canonical_id: &str) -> Option<&'static str> {

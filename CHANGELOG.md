@@ -4,6 +4,14 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **OpenCode Go subscription** — Paste your OpenCode Go API key in **Settings** to use its models in Antigravity's model picker, marked `(OpenCode Go)`. The model list comes live from OpenCode's catalog and refreshes every few hours, so new models appear without a Companion update. Models with several reasoning levels get a thinking-effort submenu. OpenCode Go models have their own slots in the picker, so enabling many of them never displaces Gemini, Codex, Ollama, or OpenRouter models.
+- **OpenCode Go usage limits** — The OpenCode Go card shows 5-hour, weekly, and monthly usage as quota tiles, refreshed when you open **Settings**.
+
+### Fixed
+- **MCP tools work with DeepSeek and other open models** — Some OpenCode Go and OpenRouter models sent MCP tool arguments as text, so MCP servers rejected the call (`expected "record", received string`). Companion now restores them to the shape the tool expects.
+- **Cut-off OpenCode Go responses are reported** — A stream that ends before the model finishes is shown as an error instead of a silently truncated answer.
+
 ## [0.3.1] - 2026-12-10
 
 ### Added

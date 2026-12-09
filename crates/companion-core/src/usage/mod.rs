@@ -633,6 +633,14 @@ impl UsageEvent {
         Self::from_parts("openrouter", "proxy", model, usage, latency_ms)
     }
 
+    pub fn from_opencode_go(
+        model: impl Into<String>,
+        usage: &GeminiUsageMetadata,
+        latency_ms: u64,
+    ) -> Self {
+        Self::from_parts("opencode-go", "proxy", model, usage, latency_ms)
+    }
+
     pub fn from_antigravity_builtin(
         model: impl Into<String>,
         usage: &GeminiUsageMetadata,

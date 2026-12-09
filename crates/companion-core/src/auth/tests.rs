@@ -1370,6 +1370,36 @@ fn memory_auth_store_ollama_roundtrip_and_validation() {
 }
 
 #[test]
+fn opencode_go_key_errors_name_opencode_go_not_ollama() {
+    let path = std::path::Path::new("/tmp/auth/opencode-go.json");
+    let errors = [
+        OpenCodeGoCredentials::parse("agy-companion-local").unwrap_err(),
+        OpenCodeGoCredentials::parse("bad key").unwrap_err(),
+        OpenCodeGoCredentials::from_json_str(r#"{"schema_version":1,"api_key":"a b"}"#, path)
+            .unwrap_err(),
+    ];
+    for err in errors {
+        let msg = err.to_string();
+        assert!(msg.contains("OpenCode Go API key"), "{msg}");
+        assert!(!msg.to_lowercase().contains("ollama"), "{msg}");
+    }
+    let creds = OpenCodeGoCredentials::parse(" sk-ocgo-1234 ").unwrap();
+    assert_eq!(creds.api_key.expose(), "sk-ocgo-1234");
+    let round_trip = serde_json::to_string(&creds).unwrap();
+    assert_eq!(
+        OpenCodeGoCredentials::from_json_str(&round_trip, path).unwrap(),
+        Some(creds)
+    );
+    // Ollama wording is unchanged.
+    assert!(
+        OllamaCredentials::parse("bad key")
+            .unwrap_err()
+            .to_string()
+            .contains("ollama api_key")
+    );
+}
+
+#[test]
 fn openrouter_auth_path_and_credentials_validation_redaction_and_disk_parsing() {
     assert_eq!(
         openrouter_auth_path(Path::new("/tmp/agy-companion/config.json")).unwrap(),

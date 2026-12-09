@@ -5,7 +5,8 @@ use companion_core::{
     FALLBACK_CODEX_MAX_OUTPUT_TOKENS, FALLBACK_OLLAMA_CONTEXT_WINDOW,
     FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS, OllamaThinkingSupport, OpenRouterModelPriceRecord,
     compute_compaction_window, find_curated_codex_model, find_curated_ollama_model,
-    is_supported_gemini_model, ollama_picker_display_name, openrouter_display_name,
+    is_supported_gemini_model, ollama_picker_display_name, opencode_go_display_name,
+    opencode_go_model_limits, opencode_go_upstream_model, openrouter_display_name,
     openrouter_to_proxy_slug,
 };
 use serde_json::{Map, Value, json};
@@ -15,10 +16,12 @@ use super::icons::{
 };
 use super::openrouter_meta::build_injected_openrouter_variant_details;
 use super::slots::{
-    ThinkingVariant, assign_deterministic_placeholder_enums, assign_openrouter_placeholder_enums,
-    available_placeholder_slots, collect_used_model_enums, ollama_default_thinking_suffix,
-    ollama_variants_for_model, openrouter_default_thinking_suffix, openrouter_variants_for_model,
-    select_all_provider_models_for_available_slots, select_openrouter_models, variants_for_model,
+    ThinkingVariant, assign_deterministic_placeholder_enums, assign_opencode_go_placeholder_enums,
+    assign_openrouter_placeholder_enums, available_placeholder_slots, collect_used_model_enums,
+    ollama_default_thinking_suffix, ollama_variants_for_model, opencode_go_variants_for_model,
+    openrouter_default_thinking_suffix, openrouter_variants_for_model,
+    select_all_provider_models_for_available_slots, select_opencode_go_models,
+    select_openrouter_models, variants_for_model,
 };
 
 const GEMINI_BACKEND_LABEL: &str = "AI Studio";
@@ -358,6 +361,67 @@ fn build_injected_ollama_variant_details(
     details_map.insert(
         "iconDetails".to_string(),
         model_icon_details_json(ollama_icon_family(raw_id)),
+    );
+    details_map.insert("quotaInfo".to_string(), json!({ "remainingFraction": 1.0 }));
+    apply_compaction_window_override(&mut details_map, None, compaction_window);
+    Value::Object(details_map)
+}
+
+fn opencode_go_picker_display_base(picker_id: &str) -> String {
+    let upstream = opencode_go_upstream_model(picker_id).unwrap_or(picker_id);
+    format!(
+        "{} ({})",
+        opencode_go_display_name(upstream),
+        companion_core::OPENCODE_GO_BACKEND_LABEL
+    )
+}
+
+fn build_injected_opencode_go_details(
+    picker_id: &str,
+    enum_name: &str,
+    variant: Option<&ThinkingVariant>,
+) -> Value {
+    let upstream = opencode_go_upstream_model(picker_id).unwrap_or(picker_id);
+    let (max_tokens, max_output_tokens, compaction_window, supports_images) =
+        opencode_go_model_limits(upstream);
+    let display_base = opencode_go_picker_display_base(picker_id);
+    let display_name = match variant {
+        Some(v) => format!("{display_base} ({})", v.label_effort),
+        None => display_base,
+    };
+    let mut details_map = Map::new();
+    details_map.insert("model".to_string(), json!(enum_name));
+    details_map.insert("displayName".to_string(), json!(display_name));
+    details_map.insert(
+        "modelUrl".to_string(),
+        json!(format!("gemini-api://{picker_id}")),
+    );
+    details_map.insert("maxTokens".to_string(), json!(max_tokens));
+    details_map.insert("maxOutputTokens".to_string(), json!(max_output_tokens));
+    details_map.insert("supportsThinking".to_string(), json!(true));
+    if let Some(level) = variant.and_then(|v| v.thinking_level) {
+        details_map.insert("thinkingLevel".to_string(), json!(level));
+    }
+    details_map.insert("supportsThoughtCirculation".to_string(), json!(true));
+    details_map.insert("supportsImages".to_string(), json!(supports_images));
+    details_map.insert("supportsVideo".to_string(), json!(false));
+    details_map.insert("supportsPdf".to_string(), json!(false));
+    details_map.insert(
+        "supportedMimeTypes".to_string(),
+        ollama_supported_mime_types(supports_images),
+    );
+    details_map.insert(
+        "apiProvider".to_string(),
+        json!("API_PROVIDER_GOOGLE_GEMINI"),
+    );
+    details_map.insert("modelProvider".to_string(), json!("MODEL_PROVIDER_GOOGLE"));
+    details_map.insert(
+        "toolFormatterType".to_string(),
+        json!("TOOL_FORMATTER_TYPE_NONE"),
+    );
+    details_map.insert(
+        "iconDetails".to_string(),
+        model_icon_details_json(ollama_icon_family(upstream)),
     );
     details_map.insert("quotaInfo".to_string(), json!({ "remainingFraction": 1.0 }));
     apply_compaction_window_override(&mut details_map, None, compaction_window);
@@ -848,6 +912,64 @@ pub fn merge_available_models_with_openrouter_and_metadata(
     openrouter_models: &[String],
     openrouter_metadata: &HashMap<String, OpenRouterModelPriceRecord>,
 ) -> Result<Vec<u8>, serde_json::Error> {
+    merge_available_models_with_opencode_go_and_metadata(
+        upstream_body,
+        gemini_models,
+        gemini_default_model,
+        codex_models,
+        codex_default_model,
+        ollama_models,
+        ollama_default_model,
+        openrouter_models,
+        openrouter_metadata,
+        &[],
+    )
+}
+
+/// Merge every companion provider into an upstream `FetchAvailableModelsResponse`: Gemini, Codex
+/// and Ollama in `M334..=M399`, OpenRouter in `M700..=M799`, and OpenCode Go (`ocgo-*` picker
+/// IDs) in `M800..=M899`.
+#[allow(clippy::too_many_arguments)]
+pub fn merge_available_models_with_opencode_go(
+    upstream_body: &[u8],
+    gemini_models: &[String],
+    gemini_default_model: &str,
+    codex_models: &[String],
+    codex_default_model: &str,
+    ollama_models: &[String],
+    ollama_default_model: &str,
+    openrouter_models: &[String],
+    opencode_go_models: &[String],
+) -> Result<Vec<u8>, serde_json::Error> {
+    merge_available_models_with_opencode_go_and_metadata(
+        upstream_body,
+        gemini_models,
+        gemini_default_model,
+        codex_models,
+        codex_default_model,
+        ollama_models,
+        ollama_default_model,
+        openrouter_models,
+        &HashMap::new(),
+        opencode_go_models,
+    )
+}
+
+/// Merge every companion provider into an upstream `FetchAvailableModelsResponse`, hydrating
+/// dynamic non-curated OpenRouter models from cached `/api/v1/models` metadata when available.
+#[allow(clippy::too_many_arguments)]
+pub fn merge_available_models_with_opencode_go_and_metadata(
+    upstream_body: &[u8],
+    gemini_models: &[String],
+    gemini_default_model: &str,
+    codex_models: &[String],
+    codex_default_model: &str,
+    ollama_models: &[String],
+    ollama_default_model: &str,
+    openrouter_models: &[String],
+    openrouter_metadata: &HashMap<String, OpenRouterModelPriceRecord>,
+    opencode_go_models: &[String],
+) -> Result<Vec<u8>, serde_json::Error> {
     let mut root: Value = serde_json::from_slice(upstream_body)?;
     let Some(root_obj) = root.as_object_mut() else {
         return serde_json::to_vec(&root);
@@ -883,11 +1005,13 @@ pub fn merge_available_models_with_openrouter_and_metadata(
             available_slots,
         );
     let selected_openrouter = select_openrouter_models(openrouter_models);
+    let selected_opencode_go = select_opencode_go_models(opencode_go_models);
 
     if selected_gemini.is_empty()
         && selected_codex.is_empty()
         && selected_ollama.is_empty()
         && selected_openrouter.is_empty()
+        && selected_opencode_go.is_empty()
     {
         return serde_json::to_vec(&root);
     }
@@ -906,6 +1030,11 @@ pub fn merge_available_models_with_openrouter_and_metadata(
         std::collections::HashMap::new()
     } else {
         assign_openrouter_placeholder_enums(&selected_openrouter, &used_enums)
+    };
+    let opencode_go_slot_map = if selected_opencode_go.is_empty() {
+        std::collections::HashMap::new()
+    } else {
+        assign_opencode_go_placeholder_enums(&selected_opencode_go, &used_enums)
     };
 
     let mut injected_model_ids: Vec<String> = Vec::new();
@@ -1102,6 +1231,56 @@ pub fn merge_available_models_with_openrouter_and_metadata(
             if let Some(default_suffix) = openrouter_default_thinking_suffix(canonical_id)
                 && level_entries.iter().any(|entry| {
                     entry.get("thinkingSuffix").and_then(Value::as_str) == Some(default_suffix)
+                })
+            {
+                group_obj.insert("defaultThinkingSuffix".to_string(), json!(default_suffix));
+            }
+            group_obj.insert(
+                "supportedThinkingLevels".to_string(),
+                Value::Array(level_entries),
+            );
+            injected_groups.push((base_id, Value::Object(group_obj)));
+        }
+    }
+
+    for picker_id in &selected_opencode_go {
+        let base_id = format!("companion/{picker_id}");
+        let variants = opencode_go_variants_for_model(picker_id);
+        if variants.is_empty() {
+            let Some(enum_name) = opencode_go_slot_map.get(picker_id) else {
+                continue;
+            };
+            let details = build_injected_opencode_go_details(picker_id, enum_name, None);
+            injected_model_ids.push(base_id.clone());
+            injected_details.push((base_id, details));
+            continue;
+        }
+
+        let mut level_entries = Vec::with_capacity(variants.len());
+        for variant in variants {
+            let slot_key = format!("{picker_id}-{}", variant.suffix);
+            let Some(enum_name) = opencode_go_slot_map.get(&slot_key) else {
+                break;
+            };
+            let variant_id = format!("{base_id}-{}", variant.suffix);
+            let details = build_injected_opencode_go_details(picker_id, enum_name, Some(variant));
+            injected_model_ids.push(variant_id.clone());
+            injected_details.push((variant_id, details));
+            level_entries.push(json!({
+                "thinkingSuffix": variant.suffix,
+                "thinkingDisplayName": variant.grouped_display_name
+            }));
+        }
+        if !level_entries.is_empty() {
+            let mut group_obj = Map::new();
+            group_obj.insert(
+                "displayName".to_string(),
+                json!(opencode_go_picker_display_base(picker_id)),
+            );
+            if let Some(default_suffix) = opencode_go_upstream_model(picker_id)
+                .and_then(companion_core::opencode_go_default_effort)
+                && level_entries.iter().any(|e| {
+                    e.get("thinkingSuffix").and_then(Value::as_str) == Some(default_suffix)
                 })
             {
                 group_obj.insert("defaultThinkingSuffix".to_string(), json!(default_suffix));

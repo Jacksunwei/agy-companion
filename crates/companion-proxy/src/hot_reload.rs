@@ -1065,6 +1065,7 @@ fn evaluate_reload(
             openrouter_cost_observer,
             openrouter_price_observer,
             wake_detector,
+            Some(&auth_store),
             Some(&baseline.active),
         ) {
             Ok(active) => Some(active),

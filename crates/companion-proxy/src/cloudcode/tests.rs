@@ -5155,3 +5155,181 @@ fn merge_available_models_with_openrouter_hydrates_dynamic_metadata_and_caps_out
     assert_eq!(sonnet["supportsImages"], true);
     assert_eq!(sonnet["supportsThinking"], true);
 }
+
+fn placeholder_number(slot: &str) -> u32 {
+    slot.strip_prefix("MODEL_PLACEHOLDER_M")
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+fn merge_opencode_go_only(upstream: &Value, opencode_go: &[&str]) -> Value {
+    let models: Vec<String> = opencode_go.iter().map(|s| s.to_string()).collect();
+    let bytes = merge_available_models_with_opencode_go(
+        &serde_json::to_vec(upstream).unwrap(),
+        &[],
+        "",
+        &[],
+        "",
+        &[],
+        "",
+        &[],
+        &models,
+    )
+    .expect("merge");
+    serde_json::from_slice(&bytes).unwrap()
+}
+
+#[test]
+fn opencode_go_models_use_their_own_band_and_never_touch_shared_slots() {
+    // Every shared M334..=M399 slot is taken; OpenCode Go must still fit, in M800..=M899,
+    // and avoid an upstream built-in that already sits inside its band.
+    let mut busy_models = Map::new();
+    for m in (334..=399).chain([800]) {
+        busy_models.insert(
+            format!("occupied-{m}"),
+            json!({ "model": format!("MODEL_PLACEHOLDER_M{m}") }),
+        );
+    }
+    let upstream = json!({
+        "models": busy_models,
+        "agentModelSorts": [{
+            "displayName": "Recommended",
+            "groups": [{ "displayName": "Models", "modelIds": [] }]
+        }]
+    });
+    let merged = merge_opencode_go_only(
+        &upstream,
+        &[
+            "ocgo-kimi-k3",
+            "ocgo-step-5",
+            "ocgo-kimi-k3",
+            "not-namespaced",
+            "ocgo-deepseek-v4.1-flash",
+        ],
+    );
+    let models = merged["models"].as_object().unwrap();
+    let kimi = &models["companion/ocgo-kimi-k3"];
+    assert_eq!(kimi["modelUrl"], "gemini-api://ocgo-kimi-k3");
+    assert_eq!(kimi["displayName"], "Kimi K3 (OpenCode Go)");
+    assert_eq!(kimi["maxTokens"], 1_048_576);
+    assert!(models.get("companion/not-namespaced").is_none());
+
+    let ours: Vec<u32> = models
+        .iter()
+        .filter(|(id, _)| id.starts_with("companion/ocgo-"))
+        .map(|(_, m)| placeholder_number(m["model"].as_str().unwrap()))
+        .collect();
+    // kimi + step + three DeepSeek effort variants.
+    assert_eq!(ours.len(), 5);
+    let unique: HashSet<u32> = ours.iter().copied().collect();
+    assert_eq!(unique.len(), 5, "{ours:?}");
+    for n in ours {
+        assert!(
+            (801..=899).contains(&n),
+            "slot M{n} outside the OpenCode Go band"
+        );
+    }
+    let sort_ids: Vec<&str> = merged["agentModelSorts"][0]["groups"][0]["modelIds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert!(sort_ids.contains(&"companion/ocgo-kimi-k3"));
+}
+
+#[test]
+fn opencode_go_band_admits_whole_models_only_and_is_stable() {
+    // Only two band slots are free: DeepSeek (three effort variants) cannot fit and is
+    // skipped whole; the two single-slot models after it still get in.
+    let mut busy_models = Map::new();
+    for m in 800..=897 {
+        busy_models.insert(
+            format!("occupied-{m}"),
+            json!({ "model": format!("MODEL_PLACEHOLDER_M{m}") }),
+        );
+    }
+    let upstream = json!({ "models": busy_models });
+    let merged = merge_opencode_go_only(
+        &upstream,
+        &["ocgo-deepseek-v4.1-flash", "ocgo-kimi-k3", "ocgo-step-5"],
+    );
+    let models = &merged["models"];
+    for suffix in ["low", "high", "max"] {
+        assert!(
+            models
+                .get(format!("companion/ocgo-deepseek-v4.1-flash-{suffix}"))
+                .is_none()
+        );
+    }
+    let mut got: Vec<u32> = ["companion/ocgo-kimi-k3", "companion/ocgo-step-5"]
+        .iter()
+        .map(|id| placeholder_number(models[*id]["model"].as_str().unwrap()))
+        .collect();
+    got.sort_unstable();
+    assert_eq!(got, [898, 899]);
+
+    // Same inputs, same slots: a model keeps its enum across catalog refreshes.
+    let empty = json!({ "models": {} });
+    let a = merge_opencode_go_only(&empty, &["ocgo-kimi-k3", "ocgo-step-5"]);
+    let b = merge_opencode_go_only(&empty, &["ocgo-step-5", "ocgo-kimi-k3"]);
+    for id in ["companion/ocgo-kimi-k3", "companion/ocgo-step-5"] {
+        assert_eq!(a["models"][id]["model"], b["models"][id]["model"]);
+    }
+}
+
+#[test]
+fn opencode_go_effort_variants_form_one_thinking_group() {
+    let upstream = json!({
+        "models": { "builtin": { "model": "MODEL_PLACEHOLDER_M10", "displayName": "Builtin" } },
+        "groupedModels": { "builtin": { "displayName": "Builtin" } },
+        "agentModelSorts": [{
+            "displayName": "Recommended",
+            "groups": [{ "displayName": "Models", "modelIds": ["builtin"] }]
+        }]
+    });
+    let merged = merge_opencode_go_only(
+        &upstream,
+        &[
+            "ocgo-deepseek-v4.1-flash",
+            "ocgo-muse-spark-1.3-contributor",
+        ],
+    );
+    let models = &merged["models"];
+    let max = &models["companion/ocgo-deepseek-v4.1-flash-max"];
+    assert_eq!(
+        max["displayName"],
+        "DeepSeek V4.1 Flash (OpenCode Go) (Max)"
+    );
+    assert_eq!(max["modelUrl"], "gemini-api://ocgo-deepseek-v4.1-flash");
+    assert_eq!(max["thinkingLevel"], 6);
+    assert_eq!(
+        models["companion/ocgo-deepseek-v4.1-flash-low"]["thinkingLevel"],
+        1
+    );
+    assert!(
+        models
+            .get("companion/ocgo-deepseek-v4.1-flash-medium")
+            .is_none()
+    );
+    assert!(models.get("companion/ocgo-deepseek-v4.1-flash").is_none());
+
+    let group = &merged["groupedModels"]["companion/ocgo-deepseek-v4.1-flash"];
+    assert_eq!(group["displayName"], "DeepSeek V4.1 Flash (OpenCode Go)");
+    assert_eq!(group["defaultThinkingSuffix"], "high");
+    let suffixes: Vec<&str> = group["supportedThinkingLevels"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| l["thinkingSuffix"].as_str().unwrap())
+        .collect();
+    assert_eq!(suffixes, ["low", "high", "max"]);
+    let muse = &merged["groupedModels"]["companion/ocgo-muse-spark-1.3-contributor"];
+    assert_eq!(muse["defaultThinkingSuffix"], "medium");
+    assert_eq!(
+        models["companion/ocgo-muse-spark-1.3-contributor-xhigh"]["thinkingLevel"],
+        7
+    );
+    assert!(merged["groupedModels"].get("builtin").is_some());
+}

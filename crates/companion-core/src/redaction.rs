@@ -112,6 +112,24 @@ impl RedactedOpenRouterConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RedactedOpenCodeGoConfig {
+    pub base_url: String,
+    #[serde(default = "crate::opencode_go::default_enabled_opencode_go_models")]
+    pub enabled_models: Vec<String>,
+    pub timeout_secs: u64,
+}
+
+impl Default for RedactedOpenCodeGoConfig {
+    fn default() -> Self {
+        Self {
+            base_url: crate::opencode_go::DEFAULT_OPENCODE_GO_BASE_URL.to_string(),
+            enabled_models: crate::opencode_go::default_enabled_opencode_go_models(),
+            timeout_secs: DEFAULT_TIMEOUT_SECS,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RedactedProvidersConfig {
     pub gemini: RedactedGeminiConfig,
     #[serde(default)]
@@ -120,6 +138,8 @@ pub struct RedactedProvidersConfig {
     pub ollama: RedactedOllamaConfig,
     #[serde(default, skip_serializing_if = "RedactedOpenRouterConfig::is_default")]
     pub openrouter: RedactedOpenRouterConfig,
+    #[serde(default)]
+    pub opencode_go: RedactedOpenCodeGoConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

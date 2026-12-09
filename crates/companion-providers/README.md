@@ -10,6 +10,7 @@ Upstream LLM provider adapters, translators, Language Server RPC client, and loo
 | `src/translate_common.rs` | Shared `CallIdCorrelator`, `normalize_gemini_schema`, `format_gemini_sse_frame`, and error-slug helpers |
 | `src/chat_completions/` | Reusable `ChatCompletionAdapter<D>` + `ChatCompletionDialect`, SSE/unary translation, and `reasoning_details` codec |
 | `src/responses/` | Reusable `ResponsesAdapter<D>` + `ResponsesDialect`, SSE/unary translation, reasoning codec, and `S2` errors |
+| `src/tool_args.rs` | `ToolSchemas`: schema-guided repair of stringified nested tool-call arguments for shared adapters |
 | `src/openrouter/` | `OpenRouterProvider` (`ChatCompletionAdapter` + ZDR), `/models` + `/endpoints/zdr` cache, and `/key` poller |
 | `src/openrouter/classify.rs` | Policy 3 coding-fitness tagging (`G1–G8`, `:online`) and active (`status == 0`) `/endpoints/zdr` parser |
 | `src/http_client/` | `RotatingHttpClient`, outbound timeouts/keepalives, `Retry-After`/`RetryInfo`, and pre-commit connect retry |
@@ -31,4 +32,8 @@ Upstream LLM provider adapters, translators, Language Server RPC client, and loo
 | `src/ollama/translate.rs` | Direct `Gemini GenerateContent <-> Ollama /api/chat` translator, tool `CallIdCorrelator`, and thinking mapping |
 | `src/ollama/ndjson.rs` | Bounded `NdjsonLineDecoder` (`2 MiB` cap) and `NdjsonToGeminiSseStream` with sanitized mid-stream error frames |
 | `src/ollama/quota.rs` | `OllamaQuotaClient` (`GET /api/balance`, `GET /api/usage`) and RFC 7231 `429 Retry-After` extraction |
+| `src/opencode_go/dialect.rs` | `OpenCodeGoDialect` (`ChatCompletionDialect`) and `OpenCodeGoResponsesDialect` (`ResponsesDialect`) |
+| `src/opencode_go/provider.rs` | `OpenCodeGoProvider` composing both shared adapters, `/v1/usage`, and keyless live-catalog refresh |
+| `src/opencode_go/translate.rs` | Thinking-config → effort mapping and OpenCode Go upstream error sanitizing |
+| `src/opencode_go/tests.rs` | Unit tests for OpenCode Go credential caching, catalog refresh, chat/Responses forwarding, and usage |
 | `src/probe_client.rs` | Pooled `LoopbackProxyClient` with `.no_proxy()`, `64 KiB` body cap, and `/health` / `/api/stats` evaluation |

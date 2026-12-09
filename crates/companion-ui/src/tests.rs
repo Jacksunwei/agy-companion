@@ -65,7 +65,7 @@ fn isolated_ui_server_with(
         .expect("isolated server")
 }
 
-fn isolated_ui_server(tmp: &TempDir, config_path: PathBuf) -> CompanionUiServer {
+pub(crate) fn isolated_ui_server(tmp: &TempDir, config_path: PathBuf) -> CompanionUiServer {
     isolated_ui_server_with(tmp, config_path, |_| {})
 }
 
@@ -974,6 +974,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
                 upstream: CloudCodeUpstream::Auto,
             },
             providers: RedactedProvidersConfig {
+                opencode_go: Default::default(),
                 gemini: RedactedGeminiConfig {
                     base_url: "https://generativelanguage.googleapis.com".to_string(),
                     default_model: "gemini-4-hydrogen".to_string(),

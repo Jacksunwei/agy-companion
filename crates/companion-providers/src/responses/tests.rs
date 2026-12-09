@@ -917,3 +917,143 @@ async fn adapter_401_retry_respects_dialect_capability_and_passes_auth_context()
     assert_eq!(reqs[1].0, "Bearer sk-oauth-refreshed");
     handle_b.abort();
 }
+
+#[test]
+fn sse_translator_handles_reasoning_text_delta_and_repairs_tool_args() {
+    let config = ResponsesTranslatorConfig::standard("OpenCode Go");
+    let request = json!({
+        "tools": [{
+            "type": "function",
+            "name": "call_mcp_tool",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "ServerName": { "type": "string" },
+                    "Arguments": {}
+                }
+            }
+        }]
+    });
+    let schemas = Arc::new(crate::tool_args::ToolSchemas::from_upstream_request(
+        &request,
+    ));
+    let mut tx = ResponsesSseTranslator::with_config(config).with_tool_schemas(schemas);
+    let sse = concat!(
+        "data: {\"type\":\"response.reasoning_text.delta\",\"delta\":\"thinking...\"}\n\n",
+        "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"call_mcp_tool\",\"arguments\":\"\"}}\n\n",
+        "data: {\"type\":\"response.function_call_arguments.delta\",\"item_id\":\"fc_1\",\"output_index\":0,\"delta\":\"{\\\"ServerName\\\":\\\"{\\\\\\\"x\\\\\\\":1}\\\",\\\"Arguments\\\":\\\"{\\\\\\\"user\\\\\\\":1}\\\"}\"}\n\n",
+        "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"fc_1\",\"type\":\"function_call\",\"call_id\":\"c1\",\"name\":\"call_mcp_tool\"}}\n\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n",
+    );
+    let mut chunks = tx.push_chunk(sse.as_bytes()).expect("push");
+    chunks.extend(tx.finish().expect("finish"));
+    assert_eq!(
+        chunks[0]["candidates"][0]["content"]["parts"][0]["thought"],
+        true
+    );
+    assert_eq!(
+        chunks[0]["candidates"][0]["content"]["parts"][0]["text"],
+        "thinking..."
+    );
+    let args = &chunks[1]["candidates"][0]["content"]["parts"][0]["functionCall"]["args"];
+    assert_eq!(args["Arguments"], json!({ "user": 1 }));
+    assert_eq!(args["ServerName"], json!("{\"x\":1}"));
+}
+
+#[test]
+fn request_translator_forwards_sampling_params_and_gemini_customization() {
+    struct SamplingDialect;
+    impl ResponsesDialect for SamplingDialect {
+        type AuthContext = ();
+        fn provider_name(&self) -> &'static str {
+            "sampling"
+        }
+        fn provider_display_name(&self) -> &'static str {
+            "Sampling"
+        }
+        fn resolve_model(&self, url_model: &str) -> Result<ResolvedResponsesModel, ProviderError> {
+            Ok(ResolvedResponsesModel {
+                upstream_model: url_model.to_string(),
+                canonical_model: url_model.to_string(),
+                effort_override: None,
+            })
+        }
+        fn prepare_auth<'a>(
+            &'a self,
+            _session_id: Option<&'a str>,
+            _force_refresh: bool,
+        ) -> crate::BoxFuture<'a, Result<PreparedRequestAuth<Self::AuthContext>, ProviderError>>
+        {
+            Box::pin(async {
+                Ok(PreparedRequestAuth {
+                    headers: Vec::new(),
+                    context: (),
+                })
+            })
+        }
+        fn send_sampling_params(&self) -> bool {
+            true
+        }
+        fn customize_request_from_gemini(
+            &self,
+            body: &mut serde_json::Map<String, Value>,
+            _resolved: &ResolvedResponsesModel,
+            gemini_root: &serde_json::Map<String, Value>,
+        ) {
+            if gemini_root.contains_key("generationConfig") {
+                body.insert("reasoning".to_string(), json!({ "effort": "max" }));
+            }
+        }
+    }
+
+    let body = json!({
+        "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }],
+        "generationConfig": { "temperature": 0.4, "topP": 0.9, "maxOutputTokens": 256 }
+    });
+    let resolved = ResolvedResponsesModel {
+        upstream_model: "m1".to_string(),
+        canonical_model: "m1".to_string(),
+        effort_override: None,
+    };
+    let out = translate_gemini_to_responses_request(
+        &SamplingDialect,
+        &resolved,
+        &serde_json::to_vec(&body).unwrap(),
+        false,
+        None,
+    )
+    .expect("translate");
+    assert_eq!(out["temperature"], json!(0.4));
+    assert_eq!(out["top_p"], json!(0.9));
+    assert_eq!(out["max_output_tokens"], json!(256));
+    assert_eq!(out["reasoning"]["effort"], json!("max"));
+}
+
+#[test]
+fn unary_translator_extracts_reasoning_text_content_parts() {
+    let config = ResponsesTranslatorConfig::standard("OpenCode Go");
+    let body = json!({
+        "id": "resp_r1",
+        "status": "completed",
+        "output": [
+            {
+                "type": "reasoning",
+                "id": "rs_1",
+                "content": [{ "type": "reasoning_text", "text": "step by step" }]
+            },
+            {
+                "type": "message",
+                "role": "assistant",
+                "content": [{ "type": "output_text", "text": "answer" }]
+            }
+        ]
+    });
+    let (status, out) =
+        translate_responses_unary_json(&config, &serde_json::to_vec(&body).unwrap())
+            .expect("unary");
+    assert_eq!(status, 200);
+    let parts = out["candidates"][0]["content"]["parts"].as_array().unwrap();
+    assert_eq!(parts[0]["thought"], true);
+    assert_eq!(parts[0]["text"], "step by step");
+    assert_eq!(parts[1]["text"], "answer");
+}

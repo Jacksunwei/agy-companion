@@ -1,0 +1,495 @@
+import { buildQuotaRow, hideQuotaPopoverIfInside } from "./codex_limits.ts";
+import { el, createIcon } from "./dom.ts";
+import type { SidecarApiOutcome } from "./transport.ts";
+
+export type OpenCodeGoModelPreset = {
+  id: string;
+  display_name: string;
+};
+
+export type OpenCodeGoStatus = {
+  api_key_configured: boolean;
+  api_key_hint: string | null;
+  enabled_models: string[];
+  supported_models: OpenCodeGoModelPreset[];
+};
+
+export type OpenCodeGoUsageWindow = {
+  status: string;
+  percent: number;
+  resets_at?: string | null;
+};
+
+export type OpenCodeGoTestPayload = {
+  ok: boolean;
+  message: string;
+  usage?: {
+    rolling?: OpenCodeGoUsageWindow | null;
+    weekly?: OpenCodeGoUsageWindow | null;
+    monthly?: OpenCodeGoUsageWindow | null;
+  } | null;
+};
+
+export const OPENCODE_GO_KEY_PORTAL_URL = "https://opencode.ai/console/go";
+
+type CallTool = <T>(
+  name: string,
+  args: Record<string, unknown>,
+  parser: (raw: unknown) => T | null,
+) => Promise<SidecarApiOutcome<T>>;
+
+function isObj(raw: unknown): raw is Record<string, unknown> {
+  return typeof raw === "object" && raw !== null && !Array.isArray(raw);
+}
+
+function payloadOf(raw: unknown): unknown {
+  return isObj(raw) && "data" in raw ? raw.data : raw;
+}
+
+export function parseOpenCodeGoStatus(raw: unknown): OpenCodeGoStatus | null {
+  const v = payloadOf(raw);
+  if (!isObj(v)) return null;
+  if (typeof v.api_key_configured !== "boolean") return null;
+  if (!Array.isArray(v.enabled_models) || !Array.isArray(v.supported_models)) return null;
+  const enabled = v.enabled_models.filter((m): m is string => typeof m === "string");
+  const supported: OpenCodeGoModelPreset[] = [];
+  for (const m of v.supported_models) {
+    if (isObj(m) && typeof m.id === "string" && typeof m.display_name === "string") {
+      supported.push({ id: m.id, display_name: m.display_name });
+    }
+  }
+  return {
+    api_key_configured: v.api_key_configured,
+    api_key_hint: typeof v.api_key_hint === "string" ? v.api_key_hint : null,
+    enabled_models: enabled,
+    supported_models: supported,
+  };
+}
+
+function parseWindow(raw: unknown): OpenCodeGoUsageWindow | null {
+  if (!isObj(raw) || typeof raw.percent !== "number") return null;
+  return {
+    status: typeof raw.status === "string" ? raw.status : "ok",
+    percent: Math.max(0, Math.min(100, raw.percent)),
+    resets_at: typeof raw.resets_at === "string" ? raw.resets_at : null,
+  };
+}
+
+export function parseOpenCodeGoTestPayload(raw: unknown): OpenCodeGoTestPayload | null {
+  const v = payloadOf(raw);
+  if (!isObj(v) || typeof v.ok !== "boolean" || typeof v.message !== "string") return null;
+  const usage = isObj(v.usage)
+    ? {
+        rolling: parseWindow(v.usage.rolling),
+        weekly: parseWindow(v.usage.weekly),
+        monthly: parseWindow(v.usage.monthly),
+      }
+    : null;
+  return { ok: v.ok, message: v.message, usage };
+}
+
+export function formatUsageLine(usage: OpenCodeGoTestPayload["usage"]): string {
+  if (!usage) return "";
+  const parts: string[] = [];
+  const add = (label: string, w: OpenCodeGoUsageWindow | null | undefined): void => {
+    if (!w) return;
+    const limited = w.percent >= 100 ? " (limit reached)" : "";
+    parts.push(`${label} ${Math.round(w.percent)}%${limited}`);
+  };
+  add("5h", usage.rolling);
+  add("Week", usage.weekly);
+  add("Month", usage.monthly);
+  return parts.length ? `Used: ${parts.join(" · ")}` : "";
+}
+
+type OpenCodeGoUsage = NonNullable<OpenCodeGoTestPayload["usage"]>;
+
+/** Minimum gap between automatic usage reloads (Test always reloads). */
+const USAGE_REFRESH_INTERVAL_MS = 60_000;
+
+function parseIsoMs(raw: string | null | undefined): number | null {
+  if (!raw) return null;
+  const ms = Date.parse(raw);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/** Remaining-quota tiles (same widget as Codex limits) for each reported usage window. */
+export function buildOpenCodeGoLimitTiles(usage: OpenCodeGoUsage, now: Date): HTMLElement[] {
+  const windows: Array<[string, OpenCodeGoUsageWindow | null | undefined]> = [
+    ["5-hour limit", usage.rolling],
+    ["Weekly limit", usage.weekly],
+    ["Monthly limit", usage.monthly],
+  ];
+  const tiles: HTMLElement[] = [];
+  for (const [label, window] of windows) {
+    if (!window) continue;
+    tiles.push(
+      buildQuotaRow(
+        {
+          label,
+          ariaLabel: `${label} remaining`,
+          remainingPercent: 100 - window.percent,
+          resetsAtMs: parseIsoMs(window.resets_at),
+          detailLines: [`${Math.round(window.percent)}% used`],
+        },
+        now,
+      ),
+    );
+  }
+  return tiles;
+}
+
+const DEFAULT_OPENCODE_GO_MODELS = ["deepseek-v4.1-flash", "muse-spark-1.3-contributor"];
+
+export function createOpenCodeGoCard(deps: {
+  callTool: CallTool;
+  onOpenExternalUrl: (url: string, displayUrl: string) => void;
+  canCall?: () => boolean;
+}): {
+  root: HTMLElement;
+  refresh: () => Promise<void>;
+  refreshUsage: () => Promise<void>;
+  update: () => void;
+} {
+  let status: OpenCodeGoStatus | null = null;
+  let busy = false;
+  let editing = false;
+  let clearConfirmOpen = false;
+  let refreshInFlight = false;
+  let usageEpoch = 0;
+  let usage: OpenCodeGoUsage | null = null;
+  let usageError: string | null = null;
+  let usageLoading = false;
+  let usageLoadedAt = 0;
+
+  const card = el("section", "card prov-card");
+  card.setAttribute("data-provider", "opencode-go");
+
+  const hdr = el("div", "prov-hdr");
+  const provId = el("div", "prov-id");
+  provId.append(el("h3", "prov-title", "OpenCode Go"));
+  const statusTag = el("span", "tag");
+  const statusDot = el("span", "sdot");
+  const statusText = el("span", null, "Not set");
+  statusTag.append(statusDot, statusText);
+  provId.append(statusTag);
+
+  const actionsBox = el("div", "prov-actions");
+  const getKeyBtn = el("button", "lnk", "Get API key ↗");
+  getKeyBtn.type = "button";
+  getKeyBtn.title = OPENCODE_GO_KEY_PORTAL_URL;
+  getKeyBtn.addEventListener("click", () =>
+    deps.onOpenExternalUrl(OPENCODE_GO_KEY_PORTAL_URL, "opencode.ai/console/go"),
+  );
+  const testBtn = el("button", "btn btn-sm", "Test");
+  testBtn.type = "button";
+  const replaceBtn = el("button", "lnk", "Replace");
+  replaceBtn.type = "button";
+  const clearBtn = el("button", "lnk-danger", "Clear");
+  clearBtn.type = "button";
+  actionsBox.append(getKeyBtn, testBtn, replaceBtn, clearBtn);
+  hdr.append(provId, actionsBox);
+  card.append(hdr);
+
+  const keyRow = el("div", "key-row");
+  const keyLabel = el("label", "visually-hidden", "OpenCode Go API key");
+  keyLabel.setAttribute("for", "opencode-go-api-key");
+  const keyInput = el("input", "inp mono");
+  keyInput.id = "opencode-go-api-key";
+  keyInput.type = "password";
+  keyInput.autocomplete = "off";
+  keyInput.spellcheck = false;
+  keyInput.placeholder = "Paste OpenCode Go API key";
+  const keyActRow = el("div", "act-row key-act-row");
+  const saveBtn = el("button", "btn btn-primary btn-sm", "Save");
+  saveBtn.type = "button";
+  const cancelBtn = el("button", "btn btn-sm", "Cancel");
+  cancelBtn.type = "button";
+  keyActRow.append(saveBtn, cancelBtn);
+  keyRow.append(keyLabel, keyInput, keyActRow);
+  card.append(keyRow);
+
+  const feedback = el("div", "status-line");
+  feedback.setAttribute("role", "status");
+  feedback.hidden = true;
+  card.append(feedback);
+
+  const modSec = el("div", "divider");
+  const mh = el("div", "sec-h");
+  mh.append(el("h4", "sec-t", "Enabled models"));
+  const countEl = el("span", "sec-right sec-count num");
+  mh.append(countEl);
+  modSec.append(mh);
+  const chipStrip = el("div", "chip-strip");
+  chipStrip.setAttribute("role", "group");
+  chipStrip.setAttribute("aria-label", "Enabled OpenCode Go models");
+  modSec.append(chipStrip);
+  const emptyNotice = el("div", "empty-models-notice");
+  emptyNotice.append(el("span", null, "All models paused."));
+  const restoreBtn = el("button", "lnk", "Restore defaults");
+  restoreBtn.type = "button";
+  emptyNotice.append(restoreBtn);
+  emptyNotice.hidden = true;
+  modSec.append(emptyNotice);
+  card.append(modSec);
+
+  const limitsSec = el("section", "divider codex-limits");
+  const limitsTitle = el("h4", "sec-t", "Usage limits");
+  limitsTitle.id = "opencode-go-limits-title";
+  limitsSec.setAttribute("aria-labelledby", limitsTitle.id);
+  const limitsBody = el("div");
+  limitsSec.append(limitsTitle, limitsBody);
+  limitsSec.hidden = true;
+  card.append(limitsSec);
+
+  function renderLimits(): void {
+    const configured = status?.api_key_configured ?? false;
+    hideQuotaPopoverIfInside(limitsBody);
+    limitsSec.hidden = !configured;
+    limitsBody.replaceChildren();
+    if (!configured) return;
+    const tiles = usage ? buildOpenCodeGoLimitTiles(usage, new Date(Date.now())) : [];
+    if (tiles.length > 0) {
+      const grid = el("div", tiles.length >= 3 ? "quota-grid cols-3" : "quota-grid");
+      grid.append(...tiles);
+      limitsBody.append(grid);
+    }
+    const note = usageError ??
+      (tiles.length > 0 ? null : usageLoading ? "Loading usage limits…" : "Usage limits unavailable");
+    if (note) limitsBody.append(el("p", "codex-limit-note", note));
+  }
+
+  function applyUsageResult(outcome: SidecarApiOutcome<OpenCodeGoTestPayload>): void {
+    usageLoadedAt = Date.now();
+    if (outcome.ok && outcome.data.ok) {
+      usage = outcome.data.usage ?? null;
+      usageError = null;
+    } else {
+      usageError = outcome.ok ? outcome.data.message : outcome.error;
+    }
+  }
+
+  async function loadUsage(): Promise<void> {
+    if (!status?.api_key_configured || usageLoading) return;
+    const epoch = usageEpoch;
+    usageLoading = true;
+    renderLimits();
+    const outcome = await deps.callTool("test_opencode_go", {}, parseOpenCodeGoTestPayload);
+    usageLoading = false;
+    if (epoch !== usageEpoch || !status?.api_key_configured) {
+      renderLimits();
+      return;
+    }
+    applyUsageResult(outcome);
+    renderLimits();
+  }
+
+  async function refreshUsage(): Promise<void> {
+    if (status === null) {
+      await refresh();
+      return;
+    }
+    if (Date.now() - usageLoadedAt < USAGE_REFRESH_INTERVAL_MS) return;
+    await loadUsage();
+  }
+
+  function showFeedback(kind: "ok" | "err" | "info", text: string): void {
+    feedback.className = `status-line ${kind}`;
+    feedback.textContent = text;
+    feedback.hidden = text.length === 0;
+  }
+
+  function isInteractive(): boolean {
+    return !busy && (deps.canCall ? deps.canCall() : true);
+  }
+
+  function render(): void {
+    const configured = status?.api_key_configured ?? false;
+    const interactive = isInteractive();
+    if (!configured) clearConfirmOpen = false;
+    statusDot.className = configured ? "sdot ok" : "sdot";
+    statusText.textContent = configured
+      ? status?.api_key_hint ?? "Connected"
+      : "Not set";
+    const showKeyRow = !configured || editing;
+    keyRow.hidden = !showKeyRow;
+    getKeyBtn.hidden = configured;
+    cancelBtn.hidden = !configured;
+    testBtn.hidden = !configured;
+    replaceBtn.hidden = !configured || editing;
+    clearBtn.hidden = !configured;
+    clearBtn.textContent = clearConfirmOpen ? "Confirm clear" : "Clear";
+    clearBtn.className = clearConfirmOpen ? "btn btn-danger btn-sm" : "lnk-danger";
+    const hasDraft = keyInput.value.trim().length > 0;
+    saveBtn.disabled = !interactive || !hasDraft;
+    cancelBtn.disabled = !interactive;
+    replaceBtn.disabled = !interactive;
+    testBtn.disabled = !interactive || (editing && hasDraft);
+    clearBtn.disabled = !interactive;
+    restoreBtn.disabled = !interactive;
+
+    const enabled = new Set(status?.enabled_models ?? []);
+    countEl.textContent = `${enabled.size} enabled`;
+    const presets = status?.supported_models ?? [];
+    const extra = [...enabled].filter((id) => !presets.some((p) => p.id === id));
+    const items: OpenCodeGoModelPreset[] = [
+      ...presets,
+      ...extra.map((id) => ({ id, display_name: id })),
+    ];
+    const chips: HTMLElement[] = [];
+    for (const model of items) {
+      const chip = el("button", "m-chip");
+      chip.type = "button";
+      chip.setAttribute("role", "checkbox");
+      chip.setAttribute("aria-checked", String(enabled.has(model.id)));
+      chip.title = model.id;
+      chip.disabled = !interactive;
+      const chk = el("span", "chk");
+      chk.append(createIcon("check"));
+      chip.append(chk, el("span", null, model.display_name));
+      chip.addEventListener("click", () => void toggleModel(model.id));
+      chips.push(chip);
+    }
+    chipStrip.replaceChildren(...chips);
+    modSec.hidden = !configured;
+    emptyNotice.hidden = !configured || enabled.size > 0;
+    if (!configured) {
+      usage = null;
+      usageError = null;
+      usageLoadedAt = 0;
+    }
+    renderLimits();
+  }
+
+  async function save(args: Record<string, unknown>, okText: string): Promise<boolean> {
+    if (!isInteractive()) return false;
+    busy = true;
+    clearConfirmOpen = false;
+    if ("api_key" in args) {
+      usageEpoch += 1;
+    }
+    render();
+    const outcome = await deps.callTool("save_opencode_go", args, parseOpenCodeGoStatus);
+    busy = false;
+    if (outcome.ok) {
+      status = outcome.data;
+      showFeedback("ok", okText);
+    } else {
+      showFeedback("err", outcome.error);
+    }
+    render();
+    return outcome.ok;
+  }
+
+  async function toggleModel(id: string): Promise<void> {
+    if (!status || !isInteractive()) return;
+    const current = status.enabled_models;
+    const next = current.includes(id) ? current.filter((m) => m !== id) : [...current, id];
+    await save({ enabled_models: next }, "Models updated · reopen the model picker to refresh");
+  }
+
+  restoreBtn.addEventListener("click", () => {
+    void save({ enabled_models: DEFAULT_OPENCODE_GO_MODELS }, "Default models restored");
+  });
+
+  saveBtn.addEventListener("click", () => {
+    const key = keyInput.value.trim();
+    if (!key) return;
+    void save({ api_key: { set: key } }, "API key saved").then((ok) => {
+      if (ok) {
+        keyInput.value = "";
+        editing = false;
+        render();
+        void runTest();
+      }
+    });
+  });
+  keyInput.addEventListener("input", () => {
+    const interactive = isInteractive();
+    const hasDraft = keyInput.value.trim().length > 0;
+    saveBtn.disabled = !interactive || !hasDraft;
+    testBtn.disabled = !interactive || (editing && hasDraft);
+  });
+  keyInput.addEventListener("keydown", (event) => {
+    if (event.isComposing || event.keyCode === 229) return;
+    if (event.key === "Escape" && editing) {
+      event.preventDefault();
+      editing = false;
+      clearConfirmOpen = false;
+      keyInput.value = "";
+      render();
+      return;
+    }
+    if (event.key === "Enter" && !saveBtn.disabled) {
+      event.preventDefault();
+      saveBtn.click();
+    }
+  });
+  cancelBtn.addEventListener("click", () => {
+    editing = false;
+    clearConfirmOpen = false;
+    keyInput.value = "";
+    render();
+  });
+  replaceBtn.addEventListener("click", () => {
+    editing = true;
+    clearConfirmOpen = false;
+    render();
+    keyInput.focus();
+  });
+  clearBtn.addEventListener("click", () => {
+    if (!isInteractive()) return;
+    if (!clearConfirmOpen) {
+      clearConfirmOpen = true;
+      render();
+      return;
+    }
+    editing = false;
+    keyInput.value = "";
+    void save({ api_key: "clear" }, "API key removed");
+  });
+
+  async function runTest(): Promise<void> {
+    if (!isInteractive()) return;
+    busy = true;
+    clearConfirmOpen = false;
+    const epoch = usageEpoch;
+    showFeedback("info", "Testing…");
+    render();
+    const outcome = await deps.callTool("test_opencode_go", {}, parseOpenCodeGoTestPayload);
+    busy = false;
+    if (epoch === usageEpoch && status?.api_key_configured) {
+      applyUsageResult(outcome);
+    }
+    if (outcome.ok) {
+      const usageLine = formatUsageLine(outcome.data.usage);
+      showFeedback(
+        outcome.data.ok ? "ok" : "err",
+        usageLine ? `${outcome.data.message} · ${usageLine}` : outcome.data.message,
+      );
+    } else {
+      showFeedback("err", outcome.error);
+    }
+    render();
+  }
+  testBtn.addEventListener("click", () => void runTest());
+
+  async function refresh(): Promise<void> {
+    if (refreshInFlight) return;
+    refreshInFlight = true;
+    try {
+      const outcome = await deps.callTool("get_opencode_go", {}, parseOpenCodeGoStatus);
+      if (outcome.ok) {
+        status = outcome.data;
+        clearConfirmOpen = false;
+      }
+      render();
+      await loadUsage();
+    } finally {
+      refreshInFlight = false;
+    }
+  }
+
+  render();
+  return { root: card, refresh, refreshUsage, update: render };
+}

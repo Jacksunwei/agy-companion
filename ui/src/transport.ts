@@ -21,7 +21,10 @@ export type AllowedSidecarTool =
   | "check_update"
   | "start_upgrade"
   | "reopen_with_companion"
-  | "cancel_reopen_with_companion";
+  | "cancel_reopen_with_companion"
+  | "get_opencode_go"
+  | "save_opencode_go"
+  | "test_opencode_go";
 
 const ALLOWED_SIDECAR_TOOLS: ReadonlySet<string> = new Set<AllowedSidecarTool>([
   "get_settings",
@@ -40,6 +43,9 @@ const ALLOWED_SIDECAR_TOOLS: ReadonlySet<string> = new Set<AllowedSidecarTool>([
   "start_upgrade",
   "reopen_with_companion",
   "cancel_reopen_with_companion",
+  "get_opencode_go",
+  "save_opencode_go",
+  "test_opencode_go",
 ]);
 
 const CONVERSATION_SCOPED_TOOLS: ReadonlySet<string> = new Set<AllowedSidecarTool>([

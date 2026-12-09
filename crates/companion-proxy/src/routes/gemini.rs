@@ -49,7 +49,11 @@ pub(super) async fn proxy_gemini_handler(
     let max_model_len = companion_core::MAX_GEMINI_MODEL_LEN
         .max(companion_core::MAX_CODEX_MODEL_LEN)
         .max(companion_core::MAX_OLLAMA_MODEL_LEN)
-        .max(companion_core::MAX_OPENROUTER_SLUG_LEN);
+        .max(companion_core::MAX_OPENROUTER_SLUG_LEN)
+        .max(
+            companion_core::OPENCODE_GO_MODEL_PREFIX.len()
+                + companion_core::opencode_go::MAX_OPENCODE_GO_MODEL_LEN,
+        );
     if model == "unknown"
         || model.len() > max_model_len
         || model == "."
@@ -61,13 +65,19 @@ pub(super) async fn proxy_gemini_handler(
     }
     let is_openrouter = companion_core::is_openrouter_proxy_slug(&model);
     let is_gemini = !is_openrouter && companion_core::is_supported_gemini_model(&model);
-    let is_ollama = !is_openrouter && !is_gemini && companion_core::is_ollama_model(&model);
-    let is_codex =
-        !is_openrouter && !is_gemini && !is_ollama && companion_core::is_codex_model(&model);
-    if !is_openrouter && !is_gemini && !is_ollama && !is_codex {
+    let is_opencode_go =
+        !is_openrouter && !is_gemini && companion_core::is_opencode_go_model(&model);
+    let is_ollama =
+        !is_openrouter && !is_gemini && !is_opencode_go && companion_core::is_ollama_model(&model);
+    let is_codex = !is_openrouter
+        && !is_gemini
+        && !is_opencode_go
+        && !is_ollama
+        && companion_core::is_codex_model(&model);
+    if !is_openrouter && !is_gemini && !is_opencode_go && !is_ollama && !is_codex {
         return json_error_response(
             StatusCode::BAD_REQUEST,
-            "unsupported model: only Gemini 3.8+ and Gemini 4+, supported OpenAI Codex, Ollama, or OpenRouter models are supported (unset GOOGLE_GEMINI_BASE_URL to reach Gemini API directly)",
+            "unsupported model: only Gemini 3.8+ and Gemini 4+, supported OpenAI Codex, Ollama, OpenRouter, or OpenCode Go (ocgo-*) models are supported (unset GOOGLE_GEMINI_BASE_URL to reach Gemini API directly)",
         );
     }
 
@@ -96,6 +106,17 @@ pub(super) async fn proxy_gemini_handler(
         (Arc::clone(openrouter), UsageOrigin::OpenRouterProxy)
     } else if is_gemini {
         (Arc::clone(&active.provider), UsageOrigin::GeminiProxy)
+    } else if is_opencode_go {
+        let Some(opencode_go) = active.opencode_go_provider.as_ref() else {
+            return json_error_response(
+                StatusCode::UNAUTHORIZED,
+                companion_providers::OPENCODE_GO_NOT_AUTHENTICATED_MSG,
+            );
+        };
+        (
+            Arc::clone(opencode_go) as Arc<dyn companion_providers::ProviderAdapter>,
+            UsageOrigin::OpenCodeGoProxy,
+        )
     } else if is_ollama {
         let Some(ollama) = active.ollama_provider.as_ref() else {
             return json_error_response(

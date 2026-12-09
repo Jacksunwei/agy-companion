@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::pin::Pin;
+use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use bytes::Bytes;
@@ -11,10 +12,12 @@ use super::dialect::{ResponsesDialect, ResponsesTranslatorConfig};
 use super::reasoning::encode_responses_reasoning_signature;
 use super::response::{
     extract_responses_usage_metadata, extract_safe_responses_error_fields_from_value,
-    join_reasoning_summary_parts, map_responses_finish_reason, parse_function_call_arguments,
-    sanitize_responses_error_json_with_messages, update_trailing_newlines,
+    join_reasoning_content_parts, join_reasoning_summary_parts, map_responses_finish_reason,
+    parse_function_call_arguments, sanitize_responses_error_json_with_messages,
+    update_trailing_newlines,
 };
 use crate::ProviderError;
+use crate::tool_args::ToolSchemas;
 pub use crate::translate_common::{
     DEFAULT_MAX_SSE_EVENT_BYTES as DEFAULT_MAX_RESPONSES_SSE_EVENT_BYTES,
     DEFAULT_MAX_TOOL_CALL_ARGS_BYTES, DEFAULT_MAX_TOTAL_TOOL_CALL_ARGS_BYTES,
@@ -41,6 +44,7 @@ struct PendingFunctionCall {
 struct StreamedReasoningItem {
     item_id: Option<String>,
     output_index: Option<u64>,
+    emitted_summary: bool,
 }
 
 /// Result of feeding a chunk (or EOF flush) into [`ResponsesSseTranslator`] for streaming
@@ -72,6 +76,7 @@ pub struct ResponsesSseTranslator {
     reasoning_trailing_newlines: u8,
     saw_terminal_event: bool,
     terminal_error: Option<ProviderError>,
+    tool_schemas: Option<Arc<ToolSchemas>>,
 }
 
 impl ResponsesSseTranslator {
@@ -115,7 +120,15 @@ impl ResponsesSseTranslator {
             reasoning_trailing_newlines: 0,
             saw_terminal_event: false,
             terminal_error: None,
+            tool_schemas: None,
         }
+    }
+
+    /// Attaches declared tool schemas so stringified nested tool arguments are repaired before
+    /// emitting Gemini `functionCall` parts.
+    pub fn with_tool_schemas(mut self, tool_schemas: Arc<ToolSchemas>) -> Self {
+        self.tool_schemas = (!tool_schemas.is_empty()).then_some(tool_schemas);
+        self
     }
 
     /// Formats a translated Gemini chunk JSON value into a wire SSE frame (`data: <json>\n\n`).
@@ -384,7 +397,12 @@ impl ResponsesSseTranslator {
         None
     }
 
-    fn record_streamed_reasoning_item(&mut self, item_id: Option<&str>, output_index: Option<u64>) {
+    fn record_streamed_reasoning_item(
+        &mut self,
+        item_id: Option<&str>,
+        output_index: Option<u64>,
+        is_summary: bool,
+    ) {
         if let Some(pos) = self.find_streamed_reasoning_index(item_id, output_index) {
             let entry = &mut self.streamed_reasoning_items[pos];
             if entry.item_id.is_none() {
@@ -393,6 +411,7 @@ impl ResponsesSseTranslator {
             if entry.output_index.is_none() {
                 entry.output_index = output_index;
             }
+            entry.emitted_summary |= is_summary;
             return;
         }
         if self.streamed_reasoning_items.len() >= MAX_TRACKED_REASONING_ITEMS {
@@ -401,6 +420,7 @@ impl ResponsesSseTranslator {
         self.streamed_reasoning_items.push(StreamedReasoningItem {
             item_id: item_id.map(str::to_owned),
             output_index,
+            emitted_summary: is_summary,
         });
     }
 
@@ -430,10 +450,20 @@ impl ResponsesSseTranslator {
                     self.needs_reasoning_part_separator = true;
                 }
             }
-            "response.reasoning_summary_text.delta" => {
+            "response.reasoning_summary_text.delta" | "response.reasoning_text.delta" => {
                 if let Some(delta) = event.get("delta").and_then(Value::as_str)
                     && !delta.is_empty()
                 {
+                    let is_summary = event_type == "response.reasoning_summary_text.delta";
+                    let item_id = non_empty_str(event.get("item_id"));
+                    let output_index = event.get("output_index").and_then(Value::as_u64);
+                    if !is_summary
+                        && self
+                            .find_streamed_reasoning_index(item_id, output_index)
+                            .is_some_and(|pos| self.streamed_reasoning_items[pos].emitted_summary)
+                    {
+                        return Ok(());
+                    }
                     let emitted = if self.needs_reasoning_part_separator {
                         self.needs_reasoning_part_separator = false;
                         let leading_newlines = delta.bytes().take_while(|&b| b == b'\n').count();
@@ -453,9 +483,7 @@ impl ResponsesSseTranslator {
                     } else {
                         delta.to_string()
                     };
-                    let item_id = non_empty_str(event.get("item_id"));
-                    let output_index = event.get("output_index").and_then(Value::as_u64);
-                    self.record_streamed_reasoning_item(item_id, output_index);
+                    self.record_streamed_reasoning_item(item_id, output_index, is_summary);
                     self.reasoning_trailing_newlines =
                         update_trailing_newlines(self.reasoning_trailing_newlines, &emitted);
                     out.push(gemini_thought_chunk(&emitted));
@@ -595,8 +623,16 @@ impl ResponsesSseTranslator {
                                 if pos == self.streamed_reasoning_items.len() {
                                     self.reset_reasoning_part_separator();
                                 }
-                            } else if let Some(summary) = summary {
-                                let text = join_reasoning_summary_parts(summary);
+                            } else {
+                                let mut text = summary
+                                    .map(|s| join_reasoning_summary_parts(s))
+                                    .unwrap_or_default();
+                                if text.is_empty()
+                                    && let Some(content) =
+                                        item.get("content").and_then(Value::as_array)
+                                {
+                                    text = join_reasoning_content_parts(content);
+                                }
                                 if !text.is_empty() {
                                     out.push(gemini_thought_chunk(&text));
                                 }
@@ -681,11 +717,14 @@ impl ResponsesSseTranslator {
                                 .filter(|s| !s.is_empty())
                                 .or_else(|| item.get("arguments").and_then(Value::as_str))
                                 .unwrap_or("");
-                            let parsed_args = parse_function_call_arguments(
+                            let mut parsed_args = parse_function_call_arguments(
                                 raw_args,
                                 self.max_tool_args_bytes,
                                 self.config.provider_display_name,
                             )?;
+                            if let Some(schemas) = &self.tool_schemas {
+                                parsed_args = schemas.repair(&name, parsed_args);
+                            }
 
                             out.push(json!({
                                 "candidates": [{

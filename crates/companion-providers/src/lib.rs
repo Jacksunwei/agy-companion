@@ -6,9 +6,11 @@ pub mod gemini;
 pub mod http_client;
 pub mod ls_client;
 pub mod ollama;
+pub mod opencode_go;
 pub mod openrouter;
 pub mod probe_client;
 pub mod responses;
+pub mod tool_args;
 pub(crate) mod translate_common;
 
 use std::borrow::Cow;
@@ -85,6 +87,10 @@ pub use ollama::{
     parse_balance_response, parse_gemini_ollama_path, parse_usage_response,
     sanitize_ollama_error_json, synthesize_ollama_response_id, translate_gemini_to_ollama_request,
     translate_ollama_unary_response,
+};
+pub use opencode_go::{
+    OPENCODE_GO_NOT_AUTHENTICATED_MSG, OpenCodeGoProvider, OpenCodeGoUsage, OpenCodeGoUsageWindow,
+    enable_opencode_go_catalog_refresh, opencode_go_models_list,
 };
 pub use openrouter::{
     CodingFilterReason, DEFAULT_OPENROUTER_CATALOG_TTL, DEFAULT_OPENROUTER_METADATA_TIMEOUT,

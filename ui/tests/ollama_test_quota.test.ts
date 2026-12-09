@@ -59,9 +59,10 @@ async function mountOllamaPanel(
   const root = env.document.createElement("div");
   root.id = "app";
   env.document.body.append(root);
-  t.mock.method(globalThis, "fetch", async (path: string, init?: RequestInit) =>
-    respond(path, init),
-  );
+  t.mock.method(globalThis, "fetch", async (path: string, init?: RequestInit) => {
+    if (path === "/_api/get_opencode_go") return Response.json({ api_key_configured: false, api_key_hint: null, enabled_models: [], supported_models: [] });
+    return respond(path, init);
+  });
 
   const mainUrl = new URL("../src/main.ts", import.meta.url);
   mainUrl.searchParams.set("case", t.name);

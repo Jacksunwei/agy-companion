@@ -72,7 +72,7 @@ rm -rf "${TMP_SHOTS}"
 
 ## 4. Reloading Config & Replacing a Stale Proxy Sidecar PID
 
-- Credentials (`auth/{gemini,codex,ollama}.json`) and `config.json` (`base_url`, `default_model`, `enabled_models`, `check_for_updates`) hot-reload via mtime without restarting the proxy.
+- Credentials (`auth/{gemini,codex,ollama,openrouter,opencode-go}.json`) and `config.json` (`base_url`, `default_model`, `enabled_models`, `check_for_updates`) hot-reload via mtime without restarting the proxy.
 - Binary, baked UI, or `listen_port` changes require restarting the proxy sidecar. Execute takeover directly rather than handing users `kill` commands:
 
 ```bash

@@ -187,135 +187,203 @@ pub struct OllamaCredentials {
     pub api_key: SecretString,
 }
 
-impl OllamaCredentials {
-    pub fn new(api_key: SecretString) -> Self {
-        Self {
-            schema_version: AUTH_SCHEMA_VERSION,
-            api_key,
-        }
-    }
-
-    pub fn parse(raw: &str) -> Result<Self, CoreError> {
-        if !is_printable_ascii_with_space(raw.as_bytes()) {
-            return Err(CoreError::InvalidAuthCredentials {
-                reason:
-                    "ollama api_key must contain only printable ASCII characters without control characters"
-                        .to_string(),
-            });
-        }
-        let trimmed = raw.trim_matches(' ');
-        if trimmed.is_empty() || !is_header_safe_ascii(trimmed) {
-            return Err(CoreError::InvalidAuthCredentials {
-                reason:
-                    "ollama api_key must be non-empty header-safe ASCII without internal spaces"
-                        .to_string(),
-            });
-        }
-        if is_placeholder_api_key(trimmed) {
-            return Err(CoreError::InvalidAuthCredentials {
-                reason:
-                    "ollama api_key cannot be set to the internal proxy placeholder ('agy-companion-local'); enter a real Ollama API key"
-                        .to_string(),
-            });
-        }
-        Ok(Self::new(SecretString::new(trimmed)))
-    }
-
-    pub fn validate(&self) -> Result<(), CoreError> {
-        if self.schema_version != AUTH_SCHEMA_VERSION {
-            return Err(CoreError::UnsupportedAuthSchemaVersion {
-                found: self.schema_version,
-                supported: AUTH_SCHEMA_VERSION,
-            });
-        }
-        if !is_header_safe_ascii(self.api_key.expose()) {
-            return Err(CoreError::InvalidAuthCredentials {
-                reason: "ollama api_key must be non-empty header-safe ASCII".to_string(),
-            });
-        }
-        if is_placeholder_api_key(self.api_key.expose()) {
-            return Err(CoreError::InvalidAuthCredentials {
-                reason:
-                    "ollama api_key cannot be set to the internal proxy placeholder ('agy-companion-local')"
-                        .to_string(),
-            });
-        }
-        Ok(())
-    }
-
-    pub fn api_key_hint(&self) -> Option<String> {
-        crate::redaction::api_key_hint(Some(self.api_key.expose()))
-    }
-
-    /// Dual-layer disk parser preserving exact non-leaking `CoreError` variants:
-    /// - Malformed JSON -> `CoreError::ParseAuth { path, line, column }` (zero secret echo)
-    /// - Unsupported `schema_version` (`!= 1`) -> `CoreError::UnsupportedAuthSchemaVersion`
-    /// - Control chars / non-ASCII / internal spaces -> `CoreError::InvalidAuthCredentials`
-    /// - Missing / `null` / empty / ASCII spaces / clean `PROXY_PLACEHOLDER_API_KEY` -> `Ok(None)`
-    /// - Valid key -> `Ok(Some(OllamaCredentials))`
-    pub fn from_json_str(raw: &str, path: &Path) -> Result<Option<Self>, CoreError> {
-        let version_probe: serde_json::Value =
-            serde_json::from_str(raw).map_err(|err| CoreError::ParseAuth {
-                path: path.to_path_buf(),
-                line: err.line(),
-                column: err.column(),
-            })?;
-        if let Some(found) = version_probe
-            .get("schema_version")
-            .and_then(serde_json::Value::as_u64)
-            && found != u64::from(AUTH_SCHEMA_VERSION)
-        {
-            return Err(CoreError::UnsupportedAuthSchemaVersion {
-                found: u32::try_from(found).unwrap_or(u32::MAX),
-                supported: AUTH_SCHEMA_VERSION,
-            });
-        }
-
-        let raw_creds: RawOllamaCredentials =
-            serde_json::from_str(raw).map_err(|err| CoreError::ParseAuth {
-                path: path.to_path_buf(),
-                line: err.line(),
-                column: err.column(),
-            })?;
-
-        if raw_creds.schema_version != AUTH_SCHEMA_VERSION {
-            return Err(CoreError::UnsupportedAuthSchemaVersion {
-                found: raw_creds.schema_version,
-                supported: AUTH_SCHEMA_VERSION,
-            });
-        }
-
-        let Some(ref raw_key) = raw_creds.api_key else {
-            return Ok(None);
-        };
-        if !is_printable_ascii_with_space(raw_key.as_bytes()) {
-            return Err(CoreError::InvalidAuthCredentials {
-                reason:
-                    "ollama api_key must contain only printable ASCII characters without control characters"
-                        .to_string(),
-            });
-        }
-        let trimmed = raw_key.trim_matches(' ');
-        if trimmed.is_empty() || is_placeholder_api_key(trimmed) {
-            return Ok(None);
-        }
-        if !is_header_safe_ascii(trimmed) {
-            return Err(CoreError::InvalidAuthCredentials {
-                reason:
-                    "ollama api_key must be non-empty header-safe ASCII without internal spaces"
-                        .to_string(),
-            });
-        }
-        Ok(Some(Self::new(SecretString::new(trimmed))))
-    }
-
-    pub fn from_json_bytes(bytes: &[u8], path: &Path) -> Result<Option<Self>, CoreError> {
-        let raw = std::str::from_utf8(bytes).map_err(|_| FsError::InvalidUtf8 {
-            path: path.to_path_buf(),
-        })?;
-        Self::from_json_str(raw, path)
-    }
+/// Error wording for a provider's bearer API key (`field` names the key in validation errors,
+/// `product` is used in user-facing guidance).
+#[derive(Clone, Copy)]
+struct ApiKeyLabels {
+    field: &'static str,
+    product: &'static str,
 }
+
+const OLLAMA_KEY_LABELS: ApiKeyLabels = ApiKeyLabels {
+    field: "ollama api_key",
+    product: "Ollama API key",
+};
+
+const OPENCODE_GO_KEY_LABELS: ApiKeyLabels = ApiKeyLabels {
+    field: "OpenCode Go API key",
+    product: "OpenCode Go API key",
+};
+
+fn parse_bearer_api_key(raw: &str, labels: ApiKeyLabels) -> Result<SecretString, CoreError> {
+    let field = labels.field;
+    if !is_printable_ascii_with_space(raw.as_bytes()) {
+        return Err(CoreError::InvalidAuthCredentials {
+            reason: format!(
+                "{field} must contain only printable ASCII characters without control characters"
+            ),
+        });
+    }
+    let trimmed = raw.trim_matches(' ');
+    if trimmed.is_empty() || !is_header_safe_ascii(trimmed) {
+        return Err(CoreError::InvalidAuthCredentials {
+            reason: format!("{field} must be non-empty header-safe ASCII without internal spaces"),
+        });
+    }
+    if is_placeholder_api_key(trimmed) {
+        return Err(CoreError::InvalidAuthCredentials {
+            reason: format!(
+                "{field} cannot be set to the internal proxy placeholder ('agy-companion-local'); enter a real {}",
+                labels.product
+            ),
+        });
+    }
+    Ok(SecretString::new(trimmed))
+}
+
+fn validate_bearer_api_key(
+    schema_version: u32,
+    api_key: &SecretString,
+    labels: ApiKeyLabels,
+) -> Result<(), CoreError> {
+    let field = labels.field;
+    if schema_version != AUTH_SCHEMA_VERSION {
+        return Err(CoreError::UnsupportedAuthSchemaVersion {
+            found: schema_version,
+            supported: AUTH_SCHEMA_VERSION,
+        });
+    }
+    if !is_header_safe_ascii(api_key.expose()) {
+        return Err(CoreError::InvalidAuthCredentials {
+            reason: format!("{field} must be non-empty header-safe ASCII"),
+        });
+    }
+    if is_placeholder_api_key(api_key.expose()) {
+        return Err(CoreError::InvalidAuthCredentials {
+            reason: format!(
+                "{field} cannot be set to the internal proxy placeholder ('agy-companion-local')"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Dual-layer disk parser for `{"schema_version":1,"api_key":"..."}` bearer-key files,
+/// preserving exact non-leaking `CoreError` variants:
+/// - Malformed JSON -> `CoreError::ParseAuth { path, line, column }` (zero secret echo)
+/// - Unsupported `schema_version` (`!= 1`) -> `CoreError::UnsupportedAuthSchemaVersion`
+/// - Control chars / non-ASCII / internal spaces -> `CoreError::InvalidAuthCredentials`
+/// - Missing / `null` / empty / ASCII spaces / clean `PROXY_PLACEHOLDER_API_KEY` -> `Ok(None)`
+/// - Valid key -> `Ok(Some(key))`
+fn bearer_api_key_from_json_str(
+    raw: &str,
+    path: &Path,
+    labels: ApiKeyLabels,
+) -> Result<Option<SecretString>, CoreError> {
+    let field = labels.field;
+    let version_probe: serde_json::Value =
+        serde_json::from_str(raw).map_err(|err| CoreError::ParseAuth {
+            path: path.to_path_buf(),
+            line: err.line(),
+            column: err.column(),
+        })?;
+    if let Some(found) = version_probe
+        .get("schema_version")
+        .and_then(serde_json::Value::as_u64)
+        && found != u64::from(AUTH_SCHEMA_VERSION)
+    {
+        return Err(CoreError::UnsupportedAuthSchemaVersion {
+            found: u32::try_from(found).unwrap_or(u32::MAX),
+            supported: AUTH_SCHEMA_VERSION,
+        });
+    }
+
+    let raw_creds: RawOllamaCredentials =
+        serde_json::from_str(raw).map_err(|err| CoreError::ParseAuth {
+            path: path.to_path_buf(),
+            line: err.line(),
+            column: err.column(),
+        })?;
+
+    if raw_creds.schema_version != AUTH_SCHEMA_VERSION {
+        return Err(CoreError::UnsupportedAuthSchemaVersion {
+            found: raw_creds.schema_version,
+            supported: AUTH_SCHEMA_VERSION,
+        });
+    }
+
+    let Some(ref raw_key) = raw_creds.api_key else {
+        return Ok(None);
+    };
+    if !is_printable_ascii_with_space(raw_key.as_bytes()) {
+        return Err(CoreError::InvalidAuthCredentials {
+            reason: format!(
+                "{field} must contain only printable ASCII characters without control characters"
+            ),
+        });
+    }
+    let trimmed = raw_key.trim_matches(' ');
+    if trimmed.is_empty() || is_placeholder_api_key(trimmed) {
+        return Ok(None);
+    }
+    if !is_header_safe_ascii(trimmed) {
+        return Err(CoreError::InvalidAuthCredentials {
+            reason: format!("{field} must be non-empty header-safe ASCII without internal spaces"),
+        });
+    }
+    Ok(Some(SecretString::new(trimmed)))
+}
+
+fn utf8_auth_bytes<'a>(bytes: &'a [u8], path: &Path) -> Result<&'a str, CoreError> {
+    std::str::from_utf8(bytes).map_err(|_| {
+        FsError::InvalidUtf8 {
+            path: path.to_path_buf(),
+        }
+        .into()
+    })
+}
+
+/// Implements the shared bearer-key API (`new`, `parse`, `validate`, `api_key_hint`,
+/// `from_json_str`, `from_json_bytes`) for a `{schema_version, api_key}` credentials type.
+macro_rules! impl_bearer_api_key_credentials {
+    ($ty:ident, $labels:expr) => {
+        impl $ty {
+            pub fn new(api_key: SecretString) -> Self {
+                Self {
+                    schema_version: AUTH_SCHEMA_VERSION,
+                    api_key,
+                }
+            }
+
+            pub fn parse(raw: &str) -> Result<Self, CoreError> {
+                parse_bearer_api_key(raw, $labels).map(Self::new)
+            }
+
+            pub fn validate(&self) -> Result<(), CoreError> {
+                validate_bearer_api_key(self.schema_version, &self.api_key, $labels)
+            }
+
+            pub fn api_key_hint(&self) -> Option<String> {
+                crate::redaction::api_key_hint(Some(self.api_key.expose()))
+            }
+
+            /// See [`bearer_api_key_from_json_str`] for the exact error contract.
+            pub fn from_json_str(raw: &str, path: &Path) -> Result<Option<Self>, CoreError> {
+                Ok(bearer_api_key_from_json_str(raw, path, $labels)?.map(Self::new))
+            }
+
+            pub fn from_json_bytes(bytes: &[u8], path: &Path) -> Result<Option<Self>, CoreError> {
+                Self::from_json_str(utf8_auth_bytes(bytes, path)?, path)
+            }
+        }
+    };
+}
+
+impl_bearer_api_key_credentials!(OllamaCredentials, OLLAMA_KEY_LABELS);
+
+/// Stored OpenCode Go API key persisted in `<auth_dir>/opencode-go.json`. Same on-disk shape
+/// and validation rules as [`OllamaCredentials`] (`{"schema_version":1,"api_key":"..."}`),
+/// but a distinct type so errors and logs name OpenCode Go rather than Ollama.
+///
+/// `Debug` is safe to derive because `SecretString` always formats as
+/// `"SecretString([REDACTED])"`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OpenCodeGoCredentials {
+    pub schema_version: u32,
+    pub api_key: SecretString,
+}
+
+impl_bearer_api_key_credentials!(OpenCodeGoCredentials, OPENCODE_GO_KEY_LABELS);
 
 const MAX_JWT_PAYLOAD_B64_BYTES: usize = 32 * 1024;
 
@@ -775,6 +843,23 @@ pub trait AuthStore: Send + Sync {
     fn load_openrouter(&self) -> Result<Option<OpenRouterCredentials>, CoreError>;
     fn save_openrouter(&self, creds: &OpenRouterCredentials) -> Result<(), CoreError>;
     fn clear_openrouter(&self) -> Result<(), CoreError>;
+    fn load_opencode_go(&self) -> Result<Option<OpenCodeGoCredentials>, CoreError> {
+        Ok(None)
+    }
+    /// Cheap change marker of the stored OpenCode Go key (file metadata stamp), letting
+    /// callers cache the key and skip re-reading it until it changes. `None` means the store
+    /// has no cheap change detection and must be re-read on every lookup.
+    fn opencode_go_stamp(&self) -> Option<FileStamp> {
+        None
+    }
+    fn save_opencode_go(&self, _creds: &OpenCodeGoCredentials) -> Result<(), CoreError> {
+        Err(CoreError::InvalidAuthCredentials {
+            reason: "this credential store does not support OpenCode Go keys".to_string(),
+        })
+    }
+    fn clear_opencode_go(&self) -> Result<(), CoreError> {
+        Ok(())
+    }
 }
 
 /// Filesystem-backed `AuthStore` persisting provider secrets under `<config_dir>/auth/`
@@ -809,6 +894,18 @@ impl FileAuthStore {
 
     pub fn openrouter_path(&self) -> PathBuf {
         self.auth_dir.join(OPENROUTER_AUTH_FILENAME)
+    }
+
+    pub fn opencode_go_path(&self) -> PathBuf {
+        self.auth_dir
+            .join(crate::opencode_go::OPENCODE_GO_AUTH_FILENAME)
+    }
+
+    pub fn inspect_opencode_go_stamp(&self) -> FileStamp {
+        inspect_auth_file_stamp(
+            &self.auth_dir,
+            crate::opencode_go::OPENCODE_GO_AUTH_FILENAME,
+        )
     }
 
     pub fn codex_refresh_lock_path(&self) -> PathBuf {
@@ -1045,6 +1142,57 @@ impl AuthStore for FileAuthStore {
         Ok(())
     }
 
+    fn opencode_go_stamp(&self) -> Option<FileStamp> {
+        Some(self.inspect_opencode_go_stamp())
+    }
+
+    fn load_opencode_go(&self) -> Result<Option<OpenCodeGoCredentials>, CoreError> {
+        if fs_safe::inspect_existing_dir(&self.auth_dir)?.is_none() {
+            return Ok(None);
+        }
+        let path = self.opencode_go_path();
+        let Some((raw, _meta)) = fs_safe::read_regular_file_utf8_bounded(
+            &path,
+            MAX_AUTH_FILE_BYTES,
+            SymlinkPolicy::Reject,
+        )?
+        else {
+            return Ok(None);
+        };
+        OpenCodeGoCredentials::from_json_str(&raw, &path)
+    }
+
+    fn save_opencode_go(&self, creds: &OpenCodeGoCredentials) -> Result<(), CoreError> {
+        creds.validate()?;
+        fs_safe::inspect_existing_dir(&self.auth_dir)?;
+        let mut payload =
+            serde_json::to_string_pretty(creds).map_err(|err| CoreError::SerializeAuth {
+                reason: err.to_string(),
+            })?;
+        payload.push('\n');
+        fs_safe::write_atomic(
+            &self.opencode_go_path(),
+            payload.as_bytes(),
+            AUTH_WRITE_OPTIONS,
+        )?;
+        Ok(())
+    }
+
+    fn clear_opencode_go(&self) -> Result<(), CoreError> {
+        if fs_safe::inspect_existing_dir(&self.auth_dir)?.is_none() {
+            return Ok(());
+        }
+        let path = self.opencode_go_path();
+        if fs_safe::inspect_regular_file_if_exists(&path, None)?.is_none() {
+            return Ok(());
+        }
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(CoreError::Io { path, source }),
+        }
+    }
+
     fn clear_ollama(&self) -> Result<(), CoreError> {
         if fs_safe::inspect_existing_dir(&self.auth_dir)?.is_none() {
             return Ok(());
@@ -1117,6 +1265,7 @@ pub struct MemoryAuthStore {
     codex: RwLock<Option<CodexCredentials>>,
     ollama: RwLock<Option<OllamaCredentials>>,
     openrouter: RwLock<Option<OpenRouterCredentials>>,
+    opencode_go: RwLock<Option<OpenCodeGoCredentials>>,
 }
 
 impl MemoryAuthStore {
@@ -1130,6 +1279,7 @@ impl MemoryAuthStore {
             codex: RwLock::new(None),
             ollama: RwLock::new(None),
             openrouter: RwLock::new(None),
+            opencode_go: RwLock::new(None),
         }
     }
 
@@ -1139,6 +1289,7 @@ impl MemoryAuthStore {
             codex: RwLock::new(Some(creds)),
             ollama: RwLock::new(None),
             openrouter: RwLock::new(None),
+            opencode_go: RwLock::new(None),
         }
     }
 
@@ -1148,6 +1299,7 @@ impl MemoryAuthStore {
             codex: RwLock::new(None),
             ollama: RwLock::new(Some(OllamaCredentials::new(api_key))),
             openrouter: RwLock::new(None),
+            opencode_go: RwLock::new(None),
         }
     }
 
@@ -1157,6 +1309,7 @@ impl MemoryAuthStore {
             codex: RwLock::new(None),
             ollama: RwLock::new(Some(creds)),
             openrouter: RwLock::new(None),
+            opencode_go: RwLock::new(None),
         }
     }
 
@@ -1166,6 +1319,7 @@ impl MemoryAuthStore {
             codex: RwLock::new(None),
             ollama: RwLock::new(None),
             openrouter: RwLock::new(Some(OpenRouterCredentials::new(api_key))),
+            opencode_go: RwLock::new(None),
         }
     }
 
@@ -1175,6 +1329,7 @@ impl MemoryAuthStore {
             codex: RwLock::new(None),
             ollama: RwLock::new(None),
             openrouter: RwLock::new(Some(creds)),
+            opencode_go: RwLock::new(None),
         }
     }
 }
@@ -1266,6 +1421,24 @@ impl AuthStore for MemoryAuthStore {
 
     fn clear_openrouter(&self) -> Result<(), CoreError> {
         let mut guard = self.openrouter.write().unwrap_or_else(|e| e.into_inner());
+        *guard = None;
+        Ok(())
+    }
+
+    fn load_opencode_go(&self) -> Result<Option<OpenCodeGoCredentials>, CoreError> {
+        let guard = self.opencode_go.read().unwrap_or_else(|e| e.into_inner());
+        Ok(guard.clone())
+    }
+
+    fn save_opencode_go(&self, creds: &OpenCodeGoCredentials) -> Result<(), CoreError> {
+        creds.validate()?;
+        let mut guard = self.opencode_go.write().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(creds.clone());
+        Ok(())
+    }
+
+    fn clear_opencode_go(&self) -> Result<(), CoreError> {
+        let mut guard = self.opencode_go.write().unwrap_or_else(|e| e.into_inner());
         *guard = None;
         Ok(())
     }

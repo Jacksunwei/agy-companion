@@ -770,6 +770,7 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
     let usage_sink: Arc<dyn UsageSink> = Arc::clone(&sqlite_sink) as Arc<dyn UsageSink>;
     let auth_store: Arc<dyn AuthStore> = Arc::new(FileAuthStore::for_config_path(&config_path)?);
     let wake_detector = Arc::new(WakeDetector::new());
+    companion_providers::enable_opencode_go_catalog_refresh();
     let mut codex_auth_options = codex_auth_options_from_env()?;
     codex_auth_options.wake_detector = Some(Arc::clone(&wake_detector));
     let codex_auth = Arc::new(

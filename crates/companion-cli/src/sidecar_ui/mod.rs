@@ -809,6 +809,62 @@ async fn test_connection_handler(
     }
 }
 
+async fn get_opencode_go_handler(
+    State(state): State<SidecarUiState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Some(resp) = reject_invalid_api_request(&state, &headers) {
+        return resp;
+    }
+    if !body.is_empty()
+        && let Err(err) = serde_json::from_slice::<EmptyHttpArgs>(&body)
+    {
+        return api_error(StatusCode::BAD_REQUEST, format!("invalid request: {err}"));
+    }
+    match state.ui.get_opencode_go_status().await {
+        Ok(payload) => api_ok(&payload),
+        Err(msg) => api_error(StatusCode::BAD_REQUEST, msg),
+    }
+}
+
+async fn save_opencode_go_handler(
+    State(state): State<SidecarUiState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Some(resp) = reject_invalid_api_request(&state, &headers) {
+        return resp;
+    }
+    let args: companion_ui::SaveOpenCodeGoArgs = match serde_json::from_slice(&body) {
+        Ok(parsed) => parsed,
+        Err(err) => return api_error(StatusCode::BAD_REQUEST, format!("invalid request: {err}")),
+    };
+    match state.ui.save_opencode_go(args).await {
+        Ok(payload) => api_ok(&payload),
+        Err(msg) => api_error(StatusCode::BAD_REQUEST, msg),
+    }
+}
+
+async fn test_opencode_go_handler(
+    State(state): State<SidecarUiState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Some(resp) = reject_invalid_api_request(&state, &headers) {
+        return resp;
+    }
+    if !body.is_empty()
+        && let Err(err) = serde_json::from_slice::<EmptyHttpArgs>(&body)
+    {
+        return api_error(StatusCode::BAD_REQUEST, format!("invalid request: {err}"));
+    }
+    match state.ui.test_opencode_go().await {
+        Ok(payload) => api_ok(&payload),
+        Err(msg) => api_error(StatusCode::BAD_REQUEST, msg),
+    }
+}
+
 async fn start_codex_login_handler(
     State(state): State<SidecarUiState>,
     headers: HeaderMap,
@@ -1165,6 +1221,9 @@ fn build_sidecar_ui_router_inner(
             "/_api/set_launcher_integration",
             post(set_launcher_integration_handler),
         )
+        .route("/_api/get_opencode_go", post(get_opencode_go_handler))
+        .route("/_api/save_opencode_go", post(save_opencode_go_handler))
+        .route("/_api/test_opencode_go", post(test_opencode_go_handler))
         .route("/_api/start_codex_login", post(start_codex_login_handler))
         .route("/_api/cancel_codex_login", post(cancel_codex_login_handler))
         .route(
@@ -1285,6 +1344,8 @@ where
         }
     };
 
+    // The Settings card lists the live OpenCode Go catalog.
+    companion_providers::enable_opencode_go_catalog_refresh();
     let mut ui_options = UiServerOptions::default();
     if let Some(store) = auth_store {
         ui_options = ui_options.with_auth_store_override(store);

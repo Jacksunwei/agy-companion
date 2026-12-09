@@ -1897,3 +1897,80 @@ async fn doctor_checks_openrouter_auth_absent_valid_multi_provider_corrupt_and_u
 
     handle.abort();
 }
+
+#[tokio::test]
+async fn doctor_checks_opencode_go_auth_and_lists_provider() {
+    use companion_core::OpenCodeGoCredentials;
+
+    let (port, handle) = spawn_mock_health_router(healthy_router()).await;
+    let temp = TempDir::new().expect("tempdir");
+    let cfg = temp.path().join("ocgo").join("config.json");
+    Config::default().save_secure(&cfg).unwrap();
+    let store = FileAuthStore::for_config_path(&cfg).unwrap();
+    store
+        .save_opencode_go(&OpenCodeGoCredentials::parse("sk-ocgo-doctor-secret").unwrap())
+        .unwrap();
+
+    let rep = run_doctor(
+        DoctorOptions {
+            config_override: Some(cfg.clone()),
+            port_override: Some(port),
+            ..DoctorOptions::default()
+        },
+        DoctorEnv::from_raw_values(None, None),
+    )
+    .await
+    .unwrap();
+    assert!(rep.ok);
+    let check = |name: &str| rep.checks.iter().find(|c| c.name == name).unwrap();
+    assert_eq!(check("auth_opencode_go").status, CheckStatus::Pass);
+    assert!(
+        check("auth_opencode_go")
+            .message
+            .contains("auth/opencode-go.json")
+    );
+    assert!(check("provider_auth").message.contains("OpenCode Go"));
+    assert_eq!(check("env_gemini_api_key").status, CheckStatus::Info);
+    assert!(
+        check("env_gemini_api_key")
+            .message
+            .contains("OpenCode Go is configured in auth/opencode-go.json")
+    );
+    assert!(
+        !format_doctor_json(&rep)
+            .unwrap()
+            .contains("sk-ocgo-doctor-secret")
+    );
+
+    // A corrupt key file is a critical failure that names OpenCode Go, never Ollama.
+    std::fs::write(
+        temp.path()
+            .join("ocgo")
+            .join("auth")
+            .join("opencode-go.json"),
+        r#"{"schema_version":1,"api_key":"bad key"}"#,
+    )
+    .unwrap();
+    let rep = run_doctor(
+        DoctorOptions {
+            config_override: Some(cfg),
+            port_override: Some(port),
+            ..DoctorOptions::default()
+        },
+        DoctorEnv::from_raw_values(None, None),
+    )
+    .await
+    .unwrap();
+    let bad = rep
+        .checks
+        .iter()
+        .find(|c| c.name == "auth_opencode_go")
+        .unwrap();
+    assert_eq!(bad.status, CheckStatus::Fail);
+    assert!(
+        bad.message.contains("OpenCode Go API key"),
+        "{}",
+        bad.message
+    );
+    handle.abort();
+}

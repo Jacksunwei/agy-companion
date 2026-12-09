@@ -162,5 +162,19 @@ pub(super) async fn list_models_handler(
         }
     }
 
+    if let Some(provider) = active.opencode_go_provider.as_ref()
+        && !active.opencode_go_enabled_models.is_empty()
+        && provider.is_authenticated().await
+    {
+        let mut seen: HashSet<String> = catalog.models.iter().map(|m| m.name.clone()).collect();
+        for info in
+            companion_providers::opencode_go_models_list(&active.opencode_go_enabled_models).models
+        {
+            if seen.insert(info.name.clone()) {
+                catalog.models.push(info);
+            }
+        }
+    }
+
     Json(catalog).into_response()
 }

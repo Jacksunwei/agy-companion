@@ -35,6 +35,7 @@ Credentials live in an `auth/` directory **sibling to the resolved `config.json`
     ├── gemini.json             # 0600 atomic — Google AI Studio API key
     ├── codex.json              # 0600 atomic — ChatGPT/Codex OAuth tokens + non-secret account metadata
     ├── ollama.json             # 0600 atomic — Ollama Cloud API key (see ADR 0001)
+    ├── opencode-go.json        # 0600 atomic — OpenCode Go API key (see opencode-go-provider.md)
     └── .codex-refresh.lock     # 0600 cross-process lock serializing rotating OAuth refresh-token grants
 ```
 
@@ -352,7 +353,7 @@ The listening proxy queues numeric observations off the inference path and keeps
 | Invariant | How Unified `auth/` + Codex Satisfies It |
 | --- | --- |
 | **S1 (Loopback only)** | Proxy remains `127.0.0.1` only; OAuth PKCE callback listener binds strictly to `127.0.0.1:1455` (never `0.0.0.0`). |
-| **S2 (Secret redaction & atomic `0600`)** | All secrets leave `config.json` and live in `0700` `auth/{gemini,codex,ollama}.json` (`0600` atomic writes, `RejectSymlinkAndTighten` / `RejectSymlinkAndNonRegular`), with passive quota headers stored separately in `0600` `codex-quota.db`. `SecretString` redacts `Debug`; `RedactedConfig` never includes plaintext keys or tokens; `hyper`/`hyper_util`/`h2`/`reqwest` tracing stays capped at `INFO`. |
+| **S2 (Secret redaction & atomic `0600`)** | All secrets leave `config.json` and live in `0700` `auth/{gemini,codex,ollama,openrouter,opencode-go}.json` (`0600` atomic writes, `RejectSymlinkAndTighten` / `RejectSymlinkAndNonRegular`), with passive quota headers stored separately in `0600` `codex-quota.db`. `SecretString` redacts `Debug`; `RedactedConfig` never includes plaintext keys or tokens; `hyper`/`hyper_util`/`h2`/`reqwest` tracing stays capped at `INFO`. |
 | **S3 (SSRF & upstream auth)** | `auth.openai.com` and `chatgpt.com` require `https://` (`http://127.0.0.1`/`localhost` only for tests); `Policy::none()` on redirects; Bearer token only in `Authorization` header (never query string). |
 | **S4 (Zero compression & streaming)** | `reqwest` keeps zero compression features; Gemini fast-path stays byte-for-byte untouched; Codex SSE translates token-by-token without buffering full responses. |
 | **S5 (Pure DOM & strict CSP)** | Codex UI card uses `document.createElement` / `textContent` and safe external navigation — zero `innerHTML`, `fetch()` restricted to same-origin `/_api/*` in `ui/src/transport.ts`, zero CSP relaxation, bundle stays `< 512 KiB`. |

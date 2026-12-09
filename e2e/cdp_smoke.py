@@ -935,6 +935,31 @@ class MockSidecarHostServer:
                     self._send(200, "application/json", json.dumps(out_snap).encode("utf-8"))
                     return
 
+                if path == "/_api/get_opencode_go":
+                    status = {
+                        "api_key_configured": True,
+                        "api_key_hint": "demo...1234",
+                        "enabled_models": ["deepseek-v4.1-flash"],
+                        "supported_models": [
+                            {"id": "deepseek-v4.1-flash", "display_name": "DeepSeek V4.1 Flash"},
+                        ],
+                    }
+                    self._send(200, "application/json", json.dumps(status).encode("utf-8"))
+                    return
+
+                if path == "/_api/test_opencode_go":
+                    usage = {
+                        "ok": True,
+                        "message": "Connected",
+                        "usage": {
+                            "rolling": {"status": "ok", "percent": 40},
+                            "weekly": {"status": "ok", "percent": 22},
+                            "monthly": {"status": "ok", "percent": 12},
+                        },
+                    }
+                    self._send(200, "application/json", json.dumps(usage).encode("utf-8"))
+                    return
+
                 self._send(404, "application/json", b'{"ok":false,"error":"unknown endpoint"}')
 
         skipped: list[_ThreadingHttpServer] = []

@@ -70,6 +70,7 @@ export interface SettingsViewActions extends OpenRouterSettingsActions {
 
 export interface SettingsViewController {
   root: HTMLElement;
+  providerStack: HTMLElement;
   update: (state: AppState) => void;
   clearKeyInputDom: () => void;
   focusKeyInput: () => void;
@@ -1309,6 +1310,7 @@ export function createSettingsView(
 
   return {
     root,
+    providerStack,
     update,
     clearKeyInputDom,
     focusKeyInput,

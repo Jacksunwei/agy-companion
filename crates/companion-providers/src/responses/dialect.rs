@@ -5,7 +5,7 @@ use http::HeaderMap;
 use http::header::{HeaderName, HeaderValue};
 use serde_json::{Map, Value};
 
-use crate::{BoxFuture, ProviderError};
+use crate::{BoxFuture, ForwardRequest, ProviderError};
 
 /// Per-attempt auth/extra HTTP headers and optional opaque dialect context carried into
 /// [`ResponsesDialect::on_response`].
@@ -56,6 +56,7 @@ pub struct ResponsesTranslatorConfig {
     pub force_stream: bool,
     pub store: Option<bool>,
     pub send_max_output_tokens: bool,
+    pub send_sampling_params: bool,
     pub send_prompt_cache_key: bool,
     pub default_reasoning_when_omitted: bool,
     pub include_reasoning_summary: bool,
@@ -79,6 +80,7 @@ impl ResponsesTranslatorConfig {
             force_stream: false,
             store: Some(false),
             send_max_output_tokens: true,
+            send_sampling_params: false,
             send_prompt_cache_key: false,
             default_reasoning_when_omitted: false,
             include_reasoning_summary: false,
@@ -156,10 +158,28 @@ pub trait ResponsesDialect: Send + Sync {
         Some(false)
     }
 
+    /// Extra per-request HTTP headers (e.g. session correlation headers derived from
+    /// `req.conversation_id`).
+    fn request_headers(&self, _req: &ForwardRequest) -> Vec<(HeaderName, HeaderValue)> {
+        Vec::new()
+    }
+
     /// Whether `generationConfig.maxOutputTokens` is mapped to `"max_output_tokens"` (default
     /// `true`).
     fn send_max_output_tokens(&self) -> bool {
         true
+    }
+
+    /// Whether `generationConfig.temperature` and `generationConfig.topP` are forwarded (default
+    /// `false`, preserving Codex behavior).
+    fn send_sampling_params(&self) -> bool {
+        false
+    }
+
+    /// Whether to unwrap stringified nested JSON tool-call arguments against the declared tool
+    /// schemas (default `false`, preserving Codex behavior).
+    fn repair_stringified_tool_args(&self) -> bool {
+        false
     }
 
     /// Whether to emit `"prompt_cache_key"` (and pass it as `session_id` to `prepare_auth`).
@@ -214,6 +234,22 @@ pub trait ResponsesDialect: Send + Sync {
     ) {
     }
 
+    /// Optional provider-specific body customization hook that also sees the parsed Gemini
+    /// request object (e.g. for per-model reasoning effort clamping).
+    fn customize_request_from_gemini(
+        &self,
+        _body: &mut Map<String, Value>,
+        _resolved: &ResolvedResponsesModel,
+        _gemini_root: &Map<String, Value>,
+    ) {
+    }
+
+    /// Optional provider-specific non-2xx error mapper. Returning `None` falls back to
+    /// [`super::sanitize_responses_error_json_with_messages`].
+    fn sanitize_error_json(&self, _status: u16, _body: &[u8]) -> Option<(u16, Value)> {
+        None
+    }
+
     /// Builds a [`ResponsesTranslatorConfig`] snapshot from this dialect's settings.
     fn translator_config(&self) -> ResponsesTranslatorConfig {
         ResponsesTranslatorConfig {
@@ -224,6 +260,7 @@ pub trait ResponsesDialect: Send + Sync {
             force_stream: self.force_stream(),
             store: self.store_responses(),
             send_max_output_tokens: self.send_max_output_tokens(),
+            send_sampling_params: self.send_sampling_params(),
             send_prompt_cache_key: self.send_prompt_cache_key(),
             default_reasoning_when_omitted: self.default_reasoning_when_omitted(),
             include_reasoning_summary: self.include_reasoning_summary(),

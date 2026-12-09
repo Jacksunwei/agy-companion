@@ -97,9 +97,9 @@ sequenceDiagram
    - Wraps `std::sync::RwLock<(u64, reqwest::Client)>` + `Arc<WakeDetector>` + builder closure.
    - Fast path takes a `read()` lock and clones `reqwest::Client` (`Arc` refcount bump) before dropping the lock prior to any `.await`.
    - Wake rotation uses a CAS double-check under `write()` so `N` concurrent Swarm workers rebuild **at most 1** `reqwest::Client` per wake epoch while preserving stateful caches (`CloudCodeRoutingCache`, `CodexAuthManager` locks/tokens).
-   - `crates/companion-cli/src/serve.rs` allocates **one** shared `Arc<WakeDetector>` and wires it through `CodexAuthOptions` and `ProxyStateOptions` (both `--replace-stale` prebuild and post-bind paths) -> `ProxyState` + `HotReloadProvider` -> `*_with_wake_detector` constructors on all 6 outbound clients (zero throwaway client initialization).
+   - `crates/companion-cli/src/serve.rs` allocates **one** shared `Arc<WakeDetector>` and wires it through `CodexAuthOptions` and `ProxyStateOptions` (both `--replace-stale` prebuild and post-bind paths) -> `ProxyState` + `HotReloadProvider` -> `*_with_wake_detector` constructors on all 7 outbound clients (zero throwaway client initialization).
 
-3. **All 6 Outbound Clients Configuration Matrix:**
+3. **All 7 Outbound Clients Configuration Matrix:**
 
 | Client | Location | `RotatingHttpClient` | Total `.timeout()` | `.read_timeout()` | `.connect_timeout()` | `.pool_idle_timeout()` | `.tcp_keepalive()` | HTTP Version / H2 Keepalive |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -107,6 +107,7 @@ sequenceDiagram
 | `GeminiProvider` | `companion-providers/src/gemini/mod.rs` | Yes | Per-request `.timeout(timeout.min(10s))` on `health_check()` & `list_models()` | `timeout` | `timeout.min(10s)` | `30s` | `15s` | `.http1_only()` |
 | `OllamaClientCore` | `companion-providers/src/ollama/provider.rs` | Yes | Per-request `.timeout(timeout.min(10s))` on `list_models()` | `timeout` | `timeout.min(10s)` | `30s` | `15s` | `.http1_only()` |
 | `OllamaQuotaClient` | `companion-providers/src/ollama/quota.rs` | Shared with `OllamaClientCore` | Per-request `.timeout(timeout.min(10s))` | `timeout` | `timeout.min(10s)` | `30s` | `15s` | `.http1_only()` |
+| `OpenCodeGoProvider` (`ChatCompletionAdapter` + `ResponsesAdapter`) | `companion-providers/src/opencode_go/provider.rs` | Shared with adapters | Per-request `.timeout(timeout.min(15s))` on `fetch_usage()` and `.timeout(timeout.min(10s))` on `fetch_catalog()` | `timeout` | `timeout.min(10s)` | `30s` | `15s` | Default (ALPN) |
 | `CodexProvider` (`ResponsesAdapter<CodexDialect>`) | `companion-providers/src/codex/provider/mod.rs` & `responses/adapter.rs` | Yes | Per-request `.timeout(timeout.min(15s))` on `health_check()` | `timeout` | `timeout.min(10s)` | `30s` | `15s` | ALPN + H2 keepalive (`15s` interval / `10s` timeout / while idle) |
 | `CodexAuthManager` | `companion-providers/src/codex/auth/mod.rs` | Yes (preserves mutexes & login state) | `.timeout(request_timeout)` (`30s` default) | `request_timeout` | `request_timeout.min(10s)` | `30s` | `15s` | ALPN + H2 keepalive (`15s` interval / `10s` timeout / while idle) |
 
@@ -122,7 +123,7 @@ Implemented via `send_with_connect_retry` and `is_precommit_connect_retryable` i
    - `attempt1_elapsed + retry_delay < effective_timeout` (never sleeps past a short caller timeout).
 3. **Wake-Grace Delay:** Emits `tracing::debug!` on Attempt 1 -> Attempt 2 backoff, sleeps `750ms` (`PRECOMMIT_CONNECT_RETRY_DELAY`), re-invokes `build_request()` (fetching `RotatingHttpClient::client()` and reusing the untouched `Bytes` body on the same resolved endpoint), and returns `ProviderError::Upstream` -> HTTP **`503 UNAVAILABLE`** if Attempt 2 fails.
 4. **Scope & Explicit Exclusions:**
-   - **Enabled on:** `GeminiProvider::forward_gemini`, `OllamaProvider::forward_gemini`, `ResponsesAdapter::send_raw_request` (used by `CodexProvider`, strictly when `timeout_override.is_none()`), and `CodexAuthManager::refresh_access_token`.
+   - **Enabled on:** `GeminiProvider::forward_gemini`, `OllamaProvider::forward_gemini`, `ChatCompletionAdapter::forward_gemini`, `ResponsesAdapter::send_raw_request` (used by `CodexProvider` and `OpenCodeGoProvider`, strictly when `timeout_override.is_none()`), and `CodexAuthManager::refresh_access_token`.
    - **Excluded (single-attempt invariant):** `CloudCodeClient::forward_raw` (preserves strict single-attempt pass-through), `CodexProvider::health_check()` (`timeout_override.is_some()`), `GeminiProvider::health_check()`, `OllamaProvider::health_check()`, `list_models()`, and `OllamaQuotaClient`.
 
 ### 2.4 Layer 4 — Single-Owner Redacted `tracing::warn!` Observability

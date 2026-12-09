@@ -20,6 +20,7 @@ use crate::http_client::{
     PRECOMMIT_CONNECT_RETRY_DELAY, RotatingHttpClient, attach_retry_info, current_epoch_ms,
     parse_retry_after_ms, send_with_connect_retry, validate_retry_after_header,
 };
+use crate::tool_args::ToolSchemas;
 use crate::translate_common::DEFAULT_MAX_UNARY_RESPONSE_BYTES;
 use crate::{
     BoxFuture, ByteStream, ForwardRequest, ForwardResponse, ProviderAdapter, ProviderError,
@@ -201,6 +202,12 @@ impl<D: ChatCompletionDialect + 'static> ProviderAdapter for ChatCompletionAdapt
 
             let provider_name = self.dialect.provider_name();
             let provider_display = self.dialect.provider_display_name();
+            // Open-weight models often stringify nested raw-JSON tool parameters; repair them
+            // on the way back only for dialects that opt in.
+            let tool_schemas = self
+                .dialect
+                .repair_stringified_tool_args()
+                .then(|| Arc::new(ToolSchemas::from_upstream_request(&translated)));
 
             let request_body = Bytes::from(serde_json::to_vec(&translated).map_err(|_| {
                 ProviderError::InvalidRequest(format!(
@@ -221,7 +228,8 @@ impl<D: ChatCompletionDialect + 'static> ProviderAdapter for ChatCompletionAdapt
                 }
                 None => None,
             };
-            let extra_headers = self.dialect.extra_headers();
+            let mut extra_headers = self.dialect.extra_headers();
+            extra_headers.extend(self.dialect.request_headers(&req));
 
             let accept = if is_streaming {
                 "text/event-stream"
@@ -274,12 +282,17 @@ impl<D: ChatCompletionDialect + 'static> ProviderAdapter for ChatCompletionAdapt
                         .and_then(|v| v.to_str().ok()),
                 );
                 let err_body = read_bounded_body(response, MAX_ERROR_BODY_BYTES).await;
-                let (mapped_status, mut err_json) = sanitize_chat_completion_error_json_with_hint(
-                    provider_display,
-                    status.as_u16(),
-                    &err_body,
-                    self.dialect.not_found_error_hint(),
-                );
+                let (mapped_status, mut err_json) = self
+                    .dialect
+                    .sanitize_error_json(status.as_u16(), &err_body)
+                    .unwrap_or_else(|| {
+                        sanitize_chat_completion_error_json_with_hint(
+                            provider_display,
+                            status.as_u16(),
+                            &err_body,
+                            self.dialect.not_found_error_hint(),
+                        )
+                    });
                 let forwarded_retry_after = if mapped_status == 429 || mapped_status == 503 {
                     let delay_ms = parse_retry_after_ms(retry_after.as_deref(), current_epoch_ms());
                     attach_retry_info(&mut err_json, delay_ms);
@@ -312,8 +325,11 @@ impl<D: ChatCompletionDialect + 'static> ProviderAdapter for ChatCompletionAdapt
 
             if is_streaming {
                 let raw_stream = Box::pin(response.bytes_stream());
-                let translator =
+                let mut translator =
                     ChatCompletionSseTranslator::from_dialect(&self.dialect, &resolved);
+                if let Some(schemas) = tool_schemas.as_ref() {
+                    translator = translator.with_tool_schemas(Arc::clone(schemas));
+                }
                 let sse_stream: ByteStream = Box::pin(ChatCompletionSseByteStream::new(
                     raw_stream,
                     translator,
@@ -333,8 +349,11 @@ impl<D: ChatCompletionDialect + 'static> ProviderAdapter for ChatCompletionAdapt
                     "unary response",
                 )
                 .await?;
-                let (final_status, final_json) =
+                let (final_status, mut final_json) =
                     translate_chat_completion_unary_response(&self.dialect, &resolved, &body)?;
+                if let Some(schemas) = tool_schemas.as_ref() {
+                    schemas.repair_gemini_function_calls(&mut final_json);
+                }
                 let payload = Bytes::from(serde_json::to_vec(&final_json).map_err(|_| {
                     ProviderError::Upstream(format!(
                         "failed to serialize translated {provider_display} unary response"

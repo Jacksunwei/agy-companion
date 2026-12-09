@@ -48,6 +48,7 @@ pub(crate) fn codex_translator_config() -> ResponsesTranslatorConfig {
         force_stream: true,
         store: Some(false),
         send_max_output_tokens: false,
+        send_sampling_params: false,
         send_prompt_cache_key: true,
         default_reasoning_when_omitted: true,
         include_reasoning_summary: true,

@@ -1,0 +1,174 @@
+---
+status: canonical
+last_verified: 2026-12-10
+---
+
+# OpenCode Go Provider Design
+
+> **Status:** Canonical (`v0.3.x`)
+> **Scope:** `OpenCodeGoProvider` for the [OpenCode Go](https://opencode.ai/docs/go/) subscription:
+> - `auth/opencode-go.json` API-key storage;
+> - a live model catalog from the public `GET /v1/models`, with a built-in fallback;
+> - chat-completions models through `ChatCompletionAdapter<OpenCodeGoDialect>` and Responses-only models through `ResponsesAdapter<OpenCodeGoResponsesDialect>`;
+> - schema-guided repair of stringified tool-call arguments;
+> - picker effort variants;
+> - a disjoint `M800..=M899` picker slot band;
+> - the Settings card with `GET /v1/usage` limit tiles.
+>
+> **Non-Goals:**
+> - models served only through Anthropic Messages (`messages`) or native Gemini (`generate-content` / `interactions`);
+> - `decision` and embedding models;
+> - rewriting Antigravity experiment flags (see [ADR 0003](../decisions/0003-no-antigravity-flag-rewrites.md)).
+
+---
+
+## 1. Configuration & Credentials
+
+| Item | Location | Contract |
+| --- | --- | --- |
+| API key | `auth/opencode-go.json` (`0600`, sibling of `config.json`) | `{ "schema_version": 1, "api_key": "…" }`. Same Bearer-key parse/validate rules as `auth/ollama.json` (shared helpers in `companion-core/src/auth`). `Debug` is redacted via `SecretString`. |
+| Settings | `config.json` → `providers.opencode_go` | `base_url` (default `https://opencode.ai/inference/go`, validated by `validate_upstream_url`), `timeout_secs`, `enabled_models` (bare upstream IDs; default `deepseek-v4.1-flash`, `muse-spark-1.3-contributor`). |
+| Hot reload | `HotReloadProvider` | The key is re-read per request (stamp-cached, read off the async runtime). Only `base_url` / `timeout_secs` changes rebuild the client. |
+
+**Upstream endpoints**, all under `base_url`:
+
+| Endpoint | Purpose | Auth |
+| --- | --- | --- |
+| `POST /openai/v1/chat/completions` | Inference for chat-completions models | Bearer key |
+| `POST /openai/v1/responses` | Inference for Responses-only models (e.g. Muse Spark, Grok, GPT Luna, SubQ Savant) | Bearer key |
+| `GET /v1/usage` | 5-hour / weekly / monthly usage windows | Bearer key |
+| `GET /v1/models` | Public model catalog | **No key sent** |
+
+Every inference request carries:
+- `x-opencode-session`: the Antigravity conversation ID when it is header-safe, otherwise a random `agyc-<uuid>`;
+- an `agy-companion/<version>` `User-Agent`.
+
+The inbound Gemini key (`api_key_override`) is never forwarded.
+
+## 2. Model Identifiers
+
+| Layer | Form | Example |
+| --- | --- | --- |
+| `config.json` / upstream | Bare ID `[a-z0-9][a-z0-9._-]*`, ≤ 96 chars, no `..` | `deepseek-v4.1-flash` |
+| Routing (`/v1beta/models/…`) | `ocgo-<id>` (namespaced, so IDs shared with Ollama Cloud never collide) | `ocgo-deepseek-v4.1-flash` |
+| Picker entry | `companion/ocgo-<id>[-<effort>]`, `modelUrl: gemini-api://ocgo-<id>` | `companion/ocgo-deepseek-v4.1-flash-max` |
+| Display | `<name> (OpenCode Go)` | `DeepSeek V4.1 Flash (OpenCode Go)` |
+
+`routes/gemini.rs` dispatches `ocgo-*` models to `OpenCodeGoProvider`. The check runs after Gemini and before the Ollama and Codex checks.
+
+## 3. Model Catalog
+
+`OpenCodeGoCatalog` (`companion-core/src/opencode_go.rs`) is the single source of truth for:
+- which models exist;
+- which endpoint each model uses;
+- effort levels, limits and display names.
+
+Lookups go through the process-wide catalog in effect:
+- the **built-in list** (`CURATED_OPENCODE_GO_MODELS`) until a live catalog is installed;
+- after that, the **live catalog**.
+
+**Live catalog parsing** (`OpenCodeGoCatalog::from_models_json`):
+
+| Upstream field | Rule |
+| --- | --- |
+| `type` | Only `chat` (embeddings and `decision` models are skipped). |
+| `status` | `deprecated` / `retired` / `disabled` are skipped. |
+| `api` | `chat-completions` and/or `responses` is required. With both present, `recommended_api` decides. Entries offering only `messages` or Gemini-native APIs are skipped. |
+| `api.chat-completions.compatibility.reasoning_field` | `reasoning_content`: reasoning is streamed in, and echoed back on, `reasoning_content`. |
+| `capabilities.reasoning` | `effort` values are interned into `none / minimal / low / medium / high / xhigh / max`; unknown values are dropped. `default` (type `effort`) becomes the preferred picker default. |
+| `limit` | `context` is clamped to ≤ 8 Mi tokens; `output` to ≤ 131,072. Missing values fall back to 200,000 / 32,768. |
+| `modalities.input` | Any `image/*` entry means images are supported. |
+| `name` | Used only when it is ≤ 80 printable-ASCII characters (no control, bidi or zero-width characters). Built-in labels win for known IDs; otherwise the ID is title-cased. |
+
+**Refresh** (`OpenCodeGoProvider::refresh_catalog_if_stale`):
+- It is enabled only in the long-running proxy (`serve`) and the Sidecar UI process. Tests and one-shot commands keep the built-in list.
+- **Bootstrap:** the first call for a `base_url` fetches inline, once. If that fetch fails, the built-in list is installed, so the proxy never routes by another host's catalog.
+- **Background:** after that, a catalog older than 6 h (or 5 min after a failed fetch) is refreshed by a spawned task. The current catalog keeps serving in the meantime.
+- At most one fetch runs at a time. The `in_flight` flag is cleared on drop.
+- The decision logic is the pure function `catalog_refresh_decision`.
+- Fetch limits: 10 s timeout, 4 MiB body cap, no redirects.
+- When a live catalog is installed, enabled models it no longer lists are left out of the picker (`opencode_go_model_available`).
+
+## 4. Request & Response Translation
+
+Two paths, chosen per model by the catalog's `api`:
+
+```
+chat-completions models:
+  ForwardRequest → ChatCompletionAdapter<OpenCodeGoDialect> → POST /openai/v1/chat/completions
+                 → ChatCompletionSseTranslator → Gemini SSE
+
+Responses-only models:
+  ForwardRequest → ResponsesAdapter<OpenCodeGoResponsesDialect> → POST /openai/v1/responses
+                 → ResponsesSseTranslator / translate_responses_unary_json → Gemini SSE / JSON
+```
+
+- **Chat-completions** (`dialect.rs`): the shared `ChatCompletionAdapter` (see [`openrouter-provider.md`](openrouter-provider.md)) handles translation, streaming, termination, and limits. `OpenCodeGoDialect` adds only what differs through default-off dialect hooks (`resolve_model`, `bearer_token`, `request_headers` for `x-opencode-session`, `customize_request_from_gemini` for `reasoning_effort`, `reasoning_text_echo_field` for `reasoning_content`, `sanitize_error_json`, and `completions_path = "/openai/v1/chat/completions"`).
+- **Responses** (`dialect.rs`): `OpenCodeGoResponsesDialect` plugs into the shared `ResponsesAdapter` (`crates/companion-providers/src/responses/`) with `responses_path = "/openai/v1/responses"`, `SystemPromptMode::TopLevelInstructions`, `store: false`, `send_sampling_params = true`, `request_headers` (`x-opencode-session`), `customize_request_from_gemini` (per-model clamped `reasoning.effort`), and `sanitize_error_json`. `ResponsesSseTranslator` handles both `response.reasoning_summary_text.delta` and `response.reasoning_text.delta`.
+- **Tool-call arguments:** open-weight models (e.g. DeepSeek) often send a nested raw-JSON parameter as a JSON *string*. Antigravity's generic MCP tool declares `Arguments` as untyped raw JSON, so the MCP server then rejects the call (`params.arguments expected "record", received string`). `tool_args::ToolSchemas` unwraps such strings back into objects/arrays, guided by the schemas the request declared: only where the schema expects an object or array, or leaves the field untyped (no `enum`/`const`/combinators/`pattern`/`format`). String-typed fields are never touched. Both `ChatCompletionAdapter` and `ResponsesAdapter` apply this to streaming and unary responses.
+- **Termination:** a stream is complete only after `[DONE]`, a `finish_reason`, or `response.completed` / `response.incomplete`. An upstream EOF before that becomes an error frame (`stream ended before completion`), never a synthetic `STOP`. This matches the Ollama and Codex adapters.
+- **Errors:**
+  - upstream errors are mapped strictly by bounded safe `error.code` / `error.type` slugs to Google RPC statuses with zero reflection of free-form `error.message` (`S2` / Charter `C1`);
+  - `"error": null` is not an error.
+- **Body limits (shared adapter defaults + OpenCode Go endpoints):**
+
+  | Body | Limit |
+  | --- | --- |
+  | Error body | 64 KiB |
+  | Unary response | 16 MiB |
+  | Usage response | 64 KiB |
+  | Catalog | 4 MiB |
+  | SSE event | 2 MiB |
+  | Tool-call arguments | 2 MiB per call / 4 MiB total |
+  | Tool calls per response | 128 |
+
+## 5. Reasoning Effort
+
+| Rule | Behaviour |
+| --- | --- |
+| Picker variants | Only efforts Antigravity can label (`low`, `medium`, `high`, `xhigh`, `max`). Shown only when a model offers at least two of them, grouped under one entry with `defaultThinkingSuffix`. |
+| Default variant | The upstream `default` when it is a picker effort; otherwise `medium`, then `high`, then the first. |
+| Request mapping | An explicit `-<effort>` suffix wins. Otherwise Gemini `thinkingConfig.thinkingLevel` is used (names, or the picker's numeric levels Low 1 / Medium 2 / High 3 / Max 6 / XHigh 7). Otherwise `thinkingBudget` is mapped: `-1` → model default; `0` → off; ≤ 2048 → low; ≤ 8192 → medium; above → high. |
+| Clamping | The strongest supported effort not above the request, else the weakest supported one. Off maps only to an explicit `none`. |
+| Wire format | `reasoning_effort` for chat-completions; `reasoning: { effort }` for Responses. |
+| Suffix splitting | A catalog ID is never split, even if it ends like an effort. |
+
+## 6. Picker Slots
+
+OpenCode Go has its own disjoint band, `MODEL_PLACEHOLDER_M800..=M899` (100 slots), so it never competes with the shared `M334..=M399` budget (Gemini, Codex, Ollama) or OpenRouter's `M700..=M799`. Each effort variant takes one slot.
+
+1. Every variant key gets a stable home slot from an FNV-1a hash, with linear probing inside the band. A model keeps its slot when others are enabled or disabled.
+2. Models are admitted in configured order, each **whole or not at all**, so the picker never shows a partial effort menu. A model that does not fit logs `warn` with the model ID and slot counts.
+
+Enabling every live chat model uses about 65 slots, which fits the band.
+
+## 7. Settings Card & CLI
+
+- **Settings card** (`ui/src/opencode_go.ts` with `companion-ui/src/opencode_go.rs`):
+  - API key controls: write-only input, **Get API key ↗**, **Test**, **Replace**, **Clear**;
+  - one model chip per live-catalog model, plus any enabled IDs the catalog no longer lists;
+  - **Usage limits** tiles (5-hour, Weekly, Monthly), using the Codex quota widget and its warning/danger thresholds.
+- **When the tiles load:** silently, on card load, after **Test** and key saves, and when the Settings tab opens (at most once a minute).
+- **Saves are atomic:** everything is validated first, then the key is written before `config.json`, and the key is rolled back if the config write fails.
+- **CLI:**
+  - `doctor` reports OpenCode Go key presence and validity;
+  - `models --json` lists enabled `ocgo-*` models when a key is stored.
+
+## 8. Security Invariants
+
+| ID | How OpenCode Go meets it |
+| --- | --- |
+| S2 | Key only in `auth/opencode-go.json` (`0600`). Never returned by the Sidecar UI (hint only), never logged. Bearer `HeaderValue` marked sensitive. |
+| S3 | `base_url` must be `https://` (`http://` only for loopback). Every endpoint must share the base's scheme, host and port, with no query or fragment. Redirects disabled. The public catalog fetch sends no key. |
+| S4 | Workspace `reqwest` features unchanged (no transparent decompression). |
+| S5 | The card uses safe DOM APIs only; all calls go through the `transport.ts` tool allowlist (`get_opencode_go`, `save_opencode_go`, `test_opencode_go`). |
+
+## 9. Tests
+
+| Layer | Coverage |
+| --- | --- |
+| `companion-core` | Catalog parsing and bounds, built-in/live lookups, effort resolution and suffix splitting, credential parsing. |
+| `companion-providers` | Dialect hooks on the shared adapter (thought echo, Gemini-aware customization, tool-argument repair), Responses translation, early-EOF errors, `"error": null`, catalog fetch without a key (mock), refresh decisions, effort forwarding, credential caching. |
+| `companion-proxy` | `M800..=M899` band isolation, whole-model admission, stable slots, effort-variant grouping. End-to-end repair of stringified MCP `Arguments` (streaming and unary). Plus `opencode_go_tests.rs`: `ocgo-*` routing with the stored key, picker gating on the key, hot-reload client reuse. |
+| `companion-ui` | Status/save/test round trip without key exposure, atomic save on failure. |
+| `ui/tests` | Card flows, quiet usage refresh with throttling, limit tiles. |

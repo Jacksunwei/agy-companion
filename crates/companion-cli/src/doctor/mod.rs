@@ -7,8 +7,8 @@ use companion_core::fs_safe::{self, FsError};
 use companion_core::{
     AuthStore, CODEX_AUTH_FILENAME, CODEX_REFRESH_LOCK_FILENAME, Config, DEFAULT_LISTEN_PORT,
     FileAuthStore, GEMINI_AUTH_FILENAME, InstallChannel, MAX_AUTH_FILE_BYTES, OLLAMA_AUTH_FILENAME,
-    OPENROUTER_AUTH_FILENAME, PROTOCOL_VERSION, ProxyHealthSummary, SemVer,
-    auth_dir_for_config_path, is_placeholder_api_key, load_update_state, sanitize_base_url,
+    OPENCODE_GO_AUTH_FILENAME, OPENROUTER_AUTH_FILENAME, PROTOCOL_VERSION, ProxyHealthSummary,
+    SemVer, auth_dir_for_config_path, is_placeholder_api_key, load_update_state, sanitize_base_url,
     sanitize_check_error, update_state_path,
 };
 use companion_providers::LoopbackProxyClient;
@@ -431,6 +431,7 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
     let mut has_valid_codex_auth = false;
     let mut has_valid_ollama_auth = false;
     let mut has_valid_openrouter_auth = false;
+    let mut has_valid_opencode_go_auth = false;
     match resolved_config_path.as_deref() {
         None => {
             checks.push(DoctorCheck {
@@ -447,6 +448,12 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
             });
             checks.push(DoctorCheck {
                 name: "auth_codex".to_string(),
+                status: CheckStatus::Skip,
+                critical: true,
+                message: "skipped because config path is invalid".to_string(),
+            });
+            checks.push(DoctorCheck {
+                name: "auth_opencode_go".to_string(),
                 status: CheckStatus::Skip,
                 critical: true,
                 message: "skipped because config path is invalid".to_string(),
@@ -486,6 +493,12 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                     message: msg.clone(),
                 });
                 checks.push(DoctorCheck {
+                    name: "auth_opencode_go".to_string(),
+                    status: CheckStatus::Fail,
+                    critical: true,
+                    message: msg.clone(),
+                });
+                checks.push(DoctorCheck {
                     name: "auth_ollama".to_string(),
                     status: CheckStatus::Fail,
                     critical: true,
@@ -520,6 +533,12 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                         message: "OpenAI Codex credentials file not present".to_string(),
                     });
                     checks.push(DoctorCheck {
+                        name: "auth_opencode_go".to_string(),
+                        status: CheckStatus::Pass,
+                        critical: true,
+                        message: "OpenCode Go credentials file not present".to_string(),
+                    });
+                    checks.push(DoctorCheck {
                         name: "auth_ollama".to_string(),
                         status: CheckStatus::Pass,
                         critical: true,
@@ -552,6 +571,14 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                         critical: true,
                         message:
                             "refused to load OpenAI Codex credentials from symlinked auth directory"
+                                .to_string(),
+                    });
+                    checks.push(DoctorCheck {
+                        name: "auth_opencode_go".to_string(),
+                        status: CheckStatus::Fail,
+                        critical: true,
+                        message:
+                            "refused to load OpenCode Go credentials from symlinked auth directory"
                                 .to_string(),
                     });
                     checks.push(DoctorCheck {
@@ -590,6 +617,12 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                         message: "refused to load OpenAI Codex credentials because auth path is not a directory".to_string(),
                     });
                     checks.push(DoctorCheck {
+                        name: "auth_opencode_go".to_string(),
+                        status: CheckStatus::Fail,
+                        critical: true,
+                        message: "refused to load OpenCode Go credentials because auth path is not a directory".to_string(),
+                    });
+                    checks.push(DoctorCheck {
                         name: "auth_ollama".to_string(),
                         status: CheckStatus::Fail,
                         critical: true,
@@ -625,6 +658,12 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                         message: "auth directory metadata unreadable".to_string(),
                     });
                     checks.push(DoctorCheck {
+                        name: "auth_opencode_go".to_string(),
+                        status: CheckStatus::Fail,
+                        critical: true,
+                        message: "auth directory metadata unreadable".to_string(),
+                    });
+                    checks.push(DoctorCheck {
                         name: "auth_ollama".to_string(),
                         status: CheckStatus::Fail,
                         critical: true,
@@ -653,6 +692,12 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                     });
                     checks.push(DoctorCheck {
                         name: "auth_codex".to_string(),
+                        status: CheckStatus::Fail,
+                        critical: true,
+                        message: msg.clone(),
+                    });
+                    checks.push(DoctorCheck {
+                        name: "auth_opencode_go".to_string(),
                         status: CheckStatus::Fail,
                         critical: true,
                         message: msg.clone(),
@@ -703,6 +748,11 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                         OPENROUTER_AUTH_FILENAME,
                         "auth/openrouter.json",
                     );
+                    let opencode_go_insp = inspect_auth_file(
+                        &auth_dir,
+                        OPENCODE_GO_AUTH_FILENAME,
+                        "auth/opencode-go.json",
+                    );
 
                     #[cfg(unix)]
                     let mut ok_parts: Vec<String> =
@@ -714,6 +764,7 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                         ("auth/.codex-refresh.lock", &lock_insp),
                         ("auth/ollama.json", &ollama_insp),
                         ("auth/openrouter.json", &openrouter_insp),
+                        ("auth/opencode-go.json", &opencode_go_insp),
                     ] {
                         match insp {
                             AuthFileInspection::Missing => {}
@@ -1001,6 +1052,61 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                             }
                         }
                     }
+
+                    // OpenCode Go credentials check
+                    match opencode_go_insp {
+                        AuthFileInspection::Missing => {
+                            checks.push(DoctorCheck {
+                                name: "auth_opencode_go".to_string(),
+                                status: CheckStatus::Pass,
+                                critical: true,
+                                message: "OpenCode Go credentials file not present".to_string(),
+                            });
+                        }
+                        AuthFileInspection::Rejected { file_err, .. } => {
+                            checks.push(DoctorCheck {
+                                name: "auth_opencode_go".to_string(),
+                                status: CheckStatus::Fail,
+                                critical: true,
+                                message: file_err,
+                            });
+                        }
+                        AuthFileInspection::Present { .. } => {
+                            match FileAuthStore::for_config_path(config_path)
+                                .and_then(|store| store.load_opencode_go())
+                            {
+                                Ok(Some(_)) => {
+                                    has_valid_opencode_go_auth = true;
+                                    checks.push(DoctorCheck {
+                                        name: "auth_opencode_go".to_string(),
+                                        status: CheckStatus::Pass,
+                                        critical: true,
+                                        message:
+                                            "OpenCode Go credentials valid (stored in auth/opencode-go.json)"
+                                                .to_string(),
+                                    });
+                                }
+                                Ok(None) => {
+                                    checks.push(DoctorCheck {
+                                        name: "auth_opencode_go".to_string(),
+                                        status: CheckStatus::Pass,
+                                        critical: true,
+                                        message:
+                                            "OpenCode Go credentials file contains no active API key"
+                                                .to_string(),
+                                    });
+                                }
+                                Err(err) => {
+                                    checks.push(DoctorCheck {
+                                        name: "auth_opencode_go".to_string(),
+                                        status: CheckStatus::Fail,
+                                        critical: true,
+                                        message: err.to_string(),
+                                    });
+                                }
+                            }
+                        }
+                    }
                 }
             },
         },
@@ -1078,7 +1184,8 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
     let has_codex_configured = has_valid_codex_auth;
     let has_ollama_configured = has_valid_ollama_auth;
     let has_openrouter_configured = has_valid_openrouter_auth;
-    let mut alt_parts: Vec<&str> = Vec::with_capacity(3);
+    let has_opencode_go_configured = has_valid_opencode_go_auth;
+    let mut alt_parts: Vec<&str> = Vec::with_capacity(4);
     if has_codex_configured {
         alt_parts.push("OpenAI Codex in auth/codex.json");
     }
@@ -1088,12 +1195,14 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
     if has_openrouter_configured {
         alt_parts.push("OpenRouter in auth/openrouter.json");
     }
+    if has_opencode_go_configured {
+        alt_parts.push("OpenCode Go in auth/opencode-go.json");
+    }
     let alt_provider_summary: Option<String> = match alt_parts.as_slice() {
         [] => None,
         [only] => Some(only.replacen(" in ", " is configured in ", 1)),
         [a, b] => Some(format!("{a} and {b}")),
-        [a, b, c] => Some(format!("{a}, {b}, and {c}")),
-        _ => None,
+        [head @ .., last] => Some(format!("{}, and {last}", head.join(", "))),
     };
     let (api_key_status, api_key_message) = match env.gemini_api_key {
         EnvKeyState::Set => (CheckStatus::Pass, "GEMINI_API_KEY is set".to_string()),
@@ -1154,10 +1263,13 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
     if has_openrouter_configured {
         active_providers.push("OpenRouter");
     }
+    if has_opencode_go_configured {
+        active_providers.push("OpenCode Go");
+    }
     let (provider_auth_status, provider_auth_message) = if active_providers.is_empty() {
         (
             CheckStatus::Warn,
-            "no active provider credentials configured (configure Google AI Studio, sign in with OpenAI Codex, or add an Ollama API key in Antigravity Companion)"
+            "no active provider credentials configured (configure Google AI Studio, sign in with OpenAI Codex, or add an Ollama or OpenCode Go API key in Antigravity Companion)"
                 .to_string(),
         )
     } else {
