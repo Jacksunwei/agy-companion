@@ -54,11 +54,15 @@ Expected positive signal: `verify`, all 5 `build` jobs, and `package-verify` suc
    ```
    - Before cutting a `--part minor` release, run `python3 -B scripts/check.py --audit` (or `repo-hygiene` if asked) as a non-blocking doc/budget/monolith hygiene check.
 3. Curate `CHANGELOG.md` from `git log "$(git describe --tags --abbrev=0)..HEAD" --oneline`: move `## [Unreleased]` items into `## [X.Y.Z] - YYYY-MM-DD` (user-facing copy only, no crate/CI jargon) and update the bottom `[Unreleased]` / `[X.Y.Z]` compare links.
-4. Curate `ui/src/whats_new.json` (required for `--part minor`/`--part major` or missing/stale `X.Y`: explicit `prevLabel`, final `compareUrl`, `3–5` `"new"`/`"improved"` highlights) and rebuild the UI bundle:
+   - **Credit external contributors:** Sweep merged commits/PRs for non-maintainer authors — since the previous tag for patch releases, and **always since the previous minor version (`vX.(Y-1).0..HEAD`) for minor/major bumps** (`git log vX.(Y-1).0..HEAD --format="%an | %ae | %s"` and `gh pr list --state merged`). Credit contributors inline on their change bullet(s) and list them in a `### Contributors` section under `## [X.Y.Z]`.
+4. Curate `ui/src/whats_new.json` (required for `--part minor`/`--part major` or missing/stale `X.Y`: explicit `prevLabel`, `compareUrl` pointing to `https://github.com/Jacksunwei/agy-companion/blob/main/CHANGELOG.md`, `3–5` crisp `"new"`/`"improved"` highlights that fit inside `#version-popover` without clipping) and rebuild the UI bundle:
    ```bash
    npm --prefix ui run build
    ```
-5. Verify, commit (`chore(release): prepare vX.Y.Z release`, zero AI attribution), open PR, wait for green CI (`repo-checks` + `ubuntu`/`macos`/`windows`), squash-merge, and fast-forward `main`:
+5. On minor or notable user-facing releases, sync user-facing docs, metadata, and hero screenshots:
+   - Update `README.md` and `README.zh-CN.md` (provider table, hero copy, Usage steps, alt text), `plugin/README.md`, `plugin/skills/companion/SKILL.md`, and the synced product descriptions across `plugin/plugin.json`, `packages/npm/agy-companion/package.json`, and `packages/python/pyproject.toml`.
+   - Re-capture `docs/assets/{settings,monitor,usage}.png` (`420×740 @ 2x`, dark theme, synthetic fixtures) when providers or panel layouts changed, and post a highlighted Before / After PR screenshot comment via `scripts/pr_screenshots.py` (including `#version-popover`).
+6. Verify, commit (`chore(release): prepare vX.Y.Z release`, zero AI attribution), open PR, wait for green CI (`repo-checks` + `ubuntu`/`macos`/`windows`), squash-merge, and fast-forward `main`:
    ```bash
    ./scripts/agent_check.sh
    python3 -B scripts/check.py --profile repo --verify-ui-build
