@@ -1,6 +1,10 @@
 # Documentation Index
 
-Keep canonical design specs, architecture decisions, and active proposals close to the code:
+Keep the project charter, canonical design specs, architecture decisions, and active proposals close to the code:
+
+## Project Charter
+
+- [Project Charter](CHARTER.md) — Non-negotiable, amendable hard rules (`C1`–`C5`), including `C1`/`S9` zero prompt, response, or conversation content retention.
 
 ## Canonical Specs (`docs/design/`)
 

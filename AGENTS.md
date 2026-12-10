@@ -8,7 +8,7 @@ This repo uses **Antigravity customization conventions** (`AGENTS.md` + `.agents
 | --- | --- |
 | `AGENTS.md` | Canonical repo contract (single root entrypoint). |
 | `README.md` | User overview, quickstarts, XDG/Windows paths, security summary. |
-| `.agents/rules/` | `workflow.md` (`always_on`: PR auto-merge, TDD, secrets, docs), `engineering-craft.md` (`always_on`: root-cause & anti-slop), `product-ux.md` (`model_decision`: Aux Panel UX & catalogs). |
+| `.agents/rules/` | `charter.md` (`always_on`: enforce `docs/CHARTER.md` & push back), `workflow.md` (`always_on`: PR auto-merge, TDD, secrets, docs), `engineering-craft.md` (`always_on`: root-cause & anti-slop), `product-ux.md` (`model_decision`: Aux Panel UX & catalogs). |
 | `.agents/skills/` | On-demand skills: `cuj-testing/SKILL.md`, `local-dev/SKILL.md`, `release/SKILL.md`, `root-cause-engineering/SKILL.md`, `repo-hygiene/SKILL.md`, `rust-craft/SKILL.md`, Desktop-only `rename-session/SKILL.md`. |
 | `Cargo.toml`, `Cargo.lock` | Rust workspace root (`edition = "2024"`, single SemVer source, Apache-2.0). |
 | `crates/` | 5-crate Rust workspace (`#![forbid(unsafe_code)]`): `companion-core`, `companion-providers`, `companion-proxy`, `companion-ui`, `companion-cli`. |
@@ -18,7 +18,7 @@ This repo uses **Antigravity customization conventions** (`AGENTS.md` + `.agents
 | `e2e/` | Stdlib-only opaque-box Python 3 E2E & Chrome CDP UI smoke suite. Never read repo source/docs inside `e2e/`. |
 | `scripts/` | Verification (`check.py`, `agent_check.sh`), versioning (`versioning.py`, `bump_version.py`), packaging/release (`check_plugin_logo.py`, `package_release_asset.py`, `npm_publish.py`), screenshots (`pr_screenshots.py`), local install (`dev_install.py`, `dev-install.sh`, `dev-install.ps1`), and unit tests. |
 | `.github/` | PR template, Dependabot, `workflows/ci.yml`, `workflows/release.yml`. |
-| `docs/` | Canonical specs (`docs/design/`), ADRs (`docs/decisions/`), active proposals (`docs/proposals/`), assets (`docs/assets/`). Index: [`docs/README.md`](docs/README.md). |
+| `docs/` | Project Charter ([`docs/CHARTER.md`](docs/CHARTER.md)), canonical specs (`docs/design/`), ADRs (`docs/decisions/`), active proposals (`docs/proposals/`), assets (`docs/assets/`). Index: [`docs/README.md`](docs/README.md). |
 
 ## Verification Gates
 
@@ -48,6 +48,7 @@ All 5 Rust crates enforce `#![forbid(unsafe_code)]` (details: [`docs/design/arch
 | **S6** | XDG + Windows & fail-closed I/O | Config: `--config` → `AGY_COMPANION_CONFIG` → `$XDG_CONFIG_HOME` → `~/.config` (`%APPDATA%`); Usage: `config.usage_dir` → `$XDG_DATA_HOME` → `~/.local/share` (`%LOCALAPPDATA%`); reject `..`, NUL, oversized files, symlinks/FIFOs via `fs_safe`. |
 | **S7** | Minimal HTTP & body limits | Permit `GET`/`POST` only (`405` otherwise); reject malformed/`> 64 MiB` `Content-Length` upfront (`400`/`413`) + `64 MiB` stream cap; emit `nosniff` and `no-store`. |
 | **S8** | Launcher, child & packaging | `run-companion.sh` scrubs proxy envs, checks versioned cache before `$PATH`, uses `cd -P --`, HTTPS + SHA-256, traversal checks; helper spawns scrub secrets + set live `current_dir`; npm uses `execFileSync` + 5-target allowlist; 4 manifests version-synced. |
+| **S9** | Zero prompt/response retention | Never store, trace, cache, or log user prompts, completions, tool payloads, or conversation summaries on disk, in memory past request flight, or in default diagnostics ([`docs/CHARTER.md`](docs/CHARTER.md)). |
 
 ## Engineering Principles & Stop-and-Ask Triggers
 

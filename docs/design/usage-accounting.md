@@ -10,7 +10,7 @@ allowed to answer that question.
 
 ## The invariant
 
-`usage_events` in `usage.db` is the only source of a session number. One function reads it
+`usage_events` in `usage.db` is the only source of a session number, and stores **metadata and counters only** — never prompt, response, tool, or conversation summary text (per [`docs/CHARTER.md`](../CHARTER.md) `C1`/`S9`). One function reads it
 for a scope — `companion_core::usage::session::query_session_usage` — and everything the
 panel prints (calls, input, cached %, output, reasoning, by-model rows, cost) is derived
 from its result. Within one result, `totals ≡ Σ by_model`, so the footer can never disagree
