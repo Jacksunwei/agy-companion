@@ -1,15 +1,27 @@
+use std::collections::VecDeque;
+use std::pin::Pin;
+use std::task::{Context, Poll};
+
 use bytes::Bytes;
+use futures_util::Stream;
 use serde_json::{Map, Value, json};
 
-use super::reasoning::encode_codex_reasoning_signature;
-use super::response::{extract_safe_codex_error_fields_from_value, sanitize_codex_error_json};
+use super::adapter::sanitize_responses_reqwest_error;
+use super::dialect::{ResponsesDialect, ResponsesTranslatorConfig};
+use super::reasoning::encode_responses_reasoning_signature;
+use super::response::{
+    extract_responses_usage_metadata, extract_safe_responses_error_fields_from_value,
+    join_reasoning_summary_parts, map_responses_finish_reason, parse_function_call_arguments,
+    sanitize_responses_error_json_with_messages, update_trailing_newlines,
+};
 use crate::ProviderError;
 pub use crate::translate_common::{
-    DEFAULT_MAX_SSE_EVENT_BYTES as DEFAULT_MAX_CODEX_SSE_EVENT_BYTES,
+    DEFAULT_MAX_SSE_EVENT_BYTES as DEFAULT_MAX_RESPONSES_SSE_EVENT_BYTES,
     DEFAULT_MAX_TOOL_CALL_ARGS_BYTES, DEFAULT_MAX_TOTAL_TOOL_CALL_ARGS_BYTES,
     MAX_CONCURRENT_TOOL_CALLS,
 };
-pub(crate) use crate::translate_common::{format_gemini_sse_frame, trim_ascii_whitespace};
+use crate::translate_common::{format_gemini_sse_frame, trim_ascii_whitespace};
+
 /// Maximum simultaneously tracked in-flight reasoning items for summary deduplication.
 const MAX_TRACKED_REASONING_ITEMS: usize = 128;
 
@@ -31,16 +43,18 @@ struct StreamedReasoningItem {
     output_index: Option<u64>,
 }
 
-/// Result of feeding a chunk (or EOF flush) into `CodexSseTranslator` for streaming consumers.
+/// Result of feeding a chunk (or EOF flush) into [`ResponsesSseTranslator`] for streaming
+/// consumers.
 #[derive(Debug)]
-pub struct CodexStreamTranslation {
+pub struct ResponsesStreamTranslation {
     pub chunks: Vec<Value>,
     pub terminal_error: Option<ProviderError>,
 }
 
-/// Bounded incremental SSE parser and translator (`Codex Responses SSE → Gemini SSE JSON chunks`).
+/// Bounded incremental SSE parser and translator (`OpenAI Responses SSE -> Gemini SSE JSON chunks`).
 #[derive(Debug)]
-pub struct CodexSseTranslator {
+pub struct ResponsesSseTranslator {
+    config: ResponsesTranslatorConfig,
     max_event_bytes: usize,
     max_tool_args_bytes: usize,
     max_total_tool_args_bytes: usize,
@@ -60,26 +74,30 @@ pub struct CodexSseTranslator {
     terminal_error: Option<ProviderError>,
 }
 
-impl Default for CodexSseTranslator {
-    fn default() -> Self {
-        Self::new()
+impl ResponsesSseTranslator {
+    pub fn from_dialect<D: ResponsesDialect>(dialect: &D) -> Self {
+        Self::with_config(dialect.translator_config())
     }
-}
 
-impl CodexSseTranslator {
-    pub fn new() -> Self {
-        Self::with_limits(
-            DEFAULT_MAX_CODEX_SSE_EVENT_BYTES,
+    pub fn with_config(config: ResponsesTranslatorConfig) -> Self {
+        Self::with_config_and_limits(
+            config,
+            DEFAULT_MAX_RESPONSES_SSE_EVENT_BYTES,
             DEFAULT_MAX_TOOL_CALL_ARGS_BYTES,
         )
     }
 
-    pub fn with_limits(max_event_bytes: usize, max_tool_args_bytes: usize) -> Self {
+    pub fn with_config_and_limits(
+        config: ResponsesTranslatorConfig,
+        max_event_bytes: usize,
+        max_tool_args_bytes: usize,
+    ) -> Self {
         let total_cap = max_tool_args_bytes
             .saturating_mul(2)
             .min(DEFAULT_MAX_TOTAL_TOOL_CALL_ARGS_BYTES)
             .max(max_tool_args_bytes);
         Self {
+            config,
             max_event_bytes,
             max_tool_args_bytes,
             max_total_tool_args_bytes: total_cap,
@@ -105,7 +123,7 @@ impl CodexSseTranslator {
         format_gemini_sse_frame(chunk)
     }
 
-    /// Feeds raw bytes from the upstream Codex SSE stream and returns any translated Gemini
+    /// Feeds raw bytes from the upstream Responses SSE stream and returns any translated Gemini
     /// response chunks completed by this byte slice.
     pub fn push_chunk(&mut self, mut chunk: &[u8]) -> Result<Vec<Value>, ProviderError> {
         let mut out = Vec::new();
@@ -138,14 +156,14 @@ impl CodexSseTranslator {
         Ok(out)
     }
 
-    /// Feeds raw bytes from the upstream Codex SSE stream for streaming callers, surfacing any
+    /// Feeds raw bytes from the upstream Responses SSE stream for streaming callers, surfacing any
     /// terminal `response.failed`/`error` event separately so the HTTP stream can abort cleanly.
     pub fn push_chunk_stream(
         &mut self,
         chunk: &[u8],
-    ) -> Result<CodexStreamTranslation, ProviderError> {
+    ) -> Result<ResponsesStreamTranslation, ProviderError> {
         let chunks = self.push_chunk(chunk)?;
-        Ok(CodexStreamTranslation {
+        Ok(ResponsesStreamTranslation {
             chunks,
             terminal_error: self.terminal_error.take(),
         })
@@ -167,17 +185,18 @@ impl CodexSseTranslator {
         }
         self.flush_event(&mut out)?;
         if !self.saw_terminal_event {
-            return Err(ProviderError::Upstream(
-                "upstream Codex SSE stream ended before response.completed".to_string(),
-            ));
+            return Err(ProviderError::Upstream(format!(
+                "upstream {} SSE stream ended before response.completed",
+                self.config.provider_display_name
+            )));
         }
         Ok(out)
     }
 
     /// Flushes any unterminated trailing line or event at EOF for streaming callers.
-    pub fn finish_stream(&mut self) -> Result<CodexStreamTranslation, ProviderError> {
+    pub fn finish_stream(&mut self) -> Result<ResponsesStreamTranslation, ProviderError> {
         let chunks = self.finish()?;
-        Ok(CodexStreamTranslation {
+        Ok(ResponsesStreamTranslation {
             chunks,
             terminal_error: self.terminal_error.take(),
         })
@@ -211,9 +230,10 @@ impl CodexSseTranslator {
             self.line_buf = Vec::new();
             self.event_data = Vec::new();
             self.has_data_field = false;
-            return Err(ProviderError::Upstream(
-                "upstream Codex SSE line exceeded maximum size limit".to_string(),
-            ));
+            return Err(ProviderError::Upstream(format!(
+                "upstream {} SSE line exceeded maximum size limit",
+                self.config.provider_display_name
+            )));
         }
 
         self.line_buf.extend_from_slice(segment);
@@ -266,9 +286,10 @@ impl CodexSseTranslator {
             if self.event_data.len().saturating_add(extra) > self.max_event_bytes {
                 self.event_data = Vec::new();
                 self.has_data_field = false;
-                return Err(ProviderError::Upstream(
-                    "upstream Codex SSE event exceeded maximum size limit".to_string(),
-                ));
+                return Err(ProviderError::Upstream(format!(
+                    "upstream {} SSE event exceeded maximum size limit",
+                    self.config.provider_display_name
+                )));
             }
             if self.has_data_field {
                 self.event_data.push(b'\n');
@@ -389,7 +410,10 @@ impl CodexSseTranslator {
         out: &mut Vec<Value>,
     ) -> Result<(), ProviderError> {
         let event: Value = serde_json::from_slice(payload).map_err(|_| {
-            ProviderError::Upstream("upstream Codex SSE event contained malformed JSON".to_string())
+            ProviderError::Upstream(format!(
+                "upstream {} SSE event contained malformed JSON",
+                self.config.provider_display_name
+            ))
         })?;
         let Some(event_type) = event.get("type").and_then(Value::as_str) else {
             return Ok(());
@@ -491,10 +515,10 @@ impl CodexSseTranslator {
                             }
                         } else {
                             if self.pending_calls.len() >= MAX_CONCURRENT_TOOL_CALLS {
-                                return Err(ProviderError::Upstream(
-                                    "upstream Codex stream exceeded maximum concurrent tool calls"
-                                        .to_string(),
-                                ));
+                                return Err(ProviderError::Upstream(format!(
+                                    "upstream {} stream exceeded maximum concurrent tool calls",
+                                    self.config.provider_display_name
+                                )));
                             }
                             self.total_tool_args_bytes = self
                                 .total_tool_args_bytes
@@ -520,10 +544,10 @@ impl CodexSseTranslator {
                         Some(pos) => pos,
                         None => {
                             if self.pending_calls.len() >= MAX_CONCURRENT_TOOL_CALLS {
-                                return Err(ProviderError::Upstream(
-                                    "upstream Codex stream exceeded maximum concurrent tool calls"
-                                        .to_string(),
-                                ));
+                                return Err(ProviderError::Upstream(format!(
+                                    "upstream {} stream exceeded maximum concurrent tool calls",
+                                    self.config.provider_display_name
+                                )));
                             }
                             self.pending_calls.push(PendingFunctionCall {
                                 item_id: item_id.map(str::to_string),
@@ -577,10 +601,12 @@ impl CodexSseTranslator {
                                     out.push(gemini_thought_chunk(&text));
                                 }
                             }
-                            if let Some(encrypted_content) =
-                                item.get("encrypted_content").and_then(Value::as_str)
+                            if self.config.include_encrypted_reasoning
+                                && let Some(encrypted_content) =
+                                    item.get("encrypted_content").and_then(Value::as_str)
                                 && !encrypted_content.trim().is_empty()
-                                && let Some(sig) = encode_codex_reasoning_signature(
+                                && let Some(sig) = encode_responses_reasoning_signature(
+                                    self.config.thought_signature_prefix,
                                     id,
                                     summary.cloned().unwrap_or_default(),
                                     encrypted_content,
@@ -643,10 +669,10 @@ impl CodexSseTranslator {
                                         .filter(|s| !s.is_empty())
                                 })
                                 .ok_or_else(|| {
-                                    ProviderError::Upstream(
-                                        "upstream Codex function_call item missing name"
-                                            .to_string(),
-                                    )
+                                    ProviderError::Upstream(format!(
+                                        "upstream {} function_call item missing name",
+                                        self.config.provider_display_name
+                                    ))
                                 })?;
 
                             let raw_args = pending
@@ -655,30 +681,11 @@ impl CodexSseTranslator {
                                 .filter(|s| !s.is_empty())
                                 .or_else(|| item.get("arguments").and_then(Value::as_str))
                                 .unwrap_or("");
-                            if raw_args.len() > self.max_tool_args_bytes {
-                                return Err(ProviderError::Upstream(
-                            "upstream Codex function call arguments exceeded maximum size limit"
-                                .to_string(),
-                        ));
-                            }
-
-                            let parsed_args = if raw_args.trim().is_empty() {
-                                Value::Object(Map::new())
-                            } else {
-                                let val: Value = serde_json::from_str(raw_args).map_err(|_| {
-                                    ProviderError::Upstream(
-                                "upstream Codex function call emitted malformed JSON arguments"
-                                    .to_string(),
-                            )
-                                })?;
-                                if !val.is_object() {
-                                    return Err(ProviderError::Upstream(
-                                "upstream Codex function call arguments must be a JSON object"
-                                    .to_string(),
-                            ));
-                                }
-                                val
-                            };
+                            let parsed_args = parse_function_call_arguments(
+                                raw_args,
+                                self.max_tool_args_bytes,
+                                self.config.provider_display_name,
+                            )?;
 
                             out.push(json!({
                                 "candidates": [{
@@ -707,12 +714,10 @@ impl CodexSseTranslator {
                     .get("incomplete_details")
                     .and_then(|d| d.get("reason"))
                     .and_then(Value::as_str);
-                let finish_reason = match incomplete_reason {
-                    Some("max_output_tokens") => "MAX_TOKENS",
-                    Some("content_filter") => "SAFETY",
-                    _ if event_type == "response.incomplete" => "MAX_TOKENS",
-                    _ => "STOP",
-                };
+                let finish_reason = map_responses_finish_reason(
+                    incomplete_reason,
+                    event_type == "response.incomplete",
+                );
 
                 let mut chunk = Map::new();
                 chunk.insert(
@@ -731,38 +736,9 @@ impl CodexSseTranslator {
                 }
 
                 if let Some(usage) = resp.get("usage").and_then(Value::as_object) {
-                    let input_tokens = usage
-                        .get("input_tokens")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0);
-                    let cached_tokens = usage
-                        .get("input_tokens_details")
-                        .and_then(|d| d.get("cached_tokens"))
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0);
-                    let output_tokens = usage
-                        .get("output_tokens")
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0);
-                    let reasoning_tokens = usage
-                        .get("output_tokens_details")
-                        .and_then(|d| d.get("reasoning_tokens"))
-                        .and_then(Value::as_u64)
-                        .unwrap_or(0);
-                    let total_tokens = usage
-                        .get("total_tokens")
-                        .and_then(Value::as_u64)
-                        .unwrap_or_else(|| input_tokens.saturating_add(output_tokens));
-
                     chunk.insert(
                         "usageMetadata".to_string(),
-                        json!({
-                            "promptTokenCount": input_tokens,
-                            "cachedContentTokenCount": cached_tokens,
-                            "candidatesTokenCount": output_tokens,
-                            "thoughtsTokenCount": reasoning_tokens,
-                            "totalTokenCount": total_tokens
-                        }),
+                        extract_responses_usage_metadata(usage),
                     );
                 }
 
@@ -770,23 +746,32 @@ impl CodexSseTranslator {
             }
             "response.failed" | "error" => {
                 self.saw_terminal_event = true;
-                let (mapped_status, err_json) = sanitize_codex_error_json(503, payload);
-                let (error_code, error_type) = extract_safe_codex_error_fields_from_value(&event);
+                let (mapped_status, err_json) = sanitize_responses_error_json_with_messages(
+                    self.config.provider_display_name,
+                    &self.config.auth_error_message,
+                    &self.config.rate_limit_error_message,
+                    503,
+                    payload,
+                );
+                let (error_code, error_type) =
+                    extract_safe_responses_error_fields_from_value(&event);
                 let grpc_status = err_json
                     .get("error")
                     .and_then(|e| e.get("status"))
                     .and_then(Value::as_str)
                     .unwrap_or("UNAVAILABLE");
                 tracing::warn!(
+                    provider = self.config.provider_display_name,
                     event_type,
                     mapped_status,
                     grpc_status,
                     error_code = error_code.as_deref().unwrap_or("none"),
                     error_type = error_type.as_deref().unwrap_or("none"),
-                    "OpenAI Codex SSE stream reported error event"
+                    "Responses SSE stream reported error event"
                 );
                 self.terminal_error = Some(ProviderError::Upstream(format!(
-                    "upstream Codex SSE stream reported {event_type} (mapped HTTP {mapped_status})"
+                    "upstream {} SSE stream reported {event_type} (mapped HTTP {mapped_status})",
+                    self.config.provider_display_name
                 )));
                 out.push(err_json);
             }
@@ -807,39 +792,157 @@ impl CodexSseTranslator {
         {
             self.pending_calls.clear();
             self.total_tool_args_bytes = 0;
-            return Err(ProviderError::Upstream(
-                "upstream Codex function call arguments exceeded maximum size limit".to_string(),
-            ));
+            return Err(ProviderError::Upstream(format!(
+                "upstream {} function call arguments exceeded maximum size limit",
+                self.config.provider_display_name
+            )));
         }
         Ok(())
     }
 }
 
-fn non_empty_str(val: Option<&Value>) -> Option<&str> {
-    val.and_then(Value::as_str).filter(|s| !s.is_empty())
+/// Async byte stream wrapping a raw upstream `reqwest` byte stream and translating OpenAI
+/// Responses SSE frames into Gemini SSE frames on the fly.
+pub(super) struct ResponsesSseByteStream {
+    inner: Pin<Box<dyn Stream<Item = Result<Bytes, reqwest::Error>> + Send>>,
+    translator: ResponsesSseTranslator,
+    provider_display_name: &'static str,
+    buffered_frames: VecDeque<Bytes>,
+    inner_done: bool,
+    failed: bool,
 }
 
-fn join_reasoning_summary_parts(summary: &[Value]) -> String {
-    let mut combined = String::new();
-    let mut trailing_newlines = 0u8;
-    for text in summary
-        .iter()
-        .filter(|part| part.get("type").and_then(Value::as_str) == Some("summary_text"))
-        .filter_map(|part| part.get("text").and_then(Value::as_str))
-        .filter(|text| !text.trim().is_empty())
-    {
-        if !combined.is_empty() {
-            let leading_newlines = text.bytes().take_while(|&b| b == b'\n').count();
-            let existing_newlines = usize::from(trailing_newlines).saturating_add(leading_newlines);
-            let needed = 2usize.saturating_sub(existing_newlines);
-            for _ in 0..needed {
-                combined.push('\n');
+impl ResponsesSseByteStream {
+    pub(super) fn new(
+        inner: Pin<Box<dyn Stream<Item = Result<Bytes, reqwest::Error>> + Send>>,
+        translator: ResponsesSseTranslator,
+        provider_display_name: &'static str,
+    ) -> Self {
+        Self {
+            inner,
+            translator,
+            provider_display_name,
+            buffered_frames: VecDeque::new(),
+            inner_done: false,
+            failed: false,
+        }
+    }
+}
+
+impl Stream for ResponsesSseByteStream {
+    type Item = Result<Bytes, ProviderError>;
+
+    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        let this = self.get_mut();
+
+        loop {
+            if let Some(frame) = this.buffered_frames.pop_front() {
+                return Poll::Ready(Some(Ok(frame)));
+            }
+            if this.failed || this.inner_done {
+                return Poll::Ready(None);
+            }
+
+            match Pin::new(&mut this.inner).poll_next(cx) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Some(Ok(chunk))) => match this.translator.push_chunk_stream(&chunk) {
+                    Ok(ResponsesStreamTranslation {
+                        chunks,
+                        terminal_error,
+                    }) => {
+                        if let Some(err) = terminal_error {
+                            tracing::warn!(
+                                provider = this.provider_display_name,
+                                error = %err,
+                                "Responses SSE stream terminated with error"
+                            );
+                            this.failed = true;
+                            return Poll::Ready(Some(Err(err)));
+                        }
+                        for item in chunks {
+                            match ResponsesSseTranslator::format_gemini_sse_frame(&item) {
+                                Ok(frame) => this.buffered_frames.push_back(frame),
+                                Err(err) => {
+                                    tracing::warn!(
+                                        provider = this.provider_display_name,
+                                        error = %err,
+                                        "Responses SSE stream terminated with error"
+                                    );
+                                    this.failed = true;
+                                    return Poll::Ready(Some(Err(err)));
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            provider = this.provider_display_name,
+                            error = %err,
+                            "Responses SSE stream terminated with error"
+                        );
+                        this.failed = true;
+                        return Poll::Ready(Some(Err(err)));
+                    }
+                },
+                Poll::Ready(Some(Err(req_err))) => {
+                    let err = sanitize_responses_reqwest_error(req_err, this.provider_display_name);
+                    tracing::warn!(
+                        provider = this.provider_display_name,
+                        error = %err,
+                        "Responses SSE stream terminated with error"
+                    );
+                    this.failed = true;
+                    return Poll::Ready(Some(Err(err)));
+                }
+                Poll::Ready(None) => {
+                    this.inner_done = true;
+                    match this.translator.finish_stream() {
+                        Ok(ResponsesStreamTranslation {
+                            chunks,
+                            terminal_error,
+                        }) => {
+                            if let Some(err) = terminal_error {
+                                tracing::warn!(
+                                    provider = this.provider_display_name,
+                                    error = %err,
+                                    "Responses SSE stream terminated with error"
+                                );
+                                this.failed = true;
+                                return Poll::Ready(Some(Err(err)));
+                            }
+                            for item in chunks {
+                                match ResponsesSseTranslator::format_gemini_sse_frame(&item) {
+                                    Ok(frame) => this.buffered_frames.push_back(frame),
+                                    Err(err) => {
+                                        tracing::warn!(
+                                            provider = this.provider_display_name,
+                                            error = %err,
+                                            "Responses SSE stream terminated with error"
+                                        );
+                                        this.failed = true;
+                                        return Poll::Ready(Some(Err(err)));
+                                    }
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            tracing::warn!(
+                                provider = this.provider_display_name,
+                                error = %err,
+                                "Responses SSE stream terminated with error"
+                            );
+                            this.failed = true;
+                            return Poll::Ready(Some(Err(err)));
+                        }
+                    }
+                }
             }
         }
-        combined.push_str(text);
-        trailing_newlines = update_trailing_newlines(trailing_newlines, text);
     }
-    combined
+}
+
+fn non_empty_str(val: Option<&Value>) -> Option<&str> {
+    val.and_then(Value::as_str).filter(|s| !s.is_empty())
 }
 
 fn gemini_thought_chunk(text: &str) -> Value {
@@ -852,16 +955,4 @@ fn gemini_thought_chunk(text: &str) -> Value {
             "index": 0
         }]
     })
-}
-
-fn update_trailing_newlines(prev: u8, emitted: &str) -> u8 {
-    let mut count = prev;
-    for b in emitted.bytes() {
-        if b == b'\n' {
-            count = count.saturating_add(1).min(2);
-        } else {
-            count = 0;
-        }
-    }
-    count
 }

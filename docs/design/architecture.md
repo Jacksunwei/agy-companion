@@ -71,7 +71,8 @@ agy-companion/
 │   │                                 #   usage/{mod,sqlite,query,session,agy_projects}, and shell hooks
 │   ├── companion-providers/          # Upstream provider adapters (raw reqwest + rustls, direct 1-hop Gemini <-> Provider):
 │   │                                 #   gemini (byte-for-byte pass-through + usage tee)
-│   │                                 #   codex (ChatGPT OAuth + Responses API)
+│   │                                 #   responses (reusable ResponsesAdapter + ResponsesDialect)
+│   │                                 #   codex (CodexProvider composing ResponsesAdapter<CodexDialect> + ChatGPT OAuth/quota)
 │   │                                 #   ollama (OllamaProvider: Ollama Native Cloud-only v1; local Ollama deferred)
 │   │                                 #   chat_completions (reusable ChatCompletionAdapter + ChatCompletionDialect)
 │   │                                 #   openrouter (OpenRouterProvider composing ChatCompletionAdapter + /models & /key)

@@ -5,4 +5,4 @@ pub mod translate;
 #[cfg(test)]
 mod resilience_tests;
 
-pub use provider::CodexQuotaPublisher;
+pub use provider::{CodexDialect, CodexQuotaPublisher};

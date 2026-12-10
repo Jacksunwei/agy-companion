@@ -3,21 +3,28 @@ use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_S
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 
-/// Namespaced prefix identifying encrypted OpenAI Codex reasoning items serialized inside a
-/// Gemini `thoughtSignature` for stateless (`store: false`) multi-turn circulation.
-pub const CODEX_THOUGHT_SIGNATURE_PREFIX: &str = "agyc:codex:v1:";
-/// Maximum encoded byte length of a Codex `thoughtSignature` (OOM guard).
-pub const MAX_CODEX_REASONING_SIGNATURE_BYTES: usize = 512 * 1024;
-const MAX_CODEX_REASONING_ID_LEN: usize = 256;
-const MAX_CODEX_REASONING_SUMMARY_ITEMS: usize = 128;
+/// Default namespaced prefix identifying encrypted OpenAI Responses reasoning items serialized
+/// inside a Gemini `thoughtSignature` for stateless (`store: false`) multi-turn circulation.
+pub const RESPONSES_THOUGHT_SIGNATURE_PREFIX: &str = "agyc:resp:v1:";
+/// Maximum encoded byte length of a Responses API `thoughtSignature` (OOM guard).
+pub const MAX_RESPONSES_REASONING_SIGNATURE_BYTES: usize = 512 * 1024;
+const MAX_RESPONSES_REASONING_ID_LEN: usize = 256;
+const MAX_RESPONSES_REASONING_SUMMARY_ITEMS: usize = 128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct ReasoningRequest {
-    pub(super) effort: Option<&'static str>,
-    pub(super) include_summary: bool,
+pub(crate) struct ReasoningRequest {
+    pub(crate) effort: Option<&'static str>,
+    pub(crate) include_summary: bool,
 }
 
-pub(super) fn extract_reasoning_config(root: &Map<String, Value>) -> Option<ReasoningRequest> {
+/// Extracts Gemini `generationConfig.thinkingConfig` into an optional [`ReasoningRequest`].
+///
+/// When `thinkingConfig` is absent, returns `Some(ReasoningRequest { effort: None, include_summary: true })`
+/// if `default_when_omitted` is `true`, or `None` otherwise.
+pub(crate) fn extract_reasoning_config(
+    root: &Map<String, Value>,
+    default_when_omitted: bool,
+) -> Option<ReasoningRequest> {
     let thinking_cfg = root
         .get("generationConfig")
         .or_else(|| root.get("generation_config"))
@@ -30,9 +37,7 @@ pub(super) fn extract_reasoning_config(root: &Map<String, Value>) -> Option<Reas
         });
 
     let Some(thinking_cfg) = thinking_cfg else {
-        // Default for reasoning-capable Codex models when thinkingConfig is omitted:
-        // request model-default effort with auto thought summaries + encrypted reasoning.
-        return Some(ReasoningRequest {
+        return default_when_omitted.then_some(ReasoningRequest {
             effort: None,
             include_summary: true,
         });
@@ -145,59 +150,60 @@ pub(super) fn extract_reasoning_config(root: &Map<String, Value>) -> Option<Reas
     })
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(super) struct CodexReasoningSignaturePayload {
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResponsesReasoningSignaturePayload {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) id: Option<String>,
+    pub id: Option<String>,
     #[serde(default)]
-    pub(super) summary: Vec<Value>,
-    pub(super) encrypted_content: String,
+    pub summary: Vec<Value>,
+    pub encrypted_content: String,
 }
 
-pub(super) fn encode_codex_reasoning_signature(
+/// Encodes an encrypted Responses API reasoning item into a base64-wrapped Gemini
+/// `thoughtSignature` envelope namespaced by `prefix`.
+pub fn encode_responses_reasoning_signature(
+    prefix: &str,
     id: Option<&str>,
     summary: Vec<Value>,
     encrypted_content: &str,
 ) -> Option<String> {
-    if encrypted_content.trim().is_empty() {
+    if prefix.is_empty() || encrypted_content.trim().is_empty() {
         return None;
     }
     let clean_id = id
         .map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= MAX_CODEX_REASONING_ID_LEN)
+        .filter(|s| !s.is_empty() && s.len() <= MAX_RESPONSES_REASONING_ID_LEN)
         .map(str::to_string);
     let clean_summary: Vec<Value> = summary
         .into_iter()
         .filter(Value::is_object)
-        .take(MAX_CODEX_REASONING_SUMMARY_ITEMS)
+        .take(MAX_RESPONSES_REASONING_SUMMARY_ITEMS)
         .collect();
 
-    let payload = CodexReasoningSignaturePayload {
+    let payload = ResponsesReasoningSignaturePayload {
         id: clean_id,
         summary: clean_summary,
         encrypted_content: encrypted_content.to_string(),
     };
     let json_bytes = serde_json::to_vec(&payload).ok()?;
-    let raw_len = CODEX_THOUGHT_SIGNATURE_PREFIX
-        .len()
-        .saturating_add(json_bytes.len());
+    let raw_len = prefix.len().saturating_add(json_bytes.len());
     let encoded_len = raw_len.div_ceil(3).saturating_mul(4);
-    if encoded_len > MAX_CODEX_REASONING_SIGNATURE_BYTES {
+    if encoded_len > MAX_RESPONSES_REASONING_SIGNATURE_BYTES {
         tracing::warn!(
             encoded_len,
-            max_bytes = MAX_CODEX_REASONING_SIGNATURE_BYTES,
-            "dropping oversized Codex reasoning signature"
+            max_bytes = MAX_RESPONSES_REASONING_SIGNATURE_BYTES,
+            "dropping oversized Responses reasoning signature"
         );
         return None;
     }
-    // Encode the entire `agyc:codex:v1:<json>` envelope as standard base64 so Gemini proto3
+    // Encode the entire `<prefix><json>` envelope as standard base64 so Gemini proto3
     // `bytes thought_signature` decoders (e.g. Antigravity's Go `protojson`) accept and
     // round-trip it cleanly without rejecting non-base64 separator characters.
     let mut envelope = Vec::with_capacity(raw_len);
-    envelope.extend_from_slice(CODEX_THOUGHT_SIGNATURE_PREFIX.as_bytes());
+    envelope.extend_from_slice(prefix.as_bytes());
     envelope.extend_from_slice(&json_bytes);
     let out = STANDARD.encode(&envelope);
-    if out.len() > MAX_CODEX_REASONING_SIGNATURE_BYTES {
+    if out.len() > MAX_RESPONSES_REASONING_SIGNATURE_BYTES {
         return None;
     }
     Some(out)
@@ -212,36 +218,42 @@ fn decode_base64_tolerant(input: &str) -> Option<Vec<u8>> {
         .ok()
 }
 
-pub(super) fn decode_codex_reasoning_signature(
+/// Decodes a Gemini `thoughtSignature` envelope namespaced by `prefix`, supporting both
+/// proto3-compatible base64 envelopes (`base64(<prefix><json>)`) and legacy `<prefix><base64(json)>`.
+pub fn decode_responses_reasoning_signature(
+    prefix: &str,
     sig: &str,
-) -> Option<CodexReasoningSignaturePayload> {
-    if sig.is_empty() || sig.len() > MAX_CODEX_REASONING_SIGNATURE_BYTES {
+) -> Option<ResponsesReasoningSignaturePayload> {
+    if prefix.is_empty() || sig.is_empty() || sig.len() > MAX_RESPONSES_REASONING_SIGNATURE_BYTES {
         return None;
     }
 
-    let json_bytes = if let Some(encoded) = sig.strip_prefix(CODEX_THOUGHT_SIGNATURE_PREFIX) {
+    let json_bytes = if let Some(encoded) = sig.strip_prefix(prefix) {
         if encoded.is_empty() {
             return None;
         }
         decode_base64_tolerant(encoded)?
     } else {
         let envelope = decode_base64_tolerant(sig)?;
-        let rest = envelope.strip_prefix(CODEX_THOUGHT_SIGNATURE_PREFIX.as_bytes())?;
+        let rest = envelope.strip_prefix(prefix.as_bytes())?;
         rest.to_vec()
     };
 
-    let mut payload: CodexReasoningSignaturePayload = serde_json::from_slice(&json_bytes).ok()?;
+    let mut payload: ResponsesReasoningSignaturePayload =
+        serde_json::from_slice(&json_bytes).ok()?;
     if payload.encrypted_content.trim().is_empty() {
         return None;
     }
     if let Some(ref id) = payload.id
-        && (id.trim().is_empty() || id.len() > MAX_CODEX_REASONING_ID_LEN)
+        && (id.trim().is_empty() || id.len() > MAX_RESPONSES_REASONING_ID_LEN)
     {
         return None;
     }
     payload.summary.retain(Value::is_object);
-    if payload.summary.len() > MAX_CODEX_REASONING_SUMMARY_ITEMS {
-        payload.summary.truncate(MAX_CODEX_REASONING_SUMMARY_ITEMS);
+    if payload.summary.len() > MAX_RESPONSES_REASONING_SUMMARY_ITEMS {
+        payload
+            .summary
+            .truncate(MAX_RESPONSES_REASONING_SUMMARY_ITEMS);
     }
     Some(payload)
 }

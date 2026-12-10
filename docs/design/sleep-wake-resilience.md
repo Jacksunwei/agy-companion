@@ -77,12 +77,12 @@ sequenceDiagram
    - `ForwardResponse` (`crates/companion-providers/src/lib.rs`) carries `retry_after: Option<String>`, re-validated at proxy egress by `sanitize_outbound_retry_after` (`crates/companion-proxy/src/routes/middleware.rs`).
    - **Gemini (`crates/companion-providers/src/gemini/mod.rs`):** preserves upstream status and bytes untouched (**S4**), forwarding validated `Retry-After`.
    - **Ollama (`crates/companion-providers/src/ollama/{translate,provider}.rs`):** normalizes `500` (and `505..600`) -> `503 UNAVAILABLE`, `504` -> `504 DEADLINE_EXCEEDED`, `501` -> `501 UNIMPLEMENTED`, preserves `502`/`_` -> `502 UNAVAILABLE`, and attaches bounded `RetryInfo` + `Retry-After` on `429`/`503`.
-   - **Codex (`crates/companion-providers/src/codex/{translate/response,provider}.rs`):** normalizes `500`/`502`/`503`/`505..600`/`_` -> `503 UNAVAILABLE`, `504` -> `504 DEADLINE_EXCEEDED`, `501` -> `501 UNIMPLEMENTED`, and attaches bounded `RetryInfo` + `Retry-After` on `429`/`503`.
+   - **Responses / Codex (`crates/companion-providers/src/responses/{response,adapter}.rs`, `codex/provider/mod.rs`):** normalizes `500`/`502`/`503`/`505..600`/`_` -> `503 UNAVAILABLE`, `504` -> `504 DEADLINE_EXCEEDED`, `501` -> `501 UNIMPLEMENTED`, and attaches bounded `RetryInfo` + `Retry-After` on `429`/`503`.
 
-4. **Codex Mid-Stream EOF & `response.failed` Stream Abort (`crates/companion-providers/src/codex/{translate/{sse,response},provider}.rs`):**
-   - `CodexSseTranslator` tracks `saw_terminal_event` (`response.completed`, `response.incomplete`, `response.failed`, `error`) and exposes `push_chunk_stream` / `finish_stream` returning `CodexStreamTranslation { chunks, terminal_error }`. Bare `data: [DONE]` without a terminal event is treated as premature EOF.
-   - **Streaming (`CodexSseByteStream`):** yields `Err(ProviderError::Upstream(...))` immediately on `terminal_error` or premature EOF without emitting an error JSON SSE frame, so Hyper aborts the HTTP stream -> `language_server` catches `io.ErrUnexpectedEOF` and retries.
-   - **Unary (`CodexProvider::forward_gemini`):** preserves exact mapped HTTP statuses (`400`, `401`, `404`, `429`, `503`) via `UnaryGeminiAggregator::has_error_frame()`, while premature EOF without an error frame returns `ProviderError::Upstream` -> HTTP `503 UNAVAILABLE`.
+4. **Responses / Codex Mid-Stream EOF & `response.failed` Stream Abort (`crates/companion-providers/src/responses/{sse,response,adapter}.rs`):**
+   - `ResponsesSseTranslator` (wrapped by `CodexSseTranslator`) tracks `saw_terminal_event` (`response.completed`, `response.incomplete`, `response.failed`, `error`) and exposes `push_chunk_stream` / `finish_stream` returning `ResponsesStreamTranslation { chunks, terminal_error }`. Bare `data: [DONE]` without a terminal event is treated as premature EOF.
+   - **Streaming (`ResponsesSseByteStream`):** yields `Err(ProviderError::Upstream(...))` immediately on `terminal_error` or premature EOF without emitting an error JSON SSE frame, so Hyper aborts the HTTP stream -> `language_server` catches `io.ErrUnexpectedEOF` and retries.
+   - **Unary (`ResponsesAdapter::forward_gemini` / `CodexProvider::forward_gemini`):** preserves exact mapped HTTP statuses (`400`, `401`, `404`, `429`, `503`) via `UnaryGeminiAggregator::has_error_frame()`, while premature EOF without an error frame returns `ProviderError::Upstream` -> HTTP `503 UNAVAILABLE`.
 
 ### 2.2 Layer 2 — Dual-Clock `WakeDetector`, `RotatingHttpClient` & Outbound Hardening
 
@@ -107,7 +107,7 @@ sequenceDiagram
 | `GeminiProvider` | `companion-providers/src/gemini/mod.rs` | Yes | Per-request `.timeout(timeout.min(10s))` on `health_check()` & `list_models()` | `timeout` | `timeout.min(10s)` | `30s` | `15s` | `.http1_only()` |
 | `OllamaClientCore` | `companion-providers/src/ollama/provider.rs` | Yes | Per-request `.timeout(timeout.min(10s))` on `list_models()` | `timeout` | `timeout.min(10s)` | `30s` | `15s` | `.http1_only()` |
 | `OllamaQuotaClient` | `companion-providers/src/ollama/quota.rs` | Shared with `OllamaClientCore` | Per-request `.timeout(timeout.min(10s))` | `timeout` | `timeout.min(10s)` | `30s` | `15s` | `.http1_only()` |
-| `CodexProvider` | `companion-providers/src/codex/provider.rs` | Yes | Per-request `.timeout(timeout.min(15s))` on `health_check()` | `timeout` | `timeout.min(10s)` | `30s` | `15s` | ALPN + H2 keepalive (`15s` interval / `10s` timeout / while idle) |
+| `CodexProvider` (`ResponsesAdapter<CodexDialect>`) | `companion-providers/src/codex/provider/mod.rs` & `responses/adapter.rs` | Yes | Per-request `.timeout(timeout.min(15s))` on `health_check()` | `timeout` | `timeout.min(10s)` | `30s` | `15s` | ALPN + H2 keepalive (`15s` interval / `10s` timeout / while idle) |
 | `CodexAuthManager` | `companion-providers/src/codex/auth/mod.rs` | Yes (preserves mutexes & login state) | `.timeout(request_timeout)` (`30s` default) | `request_timeout` | `request_timeout.min(10s)` | `30s` | `15s` | ALPN + H2 keepalive (`15s` interval / `10s` timeout / while idle) |
 
 ### 2.3 Layer 3 — Strictly Bounded Pre-Commit Connect Retry
@@ -122,7 +122,7 @@ Implemented via `send_with_connect_retry` and `is_precommit_connect_retryable` i
    - `attempt1_elapsed + retry_delay < effective_timeout` (never sleeps past a short caller timeout).
 3. **Wake-Grace Delay:** Emits `tracing::debug!` on Attempt 1 -> Attempt 2 backoff, sleeps `750ms` (`PRECOMMIT_CONNECT_RETRY_DELAY`), re-invokes `build_request()` (fetching `RotatingHttpClient::client()` and reusing the untouched `Bytes` body on the same resolved endpoint), and returns `ProviderError::Upstream` -> HTTP **`503 UNAVAILABLE`** if Attempt 2 fails.
 4. **Scope & Explicit Exclusions:**
-   - **Enabled on:** `GeminiProvider::forward_gemini`, `OllamaProvider::forward_gemini`, `CodexProvider::send_responses_request` (strictly when `timeout_override.is_none()`), and `CodexAuthManager::refresh_access_token`.
+   - **Enabled on:** `GeminiProvider::forward_gemini`, `OllamaProvider::forward_gemini`, `ResponsesAdapter::send_raw_request` (used by `CodexProvider`, strictly when `timeout_override.is_none()`), and `CodexAuthManager::refresh_access_token`.
    - **Excluded (single-attempt invariant):** `CloudCodeClient::forward_raw` (preserves strict single-attempt pass-through), `CodexProvider::health_check()` (`timeout_override.is_some()`), `GeminiProvider::health_check()`, `OllamaProvider::health_check()`, `list_models()`, and `OllamaQuotaClient`.
 
 ### 2.4 Layer 4 — Single-Owner Redacted `tracing::warn!` Observability
