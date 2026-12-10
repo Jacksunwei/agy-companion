@@ -21,6 +21,11 @@
 </p>
 
 <p align="center">
+  <strong>English</strong> ·
+  <a href="https://github.com/Jacksunwei/agy-companion/blob/main/README.zh-CN.md">简体中文</a>
+</p>
+
+<p align="center">
   <a href="#why-antigravity-companion">Why</a> ·
   <a href="#what-works-today">Providers</a> ·
   <a href="#install">Install</a> ·
