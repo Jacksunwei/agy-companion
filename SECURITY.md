@@ -32,7 +32,8 @@ Because `agy-companion` runs locally and handles model API keys on behalf of Ant
 - **Shell RC & launcher integrity (S8):** Command injection in generated shell hooks (`env.sh`, `~/.zlogin`, `~/.profile`, `fish/conf.d/`), symlink traversal during install/uninstall, or download/archive verification bypasses in `run-companion.sh`.
 - **Sidecar Web UI XSS & CSP (S5):** Injection into the embedded UI (`ui/`), forbidden DOM sinks, or unauthorized network/resource loads.
 - **Filesystem & TOCTOU safety (S6):** Path traversal (`..`), NUL byte handling, symlink/FIFO attacks against config, usage database, or `AGY_COMPANION_UI_HTML`.
+- **Zero prompt/response retention (S9):** Any persistence, in-memory caching beyond request flight, or logging of user prompts, model completions, tool payloads, or conversation summaries (see [`docs/CHARTER.md`](docs/CHARTER.md)).
 
 ## Security Architecture Reference
 
-Every Rust crate in this workspace enforces `#![forbid(unsafe_code)]`. For the full S1–S8 security invariants and automated verification gates, see [`AGENTS.md`](AGENTS.md#architecture--security-invariants) and [`docs/design/architecture.md`](docs/design/architecture.md).
+Every Rust crate in this workspace enforces `#![forbid(unsafe_code)]`. For the full S1–S9 security invariants, project charter red lines, and automated verification gates, see [`docs/CHARTER.md`](docs/CHARTER.md), [`AGENTS.md`](AGENTS.md#architecture--security-invariants), and [`docs/design/architecture.md`](docs/design/architecture.md).
