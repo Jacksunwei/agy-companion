@@ -1,5 +1,6 @@
 import { buildQuotaRow, hideQuotaPopoverIfInside } from "./codex_limits.ts";
 import { el, createIcon } from "./dom.ts";
+import { FEEDBACK_AUTO_DISMISS_MS, createAutoDismissTimer } from "./state.ts";
 import type { SidecarApiOutcome } from "./transport.ts";
 
 export type OpenCodeGoModelPreset = {
@@ -12,6 +13,7 @@ export type OpenCodeGoStatus = {
   api_key_hint: string | null;
   enabled_models: string[];
   supported_models: OpenCodeGoModelPreset[];
+  ls_catalog_refreshed?: boolean;
 };
 
 export type OpenCodeGoUsageWindow = {
@@ -63,6 +65,7 @@ export function parseOpenCodeGoStatus(raw: unknown): OpenCodeGoStatus | null {
     api_key_hint: typeof v.api_key_hint === "string" ? v.api_key_hint : null,
     enabled_models: enabled,
     supported_models: supported,
+    ls_catalog_refreshed: v.ls_catalog_refreshed === true,
   };
 }
 
@@ -140,11 +143,14 @@ export function buildOpenCodeGoLimitTiles(usage: OpenCodeGoUsage, now: Date): HT
 }
 
 const DEFAULT_OPENCODE_GO_MODELS = ["deepseek-v4.1-flash", "muse-spark-1.3-contributor"];
+const COMPACT_MODEL_THRESHOLD = 10;
+const COMPACT_PRIMARY_COUNT = 8;
 
 export function createOpenCodeGoCard(deps: {
   callTool: CallTool;
   onOpenExternalUrl: (url: string, displayUrl: string) => void;
   canCall?: () => boolean;
+  onCatalogMutated?: (lsCacheWarmed: boolean) => void;
 }): {
   root: HTMLElement;
   refresh: () => Promise<void>;
@@ -155,12 +161,15 @@ export function createOpenCodeGoCard(deps: {
   let busy = false;
   let editing = false;
   let clearConfirmOpen = false;
+  let modelsExpanded = false;
   let refreshInFlight = false;
   let usageEpoch = 0;
   let usage: OpenCodeGoUsage | null = null;
   let usageError: string | null = null;
   let usageLoading = false;
   let usageLoadedAt = 0;
+  const feedbackTimer = createAutoDismissTimer();
+  const chipMap = new Map<string, { btn: HTMLButtonElement; labelEl: HTMLSpanElement }>();
 
   const card = el("section", "card prov-card");
   card.setAttribute("data-provider", "opencode-go");
@@ -209,6 +218,16 @@ export function createOpenCodeGoCard(deps: {
   keyRow.append(keyLabel, keyInput, keyActRow);
   card.append(keyRow);
 
+  const clearConfirmRow = el("div", "confirm-row");
+  clearConfirmRow.hidden = true;
+  clearConfirmRow.append(el("span", null, "Remove stored OpenCode Go API key?"));
+  const confirmClearBtn = el("button", "btn btn-sm btn-danger-solid", "Confirm clear");
+  confirmClearBtn.type = "button";
+  const cancelClearBtn = el("button", "btn btn-sm", "Cancel");
+  cancelClearBtn.type = "button";
+  clearConfirmRow.append(confirmClearBtn, cancelClearBtn);
+  card.append(clearConfirmRow);
+
   const feedback = el("div", "status-line");
   feedback.setAttribute("role", "status");
   feedback.hidden = true;
@@ -218,14 +237,23 @@ export function createOpenCodeGoCard(deps: {
   const mh = el("div", "sec-h");
   mh.append(el("h4", "sec-t", "Enabled models"));
   const countEl = el("span", "sec-right sec-count num");
+  countEl.setAttribute("role", "status");
   mh.append(countEl);
   modSec.append(mh);
   const chipStrip = el("div", "chip-strip");
   chipStrip.setAttribute("role", "group");
   chipStrip.setAttribute("aria-label", "Enabled OpenCode Go models");
   modSec.append(chipStrip);
-  const emptyNotice = el("div", "empty-models-notice");
-  emptyNotice.append(el("span", null, "All models paused."));
+  const toggleModelsRow = el("div", "act-row");
+  const toggleModelsBtn = el("button", "lnk");
+  toggleModelsBtn.type = "button";
+  toggleModelsRow.append(toggleModelsBtn);
+  toggleModelsRow.hidden = true;
+  modSec.append(toggleModelsRow);
+  const emptyNotice = el("div", "zero-models-note");
+  emptyNotice.append(
+    el("span", null, "No models enabled \u2014 none will appear in Antigravity's selector."),
+  );
   const restoreBtn = el("button", "lnk", "Restore defaults");
   restoreBtn.type = "button";
   emptyNotice.append(restoreBtn);
@@ -269,8 +297,12 @@ export function createOpenCodeGoCard(deps: {
     }
   }
 
+  function canCallNow(): boolean {
+    return deps.canCall ? deps.canCall() : true;
+  }
+
   async function loadUsage(): Promise<void> {
-    if (!status?.api_key_configured || usageLoading) return;
+    if (!canCallNow() || !status?.api_key_configured || usageLoading || busy) return;
     const epoch = usageEpoch;
     usageLoading = true;
     renderLimits();
@@ -285,6 +317,7 @@ export function createOpenCodeGoCard(deps: {
   }
 
   async function refreshUsage(): Promise<void> {
+    if (!canCallNow()) return;
     if (status === null) {
       await refresh();
       return;
@@ -294,13 +327,20 @@ export function createOpenCodeGoCard(deps: {
   }
 
   function showFeedback(kind: "ok" | "err" | "info", text: string): void {
+    feedbackTimer.cancel();
     feedback.className = `status-line ${kind}`;
     feedback.textContent = text;
     feedback.hidden = text.length === 0;
+    if (kind === "ok" && text.length > 0) {
+      feedbackTimer.schedule(FEEDBACK_AUTO_DISMISS_MS, () => {
+        feedback.textContent = "";
+        feedback.hidden = true;
+      });
+    }
   }
 
   function isInteractive(): boolean {
-    return !busy && (deps.canCall ? deps.canCall() : true);
+    return !busy && canCallNow();
   }
 
   function render(): void {
@@ -318,14 +358,16 @@ export function createOpenCodeGoCard(deps: {
     testBtn.hidden = !configured;
     replaceBtn.hidden = !configured || editing;
     clearBtn.hidden = !configured;
-    clearBtn.textContent = clearConfirmOpen ? "Confirm clear" : "Clear";
-    clearBtn.className = clearConfirmOpen ? "btn btn-danger btn-sm" : "lnk-danger";
+    clearConfirmRow.hidden = !configured || !clearConfirmOpen;
     const hasDraft = keyInput.value.trim().length > 0;
+    keyInput.disabled = !interactive;
     saveBtn.disabled = !interactive || !hasDraft;
     cancelBtn.disabled = !interactive;
     replaceBtn.disabled = !interactive;
     testBtn.disabled = !interactive || (editing && hasDraft);
     clearBtn.disabled = !interactive;
+    confirmClearBtn.disabled = !interactive;
+    cancelClearBtn.disabled = !interactive;
     restoreBtn.disabled = !interactive;
 
     const enabled = new Set(status?.enabled_models ?? []);
@@ -336,21 +378,62 @@ export function createOpenCodeGoCard(deps: {
       ...presets,
       ...extra.map((id) => ({ id, display_name: id })),
     ];
-    const chips: HTMLElement[] = [];
-    for (const model of items) {
-      const chip = el("button", "m-chip");
-      chip.type = "button";
-      chip.setAttribute("role", "checkbox");
-      chip.setAttribute("aria-checked", String(enabled.has(model.id)));
-      chip.title = model.id;
-      chip.disabled = !interactive;
-      const chk = el("span", "chk");
-      chk.append(createIcon("check"));
-      chip.append(chk, el("span", null, model.display_name));
-      chip.addEventListener("click", () => void toggleModel(model.id));
-      chips.push(chip);
+    const compactItems = items.filter(
+      (model, idx) => idx < COMPACT_PRIMARY_COUNT || enabled.has(model.id),
+    );
+    const canCollapse =
+      items.length > COMPACT_MODEL_THRESHOLD && compactItems.length < items.length;
+    const visibleItems = canCollapse && !modelsExpanded ? compactItems : items;
+    toggleModelsRow.hidden = !canCollapse;
+    if (canCollapse) {
+      toggleModelsBtn.textContent = modelsExpanded
+        ? "Show fewer"
+        : `Show all ${items.length} models`;
+      toggleModelsBtn.setAttribute("aria-expanded", String(modelsExpanded));
+      toggleModelsBtn.disabled = !interactive;
     }
-    chipStrip.replaceChildren(...chips);
+
+    const itemIds = new Set(items.map((m) => m.id));
+    for (const id of chipMap.keys()) {
+      if (!itemIds.has(id)) {
+        chipMap.delete(id);
+      }
+    }
+
+    const visibleChips: HTMLButtonElement[] = [];
+    for (const model of visibleItems) {
+      let entry = chipMap.get(model.id);
+      if (!entry) {
+        const chip = el("button", "m-chip");
+        chip.type = "button";
+        chip.setAttribute("role", "checkbox");
+        const chk = el("span", "chk");
+        chk.append(createIcon("check"));
+        const labelEl = el("span", null, model.display_name);
+        chip.append(chk, labelEl);
+        chip.addEventListener("click", () => void toggleModel(model.id));
+        entry = { btn: chip, labelEl };
+        chipMap.set(model.id, entry);
+      }
+      entry.btn.setAttribute("aria-checked", String(enabled.has(model.id)));
+      entry.btn.title = model.id;
+      entry.btn.disabled = !interactive;
+      if (entry.labelEl.textContent !== model.display_name) {
+        entry.labelEl.textContent = model.display_name;
+      }
+      visibleChips.push(entry.btn);
+    }
+    const sameOrder =
+      chipStrip.children.length === visibleChips.length &&
+      visibleChips.every((chip, idx) => chipStrip.children[idx] === chip);
+    if (!sameOrder) {
+      const prevFocused =
+        typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
+      chipStrip.replaceChildren(...visibleChips);
+      if (prevFocused && visibleChips.includes(prevFocused as HTMLButtonElement)) {
+        prevFocused.focus();
+      }
+    }
     modSec.hidden = !configured;
     emptyNotice.hidden = !configured || enabled.size > 0;
     if (!configured) {
@@ -374,6 +457,7 @@ export function createOpenCodeGoCard(deps: {
     if (outcome.ok) {
       status = outcome.data;
       showFeedback("ok", okText);
+      deps.onCatalogMutated?.(outcome.data.ls_catalog_refreshed === true);
     } else {
       showFeedback("err", outcome.error);
     }
@@ -385,8 +469,13 @@ export function createOpenCodeGoCard(deps: {
     if (!status || !isInteractive()) return;
     const current = status.enabled_models;
     const next = current.includes(id) ? current.filter((m) => m !== id) : [...current, id];
-    await save({ enabled_models: next }, "Models updated · reopen the model picker to refresh");
+    await save({ enabled_models: next }, "Models updated");
   }
+
+  toggleModelsBtn.addEventListener("click", () => {
+    modelsExpanded = !modelsExpanded;
+    render();
+  });
 
   restoreBtn.addEventListener("click", () => {
     void save({ enabled_models: DEFAULT_OPENCODE_GO_MODELS }, "Default models restored");
@@ -439,11 +528,15 @@ export function createOpenCodeGoCard(deps: {
   });
   clearBtn.addEventListener("click", () => {
     if (!isInteractive()) return;
-    if (!clearConfirmOpen) {
-      clearConfirmOpen = true;
-      render();
-      return;
-    }
+    clearConfirmOpen = !clearConfirmOpen;
+    render();
+  });
+  cancelClearBtn.addEventListener("click", () => {
+    clearConfirmOpen = false;
+    render();
+  });
+  confirmClearBtn.addEventListener("click", () => {
+    if (!isInteractive()) return;
     editing = false;
     keyInput.value = "";
     void save({ api_key: "clear" }, "API key removed");
@@ -453,6 +546,7 @@ export function createOpenCodeGoCard(deps: {
     if (!isInteractive()) return;
     busy = true;
     clearConfirmOpen = false;
+    usageEpoch += 1;
     const epoch = usageEpoch;
     showFeedback("info", "Testing…");
     render();
@@ -475,7 +569,7 @@ export function createOpenCodeGoCard(deps: {
   testBtn.addEventListener("click", () => void runTest());
 
   async function refresh(): Promise<void> {
-    if (refreshInFlight) return;
+    if (refreshInFlight || !canCallNow()) return;
     refreshInFlight = true;
     try {
       const outcome = await deps.callTool("get_opencode_go", {}, parseOpenCodeGoStatus);

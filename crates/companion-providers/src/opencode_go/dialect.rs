@@ -80,6 +80,10 @@ impl ChatCompletionDialect for OpenCodeGoDialect {
         self.auth.resolve_bearer_secret().map(Some)
     }
 
+    fn resolve_bearer_token(&self) -> BoxFuture<'_, Result<Option<SecretString>, ProviderError>> {
+        Box::pin(async move { self.auth.resolve_bearer_secret_async().await.map(Some) })
+    }
+
     fn request_headers(&self, req: &ForwardRequest) -> Vec<(HeaderName, HeaderValue)> {
         vec![(
             SESSION_HEADER,

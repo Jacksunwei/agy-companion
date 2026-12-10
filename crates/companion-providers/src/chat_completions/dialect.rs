@@ -4,7 +4,7 @@ use companion_core::{OpenRouterReasoningEffort, SecretString};
 use http::header::{HeaderName, HeaderValue};
 use serde_json::{Map, Value};
 
-use crate::{ForwardRequest, ProviderError};
+use crate::{BoxFuture, ForwardRequest, ProviderError};
 
 /// Exact per-call token and USD cost observation emitted on completed Chat Completions responses.
 #[derive(Debug, Clone, PartialEq)]
@@ -90,6 +90,15 @@ pub trait ChatCompletionDialect: Send + Sync {
 
     /// Retrieves Bearer token (if required). Returns `Err(ProviderError::NotAuthenticated(..))` when missing.
     fn bearer_token(&self) -> Result<Option<SecretString>, ProviderError>;
+
+    /// Asynchronously resolves the Bearer token (if required).
+    ///
+    /// Defaults to [`Self::bearer_token`]; dialects backed by blocking disk I/O should override
+    /// this to offload reads onto a blocking thread pool.
+    fn resolve_bearer_token(&self) -> BoxFuture<'_, Result<Option<SecretString>, ProviderError>> {
+        let result = self.bearer_token();
+        Box::pin(async move { result })
+    }
 
     /// Static extra HTTP headers (e.g., `HTTP-Referer`, `X-Title` for OpenRouter).
     fn extra_headers(&self) -> Vec<(HeaderName, HeaderValue)> {

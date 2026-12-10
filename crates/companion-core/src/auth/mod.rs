@@ -25,6 +25,7 @@ pub use openrouter::{
 
 pub const AUTH_SCHEMA_VERSION: u32 = 1;
 pub const MAX_AUTH_FILE_BYTES: u64 = 64 * 1024;
+pub const MAX_BEARER_API_KEY_BYTES: usize = 4096;
 pub const AUTH_DIR_NAME: &str = "auth";
 pub const GEMINI_AUTH_FILENAME: &str = "gemini.json";
 pub const CODEX_AUTH_FILENAME: &str = "codex.json";
@@ -220,6 +221,11 @@ fn parse_bearer_api_key(raw: &str, labels: ApiKeyLabels) -> Result<SecretString,
             reason: format!("{field} must be non-empty header-safe ASCII without internal spaces"),
         });
     }
+    if trimmed.len() > MAX_BEARER_API_KEY_BYTES {
+        return Err(CoreError::InvalidAuthCredentials {
+            reason: format!("{field} exceeds maximum length of {MAX_BEARER_API_KEY_BYTES} bytes"),
+        });
+    }
     if is_placeholder_api_key(trimmed) {
         return Err(CoreError::InvalidAuthCredentials {
             reason: format!(
@@ -246,6 +252,11 @@ fn validate_bearer_api_key(
     if !is_header_safe_ascii(api_key.expose()) {
         return Err(CoreError::InvalidAuthCredentials {
             reason: format!("{field} must be non-empty header-safe ASCII"),
+        });
+    }
+    if api_key.expose().len() > MAX_BEARER_API_KEY_BYTES {
+        return Err(CoreError::InvalidAuthCredentials {
+            reason: format!("{field} exceeds maximum length of {MAX_BEARER_API_KEY_BYTES} bytes"),
         });
     }
     if is_placeholder_api_key(api_key.expose()) {
@@ -319,6 +330,11 @@ fn bearer_api_key_from_json_str(
     if !is_header_safe_ascii(trimmed) {
         return Err(CoreError::InvalidAuthCredentials {
             reason: format!("{field} must be non-empty header-safe ASCII without internal spaces"),
+        });
+    }
+    if trimmed.len() > MAX_BEARER_API_KEY_BYTES {
+        return Err(CoreError::InvalidAuthCredentials {
+            reason: format!("{field} exceeds maximum length of {MAX_BEARER_API_KEY_BYTES} bytes"),
         });
     }
     Ok(Some(SecretString::new(trimmed)))

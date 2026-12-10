@@ -20,6 +20,7 @@ function status(configured: boolean, enabled: string[]): OpenCodeGoStatus {
       { id: "glm-5.4", display_name: "GLM 5.4" },
       { id: "kimi-k3.1-pro", display_name: "Kimi K3.1 Pro" },
     ],
+    ls_catalog_refreshed: false,
   };
 }
 
@@ -93,24 +94,45 @@ test("card saves key, tests usage, toggles models and clears key", async (t) => 
   const chips = root.querySelectorAll(".m-chip");
   assert.equal(chips.length, 2);
   assert.equal(chips[1]!.getAttribute("aria-checked"), "false");
+  chips[1]!.focus();
+  assert.equal(env.document.activeElement, chips[1]);
   chips[1]!.click();
   await setImmediate();
   assert.deepEqual(calls[3], {
     name: "save_opencode_go",
     args: { enabled_models: ["glm-5.4", "kimi-k3.1-pro"] },
   });
-  assert.equal(root.querySelectorAll(".m-chip")[1]!.getAttribute("aria-checked"), "true");
+  assert.equal(root.querySelectorAll(".m-chip")[1], chips[1], "chip button is reused in place");
+  assert.equal(env.document.activeElement, chips[1], "keyboard focus stays on toggled chip");
+  assert.equal(chips[1]!.getAttribute("aria-checked"), "true");
+  assert.equal(feedback(), "Models updated");
+
+  // Feedback auto-dismisses on ok
+  env.flushTimers();
+  assert.equal(root.querySelector(".status-line")!.hidden, true, "ok feedback auto-dismisses");
+
+  // Inline Clear confirm row supports Cancel and Confirm clear
+  const confirmRow = root.querySelector(".confirm-row")!;
+  assert.equal(confirmRow.hidden, true);
+  button("Clear").click();
+  assert.equal(confirmRow.hidden, false);
+  const confirmClearBtn = confirmRow.querySelector(".btn-danger-solid")!;
+  assert.equal(confirmClearBtn.textContent, "Confirm clear");
+  confirmRow.querySelectorAll("button").find((node) => node.textContent === "Cancel")!.click();
+  assert.equal(confirmRow.hidden, true);
+  assert.equal(calls.length, 4, "Cancel closes confirm row without saving");
 
   button("Clear").click();
-  button("Confirm clear").click();
+  assert.equal(confirmRow.hidden, false);
+  confirmClearBtn.click();
   await setImmediate();
   assert.deepEqual(calls[4], { name: "save_opencode_go", args: { api_key: "clear" } });
   assert.equal(feedback(), "API key removed");
+  assert.equal(confirmRow.hidden, true);
   assert.equal(root.querySelector(".divider")!.hidden, true, "models hidden when unconfigured");
-  assert.ok(
-    root.querySelector(".sec-right.sec-count.num") !== null,
-    "count uses sec-right sec-count num",
-  );
+  const countEl = root.querySelector(".sec-right.sec-count.num")!;
+  assert.ok(countEl !== null, "count uses sec-right sec-count num");
+  assert.equal(countEl.getAttribute("role"), "status");
 });
 
 test("card shows usage limit tiles like Codex and refreshes them quietly", async (t) => {
@@ -204,4 +226,97 @@ test("refreshUsage retries initial status fetch after offline startup", async (t
   online = true;
   await card.refreshUsage();
   assert.deepEqual(calls, ["get_opencode_go", "get_opencode_go", "test_opencode_go"]);
+});
+
+test("card collapses large 21+ model catalogs and preserves selected models", async (t) => {
+  const env = installFakeDom();
+  t.after(env.teardown);
+  const models = Array.from({ length: 21 }, (_, idx) => ({
+    id: `model-${idx + 1}`,
+    display_name: `Model ${idx + 1}`,
+  }));
+  let current: OpenCodeGoStatus = {
+    api_key_configured: true,
+    api_key_hint: "sk...1234",
+    enabled_models: ["model-1", "model-19"],
+    supported_models: models,
+    ls_catalog_refreshed: false,
+  };
+  const card = createOpenCodeGoCard({
+    callTool: async (name, args, parser) => {
+      if (name === "save_opencode_go" && Array.isArray(args.enabled_models)) {
+        current = { ...current, enabled_models: args.enabled_models as string[] };
+      }
+      const raw = name === "test_opencode_go" ? { ok: true, message: "Connected", usage: null } : current;
+      const data = parser(raw);
+      return data === null ? { ok: false, error: "bad" } : { ok: true, data };
+    },
+    onOpenExternalUrl: () => {},
+  });
+  env.document.body.append(card.root);
+  await card.refresh();
+
+  const root = card.root as unknown as ReturnType<typeof env.document.createElement>;
+  // Primary 8 + 1 enabled model outside the primary subset = 9 visible chips
+  assert.equal(root.querySelectorAll(".m-chip").length, 9);
+  const toggleBtn = root
+    .querySelectorAll("button")
+    .find((node) => node.textContent === "Show all 21 models")!;
+  assert.ok(toggleBtn);
+  assert.equal(toggleBtn.getAttribute("aria-expanded"), "false");
+
+  toggleBtn.click();
+  assert.equal(root.querySelectorAll(".m-chip").length, 21);
+  assert.equal(toggleBtn.textContent, "Show fewer");
+  assert.equal(toggleBtn.getAttribute("aria-expanded"), "true");
+
+  toggleBtn.click();
+  assert.equal(root.querySelectorAll(".m-chip").length, 9);
+  assert.equal(toggleBtn.textContent, "Show all 21 models");
+  assert.equal(toggleBtn.getAttribute("aria-expanded"), "false");
+
+  // Disabling all models shows .zero-models-note
+  const activeChips = root
+    .querySelectorAll(".m-chip")
+    .filter((chip) => chip.getAttribute("aria-checked") === "true");
+  for (const chip of activeChips) {
+    chip.click();
+    await setImmediate();
+  }
+  assert.equal(root.querySelector(".zero-models-note")!.hidden, false);
+});
+
+test("card respects canCall guard on refresh, refreshUsage, and keyInput.disabled", async (t) => {
+  const env = installFakeDom();
+  t.after(env.teardown);
+  let allowed = false;
+  const calls: string[] = [];
+  const card = createOpenCodeGoCard({
+    callTool: async (name, _args, parser) => {
+      calls.push(name);
+      const raw =
+        name === "test_opencode_go"
+          ? { ok: false, message: "Invalid key" }
+          : status(false, []);
+      const data = parser(raw);
+      return data === null ? { ok: false, error: "bad" } : { ok: true, data };
+    },
+    onOpenExternalUrl: () => {},
+    canCall: () => allowed,
+  });
+  env.document.body.append(card.root);
+
+  const root = card.root as unknown as ReturnType<typeof env.document.createElement>;
+  const input = root.querySelector("#opencode-go-api-key")! as unknown as HTMLInputElement;
+  assert.equal(input.disabled, true);
+
+  await card.refresh();
+  await card.refreshUsage();
+  assert.deepEqual(calls, [], "canCall=false blocks refresh and refreshUsage");
+
+  allowed = true;
+  card.update();
+  assert.equal(input.disabled, false);
+  await card.refresh();
+  assert.deepEqual(calls, ["get_opencode_go"]);
 });

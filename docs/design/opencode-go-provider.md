@@ -17,8 +17,7 @@ last_verified: 2026-12-10
 >
 > **Non-Goals:**
 > - models served only through Anthropic Messages (`messages`) or native Gemini (`generate-content` / `interactions`);
-> - `decision` and embedding models;
-> - rewriting Antigravity experiment flags (see [ADR 0003](../decisions/0003-no-antigravity-flag-rewrites.md)).
+> - `decision` and embedding models.
 
 ---
 
@@ -145,10 +144,11 @@ Enabling every live chat model uses about 65 slots, which fits the band.
 ## 7. Settings Card & CLI
 
 - **Settings card** (`ui/src/opencode_go.ts` with `companion-ui/src/opencode_go.rs`):
-  - API key controls: write-only input, **Get API key ↗**, **Test**, **Replace**, **Clear**;
-  - one model chip per live-catalog model, plus any enabled IDs the catalog no longer lists;
+  - API key controls: write-only input, **Get API key ↗**, **Test**, **Replace**, **Clear** (with inline `.confirm-row` Cancel/Confirm affordance);
+  - model chips from the live catalog plus any enabled IDs the catalog no longer lists (collapsing catalogs with >10 models to the selected + primary subset with an inline **Show all N models** / **Show fewer** toggle, reusing chip `<button>` elements in-place to preserve keyboard focus);
   - **Usage limits** tiles (5-hour, Weekly, Monthly), using the Codex quota widget and its warning/danger thresholds.
-- **When the tiles load:** silently, on card load, after **Test** and key saves, and when the Settings tab opens (at most once a minute).
+- **When the tiles load:** silently, on initial connected load, after **Test** and key saves, and when the Settings tab opens (at most once a minute).
+- **Catalog warm-up & reminder (`#254`):** when `POST /_api/save_opencode_go` succeeds on macOS with `proxy.reachable && launcher_integration.hybrid_active`, `sidecar_ui` triggers a best-effort Language Server `refresh_available_models()` warm-up and sets `ls_catalog_refreshed: true` in the response. The UI forwards this to `CatalogRefreshReminder` (`onCatalogMutated(lsCacheWarmed)`), displaying the Priority 5 **Model list updated** banner (`Reload Antigravity (⌘R)` when LS cache was warmed, or the platform fallback hint otherwise).
 - **Saves are atomic:** everything is validated first, then the key is written before `config.json`, and the key is rolled back if the config write fails.
 - **CLI:**
   - `doctor` reports OpenCode Go key presence and validity;

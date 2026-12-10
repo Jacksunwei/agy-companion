@@ -52,7 +52,8 @@ pub(super) async fn proxy_gemini_handler(
         .max(companion_core::MAX_OPENROUTER_SLUG_LEN)
         .max(
             companion_core::OPENCODE_GO_MODEL_PREFIX.len()
-                + companion_core::opencode_go::MAX_OPENCODE_GO_MODEL_LEN,
+                + companion_core::opencode_go::MAX_OPENCODE_GO_MODEL_LEN
+                + companion_core::opencode_go::MAX_OPENCODE_GO_EFFORT_SUFFIX_LEN,
         );
     if model == "unknown"
         || model.len() > max_model_len

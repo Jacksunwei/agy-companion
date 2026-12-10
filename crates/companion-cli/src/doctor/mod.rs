@@ -1250,7 +1250,7 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
         message: api_key_message,
     });
 
-    let mut active_providers = Vec::with_capacity(4);
+    let mut active_providers = Vec::with_capacity(5);
     if has_gemini_configured {
         active_providers.push("Google AI Studio (Gemini)");
     }

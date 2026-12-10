@@ -363,4 +363,84 @@ mod tests {
             json!("{oops")
         );
     }
+
+    #[test]
+    fn union_with_string_and_any_of_or_one_of_are_not_unwrapped() {
+        let schemas = ToolSchemas::from_upstream_request(&json!({
+            "tools": [{
+                "type": "function",
+                "function": {
+                    "name": "poly_tool",
+                    "parameters": {
+                        "type": "object",
+                        "properties": {
+                            "str_or_obj": { "type": ["string", "object"] },
+                            "any_field": { "anyOf": [{ "type": "string" }, { "type": "object" }] },
+                            "one_field": { "oneOf": [{ "type": "string" }, { "type": "object" }] }
+                        }
+                    }
+                }
+            }]
+        }));
+        let args = json!({
+            "str_or_obj": "{\"a\":1}",
+            "any_field": "{\"b\":2}",
+            "one_field": "[1,2,3]"
+        });
+        assert_eq!(schemas.repair("poly_tool", args.clone()), args);
+    }
+
+    #[test]
+    fn repair_stops_at_max_repair_depth() {
+        // Build a nested schema of depth MAX_REPAIR_DEPTH + 2 where each level has property `n`.
+        let depth = MAX_REPAIR_DEPTH + 2;
+        let mut schema = json!({ "type": "object" });
+        for _ in 0..depth {
+            schema = json!({
+                "type": "object",
+                "properties": { "n": schema }
+            });
+        }
+        let schemas = ToolSchemas::from_upstream_request(&json!({
+            "tools": [{
+                "type": "function",
+                "function": {
+                    "name": "deep_tool",
+                    "parameters": schema
+                }
+            }]
+        }));
+
+        // Place a stringified object at depth MAX_REPAIR_DEPTH (beyond the recursion cap)
+        // and another at depth MAX_REPAIR_DEPTH - 1 (inside the cap).
+        let mut deep_val = json!("{\"leaf\":true}");
+        for _ in 0..MAX_REPAIR_DEPTH {
+            deep_val = json!({ "n": deep_val });
+        }
+        let repaired_deep = schemas.repair("deep_tool", deep_val);
+        let mut cursor = &repaired_deep;
+        for _ in 0..MAX_REPAIR_DEPTH {
+            cursor = &cursor["n"];
+        }
+        assert_eq!(
+            cursor,
+            &json!("{\"leaf\":true}"),
+            "value at MAX_REPAIR_DEPTH must not be unwrapped"
+        );
+
+        let mut shallow_val = json!("{\"leaf\":true}");
+        for _ in 0..(MAX_REPAIR_DEPTH - 1) {
+            shallow_val = json!({ "n": shallow_val });
+        }
+        let repaired_shallow = schemas.repair("deep_tool", shallow_val);
+        let mut cursor = &repaired_shallow;
+        for _ in 0..(MAX_REPAIR_DEPTH - 1) {
+            cursor = &cursor["n"];
+        }
+        assert_eq!(
+            cursor,
+            &json!({ "leaf": true }),
+            "value at MAX_REPAIR_DEPTH - 1 should still be unwrapped"
+        );
+    }
 }

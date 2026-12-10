@@ -1400,6 +1400,54 @@ fn opencode_go_key_errors_name_opencode_go_not_ollama() {
 }
 
 #[test]
+fn bearer_api_key_enforces_max_length_for_opencode_go_and_ollama() {
+    let path = std::path::Path::new("/tmp/auth/bearer.json");
+    let exact_max = "k".repeat(MAX_BEARER_API_KEY_BYTES);
+    let too_long = "k".repeat(MAX_BEARER_API_KEY_BYTES + 1);
+
+    let ocgo_ok = OpenCodeGoCredentials::parse(&exact_max).expect("exact max ocgo key");
+    assert!(ocgo_ok.validate().is_ok());
+    let ollama_ok = OllamaCredentials::parse(&exact_max).expect("exact max ollama key");
+    assert!(ollama_ok.validate().is_ok());
+
+    for err in [
+        OpenCodeGoCredentials::parse(&too_long).unwrap_err(),
+        OpenCodeGoCredentials::new(SecretString::new(&too_long))
+            .validate()
+            .unwrap_err(),
+        OpenCodeGoCredentials::from_json_str(
+            &format!(r#"{{"schema_version":1,"api_key":"{too_long}"}}"#),
+            path,
+        )
+        .unwrap_err(),
+    ] {
+        assert!(matches!(err, CoreError::InvalidAuthCredentials { .. }));
+        let msg = err.to_string();
+        assert!(msg.contains("OpenCode Go API key"), "{msg}");
+        assert!(msg.contains("maximum length"), "{msg}");
+        assert!(!msg.contains(&too_long), "must not echo key");
+    }
+
+    for err in [
+        OllamaCredentials::parse(&too_long).unwrap_err(),
+        OllamaCredentials::new(SecretString::new(&too_long))
+            .validate()
+            .unwrap_err(),
+        OllamaCredentials::from_json_str(
+            &format!(r#"{{"schema_version":1,"api_key":"{too_long}"}}"#),
+            path,
+        )
+        .unwrap_err(),
+    ] {
+        assert!(matches!(err, CoreError::InvalidAuthCredentials { .. }));
+        let msg = err.to_string();
+        assert!(msg.contains("ollama api_key"), "{msg}");
+        assert!(msg.contains("maximum length"), "{msg}");
+        assert!(!msg.contains(&too_long), "must not echo key");
+    }
+}
+
+#[test]
 fn openrouter_auth_path_and_credentials_validation_redaction_and_disk_parsing() {
     assert_eq!(
         openrouter_auth_path(Path::new("/tmp/agy-companion/config.json")).unwrap(),

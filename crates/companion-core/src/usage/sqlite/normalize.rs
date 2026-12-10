@@ -31,6 +31,8 @@ impl SqliteUsageSink {
                             )
                             OR LOWER(model) LIKE 'codex-%'
                             OR LOWER(model) LIKE 'companion/codex-%'
+                            OR LOWER(model) LIKE 'ocgo-%'
+                            OR LOWER(model) LIKE 'companion/ocgo-%'
                         )
                     )
                     OR provider IN ('vertex_claude', 'vertex_openai')

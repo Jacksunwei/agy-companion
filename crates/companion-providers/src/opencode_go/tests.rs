@@ -18,11 +18,11 @@ use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
 use super::provider::{
-    CATALOG_TTL, CatalogRefresh, CatalogRefreshState, OpenCodeGoProvider, catalog_refresh_decision,
-    opencode_go_models_list, parse_gemini_opencode_go_path, parse_opencode_go_usage,
-    session_header_value,
+    CATALOG_TTL, CatalogRefresh, CatalogRefreshState, OpenCodeGoProvider, begin_catalog_refresh,
+    catalog_refresh_decision, commit_catalog_refresh, opencode_go_models_list,
+    parse_gemini_opencode_go_path, parse_opencode_go_usage, session_header_value,
 };
-use crate::{ByteStream, ForwardRequest, ProviderAdapter};
+use crate::{ByteStream, ForwardRequest, ProviderAdapter, ProviderError};
 
 /// Auth store that counts OpenCode Go key reads and exposes a controllable stamp.
 #[derive(Default)]
@@ -413,8 +413,62 @@ fn catalog_refresh_bootstraps_per_base_url_then_refreshes_in_background() {
     assert_eq!(
         catalog_refresh_decision(&state, base, now + CATALOG_TTL),
         CatalogRefresh::Skip,
-        "one fetch at a time"
+        "one fetch at a time for the same host"
     );
+    assert_eq!(
+        catalog_refresh_decision(&state, "http://127.0.0.1:9/go", now),
+        CatalogRefresh::Bootstrap,
+        "a new host supersedes an in-flight refresh for the old host"
+    );
+}
+
+#[test]
+fn stale_host_catalog_completion_does_not_overwrite_new_host_state() {
+    let now = Instant::now();
+    let host_a = "https://host-a.example/go";
+    let host_b = "https://host-b.example/go";
+    let mut state = CatalogRefreshState::new();
+
+    // Host A starts bootstrapping.
+    let (decision_a, gen_a, changed_a) = begin_catalog_refresh(&mut state, host_a, now);
+    assert_eq!(decision_a, CatalogRefresh::Bootstrap);
+    assert!(changed_a);
+    assert!(state.in_flight);
+    assert_eq!(state.base_url.as_deref(), Some(host_a));
+    assert!(state.next_due.is_none());
+
+    // While Host A is still in flight, base_url switches to Host B.
+    let (decision_b, gen_b, changed_b) =
+        begin_catalog_refresh(&mut state, host_b, now + Duration::from_secs(1));
+    assert_eq!(decision_b, CatalogRefresh::Bootstrap);
+    assert!(changed_b);
+    assert_ne!(gen_a, gen_b);
+    assert!(state.in_flight);
+    assert_eq!(state.base_url.as_deref(), Some(host_b));
+    assert!(state.next_due.is_none());
+
+    // Host B completes and commits its TTL.
+    let b_done_at = now + Duration::from_secs(2);
+    assert!(commit_catalog_refresh(
+        &mut state,
+        host_b,
+        gen_b,
+        b_done_at,
+        CATALOG_TTL
+    ));
+    let expected_b_due = state.next_due;
+
+    // Host A finishes late: commit must be rejected and Host B's state untouched.
+    assert!(!commit_catalog_refresh(
+        &mut state,
+        host_a,
+        gen_a,
+        now + Duration::from_secs(3),
+        CATALOG_TTL
+    ));
+    assert_eq!(state.base_url.as_deref(), Some(host_b));
+    assert_eq!(state.next_due, expected_b_due);
+    assert_eq!(state.generation, gen_b);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -427,6 +481,7 @@ async fn fetches_public_model_catalog_without_api_key() {
     assert!(catalog.models[0].responses_api);
 
     let missing = provider("http://127.0.0.1:9/go".to_string())
+        .with_connect_retry_delay(Duration::from_millis(1))
         .fetch_catalog()
         .await;
     assert!(missing.is_err());
@@ -593,6 +648,84 @@ async fn maps_entitlement_errors_and_reads_usage() {
     let usage = p.fetch_usage().await.unwrap();
     assert_eq!(usage.rolling.unwrap().percent, 7);
     assert!(p.health_check().await.is_ok());
+}
+
+async fn spawn_usage_mock(status: StatusCode, body: String) -> String {
+    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let router = Router::new().route(
+        "/go/v1/usage",
+        get(move || {
+            let body = body.clone();
+            async move {
+                Response::builder()
+                    .status(status)
+                    .header("content-type", "application/json")
+                    .body(Body::from(body))
+                    .unwrap()
+            }
+        }),
+    );
+    tokio::spawn(async move {
+        axum::serve(listener, router).await.unwrap();
+    });
+    format!("http://{addr}/go")
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fetch_usage_handles_401_429_500_and_body_size_cap() {
+    // 401 -> ProviderError::AuthExpired
+    let base_401 = spawn_usage_mock(
+        StatusCode::UNAUTHORIZED,
+        r#"{"error":{"message":"invalid key sk-secret"}}"#.to_string(),
+    )
+    .await;
+    let err_401 = provider(base_401).fetch_usage().await.unwrap_err();
+    assert!(
+        matches!(err_401, ProviderError::AuthExpired(_)),
+        "expected AuthExpired for 401, got {err_401:?}"
+    );
+    assert!(!err_401.to_string().contains("sk-secret"));
+
+    // 429 -> ProviderError::Upstream with sanitized rate-limit message
+    let base_429 = spawn_usage_mock(
+        StatusCode::TOO_MANY_REQUESTS,
+        r#"{"error":{"message":"rate limit hit for sk-secret"}}"#.to_string(),
+    )
+    .await;
+    let err_429 = provider(base_429).fetch_usage().await.unwrap_err();
+    assert!(
+        matches!(err_429, ProviderError::Upstream(_)),
+        "expected Upstream for 429, got {err_429:?}"
+    );
+    assert!(
+        err_429.to_string().to_ascii_lowercase().contains("limit"),
+        "expected rate-limit wording, got {err_429}"
+    );
+    assert!(!err_429.to_string().contains("sk-secret"));
+
+    // 500 -> ProviderError::Upstream
+    let base_500 = spawn_usage_mock(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        r#"{"error":{"message":"internal boom"}}"#.to_string(),
+    )
+    .await;
+    let err_500 = provider(base_500).fetch_usage().await.unwrap_err();
+    assert!(
+        matches!(err_500, ProviderError::Upstream(_)),
+        "expected Upstream for 500, got {err_500:?}"
+    );
+
+    // >64 KiB body -> ProviderError::Upstream size limit error
+    let oversized = "x".repeat(64 * 1024 + 1);
+    let base_oversized = spawn_usage_mock(StatusCode::OK, oversized).await;
+    let err_cap = provider(base_oversized).fetch_usage().await.unwrap_err();
+    assert!(
+        matches!(err_cap, ProviderError::Upstream(ref msg) if msg.contains("size limit")),
+        "expected size limit error for >64 KiB body, got {err_cap:?}"
+    );
 }
 
 trait NextBody {

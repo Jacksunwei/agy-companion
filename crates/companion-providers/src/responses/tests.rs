@@ -1057,3 +1057,35 @@ fn unary_translator_extracts_reasoning_text_content_parts() {
     assert_eq!(parts[0]["text"], "step by step");
     assert_eq!(parts[1]["text"], "answer");
 }
+
+#[test]
+fn sse_translator_deduplicates_reasoning_text_after_summary_for_same_item() {
+    let config = ResponsesTranslatorConfig::standard("OpenCode Go");
+    let mut tx = ResponsesSseTranslator::with_config(config);
+    let sse = concat!(
+        // Item 0: emits reasoning_summary_text.delta first; subsequent reasoning_text.delta
+        // and output_item.done for the same item must be deduplicated.
+        "data: {\"type\":\"response.output_item.added\",\"output_index\":0,\"item\":{\"id\":\"rs_1\",\"type\":\"reasoning\"}}\n\n",
+        "data: {\"type\":\"response.reasoning_summary_text.delta\",\"item_id\":\"rs_1\",\"output_index\":0,\"delta\":\"summary thought\"}\n\n",
+        "data: {\"type\":\"response.reasoning_text.delta\",\"item_id\":\"rs_1\",\"output_index\":0,\"delta\":\"raw duplicate thought\"}\n\n",
+        "data: {\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{\"id\":\"rs_1\",\"type\":\"reasoning\",\"summary\":[{\"type\":\"summary_text\",\"text\":\"summary thought\"}],\"content\":[{\"type\":\"reasoning_text\",\"text\":\"raw duplicate thought\"}]}}\n\n",
+        // Item 1: emits only reasoning_text.delta (no summary) — must be emitted normally.
+        "data: {\"type\":\"response.output_item.added\",\"output_index\":1,\"item\":{\"id\":\"rs_2\",\"type\":\"reasoning\"}}\n\n",
+        "data: {\"type\":\"response.reasoning_text.delta\",\"item_id\":\"rs_2\",\"output_index\":1,\"delta\":\"second item raw thought\"}\n\n",
+        "data: {\"type\":\"response.output_item.done\",\"output_index\":1,\"item\":{\"id\":\"rs_2\",\"type\":\"reasoning\",\"content\":[{\"type\":\"reasoning_text\",\"text\":\"second item raw thought\"}]}}\n\n",
+        "data: {\"type\":\"response.completed\",\"response\":{\"status\":\"completed\"}}\n\n",
+    );
+    let mut chunks = tx.push_chunk(sse.as_bytes()).expect("push");
+    chunks.extend(tx.finish().expect("finish"));
+
+    let thoughts: Vec<&str> = chunks
+        .iter()
+        .filter_map(|c| {
+            let part = c.pointer("/candidates/0/content/parts/0")?;
+            (part.get("thought").and_then(Value::as_bool) == Some(true))
+                .then(|| part.get("text").and_then(Value::as_str))
+                .flatten()
+        })
+        .collect();
+    assert_eq!(thoughts, vec!["summary thought", "second item raw thought"]);
+}

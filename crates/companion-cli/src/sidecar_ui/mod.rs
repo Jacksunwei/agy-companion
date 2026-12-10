@@ -422,34 +422,58 @@ fn save_settings_affects_catalog(settings: &SaveSettingsArgs) -> bool {
         })
 }
 
-async fn try_force_refresh_ls_catalog(state: &SidecarUiState, snapshot: &mut SettingsSnapshot) {
+fn effective_ls_refresh_platform(state: &SidecarUiState, platform: HostPlatform) -> HostPlatform {
     #[cfg(test)]
-    let effective_platform = state
-        .ls_refresh_platform_override
-        .unwrap_or(snapshot.platform);
-    #[cfg(not(test))]
-    let effective_platform = snapshot.platform;
-
-    if effective_platform != HostPlatform::Macos {
-        return;
+    {
+        state.ls_refresh_platform_override.unwrap_or(platform)
     }
-    if !snapshot.proxy.reachable || !snapshot.launcher_integration.hybrid_active {
-        return;
+    #[cfg(not(test))]
+    {
+        let _ = state;
+        platform
+    }
+}
+
+async fn force_refresh_ls_catalog_if_ready(
+    state: &SidecarUiState,
+    platform: HostPlatform,
+    proxy_reachable: bool,
+    hybrid_active: bool,
+) -> bool {
+    if effective_ls_refresh_platform(state, platform) != HostPlatform::Macos {
+        return false;
+    }
+    if !proxy_reachable || !hybrid_active {
+        return false;
     }
     let Some(ref collector) = state.ls_collector else {
-        return;
+        return false;
     };
     match collector.ls_client().refresh_available_models().await {
         Ok(()) => {
-            snapshot.ls_catalog_refreshed = true;
             tracing::debug!("force-refreshed Antigravity LS model catalog");
+            true
         }
         Err(err) => {
             tracing::debug!(
                 error = %err,
                 "failed to force-refresh Antigravity LS model catalog; falling back to standard reminder"
             );
+            false
         }
+    }
+}
+
+async fn try_force_refresh_ls_catalog(state: &SidecarUiState, snapshot: &mut SettingsSnapshot) {
+    if force_refresh_ls_catalog_if_ready(
+        state,
+        snapshot.platform,
+        snapshot.proxy.reachable,
+        snapshot.launcher_integration.hybrid_active,
+    )
+    .await
+    {
+        snapshot.ls_catalog_refreshed = true;
     }
 }
 
@@ -840,8 +864,25 @@ async fn save_opencode_go_handler(
         Ok(parsed) => parsed,
         Err(err) => return api_error(StatusCode::BAD_REQUEST, format!("invalid request: {err}")),
     };
+    let catalog_mutated = args.api_key.is_some() || args.enabled_models.is_some();
     match state.ui.save_opencode_go(args).await {
-        Ok(payload) => api_ok(&payload),
+        Ok(mut payload) => {
+            if catalog_mutated
+                && effective_ls_refresh_platform(&state, HostPlatform::current())
+                    == HostPlatform::Macos
+                && state.ls_collector.is_some()
+                && let Ok(snapshot) = state.ui.get_settings_snapshot(None).await
+            {
+                payload.ls_catalog_refreshed = force_refresh_ls_catalog_if_ready(
+                    &state,
+                    snapshot.platform,
+                    snapshot.proxy.reachable,
+                    snapshot.launcher_integration.hybrid_active,
+                )
+                .await;
+            }
+            api_ok(&payload)
+        }
         Err(msg) => api_error(StatusCode::BAD_REQUEST, msg),
     }
 }

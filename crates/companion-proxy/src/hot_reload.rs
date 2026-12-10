@@ -6,9 +6,9 @@ use companion_core::fs_safe::{inspect_file_stamp, read_verified_bytes_for_stamp}
 use companion_core::{
     AuthStore, CODEX_AUTH_FILENAME, CodexCredentials, Config, CoreError, FileStamp, FsError,
     GEMINI_AUTH_FILENAME, GeminiCredentials, MAX_AUTH_FILE_BYTES, MAX_CONFIG_FILE_BYTES,
-    OLLAMA_AUTH_FILENAME, OPENROUTER_AUTH_FILENAME, OllamaCredentials, OpenRouterCredentials,
-    RejectedReason, WakeDetector, inspect_auth_file_stamp, read_verified_auth_bytes_for_stamp,
-    validate_path,
+    OLLAMA_AUTH_FILENAME, OPENCODE_GO_AUTH_FILENAME, OPENROUTER_AUTH_FILENAME, OllamaCredentials,
+    OpenRouterCredentials, RejectedReason, WakeDetector, inspect_auth_file_stamp,
+    read_verified_auth_bytes_for_stamp, validate_path,
 };
 use companion_providers::{
     CodexAuth, CodexQuotaPublisher, OpenRouterCatalogPriceObserver, UsageCostObserver,
@@ -379,6 +379,21 @@ impl HotReloadProvider {
                 )
                 .ok()
                 .flatten();
+
+                let opencode_go_stamp = inspect_auth_file_stamp(dir, OPENCODE_GO_AUTH_FILENAME);
+                if let FileStamp::Rejected(reason) = opencode_go_stamp {
+                    let opencode_go_path = dir.join(OPENCODE_GO_AUTH_FILENAME);
+                    return Err(match reason {
+                        RejectedReason::Symlink => FsError::SymlinkRejected {
+                            path: opencode_go_path,
+                        }
+                        .into(),
+                        RejectedReason::NotRegularFile => FsError::NotRegularFile {
+                            path: opencode_go_path,
+                        }
+                        .into(),
+                    });
+                }
 
                 (
                     Some(WatchedFileState::new(

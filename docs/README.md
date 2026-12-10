@@ -25,7 +25,6 @@ Record significant trade-offs and why chosen approaches beat alternatives as the
 
 - [ADR 0001: Ollama Native Adapter, Cloud-Only v1 & Pinned `M365+` Slots](decisions/0001-ollama-native-adapter.md) — Why `OllamaProvider` uses Ollama Native (`/api/chat`, `/api/tags`, `/api/show`, `/api/balance`, `/api/usage`) separately from a future `OpenAiCompatProvider`, Cloud-only v1 (`https://ollama.com` + `0600` `auth/ollama.json`), verified `M365..=M399` slot headroom below `M400`, Tier 2 mid-chat sentinel injection, colon / `gpt-oss` safeguards, and per-family `iconDetails` addendum.
 - [ADR 0002: Reusable `ChatCompletionAdapter` & OpenRouter Backend Integration](decisions/0002-chat-completions-adapter-and-openrouter.md) — Why OpenRouter uses `/api/v1/chat/completions` via a reusable SQLite-free `ChatCompletionAdapter` + `ChatCompletionDialect`, base64 `agyc:chat:v1:` `reasoning_details[]` round-tripping, disjoint `M700..=M799` slots, bijective `or--` proxy slugs, sibling `openrouter-quota.db` preserving `usage.db` `v4`, and dark/dormant backend-first rollout.
-- [ADR 0003: No Rewriting of Antigravity Experiment Flags](decisions/0003-no-antigravity-flag-rewrites.md) — Why the proxy forwards `v1internal:listExperiments` untouched instead of adding companion models to the `orchestrator-model-roles` flag (Antigravity ToS §6(b) "modifying or bypassing the Antigravity runtime"), keeping proxy models in the model picker only.
 
 ## Active Proposals (`docs/proposals/`)
 

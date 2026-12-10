@@ -19,6 +19,7 @@ use super::dialect::{
 };
 use super::translate::sanitize_opencode_go_error_json;
 use crate::chat_completions::ChatCompletionAdapter;
+use crate::http_client::{PRECOMMIT_CONNECT_RETRY_DELAY, send_with_connect_retry};
 use crate::responses::ResponsesAdapter;
 use crate::{
     BoxFuture, ForwardRequest, ForwardResponse, GeminiModelInfo, GeminiModelList, ProviderAdapter,
@@ -85,16 +86,20 @@ impl AuthSource {
         }
     }
 
-    pub(super) async fn resolve_bearer_header_async(&self) -> Result<HeaderValue, ProviderError> {
-        let creds = self
-            .load_credentials()
+    pub(super) async fn resolve_bearer_secret_async(&self) -> Result<SecretString, ProviderError> {
+        self.load_credentials()
             .await?
             .filter(|c| c.validate().is_ok())
+            .map(|c| c.api_key)
             .ok_or_else(|| {
                 ProviderError::NotAuthenticated(OPENCODE_GO_NOT_AUTHENTICATED_MSG.to_string())
-            })?;
+            })
+    }
+
+    pub(super) async fn resolve_bearer_header_async(&self) -> Result<HeaderValue, ProviderError> {
+        let api_key = self.resolve_bearer_secret_async().await?;
         let mut hv =
-            HeaderValue::from_str(&format!("Bearer {}", creds.api_key.expose())).map_err(|_| {
+            HeaderValue::from_str(&format!("Bearer {}", api_key.expose())).map_err(|_| {
                 ProviderError::InvalidConfig(
                     "OpenCode Go API key contains invalid header chars".into(),
                 )
@@ -150,6 +155,8 @@ pub struct OpenCodeGoProvider {
     models_url: Url,
     auth: AuthSource,
     timeout: Duration,
+    #[cfg(test)]
+    connect_retry_delay: Duration,
 }
 
 impl fmt::Debug for OpenCodeGoProvider {
@@ -277,7 +284,26 @@ impl OpenCodeGoProvider {
             models_url,
             auth,
             timeout,
+            #[cfg(test)]
+            connect_retry_delay: PRECOMMIT_CONNECT_RETRY_DELAY,
         })
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_connect_retry_delay(mut self, delay: Duration) -> Self {
+        self.connect_retry_delay = delay;
+        self
+    }
+
+    fn connect_retry_delay(&self) -> Duration {
+        #[cfg(test)]
+        {
+            self.connect_retry_delay
+        }
+        #[cfg(not(test))]
+        {
+            PRECOMMIT_CONNECT_RETRY_DELAY
+        }
     }
 
     /// `true` when a valid API key is currently configured.
@@ -292,17 +318,26 @@ impl OpenCodeGoProvider {
     /// Fetches the subscription usage windows (`GET /v1/usage`).
     pub async fn fetch_usage(&self) -> Result<OpenCodeGoUsage, ProviderError> {
         let auth = self.bearer_header().await?;
-        let response = self
-            .responses
-            .client()
-            .client()
-            .get(self.usage_url.clone())
-            .timeout(self.timeout.min(USAGE_TIMEOUT))
-            .header(header::AUTHORIZATION, auth)
-            .header(header::ACCEPT, "application/json")
-            .send()
-            .await
-            .map_err(sanitize_reqwest_error)?;
+        let timeout = self.timeout.min(USAGE_TIMEOUT);
+        let wake_epoch = self.responses.client().wake_detector().check_and_advance();
+        let response = send_with_connect_retry(
+            || {
+                self.responses
+                    .client()
+                    .client()
+                    .get(self.usage_url.clone())
+                    .timeout(timeout)
+                    .header(header::AUTHORIZATION, auth.clone())
+                    .header(header::ACCEPT, "application/json")
+            },
+            "opencode-go",
+            "usage",
+            wake_epoch,
+            self.connect_retry_delay(),
+            timeout,
+        )
+        .await
+        .map_err(|err| sanitize_reqwest_error(err.error))?;
         let status = response.status().as_u16();
         let body = read_bounded(response, MAX_USAGE_BODY_BYTES).await?;
         match status {
@@ -329,13 +364,15 @@ static CATALOG_REFRESH: Mutex<CatalogRefreshState> = Mutex::new(CatalogRefreshSt
 /// Process-wide bookkeeping for the live model catalog.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct CatalogRefreshState {
-    /// Base URL of the last completed fetch attempt (the source of the installed catalog when
-    /// that attempt succeeded).
+    /// Active base URL (set when starting a bootstrap for a new host).
     pub(super) base_url: Option<String>,
-    /// When the catalog for `base_url` is next due for a fetch.
+    /// When the catalog for `base_url` is next due for a fetch (`None` until first completion).
     pub(super) next_due: Option<Instant>,
-    /// A fetch is running.
+    /// A fetch is running for the current `generation`.
     pub(super) in_flight: bool,
+    /// Monotonic generation incremented on every refresh start / host switch so stale-host
+    /// completions cannot overwrite a newer host's catalog state.
+    pub(super) generation: u64,
 }
 
 impl CatalogRefreshState {
@@ -344,6 +381,7 @@ impl CatalogRefreshState {
             base_url: None,
             next_due: None,
             in_flight: false,
+            generation: 0,
         }
     }
 }
@@ -365,17 +403,54 @@ pub(super) fn catalog_refresh_decision(
     base_url: &str,
     now: Instant,
 ) -> CatalogRefresh {
-    if state.in_flight {
-        return CatalogRefresh::Skip;
-    }
     if state.base_url.as_deref() != Some(base_url) {
         return CatalogRefresh::Bootstrap;
     }
-    if state.next_due.is_some_and(|due| now < due) {
-        CatalogRefresh::Skip
-    } else {
-        CatalogRefresh::Background
+    if state.in_flight {
+        return CatalogRefresh::Skip;
     }
+    match state.next_due {
+        None => CatalogRefresh::Bootstrap,
+        Some(due) if now < due => CatalogRefresh::Skip,
+        Some(_) => CatalogRefresh::Background,
+    }
+}
+
+/// Transitions `state` when starting a catalog refresh, returning
+/// `(decision, generation, host_changed)`.
+pub(super) fn begin_catalog_refresh(
+    state: &mut CatalogRefreshState,
+    base_url: &str,
+    now: Instant,
+) -> (CatalogRefresh, u64, bool) {
+    let decision = catalog_refresh_decision(state, base_url, now);
+    if decision == CatalogRefresh::Skip {
+        return (CatalogRefresh::Skip, state.generation, false);
+    }
+    let host_changed = state.base_url.as_deref() != Some(base_url);
+    state.generation = state.generation.wrapping_add(1);
+    state.in_flight = true;
+    if host_changed {
+        state.base_url = Some(base_url.to_string());
+        state.next_due = None;
+    }
+    (decision, state.generation, host_changed)
+}
+
+/// Commits the next refresh deadline if `generation` and `base_url` are still active.
+/// Returns `false` when a newer host superseded this in-flight fetch.
+pub(super) fn commit_catalog_refresh(
+    state: &mut CatalogRefreshState,
+    base_url: &str,
+    generation: u64,
+    now: Instant,
+    delay: Duration,
+) -> bool {
+    if state.generation != generation || state.base_url.as_deref() != Some(base_url) {
+        return false;
+    }
+    state.next_due = Some(now + delay);
+    true
 }
 
 fn lock_catalog_refresh() -> std::sync::MutexGuard<'static, CatalogRefreshState> {
@@ -384,12 +459,18 @@ fn lock_catalog_refresh() -> std::sync::MutexGuard<'static, CatalogRefreshState>
         .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
-/// Clears `in_flight` even if the fetch task is cancelled or panics.
-struct InFlightGuard;
+/// Clears `in_flight` even if the fetch task is cancelled or panics, unless superseded by a newer
+/// refresh generation.
+struct InFlightGuard {
+    generation: u64,
+}
 
 impl Drop for InFlightGuard {
     fn drop(&mut self) {
-        lock_catalog_refresh().in_flight = false;
+        let mut state = lock_catalog_refresh();
+        if state.generation == self.generation {
+            state.in_flight = false;
+        }
     }
 }
 
@@ -397,22 +478,31 @@ impl Drop for InFlightGuard {
 /// tests and one-shot tools keep the built-in model list; the long-running proxy and Settings
 /// UI turn it on at startup.
 pub fn enable_opencode_go_catalog_refresh() {
-    CATALOG_REFRESH_ENABLED.store(true, AtomicOrdering::Relaxed);
+    CATALOG_REFRESH_ENABLED.store(true, AtomicOrdering::Release);
 }
 
 impl OpenCodeGoProvider {
     /// Fetches the public model catalog (`GET /v1/models`). Sends no API key.
     pub async fn fetch_catalog(&self) -> Result<OpenCodeGoCatalog, ProviderError> {
-        let response = self
-            .responses
-            .client()
-            .client()
-            .get(self.models_url.clone())
-            .timeout(self.timeout.min(CATALOG_FETCH_TIMEOUT))
-            .header(header::ACCEPT, "application/json")
-            .send()
-            .await
-            .map_err(sanitize_reqwest_error)?;
+        let timeout = self.timeout.min(CATALOG_FETCH_TIMEOUT);
+        let wake_epoch = self.responses.client().wake_detector().check_and_advance();
+        let response = send_with_connect_retry(
+            || {
+                self.responses
+                    .client()
+                    .client()
+                    .get(self.models_url.clone())
+                    .timeout(timeout)
+                    .header(header::ACCEPT, "application/json")
+            },
+            "opencode-go",
+            "models",
+            wake_epoch,
+            self.connect_retry_delay(),
+            timeout,
+        )
+        .await
+        .map_err(|err| sanitize_reqwest_error(err.error))?;
         let status = response.status();
         let body = read_bounded(response, MAX_CATALOG_BODY_BYTES).await?;
         if !status.is_success() {
@@ -430,30 +520,46 @@ impl OpenCodeGoProvider {
     /// background fetch when it is older than six hours (five minutes after a failure) and
     /// return at once. No-op unless refresh is enabled.
     pub async fn refresh_catalog_if_stale(&self) {
-        if !CATALOG_REFRESH_ENABLED.load(AtomicOrdering::Relaxed) {
+        if !CATALOG_REFRESH_ENABLED.load(AtomicOrdering::Acquire) {
             return;
         }
-        let decision = {
+        let (decision, generation) = {
             let mut state = lock_catalog_refresh();
-            let decision = catalog_refresh_decision(&state, &self.base_url, Instant::now());
-            if decision != CatalogRefresh::Skip {
-                state.in_flight = true;
+            let (decision, generation, host_changed) =
+                begin_catalog_refresh(&mut state, &self.base_url, Instant::now());
+            if host_changed {
+                // Reset to the built-in seed immediately so requests never route using the
+                // previous host's catalog while the new host is bootstrapping.
+                install_opencode_go_catalog(OpenCodeGoCatalog::seed());
             }
-            decision
+            (decision, generation)
         };
         match decision {
             CatalogRefresh::Skip => {}
-            CatalogRefresh::Bootstrap => self.run_catalog_refresh(true).await,
+            CatalogRefresh::Bootstrap => self.run_catalog_refresh(true, generation).await,
             CatalogRefresh::Background => {
                 let provider = self.clone();
-                tokio::spawn(async move { provider.run_catalog_refresh(false).await });
+                tokio::spawn(async move { provider.run_catalog_refresh(false, generation).await });
             }
         }
     }
 
-    async fn run_catalog_refresh(&self, bootstrap: bool) {
-        let _in_flight = InFlightGuard;
-        let delay = match self.fetch_catalog().await {
+    async fn run_catalog_refresh(&self, bootstrap: bool, generation: u64) {
+        let _in_flight = InFlightGuard { generation };
+        let result = self.fetch_catalog().await;
+        let mut state = lock_catalog_refresh();
+        if state.generation != generation
+            || state.base_url.as_deref() != Some(self.base_url.as_str())
+        {
+            tracing::debug!(
+                base_url = %self.base_url,
+                generation,
+                active_generation = state.generation,
+                "discarding stale OpenCode Go model catalog refresh"
+            );
+            return;
+        }
+        let delay = match result {
             Ok(catalog) => {
                 tracing::info!(
                     models = catalog.models.len(),
@@ -471,9 +577,13 @@ impl OpenCodeGoProvider {
                 CATALOG_RETRY_DELAY
             }
         };
-        let mut state = lock_catalog_refresh();
-        state.base_url = Some(self.base_url.clone());
-        state.next_due = Some(Instant::now() + delay);
+        commit_catalog_refresh(
+            &mut state,
+            &self.base_url,
+            generation,
+            Instant::now(),
+            delay,
+        );
     }
 }
 

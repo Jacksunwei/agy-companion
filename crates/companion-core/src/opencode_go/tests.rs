@@ -1,0 +1,367 @@
+use std::sync::{Mutex, MutexGuard};
+
+use super::*;
+
+static LIVE_CATALOG_TEST_LOCK: Mutex<()> = Mutex::new(());
+
+/// Serializes tests that mutate or observe the process-global `LIVE_CATALOG` and restores the
+/// previous state on drop (even if a test panics).
+struct LiveCatalogGuard {
+    _lock: MutexGuard<'static, ()>,
+    previous: Option<Arc<OpenCodeGoCatalog>>,
+}
+
+impl LiveCatalogGuard {
+    fn acquire() -> Self {
+        let lock = LIVE_CATALOG_TEST_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let previous = LIVE_CATALOG
+            .read()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone();
+        Self {
+            _lock: lock,
+            previous,
+        }
+    }
+}
+
+impl Drop for LiveCatalogGuard {
+    fn drop(&mut self) {
+        *LIVE_CATALOG
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = self.previous.take();
+    }
+}
+
+#[test]
+fn reasoning_efforts_drive_picker_variants_defaults_and_clamping() {
+    let _guard = LiveCatalogGuard::acquire();
+    assert_eq!(
+        opencode_go_reasoning_efforts("deepseek-v4.1-flash"),
+        vec!["low", "high", "max"]
+    );
+    assert_eq!(
+        opencode_go_picker_efforts("deepseek-v4.1-flash"),
+        vec!["low", "high", "max"]
+    );
+    assert_eq!(
+        opencode_go_picker_efforts("muse-spark-1.3-contributor"),
+        vec!["low", "medium", "high", "xhigh"],
+        "minimal has no Antigravity effort label"
+    );
+    assert!(
+        opencode_go_picker_efforts("kimi-k3").is_empty(),
+        "single effort"
+    );
+    assert!(
+        opencode_go_picker_efforts("hy4").is_empty(),
+        "none/high only"
+    );
+    assert!(opencode_go_picker_efforts("step-5").is_empty());
+    assert!(opencode_go_picker_efforts("unknown-model").is_empty());
+
+    assert_eq!(
+        opencode_go_default_effort("deepseek-v4.1-flash"),
+        Some("high")
+    );
+    assert_eq!(
+        opencode_go_default_effort("muse-spark-1.3-contributor"),
+        Some("medium")
+    );
+    assert_eq!(opencode_go_default_effort("kimi-k3"), None);
+
+    // Exact, clamped down to the strongest supported effort, or up to the weakest.
+    let r = resolve_opencode_go_effort;
+    assert_eq!(r("deepseek-v4.1-flash", OpenCodeGoEffort::Max), Some("max"));
+    assert_eq!(
+        r("deepseek-v4.1-flash", OpenCodeGoEffort::XHigh),
+        Some("high")
+    );
+    assert_eq!(
+        r("deepseek-v4.1-flash", OpenCodeGoEffort::Medium),
+        Some("low")
+    );
+    assert_eq!(r("deepseek-v4-pro", OpenCodeGoEffort::Low), Some("high"));
+    assert_eq!(
+        r("muse-spark-1.3-contributor", OpenCodeGoEffort::Max),
+        Some("xhigh")
+    );
+    assert_eq!(
+        r("muse-spark-1.3-contributor", OpenCodeGoEffort::Minimal),
+        Some("minimal")
+    );
+    assert_eq!(r("hy4", OpenCodeGoEffort::Off), Some("none"));
+    assert_eq!(r("deepseek-v4.1-flash", OpenCodeGoEffort::Off), None);
+    assert_eq!(r("step-5", OpenCodeGoEffort::Max), None);
+
+    assert_eq!(
+        split_opencode_go_effort_suffix("deepseek-v4.1-flash-max"),
+        ("deepseek-v4.1-flash", Some("max"))
+    );
+    assert_eq!(
+        split_opencode_go_effort_suffix("deepseek-v4.1-flash"),
+        ("deepseek-v4.1-flash", None)
+    );
+    // An unknown base model is never split.
+    assert_eq!(
+        split_opencode_go_effort_suffix("qwen4-max"),
+        ("qwen4-max", None)
+    );
+    assert_eq!(
+        split_opencode_go_effort_suffix("deepseek-v4.1-flash-medium"),
+        ("deepseek-v4.1-flash-medium", None),
+        "unsupported effort suffix stays part of the ID"
+    );
+}
+
+#[test]
+fn namespaced_ids_round_trip_and_reject_bare_ids() {
+    let _guard = LiveCatalogGuard::acquire();
+    assert_eq!(opencode_go_upstream_model("ocgo-glm-5.4"), Some("glm-5.4"));
+    assert!(is_opencode_go_model("ocgo-deepseek-v4.1-flash"));
+    assert!(!is_opencode_go_model("glm-5.4"));
+    assert!(!is_opencode_go_model("ocgo-"));
+    assert!(!is_opencode_go_model("ocgo-../x"));
+    assert!(!is_opencode_go_model("ocgo-GLM"));
+    assert_eq!(opencode_go_picker_model_id("kimi-k3"), "ocgo-kimi-k3");
+
+    let max_len_base = "a".repeat(MAX_OPENCODE_GO_MODEL_LEN);
+    let json = format!(
+        r#"{{"object":"list","data":[{{"id":"{max_len_base}","name":"Long Model","type":"chat","capabilities":{{"reasoning":{{"supported":true,"effort":["low","medium"]}}}},"api":{{"chat-completions":{{}}}}}}]}}"#
+    );
+    let catalog = OpenCodeGoCatalog::from_models_json(json.as_bytes()).unwrap();
+    let with_effort = format!("{max_len_base}-medium");
+    let (base, effort) = catalog.split_effort_suffix(&with_effort);
+    assert_eq!(base, max_len_base);
+    assert_eq!(effort, Some("medium"));
+    assert!(validate_opencode_go_model(base).is_ok());
+    assert!(validate_opencode_go_model(&format!("{max_len_base}a")).is_err());
+}
+
+const LIVE_MODELS: &str = r#"{"object":"list","data":[
+  {"id":"deepseek-v4.1-flash","name":"DeepSeek V4.1 Flash 1017","type":"chat",
+   "modalities":{"input":["text","image/png"],"output":["text"]},
+   "capabilities":{"reasoning":{"supported":true,"effort":["low","high","max"]}},
+   "limit":{"context":1000000,"output":384000},
+   "api":{"chat-completions":{"compatibility":{"reasoning_field":"reasoning_content"}}},
+   "recommended_api":"chat-completions"},
+  {"id":"grok-4.7","name":"Grok 4.7","type":"chat",
+   "modalities":{"input":["text"]},
+   "capabilities":{"reasoning":{"supported":true,"default":{"type":"effort","value":"high"},
+                                "effort":["xhigh","low","bogus","medium","high"]}},
+   "limit":{"context":500000,"output":500000},
+   "api":{"responses":{}},"recommended_api":"responses"},
+  {"id":"plain-chat","type":"chat","capabilities":{"reasoning":{"supported":false,"effort":["low","high"]}},
+   "api":{"chat-completions":{}}},
+  {"id":"text-embedding-3-small","type":"embedding","api":{"embeddings":{}}},
+  {"id":"old-model","type":"chat","status":"deprecated","api":{"chat-completions":{}}},
+  {"id":"Bad/ID","type":"chat","api":{"chat-completions":{}}},
+  {"id":"no-api","type":"chat"},
+  {"id":"grok-4.7","type":"chat","api":{"chat-completions":{}}}
+]}"#;
+
+#[test]
+fn live_catalog_keeps_usable_chat_models_with_their_capabilities() {
+    let catalog = OpenCodeGoCatalog::from_models_json(LIVE_MODELS.as_bytes()).unwrap();
+    assert!(catalog.live);
+    let ids: Vec<&str> = catalog.models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(ids, ["deepseek-v4.1-flash", "grok-4.7", "plain-chat"]);
+
+    let flash = catalog.find("deepseek-v4.1-flash").unwrap();
+    assert_eq!(
+        flash.display_name, "DeepSeek V4.1 Flash",
+        "built-in label wins"
+    );
+    assert_eq!(flash.context_window, 1_000_000);
+    assert_eq!(
+        flash.max_output_tokens,
+        MAX_ADVERTISED_OPENCODE_GO_OUTPUT_TOKENS
+    );
+    assert!(flash.supports_vision);
+    assert!(flash.reasoning_content_field);
+    assert!(!flash.responses_api);
+    assert_eq!(flash.efforts, ["low", "high", "max"]);
+
+    let grok = catalog.find("grok-4.7").unwrap();
+    assert_eq!(grok.display_name, "Grok 4.7");
+    assert!(grok.responses_api);
+    assert!(!grok.supports_vision);
+    assert!(!grok.reasoning_content_field);
+    assert_eq!(
+        grok.efforts,
+        ["low", "medium", "high", "xhigh"],
+        "ordered, unknown dropped"
+    );
+    assert_eq!(grok.default_effort, Some("high"));
+
+    let plain = catalog.find("plain-chat").unwrap();
+    assert_eq!(plain.display_name, "Plain Chat");
+    assert!(plain.efforts.is_empty(), "reasoning unsupported");
+    assert_eq!(plain.context_window, FALLBACK_OPENCODE_GO_CONTEXT_WINDOW);
+}
+
+#[test]
+fn live_catalog_bounds_untrusted_limits_and_names() {
+    let body = r#"{"data":[
+      {"id":"huge","name":"Huge\u202eevil","type":"chat","limit":{"context":999999999999},
+       "api":{"chat-completions":{}}},
+      {"id":"zero-width","name":"Zero\u200bWidth","type":"chat","api":{"chat-completions":{}}},
+      {"id":"nice","name":"Nice Model 2.0 (Free)","type":"chat","api":{"chat-completions":{}}}
+    ]}"#;
+    let catalog = OpenCodeGoCatalog::from_models_json(body.as_bytes()).unwrap();
+    let huge = catalog.find("huge").unwrap();
+    assert_eq!(huge.context_window, MAX_OPENCODE_GO_CONTEXT_WINDOW);
+    assert_eq!(
+        huge.display_name, "Huge",
+        "bidi override rejected, ID title-cased"
+    );
+    assert_eq!(
+        catalog.find("zero-width").unwrap().display_name,
+        "Zero Width"
+    );
+    assert_eq!(
+        catalog.find("nice").unwrap().display_name,
+        "Nice Model 2.0 (Free)"
+    );
+}
+
+#[test]
+fn live_catalog_caps_models_at_max_catalog_models() {
+    let entries: Vec<String> = (0..(MAX_OPENCODE_GO_CATALOG_MODELS + 25))
+        .map(|i| format!(r#"{{"id":"model-{i}","type":"chat","api":{{"chat-completions":{{}}}}}}"#))
+        .collect();
+    let body = format!(r#"{{"data":[{}]}}"#, entries.join(","));
+    let catalog = OpenCodeGoCatalog::from_models_json(body.as_bytes()).unwrap();
+    assert_eq!(catalog.models.len(), MAX_OPENCODE_GO_CATALOG_MODELS);
+    assert_eq!(catalog.models[0].id, "model-0");
+    assert_eq!(
+        catalog.models[MAX_OPENCODE_GO_CATALOG_MODELS - 1].id,
+        format!("model-{}", MAX_OPENCODE_GO_CATALOG_MODELS - 1)
+    );
+}
+
+#[test]
+fn catalog_id_ending_like_an_effort_is_never_split() {
+    let model = |id: &str| OpenCodeGoModelInfo {
+        id: id.to_string(),
+        display_name: id.to_string(),
+        context_window: 1,
+        max_output_tokens: 1,
+        supports_vision: false,
+        reasoning_content_field: false,
+        responses_api: false,
+        efforts: vec!["low", "high", "max"],
+        default_effort: None,
+    };
+    let catalog = OpenCodeGoCatalog {
+        models: vec![model("zeta"), model("zeta-max")],
+        live: true,
+    };
+    assert_eq!(catalog.split_effort_suffix("zeta-max"), ("zeta-max", None));
+    assert_eq!(
+        catalog.split_effort_suffix("zeta-high"),
+        ("zeta", Some("high"))
+    );
+    assert_eq!(
+        catalog.split_effort_suffix("zeta-medium"),
+        ("zeta-medium", None)
+    );
+}
+
+#[test]
+fn live_catalog_rejects_unusable_bodies() {
+    assert!(OpenCodeGoCatalog::from_models_json(b"not json").is_err());
+    assert!(OpenCodeGoCatalog::from_models_json(br#"{"models":[]}"#).is_err());
+    assert!(
+        OpenCodeGoCatalog::from_models_json(
+            br#"{"data":[{"id":"e","type":"embedding","api":{"embeddings":{}}}]}"#
+        )
+        .is_err()
+    );
+}
+
+#[test]
+fn installed_live_catalog_drives_lookups() {
+    let _guard = LiveCatalogGuard::acquire();
+    let mut catalog = OpenCodeGoCatalog::seed();
+    let live = OpenCodeGoCatalog::from_models_json(LIVE_MODELS.as_bytes()).unwrap();
+    catalog
+        .models
+        .extend(live.models.into_iter().filter(|m| m.id == "grok-4.7"));
+    catalog.live = true;
+    install_opencode_go_catalog(catalog);
+
+    assert_eq!(opencode_go_display_name("grok-4.7"), "Grok 4.7");
+    assert_eq!(opencode_go_default_effort("grok-4.7"), Some("high"));
+    assert_eq!(
+        split_opencode_go_effort_suffix("grok-4.7-xhigh"),
+        ("grok-4.7", Some("xhigh"))
+    );
+    assert!(opencode_go_model_available("grok-4.7"));
+    assert!(!opencode_go_model_available("vanished-model"));
+    assert!(
+        opencode_go_model_presets()
+            .iter()
+            .any(|p| p.id == "grok-4.7")
+    );
+
+    install_opencode_go_catalog(OpenCodeGoCatalog::seed());
+    assert!(
+        opencode_go_model_available("vanished-model"),
+        "built-in list is not live"
+    );
+}
+
+#[test]
+fn subq_savant_is_a_responses_model_with_effort_variants() {
+    let _guard = LiveCatalogGuard::acquire();
+    let m = find_opencode_go_model("subq-savant-1.4-free").expect("curated");
+    assert!(m.responses_api);
+    assert!(m.supports_vision);
+    assert_eq!(m.context_window, 4_194_304);
+    assert_eq!(
+        opencode_go_picker_efforts("subq-savant-1.4-free"),
+        vec!["low", "high", "max"]
+    );
+    assert_eq!(
+        opencode_go_default_effort("subq-savant-1.4-free"),
+        Some("high")
+    );
+}
+
+#[test]
+fn namespaced_ids_never_collide_with_other_providers() {
+    for m in CURATED_OPENCODE_GO_MODELS {
+        let id = opencode_go_picker_model_id(m.id);
+        assert!(!crate::is_ollama_model(&id), "{id} routed to Ollama");
+        assert!(!crate::is_codex_model(&id), "{id} routed to Codex");
+        assert!(
+            !crate::is_supported_gemini_model(&id),
+            "{id} routed to Gemini"
+        );
+        assert_eq!(crate::canonicalize_model_id(&id), id);
+    }
+}
+
+#[test]
+fn defaults_are_curated_and_valid() {
+    let _guard = LiveCatalogGuard::acquire();
+    let defaults = normalize_enabled_opencode_go_models(default_enabled_opencode_go_models())
+        .expect("valid defaults");
+    for id in defaults {
+        assert!(find_opencode_go_model(&id).is_some(), "{id}");
+    }
+}
+
+#[test]
+fn limits_fall_back_for_unknown_models() {
+    let _guard = LiveCatalogGuard::acquire();
+    let (ctx, out, compaction, vision) = opencode_go_model_limits("some-new-model");
+    assert_eq!(ctx, FALLBACK_OPENCODE_GO_CONTEXT_WINDOW);
+    assert_eq!(out, FALLBACK_OPENCODE_GO_MAX_OUTPUT_TOKENS);
+    assert!(compaction > 0 && compaction < ctx);
+    assert!(!vision);
+    assert_eq!(opencode_go_display_name("some-new-model"), "Some New Model");
+}

@@ -215,7 +215,7 @@ impl<D: ChatCompletionDialect + 'static> ProviderAdapter for ChatCompletionAdapt
                 ))
             })?);
 
-            let auth_header = match self.dialect.bearer_token()? {
+            let auth_header = match self.dialect.resolve_bearer_token().await? {
                 Some(secret) => {
                     let mut hv = HeaderValue::from_str(&format!("Bearer {}", secret.expose()))
                         .map_err(|_| {
@@ -371,7 +371,7 @@ impl<D: ChatCompletionDialect + 'static> ProviderAdapter for ChatCompletionAdapt
 
     fn health_check(&self) -> BoxFuture<'_, Result<(), ProviderError>> {
         Box::pin(async move {
-            let _ = self.dialect.bearer_token()?;
+            let _ = self.dialect.resolve_bearer_token().await?;
             Ok(())
         })
     }

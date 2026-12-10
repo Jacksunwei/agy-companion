@@ -93,3 +93,31 @@ async fn failed_save_leaves_neither_models_nor_key_changed() {
     let reloaded = Config::load_or_default(&cfg_path).expect("reload");
     assert_eq!(reloaded.providers.opencode_go.enabled_models, defaults);
 }
+
+#[test]
+fn status_omits_ls_catalog_refreshed_when_false_and_serializes_when_true() {
+    let mut status = super::OpenCodeGoStatus {
+        api_key_configured: false,
+        api_key_hint: None,
+        enabled_models: vec!["glm-5.4".to_string()],
+        supported_models: Vec::new(),
+        ls_catalog_refreshed: false,
+    };
+    let val = serde_json::to_value(&status).expect("serialize false");
+    assert!(
+        val.get("ls_catalog_refreshed").is_none(),
+        "false ls_catalog_refreshed must be omitted: {val}"
+    );
+    let round_trip: super::OpenCodeGoStatus =
+        serde_json::from_value(val).expect("deserialize omitted");
+    assert!(!round_trip.ls_catalog_refreshed);
+
+    status.ls_catalog_refreshed = true;
+    let val_true = serde_json::to_value(&status).expect("serialize true");
+    assert_eq!(
+        val_true
+            .get("ls_catalog_refreshed")
+            .and_then(|v| v.as_bool()),
+        Some(true)
+    );
+}

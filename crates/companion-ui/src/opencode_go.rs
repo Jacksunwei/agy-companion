@@ -23,6 +23,8 @@ pub struct OpenCodeGoStatus {
     pub api_key_hint: Option<String>,
     pub enabled_models: Vec<String>,
     pub supported_models: Vec<ModelPreset>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ls_catalog_refreshed: bool,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -47,6 +49,7 @@ fn status_from(cfg: &Config, creds: Option<&OpenCodeGoCredentials>) -> OpenCodeG
         api_key_hint: hint,
         enabled_models: cfg.providers.opencode_go.enabled_models.clone(),
         supported_models: opencode_go_model_presets(),
+        ls_catalog_refreshed: false,
     }
 }
 
@@ -63,13 +66,16 @@ impl CompanionUiServer {
         })
         .await
         .map_err(|err| format!("opencode go status task failed: {err}"))??;
-        // Best effort: a failed fetch keeps the current (or built-in) model list.
+        // Best effort: refresh in the background so cold-start status checks never stall
+        // up to 10 s on upstream catalog fetches; the cached or seed catalog is returned now.
         if let Ok(provider) = OpenCodeGoProvider::from_config_with_credentials(
             &cfg.providers.opencode_go,
             None,
             TEST_TIMEOUT,
         ) {
-            provider.refresh_catalog_if_stale().await;
+            tokio::spawn(async move {
+                provider.refresh_catalog_if_stale().await;
+            });
         }
         Ok(status_from(&cfg, creds.as_ref()))
     }

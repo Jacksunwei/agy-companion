@@ -608,9 +608,16 @@ async function main(): Promise<void> {
       void handleOpenExternalUrl(url, displayUrl);
     },
     canCall: () => state.connected && !state.standalone && state.sidecarStatus !== "session_expired",
+    onCatalogMutated: (lsCacheWarmed) => {
+      state.catalogRefreshReminder = {
+        baselineCatalogRefreshAtMs: state.snapshot?.last_catalog_refresh_at_ms ?? null,
+        changedAtMs: Date.now(),
+        lsCacheWarmed,
+      };
+      renderBanner();
+    },
   });
   settingsView.providerStack.append(openCodeGoCard.root);
-  void openCodeGoCard.refresh();
   settingsView.root.id = "panel-settings";
   settingsView.root.setAttribute("role", "tabpanel");
   settingsView.root.setAttribute("aria-labelledby", "tab-settings");
@@ -772,6 +779,7 @@ async function main(): Promise<void> {
       usageCtrl.update(state, usageActions, immediate);
     } else {
       settingsView.update(state);
+      openCodeGoCard.update();
     }
   }
 
@@ -885,6 +893,9 @@ async function main(): Promise<void> {
 
     if (snap.update !== undefined && snap.update !== null) {
       optimisticUpdate = null;
+    }
+    if (prevSnap === null && state.connected && !state.standalone) {
+      void openCodeGoCard.refresh();
     }
     upgradePoller.syncSettingsSnapshot(snap);
 
