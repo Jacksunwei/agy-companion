@@ -280,6 +280,7 @@ fn translate_model_turn<D: ChatCompletionDialect>(
     let mut reasoning_details: Vec<Value> = Vec::new();
     let mut seen_detail_keys: HashSet<u64> = HashSet::new();
     let mut replayed_detail_bytes: usize = 0;
+    let mut replayed_detail_count = 0;
 
     let roundtrip_reasoning = dialect.supports_reasoning_details_roundtrip();
     let sig_prefix = dialect.thought_signature_prefix();
@@ -299,7 +300,7 @@ fn translate_model_turn<D: ChatCompletionDialect>(
             && let Some(decoded_items) = decode_reasoning_details_signature(sig_prefix, sig)
         {
             for item in decoded_items {
-                if reasoning_details.len() >= MAX_REASONING_DETAILS_ITEMS {
+                if replayed_detail_count >= MAX_REASONING_DETAILS_ITEMS {
                     break;
                 }
                 let key = reasoning_detail_dedup_key(&item);
@@ -313,6 +314,7 @@ fn translate_model_turn<D: ChatCompletionDialect>(
                     break;
                 }
                 replayed_detail_bytes = replayed_detail_bytes.saturating_add(item_bytes);
+                replayed_detail_count += 1;
                 reasoning_details.push(item);
             }
         }
@@ -345,16 +347,47 @@ fn translate_model_turn<D: ChatCompletionDialect>(
             let call = translate_function_call_part(func_call, turn_idx, part_idx, correlator)?;
             tool_calls.push(call);
         }
+
+        if let Some(func_resp) = part_obj
+            .get("functionResponse")
+            .or_else(|| part_obj.get("function_response"))
+        {
+            flush_assistant_segment(
+                &mut visible_texts,
+                &mut tool_calls,
+                &mut reasoning_details,
+                messages,
+            );
+            messages.push(translate_function_response_part(
+                func_resp, turn_idx, part_idx, correlator,
+            )?);
+        }
     }
 
+    flush_assistant_segment(
+        &mut visible_texts,
+        &mut tool_calls,
+        &mut reasoning_details,
+        messages,
+    );
+    Ok(())
+}
+
+fn flush_assistant_segment(
+    visible_texts: &mut Vec<String>,
+    tool_calls: &mut Vec<Value>,
+    reasoning_details: &mut Vec<Value>,
+    messages: &mut Vec<Value>,
+) {
     if visible_texts.is_empty() && tool_calls.is_empty() && reasoning_details.is_empty() {
-        return Ok(());
+        return;
     }
 
     let mut msg = Map::new();
     msg.insert("role".to_string(), Value::String("assistant".to_string()));
 
     let joined_text = visible_texts.join("");
+    visible_texts.clear();
     if !joined_text.is_empty() {
         msg.insert("content".to_string(), Value::String(joined_text));
     } else if !tool_calls.is_empty() {
@@ -364,18 +397,20 @@ fn translate_model_turn<D: ChatCompletionDialect>(
     }
 
     if !tool_calls.is_empty() {
-        msg.insert("tool_calls".to_string(), Value::Array(tool_calls));
+        msg.insert(
+            "tool_calls".to_string(),
+            Value::Array(std::mem::take(tool_calls)),
+        );
     }
 
     if !reasoning_details.is_empty() {
         msg.insert(
             "reasoning_details".to_string(),
-            Value::Array(reasoning_details),
+            Value::Array(std::mem::take(reasoning_details)),
         );
     }
 
     messages.push(Value::Object(msg));
-    Ok(())
 }
 
 fn reject_file_data<D: ChatCompletionDialect>(

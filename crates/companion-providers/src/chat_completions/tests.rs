@@ -1062,3 +1062,54 @@ fn sse_translator_rejects_oversized_tool_call_name_and_id() {
         "expected oversized tool call name to fail closed"
     );
 }
+
+#[test]
+fn request_keeps_function_responses_that_antigravity_sends_in_model_turns() {
+    // Antigravity places tool results in `role: "model"` turns (as the Codex translator also
+    // handles); dropping them leaves the model with calls that never return output.
+    let body = json!({
+        "contents": [
+            { "role": "user", "parts": [{ "text": "ping" }] },
+            { "role": "model", "parts": [
+                { "text": "checking" },
+                { "functionCall": { "id": "c1", "name": "run", "args": { "cmd": "echo ping" } } }
+            ]},
+            { "role": "model", "parts": [
+                { "functionResponse": { "id": "c1", "name": "run", "response": { "output": "ping" } } }
+            ]},
+            { "role": "model", "parts": [
+                { "functionCall": { "id": "c2", "name": "run", "args": { "cmd": "ls" } } },
+                { "functionResponse": { "id": "c2", "name": "run", "response": { "output": "a.txt" } } },
+                { "text": "done" }
+            ]}
+        ]
+    });
+    let out = translate_gemini_to_chat_completions_request(
+        &TestDialect::default(),
+        &resolved("vendor/m", None),
+        &serde_json::to_vec(&body).unwrap(),
+        false,
+    )
+    .unwrap();
+    let msgs = out["messages"].as_array().unwrap();
+    let roles: Vec<&str> = msgs.iter().map(|m| m["role"].as_str().unwrap()).collect();
+    assert_eq!(
+        roles,
+        [
+            "user",
+            "assistant",
+            "tool",
+            "assistant",
+            "tool",
+            "assistant"
+        ],
+        "{msgs:#?}"
+    );
+    assert_eq!(msgs[1]["tool_calls"][0]["id"], "c1");
+    assert_eq!(msgs[2]["tool_call_id"], "c1");
+    assert_eq!(msgs[2]["content"], r#"{"output":"ping"}"#);
+    assert_eq!(msgs[3]["tool_calls"][0]["id"], "c2");
+    assert_eq!(msgs[4]["tool_call_id"], "c2");
+    assert_eq!(msgs[4]["content"], r#"{"output":"a.txt"}"#);
+    assert_eq!(msgs[5]["content"], "done");
+}
