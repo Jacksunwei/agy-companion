@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>一个轻量、极速的本地 Rust 代理，让你已有的 AI 订阅无缝接入 Antigravity。</strong><br />
-  在 Antigravity 原生模型选择器中直接使用你的 <strong>ChatGPT</strong>（OpenAI Codex）订阅、<strong>Ollama Cloud</strong> 账号和 <strong>Gemini API</strong> 密钥——与内置模型并排呈现，并实时追踪上下文占用、Prompt 缓存命中与费用。
+  在 Antigravity 原生模型选择器中直接使用你的 <strong>ChatGPT</strong>（OpenAI Codex）订阅、<strong>Ollama Cloud</strong> 账号、<strong>OpenRouter</strong> 密钥和 <strong>Gemini API</strong> 密钥——与内置模型并排呈现，并实时追踪上下文占用、Prompt 缓存命中与费用。
 </p>
 
 <p align="center">
@@ -39,11 +39,11 @@
     <tr valign="top">
       <td align="center" width="25%">
         <strong>模型选择器</strong><br />
-        <sub>内置模型、AI Studio、Codex 与 Ollama</sub>
+        <sub>内置模型、AI Studio、Codex、Ollama 与 OpenRouter</sub>
       </td>
       <td align="center" width="25%">
         <strong>设置（Settings）</strong><br />
-        <sub>连接 ChatGPT、Ollama 与 Gemini</sub>
+        <sub>连接 ChatGPT、Ollama、OpenRouter 与 Gemini</sub>
       </td>
       <td align="center" width="25%">
         <strong>监控（Monitor）</strong><br />
@@ -77,7 +77,7 @@
 
 ## 为什么选择 Antigravity Companion？
 
-- **一个模型选择器，整合所有订阅** —— 你的 **ChatGPT** 订阅、**Ollama Cloud** 账号和 **Gemini API** 密钥会直接出现在 Antigravity 的原生模型选择器中，与内置模型并排。项目开发过程中随时切换，无需离开编辑器。*（Microsoft Copilot、本地 Ollama 以及通用 OpenAI 兼容接口即将推出。）*
+- **一个模型选择器，整合所有订阅** —— 你的 **ChatGPT** 订阅、**Ollama Cloud** 账号、**OpenRouter** 密钥和 **Gemini API** 密钥会直接出现在 Antigravity 的原生模型选择器中，与内置模型并排。项目开发过程中随时切换，无需离开编辑器。*（Microsoft Copilot、本地 Ollama 以及其他 OpenAI 兼容接口即将推出。）*
 - **天生轻量且极速** —— 单个静态编译的 Rust 可执行文件，整个侧边栏 UI 也已内嵌进二进制中。运行时无需安装 Node、Python 或 Electron；随 Antigravity 自动启动，仅监听本机回环地址。
 - **关键路径逐字节透传** —— Gemini API 请求原样转发不做改写，隐式 Prompt 缓存和缓存折扣照常生效。代理接入的其他模型在单跳内完成协议转换，并精确统计输入、缓存与输出 Token。
 - **实时上下文、缓存与开销可视化** —— 原生 **Monitor | Usage | Settings** 面板直观展示上下文窗口占用率、Prompt 缓存节省、各模型明细以及按日/按月费用。即使暂未绑定任何外部账号，也会自动记录内置 Antigravity 模型的流量。
@@ -87,7 +87,7 @@
 
 ## 工作原理
 
-Antigravity 原生使用 Gemini API 协议。Antigravity Companion 在本机启动一个轻量代理并让 Antigravity 指向它：Gemini API 流量逐字节透传，OpenAI Codex 与 Ollama Cloud 对话则在单跳内实时转换。同一条数据流同时驱动侧边栏面板，使模型列表、Token 用量、Prompt 缓存命中和费用始终保持同步。单个 Rust 进程、一个本机回环端口，中间没有任何云端中转。
+Antigravity 原生使用 Gemini API 协议。Antigravity Companion 在本机启动一个轻量代理并让 Antigravity 指向它：Gemini API 流量逐字节透传，OpenAI Codex、Ollama Cloud 与 OpenRouter 对话则在单跳内实时转换。同一条数据流同时驱动侧边栏面板，使模型列表、Token 用量、Prompt 缓存命中和费用始终保持同步。单个 Rust 进程、一个本机回环端口，中间没有任何云端中转。
 
 ---
 
@@ -98,9 +98,10 @@ Antigravity 原生使用 Gemini API 协议。Antigravity Companion 在本机启�
 | **Antigravity 内置模型** | 自动接入（零配置） | 所有现有内置模型 + 实时 **Monitor** 与 **Usage** 统计 | **已就绪** |
 | **ChatGPT (OpenAI Codex)** | 一键登录 ChatGPT | `GPT-6.2 Astra`、`GPT-6.2 Sol`、`GPT-6.1 Terra`、`GPT-6 Luna`（支持 `Low`–`XHigh` 推理强度） | **已就绪** |
 | **Ollama Cloud** | 粘贴 Ollama API 密钥 | 12 款精选模型，附带上下文窗口与官方单价；多数支持思考强度调节 | **已就绪** |
+| **OpenRouter** | 粘贴 OpenRouter API 密钥 | 8 款精选前沿模型 + 实时编程模型搜索（`Vision`、`ZDR`、`:free`），附带实时单价与可选**零数据留存（ZDR）**强制路由 | **已就绪** |
 | **Gemini API** | 粘贴 API 密钥 | `Gemini 4 Carbon`、`Gemini 4 Neon`、`Gemini 4 Hydrogen`、`Gemini 4 Argon`、`Gemini 3.8 Flash` | **已就绪** |
 | **Microsoft Copilot** | 订阅登录 | 直接在 Antigravity 内使用 Copilot 模型 | **即将推出** — 欢迎贡献 |
-| **OpenAI 兼容接口** | Base URL + API 密钥 | OpenRouter、vLLM、LM Studio、OpenAI API 等 | **即将推出** — 欢迎贡献 |
+| **OpenAI 兼容接口** | Base URL + API 密钥 | vLLM、LM Studio、OpenAI API 等 | **即将推出** — 欢迎贡献 |
 | **本地 Ollama** | 本地服务（`localhost:11434`） | 本机 Ollama 运行的各类模型 | **即将推出** — 欢迎贡献 |
 
 Ollama Cloud 精选模型目录包含 **DeepSeek V4 Pro**、**DeepSeek V4.1 Flash**、**Gemma 4 31B**、**GLM-5.3**、**GLM-5.3 Flash**、**GPT-OSS 120B**、**Hunyuan 4**、**Kimi K3.1 Pro**、**MiMo V2.6 Pro**、**MiniMax M3.1 Flash**、**Mistral Large 4** 和 **Muse Spark Open**，默认启用其中 4 款。在模型选择器中它们会带有 `(Ollama)` 后缀，每个条目都标注了发布方、上下文窗口大小、实际支持的思考强度选项（如 `low`/`medium`/`high`/`max` 或思考开关），并在悬浮提示中展示每百万 Token 的参考单价，方便选择前预估成本。
@@ -159,6 +160,7 @@ uvx --refresh agy-companion install
 3. **连接你的订阅**（即使不连接，也可以立即在 **Monitor** 和 **Usage** 中查看内置模型的实时统计）：
    - **ChatGPT (OpenAI Codex)：** 点击 **Sign in with ChatGPT** 并勾选希望出现在模型选择器中的 `GPT-6.x` 模型。当 Codex 返回额度信息时，**Settings → OpenAI Codex** 会显示你的 5 小时与每周剩余额度及重置时间。
    - **Ollama Cloud：** 粘贴你的 [Ollama API 密钥](https://ollama.com/settings/keys)，点击 **Save**，再点击 **Test** 验证连通性，然后勾选需要的精选模型。同一卡片会显示套餐内剩余额度与重置时间；若账号有单独购买的额度余额，也会一并展示。
+   - **OpenRouter：** 粘贴你的 [OpenRouter API 密钥](https://openrouter.ai/settings/keys)，点击 **Save** 与 **Test**。你可以直接勾选精选前沿模型，或在实时目录中按 `Coding-ready`、`Vision`、`ZDR`、`:free` 筛选并查看每百万 Token 实时单价，还可开启 **Zero Data Retention (ZDR)** 强制仅走零数据留存节点。
    - **Gemini API：** 粘贴你的 [Gemini API 密钥](https://aistudio.google.com/api-keys) 并点击 **Save**，启用的 Gemini 模型会立即与 Antigravity 内置模型并排显示。
 4. **选择模型开始使用** —— 打开模型选择器挑选任意已启用的代理模型，或在同一段对话中随时切回 Antigravity 内置模型。
 
@@ -172,7 +174,7 @@ Antigravity Companion 严格在本地运行：代理仅绑定 `127.0.0.1`，并�
 
 ## 参与贡献
 
-欢迎各种形式的贡献——尤其是新的提供商适配器（通用 OpenAI 兼容接口、本地 Ollama、Microsoft Copilot）、交互体验优化以及跨平台打磨。Ollama Cloud 已作为一等提供商落地，其适配器是新增提供商的良好参考。开发配置、架构说明与规范请参阅 [`CONTRIBUTING.md`](https://github.com/Jacksunwei/agy-companion/blob/main/CONTRIBUTING.md)，也可以直接提交一个 [Provider Adapter 提案](https://github.com/Jacksunwei/agy-companion/issues/new?template=provider_adapter.yml)。
+欢迎各种形式的贡献——尤其是新的提供商适配器（通用 OpenAI 兼容接口、本地 Ollama、Microsoft Copilot）、交互体验优化以及跨平台打磨。OpenRouter（基于可复用的 `ChatCompletionAdapter`）与 Ollama Cloud 均已作为一等提供商落地，是新增提供商的良好参考。开发配置、架构说明与规范请参阅 [`CONTRIBUTING.md`](https://github.com/Jacksunwei/agy-companion/blob/main/CONTRIBUTING.md)，也可以直接提交一个 [Provider Adapter 提案](https://github.com/Jacksunwei/agy-companion/issues/new?template=provider_adapter.yml)。
 
 ---
 

@@ -1,11 +1,11 @@
 ---
 name: companion
-description: Open Antigravity Companion (Monitor, Usage, Settings), configure Gemini/Codex/Ollama providers and quotas, manage install/uninstall and local proxy hooks, generate customModelsConfig with models, and diagnose setup with doctor.
+description: Open Antigravity Companion (Monitor, Usage, Settings), configure Gemini/Codex/Ollama/OpenRouter providers and quotas, manage install/uninstall and local proxy hooks, generate customModelsConfig with models, and diagnose setup with doctor.
 ---
 
 # Antigravity Companion (`agy-companion`)
 
-Use this skill when the user wants to open the Antigravity Companion panel (**Monitor**, **Usage**, and **Settings**), install or uninstall the plugin, configure **Google AI Studio**, **OpenAI Codex**, or **Ollama Cloud** providers, inspect live context/cache or multi-day usage and quotas, generate `customModelsConfig` for `agy` CLI, or troubleshoot setup with `agy-companion doctor`.
+Use this skill when the user wants to open the Antigravity Companion panel (**Monitor**, **Usage**, and **Settings**), install or uninstall the plugin, configure **Google AI Studio**, **OpenAI Codex**, **Ollama Cloud**, or **OpenRouter** providers, inspect live context/cache or multi-day usage and quotas, generate `customModelsConfig` for `agy` CLI, or troubleshoot setup with `agy-companion doctor`.
 
 ## 1. Open Antigravity Companion (3-Tab Sidecar Web UI)
 
@@ -29,6 +29,7 @@ Open the bundled Sidecar Web UI in Antigravity's auxiliary pane with `[Antigravi
   - **Ollama Cloud (`auth/ollama.json`):** Write-only API key (**Save** / **Test** / **Clear**), live **Included allowance** & **Credit balance** cards, and 12 curated **`Enabled models`**:
     - Default ON: **`DeepSeek V4.1 Flash`** (`deepseek-v4.1-flash:1017`), **`Gemma 4 31B`** (`gemma4:31b`), **`GLM-5.3`** (`glm-5.3`), **`Kimi K3.1 Pro`** (`kimi-k3.1-pro`).
     - Optional OFF: `DeepSeek V4 Pro`, `GLM-5.3 Flash`, `GPT-OSS 120B`, `HY4`, `MiMo V2.6 Pro`, `MiniMax M3.1 Flash`, `Mistral Large 4`, `Muse Spark`.
+  - **OpenRouter (`auth/openrouter.json`):** Write-only API key (**Save** / **Test** / **Clear**), live **Spend & credit limit** tiles, **Zero Data Retention (ZDR)** toggle, 8 curated frontier models (6 default ON + 2 optional), and live inline search across coding-ready, `Vision`, `ZDR`, and `:free` models.
   - **0-models pause:** Unchecking every model on any provider pauses injection non-destructively with a one-click **`Restore defaults`** button.
   - **Advanced** *(collapsed by default)*:
     - **`Antigravity plan`**: `Auto` (automatic Personal vs. Organization detection) / `Personal` / `Organization`.
@@ -70,8 +71,8 @@ Open the bundled Sidecar Web UI in Antigravity's auxiliary pane with `[Antigravi
 | `agy-companion launch` | Ensure local proxy is healthy and launch Antigravity App in Hybrid Mode |
 
 - **Config & data locations:**
-  - **Config & `auth/`:** `~/.config/agy-companion/` on macOS/Linux (`$XDG_CONFIG_HOME/agy-companion/`) or `%APPDATA%\agy-companion\` on Windows (`config.json` + `0700`/`0600` `auth/{gemini,codex,ollama}.json`).
-  - **Usage, quotas & daemon state:** `~/.local/share/agy-companion/` on macOS/Linux (`$XDG_DATA_HOME/agy-companion/`) or `%LOCALAPPDATA%\agy-companion\` on Windows (`usage/usage.db`, `usage/codex-quota.db`, `usage/ollama-quota.db`, `proxy.log`, `proxy.pid`, `env.sh`).
+  - **Config & `auth/`:** `~/.config/agy-companion/` on macOS/Linux (`$XDG_CONFIG_HOME/agy-companion/`) or `%APPDATA%\agy-companion\` on Windows (`config.json` + `0700`/`0600` `auth/{gemini,codex,ollama,openrouter}.json`).
+  - **Usage, quotas & daemon state:** `~/.local/share/agy-companion/` on macOS/Linux (`$XDG_DATA_HOME/agy-companion/`) or `%LOCALAPPDATA%\agy-companion\` on Windows (`usage/usage.db`, `usage/codex-quota.db`, `usage/ollama-quota.db`, `usage/openrouter-quota.db`, `proxy.log`, `proxy.pid`, `env.sh`).
 - **Quick troubleshooting:**
   1. Run `agy-companion doctor` and `agy-companion integration status`.
   2. On symlinked/read-only dotfiles (Nix, Home Manager, Stow), `integration` returns `state: "manual_required"` with a 1-line snippet (or opt in with `agy-companion integration enable --follow-rc-symlink`).
