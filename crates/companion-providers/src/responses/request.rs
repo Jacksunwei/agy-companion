@@ -3,43 +3,49 @@ use std::collections::HashSet;
 use ring::digest::{Context as DigestContext, SHA256};
 use serde_json::{Map, Value, json};
 
-use super::reasoning::{decode_codex_reasoning_signature, extract_reasoning_config};
+use super::dialect::{
+    ResolvedResponsesModel, ResponsesDialect, ResponsesTranslatorConfig, SystemPromptMode,
+};
+use super::reasoning::{decode_responses_reasoning_signature, extract_reasoning_config};
 use crate::ProviderError;
-pub(crate) use crate::translate_common::{
+use crate::translate_common::{
     CallIdCorrelator, extract_developer_instructions, extract_tool_config, fnv1a_64,
-};
-pub use crate::translate_common::{
-    MAX_TRANSLATED_CALL_ID_LEN as MAX_CODEX_CALL_ID_LEN, normalize_gemini_schema,
+    normalize_gemini_schema,
 };
 
-pub const DEFAULT_CODEX_INSTRUCTIONS: &str = "You are a helpful coding assistant.";
-pub const MAX_CODEX_CACHE_KEY_LEN: usize = 64;
+/// Maximum byte length of a validated `prompt_cache_key`.
+pub const MAX_RESPONSES_CACHE_KEY_LEN: usize = 64;
 
-/// Translates an inbound Gemini GenerateContent JSON payload directly into an OpenAI Codex
-/// Responses API JSON payload (`store: false`, `stream: true`) with a deterministic fallback
-/// `prompt_cache_key`.
-pub fn translate_gemini_to_codex_request(
-    model: &str,
+/// Translates an inbound Gemini GenerateContent JSON payload into an OpenAI Responses API JSON
+/// payload parameterized by `dialect`.
+pub fn translate_gemini_to_responses_request<D: ResponsesDialect>(
+    dialect: &D,
+    resolved: &ResolvedResponsesModel,
     gemini_body: &[u8],
-) -> Result<Value, ProviderError> {
-    translate_gemini_to_codex_request_with_cache_key(model, gemini_body, None)
-}
-
-/// Translates an inbound Gemini GenerateContent JSON payload directly into an OpenAI Codex
-/// Responses API JSON payload (`store: false`, `stream: true`) with prompt-cache optimization:
-/// - Keeps top-level `instructions` as the short constant [`DEFAULT_CODEX_INSTRUCTIONS`] and
-///   prepends non-empty Gemini `systemInstruction` as `input[0]` (`role: "developer"`), because
-///   `chatgpt.com/backend-api/codex/responses` places implicit prompt-cache breakpoints after
-///   initial `developer` messages in `input[]` and does not cache top-level `instructions`.
-/// - Sets `prompt_cache_key` from the validated `explicit_cache_key` (Antigravity conversation ID),
-///   falling back to a deterministic SHA-256 prefix hash (`agyc-<32 hex>`) over
-///   `(model, developer_instructions, first_content_item)` so multi-turn callers without a
-///   conversation ID still route to the same KV-cache shard.
-pub fn translate_gemini_to_codex_request_with_cache_key(
-    model: &str,
-    gemini_body: &[u8],
+    is_streaming: bool,
     explicit_cache_key: Option<&str>,
 ) -> Result<Value, ProviderError> {
+    let config = dialect.translator_config();
+    let mut out = translate_gemini_to_responses_request_with_config(
+        &config,
+        resolved,
+        gemini_body,
+        is_streaming,
+        explicit_cache_key,
+    )?;
+    dialect.customize_request_body(&mut out, resolved);
+    Ok(Value::Object(out))
+}
+
+/// Pure config-driven Gemini -> OpenAI Responses request translator (used by both
+/// [`translate_gemini_to_responses_request`] and standalone dialect shims).
+pub fn translate_gemini_to_responses_request_with_config(
+    config: &ResponsesTranslatorConfig,
+    resolved: &ResolvedResponsesModel,
+    gemini_body: &[u8],
+    is_streaming: bool,
+    explicit_cache_key: Option<&str>,
+) -> Result<Map<String, Value>, ProviderError> {
     let parsed: Value = serde_json::from_slice(gemini_body).map_err(|_| {
         ProviderError::InvalidRequest("request body must be valid JSON".to_string())
     })?;
@@ -48,41 +54,76 @@ pub fn translate_gemini_to_codex_request_with_cache_key(
     })?;
 
     let developer_instructions = extract_developer_instructions(root);
-    let content_items = translate_contents(root)?;
-    let prompt_cache_key = explicit_cache_key
-        .and_then(sanitize_codex_cache_key)
-        .unwrap_or_else(|| {
-            derive_fallback_cache_key(
-                model,
-                developer_instructions.as_deref(),
-                content_items.first(),
-            )
-        });
+    let content_items = translate_contents(root, config)?;
 
-    let mut input =
-        Vec::with_capacity(content_items.len() + usize::from(developer_instructions.is_some()));
-    if let Some(dev_text) = developer_instructions {
-        input.push(json!({
-            "type": "message",
-            "role": "developer",
-            "content": [{ "type": "input_text", "text": dev_text }]
-        }));
-    }
-    input.extend(content_items);
+    let prompt_cache_key = config.send_prompt_cache_key.then(|| {
+        explicit_cache_key
+            .and_then(sanitize_responses_cache_key)
+            .unwrap_or_else(|| {
+                derive_fallback_cache_key(
+                    &resolved.upstream_model,
+                    developer_instructions.as_deref(),
+                    content_items.first(),
+                )
+            })
+    });
 
     let mut out = Map::new();
-    out.insert("model".to_string(), Value::String(model.to_string()));
     out.insert(
-        "instructions".to_string(),
-        Value::String(DEFAULT_CODEX_INSTRUCTIONS.to_string()),
+        "model".to_string(),
+        Value::String(resolved.upstream_model.clone()),
     );
-    out.insert(
-        "prompt_cache_key".to_string(),
-        Value::String(prompt_cache_key),
-    );
+
+    let input = match config.system_prompt_mode {
+        SystemPromptMode::TopLevelInstructions => {
+            if let Some(dev_text) = developer_instructions {
+                out.insert("instructions".to_string(), Value::String(dev_text));
+            }
+            content_items
+        }
+        SystemPromptMode::DeveloperInputWithConstantInstructions(default_instructions) => {
+            out.insert(
+                "instructions".to_string(),
+                Value::String(default_instructions.to_string()),
+            );
+            let mut combined = Vec::with_capacity(
+                content_items.len() + usize::from(developer_instructions.is_some()),
+            );
+            if let Some(dev_text) = developer_instructions {
+                combined.push(json!({
+                    "type": "message",
+                    "role": "developer",
+                    "content": [{ "type": "input_text", "text": dev_text }]
+                }));
+            }
+            combined.extend(content_items);
+            combined
+        }
+    };
+
+    if let Some(cache_key) = prompt_cache_key {
+        out.insert("prompt_cache_key".to_string(), Value::String(cache_key));
+    }
+
     out.insert("input".to_string(), Value::Array(input));
-    out.insert("store".to_string(), Value::Bool(false));
-    out.insert("stream".to_string(), Value::Bool(true));
+
+    if let Some(store) = config.store {
+        out.insert("store".to_string(), Value::Bool(store));
+    }
+
+    out.insert(
+        "stream".to_string(),
+        Value::Bool(is_streaming || config.force_stream),
+    );
+
+    if config.send_max_output_tokens
+        && let Some(max_tokens) = extract_max_output_tokens(root)
+    {
+        out.insert(
+            "max_output_tokens".to_string(),
+            Value::Number(max_tokens.into()),
+        );
+    }
 
     let (tool_choice, allowed_function_names) = extract_tool_config(root);
     let tools = translate_tools(root, allowed_function_names.as_ref())?;
@@ -93,29 +134,52 @@ pub fn translate_gemini_to_codex_request_with_cache_key(
         out.insert("tool_choice".to_string(), Value::String(choice.to_string()));
     }
 
-    if let Some(reasoning_cfg) = extract_reasoning_config(root) {
+    let extracted_reasoning = extract_reasoning_config(root, config.default_reasoning_when_omitted);
+    if resolved.effort_override.is_some() || extracted_reasoning.is_some() {
+        let effort = resolved
+            .effort_override
+            .as_deref()
+            .or_else(|| extracted_reasoning.and_then(|r| r.effort));
+        let include_summary = config.include_reasoning_summary
+            && extracted_reasoning.is_none_or(|r| r.include_summary);
+
         let mut reasoning_obj = Map::new();
-        if let Some(effort) = reasoning_cfg.effort {
-            reasoning_obj.insert("effort".to_string(), Value::String(effort.to_string()));
+        if let Some(effort_str) = effort {
+            reasoning_obj.insert("effort".to_string(), Value::String(effort_str.to_string()));
         }
-        if reasoning_cfg.include_summary {
+        if include_summary {
             reasoning_obj.insert("summary".to_string(), Value::String("auto".to_string()));
         }
         if !reasoning_obj.is_empty() {
             out.insert("reasoning".to_string(), Value::Object(reasoning_obj));
         }
-        out.insert(
-            "include".to_string(),
-            json!(["reasoning.encrypted_content"]),
-        );
+        if config.include_encrypted_reasoning {
+            out.insert(
+                "include".to_string(),
+                json!(["reasoning.encrypted_content"]),
+            );
+        }
     }
 
-    Ok(Value::Object(out))
+    Ok(out)
 }
 
-fn sanitize_codex_cache_key(raw: &str) -> Option<String> {
+fn extract_max_output_tokens(root: &Map<String, Value>) -> Option<u64> {
+    root.get("generationConfig")
+        .or_else(|| root.get("generation_config"))
+        .and_then(Value::as_object)
+        .and_then(|gen_cfg| {
+            gen_cfg
+                .get("maxOutputTokens")
+                .or_else(|| gen_cfg.get("max_output_tokens"))
+        })
+        .and_then(Value::as_u64)
+        .filter(|&n| n > 0)
+}
+
+fn sanitize_responses_cache_key(raw: &str) -> Option<String> {
     let trimmed = raw.trim();
-    if trimmed.is_empty() || trimmed.len() > MAX_CODEX_CACHE_KEY_LEN {
+    if trimmed.is_empty() || trimmed.len() > MAX_RESPONSES_CACHE_KEY_LEN {
         return None;
     }
     if !trimmed
@@ -154,7 +218,10 @@ fn derive_fallback_cache_key(
     out
 }
 
-fn translate_contents(root: &Map<String, Value>) -> Result<Vec<Value>, ProviderError> {
+fn translate_contents(
+    root: &Map<String, Value>,
+    config: &ResponsesTranslatorConfig,
+) -> Result<Vec<Value>, ProviderError> {
     let Some(contents_val) = root.get("contents") else {
         return Ok(Vec::new());
     };
@@ -192,6 +259,7 @@ fn translate_contents(root: &Map<String, Value>) -> Result<Vec<Value>, ProviderE
                 translate_model_parts(
                     parts,
                     turn_idx,
+                    config,
                     &mut correlator,
                     &mut seen_reasoning_ids,
                     &mut input,
@@ -202,13 +270,21 @@ fn translate_contents(root: &Map<String, Value>) -> Result<Vec<Value>, ProviderE
                     "developer",
                     parts,
                     turn_idx,
+                    config.provider_display_name,
                     &mut correlator,
                     &mut input,
                 )?;
             }
             _ => {
                 // "user", "function", "tool", or omitted role
-                translate_user_like_parts("user", parts, turn_idx, &mut correlator, &mut input)?;
+                translate_user_like_parts(
+                    "user",
+                    parts,
+                    turn_idx,
+                    config.provider_display_name,
+                    &mut correlator,
+                    &mut input,
+                )?;
             }
         }
     }
@@ -220,6 +296,7 @@ fn translate_user_like_parts(
     out_role: &str,
     parts: &[Value],
     turn_idx: usize,
+    provider_display_name: &str,
     correlator: &mut CallIdCorrelator,
     input: &mut Vec<Value>,
 ) -> Result<(), ProviderError> {
@@ -237,16 +314,16 @@ fn translate_user_like_parts(
         }
 
         if part_obj.contains_key("fileData") || part_obj.contains_key("file_data") {
-            return Err(ProviderError::InvalidRequest(
-                "fileData parts are not supported by OpenAI Codex".to_string(),
-            ));
+            return Err(ProviderError::InvalidRequest(format!(
+                "fileData parts are not supported by {provider_display_name}"
+            )));
         }
 
         if let Some(inline_data) = part_obj
             .get("inlineData")
             .or_else(|| part_obj.get("inline_data"))
         {
-            let image_item = translate_inline_data_part(inline_data)?;
+            let image_item = translate_inline_data_part(inline_data, provider_display_name)?;
             message_parts.push(image_item);
         }
 
@@ -275,6 +352,7 @@ fn translate_user_like_parts(
 fn translate_model_parts(
     parts: &[Value],
     turn_idx: usize,
+    config: &ResponsesTranslatorConfig,
     correlator: &mut CallIdCorrelator,
     seen_reasoning_ids: &mut HashSet<String>,
     input: &mut Vec<Value>,
@@ -288,14 +366,16 @@ fn translate_model_parts(
             ));
         };
 
-        // Replay stateless encrypted Codex reasoning items carried in our namespaced
-        // `agyc:codex:v1:` `thoughtSignature` (whether on a `thought: true` part or a sibling
-        // part). Foreign Gemini signatures and malformed payloads are safely ignored.
-        if let Some(sig) = part_obj
-            .get("thoughtSignature")
-            .or_else(|| part_obj.get("thought_signature"))
-            .and_then(Value::as_str)
-            && let Some(payload) = decode_codex_reasoning_signature(sig)
+        // Replay stateless encrypted reasoning items carried in our namespaced `thoughtSignature`
+        // (whether on a `thought: true` part or a sibling part). Foreign signatures and malformed
+        // payloads are safely ignored.
+        if config.include_encrypted_reasoning
+            && let Some(sig) = part_obj
+                .get("thoughtSignature")
+                .or_else(|| part_obj.get("thought_signature"))
+                .and_then(Value::as_str)
+            && let Some(payload) =
+                decode_responses_reasoning_signature(config.thought_signature_prefix, sig)
         {
             let dedup_key = payload.id.clone().unwrap_or_else(|| {
                 format!("ec:{:016x}", fnv1a_64(payload.encrypted_content.as_bytes()))
@@ -316,16 +396,17 @@ fn translate_model_parts(
             }
         }
 
-        // Skip visible thought text blocks (Codex consumes encrypted reasoning items above,
+        // Skip visible thought text blocks (Responses API consumes encrypted reasoning items above,
         // never plain assistant text for chain-of-thought summaries).
         if part_obj.get("thought").and_then(Value::as_bool) == Some(true) {
             continue;
         }
 
         if part_obj.contains_key("fileData") || part_obj.contains_key("file_data") {
-            return Err(ProviderError::InvalidRequest(
-                "fileData parts are not supported by OpenAI Codex".to_string(),
-            ));
+            return Err(ProviderError::InvalidRequest(format!(
+                "fileData parts are not supported by {}",
+                config.provider_display_name
+            )));
         }
 
         if let Some(inline_data) = part_obj
@@ -333,7 +414,7 @@ fn translate_model_parts(
             .or_else(|| part_obj.get("inline_data"))
         {
             // Validate MIME fail-closed rather than silently dropping unsupported binary payloads.
-            let _ = translate_inline_data_part(inline_data)?;
+            let _ = translate_inline_data_part(inline_data, config.provider_display_name)?;
         }
 
         if let Some(text) = part_obj.get("text").and_then(Value::as_str) {
@@ -379,7 +460,10 @@ fn flush_message(role: &str, parts: &mut Vec<Value>, input: &mut Vec<Value>) {
     }));
 }
 
-fn translate_inline_data_part(inline_data: &Value) -> Result<Value, ProviderError> {
+fn translate_inline_data_part(
+    inline_data: &Value,
+    provider_display_name: &str,
+) -> Result<Value, ProviderError> {
     let obj = inline_data.as_object().ok_or_else(|| {
         ProviderError::InvalidRequest("inlineData part must be a JSON object".to_string())
     })?;
@@ -405,7 +489,7 @@ fn translate_inline_data_part(inline_data: &Value) -> Result<Value, ProviderErro
                 safe_mime
             };
             return Err(ProviderError::InvalidRequest(format!(
-                "unsupported inlineData MIME type for OpenAI Codex: {detail}"
+                "unsupported inlineData MIME type for {provider_display_name}: {detail}"
             )));
         }
     }

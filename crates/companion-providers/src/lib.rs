@@ -8,6 +8,7 @@ pub mod ls_client;
 pub mod ollama;
 pub mod openrouter;
 pub mod probe_client;
+pub mod responses;
 pub(crate) mod translate_common;
 
 use std::borrow::Cow;
@@ -42,15 +43,16 @@ pub use codex::auth::{
     DEFAULT_CODEX_REFRESH_MARGIN,
 };
 pub use codex::provider::{
-    CODEX_CLIENT_VERSION, CODEX_OPENAI_BETA_HEADER, CODEX_ORIGINATOR_HEADER, CodexProvider,
+    CODEX_CLIENT_VERSION, CODEX_OPENAI_BETA_HEADER, CODEX_ORIGINATOR_HEADER, CodexDialect,
+    CodexProvider,
 };
 pub use codex::translate::{
     CodexSseTranslator, CodexStreamTranslation, DEFAULT_CODEX_INSTRUCTIONS,
     DEFAULT_MAX_CODEX_SSE_EVENT_BYTES, DEFAULT_MAX_TOOL_CALL_ARGS_BYTES,
     DEFAULT_MAX_TOTAL_TOOL_CALL_ARGS_BYTES, DEFAULT_MAX_UNARY_RESPONSE_BYTES,
     MAX_CODEX_CACHE_KEY_LEN, MAX_CODEX_CALL_ID_LEN, MAX_CONCURRENT_TOOL_CALLS,
-    UnaryGeminiAggregator, normalize_gemini_schema, sanitize_codex_error_json,
-    translate_gemini_to_codex_request, translate_gemini_to_codex_request_with_cache_key,
+    normalize_gemini_schema, sanitize_codex_error_json, translate_gemini_to_codex_request,
+    translate_gemini_to_codex_request_with_cache_key,
 };
 pub use gemini::{GEMINI_API_KEY_ENV_VAR, GeminiProvider};
 pub use http_client::{
@@ -98,6 +100,14 @@ pub use openrouter::{
 pub use probe_client::{
     DEFAULT_PROBE_TIMEOUT, HealthEvaluation, LoopbackProxyClient, MAX_PROBE_BODY_BYTES, ProbeError,
     evaluate_health,
+};
+pub use responses::{
+    DEFAULT_MAX_RESPONSES_SSE_EVENT_BYTES, MAX_RESPONSES_REASONING_SIGNATURE_BYTES,
+    PreparedRequestAuth, RESPONSES_THOUGHT_SIGNATURE_PREFIX, ResolvedResponsesModel,
+    ResponsesAdapter, ResponsesDialect, ResponsesSseTranslator, ResponsesStreamTranslation,
+    ResponsesTranslatorConfig, SystemPromptMode, UnaryGeminiAggregator,
+    parse_gemini_responses_path, sanitize_responses_error_json,
+    translate_gemini_to_responses_request, translate_responses_unary_json,
 };
 
 /// Boxed `Send` future enabling dyn-compatible (`Arc<dyn ProviderAdapter>`) async traits

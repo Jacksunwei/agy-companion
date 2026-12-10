@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::ProviderError;
-use crate::codex::translate::{
+use crate::translate_common::{
     CallIdCorrelator, extract_developer_instructions, extract_tool_config, fnv1a_64,
     format_gemini_sse_frame, normalize_gemini_schema,
 };

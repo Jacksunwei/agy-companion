@@ -10,7 +10,7 @@ use super::translate::{
     OllamaNdjsonTranslator, OllamaStreamTranslation, sanitized_502_sse_error_frame,
 };
 use crate::ProviderError;
-use crate::codex::translate::format_gemini_sse_frame;
+use crate::translate_common::format_gemini_sse_frame;
 
 pub const DEFAULT_MAX_NDJSON_LINE_BYTES: usize = 2 * 1024 * 1024;
 const RETAIN_BUFFER_CAPACITY_LIMIT: usize = 64 * 1024;
