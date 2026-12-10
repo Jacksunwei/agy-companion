@@ -1314,11 +1314,11 @@ describe("resolveWhatsNew minor-version comparison and #version-popover renderin
     assert.equal(dev019.highlights.length, 4);
     assert.equal(
       dev019.compareUrl,
-      "https://github.com/Jacksunwei/agy-companion/compare/v0.1.0...v0.1.8",
+      "https://github.com/Jacksunwei/agy-companion/blob/main/CHANGELOG.md",
     );
     assert.equal(
       dev019.compareDisplayUrl,
-      "github.com/Jacksunwei/agy-companion/compare/v0.1.0...v0.1.8",
+      "github.com/Jacksunwei/agy-companion/blob/main/CHANGELOG.md",
     );
 
     const final018 = resolveWhatsNew("0.1.8");
@@ -1488,8 +1488,8 @@ describe("resolveWhatsNew minor-version comparison and #version-popover renderin
     changelogBtn.dispatchEvent(new FakeEvent("click"));
     assert.deepEqual(opened, [
       {
-        url: "https://github.com/Jacksunwei/agy-companion/compare/v0.1.0...v0.1.8",
-        displayUrl: "github.com/Jacksunwei/agy-companion/compare/v0.1.0...v0.1.8",
+        url: "https://github.com/Jacksunwei/agy-companion/blob/main/CHANGELOG.md",
+        displayUrl: "github.com/Jacksunwei/agy-companion/blob/main/CHANGELOG.md",
       },
     ]);
 
