@@ -209,18 +209,15 @@ function buildPopoverNodes(
 
 function getZdrPolicyPopoverLines(): string[] {
   return [
-    'Outbound payload when ON: provider: { zdr: true, data_collection: "deny" } \u2014 OpenRouter blocks requests with HTTP 404 if no eligible ZDR endpoint exists.',
-    "Locks [ZDR] in the model picker and disables [:free] (:free coding models have no ZDR endpoints).",
-    'ZDR (strict, zero retention) vs ZDR* (Safety Retention: abuse prevention only, never training; allowed on Self-Serve accounts, blocked with HTTP 404 on Enterprise / "Strict ZDR only" accounts unless covered by BYOK declared_zdr).',
-    'Using BYOK? Enable "My account has ZDR" (declared_zdr) on your provider key in OpenRouter settings.',
+    "Routes only to zero-retention endpoints and blocks non-ZDR or :free models.",
+    "ZDR = zero storage; ZDR* = abuse checks only (no training). BYOK requires enabling ZDR on your key in OpenRouter.",
   ];
 }
 
 function getZdrStarPopoverLines(): string[] {
   return [
-    "Safety-retention ZDR endpoints only (0 strict endpoints).",
-    "Safety Retention restricts data storage strictly to abuse detection/prevention (never training).",
-    'Allowed by default on Self-Serve accounts; Enterprise / "Strict ZDR only" accounts return HTTP 404 unless covered by BYOK declared_zdr.',
+    "Safety-retention only: no training, but abuse-prevention checks may retain prompts.",
+    "Allowed on standard OpenRouter accounts; Enterprise strict-ZDR accounts block it.",
   ];
 }
 

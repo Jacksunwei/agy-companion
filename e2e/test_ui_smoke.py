@@ -2270,7 +2270,7 @@ class TestUiSmoke(E2ETestCase):
             session.wait_for(
                 """(() => {
                   const pop = document.getElementById('quota-popover');
-                  return Boolean(pop && pop.classList.contains('visible') && /data_collection/.test(pop.innerText || ''));
+                  return Boolean(pop && pop.classList.contains('visible') && /zero-retention endpoints/i.test(pop.innerText || ''));
                 })()""",
                 timeout=3.0,
             )
@@ -2284,9 +2284,9 @@ class TestUiSmoke(E2ETestCase):
             self.assertGreater(pop_info["width"], 0)
             self.assertGreater(pop_info["height"], 0)
             self.assertIn("Zero Data Retention (ZDR)", pop_info["text"])
-            self.assertIn('data_collection: "deny"', pop_info["text"])
+            self.assertIn("zero-retention endpoints", pop_info["text"])
             self.assertIn("ZDR*", pop_info["text"])
-            self.assertIn("declared_zdr", pop_info["text"])
+            self.assertIn("BYOK", pop_info["text"])
             session.press_key("Escape")
             session.wait_for(
                 "Boolean(document.getElementById('quota-popover') && !document.getElementById('quota-popover').classList.contains('visible'))",

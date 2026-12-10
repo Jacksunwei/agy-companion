@@ -589,15 +589,14 @@ describe("createOpenRouterSettingsCard ZDR switch, non-destructive warnings & Op
     zdrSwitch.click();
     assert.equal(calls.at(-1), "zdr:true");
 
-    // Hover (i) button shows complete policy popover
+    // Hover (i) button shows concise policy popover
     const infoBtn = root.querySelector(".or-info-btn")!;
     infoBtn.dispatchEvent(new FakeEvent("mouseenter"));
     const pop = env.document.getElementById("quota-popover")!;
     assert.equal(pop.classList.contains("visible"), true);
-    assert.ok(pop.textContent.includes('provider: { zdr: true, data_collection: "deny" }'));
-    assert.ok(pop.textContent.includes("HTTP 404"));
+    assert.ok(pop.textContent.includes("zero-retention endpoints"));
     assert.ok(pop.textContent.includes("ZDR*"));
-    assert.ok(pop.textContent.includes("declared_zdr"));
+    assert.ok(pop.textContent.includes("BYOK"));
 
     // Configured with ZDR ON -> exact user-refined copy + non-destructive chip warnings
     const snapOn = configuredOpenRouterSnapshot({
