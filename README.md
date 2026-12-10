@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>A tiny, blazing-fast Rust proxy that plugs the AI subscriptions you already pay for into Antigravity.</strong><br />
-  Use your <strong>ChatGPT</strong> (OpenAI Codex) plan, <strong>Ollama Cloud</strong> account, and <strong>Gemini API</strong> key in Antigravity's native model picker — next to your built-in models — with live context, prompt-cache, and cost tracking.
+  Use your <strong>ChatGPT</strong> (OpenAI Codex) plan, <strong>Ollama Cloud</strong> account, <strong>OpenRouter</strong> key, and <strong>Gemini API</strong> key in Antigravity's native model picker — next to your built-in models — with live context, prompt-cache, and cost tracking.
 </p>
 
 <p align="center">
@@ -39,11 +39,11 @@
     <tr valign="top">
       <td align="center" width="25%">
         <strong>Model Picker</strong><br />
-        <sub>Built-in, AI Studio, Codex &amp; Ollama</sub>
+        <sub>Built-in, AI Studio, Codex, Ollama &amp; OpenRouter</sub>
       </td>
       <td align="center" width="25%">
         <strong>Settings</strong><br />
-        <sub>Connect ChatGPT, Ollama &amp; Gemini</sub>
+        <sub>Connect ChatGPT, Ollama, OpenRouter &amp; Gemini</sub>
       </td>
       <td align="center" width="25%">
         <strong>Monitor</strong><br />
@@ -61,7 +61,7 @@
         <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/model-picker.png" alt="Antigravity's native model picker showing built-in Gemini and Claude models alongside AI Studio, OpenAI Codex, and Ollama Cloud models with provider icons and a checkmark on the selected Ollama Cloud model" />
       </td>
       <td align="center" width="25%">
-        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/settings.png" alt="Settings tab — connect ChatGPT, Ollama Cloud and Gemini API, check your usage allowance, and choose enabled models" />
+        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/settings.png" alt="Settings tab — connect ChatGPT, Ollama Cloud, OpenRouter, and Gemini API, check your usage allowance and spend limits, and choose enabled models" />
       </td>
       <td align="center" width="25%">
         <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/monitor.png" alt="Monitor tab — live context fill, prompt cache hit rate, call health, and per-model breakdown" />
@@ -77,7 +77,7 @@
 
 ## Why Antigravity Companion?
 
-- **One model picker for every subscription** — Your **ChatGPT** plan, **Ollama Cloud** account, and **Gemini API** key appear in Antigravity's native model picker, right beside the built-in Antigravity models. Switch between them mid-project instead of leaving your editor. *(Microsoft Copilot, local Ollama, and generic OpenAI-compatible endpoints are next.)*
+- **One model picker for every subscription** — Your **ChatGPT** plan, **Ollama Cloud** account, **OpenRouter** key, and **Gemini API** key appear in Antigravity's native model picker, right beside the built-in Antigravity models. Switch between them mid-project instead of leaving your editor. *(Microsoft Copilot, local Ollama, and other OpenAI-compatible endpoints are next.)*
 - **Tiny and fast by construction** — One static Rust executable, with the entire side-panel UI compiled into the binary. Nothing else to install — no Node, Python, or Electron at runtime. It starts with Antigravity and answers on loopback.
 - **Byte-for-byte on the path that matters** — Gemini API requests are forwarded untouched, so implicit prompt caching keeps working and cache discounts still apply. Proxy-provided models are translated in one hop and metered for input, cached, and output tokens.
 - **Live context, cache, and spend** — A native **Monitor | Usage | Settings** panel shows context-window fill, prompt-cache savings, per-model breakdowns, and daily/monthly cost. It records traffic for built-in Antigravity models even before you connect an account.
@@ -87,7 +87,7 @@
 
 ## How it works
 
-Antigravity speaks the Gemini API. Antigravity Companion runs a local proxy that Antigravity points at: Gemini API traffic is passed through byte-for-byte, and OpenAI Codex and Ollama Cloud turns are translated in one hop. The same stream feeds the side panel, which is how model picker entries, token usage, prompt-cache hits, and cost stay in sync. One Rust process, one loopback port, no cloud service in the middle.
+Antigravity speaks the Gemini API. Antigravity Companion runs a local proxy that Antigravity points at: Gemini API traffic is passed through byte-for-byte, and OpenAI Codex, Ollama Cloud, and OpenRouter turns are translated in one hop. The same stream feeds the side panel, which is how model picker entries, token usage, prompt-cache hits, and cost stay in sync. One Rust process, one loopback port, no cloud service in the middle.
 
 ---
 
@@ -98,9 +98,10 @@ Antigravity speaks the Gemini API. Antigravity Companion runs a local proxy that
 | **Built-in Antigravity Models** | Automatic (zero setup) | All your existing Antigravity models + live **Monitor** & **Usage** tracking | **Ready** |
 | **ChatGPT (OpenAI Codex)** | One-click ChatGPT sign-in | `GPT-6.2 Astra`, `GPT-6.2 Sol`, `GPT-6.1 Terra`, `GPT-6 Luna` (`Low`–`XHigh` reasoning) | **Ready** |
 | **Ollama Cloud** | Paste your Ollama API key | 12 curated models with context windows and list prices; most expose thinking-effort levels | **Ready** |
+| **OpenRouter** | Paste your OpenRouter API key | 8 curated frontier models + live coding-ready search (`Vision`, `ZDR`, `:free`) with live pricing and optional **Zero Data Retention (ZDR)** enforcement | **Ready** |
 | **Gemini API** | Paste your API key | `Gemini 4 Carbon`, `Gemini 4 Neon`, `Gemini 4 Hydrogen`, `Gemini 4 Argon`, `Gemini 3.8 Flash` | **Ready** |
 | **Microsoft Copilot** | Subscription | Copilot models directly inside Antigravity | **Coming Soon** — Contributors Welcome |
-| **OpenAI-Compatible Endpoints** | Base URL + API key | OpenRouter, vLLM, LM Studio, OpenAI API | **Coming Soon** — Contributors Welcome |
+| **OpenAI-Compatible Endpoints** | Base URL + API key | vLLM, LM Studio, OpenAI API | **Coming Soon** — Contributors Welcome |
 | **Local Ollama** | Local daemon (`localhost:11434`) | Models served by a local Ollama install | **Coming Soon** — Contributors Welcome |
 
 The curated Ollama Cloud catalog is **DeepSeek V4 Pro**, **DeepSeek V4.1 Flash**, **Gemma 4 31B**, **GLM-5.3**, **GLM-5.3 Flash**, **GPT-OSS 120B**, **Hunyuan 4**, **Kimi K3.1 Pro**, **MiMo V2.6 Pro**, **MiniMax M3.1 Flash**, **Mistral Large 4**, and **Muse Spark Open** — four enabled by default. In the picker each appears with an `(Ollama)` suffix. Each entry carries its publisher, context window, the thinking-effort levels that model actually supports (for example `low`/`medium`/`high`/`max`, or an on/off thinking toggle), and a list-price rate card in its tooltip so you can see cost per 1M tokens before you pick it.
@@ -159,6 +160,7 @@ See [`docs/design/dock-launcher-and-install.md`](https://github.com/Jacksunwei/a
 3. **Connect your subscriptions** (or watch live **Monitor** & **Usage** stats for your built-in models right away):
    - **ChatGPT (OpenAI Codex):** Click **Sign in with ChatGPT** and pick the `GPT-6.x` models you want in your model picker. **Settings → OpenAI Codex** shows your remaining 5-hour and weekly usage and when each limit resets, when reported by Codex.
    - **Ollama Cloud:** Paste your [Ollama API key](https://ollama.com/settings/keys), click **Save**, then **Test** to confirm the connection. Toggle the curated models you want in your picker. The same card shows how much of your included usage allowance is left and when it resets, plus a purchased-credit balance only when your account has one.
+   - **OpenRouter:** Paste your [OpenRouter API key](https://openrouter.ai/settings/keys), click **Save**, then **Test**. Toggle curated frontier models or search OpenRouter's live catalog (`Coding-ready`, `Vision`, `ZDR`, `:free`) with live `$/1M` pricing, and optionally turn on **Zero Data Retention (ZDR)** to enforce zero-retention routing.
    - **Gemini API:** Paste your [Gemini API key](https://aistudio.google.com/api-keys) and click **Save** — your enabled Gemini models appear right alongside Antigravity's built-in models.
 4. **Pick a model and work** — open the model picker and choose any enabled proxy model, or switch back to a built-in Antigravity model mid-conversation.
 
@@ -172,7 +174,7 @@ Antigravity Companion runs strictly locally — the proxy binds `127.0.0.1` only
 
 ## Contributing
 
-Contributions are welcome — especially new provider adapters (generic OpenAI-compatible endpoints, local Ollama, Microsoft Copilot), UX improvements, and platform polish. Ollama Cloud shipped as a first-class provider, so its adapter is a good reference for what a new one needs. See [`CONTRIBUTING.md`](https://github.com/Jacksunwei/agy-companion/blob/main/CONTRIBUTING.md) for setup, architecture, and development guidelines, or open a [Provider Adapter proposal](https://github.com/Jacksunwei/agy-companion/issues/new?template=provider_adapter.yml).
+Contributions are welcome — especially new provider adapters (generic OpenAI-compatible endpoints, local Ollama, Microsoft Copilot), UX improvements, and platform polish. OpenRouter (built on our reusable `ChatCompletionAdapter`) and Ollama Cloud are good references for what a new provider needs. See [`CONTRIBUTING.md`](https://github.com/Jacksunwei/agy-companion/blob/main/CONTRIBUTING.md) for setup, architecture, and development guidelines, or open a [Provider Adapter proposal](https://github.com/Jacksunwei/agy-companion/issues/new?template=provider_adapter.yml).
 
 ---
 

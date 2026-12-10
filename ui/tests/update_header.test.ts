@@ -1314,11 +1314,11 @@ describe("resolveWhatsNew minor-version comparison and #version-popover renderin
     assert.equal(dev019.highlights.length, 4);
     assert.equal(
       dev019.compareUrl,
-      "https://github.com/Jacksunwei/agy-companion/compare/v0.1.0...v0.1.8",
+      "https://github.com/Jacksunwei/agy-companion/blob/main/CHANGELOG.md",
     );
     assert.equal(
       dev019.compareDisplayUrl,
-      "github.com/Jacksunwei/agy-companion/compare/v0.1.0...v0.1.8",
+      "github.com/Jacksunwei/agy-companion/blob/main/CHANGELOG.md",
     );
 
     const final018 = resolveWhatsNew("0.1.8");
@@ -1386,7 +1386,7 @@ describe("resolveWhatsNew minor-version comparison and #version-popover renderin
     assert.ok(unknownDev !== null);
     assert.equal(unknownDev.isDev, true);
     assert.equal(unknownDev.heading, "What's new in 0.9 (dev)");
-    assert.equal(unknownDev.diffLabel, "0.2 \u2192 0.9");
+    assert.equal(unknownDev.diffLabel, "0.3 \u2192 0.9");
     assert.match(unknownDev.emptyNote ?? "", /In-progress 0\.9 development build/);
     assert.equal(unknownDev.highlights.length, 0);
     assert.equal(unknownDev.compareUrl, WHATS_NEW_RELEASES_URL);
@@ -1488,8 +1488,8 @@ describe("resolveWhatsNew minor-version comparison and #version-popover renderin
     changelogBtn.dispatchEvent(new FakeEvent("click"));
     assert.deepEqual(opened, [
       {
-        url: "https://github.com/Jacksunwei/agy-companion/compare/v0.1.0...v0.1.8",
-        displayUrl: "github.com/Jacksunwei/agy-companion/compare/v0.1.0...v0.1.8",
+        url: "https://github.com/Jacksunwei/agy-companion/blob/main/CHANGELOG.md",
+        displayUrl: "github.com/Jacksunwei/agy-companion/blob/main/CHANGELOG.md",
       },
     ]);
 

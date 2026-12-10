@@ -2,7 +2,7 @@
   {
     "minor": "0.1",
     "prevLabel": "0.1.0",
-    "compareUrl": "https://github.com/Jacksunwei/agy-companion/compare/v0.1.0...v0.1.8",
+    "compareUrl": "https://github.com/Jacksunwei/agy-companion/blob/main/CHANGELOG.md",
     "highlights": [
       {
         "kind": "new",
@@ -29,7 +29,7 @@
   {
     "minor": "0.2",
     "prevLabel": "0.1",
-    "compareUrl": "https://github.com/Jacksunwei/agy-companion/compare/v0.1.0...v0.2.3",
+    "compareUrl": "https://github.com/Jacksunwei/agy-companion/blob/main/CHANGELOG.md",
     "highlights": [
       {
         "kind": "new",
@@ -55,6 +55,33 @@
         "kind": "improved",
         "title": "Windows reopen & sleep recovery",
         "detail": "Reopen Antigravity with Companion in one click on Windows, and reconnect more reliably after sleep."
+      }
+    ]
+  },
+  {
+    "minor": "0.3",
+    "prevLabel": "0.2",
+    "compareUrl": "https://github.com/Jacksunwei/agy-companion/blob/main/CHANGELOG.md",
+    "highlights": [
+      {
+        "kind": "new",
+        "title": "OpenRouter provider & live catalog",
+        "detail": "Curated frontier models plus searchable coding-ready, Vision, and :free catalogs with live pricing."
+      },
+      {
+        "kind": "new",
+        "title": "Zero Data Retention (ZDR) toggle",
+        "detail": "Enforce zero-retention routing with ZDR / ZDR* badges and automatic non-ZDR model blocking."
+      },
+      {
+        "kind": "new",
+        "title": "OpenRouter spend & key-limit tiles",
+        "detail": "Daily and monthly key spend, remaining caps, and BYOK usage right inside Settings."
+      },
+      {
+        "kind": "improved",
+        "title": "Monitor & Usage cost visibility",
+        "detail": "Live OpenRouter rate cards alongside inline cost breakdowns and chart hover popovers."
       }
     ]
   }

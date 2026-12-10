@@ -4,8 +4,20 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-09
+
+### Added
+- **OpenRouter provider & live coding-ready catalog** — Connect an OpenRouter API key in Settings to use curated frontier models (`Claude Opus 5.5`, `Claude Sonnet 5.5`, `GPT-6.2 Astra`, `Gemini 4 Neon`, `Kimi K3.1 Pro`, `DeepSeek V4.1 Flash`, `GLM-5.4`, `Qwen4 Max`) or search and pin models across OpenRouter's live catalog with `Coding-ready`, `Vision`, `ZDR`, and `:free` filters, live per-1M-token pricing, and thinking-effort controls.
+- **Zero Data Retention (ZDR) enforcement** — Toggle **Zero Data Retention (ZDR)** in the OpenRouter Settings card to route strictly to zero-retention endpoints and block non-ZDR or `:free` models, paired with live daily/monthly spend and key-limit tiles.
+- **OpenRouter usage & cost tracking** — Monitor and Usage & Costs now display OpenRouter activity with live pricing, exact per-call USD costs, and BYOK spend support.
+- **Simplified Chinese documentation** — Added [`README.zh-CN.md`](README.zh-CN.md) with a language switcher at the top of the README.
+
 ### Fixed
-- **OpenRouter tool results** — OpenRouter models now receive tool results that Antigravity sends in model turns.
+- **Tool results in model turns** — Preserve tool results sent inside model turns across chat-completions providers (thanks [@andreystavitsky](https://github.com/andreystavitsky) in [#246](https://github.com/Jacksunwei/agy-companion/pull/246)!).
+- **Mandatory-reasoning models on OpenRouter** — Omit `reasoning.effort: "none"` on endpoints where reasoning cannot be disabled.
+
+### Contributors
+- Thanks to [@andreystavitsky](https://github.com/andreystavitsky) for their first contribution in [#246](https://github.com/Jacksunwei/agy-companion/pull/246)!
 
 ## [0.2.3] - 2026-12-08
 
@@ -156,7 +168,8 @@ Initial public release.
 - **Monitor, Usage & Settings panel** — Native side panel showing live context window fill, prompt cache hit rate, session spend, and 7-day usage breakdowns, including automatic tracking for built-in Antigravity models with zero setup.
 - **One-command install & uninstall** — Install via `npx -y agy-companion@latest install` or `uvx --refresh agy-companion install` on macOS, Linux, and Windows, with automatic upgrades and clean uninstall (`uninstall [--purge]`).
 
-[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.2.3...HEAD
+[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/Jacksunwei/agy-companion/compare/v0.2.3...v0.3.0
 [0.2.3]: https://github.com/Jacksunwei/agy-companion/compare/v0.2.2...v0.2.3
 [0.2.2]: https://github.com/Jacksunwei/agy-companion/compare/v0.2.1...v0.2.2
 [0.2.1]: https://github.com/Jacksunwei/agy-companion/compare/v0.2.0...v0.2.1
