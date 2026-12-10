@@ -428,6 +428,11 @@ pub struct SettingsSnapshot {
     pub ls_telemetry_active: bool,
     #[serde(default)]
     pub last_catalog_refresh_at_ms: Option<u64>,
+    /// True when this mutation response force-warmed Antigravity `language_server`'s model
+    /// catalog cache (`GetAvailableModels({ forceRefresh: true })`), so a quick webview reload
+    /// (`⌘R` on macOS) updates the picker without quitting Antigravity. Omitted when false.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub ls_catalog_refreshed: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub update: Option<UpdateStatusSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

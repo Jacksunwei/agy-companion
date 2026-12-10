@@ -228,9 +228,11 @@ export function createCatalogRefreshReminder(
   }
   const baselineCatalogRefreshAtMs =
     nextSnap.last_catalog_refresh_at_ms ?? prevSnap?.last_catalog_refresh_at_ms ?? null;
+  const lsCacheWarmed = nextSnap.platform === "macos" && nextSnap.ls_catalog_refreshed === true;
   return {
     baselineCatalogRefreshAtMs,
     changedAtMs: nowMs,
+    lsCacheWarmed,
   };
 }
 
@@ -241,6 +243,9 @@ export function reconcileCatalogRefreshReminder(
   if (reminder === null) return null;
   if (!snap.proxy.reachable || snap.launcher_integration?.hybrid_active !== true) {
     return null;
+  }
+  if (reminder.lsCacheWarmed) {
+    return reminder;
   }
   const current = snap.last_catalog_refresh_at_ms;
   if (reminder.baselineCatalogRefreshAtMs !== null) {

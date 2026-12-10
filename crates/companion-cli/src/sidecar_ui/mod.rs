@@ -9,7 +9,9 @@ use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::response::Response;
 use axum::routing::{get, post};
-use companion_core::{AuthStore, CheckTrigger, Config, InstallChannel, SessionUsage, UsageRange};
+use companion_core::{
+    AuthStore, CheckTrigger, Config, HostPlatform, InstallChannel, SessionUsage, UsageRange,
+};
 use companion_providers::{CodexAuthManager, LsClient};
 use companion_ui::types::{GetOpenRouterKeyArgs, GetOpenRouterModelsArgs, OpenRouterMetadataCache};
 use companion_ui::{
@@ -61,6 +63,8 @@ struct SidecarUiState {
     session_usage: Arc<SessionUsageCache>,
     update_manager: Option<Arc<UpdateManager>>,
     reopen_manager: Option<Arc<ReopenManager>>,
+    #[cfg(test)]
+    ls_refresh_platform_override: Option<HostPlatform>,
 }
 
 /// Short-lived cache for the DB-backed session totals.
@@ -405,6 +409,50 @@ async fn apply_sidecar_overlays(
     snapshot
 }
 
+fn save_settings_affects_catalog(settings: &SaveSettingsArgs) -> bool {
+    settings.cloudcode.is_some()
+        || settings.account_plan.is_some()
+        || settings.providers.as_ref().is_some_and(|p| {
+            p.gemini.is_some()
+                || p.codex.is_some()
+                || p.ollama.is_some()
+                || p.openrouter.as_ref().is_some_and(|o| {
+                    o.api_key.is_some() || o.base_url.is_some() || o.enabled_models.is_some()
+                })
+        })
+}
+
+async fn try_force_refresh_ls_catalog(state: &SidecarUiState, snapshot: &mut SettingsSnapshot) {
+    #[cfg(test)]
+    let effective_platform = state
+        .ls_refresh_platform_override
+        .unwrap_or(snapshot.platform);
+    #[cfg(not(test))]
+    let effective_platform = snapshot.platform;
+
+    if effective_platform != HostPlatform::Macos {
+        return;
+    }
+    if !snapshot.proxy.reachable || !snapshot.launcher_integration.hybrid_active {
+        return;
+    }
+    let Some(ref collector) = state.ls_collector else {
+        return;
+    };
+    match collector.ls_client().refresh_available_models().await {
+        Ok(()) => {
+            snapshot.ls_catalog_refreshed = true;
+            tracing::debug!("force-refreshed Antigravity LS model catalog");
+        }
+        Err(err) => {
+            tracing::debug!(
+                error = %err,
+                "failed to force-refresh Antigravity LS model catalog; falling back to standard reminder"
+            );
+        }
+    }
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct EmptyHttpArgs {}
@@ -650,6 +698,7 @@ async fn save_settings_handler(
         Err(msg) => return api_error(StatusCode::BAD_REQUEST, msg),
     };
     let check_for_updates = settings.check_for_updates;
+    let affects_catalog = save_settings_affects_catalog(&settings);
     let ollama_mutated = settings
         .providers
         .as_ref()
@@ -674,8 +723,11 @@ async fn save_settings_handler(
                     snapshot.update = Some(manager.get_status());
                 }
             }
-            let overlaid =
+            let mut overlaid =
                 apply_sidecar_overlays(&state, snapshot, conversation_id.as_deref()).await;
+            if affects_catalog {
+                try_force_refresh_ls_catalog(&state, &mut overlaid).await;
+            }
             api_ok(&overlaid)
         }
         Err(msg) => api_error(StatusCode::BAD_REQUEST, msg),
@@ -826,8 +878,9 @@ async fn complete_codex_login_handler(
         .await
     {
         Ok(snapshot) => {
-            let overlaid =
+            let mut overlaid =
                 apply_sidecar_overlays(&state, snapshot, args.conversation_id.as_deref()).await;
+            try_force_refresh_ls_catalog(&state, &mut overlaid).await;
             api_ok(&overlaid)
         }
         Err(msg) => api_error(StatusCode::BAD_REQUEST, msg),
@@ -858,8 +911,9 @@ async fn disconnect_codex_handler(
         .await
     {
         Ok(snapshot) => {
-            let overlaid =
+            let mut overlaid =
                 apply_sidecar_overlays(&state, snapshot, args.conversation_id.as_deref()).await;
+            try_force_refresh_ls_catalog(&state, &mut overlaid).await;
             api_ok(&overlaid)
         }
         Err(msg) => api_error(StatusCode::BAD_REQUEST, msg),
@@ -1051,6 +1105,35 @@ pub(crate) fn build_sidecar_ui_router_with_reopen(
     update_manager: Option<Arc<UpdateManager>>,
     reopen_manager: Option<Arc<ReopenManager>>,
 ) -> Router {
+    build_sidecar_ui_router_inner(
+        ui,
+        token,
+        ls_collector,
+        update_manager,
+        reopen_manager,
+        #[cfg(test)]
+        None,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn build_sidecar_ui_router_with_ls_platform_override(
+    ui: Arc<CompanionUiServer>,
+    token: Option<String>,
+    ls_collector: Option<LsCollectorHandle>,
+    platform_override: Option<HostPlatform>,
+) -> Router {
+    build_sidecar_ui_router_inner(ui, token, ls_collector, None, None, platform_override)
+}
+
+fn build_sidecar_ui_router_inner(
+    ui: Arc<CompanionUiServer>,
+    token: Option<String>,
+    ls_collector: Option<LsCollectorHandle>,
+    update_manager: Option<Arc<UpdateManager>>,
+    reopen_manager: Option<Arc<ReopenManager>>,
+    #[cfg(test)] ls_refresh_platform_override: Option<HostPlatform>,
+) -> Router {
     let ollama_balance = Arc::new(OllamaBalanceCache::new(Arc::clone(&ui)));
     let session_usage = Arc::new(SessionUsageCache::new(Arc::clone(&ui)));
     let state = SidecarUiState {
@@ -1064,6 +1147,8 @@ pub(crate) fn build_sidecar_ui_router_with_reopen(
         ls_collector,
         update_manager,
         reopen_manager,
+        #[cfg(test)]
+        ls_refresh_platform_override,
     };
     Router::new()
         .route("/", get(index_handler))

@@ -372,6 +372,8 @@ export interface SettingsSnapshot {
   ls_telemetry_active: boolean;
   /** Windows: a detached helper is waiting for Antigravity to quit, then relaunches it via Companion. */
   reopen_pending: boolean;
+  /** True when this mutation response force-warmed Antigravity language_server's model catalog cache. */
+  ls_catalog_refreshed: boolean;
   last_catalog_refresh_at_ms: number | null;
   update?: UpdateStatusSnapshot | null;
 }
@@ -493,6 +495,7 @@ export interface InlineFeedback {
 export interface CatalogRefreshReminder {
   baselineCatalogRefreshAtMs: number | null;
   changedAtMs: number;
+  lsCacheWarmed: boolean;
 }
 
 export interface CuratedModelInfo {
@@ -1936,6 +1939,7 @@ export function parseSettingsSnapshot(raw: unknown): SettingsSnapshot | null {
   const proxyRssBytes = topRss !== null ? topRss : (stats?.proxy_rss_bytes ?? null);
   const lsTelemetryActive = asBoolean(raw.ls_telemetry_active) ?? false;
   const reopenPending = asBoolean(raw.reopen_pending) ?? false;
+  const lsCatalogRefreshed = asBoolean(raw.ls_catalog_refreshed) ?? false;
   const lastCatalogRefreshAtMs = asOptionalNullableNumber(raw.last_catalog_refresh_at_ms);
   const update =
     raw.update !== undefined && raw.update !== null
@@ -1971,6 +1975,7 @@ export function parseSettingsSnapshot(raw: unknown): SettingsSnapshot | null {
     proxy_rss_bytes: proxyRssBytes,
     ls_telemetry_active: lsTelemetryActive,
     reopen_pending: reopenPending,
+    ls_catalog_refreshed: lsCatalogRefreshed,
     last_catalog_refresh_at_ms: lastCatalogRefreshAtMs,
     update,
   };

@@ -1111,6 +1111,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
         proxy_rss_bytes: Some(25_165_824),
         ls_telemetry_active: false,
         last_catalog_refresh_at_ms: Some(1_747_299_990_000),
+        ls_catalog_refreshed: false,
         update: None,
     };
     let expected_active: Value =
@@ -1235,6 +1236,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
         proxy_rss_bytes: None,
         ls_telemetry_active: false,
         last_catalog_refresh_at_ms: None,
+        ls_catalog_refreshed: false,
         update: None,
     };
     let expected_day0: Value = serde_json::from_str(DAY0_FIXTURE).expect("parse day0 fixture");
@@ -4804,4 +4806,38 @@ fn openrouter_golden_fixtures_round_trip() {
     assert!(parsed_key.configured);
     assert!(!parsed_key.stale);
     assert!(parsed_key.key_status.is_some());
+}
+
+#[tokio::test]
+async fn settings_snapshot_omits_ls_catalog_refreshed_when_false_and_serializes_when_true() {
+    let tmp = TempDir::new().expect("tmp");
+    let cfg_path = tmp.path().join("config.json");
+    config_with_port(free_closed_port().await)
+        .save_secure(&cfg_path)
+        .expect("save");
+
+    let server = isolated_ui_server(&tmp, cfg_path);
+    let mut snap = server.get_settings_snapshot(None).await.expect("snapshot");
+    assert!(!snap.ls_catalog_refreshed);
+
+    let when_false = serde_json::to_value(&snap).expect("serialize false");
+    assert!(
+        when_false.get("ls_catalog_refreshed").is_none(),
+        "ls_catalog_refreshed must be omitted when false for golden parity: {when_false}"
+    );
+
+    let round_tripped_false: SettingsSnapshot =
+        serde_json::from_value(when_false).expect("deserialize omitted");
+    assert!(!round_tripped_false.ls_catalog_refreshed);
+
+    snap.ls_catalog_refreshed = true;
+    let when_true = serde_json::to_value(&snap).expect("serialize true");
+    assert_eq!(
+        when_true.get("ls_catalog_refreshed"),
+        Some(&Value::Bool(true))
+    );
+
+    let round_tripped_true: SettingsSnapshot =
+        serde_json::from_value(when_true).expect("deserialize true");
+    assert!(round_tripped_true.ls_catalog_refreshed);
 }
