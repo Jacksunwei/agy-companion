@@ -13,7 +13,11 @@ All notable changes to Antigravity Companion are documented in this file.
 - **Simplified Chinese documentation** — Added [`README.zh-CN.md`](README.zh-CN.md) with a language switcher at the top of the README.
 
 ### Fixed
-- **OpenRouter tool results & mandatory-reasoning models** — OpenRouter models now receive tool results sent in model turns and work cleanly on endpoints where reasoning cannot be disabled.
+- **Tool results in model turns** — Preserve tool results sent inside model turns across chat-completions providers (thanks [@andreystavitsky](https://github.com/andreystavitsky) in [#246](https://github.com/Jacksunwei/agy-companion/pull/246)!).
+- **Mandatory-reasoning models on OpenRouter** — Omit `reasoning.effort: "none"` on endpoints where reasoning cannot be disabled.
+
+### Contributors
+- Thanks to [@andreystavitsky](https://github.com/andreystavitsky) for their first contribution in [#246](https://github.com/Jacksunwei/agy-companion/pull/246)!
 
 ## [0.2.3] - 2026-12-08
 
