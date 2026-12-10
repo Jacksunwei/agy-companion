@@ -526,6 +526,7 @@ describe("ui/src/state.ts pure state helpers", () => {
     assert.deepEqual(rem, {
       baselineCatalogRefreshAtMs: 1_747_299_990_000,
       changedAtMs: 1_747_300_050_000,
+      lsCacheWarmed: false,
     });
 
     // Falls back to prevSnap timestamp when nextSnap omits it
@@ -537,6 +538,7 @@ describe("ui/src/state.ts pure state helpers", () => {
     assert.deepEqual(remFromPrev, {
       baselineCatalogRefreshAtMs: 1_747_299_990_000,
       changedAtMs: 1_747_300_050_000,
+      lsCacheWarmed: false,
     });
 
     // Reconcile preserves reminder when timestamp is unchanged or older
@@ -568,6 +570,7 @@ describe("ui/src/state.ts pure state helpers", () => {
     assert.deepEqual(nullBaselineRem, {
       baselineCatalogRefreshAtMs: null,
       changedAtMs: 1_747_300_050_000,
+      lsCacheWarmed: false,
     });
     assert.deepEqual(
       reconcileCatalogRefreshReminder(nullBaselineRem, {
@@ -624,12 +627,101 @@ describe("ui/src/state.ts pure state helpers", () => {
       "Quit (\u2318Q) & reopen Antigravity, or wait ~2m for the model list to update.",
     );
     assert.equal(
+      formatCatalogRefreshCopy("macos", "~2m", false),
+      "Quit (\u2318Q) & reopen Antigravity, or wait ~2m for the model list to update.",
+    );
+    assert.equal(
+      formatCatalogRefreshCopy("macos", "~2m", true),
+      "Reload Antigravity (\u2318R or View \u2192 Reload) to update the model list.",
+    );
+    assert.equal(
       formatCatalogRefreshCopy("linux", "<1m"),
+      "Quit & reopen Antigravity, or wait <1m for the model list to update.",
+    );
+    assert.equal(
+      formatCatalogRefreshCopy("linux", "<1m", true),
       "Quit & reopen Antigravity, or wait <1m for the model list to update.",
     );
     assert.equal(
       formatCatalogRefreshCopy("windows", "up to ~5m"),
       "Quit & reopen Antigravity, or wait up to ~5m for the model list to update.",
+    );
+    assert.equal(
+      formatCatalogRefreshCopy("windows", "up to ~5m", true),
+      "Quit & reopen Antigravity, or wait up to ~5m for the model list to update.",
+    );
+
+    // macOS LS force-warm reminder: lsCacheWarmed=true only on macOS + ls_catalog_refreshed=true
+    const warmedSnap: SettingsSnapshot = { ...active, platform: "macos", ls_catalog_refreshed: true };
+    const warmedRem = createCatalogRefreshReminder(active, warmedSnap, 1_747_300_060_000);
+    assert.deepEqual(warmedRem, {
+      baselineCatalogRefreshAtMs: 1_747_299_990_000,
+      changedAtMs: 1_747_300_060_000,
+      lsCacheWarmed: true,
+    });
+
+    // Non-macOS never sets lsCacheWarmed even if ls_catalog_refreshed is true
+    for (const platform of ["linux", "windows"] as const) {
+      const nonMacWarmed = createCatalogRefreshReminder(
+        active,
+        { ...active, platform, ls_catalog_refreshed: true },
+        1_747_300_060_000,
+      );
+      assert.equal(nonMacWarmed?.lsCacheWarmed, false);
+    }
+
+    // Sequential saves transition lsCacheWarmed accurately: true -> false (downgrade) and false -> true (upgrade)
+    const downgraded = createCatalogRefreshReminder(
+      warmedSnap,
+      { ...active, platform: "macos", ls_catalog_refreshed: false },
+      1_747_300_070_000,
+    );
+    assert.equal(downgraded?.lsCacheWarmed, false);
+    const upgraded = createCatalogRefreshReminder(
+      active,
+      warmedSnap,
+      1_747_300_080_000,
+    );
+    assert.equal(upgraded?.lsCacheWarmed, true);
+
+    // reconcileCatalogRefreshReminder does NOT auto-clear lsCacheWarmed=true when last_catalog_refresh_at_ms advances
+    assert.deepEqual(
+      reconcileCatalogRefreshReminder(warmedRem, {
+        ...active,
+        last_catalog_refresh_at_ms: 1_747_300_500_000,
+      }),
+      warmedRem,
+    );
+    const nullBaselineWarmed = createCatalogRefreshReminder(
+      null,
+      { ...warmedSnap, last_catalog_refresh_at_ms: null },
+      1_747_300_060_000,
+    );
+    assert.equal(nullBaselineWarmed?.lsCacheWarmed, true);
+    assert.deepEqual(
+      reconcileCatalogRefreshReminder(nullBaselineWarmed, {
+        ...active,
+        last_catalog_refresh_at_ms: 1_747_300_500_000,
+      }),
+      nullBaselineWarmed,
+    );
+
+    // Still clears lsCacheWarmed=true when proxy goes offline or hybrid_active drops
+    assert.equal(
+      reconcileCatalogRefreshReminder(warmedRem, {
+        ...active,
+        proxy: { ...active.proxy, reachable: false },
+      }),
+      null,
+    );
+    assert.equal(
+      reconcileCatalogRefreshReminder(warmedRem, {
+        ...active,
+        launcher_integration: active.launcher_integration
+          ? { ...active.launcher_integration, hybrid_active: false }
+          : null,
+      }),
+      null,
     );
   });
 

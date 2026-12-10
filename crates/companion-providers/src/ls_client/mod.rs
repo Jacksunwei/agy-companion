@@ -44,6 +44,8 @@ const RPC_JETBOX_SUBSCRIBE_TO_SUMMARIES: &str =
 const RPC_GET_USER_STATUS: &str = "/exa.language_server_pb.LanguageServerService/GetUserStatus";
 const RPC_RETRIEVE_USER_QUOTA_SUMMARY: &str =
     "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary";
+const RPC_GET_AVAILABLE_MODELS: &str =
+    "/exa.language_server_pb.LanguageServerService/GetAvailableModels";
 
 const CONNECT_STREAM_EMPTY_JSON_ENVELOPE: [u8; 7] = [0x00, 0x00, 0x00, 0x00, 0x02, b'{', b'}'];
 const CONNECT_FLAG_COMPRESSED: u8 = 0x01;
@@ -740,6 +742,16 @@ struct RetrieveUserQuotaSummaryResponse {
     response: Option<LsUserQuotaSummary>,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GetAvailableModelsRequest {
+    force_refresh: bool,
+}
+
+/// Empty allowlist DTO for `GetAvailableModelsResponse` (C1/S9: discards all payload fields).
+#[derive(Debug, Default, Deserialize)]
+struct GetAvailableModelsResponse {}
+
 #[derive(Debug, Default, Deserialize)]
 struct ConnectEndStreamError {
     #[serde(default)]
@@ -1034,6 +1046,29 @@ impl LsClient {
             )
             .await?;
         Ok(resp.response.unwrap_or_default())
+    }
+
+    /// Force-warms Antigravity `language_server`'s model catalog cache so a quick webview reload
+    /// picks up newly saved provider/model changes without waiting for the 5-minute poll interval.
+    ///
+    /// Deserializes into an empty struct `{}` per C1/S9 so no catalog or user payload is retained.
+    pub async fn refresh_available_models(&self) -> Result<(), LsError> {
+        let req_body = serde_json::to_vec(&GetAvailableModelsRequest {
+            force_refresh: true,
+        })
+        .map_err(|_| LsError::InvalidJson {
+            rpc: "GetAvailableModels",
+        })?;
+
+        let _: GetAvailableModelsResponse = self
+            .post_unary_json(
+                "GetAvailableModels",
+                RPC_GET_AVAILABLE_MODELS,
+                req_body,
+                MAX_LS_RESPONSE_BYTES,
+            )
+            .await?;
+        Ok(())
     }
 
     pub async fn subscribe_to_summaries(&self) -> Result<LsSummaryStream, LsError> {

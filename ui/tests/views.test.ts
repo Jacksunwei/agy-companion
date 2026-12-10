@@ -645,6 +645,7 @@ describe("buildBannerNode priority queue & interactions", () => {
     const reminder = {
       baselineCatalogRefreshAtMs: base.last_catalog_refresh_at_ms,
       changedAtMs: 1_747_300_100_000,
+      lsCacheWarmed: false,
     };
 
     // macOS with live countdown (~3m when 120s elapsed -> 180s remaining)
@@ -674,7 +675,11 @@ describe("buildBannerNode priority queue & interactions", () => {
       const node = buildBannerNode(
         makeState({
           snapshot: { ...base, platform, last_catalog_refresh_at_ms: null },
-          catalogRefreshReminder: { baselineCatalogRefreshAtMs: null, changedAtMs: 1_747_300_100_000 },
+          catalogRefreshReminder: {
+            baselineCatalogRefreshAtMs: null,
+            changedAtMs: 1_747_300_100_000,
+            lsCacheWarmed: false,
+          },
         }),
         actions,
         1_747_300_100_000,
@@ -740,6 +745,112 @@ describe("buildBannerNode priority queue & interactions", () => {
     ) as unknown as FakeElement;
     assert.ok(p2Wins.textContent.includes("Local proxy offline"));
     assert.equal(p2Wins.textContent.includes("Model list updated"), false);
+
+    // macOS lsCacheWarmed=true prompts ⌘R / View → Reload with Dismiss button
+    const warmedReminder = {
+      baselineCatalogRefreshAtMs: base.last_catalog_refresh_at_ms,
+      changedAtMs: 1_747_300_100_000,
+      lsCacheWarmed: true,
+    };
+    const macWarmedNode = buildBannerNode(
+      makeState({ snapshot: { ...base, platform: "macos" }, catalogRefreshReminder: warmedReminder }),
+      actions,
+      1_747_299_990_000 + 120_000,
+    ) as unknown as FakeElement;
+    assert.ok(macWarmedNode);
+    assert.equal(macWarmedNode.className, "banner info banner-dismissible");
+    assert.equal(macWarmedNode.getAttribute("role"), "status");
+    assert.ok(macWarmedNode.textContent.includes("Model list updated"));
+    assert.ok(
+      macWarmedNode.textContent.includes(
+        "Reload Antigravity (\u2318R or View \u2192 Reload) to update the model list.",
+      ),
+    );
+    assert.equal(macWarmedNode.textContent.includes("\u2318Q"), false);
+    const warmedDismissBtn = macWarmedNode.querySelector("button.banner-dismiss")!;
+    assert.ok(warmedDismissBtn);
+    assert.equal(warmedDismissBtn.getAttribute("aria-label"), "Dismiss");
+    warmedDismissBtn.click();
+    assert.equal(calls.dismissCatalog, 2);
+
+    // Non-macOS falls back to Quit & reopen copy even if lsCacheWarmed is defensively true
+    for (const platform of ["linux", "windows"] as const) {
+      const nonMacNode = buildBannerNode(
+        makeState({
+          snapshot: { ...base, platform, last_catalog_refresh_at_ms: null },
+          catalogRefreshReminder: warmedReminder,
+        }),
+        actions,
+        1_747_300_100_000,
+      ) as unknown as FakeElement;
+      assert.ok(nonMacNode);
+      assert.ok(
+        nonMacNode.textContent.includes(
+          "Quit & reopen Antigravity, or wait up to ~5m for the model list to update.",
+        ),
+      );
+      assert.equal(nonMacNode.textContent.includes("\u2318R"), false);
+    }
+
+    // Priority 1–4 still preempt lsCacheWarmed=true
+    const p1OverWarmed = buildBannerNode(
+      makeState({
+        snapshot: {
+          ...base,
+          launcher_integration: base.launcher_integration
+            ? { ...base.launcher_integration, state: "manual_required" }
+            : null,
+        },
+        catalogRefreshReminder: warmedReminder,
+      }),
+      actions,
+      1_747_300_100_000,
+    ) as unknown as FakeElement;
+    assert.ok(p1OverWarmed.textContent.includes("One manual step needed"));
+    assert.equal(p1OverWarmed.textContent.includes("Model list updated"), false);
+
+    const p2OverWarmed = buildBannerNode(
+      makeState({
+        snapshot: { ...base, proxy: { ...base.proxy, reachable: false } },
+        catalogRefreshReminder: warmedReminder,
+      }),
+      actions,
+      1_747_300_100_000,
+    ) as unknown as FakeElement;
+    assert.ok(p2OverWarmed.textContent.includes("Local proxy offline"));
+    assert.equal(p2OverWarmed.textContent.includes("Model list updated"), false);
+
+    const p3OverWarmed = buildBannerNode(
+      makeState({
+        snapshot: {
+          ...base,
+          launcher_integration: base.launcher_integration
+            ? { ...base.launcher_integration, state: "disabled", enabled: false, hybrid_active: true }
+            : null,
+        },
+        catalogRefreshReminder: warmedReminder,
+      }),
+      actions,
+      1_747_300_100_000,
+    ) as unknown as FakeElement;
+    assert.ok(p3OverWarmed.textContent.includes("Local proxy disabled for next launch"));
+    assert.equal(p3OverWarmed.textContent.includes("Model list updated"), false);
+
+    const p4OverWarmed = buildBannerNode(
+      makeState({
+        snapshot: {
+          ...base,
+          launcher_integration: base.launcher_integration
+            ? { ...base.launcher_integration, hybrid_active: false }
+            : null,
+        },
+        catalogRefreshReminder: warmedReminder,
+      }),
+      actions,
+      1_747_300_100_000,
+    ) as unknown as FakeElement;
+    assert.ok(p4OverWarmed.textContent.includes("Quit (\u2318Q) and reopen Antigravity"));
+    assert.equal(p4OverWarmed.textContent.includes("Model list updated"), false);
   });
 
   it("computeBannerSignature stays stable across unrelated poll updates and flips when banner state changes", () => {
@@ -762,6 +873,7 @@ describe("buildBannerNode priority queue & interactions", () => {
     const reminder = {
       baselineCatalogRefreshAtMs: active.last_catalog_refresh_at_ms,
       changedAtMs: 1_747_300_100_000,
+      lsCacheWarmed: false,
     };
     const remState = makeState({ snapshot: active, catalogRefreshReminder: reminder });
     const t0 = 1_747_299_990_000 + 120_000; // ~3m
@@ -771,6 +883,20 @@ describe("buildBannerNode priority queue & interactions", () => {
     assert.notEqual(
       computeBannerSignature(remState, t0),
       computeBannerSignature(remState, tLaterBucket),
+    );
+
+    // lsCacheWarmed=true on macOS stays stable across time ticks and flips when toggling lsCacheWarmed
+    const warmedState = makeState({
+      snapshot: { ...active, platform: "macos" },
+      catalogRefreshReminder: { ...reminder, lsCacheWarmed: true },
+    });
+    assert.equal(
+      computeBannerSignature(warmedState, t0),
+      computeBannerSignature(warmedState, tLaterBucket),
+    );
+    assert.notEqual(
+      computeBannerSignature(warmedState, t0),
+      computeBannerSignature(remState, t0),
     );
 
     // Priority 3 signature flips between Journey 4a (hybrid_active=true) and 4b (hybrid_active=false)

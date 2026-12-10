@@ -167,6 +167,7 @@ describe("golden wire fixtures (Rust <-> TS parity)", () => {
     });
     assert.equal(parsed.platform, "macos");
     assert.equal(parsed.ls_telemetry_active, false);
+    assert.equal(parsed.ls_catalog_refreshed, false);
     assert.equal(parsed.last_catalog_refresh_at_ms, 1_747_299_990_000);
 
     assert.equal(parsed.config.schema_version, 1);
@@ -874,6 +875,24 @@ describe("parseSettingsSnapshot defensive invariants", () => {
     const nonBool = cloneJson(activeBase);
     nonBool.reopen_pending = "true";
     assert.equal(parseSettingsSnapshot(nonBool)?.reopen_pending, false);
+  });
+
+  it("parses ls_catalog_refreshed true, false, omitted, and non-boolean safely", () => {
+    const warmed = cloneJson(activeBase);
+    warmed.ls_catalog_refreshed = true;
+    assert.equal(parseSettingsSnapshot(warmed)?.ls_catalog_refreshed, true);
+
+    const notWarmed = cloneJson(activeBase);
+    notWarmed.ls_catalog_refreshed = false;
+    assert.equal(parseSettingsSnapshot(notWarmed)?.ls_catalog_refreshed, false);
+
+    const omitted = cloneJson(activeBase);
+    delete omitted.ls_catalog_refreshed;
+    assert.equal(parseSettingsSnapshot(omitted)?.ls_catalog_refreshed, false);
+
+    const nonBool = cloneJson(activeBase);
+    nonBool.ls_catalog_refreshed = "true";
+    assert.equal(parseSettingsSnapshot(nonBool)?.ls_catalog_refreshed, false);
   });
 
   it("parses top-level last_catalog_refresh_at_ms safely across number, null, omitted, and invalid inputs", () => {

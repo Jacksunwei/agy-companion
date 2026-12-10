@@ -495,6 +495,7 @@ impl CompanionUiServer {
             proxy_rss_bytes,
             ls_telemetry_active: false,
             last_catalog_refresh_at_ms,
+            ls_catalog_refreshed: false,
             update,
             antigravity_subscription: None,
         }

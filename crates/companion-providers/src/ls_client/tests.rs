@@ -1578,6 +1578,191 @@ async fn subscription_rpcs_allowlist_parse_proto3_defaults_and_redact_email_in_d
     assert_eq!(bad.reset_time_ms(), None);
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refresh_available_models_sends_force_refresh_headers_and_handles_responses_and_errors() {
+    let captured_headers = Arc::new(Mutex::new(Vec::<(String, String)>::new()));
+    let captured_body = Arc::new(Mutex::new(String::new()));
+    let call_count = Arc::new(AtomicUsize::new(0));
+
+    let hdrs_clone = Arc::clone(&captured_headers);
+    let body_clone = Arc::clone(&captured_body);
+    let count_clone = Arc::clone(&call_count);
+
+    let (port, handle) = spawn_ipv4_router(Router::new().route(
+        RPC_GET_AVAILABLE_MODELS,
+        post(move |headers: HeaderMap, body: Bytes| {
+            let hdrs = Arc::clone(&hdrs_clone);
+            let cap_body = Arc::clone(&body_clone);
+            let cnt = Arc::clone(&count_clone);
+            async move {
+                let mut pairs = Vec::new();
+                for (k, v) in &headers {
+                    if let Ok(s) = v.to_str() {
+                        pairs.push((k.as_str().to_string(), s.to_string()));
+                    }
+                }
+                *hdrs.lock().await = pairs;
+                *cap_body.lock().await = String::from_utf8_lossy(&body).to_string();
+                let n = cnt.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    (
+                        StatusCode::OK,
+                        [(header::CONTENT_TYPE, "application/json")],
+                        "{}",
+                    )
+                } else {
+                    (
+                        StatusCode::OK,
+                        [(header::CONTENT_TYPE, "application/json")],
+                        r#"{"response":{"clientModelConfigs":[{"label":"Model A"}],"extraSecret":"ignored"}}"#,
+                    )
+                }
+            }
+        }),
+    ))
+    .await;
+
+    let client = LsClient::new(
+        LsEndpoint::parse(&format!("127.0.0.1:{port}")).unwrap(),
+        CsrfToken::parse(TEST_CSRF_SECRET).unwrap(),
+    )
+    .unwrap();
+
+    // 1. Succeeds on 200 {} and verifies exact request body + headers.
+    client
+        .refresh_available_models()
+        .await
+        .expect("refresh_available_models 200 {}");
+    assert_eq!(
+        captured_body.lock().await.as_str(),
+        r#"{"forceRefresh":true}"#
+    );
+    {
+        let seen = captured_headers.lock().await;
+        let find_hdr = |name: &str| {
+            seen.iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v.as_str())
+        };
+        assert_eq!(
+            find_hdr(HEADER_ANTIGRAVITY_CSRF_TOKEN),
+            Some(TEST_CSRF_SECRET)
+        );
+        assert_eq!(find_hdr(HEADER_CODEIUM_CSRF_TOKEN), Some(TEST_CSRF_SECRET));
+        assert_eq!(find_hdr(HEADER_CONNECT_PROTOCOL_VERSION), Some("1"));
+        assert_eq!(find_hdr("accept-encoding"), Some("identity"));
+        assert_eq!(find_hdr("content-type"), Some("application/json"));
+    }
+
+    // 2. Succeeds on 200 {"response":{...}} discarding all fields per C1/S9.
+    client
+        .refresh_available_models()
+        .await
+        .expect("refresh_available_models 200 with response payload");
+    assert_eq!(call_count.load(Ordering::SeqCst), 2);
+    handle.abort();
+
+    // 3. Error cases: 401, 500, invalid JSON, compressed response — never leak CSRF token or body.
+    for (status, extra_hdr, body, expected) in [
+        (
+            StatusCode::UNAUTHORIZED,
+            None,
+            "SENSITIVE_401_BODY",
+            LsError::Unauthenticated {
+                rpc: "GetAvailableModels",
+            },
+        ),
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            None,
+            "SENSITIVE_500_BODY",
+            LsError::HttpStatus {
+                rpc: "GetAvailableModels",
+                status: 500,
+            },
+        ),
+        (
+            StatusCode::OK,
+            None,
+            "not-valid-json-SENSITIVE",
+            LsError::InvalidJson {
+                rpc: "GetAvailableModels",
+            },
+        ),
+        (
+            StatusCode::OK,
+            Some((header::CONTENT_ENCODING, "gzip")),
+            "{}",
+            LsError::UnsupportedCompression {
+                rpc: "GetAvailableModels",
+            },
+        ),
+    ] {
+        let (err_port, err_handle) = spawn_ipv4_router(Router::new().route(
+            RPC_GET_AVAILABLE_MODELS,
+            post(move || async move {
+                let mut hdrs = HeaderMap::new();
+                hdrs.insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/json"),
+                );
+                if let Some((k, v)) = extra_hdr {
+                    hdrs.insert(k, HeaderValue::from_static(v));
+                }
+                (status, hdrs, body)
+            }),
+        ))
+        .await;
+        let err_client = LsClient::new(
+            LsEndpoint::parse(&format!("127.0.0.1:{err_port}")).unwrap(),
+            CsrfToken::parse(TEST_CSRF_SECRET).unwrap(),
+        )
+        .unwrap();
+        let err = err_client
+            .refresh_available_models()
+            .await
+            .expect_err("expected failure");
+        assert_eq!(err, expected);
+        assert!(!err.to_string().contains(TEST_CSRF_SECRET));
+        assert!(!err.to_string().contains("SENSITIVE"));
+        assert!(!format!("{err:?}").contains(TEST_CSRF_SECRET));
+        err_handle.abort();
+    }
+
+    // 4. Timeout maps to LsError::Timeout without leaking CSRF token.
+    let (slow_port, slow_handle) = spawn_ipv4_router(Router::new().route(
+        RPC_GET_AVAILABLE_MODELS,
+        post(|| async {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "application/json")],
+                "{}",
+            )
+        }),
+    ))
+    .await;
+    let timeout_client = LsClient::with_timeouts(
+        LsEndpoint::parse(&format!("127.0.0.1:{slow_port}")).unwrap(),
+        CsrfToken::parse(TEST_CSRF_SECRET).unwrap(),
+        Duration::from_secs(1),
+        Duration::from_millis(50),
+    )
+    .unwrap();
+    let timeout_err = timeout_client
+        .refresh_available_models()
+        .await
+        .expect_err("expected timeout");
+    assert_eq!(
+        timeout_err,
+        LsError::Timeout {
+            rpc: "GetAvailableModels",
+        }
+    );
+    assert!(!timeout_err.to_string().contains(TEST_CSRF_SECRET));
+    slow_handle.abort();
+}
+
 /// Read-only probe against the real local LS:
 /// `cargo test -p companion-providers live_ls_subscription_probe -- --ignored --nocapture`.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

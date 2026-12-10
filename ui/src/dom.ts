@@ -232,7 +232,11 @@ export function quitReopenCapitalized(platform: HostPlatform): string {
 export function formatCatalogRefreshCopy(
   platform: HostPlatform,
   waitHint: string,
+  lsCacheWarmed = false,
 ): string {
+  if (platform === "macos" && lsCacheWarmed) {
+    return "Reload Antigravity (\u2318R or View \u2192 Reload) to update the model list.";
+  }
   if (platform === "macos") {
     return `Quit (\u2318Q) & reopen Antigravity, or wait ${waitHint} for the model list to update.`;
   }

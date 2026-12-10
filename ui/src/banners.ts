@@ -106,6 +106,10 @@ export function computeBannerSignature(
   }
 
   if (hybridActive && state.catalogRefreshReminder) {
+    const lsWarmed = platform === "macos" && state.catalogRefreshReminder.lsCacheWarmed;
+    if (lsWarmed) {
+      return JSON.stringify(["catalog_refresh", platform, "ls_warmed"]);
+    }
     const waitHint = formatCatalogRefreshWaitHint(snap.last_catalog_refresh_at_ms, nowMs);
     return JSON.stringify(["catalog_refresh", platform, waitHint]);
   }
@@ -378,11 +382,12 @@ export function buildBannerNode(
     b.setAttribute("role", "status");
     const ic = el("span", "ic");
     ic.append(createIcon("info"));
+    const lsWarmed = platform === "macos" && state.catalogRefreshReminder.lsCacheWarmed;
     const waitHint = formatCatalogRefreshWaitHint(snap.last_catalog_refresh_at_ms, nowMs);
     const txt = el("div", "txt");
     txt.append(
       el("b", null, "Model list updated"),
-      el("span", "sub", formatCatalogRefreshCopy(platform, waitHint)),
+      el("span", "sub", formatCatalogRefreshCopy(platform, waitHint, lsWarmed)),
     );
     const dismissBtn = el("button", "banner-dismiss");
     dismissBtn.type = "button";
