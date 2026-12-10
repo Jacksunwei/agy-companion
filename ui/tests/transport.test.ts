@@ -110,6 +110,8 @@ describe("sidecar transport helpers", () => {
         "test_connection",
         "reopen_with_companion",
         "cancel_reopen_with_companion",
+        "get_openrouter_models",
+        "get_openrouter_key",
       ] as const) {
         const res = await callSidecarApi(
           ctx,
@@ -130,6 +132,8 @@ describe("sidecar transport helpers", () => {
           "/_api/test_connection",
           "/_api/reopen_with_companion",
           "/_api/cancel_reopen_with_companion",
+          "/_api/get_openrouter_models",
+          "/_api/get_openrouter_key",
         ],
       );
       assert.equal(requests[0].headers["X-Sidecar-Token"], "tok-codex");
@@ -142,6 +146,8 @@ describe("sidecar transport helpers", () => {
       assert.equal(requests[5].headers["X-Sidecar-Token"], "tok-codex");
       assert.equal(requests[5].body.conversation_id, "conv-codex-123456");
       assert.equal(requests[6].body.conversation_id, "conv-codex-123456");
+      assert.equal("conversation_id" in requests[7].body, false);
+      assert.equal("conversation_id" in requests[8].body, false);
     } finally {
       globalThis.fetch = origFetch;
     }

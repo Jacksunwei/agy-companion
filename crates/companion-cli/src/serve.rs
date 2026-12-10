@@ -1,7 +1,8 @@
+use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::num::NonZeroU16;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
 use companion_core::{AuthStore, FileAuthStore, SqliteUsageSink, UsageSink, WakeDetector};
@@ -9,7 +10,9 @@ use companion_providers::{
     CodexAuth, CodexAuthManager, CodexAuthOptions, CodexQuotaPublisher, LoopbackProxyClient,
     OpenRouterCatalogPriceObserver, UsageCostObserver,
 };
-use companion_proxy::{ProxyError, ProxyState, ProxyStateOptions};
+use companion_proxy::{
+    OpenRouterMetadataCache, OpenRouterMetadataLoader, ProxyError, ProxyState, ProxyStateOptions,
+};
 
 use crate::daemon::{
     DEFAULT_IDLE_SHUTDOWN_SECS, DetachedDaemonOptions, MAX_PROXY_LOG_BYTES, PROXY_LOG_FILENAME,
@@ -596,13 +599,16 @@ fn build_serve_proxy_state(
     upstream_catalog: Arc<companion_core::UpstreamModelCatalog>,
     quota_tx: tokio::sync::mpsc::Sender<companion_core::CodexRateLimitObservation>,
     openrouter_tx: tokio::sync::mpsc::Sender<openrouter_quota::OpenRouterQuotaEvent>,
+    openrouter_metadata_cache: OpenRouterMetadataCache,
+    openrouter_metadata_loader: OpenRouterMetadataLoader,
     codex_auth: Arc<CodexAuthManager>,
     wake_detector: Arc<WakeDetector>,
     #[cfg(debug_assertions)] health_version_override: Option<String>,
 ) -> Result<ProxyState, CliError> {
-    let openrouter_publisher = Arc::new(openrouter_quota::OpenRouterQuotaPublisher::new(
-        openrouter_tx,
-    ));
+    let openrouter_publisher = Arc::new(
+        openrouter_quota::OpenRouterQuotaPublisher::new(openrouter_tx)
+            .with_metadata_cache(Arc::clone(&openrouter_metadata_cache)),
+    );
     #[allow(unused_mut)]
     let mut state_opts = ProxyStateOptions {
         config_path: Some(config_path),
@@ -616,6 +622,8 @@ fn build_serve_proxy_state(
         openrouter_price_observer: Some(
             openrouter_publisher as Arc<dyn OpenRouterCatalogPriceObserver>,
         ),
+        openrouter_metadata_cache: Some(openrouter_metadata_cache),
+        openrouter_metadata_loader: Some(openrouter_metadata_loader),
         wake_detector: Some(wake_detector),
         ..Default::default()
     };
@@ -829,6 +837,7 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
     }
     let sidecar_shutdown_guard = SidecarShutdownGuard(sidecar_shutdown_tx);
     let upstream_catalog = Arc::new(companion_core::UpstreamModelCatalog::new());
+    let openrouter_metadata_cache: OpenRouterMetadataCache = Arc::new(RwLock::new(HashMap::new()));
     let ls_collector = crate::ls_collector::spawn_ls_collector_from_env_with_catalog(
         Arc::clone(&sqlite_sink),
         Some(Arc::clone(&upstream_catalog)),
@@ -837,12 +846,13 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
     #[allow(unused_mut, unused_variables)]
     let mut sidecar_ui_handle =
         if let Some(sidecar_cfg) = crate::sidecar_ui::SidecarUiConfig::from_env() {
-            match crate::sidecar_ui::bind_and_spawn_sidecar_ui_with_auth_and_ls(
+            match crate::sidecar_ui::bind_and_spawn_sidecar_ui_with_auth_ls_and_openrouter_cache(
                 config_path.clone(),
                 sidecar_cfg,
                 Some(Arc::clone(&auth_store)),
                 Some(Arc::clone(&codex_auth)),
                 ls_collector.clone(),
+                Some(Arc::clone(&openrouter_metadata_cache)),
                 async move {
                     let _ = sidecar_shutdown_rx.wait_for(|&stopped| stopped).await;
                 },
@@ -944,6 +954,13 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
     }
 
     let proxy_role = resolve_proxy_role(&options);
+    openrouter_quota::seed_metadata_cache_if_db_exists(
+        sqlite_sink.usage_dir().to_path_buf(),
+        Arc::clone(&openrouter_metadata_cache),
+    )
+    .await;
+    let openrouter_metadata_loader =
+        openrouter_quota::build_mtime_gated_metadata_loader(sqlite_sink.usage_dir().to_path_buf());
     let bind_config = config.clone();
     let (quota_tx, quota_rx) = tokio::sync::mpsc::channel(codex_quota::QUEUE_CAPACITY);
     let mut pending_quota_tx = Some(quota_tx);
@@ -968,6 +985,8 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
             pending_openrouter_tx
                 .take()
                 .expect("openrouter_tx must be available for replace_stale prebuild"),
+            Arc::clone(&openrouter_metadata_cache),
+            Arc::clone(&openrouter_metadata_loader),
             Arc::clone(&codex_auth),
             Arc::clone(&wake_detector),
             #[cfg(debug_assertions)]
@@ -1187,6 +1206,8 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
             pending_openrouter_tx
                 .take()
                 .expect("openrouter_tx must be available for post-bind ProxyState"),
+            openrouter_metadata_cache,
+            openrouter_metadata_loader,
             codex_auth,
             wake_detector,
             #[cfg(debug_assertions)]

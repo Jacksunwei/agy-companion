@@ -11,7 +11,7 @@ use axum::response::Response;
 use axum::routing::{get, post};
 use companion_core::{AuthStore, CheckTrigger, Config, InstallChannel, SessionUsage, UsageRange};
 use companion_providers::{CodexAuthManager, LsClient};
-use companion_ui::types::{GetOpenRouterKeyArgs, GetOpenRouterModelsArgs};
+use companion_ui::types::{GetOpenRouterKeyArgs, GetOpenRouterModelsArgs, OpenRouterMetadataCache};
 use companion_ui::{
     AntigravitySubscription, CompanionUiServer, GetUsageArgs, OllamaBalanceStatus,
     SaveSettingsArgs, SettingsSnapshot, TestConnectionArgs, TestConnectionProvider,
@@ -1145,6 +1145,30 @@ pub async fn bind_and_spawn_sidecar_ui_with_auth_and_ls<F>(
 where
     F: Future<Output = ()> + Send + 'static,
 {
+    bind_and_spawn_sidecar_ui_with_auth_ls_and_openrouter_cache(
+        config_path,
+        sidecar_cfg,
+        auth_store,
+        codex_auth,
+        ls_collector,
+        None,
+        shutdown,
+    )
+    .await
+}
+
+pub async fn bind_and_spawn_sidecar_ui_with_auth_ls_and_openrouter_cache<F>(
+    config_path: PathBuf,
+    sidecar_cfg: SidecarUiConfig,
+    auth_store: Option<Arc<dyn AuthStore>>,
+    codex_auth: Option<Arc<CodexAuthManager>>,
+    ls_collector: Option<LsCollectorHandle>,
+    openrouter_metadata_cache: Option<OpenRouterMetadataCache>,
+    shutdown: F,
+) -> Result<(SocketAddr, tokio::task::JoinHandle<()>), CliError>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
     let (update_manager, reopen_manager) = {
         let cfg = Config::load_or_default(&config_path).unwrap_or_default();
         match resolve_runtime_data_dir(&cfg) {
@@ -1191,6 +1215,9 @@ where
     }
     if let Some(agy_projects_dir) = companion_core::default_agy_projects_dir() {
         ui_options = ui_options.with_agy_projects_dir(agy_projects_dir);
+    }
+    if let Some(cache) = openrouter_metadata_cache {
+        ui_options = ui_options.with_openrouter_metadata_cache(cache);
     }
     let ui = Arc::new(CompanionUiServer::with_options(config_path, ui_options)?);
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), sidecar_cfg.port);

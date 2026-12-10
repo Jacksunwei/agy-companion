@@ -1,6 +1,6 @@
 ---
 status: canonical
-last_verified: 2026-12-05
+last_verified: 2026-12-09
 ---
 
 # Antigravity Companion — Aux Panel UI Design Spec
@@ -24,10 +24,10 @@ last_verified: 2026-12-05
 | CUJ | User Goal | Flow in Sidecar Web UI |
 | --- | --- | --- |
 | **CUJ 1 — Day-0 First Run** | Install plugin, configure a provider, and start using models with minimal steps | Plugin auto-enables the local proxy launch hook once on first start (respecting symlinked dotfiles and explicit opt-outs). UI opens on **Settings** with a top platform-aware banner (`Quit (⌘Q) and reopen Antigravity` on macOS). On Google AI Studio, **`4 Carbon`**, **`4 Neon`**, and **`4 Hydrogen`** are enabled by default. |
-| **CUJ 2 — Model Selection** | Control which proxy models appear in Antigravity's model picker and know which to pick | Inside each configured provider card (**Google AI Studio**, **OpenAI Codex**, **Ollama Cloud**), multi-select **`Enabled models`** chips toggle individual models ON/OFF with instant persistence and clamped hover/focus tooltips. |
+| **CUJ 2 — Model Selection** | Control which proxy models appear in Antigravity's model picker and know which to pick | Inside each configured provider card (**Google AI Studio**, **OpenAI Codex**, **Ollama Cloud**, **OpenRouter**), multi-select **`Enabled models`** chips toggle individual models ON/OFF with instant persistence and clamped hover/focus tooltips; **OpenRouter** adds an inline **Option A+** search tray with Coding-ready/All scope, `[Vision]`/`[ZDR]`/`[:free]` pills, and custom `<org>/<model>` pinning. |
 | **CUJ 3 — Live Session Monitoring** | Verify cache hits, prompt size, call health, and session cost while coding | Once Hybrid Mode or any provider is active, UI defaults to **Monitor**: live active-model card with latest prompt context/cache bar (`ls_collector` gauges), call health dot strip (`Last N calls · no breaks`), 3 recessed `.tile` cells (`Session cache`, `Input`, `Output`), two-scope SQLite totals (**`Main session`** in the top card foot and **`Overall usage`** / whole tree in **Usage by model**). |
 | **CUJ 4 — Multi-Day Usage & Cost Tracking** | Inspect spend and token trends across days, models, providers, and projects | **Usage & Costs** tab (backed by local SQLite `usage.db`) provides `Today` \| `7 days` \| `30 days` filters, `$` \| `Tokens` toggle, hero total + cache savings, stacked daily bar chart, and **`Model`** \| **`Provider`** \| **`Project`** ranked breakdowns. |
-| **CUJ 5 — Multi-Backend & Quota Visibility** | Configure Google AI Studio, OpenAI Codex, and Ollama Cloud alongside live subscription quotas | **Settings** stacks symmetric `.prov-card` panels inside `.provider-stack`, plus an **Antigravity** subscription quota card when signed in, Codex 5h/weekly quota bars, and Ollama Cloud included allowance & credit balance cards with threshold tones. |
+| **CUJ 5 — Multi-Backend & Quota Visibility** | Configure Google AI Studio, OpenAI Codex, Ollama Cloud, and OpenRouter alongside live subscription quotas & key spend | **Settings** stacks symmetric `.prov-card` panels inside `.provider-stack`, plus an **Antigravity** subscription quota card when signed in, Codex 5h/weekly quota bars, Ollama Cloud included allowance & credit balance cards, and OpenRouter's 6-state responsive Spend & Credit Limit strip + Tier 3 Zero Data Retention switch. |
 | **CUJ 6 — Updates, Opt-Out & Recovery** | Check/apply updates in-panel, toggle proxy auto-start, or override plan detection | Header version pill opens `#version-popover` (**Check for updates**, **`What's New`**) and surfaces one-click **`Update`** when available; collapsed **Advanced** holds **Antigravity plan**, **Auto-check for updates**, and Unix **Local proxy** (`Disable proxy` / `Re-enable proxy`). |
 
 ---
@@ -59,6 +59,8 @@ Every viewport renders the exact same full-width single-column DOM structure —
 |                   Enabled models)                             |
 |                 - Ollama Cloud (key + allowance/balance +     |
 |                   Enabled models)                             |
+|                 - OpenRouter (key + spend/limit strip + ZDR   |
+|                   switch + curated/custom chips + Option A+)  |
 |                 ▸ Advanced (Plan · Updates · Local proxy)     |
 |                                                               |
 +---------------------------------------------------------------+
@@ -104,9 +106,9 @@ See [`usage-accounting.md`](usage-accounting.md) for the authoritative `usage_ev
 - **Idle / error states:**
   - `session_usage === null` (unscoped): **`Waiting for Antigravity to connect`** (`!hybrid_active` & `!ls_telemetry_active`) or **`No calls yet · waiting for your first response`** (or **`Usage log unavailable · partial`** when unreadable — never `$0.00` or `0%`).
   - `totals.requests === 0`: **`No calls yet · waiting for your first response`** (never asks to configure an API key).
-- **Active state (`totals.requests > 0`):** Tracks built-in Antigravity models (`provider = "antigravity"`, `source = "builtin"`), Google AI Studio (`"gemini"`), OpenAI Codex (`"openai-codex"`), and Ollama Cloud (`"ollama"`):
+- **Active state (`totals.requests > 0`):** Tracks built-in Antigravity models (`provider = "antigravity"`, `source = "builtin"`), Google AI Studio (`"gemini"`), OpenAI Codex (`"openai-codex"`), Ollama Cloud (`"ollama"`), and OpenRouter (`"openrouter"`):
   1. **Live Session Card:**
-     - Header: Scope title (`Main` or `Sub-agent` when focused on a child conversation) + latest call time (`HH:MM`) on the left, paired with provider badge (`Antigravity`, `AI Studio`, `OpenAI Codex`, `Ollama Cloud`) + latest active model on the right.
+     - Header: Scope title (`Main` or `Sub-agent` when focused on a child conversation) + latest call time (`HH:MM`) on the left, paired with provider badge (`Antigravity`, `AI Studio`, `OpenAI Codex`, `Ollama Cloud`, `OpenRouter`) + latest active model on the right.
      - **Latest prompt bar (`ls_collector` gauges):** Hero input token count (`148K of 1M · 15%`) + proportional stacked bar (**from cache** green · **new input** amber · **output** blue) + info icon explaining compaction windows when `max_context_tokens` is below the model's full context window.
      - **Call health strip:** `Last N calls` + compact pill strip (green = cache hit, amber = cold prompt / cache break) + summary (`no breaks` or `N breaks`).
      - **3 borderless recessed `.tile` cells (`tabular-nums`):** `Session cache`, `Input`, and `Output` derived strictly from `SessionUsage`.
@@ -122,6 +124,7 @@ Backed by `crates/companion-core/src/usage/query.rs` (`get_usage` over `usage_ev
 1. **Filter row:** Range segmented control (**`Today`** | **`7 days`** | **`30 days`**) + unit toggle (**`$` | `Tokens`**).
 2. **Summary & Daily Chart Card:** Hero total (`≈ $X.XX est. list price` or `XM total tokens`) + date anchor + summary line (`in · out · calls · % cached (≈ $saved)`) + proportional breakdown bar + interactive **stacked daily/hourly bar chart** (`role="group"`, keyboard roving `tabindex` with `ArrowLeft`/`ArrowRight`/`Home`/`End`/`Escape`, sibling dimming, and a viewport-clamped floating popover with caret showing the bucket total, optional `Peak` badge, color-coded `Cache read` / `New input` / `Output` breakdown, and calls / cache % / cache savings footer; background poll rebuilds defer while a bar popover is open).
 3. **Breakdown Card:** Segmented switcher (**`Model`** | **`Provider`** | **`Project`**) with proportional horizontal bars (scaled to top row; unpriced rows render `0%` bars when any priced row exists) and per-row calls, cache %, and average latency.
+4. **OpenRouter Live Pricing Overlay (`ui/src/pricing.ts`):** Formats `"openrouter"` as `OpenRouter` (badge & full name), resolves curated `<org>/<model>` IDs to clean display names, and overlays live `/api/v1/models` rates (`setLiveOpenRouterModelPrices`, converting per-token USD × `1_000_000`) ahead of static curated fallbacks. Dynamic/unpriced routers (`prompt == null || completion == null`) remain unpriced (`—`), `$0/$0` `:free` models resolve to `$0.00`, and missing `input_cache_read` falls back to `prompt` rate (never `$0`). A monotonic `getLiveOpenRouterPriceRevision()` feeds `computeMonitorSignature` and `computeUsageSignature` so both **Monitor** and **Usage & Costs** repaint when the catalog fetch resolves.
 
 ### 4.4 Tab 3 — Settings
 
@@ -129,7 +132,7 @@ Backed by `crates/companion-core/src/usage/query.rs` (`get_usage` over `usage_ev
 - Shown above `.provider-stack` whenever `antigravity_subscription` is populated from the Language Server (`tier_name`, optional redacted/scoped email badge, and model-group `5-hour limit` / `Weekly limit` tiles). When a group's `weekly` bucket is exhausted (`<= 0%`), the `5h` bucket is capped at `0%` (`disabled: true`) while preserving `resets_at_ms`.
 
 #### Section A — `Model providers` (`.provider-stack`)
-All three provider cards share the symmetric compact `.prov-card` anatomy (`.prov-hdr`, right-aligned `.prov-actions`, `Enabled models` hidden until configured, clamped tooltips, inline 2-click `Clear` / `Sign out` confirmation):
+All four provider cards share the symmetric compact `.prov-card` anatomy (`.prov-hdr`, right-aligned `.prov-actions`, `Enabled models` hidden until configured, clamped tooltips, inline 2-click `Clear` / `Sign out` confirmation):
 
 1. **`Google AI Studio` (`auth/gemini.json`):**
    - Write-only `#gemini-api-key` input + **`Get API key ↗`** + **`Save`** / **`Test`** / **`Replace`** / **`Clear`**.
@@ -138,6 +141,15 @@ All three provider cards share the symmetric compact `.prov-card` anatomy (`.pro
    - One-click **`Sign in with ChatGPT ↗`** (loopback PKCE `127.0.0.1:1455` + inline copy/paste callback fallback), **`Test`**, **`Sign out`**, live **5-hour / Weekly** quota tiles (`codex-quota.db`), and **Curated `Enabled models`:** **`6.2 Astra`** (ON), **`6.2 Sol`** (ON), **`6.1 Terra`** (OFF), **`6 Luna`** (OFF).
 3. **`Ollama Cloud` (`auth/ollama.json`):**
    - Write-only API key input + **`Get API key ↗`** + **`Save`** / **`Test`** / **`Replace`** / **`Clear`**, live **Included credits / Purchased balance** quota card (`ollama-quota.db`), and **12 Curated `Enabled models`:** **`DeepSeek V4.1 Flash`** (ON), **`Gemma 4 31B`** (ON), **`GLM-5.3`** (ON), **`Kimi K3.1 Pro`** (ON), plus optional `DeepSeek V4 Pro`, `GLM-5.3 Flash`, `GPT-OSS 120B`, `HY4`, `MiMo V2.6 Pro`, `MiniMax M3.1 Flash`, `Mistral Large 4`, and `Muse Spark`.
+4. **`OpenRouter` (`auth/openrouter.json`, `ui/src/openrouter_settings.ts`, `ui/src/openrouter_limits.ts`):**
+   - **Header & write-only key flow:** Symmetric `.prov-card[data-provider="openrouter"]` with `Not set` / masked hint (`sk-o...abcd`) + optional `Free tier` tag (`is_free_tier`), write-only `#openrouter-api-key` input, **`Get API key ↗`** (`openrouter.ai/keys`), **`Save`** / **`Test`** / **`Replace`** / **`Clear`** (inline 2-click confirm). Lazy-fetches `/_api/get_openrouter_models` (`{ scope: "all" }`) and `/_api/get_openrouter_key` on transition to configured, Save, Test, manual Refresh, or outage Retry (never on every 10s `get_settings` poll).
+   - **6-state responsive `/api/v1/key` Spend & Credit Limit strip (`ui/src/openrouter_limits.ts`):** Omitted when unconfigured. Uses `.quota-grid.cols-3` (`3-col` at `> 400px`; `2+1` wrap at `<= 400px` via `@container companion` so the 3rd tile spans full width without truncation):
+     - *Limited key (`limit_usd != null`):* `Today` · `This Month` · `Key Limit` (`$R.RR left of $L`, `% left`, remaining `.quota-fill` bar with threshold tones, plus `limit_usd <= 0` and null-remaining guards preventing `NaN`). Hover/focus popover explains reset cadence and `include_byok_in_limit`.
+     - *Unlimited key (`limit_usd == null`):* `Today` · `7 Days` · `30 Days` with **zero fill bar**.
+     - *BYOK & stale states:* Surfaces `+$Y.YY BYOK` captions when non-zero; stale errors preserve last-known tiles in `.is-disabled` tone alongside a muted error note (or error note alone when uncached).
+   - **Tier 3 `Zero Data Retention (ZDR)` switch & `(i)` popover:** Placed between the Spend strip and `Enabled models` (`role="switch"`, persisted via `save_settings` `providers.openrouter.zdr_only`). Subtitle displays **`"Enforces ZDR on requests · blocks non-ZDR models"`** when ON and **`"Standard & ZDR endpoints"`** when OFF. Hover/focus `(i)` button reuses the shared `#quota-popover` to explain outbound `provider: { zdr: true, data_collection: "deny" }`, HTTP `404` fail-closed routing, `ZDR` vs `ZDR*` (Safety Retention on Self-Serve vs Enterprise), and BYOK `declared_zdr`. Cold-start `/endpoints/zdr` outages display `.or-zdr-banner` (`"⚠ ZDR endpoint list unavailable — outbound requests still enforce ZDR"` + `Retry`); warm-stale caches show a muted stale note.
+   - **Curated + custom chips & non-destructive ZDR warnings:** Displays the 8 curated frontier models (**`Claude Opus 5.5`**, **`Claude Sonnet 5.5`**, **`GPT-6.2 Astra`**, **`Gemini 4 Neon`**, **`Kimi K3.1 Pro`**, **`DeepSeek V4.1 Flash`** ON; **`GLM-5.4`**, **`Qwen4 Max`** optional) followed by custom pinned chips (`.m-chip.is-custom`) and a manual catalog refresh button (`↻`). When `zdr_only && zdr_fetched`, non-ZDR enabled chips show amber `⚠ No ZDR` (or `⚠ ZDR unverified` for uncached custom slugs; `ZDR*` for safety-retention-only models) without deleting user chips; cold-start outages suppress false chip warnings.
+   - **Option A+ inline search & auto flip-above flex-column tray:** `<input id="or-inline-search" role="combobox">` reveals `.or-tray` as a strict flex-column container (`.or-tray-bar` `flex: none` + `.or-results` `flex: 1 1 auto; min-height: 0; overflow-y: auto` + optional `.or-hint-banner` `flex: none`), guaranteeing `firstRow.top >= trayBar.bottom` in both `.is-below` and `.is-above`. Auto-flips above when `spaceBelow < 240 && spaceAbove > spaceBelow` (with hysteresis) and drives `ArrowDown`/`ArrowUp` scrolling via `list.scrollTop` (never `scrollIntoView()`). Tray header pairs `[Coding-ready N | All M]` with 3 nowrap pills: `[Vision]`, `[ZDR]` (locked `[🔒 ZDR]` when Tier 3 ON; filter-only tip + `Enable ZDR` when OFF; disabled without zeroing rows on cold-start outage), and `[:free]` (auto-disabled and cleared whenever ZDR is active). Rows show `<ctx> · <$/1M>`, `[+ Add]`/`[✓ Added]`, and compact badges (`ZDR`, `ZDR*`, `TEE`, `Vision`/`Text-only`, `Think`, `Free`, and amber `⚠ <reason>` in `All` scope), plus a hidden-match `[Show all]` footer and exact `<org>/<model>` custom-slug add fallback.
 - **0-models pause:** Unchecking all models on any provider shows a non-destructive notice with a one-click **`Restore defaults`** button.
 
 #### Quota Threshold Colors (`ui/src/codex_limits.ts`, `ui/src/style.css`)
@@ -162,6 +174,6 @@ Closed by default; contains:
 
 ## 5. Sidecar Web UI API & Security Invariants (`S1–S8`)
 
-- **Transport (`ui/src/transport.ts` → `crates/companion-cli/src/sidecar_ui/`):** Same-origin `POST /_api/*` with `X-Sidecar-Token` (`401` on mismatch) and `Content-Type: application/json` (`415` otherwise): `get_settings`, `get_usage`, `save_settings`, `test_connection`, `set_launcher_integration`, `reopen_with_companion`, `cancel_reopen_with_companion`, `start_codex_login`, `cancel_codex_login`, `complete_codex_login`, `disconnect_codex`, `get_update_status`, `check_update`, and `start_upgrade`.
+- **Transport (`ui/src/transport.ts` → `crates/companion-cli/src/sidecar_ui/`):** Same-origin `POST /_api/*` with `X-Sidecar-Token` (`401` on mismatch) and `Content-Type: application/json` (`415` otherwise): `get_settings`, `get_usage`, `save_settings`, `test_connection`, `set_launcher_integration`, `reopen_with_companion`, `cancel_reopen_with_companion`, `start_codex_login`, `cancel_codex_login`, `complete_codex_login`, `disconnect_codex`, `get_openrouter_models`, `get_openrouter_key`, `get_update_status`, `check_update`, and `start_upgrade`.
 - **S5 Pure DOM & Strict CSP:** Zero `innerHTML`, `outerHTML`, `document.write`, `eval`, `localStorage`, `window.confirm`, or external CDN tags; bundle (`ui/dist/index.html`) stays `< 512,000` bytes; UI tests live outside `ui/src/` in `ui/tests/`.
 - **S1–S4, S6–S8:** Loopback `127.0.0.1` binding only, redacted `SettingsSnapshot` (zero plaintext secrets), `#[serde(deny_unknown_fields)]` on mutations, `AuthStore` `0600` atomic writes, `fs_safe` symlink/FIFO guards, and zero-compression proxy pass-through.

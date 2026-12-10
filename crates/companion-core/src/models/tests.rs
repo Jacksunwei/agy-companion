@@ -1174,20 +1174,24 @@ fn canonicalize_model_id_unifies_variants_prefixes_ollama_and_sanitizes() {
         ("gemini-4-hydrogen-on", Some("gemini-4-hydrogen-on")),
         // OpenRouter proxy slugs, curated companion effort variants, and canonical <org>/<model> IDs
         (
-            "or--anthropic~sclaude-sonnet-4.6",
-            Some("anthropic/claude-sonnet-4.6"),
+            "or--anthropic~sclaude-sonnet-5.5",
+            Some("anthropic/claude-sonnet-5.5"),
         ),
         (
-            "gemini-api://or--anthropic~sclaude-sonnet-4.6~ehigh",
-            Some("anthropic/claude-sonnet-4.6"),
+            "gemini-api://or--anthropic~sclaude-sonnet-5.5~ehigh",
+            Some("anthropic/claude-sonnet-5.5"),
         ),
         (
-            "companion/or--anthropic~sclaude-sonnet-4.6-high",
-            Some("anthropic/claude-sonnet-4.6"),
+            "companion/or--anthropic~sclaude-sonnet-5.5-high",
+            Some("anthropic/claude-sonnet-5.5"),
         ),
         (
-            "companion/or--openai~sgpt-5.4-xhigh",
-            Some("openai/gpt-5.4"),
+            "companion/or--openai~sgpt-6.2-astra-xhigh",
+            Some("openai/gpt-6.2-astra"),
+        ),
+        (
+            "companion/or--moonshotai~skimi-k3.1-pro-high",
+            Some("moonshotai/kimi-k3.1-pro"),
         ),
         (
             "or--meta-llama~sllama-4-maverick~cfree",
@@ -1485,19 +1489,55 @@ fn parse_openrouter_proxy_slug_rejects_malformed_escapes_and_non_canonical_forms
 
 #[test]
 fn curated_openrouter_catalog_is_valid_unique_and_normalized_respects_64_cap() {
+    assert_eq!(MAX_INJECTED_OPENROUTER_OUTPUT_TOKENS, 128_000);
     assert_eq!(CURATED_OPENROUTER_MODELS.len(), 8);
+    let ids: Vec<&str> = CURATED_OPENROUTER_MODELS.iter().map(|m| m.id).collect();
+    assert_eq!(
+        ids,
+        vec![
+            "anthropic/claude-opus-5.5",
+            "anthropic/claude-sonnet-5.5",
+            "openai/gpt-6.2-astra",
+            "google/gemini-4-neon",
+            "moonshotai/kimi-k3.1-pro",
+            "deepseek/deepseek-v4.1-flash",
+            "z-ai/glm-5.4",
+            "qwen/qwen4-max",
+        ]
+    );
     let mut seen = HashSet::new();
+    let mut total_effort_slots = 0usize;
     for model in CURATED_OPENROUTER_MODELS {
         validate_openrouter_model_id(model.id).expect("curated model ID must be valid");
         assert!(seen.insert(model.id), "duplicate curated id {}", model.id);
         assert!(model.display_name.ends_with(" (OpenRouter)"));
         assert_eq!(openrouter_display_name(model.id), model.display_name);
         assert_eq!(openrouter_family_hint(model.id), model.family_hint);
+        assert!(model.supports_vision);
+        assert!(model.default_reasoning);
+        assert!(model.max_output_tokens <= MAX_INJECTED_OPENROUTER_OUTPUT_TOKENS);
+        assert_eq!(
+            model.compaction_window,
+            compute_compaction_window(model.context_window, model.max_output_tokens)
+        );
         if let Some(def) = model.default_effort {
             assert!(model.effort_variants.contains(&def));
         }
+        total_effort_slots += model.effort_variants.len();
     }
-    assert_eq!(default_enabled_openrouter_models().len(), 8);
+    assert_eq!(total_effort_slots, 22);
+    assert_eq!(
+        default_enabled_openrouter_models(),
+        vec![
+            "anthropic/claude-opus-5.5".to_string(),
+            "anthropic/claude-sonnet-5.5".to_string(),
+            "openai/gpt-6.2-astra".to_string(),
+            "google/gemini-4-neon".to_string(),
+            "moonshotai/kimi-k3.1-pro".to_string(),
+            "deepseek/deepseek-v4.1-flash".to_string(),
+        ]
+    );
+    assert_eq!(default_enabled_openrouter_models().len(), 6);
     assert_eq!(curated_openrouter_model_presets().len(), 8);
 
     assert_eq!(openrouter_family_hint("anthropic/claude-3.5"), "claude");
@@ -1506,11 +1546,16 @@ fn curated_openrouter_catalog_is_valid_unique_and_normalized_respects_64_cap() {
     assert_eq!(openrouter_family_hint("deepseek/deepseek-chat"), "deepseek");
     assert_eq!(openrouter_family_hint("qwen/qwen-2.5"), "qwen");
     assert_eq!(openrouter_family_hint("meta-llama/llama-3.3"), "meta");
+    assert_eq!(openrouter_family_hint("meta/muse-spark-open"), "meta");
     assert_eq!(openrouter_family_hint("mistralai/mistral-large"), "mistral");
     assert_eq!(openrouter_family_hint("nvidia/nemotron"), "nvidia");
     assert_eq!(openrouter_family_hint("z-ai/glm-5"), "zai");
     assert_eq!(openrouter_family_hint("minimax/minimax-m1"), "minimax");
-    assert_eq!(openrouter_family_hint("x-ai/grok-4"), "openrouter");
+    assert_eq!(openrouter_family_hint("moonshotai/kimi-k2"), "kimi");
+    assert_eq!(openrouter_family_hint("tencent/hunyuan-4"), "hunyuan");
+    assert_eq!(openrouter_family_hint("xiaomi/mimo-v2.6-pro"), "xiaomi");
+    assert_eq!(openrouter_family_hint("x-ai/grok-4"), "xai");
+    assert_eq!(openrouter_family_hint("unknown-lab/model-1"), "openrouter");
     assert_eq!(
         openrouter_display_name("x-ai/grok-4"),
         "x-ai/grok-4 (OpenRouter)"

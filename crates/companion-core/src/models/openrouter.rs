@@ -15,6 +15,9 @@ pub const OPENROUTER_PROXY_SLUG_PREFIX: &str = "or--";
 pub const OPENROUTER_BACKEND_LABEL: &str = "OpenRouter";
 pub const FALLBACK_OPENROUTER_CONTEXT_WINDOW: u64 = 128_000;
 pub const FALLBACK_OPENROUTER_MAX_OUTPUT_TOKENS: u64 = 16_384;
+/// Cap for injected OpenRouter `maxOutputTokens` in CloudCode `FetchAvailableModelsResponse`
+/// so models advertising ~944k output tokens do not collapse Antigravity's compaction window.
+pub const MAX_INJECTED_OPENROUTER_OUTPUT_TOKENS: u64 = 128_000;
 
 /// Reasoning effort level supported by OpenRouter's unified `reasoning.effort` parameter.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -106,13 +109,13 @@ const EFFORT_MED_HIGH: &[OpenRouterReasoningEffort] = &[
 /// Capability-ordered curated starter catalog for OpenRouter.
 pub const CURATED_OPENROUTER_MODELS: &[CuratedOpenRouterModel] = &[
     CuratedOpenRouterModel {
-        id: "anthropic/claude-opus-4.6",
-        display_name: "Claude Opus 4.6 (OpenRouter)",
-        short_label: "Claude Opus 4.6",
+        id: "anthropic/claude-opus-5.5",
+        display_name: "Claude Opus 5.5 (OpenRouter)",
+        short_label: "Claude Opus 5.5",
         family_hint: "claude",
-        context_window: 200_000,
-        max_output_tokens: 32_768,
-        compaction_window: compute_compaction_window(200_000, 32_768),
+        context_window: 1_000_000,
+        max_output_tokens: 128_000,
+        compaction_window: compute_compaction_window(1_000_000, 128_000),
         supports_vision: true,
         default_reasoning: true,
         effort_variants: EFFORT_LOW_MED_HIGH_XHIGH,
@@ -120,13 +123,13 @@ pub const CURATED_OPENROUTER_MODELS: &[CuratedOpenRouterModel] = &[
         default_enabled: true,
     },
     CuratedOpenRouterModel {
-        id: "anthropic/claude-sonnet-4.6",
-        display_name: "Claude Sonnet 4.6 (OpenRouter)",
-        short_label: "Claude Sonnet 4.6",
+        id: "anthropic/claude-sonnet-5.5",
+        display_name: "Claude Sonnet 5.5 (OpenRouter)",
+        short_label: "Claude Sonnet 5.5",
         family_hint: "claude",
-        context_window: 200_000,
-        max_output_tokens: 32_768,
-        compaction_window: compute_compaction_window(200_000, 32_768),
+        context_window: 1_000_000,
+        max_output_tokens: 128_000,
+        compaction_window: compute_compaction_window(1_000_000, 128_000),
         supports_vision: true,
         default_reasoning: true,
         effort_variants: EFFORT_LOW_MED_HIGH,
@@ -134,13 +137,13 @@ pub const CURATED_OPENROUTER_MODELS: &[CuratedOpenRouterModel] = &[
         default_enabled: true,
     },
     CuratedOpenRouterModel {
-        id: "openai/gpt-5.4",
-        display_name: "GPT-5.4 (OpenRouter)",
-        short_label: "GPT-5.4",
+        id: "openai/gpt-6.2-astra",
+        display_name: "GPT-6.2 Astra (OpenRouter)",
+        short_label: "GPT-6.2 Astra",
         family_hint: "openai",
-        context_window: 272_000,
-        max_output_tokens: 65_536,
-        compaction_window: compute_compaction_window(272_000, 65_536),
+        context_window: 1_050_000,
+        max_output_tokens: 128_000,
+        compaction_window: compute_compaction_window(1_050_000, 128_000),
         supports_vision: true,
         default_reasoning: true,
         effort_variants: EFFORT_LOW_MED_HIGH_XHIGH,
@@ -148,9 +151,9 @@ pub const CURATED_OPENROUTER_MODELS: &[CuratedOpenRouterModel] = &[
         default_enabled: true,
     },
     CuratedOpenRouterModel {
-        id: "google/gemini-3.1-pro-preview",
-        display_name: "Gemini 3.1 Pro (OpenRouter)",
-        short_label: "Gemini 3.1 Pro",
+        id: "google/gemini-4-neon",
+        display_name: "Gemini 4 Neon (OpenRouter)",
+        short_label: "Gemini 4 Neon",
         family_hint: "gemini",
         context_window: 1_048_576,
         max_output_tokens: 65_536,
@@ -162,60 +165,60 @@ pub const CURATED_OPENROUTER_MODELS: &[CuratedOpenRouterModel] = &[
         default_enabled: true,
     },
     CuratedOpenRouterModel {
-        id: "deepseek/deepseek-r1",
-        display_name: "DeepSeek R1 (OpenRouter)",
-        short_label: "DeepSeek R1",
-        family_hint: "deepseek",
-        context_window: 163_840,
-        max_output_tokens: 32_768,
-        compaction_window: compute_compaction_window(163_840, 32_768),
-        supports_vision: false,
+        id: "moonshotai/kimi-k3.1-pro",
+        display_name: "Kimi K3.1 Pro (OpenRouter)",
+        short_label: "Kimi K3.1 Pro",
+        family_hint: "kimi",
+        context_window: 1_048_576,
+        max_output_tokens: 65_536,
+        compaction_window: compute_compaction_window(1_048_576, 65_536),
+        supports_vision: true,
         default_reasoning: true,
         effort_variants: EFFORT_MED_HIGH,
         default_effort: Some(OpenRouterReasoningEffort::High),
         default_enabled: true,
     },
     CuratedOpenRouterModel {
-        id: "deepseek/deepseek-v3.2",
-        display_name: "DeepSeek V3.2 (OpenRouter)",
-        short_label: "DeepSeek V3.2",
+        id: "deepseek/deepseek-v4.1-flash",
+        display_name: "DeepSeek V4.1 Flash (OpenRouter)",
+        short_label: "DeepSeek V4.1 Flash",
         family_hint: "deepseek",
-        context_window: 163_840,
-        max_output_tokens: 32_768,
-        compaction_window: compute_compaction_window(163_840, 32_768),
-        supports_vision: false,
-        default_reasoning: false,
-        effort_variants: &[],
-        default_effort: None,
-        default_enabled: true,
-    },
-    CuratedOpenRouterModel {
-        id: "qwen/qwen3-coder",
-        display_name: "Qwen3 Coder (OpenRouter)",
-        short_label: "Qwen3 Coder",
-        family_hint: "qwen",
-        context_window: 262_144,
-        max_output_tokens: 32_768,
-        compaction_window: compute_compaction_window(262_144, 32_768),
-        supports_vision: false,
-        default_reasoning: false,
-        effort_variants: &[],
-        default_effort: None,
-        default_enabled: true,
-    },
-    CuratedOpenRouterModel {
-        id: "meta-llama/llama-4-maverick",
-        display_name: "Llama 4 Maverick (OpenRouter)",
-        short_label: "Llama 4 Maverick",
-        family_hint: "meta",
         context_window: 1_048_576,
-        max_output_tokens: 32_768,
-        compaction_window: compute_compaction_window(1_048_576, 32_768),
+        max_output_tokens: 65_536,
+        compaction_window: compute_compaction_window(1_048_576, 65_536),
         supports_vision: true,
-        default_reasoning: false,
-        effort_variants: &[],
-        default_effort: None,
+        default_reasoning: true,
+        effort_variants: EFFORT_MED_HIGH,
+        default_effort: Some(OpenRouterReasoningEffort::High),
         default_enabled: true,
+    },
+    CuratedOpenRouterModel {
+        id: "z-ai/glm-5.4",
+        display_name: "GLM-5.4 (OpenRouter)",
+        short_label: "GLM-5.4",
+        family_hint: "zai",
+        context_window: 1_048_576,
+        max_output_tokens: 65_536,
+        compaction_window: compute_compaction_window(1_048_576, 65_536),
+        supports_vision: true,
+        default_reasoning: true,
+        effort_variants: EFFORT_MED_HIGH,
+        default_effort: Some(OpenRouterReasoningEffort::High),
+        default_enabled: false,
+    },
+    CuratedOpenRouterModel {
+        id: "qwen/qwen4-max",
+        display_name: "Qwen4 Max (OpenRouter)",
+        short_label: "Qwen4 Max",
+        family_hint: "qwen",
+        context_window: 1_000_000,
+        max_output_tokens: 128_000,
+        compaction_window: compute_compaction_window(1_000_000, 128_000),
+        supports_vision: true,
+        default_reasoning: true,
+        effort_variants: EFFORT_MED_HIGH,
+        default_effort: Some(OpenRouterReasoningEffort::High),
+        default_enabled: false,
     },
 ];
 
@@ -270,7 +273,7 @@ pub fn openrouter_family_hint(canonical_id: &str) -> &'static str {
         "deepseek"
     } else if provider.eq_ignore_ascii_case("qwen") {
         "qwen"
-    } else if provider.eq_ignore_ascii_case("meta-llama") {
+    } else if provider.eq_ignore_ascii_case("meta-llama") || provider.eq_ignore_ascii_case("meta") {
         "meta"
     } else if provider.eq_ignore_ascii_case("mistralai") {
         "mistral"
@@ -280,6 +283,14 @@ pub fn openrouter_family_hint(canonical_id: &str) -> &'static str {
         "zai"
     } else if provider.eq_ignore_ascii_case("minimax") {
         "minimax"
+    } else if provider.eq_ignore_ascii_case("moonshotai") {
+        "kimi"
+    } else if provider.eq_ignore_ascii_case("tencent") {
+        "hunyuan"
+    } else if provider.eq_ignore_ascii_case("xiaomi") {
+        "xiaomi"
+    } else if provider.eq_ignore_ascii_case("x-ai") {
+        "xai"
     } else {
         "openrouter"
     }

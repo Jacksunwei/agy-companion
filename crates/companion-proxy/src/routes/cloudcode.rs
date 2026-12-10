@@ -11,7 +11,7 @@ use http::{HeaderMap, Method, StatusCode, header};
 use crate::ProxyState;
 use crate::cloudcode::{
     CloudCodeError, is_cloudcode_path, is_uncompressed_content_encoding,
-    merge_available_models_with_openrouter, validate_cloudcode_path,
+    merge_available_models_with_openrouter_and_metadata, validate_cloudcode_path,
 };
 
 use super::middleware::{
@@ -190,7 +190,8 @@ pub(super) async fn fetch_available_models_handler(
         empty_models
     };
 
-    let (final_body, was_merged) = match merge_available_models_with_openrouter(
+    let openrouter_metadata = state.snapshot_openrouter_metadata(openrouter_models).await;
+    let (final_body, was_merged) = match merge_available_models_with_openrouter_and_metadata(
         &upstream.body,
         gemini_models,
         &active.default_model,
@@ -199,6 +200,7 @@ pub(super) async fn fetch_available_models_handler(
         ollama_models,
         &active.ollama_default_model,
         openrouter_models,
+        &openrouter_metadata,
     ) {
         Ok(merged) => (Bytes::from(merged), true),
         Err(err) => {

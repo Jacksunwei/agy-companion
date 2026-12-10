@@ -10,7 +10,7 @@ use url::{Origin, Url};
 use super::dialect::ChatCompletionDialect;
 use super::request::translate_gemini_to_chat_completions_request;
 use super::response::{
-    extract_safe_chat_error_fields, sanitize_chat_completion_error_json,
+    extract_safe_chat_error_fields, sanitize_chat_completion_error_json_with_hint,
     translate_chat_completion_unary_response,
 };
 use super::sse::{ChatCompletionSseByteStream, ChatCompletionSseTranslator};
@@ -274,10 +274,11 @@ impl<D: ChatCompletionDialect + 'static> ProviderAdapter for ChatCompletionAdapt
                         .and_then(|v| v.to_str().ok()),
                 );
                 let err_body = read_bounded_body(response, MAX_ERROR_BODY_BYTES).await;
-                let (mapped_status, mut err_json) = sanitize_chat_completion_error_json(
+                let (mapped_status, mut err_json) = sanitize_chat_completion_error_json_with_hint(
                     provider_display,
                     status.as_u16(),
                     &err_body,
+                    self.dialect.not_found_error_hint(),
                 );
                 let forwarded_retry_after = if mapped_status == 429 || mapped_status == 503 {
                     let delay_ms = parse_retry_after_ms(retry_after.as_deref(), current_epoch_ms());

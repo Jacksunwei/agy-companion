@@ -106,6 +106,7 @@ impl OpenRouterAuthSource {
 pub struct OpenRouterDialect {
     auth: OpenRouterAuthSource,
     usage_cost_observer: Option<Arc<dyn UsageCostObserver>>,
+    zdr_only: bool,
 }
 
 impl ChatCompletionDialect for OpenRouterDialect {
@@ -178,10 +179,22 @@ impl ChatCompletionDialect for OpenRouterDialect {
     fn customize_request_body(&self, body: &mut Map<String, Value>, _resolved: &ResolvedChatModel) {
         // Request exact per-call USD cost (`usage.cost` & `usage.cost_details.upstream_inference_cost`).
         body.insert("usage".to_string(), json!({ "include": true }));
+        if self.zdr_only {
+            body.insert(
+                "provider".to_string(),
+                json!({ "zdr": true, "data_collection": "deny" }),
+            );
+        }
     }
 
     fn usage_cost_observer(&self) -> Option<Arc<dyn UsageCostObserver>> {
         self.usage_cost_observer.clone()
+    }
+
+    fn not_found_error_hint(&self) -> Option<&'static str> {
+        self.zdr_only.then_some(
+            "Zero Data Retention is enabled — this model may have no eligible ZDR endpoint for your account",
+        )
     }
 }
 
@@ -200,6 +213,7 @@ impl fmt::Debug for OpenRouterProvider {
         f.debug_struct("OpenRouterProvider")
             .field("base_url", &self.adapter.normalized_base_url())
             .field("timeout_secs", &self.adapter.timeout().as_secs())
+            .field("zdr_only", &self.zdr_only())
             .field("api_key", &self.adapter.dialect().auth.api_key_hint())
             .finish_non_exhaustive()
     }
@@ -224,6 +238,7 @@ impl OpenRouterProvider {
             auth,
             Duration::from_secs(config.timeout_secs),
             wake_detector,
+            config.zdr_only,
         )
     }
 
@@ -238,6 +253,7 @@ impl OpenRouterProvider {
             auth,
             timeout,
             Arc::new(WakeDetector::new()),
+            config.zdr_only,
         )
     }
 
@@ -262,6 +278,7 @@ impl OpenRouterProvider {
             OpenRouterAuthSource::Store(auth_store),
             timeout,
             Arc::new(WakeDetector::new()),
+            config.zdr_only,
         )
     }
 
@@ -284,6 +301,7 @@ impl OpenRouterProvider {
             auth,
             timeout,
             Arc::new(WakeDetector::new()),
+            false,
         )
     }
 
@@ -292,16 +310,25 @@ impl OpenRouterProvider {
         auth: OpenRouterAuthSource,
         timeout: Duration,
         wake_detector: Arc<WakeDetector>,
+        zdr_only: bool,
     ) -> Result<Self, ProviderError> {
         let dialect = OpenRouterDialect {
             auth: auth.clone(),
             usage_cost_observer: None,
+            zdr_only,
         };
         let adapter = ChatCompletionAdapter::new(raw_base_url, dialect, timeout, wake_detector)?;
         let models_url = adapter.endpoint_url("/models")?;
+        let zdr_url = adapter.endpoint_url("/endpoints/zdr")?;
         let key_url = adapter.endpoint_url("/key")?;
-        let catalog_cache =
-            OpenRouterCatalogCache::new(adapter.client().clone(), models_url, auth, timeout, None);
+        let catalog_cache = OpenRouterCatalogCache::new(
+            adapter.client().clone(),
+            models_url,
+            zdr_url,
+            auth,
+            timeout,
+            None,
+        );
 
         Ok(Self {
             adapter,
@@ -344,6 +371,18 @@ impl OpenRouterProvider {
     ) -> Self {
         self.catalog_cache = self.catalog_cache.with_price_observer(observer);
         self
+    }
+
+    /// Enables or disables Tier 3 Zero Data Retention request-time enforcement
+    /// (`provider: { zdr: true, data_collection: "deny" }`).
+    pub fn with_zdr_only(mut self, zdr_only: bool) -> Self {
+        self.adapter.dialect_mut().zdr_only = zdr_only;
+        self
+    }
+
+    /// Returns whether Tier 3 Zero Data Retention request-time enforcement is active.
+    pub fn zdr_only(&self) -> bool {
+        self.adapter.dialect().zdr_only
     }
 
     pub fn with_credentials(

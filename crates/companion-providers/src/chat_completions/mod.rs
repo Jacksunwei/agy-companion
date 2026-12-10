@@ -21,7 +21,7 @@ pub use reasoning::{
 };
 pub use request::translate_gemini_to_chat_completions_request;
 pub use response::{
-    sanitize_chat_completion_error_json, synthesize_chat_response_id,
-    translate_chat_completion_unary_response,
+    sanitize_chat_completion_error_json, sanitize_chat_completion_error_json_with_hint,
+    synthesize_chat_response_id, translate_chat_completion_unary_response,
 };
 pub use sse::ChatCompletionSseTranslator;

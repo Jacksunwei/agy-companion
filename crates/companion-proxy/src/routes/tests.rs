@@ -6585,7 +6585,7 @@ async fn openrouter_route_streaming_canonical_usage_cost_observer_and_gating() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|m| m["name"] == "models/or--anthropic~sclaude-sonnet-4.6"),
+            .any(|m| m["name"] == "models/or--anthropic~sclaude-sonnet-5.5"),
         "authenticated /v1beta/models must include enabled OpenRouter proxy slugs"
     );
 
@@ -6606,9 +6606,128 @@ async fn openrouter_route_streaming_canonical_usage_cost_observer_and_gating() {
         cc_json["models"]
             .as_object()
             .unwrap()
-            .contains_key("companion/or--anthropic~sclaude-sonnet-4.6-high")
+            .contains_key("companion/or--anthropic~sclaude-sonnet-5.5-high")
     );
 
     or_handle.abort();
+    cc_handle.abort();
+}
+
+#[tokio::test]
+async fn fetch_available_models_hydrates_dynamic_openrouter_via_cache_and_cross_process_loader() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use companion_core::{
+        AuthStore, Config, MemoryAuthStore, OpenRouterCredentials, OpenRouterModelPriceRecord,
+        SecretString,
+    };
+
+    let cc_app = axum::Router::new().route(
+        "/v1internal:fetchAvailableModels",
+        axum::routing::post(|| async {
+            (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "application/json")],
+                r#"{"models":{"builtin-model":{"model":"MODEL_PLACEHOLDER_M410","displayName":"Builtin"}},"agentModelSorts":[{"displayName":"Recommended","groups":[{"displayName":"Models","modelIds":["builtin-model"]}]}]}"#,
+            )
+        }),
+    );
+    let cc_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cc_addr = cc_listener.local_addr().unwrap();
+    let cc_handle = tokio::spawn(async move {
+        axum::serve(cc_listener, cc_app).await.unwrap();
+    });
+
+    let auth_store = Arc::new(MemoryAuthStore::new());
+    auth_store
+        .save_openrouter(&OpenRouterCredentials::new(SecretString::new(
+            "sk-or-v1-loader-test",
+        )))
+        .unwrap();
+
+    let mut cfg = Config::default();
+    cfg.providers.gemini.enabled_models = Vec::new();
+    cfg.providers.openrouter.enabled_models = vec!["meta-llama/llama-4-vision".to_string()];
+    cfg.cloudcode.upstream = companion_core::CloudCodeUpstream::Fixed(format!("http://{cc_addr}"));
+
+    let loader_calls = Arc::new(AtomicUsize::new(0));
+    let loader_calls_c = Arc::clone(&loader_calls);
+    let loader: crate::OpenRouterMetadataLoader = Arc::new(move || {
+        loader_calls_c.fetch_add(1, Ordering::SeqCst);
+        Some(vec![OpenRouterModelPriceRecord {
+            model_id: "meta-llama/llama-4-vision".to_string(),
+            display_name: "Meta: Llama 4 Vision".to_string(),
+            context_length: Some(262_144),
+            max_output_tokens: Some(65_536),
+            prompt_usd_per_token: Some(0.000001),
+            completion_usd_per_token: Some(0.000002),
+            cache_read_usd_per_token: None,
+            cache_write_usd_per_token: None,
+            request_usd: None,
+            image_usd: None,
+            supports_reasoning: true,
+            supports_vision: true,
+            supports_tools: true,
+            updated_at_ms: 1_747_300_000_000,
+        }])
+    });
+
+    let state = ProxyState::from_config_with_options(
+        cfg,
+        Arc::new(NoopUsageSink),
+        ProxyStateOptions {
+            auth_store: Some(auth_store),
+            env_fallback: false,
+            openrouter_metadata_loader: Some(loader),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let app = build_router(state.clone());
+
+    // First call triggers cross-process loader and hydrates dynamic model capabilities.
+    let resp1 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1internal:fetchAvailableModels")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp1.status(), StatusCode::OK);
+    let json1: serde_json::Value =
+        serde_json::from_slice(&resp1.into_body().collect().await.unwrap().to_bytes()).unwrap();
+    let hydrated = &json1["models"]["companion/or--meta-llama~sllama-4-vision"];
+    assert_eq!(hydrated["supportsImages"], true);
+    assert_eq!(hydrated["supportsThinking"], true);
+    assert_eq!(hydrated["maxTokens"], 262_144);
+    assert_eq!(hydrated["maxOutputTokens"], 65_536);
+    assert_eq!(hydrated["supportedMimeTypes"]["image/png"], true);
+    assert_eq!(loader_calls.load(Ordering::SeqCst), 1);
+
+    // Second call hits in-memory metadata cache without re-invoking loader.
+    let resp2 = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1internal:fetchAvailableModels")
+                .body(Body::from("{}"))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp2.status(), StatusCode::OK);
+    assert_eq!(loader_calls.load(Ordering::SeqCst), 1);
+    assert!(
+        state
+            .openrouter_metadata_cache()
+            .read()
+            .unwrap()
+            .contains_key("meta-llama/llama-4-vision")
+    );
+
     cc_handle.abort();
 }

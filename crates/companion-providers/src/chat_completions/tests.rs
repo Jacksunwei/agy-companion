@@ -45,6 +45,7 @@ struct TestDialect {
     inject_usage_include: bool,
     effort_override: Option<OpenRouterReasoningEffort>,
     observer: Option<Arc<dyn UsageCostObserver>>,
+    not_found_hint: Option<&'static str>,
 }
 
 impl Default for TestDialect {
@@ -61,6 +62,7 @@ impl Default for TestDialect {
             inject_usage_include: true,
             effort_override: None,
             observer: None,
+            not_found_hint: None,
         }
     }
 }
@@ -120,6 +122,10 @@ impl ChatCompletionDialect for TestDialect {
 
     fn usage_cost_observer(&self) -> Option<Arc<dyn UsageCostObserver>> {
         self.observer.clone()
+    }
+
+    fn not_found_error_hint(&self) -> Option<&'static str> {
+        self.not_found_hint
     }
 }
 
@@ -291,7 +297,8 @@ fn request_handles_images_rejects_file_data_and_supports_reasoning_formats() {
     .unwrap();
     assert_eq!(out_override["reasoning"]["effort"], "xhigh");
 
-    // Disabled thinking (`thinkingBudget: 0`) emits `effort: "none"`.
+    // Disabled thinking (`thinkingBudget: 0` or `thinkingLevel: "NONE"`) omits `reasoning`
+    // because mandatory-reasoning OpenRouter endpoints reject `effort: "none"` with HTTP 400.
     let disabled_req = serde_json::to_vec(&json!({
         "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }],
         "generationConfig": { "thinkingConfig": { "thinkingBudget": 0 } }
@@ -299,12 +306,26 @@ fn request_handles_images_rejects_file_data_and_supports_reasoning_formats() {
     .unwrap();
     let out_disabled = translate_gemini_to_chat_completions_request(
         &dialect,
-        &resolved("anthropic/claude-sonnet-4.6", None),
+        &resolved("meta/muse-ember-1.1:free", None),
         &disabled_req,
         false,
     )
     .unwrap();
-    assert_eq!(out_disabled["reasoning"]["effort"], "none");
+    assert!(out_disabled.get("reasoning").is_none());
+
+    let disabled_level_req = serde_json::to_vec(&json!({
+        "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }],
+        "generationConfig": { "thinkingConfig": { "thinkingLevel": "NONE" } }
+    }))
+    .unwrap();
+    let out_disabled_level = translate_gemini_to_chat_completions_request(
+        &dialect,
+        &resolved("meta/muse-ember-1.1:free", None),
+        &disabled_level_req,
+        false,
+    )
+    .unwrap();
+    assert!(out_disabled_level.get("reasoning").is_none());
 
     // Dynamic thinking (`thinkingBudget: -1`) MUST NOT disable reasoning.
     let dynamic_req = serde_json::to_vec(&json!({
@@ -618,6 +639,69 @@ fn error_sanitization_handles_integer_and_string_codes_and_strips_message_metada
             .unwrap()
             .contains("context limit")
     );
+}
+
+#[test]
+fn error_sanitization_with_hint_augments_404_and_model_not_found_only() {
+    let hint = "Zero Data Retention is enabled — this model may have no eligible ZDR endpoint for your account";
+
+    // HTTP 404 receives hint.
+    let (status_404, json_404) = sanitize_chat_completion_error_json_with_hint(
+        "OpenRouter",
+        404,
+        br#"{"error":{"code":404,"message":"No endpoints found matching your data policy"}}"#,
+        Some(hint),
+    );
+    assert_eq!(status_404, 404);
+    assert_eq!(
+        json_404["error"]["message"],
+        format!("OpenRouter endpoint or model not found ({hint})")
+    );
+    assert!(!json_404.to_string().contains("No endpoints found"));
+
+    // String `model_not_found` code also maps to 404 and receives hint.
+    let (status_mnf, json_mnf) = sanitize_chat_completion_error_json_with_hint(
+        "OpenRouter",
+        400,
+        br#"{"error":{"code":"model_not_found","message":"raw secret"}}"#,
+        Some(hint),
+    );
+    assert_eq!(status_mnf, 404);
+    assert_eq!(
+        json_mnf["error"]["message"],
+        format!("Requested OpenRouter model is not available ({hint})")
+    );
+
+    // Non-404 status ignores hint.
+    let (status_402, json_402) = sanitize_chat_completion_error_json_with_hint(
+        "OpenRouter",
+        402,
+        br#"{"error":{"code":402}}"#,
+        Some(hint),
+    );
+    assert_eq!(status_402, 402);
+    assert_eq!(
+        json_402["error"]["message"],
+        "OpenRouter account has insufficient credits"
+    );
+
+    // Unary HTTP 200 embedded 404 passes dialect.not_found_error_hint() through.
+    let dialect = TestDialect {
+        not_found_hint: Some(hint),
+        ..TestDialect::default()
+    };
+    let (u_status, u_json) = translate_chat_completion_unary_response(
+        &dialect,
+        &resolved("qwen/qwen4-max", None),
+        br#"{"error":{"code":404,"message":"raw upstream policy detail"}}"#,
+    )
+    .unwrap();
+    assert_eq!(u_status, 404);
+    assert_eq!(
+        u_json["error"]["message"],
+        format!("TestChat endpoint or model not found ({hint})")
+    );
+    assert!(!u_json.to_string().contains("raw upstream policy detail"));
 }
 
 #[test]

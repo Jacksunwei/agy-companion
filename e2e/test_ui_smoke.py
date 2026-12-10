@@ -297,7 +297,7 @@ class TestUiSmoke(E2ETestCase):
                     };
                   });
                   const refreshBtns = [...document.querySelectorAll('button')].filter(
-                    (b) => !b.hidden && /refresh/i.test((b.textContent || '') + ' ' + (b.getAttribute('aria-label') || ''))
+                    (b) => !b.hidden && !b.closest('[hidden]') && /refresh/i.test((b.textContent || '') + ' ' + (b.getAttribute('aria-label') || ''))
                   ).length;
                   return {
                     appTag: app ? app.tagName : null,
@@ -574,7 +574,7 @@ class TestUiSmoke(E2ETestCase):
                             .filter((b) => !b.hidden)
                             .map((b) => (b.textContent || '').trim());
                           const refreshBtns = [...document.querySelectorAll('button')].filter(
-                            (b) => !b.hidden && /refresh/i.test((b.textContent || '') + ' ' + (b.getAttribute('aria-label') || ''))
+                            (b) => !b.hidden && !b.closest('[hidden]') && /refresh/i.test((b.textContent || '') + ' ' + (b.getAttribute('aria-label') || ''))
                           ).length;
                           return {
                             docOverflow: docEl.scrollWidth - docEl.clientWidth,
@@ -1945,5 +1945,554 @@ class TestUiSmoke(E2ETestCase):
             self.assertEqual(shrunk["tipChildCount"], 0)
             self.assertLessEqual(shrunk["docOverflow"], 1, f"post-shrink docOverflow: {shrunk}")
             self.assertLessEqual(shrunk["scrollOverflow"], 1, f"post-shrink scrollOverflow: {shrunk}")
+
+            session.assert_no_console_errors()
+
+    def test_ui_smoke_openrouter_settings_card_spend_zdr_and_option_a_plus_tray(self) -> None:
+        """OpenRouter Settings card across 360/460/640px Dark & Light: 3-col vs 2+1 spend strip, exact ZDR OFF/ON copy + (i) popover, Option A+ below/flip-above non-overlap invariant, scope toggle, ZDR lock/:free disable, keyboard nav, zero console errors."""
+        chrome_bin = require_chrome_or_skip(self)
+        env = self.make_env()
+        html = self._load_dist_html()
+
+        openrouter_key_status = {
+            "label": "sk-or-v1-smoke",
+            "limit_usd": 50.0,
+            "limit_remaining_usd": 31.4,
+            "limit_reset": "monthly",
+            "include_byok_in_limit": False,
+            "usage_usd": 18.6,
+            "usage_daily_usd": 1.42,
+            "usage_weekly_usd": 6.1,
+            "usage_monthly_usd": 18.6,
+            "byok_usage_usd": 0.85,
+            "byok_usage_daily_usd": 0.2,
+            "byok_usage_weekly_usd": 0.5,
+            "byok_usage_monthly_usd": 0.85,
+            "is_free_tier": False,
+            "rate_limit_requests": 200,
+            "rate_limit_interval": "10s",
+            "free_model_daily_requests": 1000,
+            "fetched_at_ms": 1_747_300_000_000,
+            "next_allowed_poll_at_ms": 1_747_300_060_000,
+        }
+        openrouter_models_payload = {
+            "models": [
+                {
+                    "id": "anthropic/claude-opus-5.5",
+                    "name": "Anthropic: Claude Opus 5.5",
+                    "context_length": 1_000_000,
+                    "max_output_tokens": 128_000,
+                    "pricing": {"prompt": 0.000005, "completion": 0.000025, "input_cache_read": 0.0000005},
+                    "supports_reasoning": True,
+                    "supports_vision": True,
+                    "supports_tools": True,
+                    "supports_structured_outputs": True,
+                    "coding_ready": True,
+                    "zdr_supported": True,
+                    "zdr_strict": True,
+                },
+                {
+                    "id": "anthropic/claude-sonnet-5.5",
+                    "name": "Anthropic: Claude Sonnet 5.5",
+                    "context_length": 1_000_000,
+                    "max_output_tokens": 128_000,
+                    "pricing": {"prompt": 0.000003, "completion": 0.000015, "input_cache_read": 0.0000003},
+                    "supports_reasoning": True,
+                    "supports_vision": True,
+                    "supports_tools": True,
+                    "supports_structured_outputs": True,
+                    "coding_ready": True,
+                    "zdr_supported": True,
+                    "zdr_strict": False,
+                },
+                {
+                    "id": "openai/gpt-6.2-astra",
+                    "name": "OpenAI: GPT-6.2 Astra",
+                    "context_length": 1_050_000,
+                    "max_output_tokens": 128_000,
+                    "pricing": {"prompt": 0.000002, "completion": 0.00001},
+                    "supports_reasoning": True,
+                    "supports_vision": True,
+                    "supports_tools": True,
+                    "supports_structured_outputs": True,
+                    "coding_ready": True,
+                    "zdr_supported": True,
+                    "zdr_strict": True,
+                },
+                {
+                    "id": "google/gemini-4-neon",
+                    "name": "Google: Gemini 4 Neon",
+                    "context_length": 1_048_576,
+                    "max_output_tokens": 65_536,
+                    "pricing": {"prompt": 0.000001, "completion": 0.000004},
+                    "supports_reasoning": True,
+                    "supports_vision": True,
+                    "supports_tools": True,
+                    "supports_structured_outputs": True,
+                    "coding_ready": True,
+                    "zdr_supported": True,
+                    "zdr_strict": True,
+                },
+                {
+                    "id": "moonshotai/kimi-k3.1-pro",
+                    "name": "MoonshotAI: Kimi K3.1 Pro",
+                    "context_length": 1_048_576,
+                    "max_output_tokens": 65_536,
+                    "pricing": {"prompt": 0.0000006, "completion": 0.0000025},
+                    "supports_reasoning": True,
+                    "supports_vision": True,
+                    "supports_tools": True,
+                    "supports_structured_outputs": True,
+                    "coding_ready": True,
+                    "zdr_supported": True,
+                    "zdr_strict": True,
+                },
+                {
+                    "id": "deepseek/deepseek-v4.1-flash:tee",
+                    "name": "DeepSeek: V4.1 Flash (TEE)",
+                    "context_length": 1_048_576,
+                    "max_output_tokens": 65_536,
+                    "pricing": {"prompt": 0.0000004, "completion": 0.0000016, "input_cache_read": 0.0000001},
+                    "supports_reasoning": True,
+                    "supports_vision": False,
+                    "supports_tools": True,
+                    "supports_structured_outputs": True,
+                    "coding_ready": True,
+                    "zdr_supported": True,
+                    "zdr_strict": True,
+                },
+                {
+                    "id": "qwen/qwen4-coder:free",
+                    "name": "Qwen: Qwen4 Coder (free)",
+                    "context_length": 131_072,
+                    "max_output_tokens": 32_768,
+                    "pricing": {"prompt": 0.0, "completion": 0.0},
+                    "supports_reasoning": False,
+                    "supports_vision": False,
+                    "supports_tools": True,
+                    "supports_structured_outputs": False,
+                    "coding_ready": True,
+                    "zdr_supported": False,
+                    "zdr_strict": False,
+                },
+                {
+                    "id": "openrouter/auto",
+                    "name": "Auto Router",
+                    "context_length": 200_000,
+                    "pricing": {},
+                    "supports_reasoning": False,
+                    "supports_vision": False,
+                    "supports_tools": False,
+                    "supports_structured_outputs": False,
+                    "coding_ready": False,
+                    "coding_filter_reasons": ["no_tools", "dynamic_router"],
+                    "zdr_supported": False,
+                    "zdr_strict": False,
+                },
+                {
+                    "id": "black-forest-labs/flux-2-pro",
+                    "name": "Black Forest Labs: FLUX.2 Pro",
+                    "context_length": 4_096,
+                    "pricing": {"prompt": 0.0, "completion": 0.0, "image": 0.04},
+                    "supports_reasoning": False,
+                    "supports_vision": True,
+                    "supports_tools": False,
+                    "supports_structured_outputs": False,
+                    "coding_ready": False,
+                    "coding_filter_reasons": ["non_text_output", "no_tools", "low_context"],
+                    "zdr_supported": False,
+                    "zdr_strict": False,
+                },
+            ],
+            "total_count": 9,
+            "coding_ready_count": 7,
+            "zdr_fetched": True,
+            "cached": False,
+            "fetched_at_ms": 1_747_300_000_000,
+            "curated_models": [],
+        }
+
+        snap = _make_snapshot(reachable=True, rss_bytes=25_165_824)
+        snap["config"]["providers"]["openrouter"] = {
+            "base_url": "https://openrouter.ai/api/v1",
+            "enabled_models": [
+                "anthropic/claude-opus-5.5",
+                "anthropic/claude-sonnet-5.5",
+                "openai/gpt-6.2-astra",
+                "google/gemini-4-neon",
+                "moonshotai/kimi-k3.1-pro",
+                "deepseek/deepseek-v4.1-flash",
+                "qwen/qwen4-coder:free",
+            ],
+            "timeout_secs": 900,
+            "zdr_only": False,
+            "api_key_configured": True,
+            "api_key_hint": "sk-o...e2e1",
+        }
+        snap["openrouter_key_status"] = openrouter_key_status
+
+        boot = {
+            "theme": "dark",
+            "initialSnapshot": snap,
+            "initialUsage": {"7d": _make_usage_7d()},
+            "initial_openrouter_models": openrouter_models_payload,
+            "initial_openrouter_key": {
+                "configured": True,
+                "key_status": openrouter_key_status,
+                "stale": False,
+            },
+        }
+
+        with UiCdpSession(
+            html,
+            chrome_bin=chrome_bin,
+            boot_config=boot,
+            viewport=(460, 760),
+            user_data_dir=env.root / "chrome-profile",
+        ) as session:
+            session.eval_app("document.getElementById('tab-settings').click();")
+            session.wait_for(
+                """(() => {
+                  const card = document.querySelector('[data-provider="openrouter"]');
+                  const inp = document.getElementById('or-inline-search');
+                  const tiles = card ? card.querySelectorAll('.quota-grid.cols-3 .codex-limit') : [];
+                  return Boolean(
+                    card &&
+                    tiles.length === 3 &&
+                    inp &&
+                    /Search 7 coding models/.test(inp.placeholder || '')
+                  );
+                })()""",
+                timeout=5.0,
+            )
+
+            measure_card_js = f"""(() => {{
+              {_OPAQUE_BG_HELPER_JS}
+              const docEl = document.documentElement;
+              const scroll = document.querySelector('.pane-scroll');
+              const wrap = document.querySelector('.content-wrap');
+              const card = document.querySelector('[data-provider="openrouter"]');
+              const grid = card ? card.querySelector('.quota-grid.cols-3') : null;
+              const gridRect = grid ? grid.getBoundingClientRect() : null;
+              const tiles = grid ? [...grid.querySelectorAll('.codex-limit')].map((t) => {{
+                const r = t.getBoundingClientRect();
+                const sub = t.querySelector('.quota-subtext');
+                return {{
+                  label: (t.querySelector('.quota-label')?.textContent || '').trim(),
+                  left: r.left,
+                  right: r.right,
+                  top: r.top,
+                  bottom: r.bottom,
+                  width: r.width,
+                  subOverflow: sub ? sub.scrollWidth - sub.clientWidth : 0,
+                }};
+              }}) : [];
+              const zdrLabel = document.getElementById('or-zdr-label');
+              const zdrSub = card ? card.querySelector('.or-zdr-sub') : null;
+              const zdrSwitch = document.getElementById('or-zdr-switch');
+              return {{
+                docOverflow: docEl.scrollWidth - docEl.clientWidth,
+                scrollOverflow: scroll ? scroll.scrollWidth - scroll.clientWidth : 0,
+                wrapOverflow: wrap ? wrap.scrollWidth - wrap.clientWidth : 0,
+                gridRect: gridRect ? {{ left: gridRect.left, right: gridRect.right, width: gridRect.width }} : null,
+                tiles,
+                zdrChecked: zdrSwitch ? zdrSwitch.getAttribute('aria-checked') : null,
+                zdrSubText: zdrSub ? (zdrSub.textContent || '').trim() : '',
+                zdrSubActive: Boolean(zdrSub && zdrSub.classList.contains('is-active')),
+                zdrLabelFg: zdrLabel ? getComputedStyle(zdrLabel).color : null,
+                zdrLabelBg: zdrLabel ? opaqueBg(zdrLabel) : null,
+              }};
+            }})()"""
+
+            # 1. Verify Spend & Credit Limit strip responsive geometry (3-col at 460/640px, 2+1 at 360px),
+            #    exact ZDR OFF copy, WCAG contrast, and zero horizontal overflow across Dark & Light.
+            for width, height in ((360, 720), (460, 760), (640, 760)):
+                session.set_viewport(width, height)
+                for theme in ("dark", "light"):
+                    session.set_theme(theme)
+                    session._flush_frames()
+                    m = session.eval_app(measure_card_js)
+                    ctx = f"openrouter viewport={width}x{height} theme={theme}"
+                    self.assertLessEqual(m["docOverflow"], 1, f"docOverflow ({ctx})")
+                    self.assertLessEqual(m["scrollOverflow"], 1, f"scrollOverflow ({ctx})")
+                    self.assertLessEqual(m["wrapOverflow"], 1, f"wrapOverflow ({ctx})")
+                    self.assertEqual(len(m["tiles"]), 3, f"expected 3 spend tiles ({ctx})")
+                    t0, t1, t2 = m["tiles"]
+                    self.assertEqual([t0["label"], t1["label"], t2["label"]], ["Today", "This Month", "Key Limit"], ctx)
+                    for tile in (t0, t1, t2):
+                        self.assertLessEqual(tile["subOverflow"], 1, f"subtext truncated ({ctx}): {tile}")
+                    if width <= 400:
+                        # 360px: 2+1 wrap (tile 0 & 1 on row 1, tile 2 full-width on row 2).
+                        self.assertLessEqual(abs(t0["top"] - t1["top"]), 1.5, f"2+1 row 1 misaligned ({ctx}): {m['tiles']}")
+                        self.assertGreaterEqual(t2["top"], t0["bottom"] - 1.0, f"tile 3 must wrap to row 2 at 360px ({ctx}): {m['tiles']}")
+                        self.assertLessEqual(
+                            abs(t2["width"] - m["gridRect"]["width"]),
+                            2.0,
+                            f"tile 3 must span full width in 2+1 wrap ({ctx}): t2={t2} grid={m['gridRect']}",
+                        )
+                    else:
+                        # 460px & 640px: 3-column single row.
+                        self.assertLessEqual(abs(t0["top"] - t1["top"]), 1.5, f"3-col row misaligned ({ctx}): {m['tiles']}")
+                        self.assertLessEqual(abs(t1["top"] - t2["top"]), 1.5, f"3-col row misaligned ({ctx}): {m['tiles']}")
+                        self.assertLess(t0["left"], t1["left"], f"3-col order ({ctx})")
+                        self.assertLess(t1["left"], t2["left"], f"3-col order ({ctx})")
+
+                    self.assertEqual(m["zdrChecked"], "false", ctx)
+                    self.assertEqual(m["zdrSubText"], "Standard & ZDR endpoints", ctx)
+                    self.assertFalse(m["zdrSubActive"], ctx)
+                    label_ratio = wcag_contrast_ratio(
+                        parse_css_rgb(m["zdrLabelFg"]), parse_css_rgb(m["zdrLabelBg"])
+                    )
+                    self.assertGreaterEqual(label_ratio, 4.5, f"ZDR label WCAG contrast ({ctx}): {label_ratio:.2f}")
+
+            # 2. Verify (i) popover opens with ZDR routing details on real focus/click and closes cleanly on Escape.
+            session.set_viewport(460, 760)
+            session.set_theme("dark")
+            # Pump BeginMainFrame so Blink dispatches the queued resize event before opening #quota-popover
+            # (which dismisses on window.resize).
+            session.capture_screenshot()
+            session.eval_app(
+                """(() => {
+                  const btn = document.querySelector('[data-provider="openrouter"] .or-info-btn');
+                  if (!btn) throw new Error('missing .or-info-btn');
+                  btn.scrollIntoView({ block: 'center' });
+                })()"""
+            )
+            session.capture_screenshot()
+            info_pt = session.eval_app(
+                """(() => {
+                  const btn = document.querySelector('[data-provider="openrouter"] .or-info-btn');
+                  const r = btn.getBoundingClientRect();
+                  return { cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+                })()"""
+            )
+            session.click_point(info_pt["cx"], info_pt["cy"])
+            session.wait_for(
+                """(() => {
+                  const pop = document.getElementById('quota-popover');
+                  return Boolean(pop && pop.classList.contains('visible') && /zero-retention endpoints/i.test(pop.innerText || ''));
+                })()""",
+                timeout=3.0,
+            )
+            pop_info = session.eval_app(
+                """(() => {
+                  const pop = document.getElementById('quota-popover');
+                  const r = pop.getBoundingClientRect();
+                  return { text: pop.innerText || '', width: r.width, height: r.height };
+                })()"""
+            )
+            self.assertGreater(pop_info["width"], 0)
+            self.assertGreater(pop_info["height"], 0)
+            self.assertIn("Zero Data Retention (ZDR)", pop_info["text"])
+            self.assertIn("zero-retention endpoints", pop_info["text"])
+            self.assertIn("ZDR*", pop_info["text"])
+            self.assertIn("BYOK", pop_info["text"])
+            session.press_key("Escape")
+            session.wait_for(
+                "Boolean(document.getElementById('quota-popover') && !document.getElementById('quota-popover').classList.contains('visible'))",
+                timeout=3.0,
+            )
+
+            # 3. Verify Option A+ inline search tray layout invariant (firstRow.top >= trayBar.bottom)
+            #    in BOTH .is-below and auto flip-above .is-above across 360px/460px/640px.
+            measure_tray_js = """(() => {
+              const docEl = document.documentElement;
+              const scroll = document.querySelector('.pane-scroll');
+              const tray = document.querySelector('[data-provider="openrouter"] .or-tray');
+              const bar = tray ? tray.querySelector('.or-tray-bar') : null;
+              const rows = tray ? [...tray.querySelectorAll('.or-results .or-row')] : [];
+              const firstRow = rows[0] || null;
+              const barRect = bar ? bar.getBoundingClientRect() : null;
+              const firstRowRect = firstRow ? firstRow.getBoundingClientRect() : null;
+              const codingBtn = tray ? tray.querySelector('button[data-scope="coding"]') : null;
+              const allBtn = tray ? tray.querySelector('button[data-scope="all"]') : null;
+              const zdrPill = tray ? tray.querySelector('button[data-pill="zdr"]') : null;
+              const freePill = tray ? tray.querySelector('button[data-pill="free"]') : null;
+              const activeIdx = rows.findIndex((r) => r.classList.contains('is-active'));
+              return {
+                docOverflow: docEl.scrollWidth - docEl.clientWidth,
+                scrollOverflow: scroll ? scroll.scrollWidth - scroll.clientWidth : 0,
+                trayHidden: tray ? Boolean(tray.hidden) : true,
+                isBelow: Boolean(tray && tray.classList.contains('is-below')),
+                isAbove: Boolean(tray && tray.classList.contains('is-above')),
+                barBottom: barRect ? barRect.bottom : null,
+                firstRowTop: firstRowRect ? firstRowRect.top : null,
+                rowCount: rows.length,
+                rowIds: rows.map((r) => r.dataset.modelId || ''),
+                activeIdx,
+                codingPressed: codingBtn ? codingBtn.getAttribute('aria-pressed') : null,
+                allPressed: allBtn ? allBtn.getAttribute('aria-pressed') : null,
+                zdrLocked: Boolean(zdrPill && zdrPill.classList.contains('is-zdr-locked')),
+                zdrAriaDisabled: zdrPill ? zdrPill.getAttribute('aria-disabled') : null,
+                zdrPressed: zdrPill ? zdrPill.getAttribute('aria-pressed') : null,
+                freeDisabled: Boolean(freePill && freePill.disabled),
+                freePressed: freePill ? freePill.getAttribute('aria-pressed') : null,
+                hasHintBanner: Boolean(tray && tray.querySelector('.or-hint-banner')),
+                expanded: document.getElementById('or-inline-search')?.getAttribute('aria-expanded') ?? null,
+                activeElementId: document.activeElement ? document.activeElement.id : null,
+              };
+            })()"""
+
+            # Expand Advanced details once so there is >= 300px of real Settings content below
+            # #or-inline-search when scrolled to bottom (.is-below), while scrolling up puts
+            # #or-inline-search near the bottom of .pane-scroll so it auto-flips to .is-above.
+            session.eval_app(
+                """(() => {
+                  const det = document.querySelector('details.adv-details');
+                  if (det && !det.open) det.querySelector('summary')?.click();
+                })()"""
+            )
+            session._flush_frames()
+
+            for width, height in ((360, 720), (460, 760), (640, 760)):
+                session.set_viewport(width, height)
+                session.capture_screenshot()
+                # Position search box near TOP/MIDDLE of .pane-scroll -> plenty of space below -> .is-below
+                session.eval_app(
+                    """(() => {
+                      const scroll = document.querySelector('.pane-scroll');
+                      const inp = document.getElementById('or-inline-search');
+                      scroll.scrollTop = scroll.scrollHeight;
+                      inp.focus();
+                      inp.click();
+                    })()"""
+                )
+                session.wait_for(
+                    "Boolean(document.querySelector('[data-provider=\"openrouter\"] .or-tray.is-below:not([hidden])'))",
+                    timeout=3.0,
+                )
+                below = session.eval_app(measure_tray_js)
+                ctx_b = f"tray-below viewport={width}x{height}"
+                self.assertFalse(below["trayHidden"], ctx_b)
+                self.assertTrue(below["isBelow"], ctx_b)
+                self.assertFalse(below["isAbove"], ctx_b)
+                self.assertGreaterEqual(
+                    below["firstRowTop"],
+                    below["barBottom"] - 0.5,
+                    f"firstRow clipped under trayBar ({ctx_b}): {below}",
+                )
+                self.assertLessEqual(below["docOverflow"], 1, f"docOverflow ({ctx_b})")
+                self.assertLessEqual(below["scrollOverflow"], 1, f"scrollOverflow ({ctx_b})")
+
+                # Scroll content downward so search box sits near BOTTOM of .pane-scroll
+                # (spaceBelow < 240 && spaceAbove > spaceBelow) -> auto flip-above .is-above
+                session.eval_app(
+                    """(() => {
+                      const scroll = document.querySelector('.pane-scroll');
+                      const box = document.querySelector('[data-provider="openrouter"] .or-search-box');
+                      const sRect = scroll.getBoundingClientRect();
+                      const bRect = box.getBoundingClientRect();
+                      scroll.scrollTop = Math.max(0, scroll.scrollTop + (bRect.bottom - (sRect.bottom - 60)));
+                      scroll.dispatchEvent(new Event('scroll', { bubbles: false }));
+                    })()"""
+                )
+                session.wait_for(
+                    "Boolean(document.querySelector('[data-provider=\"openrouter\"] .or-tray.is-above:not([hidden])'))",
+                    timeout=3.0,
+                )
+                above = session.eval_app(measure_tray_js)
+                ctx_a = f"tray-above viewport={width}x{height}"
+                self.assertFalse(above["trayHidden"], ctx_a)
+                self.assertTrue(above["isAbove"], ctx_a)
+                self.assertFalse(above["isBelow"], ctx_a)
+                self.assertGreaterEqual(
+                    above["firstRowTop"],
+                    above["barBottom"] - 0.5,
+                    f"firstRow clipped under trayBar in flip-above ({ctx_a}): {above}",
+                )
+                self.assertLessEqual(above["docOverflow"], 1, f"docOverflow ({ctx_a})")
+                self.assertLessEqual(above["scrollOverflow"], 1, f"scrollOverflow ({ctx_a})")
+
+            # 4. Verify Scope toggle (Coding-ready vs All) and keyboard navigation (ArrowDown / Escape).
+            session.set_viewport(460, 760)
+            st_coding = session.eval_app(measure_tray_js)
+            self.assertEqual(st_coding["codingPressed"], "true")
+            self.assertEqual(st_coding["allPressed"], "false")
+            self.assertEqual(st_coding["rowCount"], 7)
+            self.assertTrue(st_coding["hasHintBanner"])
+            self.assertNotIn("openrouter/auto", st_coding["rowIds"])
+            self.assertNotIn("black-forest-labs/flux-2-pro", st_coding["rowIds"])
+            self.assertEqual(st_coding["activeIdx"], 0)
+
+            # Switch to All scope -> exposes non-coding models with warning badges.
+            session.eval_app("document.querySelector('[data-provider=\"openrouter\"] button[data-scope=\"all\"]').click();")
+            session._flush_frames()
+            st_all = session.eval_app(measure_tray_js)
+            self.assertEqual(st_all["codingPressed"], "false")
+            self.assertEqual(st_all["allPressed"], "true")
+            self.assertEqual(st_all["rowCount"], 9)
+            self.assertIn("openrouter/auto", st_all["rowIds"])
+            self.assertIn("black-forest-labs/flux-2-pro", st_all["rowIds"])
+
+            # Switch back to Coding-ready.
+            session.eval_app("document.querySelector('[data-provider=\"openrouter\"] button[data-scope=\"coding\"]').click();")
+            session._flush_frames()
+
+            # Real CDP ArrowDown moves active row 0 -> 1; Escape closes tray while keeping focus on #or-inline-search.
+            inp_pt = session.eval_app(
+                """(() => {
+                  const inp = document.getElementById('or-inline-search');
+                  const r = inp.getBoundingClientRect();
+                  return { cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+                })()"""
+            )
+            session.click_point(inp_pt["cx"], inp_pt["cy"])
+            self.assertEqual(session.eval_app(measure_tray_js)["activeIdx"], 0)
+            session.press_key("ArrowDown")
+            self.assertEqual(session.eval_app(measure_tray_js)["activeIdx"], 1)
+            session.press_key("Escape")
+            esc_tray = session.eval_app(measure_tray_js)
+            self.assertTrue(esc_tray["trayHidden"])
+            self.assertEqual(esc_tray["expanded"], "false")
+            self.assertEqual(esc_tray["activeElementId"], "or-inline-search")
+
+            # 5. Toggle Tier 3 ZDR switch ON -> exact ON subtitle, non-destructive chip warning,
+            #    [ZDR] locked & [:free] disabled in tray, non-ZDR models filtered out.
+            session.eval_app("document.getElementById('or-zdr-switch').click();")
+            session.wait_for(
+                "document.getElementById('or-zdr-switch')?.getAttribute('aria-checked') === 'true'",
+                timeout=5.0,
+            )
+            zdr_on = session.eval_app(measure_card_js)
+            self.assertEqual(zdr_on["zdrChecked"], "true")
+            self.assertEqual(zdr_on["zdrSubText"], "Enforces ZDR on requests \u00b7 blocks non-ZDR models")
+            self.assertTrue(zdr_on["zdrSubActive"])
+
+            # Enabled :free model stays pinned non-destructively with amber "⚠ No ZDR" badge.
+            free_chip = session.eval_app(
+                """(() => {
+                  const chip = document.querySelector('[data-provider="openrouter"] button.m-chip[data-model-id="qwen/qwen4-coder:free"]');
+                  return chip ? {
+                    checked: chip.getAttribute('aria-checked'),
+                    hasWarnClass: chip.classList.contains('is-zdr-warn'),
+                    text: (chip.textContent || '').trim(),
+                  } : null;
+                })()"""
+            )
+            self.assertIsNotNone(free_chip)
+            self.assertEqual(free_chip["checked"], "true")
+            self.assertTrue(free_chip["hasWarnClass"])
+            self.assertIn("No ZDR", free_chip["text"])
+
+            # Re-open search tray with ZDR ON -> [ZDR] locked, [:free] disabled, non-ZDR filtered out, non-overlap holds.
+            session.eval_app("document.getElementById('or-inline-search').focus(); document.getElementById('or-inline-search').click();")
+            session.wait_for(
+                "Boolean(document.querySelector('[data-provider=\"openrouter\"] .or-tray:not([hidden])'))",
+                timeout=3.0,
+            )
+            zdr_tray = session.eval_app(measure_tray_js)
+            self.assertFalse(zdr_tray["trayHidden"])
+            self.assertTrue(zdr_tray["zdrLocked"], zdr_tray)
+            self.assertEqual(zdr_tray["zdrAriaDisabled"], "true", zdr_tray)
+            self.assertEqual(zdr_tray["zdrPressed"], "true", zdr_tray)
+            self.assertTrue(zdr_tray["freeDisabled"], zdr_tray)
+            self.assertEqual(zdr_tray["freePressed"], "false", zdr_tray)
+            self.assertNotIn("qwen/qwen4-coder:free", zdr_tray["rowIds"])
+            self.assertEqual(zdr_tray["rowCount"], 6)
+            self.assertGreaterEqual(
+                zdr_tray["firstRowTop"],
+                zdr_tray["barBottom"] - 0.5,
+                f"firstRow clipped under trayBar with ZDR ON: {zdr_tray}",
+            )
 
             session.assert_no_console_errors()

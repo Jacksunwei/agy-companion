@@ -83,6 +83,8 @@ pub struct RedactedOpenRouterConfig {
     #[serde(default = "default_enabled_openrouter_models")]
     pub enabled_models: Vec<String>,
     pub timeout_secs: u64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub zdr_only: bool,
 }
 
 impl Default for RedactedOpenRouterConfig {
@@ -93,6 +95,7 @@ impl Default for RedactedOpenRouterConfig {
             api_key_hint: None,
             enabled_models: default_enabled_openrouter_models(),
             timeout_secs: DEFAULT_TIMEOUT_SECS,
+            zdr_only: false,
         }
     }
 }
@@ -104,6 +107,7 @@ impl RedactedOpenRouterConfig {
             && self.base_url == DEFAULT_OPENROUTER_BASE_URL
             && self.enabled_models == default_enabled_openrouter_models()
             && self.timeout_secs == DEFAULT_TIMEOUT_SECS
+            && !self.zdr_only
     }
 }
 
@@ -460,5 +464,28 @@ mod tests {
                 .get("api_key_hint")
                 .is_none()
         );
+        assert!(
+            paused_val["providers"]["openrouter"]
+                .get("zdr_only")
+                .is_none(),
+            "zdr_only=false must be omitted from RedactedOpenRouterConfig JSON"
+        );
+
+        // zdr_only=true with unconfigured key serializes providers.openrouter (omitting api_key_hint)
+        let mut zdr_cfg = Config::default();
+        zdr_cfg.providers.openrouter.zdr_only = true;
+        let zdr_redacted = zdr_cfg.redacted_with_all_auth(None, None, None, None);
+        assert!(!zdr_redacted.providers.openrouter.is_default());
+        assert!(zdr_redacted.providers.openrouter.zdr_only);
+        let zdr_val = serde_json::to_value(&zdr_redacted).expect("serialize zdr_only");
+        assert_eq!(zdr_val["providers"]["openrouter"]["zdr_only"], true);
+        assert!(
+            zdr_val["providers"]["openrouter"]
+                .get("api_key_hint")
+                .is_none()
+        );
+        let zdr_roundtrip: RedactedConfig =
+            serde_json::from_value(zdr_val).expect("deserialize zdr_only");
+        assert_eq!(zdr_roundtrip, zdr_redacted);
     }
 }

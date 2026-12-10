@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
@@ -10,6 +10,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use url::Url;
 
+use super::classify::{
+    CodingFilterReason, MAX_OPENROUTER_ZDR_BODY_BYTES, OpenRouterZdrStatus,
+    classify_coding_fitness, parse_openrouter_zdr_endpoints_response,
+};
 use super::key_info::DEFAULT_OPENROUTER_METADATA_TIMEOUT;
 use super::provider::{OPENROUTER_HTTP_REFERER, OPENROUTER_X_TITLE, OpenRouterAuthSource};
 use crate::ProviderError;
@@ -45,7 +49,12 @@ pub struct OpenRouterModelPricing {
     pub image: Option<f64>,
 }
 
-/// Sanitized model metadata returned by OpenRouter `GET /api/v1/models`.
+fn default_true() -> bool {
+    true
+}
+
+/// Sanitized model metadata returned by OpenRouter `GET /api/v1/models`, enriched with
+/// deterministic Policy 3 coding-fitness tags and active `/api/v1/endpoints/zdr` availability.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OpenRouterModelInfo {
     pub id: String,
@@ -59,6 +68,23 @@ pub struct OpenRouterModelInfo {
     pub supports_vision: bool,
     pub supports_tools: bool,
     pub supports_structured_outputs: bool,
+    #[serde(default = "default_true")]
+    pub coding_ready: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub coding_filter_reasons: Vec<CodingFilterReason>,
+    #[serde(default)]
+    pub zdr_supported: bool,
+    #[serde(default)]
+    pub zdr_strict: bool,
+}
+
+/// Snapshot returned by [`OpenRouterCatalogCache`] carrying all valid-ID models together with
+/// `/endpoints/zdr` fetch provenance.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OpenRouterCatalogSnapshot {
+    pub models: Vec<OpenRouterModelInfo>,
+    pub zdr_fetched: bool,
+    pub zdr_error: Option<String>,
 }
 
 impl OpenRouterModelInfo {
@@ -190,15 +216,30 @@ pub fn parse_openrouter_models_response(
         let supports_structured_outputs =
             has_param("structured_outputs") || has_param("response_format");
 
-        let supports_vision = obj
-            .get("architecture")
+        let arch = obj.get("architecture");
+        let input_modalities: Option<Vec<&str>> = arch
             .and_then(|a| a.get("input_modalities"))
             .and_then(Value::as_array)
-            .is_some_and(|arr| {
-                arr.iter()
-                    .filter_map(Value::as_str)
-                    .any(|m| m.eq_ignore_ascii_case("image"))
-            });
+            .map(|arr| arr.iter().filter_map(Value::as_str).collect());
+        let output_modalities: Option<Vec<&str>> = arch
+            .and_then(|a| a.get("output_modalities"))
+            .and_then(Value::as_array)
+            .map(|arr| arr.iter().filter_map(Value::as_str).collect());
+
+        let supports_vision = input_modalities
+            .as_deref()
+            .is_some_and(|arr| arr.iter().any(|m| m.eq_ignore_ascii_case("image")));
+
+        let coding_filter_reasons = classify_coding_fitness(
+            id,
+            input_modalities.as_deref(),
+            output_modalities.as_deref(),
+            supports_tools,
+            context_length,
+            max_output_tokens,
+            &pricing,
+        );
+        let coding_ready = coding_filter_reasons.is_empty();
 
         out.push(OpenRouterModelInfo {
             id: id.to_string(),
@@ -210,24 +251,58 @@ pub fn parse_openrouter_models_response(
             supports_vision,
             supports_tools,
             supports_structured_outputs,
+            coding_ready,
+            coding_filter_reasons,
+            zdr_supported: false,
+            zdr_strict: false,
         });
     }
 
     Ok(out)
 }
 
+fn apply_zdr_status(
+    models: &mut [OpenRouterModelInfo],
+    zdr_map: &HashMap<String, OpenRouterZdrStatus>,
+) {
+    for model in models {
+        if let Some(status) = zdr_map.get(&model.id) {
+            model.zdr_supported = status.zdr_supported;
+            model.zdr_strict = status.zdr_strict;
+        } else {
+            model.zdr_supported = false;
+            model.zdr_strict = false;
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 struct CachedCatalog {
     models: Vec<OpenRouterModelInfo>,
+    zdr_map: Option<HashMap<String, OpenRouterZdrStatus>>,
+    zdr_fetched: bool,
+    zdr_error: Option<String>,
     fetched_at: Instant,
 }
 
-/// In-memory TTL cache for OpenRouter `GET <base_url>/models` with stale-while-error fallback,
-/// `16 MiB` streaming body cap, and optional [`OpenRouterCatalogPriceObserver`] callback.
+impl CachedCatalog {
+    fn to_snapshot(&self) -> OpenRouterCatalogSnapshot {
+        OpenRouterCatalogSnapshot {
+            models: self.models.clone(),
+            zdr_fetched: self.zdr_fetched,
+            zdr_error: self.zdr_error.clone(),
+        }
+    }
+}
+
+/// In-memory TTL cache for OpenRouter `GET <base_url>/models` + parallel best-effort
+/// `GET <base_url>/endpoints/zdr` with stale-while-error fallback, `16 MiB` streaming body caps,
+/// and optional [`OpenRouterCatalogPriceObserver`] callback.
 #[derive(Clone)]
 pub struct OpenRouterCatalogCache {
     client: RotatingHttpClient,
     models_url: Url,
+    zdr_url: Url,
     auth: OpenRouterAuthSource,
     ttl: Duration,
     timeout: Duration,
@@ -241,6 +316,7 @@ impl OpenRouterCatalogCache {
     pub(crate) fn new(
         client: RotatingHttpClient,
         models_url: Url,
+        zdr_url: Url,
         auth: OpenRouterAuthSource,
         timeout: Duration,
         price_observer: Option<Arc<dyn OpenRouterCatalogPriceObserver>>,
@@ -248,6 +324,7 @@ impl OpenRouterCatalogCache {
         Self {
             client,
             models_url,
+            zdr_url,
             auth,
             ttl: DEFAULT_OPENROUTER_CATALOG_TTL,
             timeout: timeout.min(DEFAULT_OPENROUTER_METADATA_TIMEOUT),
@@ -294,34 +371,42 @@ impl OpenRouterCatalogCache {
         }
     }
 
-    /// Returns cached catalog models without triggering a network request.
-    pub fn cached_models(&self) -> Option<Vec<OpenRouterModelInfo>> {
+    /// Returns the cached catalog snapshot without triggering a network request.
+    pub fn cached_snapshot(&self) -> Option<OpenRouterCatalogSnapshot> {
         let guard = self.cache.read().unwrap_or_else(|e| e.into_inner());
-        guard.as_ref().map(|c| c.models.clone())
+        guard.as_ref().map(CachedCatalog::to_snapshot)
     }
 
-    /// Returns cached models when fresh (`< ttl`), otherwise refreshes from `GET <base_url>/models`
-    /// with stale-while-error fallback if an older snapshot is already cached.
-    pub async fn get_or_refresh(&self) -> Result<Vec<OpenRouterModelInfo>, ProviderError> {
+    /// Returns cached catalog models without triggering a network request.
+    pub fn cached_models(&self) -> Option<Vec<OpenRouterModelInfo>> {
+        self.cached_snapshot().map(|snap| snap.models)
+    }
+
+    /// Returns a cached snapshot when fresh (`< ttl`), otherwise refreshes from
+    /// `GET <base_url>/models` (plus parallel best-effort `GET <base_url>/endpoints/zdr`) with
+    /// stale-while-error fallback if an older snapshot is already cached.
+    pub async fn get_or_refresh_snapshot(
+        &self,
+    ) -> Result<OpenRouterCatalogSnapshot, ProviderError> {
         let stale_fallback = {
             let guard = self.cache.read().unwrap_or_else(|e| e.into_inner());
             if let Some(ref entry) = *guard {
                 if entry.fetched_at.elapsed() < self.ttl {
-                    return Ok(entry.models.clone());
+                    return Ok(entry.to_snapshot());
                 }
-                Some(entry.models.clone())
+                Some(entry.to_snapshot())
             } else {
                 None
             }
         };
 
         match self.fetch_and_store().await {
-            Ok(models) => Ok(models),
+            Ok(snapshot) => Ok(snapshot),
             Err(err) => {
                 if let Some(stale) = stale_fallback {
                     tracing::warn!(
                         error = %err,
-                        stale_count = stale.len(),
+                        stale_count = stale.models.len(),
                         "OpenRouter /models refresh failed; serving stale cached catalog"
                     );
                     Ok(stale)
@@ -332,10 +417,23 @@ impl OpenRouterCatalogCache {
         }
     }
 
+    /// Returns cached models when fresh (`< ttl`), otherwise refreshes from `GET <base_url>/models`
+    /// with stale-while-error fallback if an older snapshot is already cached.
+    pub async fn get_or_refresh(&self) -> Result<Vec<OpenRouterModelInfo>, ProviderError> {
+        self.get_or_refresh_snapshot().await.map(|snap| snap.models)
+    }
+
+    /// Forces a live fetch from `GET <base_url>/models` (plus parallel best-effort
+    /// `GET <base_url>/endpoints/zdr`), updating the cache and invoking any attached
+    /// [`OpenRouterCatalogPriceObserver`].
+    pub async fn force_refresh_snapshot(&self) -> Result<OpenRouterCatalogSnapshot, ProviderError> {
+        self.fetch_and_store().await
+    }
+
     /// Forces a live fetch from `GET <base_url>/models`, updating the cache and invoking any
     /// attached [`OpenRouterCatalogPriceObserver`].
     pub async fn force_refresh(&self) -> Result<Vec<OpenRouterModelInfo>, ProviderError> {
-        self.fetch_and_store().await
+        self.force_refresh_snapshot().await.map(|snap| snap.models)
     }
 
     /// Returns cached/refreshed OpenRouter models filtered by an optional case-insensitive
@@ -348,24 +446,11 @@ impl OpenRouterCatalogCache {
         Ok(filter_openrouter_models(&models, filter))
     }
 
-    async fn fetch_and_store(&self) -> Result<Vec<OpenRouterModelInfo>, ProviderError> {
-        let auth_header: Option<HeaderValue> = match self.auth.resolve_bearer_secret() {
-            Ok(secret) => {
-                let mut hv = HeaderValue::from_str(&format!("Bearer {}", secret.expose()))
-                    .map_err(|_| {
-                        ProviderError::InvalidConfig(
-                            "OpenRouter API key contains invalid header chars".to_string(),
-                        )
-                    })?;
-                hv.set_sensitive(true);
-                Some(hv)
-            }
-            // `/api/v1/models` is publicly readable even when no key is configured yet.
-            Err(ProviderError::NotAuthenticated(_)) => None,
-            Err(err) => return Err(err),
-        };
-
-        let wake_epoch = self.client.wake_detector().check_and_advance();
+    async fn fetch_models_raw(
+        &self,
+        auth_header: Option<HeaderValue>,
+        wake_epoch: u64,
+    ) -> Result<Vec<OpenRouterModelInfo>, ProviderError> {
         let response = send_with_connect_retry(
             || {
                 let mut builder = self
@@ -405,24 +490,125 @@ impl OpenRouterCatalogCache {
         )
         .await?;
 
-        let models = parse_openrouter_models_response(&body)?;
-        let now_ms = current_epoch_ms();
+        parse_openrouter_models_response(&body)
+    }
 
-        {
-            let mut guard = self.cache.write().unwrap_or_else(|e| e.into_inner());
-            *guard = Some(CachedCatalog {
-                models: models.clone(),
-                fetched_at: Instant::now(),
-            });
+    async fn fetch_zdr_raw(
+        &self,
+        wake_epoch: u64,
+    ) -> Result<HashMap<String, OpenRouterZdrStatus>, ProviderError> {
+        // `/api/v1/endpoints/zdr` is public and unauthenticated (never send Authorization).
+        let response = send_with_connect_retry(
+            || {
+                self.client
+                    .client()
+                    .get(self.zdr_url.clone())
+                    .timeout(self.timeout)
+                    .header(header::ACCEPT, "application/json")
+                    .header("HTTP-Referer", OPENROUTER_HTTP_REFERER)
+                    .header("X-Title", OPENROUTER_X_TITLE)
+            },
+            "openrouter",
+            "zdr-endpoints",
+            wake_epoch,
+            self.connect_retry_delay(),
+            self.timeout,
+        )
+        .await
+        .map_err(|err| sanitize_chat_reqwest_error(err.error, "OpenRouter"))?;
+
+        if !response.status().is_success() {
+            let code = response.status().as_u16();
+            return Err(ProviderError::Upstream(format!(
+                "OpenRouter ZDR endpoint discovery failed with HTTP {code}"
+            )));
         }
 
+        let body = read_bounded_body_strict(
+            response,
+            MAX_OPENROUTER_ZDR_BODY_BYTES,
+            "OpenRouter",
+            "/endpoints/zdr response",
+        )
+        .await?;
+
+        parse_openrouter_zdr_endpoints_response(&body)
+    }
+
+    async fn fetch_and_store(&self) -> Result<OpenRouterCatalogSnapshot, ProviderError> {
+        let auth_header: Option<HeaderValue> = match self.auth.resolve_bearer_secret() {
+            Ok(secret) => {
+                let mut hv = HeaderValue::from_str(&format!("Bearer {}", secret.expose()))
+                    .map_err(|_| {
+                        ProviderError::InvalidConfig(
+                            "OpenRouter API key contains invalid header chars".to_string(),
+                        )
+                    })?;
+                hv.set_sensitive(true);
+                Some(hv)
+            }
+            // `/api/v1/models` is publicly readable even when no key is configured yet.
+            Err(ProviderError::NotAuthenticated(_)) => None,
+            Err(err) => return Err(err),
+        };
+
+        let wake_epoch = self.client.wake_detector().check_and_advance();
+        let (models_res, zdr_res) = tokio::join!(
+            self.fetch_models_raw(auth_header, wake_epoch),
+            self.fetch_zdr_raw(wake_epoch),
+        );
+
+        let mut models = models_res?;
+        let now_ms = current_epoch_ms();
+
+        let snapshot = {
+            let mut guard = self.cache.write().unwrap_or_else(|e| e.into_inner());
+            let (zdr_map, zdr_fetched, zdr_error) = match zdr_res {
+                Ok(fresh_map) => {
+                    apply_zdr_status(&mut models, &fresh_map);
+                    (Some(fresh_map), true, None)
+                }
+                Err(zdr_err) => {
+                    let err_msg = zdr_err.to_string();
+                    if let Some(prev_map) = guard.as_ref().and_then(|c| c.zdr_map.clone()) {
+                        tracing::warn!(
+                            error = %err_msg,
+                            "OpenRouter /endpoints/zdr refresh failed; re-joining against stale ZDR map"
+                        );
+                        apply_zdr_status(&mut models, &prev_map);
+                        (Some(prev_map), true, Some(err_msg))
+                    } else {
+                        tracing::warn!(
+                            error = %err_msg,
+                            "OpenRouter /endpoints/zdr refresh failed on cold start; ZDR availability unknown"
+                        );
+                        (None, false, Some(err_msg))
+                    }
+                }
+            };
+            let entry = CachedCatalog {
+                models,
+                zdr_map,
+                zdr_fetched,
+                zdr_error,
+                fetched_at: Instant::now(),
+            };
+            let snap = entry.to_snapshot();
+            *guard = Some(entry);
+            snap
+        };
+
+        // Always publish ALL valid-ID models unconditionally (never filtered by coding_ready/ZDR).
         if let Some(ref observer) = self.price_observer {
-            let records: Vec<OpenRouterModelPriceRecord> =
-                models.iter().map(|m| m.to_price_record(now_ms)).collect();
+            let records: Vec<OpenRouterModelPriceRecord> = snapshot
+                .models
+                .iter()
+                .map(|m| m.to_price_record(now_ms))
+                .collect();
             observer.on_catalog_prices(records);
         }
 
-        Ok(models)
+        Ok(snapshot)
     }
 }
 

@@ -544,3 +544,685 @@ async fn adapter_and_openrouter_reject_302_redirect_without_following() {
     assert_eq!(redirect_hits.load(Ordering::SeqCst), 0);
     handle.abort();
 }
+
+#[test]
+fn classify_coding_fitness_enforces_g1_through_g8_and_online_with_zero_mythos_false_positives() {
+    let paid = OpenRouterModelPricing {
+        prompt: Some(0.000002),
+        completion: Some(0.000010),
+        ..Default::default()
+    };
+    let free = OpenRouterModelPricing {
+        prompt: Some(0.0),
+        completion: Some(0.0),
+        ..Default::default()
+    };
+    let dynamic = OpenRouterModelPricing {
+        prompt: None,
+        completion: None,
+        ..Default::default()
+    };
+
+    // Baseline coding-ready model + fail-open missing/empty modalities + None max_output_tokens.
+    assert!(
+        classify_coding_fitness(
+            "anthropic/claude-opus-5.5",
+            Some(&["text", "image"]),
+            Some(&["text"]),
+            true,
+            Some(1_000_000),
+            Some(128_000),
+            &paid,
+        )
+        .is_empty()
+    );
+    assert!(
+        classify_coding_fitness("z-ai/glm-5.3", None, None, true, Some(64_000), None, &paid,)
+            .is_empty()
+    );
+    assert!(
+        classify_coding_fitness(
+            "z-ai/glm-5.3",
+            Some(&[]),
+            Some(&[]),
+            true,
+            Some(64_000),
+            Some(8_192),
+            &paid,
+        )
+        .is_empty()
+    );
+
+    // Allowed modifiers when G1-G8 pass.
+    for slug in [
+        "google/gemma-4-31b-it:free",
+        "deepseek/deepseek-v4.1-flash-1017:tee",
+        "anthropic/claude-opus-5.5:exacto",
+        "anthropic/claude-opus-5.5:nitro",
+        "anthropic/claude-opus-5.5:floor",
+        "anthropic/claude-opus-5.5:extended",
+        "anthropic/claude-sonnet-5.5:thinking",
+    ] {
+        let price = if slug.ends_with(":free") {
+            &free
+        } else {
+            &paid
+        };
+        assert!(
+            classify_coding_fitness(
+                slug,
+                Some(&["text"]),
+                Some(&["text"]),
+                true,
+                Some(200_000),
+                Some(32_768),
+                price,
+            )
+            .is_empty(),
+            "expected coding_ready for {slug}"
+        );
+    }
+
+    // Zero false positives on Claude Mythos 5* and non-bounded substrings.
+    for safe in [
+        "anthropic/claude-mythos-5",
+        "anthropic/claude-mythos-5.1",
+        "anthropic/claude-mythos-5.2",
+        "org/personal-coder",
+        "org/sonarqube-coder",
+        "org/myunslop-coder",
+    ] {
+        assert!(
+            classify_coding_fitness(
+                safe,
+                Some(&["text", "image"]),
+                Some(&["text"]),
+                true,
+                Some(1_000_000),
+                Some(65_536),
+                &paid,
+            )
+            .is_empty(),
+            "false positive rejection for {safe}"
+        );
+    }
+
+    // G1: NonTextInput
+    assert_eq!(
+        classify_coding_fitness(
+            "org/audio-only",
+            Some(&["audio", "image"]),
+            Some(&["text"]),
+            true,
+            Some(128_000),
+            Some(16_384),
+            &paid,
+        ),
+        vec![CodingFilterReason::NonTextInput]
+    );
+
+    // G2: NonTextOutput (missing text or includes image/audio/video)
+    for bad_out in [
+        &["image"][..],
+        &["text", "image"][..],
+        &["text", "AUDIO"][..],
+        &["text", "video"][..],
+        &["embeddings"][..],
+    ] {
+        assert_eq!(
+            classify_coding_fitness(
+                "google/gemini-image-gen",
+                Some(&["text"]),
+                Some(bad_out),
+                true,
+                Some(128_000),
+                Some(16_384),
+                &paid,
+            ),
+            vec![CodingFilterReason::NonTextOutput],
+            "expected NonTextOutput for {bad_out:?}"
+        );
+    }
+
+    // G3: NoTools
+    assert_eq!(
+        classify_coding_fitness(
+            "org/no-tools",
+            Some(&["text"]),
+            Some(&["text"]),
+            false,
+            Some(128_000),
+            Some(16_384),
+            &paid,
+        ),
+        vec![CodingFilterReason::NoTools]
+    );
+
+    // G4: LowContext (fail-closed on None and < 64_000)
+    assert_eq!(
+        classify_coding_fitness(
+            "org/small-ctx",
+            Some(&["text"]),
+            Some(&["text"]),
+            true,
+            Some(63_999),
+            Some(16_384),
+            &paid,
+        ),
+        vec![CodingFilterReason::LowContext]
+    );
+    assert_eq!(
+        classify_coding_fitness(
+            "org/no-ctx",
+            Some(&["text"]),
+            Some(&["text"]),
+            true,
+            None,
+            Some(16_384),
+            &paid,
+        ),
+        vec![CodingFilterReason::LowContext]
+    );
+
+    // G5: LowMaxOutput (< 8_192)
+    assert_eq!(
+        classify_coding_fitness(
+            "cohere/command-r",
+            Some(&["text"]),
+            Some(&["text"]),
+            true,
+            Some(128_000),
+            Some(8_191),
+            &paid,
+        ),
+        vec![CodingFilterReason::LowMaxOutput]
+    );
+
+    // G6: DynamicRouter (`openrouter/*` or missing prompt/completion price)
+    assert_eq!(
+        classify_coding_fitness(
+            "openrouter/auto",
+            Some(&["text"]),
+            Some(&["text"]),
+            true,
+            Some(128_000),
+            Some(16_384),
+            &dynamic,
+        ),
+        vec![CodingFilterReason::DynamicRouter]
+    );
+    assert_eq!(
+        classify_coding_fitness(
+            "OpenRouter/free",
+            Some(&["text"]),
+            Some(&["text"]),
+            true,
+            Some(128_000),
+            Some(16_384),
+            &free,
+        ),
+        vec![CodingFilterReason::DynamicRouter]
+    );
+
+    // G7: BatchOnly (including chained/mixed-case modifiers)
+    for batch_id in [
+        "openai/gpt-6.2-astra:batch",
+        "openai/gpt-6.2-astra:BATCH",
+        "openai/gpt-6.2-astra:free:batch",
+    ] {
+        assert_eq!(
+            classify_coding_fitness(
+                batch_id,
+                Some(&["text"]),
+                Some(&["text"]),
+                true,
+                Some(128_000),
+                Some(16_384),
+                &paid,
+            ),
+            vec![CodingFilterReason::BatchOnly],
+            "expected BatchOnly for {batch_id}"
+        );
+    }
+
+    // `:online`: WebSearchSurcharge
+    for online_id in [
+        "anthropic/claude-opus-5.5:online",
+        "anthropic/claude-opus-5.5:ONLINE",
+        "google/gemma-4:free:online",
+    ] {
+        assert_eq!(
+            classify_coding_fitness(
+                online_id,
+                Some(&["text"]),
+                Some(&["text"]),
+                true,
+                Some(128_000),
+                Some(16_384),
+                &paid,
+            ),
+            vec![CodingFilterReason::WebSearchSurcharge],
+            "expected WebSearchSurcharge for {online_id}"
+        );
+    }
+
+    // G8: NonCodingSpecialty (token-bounded denylist + prefixes + scaledown/*)
+    for denied in [
+        "meta-llama/llama-guard-4-12b",
+        "openai/gpt-oss-safeguard-20b",
+        "org/model-safeguard",
+        "openai/text-moderation-v1",
+        "google/shieldgemma-2-9b",
+        "gryphe/mythomax-l2-13b",
+        "sao10k/l3-euryale-70b",
+        "thedrummer/rocinante-12b",
+        "neversleep/lumimaid-v0.2",
+        "thedrummer/unslopnemo-12b",
+        "thedrummer/unslop-v3-70b",
+        "tencent/hy-mt2-7b",
+        "tencent/hy-mt-1.5",
+        "inference-net/schematron-3b",
+        "openai/o3-deep-research",
+        "perplexity/sonar-pro",
+        "scaledown/summarize",
+        "scaledown/extract:free",
+        "scaledown/toolcall:free",
+    ] {
+        assert_eq!(
+            classify_coding_fitness(
+                denied,
+                Some(&["text"]),
+                Some(&["text"]),
+                true,
+                Some(128_000),
+                Some(16_384),
+                &paid,
+            ),
+            vec![CodingFilterReason::NonCodingSpecialty],
+            "expected NonCodingSpecialty for {denied}"
+        );
+    }
+}
+
+#[test]
+fn parse_openrouter_zdr_endpoints_filters_active_status_and_tracks_safety_retention() {
+    let body = serde_json::to_vec(&json!({
+        "data": [
+            { "model_id": "anthropic/claude-opus-5.5", "status": 0, "safety_retention": false },
+            { "model_id": "google/gemini-4-neon", "status": 0, "safety_retention": true },
+            { "model_id": "openai/gpt-6.2-astra", "status": 0, "safety_retention": true },
+            { "model_id": "openai/gpt-6.2-astra", "status": 0, "safety_retention": false },
+            { "model_id": "org/missing-retention", "status": 0 },
+            { "model_id": "org/offline-only", "status": -2, "safety_retention": false },
+            { "model_id": "org/degraded-only", "status": -5, "safety_retention": false },
+            { "model_id": "org/no-status", "safety_retention": false },
+            { "model_id": "   ", "status": 0, "safety_retention": false },
+            "malformed-entry"
+        ]
+    }))
+    .unwrap();
+
+    let map = parse_openrouter_zdr_endpoints_response(&body).unwrap();
+    assert_eq!(
+        map.get("anthropic/claude-opus-5.5"),
+        Some(&OpenRouterZdrStatus {
+            zdr_supported: true,
+            zdr_strict: true,
+        })
+    );
+    assert_eq!(
+        map.get("google/gemini-4-neon"),
+        Some(&OpenRouterZdrStatus {
+            zdr_supported: true,
+            zdr_strict: false,
+        })
+    );
+    assert_eq!(
+        map.get("openai/gpt-6.2-astra"),
+        Some(&OpenRouterZdrStatus {
+            zdr_supported: true,
+            zdr_strict: true,
+        })
+    );
+    // Missing safety_retention is treated fail-safely as non-strict.
+    assert_eq!(
+        map.get("org/missing-retention"),
+        Some(&OpenRouterZdrStatus {
+            zdr_supported: true,
+            zdr_strict: false,
+        })
+    );
+    // Inactive / missing status endpoints are ignored.
+    assert!(!map.contains_key("org/offline-only"));
+    assert!(!map.contains_key("org/degraded-only"));
+    assert!(!map.contains_key("org/no-status"));
+
+    assert!(matches!(
+        parse_openrouter_zdr_endpoints_response(b"not-json"),
+        Err(ProviderError::Upstream(_))
+    ));
+    assert!(matches!(
+        parse_openrouter_zdr_endpoints_response(br#"{"not_data":[]}"#),
+        Err(ProviderError::Upstream(_))
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn catalog_parallel_zdr_join_warm_stale_cold_start_and_unconditional_price_observer() {
+    let zdr_mode = Arc::new(Mutex::new("outage"));
+    let zdr_saw_auth_header = Arc::new(Mutex::new(false));
+
+    let zm = zdr_mode.clone();
+    let za = zdr_saw_auth_header.clone();
+
+    let app = Router::new()
+        .route(
+            "/api/v1/models",
+            get(|| async {
+                (
+                    StatusCode::OK,
+                    [(header::CONTENT_TYPE, "application/json")],
+                    serde_json::to_string(&json!({
+                        "data": [
+                            {
+                                "id": "anthropic/claude-opus-5.5",
+                                "name": "Claude Opus 5.5",
+                                "context_length": 1_000_000,
+                                "top_provider": { "max_completion_tokens": 128_000 },
+                                "pricing": { "prompt": "0.000004", "completion": "0.00002" },
+                                "supported_parameters": ["tools", "reasoning"],
+                                "architecture": {
+                                    "input_modalities": ["text", "image"],
+                                    "output_modalities": ["text"]
+                                }
+                            },
+                            {
+                                "id": "google/gemini-4-neon",
+                                "name": "Gemini 4 Neon",
+                                "context_length": 1_048_576,
+                                "top_provider": { "max_completion_tokens": 65_536 },
+                                "pricing": { "prompt": "0.000001", "completion": "0.000005" },
+                                "supported_parameters": ["tools", "reasoning"],
+                                "architecture": {
+                                    "input_modalities": ["text", "image"],
+                                    "output_modalities": ["text"]
+                                }
+                            },
+                            {
+                                "id": "perplexity/sonar-pro",
+                                "name": "Sonar Pro",
+                                "context_length": 200_000,
+                                "pricing": { "prompt": "0.000003", "completion": "0.000015" },
+                                "supported_parameters": ["tools"],
+                                "architecture": {
+                                    "input_modalities": ["text"],
+                                    "output_modalities": ["text"]
+                                }
+                            }
+                        ]
+                    }))
+                    .unwrap(),
+                )
+                    .into_response()
+            }),
+        )
+        .route(
+            "/api/v1/endpoints/zdr",
+            get(move |headers: HeaderMap| {
+                let zm = zm.clone();
+                let za = za.clone();
+                async move {
+                    if headers.contains_key(header::AUTHORIZATION) {
+                        *za.lock().unwrap() = true;
+                    }
+                    let mode = *zm.lock().unwrap();
+                    if mode == "ok" {
+                        (
+                            StatusCode::OK,
+                            [(header::CONTENT_TYPE, "application/json")],
+                            serde_json::to_string(&json!({
+                                "data": [
+                                    { "model_id": "anthropic/claude-opus-5.5", "status": 0, "safety_retention": false },
+                                    { "model_id": "google/gemini-4-neon", "status": 0, "safety_retention": true },
+                                    { "model_id": "perplexity/sonar-pro", "status": -2, "safety_retention": false }
+                                ]
+                            }))
+                            .unwrap(),
+                        )
+                            .into_response()
+                    } else {
+                        (StatusCode::SERVICE_UNAVAILABLE, "zdr down").into_response()
+                    }
+                }
+            }),
+        );
+
+    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    tokio::task::yield_now().await;
+
+    let price_obs = Arc::new(RecordingPriceObserver::default());
+    let provider = OpenRouterProvider::new(
+        format!("http://{addr}/api/v1"),
+        Some("sk-or-v1-zdr-catalog-key".into()),
+        10,
+    )
+    .unwrap()
+    .with_catalog_price_observer(price_obs.clone());
+
+    // 1. Cold-start /endpoints/zdr outage -> zdr_fetched == false, zdr_error present,
+    //    all models preserved (including non-coding sonar-pro) & price_observer gets all 3.
+    let cold = provider
+        .catalog_cache()
+        .force_refresh_snapshot()
+        .await
+        .unwrap();
+    assert!(!cold.zdr_fetched);
+    assert!(cold.zdr_error.is_some());
+    assert_eq!(cold.models.len(), 3);
+    assert!(
+        cold.models
+            .iter()
+            .all(|m| !m.zdr_supported && !m.zdr_strict)
+    );
+    assert!(cold.models[0].coding_ready);
+    assert!(cold.models[1].coding_ready);
+    assert!(!cold.models[2].coding_ready);
+    assert_eq!(
+        cold.models[2].coding_filter_reasons,
+        vec![CodingFilterReason::NonCodingSpecialty]
+    );
+    assert_eq!(price_obs.batches.lock().unwrap().last().unwrap().len(), 3);
+    assert!(
+        !*zdr_saw_auth_header.lock().unwrap(),
+        "/endpoints/zdr must be fetched publicly without Authorization header"
+    );
+
+    // 2. Healthy /endpoints/zdr -> zdr_fetched == true, strict vs safety-retention joined.
+    *zdr_mode.lock().unwrap() = "ok";
+    let fresh = provider
+        .catalog_cache()
+        .force_refresh_snapshot()
+        .await
+        .unwrap();
+    assert!(fresh.zdr_fetched);
+    assert_eq!(fresh.zdr_error, None);
+    let opus = fresh
+        .models
+        .iter()
+        .find(|m| m.id == "anthropic/claude-opus-5.5")
+        .unwrap();
+    assert!(opus.zdr_supported && opus.zdr_strict);
+    let neon = fresh
+        .models
+        .iter()
+        .find(|m| m.id == "google/gemini-4-neon")
+        .unwrap();
+    assert!(neon.zdr_supported && !neon.zdr_strict);
+    let sonar = fresh
+        .models
+        .iter()
+        .find(|m| m.id == "perplexity/sonar-pro")
+        .unwrap();
+    assert!(!sonar.zdr_supported && !sonar.zdr_strict);
+
+    // 3. Subsequent /endpoints/zdr outage -> warm stale re-join preserves zdr_map with zdr_fetched == true + zdr_error.
+    *zdr_mode.lock().unwrap() = "outage";
+    let warm_stale = provider
+        .catalog_cache()
+        .force_refresh_snapshot()
+        .await
+        .unwrap();
+    assert!(warm_stale.zdr_fetched);
+    assert!(warm_stale.zdr_error.is_some());
+    let opus_stale = warm_stale
+        .models
+        .iter()
+        .find(|m| m.id == "anthropic/claude-opus-5.5")
+        .unwrap();
+    assert!(opus_stale.zdr_supported && opus_stale.zdr_strict);
+    let neon_stale = warm_stale
+        .models
+        .iter()
+        .find(|m| m.id == "google/gemini-4-neon")
+        .unwrap();
+    assert!(neon_stale.zdr_supported && !neon_stale.zdr_strict);
+
+    // cached_snapshot() reflects the stored state without network calls.
+    assert_eq!(provider.catalog_cache().cached_snapshot(), Some(warm_stale));
+
+    handle.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn zdr_only_injects_provider_block_propagates_across_constructors_and_augments_404_hint() {
+    let captured_bodies: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
+    let return_404 = Arc::new(Mutex::new(false));
+    let cb = captured_bodies.clone();
+    let r404 = return_404.clone();
+
+    let app = Router::new().route(
+        "/api/v1/chat/completions",
+        post(move |body: Bytes| {
+            let cb = cb.clone();
+            let r404 = r404.clone();
+            async move {
+                let parsed: Value = serde_json::from_slice(&body).unwrap();
+                cb.lock().unwrap().push(parsed);
+                if *r404.lock().unwrap() {
+                    return (
+                        StatusCode::NOT_FOUND,
+                        [(header::CONTENT_TYPE, "application/json")],
+                        r#"{"error":{"code":404,"message":"No endpoints found matching your data policy"}}"#,
+                    )
+                        .into_response();
+                }
+                (
+                    StatusCode::OK,
+                    [(header::CONTENT_TYPE, "application/json")],
+                    r#"{"id":"gen-zdr-1","choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":"ok"}}]}"#,
+                )
+                    .into_response()
+            }
+        }),
+    );
+
+    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    tokio::task::yield_now().await;
+
+    let base_url = format!("http://{addr}/api/v1");
+    let creds = OpenRouterCredentials::new(SecretString::new("sk-or-v1-zdr-secret-key-1234"));
+    let cfg = OpenRouterConfig {
+        base_url: base_url.clone(),
+        zdr_only: true,
+        ..OpenRouterConfig::default()
+    };
+
+    // Every `from_config*` constructor propagates `zdr_only` and Debug exposes `zdr_only` without key.
+    let p_cfg = OpenRouterProvider::from_config(&cfg, Some(&creds)).unwrap();
+    assert!(p_cfg.zdr_only());
+    let dbg = format!("{p_cfg:?}");
+    assert!(dbg.contains("zdr_only: true"));
+    assert!(!dbg.contains("zdr-secret-key"));
+
+    let p_timeout =
+        OpenRouterProvider::from_config_with_timeout(&cfg, Some(&creds), Duration::from_secs(5))
+            .unwrap();
+    assert!(p_timeout.zdr_only());
+
+    let store = Arc::new(MemoryAuthStore::default());
+    store.save_openrouter(&creds).unwrap();
+    let p_store = OpenRouterProvider::from_config_and_auth_store(&cfg, store).unwrap();
+    assert!(p_store.zdr_only());
+
+    let p_off =
+        OpenRouterProvider::new(base_url, Some("sk-or-v1-zdr-secret-key-1234".into()), 10).unwrap();
+    assert!(!p_off.zdr_only());
+
+    let slug = openrouter_to_proxy_slug("qwen/qwen4-max", None);
+    let make_req = || ForwardRequest {
+        path_and_query: format!("/v1beta/models/{slug}:generateContent"),
+        body: Bytes::from_static(br#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#),
+        content_type: Some("application/json".into()),
+        api_key_override: None,
+        conversation_id: None,
+    };
+
+    // 1. zdr_only == true injects provider: { zdr: true, data_collection: "deny" }.
+    let ok_zdr = p_cfg.forward_gemini(make_req()).await.unwrap();
+    assert_eq!(ok_zdr.status, 200);
+    // 2. zdr_only == false omits provider block.
+    let ok_std = p_off.forward_gemini(make_req()).await.unwrap();
+    assert_eq!(ok_std.status, 200);
+
+    {
+        let bodies = captured_bodies.lock().unwrap();
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(
+            bodies[0]["provider"],
+            json!({ "zdr": true, "data_collection": "deny" })
+        );
+        assert!(bodies[1].get("provider").is_none());
+    }
+
+    // 3. HTTP 404 with zdr_only == true includes actionable ZDR hint; zdr_only == false does not.
+    *return_404.lock().unwrap() = true;
+    let err_zdr = p_cfg.forward_gemini(make_req()).await.unwrap();
+    assert_eq!(err_zdr.status, 404);
+    let mut zdr_bytes = Vec::new();
+    let mut s = err_zdr.stream;
+    while let Some(chunk) = s.next().await {
+        zdr_bytes.extend_from_slice(&chunk.unwrap());
+    }
+    let zdr_json: Value = serde_json::from_slice(&zdr_bytes).unwrap();
+    assert_eq!(
+        zdr_json["error"]["message"],
+        "OpenRouter endpoint or model not found (Zero Data Retention is enabled — this model may have no eligible ZDR endpoint for your account)"
+    );
+
+    let err_std = p_off.forward_gemini(make_req()).await.unwrap();
+    assert_eq!(err_std.status, 404);
+    let mut std_bytes = Vec::new();
+    let mut s2 = err_std.stream;
+    while let Some(chunk) = s2.next().await {
+        std_bytes.extend_from_slice(&chunk.unwrap());
+    }
+    let std_json: Value = serde_json::from_slice(&std_bytes).unwrap();
+    assert_eq!(
+        std_json["error"]["message"],
+        "OpenRouter endpoint or model not found"
+    );
+
+    handle.abort();
+}

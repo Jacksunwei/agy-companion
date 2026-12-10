@@ -30,8 +30,9 @@ pub use chat_completions::{
     MaxTokensField, ObservedCallCost, ReasoningDetailsAccumulator, ReasoningRequestFormat,
     ResolvedChatModel, UsageCostObserver, decode_reasoning_details_signature,
     encode_reasoning_details_signature, parse_gemini_chat_path,
-    sanitize_chat_completion_error_json, synthesize_chat_response_id,
-    translate_chat_completion_unary_response, translate_gemini_to_chat_completions_request,
+    sanitize_chat_completion_error_json, sanitize_chat_completion_error_json_with_hint,
+    synthesize_chat_response_id, translate_chat_completion_unary_response,
+    translate_gemini_to_chat_completions_request,
 };
 pub use codex::CodexQuotaPublisher;
 pub use codex::auth::{
@@ -84,12 +85,15 @@ pub use ollama::{
     translate_ollama_unary_response,
 };
 pub use openrouter::{
-    DEFAULT_OPENROUTER_CATALOG_TTL, DEFAULT_OPENROUTER_METADATA_TIMEOUT,
-    MAX_OPENROUTER_KEY_BODY_BYTES, MAX_OPENROUTER_MODELS_BODY_BYTES, OPENROUTER_HTTP_REFERER,
-    OPENROUTER_X_TITLE, OpenRouterCatalogCache, OpenRouterCatalogPriceObserver, OpenRouterDialect,
+    CodingFilterReason, DEFAULT_OPENROUTER_CATALOG_TTL, DEFAULT_OPENROUTER_METADATA_TIMEOUT,
+    MAX_OPENROUTER_KEY_BODY_BYTES, MAX_OPENROUTER_MODELS_BODY_BYTES, MAX_OPENROUTER_ZDR_BODY_BYTES,
+    OPENROUTER_HTTP_REFERER, OPENROUTER_X_TITLE, OpenRouterCatalogCache,
+    OpenRouterCatalogPriceObserver, OpenRouterCatalogSnapshot, OpenRouterDialect,
     OpenRouterKeyInfo, OpenRouterModelInfo, OpenRouterModelPricing, OpenRouterProvider,
-    curated_openrouter_models_list, fetch_openrouter_key_info, filter_openrouter_models,
+    OpenRouterZdrStatus, classify_coding_fitness, curated_openrouter_models_list,
+    fetch_openrouter_key_info, filter_openrouter_models, has_colon_modifier,
     parse_non_negative_usd_rate, parse_openrouter_key_info, parse_openrouter_models_response,
+    parse_openrouter_zdr_endpoints_response,
 };
 pub use probe_client::{
     DEFAULT_PROBE_TIMEOUT, HealthEvaluation, LoopbackProxyClient, MAX_PROBE_BODY_BYTES, ProbeError,

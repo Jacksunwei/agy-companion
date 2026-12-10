@@ -15,6 +15,7 @@ import {
   formatModelLabel,
   formatProviderBadge,
   formatProviderFullName,
+  getLiveOpenRouterPriceRevision,
   isBuiltinProvider,
   usageModelKey,
   type CostBreakdown,
@@ -23,6 +24,7 @@ import {
   DEFAULT_CODEX_MODEL_PRESETS,
   DEFAULT_MODEL_PRESETS,
   DEFAULT_OLLAMA_MODEL_PRESETS,
+  DEFAULT_OPENROUTER_MODEL_PRESETS,
   type AppState,
   type UsageBreakdownRow,
   type UsageBucket,
@@ -260,6 +262,7 @@ export function computeUsageSignature(state: AppState): string {
     state.snapshot?.supported_models ?? null,
     state.snapshot?.supported_codex_models ?? null,
     state.snapshot?.supported_ollama_models ?? null,
+    getLiveOpenRouterPriceRevision(),
   ]);
 }
 
@@ -435,6 +438,7 @@ export function buildUsageView(
     ...(state.snapshot && state.snapshot.supported_ollama_models.length > 0
       ? state.snapshot.supported_ollama_models
       : DEFAULT_OLLAMA_MODEL_PRESETS),
+    ...DEFAULT_OPENROUTER_MODEL_PRESETS,
   ];
   const costs = estimateUsageSummaryCosts(summary);
   const totals = summary.totals;

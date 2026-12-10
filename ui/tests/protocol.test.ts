@@ -3,21 +3,29 @@ import fs from "node:fs";
 import { describe, it } from "node:test";
 import {
   CURATED_OLLAMA_MODEL_CATALOG,
+  CURATED_OPENROUTER_MODEL_CATALOG,
   DEFAULT_CODEX_CONFIG,
   DEFAULT_CODEX_MODEL_PRESETS,
   DEFAULT_ENABLED_CODEX_MODELS,
   DEFAULT_ENABLED_MODELS,
   DEFAULT_ENABLED_OLLAMA_MODELS,
+  DEFAULT_ENABLED_OPENROUTER_MODELS,
   DEFAULT_MODEL_PRESETS,
   DEFAULT_OLLAMA_CONFIG,
   DEFAULT_OLLAMA_MODEL_PRESETS,
+  DEFAULT_OPENROUTER_CONFIG,
+  DEFAULT_OPENROUTER_MODEL_PRESETS,
   PLACEHOLDER_API_KEY,
   extractStructuredPayload,
   extractToolErrorText,
   extractToolText,
   formatCaughtError,
   normalizeHostPlatform,
+  parseGetOpenRouterKeyResult,
+  parseGetOpenRouterModelsResult,
   parseOllamaBalanceStatus,
+  parseOpenRouterKeyStatusSnapshot,
+  parseRedactedOpenRouterConfig,
   parseSettingsSnapshot,
   parseStartCodexLoginPayload,
   parseTestConnectionPayload,
@@ -358,6 +366,96 @@ describe("golden wire fixtures (Rust <-> TS parity)", () => {
       manual_cooldown_remaining_secs: null,
       auto_check_enabled: true,
       auto_check_disabled_by_env: false,
+    });
+  });
+
+  it("parses openrouter_models_catalog.json and openrouter_key_status.json golden fixtures", () => {
+    const catalogRaw = loadFixture("openrouter_models_catalog.json");
+    const catalog = parseGetOpenRouterModelsResult(catalogRaw);
+    assert.ok(catalog !== null);
+    assert.equal(catalog.total_count, 6);
+    assert.equal(catalog.coding_ready_count, 4);
+    assert.equal(catalog.zdr_fetched, true);
+    assert.equal(catalog.zdr_error, null);
+    assert.equal(catalog.cached, false);
+    assert.equal(catalog.fetched_at_ms, 1_747_300_000_000);
+    assert.equal(catalog.models.length, 6);
+    assert.equal(catalog.curated_models.length, 8);
+    assert.deepEqual(
+      catalog.curated_models.map((m) => m.id),
+      CURATED_OPENROUTER_MODEL_CATALOG.map((m) => m.id),
+    );
+
+    const opus = catalog.models[0];
+    assert.equal(opus.id, "anthropic/claude-opus-5.5");
+    assert.equal(opus.context_length, 1_000_000);
+    assert.equal(opus.max_output_tokens, 128_000);
+    assert.equal(opus.pricing.prompt, 0.000005);
+    assert.equal(opus.pricing.completion, 0.000025);
+    assert.equal(opus.pricing.input_cache_read, 0.0000005);
+    assert.equal(opus.pricing.input_cache_write, 0.00000625);
+    assert.equal(opus.coding_ready, true);
+    assert.deepEqual(opus.coding_filter_reasons, []);
+    assert.equal(opus.zdr_supported, true);
+    assert.equal(opus.zdr_strict, true);
+
+    const sonnet = catalog.models[1];
+    assert.equal(sonnet.id, "anthropic/claude-sonnet-5.5");
+    assert.equal(sonnet.zdr_supported, true);
+    assert.equal(sonnet.zdr_strict, false);
+
+    const freeModel = catalog.models[3];
+    assert.equal(freeModel.id, "qwen/qwen4-coder:free");
+    assert.equal(freeModel.pricing.prompt, 0);
+    assert.equal(freeModel.pricing.completion, 0);
+    assert.equal(freeModel.coding_ready, true);
+    assert.equal(freeModel.zdr_supported, false);
+
+    const autoRouter = catalog.models[4];
+    assert.equal(autoRouter.id, "openrouter/auto");
+    assert.equal(autoRouter.pricing.prompt, null);
+    assert.equal(autoRouter.pricing.completion, null);
+    assert.equal(autoRouter.coding_ready, false);
+    assert.deepEqual(autoRouter.coding_filter_reasons, ["no_tools", "dynamic_router"]);
+
+    const flux = catalog.models[5];
+    assert.equal(flux.id, "black-forest-labs/flux-2-pro");
+    assert.equal(flux.pricing.image, 0.04);
+    assert.equal(flux.coding_ready, false);
+    assert.deepEqual(flux.coding_filter_reasons, [
+      "non_text_output",
+      "no_tools",
+      "low_context",
+    ]);
+
+    const keyRaw = loadFixture("openrouter_key_status.json");
+    const keyRes = parseGetOpenRouterKeyResult(keyRaw);
+    assert.deepEqual(keyRes, {
+      configured: true,
+      stale: false,
+      last_error: null,
+      key_status: {
+        label: "dev-coding-key",
+        limit_usd: 50,
+        limit_remaining_usd: 31.4,
+        limit_reset: "monthly",
+        include_byok_in_limit: false,
+        usage_usd: 18.6,
+        usage_daily_usd: 1.42,
+        usage_weekly_usd: 6.1,
+        usage_monthly_usd: 18.6,
+        byok_usage_usd: 0.85,
+        byok_usage_daily_usd: 0.2,
+        byok_usage_weekly_usd: 0.5,
+        byok_usage_monthly_usd: 0.85,
+        is_free_tier: false,
+        rate_limit_requests: 200,
+        rate_limit_interval: "10s",
+        free_model_daily_requests: 1000,
+        fetched_at_ms: 1_747_300_000_000,
+        next_allowed_poll_at_ms: 1_747_300_060_000,
+        last_error: null,
+      },
     });
   });
 });
@@ -1178,6 +1276,18 @@ describe("tool envelope helpers, normalizeHostPlatform & validateApiKey", () => 
       "API key must contain printable ASCII characters with no spaces.",
     );
     assert.equal(validateApiKey("ol_valid_key_1234", "ollama"), null);
+
+    assert.equal(validateApiKey("", "openrouter"), "Paste an OpenRouter API key first.");
+    assert.equal(validateApiKey("   ", "openrouter"), "Paste an OpenRouter API key first.");
+    assert.equal(
+      validateApiKey(PLACEHOLDER_API_KEY, "openrouter"),
+      "Placeholder key cannot be saved. Paste a real OpenRouter API key.",
+    );
+    assert.equal(
+      validateApiKey("sk-or-v1 bad key", "openrouter"),
+      "API key must contain printable ASCII characters with no spaces.",
+    );
+    assert.equal(validateApiKey("sk-or-v1-valid-token-1234", "openrouter"), null);
   });
 
   it("parses settings_ollama_balance.json, fails safe on malformed ollama_balance, and gates on api_key_configured", () => {
@@ -1251,5 +1361,177 @@ describe("tool envelope helpers, normalizeHostPlatform & validateApiKey", () => 
     const badOllama = cloneJson(active);
     badOllama.config.providers.ollama = "bad" as unknown as Record<string, unknown>;
     assert.equal(parseSettingsSnapshot(badOllama), null);
+  });
+
+  it("parses OpenRouter config (including serde-omitted api_key_hint and zdr_only), catalog, and key status", () => {
+    // Curated catalog invariants
+    assert.equal(CURATED_OPENROUTER_MODEL_CATALOG.length, 8);
+    assert.equal(DEFAULT_ENABLED_OPENROUTER_MODELS.length, 6);
+    assert.equal(DEFAULT_OPENROUTER_MODEL_PRESETS.length, 8);
+    assert.deepEqual(
+      CURATED_OPENROUTER_MODEL_CATALOG.filter((m) => m.defaultOn).map((m) => m.id),
+      DEFAULT_ENABLED_OPENROUTER_MODELS,
+    );
+
+    // Omitted providers.openrouter defaults cleanly
+    assert.deepEqual(parseRedactedOpenRouterConfig(undefined), DEFAULT_OPENROUTER_CONFIG);
+
+    // Serde omission parity: unconfigured with zdr_only: true and api_key_hint OMITTED
+    const zdrUnconfigured = parseRedactedOpenRouterConfig({
+      base_url: "https://openrouter.ai/api/v1",
+      api_key_configured: false,
+      enabled_models: [...DEFAULT_ENABLED_OPENROUTER_MODELS],
+      timeout_secs: 900,
+      zdr_only: true,
+    });
+    assert.deepEqual(zdrUnconfigured, {
+      base_url: "https://openrouter.ai/api/v1",
+      api_key_configured: false,
+      api_key_hint: null,
+      enabled_models: [...DEFAULT_ENABLED_OPENROUTER_MODELS],
+      timeout_secs: 900,
+      zdr_only: true,
+    });
+
+    // Omitted zdr_only defaults to false
+    const omittedZdr = parseRedactedOpenRouterConfig({
+      base_url: "https://openrouter.ai/api/v1",
+      api_key_configured: true,
+      api_key_hint: "sk-o...abcd",
+      enabled_models: ["anthropic/claude-opus-5.5"],
+      timeout_secs: 900,
+    });
+    assert.equal(omittedZdr?.zdr_only, false);
+    assert.equal(omittedZdr?.api_key_hint, "sk-o...abcd");
+
+    // Invalid types fail closed
+    assert.equal(
+      parseRedactedOpenRouterConfig({
+        base_url: "https://openrouter.ai/api/v1",
+        api_key_configured: false,
+        api_key_hint: 123,
+        timeout_secs: 900,
+      }),
+      null,
+    );
+    assert.equal(
+      parseRedactedOpenRouterConfig({
+        base_url: "https://openrouter.ai/api/v1",
+        api_key_configured: false,
+        zdr_only: "true",
+        timeout_secs: 900,
+      }),
+      null,
+    );
+
+    // Inline GetOpenRouterModelsResult parsing
+    const catalogParsed = parseGetOpenRouterModelsResult({
+      models: [
+        {
+          id: "anthropic/claude-opus-5.5",
+          name: "Claude Opus 5.5",
+          context_length: 1_000_000,
+          max_output_tokens: 128_000,
+          pricing: {
+            prompt: 0.000004,
+            completion: 0.00002,
+            input_cache_read: 0.0000004,
+          },
+          supports_reasoning: true,
+          supports_vision: true,
+          supports_tools: true,
+          supports_structured_outputs: true,
+          coding_ready: true,
+          coding_filter_reasons: [],
+          zdr_supported: true,
+          zdr_strict: true,
+        },
+        {
+          id: "openrouter/auto",
+          name: "OpenRouter Auto",
+          context_length: 2_000_000,
+          pricing: {},
+          supports_reasoning: true,
+          supports_vision: true,
+          supports_tools: true,
+          supports_structured_outputs: true,
+          coding_ready: false,
+          coding_filter_reasons: ["dynamic_router", "unknown_future_reason"],
+          zdr_supported: false,
+          zdr_strict: false,
+        },
+      ],
+      total_count: 449,
+      coding_ready_count: 279,
+      zdr_fetched: true,
+      cached: false,
+      fetched_at_ms: 1_765_000_000_000,
+      curated_models: [],
+    });
+    assert.ok(catalogParsed !== null);
+    assert.equal(catalogParsed.models.length, 2);
+    assert.equal(catalogParsed.total_count, 449);
+    assert.equal(catalogParsed.coding_ready_count, 279);
+    assert.equal(catalogParsed.zdr_fetched, true);
+    assert.equal(catalogParsed.zdr_error, null);
+    assert.deepEqual(catalogParsed.models[1].coding_filter_reasons, ["dynamic_router"]);
+    assert.equal(catalogParsed.models[1].pricing.prompt, null);
+    assert.deepEqual(catalogParsed.curated_models, DEFAULT_OPENROUTER_MODEL_PRESETS);
+
+    // Inline GetOpenRouterKeyResult + SettingsSnapshot openrouter_key_status gating
+    const keyStatusRaw = {
+      label: "dev-key",
+      limit_usd: 50,
+      limit_remaining_usd: 35.5,
+      limit_reset: "monthly",
+      include_byok_in_limit: false,
+      usage_usd: 14.5,
+      usage_daily_usd: 1.25,
+      usage_weekly_usd: 6.0,
+      usage_monthly_usd: 14.5,
+      byok_usage_usd: 2.0,
+      byok_usage_daily_usd: 0.5,
+      byok_usage_weekly_usd: 1.5,
+      byok_usage_monthly_usd: 2.0,
+      is_free_tier: false,
+      fetched_at_ms: 1_765_000_000_000,
+      next_allowed_poll_at_ms: 1_765_000_060_000,
+    };
+    const keySnap = parseOpenRouterKeyStatusSnapshot(keyStatusRaw);
+    assert.ok(keySnap !== null);
+    assert.equal(keySnap.limit_usd, 50);
+    assert.equal(keySnap.limit_remaining_usd, 35.5);
+    assert.equal(keySnap.limit_reset, "monthly");
+    assert.equal(keySnap.free_model_daily_requests, null);
+
+    const keyResult = parseGetOpenRouterKeyResult({
+      configured: true,
+      key_status: keyStatusRaw,
+      stale: false,
+    });
+    assert.ok(keyResult !== null);
+    assert.equal(keyResult.configured, true);
+    assert.equal(keyResult.stale, false);
+    assert.deepEqual(keyResult.key_status, keySnap);
+
+    // Gated on api_key_configured inside parseSettingsSnapshot
+    const active = cloneJson(loadFixture("settings_snapshot_active.json")) as Record<string, unknown> & {
+      config: { providers: Record<string, unknown> };
+    };
+    assert.equal(
+      parseSettingsSnapshot({ ...active, openrouter_key_status: keyStatusRaw })?.openrouter_key_status,
+      null,
+    );
+    active.config.providers.openrouter = {
+      base_url: "https://openrouter.ai/api/v1",
+      api_key_configured: true,
+      api_key_hint: "sk-o...9999",
+      enabled_models: [...DEFAULT_ENABLED_OPENROUTER_MODELS],
+      timeout_secs: 900,
+      zdr_only: true,
+    };
+    const parsedConfigured = parseSettingsSnapshot({ ...active, openrouter_key_status: keyStatusRaw });
+    assert.deepEqual(parsedConfigured?.openrouter_key_status, keySnap);
+    assert.equal(parsedConfigured?.config.providers.openrouter.zdr_only, true);
   });
 });

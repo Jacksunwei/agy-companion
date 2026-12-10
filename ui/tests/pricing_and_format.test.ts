@@ -26,10 +26,12 @@ import {
   formatModelLabel,
   formatProviderBadge,
   formatProviderFullName,
+  getLiveOpenRouterPriceRevision,
   getModelContextWindow,
   getModelListPrice,
   isBuiltinProvider,
   sessionModelKey,
+  setLiveOpenRouterModelPrices,
   usageModelKey,
 } from "../src/pricing.ts";
 import {
@@ -1112,5 +1114,170 @@ describe("dom.ts pure formatters", () => {
     assert.equal(formatResolvedPlanLabel("organization"), "Organization");
     assert.equal(formatResolvedPlanLabel("personal"), "Personal");
     assert.equal(formatResolvedPlanLabel(null), null);
+  });
+
+  it("formats OpenRouter provider badges/labels and applies live per-token -> per-1M pricing overlay", () => {
+    assert.equal(formatProviderBadge("openrouter", "proxy"), "OpenRouter");
+    assert.equal(formatProviderFullName("openrouter", "proxy"), "OpenRouter");
+    assert.equal(isBuiltinProvider("openrouter", "proxy"), false);
+
+    assert.equal(formatModelLabel("anthropic/claude-opus-5.5", []), "Claude Opus 5.5");
+    assert.equal(formatModelLabel("moonshotai/kimi-k3.1-pro", []), "Kimi K3.1 Pro");
+    assert.equal(formatModelLabel("deepseek/deepseek-v4.1-flash", []), "DeepSeek V4.1 Flash");
+    assert.equal(formatModelLabel("z-ai/glm-5.4", []), "GLM-5.4");
+    assert.equal(formatModelLabel("qwen/qwen4-max", []), "Qwen4 Max");
+
+    // Static curated OpenRouter pricing resolves before live overlay loads
+    const staticOpus = getModelListPrice("anthropic/claude-opus-5.5");
+    assert.ok(staticOpus !== null);
+    assert.equal(staticOpus.inputPerM, 4.0);
+    assert.equal(staticOpus.outputPerM, 20.0);
+
+    const revBefore = getLiveOpenRouterPriceRevision();
+    const sampleLiveModels = [
+      {
+        id: "anthropic/claude-opus-5.5",
+        name: "Claude Opus 5.5",
+        context_length: 1_000_000,
+        max_output_tokens: 128_000,
+        pricing: {
+          prompt: 0.0000045,
+          completion: 0.000022,
+          input_cache_read: 0.00000045,
+          input_cache_write: null,
+          request: null,
+          image: null,
+        },
+        supports_reasoning: true,
+        supports_vision: true,
+        supports_tools: true,
+        supports_structured_outputs: true,
+        coding_ready: true,
+        coding_filter_reasons: [],
+        zdr_supported: true,
+        zdr_strict: true,
+      },
+      {
+        id: "x-ai/grok-4.7",
+        name: "Grok 4.7",
+        context_length: 1_000_000,
+        max_output_tokens: 65_536,
+        pricing: {
+          prompt: 0.0000025,
+          completion: 0.00001,
+          input_cache_read: null, // must default to prompt, never $0
+          input_cache_write: null,
+          request: null,
+          image: null,
+        },
+        supports_reasoning: true,
+        supports_vision: true,
+        supports_tools: true,
+        supports_structured_outputs: true,
+        coding_ready: true,
+        coding_filter_reasons: [],
+        zdr_supported: true,
+        zdr_strict: true,
+      },
+      {
+        id: "google/gemma-4-31b-it:free",
+        name: "Gemma 4 31B (Free)",
+        context_length: 262_144,
+        max_output_tokens: 32_768,
+        pricing: {
+          prompt: 0,
+          completion: 0,
+          input_cache_read: null,
+          input_cache_write: null,
+          request: null,
+          image: null,
+        },
+        supports_reasoning: true,
+        supports_vision: true,
+        supports_tools: true,
+        supports_structured_outputs: true,
+        coding_ready: true,
+        coding_filter_reasons: [],
+        zdr_supported: false,
+        zdr_strict: false,
+      },
+      {
+        id: "openrouter/auto",
+        name: "OpenRouter Auto",
+        context_length: 2_000_000,
+        max_output_tokens: 128_000,
+        pricing: {
+          prompt: null,
+          completion: null,
+          input_cache_read: null,
+          input_cache_write: null,
+          request: null,
+          image: null,
+        },
+        supports_reasoning: true,
+        supports_vision: true,
+        supports_tools: true,
+        supports_structured_outputs: true,
+        coding_ready: false,
+        coding_filter_reasons: ["dynamic_router"],
+        zdr_supported: false,
+        zdr_strict: false,
+      },
+    ];
+    try {
+      setLiveOpenRouterModelPrices(sampleLiveModels);
+
+      assert.equal(getLiveOpenRouterPriceRevision(), revBefore + 1);
+
+      // Identical refresh is a no-op and must not bump revision
+      setLiveOpenRouterModelPrices(sampleLiveModels.map((m) => ({ ...m, pricing: { ...m.pricing } })));
+      assert.equal(getLiveOpenRouterPriceRevision(), revBefore + 1);
+
+      // Changing any priced field (e.g. context_length) increments revision
+      setLiveOpenRouterModelPrices(
+        sampleLiveModels.map((m) =>
+          m.id === "x-ai/grok-4.7" ? { ...m, context_length: 2_000_000 } : m,
+        ),
+      );
+      assert.equal(getLiveOpenRouterPriceRevision(), revBefore + 2);
+      // Restore original sample for assertions below
+      setLiveOpenRouterModelPrices(sampleLiveModels);
+      assert.equal(getLiveOpenRouterPriceRevision(), revBefore + 3);
+
+      // Live overlay overrides static curated rate
+      const liveOpus = getModelListPrice("anthropic/claude-opus-5.5");
+      assert.ok(liveOpus !== null);
+      assert.ok(Math.abs(liveOpus.inputPerM - 4.5) < 1e-9);
+      assert.ok(Math.abs(liveOpus.cachedPerM - 0.45) < 1e-9);
+      assert.ok(Math.abs(liveOpus.outputPerM - 22.0) < 1e-9);
+
+      // Missing input_cache_read defaults to prompt (never 0)
+      const grok = getModelListPrice("x-ai/grok-4.7");
+      assert.ok(grok !== null);
+      assert.ok(Math.abs(grok.inputPerM - 2.5) < 1e-9);
+      assert.ok(Math.abs(grok.cachedPerM - 2.5) < 1e-9);
+      assert.ok(Math.abs(grok.outputPerM - 10.0) < 1e-9);
+
+      // :free resolves to $0/$0/$0 (priced at $0.00, not unpriced null)
+      const freeRate = getModelListPrice("google/gemma-4-31b-it:free");
+      assert.deepEqual(freeRate, {
+        inputPerM: 0,
+        cachedPerM: 0,
+        outputPerM: 0,
+        contextWindow: 262_144,
+      });
+      const freeCost = estimateTokensCost("google/gemma-4-31b-it:free", {
+        inputTokens: 100_000,
+        cachedTokens: 50_000,
+        outputTokens: 10_000,
+      });
+      assert.ok(freeCost !== null);
+      assert.equal(freeCost.totalUsd, 0);
+
+      // Dynamic router with null prompt/completion stays unpriced null
+      assert.equal(getModelListPrice("openrouter/auto"), null);
+    } finally {
+      setLiveOpenRouterModelPrices([]);
+    }
   });
 });

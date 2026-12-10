@@ -1,0 +1,162 @@
+{
+  "models": [
+    {
+      "id": "anthropic/claude-opus-5.5",
+      "name": "Anthropic: Claude Opus 5.5",
+      "context_length": 1000000,
+      "max_output_tokens": 128000,
+      "pricing": {
+        "prompt": 0.000005,
+        "completion": 0.000025,
+        "input_cache_read": 0.0000005,
+        "input_cache_write": 0.00000625
+      },
+      "supports_reasoning": true,
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_structured_outputs": true,
+      "coding_ready": true,
+      "zdr_supported": true,
+      "zdr_strict": true
+    },
+    {
+      "id": "anthropic/claude-sonnet-5.5",
+      "name": "Anthropic: Claude Sonnet 5.5",
+      "context_length": 1000000,
+      "max_output_tokens": 128000,
+      "pricing": {
+        "prompt": 0.000003,
+        "completion": 0.000015,
+        "input_cache_read": 0.0000003
+      },
+      "supports_reasoning": true,
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_structured_outputs": true,
+      "coding_ready": true,
+      "zdr_supported": true,
+      "zdr_strict": false
+    },
+    {
+      "id": "deepseek/deepseek-v4.1-flash:tee",
+      "name": "DeepSeek: V4.1 Flash (TEE)",
+      "context_length": 1048576,
+      "max_output_tokens": 65536,
+      "pricing": {
+        "prompt": 0.0000004,
+        "completion": 0.0000016,
+        "input_cache_read": 0.0000001
+      },
+      "supports_reasoning": true,
+      "supports_vision": false,
+      "supports_tools": true,
+      "supports_structured_outputs": true,
+      "coding_ready": true,
+      "zdr_supported": true,
+      "zdr_strict": true
+    },
+    {
+      "id": "qwen/qwen4-coder:free",
+      "name": "Qwen: Qwen4 Coder (free)",
+      "context_length": 131072,
+      "max_output_tokens": 32768,
+      "pricing": {
+        "prompt": 0.0,
+        "completion": 0.0
+      },
+      "supports_reasoning": false,
+      "supports_vision": false,
+      "supports_tools": true,
+      "supports_structured_outputs": false,
+      "coding_ready": true,
+      "zdr_supported": false,
+      "zdr_strict": false
+    },
+    {
+      "id": "openrouter/auto",
+      "name": "Auto Router",
+      "context_length": 200000,
+      "pricing": {},
+      "supports_reasoning": false,
+      "supports_vision": false,
+      "supports_tools": false,
+      "supports_structured_outputs": false,
+      "coding_ready": false,
+      "coding_filter_reasons": [
+        "no_tools",
+        "dynamic_router"
+      ],
+      "zdr_supported": false,
+      "zdr_strict": false
+    },
+    {
+      "id": "black-forest-labs/flux-2-pro",
+      "name": "Black Forest Labs: FLUX.2 Pro",
+      "context_length": 4096,
+      "pricing": {
+        "prompt": 0.0,
+        "completion": 0.0,
+        "image": 0.04
+      },
+      "supports_reasoning": false,
+      "supports_vision": true,
+      "supports_tools": false,
+      "supports_structured_outputs": false,
+      "coding_ready": false,
+      "coding_filter_reasons": [
+        "non_text_output",
+        "no_tools",
+        "low_context"
+      ],
+      "zdr_supported": false,
+      "zdr_strict": false
+    }
+  ],
+  "total_count": 6,
+  "coding_ready_count": 4,
+  "zdr_fetched": true,
+  "cached": false,
+  "fetched_at_ms": 1747300000000,
+  "curated_models": [
+    {
+      "id": "anthropic/claude-opus-5.5",
+      "display_name": "Claude Opus 5.5 (OpenRouter)",
+      "short_label": "Claude Opus 5.5"
+    },
+    {
+      "id": "anthropic/claude-sonnet-5.5",
+      "display_name": "Claude Sonnet 5.5 (OpenRouter)",
+      "short_label": "Claude Sonnet 5.5"
+    },
+    {
+      "id": "openai/gpt-6.2-astra",
+      "display_name": "GPT-6.2 Astra (OpenRouter)",
+      "short_label": "GPT-6.2 Astra"
+    },
+    {
+      "id": "google/gemini-4-neon",
+      "display_name": "Gemini 4 Neon (OpenRouter)",
+      "short_label": "Gemini 4 Neon"
+    },
+    {
+      "id": "moonshotai/kimi-k3.1-pro",
+      "display_name": "Kimi K3.1 Pro (OpenRouter)",
+      "short_label": "Kimi K3.1 Pro"
+    },
+    {
+      "id": "deepseek/deepseek-v4.1-flash",
+      "display_name": "DeepSeek V4.1 Flash (OpenRouter)",
+      "short_label": "DeepSeek V4.1 Flash"
+    },
+    {
+      "id": "z-ai/glm-5.4",
+      "display_name": "GLM-5.4 (OpenRouter)",
+      "short_label": "GLM-5.4"
+    },
+    {
+      "id": "qwen/qwen4-max",
+      "display_name": "Qwen4 Max (OpenRouter)",
+      "short_label": "Qwen4 Max"
+    }
+  ]
+}

@@ -83,6 +83,15 @@ export interface RedactedOllamaConfig {
   api_key_hint: string | null;
 }
 
+export interface RedactedOpenRouterConfig {
+  base_url: string;
+  api_key_configured: boolean;
+  api_key_hint: string | null;
+  enabled_models: string[];
+  timeout_secs: number;
+  zdr_only: boolean;
+}
+
 export interface RedactedConfig {
   schema_version: number;
   proxy: ProxyConfig;
@@ -90,6 +99,7 @@ export interface RedactedConfig {
     gemini: RedactedGeminiConfig;
     codex: RedactedCodexConfig;
     ollama: RedactedOllamaConfig;
+    openrouter: RedactedOpenRouterConfig;
   };
   launcher_auto_start: boolean | null;
   check_for_updates?: boolean | null;
@@ -235,6 +245,83 @@ export interface OllamaBalanceStatus {
   refreshing: boolean;
 }
 
+export type CodingFilterReason =
+  | "non_text_input"
+  | "non_text_output"
+  | "no_tools"
+  | "low_context"
+  | "low_max_output"
+  | "dynamic_router"
+  | "batch_only"
+  | "web_search_surcharge"
+  | "non_coding_specialty";
+
+export interface OpenRouterModelPricing {
+  prompt: number | null;
+  completion: number | null;
+  input_cache_read: number | null;
+  input_cache_write: number | null;
+  request: number | null;
+  image: number | null;
+}
+
+export interface OpenRouterModelInfo {
+  id: string;
+  name: string;
+  context_length: number | null;
+  max_output_tokens: number | null;
+  pricing: OpenRouterModelPricing;
+  supports_reasoning: boolean;
+  supports_vision: boolean;
+  supports_tools: boolean;
+  supports_structured_outputs: boolean;
+  coding_ready: boolean;
+  coding_filter_reasons: CodingFilterReason[];
+  zdr_supported: boolean;
+  zdr_strict: boolean;
+}
+
+export interface GetOpenRouterModelsResult {
+  models: OpenRouterModelInfo[];
+  total_count: number;
+  coding_ready_count: number;
+  zdr_fetched: boolean;
+  zdr_error: string | null;
+  cached: boolean;
+  fetched_at_ms: number | null;
+  curated_models: ModelPreset[];
+}
+
+export interface OpenRouterKeyStatusSnapshot {
+  label: string | null;
+  limit_usd: number | null;
+  limit_remaining_usd: number | null;
+  limit_reset: string | null;
+  include_byok_in_limit: boolean;
+  usage_usd: number;
+  usage_daily_usd: number;
+  usage_weekly_usd: number;
+  usage_monthly_usd: number;
+  byok_usage_usd: number;
+  byok_usage_daily_usd: number;
+  byok_usage_weekly_usd: number;
+  byok_usage_monthly_usd: number;
+  is_free_tier: boolean;
+  rate_limit_requests: number | null;
+  rate_limit_interval: string | null;
+  free_model_daily_requests: number | null;
+  fetched_at_ms: number;
+  next_allowed_poll_at_ms: number;
+  last_error: string | null;
+}
+
+export interface GetOpenRouterKeyResult {
+  configured: boolean;
+  key_status: OpenRouterKeyStatusSnapshot | null;
+  stale: boolean;
+  last_error: string | null;
+}
+
 export interface SessionUsageScope {
   conversation_id: string;
   root_conversation_id: string;
@@ -277,6 +364,7 @@ export interface SettingsSnapshot {
   codex_login_pending: boolean;
   codex_usage_limits?: CodexUsageLimits | null;
   ollama_balance?: OllamaBalanceStatus | null;
+  openrouter_key_status?: OpenRouterKeyStatusSnapshot | null;
   antigravity_subscription: AntigravitySubscription | null;
   platform: HostPlatform;
   account_plan: AccountPlanStatus;
@@ -345,7 +433,7 @@ export type UsageCache = Partial<Record<UsageRange, CachedUsageEntry>>;
 
 export type ApiKeyPatch = "clear" | { set: string };
 
-export type TestConnectionProvider = "gemini" | "codex" | "ollama";
+export type TestConnectionProvider = "gemini" | "codex" | "ollama" | "openrouter";
 
 export interface CodexSettingsPatch {
   base_url?: string;
@@ -358,6 +446,14 @@ export interface OllamaSettingsPatch {
   enabled_models?: string[];
 }
 
+export interface OpenRouterSettingsPatch {
+  api_key?: ApiKeyPatch;
+  base_url?: string;
+  enabled_models?: string[];
+  timeout_secs?: number;
+  zdr_only?: boolean;
+}
+
 export interface SaveSettingsArgs {
   providers?: {
     gemini?: {
@@ -366,6 +462,7 @@ export interface SaveSettingsArgs {
     };
     codex?: CodexSettingsPatch;
     ollama?: OllamaSettingsPatch;
+    openrouter?: OpenRouterSettingsPatch;
   };
   account_plan?: AccountPlanChoice;
   check_for_updates?: boolean;
@@ -464,6 +561,26 @@ export interface AppState {
   ollamaClearing: boolean;
   ollamaKeyFeedback: InlineFeedback | null;
   ollamaModelFeedback: InlineFeedback | null;
+
+  openrouterApiKeyDraft?: string;
+  openrouterKeyEditOpen?: boolean;
+  openrouterClearConfirmOpen?: boolean;
+  openrouterSaving?: boolean;
+  openrouterTesting?: boolean;
+  openrouterClearing?: boolean;
+  openrouterKeyFeedback?: InlineFeedback | null;
+  openrouterModelFeedback?: InlineFeedback | null;
+  openrouterKeyStatus?: OpenRouterKeyStatusSnapshot | null;
+  openrouterKeyStaleError?: string | null;
+  openrouterCatalog?: OpenRouterModelInfo[] | null;
+  openrouterCatalogTotalCount?: number;
+  openrouterCatalogCodingReadyCount?: number;
+  openrouterCatalogLoading?: boolean;
+  openrouterCatalogError?: string | null;
+  openrouterCatalogNote?: string | null;
+  openrouterZdrFetched?: boolean;
+  openrouterZdrError?: string | null;
+  openrouterZdrSaving?: boolean;
 
   usageRange: UsageRange;
   usageUnit: UsageUnit;
@@ -736,6 +853,106 @@ export const DEFAULT_OLLAMA_CONFIG: RedactedOllamaConfig = {
   api_key_hint: null,
 };
 
+export const DEFAULT_ENABLED_OPENROUTER_MODELS: ReadonlyArray<string> = [
+  "anthropic/claude-opus-5.5",
+  "anthropic/claude-sonnet-5.5",
+  "openai/gpt-6.2-astra",
+  "google/gemini-4-neon",
+  "moonshotai/kimi-k3.1-pro",
+  "deepseek/deepseek-v4.1-flash",
+];
+
+export const CURATED_OPENROUTER_MODEL_CATALOG: ReadonlyArray<CuratedModelInfo> = [
+  {
+    id: "anthropic/claude-opus-5.5",
+    label: "Claude Opus 5.5",
+    displayName: "Claude Opus 5.5",
+    defaultOn: true,
+    publisher: "Anthropic",
+    desc: "Flagship Anthropic reasoning and multi-file engineering model via OpenRouter.",
+    meta: "1M context \u00b7 Vision \u00b7 Thinking \u00b7 OpenRouter",
+  },
+  {
+    id: "anthropic/claude-sonnet-5.5",
+    label: "Claude Sonnet 5.5",
+    displayName: "Claude Sonnet 5.5",
+    defaultOn: true,
+    publisher: "Anthropic",
+    desc: "Balanced frontier coding and refactoring model via OpenRouter.",
+    meta: "1M context \u00b7 Vision \u00b7 Thinking \u00b7 OpenRouter",
+  },
+  {
+    id: "openai/gpt-6.2-astra",
+    label: "GPT-6.2 Astra",
+    displayName: "GPT-6.2 Astra",
+    defaultOn: true,
+    publisher: "OpenAI",
+    desc: "Deep reasoning and architecture model via OpenRouter.",
+    meta: "1.05M context \u00b7 Vision \u00b7 Thinking \u00b7 OpenRouter",
+  },
+  {
+    id: "google/gemini-4-neon",
+    label: "Gemini 4 Neon",
+    displayName: "Gemini 4 Neon",
+    defaultOn: true,
+    publisher: "Google",
+    desc: "Frontier multimodal coding and analysis model via OpenRouter.",
+    meta: "1.05M context \u00b7 Vision \u00b7 Thinking \u00b7 OpenRouter",
+  },
+  {
+    id: "moonshotai/kimi-k3.1-pro",
+    label: "Kimi K3.1 Pro",
+    displayName: "Kimi K3.1 Pro",
+    defaultOn: true,
+    publisher: "Moonshot AI",
+    desc: "Agentic coding and long-horizon reasoning model via OpenRouter.",
+    meta: "1.05M context \u00b7 Vision \u00b7 Thinking \u00b7 OpenRouter",
+  },
+  {
+    id: "deepseek/deepseek-v4.1-flash",
+    label: "DeepSeek V4.1 Flash",
+    displayName: "DeepSeek V4.1 Flash",
+    defaultOn: true,
+    publisher: "DeepSeek",
+    desc: "Fast, ultra-budget multimodal reasoning model via OpenRouter.",
+    meta: "1.05M context \u00b7 Vision \u00b7 Thinking \u00b7 OpenRouter",
+  },
+  {
+    id: "z-ai/glm-5.4",
+    label: "GLM-5.4",
+    displayName: "GLM-5.4",
+    defaultOn: false,
+    publisher: "Z.ai",
+    desc: "High-capability multimodal coding model via OpenRouter.",
+    meta: "1.05M context \u00b7 Vision \u00b7 Thinking \u00b7 OpenRouter",
+  },
+  {
+    id: "qwen/qwen4-max",
+    label: "Qwen4 Max",
+    displayName: "Qwen4 Max",
+    defaultOn: false,
+    publisher: "Qwen",
+    desc: "Flagship Qwen multimodal reasoning model via OpenRouter.",
+    meta: "1M context \u00b7 Vision \u00b7 Thinking \u00b7 OpenRouter",
+  },
+];
+
+export const DEFAULT_OPENROUTER_MODEL_PRESETS: ReadonlyArray<ModelPreset> =
+  CURATED_OPENROUTER_MODEL_CATALOG.map((m) => ({
+    id: m.id,
+    display_name: m.displayName,
+    short_label: m.label,
+  }));
+
+export const DEFAULT_OPENROUTER_CONFIG: RedactedOpenRouterConfig = {
+  base_url: "https://openrouter.ai/api/v1",
+  api_key_configured: false,
+  api_key_hint: null,
+  enabled_models: [...DEFAULT_ENABLED_OPENROUTER_MODELS],
+  timeout_secs: 900,
+  zdr_only: false,
+};
+
 export const DEFAULT_CONFIG: RedactedConfig = {
   schema_version: 1,
   proxy: {
@@ -758,6 +975,10 @@ export const DEFAULT_CONFIG: RedactedConfig = {
     ollama: {
       ...DEFAULT_OLLAMA_CONFIG,
       enabled_models: [...DEFAULT_ENABLED_OLLAMA_MODELS],
+    },
+    openrouter: {
+      ...DEFAULT_OPENROUTER_CONFIG,
+      enabled_models: [...DEFAULT_ENABLED_OPENROUTER_MODELS],
     },
   },
   launcher_auto_start: null,
@@ -941,6 +1162,49 @@ function parseRedactedOllamaConfig(raw: unknown): RedactedOllamaConfig | null {
   };
 }
 
+export function parseRedactedOpenRouterConfig(raw: unknown): RedactedOpenRouterConfig | null {
+  if (raw === undefined) {
+    return {
+      ...DEFAULT_OPENROUTER_CONFIG,
+      enabled_models: [...DEFAULT_ENABLED_OPENROUTER_MODELS],
+    };
+  }
+  if (!isRecord(raw)) return null;
+
+  const baseUrl = asString(raw.base_url);
+  const timeoutSecs = asNumber(raw.timeout_secs);
+  const apiKeyConfigured = asBoolean(raw.api_key_configured);
+  const apiKeyHint =
+    raw.api_key_hint === undefined ? null : asNullableString(raw.api_key_hint);
+  const zdrOnly =
+    raw.zdr_only === undefined ? false : asBoolean(raw.zdr_only);
+
+  if (
+    baseUrl === null ||
+    timeoutSecs === null ||
+    apiKeyConfigured === null ||
+    apiKeyHint === undefined ||
+    zdrOnly === null
+  ) {
+    return null;
+  }
+
+  const enabledModels = parseEnabledModelsArray(
+    raw.enabled_models,
+    DEFAULT_ENABLED_OPENROUTER_MODELS,
+  );
+  if (enabledModels === null) return null;
+
+  return {
+    base_url: baseUrl,
+    api_key_configured: apiKeyConfigured,
+    api_key_hint: apiKeyHint,
+    enabled_models: enabledModels,
+    timeout_secs: timeoutSecs,
+    zdr_only: zdrOnly,
+  };
+}
+
 function parseRedactedConfig(raw: unknown): RedactedConfig | null {
   if (!isRecord(raw) || !isRecord(raw.proxy) || !isRecord(raw.providers)) {
     return null;
@@ -953,6 +1217,9 @@ function parseRedactedConfig(raw: unknown): RedactedConfig | null {
 
   const ollama = parseRedactedOllamaConfig(raw.providers.ollama);
   if (ollama === null) return null;
+
+  const openrouter = parseRedactedOpenRouterConfig(raw.providers.openrouter);
+  if (openrouter === null) return null;
 
   const schemaVersion = asNumber(raw.schema_version) ?? 1;
   const host = asString(raw.proxy.host);
@@ -992,6 +1259,7 @@ function parseRedactedConfig(raw: unknown): RedactedConfig | null {
       },
       codex,
       ollama,
+      openrouter,
     },
     launcher_auto_start: asOptionalNullableBoolean(raw.launcher_auto_start),
     check_for_updates: asOptionalNullableBoolean(raw.check_for_updates),
@@ -1394,6 +1662,196 @@ export function parseOllamaBalanceStatus(raw: unknown): OllamaBalanceStatus | nu
   };
 }
 
+const VALID_CODING_FILTER_REASONS: ReadonlySet<string> = new Set<CodingFilterReason>([
+  "non_text_input",
+  "non_text_output",
+  "no_tools",
+  "low_context",
+  "low_max_output",
+  "dynamic_router",
+  "batch_only",
+  "web_search_surcharge",
+  "non_coding_specialty",
+]);
+
+function asOptionalNonNegativeNumber(v: unknown): number | null {
+  const n = asNumber(v);
+  return n !== null && n >= 0 ? n : null;
+}
+
+function parseOpenRouterModelPricing(raw: unknown): OpenRouterModelPricing {
+  if (!isRecord(raw)) {
+    return {
+      prompt: null,
+      completion: null,
+      input_cache_read: null,
+      input_cache_write: null,
+      request: null,
+      image: null,
+    };
+  }
+  return {
+    prompt: asOptionalNonNegativeNumber(raw.prompt),
+    completion: asOptionalNonNegativeNumber(raw.completion),
+    input_cache_read: asOptionalNonNegativeNumber(raw.input_cache_read),
+    input_cache_write: asOptionalNonNegativeNumber(raw.input_cache_write),
+    request: asOptionalNonNegativeNumber(raw.request),
+    image: asOptionalNonNegativeNumber(raw.image),
+  };
+}
+
+function parseOpenRouterModelInfo(raw: unknown): OpenRouterModelInfo | null {
+  if (!isRecord(raw)) return null;
+  const id = asString(raw.id)?.trim() ?? "";
+  const name = asString(raw.name)?.trim() ?? "";
+  if (!id || !name) return null;
+
+  const rawCtx = asNumber(raw.context_length);
+  const contextLength = rawCtx !== null && rawCtx > 0 ? Math.trunc(rawCtx) : null;
+  const rawMaxOut = asNumber(raw.max_output_tokens);
+  const maxOutputTokens = rawMaxOut !== null && rawMaxOut > 0 ? Math.trunc(rawMaxOut) : null;
+
+  const reasons: CodingFilterReason[] = [];
+  if (Array.isArray(raw.coding_filter_reasons)) {
+    for (const item of raw.coding_filter_reasons) {
+      if (typeof item === "string" && VALID_CODING_FILTER_REASONS.has(item)) {
+        reasons.push(item as CodingFilterReason);
+      }
+    }
+  }
+
+  return {
+    id,
+    name,
+    context_length: contextLength,
+    max_output_tokens: maxOutputTokens,
+    pricing: parseOpenRouterModelPricing(raw.pricing),
+    supports_reasoning: asBoolean(raw.supports_reasoning) ?? false,
+    supports_vision: asBoolean(raw.supports_vision) ?? false,
+    supports_tools: asBoolean(raw.supports_tools) ?? false,
+    supports_structured_outputs: asBoolean(raw.supports_structured_outputs) ?? false,
+    coding_ready: asBoolean(raw.coding_ready) ?? true,
+    coding_filter_reasons: reasons,
+    zdr_supported: asBoolean(raw.zdr_supported) ?? false,
+    zdr_strict: asBoolean(raw.zdr_strict) ?? false,
+  };
+}
+
+export function parseGetOpenRouterModelsResult(raw: unknown): GetOpenRouterModelsResult | null {
+  if (!isRecord(raw) || !Array.isArray(raw.models)) return null;
+  const totalCount = asNumber(raw.total_count);
+  const cached = asBoolean(raw.cached);
+  if (totalCount === null || totalCount < 0 || cached === null) return null;
+
+  const models: OpenRouterModelInfo[] = [];
+  for (const item of raw.models) {
+    const parsed = parseOpenRouterModelInfo(item);
+    if (parsed) models.push(parsed);
+  }
+
+  const rawCodingCount = asNumber(raw.coding_ready_count);
+  const codingReadyCount =
+    rawCodingCount !== null && rawCodingCount >= 0
+      ? Math.trunc(rawCodingCount)
+      : models.filter((m) => m.coding_ready).length;
+  const zdrFetched = asBoolean(raw.zdr_fetched) ?? false;
+  const zdrError = asString(raw.zdr_error)?.trim() || null;
+  const fetchedAtMs = asOptionalNullableNumber(raw.fetched_at_ms);
+  const curatedModels = parseModelPresetsWithFallback(
+    raw.curated_models,
+    DEFAULT_OPENROUTER_MODEL_PRESETS,
+  );
+
+  return {
+    models,
+    total_count: Math.trunc(totalCount),
+    coding_ready_count: codingReadyCount,
+    zdr_fetched: zdrFetched,
+    zdr_error: zdrError,
+    cached,
+    fetched_at_ms: fetchedAtMs,
+    curated_models: curatedModels,
+  };
+}
+
+export function parseOpenRouterKeyStatusSnapshot(
+  raw: unknown,
+): OpenRouterKeyStatusSnapshot | null {
+  if (!isRecord(raw)) return null;
+  const includeByokInLimit = asBoolean(raw.include_byok_in_limit);
+  const usageUsd = asNumber(raw.usage_usd);
+  const usageDailyUsd = asNumber(raw.usage_daily_usd);
+  const usageWeeklyUsd = asNumber(raw.usage_weekly_usd);
+  const usageMonthlyUsd = asNumber(raw.usage_monthly_usd);
+  const byokUsageUsd = asNumber(raw.byok_usage_usd);
+  const byokUsageDailyUsd = asNumber(raw.byok_usage_daily_usd);
+  const byokUsageWeeklyUsd = asNumber(raw.byok_usage_weekly_usd);
+  const byokUsageMonthlyUsd = asNumber(raw.byok_usage_monthly_usd);
+  const isFreeTier = asBoolean(raw.is_free_tier);
+  const fetchedAtMs = asNumber(raw.fetched_at_ms);
+  const nextAllowedPollAtMs = asNumber(raw.next_allowed_poll_at_ms);
+
+  if (
+    includeByokInLimit === null ||
+    usageUsd === null ||
+    usageDailyUsd === null ||
+    usageWeeklyUsd === null ||
+    usageMonthlyUsd === null ||
+    byokUsageUsd === null ||
+    byokUsageDailyUsd === null ||
+    byokUsageWeeklyUsd === null ||
+    byokUsageMonthlyUsd === null ||
+    isFreeTier === null ||
+    fetchedAtMs === null ||
+    nextAllowedPollAtMs === null
+  ) {
+    return null;
+  }
+
+  return {
+    label: asString(raw.label)?.trim() || null,
+    limit_usd: asOptionalNullableNumber(raw.limit_usd),
+    limit_remaining_usd: asOptionalNullableNumber(raw.limit_remaining_usd),
+    limit_reset: asString(raw.limit_reset)?.trim() || null,
+    include_byok_in_limit: includeByokInLimit,
+    usage_usd: Math.max(0, usageUsd),
+    usage_daily_usd: Math.max(0, usageDailyUsd),
+    usage_weekly_usd: Math.max(0, usageWeeklyUsd),
+    usage_monthly_usd: Math.max(0, usageMonthlyUsd),
+    byok_usage_usd: Math.max(0, byokUsageUsd),
+    byok_usage_daily_usd: Math.max(0, byokUsageDailyUsd),
+    byok_usage_weekly_usd: Math.max(0, byokUsageWeeklyUsd),
+    byok_usage_monthly_usd: Math.max(0, byokUsageMonthlyUsd),
+    is_free_tier: isFreeTier,
+    rate_limit_requests: asOptionalNullableNumber(raw.rate_limit_requests),
+    rate_limit_interval: asString(raw.rate_limit_interval)?.trim() || null,
+    free_model_daily_requests: asOptionalNullableNumber(raw.free_model_daily_requests),
+    fetched_at_ms: Math.max(0, Math.trunc(fetchedAtMs)),
+    next_allowed_poll_at_ms: Math.max(0, Math.trunc(nextAllowedPollAtMs)),
+    last_error: asString(raw.last_error)?.trim() || null,
+  };
+}
+
+export function parseGetOpenRouterKeyResult(raw: unknown): GetOpenRouterKeyResult | null {
+  if (!isRecord(raw)) return null;
+  const configured = asBoolean(raw.configured);
+  const stale = asBoolean(raw.stale);
+  if (configured === null || stale === null) return null;
+
+  let keyStatus: OpenRouterKeyStatusSnapshot | null = null;
+  if (raw.key_status !== undefined && raw.key_status !== null) {
+    keyStatus = parseOpenRouterKeyStatusSnapshot(raw.key_status);
+    if (keyStatus === null) return null;
+  }
+
+  return {
+    configured,
+    key_status: keyStatus,
+    stale,
+    last_error: asString(raw.last_error)?.trim() || null,
+  };
+}
+
 const ANTIGRAVITY_WINDOW_ORDER: readonly AntigravityQuotaWindow[] = ["5h", "weekly"];
 
 function parseAntigravityQuotaBucket(raw: unknown): AntigravityQuotaBucket | null {
@@ -1503,6 +1961,9 @@ export function parseSettingsSnapshot(raw: unknown): SettingsSnapshot | null {
       : null,
     ollama_balance: config.providers.ollama.api_key_configured
       ? parseOllamaBalanceStatus(raw.ollama_balance)
+      : null,
+    openrouter_key_status: config.providers.openrouter.api_key_configured
+      ? parseOpenRouterKeyStatusSnapshot(raw.openrouter_key_status)
       : null,
     antigravity_subscription: parseAntigravitySubscription(raw.antigravity_subscription),
     platform,
@@ -1867,18 +2328,22 @@ export function formatCaughtError(err: unknown): string {
 
 export function validateApiKey(
   raw: string,
-  provider: "gemini" | "ollama" = "gemini",
+  provider: "gemini" | "ollama" | "openrouter" = "gemini",
 ): string | null {
   const trimmed = raw.trim();
   if (!trimmed) {
-    return provider === "ollama"
-      ? "Paste an Ollama API key first."
-      : "Paste a Google AI Studio API key first.";
+    if (provider === "ollama") return "Paste an Ollama API key first.";
+    if (provider === "openrouter") return "Paste an OpenRouter API key first.";
+    return "Paste a Google AI Studio API key first.";
   }
   if (trimmed.toLowerCase() === PLACEHOLDER_API_KEY) {
-    return provider === "ollama"
-      ? "Placeholder key cannot be saved. Paste a real Ollama API key."
-      : "Placeholder key cannot be saved. Paste a real Gemini API key.";
+    if (provider === "ollama") {
+      return "Placeholder key cannot be saved. Paste a real Ollama API key.";
+    }
+    if (provider === "openrouter") {
+      return "Placeholder key cannot be saved. Paste a real OpenRouter API key.";
+    }
+    return "Placeholder key cannot be saved. Paste a real Gemini API key.";
   }
   if (!/^[\x21-\x7e]+$/.test(trimmed)) {
     return "API key must contain printable ASCII characters with no spaces.";

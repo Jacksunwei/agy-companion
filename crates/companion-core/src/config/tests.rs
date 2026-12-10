@@ -1890,6 +1890,7 @@ fn openrouter_config_defaults_default_omission_pause_validation_and_transactiona
         default_enabled_openrouter_models()
     );
     assert_eq!(def.providers.openrouter.timeout_secs, DEFAULT_TIMEOUT_SECS);
+    assert!(!def.providers.openrouter.zdr_only);
     assert!(def.providers.openrouter.is_default());
     def.validate().expect("default openrouter config validates");
 
@@ -1981,6 +1982,20 @@ fn openrouter_config_defaults_default_omission_pause_validation_and_transactiona
         Err(CoreError::InvalidModel { .. })
     ));
 
+    // Explicit `zdr_only: true` marks config non-default, serializes cleanly, and round-trips
+    let zdr_json = r#"{
+        "schema_version": 1,
+        "providers": { "openrouter": { "zdr_only": true } }
+    }"#;
+    let zdr_cfg = Config::from_json_str(zdr_json, Path::new("or-zdr.json")).unwrap();
+    assert!(zdr_cfg.providers.openrouter.zdr_only);
+    assert!(!zdr_cfg.providers.openrouter.is_default());
+    let zdr_val = serde_json::to_value(&zdr_cfg).unwrap();
+    assert_eq!(zdr_val["providers"]["openrouter"]["zdr_only"], true);
+    let zdr_redacted = zdr_cfg.redacted_with_all_auth(None, None, None, None);
+    assert!(zdr_redacted.providers.openrouter.zdr_only);
+    assert!(!zdr_redacted.providers.openrouter.is_default());
+
     // Transactional patch trims fields and rolls back completely on failure
     let mut cfg = Config::default();
     cfg.apply_patch(ConfigPatch {
@@ -1993,6 +2008,7 @@ fn openrouter_config_defaults_default_omission_pause_validation_and_transactiona
                     "openai/o3-mini-high".to_string(),
                 ]),
                 timeout_secs: Some(180),
+                zdr_only: Some(true),
             }),
             ..Default::default()
         }),
@@ -2011,6 +2027,7 @@ fn openrouter_config_defaults_default_omission_pause_validation_and_transactiona
         ]
     );
     assert_eq!(cfg.providers.openrouter.timeout_secs, 180);
+    assert!(cfg.providers.openrouter.zdr_only);
 
     let before = cfg.clone();
     let err = cfg
@@ -2022,6 +2039,7 @@ fn openrouter_config_defaults_default_omission_pause_validation_and_transactiona
                 }),
                 openrouter: Some(OpenRouterConfigPatch {
                     enabled_models: Some(vec!["invalid-no-slash".to_string()]),
+                    zdr_only: Some(false),
                     ..Default::default()
                 }),
                 ..Default::default()

@@ -199,6 +199,19 @@ describe("ui/src/state.ts pure state helpers", () => {
     };
     assert.equal(chooseInitialTab(ollamaOnly), "monitor");
 
+    // OpenRouter-only configured without Gemini/Codex/Ollama or hybrid_active -> monitor
+    const openrouterOnly: SettingsSnapshot = {
+      ...day0,
+      config: {
+        ...day0.config,
+        providers: {
+          ...day0.config.providers,
+          openrouter: { ...day0.config.providers.openrouter, api_key_configured: true },
+        },
+      },
+    };
+    assert.equal(chooseInitialTab(openrouterOnly), "monitor");
+
     // Both active -> monitor
     const active = loadSnapshot("settings_snapshot_active.json");
     assert.equal(chooseInitialTab(active), "monitor");
@@ -350,6 +363,19 @@ describe("ui/src/state.ts pure state helpers", () => {
       },
     };
     assert.equal(needsSettingsAttention(ollamaOnlyHealthy), false);
+
+    // OpenRouter-only user (no Gemini/Codex/Ollama, openrouter.api_key_configured: true, hybrid_active: true) -> zero attention dot!
+    const openrouterOnlyHealthy: SettingsSnapshot = {
+      ...noKey,
+      config: {
+        ...noKey.config,
+        providers: {
+          ...noKey.config.providers,
+          openrouter: { ...noKey.config.providers.openrouter, api_key_configured: true },
+        },
+      },
+    };
+    assert.equal(needsSettingsAttention(openrouterOnlyHealthy), false);
 
     // Unix disabled -> needs attention
     const unixDisabled: SettingsSnapshot = {

@@ -1,11 +1,15 @@
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use chrono::{SecondsFormat, Utc};
+use companion_core::fs_safe::{FileStamp, append_os_suffix, inspect_file_stamp};
 use companion_core::{
-    OpenRouterCallCostRecord, OpenRouterModelPriceRecord, OpenRouterQuotaStore, sanitize_model_id,
+    OPENROUTER_QUOTA_DB_FILENAME, OpenRouterCallCostRecord, OpenRouterModelPriceRecord,
+    OpenRouterQuotaStore, sanitize_model_id,
 };
 use companion_providers::{ObservedCallCost, OpenRouterCatalogPriceObserver, UsageCostObserver};
+use companion_proxy::{OpenRouterMetadataCache, OpenRouterMetadataLoader};
 use tokio::sync::mpsc;
 use tokio::task::JoinHandle;
 
@@ -19,15 +23,33 @@ pub(super) enum OpenRouterQuotaEvent {
 }
 
 /// Non-blocking observer bridging `companion-providers` OpenRouter call costs and catalog prices
-/// onto a bounded `mpsc` queue drained by a lazy `spawn_blocking` SQLite writer.
-#[derive(Clone, Debug)]
+/// onto a bounded `mpsc` queue drained by a lazy `spawn_blocking` SQLite writer, while updating
+/// the proxy's in-memory metadata cache synchronously before enqueueing disk writes.
+#[derive(Clone)]
 pub(super) struct OpenRouterQuotaPublisher {
     tx: mpsc::Sender<OpenRouterQuotaEvent>,
+    metadata_cache: Option<OpenRouterMetadataCache>,
+}
+
+impl std::fmt::Debug for OpenRouterQuotaPublisher {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("OpenRouterQuotaPublisher")
+            .field("has_metadata_cache", &self.metadata_cache.is_some())
+            .finish()
+    }
 }
 
 impl OpenRouterQuotaPublisher {
     pub(super) fn new(tx: mpsc::Sender<OpenRouterQuotaEvent>) -> Self {
-        Self { tx }
+        Self {
+            tx,
+            metadata_cache: None,
+        }
+    }
+
+    pub(super) fn with_metadata_cache(mut self, cache: OpenRouterMetadataCache) -> Self {
+        self.metadata_cache = Some(cache);
+        self
     }
 }
 
@@ -73,6 +95,12 @@ impl OpenRouterCatalogPriceObserver for OpenRouterQuotaPublisher {
         if prices.is_empty() {
             return;
         }
+        if let Some(ref cache) = self.metadata_cache {
+            let mut guard = cache.write().unwrap_or_else(|e| e.into_inner());
+            for record in &prices {
+                guard.insert(record.model_id.clone(), record.clone());
+            }
+        }
         if let Err(err) = self
             .tx
             .try_send(OpenRouterQuotaEvent::CatalogPrices(prices))
@@ -80,6 +108,87 @@ impl OpenRouterCatalogPriceObserver for OpenRouterQuotaPublisher {
             tracing::debug!(error = %err, "OpenRouter catalog price queue full or closed; dropping batch");
         }
     }
+}
+
+/// Seeds `cache` at proxy startup ONLY when `openrouter-quota.db` already exists on disk.
+///
+/// Strictly preserves the S6 dormant-DB invariant: never creates `usage_dir` or
+/// `openrouter-quota.db` when OpenRouter is unconfigured.
+pub(super) async fn seed_metadata_cache_if_db_exists(
+    usage_dir: PathBuf,
+    cache: OpenRouterMetadataCache,
+) {
+    let db_path = usage_dir.join(OPENROUTER_QUOTA_DB_FILENAME);
+    if !db_path.exists() {
+        return;
+    }
+    let loaded = tokio::task::spawn_blocking(move || {
+        let store = OpenRouterQuotaStore::new(usage_dir)?;
+        store.load_all_model_prices()
+    })
+    .await;
+    match loaded {
+        Ok(Ok(records)) if !records.is_empty() => {
+            let mut guard = cache.write().unwrap_or_else(|e| e.into_inner());
+            for record in records {
+                guard.insert(record.model_id.clone(), record);
+            }
+        }
+        Ok(Ok(_)) => {}
+        Ok(Err(err)) => {
+            tracing::debug!(
+                error = %err,
+                "failed to seed OpenRouter metadata cache from openrouter-quota.db; continuing"
+            );
+        }
+        Err(err) => {
+            tracing::debug!(
+                error = %err,
+                "OpenRouter metadata cache startup seed task failed; continuing"
+            );
+        }
+    }
+}
+
+/// Builds an mtime-gated cross-process [`OpenRouterMetadataLoader`] backed by
+/// [`OpenRouterQuotaStore::load_all_model_prices`] (`open_ro_if_exists`).
+///
+/// Used by `bootstrap` proxy daemons when a separate `--adopt-running` sidecar UI process
+/// refreshes `/api/v1/models` into `openrouter-quota.db`. Never creates `openrouter-quota.db`.
+pub(super) fn build_mtime_gated_metadata_loader(usage_dir: PathBuf) -> OpenRouterMetadataLoader {
+    let db_path = usage_dir.join(OPENROUTER_QUOTA_DB_FILENAME);
+    let wal_path = append_os_suffix(&db_path, "-wal");
+    let last_stamps: Arc<Mutex<Option<(FileStamp, FileStamp)>>> = Arc::new(Mutex::new(None));
+
+    Arc::new(move || {
+        let db_stamp = inspect_file_stamp(&db_path);
+        if !matches!(db_stamp, FileStamp::Present { .. }) {
+            return None;
+        }
+        let wal_stamp = inspect_file_stamp(&wal_path);
+        let current = (db_stamp, wal_stamp);
+        {
+            let guard = last_stamps.lock().unwrap_or_else(|e| e.into_inner());
+            if guard.as_ref() == Some(&current) {
+                return None;
+            }
+        }
+        match OpenRouterQuotaStore::new(&usage_dir).and_then(|store| store.load_all_model_prices())
+        {
+            Ok(records) => {
+                let mut guard = last_stamps.lock().unwrap_or_else(|e| e.into_inner());
+                *guard = Some(current);
+                Some(records)
+            }
+            Err(err) => {
+                tracing::debug!(
+                    error = %err,
+                    "cross-process OpenRouter metadata reload failed; retaining existing cache"
+                );
+                None
+            }
+        }
+    })
 }
 
 /// Spawns a lazy background writer for `openrouter-quota.db`.
@@ -295,5 +404,122 @@ mod tests {
 
         writer.await.expect("writer exits cleanly");
         assert!(publisher.tx.is_closed());
+    }
+
+    #[test]
+    fn publisher_updates_in_memory_metadata_cache_before_channel_send() {
+        use std::collections::HashMap;
+        use std::sync::RwLock;
+
+        let (tx, rx) = mpsc::channel(1);
+        // Drop receiver so try_send fails — in-memory cache must STILL be updated before send.
+        drop(rx);
+        let cache: OpenRouterMetadataCache = Arc::new(RwLock::new(HashMap::new()));
+        let publisher = OpenRouterQuotaPublisher::new(tx).with_metadata_cache(Arc::clone(&cache));
+
+        publisher.on_catalog_prices(vec![OpenRouterModelPriceRecord {
+            model_id: "x-ai/grok-4-vision".to_string(),
+            display_name: "Grok 4 Vision".to_string(),
+            context_length: Some(262_144),
+            max_output_tokens: Some(65_536),
+            prompt_usd_per_token: Some(0.000003),
+            completion_usd_per_token: Some(0.000015),
+            cache_read_usd_per_token: None,
+            cache_write_usd_per_token: None,
+            request_usd: None,
+            image_usd: None,
+            supports_reasoning: true,
+            supports_vision: true,
+            supports_tools: true,
+            updated_at_ms: 1_800_000_000_000,
+        }]);
+
+        let guard = cache.read().unwrap();
+        let rec = guard
+            .get("x-ai/grok-4-vision")
+            .expect("metadata cache must update synchronously before channel send");
+        assert!(rec.supports_vision);
+        assert!(rec.supports_reasoning);
+        assert_eq!(rec.context_length, Some(262_144));
+    }
+
+    #[tokio::test]
+    async fn startup_seed_and_mtime_gated_loader_preserve_dormant_db_and_reload_on_change() {
+        use std::collections::HashMap;
+        use std::sync::RwLock;
+
+        let temp = TempDir::new().expect("tempdir");
+        let usage_dir = temp.path().join("usage");
+        let cache: OpenRouterMetadataCache = Arc::new(RwLock::new(HashMap::new()));
+        let loader = build_mtime_gated_metadata_loader(usage_dir.clone());
+
+        // 1. Dormant when DB absent: neither seed nor loader creates usage_dir or DB.
+        seed_metadata_cache_if_db_exists(usage_dir.clone(), Arc::clone(&cache)).await;
+        assert!(cache.read().unwrap().is_empty());
+        assert!(loader().is_none());
+        assert!(
+            !usage_dir.exists(),
+            "startup seed and cross-process loader must never create usage_dir or openrouter-quota.db"
+        );
+
+        // 2. Write a record via OpenRouterQuotaStore (simulating separate --adopt-running UI process).
+        let store = OpenRouterQuotaStore::new(&usage_dir).expect("store");
+        let rec1 = OpenRouterModelPriceRecord {
+            model_id: "meta-llama/llama-4-vision".to_string(),
+            display_name: "Llama 4 Vision".to_string(),
+            context_length: Some(131_072),
+            max_output_tokens: Some(32_768),
+            prompt_usd_per_token: Some(0.000001),
+            completion_usd_per_token: Some(0.000002),
+            cache_read_usd_per_token: None,
+            cache_write_usd_per_token: None,
+            request_usd: None,
+            image_usd: None,
+            supports_reasoning: false,
+            supports_vision: true,
+            supports_tools: true,
+            updated_at_ms: 1_800_000_000_000,
+        };
+        store.upsert_model_prices(&[rec1]).expect("upsert 1");
+
+        // Startup seed populates cache when DB exists.
+        seed_metadata_cache_if_db_exists(usage_dir.clone(), Arc::clone(&cache)).await;
+        assert!(
+            cache
+                .read()
+                .unwrap()
+                .contains_key("meta-llama/llama-4-vision")
+        );
+
+        // Loader reads once, then returns None when DB & WAL FileStamps are unchanged.
+        let loaded1 = loader().expect("first cross-process load");
+        assert_eq!(loaded1.len(), 1);
+        assert_eq!(loaded1[0].model_id, "meta-llama/llama-4-vision");
+        assert!(
+            loader().is_none(),
+            "mtime-gated loader must skip SQLite read when DB & WAL stamps are unchanged"
+        );
+
+        // 3. Subsequent write updates WAL/DB -> loader detects stamp change and reloads.
+        let rec2 = OpenRouterModelPriceRecord {
+            model_id: "xiaomi/mimo-v2.6-pro".to_string(),
+            display_name: "MiMo V2.6 Pro".to_string(),
+            context_length: Some(262_144),
+            max_output_tokens: Some(65_536),
+            prompt_usd_per_token: Some(0.0000005),
+            completion_usd_per_token: Some(0.0000015),
+            cache_read_usd_per_token: None,
+            cache_write_usd_per_token: None,
+            request_usd: None,
+            image_usd: None,
+            supports_reasoning: true,
+            supports_vision: true,
+            supports_tools: true,
+            updated_at_ms: 1_800_000_010_000,
+        };
+        store.upsert_model_prices(&[rec2]).expect("upsert 2");
+        let loaded2 = loader().expect("reloaded after DB/WAL mutation");
+        assert_eq!(loaded2.len(), 2);
+        assert!(loaded2.iter().any(|r| r.model_id == "xiaomi/mimo-v2.6-pro"));
     }
 }

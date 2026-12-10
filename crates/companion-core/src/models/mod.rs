@@ -13,9 +13,10 @@ mod openrouter;
 
 pub use openrouter::{
     CURATED_OPENROUTER_MODELS, CuratedOpenRouterModel, FALLBACK_OPENROUTER_CONTEXT_WINDOW,
-    FALLBACK_OPENROUTER_MAX_OUTPUT_TOKENS, MAX_OPENROUTER_ENABLED_MODELS, MAX_OPENROUTER_MODEL_LEN,
-    MAX_OPENROUTER_SLUG_LEN, OPENROUTER_BACKEND_LABEL, OPENROUTER_PROXY_SLUG_PREFIX,
-    OpenRouterReasoningEffort, curated_openrouter_model_presets, default_enabled_openrouter_models,
+    FALLBACK_OPENROUTER_MAX_OUTPUT_TOKENS, MAX_INJECTED_OPENROUTER_OUTPUT_TOKENS,
+    MAX_OPENROUTER_ENABLED_MODELS, MAX_OPENROUTER_MODEL_LEN, MAX_OPENROUTER_SLUG_LEN,
+    OPENROUTER_BACKEND_LABEL, OPENROUTER_PROXY_SLUG_PREFIX, OpenRouterReasoningEffort,
+    curated_openrouter_model_presets, default_enabled_openrouter_models,
     find_curated_openrouter_model, is_openrouter_proxy_slug, normalize_enabled_openrouter_models,
     openrouter_display_name, openrouter_family_hint, openrouter_to_proxy_slug,
     parse_openrouter_proxy_slug, validate_openrouter_model_id,

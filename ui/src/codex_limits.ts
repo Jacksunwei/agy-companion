@@ -224,6 +224,22 @@ function positionAndShowPopover(
   state.pop.classList.add("visible");
 }
 
+export function showFloatingPopover(
+  anchor: HTMLElement,
+  nodes: ReadonlyArray<HTMLElement>,
+): void {
+  positionAndShowPopover(anchor, nodes);
+}
+
+export function attachFloatingPopoverEvents(
+  anchor: HTMLElement,
+  buildNodes: () => ReadonlyArray<HTMLElement>,
+): void {
+  attachQuotaPopoverEvents(anchor, () => {
+    positionAndShowPopover(anchor, buildNodes());
+  });
+}
+
 function attachQuotaPopoverEvents(tile: HTMLElement, onShow: () => void): void {
   const onHide = () => {
     const doc = tile.ownerDocument ?? document;

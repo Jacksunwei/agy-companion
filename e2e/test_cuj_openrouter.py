@@ -17,9 +17,20 @@ Exercises the real compiled `agy-companion` binary (proxy, Sidecar Web UI, and
    and `0600` `openrouter-quota.db` persistence (`openrouter_call_costs`,
    `openrouter_key_status`, `openrouter_model_prices`).
 3. CloudCode `/v1internal:fetchAvailableModels` injection into disjoint
-   `M700..=M799` slots (`companion/or--*`, `gemini-api://or--*`, `(OpenRouter)`)
-   without disturbing `M334..=M399` or built-ins, plus non-destructive pause
-   when `enabled_models: []`.
+   `M700..=M799` slots (`M719..=M740` for refreshed curated models,
+   `companion/or--*`, `gemini-api://or--*`, `(OpenRouter)`) without disturbing
+   `M334..=M399` or built-ins, plus non-destructive pause when
+   `enabled_models: []`.
+4. Tier 3 ZDR enforcement (`zdr_only: true`), zero-restart hot-reload from
+   `false -> true -> false` via `/_api/save_settings` (proving no stale client
+   reuse), and OpenRouter HTTP `404` ZDR hint when `zdr_only == true`.
+5. `POST /_api/get_openrouter_models` Policy 3 coding-fitness tagging
+   (`scope: "coding"` vs omitted `"all"`, `coding_ready_count`, `zdr_fetched`,
+   `zdr_supported`, `zdr_strict`, `coding_filter_reasons`).
+6. Dynamic vision & metadata hydration for non-curated models (e.g.
+   `openai/gpt-6.2-sol` with `max_completion_tokens: 944_000`) verifying
+   `supportsImages: true`, image MIME types, and compaction-safe
+   `maxOutputTokens` caps (`<= 128_000` and `<= maxTokens / 2`).
 """
 
 from __future__ import annotations
@@ -135,10 +146,10 @@ def _sample_openrouter_models_payload() -> dict[str, Any]:
     return {
         "data": [
             {
-                "id": "anthropic/claude-sonnet-4.6",
-                "name": "Anthropic: Claude Sonnet 4.6",
-                "context_length": 200000,
-                "top_provider": {"max_completion_tokens": 64000},
+                "id": "anthropic/claude-sonnet-5.5",
+                "name": "Anthropic: Claude Sonnet 5.5",
+                "context_length": 1000000,
+                "top_provider": {"max_completion_tokens": 128000},
                 "pricing": {
                     "prompt": "0.000003",
                     "completion": "0.000015",
@@ -148,7 +159,10 @@ def _sample_openrouter_models_payload() -> dict[str, Any]:
                     "image": "0",
                 },
                 "supported_parameters": ["reasoning", "tools", "structured_outputs"],
-                "architecture": {"input_modalities": ["text", "image"]},
+                "architecture": {
+                    "input_modalities": ["text", "image"],
+                    "output_modalities": ["text"],
+                },
             },
             {
                 "id": "openai/o3-mini-high",
@@ -160,7 +174,10 @@ def _sample_openrouter_models_payload() -> dict[str, Any]:
                     "completion": "0.0000044",
                 },
                 "supported_parameters": ["reasoning", "tools"],
-                "architecture": {"input_modalities": ["text"]},
+                "architecture": {
+                    "input_modalities": ["text"],
+                    "output_modalities": ["text"],
+                },
             },
         ]
     }
@@ -454,7 +471,7 @@ class TestCujOpenRouter(E2ETestCase):
                         _build_openrouter_sse_chunk(
                             {
                                 "id": "gen-or-e2e-turn1",
-                                "model": "anthropic/claude-sonnet-4.6",
+                                "model": "anthropic/claude-sonnet-5.5",
                                 "choices": [
                                     {
                                         "index": 0,
@@ -485,7 +502,7 @@ class TestCujOpenRouter(E2ETestCase):
                         _build_openrouter_sse_chunk(
                             {
                                 "id": "gen-or-e2e-turn1",
-                                "model": "anthropic/claude-sonnet-4.6",
+                                "model": "anthropic/claude-sonnet-5.5",
                                 "choices": [
                                     {
                                         "index": 0,
@@ -497,7 +514,7 @@ class TestCujOpenRouter(E2ETestCase):
                         _build_openrouter_sse_chunk(
                             {
                                 "id": "gen-or-e2e-turn1",
-                                "model": "anthropic/claude-sonnet-4.6",
+                                "model": "anthropic/claude-sonnet-5.5",
                                 "choices": [
                                     {
                                         "index": 0,
@@ -521,7 +538,7 @@ class TestCujOpenRouter(E2ETestCase):
                         _build_openrouter_sse_chunk(
                             {
                                 "id": "gen-or-e2e-turn1",
-                                "model": "anthropic/claude-sonnet-4.6",
+                                "model": "anthropic/claude-sonnet-5.5",
                                 "choices": [
                                     {
                                         "index": 0,
@@ -534,7 +551,7 @@ class TestCujOpenRouter(E2ETestCase):
                         _build_openrouter_sse_chunk(
                             {
                                 "id": "gen-or-e2e-turn1",
-                                "model": "anthropic/claude-sonnet-4.6",
+                                "model": "anthropic/claude-sonnet-5.5",
                                 "choices": [],
                                 "usage": {
                                     "prompt_tokens": 120,
@@ -559,7 +576,7 @@ class TestCujOpenRouter(E2ETestCase):
                     _build_openrouter_sse_chunk(
                         {
                             "id": "gen-or-e2e-turn2",
-                            "model": "anthropic/claude-sonnet-4.6",
+                            "model": "anthropic/claude-sonnet-5.5",
                             "choices": [
                                 {
                                     "index": 0,
@@ -574,7 +591,7 @@ class TestCujOpenRouter(E2ETestCase):
                     _build_openrouter_sse_chunk(
                         {
                             "id": "gen-or-e2e-turn2",
-                            "model": "anthropic/claude-sonnet-4.6",
+                            "model": "anthropic/claude-sonnet-5.5",
                             "choices": [
                                 {
                                     "index": 0,
@@ -587,7 +604,7 @@ class TestCujOpenRouter(E2ETestCase):
                     _build_openrouter_sse_chunk(
                         {
                             "id": "gen-or-e2e-turn2",
-                            "model": "anthropic/claude-sonnet-4.6",
+                            "model": "anthropic/claude-sonnet-5.5",
                             "choices": [],
                             "usage": {
                                 "prompt_tokens": 180,
@@ -620,7 +637,7 @@ class TestCujOpenRouter(E2ETestCase):
                         "api_key": {"set": or_key},
                         "base_url": f"{mock_or.base_url}/api/v1",
                         "enabled_models": [
-                            "anthropic/claude-sonnet-4.6",
+                            "anthropic/claude-sonnet-5.5",
                             "openai/o3-mini-high",
                         ],
                     }
@@ -658,7 +675,7 @@ class TestCujOpenRouter(E2ETestCase):
             for m in v1_models_resp.json().get("models", [])
             if isinstance(m, dict) and isinstance(m.get("name"), str)
         }
-        self.assertIn("models/or--anthropic~sclaude-sonnet-4.6", v1_names)
+        self.assertIn("models/or--anthropic~sclaude-sonnet-5.5", v1_names)
         self.assertIn("models/or--openai~so3-mini-high", v1_names)
 
         # 4. Streaming SSE Turn 1 (with dummy x-goog-api-key that OpenRouter MUST ignore).
@@ -666,7 +683,7 @@ class TestCujOpenRouter(E2ETestCase):
             "127.0.0.1",
             proxy_port,
             "POST",
-            "/v1beta/models/or--anthropic~sclaude-sonnet-4.6~ehigh:streamGenerateContent?alt=sse",
+            "/v1beta/models/or--anthropic~sclaude-sonnet-5.5~ehigh:streamGenerateContent?alt=sse",
             headers={
                 "Content-Type": "application/json",
                 "x-goog-api-key": "AIzaDummyIgnored01",
@@ -703,7 +720,7 @@ class TestCujOpenRouter(E2ETestCase):
         self.assertEqual(call1.header("http-referer"), _EXPECTED_HTTP_REFERER)
         self.assertEqual(call1.header("x-title"), _EXPECTED_X_TITLE)
         body1 = json.loads(call1.body.decode("utf-8"))
-        self.assertEqual(body1["model"], "anthropic/claude-sonnet-4.6")
+        self.assertEqual(body1["model"], "anthropic/claude-sonnet-5.5")
         self.assertIs(body1["stream"], True)
         self.assertEqual(body1.get("stream_options"), {"include_usage": True})
         self.assertEqual(body1.get("usage"), {"include": True})
@@ -761,7 +778,7 @@ class TestCujOpenRouter(E2ETestCase):
             "127.0.0.1",
             proxy_port,
             "POST",
-            "/v1beta/models/or--anthropic~sclaude-sonnet-4.6~ehigh:streamGenerateContent?alt=sse",
+            "/v1beta/models/or--anthropic~sclaude-sonnet-5.5~ehigh:streamGenerateContent?alt=sse",
             headers={"Content-Type": "application/json"},
             body=json.dumps(
                 {
@@ -858,7 +875,7 @@ class TestCujOpenRouter(E2ETestCase):
         models_res = self._sidecar_post(sidecar_port, token, "get_openrouter_models")
         listed_models = models_res.get("models", [])
         listed_ids = {m.get("id") for m in listed_models if isinstance(m, dict)}
-        self.assertIn("anthropic/claude-sonnet-4.6", listed_ids)
+        self.assertIn("anthropic/claude-sonnet-5.5", listed_ids)
         self.assertIn("openai/o3-mini-high", listed_ids)
 
         # 8. Verify usage.db (PRAGMA user_version == 4) recorded canonical OpenRouter rows.
@@ -869,8 +886,8 @@ class TestCujOpenRouter(E2ETestCase):
         self.assertEqual(
             [e["model"] for e in events],
             [
-                "anthropic/claude-sonnet-4.6",
-                "anthropic/claude-sonnet-4.6",
+                "anthropic/claude-sonnet-5.5",
+                "anthropic/claude-sonnet-5.5",
                 "openai/o3-mini-high",
             ],
         )
@@ -912,7 +929,7 @@ class TestCujOpenRouter(E2ETestCase):
                         "gen-or-e2e-turn1" in cost_rows
                         and "gen-or-e2e-unary" in cost_rows
                         and key_row is not None
-                        and "anthropic/claude-sonnet-4.6" in price_rows
+                        and "anthropic/claude-sonnet-5.5" in price_rows
                         and "openai/o3-mini-high" in price_rows
                     ):
                         break
@@ -925,7 +942,7 @@ class TestCujOpenRouter(E2ETestCase):
             self.assertEqual(stat.S_IMODE(os.lstat(quota_db).st_mode), 0o600)
 
         self.assertIn("gen-or-e2e-turn1", cost_rows, cost_rows)
-        self.assertEqual(cost_rows["gen-or-e2e-turn1"][0], "anthropic/claude-sonnet-4.6")
+        self.assertEqual(cost_rows["gen-or-e2e-turn1"][0], "anthropic/claude-sonnet-5.5")
         self.assertAlmostEqual(float(cost_rows["gen-or-e2e-turn1"][1] or 0.0), 0.0042, places=7)
         self.assertIn("gen-or-e2e-unary", cost_rows, cost_rows)
         self.assertEqual(cost_rows["gen-or-e2e-unary"][0], "openai/o3-mini-high")
@@ -938,9 +955,9 @@ class TestCujOpenRouter(E2ETestCase):
         self.assertAlmostEqual(float(key_row[2]), 1.42, places=5)
         self.assertAlmostEqual(float(key_row[3]), 18.6, places=5)
 
-        self.assertIn("anthropic/claude-sonnet-4.6", price_rows, price_rows)
-        self.assertAlmostEqual(float(price_rows["anthropic/claude-sonnet-4.6"][0] or 0.0), 0.000003, places=9)
-        self.assertAlmostEqual(float(price_rows["anthropic/claude-sonnet-4.6"][1] or 0.0), 0.000015, places=9)
+        self.assertIn("anthropic/claude-sonnet-5.5", price_rows, price_rows)
+        self.assertAlmostEqual(float(price_rows["anthropic/claude-sonnet-5.5"][0] or 0.0), 0.000003, places=9)
+        self.assertAlmostEqual(float(price_rows["anthropic/claude-sonnet-5.5"][1] or 0.0), 0.000015, places=9)
         self.assertIn("openai/o3-mini-high", price_rows, price_rows)
 
     def test_cuj_openrouter_cloudcode_m700_slots_and_pause_semantics(self) -> None:
@@ -989,7 +1006,7 @@ class TestCujOpenRouter(E2ETestCase):
                         "api_key": {"set": or_key},
                         "base_url": f"{mock.base_url}/api/v1",
                         "enabled_models": [
-                            "anthropic/claude-sonnet-4.6",
+                            "anthropic/claude-sonnet-5.5",
                             "openai/o3-mini-high",
                         ],
                     }
@@ -1005,7 +1022,7 @@ class TestCujOpenRouter(E2ETestCase):
 
         or_entries = {k: v for k, v in models1.items() if k.startswith("companion/or--")}
         self.assertTrue(or_entries, f"Expected companion/or-- models in {sorted(models1.keys())}")
-        self.assertIn("companion/or--anthropic~sclaude-sonnet-4.6-high", or_entries)
+        self.assertIn("companion/or--anthropic~sclaude-sonnet-5.5-high", or_entries)
         self.assertIn("companion/or--openai~so3-mini-high", or_entries)
 
         seen_slots: set[str] = set()
@@ -1017,6 +1034,9 @@ class TestCujOpenRouter(E2ETestCase):
             slot_num = int(slot.removeprefix("MODEL_PLACEHOLDER_M"))
             self.assertGreaterEqual(slot_num, 700, f"Slot {slot} for {key} outside M700..=M799")
             self.assertLessEqual(slot_num, 799, f"Slot {slot} for {key} outside M700..=M799")
+            if key.startswith("companion/or--anthropic~sclaude-sonnet-5.5-"):
+                self.assertGreaterEqual(slot_num, 719, f"Curated slot {slot} for {key} must be in M719..=M740")
+                self.assertLessEqual(slot_num, 740, f"Curated slot {slot} for {key} must be in M719..=M740")
             self.assertNotIn(slot, seen_slots, f"Duplicate slot {slot} for {key}")
             seen_slots.add(slot)
 
@@ -1036,15 +1056,15 @@ class TestCujOpenRouter(E2ETestCase):
 
         # Verify effort-variant URL uses ~e<effort> while groupedModels uses companion/<base_slug>.
         self.assertEqual(
-            or_entries["companion/or--anthropic~sclaude-sonnet-4.6-high"]["modelUrl"],
-            "gemini-api://or--anthropic~sclaude-sonnet-4.6~ehigh",
+            or_entries["companion/or--anthropic~sclaude-sonnet-5.5-high"]["modelUrl"],
+            "gemini-api://or--anthropic~sclaude-sonnet-5.5~ehigh",
         )
         self.assertEqual(
             or_entries["companion/or--openai~so3-mini-high"]["modelUrl"],
             "gemini-api://or--openai~so3-mini-high",
         )
         grouped1 = cat1.get("groupedModels", {})
-        self.assertIn("companion/or--anthropic~sclaude-sonnet-4.6", grouped1)
+        self.assertIn("companion/or--anthropic~sclaude-sonnet-5.5", grouped1)
 
         # 3. Non-destructive pause: enabled_models: [] injects ZERO OpenRouter models while keeping auth/openrouter.json.
         self._sidecar_post(
@@ -1078,3 +1098,512 @@ class TestCujOpenRouter(E2ETestCase):
             any(name.startswith("models/or--") for name in paused_names),
             f"Paused OpenRouter must not list models in /v1beta/models: {sorted(paused_names)}",
         )
+
+    def test_cuj_openrouter_zdr_enforcement_hot_reload_and_404_hint(self) -> None:
+        """Tier 3 ZDR hot-reloads false -> true -> false without restart, injects provider.zdr/data_collection, and appends ZDR hint on HTTP 404."""
+        self.require_binary()
+        env = self.make_env()
+        or_key = "sk-or-v1-e2e-zdr-key"
+        mock_or = self.start_mock_gemini()
+        chat_bodies: list[dict[str, Any]] = []
+        state_flags = {"return_404": False}
+
+        def handler(req: CapturedRequest) -> Any:
+            if req.path == "/api/v1/key":
+                return JsonAction(200, _sample_openrouter_key_payload())
+            if req.path == "/api/v1/models":
+                return JsonAction(200, _sample_openrouter_models_payload())
+            if req.path == "/api/v1/chat/completions":
+                if req.header("authorization") != f"Bearer {or_key}":
+                    return JsonAction(401, {"error": {"code": 401, "message": "unauthorized"}})
+                payload = json.loads(req.body.decode("utf-8"))
+                chat_bodies.append(payload)
+                if state_flags["return_404"]:
+                    return JsonAction(
+                        404,
+                        {
+                            "error": {
+                                "code": 404,
+                                "message": "No endpoints found matching your data policy",
+                            }
+                        },
+                    )
+                return JsonAction(
+                    200,
+                    {
+                        "id": f"gen-or-zdr-{len(chat_bodies)}",
+                        "model": payload["model"],
+                        "choices": [
+                            {
+                                "index": 0,
+                                "message": {"role": "assistant", "content": "zdr-ok"},
+                                "finish_reason": "stop",
+                            }
+                        ],
+                        "usage": {
+                            "prompt_tokens": 12,
+                            "completion_tokens": 4,
+                            "total_tokens": 16,
+                        },
+                    },
+                )
+            return JsonAction(404, {"error": {"code": 404, "message": f"unexpected {req.path}"}})
+
+        mock_or.set_handler(handler)
+
+        cfg, proxy_port, sidecar_port, token = self._start_serve_with_sidecar(env)
+        auth_file = env.auth_dir_for_config(cfg) / "openrouter.json"
+
+        # 1. Configure OpenRouter with zdr_only=False (default) and verify no provider block is sent.
+        self._sidecar_post(
+            sidecar_port,
+            token,
+            "save_settings",
+            {
+                "providers": {
+                    "openrouter": {
+                        "api_key": {"set": or_key},
+                        "base_url": f"{mock_or.base_url}/api/v1",
+                        "enabled_models": ["anthropic/claude-sonnet-5.5"],
+                        "zdr_only": False,
+                    }
+                }
+            },
+        )
+        env.bump_mtime(cfg, delta=3.0)
+        env.bump_mtime(auth_file, delta=3.0)
+
+        snap_off = self._sidecar_post(sidecar_port, token, "get_settings")
+        self.assertFalse(bool(snap_off["config"]["providers"]["openrouter"].get("zdr_only", False)))
+
+        r_off = http_raw_request(
+            "127.0.0.1",
+            proxy_port,
+            "POST",
+            "/v1beta/models/or--anthropic~sclaude-sonnet-5.5:generateContent",
+            headers={"Content-Type": "application/json"},
+            body=json.dumps(
+                {"contents": [{"role": "user", "parts": [{"text": "standard call"}]}]}
+            ).encode("utf-8"),
+        )
+        self.assertEqual(r_off.status, 200, r_off.text)
+        self.assertEqual(len(chat_bodies), 1)
+        self.assertNotIn("provider", chat_bodies[0], f"zdr_only=false must not inject provider: {chat_bodies[0]}")
+
+        # 2. Hot-reload zdr_only: false -> true via /_api/save_settings WITHOUT restarting proxy.
+        self._sidecar_post(
+            sidecar_port,
+            token,
+            "save_settings",
+            {"providers": {"openrouter": {"zdr_only": True}}},
+        )
+        env.bump_mtime(cfg, delta=6.0)
+
+        snap_on = self._sidecar_post(sidecar_port, token, "get_settings")
+        self.assertIs(snap_on["config"]["providers"]["openrouter"].get("zdr_only"), True)
+
+        r_on = http_raw_request(
+            "127.0.0.1",
+            proxy_port,
+            "POST",
+            "/v1beta/models/or--anthropic~sclaude-sonnet-5.5:generateContent",
+            headers={"Content-Type": "application/json"},
+            body=json.dumps(
+                {"contents": [{"role": "user", "parts": [{"text": "zdr enforced call"}]}]}
+            ).encode("utf-8"),
+        )
+        self.assertEqual(r_on.status, 200, r_on.text)
+        self.assertEqual(len(chat_bodies), 2)
+        self.assertEqual(
+            chat_bodies[1].get("provider"),
+            {"zdr": True, "data_collection": "deny"},
+            f"Hot-reloaded zdr_only=true must immediately inject provider policy: {chat_bodies[1]}",
+        )
+
+        # 3. HTTP 404 from OpenRouter while zdr_only=true includes actionable ZDR hint.
+        state_flags["return_404"] = True
+        r_404_zdr = http_raw_request(
+            "127.0.0.1",
+            proxy_port,
+            "POST",
+            "/v1beta/models/or--anthropic~sclaude-sonnet-5.5:generateContent",
+            headers={"Content-Type": "application/json"},
+            body=json.dumps(
+                {"contents": [{"role": "user", "parts": [{"text": "no zdr endpoint"}]}]}
+            ).encode("utf-8"),
+        )
+        self.assertEqual(r_404_zdr.status, 404, r_404_zdr.text)
+        err_msg_on = str(r_404_zdr.json().get("error", {}).get("message", ""))
+        self.assertIn(
+            "Zero Data Retention is enabled",
+            err_msg_on,
+            f"Expected actionable ZDR hint on HTTP 404 with zdr_only=true, got: {r_404_zdr.text}",
+        )
+
+        # 4. Hot-reload zdr_only back to false: stops injecting provider and omits ZDR hint on 404.
+        self._sidecar_post(
+            sidecar_port,
+            token,
+            "save_settings",
+            {"providers": {"openrouter": {"zdr_only": False}}},
+        )
+        env.bump_mtime(cfg, delta=9.0)
+
+        r_404_std = http_raw_request(
+            "127.0.0.1",
+            proxy_port,
+            "POST",
+            "/v1beta/models/or--anthropic~sclaude-sonnet-5.5:generateContent",
+            headers={"Content-Type": "application/json"},
+            body=json.dumps(
+                {"contents": [{"role": "user", "parts": [{"text": "standard 404"}]}]}
+            ).encode("utf-8"),
+        )
+        self.assertEqual(r_404_std.status, 404, r_404_std.text)
+        self.assertEqual(len(chat_bodies), 4)
+        self.assertNotIn("provider", chat_bodies[3], f"zdr_only=false must clear provider policy: {chat_bodies[3]}")
+        err_msg_off = str(r_404_std.json().get("error", {}).get("message", ""))
+        self.assertNotIn(
+            "Zero Data Retention is enabled",
+            err_msg_off,
+            f"Standard 404 must not include ZDR hint when zdr_only=false: {r_404_std.text}",
+        )
+
+    def test_cuj_openrouter_catalog_scope_coding_and_zdr_metadata(self) -> None:
+        """POST /_api/get_openrouter_models supports scope='coding' vs default 'all', coding_ready_count, /endpoints/zdr join, and coding_filter_reasons."""
+        self.require_binary()
+        env = self.make_env()
+        or_key = "sk-or-v1-e2e-catalog-key"
+        mock_or = self.start_mock_gemini()
+
+        catalog_payload = {
+            "data": [
+                {
+                    "id": "anthropic/claude-sonnet-5.5",
+                    "name": "Anthropic: Claude Sonnet 5.5",
+                    "context_length": 1000000,
+                    "top_provider": {"max_completion_tokens": 128000},
+                    "pricing": {"prompt": "0.000003", "completion": "0.000015"},
+                    "supported_parameters": ["reasoning", "tools", "structured_outputs"],
+                    "architecture": {
+                        "input_modalities": ["text", "image"],
+                        "output_modalities": ["text"],
+                    },
+                },
+                {
+                    "id": "deepseek/deepseek-v4.1-flash",
+                    "name": "DeepSeek: V4.1 Flash",
+                    "context_length": 1048576,
+                    "top_provider": {"max_completion_tokens": 65536},
+                    "pricing": {"prompt": "0.0000004", "completion": "0.0000016"},
+                    "supported_parameters": ["reasoning", "tools"],
+                    "architecture": {
+                        "input_modalities": ["text"],
+                        "output_modalities": ["text"],
+                    },
+                },
+                {
+                    "id": "qwen/qwen4-coder:free",
+                    "name": "Qwen: Qwen4 Coder (free)",
+                    "context_length": 131072,
+                    "top_provider": {"max_completion_tokens": 32768},
+                    "pricing": {"prompt": "0", "completion": "0"},
+                    "supported_parameters": ["tools"],
+                    "architecture": {
+                        "input_modalities": ["text"],
+                        "output_modalities": ["text"],
+                    },
+                },
+                {
+                    "id": "anthropic/claude-mythos-5",
+                    "name": "Anthropic: Claude Mythos 5",
+                    "context_length": 1000000,
+                    "top_provider": {"max_completion_tokens": 64000},
+                    "pricing": {"prompt": "0.000004", "completion": "0.00002"},
+                    "supported_parameters": ["reasoning", "tools"],
+                    "architecture": {
+                        "input_modalities": ["text", "image"],
+                        "output_modalities": ["text"],
+                    },
+                },
+                {
+                    "id": "openrouter/auto",
+                    "name": "Auto Router",
+                    "context_length": 200000,
+                    "pricing": {"prompt": "-1", "completion": "-1"},
+                    "supported_parameters": [],
+                    "architecture": {
+                        "input_modalities": ["text"],
+                        "output_modalities": ["text"],
+                    },
+                },
+                {
+                    "id": "black-forest-labs/flux-2-pro",
+                    "name": "Black Forest Labs: FLUX.2 Pro",
+                    "context_length": 4096,
+                    "pricing": {"prompt": "0", "completion": "0", "image": "0.04"},
+                    "supported_parameters": [],
+                    "architecture": {
+                        "input_modalities": ["text"],
+                        "output_modalities": ["image"],
+                    },
+                },
+            ]
+        }
+        zdr_payload = {
+            "data": [
+                {
+                    "model_id": "anthropic/claude-sonnet-5.5",
+                    "status": 0,
+                    "safety_retention": False,
+                },
+                {
+                    "model_id": "deepseek/deepseek-v4.1-flash",
+                    "status": 0,
+                    "safety_retention": True,
+                },
+                {
+                    "model_id": "qwen/qwen4-coder:free",
+                    "status": -2,
+                    "safety_retention": False,
+                },
+            ]
+        }
+
+        def handler(req: CapturedRequest) -> Any:
+            if req.path == "/api/v1/key":
+                return JsonAction(200, _sample_openrouter_key_payload())
+            if req.path == "/api/v1/models":
+                return JsonAction(200, catalog_payload)
+            if req.path == "/api/v1/endpoints/zdr":
+                return JsonAction(200, zdr_payload)
+            return JsonAction(404, {"error": {"code": 404, "message": f"unexpected {req.path}"}})
+
+        mock_or.set_handler(handler)
+
+        cfg, _proxy_port, sidecar_port, token = self._start_serve_with_sidecar(env)
+        auth_file = env.auth_dir_for_config(cfg) / "openrouter.json"
+
+        self._sidecar_post(
+            sidecar_port,
+            token,
+            "save_settings",
+            {
+                "providers": {
+                    "openrouter": {
+                        "api_key": {"set": or_key},
+                        "base_url": f"{mock_or.base_url}/api/v1",
+                    }
+                }
+            },
+        )
+        env.bump_mtime(cfg, delta=3.0)
+        env.bump_mtime(auth_file, delta=3.0)
+
+        # 1. Default omitted scope returns ALL 6 models with Policy 3 & ZDR annotations.
+        res_all = self._sidecar_post(sidecar_port, token, "get_openrouter_models", {})
+        self.assertEqual(res_all.get("total_count"), 6, res_all)
+        self.assertEqual(res_all.get("coding_ready_count"), 4, res_all)
+        self.assertIs(res_all.get("zdr_fetched"), True, res_all)
+        self.assertIsNone(res_all.get("zdr_error"), res_all)
+        by_id_all = {m["id"]: m for m in res_all.get("models", [])}
+        self.assertEqual(len(by_id_all), 6, sorted(by_id_all.keys()))
+
+        self.assertIs(by_id_all["anthropic/claude-sonnet-5.5"]["coding_ready"], True)
+        self.assertIs(by_id_all["anthropic/claude-sonnet-5.5"]["zdr_supported"], True)
+        self.assertIs(by_id_all["anthropic/claude-sonnet-5.5"]["zdr_strict"], True)
+
+        self.assertIs(by_id_all["deepseek/deepseek-v4.1-flash"]["coding_ready"], True)
+        self.assertIs(by_id_all["deepseek/deepseek-v4.1-flash"]["zdr_supported"], True)
+        self.assertIs(by_id_all["deepseek/deepseek-v4.1-flash"]["zdr_strict"], False)
+
+        # Degraded status=-2 ZDR endpoint must be ignored.
+        self.assertIs(by_id_all["qwen/qwen4-coder:free"]["coding_ready"], True)
+        self.assertIs(by_id_all["qwen/qwen4-coder:free"]["zdr_supported"], False)
+        self.assertIs(by_id_all["qwen/qwen4-coder:free"]["zdr_strict"], False)
+
+        # Mythos must not trigger G8 non_coding_specialty false positive.
+        self.assertIs(by_id_all["anthropic/claude-mythos-5"]["coding_ready"], True)
+
+        auto_m = by_id_all["openrouter/auto"]
+        self.assertIs(auto_m["coding_ready"], False)
+        self.assertIn("no_tools", auto_m.get("coding_filter_reasons", []))
+        self.assertIn("dynamic_router", auto_m.get("coding_filter_reasons", []))
+
+        flux_m = by_id_all["black-forest-labs/flux-2-pro"]
+        self.assertIs(flux_m["coding_ready"], False)
+        self.assertIn("non_text_output", flux_m.get("coding_filter_reasons", []))
+        self.assertIn("no_tools", flux_m.get("coding_filter_reasons", []))
+        self.assertIn("low_context", flux_m.get("coding_filter_reasons", []))
+
+        # 2. scope="coding" filters list to coding_ready models while preserving total_count & coding_ready_count.
+        res_coding = self._sidecar_post(
+            sidecar_port,
+            token,
+            "get_openrouter_models",
+            {"scope": "coding"},
+        )
+        self.assertEqual(res_coding.get("total_count"), 6, res_coding)
+        self.assertEqual(res_coding.get("coding_ready_count"), 4, res_coding)
+        self.assertIs(res_coding.get("zdr_fetched"), True, res_coding)
+        coding_ids = {m["id"] for m in res_coding.get("models", [])}
+        self.assertEqual(
+            coding_ids,
+            {
+                "anthropic/claude-sonnet-5.5",
+                "deepseek/deepseek-v4.1-flash",
+                "qwen/qwen4-coder:free",
+                "anthropic/claude-mythos-5",
+            },
+        )
+        self.assertTrue(all(m.get("coding_ready") is True for m in res_coding["models"]))
+
+        # 3. scope="coding" + free_only=true returns only the coding-ready free model.
+        res_free = self._sidecar_post(
+            sidecar_port,
+            token,
+            "get_openrouter_models",
+            {"scope": "coding", "free_only": True},
+        )
+        self.assertEqual([m["id"] for m in res_free.get("models", [])], ["qwen/qwen4-coder:free"])
+
+    def test_cuj_openrouter_dynamic_vision_and_output_cap_hydration(self) -> None:
+        """Dynamic non-curated OpenRouter models hydrate supportsImages, MIME types, and capped maxOutputTokens from /_api/get_openrouter_models."""
+        self.require_binary()
+        env = self.make_env()
+        or_key = "sk-or-v1-e2e-vision-key"
+        mock = self.start_mock_gemini()
+
+        models_payload = {
+            "data": [
+                {
+                    "id": "openai/gpt-6.2-sol",
+                    "name": "OpenAI: GPT-6.2 Sol",
+                    "context_length": 1000000,
+                    "top_provider": {"max_completion_tokens": 944000},
+                    "pricing": {"prompt": "0.000002", "completion": "0.00001"},
+                    "supported_parameters": ["reasoning", "tools"],
+                    "architecture": {
+                        "input_modalities": ["text", "image"],
+                        "output_modalities": ["text"],
+                    },
+                },
+                {
+                    "id": "acme/compact-vision",
+                    "name": "Acme: Compact Vision",
+                    "context_length": 131072,
+                    "top_provider": {"max_completion_tokens": 128000},
+                    "pricing": {"prompt": "0.000001", "completion": "0.000004"},
+                    "supported_parameters": ["tools"],
+                    "architecture": {
+                        "input_modalities": ["text", "image"],
+                        "output_modalities": ["text"],
+                    },
+                },
+                {
+                    "id": "acme/text-only-coder",
+                    "name": "Acme: Text Only Coder",
+                    "context_length": 200000,
+                    "top_provider": {"max_completion_tokens": 32768},
+                    "pricing": {"prompt": "0.000001", "completion": "0.000003"},
+                    "supported_parameters": ["tools"],
+                    "architecture": {
+                        "input_modalities": ["text"],
+                        "output_modalities": ["text"],
+                    },
+                },
+            ]
+        }
+        zdr_payload = {
+            "data": [
+                {
+                    "model_id": "openai/gpt-6.2-sol",
+                    "status": 0,
+                    "safety_retention": False,
+                }
+            ]
+        }
+
+        def handler(req: CapturedRequest) -> Any:
+            if ":fetchAvailableModels" in req.path:
+                return JsonAction(200, _sample_catalog())
+            if req.path == "/api/v1/key":
+                return JsonAction(200, _sample_openrouter_key_payload())
+            if req.path == "/api/v1/models":
+                return JsonAction(200, models_payload)
+            if req.path == "/api/v1/endpoints/zdr":
+                return JsonAction(200, zdr_payload)
+            return JsonAction(404, {"error": f"unexpected path {req.path}"})
+
+        mock.set_handler(handler)
+
+        cfg, proxy_port, sidecar_port, token = self._start_serve_with_sidecar(
+            env,
+            cloudcode_upstream_url=mock.base_url,
+        )
+        auth_file = env.auth_dir_for_config(cfg) / "openrouter.json"
+
+        self._sidecar_post(
+            sidecar_port,
+            token,
+            "save_settings",
+            {
+                "providers": {
+                    "openrouter": {
+                        "api_key": {"set": or_key},
+                        "base_url": f"{mock.base_url}/api/v1",
+                        "enabled_models": [
+                            "openai/gpt-6.2-sol",
+                            "acme/compact-vision",
+                            "acme/text-only-coder",
+                        ],
+                    }
+                }
+            },
+        )
+        env.bump_mtime(cfg, delta=3.0)
+        env.bump_mtime(auth_file, delta=3.0)
+
+        # Hydrate catalog metadata via /_api/get_openrouter_models (with mock /models + /endpoints/zdr).
+        hydrated = self._sidecar_post(
+            sidecar_port,
+            token,
+            "get_openrouter_models",
+            {"force_refresh": True},
+        )
+        self.assertIs(hydrated.get("zdr_fetched"), True, hydrated)
+        self.assertEqual(hydrated.get("total_count"), 3, hydrated)
+
+        # Verify fetchAvailableModels hydrates vision, MIME types, and capped maxOutputTokens.
+        cat = self._fetch_catalog(proxy_port, "or-dynamic-vision")
+        models = cat.get("models", {})
+
+        sol = models.get("companion/or--openai~sgpt-6.2-sol")
+        self.assertIsInstance(sol, dict, f"Missing openai/gpt-6.2-sol in {sorted(models.keys())}")
+        assert isinstance(sol, dict)
+        self.assertIs(sol.get("supportsImages"), True, sol)
+        self.assertIs(sol.get("supportsThinking"), True, sol)
+        self.assertEqual(sol.get("maxTokens"), 1_000_000, sol)
+        self.assertLessEqual(sol.get("maxOutputTokens"), 128_000, sol)
+        self.assertLessEqual(sol.get("maxOutputTokens"), sol["maxTokens"] // 2, sol)
+        self.assertEqual(sol.get("maxOutputTokens"), 128_000, sol)
+        sol_mimes = sol.get("supportedMimeTypes", {})
+        for mime in ("text/plain", "image/png", "image/jpeg", "image/webp", "image/gif"):
+            self.assertIs(sol_mimes.get(mime), True, f"Missing MIME {mime} in {sol_mimes}")
+
+        compact = models.get("companion/or--acme~scompact-vision")
+        self.assertIsInstance(compact, dict, f"Missing acme/compact-vision in {sorted(models.keys())}")
+        assert isinstance(compact, dict)
+        self.assertIs(compact.get("supportsImages"), True, compact)
+        self.assertEqual(compact.get("maxTokens"), 131_072, compact)
+        self.assertLessEqual(compact.get("maxOutputTokens"), 128_000, compact)
+        self.assertLessEqual(compact.get("maxOutputTokens"), compact["maxTokens"] // 2, compact)
+        self.assertEqual(compact.get("maxOutputTokens"), 65_536, compact)
+
+        text_only = models.get("companion/or--acme~stext-only-coder")
+        self.assertIsInstance(text_only, dict, f"Missing acme/text-only-coder in {sorted(models.keys())}")
+        assert isinstance(text_only, dict)
+        self.assertIs(text_only.get("supportsImages"), False, text_only)
+        self.assertEqual(text_only.get("supportedMimeTypes"), {"text/plain": True}, text_only)
+        self.assertEqual(text_only.get("maxTokens"), 200_000, text_only)
+        self.assertEqual(text_only.get("maxOutputTokens"), 32_768, text_only)
