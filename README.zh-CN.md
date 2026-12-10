@@ -61,7 +61,7 @@
         <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/model-picker.png" alt="Antigravity 原生模型选择器，将内置 Gemini 和 Claude 模型与 AI Studio、OpenAI Codex、Ollama Cloud 模型并排展示" />
       </td>
       <td align="center" width="25%">
-        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/settings.png" alt="Settings 标签页 — 连接 ChatGPT、Ollama Cloud 和 Gemini API，查看剩余额度并勾选启用模型" />
+        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/settings.png" alt="Settings 标签页 — 连接 ChatGPT、Ollama Cloud、OpenRouter 和 Gemini API，查看剩余额度与花费上限并勾选启用模型" />
       </td>
       <td align="center" width="25%">
         <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/monitor.png" alt="Monitor 标签页 — 实时上下文填充率、Prompt 缓存命中率、调用健康度与按模型统计" />

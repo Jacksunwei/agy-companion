@@ -66,22 +66,22 @@
       {
         "kind": "new",
         "title": "OpenRouter provider & live catalog",
-        "detail": "Connect an OpenRouter API key for curated frontier models or search 270+ coding-ready, Vision, and :free models with live pricing."
+        "detail": "Curated frontier models plus searchable coding-ready, Vision, and :free catalogs with live pricing."
       },
       {
         "kind": "new",
         "title": "Zero Data Retention (ZDR) toggle",
-        "detail": "Enforce zero-retention routing on OpenRouter requests with ZDR / ZDR* badges and automatic blocking of non-ZDR models."
+        "detail": "Enforce zero-retention routing with ZDR / ZDR* badges and automatic non-ZDR model blocking."
       },
       {
         "kind": "new",
         "title": "OpenRouter spend & key-limit tiles",
-        "detail": "Track daily and monthly OpenRouter key spend, remaining key caps, and BYOK usage right inside Settings."
+        "detail": "Daily and monthly key spend, remaining caps, and BYOK usage right inside Settings."
       },
       {
         "kind": "improved",
         "title": "Monitor & Usage cost visibility",
-        "detail": "Live OpenRouter rate cards in Monitor and Usage & Costs alongside inline cost breakdowns and chart hover popovers."
+        "detail": "Live OpenRouter rate cards alongside inline cost breakdowns and chart hover popovers."
       }
     ]
   }
