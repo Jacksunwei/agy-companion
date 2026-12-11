@@ -439,6 +439,35 @@ class TestDocsLifecycle(unittest.TestCase):
             self.assertIn("missing link to docs/decisions/0001-choice.md", joined)
 
 
+class TestCommitHygiene(unittest.TestCase):
+    def test_allows_non_ai_automation_bot_coauthors_and_rejects_ai_attribution(self) -> None:
+        allowed_lines = [
+            "Co-authored-by: dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com>",
+            "Co-authored-by: renovate[bot] <29139614+renovate[bot]@users.noreply.github.com>",
+            "Co-authored-by: github-actions[bot] <41898282+github-actions[bot]@users.noreply.github.com>",
+            "Co-authored-by: Jane Doe <jane@example.com>",
+        ]
+        for line in allowed_lines:
+            self.assertFalse(
+                check._is_ai_attribution_line(line),
+                f"expected non-AI line to be allowed: {line!r}",
+            )
+
+        rejected_lines = [
+            "Co-authored-by: Claude <noreply@anthropic.com>",
+            "Co-authored-by: Gemini <gemini@google.com>",
+            "Co-authored-by: Copilot <175728472+Copilot@users.noreply.github.com>",
+            "Co-authored-by: coding-bot[bot] <bot@example.com>",
+            "Co-authored-by: dependabot[bot] <49699333+dependabot[bot]@users.noreply.github.com> generated with claude",
+            "Generated with Claude Code",
+        ]
+        for line in rejected_lines:
+            self.assertTrue(
+                check._is_ai_attribution_line(line),
+                f"expected AI attribution line to be rejected: {line!r}",
+            )
+
+
 class TestAuditMode(unittest.TestCase):
     def test_audit_mode_exits_zero_on_real_and_synthetic_repo(self) -> None:
         buf = io.StringIO()
