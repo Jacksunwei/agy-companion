@@ -249,21 +249,29 @@ fn live_catalog_caps_models_at_max_catalog_models() {
 }
 
 #[test]
-fn live_catalog_sorts_non_training_featured_newest_and_parses_costs() {
+fn live_catalog_sorts_popular_paid_before_free_and_training_and_parses_costs() {
     let body = br#"{
       "data": [
         {"id":"contrib-new","name":"Contrib New","type":"chat","release_date":"2026-12-09","go":{"featured":true,"training":true},"api":{"chat-completions":{}},"cost":{"text":{"input":{"price":0.1,"cache":{"read":0.002}},"output":{"price":0.2}}}},
+        {"id":"subq-savant-1.4-free","name":"SubQ Savant 1.4 (Free)","type":"chat","release_date":"2026-12-06","go":{"featured":true,"training":false},"api":{"responses":{}},"cost":{"text":{"input":{"price":0,"cache":{"read":0}},"output":{"price":0}}}},
         {"id":"old-std","name":"Old Std","type":"chat","release_date":"2026-06-01","go":{"featured":false,"training":false},"api":{"chat-completions":{}}},
-        {"id":"new-std","name":"New Std","type":"chat","release_date":"2026-12-03","go":{"featured":false,"training":false},"api":{"chat-completions":{}}},
-        {"id":"old-feat","name":"Old Feat","type":"chat","release_date":"2026-08-14","go":{"featured":true,"training":false},"api":{"chat-completions":{}}},
-        {"id":"new-feat","name":"New Feat","type":"chat","release_date":"2026-12-01","go":{"featured":true,"training":false},"api":{"chat-completions":{}},"cost":{"text":{"input":{"price":1.5,"cache":{"read":0.15}},"output":{"price":4.5}}}}
+        {"id":"glm-5.4","name":"GLM-5.4","type":"chat","release_date":"2026-12-03","go":{"featured":false,"training":false},"api":{"chat-completions":{}},"cost":{"text":{"input":{"price":1.4,"cache":{"read":0.26}},"output":{"price":4.4}}}},
+        {"id":"new-feat","name":"New Feat","type":"chat","release_date":"2026-12-01","go":{"featured":true,"training":false},"api":{"chat-completions":{}},"cost":{"text":{"input":{"price":1.5,"cache":{"read":0.15}},"output":{"price":4.5}}}},
+        {"id":"kimi-k3.1-pro","name":"Kimi K3.1 Pro","type":"chat","release_date":"2026-10-23","go":{"featured":true,"training":false},"api":{"chat-completions":{}}}
       ]
     }"#;
     let catalog = OpenCodeGoCatalog::from_models_json(body).unwrap();
     let ids: Vec<&str> = catalog.models.iter().map(|m| m.id.as_str()).collect();
     assert_eq!(
         ids,
-        vec!["new-feat", "old-feat", "new-std", "old-std", "contrib-new"]
+        vec![
+            "glm-5.4",
+            "kimi-k3.1-pro",
+            "new-feat",
+            "old-std",
+            "subq-savant-1.4-free",
+            "contrib-new",
+        ]
     );
     let nf = catalog.find("new-feat").unwrap();
     assert_eq!(nf.input_per_m, Some(1.5));
