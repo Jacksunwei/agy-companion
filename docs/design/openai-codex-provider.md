@@ -278,7 +278,7 @@ flowchart LR
   - `chatgpt-account-id: <account_id>`
   - `OpenAI-Beta: responses=experimental` *(verify live header acceptance during PR 2 smoke check; keep constant centralized)*
   - `originator: codex_cli_rs`
-  - `version: 0.177.0` *(or current Codex CLI client version; `gpt-6.3-astra` specifies `minimal_client_version: "0.177.0"` in `models.json`)*
+  - `version: 0.177.1` *(live `chatgpt.com/backend-api/codex` server gate for `gpt-6.3-astra`)*
   - `session_id: <prompt_cache_key>` *(Antigravity `conversation_id`, or deterministic `agyc-<32 hex>` SHA-256 prefix hash fallback when absent; omitted on health checks)*
   - `Content-Type: application/json`
   - `Accept: text/event-stream`

@@ -37,8 +37,8 @@ use crate::{
 
 /// Centralized `OpenAI-Beta` header value sent to `chatgpt.com/backend-api/codex/responses`.
 pub const CODEX_OPENAI_BETA_HEADER: &str = "responses=experimental";
-/// Client version header satisfying `gpt-6.3-astra` `minimal_client_version: "0.177.0"`.
-pub const CODEX_CLIENT_VERSION: &str = "0.177.0";
+/// Client version header satisfying live `chatgpt.com/backend-api/codex` gating for `gpt-6.3-astra` (`0.177.1`).
+pub const CODEX_CLIENT_VERSION: &str = "0.177.1";
 /// Originator header matching Codex CLI / OpenClaw subscription flow.
 pub const CODEX_ORIGINATOR_HEADER: &str = "codex_cli_rs";
 
