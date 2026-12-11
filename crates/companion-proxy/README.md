@@ -8,7 +8,7 @@ Loopback-only Axum HTTP proxy routing multi-provider requests and bridging Antig
 | --- | --- |
 | `src/lib.rs` | `ProxyState` constructors, OpenRouter observers, shared `WakeDetector`, loopback binding (`S1`), and `serve*` |
 | `src/activity.rs` | `ActivityTracker` and `InFlightGuard` tracking active requests and idle duration for `--idle-shutdown-secs` |
-| `src/hot_reload.rs` | Non-blocking `HotReloadProvider` watching `config.json` and `auth/{gemini,codex,ollama,openrouter}.json` |
+| `src/hot_reload.rs` | Non-blocking `HotReloadProvider` watching `config.json` and `auth/{gemini,codex,ollama,openrouter,opencode-go}.json` |
 | `src/rss.rs` | `RssSampler` coalescing `15s` TTL-cached current-process RSS memory measurements |
 | `src/session.rs` | Passive single-pass `extract_request_session_context` reading `conversation_id` and workspace project path |
 | `src/sse.rs` | Zero-buffering SSE/JSON stream tee extracting `usageMetadata` without mutating forwarded bytes (`S4`) |
@@ -17,14 +17,14 @@ Loopback-only Axum HTTP proxy routing multi-provider requests and bridging Antig
 | `src/cloudcode/routing.rs` | `AccountRoute`, 8-entry SipHash-1-3 routing LRU, header allowlists, and `validate_cloudcode_path` |
 | `src/cloudcode/client.rs` | `CloudCodeClient` (`auto`/`fixed`, `RotatingHttpClient`, `.http1_only()`, `>=600s` stream timeout, `forward_raw`) |
 | `src/cloudcode/metadata.rs` | Unified `execute_buffered_metadata_rpc` with daily/prod fallback and Enterprise `403` header-strip retry |
-| `src/cloudcode/slots.rs` | `ThinkingVariant`, `M334..=M399` Gemini/Codex/Ollama slots, and disjoint `M700..=M799` OpenRouter slot band |
+| `src/cloudcode/slots.rs` | `ThinkingVariant`, `M334..=M399` Gemini/Codex/Ollama slots, `M700..=M799` OpenRouter, `M800..=M899` OpenCode Go |
 | `src/cloudcode/icons.rs` | 16-family `ModelIconFamily` SVG `data:image/svg+xml` registry (incl. Claude/OpenRouter) and icon sanitizer |
-| `src/cloudcode/catalog.rs` | Multi-provider `fetchAvailableModels` merging, compaction windows, and decoupled OpenRouter `groupedModels` |
+| `src/cloudcode/catalog.rs` | Multi-provider `fetchAvailableModels` merging, compaction windows, and decoupled provider `groupedModels` |
 | `src/cloudcode/openrouter_meta.rs` | OpenRouter CloudCode variant metadata hydration (vision, reasoning, and capped `maxOutputTokens`) |
 | `src/routes/mod.rs` | `MAX_PROXY_BODY_BYTES` (`64 MiB`), `build_router`, `google_rpc_status`, `json_error_response`, `S7` headers |
 | `src/routes/middleware.rs` | `GET`/`POST` guard (`405`), upfront/streaming `64 MiB` body limits (`413`), and inbound key/content-type checks |
-| `src/routes/internal.rs` | `GET /health`, `GET /api/stats`, and `GET /v1beta/models` (Gemini plus enabled Ollama and OpenRouter models) |
-| `src/routes/gemini.rs` | `POST /v1beta/models/{*rest}` dispatch to Gemini/Codex/Ollama/OpenRouter, `401` handling, and usage tee |
+| `src/routes/internal.rs` | `GET /health`, `GET /api/stats`, and `GET /v1beta/models` (Gemini + enabled Ollama, OpenRouter & OpenCode Go) |
+| `src/routes/gemini.rs` | `POST /v1beta/models/{*rest}` dispatch to Gemini/Codex/Ollama/OpenRouter/OpenCode Go, `401` handling, and usage tee |
 | `src/routes/cloudcode.rs` | `POST /v1internal:fetchAvailableModels` multi-provider merging and `/v1internal:*` raw streaming fallback |
 | `src/routes/thought_sig.rs` | Tier 2 `400 INVALID_THOUGHT_SIGNATURE` healing and sentinel injection with zero-copy byte replay |
 | `src/routes/tee.rs` | `UsageTeeMode`, `UsageCollector` (`8 MiB` JSON cap), `TrackedStream`, and `UsageTeeStream` abort logging |

@@ -4,7 +4,7 @@ use companion_core::{OpenRouterReasoningEffort, SecretString};
 use http::header::{HeaderName, HeaderValue};
 use serde_json::{Map, Value};
 
-use crate::ProviderError;
+use crate::{BoxFuture, ForwardRequest, ProviderError};
 
 /// Exact per-call token and USD cost observation emitted on completed Chat Completions responses.
 #[derive(Debug, Clone, PartialEq)]
@@ -91,6 +91,15 @@ pub trait ChatCompletionDialect: Send + Sync {
     /// Retrieves Bearer token (if required). Returns `Err(ProviderError::NotAuthenticated(..))` when missing.
     fn bearer_token(&self) -> Result<Option<SecretString>, ProviderError>;
 
+    /// Asynchronously resolves the Bearer token (if required).
+    ///
+    /// Defaults to [`Self::bearer_token`]; dialects backed by blocking disk I/O should override
+    /// this to offload reads onto a blocking thread pool.
+    fn resolve_bearer_token(&self) -> BoxFuture<'_, Result<Option<SecretString>, ProviderError>> {
+        let result = self.bearer_token();
+        Box::pin(async move { result })
+    }
+
     /// Static extra HTTP headers (e.g., `HTTP-Referer`, `X-Title` for OpenRouter).
     fn extra_headers(&self) -> Vec<(HeaderName, HeaderValue)> {
         Vec::new()
@@ -122,6 +131,34 @@ pub trait ChatCompletionDialect: Send + Sync {
     ) {
     }
 
+    /// Per-request HTTP headers derived from the inbound request (e.g. a session ID).
+    fn request_headers(&self, _req: &ForwardRequest) -> Vec<(HeaderName, HeaderValue)> {
+        Vec::new()
+    }
+
+    /// Optional body customization that needs the original Gemini request (e.g. a
+    /// provider-specific reasoning field derived from `generationConfig.thinkingConfig`).
+    /// Runs after [`Self::customize_request_body`].
+    fn customize_request_from_gemini(
+        &self,
+        _body: &mut Map<String, Value>,
+        _resolved: &ResolvedChatModel,
+        _gemini_root: &Map<String, Value>,
+    ) {
+    }
+
+    /// Field name under which prior assistant thought text is echoed back on assistant
+    /// messages (e.g. `"reasoning_content"` for interleaved-thinking models), or `None`.
+    fn reasoning_text_echo_field(&self, _upstream_model: &str) -> Option<&'static str> {
+        None
+    }
+
+    /// Provider-specific mapping of a non-2xx upstream response into `(status, Gemini error
+    /// JSON)`. `None` falls back to the shared Chat Completions sanitizer.
+    fn sanitize_error_json(&self, _status: u16, _body: &[u8]) -> Option<(u16, Value)> {
+        None
+    }
+
     /// Optional observer invoked once per completed stream/unary response carrying `usage`.
     fn usage_cost_observer(&self) -> Option<Arc<dyn UsageCostObserver>> {
         None
@@ -131,5 +168,11 @@ pub trait ChatCompletionDialect: Send + Sync {
     /// messages (e.g., when Zero Data Retention enforcement is active).
     fn not_found_error_hint(&self) -> Option<&'static str> {
         None
+    }
+
+    /// Whether to unwrap stringified nested JSON tool-call arguments against the declared tool
+    /// schemas (default `false`, keeping OpenRouter and standard dialects untouched).
+    fn repair_stringified_tool_args(&self) -> bool {
+        false
     }
 }

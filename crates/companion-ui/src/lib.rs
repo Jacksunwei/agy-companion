@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+mod opencode_go;
 mod openrouter;
 pub mod server;
 mod tools;
@@ -12,6 +13,7 @@ mod tests;
 pub use companion_core::protocol::{
     CloudCodeStatus, HostPlatform, ProxyHealthSummary, StatsSnapshot,
 };
+pub use opencode_go::{OpenCodeGoStatus, OpenCodeGoTestPayload, SaveOpenCodeGoArgs};
 pub use server::{CompanionUiServer, DEFAULT_PROBE_TIMEOUT_SECS};
 pub use types::{
     AccountPlan, AccountPlanMode, AccountPlanStatus, AntigravityQuotaBucket, AntigravityQuotaGroup,

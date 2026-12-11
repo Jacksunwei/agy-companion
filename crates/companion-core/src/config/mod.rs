@@ -18,7 +18,7 @@ use crate::models::{
 };
 use crate::redaction::{
     RedactedCodexConfig, RedactedConfig, RedactedGeminiConfig, RedactedOllamaConfig,
-    RedactedOpenRouterConfig, RedactedProvidersConfig, api_key_hint,
+    RedactedOpenCodeGoConfig, RedactedOpenRouterConfig, RedactedProvidersConfig, api_key_hint,
 };
 use crate::validation::{validate_trimmed_ascii_field, validate_upstream_url};
 
@@ -376,6 +376,35 @@ impl OpenRouterConfig {
     }
 }
 
+/// OpenCode Go subscription (`https://opencode.ai/inference/go`). `enabled_models` holds bare
+/// upstream IDs; Antigravity sees them as `ocgo-<id>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct OpenCodeGoConfig {
+    pub base_url: String,
+    #[serde(default = "crate::opencode_go::default_enabled_opencode_go_models")]
+    pub enabled_models: Vec<String>,
+    pub timeout_secs: u64,
+}
+
+impl Default for OpenCodeGoConfig {
+    fn default() -> Self {
+        Self {
+            base_url: crate::opencode_go::DEFAULT_OPENCODE_GO_BASE_URL.to_string(),
+            enabled_models: crate::opencode_go::default_enabled_opencode_go_models(),
+            timeout_secs: DEFAULT_TIMEOUT_SECS,
+        }
+    }
+}
+
+impl OpenCodeGoConfig {
+    /// Default settings are not written to `config.json`, so older binaries (which reject
+    /// unknown keys) can still read a config that never customized OpenCode Go.
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ProvidersConfig {
@@ -384,6 +413,8 @@ pub struct ProvidersConfig {
     pub ollama: OllamaConfig,
     #[serde(default, skip_serializing_if = "OpenRouterConfig::is_default")]
     pub openrouter: OpenRouterConfig,
+    #[serde(default, skip_serializing_if = "OpenCodeGoConfig::is_default")]
+    pub opencode_go: OpenCodeGoConfig,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -482,6 +513,14 @@ pub struct ProvidersConfigPatch {
     pub codex: Option<CodexConfigPatch>,
     pub ollama: Option<OllamaConfigPatch>,
     pub openrouter: Option<OpenRouterConfigPatch>,
+    pub opencode_go: Option<OpenCodeGoConfigPatch>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OpenCodeGoConfigPatch {
+    pub base_url: Option<String>,
+    pub enabled_models: Option<Vec<String>>,
+    pub timeout_secs: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -610,6 +649,7 @@ struct RawProvidersConfig {
     codex: RawCodexConfig,
     ollama: RawOllamaConfig,
     openrouter: RawOpenRouterConfig,
+    opencode_go: OpenCodeGoConfig,
 }
 
 #[derive(Deserialize)]
@@ -962,6 +1002,7 @@ impl Config {
             || self.providers.codex.timeout_secs == 0
             || self.providers.ollama.timeout_secs == 0
             || self.providers.openrouter.timeout_secs == 0
+            || self.providers.opencode_go.timeout_secs == 0
         {
             return Err(CoreError::InvalidTimeout);
         }
@@ -995,6 +1036,11 @@ impl Config {
             validate_openrouter_model_id(model)?;
         }
         validate_upstream_url(&self.providers.openrouter.base_url)?;
+
+        for model in &self.providers.opencode_go.enabled_models {
+            crate::opencode_go::validate_opencode_go_model(model)?;
+        }
+        validate_upstream_url(&self.providers.opencode_go.base_url)?;
 
         if let CloudCodeUpstream::Fixed(ref url) = self.cloudcode.upstream {
             validate_upstream_url(url)?;
@@ -1087,6 +1133,11 @@ impl Config {
                     timeout_secs: self.providers.openrouter.timeout_secs,
                     zdr_only: self.providers.openrouter.zdr_only,
                 },
+                opencode_go: RedactedOpenCodeGoConfig {
+                    base_url: self.providers.opencode_go.base_url.clone(),
+                    enabled_models: self.providers.opencode_go.enabled_models.clone(),
+                    timeout_secs: self.providers.opencode_go.timeout_secs,
+                },
             },
             launcher_auto_start: self.launcher_auto_start,
             check_for_updates: self.check_for_updates,
@@ -1122,6 +1173,9 @@ impl Config {
             normalize_enabled_ollama_models(raw_cfg.providers.ollama.enabled_models)?;
         let openrouter_enabled_models =
             normalize_enabled_openrouter_models(raw_cfg.providers.openrouter.enabled_models)?;
+        let mut opencode_go = raw_cfg.providers.opencode_go;
+        opencode_go.enabled_models =
+            crate::opencode_go::normalize_enabled_opencode_go_models(opencode_go.enabled_models)?;
 
         let config = Config {
             schema_version: raw_cfg.schema_version,
@@ -1152,6 +1206,7 @@ impl Config {
                     timeout_secs: raw_cfg.providers.openrouter.timeout_secs,
                     zdr_only: raw_cfg.providers.openrouter.zdr_only,
                 },
+                opencode_go,
             },
             usage_dir: raw_cfg.usage_dir,
             launcher_auto_start: raw_cfg.launcher_auto_start,
@@ -1254,6 +1309,31 @@ impl Config {
                         return Err(CoreError::InvalidTimeout);
                     }
                     next.providers.codex.timeout_secs = secs;
+                }
+            }
+            if let Some(opencode_go) = providers.opencode_go {
+                if let Some(raw_models) = opencode_go.enabled_models {
+                    let mut trimmed_models = Vec::with_capacity(raw_models.len());
+                    for raw_model in raw_models {
+                        trimmed_models.push(validate_trimmed_ascii_field(
+                            &raw_model,
+                            "opencode_go.enabled_models",
+                        )?);
+                    }
+                    next.providers.opencode_go.enabled_models =
+                        crate::opencode_go::normalize_enabled_opencode_go_models(trimmed_models)?;
+                }
+                if let Some(raw_base_url) = opencode_go.base_url {
+                    let trimmed =
+                        validate_trimmed_ascii_field(&raw_base_url, "opencode_go.base_url")?;
+                    validate_upstream_url(&trimmed)?;
+                    next.providers.opencode_go.base_url = trimmed;
+                }
+                if let Some(secs) = opencode_go.timeout_secs {
+                    if secs == 0 {
+                        return Err(CoreError::InvalidTimeout);
+                    }
+                    next.providers.opencode_go.timeout_secs = secs;
                 }
             }
             if let Some(ollama) = providers.ollama {

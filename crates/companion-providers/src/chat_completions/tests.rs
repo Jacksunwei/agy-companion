@@ -1148,6 +1148,110 @@ fn sse_translator_rejects_oversized_tool_call_name_and_id() {
 }
 
 #[test]
+fn sse_translator_repairs_stringified_nested_tool_args_against_declared_schemas() {
+    let dialect = TestDialect::default();
+    let request = json!({
+        "tools": [{ "type": "function", "function": {
+            "name": "call_mcp_tool",
+            "parameters": { "type": "object", "properties": {
+                "ServerName": { "type": "string" },
+                "Arguments": {}
+            }}
+        }}]
+    });
+    let schemas = Arc::new(crate::tool_args::ToolSchemas::from_upstream_request(
+        &request,
+    ));
+    let mut tx =
+        ChatCompletionSseTranslator::from_dialect(&dialect, &resolved("deepseek/v4", None))
+            .with_tool_schemas(schemas);
+    let sse = concat!(
+        "data: {\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c1\",\"function\":{\"name\":\"call_mcp_tool\",\"arguments\":\"{\\\"ServerName\\\":\\\"{\\\\\\\"x\\\\\\\":1}\\\",\\\"Arguments\\\":\\\"{\\\\\\\"user\\\\\\\":1}\\\"}\"}}]}}]}\n\n",
+        "data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let mut chunks = tx.push_chunk(sse.as_bytes()).unwrap();
+    chunks.extend(tx.finish().unwrap());
+    let args = &chunks[0]["candidates"][0]["content"]["parts"][0]["functionCall"]["args"];
+    // Untyped raw-JSON parameter is unwrapped; string-typed parameter stays a string.
+    assert_eq!(args["Arguments"], json!({ "user": 1 }));
+    assert_eq!(args["ServerName"], json!("{\"x\":1}"));
+}
+
+struct EchoDialect;
+
+impl ChatCompletionDialect for EchoDialect {
+    fn provider_name(&self) -> &'static str {
+        "echo"
+    }
+
+    fn provider_display_name(&self) -> &'static str {
+        "Echo"
+    }
+
+    fn resolve_model(&self, url_model: &str) -> Result<ResolvedChatModel, ProviderError> {
+        Ok(resolved(url_model, None))
+    }
+
+    fn bearer_token(&self) -> Result<Option<SecretString>, ProviderError> {
+        Ok(None)
+    }
+
+    fn customize_request_from_gemini(
+        &self,
+        body: &mut Map<String, Value>,
+        _resolved: &ResolvedChatModel,
+        gemini_root: &Map<String, Value>,
+    ) {
+        if gemini_root.contains_key("generationConfig") {
+            body.insert("reasoning_effort".to_string(), json!("max"));
+        }
+    }
+
+    fn reasoning_text_echo_field(&self, upstream_model: &str) -> Option<&'static str> {
+        (upstream_model == "thinker").then_some("reasoning_content")
+    }
+}
+
+#[test]
+fn request_echoes_thought_text_and_applies_gemini_aware_customization_per_dialect() {
+    let body = json!({
+        "contents": [
+            { "role": "user", "parts": [{ "text": "q" }] },
+            { "role": "model", "parts": [
+                { "text": "let me look", "thought": true },
+                { "functionCall": { "name": "f", "args": {} } }
+            ]},
+            { "role": "user", "parts": [{ "functionResponse": { "name": "f", "response": { "ok": true } } }] }
+        ],
+        "generationConfig": { "thinkingConfig": { "thinkingLevel": "HIGH" } }
+    });
+    let bytes = serde_json::to_vec(&body).unwrap();
+
+    let out = translate_gemini_to_chat_completions_request(
+        &EchoDialect,
+        &resolved("thinker", None),
+        &bytes,
+        false,
+    )
+    .unwrap();
+    assert_eq!(out["messages"][1]["role"], "assistant");
+    assert_eq!(out["messages"][1]["reasoning_content"], "let me look");
+    assert!(out["messages"][1]["content"].is_null());
+    assert_eq!(out["reasoning_effort"], "max");
+
+    // Models without an echo field never resend thought text.
+    let plain = translate_gemini_to_chat_completions_request(
+        &EchoDialect,
+        &resolved("plain", None),
+        &bytes,
+        false,
+    )
+    .unwrap();
+    assert!(plain["messages"][1].get("reasoning_content").is_none());
+}
+
+#[test]
 fn request_keeps_function_responses_that_antigravity_sends_in_model_turns() {
     // Antigravity places tool results in `role: "model"` turns (as the Codex translator also
     // handles); dropping them leaves the model with calls that never return output.

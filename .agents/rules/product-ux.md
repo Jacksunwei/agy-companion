@@ -13,9 +13,9 @@ description: Product, UX, and model-catalog guardrails for agy-companion. Activa
 
 ## Model Catalog & Picker Conventions
 
-- **Latest models only:** Include only current-generation models users actively adopt (e.g., Gemini 3.8 Flash+ / 4.x; GPT 6.x; curated Ollama Cloud models). Drop legacy generations rather than padding catalogs.
+- **Latest models only:** Include only current-generation models users actively adopt (e.g., Gemini 3.8 Flash+ / 4.x; GPT 6.x; curated Ollama Cloud models). Drop legacy generations rather than padding catalogs. OpenCode Go is the exception: it mirrors the provider's live `/v1/models` chat catalog, so the user chooses from what the subscription actually serves.
 - **Capability ordering:** Order models from **most capable → least capable** in pickers and catalogs.
-- **Additive, clearly labeled proxy models:** Always preserve original built-in Antigravity models alongside proxy-provided models, and suffix proxy display names with a short backend label in parentheses: `(AI Studio)`, `(Codex)`, or `(Ollama)`.
+- **Additive, clearly labeled proxy models:** Always preserve original built-in Antigravity models alongside proxy-provided models, and suffix proxy display names with a short backend label in parentheses: `(AI Studio)`, `(Codex)`, `(Ollama)`, or `(OpenCode Go)`.
 
 ## Zero AI Slop in Aux Panel UI
 

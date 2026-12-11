@@ -16,6 +16,7 @@ use super::response::{
     parse_tool_call_arguments, sanitize_chat_completion_error_json, synthesize_chat_response_id,
 };
 use crate::ProviderError;
+use crate::tool_args::ToolSchemas;
 use crate::translate_common::{
     DEFAULT_MAX_SSE_EVENT_BYTES, DEFAULT_MAX_TOOL_CALL_ARGS_BYTES,
     DEFAULT_MAX_TOTAL_TOOL_CALL_ARGS_BYTES, MAX_CONCURRENT_TOOL_CALLS, format_gemini_sse_frame,
@@ -63,6 +64,7 @@ pub struct ChatCompletionSseTranslator {
     emitted_any_text_or_thought: bool,
     saw_terminal_finish_reason: bool,
     saw_done: bool,
+    tool_schemas: Option<Arc<ToolSchemas>>,
 }
 
 impl ChatCompletionSseTranslator {
@@ -127,7 +129,14 @@ impl ChatCompletionSseTranslator {
             emitted_any_text_or_thought: false,
             saw_terminal_finish_reason: false,
             saw_done: false,
+            tool_schemas: None,
         }
+    }
+
+    /// Repairs stringified nested tool-call arguments against these declared schemas.
+    pub fn with_tool_schemas(mut self, schemas: Arc<ToolSchemas>) -> Self {
+        self.tool_schemas = (!schemas.is_empty()).then_some(schemas);
+        self
     }
 
     /// Returns the active response ID (upstream-sanitized or synthesized).
@@ -651,7 +660,10 @@ impl ChatCompletionSseTranslator {
                     self.provider_display_name
                 )));
             }
-            let args = parse_tool_call_arguments(&call.arguments, self.provider_display_name)?;
+            let mut args = parse_tool_call_arguments(&call.arguments, self.provider_display_name)?;
+            if let Some(schemas) = &self.tool_schemas {
+                args = schemas.repair(name, args);
+            }
             let call_id = if !call.id.is_empty() {
                 call.id
             } else {

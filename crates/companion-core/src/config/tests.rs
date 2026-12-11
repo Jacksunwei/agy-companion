@@ -175,6 +175,7 @@ fn save_secure_writes_atomic_0600_and_round_trips_nested_json() {
             port: NonZeroU16::new(4242).unwrap(),
         },
         providers: ProvidersConfig {
+            opencode_go: Default::default(),
             gemini: GeminiConfig {
                 default_model: "gemini-4-neon".to_string(),
                 ..Default::default()
@@ -328,6 +329,7 @@ fn apply_patch_is_transactional_trims_host_and_rolls_back_on_error() {
             upstream: Some("  https://daily-cloudcode-pa.googleapis.com  ".to_string()),
         }),
         providers: Some(ProvidersConfigPatch {
+            opencode_go: None,
             gemini: Some(GeminiConfigPatch {
                 base_url: Some("  https://generativelanguage.googleapis.com/v1beta  ".to_string()),
                 default_model: Some("  gemini-5-pro  ".to_string()),
@@ -362,6 +364,7 @@ fn apply_patch_is_transactional_trims_host_and_rolls_back_on_error() {
             }),
             cloudcode: None,
             providers: Some(ProvidersConfigPatch {
+                opencode_go: None,
                 gemini: Some(GeminiConfigPatch {
                     timeout_secs: Some(0),
                     ..Default::default()
@@ -1564,6 +1567,7 @@ fn apply_patch_updates_enabled_models_and_launcher_auto_start_transactionally() 
     let mut cfg = Config::default();
     cfg.apply_patch(ConfigPatch {
         providers: Some(ProvidersConfigPatch {
+            opencode_go: None,
             gemini: Some(GeminiConfigPatch {
                 enabled_models: Some(vec![
                     "  gemini-4-argon  ".to_string(),
@@ -1589,6 +1593,7 @@ fn apply_patch_updates_enabled_models_and_launcher_auto_start_transactionally() 
     // Empty enabled_models clears the list; launcher_auto_start: None leaves it unchanged.
     cfg.apply_patch(ConfigPatch {
         providers: Some(ProvidersConfigPatch {
+            opencode_go: None,
             gemini: Some(GeminiConfigPatch {
                 enabled_models: Some(Vec::new()),
                 ..Default::default()
@@ -1609,6 +1614,7 @@ fn apply_patch_updates_enabled_models_and_launcher_auto_start_transactionally() 
     let err = cfg
         .apply_patch(ConfigPatch {
             providers: Some(ProvidersConfigPatch {
+                opencode_go: None,
                 gemini: Some(GeminiConfigPatch {
                     enabled_models: Some(vec!["gemini-2.5-pro".to_string()]),
                     ..Default::default()
@@ -1692,6 +1698,7 @@ fn codex_config_defaults_additive_v1_load_validation_and_transactional_patch() {
     let mut cfg = Config::default();
     cfg.apply_patch(ConfigPatch {
         providers: Some(ProvidersConfigPatch {
+            opencode_go: None,
             gemini: None,
             codex: Some(CodexConfigPatch {
                 base_url: Some("  http://127.0.0.1:18080/codex  ".to_string()),
@@ -1721,6 +1728,7 @@ fn codex_config_defaults_additive_v1_load_validation_and_transactional_patch() {
     let err = cfg
         .apply_patch(ConfigPatch {
             providers: Some(ProvidersConfigPatch {
+                opencode_go: None,
                 gemini: Some(GeminiConfigPatch {
                     timeout_secs: Some(300),
                     ..Default::default()
@@ -1831,6 +1839,7 @@ fn ollama_config_defaults_additive_v1_load_validation_and_transactional_patch() 
     let mut cfg = Config::default();
     cfg.apply_patch(ConfigPatch {
         providers: Some(ProvidersConfigPatch {
+            opencode_go: None,
             gemini: None,
             codex: None,
             ollama: Some(OllamaConfigPatch {
@@ -1860,6 +1869,7 @@ fn ollama_config_defaults_additive_v1_load_validation_and_transactional_patch() 
     let err = cfg
         .apply_patch(ConfigPatch {
             providers: Some(ProvidersConfigPatch {
+                opencode_go: None,
                 gemini: Some(GeminiConfigPatch {
                     timeout_secs: Some(300),
                     ..Default::default()
@@ -2051,5 +2061,157 @@ fn openrouter_config_defaults_default_omission_pause_validation_and_transactiona
     assert_eq!(
         cfg, before,
         "failed openrouter patch must roll back completely"
+    );
+}
+
+#[test]
+fn opencode_go_config_defaults_validation_and_transactional_patch() {
+    let def = Config::default();
+    assert_eq!(
+        def.providers.opencode_go.base_url,
+        crate::opencode_go::DEFAULT_OPENCODE_GO_BASE_URL
+    );
+    assert_eq!(
+        def.providers.opencode_go.enabled_models,
+        crate::opencode_go::default_enabled_opencode_go_models()
+    );
+    assert_eq!(def.providers.opencode_go.timeout_secs, DEFAULT_TIMEOUT_SECS);
+    assert!(def.providers.opencode_go.is_default());
+    def.validate()
+        .expect("default opencode_go config validates");
+
+    // Default OpenCodeGoConfig is omitted from serialized config.json
+    let def_val = serde_json::to_value(&def).expect("serialize default config");
+    assert!(
+        def_val["providers"].get("opencode_go").is_none(),
+        "default opencode_go config must be omitted from config.json: {def_val}"
+    );
+
+    // Existing v1 JSON omitting `providers.opencode_go` or carrying unknown fields loads defaults
+    let v1_with_future = r#"{
+        "schema_version": 1,
+        "proxy": { "host": "127.0.0.1", "port": 24141 },
+        "providers": { "opencode_go": { "future_field": true } }
+    }"#;
+    let loaded = Config::from_json_str(v1_with_future, Path::new("v1-ocgo.json")).unwrap();
+    assert_eq!(loaded.providers.opencode_go, OpenCodeGoConfig::default());
+
+    // Explicit `enabled_models: []` is non-destructive pause (is_default() == false, preserved across save/load)
+    let paused_json = r#"{
+        "schema_version": 1,
+        "providers": { "opencode_go": { "enabled_models": [] } }
+    }"#;
+    let paused = Config::from_json_str(paused_json, Path::new("ocgo-paused.json")).unwrap();
+    assert!(paused.providers.opencode_go.enabled_models.is_empty());
+    assert!(!paused.providers.opencode_go.is_default());
+    let paused_val = serde_json::to_value(&paused).unwrap();
+    assert_eq!(
+        paused_val["providers"]["opencode_go"]["enabled_models"],
+        serde_json::json!([])
+    );
+
+    // Deduplicates enabled_models preserving order and tolerates unknown fields like rogue api_key
+    let with_ocgo = r#"{
+        "schema_version": 1,
+        "providers": {
+            "opencode_go": {
+                "api_key": "sk-ocgo-rogue-field-ignored",
+                "base_url": "https://opencode.ai/inference/go",
+                "enabled_models": ["glm-5.4", "kimi-k3.1-pro", "glm-5.4"],
+                "timeout_secs": 300
+            }
+        }
+    }"#;
+    let parsed = Config::from_json_str(with_ocgo, Path::new("ocgo.json")).unwrap();
+    assert_eq!(
+        parsed.providers.opencode_go.enabled_models,
+        vec!["glm-5.4".to_string(), "kimi-k3.1-pro".to_string()]
+    );
+    assert_eq!(parsed.providers.opencode_go.timeout_secs, 300);
+
+    // Validation: zero timeout, non-HTTPS remote URL, IPv6 HTTP URL, invalid model ID; loopback HTTP allowed (S3)
+    let mut bad_timeout = Config::default();
+    bad_timeout.providers.opencode_go.timeout_secs = 0;
+    assert!(matches!(
+        bad_timeout.validate(),
+        Err(CoreError::InvalidTimeout)
+    ));
+
+    let mut bad_url = Config::default();
+    bad_url.providers.opencode_go.base_url = "http://opencode.ai/inference/go".to_string();
+    assert!(matches!(
+        bad_url.validate(),
+        Err(CoreError::InvalidBaseUrl { .. })
+    ));
+
+    let mut ipv6_http = Config::default();
+    ipv6_http.providers.opencode_go.base_url = "http://[::1]:8080/inference/go".to_string();
+    assert!(matches!(
+        ipv6_http.validate(),
+        Err(CoreError::InvalidBaseUrl { .. })
+    ));
+
+    let mut loopback_http = Config::default();
+    loopback_http.providers.opencode_go.base_url = "http://127.0.0.1:8080/inference/go".to_string();
+    loopback_http
+        .validate()
+        .expect("127.0.0.1 HTTP allowed per S3");
+
+    let mut bad_model = Config::default();
+    bad_model.providers.opencode_go.enabled_models = vec!["Bad/Model".to_string()];
+    assert!(matches!(
+        bad_model.validate(),
+        Err(CoreError::InvalidModel { .. })
+    ));
+
+    // Transactional patch trims fields and rolls back completely on failure
+    let mut cfg = Config::default();
+    cfg.apply_patch(ConfigPatch {
+        providers: Some(ProvidersConfigPatch {
+            opencode_go: Some(OpenCodeGoConfigPatch {
+                base_url: Some("  http://localhost:9090/inference/go  ".to_string()),
+                enabled_models: Some(vec![
+                    "  glm-5.4  ".to_string(),
+                    "deepseek-v4.1-flash".to_string(),
+                    "glm-5.4".to_string(),
+                ]),
+                timeout_secs: Some(180),
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+    .expect("valid opencode_go patch succeeds");
+    assert_eq!(
+        cfg.providers.opencode_go.base_url,
+        "http://localhost:9090/inference/go"
+    );
+    assert_eq!(
+        cfg.providers.opencode_go.enabled_models,
+        vec!["glm-5.4".to_string(), "deepseek-v4.1-flash".to_string()]
+    );
+    assert_eq!(cfg.providers.opencode_go.timeout_secs, 180);
+
+    let before = cfg.clone();
+    let err = cfg
+        .apply_patch(ConfigPatch {
+            providers: Some(ProvidersConfigPatch {
+                gemini: Some(GeminiConfigPatch {
+                    timeout_secs: Some(300),
+                    ..Default::default()
+                }),
+                opencode_go: Some(OpenCodeGoConfigPatch {
+                    enabled_models: Some(vec!["INVALID_UPPERCASE".to_string()]),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .expect_err("invalid opencode_go model must fail");
+    assert!(matches!(err, CoreError::InvalidModel { .. }));
+    assert_eq!(
+        cfg, before,
+        "failed opencode_go patch must roll back completely"
     );
 }

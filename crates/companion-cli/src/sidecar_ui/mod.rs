@@ -422,34 +422,58 @@ fn save_settings_affects_catalog(settings: &SaveSettingsArgs) -> bool {
         })
 }
 
-async fn try_force_refresh_ls_catalog(state: &SidecarUiState, snapshot: &mut SettingsSnapshot) {
+fn effective_ls_refresh_platform(state: &SidecarUiState, platform: HostPlatform) -> HostPlatform {
     #[cfg(test)]
-    let effective_platform = state
-        .ls_refresh_platform_override
-        .unwrap_or(snapshot.platform);
-    #[cfg(not(test))]
-    let effective_platform = snapshot.platform;
-
-    if effective_platform != HostPlatform::Macos {
-        return;
+    {
+        state.ls_refresh_platform_override.unwrap_or(platform)
     }
-    if !snapshot.proxy.reachable || !snapshot.launcher_integration.hybrid_active {
-        return;
+    #[cfg(not(test))]
+    {
+        let _ = state;
+        platform
+    }
+}
+
+async fn force_refresh_ls_catalog_if_ready(
+    state: &SidecarUiState,
+    platform: HostPlatform,
+    proxy_reachable: bool,
+    hybrid_active: bool,
+) -> bool {
+    if effective_ls_refresh_platform(state, platform) != HostPlatform::Macos {
+        return false;
+    }
+    if !proxy_reachable || !hybrid_active {
+        return false;
     }
     let Some(ref collector) = state.ls_collector else {
-        return;
+        return false;
     };
     match collector.ls_client().refresh_available_models().await {
         Ok(()) => {
-            snapshot.ls_catalog_refreshed = true;
             tracing::debug!("force-refreshed Antigravity LS model catalog");
+            true
         }
         Err(err) => {
             tracing::debug!(
                 error = %err,
                 "failed to force-refresh Antigravity LS model catalog; falling back to standard reminder"
             );
+            false
         }
+    }
+}
+
+async fn try_force_refresh_ls_catalog(state: &SidecarUiState, snapshot: &mut SettingsSnapshot) {
+    if force_refresh_ls_catalog_if_ready(
+        state,
+        snapshot.platform,
+        snapshot.proxy.reachable,
+        snapshot.launcher_integration.hybrid_active,
+    )
+    .await
+    {
+        snapshot.ls_catalog_refreshed = true;
     }
 }
 
@@ -804,6 +828,79 @@ async fn test_connection_handler(
         state.ollama_balance.invalidate();
     }
     match state.ui.test_connection_payload(args.provider).await {
+        Ok(payload) => api_ok(&payload),
+        Err(msg) => api_error(StatusCode::BAD_REQUEST, msg),
+    }
+}
+
+async fn get_opencode_go_handler(
+    State(state): State<SidecarUiState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Some(resp) = reject_invalid_api_request(&state, &headers) {
+        return resp;
+    }
+    if !body.is_empty()
+        && let Err(err) = serde_json::from_slice::<EmptyHttpArgs>(&body)
+    {
+        return api_error(StatusCode::BAD_REQUEST, format!("invalid request: {err}"));
+    }
+    match state.ui.get_opencode_go_status().await {
+        Ok(payload) => api_ok(&payload),
+        Err(msg) => api_error(StatusCode::BAD_REQUEST, msg),
+    }
+}
+
+async fn save_opencode_go_handler(
+    State(state): State<SidecarUiState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Some(resp) = reject_invalid_api_request(&state, &headers) {
+        return resp;
+    }
+    let args: companion_ui::SaveOpenCodeGoArgs = match serde_json::from_slice(&body) {
+        Ok(parsed) => parsed,
+        Err(err) => return api_error(StatusCode::BAD_REQUEST, format!("invalid request: {err}")),
+    };
+    let catalog_mutated = args.api_key.is_some() || args.enabled_models.is_some();
+    match state.ui.save_opencode_go(args).await {
+        Ok(mut payload) => {
+            if catalog_mutated
+                && effective_ls_refresh_platform(&state, HostPlatform::current())
+                    == HostPlatform::Macos
+                && state.ls_collector.is_some()
+                && let Ok(snapshot) = state.ui.get_settings_snapshot(None).await
+            {
+                payload.ls_catalog_refreshed = force_refresh_ls_catalog_if_ready(
+                    &state,
+                    snapshot.platform,
+                    snapshot.proxy.reachable,
+                    snapshot.launcher_integration.hybrid_active,
+                )
+                .await;
+            }
+            api_ok(&payload)
+        }
+        Err(msg) => api_error(StatusCode::BAD_REQUEST, msg),
+    }
+}
+
+async fn test_opencode_go_handler(
+    State(state): State<SidecarUiState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Some(resp) = reject_invalid_api_request(&state, &headers) {
+        return resp;
+    }
+    if !body.is_empty()
+        && let Err(err) = serde_json::from_slice::<EmptyHttpArgs>(&body)
+    {
+        return api_error(StatusCode::BAD_REQUEST, format!("invalid request: {err}"));
+    }
+    match state.ui.test_opencode_go().await {
         Ok(payload) => api_ok(&payload),
         Err(msg) => api_error(StatusCode::BAD_REQUEST, msg),
     }
@@ -1165,6 +1262,9 @@ fn build_sidecar_ui_router_inner(
             "/_api/set_launcher_integration",
             post(set_launcher_integration_handler),
         )
+        .route("/_api/get_opencode_go", post(get_opencode_go_handler))
+        .route("/_api/save_opencode_go", post(save_opencode_go_handler))
+        .route("/_api/test_opencode_go", post(test_opencode_go_handler))
         .route("/_api/start_codex_login", post(start_codex_login_handler))
         .route("/_api/cancel_codex_login", post(cancel_codex_login_handler))
         .route(
@@ -1285,6 +1385,8 @@ where
         }
     };
 
+    // The Settings card lists the live OpenCode Go catalog.
+    companion_providers::enable_opencode_go_catalog_refresh();
     let mut ui_options = UiServerOptions::default();
     if let Some(store) = auth_store {
         ui_options = ui_options.with_auth_store_override(store);

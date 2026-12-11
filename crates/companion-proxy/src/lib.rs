@@ -3,6 +3,8 @@
 mod activity;
 pub mod cloudcode;
 mod hot_reload;
+#[cfg(test)]
+mod opencode_go_tests;
 pub mod routes;
 mod rss;
 pub mod session;
@@ -29,8 +31,8 @@ use companion_core::{
 };
 use companion_providers::{
     CodexAuth, CodexAuthManager, CodexAuthOptions, CodexProvider, CodexQuotaPublisher,
-    GeminiProvider, OllamaProvider, OpenRouterCatalogPriceObserver, OpenRouterProvider,
-    ProviderAdapter, ProviderError, UsageCostObserver,
+    GeminiProvider, OllamaProvider, OpenCodeGoProvider, OpenRouterCatalogPriceObserver,
+    OpenRouterProvider, ProviderAdapter, ProviderError, UsageCostObserver,
 };
 use thiserror::Error;
 use tokio::net::TcpListener;
@@ -114,6 +116,10 @@ pub(crate) struct ActiveProvider {
     pub(crate) openrouter_timeout_secs: u64,
     pub(crate) openrouter_zdr_only: bool,
     pub(crate) openrouter_enabled_models: Vec<String>,
+    pub(crate) opencode_go_provider: Option<Arc<OpenCodeGoProvider>>,
+    pub(crate) opencode_go_base_url: String,
+    pub(crate) opencode_go_timeout_secs: u64,
+    pub(crate) opencode_go_enabled_models: Vec<String>,
 }
 
 enum ProviderSource {
@@ -269,6 +275,10 @@ impl ProxyState {
                     openrouter_timeout_secs: DEFAULT_TIMEOUT_SECS,
                     openrouter_zdr_only: false,
                     openrouter_enabled_models: Vec::new(),
+                    opencode_go_provider: None,
+                    opencode_go_base_url: String::new(),
+                    opencode_go_timeout_secs: DEFAULT_TIMEOUT_SECS,
+                    opencode_go_enabled_models: Vec::new(),
                 })),
                 stats: Arc::new(ProxyStats::new()),
                 usage_sink,
@@ -352,6 +362,7 @@ impl ProxyState {
             options.openrouter_cost_observer.as_ref(),
             options.openrouter_price_observer.as_ref(),
             &wake_detector,
+            Some(&auth_store),
             None,
         )?;
 
@@ -553,6 +564,7 @@ pub(crate) fn build_active_provider(
     openrouter_cost_observer: Option<&Arc<dyn UsageCostObserver>>,
     openrouter_price_observer: Option<&Arc<dyn OpenRouterCatalogPriceObserver>>,
     wake_detector: &Arc<WakeDetector>,
+    auth_store: Option<&Arc<dyn AuthStore>>,
     previous_active: Option<&ActiveProvider>,
 ) -> Result<ActiveProvider, ProxyError> {
     let provider = GeminiProvider::from_config_with_wake_detector(
@@ -645,6 +657,24 @@ pub(crate) fn build_active_provider(
             }
         }
     };
+    // The OpenCode Go provider reads its key from the auth store on every request, so key
+    // changes apply without a rebuild; only base URL / timeout changes rebuild the client.
+    let opencode_go_cfg = &config.providers.opencode_go;
+    let opencode_go_provider = match (previous_active, auth_store) {
+        (_, None) => None,
+        (Some(prev), Some(_))
+            if prev.opencode_go_base_url == opencode_go_cfg.base_url
+                && prev.opencode_go_timeout_secs == opencode_go_cfg.timeout_secs
+                && prev.opencode_go_provider.is_some() =>
+        {
+            prev.opencode_go_provider.clone()
+        }
+        (_, Some(store)) => Some(Arc::new(OpenCodeGoProvider::from_config_and_auth_store(
+            opencode_go_cfg,
+            Arc::clone(store),
+            Arc::clone(wake_detector),
+        )?)),
+    };
     let cloudcode = match previous_active {
         Some(prev)
             if prev.cloudcode_upstream == config.cloudcode.upstream
@@ -686,6 +716,10 @@ pub(crate) fn build_active_provider(
         openrouter_timeout_secs: config.providers.openrouter.timeout_secs,
         openrouter_zdr_only: config.providers.openrouter.zdr_only,
         openrouter_enabled_models: config.providers.openrouter.enabled_models.clone(),
+        opencode_go_provider,
+        opencode_go_base_url: opencode_go_cfg.base_url.clone(),
+        opencode_go_timeout_secs: opencode_go_cfg.timeout_secs,
+        opencode_go_enabled_models: opencode_go_cfg.enabled_models.clone(),
     })
 }
 

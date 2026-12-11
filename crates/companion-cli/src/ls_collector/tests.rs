@@ -5555,4 +5555,35 @@ fn openrouter_models_classify_before_ollama_codex_and_gemini_without_regressing_
         assert_eq!(attr.provider, expected_provider, "{enum_id}");
         assert_eq!(attr.model, expected_model, "{enum_id}");
     }
+
+    // 4. OpenCode Go models resolve to provider "opencode-go" (never falling back to "gemini").
+    for (model_id, display_name, expected_model) in [
+        (
+            "companion/ocgo-deepseek-v4.1-flash-max",
+            Some("DeepSeek V4.1 Flash (OpenCode Go) (Max)"),
+            "ocgo-deepseek-v4.1-flash",
+        ),
+        (
+            "gemini-api://ocgo-muse-spark-1.3-contributor",
+            Some("Muse Spark 1.3 (OpenCode Go)"),
+            "ocgo-muse-spark-1.3-contributor",
+        ),
+    ] {
+        let attr = resolve_attribution(
+            &LsStepMetadata {
+                model_info: Some(LsModelInfo {
+                    model_id: Some(model_id.to_string()),
+                    display_name: display_name.map(str::to_string),
+                    api_provider: Some("API_PROVIDER_GOOGLE_GEMINI".to_string()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            &proxy_usage,
+            &catalog,
+        );
+        assert_eq!(attr.source, "proxy", "{model_id}");
+        assert_eq!(attr.provider, "opencode-go", "{model_id}");
+        assert_eq!(attr.model, expected_model, "{model_id}");
+    }
 }

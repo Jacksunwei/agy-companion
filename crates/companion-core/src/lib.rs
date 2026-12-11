@@ -7,6 +7,7 @@ pub mod fs_safe;
 pub mod integration;
 pub mod models;
 pub mod ollama_quota;
+pub mod opencode_go;
 pub mod openrouter_quota;
 pub mod protocol;
 pub mod redaction;
@@ -16,6 +17,7 @@ pub mod usage;
 pub mod validation;
 pub mod wake;
 
+pub use auth::OpenCodeGoCredentials;
 pub use auth::{
     AUTH_DIR_NAME, AUTH_SCHEMA_VERSION, AuthStore, CODEX_AUTH_FILENAME,
     CODEX_REFRESH_LOCK_FILENAME, CodexAuthMode, CodexCredentials, CodexRefreshLock, FileAuthStore,
@@ -39,6 +41,7 @@ pub use config::{
     OpenRouterConfigPatch, ProvidersConfig, ProvidersConfigPatch, ProxyConfig, ProxyConfigPatch,
     default_config_path, default_data_dir, default_plugins_dir, default_usage_dir,
 };
+pub use config::{OpenCodeGoConfig, OpenCodeGoConfigPatch};
 pub use fs_safe::{
     AtomicWriteOptions, BoundedReadResult, DirChainStatus, FileStamp, FsError, OpenRegularMode,
     ParentDirPolicy, PathLeafKind, RejectedReason, SymlinkPolicy, TargetFilePolicy, TempPathGuard,
@@ -87,6 +90,17 @@ pub use ollama_quota::{
     OLLAMA_QUOTA_DB_FILENAME, OllamaBalanceSnapshot, OllamaIncludedUsdBalance,
     OllamaLegacyQuotaWindow, OllamaQuotaRecord,
 };
+pub use opencode_go::{
+    CURATED_OPENCODE_GO_MODELS, CuratedOpenCodeGoModel, DEFAULT_ENABLED_OPENCODE_GO_MODELS,
+    DEFAULT_OPENCODE_GO_BASE_URL, OPENCODE_GO_AUTH_FILENAME, OPENCODE_GO_BACKEND_LABEL,
+    OPENCODE_GO_MODEL_PREFIX, OpenCodeGoCatalog, OpenCodeGoEffort, OpenCodeGoModelInfo,
+    default_enabled_opencode_go_models, find_opencode_go_model, install_opencode_go_catalog,
+    is_opencode_go_model, normalize_enabled_opencode_go_models, opencode_go_catalog,
+    opencode_go_default_effort, opencode_go_display_name, opencode_go_model_available,
+    opencode_go_model_limits, opencode_go_model_presets, opencode_go_picker_efforts,
+    opencode_go_picker_model_id, opencode_go_reasoning_efforts, opencode_go_upstream_model,
+    resolve_opencode_go_effort, split_opencode_go_effort_suffix, validate_opencode_go_model,
+};
 #[cfg(feature = "sqlite")]
 pub use openrouter_quota::OpenRouterQuotaStore;
 pub use openrouter_quota::{
@@ -98,6 +112,7 @@ pub use protocol::{
     MAX_SESSION_MODELS, ModelSessionStats, PROTOCOL_VERSION, ProxyHealthSummary,
     RecentCallSnapshot, StatsSnapshot, SubagentModelStats, UsageStatsSnapshot,
 };
+pub use redaction::RedactedOpenCodeGoConfig;
 pub use redaction::{
     RedactedCodexConfig, RedactedConfig, RedactedGeminiConfig, RedactedOllamaConfig,
     RedactedOpenRouterConfig, RedactedProvidersConfig, api_key_hint, mask_account_id, mask_api_key,

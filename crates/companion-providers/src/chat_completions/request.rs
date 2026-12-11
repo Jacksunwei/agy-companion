@@ -37,7 +37,8 @@ pub fn translate_gemini_to_chat_completions_request<D: ChatCompletionDialect>(
         }));
     }
 
-    translate_contents(dialect, root, &mut messages)?;
+    let echo_field = dialect.reasoning_text_echo_field(&resolved.upstream_model);
+    translate_contents(dialect, root, echo_field, &mut messages)?;
 
     let mut out = Map::new();
     out.insert(
@@ -79,6 +80,7 @@ pub fn translate_gemini_to_chat_completions_request<D: ChatCompletionDialect>(
 
     apply_generation_config(dialect, resolved, root, &mut out);
     dialect.customize_request_body(&mut out, resolved);
+    dialect.customize_request_from_gemini(&mut out, resolved, root);
 
     Ok(Value::Object(out))
 }
@@ -111,6 +113,7 @@ fn resolve_tool_choice(
 fn translate_contents<D: ChatCompletionDialect>(
     dialect: &D,
     root: &Map<String, Value>,
+    echo_field: Option<&'static str>,
     messages: &mut Vec<Value>,
 ) -> Result<(), ProviderError> {
     let Some(contents_val) = root.get("contents") else {
@@ -145,7 +148,14 @@ fn translate_contents<D: ChatCompletionDialect>(
 
         match role {
             "model" | "assistant" => {
-                translate_model_turn(dialect, parts, turn_idx, &mut correlator, messages)?;
+                translate_model_turn(
+                    dialect,
+                    parts,
+                    turn_idx,
+                    echo_field,
+                    &mut correlator,
+                    messages,
+                )?;
             }
             "system" | "developer" => {
                 translate_system_turn(dialect, parts, messages)?;
@@ -272,10 +282,12 @@ fn translate_model_turn<D: ChatCompletionDialect>(
     dialect: &D,
     parts: &[Value],
     turn_idx: usize,
+    echo_field: Option<&'static str>,
     correlator: &mut CallIdCorrelator,
     messages: &mut Vec<Value>,
 ) -> Result<(), ProviderError> {
     let mut visible_texts: Vec<String> = Vec::new();
+    let mut thought_texts: Vec<String> = Vec::new();
     let mut tool_calls: Vec<Value> = Vec::new();
     let mut reasoning_details: Vec<Value> = Vec::new();
     let mut seen_detail_keys: HashSet<u64> = HashSet::new();
@@ -320,8 +332,14 @@ fn translate_model_turn<D: ChatCompletionDialect>(
         }
 
         // Plain `thought: true` text without a decoded `thoughtSignature` is never echoed as
-        // visible assistant text.
+        // visible assistant text; dialects with an echo field resend it there instead.
         if part_obj.get("thought").and_then(Value::as_bool) == Some(true) {
+            if echo_field.is_some()
+                && let Some(text) = part_obj.get("text").and_then(Value::as_str)
+                && !text.is_empty()
+            {
+                thought_texts.push(text.to_string());
+            }
             continue;
         }
 
@@ -356,6 +374,8 @@ fn translate_model_turn<D: ChatCompletionDialect>(
                 &mut visible_texts,
                 &mut tool_calls,
                 &mut reasoning_details,
+                &mut thought_texts,
+                echo_field,
                 messages,
             );
             messages.push(translate_function_response_part(
@@ -368,6 +388,8 @@ fn translate_model_turn<D: ChatCompletionDialect>(
         &mut visible_texts,
         &mut tool_calls,
         &mut reasoning_details,
+        &mut thought_texts,
+        echo_field,
         messages,
     );
     Ok(())
@@ -377,11 +399,16 @@ fn flush_assistant_segment(
     visible_texts: &mut Vec<String>,
     tool_calls: &mut Vec<Value>,
     reasoning_details: &mut Vec<Value>,
+    thought_texts: &mut Vec<String>,
+    echo_field: Option<&'static str>,
     messages: &mut Vec<Value>,
 ) {
     if visible_texts.is_empty() && tool_calls.is_empty() && reasoning_details.is_empty() {
+        thought_texts.clear();
         return;
     }
+    let echoed_thoughts = thought_texts.join("");
+    thought_texts.clear();
 
     let mut msg = Map::new();
     msg.insert("role".to_string(), Value::String("assistant".to_string()));
@@ -408,6 +435,12 @@ fn flush_assistant_segment(
             "reasoning_details".to_string(),
             Value::Array(std::mem::take(reasoning_details)),
         );
+    }
+
+    if let Some(field) = echo_field
+        && !echoed_thoughts.is_empty()
+    {
+        msg.insert(field.to_string(), Value::String(echoed_thoughts));
     }
 
     messages.push(Value::Object(msg));

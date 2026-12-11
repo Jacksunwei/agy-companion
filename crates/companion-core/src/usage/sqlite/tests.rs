@@ -2481,3 +2481,43 @@ fn repair_root_for_conversation_fills_null_roots_once_and_only_for_that_conversa
         Some("conv_self_root".to_string())
     );
 }
+
+#[test]
+fn historical_db_normalization_migrates_ocgo_only_db_to_opencode_go() {
+    let tmp = TempDir::new().expect("temp dir");
+    let db_dir = tmp.path().join("usage");
+    fs::create_dir_all(&db_dir).expect("mkdir");
+    let db_path = db_dir.join(USAGE_DB_FILENAME);
+
+    {
+        let conn = Connection::open(&db_path).expect("open raw db");
+        conn.execute_batch(SCHEMA_V4_DDL).expect("schema v4");
+        conn.execute(
+            "INSERT INTO usage_events (
+                timestamp_utc, request_id, provider, model,
+                input_tokens, output_tokens, cached_tokens, reasoning_tokens,
+                latency_ms, source, response_id, model_display_name, telemetry_source
+            ) VALUES
+            ('2026-12-08T10:00:00Z', 'ls:ocgo:1:0', 'gemini', 'ocgo-deepseek-v4.1-flash', 1000, 100, 200, 50, 120, 'proxy', 'r-ocgo-1', 'DeepSeek V4.1 Flash', 'ls'),
+            ('2026-12-08T10:01:00Z', 'ls:ocgo:2:0', 'gemini', 'ocgo-glm-5.4', 500, 50, 0, 0, 90, 'proxy', 'r-ocgo-2', 'GLM-5.4', 'reconciled')",
+            [],
+        )
+        .expect("seed ocgo-only rows");
+    }
+
+    let sink = SqliteUsageSink::new(&db_dir).expect("sink init");
+    let updated = sink.normalize_historical_rows().expect("normalize");
+    assert_eq!(updated, 2, "fast-path must detect ocgo-* rows under gemini");
+
+    let events = sink.read_all_events().expect("read events");
+    assert_eq!(events.len(), 2);
+    for event in &events {
+        assert_eq!(event.provider, "opencode-go", "event={event:?}");
+    }
+
+    assert_eq!(
+        sink.normalize_historical_rows().expect("idempotent"),
+        0,
+        "second normalization pass must be a no-op"
+    );
+}

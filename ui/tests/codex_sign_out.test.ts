@@ -34,7 +34,10 @@ async function mountCodexPanel(t: TestContext, respond: (path: string) => Respon
   const root = env.document.createElement("div");
   root.id = "app";
   env.document.body.append(root);
-  t.mock.method(globalThis, "fetch", async (path: string) => respond(path));
+  t.mock.method(globalThis, "fetch", async (path: string) => {
+    if (path === "/_api/get_opencode_go") return Response.json({ api_key_configured: false, api_key_hint: null, enabled_models: [], supported_models: [] });
+    return respond(path);
+  });
 
   // The production entry point mounts a fresh panel; Node does not render its stylesheet.
   const mainUrl = new URL("../src/main.ts", import.meta.url);

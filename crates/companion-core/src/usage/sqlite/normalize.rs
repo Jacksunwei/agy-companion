@@ -31,6 +31,8 @@ impl SqliteUsageSink {
                             )
                             OR LOWER(model) LIKE 'codex-%'
                             OR LOWER(model) LIKE 'companion/codex-%'
+                            OR LOWER(model) LIKE 'ocgo-%'
+                            OR LOWER(model) LIKE 'companion/ocgo-%'
                         )
                     )
                     OR provider IN ('vertex_claude', 'vertex_openai')
@@ -102,6 +104,21 @@ impl SqliteUsageSink {
                            )
                            OR LOWER(model) LIKE 'codex-%'
                            OR LOWER(model) LIKE 'companion/codex-%'
+                       )",
+                    [],
+                )
+                .map_err(|err| self.db_error(err))?,
+            );
+
+            updated = updated.saturating_add(
+                tx.execute(
+                    "UPDATE usage_events
+                     SET provider = 'opencode-go'
+                     WHERE telemetry_source IN ('ls', 'reconciled')
+                       AND provider = 'gemini'
+                       AND (
+                           LOWER(model) LIKE 'ocgo-%'
+                           OR LOWER(model) LIKE 'companion/ocgo-%'
                        )",
                     [],
                 )

@@ -367,6 +367,45 @@ fn is_openrouter_model_candidate(
     display_name.is_some_and(|d| d.to_ascii_lowercase().contains("(openrouter)"))
 }
 
+fn is_opencode_go_identifier(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let mut stripped = trimmed;
+    loop {
+        let lower = stripped.to_ascii_lowercase();
+        if lower.starts_with("gemini-api://") {
+            stripped = stripped["gemini-api://".len()..].trim_start_matches('/');
+            continue;
+        }
+        if lower.starts_with("companion/") {
+            stripped = stripped["companion/".len()..].trim_start_matches('/');
+            continue;
+        }
+        if lower.starts_with("models/") {
+            stripped = stripped["models/".len()..].trim_start_matches('/');
+            continue;
+        }
+        break;
+    }
+    companion_core::is_opencode_go_model(stripped)
+        || companion_core::is_opencode_go_model(&canonicalize_model_id(trimmed))
+}
+
+fn is_opencode_go_model_candidate(
+    raw_model_url: Option<&str>,
+    raw_model_id: Option<&str>,
+    display_name: Option<&str>,
+) -> bool {
+    if raw_model_url.is_some_and(is_opencode_go_identifier)
+        || raw_model_id.is_some_and(is_opencode_go_identifier)
+    {
+        return true;
+    }
+    display_name.is_some_and(|d| d.to_ascii_lowercase().contains("(opencode go)"))
+}
+
 fn is_ollama_model_candidate(raw_model_id: Option<&str>, display_name: Option<&str>) -> bool {
     if let Some(mid) = raw_model_id {
         let bare = canonicalize_model_id(mid);
@@ -421,6 +460,12 @@ fn map_provider_from_api_provider(
                 return if source != "builtin" {
                     if is_openrouter_model_candidate(raw_model_url, raw_model_id, display_name) {
                         "openrouter".to_string()
+                    } else if is_opencode_go_model_candidate(
+                        raw_model_url,
+                        raw_model_id,
+                        display_name,
+                    ) {
+                        "opencode-go".to_string()
                     } else if is_ollama_model_candidate(raw_model_id, display_name) {
                         "ollama".to_string()
                     } else if is_codex_model_candidate(raw_model_id, display_name) {
@@ -441,6 +486,12 @@ fn map_provider_from_api_provider(
                 return if source == "proxy" && is_internal_byom_enum(model_enum) {
                     if is_openrouter_model_candidate(raw_model_url, raw_model_id, display_name) {
                         "openrouter".to_string()
+                    } else if is_opencode_go_model_candidate(
+                        raw_model_url,
+                        raw_model_id,
+                        display_name,
+                    ) {
+                        "opencode-go".to_string()
                     } else if is_ollama_model_candidate(raw_model_id, display_name) {
                         "ollama".to_string()
                     } else if is_codex_model_candidate(raw_model_id, display_name) {
@@ -461,6 +512,11 @@ fn map_provider_from_api_provider(
             && is_openrouter_model_candidate(raw_model_url, raw_model_id, display_name)
         {
             return "openrouter".to_string();
+        }
+        if source == "proxy"
+            && is_opencode_go_model_candidate(raw_model_url, raw_model_id, display_name)
+        {
+            return "opencode-go".to_string();
         }
         if source == "proxy" && is_ollama_model_candidate(raw_model_id, display_name) {
             return "ollama".to_string();
@@ -597,6 +653,14 @@ pub fn resolve_attribution(
                 .is_some_and(|id| is_openrouter_model_candidate(None, Some(id), None))
         {
             "openrouter".to_string()
+        } else if is_opencode_go_model_candidate(
+            raw_model_url,
+            Some(&model),
+            model_display_name.as_deref(),
+        ) || catalog_model_id
+            .is_some_and(|id| is_opencode_go_model_candidate(None, Some(id), None))
+        {
+            "opencode-go".to_string()
         } else if is_ollama_model_candidate(Some(&model), model_display_name.as_deref()) {
             "ollama".to_string()
         } else if is_codex_model_candidate(Some(&model), model_display_name.as_deref()) {

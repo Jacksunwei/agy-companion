@@ -1281,3 +1281,20 @@ describe("dom.ts pure formatters", () => {
     }
   });
 });
+
+describe("OpenCode Go usage labels", () => {
+  it("names the provider and resolves namespaced ocgo- models", () => {
+    assert.equal(formatProviderBadge("opencode-go", "proxy"), "OpenCode Go");
+    assert.equal(formatProviderFullName("opencode-go", "proxy"), "OpenCode Go");
+    assert.equal(formatModelLabel("ocgo-deepseek-v4.1-flash", []), "DeepSeek V4.1 Flash");
+    assert.equal(formatModelLabel("companion/ocgo-muse-spark-1.3-contributor", []), "Muse Spark 1.3");
+    assert.equal(formatModelLabel("ocgo-future-model", []), "future-model");
+    assert.equal(getModelContextWindow("ocgo-hy3"), 256_000);
+    assert.equal(getModelContextWindow("ocgo-iceman-contributor-free"), 262_144);
+    assert.equal(getModelContextWindow("ocgo-muse-spark-1.3-contributor"), 1_048_576);
+    assert.equal(formatModelLabel("ocgo-subq-savant-1.4-free", []), "SubQ Savant 1.4 (Free)");
+    assert.equal(getModelContextWindow("ocgo-subq-savant-1.4-free"), 4_194_304);
+    // Flat-rate subscription: no per-token list price, even when the bare ID is priced for Ollama.
+    assert.equal(getModelListPrice("ocgo-glm-5.3-flash"), null);
+  });
+});

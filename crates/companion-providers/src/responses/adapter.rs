@@ -5,7 +5,7 @@ use std::time::Duration;
 use bytes::Bytes;
 use companion_core::{CoreError, WakeDetector, validate_upstream_url, validate_url_path};
 use futures_util::StreamExt;
-use http::header::{self, HeaderValue};
+use http::header::{self, HeaderName, HeaderValue};
 use serde_json::Value;
 use url::{Origin, Url};
 
@@ -22,6 +22,7 @@ use crate::http_client::{
     PRECOMMIT_CONNECT_RETRY_DELAY, RotatingHttpClient, attach_retry_info, current_epoch_ms,
     parse_retry_after_ms, send_with_connect_retry, validate_retry_after_header,
 };
+use crate::tool_args::ToolSchemas;
 use crate::translate_common::DEFAULT_MAX_UNARY_RESPONSE_BYTES;
 use crate::{
     BoxFuture, ByteStream, ForwardRequest, ForwardResponse, ProviderAdapter, ProviderError,
@@ -209,12 +210,26 @@ impl<D: ResponsesDialect> ResponsesAdapter<D> {
         session_id: Option<&str>,
         timeout_override: Option<Duration>,
     ) -> Result<reqwest::Response, ProviderError> {
+        self.send_raw_request_with_headers(model, body, accept, session_id, &[], timeout_override)
+            .await
+    }
+
+    async fn send_raw_request_with_headers(
+        &self,
+        model: &str,
+        body: Bytes,
+        accept: &'static str,
+        session_id: Option<&str>,
+        extra_headers: &[(HeaderName, HeaderValue)],
+        timeout_override: Option<Duration>,
+    ) -> Result<reqwest::Response, ProviderError> {
         let response = self
             .send_attempt(
                 model,
                 body.clone(),
                 accept,
                 session_id,
+                extra_headers,
                 false,
                 timeout_override,
             )
@@ -229,19 +244,29 @@ impl<D: ResponsesDialect> ResponsesAdapter<D> {
                 "Responses upstream returned 401; attempting single forced token refresh and retry"
             );
             return self
-                .send_attempt(model, body, accept, session_id, true, timeout_override)
+                .send_attempt(
+                    model,
+                    body,
+                    accept,
+                    session_id,
+                    extra_headers,
+                    true,
+                    timeout_override,
+                )
                 .await;
         }
 
         Ok(response)
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn send_attempt(
         &self,
         model: &str,
         body: Bytes,
         accept: &'static str,
         session_id: Option<&str>,
+        extra_headers: &[(HeaderName, HeaderValue)],
         force_refresh: bool,
         timeout_override: Option<Duration>,
     ) -> Result<reqwest::Response, ProviderError> {
@@ -263,6 +288,9 @@ impl<D: ResponsesDialect> ResponsesAdapter<D> {
                 .body(body.clone());
 
             for (name, value) in &headers {
+                builder = builder.header(name, value.clone());
+            }
+            for (name, value) in extra_headers {
                 builder = builder.header(name, value.clone());
             }
 
@@ -321,6 +349,11 @@ impl<D: ResponsesDialect + 'static> ProviderAdapter for ResponsesAdapter<D> {
 
             let provider_name = self.dialect.provider_name();
             let provider_display = self.dialect.provider_display_name();
+            let tool_schemas = self
+                .dialect
+                .repair_stringified_tool_args()
+                .then(|| Arc::new(ToolSchemas::from_upstream_request(&translated)));
+            let extra_headers = self.dialect.request_headers(&req);
 
             let session_id = translated
                 .get("prompt_cache_key")
@@ -382,11 +415,12 @@ impl<D: ResponsesDialect + 'static> ProviderAdapter for ResponsesAdapter<D> {
             );
 
             let response = self
-                .send_raw_request(
+                .send_raw_request_with_headers(
                     &resolved.upstream_model,
                     request_body,
                     accept,
                     session_id.as_deref(),
+                    &extra_headers,
                     None,
                 )
                 .await?;
@@ -402,13 +436,18 @@ impl<D: ResponsesDialect + 'static> ProviderAdapter for ResponsesAdapter<D> {
                 let err_body = read_bounded_body(response, MAX_ERROR_BODY_BYTES).await;
                 let auth_msg = self.dialect.auth_error_message();
                 let rate_limit_msg = self.dialect.rate_limit_error_message();
-                let (mapped_status, mut err_json) = sanitize_responses_error_json_with_messages(
-                    provider_display,
-                    &auth_msg,
-                    &rate_limit_msg,
-                    status.as_u16(),
-                    &err_body,
-                );
+                let (mapped_status, mut err_json) = self
+                    .dialect
+                    .sanitize_error_json(status.as_u16(), &err_body)
+                    .unwrap_or_else(|| {
+                        sanitize_responses_error_json_with_messages(
+                            provider_display,
+                            &auth_msg,
+                            &rate_limit_msg,
+                            status.as_u16(),
+                            &err_body,
+                        )
+                    });
                 let forwarded_retry_after = if mapped_status == 429 || mapped_status == 503 {
                     let delay_ms = parse_retry_after_ms(retry_after.as_deref(), current_epoch_ms());
                     attach_retry_info(&mut err_json, delay_ms);
@@ -441,7 +480,10 @@ impl<D: ResponsesDialect + 'static> ProviderAdapter for ResponsesAdapter<D> {
 
             if is_streaming {
                 let raw_stream = Box::pin(response.bytes_stream());
-                let translator = ResponsesSseTranslator::from_dialect(&self.dialect);
+                let mut translator = ResponsesSseTranslator::from_dialect(&self.dialect);
+                if let Some(schemas) = tool_schemas.as_ref() {
+                    translator = translator.with_tool_schemas(Arc::clone(schemas));
+                }
                 let translated_stream: ByteStream = Box::pin(ResponsesSseByteStream::new(
                     raw_stream,
                     translator,
@@ -456,6 +498,9 @@ impl<D: ResponsesDialect + 'static> ProviderAdapter for ResponsesAdapter<D> {
             } else if self.dialect.force_stream() {
                 let mut raw_stream = response.bytes_stream();
                 let mut translator = ResponsesSseTranslator::from_dialect(&self.dialect);
+                if let Some(schemas) = tool_schemas.as_ref() {
+                    translator = translator.with_tool_schemas(Arc::clone(schemas));
+                }
                 let mut aggregator = UnaryGeminiAggregator::new();
 
                 while let Some(chunk_res) = raw_stream.next().await {
@@ -496,7 +541,11 @@ impl<D: ResponsesDialect + 'static> ProviderAdapter for ResponsesAdapter<D> {
                 )
                 .await?;
                 let config = self.dialect.translator_config();
-                let (final_status, final_json) = translate_responses_unary_json(&config, &body)?;
+                let (final_status, mut final_json) =
+                    translate_responses_unary_json(&config, &body)?;
+                if let Some(schemas) = tool_schemas.as_ref() {
+                    schemas.repair_gemini_function_calls(&mut final_json);
+                }
                 let payload = Bytes::from(serde_json::to_vec(&final_json).map_err(|_| {
                     ProviderError::Upstream(format!(
                         "failed to serialize translated {provider_display} unary response"

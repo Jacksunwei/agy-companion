@@ -3731,3 +3731,327 @@ async fn sidecar_ui_ls_catalog_refresh_fails_open_and_gates_on_platform_hybrid_a
     ls_srv.abort();
     proxy_srv.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sidecar_ui_opencode_go_endpoints_enforce_auth_ct_unknown_fields_and_ls_refresh_gating() {
+    use companion_core::{
+        Config, CsrfToken, HealthResponse, LsEndpoint, SqliteUsageSink, StatsSnapshot,
+    };
+    use companion_providers::LsClient;
+    use std::num::NonZeroU16;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    // 1. Mock proxy.
+    let mock_proxy_router = Router::new()
+        .route(
+            "/health",
+            get(|| async { axum::Json(HealthResponse::ok(env!("CARGO_PKG_VERSION"))) }),
+        )
+        .route(
+            "/api/stats",
+            get(|| async { axum::Json(StatsSnapshot::default()) }),
+        );
+    let proxy_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind proxy");
+    let proxy_port = proxy_listener.local_addr().expect("proxy addr").port();
+    let proxy_srv = tokio::spawn(async move {
+        let _ = axum::serve(proxy_listener, mock_proxy_router).await;
+    });
+
+    // Closed port for unreachable proxy test.
+    let closed_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind closed");
+    let closed_port = closed_listener.local_addr().expect("closed addr").port();
+    drop(closed_listener);
+
+    // 2. Mock LS recording GetAvailableModels calls.
+    let ls_hits = Arc::new(AtomicUsize::new(0));
+    let ls_bodies = Arc::new(tokio::sync::Mutex::new(Vec::<String>::new()));
+    let hits_clone = Arc::clone(&ls_hits);
+    let bodies_clone = Arc::clone(&ls_bodies);
+    let mock_ls_router = Router::new()
+        .route(
+            "/exa.language_server_pb.LanguageServerService/GetAvailableModels",
+            post(move |body: axum::body::Bytes| {
+                let hits = Arc::clone(&hits_clone);
+                let bodies = Arc::clone(&bodies_clone);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    bodies
+                        .lock()
+                        .await
+                        .push(String::from_utf8_lossy(&body).to_string());
+                    (StatusCode::OK, "{}")
+                }
+            }),
+        )
+        .route(
+            "/exa.language_server_pb.LanguageServerService/JetboxSubscribeToSummaries",
+            post(|| async {
+                let mut resp = Response::new(Body::from(vec![0u8, 0, 0, 0, 2, b'{', b'}']));
+                *resp.status_mut() = StatusCode::OK;
+                resp.headers_mut().insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/connect+json"),
+                );
+                resp
+            }),
+        );
+    let ls_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ls");
+    let ls_port = ls_listener.local_addr().expect("ls addr").port();
+    let ls_srv = tokio::spawn(async move {
+        let _ = axum::serve(ls_listener, mock_ls_router).await;
+    });
+    tokio::task::yield_now().await;
+
+    let client = reqwest::Client::builder().no_proxy().build().expect("http");
+    let token = "tok-opencode-go";
+
+    // Helper spinning up an isolated sidecar UI server with given gating parameters.
+    async fn spawn_ocgo_ui(
+        token: &str,
+        proxy_port: u16,
+        hybrid_active: bool,
+        platform: HostPlatform,
+        ls_port: Option<u16>,
+    ) -> (
+        SocketAddr,
+        TempDir,
+        tokio::sync::watch::Sender<bool>,
+        tokio::task::JoinHandle<()>,
+    ) {
+        let tmp = TempDir::new().expect("tmp");
+        let cfg_path = tmp.path().join("config.json");
+        let mut cfg = Config::default();
+        cfg.proxy.port = NonZeroU16::new(proxy_port).expect("non-zero");
+        cfg.save_secure(&cfg_path).expect("save cfg");
+
+        let opts = UiServerOptions {
+            ui_html_source: UiHtmlSource::Fixed(None),
+            env_api_key_fallback: false,
+            integration_options_override: Some(IntegrationOptions {
+                shell: None,
+                rc_file: Some(tmp.path().join(".zlogin")),
+                binary_path: Some(tmp.path().join("agy-companion")),
+                data_dir: Some(tmp.path().join("data")),
+                follow_rc_symlink: false,
+            }),
+            hybrid_active_override: Some(hybrid_active),
+            ..UiServerOptions::default()
+        };
+        let ui = Arc::new(CompanionUiServer::with_options(cfg_path, opts).expect("ui server"));
+
+        let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+        let collector = ls_port.map(|port| {
+            let sink = Arc::new(SqliteUsageSink::new(tmp.path().join("usage")).expect("sink"));
+            let ls_client = LsClient::new(
+                LsEndpoint::parse(&format!("127.0.0.1:{port}")).expect("ep"),
+                CsrfToken::parse("csrf-ocgo-gate-test-1234").expect("csrf"),
+            )
+            .expect("ls client");
+            crate::ls_collector::spawn_ls_collector(
+                ls_client,
+                sink,
+                crate::ls_collector::LsCollectorConfig::default(),
+                shutdown_rx,
+            )
+        });
+
+        let router = build_sidecar_ui_router_with_ls_platform_override(
+            ui,
+            Some(token.to_string()),
+            collector,
+            Some(platform),
+        );
+        let ui_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ui");
+        let ui_addr = ui_listener.local_addr().expect("ui addr");
+        let ui_srv = tokio::spawn(async move {
+            let _ = axum::serve(ui_listener, router).await;
+        });
+        tokio::task::yield_now().await;
+        (ui_addr, tmp, shutdown_tx, ui_srv)
+    }
+
+    // A. Auth (401 missing + wrong token), Content-Type (415), and deny_unknown_fields (400)
+    // across all three /_api/*_opencode_go endpoints, plus happy-path get/save/test on macOS ready.
+    let (ready_addr, _ready_tmp, ready_tx, ready_srv) =
+        spawn_ocgo_ui(token, proxy_port, true, HostPlatform::Macos, Some(ls_port)).await;
+
+    for endpoint in [
+        "/_api/get_opencode_go",
+        "/_api/save_opencode_go",
+        "/_api/test_opencode_go",
+    ] {
+        let missing_tok = client
+            .post(format!("http://{ready_addr}{endpoint}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body("{}")
+            .send()
+            .await
+            .expect("missing token");
+        assert_eq!(
+            missing_tok.status(),
+            StatusCode::UNAUTHORIZED,
+            "{endpoint} missing token -> 401"
+        );
+
+        let wrong_tok = client
+            .post(format!("http://{ready_addr}{endpoint}"))
+            .header(SIDECAR_TOKEN_HEADER, "wrong-token")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body("{}")
+            .send()
+            .await
+            .expect("wrong token");
+        assert_eq!(
+            wrong_tok.status(),
+            StatusCode::UNAUTHORIZED,
+            "{endpoint} wrong token -> 401"
+        );
+
+        let wrong_ct = client
+            .post(format!("http://{ready_addr}{endpoint}"))
+            .header(SIDECAR_TOKEN_HEADER, token)
+            .header(header::CONTENT_TYPE, "text/plain")
+            .body("{}")
+            .send()
+            .await
+            .expect("wrong ct");
+        assert_eq!(
+            wrong_ct.status(),
+            StatusCode::UNSUPPORTED_MEDIA_TYPE,
+            "{endpoint} wrong content-type -> 415"
+        );
+
+        let unknown = client
+            .post(format!("http://{ready_addr}{endpoint}"))
+            .header(SIDECAR_TOKEN_HEADER, token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(r#"{"unknown_field":true}"#)
+            .send()
+            .await
+            .expect("unknown field");
+        assert_eq!(
+            unknown.status(),
+            StatusCode::BAD_REQUEST,
+            "{endpoint} unknown field -> 400"
+        );
+    }
+    assert_eq!(ls_hits.load(Ordering::SeqCst), 0);
+
+    // GET status omits ls_catalog_refreshed and never triggers LS refresh.
+    let get_resp = client
+        .post(format!("http://{ready_addr}/_api/get_opencode_go"))
+        .header(SIDECAR_TOKEN_HEADER, token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body("{}")
+        .send()
+        .await
+        .expect("get_opencode_go");
+    assert_eq!(get_resp.status(), StatusCode::OK);
+    let get_json: serde_json::Value = get_resp.json().await.expect("get json");
+    assert_eq!(get_json["api_key_configured"].as_bool(), Some(false));
+    assert!(get_json.get("ls_catalog_refreshed").is_none());
+
+    // TEST without API key returns 200 ok=false.
+    let test_resp = client
+        .post(format!("http://{ready_addr}/_api/test_opencode_go"))
+        .header(SIDECAR_TOKEN_HEADER, token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body("{}")
+        .send()
+        .await
+        .expect("test_opencode_go");
+    assert_eq!(test_resp.status(), StatusCode::OK);
+    let test_json: serde_json::Value = test_resp.json().await.expect("test json");
+    assert_eq!(test_json["ok"].as_bool(), Some(false));
+
+    // No-op SAVE ({}) skips LS refresh and omits ls_catalog_refreshed.
+    let noop_resp = client
+        .post(format!("http://{ready_addr}/_api/save_opencode_go"))
+        .header(SIDECAR_TOKEN_HEADER, token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body("{}")
+        .send()
+        .await
+        .expect("noop save");
+    assert_eq!(noop_resp.status(), StatusCode::OK);
+    let noop_json: serde_json::Value = noop_resp.json().await.expect("noop json");
+    assert!(noop_json.get("ls_catalog_refreshed").is_none());
+    assert_eq!(ls_hits.load(Ordering::SeqCst), 0);
+
+    // B. macOS + hybrid_active=true + reachable proxy -> refreshes LS catalog & sets ls_catalog_refreshed=true.
+    let save_resp = client
+        .post(format!("http://{ready_addr}/_api/save_opencode_go"))
+        .header(SIDECAR_TOKEN_HEADER, token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(r#"{"api_key":{"set":"sk-ocgo-sidecar-secret-1234"},"enabled_models":["glm-5.4"]}"#)
+        .send()
+        .await
+        .expect("ready save");
+    assert_eq!(save_resp.status(), StatusCode::OK);
+    let save_raw = save_resp.text().await.expect("save text");
+    assert!(
+        !save_raw.contains("sk-ocgo-sidecar-secret-1234"),
+        "save_opencode_go must never echo plaintext API key"
+    );
+    let save_json: serde_json::Value = serde_json::from_str(&save_raw).expect("save json");
+    assert_eq!(save_json["api_key_configured"].as_bool(), Some(true));
+    assert_eq!(
+        save_json
+            .get("ls_catalog_refreshed")
+            .and_then(|v| v.as_bool()),
+        Some(true)
+    );
+    assert_eq!(ls_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        ls_bodies.lock().await.as_slice(),
+        &[r#"{"forceRefresh":true}"#.to_string()]
+    );
+
+    let _ = ready_tx.send(true);
+    ready_srv.abort();
+
+    // C. Gating negative cases: hybrid_active=false, unreachable proxy, non-macOS (Linux, Windows).
+    for (label, p_port, hybrid, platform) in [
+        (
+            "macos hybrid_active=false",
+            proxy_port,
+            false,
+            HostPlatform::Macos,
+        ),
+        (
+            "macos proxy unreachable",
+            closed_port,
+            true,
+            HostPlatform::Macos,
+        ),
+        ("linux", proxy_port, true, HostPlatform::Linux),
+        ("windows", proxy_port, true, HostPlatform::Windows),
+    ] {
+        let (addr, _tmp, tx, srv) =
+            spawn_ocgo_ui(token, p_port, hybrid, platform, Some(ls_port)).await;
+        let resp = client
+            .post(format!("http://{addr}/_api/save_opencode_go"))
+            .header(SIDECAR_TOKEN_HEADER, token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(r#"{"enabled_models":["glm-5.4"]}"#)
+            .send()
+            .await
+            .expect("gated save");
+        assert_eq!(resp.status(), StatusCode::OK, "{label}");
+        let json: serde_json::Value = resp.json().await.expect("gated json");
+        assert!(
+            json.get("ls_catalog_refreshed").is_none(),
+            "{label} must omit ls_catalog_refreshed: {json}"
+        );
+        let _ = tx.send(true);
+        srv.abort();
+    }
+    assert_eq!(
+        ls_hits.load(Ordering::SeqCst),
+        1,
+        "gated cases must not call LS GetAvailableModels"
+    );
+
+    ls_srv.abort();
+    proxy_srv.abort();
+}

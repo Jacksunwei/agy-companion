@@ -2,8 +2,8 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use companion_core::{
-    AuthStore, CURATED_GEMINI_MODELS, FileAuthStore, openrouter_to_proxy_slug,
-    validate_openrouter_model_id,
+    AuthStore, CURATED_GEMINI_MODELS, FileAuthStore, opencode_go_picker_model_id,
+    openrouter_to_proxy_slug, validate_openrouter_model_id,
 };
 use serde::{Deserialize, Serialize};
 
@@ -48,6 +48,7 @@ pub fn build_custom_models_config_with_providers(
         ollama_enabled_models,
         ollama_default_model,
         &[],
+        &[],
     )
 }
 
@@ -57,6 +58,7 @@ pub fn build_custom_models_config_with_all_providers(
     ollama_enabled_models: &[String],
     ollama_default_model: &str,
     openrouter_enabled_models: &[String],
+    opencode_go_enabled_models: &[String],
 ) -> Result<ModelsConfigSnippet, CliError> {
     if port == 0 {
         return Err(CliError::InvalidPort(0));
@@ -121,6 +123,24 @@ pub fn build_custom_models_config_with_all_providers(
         }
     }
 
+    // OpenCode Go models are routed by their namespaced picker ID (`ocgo-<upstream-id>`).
+    let mut seen_opencode_go: Vec<String> = Vec::with_capacity(opencode_go_enabled_models.len());
+    for model in opencode_go_enabled_models {
+        let trimmed = model.trim();
+        if trimmed.is_empty() || companion_core::validate_opencode_go_model(trimmed).is_err() {
+            continue;
+        }
+        let picker_id = opencode_go_picker_model_id(trimmed);
+        if seen_opencode_go.contains(&picker_id) {
+            continue;
+        }
+        custom_models.push(CustomModelEntry {
+            model_name: format!("gemini-api://http://127.0.0.1:{port}/models/{picker_id}"),
+            label: format!("Antigravity Companion ({picker_id})"),
+        });
+        seen_opencode_go.push(picker_id);
+    }
+
     Ok(ModelsConfigSnippet {
         model_provider: "gemini".to_string(),
         custom_models_config: CustomModelsConfig { custom_models },
@@ -171,12 +191,18 @@ pub fn run_models(
     } else {
         &[]
     };
+    let opencode_go_enabled: &[String] = if auth_store.load_opencode_go()?.is_some() {
+        &config.providers.opencode_go.enabled_models
+    } else {
+        &[]
+    };
     let snippet = build_custom_models_config_with_all_providers(
         port,
         &config.providers.gemini.default_model,
         ollama_enabled,
         &config.providers.ollama.default_model,
         openrouter_enabled,
+        opencode_go_enabled,
     )?;
     let formatted = format_models_output(&snippet, port, json_only)?;
 
@@ -344,6 +370,7 @@ mod tests {
                 "meta-llama/llama-4-maverick:free".to_string(),
                 "anthropic/claude-sonnet-4.6".to_string(),
             ],
+            &[],
         )
         .expect("build openrouter custom models");
         let entries = &snippet.custom_models_config.custom_models;
@@ -365,9 +392,52 @@ mod tests {
             "Antigravity Companion (meta-llama/llama-4-maverick:free)"
         );
 
-        let unconfigured =
-            build_custom_models_config_with_all_providers(4141, "gemini-4-hydrogen", &[], "", &[])
-                .expect("unconfigured openrouter omits openrouter entries");
+        let unconfigured = build_custom_models_config_with_all_providers(
+            4141,
+            "gemini-4-hydrogen",
+            &[],
+            "",
+            &[],
+            &[],
+        )
+        .expect("unconfigured openrouter omits openrouter entries");
         assert_eq!(unconfigured.custom_models_config.custom_models.len(), 5);
+    }
+
+    #[test]
+    fn models_appends_namespaced_opencode_go_models_after_other_providers() {
+        let snippet = super::build_custom_models_config_with_all_providers(
+            4141,
+            "gemini-4-hydrogen",
+            &["glm-5.3".to_string()],
+            "",
+            &[],
+            &[
+                "deepseek-v4.1-flash".to_string(),
+                "muse-spark-1.3-contributor".to_string(),
+                "deepseek-v4.1-flash".to_string(),
+                " ".to_string(),
+            ],
+        )
+        .expect("build with OpenCode Go models");
+        let names: Vec<&str> = snippet
+            .custom_models_config
+            .custom_models
+            .iter()
+            .map(|e| e.model_name.as_str())
+            .collect();
+        assert_eq!(names.len(), 8);
+        assert_eq!(
+            names[5],
+            "gemini-api://http://127.0.0.1:4141/models/glm-5.3"
+        );
+        assert_eq!(
+            names[6],
+            "gemini-api://http://127.0.0.1:4141/models/ocgo-deepseek-v4.1-flash"
+        );
+        assert_eq!(
+            names[7],
+            "gemini-api://http://127.0.0.1:4141/models/ocgo-muse-spark-1.3-contributor"
+        );
     }
 }

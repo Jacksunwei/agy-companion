@@ -10,4 +10,5 @@ UI service crate powering the **Antigravity Companion** Sidecar Web UI (`sidecar
 | `src/server.rs` | `CompanionUiServer` wiring proxy probes, launcher integration, Codex auth, and quota DB reads |
 | `src/tools.rs` | Async settings, usage, Codex OAuth, test-connection, and cooldown-gated Ollama balance handlers |
 | `src/openrouter.rs` | OpenRouter catalog cache, key status polling, exponential backoff, and quota DB persistence helpers |
+| `src/opencode_go.rs` | OpenCode Go status/save/test handlers (atomic key + config save, usage-limit snapshot, live catalog presets) |
 | `src/tests.rs` | Unit tests for redacted settings, provider patches, Codex/Ollama/OpenRouter flows, and HTML loading |

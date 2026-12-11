@@ -11,7 +11,7 @@ use http::{HeaderMap, Method, StatusCode, header};
 use crate::ProxyState;
 use crate::cloudcode::{
     CloudCodeError, is_cloudcode_path, is_uncompressed_content_encoding,
-    merge_available_models_with_openrouter_and_metadata, validate_cloudcode_path,
+    merge_available_models_with_opencode_go_and_metadata, validate_cloudcode_path,
 };
 
 use super::middleware::{
@@ -64,6 +64,83 @@ fn unix_timestamp_ms() -> u64 {
         .ok()
         .and_then(|d| u64::try_from(d.as_millis()).ok())
         .unwrap_or(0)
+}
+
+/// Companion models to inject into Antigravity's picker, per provider (empty when a provider
+/// is not ready).
+struct PickerInputs {
+    gemini: Vec<String>,
+    codex: Vec<String>,
+    ollama: Vec<String>,
+    openrouter: Vec<String>,
+    opencode_go: Vec<String>,
+}
+
+impl PickerInputs {
+    async fn from_active(active: &crate::ActiveProvider) -> Self {
+        let gemini_ready = active.has_configured_api_key && !active.enabled_models.is_empty();
+        let codex_ready = active.codex_authenticated && !active.codex_enabled_models.is_empty();
+        let ollama_ready = active.ollama_authenticated && !active.ollama_enabled_models.is_empty();
+        let openrouter_ready =
+            active.openrouter_authenticated && !active.openrouter_enabled_models.is_empty();
+        let opencode_go = match active.opencode_go_provider.as_ref() {
+            Some(provider)
+                if !active.opencode_go_enabled_models.is_empty()
+                    && provider.is_authenticated().await =>
+            {
+                provider.refresh_catalog_if_stale().await;
+                // Models the live catalog no longer lists would only fail upstream.
+                active
+                    .opencode_go_enabled_models
+                    .iter()
+                    .filter(|id| companion_core::opencode_go_model_available(id))
+                    .map(|id| companion_core::opencode_go_picker_model_id(id))
+                    .collect()
+            }
+            _ => Vec::new(),
+        };
+        let pick = |ready: bool, models: &[String]| {
+            if ready { models.to_vec() } else { Vec::new() }
+        };
+        Self {
+            gemini: pick(gemini_ready, &active.enabled_models),
+            codex: pick(codex_ready, &active.codex_enabled_models),
+            ollama: pick(ollama_ready, &active.ollama_enabled_models),
+            openrouter: pick(openrouter_ready, &active.openrouter_enabled_models),
+            opencode_go,
+        }
+    }
+
+    fn is_empty(&self) -> bool {
+        self.gemini.is_empty()
+            && self.codex.is_empty()
+            && self.ollama.is_empty()
+            && self.openrouter.is_empty()
+            && self.opencode_go.is_empty()
+    }
+
+    fn merge_into(
+        &self,
+        active: &crate::ActiveProvider,
+        upstream_body: &[u8],
+        openrouter_metadata: &std::collections::HashMap<
+            String,
+            companion_core::OpenRouterModelPriceRecord,
+        >,
+    ) -> Result<Vec<u8>, serde_json::Error> {
+        merge_available_models_with_opencode_go_and_metadata(
+            upstream_body,
+            &self.gemini,
+            &active.default_model,
+            &self.codex,
+            &active.codex_default_model,
+            &self.ollama,
+            &active.ollama_default_model,
+            &self.openrouter,
+            openrouter_metadata,
+            &self.opencode_go,
+        )
+    }
 }
 
 pub(super) async fn fetch_available_models_handler(
@@ -139,14 +216,10 @@ pub(super) async fn fetch_available_models_handler(
         });
     }
 
-    let gemini_ready = active.has_configured_api_key && !active.enabled_models.is_empty();
-    let codex_ready = active.codex_authenticated && !active.codex_enabled_models.is_empty();
-    let ollama_ready = active.ollama_authenticated && !active.ollama_enabled_models.is_empty();
-    let openrouter_ready =
-        active.openrouter_authenticated && !active.openrouter_enabled_models.is_empty();
+    let inputs = PickerInputs::from_active(&active).await;
 
     let refresh_ts_ms = unix_timestamp_ms();
-    if !gemini_ready && !codex_ready && !ollama_ready && !openrouter_ready {
+    if inputs.is_empty() {
         if upstream.response_is_uncompressed {
             state
                 .upstream_catalog()
@@ -168,38 +241,10 @@ pub(super) async fn fetch_available_models_handler(
         });
     }
 
-    let empty_models: &[String] = &[];
-    let gemini_models = if gemini_ready {
-        active.enabled_models.as_slice()
-    } else {
-        empty_models
-    };
-    let codex_models = if codex_ready {
-        active.codex_enabled_models.as_slice()
-    } else {
-        empty_models
-    };
-    let ollama_models = if ollama_ready {
-        active.ollama_enabled_models.as_slice()
-    } else {
-        empty_models
-    };
-    let openrouter_models = if openrouter_ready {
-        active.openrouter_enabled_models.as_slice()
-    } else {
-        empty_models
-    };
-
-    let openrouter_metadata = state.snapshot_openrouter_metadata(openrouter_models).await;
-    let (final_body, was_merged) = match merge_available_models_with_openrouter_and_metadata(
+    let openrouter_metadata = state.snapshot_openrouter_metadata(&inputs.openrouter).await;
+    let (final_body, was_merged) = match inputs.merge_into(
+        &active,
         &upstream.body,
-        gemini_models,
-        &active.default_model,
-        codex_models,
-        &active.codex_default_model,
-        ollama_models,
-        &active.ollama_default_model,
-        openrouter_models,
         &openrouter_metadata,
     ) {
         Ok(merged) => (Bytes::from(merged), true),

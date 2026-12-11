@@ -25,15 +25,22 @@ pub fn translate_gemini_to_responses_request<D: ResponsesDialect>(
     is_streaming: bool,
     explicit_cache_key: Option<&str>,
 ) -> Result<Value, ProviderError> {
+    let parsed: Value = serde_json::from_slice(gemini_body).map_err(|_| {
+        ProviderError::InvalidRequest("request body must be valid JSON".to_string())
+    })?;
+    let root = parsed.as_object().ok_or_else(|| {
+        ProviderError::InvalidRequest("request body must be a JSON object".to_string())
+    })?;
     let config = dialect.translator_config();
-    let mut out = translate_gemini_to_responses_request_with_config(
+    let mut out = translate_gemini_root_to_responses_map(
         &config,
         resolved,
-        gemini_body,
+        root,
         is_streaming,
         explicit_cache_key,
     )?;
     dialect.customize_request_body(&mut out, resolved);
+    dialect.customize_request_from_gemini(&mut out, resolved, root);
     Ok(Value::Object(out))
 }
 
@@ -52,7 +59,16 @@ pub fn translate_gemini_to_responses_request_with_config(
     let root = parsed.as_object().ok_or_else(|| {
         ProviderError::InvalidRequest("request body must be a JSON object".to_string())
     })?;
+    translate_gemini_root_to_responses_map(config, resolved, root, is_streaming, explicit_cache_key)
+}
 
+fn translate_gemini_root_to_responses_map(
+    config: &ResponsesTranslatorConfig,
+    resolved: &ResolvedResponsesModel,
+    root: &Map<String, Value>,
+    is_streaming: bool,
+    explicit_cache_key: Option<&str>,
+) -> Result<Map<String, Value>, ProviderError> {
     let developer_instructions = extract_developer_instructions(root);
     let content_items = translate_contents(root, config)?;
 
@@ -123,6 +139,24 @@ pub fn translate_gemini_to_responses_request_with_config(
             "max_output_tokens".to_string(),
             Value::Number(max_tokens.into()),
         );
+    }
+
+    if config.send_sampling_params
+        && let Some(gen_cfg) = root
+            .get("generationConfig")
+            .or_else(|| root.get("generation_config"))
+            .and_then(Value::as_object)
+    {
+        if let Some(temp) = gen_cfg.get("temperature").filter(|v| v.is_number()) {
+            out.insert("temperature".to_string(), temp.clone());
+        }
+        if let Some(top_p) = gen_cfg
+            .get("topP")
+            .or_else(|| gen_cfg.get("top_p"))
+            .filter(|v| v.is_number())
+        {
+            out.insert("top_p".to_string(), top_p.clone());
+        }
     }
 
     let (tool_choice, allowed_function_names) = extract_tool_config(root);

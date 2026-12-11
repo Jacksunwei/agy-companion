@@ -818,6 +818,7 @@ impl From<ProvidersSettingsPatch> for ProvidersConfigPatch {
             codex: patch.codex.map(Into::into),
             ollama: patch.ollama.map(Into::into),
             openrouter: patch.openrouter.map(Into::into),
+            opencode_go: None,
         }
     }
 }

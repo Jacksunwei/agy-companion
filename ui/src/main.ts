@@ -15,6 +15,7 @@ import { createLifecycleController } from "./lifecycle.ts";
 import { createMonitorController } from "./monitor.ts";
 import { setLiveOpenRouterModelPrices } from "./pricing.ts";
 import { createSettingsView } from "./settings.ts";
+import { createOpenCodeGoCard } from "./opencode_go.ts";
 import {
   FEEDBACK_AUTO_DISMISS_MS,
   UNHEALTHY_BACKOFF_MS,
@@ -601,6 +602,22 @@ async function main(): Promise<void> {
     },
     tooltip,
   );
+  const openCodeGoCard = createOpenCodeGoCard({
+    callTool: (name, args, parser) => callTool(name, args, parser),
+    onOpenExternalUrl: (url, displayUrl) => {
+      void handleOpenExternalUrl(url, displayUrl);
+    },
+    canCall: () => state.connected && !state.standalone && state.sidecarStatus !== "session_expired",
+    onCatalogMutated: (lsCacheWarmed) => {
+      state.catalogRefreshReminder = {
+        baselineCatalogRefreshAtMs: state.snapshot?.last_catalog_refresh_at_ms ?? null,
+        changedAtMs: Date.now(),
+        lsCacheWarmed,
+      };
+      renderBanner();
+    },
+  });
+  settingsView.providerStack.append(openCodeGoCard.root);
   settingsView.root.id = "panel-settings";
   settingsView.root.setAttribute("role", "tabpanel");
   settingsView.root.setAttribute("aria-labelledby", "tab-settings");
@@ -762,6 +779,7 @@ async function main(): Promise<void> {
       usageCtrl.update(state, usageActions, immediate);
     } else {
       settingsView.update(state);
+      openCodeGoCard.update();
     }
   }
 
@@ -800,6 +818,9 @@ async function main(): Promise<void> {
       }
     }
     renderAll();
+    if (tab === "settings" && state.connected && !state.standalone) {
+      void openCodeGoCard.refreshUsage();
+    }
     if (tab === "usage" && state.connected && !state.standalone) {
       const silent =
         state.usageSummary !== null && state.usageSummary.range === state.usageRange;
@@ -872,6 +893,9 @@ async function main(): Promise<void> {
 
     if (snap.update !== undefined && snap.update !== null) {
       optimisticUpdate = null;
+    }
+    if (prevSnap === null && state.connected && !state.standalone) {
+      void openCodeGoCard.refresh();
     }
     upgradePoller.syncSettingsSnapshot(snap);
 

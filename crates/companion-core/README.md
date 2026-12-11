@@ -9,7 +9,7 @@ Shared domain types, config/auth persistence, quota stores, usage accounting, an
 | `src/lib.rs` | Crate re-exports and `#![forbid(unsafe_code)]` enforcement |
 | `src/config/mod.rs` | Nested v1 non-secret `Config`, `apply_patch`, XDG/Windows paths (`S6`), and atomic `0600` persistence (`S2`) |
 | `src/config/tests.rs` | Unit tests for `Config` schema v1, transactional `apply_patch`, XDG/Windows path precedence, and `0600` I/O |
-| `src/auth/mod.rs` | `AuthStore` (`auth/{gemini,codex,ollama,openrouter}.json`), `SecretString`, `0700`/`0600` writes, and locks |
+| `src/auth/mod.rs` | `AuthStore` (`auth/{gemini,codex,ollama,openrouter,opencode-go}.json`), `SecretString`, `0700`/`0600` writes, and locks |
 | `src/auth/openrouter.rs` | `OpenRouterCredentials`, API key validation/quarantine, and `<auth_dir>/openrouter.json` path helpers |
 | `src/auth/tests.rs` | Unit tests for `AuthStore` roundtrips, `SecretString` redaction, `0600`/symlink guards, and refresh locks |
 | `src/fs_safe.rs` | `FsError`, path validation, atomic writes with Windows retry, symlink/FIFO guards, and TOCTOU bounded reads |
@@ -25,6 +25,7 @@ Shared domain types, config/auth persistence, quota stores, usage accounting, an
 | `src/wake.rs` | Dual-clock `WakeDetector` tracking sleep/wake and long-gap epochs for outbound HTTP pool rotation |
 | `src/usage/` | `UsageEvent`/`UsageSummary` types, modular `sqlite/` v4 sink, `session` tree totals, and `agy_projects` lookup |
 | `src/codex_quota.rs` | Passive Codex rate-limit DTOs and optional `0600` `codex-quota.db` store scoped by opaque sign-in binding |
+| `src/opencode_go.rs` | OpenCode Go model IDs, built-in catalog, `/v1/models` parser (`OpenCodeGoCatalog`), effort resolution & creds |
 | `src/ollama_quota/` | Ollama Cloud balance/quota DTOs and optional `0600` `ollama-quota.db` cache with poll cooldowns |
 | `src/openrouter_quota/` | OpenRouter key status, model price, and per-call cost DTOs plus optional `0600` `openrouter-quota.db` store |
 | `src/integration/` | Modular zero-`eval` shell hooks (`mod`, `templates`, `markers`, `fs_inspect`, `lifecycle`, `enable`, `disable`, `strip`) |

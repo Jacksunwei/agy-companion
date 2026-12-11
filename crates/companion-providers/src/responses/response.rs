@@ -204,11 +204,19 @@ pub(super) fn extract_responses_usage_metadata(usage: &Map<String, Value>) -> Va
 }
 
 pub(super) fn join_reasoning_summary_parts(summary: &[Value]) -> String {
+    join_reasoning_parts_of_type(summary, "summary_text")
+}
+
+pub(super) fn join_reasoning_content_parts(content: &[Value]) -> String {
+    join_reasoning_parts_of_type(content, "reasoning_text")
+}
+
+fn join_reasoning_parts_of_type(parts: &[Value], part_type: &str) -> String {
     let mut combined = String::new();
     let mut trailing_newlines = 0u8;
-    for text in summary
+    for text in parts
         .iter()
-        .filter(|part| part.get("type").and_then(Value::as_str) == Some("summary_text"))
+        .filter(|part| part.get("type").and_then(Value::as_str) == Some(part_type))
         .filter_map(|part| part.get("text").and_then(Value::as_str))
         .filter(|text| !text.trim().is_empty())
     {
@@ -310,9 +318,14 @@ pub fn translate_responses_unary_json(
                         .and_then(Value::as_str)
                         .filter(|s| !s.is_empty());
                     let summary_arr = item_obj.get("summary").and_then(Value::as_array);
-                    let summary_text = summary_arr
+                    let mut summary_text = summary_arr
                         .map(|s| join_reasoning_summary_parts(s))
                         .unwrap_or_default();
+                    if summary_text.is_empty()
+                        && let Some(content_arr) = item_obj.get("content").and_then(Value::as_array)
+                    {
+                        summary_text = join_reasoning_content_parts(content_arr);
+                    }
                     let thought_sig = if config.include_encrypted_reasoning {
                         item_obj
                             .get("encrypted_content")

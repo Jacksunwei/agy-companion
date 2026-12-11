@@ -162,5 +162,25 @@ pub(super) async fn list_models_handler(
         }
     }
 
+    if let Some(provider) = active.opencode_go_provider.as_ref()
+        && !active.opencode_go_enabled_models.is_empty()
+        && provider.is_authenticated().await
+    {
+        let available: Vec<String> = active
+            .opencode_go_enabled_models
+            .iter()
+            .filter(|id| companion_core::opencode_go_model_available(id))
+            .cloned()
+            .collect();
+        if !available.is_empty() {
+            let mut seen: HashSet<String> = catalog.models.iter().map(|m| m.name.clone()).collect();
+            for info in companion_providers::opencode_go_models_list(&available).models {
+                if seen.insert(info.name.clone()) {
+                    catalog.models.push(info);
+                }
+            }
+        }
+    }
+
     Json(catalog).into_response()
 }

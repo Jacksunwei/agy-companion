@@ -3,7 +3,9 @@ import {
   CURATED_CODEX_MODEL_CATALOG,
   CURATED_MODEL_CATALOG,
   CURATED_OLLAMA_MODEL_CATALOG,
+  CURATED_OPENCODE_GO_MODELS,
   CURATED_OPENROUTER_MODEL_CATALOG,
+  OPENCODE_GO_MODEL_PREFIX,
   type ModelPreset,
   type ModelSessionStats,
   type OpenRouterModelInfo,
@@ -537,6 +539,13 @@ function normalizeModelId(modelId: string): string {
     .toLowerCase();
 }
 
+/** Bare upstream ID of a namespaced OpenCode Go model (`ocgo-<id>`), else `null`. */
+function openCodeGoUpstreamId(norm: string): string | null {
+  return norm.startsWith(OPENCODE_GO_MODEL_PREFIX) && norm.length > OPENCODE_GO_MODEL_PREFIX.length
+    ? norm.slice(OPENCODE_GO_MODEL_PREFIX.length)
+    : null;
+}
+
 const CURATED_BOOL_OLLAMA_IDS: ReadonlySet<string> = new Set([
   "hy4",
   "mimo-v2.6-pro",
@@ -622,6 +631,10 @@ export function getModelContextWindow(modelId: string): number {
   if (priced) return priced.contextWindow;
 
   const rawNorm = normalizeModelId(modelId);
+  const ocgo = openCodeGoUpstreamId(rawNorm);
+  if (ocgo !== null) {
+    return CURATED_OPENCODE_GO_MODELS[ocgo]?.contextWindow ?? getModelContextWindow(ocgo);
+  }
   const norm = lookupStaticPlaceholder(rawNorm)?.id ?? rawNorm;
   const canonical = canonicalizeForPricing(norm);
 
@@ -872,6 +885,10 @@ export function formatModelLabel(
   displayName?: string | null,
 ): string {
   const norm = normalizeModelId(modelId);
+  const ocgo = openCodeGoUpstreamId(norm);
+  if (ocgo !== null) {
+    return CURATED_OPENCODE_GO_MODELS[ocgo]?.displayName ?? ocgo;
+  }
   const exactKnown = findKnownModelDisplayName(norm, presets);
   if (exactKnown) return exactKnown;
 
@@ -901,6 +918,7 @@ export function formatProviderBadge(provider: string, source: string | null): st
   if (p === "openai-codex" || p === "codex") return "OpenAI Codex";
   if (p === "ollama") return "Ollama";
   if (p === "openrouter") return "OpenRouter";
+  if (p === "opencode-go") return "OpenCode Go";
   if (!p) return "Antigravity";
   return p.charAt(0).toUpperCase() + p.slice(1);
 }
@@ -925,6 +943,7 @@ export function formatProviderFullName(provider: string, source?: string | null)
   if (p === "openai-codex" || p === "codex") return "OpenAI Codex";
   if (p === "ollama") return "Ollama Cloud";
   if (p === "openrouter") return "OpenRouter";
+  if (p === "opencode-go") return "OpenCode Go";
   if (!p) return "Antigravity";
   return p.charAt(0).toUpperCase() + p.slice(1);
 }

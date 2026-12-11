@@ -1,6 +1,6 @@
 # Antigravity Companion
 
-Bring your own **Google AI Studio**, **OpenAI Codex**, **Ollama Cloud**, and **OpenRouter** models into Google Antigravity (`agy`) and track live context occupancy, cache hit health, subscription quotas, and multi-day token/cost trends — across both built-in Antigravity models and your own providers — via a loopback-only Rust proxy sidecar and a full-width single-column 3-tab Sidecar Web UI (**Monitor** | **Usage** | **Settings**).
+Bring your own **Google AI Studio**, **OpenAI Codex**, **Ollama Cloud**, **OpenRouter**, and **OpenCode Go** models into Google Antigravity (`agy`) and track live context occupancy, cache hit health, subscription quotas, and multi-day token/cost trends — across both built-in Antigravity models and your own providers — via a loopback-only Rust proxy sidecar and a full-width single-column 3-tab Sidecar Web UI (**Monitor** | **Usage** | **Settings**).
 
 ## Features (`v0.3.x`)
 
@@ -11,6 +11,7 @@ Bring your own **Google AI Studio**, **OpenAI Codex**, **Ollama Cloud**, and **O
   - **OpenAI Codex (`auth/codex.json`):** One-click **`Sign in with ChatGPT ↗`** OAuth (with inline callback fallback), live **5-hour / Weekly** quota bars (`codex-quota.db`), and **`Enabled models`** — default ON: **`6.2 Astra`**, **`6.2 Sol`**; optional OFF: **`6.1 Terra`**, **`6 Luna`**.
   - **Ollama Cloud (`auth/ollama.json`):** Write-only API key (**Save** / **Test** / **Clear**), live **Included allowance** & **Credit balance** card (`ollama-quota.db`), and 12 curated **`Enabled models`** — default ON: **`DeepSeek V4.1 Flash`**, **`Gemma 4 31B`**, **`GLM-5.3`**, **`Kimi K3.1 Pro`**; plus 8 optional models (`DeepSeek V4 Pro`, `GLM-5.3 Flash`, `GPT-OSS 120B`, `HY4`, `MiMo V2.6 Pro`, `MiniMax M3.1 Flash`, `Mistral Large 4`, `Muse Spark`).
   - **OpenRouter (`auth/openrouter.json`):** Write-only API key (**Save** / **Test** / **Clear**), live **Spend & credit limit** tiles (`openrouter-quota.db`), **Zero Data Retention (ZDR)** enforcement toggle, 8 curated frontier **`Enabled models`** (6 default ON + 2 optional), and live inline search across OpenRouter's coding-ready catalog (`Vision`, `ZDR`, `:free`) with per-1M pricing.
+  - **OpenCode Go (`auth/opencode-go.json`):** Write-only API key (**Save** / **Test** / **Replace** / **Clear**), live **5-hour / Weekly / Monthly** usage-limit tiles, and **`Enabled models`** chips for every chat model in the live OpenCode Go catalog — default ON: **`DeepSeek V4.1 Flash`**, **`Muse Spark 1.3`**. Models with several reasoning levels get a thinking-effort submenu in the picker.
   - **Non-destructive 0-model pause & Day-0 behavior:** Unchecking all models on a provider pauses injection with a one-click **`Restore defaults`** button. Until a provider is configured, Antigravity's native model picker stays untouched while **Monitor** and **Usage** still track built-in Antigravity models passively.
   - **Collapsed `Advanced`:** Holds **`Antigravity plan`** (`Auto` / `Personal` / `Organization` — automatically distinguishing Personal vs. Organization accounts), **`Auto-check for updates`**, and Unix-only **`Local proxy`** (`Disable proxy` / `Re-enable proxy`).
 - **Two-Scope Live Session Monitoring (`Monitor`):**
@@ -47,11 +48,11 @@ After installing or re-enabling the local proxy hook, reopen Antigravity complet
 
 ### 2. Configure Providers in the Panel
 
-Open Antigravity Companion via **Plugins → Antigravity Companion**, the left sidebar **Plugins** view, or by asking your agent to open it. Use **Settings** to paste your **Google AI Studio**, **Ollama Cloud**, or **OpenRouter** API key, click **Sign in with ChatGPT ↗** for **OpenAI Codex**, and toggle **`Enabled models`** chips (changes hot-reload immediately).
+Open Antigravity Companion via **Plugins → Antigravity Companion**, the left sidebar **Plugins** view, or by asking your agent to open it. Use **Settings** to paste your **Google AI Studio**, **Ollama Cloud**, **OpenRouter**, or **OpenCode Go** API key, click **Sign in with ChatGPT ↗** for **OpenAI Codex**, and toggle **`Enabled models`** chips (changes hot-reload immediately).
 
 ### 3. Connect Antigravity CLI (`agy`)
 
-Generate ready-to-paste `customModelsConfig` JSON (Gemini + authenticated Ollama Cloud models) for `~/.gemini/antigravity-cli/settings.json`:
+Generate ready-to-paste `customModelsConfig` JSON (Gemini + authenticated Ollama Cloud and OpenCode Go models) for `~/.gemini/antigravity-cli/settings.json`:
 
 ```bash
 agy-companion models --json
@@ -69,7 +70,7 @@ When `modelProvider` is `"gemini"`, `agy` CLI requires `GEMINI_API_KEY` to be no
 
 | Purpose | Precedence / Path | Notes |
 | --- | --- | --- |
-| **Config & `auth/`** | `--config <path>` → `AGY_COMPANION_CONFIG` → `$XDG_CONFIG_HOME/agy-companion/config.json` → Platform default | Non-secret `config.json` (`0600`) + sibling `0700`/`0600` `auth/{gemini,codex,ollama,openrouter}.json` |
+| **Config & `auth/`** | `--config <path>` → `AGY_COMPANION_CONFIG` → `$XDG_CONFIG_HOME/agy-companion/config.json` → Platform default | Non-secret `config.json` (`0600`) + sibling `0700`/`0600` `auth/{gemini,codex,ollama,openrouter,opencode-go}.json` |
 | **Usage & quota DBs** | `config.usage_dir` → `$XDG_DATA_HOME/agy-companion/usage` → Platform default | WAL-mode SQLite (`0600`): `usage.db`, `codex-quota.db`, `ollama-quota.db`, `openrouter-quota.db` (metadata/quotas only; zero prompts or secrets) |
 | **Daemon, hook & update state** | `$XDG_DATA_HOME/agy-companion/` (default `~/.local/share/agy-companion/` or `%LOCALAPPDATA%\agy-companion\`) | `env.sh`, `integration.lock`, `proxy.pid`, rotating `5 MiB` `proxy.log`, `update-state.json`, `upgrade.lock`, `bin/` |
 | **Sidecar logs** | `~/.gemini/antigravity/sidecar_data/agy-companion/proxy/logs/` | Managed by Antigravity App for the `proxy` sidecar |
@@ -123,5 +124,5 @@ On macOS/Linux, Antigravity's sidecar launcher (`plugin/scripts/run-companion.sh
 ## Security & Privacy
 
 - Proxy binds strictly to loopback (`127.0.0.1` / `localhost`); remote upstreams require `https://`.
-- Credentials are stored strictly outside `config.json` in `0700`/`0600` `auth/{gemini,codex,ollama,openrouter}.json` (Windows user-profile ACLs), never returned in plaintext by the Sidecar Web UI, and never written to logs or SQLite databases.
+- Credentials are stored strictly outside `config.json` in `0700`/`0600` `auth/{gemini,codex,ollama,openrouter,opencode-go}.json` (Windows user-profile ACLs), never returned in plaintext by the Sidecar Web UI, and never written to logs or SQLite databases.
 - Release binaries downloaded by `plugin/scripts/run-companion.sh` are verified against SHA-256 checksums before execution.
