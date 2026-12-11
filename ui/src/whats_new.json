@@ -84,5 +84,32 @@
         "detail": "Live OpenRouter rate cards alongside inline cost breakdowns and chart hover popovers."
       }
     ]
+  },
+  {
+    "minor": "0.4",
+    "prevLabel": "0.3",
+    "compareUrl": "https://github.com/Jacksunwei/agy-companion/blob/main/CHANGELOG.md",
+    "highlights": [
+      {
+        "kind": "new",
+        "title": "OpenCode Go provider & live catalog",
+        "detail": "Connect your OpenCode Go key for live catalog models, thinking-effort submenus, and popular-first sorting."
+      },
+      {
+        "kind": "new",
+        "title": "OpenCode Go usage limits & pricing",
+        "detail": "Live 5-hour, weekly, and monthly quota tiles in Settings plus estimated USD costs in Monitor and Usage."
+      },
+      {
+        "kind": "improved",
+        "title": "Unified model-chip tooltips",
+        "detail": "Publisher, vision/thinking badges, context limits, and rate cards across OpenRouter and OpenCode Go."
+      },
+      {
+        "kind": "improved",
+        "title": "MCP tools & fast macOS reload",
+        "detail": "Restored stringified MCP tool args for open models, stream-cutoff reporting, and ~1s ⌘R reload on macOS."
+      }
+    ]
   }
 ]

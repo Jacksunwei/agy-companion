@@ -4,13 +4,19 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-11
+
 ### Added
-- **OpenCode Go subscription** — Paste your OpenCode Go API key in **Settings** to use its models in Antigravity's model picker, marked `(OpenCode Go)`. The model list comes live from OpenCode's catalog and refreshes every few hours, so new models appear without a Companion update. Models with several reasoning levels get a thinking-effort submenu. OpenCode Go models have their own slots in the picker, so enabling many of them never displaces Gemini, Codex, Ollama, or OpenRouter models.
-- **OpenCode Go usage limits** — The OpenCode Go card shows 5-hour, weekly, and monthly usage as quota tiles, refreshed when you open **Settings**.
+- **OpenCode Go subscription** — Paste your OpenCode Go API key in **Settings** to use its models in Antigravity's model picker, marked `(OpenCode Go)` (thanks [@andreystavitsky](https://github.com/andreystavitsky) in [#247](https://github.com/Jacksunwei/agy-companion/pull/247)!). The model list comes live from OpenCode's catalog and refreshes every few hours, sorted with popular flagship coding models first and free or training variants after, with `DeepSeek V4.1 Flash` and `Muse Spark 1.3` enabled by default. Models with several reasoning levels get a thinking-effort submenu, and OpenCode Go models use dedicated picker slots so enabling many of them never displaces Gemini, Codex, Ollama, or OpenRouter models.
+- **OpenCode Go usage limits & pricing** — The OpenCode Go card shows 5-hour, weekly, and monthly usage as quota tiles refreshed when you open **Settings**, and Monitor and Usage & Costs now estimate USD spend for OpenCode Go models.
+- **Unified model-chip tooltips** — OpenRouter and OpenCode Go model chips share one consistent hover card showing publisher, description, vision/thinking badges, context window, and per-1M-token rates.
 
 ### Fixed
 - **MCP tools work with DeepSeek and other open models** — Some OpenCode Go and OpenRouter models sent MCP tool arguments as text, so MCP servers rejected the call (`expected "record", received string`). Companion now restores them to the shape the tool expects.
 - **Cut-off OpenCode Go responses are reported** — A stream that ends before the model finishes is shown as an error instead of a silently truncated answer.
+
+### Contributors
+- Thanks to [@andreystavitsky](https://github.com/andreystavitsky) for contributing OpenCode Go provider support in [#247](https://github.com/Jacksunwei/agy-companion/pull/247)!
 
 ## [0.3.1] - 2026-12-10
 
@@ -181,7 +187,8 @@ Initial public release.
 - **Monitor, Usage & Settings panel** — Native side panel showing live context window fill, prompt cache hit rate, session spend, and 7-day usage breakdowns, including automatic tracking for built-in Antigravity models with zero setup.
 - **One-command install & uninstall** — Install via `npx -y agy-companion@latest install` or `uvx --refresh agy-companion install` on macOS, Linux, and Windows, with automatic upgrades and clean uninstall (`uninstall [--purge]`).
 
-[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.3.1...HEAD
+[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Jacksunwei/agy-companion/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/Jacksunwei/agy-companion/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Jacksunwei/agy-companion/compare/v0.2.3...v0.3.0
 [0.2.3]: https://github.com/Jacksunwei/agy-companion/compare/v0.2.2...v0.2.3
