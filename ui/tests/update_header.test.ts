@@ -1386,7 +1386,7 @@ describe("resolveWhatsNew minor-version comparison and #version-popover renderin
     assert.ok(unknownDev !== null);
     assert.equal(unknownDev.isDev, true);
     assert.equal(unknownDev.heading, "What's new in 0.9 (dev)");
-    assert.equal(unknownDev.diffLabel, "0.3 \u2192 0.9");
+    assert.equal(unknownDev.diffLabel, "0.4 \u2192 0.9");
     assert.match(unknownDev.emptyNote ?? "", /In-progress 0\.9 development build/);
     assert.equal(unknownDev.highlights.length, 0);
     assert.equal(unknownDev.compareUrl, WHATS_NEW_RELEASES_URL);
