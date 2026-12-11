@@ -31,6 +31,7 @@ import {
   getModelListPrice,
   isBuiltinProvider,
   sessionModelKey,
+  setLiveOpenCodeGoModelPrices,
   setLiveOpenRouterModelPrices,
   usageModelKey,
 } from "../src/pricing.ts";
@@ -1294,7 +1295,33 @@ describe("OpenCode Go usage labels", () => {
     assert.equal(getModelContextWindow("ocgo-muse-spark-1.3-contributor"), 1_048_576);
     assert.equal(formatModelLabel("ocgo-subq-savant-1.4-free", []), "SubQ Savant 1.4 (Free)");
     assert.equal(getModelContextWindow("ocgo-subq-savant-1.4-free"), 4_194_304);
-    // Flat-rate subscription: no per-token list price, even when the bare ID is priced for Ollama.
-    assert.equal(getModelListPrice("ocgo-glm-5.3-flash"), null);
+    // OpenCode Go models resolve list-price USD estimates (with effort-suffix stripping & live overrides).
+    assert.deepEqual(getModelListPrice("ocgo-deepseek-v4.1-flash"), {
+      inputPerM: 0.15,
+      cachedPerM: 0.003,
+      outputPerM: 0.6,
+      contextWindow: 1_000_000,
+    });
+    assert.deepEqual(getModelListPrice("ocgo-deepseek-v4.1-flash-high"), {
+      inputPerM: 0.15,
+      cachedPerM: 0.003,
+      outputPerM: 0.6,
+      contextWindow: 1_000_000,
+    });
+    setLiveOpenCodeGoModelPrices([
+      {
+        id: "future-ocgo-model",
+        context_window: 512_000,
+        input_per_m: 1.25,
+        cached_per_m: 0.125,
+        output_per_m: 5.0,
+      },
+    ]);
+    assert.deepEqual(getModelListPrice("ocgo-future-ocgo-model"), {
+      inputPerM: 1.25,
+      cachedPerM: 0.125,
+      outputPerM: 5.0,
+      contextWindow: 512_000,
+    });
   });
 });

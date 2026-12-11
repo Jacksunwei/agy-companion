@@ -7,8 +7,8 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use companion_core::{
-    ApiKeyPatch, Config, ConfigPatch, ModelPreset, OpenCodeGoConfigPatch, OpenCodeGoCredentials,
-    ProvidersConfigPatch, api_key_hint, opencode_go_model_presets,
+    ApiKeyPatch, Config, ConfigPatch, OpenCodeGoConfigPatch, OpenCodeGoCredentials,
+    ProvidersConfigPatch, api_key_hint, opencode_go_catalog,
 };
 use companion_providers::{OpenCodeGoProvider, OpenCodeGoUsage};
 use serde::{Deserialize, Serialize};
@@ -17,12 +17,28 @@ use crate::server::CompanionUiServer;
 
 const TEST_TIMEOUT: Duration = Duration::from_secs(15);
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OpenCodeGoModelItem {
+    pub id: String,
+    pub display_name: String,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub training: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_window: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub input_per_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cached_per_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub output_per_m: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct OpenCodeGoStatus {
     pub api_key_configured: bool,
     pub api_key_hint: Option<String>,
     pub enabled_models: Vec<String>,
-    pub supported_models: Vec<ModelPreset>,
+    pub supported_models: Vec<OpenCodeGoModelItem>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub ls_catalog_refreshed: bool,
 }
@@ -44,11 +60,24 @@ pub struct OpenCodeGoTestPayload {
 
 fn status_from(cfg: &Config, creds: Option<&OpenCodeGoCredentials>) -> OpenCodeGoStatus {
     let hint = creds.and_then(|c| api_key_hint(Some(c.api_key.expose())));
+    let supported_models = opencode_go_catalog()
+        .models
+        .iter()
+        .map(|m| OpenCodeGoModelItem {
+            id: m.id.clone(),
+            display_name: m.display_name.clone(),
+            training: m.training,
+            context_window: Some(m.context_window),
+            input_per_m: m.input_per_m,
+            cached_per_m: m.cached_per_m,
+            output_per_m: m.output_per_m,
+        })
+        .collect();
     OpenCodeGoStatus {
         api_key_configured: hint.is_some(),
         api_key_hint: hint,
         enabled_models: cfg.providers.opencode_go.enabled_models.clone(),
-        supported_models: opencode_go_model_presets(),
+        supported_models,
         ls_catalog_refreshed: false,
     }
 }

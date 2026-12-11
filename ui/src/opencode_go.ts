@@ -1,11 +1,17 @@
 import { buildQuotaRow, hideQuotaPopoverIfInside } from "./codex_limits.ts";
 import { el, createIcon } from "./dom.ts";
+import { setLiveOpenCodeGoModelPrices } from "./pricing.ts";
 import { FEEDBACK_AUTO_DISMISS_MS, createAutoDismissTimer } from "./state.ts";
 import type { SidecarApiOutcome } from "./transport.ts";
 
 export type OpenCodeGoModelPreset = {
   id: string;
   display_name: string;
+  training?: boolean;
+  context_window?: number;
+  input_per_m?: number;
+  cached_per_m?: number;
+  output_per_m?: number;
 };
 
 export type OpenCodeGoStatus = {
@@ -57,7 +63,21 @@ export function parseOpenCodeGoStatus(raw: unknown): OpenCodeGoStatus | null {
   const supported: OpenCodeGoModelPreset[] = [];
   for (const m of v.supported_models) {
     if (isObj(m) && typeof m.id === "string" && typeof m.display_name === "string") {
-      supported.push({ id: m.id, display_name: m.display_name });
+      const item: OpenCodeGoModelPreset = { id: m.id, display_name: m.display_name };
+      if (m.training === true) item.training = true;
+      if (typeof m.context_window === "number" && Number.isFinite(m.context_window)) {
+        item.context_window = m.context_window;
+      }
+      if (typeof m.input_per_m === "number" && Number.isFinite(m.input_per_m)) {
+        item.input_per_m = m.input_per_m;
+      }
+      if (typeof m.cached_per_m === "number" && Number.isFinite(m.cached_per_m)) {
+        item.cached_per_m = m.cached_per_m;
+      }
+      if (typeof m.output_per_m === "number" && Number.isFinite(m.output_per_m)) {
+        item.output_per_m = m.output_per_m;
+      }
+      supported.push(item);
     }
   }
   return {
@@ -142,7 +162,7 @@ export function buildOpenCodeGoLimitTiles(usage: OpenCodeGoUsage, now: Date): HT
   return tiles;
 }
 
-const DEFAULT_OPENCODE_GO_MODELS = ["deepseek-v4.1-flash", "muse-spark-1.3-contributor"];
+const DEFAULT_OPENCODE_GO_MODELS = ["deepseek-v4.1-flash", "kimi-k3.1-pro"];
 const COMPACT_MODEL_THRESHOLD = 10;
 const COMPACT_PRIMARY_COUNT = 8;
 
@@ -416,7 +436,9 @@ export function createOpenCodeGoCard(deps: {
         chipMap.set(model.id, entry);
       }
       entry.btn.setAttribute("aria-checked", String(enabled.has(model.id)));
-      entry.btn.title = model.id;
+      entry.btn.title = model.training
+        ? `${model.id} — requires enabling training endpoints in OpenCode Console`
+        : model.id;
       entry.btn.disabled = !interactive;
       if (entry.labelEl.textContent !== model.display_name) {
         entry.labelEl.textContent = model.display_name;
@@ -456,6 +478,7 @@ export function createOpenCodeGoCard(deps: {
     busy = false;
     if (outcome.ok) {
       status = outcome.data;
+      setLiveOpenCodeGoModelPrices(outcome.data.supported_models);
       showFeedback("ok", okText);
       deps.onCatalogMutated?.(outcome.data.ls_catalog_refreshed === true);
     } else {
@@ -575,6 +598,7 @@ export function createOpenCodeGoCard(deps: {
       const outcome = await deps.callTool("get_opencode_go", {}, parseOpenCodeGoStatus);
       if (outcome.ok) {
         status = outcome.data;
+        setLiveOpenCodeGoModelPrices(outcome.data.supported_models);
         clearConfirmOpen = false;
       }
       render();

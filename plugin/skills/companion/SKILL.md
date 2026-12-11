@@ -31,7 +31,7 @@ Open the bundled Sidecar Web UI in Antigravity's auxiliary pane with `[Antigravi
     - Optional OFF: `DeepSeek V4 Pro`, `GLM-5.3 Flash`, `GPT-OSS 120B`, `HY4`, `MiMo V2.6 Pro`, `MiniMax M3.1 Flash`, `Mistral Large 4`, `Muse Spark`.
   - **OpenRouter (`auth/openrouter.json`):** Write-only API key (**Save** / **Test** / **Clear**), live **Spend & credit limit** tiles, **Zero Data Retention (ZDR)** toggle, 8 curated frontier models (6 default ON + 2 optional), and live inline search across coding-ready, `Vision`, `ZDR`, and `:free` models.
   - **OpenCode Go (`auth/opencode-go.json`):** Write-only API key (**Save** / **Test** / **Replace** / **Clear**), live **5-hour / Weekly / Monthly** usage-limit tiles, and **`Enabled models`** chips for every chat model in the live OpenCode Go catalog (`GET https://opencode.ai/inference/go/v1/models`, refreshed every 6 hours):
-    - Default ON: **`DeepSeek V4.1 Flash`** (`deepseek-v4.1-flash`), **`Muse Spark 1.3`** (`muse-spark-1.3-contributor`).
+    - Default ON: **`DeepSeek V4.1 Flash`** (`deepseek-v4.1-flash`), **`Kimi K3.1 Pro`** (`kimi-k3.1-pro`).
     - Picker IDs are namespaced `ocgo-<id>` so they never collide with Ollama Cloud models of the same name.
   - **0-models pause:** Unchecking every model on any provider pauses injection non-destructively with a one-click **`Restore defaults`** button.
   - **Advanced** *(collapsed by default)*:

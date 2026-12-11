@@ -385,6 +385,76 @@ export const MODEL_LIST_PRICES: Readonly<Record<string, ModelListPrice>> = {
   },
 };
 
+const OPENCODE_GO_LIST_PRICES: Readonly<Record<string, ModelListPrice>> = {
+  "deepseek-v4.1-flash": { inputPerM: 0.15, cachedPerM: 0.003, outputPerM: 0.6, contextWindow: 1_000_000 },
+  "deepseek-v4-pro": { inputPerM: 0.66, cachedPerM: 0.022, outputPerM: 1.98, contextWindow: 1_000_000 },
+  "glm-5.4": { inputPerM: 1.4, cachedPerM: 0.26, outputPerM: 4.4, contextWindow: 1_000_000 },
+  "glm-5.3": { inputPerM: 1.4, cachedPerM: 0.26, outputPerM: 4.4, contextWindow: 1_000_000 },
+  "glm-5.3-flash": { inputPerM: 0.15, cachedPerM: 0.03, outputPerM: 0.5, contextWindow: 1_000_000 },
+  "grok-4.7": { inputPerM: 2.0, cachedPerM: 0.5, outputPerM: 6.0, contextWindow: 500_000 },
+  "gpt-6-luna": { inputPerM: 0.1, cachedPerM: 0.01, outputPerM: 0.5, contextWindow: 1_050_000 },
+  "gpt-5.6-luna": { inputPerM: 0.2, cachedPerM: 0.02, outputPerM: 1.2, contextWindow: 1_050_000 },
+  "kimi-k3.1-pro": { inputPerM: 2.0, cachedPerM: 0.2, outputPerM: 10.0, contextWindow: 1_048_576 },
+  "kimi-k3": { inputPerM: 3.0, cachedPerM: 0.3, outputPerM: 15.0, contextWindow: 1_048_576 },
+  "mimo-v2.6-pro": { inputPerM: 0.435, cachedPerM: 0.003625, outputPerM: 0.87, contextWindow: 1_048_576 },
+  "mimo-v2.6-flash": { inputPerM: 0.14, cachedPerM: 0.0028, outputPerM: 0.28, contextWindow: 1_048_576 },
+  "minimax-m4": { inputPerM: 0.8, cachedPerM: 0.05, outputPerM: 3.1, contextWindow: 1_000_000 },
+  "minimax-m3.1-flash": { inputPerM: 0.15, cachedPerM: 0.015, outputPerM: 0.6, contextWindow: 1_000_000 },
+  "hy4": { inputPerM: 0.834, cachedPerM: 0.042, outputPerM: 2.501, contextWindow: 1_048_576 },
+  "hy4-flash": { inputPerM: 0.07, cachedPerM: 0.003, outputPerM: 0.281, contextWindow: 1_048_576 },
+  "longcat-2.5": { inputPerM: 0.3, cachedPerM: 0.006, outputPerM: 1.2, contextWindow: 1_000_000 },
+  "step-5": { inputPerM: 1.0, cachedPerM: 0.1, outputPerM: 2.7, contextWindow: 1_000_000 },
+  "muse-spark-1.3-contributor": { inputPerM: 0.1, cachedPerM: 0.002, outputPerM: 0.2, contextWindow: 1_048_576 },
+  "muse-spark-1.2-contributor": { inputPerM: 0.1, cachedPerM: 0.002, outputPerM: 0.2, contextWindow: 1_048_576 },
+  "muse-ember-1.1-free": { inputPerM: 0, cachedPerM: 0, outputPerM: 0, contextWindow: 1_048_576 },
+  "subq-savant-1.4-free": { inputPerM: 0, cachedPerM: 0, outputPerM: 0, contextWindow: 4_194_304 },
+  "iceman-contributor-free": { inputPerM: 0, cachedPerM: 0, outputPerM: 0, contextWindow: 262_144 },
+  "beam-contributor": { inputPerM: 0, cachedPerM: 0, outputPerM: 0, contextWindow: 1_048_576 },
+};
+
+const liveOpenCodeGoPrices = new Map<string, ModelListPrice>();
+
+export function setLiveOpenCodeGoModelPrices(
+  models: ReadonlyArray<{
+    id: string;
+    context_window?: number;
+    input_per_m?: number;
+    cached_per_m?: number;
+    output_per_m?: number;
+  }>,
+): void {
+  const next = new Map<string, ModelListPrice>();
+  for (const model of models) {
+    const id = normalizeModelId(model.id);
+    if (!id) continue;
+    const inputPerM = model.input_per_m;
+    const outputPerM = model.output_per_m;
+    if (
+      inputPerM == null ||
+      outputPerM == null ||
+      !Number.isFinite(inputPerM) ||
+      !Number.isFinite(outputPerM) ||
+      inputPerM < 0 ||
+      outputPerM < 0
+    ) {
+      continue;
+    }
+    const rawCached = model.cached_per_m;
+    const cachedPerM =
+      rawCached != null && Number.isFinite(rawCached) && rawCached >= 0 ? rawCached : inputPerM;
+    const contextWindow =
+      model.context_window != null && Number.isFinite(model.context_window) && model.context_window > 0
+        ? model.context_window
+        : (CURATED_OPENCODE_GO_MODELS[id]?.contextWindow ?? 200_000);
+    next.set(id, { inputPerM, cachedPerM, outputPerM, contextWindow });
+  }
+  if (next.size === 0) return;
+  liveOpenCodeGoPrices.clear();
+  for (const [id, rate] of next) {
+    liveOpenCodeGoPrices.set(id, rate);
+  }
+}
+
 const liveOpenRouterPrices = new Map<string, ModelListPrice>();
 let liveOpenRouterPriceRevision = 0;
 
@@ -568,6 +638,19 @@ function canonicalizeForPricing(norm: string): string {
 export function getModelListPrice(modelId: string): ModelListPrice | null {
   const rawNorm = normalizeModelId(modelId);
   if (!rawNorm) return null;
+  const ocgo = openCodeGoUpstreamId(rawNorm);
+  if (ocgo !== null) {
+    const liveExact = liveOpenCodeGoPrices.get(ocgo);
+    if (liveExact) return liveExact;
+    const exact = OPENCODE_GO_LIST_PRICES[ocgo];
+    if (exact) return exact;
+    const canonical = canonicalizeForPricing(ocgo);
+    const liveCanonical = liveOpenCodeGoPrices.get(canonical);
+    if (liveCanonical) return liveCanonical;
+    const canonicalMatch = OPENCODE_GO_LIST_PRICES[canonical];
+    if (canonicalMatch) return canonicalMatch;
+    return getModelListPrice(ocgo);
+  }
   const norm = lookupStaticPlaceholder(rawNorm)?.id ?? rawNorm;
 
   const liveExact = liveOpenRouterPrices.get(norm);
