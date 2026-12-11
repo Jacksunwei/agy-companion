@@ -3,8 +3,15 @@ import {
   hideQuotaPopover,
   hideQuotaPopoverIfInside,
 } from "./codex_limits.ts";
-import { createIcon, el, svgEl } from "./dom.ts";
+import {
+  createIcon,
+  el,
+  svgEl,
+  type TooltipContent,
+  type TooltipController,
+} from "./dom.ts";
 import { createOpenRouterLimitsView } from "./openrouter_limits.ts";
+import { getModelListPrice } from "./pricing.ts";
 import {
   CURATED_OPENROUTER_MODEL_CATALOG,
   DEFAULT_ENABLED_OPENROUTER_MODELS,
@@ -221,8 +228,125 @@ function getZdrStarPopoverLines(): string[] {
   ];
 }
 
+const OPENROUTER_PUBLISHER_MAP: Readonly<Record<string, string>> = {
+  anthropic: "Anthropic",
+  openai: "OpenAI",
+  google: "Google",
+  deepseek: "DeepSeek",
+  moonshotai: "Moonshot AI",
+  "z-ai": "Z.ai",
+  qwen: "Qwen",
+  "x-ai": "xAI",
+  "meta-llama": "Meta",
+  mistralai: "Mistral",
+  minimax: "MiniMax",
+};
+
+export function deriveOpenRouterPublisher(modelId: string): string | null {
+  const slashIdx = modelId.indexOf("/");
+  if (slashIdx <= 0) return null;
+  const org = modelId.slice(0, slashIdx).trim().toLowerCase();
+  if (!org) return null;
+  const mapped = OPENROUTER_PUBLISHER_MAP[org];
+  if (mapped) return mapped;
+  const titled = org
+    .split(/[-_.]+/)
+    .filter((part) => part.length > 0)
+    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
+    .join(" ");
+  return titled || null;
+}
+
+function formatContextLabel(ctx: number | null | undefined): string | null {
+  if (!ctx || !Number.isFinite(ctx) || ctx <= 0) return null;
+  if (ctx >= 1_000_000) {
+    const m = (ctx / 1_000_000).toFixed(2).replace(/\.?0+$/, "");
+    return `${m}M context`;
+  }
+  if (ctx >= 1_000) {
+    return `${Math.round(ctx / 1_000)}K context`;
+  }
+  return `${Math.round(ctx)} context`;
+}
+
+function resolveOpenRouterTooltipPrice(
+  id: string,
+  catalogMatch: OpenRouterModelInfo | null,
+): TooltipContent["price"] {
+  const priced = getModelListPrice(id);
+  if (priced) return priced;
+  if (!catalogMatch) return null;
+  const { prompt, completion, input_cache_read } = catalogMatch.pricing;
+  if (
+    prompt === null ||
+    completion === null ||
+    !Number.isFinite(prompt) ||
+    !Number.isFinite(completion) ||
+    prompt < 0 ||
+    completion < 0
+  ) {
+    return null;
+  }
+  const inputPerM = prompt * 1_000_000;
+  const outputPerM = completion * 1_000_000;
+  const cachedPerM =
+    input_cache_read !== null && Number.isFinite(input_cache_read) && input_cache_read >= 0
+      ? input_cache_read * 1_000_000
+      : inputPerM;
+  return { inputPerM, cachedPerM, outputPerM };
+}
+
+function buildOpenRouterChipTooltip(
+  id: string,
+  label: string,
+  catalogMatch: OpenRouterModelInfo | null,
+  zdrKnown: boolean,
+): TooltipContent {
+  const curated = CURATED_OPENROUTER_MODEL_CATALOG.find((c) => c.id === id) ?? null;
+  const publisher = curated?.publisher ?? deriveOpenRouterPublisher(id);
+  const desc = curated?.desc ?? "Served via OpenRouter.";
+  const isFreeSlug = hasColonModifier(id, "free");
+  const price = resolveOpenRouterTooltipPrice(id, catalogMatch);
+
+  let meta: string;
+  if (catalogMatch) {
+    const parts: string[] = [];
+    const ctxLabel = formatContextLabel(
+      catalogMatch.context_length ?? getModelListPrice(id)?.contextWindow,
+    );
+    if (ctxLabel) parts.push(ctxLabel);
+    if (catalogMatch.supports_vision) parts.push("Vision");
+    if (catalogMatch.supports_reasoning) parts.push("Thinking");
+    if (zdrKnown && catalogMatch.zdr_supported) {
+      parts.push(catalogMatch.zdr_strict ? "ZDR" : "ZDR*");
+    }
+    if (isFreeSlug || isFreeOpenRouterModel(catalogMatch)) parts.push("Free");
+    parts.push("OpenRouter");
+    meta = parts.join(" \u00b7 ");
+  } else if (curated) {
+    meta = curated.meta;
+  } else {
+    const parts: string[] = [];
+    const ctxLabel = formatContextLabel(getModelListPrice(id)?.contextWindow);
+    if (ctxLabel) parts.push(ctxLabel);
+    if (isFreeSlug) parts.push("Free");
+    parts.push("OpenRouter");
+    meta = parts.join(" \u00b7 ");
+  }
+
+  return {
+    title: label,
+    badge: id,
+    publisher,
+    desc,
+    meta,
+    price,
+  };
+}
+
 export function createOpenRouterSettingsCard(
   actions: OpenRouterSettingsActions,
+  tooltip: TooltipController,
 ): OpenRouterSettingsController {
   const card = el("section", "card prov-card");
   card.setAttribute("data-provider", "openrouter");
@@ -1268,6 +1392,7 @@ export function createOpenRouterSettingsCard(
 
   const renderChipStrip = (): void => {
     hideQuotaPopoverIfInside(chipStrip);
+    tooltip.hideIfInside(chipStrip);
     chipStrip.replaceChildren();
 
     const curatedSet = new Set(CURATED_OPENROUTER_MODEL_CATALOG.map((m) => m.id));
@@ -1333,59 +1458,13 @@ export function createOpenRouterSettingsCard(
         chip.append(el("span", "m-chip-zdr-star", "ZDR*"));
       }
 
-      attachFloatingPopoverEvents(chip, () => {
-        const lines: string[] = [id];
-        if (isUnverifiedZdr) {
-          lines.push("Not in cached ZDR list \u2014 may return HTTP 404 while ZDR is on.");
-          lines.push("Click chip to unpin, or turn off ZDR above.");
-        } else if (isNoZdr) {
-          lines.push(
-            checked
-              ? "0 ZDR endpoints \u2014 outbound requests will return HTTP 404 while Zero Data Retention is enabled."
-              : "0 ZDR endpoints \u2014 requests will return HTTP 404 while ZDR is enabled.",
-          );
-          if (isNonCoding && catalogMatch) {
-            lines.push(
-              `Also flagged: ${catalogMatch.coding_filter_reasons.map(formatOpenRouterCodingReason).join(", ")}.`,
-            );
-          }
-          lines.push(
-            checked
-              ? "Click chip to unpin, or turn off ZDR above."
-              : "Click to toggle (non-destructive).",
-          );
-        } else if (isNonCoding && catalogMatch) {
-          lines.push(
-            `Flagged: ${catalogMatch.coding_filter_reasons.map(formatOpenRouterCodingReason).join(", ")}.`,
-          );
-          lines.push("Click chip to unpin.");
-        } else if (catalogMatch) {
-          lines.push(
-            `${formatCtx(catalogMatch.context_length)} context${catalogMatch.supports_reasoning ? " \u00b7 Thinking" : ""}${catalogMatch.supports_vision ? " \u00b7 Vision" : " \u00b7 Text-only"}${hasCacheReadDiscount(catalogMatch) ? " \u00b7 Cache discount" : ""}${isFreeOpenRouterModel(catalogMatch) ? " \u00b7 Free" : ""}`,
-          );
-          if (isZdrStar) {
-            lines.push(
-              'ZDR* (Safety Retention): abuse prevention only, never training. Allowed on Self-Serve; Enterprise / "Strict ZDR only" returns HTTP 404 unless BYOK declared_zdr.',
-            );
-          } else if (zdrKnown && catalogMatch.zdr_strict) {
-            lines.push("ZDR: Strict Zero Data Retention endpoints available.");
-          }
-        } else {
-          const curated = CURATED_OPENROUTER_MODEL_CATALOG.find((c) => c.id === id);
-          if (curated) {
-            lines.push(curated.meta);
-          } else {
-            lines.push("Custom OpenRouter model ID.");
-          }
-        }
-
-        const badge = catalogMatch ? formatModelPriceSummary(catalogMatch) : isCustom ? "Custom" : "Curated";
-        const tone = isNoZdr || isUnverifiedZdr || isNonCoding ? "is-warn" : "";
-        return buildPopoverNodes(label, badge, tone, lines);
-      });
-
+      const tooltipContent = buildOpenRouterChipTooltip(id, label, catalogMatch, zdrKnown);
+      chip.addEventListener("mouseenter", () => tooltip.showInfo(chip, tooltipContent));
+      chip.addEventListener("mouseleave", () => tooltip.scheduleHide());
+      chip.addEventListener("focus", () => tooltip.showInfo(chip, tooltipContent));
+      chip.addEventListener("blur", () => tooltip.hideNow());
       chip.addEventListener("click", () => {
-        hideQuotaPopover();
+        tooltip.hideNow();
         actions.onToggleOpenRouterModel(id);
       });
 
@@ -1576,6 +1655,7 @@ export function createOpenRouterSettingsCard(
     // Enabled models section
     modSec.hidden = !configured;
     if (!configured) {
+      tooltip.hideIfInside(chipStrip);
       lastChipSig = "";
       return;
     }
@@ -1656,6 +1736,7 @@ export function createOpenRouterSettingsCard(
 
   const destroy = (): void => {
     hideQuotaPopoverIfInside(card);
+    tooltip.hideIfInside(card);
     if (typeof document !== "undefined") {
       document.removeEventListener("mousedown", onDocumentMouseDown);
       document.removeEventListener("scroll", onDocumentScroll, true);

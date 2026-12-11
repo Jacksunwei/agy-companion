@@ -4,12 +4,14 @@ import { registerHooks } from "node:module";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { destroyQuotaPopover } from "../src/codex_limits.ts";
+import { createTooltipController } from "../src/dom.ts";
 import { computeMonitorSignature } from "../src/monitor.ts";
 import { createOpenRouterLimitsView } from "../src/openrouter_limits.ts";
 import {
   ZDR_SUBTITLE_OFF,
   ZDR_SUBTITLE_ON,
   createOpenRouterSettingsCard,
+  deriveOpenRouterPublisher,
   filterOpenRouterCatalog,
   formatOpenRouterCodingReason,
   hasColonModifier,
@@ -540,7 +542,8 @@ describe("createOpenRouterSettingsCard ZDR switch, non-destructive warnings & Op
     const scroll = env.document.createElement("main");
     scroll.className = "pane-scroll";
     scroll.rect = { left: 0, top: 44, right: 460, bottom: 600, width: 460, height: 556 };
-    const cardCtrl = createOpenRouterSettingsCard(actions);
+    const tooltip = createTooltipController(env.document.body as unknown as HTMLElement);
+    const cardCtrl = createOpenRouterSettingsCard(actions, tooltip);
     scroll.append(cardCtrl.root as unknown as FakeElement);
     env.document.body.append(scroll);
     return {
@@ -548,6 +551,7 @@ describe("createOpenRouterSettingsCard ZDR switch, non-destructive warnings & Op
       root: cardCtrl.root as unknown as FakeElement,
       scroll,
       calls,
+      tooltip,
     };
   };
 
@@ -986,5 +990,102 @@ describe("createOpenRouterSettingsCard ZDR switch, non-destructive warnings & Op
     setLiveOpenRouterModelPrices(SAMPLE_CATALOG);
     assert.notEqual(computeMonitorSignature(state, true), monBefore);
     assert.notEqual(computeUsageSignature(state), useBefore);
+  });
+
+  it("derives publisher names from OpenRouter <org>/ prefixes with title-case fallback", () => {
+    assert.equal(deriveOpenRouterPublisher("anthropic/claude-opus-5.5"), "Anthropic");
+    assert.equal(deriveOpenRouterPublisher("openai/gpt-6.2-astra"), "OpenAI");
+    assert.equal(deriveOpenRouterPublisher("google/gemini-4-neon"), "Google");
+    assert.equal(deriveOpenRouterPublisher("deepseek/deepseek-v4.1-flash"), "DeepSeek");
+    assert.equal(deriveOpenRouterPublisher("moonshotai/kimi-k3.1-pro"), "Moonshot AI");
+    assert.equal(deriveOpenRouterPublisher("z-ai/glm-5.4"), "Z.ai");
+    assert.equal(deriveOpenRouterPublisher("qwen/qwen4-max"), "Qwen");
+    assert.equal(deriveOpenRouterPublisher("x-ai/grok-4"), "xAI");
+    assert.equal(deriveOpenRouterPublisher("meta-llama/llama-4-maverick"), "Meta");
+    assert.equal(deriveOpenRouterPublisher("mistralai/mistral-large-4"), "Mistral");
+    assert.equal(deriveOpenRouterPublisher("minimax/minimax-m4"), "MiniMax");
+    assert.equal(deriveOpenRouterPublisher("custom-org/custom-coder"), "Custom Org");
+    assert.equal(deriveOpenRouterPublisher("no-slash"), null);
+  });
+
+  it("renders unified model-chip tooltips on hover/focus and cleans up via hideIfInside on re-render/destroy", () => {
+    const { ctrl, root, tooltip } = makeCardHarness();
+    const snap = configuredOpenRouterSnapshot({
+      enabled_models: [
+        ...DEFAULT_ENABLED_OPENROUTER_MODELS,
+        "google/gemma-4-31b-it:free",
+        "custom-org/custom-coder",
+      ],
+    });
+    ctrl.update(makeState({ snapshot: snap }), false);
+
+    const tipEl = env.document.getElementById("model-tooltip")!;
+
+    // 1. Curated model chip with live catalog metadata (ZDR + Vision + Thinking + list price)
+    const opusChip = root.querySelector('.m-chip[data-model-id="anthropic/claude-opus-5.5"]')!;
+    opusChip.dispatchEvent(new FakeEvent("mouseenter"));
+    assert.equal(tipEl.classList.contains("visible"), true);
+    assert.equal(opusChip.getAttribute("aria-describedby"), "model-tooltip");
+    assert.deepEqual(
+      tipEl.children.map((c) => c.className),
+      ["tip-title", "tip-sub", "tip-desc", "tip-meta num", "tip-price"],
+    );
+    assert.equal(tipEl.querySelector(".tip-title span")?.textContent, "Claude Opus 5.5");
+    assert.equal(tipEl.querySelector(".tip-id")?.textContent, "anthropic/claude-opus-5.5");
+    assert.equal(tipEl.querySelector(".tip-sub")?.textContent, "by Anthropic");
+    assert.ok(tipEl.querySelector(".tip-desc")?.textContent.includes("Flagship Anthropic"));
+    assert.equal(
+      tipEl.querySelector(".tip-meta")?.textContent,
+      "1M context \u00b7 Vision \u00b7 Thinking \u00b7 ZDR \u00b7 OpenRouter",
+    );
+    assert.ok(tipEl.querySelector(".tip-price")?.textContent.includes("$4.00"));
+    assert.ok(tipEl.querySelector(".tip-price")?.textContent.includes("$20.00"));
+
+    opusChip.dispatchEvent(new FakeEvent("mouseleave"));
+    env.flushTimers();
+    assert.equal(tipEl.classList.contains("visible"), false);
+
+    // 2. Pinned :free catalog chip on keyboard focus
+    const freeChip = root.querySelector('.m-chip[data-model-id="google/gemma-4-31b-it:free"]')!;
+    freeChip.dispatchEvent(new FakeEvent("focus"));
+    assert.equal(tipEl.classList.contains("visible"), true);
+    assert.equal(tipEl.querySelector(".tip-sub")?.textContent, "by Google");
+    assert.equal(tipEl.querySelector(".tip-desc")?.textContent, "Served via OpenRouter.");
+    assert.equal(
+      tipEl.querySelector(".tip-meta")?.textContent,
+      "262K context \u00b7 Vision \u00b7 Thinking \u00b7 Free \u00b7 OpenRouter",
+    );
+    assert.ok(tipEl.querySelector(".tip-price")?.textContent.includes("$0.00"));
+
+    freeChip.dispatchEvent(new FakeEvent("blur"));
+    assert.equal(tipEl.classList.contains("visible"), false);
+
+    // 3. Uncached custom slug chip falls back cleanly and cleans up on re-render via hideIfInside
+    const customChip = root.querySelector('.m-chip[data-model-id="custom-org/custom-coder"]')!;
+    customChip.dispatchEvent(new FakeEvent("mouseenter"));
+    assert.equal(tipEl.classList.contains("visible"), true);
+    assert.equal(tipEl.querySelector(".tip-sub")?.textContent, "by Custom Org");
+    assert.equal(tipEl.querySelector(".tip-desc")?.textContent, "Served via OpenRouter.");
+    assert.equal(tipEl.querySelector(".tip-meta")?.textContent, "OpenRouter");
+    assert.equal(tipEl.querySelector(".tip-price"), null);
+
+    // Re-rendering chips hides open tooltip via hideIfInside(chipStrip)
+    ctrl.update(
+      makeState({
+        snapshot: configuredOpenRouterSnapshot({
+          enabled_models: [...DEFAULT_ENABLED_OPENROUTER_MODELS],
+        }),
+      }),
+      false,
+    );
+    assert.equal(tipEl.classList.contains("visible"), false);
+
+    // Destroying the card hides open tooltip via hideIfInside(card)
+    const opusChipAfter = root.querySelector('.m-chip[data-model-id="anthropic/claude-opus-5.5"]')!;
+    opusChipAfter.dispatchEvent(new FakeEvent("focus"));
+    assert.equal(tipEl.classList.contains("visible"), true);
+    ctrl.destroy();
+    assert.equal(tipEl.classList.contains("visible"), false);
+    tooltip.destroy();
   });
 });

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { FakeEvent, installFakeDom } from "./fake_dom.ts";
+import { createTooltipController } from "../src/dom.ts";
 import {
   createOpenCodeGoCard,
   formatUsageLine,
@@ -43,6 +44,8 @@ test("card saves key, tests usage, toggles models and clears key", async (t) => 
   const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
   let current = status(false, ["glm-5.4"]);
   const opened: string[] = [];
+  const tooltip = createTooltipController(env.document.body as unknown as HTMLElement);
+  t.after(tooltip.destroy);
   const card = createOpenCodeGoCard({
     callTool: async (name, args, parser) => {
       calls.push({ name, args });
@@ -62,6 +65,7 @@ test("card saves key, tests usage, toggles models and clears key", async (t) => 
       return data === null ? { ok: false, error: "bad" } : { ok: true, data };
     },
     onOpenExternalUrl: (url) => opened.push(url),
+    tooltip,
   });
   env.document.body.append(card.root);
   await card.refresh();
@@ -141,6 +145,8 @@ test("card shows usage limit tiles like Codex and refreshes them quietly", async
   const calls: string[] = [];
   let current = status(true, ["glm-5.4"]);
   let usedRolling = 21;
+  const tooltip = createTooltipController(env.document.body as unknown as HTMLElement);
+  t.after(tooltip.destroy);
   const card = createOpenCodeGoCard({
     callTool: async (name, _args, parser) => {
       calls.push(name);
@@ -161,6 +167,7 @@ test("card shows usage limit tiles like Codex and refreshes them quietly", async
       return data === null ? { ok: false, error: "bad" } : { ok: true, data };
     },
     onOpenExternalUrl: () => {},
+    tooltip,
   });
   env.document.body.append(card.root);
   await card.refresh();
@@ -201,6 +208,8 @@ test("refreshUsage retries initial status fetch after offline startup", async (t
   t.after(env.teardown);
   let online = false;
   const calls: string[] = [];
+  const tooltip = createTooltipController(env.document.body as unknown as HTMLElement);
+  t.after(tooltip.destroy);
   const card = createOpenCodeGoCard({
     callTool: async (name, _args, parser) => {
       calls.push(name);
@@ -218,6 +227,7 @@ test("refreshUsage retries initial status fetch after offline startup", async (t
       return data === null ? { ok: false, error: "bad" } : { ok: true, data };
     },
     onOpenExternalUrl: () => {},
+    tooltip,
   });
   env.document.body.append(card.root);
   await card.refresh();
@@ -242,6 +252,8 @@ test("card collapses large 21+ model catalogs and preserves selected models", as
     supported_models: models,
     ls_catalog_refreshed: false,
   };
+  const tooltip = createTooltipController(env.document.body as unknown as HTMLElement);
+  t.after(tooltip.destroy);
   const card = createOpenCodeGoCard({
     callTool: async (name, args, parser) => {
       if (name === "save_opencode_go" && Array.isArray(args.enabled_models)) {
@@ -252,6 +264,7 @@ test("card collapses large 21+ model catalogs and preserves selected models", as
       return data === null ? { ok: false, error: "bad" } : { ok: true, data };
     },
     onOpenExternalUrl: () => {},
+    tooltip,
   });
   env.document.body.append(card.root);
   await card.refresh();
@@ -291,6 +304,8 @@ test("card respects canCall guard on refresh, refreshUsage, and keyInput.disable
   t.after(env.teardown);
   let allowed = false;
   const calls: string[] = [];
+  const tooltip = createTooltipController(env.document.body as unknown as HTMLElement);
+  t.after(tooltip.destroy);
   const card = createOpenCodeGoCard({
     callTool: async (name, _args, parser) => {
       calls.push(name);
@@ -302,6 +317,7 @@ test("card respects canCall guard on refresh, refreshUsage, and keyInput.disable
       return data === null ? { ok: false, error: "bad" } : { ok: true, data };
     },
     onOpenExternalUrl: () => {},
+    tooltip,
     canCall: () => allowed,
   });
   env.document.body.append(card.root);
@@ -319,4 +335,125 @@ test("card respects canCall guard on refresh, refreshUsage, and keyInput.disable
   assert.equal(input.disabled, false);
   await card.refresh();
   assert.deepEqual(calls, ["get_opencode_go"]);
+});
+
+test("model chips render unified tooltips on hover/focus and clean up via hideIfInside on re-render", async (t) => {
+  const env = installFakeDom();
+  t.after(env.teardown);
+  const tooltip = createTooltipController(env.document.body as unknown as HTMLElement);
+  t.after(tooltip.destroy);
+
+  let current: OpenCodeGoStatus = {
+    api_key_configured: true,
+    api_key_hint: "sk...1234",
+    enabled_models: ["kimi-k3.1-pro", "muse-spark-1.3-contributor"],
+    supported_models: [
+      {
+        id: "kimi-k3.1-pro",
+        display_name: "Kimi K3.1 Pro",
+        publisher: "Moonshot AI",
+        description: "Flagship agentic coding and long-horizon reasoning model.",
+        supports_vision: true,
+        thinking: true,
+        context_window: 1_048_576,
+      },
+      {
+        id: "muse-spark-1.3-contributor",
+        display_name: "Muse Spark 1.3",
+        publisher: "Meta",
+        training: true,
+        context_window: 1_048_576,
+      },
+      {
+        id: "unknown-model",
+        display_name: "Unknown Model",
+      },
+    ],
+    ls_catalog_refreshed: false,
+  };
+
+  const parsed = parseOpenCodeGoStatus(current);
+  assert.deepEqual(parsed, current);
+
+  const card = createOpenCodeGoCard({
+    callTool: async (name, _args, parser) => {
+      if (name === "save_opencode_go") {
+        current = { ...current, api_key_configured: false };
+      }
+      const raw =
+        name === "test_opencode_go" ? { ok: true, message: "Connected", usage: null } : current;
+      const data = parser(raw);
+      return data === null ? { ok: false, error: "bad" } : { ok: true, data };
+    },
+    onOpenExternalUrl: () => {},
+    tooltip,
+  });
+  env.document.body.append(card.root);
+  await card.refresh();
+
+  const root = card.root as unknown as ReturnType<typeof env.document.createElement>;
+  const chips = root.querySelectorAll(".m-chip");
+  assert.equal(chips.length, 3);
+  for (const chip of chips) {
+    assert.equal(chip.title, "", "plain browser title tooltip must be removed");
+  }
+
+  const tipEl = env.document.getElementById("model-tooltip")!;
+
+  // 1. Full metadata chip on mouseenter
+  chips[0]!.dispatchEvent(new FakeEvent("mouseenter"));
+  assert.equal(tipEl.classList.contains("visible"), true);
+  assert.equal(chips[0]!.getAttribute("aria-describedby"), "model-tooltip");
+  assert.deepEqual(
+    tipEl.children.map((c) => c.className),
+    ["tip-title", "tip-sub", "tip-desc", "tip-meta num", "tip-price"],
+  );
+  assert.equal(tipEl.querySelector(".tip-title span")?.textContent, "Kimi K3.1 Pro");
+  assert.equal(tipEl.querySelector(".tip-id")?.textContent, "kimi-k3.1-pro");
+  assert.equal(tipEl.querySelector(".tip-sub")?.textContent, "by Moonshot AI");
+  assert.equal(
+    tipEl.querySelector(".tip-desc")?.textContent,
+    "Flagship agentic coding and long-horizon reasoning model.",
+  );
+  assert.equal(
+    tipEl.querySelector(".tip-meta")?.textContent,
+    "1.05M context \u00b7 Vision \u00b7 Thinking \u00b7 OpenCode Go",
+  );
+  assert.ok(tipEl.querySelector(".tip-price")?.textContent.includes("$2.00"));
+  assert.ok(tipEl.querySelector(".tip-price")?.textContent.includes("$10.00"));
+
+  // mouseleave schedules hide
+  chips[0]!.dispatchEvent(new FakeEvent("mouseleave"));
+  env.flushTimers();
+  assert.equal(tipEl.classList.contains("visible"), false);
+
+  // 2. Training opt-in chip on focus + fallback description
+  chips[1]!.dispatchEvent(new FakeEvent("focus"));
+  assert.equal(tipEl.classList.contains("visible"), true);
+  assert.equal(tipEl.querySelector(".tip-sub")?.textContent, "by Meta");
+  assert.equal(tipEl.querySelector(".tip-desc")?.textContent, "Served via OpenCode Go.");
+  assert.equal(
+    tipEl.querySelector(".tip-meta")?.textContent,
+    "1.05M context \u00b7 OpenCode Go \u00b7 Training opt-in",
+  );
+  assert.ok(tipEl.querySelector(".tip-price")?.textContent.includes("$0.10"));
+  chips[1]!.dispatchEvent(new FakeEvent("blur"));
+  assert.equal(tipEl.classList.contains("visible"), false);
+
+  // 3. Minimal model omits .tip-sub and .tip-price when unavailable
+  chips[2]!.dispatchEvent(new FakeEvent("mouseenter"));
+  assert.equal(tipEl.classList.contains("visible"), true);
+  assert.equal(tipEl.querySelector(".tip-sub"), null);
+  assert.equal(tipEl.querySelector(".tip-desc")?.textContent, "Served via OpenCode Go.");
+  assert.equal(tipEl.querySelector(".tip-meta")?.textContent, "1M context \u00b7 OpenCode Go");
+  assert.equal(tipEl.querySelector(".tip-price"), null);
+
+  // 4. Re-rendering with fewer models hides open tooltip via hideIfInside(chipStrip)
+  current = {
+    ...current,
+    supported_models: current.supported_models.slice(0, 1),
+    enabled_models: ["kimi-k3.1-pro"],
+  };
+  await card.refresh();
+  assert.equal(tipEl.classList.contains("visible"), false);
 });
