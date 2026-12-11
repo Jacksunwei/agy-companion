@@ -4,6 +4,12 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-11
+
+### Added
+- **OpenAI GPT-6.3 Astra** — Added `GPT-6.3 Astra` (`gpt-6.3-astra`) to the default-enabled **OpenAI Codex** and **OpenRouter** catalogs (`1.05M` context, `Low`–`XHigh` reasoning effort, and list pricing in Monitor & Usage), replacing `GPT-6.2 Astra` as the flagship Astra tier while preserving historical usage labels and pricing for existing sessions.
+- **Updated Codex client handshake** — Bumped the Codex client version header to `0.177.1` so `gpt-6.3-astra` works out of the box with ChatGPT Plus, Pro, Team, and Enterprise subscriptions.
+
 ## [0.4.0] - 2026-12-11
 
 ### Added
@@ -187,7 +193,8 @@ Initial public release.
 - **Monitor, Usage & Settings panel** — Native side panel showing live context window fill, prompt cache hit rate, session spend, and 7-day usage breakdowns, including automatic tracking for built-in Antigravity models with zero setup.
 - **One-command install & uninstall** — Install via `npx -y agy-companion@latest install` or `uvx --refresh agy-companion install` on macOS, Linux, and Windows, with automatic upgrades and clean uninstall (`uninstall [--purge]`).
 
-[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.1...HEAD
+[0.4.1]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/Jacksunwei/agy-companion/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/Jacksunwei/agy-companion/compare/v0.3.0...v0.3.1
 [0.3.0]: https://github.com/Jacksunwei/agy-companion/compare/v0.2.3...v0.3.0

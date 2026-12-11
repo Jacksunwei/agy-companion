@@ -96,7 +96,7 @@ Antigravity 原生使用 Gemini API 协议。Antigravity Companion 在本机启�
 | 提供商 | 连接方式 | 解锁的模型 | 状态 |
 | --- | --- | --- | --- |
 | **Antigravity 内置模型** | 自动接入（零配置） | 所有现有内置模型 + 实时 **Monitor** 与 **Usage** 统计 | **已就绪** |
-| **ChatGPT (OpenAI Codex)** | 一键登录 ChatGPT | `GPT-6.2 Astra`、`GPT-6.2 Sol`、`GPT-6.1 Terra`、`GPT-6 Luna`（支持 `Low`–`XHigh` 推理强度） | **已就绪** |
+| **ChatGPT (OpenAI Codex)** | 一键登录 ChatGPT | `GPT-6.3 Astra`、`GPT-6.2 Sol`、`GPT-6.1 Terra`、`GPT-6 Luna`（支持 `Low`–`XHigh` 推理强度） | **已就绪** |
 | **Ollama Cloud** | 粘贴 Ollama API 密钥 | 12 款精选模型，附带上下文窗口与官方单价；多数支持思考强度调节 | **已就绪** |
 | **OpenRouter** | 粘贴 OpenRouter API 密钥 | 8 款精选前沿模型 + 实时编程模型搜索（`Vision`、`ZDR`、`:free`），附带实时单价与可选**零数据留存（ZDR）**强制路由 | **已就绪** |
 | **OpenCode Go** | 粘贴 OpenCode Go API 密钥 | 订阅包含的全部对话模型（实时目录：DeepSeek、GLM、Kimi、Qwen、Grok 等）、思考强度调节及 5 小时 / 每周 / 每月额度统计 | **已就绪** |

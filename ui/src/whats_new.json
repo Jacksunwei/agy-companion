@@ -92,13 +92,13 @@
     "highlights": [
       {
         "kind": "new",
-        "title": "OpenCode Go provider & live catalog",
-        "detail": "Connect your OpenCode Go key for live catalog models, thinking-effort submenus, and popular-first sorting."
+        "title": "OpenAI GPT-6.3 Astra",
+        "detail": "Default-enabled in Codex and OpenRouter with Low\u2013XHigh reasoning, 1.05M context, and list-price tracking."
       },
       {
         "kind": "new",
-        "title": "OpenCode Go usage limits & pricing",
-        "detail": "Live 5-hour, weekly, and monthly quota tiles in Settings plus estimated USD costs in Monitor and Usage."
+        "title": "OpenCode Go provider & usage limits",
+        "detail": "Live catalog with thinking submenus, 5-hour/weekly/monthly quota tiles, and Monitor & Usage cost estimates."
       },
       {
         "kind": "improved",

@@ -96,7 +96,7 @@ Antigravity speaks the Gemini API. Antigravity Companion runs a local proxy that
 | Provider | How You Connect | Models You Unlock | Status |
 | --- | --- | --- | --- |
 | **Built-in Antigravity Models** | Automatic (zero setup) | All your existing Antigravity models + live **Monitor** & **Usage** tracking | **Ready** |
-| **ChatGPT (OpenAI Codex)** | One-click ChatGPT sign-in | `GPT-6.2 Astra`, `GPT-6.2 Sol`, `GPT-6.1 Terra`, `GPT-6 Luna` (`Low`–`XHigh` reasoning) | **Ready** |
+| **ChatGPT (OpenAI Codex)** | One-click ChatGPT sign-in | `GPT-6.3 Astra`, `GPT-6.2 Sol`, `GPT-6.1 Terra`, `GPT-6 Luna` (`Low`–`XHigh` reasoning) | **Ready** |
 | **Ollama Cloud** | Paste your Ollama API key | 12 curated models with context windows and list prices; most expose thinking-effort levels | **Ready** |
 | **OpenRouter** | Paste your OpenRouter API key | 8 curated frontier models + live coding-ready search (`Vision`, `ZDR`, `:free`) with live pricing and optional **Zero Data Retention (ZDR)** enforcement | **Ready** |
 | **OpenCode Go** | Paste your OpenCode Go API key | Every chat model your subscription serves (live catalog: DeepSeek, GLM, Kimi, Qwen, Grok, and more), thinking-effort levels where offered, plus 5-hour / weekly / monthly usage limits | **Ready** |
