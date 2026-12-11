@@ -1,12 +1,26 @@
 import { buildQuotaRow, hideQuotaPopoverIfInside } from "./codex_limits.ts";
-import { el, createIcon } from "./dom.ts";
-import { setLiveOpenCodeGoModelPrices } from "./pricing.ts";
+import {
+  el,
+  createIcon,
+  type TooltipContent,
+  type TooltipController,
+} from "./dom.ts";
+import {
+  getModelContextWindow,
+  getModelListPrice,
+  setLiveOpenCodeGoModelPrices,
+} from "./pricing.ts";
 import { FEEDBACK_AUTO_DISMISS_MS, createAutoDismissTimer } from "./state.ts";
 import type { SidecarApiOutcome } from "./transport.ts";
+import { OPENCODE_GO_MODEL_PREFIX } from "./types.ts";
 
 export type OpenCodeGoModelPreset = {
   id: string;
   display_name: string;
+  publisher?: string;
+  description?: string;
+  supports_vision?: boolean;
+  thinking?: boolean;
   training?: boolean;
   context_window?: number;
   input_per_m?: number;
@@ -64,6 +78,14 @@ export function parseOpenCodeGoStatus(raw: unknown): OpenCodeGoStatus | null {
   for (const m of v.supported_models) {
     if (isObj(m) && typeof m.id === "string" && typeof m.display_name === "string") {
       const item: OpenCodeGoModelPreset = { id: m.id, display_name: m.display_name };
+      if (typeof m.publisher === "string" && m.publisher.trim().length > 0) {
+        item.publisher = m.publisher.trim();
+      }
+      if (typeof m.description === "string" && m.description.trim().length > 0) {
+        item.description = m.description.trim();
+      }
+      if (m.supports_vision === true) item.supports_vision = true;
+      if (m.thinking === true) item.thinking = true;
       if (m.training === true) item.training = true;
       if (typeof m.context_window === "number" && Number.isFinite(m.context_window)) {
         item.context_window = m.context_window;
@@ -166,9 +188,42 @@ const DEFAULT_OPENCODE_GO_MODELS = ["deepseek-v4.1-flash", "kimi-k3.1-pro"];
 const COMPACT_MODEL_THRESHOLD = 10;
 const COMPACT_PRIMARY_COUNT = 8;
 
+function formatContextLabel(ctx: number | null | undefined): string | null {
+  if (!ctx || !Number.isFinite(ctx) || ctx <= 0) return null;
+  if (ctx >= 1_000_000) {
+    const m = (ctx / 1_000_000).toFixed(2).replace(/\.?0+$/, "");
+    return `${m}M context`;
+  }
+  if (ctx >= 1_000) {
+    return `${Math.round(ctx / 1_000)}K context`;
+  }
+  return `${Math.round(ctx)} context`;
+}
+
+function buildOpenCodeGoTooltip(model: OpenCodeGoModelPreset): TooltipContent {
+  const namespacedId = `${OPENCODE_GO_MODEL_PREFIX}${model.id}`;
+  const ctx = model.context_window ?? getModelContextWindow(namespacedId);
+  const parts: string[] = [];
+  const ctxLabel = formatContextLabel(ctx);
+  if (ctxLabel) parts.push(ctxLabel);
+  if (model.supports_vision) parts.push("Vision");
+  if (model.thinking) parts.push("Thinking");
+  parts.push("OpenCode Go");
+  if (model.training) parts.push("Training opt-in");
+  return {
+    title: model.display_name,
+    badge: model.id,
+    publisher: model.publisher ?? null,
+    desc: model.description ?? "Served via OpenCode Go.",
+    meta: parts.join(" \u00b7 "),
+    price: getModelListPrice(namespacedId),
+  };
+}
+
 export function createOpenCodeGoCard(deps: {
   callTool: CallTool;
   onOpenExternalUrl: (url: string, displayUrl: string) => void;
+  tooltip: TooltipController;
   canCall?: () => boolean;
   onCatalogMutated?: (lsCacheWarmed: boolean) => void;
 }): {
@@ -189,7 +244,10 @@ export function createOpenCodeGoCard(deps: {
   let usageLoading = false;
   let usageLoadedAt = 0;
   const feedbackTimer = createAutoDismissTimer();
-  const chipMap = new Map<string, { btn: HTMLButtonElement; labelEl: HTMLSpanElement }>();
+  const chipMap = new Map<
+    string,
+    { btn: HTMLButtonElement; labelEl: HTMLSpanElement; model: OpenCodeGoModelPreset }
+  >();
 
   const card = el("section", "card prov-card");
   card.setAttribute("data-provider", "opencode-go");
@@ -431,14 +489,25 @@ export function createOpenCodeGoCard(deps: {
         chk.append(createIcon("check"));
         const labelEl = el("span", null, model.display_name);
         chip.append(chk, labelEl);
-        chip.addEventListener("click", () => void toggleModel(model.id));
-        entry = { btn: chip, labelEl };
+        entry = { btn: chip, labelEl, model };
+        const currentEntry = entry;
+        chip.addEventListener("mouseenter", () =>
+          deps.tooltip.showInfo(chip, buildOpenCodeGoTooltip(currentEntry.model)),
+        );
+        chip.addEventListener("mouseleave", () => deps.tooltip.scheduleHide());
+        chip.addEventListener("focus", () =>
+          deps.tooltip.showInfo(chip, buildOpenCodeGoTooltip(currentEntry.model)),
+        );
+        chip.addEventListener("blur", () => deps.tooltip.hideNow());
+        chip.addEventListener("click", () => {
+          deps.tooltip.hideNow();
+          void toggleModel(currentEntry.model.id);
+        });
         chipMap.set(model.id, entry);
+      } else {
+        entry.model = model;
       }
       entry.btn.setAttribute("aria-checked", String(enabled.has(model.id)));
-      entry.btn.title = model.training
-        ? `${model.id} — requires enabling training endpoints in OpenCode Console`
-        : model.id;
       entry.btn.disabled = !interactive;
       if (entry.labelEl.textContent !== model.display_name) {
         entry.labelEl.textContent = model.display_name;
@@ -449,6 +518,7 @@ export function createOpenCodeGoCard(deps: {
       chipStrip.children.length === visibleChips.length &&
       visibleChips.every((chip, idx) => chipStrip.children[idx] === chip);
     if (!sameOrder) {
+      deps.tooltip.hideIfInside(chipStrip);
       const prevFocused =
         typeof document !== "undefined" ? (document.activeElement as HTMLElement | null) : null;
       chipStrip.replaceChildren(...visibleChips);
@@ -457,6 +527,9 @@ export function createOpenCodeGoCard(deps: {
       }
     }
     modSec.hidden = !configured;
+    if (!configured) {
+      deps.tooltip.hideIfInside(chipStrip);
+    }
     emptyNotice.hidden = !configured || enabled.size > 0;
     if (!configured) {
       usage = null;

@@ -607,6 +607,7 @@ async function main(): Promise<void> {
     onOpenExternalUrl: (url, displayUrl) => {
       void handleOpenExternalUrl(url, displayUrl);
     },
+    tooltip,
     canCall: () => state.connected && !state.standalone && state.sidecarStatus !== "session_expired",
     onCatalogMutated: (lsCacheWarmed) => {
       state.catalogRefreshReminder = {

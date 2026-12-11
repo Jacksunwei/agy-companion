@@ -208,6 +208,10 @@ pub fn default_enabled_opencode_go_models() -> Vec<String> {
 pub struct OpenCodeGoModelInfo {
     pub id: String,
     pub display_name: String,
+    /// Human-readable publisher derived from upstream `canonical_id` or curated fallback.
+    pub publisher: Option<String>,
+    /// Concise printable-ASCII description from upstream `/v1/models` or curated fallback.
+    pub description: Option<String>,
     pub context_window: u64,
     pub max_output_tokens: u64,
     pub supports_vision: bool,
@@ -253,6 +257,10 @@ fn intern_effort(raw: &str) -> Option<&'static str> {
 
 /// Longest upstream display name accepted from the live catalog.
 const MAX_OPENCODE_GO_DISPLAY_NAME_LEN: usize = 80;
+/// Longest upstream description accepted from the live catalog.
+const MAX_OPENCODE_GO_DESCRIPTION_LEN: usize = 240;
+/// Longest upstream `canonical_id` publisher prefix accepted from the live catalog.
+const MAX_OPENCODE_GO_PUBLISHER_PREFIX_LEN: usize = 64;
 /// Upstream model statuses that are not offered.
 const UNAVAILABLE_STATUSES: [&str; 3] = ["deprecated", "retired", "disabled"];
 
@@ -262,22 +270,27 @@ impl OpenCodeGoCatalog {
         Self {
             models: CURATED_OPENCODE_GO_MODELS
                 .iter()
-                .map(|m| OpenCodeGoModelInfo {
-                    id: m.id.to_string(),
-                    display_name: m.display_name.to_string(),
-                    context_window: m.context_window,
-                    max_output_tokens: m.max_output_tokens,
-                    supports_vision: m.supports_vision,
-                    reasoning_content_field: m.reasoning_content_field,
-                    responses_api: m.responses_api,
-                    efforts: seed_reasoning_efforts(m.id).to_vec(),
-                    default_effort: None,
-                    featured: false,
-                    training: m.id.contains("-contributor"),
-                    release_date: None,
-                    input_per_m: None,
-                    cached_per_m: None,
-                    output_per_m: None,
+                .map(|m| {
+                    let (publisher, description) = seed_model_metadata(m.id);
+                    OpenCodeGoModelInfo {
+                        id: m.id.to_string(),
+                        display_name: m.display_name.to_string(),
+                        publisher: publisher.map(str::to_string),
+                        description: description.map(str::to_string),
+                        context_window: m.context_window,
+                        max_output_tokens: m.max_output_tokens,
+                        supports_vision: m.supports_vision,
+                        reasoning_content_field: m.reasoning_content_field,
+                        responses_api: m.responses_api,
+                        efforts: seed_reasoning_efforts(m.id).to_vec(),
+                        default_effort: None,
+                        featured: false,
+                        training: m.id.contains("-contributor"),
+                        release_date: None,
+                        input_per_m: None,
+                        cached_per_m: None,
+                        output_per_m: None,
+                    }
                 })
                 .collect(),
             live: false,
@@ -436,6 +449,18 @@ fn model_info_from_entry(entry: &Value) -> Option<OpenCodeGoModelInfo> {
         })
         .unwrap_or_else(|| title_case_id(id));
 
+    let (seed_publisher, seed_description) = seed_model_metadata(id);
+    let publisher = entry
+        .get("canonical_id")
+        .and_then(Value::as_str)
+        .and_then(publisher_from_canonical_id)
+        .or_else(|| seed_publisher.map(str::to_string));
+    let description = entry
+        .get("description")
+        .and_then(Value::as_str)
+        .and_then(sanitize_description)
+        .or_else(|| seed_description.map(str::to_string));
+
     let featured = entry
         .pointer("/go/featured")
         .and_then(Value::as_bool)
@@ -463,6 +488,8 @@ fn model_info_from_entry(entry: &Value) -> Option<OpenCodeGoModelInfo> {
     Some(OpenCodeGoModelInfo {
         id: id.to_string(),
         display_name,
+        publisher,
+        description,
         context_window,
         max_output_tokens,
         supports_vision,
@@ -601,9 +628,61 @@ pub fn opencode_go_display_name(upstream_id: &str) -> String {
         .map_or_else(|| title_case_id(upstream_id), |m| m.display_name)
 }
 
+fn sanitize_description(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_OPENCODE_GO_DESCRIPTION_LEN
+        || !trimmed.chars().all(|c| c == ' ' || c.is_ascii_graphic())
+    {
+        return None;
+    }
+    Some(trimmed.to_string())
+}
+
+fn publisher_from_canonical_id(canonical_id: &str) -> Option<String> {
+    let (prefix, rest) = canonical_id.trim().split_once('/')?;
+    if prefix.is_empty()
+        || rest.is_empty()
+        || prefix.len() > MAX_OPENCODE_GO_PUBLISHER_PREFIX_LEN
+        || !prefix.bytes().all(|b| {
+            b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'.' | b'_' | b'-')
+        })
+        || !prefix.bytes().any(|b| b.is_ascii_alphanumeric())
+    {
+        return None;
+    }
+    let known = match prefix {
+        "meta" => Some("Meta"),
+        "deepseek" => Some("DeepSeek"),
+        "zhipu" | "zai" | "z-ai" => Some("Z.ai"),
+        "moonshot" | "moonshotai" => Some("Moonshot AI"),
+        "xai" | "x-ai" => Some("xAI"),
+        "openai" => Some("OpenAI"),
+        "minimax" => Some("MiniMax"),
+        "xiaomi" => Some("Xiaomi"),
+        "tencent" => Some("Tencent"),
+        "meituan" => Some("Meituan"),
+        "stepfun" => Some("StepFun"),
+        "anthropic" => Some("Anthropic"),
+        "google" => Some("Google"),
+        "mistral" | "mistralai" => Some("Mistral AI"),
+        "qwen" => Some("Qwen"),
+        "opencode" => Some("OpenCode"),
+        _ => None,
+    };
+    if let Some(name) = known {
+        return Some(name.to_string());
+    }
+    let titled = title_case_tokens(prefix, &['-', '_']);
+    (!titled.is_empty()).then_some(titled)
+}
+
 fn title_case_id(upstream_id: &str) -> String {
-    upstream_id
-        .split('-')
+    title_case_tokens(upstream_id, &['-'])
+}
+
+fn title_case_tokens(raw: &str, delimiters: &[char]) -> String {
+    raw.split(delimiters)
         .filter(|p| !p.is_empty())
         .map(|part| {
             let mut chars = part.chars();
@@ -614,6 +693,98 @@ fn title_case_id(upstream_id: &str) -> String {
         })
         .collect::<Vec<_>>()
         .join(" ")
+}
+
+/// Built-in `(publisher, description)` fallback metadata for curated models so tooltips remain
+/// complete before the live `/v1/models` catalog finishes refreshing.
+fn seed_model_metadata(upstream_id: &str) -> (Option<&'static str>, Option<&'static str>) {
+    match upstream_id.to_ascii_lowercase().as_str() {
+        "glm-5.4" => (
+            Some("Z.ai"),
+            Some("Flagship multimodal coding and structured reasoning model."),
+        ),
+        "kimi-k3.1-pro" => (
+            Some("Moonshot AI"),
+            Some("Flagship agentic coding and long-horizon reasoning model."),
+        ),
+        "deepseek-v4-pro" => (
+            Some("DeepSeek"),
+            Some("Deep reasoning and multi-file engineering model."),
+        ),
+        "minimax-m4" => (
+            Some("MiniMax"),
+            Some("Flagship multimodal reasoning and agentic coding model."),
+        ),
+        "deepseek-v4.1-flash" => (
+            Some("DeepSeek"),
+            Some("Fast multimodal reasoning and iterative coding model."),
+        ),
+        "kimi-k3" => (
+            Some("Moonshot AI"),
+            Some("Multimodal reasoning model for coding and long-context workflows."),
+        ),
+        "glm-5.3" => (
+            Some("Z.ai"),
+            Some("High-capability coding and structured reasoning flagship model."),
+        ),
+        "glm-5.3-flash" => (
+            Some("Z.ai"),
+            Some("Fast multimodal reasoning model for interactive editing."),
+        ),
+        "minimax-m3.1-flash" => (
+            Some("MiniMax"),
+            Some("Low-latency multimodal model for quick edits and tool runs."),
+        ),
+        "mimo-v2.6-pro" => (
+            Some("Xiaomi"),
+            Some("High-throughput multimodal reasoning and coding model."),
+        ),
+        "mimo-v2.6-flash" => (
+            Some("Xiaomi"),
+            Some("Fast multimodal model for responsive coding and tool use."),
+        ),
+        "hy4" => (
+            Some("Tencent"),
+            Some("Multimodal coding and general reasoning flagship."),
+        ),
+        "hy4-flash" => (
+            Some("Tencent"),
+            Some("Fast multimodal reasoning model for everyday coding tasks."),
+        ),
+        "hy4-preview" => (
+            Some("Tencent"),
+            Some("Preview reasoning and coding model from the Hunyuan 4 family."),
+        ),
+        "hy3" => (
+            Some("Tencent"),
+            Some("General-purpose coding and reasoning model."),
+        ),
+        "longcat-2.5" => (
+            Some("Meituan"),
+            Some("Long-context multimodal model for coding and analysis."),
+        ),
+        "step-5" => (
+            Some("StepFun"),
+            Some("Multimodal long-context model for coding and reasoning."),
+        ),
+        "beam-contributor" => (
+            None,
+            Some("Contributor-tier reasoning model requiring training-data opt-in."),
+        ),
+        "muse-spark-1.3-contributor" => (
+            Some("Meta"),
+            Some("Multimodal model with extended reasoning effort levels."),
+        ),
+        "subq-savant-1.4-free" => (
+            None,
+            Some("Ultra-long-context multimodal reasoning model (free tier)."),
+        ),
+        "iceman-contributor-free" => (
+            None,
+            Some("Free contributor-tier chat model requiring training-data opt-in."),
+        ),
+        _ => (None, None),
+    }
 }
 
 /// Reasoning effort requested by the client, ordered from weakest to strongest.

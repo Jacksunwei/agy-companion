@@ -660,7 +660,7 @@ export function createSettingsView(
   providerStack.append(ollamaCard);
 
   // Provider 4: OpenRouter
-  const openRouterCard = createOpenRouterSettingsCard(actions);
+  const openRouterCard = createOpenRouterSettingsCard(actions, tooltip);
   providerStack.append(openRouterCard.root);
 
   root.append(providerStack);
