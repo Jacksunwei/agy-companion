@@ -323,6 +323,8 @@ impl OpenCodeGoCatalog {
         models.sort_by(|a, b| {
             a.training
                 .cmp(&b.training)
+                .then_with(|| is_free_model(a).cmp(&is_free_model(b)))
+                .then_with(|| popularity_rank(&a.id).cmp(&popularity_rank(&b.id)))
                 .then_with(|| b.featured.cmp(&a.featured))
                 .then_with(|| b.release_date.as_deref().cmp(&a.release_date.as_deref()))
                 .then_with(|| {
@@ -340,6 +342,39 @@ impl OpenCodeGoCatalog {
             .iter()
             .find(|m| m.id.eq_ignore_ascii_case(upstream_id))
     }
+}
+
+/// Popularity/capability priority order for OpenCode Go coding models (most-used flagships first).
+const OPENCODE_GO_POPULARITY_ORDER: &[&str] = &[
+    "glm-5.4",
+    "kimi-k3.1-pro",
+    "deepseek-v4.1-flash",
+    "deepseek-v4-pro",
+    "minimax-m4",
+    "gpt-6-luna",
+    "grok-4.7",
+    "glm-5.3",
+    "kimi-k3",
+    "glm-5.3-flash",
+    "minimax-m3.1-flash",
+    "mimo-v2.6-pro",
+    "mimo-v2.6-flash",
+    "hy4",
+    "hy4-flash",
+    "step-5",
+    "longcat-2.5",
+    "gpt-5.6-luna",
+];
+
+fn popularity_rank(id: &str) -> usize {
+    OPENCODE_GO_POPULARITY_ORDER
+        .iter()
+        .position(|candidate| candidate.eq_ignore_ascii_case(id))
+        .unwrap_or(usize::MAX)
+}
+
+fn is_free_model(m: &OpenCodeGoModelInfo) -> bool {
+    m.id.ends_with("-free") || (m.input_per_m == Some(0.0) && m.output_per_m == Some(0.0))
 }
 
 fn model_info_from_entry(entry: &Value) -> Option<OpenCodeGoModelInfo> {
