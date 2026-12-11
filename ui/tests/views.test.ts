@@ -5591,7 +5591,7 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
             authenticated: true,
             plan_type: "pro",
             account_hint: "j***@example.com",
-            enabled_models: ["gpt-6.2-astra", "gpt-6.2-sol"],
+            enabled_models: ["gpt-6.3-astra", "gpt-6.2-sol"],
           },
         },
       },

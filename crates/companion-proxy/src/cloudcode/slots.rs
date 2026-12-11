@@ -122,7 +122,7 @@ const OPENROUTER_MED_HIGH_LEVELS: &[ThinkingVariant] = &[MEDIUM_VARIANT, HIGH_VA
 // Canonical collision-free preferred offsets inside M700..=M759 for curated OpenRouter models.
 // Offsets are relative to OPENROUTER_ENUM_START (700) so persisted bindings never shift:
 // - 0..=18  (M700..=M718): reserved legacy curated OpenRouter slots (kept untouched).
-// - 19..=40 (M719..=M740): current 8 curated OpenRouter models (22 effort-variant slots).
+// - 19..=44 (M719..=M744): current 8 curated OpenRouter models (plus reserved legacy gpt-6.2-astra at M726..=M729).
 const OPENROUTER_CURATED_SLOT_TABLE: &[(&str, u32)] = &[
     // Legacy anthropic/claude-opus-4.6 (M700..=M703, reserved)
     ("anthropic/claude-opus-4.6-low", 0),
@@ -158,7 +158,7 @@ const OPENROUTER_CURATED_SLOT_TABLE: &[(&str, u32)] = &[
     ("anthropic/claude-sonnet-5.5-low", 23),
     ("anthropic/claude-sonnet-5.5-medium", 24),
     ("anthropic/claude-sonnet-5.5-high", 25),
-    // openai/gpt-6.2-astra (M726..=M729)
+    // Legacy openai/gpt-6.2-astra (M726..=M729, reserved)
     ("openai/gpt-6.2-astra-low", 26),
     ("openai/gpt-6.2-astra-medium", 27),
     ("openai/gpt-6.2-astra-high", 28),
@@ -179,6 +179,11 @@ const OPENROUTER_CURATED_SLOT_TABLE: &[(&str, u32)] = &[
     // qwen/qwen4-max (M739..=M740)
     ("qwen/qwen4-max-medium", 39),
     ("qwen/qwen4-max-high", 40),
+    // openai/gpt-6.3-astra (M741..=M744)
+    ("openai/gpt-6.3-astra-low", 41),
+    ("openai/gpt-6.3-astra-medium", 42),
+    ("openai/gpt-6.3-astra-high", 43),
+    ("openai/gpt-6.3-astra-xhigh", 44),
 ];
 
 // Canonical collision-free preferred offsets for all 62 curated slots:
@@ -212,10 +217,10 @@ const CURATED_SLOT_TABLE: &[(&str, u32)] = &[
     ("gemini-3.8-flash-medium", 15),
     ("gemini-3.8-flash-high", 16),
     // OpenAI Codex curated range (17..=30 -> M351..=M364)
-    ("gpt-6.2-astra-low", 17),
-    ("gpt-6.2-astra-medium", 18),
-    ("gpt-6.2-astra-high", 19),
-    ("gpt-6.2-astra-xhigh", 20),
+    ("gpt-6.3-astra-low", 17),
+    ("gpt-6.3-astra-medium", 18),
+    ("gpt-6.3-astra-high", 19),
+    ("gpt-6.3-astra-xhigh", 20),
     ("gpt-6.2-sol-low", 21),
     ("gpt-6.2-sol-medium", 22),
     ("gpt-6.2-sol-high", 23),
@@ -264,9 +269,8 @@ const CURATED_SLOT_TABLE: &[(&str, u32)] = &[
 
 pub(super) fn variants_for_model(model_id: &str) -> &'static [ThinkingVariant] {
     match model_id {
-        "gemini-4-hydrogen" | "gemini-4-neon" | "gpt-6.2-astra" | "gpt-6.2-sol" => {
-            XHIGH_GEMINI_LEVELS
-        }
+        "gemini-4-hydrogen" | "gemini-4-neon" | "gpt-6.3-astra" | "gpt-6.2-astra"
+        | "gpt-6.2-sol" => XHIGH_GEMINI_LEVELS,
         _ => STANDARD_GEMINI_LEVELS,
     }
 }

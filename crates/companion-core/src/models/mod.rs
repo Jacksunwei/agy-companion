@@ -302,7 +302,7 @@ pub const DEFAULT_CODEX_MODEL: &str = "gpt-6.2-sol";
 pub const MAX_CODEX_MODEL_LEN: usize = 128;
 
 /// Default enabled OpenAI Codex models injected into Antigravity's model picker (8/32 placeholder slots).
-pub const DEFAULT_ENABLED_CODEX_MODELS: &[&str] = &["gpt-6.2-astra", "gpt-6.2-sol"];
+pub const DEFAULT_ENABLED_CODEX_MODELS: &[&str] = &["gpt-6.3-astra", "gpt-6.2-sol"];
 
 pub fn default_enabled_codex_models() -> Vec<String> {
     DEFAULT_ENABLED_CODEX_MODELS
@@ -326,9 +326,9 @@ pub struct CuratedCodexModel {
 /// Canonical capability-ordered curated GPT-6.x Codex catalog (matches native Antigravity picker & UI pills).
 pub const CURATED_CODEX_MODELS: &[CuratedCodexModel] = &[
     CuratedCodexModel {
-        id: "gpt-6.2-astra",
-        display_name: "GPT-6.2 Astra",
-        short_label: "6.2 Astra",
+        id: "gpt-6.3-astra",
+        display_name: "GPT-6.3 Astra",
+        short_label: "6.3 Astra",
         context_window: 1_050_000,
         max_output_tokens: 128_000,
         compaction_window: compute_compaction_window(1_050_000, 128_000),

@@ -46,7 +46,7 @@ _SUPPORTED_MODELS: list[dict[str, str]] = [
     {"id": "gemini-3.8-flash", "display_name": "Gemini 3.8 Flash", "short_label": "3.8 Flash"},
 ]
 _SUPPORTED_CODEX_MODELS: list[dict[str, str]] = [
-    {"id": "gpt-6.2-astra", "display_name": "GPT-6.2 Astra", "short_label": "6.2 Astra"},
+    {"id": "gpt-6.3-astra", "display_name": "GPT-6.3 Astra", "short_label": "6.3 Astra"},
     {"id": "gpt-6.2-sol", "display_name": "GPT-6.2 Sol", "short_label": "6.2 Sol"},
     {"id": "gpt-6.1-terra", "display_name": "GPT-6.1 Terra", "short_label": "6.1 Terra"},
     {"id": "gpt-6-luna", "display_name": "GPT-6 Luna", "short_label": "6 Luna"},
@@ -150,7 +150,7 @@ def _make_snapshot(
                 "codex": {
                     "base_url": "https://chatgpt.com/backend-api/codex",
                     "default_model": "gpt-6.2-sol",
-                    "enabled_models": ["gpt-6.2-astra", "gpt-6.2-sol"],
+                    "enabled_models": ["gpt-6.3-astra", "gpt-6.2-sol"],
                     "timeout_secs": 900,
                     "authenticated": codex_authenticated,
                     "account_hint": codex_account_hint,
@@ -2006,8 +2006,8 @@ class TestUiSmoke(E2ETestCase):
                     "zdr_strict": False,
                 },
                 {
-                    "id": "openai/gpt-6.2-astra",
-                    "name": "OpenAI: GPT-6.2 Astra",
+                    "id": "openai/gpt-6.3-astra",
+                    "name": "OpenAI: GPT-6.3 Astra",
                     "context_length": 1_050_000,
                     "max_output_tokens": 128_000,
                     "pricing": {"prompt": 0.000002, "completion": 0.00001},
@@ -2118,7 +2118,7 @@ class TestUiSmoke(E2ETestCase):
             "enabled_models": [
                 "anthropic/claude-opus-5.5",
                 "anthropic/claude-sonnet-5.5",
-                "openai/gpt-6.2-astra",
+                "openai/gpt-6.3-astra",
                 "google/gemini-4-neon",
                 "moonshotai/kimi-k3.1-pro",
                 "deepseek/deepseek-v4.1-flash",

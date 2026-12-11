@@ -193,6 +193,12 @@ export const MODEL_LIST_PRICES: Readonly<Record<string, ModelListPrice>> = {
   },
 
   // OpenAI & Vertex OpenAI
+  "gpt-6.3-astra": {
+    inputPerM: 8.0,
+    cachedPerM: 0.4,
+    outputPerM: 40.0,
+    contextWindow: 1_050_000,
+  },
   "gpt-6.2-astra": {
     inputPerM: 8.0,
     cachedPerM: 0.4,
@@ -587,6 +593,7 @@ const STATIC_PLACEHOLDER_MAP: Readonly<
 const EXTRA_MODEL_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   "claude-opus-5-5": "Claude Opus 5.5",
   "claude-sonnet-5-5": "Claude Sonnet 5.5",
+  "gpt-6.2-astra": "GPT-6.2 Astra",
   "gemini-2.5-flash": "Gemini 2.5 Flash",
   "gemini-pro-orchestrator": "Orchestrator (Carbon)",
   "gemini-pro-orchestrator-neon": "Orchestrator (Neon)",

@@ -2467,7 +2467,7 @@ async fn save_settings_codex_patch_persists_and_rejects_invalid_atomically() {
         .await
         .expect("initial snapshot");
     assert_eq!(initial.supported_codex_models.len(), 4);
-    assert_eq!(initial.supported_codex_models[0].id, "gpt-6.2-astra");
+    assert_eq!(initial.supported_codex_models[0].id, "gpt-6.3-astra");
     assert!(!initial.codex_login_pending);
 
     // 1. Atomic rejection: valid Gemini API key + invalid Codex base_url writes neither disk file.

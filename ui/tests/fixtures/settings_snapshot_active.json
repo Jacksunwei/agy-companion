@@ -25,7 +25,7 @@
         "base_url": "https://chatgpt.com/backend-api/codex",
         "default_model": "gpt-6.2-sol",
         "enabled_models": [
-          "gpt-6.2-astra",
+          "gpt-6.3-astra",
           "gpt-6.2-sol"
         ],
         "timeout_secs": 900,
@@ -183,9 +183,9 @@
   ],
   "supported_codex_models": [
     {
-      "id": "gpt-6.2-astra",
-      "display_name": "GPT-6.2 Astra",
-      "short_label": "6.2 Astra"
+      "id": "gpt-6.3-astra",
+      "display_name": "GPT-6.3 Astra",
+      "short_label": "6.3 Astra"
     },
     {
       "id": "gpt-6.2-sol",

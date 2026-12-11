@@ -413,25 +413,25 @@ fn curated_codex_catalog_order_labels_metadata_and_presets_roundtrip() {
     assert_eq!(
         ids,
         vec![
-            "gpt-6.2-astra",
+            "gpt-6.3-astra",
             "gpt-6.2-sol",
             "gpt-6.1-terra",
             "gpt-6-luna",
         ]
     );
     let labels: Vec<&str> = CURATED_CODEX_MODELS.iter().map(|m| m.short_label).collect();
-    assert_eq!(labels, vec!["6.2 Astra", "6.2 Sol", "6.1 Terra", "6 Luna"]);
+    assert_eq!(labels, vec!["6.3 Astra", "6.2 Sol", "6.1 Terra", "6 Luna"]);
     assert_eq!(DEFAULT_CODEX_MODEL, "gpt-6.2-sol");
     assert_eq!(
         DEFAULT_ENABLED_CODEX_MODELS,
-        &["gpt-6.2-astra", "gpt-6.2-sol"]
+        &["gpt-6.3-astra", "gpt-6.2-sol"]
     );
     assert_eq!(
         default_enabled_codex_models(),
-        vec!["gpt-6.2-astra".to_string(), "gpt-6.2-sol".to_string()]
+        vec!["gpt-6.3-astra".to_string(), "gpt-6.2-sol".to_string()]
     );
 
-    let astra = find_curated_codex_model("gpt-6.2-astra").expect("astra");
+    let astra = find_curated_codex_model("gpt-6.3-astra").expect("astra");
     assert_eq!(astra.context_window, 1_050_000);
     assert_eq!(astra.max_output_tokens, 128_000);
     assert_eq!(astra.compaction_window, 783_700);
@@ -1186,8 +1186,8 @@ fn canonicalize_model_id_unifies_variants_prefixes_ollama_and_sanitizes() {
             Some("anthropic/claude-sonnet-5.5"),
         ),
         (
-            "companion/or--openai~sgpt-6.2-astra-xhigh",
-            Some("openai/gpt-6.2-astra"),
+            "companion/or--openai~sgpt-6.3-astra-xhigh",
+            Some("openai/gpt-6.3-astra"),
         ),
         (
             "companion/or--moonshotai~skimi-k3.1-pro-high",
@@ -1497,7 +1497,7 @@ fn curated_openrouter_catalog_is_valid_unique_and_normalized_respects_64_cap() {
         vec![
             "anthropic/claude-opus-5.5",
             "anthropic/claude-sonnet-5.5",
-            "openai/gpt-6.2-astra",
+            "openai/gpt-6.3-astra",
             "google/gemini-4-neon",
             "moonshotai/kimi-k3.1-pro",
             "deepseek/deepseek-v4.1-flash",
@@ -1531,7 +1531,7 @@ fn curated_openrouter_catalog_is_valid_unique_and_normalized_respects_64_cap() {
         vec![
             "anthropic/claude-opus-5.5".to_string(),
             "anthropic/claude-sonnet-5.5".to_string(),
-            "openai/gpt-6.2-astra".to_string(),
+            "openai/gpt-6.3-astra".to_string(),
             "google/gemini-4-neon".to_string(),
             "moonshotai/kimi-k3.1-pro".to_string(),
             "deepseek/deepseek-v4.1-flash".to_string(),
