@@ -279,6 +279,8 @@ fn catalog_id_ending_like_an_effort_is_never_split() {
     let model = |id: &str| OpenCodeGoModelInfo {
         id: id.to_string(),
         display_name: id.to_string(),
+        publisher: None,
+        description: None,
         context_window: 1,
         max_output_tokens: 1,
         supports_vision: false,
@@ -406,4 +408,123 @@ fn limits_fall_back_for_unknown_models() {
     assert!(compaction > 0 && compaction < ctx);
     assert!(!vision);
     assert_eq!(opencode_go_display_name("some-new-model"), "Some New Model");
+}
+
+#[test]
+fn live_catalog_derives_publishers_and_sanitizes_descriptions() {
+    let long_desc = "a".repeat(MAX_OPENCODE_GO_DESCRIPTION_LEN + 1);
+    let max_desc = "b".repeat(MAX_OPENCODE_GO_DESCRIPTION_LEN);
+    let body = format!(
+        r#"{{"data":[
+          {{"id":"m-meta","canonical_id":"meta/llama-5","description":"  Fast multimodal model.  ","type":"chat","api":{{"chat-completions":{{}}}}}},
+          {{"id":"m-zhipu","canonical_id":"zhipu/glm-x","description":"{max_desc}","type":"chat","api":{{"chat-completions":{{}}}}}},
+          {{"id":"m-zai","canonical_id":"z-ai/glm-y","description":"{long_desc}","type":"chat","api":{{"chat-completions":{{}}}}}},
+          {{"id":"m-moon","canonical_id":"moonshotai/kimi-x","description":"Line1\nLine2","type":"chat","api":{{"chat-completions":{{}}}}}},
+          {{"id":"m-xai","canonical_id":"x-ai/grok-x","description":"Bidi\u202eoverride","type":"chat","api":{{"chat-completions":{{}}}}}},
+          {{"id":"m-zw","canonical_id":"deepseek/ds-x","description":"Zero\u200bwidth","type":"chat","api":{{"chat-completions":{{}}}}}},
+          {{"id":"m-custom","canonical_id":"acme-labs_2/model-1","description":"   ","type":"chat","api":{{"chat-completions":{{}}}}}},
+          {{"id":"m-dot","canonical_id":"acme.ai/model-1","type":"chat","api":{{"chat-completions":{{}}}}}},
+          {{"id":"m-bad-pub","canonical_id":"Bad Prefix/model-1","type":"chat","api":{{"chat-completions":{{}}}}}},
+          {{"id":"m-no-slash","canonical_id":"noslash","type":"chat","api":{{"chat-completions":{{}}}}}},
+          {{"id":"m-trailing-slash","canonical_id":"openai/","type":"chat","api":{{"chat-completions":{{}}}}}}
+        ]}}"#
+    );
+    let catalog = OpenCodeGoCatalog::from_models_json(body.as_bytes()).unwrap();
+
+    let meta = catalog.find("m-meta").unwrap();
+    assert_eq!(meta.publisher.as_deref(), Some("Meta"));
+    assert_eq!(meta.description.as_deref(), Some("Fast multimodal model."));
+
+    let zhipu = catalog.find("m-zhipu").unwrap();
+    assert_eq!(zhipu.publisher.as_deref(), Some("Z.ai"));
+    assert_eq!(zhipu.description.as_deref(), Some(max_desc.as_str()));
+
+    let zai = catalog.find("m-zai").unwrap();
+    assert_eq!(zai.publisher.as_deref(), Some("Z.ai"));
+    assert_eq!(zai.description, None, "over-length description rejected");
+
+    let moon = catalog.find("m-moon").unwrap();
+    assert_eq!(moon.publisher.as_deref(), Some("Moonshot AI"));
+    assert_eq!(moon.description, None, "control char rejected");
+
+    let xai = catalog.find("m-xai").unwrap();
+    assert_eq!(xai.publisher.as_deref(), Some("xAI"));
+    assert_eq!(xai.description, None, "bidi override rejected");
+
+    let zw = catalog.find("m-zw").unwrap();
+    assert_eq!(zw.publisher.as_deref(), Some("DeepSeek"));
+    assert_eq!(zw.description, None, "zero-width char rejected");
+
+    let custom = catalog.find("m-custom").unwrap();
+    assert_eq!(custom.publisher.as_deref(), Some("Acme Labs 2"));
+    assert_eq!(custom.description, None, "blank description rejected");
+
+    assert_eq!(
+        catalog.find("m-dot").unwrap().publisher.as_deref(),
+        Some("Acme.ai")
+    );
+    assert_eq!(catalog.find("m-bad-pub").unwrap().publisher, None);
+    assert_eq!(catalog.find("m-no-slash").unwrap().publisher, None);
+    assert_eq!(catalog.find("m-trailing-slash").unwrap().publisher, None);
+}
+
+#[test]
+fn seed_catalog_provides_curated_publisher_and_description_fallbacks() {
+    let seed = OpenCodeGoCatalog::seed();
+    assert_eq!(seed.models.len(), CURATED_OPENCODE_GO_MODELS.len());
+    for model in &seed.models {
+        let desc = model
+            .description
+            .as_deref()
+            .unwrap_or_else(|| panic!("missing seed description for {}", model.id));
+        assert!(
+            !desc.is_empty()
+                && desc.len() <= MAX_OPENCODE_GO_DESCRIPTION_LEN
+                && desc.chars().all(|c| c == ' ' || c.is_ascii_graphic()),
+            "invalid seed description for {}: {desc:?}",
+            model.id
+        );
+    }
+    assert_eq!(
+        seed.find("glm-5.4").unwrap().publisher.as_deref(),
+        Some("Z.ai")
+    );
+    assert_eq!(
+        seed.find("kimi-k3.1-pro").unwrap().publisher.as_deref(),
+        Some("Moonshot AI")
+    );
+    assert_eq!(
+        seed.find("deepseek-v4.1-flash")
+            .unwrap()
+            .publisher
+            .as_deref(),
+        Some("DeepSeek")
+    );
+    assert_eq!(
+        seed.find("minimax-m4").unwrap().publisher.as_deref(),
+        Some("MiniMax")
+    );
+    assert_eq!(
+        seed.find("mimo-v2.6-pro").unwrap().publisher.as_deref(),
+        Some("Xiaomi")
+    );
+    assert_eq!(
+        seed.find("hy4").unwrap().publisher.as_deref(),
+        Some("Tencent")
+    );
+    assert_eq!(
+        seed.find("longcat-2.5").unwrap().publisher.as_deref(),
+        Some("Meituan")
+    );
+    assert_eq!(
+        seed.find("step-5").unwrap().publisher.as_deref(),
+        Some("StepFun")
+    );
+    assert_eq!(
+        seed.find("muse-spark-1.3-contributor")
+            .unwrap()
+            .publisher
+            .as_deref(),
+        Some("Meta")
+    );
 }

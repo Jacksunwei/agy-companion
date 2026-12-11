@@ -21,8 +21,16 @@ const TEST_TIMEOUT: Duration = Duration::from_secs(15);
 pub struct OpenCodeGoModelItem {
     pub id: String,
     pub display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub publisher: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub training: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub supports_vision: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub thinking: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_window: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -66,7 +74,11 @@ fn status_from(cfg: &Config, creds: Option<&OpenCodeGoCredentials>) -> OpenCodeG
         .map(|m| OpenCodeGoModelItem {
             id: m.id.clone(),
             display_name: m.display_name.clone(),
+            publisher: m.publisher.clone(),
+            description: m.description.clone(),
             training: m.training,
+            supports_vision: m.supports_vision,
+            thinking: !m.efforts.is_empty(),
             context_window: Some(m.context_window),
             input_per_m: m.input_per_m,
             cached_per_m: m.cached_per_m,

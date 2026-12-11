@@ -121,3 +121,89 @@ fn status_omits_ls_catalog_refreshed_when_false_and_serializes_when_true() {
         Some(true)
     );
 }
+
+#[test]
+fn model_item_serializes_tooltip_fields_and_omits_defaults() {
+    let rich = super::OpenCodeGoModelItem {
+        id: "glm-5.4".to_string(),
+        display_name: "GLM-5.4".to_string(),
+        publisher: Some("Z.ai".to_string()),
+        description: Some("Flagship multimodal coding model.".to_string()),
+        training: false,
+        supports_vision: true,
+        thinking: true,
+        context_window: Some(1_000_000),
+        input_per_m: Some(1.0),
+        cached_per_m: Some(0.1),
+        output_per_m: Some(3.0),
+    };
+    let val = serde_json::to_value(&rich).expect("serialize rich");
+    assert_eq!(val.get("publisher").and_then(|v| v.as_str()), Some("Z.ai"));
+    assert_eq!(
+        val.get("description").and_then(|v| v.as_str()),
+        Some("Flagship multimodal coding model.")
+    );
+    assert_eq!(
+        val.get("supports_vision").and_then(|v| v.as_bool()),
+        Some(true)
+    );
+    assert_eq!(val.get("thinking").and_then(|v| v.as_bool()), Some(true));
+    assert!(val.get("training").is_none());
+
+    let minimal = super::OpenCodeGoModelItem {
+        id: "plain-chat".to_string(),
+        display_name: "Plain Chat".to_string(),
+        publisher: None,
+        description: None,
+        training: false,
+        supports_vision: false,
+        thinking: false,
+        context_window: None,
+        input_per_m: None,
+        cached_per_m: None,
+        output_per_m: None,
+    };
+    let min_val = serde_json::to_value(&minimal).expect("serialize minimal");
+    for omitted in [
+        "publisher",
+        "description",
+        "training",
+        "supports_vision",
+        "thinking",
+        "context_window",
+        "input_per_m",
+        "cached_per_m",
+        "output_per_m",
+    ] {
+        assert!(
+            min_val.get(omitted).is_none(),
+            "{omitted} must be omitted when None/false: {min_val}"
+        );
+    }
+    let round_trip: super::OpenCodeGoModelItem =
+        serde_json::from_value(min_val).expect("deserialize minimal");
+    assert_eq!(round_trip, minimal);
+}
+
+#[test]
+fn status_from_populates_seed_tooltip_metadata() {
+    let status = super::status_from(&Config::default(), None);
+    let flash = status
+        .supported_models
+        .iter()
+        .find(|m| m.id == "deepseek-v4.1-flash")
+        .expect("deepseek-v4.1-flash");
+    assert_eq!(flash.publisher.as_deref(), Some("DeepSeek"));
+    assert!(flash.description.as_deref().is_some_and(|d| !d.is_empty()));
+    assert!(flash.supports_vision);
+    assert!(flash.thinking);
+
+    let step = status
+        .supported_models
+        .iter()
+        .find(|m| m.id == "step-5")
+        .expect("step-5");
+    assert_eq!(step.publisher.as_deref(), Some("StepFun"));
+    assert!(step.supports_vision);
+    assert!(!step.thinking);
+}
