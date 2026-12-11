@@ -22,6 +22,8 @@ use crate::daemon::{
     reject_non_regular_target, resolve_runtime_data_dir,
     spawn_detached_proxy_daemon_with_exe_configured, write_proxy_pid,
 };
+#[cfg(unix)]
+use crate::plugin_upgrade::BinaryFingerprint;
 use crate::plugin_upgrade::{
     BinaryVersionProbeCache, PluginManifestRead, collect_candidate_binaries,
     read_plugin_manifest_version, resolve_desired_version, resolve_plugin_dir,
@@ -30,6 +32,8 @@ use crate::plugin_upgrade::{
 use crate::process::GracefulStopOutcome;
 use crate::{CliError, load_config_checked, precheck_existing_data_dir, resolve_cli_config_path};
 
+#[cfg(all(test, unix))]
+mod adopt_tests;
 mod codex_quota;
 mod openrouter_quota;
 
@@ -149,12 +153,28 @@ impl AdoptRecoveryBackoff {
     }
 }
 
+#[cfg_attr(not(unix), allow(dead_code))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SelfExecReason {
+    VersionUpgrade,
+    BinaryRebuilt,
+}
+
+#[cfg_attr(not(unix), allow(dead_code))]
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SelfExecTarget {
+    exe: PathBuf,
+    reason: SelfExecReason,
+}
+
 struct AdoptUpgradeController {
     config_path: PathBuf,
     listen_port: u16,
     running_version: String,
     plugin_dir: Option<PathBuf>,
     startup_exe: Option<PathBuf>,
+    #[cfg(unix)]
+    startup_exe_fingerprint: Option<BinaryFingerprint>,
     plugin_poll_interval: Duration,
     cached_ancestor_pid: Option<Option<u32>>,
     last_plugin_poll: Option<Instant>,
@@ -175,13 +195,35 @@ impl AdoptUpgradeController {
         running_version: String,
         startup_exe: Option<PathBuf>,
     ) -> Self {
+        Self::with_config(
+            config_path,
+            listen_port,
+            running_version,
+            startup_exe,
+            resolve_plugin_dir(),
+            resolve_plugin_poll_interval(),
+        )
+    }
+
+    fn with_config(
+        config_path: PathBuf,
+        listen_port: u16,
+        running_version: String,
+        startup_exe: Option<PathBuf>,
+        plugin_dir: Option<PathBuf>,
+        plugin_poll_interval: Duration,
+    ) -> Self {
+        #[cfg(unix)]
+        let startup_exe_fingerprint = startup_exe.as_deref().and_then(BinaryFingerprint::capture);
         Self {
             config_path,
             listen_port,
             running_version,
-            plugin_dir: resolve_plugin_dir(),
+            plugin_dir,
             startup_exe,
-            plugin_poll_interval: resolve_plugin_poll_interval(),
+            #[cfg(unix)]
+            startup_exe_fingerprint,
+            plugin_poll_interval,
             cached_ancestor_pid: None,
             last_plugin_poll: None,
             cached_manifest: PluginManifestRead::Absent,
@@ -193,6 +235,25 @@ impl AdoptUpgradeController {
             #[cfg(unix)]
             pending_self_exec: None,
         }
+    }
+
+    #[cfg(all(test, unix))]
+    fn with_test_config(
+        config_path: PathBuf,
+        listen_port: u16,
+        running_version: String,
+        startup_exe: Option<PathBuf>,
+        plugin_dir: Option<PathBuf>,
+        plugin_poll_interval: Duration,
+    ) -> Self {
+        Self::with_config(
+            config_path,
+            listen_port,
+            running_version,
+            startup_exe,
+            plugin_dir,
+            plugin_poll_interval,
+        )
     }
 
     fn reap_children(&mut self) {
@@ -346,7 +407,31 @@ impl AdoptUpgradeController {
         }
     }
 
-    async fn tick(&mut self, active_health_version: &str) -> Option<PathBuf> {
+    #[cfg(unix)]
+    async fn check_startup_exe_rebuilt(&self, desired_version: &str) -> Option<PathBuf> {
+        let (Some(startup_exe), Some(baseline_fp)) =
+            (self.startup_exe.clone(), self.startup_exe_fingerprint)
+        else {
+            return None;
+        };
+        let desired_for_probe = desired_version.to_string();
+        let probe_cache = Arc::clone(&self.probe_cache);
+        tokio::task::spawn_blocking(move || {
+            let current_fp = BinaryFingerprint::capture(&startup_exe)?;
+            if current_fp == baseline_fp {
+                return None;
+            }
+            probe_cache
+                .lock()
+                .ok()?
+                .find_matching_binary(&[startup_exe], &desired_for_probe)
+        })
+        .await
+        .ok()
+        .flatten()
+    }
+
+    async fn tick(&mut self, active_health_version: &str) -> Option<SelfExecTarget> {
         self.reap_children();
 
         let plugin_poll_due = self
@@ -366,13 +451,26 @@ impl AdoptUpgradeController {
                 if let Some((ref pending_ver, ref pending_exe)) = self.pending_self_exec
                     && pending_ver == &desired_version
                 {
-                    return Some(pending_exe.clone());
+                    return Some(SelfExecTarget {
+                        exe: pending_exe.clone(),
+                        reason: SelfExecReason::VersionUpgrade,
+                    });
                 }
                 if plugin_poll_due
                     && let Some(target_exe) = self.find_matching_exe(&desired_version).await
                 {
-                    return Some(target_exe);
+                    return Some(SelfExecTarget {
+                        exe: target_exe,
+                        reason: SelfExecReason::VersionUpgrade,
+                    });
                 }
+            } else if plugin_poll_due
+                && let Some(target_exe) = self.check_startup_exe_rebuilt(&desired_version).await
+            {
+                return Some(SelfExecTarget {
+                    exe: target_exe,
+                    reason: SelfExecReason::BinaryRebuilt,
+                });
             }
             return None;
         }
@@ -912,29 +1010,41 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
                     );
                     logged_adopt = true;
                 }
-                if let Some(target_exe) = adopt_controller.tick(&health.version).await {
+                if let Some(target) = adopt_controller.tick(&health.version).await {
                     #[cfg(unix)]
                     {
-                        tracing::info!(
-                            running_version = %expected_version,
-                            active_version = %health.version,
-                            target_exe = %target_exe.display(),
-                            "bootstrap converged to upgraded version; self-execing upgraded sidecar binary"
-                        );
+                        match target.reason {
+                            SelfExecReason::VersionUpgrade => {
+                                tracing::info!(
+                                    running_version = %expected_version,
+                                    active_version = %health.version,
+                                    target_exe = %target.exe.display(),
+                                    "bootstrap converged to upgraded version; self-execing upgraded sidecar binary"
+                                );
+                            }
+                            SelfExecReason::BinaryRebuilt => {
+                                tracing::info!(
+                                    running_version = %expected_version,
+                                    active_version = %health.version,
+                                    target_exe = %target.exe.display(),
+                                    "detected rebuilt sidecar binary; self-execing updated sidecar binary"
+                                );
+                            }
+                        }
                         drop(sidecar_shutdown_guard);
                         if let Some(handle) = sidecar_ui_handle.take() {
                             let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
                         }
-                        let err = exec_self_upgrade(&target_exe);
+                        let err = exec_self_upgrade(&target.exe);
                         tracing::warn!(
                             error = %err,
-                            target_exe = %target_exe.display(),
+                            target_exe = %target.exe.display(),
                             "self-exec of upgraded sidecar binary failed"
                         );
                         return Err(CliError::Io(err));
                     }
                     #[cfg(not(unix))]
-                    let _ = target_exe;
+                    let _ = target;
                 }
             } else {
                 logged_adopt = false;

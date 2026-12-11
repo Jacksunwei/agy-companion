@@ -34,7 +34,7 @@ python -B scripts/dev_install.py      # direct cross-platform invocation
 
 Binary resolution order in [`plugin/scripts/run-companion.sh`](../../../plugin/scripts/run-companion.sh): `AGY_COMPANION_BIN` override → symlinked dev checkout `target/{debug,release}` → version-matched XDG/executable data `bin/` → `$PATH` → HTTPS + SHA-256 verified GitHub Releases download.
 
-> **Same-version rebuild note:** `./scripts/dev-install.sh` restarts `:24141` when binary bytes change, but an already-open standby Sidecar Web UI keeps its in-memory HTML until you quit (`Cmd+Q`) and reopen Antigravity — or export `AGY_COMPANION_UI_HTML` below.
+> **Same-version rebuild note:** On macOS/Linux, `./scripts/dev-install.sh` (or `cargo build`) automatically restarts `:24141` when binary bytes change and triggers the standby Sidecar (`serve --adopt-running`) to self-`exec` in-place on its 2s poll via binary fingerprint `(dev, ino, len, mtime)` + fail-closed `--version` probe — preserving PID and re-binding the Sidecar Web UI without bumping the version or quitting Antigravity (`Cmd+Q`). On Windows, an already-open Sidecar keeps its in-memory HTML until Antigravity is restarted — or export `AGY_COMPANION_UI_HTML` below for instant UI-only reloads on any OS.
 
 ## 3. Aux Panel Surface, Live UI Iteration & PR Screenshots
 
