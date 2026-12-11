@@ -92,6 +92,11 @@
     "highlights": [
       {
         "kind": "new",
+        "title": "OpenAI GPT-6.3 Astra",
+        "detail": "Default-enabled in Codex and OpenRouter with Low\u2013XHigh reasoning, 1.05M context, and list-price tracking."
+      },
+      {
+        "kind": "new",
         "title": "OpenCode Go provider & live catalog",
         "detail": "Connect your OpenCode Go key for live catalog models, thinking-effort submenus, and popular-first sorting."
       },
