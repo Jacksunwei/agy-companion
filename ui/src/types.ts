@@ -665,15 +665,15 @@ export const LIVE_PROVIDERS: ReadonlyArray<ProviderDescriptor> = [
 ];
 
 export const DEFAULT_ENABLED_CODEX_MODELS: ReadonlyArray<string> = [
-  "gpt-6.2-astra",
+  "gpt-6.3-astra",
   "gpt-6.2-sol",
 ];
 
 export const CURATED_CODEX_MODEL_CATALOG: ReadonlyArray<CuratedModelInfo> = [
   {
-    id: "gpt-6.2-astra",
-    label: "6.2 Astra",
-    displayName: "GPT-6.2 Astra",
+    id: "gpt-6.3-astra",
+    label: "6.3 Astra",
+    displayName: "GPT-6.3 Astra",
     defaultOn: true,
     desc: "Best for complex coding, hard debugging, architecture, and deep professional work.",
     meta: "1.05M context \u00b7 Low / Medium / High / XHigh \u00b7 ChatGPT subscription",
@@ -859,7 +859,7 @@ export const DEFAULT_OLLAMA_CONFIG: RedactedOllamaConfig = {
 export const DEFAULT_ENABLED_OPENROUTER_MODELS: ReadonlyArray<string> = [
   "anthropic/claude-opus-5.5",
   "anthropic/claude-sonnet-5.5",
-  "openai/gpt-6.2-astra",
+  "openai/gpt-6.3-astra",
   "google/gemini-4-neon",
   "moonshotai/kimi-k3.1-pro",
   "deepseek/deepseek-v4.1-flash",
@@ -885,9 +885,9 @@ export const CURATED_OPENROUTER_MODEL_CATALOG: ReadonlyArray<CuratedModelInfo> =
     meta: "1M context \u00b7 Vision \u00b7 Thinking \u00b7 OpenRouter",
   },
   {
-    id: "openai/gpt-6.2-astra",
-    label: "GPT-6.2 Astra",
-    displayName: "GPT-6.2 Astra",
+    id: "openai/gpt-6.3-astra",
+    label: "GPT-6.3 Astra",
+    displayName: "GPT-6.3 Astra",
     defaultOn: true,
     publisher: "OpenAI",
     desc: "Deep reasoning and architecture model via OpenRouter.",

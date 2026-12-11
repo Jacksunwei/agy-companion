@@ -682,7 +682,7 @@ async fn health_check_list_models_and_no_redirect_policy() {
 
     let models = provider.list_models(None).await.expect("list_models");
     assert_eq!(models.models.len(), CURATED_CODEX_MODELS.len());
-    assert_eq!(models.models[0].name, "models/gpt-6.2-astra");
+    assert_eq!(models.models[0].name, "models/gpt-6.3-astra");
 
     // Redirects must not be followed (S3 Policy::none()).
     let (redir_url, redir_mock) = spawn_mock_codex(MockMode::Redirect).await;

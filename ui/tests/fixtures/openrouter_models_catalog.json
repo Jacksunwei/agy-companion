@@ -129,9 +129,9 @@
       "short_label": "Claude Sonnet 5.5"
     },
     {
-      "id": "openai/gpt-6.2-astra",
-      "display_name": "GPT-6.2 Astra (OpenRouter)",
-      "short_label": "GPT-6.2 Astra"
+      "id": "openai/gpt-6.3-astra",
+      "display_name": "GPT-6.3 Astra (OpenRouter)",
+      "short_label": "GPT-6.3 Astra"
     },
     {
       "id": "google/gemini-4-neon",

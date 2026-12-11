@@ -103,6 +103,7 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.equal(MODEL_LIST_PRICES["claude-haiku-4-5"].inputPerM, 1.0);
 
     const openaiExpectedCtx: ReadonlyArray<[string, number]> = [
+      ["gpt-6.3-astra", 1_050_000],
       ["gpt-6.2-astra", 1_050_000],
       ["gpt-6.2-sol", 1_050_000],
       ["gpt-6.1-terra", 1_050_000],
@@ -121,6 +122,9 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
       assert.equal(rate.contextWindow, ctx);
       assert.equal(getModelContextWindow(id), ctx);
     }
+    assert.equal(MODEL_LIST_PRICES["gpt-6.3-astra"].inputPerM, 8.0);
+    assert.equal(MODEL_LIST_PRICES["gpt-6.3-astra"].cachedPerM, 0.4);
+    assert.equal(MODEL_LIST_PRICES["gpt-6.3-astra"].outputPerM, 40.0);
     assert.equal(MODEL_LIST_PRICES["gpt-6.2-astra"].inputPerM, 8.0);
     assert.equal(MODEL_LIST_PRICES["gpt-6.2-astra"].cachedPerM, 0.4);
     assert.equal(MODEL_LIST_PRICES["gpt-6.2-astra"].outputPerM, 40.0);
@@ -877,6 +881,7 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.equal(formatModelLabel("models/GEMINI-4-CARBON", customPresets), "Carbon Override");
     assert.equal(formatModelLabel("gemini-4-neon", []), "Gemini 4 Neon");
     assert.equal(formatModelLabel("gemini-4-hydrogen", DEFAULT_MODEL_PRESETS), "Gemini 4 Hydrogen");
+    assert.equal(formatModelLabel("gpt-6.3-astra", []), "GPT-6.3 Astra");
     assert.equal(formatModelLabel("gpt-6.2-astra", []), "GPT-6.2 Astra");
     assert.equal(formatModelLabel("gpt-6.2-sol", []), "GPT-6.2 Sol");
     assert.equal(formatModelLabel("gpt-6.1-terra", []), "GPT-6.1 Terra");

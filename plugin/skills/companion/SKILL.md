@@ -24,7 +24,7 @@ Open the bundled Sidecar Web UI in Antigravity's auxiliary pane with `[Antigravi
     - Default ON: **`4 Carbon`** (`gemini-4-carbon`), **`4 Neon`** (`gemini-4-neon`), **`4 Hydrogen`** (`gemini-4-hydrogen`).
     - Optional OFF: **`4 Argon`** (`gemini-4-argon`), **`3.8 Flash`** (`gemini-3.8-flash`).
   - **OpenAI Codex (`auth/codex.json`):** One-click **`Sign in with ChatGPT ↗`** OAuth (with inline callback fallback), **Test**, **Sign out**, live **5-hour / Weekly** quota bars, and **`Enabled models`**:
-    - Default ON: **`6.2 Astra`** (`gpt-6.2-astra`), **`6.2 Sol`** (`gpt-6.2-sol`).
+    - Default ON: **`6.3 Astra`** (`gpt-6.3-astra`), **`6.2 Sol`** (`gpt-6.2-sol`).
     - Optional OFF: **`6.1 Terra`** (`gpt-6.1-terra`), **`6 Luna`** (`gpt-6-luna`).
   - **Ollama Cloud (`auth/ollama.json`):** Write-only API key (**Save** / **Test** / **Clear**), live **Included allowance** & **Credit balance** cards, and 12 curated **`Enabled models`**:
     - Default ON: **`DeepSeek V4.1 Flash`** (`deepseek-v4.1-flash:1017`), **`Gemma 4 31B`** (`gemma4:31b`), **`GLM-5.3`** (`glm-5.3`), **`Kimi K3.1 Pro`** (`kimi-k3.1-pro`).

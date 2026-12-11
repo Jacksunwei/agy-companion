@@ -163,7 +163,7 @@ Capability-ordered frontier coding models (`6` default-ON + `2` optional, all vi
 | --- | --- | --- | --- | --- | :---: |
 | `anthropic/claude-opus-5.5` | `Claude Opus 5.5 (OpenRouter)` | `claude` | `1M` / `128k` | `low`, `medium`, `high`, `xhigh` | Yes |
 | `anthropic/claude-sonnet-5.5` | `Claude Sonnet 5.5 (OpenRouter)` | `claude` | `1M` / `128k` | `low`, `medium`, `high` | Yes |
-| `openai/gpt-6.2-astra` | `GPT-6.2 Astra (OpenRouter)` | `openai` | `1.05M` / `128k` | `low`, `medium`, `high`, `xhigh` | Yes |
+| `openai/gpt-6.3-astra` | `GPT-6.3 Astra (OpenRouter)` | `openai` | `1.05M` / `128k` | `low`, `medium`, `high`, `xhigh` | Yes |
 | `google/gemini-4-neon` | `Gemini 4 Neon (OpenRouter)` | `gemini` | `1.05M` / `65k` | `low`, `medium`, `high` | Yes |
 | `moonshotai/kimi-k3.1-pro` | `Kimi K3.1 Pro (OpenRouter)` | `kimi` | `1.05M` / `65k` | `medium`, `high` | Yes |
 | `deepseek/deepseek-v4.1-flash` | `DeepSeek V4.1 Flash (OpenRouter)` | `deepseek` | `1.05M` / `65k` | `medium`, `high` | Yes |

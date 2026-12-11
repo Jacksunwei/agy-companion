@@ -1,6 +1,6 @@
 ---
 status: canonical
-last_verified: 2026-12-04
+last_verified: 2026-12-11
 ---
 
 # OpenAI Codex Provider & Unified `auth/` Storage Design
@@ -120,7 +120,7 @@ pub trait AuthStore: Send + Sync {
 pub struct CodexConfig {
     pub base_url: String,            // default: "https://chatgpt.com/backend-api/codex"
     pub default_model: String,       // default: "gpt-6.2-sol"
-    pub enabled_models: Vec<String>, // default: ["gpt-6.2-astra", "gpt-6.2-sol"]
+    pub enabled_models: Vec<String>, // default: ["gpt-6.3-astra", "gpt-6.2-sol"]
     pub timeout_secs: u64,           // default: 900
 }
 
@@ -222,11 +222,11 @@ Routing via ChatGPT Plus/Pro OAuth uses the same consumer-subscription endpoint 
 
 ### 5.1 Curated GPT-6.x Codex Models & Thinking Effort Variants
 
-Verified directly against OpenAI's official `openai/codex` `codex-rs/models-manager/models.json` (Nov 2026) — shipping only the current GPT-6.x generation tiers (omitting previous-gen / legacy `gpt-6-sol`, `gpt-6.1-sol`, `gpt-6-astra`, and `gpt-5.*` entries):
+Verified directly against OpenAI's official `openai/codex` `codex-rs/models-manager/models.json` (Dec 2026) — shipping only the current GPT-6.x generation tiers (omitting previous-gen / legacy `gpt-6.2-astra`, `gpt-6-sol`, `gpt-6.1-sol`, `gpt-6-astra`, and `gpt-5.*` entries):
 
 | Chip Label | Model ID | Default | Context Window | Compaction Window | Reasoning Efforts | Slot Cost | Best-For Tooltip |
 | --- | --- | :---: | ---: | ---: | --- | :---: | --- |
-| **`6.2 Astra`** | `gpt-6.2-astra` | **ON** | `1.05M` | `783.7K` | `Low`, `Medium`, `High`, `XHigh` | 4 | `Best for complex coding, hard debugging, architecture, and deep professional work.` |
+| **`6.3 Astra`** | `gpt-6.3-astra` | **ON** | `1.05M` | `783.7K` | `Low`, `Medium`, `High`, `XHigh` | 4 | `Best for complex coding, hard debugging, architecture, and deep professional work.` |
 | **`6.2 Sol`** | `gpt-6.2-sol` | **ON** | `1.05M` | `783.7K` | `Low`, `Medium`, `High`, `XHigh` | 4 | `Best as the fast, go-to model for everyday coding and large-context repositories.` |
 | **`6.1 Terra`** | `gpt-6.1-terra` | OFF | `1.05M` | `783.7K` | `Low`, `Medium`, `High` | 3 | `Best for visual understanding, screenshots, and efficient computer-use workflows.` |
 | **`6 Luna`** | `gpt-6-luna` | OFF | `1.05M` | `783.7K` | `Low`, `Medium`, `High` | 3 | `Best for fast, lightweight edits and preserving ChatGPT subscription quota.` |
@@ -239,12 +239,12 @@ In `crates/companion-proxy/src/cloudcode/slots.rs`, Antigravity provides **66 de
 
 - **Gemini curated range (`0..=16` → `M334..=M350`, 17 slots):** Unchanged—existing Gemini conversations never shift enum bindings.
 - **Codex curated range (`17..=30` → `M351..=M364`, 14 slots):**
-  - Default 2 Codex models (`gpt-6.2-astra`, `gpt-6.2-sol`) use **8 slots** (`M351..=M358`).
+  - Default 2 Codex models (`gpt-6.3-astra`, `gpt-6.2-sol`) use **8 slots** (`M351..=M358`).
   - All 4 curated GPT-6.x Codex models enabled use **14 slots** (`M351..=M364`), alongside **all 5 Gemini models** (`M334..=M350`) and **Ollama slots (`M365..=M399`)** without collision (see [ADR 0001](../decisions/0001-ollama-native-adapter.md)).
 - **Slot injection condition:** Codex models are merged into `POST /v1internal:fetchAvailableModels` **only when** `codex_authenticated && !codex.enabled_models.is_empty()` (mirroring Gemini's `has_configured_api_key && !gemini.enabled_models.is_empty()` gate).
 - **Important Antigravity metadata differences for Codex models (`catalog.rs`):**
   - `modelUrl`: `"gemini-api://<codex-model-id>"` (routes exclusively through `GOOGLE_GEMINI_BASE_URL` → `http://127.0.0.1:<port>/v1beta/models/<codex-model-id>:streamGenerateContent?alt=sse`).
-  - `displayName`: `"GPT-6.2 Astra (Codex) (High)"` (collapses into `"GPT-6.2 Astra (Codex)"` with native Low/Medium/High/Extra effort flyout via Antigravity's `EFFORT_LABEL_RE`).
+  - `displayName`: `"GPT-6.3 Astra (Codex) (High)"` (collapses into `"GPT-6.3 Astra (Codex)"` with native Low/Medium/High/Extra effort flyout via Antigravity's `EFFORT_LABEL_RE`).
   - **Do NOT blindly copy Gemini `modelExperimentIds`** from upstream Gemini templates. Set explicit Codex metadata:
     - `maxTokens`: `1_050_000` for all four curated models (`272_000` fallback for uncurated custom Codex slugs)
     - `maxOutputTokens`: `128_000`
@@ -278,7 +278,7 @@ flowchart LR
   - `chatgpt-account-id: <account_id>`
   - `OpenAI-Beta: responses=experimental` *(verify live header acceptance during PR 2 smoke check; keep constant centralized)*
   - `originator: codex_cli_rs`
-  - `version: 0.166.0` *(or current Codex CLI client version; `gpt-6.2-*` specifies `minimal_client_version: "0.166.0"` in `models.json`)*
+  - `version: 0.177.1` *(live `chatgpt.com/backend-api/codex` server gate for `gpt-6.3-astra`)*
   - `session_id: <prompt_cache_key>` *(Antigravity `conversation_id`, or deterministic `agyc-<32 hex>` SHA-256 prefix hash fallback when absent; omitted on health checks)*
   - `Content-Type: application/json`
   - `Accept: text/event-stream`

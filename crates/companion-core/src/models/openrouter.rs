@@ -137,9 +137,9 @@ pub const CURATED_OPENROUTER_MODELS: &[CuratedOpenRouterModel] = &[
         default_enabled: true,
     },
     CuratedOpenRouterModel {
-        id: "openai/gpt-6.2-astra",
-        display_name: "GPT-6.2 Astra (OpenRouter)",
-        short_label: "GPT-6.2 Astra",
+        id: "openai/gpt-6.3-astra",
+        display_name: "GPT-6.3 Astra (OpenRouter)",
+        short_label: "GPT-6.3 Astra",
         family_hint: "openai",
         context_window: 1_050_000,
         max_output_tokens: 128_000,

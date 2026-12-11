@@ -2654,30 +2654,30 @@ fn merge_available_models_multi_provider_allocates_31_of_32_slots_with_explicit_
     // Verify exact slot partition: 17 Gemini (M334..=M350) + 14 Codex (M351..=M364) = 31 unique slots.
     let expected_codex_slots = [
         (
-            "companion/gpt-6.2-astra-low",
+            "companion/gpt-6.3-astra-low",
             "MODEL_PLACEHOLDER_M351",
-            "GPT-6.2 Astra (Codex) (Low)",
+            "GPT-6.3 Astra (Codex) (Low)",
             1,
             1_050_000u64,
         ),
         (
-            "companion/gpt-6.2-astra-medium",
+            "companion/gpt-6.3-astra-medium",
             "MODEL_PLACEHOLDER_M352",
-            "GPT-6.2 Astra (Codex) (Medium)",
+            "GPT-6.3 Astra (Codex) (Medium)",
             2,
             1_050_000,
         ),
         (
-            "companion/gpt-6.2-astra-high",
+            "companion/gpt-6.3-astra-high",
             "MODEL_PLACEHOLDER_M353",
-            "GPT-6.2 Astra (Codex) (High)",
+            "GPT-6.3 Astra (Codex) (High)",
             3,
             1_050_000,
         ),
         (
-            "companion/gpt-6.2-astra-xhigh",
+            "companion/gpt-6.3-astra-xhigh",
             "MODEL_PLACEHOLDER_M354",
-            "GPT-6.2 Astra (Codex) (XHigh)",
+            "GPT-6.3 Astra (Codex) (XHigh)",
             7,
             1_050_000,
         ),
@@ -2815,11 +2815,11 @@ fn merge_available_models_multi_provider_allocates_31_of_32_slots_with_explicit_
     // Grouped models include Codex base entries with proper display names.
     let grouped = merged["groupedModels"].as_object().expect("groupedModels");
     assert_eq!(
-        grouped["companion/gpt-6.2-astra"]["displayName"],
-        "GPT-6.2 Astra (Codex)"
+        grouped["companion/gpt-6.3-astra"]["displayName"],
+        "GPT-6.3 Astra (Codex)"
     );
     assert_eq!(
-        grouped["companion/gpt-6.2-astra"]["supportedThinkingLevels"]
+        grouped["companion/gpt-6.3-astra"]["supportedThinkingLevels"]
             .as_array()
             .unwrap()
             .len(),
@@ -3243,7 +3243,7 @@ fn merge_available_models_all_providers_pins_ollama_effort_variants_m365_to_m392
         "MODEL_PLACEHOLDER_M334"
     );
     assert_eq!(
-        models["companion/gpt-6.2-astra-low"]["model"],
+        models["companion/gpt-6.3-astra-low"]["model"],
         "MODEL_PLACEHOLDER_M351"
     );
     assert_eq!(
@@ -4704,7 +4704,7 @@ fn merge_available_models_with_openrouter_uses_disjoint_m700_band_decoupled_keys
         &all_gemini,
         "gemini-4-hydrogen",
         &all_codex,
-        "gpt-6.2-astra",
+        "gpt-6.3-astra",
         &all_ollama,
         "kimi-k3.1-pro",
         &openrouter_models,
@@ -4726,7 +4726,7 @@ fn merge_available_models_with_openrouter_uses_disjoint_m700_band_decoupled_keys
         "MODEL_PLACEHOLDER_M334"
     );
     assert_eq!(
-        models["companion/gpt-6.2-astra-low"]["model"],
+        models["companion/gpt-6.3-astra-low"]["model"],
         "MODEL_PLACEHOLDER_M351"
     );
     assert_eq!(
@@ -4757,8 +4757,8 @@ fn merge_available_models_with_openrouter_uses_disjoint_m700_band_decoupled_keys
         "MODEL_PLACEHOLDER_M723"
     );
     assert_eq!(
-        models["companion/or--openai~sgpt-6.2-astra-low"]["model"],
-        "MODEL_PLACEHOLDER_M726"
+        models["companion/or--openai~sgpt-6.3-astra-low"]["model"],
+        "MODEL_PLACEHOLDER_M741"
     );
     assert_eq!(
         models["companion/or--google~sgemini-4-neon-low"]["model"],

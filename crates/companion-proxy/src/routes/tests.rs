@@ -4307,7 +4307,7 @@ async fn cloudcode_fetch_available_models_gates_day0_codex_only_and_both_provide
     )
     .unwrap();
     let codex_models = codex_json["models"].as_object().unwrap();
-    assert!(codex_models.contains_key("companion/gpt-6.2-astra-high"));
+    assert!(codex_models.contains_key("companion/gpt-6.3-astra-high"));
     assert!(codex_models.contains_key("companion/gpt-6.2-sol-xhigh"));
     assert!(
         !codex_models

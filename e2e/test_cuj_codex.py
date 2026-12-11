@@ -231,7 +231,7 @@ class TestCujCodex(E2ETestCase):
         self.assertFalse(snap0["codex_login_pending"])
         self.assertEqual(
             [m["id"] for m in snap0["supported_codex_models"]],
-            ["gpt-6.2-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
+            ["gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.1-terra", "gpt-6-luna"],
         )
 
         # Day-0 catalog has no Codex models while signed out.
