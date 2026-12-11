@@ -264,11 +264,22 @@ fn isolated_env_pairs(home: &Path) -> Vec<(OsString, OsString)> {
     pairs
 }
 
-pub fn isolated_cli_command(home: &Path) -> Command {
-    let mut cmd = Command::new(BIN);
+pub fn copy_cli_binary(dest: &Path) {
+    if let Some(parent) = dest.parent() {
+        fs::create_dir_all(parent).expect("create parent dir for copied cli binary");
+    }
+    fs::copy(BIN, dest).expect("copy cli binary");
+}
+
+pub fn isolated_cli_command_for_exe(exe: &Path, home: &Path) -> Command {
+    let mut cmd = Command::new(exe);
     cmd.env_clear();
     cmd.envs(isolated_env_pairs(home));
     cmd
+}
+
+pub fn isolated_cli_command(home: &Path) -> Command {
+    isolated_cli_command_for_exe(Path::new(BIN), home)
 }
 
 pub fn isolated_tokio_cli_command(home: &Path) -> tokio::process::Command {

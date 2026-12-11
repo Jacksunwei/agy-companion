@@ -188,18 +188,50 @@ pub fn resolve_desired_version<'a>(
     }
 }
 
-fn is_executable_regular_file(path: &Path) -> bool {
-    let Ok(meta) = fs::metadata(path) else {
-        return false;
-    };
+/// File identity snapshot used to detect binary replacements on disk.
+///
+/// On Unix, includes `(dev, ino)` so atomic `rename` swaps with identical byte
+/// length and mtime granularity are still detected.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BinaryFingerprint {
     #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        meta.is_file() && (meta.permissions().mode() & 0o111 != 0)
-    }
-    #[cfg(not(unix))]
-    {
-        meta.is_file()
+    pub dev: u64,
+    #[cfg(unix)]
+    pub ino: u64,
+    pub len: u64,
+    pub modified: Option<SystemTime>,
+}
+
+impl BinaryFingerprint {
+    /// Captures a fingerprint for a regular executable file (following symlinks).
+    ///
+    /// Returns `None` if `path` is missing, not a regular file, non-executable on
+    /// Unix, or `fs::metadata` fails.
+    pub fn capture(path: &Path) -> Option<Self> {
+        let meta = fs::metadata(path).ok()?;
+        if !meta.is_file() {
+            return None;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{MetadataExt, PermissionsExt};
+            if meta.permissions().mode() & 0o111 == 0 {
+                return None;
+            }
+            Some(Self {
+                dev: meta.dev(),
+                ino: meta.ino(),
+                len: meta.len(),
+                modified: meta.modified().ok(),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Some(Self {
+                len: meta.len(),
+                modified: meta.modified().ok(),
+            })
+        }
     }
 }
 
@@ -323,7 +355,7 @@ pub(crate) fn parse_cli_version_output(stdout: &str) -> Option<String> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ProbeOutcome {
     Resolved(Option<String>),
-    TimedOut,
+    TransientFailure,
 }
 
 fn probe_binary_version_with_timeout(candidate: &Path, timeout: Duration) -> ProbeOutcome {
@@ -358,8 +390,17 @@ fn probe_binary_version_with_timeout(candidate: &Path, timeout: Duration) -> Pro
             .env_remove(TEST_PLUGIN_POLL_MS_ENV);
     }
 
-    let Ok(mut child) = cmd.spawn() else {
-        return ProbeOutcome::Resolved(None);
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::ExecutableFileBusy | std::io::ErrorKind::NotFound
+            ) =>
+        {
+            return ProbeOutcome::TransientFailure;
+        }
+        Err(_) => return ProbeOutcome::Resolved(None),
     };
     let mut stdout_pipe = child.stdout.take();
     let deadline = Instant::now() + timeout;
@@ -370,7 +411,7 @@ fn probe_binary_version_with_timeout(candidate: &Path, timeout: Duration) -> Pro
                 if Instant::now() >= deadline {
                     let _ = child.kill();
                     let _ = child.wait();
-                    return ProbeOutcome::TimedOut;
+                    return ProbeOutcome::TransientFailure;
                 }
                 std::thread::sleep(VERSION_PROBE_POLL_STEP);
             }
@@ -398,8 +439,7 @@ fn probe_binary_version_with_timeout(candidate: &Path, timeout: Duration) -> Pro
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CachedBinaryProbe {
-    len: u64,
-    modified: Option<SystemTime>,
+    fingerprint: BinaryFingerprint,
     detected_version: Option<String>,
 }
 
@@ -448,20 +488,13 @@ impl BinaryVersionProbeCache {
         F: FnMut(&Path) -> ProbeOutcome,
     {
         for candidate in candidates {
-            if !is_executable_regular_file(candidate) {
-                self.entries.remove(candidate);
-                continue;
-            }
-            let Ok(meta) = fs::metadata(candidate) else {
+            let Some(fingerprint) = BinaryFingerprint::capture(candidate) else {
                 self.entries.remove(candidate);
                 continue;
             };
-            let len = meta.len();
-            let modified = meta.modified().ok();
 
             if let Some(cached) = self.entries.get(candidate)
-                && cached.len == len
-                && cached.modified == modified
+                && cached.fingerprint == fingerprint
             {
                 if cached.detected_version.as_deref() == Some(target_version) {
                     return Some(candidate.clone());
@@ -475,7 +508,7 @@ impl BinaryVersionProbeCache {
             }
             let detected_version = match prober(candidate) {
                 ProbeOutcome::Resolved(version) => version,
-                ProbeOutcome::TimedOut => {
+                ProbeOutcome::TransientFailure => {
                     self.entries.remove(candidate);
                     continue;
                 }
@@ -489,8 +522,7 @@ impl BinaryVersionProbeCache {
             self.entries.insert(
                 candidate.clone(),
                 CachedBinaryProbe {
-                    len,
-                    modified,
+                    fingerprint,
                     detected_version,
                 },
             );
@@ -984,17 +1016,17 @@ mod tests {
 
         let mut cache = BinaryVersionProbeCache::new();
 
-        // 1. Timeout on first attempt is NOT cached; subsequent poll re-probes and matches.
+        // 1. Transient failure (timeout / ETXTBSY / NotFound) is NOT cached; subsequent poll re-probes and matches.
         let mut slow_calls = 0usize;
         let slow_candidates = vec![timed_out_then_ok.clone()];
         let first = cache.find_matching_binary_with_prober(&slow_candidates, "0.2.1", |_| {
             slow_calls += 1;
-            ProbeOutcome::TimedOut
+            ProbeOutcome::TransientFailure
         });
         assert_eq!(first, None);
         assert_eq!(slow_calls, 1);
 
-        // Unchanged (len, mtime): must re-probe instead of returning cached None.
+        // Unchanged fingerprint: must re-probe instead of returning cached None.
         let second = cache.find_matching_binary_with_prober(&slow_candidates, "0.2.1", |_| {
             slow_calls += 1;
             ProbeOutcome::Resolved(Some("0.2.1".to_string()))
@@ -1002,19 +1034,19 @@ mod tests {
         assert_eq!(second, Some(timed_out_then_ok.clone()));
         assert_eq!(slow_calls, 2);
 
-        // Unchanged (len, mtime) after Resolved(Some("0.2.1")): cache hit (still 2 calls).
+        // Unchanged fingerprint after Resolved(Some("0.2.1")): cache hit (still 2 calls).
         let third = cache.find_matching_binary_with_prober(&slow_candidates, "0.2.1", |_| {
             slow_calls += 1;
-            ProbeOutcome::TimedOut
+            ProbeOutcome::TransientFailure
         });
         assert_eq!(third, Some(timed_out_then_ok.clone()));
         assert_eq!(slow_calls, 2);
 
-        // 2. Mutating binary then hitting TimedOut evicts stale cache entry without caching TimedOut.
+        // 2. Mutating binary then hitting TransientFailure evicts stale cache entry without caching TransientFailure.
         fs::write(&timed_out_then_ok, b"binary-1-mutated").expect("rewrite slow");
         let fourth = cache.find_matching_binary_with_prober(&slow_candidates, "0.2.2", |_| {
             slow_calls += 1;
-            ProbeOutcome::TimedOut
+            ProbeOutcome::TransientFailure
         });
         assert_eq!(fourth, None);
         assert_eq!(slow_calls, 3);
@@ -1025,7 +1057,7 @@ mod tests {
         assert_eq!(fifth, Some(timed_out_then_ok));
         assert_eq!(slow_calls, 4);
 
-        // 3. Resolved(None) IS cached for unchanged (len, mtime).
+        // 3. Resolved(None) IS cached for unchanged fingerprint.
         let mut broken_calls = 0usize;
         let broken_candidates = vec![broken_bin];
         assert_eq!(
@@ -1044,5 +1076,117 @@ mod tests {
             None
         );
         assert_eq!(broken_calls, 1);
+    }
+
+    #[test]
+    fn probe_binary_version_treats_missing_binary_as_transient_failure() {
+        let temp = TempDir::new().expect("tempdir");
+        let missing = temp.path().join("does-not-exist");
+        assert_eq!(
+            probe_binary_version_with_timeout(&missing, Duration::from_millis(50)),
+            ProbeOutcome::TransientFailure
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn binary_fingerprint_capture_handles_regular_symlink_invalid_and_atomic_rename() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let temp = TempDir::new().expect("tempdir");
+
+        // Missing file and directory -> None.
+        assert_eq!(
+            BinaryFingerprint::capture(&temp.path().join("missing")),
+            None
+        );
+        assert_eq!(BinaryFingerprint::capture(temp.path()), None);
+
+        // Non-executable regular file (0o644) -> None.
+        let bin = temp.path().join("agy-companion");
+        fs::write(&bin, "#!/bin/sh\necho 'agy-companion 0.2.0'\n").expect("write bin");
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o644)).expect("chmod 644");
+        assert_eq!(BinaryFingerprint::capture(&bin), None);
+
+        // Executable regular file (0o755) -> Some with dev/ino/len/modified.
+        fs::set_permissions(&bin, fs::Permissions::from_mode(0o755)).expect("chmod 755");
+        let fp1 = BinaryFingerprint::capture(&bin).expect("capture fp1");
+        assert_eq!(fp1.len, fs::metadata(&bin).expect("meta").len());
+
+        // Symlink to executable target -> follows symlink and captures identical fingerprint.
+        let link = temp.path().join("agy-companion-link");
+        symlink(&bin, &link).expect("symlink");
+        assert_eq!(BinaryFingerprint::capture(&link), Some(fp1));
+
+        // Atomic rename with identical byte length & identical mtime -> different inode -> fp2 != fp1.
+        let staged = temp.path().join("agy-companion.staged");
+        fs::write(&staged, "#!/bin/sh\necho 'agy-companion 0.2.0'\n").expect("write staged");
+        fs::set_permissions(&staged, fs::Permissions::from_mode(0o755)).expect("chmod staged");
+        if let Some(orig_mtime) = fp1.modified {
+            fs::File::options()
+                .write(true)
+                .open(&staged)
+                .expect("open staged")
+                .set_modified(orig_mtime)
+                .expect("set_modified");
+        }
+        fs::rename(&staged, &bin).expect("atomic rename");
+
+        let fp2 = BinaryFingerprint::capture(&bin).expect("capture fp2");
+        assert_eq!(fp2.len, fp1.len);
+        assert_eq!(fp2.modified, fp1.modified);
+        assert_ne!(fp2.ino, fp1.ino);
+        assert_ne!(fp2, fp1);
+        // Symlink also observes the new target fingerprint.
+        assert_eq!(BinaryFingerprint::capture(&link), Some(fp2));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn probe_cache_invalidates_on_unix_inode_change_with_identical_len_and_mtime() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = TempDir::new().expect("tempdir");
+        let fake_bin = temp.path().join("agy-companion");
+        // Both versions have exact same byte length.
+        let v3 = "#!/bin/sh\necho 'agy-companion 0.0.3'\n";
+        let v4 = "#!/bin/sh\necho 'agy-companion 0.0.4'\n";
+        assert_eq!(v3.len(), v4.len());
+
+        fs::write(&fake_bin, v3).expect("write v3");
+        fs::set_permissions(&fake_bin, fs::Permissions::from_mode(0o755)).expect("chmod v3");
+        let fp1 = BinaryFingerprint::capture(&fake_bin).expect("fp1");
+
+        let mut cache = BinaryVersionProbeCache::new();
+        let candidates = vec![fake_bin.clone()];
+
+        assert_eq!(cache.find_matching_binary(&candidates, "0.0.4"), None);
+        assert_eq!(cache.probe_invocations, 1);
+
+        // Atomic replace with identical len and identical mtime, different inode.
+        let staged = temp.path().join("agy-companion.new");
+        fs::write(&staged, v4).expect("write v4");
+        fs::set_permissions(&staged, fs::Permissions::from_mode(0o755)).expect("chmod v4");
+        if let Some(orig_mtime) = fp1.modified {
+            fs::File::options()
+                .write(true)
+                .open(&staged)
+                .expect("open staged")
+                .set_modified(orig_mtime)
+                .expect("set_modified");
+        }
+        fs::rename(&staged, &fake_bin).expect("atomic rename");
+
+        let fp2 = BinaryFingerprint::capture(&fake_bin).expect("fp2");
+        assert_eq!(fp2.len, fp1.len);
+        assert_eq!(fp2.modified, fp1.modified);
+        assert_ne!(fp2.ino, fp1.ino);
+
+        // Cache must invalidate due to inode change and match 0.0.4.
+        assert_eq!(
+            cache.find_matching_binary(&candidates, "0.0.4"),
+            Some(fake_bin)
+        );
+        assert_eq!(cache.probe_invocations, 2);
     }
 }

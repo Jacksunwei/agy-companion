@@ -10,7 +10,7 @@ use tokio::sync::Notify;
 
 use crate::common::ChildGuard;
 #[cfg(unix)]
-use crate::common::DetachedPidFileGuard;
+use crate::common::{DetachedPidFileGuard, copy_cli_binary, isolated_cli_command_for_exe};
 use crate::common::{
     config_with_port, free_loopback_port, isolated_cli_command, loopback_http_client,
     run_with_captured_files, spawn_mock_health, spawn_serve_and_wait_healthy,
@@ -1277,6 +1277,175 @@ async fn sidecar_self_execs_in_place_after_bootstrap_upgrade_preserving_pid_and_
 
     drop(sidecar_guard);
     drop(old_guard);
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sidecar_self_execs_in_place_on_same_version_binary_rebuild_preserving_pid_and_web_ui() {
+    let temp = TempDir::new().expect("tempdir");
+    let cfg_path = write_test_config_with_upstream(&temp, None);
+    let pid_path = temp.path().join("proxy.pid");
+    let plugin_dir = temp.path().join("plugin");
+    std::fs::create_dir_all(&plugin_dir).expect("mkdir plugin");
+    let manifest_path = plugin_dir.join("plugin.json");
+    std::fs::write(
+        &manifest_path,
+        format!(
+            r#"{{"name":"agy-companion","version":"{}"}}"#,
+            env!("CARGO_PKG_VERSION")
+        ),
+    )
+    .expect("write matching manifest");
+
+    let bin_dir = temp.path().join("bin");
+    let sidecar_exe = bin_dir.join("agy-companion");
+    copy_cli_binary(&sidecar_exe);
+
+    let client = loopback_http_client();
+    let _detached_cleanup = DetachedPidFileGuard::new(pid_path.clone());
+
+    // 1. Start healthy bootstrap daemon on an ephemeral port at CARGO_PKG_VERSION.
+    let (bootstrap_guard, port, _) = spawn_serve_and_wait_healthy(client, &cfg_path, |port| {
+        let mut cmd = isolated_cli_command(temp.path());
+        cmd.args(["serve", "--port", &port.to_string(), "--config"])
+            .arg(&cfg_path);
+        cmd
+    })
+    .await;
+    let bootstrap_pid = bootstrap_guard.id();
+
+    // 2. Start Sidecar from the copied binary with Sidecar Web UI enabled.
+    let ui_port = free_loopback_port();
+    let ui_token = "same-version-self-exec-test-token";
+    let mut sidecar_cmd = isolated_cli_command_for_exe(&sidecar_exe, temp.path());
+    sidecar_cmd
+        .env("AGY_COMPANION_PLUGIN_DIR", &plugin_dir)
+        .env("AGY_COMPANION_TEST_PLUGIN_POLL_MS", "75")
+        .env("ANTIGRAVITY_SIDECAR_WEB_PORT", ui_port.to_string())
+        .env("ANTIGRAVITY_SIDECAR_UI_TOKEN", ui_token)
+        .args(["serve", "--port", &port.to_string(), "--config"])
+        .arg(&cfg_path)
+        .arg("--adopt-running");
+    let stderr_path = temp.path().join("same_version_self_exec.stderr");
+    let stderr_file = std::fs::File::create(&stderr_path).expect("create stderr file");
+    sidecar_cmd
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::from(stderr_file));
+    let mut sidecar_guard = ChildGuard::new(sidecar_cmd.spawn().expect("spawn sidecar"));
+    let sidecar_pid = sidecar_guard.id();
+
+    // Wait for initial Sidecar Web UI to be ready.
+    let ui_ready_deadline = Instant::now() + Duration::from_secs(5);
+    let mut ui_ready = false;
+    while Instant::now() < ui_ready_deadline {
+        if let Ok(resp) = client
+            .get(format!("http://127.0.0.1:{ui_port}/"))
+            .timeout(Duration::from_millis(250))
+            .send()
+            .await
+            && resp.status() == reqwest::StatusCode::OK
+        {
+            ui_ready = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    assert!(ui_ready, "initial sidecar Web UI must be listening");
+
+    // 3. Atomically replace the copied binary (new inode, identical CARGO_PKG_VERSION).
+    let staged_exe = bin_dir.join("agy-companion.rebuilt");
+    copy_cli_binary(&staged_exe);
+    std::fs::rename(&staged_exe, &sidecar_exe).expect("atomically replace sidecar binary");
+
+    let exec_deadline = Instant::now() + Duration::from_secs(8);
+    let mut saw_self_exec = false;
+    while Instant::now() < exec_deadline {
+        let stderr = std::fs::read_to_string(&stderr_path).unwrap_or_default();
+        if stderr.contains("self-execing updated sidecar binary") {
+            saw_self_exec = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    assert!(
+        saw_self_exec,
+        "sidecar must self-exec in-place on same-version binary rebuild; stderr={}",
+        std::fs::read_to_string(&stderr_path).unwrap_or_default()
+    );
+
+    // 4. Verify the sidecar kept the exact same PID and re-bound the Sidecar Web UI.
+    assert!(
+        sidecar_guard
+            .try_wait()
+            .expect("try_wait sidecar")
+            .is_none(),
+        "self-exec must keep the exact same sidecar PID ({sidecar_pid}) alive"
+    );
+
+    let rebind_deadline = Instant::now() + Duration::from_secs(5);
+    let mut converged_settings: Option<serde_json::Value> = None;
+    while Instant::now() < rebind_deadline {
+        if let Ok(resp) = client
+            .post(format!("http://127.0.0.1:{ui_port}/_api/get_settings"))
+            .header("content-type", "application/json")
+            .header("x-sidecar-token", ui_token)
+            .body("{}")
+            .timeout(Duration::from_millis(500))
+            .send()
+            .await
+            && resp.status() == reqwest::StatusCode::OK
+            && let Ok(val) = resp.json::<serde_json::Value>().await
+            && val.get("version_skew") == Some(&serde_json::Value::Bool(false))
+        {
+            converged_settings = Some(val);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let settings = converged_settings.expect(
+        "re-exec'd sidecar Web UI must re-bind ANTIGRAVITY_SIDECAR_WEB_PORT with version_skew=false",
+    );
+    assert_eq!(
+        settings.pointer("/proxy/version").and_then(|v| v.as_str()),
+        Some(env!("CARGO_PKG_VERSION"))
+    );
+
+    // 5. Wait > ADOPT_RUNNING_POLL_INTERVAL (500ms) after re-bound 200 OK to prove zero exec loop.
+    tokio::time::sleep(Duration::from_millis(650)).await;
+    assert!(
+        sidecar_guard
+            .try_wait()
+            .expect("try_wait sidecar after steady period")
+            .is_none(),
+        "sidecar PID ({sidecar_pid}) must remain alive after steady period"
+    );
+    let steady_stderr = std::fs::read_to_string(&stderr_path).unwrap_or_default();
+    assert_eq!(
+        steady_stderr
+            .matches("self-execing updated sidecar binary")
+            .count(),
+        1,
+        "same-version rebuild must trigger exactly one self-exec (no exec loop); stderr={steady_stderr}"
+    );
+
+    let steady_health = expect_healthy(
+        client,
+        port,
+        "proxy daemon must remain healthy after sidecar same-version self-exec",
+    )
+    .await;
+    assert_eq!(steady_health.version, env!("CARGO_PKG_VERSION"));
+    assert_eq!(steady_health.role.as_deref(), Some("standalone"));
+    assert_eq!(
+        read_proxy_pid(&pid_path)
+            .expect("read steady pid")
+            .expect("steady pid present")
+            .pid,
+        bootstrap_pid
+    );
+
+    drop(sidecar_guard);
+    drop(bootstrap_guard);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
