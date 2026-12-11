@@ -72,6 +72,17 @@ AI_ATTRIBUTION_RE = re.compile(
     re.IGNORECASE,
 )
 
+NON_AI_AUTOMATION_COAUTHOR_RE = re.compile(
+    r"^\s*co-authored-by:\s*(dependabot|renovate|github-actions)\[bot\]\s*<[^<>]+>\s*$",
+    re.IGNORECASE,
+)
+
+
+def _is_ai_attribution_line(line: str) -> bool:
+    if NON_AI_AUTOMATION_COAUTHOR_RE.match(line):
+        return False
+    return bool(AI_ATTRIBUTION_RE.search(line))
+
 UNSAFE_JS_RE = re.compile(
     r"""(^|[^A-Za-z0-9_$])(exec|execSync)\s*\(|shell\s*:\s*(true|['"])"""
 )
@@ -374,7 +385,7 @@ class CheckRunner:
             self.fail(f"{tag} Commit hygiene: git log failed for range {rev_range}")
             return
 
-        hits = [line for line in log_proc.stdout.splitlines() if AI_ATTRIBUTION_RE.search(line)]
+        hits = [line for line in log_proc.stdout.splitlines() if _is_ai_attribution_line(line)]
         if hits:
             self.fail(
                 f"{tag} Commit hygiene: AI attribution detected in commit messages",
