@@ -115,3 +115,27 @@ jobs:
         run: npm --prefix ui ci
       - name: Run OS-dependent verification and opaque-box E2E suite
         run: python -B scripts/check.py --profile os --with-e2e
+      - name: Trace Windows reopen under concurrent test load
+        if: always() && matrix.os == 'windows-latest' && github.head_ref == 'fix/windows-reopen-wait'
+        shell: pwsh
+        run: |
+          $test = Get-ChildItem target/debug/deps/cli_integration-*.exe | Select-Object -First 1
+          if (!$test) { throw 'Missing CLI integration executable' }
+          $failed = 0
+          foreach ($round in 1..10) {
+            $runs = 1..4 | ForEach-Object { Start-Process $test.FullName -ArgumentList 'launch_after_exit_waits','--nocapture' -PassThru -NoNewWindow }
+            while ($runs.Where({!$_.HasExited}).Count) {
+              $snapshot = Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name,CreationDate,CommandLine
+              foreach ($helper in $snapshot.Where({$_.Name -eq 'agy-companion.exe' -and $_.ParentProcessId -in $runs.Id})) {
+                if ($helper.CommandLine -notmatch '--after-exit (\d+)') { continue }
+                $watched = [int]$Matches[1]
+                $owner = $snapshot.Where({$_.ProcessId -eq $watched})
+                $children = $snapshot.Where({$_.ParentProcessId -eq $helper.ProcessId})
+                Write-Host "round=$round helper=$($helper.ProcessId) watched=$watched owner=$($owner.Name) created=$($owner.CreationDate) children=$($children.Name) childIds=$($children.ProcessId)"
+              }
+              Start-Sleep -Milliseconds 750
+            }
+            $failed += $runs.Where({$_.ExitCode -ne 0}).Count
+            if ($failed) { break }
+          }
+          if ($failed) { throw "$failed reopen failures" }
