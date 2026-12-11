@@ -26,7 +26,7 @@ last_verified: 2026-12-10
 | Item | Location | Contract |
 | --- | --- | --- |
 | API key | `auth/opencode-go.json` (`0600`, sibling of `config.json`) | `{ "schema_version": 1, "api_key": "…" }`. Same Bearer-key parse/validate rules as `auth/ollama.json` (shared helpers in `companion-core/src/auth`). `Debug` is redacted via `SecretString`. |
-| Settings | `config.json` → `providers.opencode_go` | `base_url` (default `https://opencode.ai/inference/go`, validated by `validate_upstream_url`), `timeout_secs`, `enabled_models` (bare upstream IDs; default `deepseek-v4.1-flash`, `muse-spark-1.3-contributor`). |
+| Settings | `config.json` → `providers.opencode_go` | `base_url` (default `https://opencode.ai/inference/go`, validated by `validate_upstream_url`), `timeout_secs`, `enabled_models` (bare upstream IDs; default `deepseek-v4.1-flash`, `kimi-k3.1-pro`). |
 | Hot reload | `HotReloadProvider` | The key is re-read per request (stamp-cached, read off the async runtime). Only `base_url` / `timeout_secs` changes rebuild the client. |
 
 **Upstream endpoints**, all under `base_url`:

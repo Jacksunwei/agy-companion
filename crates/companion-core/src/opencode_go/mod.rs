@@ -30,8 +30,9 @@ pub const MAX_ADVERTISED_OPENCODE_GO_OUTPUT_TOKENS: u64 = 131_072;
 pub const MAX_OPENCODE_GO_CONTEXT_WINDOW: u64 = 8 * 1024 * 1024;
 
 /// Default enabled OpenCode Go models (upstream IDs) injected into Antigravity's model picker.
-pub const DEFAULT_ENABLED_OPENCODE_GO_MODELS: &[&str] =
-    &["deepseek-v4.1-flash", "muse-spark-1.3-contributor"];
+/// Both models have `go.training: false` so they work out of the box without enabling
+/// training-data endpoints in OpenCode Console.
+pub const DEFAULT_ENABLED_OPENCODE_GO_MODELS: &[&str] = &["deepseek-v4.1-flash", "kimi-k3.1-pro"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CuratedOpenCodeGoModel {
@@ -203,7 +204,7 @@ pub fn default_enabled_opencode_go_models() -> Vec<String> {
 }
 
 /// One OpenCode Go model as offered in the picker and used for request routing.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct OpenCodeGoModelInfo {
     pub id: String,
     pub display_name: String,
@@ -218,13 +219,25 @@ pub struct OpenCodeGoModelInfo {
     pub efforts: Vec<&'static str>,
     /// Upstream default effort, when advertised.
     pub default_effort: Option<&'static str>,
+    /// Whether OpenCode Go marks this model as featured (`go.featured`).
+    pub featured: bool,
+    /// Whether OpenCode Go marks this model as requiring training-data opt-in (`go.training`).
+    pub training: bool,
+    /// ISO `YYYY-MM-DD` release date when advertised by the live catalog.
+    pub release_date: Option<String>,
+    /// Published USD per 1M input tokens (`cost.text.input.price`).
+    pub input_per_m: Option<f64>,
+    /// Published USD per 1M cached input tokens (`cost.text.input.cache.read`).
+    pub cached_per_m: Option<f64>,
+    /// Published USD per 1M output tokens (`cost.text.output.price`).
+    pub output_per_m: Option<f64>,
 }
 
 /// The OpenCode Go models currently known to this process.
 ///
 /// Starts as the built-in [`CURATED_OPENCODE_GO_MODELS`] list and is replaced by the live
 /// `GET /v1/models` catalog once it has been fetched ([`install_opencode_go_catalog`]).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct OpenCodeGoCatalog {
     pub models: Vec<OpenCodeGoModelInfo>,
     /// `true` when built from the live API rather than the built-in list.
@@ -259,6 +272,12 @@ impl OpenCodeGoCatalog {
                     responses_api: m.responses_api,
                     efforts: seed_reasoning_efforts(m.id).to_vec(),
                     default_effort: None,
+                    featured: false,
+                    training: m.id.contains("-contributor"),
+                    release_date: None,
+                    input_per_m: None,
+                    cached_per_m: None,
+                    output_per_m: None,
                 })
                 .collect(),
             live: false,
@@ -279,7 +298,7 @@ impl OpenCodeGoCatalog {
             .and_then(Value::as_array)
             .ok_or_else(|| invalid("has no data array"))?;
         let mut seen = HashSet::new();
-        let models: Vec<OpenCodeGoModelInfo> = entries
+        let mut models: Vec<OpenCodeGoModelInfo> = entries
             .iter()
             .filter_map(model_info_from_entry)
             .filter(|m| seen.insert(m.id.clone()))
@@ -288,6 +307,18 @@ impl OpenCodeGoCatalog {
         if models.is_empty() {
             return Err(invalid("lists no usable chat models"));
         }
+        models.sort_by(|a, b| {
+            a.training
+                .cmp(&b.training)
+                .then_with(|| b.featured.cmp(&a.featured))
+                .then_with(|| b.release_date.as_deref().cmp(&a.release_date.as_deref()))
+                .then_with(|| {
+                    a.display_name
+                        .to_ascii_lowercase()
+                        .cmp(&b.display_name.to_ascii_lowercase())
+                })
+                .then_with(|| a.id.cmp(&b.id))
+        });
         Ok(Self { models, live: true })
     }
 
@@ -405,6 +436,30 @@ fn model_info_from_entry(entry: &Value) -> Option<OpenCodeGoModelInfo> {
         })
         .unwrap_or_else(|| title_case_id(id));
 
+    let featured = entry
+        .pointer("/go/featured")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let training = entry
+        .pointer("/go/training")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let release_date = entry
+        .get("release_date")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| s.len() == 10 && s.bytes().all(|b| b.is_ascii_digit() || b == b'-'))
+        .map(str::to_string);
+    let non_neg_f64 = |ptr: &str| {
+        entry
+            .pointer(ptr)
+            .and_then(Value::as_f64)
+            .filter(|v| v.is_finite() && *v >= 0.0)
+    };
+    let input_per_m = non_neg_f64("/cost/text/input/price");
+    let cached_per_m = non_neg_f64("/cost/text/input/cache/read").or(input_per_m);
+    let output_per_m = non_neg_f64("/cost/text/output/price");
+
     Some(OpenCodeGoModelInfo {
         id: id.to_string(),
         display_name,
@@ -415,6 +470,12 @@ fn model_info_from_entry(entry: &Value) -> Option<OpenCodeGoModelInfo> {
         responses_api,
         efforts,
         default_effort,
+        featured,
+        training,
+        release_date,
+        input_per_m,
+        cached_per_m,
+        output_per_m,
     })
 }
 

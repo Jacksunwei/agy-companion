@@ -235,11 +235,43 @@ fn live_catalog_caps_models_at_max_catalog_models() {
     let body = format!(r#"{{"data":[{}]}}"#, entries.join(","));
     let catalog = OpenCodeGoCatalog::from_models_json(body.as_bytes()).unwrap();
     assert_eq!(catalog.models.len(), MAX_OPENCODE_GO_CATALOG_MODELS);
-    assert_eq!(catalog.models[0].id, "model-0");
-    assert_eq!(
-        catalog.models[MAX_OPENCODE_GO_CATALOG_MODELS - 1].id,
-        format!("model-{}", MAX_OPENCODE_GO_CATALOG_MODELS - 1)
+    assert!(catalog.find("model-0").is_some());
+    assert!(
+        catalog
+            .find(&format!("model-{}", MAX_OPENCODE_GO_CATALOG_MODELS - 1))
+            .is_some()
     );
+    assert!(
+        catalog
+            .find(&format!("model-{MAX_OPENCODE_GO_CATALOG_MODELS}"))
+            .is_none()
+    );
+}
+
+#[test]
+fn live_catalog_sorts_non_training_featured_newest_and_parses_costs() {
+    let body = br#"{
+      "data": [
+        {"id":"contrib-new","name":"Contrib New","type":"chat","release_date":"2026-12-09","go":{"featured":true,"training":true},"api":{"chat-completions":{}},"cost":{"text":{"input":{"price":0.1,"cache":{"read":0.002}},"output":{"price":0.2}}}},
+        {"id":"old-std","name":"Old Std","type":"chat","release_date":"2026-06-01","go":{"featured":false,"training":false},"api":{"chat-completions":{}}},
+        {"id":"new-std","name":"New Std","type":"chat","release_date":"2026-12-03","go":{"featured":false,"training":false},"api":{"chat-completions":{}}},
+        {"id":"old-feat","name":"Old Feat","type":"chat","release_date":"2026-08-14","go":{"featured":true,"training":false},"api":{"chat-completions":{}}},
+        {"id":"new-feat","name":"New Feat","type":"chat","release_date":"2026-12-01","go":{"featured":true,"training":false},"api":{"chat-completions":{}},"cost":{"text":{"input":{"price":1.5,"cache":{"read":0.15}},"output":{"price":4.5}}}}
+      ]
+    }"#;
+    let catalog = OpenCodeGoCatalog::from_models_json(body).unwrap();
+    let ids: Vec<&str> = catalog.models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec!["new-feat", "old-feat", "new-std", "old-std", "contrib-new"]
+    );
+    let nf = catalog.find("new-feat").unwrap();
+    assert_eq!(nf.input_per_m, Some(1.5));
+    assert_eq!(nf.cached_per_m, Some(0.15));
+    assert_eq!(nf.output_per_m, Some(4.5));
+    assert!(!nf.training);
+    assert!(nf.featured);
+    assert!(catalog.find("contrib-new").unwrap().training);
 }
 
 #[test]
@@ -254,6 +286,12 @@ fn catalog_id_ending_like_an_effort_is_never_split() {
         responses_api: false,
         efforts: vec!["low", "high", "max"],
         default_effort: None,
+        featured: false,
+        training: false,
+        release_date: None,
+        input_per_m: None,
+        cached_per_m: None,
+        output_per_m: None,
     };
     let catalog = OpenCodeGoCatalog {
         models: vec![model("zeta"), model("zeta-max")],
@@ -351,7 +389,11 @@ fn defaults_are_curated_and_valid() {
     let defaults = normalize_enabled_opencode_go_models(default_enabled_opencode_go_models())
         .expect("valid defaults");
     for id in defaults {
-        assert!(find_opencode_go_model(&id).is_some(), "{id}");
+        let model = find_opencode_go_model(&id).unwrap_or_else(|| panic!("missing default {id}"));
+        assert!(
+            !model.training,
+            "default model {id} must not require training opt-in"
+        );
     }
 }
 
