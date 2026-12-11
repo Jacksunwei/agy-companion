@@ -26,7 +26,7 @@ All four synced manifests (`Cargo.toml`, `plugin/plugin.json`, `packages/npm/agy
 Key invariants:
 - **PEP 440 wheel normalization:** `maturin` normalizes `-dev.N` to `.devN` inside wheels while the Rust binary reports raw SemVer (`scripts/package_release_asset.py` bridges both via `versioning.to_pep440()`).
 - **Fail-closed guards:** `release.yml` refuses live publishing on `-dev.N` (`!contains(needs.verify.outputs.version, '-')`), and `scripts/check.py` `[repo 6/7]` fails closed on final `X.Y.Z` releases if `ui/src/whats_new.json` lacks the active `MAJOR.MINOR` entry.
-- **Authorization:** Pushing a live `v*` tag or publishing to GitHub Releases, npm, and PyPI requires explicit human authorization.
+- **Authorization:** Merging a release-prep PR (wait for human review of screenshots and release notes) and pushing a live `v*` tag or publishing to GitHub Releases, npm, and PyPI require explicit human authorization.
 
 ## 2. Optional Pre-Release Dry Run
 
@@ -62,7 +62,7 @@ Expected positive signal: `verify`, all 5 `build` jobs, and `package-verify` suc
 5. On minor or notable user-facing releases, sync user-facing docs, metadata, and hero screenshots:
    - Update `README.md` and `README.zh-CN.md` (provider table, hero copy, Usage steps, alt text), `plugin/README.md`, `plugin/skills/companion/SKILL.md`, and the synced product descriptions across `plugin/plugin.json`, `packages/npm/agy-companion/package.json`, and `packages/python/pyproject.toml`.
    - Re-capture `docs/assets/{settings,monitor,usage}.png` (`420×740 @ 2x`, dark theme, synthetic fixtures) when providers or panel layouts changed, and post a highlighted Before / After PR screenshot comment via `scripts/pr_screenshots.py` (including `#version-popover`).
-6. Verify, commit (`chore(release): prepare vX.Y.Z release`, zero AI attribution), open PR, wait for green CI (`repo-checks` + `ubuntu`/`macos`/`windows`), squash-merge, and fast-forward `main`:
+6. Verify, commit (`chore(release): prepare vX.Y.Z release`, zero AI attribution), open PR, post the screenshot comment, wait for green CI (`repo-checks` + `ubuntu`/`macos`/`windows`), and **pause for human review of the screenshots and release notes before merging**; after approval, squash-merge and fast-forward `main`:
    ```bash
    ./scripts/agent_check.sh
    python3 -B scripts/check.py --profile repo --verify-ui-build
