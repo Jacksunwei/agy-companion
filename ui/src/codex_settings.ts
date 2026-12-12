@@ -3,8 +3,9 @@ import {
   DEFAULT_ENABLED_CODEX_MODELS,
 } from "./catalogs.ts";
 import { createCodexLimitsView } from "./codex_limits.ts";
-import { createIcon, el, type TooltipController } from "./dom.ts";
-import type { AppState, CuratedModelInfo } from "./types.ts";
+import { el, type TooltipController } from "./dom.ts";
+import { createModelChipStrip, type ModelChipItem } from "./provider_card.ts";
+import type { AppState } from "./types.ts";
 
 export interface CodexSettingsActions {
   onStartCodexLogin: () => void;
@@ -176,66 +177,25 @@ export function createCodexSettingsCard(
   codexCard.append(codexFeedbackEl);
 
   // Codex Enabled models (visible when signed in)
-  const codexModSec = el("div", "divider");
-  codexModSec.hidden = true;
-  const cmh = el("div", "sec-h");
-  cmh.append(el("h4", "sec-t", "Enabled models"));
-  const codexModelCountEl = el(
-    "span",
-    "sec-right sec-count num",
-    `${DEFAULT_ENABLED_CODEX_MODELS.length} enabled`,
+  const codexChipItems: ReadonlyArray<ModelChipItem> = CURATED_CODEX_MODEL_CATALOG.map(
+    (model) => ({
+      id: model.id,
+      label: model.label,
+      tooltip: { kind: "model", model },
+    }),
   );
-  codexModelCountEl.setAttribute("role", "status");
-  cmh.append(codexModelCountEl);
-  codexModSec.append(cmh);
-
-  const codexChipStrip = el("div", "chip-strip");
-  codexChipStrip.setAttribute("role", "group");
-  codexChipStrip.setAttribute("aria-label", "Enabled OpenAI Codex models");
-
-  const codexChipMap = new Map<string, { btn: HTMLButtonElement; info: CuratedModelInfo }>();
-  for (const model of CURATED_CODEX_MODEL_CATALOG) {
-    const chip = el("button", "m-chip");
-    chip.type = "button";
-    chip.setAttribute("role", "checkbox");
-    chip.setAttribute("aria-checked", String(model.defaultOn));
-
-    const chk = el("span", "chk");
-    chk.append(createIcon("check"));
-    chip.append(chk, el("span", null, model.label));
-
-    chip.addEventListener("mouseenter", () => tooltip.show(chip, model));
-    chip.addEventListener("mouseleave", () => tooltip.scheduleHide());
-    chip.addEventListener("focus", () => tooltip.show(chip, model));
-    chip.addEventListener("blur", () => tooltip.hideNow());
-    chip.addEventListener("click", () => {
-      tooltip.hideNow();
-      actions.onToggleCodexModel(model.id);
-    });
-
-    codexChipMap.set(model.id, { btn: chip, info: model });
-    codexChipStrip.append(chip);
-  }
-  codexModSec.append(codexChipStrip);
-
-  const codexZeroModelsBox = el("div", "zero-models-note");
-  codexZeroModelsBox.hidden = true;
-  codexZeroModelsBox.append(
-    el("span", null, "No models enabled \u2014 none will appear in Antigravity's selector."),
-  );
-  const codexRestoreDefaultsBtn = el("button", "lnk", "Restore defaults");
-  codexRestoreDefaultsBtn.type = "button";
-  codexRestoreDefaultsBtn.addEventListener("click", () => actions.onRestoreDefaultCodexModels());
-  codexZeroModelsBox.append(codexRestoreDefaultsBtn);
-  codexModSec.append(codexZeroModelsBox);
-
-  const codexModelFeedbackEl = el("div", "status-line");
-  codexModelFeedbackEl.setAttribute("role", "status");
-  codexModelFeedbackEl.hidden = true;
-  codexModSec.append(codexModelFeedbackEl);
+  const codexChipStrip = createModelChipStrip({
+    ariaLabel: "Enabled OpenAI Codex models",
+    tooltip,
+    initialCountText: `${DEFAULT_ENABLED_CODEX_MODELS.length} enabled`,
+    feedbackPlacement: "count",
+    onToggleModel: (modelId) => actions.onToggleCodexModel(modelId),
+    onRestoreDefaultModels: () => actions.onRestoreDefaultCodexModels(),
+  });
+  codexChipStrip.root.hidden = true;
 
   const codexLimitsView = createCodexLimitsView();
-  codexCard.append(codexModSec, codexLimitsView.root);
+  codexCard.append(codexChipStrip.root, codexLimitsView.root);
 
   const update = (state: AppState, writeBusy: boolean): void => {
     const snap = state.snapshot;
@@ -329,39 +289,19 @@ export function createCodexSettingsCard(
       codexFeedbackEl.hidden = true;
     }
 
-    codexModSec.hidden = !codexAuthenticated || codexPending;
+    codexChipStrip.update({
+      visible: codexAuthenticated && !codexPending,
+      items: codexChipItems,
+      enabledIds: codexEnabledSet,
+      canCall,
+      writeBusy,
+      feedback: state.codexModelFeedback,
+    });
     codexLimitsView.update(
       codexAuthenticated && !codexPending &&
         state.sidecarStatus !== "session_expired" && state.sidecarStatus !== "disconnected",
       snap?.codex_usage_limits,
     );
-    const codexEnabledCount = codexEnabledSet.size;
-    codexModelCountEl.classList.toggle(
-      "ok",
-      codexEnabledCount > 0 && state.codexModelFeedback?.tone === "ok",
-    );
-    codexModelCountEl.textContent =
-      codexEnabledCount > 0 && state.codexModelFeedback?.tone === "ok"
-        ? state.codexModelFeedback.text
-        : `${codexEnabledCount} enabled`;
-    for (const [id, entry] of codexChipMap.entries()) {
-      entry.btn.setAttribute("aria-checked", String(codexEnabledSet.has(id)));
-      entry.btn.disabled = !canCall || writeBusy;
-    }
-    codexZeroModelsBox.hidden = codexEnabledCount > 0;
-    codexRestoreDefaultsBtn.disabled = !canCall || writeBusy;
-
-    if (
-      codexEnabledCount > 0 &&
-      state.codexModelFeedback &&
-      state.codexModelFeedback.tone !== "ok"
-    ) {
-      codexModelFeedbackEl.className = `status-line ${state.codexModelFeedback.tone}`;
-      codexModelFeedbackEl.textContent = state.codexModelFeedback.text;
-      codexModelFeedbackEl.hidden = false;
-    } else {
-      codexModelFeedbackEl.hidden = true;
-    }
   };
 
   return {
@@ -371,6 +311,7 @@ export function createCodexSettingsCard(
       codexManualInput.value = "";
     },
     destroy: () => {
+      codexChipStrip.destroy();
       codexLimitsView.destroy();
     },
   };
