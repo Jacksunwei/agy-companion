@@ -36,12 +36,24 @@ test("parsers accept backend payloads and reject malformed ones", () => {
   assert.ok(payload);
   assert.equal(formatUsageLine(payload.usage), "Used: 5h 12% · Week 100% (limit reached)");
   assert.equal(parseOpenCodeGoTestPayload({ ok: "yes" }), null);
+
+  const nonFinite = parseOpenCodeGoTestPayload({
+    ok: true,
+    message: "Connected",
+    usage: {
+      rolling: { status: "ok", percent: Number.NaN },
+      weekly: { status: "ok", percent: Number.POSITIVE_INFINITY },
+      monthly: { status: "ok", percent: Number.NEGATIVE_INFINITY },
+    },
+  });
+  assert.ok(nonFinite);
+  assert.deepEqual(nonFinite.usage, { rolling: null, weekly: null, monthly: null });
 });
 
 test("card saves key, tests usage, toggles models and clears key", async (t) => {
   const env = installFakeDom();
   t.after(env.teardown);
-  const calls: Array<{ name: string; args: Record<string, unknown> }> = [];
+  const calls: Array<{ name: string; args: unknown }> = [];
   let current = status(false, ["glm-5.4"]);
   const opened: string[] = [];
   const tooltip = createTooltipController(env.document.body as unknown as HTMLElement);
@@ -50,11 +62,14 @@ test("card saves key, tests usage, toggles models and clears key", async (t) => 
     callTool: async (name, args, parser) => {
       calls.push({ name, args });
       if (name === "save_opencode_go") {
-        const key = args.api_key as { set?: string } | string | undefined;
-        if (typeof key === "object" && key?.set) current = status(true, current.enabled_models);
+        const obj = args as { api_key?: { set?: string } | "clear"; enabled_models?: string[] };
+        const key = obj.api_key;
+        if (typeof key === "object" && key !== null && key.set) {
+          current = status(true, current.enabled_models);
+        }
         if (key === "clear") current = status(false, current.enabled_models);
-        if (Array.isArray(args.enabled_models)) {
-          current = { ...current, enabled_models: args.enabled_models as string[] };
+        if (Array.isArray(obj.enabled_models)) {
+          current = { ...current, enabled_models: obj.enabled_models };
         }
       }
       const raw =
@@ -256,8 +271,9 @@ test("card collapses large 21+ model catalogs and preserves selected models", as
   t.after(tooltip.destroy);
   const card = createOpenCodeGoCard({
     callTool: async (name, args, parser) => {
-      if (name === "save_opencode_go" && Array.isArray(args.enabled_models)) {
-        current = { ...current, enabled_models: args.enabled_models as string[] };
+      const obj = args as { enabled_models?: string[] };
+      if (name === "save_opencode_go" && Array.isArray(obj.enabled_models)) {
+        current = { ...current, enabled_models: obj.enabled_models };
       }
       const raw = name === "test_opencode_go" ? { ok: true, message: "Connected", usage: null } : current;
       const data = parser(raw);
@@ -474,10 +490,10 @@ test("card propagates busy via onBusyChange, bumps snapshotEpoch on mutations, a
     callTool: async (name, args, parser) => {
       if (name === "save_opencode_go") {
         await saveCall.promise;
-        if (Array.isArray((args as { enabled_models?: unknown }).enabled_models)) {
+        if ("enabled_models" in args && Array.isArray(args.enabled_models)) {
           current = {
             ...current,
-            enabled_models: (args as { enabled_models: string[] }).enabled_models,
+            enabled_models: args.enabled_models,
           };
         }
       }
@@ -598,7 +614,7 @@ test("Clear while editing hides keyRow, clears keyInput.value, and destroy() can
   let current = status(true, ["glm-5.4"]);
   const card = createOpenCodeGoCard({
     callTool: async (name, args, parser) => {
-      if (name === "save_opencode_go" && (args as { api_key?: unknown }).api_key === "clear") {
+      if (name === "save_opencode_go" && "api_key" in args && args.api_key === "clear") {
         current = status(false, current.enabled_models);
       }
       const raw =

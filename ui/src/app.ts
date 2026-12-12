@@ -68,7 +68,9 @@ import {
   callSidecarApi,
   detectSidecarContext,
   isPluginHostProtocol,
+  type AllowedSidecarTool,
   type SidecarApiOutcome,
+  type SidecarToolArgsMap,
 } from "./transport.ts";
 import {
   buildUpdateHeaderRenderState,
@@ -1094,9 +1096,9 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
   /* =========================================================================
    * SIDECAR API INVOCATION HELPERS
    * ========================================================================= */
-  async function callTool<T>(
-    name: string,
-    args: Record<string, unknown>,
+  async function callTool<K extends AllowedSidecarTool, T>(
+    name: K,
+    args: SidecarToolArgsMap[K],
     parser: (raw: unknown) => T | null,
   ): Promise<ToolOutcome<T>> {
     if (!sidecarCtx) {
@@ -1138,7 +1140,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       updateSettingsViews();
     }
 
-    const args: Record<string, unknown> = {};
+    const args: SidecarToolArgsMap["get_settings"] = {};
     if (wakeOpts?.wake) {
       args.wake = true;
     }
@@ -1306,7 +1308,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     };
     const outcome = await callTool(
       "save_settings",
-      args as unknown as Record<string, unknown>,
+      args,
       parseSettingsSnapshot,
     );
     state.saving = false;
@@ -1347,7 +1349,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     };
     const outcome = await callTool(
       "save_settings",
-      args as unknown as Record<string, unknown>,
+      args,
       parseSettingsSnapshot,
     );
     state.clearing = false;
@@ -1417,7 +1419,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     };
     const outcome = await callTool(
       "save_settings",
-      args as unknown as Record<string, unknown>,
+      args,
       parseSettingsSnapshot,
     );
     state.saving = false;
@@ -1727,7 +1729,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     };
     const outcome = await callTool(
       "save_settings",
-      args as unknown as Record<string, unknown>,
+      args,
       parseSettingsSnapshot,
     );
     state.codexBusy = false;
@@ -1801,7 +1803,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     };
     const outcome = await callTool(
       "save_settings",
-      args as unknown as Record<string, unknown>,
+      args,
       parseSettingsSnapshot,
     );
     state.ollamaSaving = false;
@@ -1843,7 +1845,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     };
     const outcome = await callTool(
       "save_settings",
-      args as unknown as Record<string, unknown>,
+      args,
       parseSettingsSnapshot,
     );
     state.ollamaClearing = false;
@@ -1948,7 +1950,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     };
     const outcome = await callTool(
       "save_settings",
-      args as unknown as Record<string, unknown>,
+      args,
       parseSettingsSnapshot,
     );
     state.ollamaSaving = false;
@@ -2009,7 +2011,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     }
     updateSettingsViews();
 
-    const args: Record<string, unknown> = forceRefresh
+    const args: SidecarToolArgsMap["get_openrouter_models"] = forceRefresh
       ? { scope: "all", force_refresh: true }
       : { scope: "all" };
     const outcome = await callTool(
@@ -2047,7 +2049,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     openrouterKeyReqId += 1;
     const reqId = openrouterKeyReqId;
 
-    const args: Record<string, unknown> = forceRefresh ? { force_refresh: true } : {};
+    const args: SidecarToolArgsMap["get_openrouter_key"] = forceRefresh ? { force_refresh: true } : {};
     const outcome = await callTool("get_openrouter_key", args, parseGetOpenRouterKeyResult);
     if (lifecycle.isDestroyed() || reqId !== openrouterKeyReqId) return;
 
@@ -2100,7 +2102,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     };
     const outcome = await callTool(
       "save_settings",
-      args as unknown as Record<string, unknown>,
+      args,
       parseSettingsSnapshot,
     );
     state.openrouterSaving = false;
@@ -2158,7 +2160,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     };
     const outcome = await callTool(
       "save_settings",
-      args as unknown as Record<string, unknown>,
+      args,
       parseSettingsSnapshot,
     );
     state.openrouterClearing = false;
@@ -2244,7 +2246,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     };
     const outcome = await callTool(
       "save_settings",
-      args as unknown as Record<string, unknown>,
+      args,
       parseSettingsSnapshot,
     );
     state.openrouterZdrSaving = false;
@@ -2277,7 +2279,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     };
     const outcome = await callTool(
       "save_settings",
-      args as unknown as Record<string, unknown>,
+      args,
       parseSettingsSnapshot,
     );
     state.openrouterSaving = false;
@@ -2339,7 +2341,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     const args: SaveSettingsArgs = { account_plan: plan };
     const outcome = await callTool(
       "save_settings",
-      args as unknown as Record<string, unknown>,
+      args,
       parseSettingsSnapshot,
     );
     state.saving = false;
@@ -2379,7 +2381,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     const args: SaveSettingsArgs = { check_for_updates: enabled };
     const outcome = await callTool(
       "save_settings",
-      args as unknown as Record<string, unknown>,
+      args,
       parseSettingsSnapshot,
     );
     state.saving = false;

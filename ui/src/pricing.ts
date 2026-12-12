@@ -966,6 +966,9 @@ function findKnownModelDisplayName(
   candidate: string,
   presets: ReadonlyArray<ModelPreset>,
 ): string | null {
+  const curatedOpenRouter = CURATED_OPENROUTER_MODEL_CATALOG.find((m) => m.id === candidate);
+  if (curatedOpenRouter) return curatedOpenRouter.displayName;
+
   const preset = presets.find((p) => normalizeModelId(p.id) === candidate);
   if (preset) return preset.display_name;
 
@@ -977,9 +980,6 @@ function findKnownModelDisplayName(
 
   const curatedOllama = CURATED_OLLAMA_MODEL_CATALOG.find((m) => m.id === candidate);
   if (curatedOllama) return curatedOllama.displayName;
-
-  const curatedOpenRouter = CURATED_OPENROUTER_MODEL_CATALOG.find((m) => m.id === candidate);
-  if (curatedOpenRouter) return curatedOpenRouter.displayName;
 
   if (candidate === "antigravity-builtin") return "Antigravity Built-in";
   return EXTRA_MODEL_DISPLAY_NAMES[candidate] ?? null;

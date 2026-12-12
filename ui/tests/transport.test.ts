@@ -98,7 +98,12 @@ describe("sidecar transport helpers", () => {
       const ctx = { token: "tok-codex", conversationId: "conv-codex-123456" };
       const pass = (raw: unknown) => raw;
 
-      const rejected = await callSidecarApi(ctx, "not_allowed_tool", {}, pass);
+      const rejected = await callSidecarApi(
+        ctx,
+        "not_allowed_tool" as unknown as "get_settings",
+        {},
+        pass,
+      );
       assert.equal(rejected.ok, false);
       assert.equal(requests.length, 0);
 
@@ -113,12 +118,10 @@ describe("sidecar transport helpers", () => {
         "get_openrouter_models",
         "get_openrouter_key",
       ] as const) {
-        const res = await callSidecarApi(
-          ctx,
-          tool,
-          tool === "complete_codex_login" ? { callback_input: "code#state" } : {},
-          pass,
-        );
+        const res =
+          tool === "complete_codex_login"
+            ? await callSidecarApi(ctx, tool, { callback_input: "code#state" }, pass)
+            : await callSidecarApi(ctx, tool, {}, pass);
         assert.equal(res.ok, true, `${tool} should be allowed`);
       }
 

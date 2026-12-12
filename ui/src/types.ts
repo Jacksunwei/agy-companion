@@ -92,6 +92,12 @@ export interface RedactedOpenRouterConfig {
   zdr_only: boolean;
 }
 
+export interface RedactedOpenCodeGoConfig {
+  base_url: string;
+  enabled_models: string[];
+  timeout_secs: number;
+}
+
 export interface RedactedConfig {
   schema_version: number;
   proxy: ProxyConfig;
@@ -100,6 +106,7 @@ export interface RedactedConfig {
     codex: RedactedCodexConfig;
     ollama: RedactedOllamaConfig;
     openrouter: RedactedOpenRouterConfig;
+    opencode_go?: RedactedOpenCodeGoConfig;
   };
   launcher_auto_start: boolean | null;
   check_for_updates?: boolean | null;
@@ -946,7 +953,7 @@ export const CURATED_OPENROUTER_MODEL_CATALOG: ReadonlyArray<CuratedModelInfo> =
 export const DEFAULT_OPENROUTER_MODEL_PRESETS: ReadonlyArray<ModelPreset> =
   CURATED_OPENROUTER_MODEL_CATALOG.map((m) => ({
     id: m.id,
-    display_name: m.displayName,
+    display_name: `${m.displayName} (OpenRouter)`,
     short_label: m.label,
   }));
 
@@ -957,6 +964,17 @@ export const DEFAULT_OPENROUTER_CONFIG: RedactedOpenRouterConfig = {
   enabled_models: [...DEFAULT_ENABLED_OPENROUTER_MODELS],
   timeout_secs: 900,
   zdr_only: false,
+};
+
+export const DEFAULT_ENABLED_OPENCODE_GO_MODELS: ReadonlyArray<string> = [
+  "deepseek-v4.1-flash",
+  "kimi-k3.1-pro",
+];
+
+export const DEFAULT_OPENCODE_GO_CONFIG: RedactedOpenCodeGoConfig = {
+  base_url: "https://opencode.ai/inference/go",
+  enabled_models: [...DEFAULT_ENABLED_OPENCODE_GO_MODELS],
+  timeout_secs: 900,
 };
 
 export const DEFAULT_CONFIG: RedactedConfig = {
@@ -985,6 +1003,10 @@ export const DEFAULT_CONFIG: RedactedConfig = {
     openrouter: {
       ...DEFAULT_OPENROUTER_CONFIG,
       enabled_models: [...DEFAULT_ENABLED_OPENROUTER_MODELS],
+    },
+    opencode_go: {
+      ...DEFAULT_OPENCODE_GO_CONFIG,
+      enabled_models: [...DEFAULT_ENABLED_OPENCODE_GO_MODELS],
     },
   },
   launcher_auto_start: null,
@@ -1211,6 +1233,34 @@ export function parseRedactedOpenRouterConfig(raw: unknown): RedactedOpenRouterC
   };
 }
 
+function parseRedactedOpenCodeGoConfig(raw: unknown): RedactedOpenCodeGoConfig | null {
+  if (raw === undefined) {
+    return {
+      ...DEFAULT_OPENCODE_GO_CONFIG,
+      enabled_models: [...DEFAULT_ENABLED_OPENCODE_GO_MODELS],
+    };
+  }
+  if (!isRecord(raw)) return null;
+
+  const baseUrl = asString(raw.base_url);
+  const timeoutSecs = asNumber(raw.timeout_secs);
+  if (baseUrl === null || timeoutSecs === null) {
+    return null;
+  }
+
+  const enabledModels = parseEnabledModelsArray(
+    raw.enabled_models,
+    DEFAULT_ENABLED_OPENCODE_GO_MODELS,
+  );
+  if (enabledModels === null) return null;
+
+  return {
+    base_url: baseUrl,
+    enabled_models: enabledModels,
+    timeout_secs: timeoutSecs,
+  };
+}
+
 function parseRedactedConfig(raw: unknown): RedactedConfig | null {
   if (!isRecord(raw) || !isRecord(raw.proxy) || !isRecord(raw.providers)) {
     return null;
@@ -1226,6 +1276,9 @@ function parseRedactedConfig(raw: unknown): RedactedConfig | null {
 
   const openrouter = parseRedactedOpenRouterConfig(raw.providers.openrouter);
   if (openrouter === null) return null;
+
+  const opencodeGo = parseRedactedOpenCodeGoConfig(raw.providers.opencode_go);
+  if (opencodeGo === null) return null;
 
   const schemaVersion = asNumber(raw.schema_version) ?? 1;
   const host = asString(raw.proxy.host);
@@ -1266,6 +1319,7 @@ function parseRedactedConfig(raw: unknown): RedactedConfig | null {
       codex,
       ollama,
       openrouter,
+      opencode_go: opencodeGo,
     },
     launcher_auto_start: asOptionalNullableBoolean(raw.launcher_auto_start),
     check_for_updates: asOptionalNullableBoolean(raw.check_for_updates),
