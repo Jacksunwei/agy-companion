@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { setImmediate } from "node:timers/promises";
+import { mountApp } from "../src/app.ts";
 import { createFooterController } from "../src/footer.ts";
 import { callSidecarApi } from "../src/transport.ts";
 import {
@@ -1527,5 +1529,182 @@ describe("resolveWhatsNew minor-version comparison and #version-popover renderin
     assert.equal(body.children.length, 0);
 
     ctrl.destroy();
+  });
+});
+
+describe("mountApp UpgradePoller snapshotEpoch & failed optimisticUpdate retention", () => {
+  function mountUpdateApp(
+    t: { mock: { method: (obj: object, name: never, fn: (...args: never[]) => unknown) => void } },
+    respond: (path: string, init?: RequestInit) => Response | Promise<Response>,
+  ) {
+    const env = installFakeDom();
+    const origSetTimeout = env.window.setTimeout;
+    const origClearTimeout = env.window.clearTimeout;
+    const trackedTimers = new Map<number, { id: number; fn: () => void; delay: number }>();
+    env.window.setTimeout = (fn: () => void, delay = 0): number => {
+      const id = origSetTimeout(() => {
+        trackedTimers.delete(id);
+        fn();
+      }, delay);
+      trackedTimers.set(id, { id, fn, delay });
+      return id;
+    };
+    env.window.clearTimeout = (id: number): void => {
+      trackedTimers.delete(id);
+      origClearTimeout(id);
+    };
+
+    const hostEvents = env.document.createElement("div");
+    Object.assign(env.window, {
+      location: new URL("https://example.test/?token=fake-sidecar-token"),
+      addEventListener: hostEvents.addEventListener.bind(hostEvents),
+    });
+    const root = env.document.createElement("div");
+    root.id = "app";
+    env.document.body.append(root);
+
+    t.mock.method(globalThis, "fetch" as never, (async (path: string, init?: RequestInit) => {
+      if (path === "/_api/get_opencode_go") {
+        return Response.json({
+          api_key_configured: false,
+          api_key_hint: null,
+          enabled_models: [],
+          supported_models: [],
+        });
+      }
+      return respond(path, init);
+    }) as never);
+
+    const mounted = mountApp();
+    assert.ok(mounted);
+    return {
+      env,
+      root,
+      teardown: () => {
+        mounted.destroy();
+        env.teardown();
+      },
+      flushTimersByDelay: (targetDelay: number): number => {
+        const matching = [...trackedTimers.values()].filter((entry) => entry.delay === targetDelay);
+        for (const entry of matching) {
+          trackedTimers.delete(entry.id);
+          origClearTimeout(entry.id);
+          entry.fn();
+        }
+        return matching.length;
+      },
+    };
+  }
+
+  it("applyUpdateStatus bumps snapshotEpoch so an in-flight get_settings poll cannot overwrite live upgrade status", async (t) => {
+    const stalePoll = Promise.withResolvers<Response>();
+    let settingsCalls = 0;
+    const availableUpdate = makeUpdate({
+      state: "available",
+      current_version: "0.1.3",
+      latest_version: "0.2.0",
+    });
+    const upgradingUpdate = makeUpdate({
+      state: "upgrading",
+      current_version: "0.1.3",
+      latest_version: "0.2.0",
+    });
+    const upgradedUpdate = makeUpdate({
+      state: "upgraded",
+      current_version: "0.1.3",
+      latest_version: "0.2.0",
+    });
+
+    const app = mountUpdateApp(t, (path) => {
+      if (path === "/_api/get_settings") {
+        settingsCalls += 1;
+        if (settingsCalls === 1) {
+          return Response.json(loadActiveSnapshot({ platform: "windows", update: availableUpdate }));
+        }
+        return stalePoll.promise;
+      }
+      if (path === "/_api/start_upgrade") {
+        return Response.json(upgradingUpdate);
+      }
+      if (path === "/_api/get_update_status") {
+        return Response.json(upgradedUpdate);
+      }
+      throw new Error(`unexpected call ${path}`);
+    });
+
+    try {
+      await setImmediate();
+      await setImmediate();
+
+      const pill = () => app.root.querySelector(".hdr-action-pill")!;
+      assert.ok(pill().classList.contains("is-available"));
+
+      pill().click();
+      await setImmediate();
+      await setImmediate();
+      assert.ok(pill().classList.contains("is-upgrading"));
+
+      // Start a 10s get_settings poll while UpgradePoller is running (poll #2 remains in flight).
+      assert.equal(app.flushTimersByDelay(10_000), 1);
+      assert.equal(settingsCalls, 2);
+
+      // UpgradePoller completes (2s timer) -> applyUpdateStatus sets "upgraded" and bumps snapshotEpoch.
+      assert.equal(app.flushTimersByDelay(UPGRADE_POLL_INTERVAL_MS), 1);
+      await setImmediate();
+      await setImmediate();
+      assert.ok(pill().classList.contains("is-upgraded"));
+
+      // Now the older in-flight get_settings poll resolves with stale "available" -> must be discarded!
+      stalePoll.resolve(Response.json(loadActiveSnapshot({ platform: "windows", update: availableUpdate })));
+      await setImmediate();
+      await setImmediate();
+      assert.ok(
+        pill().classList.contains("is-upgraded"),
+        "stale pre-applyUpdateStatus get_settings poll must not revert upgraded pill to available",
+      );
+    } finally {
+      app.teardown();
+    }
+  });
+
+  it("retains failed start_upgrade optimisticUpdate across subsequent 10s get_settings polls still reporting available", async (t) => {
+    const availableUpdate = makeUpdate({
+      state: "available",
+      current_version: "0.1.3",
+      latest_version: "0.2.0",
+    });
+    const app = mountUpdateApp(t, (path) => {
+      if (path === "/_api/get_settings") {
+        return Response.json(loadActiveSnapshot({ platform: "windows", update: availableUpdate }));
+      }
+      if (path === "/_api/start_upgrade") {
+        return Response.json({ error: "Permission denied" }, { status: 500 });
+      }
+      throw new Error(`unexpected call ${path}`);
+    });
+
+    try {
+      await setImmediate();
+      await setImmediate();
+
+      const pill = () => app.root.querySelector(".hdr-action-pill")!;
+      assert.ok(pill().classList.contains("is-available"));
+
+      pill().click();
+      await setImmediate();
+      await setImmediate();
+      assert.ok(pill().classList.contains("is-failed"));
+
+      // Next 10s poll still returns backend state="available" -> local failed state must remain visible.
+      assert.equal(app.flushTimersByDelay(10_000), 1);
+      await setImmediate();
+      await setImmediate();
+      assert.ok(
+        pill().classList.contains("is-failed"),
+        "failed optimisticUpdate must survive subsequent 10s get_settings poll with state=available",
+      );
+    } finally {
+      app.teardown();
+    }
   });
 });

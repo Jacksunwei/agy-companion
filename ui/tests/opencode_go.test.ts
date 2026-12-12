@@ -457,3 +457,134 @@ test("model chips render unified tooltips on hover/focus and clean up via hideIf
   await card.refresh();
   assert.equal(tipEl.classList.contains("visible"), false);
 });
+
+test("card propagates busy via onBusyChange, bumps snapshotEpoch on mutations, and honors isExternalWriteBusy", async (t) => {
+  const env = installFakeDom();
+  t.after(env.teardown);
+  const tooltip = createTooltipController(env.document.body as unknown as HTMLElement);
+  t.after(tooltip.destroy);
+
+  let current = status(true, ["glm-5.4"]);
+  let externalBusy = false;
+  const busyEvents: boolean[] = [];
+  let epochBumps = 0;
+  const saveCall = Promise.withResolvers<void>();
+
+  const card = createOpenCodeGoCard({
+    callTool: async (name, args, parser) => {
+      if (name === "save_opencode_go") {
+        await saveCall.promise;
+        if (Array.isArray((args as { enabled_models?: unknown }).enabled_models)) {
+          current = {
+            ...current,
+            enabled_models: (args as { enabled_models: string[] }).enabled_models,
+          };
+        }
+      }
+      const raw =
+        name === "test_opencode_go" ? { ok: true, message: "Connected", usage: null } : current;
+      const data = parser(raw);
+      return data === null ? { ok: false, error: "bad" } : { ok: true, data };
+    },
+    onOpenExternalUrl: () => {},
+    tooltip,
+    isExternalWriteBusy: () => externalBusy,
+    onBusyChange: (busy: boolean) => {
+      busyEvents.push(busy);
+    },
+    bumpSnapshotEpoch: () => {
+      epochBumps += 1;
+    },
+  });
+  env.document.body.append(card.root as unknown as FakeNode);
+  await card.refresh();
+
+  const root = card.root as unknown as ReturnType<typeof env.document.createElement>;
+  const button = (label: string) =>
+    root.querySelectorAll("button").find((node) => node.textContent === label)!;
+
+  // External write lockout disables OpenCode Go mutation controls and re-enables when cleared
+  externalBusy = true;
+  card.update();
+  assert.equal(button("Test").disabled, true);
+  assert.equal(button("Replace").disabled, true);
+  assert.equal(button("Clear").disabled, true);
+  assert.equal(root.querySelectorAll(".m-chip")[0]!.disabled, true);
+
+  externalBusy = false;
+  card.update();
+  assert.equal(button("Test").disabled, false);
+  assert.equal(button("Replace").disabled, false);
+  assert.equal(button("Clear").disabled, false);
+  assert.equal(root.querySelectorAll(".m-chip")[0]!.disabled, false);
+
+  // Toggling a model fires onBusyChange(true) + bumpSnapshotEpoch on start and onBusyChange(false) + bumpSnapshotEpoch on success
+  const bumpsBeforeSave = epochBumps;
+  root.querySelectorAll(".m-chip")[1]!.click();
+  assert.deepEqual(busyEvents, [true]);
+  assert.equal(epochBumps, bumpsBeforeSave + 1);
+
+  saveCall.resolve();
+  await setImmediate();
+  assert.deepEqual(busyEvents, [true, false]);
+  assert.equal(epochBumps, bumpsBeforeSave + 2);
+});
+
+test("resets busy, calls onBusyChange(false), and re-enables buttons if callTool rejects during save or test", async (t) => {
+  const env = installFakeDom();
+  t.after(env.teardown);
+  const tooltip = createTooltipController(env.document.body as unknown as HTMLElement);
+  t.after(tooltip.destroy);
+
+  const current = status(true, ["glm-5.4"]);
+  const busyEvents: boolean[] = [];
+  let rejectOp: "none" | "save" | "test" = "none";
+
+  const card = createOpenCodeGoCard({
+    callTool: async (name, _args, parser) => {
+      if (name === "save_opencode_go" && rejectOp === "save") {
+        throw new Error("save transport failure");
+      }
+      if (name === "test_opencode_go" && rejectOp === "test") {
+        throw new Error("test transport failure");
+      }
+      const raw =
+        name === "test_opencode_go" ? { ok: true, message: "Connected", usage: null } : current;
+      const data = parser(raw);
+      return data === null ? { ok: false, error: "bad" } : { ok: true, data };
+    },
+    onOpenExternalUrl: () => {},
+    tooltip,
+    onBusyChange: (busy: boolean) => {
+      busyEvents.push(busy);
+    },
+  });
+  env.document.body.append(card.root as unknown as FakeNode);
+  await card.refresh();
+
+  const root = card.root as unknown as ReturnType<typeof env.document.createElement>;
+  const button = (label: string) =>
+    root.querySelectorAll("button").find((node) => node.textContent === label)!;
+
+  // 1) save_opencode_go rejects -> busy resets, onBusyChange(false) fires, buttons re-enable, no unhandled rejection
+  rejectOp = "save";
+  root.querySelectorAll(".m-chip")[1]!.click();
+  await setImmediate();
+  await setImmediate();
+  assert.deepEqual(busyEvents, [true, false]);
+  assert.equal(button("Test").disabled, false);
+  assert.equal(button("Replace").disabled, false);
+  assert.equal(button("Clear").disabled, false);
+  assert.equal(root.querySelectorAll(".m-chip")[1]!.disabled, false);
+
+  // 2) test_opencode_go rejects -> busy resets, onBusyChange(false) fires, buttons re-enable
+  rejectOp = "test";
+  button("Test").click();
+  await setImmediate();
+  await setImmediate();
+  assert.deepEqual(busyEvents, [true, false, true, false]);
+  assert.equal(button("Test").disabled, false);
+  assert.equal(button("Replace").disabled, false);
+  assert.equal(button("Clear").disabled, false);
+  assert.equal(root.querySelectorAll(".m-chip")[1]!.disabled, false);
+});

@@ -25,6 +25,7 @@ import {
   createCatalogRefreshReminder,
   getValidCachedUsage,
   invalidateUsageCacheEntries,
+  isWriteInFlight,
   needsSettingsAttention,
   nextSidecarFailureState,
   nextTabForKey,
@@ -162,6 +163,8 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     openrouterZdrError: null,
     openrouterZdrSaving: false,
 
+    opencodeGoBusy: false,
+
     usageRange: "7d",
     usageUnit: "usd",
     usageGroup: "model",
@@ -189,6 +192,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
   let lastBannerSig: string | null = null;
   let checkingUpdate = false;
   let optimisticUpdate: UpdateStatusSnapshot | null = null;
+  let pendingHostRefresh = false;
   const usageCache: UsageCache = {};
   let usageInvalidatedBeforeEpoch = 0;
   const usageRangeEpochs: Record<UsageRange, number> = { "1d": 0, "7d": 0, "30d": 0 };
@@ -201,7 +205,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       keyFeedbackTimer.schedule(autoDismissMs, () => {
         if (state.keyFeedback === feedback) {
           state.keyFeedback = null;
-          settingsView.update(state);
+          updateSettingsViews();
         }
       });
     }
@@ -214,7 +218,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       codexFeedbackTimer.schedule(autoDismissMs, () => {
         if (state.codexFeedback === feedback) {
           state.codexFeedback = null;
-          settingsView.update(state);
+          updateSettingsViews();
         }
       });
     }
@@ -227,7 +231,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       ollamaKeyFeedbackTimer.schedule(autoDismissMs, () => {
         if (state.ollamaKeyFeedback === feedback) {
           state.ollamaKeyFeedback = null;
-          settingsView.update(state);
+          updateSettingsViews();
         }
       });
     }
@@ -240,7 +244,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       openrouterKeyFeedbackTimer.schedule(autoDismissMs, () => {
         if (state.openrouterKeyFeedback === feedback) {
           state.openrouterKeyFeedback = null;
-          settingsView.update(state);
+          updateSettingsViews();
         }
       });
     }
@@ -253,7 +257,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       openrouterCatalogNoteTimer.schedule(autoDismissMs, () => {
         if (state.openrouterCatalogNote === note) {
           state.openrouterCatalogNote = null;
-          settingsView.update(state);
+          updateSettingsViews();
         }
       });
     }
@@ -274,26 +278,12 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       timer.schedule(FEEDBACK_AUTO_DISMISS_MS, () => {
         if (state[field] === feedback) {
           state[field] = null;
-          settingsView.update(state);
+          updateSettingsViews();
         }
       });
     }
   }
 
-  function isWriteInFlight(): boolean {
-    return (
-      state.saving ||
-      state.clearing ||
-      state.updatingIntegration ||
-      state.reopenBusy ||
-      state.codexBusy ||
-      state.ollamaSaving ||
-      state.ollamaClearing ||
-      state.openrouterSaving === true ||
-      state.openrouterClearing === true ||
-      state.openrouterZdrSaving === true
-    );
-  }
 
   /* =========================================================================
    * STATIC 3-ZONE SHELL MOUNT (PRESERVES INPUT FOCUS & POPOVER STABILITY)
@@ -408,19 +398,19 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       },
       onDraftChange: (draft) => {
         state.apiKeyDraft = draft;
-        settingsView.update(state);
+        updateSettingsViews();
       },
       onOpenGeminiKeyEdit: () => {
         state.geminiKeyEditOpen = true;
         state.clearConfirmOpen = false;
-        settingsView.update(state);
+        updateSettingsViews();
         settingsView.focusKeyInput();
       },
       onCancelGeminiKeyEdit: () => {
         state.geminiKeyEditOpen = false;
         state.apiKeyDraft = "";
         settingsView.clearKeyInputDom();
-        settingsView.update(state);
+        updateSettingsViews();
       },
       onSaveKey: () => {
         void handleSaveKey();
@@ -433,11 +423,11 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
         if (state.clearConfirmOpen) {
           state.geminiKeyEditOpen = false;
         }
-        settingsView.update(state);
+        updateSettingsViews();
       },
       onCancelClear: () => {
         state.clearConfirmOpen = false;
-        settingsView.update(state);
+        updateSettingsViews();
       },
       onClearKey: () => {
         void handleClearKey();
@@ -465,7 +455,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       },
       onCodexManualInputChange: (draft) => {
         state.codexManualInputDraft = draft;
-        settingsView.update(state);
+        updateSettingsViews();
       },
       onCompleteCodexLogin: () => {
         void handleCompleteCodexLogin();
@@ -475,11 +465,11 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       },
       onToggleCodexSignOutConfirm: () => {
         state.codexSignOutConfirmOpen = !state.codexSignOutConfirmOpen;
-        settingsView.update(state);
+        updateSettingsViews();
       },
       onCancelCodexSignOut: () => {
         state.codexSignOutConfirmOpen = false;
-        settingsView.update(state);
+        updateSettingsViews();
       },
       onDisconnectCodex: () => {
         void handleDisconnectCodex();
@@ -492,19 +482,19 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       },
       onOllamaDraftChange: (draft) => {
         state.ollamaApiKeyDraft = draft;
-        settingsView.update(state);
+        updateSettingsViews();
       },
       onOpenOllamaKeyEdit: () => {
         state.ollamaKeyEditOpen = true;
         state.ollamaClearConfirmOpen = false;
-        settingsView.update(state);
+        updateSettingsViews();
         settingsView.focusOllamaKeyInput();
       },
       onCancelOllamaKeyEdit: () => {
         state.ollamaKeyEditOpen = false;
         state.ollamaApiKeyDraft = "";
         settingsView.clearOllamaKeyInputDom();
-        settingsView.update(state);
+        updateSettingsViews();
       },
       onSaveOllamaKey: () => {
         void handleSaveOllamaKey();
@@ -517,11 +507,11 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
         if (state.ollamaClearConfirmOpen) {
           state.ollamaKeyEditOpen = false;
         }
-        settingsView.update(state);
+        updateSettingsViews();
       },
       onCancelOllamaClear: () => {
         state.ollamaClearConfirmOpen = false;
-        settingsView.update(state);
+        updateSettingsViews();
       },
       onClearOllamaKey: () => {
         void handleClearOllamaKey();
@@ -534,19 +524,19 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       },
       onOpenRouterDraftChange: (draft) => {
         state.openrouterApiKeyDraft = draft;
-        settingsView.update(state);
+        updateSettingsViews();
       },
       onOpenOpenRouterKeyEdit: () => {
         state.openrouterKeyEditOpen = true;
         state.openrouterClearConfirmOpen = false;
-        settingsView.update(state);
+        updateSettingsViews();
         settingsView.focusOpenRouterKeyInput();
       },
       onCancelOpenRouterKeyEdit: () => {
         state.openrouterKeyEditOpen = false;
         state.openrouterApiKeyDraft = "";
         settingsView.clearOpenRouterKeyInputDom();
-        settingsView.update(state);
+        updateSettingsViews();
       },
       onSaveOpenRouterKey: () => {
         void handleSaveOpenRouterKey();
@@ -559,11 +549,11 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
         if (state.openrouterClearConfirmOpen) {
           state.openrouterKeyEditOpen = false;
         }
-        settingsView.update(state);
+        updateSettingsViews();
       },
       onCancelOpenRouterClear: () => {
         state.openrouterClearConfirmOpen = false;
-        settingsView.update(state);
+        updateSettingsViews();
       },
       onClearOpenRouterKey: () => {
         void handleClearOpenRouterKey();
@@ -594,11 +584,11 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       },
       onOpenDisableProxyConfirm: () => {
         state.disableProxyConfirmOpen = true;
-        settingsView.update(state);
+        updateSettingsViews();
       },
       onCancelDisableProxy: () => {
         state.disableProxyConfirmOpen = false;
-        settingsView.update(state);
+        updateSettingsViews();
       },
       onDisableProxy: () => {
         void handleSetLauncherIntegration(false);
@@ -624,8 +614,21 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       };
       renderBanner();
     },
+    isExternalWriteBusy: () => isWriteInFlight(state, true),
+    onBusyChange: (busy) => {
+      state.opencodeGoBusy = busy;
+      renderBanner();
+      settingsView.update(state);
+    },
+    bumpSnapshotEpoch: () => {
+      state.snapshotEpoch += 1;
+    },
   });
   settingsView.providerStack.append(openCodeGoCard.root);
+  function updateSettingsViews(): void {
+    settingsView.update(state);
+    openCodeGoCard.update(isWriteInFlight(state, true));
+  }
   settingsView.root.id = "panel-settings";
   settingsView.root.setAttribute("role", "tabpanel");
   settingsView.root.setAttribute("aria-labelledby", "tab-settings");
@@ -786,8 +789,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     } else if (state.activeTab === "usage") {
       usageCtrl.update(state, usageActions, immediate);
     } else {
-      settingsView.update(state);
-      openCodeGoCard.update();
+      updateSettingsViews();
     }
   }
 
@@ -900,7 +902,14 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     }
 
     if (snap.update !== undefined && snap.update !== null) {
-      optimisticUpdate = null;
+      if (
+        !(
+          optimisticUpdate?.state === "failed" &&
+          snap.update.state === "available"
+        )
+      ) {
+        optimisticUpdate = null;
+      }
     }
     if (prevSnap === null && state.connected && !state.standalone) {
       void openCodeGoCard.refresh();
@@ -943,6 +952,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
   }
 
   function applyUpdateStatus(status: UpdateStatusSnapshot): void {
+    state.snapshotEpoch += 1;
     optimisticUpdate = status;
     if (state.snapshot) {
       state.snapshot = { ...state.snapshot, update: status };
@@ -1070,13 +1080,13 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
   ): Promise<void> {
     if (!state.connected || state.standalone || state.refreshing) return;
     if (isBackgroundPoll && state.sidecarStatus === "session_expired") return;
-    if (isBackgroundPoll && isWriteInFlight()) return;
+    if (isBackgroundPoll && isWriteInFlight(state)) return;
 
     const epoch = state.snapshotEpoch;
     state.refreshing = true;
     if (!isBackgroundPoll) {
       renderBanner();
-      settingsView.update(state);
+      updateSettingsViews();
     }
 
     const args: Record<string, unknown> = {};
@@ -1092,26 +1102,33 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     if (lifecycle.isDestroyed()) return;
     lifecycle.markPollCompleted();
 
-    if (!shouldApplyRefresh(epoch, state.snapshotEpoch, isWriteInFlight())) {
-      if (!lifecycle.isDestroyed() && state.sidecarStatus !== "session_expired") {
-        lifecycle.scheduleNextPoll();
+    if (shouldApplyRefresh(epoch, state.snapshotEpoch, isWriteInFlight(state))) {
+      if (outcome.ok) {
+        recordSidecarSuccess();
+        applySnapshot(outcome.data);
+        if (state.activeTab === "usage" && !state.usageLoading) {
+          void loadUsage(state.usageRange, true);
+        }
+      } else {
+        recordSidecarFailure(outcome);
+        state.unhealthyStreak = Math.min(state.unhealthyStreak + 1, UNHEALTHY_BACKOFF_MS.length);
+        if (!state.snapshot) {
+          state.loadError = outcome.error;
+        }
+        renderAll();
       }
-      return;
     }
 
-    if (outcome.ok) {
-      recordSidecarSuccess();
-      applySnapshot(outcome.data);
-      if (state.activeTab === "usage" && !state.usageLoading) {
-        void loadUsage(state.usageRange, true);
-      }
-    } else {
-      recordSidecarFailure(outcome);
-      state.unhealthyStreak = Math.min(state.unhealthyStreak + 1, UNHEALTHY_BACKOFF_MS.length);
-      if (!state.snapshot) {
-        state.loadError = outcome.error;
-      }
-      renderAll();
+    if (
+      pendingHostRefresh &&
+      !lifecycle.isDestroyed() &&
+      state.connected &&
+      !state.standalone &&
+      state.sidecarStatus !== "session_expired"
+    ) {
+      pendingHostRefresh = false;
+      void refreshSettings(false);
+      return;
     }
 
     if (!lifecycle.isDestroyed() && state.sidecarStatus !== "session_expired") {
@@ -1217,11 +1234,11 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
   }
 
   async function handleSaveKey(): Promise<void> {
-    if (!state.connected || state.standalone || isWriteInFlight()) return;
+    if (!state.connected || state.standalone || isWriteInFlight(state)) return;
     const validationErr = validateApiKey(state.apiKeyDraft);
     if (validationErr) {
       setKeyFeedback({ tone: "err", text: validationErr });
-      settingsView.update(state);
+      updateSettingsViews();
       return;
     }
 
@@ -1229,7 +1246,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     state.snapshotEpoch += 1;
     state.saving = true;
     setKeyFeedback(null);
-    settingsView.update(state);
+    updateSettingsViews();
 
     const args: SaveSettingsArgs = {
       providers: {
@@ -1266,11 +1283,11 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
   }
 
   async function handleClearKey(): Promise<void> {
-    if (!state.connected || state.standalone || isWriteInFlight()) return;
+    if (!state.connected || state.standalone || isWriteInFlight(state)) return;
     state.snapshotEpoch += 1;
     state.clearing = true;
     setKeyFeedback(null);
-    settingsView.update(state);
+    updateSettingsViews();
 
     const args: SaveSettingsArgs = {
       providers: {
@@ -1305,37 +1322,40 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
   }
 
   async function handleTestConnection(): Promise<void> {
-    if (!state.connected || state.standalone || state.testing || isWriteInFlight()) return;
+    if (!state.connected || state.standalone || state.testing || isWriteInFlight(state)) return;
+    const pendingFeedback: InlineFeedback = { tone: "info", text: "Testing connection\u2026" };
     state.testing = true;
-    setKeyFeedback({ tone: "info", text: "Testing connection\u2026" });
-    settingsView.update(state);
+    setKeyFeedback(pendingFeedback);
+    updateSettingsViews();
 
     const outcome = await callTool("test_connection", {}, parseTestConnectionPayload);
     state.testing = false;
     if (lifecycle.isDestroyed()) return;
 
-    if (outcome.ok) {
-      setKeyFeedback(
-        {
-          tone: outcome.data.ok ? "ok" : "err",
-          text: outcome.data.message,
-        },
-        outcome.data.ok ? FEEDBACK_AUTO_DISMISS_MS : undefined,
-      );
-    } else {
-      setKeyFeedback({ tone: "err", text: outcome.error });
+    if (state.keyFeedback === pendingFeedback) {
+      if (outcome.ok) {
+        setKeyFeedback(
+          {
+            tone: outcome.data.ok ? "ok" : "err",
+            text: outcome.data.message,
+          },
+          outcome.data.ok ? FEEDBACK_AUTO_DISMISS_MS : undefined,
+        );
+      } else {
+        setKeyFeedback({ tone: "err", text: outcome.error });
+      }
     }
-    settingsView.update(state);
+    updateSettingsViews();
   }
 
   async function saveEnabledModels(
     nextModels: string[],
     successText: string | null,
   ): Promise<void> {
-    if (!state.connected || state.standalone || isWriteInFlight()) return;
+    if (!state.connected || state.standalone || isWriteInFlight(state)) return;
     state.snapshotEpoch += 1;
     state.saving = true;
-    settingsView.update(state);
+    updateSettingsViews();
 
     const args: SaveSettingsArgs = {
       providers: {
@@ -1429,12 +1449,12 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
   }
 
   async function handleStartCodexLogin(): Promise<void> {
-    if (!state.connected || state.standalone || isWriteInFlight()) return;
+    if (!state.connected || state.standalone || isWriteInFlight(state)) return;
     state.snapshotEpoch += 1;
     state.codexBusy = true;
     setCodexFeedback(null);
     state.codexSignOutConfirmOpen = false;
-    settingsView.update(state);
+    updateSettingsViews();
 
     const outcome = await callTool("start_codex_login", {}, parseStartCodexLoginPayload);
     state.codexBusy = false;
@@ -1475,11 +1495,11 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
   }
 
   async function handleCancelCodexLogin(): Promise<void> {
-    if (!state.connected || state.standalone || isWriteInFlight()) return;
+    if (!state.connected || state.standalone || isWriteInFlight(state)) return;
     state.snapshotEpoch += 1;
     state.codexBusy = true;
     setCodexFeedback(null);
-    settingsView.update(state);
+    updateSettingsViews();
 
     const outcome = await callTool("cancel_codex_login", {}, parseSettingsSnapshot);
     state.codexBusy = false;
@@ -1501,18 +1521,18 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
   }
 
   async function handleCompleteCodexLogin(): Promise<void> {
-    if (!state.connected || state.standalone || isWriteInFlight()) return;
+    if (!state.connected || state.standalone || isWriteInFlight(state)) return;
     const trimmed = state.codexManualInputDraft.trim();
     if (!trimmed) {
       setCodexFeedback({ tone: "err", text: "Paste the callback URL or authorization code first." });
-      settingsView.update(state);
+      updateSettingsViews();
       return;
     }
 
     state.snapshotEpoch += 1;
     state.codexBusy = true;
     setCodexFeedback({ tone: "info", text: "Completing OpenAI Codex sign-in\u2026" });
-    settingsView.update(state);
+    updateSettingsViews();
 
     const outcome = await callTool(
       "complete_codex_login",
@@ -1543,12 +1563,12 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
   }
 
   async function handleTestCodexConnection(): Promise<void> {
-    if (!state.connected || state.standalone || state.codexTesting || isWriteInFlight()) return;
+    if (!state.connected || state.standalone || state.codexTesting || isWriteInFlight(state)) return;
     const startEpoch = state.snapshotEpoch;
     const pendingFeedback: InlineFeedback = { tone: "info", text: "Testing connection\u2026" };
     state.codexTesting = true;
     setCodexFeedback(pendingFeedback);
-    settingsView.update(state);
+    updateSettingsViews();
 
     const outcome = await callTool(
       "test_connection",
@@ -1571,12 +1591,12 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
         setCodexFeedback({ tone: "err", text: outcome.error });
       }
     }
-    settingsView.update(state);
+    updateSettingsViews();
 
     if (
       !outcome.ok ||
       state.sidecarStatus === "session_expired" ||
-      !shouldApplyRefresh(startEpoch, state.snapshotEpoch, isWriteInFlight())
+      !shouldApplyRefresh(startEpoch, state.snapshotEpoch, isWriteInFlight(state))
     ) {
       return;
     }
@@ -1588,7 +1608,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     lifecycle.markPollCompleted();
     if (
       lifecycle.isDestroyed() ||
-      !shouldApplyRefresh(refreshEpoch, state.snapshotEpoch, isWriteInFlight())
+      !shouldApplyRefresh(refreshEpoch, state.snapshotEpoch, isWriteInFlight(state))
     ) {
       return;
     }
@@ -1605,12 +1625,12 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
   }
 
   async function handleDisconnectCodex(): Promise<void> {
-    if (!state.connected || state.standalone || isWriteInFlight()) return;
+    if (!state.connected || state.standalone || isWriteInFlight(state)) return;
     state.snapshotEpoch += 1;
     state.codexBusy = true;
     clearCodexUsageLimits();
     setCodexFeedback(null);
-    settingsView.update(state);
+    updateSettingsViews();
 
     const outcome = await callTool("disconnect_codex", {}, parseSettingsSnapshot);
     // Even on error, sign-out may have committed before the response was lost.
@@ -1642,10 +1662,10 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     nextModels: string[],
     successText: string | null,
   ): Promise<void> {
-    if (!state.connected || state.standalone || isWriteInFlight()) return;
+    if (!state.connected || state.standalone || isWriteInFlight(state)) return;
     state.snapshotEpoch += 1;
     state.codexBusy = true;
-    settingsView.update(state);
+    updateSettingsViews();
 
     const args: SaveSettingsArgs = {
       providers: {
@@ -1707,11 +1727,11 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
   }
 
   async function handleSaveOllamaKey(): Promise<void> {
-    if (!state.connected || state.standalone || isWriteInFlight()) return;
+    if (!state.connected || state.standalone || isWriteInFlight(state)) return;
     const validationErr = validateApiKey(state.ollamaApiKeyDraft, "ollama");
     if (validationErr) {
       setOllamaKeyFeedback({ tone: "err", text: validationErr });
-      settingsView.update(state);
+      updateSettingsViews();
       return;
     }
 
@@ -1719,7 +1739,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     state.snapshotEpoch += 1;
     state.ollamaSaving = true;
     setOllamaKeyFeedback(null);
-    settingsView.update(state);
+    updateSettingsViews();
 
     const args: SaveSettingsArgs = {
       providers: {
@@ -1756,12 +1776,12 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
   }
 
   async function handleClearOllamaKey(): Promise<void> {
-    if (!state.connected || state.standalone || isWriteInFlight()) return;
+    if (!state.connected || state.standalone || isWriteInFlight(state)) return;
     state.snapshotEpoch += 1;
     state.ollamaClearing = true;
     clearOllamaBalance();
     setOllamaKeyFeedback(null);
-    settingsView.update(state);
+    updateSettingsViews();
 
     const args: SaveSettingsArgs = {
       providers: {
@@ -1796,12 +1816,12 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
   }
 
   async function handleTestOllamaConnection(): Promise<void> {
-    if (!state.connected || state.standalone || state.ollamaTesting || isWriteInFlight()) return;
+    if (!state.connected || state.standalone || state.ollamaTesting || isWriteInFlight(state)) return;
     const startEpoch = state.snapshotEpoch;
     const pendingFeedback: InlineFeedback = { tone: "info", text: "Testing connection\u2026" };
     state.ollamaTesting = true;
     setOllamaKeyFeedback(pendingFeedback);
-    settingsView.update(state);
+    updateSettingsViews();
 
     const outcome = await callTool(
       "test_connection",
@@ -1824,12 +1844,12 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
         setOllamaKeyFeedback({ tone: "err", text: outcome.error });
       }
     }
-    settingsView.update(state);
+    updateSettingsViews();
 
     if (
       !outcome.ok ||
       state.sidecarStatus === "session_expired" ||
-      !shouldApplyRefresh(startEpoch, state.snapshotEpoch, isWriteInFlight())
+      !shouldApplyRefresh(startEpoch, state.snapshotEpoch, isWriteInFlight(state))
     ) {
       return;
     }
@@ -1841,7 +1861,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     lifecycle.markPollCompleted();
     if (
       lifecycle.isDestroyed() ||
-      !shouldApplyRefresh(refreshEpoch, state.snapshotEpoch, isWriteInFlight())
+      !shouldApplyRefresh(refreshEpoch, state.snapshotEpoch, isWriteInFlight(state))
     ) {
       return;
     }
@@ -1861,10 +1881,10 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     nextModels: string[],
     successText: string | null,
   ): Promise<void> {
-    if (!state.connected || state.standalone || isWriteInFlight()) return;
+    if (!state.connected || state.standalone || isWriteInFlight(state)) return;
     state.snapshotEpoch += 1;
     state.ollamaSaving = true;
-    settingsView.update(state);
+    updateSettingsViews();
 
     const args: SaveSettingsArgs = {
       providers: {
@@ -1934,7 +1954,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     if (forceRefresh) {
       state.openrouterCatalogError = null;
     }
-    settingsView.update(state);
+    updateSettingsViews();
 
     const args: Record<string, unknown> = forceRefresh
       ? { scope: "all", force_refresh: true }
@@ -1964,7 +1984,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       renderActiveTab();
     } else {
       state.openrouterCatalogError = outcome.error;
-      settingsView.update(state);
+      updateSettingsViews();
     }
   }
 
@@ -1982,7 +2002,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     if (!stillConfigured) {
       state.openrouterKeyStatus = null;
       state.openrouterKeyStaleError = null;
-      settingsView.update(state);
+      updateSettingsViews();
       return;
     }
 
@@ -1998,15 +2018,15 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     } else {
       state.openrouterKeyStaleError = outcome.error;
     }
-    settingsView.update(state);
+    updateSettingsViews();
   }
 
   async function handleSaveOpenRouterKey(): Promise<void> {
-    if (!state.connected || state.standalone || isWriteInFlight()) return;
+    if (!state.connected || state.standalone || isWriteInFlight(state)) return;
     const validationErr = validateApiKey(state.openrouterApiKeyDraft ?? "", "openrouter");
     if (validationErr) {
       setOpenRouterKeyFeedback({ tone: "err", text: validationErr });
-      settingsView.update(state);
+      updateSettingsViews();
       return;
     }
 
@@ -2016,7 +2036,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     state.snapshotEpoch += 1;
     state.openrouterSaving = true;
     setOpenRouterKeyFeedback(null);
-    settingsView.update(state);
+    updateSettingsViews();
 
     const args: SaveSettingsArgs = {
       providers: {
@@ -2064,7 +2084,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
   }
 
   async function handleClearOpenRouterKey(): Promise<void> {
-    if (!state.connected || state.standalone || isWriteInFlight()) return;
+    if (!state.connected || state.standalone || isWriteInFlight(state)) return;
     state.snapshotEpoch += 1;
     openrouterKeyReqId += 1;
     state.openrouterClearing = true;
@@ -2074,7 +2094,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       state.snapshot = { ...state.snapshot, openrouter_key_status: null };
     }
     setOpenRouterKeyFeedback(null);
-    settingsView.update(state);
+    updateSettingsViews();
 
     const args: SaveSettingsArgs = {
       providers: {
@@ -2111,11 +2131,12 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
   }
 
   async function handleTestOpenRouterConnection(): Promise<void> {
-    if (!state.connected || state.standalone || state.openrouterTesting || isWriteInFlight()) return;
+    if (!state.connected || state.standalone || state.openrouterTesting || isWriteInFlight(state)) return;
+    const startEpoch = state.snapshotEpoch;
     const pendingFeedback: InlineFeedback = { tone: "info", text: "Testing connection\u2026" };
     state.openrouterTesting = true;
     setOpenRouterKeyFeedback(pendingFeedback);
-    settingsView.update(state);
+    updateSettingsViews();
 
     const outcome = await callTool(
       "test_connection",
@@ -2138,9 +2159,14 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
         setOpenRouterKeyFeedback({ tone: "err", text: outcome.error });
       }
     }
-    settingsView.update(state);
+    updateSettingsViews();
 
-    if (outcome.ok && state.sidecarStatus !== "session_expired") {
+    if (
+      outcome.ok &&
+      state.sidecarStatus !== "session_expired" &&
+      state.snapshot?.config.providers.openrouter.api_key_configured === true &&
+      shouldApplyRefresh(startEpoch, state.snapshotEpoch, isWriteInFlight(state))
+    ) {
       void loadOpenRouterKeyStatus(true);
       if (state.openrouterCatalog === null) {
         void loadOpenRouterCatalog(false);
@@ -2149,10 +2175,10 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
   }
 
   async function handleToggleOpenRouterZdr(enabled: boolean): Promise<void> {
-    if (!state.connected || state.standalone || isWriteInFlight()) return;
+    if (!state.connected || state.standalone || isWriteInFlight(state)) return;
     state.snapshotEpoch += 1;
     state.openrouterZdrSaving = true;
-    settingsView.update(state);
+    updateSettingsViews();
 
     const args: SaveSettingsArgs = {
       providers: {
@@ -2182,10 +2208,10 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     nextModels: string[],
     successText: string | null,
   ): Promise<void> {
-    if (!state.connected || state.standalone || isWriteInFlight()) return;
+    if (!state.connected || state.standalone || isWriteInFlight(state)) return;
     state.snapshotEpoch += 1;
     state.openrouterSaving = true;
-    settingsView.update(state);
+    updateSettingsViews();
 
     const args: SaveSettingsArgs = {
       providers: {
@@ -2249,11 +2275,11 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
   }
 
   async function handleSelectAccountPlan(plan: AccountPlanChoice): Promise<void> {
-    if (!state.connected || state.standalone || isWriteInFlight()) return;
+    if (!state.connected || state.standalone || isWriteInFlight(state)) return;
     state.snapshotEpoch += 1;
     state.saving = true;
     state.advFeedback = null;
-    settingsView.update(state);
+    updateSettingsViews();
 
     const args: SaveSettingsArgs = { account_plan: plan };
     const outcome = await callTool(
@@ -2285,7 +2311,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     if (
       !state.connected ||
       state.standalone ||
-      isWriteInFlight() ||
+      isWriteInFlight(state) ||
       state.sidecarStatus === "session_expired"
     ) {
       return;
@@ -2293,7 +2319,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     state.snapshotEpoch += 1;
     state.saving = true;
     state.advFeedback = null;
-    settingsView.update(state);
+    updateSettingsViews();
 
     const args: SaveSettingsArgs = { check_for_updates: enabled };
     const outcome = await callTool(
@@ -2317,12 +2343,12 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
   }
 
   async function handleSetLauncherIntegration(enabled: boolean): Promise<void> {
-    if (!state.connected || state.standalone || isWriteInFlight()) return;
+    if (!state.connected || state.standalone || isWriteInFlight(state)) return;
     state.snapshotEpoch += 1;
     state.updatingIntegration = true;
     state.advFeedback = null;
     renderBanner();
-    settingsView.update(state);
+    updateSettingsViews();
 
     const outcome = await callTool(
       "set_launcher_integration",
@@ -2353,11 +2379,11 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
   async function handleReopenWithCompanion(
     tool: "reopen_with_companion" | "cancel_reopen_with_companion",
   ): Promise<void> {
-    if (!state.connected || state.standalone || isWriteInFlight()) return;
+    if (!state.connected || state.standalone || isWriteInFlight(state)) return;
     state.snapshotEpoch += 1;
     state.reopenBusy = true;
     renderBanner();
-    settingsView.update(state);
+    updateSettingsViews();
 
     const outcome = await callTool(tool, {}, parseSettingsSnapshot);
     state.reopenBusy = false;
@@ -2391,6 +2417,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       tooltip.hideNow();
     },
     onDestroy: () => {
+      pendingHostRefresh = false;
       clearUsageRefreshDim();
       upgradePoller.destroy();
       keyFeedbackTimer.cancel();
@@ -2429,6 +2456,10 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     },
     onHostRefresh: () => {
       invalidateUsageCache();
+      if (state.refreshing) {
+        pendingHostRefresh = true;
+        return;
+      }
       void refreshSettings(false);
     },
   });

@@ -680,3 +680,207 @@ test("mountApp honors explicit { root: null } and ignores late in-flight get_set
     await setImmediate();
   }
 });
+
+test("companion-refresh arriving while state.refreshing is true queues one follow-up get_settings refresh", async (t) => {
+  const inFlightPoll = Promise.withResolvers<Response>();
+  let settingsCalls = 0;
+  let followUpResolved = false;
+
+  const app = await mountUsageApp(t, {
+    getSettingsResponse: () => {
+      settingsCalls += 1;
+      if (settingsCalls === 1) {
+        return Response.json(structuredClone(baseSnapshot));
+      }
+      if (settingsCalls === 2) {
+        return inFlightPoll.promise;
+      }
+      followUpResolved = true;
+      const refreshed = structuredClone(baseSnapshot);
+      refreshed.proxy_rss_bytes = 42 * 1024 * 1024;
+      return Response.json(refreshed);
+    },
+  });
+
+  assert.equal(settingsCalls, 1);
+
+  // Trigger 10s background poll so state.refreshing is true
+  assert.equal(app.flushTimersByDelay(10_000), 1);
+  assert.equal(settingsCalls, 2);
+
+  // companion-refresh arrives while poll #2 is in flight -> queued instead of dropped
+  app.hostEvents.dispatchEvent(
+    Object.assign(new FakeEvent("message"), { data: { type: "companion-refresh" } }),
+  );
+  assert.equal(settingsCalls, 2, "must not start overlapping get_settings while refreshing");
+
+  // Poll #2 settles -> queued companion-refresh runs exactly once
+  inFlightPoll.resolve(Response.json(structuredClone(baseSnapshot)));
+  await setImmediate();
+  await setImmediate();
+
+  assert.equal(settingsCalls, 3);
+  assert.equal(followUpResolved, true);
+  assert.ok(app.root.querySelector(".footer-ram")?.textContent.includes("42 MB RAM"));
+});
+
+test("Gemini handleTestConnection uses pendingFeedback identity so concurrent Clear feedback is not overwritten", async (t) => {
+  const env = installFakeDom();
+  let mounted: ReturnType<typeof mountApp> = null;
+  t.after(() => {
+    mounted?.destroy();
+    env.teardown();
+  });
+  const hostEvents = env.document.createElement("div");
+  Object.assign(env.window, {
+    location: new URL("https://example.test/?token=fake-sidecar-token"),
+    addEventListener: hostEvents.addEventListener.bind(hostEvents),
+  });
+  const root = env.document.createElement("div");
+  root.id = "app";
+  env.document.body.append(root);
+
+  const testCall = Promise.withResolvers<Response>();
+  t.mock.method(globalThis, "fetch", async (path: string, init?: RequestInit) => {
+    if (path === "/_api/get_opencode_go") {
+      return Response.json({
+        api_key_configured: false,
+        api_key_hint: null,
+        enabled_models: [],
+        supported_models: [],
+      });
+    }
+    if (path === "/_api/get_settings") {
+      return Response.json(structuredClone(baseSnapshot));
+    }
+    if (path === "/_api/test_connection") {
+      return testCall.promise;
+    }
+    if (path === "/_api/save_settings") {
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      assert.equal(body.providers?.gemini?.api_key, "clear");
+      const cleared = structuredClone(baseSnapshot);
+      cleared.config.providers.gemini.api_key_configured = false;
+      cleared.config.providers.gemini.api_key_hint = null;
+      return Response.json(cleared);
+    }
+    throw new Error(`unexpected call ${path}`);
+  });
+
+  mounted = mountApp();
+  assert.ok(mounted);
+  await setImmediate();
+  await setImmediate();
+
+  root.querySelector("#tab-settings")!.click();
+  const card = root.querySelector('[data-provider="gemini"]')!;
+  const button = (label: string) =>
+    card.querySelectorAll("button").find((node) => node.textContent === label)!;
+
+  // Start Gemini Test and keep it in flight
+  button("Test").click();
+  assert.equal(card.querySelector(".prov-inline-status")?.textContent, "Testing connection\u2026");
+
+  // Clear Gemini key while test_connection is still pending -> sets "Key cleared"
+  button("Clear").click();
+  button("Confirm clear").click();
+  await setImmediate();
+  await setImmediate();
+  assert.equal(card.querySelector(".prov-inline-status")?.textContent, "Key cleared");
+
+  // Stale test_connection resolves afterwards -> must NOT overwrite "Key cleared"
+  testCall.resolve(Response.json({ ok: true, message: "Connected to Google AI Studio" }));
+  await setImmediate();
+  await setImmediate();
+  assert.equal(card.querySelector(".prov-inline-status")?.textContent, "Key cleared");
+});
+
+test("OpenCode Go controls recover enabled state after save_opencode_go settles following mid-flight updateSettingsViews()", async (t) => {
+  const env = installFakeDom();
+  let mounted: ReturnType<typeof mountApp> = null;
+  t.after(() => {
+    mounted?.destroy();
+    env.teardown();
+  });
+  const hostEvents = env.document.createElement("div");
+  Object.assign(env.window, {
+    location: new URL("https://example.test/?token=fake-sidecar-token"),
+    addEventListener: hostEvents.addEventListener.bind(hostEvents),
+  });
+  const root = env.document.createElement("div");
+  root.id = "app";
+  env.document.body.append(root);
+
+  const saveOpenCodeGoCall = Promise.withResolvers<Response>();
+  let testOpenCodeGoCalls = 0;
+  const ocgoStatus = (enabledModels: string[]) => ({
+    api_key_configured: true,
+    api_key_hint: "sk-o...1234",
+    enabled_models: enabledModels,
+    supported_models: [
+      { id: "glm-5.4", display_name: "GLM 5.4" },
+      { id: "kimi-k3.1-pro", display_name: "Kimi K3.1 Pro" },
+    ],
+    ls_catalog_refreshed: false,
+  });
+
+  t.mock.method(globalThis, "fetch", async (path: string) => {
+    if (path === "/_api/get_settings") {
+      return Response.json(structuredClone(baseSnapshot));
+    }
+    if (path === "/_api/get_opencode_go") {
+      return Response.json(ocgoStatus(["glm-5.4"]));
+    }
+    if (path === "/_api/test_opencode_go") {
+      testOpenCodeGoCalls += 1;
+      return Response.json({ ok: true, message: "Connected", usage: null });
+    }
+    if (path === "/_api/save_opencode_go") {
+      return saveOpenCodeGoCall.promise;
+    }
+    throw new Error(`unexpected call ${path}`);
+  });
+
+  mounted = mountApp();
+  assert.ok(mounted);
+  await setImmediate();
+  await setImmediate();
+
+  root.querySelector("#tab-settings")!.click();
+  await setImmediate();
+
+  const ocgoCard = root.querySelector('[data-provider="opencode-go"]')!;
+  const ocgoTestBtn = () =>
+    ocgoCard.querySelectorAll("button").find((node) => node.textContent === "Test")!;
+  const ocgoChips = () => ocgoCard.querySelectorAll(".m-chip");
+
+  assert.equal(ocgoTestBtn().disabled, false);
+  assert.equal(ocgoChips()[1]!.disabled, false);
+
+  // Start OpenCode Go model toggle (save_opencode_go remains pending)
+  ocgoChips()[1]!.click();
+  assert.equal(ocgoTestBtn().disabled, true);
+  assert.equal(ocgoChips()[1]!.disabled, true);
+
+  // Trigger companion-refresh while save_opencode_go is still in flight -> calls updateSettingsViews() -> openCodeGoCard.update(isWriteInFlight(state))
+  hostEvents.dispatchEvent(
+    Object.assign(new FakeEvent("message"), { data: { type: "companion-refresh" } }),
+  );
+  await setImmediate();
+  await setImmediate();
+  assert.equal(ocgoTestBtn().disabled, true);
+
+  // Resolve save_opencode_go -> OpenCode Go controls must re-enable and remain responsive
+  saveOpenCodeGoCall.resolve(Response.json(ocgoStatus(["glm-5.4", "kimi-k3.1-pro"])));
+  await setImmediate();
+  await setImmediate();
+
+  assert.equal(ocgoTestBtn().disabled, false, "OpenCode Go Test button must not stay latched disabled");
+  assert.equal(ocgoChips()[1]!.disabled, false, "OpenCode Go model chips must not stay latched disabled");
+
+  const testsBeforeClick = testOpenCodeGoCalls;
+  ocgoTestBtn().click();
+  await setImmediate();
+  await setImmediate();
+  assert.equal(testOpenCodeGoCalls, testsBeforeClick + 1, "OpenCode Go Test button must remain clickable");
+});
