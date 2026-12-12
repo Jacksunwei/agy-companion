@@ -758,6 +758,7 @@ _MOCK_HOST_HTML = r"""<!doctype html>
 class _ThreadingHttpServer(socketserver.ThreadingMixIn, http.server.HTTPServer):
     daemon_threads = True
     allow_reuse_address = True
+    request_queue_size = 32
 
     def server_bind(self) -> None:
         # Skip HTTPServer's socket.getfqdn() reverse-DNS lookup on 127.0.0.1,
@@ -840,6 +841,12 @@ class MockSidecarHostServer:
                 if isinstance(snap, dict)
                 else "0.1.0"
             )
+            cfg = snap.get("config") if isinstance(snap, dict) else None
+            auto_check = (
+                cfg["check_for_updates"]
+                if isinstance(cfg, dict) and isinstance(cfg.get("check_for_updates"), bool)
+                else True
+            )
             return {
                 "state": "up_to_date",
                 "channel": "direct",
@@ -853,7 +860,7 @@ class MockSidecarHostServer:
                 "check_error": None,
                 "last_attempt_at_ms": 1_747_300_000_000,
                 "manual_cooldown_remaining_secs": None,
-                "auto_check_enabled": True,
+                "auto_check_enabled": auto_check,
                 "auto_check_disabled_by_env": False,
             }
 
@@ -1046,6 +1053,7 @@ class MockSidecarHostServer:
                             if not isinstance(snap.get("launcher_integration"), dict):
                                 snap["launcher_integration"] = {}
                             li = snap["launcher_integration"]
+                            li.setdefault("hybrid_active", False)
                             li["enabled"] = enabled
                             if not enabled:
                                 li["state"] = "disabled"
