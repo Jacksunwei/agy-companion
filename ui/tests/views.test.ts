@@ -4490,54 +4490,8 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     env.document.body.append(container);
     const tooltip = createTooltipController(container as unknown as HTMLElement);
     const calls: string[] = [];
-    const view = createSettingsView(
-      {
-        onOpenExternalUrl: (url) => calls.push(`open:${url}`),
-        onDraftChange: (d) => calls.push(`draft:${d}`),
-        onOpenGeminiKeyEdit: () => calls.push("openGeminiKeyEdit"),
-        onCancelGeminiKeyEdit: () => calls.push("cancelGeminiKeyEdit"),
-        onSaveKey: () => calls.push("saveKey"),
-        onTestConnection: () => calls.push("testConn"),
-        onToggleClearConfirm: () => calls.push("toggleClear"),
-        onCancelClear: () => calls.push("cancelClear"),
-        onClearKey: () => calls.push("clearKey"),
-        onToggleModel: (id) => calls.push(`toggleModel:${id}`),
-        onRestoreDefaultModels: () => calls.push("restoreDefaults"),
-        onStartCodexLogin: () => calls.push("codexStart"),
-        onOpenPendingCodexUrl: () => calls.push("codexOpenPending"),
-        onCopyPendingCodexUrl: () => calls.push("codexCopyPending"),
-        onCancelCodexLogin: () => calls.push("codexCancel"),
-        onToggleCodexFallbackOpen: (o) => calls.push(`codexFallbackOpen:${o}`),
-        onCodexManualInputChange: (d) => calls.push(`codexDraft:${d}`),
-        onCompleteCodexLogin: () => calls.push("codexComplete"),
-        onTestCodexConnection: () => calls.push("codexTest"),
-        onToggleCodexSignOutConfirm: () => calls.push("codexToggleSignOut"),
-        onCancelCodexSignOut: () => calls.push("codexCancelSignOut"),
-        onDisconnectCodex: () => calls.push("codexDisconnect"),
-        onToggleCodexModel: (id) => calls.push(`codexToggleModel:${id}`),
-        onRestoreDefaultCodexModels: () => calls.push("codexRestoreDefaults"),
-        onOllamaDraftChange: (d) => calls.push(`ollamaDraft:${d}`),
-        onOpenOllamaKeyEdit: () => calls.push("openOllamaKeyEdit"),
-        onCancelOllamaKeyEdit: () => calls.push("cancelOllamaKeyEdit"),
-        onSaveOllamaKey: () => calls.push("saveOllamaKey"),
-        onTestOllamaConnection: () => calls.push("testOllamaConn"),
-        onToggleOllamaClearConfirm: () => calls.push("toggleOllamaClear"),
-        onCancelOllamaClear: () => calls.push("cancelOllamaClear"),
-        onClearOllamaKey: () => calls.push("clearOllamaKey"),
-        onToggleOllamaModel: (id) => calls.push(`toggleOllamaModel:${id}`),
-        onRestoreDefaultOllamaModels: () => calls.push("restoreOllamaDefaults"),
-        onOpenRouterDraftChange: (d) => calls.push(`openrouterDraft:${d}`),
-        onOpenOpenRouterKeyEdit: () => calls.push("openOpenRouterKeyEdit"),
-        onCancelOpenRouterKeyEdit: () => calls.push("cancelOpenRouterKeyEdit"),
-        onSaveOpenRouterKey: () => calls.push("saveOpenRouterKey"),
-        onTestOpenRouterConnection: () => calls.push("testOpenRouterConn"),
-        onToggleOpenRouterClearConfirm: () => calls.push("toggleOpenRouterClear"),
-        onCancelOpenRouterClear: () => calls.push("cancelOpenRouterClear"),
-        onClearOpenRouterKey: () => calls.push("clearOpenRouterKey"),
-        onToggleOpenRouterZdr: (enabled) => calls.push(`openrouterZdr:${enabled}`),
-        onToggleOpenRouterModel: (id) => calls.push(`toggleOpenRouterModel:${id}`),
-        onRestoreDefaultOpenRouterModels: () => calls.push("restoreOpenRouterDefaults"),
-        onRefreshOpenRouterCatalog: () => calls.push("refreshOpenRouterCatalog"),
+    const view = createSettingsView({
+      advanced: {
         onSelectAccountPlan: (p) => calls.push(`plan:${p}`),
         onToggleAutoCheckUpdates: (enabled) => calls.push(`autoCheckUpdates:${enabled}`),
         onToggleAdvOpen: (o) => calls.push(`advOpen:${o}`),
@@ -4547,8 +4501,71 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
         onDisableProxy: () => calls.push("disableProxy"),
         onEnableProxy: () => calls.push("enableProxy"),
       },
+      providers: {
+        gemini: {
+          onOpenExternalUrl: (url) => calls.push(`open:${url}`),
+          onDraftChange: (d) => calls.push(`draft:${d}`),
+          onOpenKeyEdit: () => calls.push("openGeminiKeyEdit"),
+          onCancelKeyEdit: () => calls.push("cancelGeminiKeyEdit"),
+          onSaveKey: () => calls.push("saveKey"),
+          onTestConnection: () => calls.push("testConn"),
+          onToggleClearConfirm: () => calls.push("toggleClear"),
+          onCancelClear: () => calls.push("cancelClear"),
+          onClearKey: () => calls.push("clearKey"),
+          onToggleModel: (id) => calls.push(`toggleModel:${id}`),
+          onRestoreDefaultModels: () => calls.push("restoreDefaults"),
+        },
+        codex: {
+          onStartCodexLogin: () => calls.push("codexStart"),
+          onOpenPendingCodexUrl: () => calls.push("codexOpenPending"),
+          onCopyPendingCodexUrl: () => calls.push("codexCopyPending"),
+          onCancelCodexLogin: () => calls.push("codexCancel"),
+          onToggleCodexFallbackOpen: (o) => calls.push(`codexFallbackOpen:${o}`),
+          onCodexManualInputChange: (d) => calls.push(`codexDraft:${d}`),
+          onCompleteCodexLogin: () => calls.push("codexComplete"),
+          onTestCodexConnection: () => calls.push("codexTest"),
+          onToggleCodexSignOutConfirm: () => calls.push("codexToggleSignOut"),
+          onCancelCodexSignOut: () => calls.push("codexCancelSignOut"),
+          onDisconnectCodex: () => calls.push("codexDisconnect"),
+          onToggleCodexModel: (id) => calls.push(`codexToggleModel:${id}`),
+          onRestoreDefaultCodexModels: () => calls.push("codexRestoreDefaults"),
+        },
+        ollama: {
+          onOpenExternalUrl: (url) => calls.push(`open:${url}`),
+          onDraftChange: (d) => calls.push(`ollamaDraft:${d}`),
+          onOpenKeyEdit: () => calls.push("openOllamaKeyEdit"),
+          onCancelKeyEdit: () => calls.push("cancelOllamaKeyEdit"),
+          onSaveKey: () => calls.push("saveOllamaKey"),
+          onTestConnection: () => calls.push("testOllamaConn"),
+          onToggleClearConfirm: () => calls.push("toggleOllamaClear"),
+          onCancelClear: () => calls.push("cancelOllamaClear"),
+          onClearKey: () => calls.push("clearOllamaKey"),
+          onToggleModel: (id) => calls.push(`toggleOllamaModel:${id}`),
+          onRestoreDefaultModels: () => calls.push("restoreOllamaDefaults"),
+        },
+        openrouter: {
+          onOpenExternalUrl: (url) => calls.push(`open:${url}`),
+          onDraftChange: (d) => calls.push(`openrouterDraft:${d}`),
+          onOpenKeyEdit: () => calls.push("openOpenRouterKeyEdit"),
+          onCancelKeyEdit: () => calls.push("cancelOpenRouterKeyEdit"),
+          onSaveKey: () => calls.push("saveOpenRouterKey"),
+          onTestConnection: () => calls.push("testOpenRouterConn"),
+          onToggleClearConfirm: () => calls.push("toggleOpenRouterClear"),
+          onCancelClear: () => calls.push("cancelOpenRouterClear"),
+          onClearKey: () => calls.push("clearOpenRouterKey"),
+          onToggleZdr: (enabled) => calls.push(`openrouterZdr:${enabled}`),
+          onToggleModel: (id) => calls.push(`toggleOpenRouterModel:${id}`),
+          onRestoreDefaultModels: () => calls.push("restoreOpenRouterDefaults"),
+          onRefreshCatalog: () => calls.push("refreshOpenRouterCatalog"),
+        },
+      },
+      openCodeGo: {
+        callTool: async () => ({ ok: false, error: "stub" }),
+        onOpenExternalUrl: (url) => calls.push(`open:${url}`),
+        tooltip,
+      },
       tooltip,
-    );
+    });
     container.append(view.root as unknown as FakeElement);
     return { view, root: view.root as unknown as FakeElement, calls, tooltip };
   };
@@ -6008,8 +6025,9 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
 
     view.update(makeState({ snapshot: offline }));
     const cards = root.querySelectorAll(".provider-stack > .prov-card");
-    assert.equal(cards[cards.length - 1]?.getAttribute("data-provider"), "openrouter");
-    assert.equal(cards[cards.length - 2]?.getAttribute("data-provider"), "ollama");
+    assert.equal(cards[cards.length - 1]?.getAttribute("data-provider"), "opencode-go");
+    assert.equal(cards[cards.length - 2]?.getAttribute("data-provider"), "openrouter");
+    assert.equal(cards[cards.length - 3]?.getAttribute("data-provider"), "ollama");
     const ollamaCard = root.querySelector('[data-provider="ollama"]')!;
     assert.equal(ollamaCard.querySelector("h3.prov-title")?.textContent, "Ollama");
 

@@ -414,3 +414,88 @@ export function invalidateUsageCacheEntries(
     }
   }
 }
+
+export function createInitialAppState(): AppState {
+  return {
+    connected: false,
+    standalone: false,
+    hydratedFromInitialResult: false,
+    initialTabApplied: false,
+    tabPinnedByUser: false,
+    activeTab: "settings",
+    snapshot: null,
+    snapshotEpoch: 0,
+    loadError: null,
+    sidecarStatus: "connected",
+    sidecarFailStreak: 0,
+
+    refreshing: false,
+    saving: false,
+    testing: false,
+    clearing: false,
+    updatingIntegration: false,
+    reopenBusy: false,
+    unhealthyStreak: 0,
+
+    apiKeyDraft: "",
+    geminiKeyEditOpen: false,
+    clearConfirmOpen: false,
+    disableProxyConfirmOpen: false,
+    advOpen: false,
+    keyFeedback: null,
+    modelFeedback: null,
+    advFeedback: null,
+    catalogRefreshReminder: null,
+
+    codexBusy: false,
+    codexTesting: false,
+    codexAuthorizeUrl: null,
+    codexManualFallbackOpen: false,
+    codexManualInputDraft: "",
+    codexSignOutConfirmOpen: false,
+    codexFeedback: null,
+    codexModelFeedback: null,
+
+    ollamaApiKeyDraft: "",
+    ollamaKeyEditOpen: false,
+    ollamaClearConfirmOpen: false,
+    ollamaSaving: false,
+    ollamaTesting: false,
+    ollamaClearing: false,
+    ollamaKeyFeedback: null,
+    ollamaModelFeedback: null,
+
+    openrouterApiKeyDraft: "",
+    openrouterKeyEditOpen: false,
+    openrouterClearConfirmOpen: false,
+    openrouterSaving: false,
+    openrouterTesting: false,
+    openrouterClearing: false,
+    openrouterKeyFeedback: null,
+    openrouterModelFeedback: null,
+    openrouterKeyStatus: null,
+    openrouterKeyStaleError: null,
+    openrouterCatalog: null,
+    openrouterCatalogTotalCount: 0,
+    openrouterCatalogCodingReadyCount: 0,
+    openrouterCatalogLoading: false,
+    openrouterCatalogError: null,
+    openrouterCatalogNote: null,
+    openrouterZdrFetched: false,
+    openrouterZdrError: null,
+    openrouterZdrSaving: false,
+
+    opencodeGoBusy: false,
+    openCodeGoConfigured: false,
+
+    usageRange: "7d",
+    usageUnit: "usd",
+    usageGroup: "model",
+    usageSummary: null,
+    usageLoading: false,
+    usageError: null,
+    usageEpoch: 0,
+
+    toastMessage: null,
+  };
+}
