@@ -34,6 +34,10 @@
   <a href="#contributing">Contributing</a>
 </p>
 
+<p align="center">
+  <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/demo.webp" width="840" alt="Animated walkthrough of Antigravity Companion: 10-second install, connecting Gemini API, ChatGPT Codex, Ollama Cloud, OpenCode Go, and OpenRouter with ZDR, switching models in Antigravity's native picker, and watching live context, prompt-cache, and cost tracking" />
+</p>
+
 <table>
   <thead>
     <tr valign="top">
