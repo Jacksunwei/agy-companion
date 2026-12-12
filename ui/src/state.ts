@@ -1,15 +1,15 @@
-import {
-  CURATED_MODEL_CATALOG,
-  type ActiveTab,
-  type AppState,
-  type CachedUsageEntry,
-  type CatalogRefreshReminder,
-  type CuratedModelInfo,
-  type SettingsSnapshot,
-  type SidecarConnectionStatus,
-  type UsageBucket,
-  type UsageCache,
-  type UsageRange,
+import { CURATED_MODEL_CATALOG } from "./catalogs.ts";
+import type {
+  ActiveTab,
+  AppState,
+  CachedUsageEntry,
+  CatalogRefreshReminder,
+  CuratedModelInfo,
+  SettingsSnapshot,
+  SidecarConnectionStatus,
+  UsageBucket,
+  UsageCache,
+  UsageRange,
 } from "./types.ts";
 
 export const HEALTHY_POLL_MS = 10_000;

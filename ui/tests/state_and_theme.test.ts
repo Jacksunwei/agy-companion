@@ -38,10 +38,9 @@ import {
   type ThemeMediaQueryListLike,
 } from "../src/dom.ts";
 import { installFakeDom } from "./fake_dom.ts";
+import { CURATED_MODEL_CATALOG, CURATED_OLLAMA_MODEL_CATALOG } from "../src/catalogs.ts";
+import { parseSettingsSnapshot } from "../src/decoders.ts";
 import {
-  CURATED_MODEL_CATALOG,
-  CURATED_OLLAMA_MODEL_CATALOG,
-  parseSettingsSnapshot,
   type SettingsSnapshot,
   type UsageBucket,
   type UsageCache,

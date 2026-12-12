@@ -16,10 +16,9 @@ import {
   DEFAULT_OPENROUTER_CONFIG,
   DEFAULT_OPENROUTER_MODEL_PRESETS,
   PLACEHOLDER_API_KEY,
-  extractStructuredPayload,
-  extractToolErrorText,
-  extractToolText,
-  formatCaughtError,
+} from "../src/catalogs.ts";
+import { formatCaughtError } from "../src/decoder_primitives.ts";
+import {
   normalizeHostPlatform,
   parseGetOpenRouterKeyResult,
   parseGetOpenRouterModelsResult,
@@ -30,10 +29,10 @@ import {
   parseStartCodexLoginPayload,
   parseTestConnectionPayload,
   parseUpdateStatusSnapshot,
-  parseUsageSummary,
   validateApiKey,
-  type InstallChannel,
-} from "../src/types.ts";
+} from "../src/decoders.ts";
+import { type InstallChannel } from "../src/types.ts";
+import { parseUsageSummary } from "../src/usage_decoders.ts";
 
 function loadFixture(name: string): unknown {
   const url = new URL(`./fixtures/${name}`, import.meta.url);
@@ -1173,58 +1172,8 @@ describe("parseUsageSummary & parseTestConnectionPayload edge cases", () => {
   });
 });
 
-describe("tool envelope helpers, normalizeHostPlatform & validateApiKey", () => {
-  it("extracts tool text, structured payloads, tool errors, and caught errors", () => {
-    assert.equal(
-      extractToolText({
-        content: [
-          { type: "text", text: "  first line" },
-          { type: "image", text: "ignored" },
-          { type: "text", text: "second line  " },
-        ],
-      }),
-      "first line\nsecond line",
-    );
-    assert.equal(extractToolText({}), "");
-
-    assert.deepEqual(
-      extractStructuredPayload({
-        structuredContent: { ok: true },
-        content: [{ type: "text", text: '{"ok":false}' }],
-      }),
-      { ok: true },
-    );
-    assert.equal(extractStructuredPayload({ structuredContent: false }), false);
-    assert.equal(extractStructuredPayload({ structuredContent: 0 }), 0);
-    assert.deepEqual(
-      extractStructuredPayload({
-        content: [{ type: "text", text: '{"a":1}' }],
-      }),
-      { a: 1 },
-    );
-    assert.equal(
-      extractStructuredPayload({
-        content: [{ type: "text", text: "not-json" }],
-      }),
-      null,
-    );
-    assert.equal(extractStructuredPayload({}), null);
-
-    assert.equal(
-      extractToolErrorText({
-        structuredContent: { error: "Structured failure" },
-        content: [{ type: "text", text: "Text failure" }],
-      }),
-      "Structured failure",
-    );
-    assert.equal(
-      extractToolErrorText({
-        content: [{ type: "text", text: "Text failure" }],
-      }),
-      "Text failure",
-    );
-    assert.equal(extractToolErrorText({}), "The companion API reported an error.");
-
+describe("formatCaughtError, normalizeHostPlatform & validateApiKey", () => {
+  it("formats caught error objects and falls back cleanly on blank or non-Error values", () => {
     assert.equal(formatCaughtError(new Error("Boom")), "Boom");
     assert.equal(
       formatCaughtError(new Error("   ")),

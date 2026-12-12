@@ -15,9 +15,11 @@ import { getModelListPrice } from "./pricing.ts";
 import {
   CURATED_OPENROUTER_MODEL_CATALOG,
   DEFAULT_ENABLED_OPENROUTER_MODELS,
-  type AppState,
-  type CodingFilterReason,
-  type OpenRouterModelInfo,
+} from "./catalogs.ts";
+import type {
+  AppState,
+  CodingFilterReason,
+  OpenRouterModelInfo,
 } from "./types.ts";
 
 export const OPENROUTER_KEY_PORTAL_URL = "https://openrouter.ai/keys";

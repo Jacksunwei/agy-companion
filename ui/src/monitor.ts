@@ -28,12 +28,14 @@ import {
   DEFAULT_CODEX_MODEL_PRESETS,
   DEFAULT_MODEL_PRESETS,
   DEFAULT_OLLAMA_MODEL_PRESETS,
-  type AppState,
-  type ModelPreset,
-  type ModelSessionStats,
-  type RecentCallSnapshot,
-  type SessionUsage,
-  type StatsSnapshot,
+} from "./catalogs.ts";
+import type {
+  AppState,
+  ModelPreset,
+  ModelSessionStats,
+  RecentCallSnapshot,
+  SessionUsage,
+  StatsSnapshot,
 } from "./types.ts";
 
 export const CALL_PILL_PITCH_PX = 11;

@@ -19,9 +19,11 @@ import {
   DEFAULT_ENABLED_MODELS,
   DEFAULT_ENABLED_OLLAMA_MODELS,
   LIVE_PROVIDERS,
-  type AccountPlanChoice,
-  type AppState,
-  type CuratedModelInfo,
+} from "./catalogs.ts";
+import type {
+  AccountPlanChoice,
+  AppState,
+  CuratedModelInfo,
 } from "./types.ts";
 
 export interface SettingsViewActions extends OpenRouterSettingsActions {

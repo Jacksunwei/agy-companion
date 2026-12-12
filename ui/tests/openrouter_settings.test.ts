@@ -20,9 +20,9 @@ import {
 } from "../src/openrouter_settings.ts";
 import { setLiveOpenRouterModelPrices } from "../src/pricing.ts";
 import { computeUsageSignature } from "../src/usage.ts";
+import { DEFAULT_ENABLED_OPENROUTER_MODELS } from "../src/catalogs.ts";
+import { parseSettingsSnapshot } from "../src/decoders.ts";
 import {
-  DEFAULT_ENABLED_OPENROUTER_MODELS,
-  parseSettingsSnapshot,
   type AppState,
   type OpenRouterKeyStatusSnapshot,
   type OpenRouterModelInfo,

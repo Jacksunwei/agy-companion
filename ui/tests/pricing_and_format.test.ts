@@ -37,13 +37,10 @@ import {
   setLiveOpenRouterModelPrices,
   usageModelKey,
 } from "../src/pricing.ts";
-import {
-  DEFAULT_MODEL_PRESETS,
-  parseSettingsSnapshot,
-  parseUsageSummary,
-  type OpenRouterModelInfo,
-  type UsageSummary,
-} from "../src/types.ts";
+import { DEFAULT_MODEL_PRESETS } from "../src/catalogs.ts";
+import { parseSettingsSnapshot } from "../src/decoders.ts";
+import { type OpenRouterModelInfo, type UsageSummary } from "../src/types.ts";
+import { parseUsageSummary } from "../src/usage_decoders.ts";
 
 function loadFixture(name: string): unknown {
   const url = new URL(`./fixtures/${name}`, import.meta.url);

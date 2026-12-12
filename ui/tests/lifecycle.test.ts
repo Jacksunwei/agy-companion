@@ -18,7 +18,8 @@ import {
   TIMER_DRIFT_WAKE_THRESHOLD_MS,
   UNHEALTHY_BACKOFF_MS,
 } from "../src/state.ts";
-import { parseSettingsSnapshot, type SettingsSnapshot } from "../src/types.ts";
+import { parseSettingsSnapshot } from "../src/decoders.ts";
+import { type SettingsSnapshot } from "../src/types.ts";
 
 type ListenerFn = (event: unknown) => void;
 

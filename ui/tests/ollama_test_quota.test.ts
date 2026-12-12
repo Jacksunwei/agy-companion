@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { mountApp } from "../src/app.ts";
-import { PLACEHOLDER_API_KEY } from "../src/types.ts";
+import { PLACEHOLDER_API_KEY } from "../src/catalogs.ts";
 import { FakeEvent, installFakeDom } from "./fake_dom.ts";
 
 const base = JSON.parse(
