@@ -7826,6 +7826,75 @@ describe("Monitor conversation totals come from the usage log", () => {
     assert.equal(host.querySelector(".cost-foot-val")?.textContent, "\u2248 $0.61");
     assertCostFootLegend(host, ["$0.04 cache", "$0.36 new", "$0.21 output"], "sub-agent focus with main spend");
   });
+
+  it("caps tracked conversation request maps at 64 entries without breaking recent drop detection", () => {
+    const base = loadActiveSnapshot();
+    const renderConv = (conversationId: string, requests: number) =>
+      render({
+        ...base,
+        stats: null,
+        session_usage: session({
+          scope: {
+            conversation_id: conversationId,
+            root_conversation_id: conversationId,
+            is_subagent: false,
+            conversation_count: 1,
+          },
+          totals: {
+            requests,
+            input: requests * 1_000,
+            cached: requests * 500,
+            output: requests * 100,
+            reasoning: 0,
+            cache_hit_ratio: 0.5,
+          },
+          by_model: [
+            modelRow({
+              model: "gemini-4-carbon",
+              requests,
+              input_tokens: requests * 1_000,
+              cached_tokens: requests * 500,
+              output_tokens: requests * 100,
+              reasoning_tokens: 0,
+              subagent: {
+                requests,
+                input_tokens: requests * 1_000,
+                cached_tokens: requests * 500,
+                output_tokens: requests * 100,
+                reasoning_tokens: 0,
+              },
+            }),
+          ],
+        }),
+      });
+
+    const originalWarn = console.warn;
+    const warnings: string[] = [];
+    console.warn = (...args: unknown[]) => {
+      warnings.push(args.map(String).join(" "));
+    };
+    try {
+      resetMonitorTotalsGuard();
+      for (let i = 0; i <= 70; i += 1) {
+        renderConv(`conv-${i}`, 10);
+      }
+      assert.equal(warnings.length, 0);
+
+      // Recent conversation (conv-70) is still tracked and detects a drop.
+      const recentDropped = renderConv("conv-70", 5);
+      assert.equal(recentDropped.querySelector(".cost-foot")?.getAttribute("data-decreasing"), "true");
+      assert.equal(warnings.length, 1);
+
+      // Oldest conversation (conv-0) was evicted after > 64 entries and does not grow/flag stale baseline.
+      warnings.length = 0;
+      const evictedDropped = renderConv("conv-0", 5);
+      assert.equal(evictedDropped.querySelector(".cost-foot")?.getAttribute("data-decreasing"), null);
+      assert.equal(warnings.length, 0);
+    } finally {
+      console.warn = originalWarn;
+      resetMonitorTotalsGuard();
+    }
+  });
 });
 
 describe("Overall usage header CSS alignment contract", () => {

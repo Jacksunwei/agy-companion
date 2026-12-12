@@ -353,6 +353,12 @@ export const MODEL_LIST_PRICES: Readonly<Record<string, ModelListPrice>> = {
     outputPerM: 10.0,
     contextWindow: 1_000_000,
   },
+  "openai/gpt-6.3-astra": {
+    inputPerM: 8.0,
+    cachedPerM: 0.4,
+    outputPerM: 40.0,
+    contextWindow: 1_050_000,
+  },
   "openai/gpt-6.2-astra": {
     inputPerM: 8.0,
     cachedPerM: 0.4,
@@ -419,6 +425,7 @@ const OPENCODE_GO_LIST_PRICES: Readonly<Record<string, ModelListPrice>> = {
 };
 
 const liveOpenCodeGoPrices = new Map<string, ModelListPrice>();
+let liveOpenCodeGoPriceRevision = 0;
 
 export function setLiveOpenCodeGoModelPrices(
   models: ReadonlyArray<{
@@ -455,14 +462,38 @@ export function setLiveOpenCodeGoModelPrices(
     next.set(id, { inputPerM, cachedPerM, outputPerM, contextWindow });
   }
   if (next.size === 0) return;
+  let changed = next.size !== liveOpenCodeGoPrices.size;
+  if (!changed) {
+    for (const [id, rate] of next) {
+      const prev = liveOpenCodeGoPrices.get(id);
+      if (
+        !prev ||
+        prev.inputPerM !== rate.inputPerM ||
+        prev.cachedPerM !== rate.cachedPerM ||
+        prev.outputPerM !== rate.outputPerM ||
+        prev.contextWindow !== rate.contextWindow
+      ) {
+        changed = true;
+        break;
+      }
+    }
+  }
+  if (!changed) return;
   liveOpenCodeGoPrices.clear();
   for (const [id, rate] of next) {
     liveOpenCodeGoPrices.set(id, rate);
   }
+  liveOpenCodeGoPriceRevision += 1;
+}
+
+export function getLiveOpenCodeGoPriceRevision(): number {
+  return liveOpenCodeGoPriceRevision;
 }
 
 export function resetLiveOpenCodeGoModelPrices(): void {
+  if (liveOpenCodeGoPrices.size === 0) return;
   liveOpenCodeGoPrices.clear();
+  liveOpenCodeGoPriceRevision += 1;
 }
 
 const liveOpenRouterPrices = new Map<string, ModelListPrice>();
@@ -687,21 +718,6 @@ export function getModelListPrice(modelId: string): ModelListPrice | null {
   return null;
 }
 
-const OLLAMA_CONTEXT_WINDOWS: Readonly<Record<string, number>> = {
-  "kimi-k3.1-pro": 1_048_576,
-  "glm-5.3": 1_048_576,
-  "deepseek-v4-pro:0813": 1_048_576,
-  hy4: 1_048_576,
-  "muse-spark-open": 1_048_576,
-  "mimo-v2.6-pro": 1_048_576,
-  "mistral-large-4": 1_048_576,
-  "deepseek-v4.1-flash:1017": 1_048_576,
-  "glm-5.3-flash": 1_048_576,
-  "minimax-m3.1-flash": 1_000_000,
-  "gemma4:31b": 262_144,
-  "gpt-oss:120b": 131_072,
-};
-
 /**
  * Formats a published per-1M-token rate for the model tooltip rate card.
  * Rounds half-up on the decimal rate (so `0.435` prints `$0.44`, not the binary
@@ -732,10 +748,6 @@ export function getModelContextWindow(modelId: string): number {
   const norm = lookupStaticPlaceholder(rawNorm)?.id ?? rawNorm;
   const canonical = canonicalizeForPricing(norm);
 
-  const ollamaCtx = OLLAMA_CONTEXT_WINDOWS[norm] ?? OLLAMA_CONTEXT_WINDOWS[canonical];
-  if (ollamaCtx !== undefined) {
-    return ollamaCtx;
-  }
   if (canonical.startsWith("gpt-oss")) {
     return 131_072;
   }
@@ -981,7 +993,7 @@ export function formatModelLabel(
   const norm = normalizeModelId(modelId);
   const ocgo = openCodeGoUpstreamId(norm);
   if (ocgo !== null) {
-    return CURATED_OPENCODE_GO_MODELS[ocgo]?.displayName ?? ocgo;
+    return CURATED_OPENCODE_GO_MODELS[ocgo]?.displayName ?? ((displayName ?? "").trim() || ocgo);
   }
   const exactKnown = findKnownModelDisplayName(norm, presets);
   if (exactKnown) return exactKnown;

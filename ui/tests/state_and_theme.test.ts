@@ -19,6 +19,7 @@ import {
   detectTimerDriftWake,
   formatCatalogRefreshWaitHint,
   getValidCachedUsage,
+  hasConfiguredByomProvider,
   invalidateUsageCacheEntries,
   needsSettingsAttention,
   nextPollDelayMs,
@@ -212,6 +213,11 @@ describe("ui/src/state.ts pure state helpers", () => {
     };
     assert.equal(chooseInitialTab(openrouterOnly), "monitor");
 
+    // OpenCode Go-only configured without other providers or hybrid_active -> monitor
+    assert.equal(hasConfiguredByomProvider(day0), false);
+    assert.equal(hasConfiguredByomProvider(day0, true), true);
+    assert.equal(chooseInitialTab(day0, true), "monitor");
+
     // Both active -> monitor
     const active = loadSnapshot("settings_snapshot_active.json");
     assert.equal(chooseInitialTab(active), "monitor");
@@ -377,6 +383,9 @@ describe("ui/src/state.ts pure state helpers", () => {
     };
     assert.equal(needsSettingsAttention(openrouterOnlyHealthy), false);
 
+    // OpenCode Go-only user (no other BYOM provider, hybrid_active: true, openCodeGoConfigured: true) -> zero attention dot!
+    assert.equal(needsSettingsAttention(noKey, true), false);
+
     // Unix disabled -> needs attention
     const unixDisabled: SettingsSnapshot = {
       ...active,
@@ -417,6 +426,7 @@ describe("ui/src/state.ts pure state helpers", () => {
         : null,
     };
     assert.equal(needsSettingsAttention(lsNoByomNotHybrid), false);
+    assert.equal(needsSettingsAttention(lsNoByomNotHybrid, true), true);
     assert.equal(
       needsSettingsAttention({
         ...lsNoByomNotHybrid,

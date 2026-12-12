@@ -111,8 +111,12 @@ export function createAutoDismissTimer(
   return { schedule, cancel };
 }
 
-export function hasConfiguredByomProvider(snapshot: SettingsSnapshot): boolean {
+export function hasConfiguredByomProvider(
+  snapshot: SettingsSnapshot,
+  openCodeGoConfigured = false,
+): boolean {
   return (
+    openCodeGoConfigured ||
     snapshot.config.providers.gemini.api_key_configured ||
     snapshot.config.providers.codex.authenticated ||
     snapshot.config.providers.ollama.api_key_configured ||
@@ -120,10 +124,13 @@ export function hasConfiguredByomProvider(snapshot: SettingsSnapshot): boolean {
   );
 }
 
-export function chooseInitialTab(snapshot: SettingsSnapshot): ActiveTab {
+export function chooseInitialTab(
+  snapshot: SettingsSnapshot,
+  openCodeGoConfigured = false,
+): ActiveTab {
   const lsTelemetryActive = snapshot.ls_telemetry_active === true;
   const hybridActive = snapshot.launcher_integration?.hybrid_active === true;
-  const byomConfigured = hasConfiguredByomProvider(snapshot);
+  const byomConfigured = hasConfiguredByomProvider(snapshot, openCodeGoConfigured);
   return lsTelemetryActive || hybridActive || byomConfigured ? "monitor" : "settings";
 }
 
@@ -215,10 +222,13 @@ export function toggleEnabledModel(
   return ordered;
 }
 
-export function needsSettingsAttention(snapshot: SettingsSnapshot | null): boolean {
+export function needsSettingsAttention(
+  snapshot: SettingsSnapshot | null,
+  openCodeGoConfigured = false,
+): boolean {
   if (snapshot === null) return false;
   const li = snapshot.launcher_integration;
-  const byomConfigured = hasConfiguredByomProvider(snapshot);
+  const byomConfigured = hasConfiguredByomProvider(snapshot, openCodeGoConfigured);
   if (snapshot.ls_telemetry_active && !byomConfigured) {
     return li?.state === "manual_required";
   }

@@ -164,6 +164,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     openrouterZdrSaving: false,
 
     opencodeGoBusy: false,
+    openCodeGoConfigured: false,
 
     usageRange: "7d",
     usageUnit: "usd",
@@ -193,6 +194,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
   let checkingUpdate = false;
   let optimisticUpdate: UpdateStatusSnapshot | null = null;
   let pendingHostRefresh = false;
+  let initialOpenCodeGoTabEvaluated = false;
   const usageCache: UsageCache = {};
   let usageInvalidatedBeforeEpoch = 0;
   const usageRangeEpochs: Record<UsageRange, number> = { "1d": 0, "7d": 0, "30d": 0 };
@@ -631,6 +633,28 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     bumpSnapshotEpoch: () => {
       state.snapshotEpoch += 1;
     },
+    onStatusChange: (configured) => {
+      if (lifecycle.isDestroyed()) return;
+      state.openCodeGoConfigured = configured;
+      if (!initialOpenCodeGoTabEvaluated) {
+        initialOpenCodeGoTabEvaluated = true;
+        if (
+          configured &&
+          !state.tabPinnedByUser &&
+          state.activeTab === "settings" &&
+          state.snapshot &&
+          chooseInitialTab(state.snapshot, true) === "monitor"
+        ) {
+          selectTab("monitor", false);
+          return;
+        }
+      }
+      renderHeader();
+      renderBanner();
+      if (state.activeTab === "monitor" || state.activeTab === "usage") {
+        renderActiveTab();
+      }
+    },
   });
   settingsView.providerStack.append(openCodeGoCard.root);
   function updateSettingsViews(): void {
@@ -712,7 +736,8 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     }
 
     settingsDot.hidden = !(
-      needsSettingsAttention(state.snapshot) && state.activeTab !== "settings"
+      needsSettingsAttention(state.snapshot, state.openCodeGoConfigured === true) &&
+      state.activeTab !== "settings"
     );
   }
 
@@ -921,7 +946,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     }
 
     if (!state.initialTabApplied && !state.tabPinnedByUser) {
-      state.activeTab = chooseInitialTab(snap);
+      state.activeTab = chooseInitialTab(snap, state.openCodeGoConfigured === true);
       state.initialTabApplied = true;
     }
 

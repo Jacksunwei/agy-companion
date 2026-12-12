@@ -67,7 +67,7 @@ export function computeBannerSignature(
     return JSON.stringify(["proxy_offline", platform]);
   }
 
-  const byomConfigured = hasConfiguredByomProvider(snap);
+  const byomConfigured = hasConfiguredByomProvider(snap, state.openCodeGoConfigured === true);
   const suppressProxySetupNags = snap.ls_telemetry_active && !byomConfigured;
   const hybridActive = li?.hybrid_active === true;
 
@@ -289,7 +289,7 @@ export function buildBannerNode(
   // When live Antigravity LS telemetry is active and no BYOM provider is configured,
   // built-in monitoring works without proxy injection — avoid nagging about proxy
   // opt-out or reopening Antigravity for custom models the user hasn't configured.
-  const byomConfigured = hasConfiguredByomProvider(snap);
+  const byomConfigured = hasConfiguredByomProvider(snap, state.openCodeGoConfigured === true);
   const suppressProxySetupNags = snap.ls_telemetry_active && !byomConfigured;
   const hybridActive = li?.hybrid_active === true;
 

@@ -3,10 +3,14 @@ import { readFileSync } from "node:fs";
 import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { mountApp } from "../src/app.ts";
+import { resetLiveOpenCodeGoModelPrices } from "../src/pricing.ts";
 import { FakeEvent, installFakeDom, type FakeElement } from "./fake_dom.ts";
 
 const baseSnapshot = JSON.parse(
   readFileSync(new URL("./fixtures/settings_snapshot_active.json", import.meta.url), "utf8"),
+);
+const day0Snapshot = JSON.parse(
+  readFileSync(new URL("./fixtures/settings_snapshot_day0_offline.json", import.meta.url), "utf8"),
 );
 const baseUsage7d = JSON.parse(
   readFileSync(new URL("./fixtures/usage_summary_7d.json", import.meta.url), "utf8"),
@@ -1062,5 +1066,135 @@ test("mountApp ignores late in-flight save_opencode_go and test_opencode_go sett
     );
     await setImmediate();
     await setImmediate();
+  }
+});
+
+test("initial OpenCode Go hydration routes settings -> monitor without pinning tabPinnedByUser and repaints Monitor on live price arrival", async (t) => {
+  let fetchHandler: (path: string) => Promise<Response> = async (path) => {
+    throw new Error(`unexpected call ${path}`);
+  };
+  t.mock.method(globalThis, "fetch", async (path: string) => fetchHandler(path));
+
+  for (const userClickedSettingsFirst of [false, true] as const) {
+    const env = installFakeDom();
+    let tornDown = false;
+    let mounted: ReturnType<typeof mountApp> = null;
+    try {
+      const hostEvents = env.document.createElement("div");
+      Object.assign(env.window, {
+        location: new URL("https://example.test/?token=fake-sidecar-token"),
+        addEventListener: hostEvents.addEventListener.bind(hostEvents),
+      });
+      const root = env.document.createElement("div");
+      root.id = "app";
+      env.document.body.append(root);
+
+      const ocgoCall = Promise.withResolvers<Response>();
+      const snap = structuredClone(day0Snapshot);
+      snap.proxy.reachable = true;
+      snap.session_usage = {
+        scope: {
+          conversation_id: "conv-ocgo-live",
+          root_conversation_id: "conv-ocgo-live",
+          is_subagent: false,
+          conversation_count: 1,
+        },
+        totals: {
+          requests: 1,
+          input: 1_000_000,
+          cached: 0,
+          output: 100_000,
+          reasoning: 0,
+          cache_hit_ratio: 0,
+        },
+        by_model: [
+          {
+            provider: "opencode-go",
+            source: "proxy",
+            model: "ocgo-future-ocgo-live",
+            model_display_name: "Future Ocgo Live",
+            requests: 1,
+            input_tokens: 1_000_000,
+            cached_tokens: 0,
+            output_tokens: 100_000,
+            reasoning_tokens: 0,
+            total_latency_ms: 120,
+          },
+        ],
+        generated_at_utc: "2026-05-15T12:00:00Z",
+      };
+
+      fetchHandler = async (path: string) => {
+        if (path === "/_api/get_settings") {
+          return Response.json(structuredClone(snap));
+        }
+        if (path === "/_api/get_opencode_go") {
+          return ocgoCall.promise;
+        }
+        if (path === "/_api/test_opencode_go") {
+          return Response.json({ ok: true, message: "Connected", usage: null });
+        }
+        throw new Error(`unexpected call ${path}`);
+      };
+
+      mounted = mountApp();
+      assert.ok(mounted);
+      await setImmediate();
+      await setImmediate();
+
+      // Initially get_settings has no configured BYOM provider -> lands on settings
+      assert.equal(root.querySelector("#tab-settings")!.getAttribute("aria-selected"), "true");
+      if (userClickedSettingsFirst) {
+        root.querySelector("#tab-settings")!.click();
+      }
+
+      // get_opencode_go resolves with api_key_configured: true and live pricing for future-ocgo-live
+      ocgoCall.resolve(
+        Response.json({
+          api_key_configured: true,
+          api_key_hint: "sk-o...1234",
+          enabled_models: ["future-ocgo-live"],
+          supported_models: [
+            {
+              id: "future-ocgo-live",
+              display_name: "Future Ocgo Live",
+              context_window: 512_000,
+              input_per_m: 2.0,
+              cached_per_m: 0.2,
+              output_per_m: 8.0,
+            },
+          ],
+          ls_catalog_refreshed: false,
+        }),
+      );
+      await setImmediate();
+      await setImmediate();
+
+      if (userClickedSettingsFirst) {
+        assert.equal(
+          root.querySelector("#tab-settings")!.getAttribute("aria-selected"),
+          "true",
+          "explicit user click on #tab-settings must keep tabPinnedByUser=true",
+        );
+      } else {
+        assert.equal(
+          root.querySelector("#tab-monitor")!.getAttribute("aria-selected"),
+          "true",
+          "initial OpenCode Go hydration must auto-route settings -> monitor",
+        );
+        // Monitor must repaint with newly arrived live OpenCode Go USD pricing ($2.00 + $0.80 = $2.80)
+        assert.ok(
+          root.querySelector("#panel-monitor")!.textContent.includes("$2.80"),
+          "Monitor must repaint with live OpenCode Go pricing",
+        );
+      }
+    } finally {
+      mounted?.destroy();
+      resetLiveOpenCodeGoModelPrices();
+      if (!tornDown) {
+        env.teardown();
+        tornDown = true;
+      }
+    }
   }
 });
