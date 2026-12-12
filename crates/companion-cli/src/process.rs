@@ -618,6 +618,101 @@ pub(crate) fn find_antigravity_ancestor_pid() -> Option<u32> {
     }
 }
 
+pub(crate) fn current_parent_pid() -> Option<u32> {
+    #[cfg(unix)]
+    {
+        Some(std::os::unix::process::parent_id())
+    }
+    #[cfg(windows)]
+    {
+        use winsafe::{HPROCESSLIST, co};
+
+        let self_pid = std::process::id();
+        let mut snapshot =
+            HPROCESSLIST::CreateToolhelp32Snapshot(co::TH32CS::SNAPPROCESS, None).ok()?;
+        for entry in snapshot.iter_processes() {
+            match entry {
+                Ok(e) if e.th32ProcessID == self_pid => return Some(e.th32ParentProcessID),
+                Ok(_) => continue,
+                Err(_) => break,
+            }
+        }
+        None
+    }
+}
+
+#[cfg(windows)]
+pub(crate) struct WindowsParentHandle {
+    pub exit_rx: tokio::sync::watch::Receiver<bool>,
+}
+
+#[cfg(windows)]
+pub(crate) enum WindowsParentOpenOutcome {
+    Attached(WindowsParentHandle),
+    AlreadyOrphaned,
+    Unavailable,
+}
+
+#[cfg(windows)]
+pub(crate) fn open_windows_parent_handle(ppid: u32) -> WindowsParentOpenOutcome {
+    use winsafe::{HPROCESS, co};
+
+    if ppid <= 4 {
+        return WindowsParentOpenOutcome::AlreadyOrphaned;
+    }
+
+    let (handle, has_query_info) = match HPROCESS::OpenProcess(
+        co::PROCESS::SYNCHRONIZE | co::PROCESS::QUERY_LIMITED_INFORMATION,
+        false,
+        ppid,
+    ) {
+        Ok(h) => (h, true),
+        Err(co::ERROR::INVALID_PARAMETER) => return WindowsParentOpenOutcome::AlreadyOrphaned,
+        Err(_) => match HPROCESS::OpenProcess(co::PROCESS::SYNCHRONIZE, false, ppid) {
+            Ok(h) => (h, false),
+            Err(co::ERROR::INVALID_PARAMETER) => return WindowsParentOpenOutcome::AlreadyOrphaned,
+            Err(_) => return WindowsParentOpenOutcome::Unavailable,
+        },
+    };
+
+    if has_query_info
+        && let (Ok((parent_creation, _, _, _)), Ok((self_creation, _, _, _))) = (
+            handle.GetProcessTimes(),
+            HPROCESS::GetCurrentProcess().GetProcessTimes(),
+        )
+        && u64::from(parent_creation) > u64::from(self_creation)
+    {
+        return WindowsParentOpenOutcome::AlreadyOrphaned;
+    }
+
+    let (exit_tx, exit_rx) = tokio::sync::watch::channel(false);
+    let spawned = std::thread::Builder::new()
+        .name("parent-watch".to_string())
+        .spawn(move || match handle.WaitForSingleObject(None) {
+            Ok(co::WAIT::OBJECT_0) => {
+                let _ = exit_tx.send(true);
+            }
+            Ok(other) => {
+                tracing::debug!(
+                    ppid,
+                    wait_result = ?other,
+                    "unexpected WaitForSingleObject result for Windows parent handle"
+                );
+            }
+            Err(err) => {
+                tracing::debug!(
+                    ppid,
+                    error = ?err,
+                    "WaitForSingleObject on Windows parent handle failed"
+                );
+            }
+        });
+    match spawned {
+        Ok(_) => WindowsParentOpenOutcome::Attached(WindowsParentHandle { exit_rx }),
+        Err(_) => WindowsParentOpenOutcome::Unavailable,
+    }
+}
+
 pub(crate) fn remove_pid_file_if_matches(pid_path: &Path, expected_pid: u32) {
     if matches!(read_proxy_pid(pid_path), Ok(Some(cur)) if cur.pid == expected_pid) {
         let _ = fs::remove_file(pid_path);

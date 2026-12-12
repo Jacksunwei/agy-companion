@@ -16,6 +16,7 @@ use super::response::{
     parse_tool_call_arguments, sanitize_chat_completion_error_json, synthesize_chat_response_id,
 };
 use crate::ProviderError;
+use crate::http_client::format_sanitized_reqwest_error;
 use crate::tool_args::ToolSchemas;
 use crate::translate_common::{
     DEFAULT_MAX_SSE_EVENT_BYTES, DEFAULT_MAX_TOOL_CALL_ARGS_BYTES,
@@ -788,7 +789,7 @@ impl Stream for ChatCompletionSseByteStream {
                 },
                 Poll::Ready(Some(Err(err))) => {
                     this.failed = true;
-                    let sanitized = err.without_url();
+                    let sanitized = format_sanitized_reqwest_error(&err.without_url());
                     return Poll::Ready(Some(Err(ProviderError::Upstream(format!(
                         "upstream {} stream transport error: {sanitized}",
                         this.provider_display_name

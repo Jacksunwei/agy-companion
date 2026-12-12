@@ -25,7 +25,8 @@ use crate::gemini::url::is_loopback_url;
 use crate::http_client::{
     OUTBOUND_MAX_CONNECT_TIMEOUT, OUTBOUND_POOL_IDLE_TIMEOUT, OUTBOUND_TCP_KEEPALIVE,
     PRECOMMIT_CONNECT_RETRY_DELAY, RotatingHttpClient, attach_retry_info, current_epoch_ms,
-    parse_retry_after_ms, send_with_connect_retry, validate_retry_after_header,
+    format_sanitized_reqwest_error, parse_retry_after_ms, send_with_connect_retry,
+    validate_retry_after_header,
 };
 use crate::{
     BoxFuture, ByteStream, ForwardRequest, ForwardResponse, GeminiModelInfo, GeminiModelList,
@@ -168,7 +169,7 @@ impl OllamaClientCore {
         .map_err(|err| {
             ProviderError::InvalidConfig(format!(
                 "failed to initialize Ollama HTTP client: {}",
-                err.without_url()
+                format_sanitized_reqwest_error(&err.without_url())
             ))
         })?;
 
@@ -832,7 +833,10 @@ pub(super) fn sanitize_ollama_reqwest_error(err: reqwest::Error) -> ProviderErro
     } else if sanitized.is_connect() {
         ProviderError::Upstream("failed to connect to upstream Ollama".to_string())
     } else {
-        ProviderError::Upstream(format!("upstream Ollama transport error: {sanitized}"))
+        ProviderError::Upstream(format!(
+            "upstream Ollama transport error: {}",
+            format_sanitized_reqwest_error(&sanitized)
+        ))
     }
 }
 
