@@ -34,9 +34,7 @@
   <a href="#参与贡献">贡献</a>
 </p>
 
-<p align="center">
-  <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/demo.webp" width="840" alt="Antigravity Companion 动图演示：10 秒安装、在侧边面板连接 Gemini API、ChatGPT Codex、Ollama Cloud、OpenCode Go 与 OpenRouter（含 ZDR 开关）、在原生模型选择器中一键切换，以及实时上下文、缓存命中率与费用统计" />
-</p>
+https://github.com/user-attachments/assets/c88524b7-4b62-4e77-90e4-fb63b64c228c
 
 <table>
   <thead>
