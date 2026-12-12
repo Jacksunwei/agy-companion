@@ -1,0 +1,274 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use companion_core::SessionUsage;
+use companion_providers::LsClient;
+use companion_ui::{
+    AntigravitySubscription, CompanionUiServer, OllamaBalanceStatus, SettingsSnapshot,
+};
+use tokio::task::AbortHandle;
+
+/// Short-lived cache for the DB-backed session totals.
+///
+/// The panel polls every 10 s and a focus change can ask twice in a tick; the TTL only
+/// coalesces those bursts. It deliberately does **not** clamp values: a total that falls is
+/// a scope bug and must be visible, not averaged away. Entries are per conversation id and
+/// bounded, so a long-lived sidecar cannot accumulate them.
+pub(super) struct SessionUsageCache {
+    ui: Arc<CompanionUiServer>,
+    ttl: Duration,
+    state: Mutex<SessionUsageCacheState>,
+}
+
+#[derive(Default)]
+struct SessionUsageCacheState {
+    entries: HashMap<String, CachedSessionUsage>,
+}
+
+struct CachedSessionUsage {
+    fetched_at: Instant,
+    value: Option<SessionUsage>,
+}
+
+const SESSION_USAGE_TTL: Duration = Duration::from_secs(2);
+const MAX_SESSION_USAGE_CACHE_ENTRIES: usize = 64;
+
+impl SessionUsageCache {
+    pub(super) fn new(ui: Arc<CompanionUiServer>) -> Self {
+        Self::with_ttl(ui, SESSION_USAGE_TTL)
+    }
+
+    pub(super) fn with_ttl(ui: Arc<CompanionUiServer>, ttl: Duration) -> Self {
+        Self {
+            ui,
+            ttl,
+            state: Mutex::new(SessionUsageCacheState::default()),
+        }
+    }
+
+    /// Cached totals for `conversation_id`, computing them on a miss.
+    ///
+    /// A read failure is logged and cached as `None` for the same TTL — the UI labels it
+    /// "unavailable", and a broken log must not turn every 10 s poll into another failed
+    /// open. No value is ever derived from the fold here.
+    pub(super) async fn get(&self, conversation_id: &str) -> Option<SessionUsage> {
+        if let Some(cached) = self.fresh(conversation_id) {
+            return cached;
+        }
+
+        let value = match self.ui.get_session_usage(conversation_id).await {
+            Ok(value) => value,
+            Err(err) => {
+                tracing::debug!(
+                    error = %err,
+                    conversation_id,
+                    "session usage query failed; reporting the log as unavailable"
+                );
+                None
+            }
+        };
+
+        self.store(conversation_id, value.clone());
+        value
+    }
+
+    fn fresh(&self, conversation_id: &str) -> Option<Option<SessionUsage>> {
+        let state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        state
+            .entries
+            .get(conversation_id)
+            .filter(|entry| entry.fetched_at.elapsed() < self.ttl)
+            .map(|entry| entry.value.clone())
+    }
+
+    fn store(&self, conversation_id: &str, value: Option<SessionUsage>) {
+        let mut state = self.state.lock().unwrap_or_else(PoisonError::into_inner);
+        if state.entries.len() >= MAX_SESSION_USAGE_CACHE_ENTRIES {
+            state
+                .entries
+                .retain(|_, entry| entry.fetched_at.elapsed() < self.ttl);
+            if state.entries.len() >= MAX_SESSION_USAGE_CACHE_ENTRIES {
+                state.entries.clear();
+            }
+        }
+        state.entries.insert(
+            conversation_id.to_string(),
+            CachedSessionUsage {
+                fetched_at: Instant::now(),
+                value,
+            },
+        );
+    }
+}
+
+pub(super) struct OllamaBalanceCache {
+    ui: Arc<CompanionUiServer>,
+    single_flight: Arc<tokio::sync::Mutex<()>>,
+    state: Mutex<OllamaBalanceCacheState>,
+}
+
+#[derive(Default)]
+struct OllamaBalanceCacheState {
+    generation: u64,
+    refreshing: bool,
+    in_flight: Option<AbortHandle>,
+}
+
+struct RefreshResetGuard {
+    cache: Arc<OllamaBalanceCache>,
+    generation: u64,
+}
+
+impl Drop for RefreshResetGuard {
+    fn drop(&mut self) {
+        let mut state = self.cache.lock_state();
+        if state.generation == self.generation {
+            state.refreshing = false;
+            state.in_flight = None;
+        }
+    }
+}
+
+fn current_epoch_ms() -> u64 {
+    u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+    )
+    .unwrap_or(u64::MAX)
+}
+
+impl OllamaBalanceCache {
+    pub(super) fn new(ui: Arc<CompanionUiServer>) -> Self {
+        Self {
+            ui,
+            single_flight: Arc::new(tokio::sync::Mutex::new(())),
+            state: Mutex::new(OllamaBalanceCacheState::default()),
+        }
+    }
+
+    fn lock_state(&self) -> MutexGuard<'_, OllamaBalanceCacheState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn invalidate(&self) {
+        let mut state = self.lock_state();
+        state.generation = state.generation.wrapping_add(1);
+        state.refreshing = false;
+        if let Some(handle) = state.in_flight.take() {
+            handle.abort();
+        }
+    }
+
+    pub(super) fn overlay(self: &Arc<Self>, snapshot: &mut SettingsSnapshot) {
+        if !snapshot.config.providers.ollama.api_key_configured {
+            snapshot.ollama_balance = None;
+            return;
+        }
+        let now_ms = current_epoch_ms();
+        let due = match snapshot.ollama_balance.as_ref() {
+            Some(status) => now_ms >= status.next_allowed_poll_at_ms,
+            None => true,
+        };
+
+        let mut state = self.lock_state();
+        if !state.refreshing && due {
+            state.refreshing = true;
+            let generation = state.generation;
+            let cache = Arc::clone(self);
+            let handle = tokio::spawn(async move {
+                let _guard = RefreshResetGuard {
+                    cache: Arc::clone(&cache),
+                    generation,
+                };
+                let _flight = cache.single_flight.lock().await;
+                let still_current = cache.lock_state().generation == generation;
+                if !still_current {
+                    return;
+                }
+                cache.ui.poll_ollama_balance_if_due().await;
+            });
+            state.in_flight = Some(handle.abort_handle());
+        }
+
+        if state.refreshing {
+            match snapshot.ollama_balance.as_mut() {
+                Some(bal) => bal.refreshing = true,
+                None => {
+                    snapshot.ollama_balance = Some(OllamaBalanceStatus {
+                        refreshing: true,
+                        ..Default::default()
+                    });
+                }
+            }
+        }
+    }
+}
+
+/// Panel polls `get_settings` every few seconds; quota buckets move on 5h/weekly windows,
+/// so one LS round-trip per minute is plenty.
+const ANTIGRAVITY_SUBSCRIPTION_TTL: Duration = Duration::from_secs(60);
+
+/// Stale-while-revalidate TTL cache for the LS subscription lookup. Readers never wait on the
+/// LS: they get the last value (or `None` when cold) while at most one background refresh runs
+/// per TTL. Failures are cached as `None` too, so an unreachable LS costs one timeout per TTL.
+pub(super) struct AntigravitySubscriptionCache {
+    client: LsClient,
+    state: Mutex<SubscriptionCacheState>,
+}
+
+#[derive(Default)]
+struct SubscriptionCacheState {
+    value: Option<AntigravitySubscription>,
+    fetched_at: Option<Instant>,
+    refreshing: bool,
+}
+
+impl AntigravitySubscriptionCache {
+    pub(super) fn new(client: LsClient) -> Self {
+        Self {
+            client,
+            state: Mutex::new(SubscriptionCacheState::default()),
+        }
+    }
+
+    fn lock_state(&self) -> MutexGuard<'_, SubscriptionCacheState> {
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn get(self: &Arc<Self>) -> Option<AntigravitySubscription> {
+        let mut state = self.lock_state();
+        let stale = state
+            .fetched_at
+            .is_none_or(|at| at.elapsed() >= ANTIGRAVITY_SUBSCRIPTION_TTL);
+        if stale && !state.refreshing {
+            state.refreshing = true;
+            let cache = Arc::clone(self);
+            tokio::spawn(async move {
+                let fresh = cache.fetch().await;
+                let mut state = cache.lock_state();
+                state.value = fresh;
+                state.fetched_at = Some(Instant::now());
+                state.refreshing = false;
+            });
+        }
+        state.value.clone()
+    }
+
+    async fn fetch(&self) -> Option<AntigravitySubscription> {
+        let (status, quota) = tokio::join!(
+            self.client.get_user_status(),
+            self.client.retrieve_user_quota_summary()
+        );
+        match (status, quota) {
+            (Ok(status), Ok(quota)) => AntigravitySubscription::from_ls(&status, &quota),
+            // Fixed message keeps any LS-derived detail out of logs.
+            _ => {
+                tracing::debug!("Antigravity subscription lookup failed");
+                None
+            }
+        }
+    }
+}
