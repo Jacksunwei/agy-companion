@@ -256,6 +256,49 @@ impl CompanionUiServer {
             .unwrap_or_else(companion_core::integration::detect_hybrid_active)
     }
 
+    pub async fn ls_refresh_readiness(&self) -> (HostPlatform, bool, bool) {
+        let port = match self.load_config_blocking().await {
+            Ok(cfg) => cfg.proxy.port.get(),
+            Err(_) => {
+                let hybrid_active = self.resolved_hybrid_active()
+                    || (self.options.hybrid_active_override.is_none()
+                        && self.latched_hybrid_active.load(Ordering::Relaxed));
+                return (HostPlatform::current(), false, hybrid_active);
+            }
+        };
+        let proxy_reachable = self.proxy_client.probe_health(port, None).await.is_ok();
+        let mut hybrid_active = self.resolved_hybrid_active()
+            || (self.options.hybrid_active_override.is_none()
+                && self.latched_hybrid_active.load(Ordering::Relaxed));
+
+        if !hybrid_active && self.options.hybrid_active_override.is_none() {
+            let opts = self.integration_options();
+            let hybrid_override = self.options.hybrid_active_override;
+            if let Ok(Ok(status)) = tokio::task::spawn_blocking(move || {
+                companion_core::integration::status_with_hybrid_active(&opts, hybrid_override)
+            })
+            .await
+                && status.hybrid_active
+            {
+                hybrid_active = true;
+                self.latched_hybrid_active.store(true, Ordering::Relaxed);
+            }
+        }
+
+        if proxy_reachable
+            && !hybrid_active
+            && let Ok(stats) = self.proxy_client.probe_stats(port, None).await
+            && stats.cloudcode.last_catalog_refresh_at_ms.is_some()
+        {
+            hybrid_active = true;
+            if self.options.hybrid_active_override.is_none() {
+                self.latched_hybrid_active.store(true, Ordering::Relaxed);
+            }
+        }
+
+        (HostPlatform::current(), proxy_reachable, hybrid_active)
+    }
+
     #[cfg(feature = "sqlite")]
     fn trusts_codex_quota_backend(&self, base_url: &str) -> bool {
         #[cfg(test)]

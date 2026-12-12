@@ -4842,3 +4842,213 @@ async fn settings_snapshot_omits_ls_catalog_refreshed_when_false_and_serializes_
         serde_json::from_value(when_true).expect("deserialize true");
     assert!(round_tripped_true.ls_catalog_refreshed);
 }
+
+#[test]
+fn golden_wire_fixtures_round_trip() {
+    use crate::opencode_go::{OpenCodeGoStatus, OpenCodeGoTestPayload};
+    use crate::types::{GetOpenRouterKeyResult, GetOpenRouterModelsResult};
+    use companion_core::SessionUsage;
+
+    fn assert_round_trip<T>(name: &str, raw: &str) -> T
+    where
+        T: serde::de::DeserializeOwned + serde::Serialize,
+    {
+        let expected: Value =
+            serde_json::from_str(raw).unwrap_or_else(|e| panic!("parse {name} JSON: {e}"));
+        let parsed: T = serde_json::from_value(expected.clone())
+            .unwrap_or_else(|e| panic!("deserialize {name}: {e}"));
+        let actual =
+            serde_json::to_value(&parsed).unwrap_or_else(|e| panic!("serialize {name}: {e}"));
+        assert_eq!(actual, expected, "{name} must round-trip identically");
+        parsed
+    }
+
+    let ag_sub: AntigravitySubscription = assert_round_trip(
+        "settings_antigravity_subscription.json",
+        include_str!("../../../ui/tests/fixtures/settings_antigravity_subscription.json"),
+    );
+    assert_eq!(ag_sub.tier_name, "Google AI Pro");
+    assert_eq!(ag_sub.groups.len(), 2);
+
+    let ocgo_status: OpenCodeGoStatus = assert_round_trip(
+        "opencode_go_status.json",
+        include_str!("../../../ui/tests/fixtures/opencode_go_status.json"),
+    );
+    assert!(ocgo_status.api_key_configured);
+    assert_eq!(ocgo_status.enabled_models, ["glm-5.4", "kimi-k3.1-pro"]);
+
+    let ocgo_test: OpenCodeGoTestPayload = assert_round_trip(
+        "opencode_go_test.json",
+        include_str!("../../../ui/tests/fixtures/opencode_go_test.json"),
+    );
+    assert!(ocgo_test.ok);
+    let usage = ocgo_test.usage.as_ref().expect("usage windows");
+    assert_eq!(usage.rolling.as_ref().map(|w| w.percent), Some(25));
+    assert_eq!(usage.weekly.as_ref().map(|w| w.percent), Some(48));
+    assert_eq!(usage.monthly.as_ref().map(|w| w.percent), Some(100));
+
+    let session_usage: SessionUsage = assert_round_trip(
+        "session_usage.json",
+        include_str!("../../../ui/tests/fixtures/session_usage.json"),
+    );
+    assert_eq!(session_usage.totals.requests, 4);
+    assert!(session_usage.by_model[0].subagent.is_some());
+
+    let reopen_snap: SettingsSnapshot = assert_round_trip(
+        "reopen_with_companion.json",
+        include_str!("../../../ui/tests/fixtures/reopen_with_companion.json"),
+    );
+    assert_eq!(reopen_snap.platform, HostPlatform::Windows);
+    assert!(reopen_snap.reopen_pending);
+    assert!(!reopen_snap.launcher_integration.hybrid_active);
+
+    let zdr_outage: GetOpenRouterModelsResult = assert_round_trip(
+        "openrouter_models_zdr_outage.json",
+        include_str!("../../../ui/tests/fixtures/openrouter_models_zdr_outage.json"),
+    );
+    assert!(!zdr_outage.zdr_fetched);
+    assert!(zdr_outage.zdr_error.is_some());
+
+    let key_error: GetOpenRouterKeyResult = assert_round_trip(
+        "openrouter_key_error.json",
+        include_str!("../../../ui/tests/fixtures/openrouter_key_error.json"),
+    );
+    assert!(key_error.configured);
+    assert!(key_error.stale);
+    assert!(key_error.key_status.is_some());
+    assert!(key_error.last_error.is_some());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ls_refresh_readiness_probes_and_latches_hybrid_active() {
+    let tmp = TempDir::new().expect("tmp");
+    let closed_port = free_closed_port().await;
+    let env_hybrid = companion_core::integration::detect_hybrid_active();
+
+    // 1. Unreachable proxy + unlatched production mode -> (current, false, env_hybrid)
+    let unreachable_cfg = tmp.path().join("unreachable-config.json");
+    config_with_port(closed_port)
+        .save_secure(&unreachable_cfg)
+        .expect("save unreachable config");
+    let unreachable_server = isolated_ui_server_with(&tmp, unreachable_cfg, |opts| {
+        opts.hybrid_active_override = None;
+    });
+    assert_eq!(
+        unreachable_server.ls_refresh_readiness().await,
+        (HostPlatform::current(), false, env_hybrid)
+    );
+
+    // 2. Cold-start proxy returning last_catalog_refresh_at_ms once then null ->
+    //    sets hybrid_active = true, latches latched_hybrid_active, and skips /api/stats on subsequent calls.
+    let stats_hits = Arc::new(AtomicUsize::new(0));
+    let stats_hits_clone = Arc::clone(&stats_hits);
+    let return_refresh_ts = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let return_refresh_ts_clone = Arc::clone(&return_refresh_ts);
+    let router = Router::new()
+        .route(
+            "/health",
+            get(|| async {
+                axum::Json(json!({
+                    "status": "ok",
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "protocol_version": 1
+                }))
+            }),
+        )
+        .route(
+            "/api/stats",
+            get(move || {
+                let hits = Arc::clone(&stats_hits_clone);
+                let has_ts = Arc::clone(&return_refresh_ts_clone);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    let refresh_ts = if has_ts.load(Ordering::SeqCst) {
+                        json!(1_700_000_000_000_u64)
+                    } else {
+                        Value::Null
+                    };
+                    axum::Json(json!({
+                        "usage": {
+                            "requests": 0,
+                            "prompt_tokens": 0,
+                            "cached_tokens": 0,
+                            "output_tokens": 0,
+                            "reasoning_tokens": 0,
+                            "cache_hit_ratio": 0.0
+                        },
+                        "cloudcode": {
+                            "mode": "auto",
+                            "resolved_upstream": "https://cloudcode-pa.googleapis.com",
+                            "last_catalog_refresh_at_ms": refresh_ts,
+                            "last_catalog_included_proxy_models": false
+                        },
+                        "proxy_rss_bytes": 1_048_576_u64,
+                        "recent_calls": [],
+                        "by_model": []
+                    }))
+                }
+            }),
+        );
+    let (port, handle) = spawn_mock_http(router).await;
+    let cfg_path = tmp.path().join("config.json");
+    config_with_port(port).save_secure(&cfg_path).expect("save");
+
+    let prod_server = isolated_ui_server_with(&tmp, cfg_path.clone(), |opts| {
+        opts.hybrid_active_override = None;
+    });
+    assert_eq!(
+        prod_server.ls_refresh_readiness().await,
+        (HostPlatform::current(), true, true)
+    );
+    let expected_stats_hits = usize::from(!env_hybrid);
+    assert_eq!(stats_hits.load(Ordering::SeqCst), expected_stats_hits);
+    if !env_hybrid {
+        assert!(prod_server.latched_hybrid_active.load(Ordering::Relaxed));
+    }
+
+    // Drop refresh timestamp in /api/stats; prod_server stays true without hitting /api/stats again.
+    return_refresh_ts.store(false, Ordering::SeqCst);
+    assert_eq!(
+        prod_server.ls_refresh_readiness().await,
+        (HostPlatform::current(), true, true)
+    );
+    assert_eq!(stats_hits.load(Ordering::SeqCst), expected_stats_hits);
+
+    // 3. Test-override modes (`Some(false)` and `Some(true)`) bypass latch cleanly.
+    let override_false = isolated_ui_server_with(&tmp, cfg_path.clone(), |opts| {
+        opts.hybrid_active_override = Some(false);
+    });
+    assert_eq!(
+        override_false.ls_refresh_readiness().await,
+        (HostPlatform::current(), true, false)
+    );
+
+    let hits_before_override_true = stats_hits.load(Ordering::SeqCst);
+    let override_true = isolated_ui_server_with(&tmp, cfg_path.clone(), |opts| {
+        opts.hybrid_active_override = Some(true);
+    });
+    assert_eq!(
+        override_true.ls_refresh_readiness().await,
+        (HostPlatform::current(), true, true)
+    );
+    assert_eq!(stats_hits.load(Ordering::SeqCst), hits_before_override_true);
+
+    // Once mock proxy stops, prod_server reports proxy_reachable = false while preserving true.
+    handle.abort();
+    let _ = handle.await;
+    assert_eq!(
+        prod_server.ls_refresh_readiness().await,
+        (HostPlatform::current(), false, true)
+    );
+    assert_eq!(
+        override_false.ls_refresh_readiness().await,
+        (HostPlatform::current(), false, false)
+    );
+
+    // 4. Corrupt config fails closed without probing any port.
+    write_raw_secure(&cfg_path, "{corrupt json");
+    assert_eq!(
+        override_false.ls_refresh_readiness().await,
+        (HostPlatform::current(), false, false)
+    );
+}

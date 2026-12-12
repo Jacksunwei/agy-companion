@@ -1,0 +1,51 @@
+{
+  "scope": {
+    "conversation_id": "conv-session-usage-001",
+    "root_conversation_id": "conv-root-usage-001",
+    "is_subagent": false,
+    "conversation_count": 3,
+    "since_utc": null
+  },
+  "totals": {
+    "requests": 4,
+    "input": 12000,
+    "cached": 6000,
+    "output": 2400,
+    "reasoning": 480,
+    "cache_hit_ratio": 0.5
+  },
+  "by_model": [
+    {
+      "provider": "gemini",
+      "source": "proxy",
+      "model": "gemini-4-carbon",
+      "model_display_name": "Gemini 4 Carbon",
+      "requests": 3,
+      "input_tokens": 10000,
+      "cached_tokens": 6000,
+      "output_tokens": 2000,
+      "reasoning_tokens": 400,
+      "total_latency_ms": 1440,
+      "subagent": {
+        "requests": 1,
+        "input_tokens": 2000,
+        "cached_tokens": 1000,
+        "output_tokens": 400,
+        "reasoning_tokens": 80
+      }
+    },
+    {
+      "provider": "antigravity",
+      "source": "builtin",
+      "model": "gemini-3.8-pro",
+      "requests": 1,
+      "input_tokens": 2000,
+      "cached_tokens": 0,
+      "output_tokens": 400,
+      "reasoning_tokens": 80,
+      "total_latency_ms": 320
+    }
+  ],
+  "generated_at_utc": "2026-05-15T12:00:00Z",
+  "last_persisted_at_utc": "2026-05-15T11:59:30Z"
+}

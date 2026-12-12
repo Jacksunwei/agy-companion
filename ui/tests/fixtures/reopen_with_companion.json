@@ -1,0 +1,228 @@
+{
+  "config": {
+    "schema_version": 1,
+    "proxy": {
+      "host": "127.0.0.1",
+      "port": 24141
+    },
+    "cloudcode": {
+      "upstream": "auto"
+    },
+    "providers": {
+      "gemini": {
+        "base_url": "https://generativelanguage.googleapis.com",
+        "default_model": "gemini-4-hydrogen",
+        "enabled_models": [
+          "gemini-4-carbon",
+          "gemini-4-neon",
+          "gemini-4-hydrogen"
+        ],
+        "timeout_secs": 900,
+        "api_key_configured": true,
+        "api_key_hint": "test...1234"
+      },
+      "codex": {
+        "base_url": "https://chatgpt.com/backend-api/codex",
+        "default_model": "gpt-6.2-sol",
+        "enabled_models": [
+          "gpt-6.3-astra",
+          "gpt-6.2-sol"
+        ],
+        "timeout_secs": 900,
+        "authenticated": false,
+        "account_hint": null,
+        "plan_type": null,
+        "expires_at_ms": null
+      },
+      "ollama": {
+        "base_url": "https://ollama.com",
+        "default_model": "kimi-k3.1-pro",
+        "enabled_models": [
+          "deepseek-v4.1-flash:1017",
+          "gemma4:31b",
+          "glm-5.3",
+          "kimi-k3.1-pro"
+        ],
+        "timeout_secs": 900,
+        "api_key_configured": false,
+        "api_key_hint": null
+      },
+      "opencode_go": {
+        "base_url": "https://opencode.ai/inference/go",
+        "enabled_models": [
+          "deepseek-v4.1-flash",
+          "kimi-k3.1-pro"
+        ],
+        "timeout_secs": 900
+      }
+    },
+    "launcher_auto_start": true
+  },
+  "binary_version": "0.1.0",
+  "proxy": {
+    "reachable": true,
+    "status": "ok",
+    "version": "0.1.0",
+    "protocol_version": 1,
+    "error": null
+  },
+  "version_skew": false,
+  "stats": {
+    "usage": {
+      "requests": 0,
+      "prompt_tokens": 0,
+      "cached_tokens": 0,
+      "output_tokens": 0,
+      "reasoning_tokens": 0,
+      "cache_hit_ratio": 0.0
+    },
+    "cloudcode": {
+      "mode": "auto",
+      "resolved_upstream": "https://cloudcode-pa.googleapis.com",
+      "last_catalog_refresh_at_ms": null,
+      "last_catalog_included_proxy_models": null
+    },
+    "proxy_rss_bytes": 25165824,
+    "max_context_tokens": 512000,
+    "recent_calls": [],
+    "by_model": []
+  },
+  "launcher_integration": {
+    "state": "manual_required",
+    "enabled": true,
+    "hybrid_active": false,
+    "shell": null,
+    "rc_path": null,
+    "env_script_path": null,
+    "binary_path": "C:\\Users\\dev\\.local\\bin\\agy-companion.exe",
+    "symlink_target": null,
+    "manual_snippet": "agy-companion launch",
+    "message": "Reopen Antigravity with Companion to apply changes"
+  },
+  "cloudcode": {
+    "mode": "auto",
+    "configured_upstream": "auto",
+    "resolved_upstream": "https://cloudcode-pa.googleapis.com"
+  },
+  "supported_models": [
+    {
+      "id": "gemini-4-carbon",
+      "display_name": "Gemini 4 Carbon",
+      "short_label": "4 Carbon"
+    },
+    {
+      "id": "gemini-4-neon",
+      "display_name": "Gemini 4 Neon",
+      "short_label": "4 Neon"
+    },
+    {
+      "id": "gemini-4-hydrogen",
+      "display_name": "Gemini 4 Hydrogen",
+      "short_label": "4 Hydrogen"
+    },
+    {
+      "id": "gemini-4-argon",
+      "display_name": "Gemini 4 Argon",
+      "short_label": "4 Argon"
+    },
+    {
+      "id": "gemini-3.8-flash",
+      "display_name": "Gemini 3.8 Flash",
+      "short_label": "3.8 Flash"
+    }
+  ],
+  "supported_codex_models": [
+    {
+      "id": "gpt-6.3-astra",
+      "display_name": "GPT-6.3 Astra",
+      "short_label": "6.3 Astra"
+    },
+    {
+      "id": "gpt-6.2-sol",
+      "display_name": "GPT-6.2 Sol",
+      "short_label": "6.2 Sol"
+    },
+    {
+      "id": "gpt-6.1-terra",
+      "display_name": "GPT-6.1 Terra",
+      "short_label": "6.1 Terra"
+    },
+    {
+      "id": "gpt-6-luna",
+      "display_name": "GPT-6 Luna",
+      "short_label": "6 Luna"
+    }
+  ],
+  "supported_ollama_models": [
+    {
+      "id": "deepseek-v4-pro:0813",
+      "display_name": "DeepSeek V4 Pro",
+      "short_label": "DeepSeek V4 Pro"
+    },
+    {
+      "id": "deepseek-v4.1-flash:1017",
+      "display_name": "DeepSeek V4.1 Flash",
+      "short_label": "DeepSeek V4.1 Flash"
+    },
+    {
+      "id": "gemma4:31b",
+      "display_name": "Gemma 4 31B",
+      "short_label": "Gemma 4 31B"
+    },
+    {
+      "id": "glm-5.3",
+      "display_name": "GLM-5.3",
+      "short_label": "GLM-5.3"
+    },
+    {
+      "id": "glm-5.3-flash",
+      "display_name": "GLM-5.3 Flash",
+      "short_label": "GLM-5.3 Flash"
+    },
+    {
+      "id": "gpt-oss:120b",
+      "display_name": "GPT-OSS 120B",
+      "short_label": "GPT-OSS 120B"
+    },
+    {
+      "id": "hy4",
+      "display_name": "Hunyuan 4",
+      "short_label": "HY4"
+    },
+    {
+      "id": "kimi-k3.1-pro",
+      "display_name": "Kimi K3.1 Pro",
+      "short_label": "Kimi K3.1 Pro"
+    },
+    {
+      "id": "mimo-v2.6-pro",
+      "display_name": "MiMo V2.6 Pro",
+      "short_label": "MiMo V2.6 Pro"
+    },
+    {
+      "id": "minimax-m3.1-flash",
+      "display_name": "MiniMax M3.1 Flash",
+      "short_label": "MiniMax M3.1 Flash"
+    },
+    {
+      "id": "mistral-large-4",
+      "display_name": "Mistral Large 4",
+      "short_label": "Mistral Large 4"
+    },
+    {
+      "id": "muse-spark-open",
+      "display_name": "Muse Spark Open",
+      "short_label": "Muse Spark"
+    }
+  ],
+  "codex_login_pending": false,
+  "reopen_pending": true,
+  "platform": "windows",
+  "account_plan": {
+    "mode": "auto",
+    "resolved": "organization"
+  },
+  "proxy_rss_bytes": 25165824,
+  "ls_telemetry_active": false,
+  "last_catalog_refresh_at_ms": null
+}

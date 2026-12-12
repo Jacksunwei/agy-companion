@@ -1,0 +1,20 @@
+{
+  "ok": true,
+  "message": "Connected \u00b7 OpenCode Go",
+  "usage": {
+    "rolling": {
+      "status": "ok",
+      "percent": 25,
+      "resets_at": "2099-01-01T05:00:00Z"
+    },
+    "weekly": {
+      "status": "ok",
+      "percent": 48,
+      "resets_at": "2099-01-08T05:00:00Z"
+    },
+    "monthly": {
+      "status": "rate-limited",
+      "percent": 100
+    }
+  }
+}
