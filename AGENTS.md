@@ -12,7 +12,7 @@ This repo uses **Antigravity customization conventions** (`AGENTS.md` + `.agents
 | `.agents/skills/` | On-demand skills: `cuj-testing/SKILL.md`, `local-dev/SKILL.md`, `release/SKILL.md`, `root-cause-engineering/SKILL.md`, `repo-hygiene/SKILL.md`, `rust-craft/SKILL.md`, Desktop-only `rename-session/SKILL.md`. |
 | `Cargo.toml`, `Cargo.lock` | Rust workspace root (`edition = "2024"`, single SemVer source, Apache-2.0). |
 | `crates/` | 5-crate Rust workspace (`#![forbid(unsafe_code)]`): `companion-core`, `companion-providers`, `companion-proxy`, `companion-ui`, `companion-cli`. |
-| `ui/` | Vite + TypeScript + `vite-plugin-singlefile` Aux Panel UI (`ui/tests/` outside `ui/src/`), compiled to `ui/dist/index.html` (`< 512,000` B). |
+| `ui/` | Vite + TypeScript + `vite-plugin-singlefile` Aux Panel UI (`mountApp()` in `ui/src/app.ts`, modular cards/actions `< 1,100` LOC, `tsconfig.tests.json` typecheck outside `ui/src/`), compiled to `ui/dist/index.html` (`< 512,000` B). |
 | `plugin/` | 6-file Antigravity plugin bundle (`plugin.json`, `assets/logo.svg`, `sidecars/proxy/sidecar.json`, `scripts/run-companion.sh`, `skills/companion/SKILL.md`, `README.md`), embedded into `companion-cli`. |
 | `packages/` | npm (`packages/npm/agy-companion/` + 5-target generator) and Python (`packages/python/` `maturin` `bindings = "bin"`) shims. |
 | `e2e/` | Stdlib-only opaque-box Python 3 E2E & Chrome CDP UI smoke suite. Never read repo source/docs inside `e2e/`. |
