@@ -367,7 +367,9 @@ describe("rankBreakdownRows sorting, scaling & corner cases", () => {
   });
 
   it("never mutates frozen input arrays or entries", () => {
-    const inputs = Object.freeze([
+    const inputs: ReadonlyArray<BreakdownRowInput<{ readonly id: string }>> = Object.freeze<
+      BreakdownRowInput<{ readonly id: string }>[]
+    >([
       Object.freeze({
         row: Object.freeze({ id: "second" }),
         costUsd: 1,

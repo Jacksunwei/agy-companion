@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { registerHooks } from "node:module";
 import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { mountApp } from "../src/app.ts";
 import { FakeEvent, installFakeDom, type FakeElement } from "./fake_dom.ts";
 
 const baseSnapshot = JSON.parse(
@@ -62,7 +62,11 @@ async function mountUsageApp(
   t.mock.method(Date, "now", () => nowMs);
 
   const env = installFakeDom();
-  t.after(env.teardown);
+  let mounted: ReturnType<typeof mountApp> = null;
+  t.after(() => {
+    mounted?.destroy();
+    env.teardown();
+  });
 
   const origSetTimeout = env.window.setTimeout;
   const origClearTimeout = env.window.clearTimeout;
@@ -115,21 +119,8 @@ async function mountUsageApp(
     throw new Error(`Unexpected fetch path in usage_swr.test.ts: ${path}`);
   });
 
-  const mainUrl = new URL("../src/main.ts", import.meta.url);
-  mainUrl.searchParams.set("case", t.name);
-  const hooks = registerHooks({
-    resolve(specifier, context, nextResolve) {
-      if (context.parentURL === mainUrl.href && specifier === "./style.css") {
-        return { url: "data:text/javascript,", shortCircuit: true };
-      }
-      return nextResolve(specifier, context);
-    },
-  });
-  try {
-    await import(mainUrl.href);
-  } finally {
-    hooks.deregister();
-  }
+  mounted = mountApp();
+  assert.ok(mounted);
   await setImmediate();
   await setImmediate();
 
@@ -638,4 +629,54 @@ test("Probe B2-variant3: older 30d resolving first with delta must not block new
   assert.equal(app.pendingDelays().includes(150), true);
   await app.resolveNextUsage("30d", Response.json(makeUsagePayload("30d", 12, 12_000)));
   assert.ok(app.usagePanel.textContent.includes("12 calls"));
+});
+
+test("mountApp honors explicit { root: null } and ignores late in-flight get_settings after destroy and DOM teardown", async (t) => {
+  let currentPending: ReturnType<typeof Promise.withResolvers<Response>> | null = null;
+  let settingsCalls = 0;
+  t.mock.method(globalThis, "fetch", async (path: string) => {
+    assert.equal(path, "/_api/get_settings");
+    settingsCalls += 1;
+    assert.ok(currentPending);
+    return currentPending.promise;
+  });
+
+  for (const [idx, outcome] of (["resolve-200", "resolve-401", "reject"] as const).entries()) {
+    const env = installFakeDom();
+    let tornDown = false;
+    t.after(() => {
+      if (!tornDown) env.teardown();
+    });
+    const hostEvents = env.document.createElement("div");
+    Object.assign(env.window, {
+      location: new URL("https://example.test/?token=fake-sidecar-token"),
+      addEventListener: hostEvents.addEventListener.bind(hostEvents),
+    });
+    const appRoot = env.document.createElement("div");
+    appRoot.id = "app";
+    env.document.body.append(appRoot);
+
+    const nullMount = mountApp({ root: null });
+    nullMount?.destroy();
+    assert.equal(nullMount, null);
+
+    currentPending = Promise.withResolvers<Response>();
+    const mounted = mountApp();
+    assert.ok(mounted);
+    assert.equal(settingsCalls, idx + 1);
+
+    mounted.destroy();
+    env.teardown();
+    tornDown = true;
+
+    if (outcome === "resolve-200") {
+      currentPending.resolve(Response.json(structuredClone(baseSnapshot)));
+    } else if (outcome === "resolve-401") {
+      currentPending.resolve(new Response("unauthorized", { status: 401 }));
+    } else {
+      currentPending.reject(new TypeError("Failed to fetch"));
+    }
+    await setImmediate();
+    await setImmediate();
+  }
 });

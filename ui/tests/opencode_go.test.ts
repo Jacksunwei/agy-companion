@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
-import { FakeEvent, installFakeDom } from "./fake_dom.ts";
+import { FakeEvent, installFakeDom, type FakeNode } from "./fake_dom.ts";
 import { createTooltipController } from "../src/dom.ts";
 import {
   createOpenCodeGoCard,
@@ -67,7 +67,7 @@ test("card saves key, tests usage, toggles models and clears key", async (t) => 
     onOpenExternalUrl: (url) => opened.push(url),
     tooltip,
   });
-  env.document.body.append(card.root);
+  env.document.body.append(card.root as unknown as FakeNode);
   await card.refresh();
 
   const root = card.root as unknown as ReturnType<typeof env.document.createElement>;
@@ -169,7 +169,7 @@ test("card shows usage limit tiles like Codex and refreshes them quietly", async
     onOpenExternalUrl: () => {},
     tooltip,
   });
-  env.document.body.append(card.root);
+  env.document.body.append(card.root as unknown as FakeNode);
   await card.refresh();
 
   const root = card.root as unknown as ReturnType<typeof env.document.createElement>;
@@ -229,7 +229,7 @@ test("refreshUsage retries initial status fetch after offline startup", async (t
     onOpenExternalUrl: () => {},
     tooltip,
   });
-  env.document.body.append(card.root);
+  env.document.body.append(card.root as unknown as FakeNode);
   await card.refresh();
   assert.deepEqual(calls, ["get_opencode_go"]);
 
@@ -266,7 +266,7 @@ test("card collapses large 21+ model catalogs and preserves selected models", as
     onOpenExternalUrl: () => {},
     tooltip,
   });
-  env.document.body.append(card.root);
+  env.document.body.append(card.root as unknown as FakeNode);
   await card.refresh();
 
   const root = card.root as unknown as ReturnType<typeof env.document.createElement>;
@@ -320,7 +320,7 @@ test("card respects canCall guard on refresh, refreshUsage, and keyInput.disable
     tooltip,
     canCall: () => allowed,
   });
-  env.document.body.append(card.root);
+  env.document.body.append(card.root as unknown as FakeNode);
 
   const root = card.root as unknown as ReturnType<typeof env.document.createElement>;
   const input = root.querySelector("#opencode-go-api-key")! as unknown as HTMLInputElement;
@@ -388,7 +388,7 @@ test("model chips render unified tooltips on hover/focus and clean up via hideIf
     onOpenExternalUrl: () => {},
     tooltip,
   });
-  env.document.body.append(card.root);
+  env.document.body.append(card.root as unknown as FakeNode);
   await card.refresh();
 
   const root = card.root as unknown as ReturnType<typeof env.document.createElement>;

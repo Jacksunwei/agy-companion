@@ -929,13 +929,14 @@ describe("usage SWR cache helpers & cross-range invalidation", () => {
     snapSessionDelta.session_usage = {
       totals: {
         requests: 1,
-        prompt_tokens: 100,
-        cached_tokens: 0,
-        output_tokens: 20,
-        reasoning_tokens: 0,
+        input: 100,
+        cached: 0,
+        output: 20,
+        reasoning: 0,
         cache_hit_ratio: 0,
       },
       by_model: [],
+      generated_at_utc: "2026-05-15T12:00:00Z",
     };
     assert.equal(shouldInvalidateUsageOnSnapshot(snapA, snapSessionDelta), true);
 

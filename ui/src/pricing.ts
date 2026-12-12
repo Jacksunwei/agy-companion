@@ -461,6 +461,10 @@ export function setLiveOpenCodeGoModelPrices(
   }
 }
 
+export function resetLiveOpenCodeGoModelPrices(): void {
+  liveOpenCodeGoPrices.clear();
+}
+
 const liveOpenRouterPrices = new Map<string, ModelListPrice>();
 let liveOpenRouterPriceRevision = 0;
 
