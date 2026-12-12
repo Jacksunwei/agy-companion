@@ -22,7 +22,8 @@ import {
   computeVisibleCallWindow,
   createMonitorController,
 } from "../src/monitor.ts";
-import { createSettingsView, formatCodexStatusBadge } from "../src/settings.ts";
+import { formatCodexStatusBadge } from "../src/codex_settings.ts";
+import { createSettingsView } from "../src/settings.ts";
 import { getModelListPrice } from "../src/pricing.ts";
 import {
   CURATED_CODEX_MODEL_CATALOG,

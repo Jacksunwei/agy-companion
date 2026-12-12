@@ -3,7 +3,12 @@ import { readFileSync } from "node:fs";
 import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { mountApp } from "../src/app.ts";
+import { parseSettingsSnapshot } from "../src/decoders.ts";
 import { resetLiveOpenCodeGoModelPrices } from "../src/pricing.ts";
+import type { SidecarApiOutcome } from "../src/transport.ts";
+import type { AppState, UsageSummary } from "../src/types.ts";
+import { parseUsageSummary } from "../src/usage_decoders.ts";
+import { createUsageLoader } from "../src/usage_loader.ts";
 import { FakeEvent, installFakeDom, type FakeElement } from "./fake_dom.ts";
 
 const baseSnapshot = JSON.parse(
@@ -1196,5 +1201,147 @@ test("initial OpenCode Go hydration routes settings -> monitor without pinning t
         tornDown = true;
       }
     }
+  }
+});
+
+test("UsageLoader.destroy() skips post-destroy state/cache mutations and renderActiveTab on late resolve or reject", async (t) => {
+  const env = installFakeDom();
+  t.after(() => env.teardown());
+
+  const makeLoaderState = (): AppState => {
+    const snapshot = parseSettingsSnapshot(structuredClone(baseSnapshot));
+    assert.ok(snapshot);
+    return {
+      connected: true,
+      standalone: false,
+      hydratedFromInitialResult: true,
+      initialTabApplied: true,
+      tabPinnedByUser: false,
+      activeTab: "usage",
+      snapshot,
+      snapshotEpoch: 1,
+      loadError: null,
+      refreshing: false,
+      saving: false,
+      testing: false,
+      clearing: false,
+      updatingIntegration: false,
+      reopenBusy: false,
+      unhealthyStreak: 0,
+      apiKeyDraft: "",
+      geminiKeyEditOpen: false,
+      clearConfirmOpen: false,
+      disableProxyConfirmOpen: false,
+      advOpen: false,
+      keyFeedback: null,
+      modelFeedback: null,
+      advFeedback: null,
+      catalogRefreshReminder: null,
+      codexBusy: false,
+      codexTesting: false,
+      codexAuthorizeUrl: null,
+      codexManualFallbackOpen: false,
+      codexManualInputDraft: "",
+      codexSignOutConfirmOpen: false,
+      codexFeedback: null,
+      codexModelFeedback: null,
+      ollamaApiKeyDraft: "",
+      ollamaKeyEditOpen: false,
+      ollamaClearConfirmOpen: false,
+      ollamaSaving: false,
+      ollamaTesting: false,
+      ollamaClearing: false,
+      ollamaKeyFeedback: null,
+      ollamaModelFeedback: null,
+      openrouterApiKeyDraft: "",
+      openrouterKeyEditOpen: false,
+      openrouterClearConfirmOpen: false,
+      openrouterSaving: false,
+      openrouterTesting: false,
+      openrouterClearing: false,
+      openrouterKeyFeedback: null,
+      openrouterModelFeedback: null,
+      openrouterKeyStatus: null,
+      openrouterKeyStaleError: null,
+      openrouterCatalog: null,
+      openrouterCatalogTotalCount: 0,
+      openrouterCatalogCodingReadyCount: 0,
+      openrouterCatalogLoading: false,
+      openrouterCatalogError: null,
+      openrouterCatalogNote: null,
+      openrouterZdrFetched: false,
+      openrouterZdrError: null,
+      openrouterZdrSaving: false,
+      opencodeGoBusy: false,
+      openCodeGoConfigured: false,
+      usageRange: "7d",
+      usageUnit: "usd",
+      usageGroup: "model",
+      usageSummary: null,
+      usageLoading: false,
+      usageError: null,
+      usageEpoch: 0,
+      toastMessage: null,
+    };
+  };
+
+  // Case 1: destroy() while callGetUsage is pending -> late resolve must NOT mutate state or call renderActiveTab
+  {
+    const usagePanel = env.document.createElement("div");
+    const state = makeLoaderState();
+    const pending = Promise.withResolvers<SidecarApiOutcome<UsageSummary>>();
+    let renderCalls = 0;
+
+    const loader = createUsageLoader({
+      state,
+      usagePanel: usagePanel as unknown as HTMLElement,
+      isDestroyed: () => false,
+      callGetUsage: () => pending.promise,
+      renderActiveTab: () => {
+        renderCalls += 1;
+      },
+    });
+
+    const loadPromise = loader.load("7d", false);
+    assert.equal(state.usageLoading, true);
+    renderCalls = 0;
+
+    loader.destroy();
+
+    const summary = parseUsageSummary(makeUsagePayload("7d", 7, 7000));
+    assert.ok(summary);
+    pending.resolve({ ok: true, data: summary });
+    await loadPromise;
+
+    assert.equal(renderCalls, 0, "renderActiveTab must not be called after loader.destroy()");
+    assert.equal(state.usageSummary, null, "state.usageSummary must not mutate after loader.destroy()");
+    assert.equal(state.usageLoading, true, "state.usageLoading must not mutate after loader.destroy()");
+  }
+
+  // Case 2: destroy() while callGetUsage is pending -> late rejection must settle cleanly without rejecting load()
+  {
+    const usagePanel = env.document.createElement("div");
+    const state = makeLoaderState();
+    const pending = Promise.withResolvers<SidecarApiOutcome<UsageSummary>>();
+    let renderCalls = 0;
+
+    const loader = createUsageLoader({
+      state,
+      usagePanel: usagePanel as unknown as HTMLElement,
+      isDestroyed: () => false,
+      callGetUsage: () => pending.promise,
+      renderActiveTab: () => {
+        renderCalls += 1;
+      },
+    });
+
+    const loadPromise = loader.load("7d", false);
+    renderCalls = 0;
+    loader.destroy();
+
+    pending.reject(new Error("transport aborted"));
+    await loadPromise;
+    assert.equal(renderCalls, 0, "renderActiveTab must not be called after rejected fetch post-destroy");
+    assert.equal(state.usageError, null, "state.usageError must not mutate after loader.destroy()");
   }
 });
