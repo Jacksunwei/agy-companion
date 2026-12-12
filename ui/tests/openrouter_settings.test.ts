@@ -444,6 +444,7 @@ describe("createOpenRouterLimitsView 6-state responsive spend strip", () => {
     assert.ok(pop && pop.classList.contains("visible"));
     assert.ok(pop.textContent.includes("include_byok_in_limit = true"));
     assert.ok(pop.textContent.includes("monthly reset"));
+    tiles[2].dispatchEvent(new FakeEvent("mouseleave"));
 
     // 3. Zero-limit guard (limit_usd <= 0 -> 0%, .is-danger, never NaN)
     view.update(
@@ -518,6 +519,71 @@ describe("createOpenRouterLimitsView 6-state responsive spend strip", () => {
     assert.equal(root.hidden, false);
     assert.equal(root.querySelectorAll(".codex-limit").length, 0);
     assert.equal(root.querySelector(".codex-limit-note")?.textContent, "Network timeout");
+  });
+
+  it("preserves #quota-popover and focused tile across identical polls and defers changed updates until hide/blur", () => {
+    const view = createOpenRouterLimitsView();
+    const root = view.root as unknown as FakeElement;
+    env.document.body.append(root);
+
+    view.update(true, makeKeyStatus({ limit_usd: 100, limit_remaining_usd: 75 }));
+    const limitTile1 = root.querySelectorAll(".codex-limit")[2]!;
+    assert.equal(limitTile1.getAttribute("aria-valuenow"), "75");
+
+    limitTile1.dispatchEvent(new FakeEvent("mouseenter"));
+    limitTile1.focus();
+    const pop = env.document.getElementById("quota-popover")!;
+    assert.equal(pop.classList.contains("visible"), true);
+    assert.equal(env.document.activeElement, limitTile1);
+
+    // 1) Identical poll preserves DOM node, popover, and focus
+    view.update(true, makeKeyStatus({ limit_usd: 100, limit_remaining_usd: 75 }));
+    assert.equal(root.querySelectorAll(".codex-limit")[2], limitTile1);
+    assert.equal(pop.classList.contains("visible"), true);
+    assert.equal(env.document.activeElement, limitTile1);
+
+    // 2) Blur and re-open hover-only popover, then changed poll defers until mouseleave
+    limitTile1.blur();
+    limitTile1.dispatchEvent(new FakeEvent("mouseenter"));
+    assert.equal(pop.classList.contains("visible"), true);
+    view.update(true, makeKeyStatus({ limit_usd: 100, limit_remaining_usd: 40 }));
+    assert.equal(root.querySelectorAll(".codex-limit")[2], limitTile1);
+    assert.equal(limitTile1.getAttribute("aria-valuenow"), "75");
+
+    limitTile1.dispatchEvent(new FakeEvent("mouseleave"));
+    const limitTile2 = root.querySelectorAll(".codex-limit")[2]!;
+    assert.equal(limitTile2.getAttribute("aria-valuenow"), "40");
+
+    // 3) Focus limitTile2 (which also opens #quota-popover), move focus to sibling tile inside body, then blur out of body
+    limitTile2.focus();
+    view.update(true, makeKeyStatus({ limit_usd: 100, limit_remaining_usd: 15 }));
+    assert.equal(root.querySelectorAll(".codex-limit")[2], limitTile2);
+    assert.equal(limitTile2.getAttribute("aria-valuenow"), "40");
+    assert.equal(env.document.activeElement, limitTile2);
+
+    const todayTile = root.querySelectorAll(".codex-limit")[0]!;
+    limitTile2.blur(todayTile);
+    todayTile.focus();
+    assert.equal(root.querySelectorAll(".codex-limit")[2], limitTile2);
+    assert.equal(root.querySelectorAll(".codex-limit")[0], todayTile);
+    assert.equal(limitTile2.getAttribute("aria-valuenow"), "40");
+    assert.equal(env.document.activeElement, todayTile);
+
+    todayTile.blur(null);
+    const limitTile3 = root.querySelectorAll(".codex-limit")[2]!;
+    assert.equal(limitTile3.getAttribute("aria-valuenow"), "15");
+
+    // 4) destroy() detaches focusout / popover listeners and prevents post-destroy DOM mutations
+    limitTile3.dispatchEvent(new FakeEvent("mouseenter"));
+    limitTile3.focus();
+    view.update(true, makeKeyStatus({ limit_usd: 100, limit_remaining_usd: 5 }));
+    assert.equal(limitTile3.getAttribute("aria-valuenow"), "15");
+    view.destroy();
+    limitTile3.blur(null);
+    limitTile3.dispatchEvent(new FakeEvent("mouseleave"));
+    view.update(true, makeKeyStatus({ limit_usd: 100, limit_remaining_usd: 1 }));
+    assert.equal(root.querySelectorAll(".codex-limit")[2], limitTile3);
+    assert.equal(limitTile3.getAttribute("aria-valuenow"), "15");
   });
 });
 
@@ -1283,5 +1349,96 @@ describe("createOpenRouterSettingsCard ZDR switch, non-destructive warnings & Op
     } finally {
       mounted.destroy();
     }
+  });
+
+  it("updates chipStrip in-place without dropping focus on writeBusy/enabled flips and keeps openTray() stable across unchanged polls", () => {
+    const { ctrl, root } = makeCardHarness();
+    const snap = configuredOpenRouterSnapshot();
+    ctrl.update(makeState({ snapshot: snap }), false);
+
+    // 1) chipStrip: writeBusy flip & enabled_models toggle update existing <button> nodes in-place without dropping focus
+    const opusChip = root.querySelector('.m-chip[data-model-id="anthropic/claude-opus-5.5"]')!;
+    const geminiChip = root.querySelector('.m-chip[data-model-id="google/gemini-4-neon"]')!;
+    opusChip.focus();
+    assert.equal(env.document.activeElement, opusChip);
+    assert.equal(opusChip.disabled, false);
+
+    ctrl.update(makeState({ snapshot: snap }), true);
+    assert.equal(
+      root.querySelector('.m-chip[data-model-id="anthropic/claude-opus-5.5"]'),
+      opusChip,
+      "writeBusy=true must update chip disabled state in-place without rebuilding DOM",
+    );
+    assert.equal(opusChip.disabled, true);
+    assert.equal(env.document.activeElement, opusChip);
+
+    const toggledSnap = configuredOpenRouterSnapshot({
+      enabled_models: DEFAULT_ENABLED_OPENROUTER_MODELS.filter((id) => id !== "google/gemini-4-neon"),
+    });
+    ctrl.update(makeState({ snapshot: toggledSnap }), false);
+    assert.equal(root.querySelector('.m-chip[data-model-id="anthropic/claude-opus-5.5"]'), opusChip);
+    assert.equal(root.querySelector('.m-chip[data-model-id="google/gemini-4-neon"]'), geminiChip);
+    assert.equal(opusChip.disabled, false);
+    assert.equal(geminiChip.getAttribute("aria-checked"), "false");
+    assert.equal(env.document.activeElement, opusChip);
+
+    // 1b) Structural renderChipStrip() rebuild (adding a custom slug) restores focus by modelId
+    const customChipSnap = configuredOpenRouterSnapshot({
+      enabled_models: [...toggledSnap.config.providers.openrouter.enabled_models, "custom-org/custom-model"],
+    });
+    ctrl.update(makeState({ snapshot: customChipSnap }), false);
+    const rebuiltOpusChip = root.querySelector('.m-chip[data-model-id="anthropic/claude-opus-5.5"]')!;
+    assert.notEqual(rebuiltOpusChip, opusChip, "structural chipStrip rebuild must create a new <button>");
+    assert.equal(
+      env.document.activeElement,
+      rebuiltOpusChip,
+      "structural renderChipStrip() must restore focus onto the rebuilt chip for the same modelId",
+    );
+
+    // 2) openTray(): sets lastTraySig so immediate unchanged update() does not rebuild tray or dismiss #quota-popover
+    const searchInp = root.querySelector("#or-inline-search")!;
+    const tray = root.querySelector(".or-tray")!;
+    searchInp.focus();
+    assert.equal(tray.hidden, false);
+
+    const firstRow = tray.querySelector(".or-row")!;
+    const rowIdSpan = firstRow.querySelector(".or-row-id")!;
+    rowIdSpan.dispatchEvent(new FakeEvent("mouseenter"));
+    const pop = env.document.getElementById("quota-popover")!;
+    assert.equal(pop.classList.contains("visible"), true);
+
+    ctrl.update(makeState({ snapshot: customChipSnap }), false);
+    assert.equal(
+      tray.querySelector(".or-row"),
+      firstRow,
+      "unchanged update() right after openTray() must not rebuild tray rows",
+    );
+    assert.equal(
+      pop.classList.contains("visible"),
+      true,
+      "unchanged update() right after openTray() must not dismiss #quota-popover",
+    );
+
+    // 2b) Toggling :free inside open tray keeps lastTraySig synced across immediate unchanged polls
+    const freePill = tray.querySelector('button[data-pill="free"]')!;
+    freePill.click();
+    assert.equal(tray.querySelector('button[data-pill="free"]')!.getAttribute("aria-pressed"), "true");
+    const freeFirstRow = tray.querySelector(".or-row")!;
+    freeFirstRow.querySelector(".or-row-id")!.dispatchEvent(new FakeEvent("mouseenter"));
+    assert.equal(pop.classList.contains("visible"), true);
+
+    ctrl.update(makeState({ snapshot: customChipSnap }), false);
+    assert.equal(
+      tray.querySelector(".or-row"),
+      freeFirstRow,
+      "unchanged update() after :free filter toggle must not rebuild tray rows",
+    );
+    assert.equal(
+      pop.classList.contains("visible"),
+      true,
+      "unchanged update() after :free filter toggle must not dismiss #quota-popover",
+    );
+
+    ctrl.destroy();
   });
 });

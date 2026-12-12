@@ -1296,6 +1296,9 @@ export function createSettingsView(
   };
 
   const destroy = () => {
+    antigravityCard.destroy();
+    codexLimitsView.destroy();
+    ollamaLimitsView.destroy();
     openRouterCard.destroy();
   };
 

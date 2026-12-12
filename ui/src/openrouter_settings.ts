@@ -624,10 +624,12 @@ export function createOpenRouterSettingsCard(
   let currentCatalog: ReadonlyArray<OpenRouterModelInfo> | null = null;
   let currentCatalogLoading = false;
   let currentCatalogError: string | null = null;
+  let currentZdrError: string | null = null;
   let currentTotalCount = 0;
   let currentCodingReadyCount = 0;
   let currentEnabledIds = new Set<string>(DEFAULT_ENABLED_OPENROUTER_MODELS);
   let currentEnabledList: string[] = [...DEFAULT_ENABLED_OPENROUTER_MODELS];
+  const chipButtons = new Map<string, HTMLButtonElement>();
 
   let prevZdrOnly = false;
   let prevZdrFetched = false;
@@ -728,14 +730,19 @@ export function createOpenRouterSettingsCard(
   };
 
   const setTrayVisibility = (open: boolean): void => {
+    const wasOpen = trayOpen;
     trayOpen = open;
     if (!open) {
       lastTrayAbove = false;
       hideQuotaPopoverIfInside(tray);
+      lastTraySig = "";
     }
     tray.hidden = !open;
     searchInp.setAttribute("aria-expanded", String(open));
     if (open) {
+      if (!wasOpen) {
+        lastTraySig = currentTraySig();
+      }
       repositionTray();
     }
   };
@@ -1281,14 +1288,42 @@ export function createOpenRouterSettingsCard(
     }
 
     if (trayOpen) {
+      lastTraySig = currentTraySig();
       repositionTray();
     }
   };
+
+  const currentCatalogSig = (): string =>
+    JSON.stringify([
+      currentCatalog?.length ?? -1,
+      currentCatalog
+        ?.map(
+          (m) =>
+            `${m.id}:${m.zdr_supported ? 1 : 0}:${m.zdr_strict ? 1 : 0}:${m.coding_ready ? 1 : 0}`,
+        )
+        .join(",") ?? "",
+    ]);
+
+  const currentTraySig = (): string =>
+    JSON.stringify([
+      currentEnabledList,
+      currentZdrOnly,
+      currentZdrFetched,
+      !currentCanCall || currentWriteBusy,
+      currentCatalogSig(),
+      currentCatalogLoading,
+      currentCatalogError,
+      currentTotalCount,
+      currentCodingReadyCount,
+      currentZdrError,
+      freeOnly,
+    ]);
 
   // Search box events (registered once)
   const openTray = (): void => {
     if (!trayOpen) {
       setTrayVisibility(true);
+      lastTraySig = currentTraySig();
       renderTrayBody("reset");
     } else {
       repositionTray();
@@ -1390,13 +1425,52 @@ export function createOpenRouterSettingsCard(
     window.addEventListener("resize", onWindowResize);
   }
 
+  const curatedCatalogIds = new Set(CURATED_OPENROUTER_MODEL_CATALOG.map((m) => m.id));
+
+  const chipBadgeKind = (
+    id: string,
+    checked: boolean,
+  ): "" | "no-zdr" | "unverified-zdr" | "non-coding" | "zdr-star" => {
+    if (!checked) return "";
+    const catalogMatch = findCatalogModel(id);
+    if (currentZdrFetched && currentZdrOnly) {
+      const isCustom = !curatedCatalogIds.has(id);
+      if (catalogMatch) {
+        if (!catalogMatch.zdr_supported) return "no-zdr";
+      } else if (isCustom) {
+        return hasColonModifier(id, "free") ? "no-zdr" : "unverified-zdr";
+      }
+    }
+    if (catalogMatch !== null && !catalogMatch.coding_ready) {
+      return "non-coding";
+    }
+    if (currentZdrFetched && currentZdrOnly && catalogMatch && catalogMatch.zdr_supported && !catalogMatch.zdr_strict) {
+      return "zdr-star";
+    }
+    return "";
+  };
+
+  const syncChipStates = (): void => {
+    const chipDisabled = !currentCanCall || currentWriteBusy;
+    for (const [id, chip] of chipButtons.entries()) {
+      chip.setAttribute("aria-checked", String(currentEnabledIds.has(id)));
+      chip.disabled = chipDisabled;
+    }
+  };
+
   const renderChipStrip = (): void => {
+    const activeEl = typeof document !== "undefined" ? document.activeElement : null;
+    const focusedModelId =
+      activeEl !== null && chipStrip.contains(activeEl)
+        ? (activeEl as HTMLElement).dataset?.modelId ?? null
+        : null;
+
     hideQuotaPopoverIfInside(chipStrip);
     tooltip.hideIfInside(chipStrip);
     chipStrip.replaceChildren();
+    chipButtons.clear();
 
-    const curatedSet = new Set(CURATED_OPENROUTER_MODEL_CATALOG.map((m) => m.id));
-    const extraPinned = currentEnabledList.filter((id) => !curatedSet.has(id));
+    const extraPinned = currentEnabledList.filter((id) => !curatedCatalogIds.has(id));
 
     const noZdrEnabledIds: string[] = [];
     const unverifiedZdrEnabledIds: string[] = [];
@@ -1469,6 +1543,7 @@ export function createOpenRouterSettingsCard(
       });
 
       chipStrip.append(chip);
+      chipButtons.set(id, chip);
     };
 
     for (const curated of CURATED_OPENROUTER_MODEL_CATALOG) {
@@ -1477,6 +1552,13 @@ export function createOpenRouterSettingsCard(
     for (const customId of extraPinned) {
       const match = findCatalogModel(customId);
       appendChip(customId, match ? shortLabelFromSlug(match.id) : shortLabelFromSlug(customId), true);
+    }
+
+    if (focusedModelId) {
+      const restored = chipButtons.get(focusedModelId);
+      if (restored && typeof document !== "undefined" && document.activeElement !== restored) {
+        restored.focus();
+      }
     }
 
     // Concise amber warning below chips if any enabled chip lacks ZDR / is unverified
@@ -1544,6 +1626,7 @@ export function createOpenRouterSettingsCard(
     currentCatalog = catalog;
     currentCatalogLoading = catalogLoading;
     currentCatalogError = catalogError;
+    currentZdrError = zdrError;
     currentTotalCount = state.openrouterCatalogTotalCount ?? 0;
     currentCodingReadyCount = state.openrouterCatalogCodingReadyCount ?? 0;
     currentEnabledList = enabledList;
@@ -1656,6 +1739,7 @@ export function createOpenRouterSettingsCard(
     modSec.hidden = !configured;
     if (!configured) {
       tooltip.hideIfInside(chipStrip);
+      chipButtons.clear();
       lastChipSig = "";
       return;
     }
@@ -1668,17 +1752,23 @@ export function createOpenRouterSettingsCard(
         : `${enabledCount} enabled`;
     catalogSyncBtn.disabled = !canCall || catalogLoading;
 
+    const extraPinnedIds = enabledList.filter((id) => !curatedCatalogIds.has(id));
+    const chipIds = [
+      ...CURATED_OPENROUTER_MODEL_CATALOG.map((m) => m.id),
+      ...extraPinnedIds,
+    ];
     const chipSig = JSON.stringify([
-      enabledList,
+      chipIds,
+      chipIds.map((id) => chipBadgeKind(id, enabledSet.has(id))),
       zdrOnly,
       zdrFetched,
-      !canCall || writeBusy,
-      catalog?.length ?? -1,
-      catalog?.map((m) => `${m.id}:${m.zdr_supported ? 1 : 0}:${m.zdr_strict ? 1 : 0}:${m.coding_ready ? 1 : 0}`).join(",") ?? "",
+      currentCatalogSig(),
     ]);
     if (chipSig !== lastChipSig) {
       lastChipSig = chipSig;
       renderChipStrip();
+    } else {
+      syncChipStates();
     }
 
     zeroModelsBox.hidden = enabledCount > 0;
@@ -1705,15 +1795,7 @@ export function createOpenRouterSettingsCard(
     }
 
     updateSearchPlaceholder();
-    const traySig = JSON.stringify([
-      chipSig,
-      catalogLoading,
-      catalogError,
-      currentTotalCount,
-      currentCodingReadyCount,
-      zdrError,
-      freeOnly,
-    ]);
+    const traySig = currentTraySig();
     if (trayOpen && traySig !== lastTraySig) {
       lastTraySig = traySig;
       renderTrayBody("keep");
@@ -1735,6 +1817,8 @@ export function createOpenRouterSettingsCard(
   };
 
   const destroy = (): void => {
+    limitsView.destroy();
+    chipButtons.clear();
     hideQuotaPopoverIfInside(card);
     tooltip.hideIfInside(card);
     if (typeof document !== "undefined") {
