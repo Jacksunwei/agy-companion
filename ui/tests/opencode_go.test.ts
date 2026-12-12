@@ -588,3 +588,154 @@ test("resets busy, calls onBusyChange(false), and re-enables buttons if callTool
   assert.equal(button("Clear").disabled, false);
   assert.equal(root.querySelectorAll(".m-chip")[1]!.disabled, false);
 });
+
+test("Clear while editing hides keyRow, clears keyInput.value, and destroy() cancels feedback timer and hides tooltip/popover", async (t) => {
+  const env = installFakeDom();
+  t.after(env.teardown);
+  const tooltip = createTooltipController(env.document.body as unknown as HTMLElement);
+  t.after(tooltip.destroy);
+
+  let current = status(true, ["glm-5.4"]);
+  const card = createOpenCodeGoCard({
+    callTool: async (name, args, parser) => {
+      if (name === "save_opencode_go" && (args as { api_key?: unknown }).api_key === "clear") {
+        current = status(false, current.enabled_models);
+      }
+      const raw =
+        name === "test_opencode_go"
+          ? {
+              ok: true,
+              message: "Connected",
+              usage: { rolling: { status: "ok", percent: 25, resets_at: "2099-01-01T05:00:00Z" } },
+            }
+          : current;
+      const data = parser(raw);
+      return data === null ? { ok: false, error: "bad" } : { ok: true, data };
+    },
+    onOpenExternalUrl: () => {},
+    tooltip,
+  });
+  env.document.body.append(card.root as unknown as FakeNode);
+  await card.refresh();
+
+  const root = card.root as unknown as ReturnType<typeof env.document.createElement>;
+  const button = (label: string) =>
+    root.querySelectorAll("button").find((node) => node.textContent === label)!;
+  const keyRow = root.querySelector(".key-row")!;
+  const confirmRow = root.querySelector(".confirm-row")!;
+  const keyInput = root.querySelector("#opencode-go-api-key")! as unknown as HTMLInputElement;
+
+  // Open Replace, type secret draft, then click Clear -> keyRow hides & keyInput clears cleanly
+  button("Replace").click();
+  assert.equal(keyRow.hidden, false);
+  keyInput.value = "sk-opencode-unsubmitted-draft";
+  (keyInput as unknown as { dispatchEvent(e: FakeEvent): void }).dispatchEvent(new FakeEvent("input"));
+
+  button("Clear").click();
+  assert.equal(confirmRow.hidden, false);
+  assert.equal(keyRow.hidden, true, "Clear while editing must hide keyRow so both rows are never visible");
+  assert.equal(keyInput.value, "", "Clear while editing must wipe keyInput.value");
+
+  // Confirm clear -> unconfigured keyRow reappears with empty input
+  confirmRow.querySelector(".btn-danger-solid")!.click();
+  await setImmediate();
+  assert.equal(keyRow.hidden, false);
+  assert.equal(keyInput.value, "");
+  assert.equal(root.querySelector(".status-line")!.hidden, false, "ok feedback is visible before destroy()");
+
+  // Re-open configured card state to test tooltip/popover cleanup + pending timer cancellation on destroy()
+  current = status(true, ["glm-5.4"]);
+  await card.refresh();
+  root.querySelectorAll(".m-chip")[1]!.click();
+  await setImmediate();
+  assert.equal(root.querySelector(".status-line")!.textContent, "Models updated");
+  assert.ok(env.pendingTimerCount() >= 1, "ok feedback armed auto-dismiss timer");
+
+  const chip = root.querySelectorAll(".m-chip")[0]!;
+  chip.dispatchEvent(new FakeEvent("mouseenter"));
+  const tipEl = env.document.getElementById("model-tooltip")!;
+  assert.equal(tipEl.classList.contains("visible"), true);
+
+  const tile = root.querySelector(".codex-limit")!;
+  tile.dispatchEvent(new FakeEvent("mouseenter"));
+  const quotaPop = env.document.getElementById("quota-popover")!;
+  assert.equal(quotaPop.classList.contains("visible"), true);
+
+  card.destroy();
+  assert.equal(tipEl.classList.contains("visible"), false, "destroy() must hide model tooltip");
+  assert.equal(quotaPop.classList.contains("visible"), false, "destroy() must hide quota popover");
+  env.flushTimers();
+  assert.equal(
+    root.querySelector(".status-line")!.textContent,
+    "Models updated",
+    "destroy() must cancel pending feedbackTimer",
+  );
+});
+
+test("destroy() while save or runTest is pending suppresses onBusyChange(false) and DOM mutations on late resolution", async (t) => {
+  for (const op of ["save", "test"] as const) {
+    const env = installFakeDom();
+    t.after(env.teardown);
+    const tooltip = createTooltipController(env.document.body as unknown as HTMLElement);
+    t.after(tooltip.destroy);
+
+    const busyEvents: boolean[] = [];
+    let holdCall = false;
+    const pendingCall = Promise.withResolvers<void>();
+    const initial = status(true, ["glm-5.4"]);
+
+    const card = createOpenCodeGoCard({
+      callTool: async (name, _args, parser) => {
+        if (
+          holdCall &&
+          ((op === "save" && name === "save_opencode_go") ||
+            (op === "test" && name === "test_opencode_go"))
+        ) {
+          await pendingCall.promise;
+        }
+        const raw =
+          name === "test_opencode_go"
+            ? { ok: true, message: "Connected", usage: null }
+            : op === "save" && holdCall
+              ? status(true, ["glm-5.4", "kimi-k3.1-pro"])
+              : initial;
+        const data = parser(raw);
+        return data === null ? { ok: false, error: "bad" } : { ok: true, data };
+      },
+      onOpenExternalUrl: () => {},
+      tooltip,
+      onBusyChange: (busy: boolean) => {
+        busyEvents.push(busy);
+      },
+    });
+    env.document.body.append(card.root as unknown as FakeNode);
+    await card.refresh();
+
+    const root = card.root as unknown as ReturnType<typeof env.document.createElement>;
+    const testBtn = root.querySelectorAll("button").find((node) => node.textContent === "Test")!;
+    holdCall = true;
+    busyEvents.length = 0;
+
+    if (op === "save") {
+      root.querySelectorAll(".m-chip")[1]!.click();
+    } else {
+      testBtn.click();
+    }
+    assert.deepEqual(busyEvents, [true]);
+    const statusTextBeforeDestroy = root.querySelector(".status-line")!.textContent;
+    const countBeforeDestroy = root.querySelector(".sec-count")!.textContent;
+
+    card.destroy();
+    pendingCall.resolve();
+    await setImmediate();
+    await setImmediate();
+
+    assert.deepEqual(
+      busyEvents,
+      [true],
+      `${op}: onBusyChange(false) must not fire after card.destroy()`,
+    );
+    assert.equal(root.querySelector(".status-line")!.textContent, statusTextBeforeDestroy);
+    assert.equal(root.querySelector(".sec-count")!.textContent, countBeforeDestroy);
+  }
+});
