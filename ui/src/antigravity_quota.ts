@@ -4,7 +4,11 @@ import {
   localDayKey,
 } from "./codex_limits.ts";
 import { el } from "./dom.ts";
-import type { AntigravityQuotaWindow, AntigravitySubscription } from "./types.ts";
+import type {
+  AntigravityQuotaWindow,
+  AntigravitySubscription,
+  AntigravitySubscriptionState,
+} from "./types.ts";
 
 const WINDOW_LABELS: Record<AntigravityQuotaWindow, string> = {
   "5h": "5-hour limit",
@@ -15,6 +19,11 @@ export function formatAntigravityStatusBadge(sub: AntigravitySubscription): stri
   return sub.email ? `${sub.tier_name} \u00b7 ${sub.email}` : sub.tier_name;
 }
 
+type AntigravityRenderArgs =
+  | { kind: "ready"; sub: AntigravitySubscription; now: Date }
+  | { kind: "loading" }
+  | { kind: "unavailable" };
+
 export function createAntigravityCard() {
   const root = el("section", "card prov-card");
   root.setAttribute("data-provider", "antigravity");
@@ -22,22 +31,48 @@ export function createAntigravityCard() {
 
   const hdr = el("div", "prov-hdr");
   const provId = el("div", "prov-id");
-  const statusTag = el("span", "tag tag-ok");
-  const statusText = el("span");
-  statusTag.append(el("span", "sdot ok"), statusText);
+  const statusTag = el("span", "tag codex-status-tag");
+  const statusDot = el("span", "sdot ok");
+  statusDot.hidden = true;
+  const statusText = el("span", "codex-status-text");
+  statusTag.append(statusDot, statusText);
   provId.append(el("h3", "prov-title", "Antigravity"), statusTag);
   hdr.append(provId);
   const body = el("div");
   root.append(hdr, body);
 
-  const renderer = createDeferredQuotaRenderer<{
-    sub: AntigravitySubscription;
-    now: Date;
-  }>({
+  const renderer = createDeferredQuotaRenderer<AntigravityRenderArgs>({
     root,
     body,
-    onRender: ({ sub, now }) => {
+    onClear: () => {
+      statusTag.className = "tag codex-status-tag";
+      statusDot.hidden = true;
+      statusText.textContent = "";
+      statusTag.removeAttribute("title");
+    },
+    onRender: (args) => {
+      if (args.kind !== "ready") {
+        statusTag.className = "tag codex-status-tag";
+        statusDot.hidden = true;
+        statusText.textContent =
+          args.kind === "loading" ? "Loading\u2026" : "Unavailable";
+        statusTag.removeAttribute("title");
+        body.append(
+          el(
+            "p",
+            "codex-limit-note",
+            args.kind === "loading"
+              ? "Loading usage limits\u2026"
+              : "Usage limits unavailable",
+          ),
+        );
+        return;
+      }
+
+      const { sub, now } = args;
       const badge = formatAntigravityStatusBadge(sub);
+      statusTag.className = "tag tag-ok codex-status-tag";
+      statusDot.hidden = false;
       statusText.textContent = badge;
       statusTag.title = badge;
 
@@ -72,18 +107,29 @@ export function createAntigravityCard() {
     },
   });
 
-  const update = (sub: AntigravitySubscription | null | undefined) => {
-    if (!sub) {
-      renderer.update(false, "hidden", undefined as never);
+  const update = (
+    sub: AntigravitySubscription | null | undefined,
+    subState?: AntigravitySubscriptionState | null,
+  ) => {
+    if (sub) {
+      const nowMs = Date.now();
+      const now = new Date(nowMs);
+      const resetFlags = sub.groups.map((g) =>
+        g.buckets.map((b) => b.resets_at_ms !== null && b.resets_at_ms <= nowMs),
+      );
+      const sig = JSON.stringify(["ready", sub, resetFlags, localDayKey(now)]);
+      renderer.update(true, sig, { kind: "ready", sub, now });
       return;
     }
-    const nowMs = Date.now();
-    const now = new Date(nowMs);
-    const resetFlags = sub.groups.map((g) =>
-      g.buckets.map((b) => b.resets_at_ms !== null && b.resets_at_ms <= nowMs),
-    );
-    const sig = JSON.stringify([true, sub, resetFlags, localDayKey(now)]);
-    renderer.update(true, sig, { sub, now });
+    if (subState === "loading") {
+      renderer.update(true, "loading", { kind: "loading" });
+      return;
+    }
+    if (subState === "unavailable") {
+      renderer.update(true, "unavailable", { kind: "unavailable" });
+      return;
+    }
+    renderer.update(false, "hidden", undefined as never);
   };
 
   return { root, update, destroy: renderer.destroy };

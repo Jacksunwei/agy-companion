@@ -59,11 +59,12 @@ pub use codex::translate::{
 pub use gemini::{GEMINI_API_KEY_ENV_VAR, GeminiProvider};
 pub use http_client::{
     CODEX_H2_KEEPALIVE_INTERVAL, CODEX_H2_KEEPALIVE_TIMEOUT, ConnectRetryError,
-    MAX_RETRY_AFTER_HEADER_BYTES, MAX_RETRY_INFO_DELAY_SECS, OUTBOUND_MAX_CONNECT_TIMEOUT,
-    OUTBOUND_POOL_IDLE_TIMEOUT, OUTBOUND_TCP_KEEPALIVE, PRECOMMIT_CONNECT_RETRY_DELAY,
-    PRECOMMIT_CONNECT_RETRY_MAX_ELAPSED, RotatingHttpClient, attach_retry_info,
-    classify_reqwest_error_kind, is_precommit_connect_retryable, parse_retry_after_ms,
-    send_with_connect_retry, validate_retry_after_header,
+    MAX_ERROR_CHAIN_DEPTH, MAX_RETRY_AFTER_HEADER_BYTES, MAX_RETRY_INFO_DELAY_SECS,
+    MAX_SANITIZED_ERROR_BYTES, OUTBOUND_MAX_CONNECT_TIMEOUT, OUTBOUND_POOL_IDLE_TIMEOUT,
+    OUTBOUND_TCP_KEEPALIVE, PRECOMMIT_CONNECT_RETRY_DELAY, PRECOMMIT_CONNECT_RETRY_MAX_ELAPSED,
+    RotatingHttpClient, attach_retry_info, classify_reqwest_error_kind,
+    format_sanitized_error_chain, format_sanitized_reqwest_error, is_precommit_connect_retryable,
+    parse_retry_after_ms, send_with_connect_retry, validate_retry_after_header,
 };
 pub use ls_client::{
     ANTIGRAVITY_CSRF_TOKEN_ENV_VAR, ANTIGRAVITY_LS_ADDRESS_ENV_VAR, DEFAULT_LS_CONNECT_TIMEOUT,

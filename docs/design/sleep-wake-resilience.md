@@ -41,7 +41,7 @@ sequenceDiagram
     Note right of Proxy: Layer 3: is_connect() && !is_timeout() && elapsed <= 2s<br/>Wait 750ms wake-grace, retry once
     Proxy->>Up: Attempt 2 (untouched Bytes body, same endpoint)
     Up--xProxy: DNS/connect fail in ~140ms
-    Note right of Proxy: Layer 4: single-owner tracing::warn! (err.without_url(), S2-safe)
+    Note right of Proxy: Layer 4: single-owner tracing::warn! (format_sanitized_reqwest_error, S2-safe)
     Proxy-->>LS: Layer 1: HTTP 503 + {"error":{"code":503,"status":"UNAVAILABLE"}}
     Note left of LS: Code=503, Status="UNAVAILABLE" -> retryable<br/>Backoff 4s -> 8s -> Mac returns to sleep<br/>Go _mach_absolute_time timer pauses across sleep
     Note over LS,Up: Lid opens -> Wi-Fi/DNS recover
@@ -130,11 +130,11 @@ Implemented via `send_with_connect_retry` and `is_precommit_connect_retryable` i
 
 `classify_reqwest_error_kind(&reqwest::Error) -> &'static str` in `crates/companion-providers/src/http_client/mod.rs` classifies errors directly from the `reqwest::Error` and its `source()` chain into `"timeout"`, `"dns"`, `"tls"`, `"connect"`, `"status"`, or `"transport"`.
 
-Each failed request emits **at most one** authoritative redacted `tracing::warn!` (zero duplicate warns across layers; always formatted with `err.without_url()` and zero URLs, query strings, keys, auth headers, or raw bodies):
+Each failed request emits **at most one** authoritative redacted `tracing::warn!` (zero duplicate warns across layers; transport errors use `format_sanitized_reqwest_error` — `err.without_url()` plus a bounded, redacted `err.source()` chain with zero URLs, query strings, keys, auth headers, loopback host/port literals, or raw bodies):
 
 | Failure Path | Single Authoritative Logger | Structured Fields |
 | --- | --- | --- |
-| Pre-header `reqwest::Error` (Gemini, Ollama, Codex inference, Codex OAuth refresh) | `http_client::send_with_connect_retry` on final failure (Attempt 1->2 backoff is `tracing::debug!`) | `provider`, `model` (path-derived or `"oauth-refresh"`), `error_kind`, `elapsed_ms`, `retried`, `wake_epoch`, `error = %err.without_url()` |
+| Pre-header `reqwest::Error` (Gemini, Ollama, Codex inference, Codex OAuth refresh) | `http_client::send_with_connect_retry` on final failure (Attempt 1->2 backoff is `tracing::debug!`) | `provider`, `model` (path-derived or `"oauth-refresh"`), `error_kind`, `elapsed_ms`, `retried`, `wake_epoch`, `error = %format_sanitized_reqwest_error(&sanitized)` |
 | Non-`reqwest` transient error in `CodexAuthManager::refresh_access_token` | `CodexAuthManager::refresh_access_token` | `provider = "openai-codex"`, `model = "oauth-refresh"`, `error_kind`, `elapsed_ms`, `retried = false`, `wake_epoch` |
 | Pre-header `ProviderError::OAuth` on inference route | `crates/companion-proxy/src/routes/gemini.rs` (does not re-log `ProviderError::Upstream`) | `provider`, `model`, `error_kind = "oauth"`, `elapsed_ms`, `retried = false`, `wake_epoch` |
 | Pre-header `reqwest::Error` / timeout in `CloudCodeClient` | `crates/companion-proxy/src/cloudcode/client.rs` (route does not re-log `CloudCodeError::Upstream`) | `provider = "antigravity"`, `model`, `error_kind`, `elapsed_ms`, `retried = false`, `wake_epoch`, `error` |
@@ -148,7 +148,7 @@ Each failed request emits **at most one** authoritative redacted `tracing::warn!
 | Invariant | Compliance |
 | --- | --- |
 | **S1** Loopback-only | Zero new sockets, ports, or external OS wake listeners; `WakeDetector` and `RotatingHttpClient` are strictly in-process. |
-| **S2** Secret redaction & `0600` | Every `tracing::warn!` uses `err.without_url()` and safe fixed/canonicalized labels; error JSON omits URLs, keys, and raw upstream payloads. |
+| **S2** Secret redaction & `0600` | Every `tracing::warn!` uses `format_sanitized_reqwest_error` (`err.without_url()` + bounded, redacted `err.source()`) and safe fixed/canonicalized labels; error JSON omits URLs, keys, and raw upstream payloads. |
 | **S3** Upstream auth & SSRF | Every `RotatingHttpClient` builder preserves `Policy::none()`, loopback `.no_proxy()`, HTTPS remote guards, and header-only auth; Layer 3 retries the exact same endpoint; `CloudCodeClient::forward_raw` remains single-attempt. |
 | **S4** Zero compression & pass-through | Workspace `reqwest` features remain uncompressed; Gemini `500` pass-through is preserved; Layer 3 reuses untouched `Bytes`; `UsageTeeStream` suppresses partial usage on `errored = true`. |
 | **S5–S8** UI / Paths / Launcher | Zero UI/CSP, `fs_safe`, launcher, or new `Cargo.toml` dependencies (`std::sync::RwLock` + existing `Clock` trait). |

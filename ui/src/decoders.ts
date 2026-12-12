@@ -35,6 +35,7 @@ import type {
   AntigravityQuotaGroup,
   AntigravityQuotaWindow,
   AntigravitySubscription,
+  AntigravitySubscriptionState,
   CodexUsageLimits,
   CodexUsageWindow,
   CodingFilterReason,
@@ -827,6 +828,10 @@ function parseAntigravityQuotaBucket(raw: unknown): AntigravityQuotaBucket | nul
   };
 }
 
+function asAntigravitySubscriptionState(raw: unknown): AntigravitySubscriptionState | null {
+  return raw === "loading" || raw === "ready" || raw === "unavailable" ? raw : null;
+}
+
 export function parseAntigravitySubscription(raw: unknown): AntigravitySubscription | null {
   if (!isRecord(raw)) return null;
   const tierName = asNonEmptyString(raw.tier_name);
@@ -925,6 +930,7 @@ export function parseSettingsSnapshot(raw: unknown): SettingsSnapshot | null {
       ? parseOpenRouterKeyStatusSnapshot(raw.openrouter_key_status)
       : null,
     antigravity_subscription: parseAntigravitySubscription(raw.antigravity_subscription),
+    antigravity_subscription_state: asAntigravitySubscriptionState(raw.antigravity_subscription_state),
     platform,
     account_plan: accountPlan,
     proxy_rss_bytes: proxyRssBytes,

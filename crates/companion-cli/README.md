@@ -10,6 +10,7 @@ Unified `agy-companion` binary wiring together the loopback proxy, Sidecar Web U
 | `src/lib.rs` | Crate root (`#![forbid(unsafe_code)]`), `CliError`, config/auth/data-dir prechecks, and public re-exports |
 | `src/cli.rs` | `clap` CLI subcommands, arguments, and flag definitions |
 | `src/serve.rs` | `run_serve` orchestration, `--adopt-running`, `--replace-stale`, `--watch-pid`, and startup locks |
+| `src/serve/parent_watch.rs` | Parent (`getppid()` / Windows handle) and Antigravity ancestor liveness watcher for `--adopt-running` |
 | `src/serve/codex_quota.rs` | Async `CodexQuotaStore` background writer draining rate-limit observations on shutdown |
 | `src/serve/openrouter_quota.rs` | Lazy `OpenRouterQuotaStore` background writer draining call costs and catalog prices on shutdown |
 | `src/plugin_upgrade.rs` | S6-validated plugin directory resolution, `plugin.json` reader, and cached `--version` probing |

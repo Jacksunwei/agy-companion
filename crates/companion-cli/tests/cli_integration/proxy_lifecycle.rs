@@ -1598,3 +1598,510 @@ async fn serve_adopt_running_never_touches_or_prechecks_startup_lock() {
     drop(sidecar);
     health_handle.abort();
 }
+
+#[cfg(unix)]
+fn isolated_unix_sh_command(
+    home: &std::path::Path,
+) -> (tokio::process::Command, std::ffi::OsString) {
+    let base = crate::common::isolated_tokio_cli_command(home);
+    let bin = base.as_std().get_program().to_os_string();
+    let mut sh = tokio::process::Command::new("/bin/sh");
+    sh.env_clear();
+    for (key, val) in base.as_std().get_envs() {
+        if let Some(val) = val {
+            sh.env(key, val);
+        }
+    }
+    sh.kill_on_drop(true);
+    (sh, bin)
+}
+
+#[cfg(unix)]
+fn is_unix_pid_alive(pid: u32) -> bool {
+    if pid <= 1 {
+        return false;
+    }
+    let pid_str = pid.to_string();
+    let alive = std::process::Command::new("kill")
+        .args(["-0", &pid_str])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .is_ok_and(|s| s.success());
+    if !alive {
+        return false;
+    }
+    if let Ok(out) = std::process::Command::new("ps")
+        .args(["-o", "state=", "-p", &pid_str])
+        .output()
+        && out.status.success()
+    {
+        let state = String::from_utf8_lossy(&out.stdout);
+        let trimmed = state.trim();
+        if trimmed.is_empty() || trimmed.starts_with('Z') {
+            return false;
+        }
+    }
+    true
+}
+
+#[cfg(unix)]
+struct UnixPidCleanupGuard(Option<u32>);
+
+#[cfg(unix)]
+impl UnixPidCleanupGuard {
+    fn new() -> Self {
+        Self(None)
+    }
+
+    fn track(&mut self, pid: u32) {
+        self.0 = Some(pid);
+    }
+}
+
+#[cfg(unix)]
+impl Drop for UnixPidCleanupGuard {
+    fn drop(&mut self) {
+        let Some(pid) = self.0.take() else {
+            return;
+        };
+        if pid <= 1 || pid == std::process::id() || !is_unix_pid_alive(pid) {
+            return;
+        }
+        let pid_str = pid.to_string();
+        let is_companion = std::process::Command::new("ps")
+            .args(["-p", &pid_str, "-o", "command="])
+            .output()
+            .ok()
+            .filter(|o| o.status.success())
+            .map(|o| String::from_utf8_lossy(&o.stdout).to_string())
+            .is_some_and(|cmdline| cmdline.contains("agy-companion"));
+        if !is_companion {
+            return;
+        }
+        let _ = std::process::Command::new("kill")
+            .args(["-TERM", &pid_str])
+            .status();
+        let deadline = Instant::now() + Duration::from_secs(1);
+        while Instant::now() < deadline {
+            if !is_unix_pid_alive(pid) {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let _ = std::process::Command::new("kill")
+            .args(["-KILL", &pid_str])
+            .status();
+    }
+}
+
+#[cfg(unix)]
+async fn spawn_close_on_demand_health_mock() -> (u16, Arc<Notify>, tokio::task::JoinHandle<()>) {
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind close-on-demand mock health");
+    let port = listener.local_addr().expect("local_addr").port();
+    let stop = Arc::new(Notify::new());
+    let stop_bg = Arc::clone(&stop);
+    let body = serde_json::to_string(&HealthResponse {
+        status: "ok".to_string(),
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        protocol_version: companion_proxy::PROTOCOL_VERSION,
+        role: Some("bootstrap".to_string()),
+    })
+    .expect("serialize health");
+    let response = format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    );
+    let handle = tokio::spawn(async move {
+        loop {
+            tokio::select! {
+                _ = stop_bg.notified() => {
+                    drop(listener);
+                    break;
+                }
+                accept_res = listener.accept() => {
+                    let Ok((mut stream, _)) = accept_res else {
+                        break;
+                    };
+                    let resp_bytes = response.clone();
+                    tokio::spawn(async move {
+                        let mut buf = [0u8; 1024];
+                        let _ = stream.read(&mut buf).await;
+                        let _ = stream.write_all(resp_bytes.as_bytes()).await;
+                        let _ = stream.flush().await;
+                    });
+                }
+            }
+        }
+    });
+    tokio::task::yield_now().await;
+    (port, stop, handle)
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sidecar_adopt_running_exits_cleanly_and_closes_ui_without_spawning_bootstrap_when_parent_exits()
+ {
+    let (listen_port, stop_health_mock, health_handle) = spawn_close_on_demand_health_mock().await;
+
+    let temp = TempDir::new().expect("tempdir");
+    let cfg_path = write_test_config_with_upstream(&temp, None);
+    let pid_path = temp.path().join("proxy.pid");
+    let _detached_cleanup = DetachedPidFileGuard::new(pid_path.clone());
+    let mut sidecar_cleanup = UnixPidCleanupGuard::new();
+
+    let sidecar_web_port = free_loopback_port();
+    let sidecar_pid_file = temp.path().join("sidecar.pid");
+    let sidecar_stdout = temp.path().join("sidecar.stdout");
+    let sidecar_stderr = temp.path().join("sidecar.stderr");
+
+    let (mut sh_cmd, bin_path) = isolated_unix_sh_command(temp.path());
+    sh_cmd
+        .env("ANTIGRAVITY_SIDECAR_WEB_PORT", sidecar_web_port.to_string())
+        .env("ANTIGRAVITY_SIDECAR_UI_TOKEN", "orphan-exit-ui-token")
+        .arg("-c")
+        .arg(
+            r#"
+"$1" serve --port "$2" --config "$3" --adopt-running </dev/null >"$4" 2>"$5" &
+child_pid=$!
+printf "%s\n" "$child_pid" >"${6}.tmp" && mv "${6}.tmp" "$6"
+read _ || true
+exit 0
+"#,
+        )
+        .arg("_")
+        .arg(&bin_path)
+        .arg(listen_port.to_string())
+        .arg(&cfg_path)
+        .arg(&sidecar_stdout)
+        .arg(&sidecar_stderr)
+        .arg(&sidecar_pid_file)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+
+    let mut sh_child = sh_cmd.spawn().expect("spawn sh parent");
+    let sh_stdin = sh_child.stdin.take().expect("take sh stdin");
+
+    // Wait for child PID file and Sidecar Web UI 200 OK.
+    let client = loopback_http_client();
+    let ready_deadline = Instant::now() + Duration::from_secs(3);
+    let mut sidecar_pid: Option<u32> = None;
+    let mut ui_ready = false;
+    while Instant::now() < ready_deadline {
+        if sidecar_pid.is_none()
+            && let Ok(raw) = std::fs::read_to_string(&sidecar_pid_file)
+            && let Ok(pid) = raw.trim().parse::<u32>()
+        {
+            sidecar_cleanup.track(pid);
+            sidecar_pid = Some(pid);
+        }
+        if let Ok(resp) = client
+            .get(format!("http://127.0.0.1:{sidecar_web_port}/"))
+            .timeout(Duration::from_millis(250))
+            .send()
+            .await
+            && resp.status() == reqwest::StatusCode::OK
+        {
+            ui_ready = true;
+            if sidecar_pid.is_some() {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let sidecar_pid = sidecar_pid.expect("sh parent must record sidecar child PID");
+    assert!(
+        ui_ready,
+        "Sidecar Web UI must respond 200 before parent exits"
+    );
+    assert!(
+        is_unix_pid_alive(sidecar_pid),
+        "sidecar child PID {sidecar_pid} must be alive while sh parent is running"
+    );
+    assert!(
+        !pid_path.exists(),
+        "proxy.pid must not exist while /health mock is healthy"
+    );
+
+    // Cleanly terminate `sh` via stdin EOF (without signaling the child), then stop `/health` mock.
+    drop(sh_stdin);
+    let sh_status = tokio::time::timeout(Duration::from_secs(2), sh_child.wait())
+        .await
+        .expect("sh parent must exit on stdin EOF")
+        .expect("wait sh parent");
+    assert!(
+        sh_status.success(),
+        "sh parent must exit 0 cleanly: {sh_status}"
+    );
+
+    stop_health_mock.notify_one();
+    let _ = tokio::time::timeout(Duration::from_secs(2), health_handle).await;
+
+    // Assert within < 3s: UI closes, sidecar PID exits cleanly, and zero bootstrap daemon spawns.
+    let exit_deadline = Instant::now() + Duration::from_secs(3);
+    let mut ui_closed = false;
+    let mut sidecar_exited = false;
+    while Instant::now() < exit_deadline {
+        if !ui_closed
+            && client
+                .get(format!("http://127.0.0.1:{sidecar_web_port}/"))
+                .timeout(Duration::from_millis(150))
+                .send()
+                .await
+                .is_err()
+        {
+            ui_closed = true;
+        }
+        if !sidecar_exited && !is_unix_pid_alive(sidecar_pid) {
+            sidecar_exited = true;
+        }
+        if ui_closed && sidecar_exited {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let stderr_text = std::fs::read_to_string(&sidecar_stderr).unwrap_or_default();
+    assert!(
+        ui_closed,
+        "Sidecar Web UI port {sidecar_web_port} must close after parent exits; stderr={stderr_text}"
+    );
+    assert!(
+        sidecar_exited,
+        "orphaned sidecar PID {sidecar_pid} must exit cleanly within 3s; stderr={stderr_text}"
+    );
+    assert!(
+        stderr_text.contains("shutting down adopt sidecar"),
+        "expected clean parent-exit shutdown log in stderr; got stderr={stderr_text}"
+    );
+    assert!(
+        !stderr_text.contains("received SIGHUP")
+            && !stderr_text.contains("received SIGTERM")
+            && !stderr_text.contains("\nerror: ")
+            && !stderr_text.starts_with("error: "),
+        "sidecar must exit 0 via parent-watch (no signal or error); stderr={stderr_text}"
+    );
+    assert!(
+        !pid_path.exists(),
+        "has_parent_exited_fast() must prevent recover_unreachable() from spawning bootstrap (proxy.pid found)"
+    );
+    let listen_addr = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, listen_port));
+    assert!(
+        std::net::TcpStream::connect_timeout(&listen_addr, Duration::from_millis(100)).is_err(),
+        "nothing should be listening on listen_port {listen_port} after mock stopped"
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sidecar_adopt_running_exits_immediately_when_started_already_orphaned() {
+    let temp = TempDir::new().expect("tempdir");
+
+    // Probe whether double-forking on this host yields PPID == 1 (an outer PR_SET_SUBREAPER
+    // container may intercept reparenting to a non-1 subreaper PID; ppid <= 1 is also covered
+    // deterministically in serve::parent_watch unit tests).
+    let probe_out = temp.path().join("double_fork_ppid.txt");
+    let mid_probe_script = r#"
+mid_pid=$$
+grand_script="$1"
+shift
+/bin/sh -c "$grand_script" _ "$mid_pid" "$@" </dev/null >/dev/null 2>&1 &
+"#;
+    let grand_probe_script = r#"
+mid_pid="$1"
+probe_out="$2"
+while kill -0 "$mid_pid" 2>/dev/null; do
+  :
+done
+ppid=$(ps -o ppid= -p "$$" | tr -d '[:space:]')
+printf "%s\n" "$ppid" >"${probe_out}.tmp" && mv "${probe_out}.tmp" "$probe_out"
+"#;
+    let outer_probe_script = r#"
+mid_script="$1"
+grand_script="$2"
+probe_out="$3"
+/bin/sh -c "$mid_script" _ "$grand_script" "$probe_out" &
+wait "$!"
+"#;
+    let (mut probe_cmd, _) = isolated_unix_sh_command(temp.path());
+    probe_cmd
+        .arg("-c")
+        .arg(outer_probe_script)
+        .arg("_")
+        .arg(mid_probe_script)
+        .arg(grand_probe_script)
+        .arg(&probe_out)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+    let probe_output = tokio::time::timeout(Duration::from_secs(3), probe_cmd.output())
+        .await
+        .expect("double-fork PPID probe timed out")
+        .expect("run double-fork PPID probe");
+    assert!(
+        probe_output.status.success(),
+        "double-fork PPID probe failed: {}",
+        String::from_utf8_lossy(&probe_output.stderr)
+    );
+
+    let probe_deadline = Instant::now() + Duration::from_secs(2);
+    let mut probed_ppid: Option<u32> = None;
+    while Instant::now() < probe_deadline {
+        if let Ok(raw) = std::fs::read_to_string(&probe_out)
+            && let Ok(ppid) = raw.trim().parse::<u32>()
+        {
+            probed_ppid = Some(ppid);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let probed_ppid = probed_ppid.expect("double-fork probe must report grandchild PPID");
+    if probed_ppid != 1 {
+        eprintln!(
+            "skipping PPID == 1 already-orphaned integration assertion: double-fork reparented to subreaper PPID {probed_ppid} (unit tests in serve::parent_watch cover ppid <= 1)"
+        );
+        return;
+    }
+
+    // Set up isolated config, sentinel shell RC files, unreachable proxy port, and ephemeral UI port.
+    let cfg_path = write_test_config_with_upstream(&temp, None);
+    let initial_cfg_bytes = std::fs::read(&cfg_path).expect("read initial config.json");
+    let pid_path = temp.path().join("proxy.pid");
+    let usage_db_path = temp
+        .path()
+        .join("usage")
+        .join(companion_core::USAGE_DB_FILENAME);
+    let _detached_cleanup = DetachedPidFileGuard::new(pid_path.clone());
+    let mut child_cleanup = UnixPidCleanupGuard::new();
+
+    let rc_files = [".zshrc", ".bashrc", ".bash_profile", ".profile"];
+    let sentinel_rc = "# sentinel rc\n";
+    for rc in rc_files {
+        std::fs::write(temp.path().join(rc), sentinel_rc).expect("write sentinel rc");
+    }
+
+    let unreachable_port = free_loopback_port();
+    let sidecar_web_port = free_loopback_port();
+    let sidecar_pid_file = temp.path().join("orphaned_sidecar.pid");
+    let sidecar_stdout = temp.path().join("orphaned_sidecar.stdout");
+    let sidecar_stderr = temp.path().join("orphaned_sidecar.stderr");
+
+    let grand_launch_script = r#"
+mid_pid="$1"
+pid_out="$2"
+stdout_file="$3"
+stderr_file="$4"
+bin="$5"
+shift 5
+while kill -0 "$mid_pid" 2>/dev/null; do
+  :
+done
+printf "%s\n" "$$" >"${pid_out}.tmp" && mv "${pid_out}.tmp" "$pid_out"
+exec "$bin" "$@" </dev/null >"$stdout_file" 2>"$stderr_file"
+"#;
+    let outer_launch_script = r#"
+mid_script="$1"
+grand_script="$2"
+shift 2
+/bin/sh -c "$mid_script" _ "$grand_script" "$@" &
+wait "$!"
+"#;
+
+    let (mut launch_cmd, bin_path) = isolated_unix_sh_command(temp.path());
+    launch_cmd
+        .env("SHELL", "/bin/zsh")
+        .env("ANTIGRAVITY_SIDECAR_WEB_PORT", sidecar_web_port.to_string())
+        .env("ANTIGRAVITY_SIDECAR_UI_TOKEN", "orphaned-startup-token")
+        .arg("-c")
+        .arg(outer_launch_script)
+        .arg("_")
+        .arg(mid_probe_script)
+        .arg(grand_launch_script)
+        .arg(&sidecar_pid_file)
+        .arg(&sidecar_stdout)
+        .arg(&sidecar_stderr)
+        .arg(&bin_path)
+        .args(["serve", "--port", &unreachable_port.to_string(), "--config"])
+        .arg(&cfg_path)
+        .args(["--adopt-running", "--auto-enable-launcher"])
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::piped());
+
+    let launch_output = tokio::time::timeout(Duration::from_secs(3), launch_cmd.output())
+        .await
+        .expect("double-fork launcher timed out")
+        .expect("run double-fork launcher");
+    assert!(
+        launch_output.status.success(),
+        "double-fork launcher failed: {}",
+        String::from_utf8_lossy(&launch_output.stderr)
+    );
+
+    // Wait for orphaned child PID file and prompt exit (< 3s).
+    let exit_deadline = Instant::now() + Duration::from_secs(3);
+    let mut orphaned_pid: Option<u32> = None;
+    let mut exited = false;
+    while Instant::now() < exit_deadline {
+        if orphaned_pid.is_none()
+            && let Ok(raw) = std::fs::read_to_string(&sidecar_pid_file)
+            && let Ok(pid) = raw.trim().parse::<u32>()
+        {
+            child_cleanup.track(pid);
+            orphaned_pid = Some(pid);
+        }
+        if let Some(pid) = orphaned_pid
+            && !is_unix_pid_alive(pid)
+            && let Ok(stderr) = std::fs::read_to_string(&sidecar_stderr)
+            && !stderr.is_empty()
+        {
+            exited = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+
+    let orphaned_pid = orphaned_pid.expect("orphaned grandchild PID file must be written");
+    let stderr_text = std::fs::read_to_string(&sidecar_stderr).unwrap_or_default();
+    assert!(
+        exited,
+        "already-orphaned sidecar PID {orphaned_pid} must exit promptly; stderr={stderr_text}"
+    );
+    assert!(
+        stderr_text.contains("exiting cleanly"),
+        "already-orphaned sidecar must log clean startup exit; stderr={stderr_text}"
+    );
+    assert!(
+        !stderr_text.contains("\nerror: ") && !stderr_text.starts_with("error: "),
+        "already-orphaned sidecar must exit 0 without error; stderr={stderr_text}"
+    );
+
+    let ui_addr = std::net::SocketAddr::from((std::net::Ipv4Addr::LOCALHOST, sidecar_web_port));
+    assert!(
+        std::net::TcpStream::connect_timeout(&ui_addr, Duration::from_millis(100)).is_err(),
+        "already-orphaned sidecar must not bind sidecar_web_port {sidecar_web_port}"
+    );
+    assert_eq!(
+        std::fs::read(&cfg_path).expect("read config.json after"),
+        initial_cfg_bytes,
+        "already-orphaned sidecar must not mutate config.json via --auto-enable-launcher"
+    );
+    for rc in rc_files {
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join(rc)).expect("read sentinel rc"),
+            sentinel_rc,
+            "already-orphaned sidecar must not mutate {rc}"
+        );
+    }
+    assert!(
+        !usage_db_path.exists(),
+        "already-orphaned sidecar must not open/create SQLite usage.db"
+    );
+    assert!(
+        !pid_path.exists(),
+        "already-orphaned sidecar must not spawn a bootstrap daemon (proxy.pid)"
+    );
+}

@@ -183,7 +183,13 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
       feedback: state.modelFeedback,
     });
 
-    antigravityCard.update(snap?.antigravity_subscription);
+    const sidecarHealthy =
+      state.sidecarStatus !== "session_expired" &&
+      state.sidecarStatus !== "disconnected";
+    antigravityCard.update(
+      snap?.antigravity_subscription,
+      sidecarHealthy ? snap?.antigravity_subscription_state : null,
+    );
     codexCard.update(state, writeBusy);
 
     const ollama = snap?.config.providers.ollama;

@@ -38,6 +38,12 @@ pub const PRECOMMIT_CONNECT_RETRY_MAX_ELAPSED: Duration = Duration::from_secs(2)
 /// Wake-grace delay inserted before Attempt 2 on an eligible pre-commit connect failure.
 pub const PRECOMMIT_CONNECT_RETRY_DELAY: Duration = Duration::from_millis(750);
 
+/// Maximum `Error::source()` chain depth walked by [`format_sanitized_error_chain`].
+pub const MAX_ERROR_CHAIN_DEPTH: usize = 8;
+
+/// Maximum UTF-8 byte length of the formatted output returned by [`format_sanitized_error_chain`].
+pub const MAX_SANITIZED_ERROR_BYTES: usize = 512;
+
 const RETRY_INFO_TYPE_URL: &str = "type.googleapis.com/google.rpc.RetryInfo";
 
 /// Failure returned by [`send_with_connect_retry`] after exhausting the bounded pre-commit
@@ -90,6 +96,7 @@ where
             ) {
                 let sanitized = err.without_url();
                 let error_kind = classify_reqwest_error_kind(&sanitized);
+                let error_detail = format_sanitized_reqwest_error(&sanitized);
                 tracing::debug!(
                     provider,
                     model = %model,
@@ -97,7 +104,7 @@ where
                     elapsed_ms = duration_to_ms_u64(attempt1_elapsed),
                     retry_delay_ms = duration_to_ms_u64(retry_delay),
                     wake_epoch,
-                    error = %sanitized,
+                    error = %error_detail,
                     "pre-commit connect failure eligible for single wake-grace retry"
                 );
                 if !retry_delay.is_zero() {
@@ -108,6 +115,7 @@ where
                     Err(err2) => {
                         let sanitized2 = err2.without_url();
                         let error_kind2 = classify_reqwest_error_kind(&sanitized2);
+                        let error_detail2 = format_sanitized_reqwest_error(&sanitized2);
                         let total_elapsed = started_at.elapsed();
                         tracing::warn!(
                             provider,
@@ -116,7 +124,7 @@ where
                             elapsed_ms = duration_to_ms_u64(total_elapsed),
                             retried = true,
                             wake_epoch,
-                            error = %sanitized2,
+                            error = %error_detail2,
                             "upstream provider request failed"
                         );
                         Err(ConnectRetryError {
@@ -130,6 +138,7 @@ where
             } else {
                 let sanitized = err.without_url();
                 let error_kind = classify_reqwest_error_kind(&sanitized);
+                let error_detail = format_sanitized_reqwest_error(&sanitized);
                 tracing::warn!(
                     provider,
                     model = %model,
@@ -137,7 +146,7 @@ where
                     elapsed_ms = duration_to_ms_u64(attempt1_elapsed),
                     retried = false,
                     wake_epoch,
-                    error = %sanitized,
+                    error = %error_detail,
                     "upstream provider request failed"
                 );
                 Err(ConnectRetryError {
@@ -221,8 +230,9 @@ impl RotatingHttpClient {
                 fresh
             }
             Err(err) => {
+                let error_detail = format_sanitized_reqwest_error(&err.without_url());
                 tracing::warn!(
-                    error = %err.without_url(),
+                    error = %error_detail,
                     wake_epoch = target_epoch,
                     "failed to rebuild HTTP client after wake; retaining previous pool"
                 );
@@ -339,6 +349,261 @@ fn classify_connect_error_chain(err: &dyn StdError) -> &'static str {
         current = source.source();
     }
     "connect"
+}
+
+/// Formats a `reqwest::Error` and its bounded `Error::source()` chain with C1/S2/S3/S9
+/// redaction (no URLs, query secrets, bearer/API tokens, loopback IP:port literals, or controls).
+pub fn format_sanitized_reqwest_error(err: &reqwest::Error) -> String {
+    format_sanitized_error_chain(err)
+}
+
+/// Formats an arbitrary error and its `Error::source()` chain (up to [`MAX_ERROR_CHAIN_DEPTH`])
+/// into a single-line, deduplicated, redacted diagnostic string capped at
+/// [`MAX_SANITIZED_ERROR_BYTES`] bytes.
+pub fn format_sanitized_error_chain(err: &(dyn StdError + 'static)) -> String {
+    let mut segments: Vec<String> = Vec::new();
+    let mut current: Option<&(dyn StdError + 'static)> = Some(err);
+    let mut depth = 0usize;
+
+    while let Some(link) = current
+        && depth < MAX_ERROR_CHAIN_DEPTH
+    {
+        depth += 1;
+        let segment = sanitize_error_segment(&link.to_string());
+        if !segment.is_empty()
+            && !segments
+                .last()
+                .is_some_and(|prev| prev == &segment || prev.ends_with(&segment))
+        {
+            segments.push(segment);
+        }
+        current = link.source();
+    }
+
+    truncate_utf8_with_ellipsis(segments.join(": "), MAX_SANITIZED_ERROR_BYTES)
+}
+
+fn sanitize_error_segment(raw: &str) -> String {
+    let normalized = normalize_whitespace_and_controls(raw);
+    let without_for_url = strip_for_url_clauses(&normalized);
+    let without_urls = redact_urls(&without_for_url);
+    let without_tokens = redact_secret_tokens(&without_urls);
+    let without_loopback = redact_loopback_ips(&without_tokens);
+    normalize_whitespace_and_controls(&without_loopback)
+}
+
+fn normalize_whitespace_and_controls(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut pending_space = false;
+    for ch in raw.chars() {
+        if ch.is_ascii_control() || ch.is_whitespace() {
+            if !out.is_empty() {
+                pending_space = true;
+            }
+        } else {
+            if pending_space {
+                out.push(' ');
+                pending_space = false;
+            }
+            out.push(ch);
+        }
+    }
+    out
+}
+
+fn strip_for_url_clauses(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut rest = input;
+    loop {
+        let match_start = if rest.starts_with("for url (") {
+            Some((0, "for url (".len()))
+        } else {
+            rest.find(" for url (").map(|idx| (idx, " for url (".len()))
+        };
+        let Some((idx, prefix_len)) = match_start else {
+            out.push_str(rest);
+            break;
+        };
+        out.push_str(&rest[..idx]);
+        let after_open = &rest[idx + prefix_len..];
+        let mut depth = 1usize;
+        let mut consumed = after_open.len();
+        for (byte_idx, ch) in after_open.char_indices() {
+            match ch {
+                '(' => depth += 1,
+                ')' => {
+                    depth -= 1;
+                    if depth == 0 {
+                        consumed = byte_idx + 1;
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        rest = &after_open[consumed..];
+    }
+    out
+}
+
+fn is_url_or_token_delim(ch: char) -> bool {
+    ch.is_whitespace() || matches!(ch, ')' | '"' | '\'' | '>' | ',' | ';')
+}
+
+fn match_url_scheme(s: &str) -> Option<usize> {
+    for scheme in ["https://", "http://", "wss://", "ws://"] {
+        if s.len() >= scheme.len()
+            && s.is_char_boundary(scheme.len())
+            && s[..scheme.len()].eq_ignore_ascii_case(scheme)
+        {
+            return Some(scheme.len());
+        }
+    }
+    None
+}
+
+fn redact_urls(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+    while i < input.len() {
+        if let Some(scheme_len) = match_url_scheme(&input[i..]) {
+            let after_scheme = &input[i + scheme_len..];
+            let rel_end = after_scheme
+                .char_indices()
+                .find(|&(_, ch)| is_url_or_token_delim(ch))
+                .map_or(after_scheme.len(), |(idx, _)| idx);
+            out.push_str("<redacted-url>");
+            i += scheme_len + rel_end;
+        } else {
+            let ch = input[i..].chars().next().expect("valid UTF-8 char");
+            out.push(ch);
+            i += ch.len_utf8();
+        }
+    }
+    out
+}
+
+fn is_api_key_body_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'-'
+}
+
+fn redact_secret_tokens(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+    while i < input.len() {
+        let prev_is_alnum = i > 0 && bytes[i - 1].is_ascii_alphanumeric();
+
+        // Case-insensitive `Bearer <token>`
+        if !prev_is_alnum
+            && input.len() - i > 7
+            && input.is_char_boundary(i + 7)
+            && input[i..i + 7].eq_ignore_ascii_case("bearer ")
+        {
+            let after_bearer = &input[i + 7..];
+            let rel_end = after_bearer
+                .char_indices()
+                .find(|&(_, ch)| is_url_or_token_delim(ch) || ch == ']')
+                .map_or(after_bearer.len(), |(idx, _)| idx);
+            if rel_end > 0 {
+                out.push_str("<redacted>");
+                i += 7 + rel_end;
+                continue;
+            }
+        }
+
+        // `AIza[0-9A-Za-z_-]{8,}`
+        if input[i..].starts_with("AIza") {
+            let body_len = bytes[i + 4..]
+                .iter()
+                .take_while(|&&b| is_api_key_body_byte(b))
+                .count();
+            if body_len >= 8 {
+                out.push_str("<redacted>");
+                i += 4 + body_len;
+                continue;
+            }
+        }
+
+        // `sk-[0-9A-Za-z_-]{8,}`
+        if !prev_is_alnum && input[i..].starts_with("sk-") {
+            let body_len = bytes[i + 3..]
+                .iter()
+                .take_while(|&&b| is_api_key_body_byte(b))
+                .count();
+            if body_len >= 8 {
+                out.push_str("<redacted>");
+                i += 3 + body_len;
+                continue;
+            }
+        }
+
+        let ch = input[i..].chars().next().expect("valid UTF-8 char");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn redact_loopback_ips(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0usize;
+    while i < input.len() {
+        if input[i..].starts_with("127.0.0.1") {
+            let prev_ok = i == 0 || (!bytes[i - 1].is_ascii_digit() && bytes[i - 1] != b'.');
+            let after_ip = i + "127.0.0.1".len();
+            let next_ok = bytes
+                .get(after_ip)
+                .is_none_or(|&b| !b.is_ascii_digit() && b != b'.');
+            if prev_ok && next_ok {
+                let end = consume_optional_port(bytes, after_ip);
+                out.push_str("<loopback>");
+                i = end;
+                continue;
+            }
+        }
+
+        if input[i..].starts_with("[::1]") {
+            let after_ip = i + "[::1]".len();
+            let end = consume_optional_port(bytes, after_ip);
+            out.push_str("<loopback>");
+            i = end;
+            continue;
+        }
+
+        let ch = input[i..].chars().next().expect("valid UTF-8 char");
+        out.push(ch);
+        i += ch.len_utf8();
+    }
+    out
+}
+
+fn consume_optional_port(bytes: &[u8], after_ip: usize) -> usize {
+    if bytes.get(after_ip) == Some(&b':') && bytes.get(after_ip + 1).is_some_and(u8::is_ascii_digit)
+    {
+        let digits = bytes[after_ip + 1..]
+            .iter()
+            .take_while(|b| b.is_ascii_digit())
+            .count();
+        after_ip + 1 + digits
+    } else {
+        after_ip
+    }
+}
+
+fn truncate_utf8_with_ellipsis(mut text: String, max_bytes: usize) -> String {
+    if text.len() <= max_bytes {
+        return text;
+    }
+    let keep = max_bytes.saturating_sub(3).min(text.len());
+    let mut end = keep;
+    while end > 0 && !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    text.truncate(end);
+    text.push_str("...");
+    text
 }
 
 pub(crate) fn current_epoch_ms() -> u64 {

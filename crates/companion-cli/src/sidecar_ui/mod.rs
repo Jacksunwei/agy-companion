@@ -93,12 +93,17 @@ async fn apply_ls_telemetry_overlay(
 ) -> SettingsSnapshot {
     let Some(ref collector) = state.ls_collector else {
         snapshot.ls_telemetry_active = false;
+        snapshot.antigravity_subscription = None;
+        snapshot.antigravity_subscription_state = None;
         return snapshot;
     };
-    snapshot.antigravity_subscription = state
+    let (subscription, subscription_state) = state
         .antigravity_subscription
         .as_ref()
-        .and_then(AntigravitySubscriptionCache::get);
+        .map(AntigravitySubscriptionCache::get)
+        .unwrap_or((None, None));
+    snapshot.antigravity_subscription = subscription;
+    snapshot.antigravity_subscription_state = subscription_state;
     if let Some(mut ls_stats) = collector.session_stats(conversation_id).await {
         if let Some(proxy_stats) = snapshot.stats.as_ref() {
             ls_stats.cloudcode = proxy_stats.cloudcode.clone();

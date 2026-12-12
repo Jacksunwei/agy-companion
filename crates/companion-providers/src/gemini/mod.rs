@@ -9,8 +9,8 @@ use http::header::{self, HeaderName, HeaderValue};
 
 use crate::http_client::{
     OUTBOUND_MAX_CONNECT_TIMEOUT, OUTBOUND_POOL_IDLE_TIMEOUT, OUTBOUND_TCP_KEEPALIVE,
-    PRECOMMIT_CONNECT_RETRY_DELAY, RotatingHttpClient, send_with_connect_retry,
-    validate_retry_after_header,
+    PRECOMMIT_CONNECT_RETRY_DELAY, RotatingHttpClient, format_sanitized_reqwest_error,
+    send_with_connect_retry, validate_retry_after_header,
 };
 use crate::{
     BoxFuture, ByteStream, ForwardRequest, ForwardResponse, GeminiModelList, ProviderAdapter,
@@ -232,7 +232,7 @@ impl GeminiProvider {
         .map_err(|err| {
             ProviderError::InvalidConfig(format!(
                 "failed to initialize HTTP client: {}",
-                err.without_url()
+                format_sanitized_reqwest_error(&err.without_url())
             ))
         })?;
 
@@ -484,7 +484,10 @@ fn sanitize_reqwest_error(err: reqwest::Error) -> ProviderError {
     } else if sanitized.is_connect() {
         ProviderError::Upstream("failed to connect to upstream".to_string())
     } else {
-        ProviderError::Upstream(format!("upstream transport error: {sanitized}"))
+        ProviderError::Upstream(format!(
+            "upstream transport error: {}",
+            format_sanitized_reqwest_error(&sanitized)
+        ))
     }
 }
 

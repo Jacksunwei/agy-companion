@@ -272,6 +272,7 @@ impl CloudCodeClient {
         let resp = req_builder.send().await.map_err(|err| {
             let error_kind = companion_providers::classify_reqwest_error_kind(&err);
             let err = err.without_url();
+            let error_detail = companion_providers::format_sanitized_reqwest_error(&err);
             let elapsed_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
             let model = safe_cloudcode_model_label(path_only, "antigravity-builtin");
             tracing::warn!(
@@ -281,7 +282,7 @@ impl CloudCodeClient {
                 elapsed_ms,
                 retried = false,
                 wake_epoch = self.http.wake_epoch(),
-                error = %err,
+                error = %error_detail,
                 "cloudcode upstream request failed"
             );
             sanitize_reqwest_error(err)
@@ -292,7 +293,7 @@ impl CloudCodeClient {
         let stream: ByteStream = Box::pin(resp.bytes_stream().map_err(|err| {
             companion_providers::ProviderError::Upstream(format!(
                 "cloudcode stream error: {}",
-                err.without_url()
+                companion_providers::format_sanitized_reqwest_error(&err.without_url())
             ))
         }));
 
@@ -398,6 +399,7 @@ impl CloudCodeClient {
             let mut resp = req_builder.send().await.map_err(|err| {
                 let error_kind = companion_providers::classify_reqwest_error_kind(&err);
                 let err = err.without_url();
+                let error_detail = companion_providers::format_sanitized_reqwest_error(&err);
                 let elapsed_ms =
                     u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
                 tracing::warn!(
@@ -407,7 +409,7 @@ impl CloudCodeClient {
                     elapsed_ms,
                     retried = false,
                     wake_epoch = self.http.wake_epoch(),
-                    error = %err,
+                    error = %error_detail,
                     "cloudcode metadata upstream request failed"
                 );
                 sanitize_reqwest_error(err)
@@ -420,6 +422,7 @@ impl CloudCodeClient {
             while let Some(chunk) = resp.chunk().await.map_err(|err| {
                 let error_kind = companion_providers::classify_reqwest_error_kind(&err);
                 let err = err.without_url();
+                let error_detail = companion_providers::format_sanitized_reqwest_error(&err);
                 let elapsed_ms =
                     u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
                 tracing::warn!(
@@ -429,7 +432,7 @@ impl CloudCodeClient {
                     elapsed_ms,
                     retried = false,
                     wake_epoch = self.http.wake_epoch(),
-                    error = %err,
+                    error = %error_detail,
                     "cloudcode metadata upstream body read failed"
                 );
                 sanitize_reqwest_error(err)
@@ -483,7 +486,9 @@ fn safe_cloudcode_model_label(path_and_query: &str, default_label: &'static str)
 }
 
 pub(super) fn sanitize_reqwest_error(err: reqwest::Error) -> CloudCodeError {
-    CloudCodeError::Upstream(err.without_url().to_string())
+    CloudCodeError::Upstream(companion_providers::format_sanitized_reqwest_error(
+        &err.without_url(),
+    ))
 }
 
 fn build_http_client(

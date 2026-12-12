@@ -217,6 +217,8 @@ export interface AntigravityQuotaGroup {
   buckets: AntigravityQuotaBucket[];
 }
 
+export type AntigravitySubscriptionState = "loading" | "ready" | "unavailable";
+
 export interface AntigravitySubscription {
   tier_name: string;
   email: string | null;
@@ -373,6 +375,7 @@ export interface SettingsSnapshot {
   ollama_balance?: OllamaBalanceStatus | null;
   openrouter_key_status?: OpenRouterKeyStatusSnapshot | null;
   antigravity_subscription: AntigravitySubscription | null;
+  antigravity_subscription_state?: AntigravitySubscriptionState | null;
   platform: HostPlatform;
   account_plan: AccountPlanStatus;
   proxy_rss_bytes: number | null;

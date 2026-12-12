@@ -541,6 +541,7 @@ impl CompanionUiServer {
             ls_catalog_refreshed: false,
             update,
             antigravity_subscription: None,
+            antigravity_subscription_state: None,
         }
     }
 }

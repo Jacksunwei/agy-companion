@@ -330,6 +330,13 @@ impl tracing::field::Visit for FieldCollector {
 }
 
 impl tracing::Subscriber for CapturingWarnSubscriber {
+    fn register_callsite(
+        &self,
+        _metadata: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+
     fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
         *metadata.level() <= tracing::Level::WARN
     }
@@ -467,6 +474,7 @@ fn send_with_connect_retry_heals_on_attempt_2_with_exact_body_and_zero_warns() {
     let attempts = Arc::new(AtomicUsize::new(0));
 
     tracing::subscriber::with_default(sub, || {
+        tracing::callsite::rebuild_interest_cache();
         rt.block_on(async {
             // Attempt 1 hits an instant-fail TLS loopback server (< 2ms on macOS/Linux/Windows);
             // Attempt 2 hits the healthy mock HTTP server and delivers the untouched Bytes body.
@@ -549,6 +557,7 @@ fn send_with_connect_retry_skips_timeout_and_caps_sustained_offline_at_two_attem
     let _parallel_dispatch = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
 
     tracing::subscriber::with_default(sub, || {
+        tracing::callsite::rebuild_interest_cache();
         rt.block_on(async {
             // 1. Timeout -> strictly 1 attempt, retried=false, single warn.
             let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
@@ -649,6 +658,104 @@ fn send_with_connect_retry_skips_timeout_and_caps_sustained_offline_at_two_attem
     );
     assert!(logged[1].contains("retried=true"));
     assert!(logged[1].contains("wake_epoch=7"));
+    assert!(
+        logged[1].contains("client error (Connect)"),
+        "expected err.source() chain in WARN log: {}",
+        logged[1]
+    );
+    assert!(!logged[1].contains("https://"));
+    assert!(!logged[1].contains("127.0.0.1"));
     assert!(!logged[1].contains("SECRET_OFFLINE_KEY"));
     assert!(!logged[1].contains("/offline"));
+}
+
+#[derive(Debug)]
+struct OwnedChainError {
+    msg: String,
+    source: Option<Box<OwnedChainError>>,
+}
+
+impl fmt::Display for OwnedChainError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.msg)
+    }
+}
+
+impl StdError for OwnedChainError {
+    fn source(&self) -> Option<&(dyn StdError + 'static)> {
+        self.source.as_deref().map(|e| e as &dyn StdError)
+    }
+}
+
+fn chain_from_parts(parts: &[&str]) -> OwnedChainError {
+    let mut current: Option<Box<OwnedChainError>> = None;
+    for part in parts.iter().rev() {
+        current = Some(Box::new(OwnedChainError {
+            msg: (*part).to_string(),
+            source: current,
+        }));
+    }
+    *current.expect("non-empty error chain")
+}
+
+#[test]
+fn format_sanitized_error_chain_redacts_deduplicates_and_bounds_depth_and_bytes() {
+    let cases: &[(&[&str], &str)] = &[
+        (
+            &[
+                "error sending request for url (https://generativelanguage.googleapis.com/v1beta/models/gemini-4:generateContent?key=AIzaTestKey123456)",
+                "client error (Connect)",
+                "dns error",
+                "failed to lookup address information: nodename nor servname provided, or not known",
+            ],
+            "error sending request: client error (Connect): dns error: failed to lookup address information: nodename nor servname provided, or not known",
+        ),
+        (
+            &[
+                "error sending request for url (http://127.0.0.1:54321/v1?secret_token=topsecret123)",
+                "client error (Connect)",
+                "tcp connect error: 127.0.0.1:54321: Connection refused (os error 61)",
+                "Connection refused (os error 61)",
+            ],
+            "error sending request: client error (Connect): tcp connect error: <loopback>: Connection refused (os error 61)",
+        ),
+        (
+            &["outer: inner", "", "   ", "inner", "INNER"],
+            "outer: inner: INNER",
+        ),
+        (
+            &["uri (https://user:pass@host/p?k=1), \"http://a.b/c\", 'ws://x/y', <wss://z/w>; end"],
+            "uri (<redacted-url>), \"<redacted-url>\", '<redacted-url>', <<redacted-url>>; end",
+        ),
+        (
+            &[
+                "auth=bearer tok_99999999\r\nkey=AIzaTestKey123456\tother=sk-testkey99\x07\x7f ip=127.0.0.1 and [::1]:8443 and [::1] keep=127.0.0.10 keep2=task-12345678",
+            ],
+            "auth=<redacted> key=<redacted> other=<redacted> ip=<loopback> and <loopback> and <loopback> keep=127.0.0.10 keep2=task-12345678",
+        ),
+    ];
+
+    for (parts, expected) in cases {
+        let err = chain_from_parts(parts);
+        assert_eq!(format_sanitized_error_chain(&err), *expected);
+    }
+
+    // Depth bound: MAX_ERROR_CHAIN_DEPTH = 8 links.
+    let deep_parts: Vec<String> = (0..10).map(|i| format!("link-{i}")).collect();
+    let deep_refs: Vec<&str> = deep_parts.iter().map(String::as_str).collect();
+    let deep_err = chain_from_parts(&deep_refs);
+    let deep_formatted = format_sanitized_error_chain(&deep_err);
+    assert!(deep_formatted.contains("link-7"));
+    assert!(!deep_formatted.contains("link-8"));
+    assert!(!deep_formatted.contains("link-9"));
+
+    // Byte bound: MAX_SANITIZED_ERROR_BYTES = 512 on UTF-8 char boundary with "...".
+    let emoji_err = OwnedChainError {
+        msg: "🔥".repeat(200),
+        source: None,
+    };
+    let truncated = format_sanitized_error_chain(&emoji_err);
+    assert!(truncated.len() <= MAX_SANITIZED_ERROR_BYTES);
+    assert!(truncated.ends_with("..."));
+    assert!(std::str::from_utf8(truncated.as_bytes()).is_ok());
 }
