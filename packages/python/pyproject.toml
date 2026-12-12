@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "agy-companion"
-version = "0.4.2-dev.12"
+version = "0.4.2-dev.13"
 description = "A tiny, blazing-fast Rust proxy that brings your ChatGPT, Ollama Cloud, OpenRouter, OpenCode Go, and Gemini API subscriptions into Antigravity's model picker — with live context, cache, and cost tracking."
 readme = "../../README.md"
 license = { text = "Apache-2.0" }

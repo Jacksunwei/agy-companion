@@ -8,14 +8,16 @@ import { createTooltipController } from "../src/dom.ts";
 import { computeMonitorSignature } from "../src/monitor.ts";
 import { createOpenRouterLimitsView } from "../src/openrouter_limits.ts";
 import {
-  ZDR_SUBTITLE_OFF,
-  ZDR_SUBTITLE_ON,
-  createOpenRouterSettingsCard,
   deriveOpenRouterPublisher,
   filterOpenRouterCatalog,
   formatOpenRouterCodingReason,
   hasColonModifier,
   isValidOpenRouterSlug,
+} from "../src/openrouter_catalog.ts";
+import {
+  ZDR_SUBTITLE_OFF,
+  ZDR_SUBTITLE_ON,
+  createOpenRouterSettingsCard,
   type OpenRouterSettingsActions,
 } from "../src/openrouter_settings.ts";
 import { setLiveOpenRouterModelPrices } from "../src/pricing.ts";
