@@ -55,13 +55,30 @@ export class FakeEvent {
   }
 }
 
+export interface FakeEventListenerOptions {
+  capture?: boolean;
+  passive?: boolean;
+  once?: boolean;
+}
+
 type EventListenerFn = (event: FakeEvent) => void;
+
+interface StoredListener {
+  fn: EventListenerFn;
+  capture: boolean;
+  once: boolean;
+}
+
+function normalizeCapture(options?: boolean | FakeEventListenerOptions): boolean {
+  return typeof options === "boolean" ? options : Boolean(options?.capture);
+}
 
 interface SimpleSelector {
   tag: string | null;
   id: string | null;
   classes: string[];
   attrs: Array<{ name: string; value: string | null }>;
+  pseudos: string[];
 }
 
 interface SelectorPart {
@@ -70,20 +87,28 @@ interface SelectorPart {
 }
 
 function parseSimpleSelector(raw: string): SimpleSelector {
-  const result: SimpleSelector = { tag: null, id: null, classes: [], attrs: [] };
+  const result: SimpleSelector = { tag: null, id: null, classes: [], attrs: [], pseudos: [] };
   let i = 0;
   const len = raw.length;
   while (i < len) {
     const ch = raw[i];
     if (ch === "#") {
       let j = i + 1;
-      while (j < len && /[^\s.#\[]/.test(raw[j])) j += 1;
+      while (j < len && /[^\s.#\[:]/.test(raw[j])) j += 1;
       result.id = raw.slice(i + 1, j);
       i = j;
     } else if (ch === ".") {
       let j = i + 1;
-      while (j < len && /[^\s.#\[]/.test(raw[j])) j += 1;
+      while (j < len && /[^\s.#\[:]/.test(raw[j])) j += 1;
       result.classes.push(raw.slice(i + 1, j));
+      i = j;
+    } else if (ch === ":") {
+      let j = i + 1;
+      while (j < len && /[^\s.#\[:]/.test(raw[j])) j += 1;
+      const pseudo = raw.slice(i + 1, j);
+      if (pseudo) {
+        result.pseudos.push(pseudo);
+      }
       i = j;
     } else if (ch === "[") {
       const close = raw.indexOf("]", i + 1);
@@ -106,7 +131,7 @@ function parseSimpleSelector(raw: string): SimpleSelector {
       i = close + 1;
     } else {
       let j = i;
-      while (j < len && /[^\s.#\[]/.test(raw[j])) j += 1;
+      while (j < len && /[^\s.#\[:]/.test(raw[j])) j += 1;
       const tag = raw.slice(i, j);
       if (tag && tag !== "*") {
         result.tag = tag.toLowerCase();
@@ -169,6 +194,13 @@ function matchesSimple(el: FakeElement, sel: SimpleSelector): boolean {
     if (actual === null) return false;
     if (attr.value !== null && actual !== attr.value) return false;
   }
+  for (const pseudo of sel.pseudos) {
+    if (pseudo === "popover-open") {
+      if (!el._popoverOpen) return false;
+    } else {
+      return false;
+    }
+  }
   return true;
 }
 
@@ -210,7 +242,7 @@ export class FakeNode {
   parentNode: FakeNode | null;
   childNodes: FakeNode[];
   ownerDocument: FakeDocument | null;
-  private listeners: Map<string, EventListenerFn[]>;
+  private listeners: Map<string, StoredListener[]>;
 
   constructor(ownerDocument: FakeDocument | null = null) {
     this.parentNode = null;
@@ -297,40 +329,91 @@ export class FakeNode {
     return false;
   }
 
-  addEventListener(type: string, fn: EventListenerFn): void {
+  addEventListener(
+    type: string,
+    fn: EventListenerFn,
+    options?: boolean | FakeEventListenerOptions,
+  ): void {
+    const capture = normalizeCapture(options);
+    const once = typeof options === "object" && options !== null ? Boolean(options.once) : false;
     let list = this.listeners.get(type);
     if (!list) {
       list = [];
       this.listeners.set(type, list);
     }
-    if (!list.includes(fn)) {
-      list.push(fn);
+    if (!list.some((entry) => entry.fn === fn && entry.capture === capture)) {
+      list.push({ fn, capture, once });
     }
   }
 
-  removeEventListener(type: string, fn: EventListenerFn): void {
+  removeEventListener(
+    type: string,
+    fn: EventListenerFn,
+    options?: boolean | FakeEventListenerOptions,
+  ): void {
+    const capture = normalizeCapture(options);
     const list = this.listeners.get(type);
     if (!list) return;
-    const idx = list.indexOf(fn);
+    const idx = list.findIndex((entry) => entry.fn === fn && entry.capture === capture);
     if (idx !== -1) {
       list.splice(idx, 1);
     }
   }
 
+  private invokeListeners(
+    node: FakeNode,
+    event: FakeEvent,
+    phaseFilter: "capture" | "target" | "bubble",
+  ): void {
+    const rawList = node.listeners.get(event.type);
+    if (!rawList || rawList.length === 0) return;
+    const matching = rawList.filter((entry) =>
+      phaseFilter === "target"
+        ? true
+        : phaseFilter === "capture"
+          ? entry.capture
+          : !entry.capture,
+    );
+    if (matching.length === 0) return;
+    event.currentTarget = node;
+    for (const entry of matching) {
+      if (entry.once) {
+        node.removeEventListener(event.type, entry.fn, entry.capture);
+      }
+      entry.fn(event);
+    }
+  }
+
   dispatchEvent(event: FakeEvent): boolean {
     event.target = this;
-    let cur: FakeNode | null = this;
-    while (cur !== null) {
-      event.currentTarget = cur;
-      const list = cur.listeners.get(event.type);
-      if (list && list.length > 0) {
-        for (const fn of [...list]) {
-          fn(event);
-        }
-      }
-      if (!event.bubbles || event.propagationStopped) break;
-      cur = cur.parentNode;
+    const ancestors: FakeNode[] = [];
+    let p = this.parentNode;
+    while (p !== null) {
+      ancestors.push(p);
+      p = p.parentNode;
     }
+    ancestors.reverse();
+
+    // 1. Capture phase (top-down from root to parent)
+    for (const node of ancestors) {
+      if (event.propagationStopped) break;
+      this.invokeListeners(node, event, "capture");
+    }
+
+    // 2. Target phase
+    if (!event.propagationStopped) {
+      this.invokeListeners(this, event, "target");
+    }
+
+    // 3. Bubble phase (bottom-up from parent to root)
+    if (event.bubbles && !event.propagationStopped) {
+      for (let i = ancestors.length - 1; i >= 0; i -= 1) {
+        if (event.propagationStopped) break;
+        this.invokeListeners(ancestors[i], event, "bubble");
+      }
+    }
+
+    event.currentTarget = null;
     return !event.defaultPrevented;
   }
 
@@ -381,9 +464,6 @@ export class FakeDocumentFragment extends FakeNode {
 export class FakeElement extends FakeNode {
   tagName: string;
   namespaceURI: string | null;
-  hidden: boolean;
-  disabled: boolean;
-  open: boolean;
   checked: boolean;
   value: string;
   placeholder: string;
@@ -414,9 +494,6 @@ export class FakeElement extends FakeNode {
     super(ownerDocument);
     this.tagName = namespaceURI ? tag : tag.toUpperCase();
     this.namespaceURI = namespaceURI;
-    this.hidden = false;
-    this.disabled = false;
-    this.open = false;
     this.checked = false;
     this.value = "";
     this.placeholder = "";
@@ -576,6 +653,42 @@ export class FakeElement extends FakeNode {
     }
   }
 
+  get hidden(): boolean {
+    return this.attrs.has("hidden");
+  }
+
+  set hidden(value: boolean) {
+    if (value) {
+      this.attrs.set("hidden", "");
+    } else {
+      this.attrs.delete("hidden");
+    }
+  }
+
+  get disabled(): boolean {
+    return this.attrs.has("disabled");
+  }
+
+  set disabled(value: boolean) {
+    if (value) {
+      this.attrs.set("disabled", "");
+    } else {
+      this.attrs.delete("disabled");
+    }
+  }
+
+  get open(): boolean {
+    return this.attrs.has("open");
+  }
+
+  set open(value: boolean) {
+    if (value) {
+      this.attrs.set("open", "");
+    } else {
+      this.attrs.delete("open");
+    }
+  }
+
   get tabIndex(): number {
     const raw = this.attrs.get("tabindex");
     if (raw === undefined) return -1;
@@ -623,10 +736,12 @@ export class FakeElement extends FakeNode {
   }
 
   focus(): void {
+    if (this.disabled || this.hidden) return;
     if (this.ownerDocument) {
       this.ownerDocument.activeElement = this;
     }
     this.dispatchEvent(new FakeEvent("focus", { bubbles: false }));
+    this.dispatchEvent(new FakeEvent("focusin", { bubbles: true }));
   }
 
   blur(relatedTarget: FakeNode | null = null): void {
@@ -638,9 +753,6 @@ export class FakeElement extends FakeNode {
   }
 
   matches(selector: string): boolean {
-    if (selector.trim() === ":popover-open") {
-      return this._popoverOpen;
-    }
     return matchesSelectorList(this, selector);
   }
 

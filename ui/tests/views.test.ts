@@ -8181,3 +8181,120 @@ describe("Quota views focus-safe and #quota-popover-safe polling (Codex, Ollama,
     });
   }
 });
+
+describe("FakeDom hardening (capture scroll, :popover-open selectors, attribute sync, focus guard)", () => {
+  it("dispatches capture listeners top-down on non-bubbling scroll events, dismissing #quota-popover", (t) => {
+    const scroller = env.document.createElement("main");
+    scroller.className = "pane-scroll";
+    env.document.body.append(scroller);
+
+    const view = createCodexLimitsView();
+    t.after(() => view.destroy());
+    const root = view.root as unknown as FakeElement;
+    scroller.append(root);
+
+    const nowMs = Date.UTC(2026, 4, 15, 12, 0, 0);
+    view.update(true, {
+      five_hour: { used_percent: 20, observed_at_ms: nowMs },
+      weekly: { used_percent: 10, observed_at_ms: nowMs },
+    });
+
+    const tile = root.querySelector(".codex-limit")!;
+    tile.dispatchEvent(new FakeEvent("mouseenter"));
+    const pop = env.document.getElementById("quota-popover")!;
+    assert.equal(pop.classList.contains("visible"), true);
+
+    // Non-bubbling scroll on descendant .pane-scroll still hits document capture-phase scroll listener
+    scroller.dispatchEvent(new FakeEvent("scroll"));
+    assert.equal(
+      pop.classList.contains("visible"),
+      false,
+      "capture-phase document scroll listener must dismiss #quota-popover",
+    );
+
+    // Phase ordering & removeEventListener capture matching
+    const order: string[] = [];
+    const onCapture = () => order.push("doc-capture");
+    const onBubble = () => order.push("doc-bubble");
+    const onTargetBubble = () => order.push("target-bubble");
+    env.document.addEventListener("custom-evt", onCapture, { capture: true });
+    env.document.addEventListener("custom-evt", onBubble);
+    scroller.addEventListener("custom-evt", onTargetBubble);
+
+    scroller.dispatchEvent(new FakeEvent("custom-evt", { bubbles: true }));
+    assert.deepEqual(order, ["doc-capture", "target-bubble", "doc-bubble"]);
+
+    // Removing bubble listener leaves capture listener intact, and vice versa
+    env.document.removeEventListener("custom-evt", onCapture, false);
+    order.length = 0;
+    scroller.dispatchEvent(new FakeEvent("custom-evt", { bubbles: false }));
+    assert.deepEqual(order, ["doc-capture", "target-bubble"]);
+
+    env.document.removeEventListener("custom-evt", onCapture, true);
+    env.document.removeEventListener("custom-evt", onBubble);
+    scroller.removeEventListener("custom-evt", onTargetBubble);
+  });
+
+  it("matches :popover-open inside complex selectors, syncs hidden/disabled/open attributes, and guards disabled/hidden focus()", () => {
+    env.enableNativePopover();
+    const pop = env.document.createElement("div") as FakeElement & {
+      showPopover?: () => void;
+      hidePopover?: () => void;
+    };
+    pop.setAttribute("popover", "auto");
+    pop.className = "hdr-popover";
+    env.document.body.append(pop);
+
+    assert.equal(pop.matches("[popover]:popover-open"), false);
+    assert.deepEqual(env.document.querySelectorAll("[popover]:popover-open"), []);
+
+    pop.showPopover?.();
+    assert.equal(pop.matches("[popover]:popover-open"), true);
+    assert.equal(pop.matches("div.hdr-popover:popover-open"), true);
+    assert.deepEqual(env.document.querySelectorAll("[popover]:popover-open"), [pop]);
+
+    pop.hidePopover?.();
+    assert.equal(pop.matches("[popover]:popover-open"), false);
+    assert.deepEqual(env.document.querySelectorAll("[popover]:popover-open"), []);
+
+    const btn = env.document.createElement("button");
+    const details = env.document.createElement("details");
+    const box = env.document.createElement("div");
+    env.document.body.append(btn, details, box);
+
+    btn.disabled = true;
+    details.open = true;
+    box.hidden = true;
+    assert.deepEqual(env.document.querySelectorAll("[disabled]"), [btn]);
+    assert.deepEqual(env.document.querySelectorAll("details[open]"), [details]);
+    assert.deepEqual(env.document.querySelectorAll("[hidden]"), [box]);
+
+    btn.removeAttribute("disabled");
+    details.removeAttribute("open");
+    box.removeAttribute("hidden");
+    assert.equal(btn.disabled, false);
+    assert.equal(details.open, false);
+    assert.equal(box.hidden, false);
+
+    // focus() no-ops when disabled or hidden, and dispatches focus + bubbling focusin when focusable
+    const seen: string[] = [];
+    env.document.body.addEventListener("focusin", (e) => seen.push(`body:${e.type}`));
+    btn.addEventListener("focus", (e) => seen.push(`btn:${e.type}:${e.bubbles}`));
+
+    btn.disabled = true;
+    btn.focus();
+    assert.equal(env.document.activeElement, null);
+    assert.deepEqual(seen, []);
+
+    btn.disabled = false;
+    btn.hidden = true;
+    btn.focus();
+    assert.equal(env.document.activeElement, null);
+    assert.deepEqual(seen, []);
+
+    btn.hidden = false;
+    btn.focus();
+    assert.equal(env.document.activeElement, btn);
+    assert.deepEqual(seen, ["btn:focus:false", "body:focusin"]);
+  });
+});

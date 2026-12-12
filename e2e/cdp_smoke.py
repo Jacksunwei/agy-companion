@@ -593,6 +593,7 @@ class ChromeBrowser:
             "--disable-extensions",
             "--disable-background-networking",
             "--disable-background-timer-throttling",
+            "--disable-backgrounding-occluded-windows",
             "--disable-renderer-backgrounding",
             "--disable-crash-reporter",
             "--disable-breakpad",
@@ -786,6 +787,15 @@ class MockSidecarHostServer:
         self._usage_by_range: dict[str, Any] = dict(initial_usage or {})
         self._openrouter_models: dict[str, Any] | None = initial_openrouter_models
         self._openrouter_key: dict[str, Any] | None = initial_openrouter_key
+        self._opencode_go_status: dict[str, Any] = {
+            "api_key_configured": True,
+            "api_key_hint": "demo...1234",
+            "enabled_models": ["deepseek-v4.1-flash"],
+            "supported_models": [
+                {"id": "deepseek-v4.1-flash", "display_name": "DeepSeek V4.1 Flash"},
+            ],
+        }
+        self._update_status: dict[str, Any] | None = None
         self._server: _ThreadingHttpServer | None = None
         self._thread: threading.Thread | None = None
         self.port: int = 0
@@ -814,6 +824,37 @@ class MockSidecarHostServer:
                 "buckets": [],
                 "by_model": [],
                 "by_provider": [],
+            }
+
+        def _mask_key(raw_key: str) -> str:
+            trimmed = raw_key.strip()
+            if len(trimmed) >= 12:
+                return f"{trimmed[:4]}...{trimmed[-4:]}"
+            return "****"
+
+        def _default_update_status(snap: dict[str, Any] | None) -> dict[str, Any]:
+            if isinstance(snap, dict) and isinstance(snap.get("update"), dict):
+                return dict(snap["update"])
+            version = (
+                str(snap.get("binary_version") or "0.1.0")
+                if isinstance(snap, dict)
+                else "0.1.0"
+            )
+            return {
+                "state": "up_to_date",
+                "channel": "direct",
+                "current_version": version,
+                "latest_version": version,
+                "can_one_click_upgrade": False,
+                "fallback_command": "npx -y agy-companion@latest install",
+                "checked_at_ms": 1_747_300_000_000,
+                "error": None,
+                "checking": False,
+                "check_error": None,
+                "last_attempt_at_ms": 1_747_300_000_000,
+                "manual_cooldown_remaining_secs": None,
+                "auto_check_enabled": True,
+                "auto_check_disabled_by_env": False,
             }
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -852,20 +893,22 @@ class MockSidecarHostServer:
                 if path == "/__mock/set_snapshot":
                     with owner._lock:
                         owner._snapshot = req_json
+                        owner._update_status = None
                     self._send(200, "application/json", b'{"ok":true}')
                     return
 
                 if path == "/_api/get_settings":
                     with owner._lock:
-                        snap = owner._snapshot or {}
-                    self._send(200, "application/json", json.dumps(snap).encode("utf-8"))
+                        body = json.dumps(owner._snapshot or {}).encode("utf-8")
+                    self._send(200, "application/json", body)
                     return
 
                 if path == "/_api/get_usage":
                     rng = str(req_json.get("range") or "7d")
                     with owner._lock:
                         usage = owner._usage_by_range.get(rng) or _empty_usage(rng)
-                    self._send(200, "application/json", json.dumps(usage).encode("utf-8"))
+                        body = json.dumps(usage).encode("utf-8")
+                    self._send(200, "application/json", body)
                     return
 
                 if path == "/_api/get_openrouter_models":
@@ -883,7 +926,8 @@ class MockSidecarHostServer:
                                 "curated_models": [],
                             }
                         )
-                    self._send(200, "application/json", json.dumps(models_payload).encode("utf-8"))
+                        body = json.dumps(models_payload).encode("utf-8")
+                    self._send(200, "application/json", body)
                     return
 
                 if path == "/_api/get_openrouter_key":
@@ -902,49 +946,262 @@ class MockSidecarHostServer:
                                 "key_status": snap.get("openrouter_key_status") if configured else None,
                                 "stale": False,
                             }
-                    self._send(200, "application/json", json.dumps(key_payload).encode("utf-8"))
+                        body = json.dumps(key_payload).encode("utf-8")
+                    self._send(200, "application/json", body)
                     return
 
                 if path == "/_api/save_settings":
                     with owner._lock:
                         snap = owner._snapshot
                         if isinstance(snap, dict) and isinstance(req_json, dict):
+                            cfg = snap.setdefault("config", {})
                             patch_providers = req_json.get("providers")
                             if isinstance(patch_providers, dict):
-                                or_patch = patch_providers.get("openrouter")
-                                if isinstance(or_patch, dict):
-                                    cfg_providers = snap.setdefault("config", {}).setdefault(
-                                        "providers", {}
-                                    )
-                                    or_cfg = cfg_providers.setdefault("openrouter", {})
-                                    if "zdr_only" in or_patch:
-                                        or_cfg["zdr_only"] = bool(or_patch["zdr_only"])
-                                    if "enabled_models" in or_patch and isinstance(
-                                        or_patch["enabled_models"], list
+                                cfg_providers = cfg.setdefault("providers", {})
+                                for pname in ("gemini", "codex", "ollama", "openrouter"):
+                                    p_patch = patch_providers.get(pname)
+                                    if not isinstance(p_patch, dict):
+                                        continue
+                                    p_cfg = cfg_providers.setdefault(pname, {})
+                                    if "base_url" in p_patch and isinstance(p_patch["base_url"], str):
+                                        p_cfg["base_url"] = p_patch["base_url"]
+                                    if "default_model" in p_patch and isinstance(p_patch["default_model"], str):
+                                        p_cfg["default_model"] = p_patch["default_model"]
+                                    if "timeout_secs" in p_patch and isinstance(p_patch["timeout_secs"], int):
+                                        p_cfg["timeout_secs"] = p_patch["timeout_secs"]
+                                    if "enabled_models" in p_patch and isinstance(p_patch["enabled_models"], list):
+                                        p_cfg["enabled_models"] = list(p_patch["enabled_models"])
+                                    if pname == "openrouter" and "zdr_only" in p_patch:
+                                        p_cfg["zdr_only"] = bool(p_patch["zdr_only"])
+                                    if p_patch.get("api_key") == "clear":
+                                        p_cfg["api_key_configured"] = False
+                                        p_cfg["api_key_hint"] = None
+                                        if pname == "openrouter":
+                                            snap["openrouter_key_status"] = None
+                                        elif pname == "ollama":
+                                            snap["ollama_balance"] = None
+                                    elif isinstance(p_patch.get("api_key"), dict) and isinstance(
+                                        p_patch["api_key"].get("set"), str
                                     ):
-                                        or_cfg["enabled_models"] = list(or_patch["enabled_models"])
-                                    if or_patch.get("api_key") == "clear":
-                                        or_cfg["api_key_configured"] = False
-                                        or_cfg["api_key_hint"] = None
-                                        snap["openrouter_key_status"] = None
-                                    elif isinstance(or_patch.get("api_key"), dict) and or_patch[
-                                        "api_key"
-                                    ].get("set"):
-                                        or_cfg["api_key_configured"] = True
-                        out_snap = snap or {}
-                    self._send(200, "application/json", json.dumps(out_snap).encode("utf-8"))
+                                        trimmed = p_patch["api_key"]["set"].strip()
+                                        if trimmed:
+                                            p_cfg["api_key_configured"] = True
+                                            p_cfg["api_key_hint"] = _mask_key(trimmed)
+                            if isinstance(req_json.get("account_plan"), str):
+                                plan = req_json["account_plan"]
+                                if not isinstance(snap.get("account_plan"), dict):
+                                    snap["account_plan"] = {}
+                                snap["account_plan"]["mode"] = plan
+                                if plan in ("personal", "organization"):
+                                    snap["account_plan"]["resolved"] = plan
+                                elif plan == "auto":
+                                    stats = snap.get("stats")
+                                    cc_stats = stats.get("cloudcode") if isinstance(stats, dict) else None
+                                    upstream = (
+                                        cc_stats.get("resolved_upstream")
+                                        if isinstance(cc_stats, dict)
+                                        else None
+                                    )
+                                    if isinstance(upstream, str) and "daily-cloudcode" in upstream:
+                                        snap["account_plan"]["resolved"] = "personal"
+                                    elif isinstance(upstream, str) and "cloudcode-pa" in upstream:
+                                        snap["account_plan"]["resolved"] = "organization"
+                                    elif snap["account_plan"].get("resolved") not in ("personal", "organization"):
+                                        snap["account_plan"]["resolved"] = "personal"
+                                if not isinstance(snap.get("cloudcode"), dict):
+                                    snap["cloudcode"] = {}
+                                snap["cloudcode"]["mode"] = plan
+                                if not isinstance(cfg.get("cloudcode"), dict):
+                                    cfg["cloudcode"] = {}
+                                cfg["cloudcode"]["upstream"] = plan
+                            if "check_for_updates" in req_json:
+                                cfg["check_for_updates"] = req_json["check_for_updates"]
+                                if isinstance(req_json["check_for_updates"], bool):
+                                    enabled = req_json["check_for_updates"]
+                                    if owner._update_status is not None:
+                                        owner._update_status["auto_check_enabled"] = enabled
+                                    if isinstance(snap.get("update"), dict):
+                                        snap["update"]["auto_check_enabled"] = enabled
+                        body = json.dumps(snap or {}).encode("utf-8")
+                    self._send(200, "application/json", body)
+                    return
+
+                if path == "/_api/test_connection":
+                    provider = (
+                        str(req_json.get("provider") or "gemini")
+                        if isinstance(req_json, dict)
+                        else "gemini"
+                    )
+                    body = json.dumps(
+                        {"ok": True, "provider": provider, "message": "Connected"}
+                    ).encode("utf-8")
+                    self._send(200, "application/json", body)
+                    return
+
+                if path == "/_api/set_launcher_integration":
+                    with owner._lock:
+                        snap = owner._snapshot
+                        if isinstance(snap, dict) and isinstance(req_json, dict) and "enabled" in req_json:
+                            enabled = bool(req_json["enabled"])
+                            if not isinstance(snap.get("launcher_integration"), dict):
+                                snap["launcher_integration"] = {}
+                            li = snap["launcher_integration"]
+                            li["enabled"] = enabled
+                            if not enabled:
+                                li["state"] = "disabled"
+                            else:
+                                li["state"] = "active" if li.get("hybrid_active") else "enabled"
+                        body = json.dumps(snap or {}).encode("utf-8")
+                    self._send(200, "application/json", body)
+                    return
+
+                if path == "/_api/reopen_with_companion":
+                    with owner._lock:
+                        snap = owner._snapshot
+                        if isinstance(snap, dict):
+                            snap["reopen_pending"] = True
+                        body = json.dumps(snap or {}).encode("utf-8")
+                    self._send(200, "application/json", body)
+                    return
+
+                if path == "/_api/cancel_reopen_with_companion":
+                    with owner._lock:
+                        snap = owner._snapshot
+                        if isinstance(snap, dict):
+                            snap["reopen_pending"] = False
+                        body = json.dumps(snap or {}).encode("utf-8")
+                    self._send(200, "application/json", body)
+                    return
+
+                if path == "/_api/get_update_status":
+                    with owner._lock:
+                        status = (
+                            dict(owner._update_status)
+                            if owner._update_status is not None
+                            else _default_update_status(owner._snapshot)
+                        )
+                        body = json.dumps(status).encode("utf-8")
+                    self._send(200, "application/json", body)
+                    return
+
+                if path == "/_api/check_update":
+                    with owner._lock:
+                        status = (
+                            dict(owner._update_status)
+                            if owner._update_status is not None
+                            else _default_update_status(owner._snapshot)
+                        )
+                        now_ms = int(time.time() * 1000)
+                        status["checked_at_ms"] = now_ms
+                        status["last_attempt_at_ms"] = now_ms
+                        status["checking"] = False
+                        owner._update_status = status
+                        if isinstance(owner._snapshot, dict) and "update" in owner._snapshot:
+                            owner._snapshot["update"] = dict(status)
+                        body = json.dumps(status).encode("utf-8")
+                    self._send(200, "application/json", body)
+                    return
+
+                if path == "/_api/start_upgrade":
+                    with owner._lock:
+                        status = (
+                            dict(owner._update_status)
+                            if owner._update_status is not None
+                            else _default_update_status(owner._snapshot)
+                        )
+                        if status.get("state") != "disabled":
+                            status["state"] = "upgraded"
+                        owner._update_status = status
+                        if isinstance(owner._snapshot, dict):
+                            owner._snapshot["update"] = dict(status)
+                        body = json.dumps(status).encode("utf-8")
+                    self._send(200, "application/json", body)
+                    return
+
+                if path == "/_api/start_codex_login":
+                    with owner._lock:
+                        if isinstance(owner._snapshot, dict):
+                            owner._snapshot["codex_login_pending"] = True
+                    self._send(
+                        200,
+                        "application/json",
+                        json.dumps(
+                            {
+                                "authorize_url": "https://auth.openai.com/oauth/authorize?mock=1",
+                                "callback_listening": True,
+                                "manual_fallback": True,
+                            }
+                        ).encode("utf-8"),
+                    )
+                    return
+
+                if path == "/_api/cancel_codex_login":
+                    with owner._lock:
+                        snap = owner._snapshot
+                        if isinstance(snap, dict):
+                            snap["codex_login_pending"] = False
+                        body = json.dumps(snap or {}).encode("utf-8")
+                    self._send(200, "application/json", body)
+                    return
+
+                if path == "/_api/complete_codex_login":
+                    with owner._lock:
+                        snap = owner._snapshot
+                        if isinstance(snap, dict):
+                            snap["codex_login_pending"] = False
+                            codex_cfg = (
+                                snap.setdefault("config", {})
+                                .setdefault("providers", {})
+                                .setdefault("codex", {})
+                            )
+                            codex_cfg["authenticated"] = True
+                            codex_cfg["account_hint"] = "user@example.com"
+                            codex_cfg["plan_type"] = "Plus"
+                        body = json.dumps(snap or {}).encode("utf-8")
+                    self._send(200, "application/json", body)
+                    return
+
+                if path == "/_api/disconnect_codex":
+                    with owner._lock:
+                        snap = owner._snapshot
+                        if isinstance(snap, dict):
+                            snap["codex_login_pending"] = False
+                            snap["codex_usage_limits"] = None
+                            codex_cfg = (
+                                snap.setdefault("config", {})
+                                .setdefault("providers", {})
+                                .setdefault("codex", {})
+                            )
+                            codex_cfg["authenticated"] = False
+                            codex_cfg["account_hint"] = None
+                            codex_cfg["plan_type"] = None
+                        body = json.dumps(snap or {}).encode("utf-8")
+                    self._send(200, "application/json", body)
                     return
 
                 if path == "/_api/get_opencode_go":
-                    status = {
-                        "api_key_configured": True,
-                        "api_key_hint": "demo...1234",
-                        "enabled_models": ["deepseek-v4.1-flash"],
-                        "supported_models": [
-                            {"id": "deepseek-v4.1-flash", "display_name": "DeepSeek V4.1 Flash"},
-                        ],
-                    }
-                    self._send(200, "application/json", json.dumps(status).encode("utf-8"))
+                    with owner._lock:
+                        body = json.dumps(owner._opencode_go_status).encode("utf-8")
+                    self._send(200, "application/json", body)
+                    return
+
+                if path == "/_api/save_opencode_go":
+                    with owner._lock:
+                        if isinstance(req_json, dict):
+                            api_key = req_json.get("api_key")
+                            if api_key == "clear":
+                                owner._opencode_go_status["api_key_configured"] = False
+                                owner._opencode_go_status["api_key_hint"] = None
+                            elif isinstance(api_key, dict) and isinstance(api_key.get("set"), str):
+                                trimmed = api_key["set"].strip()
+                                if trimmed:
+                                    owner._opencode_go_status["api_key_configured"] = True
+                                    owner._opencode_go_status["api_key_hint"] = _mask_key(trimmed)
+                            enabled_models = req_json.get("enabled_models")
+                            if isinstance(enabled_models, list):
+                                owner._opencode_go_status["enabled_models"] = list(enabled_models)
+                        body = json.dumps(owner._opencode_go_status).encode("utf-8")
+                    self._send(200, "application/json", body)
                     return
 
                 if path == "/_api/test_opencode_go":
@@ -1067,6 +1324,8 @@ class UiCdpSession:
             self._cdp.call("Page.enable")
             self._cdp.call("Runtime.enable")
             self._cdp.call("Log.enable")
+            with contextlib.suppress(CdpError):
+                self._cdp.call("Emulation.setFocusEmulationEnabled", {"enabled": True})
             self._cdp.set_viewport(
                 self._viewport[0],
                 self._viewport[1],
@@ -1082,6 +1341,7 @@ class UiCdpSession:
                 timeout=self._timeout,
                 in_app=False,
             )
+            self.eval_app("window.focus()")
             self._flush_frames()
             return self
         except Exception:
@@ -1153,6 +1413,17 @@ class UiCdpSession:
             timeout=5.0,
         )
         self._flush_frames()
+        with contextlib.suppress(CdpError):
+            self.wait_for(
+                "typeof document.getAnimations !== 'function'"
+                " || document.getAnimations({ subtree: true }).filter((a) => {"
+                "  if (a.playState !== 'running') return false;"
+                "  const t = a.effect && a.effect.getTiming ? a.effect.getTiming() : null;"
+                "  return !t || t.iterations !== Infinity;"
+                "}).length === 0",
+                timeout=2.0,
+            )
+        self._flush_frames()
 
     def set_snapshot(self, snapshot: dict[str, Any]) -> None:
         assert self._cdp is not None
@@ -1161,6 +1432,8 @@ class UiCdpSession:
 
     def press_key(self, key: str) -> None:
         assert self._cdp is not None
+        if not self.eval_app("document.hasFocus()"):
+            self.eval_app("window.focus()")
         self._cdp.press_key(key)
         self._flush_frames()
 
