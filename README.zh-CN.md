@@ -2,7 +2,7 @@
   <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/plugin/assets/logo.svg" width="88" height="88" alt="Antigravity Companion logo" />
 </p>
 
-<h1 align="center">❤️ Antigravity Companion ❤️</h1>
+<h1 align="center">Antigravity Companion</h1>
 
 <p align="center">
   <strong>一个轻量、极速的本地 Rust 代理，让你已有的 AI 订阅无缝接入 Antigravity。</strong><br />
