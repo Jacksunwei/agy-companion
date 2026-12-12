@@ -432,6 +432,7 @@ pub(super) async fn cloudcode_or_not_found_handler(
     // companion provider, dispatch there and re-wrap the answer in a CloudCode envelope. Unmapped
     // requests keep the byte-for-byte pass-through below unchanged.
     if should_tee_request
+        && active.builtin_model_mapping_enabled
         && let Some(model) = builtin_model.as_deref()
         && let Some(target) = active
             .builtin_model_mappings

@@ -426,8 +426,13 @@ pub struct Config {
     pub cloudcode: CloudCodeConfig,
     pub providers: ProvidersConfig,
     pub usage_dir: Option<PathBuf>,
+    /// Master switch for built-in model mapping. Off by default so a plain config never
+    /// intercepts `/v1internal:*` generation traffic.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub builtin_model_mapping_enabled: bool,
     /// Map a built-in Antigravity source model to a companion target model
-    /// (`"<provider>:<model>"`). Applies on the CloudCode generation path only.
+    /// (`"<provider>:<model>"`). Applies on the CloudCode generation path only, and only
+    /// when [`Self::builtin_model_mapping_enabled`] is set.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub builtin_model_mappings: BTreeMap<String, String>,
     #[serde(default)]
@@ -494,6 +499,10 @@ fn validate_builtin_model_mappings(
     Ok(out)
 }
 
+const fn is_false(value: &bool) -> bool {
+    !*value
+}
+
 impl Default for Config {
     fn default() -> Self {
         Self {
@@ -502,6 +511,7 @@ impl Default for Config {
             cloudcode: CloudCodeConfig::default(),
             providers: ProvidersConfig::default(),
             usage_dir: None,
+            builtin_model_mapping_enabled: false,
             builtin_model_mappings: BTreeMap::new(),
             launcher_auto_start: None,
             check_for_updates: None,
@@ -725,6 +735,8 @@ struct RawConfig {
     providers: RawProvidersConfig,
     usage_dir: Option<PathBuf>,
     #[serde(default)]
+    builtin_model_mapping_enabled: bool,
+    #[serde(default)]
     builtin_model_mappings: BTreeMap<String, String>,
     launcher_auto_start: Option<bool>,
     check_for_updates: Option<bool>,
@@ -738,6 +750,7 @@ impl Default for RawConfig {
             cloudcode: RawCloudCodeConfig::default(),
             providers: RawProvidersConfig::default(),
             usage_dir: None,
+            builtin_model_mapping_enabled: false,
             builtin_model_mappings: BTreeMap::new(),
             launcher_auto_start: None,
             check_for_updates: None,
@@ -1279,6 +1292,7 @@ impl Config {
                 opencode_go,
             },
             usage_dir: raw_cfg.usage_dir,
+            builtin_model_mapping_enabled: raw_cfg.builtin_model_mapping_enabled,
             builtin_model_mappings,
             launcher_auto_start: raw_cfg.launcher_auto_start,
             check_for_updates: raw_cfg.check_for_updates,
