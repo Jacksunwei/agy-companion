@@ -28,7 +28,6 @@ import {
   DEFAULT_CODEX_MODEL_PRESETS,
   DEFAULT_MODEL_PRESETS,
   DEFAULT_OLLAMA_MODEL_PRESETS,
-  DEFAULT_OPENROUTER_MODEL_PRESETS,
   type AppState,
   type ModelPreset,
   type ModelSessionStats,
@@ -280,7 +279,6 @@ function modelPresets(snap: AppState["snapshot"]): ModelPreset[] {
     ...(snap && snap.supported_ollama_models.length > 0
       ? snap.supported_ollama_models
       : DEFAULT_OLLAMA_MODEL_PRESETS),
-    ...DEFAULT_OPENROUTER_MODEL_PRESETS,
   ];
 }
 

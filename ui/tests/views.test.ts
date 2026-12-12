@@ -6535,6 +6535,99 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     assert.equal(richProjHost.querySelector(".breakdown-list .bk-val")?.textContent, "\u2248 $2.72");
   });
 
+  it("renders OpenRouter Monitor and Usage model labels without (OpenRouter) suffix alongside OpenRouter badge", () => {
+    const base = loadActiveSnapshot();
+    const orSnap: SettingsSnapshot = {
+      ...base,
+      stats: {
+        usage: {
+          requests: 1,
+          prompt_tokens: 1_000,
+          cached_tokens: 0,
+          output_tokens: 200,
+          reasoning_tokens: 0,
+          cache_hit_ratio: 0,
+        },
+        proxy_rss_bytes: 25_000_000,
+        max_context_tokens: null,
+        recent_calls: [
+          {
+            timestamp_ms: 1_747_300_000_000,
+            provider: "openrouter",
+            source: "proxy",
+            model: "anthropic/claude-opus-5.5",
+            input_tokens: 1_000,
+            cached_tokens: 0,
+            output_tokens: 200,
+            reasoning_tokens: 0,
+            latency_ms: 350,
+            cold_start: true,
+            cache_break: false,
+          },
+        ],
+        by_model: [
+          {
+            provider: "openrouter",
+            source: "proxy",
+            model: "anthropic/claude-opus-5.5",
+            requests: 1,
+            input_tokens: 1_000,
+            cached_tokens: 0,
+            output_tokens: 200,
+            reasoning_tokens: 0,
+            total_latency_ms: 350,
+          },
+        ],
+      },
+    };
+    const monHost = env.document.createElement("div");
+    monHost.append(buildMonitorView(makeState({ snapshot: orSnap })) as unknown as FakeElement);
+    assert.equal(monHost.querySelector(".mon-model-hdr .tag")?.textContent, "OpenRouter");
+    assert.equal(monHost.querySelector(".mon-model-name")?.textContent, "Claude Opus 5.5");
+
+    const orUsage: UsageSummary = {
+      range: "7d",
+      since_utc: "2026-05-09T00:00:00Z",
+      totals: {
+        label: "",
+        requests: 1,
+        input_tokens: 1_000,
+        cached_tokens: 0,
+        output_tokens: 200,
+        reasoning_tokens: 0,
+      },
+      buckets: [],
+      by_model: [
+        {
+          key: "anthropic/claude-opus-5.5",
+          provider: "openrouter",
+          source: "proxy",
+          model_display_name: null,
+          project_display_name: null,
+          model_count: null,
+          requests: 1,
+          input_tokens: 1_000,
+          cached_tokens: 0,
+          output_tokens: 200,
+          reasoning_tokens: 0,
+          avg_latency_ms: 350,
+        },
+      ],
+      by_provider: [],
+      by_project: [],
+      by_project_models: [],
+    };
+    const modHost = env.document.createElement("div");
+    modHost.append(
+      buildUsageView(
+        makeState({ snapshot: orSnap, usageSummary: orUsage, usageUnit: "tok", usageGroup: "model" }),
+        { onSelectRange: () => {}, onSelectUnit: () => {}, onSelectGroup: () => {} },
+      ) as unknown as FakeElement,
+    );
+    assert.equal(modHost.querySelector(".breakdown-list .tag")?.textContent, "OpenRouter");
+    assert.equal(modHost.querySelector(".breakdown-list .bk-name-text")?.textContent, "Claude Opus 5.5");
+  });
+
   it("createTooltipController attaches aria-describedby dynamically only on the active chip", () => {
     const container = env.document.createElement("div");
     env.document.body.append(container);

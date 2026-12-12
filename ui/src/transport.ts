@@ -1,4 +1,10 @@
-import { formatCaughtError } from "./types.ts";
+import {
+  formatCaughtError,
+  type ApiKeyPatch,
+  type SaveSettingsArgs,
+  type TestConnectionProvider,
+  type UsageRange,
+} from "./types.ts";
 
 export type SidecarContext = {
   token: string;
@@ -25,6 +31,33 @@ export type AllowedSidecarTool =
   | "get_opencode_go"
   | "save_opencode_go"
   | "test_opencode_go";
+
+export interface SidecarToolArgsMap {
+  get_settings: { wake?: boolean; online?: boolean };
+  get_usage: { range: UsageRange };
+  save_settings: SaveSettingsArgs;
+  test_connection: { provider?: TestConnectionProvider };
+  get_openrouter_models: {
+    query?: string;
+    scope?: "all" | "coding";
+    free_only?: boolean;
+    force_refresh?: boolean;
+  };
+  get_openrouter_key: { force_refresh?: boolean };
+  set_launcher_integration: { enabled: boolean };
+  start_codex_login: Record<string, never>;
+  cancel_codex_login: Record<string, never>;
+  complete_codex_login: { callback_input: string };
+  disconnect_codex: Record<string, never>;
+  get_update_status: { wake?: boolean; online?: boolean };
+  check_update: Record<string, never>;
+  start_upgrade: Record<string, never>;
+  reopen_with_companion: Record<string, never>;
+  cancel_reopen_with_companion: Record<string, never>;
+  get_opencode_go: Record<string, never>;
+  save_opencode_go: { api_key?: ApiKeyPatch; enabled_models?: string[] };
+  test_opencode_go: Record<string, never>;
+}
 
 const ALLOWED_SIDECAR_TOOLS: ReadonlySet<string> = new Set<AllowedSidecarTool>([
   "get_settings",
@@ -148,16 +181,17 @@ export type SidecarApiOutcome<T> =
   | { ok: true; data: T }
   | { ok: false; error: string; status?: number; networkError?: boolean };
 
-export async function callSidecarApi<T>(
+export async function callSidecarApi<K extends AllowedSidecarTool, T>(
   ctx: SidecarContext,
-  toolName: string,
-  args: Record<string, unknown>,
+  toolName: K,
+  args: SidecarToolArgsMap[K],
   parser: (raw: unknown) => T | null,
 ): Promise<SidecarApiOutcome<T>> {
   if (!ALLOWED_SIDECAR_TOOLS.has(toolName)) {
     return { ok: false, error: `Unsupported sidecar action: ${toolName}` };
   }
-  const bodyObj: Record<string, unknown> = { ...args };
+  const bodyObj: Record<string, unknown> = {};
+  Object.assign(bodyObj, args);
   if (ctx.conversationId && CONVERSATION_SCOPED_TOOLS.has(toolName)) {
     bodyObj.conversation_id = ctx.conversationId;
   }

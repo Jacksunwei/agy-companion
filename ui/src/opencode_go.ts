@@ -16,7 +16,11 @@ import {
   setLiveOpenCodeGoModelPrices,
 } from "./pricing.ts";
 import { FEEDBACK_AUTO_DISMISS_MS, createAutoDismissTimer } from "./state.ts";
-import type { SidecarApiOutcome } from "./transport.ts";
+import type {
+  AllowedSidecarTool,
+  SidecarApiOutcome,
+  SidecarToolArgsMap,
+} from "./transport.ts";
 import { OPENCODE_GO_MODEL_PREFIX, formatCaughtError } from "./types.ts";
 
 export type OpenCodeGoModelPreset = {
@@ -59,9 +63,9 @@ export type OpenCodeGoTestPayload = {
 
 export const OPENCODE_GO_KEY_PORTAL_URL = "https://opencode.ai/console/go";
 
-type CallTool = <T>(
-  name: string,
-  args: Record<string, unknown>,
+type CallTool = <K extends AllowedSidecarTool, T>(
+  name: K,
+  args: SidecarToolArgsMap[K],
   parser: (raw: unknown) => T | null,
 ) => Promise<SidecarApiOutcome<T>>;
 
@@ -117,7 +121,7 @@ export function parseOpenCodeGoStatus(raw: unknown): OpenCodeGoStatus | null {
 }
 
 function parseWindow(raw: unknown): OpenCodeGoUsageWindow | null {
-  if (!isObj(raw) || typeof raw.percent !== "number") return null;
+  if (!isObj(raw) || typeof raw.percent !== "number" || !Number.isFinite(raw.percent)) return null;
   return {
     status: typeof raw.status === "string" ? raw.status : "ok",
     percent: Math.max(0, Math.min(100, raw.percent)),

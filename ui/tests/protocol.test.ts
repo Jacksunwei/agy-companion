@@ -182,6 +182,27 @@ describe("golden wire fixtures (Rust <-> TS parity)", () => {
     ]);
     assert.deepEqual(parsed.config.providers.codex, DEFAULT_CODEX_CONFIG);
     assert.deepEqual(parsed.config.providers.ollama, DEFAULT_OLLAMA_CONFIG);
+    assert.deepEqual(parsed.config.providers.opencode_go, {
+      base_url: "https://opencode.ai/inference/go",
+      enabled_models: ["deepseek-v4.1-flash", "kimi-k3.1-pro"],
+      timeout_secs: 900,
+    });
+
+    const withoutOpenCodeGo = cloneJson(raw) as {
+      config: { providers: Record<string, unknown> };
+    };
+    delete withoutOpenCodeGo.config.providers.opencode_go;
+    const parsedWithoutOpenCodeGo = parseSettingsSnapshot(withoutOpenCodeGo);
+    assert.ok(parsedWithoutOpenCodeGo !== null);
+    assert.equal("cloudcode" in parsedWithoutOpenCodeGo.config, false);
+    const ocgoOmitted = parsedWithoutOpenCodeGo.config.providers.opencode_go;
+    assert.ok(
+      ocgoOmitted === undefined ||
+        (typeof ocgoOmitted.base_url === "string" &&
+          Array.isArray(ocgoOmitted.enabled_models) &&
+          typeof ocgoOmitted.timeout_secs === "number"),
+      "omitted providers.opencode_go in partial fixtures must omit or default cleanly",
+    );
 
     assert.equal(parsed.launcher_integration?.state, "active");
     assert.equal(parsed.launcher_integration?.enabled, true);
@@ -1496,6 +1517,11 @@ describe("tool envelope helpers, normalizeHostPlatform & validateApiKey", () => 
     assert.deepEqual(catalogParsed.models[1].coding_filter_reasons, ["dynamic_router"]);
     assert.equal(catalogParsed.models[1].pricing.prompt, null);
     assert.deepEqual(catalogParsed.curated_models, DEFAULT_OPENROUTER_MODEL_PRESETS);
+    assert.ok(DEFAULT_OPENROUTER_MODEL_PRESETS.length >= 6);
+    for (const preset of DEFAULT_OPENROUTER_MODEL_PRESETS) {
+      assert.ok(preset.short_label && preset.short_label.length > 0);
+      assert.equal(preset.display_name, `${preset.short_label} (OpenRouter)`);
+    }
 
     // Inline GetOpenRouterKeyResult + SettingsSnapshot openrouter_key_status gating
     const keyStatusRaw = {
