@@ -467,54 +467,7 @@ async fn wait_for_process_exit_returns_once_a_real_child_exits() {
         .expect("spawn dummy child");
     let pid = child.id();
 
-    #[cfg(windows)]
-    let waiter = {
-        let platform = default_platform();
-        let initial_token = {
-            let platform = Arc::clone(&platform);
-            tokio::task::spawn_blocking(move || platform.process_start_token(pid))
-                .await
-                .expect("spawn_blocking")
-                .expect("dummy child start token")
-        };
-        tokio::spawn(wait_for_process_exit(
-            pid,
-            Duration::from_millis(20),
-            move |p| {
-                let platform = Arc::clone(&platform);
-                let expected = initial_token.clone();
-                async move {
-                    tokio::task::spawn_blocking(move || {
-                        platform.process_start_token(p).as_deref() == Some(expected.as_str())
-                    })
-                    .await
-                    .unwrap_or(false)
-                }
-            },
-        ))
-    };
-    #[cfg(not(windows))]
-    let waiter = {
-        let initial_identity =
-            tokio::task::spawn_blocking(move || crate::process::snapshot_watched_process(pid))
-                .await
-                .expect("spawn_blocking")
-                .expect("dummy child identity");
-        tokio::spawn(wait_for_process_exit(
-            pid,
-            Duration::from_millis(20),
-            move |_| {
-                let expected = initial_identity.clone();
-                async move {
-                    tokio::task::spawn_blocking(move || {
-                        crate::process::is_watched_process_alive(&expected)
-                    })
-                    .await
-                    .unwrap_or(false)
-                }
-            },
-        ))
-    };
+    let waiter = tokio::spawn(wait_for_watched_exit(pid));
 
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert!(
@@ -528,7 +481,8 @@ async fn wait_for_process_exit_returns_once_a_real_child_exits() {
     tokio::time::timeout(Duration::from_secs(10), waiter)
         .await
         .expect("waiter returns after the child exits")
-        .expect("waiter task");
+        .expect("waiter task")
+        .expect("wait for dummy process");
     assert!(started.elapsed() < Duration::from_secs(10));
 }
 

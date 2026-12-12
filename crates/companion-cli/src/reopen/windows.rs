@@ -1,9 +1,12 @@
 //! Windows OS boundary for "Reopen with Companion" (PowerShell CIM queries + WMI process create).
 
 use std::ffi::OsStr;
+use std::io;
 use std::os::windows::process::CommandExt;
 use std::path::Path;
 use std::process::{Command, Stdio};
+
+use winsafe::{HPROCESS, co};
 
 use super::{AntigravityMain, ProcessRow, ReopenPlatform, SpawnedHelper, find_antigravity_main_in};
 use crate::process::CREATE_NO_WINDOW;
@@ -24,6 +27,23 @@ $p = Get-CimInstance Win32_Process -Filter ('ProcessId = ' + [uint32]$r.ProcessI
 if ($null -eq $p -or $null -eq $p.CreationDate) { [pscustomobject]@{ pid = [uint32]$r.ProcessId; start_token = $null } | ConvertTo-Json -Compress } else { [pscustomobject]@{ pid = [uint32]$r.ProcessId; start_token = [string]$p.CreationDate.ToFileTimeUtc() } | ConvertTo-Json -Compress }"#;
 
 const PROCESS_TABLE_SCRIPT: &str = "$ErrorActionPreference = 'Stop'; Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId,Name,ExecutablePath,CommandLine | ConvertTo-Json -Compress";
+
+/// A non-inheritable synchronization handle stays bound to this process even if its PID is reused.
+pub(super) fn wait_for_exit(pid: u32) -> io::Result<()> {
+    let process = match HPROCESS::OpenProcess(co::PROCESS::SYNCHRONIZE, false, pid) {
+        Ok(process) => process,
+        Err(co::ERROR::INVALID_PARAMETER) => return Ok(()), // Already exited before attachment.
+        Err(err) => return Err(io::Error::other(err)),
+    };
+    tracing::debug!(pid, "attached to watched process");
+    match process
+        .WaitForSingleObject(None)
+        .map_err(io::Error::other)?
+    {
+        co::WAIT::OBJECT_0 => Ok(()),
+        _ => Err(io::Error::other("unexpected process wait result")),
+    }
+}
 
 pub(super) struct WindowsReopenPlatform;
 
