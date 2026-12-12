@@ -30,6 +30,7 @@ import {
   getModelContextWindow,
   getModelListPrice,
   isBuiltinProvider,
+  resetLiveOpenCodeGoModelPrices,
   sessionModelKey,
   setLiveOpenCodeGoModelPrices,
   setLiveOpenRouterModelPrices,
@@ -39,6 +40,7 @@ import {
   DEFAULT_MODEL_PRESETS,
   parseSettingsSnapshot,
   parseUsageSummary,
+  type OpenRouterModelInfo,
   type UsageSummary,
 } from "../src/types.ts";
 
@@ -1140,7 +1142,7 @@ describe("dom.ts pure formatters", () => {
     assert.equal(staticOpus.outputPerM, 20.0);
 
     const revBefore = getLiveOpenRouterPriceRevision();
-    const sampleLiveModels = [
+    const sampleLiveModels: OpenRouterModelInfo[] = [
       {
         id: "anthropic/claude-opus-5.5",
         name: "Claude Opus 5.5",
@@ -1313,20 +1315,24 @@ describe("OpenCode Go usage labels", () => {
       outputPerM: 0.6,
       contextWindow: 1_000_000,
     });
-    setLiveOpenCodeGoModelPrices([
-      {
-        id: "future-ocgo-model",
-        context_window: 512_000,
-        input_per_m: 1.25,
-        cached_per_m: 0.125,
-        output_per_m: 5.0,
-      },
-    ]);
-    assert.deepEqual(getModelListPrice("ocgo-future-ocgo-model"), {
-      inputPerM: 1.25,
-      cachedPerM: 0.125,
-      outputPerM: 5.0,
-      contextWindow: 512_000,
-    });
+    try {
+      setLiveOpenCodeGoModelPrices([
+        {
+          id: "future-ocgo-model",
+          context_window: 512_000,
+          input_per_m: 1.25,
+          cached_per_m: 0.125,
+          output_per_m: 5.0,
+        },
+      ]);
+      assert.deepEqual(getModelListPrice("ocgo-future-ocgo-model"), {
+        inputPerM: 1.25,
+        cachedPerM: 0.125,
+        outputPerM: 5.0,
+        contextWindow: 512_000,
+      });
+    } finally {
+      resetLiveOpenCodeGoModelPrices();
+    }
   });
 });

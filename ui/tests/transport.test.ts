@@ -166,6 +166,7 @@ describe("sidecar transport helpers", () => {
         })) as typeof fetch;
       const r401 = await callSidecarApi(ctx, "get_settings", {}, pass);
       assert.equal(r401.ok, false);
+      if (r401.ok) assert.fail("expected 401 outcome to be error");
       assert.equal(r401.status, 401);
       assert.equal(r401.networkError, undefined);
       assert.equal(r401.error, "unauthorized");
@@ -174,6 +175,7 @@ describe("sidecar transport helpers", () => {
         new Response("bad gateway", { status: 503 })) as typeof fetch;
       const r503 = await callSidecarApi(ctx, "get_settings", {}, pass);
       assert.equal(r503.ok, false);
+      if (r503.ok) assert.fail("expected 503 outcome to be error");
       assert.equal(r503.status, 503);
       assert.match(r503.error, /503/);
 
@@ -182,6 +184,7 @@ describe("sidecar transport helpers", () => {
       }) as typeof fetch;
       const rNet = await callSidecarApi(ctx, "get_settings", {}, pass);
       assert.equal(rNet.ok, false);
+      if (rNet.ok) assert.fail("expected network outcome to be error");
       assert.equal(rNet.status, undefined);
       assert.equal(rNet.networkError, true);
       assert.match(rNet.error, /Failed to fetch/);

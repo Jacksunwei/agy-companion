@@ -7208,8 +7208,12 @@ describe("Monitor conversation totals come from the usage log", () => {
     };
     try {
       resetMonitorTotalsGuard();
-      render(snapFor(500).snapshot);
-      const dropped = render(snapFor(400).snapshot);
+      const snap500 = snapFor(500).snapshot;
+      const snap400 = snapFor(400).snapshot;
+      assert.ok(snap500);
+      assert.ok(snap400);
+      render(snap500);
+      const dropped = render(snap400);
       // Every row is pure sub-agent spend, so the main scope has no tokens to percentage.
       assert.equal(dropped.querySelectorAll(".tile")[0].querySelector(".tile-v")?.textContent, "\u2014");
       assert.equal(dropped.querySelector(".cost-foot")?.getAttribute("data-decreasing"), "true");

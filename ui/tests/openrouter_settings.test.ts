@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
-import { registerHooks } from "node:module";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { mountApp } from "../src/app.ts";
 import { destroyQuotaPopover } from "../src/codex_limits.ts";
 import { createTooltipController } from "../src/dom.ts";
 import { computeMonitorSignature } from "../src/monitor.ts";
@@ -926,61 +926,52 @@ describe("createOpenRouterSettingsCard ZDR switch, non-destructive warnings & Op
       throw new Error(`unexpected call ${path}`);
     });
 
-    const mainUrl = new URL("../src/main.ts", import.meta.url);
-    mainUrl.searchParams.set("case", "openrouter-key-replace-clears-stale-limits");
-    const hooks = registerHooks({
-      resolve(specifier, context, nextResolve) {
-        if (context.parentURL === mainUrl.href && specifier === "./style.css") {
-          return { url: "data:text/javascript,", shortCircuit: true };
-        }
-        return nextResolve(specifier, context);
-      },
-    });
+    const mounted = mountApp();
+    assert.ok(mounted);
     try {
-      await import(mainUrl.href);
+      await setImmediate();
+      await setImmediate();
+
+      appRoot.querySelector("#tab-settings")!.click();
+      const card = appRoot.querySelector('[data-provider="openrouter"]')!;
+      const limits = card.querySelector("section[aria-labelledby=openrouter-limits-title]")!;
+
+      // Key A tiles are visible initially
+      assert.equal(limits.hidden, false);
+      assert.equal(limits.querySelectorAll(".codex-limit").length, 3);
+      assert.ok(limits.textContent.includes("$35.00"));
+
+      // Replace Key A with Key B whose /api/v1/key fails with key_status: null + last_error
+      const replaceBtn = card
+        .querySelectorAll("button")
+        .find((node) => node.textContent === "Replace")!;
+      replaceBtn.click();
+
+      const keyInp = card.querySelector("#openrouter-api-key")!;
+      keyInp.value = "sk-or-v1-replacement-key-b";
+      keyInp.dispatchEvent(new FakeEvent("input", { bubbles: true }));
+
+      const saveBtn = card
+        .querySelectorAll("button")
+        .find((node) => node.textContent === "Save")!;
+      saveBtn.click();
+      await setImmediate();
+      await setImmediate();
+
+      assert.equal(keyCalls >= 2, true);
+      assert.equal(
+        limits.querySelectorAll(".codex-limit").length,
+        0,
+        "Key A spend/limit tiles must be cleared when replacing with Key B",
+      );
+      assert.equal(limits.textContent.includes("$35.00"), false);
+      assert.equal(
+        limits.querySelector(".codex-limit-note")?.textContent,
+        "OpenRouter rejected key (HTTP 401)",
+      );
     } finally {
-      hooks.deregister();
+      mounted.destroy();
     }
-    await setImmediate();
-    await setImmediate();
-
-    appRoot.querySelector("#tab-settings")!.click();
-    const card = appRoot.querySelector('[data-provider="openrouter"]')!;
-    const limits = card.querySelector("section[aria-labelledby=openrouter-limits-title]")!;
-
-    // Key A tiles are visible initially
-    assert.equal(limits.hidden, false);
-    assert.equal(limits.querySelectorAll(".codex-limit").length, 3);
-    assert.ok(limits.textContent.includes("$35.00"));
-
-    // Replace Key A with Key B whose /api/v1/key fails with key_status: null + last_error
-    const replaceBtn = card
-      .querySelectorAll("button")
-      .find((node) => node.textContent === "Replace")!;
-    replaceBtn.click();
-
-    const keyInp = card.querySelector("#openrouter-api-key")!;
-    keyInp.value = "sk-or-v1-replacement-key-b";
-    keyInp.dispatchEvent(new FakeEvent("input", { bubbles: true }));
-
-    const saveBtn = card
-      .querySelectorAll("button")
-      .find((node) => node.textContent === "Save")!;
-    saveBtn.click();
-    await setImmediate();
-    await setImmediate();
-
-    assert.equal(keyCalls >= 2, true);
-    assert.equal(
-      limits.querySelectorAll(".codex-limit").length,
-      0,
-      "Key A spend/limit tiles must be cleared when replacing with Key B",
-    );
-    assert.equal(limits.textContent.includes("$35.00"), false);
-    assert.equal(
-      limits.querySelector(".codex-limit-note")?.textContent,
-      "OpenRouter rejected key (HTTP 401)",
-    );
   });
 
   it("invalidates Monitor and Usage signatures when live OpenRouter prices update", () => {

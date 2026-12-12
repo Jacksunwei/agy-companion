@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { registerHooks } from "node:module";
 import { test, type TestContext } from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { mountApp } from "../src/app.ts";
 import { FakeEvent, installFakeDom } from "./fake_dom.ts";
 
 const base = JSON.parse(readFileSync(new URL("./fixtures/settings_snapshot_active.json", import.meta.url), "utf8"));
@@ -25,7 +25,11 @@ function snapshot(signedIn: boolean, usedPercent = 26): Response {
 
 async function mountCodexPanel(t: TestContext, respond: (path: string) => Response | Promise<Response>) {
   const env = installFakeDom();
-  t.after(env.teardown);
+  let mounted: ReturnType<typeof mountApp> = null;
+  t.after(() => {
+    mounted?.destroy();
+    env.teardown();
+  });
   const hostEvents = env.document.createElement("div");
   Object.assign(env.window, {
     location: new URL("https://example.test/?token=fake-sidecar-token"),
@@ -39,22 +43,8 @@ async function mountCodexPanel(t: TestContext, respond: (path: string) => Respon
     return respond(path);
   });
 
-  // The production entry point mounts a fresh panel; Node does not render its stylesheet.
-  const mainUrl = new URL("../src/main.ts", import.meta.url);
-  mainUrl.searchParams.set("case", t.name);
-  const hooks = registerHooks({
-    resolve(specifier, context, nextResolve) {
-      if (context.parentURL === mainUrl.href && specifier === "./style.css") {
-        return { url: "data:text/javascript,", shortCircuit: true };
-      }
-      return nextResolve(specifier, context);
-    },
-  });
-  try {
-    await import(mainUrl.href);
-  } finally {
-    hooks.deregister();
-  }
+  mounted = mountApp();
+  assert.ok(mounted);
   await setImmediate();
   root.querySelector("#tab-settings")!.click();
   const card = root.querySelector('[data-provider="codex"]')!;
