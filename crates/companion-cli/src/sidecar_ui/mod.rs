@@ -871,13 +871,14 @@ async fn save_opencode_go_handler(
                 && effective_ls_refresh_platform(&state, HostPlatform::current())
                     == HostPlatform::Macos
                 && state.ls_collector.is_some()
-                && let Ok(snapshot) = state.ui.get_settings_snapshot(None).await
             {
+                let (platform, proxy_reachable, hybrid_active) =
+                    state.ui.ls_refresh_readiness().await;
                 payload.ls_catalog_refreshed = force_refresh_ls_catalog_if_ready(
                     &state,
-                    snapshot.platform,
-                    snapshot.proxy.reachable,
-                    snapshot.launcher_integration.hybrid_active,
+                    platform,
+                    proxy_reachable,
+                    hybrid_active,
                 )
                 .await;
             }

@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { FakeEvent, installFakeDom, type FakeNode } from "./fake_dom.ts";
@@ -48,6 +49,32 @@ test("parsers accept backend payloads and reject malformed ones", () => {
   });
   assert.ok(nonFinite);
   assert.deepEqual(nonFinite.usage, { rolling: null, weekly: null, monthly: null });
+
+  const statusFixture = JSON.parse(
+    fs.readFileSync(new URL("./fixtures/opencode_go_status.json", import.meta.url), "utf8"),
+  ) as unknown;
+  const parsedFixtureStatus = parseOpenCodeGoStatus(statusFixture);
+  assert.ok(parsedFixtureStatus !== null);
+  assert.equal(parsedFixtureStatus.api_key_configured, true);
+  assert.equal(parsedFixtureStatus.api_key_hint, "sk-o...1234");
+  assert.deepEqual(parsedFixtureStatus.enabled_models, ["glm-5.4", "kimi-k3.1-pro"]);
+  assert.equal(parsedFixtureStatus.supported_models.length, 2);
+  assert.equal(parsedFixtureStatus.supported_models[0].supports_vision, true);
+  assert.equal(parsedFixtureStatus.supported_models[0].thinking, true);
+
+  const testFixture = JSON.parse(
+    fs.readFileSync(new URL("./fixtures/opencode_go_test.json", import.meta.url), "utf8"),
+  ) as unknown;
+  const parsedFixtureTest = parseOpenCodeGoTestPayload(testFixture);
+  assert.ok(parsedFixtureTest !== null);
+  assert.equal(parsedFixtureTest.ok, true);
+  assert.equal(parsedFixtureTest.usage?.rolling?.percent, 25);
+  assert.equal(parsedFixtureTest.usage?.weekly?.percent, 48);
+  assert.equal(parsedFixtureTest.usage?.monthly?.percent, 100);
+  assert.equal(
+    formatUsageLine(parsedFixtureTest.usage),
+    "Used: 5h 25% · Week 48% · Month 100% (limit reached)",
+  );
 });
 
 test("card saves key, tests usage, toggles models and clears key", async (t) => {

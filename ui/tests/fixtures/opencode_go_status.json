@@ -1,0 +1,29 @@
+{
+  "api_key_configured": true,
+  "api_key_hint": "sk-o...1234",
+  "enabled_models": [
+    "glm-5.4",
+    "kimi-k3.1-pro"
+  ],
+  "supported_models": [
+    {
+      "id": "glm-5.4",
+      "display_name": "GLM-5.4",
+      "publisher": "Z.ai",
+      "description": "High-capability multimodal coding model.",
+      "supports_vision": true,
+      "thinking": true,
+      "context_window": 1048576,
+      "input_per_m": 1.0,
+      "cached_per_m": 0.2,
+      "output_per_m": 5.0
+    },
+    {
+      "id": "kimi-k3.1-pro",
+      "display_name": "Kimi K3.1 Pro",
+      "publisher": "Moonshot AI",
+      "training": true,
+      "context_window": 262144
+    }
+  ]
+}

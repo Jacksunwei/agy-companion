@@ -1579,4 +1579,44 @@ describe("tool envelope helpers, normalizeHostPlatform & validateApiKey", () => 
     assert.deepEqual(parsedConfigured?.openrouter_key_status, keySnap);
     assert.equal(parsedConfigured?.config.providers.openrouter.zdr_only, true);
   });
+
+  it("parses session_usage.json, reopen_with_companion.json, openrouter_models_zdr_outage.json, and openrouter_key_error.json", () => {
+    const active = loadFixture("settings_snapshot_active.json") as Record<string, unknown>;
+    const sessionRaw = loadFixture("session_usage.json");
+    const withSession = parseSettingsSnapshot({ ...active, session_usage: sessionRaw });
+    assert.ok(withSession !== null);
+    assert.ok(withSession.session_usage != null);
+    assert.equal(withSession.session_usage.scope?.conversation_id, "conv-session-usage-001");
+    assert.equal(withSession.session_usage.scope?.conversation_count, 3);
+    assert.equal(withSession.session_usage.totals.requests, 4);
+    assert.equal(withSession.session_usage.totals.input, 12_000);
+    assert.equal(withSession.session_usage.totals.cached, 6_000);
+    assert.equal(withSession.session_usage.totals.output, 2_400);
+    assert.equal(withSession.session_usage.by_model.length, 2);
+    assert.equal(withSession.session_usage.by_model[0].subagent?.requests, 1);
+    assert.equal(withSession.session_usage.generated_at_utc, "2026-05-15T12:00:00Z");
+
+    const reopenRaw = loadFixture("reopen_with_companion.json");
+    const reopenParsed = parseSettingsSnapshot(reopenRaw);
+    assert.ok(reopenParsed !== null);
+    assert.equal(reopenParsed.platform, "windows");
+    assert.equal(reopenParsed.reopen_pending, true);
+    assert.equal(reopenParsed.launcher_integration?.hybrid_active, false);
+
+    const outageRaw = loadFixture("openrouter_models_zdr_outage.json");
+    const outageParsed = parseGetOpenRouterModelsResult(outageRaw);
+    assert.ok(outageParsed !== null);
+    assert.equal(outageParsed.zdr_fetched, false);
+    assert.equal(outageParsed.zdr_error, "OpenRouter ZDR endpoints request failed: HTTP 503");
+    assert.equal(outageParsed.models.length, 2);
+    assert.deepEqual(outageParsed.curated_models, DEFAULT_OPENROUTER_MODEL_PRESETS);
+
+    const keyErrRaw = loadFixture("openrouter_key_error.json");
+    const keyErrParsed = parseGetOpenRouterKeyResult(keyErrRaw);
+    assert.ok(keyErrParsed !== null);
+    assert.equal(keyErrParsed.configured, true);
+    assert.equal(keyErrParsed.stale, true);
+    assert.equal(keyErrParsed.key_status?.label, "dev-coding-key");
+    assert.equal(keyErrParsed.last_error, "OpenRouter key poll rate-limited (HTTP 429)");
+  });
 });

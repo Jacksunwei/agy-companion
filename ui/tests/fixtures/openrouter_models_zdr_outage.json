@@ -1,0 +1,87 @@
+{
+  "models": [
+    {
+      "id": "anthropic/claude-opus-5.5",
+      "name": "Anthropic: Claude Opus 5.5",
+      "context_length": 1000000,
+      "max_output_tokens": 128000,
+      "pricing": {
+        "prompt": 0.000005,
+        "completion": 0.000025,
+        "input_cache_read": 0.0000005
+      },
+      "supports_reasoning": true,
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_structured_outputs": true,
+      "coding_ready": true,
+      "zdr_supported": false,
+      "zdr_strict": false
+    },
+    {
+      "id": "z-ai/glm-5.4",
+      "name": "Z.ai: GLM-5.4",
+      "context_length": 1048576,
+      "max_output_tokens": 65536,
+      "pricing": {
+        "prompt": 0.000001,
+        "completion": 0.000005
+      },
+      "supports_reasoning": true,
+      "supports_vision": true,
+      "supports_tools": true,
+      "supports_structured_outputs": true,
+      "coding_ready": true,
+      "zdr_supported": false,
+      "zdr_strict": false
+    }
+  ],
+  "total_count": 2,
+  "coding_ready_count": 2,
+  "zdr_fetched": false,
+  "zdr_error": "OpenRouter ZDR endpoints request failed: HTTP 503",
+  "cached": false,
+  "fetched_at_ms": 1747300000000,
+  "curated_models": [
+    {
+      "id": "anthropic/claude-opus-5.5",
+      "display_name": "Claude Opus 5.5 (OpenRouter)",
+      "short_label": "Claude Opus 5.5"
+    },
+    {
+      "id": "anthropic/claude-sonnet-5.5",
+      "display_name": "Claude Sonnet 5.5 (OpenRouter)",
+      "short_label": "Claude Sonnet 5.5"
+    },
+    {
+      "id": "openai/gpt-6.3-astra",
+      "display_name": "GPT-6.3 Astra (OpenRouter)",
+      "short_label": "GPT-6.3 Astra"
+    },
+    {
+      "id": "google/gemini-4-neon",
+      "display_name": "Gemini 4 Neon (OpenRouter)",
+      "short_label": "Gemini 4 Neon"
+    },
+    {
+      "id": "moonshotai/kimi-k3.1-pro",
+      "display_name": "Kimi K3.1 Pro (OpenRouter)",
+      "short_label": "Kimi K3.1 Pro"
+    },
+    {
+      "id": "deepseek/deepseek-v4.1-flash",
+      "display_name": "DeepSeek V4.1 Flash (OpenRouter)",
+      "short_label": "DeepSeek V4.1 Flash"
+    },
+    {
+      "id": "z-ai/glm-5.4",
+      "display_name": "GLM-5.4 (OpenRouter)",
+      "short_label": "GLM-5.4"
+    },
+    {
+      "id": "qwen/qwen4-max",
+      "display_name": "Qwen4 Max (OpenRouter)",
+      "short_label": "Qwen4 Max"
+    }
+  ]
+}

@@ -1,0 +1,26 @@
+{
+  "configured": true,
+  "key_status": {
+    "label": "dev-coding-key",
+    "limit_usd": 50.0,
+    "limit_remaining_usd": 31.4,
+    "limit_reset": "monthly",
+    "include_byok_in_limit": false,
+    "usage_usd": 18.6,
+    "usage_daily_usd": 1.42,
+    "usage_weekly_usd": 6.1,
+    "usage_monthly_usd": 18.6,
+    "byok_usage_usd": 0.85,
+    "byok_usage_daily_usd": 0.2,
+    "byok_usage_weekly_usd": 0.5,
+    "byok_usage_monthly_usd": 0.85,
+    "is_free_tier": false,
+    "rate_limit_requests": 200,
+    "rate_limit_interval": "10s",
+    "free_model_daily_requests": 1000,
+    "fetched_at_ms": 1747300000000,
+    "next_allowed_poll_at_ms": 1747300060000
+  },
+  "stale": true,
+  "last_error": "OpenRouter key poll rate-limited (HTTP 429)"
+}
