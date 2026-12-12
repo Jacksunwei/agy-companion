@@ -3840,11 +3840,12 @@ fn model_icon_families_enforce_svg_allowlist_encoding_caps_and_wcag_contrast() {
         (ModelIconFamily::Nvidia, ("#5A9312", "#74B71B")),
         (ModelIconFamily::Ollama, ("#18181B", "#F4F4F5")),
         (ModelIconFamily::OpenRouter, ("#18181B", "#F4F4F5")),
+        (ModelIconFamily::OpenCode, ("#18181B", "#F4F4F5")),
     ]);
 
-    assert_eq!(ModelIconFamily::ALL.len(), 16);
+    assert_eq!(ModelIconFamily::ALL.len(), 17);
     let unique_families: HashSet<ModelIconFamily> = ModelIconFamily::ALL.into_iter().collect();
-    assert_eq!(unique_families.len(), 16);
+    assert_eq!(unique_families.len(), 17);
 
     for family in ModelIconFamily::ALL {
         assert_eq!(
@@ -5556,8 +5557,128 @@ fn opencode_go_supports_thinking_and_thought_circulation_reflect_catalog() {
     assert_eq!(explicit_entry["maxOutputTokens"], 131_072);
     assert_eq!(explicit_entry["supportsImages"], true);
 
-    // Unknown model: supportsThinking = false, supportsThoughtCirculation omitted.
+    // Unknown model: supportsThinking = false, supportsThoughtCirculation omitted, OpenCode fallback icon.
     let unknown = &models["companion/ocgo-unknown-model"];
     assert_eq!(unknown["supportsThinking"], false);
     assert!(unknown.get("supportsThoughtCirculation").is_none());
+    assert_eq!(
+        mimo["iconDetails"],
+        super::icons::model_icon_details_json(super::icons::ModelIconFamily::Xiaomi)
+    );
+    assert_eq!(
+        grok_high["iconDetails"],
+        super::icons::model_icon_details_json(super::icons::ModelIconFamily::OpenCode)
+    );
+    assert_eq!(
+        unknown["iconDetails"],
+        super::icons::model_icon_details_json(super::icons::ModelIconFamily::OpenCode)
+    );
+    assert_ne!(
+        unknown["iconDetails"],
+        super::icons::model_icon_details_json(super::icons::ModelIconFamily::Ollama)
+    );
+}
+
+#[test]
+fn opencode_go_icon_family_maps_all_curated_live_and_fallback_slugs_deterministically() {
+    use super::icons::{ModelIconFamily, model_icon_details_json, opencode_go_icon_family};
+
+    let curated_expected = [
+        ("glm-5.4", ModelIconFamily::Zai),
+        ("kimi-k3.1-pro", ModelIconFamily::Kimi),
+        ("deepseek-v4-pro", ModelIconFamily::DeepSeek),
+        ("minimax-m4", ModelIconFamily::MiniMax),
+        ("deepseek-v4.1-flash", ModelIconFamily::DeepSeek),
+        ("kimi-k3", ModelIconFamily::Kimi),
+        ("glm-5.3", ModelIconFamily::Zai),
+        ("glm-5.3-flash", ModelIconFamily::Zai),
+        ("minimax-m3.1-flash", ModelIconFamily::MiniMax),
+        ("mimo-v2.6-pro", ModelIconFamily::Xiaomi),
+        ("mimo-v2.6-flash", ModelIconFamily::Xiaomi),
+        ("hy4", ModelIconFamily::Hunyuan),
+        ("hy4-flash", ModelIconFamily::Hunyuan),
+        ("longcat-2.5", ModelIconFamily::OpenCode),
+        ("step-5", ModelIconFamily::OpenCode),
+        ("beam-contributor", ModelIconFamily::OpenCode),
+        ("grok-4.7", ModelIconFamily::OpenCode),
+        ("gpt-6-luna", ModelIconFamily::OpenAi),
+        ("gpt-5.6-luna", ModelIconFamily::OpenAi),
+        ("subq-savant-1.4-free", ModelIconFamily::OpenCode),
+        ("iceman-contributor-free", ModelIconFamily::OpenCode),
+    ];
+    assert_eq!(
+        curated_expected.len(),
+        companion_core::CURATED_OPENCODE_GO_MODELS.len()
+    );
+    for (curated, &(expected_id, expected_family)) in companion_core::CURATED_OPENCODE_GO_MODELS
+        .iter()
+        .zip(curated_expected.iter())
+    {
+        assert_eq!(curated.id, expected_id);
+        let actual = opencode_go_icon_family(curated.id);
+        assert_ne!(
+            actual,
+            ModelIconFamily::Ollama,
+            "OpenCode Go model {} must never fall back to Ollama icon",
+            curated.id
+        );
+        assert_eq!(
+            actual, expected_family,
+            "curated OpenCode Go model {} mapped to wrong icon family",
+            curated.id
+        );
+    }
+
+    let dynamic_and_prefixed = [
+        ("muse-ember-1.1-free", ModelIconFamily::Meta),
+        ("muse-spark-1.3-contributor", ModelIconFamily::Meta),
+        ("muse-wonder-1", ModelIconFamily::Meta),
+        ("llama-4-maverick", ModelIconFamily::Meta),
+        ("companion/ocgo-gpt-6-luna", ModelIconFamily::OpenAi),
+        ("  COMPANION/MODELS/OCGO-o3-mini  ", ModelIconFamily::OpenAi),
+        ("o4-mini", ModelIconFamily::OpenAi),
+        ("codex-mini", ModelIconFamily::OpenAi),
+        ("claude-sonnet-5.5", ModelIconFamily::Claude),
+        ("gemini-4-neon", ModelIconFamily::Gemini),
+        ("gemma4", ModelIconFamily::Gemma),
+        ("mistral-large-4", ModelIconFamily::Mistral),
+        ("qwen4-max", ModelIconFamily::Qwen),
+        ("nemotron-ultra", ModelIconFamily::Nvidia),
+        ("unknown-future-model", ModelIconFamily::OpenCode),
+        // Boundary guards: unrelated prefixes fall back to OpenCode (not Ollama or wrong vendor).
+        ("museum-1", ModelIconFamily::OpenCode),
+        ("gptx", ModelIconFamily::OpenCode),
+        ("o3x", ModelIconFamily::OpenCode),
+        ("claudette", ModelIconFamily::OpenCode),
+    ];
+    for (input, expected) in dynamic_and_prefixed {
+        assert_eq!(
+            opencode_go_icon_family(input),
+            expected,
+            "unexpected OpenCode Go icon family for {input:?}"
+        );
+    }
+
+    // End-to-end catalog merge: live Muse Ember gets Meta, GPT-6 Luna gets OpenAI, Iceman gets OpenCode.
+    let merged = merge_opencode_go_only(
+        &json!({ "models": {} }),
+        &[
+            "ocgo-muse-ember-1.1-free",
+            "ocgo-gpt-6-luna",
+            "ocgo-iceman-contributor-free",
+        ],
+    );
+    let models = merged["models"].as_object().unwrap();
+    assert_eq!(
+        models["companion/ocgo-muse-ember-1.1-free"]["iconDetails"],
+        model_icon_details_json(ModelIconFamily::Meta)
+    );
+    assert_eq!(
+        models["companion/ocgo-gpt-6-luna-high"]["iconDetails"],
+        model_icon_details_json(ModelIconFamily::OpenAi)
+    );
+    assert_eq!(
+        models["companion/ocgo-iceman-contributor-free"]["iconDetails"],
+        model_icon_details_json(ModelIconFamily::OpenCode)
+    );
 }

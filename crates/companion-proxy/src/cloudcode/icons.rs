@@ -1,8 +1,8 @@
 // Inline model-family SVG icons encoded as self-contained `data:image/svg+xml;utf8,...` URIs.
 // Vector paths originate from `@lobehub/icons-static-svg` (MIT: Gemini, OpenAI, DeepSeek, Gemma,
-// Z.ai, Hunyuan, Kimi, MiniMax, Mistral, Meta, Qwen, Nvidia, Ollama, Claude, OpenRouter) and
-// Simple Icons (CC0-1.0: Xiaomi). Brand marks and names remain trademarks of their respective
-// owners.
+// Z.ai, Hunyuan, Kimi, MiniMax, Mistral, Meta, Qwen, Nvidia, Ollama, Claude, OpenRouter,
+// OpenCode) and Simple Icons (CC0-1.0: Xiaomi). Brand marks and names remain trademarks of their
+// respective owners.
 
 use std::sync::OnceLock;
 
@@ -36,10 +36,11 @@ pub(crate) enum ModelIconFamily {
     Ollama,
     Claude,
     OpenRouter,
+    OpenCode,
 }
 
 impl ModelIconFamily {
-    pub(crate) const ALL: [Self; 16] = [
+    pub(crate) const ALL: [Self; 17] = [
         Self::Gemini,
         Self::OpenAi,
         Self::DeepSeek,
@@ -56,6 +57,7 @@ impl ModelIconFamily {
         Self::Ollama,
         Self::Claude,
         Self::OpenRouter,
+        Self::OpenCode,
     ];
 
     const fn index(self) -> usize {
@@ -76,6 +78,7 @@ impl ModelIconFamily {
             Self::Ollama => 13,
             Self::Claude => 14,
             Self::OpenRouter => 15,
+            Self::OpenCode => 16,
         }
     }
 }
@@ -88,7 +91,8 @@ pub(crate) const fn dual_theme_inks(
         | ModelIconFamily::Zai
         | ModelIconFamily::Kimi
         | ModelIconFamily::Ollama
-        | ModelIconFamily::OpenRouter => Some(("#18181B", "#F4F4F5")),
+        | ModelIconFamily::OpenRouter
+        | ModelIconFamily::OpenCode => Some(("#18181B", "#F4F4F5")),
         ModelIconFamily::Gemma => Some(("#1D5BD6", "#5B9BFF")),
         ModelIconFamily::Xiaomi => Some(("#EA580C", "#FF6900")),
         ModelIconFamily::Qwen => Some(("#082DFF", "#7C78FF")),
@@ -152,6 +156,9 @@ const fn family_svg_template(family: ModelIconFamily) -> &'static str {
         }
         ModelIconFamily::OpenRouter => {
             "<svg fill='__INK__' height='24' viewBox='0 0 24 24' width='24' xmlns='http://www.w3.org/2000/svg'><path d='M16.8 2.5L23 6.1l-6.2 3.6V7.3h-2.1c-1.8 0-3.1.9-4.1 2.6l-.8 1.4c1 .4 1.9 1.1 2.5 2.1l.4.7c.7 1.2 1.6 1.8 2.8 1.8h1.3v-2.4l6.2 3.6-6.2 3.6v-2.4h-1.3c-2.2 0-3.8-1-5-3l-.7-1.2c-.8-1.3-1.7-1.9-3-1.9H1v-2.4h5.8c1.3 0 2.2-.6 3-1.9l.7-1.2c1.2-2 2.8-3 5-3h1.3V2.5z'/></svg>"
+        }
+        ModelIconFamily::OpenCode => {
+            "<svg fill-rule='evenodd' height='24' viewBox='0 0 24 24' width='24' xmlns='http://www.w3.org/2000/svg'><path d='M8 10h8v8H8z' fill='#71717A'/><path d='M16 6H8v12h8V6zm4 16H4V2h16v20z' fill='__INK__'/></svg>"
         }
     }
 }
@@ -311,7 +318,7 @@ pub(crate) fn ollama_icon_family(model_id: &str) -> ModelIconFamily {
         ModelIconFamily::MiniMax
     } else if is_family_slug(&base, "mistral") {
         ModelIconFamily::Mistral
-    } else if base.starts_with("muse-spark") || base.starts_with("llama") {
+    } else if is_family_slug(&base, "muse") || base.starts_with("llama") {
         ModelIconFamily::Meta
     } else if base.starts_with("qwen") {
         ModelIconFamily::Qwen
@@ -319,6 +326,66 @@ pub(crate) fn ollama_icon_family(model_id: &str) -> ModelIconFamily {
         ModelIconFamily::Nvidia
     } else {
         ModelIconFamily::Ollama
+    }
+}
+
+/// Maps an OpenCode Go upstream or picker model ID (stripping `companion/`, `models/`, and
+/// `ocgo-` prefixes) to its canonical [`ModelIconFamily`], falling back to
+/// [`ModelIconFamily::OpenCode`] for models without a dedicated vendor icon.
+pub(crate) fn opencode_go_icon_family(model_id: &str) -> ModelIconFamily {
+    let mut normalized = model_id.trim();
+    loop {
+        if let Some(rest) = strip_ascii_case_insensitive_prefix(normalized, "companion/") {
+            normalized = rest;
+        } else if let Some(rest) = strip_ascii_case_insensitive_prefix(normalized, "models/") {
+            normalized = rest;
+        } else if let Some(rest) = strip_ascii_case_insensitive_prefix(normalized, "ocgo-") {
+            normalized = rest;
+        } else {
+            break;
+        }
+    }
+    let base = normalized
+        .split(':')
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+
+    if is_family_slug(&base, "gpt")
+        || is_family_slug(&base, "o1")
+        || is_family_slug(&base, "o3")
+        || is_family_slug(&base, "o4")
+        || is_family_slug(&base, "codex")
+    {
+        ModelIconFamily::OpenAi
+    } else if is_family_slug(&base, "claude") {
+        ModelIconFamily::Claude
+    } else if is_family_slug(&base, "gemini") {
+        ModelIconFamily::Gemini
+    } else if is_family_slug(&base, "deepseek") {
+        ModelIconFamily::DeepSeek
+    } else if base.starts_with("gemma") {
+        ModelIconFamily::Gemma
+    } else if is_family_slug(&base, "glm") {
+        ModelIconFamily::Zai
+    } else if is_family_slug(&base, "hy4") || is_family_slug(&base, "hunyuan") {
+        ModelIconFamily::Hunyuan
+    } else if base.starts_with("kimi") {
+        ModelIconFamily::Kimi
+    } else if is_family_slug(&base, "mimo") {
+        ModelIconFamily::Xiaomi
+    } else if is_family_slug(&base, "minimax") {
+        ModelIconFamily::MiniMax
+    } else if is_family_slug(&base, "mistral") {
+        ModelIconFamily::Mistral
+    } else if is_family_slug(&base, "muse") || base.starts_with("llama") {
+        ModelIconFamily::Meta
+    } else if base.starts_with("qwen") {
+        ModelIconFamily::Qwen
+    } else if is_family_slug(&base, "nemotron") {
+        ModelIconFamily::Nvidia
+    } else {
+        ModelIconFamily::OpenCode
     }
 }
 
@@ -366,7 +433,7 @@ fn build_family_icon_details(family: ModelIconFamily) -> Value {
 
 /// Returns cached `{"uri": "..."}` or `{"uri": "...", "darkUri": "..."}` JSON `Value` for `family`.
 pub(crate) fn model_icon_details_json(family: ModelIconFamily) -> Value {
-    static ICON_CACHE: OnceLock<[Value; 16]> = OnceLock::new();
+    static ICON_CACHE: OnceLock<[Value; 17]> = OnceLock::new();
     let cache = ICON_CACHE.get_or_init(|| ModelIconFamily::ALL.map(build_family_icon_details));
     cache[family.index()].clone()
 }

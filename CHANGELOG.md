@@ -5,7 +5,7 @@ All notable changes to Antigravity Companion are documented in this file.
 ## [Unreleased]
 
 ### Fixed
-- **OpenCode Go reasoning preserved across tool turns** — Models that return reasoning details (such as `Iceman (Free)`) now keep that reasoning when tools are called repeatedly, tool requests are clamped to each model's supported modes on both Chat Completions and Responses APIs, reasoning models without an effort menu still show the **Thinking** badge, and the built-in fallback catalog is brought up to date (including `Grok 4.7`, `GPT-6 Luna`, and `GPT-5.6 Luna`).
+- **OpenCode Go reasoning preserved across tool turns & brand icons** — Models that return reasoning details (such as `Iceman (Free)`) now keep that reasoning when tools are called repeatedly, tool requests are clamped to each model's supported modes on both Chat Completions and Responses APIs, reasoning models without an effort menu still show the **Thinking** badge, the built-in fallback catalog is brought up to date (including `Grok 4.7`, `GPT-6 Luna`, and `GPT-5.6 Luna`), and OpenCode Go models now display their vendor icons (`OpenAI`, `Meta` for `Muse Ember`, etc.) or the **OpenCode** fallback icon instead of Ollama's llama icon.
 
 ## [0.4.2] - 2026-12-12
 

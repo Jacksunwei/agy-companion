@@ -12,7 +12,8 @@ use companion_core::{
 use serde_json::{Map, Value, json};
 
 use super::icons::{
-    ModelIconFamily, model_icon_details_json, ollama_icon_family, sanitize_upstream_icon_details,
+    ModelIconFamily, model_icon_details_json, ollama_icon_family, opencode_go_icon_family,
+    sanitize_upstream_icon_details,
 };
 use super::openrouter_meta::build_injected_openrouter_variant_details;
 use super::slots::{
@@ -429,7 +430,7 @@ fn build_injected_opencode_go_details(
     );
     details_map.insert(
         "iconDetails".to_string(),
-        model_icon_details_json(ollama_icon_family(upstream)),
+        model_icon_details_json(opencode_go_icon_family(base_upstream)),
     );
     details_map.insert("quotaInfo".to_string(), json!({ "remainingFraction": 1.0 }));
     apply_compaction_window_override(&mut details_map, None, compaction_window);
