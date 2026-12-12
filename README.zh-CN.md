@@ -44,24 +44,24 @@
       <td align="center" width="50%">
         <strong>模型选择器</strong><br />
         <sub>内置模型、AI Studio、Codex、Ollama 与 OpenRouter</sub><br /><br />
-        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/model-picker.png" width="360" alt="Antigravity 原生模型选择器，将内置 Gemini 和 Claude 模型与 AI Studio、OpenAI Codex、Ollama Cloud 模型并排展示" />
+        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/model-picker.png" width="293" alt="Antigravity 原生模型选择器，将内置 Gemini 和 Claude 模型与 AI Studio、OpenAI Codex、Ollama Cloud 模型并排展示" />
       </td>
       <td align="center" width="50%">
         <strong>设置（Settings）</strong><br />
         <sub>连接 ChatGPT、Ollama、OpenRouter、OpenCode Go 与 Gemini</sub><br /><br />
-        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/settings.png" width="408" alt="Settings 标签页 — 连接 ChatGPT、Ollama Cloud、OpenRouter 和 Gemini API，查看剩余额度与花费上限并勾选启用模型" />
+        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/settings.png" width="420" alt="Settings 标签页 — 连接 ChatGPT、Ollama Cloud、OpenRouter 和 Gemini API，查看剩余额度与花费上限并勾选启用模型" />
       </td>
     </tr>
     <tr valign="top">
       <td align="center" width="50%">
         <strong>监控（Monitor）</strong><br />
         <sub>实时上下文、缓存命中与费用</sub><br /><br />
-        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/monitor.png" width="408" alt="Monitor 标签页 — 实时上下文填充率、Prompt 缓存命中率、调用健康度与按模型统计" />
+        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/monitor.png" width="420" alt="Monitor 标签页 — 实时上下文填充率、Prompt 缓存命中率、调用健康度与按模型统计" />
       </td>
       <td align="center" width="50%">
         <strong>用量（Usage）</strong><br />
         <sub>多日开销与缓存节省统计</sub><br /><br />
-        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/usage.png" width="408" alt="Usage 标签页 — 7 天 Token 与费用图表，支持按模型和提供商拆分" />
+        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/usage.png" width="420" alt="Usage 标签页 — 7 天 Token 与费用图表，支持按模型和提供商拆分" />
       </td>
     </tr>
   </tbody>
