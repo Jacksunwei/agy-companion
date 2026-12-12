@@ -1,4 +1,8 @@
-import { buildQuotaRow, hideQuotaPopoverIfInside } from "./codex_limits.ts";
+import {
+  buildQuotaRow,
+  createDeferredQuotaRenderer,
+  localDayKey,
+} from "./codex_limits.ts";
 import { el } from "./dom.ts";
 import type { AntigravityQuotaWindow, AntigravitySubscription } from "./types.ts";
 
@@ -26,39 +30,61 @@ export function createAntigravityCard() {
   const body = el("div");
   root.append(hdr, body);
 
-  const update = (sub: AntigravitySubscription | null | undefined) => {
-    hideQuotaPopoverIfInside(body);
-    root.hidden = !sub;
-    body.replaceChildren();
-    if (!sub) return;
+  const renderer = createDeferredQuotaRenderer<{
+    sub: AntigravitySubscription;
+    now: Date;
+  }>({
+    root,
+    body,
+    onRender: ({ sub, now }) => {
+      const badge = formatAntigravityStatusBadge(sub);
+      statusText.textContent = badge;
+      statusTag.title = badge;
 
-    const badge = formatAntigravityStatusBadge(sub);
-    statusText.textContent = badge;
-    statusTag.title = badge;
-
-    const now = new Date(Date.now());
-    for (const group of sub.groups) {
-      const section = el("section", "divider");
-      section.append(el("h4", "sec-t", group.display_name));
-      const grid = el("div", "quota-grid");
-      const weeklyExhausted = group.buckets.some(
-        (b) => b.window === "weekly" && b.remaining_fraction <= 0,
-      );
-      for (const bucket of group.buckets) {
-        const label = WINDOW_LABELS[bucket.window];
-        const cappedByWeekly = bucket.window === "5h" && weeklyExhausted;
-        grid.append(buildQuotaRow({
-          label,
-          ariaLabel: `${group.display_name} ${label} remaining`,
-          remainingPercent: cappedByWeekly ? 0 : bucket.remaining_fraction * 100,
-          resetsAtMs: bucket.resets_at_ms,
-          disabled: cappedByWeekly ? bucket.disabled || bucket.remaining_fraction > 0 : bucket.disabled,
-        }, now));
+      for (const group of sub.groups) {
+        const section = el("section", "divider");
+        section.append(el("h4", "sec-t", group.display_name));
+        const grid = el("div", "quota-grid");
+        const weeklyExhausted = group.buckets.some(
+          (b) => b.window === "weekly" && b.remaining_fraction <= 0,
+        );
+        for (const bucket of group.buckets) {
+          const label = WINDOW_LABELS[bucket.window];
+          const cappedByWeekly = bucket.window === "5h" && weeklyExhausted;
+          grid.append(
+            buildQuotaRow(
+              {
+                label,
+                ariaLabel: `${group.display_name} ${label} remaining`,
+                remainingPercent: cappedByWeekly ? 0 : bucket.remaining_fraction * 100,
+                resetsAtMs: bucket.resets_at_ms,
+                disabled: cappedByWeekly
+                  ? bucket.disabled || bucket.remaining_fraction > 0
+                  : bucket.disabled,
+              },
+              now,
+            ),
+          );
+        }
+        section.append(grid);
+        body.append(section);
       }
-      section.append(grid);
-      body.append(section);
+    },
+  });
+
+  const update = (sub: AntigravitySubscription | null | undefined) => {
+    if (!sub) {
+      renderer.update(false, "hidden", undefined as never);
+      return;
     }
+    const nowMs = Date.now();
+    const now = new Date(nowMs);
+    const resetFlags = sub.groups.map((g) =>
+      g.buckets.map((b) => b.resets_at_ms !== null && b.resets_at_ms <= nowMs),
+    );
+    const sig = JSON.stringify([true, sub, resetFlags, localDayKey(now)]);
+    renderer.update(true, sig, { sub, now });
   };
 
-  return { root, update };
+  return { root, update, destroy: renderer.destroy };
 }

@@ -739,3 +739,109 @@ test("destroy() while save or runTest is pending suppresses onBusyChange(false) 
     assert.equal(root.querySelector(".sec-count")!.textContent, countBeforeDestroy);
   }
 });
+
+test("quota tiles preserve #quota-popover and focused tile across identical polls and defer changed updates until hide/blur", async (t) => {
+  let nowMs = Date.UTC(2026, 4, 15, 12, 0, 0);
+  t.mock.method(Date, "now", () => nowMs);
+  const env = installFakeDom();
+  const tooltip = createTooltipController(env.document.body as unknown as HTMLElement);
+  let card: ReturnType<typeof createOpenCodeGoCard> | null = null;
+  t.after(() => {
+    card?.destroy();
+    tooltip.destroy();
+    env.teardown();
+  });
+
+  let usedPct = 25;
+  const current = status(true, ["glm-5.4"]);
+  card = createOpenCodeGoCard({
+    callTool: async (name, _args, parser) => {
+      const raw =
+        name === "test_opencode_go"
+          ? {
+              ok: true,
+              message: "Connected",
+              usage: {
+                rolling: { status: "ok", percent: usedPct, resets_at: "2099-01-01T05:00:00Z" },
+                weekly: { status: "ok", percent: 30, resets_at: "2099-01-08T05:00:00Z" },
+              },
+            }
+          : current;
+      const data = parser(raw);
+      return data === null ? { ok: false, error: "bad" } : { ok: true, data };
+    },
+    onOpenExternalUrl: () => {},
+    tooltip,
+  });
+  env.document.body.append(card.root as unknown as FakeNode);
+  await card.refresh();
+
+  const root = card.root as unknown as ReturnType<typeof env.document.createElement>;
+  const tile1 = root.querySelector(".codex-limit")!;
+  assert.equal(tile1.getAttribute("aria-valuenow"), "75");
+
+  tile1.dispatchEvent(new FakeEvent("mouseenter"));
+  tile1.focus();
+  const pop = env.document.getElementById("quota-popover")!;
+  assert.equal(pop.classList.contains("visible"), true);
+  assert.equal(env.document.activeElement, tile1);
+
+  // 1) Identical refreshUsage preserves DOM node, popover, and focus
+  nowMs += 60_000;
+  await card.refreshUsage();
+  assert.equal(root.querySelector(".codex-limit"), tile1);
+  assert.equal(pop.classList.contains("visible"), true);
+  assert.equal(env.document.activeElement, tile1);
+
+  // 2) Blur and re-open hover-only popover, then changed usage defers until mouseleave
+  tile1.blur();
+  tile1.dispatchEvent(new FakeEvent("mouseenter"));
+  assert.equal(pop.classList.contains("visible"), true);
+  usedPct = 60;
+  nowMs += 60_000;
+  await card.refreshUsage();
+  assert.equal(root.querySelector(".codex-limit"), tile1);
+  assert.equal(tile1.getAttribute("aria-valuenow"), "75");
+
+  tile1.dispatchEvent(new FakeEvent("mouseleave"));
+  const tile2 = root.querySelector(".codex-limit")!;
+  assert.equal(tile2.getAttribute("aria-valuenow"), "40");
+
+  // 3) Focus tile2 (which also opens #quota-popover), move focus to sibling tile inside body, then blur out of body
+  tile2.focus();
+  assert.equal(env.document.activeElement, tile2);
+  usedPct = 80;
+  nowMs += 60_000;
+  await card.refreshUsage();
+  assert.equal(root.querySelector(".codex-limit"), tile2);
+  assert.equal(tile2.getAttribute("aria-valuenow"), "40");
+  assert.equal(env.document.activeElement, tile2);
+
+  const weeklyTile = root.querySelectorAll(".codex-limit")[1]!;
+  tile2.blur(weeklyTile);
+  weeklyTile.focus();
+  assert.equal(root.querySelectorAll(".codex-limit")[0], tile2);
+  assert.equal(root.querySelectorAll(".codex-limit")[1], weeklyTile);
+  assert.equal(tile2.getAttribute("aria-valuenow"), "40");
+  assert.equal(env.document.activeElement, weeklyTile);
+
+  weeklyTile.blur(null);
+  const tile3 = root.querySelector(".codex-limit")!;
+  assert.equal(tile3.getAttribute("aria-valuenow"), "20");
+
+  // 4) destroy() detaches focusout / popover listeners and prevents post-destroy DOM mutations
+  tile3.dispatchEvent(new FakeEvent("mouseenter"));
+  tile3.focus();
+  usedPct = 95;
+  nowMs += 60_000;
+  await card.refreshUsage();
+  assert.equal(tile3.getAttribute("aria-valuenow"), "20");
+  card.destroy();
+  tile3.blur(null);
+  tile3.dispatchEvent(new FakeEvent("mouseleave"));
+  usedPct = 10;
+  nowMs += 60_000;
+  await card.refreshUsage();
+  assert.equal(root.querySelector(".codex-limit"), tile3);
+  assert.equal(tile3.getAttribute("aria-valuenow"), "20");
+});

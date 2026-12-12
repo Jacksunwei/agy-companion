@@ -1,8 +1,13 @@
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { createAntigravityCard } from "../src/antigravity_quota.ts";
 import { buildBannerNode, computeBannerSignature } from "../src/banners.ts";
-import { buildQuotaRow, createOllamaLimitsView } from "../src/codex_limits.ts";
+import {
+  buildQuotaRow,
+  createCodexLimitsView,
+  createOllamaLimitsView,
+} from "../src/codex_limits.ts";
 import {
   createBrandMarkSvg,
   createToastController,
@@ -5112,8 +5117,8 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
       const pop = env.document.getElementById("quota-popover")!;
       assert.equal(pop.classList.contains("visible"), true);
 
-      // Re-rendering the settings view replaces tiles and must hide the popover without leaks
-      view.update(makeState({ snapshot: snap }));
+      // Clearing/transitioning the parent limits container hides the open popover without leaks
+      view.update(makeState({ snapshot: loadOfflineSnapshot() }));
       assert.equal(pop.classList.contains("visible"), false);
       assert.equal(env.document.querySelectorAll("#quota-popover").length, 1);
     });
@@ -7920,4 +7925,166 @@ describe("Overall usage header CSS alignment contract", () => {
       "Expected .sec-total to declare white-space: nowrap;",
     );
   });
+});
+
+describe("Quota views focus-safe and #quota-popover-safe polling (Codex, Ollama, Antigravity)", () => {
+  for (const kind of ["codex", "ollama", "antigravity"] as const) {
+    it(`${kind} quota view preserves #quota-popover and focused tile across identical polls and defers changed updates until hide/blur`, (t) => {
+      const nowMs = Date.UTC(2026, 4, 15, 12, 0, 0);
+      t.mock.method(Date, "now", () => nowMs);
+      const host = env.document.createElement("div");
+      env.document.body.append(host);
+
+      let root: FakeElement;
+      let renderVal: (pctRemaining: number) => void;
+      let destroyView: () => void;
+
+      if (kind === "codex") {
+        const view = createCodexLimitsView();
+        root = view.root as unknown as FakeElement;
+        destroyView = view.destroy;
+        renderVal = (pctRemaining) =>
+          view.update(true, {
+            five_hour: { used_percent: 100 - pctRemaining, observed_at_ms: nowMs },
+            weekly: { used_percent: 10, observed_at_ms: nowMs },
+          });
+      } else if (kind === "ollama") {
+        const view = createOllamaLimitsView();
+        root = view.root as unknown as FakeElement;
+        destroyView = view.destroy;
+        renderVal = (pctRemaining) =>
+          view.update(true, {
+            snapshot: {
+              included: {
+                balance_usd: pctRemaining,
+                allowance_usd: 100,
+                period_until: "2099-01-01T00:00:00Z",
+              },
+              session: {
+                remaining_percent: 65,
+                resets_at: "2099-01-01T05:00:00Z",
+              },
+              plan_tier: "pro",
+            },
+            fetched_at_ms: nowMs,
+            next_allowed_poll_at_ms: nowMs + 60_000,
+            last_error: null,
+            last_attempt_at_ms: nowMs,
+            refreshing: false,
+          });
+      } else {
+        const card = createAntigravityCard();
+        root = card.root as unknown as FakeElement;
+        destroyView = card.destroy;
+        renderVal = (pctRemaining) =>
+          card.update({
+            tier_name: "Pro",
+            email: "user@example.test",
+            groups: [
+              {
+                display_name: "Gemini",
+                buckets: [
+                  {
+                    window: "5h",
+                    remaining_fraction: pctRemaining / 100,
+                    resets_at_ms: nowMs + 3_600_000,
+                    disabled: false,
+                  },
+                  {
+                    window: "weekly",
+                    remaining_fraction: 0.9,
+                    resets_at_ms: nowMs + 86_400_000,
+                    disabled: false,
+                  },
+                ],
+              },
+            ],
+          });
+      }
+      t.after(() => destroyView());
+
+      host.append(root);
+      renderVal(80);
+      const tile1 = root.querySelector(".codex-limit")!;
+      assert.equal(tile1.getAttribute("aria-valuenow"), "80");
+
+      // Open #quota-popover and focus tile1
+      tile1.dispatchEvent(new FakeEvent("mouseenter"));
+      tile1.focus();
+      const pop = env.document.getElementById("quota-popover")!;
+      assert.equal(pop.classList.contains("visible"), true);
+      assert.equal(env.document.activeElement, tile1);
+
+      // 1) Identical 10s poll preserves DOM identity, #quota-popover, and focus
+      renderVal(80);
+      assert.equal(root.querySelector(".codex-limit"), tile1);
+      assert.equal(pop.classList.contains("visible"), true);
+      assert.equal(env.document.activeElement, tile1);
+
+      // 2) Blur tile1 and re-open via hover-only mouseenter, then send changed poll -> deferred until mouseleave
+      tile1.blur();
+      tile1.dispatchEvent(new FakeEvent("mouseenter"));
+      assert.equal(pop.classList.contains("visible"), true);
+      renderVal(55);
+      assert.equal(
+        root.querySelector(".codex-limit"),
+        tile1,
+        `${kind}: changed poll must defer DOM rebuild while #quota-popover is open`,
+      );
+      assert.equal(tile1.getAttribute("aria-valuenow"), "80");
+
+      tile1.dispatchEvent(new FakeEvent("mouseleave"));
+      assert.equal(pop.classList.contains("visible"), false);
+      const tile2 = root.querySelector(".codex-limit")!;
+      assert.equal(
+        tile2.getAttribute("aria-valuenow"),
+        "55",
+        `${kind}: deferred update must commit once #quota-popover closes`,
+      );
+
+      // 3) Focus tile2 (which also opens #quota-popover), move focus to sibling tile inside body, then blur out of body
+      tile2.focus();
+      assert.equal(env.document.activeElement, tile2);
+      renderVal(30);
+      assert.equal(root.querySelector(".codex-limit"), tile2);
+      assert.equal(tile2.getAttribute("aria-valuenow"), "55");
+      assert.equal(env.document.activeElement, tile2);
+
+      const tileB = root.querySelectorAll(".codex-limit")[1]!;
+      tile2.blur(tileB);
+      tileB.focus();
+      assert.equal(
+        root.querySelectorAll(".codex-limit")[0],
+        tile2,
+        `${kind}: focus move between tiles inside body must keep deferred update pending`,
+      );
+      assert.equal(root.querySelectorAll(".codex-limit")[1], tileB);
+      assert.equal(tile2.getAttribute("aria-valuenow"), "55");
+      assert.equal(env.document.activeElement, tileB);
+
+      tileB.blur(null);
+      const tile3 = root.querySelector(".codex-limit")!;
+      assert.equal(
+        tile3.getAttribute("aria-valuenow"),
+        "30",
+        `${kind}: deferred update must commit once focus leaves body`,
+      );
+
+      // 4) destroy() detaches focusout / popover listeners and prevents post-destroy DOM mutations
+      tile3.dispatchEvent(new FakeEvent("mouseenter"));
+      tile3.focus();
+      renderVal(12);
+      assert.equal(tile3.getAttribute("aria-valuenow"), "30");
+      destroyView();
+      tile3.blur(null);
+      tile3.dispatchEvent(new FakeEvent("mouseleave"));
+      renderVal(9);
+      assert.equal(
+        root.querySelector(".codex-limit"),
+        tile3,
+        `${kind}: post-destroy blur/hide/update must not mutate DOM`,
+      );
+      assert.equal(tile3.getAttribute("aria-valuenow"), "30");
+    });
+  }
 });

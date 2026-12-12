@@ -89,17 +89,46 @@ interface QuotaPopoverState {
   activeTile: HTMLElement | null;
   onKeyDown: (e: Event) => void;
   onDismiss: () => void;
+  onToggle: (e: Event) => void;
 }
 
 const popoverStates = new WeakMap<Document, QuotaPopoverState>();
+const popoverHideListeners = new WeakMap<
+  Document,
+  Set<(focusRelatedTarget?: EventTarget | null) => void>
+>();
 
-function hidePopoverState(state: QuotaPopoverState): void {
+function notifyPopoverHide(
+  doc: Document,
+  focusRelatedTarget?: EventTarget | null,
+): void {
+  const listeners = popoverHideListeners.get(doc);
+  if (!listeners || listeners.size === 0) return;
+  for (const listener of [...listeners]) {
+    listener(focusRelatedTarget);
+  }
+}
+
+function hidePopoverState(
+  state: QuotaPopoverState,
+  doc?: Document,
+  focusRelatedTarget?: EventTarget | null,
+): void {
+  const wasOpen =
+    state.activeTile !== null || state.pop.classList.contains("visible");
   if (state.activeTile) {
     state.activeTile.removeAttribute("aria-describedby");
     state.activeTile = null;
   }
   state.pop.classList.remove("visible");
   state.pop.setAttribute("aria-hidden", "true");
+  if (wasOpen) {
+    const targetDoc =
+      doc ?? state.pop.ownerDocument ?? (typeof document !== "undefined" ? document : null);
+    if (targetDoc) {
+      notifyPopoverHide(targetDoc, focusRelatedTarget);
+    }
+  }
 }
 
 function getOrCreatePopoverState(doc: Document): QuotaPopoverState {
@@ -121,12 +150,24 @@ function getOrCreatePopoverState(doc: Document): QuotaPopoverState {
     activeTile: null,
     onKeyDown: (e: Event) => {
       if ((e as KeyboardEvent).key === "Escape" && state.activeTile) {
-        hidePopoverState(state);
+        hidePopoverState(state, doc);
       }
     },
     onDismiss: () => {
       if (state.activeTile) {
-        hidePopoverState(state);
+        hidePopoverState(state, doc);
+      }
+    },
+    onToggle: (e: Event) => {
+      const toggleEv = e as Event & { newState?: unknown };
+      if (toggleEv.newState === "closed") {
+        const wasOpen =
+          state.activeTile !== null || state.pop.classList.contains("visible");
+        if (wasOpen) {
+          hidePopoverState(state, doc);
+        } else {
+          notifyPopoverHide(doc);
+        }
       }
     },
   };
@@ -134,6 +175,7 @@ function getOrCreatePopoverState(doc: Document): QuotaPopoverState {
   doc.body?.append(pop);
   doc.addEventListener("keydown", state.onKeyDown);
   doc.addEventListener("scroll", state.onDismiss, { capture: true, passive: true });
+  pop.addEventListener("toggle", state.onToggle);
   if (typeof window !== "undefined" && typeof window.addEventListener === "function") {
     window.addEventListener("resize", state.onDismiss);
   }
@@ -145,7 +187,7 @@ function getOrCreatePopoverState(doc: Document): QuotaPopoverState {
 export function hideQuotaPopover(): void {
   if (typeof document === "undefined") return;
   const state = popoverStates.get(document);
-  if (state) hidePopoverState(state);
+  if (state) hidePopoverState(state, document);
 }
 
 export function hideQuotaPopoverIfInside(ancestor: HTMLElement): void {
@@ -153,22 +195,148 @@ export function hideQuotaPopoverIfInside(ancestor: HTMLElement): void {
   if (!doc) return;
   const state = popoverStates.get(doc);
   if (state?.activeTile && ancestor.contains(state.activeTile)) {
-    hidePopoverState(state);
+    hidePopoverState(state, doc);
   }
+}
+
+export function isQuotaPopoverOpenInside(ancestor: HTMLElement): boolean {
+  const doc = ancestor.ownerDocument ?? (typeof document !== "undefined" ? document : null);
+  if (!doc) return false;
+  const state = popoverStates.get(doc);
+  return (
+    state !== undefined &&
+    state.activeTile !== null &&
+    state.pop.classList.contains("visible") &&
+    ancestor.contains(state.activeTile)
+  );
+}
+
+export function onQuotaPopoverHide(
+  doc: Document | null,
+  listener: (focusRelatedTarget?: EventTarget | null) => void,
+): () => void {
+  const targetDoc = doc ?? (typeof document !== "undefined" ? document : null);
+  if (!targetDoc) {
+    return () => {};
+  }
+  let listeners = popoverHideListeners.get(targetDoc);
+  if (!listeners) {
+    listeners = new Set();
+    popoverHideListeners.set(targetDoc, listeners);
+  }
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
 }
 
 export function destroyQuotaPopover(): void {
   if (typeof document === "undefined") return;
   const state = popoverStates.get(document);
-  if (!state) return;
-  hidePopoverState(state);
-  document.removeEventListener("keydown", state.onKeyDown);
-  document.removeEventListener("scroll", state.onDismiss, true);
-  if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
-    window.removeEventListener("resize", state.onDismiss);
+  if (state) {
+    hidePopoverState(state, document);
+    document.removeEventListener("keydown", state.onKeyDown);
+    document.removeEventListener("scroll", state.onDismiss, true);
+    state.pop.removeEventListener("toggle", state.onToggle);
+    if (typeof window !== "undefined" && typeof window.removeEventListener === "function") {
+      window.removeEventListener("resize", state.onDismiss);
+    }
+    state.pop.remove();
+    popoverStates.delete(document);
   }
-  state.pop.remove();
-  popoverStates.delete(document);
+  popoverHideListeners.delete(document);
+}
+
+export function localDayKey(now: Date): string {
+  return `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}`;
+}
+
+export function createDeferredQuotaRenderer<T>(opts: {
+  root: HTMLElement;
+  body: HTMLElement;
+  onRender: (args: T) => void;
+  onClear?: () => void;
+}): {
+  update: (visible: boolean, sig: string, args: T) => void;
+  destroy: () => void;
+} {
+  let lastSig = "hidden";
+  let pending: { sig: string; args: T } | null = null;
+  let destroyed = false;
+  let unsubscribeHide: (() => void) | null = null;
+
+  const doc = opts.body.ownerDocument ?? (typeof document !== "undefined" ? document : null);
+
+  const isFocusInside = (excludedRelatedTarget?: EventTarget | null): boolean => {
+    if (excludedRelatedTarget !== undefined) {
+      return Boolean(excludedRelatedTarget && opts.body.contains(excludedRelatedTarget as Node));
+    }
+    const active = doc?.activeElement ?? null;
+    return active !== null && opts.body.contains(active as Node);
+  };
+
+  const commit = (sig: string, args: T): void => {
+    pending = null;
+    hideQuotaPopoverIfInside(opts.body);
+    opts.root.hidden = false;
+    opts.body.replaceChildren();
+    lastSig = sig;
+    opts.onRender(args);
+  };
+
+  const flushIfIdle = (excludedRelatedTarget?: EventTarget | null): void => {
+    if (destroyed || pending === null) return;
+    if (isQuotaPopoverOpenInside(opts.body) || isFocusInside(excludedRelatedTarget)) {
+      return;
+    }
+    const { sig, args } = pending;
+    pending = null;
+    if (sig !== lastSig) {
+      commit(sig, args);
+    }
+  };
+
+  const onFocusOut = (event: Event): void => {
+    const related = (event as { relatedTarget?: EventTarget | null }).relatedTarget ?? null;
+    flushIfIdle(related);
+  };
+
+  opts.body.addEventListener("focusout", onFocusOut);
+  if (doc) {
+    unsubscribeHide = onQuotaPopoverHide(doc, (related) => flushIfIdle(related));
+  }
+
+  return {
+    update: (visible: boolean, sig: string, args: T): void => {
+      if (destroyed) return;
+      if (!visible) {
+        pending = null;
+        hideQuotaPopoverIfInside(opts.body);
+        opts.root.hidden = true;
+        opts.body.replaceChildren();
+        opts.onClear?.();
+        lastSig = "hidden";
+        return;
+      }
+      if (sig === lastSig) {
+        pending = null;
+        return;
+      }
+      if (isQuotaPopoverOpenInside(opts.body) || isFocusInside()) {
+        pending = { sig, args };
+        return;
+      }
+      commit(sig, args);
+    },
+    destroy: (): void => {
+      if (destroyed) return;
+      destroyed = true;
+      pending = null;
+      opts.body.removeEventListener("focusout", onFocusOut);
+      unsubscribeHide?.();
+      unsubscribeHide = null;
+    },
+  };
 }
 
 function positionAndShowPopover(
@@ -241,11 +409,15 @@ export function attachFloatingPopoverEvents(
 }
 
 function attachQuotaPopoverEvents(tile: HTMLElement, onShow: () => void): void {
-  const onHide = () => {
+  const onHide = (event?: Event) => {
     const doc = tile.ownerDocument ?? document;
     const state = popoverStates.get(doc);
     if (state?.activeTile === tile) {
-      hidePopoverState(state);
+      const focusRelatedTarget =
+        event?.type === "blur"
+          ? ((event as { relatedTarget?: EventTarget | null }).relatedTarget ?? null)
+          : undefined;
+      hidePopoverState(state, doc, focusRelatedTarget);
     }
   };
   tile.addEventListener("mouseenter", onShow);
@@ -384,28 +556,44 @@ export function createCodexLimitsView() {
   const body = el("div");
   root.append(body);
 
-  const update = (visible: boolean, limits: CodexUsageLimits | null | undefined) => {
-    hideQuotaPopoverIfInside(body);
-    root.hidden = !visible;
-    body.replaceChildren();
-    if (!visible) return;
-    if (!limits?.five_hour && !limits?.weekly) {
-      body.append(el("p", "codex-limit-note", "Usage limits unavailable"));
-      return;
-    }
+  const renderer = createDeferredQuotaRenderer<{
+    limits: CodexUsageLimits | null | undefined;
+    now: Date;
+  }>({
+    root,
+    body,
+    onRender: ({ limits, now }) => {
+      if (!limits?.five_hour && !limits?.weekly) {
+        body.append(el("p", "codex-limit-note", "Usage limits unavailable"));
+        return;
+      }
+      const weeklyEffective = limits.weekly ? effectiveCodexWindow(limits.weekly, now) : null;
+      const weeklyExhausted = weeklyEffective !== null && weeklyEffective.remainingPercent <= 0;
+      const grid = el("div", "quota-grid");
+      grid.append(
+        buildLimitRow("5-hour limit", limits.five_hour, now, weeklyExhausted),
+        buildLimitRow("Weekly limit", limits.weekly, now),
+      );
+      body.append(grid);
+    },
+  });
 
-    const now = new Date(Date.now());
-    const weeklyEffective = limits.weekly ? effectiveCodexWindow(limits.weekly, now) : null;
-    const weeklyExhausted = weeklyEffective !== null && weeklyEffective.remainingPercent <= 0;
-    const grid = el("div", "quota-grid");
-    grid.append(
-      buildLimitRow("5-hour limit", limits.five_hour, now, weeklyExhausted),
-      buildLimitRow("Weekly limit", limits.weekly, now),
-    );
-    body.append(grid);
+  const update = (visible: boolean, limits: CodexUsageLimits | null | undefined) => {
+    const nowMs = Date.now();
+    const now = new Date(nowMs);
+    const resetFlags = limits
+      ? [
+          limits.five_hour?.resets_at != null ? limits.five_hour.resets_at * 1000 <= nowMs : null,
+          limits.weekly?.resets_at != null ? limits.weekly.resets_at * 1000 <= nowMs : null,
+        ]
+      : null;
+    const sig = visible
+      ? JSON.stringify([visible, limits ?? null, resetFlags, localDayKey(now)])
+      : "hidden";
+    renderer.update(visible, sig, { limits, now });
   };
 
-  return { root, update };
+  return { root, update, destroy: renderer.destroy };
 }
 
 function formatExactUsd(usd: number): string {
@@ -449,6 +637,11 @@ function buildPurchasedCreditsTile(purchasedUsd: number): HTMLElement {
   return tile;
 }
 
+function isIsoResetElapsed(raw: string | null | undefined, nowMs: number): boolean {
+  const ms = parseIsoTimestampMs(raw);
+  return ms !== null && ms <= nowMs;
+}
+
 export function createOllamaLimitsView() {
   const root = el("section", "divider codex-limits");
   const heading = el("h4", "sec-t", "Usage limits");
@@ -459,94 +652,112 @@ export function createOllamaLimitsView() {
   const body = el("div");
   root.append(body);
 
-  const update = (visible: boolean, status: OllamaBalanceStatus | null | undefined) => {
-    hideQuotaPopoverIfInside(body);
-    root.hidden = !visible;
-    body.replaceChildren();
-    if (!visible) return;
-
-    const snap: OllamaBalanceSnapshot | null = status?.snapshot ?? null;
-    if (!snap) {
-      if (status?.refreshing) {
-        body.append(el("p", "codex-limit-note", "Loading usage limits\u2026"));
+  const renderer = createDeferredQuotaRenderer<{
+    status: OllamaBalanceStatus | null | undefined;
+    now: Date;
+  }>({
+    root,
+    body,
+    onRender: ({ status, now }) => {
+      const snap: OllamaBalanceSnapshot | null = status?.snapshot ?? null;
+      if (!snap) {
+        if (status?.refreshing) {
+          body.append(el("p", "codex-limit-note", "Loading usage limits\u2026"));
+          return;
+        }
+        if (status?.last_error) {
+          body.append(el("p", "codex-limit-note", status.last_error));
+          return;
+        }
+        body.append(el("p", "codex-limit-note", "Usage limits unavailable"));
         return;
       }
+
+      const tiles: HTMLElement[] = [];
+
+      if (snap.included && snap.included.allowance_usd > 0) {
+        const allowance = snap.included.allowance_usd;
+        const balance = Math.max(0, Math.min(allowance, snap.included.balance_usd));
+        const remainingPercent = (balance / allowance) * 100;
+        const resetsAtMs = parseIsoTimestampMs(snap.included.period_until);
+        const subtext = `${formatExactUsd(snap.included.balance_usd)} / ${formatExactUsd(allowance)}`;
+        tiles.push(
+          buildQuotaRow(
+            {
+              label: "Included credits",
+              ariaLabel: "Included credits remaining",
+              remainingPercent,
+              resetsAtMs,
+              subtext,
+              detailLines: [`${subtext} remaining`],
+            },
+            now,
+          ),
+        );
+      }
+
+      if (snap.purchased_balance_usd != null && snap.purchased_balance_usd > 0) {
+        tiles.push(buildPurchasedCreditsTile(snap.purchased_balance_usd));
+      }
+
+      if (snap.session) {
+        tiles.push(
+          buildQuotaRow(
+            {
+              label: "Session",
+              ariaLabel: "Session remaining",
+              remainingPercent: snap.session.remaining_percent,
+              resetsAtMs: parseIsoTimestampMs(snap.session.resets_at),
+            },
+            now,
+          ),
+        );
+      }
+
+      if (snap.weekly) {
+        tiles.push(
+          buildQuotaRow(
+            {
+              label: "Weekly",
+              ariaLabel: "Weekly remaining",
+              remainingPercent: snap.weekly.remaining_percent,
+              resetsAtMs: parseIsoTimestampMs(snap.weekly.resets_at),
+            },
+            now,
+          ),
+        );
+      }
+
+      if (tiles.length > 0) {
+        const grid = el("div", "quota-grid");
+        grid.append(...tiles);
+        body.append(grid);
+      } else {
+        body.append(el("p", "codex-limit-note", "Usage limits unavailable"));
+      }
+
       if (status?.last_error) {
         body.append(el("p", "codex-limit-note", status.last_error));
-        return;
       }
-      body.append(el("p", "codex-limit-note", "Usage limits unavailable"));
-      return;
-    }
+    },
+  });
 
-    const now = new Date(Date.now());
-    const tiles: HTMLElement[] = [];
-
-    if (snap.included && snap.included.allowance_usd > 0) {
-      const allowance = snap.included.allowance_usd;
-      const balance = Math.max(0, Math.min(allowance, snap.included.balance_usd));
-      const remainingPercent = (balance / allowance) * 100;
-      const resetsAtMs = parseIsoTimestampMs(snap.included.period_until);
-      const subtext = `${formatExactUsd(snap.included.balance_usd)} / ${formatExactUsd(allowance)}`;
-      tiles.push(
-        buildQuotaRow(
-          {
-            label: "Included credits",
-            ariaLabel: "Included credits remaining",
-            remainingPercent,
-            resetsAtMs,
-            subtext,
-            detailLines: [`${subtext} remaining`],
-          },
-          now,
-        ),
-      );
-    }
-
-    if (snap.purchased_balance_usd != null && snap.purchased_balance_usd > 0) {
-      tiles.push(buildPurchasedCreditsTile(snap.purchased_balance_usd));
-    }
-
-    if (snap.session) {
-      tiles.push(
-        buildQuotaRow(
-          {
-            label: "Session",
-            ariaLabel: "Session remaining",
-            remainingPercent: snap.session.remaining_percent,
-            resetsAtMs: parseIsoTimestampMs(snap.session.resets_at),
-          },
-          now,
-        ),
-      );
-    }
-
-    if (snap.weekly) {
-      tiles.push(
-        buildQuotaRow(
-          {
-            label: "Weekly",
-            ariaLabel: "Weekly remaining",
-            remainingPercent: snap.weekly.remaining_percent,
-            resetsAtMs: parseIsoTimestampMs(snap.weekly.resets_at),
-          },
-          now,
-        ),
-      );
-    }
-
-    if (tiles.length > 0) {
-      const grid = el("div", "quota-grid");
-      grid.append(...tiles);
-      body.append(grid);
-    } else {
-      body.append(el("p", "codex-limit-note", "Usage limits unavailable"));
-    }
-
-    if (status?.last_error) {
-      body.append(el("p", "codex-limit-note", status.last_error));
-    }
+  const update = (visible: boolean, status: OllamaBalanceStatus | null | undefined) => {
+    const nowMs = Date.now();
+    const now = new Date(nowMs);
+    const snap = status?.snapshot ?? null;
+    const resetFlags = snap
+      ? [
+          snap.included ? isIsoResetElapsed(snap.included.period_until, nowMs) : null,
+          snap.session ? isIsoResetElapsed(snap.session.resets_at, nowMs) : null,
+          snap.weekly ? isIsoResetElapsed(snap.weekly.resets_at, nowMs) : null,
+        ]
+      : null;
+    const sig = visible
+      ? JSON.stringify([visible, status ?? null, resetFlags, localDayKey(now)])
+      : "hidden";
+    renderer.update(visible, sig, { status, now });
   };
 
-  return { root, update };
+  return { root, update, destroy: renderer.destroy };
 }

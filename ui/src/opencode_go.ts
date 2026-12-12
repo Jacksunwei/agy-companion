@@ -1,4 +1,9 @@
-import { buildQuotaRow, hideQuotaPopoverIfInside } from "./codex_limits.ts";
+import {
+  buildQuotaRow,
+  createDeferredQuotaRenderer,
+  hideQuotaPopoverIfInside,
+  localDayKey,
+} from "./codex_limits.ts";
 import {
   el,
   createIcon,
@@ -357,21 +362,51 @@ export function createOpenCodeGoCard(deps: OpenCodeGoCardDeps): {
   limitsSec.hidden = true;
   card.append(limitsSec);
 
+  const limitsRenderer = createDeferredQuotaRenderer<{
+    usage: OpenCodeGoUsage | null;
+    usageError: string | null;
+    usageLoading: boolean;
+    now: Date;
+  }>({
+    root: limitsSec,
+    body: limitsBody,
+    onRender: ({ usage: nextUsage, usageError: nextErr, usageLoading: nextLoading, now }) => {
+      const tiles = nextUsage ? buildOpenCodeGoLimitTiles(nextUsage, now) : [];
+      if (tiles.length > 0) {
+        const grid = el("div", tiles.length >= 3 ? "quota-grid cols-3" : "quota-grid");
+        grid.append(...tiles);
+        limitsBody.append(grid);
+      }
+      const note =
+        nextErr ??
+        (tiles.length > 0
+          ? null
+          : nextLoading
+            ? "Loading usage limits\u2026"
+            : "Usage limits unavailable");
+      if (note) limitsBody.append(el("p", "codex-limit-note", note));
+    },
+  });
+
   function renderLimits(): void {
     const configured = status?.api_key_configured ?? false;
-    hideQuotaPopoverIfInside(limitsBody);
-    limitsSec.hidden = !configured;
-    limitsBody.replaceChildren();
-    if (!configured) return;
-    const tiles = usage ? buildOpenCodeGoLimitTiles(usage, new Date(Date.now())) : [];
-    if (tiles.length > 0) {
-      const grid = el("div", tiles.length >= 3 ? "quota-grid cols-3" : "quota-grid");
-      grid.append(...tiles);
-      limitsBody.append(grid);
-    }
-    const note = usageError ??
-      (tiles.length > 0 ? null : usageLoading ? "Loading usage limits…" : "Usage limits unavailable");
-    if (note) limitsBody.append(el("p", "codex-limit-note", note));
+    const nowMs = Date.now();
+    const now = new Date(nowMs);
+    const isIsoElapsed = (raw: string | null | undefined): boolean => {
+      const ms = parseIsoMs(raw);
+      return ms !== null && ms <= nowMs;
+    };
+    const resetFlags = usage
+      ? [
+          isIsoElapsed(usage.rolling?.resets_at),
+          isIsoElapsed(usage.weekly?.resets_at),
+          isIsoElapsed(usage.monthly?.resets_at),
+        ]
+      : null;
+    const sig = configured
+      ? JSON.stringify([configured, usage, usageError, usageLoading, resetFlags, localDayKey(now)])
+      : "hidden";
+    limitsRenderer.update(configured, sig, { usage, usageError, usageLoading, now });
   }
 
   function applyUsageResult(outcome: SidecarApiOutcome<OpenCodeGoTestPayload>): void {
@@ -738,6 +773,7 @@ export function createOpenCodeGoCard(deps: OpenCodeGoCardDeps): {
     if (destroyed) return;
     destroyed = true;
     feedbackTimer.cancel();
+    limitsRenderer.destroy();
     deps.tooltip.hideIfInside(card);
     hideQuotaPopoverIfInside(card);
   }

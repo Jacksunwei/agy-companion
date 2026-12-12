@@ -1,6 +1,6 @@
 import {
   attachFloatingPopoverEvents,
-  hideQuotaPopoverIfInside,
+  createDeferredQuotaRenderer,
 } from "./codex_limits.ts";
 import { el } from "./dom.ts";
 import type { OpenRouterKeyStatusSnapshot } from "./types.ts";
@@ -15,6 +15,7 @@ export interface OpenRouterLimitsView {
     staleError?: string | null,
     nowMs?: number,
   ) => void;
+  destroy: () => void;
 }
 
 function formatExactUsd(v: number): string {
@@ -145,191 +146,203 @@ export function createOpenRouterLimitsView(): OpenRouterLimitsView {
   const body = el("div");
   root.append(body);
 
+  const renderer = createDeferredQuotaRenderer<{
+    status: OpenRouterKeyStatusSnapshot | null | undefined;
+    effectiveError: string | null;
+    cachedAge: string | null;
+  }>({
+    root,
+    body,
+    onClear: () => {
+      cadenceEl.textContent = "";
+      cadenceEl.hidden = true;
+    },
+    onRender: ({ status, effectiveError, cachedAge }) => {
+      if (!status) {
+        cadenceEl.textContent = "";
+        cadenceEl.hidden = true;
+        body.append(el("p", "codex-limit-note", effectiveError));
+        return;
+      }
+
+      const isStale = effectiveError !== null;
+      const staleTone: SpendToneClass = isStale ? "is-disabled" : "";
+      const hasLimit = status.limit_usd !== null && Number.isFinite(status.limit_usd);
+
+      cadenceEl.textContent = formatLimitCadence(status.limit_reset, hasLimit);
+      cadenceEl.hidden = false;
+
+      const byokPolicyLine = status.include_byok_in_limit
+        ? "include_byok_in_limit = true: BYOK inference counts toward Key Limit."
+        : "include_byok_in_limit = false: BYOK spend is tracked separately from Key Limit.";
+
+      const grid = el("div", "quota-grid cols-3");
+
+      if (hasLimit && status.limit_usd !== null) {
+        const limitUsd = status.limit_usd;
+        const effectiveRemaining =
+          limitUsd <= 0
+            ? 0
+            : status.limit_remaining_usd !== null && Number.isFinite(status.limit_remaining_usd)
+              ? Math.max(0, Math.min(limitUsd, status.limit_remaining_usd))
+              : Math.max(0, Math.min(limitUsd, limitUsd - status.usage_usd));
+        const remainingPct =
+          limitUsd <= 0
+            ? 0
+            : Math.max(0, Math.min(100, (effectiveRemaining / limitUsd) * 100));
+        const rounded = Math.round(remainingPct);
+
+        let limitTone: SpendToneClass = staleTone;
+        if (!isStale) {
+          if (limitUsd <= 0 || remainingPct <= 0 || rounded <= 5) {
+            limitTone = "is-danger";
+          } else if (rounded <= 20) {
+            limitTone = "is-warn";
+          }
+        }
+
+        const daySub =
+          status.byok_usage_daily_usd > 0
+            ? `+${formatExactUsd(status.byok_usage_daily_usd)} BYOK`
+            : cachedAge ?? "Key spend";
+        const monthSub =
+          status.byok_usage_monthly_usd > 0
+            ? `+${formatExactUsd(status.byok_usage_monthly_usd)} BYOK`
+            : cachedAge ?? "UTC month";
+
+        const cadenceDesc = status.limit_reset
+          ? `${status.limit_reset.toLowerCase()} reset`
+          : "no reset cadence";
+
+        grid.append(
+          buildSpendTile({
+            label: "Today",
+            value: formatExactUsd(status.usage_daily_usd),
+            subtext: daySub,
+            fillPct: null,
+            tone: staleTone,
+            popoverTitle: "Today's spend (UTC)",
+            popoverBadge: formatExactUsd(status.usage_daily_usd),
+            popoverLines: [
+              status.byok_usage_daily_usd > 0
+                ? `OpenRouter credits: ${formatExactUsd(status.usage_daily_usd)} \u00b7 BYOK: ${formatExactUsd(status.byok_usage_daily_usd)}`
+                : "Direct OpenRouter credit spend since 00:00 UTC.",
+              byokPolicyLine,
+            ],
+          }),
+          buildSpendTile({
+            label: "This Month",
+            value: formatExactUsd(status.usage_monthly_usd),
+            subtext: monthSub,
+            fillPct: null,
+            tone: staleTone,
+            popoverTitle: "Monthly spend (UTC)",
+            popoverBadge: formatExactUsd(status.usage_monthly_usd),
+            popoverLines: [
+              status.byok_usage_monthly_usd > 0
+                ? `OpenRouter credits: ${formatExactUsd(status.usage_monthly_usd)} \u00b7 BYOK: ${formatExactUsd(status.byok_usage_monthly_usd)}`
+                : `7-day rolling spend: ${formatExactUsd(status.usage_weekly_usd)}.`,
+              byokPolicyLine,
+            ],
+          }),
+          buildSpendTile({
+            label: "Key Limit",
+            value: formatExactUsd(effectiveRemaining),
+            subtext: `left of ${formatCapUsd(limitUsd)}`,
+            resetText: `${rounded}% left`,
+            fillPct: remainingPct,
+            tone: limitTone,
+            popoverTitle: "Key credit limit",
+            popoverBadge: `${rounded}% left`,
+            popoverLines: [
+              `${formatExactUsd(effectiveRemaining)} remaining of ${formatCapUsd(limitUsd)} (${cadenceDesc}).`,
+              byokPolicyLine,
+            ],
+          }),
+        );
+      } else {
+        const daySub =
+          status.byok_usage_daily_usd > 0
+            ? `+${formatExactUsd(status.byok_usage_daily_usd)} BYOK`
+            : cachedAge ?? "No key cap";
+        const weekSub =
+          status.byok_usage_weekly_usd > 0
+            ? `+${formatExactUsd(status.byok_usage_weekly_usd)} BYOK`
+            : cachedAge ?? "Mon\u2013Sun UTC";
+        const monthSub =
+          status.byok_usage_monthly_usd > 0
+            ? `+${formatExactUsd(status.byok_usage_monthly_usd)} BYOK`
+            : cachedAge ?? "Unlimited key";
+
+        grid.append(
+          buildSpendTile({
+            label: "Today",
+            value: formatExactUsd(status.usage_daily_usd),
+            subtext: daySub,
+            fillPct: null,
+            tone: staleTone,
+            popoverTitle: "Today's spend (UTC)",
+            popoverBadge: formatExactUsd(status.usage_daily_usd),
+            popoverLines: [
+              "Key has no per-key credit cap (limit == null).",
+              "Spend draws from account credit balance.",
+            ],
+          }),
+          buildSpendTile({
+            label: "7 Days",
+            value: formatExactUsd(status.usage_weekly_usd),
+            subtext: weekSub,
+            fillPct: null,
+            tone: staleTone,
+            popoverTitle: "7-day spend",
+            popoverBadge: formatExactUsd(status.usage_weekly_usd),
+            popoverLines: ["OpenRouter weekly spend window (Mon 00:00 UTC)."],
+          }),
+          buildSpendTile({
+            label: "30 Days",
+            value: formatExactUsd(status.usage_monthly_usd),
+            subtext: monthSub,
+            fillPct: null,
+            tone: staleTone,
+            popoverTitle: "30-day spend",
+            popoverBadge: formatExactUsd(status.usage_monthly_usd),
+            popoverLines: [
+              "OpenRouter monthly spend window (1st of month UTC).",
+              "No progress bar shown when limit == null.",
+            ],
+          }),
+        );
+      }
+
+      body.append(grid);
+
+      if (effectiveError) {
+        const noteText = cachedAge
+          ? `${effectiveError} (${cachedAge})`
+          : effectiveError;
+        body.append(el("p", "codex-limit-note", noteText));
+      }
+    },
+  });
+
   const update = (
     visible: boolean,
     status: OpenRouterKeyStatusSnapshot | null | undefined,
     staleError?: string | null,
     nowMs = Date.now(),
   ): void => {
-    hideQuotaPopoverIfInside(body);
-    body.replaceChildren();
-
     const effectiveError =
       (staleError ?? "").trim() || (status?.last_error ?? "").trim() || null;
-
-    if (!visible || (!status && !effectiveError)) {
-      root.hidden = true;
-      return;
-    }
-
-    root.hidden = false;
-
-    if (!status) {
-      cadenceEl.textContent = "";
-      cadenceEl.hidden = true;
-      body.append(el("p", "codex-limit-note", effectiveError));
-      return;
-    }
-
-    const isStale = effectiveError !== null;
-    const staleTone: SpendToneClass = isStale ? "is-disabled" : "";
-    const cachedAge = isStale ? formatCachedAge(status.fetched_at_ms, nowMs) : null;
-    const hasLimit = status.limit_usd !== null && Number.isFinite(status.limit_usd);
-
-    cadenceEl.textContent = formatLimitCadence(status.limit_reset, hasLimit);
-    cadenceEl.hidden = false;
-
-    const byokPolicyLine = status.include_byok_in_limit
-      ? "include_byok_in_limit = true: BYOK inference counts toward Key Limit."
-      : "include_byok_in_limit = false: BYOK spend is tracked separately from Key Limit.";
-
-    const grid = el("div", "quota-grid cols-3");
-
-    if (hasLimit && status.limit_usd !== null) {
-      const limitUsd = status.limit_usd;
-      const effectiveRemaining =
-        limitUsd <= 0
-          ? 0
-          : status.limit_remaining_usd !== null && Number.isFinite(status.limit_remaining_usd)
-            ? Math.max(0, Math.min(limitUsd, status.limit_remaining_usd))
-            : Math.max(0, Math.min(limitUsd, limitUsd - status.usage_usd));
-      const remainingPct =
-        limitUsd <= 0
-          ? 0
-          : Math.max(0, Math.min(100, (effectiveRemaining / limitUsd) * 100));
-      const rounded = Math.round(remainingPct);
-
-      let limitTone: SpendToneClass = staleTone;
-      if (!isStale) {
-        if (limitUsd <= 0 || remainingPct <= 0 || rounded <= 5) {
-          limitTone = "is-danger";
-        } else if (rounded <= 20) {
-          limitTone = "is-warn";
-        }
-      }
-
-      const daySub =
-        status.byok_usage_daily_usd > 0
-          ? `+${formatExactUsd(status.byok_usage_daily_usd)} BYOK`
-          : cachedAge ?? "Key spend";
-      const monthSub =
-        status.byok_usage_monthly_usd > 0
-          ? `+${formatExactUsd(status.byok_usage_monthly_usd)} BYOK`
-          : cachedAge ?? "UTC month";
-
-      const cadenceDesc = status.limit_reset
-        ? `${status.limit_reset.toLowerCase()} reset`
-        : "no reset cadence";
-
-      grid.append(
-        buildSpendTile({
-          label: "Today",
-          value: formatExactUsd(status.usage_daily_usd),
-          subtext: daySub,
-          fillPct: null,
-          tone: staleTone,
-          popoverTitle: "Today's spend (UTC)",
-          popoverBadge: formatExactUsd(status.usage_daily_usd),
-          popoverLines: [
-            status.byok_usage_daily_usd > 0
-              ? `OpenRouter credits: ${formatExactUsd(status.usage_daily_usd)} \u00b7 BYOK: ${formatExactUsd(status.byok_usage_daily_usd)}`
-              : "Direct OpenRouter credit spend since 00:00 UTC.",
-            byokPolicyLine,
-          ],
-        }),
-        buildSpendTile({
-          label: "This Month",
-          value: formatExactUsd(status.usage_monthly_usd),
-          subtext: monthSub,
-          fillPct: null,
-          tone: staleTone,
-          popoverTitle: "Monthly spend (UTC)",
-          popoverBadge: formatExactUsd(status.usage_monthly_usd),
-          popoverLines: [
-            status.byok_usage_monthly_usd > 0
-              ? `OpenRouter credits: ${formatExactUsd(status.usage_monthly_usd)} \u00b7 BYOK: ${formatExactUsd(status.byok_usage_monthly_usd)}`
-              : `7-day rolling spend: ${formatExactUsd(status.usage_weekly_usd)}.`,
-            byokPolicyLine,
-          ],
-        }),
-        buildSpendTile({
-          label: "Key Limit",
-          value: formatExactUsd(effectiveRemaining),
-          subtext: `left of ${formatCapUsd(limitUsd)}`,
-          resetText: `${rounded}% left`,
-          fillPct: remainingPct,
-          tone: limitTone,
-          popoverTitle: "Key credit limit",
-          popoverBadge: `${rounded}% left`,
-          popoverLines: [
-            `${formatExactUsd(effectiveRemaining)} remaining of ${formatCapUsd(limitUsd)} (${cadenceDesc}).`,
-            byokPolicyLine,
-          ],
-        }),
-      );
-    } else {
-      const daySub =
-        status.byok_usage_daily_usd > 0
-          ? `+${formatExactUsd(status.byok_usage_daily_usd)} BYOK`
-          : cachedAge ?? "No key cap";
-      const weekSub =
-        status.byok_usage_weekly_usd > 0
-          ? `+${formatExactUsd(status.byok_usage_weekly_usd)} BYOK`
-          : cachedAge ?? "Mon\u2013Sun UTC";
-      const monthSub =
-        status.byok_usage_monthly_usd > 0
-          ? `+${formatExactUsd(status.byok_usage_monthly_usd)} BYOK`
-          : cachedAge ?? "Unlimited key";
-
-      grid.append(
-        buildSpendTile({
-          label: "Today",
-          value: formatExactUsd(status.usage_daily_usd),
-          subtext: daySub,
-          fillPct: null,
-          tone: staleTone,
-          popoverTitle: "Today's spend (UTC)",
-          popoverBadge: formatExactUsd(status.usage_daily_usd),
-          popoverLines: [
-            "Key has no per-key credit cap (limit == null).",
-            "Spend draws from account credit balance.",
-          ],
-        }),
-        buildSpendTile({
-          label: "7 Days",
-          value: formatExactUsd(status.usage_weekly_usd),
-          subtext: weekSub,
-          fillPct: null,
-          tone: staleTone,
-          popoverTitle: "7-day spend",
-          popoverBadge: formatExactUsd(status.usage_weekly_usd),
-          popoverLines: ["OpenRouter weekly spend window (Mon 00:00 UTC)."],
-        }),
-        buildSpendTile({
-          label: "30 Days",
-          value: formatExactUsd(status.usage_monthly_usd),
-          subtext: monthSub,
-          fillPct: null,
-          tone: staleTone,
-          popoverTitle: "30-day spend",
-          popoverBadge: formatExactUsd(status.usage_monthly_usd),
-          popoverLines: [
-            "OpenRouter monthly spend window (1st of month UTC).",
-            "No progress bar shown when limit == null.",
-          ],
-        }),
-      );
-    }
-
-    body.append(grid);
-
-    if (effectiveError) {
-      const noteText = cachedAge
-        ? `${effectiveError} (${cachedAge})`
-        : effectiveError;
-      body.append(el("p", "codex-limit-note", noteText));
-    }
+    const shouldShow = visible && Boolean(status || effectiveError);
+    const cachedAge =
+      shouldShow && effectiveError !== null && status
+        ? formatCachedAge(status.fetched_at_ms, nowMs)
+        : null;
+    const sig = shouldShow
+      ? JSON.stringify([true, status ?? null, effectiveError, cachedAge])
+      : "hidden";
+    renderer.update(shouldShow, sig, { status, effectiveError, cachedAge });
   };
 
-  return { root, update };
+  return { root, update, destroy: renderer.destroy };
 }
