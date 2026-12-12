@@ -9,6 +9,7 @@ import {
 import {
   formatCatalogRefreshWaitHint,
   hasConfiguredByomProvider,
+  isWriteInFlight,
 } from "./state.ts";
 import type { AppState } from "./types.ts";
 
@@ -50,14 +51,7 @@ export function computeBannerSignature(
 
   const platform = snap.platform;
   const li = snap.launcher_integration;
-  const writeBusy =
-    state.saving ||
-    state.clearing ||
-    state.updatingIntegration ||
-    state.reopenBusy ||
-    state.codexBusy ||
-    state.ollamaSaving ||
-    state.ollamaClearing;
+  const writeBusy = isWriteInFlight(state);
 
   if (li && li.state === "manual_required") {
     const snippet = li.manual_snippet?.trim() || DEFAULT_MANUAL_SNIPPET;
@@ -222,14 +216,7 @@ export function buildBannerNode(
 
   const platform = snap.platform;
   const li = snap.launcher_integration;
-  const writeBusy =
-    state.saving ||
-    state.clearing ||
-    state.updatingIntegration ||
-    state.reopenBusy ||
-    state.codexBusy ||
-    state.ollamaSaving ||
-    state.ollamaClearing;
+  const writeBusy = isWriteInFlight(state);
 
   // Priority 1: Symlinked or read-only shell profile requiring one manual line
   if (li && li.state === "manual_required") {

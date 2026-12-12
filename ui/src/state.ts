@@ -1,6 +1,7 @@
 import {
   CURATED_MODEL_CATALOG,
   type ActiveTab,
+  type AppState,
   type CachedUsageEntry,
   type CatalogRefreshReminder,
   type CuratedModelInfo,
@@ -154,6 +155,22 @@ export function shouldApplyRefresh(
   writeInFlight: boolean,
 ): boolean {
   return startedEpoch === currentEpoch && !writeInFlight;
+}
+
+export function isWriteInFlight(state: AppState, excludeOpenCodeGo = false): boolean {
+  return (
+    state.saving ||
+    state.clearing ||
+    state.updatingIntegration ||
+    state.reopenBusy ||
+    state.codexBusy ||
+    state.ollamaSaving ||
+    state.ollamaClearing ||
+    state.openrouterSaving === true ||
+    state.openrouterClearing === true ||
+    state.openrouterZdrSaving === true ||
+    (!excludeOpenCodeGo && state.opencodeGoBusy === true)
+  );
 }
 
 export function nextPollDelayMs(

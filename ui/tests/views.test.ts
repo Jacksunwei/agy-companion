@@ -917,6 +917,59 @@ describe("buildBannerNode priority queue & interactions", () => {
       computeBannerSignature(makeState({ snapshot: disabledNotHybrid }), 1000),
     );
   });
+
+  it("computeBannerSignature and buildBannerNode lock banner actions during OpenRouter and OpenCode Go writes", () => {
+    const { actions } = noopActions();
+    const active = loadActiveSnapshot();
+    const unixDisabled: SettingsSnapshot = {
+      ...active,
+      platform: "macos",
+      launcher_integration: active.launcher_integration
+        ? { ...active.launcher_integration, state: "disabled", enabled: false, hybrid_active: false }
+        : null,
+    };
+    const winNotHybrid: SettingsSnapshot = {
+      ...active,
+      platform: "windows",
+      reopen_pending: false,
+      launcher_integration: active.launcher_integration
+        ? { ...active.launcher_integration, state: "enabled", enabled: true, hybrid_active: false }
+        : null,
+    };
+    const idleSigUnix = computeBannerSignature(makeState({ snapshot: unixDisabled }), 1000);
+    const idleSigWin = computeBannerSignature(makeState({ snapshot: winNotHybrid }), 1000);
+
+    for (const flag of [
+      "openrouterSaving",
+      "openrouterClearing",
+      "openrouterZdrSaving",
+      "opencodeGoBusy",
+    ] as const) {
+      const busyUnixState = makeState({ snapshot: unixDisabled, [flag]: true });
+      assert.notEqual(
+        computeBannerSignature(busyUnixState, 1000),
+        idleSigUnix,
+        `${flag} must flip Priority 3 banner signature`,
+      );
+      const unixNode = buildBannerNode(busyUnixState, actions) as unknown as FakeElement;
+      const enableBtn = unixNode.querySelectorAll("button").find((b) => b.textContent === "Re-enable proxy");
+      assert.ok(enableBtn, `${flag}: expected Re-enable proxy button`);
+      assert.equal(enableBtn.disabled, true, `${flag} must disable Re-enable proxy`);
+
+      const busyWinState = makeState({ snapshot: winNotHybrid, [flag]: true });
+      assert.notEqual(
+        computeBannerSignature(busyWinState, 1000),
+        idleSigWin,
+        `${flag} must flip Priority 4 Windows banner signature`,
+      );
+      const winNode = buildBannerNode(busyWinState, actions) as unknown as FakeElement;
+      const reopenBtn = winNode
+        .querySelectorAll("button")
+        .find((b) => b.textContent === "Reopen with Companion");
+      assert.ok(reopenBtn, `${flag}: expected Reopen with Companion button`);
+      assert.equal(reopenBtn.disabled, true, `${flag} must disable Reopen with Companion`);
+    }
+  });
 });
 
 describe("createFooterController health-only popover, RAM indicator & interactions", () => {

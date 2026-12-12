@@ -12,7 +12,7 @@ import {
 } from "./pricing.ts";
 import { FEEDBACK_AUTO_DISMISS_MS, createAutoDismissTimer } from "./state.ts";
 import type { SidecarApiOutcome } from "./transport.ts";
-import { OPENCODE_GO_MODEL_PREFIX } from "./types.ts";
+import { OPENCODE_GO_MODEL_PREFIX, formatCaughtError } from "./types.ts";
 
 export type OpenCodeGoModelPreset = {
   id: string;
@@ -220,20 +220,26 @@ function buildOpenCodeGoTooltip(model: OpenCodeGoModelPreset): TooltipContent {
   };
 }
 
-export function createOpenCodeGoCard(deps: {
+export interface OpenCodeGoCardDeps {
   callTool: CallTool;
   onOpenExternalUrl: (url: string, displayUrl: string) => void;
   tooltip: TooltipController;
   canCall?: () => boolean;
   onCatalogMutated?: (lsCacheWarmed: boolean) => void;
-}): {
+  isExternalWriteBusy?: () => boolean;
+  onBusyChange?: (busy: boolean) => void;
+  bumpSnapshotEpoch?: () => void;
+}
+
+export function createOpenCodeGoCard(deps: OpenCodeGoCardDeps): {
   root: HTMLElement;
   refresh: () => Promise<void>;
   refreshUsage: () => Promise<void>;
-  update: () => void;
+  update: (externalWriteBusy?: boolean) => void;
 } {
   let status: OpenCodeGoStatus | null = null;
   let busy = false;
+  let externalWriteBusy = false;
   let editing = false;
   let clearConfirmOpen = false;
   let modelsExpanded = false;
@@ -417,8 +423,12 @@ export function createOpenCodeGoCard(deps: {
     }
   }
 
+  function isExternalBusy(): boolean {
+    return externalWriteBusy || (deps.isExternalWriteBusy?.() ?? false);
+  }
+
   function isInteractive(): boolean {
-    return !busy && canCallNow();
+    return !busy && !isExternalBusy() && canCallNow();
   }
 
   function render(): void {
@@ -542,23 +552,33 @@ export function createOpenCodeGoCard(deps: {
   async function save(args: Record<string, unknown>, okText: string): Promise<boolean> {
     if (!isInteractive()) return false;
     busy = true;
+    deps.bumpSnapshotEpoch?.();
+    deps.onBusyChange?.(true);
     clearConfirmOpen = false;
     if ("api_key" in args) {
       usageEpoch += 1;
     }
     render();
-    const outcome = await deps.callTool("save_opencode_go", args, parseOpenCodeGoStatus);
-    busy = false;
-    if (outcome.ok) {
-      status = outcome.data;
-      setLiveOpenCodeGoModelPrices(outcome.data.supported_models);
-      showFeedback("ok", okText);
-      deps.onCatalogMutated?.(outcome.data.ls_catalog_refreshed === true);
-    } else {
-      showFeedback("err", outcome.error);
+    try {
+      const outcome = await deps.callTool("save_opencode_go", args, parseOpenCodeGoStatus);
+      if (outcome.ok) {
+        deps.bumpSnapshotEpoch?.();
+        status = outcome.data;
+        setLiveOpenCodeGoModelPrices(outcome.data.supported_models);
+        showFeedback("ok", okText);
+        deps.onCatalogMutated?.(outcome.data.ls_catalog_refreshed === true);
+      } else {
+        showFeedback("err", outcome.error);
+      }
+      return outcome.ok;
+    } catch (err) {
+      showFeedback("err", formatCaughtError(err));
+      return false;
+    } finally {
+      busy = false;
+      deps.onBusyChange?.(false);
+      render();
     }
-    render();
-    return outcome.ok;
   }
 
   async function toggleModel(id: string): Promise<void> {
@@ -641,26 +661,33 @@ export function createOpenCodeGoCard(deps: {
   async function runTest(): Promise<void> {
     if (!isInteractive()) return;
     busy = true;
+    deps.onBusyChange?.(true);
     clearConfirmOpen = false;
     usageEpoch += 1;
     const epoch = usageEpoch;
     showFeedback("info", "Testing…");
     render();
-    const outcome = await deps.callTool("test_opencode_go", {}, parseOpenCodeGoTestPayload);
-    busy = false;
-    if (epoch === usageEpoch && status?.api_key_configured) {
-      applyUsageResult(outcome);
+    try {
+      const outcome = await deps.callTool("test_opencode_go", {}, parseOpenCodeGoTestPayload);
+      if (epoch === usageEpoch && status?.api_key_configured) {
+        applyUsageResult(outcome);
+      }
+      if (outcome.ok) {
+        const usageLine = formatUsageLine(outcome.data.usage);
+        showFeedback(
+          outcome.data.ok ? "ok" : "err",
+          usageLine ? `${outcome.data.message} · ${usageLine}` : outcome.data.message,
+        );
+      } else {
+        showFeedback("err", outcome.error);
+      }
+    } catch (err) {
+      showFeedback("err", formatCaughtError(err));
+    } finally {
+      busy = false;
+      deps.onBusyChange?.(false);
+      render();
     }
-    if (outcome.ok) {
-      const usageLine = formatUsageLine(outcome.data.usage);
-      showFeedback(
-        outcome.data.ok ? "ok" : "err",
-        usageLine ? `${outcome.data.message} · ${usageLine}` : outcome.data.message,
-      );
-    } else {
-      showFeedback("err", outcome.error);
-    }
-    render();
   }
   testBtn.addEventListener("click", () => void runTest());
 
@@ -682,5 +709,15 @@ export function createOpenCodeGoCard(deps: {
   }
 
   render();
-  return { root: card, refresh, refreshUsage, update: render };
+  return {
+    root: card,
+    refresh,
+    refreshUsage,
+    update: (nextExternalWriteBusy?: boolean) => {
+      if (nextExternalWriteBusy !== undefined) {
+        externalWriteBusy = nextExternalWriteBusy;
+      }
+      render();
+    },
+  };
 }

@@ -585,6 +585,8 @@ export interface AppState {
   openrouterZdrError?: string | null;
   openrouterZdrSaving?: boolean;
 
+  opencodeGoBusy?: boolean;
+
   usageRange: UsageRange;
   usageUnit: UsageUnit;
   usageGroup: UsageGroup;

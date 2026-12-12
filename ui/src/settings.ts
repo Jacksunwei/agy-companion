@@ -11,6 +11,7 @@ import {
   createOpenRouterSettingsCard,
   type OpenRouterSettingsActions,
 } from "./openrouter_settings.ts";
+import { isWriteInFlight } from "./state.ts";
 import {
   CURATED_CODEX_MODEL_CATALOG,
   CURATED_OLLAMA_MODEL_CATALOG,
@@ -822,17 +823,7 @@ export function createSettingsView(
     const enabledSet = new Set(gemini?.enabled_models ?? DEFAULT_ENABLED_MODELS);
     const platform = snap?.platform ?? "macos";
     const canCall = state.connected && !state.standalone;
-    const writeBusy =
-      state.saving ||
-      state.clearing ||
-      state.updatingIntegration ||
-      state.reopenBusy ||
-      state.codexBusy ||
-      state.ollamaSaving ||
-      state.ollamaClearing ||
-      state.openrouterSaving === true ||
-      state.openrouterClearing === true ||
-      state.openrouterZdrSaving === true;
+    const writeBusy = isWriteInFlight(state);
     const hasDraft = state.apiKeyDraft.trim().length > 0;
 
     // Status pill & symmetric header actions

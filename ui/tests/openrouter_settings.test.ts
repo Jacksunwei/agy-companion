@@ -1079,4 +1079,106 @@ describe("createOpenRouterSettingsCard ZDR switch, non-destructive warnings & Op
     assert.equal(tipEl.classList.contains("visible"), false);
     tooltip.destroy();
   });
+
+  it("ignores stale test_connection follow-up fetches and feedback when OpenRouter key is cleared mid-flight", async (t) => {
+    const hostEvents = env.document.createElement("div");
+    Object.assign(env.window, {
+      location: new URL("https://example.test/?token=fake-sidecar-token"),
+      addEventListener: hostEvents.addEventListener.bind(hostEvents),
+    });
+    const appRoot = env.document.createElement("div");
+    appRoot.id = "app";
+    env.document.body.append(appRoot);
+
+    const testCall = Promise.withResolvers<Response>();
+    let cleared = false;
+    let keyCalls = 0;
+    let modelCalls = 0;
+
+    t.mock.method(globalThis, "fetch", async (path: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      if (path === "/_api/get_opencode_go") {
+        return Response.json({
+          api_key_configured: false,
+          api_key_hint: null,
+          enabled_models: [],
+          supported_models: [],
+        });
+      }
+      if (path === "/_api/get_settings") {
+        return Response.json(
+          cleared ? loadActiveSnapshot() : configuredOpenRouterSnapshot(),
+        );
+      }
+      if (path === "/_api/get_openrouter_models") {
+        modelCalls += 1;
+        return Response.json({
+          models: SAMPLE_CATALOG,
+          total_count: SAMPLE_CATALOG.length,
+          coding_ready_count: SAMPLE_CATALOG.filter((m) => m.coding_ready).length,
+          zdr_fetched: true,
+          zdr_error: null,
+          cached: false,
+          fetched_at_ms: 1_765_000_000_000,
+          curated_models: [...DEFAULT_ENABLED_OPENROUTER_MODELS],
+        });
+      }
+      if (path === "/_api/get_openrouter_key") {
+        keyCalls += 1;
+        return Response.json({
+          configured: !cleared,
+          key_status: null,
+          stale: false,
+          last_error: null,
+        });
+      }
+      if (path === "/_api/test_connection") {
+        assert.equal(body.provider, "openrouter");
+        return testCall.promise;
+      }
+      if (path === "/_api/save_settings") {
+        assert.equal(body.providers?.openrouter?.api_key, "clear");
+        cleared = true;
+        return Response.json(loadActiveSnapshot());
+      }
+      throw new Error(`unexpected call ${path}`);
+    });
+
+    const mounted = mountApp();
+    assert.ok(mounted);
+    try {
+      await setImmediate();
+      await setImmediate();
+
+      appRoot.querySelector("#tab-settings")!.click();
+      const card = appRoot.querySelector('[data-provider="openrouter"]')!;
+      const button = (label: string) =>
+        card.querySelectorAll("button").find((node) => node.textContent === label)!;
+
+      const keyCallsBeforeTest = keyCalls;
+      const modelCallsBeforeTest = modelCalls;
+
+      // Start OpenRouter Test and leave it pending
+      button("Test").click();
+      assert.equal(card.querySelector(".prov-inline-status")?.textContent, "Testing connection\u2026");
+
+      // Clear OpenRouter key while test_connection is still in flight
+      button("Clear").click();
+      button("Confirm clear").click();
+      await setImmediate();
+      await setImmediate();
+      assert.equal(card.querySelector(".prov-inline-status")?.textContent, "Key cleared");
+
+      // Stale test_connection resolves with ok:true afterwards -> must NOT overwrite feedback or call get_openrouter_key/get_openrouter_models
+      testCall.resolve(Response.json({ ok: true, message: "Connected to OpenRouter" }));
+      await setImmediate();
+      await setImmediate();
+
+      assert.equal(card.querySelector(".prov-inline-status")?.textContent, "Key cleared");
+      assert.equal(keyCalls, keyCallsBeforeTest);
+      assert.equal(modelCalls, modelCallsBeforeTest);
+    } finally {
+      mounted.destroy();
+    }
+  });
 });
