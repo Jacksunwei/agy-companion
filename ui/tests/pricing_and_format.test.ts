@@ -26,6 +26,7 @@ import {
   formatModelLabel,
   formatProviderBadge,
   formatProviderFullName,
+  getLiveOpenCodeGoPriceRevision,
   getLiveOpenRouterPriceRevision,
   getModelContextWindow,
   getModelListPrice,
@@ -127,6 +128,12 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.equal(MODEL_LIST_PRICES["gpt-6.3-astra"].inputPerM, 8.0);
     assert.equal(MODEL_LIST_PRICES["gpt-6.3-astra"].cachedPerM, 0.4);
     assert.equal(MODEL_LIST_PRICES["gpt-6.3-astra"].outputPerM, 40.0);
+    assert.deepEqual(getModelListPrice("openai/gpt-6.3-astra"), {
+      inputPerM: 8.0,
+      cachedPerM: 0.4,
+      outputPerM: 40.0,
+      contextWindow: 1_050_000,
+    });
     assert.equal(MODEL_LIST_PRICES["gpt-6.2-astra"].inputPerM, 8.0);
     assert.equal(MODEL_LIST_PRICES["gpt-6.2-astra"].cachedPerM, 0.4);
     assert.equal(MODEL_LIST_PRICES["gpt-6.2-astra"].outputPerM, 40.0);
@@ -1297,6 +1304,8 @@ describe("OpenCode Go usage labels", () => {
     assert.equal(formatModelLabel("ocgo-deepseek-v4.1-flash", []), "DeepSeek V4.1 Flash");
     assert.equal(formatModelLabel("companion/ocgo-muse-spark-1.3-contributor", []), "Muse Spark 1.3");
     assert.equal(formatModelLabel("ocgo-future-model", []), "future-model");
+    assert.equal(formatModelLabel("ocgo-future-model", [], "Future Model"), "Future Model");
+    assert.equal(formatModelLabel("ocgo-future-model", [], "   "), "future-model");
     assert.equal(getModelContextWindow("ocgo-hy3"), 256_000);
     assert.equal(getModelContextWindow("ocgo-iceman-contributor-free"), 262_144);
     assert.equal(getModelContextWindow("ocgo-muse-spark-1.3-contributor"), 1_048_576);
@@ -1315,6 +1324,7 @@ describe("OpenCode Go usage labels", () => {
       outputPerM: 0.6,
       contextWindow: 1_000_000,
     });
+    const ocgoRevBefore = getLiveOpenCodeGoPriceRevision();
     try {
       setLiveOpenCodeGoModelPrices([
         {
@@ -1325,14 +1335,38 @@ describe("OpenCode Go usage labels", () => {
           output_per_m: 5.0,
         },
       ]);
+      assert.equal(getLiveOpenCodeGoPriceRevision(), ocgoRevBefore + 1);
+      // Identical refresh is a no-op and must not bump revision
+      setLiveOpenCodeGoModelPrices([
+        {
+          id: "future-ocgo-model",
+          context_window: 512_000,
+          input_per_m: 1.25,
+          cached_per_m: 0.125,
+          output_per_m: 5.0,
+        },
+      ]);
+      assert.equal(getLiveOpenCodeGoPriceRevision(), ocgoRevBefore + 1);
+      // Changing a rate bumps revision again
+      setLiveOpenCodeGoModelPrices([
+        {
+          id: "future-ocgo-model",
+          context_window: 512_000,
+          input_per_m: 1.25,
+          cached_per_m: 0.125,
+          output_per_m: 6.0,
+        },
+      ]);
+      assert.equal(getLiveOpenCodeGoPriceRevision(), ocgoRevBefore + 2);
       assert.deepEqual(getModelListPrice("ocgo-future-ocgo-model"), {
         inputPerM: 1.25,
         cachedPerM: 0.125,
-        outputPerM: 5.0,
+        outputPerM: 6.0,
         contextWindow: 512_000,
       });
     } finally {
       resetLiveOpenCodeGoModelPrices();
     }
+    assert.equal(getModelListPrice("ocgo-future-ocgo-model"), null);
   });
 });

@@ -229,6 +229,7 @@ export interface OpenCodeGoCardDeps {
   isExternalWriteBusy?: () => boolean;
   onBusyChange?: (busy: boolean) => void;
   bumpSnapshotEpoch?: () => void;
+  onStatusChange?: (configured: boolean) => void;
 }
 
 export function createOpenCodeGoCard(deps: OpenCodeGoCardDeps): {
@@ -573,6 +574,7 @@ export function createOpenCodeGoCard(deps: OpenCodeGoCardDeps): {
           keyInput.value = "";
         }
         setLiveOpenCodeGoModelPrices(outcome.data.supported_models);
+        deps.onStatusChange?.(outcome.data.api_key_configured);
         showFeedback("ok", okText);
         deps.onCatalogMutated?.(outcome.data.ls_catalog_refreshed === true);
       } else {
@@ -723,6 +725,7 @@ export function createOpenCodeGoCard(deps: OpenCodeGoCardDeps): {
         status = outcome.data;
         setLiveOpenCodeGoModelPrices(outcome.data.supported_models);
         clearConfirmOpen = false;
+        deps.onStatusChange?.(outcome.data.api_key_configured);
       }
       render();
       await loadUsage();

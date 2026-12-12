@@ -586,6 +586,7 @@ export interface AppState {
   openrouterZdrSaving?: boolean;
 
   opencodeGoBusy?: boolean;
+  openCodeGoConfigured?: boolean;
 
   usageRange: UsageRange;
   usageUnit: UsageUnit;

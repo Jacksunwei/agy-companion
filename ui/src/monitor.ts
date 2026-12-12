@@ -17,6 +17,7 @@ import {
   estimateTokensCost,
   formatModelLabel,
   formatProviderBadge,
+  getLiveOpenCodeGoPriceRevision,
   getLiveOpenRouterPriceRevision,
   getModelContextWindow,
   getModelListPrice,
@@ -227,6 +228,7 @@ export function computeMonitorSignature(state: AppState, scoped = true): string 
     sessionSignature(snap?.session_usage ?? null),
     scoped,
     getLiveOpenRouterPriceRevision(),
+    getLiveOpenCodeGoPriceRevision(),
   ]);
 }
 
@@ -241,11 +243,27 @@ function formatFullWindow(raw: number): string {
 const UNAVAILABLE_COPY = "Usage log unavailable \u00b7 partial";
 const NO_CALLS_COPY = "No calls yet \u00b7 waiting for your first response";
 
+const MAX_TRACKED_CONVERSATIONS = 64;
+
 /** Requests rendered last time, per conversation. Used only to *flag* a decrease; the
  * number itself is never clamped — a total that falls is a scope bug and must be visible. */
 const lastRenderedRequests = new Map<string, number>();
 /** The tree total, tracked separately so a sub-agent drop is caught too. */
 const lastRenderedTreeRequests = new Map<string, number>();
+
+function setBoundedConversationRequests(
+  map: Map<string, number>,
+  conversationId: string,
+  requests: number,
+): void {
+  if (!map.has(conversationId) && map.size >= MAX_TRACKED_CONVERSATIONS) {
+    const oldest = map.keys().next().value;
+    if (oldest !== undefined) {
+      map.delete(oldest);
+    }
+  }
+  map.set(conversationId, requests);
+}
 
 /** Test hook: forget the monotonicity observations of previous renders. */
 export function resetMonitorTotalsGuard(): void {
@@ -677,8 +695,8 @@ export function buildConversationCard(
   if (conversationId !== "") {
     previous = lastRenderedRequests.get(conversationId);
     previousTree = lastRenderedTreeRequests.get(conversationId);
-    lastRenderedRequests.set(conversationId, requests);
-    lastRenderedTreeRequests.set(conversationId, treeRequests);
+    setBoundedConversationRequests(lastRenderedRequests, conversationId, requests);
+    setBoundedConversationRequests(lastRenderedTreeRequests, conversationId, treeRequests);
   }
   const decreasing =
     (previous !== undefined && requests < previous) ||
