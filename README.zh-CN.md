@@ -5,7 +5,7 @@
 <h1 align="center">Antigravity Companion</h1>
 
 <p align="center">
-  <strong>一个基于 Rust 构建的轻量、极速 Antigravity 插件，让你已有的 AI 订阅无缝接入。</strong><br />
+  <strong>一个轻量、基于 Rust 实现的 Antigravity 插件，让你已有的 AI 订阅无缝接入。</strong><br />
   在 Antigravity 原生模型选择器中直接使用你的 <strong>ChatGPT</strong>（OpenAI Codex）订阅、<strong>Ollama Cloud</strong> 账号、<strong>OpenRouter</strong> 密钥、<strong>OpenCode Go</strong> 订阅和 <strong>Gemini API</strong> 密钥——与内置模型并排呈现，并实时追踪上下文占用、Prompt 缓存命中与费用。
 </p>
 

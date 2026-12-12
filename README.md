@@ -5,7 +5,7 @@
 <h1 align="center">Antigravity Companion</h1>
 
 <p align="center">
-  <strong>A tiny, blazing-fast Antigravity plugin built in Rust that connects the AI subscriptions you already pay for.</strong><br />
+  <strong>A tiny, Rust-implemented Antigravity plugin that connects the AI subscriptions you already pay for.</strong><br />
   Use your <strong>ChatGPT</strong> (OpenAI Codex) plan, <strong>Ollama Cloud</strong> account, <strong>OpenRouter</strong> key, <strong>OpenCode Go</strong> subscription, and <strong>Gemini API</strong> key in Antigravity's native model picker — next to your built-in models — with live context, prompt-cache, and cost tracking.
 </p>
 
