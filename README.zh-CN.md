@@ -44,7 +44,7 @@
       <td align="center" width="50%">
         <strong>模型选择器</strong><br />
         <sub>内置模型、AI Studio、Codex、Ollama 与 OpenRouter</sub><br /><br />
-        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/model-picker.png" width="293" alt="Antigravity 原生模型选择器，将内置 Gemini 和 Claude 模型与 AI Studio、OpenAI Codex、Ollama Cloud 模型并排展示" />
+        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/model-picker.png" width="420" alt="Antigravity 原生模型选择器，将内置 Gemini 和 Claude 模型与 AI Studio、OpenAI Codex、Ollama Cloud 模型并排展示" />
       </td>
       <td align="center" width="50%">
         <strong>设置（Settings）</strong><br />
