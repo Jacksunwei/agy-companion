@@ -120,6 +120,8 @@ pub(crate) struct ActiveProvider {
     pub(crate) opencode_go_base_url: String,
     pub(crate) opencode_go_timeout_secs: u64,
     pub(crate) opencode_go_enabled_models: Vec<String>,
+    /// Built-in Antigravity source model -> companion target model, from config.
+    pub(crate) builtin_model_mappings: std::collections::BTreeMap<String, String>,
 }
 
 enum ProviderSource {
@@ -250,6 +252,7 @@ impl ProxyState {
             inner: Arc::new(ProxyStateInner {
                 source: ProviderSource::Static(Box::new(ActiveProvider {
                     provider,
+                    builtin_model_mappings: std::collections::BTreeMap::new(),
                     codex_provider: None,
                     ollama_provider: None,
                     openrouter_provider: None,
@@ -691,6 +694,7 @@ pub(crate) fn build_active_provider(
     let has_configured_api_key = provider.api_key_hint().is_some();
     Ok(ActiveProvider {
         provider: Arc::new(provider),
+        builtin_model_mappings: config.builtin_model_mappings.clone(),
         codex_provider: Some(codex_provider),
         ollama_provider,
         openrouter_provider,

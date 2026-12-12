@@ -58,6 +58,89 @@ fn extract_builtin_model_name(path_only: &str, body_bytes: &[u8]) -> String {
     DEFAULT_BUILTIN_MODEL.to_string()
 }
 
+/// Dispatches a mapped built-in model to a companion provider and re-wraps the answer in a
+/// CloudCode envelope. Returns `None` when the mapping cannot be applied, so the caller falls back
+/// to the untouched pass-through path.
+async fn mapped_builtin_response(
+    state: &ProxyState,
+    active: &crate::ActiveProvider,
+    target: &super::cloudcode_mapping::MappingTarget,
+    path_and_query: &str,
+    body_bytes: &Bytes,
+) -> Option<Response> {
+    let inner = super::cloudcode_mapping::unwrap_cloudcode_request(body_bytes)?;
+
+    let provider: Arc<dyn companion_providers::ProviderAdapter> = match target.provider.as_str() {
+        "opencode-go" => Arc::clone(active.opencode_go_provider.as_ref()?)
+            as Arc<dyn companion_providers::ProviderAdapter>,
+        "ollama" => Arc::clone(active.ollama_provider.as_ref()?)
+            as Arc<dyn companion_providers::ProviderAdapter>,
+        "openai-codex" => Arc::clone(active.codex_provider.as_ref()?)
+            as Arc<dyn companion_providers::ProviderAdapter>,
+        "openrouter" => Arc::clone(active.openrouter_provider.as_ref()?)
+            as Arc<dyn companion_providers::ProviderAdapter>,
+        "gemini" => Arc::clone(&active.provider),
+        _ => return None,
+    };
+
+    let forward_req = companion_providers::ForwardRequest {
+        path_and_query: super::cloudcode_mapping::mapped_path(
+            path_and_query,
+            &super::cloudcode_mapping::provider_url_model(&target.provider, &target.model),
+        ),
+        body: Bytes::from(inner),
+        content_type: Some("application/json".to_string()),
+        api_key_override: None,
+        conversation_id: None,
+    };
+
+    let upstream = match provider.forward_gemini(forward_req).await {
+        Ok(resp) => resp,
+        Err(err) => {
+            tracing::warn!(
+                provider = %target.provider,
+                model = %target.model,
+                error = %err,
+                "builtin model mapping: provider dispatch failed"
+            );
+            return Some(json_error_response(
+                StatusCode::BAD_GATEWAY,
+                "mapped provider dispatch failed",
+            ));
+        }
+    };
+
+    let status = StatusCode::from_u16(upstream.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
+    let guard = state.enter_request();
+    let body = if status.is_success() {
+        Body::from_stream(TrackedStream {
+            inner: Box::pin(super::cloudcode_mapping::CloudCodeRewrapStream::new(
+                upstream.stream,
+            )) as companion_providers::ByteStream,
+            guard,
+        })
+    } else {
+        Body::from_stream(TrackedStream {
+            inner: upstream.stream,
+            guard,
+        })
+    };
+
+    Response::builder()
+        .status(status)
+        .header(
+            header::CONTENT_TYPE,
+            if path_and_query.contains("alt=sse") {
+                "text/event-stream"
+            } else {
+                "application/json"
+            },
+        )
+        .header(header::X_CONTENT_TYPE_OPTIONS, "nosniff")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(body)
+        .ok()
+}
 fn unix_timestamp_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -344,6 +427,33 @@ pub(super) async fn cloudcode_or_not_found_handler(
     let started_at = Instant::now();
 
     let active = state.active_provider().await;
+
+    // Built-in model mapping: when the operator mapped this built-in Antigravity source model to a
+    // companion provider, dispatch there and re-wrap the answer in a CloudCode envelope. Unmapped
+    // requests keep the byte-for-byte pass-through below unchanged.
+    if should_tee_request
+        && let Some(model) = builtin_model.as_deref()
+        && let Some(target) = active
+            .builtin_model_mappings
+            .get(model)
+            .and_then(|raw| super::cloudcode_mapping::MappingTarget::parse(raw))
+    {
+        tracing::info!(
+            source_model = %model,
+            provider = %target.provider,
+            model = %target.model,
+            "builtin model mapping: dispatch"
+        );
+        if let Some(response) =
+            mapped_builtin_response(&state, &active, &target, &path_and_query, &body_bytes).await
+        {
+            return response;
+        }
+        tracing::warn!(
+            source_model = %model,
+            "builtin model mapping: not applicable, falling back to pass-through"
+        );
+    }
     let upstream = match active
         .cloudcode
         .forward_raw(method, &path_and_query, &headers, body_bytes)

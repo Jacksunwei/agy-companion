@@ -1,4 +1,5 @@
 mod cloudcode;
+mod cloudcode_mapping;
 mod gemini;
 mod internal;
 mod middleware;

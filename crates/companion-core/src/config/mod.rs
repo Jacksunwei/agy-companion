@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::num::NonZeroU16;
 use std::path::{Path, PathBuf};
@@ -425,10 +426,72 @@ pub struct Config {
     pub cloudcode: CloudCodeConfig,
     pub providers: ProvidersConfig,
     pub usage_dir: Option<PathBuf>,
+    /// Map a built-in Antigravity source model to a companion target model
+    /// (`"<provider>:<model>"`). Applies on the CloudCode generation path only.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub builtin_model_mappings: BTreeMap<String, String>,
     #[serde(default)]
     pub launcher_auto_start: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub check_for_updates: Option<bool>,
+}
+
+/// Providers a `builtin_model_mappings` target may name.
+pub const BUILTIN_MODEL_MAPPING_PROVIDERS: &[&str] = &[
+    "opencode-go",
+    "gemini",
+    "openai-codex",
+    "ollama",
+    "openrouter",
+];
+
+/// Validates and normalizes the `builtin_model_mappings` map.
+///
+/// Keys are built-in Antigravity source model ids; values are `<provider>:<model>`.
+/// Everything is trimmed and keys are ASCII-lowercased so matching is deterministic.
+fn validate_builtin_model_mappings(
+    raw: BTreeMap<String, String>,
+) -> Result<BTreeMap<String, String>, CoreError> {
+    let mut out = BTreeMap::new();
+    for (source, target) in raw {
+        let source = source.trim().to_ascii_lowercase();
+        if source.is_empty()
+            || source.len() > 128
+            || !source
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_'))
+        {
+            return Err(CoreError::InvalidField {
+                field: "builtin_model_mappings key".to_string(),
+                reason: "must be a model id of 1..=128 chars using a-z, 0-9, '-', '.', '_'"
+                    .to_string(),
+            });
+        }
+        let Some((provider, model)) = target.trim().split_once(':') else {
+            return Err(CoreError::InvalidField {
+                field: format!("builtin_model_mappings[{source}]"),
+                reason: "must be '<provider>:<model>'".to_string(),
+            });
+        };
+        if !BUILTIN_MODEL_MAPPING_PROVIDERS.contains(&provider) {
+            return Err(CoreError::InvalidField {
+                field: format!("builtin_model_mappings[{source}]"),
+                reason: format!(
+                    "unknown provider '{provider}' (expected one of {})",
+                    BUILTIN_MODEL_MAPPING_PROVIDERS.join(", ")
+                ),
+            });
+        }
+        let model = model.trim();
+        if model.is_empty() || model.len() > 256 || model.contains(char::is_whitespace) {
+            return Err(CoreError::InvalidField {
+                field: format!("builtin_model_mappings[{source}]"),
+                reason: "target model must be 1..=256 chars without whitespace".to_string(),
+            });
+        }
+        out.insert(source, format!("{provider}:{model}"));
+    }
+    Ok(out)
 }
 
 impl Default for Config {
@@ -439,6 +502,7 @@ impl Default for Config {
             cloudcode: CloudCodeConfig::default(),
             providers: ProvidersConfig::default(),
             usage_dir: None,
+            builtin_model_mappings: BTreeMap::new(),
             launcher_auto_start: None,
             check_for_updates: None,
         }
@@ -660,6 +724,8 @@ struct RawConfig {
     cloudcode: RawCloudCodeConfig,
     providers: RawProvidersConfig,
     usage_dir: Option<PathBuf>,
+    #[serde(default)]
+    builtin_model_mappings: BTreeMap<String, String>,
     launcher_auto_start: Option<bool>,
     check_for_updates: Option<bool>,
 }
@@ -672,6 +738,7 @@ impl Default for RawConfig {
             cloudcode: RawCloudCodeConfig::default(),
             providers: RawProvidersConfig::default(),
             usage_dir: None,
+            builtin_model_mappings: BTreeMap::new(),
             launcher_auto_start: None,
             check_for_updates: None,
         }
@@ -1177,6 +1244,9 @@ impl Config {
         opencode_go.enabled_models =
             crate::opencode_go::normalize_enabled_opencode_go_models(opencode_go.enabled_models)?;
 
+        let builtin_model_mappings =
+            validate_builtin_model_mappings(raw_cfg.builtin_model_mappings)?;
+
         let config = Config {
             schema_version: raw_cfg.schema_version,
             proxy: ProxyConfig { host, port },
@@ -1209,6 +1279,7 @@ impl Config {
                 opencode_go,
             },
             usage_dir: raw_cfg.usage_dir,
+            builtin_model_mappings,
             launcher_auto_start: raw_cfg.launcher_auto_start,
             check_for_updates: raw_cfg.check_for_updates,
         };
