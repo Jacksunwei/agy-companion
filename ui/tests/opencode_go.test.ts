@@ -829,6 +829,18 @@ test("quota tiles preserve #quota-popover and focused tile across identical poll
   assert.equal(pop.classList.contains("visible"), true);
   assert.equal(env.document.activeElement, tile1);
 
+  // Capture-phase scroll on parent container dismisses open #quota-popover
+  const scroller = env.document.createElement("main");
+  scroller.className = "pane-scroll";
+  env.document.body.append(scroller);
+  scroller.append(root as unknown as FakeNode);
+  scroller.dispatchEvent(new FakeEvent("scroll"));
+  assert.equal(pop.classList.contains("visible"), false);
+
+  tile1.dispatchEvent(new FakeEvent("mouseenter"));
+  tile1.focus();
+  assert.equal(pop.classList.contains("visible"), true);
+
   // 1) Identical refreshUsage preserves DOM node, popover, and focus
   nowMs += 60_000;
   await card.refreshUsage();
@@ -887,4 +899,45 @@ test("quota tiles preserve #quota-popover and focused tile across identical poll
   await card.refreshUsage();
   assert.equal(root.querySelector(".codex-limit"), tile3);
   assert.equal(tile3.getAttribute("aria-valuenow"), "20");
+});
+
+test("OpenCode Go disabled Save button ignores focus() until key input enables it", async (t) => {
+  const env = installFakeDom();
+  const tooltip = createTooltipController(env.document.body as unknown as HTMLElement);
+  const scrollWrap = env.document.createElement("div");
+  const card = createOpenCodeGoCard({
+    callTool: async (name, _args, parser) => {
+      const raw =
+        name === "test_opencode_go"
+          ? { ok: true, message: "Connected", usage: { rolling: { status: "ok", percent: 30 } } }
+          : status(false, ["glm-5.4"]);
+      const data = parser(raw);
+      return data === null ? { ok: false, error: "bad" } : { ok: true, data };
+    },
+    onOpenExternalUrl: () => {},
+    tooltip,
+  });
+  t.after(() => {
+    card.destroy();
+    tooltip.destroy();
+    env.teardown();
+  });
+
+  scrollWrap.append(card.root as unknown as FakeNode);
+  env.document.body.append(scrollWrap);
+  await card.refresh();
+
+  const root = card.root as unknown as ReturnType<typeof env.document.createElement>;
+  const saveBtn = root.querySelectorAll("button").find((node) => node.textContent === "Save")!;
+  assert.equal(saveBtn.disabled, true);
+  assert.equal(root.querySelectorAll("[disabled]").includes(saveBtn), true);
+  saveBtn.focus();
+  assert.equal(env.document.activeElement, null, "disabled Save button must not accept focus()");
+
+  const input = root.querySelector("#opencode-go-api-key")! as unknown as HTMLInputElement;
+  input.value = "sk-opencode-valid";
+  (input as unknown as { dispatchEvent(e: FakeEvent): void }).dispatchEvent(new FakeEvent("input"));
+  assert.equal(saveBtn.disabled, false);
+  saveBtn.focus();
+  assert.equal(env.document.activeElement, saveBtn);
 });
