@@ -20,13 +20,19 @@ description: Product, UX, and model-catalog guardrails for agy-companion. Activa
 ## Zero AI Slop in Aux Panel UI
 
 - **Full-width single-column layout:** Span the full panel width with zero narrow centered max-width boxes, 2-column dashboards, or decorative cards.
-- **Modern web platform baseline:** Prefer native Chromium/Baseline primitives (`light-dark()`, `popover` API, `:has()`, `scrollbar-gutter: stable`, `rem` typography, `prefers-contrast`) over custom JS/CSS re-implementations, with zero runtime polyfills or external CDN loads (S5).
+- **Modern web platform baseline:** Prefer native Chromium/Baseline primitives (`light-dark()`, `popover` API, `:has()`, `rem` typography, `prefers-contrast`) over custom JS/CSS re-implementations, with zero runtime polyfills or external CDN loads (S5).
 - **No redundant metadata:** Never display facts the user already knows (e.g., OS/platform badge).
 - **Unambiguous user copy:**
   - Say **"Quit and reopen Antigravity (`⌘Q`)"** — never vague "Restart" that sounds like an OS reboot.
   - Frame opt-out switches negatively with clear consequence (e.g., **"Disable proxy"** with warning rather than ambiguous "Auto-start with Antigravity").
 - **Minimal footer:** Show only a compact status dot (`Live` / unhealthy alert), proxy RAM usage, and a health-only popover (never clutter the footer with enabled-model lists).
 - **Session-accurate Monitor tab:** Reflect the current session's live traffic and capture built-in Antigravity model requests even before an external provider key is configured.
+
+## UI Architecture & Test Guardrails
+
+- **Provider composition:** Build API-key and model-chip sections from `ui/src/provider_card.ts` (`createApiKeySection`, `createModelChipStrip`) and wire mutations through `ui/src/provider_actions.ts`. Keep `SettingsViewActions` strictly Advanced-only (`AdvancedSettingsActions`) and reuse shared `.ui-switch.is-ok` styles instead of per-provider switch CSS.
+- **Concurrency, focus safety & module hygiene:** Route all write-lockout gates through `isWriteInFlight(state, excludeOpenCodeGo)`, wipe secret drafts on `Clear` / `configured → unconfigured` (`C3`), and wrap quota views in `createDeferredQuotaRenderer` (`#quota-popover` and focus-safe deferral). Enforce `erasableSyntaxOnly` + `verbatimModuleSyntax`, zero circular imports, zero `innerHTML` or internal codename tokens, and keep every `ui/src/*.ts` file `< 1,100` prod LOC.
+- **Typed UI tests (`ui/tests/`):** Validate both `tsconfig.json` and `tsconfig.tests.json` via `npm --prefix ui run typecheck`, import `mountApp()` from `ui/src/app.ts` directly (no `registerHooks` or `?case=` ESM reloads), and keep focused `ui/tests/*_view.test.ts` suites `< 1,500` LOC using shared `ui/tests/helpers/fixtures.ts`.
 
 ## UI PR Before / After Evidence
 
