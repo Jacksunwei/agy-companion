@@ -131,7 +131,11 @@ Backed by `crates/companion-core/src/usage/query.rs` (`get_usage` over `usage_ev
 ### 4.4 Tab 3 — Settings
 
 #### Antigravity Subscription Card (`ui/src/antigravity_quota.ts`)
-- Shown above `.provider-stack` whenever `antigravity_subscription` is populated from the Language Server (`tier_name`, optional redacted/scoped email badge, and model-group `5-hour limit` / `Weekly limit` tiles). When a group's `weekly` bucket is exhausted (`<= 0%`), the `5h` bucket is capped at `0%` (`disabled: true`) while preserving `resets_at_ms`.
+- Rendered above `.provider-stack` from `antigravity_subscription` and `antigravity_subscription_state` (`"loading" | "ready" | "unavailable"`):
+  - **`ready` (`antigravity_subscription` populated):** Shows `tier_name` (and optional redacted/scoped email badge) plus model-group `5-hour limit` / `Weekly limit` tiles. When a group's `weekly` bucket is exhausted (`<= 0%`), the `5h` bucket is capped at `0%` (`disabled: true`) while preserving `resets_at_ms`.
+  - **`loading` (initial sidecar LS fetch in flight):** Renders a calm placeholder (`Loading…` pill + `Loading usage limits…` note) so the card does not pop in above **Google AI Studio** once the LS responds (coerced to hidden if the sidecar becomes `session_expired` or `disconnected` before data arrives).
+  - **`unavailable` (cold LS failure or `Unauthenticated`):** Renders `Unavailable` pill + `Usage limits unavailable` note while the cache retries after its `15s` error TTL (transient errors after a `ready` fetch preserve the last loaded tiles).
+  - **Hidden (`None` / standalone / `Ok(None)`):** Omitted on standalone runs and when the LS authoritatively reports no consumer quota (organization/pay-as-you-go/signed out).
 
 #### Section A — `Model providers` (`.provider-stack`)
 All five provider cards share the symmetric compact `.prov-card` anatomy (`.prov-hdr`, right-aligned `.prov-actions`, `Enabled models` hidden until configured, clamped tooltips on curated cards and model-ID `title` tooltips on OpenCode Go, inline 2-click `Clear` / `Sign out` confirmation with `.confirm-row`):
@@ -172,7 +176,7 @@ Closed by default; contains:
 ### 4.5 Pinned Footer (`36px`) & Automatic Sync
 - **Left status trigger (`<button aria-expanded aria-controls="status-popover">`):** Healthy green dot + **`Live`**, or amber dot (**`Proxy offline · Retrying…`**, **`Proxy disabled`**, **`Reopen needed`**). Opens the anchored **Proxy health** popover (`Address`, `Plan`, `Version`, `Memory`, and `Issue` when unhealthy).
 - **Right-side memory indicator:** Quiet `XX MB RAM` when `proxy_rss_bytes` is available (hidden offline).
-- **Automatic polling:** Visibility-aware background polling (`10s` healthy while visible, paused while hidden, throttled re-check on focus/visibility, `3s → 5s → 10s` unhealthy backoff) with `snapshotEpoch` stale-drop and write lockout.
+- **Automatic polling:** Visibility-aware background polling (`1_000ms` quick poll while `antigravity_subscription == null && antigravity_subscription_state === "loading"`, `2s` while Codex OAuth login is pending, `10s` healthy while visible, paused while hidden, throttled re-check on focus/visibility, `3s → 5s → 10s` unhealthy backoff) with `snapshotEpoch` stale-drop and write lockout.
 
 ---
 

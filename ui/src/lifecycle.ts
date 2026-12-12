@@ -130,7 +130,15 @@ export function createLifecycleController(deps: LifecycleControllerDeps): Lifecy
       state.snapshot?.codex_login_pending === true ||
       (state.codexAuthorizeUrl !== null &&
         state.snapshot?.config.providers.codex.authenticated !== true);
-    const delayMs = nextPollDelayMs(reachable, state.unhealthyStreak, codexPending);
+    const antigravityLoading =
+      state.snapshot?.antigravity_subscription == null &&
+      state.snapshot?.antigravity_subscription_state === "loading";
+    const delayMs = nextPollDelayMs(
+      reachable,
+      state.unhealthyStreak,
+      codexPending,
+      antigravityLoading,
+    );
     const scheduledAtMs = now();
     const myEpoch = pollEpoch;
     pollTimer = win.setTimeout(() => {

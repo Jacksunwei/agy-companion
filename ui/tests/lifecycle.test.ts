@@ -13,13 +13,14 @@ import {
   type WakeRefreshOptions,
 } from "../src/lifecycle.ts";
 import {
+  ANTIGRAVITY_LOADING_POLL_MS,
   CODEX_PENDING_POLL_MS,
   HEALTHY_POLL_MS,
   TIMER_DRIFT_WAKE_THRESHOLD_MS,
   UNHEALTHY_BACKOFF_MS,
 } from "../src/state.ts";
 import { parseSettingsSnapshot } from "../src/decoders.ts";
-import { type SettingsSnapshot } from "../src/types.ts";
+import { type AntigravitySubscriptionState, type SettingsSnapshot } from "../src/types.ts";
 
 type ListenerFn = (event: unknown) => void;
 
@@ -34,6 +35,8 @@ function makeSnapshot(opts: {
   reachable?: boolean;
   codexLoginPending?: boolean;
   codexAuthenticated?: boolean;
+  antigravitySubscriptionState?: AntigravitySubscriptionState | null;
+  withAntigravitySubscription?: boolean;
 } = {}): SettingsSnapshot {
   const parsed = parseSettingsSnapshot(structuredClone(ACTIVE_SNAPSHOT_RAW));
   if (parsed === null) {
@@ -46,6 +49,21 @@ function makeSnapshot(opts: {
       reachable: opts.reachable ?? true,
     },
     codex_login_pending: opts.codexLoginPending ?? false,
+    antigravity_subscription: opts.withAntigravitySubscription
+      ? {
+          tier_name: "Google AI Pro",
+          email: null,
+          groups: [
+            {
+              display_name: "Gemini",
+              buckets: [
+                { window: "5h", remaining_fraction: 0.9, resets_at_ms: null, disabled: false },
+              ],
+            },
+          ],
+        }
+      : null,
+    antigravity_subscription_state: opts.antigravitySubscriptionState ?? null,
     config: {
       ...parsed.config,
       providers: {
@@ -444,6 +462,68 @@ describe("ui/src/lifecycle.ts lifecycle controller", () => {
     const countAfterDestroy = h.timers.length;
     h.controller.scheduleNextPoll();
     assert.equal(h.timers.length, countAfterDestroy);
+  });
+
+  it("scheduleNextPoll uses ANTIGRAVITY_LOADING_POLL_MS (1s) while cold-loading, returns to 10s on ready/unavailable/null, and preserves codex/unhealthy priority", () => {
+    const h = createHarness({ initialNowMs: 70_000 });
+
+    // Cold loading -> 1_000ms
+    h.state.snapshot = makeSnapshot({ antigravitySubscriptionState: "loading" });
+    h.controller.scheduleNextPoll();
+    assert.equal(h.timers.at(-1)?.delay, ANTIGRAVITY_LOADING_POLL_MS);
+
+    // codexLoginPending (2_000ms) takes priority over antigravityLoading
+    h.state.snapshot = makeSnapshot({
+      codexLoginPending: true,
+      antigravitySubscriptionState: "loading",
+    });
+    h.controller.scheduleNextPoll();
+    assert.equal(h.timers.at(-1)?.delay, CODEX_PENDING_POLL_MS);
+
+    // UNHEALTHY_BACKOFF_MS takes priority when unreachable or unhealthyStreak > 0
+    h.state.snapshot = makeSnapshot({
+      reachable: false,
+      antigravitySubscriptionState: "loading",
+    });
+    h.state.unhealthyStreak = 2;
+    h.controller.scheduleNextPoll();
+    assert.equal(h.timers.at(-1)?.delay, UNHEALTHY_BACKOFF_MS[1]);
+
+    h.state.snapshot = makeSnapshot({
+      reachable: true,
+      antigravitySubscriptionState: "loading",
+    });
+    h.state.unhealthyStreak = 1;
+    h.controller.scheduleNextPoll();
+    assert.equal(h.timers.at(-1)?.delay, UNHEALTHY_BACKOFF_MS[0]);
+
+    // Healthy again, resolves to ready -> 10_000ms
+    h.state.unhealthyStreak = 0;
+    h.state.snapshot = makeSnapshot({
+      withAntigravitySubscription: true,
+      antigravitySubscriptionState: "ready",
+    });
+    h.controller.scheduleNextPoll();
+    assert.equal(h.timers.at(-1)?.delay, HEALTHY_POLL_MS);
+
+    // Even if state says loading while cached subscription is already present -> 10_000ms
+    h.state.snapshot = makeSnapshot({
+      withAntigravitySubscription: true,
+      antigravitySubscriptionState: "loading",
+    });
+    h.controller.scheduleNextPoll();
+    assert.equal(h.timers.at(-1)?.delay, HEALTHY_POLL_MS);
+
+    // Unavailable or null -> 10_000ms
+    h.state.snapshot = makeSnapshot({ antigravitySubscriptionState: "unavailable" });
+    h.controller.scheduleNextPoll();
+    assert.equal(h.timers.at(-1)?.delay, HEALTHY_POLL_MS);
+
+    h.state.snapshot = makeSnapshot({ antigravitySubscriptionState: null });
+    h.controller.scheduleNextPoll();
+    assert.equal(h.timers.at(-1)?.delay, HEALTHY_POLL_MS);
+
+    h.controller.destroy();
   });
 
   it("distinguishes normal poll ticks from timer-drift wake rechecks", () => {

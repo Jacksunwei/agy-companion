@@ -784,6 +784,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
         ollama_balance: None,
         openrouter_key_status: None,
         antigravity_subscription: None,
+        antigravity_subscription_state: None,
         platform: HostPlatform::Macos,
         account_plan: AccountPlanStatus {
             mode: AccountPlanMode::Auto,
@@ -912,6 +913,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
         ollama_balance: None,
         openrouter_key_status: None,
         antigravity_subscription: None,
+        antigravity_subscription_state: None,
         platform: HostPlatform::Macos,
         account_plan: AccountPlanStatus::from_config_and_stats(&CloudCodeUpstream::Auto, None),
         proxy_rss_bytes: None,
@@ -1970,6 +1972,36 @@ async fn settings_snapshot_omits_ls_catalog_refreshed_when_false_and_serializes_
     let round_tripped_true: SettingsSnapshot =
         serde_json::from_value(when_true).expect("deserialize true");
     assert!(round_tripped_true.ls_catalog_refreshed);
+}
+
+#[test]
+fn antigravity_subscription_state_round_trips_and_omits_when_none() {
+    use crate::AntigravitySubscriptionState;
+
+    const ACTIVE_FIXTURE: &str =
+        include_str!("../../../../ui/tests/fixtures/settings_snapshot_active.json");
+    let base: SettingsSnapshot = serde_json::from_str(ACTIVE_FIXTURE).expect("deserialize fixture");
+    assert_eq!(base.antigravity_subscription_state, None);
+
+    let base_json = serde_json::to_value(&base).expect("serialize base");
+    assert!(
+        base_json.get("antigravity_subscription_state").is_none(),
+        "antigravity_subscription_state must be omitted when None: {base_json}"
+    );
+
+    for (variant, wire) in [
+        (AntigravitySubscriptionState::Loading, "loading"),
+        (AntigravitySubscriptionState::Ready, "ready"),
+        (AntigravitySubscriptionState::Unavailable, "unavailable"),
+    ] {
+        let mut snap = base.clone();
+        snap.antigravity_subscription_state = Some(variant);
+        let serialized = serde_json::to_value(&snap).expect("serialize state");
+        assert_eq!(serialized["antigravity_subscription_state"], json!(wire));
+        let round_tripped: SettingsSnapshot =
+            serde_json::from_value(serialized).expect("deserialize state");
+        assert_eq!(round_tripped.antigravity_subscription_state, Some(variant));
+    }
 }
 
 #[test]

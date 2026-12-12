@@ -13,6 +13,7 @@ import type {
 } from "./types.ts";
 
 export const HEALTHY_POLL_MS = 10_000;
+export const ANTIGRAVITY_LOADING_POLL_MS = 1_000;
 export const CODEX_PENDING_POLL_MS = 2_000;
 export const UNHEALTHY_BACKOFF_MS: ReadonlyArray<number> = [3_000, 5_000, 10_000];
 export const CATALOG_POLL_INTERVAL_MS = 300_000;
@@ -184,12 +185,13 @@ export function nextPollDelayMs(
   reachable: boolean,
   unhealthyStreak: number,
   codexLoginPending = false,
+  antigravityLoading = false,
 ): number {
   if (codexLoginPending) {
     return CODEX_PENDING_POLL_MS;
   }
   if (reachable && unhealthyStreak === 0) {
-    return HEALTHY_POLL_MS;
+    return antigravityLoading ? ANTIGRAVITY_LOADING_POLL_MS : HEALTHY_POLL_MS;
   }
   const idx = Math.min(
     Math.max(0, unhealthyStreak - 1),

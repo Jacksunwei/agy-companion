@@ -251,10 +251,11 @@ describe("Quota views & Antigravity subscription", () => {
       }
       return raw;
     };
-    const snapshotFor = (sub: unknown) => {
+    const snapshotFor = (sub: unknown, subState?: unknown) => {
       const snapshot = parseSettingsSnapshot({
         ...loadFixture<Record<string, unknown>>("settings_snapshot_active.json"),
         antigravity_subscription: sub,
+        ...(subState !== undefined ? { antigravity_subscription_state: subState } : {}),
       });
       assert.ok(snapshot);
       return snapshot;
@@ -412,6 +413,137 @@ describe("Quota views & Antigravity subscription", () => {
       assert.equal(pop.querySelector(".quota-pop-pct")?.textContent, "0% left");
       assert.equal(pop.querySelector(".quota-pop-note")?.textContent, "Blocked by weekly limit");
       rows[0].dispatchEvent(new FakeEvent("mouseleave"));
+    });
+
+    it("renders loading, unavailable, transitions (loading->ready, loading->unavailable, ready->hidden), and respects sidecar status", (t) => {
+      t.mock.method(Date, "now", () => now);
+      const { root, view } = makeHarness();
+      const card = root.querySelector('[data-provider="antigravity"]')!;
+      const pill = card.querySelector(".prov-hdr .tag")!;
+      const dot = pill.querySelector(".sdot")!;
+      const statusText = pill.querySelector(".codex-status-text")!;
+
+      // 1) Cold-start loading state
+      view.update(makeState({ snapshot: snapshotFor(null, "loading") }));
+      assert.equal(card.hidden, false);
+      assert.equal(pill.className, "tag codex-status-tag");
+      assert.equal(pill.classList.contains("tag-ok"), false);
+      assert.equal(dot.hidden, true);
+      assert.equal(statusText.textContent, "Loading\u2026");
+      assert.equal(pill.getAttribute("title"), null);
+      assert.equal(card.querySelectorAll("button").length, 0);
+      assert.equal(card.querySelectorAll(".codex-limit").length, 0);
+      assert.equal(card.querySelector(".codex-limit-note")?.textContent, "Loading usage limits\u2026");
+
+      // 2) Transition loading -> ready
+      view.update(makeState({ snapshot: snapshotFor(subscription(), "ready") }));
+      assert.equal(card.hidden, false);
+      assert.equal(pill.className, "tag tag-ok codex-status-tag");
+      assert.equal(dot.hidden, false);
+      assert.equal(dot.classList.contains("ok"), true);
+      assert.equal(statusText.textContent, "Google AI Pro \u00b7 user@example.com");
+      assert.equal(pill.getAttribute("title"), "Google AI Pro \u00b7 user@example.com");
+      assert.equal(card.querySelector(".codex-limit-note"), null);
+      assert.equal(card.querySelectorAll(".codex-limit").length, 4);
+
+      // 3) Transition ready -> hidden resets badge via onClear
+      view.update(makeState({ snapshot: snapshotFor(null, null) }));
+      assert.equal(card.hidden, true);
+      assert.equal(pill.className, "tag codex-status-tag");
+      assert.equal(dot.hidden, true);
+      assert.equal(statusText.textContent, "");
+      assert.equal(pill.getAttribute("title"), null);
+      assert.equal(card.querySelectorAll(".codex-limit").length, 0);
+
+      // 4) Transition loading -> unavailable
+      view.update(makeState({ snapshot: snapshotFor(null, "loading") }));
+      assert.equal(statusText.textContent, "Loading\u2026");
+      view.update(makeState({ snapshot: snapshotFor(null, "unavailable") }));
+      assert.equal(card.hidden, false);
+      assert.equal(pill.className, "tag codex-status-tag");
+      assert.equal(dot.hidden, true);
+      assert.equal(statusText.textContent, "Unavailable");
+      assert.equal(pill.getAttribute("title"), null);
+      assert.equal(card.querySelectorAll("button").length, 0);
+      assert.equal(card.querySelectorAll(".codex-limit").length, 0);
+      assert.equal(card.querySelector(".codex-limit-note")?.textContent, "Usage limits unavailable");
+
+      // 5) Sidecar session_expired / disconnected suppresses uncached loading/unavailable,
+      //    while preserving any already-cached subscription.
+      for (const sidecarStatus of ["session_expired", "disconnected"] as const) {
+        view.update(makeState({ sidecarStatus, snapshot: snapshotFor(null, "loading") }));
+        assert.equal(card.hidden, true, `${sidecarStatus} must hide uncached loading state`);
+        assert.equal(statusText.textContent, "");
+
+        view.update(makeState({ sidecarStatus, snapshot: snapshotFor(null, "unavailable") }));
+        assert.equal(card.hidden, true, `${sidecarStatus} must hide uncached unavailable state`);
+
+        view.update(makeState({ sidecarStatus, snapshot: snapshotFor(subscription(), "ready") }));
+        assert.equal(card.hidden, false, `${sidecarStatus} must preserve cached subscription`);
+        assert.equal(pill.className, "tag tag-ok codex-status-tag");
+        assert.equal(dot.hidden, false);
+        assert.equal(statusText.textContent, "Google AI Pro \u00b7 user@example.com");
+      }
+    });
+
+    it("defers ready -> unavailable header and body update while #quota-popover or focus is inside body", (t) => {
+      t.mock.method(Date, "now", () => now);
+      const card = createAntigravityCard();
+      t.after(() => card.destroy());
+      const cardRoot = card.root as unknown as FakeElement;
+      const host = env.document.createElement("div");
+      host.append(cardRoot);
+      env.document.body.append(host);
+
+      const pill = cardRoot.querySelector(".prov-hdr .tag")!;
+      const dot = pill.querySelector(".sdot")!;
+      const statusText = pill.querySelector(".codex-status-text")!;
+
+      // 1) Defer ready -> unavailable while #quota-popover is open on hover
+      card.update(subscription() as never, "ready");
+      const tile = cardRoot.querySelector(".codex-limit")!;
+      tile.dispatchEvent(new FakeEvent("mouseenter"));
+      const pop = env.document.getElementById("quota-popover")!;
+      assert.equal(pop.classList.contains("visible"), true);
+
+      card.update(null, "unavailable");
+      assert.equal(pill.className, "tag tag-ok codex-status-tag");
+      assert.equal(dot.hidden, false);
+      assert.equal(statusText.textContent, "Google AI Pro \u00b7 user@example.com");
+      assert.equal(cardRoot.querySelectorAll(".codex-limit").length, 4);
+
+      tile.dispatchEvent(new FakeEvent("mouseleave"));
+      assert.equal(pop.classList.contains("visible"), false);
+      assert.equal(pill.className, "tag codex-status-tag");
+      assert.equal(dot.hidden, true);
+      assert.equal(statusText.textContent, "Unavailable");
+      assert.equal(pill.getAttribute("title"), null);
+      assert.equal(
+        cardRoot.querySelector(".codex-limit-note")?.textContent,
+        "Usage limits unavailable",
+      );
+
+      // 2) Defer ready -> loading while a tile has keyboard focus
+      card.update(subscription() as never, "ready");
+      const tile2 = cardRoot.querySelector(".codex-limit")!;
+      tile2.focus();
+      assert.equal(env.document.activeElement, tile2);
+
+      card.update(null, "loading");
+      assert.equal(pill.className, "tag tag-ok codex-status-tag");
+      assert.equal(dot.hidden, false);
+      assert.equal(statusText.textContent, "Google AI Pro \u00b7 user@example.com");
+      assert.equal(cardRoot.querySelectorAll(".codex-limit").length, 4);
+
+      tile2.blur(null);
+      assert.equal(pill.className, "tag codex-status-tag");
+      assert.equal(dot.hidden, true);
+      assert.equal(statusText.textContent, "Loading\u2026");
+      assert.equal(pill.getAttribute("title"), null);
+      assert.equal(
+        cardRoot.querySelector(".codex-limit-note")?.textContent,
+        "Loading usage limits\u2026",
+      );
     });
   });
 

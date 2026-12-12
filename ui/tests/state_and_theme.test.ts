@@ -4,6 +4,7 @@ import path from "node:path";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
+  ANTIGRAVITY_LOADING_POLL_MS,
   CATALOG_POLL_INTERVAL_MS,
   CODEX_PENDING_POLL_MS,
   FEEDBACK_AUTO_DISMISS_MS,
@@ -241,14 +242,18 @@ describe("ui/src/state.ts pure state helpers", () => {
     assert.equal(shouldApplyRefresh(1, 2, true), false);
   });
 
-  it("nextPollDelayMs uses CODEX_PENDING_POLL_MS (2s) while pending, HEALTHY_POLL_MS when healthy, and clamps backoff when unhealthy", () => {
+  it("nextPollDelayMs uses CODEX_PENDING_POLL_MS (2s), ANTIGRAVITY_LOADING_POLL_MS (1s), HEALTHY_POLL_MS (10s), and clamps backoff when unhealthy", () => {
     assert.equal(HEALTHY_POLL_MS, 10_000);
     assert.equal(CODEX_PENDING_POLL_MS, 2_000);
+    assert.equal(ANTIGRAVITY_LOADING_POLL_MS, 1_000);
     assert.deepEqual(UNHEALTHY_BACKOFF_MS, [3_000, 5_000, 10_000]);
 
     assert.equal(nextPollDelayMs(true, 0), 10_000);
+    assert.equal(nextPollDelayMs(true, 0, false, true), 1_000);
+    assert.equal(nextPollDelayMs(true, 0, true, true), 2_000);
     assert.equal(nextPollDelayMs(true, 0, true), 2_000);
     assert.equal(nextPollDelayMs(false, 2, true), 2_000);
+    assert.equal(nextPollDelayMs(false, 1, false, true), 3_000);
     assert.equal(nextPollDelayMs(false, 0), 3_000);
     assert.equal(nextPollDelayMs(false, 1), 3_000);
     assert.equal(nextPollDelayMs(false, 2), 5_000);
@@ -256,6 +261,7 @@ describe("ui/src/state.ts pure state helpers", () => {
     assert.equal(nextPollDelayMs(false, 99), 10_000);
     // Unhealthy RPC streak before snapshot flips unreachable
     assert.equal(nextPollDelayMs(true, 1), 3_000);
+    assert.equal(nextPollDelayMs(true, 1, false, true), 3_000);
   });
 
   it("toggleEnabledModel preserves catalog ordering, supports [] pause, preserves extras, and does not mutate input", () => {
