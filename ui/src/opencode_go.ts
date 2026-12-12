@@ -236,9 +236,11 @@ export function createOpenCodeGoCard(deps: OpenCodeGoCardDeps): {
   refresh: () => Promise<void>;
   refreshUsage: () => Promise<void>;
   update: (externalWriteBusy?: boolean) => void;
+  destroy: () => void;
 } {
   let status: OpenCodeGoStatus | null = null;
   let busy = false;
+  let destroyed = false;
   let externalWriteBusy = false;
   let editing = false;
   let clearConfirmOpen = false;
@@ -386,12 +388,13 @@ export function createOpenCodeGoCard(deps: OpenCodeGoCardDeps): {
   }
 
   async function loadUsage(): Promise<void> {
-    if (!canCallNow() || !status?.api_key_configured || usageLoading || busy) return;
+    if (destroyed || !canCallNow() || !status?.api_key_configured || usageLoading || busy) return;
     const epoch = usageEpoch;
     usageLoading = true;
     renderLimits();
     const outcome = await deps.callTool("test_opencode_go", {}, parseOpenCodeGoTestPayload);
     usageLoading = false;
+    if (destroyed) return;
     if (epoch !== usageEpoch || !status?.api_key_configured) {
       renderLimits();
       return;
@@ -428,7 +431,7 @@ export function createOpenCodeGoCard(deps: OpenCodeGoCardDeps): {
   }
 
   function isInteractive(): boolean {
-    return !busy && !isExternalBusy() && canCallNow();
+    return !destroyed && !busy && !isExternalBusy() && canCallNow();
   }
 
   function render(): void {
@@ -561,9 +564,14 @@ export function createOpenCodeGoCard(deps: OpenCodeGoCardDeps): {
     render();
     try {
       const outcome = await deps.callTool("save_opencode_go", args, parseOpenCodeGoStatus);
+      if (destroyed) return false;
       if (outcome.ok) {
         deps.bumpSnapshotEpoch?.();
         status = outcome.data;
+        if (args.api_key === "clear") {
+          editing = false;
+          keyInput.value = "";
+        }
         setLiveOpenCodeGoModelPrices(outcome.data.supported_models);
         showFeedback("ok", okText);
         deps.onCatalogMutated?.(outcome.data.ls_catalog_refreshed === true);
@@ -572,12 +580,16 @@ export function createOpenCodeGoCard(deps: OpenCodeGoCardDeps): {
       }
       return outcome.ok;
     } catch (err) {
-      showFeedback("err", formatCaughtError(err));
+      if (!destroyed) {
+        showFeedback("err", formatCaughtError(err));
+      }
       return false;
     } finally {
       busy = false;
-      deps.onBusyChange?.(false);
-      render();
+      if (!destroyed) {
+        deps.onBusyChange?.(false);
+        render();
+      }
     }
   }
 
@@ -601,6 +613,7 @@ export function createOpenCodeGoCard(deps: OpenCodeGoCardDeps): {
     const key = keyInput.value.trim();
     if (!key) return;
     void save({ api_key: { set: key } }, "API key saved").then((ok) => {
+      if (destroyed) return;
       if (ok) {
         keyInput.value = "";
         editing = false;
@@ -645,6 +658,10 @@ export function createOpenCodeGoCard(deps: OpenCodeGoCardDeps): {
   clearBtn.addEventListener("click", () => {
     if (!isInteractive()) return;
     clearConfirmOpen = !clearConfirmOpen;
+    if (clearConfirmOpen) {
+      editing = false;
+      keyInput.value = "";
+    }
     render();
   });
   cancelClearBtn.addEventListener("click", () => {
@@ -669,6 +686,7 @@ export function createOpenCodeGoCard(deps: OpenCodeGoCardDeps): {
     render();
     try {
       const outcome = await deps.callTool("test_opencode_go", {}, parseOpenCodeGoTestPayload);
+      if (destroyed) return;
       if (epoch === usageEpoch && status?.api_key_configured) {
         applyUsageResult(outcome);
       }
@@ -682,20 +700,25 @@ export function createOpenCodeGoCard(deps: OpenCodeGoCardDeps): {
         showFeedback("err", outcome.error);
       }
     } catch (err) {
-      showFeedback("err", formatCaughtError(err));
+      if (!destroyed) {
+        showFeedback("err", formatCaughtError(err));
+      }
     } finally {
       busy = false;
-      deps.onBusyChange?.(false);
-      render();
+      if (!destroyed) {
+        deps.onBusyChange?.(false);
+        render();
+      }
     }
   }
   testBtn.addEventListener("click", () => void runTest());
 
   async function refresh(): Promise<void> {
-    if (refreshInFlight || !canCallNow()) return;
+    if (destroyed || refreshInFlight || !canCallNow()) return;
     refreshInFlight = true;
     try {
       const outcome = await deps.callTool("get_opencode_go", {}, parseOpenCodeGoStatus);
+      if (destroyed) return;
       if (outcome.ok) {
         status = outcome.data;
         setLiveOpenCodeGoModelPrices(outcome.data.supported_models);
@@ -708,16 +731,26 @@ export function createOpenCodeGoCard(deps: OpenCodeGoCardDeps): {
     }
   }
 
+  function destroy(): void {
+    if (destroyed) return;
+    destroyed = true;
+    feedbackTimer.cancel();
+    deps.tooltip.hideIfInside(card);
+    hideQuotaPopoverIfInside(card);
+  }
+
   render();
   return {
     root: card,
     refresh,
     refreshUsage,
     update: (nextExternalWriteBusy?: boolean) => {
+      if (destroyed) return;
       if (nextExternalWriteBusy !== undefined) {
         externalWriteBusy = nextExternalWriteBusy;
       }
       render();
     },
+    destroy,
   };
 }

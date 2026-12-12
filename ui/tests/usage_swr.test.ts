@@ -884,3 +884,183 @@ test("OpenCode Go controls recover enabled state after save_opencode_go settles 
   await setImmediate();
   assert.equal(testOpenCodeGoCalls, testsBeforeClick + 1, "OpenCode Go Test button must remain clickable");
 });
+
+for (const provider of ["gemini", "ollama"] as const) {
+  test(`C3: ${provider} Clear after Replace wipes secret draft & DOM input, while Day-0 unconfigured typing survives 10s polls`, async (t) => {
+    const env = installFakeDom();
+    let mounted: ReturnType<typeof mountApp> = null;
+    t.after(() => {
+      mounted?.destroy();
+      env.teardown();
+    });
+    const hostEvents = env.document.createElement("div");
+    Object.assign(env.window, {
+      location: new URL("https://example.test/?token=fake-sidecar-token"),
+      addEventListener: hostEvents.addEventListener.bind(hostEvents),
+    });
+    const root = env.document.createElement("div");
+    root.id = "app";
+    env.document.body.append(root);
+
+    let configured = true;
+    let saveCalls = 0;
+    const makeSnap = (isConfigured: boolean) => {
+      const snap = structuredClone(baseSnapshot);
+      snap.config.providers[provider].api_key_configured = isConfigured;
+      snap.config.providers[provider].api_key_hint = isConfigured ? `${provider}...1234` : null;
+      return snap;
+    };
+
+    t.mock.method(globalThis, "fetch", async (path: string, init?: RequestInit) => {
+      if (path === "/_api/get_opencode_go") {
+        return Response.json({
+          api_key_configured: false,
+          api_key_hint: null,
+          enabled_models: [],
+          supported_models: [],
+        });
+      }
+      if (path === "/_api/get_settings") {
+        return Response.json(makeSnap(configured));
+      }
+      if (path === "/_api/save_settings") {
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        saveCalls += 1;
+        assert.equal(body.providers?.[provider]?.api_key, "clear");
+        configured = false;
+        return Response.json(makeSnap(false));
+      }
+      throw new Error(`unexpected call ${path}`);
+    });
+
+    mounted = mountApp();
+    assert.ok(mounted);
+    await setImmediate();
+    await setImmediate();
+
+    root.querySelector("#tab-settings")!.click();
+    const card = root.querySelector(`[data-provider="${provider}"]`)!;
+    const button = (label: string) =>
+      card.querySelectorAll("button").find((node) => node.textContent === label)!;
+    const input = () => card.querySelector(`#${provider}-api-key`)!;
+
+    // 1. Open Replace, type secret draft, then click Clear -> Confirm clear
+    button("Replace").click();
+    input().value = `${provider}-unsubmitted-draft-1234`;
+    input().dispatchEvent(new FakeEvent("input", { bubbles: true }));
+
+    button("Clear").click();
+    assert.equal(input().value, "", `opening ${provider} Clear confirmation must wipe DOM input`);
+
+    button("Confirm clear").click();
+    await setImmediate();
+    await setImmediate();
+
+    assert.equal(saveCalls, 1);
+    assert.equal(input().value, "", `C3: ${provider} unsubmitted draft must not reappear when unconfigured`);
+    button("Save").click();
+    await setImmediate();
+    assert.equal(saveCalls, 1, `C3: ${provider} draft must also be cleared so Save cannot submit stale draft`);
+
+    // 2. Day-0 unconfigured typing survives 10s get_settings polls
+    const day0Draft = `${provider}-day0-typing-5678`;
+    input().value = day0Draft;
+    input().dispatchEvent(new FakeEvent("input", { bubbles: true }));
+    env.flushTimers();
+    await setImmediate();
+    await setImmediate();
+    assert.equal(
+      input().value,
+      day0Draft,
+      `${provider} Day-0 unconfigured draft must survive 10s get_settings polls`,
+    );
+  });
+}
+
+test("mountApp ignores late in-flight save_opencode_go and test_opencode_go settlements after destroy and DOM teardown", async (t) => {
+  let fetchHandler: (path: string) => Promise<Response> = async (path) => {
+    throw new Error(`unexpected call ${path}`);
+  };
+  t.mock.method(globalThis, "fetch", async (path: string) => fetchHandler(path));
+
+  for (const op of ["save_opencode_go", "test_opencode_go"] as const) {
+    const env = installFakeDom();
+    let tornDown = false;
+    t.after(() => {
+      if (!tornDown) env.teardown();
+    });
+    const hostEvents = env.document.createElement("div");
+    Object.assign(env.window, {
+      location: new URL("https://example.test/?token=fake-sidecar-token"),
+      addEventListener: hostEvents.addEventListener.bind(hostEvents),
+    });
+    const root = env.document.createElement("div");
+    root.id = "app";
+    env.document.body.append(root);
+
+    let holdOp = false;
+    const pendingOp = Promise.withResolvers<Response>();
+    const ocgoStatus = (enabledModels: string[]) => ({
+      api_key_configured: true,
+      api_key_hint: "sk-o...1234",
+      enabled_models: enabledModels,
+      supported_models: [
+        { id: "glm-5.4", display_name: "GLM 5.4" },
+        { id: "kimi-k3.1-pro", display_name: "Kimi K3.1 Pro" },
+      ],
+      ls_catalog_refreshed: false,
+    });
+
+    fetchHandler = async (path: string) => {
+      if (path === "/_api/get_settings") {
+        return Response.json(structuredClone(baseSnapshot));
+      }
+      if (path === "/_api/get_opencode_go") {
+        return Response.json(ocgoStatus(["glm-5.4"]));
+      }
+      if (path === "/_api/test_opencode_go") {
+        if (holdOp && op === "test_opencode_go") {
+          return pendingOp.promise;
+        }
+        return Response.json({ ok: true, message: "Connected", usage: null });
+      }
+      if (path === "/_api/save_opencode_go") {
+        if (holdOp && op === "save_opencode_go") {
+          return pendingOp.promise;
+        }
+        return Response.json(ocgoStatus(["glm-5.4", "kimi-k3.1-pro"]));
+      }
+      throw new Error(`unexpected call ${path}`);
+    };
+
+    const mounted = mountApp();
+    assert.ok(mounted);
+    await setImmediate();
+    await setImmediate();
+
+    root.querySelector("#tab-settings")!.click();
+    await setImmediate();
+    const ocgoCard = root.querySelector('[data-provider="opencode-go"]')!;
+
+    holdOp = true;
+    if (op === "save_opencode_go") {
+      ocgoCard.querySelectorAll(".m-chip")[1]!.click();
+    } else {
+      ocgoCard.querySelectorAll("button").find((node) => node.textContent === "Test")!.click();
+    }
+
+    mounted.destroy();
+    env.teardown();
+    tornDown = true;
+
+    pendingOp.resolve(
+      Response.json(
+        op === "save_opencode_go"
+          ? ocgoStatus(["glm-5.4", "kimi-k3.1-pro"])
+          : { ok: true, message: "Connected", usage: null },
+      ),
+    );
+    await setImmediate();
+    await setImmediate();
+  }
+});

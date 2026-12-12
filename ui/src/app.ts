@@ -422,6 +422,8 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
         state.clearConfirmOpen = !state.clearConfirmOpen;
         if (state.clearConfirmOpen) {
           state.geminiKeyEditOpen = false;
+          state.apiKeyDraft = "";
+          settingsView.clearKeyInputDom();
         }
         updateSettingsViews();
       },
@@ -506,6 +508,8 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
         state.ollamaClearConfirmOpen = !state.ollamaClearConfirmOpen;
         if (state.ollamaClearConfirmOpen) {
           state.ollamaKeyEditOpen = false;
+          state.ollamaApiKeyDraft = "";
+          settingsView.clearOllamaKeyInputDom();
         }
         updateSettingsViews();
       },
@@ -548,6 +552,8 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
         state.openrouterClearConfirmOpen = !state.openrouterClearConfirmOpen;
         if (state.openrouterClearConfirmOpen) {
           state.openrouterKeyEditOpen = false;
+          state.openrouterApiKeyDraft = "";
+          settingsView.clearOpenRouterKeyInputDom();
         }
         updateSettingsViews();
       },
@@ -607,6 +613,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     tooltip,
     canCall: () => state.connected && !state.standalone && state.sidecarStatus !== "session_expired",
     onCatalogMutated: (lsCacheWarmed) => {
+      if (lifecycle.isDestroyed()) return;
       state.catalogRefreshReminder = {
         baselineCatalogRefreshAtMs: state.snapshot?.last_catalog_refresh_at_ms ?? null,
         changedAtMs: Date.now(),
@@ -616,6 +623,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     },
     isExternalWriteBusy: () => isWriteInFlight(state, true),
     onBusyChange: (busy) => {
+      if (lifecycle.isDestroyed()) return;
       state.opencodeGoBusy = busy;
       renderBanner();
       settingsView.update(state);
@@ -843,6 +851,10 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     if (shouldInvalidateUsageOnSnapshot(prevSnap, snap)) {
       invalidateUsageCache();
     }
+    const wasGeminiConfigured =
+      prevSnap?.config.providers.gemini.api_key_configured === true;
+    const wasOllamaConfigured =
+      prevSnap?.config.providers.ollama.api_key_configured === true;
     const wasCodexAuthed = prevSnap?.config.providers.codex.authenticated === true;
     const wasCodexPending =
       prevSnap?.codex_login_pending === true || state.codexAuthorizeUrl !== null;
@@ -853,10 +865,18 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     state.loadError = null;
     if (!snap.config.providers.gemini.api_key_configured) {
       state.geminiKeyEditOpen = false;
+      if (wasGeminiConfigured) {
+        state.apiKeyDraft = "";
+        settingsView.clearKeyInputDom();
+      }
     }
     if (!snap.config.providers.ollama.api_key_configured) {
       state.ollamaKeyEditOpen = false;
       state.ollamaClearConfirmOpen = false;
+      if (wasOllamaConfigured) {
+        state.ollamaApiKeyDraft = "";
+        settingsView.clearOllamaKeyInputDom();
+      }
     }
     const isOpenRouterConfigured = snap.config.providers.openrouter.api_key_configured === true;
     if (!isOpenRouterConfigured) {
@@ -864,6 +884,10 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       state.openrouterClearConfirmOpen = false;
       state.openrouterKeyStatus = null;
       state.openrouterKeyStaleError = null;
+      if (wasOpenRouterConfigured) {
+        state.openrouterApiKeyDraft = "";
+        settingsView.clearOpenRouterKeyInputDom();
+      }
     } else if (snap.openrouter_key_status !== undefined && snap.openrouter_key_status !== null) {
       state.openrouterKeyStatus = snap.openrouter_key_status;
       state.openrouterKeyStaleError = snap.openrouter_key_status.last_error ?? null;
@@ -1306,8 +1330,10 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
 
     if (outcome.ok) {
       state.snapshotEpoch += 1;
+      state.apiKeyDraft = "";
       state.geminiKeyEditOpen = false;
       state.clearConfirmOpen = false;
+      settingsView.clearKeyInputDom();
       setKeyFeedback({ tone: "warn", text: "Key cleared" }, FEEDBACK_AUTO_DISMISS_MS);
       state.catalogRefreshReminder = createCatalogRefreshReminder(
         state.snapshot,
@@ -1800,8 +1826,10 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
 
     if (outcome.ok) {
       state.snapshotEpoch += 1;
+      state.ollamaApiKeyDraft = "";
       state.ollamaKeyEditOpen = false;
       state.ollamaClearConfirmOpen = false;
+      settingsView.clearOllamaKeyInputDom();
       setOllamaKeyFeedback({ tone: "warn", text: "Key cleared" }, FEEDBACK_AUTO_DISMISS_MS);
       state.catalogRefreshReminder = createCatalogRefreshReminder(
         state.snapshot,
@@ -2113,10 +2141,12 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
 
     if (outcome.ok) {
       state.snapshotEpoch += 1;
+      state.openrouterApiKeyDraft = "";
       state.openrouterKeyEditOpen = false;
       state.openrouterClearConfirmOpen = false;
       state.openrouterKeyStatus = null;
       state.openrouterKeyStaleError = null;
+      settingsView.clearOpenRouterKeyInputDom();
       setOpenRouterKeyFeedback({ tone: "warn", text: "Key cleared" }, FEEDBACK_AUTO_DISMISS_MS);
       state.catalogRefreshReminder = createCatalogRefreshReminder(
         state.snapshot,
@@ -2431,6 +2461,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
         window.removeEventListener("resize", hideTooltipOnViewportChange);
       }
       settingsView.destroy();
+      openCodeGoCard.destroy();
       toastCtrl.destroy();
       themeCtrl.destroy();
       monitorCtrl.destroy();

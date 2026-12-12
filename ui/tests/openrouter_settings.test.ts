@@ -1181,4 +1181,107 @@ describe("createOpenRouterSettingsCard ZDR switch, non-destructive warnings & Op
       mounted.destroy();
     }
   });
+
+  it("C3: clears unsubmitted OpenRouter draft on Clear after Replace, while preserving Day-0 unconfigured draft across 10s polls", async (t) => {
+    const hostEvents = env.document.createElement("div");
+    Object.assign(env.window, {
+      location: new URL("https://example.test/?token=fake-sidecar-token"),
+      addEventListener: hostEvents.addEventListener.bind(hostEvents),
+    });
+    const appRoot = env.document.createElement("div");
+    appRoot.id = "app";
+    env.document.body.append(appRoot);
+
+    let configured = true;
+    let saveCalls = 0;
+
+    t.mock.method(globalThis, "fetch", async (path: string, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body ?? "{}"));
+      if (path === "/_api/get_opencode_go") {
+        return Response.json({
+          api_key_configured: false,
+          api_key_hint: null,
+          enabled_models: [],
+          supported_models: [],
+        });
+      }
+      if (path === "/_api/get_settings") {
+        return Response.json(
+          configured ? configuredOpenRouterSnapshot() : loadActiveSnapshot(),
+        );
+      }
+      if (path === "/_api/get_openrouter_models") {
+        return Response.json({
+          models: SAMPLE_CATALOG,
+          total_count: SAMPLE_CATALOG.length,
+          coding_ready_count: SAMPLE_CATALOG.filter((m) => m.coding_ready).length,
+          zdr_fetched: true,
+          zdr_error: null,
+          cached: false,
+          fetched_at_ms: 1_765_000_000_000,
+          curated_models: [...DEFAULT_ENABLED_OPENROUTER_MODELS],
+        });
+      }
+      if (path === "/_api/get_openrouter_key") {
+        return Response.json({
+          configured,
+          key_status: null,
+          stale: false,
+          last_error: null,
+        });
+      }
+      if (path === "/_api/save_settings") {
+        saveCalls += 1;
+        assert.equal(body.providers?.openrouter?.api_key, "clear");
+        configured = false;
+        return Response.json(loadActiveSnapshot());
+      }
+      throw new Error(`unexpected call ${path}`);
+    });
+
+    const mounted = mountApp();
+    assert.ok(mounted);
+    try {
+      await setImmediate();
+      await setImmediate();
+
+      appRoot.querySelector("#tab-settings")!.click();
+      const card = appRoot.querySelector('[data-provider="openrouter"]')!;
+      const button = (label: string) =>
+        card.querySelectorAll("button").find((node) => node.textContent === label)!;
+      const keyInp = () => card.querySelector("#openrouter-api-key")!;
+
+      // 1. Open Replace and type an unsubmitted draft, then click Clear -> Confirm clear
+      button("Replace").click();
+      keyInp().value = "sk-or-v1-unsubmitted-draft";
+      keyInp().dispatchEvent(new FakeEvent("input", { bubbles: true }));
+
+      button("Clear").click();
+      assert.equal(keyInp().value, "", "opening Clear confirmation must clear #openrouter-api-key DOM value");
+
+      button("Confirm clear").click();
+      await setImmediate();
+      await setImmediate();
+
+      assert.equal(saveCalls, 1);
+      assert.equal(keyInp().value, "", "C3: unsubmitted draft must not reappear when unconfigured");
+      button("Save").click();
+      await setImmediate();
+      assert.equal(saveCalls, 1, "C3: openrouterApiKeyDraft must also be empty so Save cannot submit stale draft");
+
+      // 2. Day-0 unconfigured user typing into #openrouter-api-key preserves draft across 10s polls
+      keyInp().value = "sk-or-v1-day0-typing";
+      keyInp().dispatchEvent(new FakeEvent("input", { bubbles: true }));
+      env.flushTimers();
+      await setImmediate();
+      await setImmediate();
+      assert.equal(
+        keyInp().value,
+        "sk-or-v1-day0-typing",
+        "Day-0 unconfigured draft must survive 10s get_settings polls",
+      );
+    } finally {
+      mounted.destroy();
+    }
+  });
 });
