@@ -44,7 +44,7 @@
       <td align="center" width="50%">
         <strong>Model Picker</strong><br />
         <sub>Built-in, AI Studio, Codex, Ollama &amp; OpenRouter</sub><br /><br />
-        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/model-picker.png" width="293" alt="Antigravity's native model picker showing built-in Gemini and Claude models alongside AI Studio, OpenAI Codex, and Ollama Cloud models with provider icons and a checkmark on the selected Ollama Cloud model" />
+        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/model-picker.png" width="420" alt="Antigravity's native model picker showing built-in Gemini and Claude models alongside AI Studio, OpenAI Codex, and Ollama Cloud models with provider icons and a checkmark on the selected Ollama Cloud model" />
       </td>
       <td align="center" width="50%">
         <strong>Settings</strong><br />
