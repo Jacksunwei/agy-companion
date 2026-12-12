@@ -1,9 +1,9 @@
-import {
-  formatCaughtError,
-  type ApiKeyPatch,
-  type SaveSettingsArgs,
-  type TestConnectionProvider,
-  type UsageRange,
+import { formatCaughtError } from "./decoder_primitives.ts";
+import type {
+  ApiKeyPatch,
+  SaveSettingsArgs,
+  TestConnectionProvider,
+  UsageRange,
 } from "./types.ts";
 
 export type SidecarContext = {

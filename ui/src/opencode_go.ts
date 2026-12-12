@@ -21,7 +21,8 @@ import type {
   SidecarApiOutcome,
   SidecarToolArgsMap,
 } from "./transport.ts";
-import { OPENCODE_GO_MODEL_PREFIX, formatCaughtError } from "./types.ts";
+import { OPENCODE_GO_MODEL_PREFIX } from "./catalogs.ts";
+import { formatCaughtError } from "./decoder_primitives.ts";
 
 export type OpenCodeGoModelPreset = {
   id: string;

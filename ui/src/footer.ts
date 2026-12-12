@@ -6,7 +6,8 @@ import {
   quitReopenSentence,
   supportsNativePopover,
 } from "./dom.ts";
-import { DEFAULT_CONFIG, type AppState } from "./types.ts";
+import { DEFAULT_CONFIG } from "./catalogs.ts";
+import type { AppState } from "./types.ts";
 
 export interface FooterController {
   footer: HTMLElement;

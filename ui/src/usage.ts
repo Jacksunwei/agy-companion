@@ -25,12 +25,14 @@ import {
   DEFAULT_CODEX_MODEL_PRESETS,
   DEFAULT_MODEL_PRESETS,
   DEFAULT_OLLAMA_MODEL_PRESETS,
-  type AppState,
-  type UsageBreakdownRow,
-  type UsageBucket,
-  type UsageGroup,
-  type UsageRange,
-  type UsageUnit,
+} from "./catalogs.ts";
+import type {
+  AppState,
+  UsageBreakdownRow,
+  UsageBucket,
+  UsageGroup,
+  UsageRange,
+  UsageUnit,
 } from "./types.ts";
 
 export interface UsageViewActions {

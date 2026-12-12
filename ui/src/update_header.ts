@@ -5,15 +5,14 @@ import {
   supportsNativePopover,
 } from "./dom.ts";
 import { createAutoDismissTimer } from "./state.ts";
-import {
-  compareSemVer,
-  type AppState,
-  type HostPlatform,
-  type InstallChannel,
-  type SettingsSnapshot,
-  type UpdateStatusSnapshot,
+import type {
+  AppState,
+  HostPlatform,
+  InstallChannel,
+  SettingsSnapshot,
+  UpdateStatusSnapshot,
 } from "./types.ts";
-import { resolveWhatsNew, type ResolvedWhatsNew } from "./whats_new.ts";
+import { compareSemVer, resolveWhatsNew, type ResolvedWhatsNew } from "./whats_new.ts";
 
 export const UPGRADE_POLL_INTERVAL_MS = 2_000;
 export const UPGRADE_DISCONNECT_GRACE_MS = 10_000;

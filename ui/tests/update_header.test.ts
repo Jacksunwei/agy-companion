@@ -5,10 +5,8 @@ import { setImmediate } from "node:timers/promises";
 import { mountApp } from "../src/app.ts";
 import { createFooterController } from "../src/footer.ts";
 import { callSidecarApi } from "../src/transport.ts";
+import { parseSettingsSnapshot, parseUpdateStatusSnapshot } from "../src/decoders.ts";
 import {
-  compareSemVer,
-  parseSettingsSnapshot,
-  parseUpdateStatusSnapshot,
   type AppState,
   type HostPlatform,
   type SettingsSnapshot,
@@ -29,6 +27,7 @@ import {
 import {
   WHATS_NEW_ENTRIES,
   WHATS_NEW_RELEASES_URL,
+  compareSemVer,
   resolveWhatsNew,
   type WhatsNewEntry,
 } from "../src/whats_new.ts";

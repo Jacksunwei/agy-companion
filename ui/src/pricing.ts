@@ -6,12 +6,14 @@ import {
   CURATED_OPENCODE_GO_MODELS,
   CURATED_OPENROUTER_MODEL_CATALOG,
   OPENCODE_GO_MODEL_PREFIX,
-  type ModelPreset,
-  type ModelSessionStats,
-  type OpenRouterModelInfo,
-  type UsageBreakdownRow,
-  type UsageBucket,
-  type UsageSummary,
+} from "./catalogs.ts";
+import type {
+  ModelPreset,
+  ModelSessionStats,
+  OpenRouterModelInfo,
+  UsageBreakdownRow,
+  UsageBucket,
+  UsageSummary,
 } from "./types.ts";
 
 export interface ModelListPrice {

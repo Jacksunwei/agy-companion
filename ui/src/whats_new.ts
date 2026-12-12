@@ -1,5 +1,74 @@
-import { compareSemVer, parseSemVerStrict } from "./types.ts";
 import rawEntries from "./whats_new.json" with { type: "json" };
+
+export interface ParsedSemVer {
+  major: number;
+  minor: number;
+  patch: number;
+  prerelease: Array<number | string>;
+}
+
+export function parseSemVerStrict(raw: string): ParsedSemVer | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  const dashIdx = trimmed.indexOf("-");
+  const core = dashIdx === -1 ? trimmed : trimmed.slice(0, dashIdx);
+  const preRaw = dashIdx === -1 ? null : trimmed.slice(dashIdx + 1);
+  const parts = core.split(".");
+  if (parts.length !== 3) return null;
+  const nums: number[] = [];
+  for (const part of parts) {
+    if (!/^(0|[1-9][0-9]*)$/.test(part)) return null;
+    const n = Number(part);
+    if (!Number.isSafeInteger(n)) return null;
+    nums.push(n);
+  }
+  const prerelease: Array<number | string> = [];
+  if (preRaw !== null) {
+    if (!preRaw) return null;
+    for (const ident of preRaw.split(".")) {
+      if (!ident || !/^[0-9A-Za-z-]+$/.test(ident)) return null;
+      if (/^[0-9]+$/.test(ident)) {
+        if (ident.length > 1 && ident.startsWith("0")) return null;
+        const n = Number(ident);
+        if (!Number.isSafeInteger(n)) return null;
+        prerelease.push(n);
+      } else {
+        prerelease.push(ident);
+      }
+    }
+  }
+  return { major: nums[0], minor: nums[1], patch: nums[2], prerelease };
+}
+
+export function compareSemVer(a: string, b: string): number | null {
+  const pa = parseSemVerStrict(a);
+  const pb = parseSemVerStrict(b);
+  if (!pa || !pb) return null;
+  if (pa.major !== pb.major) return pa.major < pb.major ? -1 : 1;
+  if (pa.minor !== pb.minor) return pa.minor < pb.minor ? -1 : 1;
+  if (pa.patch !== pb.patch) return pa.patch < pb.patch ? -1 : 1;
+
+  const aPre = pa.prerelease;
+  const bPre = pb.prerelease;
+  if (aPre.length === 0 && bPre.length === 0) return 0;
+  if (aPre.length === 0) return 1;
+  if (bPre.length === 0) return -1;
+
+  const len = Math.min(aPre.length, bPre.length);
+  for (let i = 0; i < len; i += 1) {
+    const ai = aPre[i];
+    const bi = bPre[i];
+    if (ai === bi) continue;
+    if (typeof ai === "number" && typeof bi === "number") {
+      return ai < bi ? -1 : 1;
+    }
+    if (typeof ai === "number") return -1;
+    if (typeof bi === "number") return 1;
+    return ai < bi ? -1 : 1;
+  }
+  if (aPre.length === bPre.length) return 0;
+  return aPre.length < bPre.length ? -1 : 1;
+}
 
 export type WhatsNewKind = "new" | "improved";
 

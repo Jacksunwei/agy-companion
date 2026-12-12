@@ -44,26 +44,30 @@ import {
   DEFAULT_ENABLED_MODELS,
   DEFAULT_ENABLED_OLLAMA_MODELS,
   DEFAULT_ENABLED_OPENROUTER_MODELS,
+} from "./catalogs.ts";
+import {
   parseGetOpenRouterKeyResult,
   parseGetOpenRouterModelsResult,
   parseSettingsSnapshot,
   parseStartCodexLoginPayload,
   parseTestConnectionPayload,
   parseUpdateStatusSnapshot,
-  parseUsageSummary,
   validateApiKey,
-  type AccountPlanChoice,
-  type ActiveTab,
-  type AppState,
-  type InlineFeedback,
-  type SaveSettingsArgs,
-  type SettingsSnapshot,
-  type UpdateStatusSnapshot,
-  type UsageCache,
-  type UsageGroup,
-  type UsageRange,
-  type UsageUnit,
+} from "./decoders.ts";
+import type {
+  AccountPlanChoice,
+  ActiveTab,
+  AppState,
+  InlineFeedback,
+  SaveSettingsArgs,
+  SettingsSnapshot,
+  UpdateStatusSnapshot,
+  UsageCache,
+  UsageGroup,
+  UsageRange,
+  UsageUnit,
 } from "./types.ts";
+import { parseUsageSummary } from "./usage_decoders.ts";
 import {
   callSidecarApi,
   detectSidecarContext,

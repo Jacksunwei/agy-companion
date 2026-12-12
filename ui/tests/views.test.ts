@@ -28,14 +28,16 @@ import {
   CURATED_CODEX_MODEL_CATALOG,
   CURATED_MODEL_CATALOG,
   CURATED_OLLAMA_MODEL_CATALOG,
-  parseSettingsSnapshot,
-  parseUsageSummary,
+} from "../src/catalogs.ts";
+import { parseSettingsSnapshot } from "../src/decoders.ts";
+import {
   type AppState,
   type SettingsSnapshot,
   type UsageBucket,
   type UsageRange,
   type UsageSummary,
 } from "../src/types.ts";
+import { parseUsageSummary } from "../src/usage_decoders.ts";
 import { buildUsageView, computeUsageSignature, createUsageController } from "../src/usage.ts";
 import { FakeElement, FakeEvent, installFakeDom, type FakeDomEnv } from "./fake_dom.ts";
 
