@@ -2,7 +2,7 @@
   <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/plugin/assets/logo.svg" width="88" height="88" alt="Antigravity Companion logo" />
 </p>
 
-<h1 align="center">❤️ Antigravity Companion ❤️</h1>
+<h1 align="center">Antigravity Companion</h1>
 
 <p align="center">
   <strong>A tiny, blazing-fast Rust proxy that plugs the AI subscriptions you already pay for into Antigravity.</strong><br />
