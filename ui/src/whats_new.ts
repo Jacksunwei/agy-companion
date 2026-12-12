@@ -70,6 +70,13 @@ export function compareSemVer(a: string, b: string): number | null {
   return aPre.length < bPre.length ? -1 : 1;
 }
 
+export function versionReachedOrExceeded(current: string, target: string | null): boolean {
+  if (!target) return false;
+  const cmp = compareSemVer(current, target);
+  if (cmp !== null) return cmp >= 0;
+  return current.trim() === target.trim();
+}
+
 export type WhatsNewKind = "new" | "improved";
 
 export interface WhatsNewHighlight {
