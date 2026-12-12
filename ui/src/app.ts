@@ -19,12 +19,9 @@ import { createOpenCodeGoCard } from "./opencode_go.ts";
 import {
   FEEDBACK_AUTO_DISMISS_MS,
   UNHEALTHY_BACKOFF_MS,
-  USAGE_REFRESH_DIM_DELAY_MS,
   chooseInitialTab,
   createAutoDismissTimer,
   createCatalogRefreshReminder,
-  getValidCachedUsage,
-  invalidateUsageCacheEntries,
   isWriteInFlight,
   needsSettingsAttention,
   nextSidecarFailureState,
@@ -33,8 +30,6 @@ import {
   shouldApplyRefresh,
   shouldInvalidateUsageOnSnapshot,
   toggleEnabledModel,
-  usageTotalsEqual,
-  utcDateKey,
 } from "./state.ts";
 import {
   CURATED_CODEX_MODEL_CATALOG,
@@ -62,10 +57,6 @@ import type {
   SaveSettingsArgs,
   SettingsSnapshot,
   UpdateStatusSnapshot,
-  UsageCache,
-  UsageGroup,
-  UsageRange,
-  UsageUnit,
 } from "./types.ts";
 import { parseUsageSummary } from "./usage_decoders.ts";
 import {
@@ -81,7 +72,8 @@ import {
   createUpdateHeaderController,
 } from "./update_header.ts";
 import { createUpgradePoller } from "./upgrade_poller.ts";
-import { createUsageController, type UsageViewActions } from "./usage.ts";
+import { createUsageController } from "./usage.ts";
+import { createUsageLoader } from "./usage_loader.ts";
 
 type ToolOutcome<T> = SidecarApiOutcome<T>;
 
@@ -201,10 +193,6 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
   let optimisticUpdate: UpdateStatusSnapshot | null = null;
   let pendingHostRefresh = false;
   let initialOpenCodeGoTabEvaluated = false;
-  const usageCache: UsageCache = {};
-  let usageInvalidatedBeforeEpoch = 0;
-  const usageRangeEpochs: Record<UsageRange, number> = { "1d": 0, "7d": 0, "30d": 0 };
-  const usageRefreshDimTimer = createAutoDismissTimer();
 
   function setKeyFeedback(feedback: InlineFeedback | null, autoDismissMs?: number): void {
     keyFeedbackTimer.cancel();
@@ -371,27 +359,18 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
   usagePanel.setAttribute("role", "tabpanel");
   usagePanel.setAttribute("aria-labelledby", "tab-usage");
 
-  function clearUsageRefreshDim(): void {
-    usageRefreshDimTimer.cancel();
-    usagePanel.classList.remove("is-refreshing");
-    usagePanel.removeAttribute("aria-busy");
-  }
-
-  function invalidateUsageCache(keepRange?: UsageRange, maxBlockedEpoch?: number): void {
-    const threshold = maxBlockedEpoch ?? state.usageEpoch;
-    usageInvalidatedBeforeEpoch = Math.max(usageInvalidatedBeforeEpoch, threshold);
-    const siblingBeforeEpoch =
-      keepRange !== undefined && maxBlockedEpoch !== undefined
-        ? maxBlockedEpoch + 1
-        : undefined;
-    invalidateUsageCacheEntries(usageCache, keepRange, siblingBeforeEpoch);
-  }
-
   root.replaceChildren(hdr, scroll);
 
   const tooltip = createTooltipController(root);
   const monitorCtrl = createMonitorController(monitorPanel, tooltip);
   const usageCtrl = createUsageController(usagePanel, tooltip);
+  const usageLoader = createUsageLoader({
+    state,
+    usagePanel,
+    isDestroyed: () => lifecycle.isDestroyed(),
+    callGetUsage: (range) => callTool("get_usage", { range }, parseUsageSummary),
+    renderActiveTab,
+  });
   const hideTooltipOnViewportChange = (): void => {
     tooltip.hideNow();
   };
@@ -785,39 +764,6 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     }
   }
 
-  const usageActions: UsageViewActions = {
-    onSelectRange: (range: UsageRange) => {
-      const retryActiveError =
-        state.usageRange === range && state.usageError !== null && !state.usageLoading;
-      if (state.usageRange === range && !retryActiveError) {
-        return;
-      }
-      const cached = retryActiveError
-        ? null
-        : getValidCachedUsage(usageCache, range, Date.now());
-      if (cached) {
-        clearUsageRefreshDim();
-        state.usageRange = range;
-        state.usageSummary = cached.summary;
-        state.usageLoading = false;
-        state.usageError = null;
-        renderActiveTab(true);
-        void loadUsage(range, true);
-        return;
-      }
-      state.usageRange = range;
-      void loadUsage(range, false);
-    },
-    onSelectUnit: (unit: UsageUnit) => {
-      state.usageUnit = unit;
-      renderActiveTab(true);
-    },
-    onSelectGroup: (group: UsageGroup) => {
-      state.usageGroup = group;
-      renderActiveTab(true);
-    },
-  };
-
   function renderActiveTab(immediate = false): void {
     monitorPanel.hidden = state.activeTab !== "monitor";
     usagePanel.hidden = state.activeTab !== "usage";
@@ -826,7 +772,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     if (state.activeTab === "monitor") {
       monitorCtrl.update(state, sidecarCtx?.conversationId != null);
     } else if (state.activeTab === "usage") {
-      usageCtrl.update(state, usageActions, immediate);
+      usageCtrl.update(state, usageLoader.actions, immediate);
     } else {
       updateSettingsViews();
     }
@@ -847,7 +793,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       if (state.activeTab === "monitor") {
         monitorCtrl.clearPending();
       } else if (state.activeTab === "usage") {
-        clearUsageRefreshDim();
+        usageLoader.clearRefreshDim();
         usageCtrl.clearPending();
       } else if (state.activeTab === "settings") {
         settingsView.closeOpenRouterTray();
@@ -858,13 +804,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       scroll.scrollTop = 0;
     }
     if (tab === "usage") {
-      const cached = getValidCachedUsage(usageCache, state.usageRange, Date.now());
-      if (cached) {
-        clearUsageRefreshDim();
-        state.usageSummary = cached.summary;
-        state.usageLoading = false;
-        state.usageError = null;
-      }
+      usageLoader.applyCachedIfValid();
     }
     renderAll();
     if (tab === "settings" && state.connected && !state.standalone) {
@@ -873,14 +813,14 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     if (tab === "usage" && state.connected && !state.standalone) {
       const silent =
         state.usageSummary !== null && state.usageSummary.range === state.usageRange;
-      void loadUsage(state.usageRange, silent);
+      void usageLoader.load(state.usageRange, silent);
     }
   }
 
   function applySnapshot(snap: SettingsSnapshot): void {
     const prevSnap = state.snapshot;
     if (shouldInvalidateUsageOnSnapshot(prevSnap, snap)) {
-      invalidateUsageCache();
+      usageLoader.invalidateCache();
     }
     const wasGeminiConfigured =
       prevSnap?.config.providers.gemini.api_key_configured === true;
@@ -1001,7 +941,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     state.sidecarFailStreak = next.failStreak;
     if (state.sidecarStatus === "session_expired") {
       lifecycle.clearPollTimer();
-      clearUsageRefreshDim();
+      usageLoader.clearRefreshDim();
       upgradePoller.destroy();
     }
   }
@@ -1162,7 +1102,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
         recordSidecarSuccess();
         applySnapshot(outcome.data);
         if (state.activeTab === "usage" && !state.usageLoading) {
-          void loadUsage(state.usageRange, true);
+          void usageLoader.load(state.usageRange, true);
         }
       } else {
         recordSidecarFailure(outcome);
@@ -1188,79 +1128,6 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
 
     if (!lifecycle.isDestroyed() && state.sidecarStatus !== "session_expired") {
       lifecycle.scheduleNextPoll();
-    }
-  }
-
-  async function loadUsage(range: UsageRange, silent: boolean): Promise<void> {
-    if (!state.connected || state.standalone || lifecycle.isDestroyed()) return;
-    state.usageEpoch += 1;
-    const epoch = state.usageEpoch;
-    usageRangeEpochs[range] += 1;
-    const rangeEpoch = usageRangeEpochs[range];
-    const startedAtMs = Date.now();
-
-    if (!silent) {
-      clearUsageRefreshDim();
-      state.usageLoading = true;
-      state.usageError = null;
-      if (state.activeTab === "usage") {
-        renderActiveTab(true);
-      }
-      if (state.usageSummary !== null && state.activeTab === "usage") {
-        usageRefreshDimTimer.schedule(USAGE_REFRESH_DIM_DELAY_MS, () => {
-          if (
-            !lifecycle.isDestroyed() &&
-            state.sidecarStatus !== "session_expired" &&
-            state.usageEpoch === epoch &&
-            state.usageLoading &&
-            state.activeTab === "usage"
-          ) {
-            usagePanel.classList.add("is-refreshing");
-            usagePanel.setAttribute("aria-busy", "true");
-          }
-        });
-      }
-    }
-
-    const outcome = await callTool("get_usage", { range }, parseUsageSummary);
-    if (lifecycle.isDestroyed()) return;
-
-    if (
-      outcome.ok &&
-      state.sidecarStatus !== "session_expired" &&
-      epoch > usageInvalidatedBeforeEpoch &&
-      rangeEpoch === usageRangeEpochs[range]
-    ) {
-      const prevCached = usageCache[range];
-      if (prevCached && !usageTotalsEqual(prevCached.summary.totals, outcome.data.totals)) {
-        invalidateUsageCache(range, epoch - 1);
-      }
-      usageCache[range] = {
-        summary: outcome.data,
-        fetchedAtMs: startedAtMs,
-        utcDate: utcDateKey(startedAtMs),
-        epoch,
-      };
-    }
-
-    if (state.usageEpoch !== epoch) {
-      return;
-    }
-
-    clearUsageRefreshDim();
-    state.usageLoading = false;
-    if (outcome.ok) {
-      state.usageSummary = outcome.data;
-      state.usageError = null;
-    } else if (state.usageSummary !== null && state.usageSummary.range !== range) {
-      state.usageSummary = null;
-      state.usageError = outcome.error;
-    } else if (!silent || !state.usageSummary) {
-      state.usageError = outcome.error;
-    }
-
-    if (state.activeTab === "usage") {
-      renderActiveTab(!silent);
     }
   }
 
@@ -2474,12 +2341,12 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       upgradePoller.onWake();
     },
     onPageHide: () => {
-      clearUsageRefreshDim();
+      usageLoader.clearRefreshDim();
       tooltip.hideNow();
     },
     onDestroy: () => {
       pendingHostRefresh = false;
-      clearUsageRefreshDim();
+      usageLoader.destroy();
       upgradePoller.destroy();
       keyFeedbackTimer.cancel();
       codexFeedbackTimer.cancel();
@@ -2517,7 +2384,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       themeCtrl.applyHostTheme(theme);
     },
     onHostRefresh: () => {
-      invalidateUsageCache();
+      usageLoader.invalidateCache();
       if (state.refreshing) {
         pendingHostRefresh = true;
         return;
