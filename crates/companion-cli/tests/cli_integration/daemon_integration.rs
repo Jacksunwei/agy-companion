@@ -981,6 +981,8 @@ async fn launch_after_exit_waits_for_dummy_pid_releases_owned_lock_and_launches_
         .stdin(Stdio::null())
         .stdout(Stdio::from(launch_stdout_file))
         .stderr(Stdio::from(launch_stderr_file));
+    #[cfg(windows)]
+    launch_cmd.env("RUST_LOG", "companion_cli::reopen=debug");
     let mut launch_guard = ChildGuard::new(launch_cmd.spawn().expect("spawn launch --after-exit"));
     let launch_pid = launch_guard.id();
 
@@ -993,6 +995,23 @@ async fn launch_after_exit_waits_for_dummy_pid_releases_owned_lock_and_launches_
         .expect("write pre-populated reopen.lock");
 
     // While the dummy child is alive, launch --after-exit must keep waiting and not spawn fake_app.
+    #[cfg(windows)]
+    {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        loop {
+            let stderr = fs::read_to_string(&launch_stderr_path).unwrap_or_default();
+            if stderr.contains("attached to watched process") {
+                break;
+            }
+            assert!(
+                launch_guard.try_wait().expect("poll helper").is_none()
+                    && Instant::now() < deadline,
+                "helper did not attach to dummy process: {stderr}"
+            );
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    }
+    #[cfg(not(windows))]
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert!(
         !marker_path.exists(),

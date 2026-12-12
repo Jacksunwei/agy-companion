@@ -4,6 +4,9 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **Windows:** Reopen with Companion now waits directly for Antigravity to exit, avoiding delays from starting PowerShell to check whether the app has closed.
+
 ## [0.4.1] - 2026-12-11
 
 ### Added

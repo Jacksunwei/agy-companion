@@ -29,6 +29,7 @@ pub const REOPEN_LOCK_FILENAME: &str = "reopen.lock";
 pub const REOPEN_UNSUPPORTED_MESSAGE: &str = "Reopen with Companion is only available on Windows.";
 const MAX_REOPEN_LOCK_BYTES: u64 = 4096;
 /// How often the helper checks whether Antigravity has exited.
+#[cfg(not(windows))]
 const AFTER_EXIT_POLL_INTERVAL: Duration = Duration::from_secs(1);
 /// Pause between the main process exiting and relaunching, so Electron's single-instance lock
 /// and the old window's child processes are gone before the new instance starts.
@@ -369,6 +370,7 @@ pub(super) fn cancel_pending_reopen_in_dir_with_platform(
 }
 
 /// Polls until `is_same_process(pid)` turns false.
+#[cfg(any(not(windows), test))]
 pub(crate) async fn wait_for_process_exit<F, Fut>(
     pid: u32,
     poll_interval: Duration,
@@ -382,37 +384,12 @@ pub(crate) async fn wait_for_process_exit<F, Fut>(
     }
 }
 
-/// `agy-companion launch --after-exit <pid>`: wait for Antigravity to quit, then launch it.
-pub async fn run_launch_after_exit<W: Write>(
-    after_exit_pid: u32,
-    port_override: Option<u16>,
-    config_override: Option<PathBuf>,
-    app_override: Option<PathBuf>,
-    out: &mut W,
-) -> Result<(), CliError> {
+async fn wait_for_watched_exit(after_exit_pid: u32) -> std::io::Result<()> {
     #[cfg(windows)]
     {
-        let platform = default_platform();
-        let initial_token = {
-            let platform = Arc::clone(&platform);
-            tokio::task::spawn_blocking(move || platform.process_start_token(after_exit_pid))
-                .await
-                .unwrap_or(None)
-        };
-        if let Some(expected_token) = initial_token {
-            wait_for_process_exit(after_exit_pid, AFTER_EXIT_POLL_INTERVAL, move |pid| {
-                let platform = Arc::clone(&platform);
-                let expected = expected_token.clone();
-                async move {
-                    tokio::task::spawn_blocking(move || {
-                        platform.process_start_token(pid).as_deref() == Some(expected.as_str())
-                    })
-                    .await
-                    .unwrap_or(false)
-                }
-            })
-            .await;
-        }
+        tokio::task::spawn_blocking(move || windows::wait_for_exit(after_exit_pid))
+            .await
+            .map_err(std::io::Error::other)?
     }
     #[cfg(not(windows))]
     {
@@ -434,8 +411,22 @@ pub async fn run_launch_after_exit<W: Write>(
             })
             .await;
         }
+        Ok(())
     }
-    tokio::time::sleep(AFTER_EXIT_SETTLE).await;
+}
+
+/// `agy-companion launch --after-exit <pid>`: wait for Antigravity to quit, then launch it.
+pub async fn run_launch_after_exit<W: Write>(
+    after_exit_pid: u32,
+    port_override: Option<u16>,
+    config_override: Option<PathBuf>,
+    app_override: Option<PathBuf>,
+    out: &mut W,
+) -> Result<(), CliError> {
+    let wait_result = wait_for_watched_exit(after_exit_pid).await;
+    if wait_result.is_ok() {
+        tokio::time::sleep(AFTER_EXIT_SETTLE).await;
+    }
     // Past the wait, Cancel is moot: release the pending state before launching.
     if let Ok(config_path) = crate::resolve_cli_config_path(config_override.as_deref())
         && let Ok(config) = crate::load_config_checked(&config_path)
@@ -443,6 +434,7 @@ pub async fn run_launch_after_exit<W: Write>(
     {
         release_reopen_lock_if_owned(&runtime_dir.join(REOPEN_LOCK_FILENAME), std::process::id());
     }
+    wait_result?;
     crate::launch::run_launch(port_override, config_override, app_override, false, out).await
 }
 
