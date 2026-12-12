@@ -163,9 +163,9 @@ fn translate_gemini_root_to_responses_map(
     let tools = translate_tools(root, allowed_function_names.as_ref())?;
     if !tools.is_empty() {
         out.insert("tools".to_string(), Value::Array(tools));
-    }
-    if let Some(choice) = tool_choice {
-        out.insert("tool_choice".to_string(), Value::String(choice.to_string()));
+        if let Some(choice) = tool_choice {
+            out.insert("tool_choice".to_string(), Value::String(choice.to_string()));
+        }
     }
 
     let extracted_reasoning = extract_reasoning_config(root, config.default_reasoning_when_omitted);

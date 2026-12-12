@@ -119,7 +119,7 @@ pub trait ChatCompletionDialect: Send + Sync {
     }
 
     /// Whether this dialect supports round-tripping `reasoning_details[]` on assistant messages.
-    fn supports_reasoning_details_roundtrip(&self) -> bool {
+    fn supports_reasoning_details_roundtrip(&self, _upstream_model: &str) -> bool {
         false
     }
 

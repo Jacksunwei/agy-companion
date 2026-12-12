@@ -407,7 +407,7 @@ pub fn translate_chat_completion_unary_response<D: ChatCompletionDialect>(
         thought_texts.push(plain_reasoning.to_string());
     }
 
-    let thought_sig = if dialect.supports_reasoning_details_roundtrip() {
+    let thought_sig = if dialect.supports_reasoning_details_roundtrip(&resolved.upstream_model) {
         reasoning_acc.encode_signature(dialect.thought_signature_prefix())
     } else {
         None

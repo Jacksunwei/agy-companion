@@ -205,5 +205,42 @@ fn status_from_populates_seed_tooltip_metadata() {
         .expect("step-5");
     assert_eq!(step.publisher.as_deref(), Some("StepFun"));
     assert!(step.supports_vision);
-    assert!(!step.thinking);
+    assert!(step.thinking);
+
+    let iceman = status
+        .supported_models
+        .iter()
+        .find(|m| m.id == "iceman-contributor-free")
+        .expect("iceman-contributor-free");
+    assert!(
+        iceman.thinking,
+        "no-effort reasoning seed model still advertises thinking"
+    );
+}
+
+#[test]
+fn model_item_from_info_propagates_reasoning_supported_false() {
+    let info = companion_core::OpenCodeGoModelInfo {
+        id: "plain-chat".to_string(),
+        display_name: "Plain Chat".to_string(),
+        publisher: None,
+        description: None,
+        context_window: 200_000,
+        max_output_tokens: 32_768,
+        supports_vision: false,
+        reasoning_field: companion_core::OpenCodeGoReasoningField::None,
+        reasoning_supported: false,
+        responses_api: false,
+        efforts: Vec::new(),
+        default_effort: None,
+        tool_choices: None,
+        featured: false,
+        training: false,
+        release_date: None,
+        input_per_m: None,
+        cached_per_m: None,
+        output_per_m: None,
+    };
+    let item = super::model_item_from_info(&info);
+    assert!(!item.thinking);
 }

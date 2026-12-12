@@ -5564,9 +5564,9 @@ fn openrouter_models_classify_before_ollama_codex_and_gemini_without_regressing_
             "ocgo-deepseek-v4.1-flash",
         ),
         (
-            "gemini-api://ocgo-muse-spark-1.3-contributor",
-            Some("Muse Spark 1.3 (OpenCode Go)"),
-            "ocgo-muse-spark-1.3-contributor",
+            "gemini-api://ocgo-grok-4.7",
+            Some("Grok 4.7 (OpenCode Go)"),
+            "ocgo-grok-4.7",
         ),
     ] {
         let attr = resolve_attribution(

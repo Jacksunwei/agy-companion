@@ -38,7 +38,15 @@ pub fn translate_gemini_to_chat_completions_request<D: ChatCompletionDialect>(
     }
 
     let echo_field = dialect.reasoning_text_echo_field(&resolved.upstream_model);
-    translate_contents(dialect, root, echo_field, &mut messages)?;
+    let roundtrip_reasoning =
+        dialect.supports_reasoning_details_roundtrip(&resolved.upstream_model);
+    translate_contents(
+        dialect,
+        root,
+        echo_field,
+        roundtrip_reasoning,
+        &mut messages,
+    )?;
 
     let mut out = Map::new();
     out.insert(
@@ -114,6 +122,7 @@ fn translate_contents<D: ChatCompletionDialect>(
     dialect: &D,
     root: &Map<String, Value>,
     echo_field: Option<&'static str>,
+    roundtrip_reasoning: bool,
     messages: &mut Vec<Value>,
 ) -> Result<(), ProviderError> {
     let Some(contents_val) = root.get("contents") else {
@@ -153,6 +162,7 @@ fn translate_contents<D: ChatCompletionDialect>(
                     parts,
                     turn_idx,
                     echo_field,
+                    roundtrip_reasoning,
                     &mut correlator,
                     messages,
                 )?;
@@ -283,6 +293,7 @@ fn translate_model_turn<D: ChatCompletionDialect>(
     parts: &[Value],
     turn_idx: usize,
     echo_field: Option<&'static str>,
+    roundtrip_reasoning: bool,
     correlator: &mut CallIdCorrelator,
     messages: &mut Vec<Value>,
 ) -> Result<(), ProviderError> {
@@ -294,7 +305,6 @@ fn translate_model_turn<D: ChatCompletionDialect>(
     let mut replayed_detail_bytes: usize = 0;
     let mut replayed_detail_count = 0;
 
-    let roundtrip_reasoning = dialect.supports_reasoning_details_roundtrip();
     let sig_prefix = dialect.thought_signature_prefix();
 
     for (part_idx, part) in parts.iter().enumerate() {

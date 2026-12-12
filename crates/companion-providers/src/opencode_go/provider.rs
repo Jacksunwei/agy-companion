@@ -711,7 +711,7 @@ pub fn opencode_go_models_list(enabled: &[String]) -> GeminiModelList {
                 input_token_limit: Some(ctx),
                 output_token_limit: Some(out),
                 supported_generation_methods: vec!["generateContent".to_string()],
-                thinking: Some(true),
+                thinking: Some(find_opencode_go_model(id).is_some_and(|m| m.reasoning_supported)),
             }
         })
         .collect();

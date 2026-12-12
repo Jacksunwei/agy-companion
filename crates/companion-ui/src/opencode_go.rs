@@ -8,7 +8,7 @@ use std::time::Duration;
 
 use companion_core::{
     ApiKeyPatch, Config, ConfigPatch, OpenCodeGoConfigPatch, OpenCodeGoCredentials,
-    ProvidersConfigPatch, api_key_hint, opencode_go_catalog,
+    OpenCodeGoModelInfo, ProvidersConfigPatch, api_key_hint, opencode_go_catalog,
 };
 use companion_providers::{OpenCodeGoProvider, OpenCodeGoUsage};
 use serde::{Deserialize, Serialize};
@@ -66,24 +66,28 @@ pub struct OpenCodeGoTestPayload {
     pub usage: Option<OpenCodeGoUsage>,
 }
 
+pub(super) fn model_item_from_info(m: &OpenCodeGoModelInfo) -> OpenCodeGoModelItem {
+    OpenCodeGoModelItem {
+        id: m.id.clone(),
+        display_name: m.display_name.clone(),
+        publisher: m.publisher.clone(),
+        description: m.description.clone(),
+        training: m.training,
+        supports_vision: m.supports_vision,
+        thinking: m.reasoning_supported,
+        context_window: Some(m.context_window),
+        input_per_m: m.input_per_m,
+        cached_per_m: m.cached_per_m,
+        output_per_m: m.output_per_m,
+    }
+}
+
 fn status_from(cfg: &Config, creds: Option<&OpenCodeGoCredentials>) -> OpenCodeGoStatus {
     let hint = creds.and_then(|c| api_key_hint(Some(c.api_key.expose())));
     let supported_models = opencode_go_catalog()
         .models
         .iter()
-        .map(|m| OpenCodeGoModelItem {
-            id: m.id.clone(),
-            display_name: m.display_name.clone(),
-            publisher: m.publisher.clone(),
-            description: m.description.clone(),
-            training: m.training,
-            supports_vision: m.supports_vision,
-            thinking: !m.efforts.is_empty(),
-            context_window: Some(m.context_window),
-            input_per_m: m.input_per_m,
-            cached_per_m: m.cached_per_m,
-            output_per_m: m.output_per_m,
-        })
+        .map(model_item_from_info)
         .collect();
     OpenCodeGoStatus {
         api_key_configured: hint.is_some(),

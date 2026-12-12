@@ -4,6 +4,9 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+### Fixed
+- **OpenCode Go reasoning preserved across tool turns** — Models that return reasoning details (such as `Iceman (Free)`) now keep that reasoning when tools are called repeatedly, tool requests are clamped to each model's supported modes on both Chat Completions and Responses APIs, reasoning models without an effort menu still show the **Thinking** badge, and the built-in fallback catalog is brought up to date (including `Grok 4.7`, `GPT-6 Luna`, and `GPT-5.6 Luna`).
+
 ## [0.4.2] - 2026-12-12
 
 ### Fixed

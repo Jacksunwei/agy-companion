@@ -414,7 +414,7 @@ mod tests {
             &[],
             &[
                 "deepseek-v4.1-flash".to_string(),
-                "muse-spark-1.3-contributor".to_string(),
+                "grok-4.7".to_string(),
                 "deepseek-v4.1-flash".to_string(),
                 " ".to_string(),
             ],
@@ -437,7 +437,7 @@ mod tests {
         );
         assert_eq!(
             names[7],
-            "gemini-api://http://127.0.0.1:4141/models/ocgo-muse-spark-1.3-contributor"
+            "gemini-api://http://127.0.0.1:4141/models/ocgo-grok-4.7"
         );
     }
 }

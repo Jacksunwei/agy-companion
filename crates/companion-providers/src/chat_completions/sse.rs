@@ -77,7 +77,7 @@ impl ChatCompletionSseTranslator {
             dialect.provider_display_name(),
             dialect.synthetic_response_id_prefix(),
             dialect.thought_signature_prefix(),
-            dialect.supports_reasoning_details_roundtrip(),
+            dialect.supports_reasoning_details_roundtrip(&resolved.upstream_model),
             resolved.upstream_model.clone(),
             resolved.canonical_model.clone(),
             dialect.usage_cost_observer(),

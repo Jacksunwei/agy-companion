@@ -47,9 +47,12 @@ fn reasoning_efforts_drive_picker_variants_defaults_and_clamping() {
         vec!["low", "high", "max"]
     );
     assert_eq!(
-        opencode_go_picker_efforts("muse-spark-1.3-contributor"),
-        vec!["low", "medium", "high", "xhigh"],
-        "minimal has no Antigravity effort label"
+        opencode_go_picker_efforts("grok-4.7"),
+        vec!["low", "medium", "high", "xhigh"]
+    );
+    assert_eq!(
+        opencode_go_picker_efforts("step-5"),
+        vec!["low", "medium", "high", "xhigh", "max"]
     );
     assert!(
         opencode_go_picker_efforts("kimi-k3").is_empty(),
@@ -59,17 +62,14 @@ fn reasoning_efforts_drive_picker_variants_defaults_and_clamping() {
         opencode_go_picker_efforts("hy4").is_empty(),
         "none/high only"
     );
-    assert!(opencode_go_picker_efforts("step-5").is_empty());
+    assert!(opencode_go_picker_efforts("longcat-2.5").is_empty());
     assert!(opencode_go_picker_efforts("unknown-model").is_empty());
 
     assert_eq!(
         opencode_go_default_effort("deepseek-v4.1-flash"),
         Some("high")
     );
-    assert_eq!(
-        opencode_go_default_effort("muse-spark-1.3-contributor"),
-        Some("medium")
-    );
+    assert_eq!(opencode_go_default_effort("grok-4.7"), Some("medium"));
     assert_eq!(opencode_go_default_effort("kimi-k3"), None);
 
     // Exact, clamped down to the strongest supported effort, or up to the weakest.
@@ -84,17 +84,11 @@ fn reasoning_efforts_drive_picker_variants_defaults_and_clamping() {
         Some("low")
     );
     assert_eq!(r("deepseek-v4-pro", OpenCodeGoEffort::Low), Some("high"));
-    assert_eq!(
-        r("muse-spark-1.3-contributor", OpenCodeGoEffort::Max),
-        Some("xhigh")
-    );
-    assert_eq!(
-        r("muse-spark-1.3-contributor", OpenCodeGoEffort::Minimal),
-        Some("minimal")
-    );
+    assert_eq!(r("grok-4.7", OpenCodeGoEffort::Max), Some("xhigh"));
+    assert_eq!(r("grok-4.7", OpenCodeGoEffort::Minimal), Some("low"));
     assert_eq!(r("hy4", OpenCodeGoEffort::Off), Some("none"));
     assert_eq!(r("deepseek-v4.1-flash", OpenCodeGoEffort::Off), None);
-    assert_eq!(r("step-5", OpenCodeGoEffort::Max), None);
+    assert_eq!(r("longcat-2.5", OpenCodeGoEffort::Max), None);
 
     assert_eq!(
         split_opencode_go_effort_suffix("deepseek-v4.1-flash-max"),
@@ -180,7 +174,12 @@ fn live_catalog_keeps_usable_chat_models_with_their_capabilities() {
         MAX_ADVERTISED_OPENCODE_GO_OUTPUT_TOKENS
     );
     assert!(flash.supports_vision);
-    assert!(flash.reasoning_content_field);
+    assert_eq!(
+        flash.reasoning_field,
+        OpenCodeGoReasoningField::ReasoningContent
+    );
+    assert!(flash.reasoning_supported);
+    assert_eq!(flash.tool_choices, None);
     assert!(!flash.responses_api);
     assert_eq!(flash.efforts, ["low", "high", "max"]);
 
@@ -188,7 +187,9 @@ fn live_catalog_keeps_usable_chat_models_with_their_capabilities() {
     assert_eq!(grok.display_name, "Grok 4.7");
     assert!(grok.responses_api);
     assert!(!grok.supports_vision);
-    assert!(!grok.reasoning_content_field);
+    assert_eq!(grok.reasoning_field, OpenCodeGoReasoningField::None);
+    assert!(grok.reasoning_supported);
+    assert_eq!(grok.tool_choices, None);
     assert_eq!(
         grok.efforts,
         ["low", "medium", "high", "xhigh"],
@@ -198,6 +199,8 @@ fn live_catalog_keeps_usable_chat_models_with_their_capabilities() {
 
     let plain = catalog.find("plain-chat").unwrap();
     assert_eq!(plain.display_name, "Plain Chat");
+    assert!(!plain.reasoning_supported);
+    assert_eq!(plain.reasoning_field, OpenCodeGoReasoningField::None);
     assert!(plain.efforts.is_empty(), "reasoning unsupported");
     assert_eq!(plain.context_window, FALLBACK_OPENCODE_GO_CONTEXT_WINDOW);
 }
@@ -292,10 +295,12 @@ fn catalog_id_ending_like_an_effort_is_never_split() {
         context_window: 1,
         max_output_tokens: 1,
         supports_vision: false,
-        reasoning_content_field: false,
+        reasoning_field: OpenCodeGoReasoningField::None,
+        reasoning_supported: true,
         responses_api: false,
         efforts: vec!["low", "high", "max"],
         default_effort: None,
+        tool_choices: None,
         featured: false,
         training: false,
         release_date: None,
@@ -335,6 +340,7 @@ fn installed_live_catalog_drives_lookups() {
     let _guard = LiveCatalogGuard::acquire();
     let mut catalog = OpenCodeGoCatalog::seed();
     let live = OpenCodeGoCatalog::from_models_json(LIVE_MODELS.as_bytes()).unwrap();
+    catalog.models.retain(|m| m.id != "grok-4.7");
     catalog
         .models
         .extend(live.models.into_iter().filter(|m| m.id == "grok-4.7"));
@@ -529,10 +535,389 @@ fn seed_catalog_provides_curated_publisher_and_description_fallbacks() {
         Some("StepFun")
     );
     assert_eq!(
-        seed.find("muse-spark-1.3-contributor")
-            .unwrap()
-            .publisher
-            .as_deref(),
-        Some("Meta")
+        seed.find("grok-4.7").unwrap().publisher.as_deref(),
+        Some("xAI")
     );
+}
+
+#[test]
+fn minimal_effort_resolves_without_picker_label_in_live_catalog() {
+    let _guard = LiveCatalogGuard::acquire();
+    let json = br#"{"object":"list","data":[
+      {"id":"minimal-model","type":"chat",
+       "capabilities":{"reasoning":{"supported":true,"effort":["minimal","low","high"]}},
+       "api":{"chat-completions":{}}}
+    ]}"#;
+    let catalog = OpenCodeGoCatalog::from_models_json(json).unwrap();
+    install_opencode_go_catalog(catalog);
+
+    assert_eq!(
+        opencode_go_picker_efforts("minimal-model"),
+        vec!["low", "high"],
+        "minimal has no Antigravity effort label"
+    );
+    assert_eq!(
+        resolve_opencode_go_effort("minimal-model", OpenCodeGoEffort::Minimal),
+        Some("minimal")
+    );
+}
+
+#[test]
+fn live_catalog_parses_reasoning_field_and_supported_invariants() {
+    let body = br#"{"object":"list","data":[
+      {"id":"rc-model","type":"chat",
+       "capabilities":{"reasoning":{"supported":true,"effort":["low","high"]}},
+       "api":{"chat-completions":{"compatibility":{"reasoning_field":"reasoning_content"}}}},
+      {"id":"rd-model","type":"chat",
+       "capabilities":{"reasoning":{"supported":true}},
+       "api":{"chat-completions":{"compatibility":{"reasoning_field":"reasoning_details"}}}},
+      {"id":"absent-field","type":"chat",
+       "capabilities":{"reasoning":{"supported":true}},
+       "api":{"chat-completions":{}}},
+      {"id":"unknown-field","type":"chat",
+       "capabilities":{"reasoning":{"supported":true}},
+       "api":{"chat-completions":{"compatibility":{"reasoning_field":"thinking_trace"}}}},
+      {"id":"rc-without-supported-flag","type":"chat",
+       "capabilities":{"reasoning":{"supported":false,"effort":["low","high"]}},
+       "api":{"chat-completions":{"compatibility":{"reasoning_field":"reasoning_content"}}}},
+      {"id":"dual-responses","type":"chat",
+       "capabilities":{"reasoning":{"supported":true,"effort":["low","high"]}},
+       "api":{
+         "chat-completions":{"compatibility":{"reasoning_field":"reasoning_content"}},
+         "responses":{}
+       },
+       "recommended_api":"responses"},
+      {"id":"no-reasoning","type":"chat",
+       "capabilities":{"reasoning":{"supported":false,"effort":["low","high"]}},
+       "api":{"chat-completions":{}}}
+    ]}"#;
+    let catalog = OpenCodeGoCatalog::from_models_json(body).unwrap();
+
+    let rc = catalog.find("rc-model").unwrap();
+    assert_eq!(
+        rc.reasoning_field,
+        OpenCodeGoReasoningField::ReasoningContent
+    );
+    assert!(rc.reasoning_supported);
+    assert_eq!(rc.efforts, ["low", "high"]);
+
+    let rd = catalog.find("rd-model").unwrap();
+    assert_eq!(
+        rd.reasoning_field,
+        OpenCodeGoReasoningField::ReasoningDetails
+    );
+    assert!(rd.reasoning_supported);
+    assert!(rd.efforts.is_empty());
+
+    let absent = catalog.find("absent-field").unwrap();
+    assert_eq!(absent.reasoning_field, OpenCodeGoReasoningField::None);
+    assert!(absent.reasoning_supported);
+    assert!(absent.efforts.is_empty());
+
+    let unknown = catalog.find("unknown-field").unwrap();
+    assert_eq!(unknown.reasoning_field, OpenCodeGoReasoningField::None);
+    assert!(unknown.reasoning_supported);
+
+    let rc_unsup = catalog.find("rc-without-supported-flag").unwrap();
+    assert_eq!(
+        rc_unsup.reasoning_field,
+        OpenCodeGoReasoningField::ReasoningContent
+    );
+    assert!(
+        rc_unsup.reasoning_supported,
+        "non-None reasoning_field forces reasoning_supported = true"
+    );
+    assert!(
+        rc_unsup.efforts.is_empty(),
+        "efforts remain empty when capabilities.reasoning.supported is false"
+    );
+
+    let dual = catalog.find("dual-responses").unwrap();
+    assert!(dual.responses_api);
+    assert_eq!(dual.reasoning_field, OpenCodeGoReasoningField::None);
+    assert!(dual.reasoning_supported);
+
+    let no_r = catalog.find("no-reasoning").unwrap();
+    assert!(!no_r.reasoning_supported);
+    assert!(no_r.efforts.is_empty());
+    assert_eq!(no_r.reasoning_field, OpenCodeGoReasoningField::None);
+}
+
+#[test]
+fn live_catalog_parses_tool_choices_from_active_api_branch() {
+    let body = br#"{"object":"list","data":[
+      {"id":"all-choices","type":"chat",
+       "api":{"chat-completions":{"capabilities":{"tools":{"choice":["auto","none","required","tool"]}}}}},
+      {"id":"auto-only","type":"chat",
+       "api":{"chat-completions":{"capabilities":{"tools":{"choice":["auto"]}}}}},
+      {"id":"auto-none-resp","type":"chat",
+       "api":{"responses":{"capabilities":{"tools":{"choice":["auto","none"]}}}}},
+      {"id":"dedup-filter","type":"chat",
+       "api":{"chat-completions":{"capabilities":{"tools":{"choice":["required","auto","future_mode",123,"required"]}}}}},
+      {"id":"absent-choices","type":"chat",
+       "api":{"chat-completions":{}}},
+      {"id":"null-choices","type":"chat",
+       "api":{"chat-completions":{"capabilities":{"tools":{"choice":null}}}}},
+      {"id":"object-choices","type":"chat",
+       "api":{"chat-completions":{"capabilities":{"tools":{"choice":{"auto":true}}}}}},
+      {"id":"string-choices","type":"chat",
+       "api":{"chat-completions":{"capabilities":{"tools":{"choice":"auto"}}}}},
+      {"id":"empty-choices","type":"chat",
+       "api":{"chat-completions":{"capabilities":{"tools":{"choice":[]}}}}},
+      {"id":"unknown-only","type":"chat",
+       "api":{"chat-completions":{"capabilities":{"tools":{"choice":["future_mode"]}}}}},
+      {"id":"dual-uses-active","type":"chat",
+       "api":{
+         "chat-completions":{"capabilities":{"tools":{"choice":["auto"]}}},
+         "responses":{"capabilities":{"tools":{"choice":["auto","none","required"]}}}
+       },
+       "recommended_api":"responses"},
+      {"id":"dual-no-leak","type":"chat",
+       "api":{
+         "chat-completions":{"capabilities":{"tools":{"choice":["auto"]}}},
+         "responses":{}
+       },
+       "recommended_api":"responses"},
+      {"id":"dual-chat-active","type":"chat",
+       "capabilities":{"reasoning":{"supported":true,"effort":["low","high"]}},
+       "api":{
+         "chat-completions":{
+           "compatibility":{"reasoning_field":"reasoning_content"},
+           "capabilities":{"tools":{"choice":["auto","required"]}}
+         },
+         "responses":{
+           "capabilities":{"tools":{"choice":["auto","none","required","tool"]}}
+         }
+       },
+       "recommended_api":"chat-completions"}
+    ]}"#;
+    let catalog = OpenCodeGoCatalog::from_models_json(body).unwrap();
+
+    assert_eq!(
+        catalog.find("all-choices").unwrap().tool_choices,
+        Some(vec!["auto", "none", "required", "tool"])
+    );
+    assert_eq!(
+        catalog.find("auto-only").unwrap().tool_choices,
+        Some(vec!["auto"])
+    );
+    assert_eq!(
+        catalog.find("auto-none-resp").unwrap().tool_choices,
+        Some(vec!["auto", "none"])
+    );
+    assert_eq!(
+        catalog.find("dedup-filter").unwrap().tool_choices,
+        Some(vec!["required", "auto"])
+    );
+    assert_eq!(catalog.find("absent-choices").unwrap().tool_choices, None);
+    assert_eq!(catalog.find("null-choices").unwrap().tool_choices, None);
+    assert_eq!(catalog.find("object-choices").unwrap().tool_choices, None);
+    assert_eq!(catalog.find("string-choices").unwrap().tool_choices, None);
+    assert_eq!(
+        catalog.find("empty-choices").unwrap().tool_choices,
+        Some(vec![])
+    );
+    assert_eq!(catalog.find("unknown-only").unwrap().tool_choices, None);
+    assert_eq!(
+        catalog.find("dual-uses-active").unwrap().tool_choices,
+        Some(vec!["auto", "none", "required"])
+    );
+    assert_eq!(catalog.find("dual-no-leak").unwrap().tool_choices, None);
+
+    let dual_chat = catalog.find("dual-chat-active").unwrap();
+    assert!(!dual_chat.responses_api);
+    assert_eq!(
+        dual_chat.reasoning_field,
+        OpenCodeGoReasoningField::ReasoningContent
+    );
+    assert_eq!(dual_chat.tool_choices, Some(vec!["auto", "required"]));
+}
+
+#[test]
+fn live_catalog_recognizes_zhipuai_publisher_prefix() {
+    let body = br#"{"data":[
+      {"id":"glm-5.4","canonical_id":"zhipuai/glm-5.4","type":"chat","api":{"chat-completions":{}}}
+    ]}"#;
+    let catalog = OpenCodeGoCatalog::from_models_json(body).unwrap();
+    assert_eq!(
+        catalog.find("glm-5.4").unwrap().publisher.as_deref(),
+        Some("Z.ai")
+    );
+}
+
+#[test]
+fn seed_catalog_preserves_model_count_capabilities_and_invariants() {
+    fn assert_copy<T: Copy>() {}
+    assert_copy::<CuratedOpenCodeGoModel>();
+    assert_copy::<OpenCodeGoReasoningField>();
+
+    let seed = OpenCodeGoCatalog::seed();
+    assert_eq!(seed.models.len(), 21);
+
+    for retired in [
+        "hy4-preview",
+        "hy3",
+        "muse-spark-1.3-contributor",
+        "muse-spark-1.2-contributor",
+        "muse-ember-1.1-free",
+    ] {
+        assert!(
+            seed.find(retired).is_none(),
+            "retired/non-durable model {retired} must not be in seed"
+        );
+    }
+
+    for model in &seed.models {
+        assert!(
+            model.reasoning_supported,
+            "all 21 seed models support reasoning: {}",
+            model.id
+        );
+        let expected_tool_choices: Option<&[&str]> = match model.id.as_str() {
+            "grok-4.7"
+            | "gpt-6-luna"
+            | "gpt-5.6-luna"
+            | "deepseek-v4.1-flash"
+            | "deepseek-v4-pro"
+            | "beam-contributor" => Some(&["auto", "none", "required", "tool"]),
+            "kimi-k3.1-pro" | "kimi-k3" => Some(&["auto", "none", "required"]),
+            "subq-savant-1.4-free" => Some(&["auto", "none"]),
+            "glm-5.4" | "glm-5.3" | "glm-5.3-flash" | "minimax-m4" | "minimax-m3.1-flash"
+            | "mimo-v2.6-pro" | "mimo-v2.6-flash" => Some(&["auto"]),
+            "hy4" | "hy4-flash" | "longcat-2.5" | "step-5" | "iceman-contributor-free" => None,
+            other => panic!("unexpected seed model in tool_choices assertion: {other}"),
+        };
+        assert_eq!(
+            model.tool_choices.as_deref(),
+            expected_tool_choices,
+            "seed tool_choices mismatch for {}",
+            model.id
+        );
+    }
+
+    for no_effort in [
+        "iceman-contributor-free",
+        "mimo-v2.6-pro",
+        "mimo-v2.6-flash",
+        "longcat-2.5",
+    ] {
+        let model = seed.find(no_effort).unwrap();
+        assert!(model.efforts.is_empty(), "{no_effort} has no efforts");
+        assert!(
+            model.reasoning_supported,
+            "{no_effort} still has reasoning_supported = true"
+        );
+    }
+
+    let grok = seed.find("grok-4.7").unwrap();
+    assert!(grok.responses_api);
+    assert_eq!(grok.reasoning_field, OpenCodeGoReasoningField::None);
+    assert!(grok.reasoning_supported);
+    assert_eq!(grok.context_window, 500_000);
+    assert_eq!(grok.max_output_tokens, 131_072);
+    assert!(grok.supports_vision);
+    assert!(!grok.training);
+    assert_eq!(grok.publisher.as_deref(), Some("xAI"));
+    assert_eq!(grok.efforts, ["low", "medium", "high", "xhigh"]);
+    assert_eq!(grok.default_effort, None);
+    assert_eq!(
+        grok.tool_choices.as_deref(),
+        Some(["auto", "none", "required", "tool"].as_slice())
+    );
+
+    let gpt6 = seed.find("gpt-6-luna").unwrap();
+    assert!(gpt6.responses_api);
+    assert_eq!(gpt6.reasoning_field, OpenCodeGoReasoningField::None);
+    assert!(gpt6.reasoning_supported);
+    assert_eq!(gpt6.context_window, 1_050_000);
+    assert_eq!(gpt6.max_output_tokens, 128_000);
+    assert!(gpt6.supports_vision);
+    assert!(!gpt6.training);
+    assert_eq!(gpt6.publisher.as_deref(), Some("OpenAI"));
+    assert_eq!(
+        gpt6.efforts,
+        ["none", "low", "medium", "high", "xhigh", "max"]
+    );
+    assert_eq!(gpt6.default_effort, None);
+    assert_eq!(
+        gpt6.tool_choices.as_deref(),
+        Some(["auto", "none", "required", "tool"].as_slice())
+    );
+
+    let gpt56 = seed.find("gpt-5.6-luna").unwrap();
+    assert!(gpt56.responses_api);
+    assert_eq!(gpt56.reasoning_field, OpenCodeGoReasoningField::None);
+    assert!(gpt56.reasoning_supported);
+    assert_eq!(gpt56.context_window, 1_050_000);
+    assert_eq!(gpt56.max_output_tokens, 128_000);
+    assert!(gpt56.supports_vision);
+    assert!(!gpt56.training);
+    assert_eq!(gpt56.publisher.as_deref(), Some("OpenAI"));
+    assert_eq!(
+        gpt56.efforts,
+        ["none", "low", "medium", "high", "xhigh", "max"]
+    );
+    assert_eq!(gpt56.default_effort, None);
+    assert_eq!(
+        gpt56.tool_choices.as_deref(),
+        Some(["auto", "none", "required", "tool"].as_slice())
+    );
+
+    let iceman = seed.find("iceman-contributor-free").unwrap();
+    assert_eq!(
+        iceman.reasoning_field,
+        OpenCodeGoReasoningField::ReasoningDetails
+    );
+    assert!(iceman.reasoning_supported);
+    assert_eq!(iceman.tool_choices, None);
+
+    let hy4 = seed.find("hy4").unwrap();
+    assert_eq!(
+        hy4.reasoning_field,
+        OpenCodeGoReasoningField::ReasoningContent
+    );
+    assert!(hy4.reasoning_supported);
+    assert_eq!(hy4.tool_choices, None);
+
+    let step5 = seed.find("step-5").unwrap();
+    assert_eq!(step5.efforts, ["low", "medium", "high", "xhigh", "max"]);
+    assert_eq!(
+        step5.reasoning_field,
+        OpenCodeGoReasoningField::ReasoningContent
+    );
+    assert!(step5.reasoning_supported);
+    assert_eq!(step5.tool_choices, None);
+
+    let kimi_pro = seed.find("kimi-k3.1-pro").unwrap();
+    assert_eq!(kimi_pro.default_effort, Some("max"));
+    assert_eq!(
+        kimi_pro.tool_choices.as_deref(),
+        Some(["auto", "none", "required"].as_slice())
+    );
+
+    let minimax_m4 = seed.find("minimax-m4").unwrap();
+    assert_eq!(minimax_m4.default_effort, Some("max"));
+    assert_eq!(
+        minimax_m4.tool_choices.as_deref(),
+        Some(["auto"].as_slice())
+    );
+
+    let subq = seed.find("subq-savant-1.4-free").unwrap();
+    assert_eq!(subq.default_effort, Some("high"));
+    assert_eq!(subq.publisher.as_deref(), Some("Subquadratic"));
+    assert_eq!(
+        subq.tool_choices.as_deref(),
+        Some(["auto", "none"].as_slice())
+    );
+
+    let beam = seed.find("beam-contributor").unwrap();
+    assert_eq!(beam.publisher.as_deref(), Some("Reflection"));
+    assert_eq!(
+        beam.tool_choices.as_deref(),
+        Some(["auto", "none", "required", "tool"].as_slice())
+    );
+
+    let _guard = LiveCatalogGuard::acquire();
+    assert_eq!(opencode_go_default_effort("kimi-k3.1-pro"), Some("max"));
+    assert_eq!(opencode_go_default_effort("minimax-m4"), Some("max"));
 }

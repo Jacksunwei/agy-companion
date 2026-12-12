@@ -5202,7 +5202,7 @@ fn opencode_go_models_use_their_own_band_and_never_touch_shared_slots() {
         &upstream,
         &[
             "ocgo-kimi-k3",
-            "ocgo-step-5",
+            "ocgo-longcat-2.5",
             "ocgo-kimi-k3",
             "not-namespaced",
             "ocgo-deepseek-v4.1-flash",
@@ -5220,7 +5220,7 @@ fn opencode_go_models_use_their_own_band_and_never_touch_shared_slots() {
         .filter(|(id, _)| id.starts_with("companion/ocgo-"))
         .map(|(_, m)| placeholder_number(m["model"].as_str().unwrap()))
         .collect();
-    // kimi + step + three DeepSeek effort variants.
+    // kimi + longcat + three DeepSeek effort variants.
     assert_eq!(ours.len(), 5);
     let unique: HashSet<u32> = ours.iter().copied().collect();
     assert_eq!(unique.len(), 5, "{ours:?}");
@@ -5253,7 +5253,11 @@ fn opencode_go_band_admits_whole_models_only_and_is_stable() {
     let upstream = json!({ "models": busy_models });
     let merged = merge_opencode_go_only(
         &upstream,
-        &["ocgo-deepseek-v4.1-flash", "ocgo-kimi-k3", "ocgo-step-5"],
+        &[
+            "ocgo-deepseek-v4.1-flash",
+            "ocgo-kimi-k3",
+            "ocgo-longcat-2.5",
+        ],
     );
     let models = &merged["models"];
     for suffix in ["low", "high", "max"] {
@@ -5263,7 +5267,7 @@ fn opencode_go_band_admits_whole_models_only_and_is_stable() {
                 .is_none()
         );
     }
-    let mut got: Vec<u32> = ["companion/ocgo-kimi-k3", "companion/ocgo-step-5"]
+    let mut got: Vec<u32> = ["companion/ocgo-kimi-k3", "companion/ocgo-longcat-2.5"]
         .iter()
         .map(|id| placeholder_number(models[*id]["model"].as_str().unwrap()))
         .collect();
@@ -5272,9 +5276,9 @@ fn opencode_go_band_admits_whole_models_only_and_is_stable() {
 
     // Same inputs, same slots: a model keeps its enum across catalog refreshes.
     let empty = json!({ "models": {} });
-    let a = merge_opencode_go_only(&empty, &["ocgo-kimi-k3", "ocgo-step-5"]);
-    let b = merge_opencode_go_only(&empty, &["ocgo-step-5", "ocgo-kimi-k3"]);
-    for id in ["companion/ocgo-kimi-k3", "companion/ocgo-step-5"] {
+    let a = merge_opencode_go_only(&empty, &["ocgo-kimi-k3", "ocgo-longcat-2.5"]);
+    let b = merge_opencode_go_only(&empty, &["ocgo-longcat-2.5", "ocgo-kimi-k3"]);
+    for id in ["companion/ocgo-kimi-k3", "companion/ocgo-longcat-2.5"] {
         assert_eq!(a["models"][id]["model"], b["models"][id]["model"]);
     }
 }
@@ -5289,13 +5293,7 @@ fn opencode_go_effort_variants_form_one_thinking_group() {
             "groups": [{ "displayName": "Models", "modelIds": ["builtin"] }]
         }]
     });
-    let merged = merge_opencode_go_only(
-        &upstream,
-        &[
-            "ocgo-deepseek-v4.1-flash",
-            "ocgo-muse-spark-1.3-contributor",
-        ],
-    );
+    let merged = merge_opencode_go_only(&upstream, &["ocgo-deepseek-v4.1-flash", "ocgo-grok-4.7"]);
     let models = &merged["models"];
     let max = &models["companion/ocgo-deepseek-v4.1-flash-max"];
     assert_eq!(
@@ -5325,12 +5323,9 @@ fn opencode_go_effort_variants_form_one_thinking_group() {
         .map(|l| l["thinkingSuffix"].as_str().unwrap())
         .collect();
     assert_eq!(suffixes, ["low", "high", "max"]);
-    let muse = &merged["groupedModels"]["companion/ocgo-muse-spark-1.3-contributor"];
-    assert_eq!(muse["defaultThinkingSuffix"], "medium");
-    assert_eq!(
-        models["companion/ocgo-muse-spark-1.3-contributor-xhigh"]["thinkingLevel"],
-        7
-    );
+    let grok = &merged["groupedModels"]["companion/ocgo-grok-4.7"];
+    assert_eq!(grok["defaultThinkingSuffix"], "medium");
+    assert_eq!(models["companion/ocgo-grok-4.7-xhigh"]["thinkingLevel"], 7);
     assert!(merged["groupedModels"].get("builtin").is_some());
 }
 
@@ -5470,4 +5465,99 @@ fn cloudcode_transport_errors_log_sanitized_source_chain_without_secrets() {
             );
         }
     }
+}
+
+#[test]
+fn opencode_go_seed_catalog_fits_within_100_band_slots_without_drops() {
+    let seed = companion_core::OpenCodeGoCatalog::seed();
+    assert_eq!(seed.models.len(), 21);
+    let enabled: Vec<String> = seed
+        .models
+        .iter()
+        .map(|m| companion_core::opencode_go_picker_model_id(&m.id))
+        .collect();
+    let enabled_refs: Vec<&str> = enabled.iter().map(String::as_str).collect();
+    let merged = merge_opencode_go_only(&json!({ "models": {} }), &enabled_refs);
+
+    let models = merged["models"].as_object().unwrap();
+    let grouped = merged["groupedModels"].as_object().unwrap();
+    let ocgo_slots: Vec<u32> = models
+        .iter()
+        .filter(|(id, _)| id.starts_with("companion/ocgo-"))
+        .map(|(_, m)| placeholder_number(m["model"].as_str().unwrap()))
+        .collect();
+    assert!(
+        ocgo_slots.len() <= 100,
+        "seed catalog used {} slots (> 100)",
+        ocgo_slots.len()
+    );
+    for slot in &ocgo_slots {
+        assert!(
+            (800..=899).contains(slot),
+            "slot M{slot} outside OpenCode Go band"
+        );
+    }
+    for m in &seed.models {
+        let base_key = format!("companion/ocgo-{}", m.id);
+        let efforts = companion_core::opencode_go_picker_efforts(&m.id);
+        if efforts.is_empty() {
+            assert!(
+                models.contains_key(&base_key),
+                "single-slot seed model {} dropped",
+                m.id
+            );
+        } else {
+            assert!(
+                grouped.contains_key(&base_key),
+                "grouped seed model {} dropped",
+                m.id
+            );
+            for effort in efforts {
+                let variant_key = format!("{base_key}-{effort}");
+                assert!(
+                    models.contains_key(&variant_key),
+                    "variant {variant_key} dropped"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn opencode_go_supports_thinking_and_thought_circulation_reflect_catalog() {
+    let empty = json!({ "models": {} });
+    let merged = merge_opencode_go_only(
+        &empty,
+        &["ocgo-mimo-v2.6-pro", "ocgo-grok-4.7", "ocgo-unknown-model"],
+    );
+    let models = merged["models"].as_object().unwrap();
+
+    // No-effort reasoning model keeps supportsThinking + supportsThoughtCirculation.
+    let mimo = &models["companion/ocgo-mimo-v2.6-pro"];
+    assert_eq!(mimo["supportsThinking"], true);
+    assert_eq!(mimo["supportsThoughtCirculation"], true);
+
+    // Effort variant keeps supportsThinking + supportsThoughtCirculation + full display/limit metadata.
+    let grok_high = &models["companion/ocgo-grok-4.7-high"];
+    assert_eq!(grok_high["supportsThinking"], true);
+    assert_eq!(grok_high["supportsThoughtCirculation"], true);
+    assert_eq!(grok_high["displayName"], "Grok 4.7 (OpenCode Go) (High)");
+    assert_eq!(grok_high["maxTokens"], 500_000);
+    assert_eq!(grok_high["maxOutputTokens"], 131_072);
+    assert_eq!(grok_high["supportsImages"], true);
+
+    // Explicit `-<effort>` suffix without variant strips suffix before catalog lookup (capability, display name, limits).
+    let explicit_suffix = merge_opencode_go_only(&empty, &["ocgo-grok-4.7-high"]);
+    let explicit_entry = &explicit_suffix["models"]["companion/ocgo-grok-4.7-high"];
+    assert_eq!(explicit_entry["supportsThinking"], true);
+    assert_eq!(explicit_entry["supportsThoughtCirculation"], true);
+    assert_eq!(explicit_entry["displayName"], "Grok 4.7 (OpenCode Go)");
+    assert_eq!(explicit_entry["maxTokens"], 500_000);
+    assert_eq!(explicit_entry["maxOutputTokens"], 131_072);
+    assert_eq!(explicit_entry["supportsImages"], true);
+
+    // Unknown model: supportsThinking = false, supportsThoughtCirculation omitted.
+    let unknown = &models["companion/ocgo-unknown-model"];
+    assert_eq!(unknown["supportsThinking"], false);
+    assert!(unknown.get("supportsThoughtCirculation").is_none());
 }

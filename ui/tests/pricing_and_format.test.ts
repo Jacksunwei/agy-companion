@@ -37,7 +37,7 @@ import {
   setLiveOpenRouterModelPrices,
   usageModelKey,
 } from "../src/pricing.ts";
-import { DEFAULT_MODEL_PRESETS } from "../src/catalogs.ts";
+import { CURATED_OPENCODE_GO_MODELS, DEFAULT_MODEL_PRESETS } from "../src/catalogs.ts";
 import { parseSettingsSnapshot } from "../src/decoders.ts";
 import { type OpenRouterModelInfo, type UsageSummary } from "../src/types.ts";
 import { parseUsageSummary } from "../src/usage_decoders.ts";
@@ -1299,13 +1299,29 @@ describe("OpenCode Go usage labels", () => {
     assert.equal(formatProviderBadge("opencode-go", "proxy"), "OpenCode Go");
     assert.equal(formatProviderFullName("opencode-go", "proxy"), "OpenCode Go");
     assert.equal(formatModelLabel("ocgo-deepseek-v4.1-flash", []), "DeepSeek V4.1 Flash");
-    assert.equal(formatModelLabel("companion/ocgo-muse-spark-1.3-contributor", []), "Muse Spark 1.3");
+    assert.equal(formatModelLabel("companion/ocgo-grok-4.7", []), "Grok 4.7");
     assert.equal(formatModelLabel("ocgo-future-model", []), "future-model");
     assert.equal(formatModelLabel("ocgo-future-model", [], "Future Model"), "Future Model");
     assert.equal(formatModelLabel("ocgo-future-model", [], "   "), "future-model");
-    assert.equal(getModelContextWindow("ocgo-hy3"), 256_000);
     assert.equal(getModelContextWindow("ocgo-iceman-contributor-free"), 262_144);
-    assert.equal(getModelContextWindow("ocgo-muse-spark-1.3-contributor"), 1_048_576);
+    assert.equal(formatModelLabel("ocgo-grok-4.7", []), "Grok 4.7");
+    assert.equal(formatModelLabel("ocgo-gpt-6-luna", []), "GPT-6 Luna");
+    assert.equal(formatModelLabel("ocgo-gpt-5.6-luna", []), "GPT-5.6 Luna");
+    assert.deepEqual(CURATED_OPENCODE_GO_MODELS["grok-4.7"], {
+      displayName: "Grok 4.7",
+      contextWindow: 500_000,
+    });
+    assert.deepEqual(CURATED_OPENCODE_GO_MODELS["gpt-6-luna"], {
+      displayName: "GPT-6 Luna",
+      contextWindow: 1_050_000,
+    });
+    assert.deepEqual(CURATED_OPENCODE_GO_MODELS["gpt-5.6-luna"], {
+      displayName: "GPT-5.6 Luna",
+      contextWindow: 1_050_000,
+    });
+    assert.equal(CURATED_OPENCODE_GO_MODELS["hy4-preview"], undefined);
+    assert.equal(CURATED_OPENCODE_GO_MODELS["hy3"], undefined);
+    assert.equal(CURATED_OPENCODE_GO_MODELS["muse-spark-1.3-contributor"], undefined);
     assert.equal(formatModelLabel("ocgo-subq-savant-1.4-free", []), "SubQ Savant 1.4 (Free)");
     assert.equal(getModelContextWindow("ocgo-subq-savant-1.4-free"), 4_194_304);
     // OpenCode Go models resolve list-price USD estimates (with effort-suffix stripping & live overrides).

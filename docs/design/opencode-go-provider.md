@@ -57,7 +57,7 @@ The inbound Gemini key (`api_key_override`) is never forwarded.
 
 ## 3. Model Catalog
 
-`OpenCodeGoCatalog` (`companion-core/src/opencode_go.rs`) is the single source of truth for:
+`OpenCodeGoCatalog` (`companion-core/src/opencode_go/`) is the single source of truth for:
 - which models exist;
 - which endpoint each model uses;
 - effort levels, limits and display names.
@@ -73,11 +73,15 @@ Lookups go through the process-wide catalog in effect:
 | `type` | Only `chat` (embeddings and `decision` models are skipped). |
 | `status` | `deprecated` / `retired` / `disabled` are skipped. |
 | `api` | `chat-completions` and/or `responses` is required. With both present, `recommended_api` decides. Entries offering only `messages` or Gemini-native APIs are skipped. |
-| `api.chat-completions.compatibility.reasoning_field` | `reasoning_content`: reasoning is streamed in, and echoed back on, `reasoning_content`. |
+| `api.chat-completions.compatibility.reasoning_field` | Mapped to `OpenCodeGoReasoningField`: `"reasoning_content"` → `ReasoningContent` (reasoning is streamed in, and echoed back on, `reasoning_content`), `"reasoning_details"` → `ReasoningDetails`; anything else or absent → `None`. For Responses API models the field is always forced to `None`. |
+| `api.<active>.capabilities.tools.choice` | Read strictly from the active branch (`responses` or `chat-completions`) into `tool_choices: Option<Vec<&'static str>>` against the known vocabulary `["auto", "none", "required", "tool"]`: absent or non-array → `None` (pass-through); explicit `[]` → `Some([])`; non-empty arrays are filtered and de-duplicated (order preserved), yielding `Some(deduped)` when at least one known token matches and `None` (fail-open pass-through) when none match. |
+| `capabilities.reasoning.supported` | Parsed into `reasoning_supported: bool`, which drives `thinking` / `supportsThinking` / `supportsThoughtCirculation` across `companion-ui`, `companion-providers`, and `companion-proxy`. Invariants: `reasoning_supported == false` forces `efforts` empty; non-empty `efforts` or a non-`None` `reasoning_field` forces `reasoning_supported == true`. |
 | `capabilities.reasoning` | `effort` values are interned into `none / minimal / low / medium / high / xhigh / max`; unknown values are dropped. `default` (type `effort`) becomes the preferred picker default. |
 | `limit` | `context` is clamped to ≤ 8 Mi tokens; `output` to ≤ 131,072. Missing values fall back to 200,000 / 32,768. |
 | `modalities.input` | Any `image/*` entry means images are supported. |
 | `name` | Used only when it is ≤ 80 printable-ASCII characters (no control, bidi or zero-width characters). Built-in labels win for known IDs; otherwise the ID is title-cased. |
+
+**Publisher mapping** (`publisher_from_canonical_id`): canonical prefixes map to display publishers; `"zhipuai"` → `Some("Z.ai")`.
 
 **Refresh** (`OpenCodeGoProvider::refresh_catalog_if_stale`):
 - It is enabled only in the long-running proxy (`serve`) and the Sidecar UI process. Tests and one-shot commands keep the built-in list.
@@ -102,8 +106,10 @@ Responses-only models:
                  → ResponsesSseTranslator / translate_responses_unary_json → Gemini SSE / JSON
 ```
 
-- **Chat-completions** (`dialect.rs`): the shared `ChatCompletionAdapter` (see [`openrouter-provider.md`](openrouter-provider.md)) handles translation, streaming, termination, and limits. `OpenCodeGoDialect` adds only what differs through default-off dialect hooks (`resolve_model`, `bearer_token`, `request_headers` for `x-opencode-session`, `customize_request_from_gemini` for `reasoning_effort`, `reasoning_text_echo_field` for `reasoning_content`, `sanitize_error_json`, and `completions_path = "/openai/v1/chat/completions"`).
-- **Responses** (`dialect.rs`): `OpenCodeGoResponsesDialect` plugs into the shared `ResponsesAdapter` (`crates/companion-providers/src/responses/`) with `responses_path = "/openai/v1/responses"`, `SystemPromptMode::TopLevelInstructions`, `store: false`, `send_sampling_params = true`, `request_headers` (`x-opencode-session`), `customize_request_from_gemini` (per-model clamped `reasoning.effort`), and `sanitize_error_json`. `ResponsesSseTranslator` handles both `response.reasoning_summary_text.delta` and `response.reasoning_text.delta`.
+- **Chat-completions** (`dialect.rs`): the shared `ChatCompletionAdapter` (see [`openrouter-provider.md`](openrouter-provider.md)) handles translation, streaming, termination, and limits. `OpenCodeGoDialect` adds only what differs through default-off dialect hooks (`resolve_model`, `bearer_token`, `request_headers` for `x-opencode-session`, `customize_request_from_gemini` for `reasoning_effort` and `tool_choice` capability clamping, `reasoning_text_echo_field` for `reasoning_content`, `thought_signature_prefix` / `supports_reasoning_details_roundtrip` for the `reasoning_details` round-trip, `sanitize_error_json`, and `completions_path = "/openai/v1/chat/completions"`).
+- **Responses** (`dialect.rs`): `OpenCodeGoResponsesDialect` plugs into the shared `ResponsesAdapter` (`crates/companion-providers/src/responses/`) with `responses_path = "/openai/v1/responses"`, `SystemPromptMode::TopLevelInstructions`, `store: false`, `send_sampling_params = true`, `request_headers` (`x-opencode-session`), `customize_request_from_gemini` (per-model clamped `reasoning.effort` and `tool_choice` capability clamping), and `sanitize_error_json`. `ResponsesSseTranslator` handles both `response.reasoning_summary_text.delta` and `response.reasoning_text.delta`.
+- **Tool choice clamping:** when a model's `tool_choices` is `Some(supported)` (unknown models and `None` pass through unchanged), each dialect clamps the outbound `tool_choice` to the model's supported vocabulary (`auto` / `none` / `required` / `tool`, with `tool` equivalent to the Chat Completions function-object form) so unsupported choices fall back to `required`, then `auto`, then omission. The history-aware `"none"` fallback drops both `tools` and `tool_choice` when no tool turns exist in history (Chat Completions: no message with a non-empty `tool_calls` array or `role == "tool"`; Responses: no item with `type == "function_call"` or `"function_call_output"`); when tool turns exist it keeps `tools` and downgrades `tool_choice` to `"auto"` if supported, otherwise omits `tool_choice`. The Responses path additionally never emits an orphan `tool_choice` when `tools` is empty.
+- **`reasoning_details` round-trip:** OpenCode Go models whose `reasoning_field` is `ReasoningDetails` (e.g. `iceman-contributor-free`) replay polymorphic `reasoning_details[]` blocks under their own signature namespace, `OPENCODE_GO_THOUGHT_SIGNATURE_PREFIX` (`"agyc:ocgo:v1:"`), isolated from OpenRouter's `"agyc:chat:v1:"` — each dialect ignores the other's signatures. Per [`docs/CHARTER.md`](../CHARTER.md) `C1`/`S9`, the proxy retains nothing on disk or past request flight; opaque reasoning blocks circulate only through the client's `thoughtSignature` (same pattern as OpenRouter/Codex).
 - **Tool-call arguments:** open-weight models (e.g. DeepSeek) often send a nested raw-JSON parameter as a JSON *string*. Antigravity's generic MCP tool declares `Arguments` as untyped raw JSON, so the MCP server then rejects the call (`params.arguments expected "record", received string`). `tool_args::ToolSchemas` unwraps such strings back into objects/arrays, guided by the schemas the request declared: only where the schema expects an object or array, or leaves the field untyped (no `enum`/`const`/combinators/`pattern`/`format`). String-typed fields are never touched. Both `ChatCompletionAdapter` and `ResponsesAdapter` apply this to streaming and unary responses.
 - **Termination:** a stream is complete only after `[DONE]`, a `finish_reason`, or `response.completed` / `response.incomplete`. An upstream EOF before that becomes an error frame (`stream ended before completion`), never a synthetic `STOP`. This matches the Ollama and Codex adapters.
 - **Errors:**
@@ -139,7 +145,7 @@ OpenCode Go has its own disjoint band, `MODEL_PLACEHOLDER_M800..=M899` (100 slot
 1. Every variant key gets a stable home slot from an FNV-1a hash, with linear probing inside the band. A model keeps its slot when others are enabled or disabled.
 2. Models are admitted in configured order, each **whole or not at all**, so the picker never shows a partial effort menu. A model that does not fit logs `warn` with the model ID and slot counts.
 
-Enabling every live chat model uses about 65 slots, which fits the band.
+Curated and live models fit within the `M800..=M899` band; admission is whole-model, so a model that does not fit is left out of the picker rather than shown partially.
 
 ## 7. Settings Card & CLI
 

@@ -389,7 +389,7 @@ test("model chips render unified tooltips on hover/focus and clean up via hideIf
   let current: OpenCodeGoStatus = {
     api_key_configured: true,
     api_key_hint: "sk...1234",
-    enabled_models: ["kimi-k3.1-pro", "muse-spark-1.3-contributor"],
+    enabled_models: ["kimi-k3.1-pro", "beam-contributor"],
     supported_models: [
       {
         id: "kimi-k3.1-pro",
@@ -401,9 +401,9 @@ test("model chips render unified tooltips on hover/focus and clean up via hideIf
         context_window: 1_048_576,
       },
       {
-        id: "muse-spark-1.3-contributor",
-        display_name: "Muse Spark 1.3",
-        publisher: "Meta",
+        id: "beam-contributor",
+        display_name: "Beam Contributor",
+        publisher: "Reflection",
         training: true,
         context_window: 1_048_576,
       },
@@ -473,13 +473,14 @@ test("model chips render unified tooltips on hover/focus and clean up via hideIf
   // 2. Training opt-in chip on focus + fallback description
   chips[1]!.dispatchEvent(new FakeEvent("focus"));
   assert.equal(tipEl.classList.contains("visible"), true);
-  assert.equal(tipEl.querySelector(".tip-sub")?.textContent, "by Meta");
+  assert.equal(tipEl.querySelector(".tip-sub")?.textContent, "by Reflection");
   assert.equal(tipEl.querySelector(".tip-desc")?.textContent, "Served via OpenCode Go.");
   assert.equal(
     tipEl.querySelector(".tip-meta")?.textContent,
     "1.05M context \u00b7 OpenCode Go \u00b7 Training opt-in",
   );
-  assert.ok(tipEl.querySelector(".tip-price")?.textContent.includes("$0.10"));
+  // $0/$0 list price renders via formatListRatePerM as "$0.00" (no literal "Free" in tooltip price block).
+  assert.ok(tipEl.querySelector(".tip-price")?.textContent.includes("$0.00"));
   chips[1]!.dispatchEvent(new FakeEvent("blur"));
   assert.equal(tipEl.classList.contains("visible"), false);
 
