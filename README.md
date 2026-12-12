@@ -44,24 +44,24 @@
       <td align="center" width="50%">
         <strong>Model Picker</strong><br />
         <sub>Built-in, AI Studio, Codex, Ollama &amp; OpenRouter</sub><br /><br />
-        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/model-picker.png" width="360" alt="Antigravity's native model picker showing built-in Gemini and Claude models alongside AI Studio, OpenAI Codex, and Ollama Cloud models with provider icons and a checkmark on the selected Ollama Cloud model" />
+        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/model-picker.png" width="293" alt="Antigravity's native model picker showing built-in Gemini and Claude models alongside AI Studio, OpenAI Codex, and Ollama Cloud models with provider icons and a checkmark on the selected Ollama Cloud model" />
       </td>
       <td align="center" width="50%">
         <strong>Settings</strong><br />
         <sub>Connect ChatGPT, Ollama, OpenRouter, OpenCode Go &amp; Gemini</sub><br /><br />
-        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/settings.png" width="408" alt="Settings tab — connect ChatGPT, Ollama Cloud, OpenRouter, and Gemini API, check your usage allowance and spend limits, and choose enabled models" />
+        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/settings.png" width="420" alt="Settings tab — connect ChatGPT, Ollama Cloud, OpenRouter, and Gemini API, check your usage allowance and spend limits, and choose enabled models" />
       </td>
     </tr>
     <tr valign="top">
       <td align="center" width="50%">
         <strong>Monitor</strong><br />
         <sub>Live context, cache hits &amp; cost</sub><br /><br />
-        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/monitor.png" width="408" alt="Monitor tab — live context fill, prompt cache hit rate, call health, and per-model breakdown" />
+        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/monitor.png" width="420" alt="Monitor tab — live context fill, prompt cache hit rate, call health, and per-model breakdown" />
       </td>
       <td align="center" width="50%">
         <strong>Usage</strong><br />
         <sub>Multi-day spend &amp; cache savings</sub><br /><br />
-        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/usage.png" width="408" alt="Usage tab — 7-day token and cost chart with model and provider breakdown" />
+        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/usage.png" width="420" alt="Usage tab — 7-day token and cost chart with model and provider breakdown" />
       </td>
     </tr>
   </tbody>
