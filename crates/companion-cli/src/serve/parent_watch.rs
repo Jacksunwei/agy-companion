@@ -29,6 +29,7 @@ pub(crate) enum StartupParentCheck {
 }
 
 pub(crate) enum ParentHandleOutcome {
+    #[cfg_attr(windows, allow(dead_code))]
     NotApplicable,
     #[cfg_attr(not(windows), allow(dead_code))]
     Attached(watch::Receiver<bool>),
