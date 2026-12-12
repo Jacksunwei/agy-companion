@@ -79,8 +79,8 @@ import {
 import {
   buildUpdateHeaderRenderState,
   createUpdateHeaderController,
-  createUpgradePoller,
 } from "./update_header.ts";
+import { createUpgradePoller } from "./upgrade_poller.ts";
 import { createUsageController, type UsageViewActions } from "./usage.ts";
 
 type ToolOutcome<T> = SidecarApiOutcome<T>;

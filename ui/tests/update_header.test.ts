@@ -15,15 +15,17 @@ import {
 import {
   FRESH_CONFIRM_AUTO_DISMISS_MS,
   RELOAD_PILL_AUTO_DISMISS_MS,
-  UPGRADE_DISCONNECT_GRACE_MS,
-  UPGRADE_MIN_DISCONNECT_POLLS,
-  UPGRADE_POLL_INTERVAL_MS,
   createUpdateHeaderController,
-  createUpgradePoller,
   formatChannelLabel,
   formatRelativeAge,
   type UpdateHeaderOptions,
 } from "../src/update_header.ts";
+import {
+  UPGRADE_DISCONNECT_GRACE_MS,
+  UPGRADE_MIN_DISCONNECT_POLLS,
+  UPGRADE_POLL_INTERVAL_MS,
+  createUpgradePoller,
+} from "../src/upgrade_poller.ts";
 import {
   WHATS_NEW_ENTRIES,
   WHATS_NEW_RELEASES_URL,
