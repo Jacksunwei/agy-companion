@@ -3,9 +3,10 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use companion_core::SessionUsage;
-use companion_providers::LsClient;
+use companion_providers::{LsClient, LsError};
 use companion_ui::{
-    AntigravitySubscription, CompanionUiServer, OllamaBalanceStatus, SettingsSnapshot,
+    AntigravitySubscription, AntigravitySubscriptionState, CompanionUiServer, OllamaBalanceStatus,
+    SettingsSnapshot,
 };
 use tokio::task::AbortHandle;
 
@@ -210,12 +211,22 @@ impl OllamaBalanceCache {
 /// Panel polls `get_settings` every few seconds; quota buckets move on 5h/weekly windows,
 /// so one LS round-trip per minute is plenty.
 const ANTIGRAVITY_SUBSCRIPTION_TTL: Duration = Duration::from_secs(60);
+/// Shorter retry window after transient LS outages or unauthenticated responses.
+const ANTIGRAVITY_SUBSCRIPTION_ERROR_TTL: Duration = Duration::from_secs(15);
+
+enum SubscriptionLookupError {
+    Unauthenticated,
+    Transient,
+}
 
 /// Stale-while-revalidate TTL cache for the LS subscription lookup. Readers never wait on the
-/// LS: they get the last value (or `None` when cold) while at most one background refresh runs
-/// per TTL. Failures are cached as `None` too, so an unreachable LS costs one timeout per TTL.
+/// LS: they get the last value + state (or `(None, Some(Loading))` when cold) while at most one
+/// background refresh runs per TTL. Transient errors preserve a previously loaded value;
+/// unauthenticated responses clear it and surface `Unavailable` for `error_ttl`.
 pub(super) struct AntigravitySubscriptionCache {
     client: LsClient,
+    ttl: Duration,
+    error_ttl: Duration,
     state: Mutex<SubscriptionCacheState>,
 }
 
@@ -223,13 +234,48 @@ pub(super) struct AntigravitySubscriptionCache {
 struct SubscriptionCacheState {
     value: Option<AntigravitySubscription>,
     fetched_at: Option<Instant>,
+    last_failed: bool,
     refreshing: bool,
+}
+
+pub(super) struct SubscriptionRefreshResetGuard {
+    cache: Arc<AntigravitySubscriptionCache>,
+    armed: bool,
+}
+
+impl SubscriptionRefreshResetGuard {
+    pub(super) fn new(cache: Arc<AntigravitySubscriptionCache>) -> Self {
+        Self { cache, armed: true }
+    }
+
+    fn disarm(&mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for SubscriptionRefreshResetGuard {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut state = self.cache.lock_state();
+            state.refreshing = false;
+        }
+    }
 }
 
 impl AntigravitySubscriptionCache {
     pub(super) fn new(client: LsClient) -> Self {
+        Self::with_ttls(
+            client,
+            ANTIGRAVITY_SUBSCRIPTION_TTL,
+            ANTIGRAVITY_SUBSCRIPTION_ERROR_TTL,
+        )
+    }
+
+    pub(super) fn with_ttls(client: LsClient, ttl: Duration, error_ttl: Duration) -> Self {
         Self {
             client,
+            ttl,
+            error_ttl,
             state: Mutex::new(SubscriptionCacheState::default()),
         }
     }
@@ -238,36 +284,96 @@ impl AntigravitySubscriptionCache {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    pub(super) fn get(self: &Arc<Self>) -> Option<AntigravitySubscription> {
-        let mut state = self.lock_state();
-        let stale = state
-            .fetched_at
-            .is_none_or(|at| at.elapsed() >= ANTIGRAVITY_SUBSCRIPTION_TTL);
-        if stale && !state.refreshing {
-            state.refreshing = true;
-            let cache = Arc::clone(self);
-            tokio::spawn(async move {
-                let fresh = cache.fetch().await;
-                let mut state = cache.lock_state();
-                state.value = fresh;
-                state.fetched_at = Some(Instant::now());
-                state.refreshing = false;
-            });
-        }
-        state.value.clone()
+    #[cfg(test)]
+    pub(super) fn is_refreshing(&self) -> bool {
+        self.lock_state().refreshing
     }
 
-    async fn fetch(&self) -> Option<AntigravitySubscription> {
+    #[cfg(test)]
+    pub(super) fn arm_refresh_guard_for_test(self: &Arc<Self>) -> SubscriptionRefreshResetGuard {
+        self.lock_state().refreshing = true;
+        SubscriptionRefreshResetGuard::new(Arc::clone(self))
+    }
+
+    pub(super) fn get(
+        self: &Arc<Self>,
+    ) -> (
+        Option<AntigravitySubscription>,
+        Option<AntigravitySubscriptionState>,
+    ) {
+        let (spawn_guard, current) = {
+            let mut state = self.lock_state();
+            let active_ttl = if state.last_failed {
+                self.error_ttl
+            } else {
+                self.ttl
+            };
+            let stale = state.fetched_at.is_none_or(|at| at.elapsed() >= active_ttl);
+            let spawn_guard = if stale && !state.refreshing {
+                state.refreshing = true;
+                Some(SubscriptionRefreshResetGuard::new(Arc::clone(self)))
+            } else {
+                None
+            };
+            let current = match state.value.clone() {
+                Some(sub) => (Some(sub), Some(AntigravitySubscriptionState::Ready)),
+                None if state.fetched_at.is_none() => {
+                    (None, Some(AntigravitySubscriptionState::Loading))
+                }
+                None if state.last_failed => {
+                    (None, Some(AntigravitySubscriptionState::Unavailable))
+                }
+                None => (None, None),
+            };
+            (spawn_guard, current)
+        };
+        if let Some(guard) = spawn_guard {
+            let cache = Arc::clone(self);
+            tokio::spawn(async move {
+                let mut guard = guard;
+                let fresh = cache.fetch().await;
+                let mut state = cache.lock_state();
+                match fresh {
+                    Ok(Some(sub)) => {
+                        state.value = Some(sub);
+                        state.last_failed = false;
+                    }
+                    Ok(None) => {
+                        state.value = None;
+                        state.last_failed = false;
+                    }
+                    Err(SubscriptionLookupError::Unauthenticated) => {
+                        state.value = None;
+                        state.last_failed = true;
+                    }
+                    Err(SubscriptionLookupError::Transient) => {
+                        state.last_failed = true;
+                    }
+                }
+                state.fetched_at = Some(Instant::now());
+                state.refreshing = false;
+                guard.disarm();
+            });
+        }
+        current
+    }
+
+    async fn fetch(&self) -> Result<Option<AntigravitySubscription>, SubscriptionLookupError> {
         let (status, quota) = tokio::join!(
             self.client.get_user_status(),
             self.client.retrieve_user_quota_summary()
         );
         match (status, quota) {
-            (Ok(status), Ok(quota)) => AntigravitySubscription::from_ls(&status, &quota),
-            // Fixed message keeps any LS-derived detail out of logs.
+            (Ok(status), Ok(quota)) => Ok(AntigravitySubscription::from_ls(&status, &quota)),
+            // Fixed messages keep any LS-derived detail, emails, or tokens out of logs.
+            (Err(LsError::Unauthenticated { .. }), _)
+            | (_, Err(LsError::Unauthenticated { .. })) => {
+                tracing::debug!("Antigravity subscription lookup unauthenticated");
+                Err(SubscriptionLookupError::Unauthenticated)
+            }
             _ => {
                 tracing::debug!("Antigravity subscription lookup failed");
-                None
+                Err(SubscriptionLookupError::Transient)
             }
         }
     }

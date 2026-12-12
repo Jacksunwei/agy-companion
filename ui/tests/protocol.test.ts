@@ -144,6 +144,28 @@ describe("golden wire fixtures (Rust <-> TS parity)", () => {
     }
   });
 
+  it("decodes antigravity_subscription_state across valid, omitted/null, and invalid inputs without invalidating the snapshot", () => {
+    const active = loadFixture("settings_snapshot_active.json") as Record<string, unknown>;
+    assert.equal(parseSettingsSnapshot(active)?.antigravity_subscription_state, null);
+    assert.equal(
+      parseSettingsSnapshot({ ...active, antigravity_subscription_state: null })
+        ?.antigravity_subscription_state,
+      null,
+    );
+
+    for (const valid of ["loading", "ready", "unavailable"] as const) {
+      const parsed = parseSettingsSnapshot({ ...active, antigravity_subscription_state: valid });
+      assert.ok(parsed);
+      assert.equal(parsed.antigravity_subscription_state, valid);
+    }
+
+    for (const invalid of ["", "pending", "Ready", 123, true, {}, []]) {
+      const parsed = parseSettingsSnapshot({ ...active, antigravity_subscription_state: invalid });
+      assert.ok(parsed, `invalid state ${String(invalid)} must not invalidate snapshot`);
+      assert.equal(parsed.antigravity_subscription_state, null);
+    }
+  });
+
   it("parses settings_snapshot_active.json with RSS, account_plan, mixed calls, and strips Rust-only cloudcode", () => {
     const raw = loadFixture("settings_snapshot_active.json");
     const parsed = parseSettingsSnapshot(raw);

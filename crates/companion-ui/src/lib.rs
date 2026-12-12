@@ -17,11 +17,12 @@ pub use opencode_go::{OpenCodeGoStatus, OpenCodeGoTestPayload, SaveOpenCodeGoArg
 pub use server::{CompanionUiServer, DEFAULT_PROBE_TIMEOUT_SECS};
 pub use types::{
     AccountPlan, AccountPlanMode, AccountPlanStatus, AntigravityQuotaBucket, AntigravityQuotaGroup,
-    AntigravitySubscription, ApiKeyPatch, CloudCodeSettingsPatch, CodexSettingsPatch,
-    CompleteCodexLoginArgs, GeminiSettingsPatch, GetUsageArgs, OllamaBalanceStatus,
-    OllamaSettingsPatch, ProvidersSettingsPatch, ProxySettingsPatch, ResolvedAccountPlan,
-    SaveSettingsArgs, SettingsSnapshot, StartCodexLoginPayload, TestConnectionArgs,
-    TestConnectionPayload, TestConnectionProvider, UiError, UiHtmlSource, UiServerOptions,
-    UpdateLifecycleState, UpdateStatusProvider, UpdateStatusSnapshot, UsageRangeArg,
+    AntigravitySubscription, AntigravitySubscriptionState, ApiKeyPatch, CloudCodeSettingsPatch,
+    CodexSettingsPatch, CompleteCodexLoginArgs, GeminiSettingsPatch, GetUsageArgs,
+    OllamaBalanceStatus, OllamaSettingsPatch, ProvidersSettingsPatch, ProxySettingsPatch,
+    ResolvedAccountPlan, SaveSettingsArgs, SettingsSnapshot, StartCodexLoginPayload,
+    TestConnectionArgs, TestConnectionPayload, TestConnectionProvider, UiError, UiHtmlSource,
+    UiServerOptions, UpdateLifecycleState, UpdateStatusProvider, UpdateStatusSnapshot,
+    UsageRangeArg,
 };
 pub use ui_resource::{EMBEDDED_UI_HTML, MAX_UI_HTML_BYTES, UI_HTML_ENV_VAR};

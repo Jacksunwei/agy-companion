@@ -68,6 +68,14 @@ async fn sidecar_ui_serves_html_and_enforces_token_on_api() {
     assert!(json.get("config").is_some());
     assert!(json.get("proxy").is_some());
     assert!(json.get("account_plan").is_some());
+    assert!(
+        json.get("antigravity_subscription").is_none(),
+        "standalone / no-LS sidecar must omit antigravity_subscription"
+    );
+    assert!(
+        json.get("antigravity_subscription_state").is_none(),
+        "standalone / no-LS sidecar must omit antigravity_subscription_state"
+    );
 
     // POST /_api/save_settings persists nested config and API key (in AuthStore) without leaking plaintext.
     let save_ok = client
@@ -393,7 +401,7 @@ async fn sidecar_ui_overlays_antigravity_subscription_without_blocking_on_ls() {
             }
         }
 
-        async fn subscription(&self) -> serde_json::Value {
+        async fn subscription(&self) -> (serde_json::Value, serde_json::Value) {
             let resp = tokio::time::timeout(
                 Duration::from_secs(5),
                 self.http
@@ -408,9 +416,14 @@ async fn sidecar_ui_overlays_antigravity_subscription_without_blocking_on_ls() {
             .expect("get_settings");
             assert_eq!(resp.status(), StatusCode::OK);
             let json: serde_json::Value = resp.json().await.expect("snapshot json");
-            json.get("antigravity_subscription")
-                .cloned()
-                .unwrap_or(serde_json::Value::Null)
+            (
+                json.get("antigravity_subscription")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null),
+                json.get("antigravity_subscription_state")
+                    .cloned()
+                    .unwrap_or(serde_json::Value::Null),
+            )
         }
 
         async fn wait_for_hits(&self, expected: usize) {
@@ -430,12 +443,17 @@ async fn sidecar_ui_overlays_antigravity_subscription_without_blocking_on_ls() {
         }
     }
 
-    // Cold + concurrent polls return immediately while the quota RPC is held.
+    // Cold + concurrent polls return loading immediately while the quota RPC is held.
     let ok = Harness::start(StatusCode::OK).await;
-    let (first, second) = tokio::join!(ok.subscription(), ok.subscription());
-    assert!(first.is_null() && second.is_null());
+    let ((first_sub, first_state), (second_sub, second_state)) =
+        tokio::join!(ok.subscription(), ok.subscription());
+    assert!(first_sub.is_null() && second_sub.is_null());
+    assert_eq!(first_state, serde_json::json!("loading"));
+    assert_eq!(second_state, serde_json::json!("loading"));
     ok.wait_for_hits(2).await;
-    assert!(ok.subscription().await.is_null(), "still refreshing");
+    let (mid_sub, mid_state) = ok.subscription().await;
+    assert!(mid_sub.is_null(), "still refreshing");
+    assert_eq!(mid_state, serde_json::json!("loading"));
     ok.release.notify_one();
 
     let expected = serde_json::json!({
@@ -446,26 +464,230 @@ async fn sidecar_ui_overlays_antigravity_subscription_without_blocking_on_ls() {
              "resets_at_ms": 1_764_745_377_000_u64, "disabled": false}]}]
     });
     let mut seen = serde_json::Value::Null;
+    let mut seen_state = serde_json::Value::Null;
     for _ in 0..100 {
-        seen = ok.subscription().await;
+        (seen, seen_state) = ok.subscription().await;
         if !seen.is_null() {
             break;
         }
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     assert_eq!(seen, expected);
+    assert_eq!(seen_state, serde_json::json!("ready"));
     assert_eq!(ok.hits.load(Ordering::SeqCst), 2, "one refresh per TTL");
 
-    // LS failures leave the field absent and are cached for the TTL as well.
+    // LS failures leave antigravity_subscription absent, report "unavailable", and cache for TTL.
     let failed = Harness::start(StatusCode::SERVICE_UNAVAILABLE).await;
-    assert!(failed.subscription().await.is_null());
+    let (cold_fail_sub, cold_fail_state) = failed.subscription().await;
+    assert!(cold_fail_sub.is_null());
+    assert_eq!(cold_fail_state, serde_json::json!("loading"));
     failed.wait_for_hits(2).await;
     failed.release.notify_one();
+    let mut failed_state = serde_json::Value::Null;
+    for _ in 0..100 {
+        let (sub, st) = failed.subscription().await;
+        assert!(sub.is_null());
+        failed_state = st;
+        if failed_state == serde_json::json!("unavailable") {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(failed_state, serde_json::json!("unavailable"));
     for _ in 0..5 {
         tokio::time::sleep(Duration::from_millis(20)).await;
-        assert!(failed.subscription().await.is_null());
+        let (sub, st) = failed.subscription().await;
+        assert!(sub.is_null());
+        assert_eq!(st, serde_json::json!("unavailable"));
     }
     assert_eq!(failed.hits.load(Ordering::SeqCst), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn antigravity_subscription_cache_state_machine_handles_errors_unauth_and_empty_tier() {
+    use companion_core::{CsrfToken, LsEndpoint};
+    use companion_providers::LsClient;
+    use companion_ui::AntigravitySubscriptionState;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    #[derive(Clone, Copy)]
+    enum MockMode {
+        ConsumerOk,
+        EmptyGroupsOk,
+        Transient503,
+        Unauthenticated401,
+    }
+
+    let mode = Arc::new(std::sync::Mutex::new(MockMode::ConsumerOk));
+    let hits = Arc::new(AtomicUsize::new(0));
+    let (status_mode, quota_mode) = (Arc::clone(&mode), Arc::clone(&mode));
+    let (status_hits, quota_hits) = (Arc::clone(&hits), Arc::clone(&hits));
+
+    let mock_ls_router = Router::new()
+        .route(
+            "/exa.language_server_pb.LanguageServerService/GetUserStatus",
+            post(move || {
+                let m = *status_mode.lock().unwrap();
+                status_hits.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    match m {
+                        MockMode::Unauthenticated401 => (
+                            StatusCode::UNAUTHORIZED,
+                            axum::Json(serde_json::json!({"code": "unauthenticated"})),
+                        ),
+                        MockMode::Transient503 => (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            axum::Json(serde_json::json!({"code": "unavailable"})),
+                        ),
+                        MockMode::ConsumerOk | MockMode::EmptyGroupsOk => (
+                            StatusCode::OK,
+                            axum::Json(serde_json::json!({"userStatus": {
+                                "email": "user@example.com",
+                                "userTier": {"id": "g1-pro-tier", "name": "Google AI Pro"}
+                            }})),
+                        ),
+                    }
+                }
+            }),
+        )
+        .route(
+            "/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary",
+            post(move || {
+                let m = *quota_mode.lock().unwrap();
+                quota_hits.fetch_add(1, Ordering::SeqCst);
+                async move {
+                    match m {
+                        MockMode::Unauthenticated401 => (
+                            StatusCode::UNAUTHORIZED,
+                            axum::Json(serde_json::json!({"code": "unauthenticated"})),
+                        ),
+                        MockMode::Transient503 => (
+                            StatusCode::SERVICE_UNAVAILABLE,
+                            axum::Json(serde_json::json!({"code": "unavailable"})),
+                        ),
+                        MockMode::EmptyGroupsOk => (
+                            StatusCode::OK,
+                            axum::Json(serde_json::json!({"response": {"groups": []}})),
+                        ),
+                        MockMode::ConsumerOk => (
+                            StatusCode::OK,
+                            axum::Json(serde_json::json!({"response": {"groups": [{
+                                "displayName": "Gemini Models",
+                                "buckets": [{"window": "5h", "remainingFraction": 0.75}]
+                            }]}})),
+                        ),
+                    }
+                }
+            }),
+        );
+
+    let ls_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ls");
+    let ls_port = ls_listener.local_addr().expect("ls addr").port();
+    let ls_srv = tokio::spawn(async move {
+        let _ = axum::serve(ls_listener, mock_ls_router).await;
+    });
+    tokio::task::yield_now().await;
+
+    let ls_client = LsClient::new(
+        LsEndpoint::parse(&format!("127.0.0.1:{ls_port}")).expect("ep"),
+        CsrfToken::parse("csrf-sub-cache-state-machine-123").expect("csrf"),
+    )
+    .expect("ls client");
+
+    let ttl = Duration::from_millis(25);
+    let error_ttl = Duration::from_millis(25);
+    let cache = Arc::new(caches::AntigravitySubscriptionCache::with_ttls(
+        ls_client, ttl, error_ttl,
+    ));
+
+    async fn poll_until<F>(
+        cache: &Arc<caches::AntigravitySubscriptionCache>,
+        pred: F,
+    ) -> (
+        Option<companion_ui::AntigravitySubscription>,
+        Option<AntigravitySubscriptionState>,
+    )
+    where
+        F: Fn(
+            &(
+                Option<companion_ui::AntigravitySubscription>,
+                Option<AntigravitySubscriptionState>,
+            ),
+        ) -> bool,
+    {
+        for _ in 0..100 {
+            let res = cache.get();
+            if pred(&res) {
+                return res;
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        cache.get()
+    }
+
+    // 1. Cold -> Loading -> Ready.
+    let (sub, st) = cache.get();
+    assert!(sub.is_none());
+    assert_eq!(st, Some(AntigravitySubscriptionState::Loading));
+    let (sub, st) = poll_until(&cache, |(s, _)| s.is_some()).await;
+    assert_eq!(
+        sub.as_ref().map(|s| s.tier_name.as_str()),
+        Some("Google AI Pro")
+    );
+    assert_eq!(st, Some(AntigravitySubscriptionState::Ready));
+
+    // 2. Warm Ready + TTL elapsed -> Transient 503 preserves stale Some(sub) + Ready.
+    *mode.lock().unwrap() = MockMode::Transient503;
+    tokio::time::sleep(Duration::from_millis(35)).await;
+    let hits_before_transient = hits.load(Ordering::SeqCst);
+    let (sub, st) = cache.get();
+    assert!(sub.is_some());
+    assert_eq!(st, Some(AntigravitySubscriptionState::Ready));
+    for _ in 0..100 {
+        if hits.load(Ordering::SeqCst) >= hits_before_transient + 2 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(15)).await;
+    let (sub, st) = cache.get();
+    assert!(
+        sub.is_some(),
+        "warm transient LS error must preserve cached subscription"
+    );
+    assert_eq!(st, Some(AntigravitySubscriptionState::Ready));
+
+    // 3. Error TTL elapsed -> Unauthenticated 401 clears cached value -> (None, Some(Unavailable)).
+    *mode.lock().unwrap() = MockMode::Unauthenticated401;
+    tokio::time::sleep(Duration::from_millis(35)).await;
+    let (sub, st) = poll_until(&cache, |(s, st)| {
+        s.is_none() && *st == Some(AntigravitySubscriptionState::Unavailable)
+    })
+    .await;
+    assert!(sub.is_none());
+    assert_eq!(st, Some(AntigravitySubscriptionState::Unavailable));
+
+    // 4. Error TTL elapsed -> Ok(None) (empty groups / org / signed-out) -> (None, None).
+    *mode.lock().unwrap() = MockMode::EmptyGroupsOk;
+    tokio::time::sleep(Duration::from_millis(35)).await;
+    let (sub, st) = poll_until(&cache, |(s, st)| s.is_none() && st.is_none()).await;
+    assert!(sub.is_none());
+    assert_eq!(st, None);
+
+    // 5. RefreshResetGuard resets refreshing = false when dropped without completing.
+    let guard = cache.arm_refresh_guard_for_test();
+    assert!(cache.is_refreshing());
+    drop(guard);
+    assert!(!cache.is_refreshing());
+
+    // 6. TTL elapsed -> ConsumerOk restores (Some(sub), Some(Ready)).
+    *mode.lock().unwrap() = MockMode::ConsumerOk;
+    tokio::time::sleep(Duration::from_millis(35)).await;
+    let (sub, st) = poll_until(&cache, |(s, _)| s.is_some()).await;
+    assert!(sub.is_some());
+    assert_eq!(st, Some(AntigravitySubscriptionState::Ready));
+
+    ls_srv.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -911,12 +1133,12 @@ async fn overlays_attach_session_usage_only_for_a_scoped_request() {
         ls_refresh_platform_override: None,
     };
 
-    let scoped = apply_sidecar_overlays(
-        &state,
-        fixture_settings_snapshot(),
-        Some(SESSION_USAGE_TEST_CONV),
-    )
-    .await;
+    let mut pre_populated = fixture_settings_snapshot();
+    pre_populated.antigravity_subscription_state =
+        Some(companion_ui::AntigravitySubscriptionState::Loading);
+    let scoped = apply_sidecar_overlays(&state, pre_populated, Some(SESSION_USAGE_TEST_CONV)).await;
+    assert!(scoped.antigravity_subscription.is_none());
+    assert!(scoped.antigravity_subscription_state.is_none());
     let usage = scoped.session_usage.expect("scoped payload carries totals");
     assert_eq!(usage.totals.requests, 2);
     assert_eq!(

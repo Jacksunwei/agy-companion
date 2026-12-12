@@ -437,6 +437,16 @@ pub struct SettingsSnapshot {
     pub update: Option<UpdateStatusSnapshot>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub antigravity_subscription: Option<AntigravitySubscription>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub antigravity_subscription_state: Option<AntigravitySubscriptionState>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AntigravitySubscriptionState {
+    Loading,
+    Ready,
+    Unavailable,
 }
 
 /// Personal Antigravity subscription tier plus its rolling quota buckets, sourced from the
