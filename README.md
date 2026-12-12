@@ -5,7 +5,7 @@
 <h1 align="center">Antigravity Companion</h1>
 
 <p align="center">
-  <strong>A tiny, blazing-fast Rust proxy that plugs the AI subscriptions you already pay for into Antigravity.</strong><br />
+  <strong>A tiny, blazing-fast Antigravity plugin built in Rust that connects the AI subscriptions you already pay for.</strong><br />
   Use your <strong>ChatGPT</strong> (OpenAI Codex) plan, <strong>Ollama Cloud</strong> account, <strong>OpenRouter</strong> key, <strong>OpenCode Go</strong> subscription, and <strong>Gemini API</strong> key in Antigravity's native model picker — next to your built-in models — with live context, prompt-cache, and cost tracking.
 </p>
 
@@ -73,15 +73,15 @@
 
 - **One model picker for every subscription** — Your **ChatGPT** plan, **Ollama Cloud** account, **OpenRouter** key, **OpenCode Go** subscription, and **Gemini API** key appear in Antigravity's native model picker, right beside the built-in Antigravity models. Switch between them mid-project instead of leaving your editor. *(Microsoft Copilot, local Ollama, and other OpenAI-compatible endpoints are next.)*
 - **Tiny and fast by construction** — One static Rust executable, with the entire side-panel UI compiled into the binary. Nothing else to install — no Node, Python, or Electron at runtime. It starts with Antigravity and answers on loopback.
-- **Byte-for-byte on the path that matters** — Gemini API requests are forwarded untouched, so implicit prompt caching keeps working and cache discounts still apply. Proxy-provided models are translated in one hop and metered for input, cached, and output tokens.
+- **Byte-for-byte on the path that matters** — Gemini API requests are forwarded untouched, so implicit prompt caching keeps working and cache discounts still apply. Connected third-party models are translated in one hop and metered for input, cached, and output tokens.
 - **Live context, cache, and spend** — A native **Monitor | Usage | Settings** panel shows context-window fill, prompt-cache savings, per-model breakdowns, and daily/monthly cost. It records traffic for built-in Antigravity models even before you connect an account.
-- **No middleman** — Requests go straight from your machine to the provider you configured, through a proxy that binds `127.0.0.1` only. Credentials stay in local owner-only files.
+- **No middleman** — Requests go straight from your machine to the provider you configured, through a local plugin sidecar that binds `127.0.0.1` only. Credentials stay in local owner-only files.
 
 ---
 
 ## How it works
 
-Antigravity speaks the Gemini API. Antigravity Companion runs a local proxy that Antigravity points at: Gemini API traffic is passed through byte-for-byte, and OpenAI Codex, Ollama Cloud, OpenRouter, and OpenCode Go turns are translated in one hop. The same stream feeds the side panel, which is how model picker entries, token usage, prompt-cache hits, and cost stay in sync. One Rust process, one loopback port, no cloud service in the middle.
+Antigravity speaks the Gemini API. Antigravity Companion runs as a local Antigravity plugin sidecar on loopback: Gemini API traffic is passed through byte-for-byte, and OpenAI Codex, Ollama Cloud, OpenRouter, and OpenCode Go turns are translated in one hop. The same stream feeds the side panel, which is how model picker entries, token usage, prompt-cache hits, and cost stay in sync. One Rust process, one loopback port, no cloud service in the middle.
 
 ---
 
@@ -159,13 +159,13 @@ See [`docs/design/dock-launcher-and-install.md`](https://github.com/Jacksunwei/a
    - **Ollama Cloud:** Paste your [Ollama API key](https://ollama.com/settings/keys), click **Save**, then **Test** to confirm the connection. Toggle the curated models you want in your picker. The same card shows how much of your included usage allowance is left and when it resets, plus a purchased-credit balance only when your account has one.
    - **OpenRouter:** Paste your [OpenRouter API key](https://openrouter.ai/settings/keys), click **Save**, then **Test**. Toggle curated frontier models or search OpenRouter's live catalog (`Coding-ready`, `Vision`, `ZDR`, `:free`) with live `$/1M` pricing, and optionally turn on **Zero Data Retention (ZDR)** to enforce zero-retention routing.
    - **Gemini API:** Paste your [Gemini API key](https://aistudio.google.com/api-keys) and click **Save** — your enabled Gemini models appear right alongside Antigravity's built-in models.
-4. **Pick a model and work** — open the model picker and choose any enabled proxy model, or switch back to a built-in Antigravity model mid-conversation.
+4. **Pick a model and work** — open the model picker and choose any enabled plugin model, or switch back to a built-in Antigravity model mid-conversation.
 
 ---
 
 ## Privacy & Security
 
-Antigravity Companion runs strictly locally — the proxy binds `127.0.0.1` only and re-checks its bound address before serving. Provider API keys are stored outside your main config in owner-only files, local usage tracking records token counts, model and provider attribution, latency, and identifiers for correlating requests — never prompt or response text — and there is no companion cloud service between you and the provider. See [`SECURITY.md`](https://github.com/Jacksunwei/agy-companion/blob/main/SECURITY.md) for vulnerability reporting and security details.
+Antigravity Companion runs strictly locally — the plugin sidecar binds `127.0.0.1` only and re-checks its bound address before serving. Provider API keys are stored outside your main config in owner-only files, local usage tracking records token counts, model and provider attribution, latency, and identifiers for correlating requests — never prompt or response text — and there is no companion cloud service between you and the provider. See [`SECURITY.md`](https://github.com/Jacksunwei/agy-companion/blob/main/SECURITY.md) for vulnerability reporting and security details.
 
 ---
 

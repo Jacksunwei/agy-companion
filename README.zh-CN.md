@@ -5,7 +5,7 @@
 <h1 align="center">Antigravity Companion</h1>
 
 <p align="center">
-  <strong>一个轻量、极速的本地 Rust 代理，让你已有的 AI 订阅无缝接入 Antigravity。</strong><br />
+  <strong>一个基于 Rust 构建的轻量、极速 Antigravity 插件，让你已有的 AI 订阅无缝接入。</strong><br />
   在 Antigravity 原生模型选择器中直接使用你的 <strong>ChatGPT</strong>（OpenAI Codex）订阅、<strong>Ollama Cloud</strong> 账号、<strong>OpenRouter</strong> 密钥、<strong>OpenCode Go</strong> 订阅和 <strong>Gemini API</strong> 密钥——与内置模型并排呈现，并实时追踪上下文占用、Prompt 缓存命中与费用。
 </p>
 
@@ -73,15 +73,15 @@
 
 - **一个模型选择器，整合所有订阅** —— 你的 **ChatGPT** 订阅、**Ollama Cloud** 账号、**OpenRouter** 密钥、**OpenCode Go** 订阅和 **Gemini API** 密钥会直接出现在 Antigravity 的原生模型选择器中，与内置模型并排。项目开发过程中随时切换，无需离开编辑器。*（Microsoft Copilot、本地 Ollama 以及其他 OpenAI 兼容接口即将推出。）*
 - **天生轻量且极速** —— 单个静态编译的 Rust 可执行文件，整个侧边栏 UI 也已内嵌进二进制中。运行时无需安装 Node、Python 或 Electron；随 Antigravity 自动启动，仅监听本机回环地址。
-- **关键路径逐字节透传** —— Gemini API 请求原样转发不做改写，隐式 Prompt 缓存和缓存折扣照常生效。代理接入的其他模型在单跳内完成协议转换，并精确统计输入、缓存与输出 Token。
+- **关键路径逐字节透传** —— Gemini API 请求原样转发不做改写，隐式 Prompt 缓存和缓存折扣照常生效。接入的其他第三方模型在单跳内完成协议转换，并精确统计输入、缓存与输出 Token。
 - **实时上下文、缓存与开销可视化** —— 原生 **Monitor | Usage | Settings** 面板直观展示上下文窗口占用率、Prompt 缓存节省、各模型明细以及按日/按月费用。即使暂未绑定任何外部账号，也会自动记录内置 Antigravity 模型的流量。
-- **无中间云服务** —— 请求从你的本机直连所配置的模型提供商，代理严格只绑定 `127.0.0.1`。所有凭据均保存在仅限当前用户可读写的本地文件中。
+- **无中间云服务** —— 请求从你的本机直连所配置的模型提供商，插件本地服务严格只绑定 `127.0.0.1`。所有凭据均保存在仅限当前用户可读写的本地文件中。
 
 ---
 
 ## 工作原理
 
-Antigravity 原生使用 Gemini API 协议。Antigravity Companion 在本机启动一个轻量代理并让 Antigravity 指向它：Gemini API 流量逐字节透传，OpenAI Codex、Ollama Cloud、OpenRouter 与 OpenCode Go 对话则在单跳内实时转换。同一条数据流同时驱动侧边栏面板，使模型列表、Token 用量、Prompt 缓存命中和费用始终保持同步。单个 Rust 进程、一个本机回环端口，中间没有任何云端中转。
+Antigravity 原生使用 Gemini API 协议。Antigravity Companion 作为 Antigravity 的本地插件伴随进程运行在本机回环端口上：Gemini API 流量逐字节透传，OpenAI Codex、Ollama Cloud、OpenRouter 与 OpenCode Go 对话则在单跳内实时转换。同一条数据流同时驱动侧边栏面板，使模型列表、Token 用量、Prompt 缓存命中和费用始终保持同步。单个 Rust 进程、一个本机回环端口，中间没有任何云端中转。
 
 ---
 
@@ -157,13 +157,13 @@ uvx --refresh agy-companion install
    - **Ollama Cloud：** 粘贴你的 [Ollama API 密钥](https://ollama.com/settings/keys)，点击 **Save**，再点击 **Test** 验证连通性，然后勾选需要的精选模型。同一卡片会显示套餐内剩余额度与重置时间；若账号有单独购买的额度余额，也会一并展示。
    - **OpenRouter：** 粘贴你的 [OpenRouter API 密钥](https://openrouter.ai/settings/keys)，点击 **Save** 与 **Test**。你可以直接勾选精选前沿模型，或在实时目录中按 `Coding-ready`、`Vision`、`ZDR`、`:free` 筛选并查看每百万 Token 实时单价，还可开启 **Zero Data Retention (ZDR)** 强制仅走零数据留存节点。
    - **Gemini API：** 粘贴你的 [Gemini API 密钥](https://aistudio.google.com/api-keys) 并点击 **Save**，启用的 Gemini 模型会立即与 Antigravity 内置模型并排显示。
-4. **选择模型开始使用** —— 打开模型选择器挑选任意已启用的代理模型，或在同一段对话中随时切回 Antigravity 内置模型。
+4. **选择模型开始使用** —— 打开模型选择器挑选任意已启用的接入模型，或在同一段对话中随时切回 Antigravity 内置模型。
 
 ---
 
 ## 隐私与安全
 
-Antigravity Companion 严格在本地运行：代理仅绑定 `127.0.0.1`，并在提供服务前再次校验实际监听地址。各提供商的 API 密钥独立存放在主配置之外、仅当前用户可读写的权限文件中；本地用量统计仅记录 Token 数、模型与提供商归属、延迟及请求关联 ID，**绝不记录任何 Prompt 或回复正文**；你与模型提供商之间不存在任何中转云服务。漏洞上报与详细安全说明请参阅 [`SECURITY.md`](https://github.com/Jacksunwei/agy-companion/blob/main/SECURITY.md)。
+Antigravity Companion 严格在本地运行：插件本地服务仅绑定 `127.0.0.1`，并在提供服务前再次校验实际监听地址。各提供商的 API 密钥独立存放在主配置之外、仅当前用户可读写的权限文件中；本地用量统计仅记录 Token 数、模型与提供商归属、延迟及请求关联 ID，**绝不记录任何 Prompt 或回复正文**；你与模型提供商之间不存在任何中转云服务。漏洞上报与详细安全说明请参阅 [`SECURITY.md`](https://github.com/Jacksunwei/agy-companion/blob/main/SECURITY.md)。
 
 ---
 
