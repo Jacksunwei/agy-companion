@@ -5,8 +5,8 @@
 <h1 align="center">Antigravity Companion</h1>
 
 <p align="center">
-  <strong>一个轻量、基于 Rust 实现的 Antigravity 插件，让你已有的 AI 订阅无缝接入。</strong><br />
-  在 Antigravity 原生模型选择器中直接使用你的 <strong>ChatGPT</strong>（OpenAI Codex）订阅、<strong>Ollama Cloud</strong> 账号、<strong>OpenRouter</strong> 密钥、<strong>OpenCode Go</strong> 订阅和 <strong>Gemini API</strong> 密钥——与内置模型并排呈现，并实时追踪上下文占用、Prompt 缓存命中与费用。
+  <strong>基于 Rust 实现的轻量 Antigravity 插件，把你已有的 AI 订阅直接接进 Antigravity。</strong><br />
+  在 Antigravity 原生模型选择器里直接使用你的 <strong>ChatGPT</strong>（OpenAI Codex）订阅、<strong>Ollama Cloud</strong> 账号、<strong>OpenRouter</strong> API Key、<strong>OpenCode Go</strong> 订阅和 <strong>Gemini API</strong> Key——和内置模型放在一起随时切换，同时实时统计上下文占用、Prompt 缓存命中和费用。
 </p>
 
 <p align="center">
@@ -26,8 +26,8 @@
 </p>
 
 <p align="center">
-  <a href="#为什么选择-antigravity-companion">特性</a> ·
-  <a href="#目前支持的提供商">提供商</a> ·
+  <a href="#为什么用-antigravity-companion">特性</a> ·
+  <a href="#目前支持的服务商">服务商</a> ·
   <a href="#安装">安装</a> ·
   <a href="#使用方法">使用</a> ·
   <a href="#隐私与安全">安全</a> ·
@@ -35,7 +35,7 @@
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/demo.webp" width="840" alt="Antigravity Companion 动图演示：10 秒安装、在侧边面板连接 Gemini API、ChatGPT Codex、Ollama Cloud、OpenCode Go 与 OpenRouter（含 ZDR 开关）、在原生模型选择器中一键切换，以及实时上下文、缓存命中率与费用统计" />
+  <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/demo.webp" width="840" alt="Antigravity Companion 演示动图：10 秒安装、连接 Gemini API、ChatGPT Codex、Ollama Cloud、OpenCode Go 与 OpenRouter（含 ZDR 开关）、在原生模型选择器中切换模型，以及查看实时上下文、缓存命中率与费用统计" />
 </p>
 
 <table>
@@ -44,24 +44,24 @@
       <td align="center" width="50%">
         <strong>模型选择器</strong><br />
         <sub>内置模型、AI Studio、Codex、Ollama 与 OpenRouter</sub><br /><br />
-        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/model-picker.png" width="420" alt="Antigravity 原生模型选择器，将内置 Gemini 和 Claude 模型与 AI Studio、OpenAI Codex、Ollama Cloud 模型并排展示" />
+        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/model-picker.png" width="420" alt="Antigravity 原生模型选择器，将内置 Gemini 和 Claude 模型与 AI Studio、OpenAI Codex、Ollama Cloud 模型放在一起" />
       </td>
       <td align="center" width="50%">
         <strong>设置（Settings）</strong><br />
         <sub>连接 ChatGPT、Ollama、OpenRouter、OpenCode Go 与 Gemini</sub><br /><br />
-        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/settings.png" width="420" alt="Settings 标签页 — 连接 ChatGPT、Ollama Cloud、OpenRouter 和 Gemini API，查看剩余额度与花费上限并勾选启用模型" />
+        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/settings.png" width="420" alt="Settings 标签页 — 连接 ChatGPT、Ollama Cloud、OpenRouter、OpenCode Go 和 Gemini API，查看额度与消费上限并勾选启用的模型" />
       </td>
     </tr>
     <tr valign="top">
       <td align="center" width="50%">
         <strong>监控（Monitor）</strong><br />
         <sub>实时上下文、缓存命中与费用</sub><br /><br />
-        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/monitor.png" width="420" alt="Monitor 标签页 — 实时上下文填充率、Prompt 缓存命中率、调用健康度与按模型统计" />
+        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/monitor.png" width="420" alt="Monitor 标签页 — 实时上下文占用、Prompt 缓存命中率、调用状态与各模型明细" />
       </td>
       <td align="center" width="50%">
         <strong>用量（Usage）</strong><br />
         <sub>多日开销与缓存节省统计</sub><br /><br />
-        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/usage.png" width="420" alt="Usage 标签页 — 7 天 Token 与费用图表，支持按模型和提供商拆分" />
+        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/usage.png" width="420" alt="Usage 标签页 — 7 天 Token 与费用柱状图，支持按模型、服务商和项目拆分" />
       </td>
     </tr>
   </tbody>
@@ -69,37 +69,39 @@
 
 ---
 
-## 为什么选择 Antigravity Companion？
+## 为什么用 Antigravity Companion
 
-- **一个模型选择器，整合所有订阅** —— 你的 **ChatGPT** 订阅、**Ollama Cloud** 账号、**OpenRouter** 密钥、**OpenCode Go** 订阅和 **Gemini API** 密钥会直接出现在 Antigravity 的原生模型选择器中，与内置模型并排。项目开发过程中随时切换，无需离开编辑器。*（Microsoft Copilot、本地 Ollama 以及其他 OpenAI 兼容接口即将推出。）*
-- **天生轻量且极速** —— 单个静态编译的 Rust 可执行文件，整个侧边栏 UI 也已内嵌进二进制中。运行时无需安装 Node、Python 或 Electron；随 Antigravity 自动启动，仅监听本机回环地址。
-- **关键路径逐字节透传** —— Gemini API 请求原样转发不做改写，隐式 Prompt 缓存和缓存折扣照常生效。接入的其他第三方模型在单跳内完成协议转换，并精确统计输入、缓存与输出 Token。
-- **实时上下文、缓存与开销可视化** —— 原生 **Monitor | Usage | Settings** 面板直观展示上下文窗口占用率、Prompt 缓存节省、各模型明细以及按日/按月费用。即使暂未绑定任何外部账号，也会自动记录内置 Antigravity 模型的流量。
-- **无中间云服务** —— 请求从你的本机直连所配置的模型提供商，插件本地服务严格只绑定 `127.0.0.1`。所有凭据均保存在仅限当前用户可读写的本地文件中。
+- **一个模型列表用所有订阅** — 你的 **ChatGPT** 订阅、**Ollama Cloud** 账号、**OpenRouter** Key、**OpenCode Go** 订阅和 **Gemini API** Key 都会直接出现在 Antigravity 原生模型选择器里，和内置模型放在一起。开发途中随时切模型，不用切出编辑器。*（Microsoft Copilot、本地 Ollama 以及其他 OpenAI 兼容接口正在计划中。）*
+- **单文件、零运行时依赖** — 编译成一个静态 Rust 可执行文件，整个侧边栏 UI 也打包在二进制里。运行时不需要装 Node、Python 或 Electron，随 Antigravity 自动启动，只监听本机回环地址。
+- **Gemini 请求原样转发** — 发往 Gemini API 的请求逐字节透传不做改动，隐式 Prompt 缓存和缓存折扣都能正常生效。接入的其他第三方模型则在单跳内完成协议转换，并统计输入、缓存和输出 Token。
+- **实时看上下文、缓存和费用** — 原生 **Monitor | Usage | Settings** 面板会实时显示上下文窗口占用、Prompt 缓存省下的费用、各模型明细以及按日/按月开销。就算暂时不绑任何外部账号，也会记录内置 Antigravity 模型的用量。
+- **纯本地运行，无云端中转** — 请求从本机直连你配置的服务商，插件本地服务只绑定 `127.0.0.1`。所有凭据都保存在仅当前用户可读写的本地文件里。
 
 ---
 
 ## 工作原理
 
-Antigravity 原生使用 Gemini API 协议。Antigravity Companion 作为 Antigravity 的本地插件伴随进程运行在本机回环端口上：Gemini API 流量逐字节透传，OpenAI Codex、Ollama Cloud、OpenRouter 与 OpenCode Go 对话则在单跳内实时转换。同一条数据流同时驱动侧边栏面板，使模型列表、Token 用量、Prompt 缓存命中和费用始终保持同步。单个 Rust 进程、一个本机回环端口，中间没有任何云端中转。
+Antigravity 默认走 Gemini API 协议。Antigravity Companion 作为 Antigravity 的本地插件伴随进程运行在本机回环端口上：Gemini API 流量逐字节原样透传，OpenAI Codex、Ollama Cloud、OpenRouter 和 OpenCode Go 的对话则在一跳内完成协议转换。同一条数据流同时驱动侧边栏面板，保证模型列表、Token 用量、Prompt 缓存命中率和费用始终同步。整个过程只有一个 Rust 进程、一个本机回环端口，没有中间云服务。
 
 ---
 
-## 目前支持的提供商
+## 目前支持的服务商
 
-| 提供商 | 连接方式 | 解锁的模型 | 状态 |
+| 服务商 | 接入方式 | 支持的模型 | 状态 |
 | --- | --- | --- | --- |
-| **Antigravity 内置模型** | 自动接入（零配置） | 所有现有内置模型 + 实时 **Monitor** 与 **Usage** 统计 | **已就绪** |
-| **ChatGPT (OpenAI Codex)** | 一键登录 ChatGPT | `GPT-6.3 Astra`、`GPT-6.2 Sol`、`GPT-6.1 Terra`、`GPT-6 Luna`（支持 `Low`–`XHigh` 推理强度） | **已就绪** |
-| **Ollama Cloud** | 粘贴 Ollama API 密钥 | 12 款精选模型，附带上下文窗口与官方单价；多数支持思考强度调节 | **已就绪** |
-| **OpenRouter** | 粘贴 OpenRouter API 密钥 | 8 款精选前沿模型 + 实时编程模型搜索（`Vision`、`ZDR`、`:free`），附带实时单价与可选**零数据留存（ZDR）**强制路由 | **已就绪** |
-| **OpenCode Go** | 粘贴 OpenCode Go API 密钥 | 订阅包含的全部对话模型（实时目录：DeepSeek、GLM、Kimi、Qwen、Grok 等）、思考强度调节及 5 小时 / 每周 / 每月额度统计 | **已就绪** |
-| **Gemini API** | 粘贴 API 密钥 | `Gemini 4 Carbon`、`Gemini 4 Neon`、`Gemini 4 Hydrogen`、`Gemini 4 Argon`、`Gemini 3.8 Flash` | **已就绪** |
-| **Microsoft Copilot** | 订阅登录 | 直接在 Antigravity 内使用 Copilot 模型 | **即将推出** — 欢迎贡献 |
-| **OpenAI 兼容接口** | Base URL + API 密钥 | vLLM、LM Studio、OpenAI API 等 | **即将推出** — 欢迎贡献 |
-| **本地 Ollama** | 本地服务（`localhost:11434`） | 本机 Ollama 运行的各类模型 | **即将推出** — 欢迎贡献 |
+| **Antigravity 内置模型** | 自动接入（无需配置） | 全部现有 Antigravity 模型 + 实时 **Monitor** 与 **Usage** 统计 | **可用** |
+| **ChatGPT (OpenAI Codex)** | 一键登录 ChatGPT | `GPT-6.3 Astra`、`GPT-6.2 Sol`、`GPT-6.1 Terra`、`GPT-6 Luna`（支持 `Low`–`XHigh` 推理强度） | **可用** |
+| **Ollama Cloud** | 填入 Ollama API Key | 12 款精选模型，带上下文长度与官方参考单价；多数支持调节思考强度 | **可用** |
+| **OpenRouter** | 填入 OpenRouter API Key | 8 款精选前沿模型 + 实时编程模型搜索（`Vision`、`ZDR`、`:free`），带实时单价与可选**零数据留存（ZDR）**限制 | **可用** |
+| **OpenCode Go** | 填入 OpenCode Go API Key | 订阅包含的全部对话模型（实时目录：DeepSeek、GLM、Kimi、Qwen、Grok 等）、思考强度调节及 5 小时 / 每周 / 每月额度统计 | **可用** |
+| **Gemini API** | 填入 API Key | `Gemini 4 Carbon`、`Gemini 4 Neon`、`Gemini 4 Hydrogen`、`Gemini 4 Argon`、`Gemini 3.8 Flash` | **可用** |
+| **Microsoft Copilot** | 订阅登录 | 直接在 Antigravity 里用 Copilot 模型 | **计划中** — 欢迎 PR |
+| **OpenAI 兼容接口** | Base URL + API Key | vLLM、LM Studio、OpenAI API 等 | **计划中** — 欢迎 PR |
+| **本地 Ollama** | 本地服务（`localhost:11434`） | 本机 Ollama 跑的模型 | **计划中** — 欢迎 PR |
 
-Ollama Cloud 精选模型目录包含 **DeepSeek V4 Pro**、**DeepSeek V4.1 Flash**、**Gemma 4 31B**、**GLM-5.3**、**GLM-5.3 Flash**、**GPT-OSS 120B**、**Hunyuan 4**、**Kimi K3.1 Pro**、**MiMo V2.6 Pro**、**MiniMax M3.1 Flash**、**Mistral Large 4** 和 **Muse Spark Open**，默认启用其中 4 款。在模型选择器中它们会带有 `(Ollama)` 后缀，每个条目都标注了发布方、上下文窗口大小、实际支持的思考强度选项（如 `low`/`medium`/`high`/`max` 或思考开关），并在悬浮提示中展示每百万 Token 的参考单价，方便选择前预估成本。
+Ollama Cloud 精选目录包含 **DeepSeek V4 Pro**、**DeepSeek V4.1 Flash**、**Gemma 4 31B**、**GLM-5.3**、**GLM-5.3 Flash**、**GPT-OSS 120B**、**Hunyuan 4**、**Kimi K3.1 Pro**、**MiMo V2.6 Pro**、**MiniMax M3.1 Flash**、**Mistral Large 4** 和 **Muse Spark Open**，默认开启其中 4 款。在模型选择器里它们都带 `(Ollama)` 后缀，标明了发布方、上下文大小和实际支持的思考强度（如 `low`/`medium`/`high`/`max` 或开关），鼠标悬停还能看到每百万 Token 的参考单价。
+
+OpenCode Go 的模型列表直接拉取自 OpenCode 公开目录，每隔几小时自动刷新，新增模型不用等插件发版就能看到。它们在选择器里带 `(OpenCode Go)` 后缀；默认开启 **DeepSeek V4.1 Flash** 和 **Muse Spark 1.3**，其余模型可以在 **Settings** 里按需开启。OpenCode Go 中仅通过 Anthropic 或 Gemini 原生接口提供的模型暂不支持。
 
 ---
 
@@ -116,26 +118,26 @@ npm i -g agy-companion && agy-companion install
 uvx --refresh agy-companion install
 ```
 
-> **发布渠道：** 每个 `v*.*.*` 标签都会为 macOS（`arm64`/`x64`）、Linux（`x64`/`arm64`）和 Windows（`x64`）发布预编译二进制，分发渠道包括 [GitHub Releases](https://github.com/Jacksunwei/agy-companion/releases)、[npm](https://www.npmjs.com/package/agy-companion) 与 [PyPI](https://pypi.org/project/agy-companion/)（详见 [`docs/design/release-pipeline.md`](https://github.com/Jacksunwei/agy-companion/blob/main/docs/design/release-pipeline.md)）。如需从本地源码构建运行，请参阅 [Build from Source](https://github.com/Jacksunwei/agy-companion/blob/main/CONTRIBUTING.md#build-from-source)。
+> **发布渠道：** 每个 `v*.*.*` tag 都会自动构建 macOS（`arm64`/`x64`）、Linux（`x64`/`arm64`）和 Windows（`x64`）的预编译二进制，发布到 [GitHub Releases](https://github.com/Jacksunwei/agy-companion/releases)、[npm](https://www.npmjs.com/package/agy-companion) 和 [PyPI](https://pypi.org/project/agy-companion/)（详见 [`docs/design/release-pipeline.md`](https://github.com/Jacksunwei/agy-companion/blob/main/docs/design/release-pipeline.md)）。如果想自己从源码编译，参考 [Build from Source](https://github.com/Jacksunwei/agy-companion/blob/main/CONTRIBUTING.md#build-from-source)。
 
 <details>
-<summary>升级、卸载、彻底清理与故障排查</summary>
+<summary>升级、卸载、彻底清理与排查</summary>
 
-- **升级：** Antigravity Companion 运行期间每小时自动检查一次更新（包含笔记本休眠唤醒后），并在面板顶部显示 **Update Available**，对于 `npx`/`uvx` 安装支持一键升级。你可以随时点击 **Check for updates**（或版本号胶囊）手动检查，在 **Settings → Advanced → Auto-check for updates** 中关闭后台自动检查（仍保留手动检查），或设置环境变量 `AGY_COMPANION_NO_UPDATE_CHECK=1` 禁用所有更新检查。也可在终端执行 `npx -y agy-companion@latest install` 或 `uvx --refresh agy-companion install` 升级。
-- **卸载（保留你的配置与用量历史）：**
+- **升级：** Antigravity Companion 运行期间每小时自动检查一次更新（笔记本休眠唤醒后也会触发），有新版本时面板顶部会提示 **Update Available**，`npx`/`uvx` 安装可直接一键升级。点击 **Check for updates**（或版本号标签）可随时手动检查；在 **Settings → Advanced → Auto-check for updates** 可关闭后台定时检查（保留手动检查）；设置 `AGY_COMPANION_NO_UPDATE_CHECK=1` 则完全禁用更新检查。也可以直接在终端重新跑 `npx -y agy-companion@latest install` 或 `uvx --refresh agy-companion install` 升级。
+- **卸载（保留配置和用量记录）：**
   ```bash
   npx -y agy-companion@latest uninstall
-  # 如果 agy-companion 已在 $PATH 中，也可以直接运行：
+  # 如果 agy-companion 已在 $PATH 里，也可以直接运行：
   agy-companion uninstall
   ```
-- **彻底清理（同时删除配置、凭据、用量历史与日志）：**
+- **彻底清理（连同配置、凭据、用量记录和日志一起删掉）：**
   ```bash
   npx -y agy-companion@latest uninstall --purge
   ```
-- **单次启动（不安装 Shell Hook）：** `agy-companion launch`
+- **单次启动（不写 Shell Hook）：** `agy-companion launch`
 - **环境诊断：** `agy-companion doctor`
 
-生命周期细节与故障排查请参考 [`docs/design/dock-launcher-and-install.md`](https://github.com/Jacksunwei/agy-companion/blob/main/docs/design/dock-launcher-and-install.md) 和 [`plugin/README.md`](https://github.com/Jacksunwei/agy-companion/blob/main/plugin/README.md)。
+生命周期细节和常见问题排查见 [`docs/design/dock-launcher-and-install.md`](https://github.com/Jacksunwei/agy-companion/blob/main/docs/design/dock-launcher-and-install.md) 和 [`plugin/README.md`](https://github.com/Jacksunwei/agy-companion/blob/main/plugin/README.md)。
 
 </details>
 
@@ -143,8 +145,8 @@ uvx --refresh agy-companion install
 
 ## 使用方法
 
-1. **打开 Antigravity** —— 从 Dock、Spotlight 或启动器打开*（如果已在运行，请先彻底退出——macOS 上按 `Cmd+Q`——再重新打开；Windows 请从开始菜单启动 **Antigravity (Companion)**）*。
-2. **打开侧边面板** —— 点击**页面按钮（page button）**打开页面菜单，依次选择 **Plugins → Antigravity Companion**（或在左侧边栏打开 **Plugins** 查看全页视图）。你也可以直接对 Antigravity 说：*“Open the Antigravity Companion settings panel”*。
+1. **打开 Antigravity** — 从 Dock、Spotlight 或应用启动器打开*（如果本来就在运行，请先彻底退出——macOS 按 `Cmd+Q`——再重开；Windows 请从开始菜单打开 **Antigravity (Companion)**）*。
+2. **打开插件面板** — 点击**页面按钮**打开页面菜单，选 **Plugins → Antigravity Companion**（或者在左侧边栏点 **Plugins** 打开全屏视图）。也可以直接在对话框里让 Antigravity 帮你打开：*"Open the Antigravity Companion settings panel"*。
 
    <p align="center">
      <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/open-panel.png" width="420" alt="Antigravity 页面菜单 → Plugins → Antigravity Companion" />
@@ -152,27 +154,27 @@ uvx --refresh agy-companion install
      <sub><strong>通过页面菜单 → Plugins → Antigravity Companion 打开面板</strong></sub>
    </p>
 
-3. **连接你的订阅**（即使不连接，也可以立即在 **Monitor** 和 **Usage** 中查看内置模型的实时统计）：
-   - **ChatGPT (OpenAI Codex)：** 点击 **Sign in with ChatGPT** 并勾选希望出现在模型选择器中的 `GPT-6.x` 模型。当 Codex 返回额度信息时，**Settings → OpenAI Codex** 会显示你的 5 小时与每周剩余额度及重置时间。
-   - **Ollama Cloud：** 粘贴你的 [Ollama API 密钥](https://ollama.com/settings/keys)，点击 **Save**，再点击 **Test** 验证连通性，然后勾选需要的精选模型。同一卡片会显示套餐内剩余额度与重置时间；若账号有单独购买的额度余额，也会一并展示。
-   - **OpenRouter：** 粘贴你的 [OpenRouter API 密钥](https://openrouter.ai/settings/keys)，点击 **Save** 与 **Test**。你可以直接勾选精选前沿模型，或在实时目录中按 `Coding-ready`、`Vision`、`ZDR`、`:free` 筛选并查看每百万 Token 实时单价，还可开启 **Zero Data Retention (ZDR)** 强制仅走零数据留存节点。
-   - **Gemini API：** 粘贴你的 [Gemini API 密钥](https://aistudio.google.com/api-keys) 并点击 **Save**，启用的 Gemini 模型会立即与 Antigravity 内置模型并排显示。
-4. **选择模型开始使用** —— 打开模型选择器挑选任意已启用的接入模型，或在同一段对话中随时切回 Antigravity 内置模型。
+3. **连接你的账号或 Key**（暂时不连也可以直接在 **Monitor** 和 **Usage** 里看内置模型的实时统计）：
+   - **ChatGPT (OpenAI Codex)：** 点击 **Sign in with ChatGPT** 完成登录，然后勾选要在选择器里显示的 `GPT-6.x` 模型。Codex 返回额度数据时，**Settings → OpenAI Codex** 会显示 5 小时和每周剩余额度及重置时间。
+   - **Ollama Cloud：** 填入你的 [Ollama API Key](https://ollama.com/settings/keys)，点 **Save** 再点 **Test** 验证连通性，按需勾选精选模型。卡片里会同时显示套餐内剩余额度和重置时间，以及额外购买的余额（如有）。
+   - **OpenRouter：** 填入你的 [OpenRouter API Key](https://openrouter.ai/settings/keys)，点 **Save** 和 **Test**。可以直接勾选精选模型，或在实时目录里按 `Coding-ready`、`Vision`、`ZDR`、`:free` 过滤并查看每百万 Token 单价，也可以开启 **Zero Data Retention (ZDR)** 强制只走零数据留存节点。
+   - **Gemini API：** 填入你的 [Gemini API Key](https://aistudio.google.com/api-keys) 并点 **Save**，启用的 Gemini 模型就会出现在 Antigravity 内置模型旁边。
+4. **选模型开干** — 打开模型选择器挑任意已启用的插件模型，也可以在同一个对话里随时切回 Antigravity 内置模型。
 
 ---
 
 ## 隐私与安全
 
-Antigravity Companion 严格在本地运行：插件本地服务仅绑定 `127.0.0.1`，并在提供服务前再次校验实际监听地址。各提供商的 API 密钥独立存放在主配置之外、仅当前用户可读写的权限文件中；本地用量统计仅记录 Token 数、模型与提供商归属、延迟及请求关联 ID，**绝不记录任何 Prompt 或回复正文**；你与模型提供商之间不存在任何中转云服务。漏洞上报与详细安全说明请参阅 [`SECURITY.md`](https://github.com/Jacksunwei/agy-companion/blob/main/SECURITY.md)。
+Antigravity Companion 完全在本地运行：插件本地服务只绑定 `127.0.0.1`，并在启动监听后再次校验绑定地址。各服务商的 API Key 单独保存在主配置之外、仅当前用户可读写的权限文件中；本地用量统计只记录 Token 数、模型与服务商归属、延迟及请求关联 ID，**绝不记录任何 Prompt 或回复内容**；你与模型服务商之间没有任何云端中转。漏洞上报与安全设计细节见 [`SECURITY.md`](https://github.com/Jacksunwei/agy-companion/blob/main/SECURITY.md)。
 
 ---
 
 ## 参与贡献
 
-欢迎各种形式的贡献——尤其是新的提供商适配器（通用 OpenAI 兼容接口、本地 Ollama、Microsoft Copilot）、交互体验优化以及跨平台打磨。OpenRouter（基于可复用的 `ChatCompletionAdapter`）与 Ollama Cloud 均已作为一等提供商落地，是新增提供商的良好参考。开发配置、架构说明与规范请参阅 [`CONTRIBUTING.md`](https://github.com/Jacksunwei/agy-companion/blob/main/CONTRIBUTING.md)，也可以直接提交一个 [Provider Adapter 提案](https://github.com/Jacksunwei/agy-companion/issues/new?template=provider_adapter.yml)。
+欢迎各种 PR——尤其是新服务商适配（通用 OpenAI 兼容接口、本地 Ollama、Microsoft Copilot）、交互体验优化以及多平台兼容改进。OpenRouter（基于可复用的 `ChatCompletionAdapter`）和 Ollama Cloud 是很好的参考模板。开发环境搭建、架构说明和贡献规范见 [`CONTRIBUTING.md`](https://github.com/Jacksunwei/agy-companion/blob/main/CONTRIBUTING.md)，也可以直接开一个 [Provider Adapter 提案](https://github.com/Jacksunwei/agy-companion/issues/new?template=provider_adapter.yml)。
 
 ---
 
-## 许可证
+## 开源协议
 
-本项目基于 [Apache License 2.0](https://github.com/Jacksunwei/agy-companion/blob/main/LICENSE) 开源。
+基于 [Apache License 2.0](https://github.com/Jacksunwei/agy-companion/blob/main/LICENSE) 开源。
