@@ -34,6 +34,7 @@ Record significant trade-offs and why chosen approaches beat alternatives as the
 
 Screenshots referenced by user-facing documentation:
 
+- [`docs/assets/demo.webp`](assets/demo.webp) — Animated walkthrough of install, provider setup, native model picker, and live Monitor/Usage tabs.
 - [`docs/assets/open-panel.png`](assets/open-panel.png) — Opening the Antigravity Companion side panel.
 - [`docs/assets/model-picker.png`](assets/model-picker.png) — Antigravity native model picker across built-in and proxy-connected providers.
 - [`docs/assets/monitor.png`](assets/monitor.png) — Monitor tab live session view.
