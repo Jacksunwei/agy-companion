@@ -5333,3 +5333,141 @@ fn opencode_go_effort_variants_form_one_thinking_group() {
     );
     assert!(merged["groupedModels"].get("builtin").is_some());
 }
+
+#[derive(Clone, Default)]
+struct CapturingWarnSubscriber {
+    events: Arc<Mutex<Vec<String>>>,
+}
+
+#[derive(Default)]
+struct WarnFieldCollector(Vec<String>);
+
+impl tracing::field::Visit for WarnFieldCollector {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        self.0.push(format!("{}={value:?}", field.name()));
+    }
+
+    fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+        self.0.push(format!("{}={value}", field.name()));
+    }
+}
+
+impl tracing::Subscriber for CapturingWarnSubscriber {
+    fn register_callsite(
+        &self,
+        _metadata: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        *metadata.level() <= tracing::Level::WARN
+    }
+
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        if *event.metadata().level() <= tracing::Level::WARN {
+            let mut collector = WarnFieldCollector::default();
+            event.record(&mut collector);
+            self.events.lock().unwrap().push(collector.0.join(" "));
+        }
+    }
+
+    fn enter(&self, _span: &tracing::span::Id) {}
+
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
+
+#[test]
+fn cloudcode_transport_errors_log_sanitized_source_chain_without_secrets() {
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("runtime");
+    let sub = CapturingWarnSubscriber::default();
+    let captured_warns = Arc::clone(&sub.events);
+
+    let _parallel_dispatch = tracing::Dispatch::new(tracing::subscriber::NoSubscriber::default());
+    let (addr, fetch_err, raw_err) = tracing::subscriber::with_default(sub, || {
+        tracing::callsite::rebuild_interest_cache();
+        rt.block_on(async {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            drop(listener);
+
+            let client = CloudCodeClient::new(&format!("http://{addr}"), 5).unwrap();
+            let headers = HeaderMap::new();
+
+            let fetch_err = client
+                .forward_fetch_available_models(
+                    "/v1internal:fetchAvailableModels?secret_token=topsecret123",
+                    &headers,
+                    Bytes::from_static(br#"{}"#),
+                )
+                .await
+                .err()
+                .expect("expected closed upstream to fail");
+            let raw_err = client
+                .forward_raw(
+                    Method::POST,
+                    "/v1internal:streamGenerateContent?secret_token=topsecret123",
+                    &headers,
+                    Bytes::from_static(br#"{}"#),
+                )
+                .await
+                .err()
+                .expect("expected closed upstream to fail");
+            (addr, fetch_err, raw_err)
+        })
+    });
+
+    let logged = captured_warns.lock().unwrap();
+    assert_eq!(logged.len(), 2, "expected 2 WARN events, got: {logged:?}");
+
+    let addr_str = addr.to_string();
+    let forbidden_tokens = [
+        addr_str.as_str(),
+        "127.0.0.1",
+        "http://",
+        "secret_token",
+        "topsecret123",
+        "fetchAvailableModels",
+        "streamGenerateContent",
+    ];
+
+    for (label, line) in [("fetch_warn", &logged[0]), ("raw_warn", &logged[1])] {
+        assert!(
+            line.contains("client error (Connect)") && line.contains("tcp connect error"),
+            "{label} missing sanitized err.source() chain: {line:?}"
+        );
+        for forbidden in forbidden_tokens {
+            assert!(
+                !line.contains(forbidden),
+                "{label} leaked {forbidden:?} in {line:?}"
+            );
+        }
+    }
+
+    for (label, err) in [("fetch_err", fetch_err), ("raw_err", raw_err)] {
+        let CloudCodeError::Upstream(msg) = err else {
+            panic!("expected CloudCodeError::Upstream for {label}, got {err:?}");
+        };
+        assert!(
+            msg.contains("client error (Connect)") && msg.contains("tcp connect error"),
+            "{label} missing sanitized err.source() chain: {msg:?}"
+        );
+        for forbidden in forbidden_tokens {
+            assert!(
+                !msg.contains(forbidden),
+                "{label} leaked {forbidden:?} in {msg:?}"
+            );
+        }
+    }
+}

@@ -19,7 +19,9 @@ use super::dialect::{
 };
 use super::translate::sanitize_opencode_go_error_json;
 use crate::chat_completions::ChatCompletionAdapter;
-use crate::http_client::{PRECOMMIT_CONNECT_RETRY_DELAY, send_with_connect_retry};
+use crate::http_client::{
+    PRECOMMIT_CONNECT_RETRY_DELAY, format_sanitized_reqwest_error, send_with_connect_retry,
+};
 use crate::responses::ResponsesAdapter;
 use crate::{
     BoxFuture, ForwardRequest, ForwardResponse, GeminiModelInfo, GeminiModelList, ProviderAdapter,
@@ -616,7 +618,10 @@ fn sanitize_reqwest_error(err: reqwest::Error) -> ProviderError {
     } else if sanitized.is_connect() {
         ProviderError::Upstream("failed to connect to upstream OpenCode Go".to_string())
     } else {
-        ProviderError::Upstream(format!("upstream OpenCode Go transport error: {sanitized}"))
+        ProviderError::Upstream(format!(
+            "upstream OpenCode Go transport error: {}",
+            format_sanitized_reqwest_error(&sanitized)
+        ))
     }
 }
 

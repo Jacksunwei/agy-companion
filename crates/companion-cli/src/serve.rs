@@ -36,6 +36,7 @@ use crate::{CliError, load_config_checked, precheck_existing_data_dir, resolve_c
 mod adopt_tests;
 mod codex_quota;
 mod openrouter_quota;
+mod parent_watch;
 
 pub const ADOPT_RUNNING_POLL_INTERVAL: Duration = Duration::from_millis(500);
 pub const WATCH_PID_POLL_INTERVAL: Duration = Duration::from_millis(500);
@@ -256,6 +257,10 @@ impl AdoptUpgradeController {
         )
     }
 
+    fn set_cached_ancestor_pid(&mut self, pid: Option<u32>) {
+        self.cached_ancestor_pid = Some(pid);
+    }
+
     fn reap_children(&mut self) {
         self.replacement_children
             .retain_mut(|child| matches!(child.try_wait(), Ok(None)));
@@ -335,7 +340,7 @@ impl AdoptUpgradeController {
         plugin_poll_due
     }
 
-    async fn recover_unreachable(&mut self) {
+    async fn recover_unreachable_guarded(&mut self, should_abort: impl Fn() -> bool) {
         self.reap_children();
 
         let now = Instant::now();
@@ -374,6 +379,9 @@ impl AdoptUpgradeController {
         };
 
         let watch_pid = self.resolve_watch_pid().await;
+        if should_abort() {
+            return;
+        }
         match spawn_detached_proxy_daemon_with_exe_configured(
             &target_exe,
             &self.config_path,
@@ -431,7 +439,16 @@ impl AdoptUpgradeController {
         .flatten()
     }
 
+    #[cfg(all(test, unix))]
     async fn tick(&mut self, active_health_version: &str) -> Option<SelfExecTarget> {
+        self.tick_guarded(active_health_version, || false).await
+    }
+
+    async fn tick_guarded(
+        &mut self,
+        active_health_version: &str,
+        should_abort: impl Fn() -> bool,
+    ) -> Option<SelfExecTarget> {
         self.reap_children();
 
         let plugin_poll_due = self
@@ -493,6 +510,9 @@ impl AdoptUpgradeController {
         }?;
 
         let watch_pid = self.resolve_watch_pid().await;
+        if should_abort() {
+            return None;
+        }
         match spawn_detached_proxy_daemon_with_exe_configured(
             &target_exe,
             &self.config_path,
@@ -738,6 +758,24 @@ fn build_serve_proxy_state(
     .map_err(CliError::from)
 }
 
+struct SidecarShutdownGuard(tokio::sync::watch::Sender<bool>);
+
+impl Drop for SidecarShutdownGuard {
+    fn drop(&mut self) {
+        let _ = self.0.send(true);
+    }
+}
+
+async fn shutdown_sidecar_ui(
+    sidecar_shutdown_guard: Option<SidecarShutdownGuard>,
+    sidecar_ui_handle: &mut Option<tokio::task::JoinHandle<()>>,
+) {
+    drop(sidecar_shutdown_guard);
+    if let Some(handle) = sidecar_ui_handle.take() {
+        let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
+    }
+}
+
 #[derive(Default)]
 pub struct ServeOptions {
     pub port_override: Option<u16>,
@@ -827,6 +865,21 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
             "rotated proxy log files",
         )?;
     }
+
+    let mut adopt_parent_watcher = if options.adopt_running {
+        match parent_watch::AdoptParentWatcher::capture().await {
+            parent_watch::StartupParentCheck::Live(watcher) => Some(watcher),
+            parent_watch::StartupParentCheck::AlreadyOrphaned(reason) => {
+                tracing::info!(
+                    ?reason,
+                    "serve --adopt-running started without a live parent/ancestor; exiting cleanly"
+                );
+                return Ok(());
+            }
+        }
+    } else {
+        None
+    };
 
     if options.auto_enable_launcher {
         let auto_cfg_path = config_path.clone();
@@ -928,13 +981,7 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
     });
 
     let (sidecar_shutdown_tx, mut sidecar_shutdown_rx) = tokio::sync::watch::channel(false);
-    struct SidecarShutdownGuard(tokio::sync::watch::Sender<bool>);
-    impl Drop for SidecarShutdownGuard {
-        fn drop(&mut self) {
-            let _ = self.0.send(true);
-        }
-    }
-    let sidecar_shutdown_guard = SidecarShutdownGuard(sidecar_shutdown_tx);
+    let mut sidecar_shutdown_guard = Some(SidecarShutdownGuard(sidecar_shutdown_tx));
     let upstream_catalog = Arc::new(companion_core::UpstreamModelCatalog::new());
     let openrouter_metadata_cache: OpenRouterMetadataCache = Arc::new(RwLock::new(HashMap::new()));
     let ls_collector = crate::ls_collector::spawn_ls_collector_from_env_with_catalog(
@@ -986,6 +1033,9 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
     // `ProxyState`, and NEVER write `proxy.pid` / `proxy.log`. Port ownership belongs exclusively
     // to a detached `bootstrap` daemon (or manual `standalone` `agy-companion serve`).
     if options.adopt_running {
+        let mut parent_watcher = adopt_parent_watcher
+            .take()
+            .expect("adopt_running guarantees AdoptParentWatcher");
         let probe = LoopbackProxyClient::with_default_timeouts()?;
         let startup_exe = std::env::current_exe().ok();
         let mut adopt_controller = AdoptUpgradeController::new(
@@ -994,12 +1044,30 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
             expected_version.clone(),
             startup_exe,
         );
+        adopt_controller.set_cached_ancestor_pid(parent_watcher.antigravity_ancestor_pid());
         let mut logged_adopt = false;
 
         loop {
             adopt_controller.reap_children();
+            if let Some(reason) = parent_watcher.check_exit_on_tick().await {
+                tracing::info!(
+                    ?reason,
+                    "parent or Antigravity ancestor exited; shutting down adopt sidecar"
+                );
+                shutdown_sidecar_ui(sidecar_shutdown_guard.take(), &mut sidecar_ui_handle).await;
+                return Ok(());
+            }
 
             if let Some(health) = probe.probe_healthy_companion(listen_port, None).await {
+                if let Some(reason) = parent_watcher.has_parent_exited_fast() {
+                    tracing::info!(
+                        ?reason,
+                        "parent exited during health probe; shutting down adopt sidecar"
+                    );
+                    shutdown_sidecar_ui(sidecar_shutdown_guard.take(), &mut sidecar_ui_handle)
+                        .await;
+                    return Ok(());
+                }
                 adopt_controller.on_healthy();
                 if !logged_adopt {
                     tracing::info!(
@@ -1010,9 +1078,26 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
                     );
                     logged_adopt = true;
                 }
-                if let Some(target) = adopt_controller.tick(&health.version).await {
+                if let Some(target) = adopt_controller
+                    .tick_guarded(&health.version, || {
+                        parent_watcher.has_parent_exited_fast().is_some()
+                    })
+                    .await
+                {
                     #[cfg(unix)]
                     {
+                        if let Some(reason) = parent_watcher.has_parent_exited_fast() {
+                            tracing::info!(
+                                ?reason,
+                                "parent exited before self-exec upgrade; shutting down adopt sidecar"
+                            );
+                            shutdown_sidecar_ui(
+                                sidecar_shutdown_guard.take(),
+                                &mut sidecar_ui_handle,
+                            )
+                            .await;
+                            return Ok(());
+                        }
                         match target.reason {
                             SelfExecReason::VersionUpgrade => {
                                 tracing::info!(
@@ -1031,10 +1116,8 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
                                 );
                             }
                         }
-                        drop(sidecar_shutdown_guard);
-                        if let Some(handle) = sidecar_ui_handle.take() {
-                            let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
-                        }
+                        shutdown_sidecar_ui(sidecar_shutdown_guard.take(), &mut sidecar_ui_handle)
+                            .await;
                         let err = exec_self_upgrade(&target.exe);
                         tracing::warn!(
                             error = %err,
@@ -1048,15 +1131,42 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
                 }
             } else {
                 logged_adopt = false;
-                adopt_controller.recover_unreachable().await;
+                if let Some(reason) = parent_watcher.has_parent_exited_fast() {
+                    tracing::info!(
+                        ?reason,
+                        "parent exited before bootstrap recovery; shutting down adopt sidecar"
+                    );
+                    shutdown_sidecar_ui(sidecar_shutdown_guard.take(), &mut sidecar_ui_handle)
+                        .await;
+                    return Ok(());
+                }
+                adopt_controller
+                    .recover_unreachable_guarded(|| {
+                        parent_watcher.has_parent_exited_fast().is_some()
+                    })
+                    .await;
+            }
+
+            if let Some(reason) = parent_watcher.has_parent_exited_fast() {
+                tracing::info!(
+                    ?reason,
+                    "parent exited during adopt iteration; shutting down adopt sidecar"
+                );
+                shutdown_sidecar_ui(sidecar_shutdown_guard.take(), &mut sidecar_ui_handle).await;
+                return Ok(());
             }
 
             tokio::select! {
                 _ = &mut signal_shutdown_fut => {
-                    drop(sidecar_shutdown_guard);
-                    if let Some(handle) = sidecar_ui_handle.take() {
-                        let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
-                    }
+                    shutdown_sidecar_ui(sidecar_shutdown_guard.take(), &mut sidecar_ui_handle).await;
+                    return Ok(());
+                }
+                reason = parent_watcher.wait_for_parent_exit() => {
+                    tracing::info!(
+                        ?reason,
+                        "parent process exited; shutting down adopt sidecar"
+                    );
+                    shutdown_sidecar_ui(sidecar_shutdown_guard.take(), &mut sidecar_ui_handle).await;
                     return Ok(());
                 }
                 _ = tokio::time::sleep(ADOPT_RUNNING_POLL_INTERVAL) => {}
@@ -1423,7 +1533,7 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
     drop(port_startup_lock);
     let proxy_result = companion_proxy::serve_on_listener(listener, state, graceful_shutdown).await;
     drop(pid_guard);
-    drop(sidecar_shutdown_guard);
+    drop(sidecar_shutdown_guard.take());
     if let Some(mut writer) = quota_writer
         && tokio::time::timeout(codex_quota::DRAIN_TIMEOUT, &mut writer)
             .await
@@ -1438,9 +1548,7 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
         openrouter_writer.abort();
     }
     proxy_result?;
-    if let Some(handle) = sidecar_ui_handle.take() {
-        let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
-    }
+    shutdown_sidecar_ui(None, &mut sidecar_ui_handle).await;
 
     Ok(())
 }

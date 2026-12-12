@@ -20,7 +20,8 @@ use crate::gemini::url::is_loopback_url;
 use crate::http_client::{
     OUTBOUND_MAX_CONNECT_TIMEOUT, OUTBOUND_POOL_IDLE_TIMEOUT, OUTBOUND_TCP_KEEPALIVE,
     PRECOMMIT_CONNECT_RETRY_DELAY, RotatingHttpClient, attach_retry_info, current_epoch_ms,
-    parse_retry_after_ms, send_with_connect_retry, validate_retry_after_header,
+    format_sanitized_reqwest_error, parse_retry_after_ms, send_with_connect_retry,
+    validate_retry_after_header,
 };
 use crate::tool_args::ToolSchemas;
 use crate::translate_common::DEFAULT_MAX_UNARY_RESPONSE_BYTES;
@@ -121,7 +122,7 @@ impl<D: ResponsesDialect> ResponsesAdapter<D> {
         .map_err(|err| {
             ProviderError::InvalidConfig(format!(
                 "failed to initialize {provider_display} HTTP client: {}",
-                err.without_url()
+                format_sanitized_reqwest_error(&err.without_url())
             ))
         })?;
 
@@ -730,7 +731,8 @@ pub(crate) fn sanitize_responses_reqwest_error(
         ))
     } else {
         ProviderError::Upstream(format!(
-            "upstream {provider_display_name} transport error: {sanitized}"
+            "upstream {provider_display_name} transport error: {}",
+            format_sanitized_reqwest_error(&sanitized)
         ))
     }
 }
