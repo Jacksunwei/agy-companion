@@ -9,6 +9,7 @@ import {
   createMonitorController,
 } from "../src/monitor.ts";
 import type { SettingsSnapshot } from "../src/types.ts";
+import { estimateSessionSummary } from "../src/pricing.ts";
 import { loadActiveSnapshot, makeState } from "./helpers/fixtures.ts";
 import { FakeElement, FakeEvent, installFakeDom, type FakeDomEnv } from "./fake_dom.ts";
 
@@ -204,6 +205,7 @@ describe("buildMonitorView empty states & active mixed session", () => {
     // Call strip dots: Cold prompt (.cold), Cache hit (.cdot), Cache break (.break) -> 1 break + accessible summary
     const dotsWrap = cards[0].querySelector(".call-dots")!;
     assert.equal(dotsWrap.getAttribute("aria-hidden"), null);
+    assert.equal(host.textContent.includes("cache write"), false);
     assert.equal(dotsWrap.getAttribute("role"), "group");
     assert.equal(dotsWrap.getAttribute("aria-label"), "Recent calls, oldest to newest");
     const dots = cards[0].querySelectorAll("button.cdot");
@@ -1203,6 +1205,7 @@ describe("Monitor call strip overflow, hover tooltips, keyboard nav & polling st
         model: "gemini-4-neon",
         input_tokens: 10_000,
         cached_tokens: 12_500,
+        cache_write_tokens: 5983,
         output_tokens: 500,
         reasoning_tokens: 200,
         latency_ms: 1450,
@@ -1258,7 +1261,7 @@ describe("Monitor call strip overflow, hover tooltips, keyboard nav & polling st
     assert.equal(tipEl.querySelector(".tip-desc")?.textContent, "Gemini 4 Neon \u00b7 1.4s");
     assert.equal(
       tipEl.querySelector(".tip-meta")?.textContent,
-      "10K in (100% cache) \u00b7 500 out \u00b7 200 think",
+      "10K in (100% cache) \u00b7 500 out \u00b7 200 think \u00b7 6K cache write",
     );
     // Clamped inside 280px container (left >= 10, left + 240 <= 270)
     const left0 = Number.parseInt(tipEl.style.left, 10);
@@ -1271,6 +1274,7 @@ describe("Monitor call strip overflow, hover tooltips, keyboard nav & polling st
     assert.equal(tipEl.querySelector(".tip-desc")?.textContent, "Gemini 4 Carbon (AI Studio)");
     assert.equal(tipEl.querySelector(".tip-meta")?.textContent, "0 in \u00b7 250 out");
     assert.equal(tipEl.textContent.includes("NaN"), false);
+    assert.equal(tipEl.textContent.includes("cache write"), false);
 
     // 2: Cache break (warn tone, BYOM OpenAI Codex suffix, rightmost edge clamped in 280px frame)
     pills[2].rect = { left: 265, top: 180, right: 276, bottom: 198, width: 11, height: 18 };
@@ -1350,3 +1354,139 @@ describe("Monitor call strip overflow, hover tooltips, keyboard nav & polling st
   });
 });
 
+
+describe("Monitor cache-write cost split (main thread vs sub-agent)", () => {
+  it("bills sub-agent cache writes only in the overall foot, never the main-thread top card", () => {
+    const base = loadActiveSnapshot();
+    const row = {
+      provider: "opencode-go",
+      source: "proxy",
+      model: "ocgo-claude-haiku-5-5",
+      requests: 2,
+      input_tokens: 24_012_000,
+      cached_tokens: 11_966_000,
+      cache_write_tokens: 11_966_000,
+      output_tokens: 396_000,
+      reasoning_tokens: 80_000,
+      total_latency_ms: 200,
+      subagent: {
+        requests: 1,
+        input_tokens: 12_006_000,
+        cached_tokens: 5_966_000,
+        cache_write_tokens: 6_000_000,
+        output_tokens: 198_000,
+        reasoning_tokens: 40_000,
+      },
+    };
+    const snap: SettingsSnapshot = {
+      ...base,
+      ls_telemetry_active: true,
+      session_usage: {
+        scope: {
+          conversation_id: "cache-write-conv",
+          root_conversation_id: "cache-write-root",
+          is_subagent: false,
+          conversation_count: 1,
+          since_utc: null,
+        },
+        totals: {
+          requests: 2,
+          input: 24_012_000,
+          cached: 11_966_000,
+          cache_write: 11_966_000,
+          output: 396_000,
+          reasoning: 80_000,
+          cache_hit_ratio: 0.4983,
+        },
+        by_model: [row],
+        generated_at_utc: "2026-05-15T10:00:00Z",
+        last_persisted_at_utc: "2026-05-15T10:00:00Z",
+      },
+      stats: {
+        usage: {
+          requests: 2,
+          prompt_tokens: 24_012_000,
+          cached_tokens: 11_966_000,
+          cache_write_tokens: 11_966_000,
+          output_tokens: 396_000,
+          reasoning_tokens: 80_000,
+          cache_hit_ratio: 0.4983,
+        },
+        proxy_rss_bytes: null,
+        max_context_tokens: null,
+        recent_calls: [
+          {
+            timestamp_ms: 1747300000000,
+            provider: "opencode-go",
+            source: "proxy",
+            model: "ocgo-claude-haiku-5-5",
+            input_tokens: 12_006_000,
+            cached_tokens: 0,
+            cache_write_tokens: 11_966_000,
+            output_tokens: 158_000,
+            reasoning_tokens: 40_000,
+            latency_ms: 100,
+            cold_start: true,
+            cache_break: false,
+          },
+        ],
+        by_model: [row],
+      },
+    };
+    const host = env.document.createElement("div");
+    host.append(buildMonitorView(makeState({ snapshot: snap })) as unknown as FakeElement);
+
+    // Main-thread slice only: 1 call, 12_006_000 in (5_966_000 written), 198k out.
+    // Sub-agent carries 6_000_000 writes + 5_966_000 cached, so this fails
+    // if mainThreadRows() stops subtracting the sub-agent slice.
+    const expectedMain = estimateSessionSummary([
+      {
+        provider: "opencode-go",
+        source: "proxy",
+        model: "ocgo-claude-haiku-5-5",
+        requests: 1,
+        input_tokens: 12_006_000,
+        cached_tokens: 6_000_000,
+        cache_write_tokens: 5_966_000,
+        output_tokens: 198_000,
+        reasoning_tokens: 40_000,
+        total_latency_ms: 100,
+      },
+    ]);
+    assert.ok(Math.abs(expectedMain.cacheWriteUsd - 0.74575) < 1e-9);
+    assert.ok(Math.abs(expectedMain.totalUsd - 0.92875) < 1e-9);
+    const topVal = host.querySelector(".cost-foot-val")?.textContent ?? "";
+    assert.ok(topVal.startsWith("≈ $"), `expected priced top-card cost, got ${topVal}`);
+    const topUsd = Number.parseFloat(topVal.replace(/[^0-9.]/g, ""));
+    assert.ok(
+      Math.abs(topUsd - expectedMain.totalUsd) < 0.01,
+      `top card ${topUsd} should equal main-thread cost ${expectedMain.totalUsd} (no sub-agent writes leaked)`,
+    );
+    const expectedOverall = estimateSessionSummary([row]);
+    assert.ok(Math.abs(expectedOverall.cacheWriteUsd - 1.49575) < 1e-9);
+    assert.ok(Math.abs(expectedOverall.totalUsd - 1.86141) < 1e-9);
+    assert.ok(expectedOverall.totalUsd > expectedMain.totalUsd + 0.5);
+    const overallVal = host.querySelector(".sec-total")?.textContent ?? "";
+    const overallUsd = Number.parseFloat(overallVal.replace(/[^0-9.]/g, ""));
+    assert.ok(
+      Math.abs(overallUsd - expectedOverall.totalUsd) < 0.01,
+      `overall ${overallUsd} should equal whole-tree cost ${expectedOverall.totalUsd}`,
+    );
+    const breakdownVal = host.querySelector(".bk-val")?.textContent ?? "";
+    const breakdownUsd = Number.parseFloat(/\$([0-9.]+)/.exec(breakdownVal)?.[1] ?? "NaN");
+    assert.ok(
+      Math.abs(breakdownUsd - expectedOverall.totalUsd) < 0.01,
+      `breakdown ${breakdownUsd} should equal whole-tree cost ${expectedOverall.totalUsd}`,
+    );
+    // Priced legend folds cache-write into the "new" term so segments sum to the total.
+    const legend = host.querySelector(".cost-foot-legend");
+    assert.ok(legend !== null);
+    assert.ok(
+      legend.textContent.includes("new"),
+      `expected new-input legend term, got ${legend.textContent}`,
+    );
+    const segs = host.querySelectorAll(".cost-foot .prop-bar .prop-seg");
+    const widthSum = segs.reduce((acc, s) => acc + Number.parseFloat(s.style.width || "0"), 0);
+    assert.ok(Math.abs(widthSum - 100) <= 0.2, `expected segments to fill 100%, got ${widthSum}`);
+  });
+});

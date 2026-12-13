@@ -423,6 +423,12 @@ export const OPENCODE_GO_MODEL_PREFIX = "ocgo-";
 export const CURATED_OPENCODE_GO_MODELS: Readonly<
   Record<string, { displayName: string; contextWindow: number }>
 > = {
+  "claude-haiku-5-5": { displayName: "Claude Haiku 5.5", contextWindow: 1_000_000 },
+  "qwen4-max": { displayName: "Qwen4 Max", contextWindow: 1_000_000 },
+  "qwen3.8-max": { displayName: "Qwen3.8 Max", contextWindow: 1_000_000 },
+  "qwen3.8-flash": { displayName: "Qwen3.8 Flash", contextWindow: 1_000_000 },
+  "qwen3.7-plus": { displayName: "Qwen3.7 Plus", contextWindow: 1_000_000 },
+  "minimax-m3": { displayName: "MiniMax-M3", contextWindow: 1_000_000 },
   "glm-5.4": { displayName: "GLM-5.4", contextWindow: 1_000_000 },
   "kimi-k3.1-pro": { displayName: "Kimi K3.1 Pro", contextWindow: 1_048_576 },
   "deepseek-v4-pro": { displayName: "DeepSeek V4 Pro", contextWindow: 1_000_000 },

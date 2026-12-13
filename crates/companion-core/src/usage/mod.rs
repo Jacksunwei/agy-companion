@@ -740,6 +740,11 @@ impl UsageEvent {
         self.project = project.as_deref().and_then(canonicalize_project_path);
         self
     }
+
+    pub fn with_cache_write_tokens(mut self, cache_write_tokens: u64) -> Self {
+        self.cache_write_tokens = cache_write_tokens;
+        self
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -780,12 +785,18 @@ impl UsageRange {
     }
 }
 
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct UsageBucket {
     pub label: String,
     pub requests: u64,
     pub input_tokens: u64,
     pub cached_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_write_tokens: u64,
     pub output_tokens: u64,
     pub reasoning_tokens: u64,
 }
@@ -803,6 +814,8 @@ pub struct UsageBreakdownRow {
     pub requests: u64,
     pub input_tokens: u64,
     pub cached_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_write_tokens: u64,
     pub output_tokens: u64,
     pub reasoning_tokens: u64,
     pub avg_latency_ms: u64,
@@ -816,6 +829,8 @@ pub struct UsageProjectModelRow {
     pub model: String,
     pub input_tokens: u64,
     pub cached_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_write_tokens: u64,
     pub output_tokens: u64,
     pub reasoning_tokens: u64,
 }
@@ -936,14 +951,15 @@ mod tests {
         };
         let event = UsageEvent::from_gemini("gemini-4-hydrogen", &usage, 123)
             .with_response_id(Some("  resp-abc_123  ".to_string()))
-            .with_conversation_id(Some("conv_123456".to_string()));
+            .with_conversation_id(Some("conv_123456".to_string()))
+            .with_cache_write_tokens(42);
         assert!(event.request_id.starts_with("proxy:"));
         assert_eq!(event.provider, "gemini");
         assert_eq!(event.source, "proxy");
         assert_eq!(event.telemetry_source, TelemetrySource::Proxy);
         assert_eq!(event.response_id.as_deref(), Some("resp-abc_123"));
         assert_eq!(event.conversation_id.as_deref(), Some("conv_123456"));
-        assert_eq!(event.cache_write_tokens, 0);
+        assert_eq!(event.cache_write_tokens, 42);
         assert_eq!(event.ttft_ms, None);
         assert_eq!(event.cascade_step_index, None);
         assert_eq!(event.input_tokens, 10);

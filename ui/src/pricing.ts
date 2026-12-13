@@ -15,10 +15,12 @@ import type {
   UsageBucket,
   UsageSummary,
 } from "./types.ts";
+import { EXTRA_MODEL_DISPLAY_NAMES, lookupStaticPlaceholder } from "./placeholder_models.ts";
 
 export interface ModelListPrice {
   inputPerM: number;
   cachedPerM: number;
+  cacheWritePerM?: number;
   outputPerM: number;
   contextWindow: number;
 }
@@ -26,6 +28,7 @@ export interface ModelListPrice {
 export interface TokenUsageInput {
   inputTokens: number;
   cachedTokens: number;
+  cacheWriteTokens?: number;
   outputTokens: number;
   reasoningTokens?: number;
 }
@@ -33,6 +36,7 @@ export interface TokenUsageInput {
 export interface CostBreakdown {
   totalUsd: number;
   cachedReadUsd: number;
+  cacheWriteUsd: number;
   newInputUsd: number;
   outputUsd: number;
   cacheSavingsUsd: number;
@@ -42,6 +46,7 @@ export interface SessionCostSummary {
   hasPricedModels: boolean;
   totalUsd: number;
   cachedReadUsd: number;
+  cacheWriteUsd: number;
   newInputUsd: number;
   outputUsd: number;
   cacheSavingsUsd: number;
@@ -52,6 +57,7 @@ export interface UsageCostSummary {
   hasPricedModels: boolean;
   totalUsd: number;
   cachedReadUsd: number;
+  cacheWriteUsd: number;
   newInputUsd: number;
   outputUsd: number;
   cacheSavingsUsd: number;
@@ -400,6 +406,12 @@ export const MODEL_LIST_PRICES: Readonly<Record<string, ModelListPrice>> = {
 };
 
 const OPENCODE_GO_LIST_PRICES: Readonly<Record<string, ModelListPrice>> = {
+  "claude-haiku-5-5": { inputPerM: 0.1, cachedPerM: 0.01, cacheWritePerM: 0.125, outputPerM: 0.5, contextWindow: 1_000_000 },
+  "qwen4-max": { inputPerM: 1.5, cachedPerM: 0.075, cacheWritePerM: 1.875, outputPerM: 4.5, contextWindow: 1_000_000 },
+  "qwen3.8-max": { inputPerM: 2.0, cachedPerM: 0.25, cacheWritePerM: 2.5, outputPerM: 6.0, contextWindow: 1_000_000 },
+  "qwen3.8-flash": { inputPerM: 0.15, cachedPerM: 0.016, cacheWritePerM: 0.2, outputPerM: 0.47, contextWindow: 1_000_000 },
+  "qwen3.7-plus": { inputPerM: 0.4, cachedPerM: 0.04, cacheWritePerM: 0.5, outputPerM: 1.6, contextWindow: 1_000_000 },
+  "minimax-m3": { inputPerM: 0.3, cachedPerM: 0.06, outputPerM: 1.2, contextWindow: 1_000_000 },
   "deepseek-v4.1-flash": { inputPerM: 0.15, cachedPerM: 0.003, outputPerM: 0.6, contextWindow: 1_000_000 },
   "deepseek-v4-pro": { inputPerM: 0.66, cachedPerM: 0.022, outputPerM: 1.98, contextWindow: 1_000_000 },
   "glm-5.4": { inputPerM: 1.4, cachedPerM: 0.26, outputPerM: 4.4, contextWindow: 1_000_000 },
@@ -435,6 +447,7 @@ export function setLiveOpenCodeGoModelPrices(
     context_window?: number;
     input_per_m?: number;
     cached_per_m?: number;
+    cache_write_per_m?: number;
     output_per_m?: number;
   }>,
 ): void {
@@ -457,11 +470,22 @@ export function setLiveOpenCodeGoModelPrices(
     const rawCached = model.cached_per_m;
     const cachedPerM =
       rawCached != null && Number.isFinite(rawCached) && rawCached >= 0 ? rawCached : inputPerM;
+    const rawCacheWrite = model.cache_write_per_m;
+    const cacheWritePerM =
+      rawCacheWrite != null && Number.isFinite(rawCacheWrite) && rawCacheWrite >= 0
+        ? rawCacheWrite
+        : OPENCODE_GO_LIST_PRICES[id]?.cacheWritePerM;
     const contextWindow =
       model.context_window != null && Number.isFinite(model.context_window) && model.context_window > 0
         ? model.context_window
         : (CURATED_OPENCODE_GO_MODELS[id]?.contextWindow ?? 200_000);
-    next.set(id, { inputPerM, cachedPerM, outputPerM, contextWindow });
+    next.set(id, {
+      inputPerM,
+      cachedPerM,
+      ...(cacheWritePerM !== undefined ? { cacheWritePerM } : {}),
+      outputPerM,
+      contextWindow,
+    });
   }
   if (next.size === 0) return;
   let changed = next.size !== liveOpenCodeGoPrices.size;
@@ -472,6 +496,7 @@ export function setLiveOpenCodeGoModelPrices(
         !prev ||
         prev.inputPerM !== rate.inputPerM ||
         prev.cachedPerM !== rate.cachedPerM ||
+        prev.cacheWritePerM !== rate.cacheWritePerM ||
         prev.outputPerM !== rate.outputPerM ||
         prev.contextWindow !== rate.contextWindow
       ) {
@@ -570,79 +595,6 @@ export function getLiveOpenRouterPriceRevision(): number {
   return liveOpenRouterPriceRevision;
 }
 
-const STATIC_PLACEHOLDER_MAP: Readonly<
-  Record<number, { id: string; displayName: string }>
-> = {
-  // Gemini 4 Hydrogen
-  432: { id: "gemini-4-hydrogen", displayName: "Gemini 4 Hydrogen" },
-  433: { id: "gemini-4-hydrogen", displayName: "Gemini 4 Hydrogen" },
-  434: { id: "gemini-4-hydrogen", displayName: "Gemini 4 Hydrogen" },
-  525: { id: "gemini-4-hydrogen", displayName: "Gemini 4 Hydrogen" },
-  526: { id: "gemini-4-hydrogen", displayName: "Gemini 4 Hydrogen" },
-  527: { id: "gemini-4-hydrogen", displayName: "Gemini 4 Hydrogen" },
-  528: { id: "gemini-4-hydrogen", displayName: "Gemini 4 Hydrogen" },
-  529: { id: "gemini-4-hydrogen", displayName: "Gemini 4 Hydrogen" },
-  530: { id: "gemini-4-hydrogen", displayName: "Gemini 4 Hydrogen" },
-  531: { id: "gemini-4-hydrogen", displayName: "Gemini 4 Hydrogen" },
-  669: { id: "gemini-4-hydrogen", displayName: "Gemini 4 Hydrogen" },
-  // Gemini 4 Neon
-  465: { id: "gemini-4-neon", displayName: "Gemini 4 Neon" },
-  466: { id: "gemini-4-neon", displayName: "Gemini 4 Neon" },
-  467: { id: "gemini-4-neon", displayName: "Gemini 4 Neon" },
-  468: { id: "gemini-4-neon", displayName: "Gemini 4 Neon" },
-  532: { id: "gemini-4-neon", displayName: "Gemini 4 Neon" },
-  533: { id: "gemini-4-neon", displayName: "Gemini 4 Neon" },
-  534: { id: "gemini-4-neon", displayName: "Gemini 4 Neon" },
-  535: { id: "gemini-4-neon", displayName: "Gemini 4 Neon" },
-  536: { id: "gemini-4-neon", displayName: "Gemini 4 Neon" },
-  // Gemini 4 Carbon
-  427: { id: "gemini-4-carbon", displayName: "Gemini 4 Carbon" },
-  437: { id: "gemini-4-carbon", displayName: "Gemini 4 Carbon" },
-  438: { id: "gemini-4-carbon", displayName: "Gemini 4 Carbon" },
-  // Gemini 4 Argon
-  417: { id: "gemini-4-argon", displayName: "Gemini 4 Argon" },
-  418: { id: "gemini-4-argon", displayName: "Gemini 4 Argon" },
-  419: { id: "gemini-4-argon", displayName: "Gemini 4 Argon" },
-  420: { id: "gemini-4-argon", displayName: "Gemini 4 Argon" },
-  421: { id: "gemini-4-argon", displayName: "Gemini 4 Argon" },
-  670: { id: "gemini-4-argon", displayName: "Gemini 4 Argon" },
-  // Gemini 3.8 Flash
-  318: { id: "gemini-3.8-flash", displayName: "Gemini 3.8 Flash" },
-  319: { id: "gemini-3.8-flash", displayName: "Gemini 3.8 Flash" },
-  320: { id: "gemini-3.8-flash", displayName: "Gemini 3.8 Flash" },
-  322: { id: "gemini-3.8-flash", displayName: "Gemini 3.8 Flash" },
-  // Claude Opus 5.5 / Sonnet 5.5
-  400: { id: "claude-opus-5-5", displayName: "Claude Opus 5.5" },
-  401: { id: "claude-opus-5-5", displayName: "Claude Opus 5.5" },
-  402: { id: "claude-opus-5-5", displayName: "Claude Opus 5.5" },
-  403: { id: "claude-sonnet-5-5", displayName: "Claude Sonnet 5.5" },
-  404: { id: "claude-sonnet-5-5", displayName: "Claude Sonnet 5.5" },
-  405: { id: "claude-sonnet-5-5", displayName: "Claude Sonnet 5.5" },
-  // Gemini 2.5 Flash & Orchestrators
-  50: { id: "gemini-2.5-flash", displayName: "Gemini 2.5 Flash" },
-  198: { id: "gemini-2.5-flash", displayName: "Gemini 2.5 Flash" },
-  537: { id: "gemini-pro-orchestrator-neon", displayName: "Orchestrator (Neon)" },
-  667: { id: "gemini-pro-orchestrator", displayName: "Orchestrator (Carbon)" },
-  668: { id: "gemini-pro-orchestrator", displayName: "Orchestrator (Carbon)" },
-  681: { id: "gemini-pro-orchestrator-argon", displayName: "Orchestrator (Argon)" },
-};
-
-const EXTRA_MODEL_DISPLAY_NAMES: Readonly<Record<string, string>> = {
-  "claude-opus-5-5": "Claude Opus 5.5",
-  "claude-sonnet-5-5": "Claude Sonnet 5.5",
-  "gpt-6.2-astra": "GPT-6.2 Astra",
-  "gemini-2.5-flash": "Gemini 2.5 Flash",
-  "gemini-pro-orchestrator": "Orchestrator (Carbon)",
-  "gemini-pro-orchestrator-neon": "Orchestrator (Neon)",
-  "gemini-pro-orchestrator-argon": "Orchestrator (Argon)",
-};
-
-function lookupStaticPlaceholder(norm: string): { id: string; displayName: string } | null {
-  const m = /^(?:model_placeholder_m)?(\d+)$/i.exec(norm.trim());
-  if (!m) return null;
-  const num = Number.parseInt(m[1], 10);
-  return STATIC_PLACEHOLDER_MAP[num] ?? null;
-}
 
 const ROUTING_WIRE_PREFIXES: ReadonlyArray<readonly [string, string]> = [
   ["gemini--", "gemini"],
@@ -879,18 +831,21 @@ export function estimateTokensCost(
 
   const input = safeNonNeg(usage.inputTokens);
   const cached = Math.min(input, safeNonNeg(usage.cachedTokens));
-  const newInput = Math.max(0, input - cached);
+  const cacheWrite = Math.min(Math.max(0, input - cached), Math.max(0, safeNonNeg(usage.cacheWriteTokens ?? 0)));
+  const newInput = Math.max(0, input - cached - cacheWrite);
   const output = safeNonNegSum(usage.outputTokens, usage.reasoningTokens ?? 0);
 
   const cachedReadUsd = (cached / 1_000_000) * rate.cachedPerM;
+  const cacheWriteUsd = (cacheWrite / 1_000_000) * (rate.cacheWritePerM ?? rate.inputPerM);
   const newInputUsd = (newInput / 1_000_000) * rate.inputPerM;
   const outputUsd = (output / 1_000_000) * rate.outputPerM;
-  const totalUsd = cachedReadUsd + newInputUsd + outputUsd;
+  const totalUsd = cachedReadUsd + cacheWriteUsd + newInputUsd + outputUsd;
   const cacheSavingsUsd = (cached / 1_000_000) * Math.max(0, rate.inputPerM - rate.cachedPerM);
 
   return {
     totalUsd,
     cachedReadUsd,
+    cacheWriteUsd,
     newInputUsd,
     outputUsd,
     cacheSavingsUsd,
@@ -911,6 +866,7 @@ export function estimateSessionSummary(
   let hasPricedModels = false;
   let totalUsd = 0;
   let cachedReadUsd = 0;
+  let cacheWriteUsd = 0;
   let newInputUsd = 0;
   let outputUsd = 0;
   let cacheSavingsUsd = 0;
@@ -922,6 +878,7 @@ export function estimateSessionSummary(
       {
         inputTokens: row.input_tokens,
         cachedTokens: row.cached_tokens,
+        cacheWriteTokens: row.cache_write_tokens,
         outputTokens: row.output_tokens,
         reasoningTokens: row.reasoning_tokens,
       },
@@ -932,6 +889,7 @@ export function estimateSessionSummary(
       hasPricedModels = true;
       totalUsd += cost.totalUsd;
       cachedReadUsd += cost.cachedReadUsd;
+      cacheWriteUsd += cost.cacheWriteUsd;
       newInputUsd += cost.newInputUsd;
       outputUsd += cost.outputUsd;
       cacheSavingsUsd += cost.cacheSavingsUsd;
@@ -942,6 +900,7 @@ export function estimateSessionSummary(
     hasPricedModels,
     totalUsd,
     cachedReadUsd,
+    cacheWriteUsd,
     newInputUsd,
     outputUsd,
     cacheSavingsUsd,
@@ -953,11 +912,13 @@ export function estimateUsageSummaryCosts(summary: UsageSummary): UsageCostSumma
   let hasPricedModels = false;
   let totalUsd = 0;
   let cachedReadUsd = 0;
+  let cacheWriteUsd = 0;
   let newInputUsd = 0;
   let outputUsd = 0;
   let cacheSavingsUsd = 0;
 
   let pricedCachedTokens = 0;
+  let pricedCacheWriteTokens = 0;
   let pricedNewInputTokens = 0;
   let pricedOutputTokens = 0;
 
@@ -972,6 +933,7 @@ export function estimateUsageSummaryCosts(summary: UsageSummary): UsageCostSumma
       {
         inputTokens: row.input_tokens,
         cachedTokens: row.cached_tokens,
+        cacheWriteTokens: row.cache_write_tokens,
         outputTokens: row.output_tokens,
         reasoningTokens: row.reasoning_tokens,
       },
@@ -983,15 +945,18 @@ export function estimateUsageSummaryCosts(summary: UsageSummary): UsageCostSumma
       hasPricedModels = true;
       totalUsd += cost.totalUsd;
       cachedReadUsd += cost.cachedReadUsd;
+      cacheWriteUsd += cost.cacheWriteUsd;
       newInputUsd += cost.newInputUsd;
       outputUsd += cost.outputUsd;
       cacheSavingsUsd += cost.cacheSavingsUsd;
 
       const input = safeNonNeg(row.input_tokens);
       const cached = Math.min(input, safeNonNeg(row.cached_tokens));
-      const newIn = Math.max(0, input - cached);
+      const cacheWrite = Math.min(Math.max(0, input - cached), Math.max(0, safeNonNeg(row.cache_write_tokens ?? 0)));
+      const newIn = Math.max(0, input - cached - cacheWrite);
       const out = safeNonNegSum(row.output_tokens, row.reasoning_tokens);
       pricedCachedTokens += cached;
+      pricedCacheWriteTokens += cacheWrite;
       pricedNewInputTokens += newIn;
       pricedOutputTokens += out;
 
@@ -1008,6 +973,7 @@ export function estimateUsageSummaryCosts(summary: UsageSummary): UsageCostSumma
       {
         inputTokens: row.input_tokens,
         cachedTokens: row.cached_tokens,
+        cacheWriteTokens: row.cache_write_tokens,
         outputTokens: row.output_tokens,
         reasoningTokens: row.reasoning_tokens,
       },
@@ -1023,6 +989,7 @@ export function estimateUsageSummaryCosts(summary: UsageSummary): UsageCostSumma
 
   // Derive weighted effective USD-per-token rates for stacked bucket bars
   const effCachedRate = pricedCachedTokens > 0 ? cachedReadUsd / pricedCachedTokens : 0;
+  const effCacheWriteRate = pricedCacheWriteTokens > 0 ? cacheWriteUsd / pricedCacheWriteTokens : 0;
   const effNewRate = pricedNewInputTokens > 0 ? newInputUsd / pricedNewInputTokens : 0;
   const effOutRate = pricedOutputTokens > 0 ? outputUsd / pricedOutputTokens : 0;
   const effCacheSavingsRate = pricedCachedTokens > 0 ? cacheSavingsUsd / pricedCachedTokens : 0;
@@ -1031,15 +998,18 @@ export function estimateUsageSummaryCosts(summary: UsageSummary): UsageCostSumma
     if (!hasPricedModels) return null;
     const input = safeNonNeg(b.input_tokens);
     const cached = Math.min(input, safeNonNeg(b.cached_tokens));
-    const newIn = Math.max(0, input - cached);
+    const cacheWrite = Math.min(Math.max(0, input - cached), Math.max(0, safeNonNeg(b.cache_write_tokens ?? 0)));
+    const newIn = Math.max(0, input - cached - cacheWrite);
     const out = safeNonNegSum(b.output_tokens, b.reasoning_tokens);
 
     const bCachedUsd = cached * effCachedRate;
+    const bCacheWriteUsd = cacheWrite * effCacheWriteRate;
     const bNewUsd = newIn * effNewRate;
     const bOutUsd = out * effOutRate;
     return {
-      totalUsd: bCachedUsd + bNewUsd + bOutUsd,
+      totalUsd: bCachedUsd + bCacheWriteUsd + bNewUsd + bOutUsd,
       cachedReadUsd: bCachedUsd,
+      cacheWriteUsd: bCacheWriteUsd,
       newInputUsd: bNewUsd,
       outputUsd: bOutUsd,
       cacheSavingsUsd: cached * effCacheSavingsRate,
@@ -1050,6 +1020,7 @@ export function estimateUsageSummaryCosts(summary: UsageSummary): UsageCostSumma
     hasPricedModels,
     totalUsd,
     cachedReadUsd,
+    cacheWriteUsd,
     newInputUsd,
     outputUsd,
     cacheSavingsUsd,

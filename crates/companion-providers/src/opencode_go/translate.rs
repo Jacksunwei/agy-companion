@@ -96,7 +96,11 @@ pub fn sanitize_opencode_go_error_json(status: u16, body: &[u8]) -> (u16, Value)
             "UNAUTHENTICATED",
             "OpenCode Go API key was rejected — check your key in Antigravity Companion settings",
         ),
-        (403, _) | (_, "EntitlementError" | "entitlement_error" | "permission_denied") => (
+        (403, _)
+        | (
+            _,
+            "EntitlementError" | "entitlement_error" | "permission_denied" | "permission_error",
+        ) => (
             403,
             "PERMISSION_DENIED",
             "OpenCode Go access denied — an active OpenCode Go subscription is required",
@@ -104,20 +108,32 @@ pub fn sanitize_opencode_go_error_json(status: u16, body: &[u8]) -> (u16, Value)
         (429, _)
         | (
             _,
-            "rate_limit_exceeded" | "insufficient_quota" | "usage_limit_reached" | "quota_exceeded",
+            "rate_limit_error"
+            | "rate_limit_exceeded"
+            | "insufficient_quota"
+            | "usage_limit_reached"
+            | "quota_exceeded",
         ) => (
             429,
             "RESOURCE_EXHAUSTED",
             "OpenCode Go usage limit or rate limit reached",
         ),
+        (529, _) | (_, "overloaded_error" | "api_error") => {
+            (503, "UNAVAILABLE", "OpenCode Go upstream service error")
+        }
         (_, "context_length_exceeded") => (
             400,
             "INVALID_ARGUMENT",
             "Request exceeds OpenCode Go model context limit",
         ),
-        (404, _) | (_, "model_not_found") => {
+        (404, _) | (_, "model_not_found" | "not_found_error") => {
             (404, "NOT_FOUND", "OpenCode Go model or endpoint not found")
         }
+        (413, _) | (_, "request_too_large") => (
+            413,
+            "INVALID_ARGUMENT",
+            "Request payload exceeds OpenCode Go size limit",
+        ),
         (408 | 504, _) => (
             504,
             "DEADLINE_EXCEEDED",

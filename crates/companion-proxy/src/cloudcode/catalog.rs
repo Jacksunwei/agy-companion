@@ -392,6 +392,20 @@ fn build_injected_ollama_variant_details(
     Value::Object(details_map)
 }
 
+fn opencode_go_supported_mime_types(supports_vision: bool, supports_pdf: bool) -> Value {
+    let mut mimes = Map::new();
+    mimes.insert("text/plain".to_string(), json!(true));
+    if supports_vision {
+        mimes.insert("image/png".to_string(), json!(true));
+        mimes.insert("image/jpeg".to_string(), json!(true));
+        mimes.insert("image/webp".to_string(), json!(true));
+    }
+    if supports_pdf {
+        mimes.insert("application/pdf".to_string(), json!(true));
+    }
+    Value::Object(mimes)
+}
+
 fn opencode_go_picker_display_base(picker_id: &str) -> String {
     let upstream = opencode_go_upstream_model(picker_id).unwrap_or(picker_id);
     let (base_upstream, _) = split_opencode_go_effort_suffix(upstream);
@@ -409,10 +423,12 @@ fn build_injected_opencode_go_details(
 ) -> Value {
     let upstream = opencode_go_upstream_model(picker_id).unwrap_or(picker_id);
     let (base_upstream, explicit_effort) = split_opencode_go_effort_suffix(upstream);
+    let model_info = find_opencode_go_model(base_upstream);
     let supports_thinking = variant.map_or_else(
-        || find_opencode_go_model(base_upstream).is_some_and(|m| m.reasoning_supported),
+        || model_info.as_ref().is_some_and(|m| m.reasoning_supported),
         |v| v.supports_thinking,
     );
+    let supports_pdf = model_info.as_ref().is_some_and(|m| m.supports_pdf);
     let (max_tokens, max_output_tokens, compaction_window, supports_images) =
         opencode_go_model_limits(base_upstream);
     let display_base = opencode_go_picker_display_base(picker_id);
@@ -445,10 +461,10 @@ fn build_injected_opencode_go_details(
     }
     details_map.insert("supportsImages".to_string(), json!(supports_images));
     details_map.insert("supportsVideo".to_string(), json!(false));
-    details_map.insert("supportsPdf".to_string(), json!(false));
+    details_map.insert("supportsPdf".to_string(), json!(supports_pdf));
     details_map.insert(
         "supportedMimeTypes".to_string(),
-        ollama_supported_mime_types(supports_images),
+        opencode_go_supported_mime_types(supports_images, supports_pdf),
     );
     details_map.insert(
         "apiProvider".to_string(),

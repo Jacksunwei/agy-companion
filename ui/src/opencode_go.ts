@@ -38,6 +38,7 @@ export type OpenCodeGoModelPreset = {
   context_window?: number;
   input_per_m?: number;
   cached_per_m?: number;
+  cache_write_per_m?: number;
   output_per_m?: number;
 };
 
@@ -108,6 +109,9 @@ export function parseOpenCodeGoStatus(raw: unknown): OpenCodeGoStatus | null {
       }
       if (typeof m.cached_per_m === "number" && Number.isFinite(m.cached_per_m)) {
         item.cached_per_m = m.cached_per_m;
+      }
+      if (typeof m.cache_write_per_m === "number" && Number.isFinite(m.cache_write_per_m)) {
+        item.cache_write_per_m = m.cache_write_per_m;
       }
       if (typeof m.output_per_m === "number" && Number.isFinite(m.output_per_m)) {
         item.output_per_m = m.output_per_m;

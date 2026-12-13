@@ -1068,6 +1068,7 @@ fn debug_redacts_api_keys_on_gemini_provider_and_forward_request() {
         content_type: Some("application/json".to_string()),
         retry_after: Some("30".to_string()),
         stream: Box::pin(stream::empty()),
+        extra_usage: None,
     };
     let resp_dbg = format!("{resp:?}");
     assert!(resp_dbg.contains("<ByteStream>"));

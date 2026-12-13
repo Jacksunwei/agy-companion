@@ -631,6 +631,7 @@ mod tests {
                 requests: 7,
                 prompt_tokens: 1200,
                 cached_tokens: 600,
+                cache_write_tokens: 0,
                 output_tokens: 300,
                 reasoning_tokens: 50,
                 cache_hit_ratio: 0.5,

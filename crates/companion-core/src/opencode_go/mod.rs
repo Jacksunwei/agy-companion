@@ -16,8 +16,8 @@ use crate::config::CoreError;
 use crate::models::{ModelPreset, compute_compaction_window};
 pub use seed::CURATED_OPENCODE_GO_MODELS;
 use seed::{
-    OPENCODE_GO_POPULARITY_ORDER, seed_default_effort, seed_model_metadata, seed_reasoning_efforts,
-    seed_tool_choices,
+    OPENCODE_GO_POPULARITY_ORDER, seed_capabilities, seed_default_effort, seed_model_metadata,
+    seed_reasoning_efforts, seed_tool_choices,
 };
 
 pub const OPENCODE_GO_MODEL_PREFIX: &str = "ocgo-";
@@ -41,10 +41,18 @@ pub const MAX_OPENCODE_GO_CONTEXT_WINDOW: u64 = 8 * 1024 * 1024;
 /// training-data endpoints in OpenCode Console.
 pub const DEFAULT_ENABLED_OPENCODE_GO_MODELS: &[&str] = &["kimi-k3.1-pro", "deepseek-v4.1-flash"];
 
+/// Upstream wire protocol API serving an OpenCode Go model (`ChatCompletions`, `Responses`, or `Messages`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenCodeGoApi {
+    ChatCompletions,
+    Responses,
+    Messages,
+}
+
 /// How a chat-completions OpenCode Go model streams reasoning and expects it echoed back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum OpenCodeGoReasoningField {
-    /// Reasoning is not carried in a separate chat-completions field (or uses the Responses API).
+    /// Reasoning is not carried in a separate chat-completions field (or uses Responses/Messages).
     None,
     /// DeepSeek-style `reasoning_content` field on delta/message objects.
     ReasoningContent,
@@ -64,9 +72,8 @@ pub struct CuratedOpenCodeGoModel {
     pub reasoning_field: OpenCodeGoReasoningField,
     /// Whether the model supports reasoning (even when it exposes no discrete `effort` levels).
     pub reasoning_supported: bool,
-    /// The model is served only through the OpenAI Responses API (`/openai/v1/responses`)
-    /// instead of chat-completions.
-    pub responses_api: bool,
+    /// Upstream API used to serve this model.
+    pub api: OpenCodeGoApi,
 }
 
 pub fn default_enabled_opencode_go_models() -> Vec<String> {
@@ -92,9 +99,25 @@ pub struct OpenCodeGoModelInfo {
     pub reasoning_field: OpenCodeGoReasoningField,
     /// Whether the model supports reasoning (even when it exposes no discrete `effort` levels).
     pub reasoning_supported: bool,
-    /// Served through the OpenAI Responses API instead of chat-completions.
-    pub responses_api: bool,
-    /// Upstream `reasoning_effort` values the model accepts (empty: no effort parameter).
+    /// Upstream API used to serve this model.
+    pub api: OpenCodeGoApi,
+    /// Whether reasoning can be toggled on/off (`capabilities.reasoning.toggle`).
+    pub reasoning_toggle: bool,
+    /// Whether explicit token budgets are supported (`capabilities.reasoning.budget`).
+    pub reasoning_budget_supported: bool,
+    /// Upper bound for thinking token budgets, clamped to `MAX_ADVERTISED_OPENCODE_GO_OUTPUT_TOKENS`.
+    pub reasoning_budget_max: Option<u64>,
+    /// Whether the upstream API accepts `temperature` (`capabilities.temperature`, default `true`).
+    pub supports_temperature: bool,
+    /// Whether the upstream API accepts `top_p` (`capabilities.top_p`, default `true`).
+    pub supports_top_p: bool,
+    /// Whether the upstream API accepts `top_k` (`capabilities.top_k`, default `true`).
+    pub supports_top_k: bool,
+    /// Whether `application/pdf` input attachments are supported (`modalities.input`).
+    pub supports_pdf: bool,
+    /// Whether explicit prompt caching (`cache_control`) is supported.
+    pub supports_explicit_cache: bool,
+    /// Upstream `reasoning_effort` (or `output_config.effort` on Messages) values the model accepts (empty: no effort parameter).
     pub efforts: Vec<&'static str>,
     /// Upstream default effort, when advertised.
     pub default_effort: Option<&'static str>,
@@ -110,6 +133,8 @@ pub struct OpenCodeGoModelInfo {
     pub input_per_m: Option<f64>,
     /// Published USD per 1M cached input tokens (`cost.text.input.cache.read`).
     pub cached_per_m: Option<f64>,
+    /// Published USD per 1M cache-write input tokens (`cost.text.input.cache.write`).
+    pub cache_write_per_m: Option<f64>,
     /// Published USD per 1M output tokens (`cost.text.output.price`).
     pub output_per_m: Option<f64>,
 }
@@ -177,17 +202,28 @@ impl OpenCodeGoCatalog {
                 .iter()
                 .map(|m| {
                     let (publisher, description) = seed_model_metadata(m.id);
+                    let caps = seed_capabilities(m.id);
                     OpenCodeGoModelInfo {
                         id: m.id.to_string(),
                         display_name: m.display_name.to_string(),
                         publisher: publisher.map(str::to_string),
                         description: description.map(str::to_string),
                         context_window: m.context_window,
-                        max_output_tokens: m.max_output_tokens,
+                        max_output_tokens: m
+                            .max_output_tokens
+                            .min(MAX_ADVERTISED_OPENCODE_GO_OUTPUT_TOKENS),
                         supports_vision: m.supports_vision,
                         reasoning_field: m.reasoning_field,
                         reasoning_supported: m.reasoning_supported,
-                        responses_api: m.responses_api,
+                        api: m.api,
+                        reasoning_toggle: caps.reasoning_toggle,
+                        reasoning_budget_supported: caps.reasoning_budget_supported,
+                        reasoning_budget_max: caps.reasoning_budget_max,
+                        supports_temperature: caps.supports_temperature,
+                        supports_top_p: caps.supports_top_p,
+                        supports_top_k: caps.supports_top_k,
+                        supports_pdf: caps.supports_pdf,
+                        supports_explicit_cache: caps.supports_explicit_cache,
                         efforts: seed_reasoning_efforts(m.id).to_vec(),
                         default_effort: seed_default_effort(m.id),
                         tool_choices: seed_tool_choices(m.id).map(<[&str]>::to_vec),
@@ -196,6 +232,7 @@ impl OpenCodeGoCatalog {
                         release_date: None,
                         input_per_m: None,
                         cached_per_m: None,
+                        cache_write_per_m: None,
                         output_per_m: None,
                     }
                 })
@@ -205,7 +242,7 @@ impl OpenCodeGoCatalog {
     }
 
     /// Builds the live catalog from a `GET /v1/models` response body. Chat models served over
-    /// chat-completions or the Responses API are kept (capped at
+    /// chat-completions, Responses, or Anthropic Messages APIs are kept (capped at
     /// [`MAX_OPENCODE_GO_CATALOG_MODELS`]); embeddings, deprecated models and entries with
     /// unusable IDs are skipped. Fails when no usable model remains.
     pub fn from_models_json(body: &[u8]) -> Result<Self, CoreError> {
@@ -279,28 +316,31 @@ fn model_info_from_entry(entry: &Value) -> Option<OpenCodeGoModelInfo> {
     {
         return None;
     }
-    let api = entry.get("api")?;
-    let chat = api.get("chat-completions").filter(|v| v.is_object());
-    let responses = api.get("responses").filter(|v| v.is_object());
-    let prefers_responses =
-        entry.get("recommended_api").and_then(Value::as_str) == Some("responses");
-    let responses_api = match (chat.is_some(), responses.is_some()) {
-        (false, false) => return None,
-        (false, true) => true,
-        (true, false) => false,
-        (true, true) => prefers_responses,
+    let api_map = entry.get("api")?;
+    let chat = api_map.get("chat-completions").filter(|v| v.is_object());
+    let responses = api_map.get("responses").filter(|v| v.is_object());
+    let messages = api_map.get("messages").filter(|v| v.is_object());
+    let recommended = entry.get("recommended_api").and_then(Value::as_str);
+    let (api, active_api) = match recommended {
+        Some("chat-completions") if chat.is_some() => (OpenCodeGoApi::ChatCompletions, chat?),
+        Some("responses") if responses.is_some() => (OpenCodeGoApi::Responses, responses?),
+        Some("messages") if messages.is_some() => (OpenCodeGoApi::Messages, messages?),
+        _ => chat
+            .map(|c| (OpenCodeGoApi::ChatCompletions, c))
+            .or_else(|| responses.map(|r| (OpenCodeGoApi::Responses, r)))
+            .or_else(|| messages.map(|m| (OpenCodeGoApi::Messages, m)))?,
     };
-    let active_api = if responses_api { responses } else { chat }?;
-    let reasoning_field = if responses_api {
-        OpenCodeGoReasoningField::None
-    } else {
-        match active_api
-            .pointer("/compatibility/reasoning_field")
-            .and_then(Value::as_str)
-        {
-            Some("reasoning_content") => OpenCodeGoReasoningField::ReasoningContent,
-            Some("reasoning_details") => OpenCodeGoReasoningField::ReasoningDetails,
-            _ => OpenCodeGoReasoningField::None,
+    let reasoning_field = match api {
+        OpenCodeGoApi::Responses | OpenCodeGoApi::Messages => OpenCodeGoReasoningField::None,
+        OpenCodeGoApi::ChatCompletions => {
+            match active_api
+                .pointer("/compatibility/reasoning_field")
+                .and_then(Value::as_str)
+            {
+                Some("reasoning_content") => OpenCodeGoReasoningField::ReasoningContent,
+                Some("reasoning_details") => OpenCodeGoReasoningField::ReasoningDetails,
+                _ => OpenCodeGoReasoningField::None,
+            }
         }
     };
     let tool_choices = parse_tool_choices(active_api);
@@ -317,31 +357,40 @@ fn model_info_from_entry(entry: &Value) -> Option<OpenCodeGoModelInfo> {
     let max_output_tokens = positive("/limit/output")
         .unwrap_or(FALLBACK_OPENCODE_GO_MAX_OUTPUT_TOKENS)
         .min(MAX_ADVERTISED_OPENCODE_GO_OUTPUT_TOKENS);
-    let supports_vision = entry
-        .pointer("/modalities/input")
-        .and_then(Value::as_array)
-        .is_some_and(|inputs| {
-            inputs
-                .iter()
-                .filter_map(Value::as_str)
-                .any(|m| m == "image" || m.starts_with("image/"))
-        });
+    let input_modalities = entry.pointer("/modalities/input").and_then(Value::as_array);
+    let supports_vision = input_modalities.is_some_and(|inputs| {
+        inputs
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|m| m == "image" || m.starts_with("image/"))
+    });
+    let supports_pdf = input_modalities.is_some_and(|inputs| {
+        inputs
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|m| m == "application/pdf")
+    });
 
-    let reasoning = active_api
-        .pointer("/capabilities/reasoning")
-        .filter(|v| v.is_object())
-        .or_else(|| {
-            entry
-                .pointer("/capabilities/reasoning")
-                .filter(|v| v.is_object())
-        });
-    let raw_reasoning_supported = reasoning
-        .and_then(|r| r.get("supported"))
+    // Per-field fallback so partial `active_api.capabilities` objects (or null reasoning) never shadow root fields.
+    let cap_field = |ptr: &str| active_api.pointer(ptr).or_else(|| entry.pointer(ptr));
+    let raw_reasoning_supported = cap_field("/capabilities/reasoning/supported")
         .and_then(Value::as_bool)
         .unwrap_or(false);
+    let reasoning_toggle = cap_field("/capabilities/reasoning/toggle")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let reasoning_budget_supported =
+        cap_field("/capabilities/reasoning/budget").is_some_and(Value::is_object);
+    let reasoning_budget_max = if reasoning_budget_supported {
+        cap_field("/capabilities/reasoning/budget/max")
+            .and_then(Value::as_u64)
+            .filter(|n| *n > 0)
+            .map(|n| n.min(MAX_ADVERTISED_OPENCODE_GO_OUTPUT_TOKENS))
+    } else {
+        None
+    };
     let efforts: Vec<&'static str> = if raw_reasoning_supported {
-        let listed: Vec<&'static str> = reasoning
-            .and_then(|r| r.get("effort"))
+        let listed: Vec<&'static str> = cap_field("/capabilities/reasoning/effort")
             .and_then(Value::as_array)
             .map(|v| {
                 v.iter()
@@ -360,13 +409,21 @@ fn model_info_from_entry(entry: &Value) -> Option<OpenCodeGoModelInfo> {
     let reasoning_supported = raw_reasoning_supported
         || !efforts.is_empty()
         || reasoning_field != OpenCodeGoReasoningField::None;
-    let default_effort = reasoning
-        .and_then(|r| r.get("default"))
+    let default_effort = cap_field("/capabilities/reasoning/default")
         .filter(|d| d.get("type").and_then(Value::as_str) == Some("effort"))
         .and_then(|d| d.get("value"))
         .and_then(Value::as_str)
         .and_then(intern_effort)
         .filter(|e| efforts.contains(e));
+    let supports_temperature = cap_field("/capabilities/temperature")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let supports_top_p = cap_field("/capabilities/top_p")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
+    let supports_top_k = cap_field("/capabilities/top_k")
+        .and_then(Value::as_bool)
+        .unwrap_or(true);
 
     // Built-in labels stay stable across upstream renames ("DeepSeek V4.1 Flash 1017").
     let display_name = CURATED_OPENCODE_GO_MODELS
@@ -422,7 +479,25 @@ fn model_info_from_entry(entry: &Value) -> Option<OpenCodeGoModelInfo> {
     };
     let input_per_m = non_neg_f64("/cost/text/input/price");
     let cached_per_m = non_neg_f64("/cost/text/input/cache/read").or(input_per_m);
+    let cache_write_per_m = non_neg_f64("/cost/text/input/cache/write")
+        .or_else(|| non_neg_f64("/cost/text/input/cache/write/5m"));
     let output_per_m = non_neg_f64("/cost/text/output/price");
+
+    let explicit_cap = cap_field("/capabilities/cache/explicit").is_some_and(|v| match v {
+        Value::Object(_) => true,
+        Value::Array(arr) => !arr.is_empty(),
+        Value::Bool(b) => *b,
+        _ => false,
+    });
+    let write_cost_supported =
+        entry
+            .pointer("/cost/text/input/cache/write")
+            .is_some_and(|v| match v {
+                Value::Object(_) => true,
+                Value::Number(_) => v.as_f64().is_some_and(|n| n.is_finite() && n >= 0.0),
+                _ => false,
+            });
+    let supports_explicit_cache = explicit_cap || write_cost_supported;
 
     Some(OpenCodeGoModelInfo {
         id: id.to_string(),
@@ -434,7 +509,15 @@ fn model_info_from_entry(entry: &Value) -> Option<OpenCodeGoModelInfo> {
         supports_vision,
         reasoning_field,
         reasoning_supported,
-        responses_api,
+        api,
+        reasoning_toggle,
+        reasoning_budget_supported,
+        reasoning_budget_max,
+        supports_temperature,
+        supports_top_p,
+        supports_top_k,
+        supports_pdf,
+        supports_explicit_cache,
         efforts,
         default_effort,
         tool_choices,
@@ -443,6 +526,7 @@ fn model_info_from_entry(entry: &Value) -> Option<OpenCodeGoModelInfo> {
         release_date,
         input_per_m,
         cached_per_m,
+        cache_write_per_m,
         output_per_m,
     })
 }
@@ -605,6 +689,7 @@ fn publisher_from_canonical_id(canonical_id: &str) -> Option<String> {
         "meituan" => Some("Meituan"),
         "stepfun" => Some("StepFun"),
         "anthropic" => Some("Anthropic"),
+        "alibaba" => Some("Alibaba"),
         "google" => Some("Google"),
         "mistral" | "mistralai" => Some("Mistral AI"),
         "qwen" => Some("Qwen"),
@@ -666,7 +751,7 @@ impl OpenCodeGoEffort {
 /// Effort levels Antigravity's picker can label (`EFFORT_LABEL_RE`), in display order.
 const PICKER_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 
-/// Upstream `reasoning_effort` values a model accepts, from the catalog in effect. Empty means
+/// Upstream `reasoning_effort` (or `output_config.effort` on Messages) values a model accepts, from the catalog in effect. Empty means
 /// the model takes no effort parameter (or is unknown).
 pub fn opencode_go_reasoning_efforts(upstream_id: &str) -> Vec<&'static str> {
     find_opencode_go_model(upstream_id).map_or_else(Vec::new, |m| m.efforts)

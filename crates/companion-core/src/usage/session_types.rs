@@ -30,6 +30,10 @@ pub struct SessionUsageScope {
     pub since_utc: Option<String>,
 }
 
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
 /// Lifetime totals for a conversation tree.
 ///
 /// `input` is the raw prompt-token sum; `cached` is the subset the provider served from
@@ -40,6 +44,8 @@ pub struct SessionUsageTotals {
     pub requests: u64,
     pub input: u64,
     pub cached: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_write: u64,
     pub output: u64,
     pub reasoning: u64,
     /// `cached / input`, clamped to `1.0` the way the pricing rule clamps

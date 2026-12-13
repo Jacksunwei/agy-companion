@@ -306,6 +306,7 @@ pub(super) async fn proxy_gemini_handler(
         };
         Body::from_stream(UsageTeeStream {
             inner: upstream.stream,
+            extra_usage: upstream.extra_usage,
             collector,
             stats: Arc::clone(state.stats()),
             usage_sink: Arc::clone(state.usage_sink()),

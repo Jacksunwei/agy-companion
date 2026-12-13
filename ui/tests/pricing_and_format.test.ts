@@ -406,6 +406,7 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.deepEqual(negative, {
       totalUsd: 0,
       cachedReadUsd: 0,
+      cacheWriteUsd: 0,
       newInputUsd: 0,
       outputUsd: 0,
       cacheSavingsUsd: 0,
@@ -421,6 +422,7 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.deepEqual(nonFinite, {
       totalUsd: 0,
       cachedReadUsd: 0,
+      cacheWriteUsd: 0,
       newInputUsd: 0,
       outputUsd: 0,
       cacheSavingsUsd: 0,
@@ -1324,6 +1326,65 @@ describe("OpenCode Go usage labels", () => {
     assert.equal(CURATED_OPENCODE_GO_MODELS["muse-spark-1.3-contributor"], undefined);
     assert.equal(formatModelLabel("ocgo-subq-savant-1.4-free", []), "SubQ Savant 1.4 (Free)");
     assert.equal(getModelContextWindow("ocgo-subq-savant-1.4-free"), 4_194_304);
+    assert.equal(getModelContextWindow("ocgo-claude-haiku-5-5"), 1_000_000);
+    assert.equal(formatModelLabel("ocgo-qwen4-max", []), "Qwen4 Max");
+    assert.equal(formatModelLabel("ocgo-minimax-m3", []), "MiniMax-M3");
+    assert.deepEqual(CURATED_OPENCODE_GO_MODELS["claude-haiku-5-5"], {
+      displayName: "Claude Haiku 5.5",
+      contextWindow: 1_000_000,
+    });
+    // Live probe: haiku cold (20 + 5983 written) and warm (5983 read) costs.
+    const probeCold = estimateTokensCost("ocgo-claude-haiku-5-5", {
+      inputTokens: 6003,
+      cachedTokens: 0,
+      cacheWriteTokens: 5983,
+      outputTokens: 79,
+      reasoningTokens: 20,
+    });
+    assert.ok(probeCold !== null);
+    assert.ok(Math.abs(probeCold.totalUsd - 0.00079938) < 1e-8, `cold ${probeCold.totalUsd}`);
+    assert.ok(Math.abs(probeCold.cacheWriteUsd - 0.000747875) < 1e-12);
+    assert.ok(Math.abs(probeCold.newInputUsd - 0.000002) < 1e-12);
+    const probeWarm = estimateTokensCost("ocgo-claude-haiku-5-5", {
+      inputTokens: 6003,
+      cachedTokens: 5983,
+      cacheWriteTokens: 0,
+      outputTokens: 79,
+      reasoningTokens: 20,
+    });
+    assert.ok(probeWarm !== null);
+    assert.ok(Math.abs(probeWarm.totalUsd - 0.00011133) < 1e-12, `warm ${probeWarm.totalUsd}`);
+    assert.ok(Math.abs(probeWarm.cachedReadUsd - 0.00005983) < 1e-12);
+    assert.equal(probeWarm.cacheWriteUsd, 0);
+    // Fallback: models without cacheWritePerM bill writes at input rate.
+    const fallback = estimateTokensCost("ocgo-minimax-m3", {
+      inputTokens: 1000,
+      cachedTokens: 0,
+      cacheWriteTokens: 1000,
+      outputTokens: 0,
+    });
+    assert.ok(fallback !== null);
+    assert.ok(Math.abs(fallback.cacheWriteUsd - 0.0003) < 1e-12);
+    assert.equal(fallback.newInputUsd, 0);
+    assert.equal(getModelListPrice("ocgo-minimax-m3")?.cacheWritePerM, undefined);
+    assert.equal(getModelListPrice("ocgo-claude-haiku-5-5")?.cacheWritePerM, 0.125);
+    // Session summary forwards cache_write_tokens so totals agree with call cost.
+    const sessionCache = estimateSessionSummary([
+      {
+        provider: "opencode-go",
+        source: "proxy",
+        model: "ocgo-claude-haiku-5-5",
+        requests: 1,
+        input_tokens: 6003,
+        cached_tokens: 0,
+        cache_write_tokens: 5983,
+        output_tokens: 79,
+        reasoning_tokens: 20,
+        total_latency_ms: 100,
+      },
+    ]);
+    assert.ok(Math.abs(sessionCache.totalUsd - 0.00079938) < 1e-8);
+    assert.ok(Math.abs(sessionCache.cacheWriteUsd - 0.000747875) < 1e-12);
     // OpenCode Go models resolve list-price USD estimates (with effort-suffix stripping & live overrides).
     assert.deepEqual(getModelListPrice("ocgo-deepseek-v4.1-flash"), {
       inputPerM: 0.15,
@@ -1345,6 +1406,7 @@ describe("OpenCode Go usage labels", () => {
           context_window: 512_000,
           input_per_m: 1.25,
           cached_per_m: 0.125,
+          cache_write_per_m: 1.5625,
           output_per_m: 5.0,
         },
       ]);
@@ -1356,6 +1418,7 @@ describe("OpenCode Go usage labels", () => {
           context_window: 512_000,
           input_per_m: 1.25,
           cached_per_m: 0.125,
+          cache_write_per_m: 1.5625,
           output_per_m: 5.0,
         },
       ]);
@@ -1367,6 +1430,7 @@ describe("OpenCode Go usage labels", () => {
           context_window: 512_000,
           input_per_m: 1.25,
           cached_per_m: 0.125,
+          cache_write_per_m: 1.5625,
           output_per_m: 6.0,
         },
       ]);
@@ -1374,9 +1438,23 @@ describe("OpenCode Go usage labels", () => {
       assert.deepEqual(getModelListPrice("ocgo-future-ocgo-model"), {
         inputPerM: 1.25,
         cachedPerM: 0.125,
+        cacheWritePerM: 1.5625,
         outputPerM: 6.0,
         contextWindow: 512_000,
       });
+      // Changing ONLY cache_write_per_m must also bump revision and swap the rate
+      setLiveOpenCodeGoModelPrices([
+        {
+          id: "future-ocgo-model",
+          context_window: 512_000,
+          input_per_m: 1.25,
+          cached_per_m: 0.125,
+          cache_write_per_m: 2.0,
+          output_per_m: 6.0,
+        },
+      ]);
+      assert.equal(getLiveOpenCodeGoPriceRevision(), ocgoRevBefore + 3);
+      assert.equal(getModelListPrice("ocgo-future-ocgo-model")?.cacheWritePerM, 2.0);
     } finally {
       resetLiveOpenCodeGoModelPrices();
     }
@@ -1564,5 +1642,78 @@ describe("OpenCode Go usage labels", () => {
     assert.equal(getModelListPrice("deepseek-v4.1-flash", "ollama"), null);
     assert.equal(getModelListPrice("deepseek-v4.1-flash", "openrouter"), null);
     assert.equal(formatModelLabel("or--z-ai~sglm-5.4~0v1~ehigh", [], "GLM-5.4~v1"), "GLM-5.4~v1");
+  });
+});
+
+describe("estimateUsageSummaryCosts with cache writes & live price fallback", () => {
+  it("bills cache_write_tokens across totals, buckets, by_model, provider, project and project-models", () => {
+    const summary: UsageSummary = {
+      range: "7d",
+      since_utc: "2026-05-09T00:00:00Z",
+      totals: { label: "", requests: 2, input_tokens: 24_012_000, cached_tokens: 11_966_000, cache_write_tokens: 11_966_000, output_tokens: 396_000, reasoning_tokens: 80_000 },
+      buckets: [
+        { label: "2026-05-15", requests: 2, input_tokens: 24_012_000, cached_tokens: 11_966_000, cache_write_tokens: 11_966_000, output_tokens: 396_000, reasoning_tokens: 80_000 },
+      ],
+      by_model: [{
+        key: "ocgo-claude-haiku-5-5", provider: "opencode-go", source: "proxy", model_display_name: null, project_display_name: null, model_count: null,
+        requests: 2, input_tokens: 24_012_000, cached_tokens: 11_966_000, cache_write_tokens: 11_966_000, output_tokens: 396_000, reasoning_tokens: 80_000, avg_latency_ms: 100,
+      }],
+      by_provider: [{
+        key: "opencode-go", provider: "opencode-go", source: "proxy", model_display_name: null, project_display_name: null, model_count: 1,
+        requests: 2, input_tokens: 24_012_000, cached_tokens: 11_966_000, cache_write_tokens: 11_966_000, output_tokens: 396_000, reasoning_tokens: 80_000, avg_latency_ms: 100,
+      }],
+      by_project: [{
+        key: "agy:proj-cw", provider: "opencode-go", source: "proxy", model_display_name: null, project_display_name: "proj-cw", model_count: 1,
+        requests: 2, input_tokens: 24_012_000, cached_tokens: 11_966_000, cache_write_tokens: 11_966_000, output_tokens: 396_000, reasoning_tokens: 80_000, avg_latency_ms: 100,
+      }],
+      by_project_models: [{
+        project: "agy:proj-cw", provider: "opencode-go", source: "proxy", model: "ocgo-claude-haiku-5-5",
+        input_tokens: 24_012_000, cached_tokens: 11_966_000, cache_write_tokens: 11_966_000, output_tokens: 396_000, reasoning_tokens: 80_000,
+      }],
+    };
+    const costs = estimateUsageSummaryCosts(summary);
+    assert.equal(costs.hasPricedModels, true);
+    // ocgo-claude-haiku-5-5: in $0.10/M, cached $0.01/M, cacheWrite $0.125/M, out $0.50/M
+    // cached 11.966M*0.01=0.11966; new = 24.012-11.966-11.966=0.08M*0.10=0.008; write 11.966*0.125=1.49575; out 0.476M*0.50=0.238
+    assert.ok(Math.abs(costs.cachedReadUsd - 0.11966) < 1e-9, `cachedRead ${costs.cachedReadUsd}`);
+    assert.ok(Math.abs(costs.cacheWriteUsd - 1.49575) < 1e-9, `cacheWrite ${costs.cacheWriteUsd}`);
+    assert.ok(Math.abs(costs.newInputUsd - 0.008) < 1e-9, `newInput ${costs.newInputUsd}`);
+    assert.ok(Math.abs(costs.outputUsd - 0.238) < 1e-9);
+    assert.ok(Math.abs(costs.totalUsd - 1.86141) < 1e-9, `total ${costs.totalUsd}`);
+    const modelCost = costs.byModelKey.get("opencode-go:proxy:ocgo-claude-haiku-5-5");
+    assert.ok(modelCost !== null && modelCost !== undefined);
+    assert.ok(Math.abs(modelCost.cacheWriteUsd - 1.49575) < 1e-9);
+    assert.ok(Math.abs(modelCost.totalUsd - 1.86141) < 1e-9);
+    assert.ok(Math.abs((costs.byProviderKey.get("opencode-go") ?? -1) - 1.86141) < 1e-9);
+    assert.ok(Math.abs((costs.byProjectKey.get("agy:proj-cw") ?? -1) - 1.86141) < 1e-9);
+    const bucket = costs.bucketCosts[0];
+    assert.ok(bucket !== null && bucket !== undefined);
+    assert.ok(Math.abs(bucket.cacheWriteUsd - 1.49575) < 1e-9, `bucket write ${bucket.cacheWriteUsd}`);
+    assert.ok(Math.abs(bucket.totalUsd - 1.86141) < 1e-9);
+    assert.ok(Math.abs(bucket.cachedReadUsd + bucket.cacheWriteUsd + bucket.newInputUsd + bucket.outputUsd - bucket.totalUsd) < 1e-12);
+  });
+
+  it("falls back to curated cacheWritePerM when live payload omits cache_write_per_m, respecting explicit 0", () => {
+    try {
+      setLiveOpenCodeGoModelPrices([{
+        id: "claude-haiku-5-5", context_window: 1_000_000, input_per_m: 0.2, cached_per_m: 0.02, output_per_m: 1.0,
+      }]);
+      assert.equal(getModelListPrice("ocgo-claude-haiku-5-5")?.cacheWritePerM, 0.125);
+      assert.equal(getModelListPrice("ocgo-claude-haiku-5-5")?.inputPerM, 0.2);
+      const billed = estimateTokensCost("ocgo-claude-haiku-5-5", { inputTokens: 1_000_000, cachedTokens: 0, cacheWriteTokens: 1_000_000, outputTokens: 0 });
+      assert.ok(billed !== null);
+      assert.ok(Math.abs(billed.cacheWriteUsd - 0.125) < 1e-12);
+      // Explicit numeric 0 must be respected, not replaced by fallback
+      setLiveOpenCodeGoModelPrices([{
+        id: "claude-haiku-5-5", context_window: 1_000_000, input_per_m: 0.2, cached_per_m: 0.02, cache_write_per_m: 0, output_per_m: 1.0,
+      }]);
+      assert.equal(getModelListPrice("ocgo-claude-haiku-5-5")?.cacheWritePerM, 0);
+      const free = estimateTokensCost("ocgo-claude-haiku-5-5", { inputTokens: 1_000_000, cachedTokens: 0, cacheWriteTokens: 1_000_000, outputTokens: 0 });
+      assert.ok(free !== null);
+      assert.equal(free.cacheWriteUsd, 0);
+    } finally {
+      resetLiveOpenCodeGoModelPrices();
+    }
+    assert.equal(getModelListPrice("ocgo-claude-haiku-5-5")?.cacheWritePerM, 0.125);
   });
 });

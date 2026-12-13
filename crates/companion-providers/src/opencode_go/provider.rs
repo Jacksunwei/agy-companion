@@ -4,20 +4,21 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use companion_core::{
-    AuthStore, FileStamp, OpenCodeGoCatalog, OpenCodeGoConfig, OpenCodeGoCredentials, ProviderId,
-    SecretString, WakeDetector, find_opencode_go_model, install_opencode_go_catalog,
-    opencode_go_catalog, opencode_go_display_name, opencode_go_model_limits,
-    opencode_go_picker_model_id, parse_routing_slug,
+    AuthStore, FileStamp, OpenCodeGoApi, OpenCodeGoCatalog, OpenCodeGoConfig,
+    OpenCodeGoCredentials, ProviderId, SecretString, WakeDetector, find_opencode_go_model,
+    install_opencode_go_catalog, opencode_go_catalog, opencode_go_display_name,
+    opencode_go_model_limits, opencode_go_picker_model_id, parse_routing_slug,
 };
 use http::header::{self, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
 use super::dialect::{
-    OPENCODE_GO_CHAT_COMPLETIONS_PATH, OPENCODE_GO_RESPONSES_PATH, OpenCodeGoDialect,
-    OpenCodeGoResponsesDialect,
+    OPENCODE_GO_CHAT_COMPLETIONS_PATH, OPENCODE_GO_MESSAGES_PATH, OPENCODE_GO_RESPONSES_PATH,
+    OpenCodeGoDialect, OpenCodeGoMessagesDialect, OpenCodeGoResponsesDialect,
 };
 use super::translate::sanitize_opencode_go_error_json;
+use crate::anthropic_messages::AnthropicMessagesAdapter;
 use crate::chat_completions::ChatCompletionAdapter;
 use crate::http_client::{
     PRECOMMIT_CONNECT_RETRY_DELAY, format_sanitized_reqwest_error, send_with_connect_retry,
@@ -109,6 +110,15 @@ impl AuthSource {
         hv.set_sensitive(true);
         Ok(hv)
     }
+
+    pub(super) async fn resolve_api_key_header_async(&self) -> Result<HeaderValue, ProviderError> {
+        let api_key = self.resolve_bearer_secret_async().await?;
+        let mut hv = HeaderValue::from_str(api_key.expose()).map_err(|_| {
+            ProviderError::InvalidConfig("OpenCode Go API key contains invalid header chars".into())
+        })?;
+        hv.set_sensitive(true);
+        Ok(hv)
+    }
 }
 
 /// Last key read from the auth store, tagged with the file stamp it was read under.
@@ -152,6 +162,8 @@ pub struct OpenCodeGoProvider {
     pub(super) chat: Arc<ChatCompletionAdapter<OpenCodeGoDialect>>,
     /// Responses-API models go through the shared Responses adapter with the OpenCode Go dialect.
     pub(super) responses: Arc<ResponsesAdapter<OpenCodeGoResponsesDialect>>,
+    /// Anthropic-Messages models go through the shared Messages adapter with the OpenCode Go dialect.
+    pub(super) messages: Arc<AnthropicMessagesAdapter<OpenCodeGoMessagesDialect>>,
     base_url: String,
     pub(super) usage_url: Url,
     models_url: Url,
@@ -272,6 +284,12 @@ impl OpenCodeGoProvider {
             &normalized_base,
             OpenCodeGoResponsesDialect::new(auth.clone()),
             timeout,
+            Arc::clone(&wake_detector),
+        )?);
+        let messages = Arc::new(AnthropicMessagesAdapter::new(
+            &normalized_base,
+            OpenCodeGoMessagesDialect::new(auth.clone()),
+            timeout,
             wake_detector,
         )?);
         let usage_url = responses.endpoint_url("/v1/usage")?;
@@ -281,6 +299,7 @@ impl OpenCodeGoProvider {
         Ok(Self {
             chat,
             responses,
+            messages,
             base_url,
             usage_url,
             models_url,
@@ -589,7 +608,7 @@ impl OpenCodeGoProvider {
     }
 }
 
-fn normalize_opencode_go_base_url(raw: &str) -> Result<String, ProviderError> {
+pub(super) fn normalize_opencode_go_base_url(raw: &str) -> Result<String, ProviderError> {
     companion_core::validate_upstream_url(raw)
         .map_err(|err| ProviderError::InvalidConfig(err.to_string()))?;
     let parsed = Url::parse(raw).map_err(|err| {
@@ -603,6 +622,10 @@ fn normalize_opencode_go_base_url(raw: &str) -> Result<String, ProviderError> {
         } else if let Some(stripped) = base_path.strip_suffix(OPENCODE_GO_RESPONSES_PATH) {
             base_path = stripped.trim_end_matches('/');
         } else if let Some(stripped) = base_path.strip_suffix("/openai/v1") {
+            base_path = stripped.trim_end_matches('/');
+        } else if let Some(stripped) = base_path.strip_suffix(OPENCODE_GO_MESSAGES_PATH) {
+            base_path = stripped.trim_end_matches('/');
+        } else if let Some(stripped) = base_path.strip_suffix("/anthropic/v1") {
             base_path = stripped.trim_end_matches('/');
         } else {
             break;
@@ -741,12 +764,20 @@ impl ProviderAdapter for OpenCodeGoProvider {
             let (_picker_model, upstream_model, _is_streaming) =
                 parse_gemini_opencode_go_path(&req.path_and_query)?;
             self.refresh_catalog_if_stale().await;
-            let use_responses =
-                find_opencode_go_model(&upstream_model).is_some_and(|m| m.responses_api);
-            if use_responses {
-                self.responses.forward_gemini(req).await
-            } else {
-                self.chat.forward_gemini(req).await
+            let catalog = opencode_go_catalog();
+            let api = match catalog.find(&upstream_model) {
+                Some(model) => model.api,
+                None if catalog.live => {
+                    return Err(ProviderError::InvalidPath(
+                        "unsupported OpenCode Go model".to_string(),
+                    ));
+                }
+                None => OpenCodeGoApi::ChatCompletions,
+            };
+            match api {
+                OpenCodeGoApi::ChatCompletions => self.chat.forward_gemini(req).await,
+                OpenCodeGoApi::Responses => self.responses.forward_gemini(req).await,
+                OpenCodeGoApi::Messages => self.messages.forward_gemini(req).await,
             }
         })
     }

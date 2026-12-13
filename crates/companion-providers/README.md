@@ -6,12 +6,13 @@ Upstream LLM provider adapters, translators, Language Server RPC client, and loo
 
 | File | Responsibility |
 | --- | --- |
-| `src/lib.rs` | `ProviderAdapter` trait, `ForwardRequest`/`ForwardResponse`, Gemini catalog helpers, and module re-exports |
+| `src/lib.rs` | `ProviderAdapter` trait, `ForwardRequest`/`ForwardResponse` (+ `ExtraUsageSlot`), Gemini helpers, re-exports |
 | `src/translate_common.rs` | Shared `CallIdCorrelator`, `normalize_gemini_schema`, `format_gemini_sse_frame`, and error-slug helpers |
-| `src/chat_completions/` | Reusable `ChatCompletionAdapter<D>` + `ChatCompletionDialect`, SSE/unary translation, `RoutingEffort` mapping, and `reasoning_details` codec |
-| `src/responses/` | Reusable `ResponsesAdapter<D>` + `ResponsesDialect`, SSE/unary translation, `RoutingEffort` / `disable_reasoning` codec, and `S2` errors |
-| `src/tool_args.rs` | `ToolSchemas`: schema-guided repair of stringified nested tool-call arguments for shared adapters |
-| `src/openrouter/` | `OpenRouterProvider` (`ChatCompletionAdapter` + canonical `or--` + ZDR), `/models` + `/endpoints/zdr` cache, and `/key` poller |
+| `src/chat_completions/` | Reusable `ChatCompletionAdapter<D>` + `ChatCompletionDialect`, SSE/unary, `RoutingEffort`, `reasoning_details` |
+| `src/responses/` | Reusable `ResponsesAdapter<D>` + `ResponsesDialect`, SSE/unary, `RoutingEffort`, `disable_reasoning`, `S2` |
+| `src/anthropic_messages/` | Reusable `AnthropicMessagesAdapter<D>`; `ThinkingIntent`, `clamp_anthropic_tool_choice` |
+| `src/tool_args/` | `ToolSchemas`: schema-guided repair of stringified nested tool-call arguments (`parameters` / `input_schema`) |
+| `src/openrouter/` | `OpenRouterProvider` (`ChatCompletionAdapter` + canonical `or--` + ZDR), `/models` + `/endpoints/zdr`, `/key` |
 | `src/openrouter/classify.rs` | Policy 3 coding-fitness tagging (`G1–G8`, `:online`) and active (`status == 0`) `/endpoints/zdr` parser |
 | `src/http_client/` | `RotatingHttpClient`, outbound timeouts/keepalives, `Retry-After`/`RetryInfo`, and pre-commit connect retry |
 | `src/ls_client/mod.rs` | Loopback zero-DNS Antigravity LS RPC client (`LsClient`, `LsSummaryStream`, quota & user-status lookups) |
@@ -32,8 +33,10 @@ Upstream LLM provider adapters, translators, Language Server RPC client, and loo
 | `src/ollama/translate.rs` | Direct `Gemini GenerateContent <-> Ollama /api/chat` translator, tool `CallIdCorrelator`, and thinking mapping |
 | `src/ollama/ndjson.rs` | Bounded `NdjsonLineDecoder` (`2 MiB` cap) and `NdjsonToGeminiSseStream` with sanitized mid-stream error frames |
 | `src/ollama/quota.rs` | `OllamaQuotaClient` (`GET /api/balance`, `GET /api/usage`) and RFC 7231 `429 Retry-After` extraction |
-| `src/opencode_go/dialect.rs` | `OpenCodeGoDialect` (`ChatCompletionDialect`) and `OpenCodeGoResponsesDialect` (`ResponsesDialect`) supporting canonical `ocgo--` and legacy `ocgo-*` slugs |
-| `src/opencode_go/provider.rs` | `OpenCodeGoProvider` composing both shared adapters, `/v1/usage`, and keyless live-catalog refresh |
-| `src/opencode_go/translate.rs` | Thinking-config → effort mapping and OpenCode Go upstream error sanitizing |
+| `src/opencode_go/dialect.rs` | `OpenCodeGoDialect`, `OpenCodeGoResponsesDialect`, `OpenCodeGoMessagesDialect` (`ocgo--` & legacy `ocgo-*`) |
+| `src/opencode_go/provider.rs` | `OpenCodeGoProvider` composing all three shared adapters (3-way dispatch), `/v1/usage`, catalog refresh |
+| `src/opencode_go/translate.rs` | Thinking-config → effort mapping and OpenCode Go upstream error sanitizing (incl. Anthropic slugs) |
 | `src/opencode_go/tests.rs` | Unit tests for OpenCode Go credential caching, catalog refresh, chat/Responses forwarding, and usage |
+| `src/opencode_go/messages_tests.rs` | Unit tests for Messages dialect/provider routing, auth, `ExtraUsageSlot`, and error slugs |
+| `src/anthropic_messages/tests.rs` | Tests: `ThinkingIntent` matrix, `clamp_anthropic_tool_choice`, caching |
 | `src/probe_client.rs` | Pooled `LoopbackProxyClient` with `.no_proxy()`, `64 KiB` body cap, and `/health` / `/api/stats` evaluation |

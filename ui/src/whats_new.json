@@ -109,6 +109,11 @@
         "kind": "improved",
         "title": "MCP tools & fast macOS reload",
         "detail": "Restored stringified MCP tool args for open models, stream-cutoff reporting, and ~1s ⌘R reload on macOS."
+      },
+      {
+        "kind": "new",
+        "title": "OpenCode Go Anthropic Messages API",
+        "detail": "Claude Haiku 5.5, Qwen4/MiniMax models, prompt caching, and cache write cost tracking in Monitor."
       }
     ]
   }

@@ -138,7 +138,9 @@ pub fn query_session_usage_at(
     let is_subagent = root_conversation_id != conversation_id;
 
     let conversation_count = query_tree_size(&db_path, &tx, &conversation_id)?;
-    let (mut by_model, last_persisted_at_utc) = query_by_model(&db_path, &tx, &conversation_id)?;
+    let include_cache_write = version >= 2;
+    let (mut by_model, last_persisted_at_utc) =
+        query_by_model(&db_path, &tx, &conversation_id, include_cache_write)?;
 
     by_model.sort_by(|a, b| {
         b.input_tokens
@@ -155,6 +157,7 @@ pub fn query_session_usage_at(
         totals.requests = totals.requests.saturating_add(row.requests);
         totals.input = totals.input.saturating_add(row.input_tokens);
         totals.cached = totals.cached.saturating_add(row.cached_tokens);
+        totals.cache_write = totals.cache_write.saturating_add(row.cache_write_tokens);
         totals.output = totals.output.saturating_add(row.output_tokens);
         totals.reasoning = totals.reasoning.saturating_add(row.reasoning_tokens);
     }
@@ -229,7 +232,12 @@ fn query_tree_size(
 ///
 /// The sub-agent marker is derived per group: in-scope rows always carry a conversation id,
 /// so "not the focused conversation" is exactly the sub-agent slice.
-fn by_model_sql() -> String {
+fn by_model_sql(include_cache_write: bool) -> String {
+    let cache_write_expr = if include_cache_write {
+        "COALESCE(SUM(cache_write_tokens), 0)"
+    } else {
+        "0"
+    };
     format!(
         "{SESSION_TREE_CTE}
          SELECT provider,
@@ -243,7 +251,8 @@ fn by_model_sql() -> String {
                 COALESCE(SUM(reasoning_tokens), 0),
                 COALESCE(SUM(latency_ms), 0),
                 MAX(model_display_name),
-                MAX(timestamp_utc)
+                MAX(timestamp_utc),
+                {cache_write_expr}
            FROM usage_events
           WHERE conversation_id IN (SELECT cid FROM tree)
           GROUP BY provider, source, model, is_subagent"
@@ -254,8 +263,9 @@ fn query_by_model(
     db_path: &Path,
     conn: &Connection,
     conversation_id: &str,
+    include_cache_write: bool,
 ) -> Result<(Vec<SessionUsageRow>, Option<String>), CoreError> {
-    let sql = by_model_sql();
+    let sql = by_model_sql(include_cache_write);
 
     let mut stmt = conn.prepare(&sql).map_err(|err| db_error(db_path, err))?;
     let rows = stmt
@@ -270,6 +280,7 @@ fn query_by_model(
                     requests: sqlite_i64_to_u64(row.get(4)?),
                     input_tokens: sqlite_i64_to_u64(row.get(5)?),
                     cached_tokens: sqlite_i64_to_u64(row.get(6)?),
+                    cache_write_tokens: sqlite_i64_to_u64(row.get(12)?),
                     output_tokens: sqlite_i64_to_u64(row.get(7)?),
                     reasoning_tokens: sqlite_i64_to_u64(row.get(8)?),
                     total_latency_ms: sqlite_i64_to_u64(row.get(9)?),
@@ -304,6 +315,7 @@ fn query_by_model(
             requests: 0,
             input_tokens: 0,
             cached_tokens: 0,
+            cache_write_tokens: 0,
             output_tokens: 0,
             reasoning_tokens: 0,
             total_latency_ms: 0,
@@ -313,6 +325,9 @@ fn query_by_model(
         entry.requests = entry.requests.saturating_add(row.requests);
         entry.input_tokens = entry.input_tokens.saturating_add(row.input_tokens);
         entry.cached_tokens = entry.cached_tokens.saturating_add(row.cached_tokens);
+        entry.cache_write_tokens = entry
+            .cache_write_tokens
+            .saturating_add(row.cache_write_tokens);
         entry.output_tokens = entry.output_tokens.saturating_add(row.output_tokens);
         entry.reasoning_tokens = entry.reasoning_tokens.saturating_add(row.reasoning_tokens);
         entry.total_latency_ms = entry.total_latency_ms.saturating_add(row.total_latency_ms);
@@ -325,6 +340,9 @@ fn query_by_model(
             sub.requests = sub.requests.saturating_add(row.requests);
             sub.input_tokens = sub.input_tokens.saturating_add(row.input_tokens);
             sub.cached_tokens = sub.cached_tokens.saturating_add(row.cached_tokens);
+            sub.cache_write_tokens = sub
+                .cache_write_tokens
+                .saturating_add(row.cache_write_tokens);
             sub.output_tokens = sub.output_tokens.saturating_add(row.output_tokens);
             sub.reasoning_tokens = sub.reasoning_tokens.saturating_add(row.reasoning_tokens);
         }
@@ -440,6 +458,11 @@ mod tests {
         let requests: u64 = usage.by_model.iter().map(|row| row.requests).sum();
         let input: u64 = usage.by_model.iter().map(|row| row.input_tokens).sum();
         let cached: u64 = usage.by_model.iter().map(|row| row.cached_tokens).sum();
+        let cache_write: u64 = usage
+            .by_model
+            .iter()
+            .map(|row| row.cache_write_tokens)
+            .sum();
         let output: u64 = usage.by_model.iter().map(|row| row.output_tokens).sum();
         let reasoning: u64 = usage.by_model.iter().map(|row| row.reasoning_tokens).sum();
         assert_eq!(
@@ -448,6 +471,10 @@ mod tests {
         );
         assert_eq!(usage.totals.input, input, "input: totals vs Σ rows");
         assert_eq!(usage.totals.cached, cached, "cached: totals vs Σ rows");
+        assert_eq!(
+            usage.totals.cache_write, cache_write,
+            "cache_write: totals vs Σ rows"
+        );
         assert_eq!(usage.totals.output, output, "output: totals vs Σ rows");
         assert_eq!(
             usage.totals.reasoning, reasoning,
@@ -1093,7 +1120,7 @@ mod tests {
                 "tree size",
                 format!("{SESSION_TREE_CTE} SELECT COUNT(*) FROM tree"),
             ),
-            ("by_model", by_model_sql()),
+            ("by_model", by_model_sql(true)),
         ];
         for (label, sql) in statements {
             let plan = explain_plan(&conn, &sql, ROOT);
@@ -1224,5 +1251,165 @@ mod tests {
         assert_eq!(usage.totals.input, 420_000 + 10);
         assert_eq!(usage.totals.output, 42_000 + 1);
         assert_totals_match_rows(&usage);
+    }
+
+    #[test]
+    fn sums_cache_write_tokens_across_root_and_subagent_and_omits_zero_from_json() {
+        let tmp = TempDir::new().expect("tempdir");
+        let sink = SqliteUsageSink::new(usage_dir(&tmp)).expect("sink");
+
+        let zero_totals_json =
+            serde_json::to_value(SessionUsageTotals::default()).expect("serialize zero totals");
+        assert!(
+            zero_totals_json.get("cache_write").is_none(),
+            "zero cache_write must be omitted for golden JSON compatibility"
+        );
+
+        let root_ev = make_event(
+            "req-cw-root",
+            "claude-haiku-5-5",
+            Some(ROOT),
+            Some(ROOT),
+            None,
+            6_003,
+            0,
+            79,
+            20,
+        )
+        .with_cache_write_tokens(5_983);
+        let child_ev = make_event(
+            "req-cw-child",
+            "claude-haiku-5-5",
+            Some(CHILD),
+            Some(ROOT),
+            Some(ROOT),
+            2_000,
+            1_000,
+            50,
+            10,
+        )
+        .with_cache_write_tokens(500);
+        record(&sink, root_ev);
+        record(&sink, child_ev);
+
+        let usage = query(&usage_dir(&tmp), ROOT);
+        assert_eq!(usage.totals.cache_write, 6_483);
+        assert_eq!(usage.by_model.len(), 1);
+        assert_eq!(usage.by_model[0].cache_write_tokens, 6_483);
+        assert_eq!(
+            usage.by_model[0]
+                .subagent
+                .as_ref()
+                .map(|s| s.cache_write_tokens),
+            Some(500)
+        );
+        assert_totals_match_rows(&usage);
+
+        let totals_json = serde_json::to_value(&usage.totals).expect("serialize totals");
+        assert_eq!(totals_json["cache_write"], 6_483);
+        let roundtrip: SessionUsageTotals =
+            serde_json::from_value(totals_json).expect("roundtrip totals");
+        assert_eq!(roundtrip, usage.totals);
+    }
+
+    #[test]
+    fn legacy_v2_preserves_cache_write_tokens_and_v1_falls_back_to_zero() {
+        let tmp = TempDir::new().expect("tempdir");
+
+        // Real legacy v2 database (cache_write_tokens was added in MIGRATE_V1_TO_V2_DDL).
+        let v2_dir = tmp.path().join("v2");
+        std::fs::create_dir_all(&v2_dir).unwrap();
+        let v2_db = v2_dir.join(USAGE_DB_FILENAME);
+        let conn_v2 = Connection::open(&v2_db).unwrap();
+        conn_v2
+            .execute_batch(&format!(
+                "PRAGMA user_version = 2;
+                 CREATE TABLE usage_events (
+                     id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+                     timestamp_utc           TEXT    NOT NULL,
+                     request_id              TEXT    NOT NULL UNIQUE,
+                     provider                TEXT    NOT NULL,
+                     model                   TEXT    NOT NULL,
+                     input_tokens            INTEGER NOT NULL CHECK (input_tokens >= 0),
+                     output_tokens           INTEGER NOT NULL CHECK (output_tokens >= 0),
+                     cached_tokens           INTEGER NOT NULL CHECK (cached_tokens >= 0),
+                     reasoning_tokens        INTEGER NOT NULL CHECK (reasoning_tokens >= 0),
+                     latency_ms              INTEGER NOT NULL CHECK (latency_ms >= 0),
+                     source                  TEXT    NOT NULL,
+                     response_id             TEXT,
+                     conversation_id         TEXT,
+                     root_conversation_id    TEXT,
+                     parent_conversation_id  TEXT,
+                     cache_write_tokens      INTEGER NOT NULL DEFAULT 0 CHECK (cache_write_tokens >= 0),
+                     ttft_ms                 INTEGER CHECK (ttft_ms IS NULL OR ttft_ms >= 0),
+                     model_display_name      TEXT,
+                     telemetry_source        TEXT    NOT NULL DEFAULT 'proxy'
+                                             CHECK (telemetry_source IN ('proxy', 'ls', 'reconciled')),
+                     cascade_step_index      INTEGER CHECK (cascade_step_index IS NULL OR cascade_step_index >= 0)
+                 );
+                 INSERT INTO usage_events (
+                     request_id, timestamp_utc, provider, model, input_tokens, output_tokens,
+                     cached_tokens, reasoning_tokens, latency_ms, source,
+                     conversation_id, root_conversation_id, parent_conversation_id, cache_write_tokens
+                 ) VALUES (
+                     'req-v2-root', '2026-05-15T10:00:00Z', 'opencode-go', 'claude-haiku-5-5',
+                     600, 70, 0, 10, 100, 'proxy', '{ROOT}', '{ROOT}', NULL, 420
+                 ), (
+                     'req-v2-child', '2026-05-15T10:01:00Z', 'opencode-go', 'claude-haiku-5-5',
+                     300, 30, 100, 5, 80, 'proxy', '{CHILD}', '{ROOT}', '{ROOT}', 80
+                 );"
+            ))
+            .unwrap();
+        drop(conn_v2);
+
+        let v2_usage = query(&v2_dir, ROOT);
+        assert_eq!(v2_usage.totals.requests, 2);
+        assert_eq!(v2_usage.totals.cache_write, 500);
+        assert_eq!(v2_usage.by_model[0].cache_write_tokens, 500);
+        assert_eq!(
+            v2_usage.by_model[0]
+                .subagent
+                .as_ref()
+                .map(|s| s.cache_write_tokens),
+            Some(80)
+        );
+        assert_totals_match_rows(&v2_usage);
+
+        // Real legacy v1 database (pre-conversation & pre-cache_write_tokens) returns 0 cleanly.
+        let v1_dir = tmp.path().join("v1");
+        std::fs::create_dir_all(&v1_dir).unwrap();
+        let v1_db = v1_dir.join(USAGE_DB_FILENAME);
+        let conn_v1 = Connection::open(&v1_db).unwrap();
+        conn_v1
+            .execute_batch(
+                "PRAGMA user_version = 1;
+                 CREATE TABLE usage_events (
+                     id               INTEGER PRIMARY KEY AUTOINCREMENT,
+                     timestamp_utc    TEXT    NOT NULL,
+                     request_id       TEXT    NOT NULL UNIQUE,
+                     provider         TEXT    NOT NULL,
+                     model            TEXT    NOT NULL,
+                     input_tokens     INTEGER NOT NULL CHECK (input_tokens >= 0),
+                     output_tokens    INTEGER NOT NULL CHECK (output_tokens >= 0),
+                     cached_tokens    INTEGER NOT NULL CHECK (cached_tokens >= 0),
+                     reasoning_tokens INTEGER NOT NULL CHECK (reasoning_tokens >= 0),
+                     latency_ms       INTEGER NOT NULL CHECK (latency_ms >= 0),
+                     source           TEXT    NOT NULL
+                 );
+                 INSERT INTO usage_events (
+                     request_id, timestamp_utc, provider, model, input_tokens, output_tokens,
+                     cached_tokens, reasoning_tokens, latency_ms, source
+                 ) VALUES (
+                     'req-v1', '2026-05-15T10:00:00Z', 'gemini', 'gemini-4-neon',
+                     100, 20, 50, 5, 40, 'proxy'
+                 );",
+            )
+            .unwrap();
+        drop(conn_v1);
+
+        let v1_usage = query(&v1_dir, ROOT);
+        assert_eq!(v1_usage.totals.requests, 0);
+        assert_eq!(v1_usage.totals.cache_write, 0);
+        assert!(v1_usage.by_model.is_empty());
     }
 }

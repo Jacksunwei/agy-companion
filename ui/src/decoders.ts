@@ -384,6 +384,7 @@ function parseRecentCalls(raw: unknown): RecentCallSnapshot[] {
     const model = asString(item.model);
     const inputTokens = asFiniteNumber(item.input_tokens);
     const cachedTokens = asFiniteNumber(item.cached_tokens);
+    const cacheWriteTokens = asOptionalNonNegativeNumber(item.cache_write_tokens);
     const outputTokens = asFiniteNumber(item.output_tokens);
     const reasoningTokens = asFiniteNumber(item.reasoning_tokens) ?? 0;
     const latencyMs = asFiniteNumber(item.latency_ms) ?? 0;
@@ -408,6 +409,7 @@ function parseRecentCalls(raw: unknown): RecentCallSnapshot[] {
       model,
       input_tokens: inputTokens,
       cached_tokens: cachedTokens,
+      ...(cacheWriteTokens !== null ? { cache_write_tokens: cacheWriteTokens } : {}),
       output_tokens: outputTokens,
       reasoning_tokens: reasoningTokens,
       latency_ms: latencyMs,
@@ -424,6 +426,7 @@ function parseStatsSnapshot(raw: unknown): StatsSnapshot | null {
   const requests = asFiniteNumber(u.requests);
   const promptTokens = asFiniteNumber(u.prompt_tokens);
   const cachedTokens = asFiniteNumber(u.cached_tokens);
+  const cacheWriteTokens = asOptionalNonNegativeNumber(u.cache_write_tokens);
   const outputTokens = asFiniteNumber(u.output_tokens);
   const reasoningTokens = asFiniteNumber(u.reasoning_tokens);
   const cacheHitRatio = asFiniteNumber(u.cache_hit_ratio);
@@ -447,6 +450,7 @@ function parseStatsSnapshot(raw: unknown): StatsSnapshot | null {
       requests,
       prompt_tokens: promptTokens,
       cached_tokens: cachedTokens,
+      ...(cacheWriteTokens !== null ? { cache_write_tokens: cacheWriteTokens } : {}),
       output_tokens: outputTokens,
       reasoning_tokens: reasoningTokens,
       cache_hit_ratio: cacheHitRatio,

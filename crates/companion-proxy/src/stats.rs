@@ -23,6 +23,7 @@ struct StatsBucket {
     requests: u64,
     prompt_tokens: u64,
     cached_tokens: u64,
+    cache_write_tokens: u64,
     output_tokens: u64,
     reasoning_tokens: u64,
     recent_calls: VecDeque<RecentCallSnapshot>,
@@ -31,12 +32,14 @@ struct StatsBucket {
 }
 
 impl StatsBucket {
+    #[allow(clippy::too_many_arguments)]
     fn record_call(
         &mut self,
         provider: &str,
         source: &str,
         model: &str,
         usage: &GeminiUsageMetadata,
+        cache_write_tokens: u64,
         latency_ms: u64,
         timestamp_ms: u64,
     ) {
@@ -45,6 +48,7 @@ impl StatsBucket {
         self.cached_tokens = self
             .cached_tokens
             .saturating_add(usage.cached_content_token_count);
+        self.cache_write_tokens = self.cache_write_tokens.saturating_add(cache_write_tokens);
         self.output_tokens = self
             .output_tokens
             .saturating_add(usage.candidates_token_count);
@@ -76,6 +80,7 @@ impl StatsBucket {
             model: model.to_string(),
             input_tokens: usage.prompt_token_count,
             cached_tokens: usage.cached_content_token_count,
+            cache_write_tokens,
             output_tokens: usage.candidates_token_count,
             reasoning_tokens: usage.thoughts_token_count,
             latency_ms,
@@ -90,6 +95,7 @@ impl StatsBucket {
             entry.cached_tokens = entry
                 .cached_tokens
                 .saturating_add(usage.cached_content_token_count);
+            entry.cache_write_tokens = entry.cache_write_tokens.saturating_add(cache_write_tokens);
             entry.output_tokens = entry
                 .output_tokens
                 .saturating_add(usage.candidates_token_count);
@@ -117,6 +123,7 @@ impl StatsBucket {
                     requests: 1,
                     input_tokens: usage.prompt_token_count,
                     cached_tokens: usage.cached_content_token_count,
+                    cache_write_tokens,
                     output_tokens: usage.candidates_token_count,
                     reasoning_tokens: usage.thoughts_token_count,
                     total_latency_ms: latency_ms,
@@ -154,6 +161,7 @@ impl StatsBucket {
                 requests: self.requests,
                 prompt_tokens: self.prompt_tokens,
                 cached_tokens: self.cached_tokens,
+                cache_write_tokens: self.cache_write_tokens,
                 output_tokens: self.output_tokens,
                 reasoning_tokens: self.reasoning_tokens,
                 cache_hit_ratio,
@@ -207,18 +215,55 @@ impl ProxyStats {
         latency_ms: u64,
         conversation_id: Option<&str>,
     ) {
+        self.record_call_for_session_with_cache_write(
+            provider,
+            source,
+            model,
+            usage,
+            0,
+            latency_ms,
+            conversation_id,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_call_for_session_with_cache_write(
+        &self,
+        provider: &str,
+        source: &str,
+        model: &str,
+        usage: &GeminiUsageMetadata,
+        cache_write_tokens: u64,
+        latency_ms: u64,
+        conversation_id: Option<&str>,
+    ) {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let model = companion_core::canonicalize_usage_model_for_provider(provider, model);
         let timestamp_ms = unix_timestamp_ms();
-        s.global
-            .record_call(provider, source, &model, usage, latency_ms, timestamp_ms);
+        s.global.record_call(
+            provider,
+            source,
+            &model,
+            usage,
+            cache_write_tokens,
+            latency_ms,
+            timestamp_ms,
+        );
 
         if let Some(conv_id) = conversation_id.and_then(crate::session::sanitize_conversation_id) {
             s.touch_seq = s.touch_seq.saturating_add(1);
             let seq = s.touch_seq;
             if let Some((last_seq, bucket)) = s.sessions.get_mut(&conv_id) {
                 *last_seq = seq;
-                bucket.record_call(provider, source, &model, usage, latency_ms, timestamp_ms);
+                bucket.record_call(
+                    provider,
+                    source,
+                    &model,
+                    usage,
+                    cache_write_tokens,
+                    latency_ms,
+                    timestamp_ms,
+                );
             } else {
                 if s.sessions.len() >= MAX_TRACKED_SESSIONS
                     && let Some(evict_id) = s
@@ -230,7 +275,15 @@ impl ProxyStats {
                     s.sessions.remove(&evict_id);
                 }
                 let mut bucket = StatsBucket::default();
-                bucket.record_call(provider, source, &model, usage, latency_ms, timestamp_ms);
+                bucket.record_call(
+                    provider,
+                    source,
+                    &model,
+                    usage,
+                    cache_write_tokens,
+                    latency_ms,
+                    timestamp_ms,
+                );
                 s.sessions.insert(conv_id, (seq, bucket));
             }
         }
@@ -867,5 +920,35 @@ mod tests {
             .expect("preserved qwen4-max row");
         assert_eq!(qwen.requests, 1);
         assert_eq!(qwen.input_tokens, 100);
+    }
+
+    #[test]
+    fn records_cache_write_tokens_in_usage_recent_calls_and_by_model() {
+        let stats = ProxyStats::new();
+        let usage = GeminiUsageMetadata {
+            prompt_token_count: 6003,
+            candidates_token_count: 79,
+            cached_content_token_count: 0,
+            thoughts_token_count: 20,
+        };
+        stats.record_call_for_session_with_cache_write(
+            "opencode-go",
+            "proxy",
+            "ocgo-claude-haiku-5-5-high",
+            &usage,
+            5983,
+            140,
+            Some("conv-cache-write-1"),
+        );
+
+        let snap = stats.snapshot_for_session(Some("conv-cache-write-1"), "auto", None, None);
+        assert_eq!(snap.usage.cache_write_tokens, 5983);
+        assert_eq!(snap.recent_calls[0].cache_write_tokens, 5983);
+        assert_eq!(snap.by_model[0].cache_write_tokens, 5983);
+
+        let val = serde_json::to_value(&snap).expect("serialize snapshot");
+        assert_eq!(val["usage"]["cache_write_tokens"], 5983);
+        assert_eq!(val["recent_calls"][0]["cache_write_tokens"], 5983);
+        assert_eq!(val["by_model"][0]["cache_write_tokens"], 5983);
     }
 }

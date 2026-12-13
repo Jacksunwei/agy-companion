@@ -810,6 +810,7 @@ fn checkpoint_compaction_and_effort_switch_and_subagent_fold_independently() {
             requests: 1,
             input_tokens: 600,
             cached_tokens: 0,
+            cache_write_tokens: 0,
             output_tokens: 70,
             reasoning_tokens: 0,
         })
@@ -970,6 +971,7 @@ fn merge_cascade_folds_tracks_root_only_subagent_only_and_mixed_subagent_stats()
             requests: 1,
             input_tokens: 800,
             cached_tokens: 600,
+            cache_write_tokens: 0,
             output_tokens: 80,
             reasoning_tokens: 10,
         })
@@ -1019,6 +1021,7 @@ fn merge_cascade_folds_tracks_root_only_subagent_only_and_mixed_subagent_stats()
             requests: 2,
             input_tokens: 5000,
             cached_tokens: 4000,
+            cache_write_tokens: 0,
             output_tokens: 410,
             reasoning_tokens: 90,
         })
@@ -1046,6 +1049,7 @@ fn merge_cascade_folds_tracks_root_only_subagent_only_and_mixed_subagent_stats()
             requests: 1,
             input_tokens: 800,
             cached_tokens: 600,
+            cache_write_tokens: 0,
             output_tokens: 80,
             reasoning_tokens: 10,
         })
@@ -1871,6 +1875,7 @@ fn merge_cascade_folds_excludes_subagent_from_usage_and_recent_calls_and_prevent
             requests: sub_call_count as u64,
             input_tokens: 500 * sub_call_count as u64,
             cached_tokens: 0,
+            cache_write_tokens: 0,
             output_tokens: 50 * sub_call_count as u64,
             reasoning_tokens: 0,
         })

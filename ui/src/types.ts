@@ -124,6 +124,7 @@ export interface UsageStatsSnapshot {
   requests: number;
   prompt_tokens: number;
   cached_tokens: number;
+  cache_write_tokens?: number;
   output_tokens: number;
   reasoning_tokens: number;
   cache_hit_ratio: number;
@@ -136,6 +137,7 @@ export interface RecentCallSnapshot {
   model: string;
   input_tokens: number;
   cached_tokens: number;
+  cache_write_tokens?: number;
   output_tokens: number;
   reasoning_tokens: number;
   latency_ms: number;
@@ -147,6 +149,7 @@ export interface SubagentModelStats {
   requests: number;
   input_tokens: number;
   cached_tokens: number;
+  cache_write_tokens?: number;
   output_tokens: number;
   reasoning_tokens: number;
 }
@@ -159,6 +162,7 @@ export interface ModelSessionStats {
   requests: number;
   input_tokens: number;
   cached_tokens: number;
+  cache_write_tokens?: number;
   output_tokens: number;
   reasoning_tokens: number;
   total_latency_ms: number;
@@ -343,6 +347,7 @@ export interface SessionUsageTotals {
   requests: number;
   input: number;
   cached: number;
+  cache_write?: number;
   output: number;
   reasoning: number;
   cache_hit_ratio: number;
@@ -393,6 +398,7 @@ export interface UsageBucket {
   requests: number;
   input_tokens: number;
   cached_tokens: number;
+  cache_write_tokens?: number;
   output_tokens: number;
   reasoning_tokens: number;
 }
@@ -407,6 +413,7 @@ export interface UsageBreakdownRow {
   requests: number;
   input_tokens: number;
   cached_tokens: number;
+  cache_write_tokens?: number;
   output_tokens: number;
   reasoning_tokens: number;
   avg_latency_ms: number;
@@ -419,6 +426,7 @@ export interface UsageProjectModelRow {
   model: string;
   input_tokens: number;
   cached_tokens: number;
+  cache_write_tokens?: number;
   output_tokens: number;
   reasoning_tokens: number;
 }

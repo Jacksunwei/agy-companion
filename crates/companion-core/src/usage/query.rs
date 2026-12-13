@@ -96,17 +96,41 @@ pub fn query_usage_summary_with_projects_dir(
     let since_utc = range.since_utc_at(now);
     let until_utc = until_utc_at(now);
 
-    let totals = query_totals(&db_path, &conn, &since_utc, &until_utc)?;
+    let has_v2_cols = version >= 2;
+    let has_cache_write_col = has_v2_cols;
+    let totals = query_totals(&db_path, &conn, &since_utc, &until_utc, has_cache_write_col)?;
     if totals.requests == 0 {
         return Ok(UsageSummary::empty_at(range, now));
     }
 
-    let buckets = query_buckets(&db_path, &conn, range, now, &since_utc, &until_utc)?;
-    let by_model = query_by_model(&db_path, &conn, &since_utc, &until_utc)?;
-    let by_provider = query_by_provider(&db_path, &conn, &since_utc, &until_utc)?;
+    let buckets = query_buckets(
+        &db_path,
+        &conn,
+        range,
+        now,
+        &since_utc,
+        &until_utc,
+        has_cache_write_col,
+    )?;
+    let by_model = query_by_model(
+        &db_path,
+        &conn,
+        &since_utc,
+        &until_utc,
+        has_v2_cols,
+        has_cache_write_col,
+    )?;
+    let by_provider =
+        query_by_provider(&db_path, &conn, &since_utc, &until_utc, has_cache_write_col)?;
     let has_project_col = version >= 4;
-    let mut by_project =
-        query_by_project(&db_path, &conn, &since_utc, &until_utc, has_project_col)?;
+    let mut by_project = query_by_project(
+        &db_path,
+        &conn,
+        &since_utc,
+        &until_utc,
+        has_project_col,
+        has_cache_write_col,
+    )?;
     if let Some(projects_dir) = agy_projects_dir
         && by_project.iter().any(|row| is_agy_project_key(&row.key))
     {
@@ -119,8 +143,14 @@ pub fn query_usage_summary_with_projects_dir(
             }
         }
     }
-    let by_project_models =
-        query_by_project_models(&db_path, &conn, &since_utc, &until_utc, has_project_col)?;
+    let by_project_models = query_by_project_models(
+        &db_path,
+        &conn,
+        &since_utc,
+        &until_utc,
+        has_project_col,
+        has_cache_write_col,
+    )?;
 
     Ok(UsageSummary {
         range,
@@ -134,16 +164,27 @@ pub fn query_usage_summary_with_projects_dir(
     })
 }
 
+fn cache_write_sum_expr(has_cache_write_col: bool) -> &'static str {
+    if has_cache_write_col {
+        "COALESCE(SUM(cache_write_tokens), 0)"
+    } else {
+        "0"
+    }
+}
+
 fn query_totals(
     db_path: &Path,
     conn: &Connection,
     since_utc: &str,
     until_utc: &str,
+    has_cache_write_col: bool,
 ) -> Result<UsageBucket, CoreError> {
+    let cache_write_expr = cache_write_sum_expr(has_cache_write_col);
     let sql = format!(
         "SELECT COUNT(*), \
          COALESCE(SUM(input_tokens), 0), \
          COALESCE(SUM(cached_tokens), 0), \
+         {cache_write_expr}, \
          COALESCE(SUM(output_tokens), 0), \
          COALESCE(SUM(reasoning_tokens), 0) \
          FROM usage_events WHERE {WINDOW_FILTER_SQL}"
@@ -154,8 +195,9 @@ fn query_totals(
             requests: sqlite_i64_to_u64(row.get(0)?),
             input_tokens: sqlite_i64_to_u64(row.get(1)?),
             cached_tokens: sqlite_i64_to_u64(row.get(2)?),
-            output_tokens: sqlite_i64_to_u64(row.get(3)?),
-            reasoning_tokens: sqlite_i64_to_u64(row.get(4)?),
+            cache_write_tokens: sqlite_i64_to_u64(row.get(3)?),
+            output_tokens: sqlite_i64_to_u64(row.get(4)?),
+            reasoning_tokens: sqlite_i64_to_u64(row.get(5)?),
         })
     })
     .map_err(|err| db_error(db_path, err))
@@ -168,16 +210,19 @@ fn query_buckets(
     now: DateTime<Utc>,
     since_utc: &str,
     until_utc: &str,
+    has_cache_write_col: bool,
 ) -> Result<Vec<UsageBucket>, CoreError> {
     let key_expr = match range {
         UsageRange::Today => "substr(timestamp_utc, 12, 2)",
         UsageRange::Days7 | UsageRange::Days30 => "substr(timestamp_utc, 1, 10)",
     };
+    let cache_write_expr = cache_write_sum_expr(has_cache_write_col);
     let sql = format!(
         "SELECT {key_expr} AS bucket_key, \
          COUNT(*), \
          COALESCE(SUM(input_tokens), 0), \
          COALESCE(SUM(cached_tokens), 0), \
+         {cache_write_expr}, \
          COALESCE(SUM(output_tokens), 0), \
          COALESCE(SUM(reasoning_tokens), 0) \
          FROM usage_events WHERE {WINDOW_FILTER_SQL} \
@@ -194,8 +239,9 @@ fn query_buckets(
                     requests: sqlite_i64_to_u64(row.get(1)?),
                     input_tokens: sqlite_i64_to_u64(row.get(2)?),
                     cached_tokens: sqlite_i64_to_u64(row.get(3)?),
-                    output_tokens: sqlite_i64_to_u64(row.get(4)?),
-                    reasoning_tokens: sqlite_i64_to_u64(row.get(5)?),
+                    cache_write_tokens: sqlite_i64_to_u64(row.get(4)?),
+                    output_tokens: sqlite_i64_to_u64(row.get(5)?),
+                    reasoning_tokens: sqlite_i64_to_u64(row.get(6)?),
                 },
             ))
         })
@@ -255,16 +301,25 @@ fn query_by_model(
     conn: &Connection,
     since_utc: &str,
     until_utc: &str,
+    has_model_display_name_col: bool,
+    has_cache_write_col: bool,
 ) -> Result<Vec<UsageBreakdownRow>, CoreError> {
+    let cache_write_expr = cache_write_sum_expr(has_cache_write_col);
+    let model_display_expr = if has_model_display_name_col {
+        "MAX(model_display_name)"
+    } else {
+        "NULL"
+    };
     let sql = format!(
         "SELECT model, provider, source, \
          COUNT(*) AS requests, \
          COALESCE(SUM(input_tokens), 0) AS input_tokens, \
          COALESCE(SUM(cached_tokens), 0), \
+         {cache_write_expr}, \
          COALESCE(SUM(output_tokens), 0), \
          COALESCE(SUM(reasoning_tokens), 0), \
          COALESCE(SUM(latency_ms), 0), \
-         MAX(model_display_name) \
+         {model_display_expr} \
          FROM usage_events WHERE {WINDOW_FILTER_SQL} \
          GROUP BY provider, source, model"
     );
@@ -277,10 +332,11 @@ fn query_by_model(
             let requests = sqlite_i64_to_u64(row.get(3)?);
             let input_tokens = sqlite_i64_to_u64(row.get(4)?);
             let cached_tokens = sqlite_i64_to_u64(row.get(5)?);
-            let output_tokens = sqlite_i64_to_u64(row.get(6)?);
-            let reasoning_tokens = sqlite_i64_to_u64(row.get(7)?);
-            let total_latency_ms = u128::from(sqlite_i64_to_u64(row.get(8)?));
-            let model_display_name: Option<String> = row.get(9)?;
+            let cache_write_tokens = sqlite_i64_to_u64(row.get(6)?);
+            let output_tokens = sqlite_i64_to_u64(row.get(7)?);
+            let reasoning_tokens = sqlite_i64_to_u64(row.get(8)?);
+            let total_latency_ms = u128::from(sqlite_i64_to_u64(row.get(9)?));
+            let model_display_name: Option<String> = row.get(10)?;
             Ok((
                 raw_model,
                 provider,
@@ -288,6 +344,7 @@ fn query_by_model(
                 requests,
                 input_tokens,
                 cached_tokens,
+                cache_write_tokens,
                 output_tokens,
                 reasoning_tokens,
                 total_latency_ms,
@@ -305,6 +362,7 @@ fn query_by_model(
             requests,
             input_tokens,
             cached_tokens,
+            cache_write_tokens,
             output_tokens,
             reasoning_tokens,
             total_latency_ms,
@@ -328,6 +386,7 @@ fn query_by_model(
                     requests: 0,
                     input_tokens: 0,
                     cached_tokens: 0,
+                    cache_write_tokens: 0,
                     output_tokens: 0,
                     reasoning_tokens: 0,
                     avg_latency_ms: 0,
@@ -338,6 +397,7 @@ fn query_by_model(
         entry.requests = entry.requests.saturating_add(requests);
         entry.input_tokens = entry.input_tokens.saturating_add(input_tokens);
         entry.cached_tokens = entry.cached_tokens.saturating_add(cached_tokens);
+        entry.cache_write_tokens = entry.cache_write_tokens.saturating_add(cache_write_tokens);
         entry.output_tokens = entry.output_tokens.saturating_add(output_tokens);
         entry.reasoning_tokens = entry.reasoning_tokens.saturating_add(reasoning_tokens);
         entry.model_display_name = entry.model_display_name.take().max(model_display_name);
@@ -372,6 +432,7 @@ fn query_by_provider(
     conn: &Connection,
     since_utc: &str,
     until_utc: &str,
+    has_cache_write_col: bool,
 ) -> Result<Vec<UsageBreakdownRow>, CoreError> {
     let distinct_sql = format!(
         "SELECT DISTINCT provider, model \
@@ -399,11 +460,13 @@ fn query_by_provider(
             .insert(normalized);
     }
 
+    let cache_write_expr = cache_write_sum_expr(has_cache_write_col);
     let sql = format!(
         "SELECT provider, \
          COUNT(*) AS requests, \
          COALESCE(SUM(input_tokens), 0) AS input_tokens, \
          COALESCE(SUM(cached_tokens), 0), \
+         {cache_write_expr}, \
          COALESCE(SUM(output_tokens), 0), \
          COALESCE(SUM(reasoning_tokens), 0), \
          COALESCE(AVG(latency_ms), 0.0) \
@@ -426,9 +489,10 @@ fn query_by_provider(
                 requests: sqlite_i64_to_u64(row.get(1)?),
                 input_tokens: sqlite_i64_to_u64(row.get(2)?),
                 cached_tokens: sqlite_i64_to_u64(row.get(3)?),
-                output_tokens: sqlite_i64_to_u64(row.get(4)?),
-                reasoning_tokens: sqlite_i64_to_u64(row.get(5)?),
-                avg_latency_ms: avg_f64_to_u64(row.get(6)?),
+                cache_write_tokens: sqlite_i64_to_u64(row.get(4)?),
+                output_tokens: sqlite_i64_to_u64(row.get(5)?),
+                reasoning_tokens: sqlite_i64_to_u64(row.get(6)?),
+                avg_latency_ms: avg_f64_to_u64(row.get(7)?),
             })
         })
         .map_err(|err| db_error(db_path, err))?;
@@ -451,6 +515,7 @@ fn query_by_project(
     since_utc: &str,
     until_utc: &str,
     has_project_col: bool,
+    has_cache_write_col: bool,
 ) -> Result<Vec<UsageBreakdownRow>, CoreError> {
     let project_expr = if has_project_col {
         "COALESCE(project, '')"
@@ -487,11 +552,13 @@ fn query_by_project(
             .insert(normalized);
     }
 
+    let cache_write_expr = cache_write_sum_expr(has_cache_write_col);
     let sql = format!(
         "SELECT {project_expr} AS project_key, \
          COUNT(*) AS requests, \
          COALESCE(SUM(input_tokens), 0) AS total_input_tokens, \
          COALESCE(SUM(cached_tokens), 0), \
+         {cache_write_expr}, \
          COALESCE(SUM(output_tokens), 0) AS total_output_tokens, \
          COALESCE(SUM(reasoning_tokens), 0), \
          COALESCE(AVG(latency_ms), 0.0) \
@@ -513,9 +580,10 @@ fn query_by_project(
                 requests: sqlite_i64_to_u64(row.get(1)?),
                 input_tokens: sqlite_i64_to_u64(row.get(2)?),
                 cached_tokens: sqlite_i64_to_u64(row.get(3)?),
-                output_tokens: sqlite_i64_to_u64(row.get(4)?),
-                reasoning_tokens: sqlite_i64_to_u64(row.get(5)?),
-                avg_latency_ms: avg_f64_to_u64(row.get(6)?),
+                cache_write_tokens: sqlite_i64_to_u64(row.get(4)?),
+                output_tokens: sqlite_i64_to_u64(row.get(5)?),
+                reasoning_tokens: sqlite_i64_to_u64(row.get(6)?),
+                avg_latency_ms: avg_f64_to_u64(row.get(7)?),
             })
         })
         .map_err(|err| db_error(db_path, err))?;
@@ -538,12 +606,14 @@ fn query_by_project_models(
     since_utc: &str,
     until_utc: &str,
     has_project_col: bool,
+    has_cache_write_col: bool,
 ) -> Result<Vec<UsageProjectModelRow>, CoreError> {
     let project_expr = if has_project_col {
         "COALESCE(project, '')"
     } else {
         "''"
     };
+    let cache_write_expr = cache_write_sum_expr(has_cache_write_col);
     let sql = format!(
         "SELECT {project_expr} AS project_key, \
          provider, \
@@ -551,6 +621,7 @@ fn query_by_project_models(
          model, \
          COALESCE(SUM(input_tokens), 0) AS total_input_tokens, \
          COALESCE(SUM(cached_tokens), 0), \
+         {cache_write_expr}, \
          COALESCE(SUM(output_tokens), 0) AS total_output_tokens, \
          COALESCE(SUM(reasoning_tokens), 0) \
          FROM usage_events WHERE {WINDOW_FILTER_SQL} \
@@ -566,8 +637,9 @@ fn query_by_project_models(
                 model: row.get(3)?,
                 input_tokens: sqlite_i64_to_u64(row.get(4)?),
                 cached_tokens: sqlite_i64_to_u64(row.get(5)?),
-                output_tokens: sqlite_i64_to_u64(row.get(6)?),
-                reasoning_tokens: sqlite_i64_to_u64(row.get(7)?),
+                cache_write_tokens: sqlite_i64_to_u64(row.get(6)?),
+                output_tokens: sqlite_i64_to_u64(row.get(7)?),
+                reasoning_tokens: sqlite_i64_to_u64(row.get(8)?),
             })
         })
         .map_err(|err| db_error(db_path, err))?;
@@ -592,11 +664,13 @@ fn query_by_project_models(
             model: item.model,
             input_tokens: 0,
             cached_tokens: 0,
+            cache_write_tokens: 0,
             output_tokens: 0,
             reasoning_tokens: 0,
         });
         entry.input_tokens = entry.input_tokens.saturating_add(item.input_tokens);
         entry.cached_tokens = entry.cached_tokens.saturating_add(item.cached_tokens);
+        entry.cache_write_tokens = entry.cache_write_tokens.saturating_add(item.cache_write_tokens);
         entry.output_tokens = entry.output_tokens.saturating_add(item.output_tokens);
         entry.reasoning_tokens = entry.reasoning_tokens.saturating_add(item.reasoning_tokens);
     }
@@ -1579,5 +1653,167 @@ mod tests {
                 .iter()
                 .all(|r| r.project_display_name.is_none())
         );
+    }
+
+    #[test]
+    fn aggregates_cache_write_tokens_on_v4_and_v2_falls_back_to_zero_on_v1_and_omits_zero_from_json()
+     {
+        let dir = TempDir::new().expect("temp dir");
+        let usage_dir = dir.path().join("v4");
+        let sink = SqliteUsageSink::new(usage_dir.clone()).expect("sink");
+        let mut e1 = make_event(
+            "2026-05-15T10:00:00Z",
+            "req-cw-1",
+            "opencode-go",
+            "proxy",
+            "ocgo-claude-haiku-5-5",
+            6003,
+            0,
+            79,
+            20,
+            120,
+        )
+        .with_cache_write_tokens(5983);
+        e1.project = Some("/workspace/demo".to_string());
+        let mut e2 = make_event(
+            "2026-05-15T10:05:00Z",
+            "req-cw-2",
+            "opencode-go",
+            "proxy",
+            "ocgo-claude-haiku-5-5",
+            6003,
+            5983,
+            79,
+            20,
+            80,
+        );
+        e2.project = Some("/workspace/demo".to_string());
+        sink.record_batch_checked(&[e1, e2], None)
+            .expect("record batch");
+
+        let now = chrono::DateTime::parse_from_rfc3339("2026-05-15T12:00:00Z")
+            .unwrap()
+            .with_timezone(&Utc);
+        let summary = query_usage_summary_at(&usage_dir, UsageRange::Days7, now).expect("v4");
+        assert_eq!(summary.totals.cache_write_tokens, 5983);
+        assert_eq!(
+            summary
+                .buckets
+                .iter()
+                .find(|b| b.label == "2026-05-15")
+                .unwrap()
+                .cache_write_tokens,
+            5983
+        );
+        assert_eq!(summary.by_model[0].cache_write_tokens, 5983);
+        assert_eq!(summary.by_provider[0].cache_write_tokens, 5983);
+        assert_eq!(summary.by_project[0].cache_write_tokens, 5983);
+        assert_eq!(summary.by_project_models[0].cache_write_tokens, 5983);
+
+        let json_val = serde_json::to_value(&summary).expect("serialize v4");
+        assert_eq!(json_val["totals"]["cache_write_tokens"], 5983);
+        assert_eq!(json_val["by_model"][0]["cache_write_tokens"], 5983);
+        // Zero day bucket omits `cache_write_tokens`.
+        assert!(json_val["buckets"][0].get("cache_write_tokens").is_none());
+
+        // Real legacy v2 database (HAS `cache_write_tokens`, no `project` column) preserves values.
+        let v2_dir = dir.path().join("v2");
+        fs::create_dir_all(&v2_dir).unwrap();
+        let v2_db = v2_dir.join(USAGE_DB_FILENAME);
+        let conn_v2 = Connection::open(&v2_db).unwrap();
+        conn_v2
+            .execute_batch(
+                "PRAGMA user_version = 2;
+                 CREATE TABLE usage_events (
+                     id                      INTEGER PRIMARY KEY AUTOINCREMENT,
+                     timestamp_utc           TEXT    NOT NULL,
+                     request_id              TEXT    NOT NULL UNIQUE,
+                     provider                TEXT    NOT NULL,
+                     model                   TEXT    NOT NULL,
+                     input_tokens            INTEGER NOT NULL CHECK (input_tokens >= 0),
+                     output_tokens           INTEGER NOT NULL CHECK (output_tokens >= 0),
+                     cached_tokens           INTEGER NOT NULL CHECK (cached_tokens >= 0),
+                     reasoning_tokens        INTEGER NOT NULL CHECK (reasoning_tokens >= 0),
+                     latency_ms              INTEGER NOT NULL CHECK (latency_ms >= 0),
+                     source                  TEXT    NOT NULL,
+                     response_id             TEXT,
+                     conversation_id         TEXT,
+                     root_conversation_id    TEXT,
+                     parent_conversation_id  TEXT,
+                     cache_write_tokens      INTEGER NOT NULL DEFAULT 0 CHECK (cache_write_tokens >= 0),
+                     ttft_ms                 INTEGER CHECK (ttft_ms IS NULL OR ttft_ms >= 0),
+                     model_display_name      TEXT,
+                     telemetry_source        TEXT    NOT NULL DEFAULT 'proxy'
+                                             CHECK (telemetry_source IN ('proxy', 'ls', 'reconciled')),
+                     cascade_step_index      INTEGER CHECK (cascade_step_index IS NULL OR cascade_step_index >= 0)
+                 );
+                 INSERT INTO usage_events (
+                     request_id, timestamp_utc, provider, model, input_tokens, output_tokens,
+                     cached_tokens, reasoning_tokens, latency_ms, source, cache_write_tokens
+                 ) VALUES (
+                     'req-v2', '2026-05-15T10:00:00Z', 'opencode-go', 'ocgo-claude-haiku-5-5',
+                     500, 20, 50, 5, 40, 'proxy', 321
+                 );",
+            )
+            .unwrap();
+        drop(conn_v2);
+
+        let v2_summary = query_usage_summary_at(&v2_dir, UsageRange::Days7, now).expect("v2");
+        assert_eq!(v2_summary.totals.cache_write_tokens, 321);
+        assert_eq!(
+            v2_summary
+                .buckets
+                .iter()
+                .find(|b| b.label == "2026-05-15")
+                .unwrap()
+                .cache_write_tokens,
+            321
+        );
+        assert_eq!(v2_summary.by_model[0].cache_write_tokens, 321);
+        assert_eq!(v2_summary.by_provider[0].cache_write_tokens, 321);
+        assert_eq!(v2_summary.by_project[0].cache_write_tokens, 321);
+        assert_eq!(v2_summary.by_project_models[0].cache_write_tokens, 321);
+
+        // Real legacy v1 database (no `cache_write_tokens` or `project` column) returns 0 cleanly.
+        let v1_dir = dir.path().join("v1");
+        fs::create_dir_all(&v1_dir).unwrap();
+        let v1_db = v1_dir.join(USAGE_DB_FILENAME);
+        let conn_v1 = Connection::open(&v1_db).unwrap();
+        conn_v1
+            .execute_batch(
+                "PRAGMA user_version = 1;
+                 CREATE TABLE usage_events (
+                     id               INTEGER PRIMARY KEY AUTOINCREMENT,
+                     timestamp_utc    TEXT    NOT NULL,
+                     request_id       TEXT    NOT NULL UNIQUE,
+                     provider         TEXT    NOT NULL,
+                     model            TEXT    NOT NULL,
+                     input_tokens     INTEGER NOT NULL CHECK (input_tokens >= 0),
+                     output_tokens    INTEGER NOT NULL CHECK (output_tokens >= 0),
+                     cached_tokens    INTEGER NOT NULL CHECK (cached_tokens >= 0),
+                     reasoning_tokens INTEGER NOT NULL CHECK (reasoning_tokens >= 0),
+                     latency_ms       INTEGER NOT NULL CHECK (latency_ms >= 0),
+                     source           TEXT    NOT NULL
+                 );
+                 INSERT INTO usage_events (
+                     request_id, timestamp_utc, provider, model, input_tokens, output_tokens,
+                     cached_tokens, reasoning_tokens, latency_ms, source
+                 ) VALUES (
+                     'req-v1', '2026-05-15T10:00:00Z', 'gemini', 'gemini-4-neon',
+                     100, 20, 50, 5, 40, 'proxy'
+                 );",
+            )
+            .unwrap();
+        drop(conn_v1);
+
+        let v1_summary = query_usage_summary_at(&v1_dir, UsageRange::Days7, now).expect("v1");
+        assert_eq!(v1_summary.totals.cache_write_tokens, 0);
+        assert_eq!(v1_summary.by_model[0].cache_write_tokens, 0);
+        assert_eq!(v1_summary.by_provider[0].cache_write_tokens, 0);
+        assert_eq!(v1_summary.by_project[0].cache_write_tokens, 0);
+        assert_eq!(v1_summary.by_project_models[0].cache_write_tokens, 0);
+        let v1_json = serde_json::to_value(&v1_summary).expect("serialize v1");
+        assert!(v1_json["totals"].get("cache_write_tokens").is_none());
+        assert!(v1_json["by_model"][0].get("cache_write_tokens").is_none());
     }
 }

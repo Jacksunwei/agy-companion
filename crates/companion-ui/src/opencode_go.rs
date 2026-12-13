@@ -38,6 +38,8 @@ pub struct OpenCodeGoModelItem {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cached_per_m: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cache_write_per_m: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub output_per_m: Option<f64>,
 }
 
@@ -78,6 +80,7 @@ pub(super) fn model_item_from_info(m: &OpenCodeGoModelInfo) -> OpenCodeGoModelIt
         context_window: Some(m.context_window),
         input_per_m: m.input_per_m,
         cached_per_m: m.cached_per_m,
+        cache_write_per_m: m.cache_write_per_m,
         output_per_m: m.output_per_m,
     }
 }

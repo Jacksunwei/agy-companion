@@ -702,6 +702,10 @@ impl CascadeFoldState {
         self.usage.requests = self.usage.requests.saturating_add(1);
         self.usage.prompt_tokens = self.usage.prompt_tokens.saturating_add(ev.input_tokens);
         self.usage.cached_tokens = self.usage.cached_tokens.saturating_add(ev.cached_tokens);
+        self.usage.cache_write_tokens = self
+            .usage
+            .cache_write_tokens
+            .saturating_add(ev.cache_write_tokens);
         self.usage.output_tokens = self.usage.output_tokens.saturating_add(ev.output_tokens);
         self.usage.reasoning_tokens = self
             .usage
@@ -723,6 +727,7 @@ impl CascadeFoldState {
             model: ev.model.clone(),
             input_tokens: ev.input_tokens,
             cached_tokens: ev.cached_tokens,
+            cache_write_tokens: ev.cache_write_tokens,
             output_tokens: ev.output_tokens,
             reasoning_tokens: ev.reasoning_tokens,
             latency_ms: ev.latency_ms,
@@ -736,6 +741,9 @@ impl CascadeFoldState {
             entry.requests = entry.requests.saturating_add(1);
             entry.input_tokens = entry.input_tokens.saturating_add(ev.input_tokens);
             entry.cached_tokens = entry.cached_tokens.saturating_add(ev.cached_tokens);
+            entry.cache_write_tokens = entry
+                .cache_write_tokens
+                .saturating_add(ev.cache_write_tokens);
             entry.output_tokens = entry.output_tokens.saturating_add(ev.output_tokens);
             entry.reasoning_tokens = entry.reasoning_tokens.saturating_add(ev.reasoning_tokens);
             entry.total_latency_ms = entry.total_latency_ms.saturating_add(ev.latency_ms);
@@ -749,6 +757,8 @@ impl CascadeFoldState {
                 sub.requests = sub.requests.saturating_add(1);
                 sub.input_tokens = sub.input_tokens.saturating_add(ev.input_tokens);
                 sub.cached_tokens = sub.cached_tokens.saturating_add(ev.cached_tokens);
+                sub.cache_write_tokens =
+                    sub.cache_write_tokens.saturating_add(ev.cache_write_tokens);
                 sub.output_tokens = sub.output_tokens.saturating_add(ev.output_tokens);
                 sub.reasoning_tokens = sub.reasoning_tokens.saturating_add(ev.reasoning_tokens);
             }
@@ -758,6 +768,7 @@ impl CascadeFoldState {
                     requests: 1,
                     input_tokens: ev.input_tokens,
                     cached_tokens: ev.cached_tokens,
+                    cache_write_tokens: ev.cache_write_tokens,
                     output_tokens: ev.output_tokens,
                     reasoning_tokens: ev.reasoning_tokens,
                 })
@@ -774,6 +785,7 @@ impl CascadeFoldState {
                     requests: 1,
                     input_tokens: ev.input_tokens,
                     cached_tokens: ev.cached_tokens,
+                    cache_write_tokens: ev.cache_write_tokens,
                     output_tokens: ev.output_tokens,
                     reasoning_tokens: ev.reasoning_tokens,
                     total_latency_ms: ev.latency_ms,
@@ -855,6 +867,7 @@ pub fn merge_cascade_folds(folds: &[&CascadeFoldState]) -> StatsSnapshot {
         usage.requests = fold.usage.requests;
         usage.prompt_tokens = fold.usage.prompt_tokens;
         usage.cached_tokens = fold.usage.cached_tokens;
+        usage.cache_write_tokens = fold.usage.cache_write_tokens;
         usage.output_tokens = fold.usage.output_tokens;
         usage.reasoning_tokens = fold.usage.reasoning_tokens;
         all_recent.extend(fold.recent_calls.iter().cloned());
@@ -879,6 +892,9 @@ pub fn merge_cascade_folds(folds: &[&CascadeFoldState]) -> StatsSnapshot {
                 acc.requests = acc.requests.saturating_add(stats.requests);
                 acc.input_tokens = acc.input_tokens.saturating_add(stats.input_tokens);
                 acc.cached_tokens = acc.cached_tokens.saturating_add(stats.cached_tokens);
+                acc.cache_write_tokens = acc
+                    .cache_write_tokens
+                    .saturating_add(stats.cache_write_tokens);
                 acc.output_tokens = acc.output_tokens.saturating_add(stats.output_tokens);
                 acc.reasoning_tokens = acc.reasoning_tokens.saturating_add(stats.reasoning_tokens);
                 acc.total_latency_ms = acc.total_latency_ms.saturating_add(stats.total_latency_ms);
@@ -890,6 +906,9 @@ pub fn merge_cascade_folds(folds: &[&CascadeFoldState]) -> StatsSnapshot {
                     acc_sub.requests = acc_sub.requests.saturating_add(sub.requests);
                     acc_sub.input_tokens = acc_sub.input_tokens.saturating_add(sub.input_tokens);
                     acc_sub.cached_tokens = acc_sub.cached_tokens.saturating_add(sub.cached_tokens);
+                    acc_sub.cache_write_tokens = acc_sub
+                        .cache_write_tokens
+                        .saturating_add(sub.cache_write_tokens);
                     acc_sub.output_tokens = acc_sub.output_tokens.saturating_add(sub.output_tokens);
                     acc_sub.reasoning_tokens = acc_sub
                         .reasoning_tokens

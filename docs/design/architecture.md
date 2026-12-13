@@ -76,8 +76,9 @@ agy-companion/
 │   │                                 #   codex (CodexProvider composing ResponsesAdapter<CodexDialect> + ChatGPT OAuth/quota)
 │   │                                 #   ollama (OllamaProvider: Ollama Native Cloud-only v1; local Ollama deferred)
 │   │                                 #   chat_completions (reusable ChatCompletionAdapter + ChatCompletionDialect)
+│   │                                 #   anthropic_messages (reusable AnthropicMessagesAdapter + AnthropicMessagesDialect; ExtraUsageSlot cache_write_tokens sideband)
 │   │                                 #   openrouter (OpenRouterProvider composing ChatCompletionAdapter + /models & /key)
-│   │                                 #   opencode_go (OpenCodeGoProvider: ChatCompletionAdapter + ResponsesAdapter dialects, live catalog)
+│   │                                 #   opencode_go (OpenCodeGoProvider: ChatCompletionAdapter + ResponsesAdapter + AnthropicMessagesAdapter dialects, live catalog)
 │   │                                 #   ls_client (Antigravity Language Server RPC client)
 │   ├── companion-proxy/              # Axum/Hyper local HTTP server, parse_routing_slug() dispatch, SSE tee, CloudCode catalog, /api/stats
 │   ├── companion-ui/                 # Embedded Sidecar Web UI (`ui/dist/index.html` via include_str!,
@@ -125,11 +126,19 @@ Because Antigravity CLI, IDE extensions, and SDK all speak **one inbound wire fo
 flowchart LR
     Caller["Antigravity CLI / IDE / SDK (Gemini API inbound)"] --> Router["companion-proxy routes/gemini.rs (127.0.0.1:24141)<br/>parse_routing_slug() -> exhaustive match ProviderId"]
     Router -->|"ProviderId::Gemini<br/>(rewrite /v1beta/models/&lt;upstream&gt;:&lt;action&gt;)"| FastPath["Gemini Byte-for-Byte Pass-Through"]
-    Router -->|"Codex / Ollama / OpenRouter / OpenCode Go<br/>(upstream_model + Option&lt;RoutingEffort&gt;)"| Adapter["Direct 1-Hop Adapter (Gemini to Provider)"]
+    Router -->|"Codex / OpenRouter / OpenCode Go<br/>(upstream_model + Option&lt;RoutingEffort&gt;)"| Adapter["Direct 1-Hop Adapter (Gemini to Provider)"]
+    Router -->|"ProviderId::Ollama<br/>(upstream_model + Option&lt;RoutingEffort&gt;)"| OllamaNative["OllamaProvider<br/>(/api/chat NDJSON/unary)"]
     FastPath --> Gemini["Gemini API (generativelanguage.googleapis.com)"]
-    Adapter --> Upstream["Upstream Provider (Codex / Ollama Cloud / OpenRouter / OpenCode Go)"]
+    Adapter -->|"ChatCompletions"| Chat["ChatCompletionAdapter<br/>(/openai/v1/chat/completions)"]
+    Adapter -->|"Responses"| Resp["ResponsesAdapter<br/>(/openai/v1/responses)"]
+    Adapter -->|"Messages"| Msg["AnthropicMessagesAdapter<br/>(/anthropic/v1/messages)"]
+    Chat --> Upstream["Upstream Provider (OpenRouter / OpenCode Go / Chat Completions)"]
+    Resp --> Upstream["Upstream Provider (Codex / OpenCode Go / Responses)"]
+    Msg --> Upstream["Upstream Provider (OpenCode Go / Messages)"]
     Gemini -.->|"usageMetadata"| Sink["UsageSink Trait (SqliteUsageSink)"]
     Upstream -.->|"token counts"| Sink
+    OllamaNative -->|"POST /api/chat"| OllamaUp["Ollama Cloud (ollama.com)"]
+    Msg -.->|"ExtraUsageSlot: cache_write_tokens"| Sink
     UI["Antigravity Sidecar Web UI (Aux Pane / Global)"] <-->|"redacted config + health/stats"| Router
 ```
 
@@ -201,7 +210,7 @@ Path resolution lives in pure, deterministic helpers in `companion-core` and app
 - Ollama Cloud supports Ollama Native (`/api/chat`, `/api/tags`, `/api/show`, `/api/balance`, `/api/usage`), OpenAI (`/v1/chat/completions`), and Anthropic (`/v1/messages`), **not** the Gemini API schema.
 - **Ollama Native (`OllamaProvider`, Cloud-only v1):** Direct 1-hop `Gemini ↔ Ollama Native` adapter (`POST /api/chat` NDJSON/unary, `GET /api/tags`, `POST /api/show`, `GET /api/balance`, `GET /api/usage`) targeting `https://ollama.com` with `Authorization: Bearer <OLLAMA_API_KEY>` stored in `0600` `auth/ollama.json` inside `0700` `auth/`. See [ADR 0001](../decisions/0001-ollama-native-adapter.md); local Ollama (`http://127.0.0.1:11434`) is deferred to a future additive PR.
 - **Reusable `ChatCompletionAdapter` + `OpenRouterProvider`:** Direct 1-hop composition-based `Gemini ↔ /v1/chat/completions` adapter parameterized by `ChatCompletionDialect` (`crates/companion-providers/src/chat_completions/`) serving **OpenRouter** (`auth/openrouter.json`, Policy 3 coding-fitness tagging, Tier 3 `zdr_only` enforcement, disjoint `M700..=M799` slots, bijective `or--` proxy slugs, `openrouter-quota.db`) and future OpenAI-compatible backends (DeepSeek, Groq, Together, LiteLLM, vLLM, Fireworks). See [ADR 0002](../decisions/0002-chat-completions-adapter-and-openrouter.md), [`openrouter-provider.md`](openrouter-provider.md), and [`aux-panel-ui.md`](aux-panel-ui.md).
-- **OpenCode Go (`OpenCodeGoProvider`):** Subscription backend (`auth/opencode-go.json`, live public `GET /v1/models` catalog, disjoint `M800..=M899` slots, canonical `ocgo--<escaped>[~e<effort>]` routing slugs with legacy `ocgo-*` fallback, bare `upstream_model` usage accounting) whose chat-completions models run through `ChatCompletionAdapter` (`OpenCodeGoDialect`) and Responses-only models run through `ResponsesAdapter` (`OpenCodeGoResponsesDialect`). See [`opencode-go-provider.md`](opencode-go-provider.md).
+- **OpenCode Go (`OpenCodeGoProvider`):** Subscription backend (`auth/opencode-go.json`, live public `GET /v1/models` catalog, disjoint `M800..=M899` slots, canonical `ocgo--<escaped>[~e<effort>]` routing slugs with legacy `ocgo-*` fallback, bare `upstream_model` usage accounting) whose chat-completions models run through `ChatCompletionAdapter` (`OpenCodeGoDialect`), Responses-only models run through `ResponsesAdapter` (`OpenCodeGoResponsesDialect`), and Anthropic Messages models run through `AnthropicMessagesAdapter` (`OpenCodeGoMessagesDialect`, `POST /anthropic/v1/messages` with `x-api-key` + `anthropic-version: 2023-06-01`, prompt caching, and `cache_write_tokens` tracking via the `ExtraUsageSlot` sideband into `usage.db`). See [`opencode-go-provider.md`](opencode-go-provider.md).
 
 ---
 
@@ -219,7 +228,7 @@ All Milestone 1 components enforce the following boundaries:
 1. **Loopback-Only Binding:** `companion-proxy` MUST bind exclusively to `127.0.0.1` (never `0.0.0.0`).
 2. **Secret Redaction & Storage:**
    - `POST /_api/get_settings` MUST NEVER return plaintext API keys — only nested redacted hints (`providers.gemini.api_key_configured: true, providers.gemini.api_key_hint: "AIza...9x2Q"`), and every `/_api/*` endpoint requires `X-Sidecar-Token` (`401`) and `application/json` (`415`).
-   - Store secrets outside any workspace and outside `config.json` via `AuthStore` (`FileAuthStore` writing sibling `auth/{gemini,codex,ollama,openrouter,opencode-go}.json` via atomic temp-file + rename persistence alongside `Config::save_secure`): Unix enforces mode `0600` files / `0700` `auth/` and parent directories; Windows stores under user-profile ACLs (`%APPDATA%`) with a bounded retry (`3` attempts, `25ms` → `50ms` backoff) on transient `ErrorKind::PermissionDenied` during rename. Never log API keys or send them in URL query parameters (always use `x-goog-api-key` or `Authorization: Bearer` header).
+   - Store secrets outside any workspace and outside `config.json` via `AuthStore` (`FileAuthStore` writing sibling `auth/{gemini,codex,ollama,openrouter,opencode-go}.json` via atomic temp-file + rename persistence alongside `Config::save_secure`): Unix enforces mode `0600` files / `0700` `auth/` and parent directories; Windows stores under user-profile ACLs (`%APPDATA%`) with a bounded retry (`3` attempts, `25ms` → `50ms` backoff) on transient `ErrorKind::PermissionDenied` during rename. Never log API keys or send them in URL query parameters (always use `x-goog-api-key`, `x-api-key`, or `Authorization: Bearer` header).
 3. **Frontend XSS & CSP Discipline (`ui/`):**
    - Enforce a strict CSP on the Sidecar Web UI response; no external CDN scripts, no `localStorage`, and `fetch(` is allowed only in `ui/src/transport.ts` targeting same-origin `/_api/*` with `X-Sidecar-Token`.
    - Zero `innerHTML`, `outerHTML`, `document.write`, or `dangerouslySetInnerHTML` — build DOM strictly with `textContent`, `document.createElement`, and `replaceChildren`.

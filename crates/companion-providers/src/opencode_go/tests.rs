@@ -489,7 +489,10 @@ async fn fetches_public_model_catalog_without_api_key() {
     assert!(catalog.live);
     let ids: Vec<&str> = catalog.models.iter().map(|m| m.id.as_str()).collect();
     assert_eq!(ids, ["grok-4.7"]);
-    assert!(catalog.models[0].responses_api);
+    assert_eq!(
+        catalog.models[0].api,
+        companion_core::OpenCodeGoApi::Responses
+    );
 
     let missing = provider("http://127.0.0.1:9/go".to_string())
         .with_connect_retry_delay(Duration::from_millis(1))

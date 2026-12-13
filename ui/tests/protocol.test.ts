@@ -32,7 +32,7 @@ import {
   validateApiKey,
 } from "../src/decoders.ts";
 import { type InstallChannel } from "../src/types.ts";
-import { parseUsageSummary } from "../src/usage_decoders.ts";
+import { parseSessionUsage, parseUsageSummary } from "../src/usage_decoders.ts";
 
 function loadFixture(name: string): unknown {
   const url = new URL(`./fixtures/${name}`, import.meta.url);
@@ -1589,5 +1589,97 @@ describe("formatCaughtError, normalizeHostPlatform & validateApiKey", () => {
     assert.equal(keyErrParsed.stale, true);
     assert.equal(keyErrParsed.key_status?.label, "dev-coding-key");
     assert.equal(keyErrParsed.last_error, "OpenRouter key poll rate-limited (HTTP 429)");
+  });
+});
+
+describe("cache_write / cache_write_tokens decoder coverage", () => {
+  it("preserves non-zero cache_write_tokens through settings stats and session usage", () => {
+    const activeBase = loadFixture("settings_snapshot_active.json") as Record<string, unknown>;
+    const sample = cloneJson(activeBase) as {
+      stats: { usage: Record<string, unknown>; recent_calls: Array<Record<string, unknown>>; by_model: Array<Record<string, unknown>> };
+    };
+    sample.stats.usage.cache_write_tokens = 11_966_000;
+    sample.stats.recent_calls[0].cache_write_tokens = 5_983;
+    sample.stats.by_model[0].cache_write_tokens = 7_000;
+    sample.stats.by_model[0].subagent = {
+      requests: 1,
+      input_tokens: 12_006_000,
+      cached_tokens: 5_966_000,
+      cache_write_tokens: 6_000_000,
+      output_tokens: 198_000,
+      reasoning_tokens: 40_000,
+    };
+    const parsed = parseSettingsSnapshot(sample);
+    assert.ok(parsed?.stats);
+    assert.equal(parsed.stats.usage.cache_write_tokens, 11_966_000);
+    assert.equal(parsed.stats.recent_calls[0].cache_write_tokens, 5_983);
+    assert.equal(parsed.stats.by_model[0].cache_write_tokens, 7_000);
+    assert.equal(parsed.stats.by_model[0].subagent?.cache_write_tokens, 6_000_000);
+    const session = parseSessionUsage({
+      scope: { conversation_id: "conv-cw", root_conversation_id: "conv-cw", is_subagent: false, conversation_count: 1, since_utc: null },
+      totals: { requests: 2, input: 24_012_000, cached: 11_966_000, cache_write: 11_966_000, output: 396_000, reasoning: 80_000, cache_hit_ratio: 0.4983 },
+      by_model: [{
+        provider: "opencode-go", source: "proxy", model: "ocgo-claude-haiku-5-5", requests: 2,
+        input_tokens: 24_012_000, cached_tokens: 11_966_000, cache_write_tokens: 11_966_000,
+        output_tokens: 396_000, reasoning_tokens: 80_000, total_latency_ms: 200,
+        subagent: { requests: 1, input_tokens: 12_006_000, cached_tokens: 5_966_000, cache_write_tokens: 6_000_000, output_tokens: 198_000, reasoning_tokens: 40_000 },
+      }],
+      generated_at_utc: "2026-05-15T10:00:00Z",
+      last_persisted_at_utc: "2026-05-15T10:00:00Z",
+    });
+    assert.ok(session !== null);
+    assert.equal(session.totals.cache_write, 11_966_000);
+    assert.equal(session.by_model[0].cache_write_tokens, 11_966_000);
+    assert.equal(session.by_model[0].subagent?.cache_write_tokens, 6_000_000);
+  });
+
+  it("preserves non-zero cache_write_tokens through usage summary decoders", () => {
+    const usageBase = loadFixture("usage_summary_7d.json") as Record<string, unknown>;
+    const sample = cloneJson(usageBase) as {
+      totals: Record<string, unknown>;
+      buckets: Array<Record<string, unknown>>;
+      by_model: Array<Record<string, unknown>>;
+      by_provider: Array<Record<string, unknown>>;
+      by_project: Array<Record<string, unknown>>;
+      by_project_models: Array<Record<string, unknown>>;
+    };
+    sample.totals.cache_write_tokens = 11_966_000;
+    sample.buckets[6].cache_write_tokens = 11_966_000;
+    sample.by_model[0].cache_write_tokens = 5_000;
+    sample.by_provider[0].cache_write_tokens = 7_000;
+    sample.by_project[0].cache_write_tokens = 9_000;
+    sample.by_project_models[0].cache_write_tokens = 3_000;
+    const parsed = parseUsageSummary(sample);
+    assert.ok(parsed !== null);
+    assert.equal(parsed.totals.cache_write_tokens, 11_966_000);
+    assert.equal(parsed.buckets[6].cache_write_tokens, 11_966_000);
+    assert.equal(parsed.by_model[0].cache_write_tokens, 5_000);
+    assert.equal(parsed.by_provider[0].cache_write_tokens, 7_000);
+    assert.equal(parsed.by_project[0].cache_write_tokens, 9_000);
+    assert.equal(parsed.by_project_models[0].cache_write_tokens, 3_000);
+  });
+
+  it("omits cache_write fields when absent and preserves explicit zero", () => {
+    const activeBase = loadFixture("settings_snapshot_active.json") as Record<string, unknown>;
+    const parsedAbsent = parseSettingsSnapshot(activeBase);
+    assert.ok(parsedAbsent?.stats);
+    assert.equal(parsedAbsent.stats.usage.cache_write_tokens, undefined);
+    const zeroed = cloneJson(activeBase) as { stats: { usage: Record<string, unknown> } };
+    zeroed.stats.usage.cache_write_tokens = 0;
+    assert.equal(parseSettingsSnapshot(zeroed)?.stats?.usage.cache_write_tokens, 0);
+    const usageBase = loadFixture("usage_summary_7d.json") as Record<string, unknown>;
+    const legacy = parseUsageSummary(usageBase);
+    assert.ok(legacy !== null);
+    assert.equal(legacy.totals.cache_write_tokens, undefined);
+    const zeroUsage = cloneJson(usageBase) as { totals: Record<string, unknown> };
+    zeroUsage.totals.cache_write_tokens = 0;
+    assert.equal(parseUsageSummary(zeroUsage)?.totals.cache_write_tokens, 0);
+    const sessionAbsent = parseSessionUsage({
+      totals: { requests: 1, input: 100, cached: 0, output: 10, reasoning: 0, cache_hit_ratio: 0 },
+      by_model: [],
+      generated_at_utc: "2026-05-15T10:00:00Z",
+    });
+    assert.ok(sessionAbsent !== null);
+    assert.equal(sessionAbsent.totals.cache_write, undefined);
   });
 });

@@ -3,8 +3,10 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { UsageSummary } from "../src/types.ts";
 import { buildUsageView, computeUsageSignature } from "../src/usage.ts";
+import { createTooltipController } from "../src/dom.ts";
+import { estimateUsageSummaryCosts } from "../src/pricing.ts";
 import { loadUsage7d, makeState } from "./helpers/fixtures.ts";
-import { FakeElement, installFakeDom, type FakeDomEnv } from "./fake_dom.ts";
+import { FakeElement, FakeEvent, installFakeDom, type FakeDomEnv } from "./fake_dom.ts";
 
 let env: FakeDomEnv;
 
@@ -968,3 +970,64 @@ describe("Overall usage header CSS alignment contract", () => {
   });
 });
 
+
+describe("cold cache-write usage renders cacheWriteUsd in bars and tooltip", () => {
+  it("sums proportional bar, stacked buckets and New input tooltip to total cost", () => {
+    const bucket = {
+      label: "2026-05-15", requests: 2, input_tokens: 24_012_000, cached_tokens: 11_966_000,
+      cache_write_tokens: 11_966_000, output_tokens: 196_000, reasoning_tokens: 0,
+    };
+    const row = {
+      key: "ocgo-claude-haiku-5-5", provider: "opencode-go", source: "proxy", model_display_name: null, project_display_name: null, model_count: null,
+      requests: 2, input_tokens: 24_012_000, cached_tokens: 11_966_000, cache_write_tokens: 11_966_000, output_tokens: 196_000, reasoning_tokens: 0, avg_latency_ms: 100,
+    };
+    const summary: UsageSummary = {
+      range: "7d", since_utc: "2026-05-09T00:00:00Z",
+      totals: { ...bucket, label: "" },
+      buckets: [bucket],
+      by_model: [row],
+      by_provider: [{ ...row, key: "opencode-go", model_count: 1 }],
+      by_project: [],
+      by_project_models: [{ project: "", provider: "opencode-go", source: "proxy", model: "ocgo-claude-haiku-5-5", input_tokens: 24_012_000, cached_tokens: 11_966_000, cache_write_tokens: 11_966_000, output_tokens: 196_000, reasoning_tokens: 0 }],
+    };
+    const costs = estimateUsageSummaryCosts(summary);
+    assert.ok(Math.abs(costs.cacheWriteUsd - 1.49575) < 1e-9, `cacheWrite ${costs.cacheWriteUsd}`);
+    assert.ok(Math.abs(costs.newInputUsd - 0.008) < 1e-9);
+    assert.ok(Math.abs(costs.totalUsd - 1.72141) < 1e-9, `total ${costs.totalUsd}`);
+    const actions = { onSelectRange: () => {}, onSelectUnit: () => {}, onSelectGroup: () => {} };
+    const container = env.document.createElement("div");
+    container.rect = { left: 0, top: 0, right: 360, bottom: 640, width: 360, height: 640 };
+    const panel = env.document.createElement("div");
+    container.append(panel);
+    env.document.body.append(container);
+    const tooltip = createTooltipController(container as unknown as HTMLElement);
+    const tipEl = env.document.getElementById("model-tooltip")!;
+    tipEl.rect = { left: 0, top: 0, right: 240, bottom: 110, width: 240, height: 110 };
+    panel.append(buildUsageView(makeState({ usageRange: "7d", usageUnit: "usd", usageGroup: "model", usageSummary: summary }), actions, tooltip) as unknown as FakeElement);
+    // Proportional summary bar must sum to ~100% (not ~93.6% blank before fix)
+    const segs = panel.querySelectorAll(".prop-bar .prop-seg");
+    const widthSum = segs.reduce((acc, seg) => acc + Number.parseFloat(seg.style.width || "0"), 0);
+    assert.ok(Math.abs(widthSum - 100) <= 0.2, `proportional segments sum ${widthSum}, expected ~100`);
+    // Stacked bucket bar segments must also sum to ~100% of bucket
+    const stacks = panel.querySelectorAll(".daily-bars .dbar-stack");
+    assert.equal(stacks.length, 1);
+    const heights = stacks[0].children.map((c) => Number.parseFloat(c.style.height || "0"));
+    const heightSum = heights.reduce((a, b) => a + b, 0);
+    assert.ok(Math.abs(heightSum - 100) <= 0.2, `stacked segments sum ${heightSum}, expected ~100`);
+    // Tooltip New input row: tokens show bNew (80k), USD shows newInput+cacheWrite = $1.50 (1.50375 -> $1.50)
+    const bars = panel.querySelectorAll(".daily-bars .dbar-col");
+    assert.equal(bars.length, 1);
+    bars[0].dispatchEvent(new FakeEvent("mouseenter"));
+    const rows = tipEl.querySelectorAll(".bt-rows .bt-row");
+    assert.equal(rows.length, 3);
+    const newRow = rows[1];
+    assert.equal(newRow.querySelector(".bt-k")?.textContent, "New input");
+    const newUsdText = newRow.querySelector(".bt-val")?.textContent ?? "";
+    assert.equal(newUsdText, "$1.50", `New input USD ${newUsdText} should be newInput+cacheWrite`);
+    // Rows USD terms sum (within rounding) to bucket total $1.72
+    const rowUsds = rows.map((r) => Number.parseFloat((r.querySelector(".bt-val")?.textContent ?? "").replace(/[^0-9.]/g, "")));
+    const rowSum = rowUsds.reduce((a, b) => a + b, 0);
+    assert.ok(Math.abs(rowSum - 1.72) < 0.02, `tooltip USD rows sum ${rowSum}, expected ~1.72`);
+    tooltip.destroy();
+  });
+});

@@ -5,7 +5,7 @@ use std::time::Instant;
 
 use bytes::Bytes;
 use companion_core::{GeminiUsageMetadata, UsageEvent, UsageSink, is_printable_ascii_with_space};
-use companion_providers::{ByteStream, ProviderError};
+use companion_providers::{ByteStream, ExtraUsageSlot, ProviderError};
 use futures_util::Stream;
 
 use crate::InFlightGuard;
@@ -189,6 +189,7 @@ impl Stream for TrackedStream {
 
 pub(super) struct UsageTeeStream {
     pub(super) inner: ByteStream,
+    pub(super) extra_usage: Option<Arc<ExtraUsageSlot>>,
     pub(super) collector: UsageCollector,
     pub(super) stats: Arc<ProxyStats>,
     pub(super) usage_sink: Arc<dyn UsageSink>,
@@ -248,13 +249,23 @@ impl Stream for UsageTeeStream {
                     this.finalized = true;
                     let (usage, response_id) = this.collector.finish();
                     if let Some(usage) = usage {
+                        let cache_write_tokens = this
+                            .extra_usage
+                            .as_ref()
+                            .map_or(0, |slot| slot.cache_write_tokens())
+                            .min(
+                                usage
+                                    .prompt_token_count
+                                    .saturating_sub(usage.cached_content_token_count),
+                            );
                         let latency_ms = u64::try_from(this.started_at.elapsed().as_millis())
                             .unwrap_or(u64::MAX);
-                        this.stats.record_call_for_session(
+                        this.stats.record_call_for_session_with_cache_write(
                             this.origin.provider(),
                             this.origin.source(),
                             &this.model,
                             &usage,
+                            cache_write_tokens,
                             latency_ms,
                             this.conversation_id.as_deref(),
                         );
@@ -282,6 +293,7 @@ impl Stream for UsageTeeStream {
                                 )
                             }
                         }
+                        .with_cache_write_tokens(cache_write_tokens)
                         .with_response_id(response_id)
                         .with_conversation_id(this.conversation_id.clone())
                         .with_project(this.project.clone());

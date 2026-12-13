@@ -1,6 +1,7 @@
 import {
   asBoolean,
   asFiniteNumber,
+  asOptionalNonNegativeNumber,
   asString,
   isRecord,
   lenientOptionalNumber,
@@ -22,6 +23,7 @@ function parseSubagentModelStats(raw: unknown): SubagentModelStats | null {
   const requests = asFiniteNumber(raw.requests);
   const inputTokens = asFiniteNumber(raw.input_tokens);
   const cachedTokens = asFiniteNumber(raw.cached_tokens);
+  const cacheWriteTokens = asOptionalNonNegativeNumber(raw.cache_write_tokens) ?? undefined;
   const outputTokens = asFiniteNumber(raw.output_tokens);
   const reasoningTokens = asFiniteNumber(raw.reasoning_tokens) ?? 0;
 
@@ -39,6 +41,7 @@ function parseSubagentModelStats(raw: unknown): SubagentModelStats | null {
     requests,
     input_tokens: Math.max(0, inputTokens),
     cached_tokens: Math.max(0, cachedTokens),
+    ...(cacheWriteTokens !== undefined ? { cache_write_tokens: cacheWriteTokens } : {}),
     output_tokens: Math.max(0, outputTokens),
     reasoning_tokens: Math.max(0, reasoningTokens),
   };
@@ -55,6 +58,7 @@ export function parseByModel(raw: unknown): ModelSessionStats[] {
     const requests = asFiniteNumber(item.requests);
     const inputTokens = asFiniteNumber(item.input_tokens);
     const cachedTokens = asFiniteNumber(item.cached_tokens);
+    const cacheWriteTokens = asOptionalNonNegativeNumber(item.cache_write_tokens);
     const outputTokens = asFiniteNumber(item.output_tokens);
     const reasoningTokens = asFiniteNumber(item.reasoning_tokens) ?? 0;
     const totalLatencyMs = asFiniteNumber(item.total_latency_ms) ?? 0;
@@ -78,6 +82,7 @@ export function parseByModel(raw: unknown): ModelSessionStats[] {
       requests,
       input_tokens: inputTokens,
       cached_tokens: cachedTokens,
+      ...(cacheWriteTokens !== null ? { cache_write_tokens: cacheWriteTokens } : {}),
       output_tokens: outputTokens,
       reasoning_tokens: reasoningTokens,
       total_latency_ms: totalLatencyMs,
@@ -93,6 +98,7 @@ export function parseSessionUsage(raw: unknown): SessionUsage | null {
   const requests = asFiniteNumber(t.requests);
   const input = asFiniteNumber(t.input);
   const cached = asFiniteNumber(t.cached);
+  const cacheWrite = asOptionalNonNegativeNumber(t.cache_write) ?? undefined;
   const output = asFiniteNumber(t.output);
   const reasoning = asFiniteNumber(t.reasoning);
   const cacheHitRatio = asFiniteNumber(t.cache_hit_ratio);
@@ -123,7 +129,15 @@ export function parseSessionUsage(raw: unknown): SessionUsage | null {
 
   return {
     scope,
-    totals: { requests, input, cached, output, reasoning, cache_hit_ratio: cacheHitRatio },
+    totals: {
+      requests,
+      input,
+      cached,
+      ...(cacheWrite !== undefined ? { cache_write: cacheWrite } : {}),
+      output,
+      reasoning,
+      cache_hit_ratio: cacheHitRatio,
+    },
     by_model: parseByModel(raw.by_model),
     generated_at_utc: asString(raw.generated_at_utc) ?? "",
     last_persisted_at_utc: lenientOptionalString(raw.last_persisted_at_utc),
@@ -136,6 +150,7 @@ export function parseUsageBucket(raw: unknown): UsageBucket | null {
   const requests = asFiniteNumber(raw.requests);
   const inputTokens = asFiniteNumber(raw.input_tokens);
   const cachedTokens = asFiniteNumber(raw.cached_tokens);
+  const cacheWriteTokens = asOptionalNonNegativeNumber(raw.cache_write_tokens) ?? undefined;
   const outputTokens = asFiniteNumber(raw.output_tokens);
   const reasoningTokens = asFiniteNumber(raw.reasoning_tokens) ?? 0;
 
@@ -154,6 +169,7 @@ export function parseUsageBucket(raw: unknown): UsageBucket | null {
     requests,
     input_tokens: inputTokens,
     cached_tokens: cachedTokens,
+    ...(cacheWriteTokens !== undefined ? { cache_write_tokens: cacheWriteTokens } : {}),
     output_tokens: outputTokens,
     reasoning_tokens: reasoningTokens,
   };
@@ -166,6 +182,7 @@ export function parseUsageBreakdownRow(raw: unknown): UsageBreakdownRow | null {
   const requests = asFiniteNumber(raw.requests);
   const inputTokens = asFiniteNumber(raw.input_tokens);
   const cachedTokens = asFiniteNumber(raw.cached_tokens);
+  const cacheWriteTokens = asOptionalNonNegativeNumber(raw.cache_write_tokens) ?? undefined;
   const outputTokens = asFiniteNumber(raw.output_tokens);
   const reasoningTokens = asFiniteNumber(raw.reasoning_tokens) ?? 0;
   const avgLatencyMs = asFiniteNumber(raw.avg_latency_ms) ?? 0;
@@ -191,6 +208,7 @@ export function parseUsageBreakdownRow(raw: unknown): UsageBreakdownRow | null {
     requests,
     input_tokens: inputTokens,
     cached_tokens: cachedTokens,
+    ...(cacheWriteTokens !== undefined ? { cache_write_tokens: cacheWriteTokens } : {}),
     output_tokens: outputTokens,
     reasoning_tokens: reasoningTokens,
     avg_latency_ms: avgLatencyMs,
@@ -205,6 +223,7 @@ export function parseUsageProjectModelRow(raw: unknown): UsageProjectModelRow | 
   const model = asString(raw.model);
   const inputTokens = asFiniteNumber(raw.input_tokens);
   const cachedTokens = asFiniteNumber(raw.cached_tokens);
+  const cacheWriteTokens = asOptionalNonNegativeNumber(raw.cache_write_tokens) ?? undefined;
   const outputTokens = asFiniteNumber(raw.output_tokens);
   const reasoningTokens = asFiniteNumber(raw.reasoning_tokens) ?? 0;
 
@@ -227,6 +246,7 @@ export function parseUsageProjectModelRow(raw: unknown): UsageProjectModelRow | 
     model,
     input_tokens: inputTokens,
     cached_tokens: cachedTokens,
+    ...(cacheWriteTokens !== undefined ? { cache_write_tokens: cacheWriteTokens } : {}),
     output_tokens: outputTokens,
     reasoning_tokens: reasoningTokens,
   };

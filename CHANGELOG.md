@@ -4,6 +4,9 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **OpenCode Go models served through the Anthropic Messages API** — `Claude Haiku 5.5`, `Qwen4 Max`, `Qwen3.8 Max`, `Qwen3.8 Flash`, `Qwen3.7 Plus`, and `MiniMax-M3` can now be enabled in **Settings** alongside the existing Chat Completions and Responses models. Supported models use prompt caching, and cache-write tokens are tracked separately in Monitor and Usage & Costs so cached turns are priced accurately.
+
 ## [0.4.3] - 2026-12-13
 
 ### Fixed

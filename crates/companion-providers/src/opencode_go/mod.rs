@@ -1,16 +1,19 @@
-//! OpenCode Go subscription adapter (OpenAI chat-completions and Responses API over
-//! `https://opencode.ai/inference/go`).
+//! OpenCode Go subscription adapter (OpenAI chat-completions, Responses API, and
+//! Anthropic Messages API over `https://opencode.ai/inference/go`).
 
 pub mod dialect;
 pub mod provider;
 pub mod translate;
 
 #[cfg(test)]
+mod messages_tests;
+#[cfg(test)]
 mod tests;
 
 pub use dialect::{
-    OPENCODE_GO_CHAT_COMPLETIONS_PATH, OPENCODE_GO_RESPONSES_PATH,
-    OPENCODE_GO_THOUGHT_SIGNATURE_PREFIX, OpenCodeGoDialect, OpenCodeGoResponsesDialect,
+    OPENCODE_GO_CHAT_COMPLETIONS_PATH, OPENCODE_GO_MESSAGES_PATH, OPENCODE_GO_RESPONSES_PATH,
+    OPENCODE_GO_THOUGHT_SIGNATURE_PREFIX, OpenCodeGoDialect, OpenCodeGoMessagesDialect,
+    OpenCodeGoResponsesDialect,
 };
 pub use provider::{
     OPENCODE_GO_NOT_AUTHENTICATED_MSG, OpenCodeGoProvider, OpenCodeGoUsage, OpenCodeGoUsageWindow,

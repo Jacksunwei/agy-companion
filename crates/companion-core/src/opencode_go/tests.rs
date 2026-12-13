@@ -100,8 +100,8 @@ fn reasoning_efforts_drive_picker_variants_defaults_and_clamping() {
     );
     // An unknown base model is never split.
     assert_eq!(
-        split_opencode_go_effort_suffix("qwen4-max"),
-        ("qwen4-max", None)
+        split_opencode_go_effort_suffix("nonexistent-max"),
+        ("nonexistent-max", None)
     );
     assert_eq!(
         split_opencode_go_effort_suffix("deepseek-v4.1-flash-medium"),
@@ -180,12 +180,12 @@ fn live_catalog_keeps_usable_chat_models_with_their_capabilities() {
     );
     assert!(flash.reasoning_supported);
     assert_eq!(flash.tool_choices, None);
-    assert!(!flash.responses_api);
+    assert_eq!(flash.api, OpenCodeGoApi::ChatCompletions);
     assert_eq!(flash.efforts, ["low", "high", "max"]);
 
     let grok = catalog.find("grok-4.7").unwrap();
     assert_eq!(grok.display_name, "Grok 4.7");
-    assert!(grok.responses_api);
+    assert_eq!(grok.api, OpenCodeGoApi::Responses);
     assert!(!grok.supports_vision);
     assert_eq!(grok.reasoning_field, OpenCodeGoReasoningField::None);
     assert!(grok.reasoning_supported);
@@ -297,7 +297,15 @@ fn catalog_id_ending_like_an_effort_is_never_split() {
         supports_vision: false,
         reasoning_field: OpenCodeGoReasoningField::None,
         reasoning_supported: true,
-        responses_api: false,
+        api: OpenCodeGoApi::ChatCompletions,
+        reasoning_toggle: false,
+        reasoning_budget_supported: false,
+        reasoning_budget_max: None,
+        supports_temperature: true,
+        supports_top_p: true,
+        supports_top_k: true,
+        supports_pdf: false,
+        supports_explicit_cache: false,
         efforts: vec!["low", "high", "max"],
         default_effort: None,
         tool_choices: None,
@@ -306,6 +314,7 @@ fn catalog_id_ending_like_an_effort_is_never_split() {
         release_date: None,
         input_per_m: None,
         cached_per_m: None,
+        cache_write_per_m: None,
         output_per_m: None,
     };
     let catalog = OpenCodeGoCatalog {
@@ -372,7 +381,7 @@ fn installed_live_catalog_drives_lookups() {
 fn subq_savant_is_a_responses_model_with_effort_variants() {
     let _guard = LiveCatalogGuard::acquire();
     let m = find_opencode_go_model("subq-savant-1.4-free").expect("curated");
-    assert!(m.responses_api);
+    assert_eq!(m.api, OpenCodeGoApi::Responses);
     assert!(m.supports_vision);
     assert_eq!(m.context_window, 4_194_304);
     assert_eq!(
@@ -633,7 +642,7 @@ fn live_catalog_parses_reasoning_field_and_supported_invariants() {
     );
 
     let dual = catalog.find("dual-responses").unwrap();
-    assert!(dual.responses_api);
+    assert_eq!(dual.api, OpenCodeGoApi::Responses);
     assert_eq!(dual.reasoning_field, OpenCodeGoReasoningField::None);
     assert!(dual.reasoning_supported);
 
@@ -725,7 +734,7 @@ fn live_catalog_parses_tool_choices_from_active_api_branch() {
     assert_eq!(catalog.find("dual-no-leak").unwrap().tool_choices, None);
 
     let dual_chat = catalog.find("dual-chat-active").unwrap();
-    assert!(!dual_chat.responses_api);
+    assert_eq!(dual_chat.api, OpenCodeGoApi::ChatCompletions);
     assert_eq!(
         dual_chat.reasoning_field,
         OpenCodeGoReasoningField::ReasoningContent
@@ -749,10 +758,11 @@ fn live_catalog_recognizes_zhipuai_publisher_prefix() {
 fn seed_catalog_preserves_model_count_capabilities_and_invariants() {
     fn assert_copy<T: Copy>() {}
     assert_copy::<CuratedOpenCodeGoModel>();
+    assert_copy::<OpenCodeGoApi>();
     assert_copy::<OpenCodeGoReasoningField>();
 
     let seed = OpenCodeGoCatalog::seed();
-    assert_eq!(seed.models.len(), 21);
+    assert_eq!(seed.models.len(), 27);
 
     for retired in [
         "hy4-preview",
@@ -770,7 +780,7 @@ fn seed_catalog_preserves_model_count_capabilities_and_invariants() {
     for model in &seed.models {
         assert!(
             model.reasoning_supported,
-            "all 21 seed models support reasoning: {}",
+            "all 27 seed models support reasoning: {}",
             model.id
         );
         let expected_tool_choices: Option<&[&str]> = match model.id.as_str() {
@@ -779,11 +789,15 @@ fn seed_catalog_preserves_model_count_capabilities_and_invariants() {
             | "gpt-5.6-luna"
             | "deepseek-v4.1-flash"
             | "deepseek-v4-pro"
-            | "beam-contributor" => Some(&["auto", "none", "required", "tool"]),
+            | "beam-contributor"
+            | "claude-haiku-5-5" => Some(&["auto", "none", "required", "tool"]),
+            "qwen4-max" | "qwen3.8-max" | "qwen3.8-flash" | "qwen3.7-plus" => {
+                Some(&["auto", "none", "tool"])
+            }
             "kimi-k3.1-pro" | "kimi-k3" => Some(&["auto", "none", "required"]),
             "subq-savant-1.4-free" => Some(&["auto", "none"]),
             "glm-5.4" | "glm-5.3" | "glm-5.3-flash" | "minimax-m4" | "minimax-m3.1-flash"
-            | "mimo-v2.6-pro" | "mimo-v2.6-flash" => Some(&["auto"]),
+            | "minimax-m3" | "mimo-v2.6-pro" | "mimo-v2.6-flash" => Some(&["auto"]),
             "hy4" | "hy4-flash" | "longcat-2.5" | "step-5" | "iceman-contributor-free" => None,
             other => panic!("unexpected seed model in tool_choices assertion: {other}"),
         };
@@ -810,7 +824,7 @@ fn seed_catalog_preserves_model_count_capabilities_and_invariants() {
     }
 
     let grok = seed.find("grok-4.7").unwrap();
-    assert!(grok.responses_api);
+    assert_eq!(grok.api, OpenCodeGoApi::Responses);
     assert_eq!(grok.reasoning_field, OpenCodeGoReasoningField::None);
     assert!(grok.reasoning_supported);
     assert_eq!(grok.context_window, 500_000);
@@ -826,7 +840,7 @@ fn seed_catalog_preserves_model_count_capabilities_and_invariants() {
     );
 
     let gpt6 = seed.find("gpt-6-luna").unwrap();
-    assert!(gpt6.responses_api);
+    assert_eq!(gpt6.api, OpenCodeGoApi::Responses);
     assert_eq!(gpt6.reasoning_field, OpenCodeGoReasoningField::None);
     assert!(gpt6.reasoning_supported);
     assert_eq!(gpt6.context_window, 1_050_000);
@@ -845,7 +859,7 @@ fn seed_catalog_preserves_model_count_capabilities_and_invariants() {
     );
 
     let gpt56 = seed.find("gpt-5.6-luna").unwrap();
-    assert!(gpt56.responses_api);
+    assert_eq!(gpt56.api, OpenCodeGoApi::Responses);
     assert_eq!(gpt56.reasoning_field, OpenCodeGoReasoningField::None);
     assert!(gpt56.reasoning_supported);
     assert_eq!(gpt56.context_window, 1_050_000);
@@ -965,4 +979,435 @@ fn live_catalog_falls_back_when_active_api_reasoning_is_null() {
     let model = catalog.find("null-reasoning-model").expect("model");
     assert!(model.reasoning_supported);
     assert_eq!(model.efforts, vec!["low", "high"]);
+}
+
+#[test]
+fn live_catalog_selects_messages_api_and_per_field_capability_fallback() {
+    let body = br#"{
+      "data": [
+        {
+          "id": "partial-cap-fallback",
+          "name": "Partial Cap Fallback",
+          "type": "chat",
+          "canonical_id": "alibaba/partial-cap",
+          "modalities": { "input": ["text", "image/png", "application/pdf"] },
+          "capabilities": {
+            "temperature": false,
+            "top_p": true,
+            "top_k": false,
+            "reasoning": {
+              "supported": true,
+              "effort": ["low", "high"],
+              "default": { "type": "effort", "value": "high" },
+              "budget": { "max": 262144 }
+            },
+            "cache": { "explicit": ["5m"] }
+          },
+          "limit": { "context": 1000000, "output": 262144 },
+          "api": {
+            "messages": {
+              "capabilities": {
+                "reasoning": { "toggle": true },
+                "tools": { "choice": ["auto", "none", "tool"] }
+              }
+            }
+          }
+        },
+        {
+          "id": "minimax-m4",
+          "name": "MiniMax M4",
+          "type": "chat",
+          "canonical_id": "minimax/minimax-m4",
+          "capabilities": {
+            "temperature": false,
+            "top_p": false,
+            "top_k": false,
+            "reasoning": {
+              "supported": true,
+              "effort": ["low", "medium", "high", "xhigh", "max"],
+              "default": { "type": "effort", "value": "max" }
+            }
+          },
+          "limit": { "context": 1000000, "output": 131072 },
+          "api": {
+            "chat-completions": {
+              "compatibility": { "reasoning_field": "reasoning_content" },
+              "capabilities": { "tools": { "choice": ["auto"] } }
+            },
+            "messages": {
+              "capabilities": { "tools": { "choice": ["auto"] } }
+            }
+          },
+          "recommended_api": "chat-completions"
+        },
+        {
+          "id": "prefer-messages-over-chat",
+          "type": "chat",
+          "api": {
+            "chat-completions": { "compatibility": { "reasoning_field": "reasoning_content" } },
+            "messages": {}
+          },
+          "recommended_api": "messages"
+        },
+        {
+          "id": "fallback-order-chat-wins",
+          "type": "chat",
+          "api": {
+            "chat-completions": { "compatibility": { "reasoning_field": "reasoning_content" } },
+            "responses": {},
+            "messages": {}
+          },
+          "recommended_api": "unknown-api"
+        },
+        {
+          "id": "fallback-order-responses-wins",
+          "type": "chat",
+          "api": {
+            "responses": {},
+            "messages": {}
+          }
+        },
+        {
+          "id": "non-object-recommended-falls-back",
+          "type": "chat",
+          "api": {
+            "messages": null,
+            "responses": {}
+          },
+          "recommended_api": "messages"
+        },
+        {
+          "id": "no-supported-api",
+          "type": "chat",
+          "api": { "embeddings": {} }
+        }
+      ]
+    }"#;
+
+    let catalog = OpenCodeGoCatalog::from_models_json(body).unwrap();
+    assert!(catalog.find("no-supported-api").is_none());
+
+    let p = catalog.find("partial-cap-fallback").unwrap();
+    assert_eq!(p.api, OpenCodeGoApi::Messages);
+    assert_eq!(p.publisher.as_deref(), Some("Alibaba"));
+    assert_eq!(p.reasoning_field, OpenCodeGoReasoningField::None);
+    assert!(p.reasoning_supported);
+    assert!(p.reasoning_toggle);
+    assert!(p.reasoning_budget_supported);
+    assert_eq!(
+        p.reasoning_budget_max,
+        Some(MAX_ADVERTISED_OPENCODE_GO_OUTPUT_TOKENS)
+    );
+    assert_eq!(
+        p.max_output_tokens,
+        MAX_ADVERTISED_OPENCODE_GO_OUTPUT_TOKENS
+    );
+    assert_eq!(p.efforts, ["low", "high"]);
+    assert_eq!(p.default_effort, Some("high"));
+    assert!(!p.supports_temperature);
+    assert!(p.supports_top_p);
+    assert!(!p.supports_top_k);
+    assert!(p.supports_vision);
+    assert!(p.supports_pdf);
+    assert!(p.supports_explicit_cache);
+    assert_eq!(
+        p.tool_choices.as_deref(),
+        Some(["auto", "none", "tool"].as_slice())
+    );
+
+    let m4 = catalog.find("minimax-m4").unwrap();
+    assert_eq!(m4.api, OpenCodeGoApi::ChatCompletions);
+    assert_eq!(
+        m4.reasoning_field,
+        OpenCodeGoReasoningField::ReasoningContent
+    );
+    assert!(!m4.supports_temperature);
+    assert!(!m4.supports_top_p);
+    assert!(!m4.supports_top_k);
+
+    let pref_msg = catalog.find("prefer-messages-over-chat").unwrap();
+    assert_eq!(pref_msg.api, OpenCodeGoApi::Messages);
+    assert_eq!(pref_msg.reasoning_field, OpenCodeGoReasoningField::None);
+
+    let chat_fallback = catalog.find("fallback-order-chat-wins").unwrap();
+    assert_eq!(chat_fallback.api, OpenCodeGoApi::ChatCompletions);
+
+    let resp_fallback = catalog.find("fallback-order-responses-wins").unwrap();
+    assert_eq!(resp_fallback.api, OpenCodeGoApi::Responses);
+
+    let non_obj = catalog.find("non-object-recommended-falls-back").unwrap();
+    assert_eq!(non_obj.api, OpenCodeGoApi::Responses);
+}
+
+#[test]
+fn live_catalog_parses_cache_write_costs_and_explicit_cache_signals() {
+    let body = br#"{
+      "data": [
+        {
+          "id": "scalar-write",
+          "type": "chat",
+          "api": { "messages": {} },
+          "cost": { "text": { "input": { "price": 0.1, "cache": { "read": 0.01, "write": 0.125 } }, "output": { "price": 0.5 } } }
+        },
+        {
+          "id": "tiered-write",
+          "type": "chat",
+          "api": { "messages": {} },
+          "cost": { "text": { "input": { "price": 1.5, "cache": { "read": 0.075, "write": { "5m": 1.875, "1h": 3.75 } } }, "output": { "price": 4.5 } } }
+        },
+        {
+          "id": "explicit-bool-only",
+          "type": "chat",
+          "capabilities": { "cache": { "explicit": true } },
+          "api": { "messages": {} }
+        },
+        {
+          "id": "explicit-object-only",
+          "type": "chat",
+          "api": { "messages": { "capabilities": { "cache": { "explicit": {} } } } }
+        },
+        {
+          "id": "null-write-empty-explicit",
+          "type": "chat",
+          "capabilities": { "cache": { "explicit": [] } },
+          "api": { "messages": {} },
+          "cost": { "text": { "input": { "price": 0.3, "cache": { "read": 0.06, "write": null } }, "output": { "price": 1.2 } } }
+        },
+        {
+          "id": "negative-write",
+          "type": "chat",
+          "api": { "messages": {} },
+          "cost": { "text": { "input": { "price": 0.3, "cache": { "write": -0.5 } }, "output": { "price": 1.2 } } }
+        }
+      ]
+    }"#;
+
+    let catalog = OpenCodeGoCatalog::from_models_json(body).unwrap();
+
+    let scalar = catalog.find("scalar-write").unwrap();
+    assert_eq!(scalar.cache_write_per_m, Some(0.125));
+    assert!(scalar.supports_explicit_cache);
+
+    let tiered = catalog.find("tiered-write").unwrap();
+    assert_eq!(tiered.cache_write_per_m, Some(1.875));
+    assert!(tiered.supports_explicit_cache);
+
+    let exp_bool = catalog.find("explicit-bool-only").unwrap();
+    assert_eq!(exp_bool.cache_write_per_m, None);
+    assert!(exp_bool.supports_explicit_cache);
+
+    let exp_obj = catalog.find("explicit-object-only").unwrap();
+    assert!(exp_obj.supports_explicit_cache);
+
+    let null_write = catalog.find("null-write-empty-explicit").unwrap();
+    assert_eq!(null_write.cache_write_per_m, None);
+    assert!(!null_write.supports_explicit_cache);
+
+    let neg = catalog.find("negative-write").unwrap();
+    assert_eq!(neg.cache_write_per_m, None);
+    assert!(!neg.supports_explicit_cache);
+}
+
+#[test]
+fn curated_messages_models_seed_matches_live_catalog_capabilities() {
+    let live_body = br#"{
+      "data": [
+        {
+          "id": "claude-haiku-5-5",
+          "name": "Claude Haiku 5.5",
+          "canonical_id": "anthropic/claude-haiku-5-5",
+          "type": "chat",
+          "modalities": { "input": ["text", "image/png", "application/pdf"] },
+          "capabilities": {
+            "temperature": false,
+            "top_p": false,
+            "top_k": false,
+            "reasoning": {
+              "supported": true,
+              "toggle": true,
+              "effort": ["low", "medium", "high", "xhigh", "max"]
+            }
+          },
+          "limit": { "context": 1000000, "output": 128000 },
+          "cost": { "text": { "input": { "price": 0.1, "cache": { "read": 0.01, "write": 0.125 } }, "output": { "price": 0.5 } } },
+          "api": { "messages": { "capabilities": { "tools": { "choice": ["auto", "none", "required", "tool"] } } } },
+          "recommended_api": "messages"
+        },
+        {
+          "id": "qwen4-max",
+          "name": "Qwen4 Max",
+          "canonical_id": "alibaba/qwen4-max",
+          "type": "chat",
+          "modalities": { "input": ["text", "image/png"] },
+          "capabilities": {
+            "temperature": true,
+            "top_p": true,
+            "top_k": true,
+            "cache": { "explicit": ["5m", "1h"] },
+            "reasoning": {
+              "supported": true,
+              "toggle": true,
+              "effort": ["low", "high", "xhigh"],
+              "budget": { "max": 262144 }
+            }
+          },
+          "limit": { "context": 1000000, "output": 262144 },
+          "cost": { "text": { "input": { "price": 1.5, "cache": { "read": 0.075, "write": { "5m": 1.875 } } }, "output": { "price": 4.5 } } },
+          "api": { "messages": { "capabilities": { "tools": { "choice": ["auto", "none", "tool"] } } } },
+          "recommended_api": "messages"
+        },
+        {
+          "id": "qwen3.8-max",
+          "name": "Qwen3.8 Max",
+          "canonical_id": "alibaba/qwen3.8-max",
+          "type": "chat",
+          "modalities": { "input": ["text", "image/png"] },
+          "capabilities": {
+            "temperature": true,
+            "top_p": true,
+            "top_k": true,
+            "reasoning": {
+              "supported": true,
+              "toggle": true,
+              "effort": ["low", "medium", "xhigh"],
+              "budget": { "max": 262144 }
+            }
+          },
+          "limit": { "context": 1000000, "output": 131072 },
+          "cost": { "text": { "input": { "price": 2.0, "cache": { "read": 0.25, "write": 2.5 } }, "output": { "price": 6.0 } } },
+          "api": { "messages": { "capabilities": { "tools": { "choice": ["auto", "none", "tool"] } } } }
+        },
+        {
+          "id": "qwen3.8-flash",
+          "name": "Qwen3.8 Flash",
+          "canonical_id": "alibaba/qwen3.8-flash",
+          "type": "chat",
+          "modalities": { "input": ["text", "image/png"] },
+          "capabilities": {
+            "temperature": true,
+            "top_p": true,
+            "top_k": true,
+            "reasoning": {
+              "supported": true,
+              "toggle": true,
+              "effort": ["low", "medium", "xhigh"],
+              "budget": {}
+            }
+          },
+          "limit": { "context": 1000000, "output": 131072 },
+          "cost": { "text": { "input": { "price": 0.15, "cache": { "read": 0.016, "write": 0.2 } }, "output": { "price": 0.47 } } },
+          "api": { "messages": { "capabilities": { "tools": { "choice": ["auto", "none", "tool"] } } } }
+        },
+        {
+          "id": "qwen3.7-plus",
+          "name": "Qwen3.7 Plus",
+          "canonical_id": "alibaba/qwen3.7-plus",
+          "type": "chat",
+          "modalities": { "input": ["text", "image/png"] },
+          "capabilities": {
+            "temperature": true,
+            "top_p": true,
+            "top_k": true,
+            "reasoning": {
+              "supported": true,
+              "toggle": true,
+              "budget": { "max": 262144 }
+            }
+          },
+          "limit": { "context": 1000000, "output": 65536 },
+          "cost": { "text": { "input": { "price": 0.4, "cache": { "read": 0.04, "write": 0.5 } }, "output": { "price": 1.6 } } },
+          "api": { "messages": { "capabilities": { "tools": { "choice": ["auto", "none", "tool"] } } } }
+        },
+        {
+          "id": "minimax-m3",
+          "name": "MiniMax-M3",
+          "canonical_id": "minimax/minimax-m3",
+          "type": "chat",
+          "modalities": { "input": ["text", "image/png"] },
+          "capabilities": {
+            "temperature": true,
+            "top_p": true,
+            "top_k": false,
+            "reasoning": {
+              "supported": true,
+              "toggle": true
+            }
+          },
+          "limit": { "context": 1000000, "output": 131072 },
+          "cost": { "text": { "input": { "price": 0.3, "cache": { "read": 0.06, "write": null } }, "output": { "price": 1.2 } } },
+          "api": { "messages": { "capabilities": { "tools": { "choice": ["auto"] } } } }
+        }
+      ]
+    }"#;
+
+    let seed = OpenCodeGoCatalog::seed();
+    let live = OpenCodeGoCatalog::from_models_json(live_body).unwrap();
+
+    // Popularity order puts claude-haiku-5-5 and qwen4-max ahead of mid-tier models.
+    let live_ids: Vec<&str> = live.models.iter().map(|m| m.id.as_str()).collect();
+    assert_eq!(
+        live_ids,
+        [
+            "claude-haiku-5-5",
+            "qwen4-max",
+            "qwen3.8-max",
+            "qwen3.8-flash",
+            "qwen3.7-plus",
+            "minimax-m3",
+        ]
+    );
+
+    for id in live_ids {
+        let s = seed.find(id).unwrap_or_else(|| panic!("missing seed {id}"));
+        let l = live.find(id).unwrap_or_else(|| panic!("missing live {id}"));
+        assert_eq!(s.api, OpenCodeGoApi::Messages, "{id} api");
+        assert_eq!(s.api, l.api, "{id} api parity");
+        assert_eq!(s.display_name, l.display_name, "{id} display_name");
+        assert_eq!(s.publisher, l.publisher, "{id} publisher");
+        assert_eq!(s.context_window, l.context_window, "{id} context_window");
+        assert_eq!(
+            s.max_output_tokens, l.max_output_tokens,
+            "{id} max_output_tokens"
+        );
+        assert_eq!(s.supports_vision, l.supports_vision, "{id} supports_vision");
+        assert_eq!(s.supports_pdf, l.supports_pdf, "{id} supports_pdf");
+        assert_eq!(s.reasoning_field, l.reasoning_field, "{id} reasoning_field");
+        assert_eq!(
+            s.reasoning_supported, l.reasoning_supported,
+            "{id} reasoning_supported"
+        );
+        assert_eq!(
+            s.reasoning_toggle, l.reasoning_toggle,
+            "{id} reasoning_toggle"
+        );
+        assert_eq!(
+            s.reasoning_budget_supported, l.reasoning_budget_supported,
+            "{id} reasoning_budget_supported"
+        );
+        assert_eq!(
+            s.reasoning_budget_max, l.reasoning_budget_max,
+            "{id} reasoning_budget_max"
+        );
+        assert_eq!(
+            s.supports_temperature, l.supports_temperature,
+            "{id} supports_temperature"
+        );
+        assert_eq!(s.supports_top_p, l.supports_top_p, "{id} supports_top_p");
+        assert_eq!(s.supports_top_k, l.supports_top_k, "{id} supports_top_k");
+        assert_eq!(
+            s.supports_explicit_cache, l.supports_explicit_cache,
+            "{id} supports_explicit_cache"
+        );
+        assert_eq!(s.efforts, l.efforts, "{id} efforts");
+        assert_eq!(s.default_effort, l.default_effort, "{id} default_effort");
+        assert_eq!(s.tool_choices, l.tool_choices, "{id} tool_choices");
+    }
+
+    let _guard = LiveCatalogGuard::acquire();
+    assert_eq!(
+        opencode_go_default_effort("claude-haiku-5-5"),
+        Some("medium")
+    );
+    assert_eq!(opencode_go_default_effort("qwen4-max"), Some("high"));
+    assert_eq!(opencode_go_default_effort("qwen3.8-max"), Some("medium"));
 }
