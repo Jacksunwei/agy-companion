@@ -1,8 +1,8 @@
 // Inline model-family SVG icons encoded as self-contained `data:image/svg+xml;utf8,...` URIs.
 // Vector paths originate from `@lobehub/icons-static-svg` (MIT: Gemini, OpenAI, DeepSeek, Gemma,
 // Z.ai, Hunyuan, Kimi, MiniMax, Mistral, Meta, Qwen, Nvidia, Ollama, Claude, OpenRouter,
-// OpenCode) and Simple Icons (CC0-1.0: Xiaomi). Brand marks and names remain trademarks of their
-// respective owners.
+// OpenCode, xAI/Grok, StepFun, LongCat, Reflection) and Simple Icons (CC0-1.0: Xiaomi). Brand marks
+// and names remain trademarks of their respective owners.
 
 use std::sync::OnceLock;
 
@@ -37,10 +37,14 @@ pub(crate) enum ModelIconFamily {
     Claude,
     OpenRouter,
     OpenCode,
+    Xai,
+    StepFun,
+    LongCat,
+    Reflection,
 }
 
 impl ModelIconFamily {
-    pub(crate) const ALL: [Self; 17] = [
+    pub(crate) const ALL: [Self; 21] = [
         Self::Gemini,
         Self::OpenAi,
         Self::DeepSeek,
@@ -58,6 +62,10 @@ impl ModelIconFamily {
         Self::Claude,
         Self::OpenRouter,
         Self::OpenCode,
+        Self::Xai,
+        Self::StepFun,
+        Self::LongCat,
+        Self::Reflection,
     ];
 
     const fn index(self) -> usize {
@@ -79,6 +87,10 @@ impl ModelIconFamily {
             Self::Claude => 14,
             Self::OpenRouter => 15,
             Self::OpenCode => 16,
+            Self::Xai => 17,
+            Self::StepFun => 18,
+            Self::LongCat => 19,
+            Self::Reflection => 20,
         }
     }
 }
@@ -92,18 +104,22 @@ pub(crate) const fn dual_theme_inks(
         | ModelIconFamily::Kimi
         | ModelIconFamily::Ollama
         | ModelIconFamily::OpenRouter
-        | ModelIconFamily::OpenCode => Some(("#18181B", "#F4F4F5")),
+        | ModelIconFamily::OpenCode
+        | ModelIconFamily::Xai
+        | ModelIconFamily::LongCat => Some(("#18181B", "#F4F4F5")),
         ModelIconFamily::Gemma => Some(("#1D5BD6", "#5B9BFF")),
         ModelIconFamily::Xiaomi => Some(("#EA580C", "#FF6900")),
         ModelIconFamily::Qwen => Some(("#082DFF", "#7C78FF")),
         ModelIconFamily::Nvidia => Some(("#5A9312", "#74B71B")),
+        ModelIconFamily::Reflection => Some(("#1E3207", "#84CC16")),
         ModelIconFamily::Gemini
         | ModelIconFamily::DeepSeek
         | ModelIconFamily::Hunyuan
         | ModelIconFamily::MiniMax
         | ModelIconFamily::Mistral
         | ModelIconFamily::Meta
-        | ModelIconFamily::Claude => None,
+        | ModelIconFamily::Claude
+        | ModelIconFamily::StepFun => None,
     }
 }
 
@@ -159,6 +175,18 @@ const fn family_svg_template(family: ModelIconFamily) -> &'static str {
         }
         ModelIconFamily::OpenCode => {
             "<svg fill-rule='evenodd' height='24' viewBox='0 0 24 24' width='24' xmlns='http://www.w3.org/2000/svg'><path d='M8 10h8v8H8z' fill='#71717A'/><path d='M16 6H8v12h8V6zm4 16H4V2h16v20z' fill='__INK__'/></svg>"
+        }
+        ModelIconFamily::Xai => {
+            "<svg fill='__INK__' fill-rule='evenodd' height='24' viewBox='0 0 24 24' width='24' xmlns='http://www.w3.org/2000/svg'><path d='M9.27 15.29l7.978-5.897c.391-.29.95-.177 1.137.272.98 2.369.542 5.215-1.41 7.169-1.951 1.954-4.667 2.382-7.149 1.406l-2.711 1.257c3.889 2.661 8.611 2.003 11.562-.953 2.341-2.344 3.066-5.539 2.388-8.42l.006.007c-.983-4.232.242-5.924 2.75-9.383.06-.082.12-.164.179-.248l-3.301 3.305v-.01L9.267 15.292M7.623 16.723c-2.792-2.67-2.31-6.801.071-9.184 1.761-1.763 4.647-2.483 7.166-1.425l2.705-1.25a7.808 7.808 0 00-1.829-1A8.975 8.975 0 005.984 5.83c-2.533 2.536-3.33 6.436-1.962 9.764 1.022 2.487-.653 4.246-2.34 6.022-.599.63-1.199 1.259-1.682 1.925l7.62-6.815'/></svg>"
+        }
+        ModelIconFamily::StepFun => {
+            "<svg height='24' viewBox='0 0 24 24' width='24' xmlns='http://www.w3.org/2000/svg'><path d='M22.012 0h1.032v.927H24v.968h-.956V3.78h-1.032V1.896h-1.878v-.97h1.878V0zM2.6 12.371V1.87h.969v10.502h-.97zm10.423.66h10.95v.918h-6.208v9.579h-4.742V13.03zM5.629 3.333v12.356H0v4.51h10.386V8L20.859 8l-.003-4.668-15.227.001z' fill='url(#g0)' fill-rule='evenodd'/><defs><linearGradient gradientUnits='userSpaceOnUse' id='g0' x1='1.646' x2='18.342' y1='1.916' y2='22.091'><stop stop-color='#01A9FF'/><stop offset='1' stop-color='#0160FF'/></linearGradient></defs></svg>"
+        }
+        ModelIconFamily::LongCat => {
+            "<svg fill='__INK__' height='24' viewBox='0 0 24 24' width='24' xmlns='http://www.w3.org/2000/svg'><path d='M.507 19.883a.507.507 0 01-.489-.642L4.29 3.745a1.013 1.013 0 011.533-.578l5.622 3.687a1.013 1.013 0 001.11 0L18.2 3.165a1.013 1.013 0 011.532.58l4.25 15.497a.506.506 0 01-.49.64H18.07a6.297 6.297 0 001.53-4.115v-.177a6.09 6.09 0 00-1.513-4.017l-.697-3.495a.438.438 0 00-.694-.266L14.07 9.781a.748.748 0 01-.654.121 5.156 5.156 0 00-2.833 0 .746.746 0 01-.653-.121L7.302 7.81a.435.435 0 00-.688.269l-.675 3.652a5.36 5.36 0 00-1.539 3.76v.333c0 1.474.527 2.9 1.488 4.02l.032.038H.507z' fill='#29E154' fill-rule='evenodd'/><path d='M9.213 16.843h1.52v-3.546h-1.29l-.23 3.546zm5.573 0h-1.52v-3.546h1.29l.23 3.546z'/></svg>"
+        }
+        ModelIconFamily::Reflection => {
+            "<svg fill='__INK__' height='24' viewBox='0 0 24 24' width='24' xmlns='http://www.w3.org/2000/svg'><path d='M24 12a5.718 5.718 0 1 1-11.437 0A5.718 5.718 0 0 1 24 12M5.718 6.282a5.718 5.718 0 1 0 0 11.436 5.718 5.718 0 0 0 0-11.436M10.31 12a4.591 4.591 0 1 1-9.182 0 4.591 4.591 0 0 1 9.182 0'/></svg>"
         }
     }
 }
@@ -306,6 +334,14 @@ fn shared_vendor_icon_family(base: &str) -> Option<ModelIconFamily> {
         Some(ModelIconFamily::Qwen)
     } else if is_family_slug(base, "nemotron") {
         Some(ModelIconFamily::Nvidia)
+    } else if is_family_slug(base, "grok") {
+        Some(ModelIconFamily::Xai)
+    } else if is_family_slug(base, "step") || is_family_slug(base, "stepfun") {
+        Some(ModelIconFamily::StepFun)
+    } else if is_family_slug(base, "longcat") {
+        Some(ModelIconFamily::LongCat)
+    } else if is_family_slug(base, "beam") || is_family_slug(base, "reflection") {
+        Some(ModelIconFamily::Reflection)
     } else {
         None
     }
@@ -322,10 +358,14 @@ fn publisher_icon_family(publisher: &str) -> Option<ModelIconFamily> {
         "moonshot" | "moonshot ai" => Some(ModelIconFamily::Kimi),
         "minimax" => Some(ModelIconFamily::MiniMax),
         "xiaomi" => Some(ModelIconFamily::Xiaomi),
-        "mistral" => Some(ModelIconFamily::Mistral),
+        "mistral" | "mistral ai" => Some(ModelIconFamily::Mistral),
         "meta" => Some(ModelIconFamily::Meta),
         "tencent" | "hunyuan" => Some(ModelIconFamily::Hunyuan),
         "nvidia" => Some(ModelIconFamily::Nvidia),
+        "xai" => Some(ModelIconFamily::Xai),
+        "stepfun" => Some(ModelIconFamily::StepFun),
+        "meituan" => Some(ModelIconFamily::LongCat),
+        "reflection" => Some(ModelIconFamily::Reflection),
         _ => None,
     }
 }
@@ -417,6 +457,7 @@ pub(crate) fn openrouter_icon_family(canonical_id: &str) -> ModelIconFamily {
         "claude" => ModelIconFamily::Claude,
         "openai" => ModelIconFamily::OpenAi,
         "gemini" => ModelIconFamily::Gemini,
+        "gemma" => ModelIconFamily::Gemma,
         "deepseek" => ModelIconFamily::DeepSeek,
         "qwen" => ModelIconFamily::Qwen,
         "meta" => ModelIconFamily::Meta,
@@ -427,7 +468,10 @@ pub(crate) fn openrouter_icon_family(canonical_id: &str) -> ModelIconFamily {
         "kimi" => ModelIconFamily::Kimi,
         "hunyuan" => ModelIconFamily::Hunyuan,
         "xiaomi" => ModelIconFamily::Xiaomi,
-        "xai" => ModelIconFamily::OpenRouter,
+        "xai" => ModelIconFamily::Xai,
+        "stepfun" => ModelIconFamily::StepFun,
+        "reflection" => ModelIconFamily::Reflection,
+        "longcat" => ModelIconFamily::LongCat,
         _ => ModelIconFamily::OpenRouter,
     }
 }
@@ -455,7 +499,7 @@ fn build_family_icon_details(family: ModelIconFamily) -> Value {
 
 /// Returns cached `{"uri": "..."}` or `{"uri": "...", "darkUri": "..."}` JSON `Value` for `family`.
 pub(crate) fn model_icon_details_json(family: ModelIconFamily) -> Value {
-    static ICON_CACHE: OnceLock<[Value; 17]> = OnceLock::new();
+    static ICON_CACHE: OnceLock<[Value; 21]> = OnceLock::new();
     let cache = ICON_CACHE.get_or_init(|| ModelIconFamily::ALL.map(build_family_icon_details));
     cache[family.index()].clone()
 }

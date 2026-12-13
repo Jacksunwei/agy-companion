@@ -1579,7 +1579,16 @@ fn curated_openrouter_catalog_is_valid_unique_and_normalized_respects_64_cap() {
 
     assert_eq!(openrouter_family_hint("anthropic/claude-3.5"), "claude");
     assert_eq!(openrouter_family_hint("OpenAI/o4-mini"), "openai");
-    assert_eq!(openrouter_family_hint("google/gemma-3"), "gemini");
+    assert_eq!(openrouter_family_hint("google/gemma-3"), "gemma");
+    assert_eq!(openrouter_family_hint("google/gemma-2-27b-it"), "gemma");
+    assert_eq!(
+        openrouter_family_hint("Google/Gemma-3-27b-it:free"),
+        "gemma"
+    );
+    assert_eq!(openrouter_family_hint("google/gemma4:31b"), "gemma");
+    assert_eq!(openrouter_family_hint("google/gemini-4-neon"), "gemini");
+    assert_eq!(openrouter_family_hint("google/gemini-2.5-pro"), "gemini");
+    assert_eq!(openrouter_family_hint("google/palm-2"), "gemini");
     assert_eq!(openrouter_family_hint("deepseek/deepseek-chat"), "deepseek");
     assert_eq!(openrouter_family_hint("qwen/qwen-2.5"), "qwen");
     assert_eq!(openrouter_family_hint("meta-llama/llama-3.3"), "meta");
@@ -1592,6 +1601,15 @@ fn curated_openrouter_catalog_is_valid_unique_and_normalized_respects_64_cap() {
     assert_eq!(openrouter_family_hint("tencent/hunyuan-4"), "hunyuan");
     assert_eq!(openrouter_family_hint("xiaomi/mimo-v2.6-pro"), "xiaomi");
     assert_eq!(openrouter_family_hint("x-ai/grok-4"), "xai");
+    assert_eq!(openrouter_family_hint("stepfun/step-3.5-flash"), "stepfun");
+    assert_eq!(
+        openrouter_family_hint("reflection/llama-3.1-70b"),
+        "reflection"
+    );
+    assert_eq!(
+        openrouter_family_hint("meituan/longcat-flash-chat"),
+        "longcat"
+    );
     assert_eq!(openrouter_family_hint("unknown-lab/model-1"), "openrouter");
     assert_eq!(
         openrouter_display_name("x-ai/grok-4"),

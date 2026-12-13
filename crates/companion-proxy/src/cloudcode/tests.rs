@@ -3867,11 +3867,14 @@ fn model_icon_families_enforce_svg_allowlist_encoding_caps_and_wcag_contrast() {
         (ModelIconFamily::Ollama, ("#18181B", "#F4F4F5")),
         (ModelIconFamily::OpenRouter, ("#18181B", "#F4F4F5")),
         (ModelIconFamily::OpenCode, ("#18181B", "#F4F4F5")),
+        (ModelIconFamily::Xai, ("#18181B", "#F4F4F5")),
+        (ModelIconFamily::LongCat, ("#18181B", "#F4F4F5")),
+        (ModelIconFamily::Reflection, ("#1E3207", "#84CC16")),
     ]);
 
-    assert_eq!(ModelIconFamily::ALL.len(), 17);
+    assert_eq!(ModelIconFamily::ALL.len(), 21);
     let unique_families: HashSet<ModelIconFamily> = ModelIconFamily::ALL.into_iter().collect();
-    assert_eq!(unique_families.len(), 17);
+    assert_eq!(unique_families.len(), 21);
 
     for family in ModelIconFamily::ALL {
         assert_eq!(
@@ -4149,8 +4152,12 @@ fn ollama_icon_family_maps_all_curated_and_dynamic_slugs_deterministically() {
         ("  COMPANION/MODELS/qwen-max  ", ModelIconFamily::Qwen),
         ("companion/nemotron:70b", ModelIconFamily::Nvidia),
         ("nemotron-ultra:253b", ModelIconFamily::Nvidia),
-        ("beam", ModelIconFamily::Ollama),
-        ("beam-2", ModelIconFamily::Ollama),
+        ("beam", ModelIconFamily::Reflection),
+        ("beam-2", ModelIconFamily::Reflection),
+        ("grok-4", ModelIconFamily::Xai),
+        ("step-5", ModelIconFamily::StepFun),
+        ("longcat-2.5", ModelIconFamily::LongCat),
+        ("reflection-1", ModelIconFamily::Reflection),
         ("inkling-1", ModelIconFamily::Ollama),
         ("unknown-future-model", ModelIconFamily::Ollama),
         // Bare-or-hyphen boundary guards must not false-match unrelated prefixes.
@@ -4163,6 +4170,10 @@ fn ollama_icon_family_maps_all_curated_and_dynamic_slugs_deterministically() {
         ("minimaxx", ModelIconFamily::Ollama),
         ("mistralite", ModelIconFamily::Ollama),
         ("nemotronx", ModelIconFamily::Ollama),
+        ("grokked", ModelIconFamily::Ollama),
+        ("stepped", ModelIconFamily::Ollama),
+        ("longcatx", ModelIconFamily::Ollama),
+        ("beaming", ModelIconFamily::Ollama),
     ];
     for (input, expected) in dynamic_and_prefixed {
         assert_eq!(
@@ -4341,7 +4352,7 @@ fn merge_available_models_all_providers_injects_icons_preserves_builtins_and_bou
         ("companion/mistral-large-4", ModelIconFamily::Mistral),
         ("companion/qwen3.5:32b", ModelIconFamily::Qwen),
         ("companion/nemotron-ultra:253b", ModelIconFamily::Nvidia),
-        ("companion/beam-2", ModelIconFamily::Ollama),
+        ("companion/beam-2", ModelIconFamily::Reflection),
     ];
     for (key, family) in expected_ollama_cases {
         assert_eq!(
@@ -4643,6 +4654,8 @@ fn openrouter_icon_family_maps_provider_prefixes_and_fallback_deterministically(
         ("openai/gpt-6.2-astra", ModelIconFamily::OpenAi),
         ("openai/o3-mini-high", ModelIconFamily::OpenAi),
         ("google/gemini-4-neon", ModelIconFamily::Gemini),
+        ("google/gemma-3-27b-it", ModelIconFamily::Gemma),
+        ("Google/Gemma-3n-e4b-it:free", ModelIconFamily::Gemma),
         ("moonshotai/kimi-k3.1-pro", ModelIconFamily::Kimi),
         ("deepseek/deepseek-v4.1-flash", ModelIconFamily::DeepSeek),
         ("qwen/qwen4-max", ModelIconFamily::Qwen),
@@ -4654,7 +4667,10 @@ fn openrouter_icon_family_maps_provider_prefixes_and_fallback_deterministically(
         ("minimax/minimax-m2", ModelIconFamily::MiniMax),
         ("tencent/hunyuan-large", ModelIconFamily::Hunyuan),
         ("xiaomi/mimo-v2.6-pro", ModelIconFamily::Xiaomi),
-        ("x-ai/grok-4", ModelIconFamily::OpenRouter),
+        ("x-ai/grok-4", ModelIconFamily::Xai),
+        ("stepfun/step-5", ModelIconFamily::StepFun),
+        ("reflection/beam-1", ModelIconFamily::Reflection),
+        ("meituan/longcat-flash", ModelIconFamily::LongCat),
         ("openrouter/auto", ModelIconFamily::OpenRouter),
     ];
     for (id, expected) in cases {
@@ -5600,7 +5616,7 @@ fn opencode_go_supports_thinking_and_thought_circulation_reflect_catalog() {
     );
     assert_eq!(
         grok_high["iconDetails"],
-        super::icons::model_icon_details_json(super::icons::ModelIconFamily::OpenCode)
+        super::icons::model_icon_details_json(super::icons::ModelIconFamily::Xai)
     );
     assert_eq!(
         unknown["iconDetails"],
@@ -5623,7 +5639,7 @@ fn opencode_go_icon_family_maps_all_curated_live_and_fallback_slugs_deterministi
         ("minimax-m4", ModelIconFamily::MiniMax),
         ("deepseek-v4.1-flash", ModelIconFamily::DeepSeek),
         ("gpt-6-luna", ModelIconFamily::OpenAi),
-        ("grok-4.7", ModelIconFamily::OpenCode),
+        ("grok-4.7", ModelIconFamily::Xai),
         ("gpt-5.6-luna", ModelIconFamily::OpenAi),
         ("kimi-k3", ModelIconFamily::Kimi),
         ("glm-5.3", ModelIconFamily::Zai),
@@ -5633,9 +5649,9 @@ fn opencode_go_icon_family_maps_all_curated_live_and_fallback_slugs_deterministi
         ("mimo-v2.6-flash", ModelIconFamily::Xiaomi),
         ("hy4", ModelIconFamily::Hunyuan),
         ("hy4-flash", ModelIconFamily::Hunyuan),
-        ("longcat-2.5", ModelIconFamily::OpenCode),
-        ("step-5", ModelIconFamily::OpenCode),
-        ("beam-contributor", ModelIconFamily::OpenCode),
+        ("longcat-2.5", ModelIconFamily::LongCat),
+        ("step-5", ModelIconFamily::StepFun),
+        ("beam-contributor", ModelIconFamily::Reflection),
         ("subq-savant-1.4-free", ModelIconFamily::OpenCode),
         ("iceman-contributor-free", ModelIconFamily::OpenCode),
     ];
@@ -5684,6 +5700,10 @@ fn opencode_go_icon_family_maps_all_curated_live_and_fallback_slugs_deterministi
         ("gptx", ModelIconFamily::OpenCode),
         ("o3x", ModelIconFamily::OpenCode),
         ("claudette", ModelIconFamily::OpenCode),
+        ("grokked", ModelIconFamily::OpenCode),
+        ("stepped", ModelIconFamily::OpenCode),
+        ("longcatx", ModelIconFamily::OpenCode),
+        ("beaming", ModelIconFamily::OpenCode),
     ];
     for (input, expected) in dynamic_and_prefixed {
         assert_eq!(
@@ -5721,30 +5741,47 @@ fn opencode_go_icon_family_maps_all_curated_live_and_fallback_slugs_deterministi
 fn opencode_go_icon_family_falls_back_to_publisher_for_unprefixed_id() {
     use super::icons::{ModelIconFamily, opencode_go_icon_family_with_lookup};
 
-    let body = json!({
-        "data": [{
-            "id": "cannon-1",
-            "name": "Cannon 1",
-            "type": "chat",
-            "canonical_id": "openai/cannon-1",
-            "recommended_api": "chat-completions",
-            "api": {
-                "chat-completions": {
-                    "capabilities": { "reasoning": { "supported": true } }
-                }
-            },
-            "limit": { "context": 128_000, "output": 32_768 }
-        }]
-    });
+    let cases = [
+        ("cannon-1", "openai/cannon-1", ModelIconFamily::OpenAi),
+        ("zephyr-1", "mistral/zephyr-1", ModelIconFamily::Mistral),
+        ("zephyr-2", "mistralai/zephyr-2", ModelIconFamily::Mistral),
+        ("aurora-1", "xai/aurora-1", ModelIconFamily::Xai),
+        ("aurora-2", "x-ai/aurora-2", ModelIconFamily::Xai),
+        ("stride-1", "stepfun/stride-1", ModelIconFamily::StepFun),
+        ("whisker-1", "meituan/whisker-1", ModelIconFamily::LongCat),
+        ("prism-1", "reflection/prism-1", ModelIconFamily::Reflection),
+    ];
+    let data: Vec<Value> = cases
+        .iter()
+        .map(|(id, canonical_id, _)| {
+            json!({
+                "id": id,
+                "name": id,
+                "type": "chat",
+                "canonical_id": canonical_id,
+                "recommended_api": "chat-completions",
+                "api": {
+                    "chat-completions": {
+                        "capabilities": { "reasoning": { "supported": true } }
+                    }
+                },
+                "limit": { "context": 128_000, "output": 32_768 }
+            })
+        })
+        .collect();
+    let body = json!({ "data": data });
     let catalog = companion_core::OpenCodeGoCatalog::from_models_json(
         &serde_json::to_vec(&body).expect("json"),
     )
     .expect("catalog");
 
-    assert_eq!(
-        opencode_go_icon_family_with_lookup("ocgo-cannon-1", |base| {
-            catalog.find(base).and_then(|m| m.publisher.clone())
-        }),
-        ModelIconFamily::OpenAi
-    );
+    for (id, canonical_id, expected) in cases {
+        assert_eq!(
+            opencode_go_icon_family_with_lookup(&format!("ocgo-{id}"), |base| {
+                catalog.find(base).and_then(|m| m.publisher.clone())
+            }),
+            expected,
+            "unexpected publisher icon fallback for {id} ({canonical_id})"
+        );
+    }
 }

@@ -259,16 +259,20 @@ pub fn openrouter_family_hint(canonical_id: &str) -> &'static str {
     if let Some(curated) = find_curated_openrouter_model(canonical_id) {
         return curated.family_hint;
     }
-    let provider = canonical_id
-        .split_once('/')
-        .map(|(org, _)| org)
-        .unwrap_or(canonical_id);
+    let (provider, model) = canonical_id.split_once('/').unwrap_or((canonical_id, ""));
     if provider.eq_ignore_ascii_case("anthropic") {
         "claude"
     } else if provider.eq_ignore_ascii_case("openai") {
         "openai"
     } else if provider.eq_ignore_ascii_case("google") {
-        "gemini"
+        if model
+            .get(..5)
+            .is_some_and(|p| p.eq_ignore_ascii_case("gemma"))
+        {
+            "gemma"
+        } else {
+            "gemini"
+        }
     } else if provider.eq_ignore_ascii_case("deepseek") {
         "deepseek"
     } else if provider.eq_ignore_ascii_case("qwen") {
@@ -291,6 +295,12 @@ pub fn openrouter_family_hint(canonical_id: &str) -> &'static str {
         "xiaomi"
     } else if provider.eq_ignore_ascii_case("x-ai") {
         "xai"
+    } else if provider.eq_ignore_ascii_case("stepfun") {
+        "stepfun"
+    } else if provider.eq_ignore_ascii_case("reflection") {
+        "reflection"
+    } else if provider.eq_ignore_ascii_case("meituan") {
+        "longcat"
     } else {
         "openrouter"
     }
