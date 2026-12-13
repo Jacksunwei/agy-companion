@@ -28,7 +28,7 @@ Record significant trade-offs and why chosen approaches beat alternatives as the
 
 ## Active Proposals (`docs/proposals/`)
 
-- [Antigravity Built-in Model Mapping](proposals/builtin-model-mapping.md) — Proxy-side `/v1internal:*` interception mapping Antigravity built-in models (including `/teamwork` sub-agents) to configured providers (`antigravity`, `gemini`, `openai-codex`, `ollama`) with optional thinking overrides, CloudCode envelope & S3 credential isolation, `usage.db` attribution, and [interactive UX mock](proposals/builtin-model-mapping-mock.html).
+None currently.
 
 ## Visual Assets (`docs/assets/`)
 
