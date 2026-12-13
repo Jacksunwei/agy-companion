@@ -73,7 +73,7 @@ pub fn encode_reasoning_details_signature(prefix: &str, details: &[Value]) -> Op
 /// Foreign signatures (Gemini native signatures, Codex `agyc:codex:v1:`, malformed base64/JSON,
 /// or oversized payloads `> 512 KiB`) return `None`.
 pub fn decode_reasoning_details_signature(prefix: &str, sig: &str) -> Option<Vec<Value>> {
-    if sig.is_empty() || sig.len() > MAX_CHAT_REASONING_SIGNATURE_BYTES {
+    if prefix.is_empty() || sig.is_empty() || sig.len() > MAX_CHAT_REASONING_SIGNATURE_BYTES {
         return None;
     }
 

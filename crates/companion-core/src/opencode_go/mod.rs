@@ -39,7 +39,7 @@ pub const MAX_OPENCODE_GO_CONTEXT_WINDOW: u64 = 8 * 1024 * 1024;
 /// Default enabled OpenCode Go models (upstream IDs) injected into Antigravity's model picker.
 /// Both models have `go.training: false` so they work out of the box without enabling
 /// training-data endpoints in OpenCode Console.
-pub const DEFAULT_ENABLED_OPENCODE_GO_MODELS: &[&str] = &["deepseek-v4.1-flash", "kimi-k3.1-pro"];
+pub const DEFAULT_ENABLED_OPENCODE_GO_MODELS: &[&str] = &["kimi-k3.1-pro", "deepseek-v4.1-flash"];
 
 /// How a chat-completions OpenCode Go model streams reasoning and expects it echoed back.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -329,7 +329,12 @@ fn model_info_from_entry(entry: &Value) -> Option<OpenCodeGoModelInfo> {
 
     let reasoning = active_api
         .pointer("/capabilities/reasoning")
-        .or_else(|| entry.pointer("/capabilities/reasoning"));
+        .filter(|v| v.is_object())
+        .or_else(|| {
+            entry
+                .pointer("/capabilities/reasoning")
+                .filter(|v| v.is_object())
+        });
     let raw_reasoning_supported = reasoning
         .and_then(|r| r.get("supported"))
         .and_then(Value::as_bool)

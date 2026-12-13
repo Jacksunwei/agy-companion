@@ -198,7 +198,7 @@ export function buildOpenCodeGoLimitTiles(usage: OpenCodeGoUsage, now: Date): HT
   return tiles;
 }
 
-const DEFAULT_OPENCODE_GO_MODELS = ["deepseek-v4.1-flash", "kimi-k3.1-pro"];
+const DEFAULT_OPENCODE_GO_MODELS = ["kimi-k3.1-pro", "deepseek-v4.1-flash"];
 const COMPACT_MODEL_THRESHOLD = 10;
 const COMPACT_PRIMARY_COUNT = 8;
 

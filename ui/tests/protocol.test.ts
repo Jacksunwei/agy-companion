@@ -205,7 +205,7 @@ describe("golden wire fixtures (Rust <-> TS parity)", () => {
     assert.deepEqual(parsed.config.providers.ollama, DEFAULT_OLLAMA_CONFIG);
     assert.deepEqual(parsed.config.providers.opencode_go, {
       base_url: "https://opencode.ai/inference/go",
-      enabled_models: ["deepseek-v4.1-flash", "kimi-k3.1-pro"],
+      enabled_models: ["kimi-k3.1-pro", "deepseek-v4.1-flash"],
       timeout_secs: 900,
     });
 

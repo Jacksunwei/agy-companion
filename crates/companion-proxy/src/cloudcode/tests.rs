@@ -5589,6 +5589,9 @@ fn opencode_go_icon_family_maps_all_curated_live_and_fallback_slugs_deterministi
         ("deepseek-v4-pro", ModelIconFamily::DeepSeek),
         ("minimax-m4", ModelIconFamily::MiniMax),
         ("deepseek-v4.1-flash", ModelIconFamily::DeepSeek),
+        ("gpt-6-luna", ModelIconFamily::OpenAi),
+        ("grok-4.7", ModelIconFamily::OpenCode),
+        ("gpt-5.6-luna", ModelIconFamily::OpenAi),
         ("kimi-k3", ModelIconFamily::Kimi),
         ("glm-5.3", ModelIconFamily::Zai),
         ("glm-5.3-flash", ModelIconFamily::Zai),
@@ -5600,9 +5603,6 @@ fn opencode_go_icon_family_maps_all_curated_live_and_fallback_slugs_deterministi
         ("longcat-2.5", ModelIconFamily::OpenCode),
         ("step-5", ModelIconFamily::OpenCode),
         ("beam-contributor", ModelIconFamily::OpenCode),
-        ("grok-4.7", ModelIconFamily::OpenCode),
-        ("gpt-6-luna", ModelIconFamily::OpenAi),
-        ("gpt-5.6-luna", ModelIconFamily::OpenAi),
         ("subq-savant-1.4-free", ModelIconFamily::OpenCode),
         ("iceman-contributor-free", ModelIconFamily::OpenCode),
     ];
@@ -5644,6 +5644,7 @@ fn opencode_go_icon_family_maps_all_curated_live_and_fallback_slugs_deterministi
         ("mistral-large-4", ModelIconFamily::Mistral),
         ("qwen4-max", ModelIconFamily::Qwen),
         ("nemotron-ultra", ModelIconFamily::Nvidia),
+        ("hy3", ModelIconFamily::Hunyuan),
         ("unknown-future-model", ModelIconFamily::OpenCode),
         // Boundary guards: unrelated prefixes fall back to OpenCode (not Ollama or wrong vendor).
         ("museum-1", ModelIconFamily::OpenCode),
@@ -5680,5 +5681,37 @@ fn opencode_go_icon_family_maps_all_curated_live_and_fallback_slugs_deterministi
     assert_eq!(
         models["companion/ocgo-iceman-contributor-free"]["iconDetails"],
         model_icon_details_json(ModelIconFamily::OpenCode)
+    );
+}
+
+#[test]
+fn opencode_go_icon_family_falls_back_to_publisher_for_unprefixed_id() {
+    use super::icons::{ModelIconFamily, opencode_go_icon_family_with_lookup};
+
+    let body = json!({
+        "data": [{
+            "id": "cannon-1",
+            "name": "Cannon 1",
+            "type": "chat",
+            "canonical_id": "openai/cannon-1",
+            "recommended_api": "chat-completions",
+            "api": {
+                "chat-completions": {
+                    "capabilities": { "reasoning": { "supported": true } }
+                }
+            },
+            "limit": { "context": 128_000, "output": 32_768 }
+        }]
+    });
+    let catalog = companion_core::OpenCodeGoCatalog::from_models_json(
+        &serde_json::to_vec(&body).expect("json"),
+    )
+    .expect("catalog");
+
+    assert_eq!(
+        opencode_go_icon_family_with_lookup("ocgo-cannon-1", |base| {
+            catalog.find(base).and_then(|m| m.publisher.clone())
+        }),
+        ModelIconFamily::OpenAi
     );
 }
