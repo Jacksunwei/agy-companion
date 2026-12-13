@@ -13,6 +13,8 @@ use serde::de::{self, DeserializeOwned, Visitor};
 use serde::{Deserialize, Deserializer, Serialize};
 use thiserror::Error;
 
+use crate::http_client::OUTBOUND_USER_AGENT;
+
 pub const ANTIGRAVITY_LS_ADDRESS_ENV_VAR: &str = "ANTIGRAVITY_LS_ADDRESS";
 pub const ANTIGRAVITY_CSRF_TOKEN_ENV_VAR: &str = "ANTIGRAVITY_CSRF_TOKEN";
 
@@ -805,7 +807,7 @@ impl LsClient {
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(connect_timeout)
             .timeout(unary_timeout)
-            .user_agent(concat!("agy-companion/", env!("CARGO_PKG_VERSION")))
+            .user_agent(OUTBOUND_USER_AGENT)
             .build()
             .map_err(|_| LsError::ClientBuild)?;
 
@@ -813,7 +815,7 @@ impl LsClient {
             .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(connect_timeout)
-            .user_agent(concat!("agy-companion/", env!("CARGO_PKG_VERSION")))
+            .user_agent(OUTBOUND_USER_AGENT)
             .build()
             .map_err(|_| LsError::ClientBuild)?;
 

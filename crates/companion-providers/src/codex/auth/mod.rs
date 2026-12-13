@@ -32,8 +32,8 @@ use self::jwt::{OAuthTokenResponse, build_credentials_from_token_response};
 use crate::gemini::url::is_loopback_url;
 use crate::http_client::{
     CODEX_H2_KEEPALIVE_INTERVAL, CODEX_H2_KEEPALIVE_TIMEOUT, OUTBOUND_MAX_CONNECT_TIMEOUT,
-    OUTBOUND_POOL_IDLE_TIMEOUT, OUTBOUND_TCP_KEEPALIVE, PRECOMMIT_CONNECT_RETRY_DELAY,
-    RotatingHttpClient, duration_to_ms_u64, send_with_connect_retry,
+    OUTBOUND_POOL_IDLE_TIMEOUT, OUTBOUND_TCP_KEEPALIVE, OUTBOUND_USER_AGENT,
+    PRECOMMIT_CONNECT_RETRY_DELAY, RotatingHttpClient, duration_to_ms_u64, send_with_connect_retry,
 };
 use crate::{BoxFuture, ProviderError};
 
@@ -304,7 +304,7 @@ impl CodexAuthManager {
                 .http2_keep_alive_timeout(CODEX_H2_KEEPALIVE_TIMEOUT)
                 .http2_keep_alive_while_idle(true)
                 .redirect(reqwest::redirect::Policy::none())
-                .user_agent(concat!("agy-companion/", env!("CARGO_PKG_VERSION")));
+                .user_agent(OUTBOUND_USER_AGENT);
 
             // Bypass ambient HTTP_PROXY/HTTPS_PROXY strictly for loopback test issuers so
             // hostile proxy envs never hijack local tests while remote HTTPS honors proxies.

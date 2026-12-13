@@ -5,6 +5,8 @@ use companion_core::protocol::{HealthResponse, StatsSnapshot, sanitize_health_to
 use serde::de::DeserializeOwned;
 use thiserror::Error;
 
+use crate::http_client::OUTBOUND_USER_AGENT;
+
 pub const MAX_PROBE_BODY_BYTES: usize = 64 * 1024;
 pub const DEFAULT_PROBE_TIMEOUT: Duration = Duration::from_secs(2);
 
@@ -108,7 +110,7 @@ impl LoopbackProxyClient {
             .redirect(reqwest::redirect::Policy::none())
             .timeout(default_timeout)
             .connect_timeout(connect_timeout)
-            .user_agent(concat!("agy-companion/", env!("CARGO_PKG_VERSION")))
+            .user_agent(OUTBOUND_USER_AGENT)
             .build()
             .map_err(|_| ProbeError::ClientBuild)?;
 

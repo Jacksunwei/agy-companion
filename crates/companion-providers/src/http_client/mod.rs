@@ -26,6 +26,9 @@ pub const OUTBOUND_POOL_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 /// OS TCP keepalive interval for outbound provider and CloudCode sockets.
 pub const OUTBOUND_TCP_KEEPALIVE: Duration = Duration::from_secs(15);
 
+/// Canonical `User-Agent` header sent by all outbound provider and helper HTTP clients.
+pub const OUTBOUND_USER_AGENT: &str = concat!("agy-companion/", env!("CARGO_PKG_VERSION"));
+
 /// HTTP/2 PING keepalive interval for Codex ALPN clients.
 pub const CODEX_H2_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 

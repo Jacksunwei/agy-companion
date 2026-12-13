@@ -12,8 +12,8 @@ use http::header::{self, HeaderName, HeaderValue};
 
 use crate::http_client::{
     OUTBOUND_MAX_CONNECT_TIMEOUT, OUTBOUND_POOL_IDLE_TIMEOUT, OUTBOUND_TCP_KEEPALIVE,
-    PRECOMMIT_CONNECT_RETRY_DELAY, RotatingHttpClient, format_sanitized_reqwest_error,
-    send_with_connect_retry, validate_retry_after_header,
+    OUTBOUND_USER_AGENT, PRECOMMIT_CONNECT_RETRY_DELAY, RotatingHttpClient,
+    format_sanitized_reqwest_error, send_with_connect_retry, validate_retry_after_header,
 };
 use crate::{
     BoxFuture, ByteStream, ForwardRequest, ForwardResponse, GeminiModelList, ProviderAdapter,
@@ -222,7 +222,7 @@ impl GeminiProvider {
                 .tcp_keepalive(OUTBOUND_TCP_KEEPALIVE)
                 .http1_only()
                 .redirect(reqwest::redirect::Policy::none())
-                .user_agent(concat!("agy-companion/", env!("CARGO_PKG_VERSION")));
+                .user_agent(OUTBOUND_USER_AGENT);
 
             // Bypass ambient HTTP_PROXY/HTTPS_PROXY strictly for loopback upstreams so local
             // providers and tests are not hijacked while remote HTTPS still honors proxy settings.
