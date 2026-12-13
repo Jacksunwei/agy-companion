@@ -316,7 +316,12 @@ export function buildLiveCard(
       (m) =>
         m.provider === activeProvider && m.source === activeSource && m.model === activeModelId,
     )?.model_display_name ?? null;
-  const activeModelLabel = formatModelLabel(activeModelId, presets, activeModelDisplayName);
+  const activeModelLabel = formatModelLabel(
+    activeModelId,
+    presets,
+    activeModelDisplayName,
+    activeProvider,
+  );
   const providerBadgeText = formatProviderBadge(activeProvider, activeSource);
   const badgeClass = isBuiltinProvider(activeProvider, activeSource) ? "tag" : "tag tag-brand";
 
@@ -350,7 +355,7 @@ export function buildLiveCard(
     stats.max_context_tokens > 0
       ? stats.max_context_tokens
       : null;
-  const modelMaxCtx = getModelContextWindow(activeModelId);
+  const modelMaxCtx = getModelContextWindow(activeModelId, activeProvider);
   const maxCtx = liveMaxCtx ?? modelMaxCtx;
   const ctxPct = maxCtx > 0 ? Math.min(100, Math.round((latestInput / maxCtx) * 100)) : 0;
 
@@ -466,7 +471,12 @@ function buildCallStrip(
       byModel.find(
         (m) => m.provider === call.provider && m.source === call.source && m.model === call.model,
       )?.model_display_name ?? null;
-    const baseModelLabel = formatModelLabel(call.model, presets, callModelDisplayName);
+    const baseModelLabel = formatModelLabel(
+      call.model,
+      presets,
+      callModelDisplayName,
+      call.provider,
+    );
     const modelDesc = isBuiltinProvider(call.provider, call.source)
       ? baseModelLabel
       : `${baseModelLabel} (${formatProviderBadge(call.provider, call.source)})`;
@@ -661,7 +671,7 @@ function scopedCostText(rows: ReadonlyArray<ModelSessionStats>): {
   costs: ReturnType<typeof estimateSessionSummary>;
 } {
   const costs = estimateSessionSummary(rows);
-  const unpriced = rows.filter((row) => getModelListPrice(row.model) === null).length;
+  const unpriced = rows.filter((row) => getModelListPrice(row.model, row.provider) === null).length;
   const usdText = formatUsd(costs.totalUsd);
   const text = !costs.hasPricedModels
     ? "\u2014"
@@ -843,7 +853,7 @@ function buildByModelCard(
 
   const rankedModels = rankBreakdownRows(
     byModel.map((row) => {
-      const label = formatModelLabel(row.model, presets, row.model_display_name);
+      const label = formatModelLabel(row.model, presets, row.model_display_name, row.provider);
       const c = costs.byModelKey.get(sessionModelKey(row)) ?? null;
       return {
         row: { row, label },
@@ -913,12 +923,16 @@ function buildByModelCard(
       const mainTokens = Math.max(0, rowTokens - subTokens);
       const subCost =
         costUsd !== null
-          ? estimateTokensCost(row.model, {
-              inputTokens: sub.input_tokens,
-              cachedTokens: sub.cached_tokens,
-              outputTokens: sub.output_tokens,
-              reasoningTokens: sub.reasoning_tokens,
-            })
+          ? estimateTokensCost(
+              row.model,
+              {
+                inputTokens: sub.input_tokens,
+                cachedTokens: sub.cached_tokens,
+                outputTokens: sub.output_tokens,
+                reasoningTokens: sub.reasoning_tokens,
+              },
+              row.provider,
+            )
           : null;
       const subUsd = costUsd !== null ? Math.min(costUsd, safeNonNeg(subCost?.totalUsd ?? 0)) : 0;
       const mainUsd = costUsd !== null ? Math.max(0, costUsd - subUsd) : 0;

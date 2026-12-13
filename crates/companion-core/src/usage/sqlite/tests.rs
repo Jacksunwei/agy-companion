@@ -2521,3 +2521,300 @@ fn historical_db_normalization_migrates_ocgo_only_db_to_opencode_go() {
         "second normalization pass must be a no-op"
     );
 }
+
+#[test]
+fn opencode_go_mixed_legacy_and_bare_rows_fold_on_read_without_disk_mutation() {
+    use chrono::{DateTime, Utc};
+
+    let tmp = TempDir::new().expect("tempdir");
+    let db_dir = tmp.path().join("usage");
+    fs::create_dir_all(&db_dir).expect("mkdir");
+    let db_path = db_dir.join(USAGE_DB_FILENAME);
+
+    let root_cid = "00000000-0000-0000-0000-000000000101";
+    let child_cid = "00000000-0000-0000-0000-000000000102";
+
+    {
+        let conn = Connection::open(&db_path).expect("open raw db");
+        conn.execute_batch(SCHEMA_V4_DDL).expect("schema v4");
+        conn.execute(
+            "INSERT INTO usage_events (
+                timestamp_utc, request_id, provider, model,
+                input_tokens, output_tokens, cached_tokens, reasoning_tokens,
+                latency_ms, source, response_id, conversation_id, parent_conversation_id,
+                model_display_name, telemetry_source, project
+            ) VALUES
+            ('2026-12-08T10:00:00Z', 'req-legacy-glm', 'opencode-go', 'ocgo-glm-5.4', 1000, 100, 200, 10, 100, 'proxy', 'r-ocgo-mix-1', ?1, NULL, 'GLM-5.4', 'proxy', '/workspace/demo'),
+            ('2026-12-08T10:01:00Z', 'req-new-glm', 'opencode-go', 'glm-5.4', 2000, 300, 400, 20, 300, 'proxy', 'r-ocgo-mix-2', ?2, ?1, 'GLM-5.4', 'proxy', '/workspace/demo'),
+            ('2026-12-08T10:02:00Z', 'req-qwen-max', 'opencode-go', 'qwen4-max', 500, 50, 0, 5, 150, 'proxy', 'r-ocgo-mix-3', ?1, NULL, 'Qwen4 Max', 'proxy', '/workspace/demo'),
+            ('2026-12-08T10:03:00Z', 'req-ls-ds', 'gemini', 'ocgo-deepseek-v4.1-flash', 300, 40, 0, 0, 80, 'proxy', 'r-ocgo-mix-4', ?1, NULL, 'DeepSeek V4.1 Flash', 'ls', '/workspace/demo')",
+            params![root_cid, child_cid],
+        )
+        .expect("seed mixed opencode-go events");
+
+        conn.execute(
+            "INSERT INTO observed_models (provider, model, compaction_limit_tokens, updated_at_utc) VALUES
+            ('opencode-go', 'ocgo-glm-5.4', 100000, '2026-12-08T10:00:00Z'),
+            ('opencode-go', 'glm-5.4', NULL, '2026-12-08T10:05:00Z'),
+            ('opencode-go', 'qwen4-max', 120000, '2026-12-08T10:02:00Z')",
+            [],
+        )
+        .expect("seed observed models");
+    }
+
+    let sink = SqliteUsageSink::new(&db_dir).expect("sink init");
+
+    // 1. Historical normalizer only re-attributes the `gemini` `ocgo-*` row; `opencode-go` rows
+    //    (`ocgo-glm-5.4`, `qwen4-max`) stay completely untouched on disk (zero migration).
+    let updated = sink.normalize_historical_rows().expect("normalize");
+    assert_eq!(updated, 1);
+
+    {
+        let conn = Connection::open(&db_path).expect("reopen raw db");
+        let mut stmt = conn
+            .prepare("SELECT request_id, provider, model FROM usage_events ORDER BY request_id ASC")
+            .expect("prepare raw select");
+        let disk_rows: Vec<(String, String, String)> = stmt
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+            .expect("query raw")
+            .map(|r| r.expect("row"))
+            .collect();
+        assert_eq!(
+            disk_rows,
+            vec![
+                (
+                    "req-legacy-glm".to_string(),
+                    "opencode-go".to_string(),
+                    "ocgo-glm-5.4".to_string(),
+                ),
+                (
+                    "req-ls-ds".to_string(),
+                    "opencode-go".to_string(),
+                    "ocgo-deepseek-v4.1-flash".to_string(),
+                ),
+                (
+                    "req-new-glm".to_string(),
+                    "opencode-go".to_string(),
+                    "glm-5.4".to_string(),
+                ),
+                (
+                    "req-qwen-max".to_string(),
+                    "opencode-go".to_string(),
+                    "qwen4-max".to_string(),
+                ),
+            ]
+        );
+    }
+
+    // 2. `read_all_events` normalizes `ocgo-` on read and preserves `qwen4-max`.
+    let events = sink.read_all_events().expect("read_all_events");
+    let read_models: Vec<(&str, &str)> = events
+        .iter()
+        .map(|e| (e.request_id.as_str(), e.model.as_str()))
+        .collect();
+    assert_eq!(
+        read_models,
+        vec![
+            ("req-legacy-glm", "glm-5.4"),
+            ("req-new-glm", "glm-5.4"),
+            ("req-qwen-max", "qwen4-max"),
+            ("req-ls-ds", "deepseek-v4.1-flash"),
+        ]
+    );
+
+    // 3. `load_all_observed_models` deduplicates `(opencode-go, glm-5.4)` keeping freshest
+    //    `updated_at_utc` and merging non-null `compaction_limit_tokens`, while preserving `qwen4-max`.
+    let observed = sink
+        .load_all_observed_models()
+        .expect("load_all_observed_models");
+    assert_eq!(
+        observed,
+        vec![
+            ObservedModel {
+                provider: "opencode-go".to_string(),
+                model: "glm-5.4".to_string(),
+                compaction_limit_tokens: Some(100_000),
+                updated_at_utc: "2026-12-08T10:05:00Z".to_string(),
+            },
+            ObservedModel {
+                provider: "opencode-go".to_string(),
+                model: "qwen4-max".to_string(),
+                compaction_limit_tokens: Some(120_000),
+                updated_at_utc: "2026-12-08T10:02:00Z".to_string(),
+            },
+        ]
+    );
+
+    // 4. `query_usage_summary_at` folds legacy + new `glm-5.4` rows across `by_model`,
+    //    `by_provider`, `by_project`, and `by_project_models`, and preserves `qwen4-max`.
+    let now = DateTime::parse_from_rfc3339("2026-12-08T12:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let summary =
+        crate::usage::query_usage_summary_at(&db_dir, UsageRange::Days7, now).expect("summary");
+    assert_eq!(summary.by_model.len(), 3);
+    assert_eq!(summary.by_model[0].key, "glm-5.4");
+    assert_eq!(summary.by_model[0].requests, 2);
+    assert_eq!(summary.by_model[0].input_tokens, 3000);
+    assert_eq!(summary.by_model[0].output_tokens, 400);
+    assert_eq!(summary.by_model[0].cached_tokens, 600);
+    assert_eq!(summary.by_model[0].reasoning_tokens, 30);
+    assert_eq!(summary.by_model[0].avg_latency_ms, 200); // (100 + 300) / 2
+    assert_eq!(summary.by_model[1].key, "qwen4-max");
+    assert_eq!(summary.by_model[2].key, "deepseek-v4.1-flash");
+
+    assert_eq!(summary.by_provider.len(), 1);
+    assert_eq!(summary.by_provider[0].provider, "opencode-go");
+    assert_eq!(summary.by_provider[0].model_count, Some(3));
+    assert_eq!(summary.by_project.len(), 1);
+    assert_eq!(summary.by_project[0].model_count, Some(3));
+    assert_eq!(summary.by_project_models.len(), 3);
+    assert_eq!(summary.by_project_models[0].model, "glm-5.4");
+    assert_eq!(summary.by_project_models[0].input_tokens, 3000);
+    assert_eq!(summary.by_project_models[1].model, "qwen4-max");
+
+    // 5. `query_session_usage_at` folds legacy root + new subagent `glm-5.4` rows seamlessly.
+    let session =
+        crate::usage::query_session_usage_at(&db_dir, root_cid, now).expect("session usage");
+    assert_eq!(session.by_model.len(), 3);
+    let glm_session = session
+        .by_model
+        .iter()
+        .find(|r| r.model == "glm-5.4")
+        .expect("glm-5.4 session row");
+    assert_eq!(glm_session.requests, 2);
+    assert_eq!(glm_session.input_tokens, 3000);
+    assert_eq!(glm_session.total_latency_ms, 400);
+    let sub = glm_session.subagent.as_ref().expect("subagent stats");
+    assert_eq!(sub.requests, 1);
+    assert_eq!(sub.input_tokens, 2000);
+    assert!(session.by_model.iter().any(|r| r.model == "qwen4-max"));
+}
+
+#[test]
+fn opencode_go_effort_suffixed_legacy_rows_fold_into_provider_and_project_model_counts_and_observed_models_reverse_order()
+ {
+    use chrono::{DateTime, Utc};
+
+    let tmp = TempDir::new().expect("tempdir");
+    let db_dir = tmp.path().join("usage");
+    fs::create_dir_all(&db_dir).expect("mkdir");
+    let db_path = db_dir.join(USAGE_DB_FILENAME);
+
+    let root_cid = "00000000-0000-0000-0000-000000000201";
+    let child_cid = "00000000-0000-0000-0000-000000000202";
+
+    {
+        let conn = Connection::open(&db_path).expect("open raw db");
+        conn.execute_batch(SCHEMA_V4_DDL).expect("schema v4");
+        conn.execute(
+            "INSERT INTO usage_events (
+                timestamp_utc, request_id, provider, model,
+                input_tokens, output_tokens, cached_tokens, reasoning_tokens,
+                latency_ms, source, response_id, conversation_id, parent_conversation_id,
+                model_display_name, telemetry_source, project
+            ) VALUES
+            ('2026-12-08T10:00:00Z', 'req-ocgo-base', 'opencode-go', 'ocgo-glm-5.4', 1000, 100, 200, 10, 100, 'proxy', 'r-eff-1', ?1, NULL, 'GLM-5.4', 'proxy', '/workspace/demo'),
+            ('2026-12-08T10:01:00Z', 'req-ocgo-high', 'opencode-go', 'ocgo-glm-5.4-high', 1500, 150, 300, 15, 200, 'proxy', 'r-eff-2', ?2, ?1, 'GLM-5.4', 'proxy', '/workspace/demo'),
+            ('2026-12-08T10:02:00Z', 'req-bare-glm', 'opencode-go', 'glm-5.4', 2000, 300, 400, 20, 300, 'proxy', 'r-eff-3', ?1, NULL, 'GLM-5.4', 'proxy', '/workspace/demo'),
+            ('2026-12-08T10:03:00Z', 'req-bare-qwen', 'opencode-go', 'qwen4-max', 500, 50, 0, 5, 150, 'proxy', 'r-eff-4', ?1, NULL, 'Qwen4 Max', 'proxy', '/workspace/demo'),
+            ('2026-12-08T10:04:00Z', 'req-wrapped-glm', 'opencode-go', 'companion/ocgo-glm-5.4-low', 400, 40, 0, 0, 120, 'proxy', 'r-eff-5', ?1, NULL, 'GLM-5.4', 'proxy', '/workspace/demo'),
+            ('2026-12-08T10:05:00Z', 'req-canon-glm', 'opencode-go', 'gemini-api://ocgo--glm-5.4~emax', 600, 60, 0, 0, 280, 'proxy', 'r-eff-6', ?1, NULL, 'GLM-5.4', 'proxy', '/workspace/demo'),
+            ('2026-12-05T10:00:00Z', 'req-ollama-glm', 'ollama', 'glm-5.3', 700, 70, 0, 0, 100, 'proxy', 'r-eff-7', NULL, NULL, 'GLM-5.3', 'proxy', '/workspace/demo'),
+            ('2026-12-05T10:05:00Z', 'req-ocgo-old', 'opencode-go', 'ocgo--glm-5.3~ehigh', 800, 80, 0, 0, 140, 'proxy', 'r-eff-8', NULL, NULL, 'GLM-5.3', 'proxy', '/workspace/demo')",
+            params![root_cid, child_cid],
+        )
+        .expect("seed effort-suffixed opencode-go rows");
+
+        // Reverse freshness/NULL order: bare `glm-5.4` is older with non-null limit, while
+        // `ocgo-glm-5.4` is newer with NULL limit, plus `ocgo-glm-5.4-high` older with another limit.
+        conn.execute(
+            "INSERT INTO observed_models (provider, model, compaction_limit_tokens, updated_at_utc) VALUES
+            ('opencode-go', 'glm-5.4', 100000, '2026-12-08T10:00:00Z'),
+            ('opencode-go', 'ocgo-glm-5.4', NULL, '2026-12-08T10:05:00Z'),
+            ('opencode-go', 'ocgo-glm-5.4-high', 90000, '2026-12-08T09:55:00Z')",
+            [],
+        )
+        .expect("seed observed models");
+    }
+
+    let sink = SqliteUsageSink::new(&db_dir).expect("sink init");
+    assert_eq!(sink.normalize_historical_rows().expect("normalize"), 0);
+
+    let events = sink.read_all_events().expect("read_all_events");
+    assert_eq!(
+        events
+            .iter()
+            .map(|e| (e.request_id.as_str(), e.model.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("req-ocgo-base", "glm-5.4"),
+            ("req-ocgo-high", "glm-5.4"),
+            ("req-bare-glm", "glm-5.4"),
+            ("req-bare-qwen", "qwen4-max"),
+            ("req-wrapped-glm", "glm-5.4"),
+            ("req-canon-glm", "glm-5.4"),
+            ("req-ollama-glm", "glm-5.3"),
+            ("req-ocgo-old", "glm-5.3"),
+        ]
+    );
+
+    let observed = sink
+        .load_all_observed_models()
+        .expect("load_all_observed_models");
+    assert_eq!(
+        observed,
+        vec![ObservedModel {
+            provider: "opencode-go".to_string(),
+            model: "glm-5.4".to_string(),
+            compaction_limit_tokens: Some(100_000),
+            updated_at_utc: "2026-12-08T10:05:00Z".to_string(),
+        }]
+    );
+
+    let now = DateTime::parse_from_rfc3339("2026-12-08T12:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let summary_today =
+        crate::usage::query_usage_summary_at(&db_dir, UsageRange::Today, now).expect("1d");
+    assert_eq!(summary_today.by_model.len(), 2);
+    assert_eq!(summary_today.by_model[0].key, "glm-5.4");
+    assert_eq!(summary_today.by_model[0].requests, 5);
+    assert_eq!(summary_today.by_model[0].input_tokens, 5500);
+    assert_eq!(summary_today.by_model[0].avg_latency_ms, 200);
+    assert_eq!(summary_today.by_model[1].key, "qwen4-max");
+    assert_eq!(summary_today.by_project_models.len(), 2);
+    assert_eq!(summary_today.by_provider.len(), 1);
+    assert_eq!(summary_today.by_provider[0].model_count, Some(2));
+    assert_eq!(summary_today.by_project[0].model_count, Some(2));
+
+    let summary_7d =
+        crate::usage::query_usage_summary_at(&db_dir, UsageRange::Days7, now).expect("7d");
+    assert_eq!(summary_7d.by_model.len(), 4);
+    assert_eq!(summary_7d.by_provider.len(), 2);
+    let ocgo_7d = summary_7d
+        .by_provider
+        .iter()
+        .find(|p| p.provider == "opencode-go")
+        .expect("opencode-go provider row");
+    assert_eq!(ocgo_7d.model_count, Some(3)); // glm-5.4, qwen4-max, glm-5.3
+    let ollama_7d = summary_7d
+        .by_provider
+        .iter()
+        .find(|p| p.provider == "ollama")
+        .expect("ollama provider row");
+    assert_eq!(ollama_7d.model_count, Some(1)); // glm-5.3
+    // Project deduplicates distinct normalized model names across providers: {glm-5.4, qwen4-max, glm-5.3} = 3
+    assert_eq!(summary_7d.by_project[0].model_count, Some(3));
+
+    let session =
+        crate::usage::query_session_usage_at(&db_dir, root_cid, now).expect("session usage");
+    assert_eq!(session.by_model.len(), 2);
+    let glm_session = session
+        .by_model
+        .iter()
+        .find(|r| r.model == "glm-5.4")
+        .expect("glm-5.4 session row");
+    assert_eq!(glm_session.requests, 5);
+    assert_eq!(glm_session.subagent.as_ref().expect("sub").requests, 1);
+}

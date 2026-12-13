@@ -964,8 +964,8 @@ class TestCujOllama(E2ETestCase):
             item["modelName"]
             for item in models_cli.json_stdout()["customModelsConfig"]["customModels"]
         }
-        self.assertIn(f"gemini-api://http://127.0.0.1:{proxy.port}/models/gemma4:31b", custom_urls)
-        self.assertIn(f"gemini-api://http://127.0.0.1:{proxy.port}/models/kimi-k3.1-pro", custom_urls)
+        self.assertIn(f"gemini-api://http://127.0.0.1:{proxy.port}/models/ollama--gemma4~c31b", custom_urls)
+        self.assertIn(f"gemini-api://http://127.0.0.1:{proxy.port}/models/ollama--kimi-k3.1-pro", custom_urls)
 
         doctor_cli = run_cli(
             [str(binary), "doctor", "--json", "--config", str(cfg)],

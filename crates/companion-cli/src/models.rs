@@ -2,8 +2,8 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use companion_core::{
-    AuthStore, CURATED_GEMINI_MODELS, FileAuthStore, opencode_go_picker_model_id,
-    openrouter_to_proxy_slug, validate_openrouter_model_id,
+    AuthStore, CURATED_GEMINI_MODELS, CanonicalModelRef, FileAuthStore, ProviderId,
+    encode_routing_slug, validate_opencode_go_model, validate_openrouter_model_id,
 };
 use serde::{Deserialize, Serialize};
 
@@ -52,6 +52,21 @@ pub fn build_custom_models_config_with_providers(
     )
 }
 
+fn push_unique_model(
+    ordered_models: &mut Vec<(ProviderId, String)>,
+    provider: ProviderId,
+    model: &str,
+) {
+    if !ordered_models
+        .iter()
+        .any(|(existing_provider, existing_model)| {
+            *existing_provider == provider && existing_model == model
+        })
+    {
+        ordered_models.push((provider, model.to_string()));
+    }
+}
+
 pub fn build_custom_models_config_with_all_providers(
     port: u16,
     default_model: &str,
@@ -64,16 +79,19 @@ pub fn build_custom_models_config_with_all_providers(
         return Err(CliError::InvalidPort(0));
     }
 
-    let mut ordered_models: Vec<String> =
-        Vec::with_capacity(CURATED_GEMINI_MODELS.len() + 1 + ollama_enabled_models.len());
+    let mut ordered_models: Vec<(ProviderId, String)> = Vec::with_capacity(
+        CURATED_GEMINI_MODELS.len()
+            + 1
+            + ollama_enabled_models.len()
+            + openrouter_enabled_models.len()
+            + opencode_go_enabled_models.len(),
+    );
     let trimmed_default = default_model.trim();
     if !trimmed_default.is_empty() {
-        ordered_models.push(trimmed_default.to_string());
+        push_unique_model(&mut ordered_models, ProviderId::Gemini, trimmed_default);
     }
     for curated in CURATED_GEMINI_MODELS {
-        if !ordered_models.iter().any(|existing| existing == curated.id) {
-            ordered_models.push(curated.id.to_string());
-        }
+        push_unique_model(&mut ordered_models, ProviderId::Gemini, curated.id);
     }
 
     if !ollama_enabled_models.is_empty() {
@@ -82,64 +100,52 @@ pub fn build_custom_models_config_with_all_providers(
             && ollama_enabled_models
                 .iter()
                 .any(|m| m.trim() == trimmed_ollama_default)
-            && !ordered_models
-                .iter()
-                .any(|existing| existing == trimmed_ollama_default)
         {
-            ordered_models.push(trimmed_ollama_default.to_string());
+            push_unique_model(
+                &mut ordered_models,
+                ProviderId::Ollama,
+                trimmed_ollama_default,
+            );
         }
         for model in ollama_enabled_models {
             let trimmed = model.trim();
-            if !trimmed.is_empty() && !ordered_models.iter().any(|existing| existing == trimmed) {
-                ordered_models.push(trimmed.to_string());
+            if !trimmed.is_empty() {
+                push_unique_model(&mut ordered_models, ProviderId::Ollama, trimmed);
             }
         }
     }
 
-    let mut custom_models: Vec<CustomModelEntry> = ordered_models
-        .into_iter()
-        .map(|model| CustomModelEntry {
-            model_name: format!("gemini-api://http://127.0.0.1:{port}/models/{model}"),
-            label: format!("Antigravity Companion ({model})"),
-        })
-        .collect();
-
-    if !openrouter_enabled_models.is_empty() {
-        let mut seen_openrouter: Vec<String> = Vec::with_capacity(openrouter_enabled_models.len());
-        for model in openrouter_enabled_models {
-            let trimmed = model.trim();
-            if trimmed.is_empty()
-                || validate_openrouter_model_id(trimmed).is_err()
-                || seen_openrouter.iter().any(|existing| existing == trimmed)
-            {
-                continue;
-            }
-            seen_openrouter.push(trimmed.to_string());
-            let slug = openrouter_to_proxy_slug(trimmed, None);
-            custom_models.push(CustomModelEntry {
-                model_name: format!("gemini-api://http://127.0.0.1:{port}/models/{slug}"),
-                label: format!("Antigravity Companion ({trimmed})"),
-            });
+    for model in openrouter_enabled_models {
+        let trimmed = model.trim();
+        if !trimmed.is_empty() && validate_openrouter_model_id(trimmed).is_ok() {
+            push_unique_model(&mut ordered_models, ProviderId::OpenRouter, trimmed);
         }
     }
 
-    // OpenCode Go models are routed by their namespaced picker ID (`ocgo-<upstream-id>`).
-    let mut seen_opencode_go: Vec<String> = Vec::with_capacity(opencode_go_enabled_models.len());
     for model in opencode_go_enabled_models {
         let trimmed = model.trim();
-        if trimmed.is_empty() || companion_core::validate_opencode_go_model(trimmed).is_err() {
-            continue;
+        if !trimmed.is_empty() && validate_opencode_go_model(trimmed).is_ok() {
+            push_unique_model(&mut ordered_models, ProviderId::OpenCodeGo, trimmed);
         }
-        let picker_id = opencode_go_picker_model_id(trimmed);
-        if seen_opencode_go.contains(&picker_id) {
-            continue;
-        }
-        custom_models.push(CustomModelEntry {
-            model_name: format!("gemini-api://http://127.0.0.1:{port}/models/{picker_id}"),
-            label: format!("Antigravity Companion ({picker_id})"),
-        });
-        seen_opencode_go.push(picker_id);
     }
+
+    let custom_models: Vec<CustomModelEntry> = ordered_models
+        .into_iter()
+        .map(|(provider, upstream_model)| {
+            let label = format!("Antigravity Companion ({upstream_model})");
+            let slug = encode_routing_slug(
+                &CanonicalModelRef {
+                    provider,
+                    upstream_model,
+                },
+                None,
+            );
+            CustomModelEntry {
+                model_name: format!("gemini-api://http://127.0.0.1:{port}/models/{slug}"),
+                label,
+            }
+        })
+        .collect();
 
     Ok(ModelsConfigSnippet {
         model_provider: "gemini".to_string(),
@@ -238,7 +244,7 @@ mod tests {
         assert_eq!(models.len(), 5);
         assert_eq!(
             models[0]["modelName"],
-            "gemini-api://http://127.0.0.1:4141/models/gemini-4-hydrogen"
+            "gemini-api://http://127.0.0.1:4141/models/gemini--gemini-4-hydrogen"
         );
         assert_eq!(
             models[0]["label"],
@@ -246,7 +252,7 @@ mod tests {
         );
         assert_eq!(
             models[1]["modelName"],
-            "gemini-api://http://127.0.0.1:4141/models/gemini-4-carbon"
+            "gemini-api://http://127.0.0.1:4141/models/gemini--gemini-4-carbon"
         );
         assert_eq!(
             models[1]["label"],
@@ -254,7 +260,7 @@ mod tests {
         );
         assert_eq!(
             models[4]["modelName"],
-            "gemini-api://http://127.0.0.1:4141/models/gemini-3.8-flash"
+            "gemini-api://http://127.0.0.1:4141/models/gemini--gemini-3.8-flash"
         );
         assert_eq!(
             models[4]["label"],
@@ -265,7 +271,9 @@ mod tests {
         let human =
             format_models_output(&snippet, 4141, false).expect("human formatting should succeed");
         assert!(human.contains("~/.gemini/antigravity-cli/settings.json"));
-        assert!(human.contains("gemini-api://http://127.0.0.1:4141/models/gemini-4-hydrogen"));
+        assert!(
+            human.contains("gemini-api://http://127.0.0.1:4141/models/gemini--gemini-4-hydrogen")
+        );
     }
 
     #[test]
@@ -274,29 +282,29 @@ mod tests {
         assert_eq!(hydrogen.custom_models_config.custom_models.len(), 5);
         assert_eq!(
             hydrogen.custom_models_config.custom_models[0].model_name,
-            "gemini-api://http://127.0.0.1:4141/models/gemini-4-hydrogen"
+            "gemini-api://http://127.0.0.1:4141/models/gemini--gemini-4-hydrogen"
         );
         assert_eq!(
             hydrogen.custom_models_config.custom_models[1].model_name,
-            "gemini-api://http://127.0.0.1:4141/models/gemini-4-carbon"
+            "gemini-api://http://127.0.0.1:4141/models/gemini--gemini-4-carbon"
         );
 
         let flash = build_custom_models_config(4141, "gemini-3.8-flash").expect("flash");
         assert_eq!(flash.custom_models_config.custom_models.len(), 5);
         assert_eq!(
             flash.custom_models_config.custom_models[0].model_name,
-            "gemini-api://http://127.0.0.1:4141/models/gemini-3.8-flash"
+            "gemini-api://http://127.0.0.1:4141/models/gemini--gemini-3.8-flash"
         );
         assert_eq!(
             flash.custom_models_config.custom_models[1].model_name,
-            "gemini-api://http://127.0.0.1:4141/models/gemini-4-carbon"
+            "gemini-api://http://127.0.0.1:4141/models/gemini--gemini-4-carbon"
         );
 
         let custom = build_custom_models_config(5151, "gemini-3.9-pro").expect("custom");
         assert_eq!(custom.custom_models_config.custom_models.len(), 6);
         assert_eq!(
             custom.custom_models_config.custom_models[0].model_name,
-            "gemini-api://http://127.0.0.1:5151/models/gemini-3.9-pro"
+            "gemini-api://http://127.0.0.1:5151/models/gemini--gemini-3.9-pro"
         );
         assert_eq!(
             custom.custom_models_config.custom_models[0].label,
@@ -304,11 +312,11 @@ mod tests {
         );
         assert_eq!(
             custom.custom_models_config.custom_models[1].model_name,
-            "gemini-api://http://127.0.0.1:5151/models/gemini-4-carbon"
+            "gemini-api://http://127.0.0.1:5151/models/gemini--gemini-4-carbon"
         );
         assert_eq!(
             custom.custom_models_config.custom_models[5].model_name,
-            "gemini-api://http://127.0.0.1:5151/models/gemini-3.8-flash"
+            "gemini-api://http://127.0.0.1:5151/models/gemini--gemini-3.8-flash"
         );
     }
 
@@ -336,20 +344,20 @@ mod tests {
         assert_eq!(entries.len(), 8);
         assert_eq!(
             entries[0].model_name,
-            "gemini-api://http://127.0.0.1:4141/models/gemini-4-hydrogen"
+            "gemini-api://http://127.0.0.1:4141/models/gemini--gemini-4-hydrogen"
         );
         assert_eq!(
             entries[5].model_name,
-            "gemini-api://http://127.0.0.1:4141/models/gemma4:31b"
+            "gemini-api://http://127.0.0.1:4141/models/ollama--gemma4~c31b"
         );
         assert_eq!(entries[5].label, "Antigravity Companion (gemma4:31b)");
         assert_eq!(
             entries[6].model_name,
-            "gemini-api://http://127.0.0.1:4141/models/kimi-k3.1-pro"
+            "gemini-api://http://127.0.0.1:4141/models/ollama--kimi-k3.1-pro"
         );
         assert_eq!(
             entries[7].model_name,
-            "gemini-api://http://127.0.0.1:4141/models/deepseek-v4-pro:0813"
+            "gemini-api://http://127.0.0.1:4141/models/ollama--deepseek-v4-pro~c0813"
         );
 
         let paused =
@@ -405,7 +413,7 @@ mod tests {
     }
 
     #[test]
-    fn models_appends_namespaced_opencode_go_models_after_other_providers() {
+    fn models_appends_canonical_opencode_go_models_after_other_providers() {
         let snippet = super::build_custom_models_config_with_all_providers(
             4141,
             "gemini-4-hydrogen",
@@ -414,30 +422,37 @@ mod tests {
             &[],
             &[
                 "deepseek-v4.1-flash".to_string(),
+                "glm-5.3".to_string(),
                 "grok-4.7".to_string(),
                 "deepseek-v4.1-flash".to_string(),
                 " ".to_string(),
             ],
         )
         .expect("build with OpenCode Go models");
-        let names: Vec<&str> = snippet
-            .custom_models_config
-            .custom_models
-            .iter()
-            .map(|e| e.model_name.as_str())
-            .collect();
-        assert_eq!(names.len(), 8);
+        let entries = &snippet.custom_models_config.custom_models;
+        assert_eq!(entries.len(), 9);
         assert_eq!(
-            names[5],
-            "gemini-api://http://127.0.0.1:4141/models/glm-5.3"
+            entries[5].model_name,
+            "gemini-api://http://127.0.0.1:4141/models/ollama--glm-5.3"
+        );
+        assert_eq!(entries[5].label, "Antigravity Companion (glm-5.3)");
+        assert_eq!(
+            entries[6].model_name,
+            "gemini-api://http://127.0.0.1:4141/models/ocgo--deepseek-v4.1-flash"
         );
         assert_eq!(
-            names[6],
-            "gemini-api://http://127.0.0.1:4141/models/ocgo-deepseek-v4.1-flash"
+            entries[6].label,
+            "Antigravity Companion (deepseek-v4.1-flash)"
         );
         assert_eq!(
-            names[7],
-            "gemini-api://http://127.0.0.1:4141/models/ocgo-grok-4.7"
+            entries[7].model_name,
+            "gemini-api://http://127.0.0.1:4141/models/ocgo--glm-5.3"
         );
+        assert_eq!(entries[7].label, "Antigravity Companion (glm-5.3)");
+        assert_eq!(
+            entries[8].model_name,
+            "gemini-api://http://127.0.0.1:4141/models/ocgo--grok-4.7"
+        );
+        assert_eq!(entries[8].label, "Antigravity Companion (grok-4.7)");
     }
 }

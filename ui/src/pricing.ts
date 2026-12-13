@@ -644,13 +644,81 @@ function lookupStaticPlaceholder(norm: string): { id: string; displayName: strin
   return STATIC_PLACEHOLDER_MAP[num] ?? null;
 }
 
-function normalizeModelId(modelId: string): string {
-  return modelId
+const ROUTING_WIRE_PREFIXES: ReadonlyArray<readonly [string, string]> = [
+  ["gemini--", "gemini"],
+  ["codex--", "openai-codex"],
+  ["ollama--", "ollama"],
+  ["or--", "openrouter"],
+  ["ocgo--", "opencode-go"],
+];
+
+const VALID_ROUTING_EFFORTS: ReadonlySet<string> = new Set([
+  "off",
+  "on",
+  "minimal",
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+]);
+
+function decodeCanonicalBody(rest: string): string | null {
+  if (!rest || rest.includes(":")) return null;
+  let decoded = "";
+  for (let i = 0; i < rest.length; ) {
+    const ch = rest[i];
+    if (ch === "~") {
+      if (i + 1 >= rest.length) return null;
+      const next = rest[i + 1];
+      if (next === "0") {
+        decoded += "~";
+        i += 2;
+      } else if (next === "s") {
+        decoded += "/";
+        i += 2;
+      } else if (next === "c") {
+        decoded += ":";
+        i += 2;
+      } else if (next === "e") {
+        const eff = rest.slice(i + 2);
+        if (!VALID_ROUTING_EFFORTS.has(eff)) return null;
+        break;
+      } else {
+        return null;
+      }
+    } else {
+      decoded += ch;
+      i += 1;
+    }
+  }
+  return decoded.length > 0 ? decoded : null;
+}
+
+function unwrapRoutingSlug(modelId: string): {
+  providerFromSlug: string | null;
+  upstream: string;
+} {
+  const norm = modelId
     .trim()
     .replace(/^gemini-api:\/\//i, "")
     .replace(/^companion\//i, "")
     .replace(/^models\//i, "")
     .toLowerCase();
+  for (const [prefix, provider] of ROUTING_WIRE_PREFIXES) {
+    if (norm.startsWith(prefix)) {
+      const decoded = decodeCanonicalBody(norm.slice(prefix.length));
+      if (decoded !== null) {
+        return { providerFromSlug: provider, upstream: decoded };
+      }
+      return { providerFromSlug: null, upstream: norm };
+    }
+  }
+  return { providerFromSlug: null, upstream: norm };
+}
+
+function normalizeModelId(modelId: string): string {
+  return unwrapRoutingSlug(modelId).upstream;
 }
 
 /** Bare upstream ID of a namespaced OpenCode Go model (`ocgo-<id>`), else `null`. */
@@ -658,6 +726,23 @@ function openCodeGoUpstreamId(norm: string): string | null {
   return norm.startsWith(OPENCODE_GO_MODEL_PREFIX) && norm.length > OPENCODE_GO_MODEL_PREFIX.length
     ? norm.slice(OPENCODE_GO_MODEL_PREFIX.length)
     : null;
+}
+
+function resolveModelContext(
+  modelId: string,
+  provider?: string,
+): { isOpenCodeGo: boolean; upstream: string } {
+  const { providerFromSlug, upstream: slugUpstream } = unwrapRoutingSlug(modelId);
+  const normProvider = provider?.trim().toLowerCase() ?? "";
+  const legacyOcgo = openCodeGoUpstreamId(slugUpstream);
+  const isOpenCodeGo =
+    normProvider === "opencode-go" ||
+    providerFromSlug === "opencode-go" ||
+    legacyOcgo !== null;
+  return {
+    isOpenCodeGo,
+    upstream: isOpenCodeGo ? (legacyOcgo ?? slugUpstream) : slugUpstream,
+  };
 }
 
 const CURATED_BOOL_OLLAMA_IDS: ReadonlySet<string> = new Set([
@@ -679,23 +764,21 @@ function canonicalizeForPricing(norm: string): string {
   return s;
 }
 
-export function getModelListPrice(modelId: string): ModelListPrice | null {
-  const rawNorm = normalizeModelId(modelId);
-  if (!rawNorm) return null;
-  const ocgo = openCodeGoUpstreamId(rawNorm);
-  if (ocgo !== null) {
-    const liveExact = liveOpenCodeGoPrices.get(ocgo);
+export function getModelListPrice(modelId: string, provider?: string): ModelListPrice | null {
+  const { isOpenCodeGo, upstream } = resolveModelContext(modelId, provider);
+  if (!upstream) return null;
+  if (isOpenCodeGo) {
+    const liveExact = liveOpenCodeGoPrices.get(upstream);
     if (liveExact) return liveExact;
-    const exact = OPENCODE_GO_LIST_PRICES[ocgo];
+    const exact = OPENCODE_GO_LIST_PRICES[upstream];
     if (exact) return exact;
-    const canonical = canonicalizeForPricing(ocgo);
+    const canonical = canonicalizeForPricing(upstream);
     const liveCanonical = liveOpenCodeGoPrices.get(canonical);
     if (liveCanonical) return liveCanonical;
     const canonicalMatch = OPENCODE_GO_LIST_PRICES[canonical];
     if (canonicalMatch) return canonicalMatch;
-    return getModelListPrice(ocgo);
   }
-  const norm = lookupStaticPlaceholder(rawNorm)?.id ?? rawNorm;
+  const norm = lookupStaticPlaceholder(upstream)?.id ?? upstream;
 
   const liveExact = liveOpenRouterPrices.get(norm);
   if (liveExact) return liveExact;
@@ -738,16 +821,16 @@ export function formatListRatePerM(usdPerM: number): string {
   return `$${fixed}`;
 }
 
-export function getModelContextWindow(modelId: string): number {
-  const priced = getModelListPrice(modelId);
+export function getModelContextWindow(modelId: string, provider?: string): number {
+  const priced = getModelListPrice(modelId, provider);
   if (priced) return priced.contextWindow;
 
-  const rawNorm = normalizeModelId(modelId);
-  const ocgo = openCodeGoUpstreamId(rawNorm);
-  if (ocgo !== null) {
-    return CURATED_OPENCODE_GO_MODELS[ocgo]?.contextWindow ?? getModelContextWindow(ocgo);
+  const { isOpenCodeGo, upstream } = resolveModelContext(modelId, provider);
+  if (isOpenCodeGo) {
+    const curatedCtx = CURATED_OPENCODE_GO_MODELS[upstream]?.contextWindow;
+    if (curatedCtx !== undefined) return curatedCtx;
   }
-  const norm = lookupStaticPlaceholder(rawNorm)?.id ?? rawNorm;
+  const norm = lookupStaticPlaceholder(upstream)?.id ?? upstream;
   const canonical = canonicalizeForPricing(norm);
 
   if (canonical.startsWith("gpt-oss")) {
@@ -789,8 +872,9 @@ export function getModelContextWindow(modelId: string): number {
 export function estimateTokensCost(
   modelId: string,
   usage: TokenUsageInput,
+  provider?: string,
 ): CostBreakdown | null {
-  const rate = getModelListPrice(modelId);
+  const rate = getModelListPrice(modelId, provider);
   if (!rate) return null;
 
   const input = safeNonNeg(usage.inputTokens);
@@ -833,12 +917,16 @@ export function estimateSessionSummary(
   const byModelKey = new Map<string, CostBreakdown | null>();
 
   for (const row of byModel) {
-    const cost = estimateTokensCost(row.model, {
-      inputTokens: row.input_tokens,
-      cachedTokens: row.cached_tokens,
-      outputTokens: row.output_tokens,
-      reasoningTokens: row.reasoning_tokens,
-    });
+    const cost = estimateTokensCost(
+      row.model,
+      {
+        inputTokens: row.input_tokens,
+        cachedTokens: row.cached_tokens,
+        outputTokens: row.output_tokens,
+        reasoningTokens: row.reasoning_tokens,
+      },
+      row.provider,
+    );
     byModelKey.set(sessionModelKey(row), cost);
     if (cost) {
       hasPricedModels = true;
@@ -879,12 +967,16 @@ export function estimateUsageSummaryCosts(summary: UsageSummary): UsageCostSumma
 
   for (const row of summary.by_model) {
     const rowId = usageModelKey(row);
-    const cost = estimateTokensCost(row.key, {
-      inputTokens: row.input_tokens,
-      cachedTokens: row.cached_tokens,
-      outputTokens: row.output_tokens,
-      reasoningTokens: row.reasoning_tokens,
-    });
+    const cost = estimateTokensCost(
+      row.key,
+      {
+        inputTokens: row.input_tokens,
+        cachedTokens: row.cached_tokens,
+        outputTokens: row.output_tokens,
+        reasoningTokens: row.reasoning_tokens,
+      },
+      row.provider,
+    );
     byModelKey.set(rowId, cost);
 
     if (cost) {
@@ -911,12 +1003,16 @@ export function estimateUsageSummaryCosts(summary: UsageSummary): UsageCostSumma
   }
 
   for (const row of summary.by_project_models ?? []) {
-    const cost = estimateTokensCost(row.model, {
-      inputTokens: row.input_tokens,
-      cachedTokens: row.cached_tokens,
-      outputTokens: row.output_tokens,
-      reasoningTokens: row.reasoning_tokens,
-    });
+    const cost = estimateTokensCost(
+      row.model,
+      {
+        inputTokens: row.input_tokens,
+        cachedTokens: row.cached_tokens,
+        outputTokens: row.output_tokens,
+        reasoningTokens: row.reasoning_tokens,
+      },
+      row.provider,
+    );
     if (cost) {
       const prevProj = byProjectKey.get(row.project);
       byProjectKey.set(row.project, (prevProj ?? 0) + cost.totalUsd);
@@ -991,12 +1087,16 @@ export function formatModelLabel(
   modelId: string,
   presets: ReadonlyArray<ModelPreset>,
   displayName?: string | null,
+  provider?: string,
 ): string {
-  const norm = normalizeModelId(modelId);
-  const ocgo = openCodeGoUpstreamId(norm);
-  if (ocgo !== null) {
-    return CURATED_OPENCODE_GO_MODELS[ocgo]?.displayName ?? ((displayName ?? "").trim() || ocgo);
+  const { isOpenCodeGo, upstream } = resolveModelContext(modelId, provider);
+  if (isOpenCodeGo) {
+    return (
+      CURATED_OPENCODE_GO_MODELS[upstream]?.displayName ??
+      ((displayName ?? "").trim() || upstream || "Unknown model")
+    );
   }
+  const norm = upstream;
   const exactKnown = findKnownModelDisplayName(norm, presets);
   if (exactKnown) return exactKnown;
 

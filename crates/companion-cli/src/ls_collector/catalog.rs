@@ -3,8 +3,9 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use companion_core::{
-    MAX_MODEL_ID_LEN, StaticPlaceholderMapping, UpstreamModelCatalog, canonicalize_model_id,
-    lookup_static_placeholder, normalize_placeholder_enum_key, placeholder_numeric_alias,
+    MAX_MODEL_ID_LEN, OPENCODE_GO_MODEL_PREFIX, ProviderId, RoutedModel, StaticPlaceholderMapping,
+    UpstreamModelCatalog, canonicalize_model_id, lookup_static_placeholder,
+    normalize_placeholder_enum_key, parse_routing_slug, placeholder_numeric_alias,
     sanitize_model_display_name, sanitize_model_id,
 };
 use companion_providers::{LsGeneratorMetadata, LsModelConfig, LsModelUsage, LsStepMetadata};
@@ -534,6 +535,20 @@ fn map_provider_from_api_provider(
     "antigravity".to_string()
 }
 
+fn model_from_routed(routed: &RoutedModel) -> Option<String> {
+    match routed.target.provider {
+        ProviderId::Gemini => non_placeholder_canonical(&routed.target.upstream_model),
+        _ => {
+            let trimmed = routed.target.upstream_model.trim();
+            if is_unresolved_placeholder_id(trimmed) {
+                None
+            } else {
+                Some(routed.target.upstream_model.clone())
+            }
+        }
+    }
+}
+
 /// Deterministic 3-tier attribution (`GetCascadeModelConfigData` / `fetchAvailableModels` /
 /// `GeneratorMetadata` + `responseHeader` 3-way wire fingerprint + `apiProvider`/`modelInfo` +
 /// static placeholder fallback).
@@ -584,20 +599,53 @@ pub fn resolve_attribution(
         "builtin".to_string()
     };
 
+    let raw_model_url = catalog_model_url.or(info_model_url);
+    let routed_slug_source = catalog_model_url
+        .filter(|u| u.starts_with("gemini-api://"))
+        .or_else(|| info_model_url.filter(|u| u.starts_with("gemini-api://")));
+    let routed_from_url = routed_slug_source
+        .and_then(|u| u.strip_prefix("gemini-api://"))
+        .and_then(|slug| parse_routing_slug(slug).ok());
+
     let dynamic_model = if is_companion_catalog {
-        catalog_model_url
-            .and_then(|u| u.strip_prefix("gemini-api://"))
-            .and_then(non_placeholder_canonical)
-            .or_else(|| catalog_model_id.and_then(non_placeholder_canonical))
+        if catalog_model_url.is_some_and(|u| u.starts_with("gemini-api://")) {
+            routed_from_url
+                .as_ref()
+                .and_then(model_from_routed)
+                .or_else(|| {
+                    catalog_model_url
+                        .and_then(|u| u.strip_prefix("gemini-api://"))
+                        .and_then(non_placeholder_canonical)
+                })
+        } else {
+            None
+        }
+        .or_else(|| catalog_model_id.and_then(non_placeholder_canonical))
     } else {
-        catalog_model_id.and_then(non_placeholder_canonical)
+        catalog_model_id
+            .and_then(non_placeholder_canonical)
+            .or_else(|| {
+                if catalog_model_url.is_some_and(|u| u.starts_with("gemini-api://")) {
+                    routed_from_url.as_ref().and_then(model_from_routed)
+                } else {
+                    None
+                }
+            })
     }
     .or_else(|| {
         meta.model_info.as_ref().and_then(|info| {
             info.model_url
                 .as_deref()
                 .and_then(|u| u.strip_prefix("gemini-api://"))
-                .and_then(non_placeholder_canonical)
+                .and_then(|slug| {
+                    routed_from_url
+                        .as_ref()
+                        .filter(|_| {
+                            catalog_model_url.is_none_or(|cu| !cu.starts_with("gemini-api://"))
+                        })
+                        .and_then(model_from_routed)
+                        .or_else(|| non_placeholder_canonical(slug))
+                })
                 .or_else(|| {
                     info.vertex_model_id
                         .as_deref()
@@ -631,7 +679,7 @@ pub fn resolve_attribution(
             }
         });
 
-    let model = dynamic_model
+    let mut model = dynamic_model
         .or_else(|| static_entry.map(|s| s.model_id.to_string()))
         .or_else(|| {
             model_display_name
@@ -646,8 +694,11 @@ pub fn resolve_attribution(
             .and_then(|i| i.api_provider.as_deref())
     });
 
-    let raw_model_url = catalog_model_url.or(info_model_url);
-    let provider = if is_companion_catalog {
+    let provider = if let Some(ref routed) = routed_from_url
+        && source == "proxy"
+    {
+        routed.target.provider.db_provider().to_string()
+    } else if is_companion_catalog {
         if is_openrouter_model_candidate(raw_model_url, Some(&model), model_display_name.as_deref())
             || catalog_model_id
                 .is_some_and(|id| is_openrouter_model_candidate(None, Some(id), None))
@@ -691,6 +742,14 @@ pub fn resolve_attribution(
             static_entry,
         )
     };
+
+    if routed_from_url.is_none()
+        && provider == "opencode-go"
+        && let Some(stripped) = model.strip_prefix(OPENCODE_GO_MODEL_PREFIX)
+        && !stripped.is_empty()
+    {
+        model = stripped.to_string();
+    }
 
     let variant_key = model_enum
         .filter(|s| !s.trim().is_empty())

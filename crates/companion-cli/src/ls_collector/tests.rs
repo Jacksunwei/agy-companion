@@ -5556,17 +5556,23 @@ fn openrouter_models_classify_before_ollama_codex_and_gemini_without_regressing_
         assert_eq!(attr.model, expected_model, "{enum_id}");
     }
 
-    // 4. OpenCode Go models resolve to provider "opencode-go" (never falling back to "gemini").
+    // 4. Legacy OpenCode Go models resolve to provider "opencode-go" with bare upstream model IDs
+    //    matching the proxy tee (never falling back to "gemini" and never retaining `ocgo-`).
     for (model_id, display_name, expected_model) in [
         (
             "companion/ocgo-deepseek-v4.1-flash-max",
             Some("DeepSeek V4.1 Flash (OpenCode Go) (Max)"),
-            "ocgo-deepseek-v4.1-flash",
+            "deepseek-v4.1-flash",
         ),
         (
             "gemini-api://ocgo-grok-4.7",
             Some("Grok 4.7 (OpenCode Go)"),
-            "ocgo-grok-4.7",
+            "grok-4.7",
+        ),
+        (
+            "companion/ocgo-qwen4-max",
+            Some("Qwen4 Max (OpenCode Go)"),
+            "qwen4-max",
         ),
     ] {
         let attr = resolve_attribution(
@@ -5585,5 +5591,221 @@ fn openrouter_models_classify_before_ollama_codex_and_gemini_without_regressing_
         assert_eq!(attr.source, "proxy", "{model_id}");
         assert_eq!(attr.provider, "opencode-go", "{model_id}");
         assert_eq!(attr.model, expected_model, "{model_id}");
+    }
+}
+
+#[test]
+fn resolve_attribution_decodes_canonical_routing_slug_model_urls_without_stripping_non_gemini_suffixes()
+ {
+    let mut catalog = make_catalog();
+    catalog.update(
+        vec![
+            LsModelConfig {
+                label: Some("Gemini 4 Hydrogen (High)".to_string()),
+                model_or_alias: Some(LsModelOrAlias {
+                    model: Some("MODEL_PLACEHOLDER_M335".to_string()),
+                    alias: None,
+                }),
+                provider: Some("MODEL_PROVIDER_GOOGLE".to_string()),
+                model_url: Some("gemini-api://gemini--gemini-4-hydrogen~ehigh".to_string()),
+                model_id: Some("companion/gemini-4-hydrogen-high".to_string()),
+                context_window_options: Vec::new(),
+            },
+            LsModelConfig {
+                label: Some("o3-mini-high (Codex) (High)".to_string()),
+                model_or_alias: Some(LsModelOrAlias {
+                    model: Some("MODEL_PLACEHOLDER_M352".to_string()),
+                    alias: None,
+                }),
+                provider: Some("MODEL_PROVIDER_GOOGLE".to_string()),
+                model_url: Some("gemini-api://codex--o3-mini-high~ehigh".to_string()),
+                model_id: Some("companion/o3-mini-high-high".to_string()),
+                context_window_options: Vec::new(),
+            },
+            LsModelConfig {
+                label: Some("Gemma 4 31B (Ollama) (Thinking On)".to_string()),
+                model_or_alias: Some(LsModelOrAlias {
+                    model: Some("MODEL_PLACEHOLDER_M366".to_string()),
+                    alias: None,
+                }),
+                provider: Some("MODEL_PROVIDER_GOOGLE".to_string()),
+                model_url: Some("gemini-api://ollama--gemma4~c31b~eon".to_string()),
+                model_id: Some("companion/gemma4:31b-on".to_string()),
+                context_window_options: Vec::new(),
+            },
+            LsModelConfig {
+                label: Some("Llama 4 Maverick Free (OpenRouter) (Extra High)".to_string()),
+                model_or_alias: Some(LsModelOrAlias {
+                    model: Some("MODEL_PLACEHOLDER_M709".to_string()),
+                    alias: None,
+                }),
+                provider: Some("MODEL_PROVIDER_GOOGLE".to_string()),
+                model_url: Some(
+                    "gemini-api://or--meta-llama~sllama-4-maverick~cfree~exhigh".to_string(),
+                ),
+                model_id: Some(
+                    "companion/or--meta-llama~sllama-4-maverick~cfree-xhigh".to_string(),
+                ),
+                context_window_options: Vec::new(),
+            },
+            LsModelConfig {
+                label: Some("Qwen4 Max (OpenCode Go) (Max)".to_string()),
+                model_or_alias: Some(LsModelOrAlias {
+                    model: Some("MODEL_PLACEHOLDER_M805".to_string()),
+                    alias: None,
+                }),
+                provider: Some("MODEL_PROVIDER_GOOGLE".to_string()),
+                model_url: Some("gemini-api://ocgo--qwen4-max~emax".to_string()),
+                model_id: Some("companion/ocgo-qwen4-max-max".to_string()),
+                context_window_options: Vec::new(),
+            },
+        ],
+        Instant::now(),
+    );
+
+    let proxy_usage = LsModelUsage {
+        api_provider: Some("API_PROVIDER_GOOGLE_GEMINI".to_string()),
+        response_header: Some(LsResponseHeaderFingerprint {
+            response_id: Some("agyc-canonical-1".to_string()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    for (enum_id, expected_provider, expected_model) in [
+        ("MODEL_PLACEHOLDER_M335", "gemini", "gemini-4-hydrogen"),
+        ("MODEL_PLACEHOLDER_M352", "openai-codex", "o3-mini-high"),
+        ("MODEL_PLACEHOLDER_M366", "ollama", "gemma4:31b"),
+        (
+            "MODEL_PLACEHOLDER_M709",
+            "openrouter",
+            "meta-llama/llama-4-maverick:free",
+        ),
+        ("MODEL_PLACEHOLDER_M805", "opencode-go", "qwen4-max"),
+    ] {
+        let attr = resolve_attribution(
+            &LsStepMetadata {
+                generator_model: Some(enum_id.to_string()),
+                ..Default::default()
+            },
+            &proxy_usage,
+            &catalog,
+        );
+        assert_eq!(attr.source, "proxy", "{enum_id}");
+        assert_eq!(attr.provider, expected_provider, "{enum_id}");
+        assert_eq!(attr.model, expected_model, "{enum_id}");
+    }
+
+    // Uncatalogued meta.model_info.model_url decodes structurally without cross-provider guessing.
+    for (model_url, expected_provider, expected_model) in [
+        (
+            "gemini-api://codex--o3-mini-high~elow",
+            "openai-codex",
+            "o3-mini-high",
+        ),
+        (
+            "gemini-api://ocgo--qwen4-max~ehigh",
+            "opencode-go",
+            "qwen4-max",
+        ),
+        (
+            "gemini-api://ollama--gpt-6.2-sol~eon",
+            "ollama",
+            "gpt-6.2-sol",
+        ),
+        (
+            "gemini-api://gemini--gemini-4-hydrogen-tiered~ehigh",
+            "gemini",
+            "gemini-4-hydrogen",
+        ),
+    ] {
+        let attr = resolve_attribution(
+            &LsStepMetadata {
+                model_info: Some(LsModelInfo {
+                    model_url: Some(model_url.to_string()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            &LsModelUsage::default(),
+            &catalog,
+        );
+        assert_eq!(attr.source, "proxy", "{model_url}");
+        assert_eq!(attr.provider, expected_provider, "{model_url}");
+        assert_eq!(attr.model, expected_model, "{model_url}");
+    }
+
+    // Built-in session header still overrides unbadged gemini-api:// catalog URL to builtin/antigravity.
+    let mut builtin_guard_catalog = ModelCatalog::default();
+    builtin_guard_catalog.update(
+        vec![LsModelConfig {
+            label: Some("Gemini 4 Hydrogen".to_string()),
+            model_or_alias: Some(LsModelOrAlias {
+                model: Some("MODEL_PLACEHOLDER_M391".to_string()),
+                alias: None,
+            }),
+            provider: Some("MODEL_PROVIDER_GOOGLE".to_string()),
+            model_url: Some("gemini-api://gemini--gemini-4-hydrogen".to_string()),
+            model_id: None,
+            context_window_options: Vec::new(),
+        }],
+        Instant::now(),
+    );
+    let builtin_override = resolve_attribution(
+        &LsStepMetadata {
+            generator_model: Some("MODEL_PLACEHOLDER_M391".to_string()),
+            ..Default::default()
+        },
+        &LsModelUsage {
+            api_provider: Some("API_PROVIDER_GOOGLE_GEMINI".to_string()),
+            response_header: Some(LsResponseHeaderFingerprint {
+                session_id_upper: Some("sess-builtin".to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        &builtin_guard_catalog,
+    );
+    assert_eq!(builtin_override.source, "builtin");
+    assert_eq!(builtin_override.provider, "antigravity");
+    assert_eq!(builtin_override.model, "gemini-4-hydrogen");
+
+    // Mixed-case canonical URLs with ~0, ~s, ~c, and ~e escapes decode structurally.
+    for (model_url, expected_provider, expected_model) in [
+        (
+            "gemini-api://or--Anthropic~sClaude-Sonnet-4.6~cfree~exhigh",
+            "openrouter",
+            "Anthropic/Claude-Sonnet-4.6:free",
+        ),
+        (
+            "gemini-api://ollama--Gemma4~c31B~eoff",
+            "ollama",
+            "Gemma4:31B",
+        ),
+        (
+            "gemini-api://codex--GPT-6.2-Sol~emax",
+            "openai-codex",
+            "GPT-6.2-Sol",
+        ),
+        (
+            "gemini-api://gemini--Gemini-4-Hydrogen~0beta~eminimal",
+            "gemini",
+            "Gemini-4-Hydrogen~beta",
+        ),
+    ] {
+        let attr = resolve_attribution(
+            &LsStepMetadata {
+                model_info: Some(LsModelInfo {
+                    model_url: Some(model_url.to_string()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            &LsModelUsage::default(),
+            &catalog,
+        );
+        assert_eq!(attr.source, "proxy", "{model_url}");
+        assert_eq!(attr.provider, expected_provider, "{model_url}");
+        assert_eq!(attr.model, expected_model, "{model_url}");
     }
 }

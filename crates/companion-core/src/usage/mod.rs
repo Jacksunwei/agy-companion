@@ -567,6 +567,81 @@ pub(super) fn canonicalize_usage_model_or_display(raw: &str) -> String {
     crate::models::canonicalize_model_id(trimmed)
 }
 
+fn truncate_usage_model_id(s: &str) -> String {
+    s.chars().take(crate::models::MAX_MODEL_ID_LEN).collect()
+}
+
+/// Normalizes a model identifier for usage storage/read/stats according to its `provider`:
+/// - For `"opencode-go"`, strips `gemini-api://`/`companion/`/`models/` wrappers, decodes canonical
+///   `ocgo--<escaped>[~e<effort>]` slugs, and strips legacy `ocgo-` prefixes (+ picker effort
+///   suffixes only when `ocgo-` prefixed), while preserving bare upstream IDs like `"qwen4-max"`.
+/// - For all other providers, delegates to [`canonicalize_usage_model_or_display`].
+pub fn canonicalize_usage_model_for_provider(provider: &str, raw: &str) -> String {
+    if provider != "opencode-go" {
+        return canonicalize_usage_model_or_display(raw);
+    }
+
+    let trimmed = raw.trim();
+    if trimmed.contains(' ')
+        && let Some(display) = sanitize_model_display_name(trimmed)
+    {
+        return display;
+    }
+
+    let mut s = trimmed;
+    loop {
+        let lower = s.to_ascii_lowercase();
+        if lower.starts_with("gemini-api://") {
+            s = s["gemini-api://".len()..].trim_start_matches('/');
+            continue;
+        }
+        if lower.starts_with("companion/") {
+            s = s["companion/".len()..].trim_start_matches('/');
+            continue;
+        }
+        if lower.starts_with("models/") {
+            s = s["models/".len()..].trim_start_matches('/');
+            continue;
+        }
+        break;
+    }
+    let s = s.trim_matches('/').trim();
+    let cleaned: String = s
+        .chars()
+        .filter(|c| c.is_ascii_graphic() && *c != '"' && *c != '\\')
+        .collect();
+    if cleaned.is_empty() {
+        return "unknown".to_string();
+    }
+
+    if cleaned.len() >= 6 && cleaned[..6].eq_ignore_ascii_case("ocgo--") {
+        if cleaned.starts_with("ocgo--")
+            && let Ok(routed) = crate::models::parse_routing_slug(&cleaned)
+            && routed.target.provider == crate::models::ProviderId::OpenCodeGo
+        {
+            return truncate_usage_model_id(&routed.target.upstream_model);
+        }
+        return truncate_usage_model_id(&cleaned);
+    }
+
+    if let Some(upstream) = crate::opencode_go::opencode_go_upstream_model(&cleaned) {
+        let (base, _) = crate::opencode_go::split_opencode_go_effort_suffix(upstream);
+        return truncate_usage_model_id(base);
+    }
+
+    if cleaned.len() > 5 && cleaned[..5].eq_ignore_ascii_case("ocgo-") {
+        let rest = &cleaned[5..];
+        if !rest.starts_with('-') {
+            let (base, _) = crate::opencode_go::split_opencode_go_effort_suffix(rest);
+            if !base.is_empty() {
+                return truncate_usage_model_id(base);
+            }
+        }
+    }
+
+    truncate_usage_model_id(&cleaned)
+}
+
 impl UsageEvent {
     fn from_parts(
         provider: &str,
@@ -576,7 +651,7 @@ impl UsageEvent {
         latency_ms: u64,
     ) -> Self {
         let raw_model = model.into();
-        let model = canonicalize_usage_model_or_display(&raw_model);
+        let model = canonicalize_usage_model_for_provider(provider, &raw_model);
         Self {
             timestamp_utc: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
             request_id: format!("proxy:{}", Uuid::new_v4()),
@@ -1365,6 +1440,54 @@ mod tests {
         assert_eq!(
             UsageEvent::from_antigravity_builtin("\x07 \x08", &usage, 10).model,
             "unknown"
+        );
+
+        // OpenCode Go bare IDs preserve `-max`/`-high`/`-low` while canonical/legacy prefixes strip cleanly.
+        assert_eq!(
+            UsageEvent::from_opencode_go("ocgo--deepseek-v4.1-flash~emax", &usage, 10).model,
+            "deepseek-v4.1-flash"
+        );
+        assert_eq!(
+            UsageEvent::from_opencode_go("qwen4-max", &usage, 10).model,
+            "qwen4-max"
+        );
+        assert_eq!(
+            canonicalize_usage_model_for_provider(
+                "opencode-go",
+                "gemini-api://ocgo--qwen4-max~ehigh"
+            ),
+            "qwen4-max"
+        );
+        assert_eq!(
+            canonicalize_usage_model_for_provider(
+                "opencode-go",
+                "companion/ocgo-deepseek-v4.1-flash-max"
+            ),
+            "deepseek-v4.1-flash"
+        );
+        assert_eq!(
+            canonicalize_usage_model_for_provider("opencode-go", "ocgo-glm-5.4"),
+            "glm-5.4"
+        );
+        assert_eq!(
+            canonicalize_usage_model_for_provider("opencode-go", "ocgo-qwen4-max"),
+            "qwen4-max"
+        );
+        assert_eq!(
+            canonicalize_usage_model_for_provider("opencode-go", "custom-model-high"),
+            "custom-model-high"
+        );
+        assert_eq!(
+            canonicalize_usage_model_for_provider("opencode-go", "OCGO--glm-5.4"),
+            "OCGO--glm-5.4"
+        );
+        assert_eq!(
+            canonicalize_usage_model_for_provider("opencode-go", "ocgo--bad~ebogus"),
+            "ocgo--bad~ebogus"
+        );
+        assert_eq!(
+            canonicalize_usage_model_for_provider("gemini", "models/gemini-4-neon-medium"),
+            "gemini-4-neon"
         );
     }
 }

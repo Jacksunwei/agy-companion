@@ -30,7 +30,7 @@ use super::sqlite::{
     SQLITE_BUSY_TIMEOUT_MS, check_schema_version, db_error, read_user_version_with_busy_retry,
     sqlite_i64_to_u64, validate_sqlite_paths,
 };
-use super::{USAGE_DB_FILENAME, sanitize_conversation_id};
+use super::{USAGE_DB_FILENAME, canonicalize_usage_model_for_provider, sanitize_conversation_id};
 use crate::config::CoreError;
 use crate::fs_safe;
 use crate::protocol::{ModelSessionStats, SubagentModelStats};
@@ -284,7 +284,10 @@ fn query_by_model(
     let mut folded: BTreeMap<(String, String, String), ModelSessionStats> = BTreeMap::new();
     let mut last_persisted_at_utc: Option<String> = None;
     for row in rows {
-        let (row, is_subagent, newest_utc) = row.map_err(|err| db_error(db_path, err))?;
+        let (mut row, is_subagent, newest_utc) = row.map_err(|err| db_error(db_path, err))?;
+        if row.provider == "opencode-go" {
+            row.model = canonicalize_usage_model_for_provider(&row.provider, &row.model);
+        }
         if let Some(newest) = newest_utc
             && last_persisted_at_utc
                 .as_deref()
