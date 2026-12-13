@@ -25,6 +25,7 @@ Record significant trade-offs and why chosen approaches beat alternatives as the
 
 - [ADR 0001: Ollama Native Adapter, Cloud-Only v1 & Pinned `M365+` Slots](decisions/0001-ollama-native-adapter.md) — Why `OllamaProvider` uses Ollama Native (`/api/chat`, `/api/tags`, `/api/show`, `/api/balance`, `/api/usage`) separately from a future `OpenAiCompatProvider`, Cloud-only v1 (`https://ollama.com` + `0600` `auth/ollama.json`), verified `M365..=M399` slot headroom below `M400`, Tier 2 mid-chat sentinel injection, colon / `gpt-oss` safeguards, and per-family `iconDetails` addendum.
 - [ADR 0002: Reusable `ChatCompletionAdapter` & OpenRouter Backend Integration](decisions/0002-chat-completions-adapter-and-openrouter.md) — Why OpenRouter uses `/api/v1/chat/completions` via a reusable SQLite-free `ChatCompletionAdapter` + `ChatCompletionDialect`, base64 `agyc:chat:v1:` `reasoning_details[]` round-tripping, disjoint `M700..=M799` slots, bijective `or--` proxy slugs, sibling `openrouter-quota.db` preserving `usage.db` `v4`, and dark/dormant backend-first rollout.
+- [ADR 0003: Unified Canonical Model ID & Bijective Wire Routing Slug](decisions/0003-canonical-model-routing-slug.md) — Why all 5 providers unify on `<provider_code>--<escaped_upstream>[~e<effort>]` (`~0`/`~s`/`~c` escapes, `or--` unchanged), `ProviderId`/`CanonicalModelRef`/`RoutedModel` single-boundary dispatch, `GeminiProvider` upstream path rewrite, indefinite `parse_legacy_slug()` compatibility, and zero stored-data migration.
 
 ## Active Proposals (`docs/proposals/`)
 
