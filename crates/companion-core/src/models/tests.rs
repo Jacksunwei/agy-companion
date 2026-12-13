@@ -1150,7 +1150,12 @@ fn canonicalize_model_id_unifies_variants_prefixes_ollama_and_sanitizes() {
         // Preserved non-curated Ollama, HuggingFace refs, :tag, namespace/model:tag, and non-Bool *-on
         ("companion/qwen-max", Some("qwen-max")),
         ("qwen3-max", Some("qwen3-max")),
+        ("qwen4-max", Some("qwen4-max")),
         ("gemini-api://qwen2.5-max", Some("qwen2.5-max")),
+        (
+            "ocgo-deepseek-v4.1-flash-max",
+            Some("ocgo-deepseek-v4.1-flash"),
+        ),
         (
             "hf.co/myuser/models/qwen-max",
             Some("hf.co/myuser/models/qwen-max"),
@@ -1173,6 +1178,14 @@ fn canonicalize_model_id_unifies_variants_prefixes_ollama_and_sanitizes() {
         ("companion/kimi-k3.1-pro-on", Some("kimi-k3.1-pro-on")),
         ("gemini-4-hydrogen-on", Some("gemini-4-hydrogen-on")),
         // OpenRouter proxy slugs, curated companion effort variants, and canonical <org>/<model> IDs
+        (
+            "companion/or--anthropic~sclaude-opus-5.5-high",
+            Some("anthropic/claude-opus-5.5"),
+        ),
+        (
+            "or--anthropic~sclaude-opus-5.5~ehigh",
+            Some("anthropic/claude-opus-5.5"),
+        ),
         (
             "or--anthropic~sclaude-sonnet-5.5",
             Some("anthropic/claude-sonnet-5.5"),
@@ -1201,6 +1214,7 @@ fn canonicalize_model_id_unifies_variants_prefixes_ollama_and_sanitizes() {
             "or--openai~so3-mini-high~ehigh",
             Some("openai/o3-mini-high"),
         ),
+        ("or--openai~so3-mini-high", Some("openai/o3-mini-high")),
         (
             "companion/or--openai~so3-mini-high",
             Some("openai/o3-mini-high"),
@@ -1211,6 +1225,29 @@ fn canonicalize_model_id_unifies_variants_prefixes_ollama_and_sanitizes() {
         ("vendor/model-max", Some("vendor/model-max")),
         ("OpenAI/GPT-4o-Mini", Some("OpenAI/GPT-4o-Mini")),
         ("or--malformed-high", Some("or--malformed-high")),
+        ("or--no-slash-high", Some("or--no-slash-high")),
+        // Unified canonical routing slugs across all 5 providers
+        ("ollama--gemma4~c31b~eon", Some("gemma4:31b")),
+        ("gemini-api://ollama--gemma4~c31b~eon", Some("gemma4:31b")),
+        ("gemini-api://ollama--gemma4~c31b~eoff", Some("gemma4:31b")),
+        ("ollama--qwen4-max~eoff", Some("qwen4-max")),
+        ("codex--gpt-6.2-sol~exhigh", Some("gpt-6.2-sol")),
+        ("ocgo--qwen4-max", Some("qwen4-max")),
+        (
+            "ocgo--deepseek-v4.1-flash~emax",
+            Some("deepseek-v4.1-flash"),
+        ),
+        ("gemini--gemini-4-hydrogen~ehigh", Some("gemini-4-hydrogen")),
+        (
+            "gemini--gemini-4-hydrogen-custom~ehigh",
+            Some("gemini-4-hydrogen-custom"),
+        ),
+        (
+            "gemini--gemini-4-hydrogen-tiered~ehigh",
+            Some("gemini-4-hydrogen"),
+        ),
+        ("codex--bad~z-high", Some("codex--bad~z-high")),
+        ("ocgo--~emax", Some("ocgo--~emax")),
         // Sanitization & empty fallbacks
         ("  mod\"el\\\n\r\t\x00🌍-ok  ", Some("model-ok")),
         ("gemini-4-hydrogen-high\n\x00", Some("gemini-4-hydrogen")),

@@ -1,6 +1,6 @@
 ---
 status: canonical
-last_verified: 2026-12-08
+last_verified: 2026-12-13
 ---
 
 # `agy-companion` Architecture Specification
@@ -68,6 +68,7 @@ agy-companion/
 │   │                                 #   nested v1 config, fs_safe TOCTOU/atomic guards, auth/ AuthStore,
 │   │                                 #   codex_quota/ollama_quota/openrouter_quota stores, update policy, protocol wire DTOs,
 │   │                                 #   validation, Gemini/Codex/Ollama/OpenRouter/OpenCode Go catalogs, redaction,
+│   │                                 #   models/routing/{mod,tests}.rs (CanonicalModelRef & unified slug codec),
 │   │                                 #   usage/{mod,sqlite,query,session,agy_projects}, and shell hooks
 │   ├── companion-providers/          # Upstream provider adapters (raw reqwest + rustls, direct 1-hop Gemini <-> Provider):
 │   │                                 #   gemini (byte-for-byte pass-through + usage tee)
@@ -78,7 +79,7 @@ agy-companion/
 │   │                                 #   openrouter (OpenRouterProvider composing ChatCompletionAdapter + /models & /key)
 │   │                                 #   opencode_go (OpenCodeGoProvider: ChatCompletionAdapter + ResponsesAdapter dialects, live catalog)
 │   │                                 #   ls_client (Antigravity Language Server RPC client)
-│   ├── companion-proxy/              # Axum/Hyper local HTTP server, SSE streaming, /health, /api/stats, UsageSink wiring
+│   ├── companion-proxy/              # Axum/Hyper local HTTP server, parse_routing_slug() dispatch, SSE tee, CloudCode catalog, /api/stats
 │   ├── companion-ui/                 # Embedded Sidecar Web UI (`ui/dist/index.html` via include_str!,
 │   │                                 #   SettingsSnapshot/UsageSummary DTOs, redacted settings read/write handlers)
 │   └── companion-cli/                # Single binary `agy-companion` (`serve` [proxy + sidecar_ui.rs], `install`,
@@ -116,21 +117,31 @@ agy-companion/
 
 ---
 
-## 4. Core Proxy Pipeline: Single Inbound Schema, Direct Adapters
+## 4. Core Proxy Pipeline: Single Inbound Schema, Unified Routing Slug & Direct Adapters
 
-Because Antigravity CLI, IDE extensions, and SDK all speak **one inbound wire format — the Gemini API** (`/v1beta/models/{model}:generateContent` & `:streamGenerateContent`) — **no Canonical IR is needed**. Direct 1-hop `Gemini ↔ Provider` adapters already scale `O(N)`, halve boilerplate, and avoid losing Gemini-native fields (thought signatures, `parts`, `cachedContent`) through a middle struct.
+Because Antigravity CLI, IDE extensions, and SDK all speak **one inbound wire format — the Gemini API** (`/v1beta/models/{slug}:generateContent` & `:streamGenerateContent`) — **no Canonical IR is needed**. Direct 1-hop `Gemini ↔ Provider` adapters already scale `O(N)`, halve boilerplate, and avoid losing Gemini-native fields (thought signatures, `parts`, `cachedContent`) through a middle struct.
 
 ```mermaid
 flowchart LR
-    Caller["Antigravity CLI / IDE / SDK (Gemini API inbound)"] --> Router["companion-proxy Router (127.0.0.1:24141)"]
-    Router -->|"Gemini model route"| FastPath["Gemini Byte-for-Byte Pass-Through"]
-    Router -->|"Non-Gemini model route"| Adapter["Direct 1-Hop Adapter (Gemini to Provider)"]
+    Caller["Antigravity CLI / IDE / SDK (Gemini API inbound)"] --> Router["companion-proxy routes/gemini.rs (127.0.0.1:24141)<br/>parse_routing_slug() -> exhaustive match ProviderId"]
+    Router -->|"ProviderId::Gemini<br/>(rewrite /v1beta/models/&lt;upstream&gt;:&lt;action&gt;)"| FastPath["Gemini Byte-for-Byte Pass-Through"]
+    Router -->|"Codex / Ollama / OpenRouter / OpenCode Go<br/>(upstream_model + Option&lt;RoutingEffort&gt;)"| Adapter["Direct 1-Hop Adapter (Gemini to Provider)"]
     FastPath --> Gemini["Gemini API (generativelanguage.googleapis.com)"]
-    Adapter --> Upstream["Upstream Provider (Codex / Ollama Cloud / OpenRouter / OpenCode Go / Chat Completions)"]
+    Adapter --> Upstream["Upstream Provider (Codex / Ollama Cloud / OpenRouter / OpenCode Go)"]
     Gemini -.->|"usageMetadata"| Sink["UsageSink Trait (SqliteUsageSink)"]
     Upstream -.->|"token counts"| Sink
     UI["Antigravity Sidecar Web UI (Aux Pane / Global)"] <-->|"redacted config + health/stats"| Router
 ```
+
+### Unified Bijective Wire Routing Slug ([ADR 0003](../decisions/0003-canonical-model-routing-slug.md))
+
+| Component | Contract |
+| --- | --- |
+| **Canonical types (`companion-core/src/models/routing/`)** | `ProviderId` (`Gemini` / `OpenAiCodex` / `Ollama` / `OpenRouter` / `OpenCodeGo`), `CanonicalModelRef { provider, upstream_model }`, `RoutingEffort` (`Off`, `On`, `Minimal`, `Low`, `Medium`, `High`, `XHigh`, `Max`), and `RoutedModel { target, effort }`. |
+| **Wire slug format** | `<provider_code>--<escaped_upstream>[~e<effort>]` with provider codes `gemini`, `codex`, `ollama`, `or`, `ocgo`; bijective escapes `~` → `~0`, `/` → `~s`, `:` → `~c`; optional `~e<effort>` suffix; bounded printable ASCII (`<= 256` bytes, no `?`, `#`, `\`, `%`, `;`, `/`, `..`). |
+| **Single parse & dispatch boundary (`routes/gemini.rs`)** | `parse_routing_slug()` validates and decodes once before an exhaustive `match routed.target.provider`. Malformed known `<provider_code>--` slugs fail closed with `400` without falling back; unprefixed inputs delegate indefinitely to `parse_legacy_slug()` (bare Gemini/Codex/Ollama IDs and legacy `ocgo-<id>[-<effort>]`). |
+| **AI Studio path rewrite** | For `ProviderId::Gemini`, `routes/gemini.rs` rewrites inbound paths to `/v1beta/models/<upstream_model>:<action>[?query]` on both the initial forward and `thought_sig` `400` retry (`GeminiProvider::forward_gemini` also unwraps `gemini--` if invoked directly). |
+| **Catalog, CLI & attribution** | `cloudcode/catalog.rs` emits `modelUrl: "gemini-api://<routing_slug>"` and `companion-cli models --json` emits `models/<routing_slug>`, leaving `groupedModels` keys (`companion/<id>`) and `MODEL_PLACEHOLDER_M*` slot tables untouched and keeping `GET /v1beta/models` legacy-compatible (`models/gemma4:31b`, `models/ocgo-*`). `ls_collector/catalog.rs` decodes `model_url` via `parse_routing_slug()` first before legacy fallback heuristics. |
 
 If a second inbound format is ever added later, shared types can be factored into an IR when real duplication exists.
 
@@ -190,7 +201,7 @@ Path resolution lives in pure, deterministic helpers in `companion-core` and app
 - Ollama Cloud supports Ollama Native (`/api/chat`, `/api/tags`, `/api/show`, `/api/balance`, `/api/usage`), OpenAI (`/v1/chat/completions`), and Anthropic (`/v1/messages`), **not** the Gemini API schema.
 - **Ollama Native (`OllamaProvider`, Cloud-only v1):** Direct 1-hop `Gemini ↔ Ollama Native` adapter (`POST /api/chat` NDJSON/unary, `GET /api/tags`, `POST /api/show`, `GET /api/balance`, `GET /api/usage`) targeting `https://ollama.com` with `Authorization: Bearer <OLLAMA_API_KEY>` stored in `0600` `auth/ollama.json` inside `0700` `auth/`. See [ADR 0001](../decisions/0001-ollama-native-adapter.md); local Ollama (`http://127.0.0.1:11434`) is deferred to a future additive PR.
 - **Reusable `ChatCompletionAdapter` + `OpenRouterProvider`:** Direct 1-hop composition-based `Gemini ↔ /v1/chat/completions` adapter parameterized by `ChatCompletionDialect` (`crates/companion-providers/src/chat_completions/`) serving **OpenRouter** (`auth/openrouter.json`, Policy 3 coding-fitness tagging, Tier 3 `zdr_only` enforcement, disjoint `M700..=M799` slots, bijective `or--` proxy slugs, `openrouter-quota.db`) and future OpenAI-compatible backends (DeepSeek, Groq, Together, LiteLLM, vLLM, Fireworks). See [ADR 0002](../decisions/0002-chat-completions-adapter-and-openrouter.md), [`openrouter-provider.md`](openrouter-provider.md), and [`aux-panel-ui.md`](aux-panel-ui.md).
-- **OpenCode Go (`OpenCodeGoProvider`):** Subscription backend (`auth/opencode-go.json`, live public `GET /v1/models` catalog, disjoint `M800..=M899` slots, `ocgo-` proxy IDs) whose chat-completions models run through `ChatCompletionAdapter` (`OpenCodeGoDialect`) and Responses-only models run through `ResponsesAdapter` (`OpenCodeGoResponsesDialect`). See [`opencode-go-provider.md`](opencode-go-provider.md).
+- **OpenCode Go (`OpenCodeGoProvider`):** Subscription backend (`auth/opencode-go.json`, live public `GET /v1/models` catalog, disjoint `M800..=M899` slots, canonical `ocgo--<escaped>[~e<effort>]` routing slugs with legacy `ocgo-*` fallback, bare `upstream_model` usage accounting) whose chat-completions models run through `ChatCompletionAdapter` (`OpenCodeGoDialect`) and Responses-only models run through `ResponsesAdapter` (`OpenCodeGoResponsesDialect`). See [`opencode-go-provider.md`](opencode-go-provider.md).
 
 ---
 

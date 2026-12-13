@@ -1218,15 +1218,34 @@ fn canonicalize_model_id_step(raw: &str) -> Option<String> {
         return None;
     }
 
-    if cleaned.starts_with(OPENROUTER_PROXY_SLUG_PREFIX) {
-        if had_companion_prefix
+    if let Some((prefix, _)) = cleaned.split_once("--")
+        && ProviderId::from_wire_prefix(prefix).is_some()
+    {
+        if prefix == "or"
+            && had_companion_prefix
             && let Some(canonical) =
                 openrouter::canonicalize_companion_openrouter_effort_slug(&cleaned)
         {
             return Some(truncate_model_id(&canonical));
         }
-        if let Some((canonical, _effort)) = parse_openrouter_proxy_slug(&cleaned) {
-            return Some(truncate_model_id(&canonical));
+        if let Ok(routed) = parse_routing_slug(&cleaned) {
+            return match routed.target.provider {
+                ProviderId::Gemini => {
+                    let upstream = &routed.target.upstream_model;
+                    if upstream
+                        .split_once("--")
+                        .is_some_and(|(p, _)| ProviderId::from_wire_prefix(p).is_some())
+                    {
+                        Some(truncate_model_id(upstream))
+                    } else {
+                        canonicalize_model_id_step(upstream)
+                    }
+                }
+                ProviderId::OpenAiCodex
+                | ProviderId::Ollama
+                | ProviderId::OpenRouter
+                | ProviderId::OpenCodeGo => Some(truncate_model_id(&routed.target.upstream_model)),
+            };
         }
         return Some(truncate_model_id(&cleaned));
     }
