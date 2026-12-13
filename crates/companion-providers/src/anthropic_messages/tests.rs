@@ -67,6 +67,7 @@ fn claude_haiku_caps() -> AnthropicModelCapabilities {
         supports_top_k: false,
         supports_pdf: true,
         supports_explicit_cache: true,
+        strict_thinking_tool_chain: true,
         adaptive_summarized_display: true,
         mutually_exclusive_temp_and_top_p: true,
     }
@@ -86,6 +87,7 @@ fn qwen_budget_caps() -> AnthropicModelCapabilities {
         supports_top_k: true,
         supports_pdf: false,
         supports_explicit_cache: true,
+        strict_thinking_tool_chain: false,
         adaptive_summarized_display: false,
         mutually_exclusive_temp_and_top_p: false,
     }
@@ -105,6 +107,7 @@ fn minimax_toggle_caps() -> AnthropicModelCapabilities {
         supports_top_k: false,
         supports_pdf: false,
         supports_explicit_cache: false,
+        strict_thinking_tool_chain: false,
         adaptive_summarized_display: false,
         mutually_exclusive_temp_and_top_p: false,
     }
@@ -225,46 +228,56 @@ fn thinking_signature_roundtrip_and_deny_unknown_fields() {
         decode_anthropic_thinking_signature(ANTHROPIC_THOUGHT_SIGNATURE_PREFIX, &tampered),
         None
     );
-
-    // Pre-decode 512 KiB size cap rejects oversized strings before base64 decoding.
-    let oversized = "A".repeat(MAX_ANTHROPIC_REASONING_SIGNATURE_BYTES + 1);
-    assert_eq!(
-        decode_anthropic_thinking_signature(ANTHROPIC_THOUGHT_SIGNATURE_PREFIX, &oversized),
-        None
-    );
 }
 
 #[test]
-fn thinking_accumulator_overflow_suppresses_signature_cleanly() {
+fn thinking_accumulator_roundtrips_large_multi_block_signatures_cleanly() {
     let mut acc = AnthropicThinkingAccumulator::new();
-    let big_thinking = "x".repeat(200 * 1024);
+    let big_thinking = "x".repeat(300 * 1024);
     acc.push_block(AnthropicThinkingBlock::Thinking {
         thinking: big_thinking.clone(),
         signature: "sig-1".to_string(),
     });
-    assert!(!acc.is_overflowed());
     acc.push_block(AnthropicThinkingBlock::Thinking {
-        thinking: big_thinking,
+        thinking: big_thinking.clone(),
         signature: "sig-2".to_string(),
     });
-    assert!(acc.is_overflowed());
+    let sig = acc
+        .drain_signature(ANTHROPIC_THOUGHT_SIGNATURE_PREFIX)
+        .expect("large > 512 KiB thinking blocks must encode without overflow");
+    assert!(sig.len() > 512 * 1024);
+    let decoded =
+        decode_anthropic_thinking_signature(ANTHROPIC_THOUGHT_SIGNATURE_PREFIX, &sig).unwrap();
+    assert_eq!(decoded.len(), 2);
     assert_eq!(
-        acc.drain_signature(ANTHROPIC_THOUGHT_SIGNATURE_PREFIX),
-        None
+        decoded[0],
+        AnthropicThinkingBlock::Thinking {
+            thinking: big_thinking.clone(),
+            signature: "sig-1".to_string(),
+        }
+    );
+    assert_eq!(
+        decoded[1],
+        AnthropicThinkingBlock::Thinking {
+            thinking: big_thinking,
+            signature: "sig-2".to_string(),
+        }
     );
 
     let mut acc_count = AnthropicThinkingAccumulator::new();
-    for i in 0..=MAX_ANTHROPIC_THINKING_BLOCKS {
+    for i in 0..=80 {
         acc_count.push_block(AnthropicThinkingBlock::Thinking {
             thinking: format!("t{i}"),
             signature: format!("s{i}"),
         });
     }
-    assert!(acc_count.is_overflowed());
-    assert_eq!(
-        acc_count.drain_signature(ANTHROPIC_THOUGHT_SIGNATURE_PREFIX),
-        None
-    );
+    let count_sig = acc_count
+        .drain_signature(ANTHROPIC_THOUGHT_SIGNATURE_PREFIX)
+        .expect("> 64 thinking blocks must encode without truncation or overflow");
+    let count_decoded =
+        decode_anthropic_thinking_signature(ANTHROPIC_THOUGHT_SIGNATURE_PREFIX, &count_sig)
+            .unwrap();
+    assert_eq!(count_decoded.len(), 81);
 }
 
 // --- Request translation tests ---
@@ -272,8 +285,12 @@ fn thinking_accumulator_overflow_suppresses_signature_cleanly() {
 #[test]
 fn request_step1_handles_roles_inline_data_tool_correlation_and_partitioning() {
     let dialect = TestDialect::default();
-    let sig_valid = encode_anthropic_thinking_signature(
+    let haiku_prefix = scope_anthropic_thought_signature_prefix(
         ANTHROPIC_THOUGHT_SIGNATURE_PREFIX,
+        "claude-haiku-5-5",
+    );
+    let sig_valid = encode_anthropic_thinking_signature(
+        &haiku_prefix,
         &[AnthropicThinkingBlock::Thinking {
             thinking: "step 1".to_string(),
             signature: "sig-step-1".to_string(),
@@ -726,8 +743,12 @@ fn request_step3_tool_choice_thinking_guards_and_trailing_tool_chain() {
     assert!(out_chain.get("output_config").is_none());
 
     // 5. Trailing tool-chain WITH thinking signature on assistant -> keeps thinking active
-    let valid_sig = encode_anthropic_thinking_signature(
+    let haiku_prefix = scope_anthropic_thought_signature_prefix(
         ANTHROPIC_THOUGHT_SIGNATURE_PREFIX,
+        "claude-haiku-5-5",
+    );
+    let valid_sig = encode_anthropic_thinking_signature(
+        &haiku_prefix,
         &[AnthropicThinkingBlock::Thinking {
             thinking: "thought".to_string(),
             signature: "sig-ok".to_string(),
@@ -1316,26 +1337,26 @@ async fn adapter_401_retry_and_connect_retry_on_instant_fail_https() {
 }
 
 #[test]
-fn sse_concurrent_open_thinking_blocks_enforce_380kib_cap_and_reclaim_overwrites() {
+fn sse_concurrent_open_thinking_blocks_stream_and_emit_large_signature_and_reclaim_overwrites() {
     let mut sse = AnthropicSseTranslator::with_config(AnthropicTranslatorConfig::standard("Test"));
-    let chunk_200k = "t".repeat(200 * 1024);
+    let chunk_300k = "t".repeat(300 * 1024);
 
-    // Block 0 opens with 200 KiB thinking; still under 380 KiB.
+    // Block 0 opens with 300 KiB thinking.
     let start0 = format!(
         "event: content_block_start\ndata: {{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{{\"type\":\"thinking\",\"thinking\":\"\"}}}}\n\n\
-         event: content_block_delta\ndata: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"thinking_delta\",\"thinking\":\"{chunk_200k}\"}}}}\n\n\
+         event: content_block_delta\ndata: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"thinking_delta\",\"thinking\":\"{chunk_300k}\"}}}}\n\n\
          event: content_block_delta\ndata: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"signature_delta\",\"signature\":\"sig0\"}}}}\n\n"
     );
     let frames0 = sse.push_chunk(start0.as_bytes()).unwrap();
     assert!(!frames0.is_empty(), "visible thinking still streams");
 
-    // Block 1 opens concurrently with 200 KiB redacted_thinking -> aggregate 400 KiB > 380 KiB.
+    // Block 1 opens concurrently with 300 KiB redacted_thinking -> aggregate 600 KiB > 512 KiB.
     let start1 = format!(
-        "event: content_block_start\ndata: {{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{{\"type\":\"redacted_thinking\",\"data\":\"{chunk_200k}\"}}}}\n\n"
+        "event: content_block_start\ndata: {{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{{\"type\":\"redacted_thinking\",\"data\":\"{chunk_300k}\"}}}}\n\n"
     );
     sse.push_chunk(start1.as_bytes()).unwrap();
 
-    // Stop blocks + text + message_stop: visible text still arrives, zero thoughtSignature emitted.
+    // Stop blocks + text + message_stop: visible text arrives AND large thoughtSignature is emitted.
     let tail = concat!(
         "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
         "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
@@ -1348,9 +1369,28 @@ fn sse_concurrent_open_thinking_blocks_enforce_380kib_cap_and_reclaim_overwrites
     frames.extend(sse.finish().unwrap());
     let serialized = serde_json::to_string(&frames).unwrap();
     assert!(serialized.contains("\"text\":\"done\""), "{serialized}");
-    assert!(
-        !serialized.contains("thoughtSignature"),
-        "overflowed concurrent thinking blocks must suppress thoughtSignature: {serialized}"
+    let emitted_sig = frames
+        .iter()
+        .find_map(|frame| {
+            frame
+                .pointer("/candidates/0/content/parts/0/thoughtSignature")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .expect("large concurrent thinking blocks must still emit thoughtSignature");
+    assert!(emitted_sig.len() > 512 * 1024);
+    let decoded =
+        decode_anthropic_thinking_signature(ANTHROPIC_THOUGHT_SIGNATURE_PREFIX, &emitted_sig)
+            .unwrap();
+    assert_eq!(
+        decoded,
+        vec![
+            AnthropicThinkingBlock::Thinking {
+                thinking: chunk_300k.clone(),
+                signature: "sig0".to_string(),
+            },
+            AnthropicThinkingBlock::RedactedThinking { data: chunk_300k },
+        ]
     );
 
     // Overwriting an open tool_use index reclaims its tool_args_bytes budget.
@@ -1424,6 +1464,7 @@ fn unfit_budget_thinking_drops_before_tool_choice_guard_preserving_forced_tool()
         reasoning_budget_max: Some(131_072),
         efforts: vec!["low", "high"],
         tool_choices: Some(vec!["auto", "none", "tool"]),
+        strict_thinking_tool_chain: true,
         ..AnthropicModelCapabilities::default()
     };
     let resolved = resolved_with(caps, None);
@@ -1588,6 +1629,7 @@ fn trailing_tool_chain_disables_thinking_before_tool_choice_guard_preserving_for
         reasoning_budget_max: Some(131_072),
         efforts: vec!["low", "high"],
         tool_choices: Some(vec!["auto", "none", "tool"]),
+        strict_thinking_tool_chain: true,
         ..AnthropicModelCapabilities::default()
     };
     let resolved = resolved_with(caps, None);
@@ -2132,4 +2174,391 @@ fn clamp_anthropic_tool_choice_none_with_tool_history_preserves_tools_and_rewrit
     clamp_anthropic_tool_choice(body.as_object_mut().unwrap(), Some(&["required"]));
     assert!(body.get("tools").is_some());
     assert!(body.get("tool_choice").is_none());
+}
+
+#[test]
+fn strict_thinking_tool_chain_false_preserves_thinking_on_tool_result_turns() {
+    let dialect = TestDialect::default();
+    let req_with_tool_result = serde_json::to_vec(&json!({
+        "contents": [
+            { "role": "user", "parts": [{ "text": "search" }] },
+            { "role": "model", "parts": [{ "functionCall": { "id": "call_1", "name": "lookup", "args": { "q": "x" } } }] },
+            { "role": "user", "parts": [{ "functionResponse": { "id": "call_1", "name": "lookup", "response": { "ok": true } } }] }
+        ],
+        "generationConfig": { "thinkingConfig": { "thinkingLevel": "HIGH" } }
+    }))
+    .unwrap();
+
+    // Non-Claude budget model (`strict_thinking_tool_chain: false`) keeps thinking enabled.
+    let qwen_resolved = ResolvedMessagesModel {
+        upstream_model: "qwen4-max".to_string(),
+        canonical_model: "qwen4-max".to_string(),
+        effort_override: None,
+        caps: qwen_budget_caps(),
+    };
+    let out_qwen =
+        translate_gemini_to_messages_request(&dialect, &qwen_resolved, &req_with_tool_result, true)
+            .unwrap();
+    assert_eq!(out_qwen["thinking"]["type"], "enabled");
+
+    // Non-Claude adaptive model (`strict_thinking_tool_chain: false`) keeps adaptive thinking.
+    let mut non_claude_adaptive = claude_haiku_caps();
+    non_claude_adaptive.strict_thinking_tool_chain = false;
+    let out_non_claude_adaptive = translate_gemini_to_messages_request(
+        &dialect,
+        &resolved_with(non_claude_adaptive, None),
+        &req_with_tool_result,
+        true,
+    )
+    .unwrap();
+    assert_eq!(out_non_claude_adaptive["thinking"]["type"], "adaptive");
+
+    // Claude model (`strict_thinking_tool_chain: true`) disables thinking on unsigned tool chain.
+    let out_claude = translate_gemini_to_messages_request(
+        &dialect,
+        &resolved_with(claude_haiku_caps(), None),
+        &req_with_tool_result,
+        true,
+    )
+    .unwrap();
+    assert_eq!(out_claude["thinking"], json!({ "type": "disabled" }));
+}
+
+#[test]
+fn model_scoped_thought_signature_prefix_edge_cases_and_isolation() {
+    // 1. Empty / whitespace-only inputs fail closed on both encode and decode.
+    assert_eq!(
+        scope_anthropic_thought_signature_prefix("", "claude-haiku-5-5"),
+        ""
+    );
+    assert_eq!(
+        scope_anthropic_thought_signature_prefix("   ", "claude-haiku-5-5"),
+        ""
+    );
+    assert_eq!(
+        scope_anthropic_thought_signature_prefix(ANTHROPIC_THOUGHT_SIGNATURE_PREFIX, ""),
+        ""
+    );
+    assert_eq!(
+        scope_anthropic_thought_signature_prefix(ANTHROPIC_THOUGHT_SIGNATURE_PREFIX, "   "),
+        ""
+    );
+    let empty_cfg = AnthropicTranslatorConfig::standard("Test").with_upstream_model("  ");
+    assert_eq!(empty_cfg.thought_signature_prefix, "");
+    let blocks = vec![AnthropicThinkingBlock::Thinking {
+        thinking: "plan".to_string(),
+        signature: "sig-1".to_string(),
+    }];
+    assert_eq!(encode_anthropic_thinking_signature("", &blocks), None);
+    let raw_unscoped =
+        encode_anthropic_thinking_signature(ANTHROPIC_THOUGHT_SIGNATURE_PREFIX, &blocks).unwrap();
+    assert_eq!(decode_anthropic_thinking_signature("", &raw_unscoped), None);
+
+    // 2. Colon ambiguity check: `qwen4-max:free` vs `qwen4-max` and adversarial `:[]`.
+    let qwen_prefix =
+        scope_anthropic_thought_signature_prefix(ANTHROPIC_THOUGHT_SIGNATURE_PREFIX, "qwen4-max");
+    let qwen_free_prefix = scope_anthropic_thought_signature_prefix(
+        ANTHROPIC_THOUGHT_SIGNATURE_PREFIX,
+        "qwen4-max:free",
+    );
+    let qwen_adv_prefix = scope_anthropic_thought_signature_prefix(
+        ANTHROPIC_THOUGHT_SIGNATURE_PREFIX,
+        "qwen4-max:[]",
+    );
+    assert_eq!(qwen_prefix, "agyc:anthropic:v1:qwen4-max:");
+    assert_eq!(qwen_free_prefix, "agyc:anthropic:v1:qwen4-max:free:");
+    let free_sig = encode_anthropic_thinking_signature(&qwen_free_prefix, &blocks).unwrap();
+    let adv_sig = encode_anthropic_thinking_signature(&qwen_adv_prefix, &blocks).unwrap();
+    assert_eq!(
+        decode_anthropic_thinking_signature(&qwen_prefix, &free_sig),
+        None
+    );
+    assert_eq!(
+        decode_anthropic_thinking_signature(&qwen_prefix, &adv_sig),
+        None
+    );
+    assert_eq!(
+        decode_anthropic_thinking_signature(&qwen_free_prefix, &free_sig).unwrap(),
+        blocks
+    );
+
+    // 3. Unscoped legacy `agyc:anthropic:v1:[...]` is rejected under any model-scoped prefix.
+    assert_eq!(
+        decode_anthropic_thinking_signature(&qwen_prefix, &raw_unscoped),
+        None
+    );
+
+    // 4. Dialect/SSE/unary/request cross-model isolation.
+    let dialect = TestDialect::default();
+    let qwen_resolved = ResolvedMessagesModel {
+        upstream_model: "qwen4-max".to_string(),
+        canonical_model: "qwen4-max".to_string(),
+        effort_override: None,
+        caps: qwen_budget_caps(),
+    };
+    let haiku_resolved = resolved_with(claude_haiku_caps(), None);
+
+    let mut qwen_sse = AnthropicSseTranslator::from_dialect(&dialect, &qwen_resolved);
+    let sse_stream = concat!(
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m_qwen\"}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"qwen thought\"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"qwen_sig\"}}\n\n",
+        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"ok\"}}\n\n",
+        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+    );
+    let mut sse_frames = qwen_sse.push_chunk(sse_stream.as_bytes()).unwrap();
+    sse_frames.extend(qwen_sse.finish().unwrap());
+    let sse_sig = sse_frames
+        .iter()
+        .find_map(|f| {
+            f.pointer("/candidates/0/content/parts/0/thoughtSignature")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap();
+    assert!(decode_anthropic_thinking_signature(&qwen_prefix, &sse_sig).is_some());
+
+    let unary_cfg = dialect.translator_config_for_model("qwen4-max");
+    let unary_body = serde_json::to_vec(&json!({
+        "id": "m_qwen_u",
+        "content": [
+            { "type": "thinking", "thinking": "qwen unary", "signature": "qu_sig" },
+            { "type": "text", "text": "done" }
+        ],
+        "stop_reason": "end_turn"
+    }))
+    .unwrap();
+    let (_, unary_out) = translate_messages_unary_response(&unary_cfg, &unary_body, None).unwrap();
+    let unary_sig = unary_out["candidates"][0]["content"]["parts"][1]["thoughtSignature"]
+        .as_str()
+        .unwrap();
+    assert!(decode_anthropic_thinking_signature(&qwen_prefix, unary_sig).is_some());
+
+    // Replaying qwen's signature to claude-haiku-5-5 drops the foreign thinking block.
+    let replay_req = serde_json::to_vec(&json!({
+        "contents": [
+            { "role": "user", "parts": [{ "text": "hi" }] },
+            { "role": "model", "parts": [
+                { "thought": true, "text": "", "thoughtSignature": sse_sig },
+                { "thought": true, "text": "", "thoughtSignature": unary_sig },
+                { "text": "ok" }
+            ]},
+            { "role": "user", "parts": [{ "text": "next" }] }
+        ]
+    }))
+    .unwrap();
+    let out_haiku =
+        translate_gemini_to_messages_request(&dialect, &haiku_resolved, &replay_req, true).unwrap();
+    let haiku_assistant_blocks = out_haiku["messages"][1]["content"].as_array().unwrap();
+    assert_eq!(haiku_assistant_blocks.len(), 1);
+    assert_eq!(haiku_assistant_blocks[0]["type"], "text");
+
+    // Replaying qwen's signature back to qwen4-max preserves both thinking blocks.
+    let out_qwen =
+        translate_gemini_to_messages_request(&dialect, &qwen_resolved, &replay_req, true).unwrap();
+    let qwen_assistant_blocks = out_qwen["messages"][1]["content"].as_array().unwrap();
+    assert_eq!(qwen_assistant_blocks[0]["type"], "thinking");
+    assert_eq!(qwen_assistant_blocks[0]["signature"], "qwen_sig");
+    assert_eq!(qwen_assistant_blocks[1]["type"], "thinking");
+    assert_eq!(qwen_assistant_blocks[1]["signature"], "qu_sig");
+    assert_eq!(qwen_assistant_blocks[2]["type"], "text");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adapter_streaming_and_unary_emit_model_scoped_thought_signatures() {
+    let state = CapturedUpstream::default();
+    let sse_resp = concat!(
+        "event: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\",\"usage\":{\"input_tokens\":10}}}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\",\"thinking\":\"t\"}}\n\n",
+        "event: content_block_delta\ndata: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\",\"signature\":\"s1\"}}\n\n",
+        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":0}\n\n",
+        "event: content_block_start\ndata: {\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\",\"text\":\"ok\"}}\n\n",
+        "event: content_block_stop\ndata: {\"type\":\"content_block_stop\",\"index\":1}\n\n",
+        "event: message_delta\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"output_tokens\":5}}\n\n",
+        "event: message_stop\ndata: {\"type\":\"message_stop\"}\n\n"
+    );
+    let unary_resp = serde_json::to_string(&json!({
+        "id": "m2",
+        "content": [
+            { "type": "thinking", "thinking": "u", "signature": "s2" },
+            { "type": "text", "text": "done" }
+        ],
+        "stop_reason": "end_turn",
+        "usage": { "input_tokens": 5, "output_tokens": 3 }
+    }))
+    .unwrap();
+    state.responses.lock().unwrap().push((
+        StatusCode::OK,
+        vec![("content-type", "text/event-stream")],
+        sse_resp.to_string(),
+    ));
+    state.responses.lock().unwrap().push((
+        StatusCode::OK,
+        vec![("content-type", "application/json")],
+        unary_resp,
+    ));
+
+    let (base_url, handle) = spawn_mock_server(state).await;
+    let adapter = AnthropicMessagesAdapter::new(
+        &base_url,
+        TestDialect::default(),
+        Duration::from_secs(5),
+        Arc::new(WakeDetector::new()),
+    )
+    .unwrap();
+
+    // Streaming for qwen4-max
+    let stream_resp = adapter
+        .forward_gemini(ForwardRequest {
+            path_and_query: "/v1beta/models/qwen4-max:streamGenerateContent?alt=sse".into(),
+            body: Bytes::from_static(br#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#),
+            content_type: Some("application/json".into()),
+            api_key_override: None,
+            conversation_id: None,
+        })
+        .await
+        .unwrap();
+    let mut sse_bytes = Vec::new();
+    let mut stream = stream_resp.stream;
+    while let Some(chunk) = stream.next().await {
+        sse_bytes.extend_from_slice(&chunk.unwrap());
+    }
+    let sse_text = String::from_utf8(sse_bytes).unwrap();
+    let stream_sig = sse_text
+        .lines()
+        .filter_map(|l| l.strip_prefix("data: "))
+        .filter_map(|raw| serde_json::from_str::<Value>(raw).ok())
+        .find_map(|f| {
+            f.pointer("/candidates/0/content/parts/0/thoughtSignature")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap();
+    let qwen_prefix =
+        scope_anthropic_thought_signature_prefix(ANTHROPIC_THOUGHT_SIGNATURE_PREFIX, "qwen4-max");
+    assert!(decode_anthropic_thinking_signature(&qwen_prefix, &stream_sig).is_some());
+    assert_eq!(
+        decode_anthropic_thinking_signature(ANTHROPIC_THOUGHT_SIGNATURE_PREFIX, &stream_sig),
+        None
+    );
+
+    // Unary for claude-haiku-5-5
+    let unary_resp = adapter
+        .forward_gemini(ForwardRequest {
+            path_and_query: "/v1beta/models/claude-haiku-5-5:generateContent".into(),
+            body: Bytes::from_static(br#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#),
+            content_type: Some("application/json".into()),
+            api_key_override: None,
+            conversation_id: None,
+        })
+        .await
+        .unwrap();
+    let mut unary_bytes = Vec::new();
+    let mut u_stream = unary_resp.stream;
+    while let Some(chunk) = u_stream.next().await {
+        unary_bytes.extend_from_slice(&chunk.unwrap());
+    }
+    let u_val: Value = serde_json::from_slice(&unary_bytes).unwrap();
+    let u_sig = u_val["candidates"][0]["content"]["parts"][1]["thoughtSignature"]
+        .as_str()
+        .unwrap();
+    let haiku_prefix = scope_anthropic_thought_signature_prefix(
+        ANTHROPIC_THOUGHT_SIGNATURE_PREFIX,
+        "claude-haiku-5-5",
+    );
+    assert!(decode_anthropic_thinking_signature(&haiku_prefix, u_sig).is_some());
+    assert_eq!(
+        decode_anthropic_thinking_signature(&qwen_prefix, u_sig),
+        None
+    );
+
+    handle.abort();
+}
+
+#[test]
+fn sse_message_stop_splits_large_thinking_only_carrier_from_compact_usage_frame() {
+    let mut sse = AnthropicSseTranslator::with_config(AnthropicTranslatorConfig::standard("Test"));
+    // Build a 1.7 MiB thinking block (> 2 MiB after base64 + JSON envelope) with max_tokens stop.
+    let huge_thinking = "t".repeat(1_700_000);
+    let sse_stream = format!(
+        "event: message_start\ndata: {{\"type\":\"message_start\",\"message\":{{\"id\":\"m_max\",\"usage\":{{\"input_tokens\":100}}}}}}\n\n\
+         event: content_block_start\ndata: {{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{{\"type\":\"thinking\",\"thinking\":\"\"}}}}\n\n\
+         event: content_block_delta\ndata: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"thinking_delta\",\"thinking\":\"{huge_thinking}\"}}}}\n\n\
+         event: content_block_delta\ndata: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"signature_delta\",\"signature\":\"sig_max\"}}}}\n\n\
+         event: content_block_stop\ndata: {{\"type\":\"content_block_stop\",\"index\":0}}\n\n\
+         event: message_delta\ndata: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"max_tokens\"}},\"usage\":{{\"output_tokens\":500,\"output_tokens_details\":{{\"thinking_tokens\":500}}}}}}\n\n\
+         event: message_stop\ndata: {{\"type\":\"message_stop\"}}\n\n"
+    );
+    let mut frames = sse.push_chunk(sse_stream.as_bytes()).unwrap();
+    frames.extend(sse.finish().unwrap());
+    assert_eq!(frames.len(), 3);
+
+    // Frame 0: visible thought delta.
+    assert_eq!(
+        frames[0]["candidates"][0]["content"]["parts"][0]["thought"],
+        true
+    );
+    // Frame 1: standalone > 2 MiB thoughtSignature carrier (no usageMetadata).
+    assert!(frames[1].get("usageMetadata").is_none());
+    let carrier_bytes = serde_json::to_vec(&frames[1]).unwrap();
+    assert!(carrier_bytes.len() > DEFAULT_MAX_MESSAGES_SSE_EVENT_BYTES);
+    let sig = frames[1]["candidates"][0]["content"]["parts"][0]["thoughtSignature"]
+        .as_str()
+        .unwrap();
+    let decoded =
+        decode_anthropic_thinking_signature(ANTHROPIC_THOUGHT_SIGNATURE_PREFIX, sig).unwrap();
+    assert_eq!(decoded.len(), 1);
+
+    // Frame 2: compact terminal frame carrying finishReason + usageMetadata (well under 2 MiB).
+    let terminal_bytes = serde_json::to_vec(&frames[2]).unwrap();
+    assert!(terminal_bytes.len() < 1024);
+    assert_eq!(frames[2]["candidates"][0]["finishReason"], "MAX_TOKENS");
+    assert!(frames[2]["candidates"][0].get("content").is_none());
+    assert_eq!(frames[2]["usageMetadata"]["promptTokenCount"], 100);
+    assert_eq!(frames[2]["usageMetadata"]["thoughtsTokenCount"], 500);
+}
+
+#[test]
+fn request_partition_assistant_blocks_preserves_many_and_large_blocks_with_fnv1a_dedup() {
+    let dialect = TestDialect::default();
+    let haiku_resolved = resolved_with(claude_haiku_caps(), None);
+    let haiku_prefix = scope_anthropic_thought_signature_prefix(
+        ANTHROPIC_THOUGHT_SIGNATURE_PREFIX,
+        "claude-haiku-5-5",
+    );
+
+    // 70 distinct thinking blocks totaling > 512 KiB, plus one duplicate signature.
+    let chunk = "r".repeat(9 * 1024);
+    let blocks: Vec<AnthropicThinkingBlock> = (0..70)
+        .map(|i| AnthropicThinkingBlock::Thinking {
+            thinking: format!("{i}:{chunk}"),
+            signature: format!("sig-{i}"),
+        })
+        .collect();
+    let big_sig = encode_anthropic_thinking_signature(&haiku_prefix, &blocks).unwrap();
+    assert!(big_sig.len() > 512 * 1024);
+
+    let req = serde_json::to_vec(&json!({
+        "contents": [
+            { "role": "user", "parts": [{ "text": "go" }] },
+            { "role": "model", "parts": [
+                { "text": "visible" },
+                { "thought": true, "text": "", "thoughtSignature": big_sig },
+                { "thought": true, "text": "", "thoughtSignature": big_sig }
+            ]},
+            { "role": "user", "parts": [{ "text": "next" }] }
+        ]
+    }))
+    .unwrap();
+    let out = translate_gemini_to_messages_request(&dialect, &haiku_resolved, &req, false).unwrap();
+    let assistant_content = out["messages"][1]["content"].as_array().unwrap();
+    // 70 deduplicated thinking blocks + 1 text block = 71 (not capped at 64 or 512 KiB).
+    assert_eq!(assistant_content.len(), 71);
+    assert_eq!(assistant_content[0]["type"], "thinking");
+    assert_eq!(assistant_content[69]["type"], "thinking");
+    assert_eq!(assistant_content[70]["type"], "text");
 }

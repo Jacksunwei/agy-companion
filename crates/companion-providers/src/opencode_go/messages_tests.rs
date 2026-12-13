@@ -21,7 +21,8 @@ use super::provider::{AuthSource, OpenCodeGoProvider, normalize_opencode_go_base
 use super::translate::sanitize_opencode_go_error_json;
 use crate::anthropic_messages::{
     ANTHROPIC_THOUGHT_SIGNATURE_PREFIX, AnthropicMessagesDialect,
-    decode_anthropic_thinking_signature, translate_gemini_to_messages_request,
+    decode_anthropic_thinking_signature, scope_anthropic_thought_signature_prefix,
+    translate_gemini_to_messages_request,
 };
 use crate::{ByteStream, ForwardRequest, ProviderAdapter, ProviderError};
 
@@ -264,6 +265,7 @@ fn messages_dialect_snapshots_capabilities_and_claude_flags() {
     assert_eq!(claude.effort_override, Some(RoutingEffort::High));
     assert!(claude.caps.adaptive_summarized_display);
     assert!(claude.caps.mutually_exclusive_temp_and_top_p);
+    assert!(claude.caps.strict_thinking_tool_chain);
     assert!(claude.caps.supports_pdf);
     assert!(claude.caps.supports_explicit_cache);
     assert!(!claude.caps.supports_temperature);
@@ -278,10 +280,15 @@ fn messages_dialect_snapshots_capabilities_and_claude_flags() {
     assert_eq!(qwen.effort_override, None);
     assert!(!qwen.caps.adaptive_summarized_display);
     assert!(!qwen.caps.mutually_exclusive_temp_and_top_p);
+    assert!(!qwen.caps.strict_thinking_tool_chain);
     assert!(!qwen.caps.supports_pdf);
     assert!(qwen.caps.supports_explicit_cache);
     assert!(qwen.caps.reasoning_budget_supported);
     assert_eq!(qwen.caps.reasoning_budget_max, Some(131_072));
+
+    let minimax = dialect.resolve_model("ocgo-minimax-m3").unwrap();
+    assert_eq!(minimax.upstream_model, "minimax-m3");
+    assert!(!minimax.caps.strict_thinking_tool_chain);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -342,9 +349,26 @@ async fn messages_provider_routes_streaming_and_unary_with_auth_and_extra_usage(
                 .map(str::to_string)
         })
         .unwrap_or_else(|| panic!("expected thoughtSignature frame in SSE: {sse_text}"));
-    let decoded = decode_anthropic_thinking_signature(ANTHROPIC_THOUGHT_SIGNATURE_PREFIX, &sig)
-        .expect("thoughtSignature must decode with agyc:anthropic:v1: prefix");
+    let haiku_prefix = scope_anthropic_thought_signature_prefix(
+        ANTHROPIC_THOUGHT_SIGNATURE_PREFIX,
+        "claude-haiku-5-5",
+    );
+    let decoded = decode_anthropic_thinking_signature(&haiku_prefix, &sig).expect(
+        "thoughtSignature must decode with model-scoped agyc:anthropic:v1:claude-haiku-5-5: prefix",
+    );
     assert_eq!(decoded.len(), 1);
+    assert_eq!(
+        decode_anthropic_thinking_signature(ANTHROPIC_THOUGHT_SIGNATURE_PREFIX, &sig),
+        None,
+        "unscoped prefix must reject model-scoped signature"
+    );
+    let qwen_prefix =
+        scope_anthropic_thought_signature_prefix(ANTHROPIC_THOUGHT_SIGNATURE_PREFIX, "qwen4-max");
+    assert_eq!(
+        decode_anthropic_thinking_signature(&qwen_prefix, &sig),
+        None,
+        "foreign-model prefix must reject claude-haiku-5-5 signature"
+    );
     assert!(sse_text.contains("\"promptTokenCount\":6003"), "{sse_text}");
     assert!(sse_text.contains("\"thoughtsTokenCount\":20"), "{sse_text}");
     assert!(
@@ -725,4 +749,110 @@ async fn canonical_ocgo_messages_slugs_resolve_efforts_and_preserve_literal_max(
         assert_eq!(sent_body["model"], expected_model);
         assert_eq!(sent_body.get("thinking").cloned(), expected_thinking);
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_switching_between_qwen_and_claude_isolates_signatures_and_retains_qwen_tool_thinking()
+ {
+    let _guard = LiveCatalogGuard::acquire().await;
+    let seen: Seen = Arc::default();
+    let p = provider(spawn_messages_mock(Arc::clone(&seen)).await);
+
+    // 1. Turn 1 on claude-haiku-5-5 emits a model-scoped thoughtSignature (`agyc:anthropic:v1:claude-haiku-5-5:`).
+    let haiku_resp = p
+        .forward_gemini(ForwardRequest {
+            path_and_query: "/v1beta/models/ocgo-claude-haiku-5-5:streamGenerateContent?alt=sse"
+                .into(),
+            body: Bytes::from(
+                json!({
+                    "contents": [{ "role": "user", "parts": [{ "text": "plan" }] }],
+                    "generationConfig": { "thinkingConfig": { "thinkingLevel": "HIGH" } }
+                })
+                .to_string(),
+            ),
+            content_type: Some("application/json".into()),
+            api_key_override: None,
+            conversation_id: Some("conv-switch".into()),
+        })
+        .await
+        .unwrap();
+    let haiku_sse = haiku_resp.stream.next_body().await;
+    let haiku_sig = haiku_sse
+        .lines()
+        .filter_map(|line| line.strip_prefix("data: "))
+        .filter_map(|raw| serde_json::from_str::<Value>(raw).ok())
+        .find_map(|frame| {
+            frame
+                .pointer("/candidates/0/content/parts/0/thoughtSignature")
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .unwrap();
+    let _ = seen.lock().unwrap().pop().unwrap();
+
+    // 2. Switch same session to qwen4-max on a `tool_result` turn carrying Haiku's thoughtSignature:
+    //    - Foreign Haiku signature is dropped (not replayed to Qwen).
+    //    - Qwen (`strict_thinking_tool_chain: false`) retains active `thinking` on the `tool_result` turn.
+    let qwen_turn_body = json!({
+        "contents": [
+            { "role": "user", "parts": [{ "text": "plan" }] },
+            { "role": "model", "parts": [
+                { "thought": true, "text": "Let me think.", "thoughtSignature": haiku_sig },
+                { "text": "Calling tool" },
+                { "functionCall": { "id": "call_1", "name": "lookup", "args": { "q": "rust" } } }
+            ]},
+            { "role": "user", "parts": [
+                { "functionResponse": { "id": "call_1", "name": "lookup", "response": { "ok": true } } }
+            ]}
+        ],
+        "generationConfig": { "thinkingConfig": { "thinkingLevel": "HIGH" } }
+    })
+    .to_string();
+
+    let qwen_resp = p
+        .forward_gemini(ForwardRequest {
+            path_and_query: "/v1beta/models/ocgo-qwen4-max:streamGenerateContent?alt=sse".into(),
+            body: Bytes::from(qwen_turn_body.clone()),
+            content_type: Some("application/json".into()),
+            api_key_override: None,
+            conversation_id: Some("conv-switch".into()),
+        })
+        .await
+        .unwrap();
+    let _ = qwen_resp.stream.next_body().await;
+    let (_, _, sent_qwen) = seen.lock().unwrap().pop().unwrap();
+    assert_eq!(sent_qwen["model"], "qwen4-max");
+    let qwen_assistant_blocks = sent_qwen["messages"][1]["content"].as_array().unwrap();
+    assert!(
+        !qwen_assistant_blocks
+            .iter()
+            .any(|b| matches!(b["type"].as_str(), Some("thinking" | "redacted_thinking"))),
+        "switching to qwen4-max must drop foreign claude-haiku-5-5 signature: {sent_qwen}"
+    );
+    assert_eq!(
+        sent_qwen["thinking"]["type"], "enabled",
+        "qwen4-max must retain enabled thinking on tool_result turn without thinking signature"
+    );
+
+    // 3. Switch back to claude-haiku-5-5 with the same Haiku signature:
+    //    - Haiku signature replays cleanly on assistant turn.
+    //    - Claude (`strict_thinking_tool_chain: true`) keeps thinking active because the replayed signature is present.
+    let back_to_haiku = p
+        .forward_gemini(ForwardRequest {
+            path_and_query: "/v1beta/models/ocgo-claude-haiku-5-5:streamGenerateContent?alt=sse"
+                .into(),
+            body: Bytes::from(qwen_turn_body),
+            content_type: Some("application/json".into()),
+            api_key_override: None,
+            conversation_id: Some("conv-switch".into()),
+        })
+        .await
+        .unwrap();
+    let _ = back_to_haiku.stream.next_body().await;
+    let (_, _, sent_haiku) = seen.lock().unwrap().pop().unwrap();
+    assert_eq!(sent_haiku["model"], "claude-haiku-5-5");
+    let haiku_assistant_blocks = sent_haiku["messages"][1]["content"].as_array().unwrap();
+    assert_eq!(haiku_assistant_blocks[0]["type"], "thinking");
+    assert_eq!(haiku_assistant_blocks[0]["signature"], "sig_sse_1");
+    assert_eq!(sent_haiku["thinking"]["type"], "adaptive");
 }

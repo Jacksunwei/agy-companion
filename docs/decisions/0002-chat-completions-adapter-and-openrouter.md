@@ -68,7 +68,7 @@ Rather than writing an OpenRouter-specific translator or introducing a Canonical
 
 OpenRouter models (Anthropic extended thinking, OpenAI o-series/GPT reasoning, Gemini thinking, DeepSeek R1) return encrypted or signed reasoning items in `reasoning_details[]` (`reasoning.summary`, `reasoning.text`, `reasoning.encrypted`) that must be echoed verbatim on subsequent assistant turns for multi-turn tool-use accuracy.
 
-- **Encoding:** Serialize merged `reasoning_details[]` as JSON prefixed with `"agyc:chat:v1:"`, then **standard-base64 encode** the entire UTF-8 string into Gemini `part.thoughtSignature` (bounded to `512 KiB`), attached to the model's thought part (or first `functionCall` part if no text/thought part preceded it).
+- **Encoding:** Serialize merged `reasoning_details[]` as JSON prefixed with `"agyc:chat:v1:"`, then **standard-base64 encode** the entire UTF-8 string into Gemini `part.thoughtSignature`, attached to the model's thought part (or first `functionCall` part if no text/thought part preceded it).
 - **Why standard base64 matters:**
   1. Antigravity's Go `protojson` decoder validates Gemini `bytes thought_signature` as strict standard base64; raw JSON would fail deserialization.
   2. If a user switches mid-conversation from OpenRouter to Google AI Studio (Gemini Developer API), Gemini rejects the foreign base64 signature with `400`, which automatically triggers `routes/thought_sig.rs` single-retry healing — identical to `agyc:codex:v1:`.

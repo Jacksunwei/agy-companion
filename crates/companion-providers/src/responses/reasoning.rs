@@ -6,10 +6,7 @@ use serde_json::{Map, Value};
 /// Default namespaced prefix identifying encrypted OpenAI Responses reasoning items serialized
 /// inside a Gemini `thoughtSignature` for stateless (`store: false`) multi-turn circulation.
 pub const RESPONSES_THOUGHT_SIGNATURE_PREFIX: &str = "agyc:resp:v1:";
-/// Maximum encoded byte length of a Responses API `thoughtSignature` (OOM guard).
-pub const MAX_RESPONSES_REASONING_SIGNATURE_BYTES: usize = 512 * 1024;
 const MAX_RESPONSES_REASONING_ID_LEN: usize = 256;
-const MAX_RESPONSES_REASONING_SUMMARY_ITEMS: usize = 128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ReasoningRequest {
@@ -174,11 +171,7 @@ pub fn encode_responses_reasoning_signature(
         .map(str::trim)
         .filter(|s| !s.is_empty() && s.len() <= MAX_RESPONSES_REASONING_ID_LEN)
         .map(str::to_string);
-    let clean_summary: Vec<Value> = summary
-        .into_iter()
-        .filter(Value::is_object)
-        .take(MAX_RESPONSES_REASONING_SUMMARY_ITEMS)
-        .collect();
+    let clean_summary: Vec<Value> = summary.into_iter().filter(Value::is_object).collect();
 
     let payload = ResponsesReasoningSignaturePayload {
         id: clean_id,
@@ -186,27 +179,13 @@ pub fn encode_responses_reasoning_signature(
         encrypted_content: encrypted_content.to_string(),
     };
     let json_bytes = serde_json::to_vec(&payload).ok()?;
-    let raw_len = prefix.len().saturating_add(json_bytes.len());
-    let encoded_len = raw_len.div_ceil(3).saturating_mul(4);
-    if encoded_len > MAX_RESPONSES_REASONING_SIGNATURE_BYTES {
-        tracing::warn!(
-            encoded_len,
-            max_bytes = MAX_RESPONSES_REASONING_SIGNATURE_BYTES,
-            "dropping oversized Responses reasoning signature"
-        );
-        return None;
-    }
     // Encode the entire `<prefix><json>` envelope as standard base64 so Gemini proto3
     // `bytes thought_signature` decoders (e.g. Antigravity's Go `protojson`) accept and
     // round-trip it cleanly without rejecting non-base64 separator characters.
-    let mut envelope = Vec::with_capacity(raw_len);
+    let mut envelope = Vec::with_capacity(prefix.len().saturating_add(json_bytes.len()));
     envelope.extend_from_slice(prefix.as_bytes());
     envelope.extend_from_slice(&json_bytes);
-    let out = STANDARD.encode(&envelope);
-    if out.len() > MAX_RESPONSES_REASONING_SIGNATURE_BYTES {
-        return None;
-    }
-    Some(out)
+    Some(STANDARD.encode(&envelope))
 }
 
 fn decode_base64_tolerant(input: &str) -> Option<Vec<u8>> {
@@ -224,7 +203,7 @@ pub fn decode_responses_reasoning_signature(
     prefix: &str,
     sig: &str,
 ) -> Option<ResponsesReasoningSignaturePayload> {
-    if prefix.is_empty() || sig.is_empty() || sig.len() > MAX_RESPONSES_REASONING_SIGNATURE_BYTES {
+    if prefix.is_empty() || sig.is_empty() {
         return None;
     }
 
@@ -250,10 +229,5 @@ pub fn decode_responses_reasoning_signature(
         return None;
     }
     payload.summary.retain(Value::is_object);
-    if payload.summary.len() > MAX_RESPONSES_REASONING_SUMMARY_ITEMS {
-        payload
-            .summary
-            .truncate(MAX_RESPONSES_REASONING_SUMMARY_ITEMS);
-    }
     Some(payload)
 }

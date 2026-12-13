@@ -4,8 +4,7 @@ use serde_json::{Map, Value, json};
 
 use super::dialect::{ChatCompletionDialect, MaxTokensField, ResolvedChatModel};
 use super::reasoning::{
-    MAX_CHAT_REASONING_SIGNATURE_BYTES, MAX_REASONING_DETAILS_ITEMS, apply_reasoning_config,
-    decode_reasoning_details_signature, reasoning_detail_dedup_key,
+    apply_reasoning_config, decode_reasoning_details_signature, reasoning_detail_dedup_key,
 };
 use crate::ProviderError;
 use crate::translate_common::{
@@ -302,8 +301,6 @@ fn translate_model_turn<D: ChatCompletionDialect>(
     let mut tool_calls: Vec<Value> = Vec::new();
     let mut reasoning_details: Vec<Value> = Vec::new();
     let mut seen_detail_keys: HashSet<u64> = HashSet::new();
-    let mut replayed_detail_bytes: usize = 0;
-    let mut replayed_detail_count = 0;
 
     let sig_prefix = dialect.thought_signature_prefix();
 
@@ -322,21 +319,10 @@ fn translate_model_turn<D: ChatCompletionDialect>(
             && let Some(decoded_items) = decode_reasoning_details_signature(sig_prefix, sig)
         {
             for item in decoded_items {
-                if replayed_detail_count >= MAX_REASONING_DETAILS_ITEMS {
-                    break;
-                }
                 let key = reasoning_detail_dedup_key(&item);
                 if !seen_detail_keys.insert(key) {
                     continue;
                 }
-                let item_bytes = serde_json::to_vec(&item).map(|b| b.len()).unwrap_or(0);
-                if replayed_detail_bytes.saturating_add(item_bytes)
-                    > MAX_CHAT_REASONING_SIGNATURE_BYTES
-                {
-                    break;
-                }
-                replayed_detail_bytes = replayed_detail_bytes.saturating_add(item_bytes);
-                replayed_detail_count += 1;
                 reasoning_details.push(item);
             }
         }

@@ -16,8 +16,8 @@ pub use dialect::{
 };
 pub use reasoning::{
     ANTHROPIC_THOUGHT_SIGNATURE_PREFIX, AnthropicThinkingAccumulator, AnthropicThinkingBlock,
-    MAX_ANTHROPIC_REASONING_SIGNATURE_BYTES, MAX_ANTHROPIC_THINKING_BLOCKS,
     decode_anthropic_thinking_signature, encode_anthropic_thinking_signature,
+    scope_anthropic_thought_signature_prefix,
 };
 pub use request::translate_gemini_to_messages_request;
 pub use request_params::clamp_anthropic_tool_choice;

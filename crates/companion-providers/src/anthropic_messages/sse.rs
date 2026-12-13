@@ -8,10 +8,8 @@ use futures_util::Stream;
 use serde_json::{Map, Value, json};
 
 use super::adapter::sanitize_messages_reqwest_error;
-use super::dialect::{AnthropicMessagesDialect, AnthropicTranslatorConfig};
-use super::reasoning::{
-    AnthropicThinkingAccumulator, AnthropicThinkingBlock, MAX_RAW_ACCUMULATED_BYTES,
-};
+use super::dialect::{AnthropicMessagesDialect, AnthropicTranslatorConfig, ResolvedMessagesModel};
+use super::reasoning::{AnthropicThinkingAccumulator, AnthropicThinkingBlock};
 use super::request::is_valid_anthropic_identifier;
 use super::response::{
     AnthropicUsageAcc, MAX_TOOL_CALL_ID_BYTES, MAX_TOOL_CALL_NAME_BYTES,
@@ -70,7 +68,6 @@ pub struct AnthropicSseTranslator {
     first_line_seen: bool,
     comment_line_discarded: bool,
     active_blocks: BTreeMap<u64, ActiveBlock>,
-    in_flight_thinking_bytes: usize,
     total_tool_args_bytes: usize,
     synthetic_call_seq: u64,
     thinking_acc: AnthropicThinkingAccumulator,
@@ -82,8 +79,11 @@ pub struct AnthropicSseTranslator {
 }
 
 impl AnthropicSseTranslator {
-    pub fn from_dialect<D: AnthropicMessagesDialect>(dialect: &D) -> Self {
-        Self::with_config(dialect.translator_config())
+    pub fn from_dialect<D: AnthropicMessagesDialect>(
+        dialect: &D,
+        resolved: &ResolvedMessagesModel,
+    ) -> Self {
+        Self::with_config(dialect.translator_config_for_model(&resolved.upstream_model))
     }
 
     pub fn with_config(config: AnthropicTranslatorConfig) -> Self {
@@ -119,7 +119,6 @@ impl AnthropicSseTranslator {
             first_line_seen: false,
             comment_line_discarded: false,
             active_blocks: BTreeMap::new(),
-            in_flight_thinking_bytes: 0,
             total_tool_args_bytes: 0,
             synthetic_call_seq: 0,
             thinking_acc: AnthropicThinkingAccumulator::new(),
@@ -442,23 +441,13 @@ impl AnthropicSseTranslator {
             "message_stop" => {
                 self.saw_message_stop = true;
                 self.sync_extra_usage();
+                self.emit_drained_signature_carrier(out);
                 self.emit_message_stop(out);
             }
             _ => {}
         }
 
         Ok(())
-    }
-
-    fn block_thinking_bytes(block: &ActiveBlock) -> usize {
-        match block {
-            ActiveBlock::Thinking {
-                thinking,
-                signature,
-            } => thinking.len().saturating_add(signature.len()),
-            ActiveBlock::RedactedThinking { data } => data.len(),
-            ActiveBlock::Text | ActiveBlock::ToolUse(_) => 0,
-        }
     }
 
     fn block_tool_args_bytes(block: &ActiveBlock) -> usize {
@@ -473,27 +462,12 @@ impl AnthropicSseTranslator {
     }
 
     fn release_block_accounting(&mut self, block: &ActiveBlock) {
-        match block {
-            ActiveBlock::Text => {}
-            ActiveBlock::Thinking {
-                thinking,
-                signature,
-            } => {
-                self.in_flight_thinking_bytes = self
-                    .in_flight_thinking_bytes
-                    .saturating_sub(thinking.len().saturating_add(signature.len()));
-            }
-            ActiveBlock::RedactedThinking { data } => {
-                self.in_flight_thinking_bytes =
-                    self.in_flight_thinking_bytes.saturating_sub(data.len());
-            }
-            ActiveBlock::ToolUse(pending) => {
-                self.total_tool_args_bytes = self.total_tool_args_bytes.saturating_sub(
-                    pending
-                        .initial_input_bytes
-                        .saturating_add(pending.partial_json.len()),
-                );
-            }
+        if let ActiveBlock::ToolUse(pending) = block {
+            self.total_tool_args_bytes = self.total_tool_args_bytes.saturating_sub(
+                pending
+                    .initial_input_bytes
+                    .saturating_add(pending.partial_json.len()),
+            );
         }
     }
 
@@ -501,26 +475,6 @@ impl AnthropicSseTranslator {
         if let Some(prev) = self.active_blocks.insert(index, block) {
             self.release_block_accounting(&prev);
         }
-    }
-
-    fn overflow_thinking(&mut self) {
-        self.thinking_acc.mark_overflowed();
-        for block in self.active_blocks.values_mut() {
-            match block {
-                ActiveBlock::Thinking {
-                    thinking,
-                    signature,
-                } => {
-                    *thinking = String::new();
-                    *signature = String::new();
-                }
-                ActiveBlock::RedactedThinking { data } => {
-                    *data = String::new();
-                }
-                ActiveBlock::Text | ActiveBlock::ToolUse(_) => {}
-            }
-        }
-        self.in_flight_thinking_bytes = 0;
     }
 
     fn handle_content_block_start(
@@ -562,66 +516,22 @@ impl AnthropicSseTranslator {
                 if !initial_thinking.is_empty() {
                     self.emit_visible_thought(initial_thinking, out);
                 }
-                let initial_len = initial_thinking
-                    .len()
-                    .saturating_add(initial_signature.len());
-                let prev_bytes = self
-                    .active_blocks
-                    .get(&index)
-                    .map_or(0, Self::block_thinking_bytes);
-                let projected = self
-                    .in_flight_thinking_bytes
-                    .saturating_sub(prev_bytes)
-                    .saturating_add(initial_len);
-                if self.thinking_acc.can_buffer_in_flight(projected) {
-                    self.in_flight_thinking_bytes =
-                        self.in_flight_thinking_bytes.saturating_add(initial_len);
-                    self.insert_active_block(
-                        index,
-                        ActiveBlock::Thinking {
-                            thinking: initial_thinking.to_string(),
-                            signature: initial_signature.to_string(),
-                        },
-                    );
-                } else {
-                    self.overflow_thinking();
-                    self.insert_active_block(
-                        index,
-                        ActiveBlock::Thinking {
-                            thinking: String::new(),
-                            signature: String::new(),
-                        },
-                    );
-                }
+                self.insert_active_block(
+                    index,
+                    ActiveBlock::Thinking {
+                        thinking: initial_thinking.to_string(),
+                        signature: initial_signature.to_string(),
+                    },
+                );
             }
             "redacted_thinking" => {
                 let raw_data = block.get("data").and_then(Value::as_str).unwrap_or("");
-                let prev_bytes = self
-                    .active_blocks
-                    .get(&index)
-                    .map_or(0, Self::block_thinking_bytes);
-                let projected = self
-                    .in_flight_thinking_bytes
-                    .saturating_sub(prev_bytes)
-                    .saturating_add(raw_data.len());
-                if self.thinking_acc.can_buffer_in_flight(projected) {
-                    self.in_flight_thinking_bytes =
-                        self.in_flight_thinking_bytes.saturating_add(raw_data.len());
-                    self.insert_active_block(
-                        index,
-                        ActiveBlock::RedactedThinking {
-                            data: raw_data.to_string(),
-                        },
-                    );
-                } else {
-                    self.overflow_thinking();
-                    self.insert_active_block(
-                        index,
-                        ActiveBlock::RedactedThinking {
-                            data: String::new(),
-                        },
-                    );
-                }
+                self.insert_active_block(
+                    index,
+                    ActiveBlock::RedactedThinking {
+                        data: raw_data.to_string(),
+                    },
+                );
             }
             "tool_use" => {
                 let id = block.get("id").and_then(Value::as_str).unwrap_or("");
@@ -717,39 +627,11 @@ impl AnthropicSseTranslator {
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
                 {
-                    // Always stream visible thinking text even if signature accumulator overflowed.
                     self.emit_visible_thought(thinking_delta, out);
-                    let fits = match self.active_blocks.get(&index) {
-                        Some(ActiveBlock::Thinking {
-                            thinking,
-                            signature,
-                        }) => {
-                            let next = thinking
-                                .len()
-                                .saturating_add(signature.len())
-                                .saturating_add(thinking_delta.len());
-                            next <= MAX_RAW_ACCUMULATED_BYTES
-                                && self.thinking_acc.can_buffer_in_flight(
-                                    self.in_flight_thinking_bytes
-                                        .saturating_add(thinking_delta.len()),
-                                )
-                        }
-                        _ => false,
-                    };
-                    if fits {
-                        if let Some(ActiveBlock::Thinking { thinking, .. }) =
-                            self.active_blocks.get_mut(&index)
-                        {
-                            thinking.push_str(thinking_delta);
-                            self.in_flight_thinking_bytes = self
-                                .in_flight_thinking_bytes
-                                .saturating_add(thinking_delta.len());
-                        }
-                    } else if matches!(
-                        self.active_blocks.get(&index),
-                        Some(ActiveBlock::Thinking { .. })
-                    ) {
-                        self.overflow_thinking();
+                    if let Some(ActiveBlock::Thinking { thinking, .. }) =
+                        self.active_blocks.get_mut(&index)
+                    {
+                        thinking.push_str(thinking_delta);
                     }
                 }
             }
@@ -758,39 +640,10 @@ impl AnthropicSseTranslator {
                     .get("signature")
                     .and_then(Value::as_str)
                     .filter(|s| !s.is_empty())
+                    && let Some(ActiveBlock::Thinking { signature, .. }) =
+                        self.active_blocks.get_mut(&index)
                 {
-                    let fits = match self.active_blocks.get(&index) {
-                        Some(ActiveBlock::Thinking {
-                            thinking,
-                            signature,
-                        }) => {
-                            let next = thinking
-                                .len()
-                                .saturating_add(signature.len())
-                                .saturating_add(sig_delta.len());
-                            next <= MAX_RAW_ACCUMULATED_BYTES
-                                && self.thinking_acc.can_buffer_in_flight(
-                                    self.in_flight_thinking_bytes
-                                        .saturating_add(sig_delta.len()),
-                                )
-                        }
-                        _ => false,
-                    };
-                    if fits {
-                        if let Some(ActiveBlock::Thinking { signature, .. }) =
-                            self.active_blocks.get_mut(&index)
-                        {
-                            signature.push_str(sig_delta);
-                            self.in_flight_thinking_bytes = self
-                                .in_flight_thinking_bytes
-                                .saturating_add(sig_delta.len());
-                        }
-                    } else if matches!(
-                        self.active_blocks.get(&index),
-                        Some(ActiveBlock::Thinking { .. })
-                    ) {
-                        self.overflow_thinking();
-                    }
+                    signature.push_str(sig_delta);
                 }
             }
             "input_json_delta" => {
@@ -907,7 +760,7 @@ impl AnthropicSseTranslator {
                 );
                 if let Some(sig) = self
                     .thinking_acc
-                    .drain_signature(self.config.thought_signature_prefix)
+                    .drain_signature(&self.config.thought_signature_prefix)
                 {
                     fc_part.insert("thoughtSignature".to_string(), Value::String(sig));
                 }
@@ -932,7 +785,7 @@ impl AnthropicSseTranslator {
     fn emit_drained_signature_carrier(&mut self, out: &mut Vec<Value>) {
         if let Some(sig) = self
             .thinking_acc
-            .drain_signature(self.config.thought_signature_prefix)
+            .drain_signature(&self.config.thought_signature_prefix)
         {
             self.response_id_locked = true;
             out.push(json!({
@@ -982,22 +835,6 @@ impl AnthropicSseTranslator {
 
     fn emit_message_stop(&mut self, out: &mut Vec<Value>) {
         let mut candidate = Map::new();
-        if let Some(sig) = self
-            .thinking_acc
-            .drain_signature(self.config.thought_signature_prefix)
-        {
-            candidate.insert(
-                "content".to_string(),
-                json!({
-                    "role": "model",
-                    "parts": [{
-                        "text": "",
-                        "thought": true,
-                        "thoughtSignature": sig,
-                    }],
-                }),
-            );
-        }
         candidate.insert(
             "finishReason".to_string(),
             Value::String(self.finish_reason.unwrap_or("STOP").to_string()),

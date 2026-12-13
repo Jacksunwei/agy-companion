@@ -518,10 +518,12 @@ pub(super) fn apply_trailing_tool_chain_guard(
     state: &mut ThinkingState,
     out: &Map<String, Value>,
 ) {
-    if !matches!(
-        state,
-        ThinkingState::Adaptive { .. } | ThinkingState::Enabled { .. }
-    ) {
+    if !caps.strict_thinking_tool_chain
+        || !matches!(
+            state,
+            ThinkingState::Adaptive { .. } | ThinkingState::Enabled { .. }
+        )
+    {
         return;
     }
     let Some(msgs) = out.get("messages").and_then(Value::as_array) else {

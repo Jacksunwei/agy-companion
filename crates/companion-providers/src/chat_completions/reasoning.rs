@@ -10,16 +10,6 @@ use crate::translate_common::fnv1a_64;
 /// Chat Completions `reasoning_details[]` round-tripping.
 pub const CHAT_THOUGHT_SIGNATURE_PREFIX: &str = "agyc:chat:v1:";
 
-/// Maximum encoded byte length of a Chat Completions `thoughtSignature` (OOM guard).
-pub const MAX_CHAT_REASONING_SIGNATURE_BYTES: usize = 512 * 1024;
-
-/// Maximum number of `reasoning_details[]` items retained in a single signature/turn.
-pub const MAX_REASONING_DETAILS_ITEMS: usize = 128;
-
-/// Maximum raw JSON payload size accumulated inside [`ReasoningDetailsAccumulator`] before
-/// capping further appends (bounded slightly under `512 KiB` so base64 fits cleanly).
-const MAX_ACCUMULATED_REASONING_BYTES: usize = 380 * 1024;
-
 fn decode_base64_tolerant(input: &str) -> Option<Vec<u8>> {
     STANDARD
         .decode(input)
@@ -32,48 +22,28 @@ fn decode_base64_tolerant(input: &str) -> Option<Vec<u8>> {
 /// Encodes `reasoning_details[]` items as standard base64(`"<prefix><json>"`) so Go `protojson`
 /// `bytes thought_signature` decoders accept and round-trip it cleanly.
 ///
-/// Returns `None` if `details` is empty or the resulting signature exceeds
-/// [`MAX_CHAT_REASONING_SIGNATURE_BYTES`].
+/// Returns `None` if `details` contains no JSON objects.
 pub fn encode_reasoning_details_signature(prefix: &str, details: &[Value]) -> Option<String> {
-    let clean: Vec<&Value> = details
-        .iter()
-        .filter(|v| v.is_object())
-        .take(MAX_REASONING_DETAILS_ITEMS)
-        .collect();
+    let clean: Vec<&Value> = details.iter().filter(|v| v.is_object()).collect();
     if clean.is_empty() {
         return None;
     }
 
     let json_bytes = serde_json::to_vec(&clean).ok()?;
-    let raw_len = prefix.len().saturating_add(json_bytes.len());
-    let encoded_len = raw_len.div_ceil(3).saturating_mul(4);
-    if encoded_len > MAX_CHAT_REASONING_SIGNATURE_BYTES {
-        tracing::warn!(
-            encoded_len,
-            max_bytes = MAX_CHAT_REASONING_SIGNATURE_BYTES,
-            "dropping oversized Chat Completions reasoning_details signature"
-        );
-        return None;
-    }
-
-    let mut envelope = Vec::with_capacity(raw_len);
+    let mut envelope = Vec::with_capacity(prefix.len().saturating_add(json_bytes.len()));
     envelope.extend_from_slice(prefix.as_bytes());
     envelope.extend_from_slice(&json_bytes);
 
-    let encoded = STANDARD.encode(&envelope);
-    if encoded.len() > MAX_CHAT_REASONING_SIGNATURE_BYTES {
-        return None;
-    }
-    Some(encoded)
+    Some(STANDARD.encode(&envelope))
 }
 
 /// Decodes a base64-encoded `thoughtSignature` starting with `prefix` into validated
 /// `reasoning_details[]` JSON objects.
 ///
-/// Foreign signatures (Gemini native signatures, Codex `agyc:codex:v1:`, malformed base64/JSON,
-/// or oversized payloads `> 512 KiB`) return `None`.
+/// Foreign signatures (Gemini native signatures, Codex `agyc:codex:v1:`, malformed base64/JSON)
+/// return `None`.
 pub fn decode_reasoning_details_signature(prefix: &str, sig: &str) -> Option<Vec<Value>> {
-    if prefix.is_empty() || sig.is_empty() || sig.len() > MAX_CHAT_REASONING_SIGNATURE_BYTES {
+    if prefix.is_empty() || sig.is_empty() {
         return None;
     }
 
@@ -82,8 +52,8 @@ pub fn decode_reasoning_details_signature(prefix: &str, sig: &str) -> Option<Vec
     let parsed: Value = serde_json::from_slice(rest).ok()?;
     let arr = parsed.as_array()?;
 
-    let mut out = Vec::with_capacity(arr.len().min(MAX_REASONING_DETAILS_ITEMS));
-    for item in arr.iter().take(MAX_REASONING_DETAILS_ITEMS) {
+    let mut out = Vec::with_capacity(arr.len());
+    for item in arr {
         if item.is_object() {
             out.push(item.clone());
         }
@@ -111,8 +81,6 @@ pub(crate) fn reasoning_detail_dedup_key(item: &Value) -> u64 {
 #[derive(Debug, Default)]
 pub struct ReasoningDetailsAccumulator {
     items: Vec<Map<String, Value>>,
-    accumulated_bytes: usize,
-    overflowed: bool,
 }
 
 impl ReasoningDetailsAccumulator {
@@ -164,10 +132,6 @@ impl ReasoningDetailsAccumulator {
             _ => None,
         };
 
-        if self.overflowed {
-            return visible_text;
-        }
-
         let incoming_idx = incoming.get("index").and_then(Value::as_u64);
         let incoming_id = incoming
             .get("id")
@@ -175,28 +139,9 @@ impl ReasoningDetailsAccumulator {
             .filter(|s| !s.is_empty());
 
         if let Some(pos) = self.find_merge_target(incoming_idx, incoming_id, &kind) {
-            let added = merge_reasoning_detail(&mut self.items[pos], incoming, &kind);
-            if self.accumulated_bytes.saturating_add(added) > MAX_ACCUMULATED_REASONING_BYTES {
-                self.overflowed = true;
-                self.items.clear();
-                self.accumulated_bytes = 0;
-            } else {
-                self.accumulated_bytes = self.accumulated_bytes.saturating_add(added);
-            }
-        } else if self.items.len() < MAX_REASONING_DETAILS_ITEMS {
-            let estimated = serde_json::to_vec(incoming).map(|b| b.len()).unwrap_or(0);
-            if self.accumulated_bytes.saturating_add(estimated) > MAX_ACCUMULATED_REASONING_BYTES {
-                self.overflowed = true;
-                self.items.clear();
-                self.accumulated_bytes = 0;
-            } else {
-                self.items.push(incoming.clone());
-                self.accumulated_bytes = self.accumulated_bytes.saturating_add(estimated);
-            }
+            merge_reasoning_detail(&mut self.items[pos], incoming, &kind);
         } else {
-            self.overflowed = true;
-            self.items.clear();
-            self.accumulated_bytes = 0;
+            self.items.push(incoming.clone());
         }
 
         visible_text
@@ -281,9 +226,9 @@ impl ReasoningDetailsAccumulator {
     }
 
     /// Encodes accumulated `reasoning_details[]` into a base64 `thoughtSignature` string.
-    /// Returns `None` if empty or if accumulation overflowed (never replay truncated signatures).
+    /// Returns `None` if empty.
     pub fn encode_signature(&self, prefix: &str) -> Option<String> {
-        if self.overflowed || self.items.is_empty() {
+        if self.items.is_empty() {
             return None;
         }
         let values = self.to_values();
@@ -295,8 +240,7 @@ fn merge_reasoning_detail(
     existing: &mut Map<String, Value>,
     incoming: &Map<String, Value>,
     kind: &str,
-) -> usize {
-    let mut added_bytes: usize = 0;
+) {
     for (k, v) in incoming {
         match (kind, k.as_str()) {
             ("reasoning.summary", "summary")
@@ -305,12 +249,8 @@ fn merge_reasoning_detail(
                 if let Some(delta) = v.as_str() {
                     if let Some(Value::String(prev)) = existing.get_mut(k) {
                         prev.push_str(delta);
-                        added_bytes = added_bytes.saturating_add(delta.len());
                     } else {
-                        let is_new_key = !existing.contains_key(k);
                         existing.insert(k.clone(), Value::String(delta.to_string()));
-                        let framing = if is_new_key { k.len() + 6 } else { 0 };
-                        added_bytes = added_bytes.saturating_add(delta.len() + framing);
                     }
                 }
             }
@@ -321,40 +261,27 @@ fn merge_reasoning_detail(
                     if let Some(Value::String(prev)) = existing.get_mut(k) {
                         if prev.is_empty() {
                             *prev = sig.to_string();
-                            added_bytes = added_bytes.saturating_add(sig.len());
                         } else if prev != sig {
                             prev.push_str(sig);
-                            added_bytes = added_bytes.saturating_add(sig.len());
                         }
                     } else {
-                        let is_new_key = !existing.contains_key(k);
                         existing.insert(k.clone(), Value::String(sig.to_string()));
-                        let framing = if is_new_key { k.len() + 6 } else { 0 };
-                        added_bytes = added_bytes.saturating_add(sig.len() + framing);
                     }
                 }
             }
             _ => {
                 if !v.is_null() && existing.get(k).is_none_or(Value::is_null) {
-                    let is_new_key = !existing.contains_key(k);
-                    let val_len = serde_json::to_vec(v).map(|b| b.len()).unwrap_or(0);
-                    let framing = if is_new_key { k.len() + 4 } else { 0 };
                     existing.insert(k.clone(), v.clone());
-                    added_bytes = added_bytes.saturating_add(val_len + framing);
                 } else if k == "id"
                     && let Some(id) = v.as_str()
                     && !id.is_empty()
+                    && existing.get(k).and_then(Value::as_str) != Some(id)
                 {
-                    let prev_len = existing.get(k).and_then(Value::as_str).map_or(0, str::len);
-                    if existing.get(k).and_then(Value::as_str) != Some(id) {
-                        existing.insert(k.clone(), Value::String(id.to_string()));
-                        added_bytes = added_bytes.saturating_add(id.len().saturating_sub(prev_len));
-                    }
+                    existing.insert(k.clone(), Value::String(id.to_string()));
                 }
             }
         }
     }
-    added_bytes
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

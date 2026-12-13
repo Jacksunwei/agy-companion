@@ -6,15 +6,19 @@ use serde::{Deserialize, Serialize};
 /// inside a Gemini `thoughtSignature` envelope for stateless multi-turn round-tripping.
 pub const ANTHROPIC_THOUGHT_SIGNATURE_PREFIX: &str = "agyc:anthropic:v1:";
 
-/// Maximum encoded byte length of an Anthropic `thoughtSignature` (OOM guard, `512 KiB`).
-pub const MAX_ANTHROPIC_REASONING_SIGNATURE_BYTES: usize = 512 * 1024;
-
-/// Maximum number of `thinking` / `redacted_thinking` blocks retained per signature/turn.
-pub const MAX_ANTHROPIC_THINKING_BLOCKS: usize = 64;
-
-/// Maximum raw JSON payload bytes accumulated inside [`AnthropicThinkingAccumulator`] before
-/// capping further buffering (kept under `512 KiB` after base64 overhead).
-pub(crate) const MAX_RAW_ACCUMULATED_BYTES: usize = 380 * 1024;
+/// Scopes an Anthropic `thoughtSignature` prefix by originating `upstream_model` so multi-turn
+/// signatures emitted by one model are never replayed when switching to another model.
+///
+/// Returns an empty string if either `base_prefix` or `upstream_model` is empty after trimming,
+/// ensuring fail-closed encoding/decoding when model identity is missing.
+pub fn scope_anthropic_thought_signature_prefix(base_prefix: &str, upstream_model: &str) -> String {
+    let base = base_prefix.trim();
+    let model = upstream_model.trim();
+    if base.is_empty() || model.is_empty() {
+        return String::new();
+    }
+    format!("{base}{model}:")
+}
 
 /// Strictly typed Anthropic reasoning block carried inside `thoughtSignature`.
 ///
@@ -54,8 +58,7 @@ pub(crate) fn decode_base64_tolerant(input: &str) -> Option<Vec<u8>> {
 /// Encodes validated Anthropic thinking blocks as standard base64(`"<prefix><json>"`) so Go
 /// `protojson` `bytes thought_signature` decoders accept and round-trip it cleanly.
 ///
-/// Returns `None` if `blocks` is empty or the resulting signature exceeds
-/// [`MAX_ANTHROPIC_REASONING_SIGNATURE_BYTES`].
+/// Returns `None` if `prefix` is empty or `blocks` contains no valid blocks.
 pub fn encode_anthropic_thinking_signature(
     prefix: &str,
     blocks: &[AnthropicThinkingBlock],
@@ -63,47 +66,22 @@ pub fn encode_anthropic_thinking_signature(
     if prefix.is_empty() {
         return None;
     }
-    let valid: Vec<&AnthropicThinkingBlock> = blocks
-        .iter()
-        .filter(|b| b.is_valid())
-        .take(MAX_ANTHROPIC_THINKING_BLOCKS)
-        .collect();
+    let valid: Vec<&AnthropicThinkingBlock> = blocks.iter().filter(|b| b.is_valid()).collect();
     if valid.is_empty() {
         return None;
     }
 
     let json_bytes = serde_json::to_vec(&valid).ok()?;
-    let raw_len = prefix.len().saturating_add(json_bytes.len());
-    let encoded_len = raw_len.div_ceil(3).saturating_mul(4);
-    if encoded_len > MAX_ANTHROPIC_REASONING_SIGNATURE_BYTES {
-        tracing::warn!(
-            encoded_len,
-            max_bytes = MAX_ANTHROPIC_REASONING_SIGNATURE_BYTES,
-            "dropping oversized Anthropic thinking signature"
-        );
-        return None;
-    }
-
-    let mut envelope = Vec::with_capacity(raw_len);
+    let mut envelope = Vec::with_capacity(prefix.len().saturating_add(json_bytes.len()));
     envelope.extend_from_slice(prefix.as_bytes());
     envelope.extend_from_slice(&json_bytes);
 
-    let encoded = STANDARD.encode(&envelope);
-    if encoded.len() > MAX_ANTHROPIC_REASONING_SIGNATURE_BYTES {
-        tracing::warn!(
-            encoded_len = encoded.len(),
-            max_bytes = MAX_ANTHROPIC_REASONING_SIGNATURE_BYTES,
-            "dropping oversized Anthropic thinking signature"
-        );
-        return None;
-    }
-    Some(encoded)
+    Some(STANDARD.encode(&envelope))
 }
 
 /// Decodes a base64-encoded `thoughtSignature` starting with `prefix` into validated
 /// [`AnthropicThinkingBlock`] items.
 ///
-/// Checks `sig.len() <= MAX_ANTHROPIC_REASONING_SIGNATURE_BYTES` **before** base64 decoding.
 /// Foreign prefixes (`agyc:codex:v1:`, `agyc:ocgo:v1:`, `agyc:chat:v1:`, `agyc:resp:v1:`, Gemini
 /// native signatures), unknown JSON fields, or malformed payloads return `None`.
 pub fn decode_anthropic_thinking_signature(
@@ -113,37 +91,20 @@ pub fn decode_anthropic_thinking_signature(
     if prefix.is_empty() || sig.is_empty() {
         return None;
     }
-    if sig.len() > MAX_ANTHROPIC_REASONING_SIGNATURE_BYTES {
-        tracing::warn!(
-            encoded_len = sig.len(),
-            max_bytes = MAX_ANTHROPIC_REASONING_SIGNATURE_BYTES,
-            "ignoring oversized Anthropic thoughtSignature before decoding"
-        );
-        return None;
-    }
 
     let envelope = decode_base64_tolerant(sig)?;
     let rest = envelope.strip_prefix(prefix.as_bytes())?;
     let parsed: Vec<AnthropicThinkingBlock> = serde_json::from_slice(rest).ok()?;
-    if parsed.is_empty() || parsed.len() > MAX_ANTHROPIC_THINKING_BLOCKS {
-        return None;
-    }
-    if !parsed.iter().all(AnthropicThinkingBlock::is_valid) {
+    if parsed.is_empty() || !parsed.iter().all(AnthropicThinkingBlock::is_valid) {
         return None;
     }
     Some(parsed)
 }
 
-/// Bounded accumulator for Anthropic `thinking` and `redacted_thinking` blocks across a turn.
-///
-/// Enforces `380 KiB` raw / `64` block limits; on overflow, drops buffered blocks and suppresses
-/// signature emission for the turn while allowing visible `thinking_delta` chunks to keep
-/// streaming.
+/// Accumulator for Anthropic `thinking` and `redacted_thinking` blocks across a turn.
 #[derive(Debug, Default)]
 pub struct AnthropicThinkingAccumulator {
     blocks: Vec<AnthropicThinkingBlock>,
-    raw_bytes: usize,
-    overflowed: bool,
 }
 
 impl AnthropicThinkingAccumulator {
@@ -155,48 +116,17 @@ impl AnthropicThinkingAccumulator {
         self.blocks.is_empty()
     }
 
-    pub fn is_overflowed(&self) -> bool {
-        self.overflowed
-    }
-
-    /// Returns `true` when `additional_bytes` still fits within the per-turn raw buffer cap.
-    pub(crate) fn can_buffer_in_flight(&self, additional_bytes: usize) -> bool {
-        !self.overflowed
-            && self.blocks.len() < MAX_ANTHROPIC_THINKING_BLOCKS
-            && self.raw_bytes.saturating_add(additional_bytes) <= MAX_RAW_ACCUMULATED_BYTES
-    }
-
-    pub(crate) fn mark_overflowed(&mut self) {
-        self.overflowed = true;
-        self.blocks.clear();
-        self.raw_bytes = 0;
-    }
-
-    /// Appends a finalized thinking block unless empty/invalid or the turn budget overflowed.
+    /// Appends a finalized thinking block unless empty/invalid.
     pub fn push_block(&mut self, block: AnthropicThinkingBlock) {
-        if self.overflowed || !block.is_valid() {
-            return;
+        if block.is_valid() {
+            self.blocks.push(block);
         }
-        if self.blocks.len() >= MAX_ANTHROPIC_THINKING_BLOCKS {
-            self.mark_overflowed();
-            return;
-        }
-        let Ok(serialized) = serde_json::to_vec(&block) else {
-            return;
-        };
-        if self.raw_bytes.saturating_add(serialized.len()) > MAX_RAW_ACCUMULATED_BYTES {
-            self.mark_overflowed();
-            return;
-        }
-        self.raw_bytes = self.raw_bytes.saturating_add(serialized.len());
-        self.blocks.push(block);
     }
 
     /// Encodes and drains currently buffered thinking blocks for interleaved emission.
     pub fn drain_signature(&mut self, prefix: &str) -> Option<String> {
         let blocks = std::mem::take(&mut self.blocks);
-        self.raw_bytes = 0;
-        if self.overflowed || blocks.is_empty() {
+        if blocks.is_empty() {
             return None;
         }
         encode_anthropic_thinking_signature(prefix, &blocks)

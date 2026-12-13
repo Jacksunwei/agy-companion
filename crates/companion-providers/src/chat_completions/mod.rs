@@ -15,8 +15,7 @@ pub use dialect::{
     ResolvedChatModel, UsageCostObserver,
 };
 pub use reasoning::{
-    CHAT_THOUGHT_SIGNATURE_PREFIX, MAX_CHAT_REASONING_SIGNATURE_BYTES, MAX_REASONING_DETAILS_ITEMS,
-    ReasoningDetailsAccumulator, decode_reasoning_details_signature,
+    CHAT_THOUGHT_SIGNATURE_PREFIX, ReasoningDetailsAccumulator, decode_reasoning_details_signature,
     encode_reasoning_details_signature,
 };
 pub use request::translate_gemini_to_chat_completions_request;

@@ -1220,22 +1220,44 @@ fn round_trips_encrypted_reasoning_signature_in_sse_unary_and_multi_turn_input()
 }
 
 #[test]
-fn enforces_size_cap_and_ignores_malformed_codex_thought_signatures() {
-    // Oversized encrypted_content in SSE output_item.done is dropped cleanly without error/OOM.
-    let huge_blob = "A".repeat(MAX_CODEX_REASONING_SIGNATURE_BYTES);
+fn round_trips_large_codex_thought_signatures_and_ignores_malformed() {
+    // Large (> 512 KiB) encrypted_content in SSE output_item.done encodes/emits and replays cleanly.
+    let large_blob = "A".repeat(600 * 1024);
     let sse = format!(
-        "data: {{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{{\"id\":\"rs_huge\",\"type\":\"reasoning\",\"summary\":[],\"encrypted_content\":\"{huge_blob}\"}}}}\n\n"
+        "data: {{\"type\":\"response.output_item.done\",\"output_index\":0,\"item\":{{\"id\":\"rs_large\",\"type\":\"reasoning\",\"summary\":[],\"encrypted_content\":\"{large_blob}\"}}}}\n\n"
     );
     let mut tr = CodexSseTranslator::new();
     let chunks = tr
         .push_chunk(sse.as_bytes())
-        .expect("oversized sig dropped");
-    assert!(
-        chunks.is_empty(),
-        "oversized reasoning signature must not be emitted"
-    );
+        .expect("large sig emits cleanly");
+    assert_eq!(chunks.len(), 1);
+    let sig = chunks[0]["candidates"][0]["content"]["parts"][0]["thoughtSignature"]
+        .as_str()
+        .expect("thoughtSignature emitted");
+    assert!(sig.len() > 512 * 1024);
 
-    // Malformed or oversized inbound agyc:codex:v1: signatures are ignored cleanly.
+    let replay_body = json!({
+        "contents": [
+            { "role": "user", "parts": [{ "text": "hi" }] },
+            {
+                "role": "model",
+                "parts": [
+                    { "text": "", "thought": true, "thoughtSignature": sig },
+                    { "text": "Hello" }
+                ]
+            },
+            { "role": "user", "parts": [{ "text": "next" }] }
+        ]
+    });
+    let replay_out =
+        translate_gemini_to_codex_request("gpt-6.2-sol", replay_body.to_string().as_bytes())
+            .expect("large sig replays cleanly");
+    let replay_input = replay_out["input"].as_array().expect("input");
+    assert_eq!(replay_input[1]["type"], "reasoning");
+    assert_eq!(replay_input[1]["id"], "rs_large");
+    assert_eq!(replay_input[1]["encrypted_content"], large_blob);
+
+    // Malformed inbound agyc:codex:v1: signatures are ignored cleanly.
     let bad_sig = format!("{CODEX_THOUGHT_SIGNATURE_PREFIX}!!!not-valid-base64!!!");
     let body = json!({
         "contents": [

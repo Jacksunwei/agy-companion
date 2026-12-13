@@ -331,6 +331,7 @@ impl AnthropicMessagesDialect for OpenCodeGoMessagesDialect {
                 supports_top_k: info.supports_top_k,
                 supports_pdf: info.supports_pdf,
                 supports_explicit_cache: info.supports_explicit_cache,
+                strict_thinking_tool_chain: is_claude,
                 adaptive_summarized_display: is_claude,
                 mutually_exclusive_temp_and_top_p: is_claude,
             },
@@ -340,6 +341,7 @@ impl AnthropicMessagesDialect for OpenCodeGoMessagesDialect {
                 ));
             }
             None => AnthropicModelCapabilities {
+                strict_thinking_tool_chain: is_claude,
                 adaptive_summarized_display: is_claude,
                 mutually_exclusive_temp_and_top_p: is_claude,
                 ..AnthropicModelCapabilities::default()
