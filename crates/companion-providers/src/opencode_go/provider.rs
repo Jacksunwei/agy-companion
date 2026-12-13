@@ -4,10 +4,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use companion_core::{
-    AuthStore, FileStamp, OpenCodeGoCatalog, OpenCodeGoConfig, OpenCodeGoCredentials, SecretString,
-    WakeDetector, find_opencode_go_model, install_opencode_go_catalog, opencode_go_catalog,
-    opencode_go_display_name, opencode_go_model_limits, opencode_go_picker_model_id,
-    opencode_go_upstream_model, split_opencode_go_effort_suffix,
+    AuthStore, FileStamp, OpenCodeGoCatalog, OpenCodeGoConfig, OpenCodeGoCredentials, ProviderId,
+    SecretString, WakeDetector, find_opencode_go_model, install_opencode_go_catalog,
+    opencode_go_catalog, opencode_go_display_name, opencode_go_model_limits,
+    opencode_go_picker_model_id, parse_routing_slug,
 };
 use http::header::{self, HeaderName, HeaderValue};
 use serde::{Deserialize, Serialize};
@@ -665,9 +665,18 @@ pub fn parse_gemini_opencode_go_path(
             ));
         }
     };
-    let upstream = opencode_go_upstream_model(model)
-        .ok_or_else(|| ProviderError::InvalidPath("unsupported OpenCode Go model".to_string()))?;
-    Ok((model.to_string(), upstream.to_string(), is_streaming))
+    let routed = parse_routing_slug(model)
+        .map_err(|_| ProviderError::InvalidPath("unsupported OpenCode Go model".to_string()))?;
+    if routed.target.provider != ProviderId::OpenCodeGo {
+        return Err(ProviderError::InvalidPath(
+            "unsupported OpenCode Go model".to_string(),
+        ));
+    }
+    Ok((
+        model.to_string(),
+        routed.target.upstream_model,
+        is_streaming,
+    ))
 }
 
 /// `x-opencode-session` value: the Antigravity conversation ID when it is header-safe,
@@ -729,12 +738,11 @@ impl ProviderAdapter for OpenCodeGoProvider {
     ) -> BoxFuture<'_, Result<ForwardResponse, ProviderError>> {
         Box::pin(async move {
             // `req.api_key_override` is intentionally ignored so Gemini keys never leak upstream.
-            let (_picker_model, requested_model, _is_streaming) =
+            let (_picker_model, upstream_model, _is_streaming) =
                 parse_gemini_opencode_go_path(&req.path_and_query)?;
             self.refresh_catalog_if_stale().await;
-            let (upstream_model, _) = split_opencode_go_effort_suffix(&requested_model);
             let use_responses =
-                find_opencode_go_model(upstream_model).is_some_and(|m| m.responses_api);
+                find_opencode_go_model(&upstream_model).is_some_and(|m| m.responses_api);
             if use_responses {
                 self.responses.forward_gemini(req).await
             } else {

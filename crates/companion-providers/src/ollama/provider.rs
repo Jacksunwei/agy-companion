@@ -7,8 +7,9 @@ use bytes::Bytes;
 use companion_core::{
     AuthStore, CURATED_OLLAMA_MODELS, CoreError, DEFAULT_OLLAMA_MODEL,
     FALLBACK_OLLAMA_CONTEXT_WINDOW, FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS, OllamaConfig,
-    OllamaCredentials, OllamaThinkingSupport, WakeDetector, find_curated_ollama_model,
-    is_ollama_model, is_placeholder_api_key, is_printable_ascii_with_space, validate_ollama_model,
+    OllamaCredentials, OllamaThinkingSupport, ProviderId, RoutingEffort, WakeDetector,
+    find_curated_ollama_model, is_ollama_model, is_placeholder_api_key,
+    is_printable_ascii_with_space, parse_routing_slug, validate_ollama_model_syntax,
     validate_upstream_url, validate_url_path,
 };
 use http::header::{self, HeaderValue};
@@ -18,8 +19,8 @@ use url::{Origin, Url};
 use super::ndjson::{NdjsonByteStream, NdjsonToGeminiSseStream};
 use super::quota::{DEFAULT_OLLAMA_QUOTA_TIMEOUT, OllamaQuotaClient, OllamaQuotaError};
 use super::translate::{
-    OllamaNdjsonTranslator, sanitize_ollama_error_json, translate_gemini_to_ollama_request,
-    translate_ollama_unary_response,
+    OllamaNdjsonTranslator, sanitize_ollama_error_json,
+    translate_gemini_to_ollama_request_with_effort, translate_ollama_unary_response,
 };
 use crate::gemini::url::is_loopback_url;
 use crate::http_client::{
@@ -402,8 +403,13 @@ impl ProviderAdapter for OllamaProvider {
         Box::pin(async move {
             // Intentionally ignore `req.api_key_override` (matches CodexProvider): prevents
             // Gemini keys or `PROXY_PLACEHOLDER_API_KEY` from leaking to Ollama Cloud.
-            let (model, is_streaming) = parse_gemini_ollama_path(&req.path_and_query)?;
-            let translated = translate_gemini_to_ollama_request(&model, &req.body, is_streaming)?;
+            let (model, effort, is_streaming) = parse_gemini_ollama_target(&req.path_and_query)?;
+            let translated = translate_gemini_to_ollama_request_with_effort(
+                &model,
+                &req.body,
+                is_streaming,
+                effort,
+            )?;
             let ollama_body = Bytes::from(serde_json::to_vec(&translated).map_err(|_| {
                 ProviderError::InvalidRequest(
                     "failed to serialize translated Ollama request".to_string(),
@@ -574,6 +580,13 @@ impl ProviderAdapter for OllamaProvider {
 }
 
 pub fn parse_gemini_ollama_path(path_and_query: &str) -> Result<(String, bool), ProviderError> {
+    let (model, _, is_streaming) = parse_gemini_ollama_target(path_and_query)?;
+    Ok((model, is_streaming))
+}
+
+pub(crate) fn parse_gemini_ollama_target(
+    path_and_query: &str,
+) -> Result<(String, Option<RoutingEffort>, bool), ProviderError> {
     if path_and_query.is_empty()
         || !path_and_query.bytes().all(|b| (0x21..=0x7E).contains(&b))
         || path_and_query.contains('#')
@@ -628,16 +641,21 @@ pub fn parse_gemini_ollama_path(path_and_query: &str) -> Result<(String, bool), 
         }
     };
 
-    validate_ollama_model(model).map_err(|_| {
+    let routed = parse_routing_slug(model).map_err(|_| {
         ProviderError::InvalidPath("unsupported or invalid Ollama model".to_string())
     })?;
-    if !is_ollama_model(model) {
+    if routed.target.provider != ProviderId::Ollama {
         return Err(ProviderError::InvalidPath(
             "unsupported Ollama model".to_string(),
         ));
     }
+    if model.starts_with("ollama--") {
+        validate_ollama_model_syntax(&routed.target.upstream_model).map_err(|_| {
+            ProviderError::InvalidPath("unsupported or invalid Ollama model".to_string())
+        })?;
+    }
 
-    Ok((model.to_string(), is_streaming))
+    Ok((routed.target.upstream_model, routed.effort, is_streaming))
 }
 
 pub fn curated_ollama_models_list() -> GeminiModelList {
@@ -1347,6 +1365,43 @@ mod tests {
             let text = String::from_utf8(bytes).unwrap();
             assert!(!text.contains("ollama_secret_abc123"));
             assert!(!text.contains("AIzaFakeSecret999"));
+        }
+    }
+
+    #[test]
+    fn parse_gemini_ollama_target_handles_canonical_cross_provider_and_legacy_paths() {
+        assert_eq!(
+            parse_gemini_ollama_target(
+                "/v1beta/models/ollama--gemma4~c31b~eon:streamGenerateContent?alt=sse"
+            )
+            .unwrap(),
+            ("gemma4:31b".to_string(), Some(RoutingEffort::On), true)
+        );
+        assert_eq!(
+            parse_gemini_ollama_target("/v1beta/models/ollama--gpt-6.2-sol:generateContent")
+                .unwrap(),
+            ("gpt-6.2-sol".to_string(), None, false)
+        );
+        assert_eq!(
+            parse_gemini_ollama_path("/v1beta/models/ollama--gemma4~c31b~eoff:generateContent")
+                .unwrap(),
+            ("gemma4:31b".to_string(), false)
+        );
+        assert_eq!(
+            parse_gemini_ollama_target("/v1beta/models/gemma4:31b:streamGenerateContent").unwrap(),
+            ("gemma4:31b".to_string(), None, true)
+        );
+
+        for bad in [
+            "/v1beta/models/ollama--bad~z:generateContent",
+            "/v1beta/models/codex--gpt-6.2-sol:generateContent",
+            "/v1beta/models/gpt-6.2-sol:generateContent",
+            "/v1beta/models/gemini-4-hydrogen:generateContent",
+        ] {
+            assert!(
+                parse_gemini_ollama_target(bad).is_err(),
+                "expected error for {bad}"
+            );
         }
     }
 }

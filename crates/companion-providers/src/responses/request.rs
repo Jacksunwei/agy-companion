@@ -169,7 +169,9 @@ fn translate_gemini_root_to_responses_map(
     }
 
     let extracted_reasoning = extract_reasoning_config(root, config.default_reasoning_when_omitted);
-    if resolved.effort_override.is_some() || extracted_reasoning.is_some() {
+    if !resolved.disable_reasoning
+        && (resolved.effort_override.is_some() || extracted_reasoning.is_some())
+    {
         let effort = resolved
             .effort_override
             .as_deref()

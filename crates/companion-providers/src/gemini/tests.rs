@@ -2184,3 +2184,89 @@ fn gemini_preheader_connect_error_emits_single_redacted_warn_with_safe_model() {
     assert!(!line.contains(secret_key), "api key leaked: {line}");
     assert!(!line.contains("/v1beta/models/"), "raw URL leaked: {line}");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn forward_gemini_unwraps_canonical_gemini_slug_and_rejects_malformed() {
+    let seen_uri = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen_uri_handler = Arc::clone(&seen_uri);
+    let router = Router::new().route(
+        "/v1beta/models/{*rest}",
+        post(move |req: axum::extract::Request| {
+            let seen_uri_handler = Arc::clone(&seen_uri_handler);
+            async move {
+                let pq = req
+                    .uri()
+                    .path_and_query()
+                    .map(|v| v.as_str().to_string())
+                    .unwrap_or_else(|| req.uri().path().to_string());
+                seen_uri_handler.lock().await.push(pq);
+                (
+                    StatusCode::OK,
+                    [(header::CONTENT_TYPE, "application/json")],
+                    r#"{"candidates":[]}"#,
+                )
+            }
+        }),
+    );
+    let server = spawn_mock_server(router).await;
+    let provider = provider_for(&server.base_url, Some("AIzaTestCanonicalKey123"), None);
+
+    let resp = provider
+        .forward_gemini(ForwardRequest {
+            path_and_query:
+                "/v1beta/models/gemini--gemini-4-hydrogen~ehigh:streamGenerateContent?alt=sse"
+                    .to_string(),
+            body: Bytes::from_static(b"{}"),
+            content_type: Some("application/json".to_string()),
+            api_key_override: None,
+            conversation_id: None,
+        })
+        .await
+        .expect("canonical gemini slug must rewrite and forward");
+    assert_eq!(resp.status, 200);
+    assert_eq!(
+        seen_uri.lock().await.as_slice(),
+        &["/v1beta/models/gemini-4-hydrogen:streamGenerateContent?alt=sse"]
+    );
+
+    let err = provider
+        .forward_gemini(ForwardRequest {
+            path_and_query: "/v1beta/models/gemini--bad~z:generateContent".to_string(),
+            body: Bytes::from_static(b"{}"),
+            content_type: Some("application/json".to_string()),
+            api_key_override: None,
+            conversation_id: None,
+        })
+        .await
+        .expect_err("malformed canonical gemini slug must fail");
+    assert!(matches!(err, ProviderError::InvalidPath(_)));
+
+    // Unary canonical slug, legacy bare slug, and duplicate models/ + ?key= sanitization.
+    for path in [
+        "/v1beta/models/gemini--gemini-4-hydrogen~ehigh:generateContent",
+        "/v1beta/models/gemini-4-hydrogen:generateContent",
+        "/v1beta/models/models/gemini--gemini-4-hydrogen~ehigh:streamGenerateContent?key=AIzaQueryShouldStrip&alt=sse",
+    ] {
+        let r = provider
+            .forward_gemini(ForwardRequest {
+                path_and_query: path.to_string(),
+                body: Bytes::from_static(b"{}"),
+                content_type: Some("application/json".to_string()),
+                api_key_override: None,
+                conversation_id: None,
+            })
+            .await
+            .unwrap_or_else(|e| panic!("expected forward success for {path}: {e:?}"));
+        assert_eq!(r.status, 200);
+    }
+
+    assert_eq!(
+        seen_uri.lock().await.as_slice(),
+        &[
+            "/v1beta/models/gemini-4-hydrogen:streamGenerateContent?alt=sse",
+            "/v1beta/models/gemini-4-hydrogen:generateContent",
+            "/v1beta/models/gemini-4-hydrogen:generateContent",
+            "/v1beta/models/gemini-4-hydrogen:streamGenerateContent?alt=sse",
+        ]
+    );
+}

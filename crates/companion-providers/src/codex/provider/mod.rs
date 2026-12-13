@@ -11,7 +11,8 @@ use bytes::Bytes;
 use companion_core::{
     CURATED_CODEX_MODELS, CodexConfig, CodexRateLimitObservation, CodexRateLimitWindow,
     CodexRateLimitsSnapshot, CodexSignInBinding, DEFAULT_CODEX_BASE_URL, DEFAULT_CODEX_MODEL,
-    WakeDetector, is_codex_model,
+    ProviderId, RoutingEffort, WakeDetector, is_codex_model, parse_routing_slug,
+    validate_codex_model_syntax,
 };
 use http::HeaderMap;
 use http::header::{self, HeaderName, HeaderValue};
@@ -157,15 +158,36 @@ impl ResponsesDialect for CodexDialect {
     }
 
     fn resolve_model(&self, url_model: &str) -> Result<ResolvedResponsesModel, ProviderError> {
-        if !is_codex_model(url_model) {
+        let routed = parse_routing_slug(url_model).map_err(|_| {
+            ProviderError::InvalidPath("unsupported OpenAI Codex model".to_string())
+        })?;
+        if routed.target.provider != ProviderId::OpenAiCodex {
             return Err(ProviderError::InvalidPath(
                 "unsupported OpenAI Codex model".to_string(),
             ));
         }
+        if url_model.starts_with("codex--") {
+            validate_codex_model_syntax(&routed.target.upstream_model).map_err(|_| {
+                ProviderError::InvalidPath("unsupported OpenAI Codex model".to_string())
+            })?;
+        }
+        let (disable_reasoning, effort_override) = match routed.effort {
+            None | Some(RoutingEffort::On) => (false, None),
+            Some(RoutingEffort::Off) => (true, None),
+            Some(RoutingEffort::Max) => (false, Some("xhigh".to_string())),
+            Some(
+                e @ (RoutingEffort::Minimal
+                | RoutingEffort::Low
+                | RoutingEffort::Medium
+                | RoutingEffort::High
+                | RoutingEffort::XHigh),
+            ) => (false, Some(e.as_str().to_string())),
+        };
         Ok(ResolvedResponsesModel {
-            upstream_model: url_model.to_string(),
-            canonical_model: url_model.to_string(),
-            effort_override: None,
+            upstream_model: routed.target.upstream_model.clone(),
+            canonical_model: routed.target.upstream_model,
+            effort_override,
+            disable_reasoning,
         })
     }
 

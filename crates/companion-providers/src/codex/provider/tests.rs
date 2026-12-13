@@ -837,3 +837,106 @@ fn logs_sanitized_codex_upstream_warnings_without_leaking_secrets() {
     assert!(!joined.contains("eyJSECRET_PAYLOAD_SHOULD_NOT_LOG"));
     assert!(!joined.contains("Bearer"));
 }
+
+#[test]
+fn codex_dialect_resolves_canonical_slugs_efforts_and_suppresses_reasoning_on_off() {
+    let auth: Arc<dyn CodexAuth> = Arc::new(StubCodexAuth::with_tokens("tok", "tok2"));
+    let dialect = CodexDialect::new(auth, true);
+
+    // 1. Canonical slug with ~exhigh and ~emax (clamped to xhigh).
+    let xhigh = dialect.resolve_model("codex--gpt-6.2-sol~exhigh").unwrap();
+    assert_eq!(xhigh.upstream_model, "gpt-6.2-sol");
+    assert_eq!(xhigh.canonical_model, "gpt-6.2-sol");
+    assert_eq!(xhigh.effort_override.as_deref(), Some("xhigh"));
+    assert!(!xhigh.disable_reasoning);
+
+    let max = dialect.resolve_model("codex--gpt-6.2-sol~emax").unwrap();
+    assert_eq!(max.effort_override.as_deref(), Some("xhigh"));
+    assert!(!max.disable_reasoning);
+
+    // 2. ~eon defers to thinkingConfig / default_reasoning_when_omitted.
+    let on = dialect.resolve_model("codex--gpt-6.2-sol~eon").unwrap();
+    assert_eq!(on.effort_override, None);
+    assert!(!on.disable_reasoning);
+
+    let plain_body = serde_json::to_vec(&json!({
+        "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }]
+    }))
+    .unwrap();
+    let low_no_summary_body = serde_json::to_vec(&json!({
+        "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }],
+        "generationConfig": {
+            "thinkingConfig": { "thinkingLevel": "LOW", "includeThoughts": false }
+        }
+    }))
+    .unwrap();
+    let high_body = serde_json::to_vec(&json!({
+        "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }],
+        "generationConfig": { "thinkingConfig": { "thinkingLevel": "HIGH" } }
+    }))
+    .unwrap();
+    let translated_on = crate::responses::translate_gemini_to_responses_request(
+        &dialect,
+        &on,
+        &plain_body,
+        true,
+        None,
+    )
+    .unwrap();
+    assert!(translated_on.get("reasoning").is_some());
+    assert_eq!(
+        translated_on["include"],
+        json!(["reasoning.encrypted_content"])
+    );
+    let translated_on_cfg = crate::responses::translate_gemini_to_responses_request(
+        &dialect,
+        &on,
+        &low_no_summary_body,
+        true,
+        None,
+    )
+    .unwrap();
+    assert_eq!(translated_on_cfg["reasoning"], json!({ "effort": "low" }));
+    assert_eq!(
+        translated_on_cfg["include"],
+        json!(["reasoning.encrypted_content"])
+    );
+
+    // 3. ~eoff sets disable_reasoning: true, suppressing both `reasoning` and `include` even with default_reasoning_when_omitted = true or explicit thinkingConfig.
+    let off = dialect.resolve_model("codex--gpt-6.2-sol~eoff").unwrap();
+    assert_eq!(off.effort_override, None);
+    assert!(off.disable_reasoning);
+    for body in [&plain_body, &high_body] {
+        let translated_off = crate::responses::translate_gemini_to_responses_request(
+            &dialect, &off, body, true, None,
+        )
+        .unwrap();
+        assert!(translated_off.get("reasoning").is_none());
+        assert!(translated_off.get("include").is_none());
+    }
+
+    // 4. Explicit cross-provider canonical routing (`codex--gemini-4-hydrogen~ehigh`) bypasses gemini* collision guard,
+    //    while legacy bare `gemini-4-hydrogen` is rejected and legacy bare `gpt-6.2-sol` still resolves.
+    let cross = dialect
+        .resolve_model("codex--gemini-4-hydrogen~ehigh")
+        .unwrap();
+    assert_eq!(cross.upstream_model, "gemini-4-hydrogen");
+    assert_eq!(cross.effort_override.as_deref(), Some("high"));
+    let translated_cross = crate::responses::translate_gemini_to_responses_request(
+        &dialect,
+        &cross,
+        &plain_body,
+        true,
+        None,
+    )
+    .unwrap();
+    assert_eq!(translated_cross["model"], "gemini-4-hydrogen");
+    assert_eq!(translated_cross["reasoning"]["effort"], "high");
+    assert!(dialect.resolve_model("gemini-4-hydrogen").is_err());
+    assert!(dialect.resolve_model("codex--bad~z").is_err());
+
+    let legacy = dialect.resolve_model("gpt-6.2-sol").unwrap();
+    assert_eq!(legacy.upstream_model, "gpt-6.2-sol");
+    assert_eq!(legacy.effort_override, None);
+    assert!(!legacy.disable_reasoning);
+}

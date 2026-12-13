@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
 use bytes::Bytes;
-use companion_core::{OllamaThinkingSupport, find_curated_ollama_model};
+use companion_core::{OllamaThinkingSupport, RoutingEffort, find_curated_ollama_model};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
@@ -188,6 +188,15 @@ pub fn translate_gemini_to_ollama_request(
     gemini_body: &[u8],
     stream: bool,
 ) -> Result<Value, ProviderError> {
+    translate_gemini_to_ollama_request_with_effort(model, gemini_body, stream, None)
+}
+
+pub(crate) fn translate_gemini_to_ollama_request_with_effort(
+    model: &str,
+    gemini_body: &[u8],
+    stream: bool,
+    effort: Option<RoutingEffort>,
+) -> Result<Value, ProviderError> {
     let parsed: Value = serde_json::from_slice(gemini_body).map_err(|_| {
         ProviderError::InvalidRequest("request body must be valid JSON".to_string())
     })?;
@@ -211,7 +220,7 @@ pub fn translate_gemini_to_ollama_request(
         translate_tools(root, allowed_names.as_ref())?
     };
 
-    let think = extract_ollama_think_value(model, root);
+    let think = extract_ollama_think_value(model, root, effort);
     let options = extract_ollama_options(root);
 
     let req = OllamaChatRequest {
@@ -796,7 +805,11 @@ enum ThinkingIntent {
     Default,
 }
 
-fn extract_ollama_think_value(model: &str, root: &Map<String, Value>) -> Option<OllamaThinkValue> {
+fn extract_ollama_think_value(
+    model: &str,
+    root: &Map<String, Value>,
+    effort_override: Option<RoutingEffort>,
+) -> Option<OllamaThinkValue> {
     let support = find_curated_ollama_model(model)
         .map(|m| m.thinking)
         .unwrap_or(OllamaThinkingSupport::None);
@@ -804,84 +817,98 @@ fn extract_ollama_think_value(model: &str, root: &Map<String, Value>) -> Option<
         return None;
     }
 
-    let thinking_cfg = root
-        .get("generationConfig")
-        .or_else(|| root.get("generation_config"))
-        .and_then(Value::as_object)
-        .and_then(|gen_cfg| {
-            gen_cfg
-                .get("thinkingConfig")
-                .or_else(|| gen_cfg.get("thinking_config"))
-                .and_then(Value::as_object)
-        })?;
-
-    let include_thoughts = thinking_cfg
-        .get("includeThoughts")
-        .or_else(|| thinking_cfg.get("include_thoughts"))
-        .and_then(Value::as_bool);
-
-    let mut intent = None;
-
-    if let Some(level) = thinking_cfg
-        .get("thinkingLevel")
-        .or_else(|| thinking_cfg.get("thinking_level"))
-    {
-        intent = match level {
-            Value::String(s) => {
-                let normalized = s.trim().to_ascii_uppercase();
-                let bare = normalized
-                    .strip_prefix("THINKING_LEVEL_")
-                    .unwrap_or(normalized.as_str());
-                match bare {
-                    "NONE" | "OFF" => Some(ThinkingIntent::Disabled),
-                    "MINIMAL" | "LOW" => Some(ThinkingIntent::Level(OllamaDesiredTier::Low)),
-                    "MEDIUM" => Some(ThinkingIntent::Level(OllamaDesiredTier::Medium)),
-                    "HIGH" => Some(ThinkingIntent::Level(OllamaDesiredTier::High)),
-                    "XHIGH" | "EXTRA_HIGH" | "VERY_HIGH" | "EXTRA" => {
-                        Some(ThinkingIntent::Level(OllamaDesiredTier::XHigh))
-                    }
-                    "MAX" => Some(ThinkingIntent::Level(OllamaDesiredTier::Max)),
-                    "MODEL_DEFAULT" | "UNSPECIFIED" => None,
-                    _ => None,
-                }
+    let final_intent = if let Some(eff) = effort_override {
+        match eff {
+            RoutingEffort::Off => ThinkingIntent::Disabled,
+            RoutingEffort::On => ThinkingIntent::EnableDefault,
+            RoutingEffort::Minimal | RoutingEffort::Low => {
+                ThinkingIntent::Level(OllamaDesiredTier::Low)
             }
-            Value::Number(n) => match n.as_i64() {
-                Some(1 | 4) => Some(ThinkingIntent::Level(OllamaDesiredTier::Low)),
-                Some(2) => Some(ThinkingIntent::Level(OllamaDesiredTier::Medium)),
-                Some(3) => Some(ThinkingIntent::Level(OllamaDesiredTier::High)),
-                Some(5 | 7 | 100) => Some(ThinkingIntent::Level(OllamaDesiredTier::XHigh)),
-                Some(6 | 200) => Some(ThinkingIntent::Level(OllamaDesiredTier::Max)),
+            RoutingEffort::Medium => ThinkingIntent::Level(OllamaDesiredTier::Medium),
+            RoutingEffort::High => ThinkingIntent::Level(OllamaDesiredTier::High),
+            RoutingEffort::XHigh => ThinkingIntent::Level(OllamaDesiredTier::XHigh),
+            RoutingEffort::Max => ThinkingIntent::Level(OllamaDesiredTier::Max),
+        }
+    } else {
+        let thinking_cfg = root
+            .get("generationConfig")
+            .or_else(|| root.get("generation_config"))
+            .and_then(Value::as_object)
+            .and_then(|gen_cfg| {
+                gen_cfg
+                    .get("thinkingConfig")
+                    .or_else(|| gen_cfg.get("thinking_config"))
+                    .and_then(Value::as_object)
+            })?;
+
+        let include_thoughts = thinking_cfg
+            .get("includeThoughts")
+            .or_else(|| thinking_cfg.get("include_thoughts"))
+            .and_then(Value::as_bool);
+
+        let mut intent = None;
+
+        if let Some(level) = thinking_cfg
+            .get("thinkingLevel")
+            .or_else(|| thinking_cfg.get("thinking_level"))
+        {
+            intent = match level {
+                Value::String(s) => {
+                    let normalized = s.trim().to_ascii_uppercase();
+                    let bare = normalized
+                        .strip_prefix("THINKING_LEVEL_")
+                        .unwrap_or(normalized.as_str());
+                    match bare {
+                        "NONE" | "OFF" => Some(ThinkingIntent::Disabled),
+                        "MINIMAL" | "LOW" => Some(ThinkingIntent::Level(OllamaDesiredTier::Low)),
+                        "MEDIUM" => Some(ThinkingIntent::Level(OllamaDesiredTier::Medium)),
+                        "HIGH" => Some(ThinkingIntent::Level(OllamaDesiredTier::High)),
+                        "XHIGH" | "EXTRA_HIGH" | "VERY_HIGH" | "EXTRA" => {
+                            Some(ThinkingIntent::Level(OllamaDesiredTier::XHigh))
+                        }
+                        "MAX" => Some(ThinkingIntent::Level(OllamaDesiredTier::Max)),
+                        "MODEL_DEFAULT" | "UNSPECIFIED" => None,
+                        _ => None,
+                    }
+                }
+                Value::Number(n) => match n.as_i64() {
+                    Some(1 | 4) => Some(ThinkingIntent::Level(OllamaDesiredTier::Low)),
+                    Some(2) => Some(ThinkingIntent::Level(OllamaDesiredTier::Medium)),
+                    Some(3) => Some(ThinkingIntent::Level(OllamaDesiredTier::High)),
+                    Some(5 | 7 | 100) => Some(ThinkingIntent::Level(OllamaDesiredTier::XHigh)),
+                    Some(6 | 200) => Some(ThinkingIntent::Level(OllamaDesiredTier::Max)),
+                    _ => None,
+                },
                 _ => None,
+            };
+        }
+
+        if intent.is_none()
+            && let Some(budget) = thinking_cfg
+                .get("thinkingBudget")
+                .or_else(|| thinking_cfg.get("thinking_budget"))
+                .and_then(Value::as_i64)
+            && !(budget == 0 && include_thoughts == Some(true))
+        {
+            intent = Some(if budget <= 0 {
+                ThinkingIntent::Disabled
+            } else if budget <= 2048 {
+                ThinkingIntent::Level(OllamaDesiredTier::Low)
+            } else if budget <= 8192 {
+                ThinkingIntent::Level(OllamaDesiredTier::Medium)
+            } else {
+                ThinkingIntent::Level(OllamaDesiredTier::High)
+            });
+        }
+
+        match intent {
+            Some(i) => i,
+            None => match include_thoughts {
+                Some(false) => ThinkingIntent::Disabled,
+                Some(true) => ThinkingIntent::EnableDefault,
+                None => ThinkingIntent::Default,
             },
-            _ => None,
-        };
-    }
-
-    if intent.is_none()
-        && let Some(budget) = thinking_cfg
-            .get("thinkingBudget")
-            .or_else(|| thinking_cfg.get("thinking_budget"))
-            .and_then(Value::as_i64)
-        && !(budget == 0 && include_thoughts == Some(true))
-    {
-        intent = Some(if budget <= 0 {
-            ThinkingIntent::Disabled
-        } else if budget <= 2048 {
-            ThinkingIntent::Level(OllamaDesiredTier::Low)
-        } else if budget <= 8192 {
-            ThinkingIntent::Level(OllamaDesiredTier::Medium)
-        } else {
-            ThinkingIntent::Level(OllamaDesiredTier::High)
-        });
-    }
-
-    let final_intent = match intent {
-        Some(i) => i,
-        None => match include_thoughts {
-            Some(false) => ThinkingIntent::Disabled,
-            Some(true) => ThinkingIntent::EnableDefault,
-            None => ThinkingIntent::Default,
-        },
+        }
     };
 
     match (support, final_intent) {
@@ -2468,5 +2495,87 @@ mod tests {
         for idx in 3..=5 {
             assert_eq!(msgs_t2[idx]["tool_call_id"], msgs_t3[idx]["tool_call_id"]);
         }
+    }
+
+    #[test]
+    fn translate_gemini_to_ollama_request_with_effort_overrides_think_without_thinking_config() {
+        let plain_body = br#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#;
+        let high_cfg_body = br#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"thinkingConfig":{"thinkingLevel":"HIGH"}}}"#;
+
+        // Bool-thinking model (`gemma4:31b`): On -> true, Off -> false even when thinkingConfig omitted or set to HIGH.
+        let gemma_on = translate_gemini_to_ollama_request_with_effort(
+            "gemma4:31b",
+            plain_body,
+            true,
+            Some(RoutingEffort::On),
+        )
+        .unwrap();
+        assert_eq!(gemma_on["think"], json!(true));
+
+        let gemma_off = translate_gemini_to_ollama_request_with_effort(
+            "gemma4:31b",
+            high_cfg_body,
+            false,
+            Some(RoutingEffort::Off),
+        )
+        .unwrap();
+        assert_eq!(gemma_off["think"], json!(false));
+
+        // Levels-thinking model (`kimi-k3.1-pro`): On -> default ("max"), XHigh -> "max", Off -> false.
+        let kimi_on = translate_gemini_to_ollama_request_with_effort(
+            "kimi-k3.1-pro",
+            plain_body,
+            true,
+            Some(RoutingEffort::On),
+        )
+        .unwrap();
+        assert_eq!(kimi_on["think"], json!("max"));
+
+        let kimi_med = translate_gemini_to_ollama_request_with_effort(
+            "kimi-k3.1-pro",
+            plain_body,
+            true,
+            Some(RoutingEffort::Medium),
+        )
+        .unwrap();
+        assert_eq!(kimi_med["think"], json!("medium"));
+
+        let kimi_xhigh = translate_gemini_to_ollama_request_with_effort(
+            "kimi-k3.1-pro",
+            plain_body,
+            true,
+            Some(RoutingEffort::XHigh),
+        )
+        .unwrap();
+        assert_eq!(kimi_xhigh["think"], json!("max"));
+
+        let kimi_off = translate_gemini_to_ollama_request_with_effort(
+            "kimi-k3.1-pro",
+            high_cfg_body,
+            true,
+            Some(RoutingEffort::Off),
+        )
+        .unwrap();
+        assert_eq!(kimi_off["think"], json!(false));
+
+        // `glm-5.3` (`allow_disable: false`) omits `think` on `Off` rather than sending `false`.
+        let glm_off = translate_gemini_to_ollama_request_with_effort(
+            "glm-5.3",
+            plain_body,
+            true,
+            Some(RoutingEffort::Off),
+        )
+        .unwrap();
+        assert!(glm_off.get("think").is_none());
+
+        // `minimax-m3.1-flash` (`OllamaThinkingSupport::None`) omits `think` on any effort.
+        let none_high = translate_gemini_to_ollama_request_with_effort(
+            "minimax-m3.1-flash",
+            plain_body,
+            true,
+            Some(RoutingEffort::High),
+        )
+        .unwrap();
+        assert!(none_high.get("think").is_none());
     }
 }

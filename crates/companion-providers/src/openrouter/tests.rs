@@ -1226,3 +1226,59 @@ async fn zdr_only_injects_provider_block_propagates_across_constructors_and_augm
 
     handle.abort();
 }
+
+#[test]
+fn openrouter_dialect_maps_routing_efforts_off_on_max_and_rejects_foreign_prefix() {
+    use crate::chat_completions::{
+        ChatCompletionDialect, translate_gemini_to_chat_completions_request,
+    };
+
+    let provider = OpenRouterProvider::new("https://openrouter.ai/api/v1", None, 10).unwrap();
+    let dialect = provider.dialect();
+
+    let body_with_high = serde_json::to_vec(&json!({
+        "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }],
+        "generationConfig": { "thinkingConfig": { "thinkingLevel": "HIGH" } }
+    }))
+    .unwrap();
+    let plain_body = serde_json::to_vec(&json!({
+        "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }]
+    }))
+    .unwrap();
+
+    // `~eoff` omits `reasoning` even when `thinkingConfig` requests HIGH.
+    let off = dialect
+        .resolve_model("or--anthropic~sclaude-sonnet-5.5~eoff")
+        .unwrap();
+    assert_eq!(
+        off.effort_override,
+        Some(companion_core::RoutingEffort::Off)
+    );
+    let out_off =
+        translate_gemini_to_chat_completions_request(dialect, &off, &body_with_high, false)
+            .unwrap();
+    assert!(out_off.get("reasoning").is_none());
+
+    // `~eon` defers to `thinkingConfig` when present and omits when absent.
+    let on = dialect
+        .resolve_model("or--anthropic~sclaude-sonnet-5.5~eon")
+        .unwrap();
+    let out_on_cfg =
+        translate_gemini_to_chat_completions_request(dialect, &on, &body_with_high, false).unwrap();
+    assert_eq!(out_on_cfg["reasoning"]["effort"], "high");
+    let out_on_plain =
+        translate_gemini_to_chat_completions_request(dialect, &on, &plain_body, false).unwrap();
+    assert!(out_on_plain.get("reasoning").is_none());
+
+    // `~emax` clamps to `"xhigh"` under OpenRouterObject.
+    let max = dialect
+        .resolve_model("or--anthropic~sclaude-sonnet-5.5~emax")
+        .unwrap();
+    let out_max =
+        translate_gemini_to_chat_completions_request(dialect, &max, &plain_body, false).unwrap();
+    assert_eq!(out_max["reasoning"]["effort"], "xhigh");
+
+    // Foreign canonical prefix must fail.
+    assert!(dialect.resolve_model("codex--gpt-6.2-sol").is_err());
+    assert!(dialect.resolve_model("or--bad~z").is_err());
+}

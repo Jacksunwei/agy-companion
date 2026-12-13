@@ -6731,3 +6731,499 @@ async fn fetch_available_models_hydrates_dynamic_openrouter_via_cache_and_cross_
 
     cc_handle.abort();
 }
+
+#[tokio::test]
+async fn canonical_gemini_slug_rewrites_upstream_path_on_initial_and_thought_sig_retry() {
+    struct PathCaptureThoughtSigProvider {
+        seen: Mutex<Vec<(String, Bytes)>>,
+    }
+
+    impl ProviderAdapter for PathCaptureThoughtSigProvider {
+        fn name(&self) -> &'static str {
+            "gemini"
+        }
+
+        fn forward_gemini(
+            &self,
+            req: ForwardRequest,
+        ) -> BoxFuture<'_, Result<ForwardResponse, ProviderError>> {
+            let attempt = {
+                let mut guard = self.seen.lock().unwrap();
+                guard.push((req.path_and_query.clone(), req.body.clone()));
+                guard.len()
+            };
+            Box::pin(async move {
+                if attempt == 1 {
+                    let err_body = Bytes::from_static(
+                        br#"{"error":{"code":400,"message":"Corrupted thought signature.","status":"INVALID_ARGUMENT","details":[{"reason":"INVALID_THOUGHT_SIGNATURE"}]}}"#,
+                    );
+                    Ok(ForwardResponse {
+                        status: 400,
+                        content_type: Some("application/json".to_string()),
+                        retry_after: None,
+                        stream: Box::pin(stream::once(async move { Ok(err_body) })),
+                    })
+                } else {
+                    let sse = Bytes::from_static(
+                        b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]}}],\"usageMetadata\":{\"promptTokenCount\":14,\"candidatesTokenCount\":6,\"totalTokenCount\":20}}\n\n",
+                    );
+                    Ok(ForwardResponse {
+                        status: 200,
+                        content_type: Some("text/event-stream".to_string()),
+                        retry_after: None,
+                        stream: Box::pin(stream::once(async move { Ok(sse) })),
+                    })
+                }
+            })
+        }
+
+        fn health_check(&self) -> BoxFuture<'_, Result<(), ProviderError>> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    let provider = Arc::new(PathCaptureThoughtSigProvider {
+        seen: Mutex::new(Vec::new()),
+    });
+    let sink = Arc::new(RecordingSink::default());
+    let app = build_router(test_proxy_state(
+        Arc::clone(&provider) as Arc<dyn ProviderAdapter>,
+        Arc::clone(&sink) as Arc<dyn UsageSink>,
+        true,
+    ));
+
+    let payload =
+        br#"{"contents":[{"role":"model","parts":[{"text":"hi","thoughtSignature":"sig-1"}]}]}"#;
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1beta/models/gemini--gemini-4-hydrogen~ehigh:streamGenerateContent?alt=sse")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(Bytes::from_static(payload)))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    let _ = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+
+    let seen = provider.seen.lock().unwrap();
+    assert_eq!(seen.len(), 2, "expected initial attempt + 1 stripped retry");
+    assert_eq!(
+        seen[0].0,
+        "/v1beta/models/gemini-4-hydrogen:streamGenerateContent?alt=sse"
+    );
+    assert_eq!(
+        seen[1].0,
+        "/v1beta/models/gemini-4-hydrogen:streamGenerateContent?alt=sse"
+    );
+    let retried: serde_json::Value = serde_json::from_slice(&seen[1].1).unwrap();
+    assert!(
+        retried["contents"][0]["parts"][0]
+            .get("thoughtSignature")
+            .is_none()
+    );
+
+    let events = sink.snapshot();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].provider, "gemini");
+    assert_eq!(events[0].model, "gemini-4-hydrogen");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn canonical_routing_dispatches_all_five_providers_and_legacy_fallback() {
+    use companion_core::{
+        AuthStore, Config, MemoryAuthStore, OllamaCredentials, OpenCodeGoCredentials,
+        OpenRouterCredentials, SecretString,
+    };
+    use std::net::{Ipv4Addr, SocketAddr};
+
+    #[derive(Default)]
+    struct CapturedCalls {
+        gemini_paths: Vec<String>,
+        codex_bodies: Vec<serde_json::Value>,
+        ollama_bodies: Vec<serde_json::Value>,
+        openrouter_bodies: Vec<serde_json::Value>,
+        opencode_go_bodies: Vec<serde_json::Value>,
+    }
+
+    let captured = Arc::new(Mutex::new(CapturedCalls::default()));
+
+    let c_gemini = Arc::clone(&captured);
+    let c_codex = Arc::clone(&captured);
+    let c_ollama = Arc::clone(&captured);
+    let c_or = Arc::clone(&captured);
+    let c_ocgo = Arc::clone(&captured);
+
+    let mock_upstreams = Router::new()
+        .route(
+            "/v1beta/models/{*rest}",
+            post(move |OriginalUri(uri): OriginalUri| {
+                let c = Arc::clone(&c_gemini);
+                async move {
+                    let pq = uri
+                        .path_and_query()
+                        .map(|p| p.as_str())
+                        .unwrap_or_else(|| uri.path())
+                        .to_string();
+                    c.lock().unwrap().gemini_paths.push(pq);
+                    (
+                        StatusCode::OK,
+                        [(header::CONTENT_TYPE, "application/json")],
+                        r#"{"candidates":[{"content":{"parts":[{"text":"gemini ok"}]}}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":2,"totalTokenCount":12}}"#,
+                    )
+                }
+            }),
+        )
+        .route(
+            "/backend-api/codex/responses",
+            post(move |body: Bytes| {
+                let c = Arc::clone(&c_codex);
+                async move {
+                    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    c.lock().unwrap().codex_bodies.push(json);
+                    let sse = concat!(
+                        "data: {\"type\":\"response.output_text.delta\",\"delta\":\"codex ok\"}\n\n",
+                        "data: {\"type\":\"response.completed\",\"response\":{\"usage\":{\"input_tokens\":10,\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens\":2,\"output_tokens_details\":{\"reasoning_tokens\":0},\"total_tokens\":12}}}\n\n",
+                        "data: [DONE]\n\n"
+                    );
+                    (
+                        StatusCode::OK,
+                        [(header::CONTENT_TYPE, "text/event-stream")],
+                        sse,
+                    )
+                }
+            }),
+        )
+        .route(
+            "/api/chat",
+            post(move |body: Bytes| {
+                let c = Arc::clone(&c_ollama);
+                async move {
+                    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    let model = json["model"].as_str().unwrap_or("unknown").to_string();
+                    c.lock().unwrap().ollama_bodies.push(json);
+                    let resp = serde_json::json!({
+                        "model": model,
+                        "message": { "role": "assistant", "content": "ollama ok" },
+                        "done": true,
+                        "done_reason": "stop",
+                        "prompt_eval_count": 10,
+                        "eval_count": 2
+                    });
+                    (
+                        StatusCode::OK,
+                        [(header::CONTENT_TYPE, "application/json")],
+                        resp.to_string(),
+                    )
+                }
+            }),
+        )
+        .route(
+            "/openrouter/chat/completions",
+            post(move |body: Bytes| {
+                let c = Arc::clone(&c_or);
+                async move {
+                    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    c.lock().unwrap().openrouter_bodies.push(json);
+                    let sse = concat!(
+                        "data: {\"id\":\"gen-or-m3\",\"model\":\"anthropic/claude-opus-5.5\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"or ok\"}}]}\n\n",
+                        "data: {\"id\":\"gen-or-m3\",\"model\":\"anthropic/claude-opus-5.5\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                        "data: {\"id\":\"gen-or-m3\",\"model\":\"anthropic/claude-opus-5.5\",\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12}}\n\n",
+                        "data: [DONE]\n\n"
+                    );
+                    (
+                        StatusCode::OK,
+                        [(header::CONTENT_TYPE, "text/event-stream")],
+                        sse,
+                    )
+                }
+            }),
+        )
+        .route(
+            "/go/openai/v1/chat/completions",
+            post(move |body: Bytes| {
+                let c = Arc::clone(&c_ocgo);
+                async move {
+                    let json: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                    c.lock().unwrap().opencode_go_bodies.push(json);
+                    let sse = concat!(
+                        "data: {\"id\":\"gen-ocgo-m3\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"ocgo ok\"}}]}\n\n",
+                        "data: {\"id\":\"gen-ocgo-m3\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                        "data: {\"id\":\"gen-ocgo-m3\",\"choices\":[],\"usage\":{\"prompt_tokens\":10,\"completion_tokens\":2,\"total_tokens\":12}}\n\n",
+                        "data: [DONE]\n\n"
+                    );
+                    (
+                        StatusCode::OK,
+                        [(header::CONTENT_TYPE, "text/event-stream")],
+                        sse,
+                    )
+                }
+            }),
+        );
+
+    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_upstreams).await;
+    });
+    tokio::task::yield_now().await;
+
+    let auth_store = Arc::new(MemoryAuthStore::with_gemini_key(
+        ApiKey::parse_strict("AIzaSyRouteM3TestKey12").unwrap(),
+    ));
+    auth_store
+        .save_codex(&sample_codex_creds_for_route_test("codex_m3_tok"))
+        .unwrap();
+    auth_store
+        .save_ollama(&OllamaCredentials::new(SecretString::new("ollama_m3_key")))
+        .unwrap();
+    auth_store
+        .save_openrouter(&OpenRouterCredentials::new(SecretString::new(
+            "sk-or-v1-m3-test",
+        )))
+        .unwrap();
+    auth_store
+        .save_opencode_go(&OpenCodeGoCredentials::parse("sk-ocgo-m3-test").unwrap())
+        .unwrap();
+
+    let mut cfg = Config::default();
+    cfg.providers.gemini.base_url = format!("http://127.0.0.1:{port}");
+    cfg.providers.codex.base_url = format!("http://127.0.0.1:{port}/backend-api/codex");
+    cfg.providers.ollama.base_url = format!("http://127.0.0.1:{port}");
+    cfg.providers.openrouter.base_url = format!("http://127.0.0.1:{port}/openrouter");
+    cfg.providers.opencode_go.base_url = format!("http://127.0.0.1:{port}/go");
+
+    let sink = Arc::new(RecordingSink::default());
+    let state = ProxyState::from_config_with_options(
+        cfg,
+        Arc::clone(&sink) as Arc<dyn UsageSink>,
+        ProxyStateOptions {
+            config_path: None,
+            auth_store: Some(auth_store),
+            env_fallback: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let app = build_router(state);
+
+    let req_json = r#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#;
+    let send = |uri: &'static str| {
+        let app = app.clone();
+        async move {
+            let resp = app
+                .oneshot(
+                    Request::builder()
+                        .method("POST")
+                        .uri(uri)
+                        .header(header::CONTENT_TYPE, "application/json")
+                        .body(Body::from(req_json))
+                        .unwrap(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), StatusCode::OK, "uri={uri}");
+            let _ = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+                .await
+                .unwrap();
+        }
+    };
+
+    // Canonical slugs across all 5 providers + effort variants + explicit cross-provider routing.
+    send("/v1beta/models/gemini--gemini-4-hydrogen~ehigh:generateContent").await;
+    send("/v1beta/models/codex--gpt-6.2-sol~exhigh:streamGenerateContent").await;
+    send("/v1beta/models/codex--gpt-6.2-sol~eoff:streamGenerateContent").await;
+    send("/v1beta/models/ollama--gemma4~c31b~eon:generateContent").await;
+    send("/v1beta/models/ollama--gpt-6.2-sol:generateContent").await;
+    send("/v1beta/models/or--anthropic~sclaude-opus-5.5~ehigh:streamGenerateContent").await;
+    send("/v1beta/models/ocgo--deepseek-v4.1-flash~emax:streamGenerateContent").await;
+
+    // Legacy inbound slugs continue working unchanged.
+    send("/v1beta/models/gemini-4-hydrogen:generateContent").await;
+    send("/v1beta/models/gemma4:31b:generateContent").await;
+    send("/v1beta/models/gpt-6.2-sol:streamGenerateContent").await;
+    send("/v1beta/models/ocgo-glm-5.4:streamGenerateContent").await;
+
+    {
+        let guard = captured.lock().unwrap();
+        assert_eq!(
+            guard.gemini_paths,
+            vec![
+                "/v1beta/models/gemini-4-hydrogen:generateContent",
+                "/v1beta/models/gemini-4-hydrogen:generateContent",
+            ]
+        );
+
+        assert_eq!(guard.codex_bodies.len(), 3);
+        assert_eq!(guard.codex_bodies[0]["model"], "gpt-6.2-sol");
+        assert_eq!(guard.codex_bodies[0]["reasoning"]["effort"], "xhigh");
+        assert!(
+            guard.codex_bodies[0]["include"]
+                .as_array()
+                .is_some_and(|arr| arr.iter().any(|v| v == "reasoning.encrypted_content"))
+        );
+        assert_eq!(guard.codex_bodies[1]["model"], "gpt-6.2-sol");
+        assert!(guard.codex_bodies[1].get("reasoning").is_none());
+        assert!(guard.codex_bodies[1].get("include").is_none());
+        assert_eq!(guard.codex_bodies[2]["model"], "gpt-6.2-sol");
+
+        assert_eq!(guard.ollama_bodies.len(), 3);
+        assert_eq!(guard.ollama_bodies[0]["model"], "gemma4:31b");
+        assert_eq!(guard.ollama_bodies[0]["think"], true);
+        assert_eq!(guard.ollama_bodies[1]["model"], "gpt-6.2-sol");
+        assert_eq!(guard.ollama_bodies[2]["model"], "gemma4:31b");
+
+        assert_eq!(guard.openrouter_bodies.len(), 1);
+        assert_eq!(
+            guard.openrouter_bodies[0]["model"],
+            "anthropic/claude-opus-5.5"
+        );
+        assert_eq!(guard.openrouter_bodies[0]["reasoning"]["effort"], "high");
+
+        assert_eq!(guard.opencode_go_bodies.len(), 2);
+        assert_eq!(guard.opencode_go_bodies[0]["model"], "deepseek-v4.1-flash");
+        assert_eq!(guard.opencode_go_bodies[0]["reasoning_effort"], "max");
+        assert_eq!(guard.opencode_go_bodies[1]["model"], "glm-5.4");
+    }
+
+    let recorded: Vec<(String, String)> = sink
+        .snapshot()
+        .into_iter()
+        .map(|ev| (ev.provider, ev.model))
+        .collect();
+    assert_eq!(
+        recorded,
+        vec![
+            ("gemini".to_string(), "gemini-4-hydrogen".to_string()),
+            ("openai-codex".to_string(), "gpt-6.2-sol".to_string()),
+            ("openai-codex".to_string(), "gpt-6.2-sol".to_string()),
+            ("ollama".to_string(), "gemma4:31b".to_string()),
+            ("ollama".to_string(), "gpt-6.2-sol".to_string()),
+            (
+                "openrouter".to_string(),
+                "anthropic/claude-opus-5.5".to_string()
+            ),
+            (
+                "opencode-go".to_string(),
+                "ocgo-deepseek-v4.1-flash".to_string()
+            ),
+            ("gemini".to_string(), "gemini-4-hydrogen".to_string()),
+            ("ollama".to_string(), "gemma4:31b".to_string()),
+            ("openai-codex".to_string(), "gpt-6.2-sol".to_string()),
+            ("opencode-go".to_string(), "ocgo-glm-5.4".to_string()),
+        ]
+    );
+
+    handle.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn malformed_canonical_prefix_rejects_with_400_and_never_falls_back() {
+    use companion_core::{
+        AuthStore, Config, MemoryAuthStore, OllamaCredentials, OpenCodeGoCredentials,
+        OpenRouterCredentials, SecretString,
+    };
+    use std::net::{Ipv4Addr, SocketAddr};
+
+    let upstream_hits = Arc::new(AtomicUsize::new(0));
+    let hits_clone = Arc::clone(&upstream_hits);
+    let mock_upstream = Router::new().fallback(move || {
+        let hits = Arc::clone(&hits_clone);
+        async move {
+            hits.fetch_add(1, Ordering::SeqCst);
+            (StatusCode::OK, "{}")
+        }
+    });
+    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_upstream).await;
+    });
+    tokio::task::yield_now().await;
+
+    let auth_store = Arc::new(MemoryAuthStore::with_gemini_key(
+        ApiKey::parse_strict("AIzaSyRouteM3RejectKey").unwrap(),
+    ));
+    auth_store
+        .save_codex(&sample_codex_creds_for_route_test("codex_reject_tok"))
+        .unwrap();
+    auth_store
+        .save_ollama(&OllamaCredentials::new(SecretString::new("ollama_reject")))
+        .unwrap();
+    auth_store
+        .save_openrouter(&OpenRouterCredentials::new(SecretString::new(
+            "sk-or-v1-reject",
+        )))
+        .unwrap();
+    auth_store
+        .save_opencode_go(&OpenCodeGoCredentials::parse("sk-ocgo-reject").unwrap())
+        .unwrap();
+
+    let mut cfg = Config::default();
+    cfg.providers.gemini.base_url = format!("http://127.0.0.1:{port}");
+    cfg.providers.codex.base_url = format!("http://127.0.0.1:{port}/backend-api/codex");
+    cfg.providers.ollama.base_url = format!("http://127.0.0.1:{port}");
+    cfg.providers.openrouter.base_url = format!("http://127.0.0.1:{port}/openrouter");
+    cfg.providers.opencode_go.base_url = format!("http://127.0.0.1:{port}/go");
+
+    let sink = Arc::new(RecordingSink::default());
+    let state = ProxyState::from_config_with_options(
+        cfg,
+        Arc::clone(&sink) as Arc<dyn UsageSink>,
+        ProxyStateOptions {
+            config_path: None,
+            auth_store: Some(auth_store),
+            env_fallback: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let app = build_router(state);
+
+    for bad_slug in [
+        "ollama--bad~z",
+        "codex--~ehigh",
+        "or--missing-slash",
+        "or--gemini-4-hydrogen",
+        "gemini--bad~x",
+        "ocgo--bad~sid",
+    ] {
+        let uri = format!("/v1beta/models/{bad_slug}:generateContent");
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(&uri)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from("{}"))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::BAD_REQUEST, "slug={bad_slug}");
+        assert_security_headers(resp.headers());
+        let body = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&body);
+        assert!(
+            text.contains("Gemini 3.8+ and Gemini 4+")
+                && text.contains("unset GOOGLE_GEMINI_BASE_URL to reach Gemini API directly"),
+            "unexpected error for {bad_slug}: {text}"
+        );
+    }
+
+    assert_eq!(upstream_hits.load(Ordering::SeqCst), 0);
+    assert!(sink.snapshot().is_empty());
+    handle.abort();
+}

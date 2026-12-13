@@ -1263,3 +1263,121 @@ fn models_list_drives_thinking_from_catalog_reasoning_supported() {
     assert_eq!(list.models[1].thinking, Some(true));
     assert_eq!(list.models[2].thinking, Some(false));
 }
+
+#[test]
+fn canonical_ocgo_slugs_resolve_efforts_and_suppress_reasoning_on_off() {
+    use companion_core::RoutingEffort;
+
+    // `parse_gemini_opencode_go_path` accepts canonical `ocgo--` and legacy `ocgo-`, rejects foreign prefixes.
+    let (picker, upstream, streaming) = parse_gemini_opencode_go_path(
+        "/v1beta/models/ocgo--deepseek-v4.1-flash~emax:streamGenerateContent?alt=sse",
+    )
+    .unwrap();
+    assert_eq!(picker, "ocgo--deepseek-v4.1-flash~emax");
+    assert_eq!(upstream, "deepseek-v4.1-flash");
+    assert!(streaming);
+    assert!(
+        parse_gemini_opencode_go_path("/v1beta/models/ollama--glm-5.3:generateContent").is_err()
+    );
+
+    let chat_dialect = test_opencode_go_dialect();
+    let resp_dialect = test_opencode_go_responses_dialect();
+
+    let plain = serde_json::to_vec(&json!({
+        "contents": [{ "role": "user", "parts": [{ "text": "x" }] }]
+    }))
+    .unwrap();
+    let with_high_cfg = serde_json::to_vec(&json!({
+        "contents": [{ "role": "user", "parts": [{ "text": "x" }] }],
+        "generationConfig": { "thinkingConfig": { "thinkingLevel": "HIGH" } }
+    }))
+    .unwrap();
+
+    // ChatCompletions: ~emax, ~eoff (omits reasoning_effort), ~eon (defers to thinkingConfig).
+    let chat_max = chat_dialect
+        .resolve_model("ocgo--deepseek-v4.1-flash~emax")
+        .unwrap();
+    assert_eq!(chat_max.upstream_model, "deepseek-v4.1-flash");
+    assert_eq!(chat_max.effort_override, Some(RoutingEffort::Max));
+    let out_chat_max =
+        translate_gemini_to_chat_completions_request(&chat_dialect, &chat_max, &plain, false)
+            .unwrap();
+    assert_eq!(out_chat_max["model"], "deepseek-v4.1-flash");
+    assert_eq!(out_chat_max["reasoning_effort"], "max");
+
+    let chat_off = chat_dialect
+        .resolve_model("ocgo--deepseek-v4.1-flash~eoff")
+        .unwrap();
+    let out_chat_off = translate_gemini_to_chat_completions_request(
+        &chat_dialect,
+        &chat_off,
+        &with_high_cfg,
+        false,
+    )
+    .unwrap();
+    assert!(out_chat_off.get("reasoning_effort").is_none());
+
+    let chat_on = chat_dialect
+        .resolve_model("ocgo--deepseek-v4.1-flash~eon")
+        .unwrap();
+    let out_chat_on = translate_gemini_to_chat_completions_request(
+        &chat_dialect,
+        &chat_on,
+        &with_high_cfg,
+        false,
+    )
+    .unwrap();
+    assert_eq!(out_chat_on["reasoning_effort"], "high");
+
+    // Responses API: `ocgo--grok-4.7~emax` clamps to `"xhigh"`, `~eoff` keeps `"reasoning"` removed,
+    // `~eon` falls back to thinkingConfig.
+    let resp_max = resp_dialect.resolve_model("ocgo--grok-4.7~emax").unwrap();
+    assert_eq!(resp_max.upstream_model, "grok-4.7");
+    assert!(!resp_max.disable_reasoning);
+    let out_resp_max =
+        translate_gemini_to_responses_request(&resp_dialect, &resp_max, &plain, false, None)
+            .unwrap();
+    assert_eq!(out_resp_max["model"], "grok-4.7");
+    assert_eq!(out_resp_max["reasoning"], json!({ "effort": "xhigh" }));
+
+    let resp_off = resp_dialect.resolve_model("ocgo--grok-4.7~eoff").unwrap();
+    assert!(resp_off.disable_reasoning);
+    let out_resp_off = translate_gemini_to_responses_request(
+        &resp_dialect,
+        &resp_off,
+        &with_high_cfg,
+        false,
+        None,
+    )
+    .unwrap();
+    assert!(out_resp_off.get("reasoning").is_none());
+
+    let resp_on = resp_dialect.resolve_model("ocgo--grok-4.7~eon").unwrap();
+    assert!(!resp_on.disable_reasoning);
+    let out_resp_on =
+        translate_gemini_to_responses_request(&resp_dialect, &resp_on, &with_high_cfg, false, None)
+            .unwrap();
+    assert_eq!(out_resp_on["reasoning"], json!({ "effort": "high" }));
+
+    // Canonical `ocgo--qwen4-max` preserves literal `-max` in upstream model without effort extraction,
+    // while legacy `ocgo-deepseek-v4.1-flash-max` extracts `Max` effort and strips picker suffix.
+    let qwen_max = chat_dialect.resolve_model("ocgo--qwen4-max").unwrap();
+    assert_eq!(qwen_max.upstream_model, "qwen4-max");
+    assert_eq!(qwen_max.effort_override, None);
+    let out_qwen_max =
+        translate_gemini_to_chat_completions_request(&chat_dialect, &qwen_max, &plain, false)
+            .unwrap();
+    assert_eq!(out_qwen_max["model"], "qwen4-max");
+    assert!(out_qwen_max.get("reasoning_effort").is_none());
+
+    let legacy_max = chat_dialect
+        .resolve_model("ocgo-deepseek-v4.1-flash-max")
+        .unwrap();
+    assert_eq!(legacy_max.upstream_model, "deepseek-v4.1-flash");
+    assert_eq!(legacy_max.effort_override, Some(RoutingEffort::Max));
+    let out_legacy_max =
+        translate_gemini_to_chat_completions_request(&chat_dialect, &legacy_max, &plain, false)
+            .unwrap();
+    assert_eq!(out_legacy_max["model"], "deepseek-v4.1-flash");
+    assert_eq!(out_legacy_max["reasoning_effort"], "max");
+}

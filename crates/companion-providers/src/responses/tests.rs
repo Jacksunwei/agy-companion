@@ -105,6 +105,7 @@ impl ResponsesDialect for StandardTestDialect {
             upstream_model: url_model.to_string(),
             canonical_model: url_model.to_string(),
             effort_override: self.effort_override.clone(),
+            disable_reasoning: false,
         })
     }
 
@@ -199,6 +200,7 @@ fn resolved(model: &str) -> ResolvedResponsesModel {
         upstream_model: model.to_string(),
         canonical_model: model.to_string(),
         effort_override: None,
+        disable_reasoning: false,
     }
 }
 
@@ -976,6 +978,7 @@ fn request_translator_forwards_sampling_params_and_gemini_customization() {
                 upstream_model: url_model.to_string(),
                 canonical_model: url_model.to_string(),
                 effort_override: None,
+                disable_reasoning: false,
             })
         }
         fn prepare_auth<'a>(
@@ -1014,6 +1017,7 @@ fn request_translator_forwards_sampling_params_and_gemini_customization() {
         upstream_model: "m1".to_string(),
         canonical_model: "m1".to_string(),
         effort_override: None,
+        disable_reasoning: false,
     };
     let out = translate_gemini_to_responses_request(
         &SamplingDialect,

@@ -1,9 +1,12 @@
+use std::borrow::Cow;
 use std::fmt;
 use std::sync::Arc;
 use std::time::Duration;
 
 use ::url::Url;
-use companion_core::{ApiKey, GeminiConfig, WakeDetector, api_key_hint};
+use companion_core::{
+    ApiKey, GeminiConfig, ProviderId, WakeDetector, api_key_hint, parse_routing_slug,
+};
 use futures_util::TryStreamExt;
 use http::header::{self, HeaderName, HeaderValue};
 
@@ -306,7 +309,8 @@ impl ProviderAdapter for GeminiProvider {
         req: ForwardRequest,
     ) -> BoxFuture<'_, Result<ForwardResponse, ProviderError>> {
         Box::pin(async move {
-            let target_url = self.build_target_url(&req.path_and_query)?;
+            let rewritten_path = rewrite_canonical_gemini_path(&req.path_and_query)?;
+            let target_url = self.build_target_url(&rewritten_path)?;
             let api_key_header = self.resolve_api_key_header(req.api_key_override.as_deref())?;
             let content_type_header = resolve_content_type_header(req.content_type.as_deref())?;
 
@@ -457,6 +461,48 @@ impl ProviderAdapter for GeminiProvider {
             Ok(filter_and_order_models(parsed.models, None))
         })
     }
+}
+
+fn rewrite_canonical_gemini_path(path_and_query: &str) -> Result<Cow<'_, str>, ProviderError> {
+    if path_and_query.is_empty()
+        || !path_and_query.bytes().all(|b| (0x21..=0x7E).contains(&b))
+        || path_and_query.contains('#')
+        || path_and_query.contains('\\')
+    {
+        return Ok(Cow::Borrowed(path_and_query));
+    }
+    let (raw_path, query_suffix) = match path_and_query.split_once('?') {
+        Some((p, q)) => (p, Some(q)),
+        None => (path_and_query, None),
+    };
+    let Some(rest) = raw_path.strip_prefix("/v1beta/models/") else {
+        return Ok(Cow::Borrowed(path_and_query));
+    };
+    let target = rest.strip_prefix("models/").unwrap_or(rest);
+    if !target.starts_with("gemini--") {
+        return Ok(Cow::Borrowed(path_and_query));
+    }
+    let Some((raw_slug, action)) = target.rsplit_once(':') else {
+        return Err(ProviderError::InvalidPath(
+            "request path must include an action".to_string(),
+        ));
+    };
+    let routed = parse_routing_slug(raw_slug).map_err(|_| {
+        ProviderError::InvalidPath("unsupported or invalid Gemini model".to_string())
+    })?;
+    if routed.target.provider != ProviderId::Gemini {
+        return Err(ProviderError::InvalidPath(
+            "unsupported or invalid Gemini model".to_string(),
+        ));
+    }
+    let rewritten = match query_suffix {
+        Some(q) => format!(
+            "/v1beta/models/{}:{action}?{q}",
+            routed.target.upstream_model
+        ),
+        None => format!("/v1beta/models/{}:{action}", routed.target.upstream_model),
+    };
+    Ok(Cow::Owned(rewritten))
 }
 
 fn extract_safe_gemini_model(path: &str) -> String {

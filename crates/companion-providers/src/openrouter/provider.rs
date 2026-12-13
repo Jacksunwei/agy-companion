@@ -4,9 +4,9 @@ use std::time::Duration;
 
 use companion_core::{
     AuthStore, CURATED_OPENROUTER_MODELS, FALLBACK_OPENROUTER_CONTEXT_WINDOW,
-    FALLBACK_OPENROUTER_MAX_OUTPUT_TOKENS, OpenRouterConfig, OpenRouterCredentials, SecretString,
-    WakeDetector, is_placeholder_api_key, is_printable_ascii_with_space, openrouter_to_proxy_slug,
-    parse_openrouter_proxy_slug,
+    FALLBACK_OPENROUTER_MAX_OUTPUT_TOKENS, OpenRouterConfig, OpenRouterCredentials, ProviderId,
+    SecretString, WakeDetector, is_placeholder_api_key, is_printable_ascii_with_space,
+    openrouter_to_proxy_slug, parse_routing_slug,
 };
 use http::header::{HeaderName, HeaderValue};
 use serde_json::{Map, Value, json};
@@ -131,15 +131,18 @@ impl ChatCompletionDialect for OpenRouterDialect {
     }
 
     fn resolve_model(&self, url_model: &str) -> Result<ResolvedChatModel, ProviderError> {
-        let Some((canonical, effort_override)) = parse_openrouter_proxy_slug(url_model) else {
+        let routed = parse_routing_slug(url_model).map_err(|_| {
+            ProviderError::InvalidPath("unsupported or invalid OpenRouter model slug".to_string())
+        })?;
+        if routed.target.provider != ProviderId::OpenRouter {
             return Err(ProviderError::InvalidPath(
                 "unsupported or invalid OpenRouter model slug".to_string(),
             ));
-        };
+        }
         Ok(ResolvedChatModel {
-            upstream_model: canonical.clone(),
-            canonical_model: canonical,
-            effort_override,
+            upstream_model: routed.target.upstream_model.clone(),
+            canonical_model: routed.target.upstream_model,
+            effort_override: routed.effort,
         })
     }
 
@@ -408,6 +411,11 @@ impl OpenRouterProvider {
             OpenRouterAuthSource::Static(Some(creds)) => creds.api_key_hint(),
             OpenRouterAuthSource::Static(None) | OpenRouterAuthSource::Store(_) => None,
         }
+    }
+
+    #[cfg(test)]
+    pub(super) fn dialect(&self) -> &OpenRouterDialect {
+        self.adapter.dialect()
     }
 
     pub fn catalog_cache(&self) -> &OpenRouterCatalogCache {
