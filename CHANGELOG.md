@@ -4,7 +4,14 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-12
+
 ### Fixed
+- **Antigravity card status states** — The Antigravity card in **Settings** now shows clear loading and unavailable states while connecting to or disconnected from the Language Server instead of appearing blank.
+- **Clean sidecar exit after logout** — Orphaned companion sidecars now exit cleanly after Antigravity logs out or closes, and transport errors log their underlying cause for easier diagnosis.
+- **Settings focus & popover stability** — Background Settings refreshes no longer steal keyboard focus or dismiss open popovers.
+- **Settings save & clear reliability** — Saving settings or testing a connection prevents overlapping writes and out-of-order refresh races, and clearing a saved API key also wipes any pending draft input.
+- **OpenCode Go hydration & live pricing** — Initial OpenCode Go setup routes cleanly to **Monitor** once ready, repaints immediately when live pricing arrives, and cleanly cancels in-flight requests when switching tabs.
 - **Windows:** Reopen with Companion now waits directly for Antigravity to exit, avoiding delays from starting PowerShell to check whether the app has closed.
 
 ## [0.4.1] - 2026-12-11
@@ -196,7 +203,8 @@ Initial public release.
 - **Monitor, Usage & Settings panel** — Native side panel showing live context window fill, prompt cache hit rate, session spend, and 7-day usage breakdowns, including automatic tracking for built-in Antigravity models with zero setup.
 - **One-command install & uninstall** — Install via `npx -y agy-companion@latest install` or `uvx --refresh agy-companion install` on macOS, Linux, and Windows, with automatic upgrades and clean uninstall (`uninstall [--purge]`).
 
-[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.1...HEAD
+[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.2...HEAD
+[0.4.2]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/Jacksunwei/agy-companion/compare/v0.3.1...v0.4.0
 [0.3.1]: https://github.com/Jacksunwei/agy-companion/compare/v0.3.0...v0.3.1
