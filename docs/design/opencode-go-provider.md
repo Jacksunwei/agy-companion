@@ -1,6 +1,6 @@
 ---
 status: canonical
-last_verified: 2026-12-10
+last_verified: 2026-12-13
 ---
 
 # OpenCode Go Provider Design
@@ -48,12 +48,13 @@ The inbound Gemini key (`api_key_override`) is never forwarded.
 
 | Layer | Form | Example |
 | --- | --- | --- |
-| `config.json` / upstream | Bare ID `[a-z0-9][a-z0-9._-]*`, ≤ 96 chars, no `..` | `deepseek-v4.1-flash` |
-| Routing (`/v1beta/models/…`) | `ocgo-<id>` (namespaced, so IDs shared with Ollama Cloud never collide) | `ocgo-deepseek-v4.1-flash` |
-| Picker entry | `companion/ocgo-<id>[-<effort>]`, `modelUrl: gemini-api://ocgo-<id>` | `companion/ocgo-deepseek-v4.1-flash-max` |
+| `config.json` / upstream / `usage.db` | Bare ID `[a-z0-9][a-z0-9._-]*`, ≤ 96 chars, no `..` | `deepseek-v4.1-flash` |
+| Canonical wire routing (`/v1beta/models/…`) & `modelUrl` | `ocgo--<escaped>[~e<effort>]` (`gemini-api://ocgo--<escaped>[~e<effort>]`) | `ocgo--deepseek-v4.1-flash~emax` |
+| Picker entry (`groupedModels` / `models`) | `companion/ocgo-<id>[-<effort>]` (keys & `M800..=M899` slots unchanged); `modelUrl: gemini-api://ocgo--<escaped>[~e<effort>]` | `companion/ocgo-deepseek-v4.1-flash-max` |
+| Legacy inbound / `GET /v1beta/models` | `ocgo-<id>[-<effort>]` (accepted indefinitely via `parse_legacy_slug()`; kept on `GET /v1beta/models` for compatibility) | `ocgo-deepseek-v4.1-flash` |
 | Display | `<name> (OpenCode Go)` | `DeepSeek V4.1 Flash (OpenCode Go)` |
 
-`routes/gemini.rs` dispatches `ocgo-*` models to `OpenCodeGoProvider`. The check runs after Gemini and before the Ollama and Codex checks.
+`routes/gemini.rs` parses inbound slugs once via `parse_routing_slug()` and dispatches `ProviderId::OpenCodeGo` via exhaustive `match` (handling both canonical `ocgo--<escaped>[~e<effort>]` slugs and legacy `ocgo-<id>[-<effort>]` fallback via `parse_legacy_slug()`). Both `OpenCodeGoDialect` and `OpenCodeGoResponsesDialect` decode `(upstream_model, Option<RoutingEffort>)` via `parse_routing_slug()`, while `UsageTeeStream`, `ProxyStats`, and `ls_collector` record bare `upstream_model` with `provider = "opencode-go"` (and read-side `usage.db` queries normalize historical `ocgo-*` rows transparently without migration).
 
 ## 3. Model Catalog
 
@@ -133,7 +134,7 @@ Responses-only models:
 | --- | --- |
 | Picker variants | Only efforts Antigravity can label (`low`, `medium`, `high`, `xhigh`, `max`). Shown only when a model offers at least two of them, grouped under one entry with `defaultThinkingSuffix`. |
 | Default variant | The upstream `default` when it is a picker effort; otherwise `medium`, then `high`, then the first. |
-| Request mapping | An explicit `-<effort>` suffix wins. Otherwise Gemini `thinkingConfig.thinkingLevel` is used (names, or the picker's numeric levels Low 1 / Medium 2 / High 3 / Max 6 / XHigh 7). Otherwise `thinkingBudget` is mapped: `-1` → model default; `0` → off; ≤ 2048 → low; ≤ 8192 → medium; above → high. |
+| Request mapping | Canonical `~e<effort>` (`RoutingEffort`: `Off` omits reasoning, `On` falls back to `thinkingConfig`, `Minimal..=Max` clamps via `resolve_opencode_go_effort`) or legacy `-<effort>` suffix wins. Otherwise Gemini `thinkingConfig.thinkingLevel` is used (names, or the picker's numeric levels Low 1 / Medium 2 / High 3 / Max 6 / XHigh 7). Otherwise `thinkingBudget` is mapped: `-1` → model default; `0` → off; ≤ 2048 → low; ≤ 8192 → medium; above → high. |
 | Clamping | The strongest supported effort not above the request, else the weakest supported one. Off maps only to an explicit `none`. |
 | Wire format | `reasoning_effort` for chat-completions; `reasoning: { effort }` for Responses. |
 | Suffix splitting | A catalog ID is never split, even if it ends like an effort. |
@@ -158,7 +159,7 @@ Curated and live models fit within the `M800..=M899` band; admission is whole-mo
 - **Saves are atomic:** everything is validated first, then the key is written before `config.json`, and the key is rolled back if the config write fails.
 - **CLI:**
   - `doctor` reports OpenCode Go key presence and validity;
-  - `models --json` lists enabled `ocgo-*` models when a key is stored.
+  - `models --json` emits canonical `models/ocgo--<escaped>` entries with bare labels (`Antigravity Companion (<upstream_id>)`) when a key is stored.
 
 ## 8. Security Invariants
 
@@ -173,8 +174,8 @@ Curated and live models fit within the `M800..=M899` band; admission is whole-mo
 
 | Layer | Coverage |
 | --- | --- |
-| `companion-core` | Catalog parsing and bounds, built-in/live lookups, effort resolution and suffix splitting, credential parsing. |
-| `companion-providers` | Dialect hooks on the shared adapter (thought echo, Gemini-aware customization, tool-argument repair), Responses translation, early-EOF errors, `"error": null`, catalog fetch without a key (mock), refresh decisions, effort forwarding, credential caching. |
-| `companion-proxy` | `M800..=M899` band isolation, whole-model admission, stable slots, effort-variant grouping. End-to-end repair of stringified MCP `Arguments` (streaming and unary). Plus `opencode_go_tests.rs`: `ocgo-*` routing with the stored key, picker gating on the key, hot-reload client reuse. |
+| `companion-core` | Catalog parsing and bounds, built-in/live lookups, effort resolution and suffix splitting, canonical `ocgo--` slug codec (`models/routing/`), zero-migration `ocgo-` usage normalization, credential parsing. |
+| `companion-providers` | Dialect hooks on the shared adapter (thought echo, Gemini-aware customization, canonical `ocgo--` + legacy `ocgo-*` effort decoding, tool-argument repair), Responses translation, early-EOF errors, `"error": null`, catalog fetch without a key (mock), refresh decisions, effort forwarding, credential caching. |
+| `companion-proxy` | `M800..=M899` band isolation, whole-model admission, stable slots, effort-variant grouping, canonical `ocgo--` `modelUrl` emission, bare `upstream_model` usage tee. End-to-end repair of stringified MCP `Arguments` (streaming and unary). Plus `opencode_go_tests.rs`: routing with the stored key, picker gating on the key, hot-reload client reuse. |
 | `companion-ui` | Status/save/test round trip without key exposure, atomic save on failure. |
 | `ui/tests` | Card flows, quiet usage refresh with throttling, limit tiles. |

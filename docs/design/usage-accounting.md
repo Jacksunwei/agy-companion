@@ -1,6 +1,6 @@
 ---
 status: canonical
-last_verified: 2026-12-08
+last_verified: 2026-12-13
 ---
 
 # Usage accounting
@@ -78,6 +78,17 @@ a rebuildable per-conversation rollup. Two partial indexes back the walk
 (`idx_usage_events_parent_conv`, plus the existing conversation/root indexes) and are applied
 on read-write open, so `USAGE_DB_SCHEMA_VERSION` stays at 4 — a bump would lock older builds
 out of the user's log. Every change here reverts with `git revert` and no data migration.
+
+## Canonical routing attribution & OpenCode Go normalization
+
+With unified `<provider_code>--<escaped>[~e<effort>]` routing slugs ([ADR 0003](../decisions/0003-canonical-model-routing-slug.md)), all providers persist `(provider, bare_upstream_model)` cleanly into `usage_events` and `observed_models` without leaking routing prefixes or corrupting hyphenated model names:
+
+- **Proxy & `ProxyStats` write path:** `routes/gemini.rs` (`UsageTeeStream`) and `stats.rs` (`ProxyStats::record_call_for_session`) normalize models via `companion_core::canonicalize_usage_model_for_provider(provider, raw)`:
+  - For `"opencode-go"`, it strips `gemini-api://`/`companion/`/`models/` wrappers, decodes `ocgo--<escaped>[~e<effort>]` via `parse_routing_slug()`, and strips legacy `ocgo-` + picker effort suffixes only when `ocgo-` prefixed — recording bare `upstream_model` while keeping bare IDs like `qwen4-max` intact.
+  - For Gemini, Codex, Ollama, and OpenRouter, `UsageTeeStream` records `canonicalize_model_id(&routed.target.upstream_model)` (or bare `routed.target.upstream_model` for OpenRouter).
+- **LS collector attribution (`crates/companion-cli/src/ls_collector/catalog.rs`):** `resolve_attribution` evaluates `parse_routing_slug()` first on `gemini-api://` `model_url`s to derive `provider = routed.target.provider.db_provider()` structurally and `model` (`canonicalize_model_id` for Gemini; bare `upstream_model` for Codex/Ollama/OpenRouter/OpenCode Go), falling back to legacy candidate heuristics only for pre-canonical entries (and stripping legacy `ocgo-` when `provider == "opencode-go"`).
+- **Zero-migration read-side `ocgo-` normalization (`usage.db` stays `v4`):** Historical `provider = 'opencode-go', model = 'ocgo-*'` rows remain untouched on disk (`sqlite/normalize.rs` skips `canonicalize_usage_model_or_display` for `provider == "opencode-go"` so `qwen4-max` is never truncated to `qwen4`, while preserving `provider = 'gemini'` `ocgo-*` re-attribution). Read paths (`sqlite/reads.rs`, `session.rs`, and `query.rs` across `query_by_model`, `query_by_provider`, `query_by_project`, and `query_by_project_models`) normalize `ocgo-` on read and fold/deduplicate `(provider, model)` rows seamlessly.
+- **Provider-aware UI pricing (`ui/src/pricing.ts`):** `unwrapRoutingSlug()` decodes `<provider_code>--<escaped>[~e<effort>]` slugs, and `getModelListPrice`, `getModelContextWindow`, `estimateTokensCost`, and `formatModelLabel` accept an optional `provider?: string` parameter so bare OpenCode Go IDs (`deepseek-v4.1-flash`, `qwen4-max`) resolve against `liveOpenCodeGoPrices` / `OPENCODE_GO_LIST_PRICES` / `CURATED_OPENCODE_GO_MODELS` before falling back to shared pricing tables.
 
 ## Related attribution & sibling quota stores
 

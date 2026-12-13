@@ -440,6 +440,31 @@ fn is_internal_byom_enum(model_enum: Option<&str>) -> bool {
     )
 }
 
+/// Legacy-only heuristic provider fallback for pre-PR4 non-canonical `modelUrl` / `companion/*`
+/// entries when `parse_routing_slug()` could not resolve `ProviderId` structurally from `modelUrl`.
+fn legacy_proxy_provider_from_candidates(
+    raw_model_url: Option<&str>,
+    raw_model_id: Option<&str>,
+    catalog_model_id: Option<&str>,
+    display_name: Option<&str>,
+) -> &'static str {
+    if is_openrouter_model_candidate(raw_model_url, raw_model_id, display_name)
+        || catalog_model_id.is_some_and(|id| is_openrouter_model_candidate(None, Some(id), None))
+    {
+        "openrouter"
+    } else if is_opencode_go_model_candidate(raw_model_url, raw_model_id, display_name)
+        || catalog_model_id.is_some_and(|id| is_opencode_go_model_candidate(None, Some(id), None))
+    {
+        "opencode-go"
+    } else if is_ollama_model_candidate(raw_model_id, display_name) {
+        "ollama"
+    } else if is_codex_model_candidate(raw_model_id, display_name) {
+        "openai-codex"
+    } else {
+        "gemini"
+    }
+}
+
 fn map_provider_from_api_provider(
     api_provider: Option<&str>,
     source: &str,
@@ -459,21 +484,13 @@ fn map_provider_from_api_provider(
             | "32" => return "antigravity".to_string(),
             "API_PROVIDER_GOOGLE_GEMINI" | "24" => {
                 return if source != "builtin" {
-                    if is_openrouter_model_candidate(raw_model_url, raw_model_id, display_name) {
-                        "openrouter".to_string()
-                    } else if is_opencode_go_model_candidate(
+                    legacy_proxy_provider_from_candidates(
                         raw_model_url,
                         raw_model_id,
+                        None,
                         display_name,
-                    ) {
-                        "opencode-go".to_string()
-                    } else if is_ollama_model_candidate(raw_model_id, display_name) {
-                        "ollama".to_string()
-                    } else if is_codex_model_candidate(raw_model_id, display_name) {
-                        "openai-codex".to_string()
-                    } else {
-                        "gemini".to_string()
-                    }
+                    )
+                    .to_string()
                 } else {
                     "antigravity".to_string()
                 };
@@ -485,21 +502,13 @@ fn map_provider_from_api_provider(
             | "API_PROVIDER_INTERNAL"
             | "1" => {
                 return if source == "proxy" && is_internal_byom_enum(model_enum) {
-                    if is_openrouter_model_candidate(raw_model_url, raw_model_id, display_name) {
-                        "openrouter".to_string()
-                    } else if is_opencode_go_model_candidate(
+                    legacy_proxy_provider_from_candidates(
                         raw_model_url,
                         raw_model_id,
+                        None,
                         display_name,
-                    ) {
-                        "opencode-go".to_string()
-                    } else if is_ollama_model_candidate(raw_model_id, display_name) {
-                        "ollama".to_string()
-                    } else if is_codex_model_candidate(raw_model_id, display_name) {
-                        "openai-codex".to_string()
-                    } else {
-                        "gemini".to_string()
-                    }
+                    )
+                    .to_string()
                 } else {
                     "antigravity".to_string()
                 };
@@ -509,21 +518,14 @@ fn map_provider_from_api_provider(
     }
 
     if source == "proxy" || source == "direct" {
-        if source == "proxy"
-            && is_openrouter_model_candidate(raw_model_url, raw_model_id, display_name)
-        {
-            return "openrouter".to_string();
-        }
-        if source == "proxy"
-            && is_opencode_go_model_candidate(raw_model_url, raw_model_id, display_name)
-        {
-            return "opencode-go".to_string();
-        }
-        if source == "proxy" && is_ollama_model_candidate(raw_model_id, display_name) {
-            return "ollama".to_string();
-        }
-        if source == "proxy" && is_codex_model_candidate(raw_model_id, display_name) {
-            return "openai-codex".to_string();
+        if source == "proxy" {
+            return legacy_proxy_provider_from_candidates(
+                raw_model_url,
+                raw_model_id,
+                None,
+                display_name,
+            )
+            .to_string();
         }
         return "gemini".to_string();
     }
@@ -694,28 +696,22 @@ pub fn resolve_attribution(
             .and_then(|i| i.api_provider.as_deref())
     });
 
+    // Canonical `<provider_code>--<escaped>` routing slugs resolve `ProviderId` structurally
+    // without family guessing; legacy-only `is_*_model_candidate` heuristics handle pre-PR4
+    // non-canonical `modelUrl` / `companion/*` entries.
     let provider = if let Some(ref routed) = routed_from_url
         && source == "proxy"
     {
         routed.target.provider.db_provider().to_string()
     } else if is_companion_catalog {
-        if is_openrouter_model_candidate(raw_model_url, Some(&model), model_display_name.as_deref())
-            || catalog_model_id
-                .is_some_and(|id| is_openrouter_model_candidate(None, Some(id), None))
-        {
-            "openrouter".to_string()
-        } else if is_opencode_go_model_candidate(
+        let candidate = legacy_proxy_provider_from_candidates(
             raw_model_url,
             Some(&model),
+            catalog_model_id,
             model_display_name.as_deref(),
-        ) || catalog_model_id
-            .is_some_and(|id| is_opencode_go_model_candidate(None, Some(id), None))
-        {
-            "opencode-go".to_string()
-        } else if is_ollama_model_candidate(Some(&model), model_display_name.as_deref()) {
-            "ollama".to_string()
-        } else if is_codex_model_candidate(Some(&model), model_display_name.as_deref()) {
-            "openai-codex".to_string()
+        );
+        if candidate != "gemini" {
+            candidate.to_string()
         } else if companion_core::is_supported_gemini_model(&model)
             || model.to_ascii_lowercase().starts_with("gemini-")
         {

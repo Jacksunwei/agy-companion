@@ -1,6 +1,6 @@
 ---
 status: canonical
-last_verified: 2026-12-09
+last_verified: 2026-12-13
 ---
 
 # OpenRouter Provider & Reusable `ChatCompletionAdapter` Specification
@@ -17,7 +17,7 @@ OpenRouter integrates into `agy-companion`'s direct 1-hop `Gemini ↔ Provider` 
 
 ```mermaid
 flowchart LR
-    AGY["Antigravity App / CLI<br/>POST /v1beta/models/or--...:streamGenerateContent?alt=sse"] --> Route["companion-proxy/src/routes/gemini.rs<br/>Decode or-- slug -> canonical OpenRouter ID"]
+    AGY["Antigravity App / CLI<br/>POST /v1beta/models/or--...:streamGenerateContent?alt=sse"] --> Route["companion-proxy/src/routes/gemini.rs<br/>parse_routing_slug() -> ProviderId::OpenRouter"]
     Route --> Adapter["ChatCompletionAdapter&lt;OpenRouterDialect&gt;<br/>1-hop Gemini &lt;-&gt; /api/v1/chat/completions (+ optional ZDR)"]
     Adapter --> OR["OpenRouter API<br/>https://openrouter.ai/api/v1"]
     Adapter -.->|"Gemini usageMetadata<br/>(provider=openrouter)"| Tee["UsageTeeStream -> usage.db (v4)"]
@@ -83,7 +83,7 @@ Shared pure helpers are lifted from `codex::translate::{request,sse,response}` i
 | `completions_path()` | Relative path appended to `base_url` | `"/chat/completions"` |
 | `synthetic_response_id_prefix()` | Fallback `responseId` prefix when upstream omits/invalidates `id` | `"agyc-or-"` |
 | `thought_signature_prefix()` | Base64 `thoughtSignature` namespace prefix | `"agyc:chat:v1:"` (OpenCode Go uses its own `"agyc:ocgo:v1:"`; each dialect ignores the other's signatures) |
-| `resolve_model(url_model)` | Resolves proxy slug to `(upstream_model_id, canonical_model_id, effort_override)` | Decodes `or--` bijective slug + optional `~e<effort>` |
+| `resolve_model(url_model)` | Resolves proxy slug to `(upstream_model_id, canonical_model_id, Option<RoutingEffort>)` | Decodes `or--` bijective slug + optional `~e<effort>` via `parse_routing_slug()` |
 | `bearer_token()` | Retrieves `SecretString` for `Authorization: Bearer` (fails closed with `NotAuthenticated`) | Loads `auth/openrouter.json` (ignores `ForwardRequest::api_key_override`) |
 | `extra_headers()` | Static attribution/routing headers | `HTTP-Referer: https://github.com/Jacksunwei/agy-companion`, `X-Title: Antigravity Companion` |
 | `max_tokens_field()` | `MaxTokens` vs `MaxCompletionTokens` | `MaxTokens` |
@@ -109,7 +109,7 @@ Shared pure helpers are lifted from `codex::translate::{request,sse,response}` i
 | `tools[].functionDeclarations` | `tools: [{ "type": "function", "function": { "name", "description", "parameters" } }]` | Uses `normalize_gemini_schema` (lowercases Gemini `STRING`/`OBJECT`, converts `nullable: true`, strips unsupported keywords). Ignores non-function built-in tools gracefully (matching `responses/request.rs`). |
 | `toolConfig.functionCallingConfig` | `tool_choice`: `AUTO` → `"auto"`, `NONE` → `"none"`, `ANY` → `"required"` (or explicit single function when `allowedFunctionNames.len() == 1`) | Emitted only when `tools` is non-empty. |
 | `generationConfig` sampling & JSON | `temperature`, `top_p`, `max_tokens`/`max_completion_tokens`, `stop`; `responseMimeType: "application/json"` → `response_format: { "type": "json_object" }` or `json_schema` (`strict: false`) | Rejects `NaN`/infinite floats; `strict: false` avoids third-party OpenAI strict-subset rejections across heterogeneous OpenRouter backends. |
-| `generationConfig.thinkingConfig` + slug effort | `OpenRouterObject`: `"reasoning": { "effort": "minimal"\|"low"\|"medium"\|"high"\|"xhigh" }` or `{ "max_tokens": N }` (when `thinkingBudget > 0` without effort) or `{ "effort": "none" }` (when `thinkingBudget == 0`). `OpenAiEffort`: `"reasoning_effort"`. | Slug effort override (`~e<effort>`) takes precedence over generic defaults. |
+| `generationConfig.thinkingConfig` + slug effort | `OpenRouterObject`: `"reasoning": { "effort": "minimal"\|"low"\|"medium"\|"high"\|"xhigh" }` or `{ "max_tokens": N }` (when `thinkingBudget > 0` without effort) or `{ "effort": "none" }` (`RoutingEffort::Off` or `thinkingBudget == 0`). `OpenAiEffort`: `"reasoning_effort"` (`Minimal`/`Low` → `"low"`, `Medium` → `"medium"`, `High`/`XHigh`/`Max` → `"high"`). | `ResolvedChatModel.effort_override` (`Option<RoutingEffort>`) takes precedence over generic defaults (`RoutingEffort::On` defers to `thinkingConfig`; `Max` clamps to `"xhigh"` under `OpenRouterObject`). |
 | **`reasoning_details[]` round-trip** | Outbound: base64-decode `thoughtSignature` starting with `agyc:chat:v1:` into `assistant.reasoning_details` (deduplicated, `<= 512 KiB`). Inbound: merge incremental `reasoning_details[]` polymorphically by `(index, id, type)` (`reasoning.summary` concatenates `summary` & streams as `thought: true`; `reasoning.text` concatenates `text` preserving `signature`/`format`/`id`/`index`; `reasoning.encrypted` preserves `data` & provider fields verbatim) and encode `base64("agyc:chat:v1:" + json)` into `thoughtSignature`. | Passes Go `protojson` `bytes` validation and triggers `routes/thought_sig.rs` single-retry healing if switching mid-chat to Gemini Developer API. Foreign signatures are ignored on outbound replay (including OpenCode Go's `agyc:ocgo:v1:` namespace, and vice versa). |
 | **Streaming SSE framing** | • Ignore `:` SSE keep-alive comments (OpenRouter emits `: OPENROUTER PROCESSING` while reasoning models warm up; bounded line-length cap).<br>• Stream `delta.reasoning` / `delta.reasoning_content` / `delta.reasoning_details[].{text,summary}` as `{ "thought": true, "text": "..." }`, and `delta.content` as `{ "text": "..." }`.<br>• Buffer `delta.tool_calls[]` per `index` (bounded `128` calls / `2 MiB` each / `4 MiB` total); emit `functionCall` at `finish_reason: "tool_calls"` or turn end (`""` → `{}` for 0-arg tools; invalid/non-object JSON fails closed with `ProviderError::Upstream`).<br>• **Post-`finish_reason` usage chunk:** OpenRouter sends `finish_reason` on the penultimate chunk and `choices: []` + `usage` (`cost`, `cost_details`) on a trailing chunk before `data: [DONE]`. Emit `usageMetadata` cleanly on that trailing chunk without duplicating `finishReason`, and invoke `UsageCostObserver` once. | **Mid-stream EOF abort (Layer 1 sleep/wake):** Require a terminal `finish_reason` (`stop` \| `tool_calls` \| `function_call` \| `length` \| `content_filter`); premature TCP EOF, bare `[DONE]` without `finish_reason`, `finish_reason: "error"`, or mid-stream HTTP 200 `data: {"error": ...}` frames return `Err(ProviderError::Upstream(...))` so `UsageTeeStream` records `errored = true`. |
 | `finish_reason` | `"stop"` / `"tool_calls"` / `"function_call"` → `"STOP"`, `"length"` → `"MAX_TOKENS"`, `"content_filter"` → `"SAFETY"`, `"error"` → stream abort / `503` | Matches `codex` and `ollama` Gemini semantics. |
@@ -182,18 +182,18 @@ Capability-ordered frontier coding models (`6` default-ON + `2` optional, all vi
 
 ## 5. Proxy Slug Encoding, CloudCode `M700..=M799` Slots & Icons
 
-### 5.1 Strictly Bijective `or--` Proxy Slug (`companion-core/src/models/openrouter.rs`)
+### 5.1 Strictly Bijective `or--` Proxy Slug (`companion-core/src/models/{routing,openrouter}.rs`)
 
 - **Canonical validation (`validate_openrouter_model_id`):** Case-preserving ASCII, length `3..=160` (`MAX_OPENROUTER_MODEL_LEN = 160`), `[a-zA-Z0-9._:/-]`, no `..` or whitespace, **exactly one** `/` separating `<provider>/<model>` with non-empty segments and no trailing `:`.
-- **Encoding (`openrouter_to_proxy_slug(id, effort)`):** Outputs `[a-zA-Z0-9._~-]` (100% RFC 3986 `reg-name` & Go `url.Parse` safe, capped at `MAX_OPENROUTER_SLUG_LEN = 220`):
+- **Unified codec delegation:** `openrouter_to_proxy_slug(id, effort)` and `parse_openrouter_proxy_slug(slug)` in `companion-core/src/models/openrouter.rs` preserve their public signatures while delegating to the unified `companion-core/src/models/routing/` codec (`ProviderId::OpenRouter`, `CanonicalModelRef`, `RoutingEffort`, `MAX_ROUTING_SLUG_LEN = 256`, `MAX_OPENROUTER_SLUG_LEN = 256`), outputting `[a-zA-Z0-9._~-]` (100% RFC 3986 `reg-name` & Go `url.Parse` safe):
   1. `~` → `~0`, `/` → `~s`, `:` → `~c`
   2. Prepend `"or--"`
-  3. Append optional `~e<effort>` (`minimal` | `low` | `medium` | `high` | `xhigh`) for `modelUrl` only.
+  3. Append optional `~e<effort>` (`minimal` | `low` | `medium` | `high` | `xhigh`; `routing` also accepts `off` | `on` | `max`) for `modelUrl` only.
 - **Examples:**
   - `anthropic/claude-sonnet-5.5` → `or--anthropic~sclaude-sonnet-5.5` (with `high`: `or--anthropic~sclaude-sonnet-5.5~ehigh`)
   - `meta-llama/llama-4-maverick:free` → `or--meta-llama~sllama-4-maverick~cfree`
   - `openai/o3-mini-high` → `or--openai~so3-mini-high`
-- **Canonicalization short-circuit (`canonicalize_model_id_step`):** Short-circuits `or--*` proxy slugs (bijective decode + curated `companion/<base_slug>-<effort>` lookup) and canonical `<org>/<model>` IDs containing `/` right after prefix stripping so real model names like `openai/o3-mini-high` are never truncated by generic `-high`/`-low`/`-max` stripping.
+- **Canonicalization short-circuit (`canonicalize_model_id_step`):** Short-circuits `<provider_code>--*` / `or--*` routing slugs (bijective decode via `parse_routing_slug()` + curated `companion/<base_slug>-<effort>` lookup) and canonical `<org>/<model>` IDs containing `/` right after prefix stripping so real model names like `openai/o3-mini-high` are never truncated by generic `-high`/`-low`/`-max` stripping.
 
 ### 5.2 Disjoint `M700..=M799` Slots, Dynamic Metadata Hydration & Icons (`companion-proxy`)
 
@@ -205,7 +205,7 @@ Capability-ordered frontier coding models (`6` default-ON + `2` optional, all vi
   - **SQLite-free in-memory metadata hydration:** `companion-proxy` stays SQLite-free via `OpenRouterMetadataCache` (`Arc<RwLock<HashMap<String, OpenRouterModelPriceRecord>>>`) and an optional mtime-gated `OpenRouterMetadataLoader` injected via `ProxyStateOptions`. At proxy startup (`companion-cli/src/serve.rs`), `metadata_cache` seeds read-only only when `openrouter-quota.db` already exists (S6 dormant — never creates the DB) and updates in-memory on every `on_catalog_prices` call. When `sidecar_ui` runs in a separate `--adopt-running` process, `routes/cloudcode.rs` invokes the mtime-gated loader via `spawn_blocking` (throttled and checking `openrouter-quota.db` / `-wal` `FileStamp`) whenever an enabled non-curated model is absent from `metadata_cache`.
   - **Precedence & unconditional `maxOutputTokens` cap:** `merge_available_models_with_openrouter_and_metadata` (with `merge_available_models_with_openrouter` kept as a backward-compatible wrapper) resolves curated models first, then `openrouter_metadata` (`context_length`, `max_output_tokens`, `supports_vision` → `supportsImages` + `image/{png,jpeg,webp,gif}` MIME types, `supports_reasoning` → `supportsThinking`), then fallback defaults (`128_000` / `16_384`, `supportsImages: false`). Every path unconditionally clamps `maxOutputTokens` via `raw.min(MAX_INJECTED_OPENROUTER_OUTPUT_TOKENS).min((max_tokens / 2).max(1))` (`MAX_INJECTED_OPENROUTER_OUTPUT_TOKENS = 128_000`) so huge advertised output caps cannot collapse Antigravity's compaction window. `supportsVideo` and `supportsPdf` remain `false`.
 - **`icons.rs`:** Maps OpenRouter family hints (`claude`, `openai`, `gemini`, `deepseek`, `qwen`, `meta`, `mistral`, `nvidia`, `zai`, `minimax`, `kimi`, `hunyuan`, `xiaomi`, with `xai` and unknown hints falling back to `ModelIconFamily::OpenRouter`) to bundled SVG `data:image/svg+xml` icons.
-- **`routes/gemini.rs` & `routes/internal.rs`:** Routes `is_openrouter_proxy_slug(&model)` to `active.openrouter_provider` under `UsageOrigin::OpenRouterProxy` (`provider = "openrouter"`, `source = "proxy"`), decodes the slug back to canonical OpenRouter ID for `UsageTeeStream`, leaves `/health` unchanged, and appends enabled OpenRouter proxy slugs to `GET /v1beta/models` only when authenticated & non-empty.
+- **`routes/gemini.rs` & `routes/internal.rs`:** `routes/gemini.rs` parses inbound slugs once via `parse_routing_slug()` and dispatches `ProviderId::OpenRouter` to `active.openrouter_provider` under `UsageOrigin::OpenRouterProxy` (`provider = "openrouter"`, `source = "proxy"`), recording decoded `routed.target.upstream_model` in `UsageTeeStream`. `routes/internal.rs` leaves `/health` unchanged and appends enabled OpenRouter proxy slugs to `GET /v1beta/models` only when authenticated & non-empty.
 
 ---
 
@@ -232,7 +232,7 @@ See [`usage-accounting.md`](usage-accounting.md) for the 3-tier cost resolution 
   - `POST /_api/get_openrouter_models` accepts `GetOpenRouterModelsArgs { query?, scope?: "all" (default) | "coding", free_only?, force_refresh? }` (`deny_unknown_fields`) and returns `GetOpenRouterModelsResult { models, total_count, coding_ready_count, zdr_fetched, zdr_error?, cached, fetched_at_ms?, curated_models }`. Refreshes update the in-memory `openrouter_metadata_cache` unconditionally while preserving the S6 dormant-DB guard before writing `openrouter_model_prices` to SQLite.
   - `POST /_api/get_openrouter_key` returns cached or refreshed `OpenRouterKeyStatusSnapshot`.
 - **`companion-cli/src/sidecar_ui/mod.rs`:** Mounts `POST /_api/get_openrouter_models` and `POST /_api/get_openrouter_key` on the Sidecar Axum router, both guarded by `reject_invalid_api_request` (`X-Sidecar-Token` `401` + `Content-Type: application/json` `415`, S2).
-- **`companion-cli/src/ls_collector/catalog.rs`:** Checks `is_openrouter_model_candidate` **FIRST** (before Ollama, Codex, and Gemini) matching `or--` slugs, canonical `<org>/<model>` containing `/`, or `"(OpenRouter)"` display names so OpenRouter turns for `openai/*`, `google/*`, or `deepseek/*` models are never misattributed to Codex, Gemini, or Ollama.
+- **`companion-cli/src/ls_collector/catalog.rs`:** Decodes canonical `gemini-api://<routing_slug>` `model_url` values first via `parse_routing_slug()` (`ProviderId::OpenRouter` → `"openrouter"` + bare `upstream_model`), and in legacy fallback checks `is_openrouter_model_candidate` **FIRST** (before OpenCode Go, Ollama, Codex, and Gemini) matching `or--` slugs, canonical `<org>/<model>` containing `/`, or `"(OpenRouter)"` display names so OpenRouter turns for `openai/*`, `google/*`, or `deepseek/*` models are never misattributed to Codex, Gemini, or Ollama.
 - **`companion-cli/src/doctor/mod.rs`:** Adds `auth_openrouter` (passing silently when absent, reporting redacted status & adding `"OpenRouter"` to active providers when present).
 
 ---

@@ -1,11 +1,11 @@
 ---
 status: accepted
-last_verified: 2026-12-12
+last_verified: 2026-12-13
 ---
 
 # ADR 0003: Unified Canonical Model ID & Bijective Wire Routing Slug
 
-- **Status:** Accepted (amends [`docs/design/architecture.md`](../design/architecture.md) & generalizes the `or--` bijective slug from [ADR 0002](0002-chat-completions-adapter-and-openrouter.md))
+- **Status:** Accepted & Implemented (PRs #304–#307; cleanup & docs sync in PR 5; amends [`docs/design/architecture.md`](../design/architecture.md) & generalizes the `or--` bijective slug from [ADR 0002](0002-chat-completions-adapter-and-openrouter.md))
 - **Scope:** Canonical routing types (`ProviderId`, `CanonicalModelRef`, `RoutedModel`) and bijective wire slug codec in `companion-core`, single-point proxy dispatch and AI Studio path rewriting in `companion-proxy`, `companion-providers` boundary cleanup, `ls_collector` and `companion-cli models --json` alignment, zero stored-data migration guarantees (`config.json`, `usage.db`, `openrouter-quota.db`, `MODEL_PLACEHOLDER_M*` slots), and OpenCode Go read-side normalization / UI pricing alignment.
 
 ---
@@ -30,7 +30,7 @@ Adding any future provider (e.g., Anthropic, Groq, Fireworks, vLLM, DeepSeek) sh
 
 ## 2. Decisions
 
-### 2.1 Internal Canonical Types (`crates/companion-core/src/models/routing.rs`)
+### 2.1 Internal Canonical Types (`crates/companion-core/src/models/routing/`)
 
 Separate **wire routing slug**, **canonical `(provider, upstream_model)`**, and **thinking/effort suffix** into explicit types in a new `companion-core` module:
 
@@ -111,8 +111,8 @@ This change is **strictly non-breaking** and performs **zero stored-data migrati
 
 ## 3. Incremental Rollout Plan
 
-1. **PR 1 (this ADR):** `docs/decisions/0003-canonical-model-routing-slug.md` + `docs/README.md` index entry.
-2. **PR 2 (`companion-core` codec):** Add `crates/companion-core/src/models/routing.rs` (`ProviderId`, `CanonicalModelRef`, `RoutedModel`, `encode_routing_slug`, `parse_routing_slug`, `parse_legacy_slug`) with bijectivity, validation, and legacy-compat unit tests. No runtime behavior change.
-3. **PR 3 (`companion-proxy` dispatch & `companion-providers` boundary):** Switch `routes/gemini.rs` to `parse_routing_slug()` + exhaustive `match ProviderId`, rewrite `/v1beta/models/<upstream_model>:<action>` for `GeminiProvider`, and consume decoded `(upstream_model, effort)` cleanly across providers while preserving legacy path compatibility for direct callers/tests.
-4. **PR 4 (catalog injection, `ls_collector`, CLI, & OpenCode Go alignment):** Emit canonical `gemini-api://<routing_slug>` URLs in `cloudcode/catalog.rs` (keeping `slots.rs` and `groupedModels` keys untouched), simplify `ls_collector/catalog.rs` to decode `model_url` via `parse_routing_slug()` first, update `companion-cli/src/models.rs`, record bare `upstream_model` for OpenCode Go in `usage.db` with read-side `ocgo-` normalization, and add optional `provider` to `getModelListPrice()` in `ui/src/pricing.ts`.
-5. **PR 5 (cleanup & docs sync):** Remove redundant cross-provider collision guards outside `parse_legacy_slug()`, and align `docs/design/` with `CanonicalModelRef`.
+1. **PR #304 (ADR 0003):** `docs/decisions/0003-canonical-model-routing-slug.md` + `docs/README.md` index entry.
+2. **PR #305 (`companion-core` codec):** Add `crates/companion-core/src/models/routing/` (`mod.rs` + sibling `tests.rs`) exporting `ProviderId`, `CanonicalModelRef`, `RoutingEffort`, `RoutedModel`, `RoutingSlugError`, `encode_routing_slug`, `try_encode_routing_slug`, `parse_routing_slug`, and `parse_legacy_slug` with bijectivity, fail-closed validation, and legacy-compat unit tests (delegating `openrouter.rs` slug helpers cleanly).
+3. **PR #306 (`companion-proxy` dispatch & `companion-providers` boundary):** Switch `routes/gemini.rs` to `parse_routing_slug()` + exhaustive `match ProviderId`, rewrite `/v1beta/models/<upstream_model>:<action>` for `GeminiProvider` (initial + `thought_sig` retry), and consume decoded `(upstream_model, effort)` across all 5 provider adapters while preserving legacy path compatibility for direct callers/tests.
+4. **PR #307 (catalog injection, `ls_collector`, CLI, & OpenCode Go alignment):** Emit canonical `gemini-api://<routing_slug>` URLs in `cloudcode/catalog.rs` (keeping `slots.rs` and `groupedModels` keys untouched), decode `model_url` via `parse_routing_slug()` first in `ls_collector/catalog.rs`, emit canonical routing slugs in `companion-cli/src/models.rs`, record bare `upstream_model` for OpenCode Go in `usage.db` (`v4`) and `ProxyStats` with zero-migration read-side `ocgo-` normalization, and add canonical slug decoding + optional `provider` to `ui/src/pricing.ts`.
+5. **PR 5 (cleanup & docs sync):** Scope bare-ID cross-provider heuristics inside `parse_legacy_slug()` / `Config::validate()`, unify `canonicalize_model_id_step` via `parse_routing_slug()`, and align `docs/design/` + `crates/*/README.md` with `CanonicalModelRef`.

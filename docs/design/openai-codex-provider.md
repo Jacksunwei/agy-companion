@@ -1,6 +1,6 @@
 ---
 status: canonical
-last_verified: 2026-12-11
+last_verified: 2026-12-13
 ---
 
 # OpenAI Codex Provider & Unified `auth/` Storage Design
@@ -243,7 +243,7 @@ In `crates/companion-proxy/src/cloudcode/slots.rs`, Antigravity provides **66 de
   - All 4 curated GPT-6.x Codex models enabled use **14 slots** (`M351..=M364`), alongside **all 5 Gemini models** (`M334..=M350`) and **Ollama slots (`M365..=M399`)** without collision (see [ADR 0001](../decisions/0001-ollama-native-adapter.md)).
 - **Slot injection condition:** Codex models are merged into `POST /v1internal:fetchAvailableModels` **only when** `codex_authenticated && !codex.enabled_models.is_empty()` (mirroring Gemini's `has_configured_api_key && !gemini.enabled_models.is_empty()` gate).
 - **Important Antigravity metadata differences for Codex models (`catalog.rs`):**
-  - `modelUrl`: `"gemini-api://<codex-model-id>"` (routes exclusively through `GOOGLE_GEMINI_BASE_URL` → `http://127.0.0.1:<port>/v1beta/models/<codex-model-id>:streamGenerateContent?alt=sse`).
+  - `modelUrl`: `"gemini-api://codex--<escaped>[~e<effort>]"` (e.g., `"gemini-api://codex--gpt-6.3-astra~ehigh"`, routing exclusively through `GOOGLE_GEMINI_BASE_URL` → `http://127.0.0.1:<port>/v1beta/models/codex--gpt-6.3-astra~ehigh:streamGenerateContent?alt=sse`, while `groupedModels` keys remain `companion/<id>` and `M351..=M364` slots remain unchanged).
   - `displayName`: `"GPT-6.3 Astra (Codex) (High)"` (collapses into `"GPT-6.3 Astra (Codex)"` with native Low/Medium/High/Extra effort flyout via Antigravity's `EFFORT_LABEL_RE`).
   - **Do NOT blindly copy Gemini `modelExperimentIds`** from upstream Gemini templates. Set explicit Codex metadata:
     - `maxTokens`: `1_050_000` for all four curated models (`272_000` fallback for uncurated custom Codex slugs)
@@ -261,14 +261,16 @@ In `crates/companion-proxy/src/cloudcode/slots.rs`, Antigravity provides **66 de
 
 ```mermaid
 flowchart LR
-    AGY["Antigravity App / CLI<br/>POST /v1beta/models/{model}:streamGenerateContent?alt=sse"] --> Route["companion-proxy/src/routes/gemini.rs"]
-    Route -->|"is_supported_gemini_model()"| Gem["GeminiProvider<br/>Byte-for-byte pass-through (S4)"]
-    Route -->|"is_codex_model()"| Codex["CodexProvider<br/>Direct 1-hop Gemini ↔ Responses"]
+    AGY["Antigravity App / CLI<br/>POST /v1beta/models/{slug}:streamGenerateContent?alt=sse"] --> Route["companion-proxy/src/routes/gemini.rs<br/>parse_routing_slug() -> match ProviderId"]
+    Route -->|"ProviderId::Gemini<br/>(rewrite /v1beta/models/&lt;upstream&gt;:&lt;action&gt;)"| Gem["GeminiProvider<br/>Byte-for-byte pass-through (S4)"]
+    Route -->|"ProviderId::OpenAiCodex<br/>(codex--&lt;escaped&gt;[~e&lt;effort&gt;] or legacy bare ID)"| Codex["CodexProvider<br/>Direct 1-hop Gemini ↔ Responses"]
     Gem --> GemAPI["generativelanguage.googleapis.com"]
     Codex --> CodexAPI["chatgpt.com/backend-api/codex/responses"]
     Gem -.->|"provider=gemini"| Tee["UsageTeeStream → ProxyStats + SqliteUsageSink"]
     Codex -.->|"provider=openai-codex"| Tee
 ```
+
+`CodexDialect::resolve_model` decodes `(upstream_model, Option<RoutingEffort>)` via `parse_routing_slug()` (bypassing Gemini cross-provider collision guards on explicit `codex--` slugs via `validate_codex_model_syntax`, while preserving `parse_legacy_slug()` compatibility for bare `gpt-*`/`codex-*` IDs). `RoutingEffort::Off` sets `ResolvedResponsesModel.disable_reasoning = true` (suppressing `"reasoning"` and `"include"` even when `default_reasoning_when_omitted()` is `true`), `On`/`None` defers to `thinkingConfig` / defaults, `Minimal..=XHigh` maps directly to `effort_override`, and `Max` clamps to `"xhigh"`.
 
 ### 6.1 Upstream HTTP Request Contract
 
