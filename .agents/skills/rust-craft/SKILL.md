@@ -15,6 +15,7 @@ Use this skill when designing, writing, or refactoring Rust modules across the 5
   - **Sibling `tests.rs` (`foo/{mod.rs, tests.rs}` with `#[cfg(test)] mod tests;`):** Default once unit tests exceed `~150–200` LOC. Keeps production files readable, preserves private-item access (no `pub` leakage), and compiles into the crate's single `--lib` test binary. Avoid `#[path = "..."]`.
   - **Top-level `tests/`:** Reserved for consolidated black-box integration harnesses (one entry file + submodules like `crates/companion-cli/tests/cli_integration.rs`) to avoid per-file Cargo link overhead.
 - **Keep pure domain logic in `companion-core`:** Never pull `axum`, `reqwest`, or CLI I/O into `companion-core`; keep `sqlite` behind the optional `sqlite` feature flag.
+- **Provider routing boundary ([ADR 0003](../../../docs/decisions/0003-canonical-model-routing-slug.md)):** Decode inbound `/v1beta/models/<slug>:<action>` paths once at `routes/gemini.rs` via `companion_core::parse_routing_slug()` and dispatch with an exhaustive `match routed.target.provider`. Add new providers as a `ProviderId` variant in `companion-core/src/models/routing/` rather than extending `parse_legacy_slug()` or adding cross-provider collision checks.
 
 ## 2. Tokio Async & Lock Discipline
 
