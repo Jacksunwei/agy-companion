@@ -16,6 +16,7 @@ description: Product, UX, and model-catalog guardrails for agy-companion. Activa
 - **Latest models only:** Include only current-generation models users actively adopt (e.g., Gemini 3.8 Flash+ / 4.x; GPT 6.x; curated Ollama Cloud models). Drop legacy generations rather than padding catalogs. OpenCode Go is the exception: it mirrors the provider's live `/v1/models` chat catalog, so the user chooses from what the subscription actually serves.
 - **Capability ordering:** Order models from **most capable → least capable** in pickers and catalogs.
 - **Additive, clearly labeled proxy models:** Always preserve original built-in Antigravity models alongside proxy-provided models, and suffix proxy display names with a short backend label in parentheses: `(AI Studio)`, `(Codex)`, `(Ollama)`, or `(OpenCode Go)`.
+- **Canonical routing slugs & prefix-free storage ([ADR 0003](../../docs/decisions/0003-canonical-model-routing-slug.md)):** Every new provider must add a `ProviderId` variant + wire code in `companion-core/src/models/routing/` and emit `<provider_code>--<escaped_upstream>[~e<effort>]` via `encode_routing_slug()` in `cloudcode/catalog.rs` and `companion-cli/src/models.rs` (keeping `groupedModels` keys and `MODEL_PLACEHOLDER_M*` slots untouched). Never add bare-ID family heuristics, ad-hoc prefixes, or cross-provider collision guards outside `parse_legacy_slug()`. Always persist bare `upstream_model` (never wire prefixes) in `config.json` and `usage.db`, and pass `provider` into `getModelListPrice(modelId, provider)`.
 
 ## Zero AI Slop in Aux Panel UI
 
