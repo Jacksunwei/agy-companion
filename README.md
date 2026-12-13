@@ -113,7 +113,7 @@ Antigravity speaks the Gemini API. Antigravity Companion runs as a local Antigra
 
 The curated Ollama Cloud catalog is **DeepSeek V4 Pro**, **DeepSeek V4.1 Flash**, **Gemma 4 31B**, **GLM-5.3**, **GLM-5.3 Flash**, **GPT-OSS 120B**, **Hunyuan 4**, **Kimi K3.1 Pro**, **MiMo V2.6 Pro**, **MiniMax M3.1 Flash**, **Mistral Large 4**, and **Muse Spark Open** — four enabled by default. In the picker each appears with an `(Ollama)` suffix. Each entry carries its publisher, context window, the thinking-effort levels that model actually supports (for example `low`/`medium`/`high`/`max`, or an on/off thinking toggle), and a list-price rate card in its tooltip so you can see cost per 1M tokens before you pick it.
 
-OpenCode Go models are listed straight from OpenCode's public model catalog and refreshed every few hours, so new models show up without a companion update. They appear with an `(OpenCode Go)` suffix; **DeepSeek V4.1 Flash** and **Kimi K3.1 Pro** are enabled by default, and you can switch on any other model in **Settings**. Models that OpenCode Go serves only through Anthropic- or Gemini-native APIs are not offered yet.
+OpenCode Go models are listed straight from OpenCode's public model catalog and refreshed every few hours, so new models show up without a companion update. They appear with an `(OpenCode Go)` suffix; **Kimi K3.1 Pro** and **DeepSeek V4.1 Flash** are enabled by default, and you can switch on any other model in **Settings**. Models that OpenCode Go serves only through Anthropic- or Gemini-native APIs are not offered yet.
 
 ---
 

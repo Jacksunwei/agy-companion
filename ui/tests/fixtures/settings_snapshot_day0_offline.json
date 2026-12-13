@@ -50,8 +50,8 @@
       "opencode_go": {
         "base_url": "https://opencode.ai/inference/go",
         "enabled_models": [
-          "deepseek-v4.1-flash",
-          "kimi-k3.1-pro"
+          "kimi-k3.1-pro",
+          "deepseek-v4.1-flash"
         ],
         "timeout_secs": 900
       }

@@ -403,6 +403,9 @@ fn reasoning_details_codec_merges_polymorphically_and_ignores_foreign_signatures
     assert_eq!(decoded[2]["data"], "cipherA==");
     assert_eq!(decoded[2]["vendor_ext"], 42);
 
+    // Empty prefix rejected cleanly.
+    assert!(decode_reasoning_details_signature("", &sig).is_none());
+
     // Foreign signatures are ignored cleanly.
     assert!(
         decode_reasoning_details_signature(

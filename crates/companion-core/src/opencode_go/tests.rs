@@ -921,3 +921,48 @@ fn seed_catalog_preserves_model_count_capabilities_and_invariants() {
     assert_eq!(opencode_go_default_effort("kimi-k3.1-pro"), Some("max"));
     assert_eq!(opencode_go_default_effort("minimax-m4"), Some("max"));
 }
+
+#[test]
+fn seed_catalog_places_paid_frontier_models_ahead_of_contributor_and_in_top_eight() {
+    let seed = OpenCodeGoCatalog::seed();
+    let idx = |id: &str| {
+        seed.models
+            .iter()
+            .position(|m| m.id == id)
+            .unwrap_or_else(|| panic!("missing seed model {id}"))
+    };
+    let beam_idx = idx("beam-contributor");
+    assert!(idx("gpt-6-luna") < 8, "gpt-6-luna should be in top 8");
+    assert!(idx("grok-4.7") < 8, "grok-4.7 should be in top 8");
+    assert!(idx("gpt-6-luna") < beam_idx);
+    assert!(idx("grok-4.7") < beam_idx);
+    assert!(idx("gpt-5.6-luna") < beam_idx);
+}
+
+#[test]
+fn live_catalog_falls_back_when_active_api_reasoning_is_null() {
+    let body = serde_json::json!({
+        "data": [{
+            "id": "null-reasoning-model",
+            "name": "Null Reasoning Fallback",
+            "type": "chat",
+            "recommended_api": "chat-completions",
+            "capabilities": {
+                "reasoning": { "supported": true, "effort": ["low", "high"] }
+            },
+            "api": {
+                "chat-completions": {
+                    "capabilities": {
+                        "reasoning": null
+                    }
+                }
+            },
+            "limit": { "context": 128_000, "output": 32_768 }
+        }]
+    });
+    let catalog = OpenCodeGoCatalog::from_models_json(&serde_json::to_vec(&body).expect("json"))
+        .expect("catalog");
+    let model = catalog.find("null-reasoning-model").expect("model");
+    assert!(model.reasoning_supported);
+    assert_eq!(model.efforts, vec!["low", "high"]);
+}

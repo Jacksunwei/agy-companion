@@ -280,6 +280,56 @@ fn is_family_slug(base: &str, slug: &str) -> bool {
             .is_some_and(|rest| rest.starts_with('-'))
 }
 
+fn shared_vendor_icon_family(base: &str) -> Option<ModelIconFamily> {
+    if is_family_slug(base, "deepseek") {
+        Some(ModelIconFamily::DeepSeek)
+    } else if base.starts_with("gemma") {
+        Some(ModelIconFamily::Gemma)
+    } else if is_family_slug(base, "glm") {
+        Some(ModelIconFamily::Zai)
+    } else if is_family_slug(base, "hy4")
+        || is_family_slug(base, "hy3")
+        || is_family_slug(base, "hunyuan")
+    {
+        Some(ModelIconFamily::Hunyuan)
+    } else if base.starts_with("kimi") {
+        Some(ModelIconFamily::Kimi)
+    } else if is_family_slug(base, "mimo") {
+        Some(ModelIconFamily::Xiaomi)
+    } else if is_family_slug(base, "minimax") {
+        Some(ModelIconFamily::MiniMax)
+    } else if is_family_slug(base, "mistral") {
+        Some(ModelIconFamily::Mistral)
+    } else if is_family_slug(base, "muse") || base.starts_with("llama") {
+        Some(ModelIconFamily::Meta)
+    } else if base.starts_with("qwen") {
+        Some(ModelIconFamily::Qwen)
+    } else if is_family_slug(base, "nemotron") {
+        Some(ModelIconFamily::Nvidia)
+    } else {
+        None
+    }
+}
+
+fn publisher_icon_family(publisher: &str) -> Option<ModelIconFamily> {
+    match publisher.trim().to_ascii_lowercase().as_str() {
+        "openai" => Some(ModelIconFamily::OpenAi),
+        "anthropic" => Some(ModelIconFamily::Claude),
+        "google" => Some(ModelIconFamily::Gemini),
+        "deepseek" => Some(ModelIconFamily::DeepSeek),
+        "z.ai" => Some(ModelIconFamily::Zai),
+        "alibaba" | "qwen" => Some(ModelIconFamily::Qwen),
+        "moonshot" | "moonshot ai" => Some(ModelIconFamily::Kimi),
+        "minimax" => Some(ModelIconFamily::MiniMax),
+        "xiaomi" => Some(ModelIconFamily::Xiaomi),
+        "mistral" => Some(ModelIconFamily::Mistral),
+        "meta" => Some(ModelIconFamily::Meta),
+        "tencent" | "hunyuan" => Some(ModelIconFamily::Hunyuan),
+        "nvidia" => Some(ModelIconFamily::Nvidia),
+        _ => None,
+    }
+}
+
 /// Normalizes an Ollama model ID (`trim()` -> ASCII case-insensitive strip of `"companion/"`
 /// and `"models/"` prefixes -> `split(':').next()` -> `to_ascii_lowercase()`) and maps it
 /// to its canonical [`ModelIconFamily`] using bare-or-`-` family matching.
@@ -302,30 +352,8 @@ pub(crate) fn ollama_icon_family(model_id: &str) -> ModelIconFamily {
 
     if is_family_slug(&base, "gpt-oss") {
         ModelIconFamily::OpenAi
-    } else if is_family_slug(&base, "deepseek") {
-        ModelIconFamily::DeepSeek
-    } else if base.starts_with("gemma") {
-        ModelIconFamily::Gemma
-    } else if is_family_slug(&base, "glm") {
-        ModelIconFamily::Zai
-    } else if is_family_slug(&base, "hy4") || is_family_slug(&base, "hunyuan") {
-        ModelIconFamily::Hunyuan
-    } else if base.starts_with("kimi") {
-        ModelIconFamily::Kimi
-    } else if is_family_slug(&base, "mimo") {
-        ModelIconFamily::Xiaomi
-    } else if is_family_slug(&base, "minimax") {
-        ModelIconFamily::MiniMax
-    } else if is_family_slug(&base, "mistral") {
-        ModelIconFamily::Mistral
-    } else if is_family_slug(&base, "muse") || base.starts_with("llama") {
-        ModelIconFamily::Meta
-    } else if base.starts_with("qwen") {
-        ModelIconFamily::Qwen
-    } else if is_family_slug(&base, "nemotron") {
-        ModelIconFamily::Nvidia
     } else {
-        ModelIconFamily::Ollama
+        shared_vendor_icon_family(&base).unwrap_or(ModelIconFamily::Ollama)
     }
 }
 
@@ -333,6 +361,15 @@ pub(crate) fn ollama_icon_family(model_id: &str) -> ModelIconFamily {
 /// `ocgo-` prefixes) to its canonical [`ModelIconFamily`], falling back to
 /// [`ModelIconFamily::OpenCode`] for models without a dedicated vendor icon.
 pub(crate) fn opencode_go_icon_family(model_id: &str) -> ModelIconFamily {
+    opencode_go_icon_family_with_lookup(model_id, |base| {
+        companion_core::find_opencode_go_model(base).and_then(|m| m.publisher)
+    })
+}
+
+pub(crate) fn opencode_go_icon_family_with_lookup(
+    model_id: &str,
+    lookup_publisher: impl FnOnce(&str) -> Option<String>,
+) -> ModelIconFamily {
     let mut normalized = model_id.trim();
     loop {
         if let Some(rest) = strip_ascii_case_insensitive_prefix(normalized, "companion/") {
@@ -362,28 +399,13 @@ pub(crate) fn opencode_go_icon_family(model_id: &str) -> ModelIconFamily {
         ModelIconFamily::Claude
     } else if is_family_slug(&base, "gemini") {
         ModelIconFamily::Gemini
-    } else if is_family_slug(&base, "deepseek") {
-        ModelIconFamily::DeepSeek
-    } else if base.starts_with("gemma") {
-        ModelIconFamily::Gemma
-    } else if is_family_slug(&base, "glm") {
-        ModelIconFamily::Zai
-    } else if is_family_slug(&base, "hy4") || is_family_slug(&base, "hunyuan") {
-        ModelIconFamily::Hunyuan
-    } else if base.starts_with("kimi") {
-        ModelIconFamily::Kimi
-    } else if is_family_slug(&base, "mimo") {
-        ModelIconFamily::Xiaomi
-    } else if is_family_slug(&base, "minimax") {
-        ModelIconFamily::MiniMax
-    } else if is_family_slug(&base, "mistral") {
-        ModelIconFamily::Mistral
-    } else if is_family_slug(&base, "muse") || base.starts_with("llama") {
-        ModelIconFamily::Meta
-    } else if base.starts_with("qwen") {
-        ModelIconFamily::Qwen
-    } else if is_family_slug(&base, "nemotron") {
-        ModelIconFamily::Nvidia
+    } else if let Some(family) = shared_vendor_icon_family(&base) {
+        family
+    } else if let Some(family) = lookup_publisher(&base)
+        .as_deref()
+        .and_then(publisher_icon_family)
+    {
+        family
     } else {
         ModelIconFamily::OpenCode
     }

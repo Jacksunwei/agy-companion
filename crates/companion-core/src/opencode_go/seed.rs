@@ -82,6 +82,9 @@ pub const CURATED_OPENCODE_GO_MODELS: &[CuratedOpenCodeGoModel] = &[
         true,
         OpenCodeGoReasoningField::ReasoningContent,
     ),
+    r("gpt-6-luna", "GPT-6 Luna", 1_050_000, 128_000, true),
+    r("grok-4.7", "Grok 4.7", 500_000, 131_072, true),
+    r("gpt-5.6-luna", "GPT-5.6 Luna", 1_050_000, 128_000, true),
     m(
         "kimi-k3",
         "Kimi K3",
@@ -170,9 +173,6 @@ pub const CURATED_OPENCODE_GO_MODELS: &[CuratedOpenCodeGoModel] = &[
         false,
         OpenCodeGoReasoningField::ReasoningContent,
     ),
-    r("grok-4.7", "Grok 4.7", 500_000, 131_072, true),
-    r("gpt-6-luna", "GPT-6 Luna", 1_050_000, 128_000, true),
-    r("gpt-5.6-luna", "GPT-5.6 Luna", 1_050_000, 128_000, true),
     r(
         "subq-savant-1.4-free",
         "SubQ Savant 1.4 (Free)",

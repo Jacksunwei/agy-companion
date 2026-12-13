@@ -370,8 +370,8 @@ export const DEFAULT_OPENROUTER_CONFIG: RedactedOpenRouterConfig = {
 };
 
 export const DEFAULT_ENABLED_OPENCODE_GO_MODELS: ReadonlyArray<string> = [
-  "deepseek-v4.1-flash",
   "kimi-k3.1-pro",
+  "deepseek-v4.1-flash",
 ];
 
 export const DEFAULT_OPENCODE_GO_CONFIG: RedactedOpenCodeGoConfig = {
@@ -428,6 +428,9 @@ export const CURATED_OPENCODE_GO_MODELS: Readonly<
   "deepseek-v4-pro": { displayName: "DeepSeek V4 Pro", contextWindow: 1_000_000 },
   "minimax-m4": { displayName: "MiniMax M4", contextWindow: 1_000_000 },
   "deepseek-v4.1-flash": { displayName: "DeepSeek V4.1 Flash", contextWindow: 1_000_000 },
+  "gpt-6-luna": { displayName: "GPT-6 Luna", contextWindow: 1_050_000 },
+  "grok-4.7": { displayName: "Grok 4.7", contextWindow: 500_000 },
+  "gpt-5.6-luna": { displayName: "GPT-5.6 Luna", contextWindow: 1_050_000 },
   "kimi-k3": { displayName: "Kimi K3", contextWindow: 1_048_576 },
   "glm-5.3": { displayName: "GLM-5.3", contextWindow: 1_000_000 },
   "glm-5.3-flash": { displayName: "GLM-5.3 Flash", contextWindow: 1_000_000 },
@@ -439,9 +442,6 @@ export const CURATED_OPENCODE_GO_MODELS: Readonly<
   "longcat-2.5": { displayName: "LongCat-2.5", contextWindow: 1_000_000 },
   "step-5": { displayName: "Step 5", contextWindow: 1_000_000 },
   "beam-contributor": { displayName: "Beam Contributor", contextWindow: 1_048_576 },
-  "grok-4.7": { displayName: "Grok 4.7", contextWindow: 500_000 },
-  "gpt-6-luna": { displayName: "GPT-6 Luna", contextWindow: 1_050_000 },
-  "gpt-5.6-luna": { displayName: "GPT-5.6 Luna", contextWindow: 1_050_000 },
   "subq-savant-1.4-free": { displayName: "SubQ Savant 1.4 (Free)", contextWindow: 4_194_304 },
   "iceman-contributor-free": { displayName: "Iceman (Free)", contextWindow: 262_144 },
 };
