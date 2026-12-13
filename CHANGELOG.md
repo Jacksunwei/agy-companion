@@ -4,8 +4,15 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-13
+
 ### Fixed
-- **OpenCode Go reasoning preserved across tool turns & brand icons** — Models that return reasoning details (such as `Iceman (Free)`) now keep that reasoning when tools are called repeatedly, tool requests are clamped to each model's supported modes on both Chat Completions and Responses APIs, reasoning models without an effort menu still show the **Thinking** badge, the built-in fallback catalog is brought up to date (including `Grok 4.7`, `GPT-6 Luna`, and `GPT-5.6 Luna`), and OpenCode Go models now display their vendor icons (`OpenAI`, `Meta` for `Muse Ember`, etc.) or the **OpenCode** fallback icon instead of Ollama's llama icon.
+- **OpenCode Go reasoning preserved across tool turns & brand icons** — Models that return reasoning details (such as `Iceman (Free)`) now keep that reasoning when tools are called repeatedly, tool requests are clamped to each model's supported modes on both Chat Completions and Responses APIs, reasoning models without an effort menu still show the **Thinking** badge, the built-in fallback catalog is brought up to date (including `Grok 4.7`, `GPT-6 Luna`, and `GPT-5.6 Luna`), and OpenCode Go models now display their vendor icons (`OpenAI`, `Meta` for `Muse Ember`, etc.) or the **OpenCode** fallback icon instead of Ollama's llama icon (thanks [@andreystavitsky](https://github.com/andreystavitsky) in [#294](https://github.com/Jacksunwei/agy-companion/pull/294)!).
+- **Unified model routing & OpenCode Go usage alignment** — All five providers now route through unambiguous provider-scoped model URLs (fixing colon-tagged Ollama models like `gemma4:31b` while keeping legacy model IDs working seamlessly), and OpenCode Go usage now records bare model names so Monitor and Usage & Costs stay unified across historical and new sessions.
+- **Curated vendor icons & Gemma routing** — Added vendor icons across curated models in Antigravity's model picker and fixed routing for Gemma models.
+
+### Contributors
+- Thanks to [@andreystavitsky](https://github.com/andreystavitsky) for improving OpenCode Go reasoning preservation, tool clamping, catalog alignment, and icons in [#294](https://github.com/Jacksunwei/agy-companion/pull/294)!
 
 ## [0.4.2] - 2026-12-12
 
@@ -206,7 +213,8 @@ Initial public release.
 - **Monitor, Usage & Settings panel** — Native side panel showing live context window fill, prompt cache hit rate, session spend, and 7-day usage breakdowns, including automatic tracking for built-in Antigravity models with zero setup.
 - **One-command install & uninstall** — Install via `npx -y agy-companion@latest install` or `uvx --refresh agy-companion install` on macOS, Linux, and Windows, with automatic upgrades and clean uninstall (`uninstall [--purge]`).
 
-[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.2...HEAD
+[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.3...HEAD
+[0.4.3]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.0...v0.4.1
 [0.4.0]: https://github.com/Jacksunwei/agy-companion/compare/v0.3.1...v0.4.0
