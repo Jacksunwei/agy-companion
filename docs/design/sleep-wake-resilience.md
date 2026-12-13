@@ -14,7 +14,7 @@ last_verified: 2026-12-13
 
 When a macOS laptop closes its lid (`Clamshell Sleep`), Antigravity's `language_server` pauses its Go monotonic timer (`_mach_absolute_time`), rides out offline DarkWakes, and resumes cleanly when the lid reopens and Wi-Fi/DNS recover. `language_server` gives `gemini-api://` models (`genaisdk.Client`) the same outer turn retry loop as built-in CloudCode models (`core.generateWithAPIRetry`: **8 retries / 9 attempts**, `4s * 2^n`, ±40% jitter, `240s` cap, ~`732s` awake budget, inherited by Swarm sub-agents).
 
-To keep `agy-companion` proxy-routed models (Gemini, OpenAI Codex, Ollama Cloud) and built-in CloudCode passthrough resilient across multi-hour lid closes, offline DarkWakes, and brief post-wake Wi-Fi/DNS blips, `agy-companion` enforces a **4-layer resilience contract**:
+To keep `agy-companion` proxy-routed models (Gemini, OpenAI Codex, Ollama Cloud, OpenRouter, OpenCode Go) and built-in CloudCode passthrough resilient across multi-hour lid closes, offline DarkWakes, and brief post-wake Wi-Fi/DNS blips, `agy-companion` enforces a **4-layer resilience contract**:
 
 | Dimension | Built-in Models (`modelapiccpa` / `ccpahttp`) | `agy-companion` (`gemini-api://` -> `genaisdk`) |
 | --- | --- | --- |
@@ -78,10 +78,12 @@ sequenceDiagram
    - **Gemini (`crates/companion-providers/src/gemini/mod.rs`):** preserves upstream status and bytes untouched (**S4**), forwarding validated `Retry-After`.
    - **Ollama (`crates/companion-providers/src/ollama/{translate,provider}.rs`):** normalizes `500` (and `505..600`) -> `503 UNAVAILABLE`, `504` -> `504 DEADLINE_EXCEEDED`, `501` -> `501 UNIMPLEMENTED`, preserves `502`/`_` -> `502 UNAVAILABLE`, and attaches bounded `RetryInfo` + `Retry-After` on `429`/`503`.
    - **Responses / Codex (`crates/companion-providers/src/responses/{response,adapter}.rs`, `codex/provider/mod.rs`):** normalizes `500`/`502`/`503`/`505..600`/`_` -> `503 UNAVAILABLE`, `504` -> `504 DEADLINE_EXCEEDED`, `501` -> `501 UNIMPLEMENTED`, and attaches bounded `RetryInfo` + `Retry-After` on `429`/`503`.
+   - **Anthropic Messages (`crates/companion-providers/src/anthropic_messages/{response,adapter}.rs`):** maps Anthropic error slugs (`permission_error` -> `403`, `not_found_error` -> `404`, `request_too_large` -> `413`, `rate_limit_error` -> `429`, `overloaded_error`/`api_error` and HTTP `529` -> `503 UNAVAILABLE`) alongside `504` -> `504 DEADLINE_EXCEEDED` and `501` -> `501 UNIMPLEMENTED`, attaching bounded `RetryInfo` + `Retry-After` on `429`/`503`.
 
-4. **Responses / Codex Mid-Stream EOF & `response.failed` Stream Abort (`crates/companion-providers/src/responses/{sse,response,adapter}.rs`):**
+4. **Mid-Stream EOF & Error Frame Stream Abort (`responses/{sse,response,adapter}.rs` & `anthropic_messages/{sse,adapter}.rs`):**
    - `ResponsesSseTranslator` (wrapped by `CodexSseTranslator`) tracks `saw_terminal_event` (`response.completed`, `response.incomplete`, `response.failed`, `error`) and exposes `push_chunk_stream` / `finish_stream` returning `ResponsesStreamTranslation { chunks, terminal_error }`. Bare `data: [DONE]` without a terminal event is treated as premature EOF.
-   - **Streaming (`ResponsesSseByteStream`):** yields `Err(ProviderError::Upstream(...))` immediately on `terminal_error` or premature EOF without emitting an error JSON SSE frame, so Hyper aborts the HTTP stream -> `language_server` catches `io.ErrUnexpectedEOF` and retries.
+   - `AnthropicSseTranslator` (`AnthropicSseByteStream`) requires `message_stop`; premature EOF or any mid-stream `data.type == "error"` event aborts the stream immediately with `ProviderError::Upstream`.
+   - **Streaming (`ResponsesSseByteStream` / `AnthropicSseByteStream`):** yields `Err(ProviderError::Upstream(...))` immediately on `terminal_error` or premature EOF without emitting an error JSON SSE frame, so Hyper aborts the HTTP stream -> `language_server` catches `io.ErrUnexpectedEOF` and retries (and `UsageTeeStream` suppresses partial usage on `errored = true`).
    - **Unary (`ResponsesAdapter::forward_gemini` / `CodexProvider::forward_gemini`):** preserves exact mapped HTTP statuses (`400`, `401`, `404`, `429`, `503`) via `UnaryGeminiAggregator::has_error_frame()`, while premature EOF without an error frame returns `ProviderError::Upstream` -> HTTP `503 UNAVAILABLE`.
 
 ### 2.2 Layer 2 — Dual-Clock `WakeDetector`, `RotatingHttpClient` & Outbound Hardening
@@ -137,7 +139,7 @@ Each failed request emits **at most one** authoritative redacted `tracing::warn!
 
 | Failure Path | Single Authoritative Logger | Structured Fields |
 | --- | --- | --- |
-| Pre-header `reqwest::Error` (Gemini, Ollama, Codex inference, Codex OAuth refresh) | `http_client::send_with_connect_retry` on final failure (Attempt 1->2 backoff is `tracing::debug!`) | `provider`, `model` (path-derived or `"oauth-refresh"`), `error_kind`, `elapsed_ms`, `retried`, `wake_epoch`, `error = %format_sanitized_reqwest_error(&sanitized)` |
+| Pre-header `reqwest::Error` (Gemini, Ollama, Codex, OpenRouter, OpenCode Go inference, Codex OAuth refresh) | `http_client::send_with_connect_retry` on final failure (Attempt 1->2 backoff is `tracing::debug!`) | `provider`, `model` (path-derived or `"oauth-refresh"`), `error_kind`, `elapsed_ms`, `retried`, `wake_epoch`, `error = %format_sanitized_reqwest_error(&sanitized)` |
 | Non-`reqwest` transient error in `CodexAuthManager::refresh_access_token` | `CodexAuthManager::refresh_access_token` | `provider = "openai-codex"`, `model = "oauth-refresh"`, `error_kind`, `elapsed_ms`, `retried = false`, `wake_epoch` |
 | Pre-header `ProviderError::OAuth` on inference route | `crates/companion-proxy/src/routes/gemini.rs` (does not re-log `ProviderError::Upstream`) | `provider`, `model`, `error_kind = "oauth"`, `elapsed_ms`, `retried = false`, `wake_epoch` |
 | Pre-header `reqwest::Error` / timeout in `CloudCodeClient` | `crates/companion-proxy/src/cloudcode/client.rs` (route does not re-log `CloudCodeError::Upstream`) | `provider = "antigravity"`, `model`, `error_kind`, `elapsed_ms`, `retried = false`, `wake_epoch`, `error` |

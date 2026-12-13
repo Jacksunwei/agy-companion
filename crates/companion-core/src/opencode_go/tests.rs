@@ -411,6 +411,10 @@ fn namespaced_ids_never_collide_with_other_providers() {
 #[test]
 fn defaults_are_curated_and_valid() {
     let _guard = LiveCatalogGuard::acquire();
+    assert_eq!(
+        DEFAULT_ENABLED_OPENCODE_GO_MODELS,
+        &["kimi-k3.1-pro", "deepseek-v4.1-flash"]
+    );
     let defaults = normalize_enabled_opencode_go_models(default_enabled_opencode_go_models())
         .expect("valid defaults");
     for id in defaults {
@@ -951,6 +955,23 @@ fn seed_catalog_places_paid_frontier_models_ahead_of_contributor_and_in_top_eigh
     assert!(idx("gpt-6-luna") < beam_idx);
     assert!(idx("grok-4.7") < beam_idx);
     assert!(idx("gpt-5.6-luna") < beam_idx);
+
+    let pop_idx = |id: &str| {
+        OPENCODE_GO_POPULARITY_ORDER
+            .iter()
+            .position(|m| *m == id)
+            .unwrap_or_else(|| panic!("missing popularity model {id}"))
+    };
+    assert!(
+        pop_idx("gpt-6-luna") < 8,
+        "gpt-6-luna should remain in live top 8"
+    );
+    assert!(
+        pop_idx("grok-4.7") < 8,
+        "grok-4.7 should remain in live top 8"
+    );
+    assert!(pop_idx("claude-haiku-5-5") < pop_idx("qwen3.8-max"));
+    assert!(pop_idx("qwen4-max") < pop_idx("qwen3.8-max"));
 }
 
 #[test]

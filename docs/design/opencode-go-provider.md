@@ -55,7 +55,7 @@ The inbound Gemini key (`api_key_override`) is never forwarded.
 | Legacy inbound / `GET /v1beta/models` | `ocgo-<id>[-<effort>]` (accepted indefinitely via `parse_legacy_slug()`; kept on `GET /v1beta/models` for compatibility) | `ocgo-deepseek-v4.1-flash` |
 | Display | `<name> (OpenCode Go)` | `DeepSeek V4.1 Flash (OpenCode Go)` |
 
-`routes/gemini.rs` parses inbound slugs once via `parse_routing_slug()` and dispatches `ProviderId::OpenCodeGo` via exhaustive `match` (handling both canonical `ocgo--<escaped>[~e<effort>]` slugs and legacy `ocgo-<id>[-<effort>]` fallback via `parse_legacy_slug()`). Both `OpenCodeGoDialect` and `OpenCodeGoResponsesDialect` decode `(upstream_model, Option<RoutingEffort>)` via `parse_routing_slug()`, while `UsageTeeStream`, `ProxyStats`, and `ls_collector` record bare `upstream_model` with `provider = "opencode-go"` (and read-side `usage.db` queries normalize historical `ocgo-*` rows transparently without migration).
+`routes/gemini.rs` parses inbound slugs once via `parse_routing_slug()` and dispatches `ProviderId::OpenCodeGo` via exhaustive `match` (handling both canonical `ocgo--<escaped>[~e<effort>]` slugs and legacy `ocgo-<id>[-<effort>]` fallback via `parse_legacy_slug()`). `OpenCodeGoDialect`, `OpenCodeGoResponsesDialect`, and `OpenCodeGoMessagesDialect` all decode `(upstream_model, Option<RoutingEffort>)` via `parse_routing_slug()`, while `UsageTeeStream`, `ProxyStats`, and `ls_collector` record bare `upstream_model` with `provider = "opencode-go"` (and read-side `usage.db` queries normalize historical `ocgo-*` rows transparently without migration).
 
 ## 3. Model Catalog
 

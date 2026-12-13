@@ -1361,7 +1361,7 @@ describe("Monitor cache-write cost split (main thread vs sub-agent)", () => {
     const row = {
       provider: "opencode-go",
       source: "proxy",
-      model: "ocgo-claude-haiku-5-5",
+      model: "claude-haiku-5-5",
       requests: 2,
       input_tokens: 24_012_000,
       cached_tokens: 11_966_000,
@@ -1419,7 +1419,7 @@ describe("Monitor cache-write cost split (main thread vs sub-agent)", () => {
             timestamp_ms: 1747300000000,
             provider: "opencode-go",
             source: "proxy",
-            model: "ocgo-claude-haiku-5-5",
+            model: "claude-haiku-5-5",
             input_tokens: 12_006_000,
             cached_tokens: 0,
             cache_write_tokens: 11_966_000,
@@ -1443,7 +1443,7 @@ describe("Monitor cache-write cost split (main thread vs sub-agent)", () => {
       {
         provider: "opencode-go",
         source: "proxy",
-        model: "ocgo-claude-haiku-5-5",
+        model: "claude-haiku-5-5",
         requests: 1,
         input_tokens: 12_006_000,
         cached_tokens: 6_000_000,

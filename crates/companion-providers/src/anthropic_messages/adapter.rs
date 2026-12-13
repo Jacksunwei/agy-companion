@@ -17,9 +17,9 @@ use super::sse::{AnthropicSseByteStream, AnthropicSseTranslator};
 use crate::gemini::url::is_loopback_url;
 use crate::http_client::{
     OUTBOUND_MAX_CONNECT_TIMEOUT, OUTBOUND_POOL_IDLE_TIMEOUT, OUTBOUND_TCP_KEEPALIVE,
-    PRECOMMIT_CONNECT_RETRY_DELAY, RotatingHttpClient, attach_retry_info, current_epoch_ms,
-    format_sanitized_reqwest_error, parse_retry_after_ms, send_with_connect_retry,
-    validate_retry_after_header,
+    OUTBOUND_USER_AGENT, PRECOMMIT_CONNECT_RETRY_DELAY, RotatingHttpClient, attach_retry_info,
+    current_epoch_ms, format_sanitized_reqwest_error, parse_retry_after_ms,
+    send_with_connect_retry, validate_retry_after_header,
 };
 use crate::responses::PreparedRequestAuth;
 use crate::tool_args::ToolSchemas;
@@ -113,7 +113,7 @@ impl<D: AnthropicMessagesDialect> AnthropicMessagesAdapter<D> {
                 .pool_idle_timeout(OUTBOUND_POOL_IDLE_TIMEOUT)
                 .tcp_keepalive(OUTBOUND_TCP_KEEPALIVE)
                 .redirect(reqwest::redirect::Policy::none())
-                .user_agent(concat!("agy-companion/", env!("CARGO_PKG_VERSION")));
+                .user_agent(OUTBOUND_USER_AGENT);
 
             if let Some((interval, keepalive_timeout)) = h2_keep_alive {
                 builder = builder

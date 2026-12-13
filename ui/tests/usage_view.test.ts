@@ -978,7 +978,7 @@ describe("cold cache-write usage renders cacheWriteUsd in bars and tooltip", () 
       cache_write_tokens: 11_966_000, output_tokens: 196_000, reasoning_tokens: 0,
     };
     const row = {
-      key: "ocgo-claude-haiku-5-5", provider: "opencode-go", source: "proxy", model_display_name: null, project_display_name: null, model_count: null,
+      key: "claude-haiku-5-5", provider: "opencode-go", source: "proxy", model_display_name: null, project_display_name: null, model_count: null,
       requests: 2, input_tokens: 24_012_000, cached_tokens: 11_966_000, cache_write_tokens: 11_966_000, output_tokens: 196_000, reasoning_tokens: 0, avg_latency_ms: 100,
     };
     const summary: UsageSummary = {
@@ -988,7 +988,7 @@ describe("cold cache-write usage renders cacheWriteUsd in bars and tooltip", () 
       by_model: [row],
       by_provider: [{ ...row, key: "opencode-go", model_count: 1 }],
       by_project: [],
-      by_project_models: [{ project: "", provider: "opencode-go", source: "proxy", model: "ocgo-claude-haiku-5-5", input_tokens: 24_012_000, cached_tokens: 11_966_000, cache_write_tokens: 11_966_000, output_tokens: 196_000, reasoning_tokens: 0 }],
+      by_project_models: [{ project: "", provider: "opencode-go", source: "proxy", model: "claude-haiku-5-5", input_tokens: 24_012_000, cached_tokens: 11_966_000, cache_write_tokens: 11_966_000, output_tokens: 196_000, reasoning_tokens: 0 }],
     };
     const costs = estimateUsageSummaryCosts(summary);
     assert.ok(Math.abs(costs.cacheWriteUsd - 1.49575) < 1e-9, `cacheWrite ${costs.cacheWriteUsd}`);

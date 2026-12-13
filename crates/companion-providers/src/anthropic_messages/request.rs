@@ -174,7 +174,7 @@ pub fn translate_gemini_to_messages_request<D: AnthropicMessagesDialect>(
         .get("generationConfig")
         .or_else(|| root.get("generation_config"))
         .and_then(Value::as_object);
-    let intent = parse_thinking_intent(resolved.suffix_effort, gen_cfg);
+    let intent = parse_thinking_intent(resolved.effort_override, gen_cfg);
     let mut thinking_state = resolve_thinking_state(&resolved.caps, intent);
 
     // Step 3: tools, clamp_anthropic_tool_choice, thinking x forced tool_choice, trailing tool chain.

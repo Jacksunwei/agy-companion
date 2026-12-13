@@ -9,7 +9,8 @@ use axum::response::Response;
 use axum::routing::post;
 use bytes::Bytes;
 use companion_core::{
-    OpenCodeGoCatalog, OpenCodeGoConfig, OpenCodeGoCredentials, install_opencode_go_catalog,
+    OpenCodeGoCatalog, OpenCodeGoConfig, OpenCodeGoCredentials, RoutingEffort,
+    install_opencode_go_catalog,
 };
 use futures_util::StreamExt;
 use serde_json::{Value, json};
@@ -20,7 +21,7 @@ use super::provider::{AuthSource, OpenCodeGoProvider, normalize_opencode_go_base
 use super::translate::sanitize_opencode_go_error_json;
 use crate::anthropic_messages::{
     ANTHROPIC_THOUGHT_SIGNATURE_PREFIX, AnthropicMessagesDialect,
-    decode_anthropic_thinking_signature,
+    decode_anthropic_thinking_signature, translate_gemini_to_messages_request,
 };
 use crate::{ByteStream, ForwardRequest, ProviderAdapter, ProviderError};
 
@@ -259,7 +260,8 @@ fn messages_dialect_snapshots_capabilities_and_claude_flags() {
 
     let claude = dialect.resolve_model("ocgo-claude-haiku-5-5-high").unwrap();
     assert_eq!(claude.upstream_model, "claude-haiku-5-5");
-    assert_eq!(claude.suffix_effort, Some("high"));
+    assert_eq!(claude.canonical_model, "claude-haiku-5-5");
+    assert_eq!(claude.effort_override, Some(RoutingEffort::High));
     assert!(claude.caps.adaptive_summarized_display);
     assert!(claude.caps.mutually_exclusive_temp_and_top_p);
     assert!(claude.caps.supports_pdf);
@@ -272,6 +274,8 @@ fn messages_dialect_snapshots_capabilities_and_claude_flags() {
 
     let qwen = dialect.resolve_model("ocgo-qwen4-max").unwrap();
     assert_eq!(qwen.upstream_model, "qwen4-max");
+    assert_eq!(qwen.canonical_model, "qwen4-max");
+    assert_eq!(qwen.effort_override, None);
     assert!(!qwen.caps.adaptive_summarized_display);
     assert!(!qwen.caps.mutually_exclusive_temp_and_top_p);
     assert!(!qwen.caps.supports_pdf);
@@ -607,4 +611,118 @@ async fn anthropic_error_slugs_and_529_map_without_leaking_error_message() {
     assert!(overloaded_body.contains("UNAVAILABLE"), "{overloaded_body}");
     assert!(overloaded_body.contains("RetryInfo"), "{overloaded_body}");
     assert!(!overloaded_body.contains("shard-42"), "{overloaded_body}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn canonical_ocgo_messages_slugs_resolve_efforts_and_preserve_literal_max() {
+    let _guard = LiveCatalogGuard::acquire().await;
+    let dialect = messages_dialect();
+    let plain = serde_json::to_vec(&json!({
+        "contents": [{ "role": "user", "parts": [{ "text": "hello" }] }]
+    }))
+    .unwrap();
+    let with_high_cfg = serde_json::to_vec(&json!({
+        "contents": [{ "role": "user", "parts": [{ "text": "hello" }] }],
+        "generationConfig": { "thinkingConfig": { "thinkingLevel": "HIGH", "includeThoughts": true } }
+    }))
+    .unwrap();
+
+    // 1. Canonical `ocgo--claude-haiku-5-5~ehigh`
+    let high = dialect
+        .resolve_model("ocgo--claude-haiku-5-5~ehigh")
+        .unwrap();
+    assert_eq!(high.upstream_model, "claude-haiku-5-5");
+    assert_eq!(high.canonical_model, "claude-haiku-5-5");
+    assert_eq!(high.effort_override, Some(RoutingEffort::High));
+    let out_high = translate_gemini_to_messages_request(&dialect, &high, &plain, true).unwrap();
+    assert_eq!(out_high["model"], "claude-haiku-5-5");
+    assert_eq!(
+        out_high["thinking"],
+        json!({ "type": "adaptive", "display": "summarized" })
+    );
+    assert_eq!(out_high["output_config"], json!({ "effort": "high" }));
+
+    // 2. Canonical `ocgo--claude-haiku-5-5~eoff` forces disabled even with thinkingConfig
+    let off = dialect
+        .resolve_model("ocgo--claude-haiku-5-5~eoff")
+        .unwrap();
+    assert_eq!(off.upstream_model, "claude-haiku-5-5");
+    assert_eq!(off.canonical_model, "claude-haiku-5-5");
+    assert_eq!(off.effort_override, Some(RoutingEffort::Off));
+    let out_off =
+        translate_gemini_to_messages_request(&dialect, &off, &with_high_cfg, true).unwrap();
+    assert_eq!(out_off["thinking"], json!({ "type": "disabled" }));
+    assert!(out_off.get("output_config").is_none());
+
+    // 3. Canonical `ocgo--claude-haiku-5-5~eon` falls through to thinkingConfig (never treated as Off)
+    let on = dialect.resolve_model("ocgo--claude-haiku-5-5~eon").unwrap();
+    assert_eq!(on.upstream_model, "claude-haiku-5-5");
+    assert_eq!(on.canonical_model, "claude-haiku-5-5");
+    assert_eq!(on.effort_override, Some(RoutingEffort::On));
+    let out_on_cfg =
+        translate_gemini_to_messages_request(&dialect, &on, &with_high_cfg, true).unwrap();
+    assert_eq!(
+        out_on_cfg["thinking"],
+        json!({ "type": "adaptive", "display": "summarized" })
+    );
+    assert_eq!(out_on_cfg["output_config"], json!({ "effort": "high" }));
+    let out_on_plain = translate_gemini_to_messages_request(&dialect, &on, &plain, true).unwrap();
+    assert!(out_on_plain.get("thinking").is_none());
+
+    // 4. Canonical `ocgo--qwen4-max` preserves literal `-max` without effort extraction
+    let qwen_max = dialect.resolve_model("ocgo--qwen4-max").unwrap();
+    assert_eq!(qwen_max.upstream_model, "qwen4-max");
+    assert_eq!(qwen_max.canonical_model, "qwen4-max");
+    assert_eq!(qwen_max.effort_override, None);
+    let out_qwen = translate_gemini_to_messages_request(&dialect, &qwen_max, &plain, true).unwrap();
+    assert_eq!(out_qwen["model"], "qwen4-max");
+    assert!(out_qwen.get("thinking").is_none());
+
+    // 5. Legacy `ocgo-claude-haiku-5-5-high` continues resolving identically
+    let legacy = dialect.resolve_model("ocgo-claude-haiku-5-5-high").unwrap();
+    assert_eq!(legacy.upstream_model, "claude-haiku-5-5");
+    assert_eq!(legacy.canonical_model, "claude-haiku-5-5");
+    assert_eq!(legacy.effort_override, Some(RoutingEffort::High));
+
+    // 6. End-to-end 3-way dispatch via OpenCodeGoProvider::forward_gemini
+    let seen: Seen = Arc::default();
+    let p = provider(spawn_messages_mock(Arc::clone(&seen)).await);
+    for (slug, body, expected_model, expected_thinking) in [
+        (
+            "ocgo--claude-haiku-5-5~ehigh",
+            &plain,
+            "claude-haiku-5-5",
+            Some(json!({ "type": "adaptive", "display": "summarized" })),
+        ),
+        (
+            "ocgo--claude-haiku-5-5~eoff",
+            &with_high_cfg,
+            "claude-haiku-5-5",
+            Some(json!({ "type": "disabled" })),
+        ),
+        (
+            "ocgo--claude-haiku-5-5~eon",
+            &with_high_cfg,
+            "claude-haiku-5-5",
+            Some(json!({ "type": "adaptive", "display": "summarized" })),
+        ),
+        ("ocgo--qwen4-max", &plain, "qwen4-max", None),
+    ] {
+        let resp = p
+            .forward_gemini(ForwardRequest {
+                path_and_query: format!("/v1beta/models/{slug}:generateContent"),
+                body: Bytes::from(body.clone()),
+                content_type: Some("application/json".into()),
+                api_key_override: None,
+                conversation_id: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(resp.status, 200);
+        let _ = resp.stream.next_body().await;
+        let (path, _, sent_body) = seen.lock().unwrap().pop().unwrap();
+        assert_eq!(path, "/anthropic/v1/messages");
+        assert_eq!(sent_body["model"], expected_model);
+        assert_eq!(sent_body.get("thinking").cloned(), expected_thinking);
+    }
 }

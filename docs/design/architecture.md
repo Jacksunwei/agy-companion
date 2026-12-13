@@ -249,4 +249,4 @@ All outbound provider and helper HTTP clients in `companion-providers` share `OU
 | **OpenRouter** | `User-Agent` | `HTTP-Referer`, `X-Title` (OpenRouter App Attribution) |
 | **OpenAI Codex** | `User-Agent` | `originator`, `version`, `OpenAI-Beta`, `ChatGPT-Account-Id`, `session_id` |
 | **Ollama** | `User-Agent` | `Authorization: Bearer` (when API key configured) |
-| **OpenCode Go** | `User-Agent` | `Authorization: Bearer`, `x-opencode-session` |
+| **OpenCode Go** | `User-Agent` | `Authorization: Bearer` / `x-api-key`, `anthropic-version` (Messages API), `x-opencode-session` |

@@ -12,7 +12,7 @@ use axum::routing::post;
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use bytes::Bytes;
-use companion_core::WakeDetector;
+use companion_core::{RoutingEffort, WakeDetector};
 use futures_util::StreamExt;
 use http::header::{HeaderName, HeaderValue};
 use serde_json::{Value, json};
@@ -33,7 +33,7 @@ struct TestDialect {
     api_key: String,
     messages_path: &'static str,
     caps: AnthropicModelCapabilities,
-    suffix_effort: Option<&'static str>,
+    effort_override: Option<RoutingEffort>,
     repair_tool_args: bool,
     supports_refresh: bool,
     auth_calls: AuthCallLog,
@@ -45,7 +45,7 @@ impl Default for TestDialect {
             api_key: "sk-ant-test-secret".to_string(),
             messages_path: DEFAULT_ANTHROPIC_MESSAGES_PATH,
             caps: claude_haiku_caps(),
-            suffix_effort: None,
+            effort_override: None,
             repair_tool_args: true,
             supports_refresh: false,
             auth_calls: Arc::new(Mutex::new(Vec::new())),
@@ -132,7 +132,7 @@ impl AnthropicMessagesDialect for TestDialect {
         Ok(ResolvedMessagesModel {
             upstream_model: url_model.to_string(),
             canonical_model: format!("ocgo-{url_model}"),
-            suffix_effort: self.suffix_effort,
+            effort_override: self.effort_override,
             caps: self.caps.clone(),
         })
     }
@@ -172,12 +172,12 @@ impl AnthropicMessagesDialect for TestDialect {
 
 fn resolved_with(
     caps: AnthropicModelCapabilities,
-    suffix_effort: Option<&'static str>,
+    effort_override: Option<RoutingEffort>,
 ) -> ResolvedMessagesModel {
     ResolvedMessagesModel {
         upstream_model: "claude-haiku-5-5".to_string(),
-        canonical_model: "ocgo-claude-haiku-5-5".to_string(),
-        suffix_effort,
+        canonical_model: "claude-haiku-5-5".to_string(),
+        effort_override,
         caps,
     }
 }
@@ -488,7 +488,7 @@ fn request_step2_thinking_intent_matrix_and_no_empty_output_config() {
     // Adaptive + summarized display (Claude Haiku 5.5)
     let out = translate_gemini_to_messages_request(
         &dialect,
-        &resolved_with(claude_haiku_caps(), Some("high")),
+        &resolved_with(claude_haiku_caps(), Some(RoutingEffort::High)),
         &user_only(json!({ "temperature": 0.5 })),
         true,
     )
@@ -554,7 +554,7 @@ fn request_step2_thinking_intent_matrix_and_no_empty_output_config() {
     // Budget-supported model (Qwen): Effort(Medium) clamps to `low` (nearest <= medium in [low, high, xhigh]) -> 2048
     let out_qwen = translate_gemini_to_messages_request(
         &dialect,
-        &resolved_with(qwen_budget_caps(), Some("medium")),
+        &resolved_with(qwen_budget_caps(), Some(RoutingEffort::Medium)),
         &user_only(json!({})),
         true,
     )
@@ -1785,4 +1785,351 @@ fn sse_overwriting_tool_use_reclaims_old_bytes_before_budget_check() {
     assert!(serialized.contains("\"name\":\"fn_c\""), "{serialized}");
     assert!(serialized.contains("\"name\":\"fn_b\""), "{serialized}");
     assert!(!serialized.contains("\"name\":\"fn_a\""), "{serialized}");
+}
+
+#[test]
+fn routing_effort_off_on_and_canonical_paths() {
+    let dialect = TestDialect::default();
+    let with_high_cfg = serde_json::to_vec(&json!({
+        "contents": [{ "role": "user", "parts": [{ "text": "hello" }] }],
+        "generationConfig": { "thinkingConfig": { "thinkingLevel": "HIGH", "includeThoughts": true } }
+    }))
+    .unwrap();
+    let plain = serde_json::to_vec(&json!({
+        "contents": [{ "role": "user", "parts": [{ "text": "hello" }] }]
+    }))
+    .unwrap();
+
+    // `Some(RoutingEffort::Off)` forces Disabled, overriding `thinkingConfig`.
+    let off_out = translate_gemini_to_messages_request(
+        &dialect,
+        &resolved_with(claude_haiku_caps(), Some(RoutingEffort::Off)),
+        &with_high_cfg,
+        true,
+    )
+    .unwrap();
+    assert_eq!(off_out["thinking"], json!({ "type": "disabled" }));
+    assert!(off_out.get("output_config").is_none());
+
+    // `Some(RoutingEffort::On)` falls through to `thinkingConfig` and is never treated as `Off`.
+    let on_with_cfg = translate_gemini_to_messages_request(
+        &dialect,
+        &resolved_with(claude_haiku_caps(), Some(RoutingEffort::On)),
+        &with_high_cfg,
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        on_with_cfg["thinking"],
+        json!({ "type": "adaptive", "display": "summarized" })
+    );
+    assert_eq!(on_with_cfg["output_config"], json!({ "effort": "high" }));
+
+    let on_plain = translate_gemini_to_messages_request(
+        &dialect,
+        &resolved_with(claude_haiku_caps(), Some(RoutingEffort::On)),
+        &plain,
+        true,
+    )
+    .unwrap();
+    assert!(on_plain.get("thinking").is_none());
+
+    // `None` falls through to `thinkingConfig`.
+    let none_with_cfg = translate_gemini_to_messages_request(
+        &dialect,
+        &resolved_with(claude_haiku_caps(), None),
+        &with_high_cfg,
+        true,
+    )
+    .unwrap();
+    assert_eq!(none_with_cfg["output_config"], json!({ "effort": "high" }));
+
+    // `Minimal..=Max` maps to explicit effort.
+    for (eff, expected) in [
+        (RoutingEffort::Minimal, "low"),
+        (RoutingEffort::Low, "low"),
+        (RoutingEffort::Medium, "medium"),
+        (RoutingEffort::High, "high"),
+        (RoutingEffort::XHigh, "xhigh"),
+        (RoutingEffort::Max, "max"),
+    ] {
+        let out = translate_gemini_to_messages_request(
+            &dialect,
+            &resolved_with(claude_haiku_caps(), Some(eff)),
+            &plain,
+            true,
+        )
+        .unwrap();
+        assert_eq!(out["output_config"], json!({ "effort": expected }));
+    }
+
+    // `parse_gemini_messages_path` accepts canonical `ocgo--<escaped>[~e<effort>]` verbatim.
+    for slug in [
+        "ocgo--claude-haiku-5-5~ehigh",
+        "ocgo--claude-haiku-5-5~eoff",
+        "ocgo--claude-haiku-5-5~eon",
+        "ocgo--qwen4-max",
+        "ocgo--vendor_1.0~smodel~cfree",
+    ] {
+        let (parsed, streaming) = parse_gemini_messages_path(&format!(
+            "/v1beta/models/{slug}:streamGenerateContent?alt=sse"
+        ))
+        .unwrap();
+        assert_eq!(parsed, slug);
+        assert!(streaming);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn adapter_aborted_sse_before_message_stop_yields_upstream_error() {
+    let state = CapturedUpstream::default();
+    let truncated_sse = concat!(
+        "event: message_start\n",
+        "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_trunc\",\"usage\":{\"input_tokens\":10,\"cache_creation_input_tokens\":50,\"cache_read_input_tokens\":0}}}\n\n",
+        "event: content_block_start\n",
+        "data: {\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}\n\n",
+        "event: content_block_delta\n",
+        "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"partial\"}}\n\n",
+    );
+    state.responses.lock().unwrap().push((
+        StatusCode::OK,
+        vec![("content-type", "text/event-stream")],
+        truncated_sse.to_string(),
+    ));
+
+    let (base_url, handle) = spawn_mock_server(state).await;
+    let adapter = AnthropicMessagesAdapter::new(
+        &base_url,
+        TestDialect::default(),
+        Duration::from_secs(5),
+        Arc::new(WakeDetector::new()),
+    )
+    .unwrap();
+
+    let resp = adapter
+        .forward_gemini(ForwardRequest {
+            path_and_query: "/v1beta/models/claude-haiku-5-5:streamGenerateContent?alt=sse".into(),
+            body: Bytes::from_static(br#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#),
+            content_type: Some("application/json".into()),
+            api_key_override: None,
+            conversation_id: None,
+        })
+        .await
+        .unwrap();
+
+    let mut saw_error = false;
+    let mut emitted_usage = false;
+    let mut stream = resp.stream;
+    while let Some(item) = stream.next().await {
+        match item {
+            Ok(bytes) => {
+                let text = String::from_utf8_lossy(&bytes);
+                if text.contains("usageMetadata") {
+                    emitted_usage = true;
+                }
+            }
+            Err(err) => {
+                assert!(matches!(err, ProviderError::Upstream(_)), "{err:?}");
+                saw_error = true;
+            }
+        }
+    }
+    assert!(
+        saw_error,
+        "truncated SSE stream must yield ProviderError::Upstream"
+    );
+    assert!(
+        !emitted_usage,
+        "truncated SSE stream must never emit usageMetadata"
+    );
+    handle.abort();
+}
+
+#[test]
+fn sse_malformed_json_data_fails_closed() {
+    let config = AnthropicTranslatorConfig::standard("TestAnthropic");
+    let mut sse = AnthropicSseTranslator::with_config(config);
+    let err = sse
+        .push_chunk(b"event: content_block_delta\ndata: {not-valid-json secret-payload\n\n")
+        .unwrap_err();
+    assert!(
+        matches!(err, ProviderError::Upstream(ref msg) if msg.contains("malformed JSON")),
+        "expected Upstream malformed JSON error, got {err:?}"
+    );
+    assert!(!err.to_string().contains("secret-payload"));
+}
+
+#[test]
+fn sse_line_event_byte_caps_and_oversized_comment_discard() {
+    let config = AnthropicTranslatorConfig::standard("TestAnthropic");
+
+    // 1. Oversized `:` comment (with leading UTF-8 BOM) > max_event_bytes is discarded cleanly.
+    let mut sse_comment = AnthropicSseTranslator::with_config_and_limits(config.clone(), 256, 1024);
+    let mut with_big_comment = Vec::from([0xEF, 0xBB, 0xBF]);
+    with_big_comment.extend_from_slice(b":");
+    with_big_comment.extend_from_slice(&vec![b'c'; 512]);
+    with_big_comment.extend_from_slice(
+        b"\nevent: message_start\ndata: {\"type\":\"message_start\",\"message\":{\"id\":\"m1\"}}\n\nevent: message_stop\ndata: {\"type\":\"message_stop\"}\n\n",
+    );
+    let mut chunks = sse_comment.push_chunk(&with_big_comment).unwrap();
+    chunks.extend(sse_comment.finish().unwrap());
+    assert_eq!(chunks.len(), 1);
+    assert_eq!(chunks[0]["candidates"][0]["finishReason"], "STOP");
+
+    // 2. Oversized non-comment SSE line > max_event_bytes fails closed.
+    let mut sse_line = AnthropicSseTranslator::with_config_and_limits(config.clone(), 256, 1024);
+    let big_line = format!("data: {{\"text\":\"{}\"}}\n\n", "a".repeat(300));
+    let line_err = sse_line.push_chunk(big_line.as_bytes()).unwrap_err();
+    assert!(
+        matches!(line_err, ProviderError::Upstream(ref msg) if msg.contains("SSE line exceeded maximum size limit")),
+        "expected SSE line size limit error, got {line_err:?}"
+    );
+
+    // 3. Multi-line `data:` event exceeding max_event_bytes fails closed.
+    let mut sse_event = AnthropicSseTranslator::with_config_and_limits(config, 256, 1024);
+    let part = "b".repeat(150);
+    let multi_line_event = format!("data: {part}\ndata: {part}\n\n");
+    let event_err = sse_event
+        .push_chunk(multi_line_event.as_bytes())
+        .unwrap_err();
+    assert!(
+        matches!(event_err, ProviderError::Upstream(ref msg) if msg.contains("SSE event exceeded maximum size limit")),
+        "expected SSE event size limit error, got {event_err:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn request_inline_media_caps_and_adapter_unary_response_cap() {
+    let dialect = TestDialect::default();
+    let resolved = resolved_with(claude_haiku_caps(), None);
+
+    // 1. Per-part inline image cap (> 10 MiB base64).
+    let oversized_img = "A".repeat(10 * 1024 * 1024 + 4);
+    let img_req = serde_json::to_vec(&json!({
+        "contents": [{ "role": "user", "parts": [{ "inlineData": { "mimeType": "image/png", "data": oversized_img } }] }]
+    }))
+    .unwrap();
+    let img_err =
+        translate_gemini_to_messages_request(&dialect, &resolved, &img_req, false).unwrap_err();
+    assert!(
+        matches!(img_err, ProviderError::InvalidRequest(ref msg) if msg.contains("exceeds maximum size limit")),
+        "expected image cap error, got {img_err:?}"
+    );
+
+    // 2. Per-part inline PDF cap (> 45 MiB base64).
+    let oversized_pdf = "A".repeat(45 * 1024 * 1024 + 4);
+    let pdf_req = serde_json::to_vec(&json!({
+        "contents": [{ "role": "user", "parts": [{ "inlineData": { "mimeType": "application/pdf", "data": oversized_pdf } }] }]
+    }))
+    .unwrap();
+    let pdf_err =
+        translate_gemini_to_messages_request(&dialect, &resolved, &pdf_req, false).unwrap_err();
+    assert!(
+        matches!(pdf_err, ProviderError::InvalidRequest(ref msg) if msg.contains("exceeds maximum size limit")),
+        "expected PDF cap error, got {pdf_err:?}"
+    );
+
+    // 3. Aggregate inline payload cap (40 MiB PDF + 9 MiB image = 49 MiB > 48 MiB).
+    let pdf_40m = "A".repeat(40 * 1024 * 1024);
+    let img_9m = "A".repeat(9 * 1024 * 1024);
+    let total_req = serde_json::to_vec(&json!({
+        "contents": [{
+            "role": "user",
+            "parts": [
+                { "inlineData": { "mimeType": "application/pdf", "data": pdf_40m } },
+                { "inlineData": { "mimeType": "image/png", "data": img_9m } }
+            ]
+        }]
+    }))
+    .unwrap();
+    let total_err =
+        translate_gemini_to_messages_request(&dialect, &resolved, &total_req, false).unwrap_err();
+    assert!(
+        matches!(total_err, ProviderError::InvalidRequest(ref msg) if msg.contains("total inlineData payload exceeds maximum size limit")),
+        "expected aggregate inline cap error, got {total_err:?}"
+    );
+
+    // 4. Unary response byte cap (`DEFAULT_MAX_UNARY_RESPONSE_BYTES` in `adapter.rs`).
+    let state = CapturedUpstream::default();
+    let oversized_unary = format!(
+        "{{\"id\":\"m1\",\"content\":[{{\"type\":\"text\",\"text\":\"{}\"}}]}}",
+        "x".repeat(DEFAULT_MAX_UNARY_RESPONSE_BYTES)
+    );
+    state.responses.lock().unwrap().push((
+        StatusCode::OK,
+        vec![("content-type", "application/json")],
+        oversized_unary,
+    ));
+
+    let (base_url, handle) = spawn_mock_server(state).await;
+    let adapter = AnthropicMessagesAdapter::new(
+        &base_url,
+        dialect,
+        Duration::from_secs(5),
+        Arc::new(WakeDetector::new()),
+    )
+    .unwrap();
+
+    let unary_err = adapter
+        .forward_gemini(ForwardRequest {
+            path_and_query: "/v1beta/models/claude-haiku-5-5:generateContent".into(),
+            body: Bytes::from_static(br#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#),
+            content_type: Some("application/json".into()),
+            api_key_override: None,
+            conversation_id: None,
+        })
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(unary_err, ProviderError::Upstream(ref msg) if msg.contains("exceeded size limit")),
+        "expected unary size limit error, got {unary_err:?}"
+    );
+    handle.abort();
+}
+
+#[test]
+fn clamp_anthropic_tool_choice_none_with_tool_history_preserves_tools_and_rewrites_to_auto() {
+    let dialect = TestDialect::default();
+    let req = serde_json::to_vec(&json!({
+        "contents": [
+            { "role": "user", "parts": [{ "text": "call t1" }] },
+            { "role": "model", "parts": [{ "functionCall": { "id": "c1", "name": "t1", "args": {} } }] },
+            { "role": "user", "parts": [{ "functionResponse": { "id": "c1", "name": "t1", "response": { "ok": true } } }] }
+        ],
+        "tools": [{
+            "functionDeclarations": [
+                { "name": "t1", "parameters": { "type": "OBJECT" } }
+            ]
+        }],
+        "toolConfig": { "functionCallingConfig": { "mode": "NONE" } }
+    }))
+    .unwrap();
+
+    // `minimax_toggle_caps()` supports only `["auto"]` (no `"none"`). With tool history present,
+    // `tools` MUST be preserved (for Anthropic tool_use/tool_result validity) and `tool_choice`
+    // rewritten to `{ "type": "auto" }`.
+    let out = translate_gemini_to_messages_request(
+        &dialect,
+        &resolved_with(minimax_toggle_caps(), None),
+        &req,
+        false,
+    )
+    .unwrap();
+    assert_eq!(out["tools"].as_array().map(Vec::len), Some(1));
+    assert_eq!(out["tool_choice"], json!({ "type": "auto" }));
+
+    // When neither `"none"` nor `"auto"` is supported with tool history present, `tools` stays
+    // and `tool_choice` is removed cleanly.
+    let mut body = json!({
+        "messages": [
+            { "role": "user", "content": [{ "type": "text", "text": "call t1" }] },
+            { "role": "assistant", "content": [{ "type": "tool_use", "id": "c1", "name": "t1", "input": {} }] },
+            { "role": "user", "content": [{ "type": "tool_result", "tool_use_id": "c1", "content": "{}" }] }
+        ],
+        "tools": [{ "name": "t1", "input_schema": { "type": "object" } }],
+        "tool_choice": { "type": "none" }
+    });
+    clamp_anthropic_tool_choice(body.as_object_mut().unwrap(), Some(&["required"]));
+    assert!(body.get("tools").is_some());
+    assert!(body.get("tool_choice").is_none());
 }

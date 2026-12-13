@@ -1,5 +1,6 @@
 use std::time::Duration;
 
+use companion_core::RoutingEffort;
 use http::HeaderMap;
 use http::header::{HeaderName, HeaderValue};
 use serde_json::{Map, Value};
@@ -60,7 +61,7 @@ impl Default for AnthropicModelCapabilities {
 pub struct ResolvedMessagesModel {
     pub upstream_model: String,
     pub canonical_model: String,
-    pub suffix_effort: Option<&'static str>,
+    pub effort_override: Option<RoutingEffort>,
     pub caps: AnthropicModelCapabilities,
 }
 

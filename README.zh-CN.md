@@ -113,7 +113,7 @@ Antigravity 默认走 Gemini API 协议。Antigravity Companion 作为 Antigravi
 
 Ollama Cloud 精选目录包含 **DeepSeek V4 Pro**、**DeepSeek V4.1 Flash**、**Gemma 4 31B**、**GLM-5.3**、**GLM-5.3 Flash**、**GPT-OSS 120B**、**Hunyuan 4**、**Kimi K3.1 Pro**、**MiMo V2.6 Pro**、**MiniMax M3.1 Flash**、**Mistral Large 4** 和 **Muse Spark Open**，默认开启其中 4 款。在模型选择器里它们都带 `(Ollama)` 后缀，标明了发布方、上下文大小和实际支持的思考强度（如 `low`/`medium`/`high`/`max` 或开关），鼠标悬停还能看到每百万 Token 的参考单价。
 
-OpenCode Go 的模型列表直接拉取自 OpenCode 公开目录，每隔几小时自动刷新，新增模型不用等插件发版就能看到。它们在选择器里带 `(OpenCode Go)` 后缀；默认开启 **DeepSeek V4.1 Flash** 和 **Kimi K3.1 Pro**，其余模型可以在 **Settings** 里按需开启。OpenCode Go 模型同时支持 OpenAI Chat Completions、OpenAI Responses 和 Anthropic Messages API——包括仅通过 Messages API 提供的 **Claude Haiku 5.5**、**Qwen4 Max** 和 **MiniMax-M3** 等模型——支持的模型会启用 Prompt 缓存，缓存写入 Token 也会在 Monitor 和 Usage & Costs 里单独统计，使缓存轮次的费用按实际价格计算，而不会混入普通输入单价。
+OpenCode Go 的模型列表直接拉取自 OpenCode 公开目录，每隔几小时自动刷新，新增模型不用等插件发版就能看到。它们在选择器里带 `(OpenCode Go)` 后缀；默认开启 **Kimi K3.1 Pro** 和 **DeepSeek V4.1 Flash**，其余模型可以在 **Settings** 里按需开启。OpenCode Go 模型同时支持 OpenAI Chat Completions、OpenAI Responses 和 Anthropic Messages API——包括仅通过 Messages API 提供的 **Claude Haiku 5.5**、**Qwen4 Max** 和 **MiniMax-M3** 等模型——支持的模型会启用 Prompt 缓存，缓存写入 Token 也会在 Monitor 和 Usage & Costs 里单独统计，使缓存轮次的费用按实际价格计算，而不会混入普通输入单价。
 
 ---
 

@@ -1,6 +1,6 @@
 ---
 status: canonical
-last_verified: 2026-12-12
+last_verified: 2026-12-13
 ---
 
 # Antigravity Companion — Aux Panel UI Design Spec
@@ -108,13 +108,13 @@ See [`usage-accounting.md`](usage-accounting.md) for the authoritative `usage_ev
 - **Idle / error states:**
   - `session_usage === null` (unscoped): **`Waiting for Antigravity to connect`** (`!hybrid_active` & `!ls_telemetry_active`) or **`No calls yet · waiting for your first response`** (or **`Usage log unavailable · partial`** when unreadable — never `$0.00` or `0%`).
   - `totals.requests === 0`: **`No calls yet · waiting for your first response`** (never asks to configure an API key).
-- **Active state (`totals.requests > 0`):** Tracks built-in Antigravity models (`provider = "antigravity"`, `source = "builtin"`), Google AI Studio (`"gemini"`), OpenAI Codex (`"openai-codex"`), Ollama Cloud (`"ollama"`), and OpenRouter (`"openrouter"`):
+- **Active state (`totals.requests > 0`):** Tracks built-in Antigravity models (`provider = "antigravity"`, `source = "builtin"`), Google AI Studio (`"gemini"`), OpenAI Codex (`"openai-codex"`), Ollama Cloud (`"ollama"`), OpenRouter (`"openrouter"`), and OpenCode Go (`"opencode-go"`):
   1. **Live Session Card:**
-     - Header: Scope title (`Main` or `Sub-agent` when focused on a child conversation) + latest call time (`HH:MM`) on the left, paired with provider badge (`Antigravity`, `AI Studio`, `OpenAI Codex`, `Ollama Cloud`, `OpenRouter`) + latest active model on the right.
+     - Header: Scope title (`Main` or `Sub-agent` when focused on a child conversation) + latest call time (`HH:MM`) on the left, paired with provider badge (`Antigravity`, `AI Studio`, `OpenAI Codex`, `Ollama Cloud`, `OpenRouter`, `OpenCode Go`) + latest active model on the right.
      - **Latest prompt bar (`ls_collector` gauges):** Hero input token count (`148K of 1M · 15%`) + proportional stacked bar (**from cache** green · **new input** amber · **output** blue) + info icon explaining compaction windows when `max_context_tokens` is below the model's full context window.
-     - **Call health strip:** `Last N calls` + compact pill strip (green = cache hit, amber = cold prompt / cache break) + summary (`no breaks` or `N breaks`).
+     - **Call health strip:** `Last N calls` + compact pill strip (green = cache hit, amber = cold prompt / cache break, with optional `cache write` token count in tooltip) + summary (`no breaks` or `N breaks`).
      - **3 borderless recessed `.tile` cells (`tabular-nums`):** `Session cache`, `Input`, and `Output` derived strictly from `SessionUsage`.
-     - **Main-thread cost foot:** **`Est. cost`** with an inline `ⓘ` info tooltip explaining public API list-rate estimation (or `Sub-agent of <root> · est. cost` on sub-agent focus) → `≈ $X.XX` (or `≥ $X.XX` when partially priced) + proportional cost bar + inline breakdown legend below it (`$X.XX cache · $X.XX new · $X.XX output`, falling back to compact token shares for unpriced-only sessions and omitted when the main scope has zero calls).
+     - **Main-thread cost foot:** **`Est. cost`** with an inline `ⓘ` info tooltip explaining public API list-rate estimation (or `Sub-agent of <root> · est. cost` on sub-agent focus) → `≈ $X.XX` (or `≥ $X.XX` when partially priced) + proportional cost bar + inline breakdown legend below it (`$X.XX cache · $X.XX new · $X.XX output`, folding `newInputUsd + cacheWriteUsd` into `new`, falling back to compact token shares for unpriced-only sessions and omitted when the main scope has zero calls).
   2. **Overall Usage Card (Whole Tree):**
      - Header: **`Overall usage`** + whole-tree total (`main + sub-agents` from `SessionUsage.by_model`).
      - Ranked list of models sorted by estimated USD cost descending (priced rows — including `$0.00` — before unpriced rows; ties break deterministically by `input + output` → `requests` → label/key), showing optional sub-agent cost splits when descendants exist.

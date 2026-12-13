@@ -859,16 +859,23 @@ fn merge_cascade_folds_tracks_root_only_subagent_only_and_mixed_subagent_stats()
         Instant::now(),
     );
 
+    let mk_usage_cw =
+        |total_input: u64, cache: u64, cache_write: u64, total_output: u64, reasoning: u64| {
+            Some(LsModelUsage {
+                input_tokens: total_input
+                    .saturating_sub(cache)
+                    .saturating_sub(cache_write),
+                output_tokens: total_output,
+                response_output_tokens: total_output.saturating_sub(reasoning),
+                thinking_output_tokens: reasoning,
+                cache_read_tokens: cache,
+                cache_write_tokens: cache_write,
+                api_provider: Some("API_PROVIDER_GOOGLE_VERTEX".to_string()),
+                ..Default::default()
+            })
+        };
     let mk_usage = |total_input: u64, cache: u64, total_output: u64, reasoning: u64| {
-        Some(LsModelUsage {
-            input_tokens: total_input.saturating_sub(cache),
-            output_tokens: total_output,
-            response_output_tokens: total_output.saturating_sub(reasoning),
-            thinking_output_tokens: reasoning,
-            cache_read_tokens: cache,
-            api_provider: Some("API_PROVIDER_GOOGLE_VERTEX".to_string()),
-            ..Default::default()
-        })
+        mk_usage_cw(total_input, cache, 0, total_output, reasoning)
     };
 
     // Root cascade uses Hydrogen (mixed) and Neon (root-only).
@@ -876,7 +883,7 @@ fn merge_cascade_folds_tracks_root_only_subagent_only_and_mixed_subagent_stats()
         make_planner_step(
             "CORTEX_STEP_STATUS_DONE",
             "MODEL_PLACEHOLDER_M335",
-            mk_usage(1000, 400, 120, 20),
+            mk_usage_cw(1000, 400, 100, 120, 20),
             Vec::new(),
             "2026-11-26T10:00:00Z",
             None,
@@ -927,7 +934,7 @@ fn merge_cascade_folds_tracks_root_only_subagent_only_and_mixed_subagent_stats()
         make_planner_step(
             "CORTEX_STEP_STATUS_DONE",
             "MODEL_PLACEHOLDER_M335",
-            mk_usage(2000, 1500, 200, 50),
+            mk_usage_cw(2000, 1500, 250, 200, 50),
             Vec::new(),
             "2026-11-26T10:00:04Z",
             None,
@@ -1003,6 +1010,7 @@ fn merge_cascade_folds_tracks_root_only_subagent_only_and_mixed_subagent_stats()
     // Mixed merge: root + sub1 + sub2.
     let merged = merge_cascade_folds(&[&root_fold, &sub_fold_1, &sub_fold_2]);
     assert_eq!(merged.by_model.len(), 3);
+    assert_eq!(merged.usage.cache_write_tokens, 100);
 
     // 1. Mixed same-model row (Hydrogen): total = root + sub1 + sub2, subagent = sub1 + sub2.
     let hydrogen = merged
@@ -1013,6 +1021,7 @@ fn merge_cascade_folds_tracks_root_only_subagent_only_and_mixed_subagent_stats()
     assert_eq!(hydrogen.requests, 3);
     assert_eq!(hydrogen.input_tokens, 6000);
     assert_eq!(hydrogen.cached_tokens, 4400);
+    assert_eq!(hydrogen.cache_write_tokens, 350);
     assert_eq!(hydrogen.output_tokens, 510);
     assert_eq!(hydrogen.reasoning_tokens, 110);
     assert_eq!(
@@ -1021,7 +1030,7 @@ fn merge_cascade_folds_tracks_root_only_subagent_only_and_mixed_subagent_stats()
             requests: 2,
             input_tokens: 5000,
             cached_tokens: 4000,
-            cache_write_tokens: 0,
+            cache_write_tokens: 250,
             output_tokens: 410,
             reasoning_tokens: 90,
         })
@@ -5579,6 +5588,12 @@ fn openrouter_models_classify_before_ollama_codex_and_gemini_without_regressing_
             Some("Qwen4 Max (OpenCode Go)"),
             "qwen4-max",
         ),
+        (
+            "companion/ocgo--claude-haiku-5-5~ehigh",
+            None,
+            "claude-haiku-5-5",
+        ),
+        ("ocgo--qwen4-max", None, "qwen4-max"),
     ] {
         let attr = resolve_attribution(
             &LsStepMetadata {

@@ -15,7 +15,7 @@ Unified `agy-companion` binary wiring together the loopback proxy, Sidecar Web U
 | `src/serve/openrouter_quota.rs` | Lazy `OpenRouterQuotaStore` background writer draining call costs and catalog prices on shutdown |
 | `src/plugin_upgrade.rs` | S6-validated plugin directory resolution, `plugin.json` reader, and cached `--version` probing |
 | `src/ls_collector/mod.rs` | Public `LsCollectorHandle`, `LsCollectorConfig`, `PerPortCollectorLock`, `spawn_ls_collector*`, and re-exports |
-| `src/ls_collector/catalog.rs` | `ModelCatalog` alias resolution, canonical `parse_routing_slug()` `model_url` attribution + 3-tier legacy fallback, and generator-metadata model lookup |
+| `src/ls_collector/catalog.rs` | `ModelCatalog` alias resolution, `parse_routing_slug()` `model_url` attribution, and legacy/metadata fallback |
 | `src/ls_collector/steps.rs` | Step/summary predicates, project and root-conversation resolution, `process_steps_slice*`, and `CascadeFoldState` |
 | `src/ls_collector/state.rs` | In-memory `CollectorState` machine (boot baselines, dirty queue, circuit breaker, and backfill/repair queues) |
 | `src/ls_collector/hydrate.rs` | Catalog refresh, discovery error handling, generator-metadata tail-seeking, and Monitor cascade hydration |
@@ -33,7 +33,7 @@ Unified `agy-companion` binary wiring together the loopback proxy, Sidecar Web U
 | `src/process.rs` | Zero-unsafe 4-layer PID verification, OS process inspection, graceful `SIGTERM`, and Antigravity ancestor walk |
 | `src/doctor/mod.rs` | Local diagnostics for config, `auth/*.json`, `/health`, 5-provider auth, and offline `update-state.json` |
 | `src/doctor/tests.rs` | Unit tests for `doctor` permissions, symlink/size guards, key redaction, multi-provider auth, and health probes |
-| `src/models.rs` | `customModelsConfig` generator emitting canonical `<provider_code>--<escaped>` routing slugs (Gemini + enabled Ollama, OpenRouter & OpenCode Go) |
+| `src/models.rs` | `customModelsConfig` generator emitting canonical `<provider_code>--<escaped>` slugs for enabled providers |
 | `src/launch.rs` | `agy-companion launch` Hybrid Mode launcher with MCP env restoration |
 | `src/reopen/mod.rs` | Windows "Reopen with Companion" (`ReopenManager`, `reopen.lock`, ancestor walk, `launch --after-exit`) |
 | `src/reopen/windows.rs` | Native process-handle exit wait; hidden PowerShell for WMI discovery, helper creation and token-verified cancellation |

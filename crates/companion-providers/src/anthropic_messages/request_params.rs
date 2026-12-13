@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use companion_core::OpenCodeGoEffort;
+use companion_core::{OpenCodeGoEffort, RoutingEffort};
 use serde_json::{Map, Value, json};
 
 use super::dialect::AnthropicModelCapabilities;
@@ -39,7 +39,7 @@ pub(super) enum ThinkingState {
 
 fn parse_effort_token(token: &str) -> Option<OpenCodeGoEffort> {
     match token {
-        "none" => Some(OpenCodeGoEffort::Off),
+        "none" | "off" => Some(OpenCodeGoEffort::Off),
         "minimal" => Some(OpenCodeGoEffort::Minimal),
         "low" => Some(OpenCodeGoEffort::Low),
         "medium" => Some(OpenCodeGoEffort::Medium),
@@ -97,16 +97,18 @@ fn clamp_non_none_effort_token(
 }
 
 pub(super) fn parse_thinking_intent(
-    suffix_effort: Option<&'static str>,
+    effort_override: Option<RoutingEffort>,
     gen_cfg: Option<&Map<String, Value>>,
 ) -> ThinkingIntent {
-    if let Some(raw) = suffix_effort
-        && let Some(effort) = parse_effort_token(raw)
-    {
-        return match effort {
-            OpenCodeGoEffort::Off => ThinkingIntent::Disabled,
-            other => ThinkingIntent::Effort(other),
-        };
+    match effort_override {
+        Some(RoutingEffort::Off) => return ThinkingIntent::Disabled,
+        Some(RoutingEffort::On) | None => {}
+        Some(RoutingEffort::Minimal) => return ThinkingIntent::Effort(OpenCodeGoEffort::Minimal),
+        Some(RoutingEffort::Low) => return ThinkingIntent::Effort(OpenCodeGoEffort::Low),
+        Some(RoutingEffort::Medium) => return ThinkingIntent::Effort(OpenCodeGoEffort::Medium),
+        Some(RoutingEffort::High) => return ThinkingIntent::Effort(OpenCodeGoEffort::High),
+        Some(RoutingEffort::XHigh) => return ThinkingIntent::Effort(OpenCodeGoEffort::XHigh),
+        Some(RoutingEffort::Max) => return ThinkingIntent::Effort(OpenCodeGoEffort::Max),
     }
 
     let Some(thinking_cfg) = gen_cfg.and_then(|cfg| {

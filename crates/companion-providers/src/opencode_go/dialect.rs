@@ -314,15 +314,6 @@ impl AnthropicMessagesDialect for OpenCodeGoMessagesDialect {
             ));
         }
         let upstream = routed.target.upstream_model;
-        let suffix_effort = routed.effort.and_then(|eff| match eff {
-            RoutingEffort::Minimal => Some("minimal"),
-            RoutingEffort::Low => Some("low"),
-            RoutingEffort::Medium => Some("medium"),
-            RoutingEffort::High => Some("high"),
-            RoutingEffort::XHigh => Some("xhigh"),
-            RoutingEffort::Max => Some("max"),
-            RoutingEffort::Off | RoutingEffort::On => None,
-        });
         // Single catalog snapshot lookup to avoid catalog tearing across capability fields.
         let catalog = opencode_go_catalog();
         let is_claude = is_claude_model_id(&upstream);
@@ -357,7 +348,7 @@ impl AnthropicMessagesDialect for OpenCodeGoMessagesDialect {
         Ok(ResolvedMessagesModel {
             upstream_model: upstream.clone(),
             canonical_model: upstream,
-            suffix_effort,
+            effort_override: routed.effort,
             caps,
         })
     }

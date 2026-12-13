@@ -364,47 +364,68 @@ async fn ocgo_messages_model_routes_and_plumbs_cache_write_tokens_to_sink_and_st
         .save_opencode_go(&OpenCodeGoCredentials::parse(KEY).unwrap())
         .unwrap();
 
-    let resp = build_router(state.clone())
-        .oneshot(
-            Request::builder()
-                .method("POST")
-                .uri("/v1beta/models/ocgo-claude-haiku-5-5:streamGenerateContent?alt=sse")
-                .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(
-                    r#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#,
-                ))
-                .unwrap(),
-        )
-        .await
-        .unwrap();
-    assert_eq!(resp.status(), StatusCode::OK);
-    let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
-        .await
-        .unwrap();
-    let text = String::from_utf8_lossy(&bytes);
-    assert!(text.contains("\"text\":\"ok\""), "{text}");
+    for (idx, uri) in [
+        "/v1beta/models/ocgo--claude-haiku-5-5~ehigh:streamGenerateContent?alt=sse",
+        "/v1beta/models/ocgo-claude-haiku-5-5:streamGenerateContent?alt=sse",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let resp = build_router(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(
+                        r#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#,
+                    ))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        let text = String::from_utf8_lossy(&bytes);
+        assert!(text.contains("\"text\":\"ok\""), "{uri}: {text}");
+
+        let recorded = sink.events.lock().unwrap();
+        assert_eq!(recorded.len(), idx + 1);
+        let ev = &recorded[idx];
+        assert_eq!(ev.provider, "opencode-go");
+        assert_eq!(ev.model, "claude-haiku-5-5");
+        assert_eq!(ev.input_tokens, 6013);
+        assert_eq!(ev.cached_tokens, 10);
+        assert_eq!(ev.cache_write_tokens, 5983);
+        assert_eq!(ev.reasoning_tokens, 20);
+        assert_eq!(ev.output_tokens, 79);
+    }
+
     assert_eq!(
         *seen_paths.lock().unwrap(),
-        [("/anthropic/v1/messages".to_string(), Some(KEY.to_string()))]
+        [
+            ("/anthropic/v1/messages".to_string(), Some(KEY.to_string())),
+            ("/anthropic/v1/messages".to_string(), Some(KEY.to_string())),
+        ]
     );
 
-    let recorded = sink.events.lock().unwrap();
-    assert_eq!(recorded.len(), 1);
-    let ev = &recorded[0];
-    assert_eq!(ev.provider, "opencode-go");
-    assert_eq!(ev.input_tokens, 6013);
-    assert_eq!(ev.cached_tokens, 10);
-    assert_eq!(ev.cache_write_tokens, 5983);
-    assert_eq!(ev.reasoning_tokens, 20);
-    assert_eq!(ev.output_tokens, 79);
-
     let snap = state.stats().snapshot();
-    assert_eq!(snap.usage.cache_write_tokens, 5983);
-    assert_eq!(snap.usage.cached_tokens, 10);
-    assert_eq!(snap.usage.reasoning_tokens, 20);
-    assert_eq!(snap.usage.output_tokens, 79);
+    assert_eq!(snap.usage.requests, 2);
+    assert_eq!(snap.usage.cache_write_tokens, 5983 * 2);
+    assert_eq!(snap.usage.cached_tokens, 10 * 2);
+    assert_eq!(snap.usage.reasoning_tokens, 20 * 2);
+    assert_eq!(snap.usage.output_tokens, 79 * 2);
+    assert_eq!(snap.recent_calls.len(), 2);
+    assert_eq!(snap.recent_calls[0].model, "claude-haiku-5-5");
     assert_eq!(snap.recent_calls[0].cache_write_tokens, 5983);
-    assert_eq!(snap.by_model[0].cache_write_tokens, 5983);
+    assert_eq!(snap.recent_calls[1].model, "claude-haiku-5-5");
+    assert_eq!(snap.recent_calls[1].cache_write_tokens, 5983);
+    assert_eq!(snap.by_model.len(), 1);
+    assert_eq!(snap.by_model[0].model, "claude-haiku-5-5");
+    assert_eq!(snap.by_model[0].requests, 2);
+    assert_eq!(snap.by_model[0].cache_write_tokens, 5983 * 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -452,7 +473,7 @@ async fn ocgo_messages_midstream_error_aborts_without_recording_usage_or_cache_w
         .oneshot(
             Request::builder()
                 .method("POST")
-                .uri("/v1beta/models/ocgo-claude-haiku-5-5:streamGenerateContent?alt=sse")
+                .uri("/v1beta/models/ocgo--claude-haiku-5-5~ehigh:streamGenerateContent?alt=sse")
                 .header(header::CONTENT_TYPE, "application/json")
                 .body(Body::from(
                     r#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#,
@@ -477,4 +498,98 @@ async fn ocgo_messages_midstream_error_aborts_without_recording_usage_or_cache_w
     assert_eq!(snap.usage.cache_write_tokens, 0);
     assert!(snap.recent_calls.is_empty());
     assert!(snap.by_model.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ocgo_messages_unary_generate_content_records_cache_write_tokens_to_sink_and_stats() {
+    let upstream = serve(Router::new().route(
+        "/go/anthropic/v1/messages",
+        post(|| async {
+            let body = serde_json::json!({
+                "id": "msg_unary_1",
+                "type": "message",
+                "role": "assistant",
+                "model": "claude-haiku-5-5",
+                "content": [{ "type": "text", "text": "unary-ok" }],
+                "stop_reason": "end_turn",
+                "usage": {
+                    "input_tokens": 20,
+                    "cache_creation_input_tokens": 5983,
+                    "cache_read_input_tokens": 10,
+                    "output_tokens": 99,
+                    "output_tokens_details": { "thinking_tokens": 20 }
+                }
+            });
+            (
+                [(header::CONTENT_TYPE, "application/json")],
+                body.to_string(),
+            )
+        }),
+    ))
+    .await;
+
+    let tmp = TempDir::new().unwrap();
+    let mut cfg = Config::default();
+    cfg.providers.opencode_go.base_url = format!("{upstream}/go");
+    let config_path = tmp.path().join("config.json");
+    cfg.save_secure(&config_path).unwrap();
+    let sink = Arc::new(RecordingUsageSink::default());
+    let state = ProxyState::from_config_with_options(
+        cfg,
+        Arc::clone(&sink) as Arc<dyn UsageSink>,
+        ProxyStateOptions {
+            config_path: Some(config_path.clone()),
+            env_fallback: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let auth_store = FileAuthStore::for_config_path(&config_path).unwrap();
+    auth_store
+        .save_opencode_go(&OpenCodeGoCredentials::parse(KEY).unwrap())
+        .unwrap();
+
+    let resp = build_router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1beta/models/ocgo--claude-haiku-5-5~ehigh:generateContent")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let parsed = body_json(resp).await;
+    assert_eq!(
+        parsed["candidates"][0]["content"]["parts"][0]["text"],
+        "unary-ok"
+    );
+
+    let recorded = sink.events.lock().unwrap();
+    assert_eq!(recorded.len(), 1);
+    let ev = &recorded[0];
+    assert_eq!(ev.provider, "opencode-go");
+    assert_eq!(ev.model, "claude-haiku-5-5");
+    assert_eq!(ev.input_tokens, 6013);
+    assert_eq!(ev.cached_tokens, 10);
+    assert_eq!(ev.cache_write_tokens, 5983);
+    assert_eq!(ev.reasoning_tokens, 20);
+    assert_eq!(ev.output_tokens, 79);
+
+    let snap = state.stats().snapshot();
+    assert_eq!(snap.usage.requests, 1);
+    assert_eq!(snap.usage.cache_write_tokens, 5983);
+    assert_eq!(snap.usage.cached_tokens, 10);
+    assert_eq!(snap.usage.reasoning_tokens, 20);
+    assert_eq!(snap.usage.output_tokens, 79);
+    assert_eq!(snap.recent_calls.len(), 1);
+    assert_eq!(snap.recent_calls[0].model, "claude-haiku-5-5");
+    assert_eq!(snap.recent_calls[0].cache_write_tokens, 5983);
+    assert_eq!(snap.by_model.len(), 1);
+    assert_eq!(snap.by_model[0].model, "claude-haiku-5-5");
+    assert_eq!(snap.by_model[0].cache_write_tokens, 5983);
 }
