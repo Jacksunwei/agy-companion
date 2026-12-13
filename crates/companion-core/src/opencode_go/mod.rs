@@ -5,6 +5,8 @@
 //! to Antigravity under a namespaced ID (`ocgo-<upstream-id>`), while `config.json` and the
 //! upstream API use the bare upstream ID.
 
+mod seed;
+
 use std::collections::HashSet;
 use std::sync::{Arc, OnceLock, RwLock};
 
@@ -12,6 +14,11 @@ use serde_json::Value;
 
 use crate::config::CoreError;
 use crate::models::{ModelPreset, compute_compaction_window};
+pub use seed::CURATED_OPENCODE_GO_MODELS;
+use seed::{
+    OPENCODE_GO_POPULARITY_ORDER, seed_default_effort, seed_model_metadata, seed_reasoning_efforts,
+    seed_tool_choices,
+};
 
 pub const OPENCODE_GO_MODEL_PREFIX: &str = "ocgo-";
 pub const OPENCODE_GO_BACKEND_LABEL: &str = "OpenCode Go";
@@ -34,6 +41,17 @@ pub const MAX_OPENCODE_GO_CONTEXT_WINDOW: u64 = 8 * 1024 * 1024;
 /// training-data endpoints in OpenCode Console.
 pub const DEFAULT_ENABLED_OPENCODE_GO_MODELS: &[&str] = &["deepseek-v4.1-flash", "kimi-k3.1-pro"];
 
+/// How a chat-completions OpenCode Go model streams reasoning and expects it echoed back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OpenCodeGoReasoningField {
+    /// Reasoning is not carried in a separate chat-completions field (or uses the Responses API).
+    None,
+    /// DeepSeek-style `reasoning_content` field on delta/message objects.
+    ReasoningContent,
+    /// `reasoning_details` field on delta/message objects.
+    ReasoningDetails,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CuratedOpenCodeGoModel {
     /// Upstream OpenCode Go model ID (as returned by `GET /v1/models`).
@@ -42,159 +60,14 @@ pub struct CuratedOpenCodeGoModel {
     pub context_window: u64,
     pub max_output_tokens: u64,
     pub supports_vision: bool,
-    /// The model streams reasoning in `reasoning_content` and expects it echoed back on
-    /// assistant turns (DeepSeek-style interleaved thinking).
-    pub reasoning_content_field: bool,
+    /// How the model streams reasoning and expects it echoed back on assistant turns.
+    pub reasoning_field: OpenCodeGoReasoningField,
+    /// Whether the model supports reasoning (even when it exposes no discrete `effort` levels).
+    pub reasoning_supported: bool,
     /// The model is served only through the OpenAI Responses API (`/openai/v1/responses`)
     /// instead of chat-completions.
     pub responses_api: bool,
 }
-
-const fn m(
-    id: &'static str,
-    display_name: &'static str,
-    context_window: u64,
-    max_output_tokens: u64,
-    supports_vision: bool,
-    reasoning_content_field: bool,
-) -> CuratedOpenCodeGoModel {
-    CuratedOpenCodeGoModel {
-        id,
-        display_name,
-        context_window,
-        max_output_tokens,
-        supports_vision,
-        reasoning_content_field,
-        responses_api: false,
-    }
-}
-
-/// A curated model that OpenCode Go serves only through the Responses API.
-const fn r(
-    id: &'static str,
-    display_name: &'static str,
-    context_window: u64,
-    max_output_tokens: u64,
-    supports_vision: bool,
-) -> CuratedOpenCodeGoModel {
-    CuratedOpenCodeGoModel {
-        id,
-        display_name,
-        context_window,
-        max_output_tokens,
-        supports_vision,
-        reasoning_content_field: false,
-        responses_api: true,
-    }
-}
-
-/// Curated OpenCode Go chat models served natively over OpenAI chat-completions
-/// (verified against `GET https://opencode.ai/inference/go/v1/models`, 2026-12-07).
-pub const CURATED_OPENCODE_GO_MODELS: &[CuratedOpenCodeGoModel] = &[
-    m("glm-5.4", "GLM-5.4", 1_000_000, 131_072, true, true),
-    m(
-        "kimi-k3.1-pro",
-        "Kimi K3.1 Pro",
-        1_048_576,
-        131_072,
-        true,
-        true,
-    ),
-    m(
-        "deepseek-v4-pro",
-        "DeepSeek V4 Pro",
-        1_000_000,
-        131_072,
-        false,
-        true,
-    ),
-    m("minimax-m4", "MiniMax M4", 1_000_000, 131_072, true, true),
-    m(
-        "deepseek-v4.1-flash",
-        "DeepSeek V4.1 Flash",
-        1_000_000,
-        131_072,
-        true,
-        true,
-    ),
-    m("kimi-k3", "Kimi K3", 1_048_576, 131_072, true, true),
-    m("glm-5.3", "GLM-5.3", 1_000_000, 131_072, false, true),
-    m(
-        "glm-5.3-flash",
-        "GLM-5.3 Flash",
-        1_000_000,
-        131_072,
-        true,
-        true,
-    ),
-    m(
-        "minimax-m3.1-flash",
-        "MiniMax M3.1 Flash",
-        1_000_000,
-        131_072,
-        true,
-        true,
-    ),
-    m(
-        "mimo-v2.6-pro",
-        "MiMo-V2.6 Pro",
-        1_048_576,
-        131_072,
-        true,
-        true,
-    ),
-    m(
-        "mimo-v2.6-flash",
-        "MiMo-V2.6 Flash",
-        1_048_576,
-        131_072,
-        true,
-        true,
-    ),
-    m("hy4", "Hy4", 1_048_576, 65_536, true, false),
-    m("hy4-flash", "Hy4 Flash", 1_048_576, 65_536, true, true),
-    m(
-        "hy4-preview",
-        "Hy4 Preview",
-        1_048_576,
-        65_536,
-        false,
-        false,
-    ),
-    m("hy3", "Hy3", 256_000, 128_000, false, false),
-    m("longcat-2.5", "LongCat-2.5", 1_000_000, 131_072, true, true),
-    m("step-5", "Step 5", 1_000_000, 65_536, true, true),
-    m(
-        "beam-contributor",
-        "Beam Contributor",
-        1_048_576,
-        131_072,
-        false,
-        true,
-    ),
-    r(
-        "muse-spark-1.3-contributor",
-        "Muse Spark 1.3",
-        1_048_576,
-        131_072,
-        true,
-    ),
-    r(
-        "subq-savant-1.4-free",
-        "SubQ Savant 1.4 (Free)",
-        4_194_304,
-        131_072,
-        true,
-    ),
-    m(
-        "iceman-contributor-free",
-        "Iceman (Free)",
-        262_144,
-        131_072,
-        false,
-        false,
-    ),
-];
 
 pub fn default_enabled_opencode_go_models() -> Vec<String> {
     DEFAULT_ENABLED_OPENCODE_GO_MODELS
@@ -215,14 +88,18 @@ pub struct OpenCodeGoModelInfo {
     pub context_window: u64,
     pub max_output_tokens: u64,
     pub supports_vision: bool,
-    /// Streams reasoning in `reasoning_content` and expects it echoed back on assistant turns.
-    pub reasoning_content_field: bool,
+    /// How the model streams reasoning and expects it echoed back on assistant turns.
+    pub reasoning_field: OpenCodeGoReasoningField,
+    /// Whether the model supports reasoning (even when it exposes no discrete `effort` levels).
+    pub reasoning_supported: bool,
     /// Served through the OpenAI Responses API instead of chat-completions.
     pub responses_api: bool,
     /// Upstream `reasoning_effort` values the model accepts (empty: no effort parameter).
     pub efforts: Vec<&'static str>,
     /// Upstream default effort, when advertised.
     pub default_effort: Option<&'static str>,
+    /// Allowed `tool_choice` tokens advertised on the active API (`None` = pass-through).
+    pub tool_choices: Option<Vec<&'static str>>,
     /// Whether OpenCode Go marks this model as featured (`go.featured`).
     pub featured: bool,
     /// Whether OpenCode Go marks this model as requiring training-data opt-in (`go.training`).
@@ -250,9 +127,37 @@ pub struct OpenCodeGoCatalog {
 
 /// Every effort value OpenCode Go uses, weakest first (`none` disables reasoning).
 const EFFORT_VOCABULARY: [&str; 7] = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+/// Known `capabilities.tools.choice` tokens supported on OpenCode Go APIs.
+const TOOL_CHOICE_VOCABULARY: [&str; 4] = ["auto", "none", "required", "tool"];
 
 fn intern_effort(raw: &str) -> Option<&'static str> {
     EFFORT_VOCABULARY.into_iter().find(|e| *e == raw)
+}
+
+fn intern_tool_choice(raw: &str) -> Option<&'static str> {
+    TOOL_CHOICE_VOCABULARY.into_iter().find(|c| *c == raw)
+}
+
+fn parse_tool_choices(active_api: &Value) -> Option<Vec<&'static str>> {
+    let arr = active_api
+        .pointer("/capabilities/tools/choice")?
+        .as_array()?;
+    if arr.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut deduped = Vec::with_capacity(arr.len().min(TOOL_CHOICE_VOCABULARY.len()));
+    for item in arr {
+        if let Some(choice) = item.as_str().and_then(intern_tool_choice)
+            && !deduped.contains(&choice)
+        {
+            deduped.push(choice);
+        }
+    }
+    if deduped.is_empty() {
+        None
+    } else {
+        Some(deduped)
+    }
 }
 
 /// Longest upstream display name accepted from the live catalog.
@@ -280,10 +185,12 @@ impl OpenCodeGoCatalog {
                         context_window: m.context_window,
                         max_output_tokens: m.max_output_tokens,
                         supports_vision: m.supports_vision,
-                        reasoning_content_field: m.reasoning_content_field,
+                        reasoning_field: m.reasoning_field,
+                        reasoning_supported: m.reasoning_supported,
                         responses_api: m.responses_api,
                         efforts: seed_reasoning_efforts(m.id).to_vec(),
-                        default_effort: None,
+                        default_effort: seed_default_effort(m.id),
+                        tool_choices: seed_tool_choices(m.id).map(<[&str]>::to_vec),
                         featured: false,
                         training: m.id.contains("-contributor"),
                         release_date: None,
@@ -344,28 +251,6 @@ impl OpenCodeGoCatalog {
     }
 }
 
-/// Popularity/capability priority order for OpenCode Go coding models (most-used flagships first).
-const OPENCODE_GO_POPULARITY_ORDER: &[&str] = &[
-    "glm-5.4",
-    "kimi-k3.1-pro",
-    "deepseek-v4.1-flash",
-    "deepseek-v4-pro",
-    "minimax-m4",
-    "gpt-6-luna",
-    "grok-4.7",
-    "glm-5.3",
-    "kimi-k3",
-    "glm-5.3-flash",
-    "minimax-m3.1-flash",
-    "mimo-v2.6-pro",
-    "mimo-v2.6-flash",
-    "hy4",
-    "hy4-flash",
-    "step-5",
-    "longcat-2.5",
-    "gpt-5.6-luna",
-];
-
 fn popularity_rank(id: &str) -> usize {
     OPENCODE_GO_POPULARITY_ORDER
         .iter()
@@ -396,20 +281,29 @@ fn model_info_from_entry(entry: &Value) -> Option<OpenCodeGoModelInfo> {
     }
     let api = entry.get("api")?;
     let chat = api.get("chat-completions").filter(|v| v.is_object());
-    let has_responses = api.get("responses").is_some_and(Value::is_object);
+    let responses = api.get("responses").filter(|v| v.is_object());
     let prefers_responses =
         entry.get("recommended_api").and_then(Value::as_str) == Some("responses");
-    let responses_api = match (chat.is_some(), has_responses) {
+    let responses_api = match (chat.is_some(), responses.is_some()) {
         (false, false) => return None,
         (false, true) => true,
         (true, false) => false,
         (true, true) => prefers_responses,
     };
-    let reasoning_content_field = !responses_api
-        && chat
-            .and_then(|c| c.pointer("/compatibility/reasoning_field"))
+    let active_api = if responses_api { responses } else { chat }?;
+    let reasoning_field = if responses_api {
+        OpenCodeGoReasoningField::None
+    } else {
+        match active_api
+            .pointer("/compatibility/reasoning_field")
             .and_then(Value::as_str)
-            == Some("reasoning_content");
+        {
+            Some("reasoning_content") => OpenCodeGoReasoningField::ReasoningContent,
+            Some("reasoning_details") => OpenCodeGoReasoningField::ReasoningDetails,
+            _ => OpenCodeGoReasoningField::None,
+        }
+    };
+    let tool_choices = parse_tool_choices(active_api);
 
     let positive = |ptr: &str| {
         entry
@@ -433,12 +327,14 @@ fn model_info_from_entry(entry: &Value) -> Option<OpenCodeGoModelInfo> {
                 .any(|m| m == "image" || m.starts_with("image/"))
         });
 
-    let reasoning = entry.pointer("/capabilities/reasoning");
-    let reasoning_supported = reasoning
+    let reasoning = active_api
+        .pointer("/capabilities/reasoning")
+        .or_else(|| entry.pointer("/capabilities/reasoning"));
+    let raw_reasoning_supported = reasoning
         .and_then(|r| r.get("supported"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let efforts: Vec<&'static str> = if reasoning_supported {
+    let efforts: Vec<&'static str> = if raw_reasoning_supported {
         let listed: Vec<&'static str> = reasoning
             .and_then(|r| r.get("effort"))
             .and_then(Value::as_array)
@@ -456,6 +352,9 @@ fn model_info_from_entry(entry: &Value) -> Option<OpenCodeGoModelInfo> {
     } else {
         Vec::new()
     };
+    let reasoning_supported = raw_reasoning_supported
+        || !efforts.is_empty()
+        || reasoning_field != OpenCodeGoReasoningField::None;
     let default_effort = reasoning
         .and_then(|r| r.get("default"))
         .filter(|d| d.get("type").and_then(Value::as_str) == Some("effort"))
@@ -528,10 +427,12 @@ fn model_info_from_entry(entry: &Value) -> Option<OpenCodeGoModelInfo> {
         context_window,
         max_output_tokens,
         supports_vision,
-        reasoning_content_field,
+        reasoning_field,
+        reasoning_supported,
         responses_api,
         efforts,
         default_effort,
+        tool_choices,
         featured,
         training,
         release_date,
@@ -689,7 +590,7 @@ fn publisher_from_canonical_id(canonical_id: &str) -> Option<String> {
     let known = match prefix {
         "meta" => Some("Meta"),
         "deepseek" => Some("DeepSeek"),
-        "zhipu" | "zai" | "z-ai" => Some("Z.ai"),
+        "zhipu" | "zhipuai" | "zai" | "z-ai" => Some("Z.ai"),
         "moonshot" | "moonshotai" => Some("Moonshot AI"),
         "xai" | "x-ai" => Some("xAI"),
         "openai" => Some("OpenAI"),
@@ -730,98 +631,6 @@ fn title_case_tokens(raw: &str, delimiters: &[char]) -> String {
         .join(" ")
 }
 
-/// Built-in `(publisher, description)` fallback metadata for curated models so tooltips remain
-/// complete before the live `/v1/models` catalog finishes refreshing.
-fn seed_model_metadata(upstream_id: &str) -> (Option<&'static str>, Option<&'static str>) {
-    match upstream_id.to_ascii_lowercase().as_str() {
-        "glm-5.4" => (
-            Some("Z.ai"),
-            Some("Flagship multimodal coding and structured reasoning model."),
-        ),
-        "kimi-k3.1-pro" => (
-            Some("Moonshot AI"),
-            Some("Flagship agentic coding and long-horizon reasoning model."),
-        ),
-        "deepseek-v4-pro" => (
-            Some("DeepSeek"),
-            Some("Deep reasoning and multi-file engineering model."),
-        ),
-        "minimax-m4" => (
-            Some("MiniMax"),
-            Some("Flagship multimodal reasoning and agentic coding model."),
-        ),
-        "deepseek-v4.1-flash" => (
-            Some("DeepSeek"),
-            Some("Fast multimodal reasoning and iterative coding model."),
-        ),
-        "kimi-k3" => (
-            Some("Moonshot AI"),
-            Some("Multimodal reasoning model for coding and long-context workflows."),
-        ),
-        "glm-5.3" => (
-            Some("Z.ai"),
-            Some("High-capability coding and structured reasoning flagship model."),
-        ),
-        "glm-5.3-flash" => (
-            Some("Z.ai"),
-            Some("Fast multimodal reasoning model for interactive editing."),
-        ),
-        "minimax-m3.1-flash" => (
-            Some("MiniMax"),
-            Some("Low-latency multimodal model for quick edits and tool runs."),
-        ),
-        "mimo-v2.6-pro" => (
-            Some("Xiaomi"),
-            Some("High-throughput multimodal reasoning and coding model."),
-        ),
-        "mimo-v2.6-flash" => (
-            Some("Xiaomi"),
-            Some("Fast multimodal model for responsive coding and tool use."),
-        ),
-        "hy4" => (
-            Some("Tencent"),
-            Some("Multimodal coding and general reasoning flagship."),
-        ),
-        "hy4-flash" => (
-            Some("Tencent"),
-            Some("Fast multimodal reasoning model for everyday coding tasks."),
-        ),
-        "hy4-preview" => (
-            Some("Tencent"),
-            Some("Preview reasoning and coding model from the Hunyuan 4 family."),
-        ),
-        "hy3" => (
-            Some("Tencent"),
-            Some("General-purpose coding and reasoning model."),
-        ),
-        "longcat-2.5" => (
-            Some("Meituan"),
-            Some("Long-context multimodal model for coding and analysis."),
-        ),
-        "step-5" => (
-            Some("StepFun"),
-            Some("Multimodal long-context model for coding and reasoning."),
-        ),
-        "beam-contributor" => (
-            None,
-            Some("Contributor-tier reasoning model requiring training-data opt-in."),
-        ),
-        "muse-spark-1.3-contributor" => (
-            Some("Meta"),
-            Some("Multimodal model with extended reasoning effort levels."),
-        ),
-        "subq-savant-1.4-free" => (
-            None,
-            Some("Ultra-long-context multimodal reasoning model (free tier)."),
-        ),
-        "iceman-contributor-free" => (
-            None,
-            Some("Free contributor-tier chat model requiring training-data opt-in."),
-        ),
-        _ => (None, None),
-    }
-}
-
 /// Reasoning effort requested by the client, ordered from weakest to strongest.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum OpenCodeGoEffort {
@@ -856,28 +665,6 @@ const PICKER_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
 /// the model takes no effort parameter (or is unknown).
 pub fn opencode_go_reasoning_efforts(upstream_id: &str) -> Vec<&'static str> {
     find_opencode_go_model(upstream_id).map_or_else(Vec::new, |m| m.efforts)
-}
-
-/// Built-in `reasoning_effort` values (OpenCode Go `/v1/models` `capabilities.reasoning.effort`)
-/// for the fallback catalog.
-fn seed_reasoning_efforts(upstream_id: &str) -> &'static [&'static str] {
-    match upstream_id.to_ascii_lowercase().as_str() {
-        "glm-5.4"
-        | "kimi-k3.1-pro"
-        | "deepseek-v4.1-flash"
-        | "glm-5.3"
-        | "glm-5.3-flash"
-        | "subq-savant-1.4-free" => &["low", "high", "max"],
-        "deepseek-v4-pro" => &["high", "max"],
-        "minimax-m4" | "minimax-m3.1-flash" | "beam-contributor" => {
-            &["low", "medium", "high", "xhigh", "max"]
-        }
-        "kimi-k3" => &["max"],
-        "hy4" | "hy4-flash" | "hy4-preview" => &["none", "high"],
-        "hy3" => &["none", "low", "high"],
-        "muse-spark-1.3-contributor" => &["minimal", "low", "medium", "high", "xhigh"],
-        _ => &[],
-    }
 }
 
 /// Effort variants shown in the model picker: the efforts Antigravity can label, only when a

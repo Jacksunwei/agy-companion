@@ -2,8 +2,8 @@
 //! [`crate::responses::ResponsesAdapter`].
 
 use companion_core::{
-    SecretString, find_opencode_go_model, opencode_go_upstream_model, resolve_opencode_go_effort,
-    split_opencode_go_effort_suffix,
+    OpenCodeGoReasoningField, SecretString, find_opencode_go_model, opencode_go_upstream_model,
+    resolve_opencode_go_effort, split_opencode_go_effort_suffix,
 };
 use http::header::{self, HeaderName, HeaderValue};
 use serde_json::{Map, Value, json};
@@ -18,6 +18,8 @@ use crate::{BoxFuture, ForwardRequest, ProviderError};
 pub const OPENCODE_GO_CHAT_COMPLETIONS_PATH: &str = "/openai/v1/chat/completions";
 /// Path of the Responses API endpoint under the OpenCode Go base URL.
 pub const OPENCODE_GO_RESPONSES_PATH: &str = "/openai/v1/responses";
+/// Base64-encoded `thoughtSignature` namespace prefix for OpenCode Go `reasoning_details`.
+pub const OPENCODE_GO_THOUGHT_SIGNATURE_PREFIX: &str = "agyc:ocgo:v1:";
 
 #[derive(Clone)]
 pub struct OpenCodeGoDialect {
@@ -62,6 +64,15 @@ impl ChatCompletionDialect for OpenCodeGoDialect {
         "agyc-ocgo-"
     }
 
+    fn thought_signature_prefix(&self) -> &'static str {
+        OPENCODE_GO_THOUGHT_SIGNATURE_PREFIX
+    }
+
+    fn supports_reasoning_details_roundtrip(&self, upstream_model: &str) -> bool {
+        find_opencode_go_model(upstream_model)
+            .is_some_and(|m| m.reasoning_field == OpenCodeGoReasoningField::ReasoningDetails)
+    }
+
     /// `url_model` is the picker ID (`ocgo-<id>[-<effort>]`); the canonical model keeps it so
     /// the effort suffix is still visible to [`Self::customize_request_from_gemini`].
     fn resolve_model(&self, url_model: &str) -> Result<ResolvedChatModel, ProviderError> {
@@ -100,11 +111,12 @@ impl ChatCompletionDialect for OpenCodeGoDialect {
         if let Some(effort) = effective_effort(&resolved.canonical_model, gemini_root) {
             body.insert("reasoning_effort".to_string(), json!(effort));
         }
+        clamp_tool_choice(body, &resolved.upstream_model, false);
     }
 
     fn reasoning_text_echo_field(&self, upstream_model: &str) -> Option<&'static str> {
         find_opencode_go_model(upstream_model)
-            .is_some_and(|m| m.reasoning_content_field)
+            .is_some_and(|m| m.reasoning_field == OpenCodeGoReasoningField::ReasoningContent)
             .then_some("reasoning_content")
     }
 
@@ -204,9 +216,117 @@ impl ResponsesDialect for OpenCodeGoResponsesDialect {
         if let Some(effort) = effective_effort(&resolved.canonical_model, gemini_root) {
             body.insert("reasoning".to_string(), json!({ "effort": effort }));
         }
+        clamp_tool_choice(body, &resolved.upstream_model, true);
     }
 
     fn sanitize_error_json(&self, status: u16, body: &[u8]) -> Option<(u16, Value)> {
         Some(sanitize_opencode_go_error_json(status, body))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum RequestedToolChoice {
+    ToolObject,
+    Required,
+    None,
+    Auto,
+}
+
+fn has_tool_history(body: &Map<String, Value>, is_responses: bool) -> bool {
+    if is_responses {
+        body.get("input")
+            .and_then(Value::as_array)
+            .is_some_and(|items| {
+                items.iter().any(|item| {
+                    matches!(
+                        item.get("type").and_then(Value::as_str),
+                        Some("function_call" | "function_call_output")
+                    )
+                })
+            })
+    } else {
+        body.get("messages")
+            .and_then(Value::as_array)
+            .is_some_and(|msgs| {
+                msgs.iter().any(|msg| {
+                    msg.get("role").and_then(Value::as_str) == Some("tool")
+                        || msg
+                            .get("tool_calls")
+                            .and_then(Value::as_array)
+                            .is_some_and(|calls| !calls.is_empty())
+                })
+            })
+    }
+}
+
+pub(super) fn clamp_tool_choice(
+    body: &mut Map<String, Value>,
+    upstream_model: &str,
+    is_responses: bool,
+) {
+    let Some(supported) = find_opencode_go_model(upstream_model).and_then(|m| m.tool_choices)
+    else {
+        return;
+    };
+    clamp_tool_choice_with_supported(body, &supported, is_responses);
+}
+
+pub(super) fn clamp_tool_choice_with_supported(
+    body: &mut Map<String, Value>,
+    supported: &[&str],
+    is_responses: bool,
+) {
+    let requested = match body.get("tool_choice") {
+        Some(Value::Object(_)) => RequestedToolChoice::ToolObject,
+        Some(Value::String(s)) => match s.as_str() {
+            "required" => RequestedToolChoice::Required,
+            "none" => RequestedToolChoice::None,
+            "auto" => RequestedToolChoice::Auto,
+            _ => return,
+        },
+        _ => return,
+    };
+    let has = |token: &str| supported.contains(&token);
+    match requested {
+        RequestedToolChoice::ToolObject => {
+            if has("tool") {
+                return;
+            }
+            if has("required") {
+                body.insert("tool_choice".to_string(), json!("required"));
+            } else if has("auto") {
+                body.insert("tool_choice".to_string(), json!("auto"));
+            } else {
+                body.remove("tool_choice");
+            }
+        }
+        RequestedToolChoice::Required => {
+            if has("required") {
+                return;
+            }
+            if has("auto") {
+                body.insert("tool_choice".to_string(), json!("auto"));
+            } else {
+                body.remove("tool_choice");
+            }
+        }
+        RequestedToolChoice::None => {
+            if has("none") {
+                return;
+            }
+            if !has_tool_history(body, is_responses) {
+                body.remove("tools");
+                body.remove("tool_choice");
+            } else if has("auto") {
+                body.insert("tool_choice".to_string(), json!("auto"));
+            } else {
+                body.remove("tool_choice");
+            }
+        }
+        RequestedToolChoice::Auto => {
+            if !has("auto") {
+                body.remove("tool_choice");
+            }
+        }
     }
 }

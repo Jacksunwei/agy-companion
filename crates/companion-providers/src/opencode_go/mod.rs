@@ -9,8 +9,8 @@ pub mod translate;
 mod tests;
 
 pub use dialect::{
-    OPENCODE_GO_CHAT_COMPLETIONS_PATH, OPENCODE_GO_RESPONSES_PATH, OpenCodeGoDialect,
-    OpenCodeGoResponsesDialect,
+    OPENCODE_GO_CHAT_COMPLETIONS_PATH, OPENCODE_GO_RESPONSES_PATH,
+    OPENCODE_GO_THOUGHT_SIGNATURE_PREFIX, OpenCodeGoDialect, OpenCodeGoResponsesDialect,
 };
 pub use provider::{
     OPENCODE_GO_NOT_AUTHENTICATED_MSG, OpenCodeGoProvider, OpenCodeGoUsage, OpenCodeGoUsageWindow,

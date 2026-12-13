@@ -3840,11 +3840,12 @@ fn model_icon_families_enforce_svg_allowlist_encoding_caps_and_wcag_contrast() {
         (ModelIconFamily::Nvidia, ("#5A9312", "#74B71B")),
         (ModelIconFamily::Ollama, ("#18181B", "#F4F4F5")),
         (ModelIconFamily::OpenRouter, ("#18181B", "#F4F4F5")),
+        (ModelIconFamily::OpenCode, ("#18181B", "#F4F4F5")),
     ]);
 
-    assert_eq!(ModelIconFamily::ALL.len(), 16);
+    assert_eq!(ModelIconFamily::ALL.len(), 17);
     let unique_families: HashSet<ModelIconFamily> = ModelIconFamily::ALL.into_iter().collect();
-    assert_eq!(unique_families.len(), 16);
+    assert_eq!(unique_families.len(), 17);
 
     for family in ModelIconFamily::ALL {
         assert_eq!(
@@ -5202,7 +5203,7 @@ fn opencode_go_models_use_their_own_band_and_never_touch_shared_slots() {
         &upstream,
         &[
             "ocgo-kimi-k3",
-            "ocgo-step-5",
+            "ocgo-longcat-2.5",
             "ocgo-kimi-k3",
             "not-namespaced",
             "ocgo-deepseek-v4.1-flash",
@@ -5220,7 +5221,7 @@ fn opencode_go_models_use_their_own_band_and_never_touch_shared_slots() {
         .filter(|(id, _)| id.starts_with("companion/ocgo-"))
         .map(|(_, m)| placeholder_number(m["model"].as_str().unwrap()))
         .collect();
-    // kimi + step + three DeepSeek effort variants.
+    // kimi + longcat + three DeepSeek effort variants.
     assert_eq!(ours.len(), 5);
     let unique: HashSet<u32> = ours.iter().copied().collect();
     assert_eq!(unique.len(), 5, "{ours:?}");
@@ -5253,7 +5254,11 @@ fn opencode_go_band_admits_whole_models_only_and_is_stable() {
     let upstream = json!({ "models": busy_models });
     let merged = merge_opencode_go_only(
         &upstream,
-        &["ocgo-deepseek-v4.1-flash", "ocgo-kimi-k3", "ocgo-step-5"],
+        &[
+            "ocgo-deepseek-v4.1-flash",
+            "ocgo-kimi-k3",
+            "ocgo-longcat-2.5",
+        ],
     );
     let models = &merged["models"];
     for suffix in ["low", "high", "max"] {
@@ -5263,7 +5268,7 @@ fn opencode_go_band_admits_whole_models_only_and_is_stable() {
                 .is_none()
         );
     }
-    let mut got: Vec<u32> = ["companion/ocgo-kimi-k3", "companion/ocgo-step-5"]
+    let mut got: Vec<u32> = ["companion/ocgo-kimi-k3", "companion/ocgo-longcat-2.5"]
         .iter()
         .map(|id| placeholder_number(models[*id]["model"].as_str().unwrap()))
         .collect();
@@ -5272,9 +5277,9 @@ fn opencode_go_band_admits_whole_models_only_and_is_stable() {
 
     // Same inputs, same slots: a model keeps its enum across catalog refreshes.
     let empty = json!({ "models": {} });
-    let a = merge_opencode_go_only(&empty, &["ocgo-kimi-k3", "ocgo-step-5"]);
-    let b = merge_opencode_go_only(&empty, &["ocgo-step-5", "ocgo-kimi-k3"]);
-    for id in ["companion/ocgo-kimi-k3", "companion/ocgo-step-5"] {
+    let a = merge_opencode_go_only(&empty, &["ocgo-kimi-k3", "ocgo-longcat-2.5"]);
+    let b = merge_opencode_go_only(&empty, &["ocgo-longcat-2.5", "ocgo-kimi-k3"]);
+    for id in ["companion/ocgo-kimi-k3", "companion/ocgo-longcat-2.5"] {
         assert_eq!(a["models"][id]["model"], b["models"][id]["model"]);
     }
 }
@@ -5289,13 +5294,7 @@ fn opencode_go_effort_variants_form_one_thinking_group() {
             "groups": [{ "displayName": "Models", "modelIds": ["builtin"] }]
         }]
     });
-    let merged = merge_opencode_go_only(
-        &upstream,
-        &[
-            "ocgo-deepseek-v4.1-flash",
-            "ocgo-muse-spark-1.3-contributor",
-        ],
-    );
+    let merged = merge_opencode_go_only(&upstream, &["ocgo-deepseek-v4.1-flash", "ocgo-grok-4.7"]);
     let models = &merged["models"];
     let max = &models["companion/ocgo-deepseek-v4.1-flash-max"];
     assert_eq!(
@@ -5325,12 +5324,9 @@ fn opencode_go_effort_variants_form_one_thinking_group() {
         .map(|l| l["thinkingSuffix"].as_str().unwrap())
         .collect();
     assert_eq!(suffixes, ["low", "high", "max"]);
-    let muse = &merged["groupedModels"]["companion/ocgo-muse-spark-1.3-contributor"];
-    assert_eq!(muse["defaultThinkingSuffix"], "medium");
-    assert_eq!(
-        models["companion/ocgo-muse-spark-1.3-contributor-xhigh"]["thinkingLevel"],
-        7
-    );
+    let grok = &merged["groupedModels"]["companion/ocgo-grok-4.7"];
+    assert_eq!(grok["defaultThinkingSuffix"], "medium");
+    assert_eq!(models["companion/ocgo-grok-4.7-xhigh"]["thinkingLevel"], 7);
     assert!(merged["groupedModels"].get("builtin").is_some());
 }
 
@@ -5470,4 +5466,219 @@ fn cloudcode_transport_errors_log_sanitized_source_chain_without_secrets() {
             );
         }
     }
+}
+
+#[test]
+fn opencode_go_seed_catalog_fits_within_100_band_slots_without_drops() {
+    let seed = companion_core::OpenCodeGoCatalog::seed();
+    assert_eq!(seed.models.len(), 21);
+    let enabled: Vec<String> = seed
+        .models
+        .iter()
+        .map(|m| companion_core::opencode_go_picker_model_id(&m.id))
+        .collect();
+    let enabled_refs: Vec<&str> = enabled.iter().map(String::as_str).collect();
+    let merged = merge_opencode_go_only(&json!({ "models": {} }), &enabled_refs);
+
+    let models = merged["models"].as_object().unwrap();
+    let grouped = merged["groupedModels"].as_object().unwrap();
+    let ocgo_slots: Vec<u32> = models
+        .iter()
+        .filter(|(id, _)| id.starts_with("companion/ocgo-"))
+        .map(|(_, m)| placeholder_number(m["model"].as_str().unwrap()))
+        .collect();
+    assert!(
+        ocgo_slots.len() <= 100,
+        "seed catalog used {} slots (> 100)",
+        ocgo_slots.len()
+    );
+    for slot in &ocgo_slots {
+        assert!(
+            (800..=899).contains(slot),
+            "slot M{slot} outside OpenCode Go band"
+        );
+    }
+    for m in &seed.models {
+        let base_key = format!("companion/ocgo-{}", m.id);
+        let efforts = companion_core::opencode_go_picker_efforts(&m.id);
+        if efforts.is_empty() {
+            assert!(
+                models.contains_key(&base_key),
+                "single-slot seed model {} dropped",
+                m.id
+            );
+        } else {
+            assert!(
+                grouped.contains_key(&base_key),
+                "grouped seed model {} dropped",
+                m.id
+            );
+            for effort in efforts {
+                let variant_key = format!("{base_key}-{effort}");
+                assert!(
+                    models.contains_key(&variant_key),
+                    "variant {variant_key} dropped"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn opencode_go_supports_thinking_and_thought_circulation_reflect_catalog() {
+    let empty = json!({ "models": {} });
+    let merged = merge_opencode_go_only(
+        &empty,
+        &["ocgo-mimo-v2.6-pro", "ocgo-grok-4.7", "ocgo-unknown-model"],
+    );
+    let models = merged["models"].as_object().unwrap();
+
+    // No-effort reasoning model keeps supportsThinking + supportsThoughtCirculation.
+    let mimo = &models["companion/ocgo-mimo-v2.6-pro"];
+    assert_eq!(mimo["supportsThinking"], true);
+    assert_eq!(mimo["supportsThoughtCirculation"], true);
+
+    // Effort variant keeps supportsThinking + supportsThoughtCirculation + full display/limit metadata.
+    let grok_high = &models["companion/ocgo-grok-4.7-high"];
+    assert_eq!(grok_high["supportsThinking"], true);
+    assert_eq!(grok_high["supportsThoughtCirculation"], true);
+    assert_eq!(grok_high["displayName"], "Grok 4.7 (OpenCode Go) (High)");
+    assert_eq!(grok_high["maxTokens"], 500_000);
+    assert_eq!(grok_high["maxOutputTokens"], 131_072);
+    assert_eq!(grok_high["supportsImages"], true);
+
+    // Explicit `-<effort>` suffix without variant strips suffix before catalog lookup (capability, display name, limits).
+    let explicit_suffix = merge_opencode_go_only(&empty, &["ocgo-grok-4.7-high"]);
+    let explicit_entry = &explicit_suffix["models"]["companion/ocgo-grok-4.7-high"];
+    assert_eq!(explicit_entry["supportsThinking"], true);
+    assert_eq!(explicit_entry["supportsThoughtCirculation"], true);
+    assert_eq!(explicit_entry["displayName"], "Grok 4.7 (OpenCode Go)");
+    assert_eq!(explicit_entry["maxTokens"], 500_000);
+    assert_eq!(explicit_entry["maxOutputTokens"], 131_072);
+    assert_eq!(explicit_entry["supportsImages"], true);
+
+    // Unknown model: supportsThinking = false, supportsThoughtCirculation omitted, OpenCode fallback icon.
+    let unknown = &models["companion/ocgo-unknown-model"];
+    assert_eq!(unknown["supportsThinking"], false);
+    assert!(unknown.get("supportsThoughtCirculation").is_none());
+    assert_eq!(
+        mimo["iconDetails"],
+        super::icons::model_icon_details_json(super::icons::ModelIconFamily::Xiaomi)
+    );
+    assert_eq!(
+        grok_high["iconDetails"],
+        super::icons::model_icon_details_json(super::icons::ModelIconFamily::OpenCode)
+    );
+    assert_eq!(
+        unknown["iconDetails"],
+        super::icons::model_icon_details_json(super::icons::ModelIconFamily::OpenCode)
+    );
+    assert_ne!(
+        unknown["iconDetails"],
+        super::icons::model_icon_details_json(super::icons::ModelIconFamily::Ollama)
+    );
+}
+
+#[test]
+fn opencode_go_icon_family_maps_all_curated_live_and_fallback_slugs_deterministically() {
+    use super::icons::{ModelIconFamily, model_icon_details_json, opencode_go_icon_family};
+
+    let curated_expected = [
+        ("glm-5.4", ModelIconFamily::Zai),
+        ("kimi-k3.1-pro", ModelIconFamily::Kimi),
+        ("deepseek-v4-pro", ModelIconFamily::DeepSeek),
+        ("minimax-m4", ModelIconFamily::MiniMax),
+        ("deepseek-v4.1-flash", ModelIconFamily::DeepSeek),
+        ("kimi-k3", ModelIconFamily::Kimi),
+        ("glm-5.3", ModelIconFamily::Zai),
+        ("glm-5.3-flash", ModelIconFamily::Zai),
+        ("minimax-m3.1-flash", ModelIconFamily::MiniMax),
+        ("mimo-v2.6-pro", ModelIconFamily::Xiaomi),
+        ("mimo-v2.6-flash", ModelIconFamily::Xiaomi),
+        ("hy4", ModelIconFamily::Hunyuan),
+        ("hy4-flash", ModelIconFamily::Hunyuan),
+        ("longcat-2.5", ModelIconFamily::OpenCode),
+        ("step-5", ModelIconFamily::OpenCode),
+        ("beam-contributor", ModelIconFamily::OpenCode),
+        ("grok-4.7", ModelIconFamily::OpenCode),
+        ("gpt-6-luna", ModelIconFamily::OpenAi),
+        ("gpt-5.6-luna", ModelIconFamily::OpenAi),
+        ("subq-savant-1.4-free", ModelIconFamily::OpenCode),
+        ("iceman-contributor-free", ModelIconFamily::OpenCode),
+    ];
+    assert_eq!(
+        curated_expected.len(),
+        companion_core::CURATED_OPENCODE_GO_MODELS.len()
+    );
+    for (curated, &(expected_id, expected_family)) in companion_core::CURATED_OPENCODE_GO_MODELS
+        .iter()
+        .zip(curated_expected.iter())
+    {
+        assert_eq!(curated.id, expected_id);
+        let actual = opencode_go_icon_family(curated.id);
+        assert_ne!(
+            actual,
+            ModelIconFamily::Ollama,
+            "OpenCode Go model {} must never fall back to Ollama icon",
+            curated.id
+        );
+        assert_eq!(
+            actual, expected_family,
+            "curated OpenCode Go model {} mapped to wrong icon family",
+            curated.id
+        );
+    }
+
+    let dynamic_and_prefixed = [
+        ("muse-ember-1.1-free", ModelIconFamily::Meta),
+        ("muse-spark-1.3-contributor", ModelIconFamily::Meta),
+        ("muse-wonder-1", ModelIconFamily::Meta),
+        ("llama-4-maverick", ModelIconFamily::Meta),
+        ("companion/ocgo-gpt-6-luna", ModelIconFamily::OpenAi),
+        ("  COMPANION/MODELS/OCGO-o3-mini  ", ModelIconFamily::OpenAi),
+        ("o4-mini", ModelIconFamily::OpenAi),
+        ("codex-mini", ModelIconFamily::OpenAi),
+        ("claude-sonnet-5.5", ModelIconFamily::Claude),
+        ("gemini-4-neon", ModelIconFamily::Gemini),
+        ("gemma4", ModelIconFamily::Gemma),
+        ("mistral-large-4", ModelIconFamily::Mistral),
+        ("qwen4-max", ModelIconFamily::Qwen),
+        ("nemotron-ultra", ModelIconFamily::Nvidia),
+        ("unknown-future-model", ModelIconFamily::OpenCode),
+        // Boundary guards: unrelated prefixes fall back to OpenCode (not Ollama or wrong vendor).
+        ("museum-1", ModelIconFamily::OpenCode),
+        ("gptx", ModelIconFamily::OpenCode),
+        ("o3x", ModelIconFamily::OpenCode),
+        ("claudette", ModelIconFamily::OpenCode),
+    ];
+    for (input, expected) in dynamic_and_prefixed {
+        assert_eq!(
+            opencode_go_icon_family(input),
+            expected,
+            "unexpected OpenCode Go icon family for {input:?}"
+        );
+    }
+
+    // End-to-end catalog merge: live Muse Ember gets Meta, GPT-6 Luna gets OpenAI, Iceman gets OpenCode.
+    let merged = merge_opencode_go_only(
+        &json!({ "models": {} }),
+        &[
+            "ocgo-muse-ember-1.1-free",
+            "ocgo-gpt-6-luna",
+            "ocgo-iceman-contributor-free",
+        ],
+    );
+    let models = merged["models"].as_object().unwrap();
+    assert_eq!(
+        models["companion/ocgo-muse-ember-1.1-free"]["iconDetails"],
+        model_icon_details_json(ModelIconFamily::Meta)
+    );
+    assert_eq!(
+        models["companion/ocgo-gpt-6-luna-high"]["iconDetails"],
+        model_icon_details_json(ModelIconFamily::OpenAi)
+    );
+    assert_eq!(
+        models["companion/ocgo-iceman-contributor-free"]["iconDetails"],
+        model_icon_details_json(ModelIconFamily::OpenCode)
+    );
 }

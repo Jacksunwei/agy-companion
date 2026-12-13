@@ -172,7 +172,7 @@ impl ChatCompletionDialect for OpenRouterDialect {
         ReasoningRequestFormat::OpenRouterObject
     }
 
-    fn supports_reasoning_details_roundtrip(&self) -> bool {
+    fn supports_reasoning_details_roundtrip(&self, _upstream_model: &str) -> bool {
         true
     }
 

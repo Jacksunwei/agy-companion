@@ -25,7 +25,7 @@ Shared domain types, config/auth persistence, quota stores, usage accounting, an
 | `src/wake.rs` | Dual-clock `WakeDetector` tracking sleep/wake and long-gap epochs for outbound HTTP pool rotation |
 | `src/usage/` | `UsageEvent`/`UsageSummary` types, modular `sqlite/` v4 sink, `session` tree totals, and `agy_projects` lookup |
 | `src/codex_quota.rs` | Passive Codex rate-limit DTOs and optional `0600` `codex-quota.db` store scoped by opaque sign-in binding |
-| `src/opencode_go.rs` | OpenCode Go model IDs, built-in catalog, `/v1/models` parser (`OpenCodeGoCatalog`), effort resolution & creds |
+| `src/opencode_go/` | OpenCode Go model IDs, curated `seed.rs`, `/v1/models` parser (`OpenCodeGoCatalog`), effort & tool capabilities (`mod.rs`, `seed.rs`, `tests.rs`) |
 | `src/ollama_quota/` | Ollama Cloud balance/quota DTOs and optional `0600` `ollama-quota.db` cache with poll cooldowns |
 | `src/openrouter_quota/` | OpenRouter key status, model price, and per-call cost DTOs plus optional `0600` `openrouter-quota.db` store |
 | `src/integration/` | Modular zero-`eval` shell hooks (`mod`, `templates`, `markers`, `fs_inspect`, `lifecycle`, `enable`, `disable`, `strip`) |

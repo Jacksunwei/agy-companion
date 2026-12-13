@@ -1089,3 +1089,67 @@ fn sse_translator_deduplicates_reasoning_text_after_summary_for_same_item() {
         .collect();
     assert_eq!(thoughts, vec!["summary thought", "second item raw thought"]);
 }
+
+#[test]
+fn request_omits_tool_choice_when_tools_are_empty_and_emits_when_non_empty() {
+    let dialect = StandardTestDialect::new("sk-test");
+    let res = resolved("gpt-6-luna");
+
+    // No `tools` declared, but `toolConfig` sets mode ANY -> `tool_choice` must be omitted.
+    let without_tools = json!({
+        "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }],
+        "toolConfig": { "functionCallingConfig": { "mode": "ANY" } }
+    });
+    let out_without = translate_gemini_to_responses_request(
+        &dialect,
+        &res,
+        &serde_json::to_vec(&without_tools).unwrap(),
+        false,
+        None,
+    )
+    .expect("translate without tools");
+    assert!(out_without.get("tools").is_none());
+    assert!(
+        out_without.get("tool_choice").is_none(),
+        "orphan tool_choice must not be emitted without tools: {out_without}"
+    );
+
+    // `tools` declared but filtered to empty by `allowedFunctionNames` -> `tool_choice` omitted.
+    let filtered_empty = json!({
+        "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }],
+        "tools": [{ "functionDeclarations": [{ "name": "lookup", "parameters": { "type": "object" } }] }],
+        "toolConfig": {
+            "functionCallingConfig": {
+                "mode": "ANY",
+                "allowedFunctionNames": ["nonexistent"]
+            }
+        }
+    });
+    let out_filtered = translate_gemini_to_responses_request(
+        &dialect,
+        &res,
+        &serde_json::to_vec(&filtered_empty).unwrap(),
+        false,
+        None,
+    )
+    .expect("translate with filtered-out tools");
+    assert!(out_filtered.get("tools").is_none());
+    assert!(out_filtered.get("tool_choice").is_none());
+
+    // Non-empty `tools` -> `tool_choice` is emitted.
+    let with_tools = json!({
+        "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }],
+        "tools": [{ "functionDeclarations": [{ "name": "lookup", "parameters": { "type": "object" } }] }],
+        "toolConfig": { "functionCallingConfig": { "mode": "ANY" } }
+    });
+    let out_with = translate_gemini_to_responses_request(
+        &dialect,
+        &res,
+        &serde_json::to_vec(&with_tools).unwrap(),
+        false,
+        None,
+    )
+    .expect("translate with tools");
+    assert_eq!(out_with["tools"].as_array().map(Vec::len), Some(1));
+    assert_eq!(out_with["tool_choice"], "required");
+}

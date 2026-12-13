@@ -17,11 +17,22 @@ use futures_util::StreamExt;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
-use super::provider::{
-    CATALOG_TTL, CatalogRefresh, CatalogRefreshState, OpenCodeGoProvider, begin_catalog_refresh,
-    catalog_refresh_decision, commit_catalog_refresh, opencode_go_models_list,
-    parse_gemini_opencode_go_path, parse_opencode_go_usage, session_header_value,
+use super::dialect::{
+    OPENCODE_GO_THOUGHT_SIGNATURE_PREFIX, OpenCodeGoDialect, OpenCodeGoResponsesDialect,
+    clamp_tool_choice_with_supported,
 };
+use super::provider::{
+    AuthSource, CATALOG_TTL, CatalogRefresh, CatalogRefreshState, OpenCodeGoProvider,
+    begin_catalog_refresh, catalog_refresh_decision, commit_catalog_refresh,
+    opencode_go_models_list, parse_gemini_opencode_go_path, parse_opencode_go_usage,
+    session_header_value,
+};
+use crate::chat_completions::{
+    CHAT_THOUGHT_SIGNATURE_PREFIX, ChatCompletionDialect, ChatCompletionSseTranslator,
+    decode_reasoning_details_signature, encode_reasoning_details_signature,
+    translate_chat_completion_unary_response, translate_gemini_to_chat_completions_request,
+};
+use crate::responses::{ResponsesDialect, translate_gemini_to_responses_request};
 use crate::{ByteStream, ForwardRequest, ProviderAdapter, ProviderError};
 
 /// Auth store that counts OpenCode Go key reads and exposes a controllable stamp.
@@ -284,9 +295,9 @@ async fn spawn_mock(seen: Seen) -> String {
                             "event: response.reasoning_text.delta\n",
                             "data: {\"type\":\"response.reasoning_text.delta\",\"delta\":\"thinking\"}\n\n",
                             "event: response.output_text.delta\n",
-                            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Muse says hi\"}\n\n",
+                            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Grok says hi\"}\n\n",
                             "event: response.completed\n",
-                            "data: {\"type\":\"response.completed\",\"response\":{\"model\":\"muse-spark-1.3\",\"usage\":{\"input_tokens\":4,\"output_tokens\":3}}}\n\n"
+                            "data: {\"type\":\"response.completed\",\"response\":{\"model\":\"grok-4.7\",\"usage\":{\"input_tokens\":4,\"output_tokens\":3}}}\n\n"
                         );
                         Response::builder()
                             .header("content-type", "text/event-stream")
@@ -528,8 +539,7 @@ async fn routes_responses_only_models_through_responses_adapter() {
     let seen: Seen = Arc::default();
     let p = provider(spawn_mock(Arc::clone(&seen)).await);
     let req = ForwardRequest {
-        path_and_query:
-            "/v1beta/models/ocgo-muse-spark-1.3-contributor:streamGenerateContent?alt=sse".into(),
+        path_and_query: "/v1beta/models/ocgo-grok-4.7:streamGenerateContent?alt=sse".into(),
         body: Bytes::from(
             r#"{"systemInstruction":{"parts":[{"text":"sys"}]},"contents":[{"role":"user","parts":[{"text":"hello"}]}],"generationConfig":{"temperature":0.2}}"#,
         ),
@@ -541,13 +551,13 @@ async fn routes_responses_only_models_through_responses_adapter() {
     assert_eq!(resp.status, 200);
     let text = resp.stream.next_body().await;
     assert!(text.contains("\"thought\":true"), "{text}");
-    assert!(text.contains("\"text\":\"Muse says hi\""), "{text}");
+    assert!(text.contains("\"text\":\"Grok says hi\""), "{text}");
     assert!(text.contains("\"promptTokenCount\":4"), "{text}");
 
     let (headers, body) = seen.lock().unwrap().pop().unwrap();
     assert_eq!(headers["authorization"], "Bearer sk-test-opencode");
     assert_eq!(headers["x-opencode-session"], "conv-7");
-    assert_eq!(body["model"], "muse-spark-1.3-contributor");
+    assert_eq!(body["model"], "grok-4.7");
     assert_eq!(body["instructions"], "sys");
     assert_eq!(body["temperature"], json!(0.2));
     assert_eq!(body["input"][0]["content"][0]["text"], "hello");
@@ -555,7 +565,7 @@ async fn routes_responses_only_models_through_responses_adapter() {
 
     // Unary Responses call also repairs stringified MCP tool arguments.
     let unary_req = ForwardRequest {
-        path_and_query: "/v1beta/models/ocgo-muse-spark-1.3-contributor:generateContent".into(),
+        path_and_query: "/v1beta/models/ocgo-grok-4.7:generateContent".into(),
         body: Bytes::from(
             r#"{"contents":[{"role":"user","parts":[{"text":"run"}]}],"tools":[{"functionDeclarations":[{"name":"call_mcp_tool","parameters":{"type":"object","properties":{"Arguments":{}}}}]}]}"#,
         ),
@@ -622,7 +632,7 @@ async fn forwards_selected_reasoning_effort() {
 
     // Responses API models get `reasoning.effort`, clamped to what the model supports.
     let sent = forward_and_capture(
-        "/v1beta/models/ocgo-muse-spark-1.3-contributor:streamGenerateContent?alt=sse",
+        "/v1beta/models/ocgo-grok-4.7:streamGenerateContent?alt=sse",
         max_level,
     )
     .await;
@@ -739,4 +749,517 @@ impl NextBody for ByteStream {
         }
         String::from_utf8(out).unwrap()
     }
+}
+
+fn test_opencode_go_dialect() -> OpenCodeGoDialect {
+    OpenCodeGoDialect::new(AuthSource::Static(Some(
+        OpenCodeGoCredentials::parse("sk-test-opencode").unwrap(),
+    )))
+}
+
+fn test_opencode_go_responses_dialect() -> OpenCodeGoResponsesDialect {
+    OpenCodeGoResponsesDialect::new(AuthSource::Static(Some(
+        OpenCodeGoCredentials::parse("sk-test-opencode").unwrap(),
+    )))
+}
+
+#[test]
+fn iceman_roundtrips_reasoning_details_in_streaming_and_unary_and_isolates_prefixes() {
+    let dialect = test_opencode_go_dialect();
+    assert_eq!(
+        dialect.thought_signature_prefix(),
+        OPENCODE_GO_THOUGHT_SIGNATURE_PREFIX
+    );
+    assert!(dialect.supports_reasoning_details_roundtrip("iceman-contributor-free"));
+    assert!(!dialect.supports_reasoning_details_roundtrip("glm-5.4"));
+    assert_eq!(
+        dialect.reasoning_text_echo_field("glm-5.4"),
+        Some("reasoning_content")
+    );
+    assert_eq!(
+        dialect.reasoning_text_echo_field("iceman-contributor-free"),
+        None
+    );
+
+    let iceman_resolved = dialect
+        .resolve_model("ocgo-iceman-contributor-free")
+        .unwrap();
+
+    // 1. Unary response with reasoning_details (text + encrypted) + tool_calls -> thoughtSignature.
+    let unary_upstream = json!({
+        "id": "chatcmpl_1",
+        "choices": [{
+            "finish_reason": "tool_calls",
+            "message": {
+                "role": "assistant",
+                "content": null,
+                "reasoning_details": [
+                    { "type": "reasoning.text", "text": "checking tool" },
+                    { "type": "reasoning.encrypted", "data": "enc_unary_blob", "id": "rs_u1" }
+                ],
+                "tool_calls": [{
+                    "id": "call_1",
+                    "type": "function",
+                    "function": { "name": "lookup", "arguments": "{\"q\":\"x\"}" }
+                }]
+            }
+        }]
+    });
+    let (status, unary_gemini) = translate_chat_completion_unary_response(
+        &dialect,
+        &iceman_resolved,
+        &serde_json::to_vec(&unary_upstream).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(status, 200);
+    let unary_parts = unary_gemini["candidates"][0]["content"]["parts"]
+        .as_array()
+        .unwrap();
+    let unary_sig = unary_parts[0]["thoughtSignature"].as_str().unwrap();
+    assert!(
+        decode_reasoning_details_signature(OPENCODE_GO_THOUGHT_SIGNATURE_PREFIX, unary_sig)
+            .is_some()
+    );
+    assert!(decode_reasoning_details_signature(CHAT_THOUGHT_SIGNATURE_PREFIX, unary_sig).is_none());
+
+    // Feed unary model turn back -> reasoning_details (with encrypted) + tool_calls preserved.
+    let req_with_unary_turn = json!({
+        "contents": [
+            { "role": "user", "parts": [{ "text": "find x" }] },
+            { "role": "model", "parts": unary_parts },
+            { "role": "user", "parts": [{ "functionResponse": { "id": "call_1", "name": "lookup", "response": { "ok": true } } }] }
+        ]
+    });
+    let replayed = translate_gemini_to_chat_completions_request(
+        &dialect,
+        &iceman_resolved,
+        &serde_json::to_vec(&req_with_unary_turn).unwrap(),
+        false,
+    )
+    .unwrap();
+    let assistant_msg = &replayed["messages"][1];
+    assert_eq!(assistant_msg["role"], "assistant");
+    assert_eq!(assistant_msg["tool_calls"][0]["id"], "call_1");
+    let replayed_details = assistant_msg["reasoning_details"].as_array().unwrap();
+    assert_eq!(replayed_details.len(), 2);
+    assert_eq!(replayed_details[0]["type"], "reasoning.text");
+    assert_eq!(replayed_details[1]["type"], "reasoning.encrypted");
+    assert_eq!(replayed_details[1]["data"], "enc_unary_blob");
+
+    // 2. Streaming SSE with encrypted-only reasoning_details + tool_calls -> thoughtSignature -> round-trip.
+    let mut sse = ChatCompletionSseTranslator::from_dialect(&dialect, &iceman_resolved);
+    let stream_bytes = concat!(
+        "data: {\"id\":\"chatcmpl_2\",\"choices\":[{\"delta\":{\"reasoning_details\":[{\"type\":\"reasoning.encrypted\",\"data\":\"enc_sse_blob\",\"id\":\"rs_s1\"}]}}]}\n\n",
+        "data: {\"id\":\"chatcmpl_2\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_2\",\"type\":\"function\",\"function\":{\"name\":\"lookup\",\"arguments\":\"{\\\"q\\\":\\\"y\\\"}\"}}]}}]}\n\n",
+        "data: {\"id\":\"chatcmpl_2\",\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let mut frames = sse.push_chunk(stream_bytes.as_bytes()).unwrap();
+    frames.extend(sse.finish().unwrap());
+    let terminal_parts = frames
+        .iter()
+        .find_map(|f| {
+            f.pointer("/candidates/0/content/parts")
+                .and_then(Value::as_array)
+        })
+        .unwrap();
+    let sse_sig = terminal_parts[0]["thoughtSignature"].as_str().unwrap();
+    assert!(
+        decode_reasoning_details_signature(OPENCODE_GO_THOUGHT_SIGNATURE_PREFIX, sse_sig).is_some()
+    );
+    assert!(decode_reasoning_details_signature(CHAT_THOUGHT_SIGNATURE_PREFIX, sse_sig).is_none());
+
+    let req_with_sse_turn = json!({
+        "contents": [
+            { "role": "user", "parts": [{ "text": "find y" }] },
+            { "role": "model", "parts": terminal_parts },
+            { "role": "user", "parts": [{ "functionResponse": { "id": "call_2", "name": "lookup", "response": { "ok": true } } }] }
+        ]
+    });
+    let replayed_sse = translate_gemini_to_chat_completions_request(
+        &dialect,
+        &iceman_resolved,
+        &serde_json::to_vec(&req_with_sse_turn).unwrap(),
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        replayed_sse["messages"][1]["reasoning_details"][0]["data"],
+        "enc_sse_blob"
+    );
+    assert_eq!(replayed_sse["messages"][1]["tool_calls"][0]["id"], "call_2");
+
+    // 3. Isolation: glm-5.4 ignores agyc:ocgo:v1: signatures, and iceman ignores OpenRouter agyc:chat:v1:.
+    let glm_resolved = dialect.resolve_model("ocgo-glm-5.4").unwrap();
+    let glm_replayed = translate_gemini_to_chat_completions_request(
+        &dialect,
+        &glm_resolved,
+        &serde_json::to_vec(&req_with_sse_turn).unwrap(),
+        false,
+    )
+    .unwrap();
+    assert!(
+        glm_replayed["messages"][1]
+            .get("reasoning_details")
+            .is_none()
+    );
+
+    let foreign_sig = encode_reasoning_details_signature(
+        CHAT_THOUGHT_SIGNATURE_PREFIX,
+        &[json!({ "type": "reasoning.encrypted", "data": "foreign_blob" })],
+    )
+    .unwrap();
+    let req_foreign = json!({
+        "contents": [
+            { "role": "user", "parts": [{ "text": "hi" }] },
+            { "role": "model", "parts": [{ "text": "", "thought": true, "thoughtSignature": foreign_sig }, { "text": "ok" }] }
+        ]
+    });
+    let iceman_foreign = translate_gemini_to_chat_completions_request(
+        &dialect,
+        &iceman_resolved,
+        &serde_json::to_vec(&req_foreign).unwrap(),
+        false,
+    )
+    .unwrap();
+    assert!(
+        iceman_foreign["messages"][1]
+            .get("reasoning_details")
+            .is_none()
+    );
+}
+
+fn cc_request_with_tool_config(
+    dialect: &OpenCodeGoDialect,
+    model: &str,
+    mode: &str,
+    allowed: Option<&[&str]>,
+    history: Vec<Value>,
+) -> Value {
+    let resolved = dialect.resolve_model(model).unwrap();
+    let mut contents = vec![json!({ "role": "user", "parts": [{ "text": "hi" }] })];
+    contents.extend(history);
+    let mut cfg = json!({ "mode": mode });
+    if let Some(names) = allowed {
+        cfg["allowedFunctionNames"] = json!(names);
+    }
+    let body = json!({
+        "contents": contents,
+        "tools": [{ "functionDeclarations": [{ "name": "lookup", "parameters": { "type": "object" } }] }],
+        "toolConfig": { "functionCallingConfig": cfg }
+    });
+    translate_gemini_to_chat_completions_request(
+        dialect,
+        &resolved,
+        &serde_json::to_vec(&body).unwrap(),
+        false,
+    )
+    .unwrap()
+}
+
+#[test]
+fn chat_completions_clamps_tool_choice_per_model_and_history() {
+    let dialect = test_opencode_go_dialect();
+
+    // Kimi (["auto", "none", "required"]): single-function `tool` object -> `"required"`.
+    let kimi_tool = cc_request_with_tool_config(
+        &dialect,
+        "ocgo-kimi-k3.1-pro",
+        "ANY",
+        Some(&["lookup"]),
+        vec![],
+    );
+    assert_eq!(kimi_tool["tool_choice"], "required");
+    assert!(kimi_tool.get("tools").is_some());
+
+    // GLM / MiniMax / MiMo (["auto"]): `tool` object and `required` -> `"auto"`, keeping `tools`.
+    for model in ["ocgo-glm-5.4", "ocgo-minimax-m4", "ocgo-mimo-v2.6-pro"] {
+        let obj = cc_request_with_tool_config(&dialect, model, "ANY", Some(&["lookup"]), vec![]);
+        assert_eq!(obj["tool_choice"], "auto", "{model} tool->auto");
+        assert!(obj.get("tools").is_some());
+
+        let req = cc_request_with_tool_config(&dialect, model, "ANY", None, vec![]);
+        assert_eq!(req["tool_choice"], "auto", "{model} required->auto");
+        assert!(req.get("tools").is_some());
+    }
+
+    // GLM `none` without tool history -> removes BOTH `tools` and `tool_choice`.
+    let glm_none_no_hist =
+        cc_request_with_tool_config(&dialect, "ocgo-glm-5.4", "NONE", None, vec![]);
+    assert!(glm_none_no_hist.get("tools").is_none());
+    assert!(glm_none_no_hist.get("tool_choice").is_none());
+
+    // GLM `none` WITH tool_calls / role:"tool" history -> keeps `tools` and clamps to `"auto"`.
+    let glm_none_with_hist = cc_request_with_tool_config(
+        &dialect,
+        "ocgo-glm-5.4",
+        "NONE",
+        None,
+        vec![
+            json!({ "role": "model", "parts": [{ "functionCall": { "id": "c1", "name": "lookup", "args": {} } }] }),
+            json!({ "role": "user", "parts": [{ "functionResponse": { "id": "c1", "name": "lookup", "response": { "ok": true } } }] }),
+        ],
+    );
+    assert!(glm_none_with_hist.get("tools").is_some());
+    assert_eq!(glm_none_with_hist["tool_choice"], "auto");
+
+    // Synthetic terminal fallback: ["required"]-only + `none` with tool history -> keeps `tools`, omits `tool_choice`.
+    let mut synthetic_cc = json!({
+        "messages": [
+            { "role": "assistant", "tool_calls": [{ "id": "c1", "type": "function", "function": { "name": "lookup", "arguments": "{}" } }] },
+            { "role": "tool", "tool_call_id": "c1", "content": "{}" }
+        ],
+        "tools": [{ "type": "function", "function": { "name": "lookup" } }],
+        "tool_choice": "none"
+    });
+    clamp_tool_choice_with_supported(synthetic_cc.as_object_mut().unwrap(), &["required"], false);
+    assert!(synthetic_cc.get("tools").is_some());
+    assert!(synthetic_cc.get("tool_choice").is_none());
+
+    // Effort-suffixed picker IDs resolve base upstream model for tool-choice clamping as well.
+    let kimi_max = cc_request_with_tool_config(
+        &dialect,
+        "ocgo-kimi-k3.1-pro-max",
+        "ANY",
+        Some(&["lookup"]),
+        vec![],
+    );
+    assert_eq!(kimi_max["model"], "kimi-k3.1-pro");
+    assert_eq!(kimi_max["reasoning_effort"], "max");
+    assert_eq!(kimi_max["tool_choice"], "required");
+    assert!(kimi_max.get("tools").is_some());
+
+    let glm_high = cc_request_with_tool_config(&dialect, "ocgo-glm-5.4-high", "ANY", None, vec![]);
+    assert_eq!(glm_high["model"], "glm-5.4");
+    assert_eq!(glm_high["reasoning_effort"], "high");
+    assert_eq!(glm_high["tool_choice"], "auto");
+    assert!(glm_high.get("tools").is_some());
+
+    // DeepSeek (["auto", "none", "required", "tool"]) and omitted tool_choices (`longcat-2.5`) -> pass-through.
+    for model in ["ocgo-deepseek-v4.1-flash", "ocgo-longcat-2.5"] {
+        let obj = cc_request_with_tool_config(&dialect, model, "ANY", Some(&["lookup"]), vec![]);
+        assert_eq!(
+            obj["tool_choice"],
+            json!({ "type": "function", "function": { "name": "lookup" } }),
+            "{model}"
+        );
+        let req = cc_request_with_tool_config(&dialect, model, "ANY", None, vec![]);
+        assert_eq!(req["tool_choice"], "required", "{model}");
+        let none = cc_request_with_tool_config(&dialect, model, "NONE", None, vec![]);
+        assert_eq!(none["tool_choice"], "none", "{model}");
+        assert!(none.get("tools").is_some(), "{model}");
+    }
+}
+
+#[test]
+fn responses_dialect_clamps_tool_choice_end_to_end_and_for_auto_only_history() {
+    let dialect = test_opencode_go_responses_dialect();
+    let subq_resolved = dialect.resolve_model("ocgo-subq-savant-1.4-free").unwrap();
+
+    // `subq-savant-1.4-free` supports `["auto", "none"]`: `required` -> `"auto"`, `none` -> `"none"`.
+    let req_body = json!({
+        "contents": [{ "role": "user", "parts": [{ "text": "run" }] }],
+        "tools": [{ "functionDeclarations": [{ "name": "lookup", "parameters": { "type": "object" } }] }],
+        "toolConfig": { "functionCallingConfig": { "mode": "ANY" } }
+    });
+    let out_req = translate_gemini_to_responses_request(
+        &dialect,
+        &subq_resolved,
+        &serde_json::to_vec(&req_body).unwrap(),
+        false,
+        None,
+    )
+    .unwrap();
+    assert!(out_req.get("tools").is_some());
+    assert_eq!(out_req["tool_choice"], "auto");
+
+    let none_body = json!({
+        "contents": [{ "role": "user", "parts": [{ "text": "done" }] }],
+        "tools": [{ "functionDeclarations": [{ "name": "lookup", "parameters": { "type": "object" } }] }],
+        "toolConfig": { "functionCallingConfig": { "mode": "NONE" } }
+    });
+    let out_none = translate_gemini_to_responses_request(
+        &dialect,
+        &subq_resolved,
+        &serde_json::to_vec(&none_body).unwrap(),
+        false,
+        None,
+    )
+    .unwrap();
+    assert!(out_none.get("tools").is_some());
+    assert_eq!(out_none["tool_choice"], "none");
+
+    // Effort-suffixed Responses picker ID (`ocgo-subq-savant-1.4-free-high`) resolves base upstream model for clamping.
+    let subq_high_resolved = dialect
+        .resolve_model("ocgo-subq-savant-1.4-free-high")
+        .unwrap();
+    let out_req_high = translate_gemini_to_responses_request(
+        &dialect,
+        &subq_high_resolved,
+        &serde_json::to_vec(&req_body).unwrap(),
+        false,
+        None,
+    )
+    .unwrap();
+    assert_eq!(out_req_high["model"], "subq-savant-1.4-free");
+    assert_eq!(out_req_high["reasoning"], json!({ "effort": "high" }));
+    assert_eq!(out_req_high["tool_choice"], "auto");
+    assert!(out_req_high.get("tools").is_some());
+
+    let out_none_high = translate_gemini_to_responses_request(
+        &dialect,
+        &subq_high_resolved,
+        &serde_json::to_vec(&none_body).unwrap(),
+        false,
+        None,
+    )
+    .unwrap();
+    assert_eq!(out_none_high["model"], "subq-savant-1.4-free");
+    assert_eq!(out_none_high["tool_choice"], "none");
+    assert!(out_none_high.get("tools").is_some());
+
+    // Synthetic `["auto"]`-only Responses clamping tests avoid mutating global `LIVE_CATALOG`,
+    // while `subq-savant-1.4-free` / `subq-savant-1.4-free-high` cover `OpenCodeGoResponsesDialect` end-to-end.
+    // `["auto"]`-only Responses model: `none` without tool history removes `tools` + `tool_choice`.
+    let mut no_hist = translate_gemini_to_responses_request(
+        &dialect,
+        &subq_resolved,
+        &serde_json::to_vec(&none_body).unwrap(),
+        false,
+        None,
+    )
+    .unwrap();
+    clamp_tool_choice_with_supported(no_hist.as_object_mut().unwrap(), &["auto"], true);
+    assert!(no_hist.get("tools").is_none());
+    assert!(no_hist.get("tool_choice").is_none());
+
+    // `["auto"]`-only Responses model: `none` WITH `function_call` / `function_call_output` keeps `tools` + clamps to `"auto"`.
+    let hist_body = json!({
+        "contents": [
+            { "role": "user", "parts": [{ "text": "run" }] },
+            { "role": "model", "parts": [{ "functionCall": { "id": "c1", "name": "lookup", "args": {} } }] },
+            { "role": "user", "parts": [{ "functionResponse": { "id": "c1", "name": "lookup", "response": { "ok": true } } }] }
+        ],
+        "tools": [{ "functionDeclarations": [{ "name": "lookup", "parameters": { "type": "object" } }] }],
+        "toolConfig": { "functionCallingConfig": { "mode": "NONE" } }
+    });
+    let mut with_hist = translate_gemini_to_responses_request(
+        &dialect,
+        &subq_resolved,
+        &serde_json::to_vec(&hist_body).unwrap(),
+        false,
+        None,
+    )
+    .unwrap();
+    clamp_tool_choice_with_supported(with_hist.as_object_mut().unwrap(), &["auto"], true);
+    assert!(with_hist.get("tools").is_some());
+    assert_eq!(with_hist["tool_choice"], "auto");
+
+    let mut fc_only = json!({
+        "input": [{ "type": "function_call", "call_id": "c1", "name": "lookup", "arguments": "{}" }],
+        "tools": [{ "type": "function", "name": "lookup" }],
+        "tool_choice": "none"
+    });
+    clamp_tool_choice_with_supported(fc_only.as_object_mut().unwrap(), &["auto"], true);
+    assert!(fc_only.get("tools").is_some());
+    assert_eq!(fc_only["tool_choice"], "auto");
+}
+
+#[test]
+fn clamp_tool_choice_covers_remaining_matrix_branches() {
+    let make_body = |tool_choice: Value, with_history: bool, is_responses: bool| -> Value {
+        if is_responses {
+            let input = if with_history {
+                json!([{ "type": "function_call", "call_id": "c1", "name": "lookup", "arguments": "{}" }])
+            } else {
+                json!([{ "role": "user", "content": "hi" }])
+            };
+            json!({
+                "input": input,
+                "tools": [{ "type": "function", "name": "lookup" }],
+                "tool_choice": tool_choice
+            })
+        } else {
+            let messages = if with_history {
+                json!([
+                    { "role": "assistant", "tool_calls": [{ "id": "c1", "type": "function", "function": { "name": "lookup", "arguments": "{}" } }] },
+                    { "role": "tool", "tool_call_id": "c1", "content": "{}" }
+                ])
+            } else {
+                json!([{ "role": "user", "content": "hi" }])
+            };
+            json!({
+                "messages": messages,
+                "tools": [{ "type": "function", "function": { "name": "lookup" } }],
+                "tool_choice": tool_choice
+            })
+        }
+    };
+    let tool_obj = |is_responses: bool| -> Value {
+        if is_responses {
+            json!({ "type": "function", "name": "lookup" })
+        } else {
+            json!({ "type": "function", "function": { "name": "lookup" } })
+        }
+    };
+
+    for is_responses in [false, true] {
+        // `"auto"` when `"auto"` is NOT supported -> removes `tool_choice`, preserves `tools`.
+        let mut auto_unsup = make_body(json!("auto"), false, is_responses);
+        clamp_tool_choice_with_supported(
+            auto_unsup.as_object_mut().unwrap(),
+            &["required"],
+            is_responses,
+        );
+        assert!(auto_unsup.get("tool_choice").is_none());
+        assert!(auto_unsup.get("tools").is_some());
+
+        // Object `"tool"` and `"required"` when only `"none"` is supported -> removes `tool_choice`, preserves `tools`.
+        for choice in [tool_obj(is_responses), json!("required")] {
+            let mut body = make_body(choice, false, is_responses);
+            clamp_tool_choice_with_supported(
+                body.as_object_mut().unwrap(),
+                &["none"],
+                is_responses,
+            );
+            assert!(body.get("tool_choice").is_none());
+            assert!(body.get("tools").is_some());
+        }
+
+        // Empty `supported: &[]`: `"auto"`, `"required"`, object `"tool"`, and `"none"` with history
+        // remove `tool_choice` and preserve `tools`; `"none"` without history removes both.
+        for choice in [tool_obj(is_responses), json!("required"), json!("auto")] {
+            let mut body = make_body(choice, false, is_responses);
+            clamp_tool_choice_with_supported(body.as_object_mut().unwrap(), &[], is_responses);
+            assert!(body.get("tool_choice").is_none());
+            assert!(body.get("tools").is_some());
+        }
+
+        let mut none_no_hist = make_body(json!("none"), false, is_responses);
+        clamp_tool_choice_with_supported(none_no_hist.as_object_mut().unwrap(), &[], is_responses);
+        assert!(none_no_hist.get("tool_choice").is_none());
+        assert!(none_no_hist.get("tools").is_none());
+
+        let mut none_with_hist = make_body(json!("none"), true, is_responses);
+        clamp_tool_choice_with_supported(
+            none_with_hist.as_object_mut().unwrap(),
+            &[],
+            is_responses,
+        );
+        assert!(none_with_hist.get("tool_choice").is_none());
+        assert!(none_with_hist.get("tools").is_some());
+    }
+}
+
+#[test]
+fn models_list_drives_thinking_from_catalog_reasoning_supported() {
+    let list = opencode_go_models_list(&[
+        "mimo-v2.6-pro".to_string(),
+        "iceman-contributor-free".to_string(),
+        "unknown-model".to_string(),
+    ]);
+    assert_eq!(list.models.len(), 3);
+    assert_eq!(list.models[0].thinking, Some(true));
+    assert_eq!(list.models[1].thinking, Some(true));
+    assert_eq!(list.models[2].thinking, Some(false));
 }

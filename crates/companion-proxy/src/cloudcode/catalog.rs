@@ -5,14 +5,15 @@ use companion_core::{
     FALLBACK_CODEX_MAX_OUTPUT_TOKENS, FALLBACK_OLLAMA_CONTEXT_WINDOW,
     FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS, OllamaThinkingSupport, OpenRouterModelPriceRecord,
     compute_compaction_window, find_curated_codex_model, find_curated_ollama_model,
-    is_supported_gemini_model, ollama_picker_display_name, opencode_go_display_name,
-    opencode_go_model_limits, opencode_go_upstream_model, openrouter_display_name,
-    openrouter_to_proxy_slug,
+    find_opencode_go_model, is_supported_gemini_model, ollama_picker_display_name,
+    opencode_go_display_name, opencode_go_model_limits, opencode_go_upstream_model,
+    openrouter_display_name, openrouter_to_proxy_slug, split_opencode_go_effort_suffix,
 };
 use serde_json::{Map, Value, json};
 
 use super::icons::{
-    ModelIconFamily, model_icon_details_json, ollama_icon_family, sanitize_upstream_icon_details,
+    ModelIconFamily, model_icon_details_json, ollama_icon_family, opencode_go_icon_family,
+    sanitize_upstream_icon_details,
 };
 use super::openrouter_meta::build_injected_openrouter_variant_details;
 use super::slots::{
@@ -369,9 +370,10 @@ fn build_injected_ollama_variant_details(
 
 fn opencode_go_picker_display_base(picker_id: &str) -> String {
     let upstream = opencode_go_upstream_model(picker_id).unwrap_or(picker_id);
+    let (base_upstream, _) = split_opencode_go_effort_suffix(upstream);
     format!(
         "{} ({})",
-        opencode_go_display_name(upstream),
+        opencode_go_display_name(base_upstream),
         companion_core::OPENCODE_GO_BACKEND_LABEL
     )
 }
@@ -382,8 +384,13 @@ fn build_injected_opencode_go_details(
     variant: Option<&ThinkingVariant>,
 ) -> Value {
     let upstream = opencode_go_upstream_model(picker_id).unwrap_or(picker_id);
+    let (base_upstream, _) = split_opencode_go_effort_suffix(upstream);
+    let supports_thinking = variant.map_or_else(
+        || find_opencode_go_model(base_upstream).is_some_and(|m| m.reasoning_supported),
+        |v| v.supports_thinking,
+    );
     let (max_tokens, max_output_tokens, compaction_window, supports_images) =
-        opencode_go_model_limits(upstream);
+        opencode_go_model_limits(base_upstream);
     let display_base = opencode_go_picker_display_base(picker_id);
     let display_name = match variant {
         Some(v) => format!("{display_base} ({})", v.label_effort),
@@ -398,11 +405,13 @@ fn build_injected_opencode_go_details(
     );
     details_map.insert("maxTokens".to_string(), json!(max_tokens));
     details_map.insert("maxOutputTokens".to_string(), json!(max_output_tokens));
-    details_map.insert("supportsThinking".to_string(), json!(true));
+    details_map.insert("supportsThinking".to_string(), json!(supports_thinking));
     if let Some(level) = variant.and_then(|v| v.thinking_level) {
         details_map.insert("thinkingLevel".to_string(), json!(level));
     }
-    details_map.insert("supportsThoughtCirculation".to_string(), json!(true));
+    if supports_thinking {
+        details_map.insert("supportsThoughtCirculation".to_string(), json!(true));
+    }
     details_map.insert("supportsImages".to_string(), json!(supports_images));
     details_map.insert("supportsVideo".to_string(), json!(false));
     details_map.insert("supportsPdf".to_string(), json!(false));
@@ -421,7 +430,7 @@ fn build_injected_opencode_go_details(
     );
     details_map.insert(
         "iconDetails".to_string(),
-        model_icon_details_json(ollama_icon_family(upstream)),
+        model_icon_details_json(opencode_go_icon_family(base_upstream)),
     );
     details_map.insert("quotaInfo".to_string(), json!({ "remainingFraction": 1.0 }));
     apply_compaction_window_override(&mut details_map, None, compaction_window);

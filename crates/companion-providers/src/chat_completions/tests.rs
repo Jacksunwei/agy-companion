@@ -110,7 +110,7 @@ impl ChatCompletionDialect for TestDialect {
         self.reasoning_format
     }
 
-    fn supports_reasoning_details_roundtrip(&self) -> bool {
+    fn supports_reasoning_details_roundtrip(&self, _upstream_model: &str) -> bool {
         self.roundtrip_reasoning
     }
 
