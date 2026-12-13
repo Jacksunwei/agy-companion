@@ -444,4 +444,10 @@ export const CURATED_OPENCODE_GO_MODELS: Readonly<
   "beam-contributor": { displayName: "Beam Contributor", contextWindow: 1_048_576 },
   "subq-savant-1.4-free": { displayName: "SubQ Savant 1.4 (Free)", contextWindow: 4_194_304 },
   "iceman-contributor-free": { displayName: "Iceman (Free)", contextWindow: 262_144 },
+  "claude-haiku-5-5": { displayName: "Claude Haiku 5.5", contextWindow: 1_000_000 },
+  "qwen4-max": { displayName: "Qwen4 Max", contextWindow: 1_000_000 },
+  "qwen3.8-max": { displayName: "Qwen3.8 Max", contextWindow: 1_000_000 },
+  "qwen3.8-flash": { displayName: "Qwen3.8 Flash", contextWindow: 1_000_000 },
+  "qwen3.7-plus": { displayName: "Qwen3.7 Plus", contextWindow: 1_000_000 },
+  "minimax-m3": { displayName: "MiniMax-M3", contextWindow: 1_000_000 },
 };

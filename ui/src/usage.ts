@@ -94,7 +94,7 @@ function buildUsageBarTooltipContent(
   const rows = el("div", "bt-rows num");
   const rowSpecs: ReadonlyArray<readonly [string, string, number, number | null]> = [
     ["seg-cache", "Cache read", metric.bCached, metric.bCost ? metric.bCost.cachedReadUsd : null],
-    ["seg-new", "New input", metric.bNew, metric.bCost ? metric.bCost.newInputUsd : null],
+    ["seg-new", "New input", metric.bNew, metric.bCost ? metric.bCost.newInputUsd + metric.bCost.cacheWriteUsd : null],
     ["seg-out", "Output", metric.bOut, metric.bCost ? metric.bCost.outputUsd : null],
   ];
   for (const [dotCls, name, segTok, segUsd] of rowSpecs) {
@@ -492,7 +492,7 @@ export function buildUsageView(
   const psOut = el("div", "prop-seg seg-out");
   if (state.usageUnit === "usd" && costs.hasPricedModels && costs.totalUsd > 0) {
     setSegmentWidth(psCache, costs.cachedReadUsd, costs.totalUsd);
-    setSegmentWidth(psNew, costs.newInputUsd, costs.totalUsd);
+    setSegmentWidth(psNew, costs.newInputUsd + costs.cacheWriteUsd, costs.totalUsd);
     setSegmentWidth(psOut, costs.outputUsd, costs.totalUsd);
   } else {
     const segTotal = totalCached + totalNewIn + totalOutput;
@@ -540,7 +540,7 @@ export function buildUsageView(
           bCost,
           total: bCost.totalUsd,
           segCache: bCost.cachedReadUsd,
-          segNew: bCost.newInputUsd,
+          segNew: bCost.newInputUsd + bCost.cacheWriteUsd,
           segOut: bCost.outputUsd,
           displayVal: formatUsd(bCost.totalUsd),
           barVal: formatBarUsd(bCost.totalUsd),

@@ -476,6 +476,7 @@ impl<D: ResponsesDialect + 'static> ProviderAdapter for ResponsesAdapter<D> {
                     content_type: Some("application/json".to_string()),
                     retry_after: forwarded_retry_after,
                     stream: single_bytes_stream(payload),
+                    extra_usage: None,
                 });
             }
 
@@ -495,6 +496,7 @@ impl<D: ResponsesDialect + 'static> ProviderAdapter for ResponsesAdapter<D> {
                     content_type: Some("text/event-stream".to_string()),
                     retry_after: None,
                     stream: translated_stream,
+                    extra_usage: None,
                 })
             } else if self.dialect.force_stream() {
                 let mut raw_stream = response.bytes_stream();
@@ -532,6 +534,7 @@ impl<D: ResponsesDialect + 'static> ProviderAdapter for ResponsesAdapter<D> {
                     content_type: Some("application/json".to_string()),
                     retry_after: None,
                     stream: single_bytes_stream(payload),
+                    extra_usage: None,
                 })
             } else {
                 let body = read_bounded_body_strict(
@@ -557,6 +560,7 @@ impl<D: ResponsesDialect + 'static> ProviderAdapter for ResponsesAdapter<D> {
                     content_type: Some("application/json".to_string()),
                     retry_after: None,
                     stream: single_bytes_stream(payload),
+                    extra_usage: None,
                 })
             }
         })

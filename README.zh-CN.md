@@ -105,7 +105,7 @@ Antigravity 默认走 Gemini API 协议。Antigravity Companion 作为 Antigravi
 | **ChatGPT (OpenAI Codex)** | 一键登录 ChatGPT | `GPT-6.3 Astra`、`GPT-6.2 Sol`、`GPT-6.1 Terra`、`GPT-6 Luna`（支持 `Low`–`XHigh` 推理强度） | **可用** |
 | **Ollama Cloud** | 填入 Ollama API Key | 12 款精选模型，带上下文长度与官方参考单价；多数支持调节思考强度 | **可用** |
 | **OpenRouter** | 填入 OpenRouter API Key | 8 款精选前沿模型 + 实时编程模型搜索（`Vision`、`ZDR`、`:free`），带实时单价与可选**零数据留存（ZDR）**限制 | **可用** |
-| **OpenCode Go** | 填入 OpenCode Go API Key | 订阅包含的全部对话模型（实时目录：DeepSeek、GLM、Kimi、Qwen、Grok 等）、思考强度调节及 5 小时 / 每周 / 每月额度统计 | **可用** |
+| **OpenCode Go** | 填入 OpenCode Go API Key | 订阅包含的全部对话模型（实时目录：DeepSeek、GLM、Kimi、Qwen、Grok 等），通过 Chat Completions、Responses 与 Anthropic Messages 三种 API 服务（含 Prompt 缓存与缓存写入统计）、思考强度调节及 5 小时 / 每周 / 每月额度统计 | **可用** |
 | **Gemini API** | 填入 API Key | `Gemini 4 Carbon`、`Gemini 4 Neon`、`Gemini 4 Hydrogen`、`Gemini 4 Argon`、`Gemini 3.8 Flash` | **可用** |
 | **Microsoft Copilot** | 订阅登录 | 直接在 Antigravity 里用 Copilot 模型 | **计划中** — 欢迎 PR |
 | **OpenAI 兼容接口** | Base URL + API Key | vLLM、LM Studio、OpenAI API 等 | **计划中** — 欢迎 PR |
@@ -113,7 +113,7 @@ Antigravity 默认走 Gemini API 协议。Antigravity Companion 作为 Antigravi
 
 Ollama Cloud 精选目录包含 **DeepSeek V4 Pro**、**DeepSeek V4.1 Flash**、**Gemma 4 31B**、**GLM-5.3**、**GLM-5.3 Flash**、**GPT-OSS 120B**、**Hunyuan 4**、**Kimi K3.1 Pro**、**MiMo V2.6 Pro**、**MiniMax M3.1 Flash**、**Mistral Large 4** 和 **Muse Spark Open**，默认开启其中 4 款。在模型选择器里它们都带 `(Ollama)` 后缀，标明了发布方、上下文大小和实际支持的思考强度（如 `low`/`medium`/`high`/`max` 或开关），鼠标悬停还能看到每百万 Token 的参考单价。
 
-OpenCode Go 的模型列表直接拉取自 OpenCode 公开目录，每隔几小时自动刷新，新增模型不用等插件发版就能看到。它们在选择器里带 `(OpenCode Go)` 后缀；默认开启 **DeepSeek V4.1 Flash** 和 **Muse Spark 1.3**，其余模型可以在 **Settings** 里按需开启。OpenCode Go 中仅通过 Anthropic 或 Gemini 原生接口提供的模型暂不支持。
+OpenCode Go 的模型列表直接拉取自 OpenCode 公开目录，每隔几小时自动刷新，新增模型不用等插件发版就能看到。它们在选择器里带 `(OpenCode Go)` 后缀；默认开启 **Kimi K3.1 Pro** 和 **DeepSeek V4.1 Flash**，其余模型可以在 **Settings** 里按需开启。OpenCode Go 模型同时支持 OpenAI Chat Completions、OpenAI Responses 和 Anthropic Messages API——包括仅通过 Messages API 提供的 **Claude Haiku 5.5**、**Qwen4 Max** 和 **MiniMax-M3** 等模型——支持的模型会启用 Prompt 缓存，缓存写入 Token 也会在 Monitor 和 Usage & Costs 里单独统计，使缓存轮次的费用按实际价格计算，而不会混入普通输入单价。
 
 ---
 

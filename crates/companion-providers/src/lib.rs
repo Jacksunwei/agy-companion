@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod anthropic_messages;
 pub mod chat_completions;
 pub mod codex;
 pub mod gemini;
@@ -17,6 +18,8 @@ use std::borrow::Cow;
 use std::fmt;
 use std::future::Future;
 use std::pin::Pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use bytes::Bytes;
 use companion_core::{
@@ -27,6 +30,18 @@ use futures_util::Stream;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+pub use anthropic_messages::{
+    ANTHROPIC_THOUGHT_SIGNATURE_PREFIX, AnthropicMessagesAdapter, AnthropicMessagesDialect,
+    AnthropicModelCapabilities, AnthropicSseTranslator, AnthropicStreamTranslation,
+    AnthropicThinkingAccumulator, AnthropicThinkingBlock, AnthropicTranslatorConfig,
+    DEFAULT_ANTHROPIC_MESSAGES_PATH, DEFAULT_ANTHROPIC_VERSION,
+    DEFAULT_MAX_MESSAGES_SSE_EVENT_BYTES, MAX_ANTHROPIC_REASONING_SIGNATURE_BYTES,
+    MAX_ANTHROPIC_THINKING_BLOCKS, ResolvedMessagesModel, clamp_anthropic_tool_choice,
+    decode_anthropic_thinking_signature, encode_anthropic_thinking_signature,
+    extract_safe_messages_error_fields, parse_gemini_messages_path, sanitize_messages_error_json,
+    sanitize_messages_error_json_with_messages, synthesize_messages_response_id,
+    translate_gemini_to_messages_request, translate_messages_unary_response,
+};
 pub use chat_completions::{
     CHAT_THOUGHT_SIGNATURE_PREFIX, ChatCompletionAdapter, ChatCompletionDialect,
     ChatCompletionSseTranslator, MAX_CHAT_REASONING_SIGNATURE_BYTES, MAX_REASONING_DETAILS_ITEMS,
@@ -183,11 +198,34 @@ impl fmt::Debug for ForwardRequest {
     }
 }
 
+/// Thread-safe sideband slot populated by adapters (such as Anthropic Messages) to pass
+/// auxiliary usage counters (e.g. `cache_write_tokens`) to downstream telemetry without adding
+/// non-Gemini fields to the translated JSON stream.
+#[derive(Debug, Default)]
+pub struct ExtraUsageSlot {
+    cache_write_tokens: AtomicU64,
+}
+
+impl ExtraUsageSlot {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn set_cache_write_tokens(&self, tokens: u64) {
+        self.cache_write_tokens.store(tokens, Ordering::Release);
+    }
+
+    pub fn cache_write_tokens(&self) -> u64 {
+        self.cache_write_tokens.load(Ordering::Acquire)
+    }
+}
+
 pub struct ForwardResponse {
     pub status: u16,
     pub content_type: Option<String>,
     pub retry_after: Option<String>,
     pub stream: ByteStream,
+    pub extra_usage: Option<Arc<ExtraUsageSlot>>,
 }
 
 impl fmt::Debug for ForwardResponse {
@@ -197,6 +235,13 @@ impl fmt::Debug for ForwardResponse {
             .field("content_type", &self.content_type)
             .field("retry_after", &self.retry_after)
             .field("stream", &"<ByteStream>")
+            .field(
+                "extra_usage",
+                &self
+                    .extra_usage
+                    .as_ref()
+                    .map(|slot| slot.cache_write_tokens()),
+            )
             .finish()
     }
 }

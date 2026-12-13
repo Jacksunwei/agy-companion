@@ -363,6 +363,7 @@ impl ProviderAdapter for GeminiProvider {
                 content_type,
                 retry_after,
                 stream,
+                extra_usage: None,
             })
         })
     }

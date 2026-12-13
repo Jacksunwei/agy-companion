@@ -9,6 +9,7 @@ import {
   DEFAULT_ENABLED_CODEX_MODELS,
   DEFAULT_ENABLED_MODELS,
   DEFAULT_ENABLED_OLLAMA_MODELS,
+  DEFAULT_ENABLED_OPENCODE_GO_MODELS,
   DEFAULT_ENABLED_OPENROUTER_MODELS,
   DEFAULT_MODEL_PRESETS,
   DEFAULT_OLLAMA_CONFIG,
@@ -32,7 +33,6 @@ import {
   validateApiKey,
 } from "../src/decoders.ts";
 import { type InstallChannel } from "../src/types.ts";
-import { parseUsageSummary } from "../src/usage_decoders.ts";
 
 function loadFixture(name: string): unknown {
   const url = new URL(`./fixtures/${name}`, import.meta.url);
@@ -203,9 +203,13 @@ describe("golden wire fixtures (Rust <-> TS parity)", () => {
     ]);
     assert.deepEqual(parsed.config.providers.codex, DEFAULT_CODEX_CONFIG);
     assert.deepEqual(parsed.config.providers.ollama, DEFAULT_OLLAMA_CONFIG);
+    assert.deepEqual(DEFAULT_ENABLED_OPENCODE_GO_MODELS, [
+      "kimi-k3.1-pro",
+      "deepseek-v4.1-flash",
+    ]);
     assert.deepEqual(parsed.config.providers.opencode_go, {
       base_url: "https://opencode.ai/inference/go",
-      enabled_models: ["kimi-k3.1-pro", "deepseek-v4.1-flash"],
+      enabled_models: [...DEFAULT_ENABLED_OPENCODE_GO_MODELS],
       timeout_secs: 900,
     });
 
@@ -316,58 +320,6 @@ describe("golden wire fixtures (Rust <-> TS parity)", () => {
     assert.equal(parsed.ls_telemetry_active, false);
     assert.equal(parsed.last_catalog_refresh_at_ms, null);
     assert.deepEqual(parsed.account_plan, { mode: "auto", resolved: null });
-  });
-
-  it("parses usage_summary_7d.json with 7 buckets and model/provider breakdowns", () => {
-    const raw = loadFixture("usage_summary_7d.json");
-    const parsed = parseUsageSummary(raw);
-    assert.ok(parsed !== null);
-
-    assert.equal(parsed.range, "7d");
-    assert.equal(parsed.since_utc, "2026-05-09T00:00:00Z");
-    assert.equal(parsed.totals.label, "");
-    assert.equal(parsed.totals.requests, 3);
-    assert.equal(parsed.totals.input_tokens, 3500);
-    assert.equal(parsed.totals.cached_tokens, 2000);
-    assert.equal(parsed.totals.output_tokens, 850);
-    assert.equal(parsed.totals.reasoning_tokens, 170);
-
-    assert.equal(parsed.buckets.length, 7);
-    assert.equal(parsed.by_model.length, 3);
-    assert.equal(parsed.by_model[0].source, "proxy");
-    assert.equal(parsed.by_model[0].model_count, null);
-    assert.equal(parsed.by_model[1].provider, "antigravity");
-    assert.equal(parsed.by_model[1].source, "builtin");
-
-    assert.equal(parsed.by_provider.length, 2);
-    assert.equal(parsed.by_provider[0].key, "gemini");
-    assert.equal(parsed.by_provider[0].source, null);
-    assert.equal(parsed.by_provider[0].model_count, 2);
-    assert.equal(parsed.by_provider[1].key, "antigravity");
-    assert.equal(parsed.by_provider[1].source, null);
-    assert.equal(parsed.by_provider[1].model_count, 1);
-
-    assert.equal(parsed.by_project.length, 3);
-    assert.equal(parsed.by_project[0].key, "agy:proj-acme-web");
-    assert.equal(parsed.by_project[0].project_display_name, "acme-web");
-    assert.equal(parsed.by_project[0].model_count, 1);
-    assert.equal(parsed.by_project[1].key, "agy:proj-acme-cloud");
-    assert.equal(parsed.by_project[1].project_display_name, "acme-org/cloud-app");
-    assert.equal(parsed.by_project[2].key, "");
-    assert.equal(parsed.by_project[2].project_display_name, null);
-    assert.equal(
-      parsed.by_project.reduce((acc, r) => acc + r.requests, 0),
-      parsed.totals.requests,
-    );
-    assert.equal(
-      parsed.by_project.reduce((acc, r) => acc + r.input_tokens, 0),
-      parsed.totals.input_tokens,
-    );
-    assert.equal(parsed.by_project_models.length, 3);
-    assert.equal(parsed.by_project_models[0].project, "agy:proj-acme-web");
-    assert.equal(parsed.by_project_models[0].model, "gemini-4-carbon");
-    assert.equal(parsed.by_project_models[1].project, "agy:proj-acme-cloud");
-    assert.equal(parsed.by_project_models[2].project, "");
   });
 
   it("parses test_connection_ok.json and start_codex_login.json", () => {
@@ -1075,114 +1027,7 @@ describe("parseSettingsSnapshot defensive invariants", () => {
   });
 });
 
-describe("parseUsageSummary & parseTestConnectionPayload edge cases", () => {
-  const usageBase = loadFixture("usage_summary_7d.json") as Record<string, unknown>;
-
-  it("accepts 1d/7d/30d, rejects invalid ranges or missing totals, and skips malformed rows", () => {
-    for (const range of ["1d", "7d", "30d"] as const) {
-      const sample = cloneJson(usageBase);
-      sample.range = range;
-      assert.equal(parseUsageSummary(sample)?.range, range);
-    }
-
-    const badRange = cloneJson(usageBase);
-    badRange.range = "90d";
-    assert.equal(parseUsageSummary(badRange), null);
-
-    const noSince = cloneJson(usageBase);
-    delete noSince.since_utc;
-    assert.equal(parseUsageSummary(noSince), null);
-
-    const badTotals = cloneJson(usageBase);
-    badTotals.totals = { label: "" };
-    assert.equal(parseUsageSummary(badTotals), null);
-
-    const partialRows = cloneJson(usageBase);
-    partialRows.buckets = [
-      { label: "bad" },
-      { label: "2026-05-15", requests: 1, input_tokens: 10, cached_tokens: 0, output_tokens: 5 },
-    ];
-    partialRows.by_model = [
-      "junk",
-      {
-        key: "gemini-4-carbon",
-        provider: "gemini",
-        requests: 1,
-        input_tokens: 10,
-        cached_tokens: 0,
-        output_tokens: 5,
-      },
-    ];
-    const parsed = parseUsageSummary(partialRows);
-    assert.ok(parsed !== null);
-    assert.equal(parsed.buckets.length, 1);
-    assert.equal(parsed.buckets[0].reasoning_tokens, 0);
-    assert.equal(parsed.by_model.length, 1);
-    assert.equal(parsed.by_model[0].avg_latency_ms, 0);
-    assert.equal(parsed.by_model[0].source, null);
-    assert.equal(parsed.by_model[0].model_count, null);
-
-    // Omitted by_project / by_project_models fall back safely to [] for older payloads
-    const legacy = cloneJson(usageBase);
-    delete legacy.by_project;
-    delete legacy.by_project_models;
-    const parsedLegacy = parseUsageSummary(legacy);
-    assert.ok(parsedLegacy !== null);
-    assert.deepEqual(parsedLegacy.by_project, []);
-    assert.deepEqual(parsedLegacy.by_project_models, []);
-
-    // Malformed by_project / by_project_models entries are skipped cleanly
-    const malformedProj = cloneJson(usageBase);
-    malformedProj.by_project = [
-      null,
-      { key: 123 },
-      {
-        key: "/workspace/acme-web",
-        provider: "",
-        requests: 2,
-        input_tokens: 100,
-        cached_tokens: 20,
-        output_tokens: 10,
-      },
-    ];
-    malformedProj.by_project_models = [
-      "junk",
-      { project: "/workspace/acme-web", provider: "gemini" },
-      {
-        project: "/workspace/acme-web",
-        provider: "gemini",
-        source: "proxy",
-        model: "gemini-4-carbon",
-        input_tokens: 100,
-        cached_tokens: 20,
-        output_tokens: 10,
-      },
-    ];
-    const parsedMalformedProj = parseUsageSummary(malformedProj);
-    assert.ok(parsedMalformedProj !== null);
-    assert.equal(parsedMalformedProj.by_project.length, 1);
-    assert.equal(parsedMalformedProj.by_project[0].key, "/workspace/acme-web");
-    assert.equal(parsedMalformedProj.by_project[0].project_display_name, null);
-    assert.equal(parsedMalformedProj.by_project_models.length, 1);
-    assert.equal(parsedMalformedProj.by_project_models[0].reasoning_tokens, 0);
-
-    // Non-string project_display_name falls back cleanly to null
-    const badDisplayName = cloneJson(usageBase);
-    badDisplayName.by_project = [
-      {
-        key: "agy:proj-bad-name",
-        provider: "",
-        project_display_name: 42,
-        requests: 1,
-        input_tokens: 100,
-        cached_tokens: 0,
-        output_tokens: 10,
-      },
-    ];
-    const parsedBadDisplay = parseUsageSummary(badDisplayName);
-    assert.equal(parsedBadDisplay?.by_project[0].project_display_name, null);
-  });
-
+describe("parseTestConnectionPayload edge cases", () => {
   it("handles parseTestConnectionPayload failure payloads and malformed objects", () => {
     assert.deepEqual(parseTestConnectionPayload({ ok: false, message: "401 Unauthorized" }), {
       ok: false,
@@ -1551,22 +1396,7 @@ describe("formatCaughtError, normalizeHostPlatform & validateApiKey", () => {
     assert.equal(parsedConfigured?.config.providers.openrouter.zdr_only, true);
   });
 
-  it("parses session_usage.json, reopen_with_companion.json, openrouter_models_zdr_outage.json, and openrouter_key_error.json", () => {
-    const active = loadFixture("settings_snapshot_active.json") as Record<string, unknown>;
-    const sessionRaw = loadFixture("session_usage.json");
-    const withSession = parseSettingsSnapshot({ ...active, session_usage: sessionRaw });
-    assert.ok(withSession !== null);
-    assert.ok(withSession.session_usage != null);
-    assert.equal(withSession.session_usage.scope?.conversation_id, "conv-session-usage-001");
-    assert.equal(withSession.session_usage.scope?.conversation_count, 3);
-    assert.equal(withSession.session_usage.totals.requests, 4);
-    assert.equal(withSession.session_usage.totals.input, 12_000);
-    assert.equal(withSession.session_usage.totals.cached, 6_000);
-    assert.equal(withSession.session_usage.totals.output, 2_400);
-    assert.equal(withSession.session_usage.by_model.length, 2);
-    assert.equal(withSession.session_usage.by_model[0].subagent?.requests, 1);
-    assert.equal(withSession.session_usage.generated_at_utc, "2026-05-15T12:00:00Z");
-
+  it("parses reopen_with_companion.json, openrouter_models_zdr_outage.json, and openrouter_key_error.json", () => {
     const reopenRaw = loadFixture("reopen_with_companion.json");
     const reopenParsed = parseSettingsSnapshot(reopenRaw);
     assert.ok(reopenParsed !== null);

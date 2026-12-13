@@ -321,6 +321,7 @@ impl<D: ChatCompletionDialect + 'static> ProviderAdapter for ChatCompletionAdapt
                     content_type: Some("application/json".to_string()),
                     retry_after: forwarded_retry_after,
                     stream: single_bytes_stream(payload),
+                    extra_usage: None,
                 });
             }
 
@@ -341,6 +342,7 @@ impl<D: ChatCompletionDialect + 'static> ProviderAdapter for ChatCompletionAdapt
                     content_type: Some("text/event-stream".to_string()),
                     retry_after: None,
                     stream: sse_stream,
+                    extra_usage: None,
                 })
             } else {
                 let body = read_bounded_body_strict(
@@ -365,6 +367,7 @@ impl<D: ChatCompletionDialect + 'static> ProviderAdapter for ChatCompletionAdapt
                     content_type: Some("application/json".to_string()),
                     retry_after: None,
                     stream: single_bytes_stream(payload),
+                    extra_usage: None,
                 })
             }
         })

@@ -151,6 +151,7 @@ WHERE
     OR usage_events.conversation_id IS NULL
     OR usage_events.ttft_ms IS NULL
     OR usage_events.model_display_name IS NULL
+    OR excluded.cache_write_tokens > usage_events.cache_write_tokens
     OR (
         (
             usage_events.model = ''

@@ -135,6 +135,7 @@ fn model_item_serializes_tooltip_fields_and_omits_defaults() {
         context_window: Some(1_000_000),
         input_per_m: Some(1.0),
         cached_per_m: Some(0.1),
+        cache_write_per_m: Some(1.25),
         output_per_m: Some(3.0),
     };
     let val = serde_json::to_value(&rich).expect("serialize rich");
@@ -148,6 +149,10 @@ fn model_item_serializes_tooltip_fields_and_omits_defaults() {
         Some(true)
     );
     assert_eq!(val.get("thinking").and_then(|v| v.as_bool()), Some(true));
+    assert_eq!(
+        val.get("cache_write_per_m").and_then(|v| v.as_f64()),
+        Some(1.25)
+    );
     assert!(val.get("training").is_none());
 
     let minimal = super::OpenCodeGoModelItem {
@@ -161,6 +166,7 @@ fn model_item_serializes_tooltip_fields_and_omits_defaults() {
         context_window: None,
         input_per_m: None,
         cached_per_m: None,
+        cache_write_per_m: None,
         output_per_m: None,
     };
     let min_val = serde_json::to_value(&minimal).expect("serialize minimal");
@@ -173,6 +179,7 @@ fn model_item_serializes_tooltip_fields_and_omits_defaults() {
         "context_window",
         "input_per_m",
         "cached_per_m",
+        "cache_write_per_m",
         "output_per_m",
     ] {
         assert!(
@@ -219,7 +226,7 @@ fn status_from_populates_seed_tooltip_metadata() {
 }
 
 #[test]
-fn model_item_from_info_propagates_reasoning_supported_false() {
+fn model_item_from_info_propagates_reasoning_supported_false_and_cache_write_per_m() {
     let info = companion_core::OpenCodeGoModelInfo {
         id: "plain-chat".to_string(),
         display_name: "Plain Chat".to_string(),
@@ -230,17 +237,27 @@ fn model_item_from_info_propagates_reasoning_supported_false() {
         supports_vision: false,
         reasoning_field: companion_core::OpenCodeGoReasoningField::None,
         reasoning_supported: false,
-        responses_api: false,
+        api: companion_core::OpenCodeGoApi::Messages,
+        reasoning_toggle: false,
+        reasoning_budget_supported: false,
+        reasoning_budget_max: None,
+        supports_temperature: true,
+        supports_top_p: true,
+        supports_top_k: true,
+        supports_pdf: false,
+        supports_explicit_cache: true,
         efforts: Vec::new(),
         default_effort: None,
         tool_choices: None,
         featured: false,
         training: false,
         release_date: None,
-        input_per_m: None,
-        cached_per_m: None,
-        output_per_m: None,
+        input_per_m: Some(1.5),
+        cached_per_m: Some(0.075),
+        cache_write_per_m: Some(1.875),
+        output_per_m: Some(4.5),
     };
     let item = super::model_item_from_info(&info);
     assert!(!item.thinking);
+    assert_eq!(item.cache_write_per_m, Some(1.875));
 }

@@ -26,18 +26,15 @@ import {
   formatModelLabel,
   formatProviderBadge,
   formatProviderFullName,
-  getLiveOpenCodeGoPriceRevision,
   getLiveOpenRouterPriceRevision,
   getModelContextWindow,
   getModelListPrice,
   isBuiltinProvider,
-  resetLiveOpenCodeGoModelPrices,
   sessionModelKey,
-  setLiveOpenCodeGoModelPrices,
   setLiveOpenRouterModelPrices,
   usageModelKey,
 } from "../src/pricing.ts";
-import { CURATED_OPENCODE_GO_MODELS, DEFAULT_MODEL_PRESETS } from "../src/catalogs.ts";
+import { DEFAULT_MODEL_PRESETS } from "../src/catalogs.ts";
 import { parseSettingsSnapshot } from "../src/decoders.ts";
 import { type OpenRouterModelInfo, type UsageSummary } from "../src/types.ts";
 import { parseUsageSummary } from "../src/usage_decoders.ts";
@@ -406,6 +403,7 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.deepEqual(negative, {
       totalUsd: 0,
       cachedReadUsd: 0,
+      cacheWriteUsd: 0,
       newInputUsd: 0,
       outputUsd: 0,
       cacheSavingsUsd: 0,
@@ -421,6 +419,7 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.deepEqual(nonFinite, {
       totalUsd: 0,
       cachedReadUsd: 0,
+      cacheWriteUsd: 0,
       newInputUsd: 0,
       outputUsd: 0,
       cacheSavingsUsd: 0,
@@ -1291,278 +1290,5 @@ describe("dom.ts pure formatters", () => {
     } finally {
       setLiveOpenRouterModelPrices([]);
     }
-  });
-});
-
-describe("OpenCode Go usage labels", () => {
-  it("names the provider and resolves namespaced ocgo- models", () => {
-    assert.equal(formatProviderBadge("opencode-go", "proxy"), "OpenCode Go");
-    assert.equal(formatProviderFullName("opencode-go", "proxy"), "OpenCode Go");
-    assert.equal(formatModelLabel("ocgo-deepseek-v4.1-flash", []), "DeepSeek V4.1 Flash");
-    assert.equal(formatModelLabel("companion/ocgo-grok-4.7", []), "Grok 4.7");
-    assert.equal(formatModelLabel("ocgo-future-model", []), "future-model");
-    assert.equal(formatModelLabel("ocgo-future-model", [], "Future Model"), "Future Model");
-    assert.equal(formatModelLabel("ocgo-future-model", [], "   "), "future-model");
-    assert.equal(getModelContextWindow("ocgo-iceman-contributor-free"), 262_144);
-    assert.equal(formatModelLabel("ocgo-grok-4.7", []), "Grok 4.7");
-    assert.equal(formatModelLabel("ocgo-gpt-6-luna", []), "GPT-6 Luna");
-    assert.equal(formatModelLabel("ocgo-gpt-5.6-luna", []), "GPT-5.6 Luna");
-    assert.deepEqual(CURATED_OPENCODE_GO_MODELS["grok-4.7"], {
-      displayName: "Grok 4.7",
-      contextWindow: 500_000,
-    });
-    assert.deepEqual(CURATED_OPENCODE_GO_MODELS["gpt-6-luna"], {
-      displayName: "GPT-6 Luna",
-      contextWindow: 1_050_000,
-    });
-    assert.deepEqual(CURATED_OPENCODE_GO_MODELS["gpt-5.6-luna"], {
-      displayName: "GPT-5.6 Luna",
-      contextWindow: 1_050_000,
-    });
-    assert.equal(CURATED_OPENCODE_GO_MODELS["hy4-preview"], undefined);
-    assert.equal(CURATED_OPENCODE_GO_MODELS["hy3"], undefined);
-    assert.equal(CURATED_OPENCODE_GO_MODELS["muse-spark-1.3-contributor"], undefined);
-    assert.equal(formatModelLabel("ocgo-subq-savant-1.4-free", []), "SubQ Savant 1.4 (Free)");
-    assert.equal(getModelContextWindow("ocgo-subq-savant-1.4-free"), 4_194_304);
-    // OpenCode Go models resolve list-price USD estimates (with effort-suffix stripping & live overrides).
-    assert.deepEqual(getModelListPrice("ocgo-deepseek-v4.1-flash"), {
-      inputPerM: 0.15,
-      cachedPerM: 0.003,
-      outputPerM: 0.6,
-      contextWindow: 1_000_000,
-    });
-    assert.deepEqual(getModelListPrice("ocgo-deepseek-v4.1-flash-high"), {
-      inputPerM: 0.15,
-      cachedPerM: 0.003,
-      outputPerM: 0.6,
-      contextWindow: 1_000_000,
-    });
-    const ocgoRevBefore = getLiveOpenCodeGoPriceRevision();
-    try {
-      setLiveOpenCodeGoModelPrices([
-        {
-          id: "future-ocgo-model",
-          context_window: 512_000,
-          input_per_m: 1.25,
-          cached_per_m: 0.125,
-          output_per_m: 5.0,
-        },
-      ]);
-      assert.equal(getLiveOpenCodeGoPriceRevision(), ocgoRevBefore + 1);
-      // Identical refresh is a no-op and must not bump revision
-      setLiveOpenCodeGoModelPrices([
-        {
-          id: "future-ocgo-model",
-          context_window: 512_000,
-          input_per_m: 1.25,
-          cached_per_m: 0.125,
-          output_per_m: 5.0,
-        },
-      ]);
-      assert.equal(getLiveOpenCodeGoPriceRevision(), ocgoRevBefore + 1);
-      // Changing a rate bumps revision again
-      setLiveOpenCodeGoModelPrices([
-        {
-          id: "future-ocgo-model",
-          context_window: 512_000,
-          input_per_m: 1.25,
-          cached_per_m: 0.125,
-          output_per_m: 6.0,
-        },
-      ]);
-      assert.equal(getLiveOpenCodeGoPriceRevision(), ocgoRevBefore + 2);
-      assert.deepEqual(getModelListPrice("ocgo-future-ocgo-model"), {
-        inputPerM: 1.25,
-        cachedPerM: 0.125,
-        outputPerM: 6.0,
-        contextWindow: 512_000,
-      });
-    } finally {
-      resetLiveOpenCodeGoModelPrices();
-    }
-    assert.equal(getModelListPrice("ocgo-future-ocgo-model"), null);
-  });
-
-  it("resolves bare OpenCode Go IDs with provider='opencode-go', legacy ocgo-* with/without provider, and canonical routing slugs", () => {
-    // Bare OpenCode Go IDs with provider = "opencode-go"
-    assert.deepEqual(getModelListPrice("deepseek-v4.1-flash", "opencode-go"), {
-      inputPerM: 0.15,
-      cachedPerM: 0.003,
-      outputPerM: 0.6,
-      contextWindow: 1_000_000,
-    });
-    // Provider-scoped lookup prefers OpenCode Go list rates/labels over shared Ollama rates/labels
-    assert.deepEqual(getModelListPrice("mimo-v2.6-pro", "opencode-go"), {
-      inputPerM: 0.435,
-      cachedPerM: 0.003625,
-      outputPerM: 0.87,
-      contextWindow: 1_048_576,
-    });
-    assert.deepEqual(getModelListPrice("mimo-v2.6-pro", "ollama"), {
-      inputPerM: 0.435,
-      cachedPerM: 0.0036,
-      outputPerM: 0.87,
-      contextWindow: 1_048_576,
-    });
-    assert.equal(formatModelLabel("deepseek-v4.1-flash", [], null, "opencode-go"), "DeepSeek V4.1 Flash");
-    assert.equal(formatModelLabel("hy4", [], null, "opencode-go"), "Hy4");
-    assert.equal(formatModelLabel("hy4", [], null, "ollama"), "Hunyuan 4");
-    assert.equal(formatModelLabel("future-ocgo-live", [], "Future Ocgo Live", "opencode-go"), "Future Ocgo Live");
-    assert.equal(formatModelLabel("future-ocgo-live", [], null, "opencode-go"), "future-ocgo-live");
-    assert.equal(getModelContextWindow("iceman-contributor-free", "opencode-go"), 262_144);
-    assert.equal(getModelContextWindow("subq-savant-1.4-free", "opencode-go"), 4_194_304);
-
-    // Legacy ocgo-* with and without explicit provider
-    for (const prov of [undefined, "opencode-go"] as const) {
-      assert.deepEqual(getModelListPrice("ocgo-deepseek-v4.1-flash", prov), {
-        inputPerM: 0.15,
-        cachedPerM: 0.003,
-        outputPerM: 0.6,
-        contextWindow: 1_000_000,
-      });
-      assert.equal(formatModelLabel("ocgo-deepseek-v4.1-flash", [], null, prov), "DeepSeek V4.1 Flash");
-      assert.equal(getModelContextWindow("ocgo-iceman-contributor-free", prov), 262_144);
-    }
-
-    // Live OpenCode Go pricing resolves for bare future-ocgo-live with provider="opencode-go"
-    try {
-      setLiveOpenCodeGoModelPrices([
-        {
-          id: "future-ocgo-live",
-          context_window: 512_000,
-          input_per_m: 2.0,
-          cached_per_m: 0.2,
-          output_per_m: 8.0,
-        },
-      ]);
-      assert.deepEqual(getModelListPrice("future-ocgo-live", "opencode-go"), {
-        inputPerM: 2.0,
-        cachedPerM: 0.2,
-        outputPerM: 8.0,
-        contextWindow: 512_000,
-      });
-      assert.equal(getModelContextWindow("future-ocgo-live", "opencode-go"), 512_000);
-      const liveCost = estimateTokensCost(
-        "future-ocgo-live",
-        { inputTokens: 1_000_000, cachedTokens: 0, outputTokens: 100_000 },
-        "opencode-go",
-      );
-      assert.ok(liveCost !== null);
-      assert.ok(Math.abs(liveCost.totalUsd - 2.8) < 1e-12);
-
-      // Session and Usage rollups pass row.provider to estimateTokensCost
-      const sess = estimateSessionSummary([
-        {
-          provider: "opencode-go",
-          source: "proxy",
-          model: "future-ocgo-live",
-          requests: 1,
-          input_tokens: 1_000_000,
-          cached_tokens: 0,
-          output_tokens: 100_000,
-          reasoning_tokens: 0,
-          total_latency_ms: 100,
-        },
-      ]);
-      assert.equal(sess.hasPricedModels, true);
-      assert.ok(Math.abs(sess.totalUsd - 2.8) < 1e-12);
-
-      const ocgoUsage: UsageSummary = {
-        range: "7d",
-        since_utc: "2026-05-09T00:00:00Z",
-        totals: {
-          label: "",
-          requests: 1,
-          input_tokens: 1_000_000,
-          cached_tokens: 0,
-          output_tokens: 100_000,
-          reasoning_tokens: 0,
-        },
-        buckets: [
-          {
-            label: "2026-05-15",
-            requests: 1,
-            input_tokens: 1_000_000,
-            cached_tokens: 0,
-            output_tokens: 100_000,
-            reasoning_tokens: 0,
-          },
-        ],
-        by_model: [
-          {
-            key: "future-ocgo-live",
-            provider: "opencode-go",
-            source: "proxy",
-            model_display_name: "Future Ocgo Live",
-            project_display_name: null,
-            model_count: null,
-            requests: 1,
-            input_tokens: 1_000_000,
-            cached_tokens: 0,
-            output_tokens: 100_000,
-            reasoning_tokens: 0,
-            avg_latency_ms: 100,
-          },
-        ],
-        by_provider: [],
-        by_project: [],
-        by_project_models: [
-          {
-            project: "agy:proj-ocgo",
-            provider: "opencode-go",
-            source: "proxy",
-            model: "future-ocgo-live",
-            input_tokens: 1_000_000,
-            cached_tokens: 0,
-            output_tokens: 100_000,
-            reasoning_tokens: 0,
-          },
-        ],
-      };
-      const usageCosts = estimateUsageSummaryCosts(ocgoUsage);
-      assert.equal(usageCosts.hasPricedModels, true);
-      assert.ok(Math.abs(usageCosts.totalUsd - 2.8) < 1e-12);
-      assert.ok(Math.abs((usageCosts.byProjectKey.get("agy:proj-ocgo") ?? 0) - 2.8) < 1e-12);
-    } finally {
-      resetLiveOpenCodeGoModelPrices();
-    }
-
-    // Canonical routing slugs (bare and gemini-api:// prefixed)
-    for (const slug of ["ollama--gemma4~c31b~eon", "gemini-api://ollama--gemma4~c31b~eon"]) {
-      assert.deepEqual(getModelListPrice(slug), MODEL_LIST_PRICES["gemma4:31b"]);
-      assert.equal(getModelContextWindow(slug), 262_144);
-      assert.equal(formatModelLabel(slug, []), "Gemma 4 31B");
-    }
-    for (const slug of ["ocgo--deepseek-v4.1-flash~emax", "gemini-api://ocgo--deepseek-v4.1-flash~emax"]) {
-      assert.deepEqual(getModelListPrice(slug), {
-        inputPerM: 0.15,
-        cachedPerM: 0.003,
-        outputPerM: 0.6,
-        contextWindow: 1_000_000,
-      });
-      assert.equal(getModelContextWindow(slug), 1_000_000);
-      assert.equal(formatModelLabel(slug, []), "DeepSeek V4.1 Flash");
-    }
-    assert.deepEqual(getModelListPrice("gemini--gemini-4-hydrogen~ehigh"), MODEL_LIST_PRICES["gemini-4-hydrogen"]);
-    assert.deepEqual(getModelListPrice("codex--gpt-6.2-sol~exhigh"), MODEL_LIST_PRICES["gpt-6.2-sol"]);
-    assert.deepEqual(getModelListPrice("or--anthropic~sclaude-opus-5.5~ehigh"), MODEL_LIST_PRICES["anthropic/claude-opus-5.5"]);
-    assert.equal(formatModelLabel("or--anthropic~sclaude-opus-5.5~ehigh", []), "Claude Opus 5.5");
-    assert.equal(getModelListPrice("ollama--bad~z"), null);
-    assert.equal(getModelListPrice("ocgo--~emax"), null);
-
-    // Additional ~eoff / ~eon / ~emax / ~0 canonical slug & colliding provider checks
-    assert.deepEqual(getModelListPrice("ollama--gemma4~c31b~eoff"), MODEL_LIST_PRICES["gemma4:31b"]);
-    assert.deepEqual(getModelListPrice("gemini-api://ocgo--hy4~eon"), {
-      inputPerM: 0.834,
-      cachedPerM: 0.042,
-      outputPerM: 2.501,
-      contextWindow: 1_048_576,
-    });
-    assert.equal(formatModelLabel("ocgo--hy4~eon", []), "Hy4");
-    assert.deepEqual(getModelListPrice("glm-5.3", "opencode-go")?.contextWindow, 1_000_000);
-    assert.deepEqual(getModelListPrice("glm-5.3", "ollama")?.contextWindow, 1_048_576);
-    assert.equal(getModelListPrice("deepseek-v4.1-flash", "ollama"), null);
-    assert.equal(getModelListPrice("deepseek-v4.1-flash", "openrouter"), null);
-    assert.equal(formatModelLabel("or--z-ai~sglm-5.4~0v1~ehigh", [], "GLM-5.4~v1"), "GLM-5.4~v1");
   });
 });

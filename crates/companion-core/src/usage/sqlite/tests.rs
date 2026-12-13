@@ -1004,6 +1004,157 @@ fn sqlite_multi_clause_reconciliation_handles_all_four_cases_and_side_question_i
     );
     assert_eq!(reconciled_zero.source, "proxy");
     assert_eq!(reconciled_zero.latency_ms, 555);
+
+    // Case 5: Proxy carries Anthropic cache_write_tokens while LS reports 0 -> preserved in both orders.
+    let make_cw_pair = |resp_id: &str, conv: &str| {
+        let mut proxy = sample_event("2026-11-22T14:00:00Z", &format!("proxy:{resp_id}"));
+        proxy.provider = "opencode-go".to_string();
+        proxy.model = "claude-haiku-5-5".to_string();
+        proxy.response_id = Some(resp_id.to_string());
+        proxy.cache_write_tokens = 5983;
+        proxy.telemetry_source = TelemetrySource::Proxy;
+
+        let mut ls = sample_event("2026-11-22T14:00:01Z", &format!("ls:{conv}:1:0"));
+        ls.provider = "opencode-go".to_string();
+        ls.model = "claude-haiku-5-5".to_string();
+        ls.response_id = Some(resp_id.to_string());
+        ls.conversation_id = Some(conv.to_string());
+        ls.cache_write_tokens = 0;
+        ls.ttft_ms = Some(120);
+        ls.model_display_name = Some("Claude Haiku 5.5".to_string());
+        ls.telemetry_source = TelemetrySource::Ls;
+        (proxy, ls)
+    };
+
+    let (cw_p1, cw_ls1) = make_cw_pair("resp-cw-proxy-first", "conv_cw_1");
+    sink.record_checked(&cw_p1).expect("cw proxy first");
+    sink.record_checked(&cw_ls1).expect("cw ls second");
+
+    let (cw_p2, cw_ls2) = make_cw_pair("resp-cw-ls-first", "conv_cw_2");
+    sink.record_checked(&cw_ls2).expect("cw ls first");
+    sink.record_checked(&cw_p2).expect("cw proxy second");
+
+    let all_after_cw = sink.read_all_events().expect("read cw reconciled");
+    for resp_id in ["resp-cw-proxy-first", "resp-cw-ls-first"] {
+        let row = all_after_cw
+            .iter()
+            .find(|e| e.response_id.as_deref() == Some(resp_id))
+            .expect("reconciled cw row");
+        assert_eq!(row.telemetry_source, TelemetrySource::Reconciled);
+        assert_eq!(row.cache_write_tokens, 5983);
+    }
+}
+
+#[test]
+fn sqlite_consecutive_ls_writes_update_cache_write_tokens_only_when_higher() {
+    let tmp = TempDir::new().expect("temp dir");
+    let sink = SqliteUsageSink::new(tmp.path()).expect("sink init");
+
+    // 1. Initial fully-attributed LS row with partial cache_write_tokens (120).
+    let mut ls_initial = sample_event("2026-11-22T15:00:00Z", "ls:conv_cw_seq:1:0");
+    ls_initial.provider = "opencode-go".to_string();
+    ls_initial.model = "claude-haiku-5-5".to_string();
+    ls_initial.response_id = Some("resp-cw-ls-seq".to_string());
+    ls_initial.conversation_id = Some("conv_cw_seq".to_string());
+    ls_initial.root_conversation_id = Some("conv_cw_seq".to_string());
+    ls_initial.ttft_ms = Some(110);
+    ls_initial.model_display_name = Some("Claude Haiku 5.5".to_string());
+    ls_initial.project = Some("/workspace/demo".to_string());
+    ls_initial.cache_write_tokens = 120;
+    ls_initial.telemetry_source = TelemetrySource::Ls;
+    assert_eq!(
+        sink.record_batch_checked(&[ls_initial], None)
+            .expect("initial ls write"),
+        1
+    );
+
+    // 2. Second LS write for the same response_id with higher cache_write_tokens (5983)
+    //    must update cache_write_tokens even though all other attribution columns are filled.
+    let mut ls_higher = sample_event("2026-11-22T15:00:01Z", "ls:conv_cw_sideq:1:0");
+    ls_higher.provider = "opencode-go".to_string();
+    ls_higher.model = "claude-haiku-5-5".to_string();
+    ls_higher.response_id = Some("resp-cw-ls-seq".to_string());
+    ls_higher.conversation_id = Some("conv_cw_sideq".to_string());
+    ls_higher.root_conversation_id = Some("conv_cw_sideq".to_string());
+    ls_higher.ttft_ms = Some(999);
+    ls_higher.model_display_name = Some("Claude Haiku 5.5".to_string());
+    ls_higher.project = Some("/workspace/demo".to_string());
+    ls_higher.cache_write_tokens = 5983;
+    ls_higher.telemetry_source = TelemetrySource::Ls;
+    assert_eq!(
+        sink.record_batch_checked(&[ls_higher], None)
+            .expect("higher cache_write ls write"),
+        1
+    );
+
+    // 3. Third LS write with lower cache_write_tokens (500) must be a no-op (affected == 0).
+    let mut ls_lower = sample_event("2026-11-22T15:00:02Z", "ls:conv_cw_lower:1:0");
+    ls_lower.provider = "opencode-go".to_string();
+    ls_lower.model = "claude-haiku-5-5".to_string();
+    ls_lower.response_id = Some("resp-cw-ls-seq".to_string());
+    ls_lower.conversation_id = Some("conv_cw_lower".to_string());
+    ls_lower.ttft_ms = Some(888);
+    ls_lower.model_display_name = Some("Claude Haiku 5.5".to_string());
+    ls_lower.project = Some("/workspace/demo".to_string());
+    ls_lower.cache_write_tokens = 500;
+    ls_lower.telemetry_source = TelemetrySource::Ls;
+    assert_eq!(
+        sink.record_batch_checked(&[ls_lower], None)
+            .expect("lower cache_write ls write"),
+        0
+    );
+
+    // 4. Already-reconciled row also upgrades cache_write_tokens on subsequent LS write while
+    //    staying Reconciled.
+    let mut proxy_rec = sample_event("2026-11-22T15:01:00Z", "proxy:resp-cw-rec-seq");
+    proxy_rec.provider = "opencode-go".to_string();
+    proxy_rec.model = "claude-haiku-5-5".to_string();
+    proxy_rec.response_id = Some("resp-cw-rec-seq".to_string());
+    proxy_rec.cache_write_tokens = 100;
+    proxy_rec.telemetry_source = TelemetrySource::Proxy;
+
+    let mut ls_rec1 = sample_event("2026-11-22T15:01:01Z", "ls:conv_rec_seq:1:0");
+    ls_rec1.provider = "opencode-go".to_string();
+    ls_rec1.model = "claude-haiku-5-5".to_string();
+    ls_rec1.response_id = Some("resp-cw-rec-seq".to_string());
+    ls_rec1.conversation_id = Some("conv_rec_seq".to_string());
+    ls_rec1.ttft_ms = Some(95);
+    ls_rec1.model_display_name = Some("Claude Haiku 5.5".to_string());
+    ls_rec1.project = Some("/workspace/demo".to_string());
+    ls_rec1.cache_write_tokens = 0;
+    ls_rec1.telemetry_source = TelemetrySource::Ls;
+
+    let mut ls_rec2 = ls_rec1.clone();
+    ls_rec2.request_id = "ls:conv_rec_seq_2:1:0".to_string();
+    ls_rec2.cache_write_tokens = 750;
+
+    assert_eq!(
+        sink.record_batch_checked(&[proxy_rec, ls_rec1], None)
+            .expect("initial reconcile"),
+        2
+    );
+    assert_eq!(
+        sink.record_batch_checked(&[ls_rec2], None)
+            .expect("reconciled ls cache_write upgrade"),
+        1
+    );
+
+    let events = sink.read_all_events().expect("read events");
+    let ls_row = events
+        .iter()
+        .find(|e| e.response_id.as_deref() == Some("resp-cw-ls-seq"))
+        .expect("ls seq row");
+    assert_eq!(ls_row.telemetry_source, TelemetrySource::Ls);
+    assert_eq!(ls_row.conversation_id.as_deref(), Some("conv_cw_seq"));
+    assert_eq!(ls_row.ttft_ms, Some(110));
+    assert_eq!(ls_row.cache_write_tokens, 5983);
+
+    let rec_row = events
+        .iter()
+        .find(|e| e.response_id.as_deref() == Some("resp-cw-rec-seq"))
+        .expect("rec seq row");
+    assert_eq!(rec_row.telemetry_source, TelemetrySource::Reconciled);
+    assert_eq!(rec_row.cache_write_tokens, 750);
 }
 
 #[test]
@@ -2710,18 +2861,18 @@ fn opencode_go_effort_suffixed_legacy_rows_fold_into_provider_and_project_model_
         conn.execute(
             "INSERT INTO usage_events (
                 timestamp_utc, request_id, provider, model,
-                input_tokens, output_tokens, cached_tokens, reasoning_tokens,
+                input_tokens, output_tokens, cached_tokens, cache_write_tokens, reasoning_tokens,
                 latency_ms, source, response_id, conversation_id, parent_conversation_id,
                 model_display_name, telemetry_source, project
             ) VALUES
-            ('2026-12-08T10:00:00Z', 'req-ocgo-base', 'opencode-go', 'ocgo-glm-5.4', 1000, 100, 200, 10, 100, 'proxy', 'r-eff-1', ?1, NULL, 'GLM-5.4', 'proxy', '/workspace/demo'),
-            ('2026-12-08T10:01:00Z', 'req-ocgo-high', 'opencode-go', 'ocgo-glm-5.4-high', 1500, 150, 300, 15, 200, 'proxy', 'r-eff-2', ?2, ?1, 'GLM-5.4', 'proxy', '/workspace/demo'),
-            ('2026-12-08T10:02:00Z', 'req-bare-glm', 'opencode-go', 'glm-5.4', 2000, 300, 400, 20, 300, 'proxy', 'r-eff-3', ?1, NULL, 'GLM-5.4', 'proxy', '/workspace/demo'),
-            ('2026-12-08T10:03:00Z', 'req-bare-qwen', 'opencode-go', 'qwen4-max', 500, 50, 0, 5, 150, 'proxy', 'r-eff-4', ?1, NULL, 'Qwen4 Max', 'proxy', '/workspace/demo'),
-            ('2026-12-08T10:04:00Z', 'req-wrapped-glm', 'opencode-go', 'companion/ocgo-glm-5.4-low', 400, 40, 0, 0, 120, 'proxy', 'r-eff-5', ?1, NULL, 'GLM-5.4', 'proxy', '/workspace/demo'),
-            ('2026-12-08T10:05:00Z', 'req-canon-glm', 'opencode-go', 'gemini-api://ocgo--glm-5.4~emax', 600, 60, 0, 0, 280, 'proxy', 'r-eff-6', ?1, NULL, 'GLM-5.4', 'proxy', '/workspace/demo'),
-            ('2026-12-05T10:00:00Z', 'req-ollama-glm', 'ollama', 'glm-5.3', 700, 70, 0, 0, 100, 'proxy', 'r-eff-7', NULL, NULL, 'GLM-5.3', 'proxy', '/workspace/demo'),
-            ('2026-12-05T10:05:00Z', 'req-ocgo-old', 'opencode-go', 'ocgo--glm-5.3~ehigh', 800, 80, 0, 0, 140, 'proxy', 'r-eff-8', NULL, NULL, 'GLM-5.3', 'proxy', '/workspace/demo')",
+            ('2026-12-08T10:00:00Z', 'req-ocgo-base', 'opencode-go', 'ocgo-glm-5.4', 1000, 100, 200, 110, 10, 100, 'proxy', 'r-eff-1', ?1, NULL, 'GLM-5.4', 'proxy', '/workspace/demo'),
+            ('2026-12-08T10:01:00Z', 'req-ocgo-high', 'opencode-go', 'ocgo-glm-5.4-high', 1500, 150, 300, 220, 15, 200, 'proxy', 'r-eff-2', ?2, ?1, 'GLM-5.4', 'proxy', '/workspace/demo'),
+            ('2026-12-08T10:02:00Z', 'req-bare-glm', 'opencode-go', 'glm-5.4', 2000, 300, 400, 330, 20, 300, 'proxy', 'r-eff-3', ?1, NULL, 'GLM-5.4', 'proxy', '/workspace/demo'),
+            ('2026-12-08T10:03:00Z', 'req-bare-qwen', 'opencode-go', 'qwen4-max', 500, 50, 0, 50, 5, 150, 'proxy', 'r-eff-4', ?1, NULL, 'Qwen4 Max', 'proxy', '/workspace/demo'),
+            ('2026-12-08T10:04:00Z', 'req-wrapped-glm', 'opencode-go', 'companion/ocgo-glm-5.4-low', 400, 40, 0, 0, 0, 120, 'proxy', 'r-eff-5', ?1, NULL, 'GLM-5.4', 'proxy', '/workspace/demo'),
+            ('2026-12-08T10:05:00Z', 'req-canon-glm', 'opencode-go', 'gemini-api://ocgo--glm-5.4~emax', 600, 60, 0, 40, 0, 280, 'proxy', 'r-eff-6', ?1, NULL, 'GLM-5.4', 'proxy', '/workspace/demo'),
+            ('2026-12-05T10:00:00Z', 'req-ollama-glm', 'ollama', 'glm-5.3', 700, 70, 0, 0, 0, 100, 'proxy', 'r-eff-7', NULL, NULL, 'GLM-5.3', 'proxy', '/workspace/demo'),
+            ('2026-12-05T10:05:00Z', 'req-ocgo-old', 'opencode-go', 'ocgo--glm-5.3~ehigh', 800, 80, 0, 25, 0, 140, 'proxy', 'r-eff-8', NULL, NULL, 'GLM-5.3', 'proxy', '/workspace/demo')",
             params![root_cid, child_cid],
         )
         .expect("seed effort-suffixed opencode-go rows");
@@ -2778,18 +2929,25 @@ fn opencode_go_effort_suffixed_legacy_rows_fold_into_provider_and_project_model_
     let summary_today =
         crate::usage::query_usage_summary_at(&db_dir, UsageRange::Today, now).expect("1d");
     assert_eq!(summary_today.by_model.len(), 2);
+    assert_eq!(summary_today.totals.cache_write_tokens, 750);
     assert_eq!(summary_today.by_model[0].key, "glm-5.4");
     assert_eq!(summary_today.by_model[0].requests, 5);
     assert_eq!(summary_today.by_model[0].input_tokens, 5500);
+    assert_eq!(summary_today.by_model[0].cache_write_tokens, 700);
     assert_eq!(summary_today.by_model[0].avg_latency_ms, 200);
     assert_eq!(summary_today.by_model[1].key, "qwen4-max");
+    assert_eq!(summary_today.by_model[1].cache_write_tokens, 50);
     assert_eq!(summary_today.by_project_models.len(), 2);
+    assert_eq!(summary_today.by_project_models[0].cache_write_tokens, 700);
     assert_eq!(summary_today.by_provider.len(), 1);
+    assert_eq!(summary_today.by_provider[0].cache_write_tokens, 750);
     assert_eq!(summary_today.by_provider[0].model_count, Some(2));
+    assert_eq!(summary_today.by_project[0].cache_write_tokens, 750);
     assert_eq!(summary_today.by_project[0].model_count, Some(2));
 
     let summary_7d =
         crate::usage::query_usage_summary_at(&db_dir, UsageRange::Days7, now).expect("7d");
+    assert_eq!(summary_7d.totals.cache_write_tokens, 775);
     assert_eq!(summary_7d.by_model.len(), 4);
     assert_eq!(summary_7d.by_provider.len(), 2);
     let ocgo_7d = summary_7d
@@ -2797,18 +2955,21 @@ fn opencode_go_effort_suffixed_legacy_rows_fold_into_provider_and_project_model_
         .iter()
         .find(|p| p.provider == "opencode-go")
         .expect("opencode-go provider row");
+    assert_eq!(ocgo_7d.cache_write_tokens, 775);
     assert_eq!(ocgo_7d.model_count, Some(3)); // glm-5.4, qwen4-max, glm-5.3
     let ollama_7d = summary_7d
         .by_provider
         .iter()
         .find(|p| p.provider == "ollama")
         .expect("ollama provider row");
+    assert_eq!(ollama_7d.cache_write_tokens, 0);
     assert_eq!(ollama_7d.model_count, Some(1)); // glm-5.3
     // Project deduplicates distinct normalized model names across providers: {glm-5.4, qwen4-max, glm-5.3} = 3
     assert_eq!(summary_7d.by_project[0].model_count, Some(3));
 
     let session =
         crate::usage::query_session_usage_at(&db_dir, root_cid, now).expect("session usage");
+    assert_eq!(session.totals.cache_write, 750);
     assert_eq!(session.by_model.len(), 2);
     let glm_session = session
         .by_model
@@ -2816,5 +2977,14 @@ fn opencode_go_effort_suffixed_legacy_rows_fold_into_provider_and_project_model_
         .find(|r| r.model == "glm-5.4")
         .expect("glm-5.4 session row");
     assert_eq!(glm_session.requests, 5);
+    assert_eq!(glm_session.cache_write_tokens, 700);
     assert_eq!(glm_session.subagent.as_ref().expect("sub").requests, 1);
+    assert_eq!(
+        glm_session
+            .subagent
+            .as_ref()
+            .expect("sub")
+            .cache_write_tokens,
+        220
+    );
 }

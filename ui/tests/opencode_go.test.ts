@@ -34,6 +34,15 @@ test("parsers accept backend payloads and reject malformed ones", () => {
     message: "Connected",
     usage: { rolling: { status: "ok", percent: 12 }, weekly: { status: "ok", percent: 100 } },
   });
+  const withCacheWrite = parseOpenCodeGoStatus({
+    api_key_configured: true,
+    api_key_hint: null,
+    enabled_models: [],
+    supported_models: [
+      { id: "claude-haiku-5-5", display_name: "Claude Haiku 5.5", cache_write_per_m: 0.125 },
+    ],
+  });
+  assert.equal(withCacheWrite?.supported_models[0].cache_write_per_m, 0.125);
   assert.ok(payload);
   assert.equal(formatUsageLine(payload.usage), "Used: 5h 12% · Week 100% (limit reached)");
   assert.equal(parseOpenCodeGoTestPayload({ ok: "yes" }), null);

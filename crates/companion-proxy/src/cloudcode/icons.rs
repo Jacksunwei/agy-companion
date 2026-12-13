@@ -397,9 +397,10 @@ pub(crate) fn ollama_icon_family(model_id: &str) -> ModelIconFamily {
     }
 }
 
-/// Maps an OpenCode Go upstream or picker model ID (stripping `companion/`, `models/`, and
-/// `ocgo-` prefixes) to its canonical [`ModelIconFamily`], falling back to
-/// [`ModelIconFamily::OpenCode`] for models without a dedicated vendor icon.
+/// Maps an OpenCode Go upstream, picker, or canonical routing model ID (stripping `companion/`,
+/// `models/`, canonical `ocgo--<escaped>[~e<effort>]`, and legacy `ocgo-` prefixes) to its
+/// canonical [`ModelIconFamily`], falling back to [`ModelIconFamily::OpenCode`] for models
+/// without a dedicated vendor icon.
 pub(crate) fn opencode_go_icon_family(model_id: &str) -> ModelIconFamily {
     opencode_go_icon_family_with_lookup(model_id, |base| {
         companion_core::find_opencode_go_model(base).and_then(|m| m.publisher)
@@ -416,17 +417,33 @@ pub(crate) fn opencode_go_icon_family_with_lookup(
             normalized = rest;
         } else if let Some(rest) = strip_ascii_case_insensitive_prefix(normalized, "models/") {
             normalized = rest;
-        } else if let Some(rest) = strip_ascii_case_insensitive_prefix(normalized, "ocgo-") {
-            normalized = rest;
         } else {
             break;
         }
     }
-    let base = normalized
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let base = if let Ok(routed) = companion_core::parse_routing_slug(normalized)
+        && routed.target.provider == companion_core::ProviderId::OpenCodeGo
+    {
+        routed.target.upstream_model.to_ascii_lowercase()
+    } else if let Some(rest) = strip_ascii_case_insensitive_prefix(normalized, "ocgo--") {
+        let canonical_lower = format!("ocgo--{}", rest.to_ascii_lowercase());
+        if let Ok(routed) = companion_core::parse_routing_slug(&canonical_lower)
+            && routed.target.provider == companion_core::ProviderId::OpenCodeGo
+        {
+            routed.target.upstream_model
+        } else {
+            rest.split("~e")
+                .next()
+                .unwrap_or("")
+                .split(':')
+                .next()
+                .unwrap_or("")
+                .to_ascii_lowercase()
+        }
+    } else {
+        let legacy = strip_ascii_case_insensitive_prefix(normalized, "ocgo-").unwrap_or(normalized);
+        legacy.split(':').next().unwrap_or("").to_ascii_lowercase()
+    };
 
     if is_family_slug(&base, "gpt")
         || is_family_slug(&base, "o1")

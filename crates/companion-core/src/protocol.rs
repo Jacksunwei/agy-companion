@@ -41,11 +41,17 @@ impl HealthResponse {
     }
 }
 
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct UsageStatsSnapshot {
     pub requests: u64,
     pub prompt_tokens: u64,
     pub cached_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_write_tokens: u64,
     pub output_tokens: u64,
     pub reasoning_tokens: u64,
     pub cache_hit_ratio: f64,
@@ -71,6 +77,8 @@ pub struct RecentCallSnapshot {
     pub model: String,
     pub input_tokens: u64,
     pub cached_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_write_tokens: u64,
     pub output_tokens: u64,
     pub reasoning_tokens: u64,
     pub latency_ms: u64,
@@ -85,6 +93,8 @@ pub struct SubagentModelStats {
     pub requests: u64,
     pub input_tokens: u64,
     pub cached_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_write_tokens: u64,
     pub output_tokens: u64,
     pub reasoning_tokens: u64,
 }
@@ -99,6 +109,8 @@ pub struct ModelSessionStats {
     pub requests: u64,
     pub input_tokens: u64,
     pub cached_tokens: u64,
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub cache_write_tokens: u64,
     pub output_tokens: u64,
     pub reasoning_tokens: u64,
     pub total_latency_ms: u64,
@@ -304,6 +316,7 @@ mod tests {
                 requests: 5,
                 prompt_tokens: 1000,
                 cached_tokens: 600,
+                cache_write_tokens: 0,
                 output_tokens: 250,
                 reasoning_tokens: 80,
                 cache_hit_ratio: 0.6,
@@ -323,6 +336,7 @@ mod tests {
                 model: "gemini-4-carbon".to_string(),
                 input_tokens: 1000,
                 cached_tokens: 600,
+                cache_write_tokens: 0,
                 output_tokens: 250,
                 reasoning_tokens: 80,
                 latency_ms: 420,
@@ -337,6 +351,7 @@ mod tests {
                 requests: 5,
                 input_tokens: 1000,
                 cached_tokens: 600,
+                cache_write_tokens: 0,
                 output_tokens: 250,
                 reasoning_tokens: 80,
                 total_latency_ms: 2100,
@@ -408,6 +423,7 @@ mod tests {
                 requests: u64::MAX,
                 prompt_tokens: u64::MAX,
                 cached_tokens: u64::MAX,
+                cache_write_tokens: u64::MAX,
                 output_tokens: u64::MAX,
                 reasoning_tokens: u64::MAX,
                 cache_hit_ratio: 0.999_999_999_999_999_9,
@@ -428,6 +444,7 @@ mod tests {
                     model: long_model.clone(),
                     input_tokens: u64::MAX,
                     cached_tokens: u64::MAX,
+                    cache_write_tokens: u64::MAX,
                     output_tokens: u64::MAX,
                     reasoning_tokens: u64::MAX,
                     latency_ms: u64::MAX,
@@ -444,6 +461,7 @@ mod tests {
                     requests: u64::MAX,
                     input_tokens: u64::MAX,
                     cached_tokens: u64::MAX,
+                    cache_write_tokens: u64::MAX,
                     output_tokens: u64::MAX,
                     reasoning_tokens: u64::MAX,
                     total_latency_ms: u64::MAX,
@@ -451,6 +469,7 @@ mod tests {
                         requests: u64::MAX,
                         input_tokens: u64::MAX,
                         cached_tokens: u64::MAX,
+                        cache_write_tokens: u64::MAX,
                         output_tokens: u64::MAX,
                         reasoning_tokens: u64::MAX,
                     }),
@@ -652,6 +671,7 @@ mod tests {
             requests: 4,
             input_tokens: 2000,
             cached_tokens: 1500,
+            cache_write_tokens: 0,
             output_tokens: 120,
             reasoning_tokens: 20,
         };
@@ -675,5 +695,71 @@ mod tests {
             serde_json::from_value(serialized_some).expect("roundtrip with subagent");
         assert_eq!(roundtrip, with_sub);
         assert_eq!(roundtrip.subagent, Some(sub));
+    }
+
+    #[test]
+    fn cache_write_tokens_roundtrip_and_skip_zero() {
+        let call = RecentCallSnapshot {
+            timestamp_ms: 1_700_000_000_000,
+            provider: "opencode-go".to_string(),
+            source: "proxy".to_string(),
+            model: "claude-haiku-5-5".to_string(),
+            input_tokens: 6003,
+            cached_tokens: 0,
+            cache_write_tokens: 5983,
+            output_tokens: 79,
+            reasoning_tokens: 20,
+            latency_ms: 900,
+            cold_start: true,
+            cache_break: false,
+        };
+        let val = serde_json::to_value(&call).expect("serialize call");
+        assert_eq!(val["cache_write_tokens"], 5983);
+        let parsed: RecentCallSnapshot = serde_json::from_value(val).expect("deserialize call");
+        assert_eq!(parsed, call);
+
+        let zero_call = RecentCallSnapshot {
+            cache_write_tokens: 0,
+            ..call
+        };
+        let zero_val = serde_json::to_value(&zero_call).expect("serialize zero call");
+        assert!(zero_val.get("cache_write_tokens").is_none());
+
+        let mut snap = StatsSnapshot::default();
+        snap.usage.cache_write_tokens = 5983;
+        let snap_val = serde_json::to_value(&snap).expect("serialize snap");
+        assert_eq!(snap_val["usage"]["cache_write_tokens"], 5983);
+        let parsed_snap: StatsSnapshot =
+            serde_json::from_value(snap_val).expect("deserialize snap");
+        assert_eq!(parsed_snap.usage.cache_write_tokens, 5983);
+
+        let sub = SubagentModelStats {
+            requests: 1,
+            input_tokens: 500,
+            cached_tokens: 100,
+            cache_write_tokens: 250,
+            output_tokens: 40,
+            reasoning_tokens: 10,
+        };
+        let row = ModelSessionStats {
+            provider: "opencode-go".to_string(),
+            source: "proxy".to_string(),
+            model: "claude-haiku-5-5".to_string(),
+            model_display_name: None,
+            requests: 2,
+            input_tokens: 1500,
+            cached_tokens: 100,
+            cache_write_tokens: 800,
+            output_tokens: 80,
+            reasoning_tokens: 20,
+            total_latency_ms: 1200,
+            subagent: Some(sub),
+        };
+        let row_val = serde_json::to_value(&row).expect("serialize row");
+        assert_eq!(row_val["cache_write_tokens"], 800);
+        assert_eq!(row_val["subagent"]["cache_write_tokens"], 250);
+        let parsed_row: ModelSessionStats =
+            serde_json::from_value(row_val).expect("deserialize row");
+        assert_eq!(parsed_row, row);
     }
 }

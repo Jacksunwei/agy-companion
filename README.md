@@ -105,7 +105,7 @@ Antigravity speaks the Gemini API. Antigravity Companion runs as a local Antigra
 | **ChatGPT (OpenAI Codex)** | One-click ChatGPT sign-in | `GPT-6.3 Astra`, `GPT-6.2 Sol`, `GPT-6.1 Terra`, `GPT-6 Luna` (`Low`–`XHigh` reasoning) | **Ready** |
 | **Ollama Cloud** | Paste your Ollama API key | 12 curated models with context windows and list prices; most expose thinking-effort levels | **Ready** |
 | **OpenRouter** | Paste your OpenRouter API key | 8 curated frontier models + live coding-ready search (`Vision`, `ZDR`, `:free`) with live pricing and optional **Zero Data Retention (ZDR)** enforcement | **Ready** |
-| **OpenCode Go** | Paste your OpenCode Go API key | Every chat model your subscription serves (live catalog: DeepSeek, GLM, Kimi, Qwen, Grok, and more), thinking-effort levels where offered, plus 5-hour / weekly / monthly usage limits | **Ready** |
+| **OpenCode Go** | Paste your OpenCode Go API key | Every chat model your subscription serves (live catalog: DeepSeek, GLM, Kimi, Qwen, Grok, and more) over Chat Completions, Responses, and the Anthropic Messages API (with prompt caching and cache-write tracking), thinking-effort levels where offered, plus 5-hour / weekly / monthly usage limits | **Ready** |
 | **Gemini API** | Paste your API key | `Gemini 4 Carbon`, `Gemini 4 Neon`, `Gemini 4 Hydrogen`, `Gemini 4 Argon`, `Gemini 3.8 Flash` | **Ready** |
 | **Microsoft Copilot** | Subscription | Copilot models directly inside Antigravity | **Coming Soon** — Contributors Welcome |
 | **OpenAI-Compatible Endpoints** | Base URL + API key | vLLM, LM Studio, OpenAI API | **Coming Soon** — Contributors Welcome |
@@ -113,7 +113,7 @@ Antigravity speaks the Gemini API. Antigravity Companion runs as a local Antigra
 
 The curated Ollama Cloud catalog is **DeepSeek V4 Pro**, **DeepSeek V4.1 Flash**, **Gemma 4 31B**, **GLM-5.3**, **GLM-5.3 Flash**, **GPT-OSS 120B**, **Hunyuan 4**, **Kimi K3.1 Pro**, **MiMo V2.6 Pro**, **MiniMax M3.1 Flash**, **Mistral Large 4**, and **Muse Spark Open** — four enabled by default. In the picker each appears with an `(Ollama)` suffix. Each entry carries its publisher, context window, the thinking-effort levels that model actually supports (for example `low`/`medium`/`high`/`max`, or an on/off thinking toggle), and a list-price rate card in its tooltip so you can see cost per 1M tokens before you pick it.
 
-OpenCode Go models are listed straight from OpenCode's public model catalog and refreshed every few hours, so new models show up without a companion update. They appear with an `(OpenCode Go)` suffix; **Kimi K3.1 Pro** and **DeepSeek V4.1 Flash** are enabled by default, and you can switch on any other model in **Settings**. Models that OpenCode Go serves only through Anthropic- or Gemini-native APIs are not offered yet.
+OpenCode Go models are listed straight from OpenCode's public model catalog and refreshed every few hours, so new models show up without a companion update. They appear with an `(OpenCode Go)` suffix; **Kimi K3.1 Pro** and **DeepSeek V4.1 Flash** are enabled by default, and you can switch on any other model in **Settings**. OpenCode Go models are served over OpenAI Chat Completions, OpenAI Responses, and the Anthropic Messages API alike — including Messages-only models such as **Claude Haiku 5.5**, **Qwen4 Max**, and **MiniMax-M3** — with prompt caching on supported models and cache-write tokens tracked in Monitor and Usage & Costs, so cached turns are priced accurately instead of being folded into the plain input rate.
 
 ---
 

@@ -194,6 +194,7 @@ impl ProviderAdapter for StubProvider {
                 content_type,
                 retry_after,
                 stream: Box::pin(stream::iter(chunks)),
+                extra_usage: None,
             })
         })
     }
@@ -376,6 +377,7 @@ async fn streams_sse_unbuffered_incrementally_before_upstream_closes() {
                     content_type: Some("text/event-stream; charset=utf-8".to_string()),
                     retry_after: None,
                     stream: Box::pin(stream),
+                    extra_usage: None,
                 })
             })
         }
@@ -2228,6 +2230,7 @@ async fn retries_once_without_thought_signature_on_400_invalid_thought_signature
                         content_type: Some("application/json".to_string()),
                         retry_after: None,
                         stream: Box::pin(futures_util::stream::once(async move { Ok(err_body) })),
+                        extra_usage: None,
                     })
                 } else {
                     let ok_body = Bytes::from_static(
@@ -2238,6 +2241,7 @@ async fn retries_once_without_thought_signature_on_400_invalid_thought_signature
                         content_type: Some("application/json".to_string()),
                         retry_after: None,
                         stream: Box::pin(futures_util::stream::once(async move { Ok(ok_body) })),
+                        extra_usage: None,
                     })
                 }
             })
@@ -2324,6 +2328,7 @@ async fn retries_once_stripping_codex_thought_signatures_and_empty_thought_only_
                         stream: Box::pin(futures_util::stream::once(
                             async move { Ok(first_error) },
                         )),
+                        extra_usage: None,
                     })
                 } else {
                     let ok_body = Bytes::from_static(
@@ -2334,6 +2339,7 @@ async fn retries_once_stripping_codex_thought_signatures_and_empty_thought_only_
                         content_type: Some("application/json".to_string()),
                         retry_after: None,
                         stream: Box::pin(futures_util::stream::once(async move { Ok(ok_body) })),
+                        extra_usage: None,
                     })
                 }
             })
@@ -2468,6 +2474,7 @@ async fn thought_sig_400_marker_past_64kib_does_not_retry_and_replays_256kib_int
                         content_type: Some("application/json".to_string()),
                         retry_after: None,
                         stream: Box::pin(futures_util::stream::once(async move { Ok(err_body) })),
+                        extra_usage: None,
                     })
                 } else {
                     Ok(ForwardResponse {
@@ -2477,6 +2484,7 @@ async fn thought_sig_400_marker_past_64kib_does_not_retry_and_replays_256kib_int
                         stream: Box::pin(futures_util::stream::once(async {
                             Ok(Bytes::from_static(b"{\"candidates\":[]}"))
                         })),
+                        extra_usage: None,
                     })
                 }
             })
@@ -2693,6 +2701,7 @@ async fn thought_sig_non_matching_256kib_400_and_retry_failure_replay_byte_for_b
                         content_type: Some("application/json".to_string()),
                         retry_after: None,
                         stream: Box::pin(stream::once(async move { Ok(err_body) })),
+                        extra_usage: None,
                     })
                 } else {
                     Err(ProviderError::Upstream("retry fail".to_string()))
@@ -5472,6 +5481,7 @@ async fn tier2_heals_unsigned_ollama_and_foreign_fc_turns_with_sentinel_and_pres
                         stream: Box::pin(futures_util::stream::once(
                             async move { Ok(first_error) },
                         )),
+                        extra_usage: None,
                     })
                 } else {
                     let ok_body = Bytes::from_static(
@@ -5482,6 +5492,7 @@ async fn tier2_heals_unsigned_ollama_and_foreign_fc_turns_with_sentinel_and_pres
                         content_type: Some("application/json".to_string()),
                         retry_after: None,
                         stream: Box::pin(futures_util::stream::once(async move { Ok(ok_body) })),
+                        extra_usage: None,
                     })
                 }
             })
@@ -6762,6 +6773,7 @@ async fn canonical_gemini_slug_rewrites_upstream_path_on_initial_and_thought_sig
                         content_type: Some("application/json".to_string()),
                         retry_after: None,
                         stream: Box::pin(stream::once(async move { Ok(err_body) })),
+                        extra_usage: None,
                     })
                 } else {
                     let sse = Bytes::from_static(
@@ -6772,6 +6784,7 @@ async fn canonical_gemini_slug_rewrites_upstream_path_on_initial_and_thought_sig
                         content_type: Some("text/event-stream".to_string()),
                         retry_after: None,
                         stream: Box::pin(stream::once(async move { Ok(sse) })),
+                        extra_usage: None,
                     })
                 }
             })
@@ -7223,4 +7236,88 @@ async fn malformed_canonical_prefix_rejects_with_400_and_never_falls_back() {
     assert_eq!(upstream_hits.load(Ordering::SeqCst), 0);
     assert!(sink.snapshot().is_empty());
     handle.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn usage_tee_stream_clamps_oversized_cache_write_tokens_to_prompt_minus_cached() {
+    use std::time::Instant;
+
+    use companion_providers::ExtraUsageSlot;
+
+    use super::tee::{UsageCollector, UsageOrigin, UsageTeeMode, UsageTeeStream};
+
+    let sink = Arc::new(RecordingSink::default());
+    let state = test_proxy_state(
+        Arc::new(
+            GeminiProvider::new("https://generativelanguage.googleapis.com", None, 30).unwrap(),
+        ),
+        Arc::clone(&sink) as Arc<dyn UsageSink>,
+        false,
+    );
+
+    // Case 1: oversized ExtraUsageSlot (9999) clamps to prompt (1000) - cached (400) = 600.
+    let slot_a = Arc::new(ExtraUsageSlot::new());
+    slot_a.set_cache_write_tokens(9_999);
+    let sse_a = concat!(
+        "data: {\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}],",
+        "\"usageMetadata\":{\"promptTokenCount\":1000,\"cachedContentTokenCount\":400,\"candidatesTokenCount\":50,\"thoughtsTokenCount\":10}}\n\n"
+    );
+    let mut tee_a = UsageTeeStream {
+        inner: Box::pin(stream::iter(vec![Ok(Bytes::from(sse_a))])),
+        extra_usage: Some(slot_a),
+        collector: UsageCollector::from_mode(UsageTeeMode::Sse),
+        stats: Arc::clone(state.stats()),
+        usage_sink: Arc::clone(&sink) as Arc<dyn UsageSink>,
+        origin: UsageOrigin::OpenCodeGoProxy,
+        model: "claude-haiku-5-5".to_string(),
+        conversation_id: None,
+        project: None,
+        started_at: Instant::now(),
+        bytes_forwarded: 0,
+        finalized: false,
+        errored: false,
+        guard: state.enter_request(),
+    };
+    while let Some(item) = tee_a.next().await {
+        item.expect("stream chunk");
+    }
+
+    // Case 2: cached (150) > prompt (100) clamps via saturating_sub to 0.
+    let slot_b = Arc::new(ExtraUsageSlot::new());
+    slot_b.set_cache_write_tokens(50);
+    let unary_b = concat!(
+        "{\"candidates\":[{\"content\":{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]},\"finishReason\":\"STOP\"}],",
+        "\"usageMetadata\":{\"promptTokenCount\":100,\"cachedContentTokenCount\":150,\"candidatesTokenCount\":25,\"thoughtsTokenCount\":5}}"
+    );
+    let mut tee_b = UsageTeeStream {
+        inner: Box::pin(stream::iter(vec![Ok(Bytes::from(unary_b))])),
+        extra_usage: Some(slot_b),
+        collector: UsageCollector::from_mode(UsageTeeMode::UnaryJson),
+        stats: Arc::clone(state.stats()),
+        usage_sink: Arc::clone(&sink) as Arc<dyn UsageSink>,
+        origin: UsageOrigin::OpenCodeGoProxy,
+        model: "claude-haiku-5-5".to_string(),
+        conversation_id: None,
+        project: None,
+        started_at: Instant::now(),
+        bytes_forwarded: 0,
+        finalized: false,
+        errored: false,
+        guard: state.enter_request(),
+    };
+    while let Some(item) = tee_b.next().await {
+        item.expect("unary chunk");
+    }
+
+    let events = sink.snapshot();
+    assert_eq!(events.len(), 2);
+    assert_eq!(events[0].cache_write_tokens, 600);
+    assert_eq!(events[1].cache_write_tokens, 0);
+
+    let snap = state.stats().snapshot();
+    assert_eq!(snap.usage.requests, 2);
+    assert_eq!(snap.usage.cache_write_tokens, 600);
+    assert_eq!(snap.recent_calls[0].cache_write_tokens, 600);
+    assert_eq!(snap.recent_calls[1].cache_write_tokens, 0);
+    assert_eq!(snap.by_model[0].cache_write_tokens, 600);
 }

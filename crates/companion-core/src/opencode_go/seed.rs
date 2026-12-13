@@ -1,4 +1,7 @@
-use super::{CuratedOpenCodeGoModel, OpenCodeGoReasoningField};
+use super::{
+    CuratedOpenCodeGoModel, MAX_ADVERTISED_OPENCODE_GO_OUTPUT_TOKENS, OpenCodeGoApi,
+    OpenCodeGoReasoningField,
+};
 
 const fn m(
     id: &'static str,
@@ -16,7 +19,7 @@ const fn m(
         supports_vision,
         reasoning_field,
         reasoning_supported: true,
-        responses_api: false,
+        api: OpenCodeGoApi::ChatCompletions,
     }
 }
 
@@ -36,11 +39,31 @@ const fn r(
         supports_vision,
         reasoning_field: OpenCodeGoReasoningField::None,
         reasoning_supported: true,
-        responses_api: true,
+        api: OpenCodeGoApi::Responses,
     }
 }
 
-/// Durable curated OpenCode Go models served over OpenAI chat-completions or Responses API.
+/// A curated model that OpenCode Go serves through the Anthropic Messages API.
+const fn msg(
+    id: &'static str,
+    display_name: &'static str,
+    context_window: u64,
+    max_output_tokens: u64,
+    supports_vision: bool,
+) -> CuratedOpenCodeGoModel {
+    CuratedOpenCodeGoModel {
+        id,
+        display_name,
+        context_window,
+        max_output_tokens,
+        supports_vision,
+        reasoning_field: OpenCodeGoReasoningField::None,
+        reasoning_supported: true,
+        api: OpenCodeGoApi::Messages,
+    }
+}
+
+/// Durable curated OpenCode Go models served over chat-completions, Responses, or Messages APIs.
 pub const CURATED_OPENCODE_GO_MODELS: &[CuratedOpenCodeGoModel] = &[
     m(
         "glm-5.4",
@@ -188,6 +211,18 @@ pub const CURATED_OPENCODE_GO_MODELS: &[CuratedOpenCodeGoModel] = &[
         false,
         OpenCodeGoReasoningField::ReasoningDetails,
     ),
+    msg(
+        "claude-haiku-5-5",
+        "Claude Haiku 5.5",
+        1_000_000,
+        128_000,
+        true,
+    ),
+    msg("qwen4-max", "Qwen4 Max", 1_000_000, 131_072, true),
+    msg("qwen3.8-max", "Qwen3.8 Max", 1_000_000, 131_072, true),
+    msg("qwen3.8-flash", "Qwen3.8 Flash", 1_000_000, 131_072, true),
+    msg("qwen3.7-plus", "Qwen3.7 Plus", 1_000_000, 65_536, true),
+    msg("minimax-m3", "MiniMax-M3", 1_000_000, 131_072, true),
 ];
 
 /// Popularity/capability priority order for OpenCode Go coding models (most-used flagships first).
@@ -199,8 +234,14 @@ pub(super) const OPENCODE_GO_POPULARITY_ORDER: &[&str] = &[
     "minimax-m4",
     "gpt-6-luna",
     "grok-4.7",
+    "claude-haiku-5-5",
+    "qwen4-max",
     "glm-5.3",
     "kimi-k3",
+    "qwen3.8-max",
+    "qwen3.8-flash",
+    "qwen3.7-plus",
+    "minimax-m3",
     "glm-5.3-flash",
     "minimax-m3.1-flash",
     "mimo-v2.6-pro",
@@ -302,6 +343,34 @@ pub(super) fn seed_model_metadata(
             None,
             Some("Free contributor-tier chat model requiring training-data opt-in."),
         ),
+        "claude-haiku-5-5" => (
+            Some("Anthropic"),
+            Some(
+                "Fast Anthropic coding and reasoning model with adaptive thinking and PDF support.",
+            ),
+        ),
+        "qwen4-max" => (
+            Some("Alibaba"),
+            Some("Flagship Alibaba coding and reasoning model with extended thinking budget."),
+        ),
+        "qwen3.8-max" => (
+            Some("Alibaba"),
+            Some(
+                "High-capability Alibaba coding and reasoning model with explicit thinking budget.",
+            ),
+        ),
+        "qwen3.8-flash" => (
+            Some("Alibaba"),
+            Some("Fast Alibaba coding and reasoning model for responsive tool use."),
+        ),
+        "qwen3.7-plus" => (
+            Some("Alibaba"),
+            Some("Balanced Alibaba coding model with configurable thinking budget."),
+        ),
+        "minimax-m3" => (
+            Some("MiniMax"),
+            Some("General-purpose MiniMax coding model with toggleable reasoning."),
+        ),
         _ => (None, None),
     }
 }
@@ -317,9 +386,10 @@ pub(super) fn seed_reasoning_efforts(upstream_id: &str) -> &'static [&'static st
         | "glm-5.3-flash"
         | "subq-savant-1.4-free" => &["low", "high", "max"],
         "deepseek-v4-pro" => &["high", "max"],
-        "minimax-m4" | "minimax-m3.1-flash" | "step-5" | "beam-contributor" => {
-            &["low", "medium", "high", "xhigh", "max"]
-        }
+        "minimax-m4" | "minimax-m3.1-flash" | "step-5" | "beam-contributor"
+        | "claude-haiku-5-5" => &["low", "medium", "high", "xhigh", "max"],
+        "qwen4-max" => &["low", "high", "xhigh"],
+        "qwen3.8-max" | "qwen3.8-flash" => &["low", "medium", "xhigh"],
         "kimi-k3" => &["max"],
         "hy4" | "hy4-flash" => &["none", "high"],
         "grok-4.7" => &["low", "medium", "high", "xhigh"],
@@ -345,11 +415,70 @@ pub(super) fn seed_tool_choices(upstream_id: &str) -> Option<&'static [&'static 
         | "gpt-5.6-luna"
         | "deepseek-v4.1-flash"
         | "deepseek-v4-pro"
-        | "beam-contributor" => Some(&["auto", "none", "required", "tool"]),
+        | "beam-contributor"
+        | "claude-haiku-5-5" => Some(&["auto", "none", "required", "tool"]),
+        "qwen4-max" | "qwen3.8-max" | "qwen3.8-flash" | "qwen3.7-plus" => {
+            Some(&["auto", "none", "tool"])
+        }
         "kimi-k3.1-pro" | "kimi-k3" => Some(&["auto", "none", "required"]),
         "subq-savant-1.4-free" => Some(&["auto", "none"]),
         "glm-5.4" | "glm-5.3" | "glm-5.3-flash" | "minimax-m4" | "minimax-m3.1-flash"
-        | "mimo-v2.6-pro" | "mimo-v2.6-flash" => Some(&["auto"]),
+        | "minimax-m3" | "mimo-v2.6-pro" | "mimo-v2.6-flash" => Some(&["auto"]),
         _ => None,
+    }
+}
+
+pub(super) struct SeedCapabilities {
+    pub reasoning_toggle: bool,
+    pub reasoning_budget_supported: bool,
+    pub reasoning_budget_max: Option<u64>,
+    pub supports_temperature: bool,
+    pub supports_top_p: bool,
+    pub supports_top_k: bool,
+    pub supports_pdf: bool,
+    pub supports_explicit_cache: bool,
+}
+
+pub(super) fn seed_capabilities(upstream_id: &str) -> SeedCapabilities {
+    let default = SeedCapabilities {
+        reasoning_toggle: false,
+        reasoning_budget_supported: false,
+        reasoning_budget_max: None,
+        supports_temperature: true,
+        supports_top_p: true,
+        supports_top_k: true,
+        supports_pdf: false,
+        supports_explicit_cache: false,
+    };
+    match upstream_id.to_ascii_lowercase().as_str() {
+        "claude-haiku-5-5" => SeedCapabilities {
+            reasoning_toggle: true,
+            supports_temperature: false,
+            supports_top_p: false,
+            supports_top_k: false,
+            supports_pdf: true,
+            supports_explicit_cache: true,
+            ..default
+        },
+        "qwen4-max" | "qwen3.8-max" | "qwen3.7-plus" => SeedCapabilities {
+            reasoning_toggle: true,
+            reasoning_budget_supported: true,
+            reasoning_budget_max: Some(MAX_ADVERTISED_OPENCODE_GO_OUTPUT_TOKENS),
+            supports_explicit_cache: true,
+            ..default
+        },
+        "qwen3.8-flash" => SeedCapabilities {
+            reasoning_toggle: true,
+            reasoning_budget_supported: true,
+            reasoning_budget_max: None,
+            supports_explicit_cache: true,
+            ..default
+        },
+        "minimax-m3" => SeedCapabilities {
+            reasoning_toggle: true,
+            supports_top_k: false,
+            ..default
+        },
+        _ => default,
     }
 }

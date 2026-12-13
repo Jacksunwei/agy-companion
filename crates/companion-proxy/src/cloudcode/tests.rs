@@ -5516,7 +5516,7 @@ fn cloudcode_transport_errors_log_sanitized_source_chain_without_secrets() {
 #[test]
 fn opencode_go_seed_catalog_fits_within_100_band_slots_without_drops() {
     let seed = companion_core::OpenCodeGoCatalog::seed();
-    assert_eq!(seed.models.len(), 21);
+    assert_eq!(seed.models.len(), 27);
     let enabled: Vec<String> = seed
         .models
         .iter()
@@ -5654,6 +5654,12 @@ fn opencode_go_icon_family_maps_all_curated_live_and_fallback_slugs_deterministi
         ("beam-contributor", ModelIconFamily::Reflection),
         ("subq-savant-1.4-free", ModelIconFamily::OpenCode),
         ("iceman-contributor-free", ModelIconFamily::OpenCode),
+        ("claude-haiku-5-5", ModelIconFamily::Claude),
+        ("qwen4-max", ModelIconFamily::Qwen),
+        ("qwen3.8-max", ModelIconFamily::Qwen),
+        ("qwen3.8-flash", ModelIconFamily::Qwen),
+        ("qwen3.7-plus", ModelIconFamily::Qwen),
+        ("minimax-m3", ModelIconFamily::MiniMax),
     ];
     assert_eq!(
         curated_expected.len(),
@@ -5684,7 +5690,18 @@ fn opencode_go_icon_family_maps_all_curated_live_and_fallback_slugs_deterministi
         ("muse-wonder-1", ModelIconFamily::Meta),
         ("llama-4-maverick", ModelIconFamily::Meta),
         ("companion/ocgo-gpt-6-luna", ModelIconFamily::OpenAi),
+        ("ocgo--gpt-6-luna~exhigh", ModelIconFamily::OpenAi),
         ("  COMPANION/MODELS/OCGO-o3-mini  ", ModelIconFamily::OpenAi),
+        (
+            "  COMPANION/MODELS/OCGO--o3-mini  ",
+            ModelIconFamily::OpenAi,
+        ),
+        ("ocgo--claude-haiku-5-5~ehigh", ModelIconFamily::Claude),
+        ("ocgo--qwen4-max", ModelIconFamily::Qwen),
+        ("ocgo--qwen3.8-max~exhigh", ModelIconFamily::Qwen),
+        ("ocgo--qwen3.8-flash", ModelIconFamily::Qwen),
+        ("ocgo--qwen3.7-plus", ModelIconFamily::Qwen),
+        ("ocgo--minimax-m3", ModelIconFamily::MiniMax),
         ("o4-mini", ModelIconFamily::OpenAi),
         ("codex-mini", ModelIconFamily::OpenAi),
         ("claude-sonnet-5.5", ModelIconFamily::Claude),
@@ -5776,12 +5793,42 @@ fn opencode_go_icon_family_falls_back_to_publisher_for_unprefixed_id() {
     .expect("catalog");
 
     for (id, canonical_id, expected) in cases {
-        assert_eq!(
-            opencode_go_icon_family_with_lookup(&format!("ocgo-{id}"), |base| {
-                catalog.find(base).and_then(|m| m.publisher.clone())
-            }),
-            expected,
-            "unexpected publisher icon fallback for {id} ({canonical_id})"
-        );
+        for slug in [
+            format!("ocgo-{id}"),
+            format!("ocgo--{id}"),
+            format!("ocgo--{id}~ehigh"),
+        ] {
+            assert_eq!(
+                opencode_go_icon_family_with_lookup(&slug, |base| {
+                    catalog.find(base).and_then(|m| m.publisher.clone())
+                }),
+                expected,
+                "unexpected publisher icon fallback for {slug} ({canonical_id})"
+            );
+        }
     }
+}
+
+#[test]
+fn opencode_go_pdf_support_sets_supports_pdf_and_mime_type_only_when_supported() {
+    let merged = merge_opencode_go_only(
+        &json!({ "models": {} }),
+        &["ocgo-claude-haiku-5-5", "ocgo-qwen4-max"],
+    );
+    let models = merged["models"].as_object().unwrap();
+
+    let haiku = &models["companion/ocgo-claude-haiku-5-5-high"];
+    assert_eq!(
+        haiku["modelUrl"],
+        "gemini-api://ocgo--claude-haiku-5-5~ehigh"
+    );
+    assert_eq!(haiku["supportsPdf"], true);
+    assert_eq!(haiku["supportedMimeTypes"]["application/pdf"], true);
+    assert_eq!(haiku["supportedMimeTypes"]["image/png"], true);
+
+    let qwen = &models["companion/ocgo-qwen4-max-high"];
+    assert_eq!(qwen["modelUrl"], "gemini-api://ocgo--qwen4-max~ehigh");
+    assert_eq!(qwen["supportsPdf"], false);
+    assert!(qwen["supportedMimeTypes"].get("application/pdf").is_none());
+    assert_eq!(qwen["supportedMimeTypes"]["image/png"], true);
 }

@@ -325,12 +325,8 @@ fn non_placeholder_canonical(raw: &str) -> Option<String> {
     }
 }
 
-fn is_openrouter_identifier(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return false;
-    }
-    let mut stripped = trimmed;
+fn strip_routing_wrapper_prefixes(raw: &str) -> &str {
+    let mut stripped = raw.trim();
     loop {
         let lower = stripped.to_ascii_lowercase();
         if lower.starts_with("gemini-api://") {
@@ -347,6 +343,22 @@ fn is_openrouter_identifier(raw: &str) -> bool {
         }
         break;
     }
+    stripped
+}
+
+fn parse_explicit_canonical_slug(raw: &str) -> Option<RoutedModel> {
+    let stripped = strip_routing_wrapper_prefixes(raw);
+    let (prefix, _) = stripped.split_once("--")?;
+    ProviderId::from_wire_prefix(prefix)?;
+    parse_routing_slug(stripped).ok()
+}
+
+fn is_openrouter_identifier(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+    let stripped = strip_routing_wrapper_prefixes(trimmed);
     if companion_core::is_openrouter_proxy_slug(stripped) {
         return true;
     }
@@ -373,24 +385,10 @@ fn is_opencode_go_identifier(raw: &str) -> bool {
     if trimmed.is_empty() {
         return false;
     }
-    let mut stripped = trimmed;
-    loop {
-        let lower = stripped.to_ascii_lowercase();
-        if lower.starts_with("gemini-api://") {
-            stripped = stripped["gemini-api://".len()..].trim_start_matches('/');
-            continue;
-        }
-        if lower.starts_with("companion/") {
-            stripped = stripped["companion/".len()..].trim_start_matches('/');
-            continue;
-        }
-        if lower.starts_with("models/") {
-            stripped = stripped["models/".len()..].trim_start_matches('/');
-            continue;
-        }
-        break;
-    }
-    companion_core::is_opencode_go_model(stripped)
+    let stripped = strip_routing_wrapper_prefixes(trimmed);
+    parse_routing_slug(stripped)
+        .is_ok_and(|routed| routed.target.provider == ProviderId::OpenCodeGo)
+        || companion_core::is_opencode_go_model(stripped)
         || companion_core::is_opencode_go_model(&canonicalize_model_id(trimmed))
 }
 
@@ -465,12 +463,14 @@ fn legacy_proxy_provider_from_candidates(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn map_provider_from_api_provider(
     api_provider: Option<&str>,
     source: &str,
     model_enum: Option<&str>,
     raw_model_url: Option<&str>,
     raw_model_id: Option<&str>,
+    unstripped_model_id: Option<&str>,
     display_name: Option<&str>,
     static_entry: Option<StaticPlaceholderMapping>,
 ) -> String {
@@ -487,7 +487,7 @@ fn map_provider_from_api_provider(
                     legacy_proxy_provider_from_candidates(
                         raw_model_url,
                         raw_model_id,
-                        None,
+                        unstripped_model_id,
                         display_name,
                     )
                     .to_string()
@@ -505,7 +505,7 @@ fn map_provider_from_api_provider(
                     legacy_proxy_provider_from_candidates(
                         raw_model_url,
                         raw_model_id,
-                        None,
+                        unstripped_model_id,
                         display_name,
                     )
                     .to_string()
@@ -522,7 +522,7 @@ fn map_provider_from_api_provider(
             return legacy_proxy_provider_from_candidates(
                 raw_model_url,
                 raw_model_id,
-                None,
+                unstripped_model_id,
                 display_name,
             )
             .to_string();
@@ -581,6 +581,11 @@ pub fn resolve_attribution(
         .as_ref()
         .and_then(|i| i.model_url.as_deref())
         .filter(|s| !s.trim().is_empty());
+    let info_model_id = meta
+        .model_info
+        .as_ref()
+        .and_then(|i| i.model_id.as_deref())
+        .filter(|s| !s.trim().is_empty());
 
     let is_companion_catalog = catalog_model_id.is_some_and(|id| id.starts_with("companion/"))
         || (catalog_model_url.is_some_and(|u| u.starts_with("gemini-api://"))
@@ -608,6 +613,14 @@ pub fn resolve_attribution(
     let routed_from_url = routed_slug_source
         .and_then(|u| u.strip_prefix("gemini-api://"))
         .and_then(|slug| parse_routing_slug(slug).ok());
+    let routed_from_id = if routed_from_url.is_none() {
+        catalog_model_id
+            .and_then(parse_explicit_canonical_slug)
+            .or_else(|| info_model_id.and_then(parse_explicit_canonical_slug))
+    } else {
+        None
+    };
+    let routed_canonical = routed_from_url.as_ref().or(routed_from_id.as_ref());
 
     let dynamic_model = if is_companion_catalog {
         if catalog_model_url.is_some_and(|u| u.starts_with("gemini-api://")) {
@@ -699,7 +712,7 @@ pub fn resolve_attribution(
     // Canonical `<provider_code>--<escaped>` routing slugs resolve `ProviderId` structurally
     // without family guessing; legacy-only `is_*_model_candidate` heuristics handle pre-PR4
     // non-canonical `modelUrl` / `companion/*` entries.
-    let provider = if let Some(ref routed) = routed_from_url
+    let provider = if let Some(routed) = routed_canonical
         && source == "proxy"
     {
         routed.target.provider.db_provider().to_string()
@@ -707,7 +720,7 @@ pub fn resolve_attribution(
         let candidate = legacy_proxy_provider_from_candidates(
             raw_model_url,
             Some(&model),
-            catalog_model_id,
+            catalog_model_id.or(info_model_id),
             model_display_name.as_deref(),
         );
         if candidate != "gemini" {
@@ -723,6 +736,7 @@ pub fn resolve_attribution(
                 model_enum,
                 raw_model_url,
                 Some(&model),
+                info_model_id.or(catalog_model_id),
                 model_display_name.as_deref(),
                 static_entry,
             )
@@ -734,12 +748,13 @@ pub fn resolve_attribution(
             model_enum,
             raw_model_url,
             Some(&model),
+            info_model_id.or(catalog_model_id),
             model_display_name.as_deref(),
             static_entry,
         )
     };
 
-    if routed_from_url.is_none()
+    if routed_canonical.is_none()
         && provider == "opencode-go"
         && let Some(stripped) = model.strip_prefix(OPENCODE_GO_MODEL_PREFIX)
         && !stripped.is_empty()

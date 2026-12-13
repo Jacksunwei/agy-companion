@@ -1,6 +1,6 @@
 ---
 status: canonical
-last_verified: 2026-12-05
+last_verified: 2026-12-13
 ---
 
 # Sleep/Wake & Lid-Close Resilience
@@ -14,7 +14,7 @@ last_verified: 2026-12-05
 
 When a macOS laptop closes its lid (`Clamshell Sleep`), Antigravity's `language_server` pauses its Go monotonic timer (`_mach_absolute_time`), rides out offline DarkWakes, and resumes cleanly when the lid reopens and Wi-Fi/DNS recover. `language_server` gives `gemini-api://` models (`genaisdk.Client`) the same outer turn retry loop as built-in CloudCode models (`core.generateWithAPIRetry`: **8 retries / 9 attempts**, `4s * 2^n`, ±40% jitter, `240s` cap, ~`732s` awake budget, inherited by Swarm sub-agents).
 
-To keep `agy-companion` proxy-routed models (Gemini, OpenAI Codex, Ollama Cloud) and built-in CloudCode passthrough resilient across multi-hour lid closes, offline DarkWakes, and brief post-wake Wi-Fi/DNS blips, `agy-companion` enforces a **4-layer resilience contract**:
+To keep `agy-companion` proxy-routed models (Gemini, OpenAI Codex, Ollama Cloud, OpenRouter, OpenCode Go) and built-in CloudCode passthrough resilient across multi-hour lid closes, offline DarkWakes, and brief post-wake Wi-Fi/DNS blips, `agy-companion` enforces a **4-layer resilience contract**:
 
 | Dimension | Built-in Models (`modelapiccpa` / `ccpahttp`) | `agy-companion` (`gemini-api://` -> `genaisdk`) |
 | --- | --- | --- |
@@ -78,10 +78,12 @@ sequenceDiagram
    - **Gemini (`crates/companion-providers/src/gemini/mod.rs`):** preserves upstream status and bytes untouched (**S4**), forwarding validated `Retry-After`.
    - **Ollama (`crates/companion-providers/src/ollama/{translate,provider}.rs`):** normalizes `500` (and `505..600`) -> `503 UNAVAILABLE`, `504` -> `504 DEADLINE_EXCEEDED`, `501` -> `501 UNIMPLEMENTED`, preserves `502`/`_` -> `502 UNAVAILABLE`, and attaches bounded `RetryInfo` + `Retry-After` on `429`/`503`.
    - **Responses / Codex (`crates/companion-providers/src/responses/{response,adapter}.rs`, `codex/provider/mod.rs`):** normalizes `500`/`502`/`503`/`505..600`/`_` -> `503 UNAVAILABLE`, `504` -> `504 DEADLINE_EXCEEDED`, `501` -> `501 UNIMPLEMENTED`, and attaches bounded `RetryInfo` + `Retry-After` on `429`/`503`.
+   - **Anthropic Messages (`crates/companion-providers/src/anthropic_messages/{response,adapter}.rs`):** maps Anthropic error slugs (`permission_error` -> `403`, `not_found_error` -> `404`, `request_too_large` -> `413`, `rate_limit_error` -> `429`, `overloaded_error`/`api_error` and HTTP `529` -> `503 UNAVAILABLE`) alongside `504` -> `504 DEADLINE_EXCEEDED` and `501` -> `501 UNIMPLEMENTED`, attaching bounded `RetryInfo` + `Retry-After` on `429`/`503`.
 
-4. **Responses / Codex Mid-Stream EOF & `response.failed` Stream Abort (`crates/companion-providers/src/responses/{sse,response,adapter}.rs`):**
+4. **Mid-Stream EOF & Error Frame Stream Abort (`responses/{sse,response,adapter}.rs` & `anthropic_messages/{sse,adapter}.rs`):**
    - `ResponsesSseTranslator` (wrapped by `CodexSseTranslator`) tracks `saw_terminal_event` (`response.completed`, `response.incomplete`, `response.failed`, `error`) and exposes `push_chunk_stream` / `finish_stream` returning `ResponsesStreamTranslation { chunks, terminal_error }`. Bare `data: [DONE]` without a terminal event is treated as premature EOF.
-   - **Streaming (`ResponsesSseByteStream`):** yields `Err(ProviderError::Upstream(...))` immediately on `terminal_error` or premature EOF without emitting an error JSON SSE frame, so Hyper aborts the HTTP stream -> `language_server` catches `io.ErrUnexpectedEOF` and retries.
+   - `AnthropicSseTranslator` (`AnthropicSseByteStream`) requires `message_stop`; premature EOF or any mid-stream `data.type == "error"` event aborts the stream immediately with `ProviderError::Upstream`.
+   - **Streaming (`ResponsesSseByteStream` / `AnthropicSseByteStream`):** yields `Err(ProviderError::Upstream(...))` immediately on `terminal_error` or premature EOF without emitting an error JSON SSE frame, so Hyper aborts the HTTP stream -> `language_server` catches `io.ErrUnexpectedEOF` and retries (and `UsageTeeStream` suppresses partial usage on `errored = true`).
    - **Unary (`ResponsesAdapter::forward_gemini` / `CodexProvider::forward_gemini`):** preserves exact mapped HTTP statuses (`400`, `401`, `404`, `429`, `503`) via `UnaryGeminiAggregator::has_error_frame()`, while premature EOF without an error frame returns `ProviderError::Upstream` -> HTTP `503 UNAVAILABLE`.
 
 ### 2.2 Layer 2 — Dual-Clock `WakeDetector`, `RotatingHttpClient` & Outbound Hardening
@@ -97,9 +99,11 @@ sequenceDiagram
    - Wraps `std::sync::RwLock<(u64, reqwest::Client)>` + `Arc<WakeDetector>` + builder closure.
    - Fast path takes a `read()` lock and clones `reqwest::Client` (`Arc` refcount bump) before dropping the lock prior to any `.await`.
    - Wake rotation uses a CAS double-check under `write()` so `N` concurrent Swarm workers rebuild **at most 1** `reqwest::Client` per wake epoch while preserving stateful caches (`CloudCodeRoutingCache`, `CodexAuthManager` locks/tokens).
-   - `crates/companion-cli/src/serve.rs` allocates **one** shared `Arc<WakeDetector>` and wires it through `CodexAuthOptions` and `ProxyStateOptions` (both `--replace-stale` prebuild and post-bind paths) -> `ProxyState` + `HotReloadProvider` -> `*_with_wake_detector` constructors on all 7 outbound clients (zero throwaway client initialization).
+   - `crates/companion-cli/src/serve.rs` allocates **one** shared `Arc<WakeDetector>` and wires it through `CodexAuthOptions` and `ProxyStateOptions` (both `--replace-stale` prebuild and post-bind paths) -> `ProxyState` + `HotReloadProvider` -> `*_with_wake_detector` constructors on all 9 outbound adapter instances (zero throwaway client initialization). Each adapter instance owns its own `RotatingHttpClient` (built from a cloned `Arc<WakeDetector>`), while all adapters share the single `Arc<WakeDetector>` instance.
 
-3. **All 7 Outbound Clients Configuration Matrix:**
+3. **Outbound Clients Configuration Matrix:**
+
+> The matrix lists **8** client rows covering **9** outbound adapter instances: each adapter instance owns its own `RotatingHttpClient` (constructed via `Arc::clone(&wake_detector)` into its constructor) while sharing the single `Arc<WakeDetector>`. The wiring covers `CloudCodeClient`, `GeminiProvider`, `OllamaClientCore`/`OllamaQuotaClient`, `OpenCodeGoProvider` (`ChatCompletionAdapter`, `ResponsesAdapter`, and `AnthropicMessagesAdapter` — three instances, each with its own `RotatingHttpClient`), `OpenRouterProvider` (`ChatCompletionAdapter`), `CodexProvider` (`ResponsesAdapter<CodexDialect>`), and `CodexAuthManager`.
 
 | Client | Location | `RotatingHttpClient` | Total `.timeout()` | `.read_timeout()` | `.connect_timeout()` | `.pool_idle_timeout()` | `.tcp_keepalive()` | HTTP Version / H2 Keepalive |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -107,7 +111,8 @@ sequenceDiagram
 | `GeminiProvider` | `companion-providers/src/gemini/mod.rs` | Yes | Per-request `.timeout(timeout.min(10s))` on `health_check()` & `list_models()` | `timeout` | `timeout.min(10s)` | `30s` | `15s` | `.http1_only()` |
 | `OllamaClientCore` | `companion-providers/src/ollama/provider.rs` | Yes | Per-request `.timeout(timeout.min(10s))` on `list_models()` | `timeout` | `timeout.min(10s)` | `30s` | `15s` | `.http1_only()` |
 | `OllamaQuotaClient` | `companion-providers/src/ollama/quota.rs` | Shared with `OllamaClientCore` | Per-request `.timeout(timeout.min(10s))` | `timeout` | `timeout.min(10s)` | `30s` | `15s` | `.http1_only()` |
-| `OpenCodeGoProvider` (`ChatCompletionAdapter` + `ResponsesAdapter`) | `companion-providers/src/opencode_go/provider.rs` | Shared with adapters | Per-request `.timeout(timeout.min(15s))` on `fetch_usage()` and `.timeout(timeout.min(10s))` on `fetch_catalog()` | `timeout` | `timeout.min(10s)` | `30s` | `15s` | Default (ALPN) |
+| `OpenCodeGoProvider` (`ChatCompletionAdapter` + `ResponsesAdapter` + `AnthropicMessagesAdapter`) | `companion-providers/src/opencode_go/provider.rs` & `anthropic_messages/adapter.rs` | Yes — each of the three adapters owns its own `RotatingHttpClient` (sibling clones of the shared `Arc<WakeDetector>`; `Arc::clone(&wake_detector)` passed to chat, responses, and messages constructors) | Per-request `.timeout(timeout.min(15s))` on `fetch_usage()` and `.timeout(timeout.min(10s))` on `fetch_catalog()` | `timeout` | `timeout.min(10s)` | `30s` | `15s` | Default (ALPN) |
+| `OpenRouterProvider` (`ChatCompletionAdapter`) | `companion-providers/src/openrouter/provider.rs` & `chat_completions/adapter.rs` | Yes — own instance wired with the shared `Arc<WakeDetector>` | Per-request `.timeout(timeout.min(10s))` on metadata RPCs | `timeout` | `timeout.min(10s)` | `30s` | `15s` | Default (ALPN) |
 | `CodexProvider` (`ResponsesAdapter<CodexDialect>`) | `companion-providers/src/codex/provider/mod.rs` & `responses/adapter.rs` | Yes | Per-request `.timeout(timeout.min(15s))` on `health_check()` | `timeout` | `timeout.min(10s)` | `30s` | `15s` | ALPN + H2 keepalive (`15s` interval / `10s` timeout / while idle) |
 | `CodexAuthManager` | `companion-providers/src/codex/auth/mod.rs` | Yes (preserves mutexes & login state) | `.timeout(request_timeout)` (`30s` default) | `request_timeout` | `request_timeout.min(10s)` | `30s` | `15s` | ALPN + H2 keepalive (`15s` interval / `10s` timeout / while idle) |
 
@@ -123,7 +128,7 @@ Implemented via `send_with_connect_retry` and `is_precommit_connect_retryable` i
    - `attempt1_elapsed + retry_delay < effective_timeout` (never sleeps past a short caller timeout).
 3. **Wake-Grace Delay:** Emits `tracing::debug!` on Attempt 1 -> Attempt 2 backoff, sleeps `750ms` (`PRECOMMIT_CONNECT_RETRY_DELAY`), re-invokes `build_request()` (fetching `RotatingHttpClient::client()` and reusing the untouched `Bytes` body on the same resolved endpoint), and returns `ProviderError::Upstream` -> HTTP **`503 UNAVAILABLE`** if Attempt 2 fails.
 4. **Scope & Explicit Exclusions:**
-   - **Enabled on:** `GeminiProvider::forward_gemini`, `OllamaProvider::forward_gemini`, `ChatCompletionAdapter::forward_gemini`, `ResponsesAdapter::send_raw_request` (used by `CodexProvider` and `OpenCodeGoProvider`, strictly when `timeout_override.is_none()`), and `CodexAuthManager::refresh_access_token`.
+   - **Enabled on:** `GeminiProvider::forward_gemini`, `OllamaProvider::forward_gemini`, `ChatCompletionAdapter::forward_gemini`, `ResponsesAdapter::send_raw_request` (used by `CodexProvider` and `OpenCodeGoProvider`, strictly when `timeout_override.is_none()`), `AnthropicMessagesAdapter::send_raw_request` (used by `OpenCodeGoProvider` Messages models, same `timeout_override.is_none()` gate), and `CodexAuthManager::refresh_access_token`.
    - **Excluded (single-attempt invariant):** `CloudCodeClient::forward_raw` (preserves strict single-attempt pass-through), `CodexProvider::health_check()` (`timeout_override.is_some()`), `GeminiProvider::health_check()`, `OllamaProvider::health_check()`, `list_models()`, and `OllamaQuotaClient`.
 
 ### 2.4 Layer 4 — Single-Owner Redacted `tracing::warn!` Observability
@@ -134,7 +139,7 @@ Each failed request emits **at most one** authoritative redacted `tracing::warn!
 
 | Failure Path | Single Authoritative Logger | Structured Fields |
 | --- | --- | --- |
-| Pre-header `reqwest::Error` (Gemini, Ollama, Codex inference, Codex OAuth refresh) | `http_client::send_with_connect_retry` on final failure (Attempt 1->2 backoff is `tracing::debug!`) | `provider`, `model` (path-derived or `"oauth-refresh"`), `error_kind`, `elapsed_ms`, `retried`, `wake_epoch`, `error = %format_sanitized_reqwest_error(&sanitized)` |
+| Pre-header `reqwest::Error` (Gemini, Ollama, Codex, OpenRouter, OpenCode Go inference, Codex OAuth refresh) | `http_client::send_with_connect_retry` on final failure (Attempt 1->2 backoff is `tracing::debug!`) | `provider`, `model` (path-derived or `"oauth-refresh"`), `error_kind`, `elapsed_ms`, `retried`, `wake_epoch`, `error = %format_sanitized_reqwest_error(&sanitized)` |
 | Non-`reqwest` transient error in `CodexAuthManager::refresh_access_token` | `CodexAuthManager::refresh_access_token` | `provider = "openai-codex"`, `model = "oauth-refresh"`, `error_kind`, `elapsed_ms`, `retried = false`, `wake_epoch` |
 | Pre-header `ProviderError::OAuth` on inference route | `crates/companion-proxy/src/routes/gemini.rs` (does not re-log `ProviderError::Upstream`) | `provider`, `model`, `error_kind = "oauth"`, `elapsed_ms`, `retried = false`, `wake_epoch` |
 | Pre-header `reqwest::Error` / timeout in `CloudCodeClient` | `crates/companion-proxy/src/cloudcode/client.rs` (route does not re-log `CloudCodeError::Upstream`) | `provider = "antigravity"`, `model`, `error_kind`, `elapsed_ms`, `retried = false`, `wake_epoch`, `error` |

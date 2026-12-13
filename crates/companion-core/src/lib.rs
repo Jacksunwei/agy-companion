@@ -95,14 +95,14 @@ pub use ollama_quota::{
 pub use opencode_go::{
     CURATED_OPENCODE_GO_MODELS, CuratedOpenCodeGoModel, DEFAULT_ENABLED_OPENCODE_GO_MODELS,
     DEFAULT_OPENCODE_GO_BASE_URL, OPENCODE_GO_AUTH_FILENAME, OPENCODE_GO_BACKEND_LABEL,
-    OPENCODE_GO_MODEL_PREFIX, OpenCodeGoCatalog, OpenCodeGoEffort, OpenCodeGoModelInfo,
-    OpenCodeGoReasoningField, default_enabled_opencode_go_models, find_opencode_go_model,
-    install_opencode_go_catalog, is_opencode_go_model, normalize_enabled_opencode_go_models,
-    opencode_go_catalog, opencode_go_default_effort, opencode_go_display_name,
-    opencode_go_model_available, opencode_go_model_limits, opencode_go_model_presets,
-    opencode_go_picker_efforts, opencode_go_picker_model_id, opencode_go_reasoning_efforts,
-    opencode_go_upstream_model, resolve_opencode_go_effort, split_opencode_go_effort_suffix,
-    validate_opencode_go_model,
+    OPENCODE_GO_MODEL_PREFIX, OpenCodeGoApi, OpenCodeGoCatalog, OpenCodeGoEffort,
+    OpenCodeGoModelInfo, OpenCodeGoReasoningField, default_enabled_opencode_go_models,
+    find_opencode_go_model, install_opencode_go_catalog, is_opencode_go_model,
+    normalize_enabled_opencode_go_models, opencode_go_catalog, opencode_go_default_effort,
+    opencode_go_display_name, opencode_go_model_available, opencode_go_model_limits,
+    opencode_go_model_presets, opencode_go_picker_efforts, opencode_go_picker_model_id,
+    opencode_go_reasoning_efforts, opencode_go_upstream_model, resolve_opencode_go_effort,
+    split_opencode_go_effort_suffix, validate_opencode_go_model,
 };
 #[cfg(feature = "sqlite")]
 pub use openrouter_quota::OpenRouterQuotaStore;

@@ -492,6 +492,9 @@ function buildCallStrip(
     const callReasoning = Number.isFinite(call.reasoning_tokens)
       ? Math.max(0, call.reasoning_tokens)
       : 0;
+    const callCacheWrite = Number.isFinite(call.cache_write_tokens)
+      ? Math.max(0, call.cache_write_tokens ?? 0)
+      : 0;
     const inputPart =
       callInput > 0
         ? `${formatCompactTokens(callInput)} in (${Math.round((callCached / callInput) * 100)}% cache)`
@@ -499,6 +502,9 @@ function buildCallStrip(
     const metaParts = [inputPart, `${formatCompactTokens(callOutput)} out`];
     if (callReasoning > 0) {
       metaParts.push(`${formatCompactTokens(callReasoning)} think`);
+    }
+    if (callCacheWrite > 0) {
+      metaParts.push(`${formatCompactTokens(callCacheWrite)} cache write`);
     }
     const metaLine = metaParts.join(" \u00b7 ");
     const callTime = formatTimeHHMM(call.timestamp_ms);
@@ -623,14 +629,20 @@ function mainThreadRows(byModel: ReadonlyArray<ModelSessionStats>): ModelSession
     const requests = Math.max(0, safeNonNeg(row.requests) - safeNonNeg(sub.requests));
     if (requests === 0) continue;
     const input = Math.max(0, safeNonNeg(row.input_tokens) - safeNonNeg(sub.input_tokens));
+    const mainCached = Math.min(
+      input,
+      Math.max(0, safeNonNeg(row.cached_tokens) - safeNonNeg(sub.cached_tokens)),
+    );
+    const mainCacheWrite = Math.min(
+      Math.max(0, input - mainCached),
+      Math.max(0, safeNonNeg(row.cache_write_tokens ?? 0) - safeNonNeg(sub.cache_write_tokens ?? 0)),
+    );
     rows.push({
       ...row,
       requests,
       input_tokens: input,
-      cached_tokens: Math.min(
-        input,
-        Math.max(0, safeNonNeg(row.cached_tokens) - safeNonNeg(sub.cached_tokens)),
-      ),
+      cached_tokens: mainCached,
+      ...(mainCacheWrite > 0 ? { cache_write_tokens: mainCacheWrite } : { cache_write_tokens: undefined }),
       output_tokens: Math.max(0, safeNonNeg(row.output_tokens) - safeNonNeg(sub.output_tokens)),
       reasoning_tokens: Math.max(
         0,
@@ -770,8 +782,9 @@ export function buildConversationCard(
   const cNew = el("div", "prop-seg seg-new");
   const cOut = el("div", "prop-seg seg-out");
   if (costs.hasPricedModels && costs.totalUsd > 0) {
+    const uncachedInputUsd = costs.newInputUsd + costs.cacheWriteUsd;
     setSegmentWidth(cCache, costs.cachedReadUsd, costs.totalUsd);
-    setSegmentWidth(cNew, costs.newInputUsd, costs.totalUsd);
+    setSegmentWidth(cNew, uncachedInputUsd, costs.totalUsd);
     setSegmentWidth(cOut, costs.outputUsd, costs.totalUsd);
   } else {
     setSegmentWidth(cCache, cached, totalTok);
@@ -786,7 +799,7 @@ export function buildConversationCard(
     const items: ReadonlyArray<readonly [string, string]> = costs.hasPricedModels
       ? [
           ["seg-cache", `${formatUsdTerm(costs.cachedReadUsd)} cache`],
-          ["seg-new", `${formatUsdTerm(costs.newInputUsd)} new`],
+          ["seg-new", `${formatUsdTerm(costs.newInputUsd + costs.cacheWriteUsd)} new`],
           ["seg-out", `${formatUsdTerm(costs.outputUsd)} output`],
         ]
       : [
@@ -928,6 +941,7 @@ function buildByModelCard(
               {
                 inputTokens: sub.input_tokens,
                 cachedTokens: sub.cached_tokens,
+                cacheWriteTokens: sub.cache_write_tokens,
                 outputTokens: sub.output_tokens,
                 reasoningTokens: sub.reasoning_tokens,
               },

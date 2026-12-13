@@ -401,6 +401,7 @@ pub(super) async fn cloudcode_or_not_found_handler(
         let collector = UsageCollector::from_mode(select_tee_mode(upstream_ct, &path_and_query));
         Body::from_stream(UsageTeeStream {
             inner: upstream.stream,
+            extra_usage: None,
             collector,
             stats: Arc::clone(state.stats()),
             usage_sink: Arc::clone(state.usage_sink()),
