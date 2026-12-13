@@ -389,23 +389,11 @@ pub fn openrouter_to_proxy_slug(
     canonical_id: &str,
     effort: Option<OpenRouterReasoningEffort>,
 ) -> String {
-    let extra = effort.map_or(0, |e| 2 + e.as_str().len());
-    let mut slug =
-        String::with_capacity(OPENROUTER_PROXY_SLUG_PREFIX.len() + canonical_id.len() + 4 + extra);
-    slug.push_str(OPENROUTER_PROXY_SLUG_PREFIX);
-    for ch in canonical_id.chars() {
-        match ch {
-            '~' => slug.push_str("~0"),
-            '/' => slug.push_str("~s"),
-            ':' => slug.push_str("~c"),
-            other => slug.push(other),
-        }
-    }
-    if let Some(eff) = effort {
-        slug.push_str("~e");
-        slug.push_str(eff.as_str());
-    }
-    slug
+    let target = super::routing::CanonicalModelRef {
+        provider: super::routing::ProviderId::OpenRouter,
+        upstream_model: canonical_id.to_string(),
+    };
+    super::routing::encode_routing_slug(&target, effort.map(Into::into))
 }
 
 /// Decodes a proxy slug (`or--...`) back into `(canonical_openrouter_id, optional_effort)`.
@@ -416,55 +404,18 @@ pub fn openrouter_to_proxy_slug(
 pub fn parse_openrouter_proxy_slug(
     slug: &str,
 ) -> Option<(String, Option<OpenRouterReasoningEffort>)> {
-    if slug.len() > MAX_OPENROUTER_SLUG_LEN {
+    if !slug.starts_with(OPENROUTER_PROXY_SLUG_PREFIX) {
         return None;
     }
-    let rest = slug.strip_prefix(OPENROUTER_PROXY_SLUG_PREFIX)?;
-    if rest.is_empty()
-        || !rest
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'~' | b'-'))
-    {
+    let routed = super::routing::parse_routing_slug(slug).ok()?;
+    if routed.target.provider != super::routing::ProviderId::OpenRouter {
         return None;
     }
-
-    let bytes = rest.as_bytes();
-    let mut decoded = String::with_capacity(rest.len());
-    let mut effort: Option<OpenRouterReasoningEffort> = None;
-    let mut i = 0;
-
-    while i < bytes.len() {
-        let b = bytes[i];
-        if b == b'~' {
-            let next = *bytes.get(i + 1)?;
-            match next {
-                b'0' => {
-                    decoded.push('~');
-                    i += 2;
-                }
-                b's' => {
-                    decoded.push('/');
-                    i += 2;
-                }
-                b'c' => {
-                    decoded.push(':');
-                    i += 2;
-                }
-                b'e' => {
-                    let eff_str = &rest[i + 2..];
-                    effort = Some(eff_str.parse::<OpenRouterReasoningEffort>().ok()?);
-                    break;
-                }
-                _ => return None,
-            }
-        } else {
-            decoded.push(b as char);
-            i += 1;
-        }
-    }
-
-    validate_openrouter_model_id(&decoded).ok()?;
-    Some((decoded, effort))
+    let effort = match routed.effort {
+        Some(eff) => Some(OpenRouterReasoningEffort::try_from(eff).ok()?),
+        None => None,
+    };
+    Some((routed.target.upstream_model, effort))
 }
 
 /// Returns `true` iff `s` is a valid OpenRouter proxy slug (`or--...`).

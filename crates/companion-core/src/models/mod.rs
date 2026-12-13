@@ -10,6 +10,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::config::CoreError;
 
 mod openrouter;
+mod routing;
 
 pub use openrouter::{
     CURATED_OPENROUTER_MODELS, CuratedOpenRouterModel, FALLBACK_OPENROUTER_CONTEXT_WINDOW,
@@ -20,6 +21,11 @@ pub use openrouter::{
     find_curated_openrouter_model, is_openrouter_proxy_slug, normalize_enabled_openrouter_models,
     openrouter_display_name, openrouter_family_hint, openrouter_to_proxy_slug,
     parse_openrouter_proxy_slug, validate_openrouter_model_id,
+};
+pub use routing::{
+    CanonicalModelRef, MAX_ROUTING_SLUG_LEN, ProviderId, RoutedModel, RoutingEffort,
+    RoutingSlugError, encode_routing_slug, parse_legacy_slug, parse_routing_slug,
+    try_encode_routing_slug,
 };
 
 pub const DEFAULT_GEMINI_MODEL: &str = "gemini-4-hydrogen";
@@ -382,9 +388,9 @@ pub fn find_curated_codex_model(id: &str) -> Option<&'static CuratedCodexModel> 
     CURATED_CODEX_MODELS.iter().find(|m| m.id == id)
 }
 
-/// Validates an OpenAI Codex model identifier for strict ASCII slug safety and non-collision
-/// with Gemini model IDs.
-pub fn validate_codex_model(model: &str) -> Result<(), CoreError> {
+/// Validates an OpenAI Codex model identifier for strict ASCII slug safety without
+/// cross-provider collision checks.
+pub fn validate_codex_model_syntax(model: &str) -> Result<(), CoreError> {
     if model.len() > MAX_CODEX_MODEL_LEN {
         return Err(CoreError::InvalidModel {
             reason: format!(
@@ -406,6 +412,13 @@ pub fn validate_codex_model(model: &str) -> Result<(), CoreError> {
                     .to_string(),
         });
     }
+    Ok(())
+}
+
+/// Validates an OpenAI Codex model identifier for strict ASCII slug safety and non-collision
+/// with Gemini model IDs.
+pub fn validate_codex_model(model: &str) -> Result<(), CoreError> {
+    validate_codex_model_syntax(model)?;
     let lower = model.to_ascii_lowercase();
     if lower == "gemini" || lower.starts_with("gemini-") || lower.starts_with("gemini.") {
         return Err(CoreError::InvalidModel {
@@ -741,8 +754,8 @@ pub fn ollama_picker_display_name(display_name: &str) -> String {
 }
 
 /// Validates an Ollama model identifier for strict ASCII `[a-zA-Z0-9._:-]` syntax with an
-/// optional single `:<tag>` suffix and non-collision with Gemini/Codex model IDs.
-pub fn validate_ollama_model(model: &str) -> Result<(), CoreError> {
+/// optional single `:<tag>` suffix without cross-provider collision checks.
+pub fn validate_ollama_model_syntax(model: &str) -> Result<(), CoreError> {
     if model.len() > MAX_OLLAMA_MODEL_LEN {
         return Err(CoreError::InvalidModel {
             reason: format!(
@@ -773,6 +786,13 @@ pub fn validate_ollama_model(model: &str) -> Result<(), CoreError> {
                     .to_string(),
         });
     }
+    Ok(())
+}
+
+/// Validates an Ollama model identifier for strict ASCII `[a-zA-Z0-9._:-]` syntax with an
+/// optional single `:<tag>` suffix and non-collision with Gemini/Codex model IDs.
+pub fn validate_ollama_model(model: &str) -> Result<(), CoreError> {
+    validate_ollama_model_syntax(model)?;
     let lower = model.to_ascii_lowercase();
     if lower.starts_with("gemini") {
         return Err(CoreError::InvalidModel {
