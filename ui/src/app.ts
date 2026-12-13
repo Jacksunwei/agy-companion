@@ -295,7 +295,11 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
   contentWrap.append(bannerSlot, monitorPanel, usagePanel, settingsView.root);
   scroll.append(contentWrap);
 
-  const footerCtrl = createFooterController(root);
+  const footerCtrl = createFooterController(root, {
+    onOpenExternalUrl: (url, displayUrl) => {
+      void providerActions.openExternalUrl(url, displayUrl);
+    },
+  });
   const toastCtrl = createToastController(root);
   const updateHeaderCtrl = createUpdateHeaderController(brand, root, {
     onCheckUpdate: () => {

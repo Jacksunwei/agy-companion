@@ -9,6 +9,8 @@ import { FakeElement, FakeEvent, installFakeDom, type FakeDomEnv } from "./fake_
 
 let env: FakeDomEnv;
 
+const noopFooterDeps = { onOpenExternalUrl: () => {} };
+
 beforeEach(() => {
   env = installFakeDom();
 });
@@ -21,7 +23,7 @@ describe("createFooterController health-only popover, RAM indicator & interactio
   it("renders Live pill, right-side RAM, and strictly 4 health-only rows when healthy", () => {
     const container = env.document.createElement("div");
     env.document.body.append(container);
-    const ctrl = createFooterController(container as unknown as HTMLElement);
+    const ctrl = createFooterController(container as unknown as HTMLElement, noopFooterDeps);
     ctrl.update(makeState());
 
     const footer = ctrl.footer as unknown as FakeElement;
@@ -61,10 +63,47 @@ describe("createFooterController health-only popover, RAM indicator & interactio
     ctrl.destroy();
   });
 
+  it("renders a GitHub repo link right of RAM that opens the repository on click", () => {
+    const opened: Array<{ url: string; displayUrl: string }> = [];
+    const container = env.document.createElement("div");
+    env.document.body.append(container);
+    const ctrl = createFooterController(container as unknown as HTMLElement, {
+      onOpenExternalUrl: (url, displayUrl) => {
+        opened.push({ url, displayUrl });
+      },
+    });
+    ctrl.update(makeState());
+
+    const footer = ctrl.footer as unknown as FakeElement;
+    const repo = footer.querySelector(".footer-repo")!;
+    assert.ok(repo, "repo link button should exist");
+    assert.equal(
+      repo.getAttribute("aria-label"),
+      "Open the Antigravity Companion repository on GitHub",
+    );
+    // Icon-only: inline SVG (S5-safe, no text label eating footer width)
+    assert.ok(repo.querySelector("svg"));
+    assert.equal(repo.textContent, "");
+    // Sits after the RAM readout so `.footer-ram { margin-left: auto }` keeps it right-aligned
+    const children = footer.children;
+    assert.ok(
+      children.indexOf(repo as unknown as typeof children[number]) >
+        children.indexOf(footer.querySelector(".footer-ram")! as unknown as typeof children[number]),
+    );
+
+    repo.click();
+    assert.deepEqual(opened, [
+      {
+        url: "https://github.com/Jacksunwei/agy-companion",
+        displayUrl: "github.com/Jacksunwei/agy-companion",
+      },
+    ]);
+  });
+
   it("hides RAM when unreachable, null, or 0, and surfaces connecting/preview/offline/disabled/version_skew states", () => {
     const container = env.document.createElement("div");
     env.document.body.append(container);
-    const ctrl = createFooterController(container as unknown as HTMLElement);
+    const ctrl = createFooterController(container as unknown as HTMLElement, noopFooterDeps);
     const footer = ctrl.footer as unknown as FakeElement;
     const popover = ctrl.popover as unknown as FakeElement;
     const base = loadActiveSnapshot();
@@ -202,7 +241,7 @@ describe("createFooterController health-only popover, RAM indicator & interactio
     const outside = env.document.createElement("div");
     env.document.body.append(container, outside);
 
-    const ctrl = createFooterController(container as unknown as HTMLElement);
+    const ctrl = createFooterController(container as unknown as HTMLElement, noopFooterDeps);
     ctrl.update(makeState());
     const trigger = (ctrl.footer as unknown as FakeElement).querySelector(".status-trigger")!;
     const popover = ctrl.popover as unknown as FakeElement;
@@ -251,7 +290,7 @@ describe("createFooterController health-only popover, RAM indicator & interactio
     const container = env.document.createElement("div");
     env.document.body.append(container);
 
-    const ctrl = createFooterController(container as unknown as HTMLElement);
+    const ctrl = createFooterController(container as unknown as HTMLElement, noopFooterDeps);
     ctrl.update(makeState());
     const trigger = (ctrl.footer as unknown as FakeElement).querySelector(".status-trigger")!;
     const popover = ctrl.popover as unknown as FakeElement;
