@@ -229,3 +229,15 @@ All Milestone 1 components enforce the following boundaries:
    - Validate all explicit config/data paths (`--config`, `AGY_COMPANION_CONFIG`, `config.usage_dir`, `--data-dir`) and `XDG_CONFIG_HOME` / `XDG_DATA_HOME` values against traversal (`..`) and NUL bytes (fail-closed, including relative traversal payloads), while ignoring unset, empty/whitespace, or benign relative XDG env vars per the XDG Base Directory Specification; verify SHA-256 checksums before executing any binary downloaded by `plugin/scripts/run-companion.sh`.
 5. **Minimal HTTP Method Surface & Headers:** Proxy exposes only required methods (`GET`, `POST`) and sets `X-Content-Type-Options: nosniff` and `Cache-Control: no-store` on internal `/health` and `/api/stats` endpoints.
 6. **Zero Prompt, Response, or Conversation Content Retention (`C1`/`S9`):** Never persist, trace, retain beyond request flight, or log user prompts, completions, tool payloads, or conversation summaries in `usage.db`, quota DBs, `config.json`, in-memory DTOs/caches, or default diagnostics. See [`docs/CHARTER.md`](../CHARTER.md).
+
+## 8. Outbound Provider Header Contract
+
+All outbound provider and helper HTTP clients in `companion-providers` share `OUTBOUND_USER_AGENT` (`agy-companion/<version>`). Provider-specific attribution or gating headers stay isolated inside their respective provider modules and are never generalized across unrelated upstreams:
+
+| Provider | Universal Header | Provider-Specific Headers (Scoped to Provider Module) |
+| --- | --- | --- |
+| **Google AI Studio (Gemini)** | `User-Agent` | `x-goog-api-key` |
+| **OpenRouter** | `User-Agent` | `HTTP-Referer`, `X-Title` (OpenRouter App Attribution) |
+| **OpenAI Codex** | `User-Agent` | `originator`, `version`, `OpenAI-Beta`, `ChatGPT-Account-Id`, `session_id` |
+| **Ollama** | `User-Agent` | `Authorization: Bearer` (when API key configured) |
+| **OpenCode Go** | `User-Agent` | `Authorization: Bearer`, `x-opencode-session` |
