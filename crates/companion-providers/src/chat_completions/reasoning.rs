@@ -1,6 +1,6 @@
 use base64::Engine;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
-use companion_core::OpenRouterReasoningEffort;
+use companion_core::RoutingEffort;
 use serde_json::{Map, Value};
 
 use super::dialect::{ChatCompletionDialect, ReasoningRequestFormat, ResolvedChatModel};
@@ -360,7 +360,7 @@ fn merge_reasoning_detail(
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ParsedReasoningIntent {
     Disabled,
-    Effort(OpenRouterReasoningEffort),
+    Effort(RoutingEffort),
     MaxTokens(u64),
 }
 
@@ -389,11 +389,11 @@ pub(super) fn apply_reasoning_config<D: ChatCompletionDialect>(
         })
         .unwrap_or(true);
 
-    // Slug effort override (e.g., `~ehigh`) takes precedence over generic thinkingConfig defaults.
-    let intent = if let Some(effort) = resolved.effort_override {
-        Some(ParsedReasoningIntent::Effort(effort))
-    } else {
-        thinking_cfg.and_then(parse_thinking_config_intent)
+    // Slug effort override (e.g., `~ehigh`, `~eoff`, `~eon`) takes precedence over generic thinkingConfig defaults.
+    let intent = match resolved.effort_override {
+        Some(RoutingEffort::Off) => Some(ParsedReasoningIntent::Disabled),
+        Some(RoutingEffort::On) | None => thinking_cfg.and_then(parse_thinking_config_intent),
+        Some(eff) => Some(ParsedReasoningIntent::Effort(eff)),
     };
 
     let Some(intent) = intent else {
@@ -404,12 +404,13 @@ pub(super) fn apply_reasoning_config<D: ChatCompletionDialect>(
         ReasoningRequestFormat::None => {}
         ReasoningRequestFormat::OpenAiEffort => {
             let effort_str = match intent {
-                ParsedReasoningIntent::Disabled => return,
-                ParsedReasoningIntent::Effort(OpenRouterReasoningEffort::Minimal)
-                | ParsedReasoningIntent::Effort(OpenRouterReasoningEffort::Low) => "low",
-                ParsedReasoningIntent::Effort(OpenRouterReasoningEffort::Medium) => "medium",
-                ParsedReasoningIntent::Effort(OpenRouterReasoningEffort::High)
-                | ParsedReasoningIntent::Effort(OpenRouterReasoningEffort::XHigh) => "high",
+                ParsedReasoningIntent::Disabled
+                | ParsedReasoningIntent::Effort(RoutingEffort::Off | RoutingEffort::On) => return,
+                ParsedReasoningIntent::Effort(RoutingEffort::Minimal | RoutingEffort::Low) => "low",
+                ParsedReasoningIntent::Effort(RoutingEffort::Medium) => "medium",
+                ParsedReasoningIntent::Effort(
+                    RoutingEffort::High | RoutingEffort::XHigh | RoutingEffort::Max,
+                ) => "high",
                 ParsedReasoningIntent::MaxTokens(budget) => {
                     if budget <= 2048 {
                         "low"
@@ -432,10 +433,15 @@ pub(super) fn apply_reasoning_config<D: ChatCompletionDialect>(
                 // (e.g. `meta/muse-ember-1.1:free`, o-series) reject `effort: "none"` with 400.
                 ParsedReasoningIntent::Disabled => return,
                 ParsedReasoningIntent::Effort(eff) => {
-                    reasoning.insert(
-                        "effort".to_string(),
-                        Value::String(eff.as_str().to_string()),
-                    );
+                    let wire_effort = match eff {
+                        RoutingEffort::Minimal => "minimal",
+                        RoutingEffort::Low => "low",
+                        RoutingEffort::Medium => "medium",
+                        RoutingEffort::High => "high",
+                        RoutingEffort::XHigh | RoutingEffort::Max => "xhigh",
+                        RoutingEffort::Off | RoutingEffort::On => return,
+                    };
+                    reasoning.insert("effort".to_string(), Value::String(wire_effort.to_string()));
                     reasoning.insert("exclude".to_string(), Value::Bool(!include_thoughts));
                 }
                 ParsedReasoningIntent::MaxTokens(budget) => {
@@ -464,54 +470,22 @@ fn parse_thinking_config_intent(
                 match bare {
                     "NONE" | "OFF" => return Some(ParsedReasoningIntent::Disabled),
                     "MINIMAL" => {
-                        return Some(ParsedReasoningIntent::Effort(
-                            OpenRouterReasoningEffort::Minimal,
-                        ));
+                        return Some(ParsedReasoningIntent::Effort(RoutingEffort::Minimal));
                     }
-                    "LOW" => {
-                        return Some(ParsedReasoningIntent::Effort(
-                            OpenRouterReasoningEffort::Low,
-                        ));
-                    }
-                    "MEDIUM" => {
-                        return Some(ParsedReasoningIntent::Effort(
-                            OpenRouterReasoningEffort::Medium,
-                        ));
-                    }
-                    "HIGH" => {
-                        return Some(ParsedReasoningIntent::Effort(
-                            OpenRouterReasoningEffort::High,
-                        ));
-                    }
+                    "LOW" => return Some(ParsedReasoningIntent::Effort(RoutingEffort::Low)),
+                    "MEDIUM" => return Some(ParsedReasoningIntent::Effort(RoutingEffort::Medium)),
+                    "HIGH" => return Some(ParsedReasoningIntent::Effort(RoutingEffort::High)),
                     "XHIGH" | "EXTRA_HIGH" | "VERY_HIGH" | "EXTRA" | "MAX" => {
-                        return Some(ParsedReasoningIntent::Effort(
-                            OpenRouterReasoningEffort::XHigh,
-                        ));
+                        return Some(ParsedReasoningIntent::Effort(RoutingEffort::XHigh));
                     }
                     _ => {}
                 }
             }
             Value::Number(n) => match n.as_i64() {
-                Some(1) => {
-                    return Some(ParsedReasoningIntent::Effort(
-                        OpenRouterReasoningEffort::Low,
-                    ));
-                }
-                Some(2) => {
-                    return Some(ParsedReasoningIntent::Effort(
-                        OpenRouterReasoningEffort::Medium,
-                    ));
-                }
-                Some(3) => {
-                    return Some(ParsedReasoningIntent::Effort(
-                        OpenRouterReasoningEffort::High,
-                    ));
-                }
-                Some(7) => {
-                    return Some(ParsedReasoningIntent::Effort(
-                        OpenRouterReasoningEffort::XHigh,
-                    ));
-                }
+                Some(1) => return Some(ParsedReasoningIntent::Effort(RoutingEffort::Low)),
+                Some(2) => return Some(ParsedReasoningIntent::Effort(RoutingEffort::Medium)),
+                Some(3) => return Some(ParsedReasoningIntent::Effort(RoutingEffort::High)),
+                Some(7) => return Some(ParsedReasoningIntent::Effort(RoutingEffort::XHigh)),
                 _ => {}
             },
             _ => {}

@@ -30,6 +30,9 @@ pub struct ResolvedResponsesModel {
     /// Optional effort override decoded from a model slug (e.g. `"low"`, `"medium"`, `"high"`,
     /// `"xhigh"`).
     pub effort_override: Option<String>,
+    /// When `true` (e.g. `RoutingEffort::Off`), suppresses both `"reasoning"` and `"include"`
+    /// even when `default_reasoning_when_omitted()` is `true`.
+    pub disable_reasoning: bool,
 }
 
 /// Controls how Gemini `systemInstruction` is placed in outbound Responses API JSON bodies.

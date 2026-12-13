@@ -80,6 +80,7 @@ pub fn translate_gemini_to_codex_request_with_cache_key(
         upstream_model: model.to_string(),
         canonical_model: model.to_string(),
         effort_override: None,
+        disable_reasoning: false,
     };
     let out = translate_gemini_to_responses_request_with_config(
         &config,

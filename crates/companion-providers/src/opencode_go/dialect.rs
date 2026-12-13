@@ -2,8 +2,8 @@
 //! [`crate::responses::ResponsesAdapter`].
 
 use companion_core::{
-    OpenCodeGoReasoningField, SecretString, find_opencode_go_model, opencode_go_upstream_model,
-    resolve_opencode_go_effort, split_opencode_go_effort_suffix,
+    OpenCodeGoEffort, OpenCodeGoReasoningField, ProviderId, RoutingEffort, SecretString,
+    find_opencode_go_model, parse_routing_slug, resolve_opencode_go_effort,
 };
 use http::header::{self, HeaderName, HeaderValue};
 use serde_json::{Map, Value, json};
@@ -32,19 +32,30 @@ impl OpenCodeGoDialect {
     }
 }
 
-/// Reasoning effort for one request: an explicit `-<effort>` suffix in the picker model ID
-/// wins over the request's thinking config (Antigravity's picker variants send
-/// `thinkingLevel`), which is clamped to what the model supports.
-pub(super) fn effective_effort(
-    picker_model: &str,
-    gemini_root: &Map<String, Value>,
-) -> Option<&'static str> {
-    let requested = opencode_go_upstream_model(picker_model)?;
-    let (upstream, suffix_effort) = split_opencode_go_effort_suffix(requested);
-    suffix_effort.or_else(|| {
-        requested_effort_from_gemini_root(gemini_root)
-            .and_then(|wanted| resolve_opencode_go_effort(upstream, wanted))
-    })
+fn routing_effort_to_opencode_go(effort: RoutingEffort) -> Option<OpenCodeGoEffort> {
+    match effort {
+        RoutingEffort::Off => Some(OpenCodeGoEffort::Off),
+        RoutingEffort::On => None,
+        RoutingEffort::Minimal => Some(OpenCodeGoEffort::Minimal),
+        RoutingEffort::Low => Some(OpenCodeGoEffort::Low),
+        RoutingEffort::Medium => Some(OpenCodeGoEffort::Medium),
+        RoutingEffort::High => Some(OpenCodeGoEffort::High),
+        RoutingEffort::XHigh => Some(OpenCodeGoEffort::XHigh),
+        RoutingEffort::Max => Some(OpenCodeGoEffort::Max),
+    }
+}
+
+fn parse_opencode_go_effort_str(raw: &str) -> Option<OpenCodeGoEffort> {
+    match raw {
+        "none" | "off" => Some(OpenCodeGoEffort::Off),
+        "minimal" => Some(OpenCodeGoEffort::Minimal),
+        "low" => Some(OpenCodeGoEffort::Low),
+        "medium" => Some(OpenCodeGoEffort::Medium),
+        "high" => Some(OpenCodeGoEffort::High),
+        "xhigh" => Some(OpenCodeGoEffort::XHigh),
+        "max" => Some(OpenCodeGoEffort::Max),
+        _ => None,
+    }
 }
 
 impl ChatCompletionDialect for OpenCodeGoDialect {
@@ -73,17 +84,19 @@ impl ChatCompletionDialect for OpenCodeGoDialect {
             .is_some_and(|m| m.reasoning_field == OpenCodeGoReasoningField::ReasoningDetails)
     }
 
-    /// `url_model` is the picker ID (`ocgo-<id>[-<effort>]`); the canonical model keeps it so
-    /// the effort suffix is still visible to [`Self::customize_request_from_gemini`].
+    /// `url_model` may be a canonical `ocgo--<escaped>[~e<effort>]` slug or legacy `ocgo-<id>[-<effort>]`.
     fn resolve_model(&self, url_model: &str) -> Result<ResolvedChatModel, ProviderError> {
-        let requested = opencode_go_upstream_model(url_model).ok_or_else(|| {
-            ProviderError::InvalidPath("unsupported OpenCode Go model".to_string())
-        })?;
-        let (upstream, _) = split_opencode_go_effort_suffix(requested);
+        let routed = parse_routing_slug(url_model)
+            .map_err(|_| ProviderError::InvalidPath("unsupported OpenCode Go model".to_string()))?;
+        if routed.target.provider != ProviderId::OpenCodeGo {
+            return Err(ProviderError::InvalidPath(
+                "unsupported OpenCode Go model".to_string(),
+            ));
+        }
         Ok(ResolvedChatModel {
-            upstream_model: upstream.to_string(),
-            canonical_model: url_model.to_string(),
-            effort_override: None,
+            upstream_model: routed.target.upstream_model.clone(),
+            canonical_model: routed.target.upstream_model,
+            effort_override: routed.effort,
         })
     }
 
@@ -108,7 +121,14 @@ impl ChatCompletionDialect for OpenCodeGoDialect {
         resolved: &ResolvedChatModel,
         gemini_root: &Map<String, Value>,
     ) {
-        if let Some(effort) = effective_effort(&resolved.canonical_model, gemini_root) {
+        let effort = match resolved.effort_override {
+            Some(RoutingEffort::Off) => None,
+            Some(RoutingEffort::On) | None => requested_effort_from_gemini_root(gemini_root)
+                .and_then(|wanted| resolve_opencode_go_effort(&resolved.upstream_model, wanted)),
+            Some(eff) => routing_effort_to_opencode_go(eff)
+                .and_then(|wanted| resolve_opencode_go_effort(&resolved.upstream_model, wanted)),
+        };
+        if let Some(effort) = effort {
             body.insert("reasoning_effort".to_string(), json!(effort));
         }
         clamp_tool_choice(body, &resolved.upstream_model, false);
@@ -157,14 +177,23 @@ impl ResponsesDialect for OpenCodeGoResponsesDialect {
     }
 
     fn resolve_model(&self, url_model: &str) -> Result<ResolvedResponsesModel, ProviderError> {
-        let requested = opencode_go_upstream_model(url_model).ok_or_else(|| {
-            ProviderError::InvalidPath("unsupported OpenCode Go model".to_string())
-        })?;
-        let (upstream, _) = split_opencode_go_effort_suffix(requested);
+        let routed = parse_routing_slug(url_model)
+            .map_err(|_| ProviderError::InvalidPath("unsupported OpenCode Go model".to_string()))?;
+        if routed.target.provider != ProviderId::OpenCodeGo {
+            return Err(ProviderError::InvalidPath(
+                "unsupported OpenCode Go model".to_string(),
+            ));
+        }
+        let (disable_reasoning, effort_override) = match routed.effort {
+            None | Some(RoutingEffort::On) => (false, None),
+            Some(RoutingEffort::Off) => (true, None),
+            Some(eff) => (false, Some(eff.as_str().to_string())),
+        };
         Ok(ResolvedResponsesModel {
-            upstream_model: upstream.to_string(),
-            canonical_model: url_model.to_string(),
-            effort_override: None,
+            upstream_model: routed.target.upstream_model.clone(),
+            canonical_model: routed.target.upstream_model,
+            effort_override,
+            disable_reasoning,
         })
     }
 
@@ -213,8 +242,17 @@ impl ResponsesDialect for OpenCodeGoResponsesDialect {
         gemini_root: &Map<String, Value>,
     ) {
         body.remove("reasoning");
-        if let Some(effort) = effective_effort(&resolved.canonical_model, gemini_root) {
-            body.insert("reasoning".to_string(), json!({ "effort": effort }));
+        if !resolved.disable_reasoning {
+            let effort = if let Some(eff_str) = resolved.effort_override.as_deref() {
+                parse_opencode_go_effort_str(eff_str)
+                    .and_then(|wanted| resolve_opencode_go_effort(&resolved.upstream_model, wanted))
+            } else {
+                requested_effort_from_gemini_root(gemini_root)
+                    .and_then(|wanted| resolve_opencode_go_effort(&resolved.upstream_model, wanted))
+            };
+            if let Some(effort) = effort {
+                body.insert("reasoning".to_string(), json!({ "effort": effort }));
+            }
         }
         clamp_tool_choice(body, &resolved.upstream_model, true);
     }

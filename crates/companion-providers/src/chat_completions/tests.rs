@@ -7,7 +7,7 @@ use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use companion_core::{OpenRouterReasoningEffort, SecretString, WakeDetector};
+use companion_core::{RoutingEffort, SecretString, WakeDetector};
 use futures_util::StreamExt;
 use http::header::{HeaderName, HeaderValue};
 use serde_json::{Map, Value, json};
@@ -43,7 +43,7 @@ struct TestDialect {
     roundtrip_reasoning: bool,
     extra_headers: Vec<(HeaderName, HeaderValue)>,
     inject_usage_include: bool,
-    effort_override: Option<OpenRouterReasoningEffort>,
+    effort_override: Option<RoutingEffort>,
     observer: Option<Arc<dyn UsageCostObserver>>,
     not_found_hint: Option<&'static str>,
 }
@@ -129,7 +129,7 @@ impl ChatCompletionDialect for TestDialect {
     }
 }
 
-fn resolved(model: &str, effort: Option<OpenRouterReasoningEffort>) -> ResolvedChatModel {
+fn resolved(model: &str, effort: Option<RoutingEffort>) -> ResolvedChatModel {
     ResolvedChatModel {
         upstream_model: model.to_string(),
         canonical_model: model.to_string(),
@@ -287,15 +287,48 @@ fn request_handles_images_rejects_file_data_and_supports_reasoning_formats() {
     dialect.reasoning_format = ReasoningRequestFormat::OpenRouterObject;
     let out_override = translate_gemini_to_chat_completions_request(
         &dialect,
-        &resolved(
-            "anthropic/claude-opus-4.6",
-            Some(OpenRouterReasoningEffort::XHigh),
-        ),
+        &resolved("anthropic/claude-opus-4.6", Some(RoutingEffort::XHigh)),
         &image_req,
         false,
     )
     .unwrap();
     assert_eq!(out_override["reasoning"]["effort"], "xhigh");
+
+    // OpenAiEffort maps Off (omit), On (thinkingConfig fallback), Minimal -> "low", Max -> "high".
+    dialect.reasoning_format = ReasoningRequestFormat::OpenAiEffort;
+    let out_oai_off = translate_gemini_to_chat_completions_request(
+        &dialect,
+        &resolved("openai/o3", Some(RoutingEffort::Off)),
+        &image_req,
+        false,
+    )
+    .unwrap();
+    assert!(out_oai_off.get("reasoning_effort").is_none());
+    let out_oai_on = translate_gemini_to_chat_completions_request(
+        &dialect,
+        &resolved("openai/o3", Some(RoutingEffort::On)),
+        &image_req,
+        false,
+    )
+    .unwrap();
+    assert_eq!(out_oai_on["reasoning_effort"], "medium");
+    let out_oai_min = translate_gemini_to_chat_completions_request(
+        &dialect,
+        &resolved("openai/o3", Some(RoutingEffort::Minimal)),
+        &image_req,
+        false,
+    )
+    .unwrap();
+    assert_eq!(out_oai_min["reasoning_effort"], "low");
+    let out_oai_max = translate_gemini_to_chat_completions_request(
+        &dialect,
+        &resolved("openai/o3", Some(RoutingEffort::Max)),
+        &image_req,
+        false,
+    )
+    .unwrap();
+    assert_eq!(out_oai_max["reasoning_effort"], "high");
+    dialect.reasoning_format = ReasoningRequestFormat::OpenRouterObject;
 
     // Disabled thinking (`thinkingBudget: 0` or `thinkingLevel: "NONE"`) omits `reasoning`
     // because mandatory-reasoning OpenRouter endpoints reject `effort: "none"` with HTTP 400.

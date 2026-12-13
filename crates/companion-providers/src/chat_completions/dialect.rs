@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use companion_core::{OpenRouterReasoningEffort, SecretString};
+use companion_core::{RoutingEffort, SecretString};
 use http::header::{HeaderName, HeaderValue};
 use serde_json::{Map, Value};
 
@@ -39,7 +39,7 @@ pub trait UsageCostObserver: Send + Sync {
 pub struct ResolvedChatModel {
     pub upstream_model: String,
     pub canonical_model: String,
-    pub effort_override: Option<OpenRouterReasoningEffort>,
+    pub effort_override: Option<RoutingEffort>,
 }
 
 /// Controls whether `generationConfig.maxOutputTokens` maps to `max_tokens` or

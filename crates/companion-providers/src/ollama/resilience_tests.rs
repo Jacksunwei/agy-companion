@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use axum::Router;
 use axum::body::Body;
 use axum::http::{HeaderValue, StatusCode, header};
-use axum::response::Response;
+use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use bytes::Bytes;
 use companion_core::DEFAULT_OLLAMA_MODEL;
@@ -293,4 +293,123 @@ fn ollama_preheader_connect_error_emits_single_redacted_warn() {
     assert!(line.contains("wake_epoch=0"), "line: {line}");
     assert!(!line.contains(secret_key), "secret leaked: {line}");
     assert!(!line.contains("/api/chat"), "URL leaked: {line}");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ollama_forward_gemini_handles_canonical_efforts_duplicate_models_cross_provider_and_legacy()
+ {
+    let seen_bodies = Arc::new(Mutex::new(Vec::<Value>::new()));
+    let seen_ref = Arc::clone(&seen_bodies);
+
+    let router = Router::new().route(
+        "/api/chat",
+        post(move |body: Bytes| {
+            let seen_ref = Arc::clone(&seen_ref);
+            async move {
+                let parsed: Value = serde_json::from_slice(&body).expect("valid json");
+                let model = parsed["model"].as_str().unwrap_or("unknown").to_string();
+                let stream = parsed["stream"].as_bool().unwrap_or(false);
+                seen_ref.lock().unwrap().push(parsed);
+                if stream {
+                    let ndjson = format!(
+                        "{{\"model\":\"{model}\",\"message\":{{\"role\":\"assistant\",\"content\":\"ok\"}},\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":4,\"eval_count\":2}}\n"
+                    );
+                    (
+                        StatusCode::OK,
+                        [(header::CONTENT_TYPE, "application/x-ndjson")],
+                        ndjson,
+                    )
+                        .into_response()
+                } else {
+                    (
+                        StatusCode::OK,
+                        [(header::CONTENT_TYPE, "application/json")],
+                        json!({
+                            "model": model,
+                            "message": { "role": "assistant", "content": "ok" },
+                            "done": true,
+                            "done_reason": "stop",
+                            "prompt_eval_count": 4,
+                            "eval_count": 2
+                        })
+                        .to_string(),
+                    )
+                        .into_response()
+                }
+            }
+        }),
+    );
+
+    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    tokio::task::yield_now().await;
+
+    let provider =
+        OllamaProvider::new(format!("http://{addr}"), Some("ollama_probe_key".into()), 5)
+            .expect("provider");
+
+    let plain_body =
+        Bytes::from_static(br#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#);
+    let none_cfg_body = Bytes::from_static(
+        br#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"thinkingConfig":{"thinkingLevel":"NONE"}}}"#,
+    );
+    let high_cfg_body = Bytes::from_static(
+        br#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}],"generationConfig":{"thinkingConfig":{"thinkingLevel":"HIGH"}}}"#,
+    );
+
+    let cases: &[(&str, &Bytes)] = &[
+        (
+            "/v1beta/models/models/ollama--gemma4~c31b~eon:streamGenerateContent?alt=sse",
+            &plain_body,
+        ),
+        (
+            "/v1beta/models/ollama--gemma4~c31b~eon:generateContent",
+            &none_cfg_body,
+        ),
+        (
+            "/v1beta/models/ollama--gemma4~c31b~eoff:generateContent",
+            &high_cfg_body,
+        ),
+        (
+            "/v1beta/models/ollama--gpt-6.2-sol:generateContent",
+            &plain_body,
+        ),
+        (
+            "/v1beta/models/models/gemma4:31b:streamGenerateContent?alt=sse",
+            &high_cfg_body,
+        ),
+    ];
+
+    for (path, body) in cases {
+        let resp = provider
+            .forward_gemini(ForwardRequest {
+                path_and_query: (*path).to_string(),
+                body: (*body).clone(),
+                content_type: Some("application/json".to_string()),
+                api_key_override: None,
+                conversation_id: None,
+            })
+            .await
+            .unwrap_or_else(|e| panic!("forward failed for {path}: {e:?}"));
+        assert_eq!(resp.status, 200, "path={path}");
+        let _ = collect_stream(resp.stream).await;
+    }
+
+    let sent = seen_bodies.lock().unwrap();
+    assert_eq!(sent.len(), 5);
+    assert_eq!(sent[0]["model"], "gemma4:31b");
+    assert_eq!(sent[0]["think"], json!(true));
+    assert_eq!(sent[1]["model"], "gemma4:31b");
+    assert_eq!(sent[1]["think"], json!(true));
+    assert_eq!(sent[2]["model"], "gemma4:31b");
+    assert_eq!(sent[2]["think"], json!(false));
+    assert_eq!(sent[3]["model"], "gpt-6.2-sol");
+    assert!(sent[3].get("think").is_none());
+    assert_eq!(sent[4]["model"], "gemma4:31b");
+    assert_eq!(sent[4]["think"], json!(true));
 }

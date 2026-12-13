@@ -6,6 +6,7 @@ use axum::extract::rejection::BytesRejection;
 use axum::extract::{OriginalUri, State};
 use axum::response::Response;
 use bytes::Bytes;
+use companion_core::{ProviderId, RoutingSlugError};
 use companion_providers::{ForwardRequest, ProviderError};
 use http::{HeaderMap, StatusCode, header};
 
@@ -41,46 +42,32 @@ pub(super) async fn proxy_gemini_handler(
         .path_and_query()
         .map(|pq| pq.as_str())
         .unwrap_or_else(|| uri.path());
-    if !path_and_query.starts_with(GEMINI_MODELS_PREFIX) {
+    let Some(route_parts) = parse_gemini_route_parts(path_and_query) else {
         return json_error_response(StatusCode::BAD_REQUEST, "invalid request path");
-    }
+    };
 
-    let model = extract_model_name(path_and_query);
-    let max_model_len = companion_core::MAX_GEMINI_MODEL_LEN
-        .max(companion_core::MAX_CODEX_MODEL_LEN)
-        .max(companion_core::MAX_OLLAMA_MODEL_LEN)
-        .max(companion_core::MAX_OPENROUTER_SLUG_LEN)
-        .max(
-            companion_core::OPENCODE_GO_MODEL_PREFIX.len()
-                + companion_core::opencode_go::MAX_OPENCODE_GO_MODEL_LEN
-                + companion_core::opencode_go::MAX_OPENCODE_GO_EFFORT_SUFFIX_LEN,
-        );
-    if model == "unknown"
-        || model.len() > max_model_len
-        || model == "."
-        || model.contains("..")
-        || model.contains(['?', '#', '/', '\\', '%', ';'])
-        || !model.bytes().all(|b| (0x21..=0x7E).contains(&b))
-    {
-        return json_error_response(StatusCode::BAD_REQUEST, "invalid request path");
-    }
-    let is_openrouter = companion_core::is_openrouter_proxy_slug(&model);
-    let is_gemini = !is_openrouter && companion_core::is_supported_gemini_model(&model);
-    let is_opencode_go =
-        !is_openrouter && !is_gemini && companion_core::is_opencode_go_model(&model);
-    let is_ollama =
-        !is_openrouter && !is_gemini && !is_opencode_go && companion_core::is_ollama_model(&model);
-    let is_codex = !is_openrouter
-        && !is_gemini
-        && !is_opencode_go
-        && !is_ollama
-        && companion_core::is_codex_model(&model);
-    if !is_openrouter && !is_gemini && !is_opencode_go && !is_ollama && !is_codex {
-        return json_error_response(
-            StatusCode::BAD_REQUEST,
-            "unsupported model: only Gemini 3.8+ and Gemini 4+, supported OpenAI Codex, Ollama, OpenRouter, or OpenCode Go (ocgo-*) models are supported (unset GOOGLE_GEMINI_BASE_URL to reach Gemini API directly)",
-        );
-    }
+    let routed = match companion_core::parse_routing_slug(route_parts.raw_slug) {
+        Ok(routed) => routed,
+        Err(
+            RoutingSlugError::Empty
+            | RoutingSlugError::TooLong { .. }
+            | RoutingSlugError::InvalidChar
+            | RoutingSlugError::PathTraversal,
+        ) => return json_error_response(StatusCode::BAD_REQUEST, "invalid request path"),
+        Err(
+            RoutingSlugError::UnknownProvider(_)
+            | RoutingSlugError::InvalidEscape(_)
+            | RoutingSlugError::DuplicateEffort
+            | RoutingSlugError::InvalidEffort(_)
+            | RoutingSlugError::EmptyUpstreamModel
+            | RoutingSlugError::InvalidUpstreamModel(_),
+        ) => {
+            return json_error_response(
+                StatusCode::BAD_REQUEST,
+                "unsupported model: only Gemini 3.8+ and Gemini 4+, supported OpenAI Codex, Ollama, OpenRouter, or OpenCode Go models are supported (unset GOOGLE_GEMINI_BASE_URL to reach Gemini API directly)",
+            );
+        }
+    };
 
     let content_type = match validate_inbound_content_type(&headers) {
         Ok(ct) => ct,
@@ -88,52 +75,84 @@ pub(super) async fn proxy_gemini_handler(
     };
 
     let active = state.active_provider().await;
-    let api_key_override = if is_gemini {
-        match validate_inbound_api_key(&headers, active.has_configured_api_key) {
-            Ok(key) => key,
-            Err(msg) => return json_error_response(StatusCode::BAD_REQUEST, msg),
+    let is_gemini = routed.target.provider == ProviderId::Gemini;
+    let (target_provider, origin, api_key_override, forward_path_and_query) = match routed
+        .target
+        .provider
+    {
+        ProviderId::Gemini => {
+            let api_key_override =
+                match validate_inbound_api_key(&headers, active.has_configured_api_key) {
+                    Ok(key) => key,
+                    Err(msg) => return json_error_response(StatusCode::BAD_REQUEST, msg),
+                };
+            let upstream_path_and_query = format!(
+                "{GEMINI_MODELS_PREFIX}{}:{}{}",
+                routed.target.upstream_model, route_parts.action, route_parts.query_with_q
+            );
+            (
+                Arc::clone(&active.provider),
+                UsageOrigin::GeminiProxy,
+                api_key_override,
+                upstream_path_and_query,
+            )
         }
-    } else {
-        None
-    };
-
-    let (target_provider, origin) = if is_openrouter {
-        let Some(openrouter) = active.openrouter_provider.as_ref() else {
-            return json_error_response(
-                StatusCode::UNAUTHORIZED,
-                "OpenRouter API key is not configured — add it in Antigravity Companion settings",
-            );
-        };
-        (Arc::clone(openrouter), UsageOrigin::OpenRouterProxy)
-    } else if is_gemini {
-        (Arc::clone(&active.provider), UsageOrigin::GeminiProxy)
-    } else if is_opencode_go {
-        let Some(opencode_go) = active.opencode_go_provider.as_ref() else {
-            return json_error_response(
-                StatusCode::UNAUTHORIZED,
-                companion_providers::OPENCODE_GO_NOT_AUTHENTICATED_MSG,
-            );
-        };
-        (
-            Arc::clone(opencode_go) as Arc<dyn companion_providers::ProviderAdapter>,
-            UsageOrigin::OpenCodeGoProxy,
-        )
-    } else if is_ollama {
-        let Some(ollama) = active.ollama_provider.as_ref() else {
-            return json_error_response(
-                StatusCode::UNAUTHORIZED,
-                "Ollama API key is not configured — add it in Antigravity Companion settings",
-            );
-        };
-        (Arc::clone(ollama), UsageOrigin::OllamaProxy)
-    } else {
-        let Some(codex) = active.codex_provider.as_ref() else {
-            return json_error_response(
-                StatusCode::UNAUTHORIZED,
-                "OpenAI Codex is not signed in — sign in with ChatGPT in Antigravity Companion settings",
-            );
-        };
-        (Arc::clone(codex), UsageOrigin::CodexProxy)
+        ProviderId::OpenAiCodex => {
+            let Some(codex) = active.codex_provider.as_ref() else {
+                return json_error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "OpenAI Codex is not signed in — sign in with ChatGPT in Antigravity Companion settings",
+                );
+            };
+            (
+                Arc::clone(codex),
+                UsageOrigin::CodexProxy,
+                None,
+                path_and_query.to_string(),
+            )
+        }
+        ProviderId::Ollama => {
+            let Some(ollama) = active.ollama_provider.as_ref() else {
+                return json_error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "Ollama API key is not configured — add it in Antigravity Companion settings",
+                );
+            };
+            (
+                Arc::clone(ollama),
+                UsageOrigin::OllamaProxy,
+                None,
+                path_and_query.to_string(),
+            )
+        }
+        ProviderId::OpenRouter => {
+            let Some(openrouter) = active.openrouter_provider.as_ref() else {
+                return json_error_response(
+                    StatusCode::UNAUTHORIZED,
+                    "OpenRouter API key is not configured — add it in Antigravity Companion settings",
+                );
+            };
+            (
+                Arc::clone(openrouter),
+                UsageOrigin::OpenRouterProxy,
+                None,
+                path_and_query.to_string(),
+            )
+        }
+        ProviderId::OpenCodeGo => {
+            let Some(opencode_go) = active.opencode_go_provider.as_ref() else {
+                return json_error_response(
+                    StatusCode::UNAUTHORIZED,
+                    companion_providers::OPENCODE_GO_NOT_AUTHENTICATED_MSG,
+                );
+            };
+            (
+                Arc::clone(opencode_go) as Arc<dyn companion_providers::ProviderAdapter>,
+                UsageOrigin::OpenCodeGoProxy,
+                None,
+                path_and_query.to_string(),
+            )
+        }
     };
 
     let started_at = Instant::now();
@@ -143,7 +162,7 @@ pub(super) async fn proxy_gemini_handler(
     let conversation_id = session_ctx.conversation_id;
     let project = session_ctx.project;
     let forward_req = ForwardRequest {
-        path_and_query: path_and_query.to_string(),
+        path_and_query: forward_path_and_query.clone(),
         body: body.clone(),
         content_type: content_type.clone(),
         api_key_override: api_key_override.clone(),
@@ -186,7 +205,7 @@ pub(super) async fn proxy_gemini_handler(
             let elapsed_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
             tracing::warn!(
                 provider = origin.provider(),
-                model = %model,
+                model = %routed.target.upstream_model,
                 error_kind = "oauth",
                 elapsed_ms,
                 retried = false,
@@ -237,11 +256,11 @@ pub(super) async fn proxy_gemini_handler(
             && let Some(healed_body) = heal_thought_signatures_for_retry(&body)
         {
             tracing::info!(
-                model = %model,
+                model = %routed.target.upstream_model,
                 "retrying Gemini request once with healed thoughtSignature / sentinel fields"
             );
             let retry_req = ForwardRequest {
-                path_and_query: path_and_query.to_string(),
+                path_and_query: forward_path_and_query.clone(),
                 body: healed_body,
                 content_type,
                 api_key_override,
@@ -277,14 +296,16 @@ pub(super) async fn proxy_gemini_handler(
     let body = if status.is_success() {
         let collector = UsageCollector::from_mode(select_tee_mode(
             upstream.content_type.as_deref(),
-            path_and_query,
+            &forward_path_and_query,
         ));
-        let model = if is_openrouter {
-            companion_core::parse_openrouter_proxy_slug(&model)
-                .map(|(canonical, _)| canonical)
-                .unwrap_or_else(|| companion_core::canonicalize_model_id(&model))
-        } else {
-            companion_core::canonicalize_model_id(&model)
+        let model = match routed.target.provider {
+            ProviderId::Gemini | ProviderId::OpenAiCodex | ProviderId::Ollama => {
+                companion_core::canonicalize_model_id(&routed.target.upstream_model)
+            }
+            ProviderId::OpenRouter => routed.target.upstream_model.clone(),
+            ProviderId::OpenCodeGo => {
+                companion_core::opencode_go_picker_model_id(&routed.target.upstream_model)
+            }
         };
         Body::from_stream(UsageTeeStream {
             inner: upstream.stream,
@@ -317,22 +338,26 @@ pub(super) async fn proxy_gemini_handler(
     }
 }
 
-fn extract_model_name(path_and_query: &str) -> String {
-    let path = path_and_query
-        .split_once('?')
-        .map_or(path_and_query, |(p, _)| p);
-    let after_prefix = path.strip_prefix(GEMINI_MODELS_PREFIX).unwrap_or(path);
-    let after_optional_models = after_prefix.strip_prefix("models/").unwrap_or(after_prefix);
-    let Some((before_action, action)) = after_optional_models.rsplit_once(':') else {
-        return "unknown".to_string();
+struct GeminiRouteParts<'a> {
+    raw_slug: &'a str,
+    action: &'a str,
+    query_with_q: &'a str,
+}
+
+fn parse_gemini_route_parts(path_and_query: &str) -> Option<GeminiRouteParts<'_>> {
+    let (path, query_with_q) = match path_and_query.split_once('?') {
+        Some((p, _)) => (p, &path_and_query[p.len()..]),
+        None => (path_and_query, ""),
     };
+    let after_prefix = path.strip_prefix(GEMINI_MODELS_PREFIX)?;
+    let after_optional_models = after_prefix.strip_prefix("models/").unwrap_or(after_prefix);
+    let (raw_slug, action) = after_optional_models.rsplit_once(':')?;
     if !matches!(action, "streamGenerateContent" | "generateContent") {
-        return "unknown".to_string();
+        return None;
     }
-    let cleaned = before_action.trim_matches('/');
-    if cleaned.is_empty() {
-        "unknown".to_string()
-    } else {
-        cleaned.to_string()
-    }
+    Some(GeminiRouteParts {
+        raw_slug,
+        action,
+        query_with_q,
+    })
 }
