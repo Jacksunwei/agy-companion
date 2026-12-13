@@ -25,7 +25,6 @@ import type {
   SidecarApiOutcome,
   SidecarToolArgsMap,
 } from "./transport.ts";
-import { OPENCODE_GO_MODEL_PREFIX } from "./catalogs.ts";
 import { formatCaughtError } from "./decoder_primitives.ts";
 
 export type OpenCodeGoModelPreset = {
@@ -215,8 +214,7 @@ function formatContextLabel(ctx: number | null | undefined): string | null {
 }
 
 function buildOpenCodeGoTooltip(model: OpenCodeGoModelPreset): TooltipContent {
-  const namespacedId = `${OPENCODE_GO_MODEL_PREFIX}${model.id}`;
-  const ctx = model.context_window ?? getModelContextWindow(namespacedId);
+  const ctx = model.context_window ?? getModelContextWindow(model.id, "opencode-go");
   const parts: string[] = [];
   const ctxLabel = formatContextLabel(ctx);
   if (ctxLabel) parts.push(ctxLabel);
@@ -230,7 +228,7 @@ function buildOpenCodeGoTooltip(model: OpenCodeGoModelPreset): TooltipContent {
     publisher: model.publisher ?? null,
     desc: model.description ?? "Served via OpenCode Go.",
     meta: parts.join(" \u00b7 "),
-    price: getModelListPrice(namespacedId),
+    price: getModelListPrice(model.id, "opencode-go"),
   };
 }
 

@@ -812,7 +812,7 @@ export function buildUsageView(
   if (state.usageGroup === "model") {
     const rankedModels = rankBreakdownRows(
       summary.by_model.map((row) => {
-        const label = formatModelLabel(row.key, presets, row.model_display_name);
+        const label = formatModelLabel(row.key, presets, row.model_display_name, row.provider);
         const c = costs.byModelKey.get(usageModelKey(row)) ?? null;
         return {
           row: { row, label },

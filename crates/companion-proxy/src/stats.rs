@@ -208,7 +208,7 @@ impl ProxyStats {
         conversation_id: Option<&str>,
     ) {
         let mut s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let model = companion_core::canonicalize_model_id(model);
+        let model = companion_core::canonicalize_usage_model_for_provider(provider, model);
         let timestamp_ms = unix_timestamp_ms();
         s.global
             .record_call(provider, source, &model, usage, latency_ms, timestamp_ms);
@@ -824,5 +824,48 @@ mod tests {
         assert!(models.contains(&"gemma4:31b"));
         assert!(models.contains(&"qwen3-max"));
         assert_eq!(global.by_model.len(), 3);
+    }
+
+    #[test]
+    fn preserves_opencode_go_bare_model_and_normalizes_legacy_ocgo_prefix() {
+        let stats = ProxyStats::new();
+        let usage = GeminiUsageMetadata {
+            prompt_token_count: 100,
+            candidates_token_count: 20,
+            cached_content_token_count: 50,
+            thoughts_token_count: 5,
+        };
+
+        stats.record_call("opencode-go", "proxy", "qwen4-max", &usage, 15);
+        stats.record_call(
+            "opencode-go",
+            "proxy",
+            "ocgo-deepseek-v4.1-flash",
+            &usage,
+            25,
+        );
+        stats.record_call("opencode-go", "proxy", "deepseek-v4.1-flash", &usage, 35);
+
+        let snap = stats.snapshot();
+        assert_eq!(snap.recent_calls.len(), 3);
+        assert_eq!(snap.recent_calls[0].model, "qwen4-max");
+        assert_eq!(snap.recent_calls[1].model, "deepseek-v4.1-flash");
+        assert_eq!(snap.recent_calls[2].model, "deepseek-v4.1-flash");
+
+        assert_eq!(snap.by_model.len(), 2);
+        let ds = snap
+            .by_model
+            .iter()
+            .find(|m| m.model == "deepseek-v4.1-flash")
+            .expect("folded deepseek row");
+        assert_eq!(ds.requests, 2);
+        assert_eq!(ds.input_tokens, 200);
+        let qwen = snap
+            .by_model
+            .iter()
+            .find(|m| m.model == "qwen4-max")
+            .expect("preserved qwen4-max row");
+        assert_eq!(qwen.requests, 1);
+        assert_eq!(qwen.input_tokens, 100);
     }
 }

@@ -1080,7 +1080,11 @@ test("initial OpenCode Go hydration routes settings -> monitor without pinning t
   };
   t.mock.method(globalThis, "fetch", async (path: string) => fetchHandler(path));
 
-  for (const userClickedSettingsFirst of [false, true] as const) {
+  for (const [sessionModel, userClickedSettingsFirst] of [
+    ["ocgo-future-ocgo-live", false],
+    ["ocgo-future-ocgo-live", true],
+    ["future-ocgo-live", false],
+  ] as const) {
     const env = installFakeDom();
     let tornDown = false;
     let mounted: ReturnType<typeof mountApp> = null;
@@ -1116,7 +1120,7 @@ test("initial OpenCode Go hydration routes settings -> monitor without pinning t
           {
             provider: "opencode-go",
             source: "proxy",
-            model: "ocgo-future-ocgo-live",
+            model: sessionModel,
             model_display_name: "Future Ocgo Live",
             requests: 1,
             input_tokens: 1_000_000,
@@ -1189,8 +1193,12 @@ test("initial OpenCode Go hydration routes settings -> monitor without pinning t
         );
         // Monitor must repaint with newly arrived live OpenCode Go USD pricing ($2.00 + $0.80 = $2.80)
         assert.ok(
+          root.querySelector("#panel-monitor")!.textContent.includes("Future Ocgo Live"),
+          `Monitor must render Future Ocgo Live label for ${sessionModel}`,
+        );
+        assert.ok(
           root.querySelector("#panel-monitor")!.textContent.includes("$2.80"),
-          "Monitor must repaint with live OpenCode Go pricing",
+          `Monitor must repaint with live OpenCode Go pricing for ${sessionModel}`,
         );
       }
     } finally {

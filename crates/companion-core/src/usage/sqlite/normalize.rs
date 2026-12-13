@@ -48,21 +48,27 @@ impl SqliteUsageSink {
             .map(|v| v != 0)
             .map_err(|err| self.db_error(err))?;
 
-        let collect_model_rewrites = |table: &str| -> Result<Vec<(String, String)>, CoreError> {
-            let sql = format!("SELECT DISTINCT model FROM {table}");
-            let mut stmt = conn.prepare(&sql).map_err(|err| self.db_error(err))?;
-            let rows = stmt
-                .query_map([], |row| row.get::<_, String>(0))
-                .map_err(|err| self.db_error(err))?;
-            let mut rewrites = Vec::new();
-            for row in rows {
-                let raw_model = row.map_err(|err| self.db_error(err))?;
-                if let Some(canonical) = canonicalize_persisted_model(&raw_model) {
-                    rewrites.push((canonical, raw_model));
+        let collect_model_rewrites =
+            |table: &str| -> Result<Vec<(String, String, String)>, CoreError> {
+                let sql = format!("SELECT DISTINCT provider, model FROM {table}");
+                let mut stmt = conn.prepare(&sql).map_err(|err| self.db_error(err))?;
+                let rows = stmt
+                    .query_map([], |row| {
+                        Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                    })
+                    .map_err(|err| self.db_error(err))?;
+                let mut rewrites = Vec::new();
+                for row in rows {
+                    let (provider, raw_model) = row.map_err(|err| self.db_error(err))?;
+                    if provider == "opencode-go" {
+                        continue;
+                    }
+                    if let Some(canonical) = canonicalize_persisted_model(&raw_model) {
+                        rewrites.push((canonical, provider, raw_model));
+                    }
                 }
-            }
-            Ok(rewrites)
-        };
+                Ok(rewrites)
+            };
 
         let usage_model_rewrites = collect_model_rewrites("usage_events")?;
         let observed_model_rewrites = collect_model_rewrites("observed_models")?;
@@ -80,11 +86,13 @@ impl SqliteUsageSink {
 
             if !usage_model_rewrites.is_empty() {
                 let mut update_model_stmt = tx
-                    .prepare("UPDATE usage_events SET model = ?1 WHERE model = ?2")
+                    .prepare(
+                        "UPDATE usage_events SET model = ?1 WHERE provider = ?2 AND model = ?3",
+                    )
                     .map_err(|err| self.db_error(err))?;
-                for (canonical, raw_model) in usage_model_rewrites {
+                for (canonical, provider, raw_model) in usage_model_rewrites {
                     let count = update_model_stmt
-                        .execute(params![canonical, raw_model])
+                        .execute(params![canonical, provider, raw_model])
                         .map_err(|err| self.db_error(err))?;
                     updated = updated.saturating_add(count);
                 }
@@ -203,7 +211,7 @@ impl SqliteUsageSink {
                         "INSERT INTO observed_models (provider, model, compaction_limit_tokens, updated_at_utc)
                          SELECT provider, ?1, compaction_limit_tokens, updated_at_utc
                          FROM observed_models
-                         WHERE model = ?2
+                         WHERE provider = ?2 AND model = ?3
                          ON CONFLICT(provider, model) DO UPDATE SET
                              compaction_limit_tokens = CASE
                                  WHEN observed_models.compaction_limit_tokens IS NULL THEN excluded.compaction_limit_tokens
@@ -214,14 +222,14 @@ impl SqliteUsageSink {
                     )
                     .map_err(|err| self.db_error(err))?;
                 let mut delete_obs_stmt = tx
-                    .prepare("DELETE FROM observed_models WHERE model = ?1")
+                    .prepare("DELETE FROM observed_models WHERE provider = ?1 AND model = ?2")
                     .map_err(|err| self.db_error(err))?;
-                for (canonical, raw_model) in observed_model_rewrites {
+                for (canonical, provider, raw_model) in observed_model_rewrites {
                     upsert_obs_stmt
-                        .execute(params![canonical, raw_model])
+                        .execute(params![canonical, provider, raw_model])
                         .map_err(|err| self.db_error(err))?;
                     let deleted = delete_obs_stmt
-                        .execute(params![raw_model])
+                        .execute(params![provider, raw_model])
                         .map_err(|err| self.db_error(err))?;
                     updated = updated.saturating_add(deleted);
                 }

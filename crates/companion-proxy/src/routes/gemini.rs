@@ -302,10 +302,7 @@ pub(super) async fn proxy_gemini_handler(
             ProviderId::Gemini | ProviderId::OpenAiCodex | ProviderId::Ollama => {
                 companion_core::canonicalize_model_id(&routed.target.upstream_model)
             }
-            ProviderId::OpenRouter => routed.target.upstream_model.clone(),
-            ProviderId::OpenCodeGo => {
-                companion_core::opencode_go_picker_model_id(&routed.target.upstream_model)
-            }
+            ProviderId::OpenRouter | ProviderId::OpenCodeGo => routed.target.upstream_model.clone(),
         };
         Body::from_stream(UsageTeeStream {
             inner: upstream.stream,

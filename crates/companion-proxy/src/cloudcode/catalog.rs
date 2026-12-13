@@ -1,10 +1,11 @@
 use std::collections::HashMap;
 
 use companion_core::{
-    DEFAULT_GEMINI_CONTEXT_WINDOW, DEFAULT_GEMINI_MAX_OUTPUT_TOKENS, FALLBACK_CODEX_CONTEXT_WINDOW,
-    FALLBACK_CODEX_MAX_OUTPUT_TOKENS, FALLBACK_OLLAMA_CONTEXT_WINDOW,
-    FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS, OllamaThinkingSupport, OpenRouterModelPriceRecord,
-    compute_compaction_window, find_curated_codex_model, find_curated_ollama_model,
+    CanonicalModelRef, DEFAULT_GEMINI_CONTEXT_WINDOW, DEFAULT_GEMINI_MAX_OUTPUT_TOKENS,
+    FALLBACK_CODEX_CONTEXT_WINDOW, FALLBACK_CODEX_MAX_OUTPUT_TOKENS,
+    FALLBACK_OLLAMA_CONTEXT_WINDOW, FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS, OllamaThinkingSupport,
+    OpenRouterModelPriceRecord, ProviderId, RoutingEffort, compute_compaction_window,
+    encode_routing_slug, find_curated_codex_model, find_curated_ollama_model,
     find_opencode_go_model, is_supported_gemini_model, ollama_picker_display_name,
     opencode_go_display_name, opencode_go_model_limits, opencode_go_upstream_model,
     openrouter_display_name, openrouter_to_proxy_slug, split_opencode_go_effort_suffix,
@@ -201,6 +202,21 @@ fn pretty_codex_model_name(model_id: &str) -> String {
         .join(" ")
 }
 
+fn canonical_model_url(
+    provider: ProviderId,
+    upstream_model: &str,
+    effort: Option<RoutingEffort>,
+) -> String {
+    let slug = encode_routing_slug(
+        &CanonicalModelRef {
+            provider,
+            upstream_model: upstream_model.to_string(),
+        },
+        effort,
+    );
+    format!("gemini-api://{slug}")
+}
+
 fn build_injected_codex_variant_details(
     raw_id: &str,
     variant: &ThinkingVariant,
@@ -224,7 +240,11 @@ fn build_injected_codex_variant_details(
     details_map.insert("displayName".to_string(), json!(display_name));
     details_map.insert(
         "modelUrl".to_string(),
-        json!(format!("gemini-api://{raw_id}")),
+        json!(canonical_model_url(
+            ProviderId::OpenAiCodex,
+            raw_id,
+            RoutingEffort::parse_wire(variant.suffix)
+        )),
     );
     details_map.insert("maxTokens".to_string(), json!(max_tokens));
     details_map.insert("maxOutputTokens".to_string(), json!(max_output_tokens));
@@ -332,7 +352,11 @@ fn build_injected_ollama_variant_details(
     details_map.insert("displayName".to_string(), json!(display_name));
     details_map.insert(
         "modelUrl".to_string(),
-        json!(format!("gemini-api://{raw_id}")),
+        json!(canonical_model_url(
+            ProviderId::Ollama,
+            raw_id,
+            variant.and_then(|v| RoutingEffort::parse_wire(v.suffix))
+        )),
     );
     details_map.insert("maxTokens".to_string(), json!(max_tokens));
     details_map.insert("maxOutputTokens".to_string(), json!(max_output_tokens));
@@ -384,7 +408,7 @@ fn build_injected_opencode_go_details(
     variant: Option<&ThinkingVariant>,
 ) -> Value {
     let upstream = opencode_go_upstream_model(picker_id).unwrap_or(picker_id);
-    let (base_upstream, _) = split_opencode_go_effort_suffix(upstream);
+    let (base_upstream, explicit_effort) = split_opencode_go_effort_suffix(upstream);
     let supports_thinking = variant.map_or_else(
         || find_opencode_go_model(base_upstream).is_some_and(|m| m.reasoning_supported),
         |v| v.supports_thinking,
@@ -396,12 +420,19 @@ fn build_injected_opencode_go_details(
         Some(v) => format!("{display_base} ({})", v.label_effort),
         None => display_base,
     };
+    let effort = variant
+        .and_then(|v| RoutingEffort::parse_wire(v.suffix))
+        .or_else(|| explicit_effort.and_then(RoutingEffort::parse_wire));
     let mut details_map = Map::new();
     details_map.insert("model".to_string(), json!(enum_name));
     details_map.insert("displayName".to_string(), json!(display_name));
     details_map.insert(
         "modelUrl".to_string(),
-        json!(format!("gemini-api://{picker_id}")),
+        json!(canonical_model_url(
+            ProviderId::OpenCodeGo,
+            base_upstream,
+            effort
+        )),
     );
     details_map.insert("maxTokens".to_string(), json!(max_tokens));
     details_map.insert("maxOutputTokens".to_string(), json!(max_output_tokens));
@@ -569,7 +600,11 @@ fn build_injected_variant_details(
     details_map.insert("displayName".to_string(), json!(display_name));
     details_map.insert(
         "modelUrl".to_string(),
-        json!(format!("gemini-api://{raw_id}")),
+        json!(canonical_model_url(
+            ProviderId::Gemini,
+            raw_id,
+            RoutingEffort::parse_wire(variant.suffix)
+        )),
     );
     details_map.insert(
         "supportsThinking".to_string(),
@@ -822,7 +857,7 @@ fn append_injected_model_ids_to_sorts(
 ///    `"<Model> (AI Studio) (<Effort>)"` gives base label `"<Model> (AI Studio)"` with a
 ///    working Low / Medium / High / Extra submenu (and likewise `(<Backend>)` for other
 ///    providers such as `(Codex)`).
-/// 3. Each injected variant sets `modelUrl: "gemini-api://<model>"` so Antigravity's
+/// 3. Each injected variant sets `modelUrl: "gemini-api://<routing_slug>"` so Antigravity's
 ///    `RoutingClient` routes only backend-labeled proxy models (e.g. `(AI Studio)`, `(Codex)`)
 ///    to `GOOGLE_GEMINI_BASE_URL` (`http://127.0.0.1:<port>`) while original Google models
 ///    route untouched.

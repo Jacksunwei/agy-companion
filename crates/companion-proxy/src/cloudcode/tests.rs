@@ -147,10 +147,16 @@ fn merge_available_models_appends_to_recommended_group0_with_ai_studio_suffix_an
     // parseLabelSlug collapses them into one "(AI Studio)" row with Thinking effort submenu.
     let h_low = &merged["models"]["companion/gemini-4-hydrogen-low"];
     let h_xhigh = &merged["models"]["companion/gemini-4-hydrogen-xhigh"];
-    assert_eq!(h_low["modelUrl"], "gemini-api://gemini-4-hydrogen");
+    assert_eq!(
+        h_low["modelUrl"],
+        "gemini-api://gemini--gemini-4-hydrogen~elow"
+    );
     assert_eq!(h_low["thinkingLevel"], 1);
     assert_eq!(h_low["displayName"], "Gemini 4 Hydrogen (AI Studio) (Low)");
-    assert_eq!(h_xhigh["modelUrl"], "gemini-api://gemini-4-hydrogen");
+    assert_eq!(
+        h_xhigh["modelUrl"],
+        "gemini-api://gemini--gemini-4-hydrogen~exhigh"
+    );
     assert_eq!(h_xhigh["thinkingLevel"], 7);
     assert_eq!(
         h_xhigh["displayName"],
@@ -1487,7 +1493,10 @@ fn merge_available_models_assigns_deterministic_slots_independent_of_default_mod
         neon_xhigh["displayName"],
         "Gemini 4 Neon (AI Studio) (XHigh)"
     );
-    assert_eq!(neon_xhigh["modelUrl"], "gemini-api://gemini-4-neon");
+    assert_eq!(
+        neon_xhigh["modelUrl"],
+        "gemini-api://gemini--gemini-4-neon~exhigh"
+    );
 }
 
 #[test]
@@ -1572,7 +1581,10 @@ fn merge_available_models_inherits_upstream_compaction_experiments_and_strips_ve
         neon_proxy["displayName"],
         "Gemini 4 Neon (AI Studio) (High)"
     );
-    assert_eq!(neon_proxy["modelUrl"], "gemini-api://gemini-4-neon");
+    assert_eq!(
+        neon_proxy["modelUrl"],
+        "gemini-api://gemini--gemini-4-neon~ehigh"
+    );
     assert_eq!(neon_proxy["apiProvider"], "API_PROVIDER_GOOGLE_GEMINI");
     assert_eq!(neon_proxy["maxTokens"], 1048576);
     assert_eq!(neon_proxy["maxOutputTokens"], 65536);
@@ -2775,15 +2787,17 @@ fn merge_available_models_multi_provider_allocates_31_of_32_slots_with_explicit_
         let entry = models
             .get(variant_id)
             .unwrap_or_else(|| panic!("missing Codex variant {variant_id}"));
-        let raw_model_id = variant_id
+        let (raw_model_id, suffix) = variant_id
             .strip_prefix("companion/")
             .unwrap()
             .rsplit_once('-')
-            .unwrap()
-            .0;
+            .unwrap();
         assert_eq!(entry["model"], expected_slot);
         assert_eq!(entry["displayName"], expected_name);
-        assert_eq!(entry["modelUrl"], format!("gemini-api://{raw_model_id}"));
+        assert_eq!(
+            entry["modelUrl"],
+            format!("gemini-api://codex--{raw_model_id}~e{suffix}")
+        );
         assert_eq!(entry["maxTokens"], expected_max_tokens);
         assert_eq!(entry["maxOutputTokens"], 128_000);
         assert_eq!(entry["supportsThinking"], true);
@@ -3380,7 +3394,13 @@ fn merge_available_models_all_providers_pins_ollama_effort_variants_m365_to_m392
                         entry["displayName"],
                         format!("{} (Ollama) ({label_effort})", curated.display_name)
                     );
-                    assert_eq!(entry["modelUrl"], format!("gemini-api://{}", curated.id));
+                    assert_eq!(
+                        entry["modelUrl"],
+                        format!(
+                            "gemini-api://ollama--{}~e{suffix}",
+                            curated.id.replace(':', "~c")
+                        )
+                    );
                     assert_eq!(entry["maxTokens"], curated.context_window);
                     assert_eq!(entry["maxOutputTokens"], curated.max_output_tokens);
                     assert_eq!(entry["supportsThinking"], true);
@@ -3434,7 +3454,10 @@ fn merge_available_models_all_providers_pins_ollama_effort_variants_m365_to_m392
                 );
                 assert_eq!(
                     off_entry["modelUrl"],
-                    format!("gemini-api://{}", curated.id)
+                    format!(
+                        "gemini-api://ollama--{}~eoff",
+                        curated.id.replace(':', "~c")
+                    )
                 );
                 assert_eq!(off_entry["supportsThinking"], false);
                 assert!(off_entry.get("thinkingLevel").is_none());
@@ -3447,7 +3470,10 @@ fn merge_available_models_all_providers_pins_ollama_effort_variants_m365_to_m392
                     on_entry["displayName"],
                     format!("{} (Ollama) (On)", curated.display_name)
                 );
-                assert_eq!(on_entry["modelUrl"], format!("gemini-api://{}", curated.id));
+                assert_eq!(
+                    on_entry["modelUrl"],
+                    format!("gemini-api://ollama--{}~eon", curated.id.replace(':', "~c"))
+                );
                 assert_eq!(on_entry["supportsThinking"], true);
                 assert!(on_entry.get("thinkingLevel").is_none());
                 assert_eq!(on_entry["supportsThoughtCirculation"], true);
@@ -3526,7 +3552,7 @@ fn merge_available_models_all_providers_maps_dynamic_ollama_to_m396_plus_and_res
     assert_eq!(dyn_entry["supportsThinking"], false);
     assert!(dyn_entry.get("supportsThoughtCirculation").is_none());
     assert_eq!(dyn_entry["supportsImages"], false);
-    assert_eq!(dyn_entry["modelUrl"], "gemini-api://qwen3.5:32b");
+    assert_eq!(dyn_entry["modelUrl"], "gemini-api://ollama--qwen3.5~c32b");
 
     // 2. Slot pressure: 60 occupied slots (M334..=M393, 6 free) reserves ollama_default_model
     // (gemma4:31b = 2 slots: -off/-on) + glm-5.3 (3 slots, alphabetically before kimi-k3.1-pro),
@@ -5211,7 +5237,7 @@ fn opencode_go_models_use_their_own_band_and_never_touch_shared_slots() {
     );
     let models = merged["models"].as_object().unwrap();
     let kimi = &models["companion/ocgo-kimi-k3"];
-    assert_eq!(kimi["modelUrl"], "gemini-api://ocgo-kimi-k3");
+    assert_eq!(kimi["modelUrl"], "gemini-api://ocgo--kimi-k3");
     assert_eq!(kimi["displayName"], "Kimi K3 (OpenCode Go)");
     assert_eq!(kimi["maxTokens"], 1_048_576);
     assert!(models.get("companion/not-namespaced").is_none());
@@ -5301,7 +5327,10 @@ fn opencode_go_effort_variants_form_one_thinking_group() {
         max["displayName"],
         "DeepSeek V4.1 Flash (OpenCode Go) (Max)"
     );
-    assert_eq!(max["modelUrl"], "gemini-api://ocgo-deepseek-v4.1-flash");
+    assert_eq!(
+        max["modelUrl"],
+        "gemini-api://ocgo--deepseek-v4.1-flash~emax"
+    );
     assert_eq!(max["thinkingLevel"], 6);
     assert_eq!(
         models["companion/ocgo-deepseek-v4.1-flash-low"]["thinkingLevel"],
@@ -5550,6 +5579,10 @@ fn opencode_go_supports_thinking_and_thought_circulation_reflect_catalog() {
     // Explicit `-<effort>` suffix without variant strips suffix before catalog lookup (capability, display name, limits).
     let explicit_suffix = merge_opencode_go_only(&empty, &["ocgo-grok-4.7-high"]);
     let explicit_entry = &explicit_suffix["models"]["companion/ocgo-grok-4.7-high"];
+    assert_eq!(
+        explicit_entry["modelUrl"],
+        "gemini-api://ocgo--grok-4.7~ehigh"
+    );
     assert_eq!(explicit_entry["supportsThinking"], true);
     assert_eq!(explicit_entry["supportsThoughtCirculation"], true);
     assert_eq!(explicit_entry["displayName"], "Grok 4.7 (OpenCode Go)");

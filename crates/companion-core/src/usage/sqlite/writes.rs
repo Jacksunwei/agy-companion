@@ -6,7 +6,7 @@ use super::{SqliteUsageSink, should_invalidate_connection, u64_to_sqlite_i64};
 use crate::config::CoreError;
 use crate::usage::{
     LsSyncWatermark, ObservedModel, UsageEvent, canonicalize_project_path,
-    canonicalize_usage_model_or_display, normalize_utc_timestamp, sanitize_conversation_id,
+    canonicalize_usage_model_for_provider, normalize_utc_timestamp, sanitize_conversation_id,
     sanitize_model_display_name, sanitize_response_id,
 };
 
@@ -218,7 +218,7 @@ fn execute_upsert_usage_event(
         .model_display_name
         .as_deref()
         .and_then(sanitize_model_display_name);
-    let model = canonicalize_usage_model_or_display(&event.model);
+    let model = canonicalize_usage_model_for_provider(&event.provider, &event.model);
     let project = event.project.as_deref().and_then(canonicalize_project_path);
     let ttft_ms = event.ttft_ms.map(u64_to_sqlite_i64);
     let cascade_step_index = event.cascade_step_index.map(i64::from);
@@ -347,7 +347,7 @@ impl SqliteUsageSink {
     pub fn upsert_observed_model(&self, observed: &ObservedModel) -> Result<bool, CoreError> {
         let updated_at = normalize_utc_timestamp(&observed.updated_at_utc)
             .unwrap_or_else(|| observed.updated_at_utc.clone());
-        let model = canonicalize_usage_model_or_display(&observed.model);
+        let model = canonicalize_usage_model_for_provider(&observed.provider, &observed.model);
         let compaction_limit = observed.compaction_limit_tokens.map(u64_to_sqlite_i64);
 
         let mut conn_guard = self

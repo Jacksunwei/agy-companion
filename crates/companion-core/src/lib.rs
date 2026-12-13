@@ -148,9 +148,10 @@ pub use usage::{
     MIN_CONVERSATION_ID_LEN, NoopUsageSink, ObservedModel, SessionUsage, SessionUsageRow,
     SessionUsageScope, SessionUsageTotals, TelemetrySource, USAGE_DB_FILENAME,
     USAGE_DB_SCHEMA_VERSION, UsageBreakdownRow, UsageBucket, UsageEvent, UsageProjectModelRow,
-    UsageRange, UsageSink, UsageSummary, canonicalize_project_path, default_agy_projects_dir,
-    default_agy_summaries_db, fallback_agy_worktree_project_name, format_agy_project_key,
-    is_agy_project_key, is_agy_worktree_path, load_agy_project_names, normalize_utc_timestamp,
+    UsageRange, UsageSink, UsageSummary, canonicalize_project_path,
+    canonicalize_usage_model_for_provider, default_agy_projects_dir, default_agy_summaries_db,
+    fallback_agy_worktree_project_name, format_agy_project_key, is_agy_project_key,
+    is_agy_worktree_path, load_agy_project_names, normalize_utc_timestamp,
     sanitize_conversation_id, sanitize_model_display_name, sanitize_project_path,
     sanitize_response_id,
 };

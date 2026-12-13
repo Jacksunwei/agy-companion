@@ -1805,7 +1805,7 @@ async fn cloudcode_fetch_available_models_merges_and_v1internal_streams_passthro
     );
     assert_eq!(
         parsed["models"]["companion/gemini-4-hydrogen-xhigh"]["modelUrl"],
-        "gemini-api://gemini-4-hydrogen"
+        "gemini-api://gemini--gemini-4-hydrogen~exhigh"
     );
     assert_eq!(
         parsed["models"]["companion/gemini-4-hydrogen-xhigh"]["thinkingLevel"],
@@ -4471,7 +4471,7 @@ async fn fetch_available_models_captures_upstream_and_injected_entries_into_shar
     assert!(
         snap1
             .values()
-            .any(|e| { e.model_url.as_deref() == Some("gemini-api://gpt-6.2-sol") }),
+            .any(|e| { e.model_url.as_deref() == Some("gemini-api://codex--gpt-6.2-sol~elow") }),
         "expected injected Codex modelUrl in shared upstream catalog: {snap1:?}"
     );
 
@@ -4568,7 +4568,7 @@ async fn cloudcode_fetch_available_models_gates_ollama_only_and_all_providers_wi
     );
     assert_eq!(
         ollama_models["companion/gemma4:31b-on"]["modelUrl"],
-        "gemini-api://gemma4:31b"
+        "gemini-api://ollama--gemma4~c31b~eon"
     );
     assert_eq!(
         ollama_models["companion/gemma4:31b-on"]["supportsThinking"],
@@ -4589,7 +4589,7 @@ async fn cloudcode_fetch_available_models_gates_ollama_only_and_all_providers_wi
     );
     assert_eq!(
         ollama_models["companion/gemma4:31b-off"]["modelUrl"],
-        "gemini-api://gemma4:31b"
+        "gemini-api://ollama--gemma4~c31b~eoff"
     );
     assert_eq!(
         ollama_models["companion/gemma4:31b-off"]["supportsThinking"],
@@ -4619,12 +4619,12 @@ async fn cloudcode_fetch_available_models_gates_ollama_only_and_all_providers_wi
     assert_eq!(
         snap.get("MODEL_PLACEHOLDER_M375")
             .and_then(|e| e.model_url.as_deref()),
-        Some("gemini-api://gemma4:31b")
+        Some("gemini-api://ollama--gemma4~c31b~eon")
     );
     assert_eq!(
         snap.get("MODEL_PLACEHOLDER_M395")
             .and_then(|e| e.model_url.as_deref()),
-        Some("gemini-api://gemma4:31b")
+        Some("gemini-api://ollama--gemma4~c31b~eoff")
     );
 
     // 2. Ollama authenticated but enabled_models: [] -> Day-0 untouched pass-through!
@@ -7110,14 +7110,11 @@ async fn canonical_routing_dispatches_all_five_providers_and_legacy_fallback() {
                 "openrouter".to_string(),
                 "anthropic/claude-opus-5.5".to_string()
             ),
-            (
-                "opencode-go".to_string(),
-                "ocgo-deepseek-v4.1-flash".to_string()
-            ),
+            ("opencode-go".to_string(), "deepseek-v4.1-flash".to_string()),
             ("gemini".to_string(), "gemini-4-hydrogen".to_string()),
             ("ollama".to_string(), "gemma4:31b".to_string()),
             ("openai-codex".to_string(), "gpt-6.2-sol".to_string()),
-            ("opencode-go".to_string(), "ocgo-glm-5.4".to_string()),
+            ("opencode-go".to_string(), "glm-5.4".to_string()),
         ]
     );
 

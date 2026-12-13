@@ -399,7 +399,7 @@ fn models_json_flag_emits_valid_custom_models_config_for_custom_port() {
     assert_eq!(models.len(), 5);
     assert_eq!(
         models[0]["modelName"],
-        "gemini-api://http://127.0.0.1:5252/models/gemini-3.8-flash"
+        "gemini-api://http://127.0.0.1:5252/models/gemini--gemini-3.8-flash"
     );
     assert_eq!(
         models[0]["label"],
@@ -407,7 +407,7 @@ fn models_json_flag_emits_valid_custom_models_config_for_custom_port() {
     );
     assert_eq!(
         models[1]["modelName"],
-        "gemini-api://http://127.0.0.1:5252/models/gemini-4-carbon"
+        "gemini-api://http://127.0.0.1:5252/models/gemini--gemini-4-carbon"
     );
     assert_eq!(
         models[1]["label"],
@@ -415,12 +415,12 @@ fn models_json_flag_emits_valid_custom_models_config_for_custom_port() {
     );
     assert_eq!(
         models[2]["modelName"],
-        "gemini-api://http://127.0.0.1:5252/models/gemini-4-neon"
+        "gemini-api://http://127.0.0.1:5252/models/gemini--gemini-4-neon"
     );
     assert_eq!(models[2]["label"], "Antigravity Companion (gemini-4-neon)");
     assert_eq!(
         models[3]["modelName"],
-        "gemini-api://http://127.0.0.1:5252/models/gemini-4-hydrogen"
+        "gemini-api://http://127.0.0.1:5252/models/gemini--gemini-4-hydrogen"
     );
     assert_eq!(
         models[3]["label"],
@@ -428,7 +428,7 @@ fn models_json_flag_emits_valid_custom_models_config_for_custom_port() {
     );
     assert_eq!(
         models[4]["modelName"],
-        "gemini-api://http://127.0.0.1:5252/models/gemini-4-argon"
+        "gemini-api://http://127.0.0.1:5252/models/gemini--gemini-4-argon"
     );
     assert_eq!(models[4]["label"], "Antigravity Companion (gemini-4-argon)");
     assert!(!stdout.contains("AIzaSyModelsSecret4444"));
@@ -463,7 +463,7 @@ fn config_env_precedence_and_eager_path_traversal_rejection() {
         serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).expect("valid json");
     assert_eq!(
         parsed["customModelsConfig"]["customModels"][0]["modelName"],
-        "gemini-api://http://127.0.0.1:5353/models/gemini-3.9-pro"
+        "gemini-api://http://127.0.0.1:5353/models/gemini--gemini-3.9-pro"
     );
 
     // Explicit --config overrides even an invalid AGY_COMPANION_CONFIG
@@ -481,7 +481,7 @@ fn config_env_precedence_and_eager_path_traversal_rejection() {
         serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).expect("valid json");
     assert_eq!(
         parsed["customModelsConfig"]["customModels"][0]["modelName"],
-        "gemini-api://http://127.0.0.1:5454/models/gemini-4-hydrogen"
+        "gemini-api://http://127.0.0.1:5454/models/gemini--gemini-4-hydrogen"
     );
 
     // serve eagerly rejects path traversal in XDG_DATA_HOME with zero stdout
@@ -1154,18 +1154,86 @@ fn models_json_appends_ollama_models_only_when_auth_ollama_exists() {
     assert_eq!(after_models.len(), 8);
     assert_eq!(
         after_models[0]["modelName"],
-        "gemini-api://http://127.0.0.1:5252/models/gemini-4-hydrogen"
+        "gemini-api://http://127.0.0.1:5252/models/gemini--gemini-4-hydrogen"
     );
     assert_eq!(
         after_models[5]["modelName"],
-        "gemini-api://http://127.0.0.1:5252/models/gemma4:31b"
+        "gemini-api://http://127.0.0.1:5252/models/ollama--gemma4~c31b"
     );
     assert_eq!(
         after_models[6]["modelName"],
-        "gemini-api://http://127.0.0.1:5252/models/kimi-k3.1-pro"
+        "gemini-api://http://127.0.0.1:5252/models/ollama--kimi-k3.1-pro"
     );
     assert_eq!(
         after_models[7]["modelName"],
-        "gemini-api://http://127.0.0.1:5252/models/deepseek-v4-pro:0813"
+        "gemini-api://http://127.0.0.1:5252/models/ollama--deepseek-v4-pro~c0813"
     );
+}
+
+#[test]
+fn models_json_emits_canonical_or_and_ocgo_routing_slugs_with_bare_labels() {
+    use companion_core::{OpenCodeGoCredentials, OpenRouterCredentials, SecretString};
+
+    let temp = TempDir::new().expect("tempdir");
+    let cfg_path = temp.path().join("config.json");
+    let mut cfg = Config::default();
+    cfg.providers.openrouter.enabled_models = vec!["anthropic/claude-sonnet-5.5".to_string()];
+    cfg.providers.opencode_go.enabled_models =
+        vec!["deepseek-v4.1-flash".to_string(), "qwen4-max".to_string()];
+    cfg.save_secure(&cfg_path).expect("save_secure");
+
+    let store = FileAuthStore::for_config_path(&cfg_path).expect("auth store");
+    store
+        .save_openrouter(&OpenRouterCredentials::new(SecretString::new(
+            "sk-or-v1-cli-models-secret",
+        )))
+        .expect("save openrouter auth");
+    store
+        .save_opencode_go(&OpenCodeGoCredentials::parse("sk-ocgo-cli-models-secret").unwrap())
+        .expect("save opencode_go auth");
+
+    let out = isolated_cli_command(temp.path())
+        .args(["models", "--json", "--port", "5252", "--config"])
+        .arg(&cfg_path)
+        .output()
+        .expect("run models");
+    assert_eq!(out.status.code(), Some(0));
+
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(!stdout.contains("sk-or-v1-cli-models-secret"));
+    assert!(!stderr.contains("sk-or-v1-cli-models-secret"));
+    assert!(!stdout.contains("sk-ocgo-cli-models-secret"));
+    assert!(!stderr.contains("sk-ocgo-cli-models-secret"));
+
+    let parsed: Value = serde_json::from_slice(&out.stdout).expect("valid json");
+    let models = parsed["customModelsConfig"]["customModels"]
+        .as_array()
+        .unwrap();
+    let pairs: Vec<(&str, &str)> = models
+        .iter()
+        .map(|entry| {
+            (
+                entry["modelName"].as_str().unwrap(),
+                entry["label"].as_str().unwrap(),
+            )
+        })
+        .collect();
+
+    assert!(pairs.contains(&(
+        "gemini-api://http://127.0.0.1:5252/models/gemini--gemini-4-hydrogen",
+        "Antigravity Companion (gemini-4-hydrogen)",
+    )));
+    assert!(pairs.contains(&(
+        "gemini-api://http://127.0.0.1:5252/models/or--anthropic~sclaude-sonnet-5.5",
+        "Antigravity Companion (anthropic/claude-sonnet-5.5)",
+    )));
+    assert!(pairs.contains(&(
+        "gemini-api://http://127.0.0.1:5252/models/ocgo--deepseek-v4.1-flash",
+        "Antigravity Companion (deepseek-v4.1-flash)",
+    )));
+    assert!(pairs.contains(&(
+        "gemini-api://http://127.0.0.1:5252/models/ocgo--qwen4-max",
+        "Antigravity Companion (qwen4-max)",
+    )));
 }

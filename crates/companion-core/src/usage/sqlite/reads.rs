@@ -1,5 +1,7 @@
+use std::collections::BTreeMap;
 use std::time::Duration;
 
+use chrono::DateTime;
 use rusqlite::{Connection, OpenFlags, Row};
 
 use super::{SQLITE_BUSY_TIMEOUT_MS, SqliteUsageSink, sqlite_i64_to_u64};
@@ -7,6 +9,7 @@ use crate::config::CoreError;
 use crate::fs_safe;
 use crate::usage::{
     LsSyncWatermark, ObservedModel, TelemetrySource, UsageEvent, UsageRange, UsageSummary,
+    canonicalize_usage_model_for_provider,
 };
 
 const SELECT_USAGE_EVENTS_V2_COLS: &str = "timestamp_utc, request_id, provider, model, \
@@ -22,6 +25,24 @@ const SELECT_USAGE_EVENTS_V4_COLS: &str = "timestamp_utc, request_id, provider, 
      cache_write_tokens, ttft_ms, model_display_name, telemetry_source, cascade_step_index, \
      project";
 
+fn normalize_read_model(provider: &str, raw_model: String) -> String {
+    if provider == "opencode-go" {
+        canonicalize_usage_model_for_provider(provider, &raw_model)
+    } else {
+        raw_model
+    }
+}
+
+fn is_newer_observed_utc(candidate: &str, current: &str) -> bool {
+    match (
+        DateTime::parse_from_rfc3339(candidate),
+        DateTime::parse_from_rfc3339(current),
+    ) {
+        (Ok(c), Ok(cur)) => c > cur,
+        _ => candidate > current,
+    }
+}
+
 fn usage_event_from_v2_row(row: &Row<'_>) -> rusqlite::Result<UsageEvent> {
     let raw_telemetry_source: String = row.get(17)?;
     let telemetry_source =
@@ -30,11 +51,13 @@ fn usage_event_from_v2_row(row: &Row<'_>) -> rusqlite::Result<UsageEvent> {
     let cascade_step_index = row
         .get::<_, Option<i64>>(18)?
         .and_then(|v| u32::try_from(v).ok());
+    let provider: String = row.get(2)?;
+    let model = normalize_read_model(&provider, row.get(3)?);
     Ok(UsageEvent {
         timestamp_utc: row.get(0)?,
         request_id: row.get(1)?,
-        provider: row.get(2)?,
-        model: row.get(3)?,
+        provider,
+        model,
         input_tokens: sqlite_i64_to_u64(row.get(4)?),
         output_tokens: sqlite_i64_to_u64(row.get(5)?),
         cached_tokens: sqlite_i64_to_u64(row.get(6)?),
@@ -77,11 +100,13 @@ impl SqliteUsageSink {
 
         let rows = stmt
             .query_map([], |row| {
+                let provider: String = row.get(2)?;
+                let model = normalize_read_model(&provider, row.get(3)?);
                 Ok(UsageEvent {
                     timestamp_utc: row.get(0)?,
                     request_id: row.get(1)?,
-                    provider: row.get(2)?,
-                    model: row.get(3)?,
+                    provider,
+                    model,
                     input_tokens: sqlite_i64_to_u64(row.get(4)?),
                     output_tokens: sqlite_i64_to_u64(row.get(5)?),
                     cached_tokens: sqlite_i64_to_u64(row.get(6)?),
@@ -163,11 +188,30 @@ impl SqliteUsageSink {
             })
             .map_err(|err| self.db_error(err))?;
 
-        let mut models = Vec::new();
+        let mut folded: BTreeMap<(String, String), ObservedModel> = BTreeMap::new();
         for row in rows {
-            models.push(row.map_err(|err| self.db_error(err))?);
+            let mut item = row.map_err(|err| self.db_error(err))?;
+            item.model = normalize_read_model(&item.provider, item.model);
+            let key = (item.provider.clone(), item.model.clone());
+            match folded.get_mut(&key) {
+                Some(existing) => {
+                    if is_newer_observed_utc(&item.updated_at_utc, &existing.updated_at_utc) {
+                        existing.updated_at_utc = item.updated_at_utc;
+                        existing.compaction_limit_tokens = item
+                            .compaction_limit_tokens
+                            .or(existing.compaction_limit_tokens);
+                    } else {
+                        existing.compaction_limit_tokens = existing
+                            .compaction_limit_tokens
+                            .or(item.compaction_limit_tokens);
+                    }
+                }
+                None => {
+                    folded.insert(key, item);
+                }
+            }
         }
-        Ok(models)
+        Ok(folded.into_values().collect())
     }
 
     fn query_watermarks_from_connection(
