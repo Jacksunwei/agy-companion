@@ -20,6 +20,7 @@ export interface FooterDeps {
 
 export interface FooterController {
   footer: HTMLElement;
+  ramEl: HTMLElement;
   popover: HTMLElement;
   update: (state: AppState) => void;
   closePopover: () => void;
@@ -447,6 +448,7 @@ export function createFooterController(
 
   return {
     footer,
+    ramEl,
     popover,
     update,
     closePopover,

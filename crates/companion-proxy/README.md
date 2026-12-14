@@ -7,6 +7,7 @@ Loopback-only Axum HTTP proxy routing multi-provider requests and bridging Antig
 | File | Responsibility |
 | --- | --- |
 | `src/lib.rs` | `ProxyState` constructors, OpenRouter observers, shared `WakeDetector`, loopback binding (`S1`), and `serve*` |
+| `src/dev_debug/` | (`dev-debug` only) `DebugController` (hot-reload, async writer, TTL sweep), `DebugCaptureStream`, tests |
 | `src/activity.rs` | `ActivityTracker` and `InFlightGuard` tracking active requests and idle duration for `--idle-shutdown-secs` |
 | `src/hot_reload.rs` | Non-blocking `HotReloadProvider` watching `config.json` and `auth/{gemini,codex,ollama,openrouter,opencode-go}.json` |
 | `src/rss.rs` | `RssSampler` coalescing `15s` TTL-cached current-process RSS memory measurements |

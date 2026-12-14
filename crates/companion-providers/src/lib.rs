@@ -3,6 +3,8 @@
 pub mod anthropic_messages;
 pub mod chat_completions;
 pub mod codex;
+#[cfg(feature = "dev-debug")]
+pub mod dev_debug;
 pub mod gemini;
 pub mod http_client;
 pub mod ls_client;

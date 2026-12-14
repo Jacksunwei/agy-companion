@@ -8,6 +8,10 @@ repository.workspace = true
 [lib]
 doctest = false
 
+[features]
+default = []
+dev-debug = ["companion-core/dev-debug", "companion-providers/dev-debug"]
+
 [dependencies]
 axum.workspace = true
 bytes.workspace = true

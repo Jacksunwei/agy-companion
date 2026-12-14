@@ -344,43 +344,104 @@ pub(super) async fn cloudcode_or_not_found_handler(
     let started_at = Instant::now();
 
     let active = state.active_provider().await;
-    let upstream = match active
+
+    #[cfg(feature = "dev-debug")]
+    let debug_session = if should_tee_request && state.dev_debug_enabled().await {
+        state.dev_debug_controller().map(|controller| {
+            let mut session = crate::dev_debug::DebugRequestSession::new(
+                Arc::clone(controller),
+                "antigravity",
+                builtin_model.clone(),
+                method.as_str(),
+                &path_and_query,
+                &headers,
+                &body_bytes,
+            );
+            session.set_conversation_id(conversation_id.clone());
+            let upstream_url = format!("{}{path_and_query}", active.cloudcode.base_url());
+            let ct = headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok());
+            session.recorder().record_request(
+                "antigravity",
+                method.as_str(),
+                &upstream_url,
+                companion_providers::dev_debug::header_map_pairs(&headers),
+                &body_bytes,
+                ct,
+            );
+            session
+        })
+    } else {
+        None
+    };
+
+    #[cfg(feature = "dev-debug")]
+    let forward_res = match debug_session.as_ref() {
+        Some(session) => {
+            companion_providers::dev_debug::ACTIVE_DEBUG_RECORDER
+                .scope(
+                    Arc::clone(session.recorder()),
+                    active
+                        .cloudcode
+                        .forward_raw(method, &path_and_query, &headers, body_bytes),
+                )
+                .await
+        }
+        None => {
+            active
+                .cloudcode
+                .forward_raw(method, &path_and_query, &headers, body_bytes)
+                .await
+        }
+    };
+    #[cfg(not(feature = "dev-debug"))]
+    let forward_res = active
         .cloudcode
         .forward_raw(method, &path_and_query, &headers, body_bytes)
-        .await
-    {
+        .await;
+
+    #[cfg_attr(not(feature = "dev-debug"), allow(unused_mut))]
+    let mut upstream = match forward_res {
         Ok(resp) => resp,
-        Err(CloudCodeError::InvalidPath(_)) => {
-            return json_error_response(StatusCode::BAD_REQUEST, "invalid request path");
-        }
-        Err(CloudCodeError::InvalidConfig(_)) => {
-            return json_error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "provider configuration error",
-            );
-        }
-        Err(CloudCodeError::ResponseTooLarge) => {
-            let elapsed_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-            let model_label = builtin_model.as_deref().unwrap_or("cloudcode-metadata");
-            tracing::warn!(
-                provider = "antigravity",
-                model = %model_label,
-                error_kind = "response_too_large",
-                elapsed_ms,
-                retried = false,
-                wake_epoch = state.wake_epoch(),
-                "upstream cloudcode response exceeded maximum allowed size"
-            );
-            return json_error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "upstream cloudcode response too large",
-            );
-        }
-        Err(CloudCodeError::Upstream(_)) => {
-            return json_error_response(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "upstream provider temporarily unavailable",
-            );
+        Err(err) => {
+            let err_detail = err.to_string();
+            let (status, client_msg) = match err {
+                CloudCodeError::InvalidPath(_) => (StatusCode::BAD_REQUEST, "invalid request path"),
+                CloudCodeError::InvalidConfig(_) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "provider configuration error",
+                ),
+                CloudCodeError::ResponseTooLarge => {
+                    let elapsed_ms =
+                        u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    let model_label = builtin_model.as_deref().unwrap_or("cloudcode-metadata");
+                    tracing::warn!(
+                        provider = "antigravity",
+                        model = %model_label,
+                        error_kind = "response_too_large",
+                        elapsed_ms,
+                        retried = false,
+                        wake_epoch = state.wake_epoch(),
+                        "upstream cloudcode response exceeded maximum allowed size"
+                    );
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "upstream cloudcode response too large",
+                    )
+                }
+                CloudCodeError::Upstream(_) => (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "upstream provider temporarily unavailable",
+                ),
+            };
+            #[cfg(feature = "dev-debug")]
+            if let Some(session) = debug_session {
+                session.recorder().record_error(&err_detail);
+                session.emit_early_json_error(status, client_msg, &err_detail);
+            }
+            let _ = err_detail;
+            return json_error_response(status, client_msg);
         }
     };
 
@@ -389,17 +450,37 @@ pub(super) async fn cloudcode_or_not_found_handler(
         builder = builder.header(name, value);
     }
     let stream_guard = state.enter_request();
-    let should_tee_response = should_tee_request
-        && upstream.status.is_success()
-        && upstream.response_is_uncompressed
-        && is_uncompressed_content_encoding(&upstream.headers);
+    let upstream_uncompressed =
+        upstream.response_is_uncompressed && is_uncompressed_content_encoding(&upstream.headers);
+
+    #[cfg(feature = "dev-debug")]
+    if let Some(ref session) = debug_session {
+        if upstream_uncompressed {
+            upstream.stream = companion_providers::dev_debug::tee_upstream_stream_with_recorder(
+                Arc::clone(session.recorder()),
+                upstream.status.as_u16(),
+                &upstream.headers,
+                upstream.stream,
+            );
+        } else {
+            session.recorder().record_omitted_response(
+                upstream.status.as_u16(),
+                companion_providers::dev_debug::header_map_pairs(&upstream.headers),
+                "compressed upstream response",
+                0,
+            );
+        }
+    }
+
+    let should_tee_response =
+        should_tee_request && upstream.status.is_success() && upstream_uncompressed;
     let body = if should_tee_response {
         let upstream_ct = upstream
             .headers
             .get(header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok());
         let collector = UsageCollector::from_mode(select_tee_mode(upstream_ct, &path_and_query));
-        Body::from_stream(UsageTeeStream {
+        let tee = UsageTeeStream {
             inner: upstream.stream,
             extra_usage: None,
             collector,
@@ -414,12 +495,44 @@ pub(super) async fn cloudcode_or_not_found_handler(
             finalized: false,
             errored: false,
             guard: stream_guard,
-        })
+        };
+        #[cfg(feature = "dev-debug")]
+        {
+            match debug_session {
+                Some(session) => Body::from_stream(session.into_stream(
+                    upstream.status,
+                    &upstream.headers,
+                    tee,
+                    None,
+                )),
+                None => Body::from_stream(tee),
+            }
+        }
+        #[cfg(not(feature = "dev-debug"))]
+        Body::from_stream(tee)
     } else {
-        Body::from_stream(TrackedStream {
+        let tracked = TrackedStream {
             inner: upstream.stream,
             guard: stream_guard,
-        })
+        };
+        #[cfg(feature = "dev-debug")]
+        {
+            match debug_session {
+                Some(session) => {
+                    let compressed_reason =
+                        (!upstream_uncompressed).then_some("compressed upstream response");
+                    Body::from_stream(session.into_stream(
+                        upstream.status,
+                        &upstream.headers,
+                        tracked,
+                        compressed_reason,
+                    ))
+                }
+                None => Body::from_stream(tracked),
+            }
+        }
+        #[cfg(not(feature = "dev-debug"))]
+        Body::from_stream(tracked)
     };
     builder.body(body).unwrap_or_else(|_| {
         json_error_response(

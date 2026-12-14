@@ -8,6 +8,15 @@ repository.workspace = true
 [lib]
 doctest = false
 
+[features]
+default = []
+dev-debug = [
+    "companion-core/dev-debug",
+    "companion-providers/dev-debug",
+    "companion-proxy/dev-debug",
+    "companion-ui/dev-debug",
+]
+
 [[bin]]
 name = "agy-companion"
 path = "src/main.rs"

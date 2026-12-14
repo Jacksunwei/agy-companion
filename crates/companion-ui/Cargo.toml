@@ -11,6 +11,7 @@ doctest = false
 [features]
 default = []
 sqlite = ["companion-core/sqlite"]
+dev-debug = ["companion-core/dev-debug", "companion-providers/dev-debug"]
 
 [dependencies]
 companion-core.workspace = true

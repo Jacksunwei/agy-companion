@@ -6,6 +6,8 @@ mod common;
 mod cli_idle_shutdown;
 #[path = "cli_integration/daemon_integration.rs"]
 mod daemon_integration;
+#[path = "cli_integration/dev_debug.rs"]
+mod dev_debug;
 #[path = "cli_integration/install_lifecycle.rs"]
 mod install_lifecycle;
 #[path = "cli_integration/install_symlink_safety.rs"]

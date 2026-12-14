@@ -441,7 +441,78 @@ class TestDevInstallGuardsAndCommands(unittest.TestCase):
             rendered = out.getvalue()
             self.assertNotIn("npm", rendered)
             self.assertIn("[dry-run] cargo build", rendered)
+            self.assertIn("--features dev-debug", rendered)
             self.assertIn("agy-companion.exe install --channel local", rendered)
+
+    def test_default_dev_install_enables_dev_debug_ui_and_cargo_features(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            base = pathlib.Path(td).resolve()
+            repo = _make_fake_repo(base / "repo")
+            debug_bin = _make_executable(repo / "target" / "debug" / "agy-companion")
+            pdir = base / "plugins"
+            calls: list[tuple[list[str], bool]] = []
+
+            def fake_run(cmd: list[str], *, to_stderr: bool = False) -> int:
+                calls.append((cmd, to_stderr))
+                return 0
+
+            which_map = {
+                "npm": "/usr/local/bin/npm",
+                "cargo": "/usr/local/bin/cargo",
+            }
+            rc = dev_install.main(
+                ["--plugins-dir", str(pdir)],
+                repo_root=repo,
+                env={"HOME": str(base)},
+                os_name="posix",
+                which=which_map.get,
+                runner=fake_run,
+                stdout=io.StringIO(),
+                stderr=io.StringIO(),
+            )
+            self.assertEqual(rc, 0)
+            self.assertEqual(
+                calls,
+                [
+                    (
+                        [
+                            "/usr/local/bin/npm",
+                            "--prefix",
+                            str(repo / "ui"),
+                            "run",
+                            "build",
+                            "--",
+                            "--mode",
+                            "dev-debug",
+                        ],
+                        False,
+                    ),
+                    (
+                        [
+                            "/usr/local/bin/cargo",
+                            "build",
+                            "--manifest-path",
+                            str(repo / "Cargo.toml"),
+                            "--features",
+                            "dev-debug",
+                            "-p",
+                            "companion-cli",
+                        ],
+                        False,
+                    ),
+                    (
+                        [
+                            str(debug_bin),
+                            "install",
+                            "--channel",
+                            "local",
+                            "--plugins-dir",
+                            str(pdir),
+                        ],
+                        False,
+                    ),
+                ],
+            )
 
 
 class TestDevInstallHygiene(unittest.TestCase):

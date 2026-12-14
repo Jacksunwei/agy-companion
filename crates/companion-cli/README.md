@@ -22,6 +22,7 @@ Unified `agy-companion` binary wiring together the loopback proxy, Sidecar Web U
 | `src/ls_collector/worker.rs` | Background summary stream/poll loop, dirty cascade ingestion, and async project backfill/root repair tasks |
 | `src/ls_collector/tests.rs` | Unit tests for LS catalog attribution, step folding, state transitions, hydration, and background ingestion |
 | `src/sidecar_ui/mod.rs` | Token-gated Sidecar Web UI Axum server (`GET /`, `POST /_api/*`) with OpenRouter, LS, Ollama, and update handlers |
+| `src/sidecar_ui/dev_debug.rs` | `dev-debug`-only `POST /_api/{get,set}_debug_config` Sidecar UI handlers |
 | `src/sidecar_ui/tests.rs` | Unit tests for Sidecar Web UI auth/CSP, LS/subscription/Ollama/session overlays, Codex OAuth, and update lifecycle |
 | `src/update_manager/mod.rs` | `UpdateManager`, `UpdateManagerOptions`, status snapshots, disk-state reload/commit, and public re-exports |
 | `src/update_manager/fetcher.rs` | `VersionFetcher`/`HttpVersionFetcher`, S3 host allow-list, bounded HTTP fetches, and npm/PyPI/GitHub parsers |
@@ -51,3 +52,4 @@ Unified `agy-companion` binary wiring together the loopback proxy, Sidecar Web U
 | `src/install/tests.rs` | Unit tests for embedded bundle parity, plugin docs/skill contracts, Windows manifest, and swap rollback |
 | `tests/common/mod.rs` | Shared integration test harness (`ChildGuard`, `DetachedPidFileGuard`, port allocator, `spawn_serve_*`) |
 | `tests/cli_integration.rs` | Integration tests for `serve`, `doctor`, `models`, `hook-env`, `integration`, `launch`, and `install` |
+| `tests/cli_integration/dev_debug.rs` | Release (`404`) and `dev-debug` integration tests (capture, redaction, TTL sweep, `--purge`) |

@@ -85,6 +85,8 @@ pub struct CompanionUiServer {
     pub(crate) proxy_client: LoopbackProxyClient,
     pub(crate) config_write_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) integration_write_lock: Arc<tokio::sync::Mutex<()>>,
+    #[cfg(feature = "dev-debug")]
+    pub(crate) debug_config_write_lock: Arc<tokio::sync::Mutex<()>>,
     pub(crate) latched_hybrid_active: Arc<AtomicBool>,
     pub(crate) openrouter_catalog: Arc<Mutex<Option<OpenRouterCatalogSlot>>>,
     pub(crate) openrouter_key_error_streak: Arc<AtomicU32>,
@@ -136,6 +138,8 @@ impl CompanionUiServer {
             proxy_client,
             config_write_lock: Arc::new(tokio::sync::Mutex::new(())),
             integration_write_lock: Arc::new(tokio::sync::Mutex::new(())),
+            #[cfg(feature = "dev-debug")]
+            debug_config_write_lock: Arc::new(tokio::sync::Mutex::new(())),
             latched_hybrid_active: Arc::new(AtomicBool::new(false)),
             openrouter_catalog: Arc::new(Mutex::new(None)),
             openrouter_key_error_streak: Arc::new(AtomicU32::new(0)),

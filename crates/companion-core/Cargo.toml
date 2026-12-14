@@ -11,6 +11,7 @@ doctest = false
 [features]
 default = []
 sqlite = ["dep:rusqlite"]
+dev-debug = []
 
 [dependencies]
 chrono.workspace = true

@@ -417,6 +417,18 @@ pub async fn run_uninstall<W: Write>(opts: UninstallOptions, out: &mut W) -> Res
         usage_dirs.push(u);
     }
     let usage_dirs = deduplicate_paths(usage_dirs);
+    #[cfg(feature = "dev-debug")]
+    let debug_config_path =
+        companion_core::dev_debug::debug_config_path_for_config(&norm_config_path)?;
+    #[cfg(feature = "dev-debug")]
+    let debug_dirs = {
+        let mut dirs: Vec<PathBuf> = Vec::new();
+        if let Ok(d) = companion_core::dev_debug::debug_cache_dir_for_config(&config) {
+            dirs.push(d);
+        }
+        dirs.push(data_dir.join(companion_core::dev_debug::DEBUG_CACHE_DIR_NAME));
+        deduplicate_paths(dirs)
+    };
 
     if opts.purge {
         if config_dir_safety == ExistingDirSafety::SafeDir
@@ -439,6 +451,26 @@ pub async fn run_uninstall<W: Write>(opts: UninstallOptions, out: &mut W) -> Res
             }
             if remove_dir_if_non_symlink(usage_dir, opts.dry_run, &mut warnings)? {
                 purged_paths.push(usage_dir.clone());
+            }
+        }
+        #[cfg(feature = "dev-debug")]
+        {
+            if config_dir_safety == ExistingDirSafety::SafeDir
+                && remove_regular_file_if_present(&debug_config_path, opts.dry_run, &mut warnings)?
+            {
+                purged_paths.push(debug_config_path.clone());
+            }
+            for debug_dir in &debug_dirs {
+                if (runtime_data_dir_safety == ExistingDirSafety::Unsafe
+                    && usage_dir_under_dir(debug_dir, &runtime_data_dir))
+                    || (data_dir_safety == ExistingDirSafety::Unsafe
+                        && usage_dir_under_dir(debug_dir, &data_dir))
+                {
+                    continue;
+                }
+                if remove_dir_if_non_symlink(debug_dir, opts.dry_run, &mut warnings)? {
+                    purged_paths.push(debug_dir.clone());
+                }
             }
         }
         let log_dirs = safe_runtime_dir_candidates(
@@ -505,6 +537,26 @@ pub async fn run_uninstall<W: Write>(opts: UninstallOptions, out: &mut W) -> Res
             }
             if inspect_leaf_kind(usage_dir).is_ok_and(|k| k != PathLeafKind::Missing) {
                 preserved_paths.push(usage_dir.clone());
+            }
+        }
+        #[cfg(feature = "dev-debug")]
+        {
+            if config_dir_safety == ExistingDirSafety::SafeDir
+                && inspect_leaf_kind(&debug_config_path).is_ok_and(|k| k != PathLeafKind::Missing)
+            {
+                preserved_paths.push(debug_config_path.clone());
+            }
+            for debug_dir in &debug_dirs {
+                if (runtime_data_dir_safety == ExistingDirSafety::Unsafe
+                    && usage_dir_under_dir(debug_dir, &runtime_data_dir))
+                    || (data_dir_safety == ExistingDirSafety::Unsafe
+                        && usage_dir_under_dir(debug_dir, &data_dir))
+                {
+                    continue;
+                }
+                if inspect_leaf_kind(debug_dir).is_ok_and(|k| k != PathLeafKind::Missing) {
+                    preserved_paths.push(debug_dir.clone());
+                }
             }
         }
     }

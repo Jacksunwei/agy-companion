@@ -1,5 +1,10 @@
+/// <reference path="./vite-env.d.ts" />
 import { buildBannerNode, computeBannerSignature } from "./banners.ts";
 import { destroyQuotaPopover, hideQuotaPopover } from "./codex_limits.ts";
+import {
+  mountDevDebugFooterControl,
+  type DevDebugFooterControl,
+} from "./dev_debug/bridge.ts";
 import {
   createBrandMarkSvg,
   createIcon,
@@ -42,6 +47,7 @@ import type {
 import { parseUsageSummary } from "./usage_decoders.ts";
 import {
   callSidecarApi,
+  callSidecarDynamic,
   detectSidecarContext,
   isPluginHostProtocol,
   type AllowedSidecarTool,
@@ -60,6 +66,7 @@ type ToolOutcome<T> = SidecarApiOutcome<T>;
 
 export interface MountAppOptions {
   root?: HTMLElement | null;
+  devDebug?: boolean;
 }
 
 export interface MountedApp {
@@ -72,6 +79,8 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
 
   const sidecarCtx = detectSidecarContext(window.location.search, window.location.protocol);
   const isPluginHost = isPluginHostProtocol(window.location.protocol);
+  const devDebug =
+    options?.devDebug ?? (typeof __AGY_DEV_DEBUG__ !== "undefined" && __AGY_DEV_DEBUG__);
 
   const state = createInitialAppState();
   let lastBannerSig: string | null = null;
@@ -300,6 +309,20 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       void providerActions.openExternalUrl(url, displayUrl);
     },
   });
+  const devDebugCtrl: DevDebugFooterControl | null = devDebug
+    ? mountDevDebugFooterControl({
+        footer: footerCtrl.footer,
+        insertBefore: footerCtrl.ramEl,
+        tooltip,
+        callTool: callDynamicTool,
+        isSidecarInteractive: () =>
+          state.connected &&
+          !state.standalone &&
+          state.sidecarStatus !== "session_expired" &&
+          state.sidecarStatus !== "disconnected",
+        onToast: showToast,
+      })
+    : null;
   const toastCtrl = createToastController(root);
   const updateHeaderCtrl = createUpdateHeaderController(brand, root, {
     onCheckUpdate: () => {
@@ -429,6 +452,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     renderBanner();
     renderActiveTab();
     footerCtrl.update(state);
+    devDebugCtrl?.syncInteractive();
   }
 
   function selectTab(tab: ActiveTab, fromUser: boolean): void {
@@ -686,6 +710,22 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
   /* =========================================================================
    * SIDECAR API INVOCATION HELPERS
    * ========================================================================= */
+  async function callDynamicTool(
+    name: string,
+    args: unknown,
+  ): Promise<ToolOutcome<unknown>> {
+    if (!sidecarCtx) {
+      return { ok: false, error: "Sidecar Web UI transport unavailable." };
+    }
+    const outcome = await callSidecarDynamic(sidecarCtx, name, args, (raw) => raw);
+    if (lifecycle.isDestroyed()) return outcome;
+    if (!outcome.ok && outcome.status === 401) {
+      recordSidecarFailure(outcome);
+      renderAll();
+    }
+    return outcome;
+  }
+
   async function callTool<K extends AllowedSidecarTool, T>(
     name: K,
     args: SidecarToolArgsMap[K],
@@ -924,6 +964,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       tooltip.destroy();
       destroyQuotaPopover();
       updateHeaderCtrl.destroy();
+      devDebugCtrl?.destroy();
       footerCtrl.destroy();
     },
     onEscapeKey: () => {
@@ -942,6 +983,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     },
     onHostRefresh: () => {
       usageLoader.invalidateCache();
+      void devDebugCtrl?.refresh();
       if (state.refreshing) {
         pendingHostRefresh = true;
         return;
@@ -962,6 +1004,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     state.standalone = false;
     renderAll();
     void refreshSettings(false);
+    void devDebugCtrl?.refresh();
   }
 
   return {

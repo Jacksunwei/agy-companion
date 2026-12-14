@@ -2,6 +2,8 @@
 
 mod activity;
 pub mod cloudcode;
+#[cfg(feature = "dev-debug")]
+pub mod dev_debug;
 mod hot_reload;
 #[cfg(test)]
 mod opencode_go_tests;
@@ -140,6 +142,12 @@ pub struct ProxyStateOptions {
     pub openrouter_metadata_cache: Option<OpenRouterMetadataCache>,
     pub openrouter_metadata_loader: Option<OpenRouterMetadataLoader>,
     pub wake_detector: Option<Arc<WakeDetector>>,
+    #[cfg(feature = "dev-debug")]
+    pub debug_config_path: Option<PathBuf>,
+    #[cfg(feature = "dev-debug")]
+    pub debug_cache_dir: Option<PathBuf>,
+    #[cfg(feature = "dev-debug")]
+    pub debug_sweep_interval: Option<Duration>,
     #[cfg(debug_assertions)]
     pub health_version_override: Option<String>,
 }
@@ -172,6 +180,10 @@ impl fmt::Debug for ProxyStateOptions {
                 &self.openrouter_metadata_loader.is_some(),
             )
             .field("has_wake_detector", &self.wake_detector.is_some());
+        #[cfg(feature = "dev-debug")]
+        s.field("debug_config_path", &self.debug_config_path)
+            .field("debug_cache_dir", &self.debug_cache_dir)
+            .field("debug_sweep_interval", &self.debug_sweep_interval);
         #[cfg(debug_assertions)]
         s.field("health_version_override", &self.health_version_override);
         s.finish()
@@ -192,6 +204,12 @@ impl Default for ProxyStateOptions {
             openrouter_metadata_cache: None,
             openrouter_metadata_loader: None,
             wake_detector: None,
+            #[cfg(feature = "dev-debug")]
+            debug_config_path: None,
+            #[cfg(feature = "dev-debug")]
+            debug_cache_dir: None,
+            #[cfg(feature = "dev-debug")]
+            debug_sweep_interval: None,
             #[cfg(debug_assertions)]
             health_version_override: None,
         }
@@ -210,6 +228,8 @@ struct ProxyStateInner {
     wake_detector: Arc<WakeDetector>,
     rss: rss::RssSampler,
     role: Option<String>,
+    #[cfg(feature = "dev-debug")]
+    debug: Option<Arc<dev_debug::DebugController>>,
     #[cfg(debug_assertions)]
     health_version_override: Option<String>,
 }
@@ -290,6 +310,8 @@ impl ProxyState {
                 wake_detector,
                 rss: rss::RssSampler::new(),
                 role: None,
+                #[cfg(feature = "dev-debug")]
+                debug: None,
                 #[cfg(debug_assertions)]
                 health_version_override: None,
             }),
@@ -366,6 +388,19 @@ impl ProxyState {
             None,
         )?;
 
+        #[cfg(feature = "dev-debug")]
+        let debug = match (options.debug_config_path, options.debug_cache_dir) {
+            (Some(debug_config_path), Some(debug_cache_dir)) => {
+                Some(Arc::new(dev_debug::DebugController::new(
+                    debug_config_path,
+                    debug_cache_dir,
+                    options.debug_sweep_interval,
+                    format!("{}:{}", config.proxy.host, config.proxy.port),
+                )?))
+            }
+            _ => None,
+        };
+
         let source = match options.config_path {
             Some(path) => ProviderSource::HotReload(Box::new(HotReloadProvider::new(
                 path,
@@ -403,6 +438,8 @@ impl ProxyState {
                 wake_detector,
                 rss: rss::RssSampler::new(),
                 role: options.role,
+                #[cfg(feature = "dev-debug")]
+                debug,
                 #[cfg(debug_assertions)]
                 health_version_override: options.health_version_override,
             }),
@@ -545,6 +582,33 @@ impl ProxyState {
         match &self.inner.source {
             ProviderSource::Static(active) => active.as_ref().clone(),
             ProviderSource::HotReload(hot_reload) => hot_reload.active_provider().await,
+        }
+    }
+
+    #[cfg(feature = "dev-debug")]
+    pub async fn dev_debug_enabled(&self) -> bool {
+        match &self.inner.debug {
+            Some(controller) => controller.is_enabled().await,
+            None => false,
+        }
+    }
+
+    #[cfg(feature = "dev-debug")]
+    pub fn dev_debug_controller(&self) -> Option<&Arc<dev_debug::DebugController>> {
+        self.inner.debug.as_ref()
+    }
+
+    #[cfg(feature = "dev-debug")]
+    pub fn start_debug_background_tasks(&self) {
+        if let Some(controller) = &self.inner.debug {
+            controller.start_background_tasks();
+        }
+    }
+
+    #[cfg(feature = "dev-debug")]
+    pub async fn shutdown_debug(&self, timeout: Duration) {
+        if let Some(controller) = &self.inner.debug {
+            controller.shutdown_and_drain(timeout).await;
         }
     }
 }

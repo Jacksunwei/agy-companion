@@ -764,6 +764,70 @@ class CheckRunner:
                 return False
         return True
 
+    def _validate_ui_bundle_file(
+        self, tag: str, bundle_path: pathlib.Path, *, expect_dev_debug: bool
+    ) -> int | None:
+        rel = bundle_path.relative_to(self.repo_root).as_posix()
+        if not bundle_path.is_file() or bundle_path.stat().st_size == 0:
+            self.fail(f"{tag} Static & UI: {rel} missing or empty")
+            return None
+
+        bundle_bytes = bundle_path.stat().st_size
+        failed = False
+        if bundle_bytes <= 0 or bundle_bytes >= MAX_UI_BUNDLE_BYTES:
+            self.fail(
+                f"{tag} Static & UI: {rel} size {bundle_bytes} bytes "
+                f"must be > 0 and < {MAX_UI_BUNDLE_BYTES} bytes"
+            )
+            failed = True
+
+        ext_hits = _scan_file_regex(self.repo_root, bundle_path, UI_EXTERNAL_TAG_RE)
+        if ext_hits:
+            self.fail(
+                f"{tag} Static & UI: external resource tag(s) detected in {rel}",
+                ext_hits,
+            )
+            failed = True
+
+        bundle_sink_hits = _scan_file_regex(self.repo_root, bundle_path, UI_S5_SINK_RE)
+        if bundle_sink_hits:
+            self.fail(
+                f"{tag} Static & UI: forbidden sink(s) detected in {rel}",
+                bundle_sink_hits,
+            )
+            failed = True
+
+        bundle_ext_fetch_hits = _scan_file_regex(
+            self.repo_root, bundle_path, UI_BUNDLE_EXT_FETCH_RE
+        )
+        if bundle_ext_fetch_hits:
+            self.fail(
+                f"{tag} Static & UI: external URL fetch() detected in {rel}",
+                bundle_ext_fetch_hits,
+            )
+            failed = True
+
+        bundle_text = bundle_path.read_text(encoding="utf-8", errors="replace")
+        debug_tokens = ("get_debug_config", "set_debug_config", "dev-debug-toggle")
+        if expect_dev_debug:
+            missing_tokens = [tok for tok in debug_tokens if tok not in bundle_text]
+            if missing_tokens:
+                self.fail(
+                    f"{tag} Static & UI: {rel} missing expected dev-debug token(s)",
+                    missing_tokens,
+                )
+                failed = True
+        else:
+            leaked_tokens = [tok for tok in debug_tokens if tok in bundle_text]
+            if leaked_tokens:
+                self.fail(
+                    f"{tag} Static & UI: {rel} must exclude dev-debug token(s) in release build",
+                    leaked_tokens,
+                )
+                failed = True
+
+        return None if failed else bundle_bytes
+
     def check_fmt_ui_static_and_hermeticity(self, tag: str) -> None:
         failed = False
 
@@ -793,6 +857,7 @@ class CheckRunner:
                     [npm_bin, "--prefix", ui_dir, "ci"],
                     [npm_bin, "--prefix", ui_dir, "run", "typecheck"],
                     [npm_bin, "--prefix", ui_dir, "run", "build"],
+                    [npm_bin, "--prefix", ui_dir, "run", "build", "--", "--mode", "dev-debug"],
                     [git_bin, "diff", "--exit-code", "--", "ui/dist/index.html"],
                 ):
                     if self.run_stream(step_cmd) != 0:
@@ -845,42 +910,17 @@ class CheckRunner:
                 )
                 failed = True
 
-            if not ui_bundle.is_file() or ui_bundle.stat().st_size == 0:
-                self.fail(f"{tag} Static & UI: ui/dist/index.html missing or empty")
+            validated_bytes = self._validate_ui_bundle_file(
+                tag, ui_bundle, expect_dev_debug=False
+            )
+            if validated_bytes is None:
                 failed = True
             else:
-                bundle_bytes = ui_bundle.stat().st_size
-                if bundle_bytes <= 0 or bundle_bytes >= MAX_UI_BUNDLE_BYTES:
-                    self.fail(
-                        f"{tag} Static & UI: ui/dist/index.html size {bundle_bytes} bytes "
-                        f"must be > 0 and < {MAX_UI_BUNDLE_BYTES} bytes"
-                    )
-                    failed = True
+                bundle_bytes = validated_bytes
 
-                ext_hits = _scan_file_regex(self.repo_root, ui_bundle, UI_EXTERNAL_TAG_RE)
-                if ext_hits:
-                    self.fail(
-                        f"{tag} Static & UI: external resource tag(s) detected in ui/dist/index.html",
-                        ext_hits,
-                    )
-                    failed = True
-
-                bundle_sink_hits = _scan_file_regex(self.repo_root, ui_bundle, UI_S5_SINK_RE)
-                if bundle_sink_hits:
-                    self.fail(
-                        f"{tag} Static & UI: forbidden sink(s) detected in ui/dist/index.html",
-                        bundle_sink_hits,
-                    )
-                    failed = True
-
-                bundle_ext_fetch_hits = _scan_file_regex(
-                    self.repo_root, ui_bundle, UI_BUNDLE_EXT_FETCH_RE
-                )
-                if bundle_ext_fetch_hits:
-                    self.fail(
-                        f"{tag} Static & UI: external URL fetch() detected in ui/dist/index.html",
-                        bundle_ext_fetch_hits,
-                    )
+            if self.verify_ui_build:
+                ui_dev_bundle = self.repo_root / "ui" / "dist-dev" / "index.html"
+                if self._validate_ui_bundle_file(tag, ui_dev_bundle, expect_dev_debug=True) is None:
                     failed = True
 
         # 5 Automated Static Hermeticity & S3/S4 Security Guards (Gate 6c)
@@ -956,14 +996,36 @@ class CheckRunner:
         debug_ok = (
             self.run_stream([cargo_bin, "clippy", "--workspace", "--all-targets", "--", "-D", "warnings"]) == 0
         )
+        dev_debug_ok = (
+            self.run_stream(
+                [
+                    cargo_bin,
+                    "clippy",
+                    "--workspace",
+                    "--all-targets",
+                    "--features",
+                    "dev-debug",
+                    "--",
+                    "-D",
+                    "warnings",
+                ]
+            )
+            == 0
+        )
         release_ok = (
             self.run_stream([cargo_bin, "clippy", "--workspace", "--lib", "--bins", "--release", "--", "-D", "warnings"])
             == 0
         )
-        if debug_ok and release_ok:
-            self.pass_(f"{tag} Rust clippy: debug --all-targets and release --lib --bins -D warnings passed")
+        if debug_ok and dev_debug_ok and release_ok:
+            self.pass_(
+                f"{tag} Rust clippy: debug, dev-debug --all-targets, and release --lib --bins -D warnings passed"
+            )
         elif not debug_ok:
             self.fail(f"{tag} Rust clippy: cargo clippy --workspace --all-targets -- -D warnings failed")
+        elif not dev_debug_ok:
+            self.fail(
+                f"{tag} Rust clippy: cargo clippy --workspace --all-targets --features dev-debug -- -D warnings failed"
+            )
         else:
             self.fail(f"{tag} Rust clippy: cargo clippy --workspace --lib --bins --release -- -D warnings failed")
 
@@ -972,10 +1034,26 @@ class CheckRunner:
         if not cargo_bin:
             self.fail(f"{tag} Rust tests: cargo not found on PATH")
             return
-        if self.run_stream([cargo_bin, "test", "--workspace"]) == 0:
-            self.pass_(f"{tag} Rust tests: cargo test --workspace passed")
-        else:
+        if self.run_stream([cargo_bin, "test", "--workspace"]) != 0:
             self.fail(f"{tag} Rust tests: cargo test --workspace failed")
+            return
+        npm_bin = self.tool("npm")
+        ui_dir = self.repo_root / "ui"
+        if npm_bin and (ui_dir / "node_modules").is_dir():
+            if (
+                self.run_stream(
+                    [npm_bin, "--prefix", str(ui_dir), "run", "build", "--", "--mode", "dev-debug"]
+                )
+                != 0
+            ):
+                self.fail(
+                    f"{tag} Rust tests: npm --prefix ui run build -- --mode dev-debug failed"
+                )
+                return
+        if self.run_stream([cargo_bin, "test", "--workspace", "--features", "dev-debug"]) != 0:
+            self.fail(f"{tag} Rust tests: cargo test --workspace --features dev-debug failed")
+            return
+        self.pass_(f"{tag} Rust tests: cargo test --workspace and --features dev-debug passed")
 
     def check_ui_tests(self, tag: str) -> None:
         npm_bin = self.tool("npm")
