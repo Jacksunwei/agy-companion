@@ -1,11 +1,12 @@
 use std::fs;
 use std::path::PathBuf;
 
+use chrono::Utc;
 use tempfile::TempDir;
 
 use super::*;
 use crate::fs_safe::FsError;
-use crate::usage::{SqliteUsageSink, TelemetrySource, UsageEvent};
+use crate::usage::{SqliteUsageSink, TelemetrySource, UsageEvent, UsageSink};
 
 fn parse_utc(ts: &str) -> DateTime<Utc> {
     DateTime::parse_from_rfc3339(ts)
@@ -1115,4 +1116,398 @@ fn aggregates_cache_write_tokens_on_v4_and_v2_falls_back_to_zero_on_v1_and_omits
     let v1_json = serde_json::to_value(&v1_summary).expect("serialize v1");
     assert!(v1_json["totals"].get("cache_write_tokens").is_none());
     assert!(v1_json["by_model"][0].get("cache_write_tokens").is_none());
+}
+
+#[test]
+fn query_usage_summary_windows_and_buckets_by_injected_local_timezone() {
+    let tmp = TempDir::new().expect("tempdir");
+    let sink = SqliteUsageSink::new(tmp.path()).expect("sink");
+
+    // Events around 2026-12-13 PST (-08:00):
+    // - 2026-12-14T02:05:00Z -> 2026-12-13T18:05:00-08:00 (Today 18:00, 7d 2026-12-13)
+    // - 2026-12-13T16:30:00Z -> 2026-12-13T08:30:00-08:00 (Today 08:00, 7d 2026-12-13)
+    // - 2026-12-13T07:59:59Z -> 2026-12-12T23:59:59-08:00 (excluded from Today, 7d 2026-12-12)
+    sink.record(make_event(
+        "2026-12-14T02:05:00Z",
+        "pst-1",
+        "gemini",
+        "proxy",
+        "gemini-4-neon",
+        100,
+        20,
+        10,
+        0,
+        50,
+    ));
+    sink.record(make_event(
+        "2026-12-13T16:30:00Z",
+        "pst-2",
+        "gemini",
+        "proxy",
+        "gemini-4-neon",
+        200,
+        40,
+        20,
+        0,
+        60,
+    ));
+    sink.record(make_event(
+        "2026-12-13T07:59:59Z",
+        "pst-3",
+        "gemini",
+        "proxy",
+        "gemini-4-neon",
+        400,
+        80,
+        40,
+        0,
+        70,
+    ));
+    drop(sink);
+
+    let pst_now = DateTime::parse_from_rfc3339("2026-12-13T18:11:13-08:00").expect("pst");
+
+    let s7d = query_usage_summary_at(tmp.path(), UsageRange::Days7, pst_now).expect("7d");
+    assert_eq!(s7d.since_utc, "2026-12-07T08:00:00Z");
+    assert_eq!(s7d.totals.requests, 3);
+    let labels: Vec<&str> = s7d.buckets.iter().map(|b| b.label.as_str()).collect();
+    assert_eq!(
+        labels,
+        vec![
+            "2026-12-07",
+            "2026-12-08",
+            "2026-12-09",
+            "2026-12-10",
+            "2026-12-11",
+            "2026-12-12",
+            "2026-12-13",
+        ]
+    );
+    assert_eq!(s7d.buckets[5].requests, 1);
+    assert_eq!(s7d.buckets[5].input_tokens, 400);
+    assert_eq!(s7d.buckets[6].requests, 2);
+    assert_eq!(s7d.buckets[6].input_tokens, 300);
+
+    let s1d = query_usage_summary_at(tmp.path(), UsageRange::Today, pst_now).expect("1d");
+    assert_eq!(s1d.since_utc, "2026-12-13T08:00:00Z");
+    assert_eq!(s1d.totals.requests, 2);
+    assert_eq!(s1d.totals.input_tokens, 300);
+    assert_eq!(s1d.buckets.len(), 19); // 00:00..=18:00
+    assert_eq!(s1d.buckets[8].label, "08:00");
+    assert_eq!(s1d.buckets[8].requests, 1);
+    assert_eq!(s1d.buckets[8].input_tokens, 200);
+    assert_eq!(s1d.buckets[18].label, "18:00");
+    assert_eq!(s1d.buckets[18].requests, 1);
+    assert_eq!(s1d.buckets[18].input_tokens, 100);
+}
+
+#[test]
+fn query_usage_summary_buckets_half_hour_timezone_offset() {
+    let tmp = TempDir::new().expect("tempdir");
+    let sink = SqliteUsageSink::new(tmp.path()).expect("sink");
+
+    // IST (+05:30):
+    // - 2026-12-13T18:20:00Z -> 2026-12-13T23:50:00+05:30 -> 2026-12-13
+    // - 2026-12-13T18:40:00Z -> 2026-12-14T00:10:00+05:30 -> 2026-12-14
+    sink.record(make_event(
+        "2026-12-13T18:20:00Z",
+        "ist-1",
+        "gemini",
+        "proxy",
+        "gemini-4-neon",
+        111,
+        0,
+        10,
+        0,
+        25,
+    ));
+    sink.record(make_event(
+        "2026-12-13T18:40:00Z",
+        "ist-2",
+        "gemini",
+        "proxy",
+        "gemini-4-neon",
+        222,
+        0,
+        20,
+        0,
+        25,
+    ));
+    drop(sink);
+
+    let ist_now = DateTime::parse_from_rfc3339("2026-12-14T01:00:00+05:30").expect("ist");
+    let s7d = query_usage_summary_at(tmp.path(), UsageRange::Days7, ist_now).expect("7d");
+    assert_eq!(s7d.totals.requests, 2);
+    let dec13 = s7d
+        .buckets
+        .iter()
+        .find(|b| b.label == "2026-12-13")
+        .unwrap();
+    let dec14 = s7d
+        .buckets
+        .iter()
+        .find(|b| b.label == "2026-12-14")
+        .unwrap();
+    assert_eq!(dec13.requests, 1);
+    assert_eq!(dec13.input_tokens, 111);
+    assert_eq!(dec14.requests, 1);
+    assert_eq!(dec14.input_tokens, 222);
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SingleTransitionTz {
+    transition_utc: chrono::NaiveDateTime,
+    before_secs: i32,
+    after_secs: i32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct SingleTransitionOffset {
+    tz: SingleTransitionTz,
+    fixed: chrono::FixedOffset,
+}
+
+impl std::fmt::Display for SingleTransitionOffset {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(&self.fixed, f)
+    }
+}
+
+impl chrono::Offset for SingleTransitionOffset {
+    fn fix(&self) -> chrono::FixedOffset {
+        self.fixed
+    }
+}
+
+impl chrono::TimeZone for SingleTransitionTz {
+    type Offset = SingleTransitionOffset;
+
+    fn from_offset(state: &Self::Offset) -> Self {
+        state.tz
+    }
+
+    fn offset_from_local_date(
+        &self,
+        local: &chrono::NaiveDate,
+    ) -> chrono::LocalResult<Self::Offset> {
+        self.offset_from_local_datetime(&local.and_hms_opt(0, 0, 0).unwrap())
+    }
+
+    fn offset_from_local_datetime(
+        &self,
+        local: &chrono::NaiveDateTime,
+    ) -> chrono::LocalResult<Self::Offset> {
+        let before = SingleTransitionOffset {
+            tz: *self,
+            fixed: chrono::FixedOffset::east_opt(self.before_secs).unwrap(),
+        };
+        let after = SingleTransitionOffset {
+            tz: *self,
+            fixed: chrono::FixedOffset::east_opt(self.after_secs).unwrap(),
+        };
+        let utc_if_before = *local - chrono::Duration::seconds(i64::from(self.before_secs));
+        let utc_if_after = *local - chrono::Duration::seconds(i64::from(self.after_secs));
+        match (
+            utc_if_before < self.transition_utc,
+            utc_if_after >= self.transition_utc,
+        ) {
+            (true, true) => chrono::LocalResult::Ambiguous(before, after),
+            (true, false) => chrono::LocalResult::Single(before),
+            (false, true) => chrono::LocalResult::Single(after),
+            (false, false) => chrono::LocalResult::None,
+        }
+    }
+
+    fn offset_from_utc_date(&self, utc: &chrono::NaiveDate) -> Self::Offset {
+        self.offset_from_utc_datetime(&utc.and_hms_opt(0, 0, 0).unwrap())
+    }
+
+    fn offset_from_utc_datetime(&self, utc: &chrono::NaiveDateTime) -> Self::Offset {
+        let fixed = if *utc < self.transition_utc {
+            chrono::FixedOffset::east_opt(self.before_secs).unwrap()
+        } else {
+            chrono::FixedOffset::east_opt(self.after_secs).unwrap()
+        };
+        SingleTransitionOffset { tz: *self, fixed }
+    }
+}
+
+#[test]
+fn query_usage_summary_handles_dst_fall_back_spring_forward_and_midnight_transitions() {
+    // 1. Midnight spring-forward gap (00:00..00:59 skipped, jumps -05:00 -> -04:00 at 05:00Z)
+    let midnight_spring = SingleTransitionTz {
+        transition_utc: chrono::NaiveDate::from_ymd_opt(2026, 3, 8)
+            .unwrap()
+            .and_hms_opt(5, 0, 0)
+            .unwrap(),
+        before_secs: -5 * 3600,
+        after_secs: -4 * 3600,
+    };
+    assert_eq!(
+        local_midnight_to_utc(
+            &midnight_spring,
+            chrono::NaiveDate::from_ymd_opt(2026, 3, 8).unwrap()
+        )
+        .to_rfc3339_opts(SecondsFormat::Secs, true),
+        "2026-03-08T05:00:00Z"
+    );
+
+    // 2. Midnight fall-back ambiguous (00:00 occurs twice: -04:00 then -05:00 at 05:00Z)
+    let midnight_fall = SingleTransitionTz {
+        transition_utc: chrono::NaiveDate::from_ymd_opt(2026, 11, 1)
+            .unwrap()
+            .and_hms_opt(5, 0, 0)
+            .unwrap(),
+        before_secs: -4 * 3600,
+        after_secs: -5 * 3600,
+    };
+    assert_eq!(
+        local_midnight_to_utc(
+            &midnight_fall,
+            chrono::NaiveDate::from_ymd_opt(2026, 11, 1).unwrap()
+        )
+        .to_rfc3339_opts(SecondsFormat::Secs, true),
+        "2026-11-01T04:00:00Z"
+    );
+
+    // 3. US Pacific-like fall-back on 2026-11-01 (-07:00 -> -08:00 at 09:00Z)
+    let fall_tz = SingleTransitionTz {
+        transition_utc: chrono::NaiveDate::from_ymd_opt(2026, 11, 1)
+            .unwrap()
+            .and_hms_opt(9, 0, 0)
+            .unwrap(),
+        before_secs: -7 * 3600,
+        after_secs: -8 * 3600,
+    };
+    let tmp = TempDir::new().expect("tempdir");
+    let sink = SqliteUsageSink::new(tmp.path()).expect("sink");
+    // Event on Oct 29 at 00:30 PDT (07:30Z): included in 7d queried on Nov 4 PST!
+    sink.record(make_event(
+        "2026-10-29T07:30:00Z",
+        "dst-oct29",
+        "gemini",
+        "proxy",
+        "gemini-4-neon",
+        50,
+        0,
+        5,
+        0,
+        10,
+    ));
+    // Both 01:30 PDT (08:30Z) and 01:30 PST (09:30Z) fold into hour "01:00"
+    sink.record(make_event(
+        "2026-11-01T08:30:00Z",
+        "dst-fb-1",
+        "gemini",
+        "proxy",
+        "gemini-4-neon",
+        100,
+        0,
+        10,
+        0,
+        10,
+    ));
+    sink.record(make_event(
+        "2026-11-01T09:30:00Z",
+        "dst-fb-2",
+        "gemini",
+        "proxy",
+        "gemini-4-neon",
+        200,
+        0,
+        20,
+        0,
+        10,
+    ));
+    drop(sink);
+
+    let nov1_now = fall_tz.from_utc_datetime(
+        &chrono::NaiveDate::from_ymd_opt(2026, 11, 1)
+            .unwrap()
+            .and_hms_opt(18, 0, 0)
+            .unwrap(),
+    );
+    let fb_today = query_usage_summary_at(tmp.path(), UsageRange::Today, nov1_now).expect("fb 1d");
+    assert_eq!(fb_today.since_utc, "2026-11-01T07:00:00Z");
+    assert_eq!(fb_today.totals.requests, 2);
+    assert_eq!(fb_today.buckets[1].label, "01:00");
+    assert_eq!(fb_today.buckets[1].requests, 2);
+    assert_eq!(fb_today.buckets[1].input_tokens, 300);
+
+    let nov4_now = fall_tz.from_utc_datetime(
+        &chrono::NaiveDate::from_ymd_opt(2026, 11, 4)
+            .unwrap()
+            .and_hms_opt(18, 0, 0)
+            .unwrap(),
+    );
+    let fb_7d = query_usage_summary_at(tmp.path(), UsageRange::Days7, nov4_now).expect("fb 7d");
+    assert_eq!(fb_7d.since_utc, "2026-10-29T07:00:00Z");
+    assert_eq!(fb_7d.totals.requests, 3);
+    assert_eq!(fb_7d.buckets[0].label, "2026-10-29");
+    assert_eq!(fb_7d.buckets[0].requests, 1);
+    assert_eq!(fb_7d.buckets[3].label, "2026-11-01");
+    assert_eq!(fb_7d.buckets[3].requests, 2);
+
+    // 4. US Pacific-like spring-forward on 2026-03-08 (-08:00 -> -07:00 at 10:00Z)
+    let spring_tz = SingleTransitionTz {
+        transition_utc: chrono::NaiveDate::from_ymd_opt(2026, 3, 8)
+            .unwrap()
+            .and_hms_opt(10, 0, 0)
+            .unwrap(),
+        before_secs: -8 * 3600,
+        after_secs: -7 * 3600,
+    };
+    let tmp_sf = TempDir::new().expect("tempdir");
+    let sink_sf = SqliteUsageSink::new(tmp_sf.path()).expect("sink");
+    sink_sf.record(make_event(
+        "2026-03-08T09:30:00Z", // 01:30 PST
+        "dst-sf-1",
+        "gemini",
+        "proxy",
+        "gemini-4-neon",
+        100,
+        0,
+        10,
+        0,
+        10,
+    ));
+    sink_sf.record(make_event(
+        "2026-03-08T10:30:00Z", // 03:30 PDT
+        "dst-sf-2",
+        "gemini",
+        "proxy",
+        "gemini-4-neon",
+        200,
+        0,
+        20,
+        0,
+        10,
+    ));
+    sink_sf.record(make_event(
+        "2026-03-09T07:00:00Z", // 00:00 PDT next day -> excluded from Mar 8 Today
+        "dst-sf-next",
+        "gemini",
+        "proxy",
+        "gemini-4-neon",
+        400,
+        0,
+        40,
+        0,
+        10,
+    ));
+    drop(sink_sf);
+
+    let mar8_now = spring_tz.from_utc_datetime(
+        &chrono::NaiveDate::from_ymd_opt(2026, 3, 8)
+            .unwrap()
+            .and_hms_opt(18, 0, 0)
+            .unwrap(),
+    );
+    let sf_today =
+        query_usage_summary_at(tmp_sf.path(), UsageRange::Today, mar8_now).expect("sf 1d");
+    assert_eq!(sf_today.since_utc, "2026-03-08T08:00:00Z");
+    assert_eq!(sf_today.totals.requests, 2);
+    assert_eq!(sf_today.buckets[1].requests, 1);
+    assert_eq!(sf_today.buckets[2].requests, 0);
+    assert_eq!(sf_today.buckets[3].requests, 1);
 }

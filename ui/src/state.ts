@@ -317,8 +317,12 @@ export function formatCatalogRefreshWaitHint(
   return "up to ~5m";
 }
 
-export function utcDateKey(nowMs: number): string {
-  return new Date(nowMs).toISOString().slice(0, 10);
+export function localDateKey(nowMs: number): string {
+  const d = new Date(nowMs);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
 }
 
 export function usageTotalsEqual(a: UsageBucket, b: UsageBucket): boolean {
@@ -360,8 +364,8 @@ export function getValidCachedUsage(
   if (!entry || entry.summary.range !== range) {
     return null;
   }
-  const todayUtc = utcDateKey(nowMs);
-  if (entry.utcDate !== todayUtc) {
+  const todayLocal = localDateKey(nowMs);
+  if (entry.localDate !== todayLocal) {
     return null;
   }
   const ageMs = nowMs - entry.fetchedAtMs;
@@ -373,7 +377,7 @@ export function getValidCachedUsage(
   for (const otherRange of USAGE_RANGE_ORDER) {
     if (USAGE_RANGE_RANK[otherRange] >= targetRank) continue;
     const other = cache[otherRange];
-    if (!other || other.summary.range !== otherRange || other.utcDate !== todayUtc) {
+    if (!other || other.summary.range !== otherRange || other.localDate !== todayLocal) {
       continue;
     }
     const isOtherAtLeastAsFresh =

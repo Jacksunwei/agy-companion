@@ -190,14 +190,26 @@ const MONTH_NAMES = [
   "Dec",
 ] as const;
 
-export function formatShortDateUtc(isoOrYmd: string): string {
-  const match = /^(\d{4})-(\d{2})-(\d{2})/.exec(isoOrYmd.trim());
-  if (!match) return isoOrYmd;
-  const monthIdx = Number(match[2]) - 1;
-  const day = Number(match[3]);
-  const monthName = MONTH_NAMES[monthIdx];
-  if (!monthName || !Number.isFinite(day)) return isoOrYmd;
-  return `${monthName} ${day}`;
+export function formatShortDate(isoOrYmd: string): string {
+  const trimmed = isoOrYmd.trim();
+  const ymdMatch = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (ymdMatch) {
+    const monthIdx = Number(ymdMatch[2]) - 1;
+    const day = Number(ymdMatch[3]);
+    const monthName = MONTH_NAMES[monthIdx];
+    if (!monthName || !Number.isFinite(day) || day < 1 || day > 31) return isoOrYmd;
+    return `${monthName} ${day}`;
+  }
+  if (/^\d{4}-\d{2}-\d{2}T/.test(trimmed)) {
+    const d = new Date(trimmed);
+    if (!Number.isNaN(d.getTime())) {
+      const monthName = MONTH_NAMES[d.getMonth()];
+      if (monthName) {
+        return `${monthName} ${d.getDate()}`;
+      }
+    }
+  }
+  return isoOrYmd;
 }
 
 export function formatTimeHHMM(timestampMs: number): string {

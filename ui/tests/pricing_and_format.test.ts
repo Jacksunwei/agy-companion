@@ -9,7 +9,7 @@ import {
   formatMb,
   formatRamMb,
   formatResolvedPlanLabel,
-  formatShortDateUtc,
+  formatShortDate,
   formatTimeHHMM,
   formatUsd,
   formatUsdCompact,
@@ -1080,11 +1080,17 @@ describe("dom.ts pure formatters", () => {
     assert.equal(formatListRatePerM(Number.NaN), "$0.00");
   });
 
-  it("formats UTC short dates and timezone-safe local HH:MM timestamps", () => {
-    assert.equal(formatShortDateUtc("2026-11-19"), "Nov 19");
-    assert.equal(formatShortDateUtc("2026-01-05T12:34:56Z"), "Jan 5");
-    assert.equal(formatShortDateUtc("2026-13-01"), "2026-13-01");
-    assert.equal(formatShortDateUtc("14:00"), "14:00");
+  it("formats local short dates and timezone-safe local HH:MM timestamps", () => {
+    assert.equal(formatShortDate("2026-11-19"), "Nov 19");
+    const months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    for (const iso of ["2026-01-05T12:34:56Z", "2026-12-14T02:11:13Z"]) {
+      const isoDate = new Date(iso);
+      assert.equal(formatShortDate(iso), `${months[isoDate.getMonth()]} ${isoDate.getDate()}`);
+    }
+    assert.equal(formatShortDate("2026-13-01"), "2026-13-01");
+    assert.equal(formatShortDate("2026-12-00"), "2026-12-00");
+    assert.equal(formatShortDate("2026-12-32"), "2026-12-32");
+    assert.equal(formatShortDate("14:00"), "14:00");
 
     assert.equal(formatTimeHHMM(0), "");
     assert.equal(formatTimeHHMM(-1), "");

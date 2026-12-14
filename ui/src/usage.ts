@@ -4,7 +4,7 @@ import {
   formatBarUsd,
   formatCompactTokens,
   formatLatencyMs,
-  formatShortDateUtc,
+  formatShortDate,
   formatUsd,
   formatUsdCompact,
   formatUsdTerm,
@@ -147,7 +147,7 @@ function setSegmentHeight(node: HTMLElement, value: number, total: number): void
 
 function formatBucketLabel(label: string, range: UsageRange): string {
   if (range === "1d") return label;
-  return formatShortDateUtc(label);
+  return formatShortDate(label);
 }
 
 function pickAxisLabels(
@@ -473,7 +473,7 @@ export function buildUsageView(
   const sinceText =
     summary.range === "1d"
       ? "today"
-      : `since ${formatShortDateUtc(summary.since_utc)}`;
+      : `since ${formatShortDate(summary.buckets.length > 0 ? summary.buckets[0].label : summary.since_utc)}`;
   heroRow.append(heroLeft, el("span", "opt-sub", sinceText));
   sumCard.append(heroRow);
 

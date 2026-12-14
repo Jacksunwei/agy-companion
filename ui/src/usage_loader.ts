@@ -4,7 +4,7 @@ import {
   getValidCachedUsage,
   invalidateUsageCacheEntries,
   usageTotalsEqual,
-  utcDateKey,
+  localDateKey,
 } from "./state.ts";
 import type { SidecarApiOutcome } from "./transport.ts";
 import type {
@@ -132,7 +132,7 @@ export function createUsageLoader(deps: UsageLoaderDeps): UsageLoader {
       usageCache[range] = {
         summary: outcome.data,
         fetchedAtMs: startedAtMs,
-        utcDate: utcDateKey(startedAtMs),
+        localDate: localDateKey(startedAtMs),
         epoch,
       };
     }
