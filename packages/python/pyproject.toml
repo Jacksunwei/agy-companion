@@ -4,20 +4,30 @@ build-backend = "maturin"
 
 [project]
 name = "agy-companion"
-version = "0.4.4-dev.9"
-description = "A tiny, blazing-fast Rust proxy that brings your ChatGPT, Ollama Cloud, OpenRouter, OpenCode Go, and Gemini API subscriptions into Antigravity's model picker — with live context, cache, and cost tracking."
+version = "0.4.4-dev.10"
+description = "A tiny, blazing-fast Rust plugin for Google Antigravity (agy) that connects third-party AI subscriptions and API keys — ChatGPT Codex, Ollama Cloud, OpenRouter, OpenCode Go, and Gemini API — with live context, prompt-cache, and cost tracking."
 readme = "../../README.md"
 license = { text = "Apache-2.0" }
 requires-python = ">=3.11"
 keywords = [
+  "google-antigravity",
   "antigravity",
   "agy",
   "byom",
+  "byok",
+  "chatgpt",
+  "codex",
+  "openai",
+  "openrouter",
+  "zdr",
+  "ollama",
+  "ollama-cloud",
+  "opencode-go",
+  "gemini",
+  "gemini-api",
   "proxy",
   "sidecar",
-  "gemini",
-  "cache",
-  "ollama",
+  "prompt-caching",
   "usage",
   "cost",
   "companion",

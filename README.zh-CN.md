@@ -5,8 +5,8 @@
 <h1 align="center">Antigravity Companion</h1>
 
 <p align="center">
-  <strong>基于 Rust 实现的轻量 Antigravity 插件，把你已有的 AI 订阅直接接进 Antigravity。</strong><br />
-  在 Antigravity 原生模型选择器里直接使用你的 <strong>ChatGPT</strong>（OpenAI Codex）订阅、<strong>Ollama Cloud</strong> 账号、<strong>OpenRouter</strong> API Key、<strong>OpenCode Go</strong> 订阅和 <strong>Gemini API</strong> Key——和内置模型放在一起随时切换，同时实时统计上下文占用、Prompt 缓存命中和费用。
+  <strong>基于 Rust 实现的轻量 Google Antigravity（<code>agy</code>）插件，将第三方 AI 订阅与自有模型（BYOM/BYOK）接入原生模型选择器。</strong><br />
+  在 <strong>Google Antigravity</strong> 原生模型选择器中直接使用你的 <strong>ChatGPT</strong>（OpenAI Codex）订阅、<strong>Ollama Cloud</strong> 账号、<strong>OpenRouter</strong> API Key、<strong>OpenCode Go</strong> 订阅以及 <strong>Google AI Studio / Gemini API</strong> Key——与 Antigravity 内置模型并列随时切换，并实时统计上下文占用、Prompt 缓存命中与费用。
 </p>
 
 <p align="center">
@@ -32,6 +32,7 @@
   <a href="#安装">安装</a> ·
   <a href="#使用方法">使用</a> ·
   <a href="#隐私与安全">安全</a> ·
+  <a href="#常见问题">FAQ</a> ·
   <a href="#参与贡献">贡献</a>
 </p>
 
@@ -170,7 +171,8 @@ uvx --refresh agy-companion install
 3. **连接你的账号或 Key**（暂时不连也可以直接在 **Monitor** 和 **Usage** 里看内置模型的实时统计）：
    - **ChatGPT (OpenAI Codex)：** 点击 **Sign in with ChatGPT** 完成登录，然后勾选要在选择器里显示的 `GPT-6.x` 模型。Codex 返回额度数据时，**Settings → OpenAI Codex** 会显示 5 小时和每周剩余额度及重置时间。
    - **Ollama Cloud：** 填入你的 [Ollama API Key](https://ollama.com/settings/keys)，点 **Save** 再点 **Test** 验证连通性，按需勾选精选模型。卡片里会同时显示套餐内剩余额度和重置时间，以及额外购买的余额（如有）。
-   - **OpenRouter：** 填入你的 [OpenRouter API Key](https://openrouter.ai/settings/keys)，点 **Save** 和 **Test**。可以直接勾选精选模型，或在实时目录里按 `Coding-ready`、`Vision`、`ZDR`、`:free` 过滤并查看每百万 Token 单价，也可以开启 **Zero Data Retention (ZDR)** 强制只走零数据留存节点。
+   - **OpenRouter：** 填入你的 [OpenRouter API Key](https://openrouter.ai/keys)，点 **Save** 和 **Test**。可以直接勾选精选模型，或在实时目录里按 `Coding-ready`、`Vision`、`ZDR`、`:free` 过滤并查看每百万 Token 单价，也可以开启 **Zero Data Retention (ZDR)** 强制只走零数据留存节点。
+   - **OpenCode Go：** 填入你的 [OpenCode Go API Key](https://opencode.ai/console/go)，点 **Save** 再点 **Test**。可在实时目录中勾选任意模型（默认开启 `Kimi K3.1 Pro` 和 `DeepSeek V4.1 Flash`），并在卡片内查看 5 小时、每周和每月的额度使用情况。
    - **Gemini API：** 填入你的 [Gemini API Key](https://aistudio.google.com/api-keys) 并点 **Save**，启用的 Gemini 模型就会出现在 Antigravity 内置模型旁边。
 4. **选模型开干** — 打开模型选择器挑任意已启用的插件模型，也可以在同一个对话里随时切回 Antigravity 内置模型。
 
@@ -179,6 +181,35 @@ uvx --refresh agy-companion install
 ## 隐私与安全
 
 Antigravity Companion 完全在本地运行：插件本地服务只绑定 `127.0.0.1`，并在启动监听后再次校验绑定地址。各服务商的 API Key 单独保存在主配置之外、仅当前用户可读写的权限文件中；本地用量统计只记录 Token 数、模型与服务商归属、延迟及请求关联 ID，**绝不记录任何 Prompt 或回复内容**；你与模型服务商之间没有任何云端中转。漏洞上报与安全设计细节见 [`SECURITY.md`](https://github.com/Jacksunwei/agy-companion/blob/main/SECURITY.md)。
+
+---
+
+## 常见问题
+
+### 如何把自己的模型或第三方 AI 订阅接入 Google Antigravity？
+
+Antigravity Companion 将外部**第三方 AI 订阅与 API Key** 直接接入 Google Antigravity 原生模型选择器，放在内置模型旁边。它独立于 Google 官方的 Google AI Pro / Ultra 套餐，也不会替代原有套餐——你可以在每次对话中自由切换内置模型或第三方服务商。通过 `npx -y agy-companion@latest install`（或 `uvx --refresh agy-companion install`）约 10 秒即可完成安装，随后重启 Antigravity 即可。
+
+### 可以把 ChatGPT Plus 或 Pro（OpenAI Codex）订阅接入 Google Antigravity 吗？
+
+可以。打开 **Plugins → Antigravity Companion → Settings**，点击 **Sign in with ChatGPT** 通过本地 `127.0.0.1` OAuth PKCE 流程完成登录，即可启用 `GPT-6.x` 系列 Codex 模型（`GPT-6.3 Astra`、`GPT-6.2 Sol`、`GPT-6.1 Terra`、`GPT-6 Luna`），支持 `Low`–`XHigh` 推理强度调节；当 Codex 返回额度数据时，卡片还会展示 5 小时和每周剩余额度及重置时间。
+
+### 如何在 Google Antigravity 中使用 OpenRouter（含零数据留存 ZDR）？
+
+前往 [`openrouter.ai/keys`](https://openrouter.ai/keys) 创建 API Key，粘贴到 **Settings → OpenRouter** 后依次点击 **Save** 与 **Test**。你可以启用精选前沿模型，或在实时目录中按 `Coding-ready`、`All`、`Vision`、`ZDR`、`:free` 筛选并查看每百万 Token 实时定价与 Key 消费/额度上限。开启 **Zero Data Retention (ZDR)** 开关会严格请求 ZDR 路由（`provider: { zdr: true, data_collection: "deny" }`），若无可用 ZDR 节点则 fail-closed 返回 `404`。
+
+### 如何连接 Ollama Cloud 或 OpenCode Go？
+
+- **Ollama Cloud：** 从 [`ollama.com/settings/keys`](https://ollama.com/settings/keys) 获取 API Key，点击 **Save** 和 **Test**，即可启用 12 款精选 `(Ollama)` 模型（含 `DeepSeek V4.1 Flash`、`Gemma 4 31B`、`GLM-5.3`、`Kimi K3.1 Pro` 等），支持思考强度设置、单价悬停提示以及套餐内额度与额外余额显示。
+- **OpenCode Go：** 从 [`opencode.ai/console/go`](https://opencode.ai/console/go) 获取 API Key，点击 **Save** 和 **Test**，即可从每 6 小时自动刷新的实时目录中勾选模型。OpenCode Go 同时适配 OpenAI Chat Completions、OpenAI Responses 与 Anthropic Messages API，支持 Prompt 缓存、`cache_write_tokens` 计费统计以及 5 小时 / 每周 / 每月额度显示。
+
+### Antigravity Companion 如何统计 Token 用量、Prompt 缓存命中和费用？
+
+无需配置外部账号，安装后即可自动为 **Google Antigravity 内置模型**统计用量。**Monitor** 标签页展示当前对话的上下文窗口占用、Prompt 缓存命中率、近期调用状态点、`Main session` 预估费用以及包含子 Agent 递归树在内的 `Overall usage` 总览；**Usage** 标签页基于本地 SQLite（`usage.db`）汇总 `Today`、`7 days`、`30 days` 的开销与 Token 数、估算缓存节省金额，并支持按 `Provider` / `Project` / `Model` 维度拆分。
+
+### Antigravity Companion 会读取或上传我的 Prompt，或者经过第三方云端中转吗？
+
+不会。Rust 本地服务仅绑定 `127.0.0.1` 回环地址，所有请求均从本机直连你配置的服务商，没有任何云端中转服务。所有凭据存放在 Antigravity 主配置 `config.json` 之外、仅当前用户可读写的 `auth/`（`0700`/`0600`）文件中；遵循项目宪章 `C1` 规则，插件绝不记录、缓存或持久化任何 Prompt、模型回复、思考文本或工具调用载荷。
 
 ---
 
