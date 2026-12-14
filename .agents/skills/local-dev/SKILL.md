@@ -1,6 +1,6 @@
 ---
 name: local-dev
-description: Build and deploy agy-companion locally via scripts/dev-install.sh, live-reload Sidecar Web UI with AGY_COMPANION_UI_HTML, capture highlighted Before/After PR screenshots with scripts/pr_screenshots.py, take over stale proxy PIDs, inspect logs, and run live agy CLI tests.
+description: Build and deploy agy-companion locally via scripts/dev-install.sh (with dev-debug LLM cache enabled by default), live-reload Sidecar Web UI with AGY_COMPANION_UI_HTML, capture highlighted Before/After PR screenshots with scripts/pr_screenshots.py, take over stale proxy PIDs, inspect logs and dev-debug captures, and run live agy CLI tests.
 ---
 
 # Local Antigravity App Development & Testing Runbook
@@ -23,10 +23,10 @@ cargo build -p companion-cli
 `scripts/dev_install.py` (invoked via `./scripts/dev-install.sh` on macOS/Linux or `.\scripts\dev-install.ps1` on Windows) builds UI + Rust binary and deploys real files via `agy-companion install` (no repo symlinks, migrates legacy symlinks, and restarts the running proxy when binary bytes change):
 
 ```bash
-./scripts/dev-install.sh              # build UI + debug binary and install (macOS/Linux)
-.\scripts\dev-install.ps1             # build UI + debug binary and install (Windows PowerShell)
+./scripts/dev-install.sh              # build UI + debug binary with dev-debug enabled and install (macOS/Linux)
+.\scripts\dev-install.ps1             # build UI + debug binary with dev-debug enabled and install (Windows PowerShell)
 python -B scripts/dev_install.py      # direct cross-platform invocation
-./scripts/dev-install.sh --release    # build UI + release binary and install
+./scripts/dev-install.sh --release    # build clean release UI + binary (all dev-debug code excluded)
 ./scripts/dev-install.sh --no-build   # deploy existing compiled binary
 ./scripts/dev-install.sh --dry-run    # preview commands without touching disk
 ./scripts/dev-install.sh --uninstall  # delegate to `agy-companion uninstall` (--purge supported)
@@ -85,6 +85,7 @@ curl -s http://127.0.0.1:24141/health
 ## 5. Logs, CloudCode Routing Diagnostics & Standalone Proxy
 
 - **Proxy log (primary trace for CloudCode routing):** `tail -n 100 ~/.local/share/agy-companion/proxy.log`
+- **Opt-in LLM debug cache (`dev-debug` builds only):** Toggle via the bottom-bar `Debug` switch (or `enabled: true` in `~/.config/agy-companion/debug.json`, `0600`). Captures write full redacted inbound/upstream/client payloads per turn to `~/.local/share/agy-companion/debug/<conversation_id>/<YYYY-MM-DD_HH-MM-SS.mmm>_p<pid>_<provider>_<model>.json` (`0700`/`0600`, 24h mtime TTL). See [`docs/design/dev-debug-mode.md`](../../../docs/design/dev-debug-mode.md).
 - **Antigravity App sidecar logs:** `ls -la ~/.gemini/antigravity/sidecar_data/agy-companion/proxy/logs/`
 - **Foreground standalone proxy** (`hyper`/`h2`/`reqwest` capped at `INFO` to protect tokens):
   ```bash
