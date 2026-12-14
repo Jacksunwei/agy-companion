@@ -28,7 +28,22 @@ Key invariants:
 - **Fail-closed guards:** `release.yml` refuses live publishing on `-dev.N` (`!contains(needs.verify.outputs.version, '-')`), and `scripts/check.py` `[repo 6/7]` fails closed on final `X.Y.Z` releases if `ui/src/whats_new.json` lacks the active `MAJOR.MINOR` entry.
 - **Authorization:** Merging a release-prep PR (wait for human review of screenshots and release notes) and pushing a live `v*` tag or publishing to GitHub Releases, npm, and PyPI require explicit human authorization.
 
-## 2. Optional Pre-Release Dry Run
+## 2. Optional Pre-Release Live E2E Gate (Maintainer-Decided)
+
+Live E2E is **opt-in and maintainer-decided** (never run automatically in offline CI). Before preparing a release PR, inspect `git diff --name-only "$(git describe --tags --abbrev=0)..HEAD"` and recommend one of:
+- **Skip:** UI (`ui/`), docs, or packaging-only changes (hermetic CI + `--suite ui-smoke` suffice).
+- **`--tier lean --provider <p>`:** Single-provider adapter changes (`~2–4` calls).
+- **`--tier standard`:** Shared proxy/routing/multi-adapter patch releases (`24–28` calls across all 7 adapters, `< $0.015`, `~30–50s`).
+- **`--tier full --with-agy-cli --with-ui-live-smoke --with-desktop-smoke`:** Minor/major releases or major adapter/LS changes (all 16 equivalence classes + Ring 3a `CreateConversation` smoke), plus a 2-minute visual Desktop check (`Cmd+Q` Dock relaunch, picker icons/submenus, Aux Panel quota/popover).
+
+```bash
+python3 -B e2e/live_gate.py --tier standard --binary target/debug/agy-companion
+```
+
+- **5-state outcome & `429` policy:** `PASS` (exit `0`), `FAIL`/`BILLING_402` (exit `1`, hard blocker), `QUOTA_BLOCKED` (`429`, exit `2` — blocks minor/major or changed adapters; waivable by maintainer on unchanged hotfixes/patches).
+- **Codex OAuth safety:** Sandbox enforces `>= 15m` TTL, scrubs `refresh_token`, and traps refresh calls on a local loopback server (`AGY_COMPANION_CODEX_OAUTH_ISSUER`).
+
+## 3. Optional Pre-Release Dry Run
 
 Validate the full 5-target build and packaging pipeline on `main` without publishing:
 

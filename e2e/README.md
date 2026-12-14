@@ -69,6 +69,19 @@ Environment controls:
 - `CHROME_BIN`: Secondary executable hint used when `AGY_E2E_CHROME_BIN` is unset.
 - `AGY_E2E_REQUIRE_CHROME=1`: Fail instead of skipping when no Chrome binary is available.
 
+## Opt-In Live Release Gate (`live_gate.py`)
+
+`e2e/live_gate.py` (backed by `e2e/live/`) is an opt-in, cost-aware live E2E runner executed locally by the maintainer before releases when backend/proxy/provider paths changed (never discovered by `run_e2e.py --suite all` or run in offline CI):
+
+```bash
+python3 -B e2e/live_gate.py --tier lean --binary target/debug/agy-companion
+python3 -B e2e/live_gate.py --tier standard --binary target/debug/agy-companion
+python3 -B e2e/live_gate.py --tier full --with-agy-cli --with-ui-live-smoke --with-desktop-smoke --binary target/debug/agy-companion
+```
+
+- Covers all 5 providers and 7 upstream adapters in an isolated sandbox (`>= 15m` Codex OAuth TTL check, scrubbed `refresh_token`, and loopback `AGY_COMPANION_CODEX_OAUTH_ISSUER` trap).
+- Enforces Charter `C1`/`S9`/`S2` (metadata-only `scorecard.json` + `summary.md`, zero prompt/secret retention) and `C4` (unchanged host config SHA-256).
+
 ## Binary Resolution & Exit Codes
 
 Binary lookup precedence (skipped for `--self-test` and `--suite ui-smoke`):
