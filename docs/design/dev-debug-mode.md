@@ -85,8 +85,9 @@ Resolved as a sibling of `config.json` (`debug_config_path_for_config(&config_pa
 
 Resolved under `<runtime_data_dir>/debug` (respecting `config.usage_dir` overrides for isolated testing; otherwise `$XDG_DATA_HOME/agy-companion/debug` or `%LOCALAPPDATA%\agy-companion\debug`):
 
-- **Path layout:** `<conversation_id>/llm-debug-<captured_at_ms>-p<pid>-<seq:06>-<sanitized_provider>.json` (`0700` dir, `0600` file; unattributed requests fall back to `_unattributed/`), with `conversation_id` also recorded on the JSON root for easy session tracing.
-- **Body capture:** Stores full request and response bodies without an artificial truncation cap (inbound requests remain bounded by S7's `64 MiB` HTTP body limit; files auto-expire via TTL), recording `format` (`"json"`, `"sse"`, `"ndjson"`, `"text"`, `"binary_base64"`, or `"omitted"` for compressed CloudCode payloads), `truncated`, `total_bytes`, and parsed/redacted body fields.
+- **Path layout:** `<conversation_id>/<YYYY-MM-DD_HH-MM-SS.mmm>_p<pid>_<provider>_<model>.json` (`0700` dir, `0600` file; unattributed requests fall back to `_unattributed/`, unset models to `unknown`, and same-millisecond collisions append `_2`, `_3`, ...).
+- **Schema:** `schema_version` (`1`), `captured_at` (local RFC 3339 with ms + offset), `conversation_id` (omitted when `None`), `provider`, `model`, `duration_ms`, `server` (`version`, `pid`, `started_at`, `listen_addr`, `os`, `arch`, `debug_ttl_secs`), `inbound_request`, `upstream_attempts`, `client_response`, and `error`.
+- **Body capture:** Stores full request and response bodies without an artificial truncation cap (inbound requests remain bounded by S7's `64 MiB` HTTP body limit; files auto-expire via mtime TTL), recording `format` (`"json"`, `"sse"`, `"ndjson"`, `"text"`, `"binary_base64"`, or `"omitted"` for compressed CloudCode payloads), `total_bytes`, and parsed/redacted body fields (`truncated` is omitted when `false`).
 
 ### 4.3 Automatic TTL Cleanup & Uninstall
 

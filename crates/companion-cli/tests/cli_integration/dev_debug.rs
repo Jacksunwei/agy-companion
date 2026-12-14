@@ -188,7 +188,7 @@ mod dev_debug_enabled_tests {
                         if sp
                             .file_name()
                             .and_then(|n| n.to_str())
-                            .is_some_and(|n| n.starts_with("llm-debug-") && n.ends_with(".json"))
+                            .is_some_and(companion_core::dev_debug::is_capture_filename)
                         {
                             out.push(sp);
                         }
@@ -197,7 +197,7 @@ mod dev_debug_enabled_tests {
             } else if p
                 .file_name()
                 .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("llm-debug-") && n.ends_with(".json"))
+                .is_some_and(companion_core::dev_debug::is_capture_filename)
             {
                 out.push(p);
             }

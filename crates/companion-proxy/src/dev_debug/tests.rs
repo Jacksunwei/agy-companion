@@ -38,7 +38,7 @@ fn read_capture_records(cache_dir: &Path) -> Vec<(PathBuf, String, DebugCaptureR
                 if sp
                     .file_name()
                     .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with("llm-debug-") && n.ends_with(".json"))
+                    .is_some_and(companion_core::dev_debug::is_capture_filename)
                 {
                     entries.push(sp);
                 }
@@ -46,12 +46,15 @@ fn read_capture_records(cache_dir: &Path) -> Vec<(PathBuf, String, DebugCaptureR
         } else if p
             .file_name()
             .and_then(|n| n.to_str())
-            .is_some_and(|n| n.starts_with("llm-debug-") && n.ends_with(".json"))
+            .is_some_and(companion_core::dev_debug::is_capture_filename)
         {
             entries.push(p);
         }
     }
-    entries.sort();
+    entries.sort_by_key(|p| {
+        let mtime = fs::metadata(p).ok().and_then(|m| m.modified().ok());
+        (mtime, p.file_name().map(std::ffi::OsStr::to_os_string))
+    });
     entries
         .into_iter()
         .map(|p| {

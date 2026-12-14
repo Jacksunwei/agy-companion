@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
@@ -15,8 +15,8 @@ pub mod redact;
 mod tests;
 
 pub use cache::{
-    DebugCacheStore, cleanup_expired, cleanup_expired_now, encode_base64, purge_all,
-    sanitize_session_dir_slug,
+    DebugCacheStore, cleanup_expired, cleanup_expired_now, encode_base64, is_capture_filename,
+    purge_all, sanitize_session_dir_slug,
 };
 pub use redact::{redact_headers, redact_json_value, redact_secret_patterns, redact_url_or_path};
 
@@ -188,6 +188,7 @@ pub enum CapturedBodyFormat {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CapturedHttpBody {
     pub format: CapturedBodyFormat,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub truncated: bool,
     pub total_bytes: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -276,21 +277,29 @@ pub struct DebugAttemptCapture {
     pub duration_ms: Option<u64>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DebugServerMetadata {
+    pub version: String,
+    pub pid: u32,
+    pub started_at: String,
+    pub listen_addr: String,
+    pub os: String,
+    pub arch: String,
+    pub debug_ttl_secs: u64,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DebugCaptureRecord {
     pub schema_version: u32,
-    pub capture_id: String,
-    pub captured_at_ms: u64,
-    pub captured_at_utc: String,
+    pub captured_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub conversation_id: Option<String>,
     pub provider: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub route: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
+    pub server: DebugServerMetadata,
     pub inbound_request: CapturedHttpRequest,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub upstream_attempts: Vec<DebugAttemptCapture>,
@@ -301,18 +310,13 @@ pub struct DebugCaptureRecord {
 }
 
 impl DebugCaptureRecord {
-    pub fn current_timestamp_ms() -> u64 {
-        SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-            .unwrap_or(0)
+    pub fn format_local_rfc3339(ts: SystemTime) -> String {
+        chrono::DateTime::<chrono::Local>::from(ts)
+            .to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
     }
 
-    pub fn format_utc_timestamp(captured_at_ms: u64) -> String {
-        let millis = i64::try_from(captured_at_ms).unwrap_or(i64::MAX);
-        chrono::DateTime::from_timestamp_millis(millis)
-            .map(|dt| dt.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
-            .unwrap_or_else(|| "1970-01-01T00:00:00.000Z".to_string())
+    pub fn current_local_timestamp() -> String {
+        Self::format_local_rfc3339(SystemTime::now())
     }
 }
 

@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
@@ -9,9 +8,8 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use companion_core::dev_debug::{
     CapturedHttpBody, CapturedHttpRequest, CapturedHttpResponse, DEBUG_CAPTURE_SCHEMA_VERSION,
-    DEFAULT_DEBUG_TTL_SECS, DebugCacheStore, DebugCaptureRecord, DebugConfig,
+    DEFAULT_DEBUG_TTL_SECS, DebugCacheStore, DebugCaptureRecord, DebugConfig, DebugServerMetadata,
     MAX_DEBUG_CONFIG_FILE_BYTES, cleanup_expired_now, redact_headers, redact_secret_patterns,
-    redact_url_or_path,
 };
 use companion_core::fs_safe::{inspect_file_stamp, read_verified_bytes_for_stamp};
 use companion_core::{CoreError, FileStamp, FsError, RejectedReason, validate_path};
@@ -26,8 +24,6 @@ pub const DEFAULT_DEBUG_SWEEP_INTERVAL: Duration = Duration::from_secs(900);
 pub const DEBUG_CAPTURE_CHANNEL_CAPACITY: usize = 64;
 const WRITE_CLEANUP_THROTTLE: Duration = Duration::from_secs(60);
 const RACY_CLEAN_WINDOW: Duration = Duration::from_secs(1);
-
-static CAPTURE_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone)]
 struct WatchedDebugState {
@@ -516,6 +512,8 @@ pub struct DebugController {
     watcher: Arc<DebugConfigWatcher>,
     cache_store: Arc<DebugCacheStore>,
     sweep_interval: Duration,
+    server_started_at: String,
+    listen_addr: String,
     tx: RwLock<Option<mpsc::Sender<DebugCaptureRecord>>>,
     rx: Mutex<Option<mpsc::Receiver<DebugCaptureRecord>>>,
     shutdown_tx: watch::Sender<bool>,
@@ -527,6 +525,7 @@ impl DebugController {
         debug_config_path: PathBuf,
         cache_dir: PathBuf,
         sweep_interval: Option<Duration>,
+        listen_addr: String,
     ) -> Result<Self, CoreError> {
         let watcher = Arc::new(DebugConfigWatcher::new(debug_config_path)?);
         let cache_store = Arc::new(DebugCacheStore::new(cache_dir)?);
@@ -540,11 +539,25 @@ impl DebugController {
             watcher,
             cache_store,
             sweep_interval,
+            server_started_at: DebugCaptureRecord::current_local_timestamp(),
+            listen_addr,
             tx: RwLock::new(Some(tx)),
             rx: Mutex::new(Some(rx)),
             shutdown_tx,
             tasks: Mutex::new(Vec::new()),
         })
+    }
+
+    pub fn server_metadata(&self) -> DebugServerMetadata {
+        DebugServerMetadata {
+            version: env!("CARGO_PKG_VERSION").to_string(),
+            pid: std::process::id(),
+            started_at: self.server_started_at.clone(),
+            listen_addr: self.listen_addr.clone(),
+            os: std::env::consts::OS.to_string(),
+            arch: std::env::consts::ARCH.to_string(),
+            debug_ttl_secs: self.watcher.current_cached().ttl_secs,
+        }
     }
 
     pub fn cache_dir(&self) -> &Path {
@@ -593,8 +606,9 @@ impl DebugController {
         let writer_store = Arc::clone(&self.cache_store);
         let writer_handle = tokio::spawn(async move {
             let mut last_write_cleanup: Option<Instant> = None;
-            while let Some(record) = rx.recv().await {
+            while let Some(mut record) = rx.recv().await {
                 let ttl_secs = writer_watcher.current_config().await.ttl_secs;
+                record.server.debug_ttl_secs = ttl_secs;
                 let should_cleanup =
                     last_write_cleanup.is_none_or(|ts| ts.elapsed() >= WRITE_CLEANUP_THROTTLE);
                 if should_cleanup {
@@ -695,13 +709,11 @@ impl DebugController {
 pub(crate) struct DebugRequestSession {
     controller: Arc<DebugController>,
     recorder: Arc<UpstreamDebugRecorder>,
-    capture_id: String,
-    captured_at_ms: u64,
+    captured_at: String,
     started_at: Instant,
     conversation_id: Option<String>,
     provider: String,
     model: Option<String>,
-    route: Option<String>,
     inbound_request: CapturedHttpRequest,
 }
 
@@ -715,9 +727,7 @@ impl DebugRequestSession {
         headers: &HeaderMap,
         body_bytes: &[u8],
     ) -> Self {
-        let captured_at_ms = DebugCaptureRecord::current_timestamp_ms();
-        let seq = CAPTURE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let capture_id = format!("cap-{captured_at_ms}-p{}-{seq:06}", std::process::id());
+        let captured_at = DebugCaptureRecord::current_local_timestamp();
         let content_type = headers
             .get(header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok());
@@ -733,13 +743,11 @@ impl DebugRequestSession {
         Self {
             controller,
             recorder: Arc::new(UpstreamDebugRecorder::new()),
-            capture_id,
-            captured_at_ms,
+            captured_at,
             started_at: Instant::now(),
             conversation_id: None,
             provider: provider.into(),
             model,
-            route: Some(redact_url_or_path(url)),
             inbound_request,
         }
     }
@@ -783,16 +791,15 @@ impl DebugRequestSession {
         let duration_ms = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
         let upstream_attempts = self.recorder.snapshot_attempts();
 
+        let server = self.controller.server_metadata();
         let record = DebugCaptureRecord {
             schema_version: DEBUG_CAPTURE_SCHEMA_VERSION,
-            capture_id: self.capture_id,
-            captured_at_ms: self.captured_at_ms,
-            captured_at_utc: DebugCaptureRecord::format_utc_timestamp(self.captured_at_ms),
+            captured_at: self.captured_at,
             conversation_id: self.conversation_id,
             provider: self.provider,
             model: self.model,
-            route: self.route,
             duration_ms: Some(duration_ms),
+            server,
             inbound_request: self.inbound_request,
             upstream_attempts,
             client_response: Some(CapturedHttpResponse {
@@ -822,13 +829,11 @@ impl DebugRequestSession {
             inner: Some(inner),
             controller: self.controller,
             recorder: self.recorder,
-            capture_id: self.capture_id,
-            captured_at_ms: self.captured_at_ms,
+            captured_at: self.captured_at,
             started_at: self.started_at,
             conversation_id: self.conversation_id,
             provider: self.provider,
             model: self.model,
-            route: self.route,
             inbound_request: self.inbound_request,
             response_status: status.as_u16(),
             response_headers: redacted_headers,
@@ -846,13 +851,11 @@ pub struct DebugCaptureStream<S> {
     inner: Option<S>,
     controller: Arc<DebugController>,
     recorder: Arc<UpstreamDebugRecorder>,
-    capture_id: String,
-    captured_at_ms: u64,
+    captured_at: String,
     started_at: Instant,
     conversation_id: Option<String>,
     provider: String,
     model: Option<String>,
-    route: Option<String>,
     inbound_request: CapturedHttpRequest,
     response_status: u16,
     response_headers: BTreeMap<String, String>,
@@ -891,16 +894,15 @@ impl<S> DebugCaptureStream<S> {
             body: Some(client_body),
             error: self.stream_error.clone(),
         };
+        let server = self.controller.server_metadata();
         let record = DebugCaptureRecord {
             schema_version: DEBUG_CAPTURE_SCHEMA_VERSION,
-            capture_id: std::mem::take(&mut self.capture_id),
-            captured_at_ms: self.captured_at_ms,
-            captured_at_utc: DebugCaptureRecord::format_utc_timestamp(self.captured_at_ms),
+            captured_at: std::mem::take(&mut self.captured_at),
             conversation_id: self.conversation_id.take(),
             provider: std::mem::take(&mut self.provider),
             model: self.model.take(),
-            route: self.route.take(),
             duration_ms: Some(duration_ms),
+            server,
             inbound_request: self.inbound_request.clone(),
             upstream_attempts,
             client_response: Some(client_response),

@@ -1,7 +1,6 @@
 use std::fs;
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, SystemTime};
 
 use crate::config::CoreError;
@@ -14,7 +13,8 @@ use super::{
 };
 
 const STALE_TEMP_MIN_TTL_SECS: u64 = 3600;
-const MAX_PROVIDER_SLUG_LEN: usize = 32;
+const MAX_PROVIDER_SLUG_LEN: usize = 48;
+const MAX_MODEL_SLUG_LEN: usize = 48;
 const MAX_SESSION_SLUG_LEN: usize = 96;
 
 const BASE64_ALPHABET: &[u8; 64] =
@@ -310,27 +310,41 @@ impl CapturedHttpBody {
 }
 
 pub fn sanitize_provider_slug(provider: &str) -> String {
+    sanitize_filename_segment(provider, MAX_PROVIDER_SLUG_LEN, "unknown")
+}
+
+pub fn sanitize_model_slug(model: Option<&str>) -> String {
+    match model.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(m) => sanitize_filename_segment(m, MAX_MODEL_SLUG_LEN, "unknown"),
+        None => "unknown".to_string(),
+    }
+}
+
+fn sanitize_filename_segment(raw: &str, max_len: usize, fallback: &str) -> String {
     let mut slug = String::new();
     let mut prev_dash = false;
-    for ch in provider.trim().chars() {
-        if slug.len() >= MAX_PROVIDER_SLUG_LEN {
+    for ch in raw.trim().chars() {
+        if slug.len() >= max_len {
             break;
         }
-        if ch.is_ascii_alphanumeric() || ch == '_' {
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '.' {
             slug.push(ch.to_ascii_lowercase());
             prev_dash = false;
+        } else if ch == '-' {
+            if !slug.is_empty() && !prev_dash {
+                slug.push('-');
+                prev_dash = true;
+            }
         } else if !prev_dash && !slug.is_empty() {
             slug.push('-');
             prev_dash = true;
         }
     }
-    while slug.ends_with('-') {
-        slug.pop();
-    }
-    if slug.is_empty() {
-        "unknown".to_string()
+    let trimmed = slug.trim_matches(['-', '.']);
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        fallback.to_string()
     } else {
-        slug
+        trimmed.to_string()
     }
 }
 
@@ -383,20 +397,16 @@ fn ensure_owner_dir_secure(dir: &Path) -> Result<(), CoreError> {
     Ok(())
 }
 
-/// Fail-closed atomic store for `<runtime_data_dir>/debug/<session>/llm-debug-*.json` capture files.
+/// Fail-closed atomic store for `<runtime_data_dir>/debug/<session>/<timestamp>_p<pid>_<provider>_<model>.json`.
 #[derive(Debug)]
 pub struct DebugCacheStore {
     dir: PathBuf,
-    seq: AtomicU64,
 }
 
 impl DebugCacheStore {
     pub fn new(dir: PathBuf) -> Result<Self, CoreError> {
         fs_safe::validate_path(&dir)?;
-        Ok(Self {
-            dir,
-            seq: AtomicU64::new(0),
-        })
+        Ok(Self { dir })
     }
 
     pub fn dir(&self) -> &Path {
@@ -414,14 +424,27 @@ impl DebugCacheStore {
             .join(sanitize_session_dir_slug(record.conversation_id.as_deref()));
         ensure_owner_dir_secure(&session_dir)?;
 
-        let seq = self.seq.fetch_add(1, Ordering::Relaxed);
-        let pid = std::process::id();
+        let captured_local = chrono::DateTime::parse_from_rfc3339(&record.captured_at)
+            .map(|dt| dt.with_timezone(&chrono::Local))
+            .unwrap_or_else(|_| chrono::Local::now());
+        let ts_prefix = captured_local.format("%Y-%m-%d_%H-%M-%S%.3f");
+        let pid = record.server.pid;
         let provider_slug = sanitize_provider_slug(&record.provider);
-        let file_name = format!(
-            "{DEBUG_FILE_PREFIX}{}-p{pid}-{seq:06}-{provider_slug}.json",
-            record.captured_at_ms
-        );
-        let file_path = session_dir.join(file_name);
+        let model_slug = sanitize_model_slug(record.model.as_deref());
+        let stem = format!("{ts_prefix}_p{pid}_{provider_slug}_{model_slug}");
+
+        let mut file_path = session_dir.join(format!("{stem}.json"));
+        if fs::symlink_metadata(&file_path).is_ok() {
+            let mut suffix = 2u64;
+            loop {
+                let candidate = session_dir.join(format!("{stem}_{suffix}.json"));
+                if fs::symlink_metadata(&candidate).is_err() {
+                    file_path = candidate;
+                    break;
+                }
+                suffix += 1;
+            }
+        }
 
         let mut payload =
             serde_json::to_vec_pretty(record).map_err(|err| CoreError::SerializeConfig {
@@ -450,12 +473,46 @@ enum CacheEntryKind {
     StaleTemp,
 }
 
+fn is_timestamped_capture_json(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".json") else {
+        return false;
+    };
+    let bytes = stem.as_bytes();
+    // YYYY-MM-DD_HH-MM-SS.mmm_p<pid>_<provider>_<model>
+    if bytes.len() < 27 {
+        return false;
+    }
+    let digit_positions = [0, 1, 2, 3, 5, 6, 8, 9, 11, 12, 14, 15, 17, 18, 20, 21, 22];
+    if !digit_positions.iter().all(|&i| bytes[i].is_ascii_digit()) {
+        return false;
+    }
+    if bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || bytes[10] != b'_'
+        || bytes[13] != b'-'
+        || bytes[16] != b'-'
+        || bytes[19] != b'.'
+        || bytes[23] != b'_'
+        || bytes[24] != b'p'
+    {
+        return false;
+    }
+    let after_p = &stem[25..];
+    let pid_digits = after_p.bytes().take_while(|b| b.is_ascii_digit()).count();
+    pid_digits > 0 && after_p.as_bytes().get(pid_digits) == Some(&b'_')
+}
+
+pub fn is_capture_filename(name: &str) -> bool {
+    (name.starts_with(DEBUG_FILE_PREFIX) && name.ends_with(".json"))
+        || is_timestamped_capture_json(name)
+}
+
 fn classify_cache_filename(name: &str) -> Option<CacheEntryKind> {
-    if name.starts_with(DEBUG_FILE_PREFIX) && name.ends_with(".json") {
+    if is_capture_filename(name) {
         Some(CacheEntryKind::CaptureJson)
-    } else if name.starts_with('.')
-        && name[1..].starts_with(DEBUG_FILE_PREFIX)
-        && name.contains(".tmp.")
+    } else if let Some(rest) = name.strip_prefix('.')
+        && let Some((base, _)) = rest.split_once(".tmp.")
+        && is_capture_filename(base)
     {
         Some(CacheEntryKind::StaleTemp)
     } else {

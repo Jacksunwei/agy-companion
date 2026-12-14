@@ -441,14 +441,20 @@ fn debug_cache_store_writes_atomic_0600_files_in_0700_dir_and_redacts_secrets() 
     let aiza = concat!("AIza", "SyExampleKey12345678901234567890123");
     let record = DebugCaptureRecord {
         schema_version: DEBUG_CAPTURE_SCHEMA_VERSION,
-        capture_id: "cap-001".to_string(),
-        captured_at_ms: 1_700_000_000_123,
-        captured_at_utc: DebugCaptureRecord::format_utc_timestamp(1_700_000_000_123),
+        captured_at: "2026-12-13T20:27:06.123-08:00".to_string(),
         conversation_id: Some("93d2ed93-d1e5-48eb-8f67-fc2cf09ef2c4".to_string()),
         provider: "OpenCode/Go".to_string(),
-        model: Some("gpt-5".to_string()),
-        route: Some("/v1beta/models/gpt-5:generateContent".to_string()),
+        model: Some("anthropic/claude:sonnet-4".to_string()),
         duration_ms: Some(42),
+        server: DebugServerMetadata {
+            version: "0.4.4-dev.6".to_string(),
+            pid: 4242,
+            started_at: "2026-12-13T20:00:00.000-08:00".to_string(),
+            listen_addr: "127.0.0.1:24141".to_string(),
+            os: "macos".to_string(),
+            arch: "aarch64".to_string(),
+            debug_ttl_secs: 86_400,
+        },
         inbound_request: CapturedHttpRequest::new(
             "POST",
             &format!("/v1beta/models/gpt-5:generateContent?key={aiza}&alt=sse"),
@@ -486,12 +492,14 @@ fn debug_cache_store_writes_atomic_0600_files_in_0700_dir_and_redacts_secrets() 
         Some("93d2ed93-d1e5-48eb-8f67-fc2cf09ef2c4")
     );
     let fname = path.file_name().unwrap().to_str().unwrap();
-    assert!(fname.starts_with("llm-debug-1700000000123-p"));
-    assert!(fname.ends_with("-000000-opencode-go.json"));
+    assert!(is_capture_filename(fname), "unexpected filename: {fname}");
+    assert!(fname.ends_with("_p4242_opencode-go_anthropic-claude-sonnet-4.json"));
 
     let raw = fs::read_to_string(&path).expect("read written capture");
     assert!(!raw.contains(aiza));
     assert!(raw.contains("key=<redacted>&alt=sse"));
+    assert!(!raw.contains("\"truncated\""));
+    assert!(raw.contains("\"listen_addr\": \"127.0.0.1:24141\""));
 
     #[cfg(unix)]
     {
@@ -502,14 +510,15 @@ fn debug_cache_store_writes_atomic_0600_files_in_0700_dir_and_redacts_secrets() 
         assert_eq!(file_mode, 0o600);
     }
 
-    // Second write increments seq.
+    // Second write with identical timestamp/pid/provider/model appends _2 collision suffix.
     let path2 = store.write_capture(&record).expect("second write");
     let fname2 = path2.file_name().unwrap().to_str().unwrap();
-    assert!(fname2.contains("-000001-opencode-go.json"));
+    assert!(fname2.ends_with("_p4242_opencode-go_anthropic-claude-sonnet-4_2.json"));
 
-    // Unattributed captures fall back to _unattributed/.
+    // Unattributed captures with unset model fall back to _unattributed/ and _unknown.json.
     let mut unattributed = record;
     unattributed.conversation_id = None;
+    unattributed.model = None;
     let path3 = store
         .write_capture(&unattributed)
         .expect("unattributed write");
@@ -519,6 +528,14 @@ fn debug_cache_store_writes_atomic_0600_files_in_0700_dir_and_redacts_secrets() 
             .and_then(|p| p.file_name())
             .and_then(|n| n.to_str()),
         Some(DEBUG_UNATTRIBUTED_SESSION_DIR)
+    );
+    assert!(
+        path3
+            .file_name()
+            .unwrap()
+            .to_str()
+            .unwrap()
+            .ends_with("_p4242_opencode-go_unknown.json")
     );
 }
 
@@ -555,15 +572,15 @@ fn session_subfolder_slug_and_1_level_cleanup_and_purge() {
         f.set_times(FileTimes::new().set_modified(mtime)).unwrap();
     };
 
-    let a_expired = sess_a.join("llm-debug-1-p1-000000-gemini.json");
+    let a_expired = sess_a.join("2026-12-13_20-27-06.123_p1_gemini_gemini-2.5-pro.json");
     fs::write(&a_expired, b"{}").unwrap();
     set_mtime(&a_expired, now - Duration::from_secs(ttl_secs));
 
-    let b_expired = sess_b.join("llm-debug-2-p1-000001-gemini.json");
+    let b_expired = sess_b.join("2026-12-13_20-27-07.123_p1_gemini_gemini-2.5-pro.json");
     fs::write(&b_expired, b"{}").unwrap();
     set_mtime(&b_expired, now - Duration::from_secs(ttl_secs));
 
-    let b_fresh = sess_b.join("llm-debug-3-p1-000002-gemini.json");
+    let b_fresh = sess_b.join("2026-12-13_20-27-08.123_p1_gemini_gemini-2.5-pro.json");
     fs::write(&b_fresh, b"{}").unwrap();
     set_mtime(&b_fresh, now - Duration::from_secs(ttl_secs - 1));
 

@@ -395,6 +395,7 @@ impl ProxyState {
                     debug_config_path,
                     debug_cache_dir,
                     options.debug_sweep_interval,
+                    format!("{}:{}", config.proxy.host, config.proxy.port),
                 )?))
             }
             _ => None,
