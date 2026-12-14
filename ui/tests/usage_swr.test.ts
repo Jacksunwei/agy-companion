@@ -520,14 +520,14 @@ test("Probe 2a-race same-millisecond tie-breaking: 30d dispatched before 1d at s
   assert.ok(app.usagePanel.textContent.includes("12 calls"));
 });
 
-test("in-flight loadUsage spanning UTC midnight stores dispatch utcDate and does not serve stale pre-midnight data on next switch", async (t) => {
+test("in-flight loadUsage spanning local midnight stores dispatch localDate and does not serve stale pre-midnight data on next switch", async (t) => {
   const app = await mountUsageApp(t, {
-    initialNowMs: Date.UTC(2026, 4, 15, 23, 59, 58),
+    initialNowMs: new Date(2026, 4, 15, 23, 59, 58).getTime(),
   });
 
-  // Dispatch 7d before UTC midnight (2026-05-15)
+  // Dispatch 7d before local midnight (2026-05-15)
   app.root.querySelector("#tab-usage")!.click();
-  // Response arrives after UTC midnight (2026-05-16)
+  // Response arrives after local midnight (2026-05-16)
   app.advanceNow(5_000);
   await app.resolveNextUsage("7d", Response.json(makeUsagePayload("7d", 3, 3500)));
 

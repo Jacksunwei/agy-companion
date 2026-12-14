@@ -31,7 +31,7 @@ import {
   shouldInvalidateUsageOnSnapshot,
   toggleEnabledModel,
   usageTotalsEqual,
-  utcDateKey,
+  localDateKey,
 } from "../src/state.ts";
 import {
   createThemeController,
@@ -811,24 +811,24 @@ describe("usage SWR cache helpers & cross-range invalidation", () => {
     };
   }
 
-  it("exposes 150ms dim delay, 60s TTL, and utcDateKey formatting", () => {
+  it("exposes 150ms dim delay, 60s TTL, and localDateKey formatting", () => {
     assert.equal(USAGE_REFRESH_DIM_DELAY_MS, 150);
     assert.equal(USAGE_CACHE_TTL_MS, 60_000);
-    assert.equal(utcDateKey(Date.UTC(2026, 4, 15, 23, 59, 59)), "2026-05-15");
-    assert.equal(utcDateKey(Date.UTC(2026, 4, 16, 0, 0, 0)), "2026-05-16");
+    assert.equal(localDateKey(new Date(2026, 4, 15, 23, 59, 59).getTime()), "2026-05-15");
+    assert.equal(localDateKey(new Date(2026, 4, 16, 0, 0, 0).getTime()), "2026-05-16");
   });
 
-  it("validates TTL, UTC date rollover, range matching, and 1d <= 7d <= 30d monotonicity", () => {
-    const t0 = Date.UTC(2026, 4, 15, 12, 0, 0);
+  it("validates TTL, local date rollover, range matching, and 1d <= 7d <= 30d monotonicity", () => {
+    const t0 = new Date(2026, 4, 15, 12, 0, 0).getTime();
     const cache: UsageCache = {
       "7d": {
         summary: makeSummary("7d", { requests: 5, input_tokens: 2000, output_tokens: 400 }),
         fetchedAtMs: t0,
-        utcDate: "2026-05-15",
+        localDate: "2026-05-15",
       },
     };
 
-    // Valid within TTL (<= 60_000 ms) on same UTC date
+    // Valid within TTL (<= 60_000 ms) on same local date
     assert.equal(getValidCachedUsage(cache, "7d", t0)?.summary.range, "7d");
     assert.equal(getValidCachedUsage(cache, "7d", t0 + 60_000)?.summary.range, "7d");
 
@@ -836,24 +836,24 @@ describe("usage SWR cache helpers & cross-range invalidation", () => {
     assert.equal(getValidCachedUsage(cache, "7d", t0 + 60_001), null);
     // Negative clock skew
     assert.equal(getValidCachedUsage(cache, "7d", t0 - 1), null);
-    // UTC date rollover even within 60_000 ms (23:59:50 -> 00:00:10)
-    const lateUtc = Date.UTC(2026, 4, 15, 23, 59, 50);
-    const nextUtc = Date.UTC(2026, 4, 16, 0, 0, 10);
+    // Local date rollover even within 60_000 ms (23:59:50 -> 00:00:10)
+    const lateLocal = new Date(2026, 4, 15, 23, 59, 50).getTime();
+    const nextLocal = new Date(2026, 4, 16, 0, 0, 10).getTime();
     const rolloverCache: UsageCache = {
       "1d": {
         summary: makeSummary("1d", { requests: 1 }),
-        fetchedAtMs: lateUtc,
-        utcDate: utcDateKey(lateUtc),
+        fetchedAtMs: lateLocal,
+        localDate: localDateKey(lateLocal),
       },
     };
-    assert.equal(getValidCachedUsage(rolloverCache, "1d", nextUtc), null);
+    assert.equal(getValidCachedUsage(rolloverCache, "1d", nextLocal), null);
 
     // Mismatched summary.range rejected
     const badRangeCache: UsageCache = {
       "30d": {
         summary: makeSummary("7d"),
         fetchedAtMs: t0,
-        utcDate: "2026-05-15",
+        localDate: "2026-05-15",
       },
     };
     assert.equal(getValidCachedUsage(badRangeCache, "30d", t0 + 1000), null);
@@ -863,17 +863,17 @@ describe("usage SWR cache helpers & cross-range invalidation", () => {
       "1d": {
         summary: makeSummary("1d", { requests: 6, input_tokens: 2000, output_tokens: 400 }),
         fetchedAtMs: t0 + 5_000,
-        utcDate: "2026-05-15",
+        localDate: "2026-05-15",
       },
       "7d": {
         summary: makeSummary("7d", { requests: 5, input_tokens: 2000, output_tokens: 400 }),
         fetchedAtMs: t0,
-        utcDate: "2026-05-15",
+        localDate: "2026-05-15",
       },
       "30d": {
         summary: makeSummary("30d", { requests: 10, input_tokens: 5000, output_tokens: 900 }),
         fetchedAtMs: t0,
-        utcDate: "2026-05-15",
+        localDate: "2026-05-15",
       },
     };
     assert.equal(getValidCachedUsage(monoCache, "7d", t0 + 6_000), null);
@@ -883,7 +883,7 @@ describe("usage SWR cache helpers & cross-range invalidation", () => {
     monoCache["1d"] = {
       summary: makeSummary("1d", { requests: 5, input_tokens: 2500, output_tokens: 400 }),
       fetchedAtMs: t0 + 5_000,
-      utcDate: "2026-05-15",
+      localDate: "2026-05-15",
     };
     assert.equal(getValidCachedUsage(monoCache, "7d", t0 + 6_000), null);
 
@@ -891,7 +891,7 @@ describe("usage SWR cache helpers & cross-range invalidation", () => {
     monoCache["7d"] = {
       summary: makeSummary("7d", { requests: 5, input_tokens: 2000, output_tokens: 400 }),
       fetchedAtMs: t0 + 10_000,
-      utcDate: "2026-05-15",
+      localDate: "2026-05-15",
     };
     assert.equal(getValidCachedUsage(monoCache, "7d", t0 + 11_000)?.summary.range, "7d");
 
@@ -901,13 +901,13 @@ describe("usage SWR cache helpers & cross-range invalidation", () => {
       "1d": {
         summary: makeSummary("1d", { requests: 10, input_tokens: 5000, output_tokens: 900 }),
         fetchedAtMs: t0,
-        utcDate: "2026-05-15",
+        localDate: "2026-05-15",
         epoch: 3,
       },
       "30d": {
         summary: makeSummary("30d", { requests: 3, input_tokens: 1500, output_tokens: 300 }),
         fetchedAtMs: t0,
-        utcDate: "2026-05-15",
+        localDate: "2026-05-15",
         epoch: 2,
       },
     };
@@ -917,7 +917,7 @@ describe("usage SWR cache helpers & cross-range invalidation", () => {
     sameMsCache["30d"] = {
       summary: makeSummary("30d", { requests: 3, input_tokens: 1500, output_tokens: 300 }),
       fetchedAtMs: t0,
-      utcDate: "2026-05-15",
+      localDate: "2026-05-15",
       epoch: 4,
     };
     assert.equal(getValidCachedUsage(sameMsCache, "30d", t0 + 1_000)?.summary.range, "30d");
@@ -956,9 +956,9 @@ describe("usage SWR cache helpers & cross-range invalidation", () => {
     assert.equal(shouldInvalidateUsageOnSnapshot(snapA, snapSessionDelta), true);
 
     const cache: UsageCache = {
-      "1d": { summary: makeSummary("1d"), fetchedAtMs: 100, utcDate: "2026-05-15" },
-      "7d": { summary: makeSummary("7d"), fetchedAtMs: 100, utcDate: "2026-05-15" },
-      "30d": { summary: makeSummary("30d"), fetchedAtMs: 100, utcDate: "2026-05-15" },
+      "1d": { summary: makeSummary("1d"), fetchedAtMs: 100, localDate: "2026-05-15" },
+      "7d": { summary: makeSummary("7d"), fetchedAtMs: 100, localDate: "2026-05-15" },
+      "30d": { summary: makeSummary("30d"), fetchedAtMs: 100, localDate: "2026-05-15" },
     };
     invalidateUsageCacheEntries(cache, "7d");
     assert.equal(cache["1d"], undefined);
@@ -970,9 +970,9 @@ describe("usage SWR cache helpers & cross-range invalidation", () => {
 
   it("invalidateUsageCacheEntries with beforeEpoch preserves fresher siblings and deletes older or epoch-less entries", () => {
     const cache: UsageCache = {
-      "1d": { summary: makeSummary("1d"), fetchedAtMs: 100, utcDate: "2026-05-15", epoch: 4 },
-      "7d": { summary: makeSummary("7d"), fetchedAtMs: 100, utcDate: "2026-05-15", epoch: 2 },
-      "30d": { summary: makeSummary("30d"), fetchedAtMs: 100, utcDate: "2026-05-15", epoch: 3 },
+      "1d": { summary: makeSummary("1d"), fetchedAtMs: 100, localDate: "2026-05-15", epoch: 4 },
+      "7d": { summary: makeSummary("7d"), fetchedAtMs: 100, localDate: "2026-05-15", epoch: 2 },
+      "30d": { summary: makeSummary("30d"), fetchedAtMs: 100, localDate: "2026-05-15", epoch: 3 },
     };
     invalidateUsageCacheEntries(cache, "30d", 3);
     assert.ok(cache["1d"], "fresher sibling (epoch 4 >= 3) must be preserved");
@@ -980,9 +980,9 @@ describe("usage SWR cache helpers & cross-range invalidation", () => {
     assert.ok(cache["30d"], "keepRange must be preserved");
 
     const mixedCache: UsageCache = {
-      "1d": { summary: makeSummary("1d"), fetchedAtMs: 100, utcDate: "2026-05-15" },
-      "7d": { summary: makeSummary("7d"), fetchedAtMs: 100, utcDate: "2026-05-15", epoch: 3 },
-      "30d": { summary: makeSummary("30d"), fetchedAtMs: 100, utcDate: "2026-05-15", epoch: 3 },
+      "1d": { summary: makeSummary("1d"), fetchedAtMs: 100, localDate: "2026-05-15" },
+      "7d": { summary: makeSummary("7d"), fetchedAtMs: 100, localDate: "2026-05-15", epoch: 3 },
+      "30d": { summary: makeSummary("30d"), fetchedAtMs: 100, localDate: "2026-05-15", epoch: 3 },
     };
     invalidateUsageCacheEntries(mixedCache, "30d", 3);
     assert.equal(mixedCache["1d"], undefined, "epoch-less sibling must be deleted when beforeEpoch is set");
