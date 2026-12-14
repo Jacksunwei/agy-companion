@@ -14,18 +14,21 @@ pub mod redact;
 #[cfg(test)]
 mod tests;
 
-pub use cache::{DebugCacheStore, cleanup_expired, cleanup_expired_now, encode_base64, purge_all};
+pub use cache::{
+    DebugCacheStore, cleanup_expired, cleanup_expired_now, encode_base64, purge_all,
+    sanitize_session_dir_slug,
+};
 pub use redact::{redact_headers, redact_json_value, redact_secret_patterns, redact_url_or_path};
 
 pub const DEBUG_CONFIG_SCHEMA_VERSION: u32 = 1;
 pub const DEBUG_CAPTURE_SCHEMA_VERSION: u32 = 1;
 pub const DEBUG_CONFIG_FILENAME: &str = "debug.json";
 pub const DEBUG_CACHE_DIR_NAME: &str = "debug";
+pub const DEBUG_UNATTRIBUTED_SESSION_DIR: &str = "_unattributed";
 pub const DEBUG_FILE_PREFIX: &str = "llm-debug-";
 pub const DEFAULT_DEBUG_TTL_SECS: u64 = 24 * 60 * 60;
 pub const MAX_DEBUG_TTL_SECS: u64 = 365 * 24 * 60 * 60;
 pub const MAX_DEBUG_CONFIG_FILE_BYTES: u64 = 64 * 1024;
-pub const MAX_DEBUG_CAPTURE_BYTES: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -279,6 +282,8 @@ pub struct DebugCaptureRecord {
     pub capture_id: String,
     pub captured_at_ms: u64,
     pub captured_at_utc: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub conversation_id: Option<String>,
     pub provider: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub model: Option<String>,

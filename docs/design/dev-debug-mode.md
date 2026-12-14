@@ -85,8 +85,8 @@ Resolved as a sibling of `config.json` (`debug_config_path_for_config(&config_pa
 
 Resolved under `<runtime_data_dir>/debug` (respecting `config.usage_dir` overrides for isolated testing; otherwise `$XDG_DATA_HOME/agy-companion/debug` or `%LOCALAPPDATA%\agy-companion\debug`):
 
-- **Filename:** `llm-debug-<captured_at_ms>-p<pid>-<seq:06>-<sanitized_provider>.json` (`0700` dir, `0600` file).
-- **Per-body capture limit:** `4 MiB` (`MAX_DEBUG_CAPTURE_BYTES`), recording `format` (`"json"`, `"sse"`, `"ndjson"`, `"text"`, `"binary_base64"`, or `"omitted"` for compressed CloudCode payloads), `truncated`, `total_bytes`, and parsed/redacted body fields.
+- **Path layout:** `<conversation_id>/llm-debug-<captured_at_ms>-p<pid>-<seq:06>-<sanitized_provider>.json` (`0700` dir, `0600` file; unattributed requests fall back to `_unattributed/`), with `conversation_id` also recorded on the JSON root for easy session tracing.
+- **Body capture:** Stores full request and response bodies without an artificial truncation cap (inbound requests remain bounded by S7's `64 MiB` HTTP body limit; files auto-expire via TTL), recording `format` (`"json"`, `"sse"`, `"ndjson"`, `"text"`, `"binary_base64"`, or `"omitted"` for compressed CloudCode payloads), `truncated`, `total_bytes`, and parsed/redacted body fields.
 
 ### 4.3 Automatic TTL Cleanup & Uninstall
 

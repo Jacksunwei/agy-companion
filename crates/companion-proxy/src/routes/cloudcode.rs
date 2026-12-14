@@ -348,7 +348,7 @@ pub(super) async fn cloudcode_or_not_found_handler(
     #[cfg(feature = "dev-debug")]
     let debug_session = if should_tee_request && state.dev_debug_enabled().await {
         state.dev_debug_controller().map(|controller| {
-            let session = crate::dev_debug::DebugRequestSession::new(
+            let mut session = crate::dev_debug::DebugRequestSession::new(
                 Arc::clone(controller),
                 "antigravity",
                 builtin_model.clone(),
@@ -357,6 +357,7 @@ pub(super) async fn cloudcode_or_not_found_handler(
                 &headers,
                 &body_bytes,
             );
+            session.set_conversation_id(conversation_id.clone());
             let upstream_url = format!("{}{path_and_query}", active.cloudcode.base_url());
             let ct = headers
                 .get(header::CONTENT_TYPE)

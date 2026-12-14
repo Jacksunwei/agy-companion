@@ -7,7 +7,7 @@ use std::time::Instant;
 use bytes::Bytes;
 use companion_core::dev_debug::{
     CapturedHttpBody, CapturedHttpRequest, CapturedHttpResponse, DebugAttemptCapture,
-    MAX_DEBUG_CAPTURE_BYTES, redact_headers, redact_secret_patterns,
+    redact_headers, redact_secret_patterns,
 };
 use futures_util::Stream;
 use http::HeaderMap;
@@ -42,7 +42,6 @@ struct StreamingResponseAccumulator {
     content_type: Option<String>,
     buf: Vec<u8>,
     total_bytes: u64,
-    truncated: bool,
     error: Option<String>,
 }
 
@@ -54,23 +53,13 @@ impl StreamingResponseAccumulator {
             content_type,
             buf: Vec::new(),
             total_bytes: 0,
-            truncated: false,
             error: None,
         }
     }
 
     fn push_chunk(&mut self, chunk: &[u8]) {
         self.total_bytes = self.total_bytes.saturating_add(chunk.len() as u64);
-        if self.truncated {
-            return;
-        }
-        let remaining = MAX_DEBUG_CAPTURE_BYTES.saturating_sub(self.buf.len());
-        if chunk.len() <= remaining {
-            self.buf.extend_from_slice(chunk);
-        } else {
-            self.buf.extend_from_slice(&chunk[..remaining]);
-            self.truncated = true;
-        }
+        self.buf.extend_from_slice(chunk);
     }
 
     fn into_response(self, error_override: Option<&str>) -> CapturedHttpResponse {
@@ -78,7 +67,7 @@ impl StreamingResponseAccumulator {
             &self.buf,
             self.content_type.as_deref(),
             self.total_bytes,
-            self.truncated,
+            false,
         );
         let error = error_override.map(redact_secret_patterns).or(self.error);
         CapturedHttpResponse {

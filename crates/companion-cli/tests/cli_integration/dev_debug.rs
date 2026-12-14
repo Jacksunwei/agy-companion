@@ -178,15 +178,30 @@ mod dev_debug_enabled_tests {
         let Ok(entries) = fs::read_dir(dir) else {
             return Vec::new();
         };
-        let mut out: Vec<std::path::PathBuf> = entries
-            .filter_map(Result::ok)
-            .map(|e| e.path())
-            .filter(|p| {
-                p.file_name()
-                    .and_then(|n| n.to_str())
-                    .is_some_and(|n| n.starts_with("llm-debug-") && n.ends_with(".json"))
-            })
-            .collect();
+        let mut out = Vec::new();
+        for entry in entries.filter_map(Result::ok) {
+            let p = entry.path();
+            if p.is_dir() {
+                if let Ok(sub_entries) = fs::read_dir(&p) {
+                    for sub in sub_entries.filter_map(Result::ok) {
+                        let sp = sub.path();
+                        if sp
+                            .file_name()
+                            .and_then(|n| n.to_str())
+                            .is_some_and(|n| n.starts_with("llm-debug-") && n.ends_with(".json"))
+                        {
+                            out.push(sp);
+                        }
+                    }
+                }
+            } else if p
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n.starts_with("llm-debug-") && n.ends_with(".json"))
+            {
+                out.push(p);
+            }
+        }
         out.sort();
         out
     }

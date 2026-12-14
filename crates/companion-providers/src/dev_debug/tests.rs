@@ -158,9 +158,9 @@ async fn truncates_streaming_capture_at_limit_while_forwarding_all_bytes() {
         .body
         .as_ref()
         .unwrap();
-    assert!(body.truncated);
+    assert!(!body.truncated);
     assert_eq!(body.total_bytes, (5 * 1024 * 1024) as u64);
-    assert_eq!(body.text.as_ref().unwrap().len(), MAX_DEBUG_CAPTURE_BYTES);
+    assert_eq!(body.text.as_ref().unwrap().len(), 5 * 1024 * 1024);
 }
 
 #[derive(Clone)]

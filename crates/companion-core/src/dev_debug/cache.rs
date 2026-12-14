@@ -9,12 +9,13 @@ use crate::fs_safe::{self, AtomicWriteOptions, ParentDirPolicy, TargetFilePolicy
 
 use super::redact::{redact_json_value, redact_secret_patterns};
 use super::{
-    CapturedBodyFormat, CapturedHttpBody, CleanupStats, DEBUG_FILE_PREFIX, DebugCaptureRecord,
-    MAX_DEBUG_CAPTURE_BYTES,
+    CapturedBodyFormat, CapturedHttpBody, CleanupStats, DEBUG_FILE_PREFIX,
+    DEBUG_UNATTRIBUTED_SESSION_DIR, DebugCaptureRecord,
 };
 
 const STALE_TEMP_MIN_TTL_SECS: u64 = 3600;
 const MAX_PROVIDER_SLUG_LEN: usize = 32;
+const MAX_SESSION_SLUG_LEN: usize = 96;
 
 const BASE64_ALPHABET: &[u8; 64] =
     b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
@@ -53,11 +54,7 @@ pub fn encode_base64(input: &[u8]) -> String {
 
 fn clamp_capture_slice(bytes: &[u8], truncated: bool, total_bytes: u64) -> (&[u8], bool, u64) {
     let total = total_bytes.max(bytes.len() as u64);
-    if bytes.len() > MAX_DEBUG_CAPTURE_BYTES {
-        (&bytes[..MAX_DEBUG_CAPTURE_BYTES], true, total)
-    } else {
-        (bytes, truncated, total)
-    }
+    (bytes, truncated, total)
 }
 
 fn is_text_or_incomplete_trailing_utf8(bytes: &[u8]) -> bool {
@@ -337,7 +334,56 @@ pub fn sanitize_provider_slug(provider: &str) -> String {
     }
 }
 
-/// Fail-closed atomic store for `<runtime_data_dir>/debug/llm-debug-*.json` capture files.
+/// Sanitizes an optional conversation/session ID into a safe single-segment directory name,
+/// preserving UUIDs verbatim and falling back to [`DEBUG_UNATTRIBUTED_SESSION_DIR`].
+pub fn sanitize_session_dir_slug(conversation_id: Option<&str>) -> String {
+    let Some(raw) = conversation_id.map(str::trim).filter(|s| !s.is_empty()) else {
+        return DEBUG_UNATTRIBUTED_SESSION_DIR.to_string();
+    };
+    let mut slug = String::new();
+    let mut prev_dash = false;
+    for ch in raw.chars() {
+        if slug.len() >= MAX_SESSION_SLUG_LEN {
+            break;
+        }
+        if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+            slug.push(ch);
+            prev_dash = ch == '-';
+        } else if !prev_dash && !slug.is_empty() {
+            slug.push('-');
+            prev_dash = true;
+        }
+    }
+    let trimmed = slug.trim_matches('-');
+    if trimmed.is_empty() || trimmed == "." || trimmed == ".." {
+        DEBUG_UNATTRIBUTED_SESSION_DIR.to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn ensure_owner_dir_secure(dir: &Path) -> Result<(), CoreError> {
+    fs_safe::ensure_dir_no_symlink(dir, 0o700)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        if let Some(meta) = fs_safe::inspect_existing_dir(dir)?
+            && (meta.permissions().mode() & 0o777) != 0o700
+        {
+            let normalized = fs_safe::normalize_path(dir);
+            fs::set_permissions(&normalized, fs::Permissions::from_mode(0o700)).map_err(
+                |source| CoreError::Io {
+                    path: dir.to_path_buf(),
+                    source,
+                },
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Fail-closed atomic store for `<runtime_data_dir>/debug/<session>/llm-debug-*.json` capture files.
 #[derive(Debug)]
 pub struct DebugCacheStore {
     dir: PathBuf,
@@ -358,28 +404,15 @@ impl DebugCacheStore {
     }
 
     pub fn ensure_dir_secure(&self) -> Result<(), CoreError> {
-        fs_safe::ensure_dir_no_symlink(&self.dir, 0o700)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-
-            if let Some(meta) = fs_safe::inspect_existing_dir(&self.dir)?
-                && (meta.permissions().mode() & 0o777) != 0o700
-            {
-                let normalized = fs_safe::normalize_path(&self.dir);
-                fs::set_permissions(&normalized, fs::Permissions::from_mode(0o700)).map_err(
-                    |source| CoreError::Io {
-                        path: self.dir.clone(),
-                        source,
-                    },
-                )?;
-            }
-        }
-        Ok(())
+        ensure_owner_dir_secure(&self.dir)
     }
 
     pub fn write_capture(&self, record: &DebugCaptureRecord) -> Result<PathBuf, CoreError> {
         self.ensure_dir_secure()?;
+        let session_dir = self
+            .dir
+            .join(sanitize_session_dir_slug(record.conversation_id.as_deref()));
+        ensure_owner_dir_secure(&session_dir)?;
 
         let seq = self.seq.fetch_add(1, Ordering::Relaxed);
         let pid = std::process::id();
@@ -388,7 +421,7 @@ impl DebugCacheStore {
             "{DEBUG_FILE_PREFIX}{}-p{pid}-{seq:06}-{provider_slug}.json",
             record.captured_at_ms
         );
-        let file_path = self.dir.join(file_name);
+        let file_path = session_dir.join(file_name);
 
         let mut payload =
             serde_json::to_vec_pretty(record).map_err(|err| CoreError::SerializeConfig {
@@ -431,28 +464,28 @@ fn classify_cache_filename(name: &str) -> Option<CacheEntryKind> {
 }
 
 /// Removes expired `llm-debug-*.json` files (`age >= ttl_secs`) and stale `.llm-debug-*.tmp.*`
-/// files (`age >= max(ttl_secs, 3600)`) from `dir`.
+/// files (`age >= max(ttl_secs, 3600)`) from `dir` and 1 level of non-symlink session
+/// subdirectories, pruning session subdirectories that become empty after deleting owned files.
 ///
 /// Missing `dir` returns `Ok(CleanupStats::default())` without creating it. Symlinked or
-/// non-directory `dir` fails closed; symlinked, FIFO, directory, and unrelated entries inside
-/// `dir` are skipped untouched. Clock-skewed entries (`modified > now`) are skipped safely.
-pub fn cleanup_expired(
+/// non-directory `dir` fails closed; symlinked, FIFO, nested-directory, and unrelated entries
+/// are skipped untouched. Clock-skewed entries (`modified > now`) are skipped safely.
+fn cleanup_dir_files(
     dir: &Path,
-    ttl_secs: u64,
+    capture_ttl: Duration,
+    temp_ttl: Duration,
     now: SystemTime,
-) -> Result<CleanupStats, CoreError> {
-    if fs_safe::inspect_existing_dir(dir)?.is_none() {
-        return Ok(CleanupStats::default());
-    }
-
-    let entries = fs::read_dir(dir).map_err(|source| CoreError::Io {
-        path: dir.to_path_buf(),
-        source,
-    })?;
-
-    let mut stats = CleanupStats::default();
-    let capture_ttl = Duration::from_secs(ttl_secs);
-    let temp_ttl = Duration::from_secs(ttl_secs.max(STALE_TEMP_MIN_TTL_SECS));
+    stats: &mut CleanupStats,
+    recurse_subdirs: bool,
+) {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(err) if err.kind() == ErrorKind::NotFound => return,
+        Err(_) => {
+            stats.errors += 1;
+            return;
+        }
+    };
 
     for entry_res in entries {
         let entry = match entry_res {
@@ -471,6 +504,16 @@ pub fn cleanup_expired(
                 continue;
             }
         };
+
+        if recurse_subdirs && meta.file_type().is_dir() {
+            let deleted_before = stats.deleted;
+            cleanup_dir_files(&path, capture_ttl, temp_ttl, now, stats, false);
+            if stats.deleted > deleted_before {
+                let _ = fs::remove_dir(&path);
+            }
+            continue;
+        }
+
         stats.scanned += 1;
 
         if !meta.file_type().is_file() {
@@ -510,6 +553,21 @@ pub fn cleanup_expired(
             stats.skipped_not_expired += 1;
         }
     }
+}
+
+pub fn cleanup_expired(
+    dir: &Path,
+    ttl_secs: u64,
+    now: SystemTime,
+) -> Result<CleanupStats, CoreError> {
+    if fs_safe::inspect_existing_dir(dir)?.is_none() {
+        return Ok(CleanupStats::default());
+    }
+
+    let mut stats = CleanupStats::default();
+    let capture_ttl = Duration::from_secs(ttl_secs);
+    let temp_ttl = Duration::from_secs(ttl_secs.max(STALE_TEMP_MIN_TTL_SECS));
+    cleanup_dir_files(dir, capture_ttl, temp_ttl, now, &mut stats, true);
 
     Ok(stats)
 }
@@ -518,17 +576,10 @@ pub fn cleanup_expired_now(dir: &Path, ttl_secs: u64) -> Result<CleanupStats, Co
     cleanup_expired(dir, ttl_secs, SystemTime::now())
 }
 
-/// Removes all owned `llm-debug-*.json` and `.llm-debug-*.tmp.*` regular files in `dir`
-/// (skipping symlinks and unrelated entries) and removes `dir` if empty.
-pub fn purge_all(dir: &Path) -> Result<usize, CoreError> {
-    if fs_safe::inspect_existing_dir(dir)?.is_none() {
-        return Ok(0);
-    }
-
-    let entries = fs::read_dir(dir).map_err(|source| CoreError::Io {
-        path: dir.to_path_buf(),
-        source,
-    })?;
+fn purge_dir_files(dir: &Path, recurse_subdirs: bool) -> usize {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return 0;
+    };
 
     let mut deleted = 0usize;
     for entry_res in entries {
@@ -539,6 +590,14 @@ pub fn purge_all(dir: &Path) -> Result<usize, CoreError> {
         let Ok(meta) = fs::symlink_metadata(&path) else {
             continue;
         };
+        if recurse_subdirs && meta.file_type().is_dir() {
+            let sub_deleted = purge_dir_files(&path, false);
+            deleted += sub_deleted;
+            if sub_deleted > 0 {
+                let _ = fs::remove_dir(&path);
+            }
+            continue;
+        }
         if !meta.file_type().is_file() {
             continue;
         }
@@ -549,7 +608,18 @@ pub fn purge_all(dir: &Path) -> Result<usize, CoreError> {
             deleted += 1;
         }
     }
+    deleted
+}
 
+/// Removes all owned `llm-debug-*.json` and `.llm-debug-*.tmp.*` regular files in `dir`
+/// and 1 level of non-symlink session subdirectories (skipping symlinks and unrelated entries)
+/// and removes empty session subdirectories and `dir`.
+pub fn purge_all(dir: &Path) -> Result<usize, CoreError> {
+    if fs_safe::inspect_existing_dir(dir)?.is_none() {
+        return Ok(0);
+    }
+
+    let deleted = purge_dir_files(dir, true);
     let _ = fs::remove_dir(dir);
     Ok(deleted)
 }

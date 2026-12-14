@@ -29,15 +29,28 @@ fn read_capture_records(cache_dir: &Path) -> Vec<(PathBuf, String, DebugCaptureR
     if !cache_dir.exists() {
         return Vec::new();
     }
-    let mut entries: Vec<PathBuf> = fs::read_dir(cache_dir)
-        .unwrap()
-        .filter_map(|e| e.ok().map(|entry| entry.path()))
-        .filter(|p| {
-            p.file_name()
-                .and_then(|n| n.to_str())
-                .is_some_and(|n| n.starts_with("llm-debug-") && n.ends_with(".json"))
-        })
-        .collect();
+    let mut entries = Vec::new();
+    for entry in fs::read_dir(cache_dir).unwrap().filter_map(Result::ok) {
+        let p = entry.path();
+        if p.is_dir() {
+            for sub in fs::read_dir(&p).unwrap().filter_map(Result::ok) {
+                let sp = sub.path();
+                if sp
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.starts_with("llm-debug-") && n.ends_with(".json"))
+                {
+                    entries.push(sp);
+                }
+            }
+        } else if p
+            .file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(|n| n.starts_with("llm-debug-") && n.ends_with(".json"))
+        {
+            entries.push(p);
+        }
+    }
     entries.sort();
     entries
         .into_iter()

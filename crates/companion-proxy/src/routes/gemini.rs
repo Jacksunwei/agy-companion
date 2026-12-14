@@ -250,6 +250,10 @@ pub(super) async fn proxy_gemini_handler(
     let session_ctx = crate::session::extract_request_session_context(&body);
     let conversation_id = session_ctx.conversation_id;
     let project = session_ctx.project;
+    #[cfg(feature = "dev-debug")]
+    if let Some(ref mut session) = debug_session {
+        session.set_conversation_id(conversation_id.clone());
+    }
     let forward_req = ForwardRequest {
         path_and_query: forward_path_and_query.clone(),
         body: body.clone(),

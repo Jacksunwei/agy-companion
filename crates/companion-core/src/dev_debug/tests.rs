@@ -415,20 +415,14 @@ fn captured_http_body_formats_json_sse_ndjson_text_binary_omitted_and_truncates(
     assert!(trunc.events.is_none());
     assert_eq!(trunc.text.as_deref(), Some(r#"{"hello":"world"}"#));
 
-    // Over MAX_DEBUG_CAPTURE_BYTES clamps automatically and sets truncated = true.
-    let oversized = vec![b'a'; MAX_DEBUG_CAPTURE_BYTES + 128];
-    let clamped = CapturedHttpBody::from_bytes(
-        &oversized,
-        Some("text/plain"),
-        oversized.len() as u64,
-        false,
-    );
-    assert!(clamped.truncated);
-    assert_eq!(clamped.total_bytes, (MAX_DEBUG_CAPTURE_BYTES + 128) as u64);
-    assert_eq!(
-        clamped.text.as_ref().map(String::len),
-        Some(MAX_DEBUG_CAPTURE_BYTES)
-    );
+    // Payloads larger than 4 MiB are preserved in full without truncation.
+    let large_len = 5 * 1024 * 1024;
+    let large = vec![b'a'; large_len];
+    let preserved =
+        CapturedHttpBody::from_bytes(&large, Some("text/plain"), large.len() as u64, false);
+    assert!(!preserved.truncated);
+    assert_eq!(preserved.total_bytes, large_len as u64);
+    assert_eq!(preserved.text.as_ref().map(String::len), Some(large_len));
 }
 
 #[test]
@@ -450,6 +444,7 @@ fn debug_cache_store_writes_atomic_0600_files_in_0700_dir_and_redacts_secrets() 
         capture_id: "cap-001".to_string(),
         captured_at_ms: 1_700_000_000_123,
         captured_at_utc: DebugCaptureRecord::format_utc_timestamp(1_700_000_000_123),
+        conversation_id: Some("93d2ed93-d1e5-48eb-8f67-fc2cf09ef2c4".to_string()),
         provider: "OpenCode/Go".to_string(),
         model: Some("gpt-5".to_string()),
         route: Some("/v1beta/models/gpt-5:generateContent".to_string()),
@@ -484,6 +479,12 @@ fn debug_cache_store_writes_atomic_0600_files_in_0700_dir_and_redacts_secrets() 
     };
 
     let path = store.write_capture(&record).expect("write capture");
+    assert_eq!(
+        path.parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str()),
+        Some("93d2ed93-d1e5-48eb-8f67-fc2cf09ef2c4")
+    );
     let fname = path.file_name().unwrap().to_str().unwrap();
     assert!(fname.starts_with("llm-debug-1700000000123-p"));
     assert!(fname.ends_with("-000000-opencode-go.json"));
@@ -505,6 +506,77 @@ fn debug_cache_store_writes_atomic_0600_files_in_0700_dir_and_redacts_secrets() 
     let path2 = store.write_capture(&record).expect("second write");
     let fname2 = path2.file_name().unwrap().to_str().unwrap();
     assert!(fname2.contains("-000001-opencode-go.json"));
+
+    // Unattributed captures fall back to _unattributed/.
+    let mut unattributed = record;
+    unattributed.conversation_id = None;
+    let path3 = store
+        .write_capture(&unattributed)
+        .expect("unattributed write");
+    assert_eq!(
+        path3
+            .parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str()),
+        Some(DEBUG_UNATTRIBUTED_SESSION_DIR)
+    );
+}
+
+#[test]
+fn session_subfolder_slug_and_1_level_cleanup_and_purge() {
+    assert_eq!(
+        sanitize_session_dir_slug(None),
+        DEBUG_UNATTRIBUTED_SESSION_DIR
+    );
+    assert_eq!(
+        sanitize_session_dir_slug(Some("  ")),
+        DEBUG_UNATTRIBUTED_SESSION_DIR
+    );
+    assert_eq!(
+        sanitize_session_dir_slug(Some("../etc/passwd")),
+        "etc-passwd"
+    );
+    assert_eq!(
+        sanitize_session_dir_slug(Some("93d2ed93-d1e5-48eb-8f67-fc2cf09ef2c4")),
+        "93d2ed93-d1e5-48eb-8f67-fc2cf09ef2c4"
+    );
+
+    let tmp = TempDir::new().expect("tempdir");
+    let cache_dir = tmp.path().join("debug");
+    let sess_a = cache_dir.join("sess-a");
+    let sess_b = cache_dir.join("sess-b");
+    fs::create_dir_all(&sess_a).unwrap();
+    fs::create_dir_all(&sess_b).unwrap();
+
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_010_000);
+    let ttl_secs = 600_u64;
+    let set_mtime = |path: &Path, mtime: SystemTime| {
+        let f = fs::OpenOptions::new().write(true).open(path).unwrap();
+        f.set_times(FileTimes::new().set_modified(mtime)).unwrap();
+    };
+
+    let a_expired = sess_a.join("llm-debug-1-p1-000000-gemini.json");
+    fs::write(&a_expired, b"{}").unwrap();
+    set_mtime(&a_expired, now - Duration::from_secs(ttl_secs));
+
+    let b_expired = sess_b.join("llm-debug-2-p1-000001-gemini.json");
+    fs::write(&b_expired, b"{}").unwrap();
+    set_mtime(&b_expired, now - Duration::from_secs(ttl_secs));
+
+    let b_fresh = sess_b.join("llm-debug-3-p1-000002-gemini.json");
+    fs::write(&b_fresh, b"{}").unwrap();
+    set_mtime(&b_fresh, now - Duration::from_secs(ttl_secs - 1));
+
+    let stats = cleanup_expired(&cache_dir, ttl_secs, now).expect("cleanup");
+    assert_eq!(stats.deleted, 2);
+    assert_eq!(stats.skipped_not_expired, 1);
+    assert!(!sess_a.exists(), "empty expired session dir must be pruned");
+    assert!(sess_b.exists(), "session dir with fresh file must remain");
+    assert!(b_fresh.exists());
+
+    let purged = purge_all(&cache_dir).expect("purge_all");
+    assert_eq!(purged, 1);
+    assert!(!cache_dir.exists());
 }
 
 #[test]

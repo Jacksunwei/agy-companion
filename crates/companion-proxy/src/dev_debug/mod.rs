@@ -10,8 +10,8 @@ use bytes::Bytes;
 use companion_core::dev_debug::{
     CapturedHttpBody, CapturedHttpRequest, CapturedHttpResponse, DEBUG_CAPTURE_SCHEMA_VERSION,
     DEFAULT_DEBUG_TTL_SECS, DebugCacheStore, DebugCaptureRecord, DebugConfig,
-    MAX_DEBUG_CAPTURE_BYTES, MAX_DEBUG_CONFIG_FILE_BYTES, cleanup_expired_now, redact_headers,
-    redact_secret_patterns, redact_url_or_path,
+    MAX_DEBUG_CONFIG_FILE_BYTES, cleanup_expired_now, redact_headers, redact_secret_patterns,
+    redact_url_or_path,
 };
 use companion_core::fs_safe::{inspect_file_stamp, read_verified_bytes_for_stamp};
 use companion_core::{CoreError, FileStamp, FsError, RejectedReason, validate_path};
@@ -698,6 +698,7 @@ pub(crate) struct DebugRequestSession {
     capture_id: String,
     captured_at_ms: u64,
     started_at: Instant,
+    conversation_id: Option<String>,
     provider: String,
     model: Option<String>,
     route: Option<String>,
@@ -735,6 +736,7 @@ impl DebugRequestSession {
             capture_id,
             captured_at_ms,
             started_at: Instant::now(),
+            conversation_id: None,
             provider: provider.into(),
             model,
             route: Some(redact_url_or_path(url)),
@@ -748,6 +750,10 @@ impl DebugRequestSession {
 
     pub(crate) fn set_model(&mut self, model: Option<String>) {
         self.model = model;
+    }
+
+    pub(crate) fn set_conversation_id(&mut self, conversation_id: Option<String>) {
+        self.conversation_id = conversation_id;
     }
 
     pub(crate) fn recorder(&self) -> &Arc<UpstreamDebugRecorder> {
@@ -782,6 +788,7 @@ impl DebugRequestSession {
             capture_id: self.capture_id,
             captured_at_ms: self.captured_at_ms,
             captured_at_utc: DebugCaptureRecord::format_utc_timestamp(self.captured_at_ms),
+            conversation_id: self.conversation_id,
             provider: self.provider,
             model: self.model,
             route: self.route,
@@ -818,6 +825,7 @@ impl DebugRequestSession {
             capture_id: self.capture_id,
             captured_at_ms: self.captured_at_ms,
             started_at: self.started_at,
+            conversation_id: self.conversation_id,
             provider: self.provider,
             model: self.model,
             route: self.route,
@@ -827,7 +835,6 @@ impl DebugRequestSession {
             response_content_type: content_type,
             response_buf: Vec::new(),
             response_total_bytes: 0,
-            response_truncated: false,
             response_omitted_reason: compressed_reason.map(str::to_owned),
             stream_error: None,
             finalized: false,
@@ -842,6 +849,7 @@ pub struct DebugCaptureStream<S> {
     capture_id: String,
     captured_at_ms: u64,
     started_at: Instant,
+    conversation_id: Option<String>,
     provider: String,
     model: Option<String>,
     route: Option<String>,
@@ -851,7 +859,6 @@ pub struct DebugCaptureStream<S> {
     response_content_type: Option<String>,
     response_buf: Vec<u8>,
     response_total_bytes: u64,
-    response_truncated: bool,
     response_omitted_reason: Option<String>,
     stream_error: Option<String>,
     finalized: bool,
@@ -875,7 +882,7 @@ impl<S> DebugCaptureStream<S> {
                 &self.response_buf,
                 self.response_content_type.as_deref(),
                 self.response_total_bytes,
-                self.response_truncated,
+                false,
             ),
         };
         let client_response = CapturedHttpResponse {
@@ -889,6 +896,7 @@ impl<S> DebugCaptureStream<S> {
             capture_id: std::mem::take(&mut self.capture_id),
             captured_at_ms: self.captured_at_ms,
             captured_at_utc: DebugCaptureRecord::format_utc_timestamp(self.captured_at_ms),
+            conversation_id: self.conversation_id.take(),
             provider: std::mem::take(&mut self.provider),
             model: self.model.take(),
             route: self.route.take(),
@@ -921,22 +929,10 @@ where
         match Pin::new(inner).poll_next(cx) {
             Poll::Pending => Poll::Pending,
             Poll::Ready(Some(Ok(bytes))) => {
+                this.response_total_bytes =
+                    this.response_total_bytes.saturating_add(bytes.len() as u64);
                 if this.response_omitted_reason.is_none() {
-                    this.response_total_bytes =
-                        this.response_total_bytes.saturating_add(bytes.len() as u64);
-                    if !this.response_truncated {
-                        let remaining =
-                            MAX_DEBUG_CAPTURE_BYTES.saturating_sub(this.response_buf.len());
-                        if bytes.len() <= remaining {
-                            this.response_buf.extend_from_slice(&bytes);
-                        } else {
-                            this.response_buf.extend_from_slice(&bytes[..remaining]);
-                            this.response_truncated = true;
-                        }
-                    }
-                } else {
-                    this.response_total_bytes =
-                        this.response_total_bytes.saturating_add(bytes.len() as u64);
+                    this.response_buf.extend_from_slice(&bytes);
                 }
                 Poll::Ready(Some(Ok(bytes)))
             }
