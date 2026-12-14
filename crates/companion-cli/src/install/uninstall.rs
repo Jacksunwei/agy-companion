@@ -14,9 +14,11 @@ use companion_providers::LoopbackProxyClient;
 use super::bundle::symlink_points_to_path;
 use super::bundle::{PLUGIN_DIR_NAME, STABLE_BIN_NAME, is_companion_plugin_dir};
 use super::format::format_uninstall_report;
+#[cfg(unix)]
+use super::safety::inspect_non_symlink_rel_chain;
 use super::safety::{
     ExistingDirSafety, deduplicate_paths, inspect_config_dir, inspect_data_dir,
-    inspect_existing_dir, inspect_non_symlink_rel_chain, remove_dir_if_non_symlink,
+    inspect_existing_dir, inspect_gemini_subpath_chain, remove_dir_if_non_symlink,
     remove_regular_file_if_present, resolve_home_dir, resolve_plugins_root, usage_dir_under_dir,
 };
 #[cfg(windows)]
@@ -184,12 +186,8 @@ pub async fn run_uninstall<W: Write>(opts: UninstallOptions, out: &mut W) -> Res
         && normalized_metadata_path(&plugins_root)
             == normalized_metadata_path(&default_plugins_under_home)
     {
-        inspect_non_symlink_rel_chain(
-            &home,
-            &[".gemini", "config", "plugins"],
-            "plugins root",
-            &mut warnings,
-        )? == ExistingDirSafety::SafeDir
+        inspect_gemini_subpath_chain(&home, &["config", "plugins"], "plugins root", &mut warnings)?
+            == ExistingDirSafety::SafeDir
     } else {
         inspect_existing_dir(&plugins_root, "plugins root", &mut warnings)?
             == ExistingDirSafety::SafeDir
@@ -491,9 +489,9 @@ pub async fn run_uninstall<W: Write>(opts: UninstallOptions, out: &mut W) -> Res
             .join("antigravity")
             .join("sidecar_data")
             .join(PLUGIN_DIR_NAME);
-        if inspect_non_symlink_rel_chain(
+        if inspect_gemini_subpath_chain(
             &home,
-            &[".gemini", "antigravity", "sidecar_data"],
+            &["antigravity", "sidecar_data"],
             "sidecar data directory",
             &mut warnings,
         )? == ExistingDirSafety::SafeDir

@@ -37,6 +37,7 @@ Rules carry stable IDs (`C1`, `C2`, …). Never renumber a rule; append new rule
 ### `C5` — Fail-Closed, Minimal Attack Surface
 
 - **Rule:** Enforce memory-safe code (zero `unsafe`), strict UI CSP with safe DOM construction only, fail-closed filesystem validation (rejecting symlinks, FIFOs, and path traversal), bounded HTTP payloads, minimal HTTP methods, and checksum-verified binary downloads.
+- **Boundaries:** `~/.gemini` itself may be a symlink or Windows directory junction when its target resolves to an existing real directory (failing closed on dangling links, symlink loops, or non-directories); all intermediate and leaf paths beneath `~/.gemini` (e.g., `config/plugins`, `antigravity/sidecar_data`, `agy-companion`) and all companion-owned config/auth/data directories remain strictly non-symlink.
 
 ## 3. Amending This Charter
 
@@ -49,3 +50,4 @@ Rules carry stable IDs (`C1`, `C2`, …). Never renumber a rule; append new rule
 | Date | Rule | Change | Rationale |
 | --- | --- | --- | --- |
 | 2026-12-09 | `C1`–`C5` | Initial charter adopted | Codify non-negotiable privacy, loopback-only, secret-isolation, and fail-closed security foundations (including `C1` zero prompt retention) in one amendable root document |
+| 2026-12-14 | `C5` | Allow `~/.gemini` root symlink/junction to existing real directory | Support users who relocate `~/.gemini` to another drive (#273) while keeping fail-closed non-symlink enforcement on dangling/non-dir links, all paths beneath `~/.gemini`, and all companion-owned config/auth/data directories |
