@@ -1257,7 +1257,9 @@ describe("footer version-skew suppression during upgrading/upgraded", () => {
   it("suppresses Reopen needed while update.state is upgrading or upgraded", () => {
     const container = document.createElement("div") as unknown as HTMLElement;
     document.body.append(container);
-    const footer = createFooterController(container);
+    const footer = createFooterController(container, {
+      onOpenExternalUrl: () => {},
+    });
 
     const skewed = loadActiveSnapshot({
       version_skew: true,

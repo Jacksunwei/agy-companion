@@ -3216,6 +3216,31 @@ legend.field-lbl {
   white-space: nowrap;
 }
 
+.footer-repo {
+  display: inline-flex;
+  align-items: center;
+  border: none;
+  background: transparent;
+  color: var(--fg-3);
+  padding: 4px 5px;
+  margin-right: -5px;
+  border-radius: var(--radius-s);
+  cursor: pointer;
+  transition: color 0.12s, background 0.12s;
+}
+
+.footer-repo:hover,
+.footer-repo:focus-visible {
+  color: var(--fg);
+  background: var(--surface-2);
+}
+
+.footer-repo svg {
+  width: 14px;
+  height: 14px;
+  display: block;
+}
+
 /* Anchored Upward Health Popover */
 .footer-popover {
   position: absolute;
