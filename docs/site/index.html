@@ -1,0 +1,459 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Antigravity Companion — Use Third-Party AI Models in Antigravity</title>
+  <meta name="description" content="Connect ChatGPT Codex, OpenRouter ZDR, Ollama Cloud, OpenCode Go, and Gemini API keys in Google Antigravity's native picker with local usage and cost tracking." />
+  <link rel="canonical" href="https://jacksunwei.github.io/agy-companion/" />
+  <meta property="og:type" content="website" />
+  <meta property="og:site_name" content="Antigravity Companion" />
+  <meta property="og:title" content="Antigravity Companion — Use Third-Party AI Models in Antigravity" />
+  <meta property="og:description" content="Connect ChatGPT Codex, OpenRouter ZDR, Ollama Cloud, OpenCode Go, and Gemini API keys in Google Antigravity's native picker with local usage and cost tracking." />
+  <meta property="og:url" content="https://jacksunwei.github.io/agy-companion/" />
+  <meta property="og:image" content="https://jacksunwei.github.io/agy-companion/assets/settings.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Antigravity Companion — Use Third-Party AI Models in Antigravity" />
+  <meta name="twitter:description" content="Connect ChatGPT Codex, OpenRouter ZDR, Ollama Cloud, OpenCode Go, and Gemini API keys in Google Antigravity's native picker with local usage and cost tracking." />
+  <meta name="twitter:image" content="https://jacksunwei.github.io/agy-companion/assets/settings.png" />
+  <link rel="icon" type="image/svg+xml" href="./assets/logo.svg" />
+  <link rel="stylesheet" href="./styles.css" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "SoftwareApplication",
+    "name": "Antigravity Companion",
+    "alternateName": "agy-companion",
+    "applicationCategory": "DeveloperApplication",
+    "operatingSystem": "macOS, Linux, Windows",
+    "description": "Local loopback Rust plugin for Google Antigravity (agy) that brings third-party AI subscriptions and BYOK API keys (ChatGPT OpenAI Codex, OpenRouter with Zero Data Retention, Ollama Cloud, OpenCode Go, and Google AI Studio Gemini API) into Antigravity's native model picker with live context, prompt-cache, quota, and multi-day cost tracking.",
+    "url": "https://jacksunwei.github.io/agy-companion/",
+    "downloadUrl": "https://github.com/Jacksunwei/agy-companion/releases",
+    "codeRepository": "https://github.com/Jacksunwei/agy-companion",
+    "license": "https://opensource.org/licenses/Apache-2.0",
+    "offers": {
+      "@type": "Offer",
+      "price": "0",
+      "priceCurrency": "USD"
+    }
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "How do I bring my own model or third-party AI subscription into Google Antigravity?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Run npx -y agy-companion@latest install (or uvx --refresh agy-companion install), quit and reopen Google Antigravity, then open Plugins → Antigravity Companion → Settings. Connect your external ChatGPT Codex, OpenRouter, Ollama Cloud, OpenCode Go, or Gemini API account to add those models to Antigravity's native picker."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Does Antigravity Companion replace Google AI Pro or Google AI Ultra?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "No. Built-in Google Antigravity plans (Google AI Pro and Ultra) stay untouched. Antigravity Companion connects external third-party AI subscriptions and BYOK keys alongside your built-in models and tracks built-in traffic passively."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Can I use my ChatGPT Plus or Pro (OpenAI Codex) subscription in Google Antigravity?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Yes. Click Sign in with ChatGPT in Settings to complete OAuth 2.0 PKCE on 127.0.0.1:1455, then toggle GPT-6.3 Astra, GPT-6.2 Sol, GPT-6.1 Terra, or GPT-6 Luna with Low–XHigh reasoning effort and 5-hour/weekly quota bars. See the ChatGPT Codex guide."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "How do I use OpenRouter with Zero Data Retention (ZDR) in Google Antigravity?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Paste your API key from openrouter.ai/keys in Settings, pick from 8 curated frontier models or search OpenRouter's live catalog (Coding-ready, Vision, ZDR, :free), and toggle Zero Data Retention (ZDR) to send provider: { zdr: true, data_collection: \"deny\" } fail-closed. See the OpenRouter ZDR guide."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "How do I connect Ollama Cloud or OpenCode Go in Google Antigravity?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Paste an Ollama Cloud key (ollama.com/settings/keys) for 12 curated (Ollama) models with rate cards and allowance tracking, or an OpenCode Go key (opencode.ai/console/go) for OpenCode's live catalog across Chat Completions, Responses, and Anthropic Messages with prompt caching. See Ollama Cloud and OpenCode Go."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "How does Antigravity Companion track token usage, prompt-cache hits, and costs?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Built-in Antigravity models and connected providers are recorded in local WAL-mode SQLite (usage.db). Monitor shows live context fill, call health dots, and main + sub-agent rollups; Usage & Costs charts Today, 7-day, and 30-day spend, tokens, and cache savings. See the Usage & Cost guide."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Does Antigravity Companion read or store my prompts or send traffic through a third-party cloud?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "No. The Rust sidecar binds strictly to 127.0.0.1, connects directly from your machine to the provider you configured, stores credentials in owner-only 0700/0600 auth/*.json files, and enforces Project Charter C1 zero prompt/response retention."
+        }
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-bar">
+      <a class="brand-link" href="./" aria-current="page">
+        <img class="brand-logo" src="./assets/logo.svg" width="36" height="36" alt="Antigravity Companion logo" />
+        <span>Antigravity Companion</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="#install">Install</a>
+        <a href="#providers">Providers</a>
+        <a href="#guides">Guides</a>
+        <a href="#architecture">Security</a>
+        <a href="#faq">FAQ</a>
+        <a href="https://github.com/Jacksunwei/agy-companion" rel="noopener">GitHub</a>
+      </nav>
+    </div>
+  </header>
+
+  <main>
+    <section class="hero">
+      <div class="container hero-grid">
+        <div>
+          <span class="eyebrow">Open-Source BYOM &amp; BYOK Plugin for Google Antigravity</span>
+          <h1>Use Third-Party AI Subscriptions &amp; Your Own Models in Google Antigravity</h1>
+          <p class="lead">
+            <strong>Antigravity Companion</strong> (<code>agy-companion</code>) is a single-binary Rust plugin for <strong>Google Antigravity</strong> (<code>agy</code>) that connects your external <strong>ChatGPT (OpenAI Codex)</strong>, <strong>OpenRouter</strong>, <strong>Ollama Cloud</strong>, <strong>OpenCode Go</strong>, and <strong>Google AI Studio (Gemini API)</strong> accounts inside Antigravity's native model picker — right beside your built-in Google AI models — with live context, prompt-cache, quota, and multi-day cost tracking.
+          </p>
+          <div class="cta-row">
+            <a class="btn btn-primary" href="#install">10-Second Install</a>
+            <a class="btn" href="#guides">Provider Guides</a>
+            <a class="btn" href="https://github.com/Jacksunwei/agy-companion" rel="noopener">View on GitHub</a>
+          </div>
+          <ul class="pill-list" aria-label="Key capabilities">
+            <li>Rust 2024 · forbid(unsafe_code)</li>
+            <li>127.0.0.1 Loopback Only</li>
+            <li>Zero Prompt Retention (C1)</li>
+            <li>macOS · Linux · Windows</li>
+            <li>Apache-2.0</li>
+          </ul>
+        </div>
+        <div class="hero-visual">
+          <img
+            src="./assets/model-picker.png"
+            width="586"
+            height="1170"
+            alt="Google Antigravity native model picker displaying built-in Gemini and Claude models alongside AI Studio, OpenAI Codex, Ollama Cloud, and OpenRouter models"
+          />
+          <p class="caption">External subscriptions appear directly inside Antigravity's native model picker.</p>
+        </div>
+      </div>
+    </section>
+
+    <section id="install" class="section">
+      <div class="container">
+        <h2>Install in 10 Seconds</h2>
+        <p class="section-intro">
+          One static native executable compiles the Sidecar Web UI directly into the binary — zero runtime Node, Python, or Electron dependencies. Choose any installer below, then quit and reopen Google Antigravity (on Windows, launch <strong>Antigravity (Companion)</strong> from the Start Menu).
+        </p>
+        <div class="install-grid">
+          <article class="card">
+            <div class="card-label">Recommended (npx)</div>
+            <h3>Node.js &gt;= 18</h3>
+            <pre><code>npx -y agy-companion@latest install</code></pre>
+            <p class="guide-meta">Installs the embedded plugin, native binary, Dock/Launcher hook, and loopback proxy.</p>
+          </article>
+          <article class="card">
+            <div class="card-label">Global npm</div>
+            <h3>CLI on PATH</h3>
+            <pre><code>npm i -g agy-companion &amp;&amp; agy-companion install</code></pre>
+            <p class="guide-meta">Useful if you also run <code>agy-companion doctor</code> or <code>agy-companion models --json</code>.</p>
+          </article>
+          <article class="card">
+            <div class="card-label">Python / uvx</div>
+            <h3>PyPI Wheel</h3>
+            <pre><code>uvx --refresh agy-companion install</code></pre>
+            <p class="guide-meta">Same prebuilt native binary packaged via maturin for macOS, Linux, and Windows.</p>
+          </article>
+        </div>
+        <div class="callout">
+          <strong>Clean uninstall anytime:</strong> Run <code>npx -y agy-companion@latest uninstall</code> to remove the plugin and hooks while keeping your config and usage history, or add <code>--purge</code> for full removal. Never touches <code>~/.gemini/config/config.json</code>.
+        </div>
+      </div>
+    </section>
+
+    <section id="providers" class="section">
+      <div class="container">
+        <h2>Supported Third-Party Providers &amp; Native Tracking</h2>
+        <p class="section-intro">
+          Antigravity Companion works alongside built-in Google AI Pro and Ultra plans without replacing them. Until you configure a provider, Antigravity's native picker stays untouched while <strong>Monitor</strong> and <strong>Usage</strong> immediately track built-in model traffic.
+        </p>
+        <div class="table-wrap">
+          <table>
+            <thead>
+              <tr>
+                <th>Provider</th>
+                <th>How You Connect</th>
+                <th>What You Unlock</th>
+                <th>Status</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>Built-in Antigravity Models</strong></td>
+                <td>Automatic (Day-0 zero setup)</td>
+                <td>Passive live <strong>Monitor</strong> &amp; <strong>Usage</strong> tracking + Antigravity 5-hour / weekly quota card</td>
+                <td><span class="status status-ready">Ready</span></td>
+              </tr>
+              <tr>
+                <td><strong><a href="./guides/chatgpt-codex.html">ChatGPT (OpenAI Codex)</a></strong></td>
+                <td>One-click <strong>Sign in with ChatGPT</strong> (OAuth PKCE)</td>
+                <td><code>GPT-6.3 Astra</code>, <code>GPT-6.2 Sol</code>, <code>GPT-6.1 Terra</code>, <code>GPT-6 Luna</code> (1.05M context, Low–XHigh effort, 5h/weekly quotas)</td>
+                <td><span class="status status-ready">Ready</span></td>
+              </tr>
+              <tr>
+                <td><strong><a href="./guides/openrouter-zdr.html">OpenRouter</a></strong></td>
+                <td>API key from <code>openrouter.ai/keys</code></td>
+                <td>8 curated frontier models + live catalog search (<code>Coding-ready</code>, <code>Vision</code>, <code>ZDR</code>, <code>:free</code>), spend/credit strip, fail-closed ZDR toggle</td>
+                <td><span class="status status-ready">Ready</span></td>
+              </tr>
+              <tr>
+                <td><strong><a href="./guides/ollama-cloud.html">Ollama Cloud</a></strong></td>
+                <td>API key from <code>ollama.com/settings/keys</code></td>
+                <td>12 curated <code>(Ollama)</code> models (DeepSeek, Gemma 4, GLM-5.3, Kimi K3.1 Pro, etc.) with thinking levels, rate cards, and credit allowance</td>
+                <td><span class="status status-ready">Ready</span></td>
+              </tr>
+              <tr>
+                <td><strong><a href="./guides/opencode-go.html">OpenCode Go</a></strong></td>
+                <td>API key from <code>opencode.ai/console/go</code></td>
+                <td>Live catalog refreshed every 6h across Chat Completions, Responses &amp; Anthropic Messages, prompt caching + 5h/weekly/monthly limits</td>
+                <td><span class="status status-ready">Ready</span></td>
+              </tr>
+              <tr>
+                <td><strong>Google AI Studio (Gemini API)</strong></td>
+                <td>API key from <code>aistudio.google.com/api-keys</code></td>
+                <td>Byte-for-byte pass-through preserving implicit prompt caching (<code>Gemini 4 Carbon</code>, <code>Neon</code>, <code>Hydrogen</code>, <code>Argon</code>, <code>3.8 Flash</code>)</td>
+                <td><span class="status status-ready">Ready</span></td>
+              </tr>
+              <tr>
+                <td><strong>Microsoft Copilot</strong></td>
+                <td>Subscription</td>
+                <td>Copilot models directly inside Antigravity</td>
+                <td><span class="status status-soon">Coming Soon</span></td>
+              </tr>
+              <tr>
+                <td><strong>OpenAI-Compatible Endpoints</strong></td>
+                <td>Base URL + API key</td>
+                <td>vLLM, LM Studio, OpenAI API</td>
+                <td><span class="status status-soon">Coming Soon</span></td>
+              </tr>
+              <tr>
+                <td><strong>Local Ollama</strong></td>
+                <td>Local daemon (<code>localhost:11434</code>)</td>
+                <td>Models served by a local Ollama install</td>
+                <td><span class="status status-soon">Coming Soon</span></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="guides" class="section">
+      <div class="container">
+        <h2>Step-by-Step Guides</h2>
+        <p class="section-intro">
+          Deep-dive setup, model catalogs, quota behavior, and troubleshooting for each supported subscription and telemetry view.
+        </p>
+        <div class="cards-grid">
+          <article class="card guide-card">
+            <div>
+              <div class="card-label">Subscription OAuth</div>
+              <h3><a href="./guides/chatgpt-codex.html">Use ChatGPT Codex in Google Antigravity</a></h3>
+              <p>Connect ChatGPT Plus or Pro with OAuth 2.0 PKCE, configure <code>GPT-6.3 Astra</code> and <code>GPT-6.2 Sol</code> reasoning effort, and watch 5-hour/weekly quotas.</p>
+            </div>
+            <a href="./guides/chatgpt-codex.html">Read ChatGPT Codex guide →</a>
+          </article>
+          <article class="card guide-card">
+            <div>
+              <div class="card-label">Frontier Routing &amp; Privacy</div>
+              <h3><a href="./guides/openrouter-zdr.html">OpenRouter &amp; Zero Data Retention (ZDR)</a></h3>
+              <p>Search OpenRouter's live catalog, inspect per-1M token pricing, enforce fail-closed <code>zdr_only</code> routing, and monitor key spend limits.</p>
+            </div>
+            <a href="./guides/openrouter-zdr.html">Read OpenRouter ZDR guide →</a>
+          </article>
+          <article class="card guide-card">
+            <div>
+              <div class="card-label">Curated Cloud Models</div>
+              <h3><a href="./guides/ollama-cloud.html">Ollama Cloud in Google Antigravity</a></h3>
+              <p>Enable 12 curated models with <code>(Ollama)</code> badges, thinking-effort controls, list-price tooltips, and included usage allowance tracking.</p>
+            </div>
+            <a href="./guides/ollama-cloud.html">Read Ollama Cloud guide →</a>
+          </article>
+          <article class="card guide-card">
+            <div>
+              <div class="card-label">Multi-API &amp; Caching</div>
+              <h3><a href="./guides/opencode-go.html">OpenCode Go in Google Antigravity</a></h3>
+              <p>Use OpenCode Go's live 6-hour catalog over Chat Completions, Responses, and Anthropic Messages with prompt caching and <code>cache_write_tokens</code>.</p>
+            </div>
+            <a href="./guides/opencode-go.html">Read OpenCode Go guide →</a>
+          </article>
+          <article class="card guide-card">
+            <div>
+              <div class="card-label">Observability &amp; Privacy</div>
+              <h3><a href="./guides/usage-and-cost-tracking.html">Live Context, Cache &amp; Cost Tracking</a></h3>
+              <p>Inspect Monitor context-window fill, call health dots, sub-agent cost trees, and Usage &amp; Costs multi-day breakdowns with zero prompt retention.</p>
+            </div>
+            <a href="./guides/usage-and-cost-tracking.html">Read Usage &amp; Cost guide →</a>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="screenshots" class="section">
+      <div class="container">
+        <h2>Inside the Sidecar Panel</h2>
+        <p class="section-intro">
+          Open the 3-tab panel anytime via the page menu → <strong>Plugins → Antigravity Companion</strong>, the left sidebar <strong>Plugins</strong> view, or by asking Antigravity to open the settings panel.
+        </p>
+        <div class="shot-grid">
+          <figure class="shot-card" style="margin:0;">
+            <img
+              src="./assets/settings.png"
+              width="840"
+              height="1480"
+              loading="lazy"
+              decoding="async"
+              alt="Antigravity Companion Settings tab showing ChatGPT, Ollama Cloud, OpenRouter, OpenCode Go, and Gemini API cards with quota bars"
+            />
+            <figcaption class="caption"><strong>Settings:</strong> OAuth &amp; API key status, live quota bars, and model toggles.</figcaption>
+          </figure>
+          <figure class="shot-card" style="margin:0;">
+            <img
+              src="./assets/monitor.png"
+              width="840"
+              height="1480"
+              loading="lazy"
+              decoding="async"
+              alt="Antigravity Companion Monitor tab displaying context window occupancy bar, prompt cache hit strip, and sub-agent rollup"
+            />
+            <figcaption class="caption"><strong>Monitor:</strong> Live context fill, call health dots, and main + sub-agent rollups.</figcaption>
+          </figure>
+          <figure class="shot-card" style="margin:0;">
+            <img
+              src="./assets/usage.png"
+              width="840"
+              height="1480"
+              loading="lazy"
+              decoding="async"
+              alt="Antigravity Companion Usage tab showing 7-day stacked cost chart, cache savings, and per-model breakdown"
+            />
+            <figcaption class="caption"><strong>Usage &amp; Costs:</strong> Multi-day spend, token totals, cache savings, and breakdowns.</figcaption>
+          </figure>
+        </div>
+
+        <details class="demo-details">
+          <summary>Watch full walkthrough animation (demo.webp) &amp; panel launch shortcut</summary>
+          <p>
+            Launch the panel from Antigravity's page menu (shown below) or expand the full animated walkthrough:
+          </p>
+          <img
+            src="./assets/open-panel.png"
+            width="840"
+            height="520"
+            loading="lazy"
+            decoding="async"
+            alt="Google Antigravity page menu highlighting Plugins and Antigravity Companion"
+          />
+          <img
+            src="./assets/demo.webp"
+            width="1280"
+            height="760"
+            loading="lazy"
+            decoding="async"
+            alt="Animated walkthrough of installing Antigravity Companion, connecting providers, switching models, and inspecting live usage"
+          />
+        </details>
+      </div>
+    </section>
+
+    <section id="architecture" class="section">
+      <div class="container">
+        <h2>Local-First Architecture &amp; Charter Privacy</h2>
+        <p class="section-intro">
+          Antigravity speaks the Gemini API. Antigravity Companion runs a local Rust 2024 sidecar proxy on <code>127.0.0.1</code> (default port <code>24141</code>): Gemini API traffic passes through byte-for-byte so implicit prompt caching works intact, while ChatGPT Codex, Ollama Cloud, OpenRouter, and OpenCode Go turns translate in one local hop.
+        </p>
+        <div class="cards-grid">
+          <article class="card">
+            <h3>Loopback-Only Binding (C2 / S1)</h3>
+            <p>Binds exclusively to <code>127.0.0.1</code> / <code>localhost</code> and re-checks the socket address before serving. Never exposes <code>0.0.0.0</code> or routes through any companion cloud.</p>
+          </article>
+          <article class="card">
+            <h3>Strict Secret Isolation (C3 / S2)</h3>
+            <p>API keys and OAuth tokens live in owner-only <code>0700</code>/<code>0600</code> <code>auth/*.json</code> files outside <code>config.json</code>, never in query strings, logs, or UI responses.</p>
+          </article>
+          <article class="card">
+            <h3>Zero Prompt Retention (C1 / S9)</h3>
+            <p>Never stores, caches, or logs prompts, completions, thinking text, or tool payloads. Local <code>usage.db</code> records numeric token counts, model/provider IDs, latency, and timestamps only.</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section id="faq" class="section">
+      <div class="container">
+        <h2>Frequently Asked Questions</h2>
+        <div class="faq-list">
+          <details>
+            <summary>How do I bring my own model or third-party AI subscription into Google Antigravity?</summary>
+            <p>Run <code>npx -y agy-companion@latest install</code> (or <code>uvx --refresh agy-companion install</code>), quit and reopen Google Antigravity, then open <strong>Plugins → Antigravity Companion → Settings</strong>. Connect your external ChatGPT Codex, OpenRouter, Ollama Cloud, OpenCode Go, or Gemini API account to add those models to Antigravity's native picker.</p>
+          </details>
+          <details>
+            <summary>Does Antigravity Companion replace Google AI Pro or Google AI Ultra?</summary>
+            <p>No. Built-in Google Antigravity plans (Google AI Pro and Ultra) stay untouched. Antigravity Companion connects external third-party AI subscriptions and BYOK keys alongside your built-in models and tracks built-in traffic passively.</p>
+          </details>
+          <details>
+            <summary>Can I use my ChatGPT Plus or Pro (OpenAI Codex) subscription in Google Antigravity?</summary>
+            <p>Yes. Click <strong>Sign in with ChatGPT</strong> in Settings to complete OAuth 2.0 PKCE on <code>127.0.0.1:1455</code>, then toggle <code>GPT-6.3 Astra</code>, <code>GPT-6.2 Sol</code>, <code>GPT-6.1 Terra</code>, or <code>GPT-6 Luna</code> with <code>Low</code>–<code>XHigh</code> reasoning effort and 5-hour/weekly quota bars. <a href="./guides/chatgpt-codex.html">See the ChatGPT Codex guide</a>.</p>
+          </details>
+          <details>
+            <summary>How do I use OpenRouter with Zero Data Retention (ZDR) in Google Antigravity?</summary>
+            <p>Paste your API key from <code>openrouter.ai/keys</code> in Settings, pick from 8 curated frontier models or search OpenRouter's live catalog (<code>Coding-ready</code>, <code>Vision</code>, <code>ZDR</code>, <code>:free</code>), and toggle <strong>Zero Data Retention (ZDR)</strong> to send <code>provider: { zdr: true, data_collection: "deny" }</code> fail-closed. <a href="./guides/openrouter-zdr.html">See the OpenRouter ZDR guide</a>.</p>
+          </details>
+          <details>
+            <summary>How do I connect Ollama Cloud or OpenCode Go in Google Antigravity?</summary>
+            <p>Paste an Ollama Cloud key (<code>ollama.com/settings/keys</code>) for 12 curated <code>(Ollama)</code> models with rate cards and allowance tracking, or an OpenCode Go key (<code>opencode.ai/console/go</code>) for OpenCode's live catalog across Chat Completions, Responses, and Anthropic Messages with prompt caching. See <a href="./guides/ollama-cloud.html">Ollama Cloud</a> and <a href="./guides/opencode-go.html">OpenCode Go</a>.</p>
+          </details>
+          <details>
+            <summary>How does Antigravity Companion track token usage, prompt-cache hits, and costs?</summary>
+            <p>Built-in Antigravity models and connected providers are recorded in local WAL-mode SQLite (<code>usage.db</code>). <strong>Monitor</strong> shows live context fill, call health dots, and main + sub-agent rollups; <strong>Usage &amp; Costs</strong> charts Today, 7-day, and 30-day spend, tokens, and cache savings. <a href="./guides/usage-and-cost-tracking.html">See the Usage &amp; Cost guide</a>.</p>
+          </details>
+          <details>
+            <summary>Does Antigravity Companion read or store my prompts or send traffic through a third-party cloud?</summary>
+            <p>No. The Rust sidecar binds strictly to <code>127.0.0.1</code>, connects directly from your machine to the provider you configured, stores credentials in owner-only <code>0700</code>/<code>0600</code> <code>auth/*.json</code> files, and enforces <a href="https://github.com/Jacksunwei/agy-companion/blob/main/docs/CHARTER.md" rel="noopener">Project Charter C1</a> zero prompt/response retention.</p>
+          </details>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div>Antigravity Companion (<code>agy-companion</code>) · Apache-2.0 Open Source</div>
+      <div class="footer-links">
+        <a href="https://github.com/Jacksunwei/agy-companion" rel="noopener">GitHub</a>
+        <a href="https://www.npmjs.com/package/agy-companion" rel="noopener">npm</a>
+        <a href="https://pypi.org/project/agy-companion/" rel="noopener">PyPI</a>
+        <a href="https://github.com/Jacksunwei/agy-companion/blob/main/docs/CHARTER.md" rel="noopener">Charter &amp; Privacy</a>
+        <a href="./llms.txt">llms.txt</a>
+        <a href="./sitemap.xml">sitemap.xml</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

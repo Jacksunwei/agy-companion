@@ -1,0 +1,4 @@
+User-agent: *
+Allow: /
+
+Sitemap: https://jacksunwei.github.io/agy-companion/sitemap.xml
