@@ -186,7 +186,12 @@ Antigravity Companion runs strictly locally — the plugin sidecar binds `127.0.
 
 Contributions are welcome — especially new provider adapters (generic OpenAI-compatible endpoints, local Ollama, Microsoft Copilot), UX improvements, and platform polish. OpenRouter (built on our reusable `ChatCompletionAdapter`) and Ollama Cloud are good references for what a new provider needs. See [`CONTRIBUTING.md`](https://github.com/Jacksunwei/agy-companion/blob/main/CONTRIBUTING.md) for setup, architecture, and development guidelines, or open a [Provider Adapter proposal](https://github.com/Jacksunwei/agy-companion/issues/new?template=provider_adapter.yml).
 
-If Antigravity Companion is useful in your workflow, consider [starring the repository on GitHub](https://github.com/Jacksunwei/agy-companion) so other Antigravity users can find it.
+---
+
+<p align="center">
+  <strong>Finding Antigravity Companion useful?</strong><br />
+  <a href="https://github.com/Jacksunwei/agy-companion"><strong>★ Star Jacksunwei/agy-companion on GitHub</strong></a> — it helps other Antigravity users discover the project.
+</p>
 
 ---
 
