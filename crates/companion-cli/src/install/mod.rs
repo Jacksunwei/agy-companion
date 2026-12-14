@@ -42,7 +42,7 @@ use format::format_install_report;
 use proxy::{InstallProxyContext, InstallProxyOutcome, ensure_installed_proxy_running};
 use safety::{
     ExistingDirSafety, ensure_non_symlink_dir, inspect_config_dir, inspect_data_dir,
-    inspect_existing_dir, inspect_non_symlink_rel_chain, resolve_home_dir, resolve_plugins_root,
+    inspect_existing_dir, inspect_gemini_subpath_chain, resolve_home_dir, resolve_plugins_root,
 };
 #[cfg(windows)]
 use windows::create_windows_start_menu_shortcut;
@@ -194,9 +194,9 @@ pub async fn run_install<W: Write>(opts: InstallOptions, out: &mut W) -> Result<
         && normalized_metadata_path(&plugins_root)
             == normalized_metadata_path(&default_plugins_under_home)
     {
-        inspect_non_symlink_rel_chain(
+        inspect_gemini_subpath_chain(
             &home,
-            &[".gemini", "config", "plugins"],
+            &["config", "plugins"],
             "plugins root",
             &mut plugin_root_warnings,
         )?

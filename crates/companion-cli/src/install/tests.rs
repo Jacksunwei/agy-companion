@@ -18,9 +18,11 @@ use super::proxy::{
     InstallProxyContext, ProxyReplaceReason, classify_proxy_replacement,
     ensure_installed_proxy_running,
 };
+use super::safety::{
+    ExistingDirSafety, inspect_existing_dir, inspect_gemini_subpath_chain, usage_dir_under_dir,
+};
 #[cfg(unix)]
-use super::safety::inspect_non_symlink_rel_chain;
-use super::safety::{ExistingDirSafety, inspect_existing_dir, usage_dir_under_dir};
+use super::safety::{ensure_non_symlink_dir, inspect_non_symlink_rel_chain};
 use super::windows::{
     WINDOWS_SHORTCUT_NAME, patch_windows_sidecar_config_from_str, ps_single_quote,
     reject_ps_path_newlines, render_windows_shortcut_ps_script, render_windows_sidecar_config,
@@ -974,6 +976,222 @@ fn dir_safety_helpers_reject_symlinks_non_dirs_and_match_normalized_usage_dir_an
             chain_warnings[0]
                 .contains("refusing to traverse symlinked/non-directory sidecar data directory")
         );
+    }
+}
+
+#[test]
+fn inspect_gemini_subpath_chain_allows_symlinked_root_dir_and_rejects_unsafe_cases() {
+    let tmp = TempDir::new().expect("tempdir");
+
+    // 0. Empty / whitespace home path must fail closed before joining ".gemini".
+    let mut warnings = Vec::new();
+    for bad_home in [Path::new(""), Path::new("   ")] {
+        assert!(
+            inspect_gemini_subpath_chain(
+                bad_home,
+                &["config", "plugins"],
+                "plugins root",
+                &mut warnings
+            )
+            .is_err(),
+            "home '{}' must be rejected fail-closed",
+            bad_home.display()
+        );
+    }
+
+    // 1. Missing ~/.gemini -> NotFound, no warnings.
+    let missing_home = tmp.path().join("missing_home");
+    fs::create_dir_all(&missing_home).expect("mkdir missing_home");
+    assert_eq!(
+        inspect_gemini_subpath_chain(
+            &missing_home,
+            &["config", "plugins"],
+            "plugins root",
+            &mut warnings
+        )
+        .expect("missing gemini"),
+        ExistingDirSafety::NotFound
+    );
+    assert!(warnings.is_empty());
+
+    // 2. Real ~/.gemini with real config/plugins -> SafeDir, no warnings.
+    let real_home = tmp.path().join("real_home");
+    fs::create_dir_all(real_home.join(".gemini/config/plugins")).expect("mkdir real plugins");
+    assert_eq!(
+        inspect_gemini_subpath_chain(
+            &real_home,
+            &["config", "plugins"],
+            "plugins root",
+            &mut warnings
+        )
+        .expect("real gemini"),
+        ExistingDirSafety::SafeDir
+    );
+    assert!(warnings.is_empty());
+
+    // 3. Regular file at ~/.gemini -> Unsafe + warning.
+    let file_home = tmp.path().join("file_home");
+    fs::create_dir_all(&file_home).expect("mkdir file_home");
+    fs::write(file_home.join(".gemini"), "not a dir\n").expect("write .gemini file");
+    assert_eq!(
+        inspect_gemini_subpath_chain(
+            &file_home,
+            &["config", "plugins"],
+            "plugins root",
+            &mut warnings
+        )
+        .expect("file gemini"),
+        ExistingDirSafety::Unsafe
+    );
+    assert_eq!(warnings.len(), 1);
+    assert!(warnings[0].contains("refusing to traverse symlinked/non-directory plugins root"));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+
+        // 4. Symlinked ~/.gemini -> existing real dir (missing subdirs -> NotFound, real subdirs -> SafeDir).
+        let target_dir = tmp.path().join("relocated_gemini");
+        fs::create_dir_all(&target_dir).expect("mkdir target_dir");
+        let sym_home = tmp.path().join("sym_home");
+        fs::create_dir_all(&sym_home).expect("mkdir sym_home");
+        symlink(&target_dir, sym_home.join(".gemini")).expect("symlink .gemini");
+
+        let mut sym_warnings = Vec::new();
+        assert_eq!(
+            inspect_gemini_subpath_chain(
+                &sym_home,
+                &["config", "plugins"],
+                "plugins root",
+                &mut sym_warnings
+            )
+            .expect("sym missing subdirs"),
+            ExistingDirSafety::NotFound
+        );
+        assert!(sym_warnings.is_empty());
+
+        ensure_non_symlink_dir(&sym_home.join(".gemini/config/plugins"), 0o755)
+            .expect("ensure_non_symlink_dir creates config/plugins under symlinked .gemini");
+        assert!(target_dir.join("config/plugins").is_dir());
+        assert_eq!(
+            inspect_gemini_subpath_chain(
+                &sym_home,
+                &["config", "plugins"],
+                "plugins root",
+                &mut sym_warnings
+            )
+            .expect("sym safe subdirs"),
+            ExistingDirSafety::SafeDir
+        );
+        assert!(sym_warnings.is_empty());
+
+        // 4b. Chained symlink ~/.gemini -> mid_link -> real dir -> SafeDir.
+        let mid_link = tmp.path().join("mid_link");
+        symlink(&target_dir, &mid_link).expect("symlink mid_link");
+        let chain_home = tmp.path().join("chain_home");
+        fs::create_dir_all(&chain_home).expect("mkdir chain_home");
+        symlink(&mid_link, chain_home.join(".gemini")).expect("symlink chain .gemini");
+        assert_eq!(
+            inspect_gemini_subpath_chain(
+                &chain_home,
+                &["config", "plugins"],
+                "plugins root",
+                &mut sym_warnings
+            )
+            .expect("chained sym safe subdirs"),
+            ExistingDirSafety::SafeDir
+        );
+        assert!(sym_warnings.is_empty());
+
+        // 5. Symlinked intermediate (`config`) or leaf (`plugins`) beneath symlinked ~/.gemini -> Unsafe.
+        let victim = tmp.path().join("victim");
+        fs::create_dir_all(&victim).expect("mkdir victim");
+        fs::remove_dir_all(target_dir.join("config/plugins")).expect("rm plugins");
+        symlink(&victim, target_dir.join("config/plugins")).expect("symlink plugins");
+        assert_eq!(
+            inspect_gemini_subpath_chain(
+                &sym_home,
+                &["config", "plugins"],
+                "plugins root",
+                &mut sym_warnings
+            )
+            .expect("sym plugins"),
+            ExistingDirSafety::Unsafe
+        );
+        assert_eq!(sym_warnings.len(), 1);
+
+        fs::remove_dir_all(target_dir.join("config")).expect("rm config");
+        symlink(&victim, target_dir.join("config")).expect("symlink config");
+        sym_warnings.clear();
+        assert_eq!(
+            inspect_gemini_subpath_chain(
+                &sym_home,
+                &["config", "plugins"],
+                "plugins root",
+                &mut sym_warnings
+            )
+            .expect("sym config"),
+            ExistingDirSafety::Unsafe
+        );
+        assert_eq!(sym_warnings.len(), 1);
+
+        // 6. Dangling symlink ~/.gemini -> Unsafe.
+        let dangling_home = tmp.path().join("dangling_home");
+        fs::create_dir_all(&dangling_home).expect("mkdir dangling_home");
+        symlink(
+            tmp.path().join("does_not_exist"),
+            dangling_home.join(".gemini"),
+        )
+        .expect("symlink dangling");
+        sym_warnings.clear();
+        assert_eq!(
+            inspect_gemini_subpath_chain(
+                &dangling_home,
+                &["config", "plugins"],
+                "plugins root",
+                &mut sym_warnings
+            )
+            .expect("dangling gemini"),
+            ExistingDirSafety::Unsafe
+        );
+        assert_eq!(sym_warnings.len(), 1);
+
+        // 7. Symlink ~/.gemini -> regular file -> Unsafe.
+        let file_target = tmp.path().join("regular_file");
+        fs::write(&file_target, "data\n").expect("write regular_file");
+        let file_sym_home = tmp.path().join("file_sym_home");
+        fs::create_dir_all(&file_sym_home).expect("mkdir file_sym_home");
+        symlink(&file_target, file_sym_home.join(".gemini")).expect("symlink file");
+        sym_warnings.clear();
+        assert_eq!(
+            inspect_gemini_subpath_chain(
+                &file_sym_home,
+                &["config", "plugins"],
+                "plugins root",
+                &mut sym_warnings
+            )
+            .expect("file sym gemini"),
+            ExistingDirSafety::Unsafe
+        );
+        assert_eq!(sym_warnings.len(), 1);
+
+        // 8. Symlink loop ~/.gemini -> ~/.gemini -> Unsafe.
+        let loop_home = tmp.path().join("loop_home");
+        fs::create_dir_all(&loop_home).expect("mkdir loop_home");
+        let loop_link = loop_home.join(".gemini");
+        symlink(&loop_link, &loop_link).expect("symlink loop");
+        sym_warnings.clear();
+        assert_eq!(
+            inspect_gemini_subpath_chain(
+                &loop_home,
+                &["config", "plugins"],
+                "plugins root",
+                &mut sym_warnings
+            )
+            .expect("loop gemini"),
+            ExistingDirSafety::Unsafe
+        );
+        assert_eq!(sym_warnings.len(), 1);
     }
 }
 
@@ -2253,5 +2471,122 @@ mod windows_plugin_tests {
         assert!(removed_after_drop);
         assert!(final_warnings.is_empty());
         assert!(!plugin_target.exists());
+    }
+
+    #[test]
+    fn inspect_gemini_subpath_chain_supports_ntfs_junction_root_and_rejects_unsafe_cases() {
+        use super::super::safety::{
+            ExistingDirSafety, ensure_non_symlink_dir, inspect_gemini_subpath_chain,
+        };
+
+        let tmp = TempDir::new().expect("tempdir");
+
+        // 1. Junctioned ~/.gemini -> real dir: missing subdirs -> NotFound,
+        //    ensure_non_symlink_dir creates config\plugins, then -> SafeDir.
+        let target_dir = tmp.path().join("relocated_gemini");
+        fs::create_dir_all(&target_dir).expect("mkdir target_dir");
+        let junc_home = tmp.path().join("junc_home");
+        fs::create_dir_all(&junc_home).expect("mkdir junc_home");
+        create_ntfs_junction(&junc_home.join(".gemini"), &target_dir);
+
+        let mut warnings = Vec::new();
+        assert_eq!(
+            inspect_gemini_subpath_chain(
+                &junc_home,
+                &["config", "plugins"],
+                "plugins root",
+                &mut warnings
+            )
+            .expect("junction missing subdirs"),
+            ExistingDirSafety::NotFound
+        );
+        assert!(warnings.is_empty());
+
+        let plugins_root = junc_home.join(".gemini").join("config").join("plugins");
+        ensure_non_symlink_dir(&plugins_root, 0o755)
+            .expect("ensure_non_symlink_dir creates config\\plugins across junction");
+        assert!(target_dir.join("config").join("plugins").is_dir());
+        assert_eq!(
+            inspect_gemini_subpath_chain(
+                &junc_home,
+                &["config", "plugins"],
+                "plugins root",
+                &mut warnings
+            )
+            .expect("junction safe subdirs"),
+            ExistingDirSafety::SafeDir
+        );
+        assert!(warnings.is_empty());
+
+        // 2. Junctioned leaf (`plugins`) and intermediate (`config`) beneath junctioned ~/.gemini -> Unsafe.
+        let victim = tmp.path().join("victim");
+        fs::create_dir_all(&victim).expect("mkdir victim");
+        fs::remove_dir_all(target_dir.join("config").join("plugins")).expect("rm plugins");
+        create_ntfs_junction(&target_dir.join("config").join("plugins"), &victim);
+        assert_eq!(
+            inspect_gemini_subpath_chain(
+                &junc_home,
+                &["config", "plugins"],
+                "plugins root",
+                &mut warnings
+            )
+            .expect("junction leaf plugins"),
+            ExistingDirSafety::Unsafe
+        );
+        assert_eq!(warnings.len(), 1);
+
+        fs::remove_dir(target_dir.join("config").join("plugins")).expect("rm plugins junction");
+        fs::remove_dir_all(target_dir.join("config")).expect("rm config");
+        create_ntfs_junction(&target_dir.join("config"), &victim);
+        warnings.clear();
+        assert_eq!(
+            inspect_gemini_subpath_chain(
+                &junc_home,
+                &["config", "plugins"],
+                "plugins root",
+                &mut warnings
+            )
+            .expect("junction intermediate config"),
+            ExistingDirSafety::Unsafe
+        );
+        assert_eq!(warnings.len(), 1);
+
+        // 3. Dangling junction ~/.gemini (target deleted after creation) -> Unsafe.
+        let dangling_target = tmp.path().join("dangling_target");
+        fs::create_dir_all(&dangling_target).expect("mkdir dangling_target");
+        let dangling_home = tmp.path().join("dangling_home");
+        fs::create_dir_all(&dangling_home).expect("mkdir dangling_home");
+        create_ntfs_junction(&dangling_home.join(".gemini"), &dangling_target);
+        fs::remove_dir(&dangling_target).expect("rm dangling_target");
+        warnings.clear();
+        assert_eq!(
+            inspect_gemini_subpath_chain(
+                &dangling_home,
+                &["config", "plugins"],
+                "plugins root",
+                &mut warnings
+            )
+            .expect("dangling junction gemini"),
+            ExistingDirSafety::Unsafe
+        );
+        assert_eq!(warnings.len(), 1);
+
+        // 4. Junction loop ~/.gemini -> ~/.gemini -> Unsafe (ERROR_CANT_RESOLVE_FILENAME = 1921).
+        let loop_home = tmp.path().join("loop_home");
+        fs::create_dir_all(&loop_home).expect("mkdir loop_home");
+        let loop_link = loop_home.join(".gemini");
+        create_ntfs_junction(&loop_link, &loop_link);
+        warnings.clear();
+        assert_eq!(
+            inspect_gemini_subpath_chain(
+                &loop_home,
+                &["config", "plugins"],
+                "plugins root",
+                &mut warnings
+            )
+            .expect("junction loop gemini"),
+            ExistingDirSafety::Unsafe
+        );
+        assert_eq!(warnings.len(), 1);
     }
 }

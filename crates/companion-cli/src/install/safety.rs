@@ -1,10 +1,12 @@
 use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use companion_core::CoreError;
 use companion_core::fs_safe::{
     DirChainStatus, FsError, default_home_dir, ensure_dir_no_symlink, inspect_dir_chain,
     inspect_existing_dir as core_inspect_existing_dir, inspect_regular_file_if_exists,
+    normalize_path,
 };
 
 use super::PLUGIN_DIR_NAME;
@@ -102,6 +104,112 @@ pub(crate) fn inspect_non_symlink_rel_chain(
         Err(FsError::Io { source, .. }) => Err(CliError::Io(source)),
         Err(err) => Err(CliError::from(err)),
     }
+}
+
+fn is_symlink_loop_error(err: &io::Error) -> bool {
+    #[cfg(target_os = "linux")]
+    const ELOOP: i32 = 40;
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    const ELOOP: i32 = 62;
+    #[cfg(windows)]
+    const ELOOP: i32 = 1921; // ERROR_CANT_RESOLVE_FILENAME
+
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        windows
+    ))]
+    {
+        err.raw_os_error() == Some(ELOOP)
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        windows
+    )))]
+    {
+        let _ = err;
+        false
+    }
+}
+
+/// Inspects a relative directory chain beneath `$HOME/.gemini` (e.g. `["config", "plugins"]` or
+/// `["antigravity", "sidecar_data"]`).
+///
+/// `$HOME/.gemini` itself may be a symlink or Windows directory junction when its target resolves
+/// to an existing real directory (so users who relocate `~/.gemini` to another drive can still
+/// install and uninstall). Dangling symlinks, symlink loops, or entries pointing to
+/// non-directories fail closed (`ExistingDirSafety::Unsafe`). Every component *beneath*
+/// `$HOME/.gemini` is still validated strictly via [`inspect_non_symlink_rel_chain`].
+pub(crate) fn inspect_gemini_subpath_chain(
+    home: &Path,
+    rel_dirs: &[&str],
+    label: &str,
+    warnings: &mut Vec<String>,
+) -> Result<ExistingDirSafety, CliError> {
+    companion_core::validate_path(home)?;
+    let gemini_dir = home.join(".gemini");
+    companion_core::validate_path(&gemini_dir)?;
+    let check_gemini = normalize_path(&gemini_dir);
+    match fs::symlink_metadata(&check_gemini) {
+        Ok(meta) => {
+            let file_type = meta.file_type();
+            if file_type.is_symlink() {
+                match fs::metadata(&check_gemini) {
+                    Ok(target_meta) if target_meta.is_dir() => {}
+                    Ok(_) => {
+                        warnings.push(format!(
+                            "refusing to traverse symlinked/non-directory {label} '{}'",
+                            gemini_dir.display()
+                        ));
+                        return Ok(ExistingDirSafety::Unsafe);
+                    }
+                    Err(err)
+                        if matches!(
+                            err.kind(),
+                            io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                        ) || is_symlink_loop_error(&err) =>
+                    {
+                        warnings.push(format!(
+                            "refusing to traverse symlinked/non-directory {label} '{}'",
+                            gemini_dir.display()
+                        ));
+                        return Ok(ExistingDirSafety::Unsafe);
+                    }
+                    Err(source) => return Err(CliError::Io(source)),
+                }
+            } else if !file_type.is_dir() {
+                warnings.push(format!(
+                    "refusing to traverse symlinked/non-directory {label} '{}'",
+                    gemini_dir.display()
+                ));
+                return Ok(ExistingDirSafety::Unsafe);
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Ok(ExistingDirSafety::NotFound);
+        }
+        Err(source) => return Err(CliError::Io(source)),
+    }
+
+    inspect_non_symlink_rel_chain(&gemini_dir, rel_dirs, label, warnings)
 }
 
 /// Inspects `data_dir` without traversing symlinks. When `data_dir` resolves to the default

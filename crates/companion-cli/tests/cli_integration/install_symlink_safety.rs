@@ -1,7 +1,7 @@
-//! Minimum Symlink Wiring Matrix (WS4): 9 behavioral CLI wiring tests across all 7 required
+//! Minimum Symlink Wiring Matrix (WS4): behavioral CLI wiring tests across all 7 required
 //! surfaces (`install`, `uninstall`/`--purge`, `integration`, `serve`, `usage.db`, `sidecar_ui`,
-//! `doctor`) plus Stow Fish and default-XDG ancestors. Exhaustive path-chain & normalization
-//! permutations are owned by `companion_core::fs_safe`.
+//! `doctor`) plus Stow Fish, relocated `~/.gemini` root, and default-XDG ancestors. Exhaustive
+//! path-chain & normalization permutations are owned by `companion_core::fs_safe`.
 
 #[cfg(unix)]
 mod symlink_matrix {
@@ -86,12 +86,21 @@ mod symlink_matrix {
         );
     }
 
-    /// Surface 1 (`install`): rejects symlinked config dir, `data_dir/bin`, `~/.gemini`, and
+    /// Surface 1 (`install`): rejects symlinked config dir, `data_dir/bin`, dangling/non-dir
+    /// `~/.gemini`, symlinked `~/.gemini/config` (even under a symlinked `~/.gemini` root), and
     /// symlinked/FIFO `integration.lock` without creating files or touching victims; blocks
     /// deliberate dev-symlink without `--force` and replaces link cleanly with `--force`.
     #[test]
     fn matrix_install_rejects_unsafe_targets_and_preserves_dev_symlink() {
-        for case in ["cfg_dir", "bin_dir", "gemini_dir", "lock_sym", "lock_fifo"] {
+        for case in [
+            "cfg_dir",
+            "bin_dir",
+            "gemini_dangling",
+            "gemini_file_sym",
+            "gemini_config_dir",
+            "lock_sym",
+            "lock_fifo",
+        ] {
             let temp = TempDir::new().expect("tempdir");
             let home = temp.path().join("home");
             let xdg_config = temp.path().join("xdg_config");
@@ -110,7 +119,22 @@ mod symlink_matrix {
                     fs::create_dir_all(&data_dir).expect("mkdir data_dir");
                     symlink(&victim_dir, data_dir.join("bin")).expect("sym");
                 }
-                "gemini_dir" => symlink(&victim_dir, home.join(".gemini")).expect("sym"),
+                "gemini_dangling" => {
+                    symlink(
+                        temp.path().join("missing_gemini_target"),
+                        home.join(".gemini"),
+                    )
+                    .expect("sym dangling .gemini");
+                }
+                "gemini_file_sym" => {
+                    symlink(&victim_file, home.join(".gemini")).expect("sym file .gemini");
+                }
+                "gemini_config_dir" => {
+                    let real_gemini = temp.path().join("real_gemini");
+                    fs::create_dir_all(&real_gemini).expect("mkdir real_gemini");
+                    symlink(&real_gemini, home.join(".gemini")).expect("sym .gemini");
+                    symlink(&victim_dir, real_gemini.join("config")).expect("sym config");
+                }
                 "lock_sym" => {
                     fs::create_dir_all(&data_dir).expect("mkdir data_dir");
                     symlink(&victim_file, data_dir.join(INTEGRATION_LOCK_FILENAME)).expect("sym");
@@ -133,9 +157,12 @@ mod symlink_matrix {
             assert_ne!(out.status.code(), Some(0), "{case}: install must fail");
             assert_victim_intact(&victim_file, case);
             assert!(!home.join(".zlogin").exists(), "{case}: RC must not exist");
-            if case != "gemini_dir" {
+            if !matches!(
+                case,
+                "gemini_dangling" | "gemini_file_sym" | "gemini_config_dir"
+            ) {
                 assert!(
-                    !home.join(".gemini").exists(),
+                    fs::symlink_metadata(home.join(".gemini")).is_err(),
                     "{case}: ~/.gemini must not be created"
                 );
             }
@@ -877,5 +904,128 @@ mod symlink_matrix {
         assert!(rep["purged_paths"].as_array().unwrap().is_empty());
         assert_victim_intact(&v_local_file, "uninstall unset XDG .local");
         assert_victim_intact(&v_cfg_file, "uninstall unset XDG .config");
+    }
+
+    /// Relocated `~/.gemini` root: allows `~/.gemini` itself to be a symlink to an existing real
+    /// directory across `install`, `uninstall`, and `uninstall --purge`, while still enforcing
+    /// non-symlink checks on intermediate/leaf paths beneath `~/.gemini`.
+    #[test]
+    fn matrix_install_and_uninstall_support_symlinked_gemini_root_dir() {
+        let temp = TempDir::new().expect("tempdir");
+        let home = temp.path().join("home");
+        let xdg_config = temp.path().join("xdg_config");
+        let xdg_data = temp.path().join("xdg_data");
+        let relocated_gemini = temp.path().join("relocated_gemini");
+        fs::create_dir_all(&home).expect("mkdir home");
+        fs::create_dir_all(&relocated_gemini).expect("mkdir relocated_gemini");
+
+        let unrelated = relocated_gemini.join("unrelated.txt");
+        write_victim(&unrelated);
+        symlink(&relocated_gemini, home.join(".gemini")).expect("symlink .gemini");
+
+        config_with_port(free_loopback_port())
+            .save_secure(&xdg_config.join("agy-companion/config.json"))
+            .expect("save config");
+
+        let inst = isolated_cli_command(&home)
+            .env("XDG_CONFIG_HOME", &xdg_config)
+            .env("XDG_DATA_HOME", &xdg_data)
+            .args([
+                "install",
+                "--no-launcher-hook",
+                "--no-start-proxy",
+                "--json",
+            ])
+            .output()
+            .expect("run install with symlinked .gemini");
+        assert_eq!(
+            inst.status.code(),
+            Some(0),
+            "install must succeed with symlinked ~/.gemini -> real dir; stderr: {}",
+            String::from_utf8_lossy(&inst.stderr)
+        );
+        let inst_rep: Value = serde_json::from_slice(&inst.stdout).expect("parse install JSON");
+        assert_eq!(inst_rep["ok"], true);
+        assert!(
+            relocated_gemini
+                .join("config/plugins/agy-companion/plugin.json")
+                .is_file(),
+            "plugin bundle must be installed inside relocated .gemini"
+        );
+        assert!(
+            fs::symlink_metadata(home.join(".gemini"))
+                .expect("lstat .gemini")
+                .file_type()
+                .is_symlink(),
+            "~/.gemini symlink must be preserved"
+        );
+        assert_victim_intact(&unrelated, "install with symlinked .gemini");
+
+        // Create companion sidecar_data under the relocated ~/.gemini and verify uninstall --purge.
+        let sidecar_dir = relocated_gemini.join("antigravity/sidecar_data/agy-companion");
+        fs::create_dir_all(&sidecar_dir).expect("mkdir sidecar_data");
+        fs::write(sidecar_dir.join("proxy.log"), "ok\n").expect("write sidecar log");
+
+        let uninst = isolated_cli_command(&home)
+            .env("XDG_CONFIG_HOME", &xdg_config)
+            .env("XDG_DATA_HOME", &xdg_data)
+            .args(["uninstall", "--purge", "--json"])
+            .output()
+            .expect("run uninstall --purge with symlinked .gemini");
+        assert_eq!(
+            uninst.status.code(),
+            Some(0),
+            "uninstall --purge must succeed; stderr: {}",
+            String::from_utf8_lossy(&uninst.stderr)
+        );
+        let uninst_rep: Value =
+            serde_json::from_slice(&uninst.stdout).expect("parse uninstall JSON");
+        assert_eq!(uninst_rep["ok"], true);
+        assert_eq!(uninst_rep["plugin_dir_removed"], true);
+        assert!(
+            !relocated_gemini
+                .join("config/plugins/agy-companion")
+                .exists(),
+            "plugin dir must be removed"
+        );
+        assert!(
+            !sidecar_dir.exists(),
+            "sidecar_data/agy-companion must be purged"
+        );
+        assert!(
+            fs::symlink_metadata(home.join(".gemini"))
+                .expect("lstat .gemini after uninstall")
+                .file_type()
+                .is_symlink(),
+            "~/.gemini symlink must remain intact after uninstall --purge"
+        );
+        assert_victim_intact(&unrelated, "uninstall --purge with symlinked .gemini");
+
+        // Beneath a symlinked ~/.gemini, a symlinked sidecar_data intermediate must STILL be refused.
+        let sidecar_victim_dir = temp.path().join("sidecar_victim");
+        let sidecar_victim_file = sidecar_victim_dir.join("agy-companion/precious.log");
+        write_victim(&sidecar_victim_file);
+        fs::remove_dir_all(relocated_gemini.join("antigravity/sidecar_data"))
+            .expect("rm empty sidecar_data");
+        symlink(
+            &sidecar_victim_dir,
+            relocated_gemini.join("antigravity/sidecar_data"),
+        )
+        .expect("sym sidecar_data");
+
+        let uninst_sym = isolated_cli_command(&home)
+            .env("XDG_CONFIG_HOME", &xdg_config)
+            .env("XDG_DATA_HOME", &xdg_data)
+            .args(["uninstall", "--purge", "--json"])
+            .output()
+            .expect("run uninstall --purge with symlinked sidecar_data");
+        assert_eq!(uninst_sym.status.code(), Some(0));
+        let uninst_sym_rep: Value =
+            serde_json::from_slice(&uninst_sym.stdout).expect("parse uninstall sym JSON");
+        assert!(!uninst_sym_rep["warnings"].as_array().unwrap().is_empty());
+        assert_victim_intact(
+            &sidecar_victim_file,
+            "uninstall --purge symlinked sidecar_data under symlinked .gemini",
+        );
     }
 }
