@@ -225,7 +225,7 @@ def select_provider_targets(
                 max_tokens=256,
             )
         )
-        if tier == "standard":
+        if tier in ("standard", "full"):
             all_targets.append(
                 ProbeTarget(
                     case_id="GEM-2",
@@ -251,7 +251,7 @@ def select_provider_targets(
                 max_tokens=256,
             )
         )
-        if tier == "standard":
+        if tier in ("standard", "full"):
             all_targets.append(
                 ProbeTarget(
                     case_id="CDX-1-UNARY",
@@ -261,6 +261,18 @@ def select_provider_targets(
                     effort="low",
                     mode="unary",
                     max_tokens=128,
+                )
+            )
+        if tier == "full":
+            all_targets.append(
+                ProbeTarget(
+                    case_id="CDX-2",
+                    provider="openai-codex",
+                    adapter="ResponsesAdapter<CodexDialect>",
+                    slug="codex--gpt-6.3-astra~exhigh",
+                    effort="xhigh",
+                    mode="sse",
+                    max_tokens=256,
                 )
             )
 
@@ -276,7 +288,7 @@ def select_provider_targets(
                 max_tokens=256,
             )
         )
-        if tier == "standard":
+        if tier in ("standard", "full"):
             all_targets.extend(
                 [
                     ProbeTarget(
@@ -299,6 +311,30 @@ def select_provider_targets(
                     ),
                 ]
             )
+        if tier == "full":
+            all_targets.extend(
+                [
+                    ProbeTarget(
+                        case_id="OLL-4",
+                        provider="ollama",
+                        adapter="OllamaProvider",
+                        slug="ollama--gpt-oss~c120b",
+                        effort=None,
+                        mode="sse",
+                        max_tokens=128,
+                    ),
+                    ProbeTarget(
+                        case_id="OLL-5",
+                        provider="ollama",
+                        adapter="OllamaProvider",
+                        slug="ollama--mistral-large-4",
+                        effort=None,
+                        mode="unary",
+                        max_tokens=128,
+                        omit_think_expected=True,
+                    ),
+                ]
+            )
 
     if "openrouter" in configured_providers:
         all_targets.append(
@@ -312,7 +348,7 @@ def select_provider_targets(
                 max_tokens=256,
             )
         )
-        if tier == "standard":
+        if tier in ("standard", "full"):
             all_targets.append(
                 ProbeTarget(
                     case_id="OR-3",
@@ -322,6 +358,18 @@ def select_provider_targets(
                     effort="off",
                     mode="sse",
                     max_tokens=128,
+                )
+            )
+        if tier == "full" and not allow_free_only:
+            all_targets.append(
+                ProbeTarget(
+                    case_id="OR-2",
+                    provider="openrouter",
+                    adapter="ChatCompletionAdapter<OpenRouterDialect>",
+                    slug="or--anthropic~sclaude-sonnet-5.5~elow",
+                    effort="low",
+                    mode="tool_roundtrip",
+                    max_tokens=256,
                 )
             )
 
@@ -345,7 +393,7 @@ def select_provider_targets(
                 adapter="ResponsesAdapter<OpenCodeGoResponsesDialect>",
                 slug=_ocgo_to_slug(ocgo["responses"]),
                 effort=None,
-                mode="tool_roundtrip" if tier == "standard" else "sse",
+                mode="tool_roundtrip" if tier in ("standard", "full") else "sse",
                 max_tokens=256,
                 expect_tool_dict_args=True,
             )
@@ -357,12 +405,12 @@ def select_provider_targets(
                 adapter="AnthropicMessagesAdapter",
                 slug=_ocgo_to_slug(ocgo["messages"]),
                 effort=None,
-                mode="tool_roundtrip" if tier == "standard" else "sse",
+                mode="tool_roundtrip" if tier in ("standard", "full") else "sse",
                 max_tokens=256,
                 expect_tool_dict_args=True,
             )
         )
-        if tier == "standard" and ocgo["chat_clamp"] != ocgo["chat_primary"]:
+        if tier in ("standard", "full") and ocgo["chat_clamp"] != ocgo["chat_primary"]:
             all_targets.append(
                 ProbeTarget(
                     case_id="OCGO-2",

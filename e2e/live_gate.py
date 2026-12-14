@@ -26,6 +26,13 @@ from e2e.live.probes import (  # noqa: E402
     verify_usage_db_recording,
 )
 from e2e.live.report import build_scorecard, render_summary_markdown  # noqa: E402
+from e2e.live.rings import (  # noqa: E402
+    run_p4_thought_sig_heal,
+    run_p5a_catalog_hybrid,
+    run_ring1_agy_cli,
+    run_ring2_ui_live_smoke,
+    run_ring3a_desktop_smoke,
+)
 from e2e.live.sandbox import LiveSandbox, audit_c1_and_c4  # noqa: E402
 
 ALL_PROVIDERS = ("gemini", "openai-codex", "ollama", "openrouter", "opencode-go")
@@ -62,7 +69,7 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.add_argument(
         "--tier",
-        choices=("lean", "standard"),
+        choices=("lean", "standard", "full"),
         default="standard",
         help="Probe matrix tier (default: standard).",
     )
@@ -89,6 +96,26 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "--allow-free-only",
         action="store_true",
         help="Use :free models for OpenRouter instead of cheap paid micro-probes.",
+    )
+    parser.add_argument(
+        "--with-agy-cli",
+        action="store_true",
+        help="Run Ring 1 headless `agy -p` smoke against sandbox proxy.",
+    )
+    parser.add_argument(
+        "--with-ui-live-smoke",
+        action="store_true",
+        help="Run Ring 2 headless Chrome CDP smoke against live sandbox Sidecar UI.",
+    )
+    parser.add_argument(
+        "--with-desktop-smoke",
+        action="store_true",
+        help="Run Ring 3a small representative CreateConversation smoke against live Antigravity LS.",
+    )
+    parser.add_argument(
+        "--desktop-model",
+        action="append",
+        help="Specific companion/<id> model key for --with-desktop-smoke; repeatable.",
     )
     parser.add_argument(
         "--json",
@@ -156,6 +183,21 @@ def main(argv: list[str] | None = None) -> int:
             verify_usage_db_recording(sandbox, wave_cases)
             cases.extend(wave_cases)
             cases.extend(run_p5_security_and_debug_exclusion(sandbox))
+            if args.tier in ("standard", "full"):
+                if not provider_filter or "gemini" in provider_filter:
+                    cases.append(run_p4_thought_sig_heal(sandbox))
+                cases.append(run_p5a_catalog_hybrid(sandbox))
+            if args.with_agy_cli:
+                cases.append(run_ring1_agy_cli(sandbox))
+            if args.with_ui_live_smoke:
+                cases.append(run_ring2_ui_live_smoke(sandbox))
+            if args.with_desktop_smoke:
+                cases.extend(
+                    run_ring3a_desktop_smoke(
+                        sandbox.host_config_dir,
+                        models=args.desktop_model,
+                    )
+                )
 
         duration_s = time.monotonic() - started
         prelim_scorecard = build_scorecard(

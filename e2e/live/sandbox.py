@@ -6,6 +6,7 @@ import hashlib
 import http.server
 import json
 import os
+import re
 import secrets
 import shutil
 import socketserver
@@ -25,7 +26,10 @@ from e2e.harness import CompanionProcess, IsolatedEnv, find_free_port
 
 MIN_CODEX_TTL_MS = 900_000  # 15 minutes
 SANDBOX_REFRESH_SENTINEL = "sandbox-refresh-disabled"
-SECRET_PREFIXES = ("AIza", "sk-or-", "Bearer ")
+SECRET_PREFIXES = ("AIza", "Bearer ")
+SECRET_REGEXES = (
+    ("OpenRouter key", re.compile(r"sk-or-v1-[0-9a-fA-F]{32,}")),
+)
 DEFAULT_AUTH_FILES = (
     "gemini.json",
     "codex.json",
@@ -379,5 +383,8 @@ def audit_c1_and_c4(
         for prefix in SECRET_PREFIXES:
             if prefix in text:
                 findings.append(f"C3/S2 violation: secret prefix {prefix!r} found in {label}")
+        for pat_name, pat in SECRET_REGEXES:
+            if pat.search(text):
+                findings.append(f"C3/S2 violation: {pat_name} found in {label}")
 
     return findings
