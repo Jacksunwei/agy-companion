@@ -1085,6 +1085,7 @@ class CheckRunner:
             self.repo_root / "scripts" / "test_whats_new.py",
             self.repo_root / "scripts" / "test_npm_publish.py",
             self.repo_root / "scripts" / "test_dev_install.py",
+            self.repo_root / "scripts" / "test_live_gate.py",
         )
         failed = False
         for test_script in test_scripts:
@@ -1416,7 +1417,9 @@ def _validate_manifests_and_py_compile(root: pathlib.Path) -> tuple[str | None, 
         py_files = sorted(py_src_root.rglob("*.py"))
         e2e_runner = root / "e2e" / "run_e2e.py"
         if e2e_runner.is_file():
-            py_files.extend(sorted((root / "e2e").glob("*.py")))
+            py_files.extend(
+                sorted(p for p in (root / "e2e").rglob("*.py") if "__pycache__" not in p.parts)
+            )
         scripts_dir = root / "scripts"
         if scripts_dir.is_dir():
             py_files.extend(sorted(scripts_dir.glob("*.py")))
