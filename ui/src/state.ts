@@ -496,7 +496,7 @@ export function createInitialAppState(): AppState {
 
     usageRange: "7d",
     usageUnit: "usd",
-    usageGroup: "model",
+    usageGroup: "provider",
     usageSummary: null,
     usageLoading: false,
     usageError: null,
