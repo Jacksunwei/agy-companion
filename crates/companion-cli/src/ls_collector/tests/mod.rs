@@ -38,9 +38,11 @@ use super::steps::{
 };
 use super::*;
 
-const TEST_CSRF: &str = "csrf-ls-collector-unit-test-token-1234";
+mod watermark_recovery;
 
-fn encode_connect_frame(flags: u8, payload: &[u8]) -> Vec<u8> {
+pub(super) const TEST_CSRF: &str = "csrf-ls-collector-unit-test-token-1234";
+
+pub(super) fn encode_connect_frame(flags: u8, payload: &[u8]) -> Vec<u8> {
     let mut frame = Vec::with_capacity(5 + payload.len());
     frame.push(flags);
     frame.extend_from_slice(&(payload.len() as u32).to_be_bytes());
@@ -48,7 +50,7 @@ fn encode_connect_frame(flags: u8, payload: &[u8]) -> Vec<u8> {
     frame
 }
 
-fn make_catalog() -> ModelCatalog {
+pub(super) fn make_catalog() -> ModelCatalog {
     let mut catalog = ModelCatalog::default();
     catalog.update(
         vec![
@@ -114,7 +116,7 @@ fn make_catalog() -> ModelCatalog {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn make_planner_step(
+pub(super) fn make_planner_step(
     status: &str,
     generator_model: &str,
     usage: Option<LsModelUsage>,

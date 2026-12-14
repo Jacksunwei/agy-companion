@@ -47,6 +47,7 @@ pub(super) struct CollectorState {
     pub(super) dirty_cascades: HashMap<String, DirtyCascade>,
     last_fetched: HashMap<String, Instant>,
     pub(super) last_gen_meta_lookup: HashMap<(String, String), Instant>,
+    pub(super) zero_progress_reenqueues: HashMap<String, u32>,
     pub(super) monitor_cache: HashMap<String, CascadeFoldState>,
     backfilled_projects: HashMap<String, String>,
     pending_project_backfills: Vec<(String, String)>,
@@ -92,6 +93,7 @@ impl CollectorState {
             dirty_cascades: HashMap::new(),
             last_fetched: HashMap::new(),
             last_gen_meta_lookup: HashMap::new(),
+            zero_progress_reenqueues: HashMap::new(),
             monitor_cache: HashMap::new(),
             backfilled_projects: HashMap::new(),
             pending_project_backfills: Vec::new(),
@@ -176,11 +178,23 @@ impl CollectorState {
         self.summaries.insert(cid.to_string(), summary.clone());
     }
 
+    fn summary_mutated(prev: Option<&LsTrajectorySummary>, next: &LsTrajectorySummary) -> bool {
+        match prev {
+            None => true,
+            Some(prev) => {
+                prev.step_count != next.step_count
+                    || prev.trajectory_id != next.trajectory_id
+                    || prev.status != next.status
+            }
+        }
+    }
+
     fn remove_cascade(&mut self, cid: &str) {
         self.summaries.remove(cid);
         self.boot_baselines.remove(cid);
         self.dirty_cascades.remove(cid);
         self.last_gen_meta_lookup.retain(|(c, _), _| c != cid);
+        self.zero_progress_reenqueues.remove(cid);
         self.monitor_cache.remove(cid);
         self.backfilled_projects.remove(cid);
         self.repaired_roots.remove(cid);
@@ -315,30 +329,73 @@ impl CollectorState {
         std::mem::take(&mut self.pending_project_backfills)
     }
 
-    /// Seeds initial snapshot frame into `boot_baselines` with ZERO `GetCascadeTrajectorySteps` calls.
-    pub(super) fn apply_boot_snapshot_frame(&mut self, delta: LsSummaryDelta) {
+    /// Seeds initial snapshot frame into `boot_baselines` with ZERO `GetCascadeTrajectorySteps`
+    /// calls for historical cascades, while enqueuing persisted-watermark catch-up or revert.
+    pub(super) fn apply_boot_snapshot_frame(&mut self, delta: LsSummaryDelta) -> usize {
         // Summaries are about to change: every memoized root may be stale.
         self.resolved_roots.clear();
         for deleted in delta.deletes {
             self.remove_cascade(&deleted);
         }
+        let mut enqueued = 0usize;
         let mut touched_ids = Vec::with_capacity(delta.updates.len());
         for (cid, summary) in delta.updates {
             if is_side_question_summary(&summary) {
                 continue;
             }
+            let summary_changed = Self::summary_mutated(self.summaries.get(&cid), &summary);
             self.update_summary_index(&cid, &summary);
             touched_ids.push(cid.clone());
-            let trajectory_id = summary.trajectory_id.unwrap_or_default();
-            self.boot_baselines.insert(
-                cid,
-                BootBaseline {
-                    trajectory_id,
-                    step_count: summary.step_count,
-                },
-            );
+            let traj_id = summary.trajectory_id.clone().unwrap_or_default();
+            let step_count = summary.step_count;
+
+            if let Some(wm) = self.persisted_watermarks.get(&cid).cloned() {
+                let reverted = (!traj_id.is_empty()
+                    && !wm.trajectory_id.is_empty()
+                    && traj_id != wm.trajectory_id)
+                    || step_count < wm.step_offset;
+                if reverted {
+                    self.monitor_cache.remove(&cid);
+                    self.zero_progress_reenqueues.remove(&cid);
+                    self.persisted_watermarks.insert(
+                        cid.clone(),
+                        LsSyncWatermark {
+                            cascade_id: cid.clone(),
+                            trajectory_id: traj_id,
+                            step_offset: 0,
+                            last_modified_utc: summary
+                                .last_modified_time
+                                .clone()
+                                .unwrap_or_else(|| wm.last_modified_utc.clone()),
+                            updated_at_utc: Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true),
+                        },
+                    );
+                    self.enqueue_dirty(cid, 0, true, false);
+                    enqueued += 1;
+                } else {
+                    if summary_changed {
+                        self.zero_progress_reenqueues.remove(&cid);
+                    }
+                    if step_count > wm.step_offset {
+                        self.enqueue_dirty(cid, wm.step_offset, false, false);
+                        enqueued += 1;
+                    }
+                }
+            } else {
+                if summary_changed {
+                    self.zero_progress_reenqueues.remove(&cid);
+                }
+                self.boot_baselines.insert(
+                    cid,
+                    BootBaseline {
+                        trajectory_id: traj_id,
+                        step_count,
+                    },
+                );
+            }
         }
         self.queue_project_backfills_for_ids(&touched_ids);
+        enqueued
     }
 
     /// Processes a post-settle live delta, enqueuing ONLY mutated, reverted, or brand-new
@@ -363,6 +420,7 @@ impl CollectorState {
             if is_side_question_summary(&summary) {
                 continue;
             }
+            let summary_changed = Self::summary_mutated(self.summaries.get(&cid), &summary);
             self.update_summary_index(&cid, &summary);
             touched_ids.push(cid.clone());
             let traj_id = summary.trajectory_id.clone().unwrap_or_default();
@@ -375,6 +433,7 @@ impl CollectorState {
                     || step_count < wm.step_offset;
                 if reverted {
                     self.monitor_cache.remove(&cid);
+                    self.zero_progress_reenqueues.remove(&cid);
                     self.persisted_watermarks.insert(
                         cid.clone(),
                         LsSyncWatermark {
@@ -390,9 +449,14 @@ impl CollectorState {
                     );
                     self.enqueue_dirty(cid, 0, true, from_fallback_poll);
                     enqueued += 1;
-                } else if step_count > wm.step_offset {
-                    self.enqueue_dirty(cid, wm.step_offset, false, from_fallback_poll);
-                    enqueued += 1;
+                } else {
+                    if summary_changed {
+                        self.zero_progress_reenqueues.remove(&cid);
+                    }
+                    if step_count > wm.step_offset {
+                        self.enqueue_dirty(cid, wm.step_offset, false, from_fallback_poll);
+                        enqueued += 1;
+                    }
                 }
             } else if let Some(baseline) = self.boot_baselines.get(&cid).cloned() {
                 let reverted = (!traj_id.is_empty()
@@ -401,6 +465,7 @@ impl CollectorState {
                     || step_count < baseline.step_count;
                 if reverted {
                     self.monitor_cache.remove(&cid);
+                    self.zero_progress_reenqueues.remove(&cid);
                     self.boot_baselines.insert(
                         cid.clone(),
                         BootBaseline {
@@ -410,12 +475,20 @@ impl CollectorState {
                     );
                     self.enqueue_dirty(cid, 0, true, from_fallback_poll);
                     enqueued += 1;
-                } else if step_count > baseline.step_count {
-                    self.enqueue_dirty(cid, baseline.step_count, false, from_fallback_poll);
-                    enqueued += 1;
+                } else {
+                    if summary_changed {
+                        self.zero_progress_reenqueues.remove(&cid);
+                    }
+                    if step_count > baseline.step_count {
+                        self.enqueue_dirty(cid, baseline.step_count, false, from_fallback_poll);
+                        enqueued += 1;
+                    }
                 }
             } else {
                 // Brand-new cascade not seen during boot settle.
+                if summary_changed {
+                    self.zero_progress_reenqueues.remove(&cid);
+                }
                 let created_dt = parse_rfc3339_utc(summary.created_time.as_deref());
                 let is_fresh_post_boot = match created_dt {
                     Some(dt) => dt >= grace_cutoff,

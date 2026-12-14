@@ -18,6 +18,8 @@ use super::steps::{
 };
 
 const SCHEDULER_TICK_INTERVAL: Duration = Duration::from_millis(50);
+const MAX_IDLE_ZERO_PROGRESS_REENQUEUES: u32 = 1;
+const MAX_ZERO_PROGRESS_REENQUEUES: u32 = 8;
 
 async fn ingest_dirty_cascade(
     inner: Arc<LsCollectorInner>,
@@ -135,6 +137,7 @@ async fn ingest_dirty_cascade(
             | NormalizedStepEntry::Planner { calls, .. } => calls.iter().map(|c| c.event.clone()),
         })
         .collect();
+    let has_events = !events.is_empty();
 
     let traj_id = summary_opt
         .as_ref()
@@ -155,49 +158,69 @@ async fn ingest_dirty_cascade(
         updated_at_utc: now_str,
     };
 
-    let sink = Arc::clone(&inner.sqlite_sink);
-    let wm_for_db = watermark.clone();
-    let persist_res =
-        tokio::task::spawn_blocking(move || sink.record_batch_checked(&events, Some(&wm_for_db)))
-            .await;
+    let watermark_already_synced = if !has_events && !dirty.reset_fold {
+        let guard = inner.state.lock().await;
+        guard
+            .persisted_watermarks
+            .get(&cascade_id)
+            .is_some_and(|wm| {
+                wm.trajectory_id == traj_id && wm.step_offset >= batch.new_step_offset
+            })
+    } else {
+        false
+    };
 
-    match persist_res {
-        Ok(Ok(_affected)) => {}
-        Ok(Err(err)) => {
-            tracing::warn!(
-                cascade_id = %cascade_id,
-                error = %err,
-                "failed to persist LS usage batch to SQLite"
-            );
-            return;
+    if !watermark_already_synced {
+        let sink = Arc::clone(&inner.sqlite_sink);
+        let wm_for_db = watermark.clone();
+        let persist_res = tokio::task::spawn_blocking(move || {
+            sink.record_batch_checked(&events, Some(&wm_for_db))
+        })
+        .await;
+
+        match persist_res {
+            Ok(Ok(_affected)) => {}
+            Ok(Err(err)) => {
+                tracing::warn!(
+                    cascade_id = %cascade_id,
+                    error = %err,
+                    "failed to persist LS usage batch to SQLite"
+                );
+                return;
+            }
+            Err(err) => {
+                tracing::warn!(
+                    cascade_id = %cascade_id,
+                    error = %err,
+                    "SQLite persistence task panicked"
+                );
+                return;
+            }
         }
-        Err(err) => {
-            tracing::warn!(
-                cascade_id = %cascade_id,
-                error = %err,
-                "SQLite persistence task panicked"
-            );
-            return;
-        }
+
+        // The rows were written; if the root only became knowable while we were ingesting (the
+        // parent's summary arrived mid-flight), repair what we just wrote instead of leaving it NULL.
+        let late_root_repairs = if resolved_root.is_none() {
+            let mut guard = inner.state.lock().await;
+            if guard.resolve_root(&cascade_id).is_some() {
+                guard.queue_root_repairs_forced(std::slice::from_ref(&cascade_id));
+            }
+            guard.take_pending_root_repairs()
+        } else {
+            Vec::new()
+        };
+        spawn_root_repairs(&inner, late_root_repairs);
     }
 
-    // The rows were written; if the root only became knowable while we were ingesting (the
-    // parent's summary arrived mid-flight), repair what we just wrote instead of leaving it NULL.
-    let late_root_repairs = if resolved_root.is_none() {
-        let mut guard = inner.state.lock().await;
-        if guard.resolve_root(&cascade_id).is_some() {
-            guard.queue_root_repairs_forced(std::slice::from_ref(&cascade_id));
-        }
-        guard.take_pending_root_repairs()
-    } else {
-        Vec::new()
-    };
-    spawn_root_repairs(&inner, late_root_repairs);
+    let made_progress =
+        batch.new_step_offset > dirty.start_offset || has_events || dirty.reset_fold;
 
     let mut guard = inner.state.lock().await;
-    guard
-        .persisted_watermarks
-        .insert(cascade_id.clone(), watermark);
+    if !watermark_already_synced {
+        guard
+            .persisted_watermarks
+            .insert(cascade_id.clone(), watermark);
+    }
 
     if dirty.reset_fold {
         guard.monitor_cache.insert(
@@ -209,14 +232,48 @@ async fn ingest_dirty_cascade(
         fold.apply_batch(&batch);
     }
 
-    // If an in-flight GENERATING step held the watermark back, re-enqueue for the next debounced check.
+    if made_progress {
+        guard.zero_progress_reenqueues.remove(&cascade_id);
+    }
+
+    // If an in-flight GENERATING step held the watermark back, re-enqueue for the next debounced check,
+    // bounded when making zero progress so stuck steps do not spin forever.
     if batch.hit_non_terminal {
-        guard.enqueue_dirty(
-            cascade_id,
-            batch.new_step_offset,
-            false,
-            dirty.from_fallback_poll,
-        );
+        let should_reenqueue = if made_progress {
+            true
+        } else {
+            let is_explicitly_non_running = guard
+                .summaries
+                .get(&cascade_id)
+                .or(summary_opt.as_ref())
+                .and_then(|s| s.status.as_deref())
+                .is_some_and(|s| s != "CASCADE_RUN_STATUS_RUNNING");
+            let max_retries = if is_explicitly_non_running {
+                MAX_IDLE_ZERO_PROGRESS_REENQUEUES
+            } else {
+                MAX_ZERO_PROGRESS_REENQUEUES
+            };
+            let count = guard
+                .zero_progress_reenqueues
+                .entry(cascade_id.clone())
+                .or_insert(0);
+            if *count < max_retries {
+                *count += 1;
+                true
+            } else {
+                false
+            }
+        };
+        if should_reenqueue {
+            guard.enqueue_dirty(
+                cascade_id,
+                batch.new_step_offset,
+                false,
+                dirty.from_fallback_poll,
+            );
+        }
+    } else {
+        guard.zero_progress_reenqueues.remove(&cascade_id);
     }
 }
 
@@ -224,8 +281,29 @@ fn spawn_dirty_flush(inner: &Arc<LsCollectorInner>, items: Vec<(String, DirtyCas
     for (cid, dirty) in items {
         let task_inner = Arc::clone(inner);
         tokio::spawn(async move {
-            ingest_dirty_cascade(task_inner, cid, dirty).await;
+            ingest_dirty_cascade(Arc::clone(&task_inner), cid, dirty).await;
+            if !task_inner.state.lock().await.dirty_cascades.is_empty() {
+                task_inner.dirty_notify.notify_one();
+            }
         });
+    }
+}
+
+async fn take_and_spawn_dirty_flush(inner: &Arc<LsCollectorInner>) {
+    let max_per_tick = inner
+        .step_semaphore
+        .available_permits()
+        .min(inner.config.max_cascades_per_tick);
+    if max_per_tick == 0 {
+        return;
+    }
+    let items = inner.state.lock().await.take_eligible_dirty(
+        Instant::now(),
+        inner.config.cascade_debounce,
+        max_per_tick,
+    );
+    if !items.is_empty() {
+        spawn_dirty_flush(inner, items);
     }
 }
 
@@ -441,7 +519,7 @@ async fn run_summary_stream(
                             // rows are inert), so there is nothing to drain here.
                             let backfills = {
                                 let mut guard = inner.state.lock().await;
-                                guard.apply_boot_snapshot_frame(delta);
+                                let _ = guard.apply_boot_snapshot_frame(delta);
                                 guard.take_pending_project_backfills()
                             };
                             spawn_project_backfills(inner, backfills);
@@ -461,7 +539,14 @@ async fn run_summary_stream(
                 }
             }
         }
-        inner.state.lock().await.boot_settled = true;
+        let has_dirty = {
+            let mut guard = inner.state.lock().await;
+            guard.boot_settled = true;
+            !guard.dirty_cascades.is_empty()
+        };
+        if has_dirty {
+            inner.dirty_notify.notify_one();
+        }
     }
 
     // Phase 2: Live delta processing + debounced bounded step ingestion.
@@ -502,24 +587,10 @@ async fn run_summary_stream(
                 }
             }
             _ = inner.dirty_notify.notified() => {
-                let items = inner.state.lock().await.take_eligible_dirty(
-                    Instant::now(),
-                    inner.config.cascade_debounce,
-                    inner.config.max_cascades_per_tick,
-                );
-                if !items.is_empty() {
-                    spawn_dirty_flush(inner, items);
-                }
+                take_and_spawn_dirty_flush(inner).await;
             }
             _ = flush_tick.tick() => {
-                let items = inner.state.lock().await.take_eligible_dirty(
-                    Instant::now(),
-                    inner.config.cascade_debounce,
-                    inner.config.max_cascades_per_tick,
-                );
-                if !items.is_empty() {
-                    spawn_dirty_flush(inner, items);
-                }
+                take_and_spawn_dirty_flush(inner).await;
             }
         }
     }
@@ -549,28 +620,30 @@ async fn run_fallback_poll_cycle(
                     updates: summaries,
                     deletes: Vec::new(),
                 };
-                let (backfills, root_repairs) = {
+                let (enqueued, backfills, root_repairs) = {
                     let mut guard = inner.state.lock().await;
-                    if !guard.boot_settled {
-                        guard.apply_boot_snapshot_frame(delta);
+                    let enqueued = if !guard.boot_settled {
+                        let enqueued = guard.apply_boot_snapshot_frame(delta);
                         guard.boot_settled = true;
+                        enqueued
                     } else {
-                        let enqueued = guard.apply_live_delta(
+                        guard.apply_live_delta(
                             delta,
                             inner.config.boot_new_cascade_grace_secs,
                             true,
-                        );
-                        if enqueued > 0 {
-                            inner.dirty_notify.notify_one();
-                        }
-                    }
+                        )
+                    };
                     (
+                        enqueued,
                         guard.take_pending_project_backfills(),
                         guard.take_pending_root_repairs(),
                     )
                 };
                 spawn_project_backfills(inner, backfills);
                 spawn_root_repairs(inner, root_repairs);
+                if enqueued > 0 {
+                    inner.dirty_notify.notify_one();
+                }
             }
             Err(err) => {
                 let is_unauth = matches!(err, LsError::Unauthenticated { .. });
@@ -597,24 +670,10 @@ async fn run_fallback_poll_cycle(
                     }
                 }
                 _ = inner.dirty_notify.notified() => {
-                    let items = inner.state.lock().await.take_eligible_dirty(
-                        Instant::now(),
-                        inner.config.cascade_debounce,
-                        inner.config.max_cascades_per_tick,
-                    );
-                    if !items.is_empty() {
-                        spawn_dirty_flush(inner, items);
-                    }
+                    take_and_spawn_dirty_flush(inner).await;
                 }
                 _ = flush_tick.tick() => {
-                    let items = inner.state.lock().await.take_eligible_dirty(
-                        Instant::now(),
-                        inner.config.cascade_debounce,
-                        inner.config.max_cascades_per_tick,
-                    );
-                    if !items.is_empty() {
-                        spawn_dirty_flush(inner, items);
-                    }
+                    take_and_spawn_dirty_flush(inner).await;
                 }
                 _ = tokio::time::sleep(remaining) => {
                     break;
