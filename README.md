@@ -11,6 +11,7 @@
 
 <p align="center">
   <a href="https://github.com/Jacksunwei/agy-companion/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0" /></a>
+  <a href="https://github.com/Jacksunwei/agy-companion/stargazers"><img src="https://img.shields.io/github/stars/Jacksunwei/agy-companion.svg" alt="GitHub stars" /></a>
   <a href="https://www.npmjs.com/package/agy-companion"><img src="https://img.shields.io/npm/v/agy-companion.svg" alt="npm version" /></a>
   <a href="https://pypi.org/project/agy-companion/"><img src="https://img.shields.io/pypi/v/agy-companion.svg" alt="PyPI version" /></a>
   <a href="https://github.com/Jacksunwei/agy-companion/blob/main/Cargo.toml"><img src="https://img.shields.io/badge/Rust-2024%20%7C%20forbid%28unsafe__code%29-orange.svg" alt="Rust 2024 forbid(unsafe_code)" /></a>
@@ -184,6 +185,8 @@ Antigravity Companion runs strictly locally — the plugin sidecar binds `127.0.
 ## Contributing
 
 Contributions are welcome — especially new provider adapters (generic OpenAI-compatible endpoints, local Ollama, Microsoft Copilot), UX improvements, and platform polish. OpenRouter (built on our reusable `ChatCompletionAdapter`) and Ollama Cloud are good references for what a new provider needs. See [`CONTRIBUTING.md`](https://github.com/Jacksunwei/agy-companion/blob/main/CONTRIBUTING.md) for setup, architecture, and development guidelines, or open a [Provider Adapter proposal](https://github.com/Jacksunwei/agy-companion/issues/new?template=provider_adapter.yml).
+
+If Antigravity Companion is useful in your workflow, consider [starring the repository on GitHub](https://github.com/Jacksunwei/agy-companion) so other Antigravity users can find it.
 
 ---
 
