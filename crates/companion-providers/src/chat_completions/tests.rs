@@ -451,9 +451,24 @@ fn reasoning_details_codec_merges_polymorphically_and_ignores_foreign_signatures
         decode_reasoning_details_signature(CHAT_THOUGHT_SIGNATURE_PREFIX, "not-valid").is_none()
     );
 
-    // Oversized signature (> 512 KiB) rejected cleanly.
-    let huge = "A".repeat(MAX_CHAT_REASONING_SIGNATURE_BYTES + 16);
-    assert!(decode_reasoning_details_signature(CHAT_THOUGHT_SIGNATURE_PREFIX, &huge).is_none());
+    // Large signature (> 512 KiB) and > 128 detail items round-trip cleanly.
+    let large_items: Vec<Value> = (0..150)
+        .map(|i| {
+            json!({
+                "type": "reasoning.encrypted",
+                "index": i,
+                "id": format!("re_{i}"),
+                "data": "B".repeat(4096),
+            })
+        })
+        .collect();
+    let large_sig =
+        encode_reasoning_details_signature(CHAT_THOUGHT_SIGNATURE_PREFIX, &large_items).unwrap();
+    assert!(large_sig.len() > 512 * 1024);
+    let large_decoded =
+        decode_reasoning_details_signature(CHAT_THOUGHT_SIGNATURE_PREFIX, &large_sig).unwrap();
+    assert_eq!(large_decoded.len(), 150);
+    assert_eq!(large_decoded[149]["id"], "re_149");
 
     // Replay into outbound request deduplicates & ignores foreign signatures.
     let dialect = TestDialect::default();
@@ -483,6 +498,33 @@ fn reasoning_details_codec_merges_polymorphically_and_ignores_foreign_signatures
     assert_eq!(replayed.len(), 3);
     assert_eq!(replayed[2]["vendor_ext"], 42);
     assert_eq!(translated["messages"][0]["content"], "Final answer");
+
+    // Large (> 512 KiB, > 128 items) signature also replays cleanly without truncation.
+    let large_req_body = serde_json::to_vec(&json!({
+        "contents": [
+            {
+                "role": "model",
+                "parts": [
+                    { "thought": true, "text": "", "thoughtSignature": large_sig },
+                    { "text": "Large answer" }
+                ]
+            },
+            { "role": "user", "parts": [{ "text": "next" }] }
+        ]
+    }))
+    .unwrap();
+    let large_translated = translate_gemini_to_chat_completions_request(
+        &dialect,
+        &resolved("anthropic/claude-opus-4.6", None),
+        &large_req_body,
+        false,
+    )
+    .unwrap();
+    let large_replayed = large_translated["messages"][0]["reasoning_details"]
+        .as_array()
+        .unwrap();
+    assert_eq!(large_replayed.len(), 150);
+    assert_eq!(large_replayed[149]["id"], "re_149");
 }
 
 #[test]
@@ -999,8 +1041,7 @@ async fn adapter_enforces_s3_and_retries_precommit_connect_once() {
 }
 
 #[test]
-fn reasoning_details_many_small_deltas_do_not_trigger_premature_overflow_and_genuine_overflow_drops_signature()
- {
+fn reasoning_details_many_small_deltas_and_large_payloads_roundtrip_cleanly() {
     let mut acc = ReasoningDetailsAccumulator::new();
     for _ in 0..5_000 {
         let visible = acc.push_details(&[json!({
@@ -1021,18 +1062,17 @@ fn reasoning_details_many_small_deltas_do_not_trigger_premature_overflow_and_gen
 
     let sig = acc
         .encode_signature(CHAT_THOUGHT_SIGNATURE_PREFIX)
-        .expect("5,000 small deltas (20 KB) must not prematurely overflow");
+        .expect("5,000 small deltas (20 KB) must encode cleanly");
     let decoded = decode_reasoning_details_signature(CHAT_THOUGHT_SIGNATURE_PREFIX, &sig).unwrap();
     assert_eq!(decoded.len(), 1);
     assert_eq!(decoded[0]["text"].as_str().unwrap().len(), 20_000);
     assert_eq!(decoded[0]["signature"], "sig_final_anthropic_crypto");
 
-    // Genuine > 380 KiB overflow clears items and returns None from encode_signature(),
-    // while continuing to stream visible text.
-    let mut overflow_acc = ReasoningDetailsAccumulator::new();
+    // > 380 KiB raw / > 512 KiB base64 and > 128 distinct items accumulate and round-trip cleanly.
+    let mut large_acc = ReasoningDetailsAccumulator::new();
     let big_chunk = "x".repeat(40 * 1024);
-    for _ in 0..11 {
-        let visible = overflow_acc.push_details(&[json!({
+    for _ in 0..15 {
+        let visible = large_acc.push_details(&[json!({
             "type": "reasoning.text",
             "index": 0,
             "id": "rt_big",
@@ -1041,12 +1081,28 @@ fn reasoning_details_many_small_deltas_do_not_trigger_premature_overflow_and_gen
         assert_eq!(visible.len(), 1);
         assert_eq!(visible[0].len(), 40 * 1024);
     }
-    assert!(overflow_acc.to_values().is_empty());
-    assert!(
-        overflow_acc
-            .encode_signature(CHAT_THOUGHT_SIGNATURE_PREFIX)
-            .is_none()
+    for i in 1..=140 {
+        let visible = large_acc.push_details(&[json!({
+            "type": "reasoning.summary",
+            "index": i,
+            "id": format!("rs_{i}"),
+            "summary": format!("step {i}")
+        })]);
+        assert_eq!(visible, vec![format!("step {i}")]);
+    }
+    assert_eq!(large_acc.to_values().len(), 141);
+    let large_sig = large_acc
+        .encode_signature(CHAT_THOUGHT_SIGNATURE_PREFIX)
+        .expect("> 380 KiB / > 512 KiB / > 128 items must encode cleanly");
+    assert!(large_sig.len() > 512 * 1024);
+    let large_decoded =
+        decode_reasoning_details_signature(CHAT_THOUGHT_SIGNATURE_PREFIX, &large_sig).unwrap();
+    assert_eq!(large_decoded.len(), 141);
+    assert_eq!(
+        large_decoded[0]["text"].as_str().unwrap().len(),
+        15 * 40 * 1024
     );
+    assert_eq!(large_decoded[140]["summary"], "step 140");
 }
 
 #[test]
@@ -1336,4 +1392,108 @@ fn request_keeps_function_responses_that_antigravity_sends_in_model_turns() {
     assert_eq!(msgs[4]["tool_call_id"], "c2");
     assert_eq!(msgs[4]["content"], r#"{"output":"a.txt"}"#);
     assert_eq!(msgs[5]["content"], "done");
+}
+
+#[test]
+fn sse_translator_splits_compact_usage_from_oversized_terminal_thought_signature_chunks() {
+    let observer = Arc::new(RecordingObserver::default());
+    let dialect = TestDialect {
+        observer: Some(observer.clone()),
+        ..TestDialect::default()
+    };
+
+    // 1. Thinking-only > 2 MiB `reasoning.text` + `finish_reason: "length"` with inline `usage`.
+    let mut thinking_tx = ChatCompletionSseTranslator::from_dialect(
+        &dialect,
+        &resolved("anthropic/claude-sonnet-4.6", None),
+    );
+    let piece = "t".repeat(128 * 1024);
+    let mut thinking_chunks = Vec::new();
+    for _ in 0..18 {
+        let ev = format!(
+            "data: {{\"id\":\"gen-think-max\",\"choices\":[{{\"index\":0,\"delta\":{{\"reasoning_details\":[{{\"type\":\"reasoning.text\",\"index\":0,\"id\":\"rt_max\",\"text\":\"{piece}\"}}]}}}}]}}\n\n"
+        );
+        thinking_chunks.extend(thinking_tx.push_chunk(ev.as_bytes()).unwrap());
+    }
+    let thinking_finish_sse = concat!(
+        "data: {\"id\":\"gen-think-max\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"length\"}],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":200,\"total_tokens\":300,\"completion_tokens_details\":{\"reasoning_tokens\":200},\"cost\":0.0025}}\n\n",
+        "data: [DONE]\n\n"
+    );
+    thinking_chunks.extend(
+        thinking_tx
+            .push_chunk(thinking_finish_sse.as_bytes())
+            .unwrap(),
+    );
+    thinking_chunks.extend(thinking_tx.finish().unwrap());
+
+    assert_eq!(thinking_chunks.len(), 20);
+    let sig_finish = &thinking_chunks[18];
+    assert_eq!(sig_finish["candidates"][0]["finishReason"], "MAX_TOKENS");
+    assert_eq!(sig_finish["responseId"], "gen-think-max");
+    assert!(sig_finish.get("usageMetadata").is_none());
+    let sig_str = sig_finish["candidates"][0]["content"]["parts"][0]["thoughtSignature"]
+        .as_str()
+        .expect("terminal thoughtSignature");
+    assert!(sig_str.len() > 2 * 1024 * 1024);
+
+    let usage_chunk = &thinking_chunks[19];
+    assert!(usage_chunk.get("candidates").is_none());
+    assert_eq!(usage_chunk["responseId"], "gen-think-max");
+    assert_eq!(usage_chunk["usageMetadata"]["promptTokenCount"], 100);
+    assert_eq!(usage_chunk["usageMetadata"]["candidatesTokenCount"], 200);
+    assert_eq!(usage_chunk["usageMetadata"]["thoughtsTokenCount"], 200);
+    assert_eq!(usage_chunk["usageMetadata"]["totalTokenCount"], 300);
+    assert!(serde_json::to_vec(usage_chunk).unwrap().len() < 2048);
+
+    // 2. Encrypted-only > 2 MiB `reasoning.encrypted` + `tool_calls` + `finish_reason: "tool_calls"` with inline `usage`.
+    let mut tool_tx =
+        ChatCompletionSseTranslator::from_dialect(&dialect, &resolved("openai/gpt-5.4", None));
+    let enc_piece = "e".repeat(128 * 1024);
+    let mut tool_chunks = Vec::new();
+    for _ in 0..18 {
+        let ev = format!(
+            "data: {{\"id\":\"gen-enc-tool\",\"choices\":[{{\"index\":0,\"delta\":{{\"reasoning_details\":[{{\"type\":\"reasoning.encrypted\",\"index\":0,\"id\":\"re_big\",\"data\":\"{enc_piece}\"}}]}}}}]}}\n\n"
+        );
+        tool_chunks.extend(tool_tx.push_chunk(ev.as_bytes()).unwrap());
+    }
+    let tool_finish_sse = concat!(
+        "data: {\"id\":\"gen-enc-tool\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_big\",\"type\":\"function\",\"function\":{\"name\":\"ping\",\"arguments\":\"\"}}]}}]}\n\n",
+        "data: {\"id\":\"gen-enc-tool\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":50,\"completion_tokens\":10,\"total_tokens\":60}}\n\n",
+        "data: [DONE]\n\n"
+    );
+    tool_chunks.extend(tool_tx.push_chunk(tool_finish_sse.as_bytes()).unwrap());
+    tool_chunks.extend(tool_tx.finish().unwrap());
+
+    assert_eq!(tool_chunks.len(), 2);
+    let call_chunk = &tool_chunks[0];
+    assert_eq!(call_chunk["candidates"][0]["finishReason"], "STOP");
+    assert_eq!(call_chunk["responseId"], "gen-enc-tool");
+    assert!(call_chunk.get("usageMetadata").is_none());
+    let call_part = &call_chunk["candidates"][0]["content"]["parts"][0];
+    assert_eq!(call_part["functionCall"]["id"], "call_big");
+    assert_eq!(call_part["functionCall"]["name"], "ping");
+    assert!(
+        call_part["thoughtSignature"]
+            .as_str()
+            .expect("attached thoughtSignature")
+            .len()
+            > 2 * 1024 * 1024
+    );
+
+    let tool_usage_chunk = &tool_chunks[1];
+    assert!(tool_usage_chunk.get("candidates").is_none());
+    assert_eq!(tool_usage_chunk["responseId"], "gen-enc-tool");
+    assert_eq!(tool_usage_chunk["usageMetadata"]["promptTokenCount"], 50);
+    assert_eq!(
+        tool_usage_chunk["usageMetadata"]["candidatesTokenCount"],
+        10
+    );
+    assert_eq!(tool_usage_chunk["usageMetadata"]["totalTokenCount"], 60);
+    assert!(serde_json::to_vec(tool_usage_chunk).unwrap().len() < 2048);
+
+    let observed = observer.snapshot();
+    assert_eq!(observed.len(), 2);
+    assert_eq!(observed[0].response_id.as_deref(), Some("gen-think-max"));
+    assert_eq!(observed[0].cost_usd, Some(0.0025));
+    assert_eq!(observed[1].response_id.as_deref(), Some("gen-enc-tool"));
 }

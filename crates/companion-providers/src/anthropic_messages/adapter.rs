@@ -452,7 +452,7 @@ impl<D: AnthropicMessagesDialect + 'static> ProviderAdapter for AnthropicMessage
             let extra_usage = Arc::new(ExtraUsageSlot::new());
             if is_streaming {
                 let raw_stream = Box::pin(response.bytes_stream());
-                let mut translator = AnthropicSseTranslator::from_dialect(&self.dialect)
+                let mut translator = AnthropicSseTranslator::from_dialect(&self.dialect, &resolved)
                     .with_extra_usage(Arc::clone(&extra_usage));
                 if let Some(schemas) = tool_schemas.as_ref() {
                     translator = translator.with_tool_schemas(Arc::clone(schemas));
@@ -477,7 +477,9 @@ impl<D: AnthropicMessagesDialect + 'static> ProviderAdapter for AnthropicMessage
                     "unary response",
                 )
                 .await?;
-                let config = self.dialect.translator_config();
+                let config = self
+                    .dialect
+                    .translator_config_for_model(&resolved.upstream_model);
                 let (final_status, mut final_json) =
                     translate_messages_unary_response(&config, &body, Some(&extra_usage))?;
                 if final_status == 200

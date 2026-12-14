@@ -14,9 +14,8 @@ pub use dialect::{
     SystemPromptMode,
 };
 pub use reasoning::{
-    MAX_RESPONSES_REASONING_SIGNATURE_BYTES, RESPONSES_THOUGHT_SIGNATURE_PREFIX,
-    ResponsesReasoningSignaturePayload, decode_responses_reasoning_signature,
-    encode_responses_reasoning_signature,
+    RESPONSES_THOUGHT_SIGNATURE_PREFIX, ResponsesReasoningSignaturePayload,
+    decode_responses_reasoning_signature, encode_responses_reasoning_signature,
 };
 pub use request::{
     MAX_RESPONSES_CACHE_KEY_LEN, translate_gemini_to_responses_request,

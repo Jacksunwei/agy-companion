@@ -439,7 +439,8 @@ impl ChatCompletionSseTranslator {
                 }
 
                 let mut candidate = Map::new();
-                if !terminal_parts.is_empty() {
+                let has_terminal_parts = !terminal_parts.is_empty();
+                if has_terminal_parts {
                     candidate.insert(
                         "content".to_string(),
                         json!({
@@ -463,12 +464,26 @@ impl ChatCompletionSseTranslator {
                     "responseId".to_string(),
                     Value::String(self.response_id.clone()),
                 );
-                if let Some((gemini_usage, observed)) = usage_pair {
-                    chunk.insert("usageMetadata".to_string(), gemini_usage);
-                    self.pending_observed_cost = Some(observed);
-                }
+                let trailing_usage = if has_terminal_parts {
+                    // Emit usageMetadata in a separate compact frame so oversized (> 2 MiB)
+                    // terminal thoughtSignature payloads never cause SseUsageTracker to drop it.
+                    usage_pair
+                } else {
+                    if let Some((gemini_usage, observed)) = usage_pair {
+                        chunk.insert("usageMetadata".to_string(), gemini_usage);
+                        self.pending_observed_cost = Some(observed);
+                    }
+                    None
+                };
                 self.response_id_locked = true;
                 out.push(Value::Object(chunk));
+                if let Some((gemini_usage, observed)) = trailing_usage {
+                    self.pending_observed_cost = Some(observed);
+                    out.push(json!({
+                        "usageMetadata": gemini_usage,
+                        "responseId": self.response_id,
+                    }));
+                }
                 return Ok(());
             }
         }

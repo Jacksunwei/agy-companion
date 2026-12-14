@@ -335,7 +335,7 @@ pub fn translate_messages_unary_response(
                         .filter(|s| !s.is_empty())
                     {
                         if let Some(sig) =
-                            thinking_acc.drain_signature(config.thought_signature_prefix)
+                            thinking_acc.drain_signature(&config.thought_signature_prefix)
                         {
                             parts.push(json!({
                                 "text": "",
@@ -413,7 +413,8 @@ pub fn translate_messages_unary_response(
                             "args": args,
                         }),
                     );
-                    if let Some(sig) = thinking_acc.drain_signature(config.thought_signature_prefix)
+                    if let Some(sig) =
+                        thinking_acc.drain_signature(&config.thought_signature_prefix)
                     {
                         fc_part.insert("thoughtSignature".to_string(), Value::String(sig));
                     }
@@ -424,7 +425,7 @@ pub fn translate_messages_unary_response(
         }
     }
 
-    if let Some(sig) = thinking_acc.drain_signature(config.thought_signature_prefix) {
+    if let Some(sig) = thinking_acc.drain_signature(&config.thought_signature_prefix) {
         parts.push(json!({
             "text": "",
             "thought": true,

@@ -6,10 +6,7 @@ use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD};
 use serde_json::{Map, Value, json};
 
 use super::dialect::{AnthropicMessagesDialect, ResolvedMessagesModel};
-use super::reasoning::{
-    MAX_ANTHROPIC_REASONING_SIGNATURE_BYTES, MAX_ANTHROPIC_THINKING_BLOCKS,
-    decode_anthropic_thinking_signature,
-};
+use super::reasoning::decode_anthropic_thinking_signature;
 use super::request_params::{
     apply_max_tokens_and_budget, apply_sampling_params, apply_system_and_cache_control,
     apply_thinking_tool_choice_guard, apply_trailing_tool_chain_guard, clamp_anthropic_tool_choice,
@@ -272,7 +269,9 @@ fn translate_system_and_messages<D: AnthropicMessagesDialect>(
     let mut raw_messages: Vec<AnthropicMsg> = Vec::new();
     let mut correlator = AnthropicCallIdCorrelator::new();
     let mut total_inline_bytes: usize = 0;
-    let sig_prefix = dialect.thought_signature_prefix();
+    let sig_prefix = dialect
+        .translator_config_for_model(&resolved.upstream_model)
+        .thought_signature_prefix;
     let provider_display = dialect.provider_display_name();
 
     for (turn_idx, content) in contents.iter().enumerate() {
@@ -336,7 +335,7 @@ fn translate_system_and_messages<D: AnthropicMessagesDialect>(
                         .get("thoughtSignature")
                         .or_else(|| part_obj.get("thought_signature"))
                         .and_then(Value::as_str)
-                        && let Some(decoded) = decode_anthropic_thinking_signature(sig_prefix, sig)
+                        && let Some(decoded) = decode_anthropic_thinking_signature(&sig_prefix, sig)
                     {
                         if lifted_user_since_assistant {
                             correlator.clear_pending();
@@ -701,25 +700,15 @@ fn partition_assistant_blocks(blocks: Vec<Value>) -> Vec<Value> {
     let mut text = Vec::new();
     let mut tool_use = Vec::new();
     let mut seen_thinking_keys: HashSet<u64> = HashSet::new();
-    let mut replayed_bytes: usize = 0;
 
     for block in blocks {
         match block_type_str(&block) {
             "thinking" | "redacted_thinking" => {
-                if thinking.len() >= MAX_ANTHROPIC_THINKING_BLOCKS {
-                    continue;
-                }
                 let serialized = serde_json::to_vec(&block).unwrap_or_default();
                 let key = fnv1a_64(&serialized);
                 if !seen_thinking_keys.insert(key) {
                     continue;
                 }
-                if replayed_bytes.saturating_add(serialized.len())
-                    > MAX_ANTHROPIC_REASONING_SIGNATURE_BYTES
-                {
-                    continue;
-                }
-                replayed_bytes = replayed_bytes.saturating_add(serialized.len());
                 thinking.push(block);
             }
             "tool_use" => tool_use.push(block),

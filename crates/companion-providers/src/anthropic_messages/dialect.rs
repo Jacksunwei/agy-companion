@@ -5,7 +5,9 @@ use http::HeaderMap;
 use http::header::{HeaderName, HeaderValue};
 use serde_json::{Map, Value};
 
-use super::reasoning::ANTHROPIC_THOUGHT_SIGNATURE_PREFIX;
+use super::reasoning::{
+    ANTHROPIC_THOUGHT_SIGNATURE_PREFIX, scope_anthropic_thought_signature_prefix,
+};
 use crate::responses::PreparedRequestAuth;
 use crate::{BoxFuture, ForwardRequest, ProviderError};
 
@@ -29,6 +31,9 @@ pub struct AnthropicModelCapabilities {
     pub supports_top_k: bool,
     pub supports_pdf: bool,
     pub supports_explicit_cache: bool,
+    /// For Claude: disable thinking when a trailing `tool_result` chain's assistant turn
+    /// does not begin with a `thinking` / `redacted_thinking` block.
+    pub strict_thinking_tool_chain: bool,
     /// For Claude adaptive thinking: send `"display": "summarized"` to stream `thinking_delta`.
     pub adaptive_summarized_display: bool,
     /// For Claude: omit `top_p` when `temperature` is set.
@@ -50,6 +55,7 @@ impl Default for AnthropicModelCapabilities {
             supports_top_k: true,
             supports_pdf: false,
             supports_explicit_cache: false,
+            strict_thinking_tool_chain: false,
             adaptive_summarized_display: false,
             mutually_exclusive_temp_and_top_p: false,
         }
@@ -72,7 +78,7 @@ pub struct AnthropicTranslatorConfig {
     pub auth_error_message: String,
     pub rate_limit_error_message: String,
     pub synthetic_response_id_prefix: &'static str,
-    pub thought_signature_prefix: &'static str,
+    pub thought_signature_prefix: String,
 }
 
 impl AnthropicTranslatorConfig {
@@ -87,8 +93,17 @@ impl AnthropicTranslatorConfig {
                 "{provider_display_name} rate limit or quota reached"
             ),
             synthetic_response_id_prefix: "agyc-msg-",
-            thought_signature_prefix: ANTHROPIC_THOUGHT_SIGNATURE_PREFIX,
+            thought_signature_prefix: ANTHROPIC_THOUGHT_SIGNATURE_PREFIX.to_string(),
         }
+    }
+
+    /// Scopes `thought_signature_prefix` to the resolved upstream model identifier.
+    pub fn with_upstream_model(mut self, upstream_model: &str) -> Self {
+        self.thought_signature_prefix = scope_anthropic_thought_signature_prefix(
+            &self.thought_signature_prefix,
+            upstream_model,
+        );
+        self
     }
 }
 
@@ -202,7 +217,12 @@ pub trait AnthropicMessagesDialect: Send + Sync {
             auth_error_message: self.auth_error_message(),
             rate_limit_error_message: self.rate_limit_error_message(),
             synthetic_response_id_prefix: self.synthetic_response_id_prefix(),
-            thought_signature_prefix: self.thought_signature_prefix(),
+            thought_signature_prefix: self.thought_signature_prefix().to_string(),
         }
+    }
+
+    /// Builds a model-scoped [`AnthropicTranslatorConfig`] snapshot for the resolved upstream model.
+    fn translator_config_for_model(&self, upstream_model: &str) -> AnthropicTranslatorConfig {
+        self.translator_config().with_upstream_model(upstream_model)
     }
 }

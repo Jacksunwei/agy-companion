@@ -593,3 +593,218 @@ async fn ocgo_messages_unary_generate_content_records_cache_write_tokens_to_sink
     assert_eq!(snap.by_model[0].model, "claude-haiku-5-5");
     assert_eq!(snap.by_model[0].cache_write_tokens, 5983);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ocgo_messages_proxy_tee_captures_usage_past_2mib_carrier_and_routes_cross_model_replay() {
+    let seen_bodies: Arc<Mutex<Vec<serde_json::Value>>> = Arc::default();
+    let seen_bodies_clone = Arc::clone(&seen_bodies);
+    let upstream = serve(Router::new().route(
+        "/go/anthropic/v1/messages",
+        post(move |body: axum::body::Bytes| {
+            let seen = Arc::clone(&seen_bodies_clone);
+            async move {
+                let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let model = parsed["model"].as_str().unwrap_or("").to_string();
+                seen.lock().unwrap().push(parsed);
+
+                if model == "claude-haiku-5-5" && seen.lock().unwrap().len() == 1 {
+                    // Two ~820 KiB thinking blocks (each upstream SSE event < 2 MiB, combined
+                    // base64 thoughtSignature carrier > 2 MiB = DEFAULT_MAX_SSE_EVENT_BYTES) on a
+                    // thinking-only max_tokens turn.
+                    let block_a = "a".repeat(820 * 1024);
+                    let block_b = "b".repeat(820 * 1024);
+                    let sse = format!(
+                        "event: message_start\n\
+                         data: {{\"type\":\"message_start\",\"message\":{{\"id\":\"msg_big_think\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"claude-haiku-5-5\",\"content\":[],\"usage\":{{\"input_tokens\":50,\"cache_creation_input_tokens\":1200,\"cache_read_input_tokens\":30,\"output_tokens\":0}}}}}}\n\n\
+                         event: content_block_start\n\
+                         data: {{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{{\"type\":\"thinking\",\"thinking\":\"\"}}}}\n\n\
+                         event: content_block_delta\n\
+                         data: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"thinking_delta\",\"thinking\":\"{block_a}\"}}}}\n\n\
+                         event: content_block_delta\n\
+                         data: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"signature_delta\",\"signature\":\"sig_big_0\"}}}}\n\n\
+                         event: content_block_stop\n\
+                         data: {{\"type\":\"content_block_stop\",\"index\":0}}\n\n\
+                         event: content_block_start\n\
+                         data: {{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{{\"type\":\"thinking\",\"thinking\":\"\"}}}}\n\n\
+                         event: content_block_delta\n\
+                         data: {{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{{\"type\":\"thinking_delta\",\"thinking\":\"{block_b}\"}}}}\n\n\
+                         event: content_block_delta\n\
+                         data: {{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{{\"type\":\"signature_delta\",\"signature\":\"sig_big_1\"}}}}\n\n\
+                         event: content_block_stop\n\
+                         data: {{\"type\":\"content_block_stop\",\"index\":1}}\n\n\
+                         event: message_delta\n\
+                         data: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"max_tokens\",\"stop_sequence\":null}},\"usage\":{{\"output_tokens\":300,\"output_tokens_details\":{{\"thinking_tokens\":300}}}}}}\n\n\
+                         event: message_stop\n\
+                         data: {{\"type\":\"message_stop\"}}\n\n"
+                    );
+                    ([(header::CONTENT_TYPE, "text/event-stream")], sse)
+                } else {
+                    let sse = format!(
+                        "event: message_start\n\
+                         data: {{\"type\":\"message_start\",\"message\":{{\"id\":\"msg_reply\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"{model}\",\"content\":[],\"usage\":{{\"input_tokens\":10,\"cache_creation_input_tokens\":0,\"cache_read_input_tokens\":0,\"output_tokens\":0}}}}}}\n\n\
+                         event: content_block_start\n\
+                         data: {{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{{\"type\":\"text\",\"text\":\"\"}}}}\n\n\
+                         event: content_block_delta\n\
+                         data: {{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{{\"type\":\"text_delta\",\"text\":\"ok\"}}}}\n\n\
+                         event: content_block_stop\n\
+                         data: {{\"type\":\"content_block_stop\",\"index\":0}}\n\n\
+                         event: message_delta\n\
+                         data: {{\"type\":\"message_delta\",\"delta\":{{\"stop_reason\":\"end_turn\",\"stop_sequence\":null}},\"usage\":{{\"output_tokens\":5}}}}\n\n\
+                         event: message_stop\n\
+                         data: {{\"type\":\"message_stop\"}}\n\n"
+                    );
+                    ([(header::CONTENT_TYPE, "text/event-stream")], sse)
+                }
+            }
+        }),
+    ))
+    .await;
+
+    let tmp = TempDir::new().unwrap();
+    let mut cfg = Config::default();
+    cfg.providers.opencode_go.base_url = format!("{upstream}/go");
+    let config_path = tmp.path().join("config.json");
+    cfg.save_secure(&config_path).unwrap();
+    let sink = Arc::new(RecordingUsageSink::default());
+    let state = ProxyState::from_config_with_options(
+        cfg,
+        Arc::clone(&sink) as Arc<dyn UsageSink>,
+        ProxyStateOptions {
+            config_path: Some(config_path.clone()),
+            env_fallback: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let auth_store = FileAuthStore::for_config_path(&config_path).unwrap();
+    auth_store
+        .save_opencode_go(&OpenCodeGoCredentials::parse(KEY).unwrap())
+        .unwrap();
+
+    // 1. Thinking-only max_tokens turn emits a > 2 MiB thoughtSignature carrier frame before the
+    //    compact usageMetadata terminal frame. UsageTeeStream + SseUsageTracker must discard only
+    //    the > 2 MiB carrier line, resync, and record full usageMetadata + ProxyStats.
+    let resp1 = build_router(state.clone())
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1beta/models/ocgo--claude-haiku-5-5~ehigh:streamGenerateContent?alt=sse")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"contents":[{"role":"user","parts":[{"text":"think deeply"}]}]}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp1.status(), StatusCode::OK);
+    let body1 = axum::body::to_bytes(resp1.into_body(), 16 * 1024 * 1024)
+        .await
+        .unwrap();
+    let text1 = String::from_utf8_lossy(&body1);
+
+    let mut carrier_frame_bytes = 0usize;
+    let mut emitted_sig = None;
+    let mut saw_max_tokens = false;
+    for line in text1.lines() {
+        if let Some(raw) = line.strip_prefix("data: ")
+            && (raw.contains("thoughtSignature") || raw.contains("MAX_TOKENS"))
+        {
+            let val: serde_json::Value = serde_json::from_str(raw).unwrap();
+            if let Some(sig) = val
+                .pointer("/candidates/0/content/parts/0/thoughtSignature")
+                .and_then(|v| v.as_str())
+            {
+                carrier_frame_bytes = line.len();
+                emitted_sig = Some(sig.to_string());
+            }
+            if val
+                .pointer("/candidates/0/finishReason")
+                .and_then(|v| v.as_str())
+                == Some("MAX_TOKENS")
+            {
+                saw_max_tokens = true;
+            }
+        }
+    }
+    let emitted_sig = emitted_sig.expect("expected thoughtSignature carrier frame");
+    assert!(
+        carrier_frame_bytes > DEFAULT_MAX_SSE_EVENT_BYTES,
+        "carrier frame ({carrier_frame_bytes} B) must exceed 2 MiB SseUsageTracker cap"
+    );
+    assert!(saw_max_tokens, "expected MAX_TOKENS terminal frame");
+
+    {
+        let recorded = sink.events.lock().unwrap();
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].model, "claude-haiku-5-5");
+        assert_eq!(recorded[0].input_tokens, 1280);
+        assert_eq!(recorded[0].cached_tokens, 30);
+        assert_eq!(recorded[0].cache_write_tokens, 1200);
+        assert_eq!(recorded[0].reasoning_tokens, 300);
+        assert_eq!(recorded[0].output_tokens, 0);
+    }
+
+    // 2. Replay the > 2 MiB (> 512 KiB) thoughtSignature back through the HTTP proxy:
+    //    - To claude-haiku-5-5: both thinking blocks replay intact under 64 MiB MAX_PROXY_BODY_BYTES.
+    //    - To qwen4-max: foreign claude-haiku-5-5 signature is dropped, and proxy stats isolate models.
+    let replay_payload = serde_json::json!({
+        "contents": [
+            { "role": "user", "parts": [{ "text": "think deeply" }] },
+            { "role": "model", "parts": [
+                { "thought": true, "text": "", "thoughtSignature": emitted_sig },
+                { "functionCall": { "id": "call_1", "name": "lookup", "args": {} } }
+            ]},
+            { "role": "user", "parts": [
+                { "functionResponse": { "id": "call_1", "name": "lookup", "response": { "ok": true } } }
+            ]}
+        ],
+        "generationConfig": { "thinkingConfig": { "thinkingLevel": "HIGH" } }
+    })
+    .to_string();
+    assert!(replay_payload.len() > 2 * 1024 * 1024);
+
+    for uri in [
+        "/v1beta/models/ocgo--claude-haiku-5-5~ehigh:streamGenerateContent?alt=sse",
+        "/v1beta/models/ocgo--qwen4-max:streamGenerateContent?alt=sse",
+    ] {
+        let resp = build_router(state.clone())
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(replay_payload.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "{uri}");
+        let bytes = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+        assert!(String::from_utf8_lossy(&bytes).contains("\"text\":\"ok\""));
+    }
+
+    let sent = seen_bodies.lock().unwrap();
+    assert_eq!(sent.len(), 3);
+    let haiku_replay_blocks = sent[1]["messages"][1]["content"].as_array().unwrap();
+    assert_eq!(haiku_replay_blocks[0]["type"], "thinking");
+    assert_eq!(haiku_replay_blocks[0]["signature"], "sig_big_0");
+    assert_eq!(haiku_replay_blocks[1]["type"], "thinking");
+    assert_eq!(haiku_replay_blocks[1]["signature"], "sig_big_1");
+    assert_eq!(haiku_replay_blocks[2]["type"], "tool_use");
+
+    let qwen_replay_blocks = sent[2]["messages"][1]["content"].as_array().unwrap();
+    assert!(
+        !qwen_replay_blocks
+            .iter()
+            .any(|b| matches!(b["type"].as_str(), Some("thinking" | "redacted_thinking"))),
+        "foreign haiku signature must be dropped when switching to qwen4-max"
+    );
+    assert_eq!(sent[2]["thinking"]["type"], "enabled");
+
+    let snap = state.stats().snapshot();
+    assert_eq!(snap.usage.requests, 3);
+    assert_eq!(snap.by_model.len(), 2);
+}

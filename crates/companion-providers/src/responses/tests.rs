@@ -1157,3 +1157,48 @@ fn request_omits_tool_choice_when_tools_are_empty_and_emits_when_non_empty() {
     assert_eq!(out_with["tools"].as_array().map(Vec::len), Some(1));
     assert_eq!(out_with["tool_choice"], "required");
 }
+
+#[test]
+fn reasoning_signature_codec_round_trips_large_encrypted_content_and_many_summary_items() {
+    let large_encrypted = "E".repeat(600 * 1024);
+    let summary: Vec<Value> = (0..150)
+        .map(|i| json!({ "type": "summary_text", "text": format!("step {i}") }))
+        .collect();
+
+    let sig = encode_responses_reasoning_signature(
+        RESPONSES_THOUGHT_SIGNATURE_PREFIX,
+        Some("rs_large"),
+        summary,
+        &large_encrypted,
+    )
+    .expect("large signature should encode cleanly");
+    assert!(sig.len() > 512 * 1024);
+
+    let decoded = decode_responses_reasoning_signature(RESPONSES_THOUGHT_SIGNATURE_PREFIX, &sig)
+        .expect("large signature should decode cleanly");
+    assert_eq!(decoded.id.as_deref(), Some("rs_large"));
+    assert_eq!(decoded.summary.len(), 150);
+    assert_eq!(decoded.summary[149]["text"], "step 149");
+    assert_eq!(decoded.encrypted_content.len(), 600 * 1024);
+
+    // Oversized reasoning ID (> 256 bytes) is still rejected on decode / dropped on encode.
+    let long_id = "r".repeat(257);
+    let sig_long_id = encode_responses_reasoning_signature(
+        RESPONSES_THOUGHT_SIGNATURE_PREFIX,
+        Some(&long_id),
+        vec![],
+        "enc_ok",
+    )
+    .expect("encodes without oversized id");
+    let decoded_no_id =
+        decode_responses_reasoning_signature(RESPONSES_THOUGHT_SIGNATURE_PREFIX, &sig_long_id)
+            .expect("decodes without id");
+    assert!(decoded_no_id.id.is_none());
+
+    // Malformed and foreign signatures remain rejected.
+    assert!(
+        decode_responses_reasoning_signature(RESPONSES_THOUGHT_SIGNATURE_PREFIX, "not-base64!")
+            .is_none()
+    );
+    assert!(decode_responses_reasoning_signature("agyc:codex:v1:", &sig).is_none());
+}
