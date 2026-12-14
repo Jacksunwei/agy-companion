@@ -227,6 +227,7 @@ async fn gemini_passthrough_and_thought_signature_retry_capture_and_redaction() 
     let records = read_capture_records(&debug_cache_dir);
     assert_eq!(records.len(), 1);
     let (path, raw_json, rec) = &records[0];
+    assert!(path.is_file());
 
     assert!(!raw_json.contains(secret_key));
     assert_eq!(rec.provider, "gemini");

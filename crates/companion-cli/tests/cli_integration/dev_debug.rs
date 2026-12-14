@@ -165,6 +165,7 @@ async fn release_build_returns_404_for_debug_api_and_ignores_debug_json_on_disk(
 
 #[cfg(feature = "dev-debug")]
 mod dev_debug_enabled_tests {
+    #[cfg(unix)]
     use std::process::Command;
     use std::time::SystemTime;
 
