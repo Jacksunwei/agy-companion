@@ -445,7 +445,7 @@ export interface UsageSummary {
 export interface CachedUsageEntry {
   summary: UsageSummary;
   fetchedAtMs: number;
-  utcDate: string;
+  localDate: string;
   epoch?: number;
 }
 

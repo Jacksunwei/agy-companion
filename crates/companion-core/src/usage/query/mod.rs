@@ -2,7 +2,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::Duration;
 
-use chrono::{DateTime, SecondsFormat, Timelike, Utc};
+use chrono::{DateTime, Local, NaiveDateTime, SecondsFormat, TimeZone, Timelike};
 use rusqlite::{Connection, OpenFlags, params};
 
 use super::sqlite::{
@@ -11,7 +11,7 @@ use super::sqlite::{
 };
 use super::{
     USAGE_DB_FILENAME, UsageBreakdownRow, UsageBucket, UsageProjectModelRow, UsageRange,
-    UsageSummary, canonicalize_usage_model_for_provider, is_agy_project_key,
+    UsageSummary, canonicalize_usage_model_for_provider, is_agy_project_key, local_midnight_to_utc,
 };
 use crate::config::CoreError;
 use crate::fs_safe;
@@ -36,18 +36,14 @@ fn avg_f64_to_u64(val: f64) -> u64 {
     }
 }
 
-fn until_utc_at(now: DateTime<Utc>) -> String {
+fn until_utc_at<Tz: TimeZone>(now: &DateTime<Tz>) -> String {
     let today = now.date_naive();
     let next_day = today.succ_opt().unwrap_or(today);
-    next_day
-        .and_hms_opt(0, 0, 0)
-        .expect("00:00:00 is always valid")
-        .and_utc()
-        .to_rfc3339_opts(SecondsFormat::Secs, true)
+    local_midnight_to_utc(&now.timezone(), next_day).to_rfc3339_opts(SecondsFormat::Secs, true)
 }
 
 pub fn query_usage_summary(usage_dir: &Path, range: UsageRange) -> Result<UsageSummary, CoreError> {
-    query_usage_summary_with_projects_dir(usage_dir, range, Utc::now(), None)
+    query_usage_summary_with_projects_dir(usage_dir, range, Local::now(), None)
 }
 
 pub fn query_usage_summary_now_with_projects_dir(
@@ -55,21 +51,21 @@ pub fn query_usage_summary_now_with_projects_dir(
     range: UsageRange,
     agy_projects_dir: Option<&Path>,
 ) -> Result<UsageSummary, CoreError> {
-    query_usage_summary_with_projects_dir(usage_dir, range, Utc::now(), agy_projects_dir)
+    query_usage_summary_with_projects_dir(usage_dir, range, Local::now(), agy_projects_dir)
 }
 
-pub fn query_usage_summary_at(
+pub fn query_usage_summary_at<Tz: TimeZone>(
     usage_dir: &Path,
     range: UsageRange,
-    now: DateTime<Utc>,
+    now: DateTime<Tz>,
 ) -> Result<UsageSummary, CoreError> {
     query_usage_summary_with_projects_dir(usage_dir, range, now, None)
 }
 
-pub fn query_usage_summary_with_projects_dir(
+pub fn query_usage_summary_with_projects_dir<Tz: TimeZone>(
     usage_dir: &Path,
     range: UsageRange,
-    now: DateTime<Utc>,
+    now: DateTime<Tz>,
     agy_projects_dir: Option<&Path>,
 ) -> Result<UsageSummary, CoreError> {
     if fs_safe::inspect_existing_dir(usage_dir)?.is_none() {
@@ -93,8 +89,8 @@ pub fn query_usage_summary_with_projects_dir(
         return Ok(UsageSummary::empty_at(range, now));
     }
 
-    let since_utc = range.since_utc_at(now);
-    let until_utc = until_utc_at(now);
+    let since_utc = range.since_utc_at(now.clone());
+    let until_utc = until_utc_at(&now);
 
     let has_v2_cols = version >= 2;
     let has_cache_write_col = has_v2_cols;
@@ -107,7 +103,7 @@ pub fn query_usage_summary_with_projects_dir(
         &db_path,
         &conn,
         range,
-        now,
+        &now,
         &since_utc,
         &until_utc,
         has_cache_write_col,
@@ -203,22 +199,19 @@ fn query_totals(
     .map_err(|err| db_error(db_path, err))
 }
 
-fn query_buckets(
+fn query_buckets<Tz: TimeZone>(
     db_path: &Path,
     conn: &Connection,
     range: UsageRange,
-    now: DateTime<Utc>,
+    now: &DateTime<Tz>,
     since_utc: &str,
     until_utc: &str,
     has_cache_write_col: bool,
 ) -> Result<Vec<UsageBucket>, CoreError> {
-    let key_expr = match range {
-        UsageRange::Today => "substr(timestamp_utc, 12, 2)",
-        UsageRange::Days7 | UsageRange::Days30 => "substr(timestamp_utc, 1, 10)",
-    };
+    let slot_expr = "substr(timestamp_utc, 1, 14) || printf('%02d', (CAST(substr(timestamp_utc, 15, 2) AS INTEGER) / 15) * 15)";
     let cache_write_expr = cache_write_sum_expr(has_cache_write_col);
     let sql = format!(
-        "SELECT {key_expr} AS bucket_key, \
+        "SELECT {slot_expr} AS slot_key, \
          COUNT(*), \
          COALESCE(SUM(input_tokens), 0), \
          COALESCE(SUM(cached_tokens), 0), \
@@ -226,7 +219,7 @@ fn query_buckets(
          COALESCE(SUM(output_tokens), 0), \
          COALESCE(SUM(reasoning_tokens), 0) \
          FROM usage_events WHERE {WINDOW_FILTER_SQL} \
-         GROUP BY bucket_key"
+         GROUP BY slot_key"
     );
 
     let mut stmt = conn.prepare(&sql).map_err(|err| db_error(db_path, err))?;
@@ -247,10 +240,31 @@ fn query_buckets(
         })
         .map_err(|err| db_error(db_path, err))?;
 
+    let tz = now.timezone();
     let mut by_key: HashMap<String, UsageBucket> = HashMap::new();
     for row in rows {
-        let (key, bucket) = row.map_err(|err| db_error(db_path, err))?;
-        by_key.insert(key, bucket);
+        let (slot_key, bucket) = row.map_err(|err| db_error(db_path, err))?;
+        let Ok(naive_dt) = NaiveDateTime::parse_from_str(&slot_key, "%Y-%m-%dT%H:%M") else {
+            continue;
+        };
+        let local_dt = naive_dt.and_utc().with_timezone(&tz);
+        let key = match range {
+            UsageRange::Today => format!("{:02}", local_dt.hour()),
+            UsageRange::Days7 | UsageRange::Days30 => {
+                local_dt.date_naive().format("%Y-%m-%d").to_string()
+            }
+        };
+        let entry = by_key.entry(key).or_default();
+        entry.requests = entry.requests.saturating_add(bucket.requests);
+        entry.input_tokens = entry.input_tokens.saturating_add(bucket.input_tokens);
+        entry.cached_tokens = entry.cached_tokens.saturating_add(bucket.cached_tokens);
+        entry.cache_write_tokens = entry
+            .cache_write_tokens
+            .saturating_add(bucket.cache_write_tokens);
+        entry.output_tokens = entry.output_tokens.saturating_add(bucket.output_tokens);
+        entry.reasoning_tokens = entry
+            .reasoning_tokens
+            .saturating_add(bucket.reasoning_tokens);
     }
 
     match range {
@@ -272,7 +286,7 @@ fn query_buckets(
             Ok(buckets)
         }
         UsageRange::Days7 | UsageRange::Days30 => {
-            let start_date = range.start_date_at(now);
+            let start_date = range.start_date_at(now.clone());
             let today = now.date_naive();
             let days = match range {
                 UsageRange::Days7 => 7,

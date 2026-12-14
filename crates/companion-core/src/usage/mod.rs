@@ -25,7 +25,7 @@ pub use sqlite::SqliteUsageSink;
 
 use std::fmt;
 
-use chrono::{DateTime, Datelike, Duration, SecondsFormat, Utc};
+use chrono::{DateTime, Datelike, Duration, Local, LocalResult, SecondsFormat, TimeZone, Utc};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use uuid::Uuid;
@@ -758,6 +758,29 @@ pub enum UsageRange {
     Days30,
 }
 
+pub(crate) fn local_midnight_to_utc<Tz: TimeZone>(
+    tz: &Tz,
+    date: chrono::NaiveDate,
+) -> DateTime<Utc> {
+    let naive = date.and_hms_opt(0, 0, 0).expect("00:00:00 is always valid");
+    match tz.from_local_datetime(&naive) {
+        LocalResult::Single(dt) => dt.with_timezone(&Utc),
+        LocalResult::Ambiguous(earliest, _) => earliest.with_timezone(&Utc),
+        LocalResult::None => {
+            for mins in 1..=180u32 {
+                if let Some(candidate) = date.and_hms_opt(mins / 60, mins % 60, 0) {
+                    match tz.from_local_datetime(&candidate) {
+                        LocalResult::Single(dt) => return dt.with_timezone(&Utc),
+                        LocalResult::Ambiguous(earliest, _) => return earliest.with_timezone(&Utc),
+                        LocalResult::None => continue,
+                    }
+                }
+            }
+            naive.and_utc()
+        }
+    }
+}
+
 impl UsageRange {
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -767,7 +790,7 @@ impl UsageRange {
         }
     }
 
-    pub fn start_date_at(self, now: DateTime<Utc>) -> chrono::NaiveDate {
+    pub fn start_date_at<Tz: TimeZone>(self, now: DateTime<Tz>) -> chrono::NaiveDate {
         let today = now.date_naive();
         match self {
             Self::Today => today,
@@ -776,11 +799,9 @@ impl UsageRange {
         }
     }
 
-    pub fn since_utc_at(self, now: DateTime<Utc>) -> String {
-        self.start_date_at(now)
-            .and_hms_opt(0, 0, 0)
-            .expect("00:00:00 is always valid")
-            .and_utc()
+    pub fn since_utc_at<Tz: TimeZone>(self, now: DateTime<Tz>) -> String {
+        let start_date = self.start_date_at(now.clone());
+        local_midnight_to_utc(&now.timezone(), start_date)
             .to_rfc3339_opts(SecondsFormat::Secs, true)
     }
 }
@@ -851,10 +872,10 @@ pub struct UsageSummary {
 
 impl UsageSummary {
     pub fn empty(range: UsageRange) -> Self {
-        Self::empty_at(range, Utc::now())
+        Self::empty_at(range, Local::now())
     }
 
-    pub fn empty_at(range: UsageRange, now: DateTime<Utc>) -> Self {
+    pub fn empty_at<Tz: TimeZone>(range: UsageRange, now: DateTime<Tz>) -> Self {
         Self {
             range,
             since_utc: range.since_utc_at(now),
@@ -1168,6 +1189,33 @@ mod tests {
         assert!(empty.buckets.is_empty());
         assert!(empty.by_model.is_empty());
         assert!(empty.by_provider.is_empty());
+
+        // PST (-08:00) on 2026-12-13T18:11:13-08:00 (2026-12-14T02:11:13Z)
+        let pst_now = DateTime::parse_from_rfc3339("2026-12-13T18:11:13-08:00").expect("pst");
+        assert_eq!(
+            UsageRange::Today.start_date_at(pst_now),
+            chrono::NaiveDate::from_ymd_opt(2026, 12, 13).unwrap()
+        );
+        assert_eq!(
+            UsageRange::Today.since_utc_at(pst_now),
+            "2026-12-13T08:00:00Z"
+        );
+        assert_eq!(
+            UsageRange::Days7.since_utc_at(pst_now),
+            "2026-12-07T08:00:00Z"
+        );
+
+        // +08:00 and +05:30 offsets
+        let plus8_now = DateTime::parse_from_rfc3339("2026-12-14T02:11:13+08:00").expect("+08:00");
+        assert_eq!(
+            UsageRange::Today.since_utc_at(plus8_now),
+            "2026-12-13T16:00:00Z"
+        );
+        let ist_now = DateTime::parse_from_rfc3339("2026-12-13T23:50:00+05:30").expect("+05:30");
+        assert_eq!(
+            UsageRange::Today.since_utc_at(ist_now),
+            "2026-12-12T18:30:00Z"
+        );
         assert!(empty.by_project.is_empty());
         assert!(empty.by_project_models.is_empty());
     }
