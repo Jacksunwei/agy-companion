@@ -495,10 +495,15 @@ def main(
             if not opts.skip_ui:
                 if not (root / "ui" / "node_modules").is_dir():
                     run_build_step("npm", ["--prefix", str(root / "ui"), "ci"])
-                run_build_step("npm", ["--prefix", str(root / "ui"), "run", "build"])
+                ui_build_args = ["--prefix", str(root / "ui"), "run", "build"]
+                if not opts.release:
+                    ui_build_args.extend(["--", "--mode", "dev-debug"])
+                run_build_step("npm", ui_build_args)
             cargo_args = ["build", "--manifest-path", str(root / "Cargo.toml")]
             if opts.release:
                 cargo_args.append("--release")
+            else:
+                cargo_args.extend(["--features", "dev-debug"])
             cargo_args.extend(["-p", "companion-cli"])
             run_build_step("cargo", cargo_args)
 

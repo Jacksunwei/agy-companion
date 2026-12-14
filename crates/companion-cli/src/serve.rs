@@ -721,6 +721,7 @@ fn build_serve_proxy_state(
     openrouter_metadata_loader: OpenRouterMetadataLoader,
     codex_auth: Arc<CodexAuthManager>,
     wake_detector: Arc<WakeDetector>,
+    #[cfg(feature = "dev-debug")] debug_paths: (PathBuf, PathBuf),
     #[cfg(debug_assertions)] health_version_override: Option<String>,
 ) -> Result<ProxyState, CliError> {
     let openrouter_publisher = Arc::new(
@@ -745,6 +746,11 @@ fn build_serve_proxy_state(
         wake_detector: Some(wake_detector),
         ..Default::default()
     };
+    #[cfg(feature = "dev-debug")]
+    {
+        state_opts.debug_config_path = Some(debug_paths.0);
+        state_opts.debug_cache_dir = Some(debug_paths.1);
+    }
     #[cfg(debug_assertions)]
     {
         state_opts.health_version_override = health_version_override;
@@ -918,6 +924,35 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
             "failed to normalize historical usage.db rows at startup; continuing"
         );
     }
+    #[cfg(feature = "dev-debug")]
+    let debug_paths = {
+        let paths = companion_ui::dev_debug::resolve_debug_paths(&config_path, &config)?;
+        let sweep_cfg_path = paths.0.clone();
+        let sweep_cache_dir = paths.1.clone();
+        match tokio::task::spawn_blocking(move || -> Result<(), companion_core::CoreError> {
+            let debug_cfg =
+                companion_core::dev_debug::DebugConfig::load_or_default(&sweep_cfg_path)?;
+            companion_core::dev_debug::cleanup_expired_now(&sweep_cache_dir, debug_cfg.ttl_secs)?;
+            Ok(())
+        })
+        .await
+        {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                tracing::warn!(
+                    error = %err,
+                    "startup dev-debug TTL sweep failed; continuing startup"
+                );
+            }
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    "startup dev-debug TTL sweep task panicked; continuing startup"
+                );
+            }
+        }
+        paths
+    };
     let usage_sink: Arc<dyn UsageSink> = Arc::clone(&sqlite_sink) as Arc<dyn UsageSink>;
     let auth_store: Arc<dyn AuthStore> = Arc::new(FileAuthStore::for_config_path(&config_path)?);
     let wake_detector = Arc::new(WakeDetector::new());
@@ -1210,6 +1245,8 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
             Arc::clone(&openrouter_metadata_loader),
             Arc::clone(&codex_auth),
             Arc::clone(&wake_detector),
+            #[cfg(feature = "dev-debug")]
+            debug_paths.clone(),
             #[cfg(debug_assertions)]
             health_version_override.clone(),
         )?)
@@ -1431,6 +1468,8 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
             openrouter_metadata_loader,
             codex_auth,
             wake_detector,
+            #[cfg(feature = "dev-debug")]
+            debug_paths,
             #[cfg(debug_assertions)]
             health_version_override,
         )?,
@@ -1530,10 +1569,16 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
         codex_quota::start_writer(sqlite_sink.usage_dir().to_path_buf(), quota_rx).await;
     let mut openrouter_writer =
         openrouter_quota::start_writer(sqlite_sink.usage_dir().to_path_buf(), openrouter_rx);
+    #[cfg(feature = "dev-debug")]
+    state.start_debug_background_tasks();
+    #[cfg(feature = "dev-debug")]
+    let debug_state = state.clone();
     drop(port_startup_lock);
     let proxy_result = companion_proxy::serve_on_listener(listener, state, graceful_shutdown).await;
     drop(pid_guard);
     drop(sidecar_shutdown_guard.take());
+    #[cfg(feature = "dev-debug")]
+    debug_state.shutdown_debug(Duration::from_secs(2)).await;
     if let Some(mut writer) = quota_writer
         && tokio::time::timeout(codex_quota::DRAIN_TIMEOUT, &mut writer)
             .await

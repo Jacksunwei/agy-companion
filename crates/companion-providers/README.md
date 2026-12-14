@@ -7,6 +7,7 @@ Upstream LLM provider adapters, translators, Language Server RPC client, and loo
 | File | Responsibility |
 | --- | --- |
 | `src/lib.rs` | `ProviderAdapter` trait, `ForwardRequest`/`ForwardResponse` (+ `ExtraUsageSlot`), Gemini helpers, re-exports |
+| `src/dev_debug/` | (`dev-debug` only) `ACTIVE_DEBUG_RECORDER`, `UpstreamDebugRecorder`, zero-delay `tee_upstream_stream`, tests |
 | `src/translate_common.rs` | Shared `CallIdCorrelator`, `normalize_gemini_schema`, `format_gemini_sse_frame`, and error-slug helpers |
 | `src/chat_completions/` | Reusable `ChatCompletionAdapter<D>` + `ChatCompletionDialect`, SSE/unary, `RoutingEffort`, `reasoning_details` |
 | `src/responses/` | Reusable `ResponsesAdapter<D>` + `ResponsesDialect`, SSE/unary, `RoutingEffort`, `disable_reasoning`, `S2` |

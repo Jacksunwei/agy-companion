@@ -432,6 +432,22 @@ impl ProviderAdapter for OllamaProvider {
             );
 
             let wake_epoch = self.core.client.wake_detector().check_and_advance();
+            #[cfg(feature = "dev-debug")]
+            if crate::dev_debug::is_recording() {
+                let auth_str = auth_header.to_str().unwrap_or("Bearer <redacted>");
+                crate::dev_debug::record_upstream_request(
+                    "ollama",
+                    "POST",
+                    self.chat_url.as_str(),
+                    [
+                        ("authorization", auth_str),
+                        ("content-type", "application/json"),
+                        ("accept", accept),
+                    ],
+                    &ollama_body,
+                    Some("application/json"),
+                );
+            }
             let response = send_with_connect_retry(
                 || {
                     self.core
@@ -450,7 +466,12 @@ impl ProviderAdapter for OllamaProvider {
                 self.core.timeout,
             )
             .await
-            .map_err(|err| sanitize_ollama_reqwest_error(err.error))?;
+            .map_err(|err| {
+                let sanitized = sanitize_ollama_reqwest_error(err.error);
+                #[cfg(feature = "dev-debug")]
+                crate::dev_debug::record_upstream_error(&sanitized.to_string());
+                sanitized
+            })?;
 
             let status = response.status();
             if !status.is_success() {
@@ -460,7 +481,22 @@ impl ProviderAdapter for OllamaProvider {
                         .get(header::RETRY_AFTER)
                         .and_then(|v| v.to_str().ok()),
                 );
+                #[cfg(feature = "dev-debug")]
+                let debug_resp_headers =
+                    crate::dev_debug::is_recording().then(|| response.headers().clone());
                 let err_body = read_bounded_body(response, MAX_ERROR_BODY_BYTES).await;
+                #[cfg(feature = "dev-debug")]
+                if let Some(ref resp_headers) = debug_resp_headers {
+                    let resp_ct = resp_headers
+                        .get(header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok());
+                    crate::dev_debug::record_upstream_response(
+                        status.as_u16(),
+                        crate::dev_debug::header_map_pairs(resp_headers),
+                        &err_body,
+                        resp_ct,
+                    );
+                }
                 let (mapped_status, mut err_json) =
                     sanitize_ollama_error_json(status.as_u16(), &err_body);
                 let forwarded_retry_after = if mapped_status == 429 || mapped_status == 503 {
@@ -491,6 +527,19 @@ impl ProviderAdapter for OllamaProvider {
             }
 
             if is_streaming {
+                #[cfg(feature = "dev-debug")]
+                let debug_resp_headers =
+                    crate::dev_debug::is_recording().then(|| response.headers().clone());
+                #[cfg(feature = "dev-debug")]
+                let raw_stream = match debug_resp_headers {
+                    Some(ref resp_headers) => crate::dev_debug::tee_upstream_stream(
+                        status.as_u16(),
+                        resp_headers,
+                        response.bytes_stream(),
+                    ),
+                    None => Box::pin(response.bytes_stream()),
+                };
+                #[cfg(not(feature = "dev-debug"))]
                 let raw_stream = Box::pin(response.bytes_stream());
                 let ndjson_stream = NdjsonByteStream::new(raw_stream);
                 let translator = OllamaNdjsonTranslator::new(&model);
@@ -504,12 +553,35 @@ impl ProviderAdapter for OllamaProvider {
                     extra_usage: None,
                 })
             } else {
-                let body = read_bounded_body_strict(
+                #[cfg(feature = "dev-debug")]
+                let debug_resp_headers =
+                    crate::dev_debug::is_recording().then(|| response.headers().clone());
+                let body = match read_bounded_body_strict(
                     response,
                     DEFAULT_MAX_UNARY_RESPONSE_BYTES,
                     "Ollama unary response",
                 )
-                .await?;
+                .await
+                {
+                    Ok(body) => body,
+                    Err(err) => {
+                        #[cfg(feature = "dev-debug")]
+                        crate::dev_debug::record_upstream_error(&err.to_string());
+                        return Err(err);
+                    }
+                };
+                #[cfg(feature = "dev-debug")]
+                if let Some(ref resp_headers) = debug_resp_headers {
+                    let resp_ct = resp_headers
+                        .get(header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok());
+                    crate::dev_debug::record_upstream_response(
+                        status.as_u16(),
+                        crate::dev_debug::header_map_pairs(resp_headers),
+                        &body,
+                        resp_ct,
+                    );
+                }
                 let (final_status, final_json) = translate_ollama_unary_response(&model, &body)?;
                 let payload = Bytes::from(serde_json::to_vec(&final_json).map_err(|_| {
                     ProviderError::Upstream(

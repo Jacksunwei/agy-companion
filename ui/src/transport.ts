@@ -1,4 +1,5 @@
 import { formatCaughtError } from "./decoder_primitives.ts";
+import { DEV_DEBUG_TOOLS } from "./dev_debug/bridge.ts";
 import type {
   ApiKeyPatch,
   SaveSettingsArgs,
@@ -59,7 +60,7 @@ export interface SidecarToolArgsMap {
   test_opencode_go: Record<string, never>;
 }
 
-const ALLOWED_SIDECAR_TOOLS: ReadonlySet<string> = new Set<AllowedSidecarTool>([
+const ALLOWED_SIDECAR_TOOLS: ReadonlySet<string> = new Set<string>([
   "get_settings",
   "get_usage",
   "save_settings",
@@ -79,6 +80,7 @@ const ALLOWED_SIDECAR_TOOLS: ReadonlySet<string> = new Set<AllowedSidecarTool>([
   "get_opencode_go",
   "save_opencode_go",
   "test_opencode_go",
+  ...DEV_DEBUG_TOOLS,
 ]);
 
 const CONVERSATION_SCOPED_TOOLS: ReadonlySet<string> = new Set<AllowedSidecarTool>([
@@ -181,21 +183,12 @@ export type SidecarApiOutcome<T> =
   | { ok: true; data: T }
   | { ok: false; error: string; status?: number; networkError?: boolean };
 
-export async function callSidecarApi<K extends AllowedSidecarTool, T>(
+async function postSidecarTool<T>(
   ctx: SidecarContext,
-  toolName: K,
-  args: SidecarToolArgsMap[K],
+  toolName: string,
+  bodyObj: Record<string, unknown>,
   parser: (raw: unknown) => T | null,
 ): Promise<SidecarApiOutcome<T>> {
-  if (!ALLOWED_SIDECAR_TOOLS.has(toolName)) {
-    return { ok: false, error: `Unsupported sidecar action: ${toolName}` };
-  }
-  const bodyObj: Record<string, unknown> = {};
-  Object.assign(bodyObj, args);
-  if (ctx.conversationId && CONVERSATION_SCOPED_TOOLS.has(toolName)) {
-    bodyObj.conversation_id = ctx.conversationId;
-  }
-
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
   };
@@ -252,4 +245,40 @@ export async function callSidecarApi<K extends AllowedSidecarTool, T>(
   } catch (err) {
     return { ok: false, error: formatCaughtError(err), networkError: true };
   }
+}
+
+export async function callSidecarApi<K extends AllowedSidecarTool, T>(
+  ctx: SidecarContext,
+  toolName: K,
+  args: SidecarToolArgsMap[K],
+  parser: (raw: unknown) => T | null,
+): Promise<SidecarApiOutcome<T>> {
+  if (!ALLOWED_SIDECAR_TOOLS.has(toolName)) {
+    return { ok: false, error: `Unsupported sidecar action: ${toolName}` };
+  }
+  const bodyObj: Record<string, unknown> = {};
+  Object.assign(bodyObj, args);
+  if (ctx.conversationId && CONVERSATION_SCOPED_TOOLS.has(toolName)) {
+    bodyObj.conversation_id = ctx.conversationId;
+  }
+  return postSidecarTool(ctx, toolName, bodyObj, parser);
+}
+
+export async function callSidecarDynamic<T>(
+  ctx: SidecarContext,
+  toolName: string,
+  args: unknown,
+  parser: (raw: unknown) => T | null,
+): Promise<SidecarApiOutcome<T>> {
+  if (!ALLOWED_SIDECAR_TOOLS.has(toolName)) {
+    return { ok: false, error: `Unsupported sidecar action: ${toolName}` };
+  }
+  const bodyObj: Record<string, unknown> =
+    args && typeof args === "object" && !Array.isArray(args)
+      ? { ...(args as Record<string, unknown>) }
+      : {};
+  if (ctx.conversationId && CONVERSATION_SCOPED_TOOLS.has(toolName)) {
+    bodyObj.conversation_id = ctx.conversationId;
+  }
+  return postSidecarTool(ctx, toolName, bodyObj, parser);
 }

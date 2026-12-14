@@ -244,6 +244,26 @@ impl<D: ResponsesDialect> ResponsesAdapter<D> {
                 base_url = %self.normalized_base_url,
                 "Responses upstream returned 401; attempting single forced token refresh and retry"
             );
+            #[cfg(feature = "dev-debug")]
+            if crate::dev_debug::is_recording() {
+                let status_u16 = response.status().as_u16();
+                let resp_headers = response.headers().clone();
+                let resp_ct = resp_headers
+                    .get(header::CONTENT_TYPE)
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                let err_body = read_bounded_body(response, MAX_ERROR_BODY_BYTES).await;
+                crate::dev_debug::record_upstream_response(
+                    status_u16,
+                    crate::dev_debug::header_map_pairs(&resp_headers),
+                    &err_body,
+                    resp_ct.as_deref(),
+                );
+            } else {
+                drop(response);
+            }
+            #[cfg(not(feature = "dev-debug"))]
+            drop(response);
             return self
                 .send_attempt(
                     model,
@@ -298,6 +318,28 @@ impl<D: ResponsesDialect> ResponsesAdapter<D> {
             builder
         };
 
+        #[cfg(feature = "dev-debug")]
+        if crate::dev_debug::is_recording() {
+            let mut req_headers: Vec<(&str, &str)> =
+                Vec::with_capacity(2 + headers.len() + extra_headers.len());
+            req_headers.push(("content-type", "application/json"));
+            req_headers.push(("accept", accept));
+            for (name, value) in &headers {
+                req_headers.push((name.as_str(), value.to_str().unwrap_or("<non-utf8>")));
+            }
+            for (name, value) in extra_headers {
+                req_headers.push((name.as_str(), value.to_str().unwrap_or("<non-utf8>")));
+            }
+            crate::dev_debug::record_upstream_request(
+                provider_name,
+                "POST",
+                self.responses_url.as_str(),
+                req_headers,
+                &body,
+                Some("application/json"),
+            );
+        }
+
         // Gate Layer 3 connect retry strictly on inference (`timeout_override.is_none()`) so
         // `health_check()` probes fail fast on closed ports without sleeping.
         let response = if let Some(timeout) = timeout_override {
@@ -305,7 +347,12 @@ impl<D: ResponsesDialect> ResponsesAdapter<D> {
                 .timeout(timeout)
                 .send()
                 .await
-                .map_err(|err| sanitize_responses_reqwest_error(err, provider_display))?
+                .map_err(|err| {
+                    let sanitized = sanitize_responses_reqwest_error(err, provider_display);
+                    #[cfg(feature = "dev-debug")]
+                    crate::dev_debug::record_upstream_error(&sanitized.to_string());
+                    sanitized
+                })?
         } else {
             let wake_epoch = self.client.wake_detector().check_and_advance();
             send_with_connect_retry(
@@ -317,7 +364,12 @@ impl<D: ResponsesDialect> ResponsesAdapter<D> {
                 self.timeout,
             )
             .await
-            .map_err(|err| sanitize_responses_reqwest_error(err.error, provider_display))?
+            .map_err(|err| {
+                let sanitized = sanitize_responses_reqwest_error(err.error, provider_display);
+                #[cfg(feature = "dev-debug")]
+                crate::dev_debug::record_upstream_error(&sanitized.to_string());
+                sanitized
+            })?
         };
 
         self.dialect
@@ -434,7 +486,22 @@ impl<D: ResponsesDialect + 'static> ProviderAdapter for ResponsesAdapter<D> {
                         .get(header::RETRY_AFTER)
                         .and_then(|v| v.to_str().ok()),
                 );
+                #[cfg(feature = "dev-debug")]
+                let debug_resp_headers =
+                    crate::dev_debug::is_recording().then(|| response.headers().clone());
                 let err_body = read_bounded_body(response, MAX_ERROR_BODY_BYTES).await;
+                #[cfg(feature = "dev-debug")]
+                if let Some(ref resp_headers) = debug_resp_headers {
+                    let resp_ct = resp_headers
+                        .get(header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok());
+                    crate::dev_debug::record_upstream_response(
+                        status.as_u16(),
+                        crate::dev_debug::header_map_pairs(resp_headers),
+                        &err_body,
+                        resp_ct,
+                    );
+                }
                 let auth_msg = self.dialect.auth_error_message();
                 let rate_limit_msg = self.dialect.rate_limit_error_message();
                 let (mapped_status, mut err_json) = self
@@ -481,6 +548,19 @@ impl<D: ResponsesDialect + 'static> ProviderAdapter for ResponsesAdapter<D> {
             }
 
             if is_streaming {
+                #[cfg(feature = "dev-debug")]
+                let debug_resp_headers =
+                    crate::dev_debug::is_recording().then(|| response.headers().clone());
+                #[cfg(feature = "dev-debug")]
+                let raw_stream = match debug_resp_headers {
+                    Some(ref resp_headers) => crate::dev_debug::tee_upstream_stream(
+                        status.as_u16(),
+                        resp_headers,
+                        response.bytes_stream(),
+                    ),
+                    None => Box::pin(response.bytes_stream()),
+                };
+                #[cfg(not(feature = "dev-debug"))]
                 let raw_stream = Box::pin(response.bytes_stream());
                 let mut translator = ResponsesSseTranslator::from_dialect(&self.dialect);
                 if let Some(schemas) = tool_schemas.as_ref() {
@@ -499,6 +579,19 @@ impl<D: ResponsesDialect + 'static> ProviderAdapter for ResponsesAdapter<D> {
                     extra_usage: None,
                 })
             } else if self.dialect.force_stream() {
+                #[cfg(feature = "dev-debug")]
+                let debug_resp_headers =
+                    crate::dev_debug::is_recording().then(|| response.headers().clone());
+                #[cfg(feature = "dev-debug")]
+                let mut raw_stream = match debug_resp_headers {
+                    Some(ref resp_headers) => crate::dev_debug::tee_upstream_stream(
+                        status.as_u16(),
+                        resp_headers,
+                        response.bytes_stream(),
+                    ),
+                    None => Box::pin(response.bytes_stream()),
+                };
+                #[cfg(not(feature = "dev-debug"))]
                 let mut raw_stream = response.bytes_stream();
                 let mut translator = ResponsesSseTranslator::from_dialect(&self.dialect);
                 if let Some(schemas) = tool_schemas.as_ref() {
@@ -537,13 +630,36 @@ impl<D: ResponsesDialect + 'static> ProviderAdapter for ResponsesAdapter<D> {
                     extra_usage: None,
                 })
             } else {
-                let body = read_bounded_body_strict(
+                #[cfg(feature = "dev-debug")]
+                let debug_resp_headers =
+                    crate::dev_debug::is_recording().then(|| response.headers().clone());
+                let body = match read_bounded_body_strict(
                     response,
                     DEFAULT_MAX_UNARY_RESPONSE_BYTES,
                     provider_display,
                     "unary response",
                 )
-                .await?;
+                .await
+                {
+                    Ok(body) => body,
+                    Err(err) => {
+                        #[cfg(feature = "dev-debug")]
+                        crate::dev_debug::record_upstream_error(&err.to_string());
+                        return Err(err);
+                    }
+                };
+                #[cfg(feature = "dev-debug")]
+                if let Some(ref resp_headers) = debug_resp_headers {
+                    let resp_ct = resp_headers
+                        .get(header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok());
+                    crate::dev_debug::record_upstream_response(
+                        status.as_u16(),
+                        crate::dev_debug::header_map_pairs(resp_headers),
+                        &body,
+                        resp_ct,
+                    );
+                }
                 let config = self.dialect.translator_config();
                 let (final_status, mut final_json) =
                     translate_responses_unary_json(&config, &body)?;

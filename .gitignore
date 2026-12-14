@@ -29,6 +29,7 @@ dist/
 !ui/dist/
 ui/dist/*
 !ui/dist/index.html
+ui/dist-dev/
 build/
 coverage/
 target/

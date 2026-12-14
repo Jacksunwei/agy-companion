@@ -3,6 +3,8 @@
 pub mod auth;
 pub mod codex_quota;
 pub mod config;
+#[cfg(feature = "dev-debug")]
+pub mod dev_debug;
 pub mod fs_safe;
 pub mod integration;
 pub mod models;

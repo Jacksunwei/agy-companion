@@ -26,6 +26,8 @@ use crate::reopen::{REOPEN_UNSUPPORTED_MESSAGE, ReopenManager};
 use crate::update_manager::{UpdateManager, UpdateManagerOptions};
 
 mod caches;
+#[cfg(feature = "dev-debug")]
+mod dev_debug;
 use caches::{AntigravitySubscriptionCache, OllamaBalanceCache, SessionUsageCache};
 
 pub const SIDECAR_WEB_PORT_ENV: &str = "ANTIGRAVITY_SIDECAR_WEB_PORT";
@@ -978,7 +980,7 @@ fn build_sidecar_ui_router_inner(
         #[cfg(test)]
         ls_refresh_platform_override,
     };
-    Router::new()
+    let router = Router::new()
         .route("/", get(index_handler))
         .route("/_api/get_settings", post(get_settings_handler))
         .route("/_api/get_usage", post(get_usage_handler))
@@ -1013,7 +1015,18 @@ fn build_sidecar_ui_router_inner(
         .route(
             "/_api/cancel_reopen_with_companion",
             post(cancel_reopen_with_companion_handler),
+        );
+    #[cfg(feature = "dev-debug")]
+    let router = router
+        .route(
+            "/_api/get_debug_config",
+            post(dev_debug::get_debug_config_handler),
         )
+        .route(
+            "/_api/set_debug_config",
+            post(dev_debug::set_debug_config_handler),
+        );
+    router
         .layer(DefaultBodyLimit::max(MAX_SIDECAR_API_BODY_BYTES))
         .with_state(state)
 }

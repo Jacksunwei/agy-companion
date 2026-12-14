@@ -325,6 +325,22 @@ impl ProviderAdapter for GeminiProvider {
 
             let wake_epoch = self.client.wake_detector().check_and_advance();
             let body = req.body;
+            #[cfg(feature = "dev-debug")]
+            if crate::dev_debug::is_recording() {
+                let ct_str = content_type_header.to_str().unwrap_or("application/json");
+                let key_str = api_key_header.to_str().unwrap_or("<redacted>");
+                crate::dev_debug::record_upstream_request(
+                    "gemini",
+                    "POST",
+                    target_url.as_str(),
+                    [
+                        (GEMINI_API_KEY_HEADER.as_str(), key_str),
+                        ("content-type", ct_str),
+                    ],
+                    &body,
+                    Some(ct_str),
+                );
+            }
             let response = send_with_connect_retry(
                 || {
                     self.client
@@ -341,7 +357,12 @@ impl ProviderAdapter for GeminiProvider {
                 self.timeout,
             )
             .await
-            .map_err(|err| sanitize_reqwest_error(err.error))?;
+            .map_err(|err| {
+                let sanitized = sanitize_reqwest_error(err.error);
+                #[cfg(feature = "dev-debug")]
+                crate::dev_debug::record_upstream_error(&sanitized.to_string());
+                sanitized
+            })?;
 
             let status = response.status().as_u16();
             let content_type = response
@@ -355,8 +376,19 @@ impl ProviderAdapter for GeminiProvider {
                     .get(header::RETRY_AFTER)
                     .and_then(|value| value.to_str().ok()),
             );
-            let stream: ByteStream =
-                Box::pin(response.bytes_stream().map_err(sanitize_reqwest_error));
+            #[cfg(feature = "dev-debug")]
+            let debug_resp_headers =
+                crate::dev_debug::is_recording().then(|| response.headers().clone());
+            let raw_stream = response.bytes_stream().map_err(sanitize_reqwest_error);
+            #[cfg(feature = "dev-debug")]
+            let stream: ByteStream = match debug_resp_headers {
+                Some(ref resp_headers) => {
+                    crate::dev_debug::tee_upstream_stream(status, resp_headers, raw_stream)
+                }
+                None => Box::pin(raw_stream),
+            };
+            #[cfg(not(feature = "dev-debug"))]
+            let stream: ByteStream = Box::pin(raw_stream);
 
             Ok(ForwardResponse {
                 status,

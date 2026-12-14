@@ -248,6 +248,30 @@ impl<D: ChatCompletionDialect + 'static> ProviderAdapter for ChatCompletionAdapt
             );
 
             let wake_epoch = self.client.wake_detector().check_and_advance();
+            #[cfg(feature = "dev-debug")]
+            if crate::dev_debug::is_recording() {
+                let mut req_headers: Vec<(&str, &str)> =
+                    Vec::with_capacity(3 + extra_headers.len());
+                req_headers.push(("content-type", "application/json"));
+                req_headers.push(("accept", accept));
+                if let Some(ref auth) = auth_header {
+                    req_headers.push((
+                        "authorization",
+                        auth.to_str().unwrap_or("Bearer <redacted>"),
+                    ));
+                }
+                for (name, val) in &extra_headers {
+                    req_headers.push((name.as_str(), val.to_str().unwrap_or("<non-utf8>")));
+                }
+                crate::dev_debug::record_upstream_request(
+                    provider_name,
+                    "POST",
+                    self.completions_url.as_str(),
+                    req_headers,
+                    &request_body,
+                    Some("application/json"),
+                );
+            }
             let response = send_with_connect_retry(
                 || {
                     let mut builder = self
@@ -272,7 +296,12 @@ impl<D: ChatCompletionDialect + 'static> ProviderAdapter for ChatCompletionAdapt
                 self.timeout,
             )
             .await
-            .map_err(|err| sanitize_chat_reqwest_error(err.error, provider_display))?;
+            .map_err(|err| {
+                let sanitized = sanitize_chat_reqwest_error(err.error, provider_display);
+                #[cfg(feature = "dev-debug")]
+                crate::dev_debug::record_upstream_error(&sanitized.to_string());
+                sanitized
+            })?;
 
             let status = response.status();
             if !status.is_success() {
@@ -282,7 +311,22 @@ impl<D: ChatCompletionDialect + 'static> ProviderAdapter for ChatCompletionAdapt
                         .get(header::RETRY_AFTER)
                         .and_then(|v| v.to_str().ok()),
                 );
+                #[cfg(feature = "dev-debug")]
+                let debug_resp_headers =
+                    crate::dev_debug::is_recording().then(|| response.headers().clone());
                 let err_body = read_bounded_body(response, MAX_ERROR_BODY_BYTES).await;
+                #[cfg(feature = "dev-debug")]
+                if let Some(ref resp_headers) = debug_resp_headers {
+                    let resp_ct = resp_headers
+                        .get(header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok());
+                    crate::dev_debug::record_upstream_response(
+                        status.as_u16(),
+                        crate::dev_debug::header_map_pairs(resp_headers),
+                        &err_body,
+                        resp_ct,
+                    );
+                }
                 let (mapped_status, mut err_json) = self
                     .dialect
                     .sanitize_error_json(status.as_u16(), &err_body)
@@ -326,6 +370,19 @@ impl<D: ChatCompletionDialect + 'static> ProviderAdapter for ChatCompletionAdapt
             }
 
             if is_streaming {
+                #[cfg(feature = "dev-debug")]
+                let debug_resp_headers =
+                    crate::dev_debug::is_recording().then(|| response.headers().clone());
+                #[cfg(feature = "dev-debug")]
+                let raw_stream = match debug_resp_headers {
+                    Some(ref resp_headers) => crate::dev_debug::tee_upstream_stream(
+                        status.as_u16(),
+                        resp_headers,
+                        response.bytes_stream(),
+                    ),
+                    None => Box::pin(response.bytes_stream()),
+                };
+                #[cfg(not(feature = "dev-debug"))]
                 let raw_stream = Box::pin(response.bytes_stream());
                 let mut translator =
                     ChatCompletionSseTranslator::from_dialect(&self.dialect, &resolved);
@@ -345,13 +402,36 @@ impl<D: ChatCompletionDialect + 'static> ProviderAdapter for ChatCompletionAdapt
                     extra_usage: None,
                 })
             } else {
-                let body = read_bounded_body_strict(
+                #[cfg(feature = "dev-debug")]
+                let debug_resp_headers =
+                    crate::dev_debug::is_recording().then(|| response.headers().clone());
+                let body = match read_bounded_body_strict(
                     response,
                     DEFAULT_MAX_UNARY_RESPONSE_BYTES,
                     provider_display,
                     "unary response",
                 )
-                .await?;
+                .await
+                {
+                    Ok(body) => body,
+                    Err(err) => {
+                        #[cfg(feature = "dev-debug")]
+                        crate::dev_debug::record_upstream_error(&err.to_string());
+                        return Err(err);
+                    }
+                };
+                #[cfg(feature = "dev-debug")]
+                if let Some(ref resp_headers) = debug_resp_headers {
+                    let resp_ct = resp_headers
+                        .get(header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok());
+                    crate::dev_debug::record_upstream_response(
+                        status.as_u16(),
+                        crate::dev_debug::header_map_pairs(resp_headers),
+                        &body,
+                        resp_ct,
+                    );
+                }
                 let (final_status, mut final_json) =
                     translate_chat_completion_unary_response(&self.dialect, &resolved, &body)?;
                 if let Some(schemas) = tool_schemas.as_ref() {
