@@ -2,7 +2,7 @@ export type HostPlatform = "macos" | "linux" | "windows";
 export type ActiveTab = "monitor" | "usage" | "settings";
 export type UsageRange = "1d" | "7d" | "30d";
 export type UsageUnit = "usd" | "tok";
-export type UsageGroup = "model" | "provider" | "project";
+export type UsageGroup = "provider" | "project" | "model";
 export type StatusTone = "ok" | "warn" | "err" | "info";
 export type SidecarConnectionStatus = "connected" | "session_expired" | "disconnected";
 

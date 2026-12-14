@@ -787,7 +787,7 @@ export function buildUsageView(
 
   frag.append(sumCard);
 
-  // 2. Breakdown Card: Model | Provider | Project
+  // 2. Breakdown Card: Provider | Project | Model
   const bkCard = el("section", "card");
   bkCard.append(el("h2", "visually-hidden", "Usage breakdown"));
 
@@ -795,9 +795,9 @@ export function buildUsageView(
   bkSeg.setAttribute("role", "group");
   bkSeg.setAttribute("aria-label", "Breakdown grouping");
   for (const g of [
-    { id: "model" as const, label: "Model" },
     { id: "provider" as const, label: "Provider" },
     { id: "project" as const, label: "Project" },
+    { id: "model" as const, label: "Model" },
   ]) {
     const b = el("button", null, g.label);
     b.type = "button";

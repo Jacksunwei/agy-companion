@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import type { UsageSummary } from "../src/types.ts";
 import { buildUsageView, computeUsageSignature } from "../src/usage.ts";
+import { createInitialAppState } from "../src/state.ts";
 import { createTooltipController } from "../src/dom.ts";
 import { estimateUsageSummaryCosts } from "../src/pricing.ts";
 import { loadUsage7d, makeState } from "./helpers/fixtures.ts";
@@ -146,9 +147,9 @@ describe("buildUsageView filters, states & breakdowns", () => {
         "range:30d",
         "unit:usd",
         "unit:tok",
-        "group:model",
         "group:provider",
         "group:project",
+        "group:model",
       ],
     );
     assert.equal(
@@ -160,14 +161,17 @@ describe("buildUsageView filters, states & breakdowns", () => {
       computeUsageSignature(makeState({ usageRange: "7d", usageUnit: "tok", usageGroup: "model", usageSummary: usage })),
     );
 
-    // Click Provider and Project switchers
+    // Default initial breakdown group is provider
+    assert.equal(createInitialAppState().usageGroup, "provider");
+
+    // Click Provider and Project switchers (usdHost has usageGroup: "model" -> index 2)
     const groupButtons = usdHost.querySelectorAll('[aria-label="Breakdown grouping"] button');
     assert.equal(groupButtons.length, 3);
-    assert.equal(groupButtons[0].getAttribute("aria-pressed"), "true");
+    assert.equal(groupButtons[0].getAttribute("aria-pressed"), "false");
     assert.equal(groupButtons[1].getAttribute("aria-pressed"), "false");
-    assert.equal(groupButtons[2].getAttribute("aria-pressed"), "false");
+    assert.equal(groupButtons[2].getAttribute("aria-pressed"), "true");
+    groupButtons[0].click();
     groupButtons[1].click();
-    groupButtons[2].click();
     assert.deepEqual(events, ["group:provider", "group:project"]);
 
     // Tokens + Provider view
