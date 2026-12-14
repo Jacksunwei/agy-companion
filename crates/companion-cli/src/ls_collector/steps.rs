@@ -45,6 +45,9 @@ fn is_terminal_status(status: Option<&str>) -> bool {
                 | "CORTEX_STEP_STATUS_CANCELED"
                 | "5"
                 | "CORTEX_STEP_STATUS_CANCELLED"
+                | "CORTEX_STEP_STATUS_INVALID"
+                | "CORTEX_STEP_STATUS_SKIPPED"
+                | "CORTEX_STEP_STATUS_CLEARED"
         )
     )
 }
@@ -595,20 +598,21 @@ pub(super) fn process_steps_slice_with_project(
 
     for (rel_idx, step) in steps.iter().enumerate() {
         let abs_idx = step_offset.saturating_add(rel_idx as u32);
+        let is_checkpoint = is_checkpoint_step(step);
+        let is_planner = is_planner_response_step(step);
+        if !is_checkpoint && !is_planner {
+            new_step_offset = abs_idx.saturating_add(1);
+            continue;
+        }
         if !is_step_terminal(step) {
             hit_non_terminal = true;
             break;
         }
         new_step_offset = abs_idx.saturating_add(1);
 
-        let is_checkpoint = is_checkpoint_step(step);
-        let is_planner = is_planner_response_step(step);
-        if !is_checkpoint && !is_planner {
-            continue;
-        }
-
+        let is_done_checkpoint = is_checkpoint && is_done_status(step.status.as_deref());
         let Some(meta) = step.metadata.as_ref() else {
-            if is_checkpoint {
+            if is_done_checkpoint {
                 entries.push(NormalizedStepEntry::Checkpoint {
                     step_index: abs_idx,
                     calls: Vec::new(),
@@ -652,7 +656,7 @@ pub(super) fn process_steps_slice_with_project(
             catalog,
             fallback_now,
         );
-        if is_checkpoint {
+        if is_done_checkpoint {
             entries.push(NormalizedStepEntry::Checkpoint {
                 step_index: abs_idx,
                 calls,
