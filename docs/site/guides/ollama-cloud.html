@@ -1,0 +1,221 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Ollama Cloud in Google Antigravity | Antigravity Companion</title>
+  <meta name="description" content="Use Ollama Cloud models (DeepSeek V4.1 Flash, Gemma 4 31B, GLM-5.3, Kimi K3.1 Pro) in Google Antigravity with thinking controls, rate cards, and credits." />
+  <link rel="canonical" href="https://jacksunwei.github.io/agy-companion/guides/ollama-cloud.html" />
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="Antigravity Companion" />
+  <meta property="og:title" content="Ollama Cloud in Google Antigravity | Antigravity Companion" />
+  <meta property="og:description" content="Use Ollama Cloud models (DeepSeek V4.1 Flash, Gemma 4 31B, GLM-5.3, Kimi K3.1 Pro) in Google Antigravity with thinking controls, rate cards, and credits." />
+  <meta property="og:url" content="https://jacksunwei.github.io/agy-companion/guides/ollama-cloud.html" />
+  <meta property="og:image" content="https://jacksunwei.github.io/agy-companion/assets/settings.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Ollama Cloud in Google Antigravity | Antigravity Companion" />
+  <meta name="twitter:description" content="Use Ollama Cloud models (DeepSeek V4.1 Flash, Gemma 4 31B, GLM-5.3, Kimi K3.1 Pro) in Google Antigravity with thinking controls, rate cards, and credits." />
+  <meta name="twitter:image" content="https://jacksunwei.github.io/agy-companion/assets/settings.png" />
+  <link rel="icon" type="image/svg+xml" href="../assets/logo.svg" />
+  <link rel="stylesheet" href="../styles.css" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    "itemListElement": [
+      {
+        "@type": "ListItem",
+        "position": 1,
+        "name": "Antigravity Companion",
+        "item": "https://jacksunwei.github.io/agy-companion/"
+      },
+      {
+        "@type": "ListItem",
+        "position": 2,
+        "name": "Ollama Cloud Guide",
+        "item": "https://jacksunwei.github.io/agy-companion/guides/ollama-cloud.html"
+      }
+    ]
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "headline": "Use Ollama Cloud Models in Google Antigravity",
+    "description": "Connect an Ollama Cloud API key in Antigravity Companion to unlock 12 curated (Ollama) models with thinking-effort levels, per-1M token rate cards, and allowance tracking.",
+    "url": "https://jacksunwei.github.io/agy-companion/guides/ollama-cloud.html",
+    "datePublished": "2026-12-14",
+    "dateModified": "2026-12-14",
+    "author": {
+      "@type": "Organization",
+      "name": "Antigravity Companion Contributors"
+    },
+    "publisher": {
+      "@type": "Organization",
+      "name": "Antigravity Companion",
+      "url": "https://jacksunwei.github.io/agy-companion/"
+    },
+    "about": {
+      "@type": "SoftwareApplication",
+      "name": "Antigravity Companion"
+    }
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "Which Ollama Cloud models are included in Antigravity Companion?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Antigravity Companion ships 12 curated Ollama Cloud models: DeepSeek V4.1 Flash, Gemma 4 31B, GLM-5.3, and Kimi K3.1 Pro enabled by default, plus DeepSeek V4 Pro, GLM-5.3 Flash, GPT-OSS 120B, Hunyuan 4 (HY4), MiMo V2.6 Pro, MiniMax M3.1 Flash, Mistral Large 4, and Muse Spark Open."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Does Ollama Cloud support thinking-effort controls inside Antigravity?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Yes. Each model exposes only the thinking levels it supports — such as low, medium, high, xhigh, or max effort submenus, or an on/off thinking toggle."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Is Local Ollama (localhost:11434) supported yet?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Ollama Cloud (ollama.com) is Ready today. Local Ollama daemon support on localhost:11434 is on the Coming Soon roadmap."
+        }
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-bar">
+      <a class="brand-link" href="../">
+        <img class="brand-logo" src="../assets/logo.svg" width="36" height="36" alt="Antigravity Companion logo" />
+        <span>Antigravity Companion</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="../">Home</a>
+        <a href="./chatgpt-codex.html">ChatGPT Codex</a>
+        <a href="./openrouter-zdr.html">OpenRouter ZDR</a>
+        <a href="./ollama-cloud.html" aria-current="page">Ollama Cloud</a>
+        <a href="./opencode-go.html">OpenCode Go</a>
+        <a href="./usage-and-cost-tracking.html">Usage &amp; Costs</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="article-layout">
+    <div class="container article-body">
+      <nav aria-label="Breadcrumb">
+        <ol class="breadcrumb">
+          <li><a href="../">Home</a></li>
+          <li>Guides</li>
+          <li aria-current="page">Ollama Cloud</li>
+        </ol>
+      </nav>
+
+      <h1>Use Ollama Cloud Models in Google Antigravity</h1>
+      <p class="lead">
+        Connect your <strong>Ollama Cloud</strong> account to <strong>Google Antigravity</strong> via <strong>Antigravity Companion</strong>. Pick from 12 curated open-weight and frontier cloud models — each labeled <code>(Ollama)</code> in Antigravity's native picker — with model-accurate thinking controls, hover rate cards, and allowance monitoring.
+      </p>
+
+      <h2>1. Connect Your Ollama Cloud Key</h2>
+      <ol>
+        <li>Install Antigravity Companion (<code>npx -y agy-companion@latest install</code>), reopen Google Antigravity, and open <strong>Plugins → Antigravity Companion → Settings</strong>.</li>
+        <li>Generate an API key at <a href="https://ollama.com/settings/keys" rel="noopener">ollama.com/settings/keys</a>.</li>
+        <li>Paste the key into <strong>Settings → Ollama Cloud</strong>, click <strong>Save</strong> (written to <code>0600</code> <code>auth/ollama.json</code>), then click <strong>Test</strong>.</li>
+      </ol>
+
+      <h2>2. 12 Curated Ollama Cloud Models</h2>
+      <p>
+        Four models are active by default and eight optional models can be toggled on at any time. Every entry carries its publisher, context window, supported thinking levels, and a list-price tooltip per 1M tokens:
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Model</th>
+              <th>Publisher</th>
+              <th>Default</th>
+              <th>Capabilities &amp; Context</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr><td><code>DeepSeek V4.1 Flash</code></td><td>DeepSeek</td><td>ON</td><td>1.05M context · Vision · Thinking</td></tr>
+            <tr><td><code>Gemma 4 31B</code></td><td>Google</td><td>ON</td><td>262K context · Vision · Thinking</td></tr>
+            <tr><td><code>GLM-5.3</code></td><td>Z.ai</td><td>ON</td><td>1.05M context · Thinking</td></tr>
+            <tr><td><code>Kimi K3.1 Pro</code></td><td>Moonshot AI</td><td>ON</td><td>1.05M context · Vision · Thinking</td></tr>
+            <tr><td><code>DeepSeek V4 Pro</code></td><td>DeepSeek</td><td>Optional</td><td>1.05M context · Thinking</td></tr>
+            <tr><td><code>GLM-5.3 Flash</code></td><td>Z.ai</td><td>Optional</td><td>1.05M context · Vision · Thinking</td></tr>
+            <tr><td><code>GPT-OSS 120B</code></td><td>OpenAI</td><td>Optional</td><td>131K context · Thinking</td></tr>
+            <tr><td><code>Hunyuan 4</code> (<code>HY4</code>)</td><td>Tencent</td><td>Optional</td><td>1.05M context · Vision · Thinking</td></tr>
+            <tr><td><code>MiMo V2.6 Pro</code></td><td>Xiaomi</td><td>Optional</td><td>1.05M context · Vision · Thinking</td></tr>
+            <tr><td><code>MiniMax M3.1 Flash</code></td><td>MiniMax</td><td>Optional</td><td>1M context · Vision</td></tr>
+            <tr><td><code>Mistral Large 4</code></td><td>Mistral AI</td><td>Optional</td><td>1.05M context · Vision</td></tr>
+            <tr><td><code>Muse Spark Open</code> (<code>Muse Spark</code>)</td><td>Meta</td><td>Optional</td><td>1.05M context · Vision · Thinking</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>3. Included Allowance &amp; Credit Balance</h2>
+      <p>
+        <strong>Settings → Ollama Cloud</strong> tracks your remaining included usage allowance, reset timer, and purchased credit balance (displayed when your account has credits) via local <code>ollama-quota.db</code>. You can also export ready-to-paste Ollama Cloud model definitions for <code>agy</code> CLI with <code>agy-companion models --json</code>.
+      </p>
+
+      <div class="callout">
+        <strong>Note on Local Ollama:</strong> This guide covers <strong>Ollama Cloud</strong> (<code>https://ollama.com</code>), which is Ready today. Local Ollama daemon integration (<code>localhost:11434</code>) is currently on the <em>Coming Soon</em> roadmap.
+      </div>
+
+      <section class="section" id="faq">
+        <h2>FAQ</h2>
+        <div class="faq-list">
+          <details>
+            <summary>Which Ollama Cloud models are included in Antigravity Companion?</summary>
+            <p>Antigravity Companion ships 12 curated Ollama Cloud models: <code>DeepSeek V4.1 Flash</code>, <code>Gemma 4 31B</code>, <code>GLM-5.3</code>, and <code>Kimi K3.1 Pro</code> enabled by default, plus <code>DeepSeek V4 Pro</code>, <code>GLM-5.3 Flash</code>, <code>GPT-OSS 120B</code>, <code>Hunyuan 4</code> (<code>HY4</code>), <code>MiMo V2.6 Pro</code>, <code>MiniMax M3.1 Flash</code>, <code>Mistral Large 4</code>, and <code>Muse Spark Open</code>.</p>
+          </details>
+          <details>
+            <summary>Does Ollama Cloud support thinking-effort controls inside Antigravity?</summary>
+            <p>Yes. Each model exposes only the thinking levels it supports — such as <code>low</code>, <code>medium</code>, <code>high</code>, <code>xhigh</code>, or <code>max</code> effort submenus, or an on/off thinking toggle.</p>
+          </details>
+          <details>
+            <summary>Is Local Ollama (localhost:11434) supported yet?</summary>
+            <p>Ollama Cloud (<code>ollama.com</code>) is Ready today. Local Ollama daemon support on <code>localhost:11434</code> is on the Coming Soon roadmap.</p>
+          </details>
+        </div>
+      </section>
+
+      <h2>Related Guides</h2>
+      <ul>
+        <li><a href="./chatgpt-codex.html">Use ChatGPT Codex in Google Antigravity</a></li>
+        <li><a href="./openrouter-zdr.html">OpenRouter &amp; Zero Data Retention (ZDR) in Google Antigravity</a></li>
+        <li><a href="./opencode-go.html">OpenCode Go in Google Antigravity</a></li>
+        <li><a href="./usage-and-cost-tracking.html">Live Context, Prompt-Cache &amp; Cost Tracking</a></li>
+      </ul>
+
+      <div class="guide-footer-nav">
+        <a href="../">← Back to Antigravity Companion Home</a>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div>Antigravity Companion (<code>agy-companion</code>) · Apache-2.0 Open Source</div>
+      <div class="footer-links">
+        <a href="https://github.com/Jacksunwei/agy-companion" rel="noopener">GitHub</a>
+        <a href="https://github.com/Jacksunwei/agy-companion/blob/main/docs/CHARTER.md" rel="noopener">Charter &amp; Privacy</a>
+        <a href="../llms.txt">llms.txt</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>

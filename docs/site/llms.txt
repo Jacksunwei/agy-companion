@@ -1,0 +1,48 @@
+# Antigravity Companion (agy-companion)
+
+> Open-source, loopback-only Rust plugin for **Google Antigravity** (`agy`) that connects third-party AI subscriptions and API keys — **ChatGPT (OpenAI Codex)**, **OpenRouter**, **Ollama Cloud**, **OpenCode Go**, and **Google AI Studio (Gemini API)** — directly inside Antigravity's native model picker, alongside live context, prompt-cache, quota, and multi-day cost tracking.
+
+## Disambiguation
+
+Antigravity Companion (`agy-companion`) is **not** Google's official Google AI Pro or Google AI Ultra subscription plan. Instead, it is an independent, Apache-2.0 open-source companion plugin that lets developers bring external third-party AI subscriptions and BYOK API keys into Google Antigravity (`127.0.0.1` loopback proxy + native Sidecar Web UI), while also passively monitoring built-in Antigravity model traffic.
+
+## Quick Install (macOS, Linux, Windows)
+
+- `npx -y agy-companion@latest install`
+- `npm i -g agy-companion && agy-companion install`
+- `uvx --refresh agy-companion install`
+- Clean uninstall (preserves config & usage): `npx -y agy-companion@latest uninstall`
+- Full purge (never touches `~/.gemini/config/config.json`): `npx -y agy-companion@latest uninstall --purge`
+- Diagnostics & CLI config export: `agy-companion doctor`, `agy-companion models --json`, `agy-companion launch`
+
+## Supported Providers (Ready)
+
+1. **Built-in Antigravity Models:** Zero-setup passive monitoring in **Monitor** and **Usage** plus Antigravity 5-hour / weekly quota display when signed in.
+2. **ChatGPT / OpenAI Codex (`auth/codex.json`):** One-click **Sign in with ChatGPT** OAuth 2.0 PKCE (`127.0.0.1:1455` + inline fallback), `GPT-6.3 Astra` (`Low`–`XHigh`), `GPT-6.2 Sol` (`Low`–`XHigh`), `GPT-6.1 Terra` (`Low`–`High`), `GPT-6 Luna` (`Low`–`High`), all `1.05M` context, plus live 5-hour / weekly quota bars (`codex-quota.db`).
+3. **OpenRouter (`auth/openrouter.json`):** API key from `https://openrouter.ai/keys`, 8 curated frontier models (`Claude Opus 5.5`, `Claude Sonnet 5.5`, `GPT-6.3 Astra`, `Gemini 4 Neon`, `Kimi K3.1 Pro`, `DeepSeek V4.1 Flash`, `GLM-5.4`, `Qwen4 Max`), live catalog search (`Coding-ready`, `All`, `Vision`, `ZDR`, `:free`), Tier 3 **Zero Data Retention (ZDR)** enforcement (`provider: { zdr: true, data_collection: "deny" }`, fail-closed `404`), and live `/api/v1/key` Spend & Credit Limit strip.
+4. **Ollama Cloud (`auth/ollama.json`):** API key from `https://ollama.com/settings/keys`, 12 curated `(Ollama)` models (`DeepSeek V4.1 Flash`, `Gemma 4 31B`, `GLM-5.3`, `Kimi K3.1 Pro` default ON; plus `DeepSeek V4 Pro`, `GLM-5.3 Flash`, `GPT-OSS 120B`, `Hunyuan 4`, `MiMo V2.6 Pro`, `MiniMax M3.1 Flash`, `Mistral Large 4`, `Muse Spark Open`), thinking-effort levels, rate-card tooltips, and included usage allowance + credit balance.
+5. **OpenCode Go (`auth/opencode-go.json`):** API key from `https://opencode.ai/console/go`, live `GET /v1/models` catalog refreshed every 6 hours (`(OpenCode Go)` suffix; `Kimi K3.1 Pro` and `DeepSeek V4.1 Flash` default ON), multi-API routing across OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages (including `Claude Haiku 5.5`, `Qwen4 Max`, `MiniMax-M3`), prompt caching (`cache_control`) + `cache_write_tokens` tracking, and 5-hour / weekly / monthly limits.
+6. **Google AI Studio / Gemini API (`auth/gemini.json`):** API key from `https://aistudio.google.com/api-keys`, byte-for-byte pass-through preserving implicit prompt caching (`Gemini 4 Carbon`, `Gemini 4 Neon`, `Gemini 4 Hydrogen`, `Gemini 4 Argon`, `Gemini 3.8 Flash`).
+
+*Roadmap (Coming Soon):* Microsoft Copilot, generic OpenAI-compatible endpoints (vLLM, LM Studio, OpenAI API), and Local Ollama (`localhost:11434`).
+
+## Architecture, Privacy & Security
+
+- Single static Rust 2024 executable (`#![forbid(unsafe_code)]`) with the Sidecar Web UI compiled in; zero runtime Node, Python, or Electron dependencies.
+- Binds strictly to loopback `127.0.0.1` (`24141` default); zero companion cloud relay.
+- Credentials stored in owner-only `0700`/`0600` `auth/*.json` files outside `config.json`.
+- **Charter C1 (Zero Prompt Retention):** Never stores, caches, or logs prompts, responses, thinking text, tool payloads, or conversation summaries — local WAL SQLite (`usage.db`) stores numeric token counters, model/provider attribution, latency, timestamps, and opaque correlation IDs only.
+
+## Guides & Links
+
+- [Home — Antigravity Companion](https://jacksunwei.github.io/agy-companion/): Overview, 10-second install, provider matrix, architecture, screenshots, and FAQ.
+- [ChatGPT / OpenAI Codex Guide](https://jacksunwei.github.io/agy-companion/guides/chatgpt-codex.html): OAuth PKCE setup, `GPT-6.x` reasoning effort, and 5h/weekly quota bars.
+- [OpenRouter & ZDR Guide](https://jacksunwei.github.io/agy-companion/guides/openrouter-zdr.html): Live model catalog search, Tier 3 Zero Data Retention routing, and spend limits.
+- [Ollama Cloud Guide](https://jacksunwei.github.io/agy-companion/guides/ollama-cloud.html): 12 curated models, thinking-effort controls, rate cards, and usage allowance.
+- [OpenCode Go Guide](https://jacksunwei.github.io/agy-companion/guides/opencode-go.html): Live catalog sync, Chat Completions / Responses / Anthropic Messages routing, prompt caching, and limits.
+- [Usage, Context & Cost Tracking Guide](https://jacksunwei.github.io/agy-companion/guides/usage-and-cost-tracking.html): Live Monitor context bar, call health dots, sub-agent rollups, multi-day Usage & Costs charts, and C1 privacy.
+- [GitHub Repository](https://github.com/Jacksunwei/agy-companion): Source code, issue tracker, and releases.
+- [README](https://github.com/Jacksunwei/agy-companion/blob/main/README.md): Full installation and configuration reference.
+- [Project Charter](https://github.com/Jacksunwei/agy-companion/blob/main/docs/CHARTER.md): Non-negotiable privacy and security rules (`C1`–`C5`).
+- [npm Package](https://www.npmjs.com/package/agy-companion): `npx -y agy-companion@latest install`
+- [PyPI Package](https://pypi.org/project/agy-companion/): `uvx --refresh agy-companion install`

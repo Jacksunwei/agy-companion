@@ -1,0 +1,223 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Antigravity Token Usage &amp; Cost Tracker | Antigravity Companion</title>
+  <meta name="description" content="Track live context fill, prompt-cache hit rates, sub-agent rollups, and multi-day spend in Google Antigravity locally with SQLite and zero prompt retention." />
+  <link rel="canonical" href="https://jacksunwei.github.io/agy-companion/guides/usage-and-cost-tracking.html" />
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="Antigravity Companion" />
+  <meta property="og:title" content="Antigravity Token Usage &amp; Cost Tracker | Antigravity Companion" />
+  <meta property="og:description" content="Track live context fill, prompt-cache hit rates, sub-agent rollups, and multi-day spend in Google Antigravity locally with SQLite and zero prompt retention." />
+  <meta property="og:url" content="https://jacksunwei.github.io/agy-companion/guides/usage-and-cost-tracking.html" />
+  <meta property="og:image" content="https://jacksunwei.github.io/agy-companion/assets/usage.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="Antigravity Token Usage &amp; Cost Tracker | Antigravity Companion" />
+  <meta name="twitter:description" content="Track live context fill, prompt-cache hit rates, sub-agent rollups, and multi-day spend in Google Antigravity locally with SQLite and zero prompt retention." />
+  <meta name="twitter:image" content="https://jacksunwei.github.io/agy-companion/assets/usage.png" />
+  <link rel="icon" type="image/svg+xml" href="../assets/logo.svg" />
+  <link rel="stylesheet" href="../styles.css" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    "itemListElement": [
+      {
+        "@type": "ListItem",
+        "position": 1,
+        "name": "Antigravity Companion",
+        "item": "https://jacksunwei.github.io/agy-companion/"
+      },
+      {
+        "@type": "ListItem",
+        "position": 2,
+        "name": "Usage & Cost Tracking Guide",
+        "item": "https://jacksunwei.github.io/agy-companion/guides/usage-and-cost-tracking.html"
+      }
+    ]
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "headline": "Live Context, Prompt-Cache & Cost Tracking in Google Antigravity",
+    "description": "How Antigravity Companion Monitor and Usage & Costs tabs track context occupancy, call health dots, main-plus-subagent cost rollups, and multi-day SQLite analytics under Charter C1 zero prompt retention.",
+    "url": "https://jacksunwei.github.io/agy-companion/guides/usage-and-cost-tracking.html",
+    "datePublished": "2026-12-14",
+    "dateModified": "2026-12-14",
+    "author": {
+      "@type": "Organization",
+      "name": "Antigravity Companion Contributors"
+    },
+    "publisher": {
+      "@type": "Organization",
+      "name": "Antigravity Companion",
+      "url": "https://jacksunwei.github.io/agy-companion/"
+    },
+    "about": {
+      "@type": "SoftwareApplication",
+      "name": "Antigravity Companion"
+    }
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "Does Antigravity Companion track built-in Antigravity models before I add external API keys?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Yes. Day-0 passive tracking records built-in Antigravity model calls (source = \"builtin\") into Monitor and Usage & Costs automatically while leaving Antigravity's native model picker untouched."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "What does usage.db store and does it retain prompt or completion text?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Under Project Charter C1, usage.db stores metadata only: numeric token counts (input, cached, cache_write, output, thinking), model and provider IDs, HTTP status codes, latency, timestamps, cost estimates, and opaque correlation IDs. Prompts, responses, thinking text, and tool payloads are never saved."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "How does Overall usage include sub-agent costs?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Monitor walks the recursive parent_conversation_id tree in usage.db to roll up main-thread and spawned sub-agent token usage and estimated cost into the Overall usage card."
+        }
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-bar">
+      <a class="brand-link" href="../">
+        <img class="brand-logo" src="../assets/logo.svg" width="36" height="36" alt="Antigravity Companion logo" />
+        <span>Antigravity Companion</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a href="../">Home</a>
+        <a href="./chatgpt-codex.html">ChatGPT Codex</a>
+        <a href="./openrouter-zdr.html">OpenRouter ZDR</a>
+        <a href="./ollama-cloud.html">Ollama Cloud</a>
+        <a href="./opencode-go.html">OpenCode Go</a>
+        <a href="./usage-and-cost-tracking.html" aria-current="page">Usage &amp; Costs</a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="article-layout">
+    <div class="container article-body">
+      <nav aria-label="Breadcrumb">
+        <ol class="breadcrumb">
+          <li><a href="../">Home</a></li>
+          <li>Guides</li>
+          <li aria-current="page">Usage &amp; Cost Tracking</li>
+        </ol>
+      </nav>
+
+      <h1>Live Context, Prompt-Cache &amp; Cost Tracking in Google Antigravity</h1>
+      <p class="lead">
+        Watch live context-window fill, prompt-cache hit health, sub-agent tree rollups, and multi-day token spend across both <strong>built-in Antigravity models</strong> and connected third-party providers — persisted locally in WAL-mode SQLite with zero prompt retention.
+      </p>
+
+      <h2>1. Works on Day 0 for Built-in Antigravity Models</h2>
+      <p>
+        Even before connecting ChatGPT, OpenRouter, Ollama Cloud, OpenCode Go, or Gemini API keys, Antigravity Companion passively meters built-in Antigravity model turns (<code>source = "builtin"</code>) while keeping Antigravity's native model picker completely untouched.
+      </p>
+
+      <h2>2. Monitor Tab: Real-Time Context &amp; Cache Health</h2>
+      <ul>
+        <li><strong>Live Context / Compaction Bar:</strong> Breaks down the latest turn into <code>from cache</code>, <code>new input</code>, and <code>output</code> tokens against the active model's context window so you spot compaction risk early.</li>
+        <li><strong>Call Health Dot Strip:</strong> Visualizes recent calls (<code>Last N calls</code>) so cache hits stand out immediately from cold starts or cache breaks.</li>
+        <li><strong>Metric Tiles &amp; Main Session Cost:</strong> Summarizes <strong>Session cache</strong>, <strong>Input</strong>, <strong>Output</strong>, and estimated list price for the active thread.</li>
+        <li><strong>Overall Usage (Main + Sub-Agents):</strong> Recursively walks <code>parent_conversation_id</code> in <code>usage.db</code> to roll up main-thread and sub-agent spend ranked by model and cost.</li>
+      </ul>
+
+      <figure class="shot-card" style="margin: 20px 0;">
+        <img
+          src="../assets/monitor.png"
+          width="840"
+          height="1480"
+          loading="lazy"
+          decoding="async"
+          alt="Antigravity Companion Monitor tab showing context bar, call health dots, and sub-agent rollup"
+        />
+        <figcaption class="caption">Monitor tab: live context fill, cache-hit strip, and main + sub-agent rollups.</figcaption>
+      </figure>
+
+      <h2>3. Usage &amp; Costs Tab: Multi-Day Spend &amp; Cache Savings</h2>
+      <ul>
+        <li><strong>Time Ranges &amp; Units:</strong> Switch across <strong>Today</strong>, <strong>7 days</strong>, and <strong>30 days</strong>, and toggle between <strong>$</strong> (estimated list spend + cache savings) and <strong>Tokens</strong>.</li>
+        <li><strong>Stacked Activity Chart:</strong> Inspect hourly or daily volume across models.</li>
+        <li><strong>Breakdowns:</strong> Slice historical usage by <strong>Model</strong>, <strong>Provider</strong>, or <strong>Project</strong>.</li>
+      </ul>
+
+      <figure class="shot-card" style="margin: 20px 0;">
+        <img
+          src="../assets/usage.png"
+          width="840"
+          height="1480"
+          loading="lazy"
+          decoding="async"
+          alt="Antigravity Companion Usage and Costs tab showing 7-day stacked chart, cache savings, and breakdowns"
+        />
+        <figcaption class="caption">Usage &amp; Costs tab: multi-day token/spend trends and estimated prompt-cache savings.</figcaption>
+      </figure>
+
+      <h2>4. Charter C1: Zero Prompt or Response Retention</h2>
+      <div class="callout">
+        <strong>Metadata-only local storage:</strong> Under <a href="https://github.com/Jacksunwei/agy-companion/blob/main/docs/CHARTER.md" rel="noopener">Project Charter C1</a>, <code>usage.db</code> (<code>0600</code> permissions in <code>~/.local/share/agy-companion/usage/</code> or <code>%LOCALAPPDATA%\agy-companion\usage\</code>) stores only numeric token counts, model/provider attribution, HTTP status codes, latency, timestamps, cost/quota figures, and opaque correlation IDs. User prompts, completions, thinking text, and tool payloads are never written to disk or logs.
+      </div>
+
+      <section class="section" id="faq">
+        <h2>FAQ</h2>
+        <div class="faq-list">
+          <details>
+            <summary>Does Antigravity Companion track built-in Antigravity models before I add external API keys?</summary>
+            <p>Yes. Day-0 passive tracking records built-in Antigravity model calls (<code>source = "builtin"</code>) into Monitor and Usage &amp; Costs automatically while leaving Antigravity's native model picker untouched.</p>
+          </details>
+          <details>
+            <summary>What does usage.db store and does it retain prompt or completion text?</summary>
+            <p>Under Project Charter C1, <code>usage.db</code> stores metadata only: numeric token counts (input, cached, cache_write, output, thinking), model and provider IDs, HTTP status codes, latency, timestamps, cost estimates, and opaque correlation IDs. Prompts, responses, thinking text, and tool payloads are never saved.</p>
+          </details>
+          <details>
+            <summary>How does Overall usage include sub-agent costs?</summary>
+            <p>Monitor walks the recursive <code>parent_conversation_id</code> tree in <code>usage.db</code> to roll up main-thread and spawned sub-agent token usage and estimated cost into the Overall usage card.</p>
+          </details>
+        </div>
+      </section>
+
+      <h2>Related Guides</h2>
+      <ul>
+        <li><a href="./chatgpt-codex.html">Use ChatGPT Codex in Google Antigravity</a></li>
+        <li><a href="./openrouter-zdr.html">OpenRouter &amp; Zero Data Retention (ZDR) in Google Antigravity</a></li>
+        <li><a href="./ollama-cloud.html">Ollama Cloud in Google Antigravity</a></li>
+        <li><a href="./opencode-go.html">OpenCode Go in Google Antigravity</a></li>
+      </ul>
+
+      <div class="guide-footer-nav">
+        <a href="../">← Back to Antigravity Companion Home</a>
+      </div>
+    </div>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div>Antigravity Companion (<code>agy-companion</code>) · Apache-2.0 Open Source</div>
+      <div class="footer-links">
+        <a href="https://github.com/Jacksunwei/agy-companion" rel="noopener">GitHub</a>
+        <a href="https://github.com/Jacksunwei/agy-companion/blob/main/docs/CHARTER.md" rel="noopener">Charter &amp; Privacy</a>
+        <a href="../llms.txt">llms.txt</a>
+      </div>
+    </div>
+  </footer>
+</body>
+</html>
