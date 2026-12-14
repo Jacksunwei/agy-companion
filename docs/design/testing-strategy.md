@@ -1,6 +1,6 @@
 ---
 status: canonical
-last_verified: 2026-12-04
+last_verified: 2026-12-14
 ---
 
 # Antigravity Companion — Testing Strategy & CUJ Verification Guide
@@ -55,6 +55,7 @@ Tests guarantee **critical user journeys (CUJs)**, **public boundary contracts**
 | CLI subcommands (`install`/`uninstall`, `integration`, `hook-env`, `serve`, `launch`, `doctor`, `models`), `sidecar_ui`, `update_manager`, symlink wiring, Windows parity | **Layer 2:** `cargo test -p companion-cli` (`--lib` & `cli_integration`) + Windows CI | `< 1.5s` lib / `< 2.5s` int | `e2e/` `.rs` greps |
 | UI wire parsing, banners, Day-0/N landing, `enabled_models`, `snapshotEpoch`, backoff, Monitor/Usage/Settings, quota threshold colors, footer, WCAG contrast | **Layer 3:** `npm --prefix ui test` (`ui/tests/*.test.ts`) | `< 1.0s` | `e2e/` regexes on `ui/src/` |
 | Multi-process CUJ lifecycles (CUJ 0–6, Codex, Ollama, LS telemetry, upgrade), binary `S1–S7` canaries, `env.sh`, shims, Chrome CDP smoke (`--suite ui-smoke`) | **Layer 4:** `e2e/` (`--suite all\|cuj\|boundary\|shims\|ui-smoke`) | `< 12.0s` (`--workers 4`) | Static lints, pure-fn fuzzing |
+| Opt-in pre-release live upstream wire verification (5 providers, 7 adapters, `P0–P5a`, Rings 1–3a `CreateConversation` smoke, `C1`/`C4` audit) | **Opt-In Release Gate:** `python3 -B e2e/live_gate.py` | `15s – 140s` *(maintainer-decided)* | Offline CI (`agent_check.sh`, `run_e2e.py`) |
 
 ### Non-Negotiable Security Red Lines (`S1–S8`)
 
