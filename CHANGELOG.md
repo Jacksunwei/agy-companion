@@ -4,8 +4,21 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-14
+
 ### Added
-- **OpenCode Go models served through the Anthropic Messages API** — `Claude Haiku 5.5`, `Qwen4 Max`, `Qwen3.8 Max`, `Qwen3.8 Flash`, `Qwen3.7 Plus`, and `MiniMax-M3` can now be enabled in **Settings** alongside the existing Chat Completions and Responses models. Supported models use prompt caching, and cache-write tokens are tracked separately in Monitor and Usage & Costs so cached turns are priced accurately.
+- **OpenCode Go models served through the Anthropic Messages API** — `Claude Haiku 5.5`, `Qwen4 Max`, `Qwen3.8 Max`, `Qwen3.8 Flash`, `Qwen3.7 Plus`, and `MiniMax-M3` can now be enabled in **Settings** alongside the existing Chat Completions and Responses models. Supported models use prompt caching, and cache-write tokens are tracked separately in Monitor and Usage & Costs so cached turns are priced accurately (thanks [@andreystavitsky](https://github.com/andreystavitsky) in [#302](https://github.com/Jacksunwei/agy-companion/pull/302)!).
+- **Provider-first Usage & Costs breakdown** — The Usage & Costs breakdown now defaults to **Provider**, followed by **Project** and **Model**, making multi-provider spend easier to compare at a glance.
+- **Quick GitHub link in the status bar** — Open the Antigravity Companion GitHub repository directly from the Aux Panel status bar.
+
+### Fixed
+- **Local time for Usage & Costs windows and charts** — Usage windows (`1D`, `7D`, `30D`) and chart buckets now align to your local timezone instead of UTC.
+- **Deep thinking & signature isolation across providers** — Preserved deep-thinking reasoning across multi-turn conversations and isolated Anthropic Messages thought signatures so switching providers or models mid-session stays clean.
+- **Monitor request history & cache metrics** — Fixed an issue where non-planner steps could stall Monitor request history and cache hit-rate updates.
+- **Symlinked `~/.gemini` install support** — `agy-companion install` and `uninstall` now work cleanly when `~/.gemini` is a symlinked directory.
+
+### Contributors
+- Thanks to [@andreystavitsky](https://github.com/andreystavitsky) for contributing OpenCode Go Anthropic Messages API support and prompt caching in [#302](https://github.com/Jacksunwei/agy-companion/pull/302)!
 
 ## [0.4.3] - 2026-12-13
 
@@ -216,7 +229,8 @@ Initial public release.
 - **Monitor, Usage & Settings panel** — Native side panel showing live context window fill, prompt cache hit rate, session spend, and 7-day usage breakdowns, including automatic tracking for built-in Antigravity models with zero setup.
 - **One-command install & uninstall** — Install via `npx -y agy-companion@latest install` or `uvx --refresh agy-companion install` on macOS, Linux, and Windows, with automatic upgrades and clean uninstall (`uninstall [--purge]`).
 
-[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.3...HEAD
+[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.4...HEAD
+[0.4.4]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.1...v0.4.2
 [0.4.1]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.0...v0.4.1
