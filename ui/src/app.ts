@@ -313,6 +313,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     ? mountDevDebugFooterControl({
         footer: footerCtrl.footer,
         insertBefore: footerCtrl.ramEl,
+        tooltip,
         callTool: callDynamicTool,
         isSidecarInteractive: () =>
           state.connected &&

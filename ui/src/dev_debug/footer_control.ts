@@ -1,4 +1,4 @@
-import { el } from "../dom.ts";
+import { el, type TooltipContent, type TooltipController } from "../dom.ts";
 import type { SidecarApiOutcome } from "../transport.ts";
 import { parseDebugConfigStatus } from "./decoders.ts";
 import type { DebugConfigStatus, SetDebugConfigArgs } from "./types.ts";
@@ -6,6 +6,7 @@ import type { DebugConfigStatus, SetDebugConfigArgs } from "./types.ts";
 export interface DevDebugFooterControlDeps {
   footer: HTMLElement;
   insertBefore?: HTMLElement | null;
+  tooltip?: TooltipController;
   callTool: (toolName: string, args: unknown) => Promise<SidecarApiOutcome<unknown>>;
   isSidecarInteractive: () => boolean;
   onToast: (message: string) => void;
@@ -28,14 +29,26 @@ function formatTtlLabel(ttlSecs: number): string {
   return `${ttlSecs}s`;
 }
 
-function formatTooltipTitle(status: DebugConfigStatus | null): string {
+function buildDebugTooltip(status: DebugConfigStatus | null): TooltipContent {
   if (!status) {
-    return "Local LLM debug cache";
+    return {
+      title: "LLM Debug Cache",
+      desc: "Save redacted LLM requests & responses locally.",
+    };
   }
+  const ttl = formatTtlLabel(status.ttl_secs);
   if (status.enabled) {
-    return `LLM debug cache: ON (${formatTtlLabel(status.ttl_secs)}) \u00b7 ${status.cache_dir}`;
+    return {
+      title: "LLM Debug Cache",
+      badge: "ON",
+      desc: `Saving redacted LLM requests & responses locally (auto-deleted after ${ttl}).`,
+    };
   }
-  return `LLM debug cache: OFF \u00b7 ${status.cache_dir}`;
+  return {
+    title: "LLM Debug Cache",
+    badge: "OFF",
+    desc: `Save redacted LLM requests & responses locally (auto-deleted after ${ttl}).`,
+  };
 }
 
 export function mountDevDebugFooterControl(
@@ -82,7 +95,14 @@ export function mountDevDebugFooterControl(
     button.classList.toggle("is-busy", busy);
     button.setAttribute("aria-checked", String(isOn));
     button.disabled = !interactive || busy;
-    button.title = formatTooltipTitle(status);
+    if (deps.tooltip) {
+      button.title = "";
+      if (deps.tooltip.isOpenInside(button)) {
+        deps.tooltip.showInfo(button, buildDebugTooltip(status));
+      }
+    } else {
+      button.title = buildDebugTooltip(status).desc;
+    }
   };
 
   const refresh = async (): Promise<void> => {
@@ -144,7 +164,26 @@ export function mountDevDebugFooterControl(
     })();
   };
 
+  const onShowTooltip = (): void => {
+    if (destroyed || !deps.tooltip) return;
+    deps.tooltip.showInfo(button, buildDebugTooltip(status));
+  };
+
+  const onScheduleHideTooltip = (): void => {
+    deps.tooltip?.scheduleHide();
+  };
+
+  const onHideTooltipNow = (): void => {
+    deps.tooltip?.hideNow();
+  };
+
   button.addEventListener("click", onClick);
+  if (deps.tooltip) {
+    button.addEventListener("mouseenter", onShowTooltip);
+    button.addEventListener("mouseleave", onScheduleHideTooltip);
+    button.addEventListener("focus", onShowTooltip);
+    button.addEventListener("blur", onHideTooltipNow);
+  }
   render();
   if (deps.isSidecarInteractive()) {
     void refresh();
@@ -160,6 +199,13 @@ export function mountDevDebugFooterControl(
       if (destroyed) return;
       destroyed = true;
       button.removeEventListener("click", onClick);
+      if (deps.tooltip) {
+        button.removeEventListener("mouseenter", onShowTooltip);
+        button.removeEventListener("mouseleave", onScheduleHideTooltip);
+        button.removeEventListener("focus", onShowTooltip);
+        button.removeEventListener("blur", onHideTooltipNow);
+        deps.tooltip.hideIfInside(button);
+      }
       button.remove();
     },
   };

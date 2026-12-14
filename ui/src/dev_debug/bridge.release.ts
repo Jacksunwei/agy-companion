@@ -1,8 +1,10 @@
+import type { TooltipController } from "../dom.ts";
 import type { SidecarApiOutcome } from "../transport.ts";
 
 export interface DevDebugFooterControlDeps {
   footer: HTMLElement;
   insertBefore?: HTMLElement | null;
+  tooltip?: TooltipController;
   callTool: (toolName: string, args: unknown) => Promise<SidecarApiOutcome<unknown>>;
   isSidecarInteractive: () => boolean;
   onToast: (message: string) => void;

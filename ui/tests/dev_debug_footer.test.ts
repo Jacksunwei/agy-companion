@@ -5,7 +5,7 @@ import { setImmediate } from "node:timers/promises";
 import { mountApp } from "../src/app.ts";
 import * as releaseBridge from "../src/dev_debug/bridge.release.ts";
 import { parseDebugConfigStatus } from "../src/dev_debug/decoders.ts";
-import { installFakeDom } from "./fake_dom.ts";
+import { FakeEvent, installFakeDom } from "./fake_dom.ts";
 
 const activeSnapshot = JSON.parse(
   readFileSync(new URL("./fixtures/settings_snapshot_active.json", import.meta.url), "utf8"),
@@ -160,8 +160,20 @@ describe("dev-debug footer toggle", () => {
     assert.equal(toggle.getAttribute("aria-checked"), "false");
     assert.equal(toggle.classList.contains("is-on"), false);
     assert.equal(toggle.disabled, false);
-    assert.ok(toggle.title.includes(cacheDir));
-    assert.ok(toggle.title.includes("OFF"));
+    assert.equal(toggle.title, "");
+
+    // Hovering opens the custom concise tooltip without the raw cache path.
+    toggle.dispatchEvent(new FakeEvent("mouseenter"));
+    const tooltip = ctx.root.querySelector("#model-tooltip")!;
+    assert.ok(tooltip);
+    assert.equal(tooltip.classList.contains("visible"), true);
+    assert.equal(tooltip.querySelector(".tip-title span")?.textContent, "LLM Debug Cache");
+    assert.equal(tooltip.querySelector(".tip-id")?.textContent, "OFF");
+    assert.equal(
+      tooltip.querySelector(".tip-desc")?.textContent,
+      "Save redacted LLM requests & responses locally (auto-deleted after 24h).",
+    );
+    assert.equal(tooltip.textContent?.includes(cacheDir), false);
 
     const childClasses = footer.children.map((c) => c.className);
     assert.equal(childClasses[0], "status-trigger");
@@ -200,9 +212,15 @@ describe("dev-debug footer toggle", () => {
     assert.equal(toggle.classList.contains("is-busy"), false);
     assert.equal(toggle.classList.contains("is-on"), true);
     assert.equal(toggle.getAttribute("aria-checked"), "true");
-    assert.ok(toggle.title.includes("ON"));
-    assert.ok(toggle.title.includes("24h"));
-    assert.ok(toggle.title.includes(cacheDir));
+    assert.equal(tooltip.classList.contains("visible"), true);
+    assert.equal(tooltip.querySelector(".tip-id")?.textContent, "ON");
+    assert.equal(
+      tooltip.querySelector(".tip-desc")?.textContent,
+      "Saving redacted LLM requests & responses locally (auto-deleted after 24h).",
+    );
+
+    toggle.dispatchEvent(new FakeEvent("blur"));
+    assert.equal(tooltip.classList.contains("visible"), false);
 
     // Toggle back off.
     toggle.click();
