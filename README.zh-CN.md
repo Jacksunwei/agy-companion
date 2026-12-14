@@ -190,7 +190,8 @@ Antigravity Companion 完全在本地运行：插件本地服务只绑定 `127.0
 
 <p align="center">
   <strong>觉得 Antigravity Companion 有帮助？</strong><br />
-  <a href="https://github.com/Jacksunwei/agy-companion"><strong>★ 在 GitHub 上为 Jacksunwei/agy-companion 点 Star</strong></a> — 这能让更多 Antigravity 用户发现这个项目。
+  <a href="https://github.com/Jacksunwei/agy-companion"><strong>★ 点个 Star</strong></a> 关注后续更新与发版。<br /><br />
+  <a href="https://github.com/Jacksunwei/agy-companion/stargazers"><img src="https://img.shields.io/github/stars/Jacksunwei/agy-companion.svg?style=social" alt="Star Jacksunwei/agy-companion on GitHub" /></a>
 </p>
 
 ---
