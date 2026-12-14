@@ -16,6 +16,7 @@ if str(REPO_ROOT) not in sys.path:
 
 from e2e.live.probes import classify_http_outcome, select_provider_targets  # noqa: E402
 from e2e.live.report import build_scorecard, render_summary_markdown  # noqa: E402
+from e2e.live.rings import run_ring3a_desktop_smoke  # noqa: E402
 from e2e.live.sandbox import (  # noqa: E402
     SANDBOX_REFRESH_SENTINEL,
     CodexOAuthTrapServer,
@@ -108,6 +109,88 @@ class LiveGateUnitTests(unittest.TestCase):
 
         filtered = select_provider_targets("standard", catalogs, all_provs, provider_filter={"opencode-go"})
         self.assertTrue(all(t.provider == "opencode-go" for t in filtered))
+
+        full = select_provider_targets("full", catalogs, all_provs)
+        full_ids = {t.case_id for t in full}
+        for expected_id in ("CDX-2", "OLL-4", "OLL-5", "OR-2"):
+            self.assertIn(expected_id, full_ids)
+
+    def test_ring3a_desktop_smoke_missing_env_skips(self) -> None:
+        res = run_ring3a_desktop_smoke(Path("/nonexistent"), ls_address="", csrf_token="")
+        self.assertEqual(len(res), 1)
+        self.assertEqual(res[0]["status"], "SKIPPED_UNCONFIGURED")
+
+    def test_ring3a_desktop_smoke_mock_ls_roundtrip_and_cleanup(self) -> None:
+        import http.server
+        import socketserver
+        import threading
+
+        state = {"created": 0, "deleted": 0, "reqs": 1}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                if self.path == "/api/stats":
+                    body = json.dumps({"usage": {"requests": state["reqs"]}}).encode()
+                    self.send_response(200)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
+                    self.wfile.write(body)
+                    return
+                self.send_response(404)
+                self.end_headers()
+
+            def do_POST(self) -> None:  # noqa: N802
+                length = int(self.headers.get("Content-Length", "0") or "0")
+                if length:
+                    self.rfile.read(length)
+                if self.path.endswith("/GetAvailableModels"):
+                    payload = {"response": {"models": {"companion/gemma4:31b-off": {"modelUrl": "gemini-api://ollama--gemma4~c31b~eoff"}}}}
+                elif self.path.endswith("/CreateConversation"):
+                    state["created"] += 1
+                    state["reqs"] += 1
+                    payload = {"conversation": {"id": "conv-mock-1"}}
+                elif self.path.endswith("/GetConversation"):
+                    payload = {"id": "conv-mock-1", "state": {"runState": "RUN_STATE_IDLE"}}
+                elif self.path.endswith("/DeleteConversation"):
+                    state["deleted"] += 1
+                    payload = {}
+                else:
+                    self.send_response(404)
+                    self.end_headers()
+                    return
+                body = json.dumps(payload).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, format: str, *args: object) -> None:  # noqa: A002
+                return
+
+        class Server(socketserver.ThreadingMixIn, http.server.HTTPServer):
+            daemon_threads = True
+
+        srv = Server(("127.0.0.1", 0), Handler)
+        t = threading.Thread(target=srv.serve_forever, daemon=True)
+        t.start()
+        try:
+            port = srv.server_address[1]
+            res = run_ring3a_desktop_smoke(
+                Path("/nonexistent"),
+                ls_address=f"127.0.0.1:{port}",
+                csrf_token="csrf-test",
+                proxy_port_override=port,
+            )
+            self.assertEqual(len(res), 1)
+            self.assertEqual(res[0]["status"], "PASS")
+            self.assertEqual(state["created"], 1)
+            self.assertEqual(state["deleted"], 1)
+        finally:
+            srv.shutdown()
+            srv.server_close()
+            t.join(timeout=2.0)
 
     def test_scorecard_c1_allowlist_and_verdict(self) -> None:
         raw_cases = [
