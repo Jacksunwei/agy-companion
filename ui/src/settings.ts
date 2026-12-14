@@ -12,6 +12,7 @@ import {
 import { createOllamaLimitsView } from "./codex_limits.ts";
 import { createCodexSettingsCard } from "./codex_settings.ts";
 import { el, type TooltipController } from "./dom.ts";
+import { createOllamaLocalSettingsCard } from "./ollama_local_settings.ts";
 import {
   createOpenCodeGoCard,
   type OpenCodeGoCardController,
@@ -146,6 +147,10 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
   const openCodeGoCard = createOpenCodeGoCard(openCodeGo);
   providerStack.append(openCodeGoCard.root);
 
+  // Provider 6: Ollama Local
+  const ollamaLocalCard = createOllamaLocalSettingsCard(providers.ollamaLocal, tooltip);
+  providerStack.append(ollamaLocalCard.root);
+
   root.append(providerStack);
 
   // Section B: Collapsed Advanced Disclosure
@@ -227,6 +232,7 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
 
     openRouterCard.update(state, writeBusy);
     openCodeGoCard.update(isWriteInFlight(state, true));
+    ollamaLocalCard.update(state, writeBusy);
     advSection.update(state, writeBusy);
   };
 
@@ -251,6 +257,7 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
       ollamaLimitsView.destroy();
       openRouterCard.destroy();
       openCodeGoCard.destroy();
+      ollamaLocalCard.destroy();
     },
   };
 }

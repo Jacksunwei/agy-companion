@@ -11,7 +11,8 @@ use companion_core::{
     read_verified_auth_bytes_for_stamp, validate_path,
 };
 use companion_providers::{
-    CodexAuth, CodexQuotaPublisher, OpenRouterCatalogPriceObserver, UsageCostObserver,
+    CodexAuth, CodexQuotaPublisher, LocalOllamaCatalogCache, OpenRouterCatalogPriceObserver,
+    UsageCostObserver,
 };
 
 use crate::{ActiveProvider, ProxyError, build_active_provider};
@@ -247,6 +248,7 @@ pub(crate) struct HotReloadProvider {
     codex_quota_publisher: Option<CodexQuotaPublisher>,
     openrouter_cost_observer: Option<Arc<dyn UsageCostObserver>>,
     openrouter_price_observer: Option<Arc<dyn OpenRouterCatalogPriceObserver>>,
+    local_ollama_catalog: Arc<LocalOllamaCatalogCache>,
     wake_detector: Arc<WakeDetector>,
     inner: RwLock<HotReloadInner>,
     reload_lock: tokio::sync::Mutex<()>,
@@ -286,10 +288,11 @@ impl HotReloadProvider {
         codex_quota_publisher: Option<CodexQuotaPublisher>,
         openrouter_cost_observer: Option<Arc<dyn UsageCostObserver>>,
         openrouter_price_observer: Option<Arc<dyn OpenRouterCatalogPriceObserver>>,
+        local_ollama_catalog: Arc<LocalOllamaCatalogCache>,
         wake_detector: Arc<WakeDetector>,
     ) -> Result<Self, ProxyError> {
         validate_path(&config_path)?;
-        let config_stamp = inspect_file_stamp(&config_path);
+        let mut config_stamp = inspect_file_stamp(&config_path);
         if let FileStamp::Rejected(reason) = config_stamp {
             return Err(match reason {
                 RejectedReason::Symlink => FsError::SymlinkRejected { path: config_path }.into(),
@@ -298,10 +301,19 @@ impl HotReloadProvider {
                 }
             });
         }
-        let config_raw_bytes =
+        let mut config_raw_bytes =
             read_verified_bytes_for_stamp(&config_path, &config_stamp, MAX_CONFIG_FILE_BYTES)
                 .ok()
                 .flatten();
+        // If `config.json` changed on disk between the caller's initial load and constructing
+        // `HotReloadProvider` (e.g., sidecar `save_settings` racing with detached bootstrap
+        // startup), avoid pinning the newer stamp/bytes to the stale `initial_config`.
+        if let Some(ref bytes) = config_raw_bytes
+            && Config::from_json_bytes(bytes, &config_path).ok().as_ref() != Some(&initial_config)
+        {
+            config_stamp = FileStamp::Missing;
+            config_raw_bytes = None;
+        }
 
         let auth_dir = auth_store.auth_dir().map(Path::to_path_buf);
         let (auth_state, codex_auth_state, ollama_auth_state, openrouter_auth_state) =
@@ -430,6 +442,7 @@ impl HotReloadProvider {
             codex_quota_publisher,
             openrouter_cost_observer,
             openrouter_price_observer,
+            local_ollama_catalog,
             wake_detector,
             inner: RwLock::new(HotReloadInner {
                 active,
@@ -658,6 +671,7 @@ impl HotReloadProvider {
         let codex_quota_publisher = self.codex_quota_publisher.clone();
         let openrouter_cost_observer = self.openrouter_cost_observer.clone();
         let openrouter_price_observer = self.openrouter_price_observer.clone();
+        let local_ollama_catalog = Arc::clone(&self.local_ollama_catalog);
         let reload_wake_detector = Arc::clone(&self.wake_detector);
         let outcome = match tokio::task::spawn_blocking(move || {
             evaluate_reload(
@@ -669,6 +683,7 @@ impl HotReloadProvider {
                 codex_quota_publisher.as_ref(),
                 openrouter_cost_observer.as_ref(),
                 openrouter_price_observer.as_ref(),
+                &local_ollama_catalog,
                 &reload_wake_detector,
                 baseline,
             )
@@ -915,6 +930,7 @@ fn evaluate_reload(
     codex_quota_publisher: Option<&CodexQuotaPublisher>,
     openrouter_cost_observer: Option<&Arc<dyn UsageCostObserver>>,
     openrouter_price_observer: Option<&Arc<dyn OpenRouterCatalogPriceObserver>>,
+    local_ollama_catalog: &Arc<LocalOllamaCatalogCache>,
     wake_detector: &Arc<WakeDetector>,
     baseline: ReloadBaseline,
 ) -> CombinedReloadOutcome {
@@ -1079,6 +1095,7 @@ fn evaluate_reload(
             codex_quota_publisher,
             openrouter_cost_observer,
             openrouter_price_observer,
+            local_ollama_catalog,
             wake_detector,
             Some(&auth_store),
             Some(&baseline.active),

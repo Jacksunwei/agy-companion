@@ -24,8 +24,8 @@ use companion_core::{CODEX_AUTH_FILENAME, inspect_auth_file_stamp};
 #[cfg(feature = "sqlite")]
 use companion_providers::CodexProvider;
 use companion_providers::{
-    CodexAuthManager, DEFAULT_PROBE_TIMEOUT, LoopbackProxyClient, OpenRouterCatalogCache,
-    evaluate_health,
+    CodexAuthManager, DEFAULT_PROBE_TIMEOUT, LocalOllamaCatalogCache, LoopbackProxyClient,
+    OpenRouterCatalogCache, evaluate_health,
 };
 
 use crate::types::{
@@ -90,6 +90,7 @@ pub struct CompanionUiServer {
     pub(crate) latched_hybrid_active: Arc<AtomicBool>,
     pub(crate) openrouter_catalog: Arc<Mutex<Option<OpenRouterCatalogSlot>>>,
     pub(crate) openrouter_key_error_streak: Arc<AtomicU32>,
+    pub(crate) local_ollama_catalog: Arc<LocalOllamaCatalogCache>,
     pub(crate) options: UiServerOptions,
 }
 
@@ -131,6 +132,11 @@ impl CompanionUiServer {
         let proxy_client = LoopbackProxyClient::new(options.probe_timeout, options.probe_timeout)
             .map_err(|err| UiError::HttpClient(err.to_string()))?;
 
+        let local_ollama_catalog = options
+            .local_ollama_catalog
+            .clone()
+            .unwrap_or_else(|| Arc::new(LocalOllamaCatalogCache::default()));
+
         Ok(Self {
             config_path,
             auth_store,
@@ -143,6 +149,7 @@ impl CompanionUiServer {
             latched_hybrid_active: Arc::new(AtomicBool::new(false)),
             openrouter_catalog: Arc::new(Mutex::new(None)),
             openrouter_key_error_streak: Arc::new(AtomicU32::new(0)),
+            local_ollama_catalog,
             options,
         })
     }

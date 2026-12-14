@@ -641,9 +641,10 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
 
     view.update(makeState({ snapshot: offline }));
     const cards = root.querySelectorAll(".provider-stack > .prov-card");
-    assert.equal(cards[cards.length - 1]?.getAttribute("data-provider"), "opencode-go");
-    assert.equal(cards[cards.length - 2]?.getAttribute("data-provider"), "openrouter");
-    assert.equal(cards[cards.length - 3]?.getAttribute("data-provider"), "ollama");
+    assert.equal(cards[cards.length - 1]?.getAttribute("data-provider"), "ollama-local");
+    assert.equal(cards[cards.length - 2]?.getAttribute("data-provider"), "opencode-go");
+    assert.equal(cards[cards.length - 3]?.getAttribute("data-provider"), "openrouter");
+    assert.equal(cards[cards.length - 4]?.getAttribute("data-provider"), "ollama");
     const ollamaCard = root.querySelector('[data-provider="ollama"]')!;
     assert.equal(ollamaCard.querySelector("h3.prov-title")?.textContent, "Ollama");
 

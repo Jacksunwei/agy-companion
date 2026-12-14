@@ -1,0 +1,38 @@
+{
+  "reachable": true,
+  "models": [
+    {
+      "id": "qwen3:8b",
+      "display_name": "qwen3:8b",
+      "context_window": 40960,
+      "size_bytes": 5225388164,
+      "parameter_size": "8.2B",
+      "quantization_level": "Q4_K_M",
+      "family": "qwen3",
+      "supports_tools": true,
+      "supports_vision": false,
+      "supports_thinking": true,
+      "thinking_levels": [
+        "low",
+        "medium",
+        "high"
+      ],
+      "thinking_default": "medium",
+      "thinking_allow_disable": true
+    },
+    {
+      "id": "llama3.2:latest",
+      "display_name": "llama3.2",
+      "context_window": 131072,
+      "size_bytes": 2019393189,
+      "parameter_size": "3.2B",
+      "quantization_level": "Q4_K_M",
+      "family": "llama",
+      "supports_tools": false,
+      "supports_vision": true,
+      "supports_thinking": false,
+      "thinking_allow_disable": false
+    }
+  ],
+  "cached": false
+}

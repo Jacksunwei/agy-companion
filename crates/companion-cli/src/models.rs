@@ -4,7 +4,8 @@ use std::path::PathBuf;
 use companion_core::{
     AuthStore, CURATED_GEMINI_MODELS, CanonicalModelRef, FileAuthStore, ProviderId,
     encode_routing_slug, normalize_ollama_config_model_id, normalize_openrouter_config_model_id,
-    validate_opencode_go_model, validate_openrouter_config_model_id,
+    validate_ollama_local_model_id, validate_opencode_go_model,
+    validate_openrouter_config_model_id,
 };
 use serde::{Deserialize, Serialize};
 
@@ -76,6 +77,26 @@ pub fn build_custom_models_config_with_all_providers(
     openrouter_enabled_models: &[String],
     opencode_go_enabled_models: &[String],
 ) -> Result<ModelsConfigSnippet, CliError> {
+    build_custom_models_config_with_all_providers_and_local(
+        port,
+        default_model,
+        ollama_enabled_models,
+        ollama_default_model,
+        &[],
+        openrouter_enabled_models,
+        opencode_go_enabled_models,
+    )
+}
+
+pub fn build_custom_models_config_with_all_providers_and_local(
+    port: u16,
+    default_model: &str,
+    ollama_enabled_models: &[String],
+    ollama_default_model: &str,
+    ollama_local_enabled_models: &[String],
+    openrouter_enabled_models: &[String],
+    opencode_go_enabled_models: &[String],
+) -> Result<ModelsConfigSnippet, CliError> {
     if port == 0 {
         return Err(CliError::InvalidPort(0));
     }
@@ -84,6 +105,7 @@ pub fn build_custom_models_config_with_all_providers(
         CURATED_GEMINI_MODELS.len()
             + 1
             + ollama_enabled_models.len()
+            + ollama_local_enabled_models.len()
             + openrouter_enabled_models.len()
             + opencode_go_enabled_models.len(),
     );
@@ -113,6 +135,13 @@ pub fn build_custom_models_config_with_all_providers(
             if !norm.is_empty() {
                 push_unique_model(&mut ordered_models, ProviderId::Ollama, norm.as_ref());
             }
+        }
+    }
+
+    for model in ollama_local_enabled_models {
+        let trimmed = model.trim();
+        if !trimmed.is_empty() && validate_ollama_local_model_id(trimmed).is_ok() {
+            push_unique_model(&mut ordered_models, ProviderId::OllamaLocal, trimmed);
         }
     }
 
@@ -192,6 +221,11 @@ pub fn run_models(
     } else {
         &[]
     };
+    let ollama_local_enabled: &[String] = if config.providers.ollama_local.enabled {
+        &config.providers.ollama_local.enabled_models
+    } else {
+        &[]
+    };
     let openrouter_authenticated = auth_store.load_openrouter()?.is_some();
     let openrouter_enabled: &[String] = if openrouter_authenticated {
         &config.providers.openrouter.enabled_models
@@ -203,11 +237,12 @@ pub fn run_models(
     } else {
         &[]
     };
-    let snippet = build_custom_models_config_with_all_providers(
+    let snippet = build_custom_models_config_with_all_providers_and_local(
         port,
         &config.providers.gemini.default_model,
         ollama_enabled,
         &config.providers.ollama.default_model,
+        ollama_local_enabled,
         openrouter_enabled,
         opencode_go_enabled,
     )?;
@@ -497,6 +532,35 @@ mod tests {
         assert_eq!(
             entries[7].model_name,
             "gemini-api://http://127.0.0.1:4141/models/or--deepseek~sdeepseek-v4.1-flash~ctee"
+        );
+    }
+
+    #[test]
+    fn models_appends_canonical_ollama_local_models_including_hf_tags() {
+        let snippet = super::build_custom_models_config_with_all_providers_and_local(
+            4141,
+            "gemini-4-hydrogen",
+            &[],
+            "",
+            &[
+                "qwen3:32b".to_string(),
+                "hf.co/bartowski/Llama-3.3:Q4_K_M".to_string(),
+                "qwen3:32b".to_string(),
+            ],
+            &[],
+            &[],
+        )
+        .expect("build with Local Ollama models");
+        let entries = &snippet.custom_models_config.custom_models;
+        assert_eq!(entries.len(), 7);
+        assert_eq!(
+            entries[5].model_name,
+            "gemini-api://http://127.0.0.1:4141/models/olocal--qwen3~c32b"
+        );
+        assert_eq!(entries[5].label, "Antigravity Companion (qwen3:32b)");
+        assert_eq!(
+            entries[6].model_name,
+            "gemini-api://http://127.0.0.1:4141/models/olocal--hf.co~sbartowski~sLlama-3.3~cQ4_K_M"
         );
     }
 }

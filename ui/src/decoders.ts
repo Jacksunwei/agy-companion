@@ -74,6 +74,21 @@ import type {
   UpdateStatusSnapshot,
 } from "./types.ts";
 import { parseByModel, parseSessionUsage } from "./usage_decoders.ts";
+import {
+  parseGetOllamaLocalModelsResult,
+  parseLocalOllamaModelInfo,
+  parseRedactedOllamaLocalConfig,
+  validateOllamaLocalBaseUrl,
+  validateOllamaLocalNumCtx,
+} from "./ollama_local_decoders.ts";
+
+export {
+  parseGetOllamaLocalModelsResult,
+  parseLocalOllamaModelInfo,
+  parseRedactedOllamaLocalConfig,
+  validateOllamaLocalBaseUrl,
+  validateOllamaLocalNumCtx,
+};
 
 export function normalizeHostPlatform(raw: unknown): HostPlatform {
   if (raw === "macos" || raw === "linux" || raw === "windows") {
@@ -298,6 +313,9 @@ export function parseRedactedConfig(raw: unknown): RedactedConfig | null {
   const ollama = parseRedactedOllamaConfig(raw.providers.ollama);
   if (ollama === null) return null;
 
+  const ollamaLocal = parseRedactedOllamaLocalConfig(raw.providers.ollama_local);
+  if (ollamaLocal === null) return null;
+
   const openrouter = parseRedactedOpenRouterConfig(raw.providers.openrouter);
   if (openrouter === null) return null;
 
@@ -343,6 +361,7 @@ export function parseRedactedConfig(raw: unknown): RedactedConfig | null {
       },
       codex,
       ollama,
+      ollama_local: ollamaLocal,
       openrouter,
       opencode_go: opencodeGo,
     },

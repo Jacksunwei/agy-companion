@@ -26,6 +26,7 @@ use crate::*;
 
 mod codex;
 mod ollama;
+mod ollama_local;
 mod openrouter;
 mod settings_and_core;
 mod subscription;
@@ -53,6 +54,7 @@ fn isolated_ui_server_options(tmp: &TempDir) -> UiServerOptions {
         update_status_provider: None,
         agy_projects_dir: None,
         openrouter_metadata_cache: None,
+        local_ollama_catalog: None,
         #[cfg(feature = "sqlite")]
         trust_loopback_codex_quota_fixture: false,
     }

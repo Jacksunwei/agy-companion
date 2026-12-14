@@ -6,6 +6,8 @@ pub mod cloudcode;
 pub mod dev_debug;
 mod hot_reload;
 #[cfg(test)]
+mod ollama_local_tests;
+#[cfg(test)]
 mod opencode_go_tests;
 pub mod routes;
 mod rss;
@@ -26,15 +28,17 @@ use std::time::{Duration, Instant};
 use companion_core::{
     ApiKey, AuthStore, CloudCodeUpstream, Config, CoreError, DEFAULT_CLOUDCODE_UPSTREAM_URL,
     DEFAULT_CODEX_BASE_URL, DEFAULT_CODEX_MODEL, DEFAULT_GEMINI_MODEL, DEFAULT_OLLAMA_BASE_URL,
-    DEFAULT_OLLAMA_MODEL, DEFAULT_OPENROUTER_BASE_URL, DEFAULT_TIMEOUT_SECS, FileAuthStore,
-    FsError, MemoryAuthStore, OllamaCredentials, OpenRouterCredentials, OpenRouterModelPriceRecord,
-    UpstreamModelCatalog, UsageSink, WakeDetector, default_enabled_gemini_models,
-    find_curated_openrouter_model, is_placeholder_api_key,
+    DEFAULT_OLLAMA_LOCAL_BASE_URL, DEFAULT_OLLAMA_MODEL, DEFAULT_OPENROUTER_BASE_URL,
+    DEFAULT_TIMEOUT_SECS, FileAuthStore, FsError, LocalOllamaModelInfo, MemoryAuthStore,
+    OllamaCredentials, OpenRouterCredentials, OpenRouterModelPriceRecord, UpstreamModelCatalog,
+    UsageSink, WakeDetector, default_enabled_gemini_models, find_curated_openrouter_model,
+    is_placeholder_api_key,
 };
 use companion_providers::{
     CodexAuth, CodexAuthManager, CodexAuthOptions, CodexProvider, CodexQuotaPublisher,
-    GeminiProvider, OllamaProvider, OpenCodeGoProvider, OpenRouterCatalogPriceObserver,
-    OpenRouterProvider, ProviderAdapter, ProviderError, UsageCostObserver,
+    GeminiProvider, LocalOllamaCatalogCache, OllamaProvider, OpenCodeGoProvider,
+    OpenRouterCatalogPriceObserver, OpenRouterProvider, ProviderAdapter, ProviderError,
+    UsageCostObserver,
 };
 use thiserror::Error;
 use tokio::net::TcpListener;
@@ -46,8 +50,9 @@ use hot_reload::HotReloadProvider;
 pub use cloudcode::{
     CloudCodeClient, CloudCodeError, MAX_CLOUDCODE_CATALOG_BYTES, is_cloudcode_path,
     merge_available_models, merge_available_models_all_providers,
-    merge_available_models_multi_provider, merge_available_models_with_openrouter,
-    merge_available_models_with_openrouter_and_metadata, validate_cloudcode_path,
+    merge_available_models_multi_provider, merge_available_models_with_ollama_local,
+    merge_available_models_with_openrouter, merge_available_models_with_openrouter_and_metadata,
+    validate_cloudcode_path,
 };
 
 /// SQLite-free in-memory cache of `/api/v1/models` metadata used to hydrate dynamic OpenRouter
@@ -95,6 +100,8 @@ pub(crate) struct ActiveProvider {
     pub(crate) provider: Arc<dyn ProviderAdapter>,
     pub(crate) codex_provider: Option<Arc<dyn ProviderAdapter>>,
     pub(crate) ollama_provider: Option<Arc<dyn ProviderAdapter>>,
+    pub(crate) ollama_local_provider: Option<Arc<dyn ProviderAdapter>>,
+    pub(crate) ollama_local_client: Option<Arc<OllamaProvider>>,
     pub(crate) openrouter_provider: Option<Arc<dyn ProviderAdapter>>,
     pub(crate) openrouter_client: Option<Arc<OpenRouterProvider>>,
     pub(crate) cloudcode: Arc<CloudCodeClient>,
@@ -113,6 +120,11 @@ pub(crate) struct ActiveProvider {
     pub(crate) ollama_timeout_secs: u64,
     pub(crate) ollama_default_model: String,
     pub(crate) ollama_enabled_models: Vec<String>,
+    pub(crate) ollama_local_enabled: bool,
+    pub(crate) ollama_local_base_url: String,
+    pub(crate) ollama_local_timeout_secs: u64,
+    pub(crate) ollama_local_num_ctx: Option<u64>,
+    pub(crate) ollama_local_enabled_models: Vec<String>,
     pub(crate) openrouter_authenticated: bool,
     pub(crate) openrouter_base_url: String,
     pub(crate) openrouter_timeout_secs: u64,
@@ -141,6 +153,7 @@ pub struct ProxyStateOptions {
     pub openrouter_price_observer: Option<Arc<dyn OpenRouterCatalogPriceObserver>>,
     pub openrouter_metadata_cache: Option<OpenRouterMetadataCache>,
     pub openrouter_metadata_loader: Option<OpenRouterMetadataLoader>,
+    pub local_ollama_catalog: Option<Arc<LocalOllamaCatalogCache>>,
     pub wake_detector: Option<Arc<WakeDetector>>,
     #[cfg(feature = "dev-debug")]
     pub debug_config_path: Option<PathBuf>,
@@ -179,6 +192,10 @@ impl fmt::Debug for ProxyStateOptions {
                 "has_openrouter_metadata_loader",
                 &self.openrouter_metadata_loader.is_some(),
             )
+            .field(
+                "has_local_ollama_catalog",
+                &self.local_ollama_catalog.is_some(),
+            )
             .field("has_wake_detector", &self.wake_detector.is_some());
         #[cfg(feature = "dev-debug")]
         s.field("debug_config_path", &self.debug_config_path)
@@ -203,6 +220,7 @@ impl Default for ProxyStateOptions {
             openrouter_price_observer: None,
             openrouter_metadata_cache: None,
             openrouter_metadata_loader: None,
+            local_ollama_catalog: None,
             wake_detector: None,
             #[cfg(feature = "dev-debug")]
             debug_config_path: None,
@@ -224,6 +242,7 @@ struct ProxyStateInner {
     openrouter_metadata_cache: OpenRouterMetadataCache,
     openrouter_metadata_loader: Option<OpenRouterMetadataLoader>,
     last_openrouter_metadata_reload: Mutex<Option<Instant>>,
+    local_ollama_catalog: Arc<LocalOllamaCatalogCache>,
     activity: Arc<ActivityTracker>,
     wake_detector: Arc<WakeDetector>,
     rss: rss::RssSampler,
@@ -272,6 +291,8 @@ impl ProxyState {
                     provider,
                     codex_provider: None,
                     ollama_provider: None,
+                    ollama_local_provider: None,
+                    ollama_local_client: None,
                     openrouter_provider: None,
                     openrouter_client: None,
                     cloudcode,
@@ -290,6 +311,11 @@ impl ProxyState {
                     ollama_timeout_secs: DEFAULT_TIMEOUT_SECS,
                     ollama_default_model: DEFAULT_OLLAMA_MODEL.to_string(),
                     ollama_enabled_models: Vec::new(),
+                    ollama_local_enabled: false,
+                    ollama_local_base_url: DEFAULT_OLLAMA_LOCAL_BASE_URL.to_string(),
+                    ollama_local_timeout_secs: DEFAULT_TIMEOUT_SECS,
+                    ollama_local_num_ctx: None,
+                    ollama_local_enabled_models: Vec::new(),
                     openrouter_authenticated: false,
                     openrouter_base_url: DEFAULT_OPENROUTER_BASE_URL.to_string(),
                     openrouter_timeout_secs: DEFAULT_TIMEOUT_SECS,
@@ -306,6 +332,7 @@ impl ProxyState {
                 openrouter_metadata_cache: Arc::new(RwLock::new(HashMap::new())),
                 openrouter_metadata_loader: None,
                 last_openrouter_metadata_reload: Mutex::new(None),
+                local_ollama_catalog: Arc::new(LocalOllamaCatalogCache::default()),
                 activity: Arc::new(ActivityTracker::new()),
                 wake_detector,
                 rss: rss::RssSampler::new(),
@@ -370,6 +397,11 @@ impl ProxyState {
         let initial_codex_creds = auth_store.load_codex()?;
         let initial_ollama_creds = auth_store.load_ollama()?;
         let initial_openrouter_creds = auth_store.load_openrouter()?;
+        let local_ollama_catalog = options.local_ollama_catalog.unwrap_or_else(|| {
+            Arc::new(LocalOllamaCatalogCache::new(
+                config.providers.ollama_local.base_url.clone(),
+            ))
+        });
         let active = build_active_provider(
             &config,
             initial_gemini_creds.as_ref().map(|c| &c.api_key),
@@ -383,6 +415,7 @@ impl ProxyState {
             options.codex_quota_publisher.as_ref(),
             options.openrouter_cost_observer.as_ref(),
             options.openrouter_price_observer.as_ref(),
+            &local_ollama_catalog,
             &wake_detector,
             Some(&auth_store),
             None,
@@ -416,6 +449,7 @@ impl ProxyState {
                 options.codex_quota_publisher,
                 options.openrouter_cost_observer,
                 options.openrouter_price_observer,
+                Arc::clone(&local_ollama_catalog),
                 Arc::clone(&wake_detector),
             )?)),
             None => ProviderSource::Static(Box::new(active)),
@@ -434,6 +468,7 @@ impl ProxyState {
                     .unwrap_or_else(|| Arc::new(RwLock::new(HashMap::new()))),
                 openrouter_metadata_loader: options.openrouter_metadata_loader,
                 last_openrouter_metadata_reload: Mutex::new(None),
+                local_ollama_catalog,
                 activity: Arc::new(ActivityTracker::new()),
                 wake_detector,
                 rss: rss::RssSampler::new(),
@@ -460,6 +495,24 @@ impl ProxyState {
 
     pub fn openrouter_metadata_cache(&self) -> &OpenRouterMetadataCache {
         &self.inner.openrouter_metadata_cache
+    }
+
+    pub fn local_ollama_catalog(&self) -> &Arc<LocalOllamaCatalogCache> {
+        &self.inner.local_ollama_catalog
+    }
+
+    pub(crate) fn snapshot_ollama_local_metadata(
+        &self,
+        ollama_local_models: &[String],
+    ) -> HashMap<String, LocalOllamaModelInfo> {
+        let mut snapshot = HashMap::with_capacity(ollama_local_models.len());
+        for raw_id in ollama_local_models {
+            let trimmed = raw_id.trim();
+            if let Some(info) = self.inner.local_ollama_catalog.get_model(trimmed) {
+                snapshot.insert(trimmed.to_string(), info);
+            }
+        }
+        snapshot
     }
 
     /// Snapshots cached OpenRouter `/api/v1/models` metadata for `openrouter_models`.
@@ -554,6 +607,11 @@ impl ProxyState {
         self.active_provider().await.openrouter_client
     }
 
+    /// Returns the currently active, hot-reloaded Local [`OllamaProvider`] when enabled.
+    pub async fn ollama_local_provider(&self) -> Option<Arc<OllamaProvider>> {
+        self.active_provider().await.ollama_local_client
+    }
+
     pub(crate) fn role(&self) -> Option<&str> {
         self.inner.role.as_deref()
     }
@@ -627,6 +685,7 @@ pub(crate) fn build_active_provider(
     codex_quota_publisher: Option<&CodexQuotaPublisher>,
     openrouter_cost_observer: Option<&Arc<dyn UsageCostObserver>>,
     openrouter_price_observer: Option<&Arc<dyn OpenRouterCatalogPriceObserver>>,
+    local_ollama_catalog: &Arc<LocalOllamaCatalogCache>,
     wake_detector: &Arc<WakeDetector>,
     auth_store: Option<&Arc<dyn AuthStore>>,
     previous_active: Option<&ActiveProvider>,
@@ -678,6 +737,38 @@ pub(crate) fn build_active_provider(
             ollama_creds,
             Arc::clone(wake_detector),
         )?)),
+    };
+    let ollama_local_cfg = &config.providers.ollama_local;
+    let (ollama_local_client, ollama_local_provider): (
+        Option<Arc<OllamaProvider>>,
+        Option<Arc<dyn ProviderAdapter>>,
+    ) = if !ollama_local_cfg.enabled {
+        (None, None)
+    } else {
+        match previous_active {
+            Some(prev)
+                if prev.ollama_local_enabled
+                    && prev.ollama_local_base_url == ollama_local_cfg.base_url
+                    && prev.ollama_local_timeout_secs == ollama_local_cfg.timeout_secs
+                    && prev.ollama_local_num_ctx == ollama_local_cfg.num_ctx
+                    && let Some(ref existing) = prev.ollama_local_client =>
+            {
+                let client = Arc::clone(existing);
+                let adapter: Arc<dyn ProviderAdapter> =
+                    Arc::clone(&client) as Arc<dyn ProviderAdapter>;
+                (Some(client), Some(adapter))
+            }
+            _ => {
+                let client = Arc::new(OllamaProvider::from_local_config_with_catalog(
+                    ollama_local_cfg,
+                    Arc::clone(wake_detector),
+                    Arc::clone(local_ollama_catalog),
+                )?);
+                let adapter: Arc<dyn ProviderAdapter> =
+                    Arc::clone(&client) as Arc<dyn ProviderAdapter>;
+                (Some(client), Some(adapter))
+            }
+        }
     };
     let openrouter_authenticated = openrouter_creds.is_some_and(|creds| {
         !is_placeholder_api_key(creds.api_key.expose()) && creds.validate().is_ok()
@@ -757,6 +848,8 @@ pub(crate) fn build_active_provider(
         provider: Arc::new(provider),
         codex_provider: Some(codex_provider),
         ollama_provider,
+        ollama_local_provider,
+        ollama_local_client,
         openrouter_provider,
         openrouter_client,
         cloudcode,
@@ -775,6 +868,11 @@ pub(crate) fn build_active_provider(
         ollama_timeout_secs: config.providers.ollama.timeout_secs,
         ollama_default_model: config.providers.ollama.default_model.clone(),
         ollama_enabled_models: config.providers.ollama.enabled_models.clone(),
+        ollama_local_enabled: ollama_local_cfg.enabled,
+        ollama_local_base_url: ollama_local_cfg.base_url.clone(),
+        ollama_local_timeout_secs: ollama_local_cfg.timeout_secs,
+        ollama_local_num_ctx: ollama_local_cfg.num_ctx,
+        ollama_local_enabled_models: ollama_local_cfg.enabled_models.clone(),
         openrouter_authenticated,
         openrouter_base_url: config.providers.openrouter.base_url.clone(),
         openrouter_timeout_secs: config.providers.openrouter.timeout_secs,

@@ -97,7 +97,7 @@ pub(super) async fn proxy_gemini_handler(
             | RoutingSlugError::EmptyUpstreamModel
             | RoutingSlugError::InvalidUpstreamModel(_),
         ) => {
-            let msg = "unsupported model: only Gemini 3.8+ and Gemini 4+, supported OpenAI Codex, Ollama, OpenRouter, or OpenCode Go models are supported (unset GOOGLE_GEMINI_BASE_URL to reach Gemini API directly)";
+            let msg = "unsupported model: only Gemini 3.8+ and Gemini 4+, supported OpenAI Codex, Ollama, Ollama Local, OpenRouter, or OpenCode Go models are supported (unset GOOGLE_GEMINI_BASE_URL to reach Gemini API directly)";
             #[cfg(feature = "dev-debug")]
             if let Some(session) = debug_session {
                 session.emit_early_json_error(StatusCode::BAD_REQUEST, msg, msg);
@@ -189,6 +189,25 @@ pub(super) async fn proxy_gemini_handler(
                 path_and_query.to_string(),
             )
         }
+        ProviderId::OllamaLocal => {
+            let Some(ollama_local) = active.ollama_local_provider.as_ref() else {
+                let msg =
+                    "Ollama Local is not enabled — enable it in Antigravity Companion settings";
+                #[cfg(feature = "dev-debug")]
+                if let Some(mut session) = debug_session {
+                    session.set_provider(UsageOrigin::OllamaLocalProxy.provider());
+                    session.set_model(Some(routed.target.upstream_model.clone()));
+                    session.emit_early_json_error(StatusCode::SERVICE_UNAVAILABLE, msg, msg);
+                }
+                return json_error_response(StatusCode::SERVICE_UNAVAILABLE, msg);
+            };
+            (
+                Arc::clone(ollama_local),
+                UsageOrigin::OllamaLocalProxy,
+                None,
+                path_and_query.to_string(),
+            )
+        }
         ProviderId::OpenRouter => {
             let Some(openrouter) = active.openrouter_provider.as_ref() else {
                 let msg = "OpenRouter API key is not configured — add it in Antigravity Companion settings";
@@ -245,7 +264,9 @@ pub(super) async fn proxy_gemini_handler(
         ProviderId::Gemini | ProviderId::OpenAiCodex | ProviderId::Ollama => {
             companion_core::canonicalize_model_id(&concrete_upstream)
         }
-        ProviderId::OpenRouter | ProviderId::OpenCodeGo => concrete_upstream.into_owned(),
+        ProviderId::OllamaLocal | ProviderId::OpenRouter | ProviderId::OpenCodeGo => {
+            concrete_upstream.into_owned()
+        }
     };
 
     #[cfg(feature = "dev-debug")]

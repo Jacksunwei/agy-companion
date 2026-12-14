@@ -6,19 +6,28 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+mod ollama_local;
+
+use ollama_local::RawOllamaLocalConfig;
+pub use ollama_local::{OllamaLocalConfig, OllamaLocalConfigPatch};
+
 use crate::auth::{CodexCredentials, GeminiCredentials, OllamaCredentials, OpenRouterCredentials};
 use crate::fs_safe::{self, FsError, SymlinkPolicy};
+pub use crate::models::DEFAULT_OLLAMA_LOCAL_BASE_URL;
 use crate::models::{
-    DEFAULT_CODEX_MODEL, DEFAULT_GEMINI_MODEL, DEFAULT_OLLAMA_MODEL, default_enabled_codex_models,
-    default_enabled_gemini_models, default_enabled_ollama_models,
-    default_enabled_openrouter_models, normalize_enabled_codex_models,
-    normalize_enabled_gemini_models, normalize_enabled_ollama_models,
+    DEFAULT_CODEX_MODEL, DEFAULT_GEMINI_MODEL, DEFAULT_OLLAMA_MODEL,
+    MAX_OLLAMA_LOCAL_ENABLED_MODELS, default_enabled_codex_models, default_enabled_gemini_models,
+    default_enabled_ollama_models, default_enabled_openrouter_models,
+    normalize_enabled_codex_models, normalize_enabled_gemini_models,
+    normalize_enabled_ollama_local_models, normalize_enabled_ollama_models,
     normalize_enabled_openrouter_models, normalize_ollama_config_model_id, validate_codex_model,
-    validate_gemini_model, validate_ollama_model, validate_openrouter_config_model_id,
+    validate_gemini_model, validate_ollama_local_model_id, validate_ollama_local_num_ctx,
+    validate_ollama_model, validate_openrouter_config_model_id,
 };
 use crate::redaction::{
     RedactedCodexConfig, RedactedConfig, RedactedGeminiConfig, RedactedOllamaConfig,
-    RedactedOpenCodeGoConfig, RedactedOpenRouterConfig, RedactedProvidersConfig, api_key_hint,
+    RedactedOllamaLocalConfig, RedactedOpenCodeGoConfig, RedactedOpenRouterConfig,
+    RedactedProvidersConfig, api_key_hint,
 };
 use crate::validation::{validate_trimmed_ascii_field, validate_upstream_url};
 
@@ -411,6 +420,8 @@ pub struct ProvidersConfig {
     pub gemini: GeminiConfig,
     pub codex: CodexConfig,
     pub ollama: OllamaConfig,
+    #[serde(default, skip_serializing_if = "OllamaLocalConfig::is_default")]
+    pub ollama_local: OllamaLocalConfig,
     #[serde(default, skip_serializing_if = "OpenRouterConfig::is_default")]
     pub openrouter: OpenRouterConfig,
     #[serde(default, skip_serializing_if = "OpenCodeGoConfig::is_default")]
@@ -512,6 +523,7 @@ pub struct ProvidersConfigPatch {
     pub gemini: Option<GeminiConfigPatch>,
     pub codex: Option<CodexConfigPatch>,
     pub ollama: Option<OllamaConfigPatch>,
+    pub ollama_local: Option<OllamaLocalConfigPatch>,
     pub openrouter: Option<OpenRouterConfigPatch>,
     pub opencode_go: Option<OpenCodeGoConfigPatch>,
 }
@@ -648,6 +660,7 @@ struct RawProvidersConfig {
     gemini: RawGeminiConfig,
     codex: RawCodexConfig,
     ollama: RawOllamaConfig,
+    ollama_local: RawOllamaLocalConfig,
     openrouter: RawOpenRouterConfig,
     opencode_go: OpenCodeGoConfig,
 }
@@ -1001,6 +1014,7 @@ impl Config {
         if self.providers.gemini.timeout_secs == 0
             || self.providers.codex.timeout_secs == 0
             || self.providers.ollama.timeout_secs == 0
+            || self.providers.ollama_local.timeout_secs == 0
             || self.providers.openrouter.timeout_secs == 0
             || self.providers.opencode_go.timeout_secs == 0
         {
@@ -1024,6 +1038,21 @@ impl Config {
             validate_ollama_model(model)?;
         }
         validate_upstream_url(&self.providers.ollama.base_url)?;
+
+        if self.providers.ollama_local.enabled_models.len() > MAX_OLLAMA_LOCAL_ENABLED_MODELS {
+            return Err(CoreError::InvalidModel {
+                reason: format!(
+                    "ollama_local enabled_models exceeds maximum of {MAX_OLLAMA_LOCAL_ENABLED_MODELS} models"
+                ),
+            });
+        }
+        for model in &self.providers.ollama_local.enabled_models {
+            validate_ollama_local_model_id(model)?;
+        }
+        validate_upstream_url(&self.providers.ollama_local.base_url)?;
+        if let Some(num_ctx) = self.providers.ollama_local.num_ctx {
+            validate_ollama_local_num_ctx(num_ctx)?;
+        }
 
         if self.providers.openrouter.enabled_models.len() > MAX_OPENROUTER_ENABLED_MODELS {
             return Err(CoreError::InvalidModel {
@@ -1125,6 +1154,13 @@ impl Config {
                     api_key_configured: ollama_hint.is_some(),
                     api_key_hint: ollama_hint,
                 },
+                ollama_local: RedactedOllamaLocalConfig {
+                    enabled: self.providers.ollama_local.enabled,
+                    base_url: self.providers.ollama_local.base_url.clone(),
+                    enabled_models: self.providers.ollama_local.enabled_models.clone(),
+                    timeout_secs: self.providers.ollama_local.timeout_secs,
+                    num_ctx: self.providers.ollama_local.num_ctx,
+                },
                 openrouter: RedactedOpenRouterConfig {
                     base_url: self.providers.openrouter.base_url.clone(),
                     api_key_configured: openrouter_hint.is_some(),
@@ -1178,6 +1214,8 @@ impl Config {
             normalize_ollama_config_model_id(&raw_ollama_default).into_owned();
         let raw_ollama_enabled = raw_cfg.providers.ollama.enabled_models;
         let ollama_enabled_models = normalize_enabled_ollama_models(raw_ollama_enabled.clone())?;
+        let ollama_local_enabled_models =
+            normalize_enabled_ollama_local_models(raw_cfg.providers.ollama_local.enabled_models)?;
         let raw_openrouter_enabled = raw_cfg.providers.openrouter.enabled_models;
         let openrouter_enabled_models =
             normalize_enabled_openrouter_models(raw_openrouter_enabled.clone())?;
@@ -1211,6 +1249,13 @@ impl Config {
                     default_model: ollama_default_model,
                     enabled_models: ollama_enabled_models,
                     timeout_secs: raw_cfg.providers.ollama.timeout_secs,
+                },
+                ollama_local: OllamaLocalConfig {
+                    enabled: raw_cfg.providers.ollama_local.enabled,
+                    base_url: raw_cfg.providers.ollama_local.base_url,
+                    enabled_models: ollama_local_enabled_models,
+                    timeout_secs: raw_cfg.providers.ollama_local.timeout_secs,
+                    num_ctx: raw_cfg.providers.ollama_local.num_ctx,
                 },
                 openrouter: OpenRouterConfig {
                     base_url: raw_cfg.providers.openrouter.base_url,
@@ -1381,6 +1426,41 @@ impl Config {
                         return Err(CoreError::InvalidTimeout);
                     }
                     next.providers.ollama.timeout_secs = secs;
+                }
+            }
+            if let Some(ollama_local) = providers.ollama_local {
+                if let Some(enabled) = ollama_local.enabled {
+                    next.providers.ollama_local.enabled = enabled;
+                }
+                if let Some(raw_models) = ollama_local.enabled_models {
+                    let mut trimmed_models = Vec::with_capacity(raw_models.len());
+                    for raw_model in raw_models {
+                        let trimmed = validate_trimmed_ascii_field(
+                            &raw_model,
+                            "ollama_local.enabled_models",
+                        )?;
+                        trimmed_models.push(trimmed);
+                    }
+                    next.providers.ollama_local.enabled_models =
+                        normalize_enabled_ollama_local_models(trimmed_models)?;
+                }
+                if let Some(raw_base_url) = ollama_local.base_url {
+                    let trimmed =
+                        validate_trimmed_ascii_field(&raw_base_url, "ollama_local.base_url")?;
+                    validate_upstream_url(&trimmed)?;
+                    next.providers.ollama_local.base_url = trimmed;
+                }
+                if let Some(secs) = ollama_local.timeout_secs {
+                    if secs == 0 {
+                        return Err(CoreError::InvalidTimeout);
+                    }
+                    next.providers.ollama_local.timeout_secs = secs;
+                }
+                if let Some(num_ctx_opt) = ollama_local.num_ctx {
+                    if let Some(num_ctx) = num_ctx_opt {
+                        validate_ollama_local_num_ctx(num_ctx)?;
+                    }
+                    next.providers.ollama_local.num_ctx = num_ctx_opt;
                 }
             }
             if let Some(openrouter) = providers.openrouter {

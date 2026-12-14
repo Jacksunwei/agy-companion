@@ -17,6 +17,7 @@ import {
 import { createFooterController } from "./footer.ts";
 import { createLifecycleController } from "./lifecycle.ts";
 import { createMonitorController } from "./monitor.ts";
+import { setLiveOllamaLocalNumCtxOverride } from "./pricing.ts";
 import { createProviderActions } from "./provider_actions.ts";
 import { createSettingsView } from "./settings.ts";
 import {
@@ -501,6 +502,8 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       prevSnap?.codex_login_pending === true || state.codexAuthorizeUrl !== null;
     const wasOpenRouterConfigured =
       prevSnap?.config.providers.openrouter.api_key_configured === true;
+    const wasOllamaLocalEnabled =
+      prevSnap?.config.providers.ollama_local?.enabled === true;
 
     state.snapshot = snap;
     state.loadError = null;
@@ -532,6 +535,12 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     } else if (snap.openrouter_key_status !== undefined && snap.openrouter_key_status !== null) {
       state.openrouterKeyStatus = snap.openrouter_key_status;
       state.openrouterKeyStaleError = snap.openrouter_key_status.last_error ?? null;
+    }
+    const isOllamaLocalEnabled = snap.config.providers.ollama_local?.enabled === true;
+    setLiveOllamaLocalNumCtxOverride(snap.config.providers.ollama_local?.num_ctx ?? null);
+    if (!isOllamaLocalEnabled) {
+      state.ollamaLocalCatalogError = null;
+      state.ollamaLocalReachable = null;
     }
     if (snap.proxy.reachable) {
       state.unhealthyStreak = 0;
@@ -588,6 +597,9 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     if (!wasOpenRouterConfigured && isOpenRouterConfigured && state.connected && !state.standalone) {
       void providerActions.loadOpenRouterCatalog(false);
       void providerActions.loadOpenRouterKeyStatus(false);
+    }
+    if (!wasOllamaLocalEnabled && isOllamaLocalEnabled && state.connected && !state.standalone) {
+      void providerActions.loadOllamaLocalModels(false);
     }
   }
 

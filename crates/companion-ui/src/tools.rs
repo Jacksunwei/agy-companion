@@ -12,19 +12,22 @@ use companion_core::ollama_quota::OllamaQuotaStore;
 use companion_core::openrouter_quota::OpenRouterQuotaStore;
 use companion_core::{
     ApiKey, AuthStore, Config, CoreError, GeminiCredentials, OllamaCredentials,
-    OpenRouterCredentials, SecretString, SessionUsage, UsageRange, UsageSummary,
-    validate_openrouter_api_key,
+    OpenRouterCredentials, SecretString, SessionUsage, UsageRange, UsageSummary, WakeDetector,
+    validate_openrouter_api_key, validate_trimmed_ascii_field, validate_upstream_url,
 };
 use companion_providers::{
-    CodexAuth, CodexProvider, GeminiProvider, OllamaProvider, OpenRouterProvider, ProviderAdapter,
+    CodexAuth, CodexProvider, DEFAULT_LOCAL_OLLAMA_CATALOG_TTL,
+    DEFAULT_LOCAL_OLLAMA_DISCOVERY_TIMEOUT, GeminiProvider, OllamaProvider, OpenRouterProvider,
+    ProviderAdapter,
 };
 #[cfg(feature = "sqlite")]
 use companion_providers::{CodexQuotaPublisher, OllamaQuotaError};
 
 use crate::server::{CompanionUiServer, LoadedCodexAuth, LoadedConfigAndAuth};
 use crate::types::{
-    ApiKeyPatch, SaveSettingsArgs, SettingsSnapshot, SplitSettingsPatch, StartCodexLoginPayload,
-    TestConnectionPayload, TestConnectionProvider,
+    ApiKeyPatch, GetOllamaLocalModelsArgs, GetOllamaLocalModelsResult, SaveSettingsArgs,
+    SettingsSnapshot, SplitSettingsPatch, StartCodexLoginPayload, TestConnectionPayload,
+    TestConnectionProvider,
 };
 
 pub(crate) const MAX_TEST_CONNECTION_TIMEOUT_SECS: u64 = 15;
@@ -633,6 +636,39 @@ impl CompanionUiServer {
 
                 Ok(payload)
             }
+            TestConnectionProvider::OllamaLocal => {
+                let timeout = self
+                    .options
+                    .test_connection_timeout_override
+                    .unwrap_or(DEFAULT_LOCAL_OLLAMA_DISCOVERY_TIMEOUT);
+                let provider = match OllamaProvider::from_local_config_with_catalog(
+                    &cfg.providers.ollama_local,
+                    Arc::new(WakeDetector::new()),
+                    Arc::clone(&self.local_ollama_catalog),
+                ) {
+                    Ok(provider) => provider,
+                    Err(err) => {
+                        return Ok(TestConnectionPayload {
+                            ok: false,
+                            message: err.to_string(),
+                        });
+                    }
+                };
+                match provider.discover_local_models(timeout).await {
+                    Ok(models) => {
+                        let count = models.len();
+                        let noun = if count == 1 { "model" } else { "models" };
+                        Ok(TestConnectionPayload {
+                            ok: true,
+                            message: format!("Connected \u{00b7} Ollama Local ({count} {noun})"),
+                        })
+                    }
+                    Err(err) => Ok(TestConnectionPayload {
+                        ok: false,
+                        message: err.to_string(),
+                    }),
+                }
+            }
             TestConnectionProvider::OpenRouter => {
                 let timeout = self.openrouter_probe_timeout(&cfg);
                 let provider = match OpenRouterProvider::from_config_with_timeout(
@@ -887,6 +923,62 @@ impl CompanionUiServer {
                 conversation_id,
             )
             .await)
+    }
+
+    pub async fn get_ollama_local_models(
+        &self,
+        args: GetOllamaLocalModelsArgs,
+    ) -> Result<GetOllamaLocalModelsResult, String> {
+        let mut cfg = self.load_config_blocking().await?;
+        if let Some(raw_url) = args.base_url {
+            let trimmed = validate_trimmed_ascii_field(&raw_url, "ollama_local.base_url")
+                .map_err(|err| err.to_string())?;
+            if !trimmed.is_empty() {
+                validate_upstream_url(&trimmed).map_err(|err| err.to_string())?;
+                cfg.providers.ollama_local.base_url = trimmed;
+            }
+        }
+        let provider = OllamaProvider::from_local_config_with_catalog(
+            &cfg.providers.ollama_local,
+            Arc::new(WakeDetector::new()),
+            Arc::clone(&self.local_ollama_catalog),
+        )
+        .map_err(|err| err.to_string())?;
+
+        let force_refresh = args.force_refresh.unwrap_or(false);
+        let normalized_url = provider.normalized_base_url().to_string();
+        if !force_refresh
+            && self
+                .local_ollama_catalog
+                .is_fresh(&normalized_url, DEFAULT_LOCAL_OLLAMA_CATALOG_TTL)
+        {
+            let snap = self.local_ollama_catalog.snapshot();
+            return Ok(GetOllamaLocalModelsResult {
+                reachable: true,
+                models: snap.models,
+                cached: true,
+                error: None,
+            });
+        }
+
+        let timeout = self
+            .options
+            .test_connection_timeout_override
+            .unwrap_or(DEFAULT_LOCAL_OLLAMA_DISCOVERY_TIMEOUT);
+        match provider.discover_local_models(timeout).await {
+            Ok(models) => Ok(GetOllamaLocalModelsResult {
+                reachable: true,
+                models,
+                cached: false,
+                error: None,
+            }),
+            Err(err) => Ok(GetOllamaLocalModelsResult {
+                reachable: false,
+                models: Vec::new(),
+                cached: false,
+                error: Some(err.to_string()),
+            }),
+        }
     }
 
     pub async fn get_usage_summary(&self, range: UsageRange) -> Result<UsageSummary, String> {

@@ -3633,6 +3633,47 @@ legend.field-lbl {
   }
 }
 
+/* =====================================================================
+ * Ollama Local Endpoint & Context Override Form
+ * ===================================================================== */
+.olocal-form {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.olocal-ctx-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  min-width: 0;
+}
+
+.olocal-ctx-label {
+  font-size: 0.71875rem;
+  font-weight: 500;
+  color: var(--fg-2);
+  white-space: nowrap;
+}
+
+.olocal-ctx-inp {
+  width: 112px;
+  height: 26px;
+  padding: 0 7px;
+  font-size: 0.75rem;
+}
+
+.olocal-ctx-hint {
+  font-size: 0.6875rem;
+  color: var(--fg-3);
+}
+
+.olocal-form .inp[aria-invalid="true"],
+.olocal-form .inp:user-invalid {
+  border-color: var(--err);
+}
+
 @media (prefers-reduced-motion: reduce) {
   .tab-panel > section.card,
   .icon-tab,

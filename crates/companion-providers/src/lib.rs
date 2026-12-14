@@ -95,14 +95,18 @@ pub use ls_client::{
     MAX_LS_RESPONSE_BYTES, TRAJECTORY_VERBOSITY_PROD_UI,
 };
 pub use ollama::{
-    DEFAULT_MAX_NDJSON_LINE_BYTES, DEFAULT_OLLAMA_QUOTA_TIMEOUT, MAX_OLLAMA_CALL_ID_LEN,
+    DEFAULT_LOCAL_OLLAMA_CATALOG_TTL, DEFAULT_LOCAL_OLLAMA_DISCOVERY_TIMEOUT,
+    DEFAULT_MAX_NDJSON_LINE_BYTES, DEFAULT_OLLAMA_QUOTA_TIMEOUT, LocalOllamaCatalogCache,
+    LocalOllamaCatalogSnapshot, LocalOllamaShowMetadata, LocalOllamaTagSummary,
+    MAX_LOCAL_OLLAMA_SHOW_BODY_BYTES, MAX_LOCAL_OLLAMA_SHOW_CONCURRENCY, MAX_OLLAMA_CALL_ID_LEN,
     MAX_OLLAMA_QUOTA_BODY_BYTES, NdjsonByteStream, NdjsonLineDecoder, NdjsonToGeminiSseStream,
-    OllamaChatMessage, OllamaChatRequest, OllamaChatResponse, OllamaNdjsonTranslator,
+    OllamaChatMessage, OllamaChatRequest, OllamaChatResponse, OllamaMode, OllamaNdjsonTranslator,
     OllamaOptions, OllamaProvider, OllamaQuotaClient, OllamaQuotaError, OllamaResponseMessage,
     OllamaResponseToolCall, OllamaResponseToolFunction, OllamaStreamTranslation, OllamaThinkValue,
     OllamaTool, OllamaToolCall, OllamaToolCallFunction, OllamaToolFunction, OllamaUsageBucket,
     OllamaUsageRange, OllamaUsageSnapshot, OllamaUsageTotals, curated_ollama_models_list,
-    parse_balance_response, parse_gemini_ollama_path, parse_usage_response,
+    merge_tag_and_show, parse_balance_response, parse_gemini_ollama_path,
+    parse_local_ollama_show_response, parse_local_ollama_tags, parse_usage_response,
     sanitize_ollama_error_json, synthesize_ollama_response_id, translate_gemini_to_ollama_request,
     translate_ollama_unary_response,
 };

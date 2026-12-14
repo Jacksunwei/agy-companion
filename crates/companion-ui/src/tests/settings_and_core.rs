@@ -665,6 +665,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
                 },
                 codex: RedactedCodexConfig::default(),
                 ollama: RedactedOllamaConfig::default(),
+                ollama_local: companion_core::RedactedOllamaLocalConfig::default(),
                 openrouter: companion_core::RedactedOpenRouterConfig::default(),
             },
             launcher_auto_start: Some(true),

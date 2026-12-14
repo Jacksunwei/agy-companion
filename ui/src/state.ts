@@ -121,6 +121,7 @@ export function hasConfiguredByomProvider(
     snapshot.config.providers.gemini.api_key_configured ||
     snapshot.config.providers.codex.authenticated ||
     snapshot.config.providers.ollama.api_key_configured ||
+    snapshot.config.providers.ollama_local?.enabled === true ||
     snapshot.config.providers.openrouter.api_key_configured
   );
 }
@@ -174,6 +175,7 @@ export function isWriteInFlight(state: AppState, excludeOpenCodeGo = false): boo
     state.codexBusy ||
     state.ollamaSaving ||
     state.ollamaClearing ||
+    state.ollamaLocalBusy === true ||
     state.openrouterSaving === true ||
     state.openrouterClearing === true ||
     state.openrouterZdrSaving === true ||
@@ -493,6 +495,16 @@ export function createInitialAppState(): AppState {
 
     opencodeGoBusy: false,
     openCodeGoConfigured: false,
+
+    ollamaLocalBusy: false,
+    ollamaLocalTesting: false,
+    ollamaLocalCatalogLoading: false,
+    ollamaLocalCatalogFetched: false,
+    ollamaLocalReachable: null,
+    ollamaLocalModels: null,
+    ollamaLocalCatalogError: null,
+    ollamaLocalFeedback: null,
+    ollamaLocalModelFeedback: null,
 
     usageRange: "7d",
     usageUnit: "usd",

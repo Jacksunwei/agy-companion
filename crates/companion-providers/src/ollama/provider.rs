@@ -6,21 +6,29 @@ use std::time::Duration;
 use bytes::Bytes;
 use companion_core::{
     AuthStore, CURATED_OLLAMA_MODELS, CoreError, DEFAULT_OLLAMA_MODEL,
-    FALLBACK_OLLAMA_CONTEXT_WINDOW, FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS, OllamaConfig,
-    OllamaCredentials, OllamaThinkingSupport, ProviderId, RoutingEffort, WakeDetector,
-    find_curated_ollama_model, is_ollama_model, is_placeholder_api_key,
-    is_printable_ascii_with_space, parse_routing_slug, resolve_ollama_upstream_model,
+    FALLBACK_OLLAMA_CONTEXT_WINDOW, FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS, LocalOllamaModelInfo,
+    OllamaConfig, OllamaCredentials, OllamaLocalConfig, OllamaThinkingSupport, ProviderId,
+    RoutingEffort, WakeDetector, find_curated_ollama_model, is_ollama_model,
+    is_placeholder_api_key, is_printable_ascii_with_space, parse_routing_slug,
+    resolve_ollama_upstream_model, validate_ollama_local_model_id, validate_ollama_local_num_ctx,
     validate_ollama_model_syntax, validate_upstream_url, validate_url_path,
 };
+use futures_util::StreamExt;
 use http::header::{self, HeaderValue};
 use serde::Deserialize;
+use serde_json::json;
 use url::{Origin, Url};
 
+use super::local_catalog::{
+    DEFAULT_LOCAL_OLLAMA_DISCOVERY_TIMEOUT, LocalOllamaCatalogCache,
+    MAX_LOCAL_OLLAMA_SHOW_BODY_BYTES, MAX_LOCAL_OLLAMA_SHOW_CONCURRENCY, merge_tag_and_show,
+    parse_local_ollama_show_response, parse_local_ollama_tags,
+};
 use super::ndjson::{NdjsonByteStream, NdjsonToGeminiSseStream};
 use super::quota::{DEFAULT_OLLAMA_QUOTA_TIMEOUT, OllamaQuotaClient, OllamaQuotaError};
 use super::translate::{
-    OllamaNdjsonTranslator, sanitize_ollama_error_json,
-    translate_gemini_to_ollama_request_with_effort, translate_ollama_unary_response,
+    OllamaNdjsonTranslator, OllamaRequestTranslateOptions, sanitize_ollama_error_json,
+    translate_gemini_to_ollama_request_with_options, translate_ollama_unary_response,
 };
 use crate::gemini::url::is_loopback_url;
 use crate::http_client::{
@@ -45,8 +53,15 @@ pub(super) const OLLAMA_NOT_AUTHENTICATED_MSG: &str =
 pub(super) const OLLAMA_UNAUTHORIZED_MSG: &str =
     "Ollama API key was rejected — check your key in Antigravity Companion settings";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OllamaMode {
+    Cloud,
+    Local,
+}
+
 #[derive(Clone)]
 pub(super) enum OllamaAuthSource {
+    None,
     Static(Option<OllamaCredentials>),
     Store(Arc<dyn AuthStore>),
 }
@@ -89,6 +104,7 @@ impl OllamaAuthSource {
 
     pub(super) fn resolve_bearer_header(&self) -> Result<HeaderValue, ProviderError> {
         let creds_opt = match self {
+            Self::None => None,
             Self::Static(c) => c.clone(),
             Self::Store(store) => store
                 .load_ollama()
@@ -112,8 +128,18 @@ impl OllamaAuthSource {
         Ok(hv)
     }
 
+    pub(super) fn resolve_optional_bearer_header(
+        &self,
+    ) -> Result<Option<HeaderValue>, ProviderError> {
+        match self {
+            Self::None => Ok(None),
+            Self::Static(_) | Self::Store(_) => self.resolve_bearer_header().map(Some),
+        }
+    }
+
     fn api_key_hint(&self) -> Option<String> {
         match self {
+            Self::None => None,
             Self::Static(Some(creds)) => creds.api_key_hint(),
             Self::Static(None) => None,
             Self::Store(_) => Some("<AuthStore>".to_string()),
@@ -187,14 +213,24 @@ impl OllamaClientCore {
     pub(super) fn resolve_bearer_header(&self) -> Result<HeaderValue, ProviderError> {
         self.auth.resolve_bearer_header()
     }
+
+    pub(super) fn resolve_optional_bearer_header(
+        &self,
+    ) -> Result<Option<HeaderValue>, ProviderError> {
+        self.auth.resolve_optional_bearer_header()
+    }
 }
 
 #[derive(Clone)]
 pub struct OllamaProvider {
     core: OllamaClientCore,
+    mode: OllamaMode,
     chat_url: Url,
     tags_url: Url,
+    show_url: Url,
     default_model: String,
+    num_ctx: Option<u64>,
+    local_catalog: Arc<LocalOllamaCatalogCache>,
     #[cfg(test)]
     connect_retry_delay: Duration,
 }
@@ -202,8 +238,10 @@ pub struct OllamaProvider {
 impl fmt::Debug for OllamaProvider {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("OllamaProvider")
+            .field("mode", &self.mode)
             .field("base_url", &self.core.normalized_base_url)
             .field("default_model", &self.default_model)
+            .field("num_ctx", &self.num_ctx)
             .field("timeout_secs", &self.core.timeout.as_secs())
             .field("api_key", &self.core.auth.api_key_hint())
             .finish_non_exhaustive()
@@ -313,11 +351,67 @@ impl OllamaProvider {
         )
     }
 
+    pub fn from_local_config(config: &OllamaLocalConfig) -> Result<Self, ProviderError> {
+        Self::from_local_config_with_wake_detector(config, Arc::new(WakeDetector::new()))
+    }
+
+    pub fn from_local_config_with_wake_detector(
+        config: &OllamaLocalConfig,
+        wake_detector: Arc<WakeDetector>,
+    ) -> Result<Self, ProviderError> {
+        let catalog = Arc::new(LocalOllamaCatalogCache::new(config.base_url.clone()));
+        Self::from_local_config_with_catalog(config, wake_detector, catalog)
+    }
+
+    pub fn from_local_config_with_catalog(
+        config: &OllamaLocalConfig,
+        wake_detector: Arc<WakeDetector>,
+        local_catalog: Arc<LocalOllamaCatalogCache>,
+    ) -> Result<Self, ProviderError> {
+        if let Some(num_ctx) = config.num_ctx {
+            validate_ollama_local_num_ctx(num_ctx)
+                .map_err(|err| ProviderError::InvalidConfig(err.to_string()))?;
+        }
+        Self::build_with_mode(
+            OllamaMode::Local,
+            config.base_url.as_str(),
+            OllamaAuthSource::None,
+            Duration::from_secs(config.timeout_secs),
+            String::new(),
+            config.num_ctx,
+            local_catalog,
+            wake_detector,
+        )
+    }
+
     fn build(
         raw_base_url: &str,
         auth: OllamaAuthSource,
         timeout: Duration,
         default_model: String,
+        wake_detector: Arc<WakeDetector>,
+    ) -> Result<Self, ProviderError> {
+        Self::build_with_mode(
+            OllamaMode::Cloud,
+            raw_base_url,
+            auth,
+            timeout,
+            default_model,
+            None,
+            Arc::new(LocalOllamaCatalogCache::default()),
+            wake_detector,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn build_with_mode(
+        mode: OllamaMode,
+        raw_base_url: &str,
+        auth: OllamaAuthSource,
+        timeout: Duration,
+        default_model: String,
+        num_ctx: Option<u64>,
+        local_catalog: Arc<LocalOllamaCatalogCache>,
         wake_detector: Arc<WakeDetector>,
     ) -> Result<Self, ProviderError> {
         let core = OllamaClientCore::build(raw_base_url, auth, timeout, wake_detector)?;
@@ -335,14 +429,112 @@ impl OllamaProvider {
             "/api/tags",
             None,
         )?;
+        let show_url = build_ollama_endpoint_url(
+            &core.base_url,
+            &core.normalized_base_url,
+            &core.normalized_base_path,
+            "/api/show",
+            None,
+        )?;
         Ok(Self {
             core,
+            mode,
             chat_url,
             tags_url,
+            show_url,
             default_model,
+            num_ctx,
+            local_catalog,
             #[cfg(test)]
             connect_retry_delay: PRECOMMIT_CONNECT_RETRY_DELAY,
         })
+    }
+
+    pub fn mode(&self) -> OllamaMode {
+        self.mode
+    }
+
+    pub fn local_catalog(&self) -> &Arc<LocalOllamaCatalogCache> {
+        &self.local_catalog
+    }
+
+    /// Discovers locally pulled chat models via `GET /api/tags` + bounded parallel
+    /// `POST /api/show`, filters out embedding/non-chat models, and refreshes `local_catalog`.
+    pub async fn discover_local_models(
+        &self,
+        timeout: Duration,
+    ) -> Result<Vec<LocalOllamaModelInfo>, ProviderError> {
+        let effective_timeout = self.core.timeout.min(timeout);
+        let tags_resp = self
+            .core
+            .client
+            .client()
+            .get(self.tags_url.clone())
+            .timeout(effective_timeout)
+            .header(header::ACCEPT, "application/json")
+            .send()
+            .await
+            .map_err(|err| {
+                let sanitized = sanitize_local_ollama_reqwest_error(err);
+                self.local_catalog
+                    .record_error(&self.core.normalized_base_url, sanitized.to_string());
+                sanitized
+            })?;
+
+        if !tags_resp.status().is_success() {
+            let code = tags_resp.status().as_u16();
+            let err =
+                ProviderError::Upstream(format!("Local Ollama /api/tags failed with HTTP {code}"));
+            self.local_catalog
+                .record_error(&self.core.normalized_base_url, err.to_string());
+            return Err(err);
+        }
+
+        let tags_body = read_bounded_body_strict(
+            tags_resp,
+            LIST_MODELS_BODY_LIMIT,
+            "Local Ollama model discovery response",
+        )
+        .await
+        .inspect_err(|err| {
+            self.local_catalog
+                .record_error(&self.core.normalized_base_url, err.to_string());
+        })?;
+
+        let tags = parse_local_ollama_tags(&tags_body).inspect_err(|err| {
+            self.local_catalog
+                .record_error(&self.core.normalized_base_url, err.to_string());
+        })?;
+
+        let show_url = self.show_url.clone();
+        let client = self.core.client.client();
+        let mut enriched: Vec<(usize, Option<LocalOllamaModelInfo>)> =
+            futures_util::stream::iter(tags.into_iter().enumerate())
+                .map(|(idx, tag)| {
+                    let show_url = show_url.clone();
+                    let client = client.clone();
+                    async move {
+                        let show_meta = fetch_local_show_best_effort(
+                            &client,
+                            &show_url,
+                            &tag.id,
+                            effective_timeout,
+                        )
+                        .await;
+                        (idx, merge_tag_and_show(&tag, show_meta.as_ref()))
+                    }
+                })
+                .buffer_unordered(MAX_LOCAL_OLLAMA_SHOW_CONCURRENCY)
+                .collect()
+                .await;
+
+        enriched.sort_by_key(|(idx, _)| *idx);
+        let models: Vec<LocalOllamaModelInfo> =
+            enriched.into_iter().filter_map(|(_, m)| m).collect();
+
+        self.local_catalog
+            .update(&self.core.normalized_base_url, models.clone());
+        Ok(models)
     }
 
     #[cfg(test)]
@@ -381,7 +573,9 @@ impl OllamaProvider {
     pub fn api_key_hint(&self) -> Option<String> {
         match &self.core.auth {
             OllamaAuthSource::Static(Some(creds)) => creds.api_key_hint(),
-            OllamaAuthSource::Static(None) | OllamaAuthSource::Store(_) => None,
+            OllamaAuthSource::None
+            | OllamaAuthSource::Static(None)
+            | OllamaAuthSource::Store(_) => None,
         }
     }
 
@@ -393,7 +587,10 @@ impl OllamaProvider {
 
 impl ProviderAdapter for OllamaProvider {
     fn name(&self) -> &'static str {
-        "ollama"
+        match self.mode {
+            OllamaMode::Cloud => "ollama",
+            OllamaMode::Local => "ollama-local",
+        }
     }
 
     fn forward_gemini(
@@ -402,20 +599,36 @@ impl ProviderAdapter for OllamaProvider {
     ) -> BoxFuture<'_, Result<ForwardResponse, ProviderError>> {
         Box::pin(async move {
             // Intentionally ignore `req.api_key_override` (matches CodexProvider): prevents
-            // Gemini keys or `PROXY_PLACEHOLDER_API_KEY` from leaking to Ollama Cloud.
-            let (model, effort, is_streaming) = parse_gemini_ollama_target(&req.path_and_query)?;
-            let translated = translate_gemini_to_ollama_request_with_effort(
+            // Gemini keys or `PROXY_PLACEHOLDER_API_KEY` from leaking to Ollama.
+            let (model, effort, is_streaming) =
+                parse_gemini_ollama_target_for_mode(&req.path_and_query, self.mode)?;
+            let translate_opts = match self.mode {
+                OllamaMode::Cloud => OllamaRequestTranslateOptions {
+                    effort,
+                    thinking_override: None,
+                    num_ctx: None,
+                    allow_structured_outputs: false,
+                },
+                OllamaMode::Local => OllamaRequestTranslateOptions {
+                    effort,
+                    thinking_override: Some(self.local_catalog.thinking_support_for(&model)),
+                    num_ctx: self.num_ctx,
+                    allow_structured_outputs: true,
+                },
+            };
+            let translated = translate_gemini_to_ollama_request_with_options(
                 &model,
                 &req.body,
                 is_streaming,
-                effort,
+                translate_opts,
             )?;
             let ollama_body = Bytes::from(serde_json::to_vec(&translated).map_err(|_| {
                 ProviderError::InvalidRequest(
                     "failed to serialize translated Ollama request".to_string(),
                 )
             })?);
-            let auth_header = self.core.resolve_bearer_header()?;
+            let auth_header = self.core.resolve_optional_bearer_header()?;
+            let provider_label = self.name();
 
             let accept = if is_streaming {
                 "application/x-ndjson"
@@ -424,6 +637,7 @@ impl ProviderAdapter for OllamaProvider {
             };
 
             tracing::debug!(
+                provider = provider_label,
                 base_url = %self.core.normalized_base_url,
                 model = %model,
                 is_streaming,
@@ -434,32 +648,39 @@ impl ProviderAdapter for OllamaProvider {
             let wake_epoch = self.core.client.wake_detector().check_and_advance();
             #[cfg(feature = "dev-debug")]
             if crate::dev_debug::is_recording() {
-                let auth_str = auth_header.to_str().unwrap_or("Bearer <redacted>");
+                let mut headers_vec =
+                    vec![("content-type", "application/json"), ("accept", accept)];
+                if let Some(ref hv) = auth_header {
+                    headers_vec.insert(
+                        0,
+                        ("authorization", hv.to_str().unwrap_or("Bearer <redacted>")),
+                    );
+                }
                 crate::dev_debug::record_upstream_request(
-                    "ollama",
+                    provider_label,
                     "POST",
                     self.chat_url.as_str(),
-                    [
-                        ("authorization", auth_str),
-                        ("content-type", "application/json"),
-                        ("accept", accept),
-                    ],
+                    headers_vec,
                     &ollama_body,
                     Some("application/json"),
                 );
             }
             let response = send_with_connect_retry(
                 || {
-                    self.core
+                    let mut builder = self
+                        .core
                         .client
                         .client()
                         .post(self.chat_url.clone())
-                        .header(header::AUTHORIZATION, auth_header.clone())
                         .header(header::CONTENT_TYPE, "application/json")
                         .header(header::ACCEPT, accept)
-                        .body(ollama_body.clone())
+                        .body(ollama_body.clone());
+                    if let Some(ref hv) = auth_header {
+                        builder = builder.header(header::AUTHORIZATION, hv.clone());
+                    }
+                    builder
                 },
-                "ollama",
+                provider_label,
                 &model,
                 wake_epoch,
                 self.connect_retry_delay(),
@@ -467,7 +688,10 @@ impl ProviderAdapter for OllamaProvider {
             )
             .await
             .map_err(|err| {
-                let sanitized = sanitize_ollama_reqwest_error(err.error);
+                let sanitized = match self.mode {
+                    OllamaMode::Cloud => sanitize_ollama_reqwest_error(err.error),
+                    OllamaMode::Local => sanitize_local_ollama_reqwest_error(err.error),
+                };
                 #[cfg(feature = "dev-debug")]
                 crate::dev_debug::record_upstream_error(&sanitized.to_string());
                 sanitized
@@ -601,11 +825,18 @@ impl ProviderAdapter for OllamaProvider {
 
     fn health_check(&self) -> BoxFuture<'_, Result<(), ProviderError>> {
         Box::pin(async move {
-            self.quota_client()
-                .fetch_balance()
-                .await
-                .map(|_| ())
-                .map_err(OllamaQuotaError::into_provider_error)
+            match self.mode {
+                OllamaMode::Cloud => self
+                    .quota_client()
+                    .fetch_balance()
+                    .await
+                    .map(|_| ())
+                    .map_err(OllamaQuotaError::into_provider_error),
+                OllamaMode::Local => self
+                    .discover_local_models(DEFAULT_LOCAL_OLLAMA_DISCOVERY_TIMEOUT)
+                    .await
+                    .map(|_| ()),
+            }
         })
     }
 
@@ -614,6 +845,27 @@ impl ProviderAdapter for OllamaProvider {
         _api_key_override: Option<String>,
     ) -> BoxFuture<'_, Result<GeminiModelList, ProviderError>> {
         Box::pin(async move {
+            if self.mode == OllamaMode::Local {
+                let discovered = self
+                    .discover_local_models(DEFAULT_LOCAL_OLLAMA_DISCOVERY_TIMEOUT)
+                    .await?;
+                let models = discovered
+                    .into_iter()
+                    .map(|m| GeminiModelInfo {
+                        name: format!("models/{}", m.id),
+                        display_name: Some(m.display_name),
+                        description: None,
+                        input_token_limit: Some(
+                            m.context_window.unwrap_or(FALLBACK_OLLAMA_CONTEXT_WINDOW),
+                        ),
+                        output_token_limit: Some(FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS),
+                        supported_generation_methods: vec!["generateContent".to_string()],
+                        thinking: Some(m.supports_thinking),
+                    })
+                    .collect();
+                return Ok(GeminiModelList { models });
+            }
+
             let timeout = self
                 .core
                 .timeout
@@ -661,6 +913,13 @@ pub fn parse_gemini_ollama_path(path_and_query: &str) -> Result<(String, bool), 
 
 pub(crate) fn parse_gemini_ollama_target(
     path_and_query: &str,
+) -> Result<(String, Option<RoutingEffort>, bool), ProviderError> {
+    parse_gemini_ollama_target_for_mode(path_and_query, OllamaMode::Cloud)
+}
+
+pub(crate) fn parse_gemini_ollama_target_for_mode(
+    path_and_query: &str,
+    mode: OllamaMode,
 ) -> Result<(String, Option<RoutingEffort>, bool), ProviderError> {
     if path_and_query.is_empty()
         || !path_and_query.bytes().all(|b| (0x21..=0x7E).contains(&b))
@@ -719,22 +978,33 @@ pub(crate) fn parse_gemini_ollama_target(
     let routed = parse_routing_slug(model).map_err(|_| {
         ProviderError::InvalidPath("unsupported or invalid Ollama model".to_string())
     })?;
-    if routed.target.provider != ProviderId::Ollama {
+    let expected_provider = match mode {
+        OllamaMode::Cloud => ProviderId::Ollama,
+        OllamaMode::Local => ProviderId::OllamaLocal,
+    };
+    if routed.target.provider != expected_provider {
         return Err(ProviderError::InvalidPath(
             "unsupported Ollama model".to_string(),
         ));
     }
-    if model.starts_with("ollama--") {
-        validate_ollama_model_syntax(&routed.target.upstream_model).map_err(|_| {
-            ProviderError::InvalidPath("unsupported or invalid Ollama model".to_string())
-        })?;
-    }
+    let upstream_model = match mode {
+        OllamaMode::Cloud => {
+            if model.starts_with("ollama--") {
+                validate_ollama_model_syntax(&routed.target.upstream_model).map_err(|_| {
+                    ProviderError::InvalidPath("unsupported or invalid Ollama model".to_string())
+                })?;
+            }
+            resolve_ollama_upstream_model(&routed.target.upstream_model).into_owned()
+        }
+        OllamaMode::Local => {
+            validate_ollama_local_model_id(&routed.target.upstream_model).map_err(|_| {
+                ProviderError::InvalidPath("unsupported or invalid Local Ollama model".to_string())
+            })?;
+            routed.target.upstream_model
+        }
+    };
 
-    Ok((
-        resolve_ollama_upstream_model(&routed.target.upstream_model).into_owned(),
-        routed.effort,
-        is_streaming,
-    ))
+    Ok((upstream_model, routed.effort, is_streaming))
 }
 
 pub fn curated_ollama_models_list() -> GeminiModelList {
@@ -937,6 +1207,51 @@ pub(super) fn sanitize_ollama_reqwest_error(err: reqwest::Error) -> ProviderErro
             format_sanitized_reqwest_error(&sanitized)
         ))
     }
+}
+
+pub(super) fn sanitize_local_ollama_reqwest_error(err: reqwest::Error) -> ProviderError {
+    let sanitized = err.without_url();
+    if sanitized.is_timeout() {
+        ProviderError::Upstream(
+            "Local Ollama request timed out — verify Ollama is running".to_string(),
+        )
+    } else if sanitized.is_connect() {
+        ProviderError::Upstream("Ollama Local unreachable — verify Ollama is running".to_string())
+    } else {
+        ProviderError::Upstream(format!(
+            "Local Ollama transport error: {}",
+            format_sanitized_reqwest_error(&sanitized)
+        ))
+    }
+}
+
+async fn fetch_local_show_best_effort(
+    client: &reqwest::Client,
+    show_url: &Url,
+    model_id: &str,
+    timeout: Duration,
+) -> Option<super::local_catalog::LocalOllamaShowMetadata> {
+    let payload = serde_json::to_vec(&json!({ "model": model_id })).ok()?;
+    let resp = client
+        .post(show_url.clone())
+        .timeout(timeout)
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::ACCEPT, "application/json")
+        .body(payload)
+        .send()
+        .await
+        .ok()?;
+    if !resp.status().is_success() {
+        return None;
+    }
+    let body = read_bounded_body_strict(
+        resp,
+        MAX_LOCAL_OLLAMA_SHOW_BODY_BYTES,
+        "Local Ollama /api/show response",
+    )
+    .await
+    .ok()?;
+    parse_local_ollama_show_response(&body).ok()
 }
 
 async fn read_bounded_body(mut response: reqwest::Response, max_bytes: usize) -> Vec<u8> {

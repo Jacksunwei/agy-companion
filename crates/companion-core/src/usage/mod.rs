@@ -577,6 +577,47 @@ fn truncate_usage_model_id(s: &str) -> String {
 ///   suffixes only when `ocgo-` prefixed), while preserving bare upstream IDs like `"qwen4-max"`.
 /// - For all other providers, delegates to [`canonicalize_usage_model_or_display`].
 pub fn canonicalize_usage_model_for_provider(provider: &str, raw: &str) -> String {
+    if provider == "ollama-local" {
+        let trimmed = raw.trim();
+        if trimmed.contains(' ')
+            && let Some(display) = sanitize_model_display_name(trimmed)
+        {
+            return display;
+        }
+        let mut s = trimmed;
+        loop {
+            let lower = s.to_ascii_lowercase();
+            if lower.starts_with("gemini-api://") {
+                s = s["gemini-api://".len()..].trim_start_matches('/');
+                continue;
+            }
+            if lower.starts_with("companion/") {
+                s = s["companion/".len()..].trim_start_matches('/');
+                continue;
+            }
+            if lower.starts_with("models/") {
+                s = s["models/".len()..].trim_start_matches('/');
+                continue;
+            }
+            break;
+        }
+        let s = s.trim_matches('/').trim();
+        let cleaned: String = s
+            .chars()
+            .filter(|c| c.is_ascii_graphic() && *c != '"' && *c != '\\')
+            .collect();
+        if cleaned.is_empty() {
+            return "unknown".to_string();
+        }
+        if cleaned.starts_with("olocal--")
+            && let Ok(routed) = crate::models::parse_routing_slug(&cleaned)
+            && routed.target.provider == crate::models::ProviderId::OllamaLocal
+        {
+            return truncate_usage_model_id(&routed.target.upstream_model);
+        }
+        return truncate_usage_model_id(&cleaned);
+    }
+
     if provider != "opencode-go" {
         return canonicalize_usage_model_or_display(raw);
     }
@@ -698,6 +739,14 @@ impl UsageEvent {
         latency_ms: u64,
     ) -> Self {
         Self::from_parts("ollama", "proxy", model, usage, latency_ms)
+    }
+
+    pub fn from_ollama_local(
+        model: impl Into<String>,
+        usage: &GeminiUsageMetadata,
+        latency_ms: u64,
+    ) -> Self {
+        Self::from_parts("ollama-local", "proxy", model, usage, latency_ms)
     }
 
     pub fn from_openrouter(

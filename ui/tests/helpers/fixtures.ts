@@ -191,6 +191,14 @@ export function createSettingsHarness(env: FakeDomEnv) {
           onToggleModel: (id) => calls.push(`toggleOllamaModel:${id}`),
           onRestoreDefaultModels: () => calls.push("restoreOllamaDefaults"),
         },
+        ollamaLocal: {
+          onToggleEnabled: (enabled) => calls.push(`ollamaLocalToggle:${enabled}`),
+          onSaveConfig: (baseUrl, numCtx) => calls.push(`ollamaLocalSave:${baseUrl}:${numCtx ?? "default"}`),
+          onTestConnection: () => calls.push("ollamaLocalTest"),
+          onRefreshModels: () => calls.push("ollamaLocalRefresh"),
+          onToggleModel: (id) => calls.push(`ollamaLocalToggleModel:${id}`),
+          onRestoreDefaultModels: () => calls.push("ollamaLocalRestoreDefaults"),
+        },
         openrouter: {
           onOpenExternalUrl: (url) => calls.push(`open:${url}`),
           onDraftChange: (d) => calls.push(`openrouterDraft:${d}`),

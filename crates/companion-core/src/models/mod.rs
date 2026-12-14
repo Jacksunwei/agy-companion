@@ -10,8 +10,17 @@ use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::config::CoreError;
 
+mod ollama_local;
 mod openrouter;
 mod routing;
+
+pub use ollama_local::{
+    DEFAULT_OLLAMA_LOCAL_BASE_URL, LocalOllamaModelInfo, MAX_OLLAMA_LOCAL_ENABLED_MODELS,
+    MAX_OLLAMA_LOCAL_MODEL_LEN, MAX_OLLAMA_LOCAL_NUM_CTX, MIN_OLLAMA_LOCAL_NUM_CTX,
+    OLLAMA_LOCAL_BACKEND_LABEL, normalize_enabled_ollama_local_models, ollama_local_display_name,
+    ollama_local_picker_display_name, validate_ollama_local_model_id,
+    validate_ollama_local_num_ctx,
+};
 
 pub use openrouter::{
     CURATED_OPENROUTER_MODELS, CuratedOpenRouterModel, FALLBACK_OPENROUTER_CONTEXT_WINDOW,
@@ -811,9 +820,10 @@ pub fn resolve_upstream_model<'a>(provider: ProviderId, model_id: &'a str) -> Co
     match provider {
         ProviderId::Ollama => resolve_ollama_upstream_model(model_id),
         ProviderId::OpenRouter => resolve_openrouter_upstream_model(model_id),
-        ProviderId::Gemini | ProviderId::OpenAiCodex | ProviderId::OpenCodeGo => {
-            Cow::Borrowed(model_id)
-        }
+        ProviderId::Gemini
+        | ProviderId::OpenAiCodex
+        | ProviderId::OllamaLocal
+        | ProviderId::OpenCodeGo => Cow::Borrowed(model_id),
     }
 }
 
@@ -1312,6 +1322,7 @@ fn canonicalize_model_id_step(raw: &str) -> Option<String> {
                 }
                 ProviderId::OpenAiCodex
                 | ProviderId::Ollama
+                | ProviderId::OllamaLocal
                 | ProviderId::OpenRouter
                 | ProviderId::OpenCodeGo => Some(truncate_model_id(&routed.target.upstream_model)),
             };

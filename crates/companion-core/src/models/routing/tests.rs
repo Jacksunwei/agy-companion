@@ -15,6 +15,12 @@ fn provider_id_wire_and_db_mappings() {
         ),
         (ProviderId::Ollama, "ollama", "ollama", &["ollama"][..]),
         (
+            ProviderId::OllamaLocal,
+            "olocal",
+            "ollama-local",
+            &["ollama-local"][..],
+        ),
+        (
             ProviderId::OpenRouter,
             "or",
             "openrouter",
@@ -144,6 +150,12 @@ fn roundtrip_bijectivity_across_all_providers_and_efforts() {
         (ProviderId::Ollama, "gemma4:31b"),
         (ProviderId::Ollama, "deepseek-v4.1-flash:1017"),
         (ProviderId::Ollama, "model.v1--beta:tag"),
+        (ProviderId::OllamaLocal, "qwen3:32b"),
+        (
+            ProviderId::OllamaLocal,
+            "hf.co/bartowski/Llama-3.3-70B-Instruct-GGUF:Q4_K_M",
+        ),
+        (ProviderId::OllamaLocal, "llama3.3:latest"),
         (ProviderId::OpenRouter, "anthropic/claude-sonnet-5.5"),
         (ProviderId::OpenRouter, "meta-llama/llama-4-maverick:free"),
         (ProviderId::OpenCodeGo, "deepseek-v4.1-flash"),

@@ -18,6 +18,10 @@ import {
   validateApiKey,
 } from "./decoders.ts";
 import { copyTextWithFallback } from "./dom.ts";
+import {
+  createOllamaLocalActions,
+  type OllamaLocalSettingsActions,
+} from "./ollama_local_settings.ts";
 import type { OpenRouterSettingsActions } from "./openrouter_settings.ts";
 import {
   dedupeNormalizedModelIds,
@@ -53,6 +57,7 @@ export type { ApiKeyProviderActions } from "./provider_card.ts";
 export interface ProviderActionSet {
   gemini: ApiKeyProviderActions;
   ollama: ApiKeyProviderActions;
+  ollamaLocal: OllamaLocalSettingsActions;
   openrouter: OpenRouterSettingsActions;
   codex: CodexSettingsActions;
 }
@@ -82,6 +87,7 @@ export interface ProviderActionsDeps {
 export interface ProviderActionsController extends ProviderActionSet {
   loadOpenRouterKeyStatus: (forceRefresh: boolean) => Promise<void>;
   loadOpenRouterCatalog: (forceRefresh: boolean) => Promise<void>;
+  loadOllamaLocalModels: (forceRefresh: boolean) => Promise<void>;
   openExternalUrl: (url: string, displayUrl: string) => Promise<void>;
   setCodexFeedback: (feedback: InlineFeedback | null, autoDismissMs?: number) => void;
   clearTimers: () => void;
@@ -1004,13 +1010,27 @@ export function createProviderActions(deps: ProviderActionsDeps): ProviderAction
     },
   };
 
+  const ollamaLocalCtrl = createOllamaLocalActions({
+    state,
+    isDestroyed: deps.isDestroyed,
+    callTool: deps.callTool,
+    parseSettingsSnapshot,
+    parseTestConnectionPayload,
+    applySnapshot: deps.applySnapshot,
+    updateSettingsViews: deps.updateSettingsViews,
+    renderActiveTab: deps.renderActiveTab,
+    renderAll: deps.renderAll,
+  });
+
   return {
     gemini,
     ollama,
+    ollamaLocal: ollamaLocalCtrl,
     openrouter,
     codex,
     loadOpenRouterKeyStatus,
     loadOpenRouterCatalog,
+    loadOllamaLocalModels: ollamaLocalCtrl.loadModels,
     openExternalUrl,
     setCodexFeedback,
     clearTimers: () => {
@@ -1019,6 +1039,7 @@ export function createProviderActions(deps: ProviderActionsDeps): ProviderAction
       ollamaKeyFeedbackTimer.cancel();
       openrouterKeyFeedbackTimer.cancel();
       openrouterCatalogNoteTimer.cancel();
+      ollamaLocalCtrl.clearTimers();
       for (const timer of Object.values(modelFeedbackTimers)) {
         timer.cancel();
       }

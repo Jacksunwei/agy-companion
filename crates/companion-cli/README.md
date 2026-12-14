@@ -21,7 +21,7 @@ Unified `agy-companion` binary wiring together the loopback proxy, Sidecar Web U
 | `src/ls_collector/hydrate.rs` | Catalog refresh, discovery error handling, generator-metadata tail-seeking, and Monitor cascade hydration |
 | `src/ls_collector/worker.rs` | Background summary stream/poll loop, dirty cascade ingestion, and async project backfill/root repair tasks |
 | `src/ls_collector/tests.rs` | Unit tests for LS catalog attribution, step folding, state transitions, hydration, and background ingestion |
-| `src/sidecar_ui/mod.rs` | Token-gated Sidecar Web UI Axum server (`GET /`, `POST /_api/*`) with OpenRouter, LS, Ollama, and update handlers |
+| `src/sidecar_ui/mod.rs` | Token-gated Sidecar Web UI Axum server (`GET /`, `POST /_api/*`) with provider, LS, and update handlers |
 | `src/sidecar_ui/dev_debug.rs` | `dev-debug`-only `POST /_api/{get,set}_debug_config` Sidecar UI handlers |
 | `src/sidecar_ui/tests.rs` | Unit tests for Sidecar Web UI auth/CSP, LS/subscription/Ollama/session overlays, Codex OAuth, and update lifecycle |
 | `src/update_manager/mod.rs` | `UpdateManager`, `UpdateManagerOptions`, status snapshots, disk-state reload/commit, and public re-exports |
@@ -32,7 +32,7 @@ Unified `agy-companion` binary wiring together the loopback proxy, Sidecar Web U
 | `src/update_manager/tests.rs` | Unit tests for version fetchers, runner resolution, scheduler timing, multi-window locking, and detached upgrades |
 | `src/daemon.rs` | Detached daemon spawning with env scrubbing, `wait_for_daemon_healthy`, `proxy.<port>.lock`, and `proxy.pid` |
 | `src/process.rs` | Zero-unsafe 4-layer PID verification, OS process inspection, graceful `SIGTERM`, and Antigravity ancestor walk |
-| `src/doctor/mod.rs` | Local diagnostics for config, `auth/*.json`, `/health`, 5-provider auth, and offline `update-state.json` |
+| `src/doctor/mod.rs` | Local diagnostics for config, `auth/*.json`, `/health`, 6-provider auth (incl. Ollama Local), updates |
 | `src/doctor/tests.rs` | Unit tests for `doctor` permissions, symlink/size guards, key redaction, multi-provider auth, and health probes |
 | `src/models.rs` | `customModelsConfig` generator emitting canonical `<provider_code>--<escaped>` slugs for enabled providers |
 | `src/launch.rs` | `agy-companion launch` Hybrid Mode launcher with MCP env restoration |
