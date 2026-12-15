@@ -96,6 +96,15 @@ export function dedupeNormalizedModelIds(
   return out;
 }
 
+/** Normalizes provider-scoped rolling-alias snapshot IDs to their canonical display grouping ID
+ * while leaving distinct models and custom `:tee`/`:free` variants separate. */
+export function canonicalizeDisplayModelId(modelId: string, provider: string): string {
+  const p = provider.trim().toLowerCase();
+  if (p === "ollama") return normalizeOllamaConfigModelId(modelId);
+  if (p === "openrouter") return normalizeOpenRouterConfigModelId(modelId);
+  return modelId.trim();
+}
+
 export const STATIC_PLACEHOLDER_MAP: Readonly<
   Record<number, { id: string; displayName: string }>
 > = {

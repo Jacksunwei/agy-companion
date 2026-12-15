@@ -1,4 +1,4 @@
-import { rankBreakdownRows, safeNonNeg, safeNonNegSum } from "./breakdown.ts";
+import { mergeSessionModelRows, rankBreakdownRows, safeNonNeg, safeNonNegSum } from "./breakdown.ts";
 import {
   createIcon,
   el,
@@ -865,12 +865,14 @@ function buildByModelCard(
   const fmtCalls = (n: number): string => (n === 1 ? "1 call" : `${n} calls`);
 
   const rankedModels = rankBreakdownRows(
-    byModel.map((row) => {
+    mergeSessionModelRows(
+      byModel,
+      (row) => costs.byModelKey.get(sessionModelKey(row))?.totalUsd ?? null,
+    ).map(({ row, costUsd }) => {
       const label = formatModelLabel(row.model, presets, row.model_display_name, row.provider);
-      const c = costs.byModelKey.get(sessionModelKey(row)) ?? null;
       return {
         row: { row, label },
-        costUsd: c ? c.totalUsd : null,
+        costUsd,
         inputTokens: row.input_tokens,
         outputTokens: row.output_tokens,
         requests: row.requests,

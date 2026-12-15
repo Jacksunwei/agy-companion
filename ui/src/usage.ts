@@ -1,4 +1,4 @@
-import { rankBreakdownRows, safeNonNeg } from "./breakdown.ts";
+import { mergeUsageModelRows, rankBreakdownRows, safeNonNeg } from "./breakdown.ts";
 import {
   el,
   formatBarUsd,
@@ -889,12 +889,14 @@ export function buildUsageView(
   const bkList = el("div", "breakdown-list");
   if (state.usageGroup === "model") {
     const rankedModels = rankBreakdownRows(
-      summary.by_model.map((row) => {
+      mergeUsageModelRows(
+        summary.by_model,
+        (row) => costs.byModelKey.get(usageModelKey(row))?.totalUsd ?? null,
+      ).map(({ row, costUsd }) => {
         const label = formatModelLabel(row.key, presets, row.model_display_name, row.provider);
-        const c = costs.byModelKey.get(usageModelKey(row)) ?? null;
         return {
           row: { row, label },
-          costUsd: c ? c.totalUsd : null,
+          costUsd,
           inputTokens: row.input_tokens,
           outputTokens: row.output_tokens,
           requests: row.requests,
