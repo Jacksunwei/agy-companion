@@ -1642,6 +1642,24 @@ input {
   user-select: none;
 }
 
+.daily-bars.has-sparse-vals .dbar-val {
+  max-width: none;
+  overflow: visible;
+  pointer-events: none;
+  position: relative;
+  z-index: 2;
+}
+
+.daily-bars.has-sparse-vals .dbar-val.is-edge-start {
+  align-self: flex-start;
+  text-align: left;
+}
+
+.daily-bars.has-sparse-vals .dbar-val.is-edge-end {
+  align-self: flex-end;
+  text-align: right;
+}
+
 .dbar-col.is-active .dbar-val {
   color: var(--fg);
 }
