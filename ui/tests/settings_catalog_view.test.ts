@@ -495,7 +495,7 @@ describe("Provider catalog formatting, Monitor/Usage rendering & tooltips", () =
       CURATED_OLLAMA_MODEL_CATALOG.map((m) => [m.id, m.publisher]),
       [
         ["deepseek-v4-pro:0813", "DeepSeek"],
-        ["deepseek-v4.1-flash:1017", "DeepSeek"],
+        ["deepseek-v4.1-flash:1214", "DeepSeek"],
         ["gemma4:31b", "Google"],
         ["glm-5.3", "Z.ai"],
         ["glm-5.3-flash", "Z.ai"],

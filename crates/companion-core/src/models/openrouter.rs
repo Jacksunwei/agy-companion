@@ -179,7 +179,7 @@ pub const CURATED_OPENROUTER_MODELS: &[CuratedOpenRouterModel] = &[
         default_enabled: true,
     },
     CuratedOpenRouterModel {
-        id: "deepseek/deepseek-v4.1-flash",
+        id: "deepseek/deepseek-v4.1-flash-1214",
         display_name: "DeepSeek V4.1 Flash (OpenRouter)",
         short_label: "DeepSeek V4.1 Flash",
         family_hint: "deepseek",

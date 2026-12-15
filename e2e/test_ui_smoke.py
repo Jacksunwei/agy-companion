@@ -2121,7 +2121,7 @@ class TestUiSmoke(E2ETestCase):
                 "openai/gpt-6.3-astra",
                 "google/gemini-4-neon",
                 "moonshotai/kimi-k3.1-pro",
-                "deepseek/deepseek-v4.1-flash",
+                "deepseek/deepseek-v4.1-flash-1214",
                 "qwen/qwen4-coder:free",
             ],
             "timeout_secs": 900,

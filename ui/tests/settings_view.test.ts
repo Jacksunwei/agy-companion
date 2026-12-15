@@ -787,7 +787,7 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     cancelClearBtn.click();
     assert.deepEqual(calls.slice(-2), ["clearOllamaKey", "cancelOllamaClear"]);
 
-    // 12 model chips (4 default checked: deepseek-v4.1-flash:1017, gemma4:31b, glm-5.3, kimi-k3.1-pro) & 0-models Restore defaults
+    // 12 model chips (4 default checked: deepseek-v4.1-flash:1214, gemma4:31b, glm-5.3, kimi-k3.1-pro) & 0-models Restore defaults
     const chips = ollamaCard.querySelectorAll(".m-chip");
     assert.equal(chips.length, 12);
     assert.equal(chips.filter((c) => c.getAttribute("aria-checked") === "true").length, 4);

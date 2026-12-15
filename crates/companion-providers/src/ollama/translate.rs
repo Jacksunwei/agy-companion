@@ -2036,7 +2036,7 @@ mod tests {
                 ],
             },
             ModelEffortSpec {
-                model: "deepseek-v4.1-flash:1017",
+                model: "deepseek-v4.1-flash:1214",
                 levels: &[
                     EffortCase {
                         level_str: "LOW",

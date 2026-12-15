@@ -83,7 +83,7 @@ class LiveGateUnitTests(unittest.TestCase):
     def test_select_provider_targets_covers_all_7_adapters(self) -> None:
         catalogs = {
             "openrouter_models": [
-                {"id": "deepseek/deepseek-v4.1-flash", "prompt_per_m": 0.1, "coding_ready": True, "supports_tools": True},
+                {"id": "deepseek/deepseek-v4.1-flash-1214", "prompt_per_m": 0.1, "coding_ready": True, "supports_tools": True},
                 {"id": "google/gemma-4-31b-it:free", "is_free": True, "coding_ready": True, "supports_tools": True},
             ],
             "opencode_go_models": [

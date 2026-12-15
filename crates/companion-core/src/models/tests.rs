@@ -769,7 +769,7 @@ fn curated_ollama_catalog_order_metadata_and_presets_roundtrip() {
         ids,
         vec![
             "deepseek-v4-pro:0813",
-            "deepseek-v4.1-flash:1017",
+            "deepseek-v4.1-flash:1214",
             "gemma4:31b",
             "glm-5.3",
             "glm-5.3-flash",
@@ -798,7 +798,7 @@ fn curated_ollama_catalog_order_metadata_and_presets_roundtrip() {
     assert_eq!(
         DEFAULT_ENABLED_OLLAMA_MODELS,
         &[
-            "deepseek-v4.1-flash:1017",
+            "deepseek-v4.1-flash:1214",
             "gemma4:31b",
             "glm-5.3",
             "kimi-k3.1-pro",
@@ -814,7 +814,7 @@ fn curated_ollama_catalog_order_metadata_and_presets_roundtrip() {
     assert_eq!(
         default_enabled_ollama_models(),
         vec![
-            "deepseek-v4.1-flash:1017".to_string(),
+            "deepseek-v4.1-flash:1214".to_string(),
             "gemma4:31b".to_string(),
             "glm-5.3".to_string(),
             "kimi-k3.1-pro".to_string(),
@@ -894,7 +894,7 @@ fn curated_ollama_catalog_order_metadata_and_presets_roundtrip() {
         publishers,
         vec![
             ("deepseek-v4-pro:0813", "DeepSeek"),
-            ("deepseek-v4.1-flash:1017", "DeepSeek"),
+            ("deepseek-v4.1-flash:1214", "DeepSeek"),
             ("gemma4:31b", "Google"),
             ("glm-5.3", "Z.ai"),
             ("glm-5.3-flash", "Z.ai"),
@@ -1136,8 +1136,8 @@ fn canonicalize_model_id_unifies_variants_prefixes_ollama_and_sanitizes() {
             Some("deepseek-v4-pro:0813"),
         ),
         (
-            "companion/deepseek-v4.1-flash:1017-max",
-            Some("deepseek-v4.1-flash:1017"),
+            "companion/deepseek-v4.1-flash:1214-max",
+            Some("deepseek-v4.1-flash:1214"),
         ),
         ("companion/gpt-oss:120b-medium", Some("gpt-oss:120b")),
         // Curated Bool Ollama (-on / -off)
@@ -1537,7 +1537,7 @@ fn curated_openrouter_catalog_is_valid_unique_and_normalized_respects_64_cap() {
             "openai/gpt-6.3-astra",
             "google/gemini-4-neon",
             "moonshotai/kimi-k3.1-pro",
-            "deepseek/deepseek-v4.1-flash",
+            "deepseek/deepseek-v4.1-flash-1214",
             "z-ai/glm-5.4",
             "qwen/qwen4-max",
         ]
@@ -1571,7 +1571,7 @@ fn curated_openrouter_catalog_is_valid_unique_and_normalized_respects_64_cap() {
             "openai/gpt-6.3-astra".to_string(),
             "google/gemini-4-neon".to_string(),
             "moonshotai/kimi-k3.1-pro".to_string(),
-            "deepseek/deepseek-v4.1-flash".to_string(),
+            "deepseek/deepseek-v4.1-flash-1214".to_string(),
         ]
     );
     assert_eq!(default_enabled_openrouter_models().len(), 6);
