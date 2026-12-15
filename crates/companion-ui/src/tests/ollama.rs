@@ -40,6 +40,10 @@ async fn save_settings_ollama_patch_persists_preserves_clears_and_rejects_invali
         key_only.supported_ollama_models[0].id,
         "deepseek-v4-pro:0813"
     );
+    assert_eq!(
+        key_only.supported_ollama_models[1].id,
+        "deepseek-v4.1-flash"
+    );
     let raw_snap = serde_json::to_string(&key_only).expect("serialize");
     assert!(!raw_snap.contains(secret));
 

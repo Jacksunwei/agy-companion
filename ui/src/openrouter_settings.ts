@@ -20,6 +20,10 @@ import {
 import { createOpenRouterLimitsView } from "./openrouter_limits.ts";
 import { createOpenRouterSearchTray } from "./openrouter_search_tray.ts";
 import {
+  dedupeNormalizedModelIds,
+  normalizeOpenRouterConfigModelId,
+} from "./placeholder_models.ts";
+import {
   createApiKeySection,
   createModelChipStrip,
   type ApiKeyProviderActions,
@@ -220,7 +224,10 @@ export function createOpenRouterSettingsCard(
     const configured = orCfg?.api_key_configured === true;
     const apiKeyHint = orCfg?.api_key_hint ?? null;
     const zdrOnly = orCfg?.zdr_only === true;
-    const enabledList = orCfg?.enabled_models ?? [...DEFAULT_ENABLED_OPENROUTER_MODELS];
+    const enabledList = dedupeNormalizedModelIds(
+      orCfg?.enabled_models ?? DEFAULT_ENABLED_OPENROUTER_MODELS,
+      normalizeOpenRouterConfigModelId,
+    );
     const enabledSet = new Set(enabledList);
 
     const draft = state.openrouterApiKeyDraft ?? "";

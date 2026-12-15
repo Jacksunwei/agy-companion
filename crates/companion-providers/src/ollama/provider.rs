@@ -9,8 +9,8 @@ use companion_core::{
     FALLBACK_OLLAMA_CONTEXT_WINDOW, FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS, OllamaConfig,
     OllamaCredentials, OllamaThinkingSupport, ProviderId, RoutingEffort, WakeDetector,
     find_curated_ollama_model, is_ollama_model, is_placeholder_api_key,
-    is_printable_ascii_with_space, parse_routing_slug, validate_ollama_model_syntax,
-    validate_upstream_url, validate_url_path,
+    is_printable_ascii_with_space, parse_routing_slug, resolve_ollama_upstream_model,
+    validate_ollama_model_syntax, validate_upstream_url, validate_url_path,
 };
 use http::header::{self, HeaderValue};
 use serde::Deserialize;
@@ -730,7 +730,11 @@ pub(crate) fn parse_gemini_ollama_target(
         })?;
     }
 
-    Ok((routed.target.upstream_model, routed.effort, is_streaming))
+    Ok((
+        resolve_ollama_upstream_model(&routed.target.upstream_model).into_owned(),
+        routed.effort,
+        is_streaming,
+    ))
 }
 
 pub fn curated_ollama_models_list() -> GeminiModelList {
@@ -796,11 +800,13 @@ fn parse_ollama_tags_list(body: &[u8]) -> Result<GeminiModelList, ProviderError>
         {
             continue;
         }
-        if !seen.insert(raw_id.to_string()) {
+        let curated_match = find_curated_ollama_model(raw_id);
+        let dedup_key = curated_match.map(|c| c.id).unwrap_or(raw_id);
+        if !seen.insert(dedup_key.to_string()) {
             continue;
         }
 
-        if let Some(curated) = find_curated_ollama_model(raw_id) {
+        if let Some(curated) = curated_match {
             let info = GeminiModelInfo {
                 name: format!("models/{}", curated.id),
                 display_name: Some(curated.display_name.to_string()),
@@ -1465,6 +1471,33 @@ mod tests {
         assert_eq!(
             parse_gemini_ollama_target("/v1beta/models/gemma4:31b:streamGenerateContent").unwrap(),
             ("gemma4:31b".to_string(), None, true)
+        );
+        assert_eq!(
+            parse_gemini_ollama_target(
+                "/v1beta/models/ollama--deepseek-v4.1-flash~ehigh:streamGenerateContent?alt=sse"
+            )
+            .unwrap(),
+            (
+                "deepseek-v4.1-flash:1214".to_string(),
+                Some(RoutingEffort::High),
+                true
+            )
+        );
+        assert_eq!(
+            parse_gemini_ollama_target(
+                "/v1beta/models/ollama--deepseek-v4.1-flash~c1017~elow:generateContent"
+            )
+            .unwrap(),
+            (
+                "deepseek-v4.1-flash:1214".to_string(),
+                Some(RoutingEffort::Low),
+                false
+            )
+        );
+        assert_eq!(
+            parse_gemini_ollama_target("/v1beta/models/deepseek-v4.1-flash:generateContent")
+                .unwrap(),
+            ("deepseek-v4.1-flash:1214".to_string(), None, false)
         );
 
         for bad in [

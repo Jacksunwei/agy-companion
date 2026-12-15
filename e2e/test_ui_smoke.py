@@ -2121,7 +2121,7 @@ class TestUiSmoke(E2ETestCase):
                 "openai/gpt-6.3-astra",
                 "google/gemini-4-neon",
                 "moonshotai/kimi-k3.1-pro",
-                "deepseek/deepseek-v4.1-flash-1214",
+                "deepseek-v4.1-flash",
                 "qwen/qwen4-coder:free",
             ],
             "timeout_secs": 900,
@@ -2156,7 +2156,7 @@ class TestUiSmoke(E2ETestCase):
                   const card = document.querySelector('[data-provider="openrouter"]');
                   const inp = document.getElementById('or-inline-search');
                   const tiles = card ? card.querySelectorAll('.quota-grid.cols-3 .codex-limit') : [];
-                  return Boolean(
+                    return Boolean(
                     card &&
                     tiles.length === 3 &&
                     inp &&
@@ -2165,6 +2165,21 @@ class TestUiSmoke(E2ETestCase):
                 })()""",
                 timeout=5.0,
             )
+
+            ds_chip = session.eval_app(
+                """(() => {
+                  const chip = document.querySelector('[data-provider="openrouter"] button.m-chip[data-model-id="deepseek-v4.1-flash"]');
+                  const teeChip = document.querySelector('[data-provider="openrouter"] button.m-chip[data-model-id="deepseek/deepseek-v4.1-flash:tee"]');
+                  return {
+                    chip: chip ? { checked: chip.getAttribute('aria-checked'), text: (chip.textContent || '').trim() } : null,
+                    hasTeeChip: Boolean(teeChip),
+                  };
+                })()"""
+            )
+            self.assertIsNotNone(ds_chip["chip"])
+            self.assertEqual(ds_chip["chip"]["checked"], "true")
+            self.assertEqual(ds_chip["chip"]["text"], "DeepSeek V4.1 Flash")
+            self.assertFalse(ds_chip["hasTeeChip"], ":tee modifier must not be aliased to canonical deepseek-v4.1-flash")
 
             measure_card_js = f"""(() => {{
               {_OPAQUE_BG_HELPER_JS}
@@ -2488,11 +2503,520 @@ class TestUiSmoke(E2ETestCase):
             self.assertTrue(zdr_tray["freeDisabled"], zdr_tray)
             self.assertEqual(zdr_tray["freePressed"], "false", zdr_tray)
             self.assertNotIn("qwen/qwen4-coder:free", zdr_tray["rowIds"])
+            self.assertIn("deepseek/deepseek-v4.1-flash:tee", zdr_tray["rowIds"])
             self.assertEqual(zdr_tray["rowCount"], 6)
             self.assertGreaterEqual(
                 zdr_tray["firstRowTop"],
                 zdr_tray["barBottom"] - 0.5,
                 f"firstRow clipped under trayBar with ZDR ON: {zdr_tray}",
             )
+
+            session.assert_no_console_errors()
+
+    def test_ui_smoke_deepseek_suffix_free_settings_monitor_and_usage(self) -> None:
+        """Settings, Monitor (Call Strip & Overall usage), and Usage render suffix-free 'DeepSeek V4.1 Flash' for concrete/historical rows and strip trailing picker suffixes on model_display_name fallbacks."""
+        chrome_bin = require_chrome_or_skip(self)
+        env = self.make_env()
+        html = self._load_dist_html()
+
+        snap = _make_snapshot(reachable=True, rss_bytes=25_165_824)
+        snap["config"]["providers"]["ollama"] = {
+            "base_url": "https://ollama.com",
+            "default_model": "deepseek-v4.1-flash",
+            "enabled_models": ["deepseek-v4.1-flash"],
+            "timeout_secs": 900,
+            "api_key_configured": True,
+            "api_key_hint": "ol_d...1234",
+        }
+        snap["supported_ollama_models"] = [
+            {
+                "id": "deepseek-v4.1-flash",
+                "display_name": "DeepSeek V4.1 Flash",
+                "short_label": "DeepSeek V4.1 Flash",
+            }
+        ]
+        snap["config"]["providers"]["openrouter"] = {
+            "base_url": "https://openrouter.ai/api/v1",
+            "enabled_models": [
+                "deepseek-v4.1-flash",
+                "deepseek/deepseek-v4.1-flash:tee",
+            ],
+            "timeout_secs": 900,
+            "zdr_only": False,
+            "api_key_configured": True,
+            "api_key_hint": "sk-o...9999",
+        }
+        snap["stats"]["recent_calls"] = [
+            {
+                "timestamp_ms": 1_747_300_000_000,
+                "provider": "ollama",
+                "source": "proxy",
+                "model": "deepseek-v4.1-flash:1214",
+                "model_display_name": "DeepSeek V4.1 Flash (Ollama)",
+                "input_tokens": 1_000,
+                "cached_tokens": 0,
+                "output_tokens": 200,
+                "reasoning_tokens": 20,
+                "latency_ms": 300,
+                "cold_start": False,
+                "cache_break": False,
+            },
+            {
+                "timestamp_ms": 1_747_300_010_000,
+                "provider": "ollama",
+                "source": "proxy",
+                "model": "deepseek-v4.1-flash:1017",
+                "model_display_name": "DeepSeek V4.1 Flash (Ollama)",
+                "input_tokens": 900,
+                "cached_tokens": 0,
+                "output_tokens": 150,
+                "reasoning_tokens": 10,
+                "latency_ms": 280,
+                "cold_start": False,
+                "cache_break": False,
+            },
+            {
+                "timestamp_ms": 1_747_300_020_000,
+                "provider": "openrouter",
+                "source": "proxy",
+                "model": "deepseek/deepseek-v4.1-flash-1214",
+                "model_display_name": "DeepSeek V4.1 Flash (OpenRouter)",
+                "input_tokens": 1_200,
+                "cached_tokens": 200,
+                "output_tokens": 250,
+                "reasoning_tokens": 30,
+                "latency_ms": 340,
+                "cold_start": False,
+                "cache_break": False,
+            },
+            {
+                "timestamp_ms": 1_747_300_030_000,
+                "provider": "openrouter",
+                "source": "proxy",
+                "model": "deepseek/deepseek-v4.1-flash",
+                "model_display_name": "deepseek/deepseek-v4.1-flash (OpenRouter)",
+                "input_tokens": 800,
+                "cached_tokens": 0,
+                "output_tokens": 120,
+                "reasoning_tokens": 0,
+                "latency_ms": 260,
+                "cold_start": False,
+                "cache_break": False,
+            },
+            {
+                "timestamp_ms": 1_747_300_040_000,
+                "provider": "opencode-go",
+                "source": "proxy",
+                "model": "deepseek-v4.1-flash",
+                "model_display_name": "DeepSeek V4.1 Flash (OpenCode Go)",
+                "input_tokens": 700,
+                "cached_tokens": 0,
+                "output_tokens": 100,
+                "reasoning_tokens": 0,
+                "latency_ms": 220,
+                "cold_start": False,
+                "cache_break": False,
+            },
+        ]
+        snap["stats"]["by_model"] = [
+            {
+                "provider": "ollama",
+                "source": "proxy",
+                "model": "deepseek-v4.1-flash:1214",
+                "model_display_name": "DeepSeek V4.1 Flash (Ollama)",
+                "requests": 1,
+                "input_tokens": 1_000,
+                "cached_tokens": 0,
+                "output_tokens": 200,
+                "reasoning_tokens": 20,
+                "total_latency_ms": 300,
+            },
+            {
+                "provider": "ollama",
+                "source": "proxy",
+                "model": "deepseek-v4.1-flash:1017",
+                "model_display_name": "DeepSeek V4.1 Flash (Ollama)",
+                "requests": 1,
+                "input_tokens": 900,
+                "cached_tokens": 0,
+                "output_tokens": 150,
+                "reasoning_tokens": 10,
+                "total_latency_ms": 280,
+            },
+            {
+                "provider": "openrouter",
+                "source": "proxy",
+                "model": "deepseek/deepseek-v4.1-flash-1214",
+                "model_display_name": "DeepSeek V4.1 Flash (OpenRouter)",
+                "requests": 1,
+                "input_tokens": 1_200,
+                "cached_tokens": 200,
+                "output_tokens": 250,
+                "reasoning_tokens": 30,
+                "total_latency_ms": 340,
+            },
+            {
+                "provider": "openrouter",
+                "source": "proxy",
+                "model": "deepseek/deepseek-v4.1-flash",
+                "model_display_name": "deepseek/deepseek-v4.1-flash (OpenRouter)",
+                "requests": 1,
+                "input_tokens": 800,
+                "cached_tokens": 0,
+                "output_tokens": 120,
+                "reasoning_tokens": 0,
+                "total_latency_ms": 260,
+            },
+            {
+                "provider": "opencode-go",
+                "source": "proxy",
+                "model": "deepseek-v4.1-flash",
+                "model_display_name": "DeepSeek V4.1 Flash (OpenCode Go)",
+                "requests": 1,
+                "input_tokens": 700,
+                "cached_tokens": 0,
+                "output_tokens": 100,
+                "reasoning_tokens": 0,
+                "total_latency_ms": 220,
+            },
+            {
+                "provider": "openrouter",
+                "source": "proxy",
+                "model": "acme/fallback-or",
+                "model_display_name": "Acme Alpha (OpenRouter)",
+                "requests": 1,
+                "input_tokens": 100,
+                "cached_tokens": 0,
+                "output_tokens": 20,
+                "reasoning_tokens": 0,
+                "total_latency_ms": 100,
+            },
+            {
+                "provider": "ollama",
+                "source": "proxy",
+                "model": "acme-fallback-ol",
+                "model_display_name": "Acme Beta (Ollama)",
+                "requests": 1,
+                "input_tokens": 100,
+                "cached_tokens": 0,
+                "output_tokens": 20,
+                "reasoning_tokens": 0,
+                "total_latency_ms": 100,
+            },
+            {
+                "provider": "gemini",
+                "source": "proxy",
+                "model": "acme-fallback-ai",
+                "model_display_name": "Acme Gamma (AI Studio)",
+                "requests": 1,
+                "input_tokens": 100,
+                "cached_tokens": 0,
+                "output_tokens": 20,
+                "reasoning_tokens": 0,
+                "total_latency_ms": 100,
+            },
+            {
+                "provider": "openai-codex",
+                "source": "proxy",
+                "model": "acme-fallback-cdx",
+                "model_display_name": "Acme Delta (Codex)",
+                "requests": 1,
+                "input_tokens": 100,
+                "cached_tokens": 0,
+                "output_tokens": 20,
+                "reasoning_tokens": 0,
+                "total_latency_ms": 100,
+            },
+            {
+                "provider": "opencode-go",
+                "source": "proxy",
+                "model": "acme-fallback-ocgo",
+                "model_display_name": "Acme Epsilon (OpenCode Go)",
+                "requests": 1,
+                "input_tokens": 100,
+                "cached_tokens": 0,
+                "output_tokens": 20,
+                "reasoning_tokens": 0,
+                "total_latency_ms": 100,
+            },
+        ]
+        snap["session_usage"] = {
+            "scope": {
+                "conversation_id": "conv-smoke-ds",
+                "root_conversation_id": "conv-smoke-ds",
+                "is_subagent": False,
+                "conversation_count": 1,
+                "since_utc": None,
+            },
+            "totals": {
+                "requests": 10,
+                "input": 5_100,
+                "cached": 200,
+                "output": 920,
+                "reasoning": 60,
+                "cache_hit_ratio": 200 / 5_100,
+            },
+            "by_model": snap["stats"]["by_model"],
+            "generated_at_utc": "2026-05-15T12:00:00Z",
+            "last_persisted_at_utc": "2026-05-15T11:59:30Z",
+        }
+
+        usage_7d = {
+            **_make_usage_7d(),
+            "totals": {
+                "label": "",
+                "requests": 7,
+                "input_tokens": 6_000,
+                "cached_tokens": 500,
+                "output_tokens": 1_200,
+                "reasoning_tokens": 80,
+            },
+            "by_model": [
+                {
+                    "key": "deepseek-v4.1-flash:1214",
+                    "provider": "ollama",
+                    "source": "proxy",
+                    "model_display_name": "DeepSeek V4.1 Flash (Ollama)",
+                    "model_count": None,
+                    "requests": 1,
+                    "input_tokens": 1_000,
+                    "cached_tokens": 0,
+                    "output_tokens": 200,
+                    "reasoning_tokens": 20,
+                    "avg_latency_ms": 300,
+                },
+                {
+                    "key": "deepseek-v4.1-flash:1017",
+                    "provider": "ollama",
+                    "source": "proxy",
+                    "model_display_name": "DeepSeek V4.1 Flash (Ollama)",
+                    "model_count": None,
+                    "requests": 1,
+                    "input_tokens": 900,
+                    "cached_tokens": 0,
+                    "output_tokens": 150,
+                    "reasoning_tokens": 10,
+                    "avg_latency_ms": 280,
+                },
+                {
+                    "key": "deepseek/deepseek-v4.1-flash-1214",
+                    "provider": "openrouter",
+                    "source": "proxy",
+                    "model_display_name": "DeepSeek V4.1 Flash (OpenRouter)",
+                    "model_count": None,
+                    "requests": 1,
+                    "input_tokens": 1_200,
+                    "cached_tokens": 200,
+                    "output_tokens": 250,
+                    "reasoning_tokens": 30,
+                    "avg_latency_ms": 340,
+                },
+                {
+                    "key": "deepseek/deepseek-v4.1-flash-1017",
+                    "provider": "openrouter",
+                    "source": "proxy",
+                    "model_display_name": "deepseek/deepseek-v4.1-flash-1017 (OpenRouter)",
+                    "model_count": None,
+                    "requests": 1,
+                    "input_tokens": 700,
+                    "cached_tokens": 0,
+                    "output_tokens": 100,
+                    "reasoning_tokens": 0,
+                    "avg_latency_ms": 240,
+                },
+                {
+                    "key": "deepseek/deepseek-v4.1-flash",
+                    "provider": "openrouter",
+                    "source": "proxy",
+                    "model_display_name": "deepseek/deepseek-v4.1-flash (OpenRouter)",
+                    "model_count": None,
+                    "requests": 1,
+                    "input_tokens": 800,
+                    "cached_tokens": 0,
+                    "output_tokens": 120,
+                    "reasoning_tokens": 0,
+                    "avg_latency_ms": 260,
+                },
+                {
+                    "key": "deepseek-v4.1-flash",
+                    "provider": "opencode-go",
+                    "source": "proxy",
+                    "model_display_name": "DeepSeek V4.1 Flash (OpenCode Go)",
+                    "model_count": None,
+                    "requests": 1,
+                    "input_tokens": 700,
+                    "cached_tokens": 0,
+                    "output_tokens": 100,
+                    "reasoning_tokens": 0,
+                    "avg_latency_ms": 220,
+                },
+                {
+                    "key": "deepseek/deepseek-v4.1-flash:tee",
+                    "provider": "openrouter",
+                    "source": "proxy",
+                    "model_display_name": "DeepSeek: V4.1 Flash (TEE)",
+                    "model_count": None,
+                    "requests": 1,
+                    "input_tokens": 700,
+                    "cached_tokens": 300,
+                    "output_tokens": 280,
+                    "reasoning_tokens": 20,
+                    "avg_latency_ms": 250,
+                },
+            ],
+        }
+
+        boot = {
+            "theme": "dark",
+            "initialSnapshot": snap,
+            "initialUsage": {"7d": usage_7d},
+        }
+
+        with UiCdpSession(
+            html,
+            chrome_bin=chrome_bin,
+            boot_config=boot,
+            viewport=(460, 760),
+            user_data_dir=env.root / "chrome-profile",
+        ) as session:
+            # 1. Monitor tab renders clean suffix-free DeepSeek V4.1 Flash & strips all 5 picker suffixes.
+            session.wait_for(
+                """(() => {
+                  const mon = document.getElementById('panel-monitor');
+                  return Boolean(mon && !mon.hidden && /DeepSeek V4\\.1 Flash/.test(mon.innerText || ''));
+                })()""",
+                timeout=5.0,
+            )
+            mon_state = session.eval_app(
+                """(() => {
+                  const mon = document.getElementById('panel-monitor');
+                  const docEl = document.documentElement;
+                  return {
+                    text: mon ? (mon.innerText || '') : '',
+                    overflow: docEl.scrollWidth - docEl.clientWidth,
+                  };
+                })()"""
+            )
+            self.assertLessEqual(mon_state["overflow"], 1)
+            mon_text = mon_state["text"]
+            for expected in (
+                "DeepSeek V4.1 Flash",
+                "Acme Alpha",
+                "Acme Beta",
+                "Acme Gamma",
+                "Acme Delta",
+                "Acme Epsilon",
+            ):
+                self.assertIn(expected, mon_text, f"Missing {expected!r} in Monitor: {mon_text}")
+            for forbidden in (
+                "(OpenRouter)",
+                "(Ollama)",
+                "(AI Studio)",
+                "(Codex)",
+                "(OpenCode Go)",
+                ":1017",
+                ":1214",
+                "-1017",
+                "-1214",
+                "deepseek/deepseek-v4.1-flash",
+            ):
+                self.assertNotIn(forbidden, mon_text, f"Forbidden suffix/raw ID {forbidden!r} in Monitor: {mon_text}")
+
+            # 2. Usage & Costs tab renders suffix-free DeepSeek V4.1 Flash for all historical rows while keeping :tee distinct.
+            session.eval_app("document.getElementById('tab-usage').click();")
+            session.wait_for(
+                """(() => {
+                  const panel = document.getElementById('panel-usage');
+                  const modelBtn = document.querySelector('button[data-usage-ctrl="group:model"]');
+                  return Boolean(panel && !panel.hidden && modelBtn);
+                })()""",
+                timeout=5.0,
+            )
+            session.eval_app(
+                """document.querySelector('button[data-usage-ctrl="group:model"]').click();"""
+            )
+            session.wait_for(
+                """(() => {
+                  const panel = document.getElementById('panel-usage');
+                  const modelBtn = document.querySelector('button[data-usage-ctrl="group:model"]');
+                  const names = panel ? [...panel.querySelectorAll('.breakdown-list .bk-name')] : [];
+                  return Boolean(
+                    panel &&
+                    !panel.hidden &&
+                    modelBtn &&
+                    modelBtn.getAttribute('aria-pressed') === 'true' &&
+                    names.length >= 2 &&
+                    /DeepSeek V4\\.1 Flash/.test(panel.innerText || '')
+                  );
+                })()""",
+                timeout=5.0,
+            )
+            usage_state = session.eval_app(
+                """(() => {
+                  const panel = document.getElementById('panel-usage');
+                  const names = [...document.querySelectorAll('#panel-usage .breakdown-list .bk-name')].map(
+                    (el) => (el.textContent || '').trim()
+                  );
+                  return { names, panelText: panel ? (panel.innerText || '') : '' };
+                })()"""
+            )
+            usage_names = usage_state["names"]
+            self.assertIn("7 calls", usage_state["panelText"], usage_state["panelText"])
+            self.assertEqual(len(usage_names), 7, f"Expected 7 model rows in {usage_names}")
+            self.assertEqual(
+                sum(1 for label in usage_names if label.endswith("DeepSeek V4.1 Flash")),
+                6,
+                f"Expected 6 suffix-free DeepSeek V4.1 Flash rows in {usage_names}",
+            )
+            self.assertTrue(
+                any("tee" in label.lower() for label in usage_names),
+                f"Expected distinct :tee row in {usage_names}",
+            )
+            for label in usage_names:
+                for forbidden in (
+                    "(OpenRouter)",
+                    "(Ollama)",
+                    "(AI Studio)",
+                    "(Codex)",
+                    "(OpenCode Go)",
+                    ":1017",
+                    ":1214",
+                    "-1017",
+                    "-1214",
+                    "deepseek/",
+                ):
+                    self.assertNotIn(forbidden, label, f"Forbidden suffix {forbidden!r} in Usage label {label!r}")
+                if not label.endswith("DeepSeek V4.1 Flash"):
+                    self.assertTrue("tee" in label.lower(), f"Unexpected non-canonical label in Usage: {usage_names}")
+
+            # 3. Settings tab shows suffix-free 'DeepSeek V4.1 Flash' chips on both Ollama & OpenRouter, keeping :tee separate.
+            session.eval_app("document.getElementById('tab-settings').click();")
+            session.wait_for(
+                """(() => {
+                  const ol = document.querySelector('[data-provider="ollama"] button.m-chip[data-model-id="deepseek-v4.1-flash"]');
+                  const orChip = document.querySelector('[data-provider="openrouter"] button.m-chip[data-model-id="deepseek-v4.1-flash"]');
+                  return Boolean(ol && orChip);
+                })()""",
+                timeout=5.0,
+            )
+            settings_chips = session.eval_app(
+                """(() => {
+                  const ol = document.querySelector('[data-provider="ollama"] button.m-chip[data-model-id="deepseek-v4.1-flash"]');
+                  const orChip = document.querySelector('[data-provider="openrouter"] button.m-chip[data-model-id="deepseek-v4.1-flash"]');
+                  const orTee = document.querySelector('[data-provider="openrouter"] button.m-chip[data-model-id="deepseek/deepseek-v4.1-flash:tee"]');
+                  const docEl = document.documentElement;
+                  return {
+                    olText: ol ? (ol.textContent || '').trim() : '',
+                    orText: orChip ? (orChip.textContent || '').trim() : '',
+                    orTeeText: orTee ? (orTee.textContent || '').trim() : '',
+                    overflow: docEl.scrollWidth - docEl.clientWidth,
+                  };
+                })()"""
+            )
+            self.assertLessEqual(settings_chips["overflow"], 1)
+            self.assertEqual(settings_chips["olText"], "DeepSeek V4.1 Flash")
+            self.assertEqual(settings_chips["orText"], "DeepSeek V4.1 Flash")
+            self.assertTrue(settings_chips["orTeeText"], "Expected separate :tee chip in OpenRouter settings")
+            self.assertIn("tee", settings_chips["orTeeText"].lower())
 
             session.assert_no_console_errors()

@@ -1147,5 +1147,36 @@ describe("Monitor conversation totals come from the usage log", () => {
       resetMonitorTotalsGuard();
     }
   });
+
+  it("renders Overall usage rows without picker provider suffixes even when model_display_name includes (OpenRouter)", () => {
+    const base = loadActiveSnapshot();
+    const host = render({
+      ...base,
+      stats: {
+        ...statsWithFold(3, 12_000),
+        by_model: [
+          modelRow({
+            provider: "openrouter",
+            source: "proxy",
+            model: "deepseek/deepseek-v4.1-flash",
+            model_display_name: "deepseek/deepseek-v4.1-flash (OpenRouter)",
+          }),
+        ],
+      },
+      session_usage: session({
+        by_model: [
+          modelRow({
+            provider: "openrouter",
+            source: "proxy",
+            model: "deepseek/deepseek-v4.1-flash",
+            model_display_name: "deepseek/deepseek-v4.1-flash (OpenRouter)",
+          }),
+        ],
+      }),
+    });
+    const nameTexts = host.querySelectorAll(".bk-name-text").map((n) => n.textContent);
+    assert.ok(nameTexts.includes("DeepSeek V4.1 Flash"));
+    assert.equal(host.textContent.includes("(OpenRouter)"), false);
+  });
 });
 

@@ -769,7 +769,7 @@ fn curated_ollama_catalog_order_metadata_and_presets_roundtrip() {
         ids,
         vec![
             "deepseek-v4-pro:0813",
-            "deepseek-v4.1-flash:1214",
+            "deepseek-v4.1-flash",
             "gemma4:31b",
             "glm-5.3",
             "glm-5.3-flash",
@@ -798,7 +798,7 @@ fn curated_ollama_catalog_order_metadata_and_presets_roundtrip() {
     assert_eq!(
         DEFAULT_ENABLED_OLLAMA_MODELS,
         &[
-            "deepseek-v4.1-flash:1214",
+            "deepseek-v4.1-flash",
             "gemma4:31b",
             "glm-5.3",
             "kimi-k3.1-pro",
@@ -814,7 +814,7 @@ fn curated_ollama_catalog_order_metadata_and_presets_roundtrip() {
     assert_eq!(
         default_enabled_ollama_models(),
         vec![
-            "deepseek-v4.1-flash:1214".to_string(),
+            "deepseek-v4.1-flash".to_string(),
             "gemma4:31b".to_string(),
             "glm-5.3".to_string(),
             "kimi-k3.1-pro".to_string(),
@@ -894,7 +894,7 @@ fn curated_ollama_catalog_order_metadata_and_presets_roundtrip() {
         publishers,
         vec![
             ("deepseek-v4-pro:0813", "DeepSeek"),
-            ("deepseek-v4.1-flash:1214", "DeepSeek"),
+            ("deepseek-v4.1-flash", "DeepSeek"),
             ("gemma4:31b", "Google"),
             ("glm-5.3", "Z.ai"),
             ("glm-5.3-flash", "Z.ai"),
@@ -1046,6 +1046,8 @@ fn normalize_enabled_ollama_models_supports_empty_pause_dedup_and_fail_closed() 
     );
 
     let deduped = normalize_enabled_ollama_models(vec![
+        "deepseek-v4.1-flash:1017".to_string(),
+        "deepseek-v4.1-flash:1214".to_string(),
         "gemma4:31b".to_string(),
         "kimi-k3.1-pro".to_string(),
         "gemma4:31b".to_string(),
@@ -1055,11 +1057,57 @@ fn normalize_enabled_ollama_models_supports_empty_pause_dedup_and_fail_closed() 
     assert_eq!(
         deduped,
         vec![
+            "deepseek-v4.1-flash".to_string(),
             "gemma4:31b".to_string(),
             "kimi-k3.1-pro".to_string(),
             "gpt-oss:120b".to_string(),
         ]
     );
+    assert_eq!(
+        normalize_ollama_config_model_id("deepseek-v4.1-flash"),
+        "deepseek-v4.1-flash"
+    );
+    assert_eq!(
+        normalize_ollama_config_model_id("deepseek-v4.1-flash:1017"),
+        "deepseek-v4.1-flash"
+    );
+    assert_eq!(
+        normalize_ollama_config_model_id("deepseek-v4.1-flash:1214"),
+        "deepseek-v4.1-flash"
+    );
+    assert_eq!(
+        normalize_ollama_config_model_id("deepseek-v4.1-flash:custom"),
+        "deepseek-v4.1-flash:custom"
+    );
+    assert_eq!(
+        resolve_ollama_upstream_model("deepseek-v4.1-flash"),
+        OLLAMA_DEEPSEEK_V4_1_FLASH_UPSTREAM_ID
+    );
+    assert_eq!(
+        resolve_ollama_upstream_model("deepseek-v4.1-flash:1017"),
+        OLLAMA_DEEPSEEK_V4_1_FLASH_UPSTREAM_ID
+    );
+    assert_eq!(
+        resolve_ollama_upstream_model("deepseek-v4.1-flash:1214"),
+        OLLAMA_DEEPSEEK_V4_1_FLASH_UPSTREAM_ID
+    );
+    assert_eq!(
+        resolve_ollama_upstream_model("deepseek-v4.1-flash:custom"),
+        "deepseek-v4.1-flash:custom"
+    );
+    for lookup_id in [
+        "deepseek-v4.1-flash",
+        "deepseek-v4.1-flash:1017",
+        "deepseek-v4.1-flash:1214",
+    ] {
+        let ds = find_curated_ollama_model(lookup_id)
+            .unwrap_or_else(|| panic!("expected curated Ollama entry for {lookup_id}"));
+        assert_eq!(ds.id, DEEPSEEK_V4_1_FLASH_CANONICAL_ID);
+        assert_eq!(
+            ds.effective_upstream_id(),
+            OLLAMA_DEEPSEEK_V4_1_FLASH_UPSTREAM_ID
+        );
+    }
 
     for bad in [
         "gemini-4-hydrogen",
@@ -1138,6 +1186,19 @@ fn canonicalize_model_id_unifies_variants_prefixes_ollama_and_sanitizes() {
         (
             "companion/deepseek-v4.1-flash:1214-max",
             Some("deepseek-v4.1-flash:1214"),
+        ),
+        (
+            "companion/deepseek-v4.1-flash-max",
+            Some("deepseek-v4.1-flash"),
+        ),
+        (
+            "companion/or--deepseek-v4.1-flash-high",
+            Some("deepseek-v4.1-flash"),
+        ),
+        ("or--deepseek-v4.1-flash~ehigh", Some("deepseek-v4.1-flash")),
+        (
+            "ollama--deepseek-v4.1-flash~ehigh",
+            Some("deepseek-v4.1-flash"),
         ),
         ("companion/gpt-oss:120b-medium", Some("gpt-oss:120b")),
         // Curated Bool Ollama (-on / -off)
@@ -1537,7 +1598,7 @@ fn curated_openrouter_catalog_is_valid_unique_and_normalized_respects_64_cap() {
             "openai/gpt-6.3-astra",
             "google/gemini-4-neon",
             "moonshotai/kimi-k3.1-pro",
-            "deepseek/deepseek-v4.1-flash-1214",
+            "deepseek-v4.1-flash",
             "z-ai/glm-5.4",
             "qwen/qwen4-max",
         ]
@@ -1545,7 +1606,7 @@ fn curated_openrouter_catalog_is_valid_unique_and_normalized_respects_64_cap() {
     let mut seen = HashSet::new();
     let mut total_effort_slots = 0usize;
     for model in CURATED_OPENROUTER_MODELS {
-        validate_openrouter_model_id(model.id).expect("curated model ID must be valid");
+        validate_openrouter_config_model_id(model.id).expect("curated model ID must be valid");
         assert!(seen.insert(model.id), "duplicate curated id {}", model.id);
         assert!(model.display_name.ends_with(" (OpenRouter)"));
         assert_eq!(openrouter_display_name(model.id), model.display_name);
@@ -1571,11 +1632,73 @@ fn curated_openrouter_catalog_is_valid_unique_and_normalized_respects_64_cap() {
             "openai/gpt-6.3-astra".to_string(),
             "google/gemini-4-neon".to_string(),
             "moonshotai/kimi-k3.1-pro".to_string(),
-            "deepseek/deepseek-v4.1-flash-1214".to_string(),
+            "deepseek-v4.1-flash".to_string(),
         ]
     );
     assert_eq!(default_enabled_openrouter_models().len(), 6);
     assert_eq!(curated_openrouter_model_presets().len(), 8);
+    assert!(validate_openrouter_model_id("deepseek-v4.1-flash").is_err());
+    assert!(validate_openrouter_config_model_id("deepseek-v4.1-flash").is_ok());
+    assert!(validate_openrouter_config_model_id("claude-sonnet").is_err());
+    for legacy_or in [
+        "deepseek-v4.1-flash",
+        "deepseek/deepseek-v4.1-flash",
+        "deepseek/deepseek-v4.1-flash-1017",
+        "deepseek/deepseek-v4.1-flash-1214",
+    ] {
+        assert_eq!(
+            normalize_openrouter_config_model_id(legacy_or),
+            DEEPSEEK_V4_1_FLASH_CANONICAL_ID
+        );
+        assert_eq!(
+            resolve_openrouter_upstream_model(legacy_or),
+            OPENROUTER_DEEPSEEK_V4_1_FLASH_UPSTREAM_ID
+        );
+        assert_eq!(
+            resolve_upstream_model(ProviderId::OpenRouter, legacy_or),
+            OPENROUTER_DEEPSEEK_V4_1_FLASH_UPSTREAM_ID
+        );
+        assert_eq!(
+            openrouter_display_name(legacy_or),
+            "DeepSeek V4.1 Flash (OpenRouter)"
+        );
+        assert_eq!(openrouter_family_hint(legacy_or), "deepseek");
+        let curated = find_curated_openrouter_model(legacy_or).unwrap();
+        assert_eq!(curated.id, DEEPSEEK_V4_1_FLASH_CANONICAL_ID);
+        assert_eq!(
+            curated.effective_upstream_id(),
+            OPENROUTER_DEEPSEEK_V4_1_FLASH_UPSTREAM_ID
+        );
+    }
+    for custom_mod in [
+        "deepseek/deepseek-v4.1-flash:tee",
+        "deepseek/deepseek-v4.1-flash-1214:free",
+    ] {
+        assert_eq!(normalize_openrouter_config_model_id(custom_mod), custom_mod);
+        assert_eq!(resolve_openrouter_upstream_model(custom_mod), custom_mod);
+        assert!(find_curated_openrouter_model(custom_mod).is_none());
+        assert_eq!(
+            openrouter_display_name(custom_mod),
+            format!("{custom_mod} (OpenRouter)")
+        );
+    }
+    assert_eq!(
+        normalize_enabled_openrouter_models(vec![
+            "deepseek/deepseek-v4.1-flash".to_string(),
+            "deepseek/deepseek-v4.1-flash-1017".to_string(),
+            "deepseek/deepseek-v4.1-flash-1214".to_string(),
+            "deepseek/deepseek-v4.1-flash:tee".to_string(),
+        ])
+        .unwrap(),
+        vec![
+            "deepseek-v4.1-flash".to_string(),
+            "deepseek/deepseek-v4.1-flash:tee".to_string(),
+        ]
+    );
+    assert_eq!(
+        resolve_upstream_model(ProviderId::OpenCodeGo, "deepseek-v4.1-flash"),
+        "deepseek-v4.1-flash"
+    );
 
     assert_eq!(openrouter_family_hint("anthropic/claude-3.5"), "claude");
     assert_eq!(openrouter_family_hint("OpenAI/o4-mini"), "openai");

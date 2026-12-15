@@ -173,9 +173,11 @@ pub(super) async fn proxy_gemini_handler(
                 #[cfg(feature = "dev-debug")]
                 if let Some(mut session) = debug_session {
                     session.set_provider(UsageOrigin::OllamaProxy.provider());
-                    session.set_model(Some(companion_core::canonicalize_model_id(
+                    let resolved = companion_core::resolve_upstream_model(
+                        ProviderId::Ollama,
                         &routed.target.upstream_model,
-                    )));
+                    );
+                    session.set_model(Some(companion_core::canonicalize_model_id(&resolved)));
                     session.emit_early_json_error(StatusCode::UNAUTHORIZED, msg, msg);
                 }
                 return json_error_response(StatusCode::UNAUTHORIZED, msg);
@@ -193,7 +195,11 @@ pub(super) async fn proxy_gemini_handler(
                 #[cfg(feature = "dev-debug")]
                 if let Some(mut session) = debug_session {
                     session.set_provider(UsageOrigin::OpenRouterProxy.provider());
-                    session.set_model(Some(routed.target.upstream_model.clone()));
+                    let resolved = companion_core::resolve_upstream_model(
+                        ProviderId::OpenRouter,
+                        &routed.target.upstream_model,
+                    );
+                    session.set_model(Some(resolved.into_owned()));
                     session.emit_early_json_error(StatusCode::UNAUTHORIZED, msg, msg);
                 }
                 return json_error_response(StatusCode::UNAUTHORIZED, msg);
@@ -231,11 +237,15 @@ pub(super) async fn proxy_gemini_handler(
         }
     };
 
+    let concrete_upstream = companion_core::resolve_upstream_model(
+        routed.target.provider,
+        &routed.target.upstream_model,
+    );
     let canonical_model = match routed.target.provider {
         ProviderId::Gemini | ProviderId::OpenAiCodex | ProviderId::Ollama => {
-            companion_core::canonicalize_model_id(&routed.target.upstream_model)
+            companion_core::canonicalize_model_id(&concrete_upstream)
         }
-        ProviderId::OpenRouter | ProviderId::OpenCodeGo => routed.target.upstream_model.clone(),
+        ProviderId::OpenRouter | ProviderId::OpenCodeGo => concrete_upstream.into_owned(),
     };
 
     #[cfg(feature = "dev-debug")]

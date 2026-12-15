@@ -336,6 +336,12 @@ export const MODEL_LIST_PRICES: Readonly<Record<string, ModelListPrice>> = {
     outputPerM: 0.4,
     contextWindow: 1_048_576,
   },
+  "deepseek/deepseek-v4.1-flash-1017": {
+    inputPerM: 0.1,
+    cachedPerM: 0.002,
+    outputPerM: 0.4,
+    contextWindow: 1_048_576,
+  },
   "deepseek/deepseek-v4.1-flash": {
     inputPerM: 0.05,
     cachedPerM: 0.005,

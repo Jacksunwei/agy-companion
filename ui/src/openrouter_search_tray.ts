@@ -17,6 +17,7 @@ import {
   hasColonModifier,
   isFreeOpenRouterModel,
   isValidOpenRouterSlug,
+  toOpenRouterConfigModelId,
   type OpenRouterCatalogScopeUi,
 } from "./openrouter_catalog.ts";
 import type { OpenRouterModelInfo } from "./types.ts";
@@ -224,7 +225,8 @@ export function createOpenRouterSearchTray(
     m: OpenRouterModelInfo,
     isActive: boolean,
   ): HTMLElement => {
-    const enabled = currentEnabledIds.has(m.id);
+    const canonicalId = toOpenRouterConfigModelId(m.id);
+    const enabled = currentEnabledIds.has(canonicalId);
     const row = el("div", isActive ? "or-row is-active" : "or-row");
     row.setAttribute("role", "option");
     row.setAttribute("aria-selected", String(isActive));
@@ -318,7 +320,7 @@ export function createOpenRouterSearchTray(
     btn.addEventListener("click", () => {
       if (!currentCanCall || currentWriteBusy) return;
       hideQuotaPopover();
-      deps.onToggleModel(m.id);
+      deps.onToggleModel(canonicalId);
     });
 
     row.append(main, btn);
@@ -334,7 +336,8 @@ export function createOpenRouterSearchTray(
     if (!isValidOpenRouterSlug(trimmed)) return null;
 
     const known = findCatalogModel(currentCatalog, trimmed);
-    const canonicalId = known ? known.id : trimmed;
+    const displayId = known ? known.id : trimmed;
+    const canonicalId = toOpenRouterConfigModelId(displayId);
     const enabled = currentEnabledIds.has(canonicalId);
 
     if (known) {
@@ -349,7 +352,7 @@ export function createOpenRouterSearchTray(
       const row = el("div", "or-row");
       const main = el("div", "or-row-main");
       const top = el("div", "or-row-top");
-      top.append(el("span", "or-row-id", canonicalId));
+      top.append(el("span", "or-row-id", displayId));
       main.append(top);
 
       const hiddenReasons: string[] = [];
@@ -804,10 +807,10 @@ export function createOpenRouterSearchTray(
       }
       if (!currentCanCall || currentWriteBusy) return;
       if (currentSlice[activeIdx]) {
-        deps.onToggleModel(currentSlice[activeIdx].id);
+        deps.onToggleModel(toOpenRouterConfigModelId(currentSlice[activeIdx].id));
       } else if (isValidOpenRouterSlug(query)) {
         const known = findCatalogModel(currentCatalog, query);
-        deps.onToggleModel(known ? known.id : query.trim());
+        deps.onToggleModel(toOpenRouterConfigModelId(known ? known.id : query.trim()));
       }
     } else if (event.key === "Escape") {
       if (trayOpen) {

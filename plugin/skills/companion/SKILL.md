@@ -27,12 +27,12 @@ Open the bundled Sidecar Web UI in Antigravity's auxiliary pane with `[Antigravi
     - Default ON: **`6.3 Astra`** (`gpt-6.3-astra`), **`6.2 Sol`** (`gpt-6.2-sol`).
     - Optional OFF: **`6.1 Terra`** (`gpt-6.1-terra`), **`6 Luna`** (`gpt-6-luna`).
   - **Ollama Cloud (`auth/ollama.json`):** Write-only API key (**Save** / **Test** / **Clear**), live **Included allowance** & **Credit balance** cards, and 12 curated **`Enabled models`**:
-    - Default ON: **`DeepSeek V4.1 Flash`** (`deepseek-v4.1-flash:1214`), **`Gemma 4 31B`** (`gemma4:31b`), **`GLM-5.3`** (`glm-5.3`), **`Kimi K3.1 Pro`** (`kimi-k3.1-pro`).
+    - Default ON: **`DeepSeek V4.1 Flash`** (`deepseek-v4.1-flash`), **`Gemma 4 31B`** (`gemma4:31b`), **`GLM-5.3`** (`glm-5.3`), **`Kimi K3.1 Pro`** (`kimi-k3.1-pro`).
     - Optional OFF: `DeepSeek V4 Pro`, `GLM-5.3 Flash`, `GPT-OSS 120B`, `HY4`, `MiMo V2.6 Pro`, `MiniMax M3.1 Flash`, `Mistral Large 4`, `Muse Spark`.
-  - **OpenRouter (`auth/openrouter.json`):** Write-only API key (**Save** / **Test** / **Clear**), live **Spend & credit limit** tiles, **Zero Data Retention (ZDR)** toggle, 8 curated frontier models (6 default ON + 2 optional), and live inline search across coding-ready, `Vision`, `ZDR`, and `:free` models.
+  - **OpenRouter (`auth/openrouter.json`):** Write-only API key (**Save** / **Test** / **Clear**), live **Spend & credit limit** tiles, **Zero Data Retention (ZDR)** toggle, 8 curated frontier models (6 default ON incl. **`DeepSeek V4.1 Flash`** as canonical `deepseek-v4.1-flash` + 2 optional), and live inline search across coding-ready, `Vision`, `ZDR`, and `:free` models.
   - **OpenCode Go (`auth/opencode-go.json`):** Write-only API key (**Save** / **Test** / **Replace** / **Clear**), live **5-hour / Weekly / Monthly** usage-limit tiles, and **`Enabled models`** chips for every chat model in the live OpenCode Go catalog (`GET https://opencode.ai/inference/go/v1/models`, refreshed every 6 hours):
     - Default ON: **`Kimi K3.1 Pro`** (`kimi-k3.1-pro`), **`DeepSeek V4.1 Flash`** (`deepseek-v4.1-flash`).
-    - Picker IDs are namespaced `ocgo-<id>` so they never collide with Ollama Cloud models of the same name.
+    - Picker routing slugs are namespaced per provider (`ollama--`, `or--`, `ocgo--`) so `deepseek-v4.1-flash` never collides across providers; at request time the proxy resolves `"deepseek-v4.1-flash"` to each provider's latest checkpoint (`deepseek-v4.1-flash:1214` on Ollama, `deepseek/deepseek-v4.1-flash-1214` on OpenRouter, `deepseek-v4.1-flash` on OpenCode Go) and records the concrete upstream version in `usage.db` while displaying suffix-free `DeepSeek V4.1 Flash` in the panel.
   - **0-models pause:** Unchecking every model on any provider pauses injection non-destructively with a one-click **`Restore defaults`** button.
   - **Advanced** *(collapsed by default)*:
     - **`Antigravity plan`**: `Auto` (automatic Personal vs. Organization detection) / `Personal` / `Organization`.

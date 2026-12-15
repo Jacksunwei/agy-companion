@@ -28,6 +28,11 @@ import {
   lenientOptionalNumber,
   lenientOptionalString,
 } from "./decoder_primitives.ts";
+import {
+  dedupeNormalizedModelIds,
+  normalizeOllamaConfigModelId,
+  normalizeOpenRouterConfigModelId,
+} from "./placeholder_models.ts";
 import type {
   AccountPlanMode,
   AccountPlanStatus,
@@ -201,8 +206,8 @@ function parseRedactedOllamaConfig(raw: unknown): RedactedOllamaConfig | null {
 
   return {
     base_url: baseUrl,
-    default_model: defaultModel,
-    enabled_models: enabledModels,
+    default_model: normalizeOllamaConfigModelId(defaultModel),
+    enabled_models: dedupeNormalizedModelIds(enabledModels, normalizeOllamaConfigModelId),
     timeout_secs: timeoutSecs,
     api_key_configured: apiKeyConfigured,
     api_key_hint: apiKeyHint,
@@ -246,7 +251,7 @@ export function parseRedactedOpenRouterConfig(raw: unknown): RedactedOpenRouterC
     base_url: baseUrl,
     api_key_configured: apiKeyConfigured,
     api_key_hint: apiKeyHint,
-    enabled_models: enabledModels,
+    enabled_models: dedupeNormalizedModelIds(enabledModels, normalizeOpenRouterConfigModelId),
     timeout_secs: timeoutSecs,
     zdr_only: zdrOnly,
   };

@@ -1,6 +1,6 @@
 ---
 status: canonical
-last_verified: 2026-12-13
+last_verified: 2026-12-15
 ---
 
 # `agy-companion` Architecture Specification
@@ -151,6 +151,7 @@ flowchart LR
 | **Single parse & dispatch boundary (`routes/gemini.rs`)** | `parse_routing_slug()` validates and decodes once before an exhaustive `match routed.target.provider`. Malformed known `<provider_code>--` slugs fail closed with `400` without falling back; unprefixed inputs delegate indefinitely to `parse_legacy_slug()` (bare Gemini/Codex/Ollama IDs and legacy `ocgo-<id>[-<effort>]`). |
 | **AI Studio path rewrite** | For `ProviderId::Gemini`, `routes/gemini.rs` rewrites inbound paths to `/v1beta/models/<upstream_model>:<action>[?query]` on both the initial forward and `thought_sig` `400` retry (`GeminiProvider::forward_gemini` also unwraps `gemini--` if invoked directly). |
 | **Catalog, CLI & attribution** | `cloudcode/catalog.rs` emits `modelUrl: "gemini-api://<routing_slug>"` and `companion-cli models --json` emits `models/<routing_slug>`, leaving `groupedModels` keys (`companion/<id>`) and `MODEL_PLACEHOLDER_M*` slot tables untouched and keeping `GET /v1beta/models` legacy-compatible (`models/gemma4:31b`, `models/ocgo-*`). `ls_collector/catalog.rs` decodes `model_url` via `parse_routing_slug()` first before legacy fallback heuristics. |
+| **Rolling-alias resolution (`deepseek-v4.1-flash`)** | Rolling models that update checkpoints in place under one version expose only each provider's latest checkpoint in code catalogs while storing version-less `"deepseek-v4.1-flash"` in `config.json` and picker keys/`modelUrl`s (migrating legacy snapshot IDs on load with deduplication). `companion_core::resolve_upstream_model()` resolves `"deepseek-v4.1-flash"` (and cached legacy snapshots) at request time to the concrete upstream ID (`deepseek-v4.1-flash:1214` for Ollama, `deepseek/deepseek-v4.1-flash-1214` for OpenRouter, `deepseek-v4.1-flash` for OpenCode Go), which `usage.db`, `openrouter-quota.db`, and `ProxyStats` record while Companion UI strips picker suffixes to render `"DeepSeek V4.1 Flash"`. |
 
 If a second inbound format is ever added later, shared types can be factored into an IR when real duplication exists.
 

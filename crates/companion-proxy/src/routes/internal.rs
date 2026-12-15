@@ -7,8 +7,8 @@ use companion_core::{
     FALLBACK_OLLAMA_CONTEXT_WINDOW, FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS,
     FALLBACK_OPENROUTER_CONTEXT_WINDOW, FALLBACK_OPENROUTER_MAX_OUTPUT_TOKENS, HealthResponse,
     OllamaThinkingSupport, find_curated_ollama_model, find_curated_openrouter_model,
-    is_ollama_model, openrouter_display_name, openrouter_to_proxy_slug,
-    validate_openrouter_model_id,
+    is_ollama_model, normalize_ollama_config_model_id, normalize_openrouter_config_model_id,
+    openrouter_display_name, openrouter_to_proxy_slug, validate_openrouter_config_model_id,
 };
 use companion_providers::{GeminiModelInfo, curated_gemini_models, filter_and_order_models};
 use http::{HeaderMap, StatusCode};
@@ -76,31 +76,36 @@ pub(super) async fn list_models_handler(
 
     if active.ollama_authenticated && !active.ollama_enabled_models.is_empty() {
         let mut seen: HashSet<String> = catalog.models.iter().map(|m| m.name.clone()).collect();
-        let mut ordered_ollama: Vec<&str> = Vec::with_capacity(active.ollama_enabled_models.len());
-        let trimmed_default = active.ollama_default_model.trim();
-        if !trimmed_default.is_empty()
+        let mut ordered_ollama: Vec<String> =
+            Vec::with_capacity(active.ollama_enabled_models.len());
+        let norm_default = normalize_ollama_config_model_id(&active.ollama_default_model);
+        if !norm_default.is_empty()
             && active
                 .ollama_enabled_models
                 .iter()
-                .any(|m| m.trim() == trimmed_default)
+                .any(|m| normalize_ollama_config_model_id(m) == norm_default)
         {
-            ordered_ollama.push(trimmed_default);
+            ordered_ollama.push(norm_default.into_owned());
         }
         for model in &active.ollama_enabled_models {
-            let trimmed = model.trim();
-            if !trimmed.is_empty() && !ordered_ollama.contains(&trimmed) {
-                ordered_ollama.push(trimmed);
+            let norm = normalize_ollama_config_model_id(model);
+            if !norm.is_empty()
+                && !ordered_ollama
+                    .iter()
+                    .any(|existing| existing == norm.as_ref())
+            {
+                ordered_ollama.push(norm.into_owned());
             }
         }
         for id in ordered_ollama {
-            if !is_ollama_model(id) {
+            if !is_ollama_model(&id) {
                 continue;
             }
             let name = format!("models/{id}");
             if !seen.insert(name.clone()) {
                 continue;
             }
-            let info = if let Some(curated) = find_curated_ollama_model(id) {
+            let info = if let Some(curated) = find_curated_ollama_model(&id) {
                 GeminiModelInfo {
                     name,
                     display_name: Some(curated.display_name.to_string()),
@@ -128,16 +133,16 @@ pub(super) async fn list_models_handler(
     if active.openrouter_authenticated && !active.openrouter_enabled_models.is_empty() {
         let mut seen: HashSet<String> = catalog.models.iter().map(|m| m.name.clone()).collect();
         for raw_id in &active.openrouter_enabled_models {
-            let trimmed = raw_id.trim();
-            if validate_openrouter_model_id(trimmed).is_err() {
+            let norm = normalize_openrouter_config_model_id(raw_id);
+            if validate_openrouter_config_model_id(&norm).is_err() {
                 continue;
             }
-            let slug = openrouter_to_proxy_slug(trimmed, None);
+            let slug = openrouter_to_proxy_slug(&norm, None);
             let name = format!("models/{slug}");
             if !seen.insert(name.clone()) {
                 continue;
             }
-            let info = if let Some(curated) = find_curated_openrouter_model(trimmed) {
+            let info = if let Some(curated) = find_curated_openrouter_model(&norm) {
                 GeminiModelInfo {
                     name,
                     display_name: Some(curated.display_name.to_string()),
@@ -150,7 +155,7 @@ pub(super) async fn list_models_handler(
             } else {
                 GeminiModelInfo {
                     name,
-                    display_name: Some(openrouter_display_name(trimmed)),
+                    display_name: Some(openrouter_display_name(&norm)),
                     description: None,
                     input_token_limit: Some(FALLBACK_OPENROUTER_CONTEXT_WINDOW),
                     output_token_limit: Some(FALLBACK_OPENROUTER_MAX_OUTPUT_TOKENS),

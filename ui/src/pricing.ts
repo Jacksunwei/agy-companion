@@ -15,14 +15,19 @@ import type {
   UsageBucket,
   UsageSummary,
 } from "./types.ts";
-import { EXTRA_MODEL_DISPLAY_NAMES, lookupStaticPlaceholder } from "./placeholder_models.ts";
+import {
+  EXTRA_MODEL_DISPLAY_NAMES,
+  lookupStaticPlaceholder,
+  resolveDeepSeekV41FlashPricingId,
+  stripPickerProviderSuffix,
+} from "./placeholder_models.ts";
 import {
   MODEL_LIST_PRICES,
   OPENCODE_GO_LIST_PRICES,
   type ModelListPrice,
 } from "./model_prices.ts";
 
-export { MODEL_LIST_PRICES, type ModelListPrice };
+export { MODEL_LIST_PRICES, stripPickerProviderSuffix, type ModelListPrice };
 
 export interface TokenUsageInput {
   inputTokens: number;
@@ -311,16 +316,17 @@ function openCodeGoUpstreamId(norm: string): string | null {
 function resolveModelContext(
   modelId: string,
   provider?: string,
-): { isOpenCodeGo: boolean; upstream: string } {
+): { isOpenCodeGo: boolean; effectiveProvider: string; upstream: string } {
   const { providerFromSlug, upstream: slugUpstream } = unwrapRoutingSlug(modelId);
   const normProvider = provider?.trim().toLowerCase() ?? "";
+  const effectiveProvider = normProvider || providerFromSlug || "";
   const legacyOcgo = openCodeGoUpstreamId(slugUpstream);
   const isOpenCodeGo =
-    normProvider === "opencode-go" ||
-    providerFromSlug === "opencode-go" ||
+    effectiveProvider === "opencode-go" ||
     legacyOcgo !== null;
   return {
     isOpenCodeGo,
+    effectiveProvider,
     upstream: isOpenCodeGo ? (legacyOcgo ?? slugUpstream) : slugUpstream,
   };
 }
@@ -345,7 +351,7 @@ function canonicalizeForPricing(norm: string): string {
 }
 
 export function getModelListPrice(modelId: string, provider?: string): ModelListPrice | null {
-  const { isOpenCodeGo, upstream } = resolveModelContext(modelId, provider);
+  const { isOpenCodeGo, effectiveProvider, upstream } = resolveModelContext(modelId, provider);
   if (!upstream) return null;
   if (isOpenCodeGo) {
     const liveExact = liveOpenCodeGoPrices.get(upstream);
@@ -359,7 +365,8 @@ export function getModelListPrice(modelId: string, provider?: string): ModelList
     if (canonicalMatch) return canonicalMatch;
     return null;
   }
-  const norm = lookupStaticPlaceholder(upstream)?.id ?? upstream;
+  const placeholderNorm = lookupStaticPlaceholder(upstream)?.id ?? upstream;
+  const norm = resolveDeepSeekV41FlashPricingId(placeholderNorm, effectiveProvider) ?? placeholderNorm;
 
   const liveExact = liveOpenRouterPrices.get(norm);
   if (liveExact) return liveExact;
@@ -693,31 +700,41 @@ export function formatModelLabel(
 ): string {
   const { isOpenCodeGo, upstream } = resolveModelContext(modelId, provider);
   if (isOpenCodeGo) {
-    return (
+    const cleanDisplay = stripPickerProviderSuffix(displayName ?? "");
+    const rawLabel =
       CURATED_OPENCODE_GO_MODELS[upstream]?.displayName ??
       CURATED_OPENCODE_GO_MODELS[canonicalizeForPricing(upstream)]?.displayName ??
-      ((displayName ?? "").trim() || upstream || "Unknown model")
-    );
+      (cleanDisplay || upstream || "Unknown model");
+    return stripPickerProviderSuffix(rawLabel) || "Unknown model";
   }
   const norm = upstream;
   const exactKnown = findKnownModelDisplayName(norm, presets);
-  if (exactKnown) return exactKnown;
+  if (exactKnown) {
+    const clean = stripPickerProviderSuffix(exactKnown);
+    if (clean) return clean;
+  }
 
   const canonical = canonicalizeForPricing(norm);
   if (canonical !== norm) {
     const canonicalKnown = findKnownModelDisplayName(canonical, presets);
-    if (canonicalKnown) return canonicalKnown;
+    if (canonicalKnown) {
+      const clean = stripPickerProviderSuffix(canonicalKnown);
+      if (clean) return clean;
+    }
   }
 
   const staticEntry = lookupStaticPlaceholder(norm);
   if (staticEntry) {
-    return findKnownModelDisplayName(staticEntry.id, presets) ?? staticEntry.displayName;
+    const clean = stripPickerProviderSuffix(
+      findKnownModelDisplayName(staticEntry.id, presets) ?? staticEntry.displayName,
+    );
+    if (clean) return clean;
   }
 
-  const trimmedDisplay = (displayName ?? "").trim();
+  const trimmedDisplay = stripPickerProviderSuffix(displayName ?? "");
   if (trimmedDisplay) return trimmedDisplay;
 
-  return modelId.trim() || "Unknown model";
+  return stripPickerProviderSuffix(modelId) || "Unknown model";
 }
 
 export function formatProviderBadge(provider: string, source: string | null): string {

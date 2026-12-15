@@ -156,6 +156,54 @@ async fn openrouter_save_settings_dark_when_unconfigured_validates_keys_and_paus
     );
     assert_eq!(saved.config.providers.openrouter.timeout_secs, 300);
 
+    // Canonical deepseek-v4.1-flash and legacy snapshots normalize cleanly, while arbitrary bare slugs fail.
+    let ds_saved = server
+        .save_settings_snapshot(
+            SaveSettingsArgs {
+                providers: Some(ProvidersSettingsPatch {
+                    openrouter: Some(OpenRouterSettingsPatch {
+                        enabled_models: Some(vec![
+                            "deepseek/deepseek-v4.1-flash-1214".to_string(),
+                            "deepseek-v4.1-flash".to_string(),
+                            "deepseek/deepseek-v4.1-flash:tee".to_string(),
+                        ]),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .expect("canonical and legacy DeepSeek OpenRouter models should normalize");
+    assert_eq!(
+        ds_saved.config.providers.openrouter.enabled_models,
+        vec![
+            "deepseek-v4.1-flash".to_string(),
+            "deepseek/deepseek-v4.1-flash:tee".to_string()
+        ]
+    );
+    assert!(
+        server
+            .save_settings_snapshot(
+                SaveSettingsArgs {
+                    providers: Some(ProvidersSettingsPatch {
+                        openrouter: Some(OpenRouterSettingsPatch {
+                            enabled_models: Some(vec!["arbitrary-bare-slug".to_string()]),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .is_err(),
+        "arbitrary non-slash OpenRouter slug must still be rejected"
+    );
+
     let serialized = serde_json::to_string(&saved).expect("serialize saved");
     assert!(
         !serialized.contains(secret) && !serialized.contains("super-secret-live-key"),

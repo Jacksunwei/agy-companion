@@ -242,7 +242,7 @@ describe("golden wire fixtures (Rust <-> TS parity)", () => {
     assert.deepEqual(parsed.supported_ollama_models, DEFAULT_OLLAMA_MODEL_PRESETS);
     assert.equal(CURATED_OLLAMA_MODEL_CATALOG.length, 12);
     assert.deepEqual(DEFAULT_ENABLED_OLLAMA_MODELS, [
-      "deepseek-v4.1-flash:1214",
+      "deepseek-v4.1-flash",
       "gemma4:31b",
       "glm-5.3",
       "kimi-k3.1-pro",
@@ -1394,6 +1394,44 @@ describe("formatCaughtError, normalizeHostPlatform & validateApiKey", () => {
     const parsedConfigured = parseSettingsSnapshot({ ...active, openrouter_key_status: keyStatusRaw });
     assert.deepEqual(parsedConfigured?.openrouter_key_status, keySnap);
     assert.equal(parsedConfigured?.config.providers.openrouter.zdr_only, true);
+
+    const legacy = cloneJson(active) as {
+      config: { providers: Record<string, Record<string, unknown>> };
+    };
+    legacy.config.providers.ollama = {
+      ...(legacy.config.providers.ollama as Record<string, unknown>),
+      default_model: "deepseek-v4.1-flash:1017",
+      enabled_models: [
+        "deepseek-v4.1-flash:1017",
+        "deepseek-v4.1-flash:1214",
+        "gemma4:31b",
+      ],
+    };
+    legacy.config.providers.openrouter = {
+      base_url: "https://openrouter.ai/api/v1",
+      api_key_configured: true,
+      api_key_hint: "sk-o...9999",
+      enabled_models: [
+        "deepseek/deepseek-v4.1-flash",
+        "deepseek/deepseek-v4.1-flash-1017",
+        "deepseek/deepseek-v4.1-flash-1214",
+        "deepseek/deepseek-v4.1-flash:tee",
+        "anthropic/claude-opus-5.5",
+      ],
+      timeout_secs: 900,
+      zdr_only: false,
+    };
+    const migrated = parseSettingsSnapshot(legacy);
+    assert.equal(migrated?.config.providers.ollama.default_model, "deepseek-v4.1-flash");
+    assert.deepEqual(migrated?.config.providers.ollama.enabled_models, [
+      "deepseek-v4.1-flash",
+      "gemma4:31b",
+    ]);
+    assert.deepEqual(migrated?.config.providers.openrouter.enabled_models, [
+      "deepseek-v4.1-flash",
+      "deepseek/deepseek-v4.1-flash:tee",
+      "anthropic/claude-opus-5.5",
+    ]);
   });
 
   it("parses reopen_with_companion.json, openrouter_models_zdr_outage.json, and openrouter_key_error.json", () => {

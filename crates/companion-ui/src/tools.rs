@@ -203,8 +203,8 @@ impl CompanionUiServer {
         let auth_store = Arc::clone(&self.auth_store);
         let save_outcome =
             tokio::task::spawn_blocking(move || -> Result<(LoadedConfigAndAuth, bool), String> {
-                let mut cfg =
-                    Config::load_or_default(&config_path).map_err(|err| err.to_string())?;
+                let (mut cfg, migrated) = Config::load_or_default_with_migrated(&config_path)
+                    .map_err(|err| err.to_string())?;
                 let prev_ollama_base_url = cfg.providers.ollama.base_url.clone();
                 let prev_openrouter_base_url = cfg.providers.openrouter.base_url.clone();
                 cfg.apply_patch(config_patch)
@@ -241,7 +241,8 @@ impl CompanionUiServer {
                     .is_some()
                     && (ollama_key_op.is_some()
                         || openrouter_key_op.is_some()
-                        || has_config_changes)
+                        || has_config_changes
+                        || migrated)
                 {
                     auth_store.load_gemini().ok()
                 } else {
@@ -328,7 +329,9 @@ impl CompanionUiServer {
                     None => existing_openrouter.flatten(),
                 };
 
-                if has_config_changes && let Err(err) = cfg.save_secure(&config_path) {
+                if (has_config_changes || migrated)
+                    && let Err(err) = cfg.save_secure(&config_path)
+                {
                     restore_gemini_creds(auth_store.as_ref(), prev_gemini_for_rollback);
                     restore_ollama_creds(auth_store.as_ref(), prev_ollama_loaded);
                     restore_openrouter_creds(auth_store.as_ref(), prev_openrouter_loaded);

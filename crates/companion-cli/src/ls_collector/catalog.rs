@@ -362,6 +362,16 @@ fn is_openrouter_identifier(raw: &str) -> bool {
     if companion_core::is_openrouter_proxy_slug(stripped) {
         return true;
     }
+    if let Some(rest) = stripped.strip_prefix(companion_core::OPENROUTER_PROXY_SLUG_PREFIX)
+        && !rest.is_empty()
+    {
+        let companion_canon = canonicalize_model_id(&format!("companion/{stripped}"));
+        if companion_core::validate_openrouter_config_model_id(&companion_canon).is_ok()
+            || companion_core::validate_openrouter_config_model_id(rest).is_ok()
+        {
+            return true;
+        }
+    }
     let bare = canonicalize_model_id(trimmed);
     companion_core::is_openrouter_proxy_slug(&bare)
         || (bare.contains('/') && companion_core::validate_openrouter_model_id(&bare).is_ok())
@@ -545,7 +555,13 @@ fn model_from_routed(routed: &RoutedModel) -> Option<String> {
             if is_unresolved_placeholder_id(trimmed) {
                 None
             } else {
-                Some(routed.target.upstream_model.clone())
+                Some(
+                    companion_core::resolve_upstream_model(
+                        routed.target.provider,
+                        &routed.target.upstream_model,
+                    )
+                    .into_owned(),
+                )
             }
         }
     }
@@ -760,6 +776,20 @@ pub fn resolve_attribution(
         && !stripped.is_empty()
     {
         model = stripped.to_string();
+    }
+
+    if source == "proxy" {
+        if provider == "openrouter"
+            && model.starts_with(companion_core::OPENROUTER_PROXY_SLUG_PREFIX)
+        {
+            let unwrapped = canonicalize_model_id(&format!("companion/{model}"));
+            if companion_core::validate_openrouter_config_model_id(&unwrapped).is_ok() {
+                model = unwrapped;
+            }
+        }
+        if let Some(provider_id) = ProviderId::from_db_provider(&provider) {
+            model = companion_core::resolve_upstream_model(provider_id, &model).into_owned();
+        }
     }
 
     let variant_key = model_enum

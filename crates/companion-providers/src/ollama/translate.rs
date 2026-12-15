@@ -2036,6 +2036,26 @@ mod tests {
                 ],
             },
             ModelEffortSpec {
+                model: "deepseek-v4.1-flash",
+                levels: &[
+                    EffortCase {
+                        level_str: "LOW",
+                        level_num: 1,
+                        expected_think: "low",
+                    },
+                    EffortCase {
+                        level_str: "HIGH",
+                        level_num: 3,
+                        expected_think: "high",
+                    },
+                    EffortCase {
+                        level_str: "MAX",
+                        level_num: 6,
+                        expected_think: "max",
+                    },
+                ],
+            },
+            ModelEffortSpec {
                 model: "deepseek-v4.1-flash:1214",
                 levels: &[
                     EffortCase {

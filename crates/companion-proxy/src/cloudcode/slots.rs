@@ -4,8 +4,9 @@ use companion_core::{
     CURATED_CODEX_MODELS, CURATED_OLLAMA_MODELS, CURATED_OPENROUTER_MODELS, OllamaThinkingSupport,
     OpenRouterReasoningEffort, find_curated_ollama_model, find_curated_openrouter_model,
     is_codex_model, is_ollama_model, is_opencode_go_model, is_supported_gemini_model,
-    model_capability_sort_key, opencode_go_picker_efforts, opencode_go_upstream_model,
-    validate_openrouter_model_id,
+    model_capability_sort_key, normalize_ollama_config_model_id,
+    normalize_openrouter_config_model_id, opencode_go_picker_efforts, opencode_go_upstream_model,
+    validate_openrouter_config_model_id,
 };
 use serde_json::{Map, Value};
 
@@ -184,9 +185,12 @@ const OPENROUTER_CURATED_SLOT_TABLE: &[(&str, u32)] = &[
     ("openai/gpt-6.3-astra-medium", 42),
     ("openai/gpt-6.3-astra-high", 43),
     ("openai/gpt-6.3-astra-xhigh", 44),
-    // deepseek/deepseek-v4.1-flash-1214 (M745..=M746)
+    // deepseek/deepseek-v4.1-flash-1214 (M745..=M746, reserved)
     ("deepseek/deepseek-v4.1-flash-1214-medium", 45),
     ("deepseek/deepseek-v4.1-flash-1214-high", 46),
+    // Canonical deepseek-v4.1-flash (M747..=M748)
+    ("deepseek-v4.1-flash-medium", 47),
+    ("deepseek-v4.1-flash-high", 48),
 ];
 
 // Canonical collision-free preferred offsets for all 62 curated slots:
@@ -242,7 +246,7 @@ const CURATED_SLOT_TABLE: &[(&str, u32)] = &[
     ("muse-spark-open-xhigh", 35),
     ("mimo-v2.6-pro-on", 36),
     ("mistral-large-4", 37),
-    ("deepseek-v4.1-flash:1214-high", 38),
+    ("deepseek-v4.1-flash-high", 38),
     ("glm-5.3-flash-max", 39),
     ("minimax-m3.1-flash", 40),
     ("gemma4:31b-on", 41),
@@ -258,8 +262,8 @@ const CURATED_SLOT_TABLE: &[(&str, u32)] = &[
     ("muse-spark-open-low", 50),
     ("muse-spark-open-medium", 51),
     ("muse-spark-open-high", 52),
-    ("deepseek-v4.1-flash:1214-low", 53),
-    ("deepseek-v4.1-flash:1214-max", 54),
+    ("deepseek-v4.1-flash-low", 53),
+    ("deepseek-v4.1-flash-max", 54),
     ("glm-5.3-flash-low", 55),
     ("glm-5.3-flash-high", 56),
     ("gpt-oss:120b-low", 57),
@@ -460,12 +464,12 @@ pub(super) fn select_openrouter_models(openrouter_models: &[String]) -> Vec<Stri
     let mut seen: HashSet<String> = HashSet::new();
     let mut selected: Vec<String> = Vec::new();
     for raw in openrouter_models {
-        let trimmed = raw.trim();
-        if !trimmed.is_empty()
-            && validate_openrouter_model_id(trimmed).is_ok()
-            && seen.insert(trimmed.to_string())
+        let norm = normalize_openrouter_config_model_id(raw);
+        if !norm.is_empty()
+            && validate_openrouter_config_model_id(&norm).is_ok()
+            && seen.insert(norm.as_ref().to_string())
         {
-            selected.push(trimmed.to_string());
+            selected.push(norm.into_owned());
         }
     }
     selected.sort_by(|a, b| openrouter_model_sort_key(a).cmp(&openrouter_model_sort_key(b)));
@@ -542,14 +546,15 @@ pub(super) fn select_all_provider_models_for_available_slots(
     let mut seen_ollama: HashSet<String> = HashSet::new();
     let mut ollama_candidates: Vec<String> = Vec::new();
     for raw in ollama_models {
-        let norm = normalize_model_id(raw);
+        let stripped = normalize_model_id(raw);
+        let norm = normalize_ollama_config_model_id(&stripped);
         if !norm.is_empty()
             && !is_supported_gemini_model(&norm)
             && !is_codex_model(&norm)
             && is_ollama_model(&norm)
-            && seen_ollama.insert(norm.clone())
+            && seen_ollama.insert(norm.as_ref().to_string())
         {
-            ollama_candidates.push(norm);
+            ollama_candidates.push(norm.into_owned());
         }
     }
 
@@ -569,7 +574,8 @@ pub(super) fn select_all_provider_models_for_available_slots(
         .position(|m| m == &codex_default_norm)
         .map(|pos| codex_candidates.remove(pos));
 
-    let ollama_default_norm = normalize_model_id(ollama_default_model);
+    let ollama_default_norm =
+        normalize_ollama_config_model_id(&normalize_model_id(ollama_default_model)).into_owned();
     let valid_ollama_default = ollama_candidates
         .iter()
         .position(|m| m == &ollama_default_norm)

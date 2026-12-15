@@ -2233,3 +2233,182 @@ async fn ls_refresh_readiness_probes_and_latches_hybrid_active() {
         (HostPlatform::current(), false, false)
     );
 }
+
+#[tokio::test]
+async fn save_settings_migrates_existing_legacy_deepseek_config_on_key_only_save() {
+    let tmp = TempDir::new().expect("tempdir");
+    let cfg_path = tmp.path().join("config.json");
+    let legacy_json = r#"{
+        "schema_version": 1,
+        "providers": {
+            "ollama": {
+                "default_model": "deepseek-v4.1-flash:1017",
+                "enabled_models": [
+                    "deepseek-v4.1-flash:1017",
+                    "deepseek-v4.1-flash:1214",
+                    "gemma4:31b"
+                ]
+            },
+            "openrouter": {
+                "enabled_models": [
+                    "deepseek/deepseek-v4.1-flash",
+                    "deepseek/deepseek-v4.1-flash-1214",
+                    "deepseek/deepseek-v4.1-flash:tee"
+                ]
+            }
+        }
+    }"#;
+    write_raw_secure(&cfg_path, legacy_json);
+
+    let server = isolated_ui_server(&tmp, cfg_path.clone());
+    let snap = server
+        .save_settings_snapshot(
+            SaveSettingsArgs {
+                providers: Some(ProvidersSettingsPatch {
+                    gemini: Some(GeminiSettingsPatch {
+                        api_key: Some(ApiKeyPatch::Set(
+                            "test-gemini-migration-key-12345".to_string(),
+                        )),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+            None,
+        )
+        .await
+        .expect("key-only save on legacy config should succeed");
+
+    assert_eq!(
+        snap.config.providers.ollama.default_model,
+        "deepseek-v4.1-flash"
+    );
+    assert_eq!(
+        snap.config.providers.ollama.enabled_models,
+        vec!["deepseek-v4.1-flash".to_string(), "gemma4:31b".to_string()]
+    );
+    assert_eq!(
+        snap.config.providers.openrouter.enabled_models,
+        vec![
+            "deepseek-v4.1-flash".to_string(),
+            "deepseek/deepseek-v4.1-flash:tee".to_string()
+        ]
+    );
+
+    let persisted: Value =
+        serde_json::from_str(&fs::read_to_string(&cfg_path).expect("read migrated config"))
+            .expect("valid json");
+    assert_eq!(
+        persisted["providers"]["ollama"]["default_model"],
+        "deepseek-v4.1-flash"
+    );
+    assert_eq!(
+        persisted["providers"]["ollama"]["enabled_models"],
+        serde_json::json!(["deepseek-v4.1-flash", "gemma4:31b"])
+    );
+    assert_eq!(
+        persisted["providers"]["openrouter"]["enabled_models"],
+        serde_json::json!(["deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash:tee"])
+    );
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn save_settings_rolls_back_gemini_auth_when_migration_save_fails_on_read_only_dir() {
+    struct RestoreDirMode(PathBuf);
+    impl Drop for RestoreDirMode {
+        fn drop(&mut self) {
+            let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o700));
+        }
+    }
+
+    let tmp = TempDir::new().expect("tempdir");
+    let cfg_dir = tmp.path().join("ro_migration_cfg_dir");
+    fs::create_dir_all(&cfg_dir).expect("mkdir cfg_dir");
+    let cfg_path = cfg_dir.join("config.json");
+    let legacy_json = r#"{
+        "schema_version": 1,
+        "providers": {
+            "ollama": {
+                "enabled_models": ["deepseek-v4.1-flash:1017", "gemma4:31b"]
+            }
+        }
+    }"#;
+    write_raw_secure(&cfg_path, legacy_json);
+
+    let auth_store = FileAuthStore::for_config_path(&cfg_path).expect("auth store");
+    let original_key = "test-orig-gemini-key-01";
+    auth_store
+        .save_gemini(&GeminiCredentials::new(
+            ApiKey::parse_strict(original_key).unwrap(),
+        ))
+        .expect("seed gemini auth");
+
+    // Make <config_dir> read-only (0500) while keeping <config_dir>/auth writable (0700).
+    let _restore_guard = RestoreDirMode(cfg_dir.clone());
+    fs::set_permissions(&cfg_dir, fs::Permissions::from_mode(0o500)).expect("chmod cfg_dir 0500");
+
+    let server = isolated_ui_server_with(&tmp, cfg_path.clone(), |_| {});
+
+    // 1. Gemini-key-only Set on a legacy config (has_config_changes == false, migrated == true)
+    //    must fail when config.json write fails and roll back auth/gemini.json to original_key.
+    assert!(
+        server
+            .save_settings_snapshot(
+                SaveSettingsArgs {
+                    providers: Some(ProvidersSettingsPatch {
+                        gemini: Some(GeminiSettingsPatch {
+                            api_key: Some(ApiKeyPatch::Set(
+                                "test-mutated-gemini-key-99".to_string()
+                            )),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        auth_store
+            .load_gemini()
+            .expect("reload auth after set rollback")
+            .expect("original creds restored")
+            .api_key
+            .expose(),
+        original_key
+    );
+
+    // 2. Gemini-key-only Clear on a legacy config must also fail and restore original_key.
+    assert!(
+        server
+            .save_settings_snapshot(
+                SaveSettingsArgs {
+                    providers: Some(ProvidersSettingsPatch {
+                        gemini: Some(GeminiSettingsPatch {
+                            api_key: Some(ApiKeyPatch::Clear),
+                            ..Default::default()
+                        }),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+                None,
+            )
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        auth_store
+            .load_gemini()
+            .expect("reload auth after clear rollback")
+            .expect("original creds restored")
+            .api_key
+            .expose(),
+        original_key
+    );
+}

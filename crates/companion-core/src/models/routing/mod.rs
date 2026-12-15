@@ -7,7 +7,7 @@ use crate::opencode_go::{
 use super::{
     MAX_GEMINI_MODEL_LEN, OpenRouterReasoningEffort, is_codex_model, is_ollama_model,
     is_supported_gemini_model, validate_codex_model_syntax, validate_ollama_model_syntax,
-    validate_openrouter_model_id,
+    validate_openrouter_config_model_id,
 };
 
 pub const MAX_ROUTING_SLUG_LEN: usize = 256;
@@ -244,7 +244,7 @@ fn validate_routing_upstream(provider: ProviderId, upstream: &str) -> Result<(),
     }
 
     match provider {
-        ProviderId::OpenRouter => validate_openrouter_model_id(upstream)
+        ProviderId::OpenRouter => validate_openrouter_config_model_id(upstream)
             .map_err(|e| RoutingSlugError::InvalidUpstreamModel(e.to_string())),
         ProviderId::OpenCodeGo => validate_opencode_go_model(upstream)
             .map_err(|e| RoutingSlugError::InvalidUpstreamModel(e.to_string())),
