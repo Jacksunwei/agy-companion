@@ -660,11 +660,44 @@ details strong {
 .footer-links {
   display: flex;
   flex-wrap: wrap;
-  gap: 16px;
+  align-items: center;
+  gap: 10px 14px;
 }
 
 .footer-links a {
   color: var(--fg-2);
+}
+
+.footer-pkg-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 10px;
+  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--fg-2);
+  font-size: 0.84rem;
+  line-height: 1.2;
+}
+
+.footer-pkg-link:hover {
+  border-color: var(--line-strong);
+  color: var(--fg);
+  text-decoration: none;
+}
+
+.footer-pkg-link svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  display: block;
+}
+
+.footer-ver {
+  font-family: var(--font-mono);
+  font-size: 0.8rem;
+  line-height: 1;
 }
 
 /* Compact Landing Page (Option A) */
