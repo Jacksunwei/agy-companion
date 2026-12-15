@@ -71,6 +71,8 @@ jobs:
           python-version: '3.12'
       - name: Run OS-independent repo checks and verify UI bundle
         run: python -B scripts/check.py --profile repo --verify-ui-build
+      - name: Run GitHub Pages analytics injection unit tests
+        run: python -B .github/scripts/test_inject_web_analytics.py
 
   test:
     name: Test (${{ matrix.os }})
