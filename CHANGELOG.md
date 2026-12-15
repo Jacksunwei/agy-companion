@@ -4,6 +4,14 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-14
+
+### Changed
+- **DeepSeek V4.1 Flash updated to 1214 on Ollama & OpenRouter** — Updated the curated DeepSeek V4.1 Flash entries on Ollama Cloud and OpenRouter to the `1214` release, unified the saved config alias across versions, and stripped redundant date suffixes from Antigravity's model picker labels.
+
+### Added
+- **Sparse value labels on 1-day and 30-day Usage & Costs charts** — Added compact dollar and token labels above sparse bars in the `1D` and `30D` chart views so totals are readable at a glance without hovering.
+
 ## [0.4.4] - 2026-12-14
 
 ### Added
@@ -229,7 +237,8 @@ Initial public release.
 - **Monitor, Usage & Settings panel** — Native side panel showing live context window fill, prompt cache hit rate, session spend, and 7-day usage breakdowns, including automatic tracking for built-in Antigravity models with zero setup.
 - **One-command install & uninstall** — Install via `npx -y agy-companion@latest install` or `uvx --refresh agy-companion install` on macOS, Linux, and Windows, with automatic upgrades and clean uninstall (`uninstall [--purge]`).
 
-[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.4...HEAD
+[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.5...HEAD
+[0.4.5]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.2...v0.4.3
 [0.4.2]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.1...v0.4.2
