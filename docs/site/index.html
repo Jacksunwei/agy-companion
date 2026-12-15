@@ -18,6 +18,7 @@
   <meta name="twitter:description" content="Use ChatGPT Codex, OpenRouter, Ollama Cloud, OpenCode Go, and Gemini API inside Google Antigravity's native model picker with usage and cost insights." />
   <meta name="twitter:image" content="https://jacksunwei.github.io/agy-companion/assets/settings.png" />
   <link rel="icon" type="image/svg+xml" href="./assets/logo.svg" />
+  <link rel="preload" as="image" href="./assets/demo-poster.webp" fetchpriority="high" />
   <link rel="stylesheet" href="./styles.css" />
   <script type="application/ld+json">
   {
@@ -134,14 +135,25 @@
     <section id="demo" class="section-tight">
       <div class="container demo-shell">
         <figure class="demo-frame">
-          <img
-            src="./assets/demo.webp"
+          <video
             width="1280"
             height="760"
-            fetchpriority="high"
-            decoding="async"
-            alt="Animated walkthrough of installing Antigravity Companion, connecting providers, switching models, and inspecting live usage"
-          />
+            autoplay
+            loop
+            muted
+            playsinline
+            preload="metadata"
+            poster="./assets/demo-poster.webp"
+            aria-label="Walkthrough of installing Antigravity Companion, connecting providers, switching models, and inspecting live usage"
+          >
+            <source src="./assets/demo.mp4" type="video/mp4" />
+            <img
+              src="./assets/demo-poster.webp"
+              width="1280"
+              height="760"
+              alt="Walkthrough of installing Antigravity Companion, connecting providers, switching models, and inspecting live usage"
+            />
+          </video>
         </figure>
       </div>
     </section>

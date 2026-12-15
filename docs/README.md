@@ -36,7 +36,9 @@ None currently.
 
 Screenshots referenced by user-facing documentation:
 
-- [`docs/assets/demo.webp`](assets/demo.webp) — Animated walkthrough of install, provider setup, native model picker, and live Monitor/Usage tabs.
+- [`docs/assets/demo.webp`](assets/demo.webp) — Animated walkthrough of install, provider setup, native model picker, and live Monitor/Usage tabs (for Markdown/README).
+- [`docs/assets/demo.mp4`](assets/demo.mp4) — H.264 MP4 walkthrough video used on the GitHub Pages landing page (`7×` smaller than `demo.webp`).
+- [`docs/assets/demo-poster.webp`](assets/demo-poster.webp) — Static first-frame poster image for instant LCP on the landing page.
 - [`docs/assets/open-panel.png`](assets/open-panel.png) — Opening the Antigravity Companion side panel.
 - [`docs/assets/model-picker.png`](assets/model-picker.png) — Antigravity native model picker across built-in and proxy-connected providers.
 - [`docs/assets/monitor.png`](assets/monitor.png) — Monitor tab live session view.

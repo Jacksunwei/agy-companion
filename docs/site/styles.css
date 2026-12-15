@@ -1003,7 +1003,9 @@ details strong {
   box-shadow: var(--shadow);
 }
 
-.demo-frame img {
+.demo-frame img,
+.demo-frame video {
+  display: block;
   width: 100%;
   height: auto;
   border-radius: var(--radius-sm);
