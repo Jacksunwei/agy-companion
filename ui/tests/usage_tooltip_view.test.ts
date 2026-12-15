@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { createTooltipController } from "../src/dom.ts";
 import type { AppState, UsageBucket, UsageRange, UsageSummary } from "../src/types.ts";
-import { buildUsageView, createUsageController } from "../src/usage.ts";
+import { buildUsageView, createUsageController, pickBarValueIndices } from "../src/usage.ts";
 import { makeState } from "./helpers/fixtures.ts";
 import { FakeElement, FakeEvent, installFakeDom, type FakeDomEnv } from "./fake_dom.ts";
 
@@ -259,6 +259,7 @@ describe("Usage & Costs stacked bar hover tooltip (Option T1), keyboard nav, cla
     ctrl.update(makeState({ usageRange: "7d", usageUnit: "usd", usageSummary: summary }), actions);
     const usdWrap = panel.querySelector(".daily-bars")!;
     assert.equal(usdWrap.classList.contains("has-bar-vals"), true);
+    assert.equal(usdWrap.classList.contains("has-sparse-vals"), false);
     assert.equal(usdWrap.classList.contains("is-dense"), false);
 
     const usdCols = usdWrap.querySelectorAll(".dbar-col");
@@ -280,6 +281,8 @@ describe("Usage & Costs stacked bar hover tooltip (Option T1), keyboard nav, cla
       assert.ok(stackEl, `bar ${idx} must render .dbar-stack`);
       assert.equal(valEl.tagName, "SPAN");
       assert.equal(valEl.classList.contains("num"), true);
+      assert.equal(valEl.classList.contains("is-edge-start"), false);
+      assert.equal(valEl.classList.contains("is-edge-end"), false);
       assert.equal(valEl.getAttribute("aria-hidden"), "true");
       assert.equal(valEl.textContent, expected);
       assert.equal(
@@ -316,7 +319,8 @@ describe("Usage & Costs stacked bar hover tooltip (Option T1), keyboard nav, cla
     );
     unpriced.tooltip.destroy();
 
-    // 4. Bucket-count thresholds: <= 8 shows labels, 9..=14 omits labels without .is-dense, > 14 sets .is-dense and omits labels
+    // 4. Bucket-count thresholds: <= 8 shows all non-zero labels without .has-sparse-vals;
+    //    > 8 enables .has-sparse-vals while keeping .has-bar-vals; > 14 also sets .is-dense.
     const makeNBuckets = (n: number, hourly = false) =>
       Array.from({ length: n }, (_, i) =>
         makeBucket(
@@ -333,13 +337,14 @@ describe("Usage & Costs stacked bar hover tooltip (Option T1), keyboard nav, cla
       n: number;
       hourly?: boolean;
       expectBarVals: boolean;
+      expectSparseVals: boolean;
       expectDense: boolean;
     }> = [
-      { range: "1d", n: 8, hourly: true, expectBarVals: true, expectDense: false },
-      { range: "1d", n: 9, hourly: true, expectBarVals: false, expectDense: false },
-      { range: "30d", n: 14, expectBarVals: false, expectDense: false },
-      { range: "1d", n: 24, hourly: true, expectBarVals: false, expectDense: true },
-      { range: "30d", n: 30, expectBarVals: false, expectDense: true },
+      { range: "1d", n: 8, hourly: true, expectBarVals: true, expectSparseVals: false, expectDense: false },
+      { range: "1d", n: 9, hourly: true, expectBarVals: true, expectSparseVals: true, expectDense: false },
+      { range: "30d", n: 14, expectBarVals: true, expectSparseVals: true, expectDense: false },
+      { range: "1d", n: 24, hourly: true, expectBarVals: true, expectSparseVals: true, expectDense: true },
+      { range: "30d", n: 30, expectBarVals: true, expectSparseVals: true, expectDense: true },
     ];
     for (const tc of thresholdCases) {
       const mounted = mountUsage(
@@ -356,34 +361,151 @@ describe("Usage & Costs stacked bar hover tooltip (Option T1), keyboard nav, cla
         `${tc.n} buckets has-bar-vals`,
       );
       assert.equal(
+        wrap.classList.contains("has-sparse-vals"),
+        tc.expectSparseVals,
+        `${tc.n} buckets has-sparse-vals`,
+      );
+      assert.equal(
         wrap.classList.contains("is-dense"),
         tc.expectDense,
         `${tc.n} buckets is-dense`,
       );
       assert.equal(
         wrap.querySelectorAll(".dbar-val").length,
-        tc.expectBarVals ? 1 : 0,
+        1,
         `${tc.n} buckets .dbar-val count`,
       );
       mounted.tooltip.destroy();
     }
 
-    // 5. All-zero buckets (maxVal === 0) omits .has-bar-vals and .dbar-val even when bucket count <= 8
-    const allZeroSummary: UsageSummary = {
-      ...makeSummaryFromBuckets("7d", [
-        makeBucket("2026-05-13", 0, 0, 0, 0),
-        makeBucket("2026-05-14", 0, 0, 0, 0),
-        makeBucket("2026-05-15", 0, 0, 0, 0),
-      ]),
-      totals: makeBucket("", 1, 100, 0, 10),
-    };
-    const allZero = mountUsage(
-      makeState({ usageRange: "7d", usageUnit: "usd", usageSummary: allZeroSummary }),
+    // 5. All-zero buckets (maxVal === 0) omits .has-bar-vals, .has-sparse-vals, and .dbar-val across 1d/7d/30d
+    for (const range of ["1d", "7d", "30d"] as const) {
+      const allZeroSummary: UsageSummary = {
+        ...makeSummaryFromBuckets(range, [
+          makeBucket(range === "1d" ? "00:00" : "2026-05-13", 0, 0, 0, 0),
+          makeBucket(range === "1d" ? "01:00" : "2026-05-14", 0, 0, 0, 0),
+          makeBucket(range === "1d" ? "02:00" : "2026-05-15", 0, 0, 0, 0),
+        ]),
+        totals: makeBucket("", 1, 100, 0, 10),
+      };
+      const allZero = mountUsage(
+        makeState({ usageRange: range, usageUnit: "usd", usageSummary: allZeroSummary }),
+      );
+      const zeroWrap = allZero.panel.querySelector(".daily-bars")!;
+      assert.equal(zeroWrap.classList.contains("has-bar-vals"), false, `${range} all-zero has-bar-vals`);
+      assert.equal(zeroWrap.classList.contains("has-sparse-vals"), false, `${range} all-zero has-sparse-vals`);
+      assert.equal(zeroWrap.querySelectorAll(".dbar-val").length, 0, `${range} all-zero .dbar-val count`);
+      allZero.tooltip.destroy();
+    }
+  });
+
+  it("picks spaced, non-colliding sparse bar-value indices for 1d and 30d charts and renders both USD and Token labels", () => {
+    // 1. Pure pickBarValueIndices invariants: empty/zero, <= 8, minGap >= ceil(n/6), taller-neighbor guard
+    assert.equal(pickBarValueIndices([], 0).size, 0);
+    assert.equal(pickBarValueIndices([0, 0, 0], 0).size, 0);
+    assert.deepEqual([...pickBarValueIndices([0, 10, 0, 20], 20)], [1, 3]);
+
+    // 30d: global peak at idx 13 (733), secondary peaks at idx 0 (200), 6 (100), 21 (300), 29 (250)
+    // Short bar at idx 15 (10) is within neighborReach=2 of peak 13 (733 > 10 + 733*0.05) -> skipped!
+    const totals30 = new Array<number>(30).fill(0);
+    totals30[0] = 200;
+    totals30[6] = 100;
+    totals30[13] = 733;
+    totals30[15] = 10;
+    totals30[21] = 300;
+    totals30[29] = 250;
+    const picked30 = pickBarValueIndices(totals30, 733);
+    assert.equal(picked30.has(13), true, "global peak must be labeled");
+    assert.equal(picked30.has(15), false, "short bar within neighborReach of tall peak must be skipped");
+    assert.equal(picked30.has(0), true);
+    assert.equal(picked30.has(21), true);
+    assert.equal(picked30.has(29), true);
+    const sorted30 = [...picked30].sort((a, b) => a - b);
+    const minGap30 = Math.max(2, Math.ceil(30 / 6)); // 5
+    for (let i = 1; i < sorted30.length; i += 1) {
+      assert.ok(sorted30[i] - sorted30[i - 1] >= minGap30, `30d gap >= ${minGap30}`);
+    }
+
+    // 24h: minGap = Math.max(2, Math.ceil(24 / 6)) = 4, neighborReach = 2
+    const totals24 = new Array<number>(24).fill(0);
+    totals24[2] = 50;
+    totals24[3] = 100; // peak in cluster; idx 2 is within neighborReach & shorter -> skipped
+    totals24[10] = 80;
+    totals24[11] = 79; // within 5% tolerance of 100*0.05=5, but blocked by minGap=4 from idx 10
+    totals24[20] = 60;
+    const picked24 = pickBarValueIndices(totals24, 100);
+    assert.equal(picked24.has(3), true);
+    assert.equal(picked24.has(2), false);
+    assert.equal(picked24.has(10), true);
+    assert.equal(picked24.has(11), false);
+    assert.equal(picked24.has(20), true);
+
+    // 2. DOM verification for 30d with edge labels (idx 0 and idx 29) in $ mode, Tokens mode, and unpriced fallback
+    const make30dBuckets = () =>
+      Array.from({ length: 30 }, (_, i) => {
+        const day = `2026-05-${String(i + 1).padStart(2, "0")}`;
+        if (i === 0) return makeBucket(day, 5, 10_000_000, 0, 1_000_000);
+        if (i === 13) return makeBucket(day, 12, 100_000_000, 0, 10_000_000);
+        if (i === 15) return makeBucket(day, 1, 100_000, 0, 10_000);
+        if (i === 29) return makeBucket(day, 6, 20_000_000, 0, 2_000_000);
+        return makeBucket(day, 0, 0, 0, 0);
+      });
+
+    const usd30 = mountUsage(
+      makeState({
+        usageRange: "30d",
+        usageUnit: "usd",
+        usageSummary: makeSummaryFromBuckets("30d", make30dBuckets()),
+      }),
     );
-    const zeroWrap = allZero.panel.querySelector(".daily-bars")!;
-    assert.equal(zeroWrap.classList.contains("has-bar-vals"), false);
-    assert.equal(zeroWrap.querySelectorAll(".dbar-val").length, 0);
-    allZero.tooltip.destroy();
+    const wrap30 = usd30.panel.querySelector(".daily-bars")!;
+    assert.equal(wrap30.classList.contains("has-bar-vals"), true);
+    assert.equal(wrap30.classList.contains("has-sparse-vals"), true);
+    assert.equal(wrap30.classList.contains("is-dense"), true);
+    const cols30 = wrap30.querySelectorAll(".dbar-col");
+    assert.equal(cols30[0].querySelector(".dbar-val")?.classList.contains("is-edge-start"), true);
+    assert.equal(cols30[13].querySelector(".dbar-val")?.classList.contains("is-edge-start"), false);
+    assert.equal(cols30[13].querySelector(".dbar-val")?.classList.contains("is-edge-end"), false);
+    assert.equal(cols30[15].querySelector(".dbar-val"), null, "short neighbor near peak must omit .dbar-val");
+    assert.equal(cols30[29].querySelector(".dbar-val")?.classList.contains("is-edge-end"), true);
+    assert.match(cols30[13].querySelector(".dbar-val")?.textContent ?? "", /^\$\d/);
+    usd30.tooltip.destroy();
+
+    // Tokens mode on 30d
+    const tok30 = mountUsage(
+      makeState({
+        usageRange: "30d",
+        usageUnit: "tok",
+        usageSummary: makeSummaryFromBuckets("30d", make30dBuckets()),
+      }),
+    );
+    const tokCols30 = tok30.panel.querySelectorAll(".daily-bars .dbar-col");
+    assert.equal(tokCols30[0].querySelector(".dbar-val")?.textContent, "11M");
+    assert.equal(tokCols30[13].querySelector(".dbar-val")?.textContent, "110M");
+    assert.equal(tokCols30[29].querySelector(".dbar-val")?.textContent, "22M");
+    tok30.tooltip.destroy();
+
+    // Unpriced fallback in $ mode on 1d (24h)
+    const buckets24 = Array.from({ length: 24 }, (_, i) => {
+      const hour = `${String(i).padStart(2, "0")}:00`;
+      if (i === 4) return makeBucket(hour, 2, 1_000_000, 0, 200_000);
+      if (i === 18) return makeBucket(hour, 4, 3_000_000, 0, 500_000);
+      return makeBucket(hour, 0, 0, 0, 0);
+    });
+    const unpriced1d = mountUsage(
+      makeState({
+        usageRange: "1d",
+        usageUnit: "usd",
+        usageSummary: makeSummaryFromBuckets("1d", buckets24, "custom-unpriced-endpoint-model"),
+      }),
+    );
+    const wrap1d = unpriced1d.panel.querySelector(".daily-bars")!;
+    assert.equal(wrap1d.classList.contains("has-bar-vals"), true);
+    assert.equal(wrap1d.classList.contains("has-sparse-vals"), true);
+    const cols1d = wrap1d.querySelectorAll(".dbar-col");
+    assert.equal(cols1d[4].querySelector(".dbar-val")?.textContent, "1.2M");
+    assert.equal(cols1d[18].querySelector(".dbar-val")?.textContent, "3.5M");
+    unpriced1d.tooltip.destroy();
   });
 
   it("renders Option T1 popover content across 1d/7d/30d, USD vs Tokens swap, Peak pill edge cases, unpriced models, empty/zero-input/sub-cent buckets, and singular vs plural calls", () => {

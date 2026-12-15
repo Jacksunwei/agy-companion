@@ -145,6 +145,73 @@ function setSegmentHeight(node: HTMLElement, value: number, total: number): void
   node.style.height = `${pct.toFixed(1)}%`;
 }
 
+const ALL_BAR_VALUES_MAX_BUCKETS = 8;
+const SPARSE_BAR_VALUE_SLOTS = 6;
+const SPARSE_NEIGHBOR_HEIGHT_TOLERANCE = 0.05;
+
+/**
+ * Selects bucket indices whose bar values should be rendered above the bars.
+ * Shows every non-zero bar for <= 8 buckets, and a spaced, non-colliding
+ * subset of prominent bars when there are more than 8 buckets.
+ */
+export function pickBarValueIndices(
+  totals: ReadonlyArray<number>,
+  maxVal: number,
+): Set<number> {
+  const n = totals.length;
+  const selected = new Set<number>();
+  if (n === 0 || !Number.isFinite(maxVal) || maxVal <= 0) {
+    return selected;
+  }
+
+  if (n <= ALL_BAR_VALUES_MAX_BUCKETS) {
+    for (let i = 0; i < n; i += 1) {
+      if (totals[i] > 0) {
+        selected.add(i);
+      }
+    }
+    return selected;
+  }
+
+  const minGap = Math.max(2, Math.ceil(n / SPARSE_BAR_VALUE_SLOTS));
+  const neighborReach = n > 18 ? 2 : 1;
+  const heightTolerance = maxVal * SPARSE_NEIGHBOR_HEIGHT_TOLERANCE;
+
+  const candidates: number[] = [];
+  for (let i = 0; i < n; i += 1) {
+    if (totals[i] > 0) {
+      candidates.push(i);
+    }
+  }
+  candidates.sort((a, b) => totals[b] - totals[a] || a - b);
+
+  for (const idx of candidates) {
+    let tooClose = false;
+    for (const chosen of selected) {
+      if (Math.abs(idx - chosen) < minGap) {
+        tooClose = true;
+        break;
+      }
+    }
+    if (tooClose) continue;
+
+    let blockedByTallerNeighbor = false;
+    const start = Math.max(0, idx - neighborReach);
+    const end = Math.min(n - 1, idx + neighborReach);
+    for (let j = start; j <= end; j += 1) {
+      if (j !== idx && totals[j] > totals[idx] + heightTolerance) {
+        blockedByTallerNeighbor = true;
+        break;
+      }
+    }
+    if (blockedByTallerNeighbor) continue;
+
+    selected.add(idx);
+  }
+
+  return selected;
+}
+
 function formatBucketLabel(label: string, range: UsageRange): string {
   if (range === "1d") return label;
   return formatShortDate(label);
@@ -589,11 +656,16 @@ export function buildUsageView(
     sumCard.append(chHdr);
 
     const isDense = summary.buckets.length > 14;
-    const showBarValues = summary.buckets.length <= 8;
-    const hasBarVals = showBarValues && maxVal > 0;
+    const labeledIndices = pickBarValueIndices(
+      bucketMetrics.map((m) => m.total),
+      maxVal,
+    );
+    const hasBarVals = labeledIndices.size > 0;
+    const hasSparseVals = hasBarVals && summary.buckets.length > ALL_BAR_VALUES_MAX_BUCKETS;
     const barsClasses = ["daily-bars"];
     if (isDense) barsClasses.push("is-dense");
     if (hasBarVals) barsClasses.push("has-bar-vals");
+    if (hasSparseVals) barsClasses.push("has-sparse-vals");
     const barsWrap = el("div", barsClasses.join(" "));
     barsWrap.setAttribute("role", "group");
     barsWrap.setAttribute("aria-label", `${chartLabel} usage bar chart`);
@@ -677,8 +749,14 @@ export function buildUsageView(
       setSegmentHeight(bNew, m.segNew, segTotal);
       setSegmentHeight(bOut, m.segOut, segTotal);
       stack.append(bCache, bNew, bOut);
-      if (showBarValues && m.total > 0) {
-        const valEl = el("span", "dbar-val num", m.barVal);
+      if (labeledIndices.has(idx)) {
+        const valClasses = ["dbar-val", "num"];
+        if (hasSparseVals && idx === 0) {
+          valClasses.push("is-edge-start");
+        } else if (hasSparseVals && idx === bucketMetrics.length - 1) {
+          valClasses.push("is-edge-end");
+        }
+        const valEl = el("span", valClasses.join(" "), m.barVal);
         valEl.setAttribute("aria-hidden", "true");
         col.append(valEl);
       }
