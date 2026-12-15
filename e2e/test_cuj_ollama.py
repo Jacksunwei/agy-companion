@@ -154,6 +154,14 @@ class TestCujOllama(E2ETestCase):
         self.assertIs(snap0["config"]["providers"]["ollama"]["api_key_configured"], False)
         self.assertIsNone(snap0.get("ollama_balance"))
         self.assertEqual(len(snap0.get("supported_ollama_models", [])), 12)
+        supported_ol = {m["id"]: m for m in snap0.get("supported_ollama_models", [])}
+        self.assertIn("deepseek-v4.1-flash", supported_ol)
+        self.assertEqual(supported_ol["deepseek-v4.1-flash"]["display_name"], "DeepSeek V4.1 Flash")
+        self.assertNotIn("deepseek-v4.1-flash:1214", supported_ol)
+        self.assertNotIn("deepseek-v4.1-flash:1017", supported_ol)
+        ol_default_enabled = snap0["config"]["providers"]["ollama"].get("enabled_models", [])
+        self.assertIn("deepseek-v4.1-flash", ol_default_enabled)
+        self.assertNotIn("deepseek-v4.1-flash:1214", ol_default_enabled)
 
         # Save Ollama key + loopback base_url via Sidecar API.
         ui1.save_settings_smart(ollama_api_key=ol_key, ollama_base_url=mock.base_url)
@@ -921,7 +929,15 @@ class TestCujOllama(E2ETestCase):
             dark_u = _assert_svg_data_uri(dual_icon["darkUri"])
             self.assertNotEqual(light_u, dark_u)
 
-        for single_key in ("companion/deepseek-v4.1-flash:1214-high",):
+        self.assertNotIn("companion/deepseek-v4.1-flash:1214-high", models_map)
+        self.assertNotIn("companion/deepseek-v4.1-flash:1017-high", models_map)
+        self.assertEqual(grouped["companion/deepseek-v4.1-flash"]["displayName"], "DeepSeek V4.1 Flash (Ollama)")
+        self.assertEqual(grouped["companion/deepseek-v4.1-flash"]["defaultThinkingSuffix"], "high")
+        ds_high = models_map["companion/deepseek-v4.1-flash-high"]
+        self.assertEqual(ds_high["model"], "MODEL_PLACEHOLDER_M372")
+        self.assertEqual(ds_high["modelUrl"], "gemini-api://ollama--deepseek-v4.1-flash~ehigh")
+        self.assertEqual(ds_high["displayName"], "DeepSeek V4.1 Flash (Ollama) (High)")
+        for single_key in ("companion/deepseek-v4.1-flash-high",):
             single_icon = models_map[single_key]["iconDetails"]
             _assert_svg_data_uri(single_icon["uri"])
             self.assertNotIn("darkUri", single_icon)
@@ -949,9 +965,16 @@ class TestCujOllama(E2ETestCase):
             if isinstance(m, dict) and isinstance(m.get("name"), str)
         }
         self.assertTrue(
-            {"models/kimi-k3.1-pro", "models/glm-5.3", "models/gemma4:31b"}.issubset(v1_names),
+            {
+                "models/kimi-k3.1-pro",
+                "models/glm-5.3",
+                "models/gemma4:31b",
+                "models/deepseek-v4.1-flash",
+            }.issubset(v1_names),
             f"Missing Ollama models in /v1beta/models: {sorted(v1_names)}",
         )
+        self.assertNotIn("models/deepseek-v4.1-flash:1214", v1_names)
+        self.assertNotIn("models/deepseek-v4.1-flash:1017", v1_names)
 
         # 4. CLI `models --json` & `doctor --json` report Ollama cleanly without leaking secret.
         cli_env = env.build_env()
@@ -966,6 +989,8 @@ class TestCujOllama(E2ETestCase):
         }
         self.assertIn(f"gemini-api://http://127.0.0.1:{proxy.port}/models/ollama--gemma4~c31b", custom_urls)
         self.assertIn(f"gemini-api://http://127.0.0.1:{proxy.port}/models/ollama--kimi-k3.1-pro", custom_urls)
+        self.assertIn(f"gemini-api://http://127.0.0.1:{proxy.port}/models/ollama--deepseek-v4.1-flash", custom_urls)
+        self.assertNotIn(f"gemini-api://http://127.0.0.1:{proxy.port}/models/ollama--deepseek-v4.1-flash~c1214", custom_urls)
 
         doctor_cli = run_cli(
             [str(binary), "doctor", "--json", "--config", str(cfg)],
@@ -980,3 +1005,162 @@ class TestCujOllama(E2ETestCase):
         self.assertIn("Ollama", checks_by_name["provider_auth"]["message"])
         self.assertNotIn(ol_key, doctor_cli.stdout)
         self.assertNotIn(gemini_key, doctor_cli.stdout)
+
+    def test_cuj_ollama_deepseek_canonical_alias_and_legacy_migration(self) -> None:
+        """Legacy DeepSeek snapshot IDs (:1017 + :1214) migrate and deduplicate to canonical deepseek-v4.1-flash in config/settings while upstream and usage.db record deepseek-v4.1-flash:1214."""
+        self.require_binary()
+        env = self.make_env()
+        ol_key = "ol_e2e_ds_alias_key_1234"
+        mock = self.start_mock_gemini()
+
+        def handler(req: CapturedRequest) -> Any:
+            if req.path == "/api/chat":
+                if req.header("authorization") != f"Bearer {ol_key}":
+                    return JsonAction(401, {"error": "unauthorized"})
+                payload = json.loads(req.body.decode("utf-8"))
+                model_name = payload["model"]
+                if payload.get("stream") is False:
+                    return JsonAction(
+                        200,
+                        {
+                            "model": model_name,
+                            "message": {"role": "assistant", "content": f"unary {model_name}"},
+                            "done": True,
+                            "done_reason": "stop",
+                            "prompt_eval_count": 30,
+                            "eval_count": 6,
+                        },
+                    )
+                c1 = build_ndjson_bytes(
+                    [
+                        {
+                            "model": model_name,
+                            "message": {"role": "assistant", "content": f"stream {model_name}"},
+                            "done": False,
+                        },
+                        {
+                            "model": model_name,
+                            "message": {"role": "assistant", "content": ""},
+                            "done": True,
+                            "done_reason": "stop",
+                            "prompt_eval_count": 40,
+                            "eval_count": 10,
+                        },
+                    ]
+                )
+                return NdjsonStreamAction(chunks=[c1], status=200)
+            return JsonAction(404, {"error": f"unexpected path {req.path}"})
+
+        mock.set_handler(handler)
+
+        proxy_port = find_free_port()
+        sidecar_port = find_free_port()
+        while sidecar_port == proxy_port:
+            sidecar_port = find_free_port()
+        token = "e2e-ollama-ds-token"
+
+        cfg = env.write_config(
+            env.make_config_dict(
+                listen_port=proxy_port,
+                ollama_base_url=mock.base_url,
+                ollama_default_model="deepseek-v4.1-flash:1017",
+                ollama_enabled_models=[
+                    "deepseek-v4.1-flash:1017",
+                    "deepseek-v4.1-flash:1214",
+                    "gemma4:31b",
+                ],
+            )
+        )
+        env.write_ollama_auth(ol_key, config_path=cfg)
+        self.start_proxy(
+            env,
+            config_path=cfg,
+            port=proxy_port,
+            extra_env={
+                "ANTIGRAVITY_SIDECAR_WEB_PORT": str(sidecar_port),
+                "ANTIGRAVITY_SIDECAR_UI_TOKEN": token,
+            },
+        )
+
+        # Wait for sidecar UI HTTP readiness.
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            try:
+                if http_raw_request("127.0.0.1", sidecar_port, "GET", "/", timeout=1.0).status == 200:
+                    break
+            except OSError:
+                pass
+            time.sleep(0.02)
+
+        sidecar_headers = {
+            "Content-Type": "application/json",
+            "X-Sidecar-Token": token,
+        }
+        snap = http_raw_request(
+            "127.0.0.1",
+            sidecar_port,
+            "POST",
+            "/_api/get_settings",
+            headers=sidecar_headers,
+            body=b"{}",
+        ).json()
+        ol_cfg = snap["config"]["providers"]["ollama"]
+        self.assertEqual(ol_cfg["default_model"], "deepseek-v4.1-flash")
+        self.assertEqual(ol_cfg["enabled_models"], ["deepseek-v4.1-flash", "gemma4:31b"])
+
+        # Saving settings persists canonical deduplicated IDs back to config.json.
+        save_resp = http_raw_request(
+            "127.0.0.1",
+            sidecar_port,
+            "POST",
+            "/_api/save_settings",
+            headers=sidecar_headers,
+            body=json.dumps({"providers": {"ollama": {"base_url": mock.base_url}}}).encode("utf-8"),
+        )
+        self.assertEqual(save_resp.status, 200, save_resp.text)
+        saved_cfg = json.loads(cfg.read_text(encoding="utf-8"))
+        self.assertEqual(saved_cfg["providers"]["ollama"]["default_model"], "deepseek-v4.1-flash")
+        self.assertEqual(saved_cfg["providers"]["ollama"]["enabled_models"], ["deepseek-v4.1-flash", "gemma4:31b"])
+
+        # Both canonical slug and legacy cached :1017 slug resolve to latest concrete deepseek-v4.1-flash:1214 upstream.
+        r_canon = http_raw_request(
+            "127.0.0.1",
+            proxy_port,
+            "POST",
+            "/v1beta/models/ollama--deepseek-v4.1-flash~ehigh:streamGenerateContent?alt=sse",
+            headers={"Content-Type": "application/json"},
+            body=json.dumps({"contents": [{"role": "user", "parts": [{"text": "Hi canonical"}]}]}).encode("utf-8"),
+        )
+        self.assertEqual(r_canon.status, 200, r_canon.text)
+        self.assertIn("stream deepseek-v4.1-flash:1214", r_canon.text)
+
+        r_legacy = http_raw_request(
+            "127.0.0.1",
+            proxy_port,
+            "POST",
+            "/v1beta/models/ollama--deepseek-v4.1-flash~c1017~elow:generateContent",
+            headers={"Content-Type": "application/json"},
+            body=json.dumps({"contents": [{"role": "user", "parts": [{"text": "Hi legacy"}]}]}).encode("utf-8"),
+        )
+        self.assertEqual(r_legacy.status, 200, r_legacy.text)
+        self.assertIn("unary deepseek-v4.1-flash:1214", r_legacy.text)
+
+        chat_reqs = [r for r in mock.requests if r.path == "/api/chat"]
+        self.assertEqual(len(chat_reqs), 2)
+        req_canon = json.loads(chat_reqs[0].body.decode("utf-8"))
+        req_legacy = json.loads(chat_reqs[1].body.decode("utf-8"))
+        self.assertEqual(req_canon["model"], "deepseek-v4.1-flash:1214")
+        self.assertEqual(req_canon.get("think"), "high")
+        self.assertEqual(req_legacy["model"], "deepseek-v4.1-flash:1214")
+        self.assertEqual(req_legacy.get("think"), "low")
+
+        _files, events = poll_usage_events(env.usage_dir, min_count=2, timeout=5.0, interval=0.02)
+        self.assertEqual(len(events), 2)
+        self.assertTrue(all(e["provider"] == "ollama" for e in events), events)
+        self.assertEqual([e["model"] for e in events], ["deepseek-v4.1-flash:1214", "deepseek-v4.1-flash:1214"])
+
+        stats = poll_stats(proxy_port, min_requests=2, timeout=5.0, interval=0.02)
+        self.assertEqual(
+            [row["model"] for row in stats.get("by_model", []) if row["provider"] == "ollama"],
+            ["deepseek-v4.1-flash:1214"],
+        )

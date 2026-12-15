@@ -149,7 +149,11 @@ def _pick_openrouter_models(
         paid_pick = free_pick
     else:
         paid_pick = next(
-            (mid for _, mid in paid_candidates if mid == "deepseek/deepseek-v4.1-flash-1214"),
+            (
+                mid
+                for _, mid in paid_candidates
+                if mid in ("deepseek/deepseek-v4.1-flash-1214", "deepseek/deepseek-v4.1-flash")
+            ),
             paid_candidates[0][1] if paid_candidates else "google/gemini-4-neon",
         )
     return paid_pick, free_pick
@@ -304,7 +308,7 @@ def select_provider_targets(
                         case_id="OLL-2",
                         provider="ollama",
                         adapter="OllamaProvider",
-                        slug="ollama--deepseek-v4.1-flash~c1017~elow",
+                        slug="ollama--deepseek-v4.1-flash~elow",
                         effort="low",
                         mode="unary",
                         max_tokens=128,

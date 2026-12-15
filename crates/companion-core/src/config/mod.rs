@@ -13,8 +13,8 @@ use crate::models::{
     default_enabled_gemini_models, default_enabled_ollama_models,
     default_enabled_openrouter_models, normalize_enabled_codex_models,
     normalize_enabled_gemini_models, normalize_enabled_ollama_models,
-    normalize_enabled_openrouter_models, validate_codex_model, validate_gemini_model,
-    validate_ollama_model, validate_openrouter_model_id,
+    normalize_enabled_openrouter_models, normalize_ollama_config_model_id, validate_codex_model,
+    validate_gemini_model, validate_ollama_model, validate_openrouter_config_model_id,
 };
 use crate::redaction::{
     RedactedCodexConfig, RedactedConfig, RedactedGeminiConfig, RedactedOllamaConfig,
@@ -1033,7 +1033,7 @@ impl Config {
             });
         }
         for model in &self.providers.openrouter.enabled_models {
-            validate_openrouter_model_id(model)?;
+            validate_openrouter_config_model_id(model)?;
         }
         validate_upstream_url(&self.providers.openrouter.base_url)?;
 
@@ -1148,6 +1148,10 @@ impl Config {
     /// domain errors (`InvalidListenHost`, `InvalidListenPort`, `InvalidBaseUrl`)
     /// preserve exact non-leaking `CoreError` variants instead of collapsing into `ParseConfig`.
     pub fn from_json_str(raw: &str, path: &Path) -> Result<Config, CoreError> {
+        Self::from_json_str_with_migrated(raw, path).map(|(cfg, _)| cfg)
+    }
+
+    fn from_json_str_with_migrated(raw: &str, path: &Path) -> Result<(Config, bool), CoreError> {
         let raw_cfg: RawConfig =
             serde_json::from_str(raw).map_err(|err| CoreError::ParseConfig {
                 path: path.to_path_buf(),
@@ -1169,13 +1173,21 @@ impl Config {
             normalize_enabled_gemini_models(raw_cfg.providers.gemini.enabled_models)?;
         let codex_enabled_models =
             normalize_enabled_codex_models(raw_cfg.providers.codex.enabled_models)?;
-        let ollama_enabled_models =
-            normalize_enabled_ollama_models(raw_cfg.providers.ollama.enabled_models)?;
+        let raw_ollama_default = raw_cfg.providers.ollama.default_model;
+        let ollama_default_model =
+            normalize_ollama_config_model_id(&raw_ollama_default).into_owned();
+        let raw_ollama_enabled = raw_cfg.providers.ollama.enabled_models;
+        let ollama_enabled_models = normalize_enabled_ollama_models(raw_ollama_enabled.clone())?;
+        let raw_openrouter_enabled = raw_cfg.providers.openrouter.enabled_models;
         let openrouter_enabled_models =
-            normalize_enabled_openrouter_models(raw_cfg.providers.openrouter.enabled_models)?;
+            normalize_enabled_openrouter_models(raw_openrouter_enabled.clone())?;
         let mut opencode_go = raw_cfg.providers.opencode_go;
         opencode_go.enabled_models =
             crate::opencode_go::normalize_enabled_opencode_go_models(opencode_go.enabled_models)?;
+
+        let migrated = raw_ollama_default != ollama_default_model
+            || raw_ollama_enabled != ollama_enabled_models
+            || raw_openrouter_enabled != openrouter_enabled_models;
 
         let config = Config {
             schema_version: raw_cfg.schema_version,
@@ -1196,7 +1208,7 @@ impl Config {
                 },
                 ollama: OllamaConfig {
                     base_url: raw_cfg.providers.ollama.base_url,
-                    default_model: raw_cfg.providers.ollama.default_model,
+                    default_model: ollama_default_model,
                     enabled_models: ollama_enabled_models,
                     timeout_secs: raw_cfg.providers.ollama.timeout_secs,
                 },
@@ -1213,7 +1225,7 @@ impl Config {
             check_for_updates: raw_cfg.check_for_updates,
         };
         config.validate()?;
-        Ok(config)
+        Ok((config, migrated))
     }
 
     /// Parses and validates raw UTF-8 JSON bytes from `path`.
@@ -1225,16 +1237,22 @@ impl Config {
     }
 
     pub fn load_or_default(path: &Path) -> Result<Config, CoreError> {
+        Self::load_or_default_with_migrated(path).map(|(cfg, _)| cfg)
+    }
+
+    /// Loads `path` via a single bounded `fs_safe` read and reports `migrated = true` iff an
+    /// existing `config.json` changed normalized model IDs during load. Never mutates disk.
+    pub fn load_or_default_with_migrated(path: &Path) -> Result<(Config, bool), CoreError> {
         let Some((raw, _meta)) = fs_safe::read_regular_file_utf8_bounded(
             path,
             MAX_CONFIG_FILE_BYTES,
             SymlinkPolicy::Reject,
         )?
         else {
-            return Ok(Config::default());
+            return Ok((Config::default(), false));
         };
 
-        Self::from_json_str(&raw, path)
+        Self::from_json_str_with_migrated(&raw, path)
     }
 
     pub fn save_secure(&self, path: &Path) -> Result<(), CoreError> {
@@ -1339,8 +1357,9 @@ impl Config {
             if let Some(ollama) = providers.ollama {
                 if let Some(raw_model) = ollama.default_model {
                     let trimmed = validate_trimmed_ascii_field(&raw_model, "ollama.default_model")?;
-                    validate_ollama_model(&trimmed)?;
-                    next.providers.ollama.default_model = trimmed;
+                    let normalized = normalize_ollama_config_model_id(&trimmed);
+                    validate_ollama_model(&normalized)?;
+                    next.providers.ollama.default_model = normalized.into_owned();
                 }
                 if let Some(raw_models) = ollama.enabled_models {
                     let mut trimmed_models = Vec::with_capacity(raw_models.len());

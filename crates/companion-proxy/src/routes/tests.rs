@@ -7321,3 +7321,207 @@ async fn usage_tee_stream_clamps_oversized_cache_write_tokens_to_prompt_minus_ca
     assert_eq!(snap.recent_calls[1].cache_write_tokens, 0);
     assert_eq!(snap.by_model[0].cache_write_tokens, 600);
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn canonical_deepseek_v4_1_flash_routes_to_concrete_upstreams_and_records_concrete_usage() {
+    use companion_core::{
+        AuthStore, Config, MemoryAuthStore, OllamaCredentials, OpenRouterCredentials, SecretString,
+    };
+    use http_body_util::BodyExt;
+
+    let ollama_models_seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let ollama_models_seen_srv = Arc::clone(&ollama_models_seen);
+    let ollama_app = axum::Router::new().route(
+        "/api/chat",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&ollama_models_seen_srv);
+            async move {
+                let req: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let model = req["model"].as_str().unwrap_or("").to_string();
+                seen.lock().unwrap().push(model.clone());
+                let ndjson = format!(
+                    "{{\"model\":\"{model}\",\"message\":{{\"role\":\"assistant\",\"content\":\"ok\"}},\"done\":true,\"done_reason\":\"stop\",\"prompt_eval_count\":120,\"prompt_eval_cached_count\":20,\"eval_count\":15}}\n"
+                );
+                axum::response::Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, "application/x-ndjson")
+                    .body(Body::from(ndjson))
+                    .unwrap()
+            }
+        }),
+    );
+    let ollama_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let ollama_addr = ollama_listener.local_addr().unwrap();
+    let ollama_handle = tokio::spawn(async move {
+        let _ = axum::serve(ollama_listener, ollama_app).await;
+    });
+
+    let or_models_seen = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let or_models_seen_srv = Arc::clone(&or_models_seen);
+    let openrouter_app = axum::Router::new().route(
+        "/chat/completions",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&or_models_seen_srv);
+            async move {
+                let req: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                let model = req["model"].as_str().unwrap_or("").to_string();
+                seen.lock().unwrap().push(model.clone());
+                let sse = format!(
+                    "data: {{\"id\":\"gen-ds-1\",\"model\":\"{model}\",\"choices\":[{{\"index\":0,\"delta\":{{\"role\":\"assistant\",\"content\":\"ok\"}}}}]}}\n\n\
+                     data: {{\"id\":\"gen-ds-1\",\"model\":\"{model}\",\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\n\
+                     data: {{\"id\":\"gen-ds-1\",\"model\":\"{model}\",\"choices\":[],\"usage\":{{\"prompt_tokens\":150,\"completion_tokens\":30,\"total_tokens\":180,\"cost\":0.00042}}}}\n\n\
+                     data: [DONE]\n\n"
+                );
+                axum::response::Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, "text/event-stream")
+                    .body(Body::from(sse))
+                    .unwrap()
+            }
+        }),
+    );
+    let or_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let or_addr = or_listener.local_addr().unwrap();
+    let or_handle = tokio::spawn(async move {
+        let _ = axum::serve(or_listener, openrouter_app).await;
+    });
+
+    let auth_store = Arc::new(MemoryAuthStore::new());
+    auth_store
+        .save_ollama(&OllamaCredentials::new(SecretString::new(
+            "ollama_ds_route_key",
+        )))
+        .unwrap();
+    auth_store
+        .save_openrouter(&OpenRouterCredentials::new(SecretString::new(
+            "sk-or-v1-ds-route-key",
+        )))
+        .unwrap();
+
+    let mut cfg = Config::default();
+    cfg.providers.gemini.enabled_models = Vec::new();
+    cfg.providers.ollama.base_url = format!("http://{ollama_addr}");
+    cfg.providers.ollama.enabled_models = vec!["deepseek-v4.1-flash".to_string()];
+    cfg.providers.openrouter.base_url = format!("http://{or_addr}");
+    cfg.providers.openrouter.enabled_models = vec![
+        "deepseek-v4.1-flash".to_string(),
+        "deepseek/deepseek-v4.1-flash:tee".to_string(),
+    ];
+
+    struct LocalCostObserver(std::sync::Mutex<Vec<companion_providers::ObservedCallCost>>);
+    impl companion_providers::UsageCostObserver for LocalCostObserver {
+        fn on_call_usage(&self, observed: companion_providers::ObservedCallCost) {
+            self.0.lock().unwrap().push(observed);
+        }
+    }
+
+    let sink = Arc::new(RecordingSink::default());
+    let cost_observer = Arc::new(LocalCostObserver(std::sync::Mutex::new(Vec::new())));
+    let state = ProxyState::from_config_with_options(
+        cfg,
+        sink.clone(),
+        ProxyStateOptions {
+            auth_store: Some(auth_store),
+            env_fallback: false,
+            openrouter_cost_observer: Some(cost_observer.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let app = build_router(state.clone());
+
+    let models_resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/v1beta/models")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(models_resp.status(), StatusCode::OK);
+    let models_json: serde_json::Value =
+        serde_json::from_slice(&models_resp.into_body().collect().await.unwrap().to_bytes())
+            .unwrap();
+    let names: Vec<&str> = models_json["models"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|m| m["name"].as_str())
+        .collect();
+    assert!(names.contains(&"models/deepseek-v4.1-flash"));
+    assert!(names.contains(&"models/or--deepseek-v4.1-flash"));
+    assert!(names.contains(&"models/or--deepseek~sdeepseek-v4.1-flash~ctee"));
+
+    let payload = r#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#;
+    for path in [
+        "/v1beta/models/ollama--deepseek-v4.1-flash~ehigh:streamGenerateContent?alt=sse",
+        "/v1beta/models/ollama--deepseek-v4.1-flash~c1017~elow:streamGenerateContent?alt=sse",
+        "/v1beta/models/or--deepseek-v4.1-flash~ehigh:streamGenerateContent?alt=sse",
+        "/v1beta/models/or--deepseek~sdeepseek-v4.1-flash~emedium:streamGenerateContent?alt=sse",
+        "/v1beta/models/or--deepseek~sdeepseek-v4.1-flash~ctee~ehigh:streamGenerateContent?alt=sse",
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(path)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(payload))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "failed on {path}");
+        let _ = resp.into_body().collect().await.unwrap().to_bytes();
+    }
+
+    assert_eq!(
+        *ollama_models_seen.lock().unwrap(),
+        vec![
+            "deepseek-v4.1-flash:1214".to_string(),
+            "deepseek-v4.1-flash:1214".to_string(),
+        ]
+    );
+    assert_eq!(
+        *or_models_seen.lock().unwrap(),
+        vec![
+            "deepseek/deepseek-v4.1-flash-1214".to_string(),
+            "deepseek/deepseek-v4.1-flash-1214".to_string(),
+            "deepseek/deepseek-v4.1-flash:tee".to_string(),
+        ]
+    );
+
+    let events = sink.snapshot();
+    let recorded: Vec<(&str, &str)> = events
+        .iter()
+        .map(|e| (e.provider.as_str(), e.model.as_str()))
+        .collect();
+    assert_eq!(
+        recorded,
+        vec![
+            ("ollama", "deepseek-v4.1-flash:1214"),
+            ("ollama", "deepseek-v4.1-flash:1214"),
+            ("openrouter", "deepseek/deepseek-v4.1-flash-1214"),
+            ("openrouter", "deepseek/deepseek-v4.1-flash-1214"),
+            ("openrouter", "deepseek/deepseek-v4.1-flash:tee"),
+        ]
+    );
+
+    let costs = cost_observer.0.lock().unwrap();
+    let cost_models: Vec<&str> = costs.iter().map(|c| c.canonical_model.as_str()).collect();
+    assert_eq!(
+        cost_models,
+        vec![
+            "deepseek/deepseek-v4.1-flash-1214",
+            "deepseek/deepseek-v4.1-flash-1214",
+            "deepseek/deepseek-v4.1-flash:tee",
+        ]
+    );
+
+    ollama_handle.abort();
+    or_handle.abort();
+}

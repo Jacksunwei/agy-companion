@@ -5831,3 +5831,102 @@ fn resolve_attribution_decodes_canonical_routing_slug_model_urls_without_strippi
         assert_eq!(attr.model, expected_model, "{model_url}");
     }
 }
+
+#[test]
+fn resolve_attribution_resolves_canonical_deepseek_v4_1_flash_with_and_without_model_url() {
+    let mut catalog = ModelCatalog::default();
+    catalog.update(
+        vec![
+            LsModelConfig {
+                label: Some("DeepSeek V4.1 Flash (Ollama) (High)".to_string()),
+                model_or_alias: Some(LsModelOrAlias {
+                    model: Some("MODEL_PLACEHOLDER_M372".to_string()),
+                    alias: None,
+                }),
+                provider: Some("MODEL_PROVIDER_GOOGLE".to_string()),
+                model_url: Some("gemini-api://ollama--deepseek-v4.1-flash~ehigh".to_string()),
+                model_id: Some("companion/deepseek-v4.1-flash-high".to_string()),
+                context_window_options: Vec::new(),
+            },
+            LsModelConfig {
+                label: Some("DeepSeek V4.1 Flash (OpenRouter) (High)".to_string()),
+                model_or_alias: Some(LsModelOrAlias {
+                    model: Some("MODEL_PLACEHOLDER_M748".to_string()),
+                    alias: None,
+                }),
+                provider: Some("MODEL_PROVIDER_GOOGLE".to_string()),
+                model_url: Some("gemini-api://or--deepseek-v4.1-flash~ehigh".to_string()),
+                model_id: Some("companion/or--deepseek-v4.1-flash-high".to_string()),
+                context_window_options: Vec::new(),
+            },
+            // Fallback entries WITHOUT model_url and WITHOUT display label:
+            LsModelConfig {
+                label: None,
+                model_or_alias: Some(LsModelOrAlias {
+                    model: Some("MODEL_PLACEHOLDER_M387".to_string()),
+                    alias: None,
+                }),
+                provider: Some("MODEL_PROVIDER_GOOGLE".to_string()),
+                model_url: None,
+                model_id: Some("companion/deepseek-v4.1-flash-low".to_string()),
+                context_window_options: Vec::new(),
+            },
+            LsModelConfig {
+                label: None,
+                model_or_alias: Some(LsModelOrAlias {
+                    model: Some("MODEL_PLACEHOLDER_M747".to_string()),
+                    alias: None,
+                }),
+                provider: Some("MODEL_PROVIDER_GOOGLE".to_string()),
+                model_url: None,
+                model_id: Some("companion/or--deepseek-v4.1-flash-medium".to_string()),
+                context_window_options: Vec::new(),
+            },
+        ],
+        Instant::now(),
+    );
+
+    let proxy_usage = LsModelUsage {
+        api_provider: Some("API_PROVIDER_GOOGLE_GEMINI".to_string()),
+        response_header: Some(LsResponseHeaderFingerprint {
+            response_id: Some("resp-ds-1".to_string()),
+            ..Default::default()
+        }),
+        ..Default::default()
+    };
+
+    for (enum_id, expected_provider, expected_model) in [
+        (
+            "MODEL_PLACEHOLDER_M372",
+            "ollama",
+            "deepseek-v4.1-flash:1214",
+        ),
+        (
+            "MODEL_PLACEHOLDER_M748",
+            "openrouter",
+            "deepseek/deepseek-v4.1-flash-1214",
+        ),
+        (
+            "MODEL_PLACEHOLDER_M387",
+            "ollama",
+            "deepseek-v4.1-flash:1214",
+        ),
+        (
+            "MODEL_PLACEHOLDER_M747",
+            "openrouter",
+            "deepseek/deepseek-v4.1-flash-1214",
+        ),
+    ] {
+        let attr = resolve_attribution(
+            &LsStepMetadata {
+                generator_model: Some(enum_id.to_string()),
+                ..Default::default()
+            },
+            &proxy_usage,
+            &catalog,
+        );
+        assert_eq!(attr.source, "proxy", "{enum_id}");
+        assert_eq!(attr.provider, expected_provider, "{enum_id}");
+        assert_eq!(attr.model, expected_model, "{enum_id}");
+    }
+}

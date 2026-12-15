@@ -452,6 +452,36 @@ describe("Provider catalog formatting, Monitor/Usage rendering & tooltips", () =
     );
     assert.equal(modHost.querySelector(".breakdown-list .tag")?.textContent, "OpenRouter");
     assert.equal(modHost.querySelector(".breakdown-list .bk-name-text")?.textContent, "Claude Opus 5.5");
+
+    // Historical OpenRouter DeepSeek snapshot with picker suffix in model_display_name renders suffix-free
+    const legacyOrUsage: UsageSummary = {
+      ...orUsage,
+      by_model: [
+        {
+          key: "deepseek/deepseek-v4.1-flash",
+          provider: "openrouter",
+          source: "proxy",
+          model_display_name: "deepseek/deepseek-v4.1-flash (OpenRouter)",
+          project_display_name: null,
+          model_count: null,
+          requests: 2,
+          input_tokens: 10_000,
+          cached_tokens: 2_000,
+          output_tokens: 500,
+          reasoning_tokens: 0,
+          avg_latency_ms: 280,
+        },
+      ],
+    };
+    const legacyOrHost = env.document.createElement("div");
+    legacyOrHost.append(
+      buildUsageView(
+        makeState({ snapshot: orSnap, usageSummary: legacyOrUsage, usageUnit: "tok", usageGroup: "model" }),
+        { onSelectRange: () => {}, onSelectUnit: () => {}, onSelectGroup: () => {} },
+      ) as unknown as FakeElement,
+    );
+    assert.equal(legacyOrHost.querySelector(".breakdown-list .tag")?.textContent, "OpenRouter");
+    assert.equal(legacyOrHost.querySelector(".breakdown-list .bk-name-text")?.textContent, "DeepSeek V4.1 Flash");
   });
 
   it("createTooltipController attaches aria-describedby dynamically only on the active chip", () => {
@@ -495,7 +525,7 @@ describe("Provider catalog formatting, Monitor/Usage rendering & tooltips", () =
       CURATED_OLLAMA_MODEL_CATALOG.map((m) => [m.id, m.publisher]),
       [
         ["deepseek-v4-pro:0813", "DeepSeek"],
-        ["deepseek-v4.1-flash:1214", "DeepSeek"],
+        ["deepseek-v4.1-flash", "DeepSeek"],
         ["gemma4:31b", "Google"],
         ["glm-5.3", "Z.ai"],
         ["glm-5.3-flash", "Z.ai"],
@@ -590,6 +620,16 @@ describe("Provider catalog formatting, Monitor/Usage rendering & tooltips", () =
       ["in", "$0.44"],
       ["cached", "$0.0036"],
       ["out", "$0.87"],
+    ]);
+
+    // Canonical Ollama DeepSeek V4.1 Flash resolves provider-scoped Ollama Cloud rates in tooltip
+    const dsOllama = CURATED_OLLAMA_MODEL_CATALOG.find((m) => m.id === "deepseek-v4.1-flash");
+    assert.ok(dsOllama);
+    tooltip.show(chip as unknown as HTMLElement, dsOllama);
+    assert.deepEqual(cells(), [
+      ["in", "$0.30"],
+      ["cached", "$0.006"],
+      ["out", "$1.20"],
     ]);
 
     // Every provider with a published rate shows the card, not just Ollama.

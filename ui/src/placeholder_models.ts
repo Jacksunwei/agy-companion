@@ -1,5 +1,109 @@
-/** Static placeholder-model table and display-name fallbacks.
- * Extracted from pricing.ts to keep every ui/src file under 1,100 prod LOC. */
+/** Static placeholder-model table, rolling-alias helpers, and display-name fallbacks.
+ * Extracted from pricing.ts to keep every ui/src file under 1,100 prod LOC and avoid circular imports. */
+
+export const DEEPSEEK_V4_1_FLASH_CANONICAL_ID = "deepseek-v4.1-flash";
+export const DEEPSEEK_V4_1_FLASH_DISPLAY_NAME = "DeepSeek V4.1 Flash";
+export const OLLAMA_DEEPSEEK_V4_1_FLASH_UPSTREAM_ID = "deepseek-v4.1-flash:1214";
+export const OPENROUTER_DEEPSEEK_V4_1_FLASH_UPSTREAM_ID = "deepseek/deepseek-v4.1-flash-1214";
+
+export const OLLAMA_DEEPSEEK_V4_1_FLASH_SNAPSHOT_IDS: ReadonlySet<string> = new Set([
+  DEEPSEEK_V4_1_FLASH_CANONICAL_ID,
+  "deepseek-v4.1-flash:1017",
+  OLLAMA_DEEPSEEK_V4_1_FLASH_UPSTREAM_ID,
+]);
+
+export const OPENROUTER_DEEPSEEK_V4_1_FLASH_SNAPSHOT_IDS: ReadonlySet<string> = new Set([
+  DEEPSEEK_V4_1_FLASH_CANONICAL_ID,
+  "deepseek/deepseek-v4.1-flash",
+  "deepseek/deepseek-v4.1-flash-1017",
+  OPENROUTER_DEEPSEEK_V4_1_FLASH_UPSTREAM_ID,
+]);
+
+export const PICKER_PROVIDER_SUFFIXES: ReadonlyArray<string> = [
+  " (AI Studio)",
+  " (Codex)",
+  " (Ollama)",
+  " (OpenRouter)",
+  " (OpenCode Go)",
+];
+
+/** Strips a single trailing Antigravity picker backend suffix (e.g. ` (OpenRouter)`), while
+ * preserving model variant labels like ` (TEE)`, ` (Free)`, ` (free)`, or `~v1`. */
+export function stripPickerProviderSuffix(label: string): string {
+  const trimmed = label.trim();
+  for (const suffix of PICKER_PROVIDER_SUFFIXES) {
+    if (trimmed.endsWith(suffix)) {
+      return trimmed.slice(0, -suffix.length).trimEnd();
+    }
+    if (trimmed === suffix.trimStart()) {
+      return "";
+    }
+  }
+  return trimmed;
+}
+
+/** Normalizes legacy/concrete Ollama DeepSeek V4.1 Flash snapshot tags (`:1017`, `:1214`) to
+ * the canonical rolling alias `"deepseek-v4.1-flash"`. */
+export function normalizeOllamaConfigModelId(id: string): string {
+  const trimmed = id.trim();
+  return OLLAMA_DEEPSEEK_V4_1_FLASH_SNAPSHOT_IDS.has(trimmed)
+    ? DEEPSEEK_V4_1_FLASH_CANONICAL_ID
+    : trimmed;
+}
+
+/** Normalizes legacy/concrete OpenRouter DeepSeek V4.1 Flash snapshot IDs to the canonical
+ * rolling alias `"deepseek-v4.1-flash"`, leaving `:tee`/`:free` variants and other slugs untouched. */
+export function normalizeOpenRouterConfigModelId(id: string): string {
+  const trimmed = id.trim();
+  return OPENROUTER_DEEPSEEK_V4_1_FLASH_SNAPSHOT_IDS.has(trimmed)
+    ? DEEPSEEK_V4_1_FLASH_CANONICAL_ID
+    : trimmed;
+}
+
+/** Maps canonical or legacy OpenRouter DeepSeek V4.1 Flash IDs to the live OpenRouter catalog
+ * upstream ID (`"deepseek/deepseek-v4.1-flash-1214"`), leaving `:tee`/`:free` and others untouched. */
+export function resolveOpenRouterCatalogUpstreamId(id: string): string {
+  const trimmed = id.trim();
+  return OPENROUTER_DEEPSEEK_V4_1_FLASH_SNAPSHOT_IDS.has(trimmed.toLowerCase())
+    ? OPENROUTER_DEEPSEEK_V4_1_FLASH_UPSTREAM_ID
+    : trimmed;
+}
+
+/** Resolves canonical `"deepseek-v4.1-flash"` to the provider's concrete price-table key when
+ * provider-scoped (`"ollama"` or `"openrouter"`). Returns `null` otherwise. */
+export function resolveDeepSeekV41FlashPricingId(
+  upstream: string,
+  provider: string,
+): string | null {
+  if (upstream !== DEEPSEEK_V4_1_FLASH_CANONICAL_ID) return null;
+  if (provider === "ollama") return OLLAMA_DEEPSEEK_V4_1_FLASH_UPSTREAM_ID;
+  if (provider === "openrouter") return OPENROUTER_DEEPSEEK_V4_1_FLASH_UPSTREAM_ID;
+  return null;
+}
+
+export function dedupeNormalizedModelIds(
+  ids: ReadonlyArray<string>,
+  normalizer: (id: string) => string,
+): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of ids) {
+    const normalized = normalizer(raw);
+    if (!normalized || seen.has(normalized)) continue;
+    seen.add(normalized);
+    out.push(normalized);
+  }
+  return out;
+}
+
+/** Normalizes provider-scoped rolling-alias snapshot IDs to their canonical display grouping ID
+ * while leaving distinct models and custom `:tee`/`:free` variants separate. */
+export function canonicalizeDisplayModelId(modelId: string, provider: string): string {
+  const p = provider.trim().toLowerCase();
+  if (p === "ollama") return normalizeOllamaConfigModelId(modelId);
+  if (p === "openrouter") return normalizeOpenRouterConfigModelId(modelId);
+  return modelId.trim();
+}
 
 export const STATIC_PLACEHOLDER_MAP: Readonly<
   Record<number, { id: string; displayName: string }>
@@ -66,6 +170,12 @@ export const EXTRA_MODEL_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   "gemini-pro-orchestrator": "Orchestrator (Carbon)",
   "gemini-pro-orchestrator-neon": "Orchestrator (Neon)",
   "gemini-pro-orchestrator-argon": "Orchestrator (Argon)",
+  [DEEPSEEK_V4_1_FLASH_CANONICAL_ID]: DEEPSEEK_V4_1_FLASH_DISPLAY_NAME,
+  "deepseek-v4.1-flash:1017": DEEPSEEK_V4_1_FLASH_DISPLAY_NAME,
+  [OLLAMA_DEEPSEEK_V4_1_FLASH_UPSTREAM_ID]: DEEPSEEK_V4_1_FLASH_DISPLAY_NAME,
+  "deepseek/deepseek-v4.1-flash": DEEPSEEK_V4_1_FLASH_DISPLAY_NAME,
+  "deepseek/deepseek-v4.1-flash-1017": DEEPSEEK_V4_1_FLASH_DISPLAY_NAME,
+  [OPENROUTER_DEEPSEEK_V4_1_FLASH_UPSTREAM_ID]: DEEPSEEK_V4_1_FLASH_DISPLAY_NAME,
 };
 
 export function lookupStaticPlaceholder(norm: string): { id: string; displayName: string } | null {

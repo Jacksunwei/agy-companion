@@ -4,6 +4,7 @@ use companion_core::{
     FALLBACK_OPENROUTER_CONTEXT_WINDOW, FALLBACK_OPENROUTER_MAX_OUTPUT_TOKENS,
     MAX_INJECTED_OPENROUTER_OUTPUT_TOKENS, OpenRouterModelPriceRecord, compute_compaction_window,
     find_curated_openrouter_model, openrouter_display_name, openrouter_to_proxy_slug,
+    resolve_openrouter_upstream_model,
 };
 use serde_json::{Map, Value, json};
 
@@ -59,7 +60,9 @@ pub(super) fn build_injected_openrouter_variant_details(
                 curated.supports_vision,
                 supports_thinking,
             )
-        } else if let Some(meta) = openrouter_metadata.get(canonical_id) {
+        } else if let Some(meta) =
+            openrouter_metadata.get(resolve_openrouter_upstream_model(canonical_id).as_ref())
+        {
             let max_tokens = meta
                 .context_length
                 .filter(|&v| v > 0)

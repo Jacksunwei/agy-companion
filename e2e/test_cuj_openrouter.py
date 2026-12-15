@@ -1607,3 +1607,239 @@ class TestCujOpenRouter(E2ETestCase):
         self.assertEqual(text_only.get("supportedMimeTypes"), {"text/plain": True}, text_only)
         self.assertEqual(text_only.get("maxTokens"), 200_000, text_only)
         self.assertEqual(text_only.get("maxOutputTokens"), 32_768, text_only)
+
+    def test_cuj_openrouter_deepseek_canonical_alias_legacy_migration_and_tee(self) -> None:
+        """Legacy DeepSeek IDs migrate/dedup to canonical deepseek-v4.1-flash while :tee stays verbatim; picker emits companion/or--deepseek-v4.1-flash-high and upstream/usage.db/quota.db record deepseek/deepseek-v4.1-flash-1214."""
+        self.require_binary()
+        env = self.make_env()
+        or_key = "sk-or-v1-e2e-ds-alias-key"
+        mock_or = self.start_mock_gemini()
+        chat_calls: list[CapturedRequest] = []
+
+        def handler(req: CapturedRequest) -> Any:
+            if ":fetchAvailableModels" in req.path:
+                return JsonAction(200, _sample_catalog())
+            if req.path == "/api/v1/key":
+                return JsonAction(200, _sample_openrouter_key_payload())
+            if req.path == "/api/v1/models":
+                payload = _sample_openrouter_models_payload()
+                payload["data"].extend(
+                    [
+                        {
+                            "id": "deepseek/deepseek-v4.1-flash-1214",
+                            "name": "DeepSeek: V4.1 Flash",
+                            "context_length": 1048576,
+                            "top_provider": {"max_completion_tokens": 65536},
+                            "pricing": {"prompt": "0.0000004", "completion": "0.0000016"},
+                            "supported_parameters": ["reasoning", "tools"],
+                            "architecture": {
+                                "input_modalities": ["text", "image"],
+                                "output_modalities": ["text"],
+                            },
+                        },
+                        {
+                            "id": "deepseek/deepseek-v4.1-flash:tee",
+                            "name": "DeepSeek: V4.1 Flash (TEE)",
+                            "context_length": 1048576,
+                            "top_provider": {"max_completion_tokens": 65536},
+                            "pricing": {"prompt": "0.0000004", "completion": "0.0000016"},
+                            "supported_parameters": ["reasoning", "tools"],
+                            "architecture": {
+                                "input_modalities": ["text"],
+                                "output_modalities": ["text"],
+                            },
+                        },
+                    ]
+                )
+                return JsonAction(200, payload)
+            if req.path == "/api/v1/chat/completions":
+                if req.header("authorization") != f"Bearer {or_key}":
+                    return JsonAction(401, {"error": {"code": 401, "message": "unauthorized"}})
+                chat_calls.append(req)
+                req_json = json.loads(req.body.decode("utf-8"))
+                return JsonAction(
+                    200,
+                    {
+                        "id": f"gen-or-ds-{len(chat_calls)}",
+                        "model": req_json["model"],
+                        "choices": [
+                            {
+                                "index": 0,
+                                "message": {
+                                    "role": "assistant",
+                                    "content": f"ok {req_json['model']}",
+                                },
+                                "finish_reason": "stop",
+                            }
+                        ],
+                        "usage": {
+                            "prompt_tokens": 25,
+                            "completion_tokens": 8,
+                            "total_tokens": 33,
+                            "cost": 0.0005,
+                            "cost_details": {"upstream_inference_cost": 0.0005},
+                        },
+                    },
+                )
+            return JsonAction(404, {"error": {"code": 404, "message": f"unexpected {req.path}"}})
+
+        mock_or.set_handler(handler)
+
+        proxy_port = find_free_port()
+        sidecar_port = find_free_port()
+        while sidecar_port == proxy_port:
+            sidecar_port = find_free_port()
+        token = "e2e-openrouter-ds-token"
+
+        raw_cfg = env.make_config_dict(
+            listen_port=proxy_port,
+            cloudcode_upstream_url=mock_or.base_url,
+        )
+        raw_cfg["providers"]["openrouter"] = {
+            "base_url": f"{mock_or.base_url}/api/v1",
+            "enabled_models": [
+                "deepseek/deepseek-v4.1-flash",
+                "deepseek/deepseek-v4.1-flash-1017",
+                "deepseek/deepseek-v4.1-flash-1214",
+                "deepseek/deepseek-v4.1-flash:tee",
+            ],
+        }
+        cfg = env.write_config(raw_cfg)
+        auth_file = env.auth_dir_for_config(cfg) / "openrouter.json"
+        env._write_api_key_auth(auth_file, or_key)
+        self.start_proxy(
+            env,
+            config_path=cfg,
+            port=proxy_port,
+            extra_env={
+                "ANTIGRAVITY_SIDECAR_WEB_PORT": str(sidecar_port),
+                "ANTIGRAVITY_SIDECAR_UI_TOKEN": token,
+            },
+        )
+        self._wait_sidecar_ready(sidecar_port)
+
+        # 1. get_settings & save_settings migrate + deduplicate legacy DeepSeek IDs while keeping :tee verbatim.
+        snap = self._sidecar_post(sidecar_port, token, "get_settings")
+        self.assertEqual(
+            snap["config"]["providers"]["openrouter"]["enabled_models"],
+            ["deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash:tee"],
+        )
+
+        self._sidecar_post(
+            sidecar_port,
+            token,
+            "save_settings",
+            {"providers": {"openrouter": {"timeout_secs": 600}}},
+        )
+        saved_cfg = json.loads(cfg.read_text(encoding="utf-8"))
+        self.assertEqual(
+            saved_cfg["providers"]["openrouter"]["enabled_models"],
+            ["deepseek-v4.1-flash", "deepseek/deepseek-v4.1-flash:tee"],
+        )
+
+        # 2. /v1beta/models & fetchAvailableModels emit canonical OpenRouter DeepSeek + separate :tee.
+        v1_models_resp = http_raw_request("127.0.0.1", proxy_port, "GET", "/v1beta/models")
+        self.assertEqual(v1_models_resp.status, 200, v1_models_resp.text)
+        v1_names = {
+            m["name"]
+            for m in v1_models_resp.json().get("models", [])
+            if isinstance(m, dict) and isinstance(m.get("name"), str)
+        }
+        self.assertIn("models/or--deepseek-v4.1-flash", v1_names)
+        self.assertIn("models/or--deepseek~sdeepseek-v4.1-flash~ctee", v1_names)
+        self.assertNotIn("models/or--deepseek~sdeepseek-v4.1-flash-1214", v1_names)
+        self.assertNotIn("models/or--deepseek~sdeepseek-v4.1-flash", v1_names)
+
+        cat = self._fetch_catalog(proxy_port, "or-ds-alias")
+        models_map = cat.get("models", {})
+        grouped = cat.get("groupedModels", {})
+        self.assertEqual(
+            grouped["companion/or--deepseek-v4.1-flash"]["displayName"],
+            "DeepSeek V4.1 Flash (OpenRouter)",
+        )
+        self.assertEqual(
+            grouped["companion/or--deepseek-v4.1-flash"]["defaultThinkingSuffix"],
+            "high",
+        )
+        ds_med = models_map["companion/or--deepseek-v4.1-flash-medium"]
+        ds_high = models_map["companion/or--deepseek-v4.1-flash-high"]
+        self.assertEqual(ds_med["model"], "MODEL_PLACEHOLDER_M747")
+        self.assertEqual(ds_high["model"], "MODEL_PLACEHOLDER_M748")
+        self.assertEqual(ds_high["modelUrl"], "gemini-api://or--deepseek-v4.1-flash~ehigh")
+        self.assertTrue(
+            ds_high.get("displayName", "").startswith("DeepSeek V4.1 Flash (OpenRouter)"),
+            ds_high,
+        )
+        self.assertNotIn("1214", ds_high.get("displayName", ""))
+        self.assertNotIn("1017", ds_high.get("displayName", ""))
+
+        tee_entry = models_map.get("companion/or--deepseek~sdeepseek-v4.1-flash~ctee")
+        self.assertIsInstance(tee_entry, dict, f"Missing :tee entry in {sorted(models_map.keys())}")
+        assert isinstance(tee_entry, dict)
+        self.assertEqual(
+            tee_entry.get("modelUrl"),
+            "gemini-api://or--deepseek~sdeepseek-v4.1-flash~ctee",
+        )
+
+        # 3. Canonical slug, legacy cached slug, and :tee custom modifier resolve upstream + record DBs accurately.
+        for slug in (
+            "or--deepseek-v4.1-flash~ehigh",
+            "or--deepseek~sdeepseek-v4.1-flash~ehigh",
+            "or--deepseek~sdeepseek-v4.1-flash~ctee",
+        ):
+            resp = http_raw_request(
+                "127.0.0.1",
+                proxy_port,
+                "POST",
+                f"/v1beta/models/{slug}:generateContent",
+                headers={"Content-Type": "application/json"},
+                body=json.dumps({"contents": [{"role": "user", "parts": [{"text": "hi"}]}]}).encode("utf-8"),
+            )
+            self.assertEqual(resp.status, 200, f"{slug}: {resp.text}")
+
+        self.assertEqual(len(chat_calls), 3)
+        sent_bodies = [json.loads(c.body.decode("utf-8")) for c in chat_calls]
+        self.assertEqual(
+            [b["model"] for b in sent_bodies],
+            [
+                "deepseek/deepseek-v4.1-flash-1214",
+                "deepseek/deepseek-v4.1-flash-1214",
+                "deepseek/deepseek-v4.1-flash:tee",
+            ],
+        )
+        self.assertEqual(sent_bodies[0].get("reasoning", {}).get("effort"), "high")
+        self.assertEqual(sent_bodies[1].get("reasoning", {}).get("effort"), "high")
+
+        _files, events = poll_usage_events(env.usage_dir, min_count=3, timeout=5.0, interval=0.02)
+        self.assertEqual(len(events), 3, events)
+        self.assertTrue(all(e["provider"] == "openrouter" for e in events), events)
+        self.assertEqual(
+            [e["model"] for e in events],
+            [
+                "deepseek/deepseek-v4.1-flash-1214",
+                "deepseek/deepseek-v4.1-flash-1214",
+                "deepseek/deepseek-v4.1-flash:tee",
+            ],
+        )
+
+        quota_db = env.usage_dir / "openrouter-quota.db"
+        deadline = time.monotonic() + 5.0
+        cost_models: dict[str, str] = {}
+        while time.monotonic() < deadline:
+            if quota_db.is_file():
+                try:
+                    with contextlib.closing(open_usage_db_readonly(quota_db)) as conn:
+                        cost_models = {
+                            r[0]: r[1]
+                            for r in conn.execute(
+                                "SELECT response_id, model FROM openrouter_call_costs"
+                            ).fetchall()
+                        }
+                    if all(f"gen-or-ds-{i}" in cost_models for i in (1, 2, 3)):
+                        break
+                except Exception:
+                    pass
+            time.sleep(0.02)
+        self.assertEqual(cost_models.get("gen-or-ds-1"), "deepseek/deepseek-v4.1-flash-1214")
+        self.assertEqual(cost_models.get("gen-or-ds-2"), "deepseek/deepseek-v4.1-flash-1214")
+        self.assertEqual(cost_models.get("gen-or-ds-3"), "deepseek/deepseek-v4.1-flash:tee")

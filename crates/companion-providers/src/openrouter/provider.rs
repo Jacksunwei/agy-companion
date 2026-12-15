@@ -139,9 +139,12 @@ impl ChatCompletionDialect for OpenRouterDialect {
                 "unsupported or invalid OpenRouter model slug".to_string(),
             ));
         }
+        let upstream =
+            companion_core::resolve_openrouter_upstream_model(&routed.target.upstream_model)
+                .into_owned();
         Ok(ResolvedChatModel {
-            upstream_model: routed.target.upstream_model.clone(),
-            canonical_model: routed.target.upstream_model,
+            upstream_model: upstream.clone(),
+            canonical_model: upstream,
             effort_override: routed.effort,
         })
     }

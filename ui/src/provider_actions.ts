@@ -19,6 +19,11 @@ import {
 } from "./decoders.ts";
 import { copyTextWithFallback } from "./dom.ts";
 import type { OpenRouterSettingsActions } from "./openrouter_settings.ts";
+import {
+  dedupeNormalizedModelIds,
+  normalizeOllamaConfigModelId,
+  normalizeOpenRouterConfigModelId,
+} from "./placeholder_models.ts";
 import { setLiveOpenRouterModelPrices } from "./pricing.ts";
 import type { ApiKeyProviderActions } from "./provider_card.ts";
 import {
@@ -106,6 +111,7 @@ interface KeyProviderDescriptor {
   defaultModels: ReadonlyArray<string>;
   catalog: ReadonlyArray<CuratedModelInfo>;
   restoreLabel: string;
+  normalizeModelId?: (id: string) => string;
 }
 
 export function createProviderActions(deps: ProviderActionsDeps): ProviderActionsController {
@@ -564,10 +570,14 @@ export function createProviderActions(deps: ProviderActionsDeps): ProviderAction
         void clearKey();
       },
       onToggleModel: (modelId) => {
-        const current = state.snapshot?.config.providers[desc.id].enabled_models ?? [
+        const rawCurrent = state.snapshot?.config.providers[desc.id].enabled_models ?? [
           ...desc.defaultModels,
         ];
-        void saveModels(toggleEnabledModel(current, modelId, desc.catalog), null);
+        const current = desc.normalizeModelId
+          ? dedupeNormalizedModelIds(rawCurrent, desc.normalizeModelId)
+          : rawCurrent;
+        const normalizedId = desc.normalizeModelId ? desc.normalizeModelId(modelId) : modelId;
+        void saveModels(toggleEnabledModel(current, normalizedId, desc.catalog), null);
       },
       onRestoreDefaultModels: () => {
         void saveModels(
@@ -638,6 +648,7 @@ export function createProviderActions(deps: ProviderActionsDeps): ProviderAction
     defaultModels: DEFAULT_ENABLED_OLLAMA_MODELS,
     catalog: CURATED_OLLAMA_MODEL_CATALOG,
     restoreLabel: "Ollama models",
+    normalizeModelId: normalizeOllamaConfigModelId,
   });
 
   const openrouterBase = makeKeyProviderActions({
@@ -669,6 +680,7 @@ export function createProviderActions(deps: ProviderActionsDeps): ProviderAction
     defaultModels: DEFAULT_ENABLED_OPENROUTER_MODELS,
     catalog: CURATED_OPENROUTER_MODEL_CATALOG,
     restoreLabel: "OpenRouter models",
+    normalizeModelId: normalizeOpenRouterConfigModelId,
   });
 
   async function toggleOpenRouterZdr(enabled: boolean): Promise<void> {

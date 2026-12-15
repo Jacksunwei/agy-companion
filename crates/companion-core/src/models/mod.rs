@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cmp::Reverse;
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -16,11 +17,13 @@ pub use openrouter::{
     CURATED_OPENROUTER_MODELS, CuratedOpenRouterModel, FALLBACK_OPENROUTER_CONTEXT_WINDOW,
     FALLBACK_OPENROUTER_MAX_OUTPUT_TOKENS, MAX_INJECTED_OPENROUTER_OUTPUT_TOKENS,
     MAX_OPENROUTER_ENABLED_MODELS, MAX_OPENROUTER_MODEL_LEN, MAX_OPENROUTER_SLUG_LEN,
-    OPENROUTER_BACKEND_LABEL, OPENROUTER_PROXY_SLUG_PREFIX, OpenRouterReasoningEffort,
-    curated_openrouter_model_presets, default_enabled_openrouter_models,
-    find_curated_openrouter_model, is_openrouter_proxy_slug, normalize_enabled_openrouter_models,
+    OPENROUTER_BACKEND_LABEL, OPENROUTER_DEEPSEEK_V4_1_FLASH_UPSTREAM_ID,
+    OPENROUTER_PROXY_SLUG_PREFIX, OpenRouterReasoningEffort, curated_openrouter_model_presets,
+    default_enabled_openrouter_models, find_curated_openrouter_model, is_openrouter_proxy_slug,
+    normalize_enabled_openrouter_models, normalize_openrouter_config_model_id,
     openrouter_display_name, openrouter_family_hint, openrouter_to_proxy_slug,
-    parse_openrouter_proxy_slug, validate_openrouter_model_id,
+    parse_openrouter_proxy_slug, resolve_openrouter_upstream_model,
+    validate_openrouter_config_model_id, validate_openrouter_model_id,
 };
 pub use routing::{
     CanonicalModelRef, MAX_ROUTING_SLUG_LEN, ProviderId, RoutedModel, RoutingEffort,
@@ -471,10 +474,12 @@ pub const OLLAMA_BACKEND_LABEL: &str = "Ollama";
 pub const FALLBACK_OLLAMA_CONTEXT_WINDOW: u64 = 131_072;
 pub const DEFAULT_OLLAMA_MAX_OUTPUT_TOKENS: u64 = 65_536;
 pub const FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS: u64 = 32_768;
+pub const DEEPSEEK_V4_1_FLASH_CANONICAL_ID: &str = "deepseek-v4.1-flash";
+pub const OLLAMA_DEEPSEEK_V4_1_FLASH_UPSTREAM_ID: &str = "deepseek-v4.1-flash:1214";
 
 /// Default enabled Ollama Cloud models injected into Antigravity's model picker.
 pub const DEFAULT_ENABLED_OLLAMA_MODELS: &[&str] = &[
-    "deepseek-v4.1-flash:1214",
+    DEEPSEEK_V4_1_FLASH_CANONICAL_ID,
     "gemma4:31b",
     "glm-5.3",
     "kimi-k3.1-pro",
@@ -503,6 +508,7 @@ pub enum OllamaThinkingSupport {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CuratedOllamaModel {
     pub id: &'static str,
+    pub upstream_id: Option<&'static str>,
     pub display_name: &'static str,
     pub short_label: &'static str,
     pub backend_label: &'static str,
@@ -515,11 +521,21 @@ pub struct CuratedOllamaModel {
     pub default_enabled: bool,
 }
 
+impl CuratedOllamaModel {
+    pub const fn effective_upstream_id(&self) -> &'static str {
+        match self.upstream_id {
+            Some(id) => id,
+            None => self.id,
+        }
+    }
+}
+
 /// Canonical alphabetical (A-Z by `short_label`) curated Ollama Cloud catalog (verified against
 /// `/api/show` and `/v1/models`).
 pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
     CuratedOllamaModel {
         id: "deepseek-v4-pro:0813",
+        upstream_id: None,
         display_name: "DeepSeek V4 Pro",
         short_label: "DeepSeek V4 Pro",
         backend_label: OLLAMA_BACKEND_LABEL,
@@ -539,7 +555,8 @@ pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
         default_enabled: false,
     },
     CuratedOllamaModel {
-        id: "deepseek-v4.1-flash:1214",
+        id: DEEPSEEK_V4_1_FLASH_CANONICAL_ID,
+        upstream_id: Some(OLLAMA_DEEPSEEK_V4_1_FLASH_UPSTREAM_ID),
         display_name: "DeepSeek V4.1 Flash",
         short_label: "DeepSeek V4.1 Flash",
         backend_label: OLLAMA_BACKEND_LABEL,
@@ -560,6 +577,7 @@ pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
     },
     CuratedOllamaModel {
         id: "gemma4:31b",
+        upstream_id: None,
         display_name: "Gemma 4 31B",
         short_label: "Gemma 4 31B",
         backend_label: OLLAMA_BACKEND_LABEL,
@@ -573,6 +591,7 @@ pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
     },
     CuratedOllamaModel {
         id: "glm-5.3",
+        upstream_id: None,
         display_name: "GLM-5.3",
         short_label: "GLM-5.3",
         backend_label: OLLAMA_BACKEND_LABEL,
@@ -593,6 +612,7 @@ pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
     },
     CuratedOllamaModel {
         id: "glm-5.3-flash",
+        upstream_id: None,
         display_name: "GLM-5.3 Flash",
         short_label: "GLM-5.3 Flash",
         backend_label: OLLAMA_BACKEND_LABEL,
@@ -613,6 +633,7 @@ pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
     },
     CuratedOllamaModel {
         id: "gpt-oss:120b",
+        upstream_id: None,
         display_name: "GPT-OSS 120B",
         short_label: "GPT-OSS 120B",
         backend_label: OLLAMA_BACKEND_LABEL,
@@ -633,6 +654,7 @@ pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
     },
     CuratedOllamaModel {
         id: "hy4",
+        upstream_id: None,
         display_name: "Hunyuan 4",
         short_label: "HY4",
         backend_label: OLLAMA_BACKEND_LABEL,
@@ -649,6 +671,7 @@ pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
     },
     CuratedOllamaModel {
         id: "kimi-k3.1-pro",
+        upstream_id: None,
         display_name: "Kimi K3.1 Pro",
         short_label: "Kimi K3.1 Pro",
         backend_label: OLLAMA_BACKEND_LABEL,
@@ -669,6 +692,7 @@ pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
     },
     CuratedOllamaModel {
         id: "mimo-v2.6-pro",
+        upstream_id: None,
         display_name: "MiMo V2.6 Pro",
         short_label: "MiMo V2.6 Pro",
         backend_label: OLLAMA_BACKEND_LABEL,
@@ -685,6 +709,7 @@ pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
     },
     CuratedOllamaModel {
         id: "minimax-m3.1-flash",
+        upstream_id: None,
         display_name: "MiniMax M3.1 Flash",
         short_label: "MiniMax M3.1 Flash",
         backend_label: OLLAMA_BACKEND_LABEL,
@@ -698,6 +723,7 @@ pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
     },
     CuratedOllamaModel {
         id: "mistral-large-4",
+        upstream_id: None,
         display_name: "Mistral Large 4",
         short_label: "Mistral Large 4",
         backend_label: OLLAMA_BACKEND_LABEL,
@@ -714,6 +740,7 @@ pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
     },
     CuratedOllamaModel {
         id: "muse-spark-open",
+        upstream_id: None,
         display_name: "Muse Spark Open",
         short_label: "Muse Spark",
         backend_label: OLLAMA_BACKEND_LABEL,
@@ -746,7 +773,48 @@ pub fn curated_ollama_model_presets() -> Vec<ModelPreset> {
 }
 
 pub fn find_curated_ollama_model(id: &str) -> Option<&'static CuratedOllamaModel> {
-    CURATED_OLLAMA_MODELS.iter().find(|m| m.id == id)
+    if id != id.trim() {
+        return None;
+    }
+    let lookup = normalize_ollama_config_model_id(id);
+    CURATED_OLLAMA_MODELS
+        .iter()
+        .find(|m| m.id == lookup.as_ref() || m.upstream_id == Some(lookup.as_ref()))
+}
+
+/// Normalizes legacy/concrete Ollama DeepSeek V4.1 Flash snapshot tags (`:1017`, `:1214`) to
+/// the canonical rolling alias `"deepseek-v4.1-flash"`, leaving all other IDs trimmed as-is.
+pub fn normalize_ollama_config_model_id(id: &str) -> Cow<'_, str> {
+    let trimmed = id.trim();
+    match trimmed {
+        DEEPSEEK_V4_1_FLASH_CANONICAL_ID
+        | "deepseek-v4.1-flash:1017"
+        | OLLAMA_DEEPSEEK_V4_1_FLASH_UPSTREAM_ID => Cow::Borrowed(DEEPSEEK_V4_1_FLASH_CANONICAL_ID),
+        _ => Cow::Borrowed(trimmed),
+    }
+}
+
+/// Resolves canonical or retired Ollama DeepSeek V4.1 Flash IDs to the latest concrete Ollama
+/// upstream model ID (`"deepseek-v4.1-flash:1214"`) at request time.
+pub fn resolve_ollama_upstream_model(model_id: &str) -> Cow<'_, str> {
+    let normalized = normalize_ollama_config_model_id(model_id);
+    if normalized == DEEPSEEK_V4_1_FLASH_CANONICAL_ID {
+        Cow::Borrowed(OLLAMA_DEEPSEEK_V4_1_FLASH_UPSTREAM_ID)
+    } else {
+        normalized
+    }
+}
+
+/// Resolves a canonical config/picker model ID to the provider's concrete upstream model ID
+/// at request time.
+pub fn resolve_upstream_model<'a>(provider: ProviderId, model_id: &'a str) -> Cow<'a, str> {
+    match provider {
+        ProviderId::Ollama => resolve_ollama_upstream_model(model_id),
+        ProviderId::OpenRouter => resolve_openrouter_upstream_model(model_id),
+        ProviderId::Gemini | ProviderId::OpenAiCodex | ProviderId::OpenCodeGo => {
+            Cow::Borrowed(model_id)
+        }
+    }
 }
 
 pub fn ollama_picker_display_name(display_name: &str) -> String {
@@ -841,15 +909,16 @@ pub fn is_ollama_model(model: &str) -> bool {
         || base.starts_with("llama")
 }
 
-/// Validates every model ID in `models` via [`validate_ollama_model`] and deduplicates entries
-/// while preserving first-seen order. An empty list is valid (non-destructive pause).
+/// Normalizes, validates via [`validate_ollama_model`], and deduplicates entries while preserving
+/// first-seen order. An empty list is valid (non-destructive pause).
 pub fn normalize_enabled_ollama_models(models: Vec<String>) -> Result<Vec<String>, CoreError> {
     let mut seen = HashSet::with_capacity(models.len());
     let mut normalized = Vec::with_capacity(models.len());
     for model in models {
-        validate_ollama_model(&model)?;
-        if seen.insert(model.clone()) {
-            normalized.push(model);
+        let canonical = normalize_ollama_config_model_id(&model);
+        validate_ollama_model(&canonical)?;
+        if seen.insert(canonical.as_ref().to_string()) {
+            normalized.push(canonical.into_owned());
         }
     }
     Ok(normalized)
@@ -1301,7 +1370,13 @@ fn canonicalize_model_id_step(raw: &str) -> Option<String> {
         && let Some(curated) = find_curated_ollama_model(&without_effort.to_ascii_lowercase())
         && matches!(curated.thinking, OllamaThinkingSupport::Levels { .. })
     {
-        return Some(truncate_model_id(curated.id));
+        let lowered = without_effort.to_ascii_lowercase();
+        let canonical = if curated.id.eq_ignore_ascii_case(&lowered) {
+            curated.id
+        } else {
+            &lowered
+        };
+        return Some(truncate_model_id(canonical));
     }
 
     let model_segment = cleaned.rsplit('/').next().unwrap_or(cleaned.as_str());

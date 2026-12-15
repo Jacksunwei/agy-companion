@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::HashSet;
 use std::fmt;
 use std::str::FromStr;
@@ -13,6 +14,7 @@ pub const MAX_OPENROUTER_SLUG_LEN: usize = 256;
 pub const MAX_OPENROUTER_ENABLED_MODELS: usize = 64;
 pub const OPENROUTER_PROXY_SLUG_PREFIX: &str = "or--";
 pub const OPENROUTER_BACKEND_LABEL: &str = "OpenRouter";
+pub const OPENROUTER_DEEPSEEK_V4_1_FLASH_UPSTREAM_ID: &str = "deepseek/deepseek-v4.1-flash-1214";
 pub const FALLBACK_OPENROUTER_CONTEXT_WINDOW: u64 = 128_000;
 pub const FALLBACK_OPENROUTER_MAX_OUTPUT_TOKENS: u64 = 16_384;
 /// Cap for injected OpenRouter `maxOutputTokens` in CloudCode `FetchAvailableModelsResponse`
@@ -77,6 +79,7 @@ impl FromStr for OpenRouterReasoningEffort {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct CuratedOpenRouterModel {
     pub id: &'static str,
+    pub upstream_id: Option<&'static str>,
     pub display_name: &'static str,
     pub short_label: &'static str,
     pub family_hint: &'static str,
@@ -88,6 +91,15 @@ pub struct CuratedOpenRouterModel {
     pub effort_variants: &'static [OpenRouterReasoningEffort],
     pub default_effort: Option<OpenRouterReasoningEffort>,
     pub default_enabled: bool,
+}
+
+impl CuratedOpenRouterModel {
+    pub const fn effective_upstream_id(&self) -> &'static str {
+        match self.upstream_id {
+            Some(id) => id,
+            None => self.id,
+        }
+    }
 }
 
 const EFFORT_LOW_MED_HIGH_XHIGH: &[OpenRouterReasoningEffort] = &[
@@ -110,6 +122,7 @@ const EFFORT_MED_HIGH: &[OpenRouterReasoningEffort] = &[
 pub const CURATED_OPENROUTER_MODELS: &[CuratedOpenRouterModel] = &[
     CuratedOpenRouterModel {
         id: "anthropic/claude-opus-5.5",
+        upstream_id: None,
         display_name: "Claude Opus 5.5 (OpenRouter)",
         short_label: "Claude Opus 5.5",
         family_hint: "claude",
@@ -124,6 +137,7 @@ pub const CURATED_OPENROUTER_MODELS: &[CuratedOpenRouterModel] = &[
     },
     CuratedOpenRouterModel {
         id: "anthropic/claude-sonnet-5.5",
+        upstream_id: None,
         display_name: "Claude Sonnet 5.5 (OpenRouter)",
         short_label: "Claude Sonnet 5.5",
         family_hint: "claude",
@@ -138,6 +152,7 @@ pub const CURATED_OPENROUTER_MODELS: &[CuratedOpenRouterModel] = &[
     },
     CuratedOpenRouterModel {
         id: "openai/gpt-6.3-astra",
+        upstream_id: None,
         display_name: "GPT-6.3 Astra (OpenRouter)",
         short_label: "GPT-6.3 Astra",
         family_hint: "openai",
@@ -152,6 +167,7 @@ pub const CURATED_OPENROUTER_MODELS: &[CuratedOpenRouterModel] = &[
     },
     CuratedOpenRouterModel {
         id: "google/gemini-4-neon",
+        upstream_id: None,
         display_name: "Gemini 4 Neon (OpenRouter)",
         short_label: "Gemini 4 Neon",
         family_hint: "gemini",
@@ -166,6 +182,7 @@ pub const CURATED_OPENROUTER_MODELS: &[CuratedOpenRouterModel] = &[
     },
     CuratedOpenRouterModel {
         id: "moonshotai/kimi-k3.1-pro",
+        upstream_id: None,
         display_name: "Kimi K3.1 Pro (OpenRouter)",
         short_label: "Kimi K3.1 Pro",
         family_hint: "kimi",
@@ -179,7 +196,8 @@ pub const CURATED_OPENROUTER_MODELS: &[CuratedOpenRouterModel] = &[
         default_enabled: true,
     },
     CuratedOpenRouterModel {
-        id: "deepseek/deepseek-v4.1-flash-1214",
+        id: super::DEEPSEEK_V4_1_FLASH_CANONICAL_ID,
+        upstream_id: Some(OPENROUTER_DEEPSEEK_V4_1_FLASH_UPSTREAM_ID),
         display_name: "DeepSeek V4.1 Flash (OpenRouter)",
         short_label: "DeepSeek V4.1 Flash",
         family_hint: "deepseek",
@@ -194,6 +212,7 @@ pub const CURATED_OPENROUTER_MODELS: &[CuratedOpenRouterModel] = &[
     },
     CuratedOpenRouterModel {
         id: "z-ai/glm-5.4",
+        upstream_id: None,
         display_name: "GLM-5.4 (OpenRouter)",
         short_label: "GLM-5.4",
         family_hint: "zai",
@@ -208,6 +227,7 @@ pub const CURATED_OPENROUTER_MODELS: &[CuratedOpenRouterModel] = &[
     },
     CuratedOpenRouterModel {
         id: "qwen/qwen4-max",
+        upstream_id: None,
         display_name: "Qwen4 Max (OpenRouter)",
         short_label: "Qwen4 Max",
         family_hint: "qwen",
@@ -231,7 +251,41 @@ pub fn default_enabled_openrouter_models() -> Vec<String> {
 }
 
 pub fn find_curated_openrouter_model(id: &str) -> Option<&'static CuratedOpenRouterModel> {
-    CURATED_OPENROUTER_MODELS.iter().find(|m| m.id == id)
+    if id != id.trim() {
+        return None;
+    }
+    let lookup = normalize_openrouter_config_model_id(id);
+    CURATED_OPENROUTER_MODELS
+        .iter()
+        .find(|m| m.id == lookup.as_ref() || m.upstream_id == Some(lookup.as_ref()))
+}
+
+/// Normalizes legacy/concrete OpenRouter DeepSeek V4.1 Flash snapshot IDs to the canonical
+/// rolling alias `"deepseek-v4.1-flash"`, leaving custom modifier variants (`:tee`, `:free`) and
+/// all other IDs trimmed as-is.
+pub fn normalize_openrouter_config_model_id(id: &str) -> Cow<'_, str> {
+    let trimmed = id.trim();
+    match trimmed {
+        super::DEEPSEEK_V4_1_FLASH_CANONICAL_ID
+        | "deepseek/deepseek-v4.1-flash"
+        | "deepseek/deepseek-v4.1-flash-1017"
+        | OPENROUTER_DEEPSEEK_V4_1_FLASH_UPSTREAM_ID => {
+            Cow::Borrowed(super::DEEPSEEK_V4_1_FLASH_CANONICAL_ID)
+        }
+        _ => Cow::Borrowed(trimmed),
+    }
+}
+
+/// Resolves canonical or retired OpenRouter DeepSeek V4.1 Flash IDs to the latest concrete
+/// OpenRouter upstream model ID (`"deepseek/deepseek-v4.1-flash-1214"`) at request time, while
+/// leaving custom modifier variants (`:tee`, `:free`) and all other slugs untouched.
+pub fn resolve_openrouter_upstream_model(id: &str) -> Cow<'_, str> {
+    let normalized = normalize_openrouter_config_model_id(id);
+    if normalized == super::DEEPSEEK_V4_1_FLASH_CANONICAL_ID {
+        Cow::Borrowed(OPENROUTER_DEEPSEEK_V4_1_FLASH_UPSTREAM_ID)
+    } else {
+        normalized
+    }
 }
 
 pub fn curated_openrouter_model_presets() -> Vec<ModelPreset> {
@@ -370,14 +424,25 @@ pub fn validate_openrouter_model_id(id: &str) -> Result<(), CoreError> {
     Ok(())
 }
 
-/// Validates every OpenRouter model ID in `models`, deduplicates entries preserving first-seen order,
-/// and enforces the `MAX_OPENROUTER_ENABLED_MODELS` (`64`) cap. An empty list is valid (pause).
+/// Validates an OpenRouter config/routing model ID, allowing the canonical DeepSeek V4.1 Flash
+/// rolling alias (`"deepseek-v4.1-flash"`) in addition to strict `<provider>/<model>` slugs.
+pub fn validate_openrouter_config_model_id(id: &str) -> Result<(), CoreError> {
+    if id.trim() == super::DEEPSEEK_V4_1_FLASH_CANONICAL_ID {
+        return Ok(());
+    }
+    validate_openrouter_model_id(id)
+}
+
+/// Normalizes, validates via [`validate_openrouter_config_model_id`], deduplicates preserving
+/// first-seen order, and enforces the `MAX_OPENROUTER_ENABLED_MODELS` (`64`) cap.
+/// An empty list is valid (pause).
 pub fn normalize_enabled_openrouter_models(models: Vec<String>) -> Result<Vec<String>, CoreError> {
     let mut seen = HashSet::with_capacity(models.len().min(MAX_OPENROUTER_ENABLED_MODELS));
     let mut normalized = Vec::with_capacity(models.len().min(MAX_OPENROUTER_ENABLED_MODELS));
     for model in models {
-        validate_openrouter_model_id(&model)?;
-        if seen.insert(model.clone()) {
+        let canonical = normalize_openrouter_config_model_id(&model);
+        validate_openrouter_config_model_id(&canonical)?;
+        if seen.insert(canonical.as_ref().to_string()) {
             if normalized.len() >= MAX_OPENROUTER_ENABLED_MODELS {
                 return Err(CoreError::InvalidModel {
                     reason: format!(
@@ -385,7 +450,7 @@ pub fn normalize_enabled_openrouter_models(models: Vec<String>) -> Result<Vec<St
                     ),
                 });
             }
-            normalized.push(model);
+            normalized.push(canonical.into_owned());
         }
     }
     Ok(normalized)

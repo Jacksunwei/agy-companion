@@ -10,9 +10,12 @@ import { createOpenRouterLimitsView } from "../src/openrouter_limits.ts";
 import {
   deriveOpenRouterPublisher,
   filterOpenRouterCatalog,
+  findCatalogModel,
   formatOpenRouterCodingReason,
   hasColonModifier,
   isValidOpenRouterSlug,
+  toOpenRouterCatalogUpstreamId,
+  toOpenRouterConfigModelId,
 } from "../src/openrouter_catalog.ts";
 import {
   ZDR_SUBTITLE_OFF,
@@ -127,6 +130,28 @@ const SAMPLE_CATALOG: OpenRouterModelInfo[] = [
     coding_filter_reasons: [],
     zdr_supported: true,
     zdr_strict: true,
+  },
+  {
+    id: "deepseek/deepseek-v4.1-flash-1214",
+    name: "DeepSeek V4.1 Flash",
+    context_length: 1_048_576,
+    max_output_tokens: 65_536,
+    pricing: {
+      prompt: 0.0000001,
+      completion: 0.0000004,
+      input_cache_read: 0.000000002,
+      input_cache_write: null,
+      request: null,
+      image: null,
+    },
+    supports_reasoning: true,
+    supports_vision: true,
+    supports_tools: true,
+    supports_structured_outputs: true,
+    coding_ready: true,
+    coding_filter_reasons: [],
+    zdr_supported: true,
+    zdr_strict: false,
   },
   {
     id: "deepseek/deepseek-v4.1-flash-1017:tee",
@@ -339,6 +364,7 @@ afterEach(() => {
 
 describe("OpenRouter pure helpers (slug validation, modifiers, filtering)", () => {
   it("validates OpenRouter <org>/<model> slugs matching backend rules and colon modifiers", () => {
+    assert.equal(isValidOpenRouterSlug("deepseek-v4.1-flash"), true);
     assert.equal(isValidOpenRouterSlug("anthropic/claude-opus-5.5"), true);
     assert.equal(isValidOpenRouterSlug("google/gemma-4-31b-it:free"), true);
     assert.equal(isValidOpenRouterSlug("deepseek/deepseek-v4.1-flash-1017:tee"), true);
@@ -348,6 +374,13 @@ describe("OpenRouter pure helpers (slug validation, modifiers, filtering)", () =
     assert.equal(isValidOpenRouterSlug("org/model:"), false);
     assert.equal(isValidOpenRouterSlug("org/model::free"), false);
     assert.equal(isValidOpenRouterSlug("~anthropic/claude-latest"), false);
+
+    assert.equal(toOpenRouterConfigModelId("deepseek/deepseek-v4.1-flash"), "deepseek-v4.1-flash");
+    assert.equal(toOpenRouterConfigModelId("deepseek/deepseek-v4.1-flash-1017"), "deepseek-v4.1-flash");
+    assert.equal(toOpenRouterConfigModelId("deepseek/deepseek-v4.1-flash-1214"), "deepseek-v4.1-flash");
+    assert.equal(toOpenRouterConfigModelId("deepseek/deepseek-v4.1-flash-1017:tee"), "deepseek/deepseek-v4.1-flash-1017:tee");
+    assert.equal(toOpenRouterCatalogUpstreamId("deepseek-v4.1-flash"), "deepseek/deepseek-v4.1-flash-1214");
+    assert.equal(findCatalogModel(SAMPLE_CATALOG, "deepseek-v4.1-flash")?.id, "deepseek/deepseek-v4.1-flash-1214");
 
     assert.equal(hasColonModifier("google/gemma-4-31b-it:free", "free"), true);
     assert.equal(hasColonModifier("org/model:BATCH:FREE", "batch"), true);
@@ -364,7 +397,7 @@ describe("OpenRouter pure helpers (slug validation, modifiers, filtering)", () =
       free: false,
       zdrFetched: true,
     });
-    assert.equal(codingAll.visible.length, 6);
+    assert.equal(codingAll.visible.length, 7);
     assert.equal(codingAll.hiddenCount, 1);
 
     // Vision filter hides text-only glm-5.3
@@ -394,7 +427,7 @@ describe("OpenRouter pure helpers (slug validation, modifiers, filtering)", () =
       free: false,
       zdrFetched: false,
     });
-    assert.equal(coldOutage.visible.length, 6);
+    assert.equal(coldOutage.visible.length, 7);
   });
 });
 
@@ -750,12 +783,12 @@ describe("createOpenRouterSettingsCard ZDR switch, non-destructive warnings & Op
     zdrPill.click();
     assert.ok(tray.querySelector(".or-zdr-tip")?.textContent.includes("Filter only"));
     assert.equal(tray.querySelector('[data-pill="free"]')?.disabled, true);
-    assert.equal(tray.querySelectorAll(".or-row").length, 4); // 4 ZDR coding models in sample
+    assert.equal(tray.querySelectorAll(".or-row").length, 5); // 5 ZDR coding models in sample
 
-    // Turn [ZDR] pill OFF -> freeOnly was cleared, so all 6 coding models return (not stuck on :free!)
+    // Turn [ZDR] pill OFF -> freeOnly was cleared, so all 7 coding models return (not stuck on :free!)
     tray.querySelector('[data-pill="zdr"]')!.click();
     assert.equal(tray.querySelector('[data-pill="free"]')?.getAttribute("aria-pressed"), "false");
-    assert.equal(tray.querySelectorAll(".or-row").length, 6);
+    assert.equal(tray.querySelectorAll(".or-row").length, 7);
 
     // Activate [:free] again, then toggle Tier 3 zdr_only ON via state update -> clears freeOnly & locks [🔒 ZDR]
     tray.querySelector('[data-pill="free"]')!.click();
@@ -768,7 +801,7 @@ describe("createOpenRouterSettingsCard ZDR switch, non-destructive warnings & Op
     // Turning Tier 3 zdr_only back OFF confirms freeOnly stayed cleared
     ctrl.update(makeState({ snapshot: configuredOpenRouterSnapshot({ zdr_only: false }) }), false);
     assert.equal(tray.querySelector('[data-pill="free"]')?.getAttribute("aria-pressed"), "false");
-    assert.equal(tray.querySelectorAll(".or-row").length, 6);
+    assert.equal(tray.querySelectorAll(".or-row").length, 7);
 
     // Search for filtered non-coding model ("sonar") -> hidden-match banner + [Show all]
     searchInp.value = "sonar";
@@ -1442,5 +1475,54 @@ describe("createOpenRouterSettingsCard ZDR switch, non-destructive warnings & Op
     );
 
     ctrl.destroy();
+  });
+
+  it("canonicalizes DeepSeek V4.1 Flash across chip ZDR/pricing tooltip, search tray click/Enter, and :tee custom independence", () => {
+    const { ctrl, root, calls, tooltip } = makeCardHarness();
+    const snap = configuredOpenRouterSnapshot({ zdr_only: true });
+    ctrl.update(makeState({ snapshot: snap }), false);
+
+    // Canonical chip matches live deepseek/deepseek-v4.1-flash-1214 for ZDR* badge, 1.05M ctx & OpenRouter tooltip pricing
+    const dsChip = root.querySelector('.m-chip[data-model-id="deepseek-v4.1-flash"]')!;
+    assert.equal(dsChip.getAttribute("aria-checked"), "true");
+    assert.ok(dsChip.textContent.includes("ZDR*"));
+    dsChip.dispatchEvent(new FakeEvent("mouseenter"));
+    const tipEl = env.document.getElementById("model-tooltip")!;
+    assert.equal(tipEl.querySelector(".tip-id")?.textContent, "deepseek-v4.1-flash");
+    assert.ok(tipEl.querySelector(".tip-meta")?.textContent.includes("1.05M context"));
+    assert.ok(tipEl.querySelector(".tip-price")?.textContent.includes("$0.10"));
+    assert.ok(tipEl.querySelector(".tip-price")?.textContent.includes("$0.40"));
+    dsChip.dispatchEvent(new FakeEvent("mouseleave"));
+    env.flushTimers();
+
+    // Search tray matches deepseek/deepseek-v4.1-flash-1214 as Added and toggles canonical deepseek-v4.1-flash on click & Enter
+    const searchInp = root.querySelector("#or-inline-search")!;
+    const tray = root.querySelector(".or-tray")!;
+    searchInp.focus();
+    searchInp.value = "deepseek-v4.1-flash";
+    searchInp.dispatchEvent(new FakeEvent("input"));
+    const rows = tray.querySelectorAll(".or-row");
+    const canonRow = rows.find((r) => r.dataset.modelId === "deepseek/deepseek-v4.1-flash-1214")!;
+    assert.equal(canonRow.querySelector("button")?.textContent, "\u2713 Added");
+    canonRow.querySelector("button")!.click();
+    assert.equal(calls.at(-1), "toggleModel:deepseek-v4.1-flash");
+
+    searchInp.dispatchEvent(new FakeEvent("keydown", { key: "Enter" }));
+    assert.equal(calls.at(-1), "toggleModel:deepseek-v4.1-flash");
+
+    // :tee custom variant remains independent
+    const teeRow = rows.find((r) => r.dataset.modelId === "deepseek/deepseek-v4.1-flash-1017:tee")!;
+    assert.equal(teeRow.querySelector("button")?.textContent, "+ Add");
+    teeRow.querySelector("button")!.click();
+    assert.equal(calls.at(-1), "toggleModel:deepseek/deepseek-v4.1-flash-1017:tee");
+
+    // Uncached legacy slug typed in search toggles canonical deepseek-v4.1-flash on Enter
+    searchInp.value = "deepseek/deepseek-v4.1-flash";
+    searchInp.dispatchEvent(new FakeEvent("input"));
+    searchInp.dispatchEvent(new FakeEvent("keydown", { key: "Enter" }));
+    assert.equal(calls.at(-1), "toggleModel:deepseek-v4.1-flash");
+
+    ctrl.destroy();
+    tooltip.destroy();
   });
 });

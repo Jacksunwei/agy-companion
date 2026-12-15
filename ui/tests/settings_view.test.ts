@@ -787,7 +787,7 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     cancelClearBtn.click();
     assert.deepEqual(calls.slice(-2), ["clearOllamaKey", "cancelOllamaClear"]);
 
-    // 12 model chips (4 default checked: deepseek-v4.1-flash:1214, gemma4:31b, glm-5.3, kimi-k3.1-pro) & 0-models Restore defaults
+    // 12 model chips (4 default checked: deepseek-v4.1-flash, gemma4:31b, glm-5.3, kimi-k3.1-pro) & 0-models Restore defaults
     const chips = ollamaCard.querySelectorAll(".m-chip");
     assert.equal(chips.length, 12);
     assert.equal(chips.filter((c) => c.getAttribute("aria-checked") === "true").length, 4);
@@ -814,6 +814,16 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     assert.equal(tipEl.classList.contains("visible"), true);
     assert.equal(tipEl.querySelector(".tip-sub")?.textContent, "by DeepSeek");
     chips[0].dispatchEvent(new FakeEvent("blur"));
+    assert.equal(tipEl.classList.contains("visible"), false);
+
+    // Canonical deepseek-v4.1-flash Ollama chip renders Ollama Cloud price card (.tip-price)
+    chips[1].dispatchEvent(new FakeEvent("mouseenter"));
+    assert.equal(tipEl.classList.contains("visible"), true);
+    assert.equal(tipEl.querySelector(".tip-id")?.textContent, "deepseek-v4.1-flash");
+    assert.ok(tipEl.querySelector(".tip-price")?.textContent.includes("$0.30"));
+    assert.ok(tipEl.querySelector(".tip-price")?.textContent.includes("$1.20"));
+    chips[1].dispatchEvent(new FakeEvent("mouseleave"));
+    env.flushTimers();
     assert.equal(tipEl.classList.contains("visible"), false);
 
     const pausedOllama: SettingsSnapshot = {

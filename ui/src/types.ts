@@ -518,6 +518,7 @@ export interface CuratedModelInfo {
   desc: string;
   meta: string;
   publisher?: string;
+  readonly provider?: string;
 }
 
 export interface ProviderDescriptor {

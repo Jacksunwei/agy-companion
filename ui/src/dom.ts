@@ -561,7 +561,7 @@ export function createTooltipController(container: HTMLElement): TooltipControll
       publisher: model.publisher ?? null,
       desc: model.desc,
       meta: model.meta,
-      price: getModelListPrice(model.id),
+      price: getModelListPrice(model.id, model.provider),
     });
   };
 

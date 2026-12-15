@@ -1281,4 +1281,41 @@ fn openrouter_dialect_maps_routing_efforts_off_on_max_and_rejects_foreign_prefix
     // Foreign canonical prefix must fail.
     assert!(dialect.resolve_model("codex--gpt-6.2-sol").is_err());
     assert!(dialect.resolve_model("or--bad~z").is_err());
+
+    // Canonical rolling DeepSeek V4.1 Flash and legacy snapshots resolve to the latest concrete
+    // upstream ID while preserving `:tee` custom modifiers.
+    for (slug, expected_effort) in [
+        (
+            "or--deepseek-v4.1-flash~ehigh",
+            Some(companion_core::RoutingEffort::High),
+        ),
+        (
+            "or--deepseek~sdeepseek-v4.1-flash~emedium",
+            Some(companion_core::RoutingEffort::Medium),
+        ),
+        (
+            "or--deepseek~sdeepseek-v4.1-flash-1017~ehigh",
+            Some(companion_core::RoutingEffort::High),
+        ),
+        ("or--deepseek~sdeepseek-v4.1-flash-1214", None),
+    ] {
+        let resolved = dialect.resolve_model(slug).expect(slug);
+        assert_eq!(resolved.upstream_model, "deepseek/deepseek-v4.1-flash-1214");
+        assert_eq!(
+            resolved.canonical_model,
+            "deepseek/deepseek-v4.1-flash-1214"
+        );
+        assert_eq!(resolved.effort_override, expected_effort);
+    }
+    let tee_resolved = dialect
+        .resolve_model("or--deepseek~sdeepseek-v4.1-flash~ctee~ehigh")
+        .unwrap();
+    assert_eq!(
+        tee_resolved.upstream_model,
+        "deepseek/deepseek-v4.1-flash:tee"
+    );
+    assert_eq!(
+        tee_resolved.canonical_model,
+        "deepseek/deepseek-v4.1-flash:tee"
+    );
 }

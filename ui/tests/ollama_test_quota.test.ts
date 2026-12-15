@@ -156,7 +156,7 @@ test("Ollama key save, client-side validation, model toggles, and 2-click Clear 
       ollama: {
         enabled_models: [
           "deepseek-v4-pro:0813",
-          "deepseek-v4.1-flash:1214",
+          "deepseek-v4.1-flash",
           "gemma4:31b",
           "glm-5.3",
           "kimi-k3.1-pro",

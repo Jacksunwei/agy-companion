@@ -3,7 +3,8 @@ use std::path::PathBuf;
 
 use companion_core::{
     AuthStore, CURATED_GEMINI_MODELS, CanonicalModelRef, FileAuthStore, ProviderId,
-    encode_routing_slug, validate_opencode_go_model, validate_openrouter_model_id,
+    encode_routing_slug, normalize_ollama_config_model_id, normalize_openrouter_config_model_id,
+    validate_opencode_go_model, validate_openrouter_config_model_id,
 };
 use serde::{Deserialize, Serialize};
 
@@ -95,30 +96,30 @@ pub fn build_custom_models_config_with_all_providers(
     }
 
     if !ollama_enabled_models.is_empty() {
-        let trimmed_ollama_default = ollama_default_model.trim();
-        if !trimmed_ollama_default.is_empty()
+        let norm_ollama_default = normalize_ollama_config_model_id(ollama_default_model);
+        if !norm_ollama_default.is_empty()
             && ollama_enabled_models
                 .iter()
-                .any(|m| m.trim() == trimmed_ollama_default)
+                .any(|m| normalize_ollama_config_model_id(m) == norm_ollama_default)
         {
             push_unique_model(
                 &mut ordered_models,
                 ProviderId::Ollama,
-                trimmed_ollama_default,
+                norm_ollama_default.as_ref(),
             );
         }
         for model in ollama_enabled_models {
-            let trimmed = model.trim();
-            if !trimmed.is_empty() {
-                push_unique_model(&mut ordered_models, ProviderId::Ollama, trimmed);
+            let norm = normalize_ollama_config_model_id(model);
+            if !norm.is_empty() {
+                push_unique_model(&mut ordered_models, ProviderId::Ollama, norm.as_ref());
             }
         }
     }
 
     for model in openrouter_enabled_models {
-        let trimmed = model.trim();
-        if !trimmed.is_empty() && validate_openrouter_model_id(trimmed).is_ok() {
-            push_unique_model(&mut ordered_models, ProviderId::OpenRouter, trimmed);
+        let norm = normalize_openrouter_config_model_id(model);
+        if !norm.is_empty() && validate_openrouter_config_model_id(norm.as_ref()).is_ok() {
+            push_unique_model(&mut ordered_models, ProviderId::OpenRouter, norm.as_ref());
         }
     }
 
@@ -454,5 +455,48 @@ mod tests {
             "gemini-api://http://127.0.0.1:4141/models/ocgo--grok-4.7"
         );
         assert_eq!(entries[8].label, "Antigravity Companion (grok-4.7)");
+    }
+
+    #[test]
+    fn models_emits_canonical_deepseek_v4_1_flash_for_ollama_and_openrouter_and_dedups_legacy() {
+        let snippet = build_custom_models_config_with_all_providers(
+            4141,
+            "gemini-4-hydrogen",
+            &[
+                "deepseek-v4.1-flash:1017".to_string(),
+                "deepseek-v4.1-flash:1214".to_string(),
+            ],
+            "deepseek-v4.1-flash:1214",
+            &[
+                "deepseek-v4.1-flash".to_string(),
+                "deepseek/deepseek-v4.1-flash-1214".to_string(),
+                "deepseek/deepseek-v4.1-flash:tee".to_string(),
+                "invalid-bare-slug".to_string(),
+            ],
+            &[],
+        )
+        .expect("canonical deepseek models should build");
+        let entries = &snippet.custom_models_config.custom_models;
+        assert_eq!(entries.len(), 8);
+        assert_eq!(
+            entries[5].model_name,
+            "gemini-api://http://127.0.0.1:4141/models/ollama--deepseek-v4.1-flash"
+        );
+        assert_eq!(
+            entries[5].label,
+            "Antigravity Companion (deepseek-v4.1-flash)"
+        );
+        assert_eq!(
+            entries[6].model_name,
+            "gemini-api://http://127.0.0.1:4141/models/or--deepseek-v4.1-flash"
+        );
+        assert_eq!(
+            entries[6].label,
+            "Antigravity Companion (deepseek-v4.1-flash)"
+        );
+        assert_eq!(
+            entries[7].model_name,
+            "gemini-api://http://127.0.0.1:4141/models/or--deepseek~sdeepseek-v4.1-flash~ctee"
+        );
     }
 }

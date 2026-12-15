@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
+import { mergeSessionModelRows, mergeUsageModelRows } from "../src/breakdown.ts";
 import { parseSettingsSnapshot } from "../src/decoders.ts";
 import { createTooltipController } from "../src/dom.ts";
 import { buildMonitorView, computeMonitorSignature, resetMonitorTotalsGuard } from "../src/monitor.ts";
@@ -1146,6 +1147,171 @@ describe("Monitor conversation totals come from the usage log", () => {
       console.warn = originalWarn;
       resetMonitorTotalsGuard();
     }
+  });
+
+  it("renders Overall usage rows without picker provider suffixes even when model_display_name includes (OpenRouter)", () => {
+    const base = loadActiveSnapshot();
+    const host = render({
+      ...base,
+      stats: {
+        ...statsWithFold(3, 12_000),
+        by_model: [
+          modelRow({
+            provider: "openrouter",
+            source: "proxy",
+            model: "deepseek/deepseek-v4.1-flash",
+            model_display_name: "deepseek/deepseek-v4.1-flash (OpenRouter)",
+          }),
+        ],
+      },
+      session_usage: session({
+        by_model: [
+          modelRow({
+            provider: "openrouter",
+            source: "proxy",
+            model: "deepseek/deepseek-v4.1-flash",
+            model_display_name: "deepseek/deepseek-v4.1-flash (OpenRouter)",
+          }),
+        ],
+      }),
+    });
+    const nameTexts = host.querySelectorAll(".bk-name-text").map((n) => n.textContent);
+    assert.ok(nameTexts.includes("DeepSeek V4.1 Flash"));
+    assert.equal(host.textContent.includes("(OpenRouter)"), false);
+  });
+
+  it("merges rolling DeepSeek V4.1 Flash snapshot rows per provider in Monitor Overall usage and Usage breakdown", () => {
+    const base = loadActiveSnapshot();
+    const orOld = modelRow({
+      provider: "openrouter",
+      source: "proxy",
+      model: "deepseek/deepseek-v4.1-flash",
+      model_display_name: "deepseek/deepseek-v4.1-flash (OpenRouter)",
+      requests: 2,
+      input_tokens: 67_000,
+      cached_tokens: 33_000,
+      output_tokens: 409,
+      reasoning_tokens: 0,
+      total_latency_ms: 800,
+      subagent: {
+        requests: 1,
+        input_tokens: 10_000,
+        cached_tokens: 5_000,
+        output_tokens: 100,
+        reasoning_tokens: 0,
+      },
+    });
+    const orNew = modelRow({
+      provider: "openrouter",
+      source: "proxy",
+      model: "deepseek/deepseek-v4.1-flash-1214",
+      model_display_name: "DeepSeek V4.1 Flash",
+      requests: 6,
+      input_tokens: 265_000,
+      cached_tokens: 212_000,
+      output_tokens: 4_600,
+      reasoning_tokens: 0,
+      total_latency_ms: 1_800,
+      subagent: {
+        requests: 2,
+        input_tokens: 40_000,
+        cached_tokens: 30_000,
+        output_tokens: 500,
+        reasoning_tokens: 0,
+      },
+    });
+    const ollamaOld = modelRow({
+      provider: "ollama",
+      source: "proxy",
+      model: "deepseek-v4.1-flash:1017",
+      requests: 1,
+      input_tokens: 10_000,
+      cached_tokens: 0,
+      output_tokens: 100,
+    });
+    const ollamaNew = modelRow({
+      provider: "ollama",
+      source: "proxy",
+      model: "deepseek-v4.1-flash:1214",
+      requests: 3,
+      input_tokens: 20_000,
+      cached_tokens: 0,
+      output_tokens: 200,
+    });
+    const ocgoRow = modelRow({
+      provider: "opencode-go",
+      source: "proxy",
+      model: "deepseek-v4.1-flash",
+      requests: 4,
+      input_tokens: 15_000,
+      cached_tokens: 0,
+      output_tokens: 150,
+    });
+
+    const host = render({
+      ...base,
+      stats: null,
+      session_usage: session({
+        by_model: [orOld, orNew, ollamaOld, ollamaNew, ocgoRow],
+      }),
+    });
+
+    const nameTexts = host.querySelectorAll(".bk-name-text").map((n) => n.textContent);
+    assert.deepEqual(nameTexts, [
+      "DeepSeek V4.1 Flash",
+      "DeepSeek V4.1 Flash",
+      "DeepSeek V4.1 Flash",
+    ]);
+    const metaTexts = host.querySelectorAll(".bk-meta").map((n) => n.textContent ?? "");
+    assert.ok(metaTexts.some((t) => t.startsWith("8 calls (5 main \u00b7 3 sub-agents)")));
+    assert.ok(metaTexts.some((t) => t.startsWith("4 calls \u00b7 30K in (0% cache) \u00b7 300 out")));
+
+    // Per-snapshot USD cost is computed before merging
+    const mergedSession = mergeSessionModelRows([orOld, orNew], (r) =>
+      r.model.endsWith("-1214") ? 0.006 : 0.002,
+    );
+    assert.equal(mergedSession.length, 1);
+    assert.equal(mergedSession[0].row.model, "deepseek-v4.1-flash");
+    assert.equal(mergedSession[0].row.requests, 8);
+    assert.equal(mergedSession[0].row.subagent?.requests, 3);
+    assert.ok(Math.abs((mergedSession[0].costUsd ?? 0) - 0.008) < 1e-9);
+
+    const mergedUsage = mergeUsageModelRows(
+      [
+        {
+          key: "deepseek/deepseek-v4.1-flash",
+          provider: "openrouter",
+          source: "proxy",
+          model_display_name: "deepseek/deepseek-v4.1-flash (OpenRouter)",
+          model_count: null,
+          requests: 2,
+          input_tokens: 67_000,
+          cached_tokens: 33_000,
+          output_tokens: 409,
+          reasoning_tokens: 0,
+          avg_latency_ms: 400,
+        },
+        {
+          key: "deepseek/deepseek-v4.1-flash-1214",
+          provider: "openrouter",
+          source: "proxy",
+          model_display_name: "DeepSeek V4.1 Flash",
+          model_count: null,
+          requests: 6,
+          input_tokens: 265_000,
+          cached_tokens: 212_000,
+          output_tokens: 4_600,
+          reasoning_tokens: 0,
+          avg_latency_ms: 800,
+        },
+      ],
+      (r) => (r.key.endsWith("-1214") ? 0.006 : 0.002),
+    );
+    assert.equal(mergedUsage.length, 1);
+    assert.equal(mergedUsage[0].row.key, "deepseek-v4.1-flash");
+    assert.equal(mergedUsage[0].row.requests, 8);
+    assert.equal(mergedUsage[0].row.avg_latency_ms, 700);
+    assert.ok(Math.abs((mergedUsage[0].costUsd ?? 0) - 0.008) < 1e-9);
   });
 });
 

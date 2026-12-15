@@ -2215,3 +2215,125 @@ fn opencode_go_config_defaults_validation_and_transactional_patch() {
         "failed opencode_go patch must roll back completely"
     );
 }
+
+#[test]
+fn deepseek_v4_1_flash_migrates_legacy_snapshots_on_load_patch_and_detects_migration() {
+    let tmp = TempDir::new().unwrap();
+    let missing_path = tmp.path().join("missing-config.json");
+    let (missing_cfg, missing_migrated) =
+        Config::load_or_default_with_migrated(&missing_path).unwrap();
+    assert!(!missing_migrated);
+    assert!(
+        missing_cfg
+            .providers
+            .ollama
+            .enabled_models
+            .contains(&"deepseek-v4.1-flash".to_string())
+    );
+    assert!(
+        missing_cfg
+            .providers
+            .openrouter
+            .enabled_models
+            .contains(&"deepseek-v4.1-flash".to_string())
+    );
+
+    let legacy_json = r#"{
+        "schema_version": 1,
+        "providers": {
+            "ollama": {
+                "default_model": "deepseek-v4.1-flash:1017",
+                "enabled_models": [
+                    "deepseek-v4.1-flash:1017",
+                    "deepseek-v4.1-flash:1214",
+                    "gemma4:31b"
+                ]
+            },
+            "openrouter": {
+                "enabled_models": [
+                    "deepseek/deepseek-v4.1-flash",
+                    "deepseek/deepseek-v4.1-flash-1017",
+                    "deepseek/deepseek-v4.1-flash-1214",
+                    "deepseek/deepseek-v4.1-flash:tee"
+                ]
+            }
+        }
+    }"#;
+    let legacy_path = tmp.path().join("legacy-config.json");
+    std::fs::write(&legacy_path, legacy_json).unwrap();
+    let (legacy_cfg, legacy_migrated) =
+        Config::load_or_default_with_migrated(&legacy_path).unwrap();
+    assert!(legacy_migrated);
+    assert_eq!(
+        legacy_cfg.providers.ollama.default_model,
+        "deepseek-v4.1-flash"
+    );
+    assert_eq!(
+        legacy_cfg.providers.ollama.enabled_models,
+        vec!["deepseek-v4.1-flash".to_string(), "gemma4:31b".to_string()]
+    );
+    assert_eq!(
+        legacy_cfg.providers.openrouter.enabled_models,
+        vec![
+            "deepseek-v4.1-flash".to_string(),
+            "deepseek/deepseek-v4.1-flash:tee".to_string()
+        ]
+    );
+    // load_or_default_with_migrated must remain strictly read-only on disk.
+    assert_eq!(
+        std::fs::read_to_string(&legacy_path).unwrap(),
+        legacy_json,
+        "load_or_default_with_migrated must not mutate config.json on disk"
+    );
+
+    // Already-canonical config reports migrated = false.
+    let canonical_path = tmp.path().join("canonical-config.json");
+    legacy_cfg.save_secure(&canonical_path).unwrap();
+    let (reloaded_cfg, reloaded_migrated) =
+        Config::load_or_default_with_migrated(&canonical_path).unwrap();
+    assert!(!reloaded_migrated);
+    assert_eq!(reloaded_cfg, legacy_cfg);
+
+    // apply_patch normalizes and deduplicates legacy IDs cleanly.
+    let mut patched = Config::default();
+    patched
+        .apply_patch(ConfigPatch {
+            providers: Some(ProvidersConfigPatch {
+                ollama: Some(OllamaConfigPatch {
+                    default_model: Some("deepseek-v4.1-flash:1214".to_string()),
+                    enabled_models: Some(vec![
+                        "deepseek-v4.1-flash:1017".to_string(),
+                        "deepseek-v4.1-flash:1214".to_string(),
+                        "gemma4:31b".to_string(),
+                    ]),
+                    ..Default::default()
+                }),
+                openrouter: Some(OpenRouterConfigPatch {
+                    enabled_models: Some(vec![
+                        "deepseek/deepseek-v4.1-flash-1214".to_string(),
+                        "deepseek/deepseek-v4.1-flash".to_string(),
+                        "deepseek/deepseek-v4.1-flash:tee".to_string(),
+                    ]),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .expect("legacy DeepSeek patch normalizes cleanly");
+    assert_eq!(
+        patched.providers.ollama.default_model,
+        "deepseek-v4.1-flash"
+    );
+    assert_eq!(
+        patched.providers.ollama.enabled_models,
+        vec!["deepseek-v4.1-flash".to_string(), "gemma4:31b".to_string()]
+    );
+    assert_eq!(
+        patched.providers.openrouter.enabled_models,
+        vec![
+            "deepseek-v4.1-flash".to_string(),
+            "deepseek/deepseek-v4.1-flash:tee".to_string()
+        ]
+    );
+}

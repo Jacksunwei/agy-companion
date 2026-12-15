@@ -1,7 +1,17 @@
 import { CURATED_OPENROUTER_MODEL_CATALOG } from "./catalogs.ts";
 import { el, type TooltipContent } from "./dom.ts";
+import {
+  DEEPSEEK_V4_1_FLASH_CANONICAL_ID,
+  normalizeOpenRouterConfigModelId,
+  resolveOpenRouterCatalogUpstreamId,
+} from "./placeholder_models.ts";
 import { getModelListPrice } from "./pricing.ts";
 import type { CodingFilterReason, OpenRouterModelInfo } from "./types.ts";
+
+export {
+  normalizeOpenRouterConfigModelId as toOpenRouterConfigModelId,
+  resolveOpenRouterCatalogUpstreamId as toOpenRouterCatalogUpstreamId,
+};
 
 export type OpenRouterCatalogScopeUi = "coding" | "all";
 
@@ -42,9 +52,10 @@ export function hasColonModifier(id: string, modifier: string): boolean {
     .some((part) => part.toLowerCase() === target);
 }
 
-/** Matches `crates/companion-core/src/models/openrouter.rs::validate_openrouter_model_id`. */
+/** Matches `crates/companion-core/src/models/openrouter.rs::validate_openrouter_config_model_id`. */
 export function isValidOpenRouterSlug(raw: string): boolean {
   const s = raw.trim();
+  if (s === DEEPSEEK_V4_1_FLASH_CANONICAL_ID) return true;
   if (s.length < 3 || s.length > 160) return false;
   if (s.includes("..") || !/^[a-zA-Z0-9._:/-]+$/.test(s)) return false;
   const parts = s.split("/");
@@ -73,7 +84,7 @@ export function findCatalogModel(
   id: string,
 ): OpenRouterModelInfo | null {
   if (!catalog) return null;
-  const lower = id.trim().toLowerCase();
+  const lower = resolveOpenRouterCatalogUpstreamId(id).toLowerCase();
   return catalog.find((m) => m.id.toLowerCase() === lower) ?? null;
 }
 
@@ -235,7 +246,7 @@ function resolveOpenRouterTooltipPrice(
   id: string,
   catalogMatch: OpenRouterModelInfo | null,
 ): TooltipContent["price"] {
-  const priced = getModelListPrice(id);
+  const priced = getModelListPrice(id, "openrouter");
   if (priced) return priced;
   if (!catalogMatch) return null;
   const { prompt, completion, input_cache_read } = catalogMatch.pricing;
@@ -264,7 +275,8 @@ export function buildOpenRouterChipTooltip(
   catalogMatch: OpenRouterModelInfo | null,
   zdrKnown: boolean,
 ): TooltipContent {
-  const curated = CURATED_OPENROUTER_MODEL_CATALOG.find((c) => c.id === id) ?? null;
+  const canonicalId = normalizeOpenRouterConfigModelId(id);
+  const curated = CURATED_OPENROUTER_MODEL_CATALOG.find((c) => c.id === canonicalId) ?? null;
   const publisher = curated?.publisher ?? deriveOpenRouterPublisher(id);
   const desc = curated?.desc ?? "Served via OpenRouter.";
   const isFreeSlug = hasColonModifier(id, "free");
@@ -274,7 +286,7 @@ export function buildOpenRouterChipTooltip(
   if (catalogMatch) {
     const parts: string[] = [];
     const ctxLabel = formatContextLabel(
-      catalogMatch.context_length ?? getModelListPrice(id)?.contextWindow,
+      catalogMatch.context_length ?? getModelListPrice(id, "openrouter")?.contextWindow,
     );
     if (ctxLabel) parts.push(ctxLabel);
     if (catalogMatch.supports_vision) parts.push("Vision");
@@ -289,7 +301,7 @@ export function buildOpenRouterChipTooltip(
     meta = curated.meta;
   } else {
     const parts: string[] = [];
-    const ctxLabel = formatContextLabel(getModelListPrice(id)?.contextWindow);
+    const ctxLabel = formatContextLabel(getModelListPrice(id, "openrouter")?.contextWindow);
     if (ctxLabel) parts.push(ctxLabel);
     if (isFreeSlug) parts.push("Free");
     parts.push("OpenRouter");

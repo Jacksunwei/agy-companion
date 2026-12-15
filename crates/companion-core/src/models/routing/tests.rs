@@ -853,4 +853,41 @@ fn challenger_edge_cases_openrouter_parity_prefixes_and_domain_agreement() {
             "parse mismatch for {upstream:?}"
         );
     }
+
+    // Canonical rolling DeepSeek V4.1 Flash OpenRouter & Ollama slugs decode cleanly,
+    // while legacy snapshot slugs continue decoding and arbitrary bare OpenRouter IDs fail.
+    assert_eq!(
+        parse_routing_slug("or--deepseek-v4.1-flash~emedium"),
+        Ok(RoutedModel {
+            target: CanonicalModelRef {
+                provider: ProviderId::OpenRouter,
+                upstream_model: "deepseek-v4.1-flash".to_string(),
+            },
+            effort: Some(RoutingEffort::Medium),
+        })
+    );
+    assert_eq!(
+        parse_routing_slug("or--deepseek~sdeepseek-v4.1-flash-1214~ehigh"),
+        Ok(RoutedModel {
+            target: CanonicalModelRef {
+                provider: ProviderId::OpenRouter,
+                upstream_model: "deepseek/deepseek-v4.1-flash-1214".to_string(),
+            },
+            effort: Some(RoutingEffort::High),
+        })
+    );
+    assert_eq!(
+        parse_routing_slug("ollama--deepseek-v4.1-flash~ehigh"),
+        Ok(RoutedModel {
+            target: CanonicalModelRef {
+                provider: ProviderId::Ollama,
+                upstream_model: "deepseek-v4.1-flash".to_string(),
+            },
+            effort: Some(RoutingEffort::High),
+        })
+    );
+    assert!(matches!(
+        parse_routing_slug("or--claude-sonnet~ehigh"),
+        Err(RoutingSlugError::InvalidUpstreamModel(_))
+    ));
 }
