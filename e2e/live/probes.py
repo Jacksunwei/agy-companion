@@ -149,7 +149,7 @@ def _pick_openrouter_models(
         paid_pick = free_pick
     else:
         paid_pick = next(
-            (mid for _, mid in paid_candidates if mid == "deepseek/deepseek-v4.1-flash"),
+            (mid for _, mid in paid_candidates if mid == "deepseek/deepseek-v4.1-flash-1214"),
             paid_candidates[0][1] if paid_candidates else "google/gemini-4-neon",
         )
     return paid_pick, free_pick

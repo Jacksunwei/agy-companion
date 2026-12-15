@@ -122,7 +122,7 @@ const OPENROUTER_MED_HIGH_LEVELS: &[ThinkingVariant] = &[MEDIUM_VARIANT, HIGH_VA
 // Canonical collision-free preferred offsets inside M700..=M759 for curated OpenRouter models.
 // Offsets are relative to OPENROUTER_ENUM_START (700) so persisted bindings never shift:
 // - 0..=18  (M700..=M718): reserved legacy curated OpenRouter slots (kept untouched).
-// - 19..=44 (M719..=M744): current 8 curated OpenRouter models (plus reserved legacy gpt-6.2-astra at M726..=M729).
+// - 19..=46 (M719..=M746): current 8 curated OpenRouter models (plus reserved legacy gpt-6.2-astra at M726..=M729 and deepseek/deepseek-v4.1-flash at M735..=M736).
 const OPENROUTER_CURATED_SLOT_TABLE: &[(&str, u32)] = &[
     // Legacy anthropic/claude-opus-4.6 (M700..=M703, reserved)
     ("anthropic/claude-opus-4.6-low", 0),
@@ -170,7 +170,7 @@ const OPENROUTER_CURATED_SLOT_TABLE: &[(&str, u32)] = &[
     // moonshotai/kimi-k3.1-pro (M733..=M734)
     ("moonshotai/kimi-k3.1-pro-medium", 33),
     ("moonshotai/kimi-k3.1-pro-high", 34),
-    // deepseek/deepseek-v4.1-flash (M735..=M736)
+    // Legacy deepseek/deepseek-v4.1-flash (M735..=M736, reserved)
     ("deepseek/deepseek-v4.1-flash-medium", 35),
     ("deepseek/deepseek-v4.1-flash-high", 36),
     // z-ai/glm-5.4 (M737..=M738)
@@ -184,6 +184,9 @@ const OPENROUTER_CURATED_SLOT_TABLE: &[(&str, u32)] = &[
     ("openai/gpt-6.3-astra-medium", 42),
     ("openai/gpt-6.3-astra-high", 43),
     ("openai/gpt-6.3-astra-xhigh", 44),
+    // deepseek/deepseek-v4.1-flash-1214 (M745..=M746)
+    ("deepseek/deepseek-v4.1-flash-1214-medium", 45),
+    ("deepseek/deepseek-v4.1-flash-1214-high", 46),
 ];
 
 // Canonical collision-free preferred offsets for all 62 curated slots:
@@ -239,7 +242,7 @@ const CURATED_SLOT_TABLE: &[(&str, u32)] = &[
     ("muse-spark-open-xhigh", 35),
     ("mimo-v2.6-pro-on", 36),
     ("mistral-large-4", 37),
-    ("deepseek-v4.1-flash:1017-high", 38),
+    ("deepseek-v4.1-flash:1214-high", 38),
     ("glm-5.3-flash-max", 39),
     ("minimax-m3.1-flash", 40),
     ("gemma4:31b-on", 41),
@@ -255,8 +258,8 @@ const CURATED_SLOT_TABLE: &[(&str, u32)] = &[
     ("muse-spark-open-low", 50),
     ("muse-spark-open-medium", 51),
     ("muse-spark-open-high", 52),
-    ("deepseek-v4.1-flash:1017-low", 53),
-    ("deepseek-v4.1-flash:1017-max", 54),
+    ("deepseek-v4.1-flash:1214-low", 53),
+    ("deepseek-v4.1-flash:1214-max", 54),
     ("glm-5.3-flash-low", 55),
     ("glm-5.3-flash-high", 56),
     ("gpt-oss:120b-low", 57),

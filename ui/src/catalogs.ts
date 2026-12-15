@@ -136,7 +136,7 @@ export const DEFAULT_CODEX_CONFIG: RedactedCodexConfig = {
 };
 
 export const DEFAULT_ENABLED_OLLAMA_MODELS: ReadonlyArray<string> = [
-  "deepseek-v4.1-flash:1017",
+  "deepseek-v4.1-flash:1214",
   "gemma4:31b",
   "glm-5.3",
   "kimi-k3.1-pro",
@@ -153,7 +153,7 @@ export const CURATED_OLLAMA_MODEL_CATALOG: ReadonlyArray<CuratedModelInfo> = [
     meta: "1.05M context \u00b7 Thinking \u00b7 Ollama Cloud",
   },
   {
-    id: "deepseek-v4.1-flash:1017",
+    id: "deepseek-v4.1-flash:1214",
     label: "DeepSeek V4.1 Flash",
     displayName: "DeepSeek V4.1 Flash",
     defaultOn: true,
@@ -275,7 +275,7 @@ export const DEFAULT_ENABLED_OPENROUTER_MODELS: ReadonlyArray<string> = [
   "openai/gpt-6.3-astra",
   "google/gemini-4-neon",
   "moonshotai/kimi-k3.1-pro",
-  "deepseek/deepseek-v4.1-flash",
+  "deepseek/deepseek-v4.1-flash-1214",
 ];
 
 export const CURATED_OPENROUTER_MODEL_CATALOG: ReadonlyArray<CuratedModelInfo> = [
@@ -325,7 +325,7 @@ export const CURATED_OPENROUTER_MODEL_CATALOG: ReadonlyArray<CuratedModelInfo> =
     meta: "1.05M context \u00b7 Vision \u00b7 Thinking \u00b7 OpenRouter",
   },
   {
-    id: "deepseek/deepseek-v4.1-flash",
+    id: "deepseek/deepseek-v4.1-flash-1214",
     label: "DeepSeek V4.1 Flash",
     displayName: "DeepSeek V4.1 Flash",
     defaultOn: true,

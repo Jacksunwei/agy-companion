@@ -166,7 +166,7 @@ Capability-ordered frontier coding models (`6` default-ON + `2` optional, all vi
 | `openai/gpt-6.3-astra` | `GPT-6.3 Astra (OpenRouter)` | `openai` | `1.05M` / `128k` | `low`, `medium`, `high`, `xhigh` | Yes |
 | `google/gemini-4-neon` | `Gemini 4 Neon (OpenRouter)` | `gemini` | `1.05M` / `65k` | `low`, `medium`, `high` | Yes |
 | `moonshotai/kimi-k3.1-pro` | `Kimi K3.1 Pro (OpenRouter)` | `kimi` | `1.05M` / `65k` | `medium`, `high` | Yes |
-| `deepseek/deepseek-v4.1-flash` | `DeepSeek V4.1 Flash (OpenRouter)` | `deepseek` | `1.05M` / `65k` | `medium`, `high` | Yes |
+| `deepseek/deepseek-v4.1-flash-1214` | `DeepSeek V4.1 Flash (OpenRouter)` | `deepseek` | `1.05M` / `65k` | `medium`, `high` | Yes |
 | `z-ai/glm-5.4` | `GLM-5.4 (OpenRouter)` | `zai` | `1.05M` / `65k` | `medium`, `high` | No |
 | `qwen/qwen4-max` | `Qwen4 Max (OpenRouter)` | `qwen` | `1M` / `128k` | `medium`, `high` | No |
 

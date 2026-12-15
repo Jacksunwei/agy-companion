@@ -3278,7 +3278,7 @@ fn merge_available_models_all_providers_pins_ollama_effort_variants_m365_to_m392
         ("companion/mimo-v2.6-pro-on", "MODEL_PLACEHOLDER_M370"),
         ("companion/mistral-large-4", "MODEL_PLACEHOLDER_M371"),
         (
-            "companion/deepseek-v4.1-flash:1017-high",
+            "companion/deepseek-v4.1-flash:1214-high",
             "MODEL_PLACEHOLDER_M372",
         ),
         ("companion/glm-5.3-flash-max", "MODEL_PLACEHOLDER_M373"),
@@ -3312,11 +3312,11 @@ fn merge_available_models_all_providers_pins_ollama_effort_variants_m365_to_m392
         ("companion/muse-spark-open-medium", "MODEL_PLACEHOLDER_M385"),
         ("companion/muse-spark-open-high", "MODEL_PLACEHOLDER_M386"),
         (
-            "companion/deepseek-v4.1-flash:1017-low",
+            "companion/deepseek-v4.1-flash:1214-low",
             "MODEL_PLACEHOLDER_M387",
         ),
         (
-            "companion/deepseek-v4.1-flash:1017-max",
+            "companion/deepseek-v4.1-flash:1214-max",
             "MODEL_PLACEHOLDER_M388",
         ),
         ("companion/glm-5.3-flash-low", "MODEL_PLACEHOLDER_M389"),
@@ -4098,7 +4098,7 @@ fn ollama_icon_family_maps_all_curated_and_dynamic_slugs_deterministically() {
 
     let curated_expected = [
         ("deepseek-v4-pro:0813", ModelIconFamily::DeepSeek),
-        ("deepseek-v4.1-flash:1017", ModelIconFamily::DeepSeek),
+        ("deepseek-v4.1-flash:1214", ModelIconFamily::DeepSeek),
         ("gemma4:31b", ModelIconFamily::Gemma),
         ("glm-5.3", ModelIconFamily::Zai),
         ("glm-5.3-flash", ModelIconFamily::Zai),
@@ -4261,7 +4261,7 @@ fn merge_available_models_all_providers_injects_icons_preserves_builtins_and_bou
     ];
     let ollama_models = vec![
         "kimi-k3.1-pro".to_string(),
-        "deepseek-v4.1-flash:1017".to_string(),
+        "deepseek-v4.1-flash:1214".to_string(),
         "gpt-oss:120b".to_string(),
         "gemma4:31b".to_string(),
         "mimo-v2.6-pro".to_string(),
@@ -4340,7 +4340,7 @@ fn merge_available_models_all_providers_injects_icons_preserves_builtins_and_bou
         ("companion/kimi-k3.1-pro-max", ModelIconFamily::Kimi),
         ("companion/kimi-k3.1-pro-low", ModelIconFamily::Kimi),
         (
-            "companion/deepseek-v4.1-flash:1017-high",
+            "companion/deepseek-v4.1-flash:1214-high",
             ModelIconFamily::DeepSeek,
         ),
         ("companion/gpt-oss:120b-medium", ModelIconFamily::OpenAi),
@@ -4812,8 +4812,8 @@ fn merge_available_models_with_openrouter_uses_disjoint_m700_band_decoupled_keys
         "MODEL_PLACEHOLDER_M733"
     );
     assert_eq!(
-        models["companion/or--deepseek~sdeepseek-v4.1-flash-medium"]["model"],
-        "MODEL_PLACEHOLDER_M735"
+        models["companion/or--deepseek~sdeepseek-v4.1-flash-1214-medium"]["model"],
+        "MODEL_PLACEHOLDER_M745"
     );
     assert_eq!(
         models["companion/or--z-ai~sglm-5.4-medium"]["model"],
@@ -5005,7 +5005,7 @@ fn openrouter_multi_variant_model_skips_atomically_under_slot_pressure_without_d
         "",
         &[
             "anthropic/claude-opus-5.5".to_string(),
-            "deepseek/deepseek-v4.1-flash".to_string(),
+            "deepseek/deepseek-v4.1-flash-1214".to_string(),
         ],
     )
     .unwrap();
@@ -5017,7 +5017,7 @@ fn openrouter_multi_variant_model_skips_atomically_under_slot_pressure_without_d
             .keys()
             .any(|k| k.starts_with("companion/or--anthropic~sclaude-opus-5.5"))
     );
-    let ds_base = "companion/or--deepseek~sdeepseek-v4.1-flash";
+    let ds_base = "companion/or--deepseek~sdeepseek-v4.1-flash-1214";
     let ds_group = mixed_groups
         .get(ds_base)
         .expect("deepseek-v4.1-flash must fit cleanly in remaining 2 slots");

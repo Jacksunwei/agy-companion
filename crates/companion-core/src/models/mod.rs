@@ -474,7 +474,7 @@ pub const FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS: u64 = 32_768;
 
 /// Default enabled Ollama Cloud models injected into Antigravity's model picker.
 pub const DEFAULT_ENABLED_OLLAMA_MODELS: &[&str] = &[
-    "deepseek-v4.1-flash:1017",
+    "deepseek-v4.1-flash:1214",
     "gemma4:31b",
     "glm-5.3",
     "kimi-k3.1-pro",
@@ -539,7 +539,7 @@ pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
         default_enabled: false,
     },
     CuratedOllamaModel {
-        id: "deepseek-v4.1-flash:1017",
+        id: "deepseek-v4.1-flash:1214",
         display_name: "DeepSeek V4.1 Flash",
         short_label: "DeepSeek V4.1 Flash",
         backend_label: OLLAMA_BACKEND_LABEL,

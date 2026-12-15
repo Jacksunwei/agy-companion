@@ -921,7 +921,7 @@ class TestCujOllama(E2ETestCase):
             dark_u = _assert_svg_data_uri(dual_icon["darkUri"])
             self.assertNotEqual(light_u, dark_u)
 
-        for single_key in ("companion/deepseek-v4.1-flash:1017-high",):
+        for single_key in ("companion/deepseek-v4.1-flash:1214-high",):
             single_icon = models_map[single_key]["iconDetails"]
             _assert_svg_data_uri(single_icon["uri"])
             self.assertNotIn("darkUri", single_icon)

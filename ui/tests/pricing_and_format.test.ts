@@ -244,6 +244,10 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
         { inputPerM: 0.7, cachedPerM: 0.07, outputPerM: 2.1, contextWindow: 1_048_576 },
       ],
       [
+        "deepseek-v4.1-flash:1214",
+        { inputPerM: 0.3, cachedPerM: 0.006, outputPerM: 1.2, contextWindow: 1_048_576 },
+      ],
+      [
         "deepseek-v4.1-flash:1017",
         { inputPerM: 0.3, cachedPerM: 0.006, outputPerM: 1.2, contextWindow: 1_048_576 },
       ],
@@ -284,6 +288,10 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.deepEqual(
       getModelListPrice("muse-spark-open-xhigh"),
       MODEL_LIST_PRICES["muse-spark-open"],
+    );
+    assert.deepEqual(
+      getModelListPrice("models/deepseek-v4.1-flash:1214-max"),
+      MODEL_LIST_PRICES["deepseek-v4.1-flash:1214"],
     );
     assert.deepEqual(
       getModelListPrice("models/deepseek-v4.1-flash:1017-max"),
@@ -1140,7 +1148,15 @@ describe("dom.ts pure formatters", () => {
 
     assert.equal(formatModelLabel("anthropic/claude-opus-5.5", []), "Claude Opus 5.5");
     assert.equal(formatModelLabel("moonshotai/kimi-k3.1-pro", []), "Kimi K3.1 Pro");
-    assert.equal(formatModelLabel("deepseek/deepseek-v4.1-flash", []), "DeepSeek V4.1 Flash");
+    assert.equal(formatModelLabel("deepseek/deepseek-v4.1-flash-1214", []), "DeepSeek V4.1 Flash");
+    assert.deepEqual(
+      getModelListPrice("deepseek/deepseek-v4.1-flash-1214"),
+      MODEL_LIST_PRICES["deepseek/deepseek-v4.1-flash-1214"],
+    );
+    assert.deepEqual(
+      getModelListPrice("deepseek/deepseek-v4.1-flash"),
+      MODEL_LIST_PRICES["deepseek/deepseek-v4.1-flash"],
+    );
     assert.equal(formatModelLabel("z-ai/glm-5.4", []), "GLM-5.4");
     assert.equal(formatModelLabel("qwen/qwen4-max", []), "Qwen4 Max");
 
