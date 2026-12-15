@@ -3,18 +3,19 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark light" />
   <title>OpenRouter &amp; ZDR in Google Antigravity | Antigravity Companion</title>
-  <meta name="description" content="Use OpenRouter in Google Antigravity with 8 curated frontier models, live catalog search, /api/v1/key spend limits, and fail-closed Zero Data Retention (ZDR)." />
+  <meta name="description" content="Use OpenRouter in Google Antigravity with 8 curated frontier models, live catalog search, spend limits, and fail-closed Zero Data Retention (ZDR) routing." />
   <link rel="canonical" href="https://jacksunwei.github.io/agy-companion/guides/openrouter-zdr.html" />
   <meta property="og:type" content="article" />
   <meta property="og:site_name" content="Antigravity Companion" />
   <meta property="og:title" content="OpenRouter &amp; ZDR in Google Antigravity | Antigravity Companion" />
-  <meta property="og:description" content="Use OpenRouter in Google Antigravity with 8 curated frontier models, live catalog search, /api/v1/key spend limits, and fail-closed Zero Data Retention (ZDR)." />
+  <meta property="og:description" content="Use OpenRouter in Google Antigravity with 8 curated frontier models, live catalog search, spend limits, and fail-closed Zero Data Retention (ZDR) routing." />
   <meta property="og:url" content="https://jacksunwei.github.io/agy-companion/guides/openrouter-zdr.html" />
   <meta property="og:image" content="https://jacksunwei.github.io/agy-companion/assets/settings.png" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="OpenRouter &amp; ZDR in Google Antigravity | Antigravity Companion" />
-  <meta name="twitter:description" content="Use OpenRouter in Google Antigravity with 8 curated frontier models, live catalog search, /api/v1/key spend limits, and fail-closed Zero Data Retention (ZDR)." />
+  <meta name="twitter:description" content="Use OpenRouter in Google Antigravity with 8 curated frontier models, live catalog search, spend limits, and fail-closed Zero Data Retention (ZDR) routing." />
   <meta name="twitter:image" content="https://jacksunwei.github.io/agy-companion/assets/settings.png" />
   <link rel="icon" type="image/svg+xml" href="../assets/logo.svg" />
   <link rel="stylesheet" href="../styles.css" />
@@ -69,10 +70,10 @@
     "mainEntity": [
       {
         "@type": "Question",
-        "name": "How does Zero Data Retention (ZDR) work in Antigravity Companion for OpenRouter?",
+        "name": "How does Zero Data Retention (ZDR) work for OpenRouter?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "When Zero Data Retention (ZDR) is enabled in Settings -> OpenRouter, every OpenRouter request includes provider: { zdr: true, data_collection: \"deny\" }. If no eligible ZDR endpoint exists for a model, OpenRouter fails closed with HTTP 404 rather than silently routing to a logging provider."
+          "text": "When Zero Data Retention (ZDR) is enabled in Settings -> OpenRouter, every request sends provider: { zdr: true, data_collection: \"deny\" }. If no eligible ZDR endpoint exists for a model, OpenRouter returns HTTP 404 rather than silently falling back to a logging provider."
         }
       },
       {
@@ -80,7 +81,7 @@
         "name": "What is the difference between ZDR and ZDR* badges in the OpenRouter catalog?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "ZDR indicates standard Zero Data Retention endpoints, while ZDR* flags endpoints subject to provider-specific safety or abuse-monitoring retention policies surfaced from OpenRouter's live metadata."
+          "text": "ZDR indicates standard Zero Data Retention endpoints, while ZDR* flags endpoints with provider-specific safety or abuse-monitoring retention exceptions from OpenRouter's live metadata."
         }
       },
       {
@@ -88,7 +89,7 @@
         "name": "Can I add custom OpenRouter models outside the 8 curated defaults?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Yes. Use the live inline search tray in Settings -> OpenRouter with Coding-ready, All, Vision, ZDR, or :free filters, or pin any custom org/model slug directly."
+          "text": "Yes. Use the live search tray in Settings -> OpenRouter with Coding-ready, All, Vision, ZDR, or :free filters, or pin any custom org/model slug directly."
         }
       }
     ]
@@ -99,7 +100,7 @@
   <header class="site-header">
     <div class="container nav-bar">
       <a class="brand-link" href="../">
-        <img class="brand-logo" src="../assets/logo.svg" width="36" height="36" alt="Antigravity Companion logo" />
+        <img class="brand-logo" src="../assets/logo.svg" width="32" height="32" alt="Antigravity Companion logo" />
         <span>Antigravity Companion</span>
       </a>
       <nav class="nav-links" aria-label="Primary navigation">
@@ -125,19 +126,19 @@
 
       <h1>OpenRouter &amp; Zero Data Retention (ZDR) in Google Antigravity</h1>
       <p class="lead">
-        Bring Anthropic, OpenAI, Google, Moonshot AI, DeepSeek, Qwen, and Z.ai models into <strong>Google Antigravity</strong> through a single <strong>OpenRouter</strong> API key — complete with live catalog search, per-1M token pricing, key spend tracking, and fail-closed <strong>Zero Data Retention (ZDR)</strong> routing.
+        Bring Anthropic, OpenAI, Google, Moonshot AI, DeepSeek, Qwen, and Z.ai models into <strong>Google Antigravity</strong> with one <strong>OpenRouter</strong> API key — including live catalog search, per-1M pricing, credit limits, and fail-closed <strong>Zero Data Retention (ZDR)</strong>.
       </p>
 
       <h2>1. Connect Your OpenRouter API Key</h2>
       <ol>
         <li>Install Antigravity Companion (<code>npx -y agy-companion@latest install</code>), reopen Google Antigravity, and open <strong>Plugins → Antigravity Companion → Settings</strong>.</li>
         <li>Create or copy a key from <a href="https://openrouter.ai/keys" rel="noopener">openrouter.ai/keys</a>.</li>
-        <li>Paste the key in <strong>Settings → OpenRouter</strong>, click <strong>Save</strong> (stored in <code>0600</code> <code>auth/openrouter.json</code>), then click <strong>Test</strong>.</li>
+        <li>Paste it into <strong>Settings → OpenRouter</strong>, click <strong>Save</strong> (stored in owner-only <code>0600</code> <code>auth/openrouter.json</code>), then click <strong>Test</strong>.</li>
       </ol>
 
-      <h2>2. 8 Curated Frontier Models + Live Catalog Search</h2>
+      <h2>2. 8 Curated Frontier Models + Live Search</h2>
       <p>
-        Six frontier models are enabled by default and two more are one click away in the curated list, each appearing in Antigravity's picker with an <code>(OpenRouter)</code> label:
+        Six frontier models are enabled by default and two more are one click away, each labeled <code>(OpenRouter)</code> in Antigravity's native picker:
       </p>
       <div class="table-wrap">
         <table>
@@ -146,7 +147,7 @@
               <th>Curated Model</th>
               <th>OpenRouter Slug</th>
               <th>Default</th>
-              <th>Context</th>
+              <th>Capabilities</th>
             </tr>
           </thead>
           <tbody>
@@ -162,37 +163,37 @@
         </table>
       </div>
       <p>
-        Beyond the 8 curated models, the inline search tray queries OpenRouter's live <code>/api/v1/models</code> catalog with instant filter chips — <strong>Coding-ready</strong>, <strong>All</strong>, <strong>Vision</strong>, <strong>ZDR</strong>, and <strong>:free</strong> — plus custom <code>&lt;org&gt;/&lt;model&gt;</code> pinning and live <code>$/1M</code> token pricing.
+        Need another model? Open the inline search tray to browse OpenRouter's live catalog with <strong>Coding-ready</strong>, <strong>All</strong>, <strong>Vision</strong>, <strong>ZDR</strong>, and <strong>:free</strong> filters, live <code>$/1M</code> token pricing, and custom <code>&lt;org&gt;/&lt;model&gt;</code> pinning.
       </p>
 
-      <h2>3. Fail-Closed Zero Data Retention (ZDR) Routing</h2>
+      <h2>3. Fail-Closed Zero Data Retention (ZDR)</h2>
       <p>
-        Toggle <strong>Zero Data Retention (ZDR)</strong> in <strong>Settings → OpenRouter</strong> to enforce strict privacy routing at the proxy layer:
+        Enable <strong>Zero Data Retention (ZDR)</strong> in <strong>Settings → OpenRouter</strong> to enforce strict zero-retention routing on every request:
       </p>
       <pre><code>provider: { zdr: true, data_collection: "deny" }</code></pre>
       <div class="callout">
-        <strong>Fail-closed guarantee &amp; <code>ZDR</code> vs <code>ZDR*</code>:</strong> If no eligible Zero Data Retention endpoint serves a selected model, OpenRouter returns <code>404</code> rather than silently falling back to a logging upstream. In the catalog UI, <code>ZDR</code> marks standard zero-retention routes while <code>ZDR*</code> highlights endpoints where upstream safety-retention exceptions apply.
+        <strong>Fail-closed guarantee:</strong> If no eligible ZDR endpoint serves a model, OpenRouter returns <code>404</code> rather than silently routing to a logging provider. In the catalog, <code>ZDR</code> marks standard zero-retention routes while <code>ZDR*</code> flags provider-specific safety-retention exceptions.
       </div>
 
-      <h2>4. Live Spend &amp; Credit Limit Strip</h2>
+      <h2>4. Spend &amp; Credit Limit Strip</h2>
       <p>
-        When connected, the OpenRouter card fetches <code>/api/v1/key</code> metadata (persisted in <code>openrouter-quota.db</code>) so you can see remaining credit limits and key spend right next to your model toggles, alongside full multi-day charts in <a href="./usage-and-cost-tracking.html">Usage &amp; Costs</a>.
+        The OpenRouter card displays remaining credit limits and key spend directly next to your model toggles, alongside multi-day breakdowns in <a href="./usage-and-cost-tracking.html">Usage &amp; Costs</a>.
       </p>
 
       <section class="section" id="faq">
         <h2>FAQ</h2>
         <div class="faq-list">
           <details>
-            <summary>How does Zero Data Retention (ZDR) work in Antigravity Companion for OpenRouter?</summary>
-            <p>When Zero Data Retention (ZDR) is enabled in Settings -&gt; OpenRouter, every OpenRouter request includes <code>provider: { zdr: true, data_collection: "deny" }</code>. If no eligible ZDR endpoint exists for a model, OpenRouter fails closed with HTTP 404 rather than silently routing to a logging provider.</p>
+            <summary>How does Zero Data Retention (ZDR) work for OpenRouter?</summary>
+            <p>When Zero Data Retention (ZDR) is enabled in <strong>Settings → OpenRouter</strong>, every request sends <code>provider: { zdr: true, data_collection: "deny" }</code>. If no eligible ZDR endpoint exists for a model, OpenRouter returns HTTP 404 rather than silently falling back to a logging provider.</p>
           </details>
           <details>
             <summary>What is the difference between ZDR and ZDR* badges in the OpenRouter catalog?</summary>
-            <p><code>ZDR</code> indicates standard Zero Data Retention endpoints, while <code>ZDR*</code> flags endpoints subject to provider-specific safety or abuse-monitoring retention policies surfaced from OpenRouter's live metadata.</p>
+            <p><code>ZDR</code> indicates standard Zero Data Retention endpoints, while <code>ZDR*</code> flags endpoints with provider-specific safety or abuse-monitoring retention exceptions from OpenRouter's live metadata.</p>
           </details>
           <details>
             <summary>Can I add custom OpenRouter models outside the 8 curated defaults?</summary>
-            <p>Yes. Use the live inline search tray in Settings -&gt; OpenRouter with <code>Coding-ready</code>, <code>All</code>, <code>Vision</code>, <code>ZDR</code>, or <code>:free</code> filters, or pin any custom org/model slug directly.</p>
+            <p>Yes. Use the live search tray in <strong>Settings → OpenRouter</strong> with <code>Coding-ready</code>, <code>All</code>, <code>Vision</code>, <code>ZDR</code>, or <code>:free</code> filters, or pin any custom org/model slug directly.</p>
           </details>
         </div>
       </section>
@@ -202,7 +203,7 @@
         <li><a href="./chatgpt-codex.html">Use ChatGPT Codex in Google Antigravity</a></li>
         <li><a href="./ollama-cloud.html">Ollama Cloud in Google Antigravity</a></li>
         <li><a href="./opencode-go.html">OpenCode Go in Google Antigravity</a></li>
-        <li><a href="./usage-and-cost-tracking.html">Live Context, Prompt-Cache &amp; Cost Tracking</a></li>
+        <li><a href="./usage-and-cost-tracking.html">Live Context, Prompt Cache &amp; Cost Insights</a></li>
       </ul>
 
       <div class="guide-footer-nav">
@@ -213,10 +214,10 @@
 
   <footer class="site-footer">
     <div class="container footer-grid">
-      <div>Antigravity Companion (<code>agy-companion</code>) · Apache-2.0 Open Source</div>
+      <div>Antigravity Companion (<code>agy-companion</code>) · Apache-2.0</div>
       <div class="footer-links">
         <a href="https://github.com/Jacksunwei/agy-companion" rel="noopener">GitHub</a>
-        <a href="https://github.com/Jacksunwei/agy-companion/blob/main/docs/CHARTER.md" rel="noopener">Charter &amp; Privacy</a>
+        <a href="https://github.com/Jacksunwei/agy-companion/blob/main/docs/CHARTER.md" rel="noopener">Privacy</a>
         <a href="../llms.txt">llms.txt</a>
       </div>
     </div>

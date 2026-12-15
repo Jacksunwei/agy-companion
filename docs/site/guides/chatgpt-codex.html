@@ -3,18 +3,19 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark light" />
   <title>Use ChatGPT Codex in Google Antigravity | Antigravity Companion</title>
-  <meta name="description" content="Use your ChatGPT Plus or Pro (OpenAI Codex) plan in Google Antigravity via OAuth PKCE, enable GPT-6.3 Astra and GPT-6.2 Sol, and watch 5h/weekly quotas." />
+  <meta name="description" content="Use your ChatGPT Plus or Pro (OpenAI Codex) subscription in Google Antigravity with one-click OAuth sign-in, GPT-6.x reasoning levels, and 5-hour/weekly quota bars." />
   <link rel="canonical" href="https://jacksunwei.github.io/agy-companion/guides/chatgpt-codex.html" />
   <meta property="og:type" content="article" />
   <meta property="og:site_name" content="Antigravity Companion" />
   <meta property="og:title" content="Use ChatGPT Codex in Google Antigravity | Antigravity Companion" />
-  <meta property="og:description" content="Use your ChatGPT Plus or Pro (OpenAI Codex) plan in Google Antigravity via OAuth PKCE, enable GPT-6.3 Astra and GPT-6.2 Sol, and watch 5h/weekly quotas." />
+  <meta property="og:description" content="Use your ChatGPT Plus or Pro (OpenAI Codex) subscription in Google Antigravity with one-click OAuth sign-in, GPT-6.x reasoning levels, and 5-hour/weekly quota bars." />
   <meta property="og:url" content="https://jacksunwei.github.io/agy-companion/guides/chatgpt-codex.html" />
   <meta property="og:image" content="https://jacksunwei.github.io/agy-companion/assets/settings.png" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="Use ChatGPT Codex in Google Antigravity | Antigravity Companion" />
-  <meta name="twitter:description" content="Use your ChatGPT Plus or Pro (OpenAI Codex) plan in Google Antigravity via OAuth PKCE, enable GPT-6.3 Astra and GPT-6.2 Sol, and watch 5h/weekly quotas." />
+  <meta name="twitter:description" content="Use your ChatGPT Plus or Pro (OpenAI Codex) subscription in Google Antigravity with one-click OAuth sign-in, GPT-6.x reasoning levels, and 5-hour/weekly quota bars." />
   <meta name="twitter:image" content="https://jacksunwei.github.io/agy-companion/assets/settings.png" />
   <link rel="icon" type="image/svg+xml" href="../assets/logo.svg" />
   <link rel="stylesheet" href="../styles.css" />
@@ -43,7 +44,7 @@
     "@context": "https://schema.org",
     "@type": "TechArticle",
     "headline": "Use ChatGPT Plus or Pro (OpenAI Codex) in Google Antigravity",
-    "description": "Step-by-step setup for connecting a ChatGPT subscription via OAuth 2.0 PKCE in Antigravity Companion, configuring GPT-6.x reasoning effort, and tracking 5-hour and weekly quotas.",
+    "description": "Connect a ChatGPT Plus or Pro subscription in Google Antigravity via one-click OAuth sign-in, configure GPT-6.x reasoning effort, and view 5-hour and weekly quotas.",
     "url": "https://jacksunwei.github.io/agy-companion/guides/chatgpt-codex.html",
     "datePublished": "2026-12-14",
     "dateModified": "2026-12-14",
@@ -72,7 +73,7 @@
         "name": "Do I need a separate OpenAI API key to use ChatGPT Codex in Google Antigravity?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "No. Antigravity Companion authenticates directly with your ChatGPT Plus or Pro subscription using one-click Sign in with ChatGPT (OAuth 2.0 PKCE on 127.0.0.1:1455) and stores tokens locally in owner-only auth/codex.json."
+          "text": "No. Click Sign in with ChatGPT in Settings to authenticate directly with your ChatGPT Plus or Pro subscription via OAuth PKCE. Credentials stay in owner-only local auth files."
         }
       },
       {
@@ -85,10 +86,10 @@
       },
       {
         "@type": "Question",
-        "name": "What if port 1455 is busy or the browser callback does not redirect automatically?",
+        "name": "What if the browser callback does not redirect automatically?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Antigravity Companion includes an inline callback URL fallback right inside Settings -> OpenAI Codex so you can paste the final redirect URL manually, and agy-companion doctor checks auth/codex.json permissions and proxy health."
+          "text": "Settings -> OpenAI Codex includes an inline callback URL box where you can paste the final redirect URL manually. You can also run agy-companion doctor to verify auth permissions and proxy health."
         }
       }
     ]
@@ -99,7 +100,7 @@
   <header class="site-header">
     <div class="container nav-bar">
       <a class="brand-link" href="../">
-        <img class="brand-logo" src="../assets/logo.svg" width="36" height="36" alt="Antigravity Companion logo" />
+        <img class="brand-logo" src="../assets/logo.svg" width="32" height="32" alt="Antigravity Companion logo" />
         <span>Antigravity Companion</span>
       </a>
       <nav class="nav-links" aria-label="Primary navigation">
@@ -119,35 +120,35 @@
         <ol class="breadcrumb">
           <li><a href="../">Home</a></li>
           <li>Guides</li>
-          <li aria-current="page">ChatGPT (OpenAI Codex)</li>
+          <li aria-current="page">ChatGPT Codex</li>
         </ol>
       </nav>
 
       <h1>Use ChatGPT Plus or Pro (OpenAI Codex) in Google Antigravity</h1>
       <p class="lead">
-        Connect your existing <strong>ChatGPT subscription</strong> to <strong>Google Antigravity</strong> (<code>agy</code>) via <strong>Antigravity Companion</strong> — no separate OpenAI API billing required. Select <code>GPT-6.3 Astra</code>, <code>GPT-6.2 Sol</code>, <code>GPT-6.1 Terra</code>, or <code>GPT-6 Luna</code> in Antigravity's native model picker alongside built-in Google AI models.
+        Use your existing <strong>ChatGPT subscription</strong> inside <strong>Google Antigravity</strong>'s native model picker — no separate OpenAI API billing required. Built-in Google AI models stay untouched.
       </p>
 
-      <h2>1. Install &amp; Open the Companion Panel</h2>
+      <h2>1. Install &amp; Open Settings</h2>
       <pre><code>npx -y agy-companion@latest install</code></pre>
       <p>
-        Quit and reopen Google Antigravity completely (<code>Cmd+Q</code> on macOS; launch <strong>Antigravity (Companion)</strong> from the Start Menu on Windows), then open <strong>Plugins → Antigravity Companion → Settings</strong>.
+        Quit and reopen Google Antigravity (on Windows, launch <strong>Antigravity (Companion)</strong> from the Start Menu), then open <strong>Plugins → Antigravity Companion → Settings</strong>.
       </p>
 
-      <h2>2. Sign In with ChatGPT (OAuth 2.0 PKCE)</h2>
+      <h2>2. Sign In with ChatGPT</h2>
       <ol>
         <li>In <strong>Settings → OpenAI Codex</strong>, click <strong>Sign in with ChatGPT ↗</strong>.</li>
-        <li>Complete login in your browser on <code>auth.openai.com</code>. The loopback listener on <code>127.0.0.1:1455</code> exchanges the PKCE code locally and saves tokens to <code>auth/codex.json</code> (<code>0700</code>/<code>0600</code> permissions).</li>
-        <li>If your browser environment blocks the localhost redirect, paste the redirect URL into the inline callback fallback box in Settings.</li>
+        <li>Complete OAuth PKCE sign-in in your browser. Tokens are saved locally in owner-only <code>auth/codex.json</code>.</li>
+        <li>If your browser blocks the localhost redirect, paste the final redirect URL into the inline fallback field in Settings.</li>
       </ol>
 
       <div class="callout">
-        <strong>Strict secret isolation:</strong> OAuth credentials stay in <code>~/.config/agy-companion/auth/codex.json</code> (or <code>%APPDATA%\agy-companion\auth\codex.json</code> on Windows). Requests travel directly from your loopback proxy to Codex with zero companion cloud relay.
+        <strong>Direct &amp; local:</strong> Requests go straight from your machine to OpenAI Codex with no companion cloud relay, and credentials stay isolated in owner-only <code>0600</code> auth files.
       </div>
 
-      <h2>3. Curated GPT-6.x Codex Models &amp; Reasoning Effort</h2>
+      <h2>3. Curated GPT-6.x Models &amp; Reasoning Effort</h2>
       <p>
-        Toggle any combination of Codex models under <strong>Enabled models</strong> (changes hot-reload immediately without restarting Antigravity):
+        Toggle any model under <strong>Enabled models</strong> — changes apply immediately without restarting Antigravity:
       </p>
       <div class="table-wrap">
         <table>
@@ -156,7 +157,7 @@
               <th>Model</th>
               <th>Default</th>
               <th>Context</th>
-              <th>Reasoning Effort Levels</th>
+              <th>Reasoning Effort</th>
               <th>Best For</th>
             </tr>
           </thead>
@@ -166,43 +167,43 @@
               <td>ON</td>
               <td>1.05M</td>
               <td>Low · Medium · High · XHigh</td>
-              <td>Complex coding, hard debugging, and architecture</td>
+              <td>Complex coding, hard debugging, architecture</td>
             </tr>
             <tr>
               <td><code>GPT-6.2 Sol</code></td>
               <td>ON</td>
               <td>1.05M</td>
               <td>Low · Medium · High · XHigh</td>
-              <td>Fast everyday coding and large-context repositories</td>
+              <td>Fast everyday coding &amp; large-context repos</td>
             </tr>
             <tr>
               <td><code>GPT-6.1 Terra</code></td>
               <td>Optional</td>
               <td>1.05M</td>
               <td>Low · Medium · High</td>
-              <td>Visual understanding, screenshots, and computer use</td>
+              <td>Visual understanding, screenshots, computer use</td>
             </tr>
             <tr>
               <td><code>GPT-6 Luna</code></td>
               <td>Optional</td>
               <td>1.05M</td>
               <td>Low · Medium · High</td>
-              <td>Lightweight edits while preserving weekly subscription quota</td>
+              <td>Lightweight edits that conserve weekly quota</td>
             </tr>
           </tbody>
         </table>
       </div>
 
-      <h2>4. 5-Hour &amp; Weekly Quota Tracking</h2>
+      <h2>4. 5-Hour &amp; Weekly Quotas</h2>
       <p>
-        <strong>Settings → OpenAI Codex</strong> displays live 5-hour and weekly quota utilization bars plus reset timestamps whenever reported by Codex, persisted locally in <code>codex-quota.db</code>. Every Codex turn also streams token counts and prompt-cache hits into the <a href="./usage-and-cost-tracking.html">Monitor and Usage &amp; Costs</a> tabs.
+        <strong>Settings → OpenAI Codex</strong> shows live 5-hour and weekly quota bars with reset timers whenever reported by Codex. Token counts and prompt-cache hits also appear in <a href="./usage-and-cost-tracking.html">Monitor and Usage &amp; Costs</a>.
       </p>
 
       <h2>5. Troubleshooting</h2>
       <ul>
-        <li><strong>Verify auth &amp; proxy health:</strong> Run <code>agy-companion doctor</code> to inspect <code>auth/codex.json</code> permissions, config schema validity, and loopback <code>/health</code>.</li>
-        <li><strong>Clear or re-auth session:</strong> Use <strong>Sign out / Clear</strong> in Settings or inspect <code>~/.config/agy-companion/auth/codex.json</code> (ensure <code>chmod 600</code> on macOS/Linux).</li>
-        <li><strong>Picker unchanged:</strong> Confirm at least one model chip is enabled (unchecking all models pauses injection without deleting credentials; click <strong>Restore defaults</strong> anytime).</li>
+        <li><strong>Check setup health:</strong> Run <code>agy-companion doctor</code> to inspect auth permissions, config validity, and proxy health.</li>
+        <li><strong>Re-authenticate:</strong> Click <strong>Sign out / Clear</strong> in Settings and sign in again.</li>
+        <li><strong>Models not showing in picker:</strong> Ensure at least one model chip is toggled on (click <strong>Restore defaults</strong> anytime).</li>
       </ul>
 
       <section class="section" id="faq">
@@ -210,15 +211,15 @@
         <div class="faq-list">
           <details>
             <summary>Do I need a separate OpenAI API key to use ChatGPT Codex in Google Antigravity?</summary>
-            <p>No. Antigravity Companion authenticates directly with your ChatGPT Plus or Pro subscription using one-click <strong>Sign in with ChatGPT</strong> (OAuth 2.0 PKCE on <code>127.0.0.1:1455</code>) and stores tokens locally in owner-only <code>auth/codex.json</code>.</p>
+            <p>No. Click <strong>Sign in with ChatGPT</strong> in Settings to authenticate directly with your ChatGPT Plus or Pro subscription via OAuth PKCE. Credentials stay in owner-only local auth files.</p>
           </details>
           <details>
             <summary>Which GPT-6.x Codex models and reasoning levels are supported?</summary>
             <p><code>GPT-6.3 Astra</code> and <code>GPT-6.2 Sol</code> are enabled by default with Low, Medium, High, and XHigh reasoning effort; <code>GPT-6.1 Terra</code> and <code>GPT-6 Luna</code> are optional with Low, Medium, and High effort. All four support a 1.05M token context window.</p>
           </details>
           <details>
-            <summary>What if port 1455 is busy or the browser callback does not redirect automatically?</summary>
-            <p>Antigravity Companion includes an inline callback URL fallback right inside Settings -&gt; OpenAI Codex so you can paste the final redirect URL manually, and <code>agy-companion doctor</code> checks <code>auth/codex.json</code> permissions and proxy health.</p>
+            <summary>What if the browser callback does not redirect automatically?</summary>
+            <p><strong>Settings → OpenAI Codex</strong> includes an inline callback URL box where you can paste the final redirect URL manually. You can also run <code>agy-companion doctor</code> to verify auth permissions and proxy health.</p>
           </details>
         </div>
       </section>
@@ -228,7 +229,7 @@
         <li><a href="./openrouter-zdr.html">OpenRouter &amp; Zero Data Retention (ZDR) in Google Antigravity</a></li>
         <li><a href="./ollama-cloud.html">Ollama Cloud in Google Antigravity</a></li>
         <li><a href="./opencode-go.html">OpenCode Go in Google Antigravity</a></li>
-        <li><a href="./usage-and-cost-tracking.html">Live Context, Prompt-Cache &amp; Cost Tracking</a></li>
+        <li><a href="./usage-and-cost-tracking.html">Live Context, Prompt Cache &amp; Cost Insights</a></li>
       </ul>
 
       <div class="guide-footer-nav">
@@ -239,10 +240,10 @@
 
   <footer class="site-footer">
     <div class="container footer-grid">
-      <div>Antigravity Companion (<code>agy-companion</code>) · Apache-2.0 Open Source</div>
+      <div>Antigravity Companion (<code>agy-companion</code>) · Apache-2.0</div>
       <div class="footer-links">
         <a href="https://github.com/Jacksunwei/agy-companion" rel="noopener">GitHub</a>
-        <a href="https://github.com/Jacksunwei/agy-companion/blob/main/docs/CHARTER.md" rel="noopener">Charter &amp; Privacy</a>
+        <a href="https://github.com/Jacksunwei/agy-companion/blob/main/docs/CHARTER.md" rel="noopener">Privacy</a>
         <a href="../llms.txt">llms.txt</a>
       </div>
     </div>

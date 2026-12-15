@@ -3,18 +3,19 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark light" />
   <title>OpenCode Go in Google Antigravity | Antigravity Companion</title>
-  <meta name="description" content="Use OpenCode Go in Google Antigravity with live 6h catalog sync, Chat Completions, Responses and Anthropic Messages routing, prompt caching, and limits." />
+  <meta name="description" content="Use OpenCode Go in Google Antigravity with live 6-hour catalog sync, Chat Completions, Responses and Anthropic Messages routing, prompt caching, and usage limits." />
   <link rel="canonical" href="https://jacksunwei.github.io/agy-companion/guides/opencode-go.html" />
   <meta property="og:type" content="article" />
   <meta property="og:site_name" content="Antigravity Companion" />
   <meta property="og:title" content="OpenCode Go in Google Antigravity | Antigravity Companion" />
-  <meta property="og:description" content="Use OpenCode Go in Google Antigravity with live 6h catalog sync, Chat Completions, Responses and Anthropic Messages routing, prompt caching, and limits." />
+  <meta property="og:description" content="Use OpenCode Go in Google Antigravity with live 6-hour catalog sync, Chat Completions, Responses and Anthropic Messages routing, prompt caching, and usage limits." />
   <meta property="og:url" content="https://jacksunwei.github.io/agy-companion/guides/opencode-go.html" />
   <meta property="og:image" content="https://jacksunwei.github.io/agy-companion/assets/settings.png" />
   <meta name="twitter:card" content="summary_large_image" />
   <meta name="twitter:title" content="OpenCode Go in Google Antigravity | Antigravity Companion" />
-  <meta name="twitter:description" content="Use OpenCode Go in Google Antigravity with live 6h catalog sync, Chat Completions, Responses and Anthropic Messages routing, prompt caching, and limits." />
+  <meta name="twitter:description" content="Use OpenCode Go in Google Antigravity with live 6-hour catalog sync, Chat Completions, Responses and Anthropic Messages routing, prompt caching, and usage limits." />
   <meta name="twitter:image" content="https://jacksunwei.github.io/agy-companion/assets/settings.png" />
   <link rel="icon" type="image/svg+xml" href="../assets/logo.svg" />
   <link rel="stylesheet" href="../styles.css" />
@@ -43,7 +44,7 @@
     "@context": "https://schema.org",
     "@type": "TechArticle",
     "headline": "Use OpenCode Go Subscriptions in Google Antigravity",
-    "description": "Configure OpenCode Go in Antigravity Companion: live GET /v1/models catalog sync, multi-API routing across Chat Completions, Responses, and Anthropic Messages, prompt caching with cache_write_tokens, and 5h/weekly/monthly limits.",
+    "description": "Configure OpenCode Go in Antigravity Companion: live catalog sync, multi-API routing across Chat Completions, Responses, and Anthropic Messages, prompt caching, and 5h/weekly/monthly limits.",
     "url": "https://jacksunwei.github.io/agy-companion/guides/opencode-go.html",
     "datePublished": "2026-12-14",
     "dateModified": "2026-12-14",
@@ -72,7 +73,7 @@
         "name": "How does Antigravity Companion keep OpenCode Go models up to date?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Antigravity Companion fetches OpenCode's live GET /v1/models catalog and refreshes it automatically every 6 hours, so newly added models appear in Settings without waiting for a binary update."
+          "text": "Antigravity Companion fetches OpenCode's live model catalog and refreshes it automatically every 6 hours, so newly added models appear in Settings without waiting for a binary update."
         }
       },
       {
@@ -80,7 +81,7 @@
         "name": "Why does OpenCode Go route across three different upstream APIs?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Different models in the OpenCode Go catalog require different wire formats — OpenAI Chat Completions, OpenAI Responses, or Anthropic Messages (for models like Claude Haiku 5.5, Qwen4 Max, and MiniMax-M3). Antigravity Companion dispatches each model over its native protocol automatically."
+          "text": "Different models in the OpenCode Go catalog use different wire formats — OpenAI Chat Completions, OpenAI Responses, or Anthropic Messages (for models like Claude Haiku 5.5, Qwen4 Max, and MiniMax-M3). Antigravity Companion dispatches each model over its native protocol automatically."
         }
       },
       {
@@ -88,7 +89,7 @@
         "name": "How are prompt cache writes accounted for on OpenCode Go?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "On supported models, Antigravity Companion places cache_control breakpoints and tracks cache_write_tokens separately from plain input tokens in both Monitor and Usage & Costs so cached turns are priced accurately."
+          "text": "On supported models, Antigravity Companion places prompt-cache breakpoints and separates cache writes from plain input tokens in Monitor and Usage & Costs so cached turns are priced accurately."
         }
       }
     ]
@@ -99,7 +100,7 @@
   <header class="site-header">
     <div class="container nav-bar">
       <a class="brand-link" href="../">
-        <img class="brand-logo" src="../assets/logo.svg" width="36" height="36" alt="Antigravity Companion logo" />
+        <img class="brand-logo" src="../assets/logo.svg" width="32" height="32" alt="Antigravity Companion logo" />
         <span>Antigravity Companion</span>
       </a>
       <nav class="nav-links" aria-label="Primary navigation">
@@ -125,38 +126,38 @@
 
       <h1>Use OpenCode Go Subscriptions in Google Antigravity</h1>
       <p class="lead">
-        Connect your <strong>OpenCode Go</strong> subscription to <strong>Google Antigravity</strong> via <strong>Antigravity Companion</strong>. Surface every chat model in OpenCode's live catalog — including Kimi, DeepSeek, GLM, Qwen, Grok, and Claude Haiku — right inside Antigravity's native picker with multi-API routing, prompt caching, and live 5-hour / weekly / monthly limit tracking.
+        Connect your <strong>OpenCode Go</strong> subscription to <strong>Google Antigravity</strong>'s native model picker. Access every chat model in OpenCode's live catalog — Kimi, DeepSeek, GLM, Qwen, Grok, and Claude Haiku — with multi-API routing, prompt caching, and live 5-hour / weekly / monthly limit bars.
       </p>
 
       <h2>1. Connect Your OpenCode Go API Key</h2>
       <ol>
         <li>Install Antigravity Companion (<code>npx -y agy-companion@latest install</code>), reopen Google Antigravity, and open <strong>Plugins → Antigravity Companion → Settings</strong>.</li>
         <li>Copy your API key from <a href="https://opencode.ai/console/go" rel="noopener">opencode.ai/console/go</a>.</li>
-        <li>Paste it into <strong>Settings → OpenCode Go</strong>, click <strong>Save</strong> (stored in <code>0600</code> <code>auth/opencode-go.json</code>), then click <strong>Test</strong>.</li>
+        <li>Paste it into <strong>Settings → OpenCode Go</strong>, click <strong>Save</strong> (stored in owner-only <code>0600</code> <code>auth/opencode-go.json</code>), then click <strong>Test</strong>.</li>
       </ol>
 
-      <h2>2. Live Catalog Sync (6-Hour Refresh)</h2>
+      <h2>2. Live Catalog Sync</h2>
       <p>
-        Antigravity Companion queries OpenCode's live <code>GET /v1/models</code> catalog and refreshes it every 6 hours, so newly added models appear automatically without a companion upgrade. Models appear in the picker with an <code>(OpenCode Go)</code> suffix:
+        Antigravity Companion refreshes OpenCode's live model catalog every 6 hours, so newly added models appear automatically with an <code>(OpenCode Go)</code> label:
       </p>
       <ul>
         <li><strong>Default ON:</strong> <code>Kimi K3.1 Pro</code> and <code>DeepSeek V4.1 Flash</code>.</li>
-        <li><strong>Optional catalog models:</strong> Toggle any chat model served by your subscription — including <code>Claude Haiku 5.5</code>, <code>Qwen4 Max</code>, <code>GLM-5.4</code>, <code>DeepSeek V4 Pro</code>, <code>Grok 4.7</code>, <code>MiniMax-M3</code>, <code>MiniMax M4</code>, and more — plus thinking-effort submenus on models that expose reasoning levels.</li>
+        <li><strong>Optional models:</strong> Toggle any model in your subscription — including <code>Claude Haiku 5.5</code>, <code>Qwen4 Max</code>, <code>GLM-5.4</code>, <code>DeepSeek V4 Pro</code>, <code>Grok 4.7</code>, <code>MiniMax-M3</code>, and <code>MiniMax M4</code> — with thinking-effort submenus where supported.</li>
       </ul>
 
-      <h2>3. Multi-API Routing &amp; Tool-Call Reliability</h2>
+      <h2>3. Multi-API Routing &amp; Tool Reliability</h2>
       <p>
-        Because OpenCode Go serves models across three upstream protocols, Antigravity Companion selects the exact wire adapter per model automatically:
+        Each OpenCode Go model is dispatched automatically over its native upstream protocol:
       </p>
       <ul>
-        <li><strong>OpenAI Chat Completions</strong> and <strong>OpenAI Responses</strong> for OpenAI/open-weight models.</li>
+        <li><strong>OpenAI Chat Completions</strong> and <strong>OpenAI Responses</strong> for OpenAI and open-weight models.</li>
         <li><strong>Anthropic Messages API</strong> for Messages-only models such as <code>Claude Haiku 5.5</code>, <code>Qwen4 Max</code>, and <code>MiniMax-M3</code>.</li>
-        <li><strong>Schema-guided tool repair:</strong> Automatically repairs stringified tool-call arguments against declared parameter schemas so multi-step agent edits succeed cleanly.</li>
+        <li><strong>Schema-guided tool repair:</strong> Automatically repairs stringified tool-call arguments so multi-step agent edits succeed cleanly.</li>
       </ul>
 
-      <h2>4. Prompt Caching, <code>cache_write_tokens</code> &amp; Usage Limits</h2>
+      <h2>4. Prompt Caching &amp; Usage Limits</h2>
       <div class="callout">
-        <strong>Accurate cache billing:</strong> On supported OpenCode Go models, Antigravity Companion attaches <code>cache_control</code> breakpoints and meters <code>cache_write_tokens</code> separately from regular input tokens in <strong>Monitor</strong> and <strong>Usage &amp; Costs</strong>, while displaying your <strong>5-hour</strong>, <strong>Weekly</strong>, and <strong>Monthly</strong> usage-limit tiles in Settings.
+        <strong>Accurate cache billing:</strong> On supported OpenCode Go models, Antigravity Companion enables prompt caching and separates cache writes from regular input tokens in <strong>Monitor</strong> and <strong>Usage &amp; Costs</strong>, while displaying <strong>5-hour</strong>, <strong>Weekly</strong>, and <strong>Monthly</strong> usage-limit tiles in Settings.
       </div>
 
       <section class="section" id="faq">
@@ -164,15 +165,15 @@
         <div class="faq-list">
           <details>
             <summary>How does Antigravity Companion keep OpenCode Go models up to date?</summary>
-            <p>Antigravity Companion fetches OpenCode's live <code>GET /v1/models</code> catalog and refreshes it automatically every 6 hours, so newly added models appear in Settings without waiting for a binary update.</p>
+            <p>Antigravity Companion fetches OpenCode's live model catalog and refreshes it automatically every 6 hours, so newly added models appear in Settings without waiting for a binary update.</p>
           </details>
           <details>
             <summary>Why does OpenCode Go route across three different upstream APIs?</summary>
-            <p>Different models in the OpenCode Go catalog require different wire formats — OpenAI Chat Completions, OpenAI Responses, or Anthropic Messages (for models like <code>Claude Haiku 5.5</code>, <code>Qwen4 Max</code>, and <code>MiniMax-M3</code>). Antigravity Companion dispatches each model over its native protocol automatically.</p>
+            <p>Different models in the OpenCode Go catalog use different wire formats — OpenAI Chat Completions, OpenAI Responses, or Anthropic Messages (for models like <code>Claude Haiku 5.5</code>, <code>Qwen4 Max</code>, and <code>MiniMax-M3</code>). Antigravity Companion dispatches each model over its native protocol automatically.</p>
           </details>
           <details>
             <summary>How are prompt cache writes accounted for on OpenCode Go?</summary>
-            <p>On supported models, Antigravity Companion places <code>cache_control</code> breakpoints and tracks <code>cache_write_tokens</code> separately from plain input tokens in both Monitor and Usage &amp; Costs so cached turns are priced accurately.</p>
+            <p>On supported models, Antigravity Companion places prompt-cache breakpoints and separates cache writes from plain input tokens in Monitor and Usage &amp; Costs so cached turns are priced accurately.</p>
           </details>
         </div>
       </section>
@@ -182,7 +183,7 @@
         <li><a href="./chatgpt-codex.html">Use ChatGPT Codex in Google Antigravity</a></li>
         <li><a href="./openrouter-zdr.html">OpenRouter &amp; Zero Data Retention (ZDR) in Google Antigravity</a></li>
         <li><a href="./ollama-cloud.html">Ollama Cloud in Google Antigravity</a></li>
-        <li><a href="./usage-and-cost-tracking.html">Live Context, Prompt-Cache &amp; Cost Tracking</a></li>
+        <li><a href="./usage-and-cost-tracking.html">Live Context, Prompt Cache &amp; Cost Insights</a></li>
       </ul>
 
       <div class="guide-footer-nav">
@@ -193,10 +194,10 @@
 
   <footer class="site-footer">
     <div class="container footer-grid">
-      <div>Antigravity Companion (<code>agy-companion</code>) · Apache-2.0 Open Source</div>
+      <div>Antigravity Companion (<code>agy-companion</code>) · Apache-2.0</div>
       <div class="footer-links">
         <a href="https://github.com/Jacksunwei/agy-companion" rel="noopener">GitHub</a>
-        <a href="https://github.com/Jacksunwei/agy-companion/blob/main/docs/CHARTER.md" rel="noopener">Charter &amp; Privacy</a>
+        <a href="https://github.com/Jacksunwei/agy-companion/blob/main/docs/CHARTER.md" rel="noopener">Privacy</a>
         <a href="../llms.txt">llms.txt</a>
       </div>
     </div>
