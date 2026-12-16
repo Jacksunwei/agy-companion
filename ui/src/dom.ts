@@ -339,10 +339,10 @@ export interface TooltipController {
   showInfo: (anchorBtn: HTMLElement, content: TooltipContent) => void;
   showRich: (anchorBtn: HTMLElement, content: Node, options?: RichTooltipOptions) => void;
   isOpenInside: (ancestor: HTMLElement) => boolean;
-  onHide: (listener: () => void) => () => void;
+  onHide: (listener: (relatedTarget?: EventTarget | null) => void) => () => void;
   hideIfInside: (ancestor: HTMLElement) => void;
   scheduleHide: () => void;
-  hideNow: () => void;
+  hideNow: (relatedTarget?: EventTarget | null) => void;
   destroy: () => void;
 }
 
@@ -377,7 +377,7 @@ export function createTooltipController(container: HTMLElement): TooltipControll
   let activeAnchor: HTMLElement | null = null;
   let activeExtraClasses: string[] = [];
   let activeOnDismiss: (() => void) | null = null;
-  const hideListeners = new Set<() => void>();
+  const hideListeners = new Set<(relatedTarget?: EventTarget | null) => void>();
 
   const cancelHide = () => {
     if (hideTimer !== null) {
@@ -415,7 +415,7 @@ export function createTooltipController(container: HTMLElement): TooltipControll
     tip.replaceChildren();
   };
 
-  const commitHide = () => {
+  const commitHide = (relatedTarget?: EventTarget | null) => {
     const wasOpen = activeAnchor !== null || tip.classList.contains("visible");
     if (!wasOpen && activeExtraClasses.length === 0 && tip.childNodes.length === 0) {
       fireOnDismiss();
@@ -425,14 +425,14 @@ export function createTooltipController(container: HTMLElement): TooltipControll
     fireOnDismiss();
     if (wasOpen) {
       for (const listener of [...hideListeners]) {
-        listener();
+        listener(relatedTarget);
       }
     }
   };
 
-  const hideNow = () => {
+  const hideNow = (relatedTarget?: EventTarget | null) => {
     cancelHide();
-    commitHide();
+    commitHide(relatedTarget);
   };
 
   const scheduleHide = () => {
@@ -568,7 +568,7 @@ export function createTooltipController(container: HTMLElement): TooltipControll
   const isOpenInside = (ancestor: HTMLElement): boolean =>
     activeAnchor !== null && tip.classList.contains("visible") && ancestor.contains(activeAnchor);
 
-  const onHide = (listener: () => void): (() => void) => {
+  const onHide = (listener: (relatedTarget?: EventTarget | null) => void): (() => void) => {
     hideListeners.add(listener);
     return () => {
       hideListeners.delete(listener);

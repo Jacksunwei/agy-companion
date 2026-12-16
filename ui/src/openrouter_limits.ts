@@ -132,6 +132,165 @@ function buildSpendTile(spec: SpendTileSpec): HTMLElement {
   return tile;
 }
 
+function buildMonitorSpendCell(spec: {
+  label: string;
+  value: string;
+  ariaLabel: string;
+  fillPct?: number | null;
+  tone: SpendToneClass;
+  popoverTitle: string;
+  popoverBadge: string;
+  popoverLines: ReadonlyArray<string>;
+}): HTMLElement {
+  const clsParts = ["monitor-limit-cell"];
+  if (spec.tone) clsParts.push(spec.tone);
+  const cell = el("div", clsParts.join(" "));
+  cell.setAttribute("tabindex", "0");
+
+  const top = el("div", "mlim-top");
+  top.append(
+    el("span", "mlim-label", spec.label),
+    el("strong", "mlim-pct num", spec.value),
+  );
+  cell.append(top);
+
+  if (spec.fillPct !== null && spec.fillPct !== undefined) {
+    const safePct = Number.isFinite(spec.fillPct) ? spec.fillPct : 0;
+    const clamped = Math.max(0, Math.min(100, safePct));
+    cell.setAttribute("role", "progressbar");
+    cell.setAttribute("aria-label", spec.ariaLabel);
+    cell.setAttribute("aria-valuemin", "0");
+    cell.setAttribute("aria-valuemax", "100");
+    cell.setAttribute("aria-valuenow", String(Math.round(clamped)));
+    const track = el("div", "mlim-track");
+    const fill = el("div", "mlim-fill");
+    fill.style.width = `${clamped}%`;
+    track.append(fill);
+    cell.append(track);
+  } else {
+    cell.setAttribute("aria-label", spec.ariaLabel);
+  }
+
+  attachFloatingPopoverEvents(cell, () =>
+    buildPopoverNodes(
+      spec.popoverTitle,
+      spec.popoverBadge,
+      spec.tone,
+      spec.popoverLines,
+    ),
+  );
+  return cell;
+}
+
+export function buildOpenRouterMonitorTiles(
+  status: OpenRouterKeyStatusSnapshot,
+  staleError?: string | null,
+): HTMLElement[] {
+  const effectiveError = (staleError ?? "").trim() || (status.last_error ?? "").trim() || null;
+  const isStale = effectiveError !== null;
+  const staleTone: SpendToneClass = isStale ? "is-disabled" : "";
+  const hasLimit = status.limit_usd !== null && Number.isFinite(status.limit_usd);
+  const byokPolicyLine = status.include_byok_in_limit
+    ? "include_byok_in_limit = true: BYOK inference counts toward Key Limit."
+    : "include_byok_in_limit = false: BYOK spend is tracked separately from Key Limit.";
+
+  if (hasLimit && status.limit_usd !== null) {
+    const limitUsd = status.limit_usd;
+    const effectiveRemaining =
+      limitUsd <= 0
+        ? 0
+        : status.limit_remaining_usd !== null && Number.isFinite(status.limit_remaining_usd)
+          ? Math.max(0, Math.min(limitUsd, status.limit_remaining_usd))
+          : Math.max(0, Math.min(limitUsd, limitUsd - status.usage_usd));
+    const remainingPct =
+      limitUsd <= 0 ? 0 : Math.max(0, Math.min(100, (effectiveRemaining / limitUsd) * 100));
+    const rounded = Math.round(remainingPct);
+
+    let limitTone: SpendToneClass = staleTone;
+    if (!isStale) {
+      if (limitUsd <= 0 || remainingPct <= 0 || rounded <= 5) {
+        limitTone = "is-danger";
+      } else if (rounded <= 20) {
+        limitTone = "is-warn";
+      }
+    }
+
+    const cadenceDesc = status.limit_reset
+      ? `${status.limit_reset.toLowerCase()} reset`
+      : "no reset cadence";
+
+    return [
+      buildMonitorSpendCell({
+        label: "1d",
+        value: formatExactUsd(status.usage_daily_usd),
+        ariaLabel: `Today's OpenRouter spend ${formatExactUsd(status.usage_daily_usd)}`,
+        fillPct: null,
+        tone: staleTone,
+        popoverTitle: "Today's spend (UTC)",
+        popoverBadge: formatExactUsd(status.usage_daily_usd),
+        popoverLines: [
+          status.byok_usage_daily_usd > 0
+            ? `OpenRouter credits: ${formatExactUsd(status.usage_daily_usd)} \u00b7 BYOK: ${formatExactUsd(status.byok_usage_daily_usd)}`
+            : "Direct OpenRouter credit spend since 00:00 UTC.",
+          byokPolicyLine,
+        ],
+      }),
+      buildMonitorSpendCell({
+        label: "Cap",
+        value: `${rounded}%`,
+        ariaLabel: "OpenRouter key credit limit remaining",
+        fillPct: remainingPct,
+        tone: limitTone,
+        popoverTitle: "Key credit limit",
+        popoverBadge: `${rounded}% left`,
+        popoverLines: [
+          `${formatExactUsd(effectiveRemaining)} remaining of ${formatCapUsd(limitUsd)} (${cadenceDesc}).`,
+          byokPolicyLine,
+        ],
+      }),
+    ];
+  }
+
+  return [
+    buildMonitorSpendCell({
+      label: "1d",
+      value: formatExactUsd(status.usage_daily_usd),
+      ariaLabel: `Today's OpenRouter spend ${formatExactUsd(status.usage_daily_usd)}`,
+      fillPct: null,
+      tone: staleTone,
+      popoverTitle: "Today's spend (UTC)",
+      popoverBadge: formatExactUsd(status.usage_daily_usd),
+      popoverLines: [
+        "Key has no per-key credit cap (limit == null).",
+        "Spend draws from account credit balance.",
+      ],
+    }),
+    buildMonitorSpendCell({
+      label: "7d",
+      value: formatExactUsd(status.usage_weekly_usd),
+      ariaLabel: `7-day OpenRouter spend ${formatExactUsd(status.usage_weekly_usd)}`,
+      fillPct: null,
+      tone: staleTone,
+      popoverTitle: "7-day spend",
+      popoverBadge: formatExactUsd(status.usage_weekly_usd),
+      popoverLines: ["OpenRouter weekly spend window (Mon 00:00 UTC)."],
+    }),
+    buildMonitorSpendCell({
+      label: "30d",
+      value: formatExactUsd(status.usage_monthly_usd),
+      ariaLabel: `30-day OpenRouter spend ${formatExactUsd(status.usage_monthly_usd)}`,
+      fillPct: null,
+      tone: staleTone,
+      popoverTitle: "30-day spend",
+      popoverBadge: formatExactUsd(status.usage_monthly_usd),
+      popoverLines: [
+        "OpenRouter monthly spend window (1st of month UTC).",
+        "No progress bar shown when limit == null.",
+      ],
+    }),
+  ];
+}
+
 export function createOpenRouterLimitsView(): OpenRouterLimitsView {
   const root = el("section", "divider codex-limits");
   const hdr = el("div", "sec-h");

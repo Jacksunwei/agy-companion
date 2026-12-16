@@ -1,5 +1,9 @@
 import { mergeSessionModelRows, rankBreakdownRows, safeNonNeg, safeNonNegSum } from "./breakdown.ts";
-import { hideQuotaPopoverIfInside } from "./codex_limits.ts";
+import {
+  hideQuotaPopoverIfInside,
+  isQuotaPopoverOpenInside,
+  onQuotaPopoverHide,
+} from "./codex_limits.ts";
 import { buildMonitorLimitsCard, monitorLimitsSignature } from "./monitor_limits.ts";
 import {
   createIcon,
@@ -128,6 +132,15 @@ export function createMonitorController(
   let pendingScoped = true;
   let resizeObserver: ResizeObserver | null = null;
   let destroyed = false;
+  const doc = panel.ownerDocument ?? (typeof document !== "undefined" ? document : null);
+
+  const isFocusInside = (excludedRelatedTarget?: EventTarget | null): boolean => {
+    if (excludedRelatedTarget !== undefined) {
+      return Boolean(excludedRelatedTarget && panel.contains(excludedRelatedTarget as Node));
+    }
+    const active = doc?.activeElement ?? null;
+    return active !== null && panel.contains(active as Node);
+  };
 
   const disconnectObserver = (): void => {
     if (resizeObserver) {
@@ -158,15 +171,28 @@ export function createMonitorController(
     }
   };
 
-  const unsubscribeHide = tooltip.onHide(() => {
+  const flushPending = (excludedRelatedTarget?: EventTarget | null): void => {
     if (destroyed || panel.hidden || pendingState === null) return;
+    if (
+      tooltip.isOpenInside(panel) ||
+      isQuotaPopoverOpenInside(panel) ||
+      isFocusInside(excludedRelatedTarget)
+    ) {
+      return;
+    }
     const next = pendingState;
     const nextScoped = pendingScoped;
     pendingState = null;
     if (computeMonitorSignature(next, nextScoped) !== lastSig) {
       commit(next, nextScoped);
     }
-  });
+  };
+  const onFocusOut = (event: Event): void => {
+    flushPending((event as { relatedTarget?: EventTarget | null }).relatedTarget ?? null);
+  };
+  panel.addEventListener("focusout", onFocusOut);
+  const unsubscribeHide = tooltip.onHide((related) => flushPending(related));
+  const unsubscribeQuotaHide = onQuotaPopoverHide(doc, (related) => flushPending(related));
 
   return {
     update: (state: AppState, scoped = true): void => {
@@ -176,7 +202,7 @@ export function createMonitorController(
         pendingState = null;
         return;
       }
-      if (tooltip.isOpenInside(panel)) {
+      if (tooltip.isOpenInside(panel) || isQuotaPopoverOpenInside(panel) || isFocusInside()) {
         pendingState = state;
         pendingScoped = scoped;
         return;
@@ -190,8 +216,10 @@ export function createMonitorController(
       destroyed = true;
       pendingState = null;
       disconnectObserver();
+      panel.removeEventListener("focusout", onFocusOut);
       hideQuotaPopoverIfInside(panel);
       unsubscribeHide();
+      unsubscribeQuotaHide();
     },
   };
 }
@@ -386,7 +414,7 @@ export function buildLiveCard(
       infoBtn.addEventListener("mouseenter", () => tooltip.showInfo(infoBtn, tipContent));
       infoBtn.addEventListener("mouseleave", () => tooltip.scheduleHide());
       infoBtn.addEventListener("focus", () => tooltip.showInfo(infoBtn, tipContent));
-      infoBtn.addEventListener("blur", () => tooltip.hideNow());
+      infoBtn.addEventListener("blur", (e) => tooltip.hideNow((e as { relatedTarget?: EventTarget | null }).relatedTarget ?? null));
     }
     windowLimit.append(infoBtn);
   }
@@ -489,28 +517,18 @@ function buildCallStrip(
       Number.isFinite(call.latency_ms) && call.latency_ms > 0 ? formatLatencyMs(call.latency_ms) : "";
     const descLine = latencyText ? `${modelDesc} \u00b7 ${latencyText}` : modelDesc;
 
-    const callInput = Number.isFinite(call.input_tokens) ? Math.max(0, call.input_tokens) : 0;
-    const callCached = Number.isFinite(call.cached_tokens)
-      ? Math.min(callInput, Math.max(0, call.cached_tokens))
-      : 0;
-    const callOutput = Number.isFinite(call.output_tokens) ? Math.max(0, call.output_tokens) : 0;
-    const callReasoning = Number.isFinite(call.reasoning_tokens)
-      ? Math.max(0, call.reasoning_tokens)
-      : 0;
-    const callCacheWrite = Number.isFinite(call.cache_write_tokens)
-      ? Math.max(0, call.cache_write_tokens ?? 0)
-      : 0;
+    const callInput = safeNonNeg(call.input_tokens);
+    const callCached = Math.min(callInput, safeNonNeg(call.cached_tokens));
+    const callOutput = safeNonNeg(call.output_tokens);
+    const callReasoning = safeNonNeg(call.reasoning_tokens);
+    const callCacheWrite = safeNonNeg(call.cache_write_tokens ?? 0);
     const inputPart =
       callInput > 0
         ? `${formatCompactTokens(callInput)} in (${Math.round((callCached / callInput) * 100)}% cache)`
         : `${formatCompactTokens(callInput)} in`;
     const metaParts = [inputPart, `${formatCompactTokens(callOutput)} out`];
-    if (callReasoning > 0) {
-      metaParts.push(`${formatCompactTokens(callReasoning)} think`);
-    }
-    if (callCacheWrite > 0) {
-      metaParts.push(`${formatCompactTokens(callCacheWrite)} cache write`);
-    }
+    if (callReasoning > 0) metaParts.push(`${formatCompactTokens(callReasoning)} think`);
+    if (callCacheWrite > 0) metaParts.push(`${formatCompactTokens(callCacheWrite)} cache write`);
     const metaLine = metaParts.join(" \u00b7 ");
     const callTime = formatTimeHHMM(call.timestamp_ms);
 
@@ -536,7 +554,7 @@ function buildCallStrip(
         setActivePill(dot);
         tooltip.showInfo(dot, tipContent);
       });
-      dot.addEventListener("blur", () => tooltip.hideNow());
+      dot.addEventListener("blur", (e) => tooltip.hideNow((e as { relatedTarget?: EventTarget | null }).relatedTarget ?? null));
     } else {
       dot.addEventListener("focus", () => setActivePill(dot));
     }
@@ -551,14 +569,7 @@ function buildCallStrip(
       tooltip?.hideNow();
       return;
     }
-    if (
-      event.key !== "ArrowLeft" &&
-      event.key !== "ArrowRight" &&
-      event.key !== "Home" &&
-      event.key !== "End"
-    ) {
-      return;
-    }
+    if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
     const visiblePills = pillBtns.filter((btn) => !btn.hidden);
     if (visiblePills.length === 0) return;
 
@@ -566,20 +577,12 @@ function buildCallStrip(
     const currentIdx =
       activeIdx !== -1
         ? activeIdx
-        : Math.max(
-            0,
-            visiblePills.findIndex((btn) => btn.getAttribute("tabindex") === "0"),
-          );
+        : Math.max(0, visiblePills.findIndex((btn) => btn.getAttribute("tabindex") === "0"));
     let nextIdx = currentIdx;
-    if (event.key === "ArrowLeft") {
-      nextIdx = Math.max(0, currentIdx - 1);
-    } else if (event.key === "ArrowRight") {
-      nextIdx = Math.min(visiblePills.length - 1, currentIdx + 1);
-    } else if (event.key === "Home") {
-      nextIdx = 0;
-    } else if (event.key === "End") {
-      nextIdx = visiblePills.length - 1;
-    }
+    if (event.key === "ArrowLeft") nextIdx = Math.max(0, currentIdx - 1);
+    else if (event.key === "ArrowRight") nextIdx = Math.min(visiblePills.length - 1, currentIdx + 1);
+    else if (event.key === "Home") nextIdx = 0;
+    else nextIdx = visiblePills.length - 1;
     event.preventDefault();
     const targetBtn = visiblePills[nextIdx];
     if (targetBtn) {
@@ -612,11 +615,9 @@ function latestCallCachePct(stats: StatsSnapshot | null): number | null {
   const calls = stats?.recent_calls ?? [];
   const latest = calls.length > 0 ? calls[calls.length - 1] : null;
   if (!latest) return null;
-  const input = Number.isFinite(latest.input_tokens) ? Math.max(0, latest.input_tokens) : 0;
+  const input = safeNonNeg(latest.input_tokens);
   if (input <= 0) return null;
-  const cached = Number.isFinite(latest.cached_tokens)
-    ? Math.min(input, Math.max(0, latest.cached_tokens))
-    : 0;
+  const cached = Math.min(input, safeNonNeg(latest.cached_tokens));
   return Math.min(100, Math.round((cached / input) * 100));
 }
 
@@ -773,7 +774,7 @@ export function buildConversationCard(
     costInfoBtn.addEventListener("mouseenter", () => tooltip.showInfo(costInfoBtn, tipContent));
     costInfoBtn.addEventListener("mouseleave", () => tooltip.scheduleHide());
     costInfoBtn.addEventListener("focus", () => tooltip.showInfo(costInfoBtn, tipContent));
-    costInfoBtn.addEventListener("blur", () => tooltip.hideNow());
+    costInfoBtn.addEventListener("blur", (e) => tooltip.hideNow((e as { relatedTarget?: EventTarget | null }).relatedTarget ?? null));
   }
   labelWrap.append(costInfoBtn);
   costHdr.append(labelWrap, el("span", "cost-foot-val num", costText));
@@ -1025,6 +1026,12 @@ export function buildMonitorView(
   const stats = snap?.stats ?? null;
   const session = snap?.session_usage ?? null;
 
+  const appendLimits = (target: DocumentFragment): DocumentFragment => {
+    const limitsCard = buildMonitorLimitsCard(state);
+    if (limitsCard) target.append(limitsCard);
+    return target;
+  };
+
   // The log is the only source of a session number, so its states come first — but the
   // cause decides the copy: no scope or no telemetry is not "the log is broken".
   if (!session || !session.totals) {
@@ -1037,28 +1044,22 @@ export function buildMonitorView(
       const live = buildLiveCard(stats, modelPresets(snap), false, tooltip);
       if (live.childNodes.length > 0) card.append(live);
       frag.append(card);
-      return frag;
+      return appendLimits(frag);
     }
     if (!scoped) {
       const card = statusCard(NO_CALLS_COPY, "", "");
       const live = buildLiveCard(stats, modelPresets(snap), false, tooltip);
       if (live.childNodes.length > 0) card.append(live);
       frag.append(card);
-      const limitsCard = buildMonitorLimitsCard(state);
-      if (limitsCard) frag.append(limitsCard);
-      return frag;
+      return appendLimits(frag);
     }
-    frag.append(
-      statusCard(UNAVAILABLE_COPY, "", "is-partial"),
-    );
+    frag.append(statusCard(UNAVAILABLE_COPY, "", "is-partial"));
     if (stats && safeNonNeg(stats.usage?.requests ?? 0) > 0) {
       const card = el("section", "card");
       card.append(buildLiveCard(stats, modelPresets(snap), false, tooltip));
       frag.append(card);
     }
-    const unavailableLimits = buildMonitorLimitsCard(state);
-    if (unavailableLimits) frag.append(unavailableLimits);
-    return frag;
+    return appendLimits(frag);
   }
 
   if (safeNonNeg(session.totals.requests) <= 0) {
@@ -1072,9 +1073,7 @@ export function buildMonitorView(
       if (live.childNodes.length > 0) card.append(live);
     }
     frag.append(card);
-    const idleLimits = buildMonitorLimitsCard(state);
-    if (idleLimits) frag.append(idleLimits);
-    return frag;
+    return appendLimits(frag);
   }
 
   const presets = modelPresets(snap);
@@ -1086,7 +1085,5 @@ export function buildMonitorView(
   const byModelCard = buildByModelCard(session, presets);
   if (byModelCard) frag.append(byModelCard);
 
-  const limitsCard = buildMonitorLimitsCard(state);
-  if (limitsCard) frag.append(limitsCard);
-  return frag;
+  return appendLimits(frag);
 }
