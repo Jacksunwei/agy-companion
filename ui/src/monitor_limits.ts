@@ -1,4 +1,4 @@
-import { buildAntigravityGroupGrid } from "./antigravity_quota.ts";
+import { buildAntigravityGroupTiles } from "./antigravity_quota.ts";
 import {
   buildCodexLimitTiles,
   buildOllamaLimitTiles,
@@ -6,12 +6,20 @@ import {
 } from "./codex_limits.ts";
 import { el } from "./dom.ts";
 import { buildOpenCodeGoLimitTiles } from "./opencode_go.ts";
+import { buildOpenRouterMonitorTiles } from "./openrouter_limits.ts";
 import type { AppState } from "./types.ts";
 
 function isIsoElapsed(raw: string | null | undefined, nowMs: number): boolean {
   if (!raw) return false;
   const ms = Date.parse(raw);
   return Number.isFinite(ms) && ms <= nowMs;
+}
+
+function formatAntigravityRowLabel(displayName: string): string {
+  return displayName
+    .trim()
+    .replace(/\s+models$/i, "")
+    .replace(/\s+and\s+/i, " & ");
 }
 
 export function monitorLimitsSignature(state: AppState, nowMs = Date.now()): unknown {
@@ -22,8 +30,8 @@ export function monitorLimitsSignature(state: AppState, nowMs = Date.now()): unk
     ? agy.groups.map((g) => g.buckets.map((b) => b.resets_at_ms !== null && b.resets_at_ms <= nowMs))
     : null;
 
-  const ocgoConfigured = state.openCodeGoConfigured === true;
-  const ocgoUsage = ocgoConfigured ? (state.openCodeGoUsage ?? null) : null;
+  const ocgoEnabled = state.openCodeGoConfigured === true && state.openCodeGoEnabled === true;
+  const ocgoUsage = ocgoEnabled ? (state.openCodeGoUsage ?? null) : null;
   const ocgoResets = ocgoUsage
     ? [
         isIsoElapsed(ocgoUsage.rolling?.resets_at, nowMs),
@@ -32,8 +40,10 @@ export function monitorLimitsSignature(state: AppState, nowMs = Date.now()): unk
       ]
     : null;
 
-  const codexAuthed = snap?.config.providers.codex.authenticated === true;
-  const codexLimits = codexAuthed ? (snap?.codex_usage_limits ?? null) : null;
+  const codexEnabled =
+    snap?.config.providers.codex.authenticated === true &&
+    snap.config.providers.codex.enabled_models.length > 0;
+  const codexLimits = codexEnabled ? (snap?.codex_usage_limits ?? null) : null;
   const codexResets = codexLimits
     ? [
         codexLimits.five_hour?.resets_at != null ? codexLimits.five_hour.resets_at * 1000 <= nowMs : null,
@@ -41,8 +51,10 @@ export function monitorLimitsSignature(state: AppState, nowMs = Date.now()): unk
       ]
     : null;
 
-  const ollamaConfigured = snap?.config.providers.ollama.api_key_configured === true;
-  const ollamaSnap = ollamaConfigured ? (snap?.ollama_balance?.snapshot ?? null) : null;
+  const ollamaEnabled =
+    snap?.config.providers.ollama.api_key_configured === true &&
+    snap.config.providers.ollama.enabled_models.length > 0;
+  const ollamaSnap = ollamaEnabled ? (snap?.ollama_balance?.snapshot ?? null) : null;
   const ollamaResets = ollamaSnap
     ? [
         ollamaSnap.included ? isIsoElapsed(ollamaSnap.included.period_until, nowMs) : null,
@@ -51,36 +63,58 @@ export function monitorLimitsSignature(state: AppState, nowMs = Date.now()): unk
       ]
     : null;
 
+  const openrouterEnabled =
+    snap?.config.providers.openrouter.api_key_configured === true &&
+    snap.config.providers.openrouter.enabled_models.length > 0;
+  const openrouterStatus = openrouterEnabled
+    ? (state.openrouterKeyStatus ?? snap?.openrouter_key_status ?? null)
+    : null;
+  const openrouterError = openrouterEnabled
+    ? ((state.openrouterKeyStaleError ?? openrouterStatus?.last_error ?? "").trim() || null)
+    : null;
+
   return [
     agy,
     agyResets,
-    ocgoConfigured,
+    ocgoEnabled,
     ocgoUsage,
-    ocgoConfigured ? (state.openCodeGoUsageError ?? null) : null,
-    ocgoConfigured ? state.openCodeGoUsageLoading === true : false,
+    ocgoEnabled ? (state.openCodeGoUsageError ?? null) : null,
+    ocgoEnabled ? state.openCodeGoUsageLoading === true : false,
     ocgoResets,
-    codexAuthed,
+    codexEnabled,
     codexLimits,
     codexResets,
-    ollamaConfigured,
+    ollamaEnabled,
     ollamaSnap,
     ollamaResets,
+    openrouterEnabled,
+    openrouterStatus,
+    openrouterError,
     localDayKey(now),
   ];
 }
 
-function buildSectionHeader(
-  badgeText: string,
-  builtin: boolean,
-  subtitle?: string,
+function buildLimitRowStrip(
+  label: string,
+  isProvider: boolean,
+  pills: HTMLElement[],
+  note?: string | null,
+  isSubrow = false,
 ): HTMLElement {
-  const row = el("div", "sec-h");
-  const left = el("span", "bk-name");
-  left.append(el("span", builtin ? "tag" : "tag tag-brand", badgeText));
-  if (subtitle) {
-    left.append(el("span", "bk-name-text", subtitle));
+  const row = el("div", isSubrow ? "monitor-limit-row is-subrow" : "monitor-limit-row");
+  const labelEl = el(
+    "span",
+    isProvider ? "monitor-limit-label is-provider" : "monitor-limit-label",
+    label,
+  );
+  labelEl.title = label;
+  const pillsWrap = el("div", "monitor-limit-pills");
+  if (pills.length > 0) {
+    pillsWrap.append(...pills);
+  } else if (note) {
+    pillsWrap.append(el("span", "monitor-limit-note", note));
   }
-  row.append(left);
+  row.append(labelEl, pillsWrap);
   return row;
 }
 
@@ -89,71 +123,89 @@ export function buildMonitorLimitsCard(
   now = new Date(),
 ): HTMLElement | null {
   const snap = state.snapshot;
-  const sections: HTMLElement[] = [];
-
-  const appendSection = (header: HTMLElement, content: HTMLElement): void => {
-    const sec = el("section", sections.length === 0 ? "monitor-limit-group" : "divider monitor-limit-group");
-    sec.append(header, content);
-    sections.push(sec);
-  };
+  const rows: HTMLElement[] = [];
 
   const agy = snap?.antigravity_subscription ?? null;
   if (agy && agy.groups.length > 0) {
+    const agyRows: HTMLElement[] = [];
     for (const group of agy.groups) {
-      appendSection(
-        buildSectionHeader("Antigravity", true, group.display_name),
-        buildAntigravityGroupGrid(group, now),
-      );
+      const pills = buildAntigravityGroupTiles(group, now, true);
+      if (pills.length > 0) {
+        agyRows.push(
+          buildLimitRowStrip(formatAntigravityRowLabel(group.display_name), false, pills, null, true),
+        );
+      }
+    }
+    if (agyRows.length > 0) {
+      const groupWrap = el("div", "monitor-limit-group");
+      const groupRows = el("div", "monitor-limit-group-rows");
+      groupRows.append(...agyRows);
+      groupWrap.append(el("div", "monitor-limit-group-hdr", "Antigravity"), groupRows);
+      rows.push(groupWrap);
     }
   }
 
-  if (state.openCodeGoConfigured === true) {
-    const ocgoUsage = state.openCodeGoUsage ?? null;
-    const tiles = ocgoUsage ? buildOpenCodeGoLimitTiles(ocgoUsage, now) : [];
-    const body = el("div");
-    if (tiles.length > 0) {
-      const grid = el("div", tiles.length >= 3 ? "quota-grid cols-3" : "quota-grid");
-      grid.append(...tiles);
-      body.append(grid);
+  if (
+    snap?.config.providers.codex.authenticated === true &&
+    snap.config.providers.codex.enabled_models.length > 0 &&
+    snap.codex_usage_limits
+  ) {
+    const pills = buildCodexLimitTiles(snap.codex_usage_limits, now, true);
+    if (pills.length > 0) {
+      rows.push(buildLimitRowStrip("Codex", true, pills));
     }
+  }
+
+  if (
+    snap?.config.providers.ollama.api_key_configured === true &&
+    snap.config.providers.ollama.enabled_models.length > 0 &&
+    snap.ollama_balance?.snapshot
+  ) {
+    const pills = buildOllamaLimitTiles(snap.ollama_balance.snapshot, now, true);
+    if (pills.length > 0) {
+      rows.push(buildLimitRowStrip("Ollama", true, pills));
+    }
+  }
+
+  if (
+    snap?.config.providers.openrouter.api_key_configured === true &&
+    snap.config.providers.openrouter.enabled_models.length > 0
+  ) {
+    const openrouterStatus = state.openrouterKeyStatus ?? snap.openrouter_key_status ?? null;
+    const openrouterError =
+      (state.openrouterKeyStaleError ?? openrouterStatus?.last_error ?? "").trim() || null;
+    const pills = openrouterStatus
+      ? buildOpenRouterMonitorTiles(openrouterStatus, state.openrouterKeyStaleError)
+      : [];
+    if (pills.length > 0 || openrouterError) {
+      rows.push(buildLimitRowStrip("OpenRouter", true, pills, openrouterError));
+    }
+  }
+
+  if (state.openCodeGoConfigured === true && state.openCodeGoEnabled === true) {
+    const ocgoUsage = state.openCodeGoUsage ?? null;
+    const pills = ocgoUsage ? buildOpenCodeGoLimitTiles(ocgoUsage, now, true) : [];
     const note =
       state.openCodeGoUsageError ??
-      (tiles.length > 0
+      (pills.length > 0
         ? null
         : state.openCodeGoUsageLoading
-          ? "Loading usage limits\u2026"
-          : "Usage limits unavailable");
-    if (note) {
-      body.append(el("p", "codex-limit-note", note));
-    }
-    appendSection(buildSectionHeader("OpenCode Go", false), body);
-  }
-
-  if (snap?.config.providers.codex.authenticated === true && snap.codex_usage_limits) {
-    const tiles = buildCodexLimitTiles(snap.codex_usage_limits, now);
-    if (tiles.length > 0) {
-      const grid = el("div", "quota-grid");
-      grid.append(...tiles);
-      appendSection(buildSectionHeader("Codex", false), grid);
+          ? "Loading\u2026"
+          : "Unavailable");
+    if (pills.length > 0 || note) {
+      rows.push(buildLimitRowStrip("OpenCode Go", true, pills, note));
     }
   }
 
-  if (snap?.config.providers.ollama.api_key_configured === true && snap.ollama_balance?.snapshot) {
-    const tiles = buildOllamaLimitTiles(snap.ollama_balance.snapshot, now);
-    if (tiles.length > 0) {
-      const grid = el("div", "quota-grid");
-      grid.append(...tiles);
-      appendSection(buildSectionHeader("Ollama", false), grid);
-    }
-  }
-
-  if (sections.length === 0) {
+  if (rows.length === 0) {
     return null;
   }
 
   const card = el("section", "card monitor-limits-card");
   const hdr = el("div", "sec-h");
   hdr.append(el("h2", "sec-t", "Usage limits"));
-  card.append(hdr, ...sections);
+  const list = el("div", "monitor-limits-list");
+  list.append(...rows);
+  card.append(hdr, list);
   return card;
 }

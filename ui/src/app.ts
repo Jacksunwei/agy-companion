@@ -269,9 +269,10 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       bumpSnapshotEpoch: () => {
         state.snapshotEpoch += 1;
       },
-      onStatusChange: (configured) => {
+      onStatusChange: (configured, hasEnabledModels) => {
         if (lifecycle.isDestroyed()) return;
         state.openCodeGoConfigured = configured;
+        state.openCodeGoEnabled = configured && hasEnabledModels;
         if (!configured) {
           state.openCodeGoUsage = null;
           state.openCodeGoUsageError = null;
@@ -491,7 +492,12 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       usageLoader.applyCachedIfValid();
     }
     renderAll();
-    if ((tab === "settings" || tab === "monitor") && state.connected && !state.standalone) {
+    if (
+      (tab === "settings" ||
+        (tab === "monitor" && state.openCodeGoConfigured === true && state.openCodeGoEnabled === true)) &&
+      state.connected &&
+      !state.standalone
+    ) {
       void settingsView.openCodeGo.refreshUsage();
     }
     if (tab === "usage" && state.connected && !state.standalone) {
@@ -595,6 +601,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     } else if (
       state.activeTab === "monitor" &&
       state.openCodeGoConfigured === true &&
+      state.openCodeGoEnabled === true &&
       state.connected &&
       !state.standalone
     ) {

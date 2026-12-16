@@ -16,29 +16,42 @@ const WINDOW_LABELS: Record<AntigravityQuotaWindow, string> = {
   weekly: "Weekly limit",
 };
 
-export function buildAntigravityGroupGrid(group: AntigravityQuotaGroup, now: Date): HTMLElement {
-  const grid = el("div", "quota-grid");
+const WINDOW_SHORT_LABELS: Record<AntigravityQuotaWindow, string> = {
+  "5h": "5h",
+  weekly: "Wk",
+};
+
+export function buildAntigravityGroupTiles(
+  group: AntigravityQuotaGroup,
+  now: Date,
+  compact = false,
+): HTMLElement[] {
   const weeklyExhausted = group.buckets.some(
     (b) => b.window === "weekly" && b.remaining_fraction <= 0,
   );
-  for (const bucket of group.buckets) {
+  return group.buckets.map((bucket) => {
     const label = WINDOW_LABELS[bucket.window];
     const cappedByWeekly = bucket.window === "5h" && weeklyExhausted;
-    grid.append(
-      buildQuotaRow(
-        {
-          label,
-          ariaLabel: `${group.display_name} ${label} remaining`,
-          remainingPercent: cappedByWeekly ? 0 : bucket.remaining_fraction * 100,
-          resetsAtMs: bucket.resets_at_ms,
-          disabled: cappedByWeekly
-            ? bucket.disabled || bucket.remaining_fraction > 0
-            : bucket.disabled,
-        },
-        now,
-      ),
+    return buildQuotaRow(
+      {
+        label,
+        shortLabel: compact ? WINDOW_SHORT_LABELS[bucket.window] : undefined,
+        compact,
+        ariaLabel: `${group.display_name} ${label} remaining`,
+        remainingPercent: cappedByWeekly ? 0 : bucket.remaining_fraction * 100,
+        resetsAtMs: bucket.resets_at_ms,
+        disabled: cappedByWeekly
+          ? bucket.disabled || bucket.remaining_fraction > 0
+          : bucket.disabled,
+      },
+      now,
     );
-  }
+  });
+}
+
+export function buildAntigravityGroupGrid(group: AntigravityQuotaGroup, now: Date): HTMLElement {
+  const grid = el("div", "quota-grid");
+  grid.append(...buildAntigravityGroupTiles(group, now, false));
   return grid;
 }
 

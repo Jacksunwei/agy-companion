@@ -493,6 +493,7 @@ export function createInitialAppState(): AppState {
 
     opencodeGoBusy: false,
     openCodeGoConfigured: false,
+    openCodeGoEnabled: false,
 
     usageRange: "7d",
     usageUnit: "usd",

@@ -612,6 +612,7 @@ export interface AppState {
 
   opencodeGoBusy?: boolean;
   openCodeGoConfigured?: boolean;
+  openCodeGoEnabled?: boolean;
   openCodeGoUsage?: OpenCodeGoUsage | null;
   openCodeGoUsageError?: string | null;
   openCodeGoUsageLoading?: boolean;

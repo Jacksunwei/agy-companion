@@ -167,19 +167,25 @@ function parseIsoMs(raw: string | null | undefined): number | null {
 }
 
 /** Remaining-quota tiles (same widget as Codex limits) for each reported usage window. */
-export function buildOpenCodeGoLimitTiles(usage: OpenCodeGoUsage, now: Date): HTMLElement[] {
-  const windows: Array<[string, OpenCodeGoUsageWindow | null | undefined]> = [
-    ["5-hour limit", usage.rolling],
-    ["Weekly limit", usage.weekly],
-    ["Monthly limit", usage.monthly],
+export function buildOpenCodeGoLimitTiles(
+  usage: OpenCodeGoUsage,
+  now: Date,
+  compact = false,
+): HTMLElement[] {
+  const windows: Array<[string, string, OpenCodeGoUsageWindow | null | undefined]> = [
+    ["5-hour limit", "5h", usage.rolling],
+    ["Weekly limit", "Wk", usage.weekly],
+    ["Monthly limit", "Mo", usage.monthly],
   ];
   const tiles: HTMLElement[] = [];
-  for (const [label, window] of windows) {
+  for (const [label, shortLabel, window] of windows) {
     if (!window) continue;
     tiles.push(
       buildQuotaRow(
         {
           label,
+          shortLabel: compact ? shortLabel : undefined,
+          compact,
           ariaLabel: `${label} remaining`,
           remainingPercent: 100 - window.percent,
           resetsAtMs: parseIsoMs(window.resets_at),
@@ -236,7 +242,7 @@ export interface OpenCodeGoCardDeps {
   isExternalWriteBusy?: () => boolean;
   onBusyChange?: (busy: boolean) => void;
   bumpSnapshotEpoch?: () => void;
-  onStatusChange?: (configured: boolean) => void;
+  onStatusChange?: (configured: boolean, hasEnabledModels: boolean) => void;
   onUsageChange?: (
     usage: OpenCodeGoUsage | null,
     error: string | null,
@@ -570,7 +576,10 @@ export function createOpenCodeGoCard(deps: OpenCodeGoCardDeps): OpenCodeGoCardCo
           keySection.clearKeyInputDom();
         }
         setLiveOpenCodeGoModelPrices(outcome.data.supported_models);
-        deps.onStatusChange?.(outcome.data.api_key_configured);
+        deps.onStatusChange?.(
+          outcome.data.api_key_configured,
+          outcome.data.enabled_models.length > 0,
+        );
         showFeedback("ok", okText);
         deps.onCatalogMutated?.(outcome.data.ls_catalog_refreshed === true);
       } else {
@@ -645,7 +654,10 @@ export function createOpenCodeGoCard(deps: OpenCodeGoCardDeps): OpenCodeGoCardCo
         status = outcome.data;
         setLiveOpenCodeGoModelPrices(outcome.data.supported_models);
         clearConfirmOpen = false;
-        deps.onStatusChange?.(outcome.data.api_key_configured);
+        deps.onStatusChange?.(
+          outcome.data.api_key_configured,
+          outcome.data.enabled_models.length > 0,
+        );
       }
       render();
       await loadUsage();
