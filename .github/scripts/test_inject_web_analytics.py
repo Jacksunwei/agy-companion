@@ -181,6 +181,9 @@ class TestInjectWebAnalytics(unittest.TestCase):
                 for rel, raw_before in before.items():
                     if not rel.endswith(".html"):
                         self.assertEqual(after[rel], raw_before, msg=rel)
+                google_rel = "google4d97eeec31df1a90.html"
+                self.assertIn(google_rel, after)
+                self.assertEqual(after[google_rel], before[google_rel])
 
     def test_injection_is_idempotent_across_repeated_runs(self) -> None:
         site_dir = self._copy_docs_site("site_idempotent")
@@ -277,6 +280,28 @@ class TestInjectWebAnalytics(unittest.TestCase):
         self.assertTrue(proc.stderr.strip())
         self.assertNotIn("Traceback", proc.stderr)
         self.assertNotIn("can't open file", proc.stderr)
+
+    def test_google_site_verification_file_is_skipped_and_untouched(self) -> None:
+        site_dir = self.tmp_path / "google_verification_site"
+        site_dir.mkdir()
+        index = site_dir / "index.html"
+        index.write_text(
+            "<!doctype html><html><body><p>home</p></body></html>\n",
+            encoding="utf-8",
+        )
+        verify_name = "google4d97eeec31df1a90.html"
+        verify_file = site_dir / verify_name
+        verify_content = f"google-site-verification: {verify_name}"
+        verify_file.write_text(verify_content, encoding="utf-8")
+
+        proc = _run_injector(site_dir, VALID_TOKEN)
+
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        self.assertIn("injected beacon into 1 file(s)", proc.stdout)
+        self.assertEqual(verify_file.read_text(encoding="utf-8"), verify_content)
+        self.assertEqual(
+            len(BEACON_SCRIPT_RE.findall(index.read_text(encoding="utf-8"))), 1
+        )
 
     def test_html_missing_closing_body_fails_and_names_file(self) -> None:
         site_dir = self.tmp_path / "missing_body_site"

@@ -17,6 +17,16 @@ TOKEN_PATTERN = re.compile(r"[A-Za-z0-9_-]{8,128}")
 BEACON_SCRIPT_SRC = "https://static.cloudflareinsights.com/beacon.min.js"
 BEACON_MARKER = "static.cloudflareinsights.com/beacon.min.js"
 BODY_CLOSE_RE = re.compile(r"</body>", re.IGNORECASE)
+GOOGLE_VERIFICATION_FILENAME_RE = re.compile(r"google[0-9a-f]+\.html", re.IGNORECASE)
+GOOGLE_VERIFICATION_CONTENT_PREFIX = "google-site-verification:"
+
+
+def is_google_site_verification(rel_posix: str, text: str) -> bool:
+    if "/" in rel_posix:
+        return False
+    if not GOOGLE_VERIFICATION_FILENAME_RE.fullmatch(rel_posix):
+        return False
+    return text.lstrip().startswith(GOOGLE_VERIFICATION_CONTENT_PREFIX)
 
 
 def build_beacon_snippet(token: str) -> str:
@@ -67,6 +77,9 @@ def inject_site(site_dir: pathlib.Path, token: str) -> tuple[int, int]:
 
     for rel_posix, html_path in html_files:
         text = html_path.read_text(encoding="utf-8")
+        if is_google_site_verification(rel_posix, text):
+            skipped += 1
+            continue
         if BEACON_MARKER in text:
             skipped += 1
             continue
