@@ -281,6 +281,18 @@ export interface OllamaBalanceSnapshot {
   plan_tier?: string | null;
 }
 
+export interface OpenCodeGoUsageWindow {
+  status: string;
+  percent: number;
+  resets_at?: string | null;
+}
+
+export interface OpenCodeGoUsage {
+  rolling?: OpenCodeGoUsageWindow | null;
+  weekly?: OpenCodeGoUsageWindow | null;
+  monthly?: OpenCodeGoUsageWindow | null;
+}
+
 export interface OllamaBalanceStatus {
   snapshot: OllamaBalanceSnapshot | null;
   fetched_at_ms: number | null;
@@ -641,6 +653,10 @@ export interface AppState {
 
   opencodeGoBusy?: boolean;
   openCodeGoConfigured?: boolean;
+  openCodeGoEnabled?: boolean;
+  openCodeGoUsage?: OpenCodeGoUsage | null;
+  openCodeGoUsageError?: string | null;
+  openCodeGoUsageLoading?: boolean;
 
   ollamaLocalBusy?: boolean;
   ollamaLocalTesting?: boolean;

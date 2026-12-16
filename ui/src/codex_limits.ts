@@ -52,7 +52,14 @@ function formatSubtextResetTime(reset: Date, now: Date): string {
   return `Resets ${monthDayOrYear} ${time}`;
 }
 
-function compactLimitLabel(label: string): string {
+function compactLimitLabel(label: string, compact = false): string {
+  if (compact) {
+    if (label === "5-hour limit") return "5h";
+    if (label === "Weekly limit" || label === "Weekly") return "Wk";
+    if (label === "Monthly limit") return "Mo";
+    if (label === "Included credits") return "Inc";
+    if (label === "Session") return "Ses";
+  }
   if (label === "5-hour limit") return "5h limit";
   if (label === "Included credits") return "Included";
   return label;
@@ -60,6 +67,8 @@ function compactLimitLabel(label: string): string {
 
 export interface QuotaRowInput {
   label: string;
+  shortLabel?: string;
+  compact?: boolean;
   ariaLabel: string;
   remainingPercent: number;
   resetsAtMs: number | null;
@@ -464,44 +473,58 @@ export function buildQuotaRow(input: QuotaRowInput, now: Date): HTMLElement {
     Math.min(100, Number.isFinite(input.remainingPercent) ? input.remainingPercent : 0),
   );
   const toneCls = quotaToneClass(clampedPct, input.disabled);
-  const tile = el("div", toneCls ? `codex-limit ${toneCls}` : "codex-limit");
+  const pctText = `${formatRemainingPercent(clampedPct)}%`;
+  const labelText = input.shortLabel ?? compactLimitLabel(input.label, input.compact);
+  const reset = input.resetsAtMs == null ? null : new Date(input.resetsAtMs);
+  const hasUpcomingReset = reset !== null && Number.isFinite(reset.getTime()) && reset > now;
+  const fullResetText = hasUpcomingReset ? formatResetTime(reset, now) : null;
+
+  let tile: HTMLElement;
+  if (input.compact) {
+    tile = el("div", toneCls ? `monitor-limit-cell ${toneCls}` : "monitor-limit-cell");
+    const top = el("div", "mlim-top");
+    top.append(el("span", "mlim-label", labelText), el("span", "mlim-pct num", pctText));
+    const track = el("div", "mlim-track");
+    const fill = el("div", toneCls ? `mlim-fill ${toneCls}` : "mlim-fill");
+    fill.style.width = `${clampedPct}%`;
+    track.append(fill);
+    tile.append(top, track);
+  } else {
+    tile = el("div", toneCls ? `codex-limit ${toneCls}` : "codex-limit");
+    const fill = el("div", "quota-fill");
+    fill.style.width = `${clampedPct}%`;
+
+    const top = el("div", "quota-top");
+    top.append(
+      el("span", "quota-label", labelText),
+      el("strong", "quota-pct", pctText),
+    );
+    tile.append(fill, top);
+
+    const subtext = input.subtext?.trim() ? input.subtext : null;
+    const compactResetText = hasUpcomingReset
+      ? subtext
+        ? formatSubtextResetTime(reset, now)
+        : formatCompactResetTime(reset, now)
+      : null;
+    if (subtext || compactResetText) {
+      const bottom = el("div", "quota-bottom");
+      if (subtext) {
+        bottom.append(el("span", "quota-subtext", subtext));
+      }
+      if (compactResetText) {
+        bottom.append(el("span", "quota-reset", compactResetText));
+      }
+      tile.append(bottom);
+    }
+  }
+
   tile.setAttribute("role", "progressbar");
   tile.setAttribute("aria-valuemin", "0");
   tile.setAttribute("aria-valuemax", "100");
   tile.setAttribute("aria-valuenow", String(Math.round(clampedPct)));
   tile.setAttribute("aria-label", input.ariaLabel);
   tile.setAttribute("tabindex", "0");
-
-  const fill = el("div", "quota-fill");
-  fill.style.width = `${clampedPct}%`;
-
-  const top = el("div", "quota-top");
-  top.append(
-    el("span", "quota-label", compactLimitLabel(input.label)),
-    el("strong", "quota-pct", `${formatRemainingPercent(clampedPct)}%`),
-  );
-
-  tile.append(fill, top);
-
-  const subtext = input.subtext?.trim() ? input.subtext : null;
-  const reset = input.resetsAtMs == null ? null : new Date(input.resetsAtMs);
-  const hasUpcomingReset = reset !== null && Number.isFinite(reset.getTime()) && reset > now;
-  const fullResetText = hasUpcomingReset ? formatResetTime(reset, now) : null;
-  const compactResetText = hasUpcomingReset
-    ? subtext
-      ? formatSubtextResetTime(reset, now)
-      : formatCompactResetTime(reset, now)
-    : null;
-  if (subtext || compactResetText) {
-    const bottom = el("div", "quota-bottom");
-    if (subtext) {
-      bottom.append(el("span", "quota-subtext", subtext));
-    }
-    if (compactResetText) {
-      bottom.append(el("span", "quota-reset", compactResetText));
-    }
-    tile.append(bottom);
-  }
 
   attachQuotaPopoverEvents(tile, () => {
     showQuotaPopover(tile, input, clampedPct, toneCls, fullResetText);
@@ -524,11 +547,14 @@ function effectiveCodexWindow(window: CodexUsageWindow, now: Date): {
 
 function buildLimitRow(
   label: string,
+  shortLabel: string,
   window: CodexUsageWindow | null | undefined,
   now: Date,
   cappedByWeekly = false,
-): HTMLElement {
+  compact = false,
+): HTMLElement | null {
   if (!window) {
+    if (compact) return null;
     const tile = el("div", "codex-limit is-disabled");
     const top = el("div", "quota-top");
     top.append(el("span", "quota-label", compactLimitLabel(label)));
@@ -539,11 +565,27 @@ function buildLimitRow(
   const effective = effectiveCodexWindow(window, now);
   return buildQuotaRow({
     label,
+    shortLabel: compact ? shortLabel : undefined,
+    compact,
     ariaLabel: `${label} remaining`,
     remainingPercent: cappedByWeekly ? 0 : effective.remainingPercent,
     resetsAtMs: effective.resetsAtMs,
     disabled: cappedByWeekly ? effective.remainingPercent > 0 : false,
   }, now);
+}
+
+export function buildCodexLimitTiles(
+  limits: CodexUsageLimits,
+  now: Date,
+  compact = false,
+): HTMLElement[] {
+  if (!limits.five_hour && !limits.weekly) return [];
+  const weeklyEffective = limits.weekly ? effectiveCodexWindow(limits.weekly, now) : null;
+  const weeklyExhausted = weeklyEffective !== null && weeklyEffective.remainingPercent <= 0;
+  return [
+    buildLimitRow("5-hour limit", "5h", limits.five_hour, now, weeklyExhausted, compact),
+    buildLimitRow("Weekly limit", "Wk", limits.weekly, now, false, compact),
+  ].filter((t): t is HTMLElement => t !== null);
 }
 
 export function createCodexLimitsView() {
@@ -563,17 +605,13 @@ export function createCodexLimitsView() {
     root,
     body,
     onRender: ({ limits, now }) => {
-      if (!limits?.five_hour && !limits?.weekly) {
+      const tiles = limits ? buildCodexLimitTiles(limits, now) : [];
+      if (tiles.length === 0) {
         body.append(el("p", "codex-limit-note", "Usage limits unavailable"));
         return;
       }
-      const weeklyEffective = limits.weekly ? effectiveCodexWindow(limits.weekly, now) : null;
-      const weeklyExhausted = weeklyEffective !== null && weeklyEffective.remainingPercent <= 0;
       const grid = el("div", "quota-grid");
-      grid.append(
-        buildLimitRow("5-hour limit", limits.five_hour, now, weeklyExhausted),
-        buildLimitRow("Weekly limit", limits.weekly, now),
-      );
+      grid.append(...tiles);
       body.append(grid);
     },
   });
@@ -607,18 +645,24 @@ function parseIsoTimestampMs(raw: string | null | undefined): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-function buildPurchasedCreditsTile(purchasedUsd: number): HTMLElement {
-  const tile = el("div", "codex-limit");
+function buildPurchasedCreditsTile(purchasedUsd: number, compact = false): HTMLElement {
+  const tile = el("div", compact ? "monitor-limit-cell is-balance" : "codex-limit");
   tile.setAttribute("aria-label", "Purchased credits balance");
   tile.setAttribute("tabindex", "0");
 
   const formatted = formatExactUsd(purchasedUsd);
-  const top = el("div", "quota-top");
-  top.append(
-    el("span", "quota-label", "Purchased"),
-    el("strong", "quota-pct", formatted),
-  );
-  tile.append(top, el("span", "quota-reset", "Top-up balance"));
+  if (compact) {
+    const top = el("div", "mlim-top");
+    top.append(el("span", "mlim-label", "Top-up"), el("span", "mlim-pct num", formatted));
+    tile.append(top);
+  } else {
+    const top = el("div", "quota-top");
+    top.append(
+      el("span", "quota-label", "Purchased"),
+      el("strong", "quota-pct", formatted),
+    );
+    tile.append(top, el("span", "quota-reset", "Top-up balance"));
+  }
 
   attachQuotaPopoverEvents(tile, () => {
     const hdr = el("div", "quota-pop-hdr");
@@ -640,6 +684,75 @@ function buildPurchasedCreditsTile(purchasedUsd: number): HTMLElement {
 function isIsoResetElapsed(raw: string | null | undefined, nowMs: number): boolean {
   const ms = parseIsoTimestampMs(raw);
   return ms !== null && ms <= nowMs;
+}
+
+export function buildOllamaLimitTiles(
+  snap: OllamaBalanceSnapshot,
+  now: Date,
+  compact = false,
+): HTMLElement[] {
+  const tiles: HTMLElement[] = [];
+
+  if (snap.included && snap.included.allowance_usd > 0) {
+    const allowance = snap.included.allowance_usd;
+    const balance = Math.max(0, Math.min(allowance, snap.included.balance_usd));
+    const remainingPercent = (balance / allowance) * 100;
+    const resetsAtMs = parseIsoTimestampMs(snap.included.period_until);
+    const subtext = `${formatExactUsd(snap.included.balance_usd)} / ${formatExactUsd(allowance)}`;
+    tiles.push(
+      buildQuotaRow(
+        {
+          label: "Included credits",
+          shortLabel: compact ? "Inc" : undefined,
+          compact,
+          ariaLabel: "Included credits remaining",
+          remainingPercent,
+          resetsAtMs,
+          subtext,
+          detailLines: [`${subtext} remaining`],
+        },
+        now,
+      ),
+    );
+  }
+
+  if (snap.purchased_balance_usd != null && snap.purchased_balance_usd > 0) {
+    tiles.push(buildPurchasedCreditsTile(snap.purchased_balance_usd, compact));
+  }
+
+  if (snap.session) {
+    tiles.push(
+      buildQuotaRow(
+        {
+          label: "Session",
+          shortLabel: compact ? "Ses" : undefined,
+          compact,
+          ariaLabel: "Session remaining",
+          remainingPercent: snap.session.remaining_percent,
+          resetsAtMs: parseIsoTimestampMs(snap.session.resets_at),
+        },
+        now,
+      ),
+    );
+  }
+
+  if (snap.weekly) {
+    tiles.push(
+      buildQuotaRow(
+        {
+          label: "Weekly",
+          shortLabel: compact ? "Wk" : undefined,
+          compact,
+          ariaLabel: "Weekly remaining",
+          remainingPercent: snap.weekly.remaining_percent,
+          resetsAtMs: parseIsoTimestampMs(snap.weekly.resets_at),
+        },
+        now,
+      ),
+    );
+  }
+
+  return tiles;
 }
 
 export function createOllamaLimitsView() {
@@ -673,60 +786,7 @@ export function createOllamaLimitsView() {
         return;
       }
 
-      const tiles: HTMLElement[] = [];
-
-      if (snap.included && snap.included.allowance_usd > 0) {
-        const allowance = snap.included.allowance_usd;
-        const balance = Math.max(0, Math.min(allowance, snap.included.balance_usd));
-        const remainingPercent = (balance / allowance) * 100;
-        const resetsAtMs = parseIsoTimestampMs(snap.included.period_until);
-        const subtext = `${formatExactUsd(snap.included.balance_usd)} / ${formatExactUsd(allowance)}`;
-        tiles.push(
-          buildQuotaRow(
-            {
-              label: "Included credits",
-              ariaLabel: "Included credits remaining",
-              remainingPercent,
-              resetsAtMs,
-              subtext,
-              detailLines: [`${subtext} remaining`],
-            },
-            now,
-          ),
-        );
-      }
-
-      if (snap.purchased_balance_usd != null && snap.purchased_balance_usd > 0) {
-        tiles.push(buildPurchasedCreditsTile(snap.purchased_balance_usd));
-      }
-
-      if (snap.session) {
-        tiles.push(
-          buildQuotaRow(
-            {
-              label: "Session",
-              ariaLabel: "Session remaining",
-              remainingPercent: snap.session.remaining_percent,
-              resetsAtMs: parseIsoTimestampMs(snap.session.resets_at),
-            },
-            now,
-          ),
-        );
-      }
-
-      if (snap.weekly) {
-        tiles.push(
-          buildQuotaRow(
-            {
-              label: "Weekly",
-              ariaLabel: "Weekly remaining",
-              remainingPercent: snap.weekly.remaining_percent,
-              resetsAtMs: parseIsoTimestampMs(snap.weekly.resets_at),
-            },
-            now,
-          ),
-        );
-      }
+      const tiles = buildOllamaLimitTiles(snap, now);
 
       if (tiles.length > 0) {
         const grid = el("div", "quota-grid");

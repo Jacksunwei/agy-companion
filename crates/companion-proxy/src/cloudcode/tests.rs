@@ -5855,3 +5855,69 @@ fn opencode_go_pdf_support_sets_supports_pdf_and_mime_type_only_when_supported()
     assert!(qwen["supportedMimeTypes"].get("application/pdf").is_none());
     assert_eq!(qwen["supportedMimeTypes"]["image/png"], true);
 }
+
+#[tokio::test]
+async fn load_code_assist_forwards_aicode_account_track_header() {
+    use axum::Router;
+    use tokio::net::TcpListener;
+
+    let seen = Arc::new(Mutex::new((None::<String>, false)));
+    let seen_c = Arc::clone(&seen);
+    let mock = Router::new().route(
+        "/v1internal:loadCodeAssist",
+        axum::routing::post(move |headers: HeaderMap| {
+            let seen = Arc::clone(&seen_c);
+            async move {
+                let track = headers
+                    .get("x-aicode-account-track")
+                    .and_then(|v| v.to_str().ok())
+                    .map(str::to_owned);
+                let saw_unknown = headers.contains_key("x-unrecognized-header");
+                *seen.lock().unwrap() = (track, saw_unknown);
+                (
+                    StatusCode::OK,
+                    [(header::CONTENT_TYPE, "application/json")],
+                    r#"{"paidTier":{"id":"g1-pro-tier","usesGcpTos":false}}"#,
+                )
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock).await;
+    });
+
+    let client = CloudCodeClient::new(&format!("http://{addr}"), 30).unwrap();
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::AUTHORIZATION,
+        HeaderValue::from_static("Bearer test-token"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-aicode-account-track"),
+        HeaderValue::from_static("consumer"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-unrecognized-header"),
+        HeaderValue::from_static("drop-me"),
+    );
+
+    let resp = client
+        .forward_raw(
+            Method::POST,
+            "/v1internal:loadCodeAssist",
+            &headers,
+            Bytes::from_static(br#"{"metadata":{"ideType":"ANTIGRAVITY"}}"#),
+        )
+        .await
+        .expect("loadCodeAssist forwarding succeeds");
+    assert_eq!(resp.status, StatusCode::OK);
+    assert_eq!(
+        *seen.lock().unwrap(),
+        (Some("consumer".to_string()), false),
+        "x-aicode-account-track must be forwarded while unallowlisted headers stay dropped"
+    );
+
+    srv.abort();
+}

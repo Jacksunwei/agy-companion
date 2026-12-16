@@ -24,6 +24,7 @@ const ALLOWED_REQUEST_HEADERS: &[&str] = &[
     "x-goog-api-client",
     "x-client-data",
     "x-cloudaicompanion-trace-id",
+    "x-aicode-account-track",
     "x-server-timeout",
     "accept",
     "accept-language",

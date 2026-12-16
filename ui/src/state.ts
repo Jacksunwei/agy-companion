@@ -495,6 +495,7 @@ export function createInitialAppState(): AppState {
 
     opencodeGoBusy: false,
     openCodeGoConfigured: false,
+    openCodeGoEnabled: false,
 
     ollamaLocalBusy: false,
     ollamaLocalTesting: false,

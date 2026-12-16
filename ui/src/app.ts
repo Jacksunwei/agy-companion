@@ -270,9 +270,15 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       bumpSnapshotEpoch: () => {
         state.snapshotEpoch += 1;
       },
-      onStatusChange: (configured) => {
+      onStatusChange: (configured, hasEnabledModels) => {
         if (lifecycle.isDestroyed()) return;
         state.openCodeGoConfigured = configured;
+        state.openCodeGoEnabled = configured && hasEnabledModels;
+        if (!configured) {
+          state.openCodeGoUsage = null;
+          state.openCodeGoUsageError = null;
+          state.openCodeGoUsageLoading = false;
+        }
         if (!initialOpenCodeGoTabEvaluated) {
           initialOpenCodeGoTabEvaluated = true;
           if (
@@ -289,6 +295,15 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
         renderHeader();
         renderBanner();
         if (state.activeTab === "monitor" || state.activeTab === "usage") {
+          renderActiveTab();
+        }
+      },
+      onUsageChange: (usage, error, loading) => {
+        if (lifecycle.isDestroyed()) return;
+        state.openCodeGoUsage = usage;
+        state.openCodeGoUsageError = error;
+        state.openCodeGoUsageLoading = loading;
+        if (state.activeTab === "monitor") {
           renderActiveTab();
         }
       },
@@ -478,7 +493,12 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       usageLoader.applyCachedIfValid();
     }
     renderAll();
-    if (tab === "settings" && state.connected && !state.standalone) {
+    if (
+      (tab === "settings" ||
+        (tab === "monitor" && state.openCodeGoConfigured === true && state.openCodeGoEnabled === true)) &&
+      state.connected &&
+      !state.standalone
+    ) {
       void settingsView.openCodeGo.refreshUsage();
     }
     if (tab === "usage" && state.connected && !state.standalone) {
@@ -587,6 +607,14 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     }
     if (prevSnap === null && state.connected && !state.standalone) {
       void settingsView.openCodeGo.refresh();
+    } else if (
+      state.activeTab === "monitor" &&
+      state.openCodeGoConfigured === true &&
+      state.openCodeGoEnabled === true &&
+      state.connected &&
+      !state.standalone
+    ) {
+      void settingsView.openCodeGo.refreshUsage();
     }
     upgradePoller.syncSettingsSnapshot(snap);
 

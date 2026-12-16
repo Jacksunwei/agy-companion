@@ -7,6 +7,17 @@ All notable changes to Antigravity Companion are documented in this file.
 ### Added
 - **Local Ollama provider (`Ollama Local`)** — Toggle **Settings → Ollama Local** on to use models served by a local Ollama daemon (`http://127.0.0.1:11434`, no API key required) or a remote `https://` Ollama host independently alongside Ollama Cloud. Installed chat models are discovered live via `/api/tags` + `/api/show` (excluding embedding-only models), expose thinking controls, structured JSON outputs, and an optional `num_ctx` context override, appear in Antigravity's model picker with an `(Ollama Local)` suffix, and track tokens in Monitor and Usage & Costs at `$0.00`.
 
+## [0.4.6] - 2026-12-16
+
+### Added
+- **Usage limits on the Monitor tab** — See 5-hour, weekly, and monthly quota windows (plus OpenRouter credit cap and spend) for your enabled providers directly on **Monitor**, ordered **Antigravity → Codex → Ollama → OpenRouter → OpenCode Go** in compact single-row cells and kept in sync with **Settings** (thanks [@delinx32](https://github.com/delinx32) in [#341](https://github.com/Jacksunwei/agy-companion/pull/341)!).
+
+### Fixed
+- **Personal Google AI Pro sign-in on Antigravity v2.40+** — Fixed the **Select plan** screen error (`Client is not eligible for Gemini Code Assist for individuals. Client does not support Google TOS.`) by forwarding Antigravity's `x-aicode-account-track` header through the local proxy (thanks [@delinx32](https://github.com/delinx32) in [#341](https://github.com/Jacksunwei/agy-companion/pull/341)!).
+
+### Contributors
+- Thanks to [@delinx32](https://github.com/delinx32) for fixing personal Google AI Pro sign-in and adding provider usage limits to the Monitor tab in [#341](https://github.com/Jacksunwei/agy-companion/pull/341)!
+
 ## [0.4.5] - 2026-12-14
 
 ### Changed
@@ -240,7 +251,8 @@ Initial public release.
 - **Monitor, Usage & Settings panel** — Native side panel showing live context window fill, prompt cache hit rate, session spend, and 7-day usage breakdowns, including automatic tracking for built-in Antigravity models with zero setup.
 - **One-command install & uninstall** — Install via `npx -y agy-companion@latest install` or `uvx --refresh agy-companion install` on macOS, Linux, and Windows, with automatic upgrades and clean uninstall (`uninstall [--purge]`).
 
-[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.5...HEAD
+[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.6...HEAD
+[0.4.6]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.5...v0.4.6
 [0.4.5]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.4...v0.4.5
 [0.4.4]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.3...v0.4.4
 [0.4.3]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.2...v0.4.3
