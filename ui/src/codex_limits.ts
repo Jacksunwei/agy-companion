@@ -546,6 +546,16 @@ function buildLimitRow(
   }, now);
 }
 
+export function buildCodexLimitTiles(limits: CodexUsageLimits, now: Date): HTMLElement[] {
+  if (!limits.five_hour && !limits.weekly) return [];
+  const weeklyEffective = limits.weekly ? effectiveCodexWindow(limits.weekly, now) : null;
+  const weeklyExhausted = weeklyEffective !== null && weeklyEffective.remainingPercent <= 0;
+  return [
+    buildLimitRow("5-hour limit", limits.five_hour, now, weeklyExhausted),
+    buildLimitRow("Weekly limit", limits.weekly, now),
+  ];
+}
+
 export function createCodexLimitsView() {
   const root = el("section", "divider codex-limits");
   const heading = el("h4", "sec-t", "Usage limits");
@@ -563,17 +573,13 @@ export function createCodexLimitsView() {
     root,
     body,
     onRender: ({ limits, now }) => {
-      if (!limits?.five_hour && !limits?.weekly) {
+      const tiles = limits ? buildCodexLimitTiles(limits, now) : [];
+      if (tiles.length === 0) {
         body.append(el("p", "codex-limit-note", "Usage limits unavailable"));
         return;
       }
-      const weeklyEffective = limits.weekly ? effectiveCodexWindow(limits.weekly, now) : null;
-      const weeklyExhausted = weeklyEffective !== null && weeklyEffective.remainingPercent <= 0;
       const grid = el("div", "quota-grid");
-      grid.append(
-        buildLimitRow("5-hour limit", limits.five_hour, now, weeklyExhausted),
-        buildLimitRow("Weekly limit", limits.weekly, now),
-      );
+      grid.append(...tiles);
       body.append(grid);
     },
   });
@@ -642,6 +648,65 @@ function isIsoResetElapsed(raw: string | null | undefined, nowMs: number): boole
   return ms !== null && ms <= nowMs;
 }
 
+export function buildOllamaLimitTiles(snap: OllamaBalanceSnapshot, now: Date): HTMLElement[] {
+  const tiles: HTMLElement[] = [];
+
+  if (snap.included && snap.included.allowance_usd > 0) {
+    const allowance = snap.included.allowance_usd;
+    const balance = Math.max(0, Math.min(allowance, snap.included.balance_usd));
+    const remainingPercent = (balance / allowance) * 100;
+    const resetsAtMs = parseIsoTimestampMs(snap.included.period_until);
+    const subtext = `${formatExactUsd(snap.included.balance_usd)} / ${formatExactUsd(allowance)}`;
+    tiles.push(
+      buildQuotaRow(
+        {
+          label: "Included credits",
+          ariaLabel: "Included credits remaining",
+          remainingPercent,
+          resetsAtMs,
+          subtext,
+          detailLines: [`${subtext} remaining`],
+        },
+        now,
+      ),
+    );
+  }
+
+  if (snap.purchased_balance_usd != null && snap.purchased_balance_usd > 0) {
+    tiles.push(buildPurchasedCreditsTile(snap.purchased_balance_usd));
+  }
+
+  if (snap.session) {
+    tiles.push(
+      buildQuotaRow(
+        {
+          label: "Session",
+          ariaLabel: "Session remaining",
+          remainingPercent: snap.session.remaining_percent,
+          resetsAtMs: parseIsoTimestampMs(snap.session.resets_at),
+        },
+        now,
+      ),
+    );
+  }
+
+  if (snap.weekly) {
+    tiles.push(
+      buildQuotaRow(
+        {
+          label: "Weekly",
+          ariaLabel: "Weekly remaining",
+          remainingPercent: snap.weekly.remaining_percent,
+          resetsAtMs: parseIsoTimestampMs(snap.weekly.resets_at),
+        },
+        now,
+      ),
+    );
+  }
+
+  return tiles;
+}
+
 export function createOllamaLimitsView() {
   const root = el("section", "divider codex-limits");
   const heading = el("h4", "sec-t", "Usage limits");
@@ -673,60 +738,7 @@ export function createOllamaLimitsView() {
         return;
       }
 
-      const tiles: HTMLElement[] = [];
-
-      if (snap.included && snap.included.allowance_usd > 0) {
-        const allowance = snap.included.allowance_usd;
-        const balance = Math.max(0, Math.min(allowance, snap.included.balance_usd));
-        const remainingPercent = (balance / allowance) * 100;
-        const resetsAtMs = parseIsoTimestampMs(snap.included.period_until);
-        const subtext = `${formatExactUsd(snap.included.balance_usd)} / ${formatExactUsd(allowance)}`;
-        tiles.push(
-          buildQuotaRow(
-            {
-              label: "Included credits",
-              ariaLabel: "Included credits remaining",
-              remainingPercent,
-              resetsAtMs,
-              subtext,
-              detailLines: [`${subtext} remaining`],
-            },
-            now,
-          ),
-        );
-      }
-
-      if (snap.purchased_balance_usd != null && snap.purchased_balance_usd > 0) {
-        tiles.push(buildPurchasedCreditsTile(snap.purchased_balance_usd));
-      }
-
-      if (snap.session) {
-        tiles.push(
-          buildQuotaRow(
-            {
-              label: "Session",
-              ariaLabel: "Session remaining",
-              remainingPercent: snap.session.remaining_percent,
-              resetsAtMs: parseIsoTimestampMs(snap.session.resets_at),
-            },
-            now,
-          ),
-        );
-      }
-
-      if (snap.weekly) {
-        tiles.push(
-          buildQuotaRow(
-            {
-              label: "Weekly",
-              ariaLabel: "Weekly remaining",
-              remainingPercent: snap.weekly.remaining_percent,
-              resetsAtMs: parseIsoTimestampMs(snap.weekly.resets_at),
-            },
-            now,
-          ),
-        );
-      }
+      const tiles = buildOllamaLimitTiles(snap, now);
 
       if (tiles.length > 0) {
         const grid = el("div", "quota-grid");

@@ -1,4 +1,6 @@
 import { mergeSessionModelRows, rankBreakdownRows, safeNonNeg, safeNonNegSum } from "./breakdown.ts";
+import { hideQuotaPopoverIfInside } from "./codex_limits.ts";
+import { buildMonitorLimitsCard, monitorLimitsSignature } from "./monitor_limits.ts";
 import {
   createIcon,
   el,
@@ -137,6 +139,7 @@ export function createMonitorController(
   const commit = (state: AppState, scoped = true): void => {
     disconnectObserver();
     tooltip.hideIfInside(panel);
+    hideQuotaPopoverIfInside(panel);
     panel.replaceChildren(buildMonitorView(state, tooltip, scoped));
     lastSig = computeMonitorSignature(state, scoped);
     pendingState = null;
@@ -187,6 +190,7 @@ export function createMonitorController(
       destroyed = true;
       pendingState = null;
       disconnectObserver();
+      hideQuotaPopoverIfInside(panel);
       unsubscribeHide();
     },
   };
@@ -227,6 +231,7 @@ export function computeMonitorSignature(state: AppState, scoped = true): string 
     // repaint even when the live fold is unchanged. Only the parts that affect pixels:
     // `generated_at_utc` changes on every read and would drop focus/observers every poll.
     sessionSignature(snap?.session_usage ?? null),
+    monitorLimitsSignature(state),
     scoped,
     getLiveOpenRouterPriceRevision(),
     getLiveOpenCodeGoPriceRevision(),
@@ -1039,6 +1044,8 @@ export function buildMonitorView(
       const live = buildLiveCard(stats, modelPresets(snap), false, tooltip);
       if (live.childNodes.length > 0) card.append(live);
       frag.append(card);
+      const limitsCard = buildMonitorLimitsCard(state);
+      if (limitsCard) frag.append(limitsCard);
       return frag;
     }
     frag.append(
@@ -1049,6 +1056,8 @@ export function buildMonitorView(
       card.append(buildLiveCard(stats, modelPresets(snap), false, tooltip));
       frag.append(card);
     }
+    const unavailableLimits = buildMonitorLimitsCard(state);
+    if (unavailableLimits) frag.append(unavailableLimits);
     return frag;
   }
 
@@ -1063,6 +1072,8 @@ export function buildMonitorView(
       if (live.childNodes.length > 0) card.append(live);
     }
     frag.append(card);
+    const idleLimits = buildMonitorLimitsCard(state);
+    if (idleLimits) frag.append(idleLimits);
     return frag;
   }
 
@@ -1074,5 +1085,8 @@ export function buildMonitorView(
 
   const byModelCard = buildByModelCard(session, presets);
   if (byModelCard) frag.append(byModelCard);
+
+  const limitsCard = buildMonitorLimitsCard(state);
+  if (limitsCard) frag.append(limitsCard);
   return frag;
 }

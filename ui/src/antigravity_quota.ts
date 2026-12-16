@@ -5,6 +5,7 @@ import {
 } from "./codex_limits.ts";
 import { el } from "./dom.ts";
 import type {
+  AntigravityQuotaGroup,
   AntigravityQuotaWindow,
   AntigravitySubscription,
   AntigravitySubscriptionState,
@@ -14,6 +15,32 @@ const WINDOW_LABELS: Record<AntigravityQuotaWindow, string> = {
   "5h": "5-hour limit",
   weekly: "Weekly limit",
 };
+
+export function buildAntigravityGroupGrid(group: AntigravityQuotaGroup, now: Date): HTMLElement {
+  const grid = el("div", "quota-grid");
+  const weeklyExhausted = group.buckets.some(
+    (b) => b.window === "weekly" && b.remaining_fraction <= 0,
+  );
+  for (const bucket of group.buckets) {
+    const label = WINDOW_LABELS[bucket.window];
+    const cappedByWeekly = bucket.window === "5h" && weeklyExhausted;
+    grid.append(
+      buildQuotaRow(
+        {
+          label,
+          ariaLabel: `${group.display_name} ${label} remaining`,
+          remainingPercent: cappedByWeekly ? 0 : bucket.remaining_fraction * 100,
+          resetsAtMs: bucket.resets_at_ms,
+          disabled: cappedByWeekly
+            ? bucket.disabled || bucket.remaining_fraction > 0
+            : bucket.disabled,
+        },
+        now,
+      ),
+    );
+  }
+  return grid;
+}
 
 export function formatAntigravityStatusBadge(sub: AntigravitySubscription): string {
   return sub.email ? `${sub.tier_name} \u00b7 ${sub.email}` : sub.tier_name;
@@ -78,30 +105,7 @@ export function createAntigravityCard() {
 
       for (const group of sub.groups) {
         const section = el("section", "divider");
-        section.append(el("h4", "sec-t", group.display_name));
-        const grid = el("div", "quota-grid");
-        const weeklyExhausted = group.buckets.some(
-          (b) => b.window === "weekly" && b.remaining_fraction <= 0,
-        );
-        for (const bucket of group.buckets) {
-          const label = WINDOW_LABELS[bucket.window];
-          const cappedByWeekly = bucket.window === "5h" && weeklyExhausted;
-          grid.append(
-            buildQuotaRow(
-              {
-                label,
-                ariaLabel: `${group.display_name} ${label} remaining`,
-                remainingPercent: cappedByWeekly ? 0 : bucket.remaining_fraction * 100,
-                resetsAtMs: bucket.resets_at_ms,
-                disabled: cappedByWeekly
-                  ? bucket.disabled || bucket.remaining_fraction > 0
-                  : bucket.disabled,
-              },
-              now,
-            ),
-          );
-        }
-        section.append(grid);
+        section.append(el("h4", "sec-t", group.display_name), buildAntigravityGroupGrid(group, now));
         body.append(section);
       }
     },

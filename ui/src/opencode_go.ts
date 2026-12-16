@@ -25,7 +25,10 @@ import type {
   SidecarApiOutcome,
   SidecarToolArgsMap,
 } from "./transport.ts";
+import type { OpenCodeGoUsage, OpenCodeGoUsageWindow } from "./types.ts";
 import { formatCaughtError } from "./decoder_primitives.ts";
+
+export type { OpenCodeGoUsage, OpenCodeGoUsageWindow };
 
 export type OpenCodeGoModelPreset = {
   id: string;
@@ -50,20 +53,10 @@ export type OpenCodeGoStatus = {
   ls_catalog_refreshed?: boolean;
 };
 
-export type OpenCodeGoUsageWindow = {
-  status: string;
-  percent: number;
-  resets_at?: string | null;
-};
-
 export type OpenCodeGoTestPayload = {
   ok: boolean;
   message: string;
-  usage?: {
-    rolling?: OpenCodeGoUsageWindow | null;
-    weekly?: OpenCodeGoUsageWindow | null;
-    monthly?: OpenCodeGoUsageWindow | null;
-  } | null;
+  usage?: OpenCodeGoUsage | null;
 };
 
 export const OPENCODE_GO_KEY_PORTAL_URL = "https://opencode.ai/console/go";
@@ -164,8 +157,6 @@ export function formatUsageLine(usage: OpenCodeGoTestPayload["usage"]): string {
   return parts.length ? `Used: ${parts.join(" · ")}` : "";
 }
 
-type OpenCodeGoUsage = NonNullable<OpenCodeGoTestPayload["usage"]>;
-
 /** Minimum gap between automatic usage reloads (Test always reloads). */
 const USAGE_REFRESH_INTERVAL_MS = 60_000;
 
@@ -246,6 +237,11 @@ export interface OpenCodeGoCardDeps {
   onBusyChange?: (busy: boolean) => void;
   bumpSnapshotEpoch?: () => void;
   onStatusChange?: (configured: boolean) => void;
+  onUsageChange?: (
+    usage: OpenCodeGoUsage | null,
+    error: string | null,
+    loading: boolean,
+  ) => void;
 }
 
 export interface OpenCodeGoCardController {
@@ -430,6 +426,10 @@ export function createOpenCodeGoCard(deps: OpenCodeGoCardDeps): OpenCodeGoCardCo
     limitsRenderer.update(configured, sig, { usage, usageError, usageLoading, now });
   }
 
+  function notifyUsageChange(): void {
+    deps.onUsageChange?.(usage, usageError, usageLoading);
+  }
+
   function applyUsageResult(outcome: SidecarApiOutcome<OpenCodeGoTestPayload>): void {
     usageLoadedAt = Date.now();
     if (outcome.ok && outcome.data.ok) {
@@ -438,17 +438,20 @@ export function createOpenCodeGoCard(deps: OpenCodeGoCardDeps): OpenCodeGoCardCo
     } else {
       usageError = outcome.ok ? outcome.data.message : outcome.error;
     }
+    notifyUsageChange();
   }
 
   async function loadUsage(): Promise<void> {
     if (destroyed || !canCallNow() || !status?.api_key_configured || usageLoading || busy) return;
     const epoch = usageEpoch;
     usageLoading = true;
+    notifyUsageChange();
     renderLimits();
     const outcome = await deps.callTool("test_opencode_go", {}, parseOpenCodeGoTestPayload);
     usageLoading = false;
     if (destroyed) return;
     if (epoch !== usageEpoch || !status?.api_key_configured) {
+      notifyUsageChange();
       renderLimits();
       return;
     }
@@ -537,10 +540,11 @@ export function createOpenCodeGoCard(deps: OpenCodeGoCardDeps): OpenCodeGoCardCo
       writeBusy: busy || isExternalBusy(),
     });
 
-    if (!configured) {
+    if (!configured && (usage !== null || usageError !== null || usageLoadedAt !== 0)) {
       usage = null;
       usageError = null;
       usageLoadedAt = 0;
+      notifyUsageChange();
     }
     renderLimits();
   }
