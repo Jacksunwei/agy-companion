@@ -11,6 +11,11 @@ Related references:
 - Architecture & one-time setup: [`docs/design/release-pipeline.md`](../../../docs/design/release-pipeline.md)
 - Release workflow & changelog: [`.github/workflows/release.yml`](../../../.github/workflows/release.yml), [`CHANGELOG.md`](../../../CHANGELOG.md)
 - PR & workflow policy: [`.agents/rules/workflow.md`](../../rules/workflow.md)
+- Session renaming: [`.agents/skills/rename-session/SKILL.md`](../rename-session/SKILL.md)
+
+## Session Title (Antigravity)
+
+When preparing, dry-running, tagging, or verifying a release in Antigravity, rename the current session to `agyc: vX.Y.Z release` (e.g., `agyc: v0.4.5 release`) using the `rename-session` skill (`UpdateConversation` RPC).
 
 ## 1. Versioning Model (`scripts/bump_version.py`)
 
