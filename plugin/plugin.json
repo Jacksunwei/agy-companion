@@ -3,8 +3,8 @@
   "name": "agy-companion",
   "displayName": "Antigravity Companion",
   "logo": "assets/logo.svg",
-  "version": "0.4.7-dev.0",
-  "description": "A tiny, blazing-fast Rust plugin for Google Antigravity (agy) that connects third-party AI subscriptions and API keys \u2014 ChatGPT Codex, Ollama Cloud, OpenRouter, OpenCode Go, and Gemini API \u2014 with live context, prompt-cache, and cost tracking.",
+  "version": "0.5.0",
+  "description": "A tiny, blazing-fast Rust plugin for Google Antigravity (agy) that connects ChatGPT Codex, Ollama Cloud, Local Ollama, OpenRouter, OpenCode Go, and Gemini API \u2014 with live context, prompt-cache, and cost tracking.",
   "suggestedPrompts": [
     "Open the Antigravity Companion settings panel",
     "Generate customModelsConfig JSON for my local Antigravity Companion proxy",
