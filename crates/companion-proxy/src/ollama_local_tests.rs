@@ -325,3 +325,36 @@ async fn hot_reload_reconciles_when_config_changes_before_provider_construction(
         vec!["qwen3:8b".to_string()]
     );
 }
+
+#[test]
+fn num_ctx_65536_reserves_quarter_output_and_preserves_headroom_above_32k_prompt() {
+    let upstream = br#"{
+        "models": {},
+        "defaultAgentModelId": "MODEL_PLACEHOLDER_M427",
+        "agentModelSorts": []
+    }"#;
+    let merged = crate::cloudcode::merge_available_models_with_ollama_local(
+        upstream,
+        &[],
+        "",
+        &[],
+        "",
+        &[],
+        "",
+        &[],
+        &HashMap::new(),
+        &[],
+        &["qwen3-vl:2b".to_string()],
+        &HashMap::new(),
+        Some(65_536),
+    )
+    .expect("merge catalog");
+    let root: serde_json::Value = serde_json::from_slice(&merged).expect("json");
+    let details = &root["models"]["companion/olocal--qwen3-vl~c2b"];
+    assert_eq!(details["maxTokens"].as_u64(), Some(65_536));
+    assert_eq!(details["maxOutputTokens"].as_u64(), Some(16_384));
+    assert_eq!(
+        companion_core::compute_compaction_window(65_536, 16_384),
+        41_779
+    );
+}

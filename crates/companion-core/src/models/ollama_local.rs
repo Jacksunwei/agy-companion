@@ -82,8 +82,9 @@ impl LocalOllamaModelInfo {
 /// stripping a trailing `:latest` suffix while preserving explicit quantization/size tags.
 pub fn ollama_local_display_name(model_id: &str) -> String {
     let trimmed = model_id.trim();
-    if trimmed.len() > ":latest".len()
-        && trimmed[trimmed.len() - ":latest".len()..].eq_ignore_ascii_case(":latest")
+    let bytes = trimmed.as_bytes();
+    if bytes.len() > ":latest".len()
+        && bytes[bytes.len() - ":latest".len()..].eq_ignore_ascii_case(b":latest")
     {
         trimmed[..trimmed.len() - ":latest".len()].to_string()
     } else {
@@ -261,6 +262,8 @@ mod tests {
         assert_eq!(ollama_local_display_name("llama3.3:latest"), "llama3.3");
         assert_eq!(ollama_local_display_name("llama3.3:LATEST"), "llama3.3");
         assert_eq!(ollama_local_display_name("qwen3:32b"), "qwen3:32b");
+        assert_eq!(ollama_local_display_name("模型テスト"), "模型テスト");
+        assert_eq!(ollama_local_display_name("模型テスト:latest"), "模型テスト");
         assert_eq!(
             ollama_local_picker_display_name("llama3.3:latest"),
             "llama3.3 (Ollama Local)"

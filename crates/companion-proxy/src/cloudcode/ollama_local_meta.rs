@@ -25,7 +25,7 @@ fn ollama_local_supported_mime_types(supports_vision: bool) -> Value {
 }
 
 fn cap_local_output_tokens(max_tokens: u64) -> u64 {
-    FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS.min((max_tokens / 2).max(1))
+    FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS.min((max_tokens / 4).max(1))
 }
 
 /// Canonical `models{}` / `groupedModels{}` base key (`companion/olocal--<escaped>`) so `/` and

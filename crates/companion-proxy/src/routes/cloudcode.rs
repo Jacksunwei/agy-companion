@@ -253,6 +253,17 @@ pub(super) async fn fetch_available_models_handler(
         });
     }
 
+    if !inputs.ollama_local.is_empty()
+        && let Some(ref client) = active.ollama_local_client
+    {
+        let snap = state.local_ollama_catalog().snapshot();
+        if !snap.fetched && snap.last_error.is_none() {
+            let _ = client
+                .discover_local_models(std::time::Duration::from_secs(2))
+                .await;
+        }
+    }
+
     let openrouter_metadata = state.snapshot_openrouter_metadata(&inputs.openrouter).await;
     let ollama_local_metadata = state.snapshot_ollama_local_metadata(&inputs.ollama_local);
     let (final_body, was_merged) = match inputs.merge_into(

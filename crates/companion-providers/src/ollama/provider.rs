@@ -465,6 +465,7 @@ impl OllamaProvider {
         timeout: Duration,
     ) -> Result<Vec<LocalOllamaModelInfo>, ProviderError> {
         let effective_timeout = self.core.timeout.min(timeout);
+        let deadline = std::time::Instant::now() + effective_timeout;
         let tags_resp = self
             .core
             .client
@@ -508,29 +509,44 @@ impl OllamaProvider {
 
         let show_url = self.show_url.clone();
         let client = self.core.client.client();
-        let mut enriched: Vec<(usize, Option<LocalOllamaModelInfo>)> =
-            futures_util::stream::iter(tags.into_iter().enumerate())
-                .map(|(idx, tag)| {
-                    let show_url = show_url.clone();
-                    let client = client.clone();
-                    async move {
-                        let show_meta = fetch_local_show_best_effort(
-                            &client,
-                            &show_url,
-                            &tag.id,
-                            effective_timeout,
-                        )
-                        .await;
-                        (idx, merge_tag_and_show(&tag, show_meta.as_ref()))
-                    }
-                })
-                .buffer_unordered(MAX_LOCAL_OLLAMA_SHOW_CONCURRENCY)
-                .collect()
-                .await;
+        let remaining = deadline.saturating_duration_since(std::time::Instant::now());
+        let tag_fallbacks = tags.clone();
+        let show_fut = async move {
+            let mut enriched: Vec<(usize, Option<LocalOllamaModelInfo>)> =
+                futures_util::stream::iter(tags.into_iter().enumerate())
+                    .map(|(idx, tag)| {
+                        let show_url = show_url.clone();
+                        let client = client.clone();
+                        async move {
+                            let show_meta = fetch_local_show_best_effort(
+                                &client,
+                                &show_url,
+                                &tag.id,
+                                effective_timeout,
+                            )
+                            .await;
+                            (idx, merge_tag_and_show(&tag, show_meta.as_ref()))
+                        }
+                    })
+                    .buffer_unordered(MAX_LOCAL_OLLAMA_SHOW_CONCURRENCY)
+                    .collect()
+                    .await;
+            enriched.sort_by_key(|(idx, _)| *idx);
+            enriched
+                .into_iter()
+                .filter_map(|(_, m)| m)
+                .collect::<Vec<_>>()
+        };
 
-        enriched.sort_by_key(|(idx, _)| *idx);
         let models: Vec<LocalOllamaModelInfo> =
-            enriched.into_iter().filter_map(|(_, m)| m).collect();
+            if let Ok(resolved) = tokio::time::timeout(remaining, show_fut).await {
+                resolved
+            } else {
+                tag_fallbacks
+                    .iter()
+                    .filter_map(|tag| merge_tag_and_show(tag, None))
+                    .collect()
+            };
 
         self.local_catalog
             .update(&self.core.normalized_base_url, models.clone());

@@ -259,7 +259,7 @@ export function createOllamaLocalActions(
     deps.updateSettingsViews();
 
     if (outcome.ok && outcome.data.ok && state.snapshot?.config.providers.ollama_local?.enabled) {
-      void loadModels(true);
+      void loadModels(false);
     }
   }
 
@@ -492,7 +492,11 @@ export function createOllamaLocalSettingsCard(
   ctxInput.placeholder = "Model default";
   ctxInput.setAttribute("aria-describedby", "ollama-local-ctx-hint");
   ctxInput.setAttribute("aria-invalid", "false");
-  const ctxHint = el("span", "olocal-ctx-hint", "tokens (blank = Ollama default)");
+  const ctxHint = el(
+    "span",
+    "olocal-ctx-hint",
+    "tokens (recommended: 65536\u2013131072; blank = Ollama default)",
+  );
   ctxHint.id = "ollama-local-ctx-hint";
   ctxRow.append(ctxLabel, ctxInput, ctxHint);
 

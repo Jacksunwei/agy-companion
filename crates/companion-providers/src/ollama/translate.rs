@@ -1302,7 +1302,16 @@ pub fn translate_ollama_unary_response(
     Ok((200, payload))
 }
 
-pub fn sanitize_ollama_error_json(status: u16, _upstream_body: &[u8]) -> (u16, Value) {
+fn is_ollama_context_length_error(upstream_body: &[u8]) -> bool {
+    let Ok(Value::Object(obj)) = serde_json::from_slice::<Value>(upstream_body) else {
+        return false;
+    };
+    obj.get("error")
+        .and_then(Value::as_str)
+        .is_some_and(|msg| msg.to_ascii_lowercase().contains("context length"))
+}
+
+pub fn sanitize_ollama_error_json(status: u16, upstream_body: &[u8]) -> (u16, Value) {
     let (mapped_status, grpc_status, message) = match status {
         401 => (
             401,
@@ -1328,6 +1337,11 @@ pub fn sanitize_ollama_error_json(status: u16, _upstream_body: &[u8]) -> (u16, V
             429,
             "RESOURCE_EXHAUSTED",
             "Ollama Cloud rate limit or usage quota reached",
+        ),
+        400 if is_ollama_context_length_error(upstream_body) => (
+            400,
+            "INVALID_ARGUMENT",
+            "Prompt exceeds Ollama's context length — increase Context override (num_ctx) in Antigravity Companion settings",
         ),
         400 => (
             400,

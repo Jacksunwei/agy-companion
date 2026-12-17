@@ -355,3 +355,23 @@ async fn local_ollama_enforces_c3_url_and_handles_unreachable_daemon() {
 
     handle.abort();
 }
+
+#[test]
+fn sanitize_ollama_error_json_surfaces_actionable_context_length_hint_without_raw_echo() {
+    let (status, payload) = super::sanitize_ollama_error_json(
+        400,
+        br#"{"error":"the prompt is longer than the context length currently available to the model; secret_prompt_excerpt"}"#,
+    );
+    assert_eq!(status, 400);
+    let msg = payload["error"]["message"].as_str().unwrap();
+    assert!(msg.contains("Context override (num_ctx)"));
+    assert!(!msg.contains("secret_prompt_excerpt"));
+
+    let (generic_status, generic_payload) =
+        super::sanitize_ollama_error_json(400, br#"{"error":"unknown field foo"}"#);
+    assert_eq!(generic_status, 400);
+    assert_eq!(
+        generic_payload["error"]["message"].as_str(),
+        Some("Ollama rejected the request as invalid")
+    );
+}

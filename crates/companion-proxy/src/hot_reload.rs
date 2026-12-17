@@ -11,8 +11,8 @@ use companion_core::{
     read_verified_auth_bytes_for_stamp, validate_path,
 };
 use companion_providers::{
-    CodexAuth, CodexQuotaPublisher, LocalOllamaCatalogCache, OpenRouterCatalogPriceObserver,
-    UsageCostObserver,
+    CodexAuth, CodexQuotaPublisher, DEFAULT_LOCAL_OLLAMA_DISCOVERY_TIMEOUT,
+    LocalOllamaCatalogCache, OpenRouterCatalogPriceObserver, UsageCostObserver,
 };
 
 use crate::{ActiveProvider, ProxyError, build_active_provider};
@@ -663,6 +663,8 @@ impl HotReloadProvider {
 
         let _reload_guard = self.reload_lock.lock().await;
         let baseline = self.snapshot_baseline();
+        let prev_ollama_local_enabled = baseline.active.ollama_local_enabled;
+        let prev_ollama_local_base_url = baseline.active.ollama_local_base_url.clone();
         let reload_config_path = self.config_path.clone();
         let reload_auth_dir = self.auth_dir.clone();
         let reload_auth_store = Arc::clone(&self.auth_store);
@@ -700,7 +702,19 @@ impl HotReloadProvider {
             }
         };
 
-        self.apply_outcome(outcome)
+        let next = self.apply_outcome(outcome);
+        if next.ollama_local_enabled
+            && (!prev_ollama_local_enabled
+                || prev_ollama_local_base_url != next.ollama_local_base_url)
+            && let Some(client) = next.ollama_local_client.clone()
+        {
+            tokio::spawn(async move {
+                let _ = client
+                    .discover_local_models(DEFAULT_LOCAL_OLLAMA_DISCOVERY_TIMEOUT)
+                    .await;
+            });
+        }
+        next
     }
 
     fn current_active(&self) -> ActiveProvider {

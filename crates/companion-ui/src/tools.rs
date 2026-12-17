@@ -17,8 +17,8 @@ use companion_core::{
 };
 use companion_providers::{
     CodexAuth, CodexProvider, DEFAULT_LOCAL_OLLAMA_CATALOG_TTL,
-    DEFAULT_LOCAL_OLLAMA_DISCOVERY_TIMEOUT, GeminiProvider, OllamaProvider, OpenRouterProvider,
-    ProviderAdapter,
+    DEFAULT_LOCAL_OLLAMA_DISCOVERY_TIMEOUT, GeminiProvider, LocalOllamaCatalogCache,
+    OllamaProvider, OpenRouterProvider, ProviderAdapter,
 };
 #[cfg(feature = "sqlite")]
 use companion_providers::{CodexQuotaPublisher, OllamaQuotaError};
@@ -930,29 +930,36 @@ impl CompanionUiServer {
         args: GetOllamaLocalModelsArgs,
     ) -> Result<GetOllamaLocalModelsResult, String> {
         let mut cfg = self.load_config_blocking().await?;
+        let mut base_url_overridden = false;
         if let Some(raw_url) = args.base_url {
             let trimmed = validate_trimmed_ascii_field(&raw_url, "ollama_local.base_url")
                 .map_err(|err| err.to_string())?;
             if !trimmed.is_empty() {
                 validate_upstream_url(&trimmed).map_err(|err| err.to_string())?;
-                cfg.providers.ollama_local.base_url = trimmed;
+                if trimmed != cfg.providers.ollama_local.base_url {
+                    base_url_overridden = true;
+                    cfg.providers.ollama_local.base_url = trimmed;
+                }
             }
         }
+        let catalog = if base_url_overridden {
+            Arc::new(LocalOllamaCatalogCache::new(
+                cfg.providers.ollama_local.base_url.clone(),
+            ))
+        } else {
+            Arc::clone(&self.local_ollama_catalog)
+        };
         let provider = OllamaProvider::from_local_config_with_catalog(
             &cfg.providers.ollama_local,
             Arc::new(WakeDetector::new()),
-            Arc::clone(&self.local_ollama_catalog),
+            Arc::clone(&catalog),
         )
         .map_err(|err| err.to_string())?;
 
         let force_refresh = args.force_refresh.unwrap_or(false);
         let normalized_url = provider.normalized_base_url().to_string();
-        if !force_refresh
-            && self
-                .local_ollama_catalog
-                .is_fresh(&normalized_url, DEFAULT_LOCAL_OLLAMA_CATALOG_TTL)
-        {
-            let snap = self.local_ollama_catalog.snapshot();
+        if !force_refresh && catalog.is_fresh(&normalized_url, DEFAULT_LOCAL_OLLAMA_CATALOG_TTL) {
+            let snap = catalog.snapshot();
             return Ok(GetOllamaLocalModelsResult {
                 reachable: true,
                 models: snap.models,
