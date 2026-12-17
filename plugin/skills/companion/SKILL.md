@@ -1,23 +1,24 @@
 ---
 name: companion
-description: Open Antigravity Companion (Monitor, Usage, Settings), configure Gemini/Codex/Ollama/OpenRouter/OpenCode Go providers and quotas, manage install/uninstall and local proxy hooks, generate customModelsConfig with models, and diagnose setup with doctor.
+description: Open Antigravity Companion (Monitor, Usage, Settings), configure Gemini/Codex/Ollama/Ollama Local/OpenRouter/OpenCode Go providers and quotas, manage install/uninstall and local proxy hooks, generate customModelsConfig with models, and diagnose setup with doctor.
 ---
 
 # Antigravity Companion (`agy-companion`)
 
-Use this skill when the user wants to open the Antigravity Companion panel (**Monitor**, **Usage**, and **Settings**), install or uninstall the plugin, configure **Google AI Studio**, **OpenAI Codex**, **Ollama Cloud**, **OpenRouter**, or **OpenCode Go** providers, inspect live context/cache or multi-day usage and quotas, generate `customModelsConfig` for `agy` CLI, or troubleshoot setup with `agy-companion doctor`.
+Use this skill when the user wants to open the Antigravity Companion panel (**Monitor**, **Usage**, and **Settings**), install or uninstall the plugin, configure **Google AI Studio**, **OpenAI Codex**, **Ollama Cloud**, **Local Ollama**, **OpenRouter**, or **OpenCode Go** providers, inspect live context/cache or multi-day usage and quotas, generate `customModelsConfig` for `agy` CLI, or troubleshoot setup with `agy-companion doctor`.
 
 ## 1. Open Antigravity Companion (3-Tab Sidecar Web UI)
 
 Open the bundled Sidecar Web UI in Antigravity's auxiliary pane with `[Antigravity Companion](sidecar://agy-companion/proxy/)` (or from **Plugins → Antigravity Companion**). It renders a full-width, single-column 3-tab interface that automatically lands on **Monitor** once Antigravity telemetry or any provider is active, and on **Settings** on Day-0 before setup.
 
 - **Monitor** — live active-session dashboard with two-scope SQLite-backed tracking:
+  - **Provider usage limits:** Compact 5-hour, weekly, and monthly quota windows (plus OpenRouter credit cap and spend) for enabled providers directly on Monitor, kept in sync with Settings.
   - **Main session card:** Provider badge, active model, sub-agent label (`Sub-agent of <root>`) when focused on a child thread, live latest-prompt context/cache bar, call health dot strip (cache hits vs. cold prompts/breaks), 3 metric tiles (`Session cache`, `Input`, `Output`), and main-thread estimated list price.
   - **Overall usage card:** Whole-tree rollup (`main + sub-agents`) broken down by model.
   - **Day-0 built-in tracking:** Built-in Antigravity models are tracked passively from Day-0 with zero external API keys required (idle states never nag for a key).
 - **Usage** (**Usage & Costs**) — historical local SQLite analytics (`usage.db`):
   - Filter by **`Today`** | **`7 days`** | **`30 days`** and toggle **`$`** | **`Tokens`**.
-  - Displays hero total + estimated cache savings, stacked daily/hourly chart, and **`Model`** | **`Provider`** | **`Project`** breakdowns.
+  - Displays hero total + estimated cache savings, stacked daily/hourly chart with sparse 1D/30D value labels, and **`Provider`** | **`Project`** | **`Model`** breakdowns.
 - **Settings** — subscription quotas, multi-provider model configuration, and advanced controls:
   - **Antigravity subscription quota card:** Displays your active plan tier and 5-hour / weekly quota limits when signed in to Antigravity.
   - **Google AI Studio (`auth/gemini.json`):** Paste a write-only key (**`Get API key ↗`** at `https://aistudio.google.com/api-keys`), **Save**, **Test**, or **Clear**, and toggle **`Enabled models`** chips:
@@ -32,7 +33,8 @@ Open the bundled Sidecar Web UI in Antigravity's auxiliary pane with `[Antigravi
   - **OpenRouter (`auth/openrouter.json`):** Write-only API key (**Save** / **Test** / **Clear**), live **Spend & credit limit** tiles, **Zero Data Retention (ZDR)** toggle, 8 curated frontier models (6 default ON incl. **`DeepSeek V4.1 Flash`** as canonical `deepseek-v4.1-flash` + 2 optional), and live inline search across coding-ready, `Vision`, `ZDR`, and `:free` models.
   - **OpenCode Go (`auth/opencode-go.json`):** Write-only API key (**Save** / **Test** / **Replace** / **Clear**), live **5-hour / Weekly / Monthly** usage-limit tiles, and **`Enabled models`** chips for every chat model in the live OpenCode Go catalog (`GET https://opencode.ai/inference/go/v1/models`, refreshed every 6 hours):
     - Default ON: **`Kimi K3.1 Pro`** (`kimi-k3.1-pro`), **`DeepSeek V4.1 Flash`** (`deepseek-v4.1-flash`).
-    - Picker routing slugs are namespaced per provider (`ollama--`, `or--`, `ocgo--`) so `deepseek-v4.1-flash` never collides across providers; at request time the proxy resolves `"deepseek-v4.1-flash"` to each provider's latest checkpoint (`deepseek-v4.1-flash:1214` on Ollama, `deepseek/deepseek-v4.1-flash-1214` on OpenRouter, `deepseek-v4.1-flash` on OpenCode Go) and records the concrete upstream version in `usage.db` while displaying suffix-free `DeepSeek V4.1 Flash` in the panel.
+    - Picker routing slugs are namespaced per provider (`ollama--`, `olocal--`, `or--`, `ocgo--`) so `deepseek-v4.1-flash` never collides across providers; at request time the proxy resolves `"deepseek-v4.1-flash"` to each provider's latest checkpoint (`deepseek-v4.1-flash:1214` on Ollama, `deepseek/deepseek-v4.1-flash-1214` on OpenRouter, `deepseek-v4.1-flash` on OpenCode Go) and records the concrete upstream version in `usage.db` while displaying suffix-free `DeepSeek V4.1 Flash` in the panel.
+  - **Ollama Local (keyless):** Toggle **Settings → Ollama Local** on to connect a local Ollama daemon (`http://127.0.0.1:11434`, no API key) or a remote `https://` Ollama host independently alongside Ollama Cloud. Discovers installed chat models live via `/api/tags` + `/api/show` (excluding embedding-only models), exposes thinking controls, structured JSON output, and an optional `num_ctx` context override, and attributes tokens at `$0.00`.
   - **0-models pause:** Unchecking every model on any provider pauses injection non-destructively with a one-click **`Restore defaults`** button.
   - **Advanced** *(collapsed by default)*:
     - **`Antigravity plan`**: `Auto` (automatic Personal vs. Organization detection) / `Personal` / `Organization`.
@@ -60,7 +62,7 @@ Open the bundled Sidecar Web UI in Antigravity's auxiliary pane with `[Antigravi
   - On Windows, `install` writes direct-`.exe` manifests and creates the Start Menu shortcut **`Antigravity (Companion)`**.
   - After installing or re-enabling the proxy hook, quit and reopen Antigravity completely (**macOS:** `⌘Q` and reopen; **Linux:** quit and reopen; **Windows:** close and launch **Antigravity (Companion)** from the Start Menu), or run `agy-companion launch` directly.
 - **Antigravity CLI (`agy`) configuration:**
-  Run `agy-companion models --json` (optionally `--port <PORT>` or `--config <CONFIG>`) to print ready-to-paste `customModelsConfig` JSON for `~/.gemini/antigravity-cli/settings.json` (Gemini + authenticated Ollama Cloud and OpenCode Go models), or export `GOOGLE_GEMINI_BASE_URL="http://127.0.0.1:24141"`. When `modelProvider` is `"gemini"`, `agy` CLI requires `GEMINI_API_KEY` to be non-empty in the shell environment; if an API key is already saved in **Settings**, the proxy authenticates upstream with your saved key.
+  Run `agy-companion models --json` (optionally `--port <PORT>` or `--config <CONFIG>`) to print ready-to-paste `customModelsConfig` JSON for `~/.gemini/antigravity-cli/settings.json` (Gemini + Ollama Cloud, Local Ollama, and OpenCode Go models), or export `GOOGLE_GEMINI_BASE_URL="http://127.0.0.1:24141"`. When `modelProvider` is `"gemini"`, `agy` CLI requires `GEMINI_API_KEY` to be non-empty in the shell environment; if an API key is already saved in **Settings**, the proxy authenticates upstream with your saved key.
 
 ## 3. Essential CLI Commands & Troubleshooting
 
@@ -74,7 +76,7 @@ Open the bundled Sidecar Web UI in Antigravity's auxiliary pane with `[Antigravi
 | `agy-companion launch` | Ensure local proxy is healthy and launch Antigravity App in Hybrid Mode |
 
 - **Config & data locations:**
-  - **Config & `auth/`:** `~/.config/agy-companion/` on macOS/Linux (`$XDG_CONFIG_HOME/agy-companion/`) or `%APPDATA%\agy-companion\` on Windows (`config.json` + `0700`/`0600` `auth/{gemini,codex,ollama,openrouter,opencode-go}.json`).
+  - **Config & `auth/`:** `~/.config/agy-companion/` on macOS/Linux (`$XDG_CONFIG_HOME/agy-companion/`) or `%APPDATA%\agy-companion\` on Windows (`config.json` + `0700`/`0600` `auth/{gemini,codex,ollama,openrouter,opencode-go}.json`; keyless Ollama Local settings live in `config.json`).
   - **Usage, quotas & daemon state:** `~/.local/share/agy-companion/` on macOS/Linux (`$XDG_DATA_HOME/agy-companion/`) or `%LOCALAPPDATA%\agy-companion\` on Windows (`usage/usage.db`, `usage/codex-quota.db`, `usage/ollama-quota.db`, `usage/openrouter-quota.db`, `proxy.log`, `proxy.pid`, `env.sh`).
 - **Quick troubleshooting:**
   1. Run `agy-companion doctor` and `agy-companion integration status`.

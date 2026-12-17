@@ -116,5 +116,32 @@
         "detail": "Claude Haiku 5.5, Qwen4/MiniMax models, prompt caching, and cache-write cost tracking in Monitor & Usage."
       }
     ]
+  },
+  {
+    "minor": "0.5",
+    "prevLabel": "0.4",
+    "compareUrl": "https://github.com/Jacksunwei/agy-companion/blob/main/CHANGELOG.md",
+    "highlights": [
+      {
+        "kind": "new",
+        "title": "Local Ollama provider",
+        "detail": "Local daemon or remote HTTPS host with live discovery, thinking controls, and $0.00 cost."
+      },
+      {
+        "kind": "new",
+        "title": "Usage limits on Monitor",
+        "detail": "5-hour, weekly, and monthly quota windows right on Monitor, synced with Settings."
+      },
+      {
+        "kind": "improved",
+        "title": "Usage charts & breakdowns",
+        "detail": "Sparse 1D/30D value labels, local-time buckets, and Provider-first breakdowns."
+      },
+      {
+        "kind": "improved",
+        "title": "Cache-write cost tracking",
+        "detail": "OpenCode Go Anthropic Messages API prompt caching and cache-write cost tracking."
+      }
+    ]
   }
 ]

@@ -6,7 +6,7 @@
 
 <p align="center">
   <strong>基于 Rust 实现的轻量 Google Antigravity（<code>agy</code>）插件，将第三方 AI 订阅与自有模型（BYOM/BYOK）接入原生模型选择器。</strong><br />
-  在 <strong>Google Antigravity</strong> 原生模型选择器中直接使用你的 <strong>ChatGPT</strong>（OpenAI Codex）订阅、<strong>Ollama Cloud</strong> 账号、<strong>OpenRouter</strong> API Key、<strong>OpenCode Go</strong> 订阅以及 <strong>Google AI Studio / Gemini API</strong> Key——与 Antigravity 内置模型并列随时切换，并实时统计上下文占用、Prompt 缓存命中与费用。
+  在 <strong>Google Antigravity</strong> 原生模型选择器中直接使用你的 <strong>ChatGPT</strong>（OpenAI Codex）订阅、<strong>Ollama Cloud</strong> 账号、<strong>本地 Ollama</strong> 模型、<strong>OpenRouter</strong> API Key、<strong>OpenCode Go</strong> 订阅以及 <strong>Google AI Studio / Gemini API</strong> Key——与 Antigravity 内置模型并列随时切换，并实时统计上下文占用、Prompt 缓存命中与费用。
 </p>
 
 <p align="center">
@@ -57,7 +57,7 @@
         <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/model-picker.png" width="370" alt="Antigravity 原生模型选择器，将内置 Gemini 和 Claude 模型与 AI Studio、OpenAI Codex、Ollama Cloud 模型放在一起" />
       </td>
       <td align="center" width="50%">
-        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/settings.png" width="420" alt="Settings 标签页 — 连接 ChatGPT、Ollama Cloud、OpenRouter、OpenCode Go 和 Gemini API，查看额度与消费上限并勾选启用的模型" />
+        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/settings.png" width="420" alt="Settings 标签页 — 连接 ChatGPT、Ollama Cloud、本地 Ollama、OpenRouter、OpenCode Go 和 Gemini API，查看额度与消费上限并勾选启用的模型" />
       </td>
     </tr>
     <tr valign="top">
@@ -72,7 +72,7 @@
     </tr>
     <tr valign="middle">
       <td align="center" width="50%">
-        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/monitor.png" width="420" alt="Monitor 标签页 — 实时上下文占用、Prompt 缓存命中率、调用状态与各模型明细" />
+        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/monitor.png" width="420" alt="Monitor 标签页 — 实时上下文占用、Prompt 缓存命中率、调用状态、服务商用量额度与各模型明细" />
       </td>
       <td align="center" width="50%">
         <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/usage.png" width="420" alt="Usage 标签页 — 7 天 Token 与费用柱状图，支持按模型、服务商和项目拆分" />
@@ -85,7 +85,7 @@
 
 ## 为什么用 Antigravity Companion
 
-- **一个模型列表用所有订阅** — 你的 **ChatGPT** 订阅、**Ollama Cloud** 账号、**OpenRouter** Key、**OpenCode Go** 订阅和 **Gemini API** Key 都会直接出现在 Antigravity 原生模型选择器里，和内置模型放在一起。开发途中随时切模型，不用切出编辑器。*（Microsoft Copilot、本地 Ollama 以及其他 OpenAI 兼容接口正在计划中。）*
+- **一个模型列表用所有订阅** — 你的 **ChatGPT** 订阅、**Ollama Cloud** 账号、**本地 Ollama** 模型、**OpenRouter** Key、**OpenCode Go** 订阅和 **Gemini API** Key 都会直接出现在 Antigravity 原生模型选择器里，和内置模型放在一起。开发途中随时切模型，不用切出编辑器。*（Microsoft Copilot 以及其他 OpenAI 兼容接口正在计划中。）*
 - **单文件、零运行时依赖** — 编译成一个静态 Rust 可执行文件，整个侧边栏 UI 也打包在二进制里。运行时不需要装 Node、Python 或 Electron，随 Antigravity 自动启动，只监听本机回环地址。
 - **Gemini 请求原样转发** — 发往 Gemini API 的请求逐字节透传不做改动，隐式 Prompt 缓存和缓存折扣都能正常生效。接入的其他第三方模型则在单跳内完成协议转换，并统计输入、缓存和输出 Token。
 - **实时看上下文、缓存和费用** — 原生 **Monitor | Usage | Settings** 面板会实时显示上下文窗口占用、Prompt 缓存省下的费用、各模型明细以及按日/按月开销。就算暂时不绑任何外部账号，也会记录内置 Antigravity 模型的用量。
@@ -95,7 +95,7 @@
 
 ## 工作原理
 
-Antigravity 默认走 Gemini API 协议。Antigravity Companion 作为 Antigravity 的本地插件伴随进程运行在本机回环端口上：Gemini API 流量逐字节原样透传，OpenAI Codex、Ollama Cloud、OpenRouter 和 OpenCode Go 的对话则在一跳内完成协议转换。同一条数据流同时驱动侧边栏面板，保证模型列表、Token 用量、Prompt 缓存命中率和费用始终同步。整个过程只有一个 Rust 进程、一个本机回环端口，没有中间云服务。
+Antigravity 默认走 Gemini API 协议。Antigravity Companion 作为 Antigravity 的本地插件伴随进程运行在本机回环端口上：Gemini API 流量逐字节原样透传，OpenAI Codex、Ollama Cloud、本地 Ollama、OpenRouter 和 OpenCode Go 的对话则在一跳内完成协议转换。同一条数据流同时驱动侧边栏面板，保证模型列表、Token 用量、Prompt 缓存命中率和费用始终同步。整个过程只有一个 Rust 进程、一个本机回环端口，没有中间云服务。
 
 ---
 
@@ -116,6 +116,8 @@ Antigravity 默认走 Gemini API 协议。Antigravity Companion 作为 Antigravi
 Ollama Cloud 精选目录包含 **DeepSeek V4 Pro**、**DeepSeek V4.1 Flash**、**Gemma 4 31B**、**GLM-5.3**、**GLM-5.3 Flash**、**GPT-OSS 120B**、**Hunyuan 4**、**Kimi K3.1 Pro**、**MiMo V2.6 Pro**、**MiniMax M3.1 Flash**、**Mistral Large 4** 和 **Muse Spark Open**，默认开启其中 4 款。在模型选择器里它们都带 `(Ollama)` 后缀，标明了发布方、上下文大小和实际支持的思考强度（如 `low`/`medium`/`high`/`max` 或开关），鼠标悬停还能看到每百万 Token 的参考单价。
 
 OpenCode Go 的模型列表直接拉取自 OpenCode 公开目录，每隔几小时自动刷新，新增模型不用等插件发版就能看到。它们在选择器里带 `(OpenCode Go)` 后缀；默认开启 **Kimi K3.1 Pro** 和 **DeepSeek V4.1 Flash**，其余模型可以在 **Settings** 里按需开启。OpenCode Go 模型同时支持 OpenAI Chat Completions、OpenAI Responses 和 Anthropic Messages API——包括仅通过 Messages API 提供的 **Claude Haiku 5.5**、**Qwen4 Max** 和 **MiniMax-M3** 等模型——支持的模型会启用 Prompt 缓存，缓存写入 Token 也会在 Monitor 和 Usage & Costs 里单独统计，使缓存轮次的费用按实际价格计算，而不会混入普通输入单价。
+
+本地 Ollama 模型通过本机 Ollama 服务（`http://127.0.0.1:11434`，无需 API Key）或远程 `https://` Ollama 主机实时发现，在模型选择器中带 `(Ollama Local)` 后缀出现，支持思考控制、结构化 JSON 输出与可选的 `num_ctx` 上下文覆盖，并在 Monitor 和 Usage & Costs 中以 `$0.00` 独立记录用量，可与 Ollama Cloud 同时共存。
 
 ---
 
