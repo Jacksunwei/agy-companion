@@ -514,10 +514,15 @@ pub struct DebugController {
     sweep_interval: Duration,
     server_started_at: String,
     listen_addr: String,
-    tx: RwLock<Option<mpsc::Sender<DebugCaptureRecord>>>,
-    rx: Mutex<Option<mpsc::Receiver<DebugCaptureRecord>>>,
+    tx: RwLock<Option<mpsc::Sender<DebugCaptureEnvelope>>>,
+    rx: Mutex<Option<mpsc::Receiver<DebugCaptureEnvelope>>>,
     shutdown_tx: watch::Sender<bool>,
     tasks: Mutex<Vec<JoinHandle<()>>>,
+}
+
+enum DebugCaptureEnvelope {
+    Inference(DebugCaptureRecord),
+    Metadata(DebugCaptureRecord),
 }
 
 impl DebugController {
@@ -581,6 +586,14 @@ impl DebugController {
     }
 
     pub fn try_send(&self, record: DebugCaptureRecord) {
+        self.send_envelope(DebugCaptureEnvelope::Inference(record));
+    }
+
+    pub(crate) fn try_send_metadata(&self, record: DebugCaptureRecord) {
+        self.send_envelope(DebugCaptureEnvelope::Metadata(record));
+    }
+
+    fn send_envelope(&self, envelope: DebugCaptureEnvelope) {
         let sender = {
             let guard = self.tx.read().unwrap_or_else(|e| e.into_inner());
             guard.clone()
@@ -588,7 +601,7 @@ impl DebugController {
         let Some(tx) = sender else {
             return;
         };
-        if let Err(err) = tx.try_send(record) {
+        if let Err(err) = tx.try_send(envelope) {
             tracing::debug!(error = %err, "dropping dev-debug capture because writer queue is full or closed");
         }
     }
@@ -606,7 +619,11 @@ impl DebugController {
         let writer_store = Arc::clone(&self.cache_store);
         let writer_handle = tokio::spawn(async move {
             let mut last_write_cleanup: Option<Instant> = None;
-            while let Some(mut record) = rx.recv().await {
+            while let Some(envelope) = rx.recv().await {
+                let (is_metadata, mut record) = match envelope {
+                    DebugCaptureEnvelope::Inference(record) => (false, record),
+                    DebugCaptureEnvelope::Metadata(record) => (true, record),
+                };
                 let ttl_secs = writer_watcher.current_config().await.ttl_secs;
                 record.server.debug_ttl_secs = ttl_secs;
                 let should_cleanup =
@@ -616,7 +633,11 @@ impl DebugController {
                 }
                 let store = Arc::clone(&writer_store);
                 match tokio::task::spawn_blocking(move || {
-                    let write_res = store.write_capture(&record);
+                    let write_res = if is_metadata {
+                        store.write_metadata_capture(&record)
+                    } else {
+                        store.write_capture(&record)
+                    };
                     if should_cleanup {
                         let _ = cleanup_expired_now(store.dir(), ttl_secs);
                     }
@@ -715,6 +736,7 @@ pub(crate) struct DebugRequestSession {
     provider: String,
     model: Option<String>,
     inbound_request: CapturedHttpRequest,
+    metadata: bool,
 }
 
 impl DebugRequestSession {
@@ -749,6 +771,7 @@ impl DebugRequestSession {
             provider: provider.into(),
             model,
             inbound_request,
+            metadata: false,
         }
     }
 
@@ -762,6 +785,10 @@ impl DebugRequestSession {
 
     pub(crate) fn set_conversation_id(&mut self, conversation_id: Option<String>) {
         self.conversation_id = conversation_id;
+    }
+
+    pub(crate) fn set_metadata(&mut self, metadata: bool) {
+        self.metadata = metadata;
     }
 
     pub(crate) fn recorder(&self) -> &Arc<UpstreamDebugRecorder> {
@@ -792,7 +819,8 @@ impl DebugRequestSession {
         let upstream_attempts = self.recorder.snapshot_attempts();
 
         let server = self.controller.server_metadata();
-        let record = DebugCaptureRecord {
+        let metadata = self.metadata;
+        let mut record = DebugCaptureRecord {
             schema_version: DEBUG_CAPTURE_SCHEMA_VERSION,
             captured_at: self.captured_at,
             conversation_id: self.conversation_id,
@@ -810,7 +838,63 @@ impl DebugRequestSession {
             }),
             error: Some(scrubbed_err),
         };
-        self.controller.try_send(record);
+        if metadata {
+            compact_metadata_record(&mut record);
+            self.controller.try_send_metadata(record);
+        } else {
+            self.controller.try_send(record);
+        }
+    }
+
+    pub(crate) fn emit_buffered_response(
+        self,
+        status: StatusCode,
+        headers: &HeaderMap,
+        body_bytes: &[u8],
+        omitted_reason: Option<&str>,
+    ) {
+        let content_type = headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_owned);
+        let redacted_headers = redact_headers(header_map_pairs(headers));
+        let body = match omitted_reason {
+            Some(reason) => CapturedHttpBody::omitted(reason, body_bytes.len() as u64),
+            None => CapturedHttpBody::from_bytes(
+                body_bytes,
+                content_type.as_deref(),
+                body_bytes.len() as u64,
+                false,
+            ),
+        };
+        let duration_ms = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+        let upstream_attempts = self.recorder.snapshot_attempts();
+        let server = self.controller.server_metadata();
+        let metadata = self.metadata;
+        let mut record = DebugCaptureRecord {
+            schema_version: DEBUG_CAPTURE_SCHEMA_VERSION,
+            captured_at: self.captured_at,
+            conversation_id: self.conversation_id,
+            provider: self.provider,
+            model: self.model,
+            duration_ms: Some(duration_ms),
+            server,
+            inbound_request: self.inbound_request,
+            upstream_attempts,
+            client_response: Some(CapturedHttpResponse {
+                status: status.as_u16(),
+                headers: redacted_headers,
+                body: Some(body),
+                error: None,
+            }),
+            error: None,
+        };
+        if metadata {
+            compact_metadata_record(&mut record);
+            self.controller.try_send_metadata(record);
+        } else {
+            self.controller.try_send(record);
+        }
     }
 
     pub(crate) fn into_stream<S>(
@@ -843,7 +927,28 @@ impl DebugRequestSession {
             response_omitted_reason: compressed_reason.map(str::to_owned),
             stream_error: None,
             finalized: false,
+            metadata: self.metadata,
         }
+    }
+}
+
+fn omit_capture_body(body: &mut Option<CapturedHttpBody>, reason: &str) {
+    if let Some(existing) = body.take() {
+        *body = Some(CapturedHttpBody::omitted(reason, existing.total_bytes));
+    }
+}
+
+fn compact_metadata_record(record: &mut DebugCaptureRecord) {
+    const REASON: &str = "metadata RPC body not stored";
+    omit_capture_body(&mut record.inbound_request.body, REASON);
+    for attempt in &mut record.upstream_attempts {
+        omit_capture_body(&mut attempt.request.body, REASON);
+        if let Some(response) = attempt.response.as_mut() {
+            omit_capture_body(&mut response.body, REASON);
+        }
+    }
+    if let Some(response) = record.client_response.as_mut() {
+        omit_capture_body(&mut response.body, REASON);
     }
 }
 
@@ -865,6 +970,7 @@ pub struct DebugCaptureStream<S> {
     response_omitted_reason: Option<String>,
     stream_error: Option<String>,
     finalized: bool,
+    metadata: bool,
 }
 
 impl<S> DebugCaptureStream<S> {
@@ -895,7 +1001,8 @@ impl<S> DebugCaptureStream<S> {
             error: self.stream_error.clone(),
         };
         let server = self.controller.server_metadata();
-        let record = DebugCaptureRecord {
+        let metadata = self.metadata;
+        let mut record = DebugCaptureRecord {
             schema_version: DEBUG_CAPTURE_SCHEMA_VERSION,
             captured_at: std::mem::take(&mut self.captured_at),
             conversation_id: self.conversation_id.take(),
@@ -908,7 +1015,12 @@ impl<S> DebugCaptureStream<S> {
             client_response: Some(client_response),
             error: self.stream_error.take(),
         };
-        self.controller.try_send(record);
+        if metadata {
+            compact_metadata_record(&mut record);
+            self.controller.try_send_metadata(record);
+        } else {
+            self.controller.try_send(record);
+        }
     }
 }
 

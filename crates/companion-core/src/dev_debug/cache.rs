@@ -1,14 +1,17 @@
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use crate::config::CoreError;
-use crate::fs_safe::{self, AtomicWriteOptions, ParentDirPolicy, TargetFilePolicy};
+use crate::fs_safe::{
+    self, AtomicWriteOptions, OpenRegularMode, ParentDirPolicy, TargetFilePolicy,
+    open_verified_regular_file_0600,
+};
 
 use super::redact::{redact_json_value, redact_secret_patterns};
 use super::{
-    CapturedBodyFormat, CapturedHttpBody, CleanupStats, DEBUG_FILE_PREFIX,
+    CapturedBodyFormat, CapturedHttpBody, CleanupStats, DEBUG_FILE_PREFIX, DEBUG_METADATA_DIR_NAME,
     DEBUG_UNATTRIBUTED_SESSION_DIR, DebugCaptureRecord,
 };
 
@@ -465,11 +468,45 @@ impl DebugCacheStore {
 
         Ok(file_path)
     }
+
+    /// Appends one compact metadata/control-plane capture record as a JSON line to
+    /// `<debug>/_metadata/<YYYY-MM-DD>.jsonl` (0700 dir, 0600 file, fail-closed regular-file open).
+    pub fn write_metadata_capture(
+        &self,
+        record: &DebugCaptureRecord,
+    ) -> Result<PathBuf, CoreError> {
+        self.ensure_dir_secure()?;
+        let metadata_dir = self.dir.join(DEBUG_METADATA_DIR_NAME);
+        ensure_owner_dir_secure(&metadata_dir)?;
+
+        let captured_local = chrono::DateTime::parse_from_rfc3339(&record.captured_at)
+            .map(|dt| dt.with_timezone(&chrono::Local))
+            .unwrap_or_else(|_| chrono::Local::now());
+        let file_path = metadata_dir.join(format!("{}.jsonl", captured_local.format("%Y-%m-%d")));
+        let mut line = serde_json::to_string(record).map_err(|err| CoreError::SerializeConfig {
+            reason: err.to_string(),
+        })?;
+        line.push('\n');
+
+        let (mut file, _meta) =
+            open_verified_regular_file_0600(&file_path, OpenRegularMode::AppendCreate)?;
+        file.write_all(line.as_bytes())
+            .map_err(|source| CoreError::Io {
+                path: file_path.clone(),
+                source,
+            })?;
+        file.flush().map_err(|source| CoreError::Io {
+            path: file_path.clone(),
+            source,
+        })?;
+        Ok(file_path)
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum CacheEntryKind {
     CaptureJson,
+    MetadataJsonl,
     StaleTemp,
 }
 
@@ -507,9 +544,25 @@ pub fn is_capture_filename(name: &str) -> bool {
         || is_timestamped_capture_json(name)
 }
 
+/// Returns `true` for compact daily metadata JSONL files (`YYYY-MM-DD.jsonl`) under `_metadata/`.
+pub fn is_metadata_capture_filename(name: &str) -> bool {
+    let Some(stem) = name.strip_suffix(".jsonl") else {
+        return false;
+    };
+    let bytes = stem.as_bytes();
+    bytes.len() == 10
+        && bytes[0..4].iter().all(u8::is_ascii_digit)
+        && bytes[4] == b'-'
+        && bytes[5..7].iter().all(u8::is_ascii_digit)
+        && bytes[7] == b'-'
+        && bytes[8..10].iter().all(u8::is_ascii_digit)
+}
+
 fn classify_cache_filename(name: &str) -> Option<CacheEntryKind> {
     if is_capture_filename(name) {
         Some(CacheEntryKind::CaptureJson)
+    } else if is_metadata_capture_filename(name) {
+        Some(CacheEntryKind::MetadataJsonl)
     } else if let Some(rest) = name.strip_prefix('.')
         && let Some((base, _)) = rest.split_once(".tmp.")
         && is_capture_filename(base)
@@ -597,7 +650,7 @@ fn cleanup_dir_files(
         };
 
         let threshold = match kind {
-            CacheEntryKind::CaptureJson => capture_ttl,
+            CacheEntryKind::CaptureJson | CacheEntryKind::MetadataJsonl => capture_ttl,
             CacheEntryKind::StaleTemp => temp_ttl,
         };
         if age >= threshold {

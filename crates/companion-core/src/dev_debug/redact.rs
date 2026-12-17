@@ -12,6 +12,7 @@ const SENSITIVE_HEADER_NAMES: &[&str] = &[
     "cookie",
     "set-cookie",
     "x-goog-authuser",
+    "x-goog-user-project",
 ];
 
 const SENSITIVE_QUERY_KEYS: &[&str] = &[

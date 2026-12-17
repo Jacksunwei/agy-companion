@@ -23,6 +23,22 @@ use super::{MAX_PROXY_BODY_BYTES, json_error_response};
 
 const DEFAULT_BUILTIN_MODEL: &str = "antigravity-builtin";
 
+#[cfg(feature = "dev-debug")]
+fn cloudcode_rpc_label(path_only: &str) -> String {
+    path_only
+        .rsplit_once(':')
+        .map(|(_, rpc)| rpc)
+        .filter(|rpc| !rpc.is_empty())
+        .or_else(|| {
+            path_only
+                .rsplit('/')
+                .next()
+                .filter(|segment| !segment.is_empty())
+        })
+        .unwrap_or("cloudcode")
+        .to_string()
+}
+
 fn is_builtin_generation_path(path_only: &str) -> bool {
     matches!(
         path_only,
@@ -176,42 +192,90 @@ pub(super) async fn fetch_available_models_handler(
 
     let started_at = Instant::now();
     let active = state.active_provider().await;
-    let upstream = match active
+    #[cfg(feature = "dev-debug")]
+    let debug_session = if state.dev_debug_enabled().await {
+        state.dev_debug_controller().map(|controller| {
+            let path_only = path_and_query
+                .split_once('?')
+                .map_or(path_and_query, |(p, _)| p);
+            let mut session = crate::dev_debug::DebugRequestSession::new(
+                Arc::clone(controller),
+                "antigravity",
+                Some(cloudcode_rpc_label(path_only)),
+                "POST",
+                path_and_query,
+                &headers,
+                &body,
+            );
+            session.set_metadata(true);
+            session
+        })
+    } else {
+        None
+    };
+    #[cfg(feature = "dev-debug")]
+    let forward_res = match debug_session.as_ref() {
+        Some(session) => {
+            companion_providers::dev_debug::ACTIVE_DEBUG_RECORDER
+                .scope(
+                    Arc::clone(session.recorder()),
+                    active
+                        .cloudcode
+                        .forward_fetch_available_models(path_and_query, &headers, body),
+                )
+                .await
+        }
+        None => {
+            active
+                .cloudcode
+                .forward_fetch_available_models(path_and_query, &headers, body)
+                .await
+        }
+    };
+    #[cfg(not(feature = "dev-debug"))]
+    let forward_res = active
         .cloudcode
         .forward_fetch_available_models(path_and_query, &headers, body)
-        .await
-    {
+        .await;
+    let upstream = match forward_res {
         Ok(resp) => resp,
-        Err(CloudCodeError::InvalidPath(_)) => {
-            return json_error_response(StatusCode::BAD_REQUEST, "invalid request path");
-        }
-        Err(CloudCodeError::InvalidConfig(_)) => {
-            return json_error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "provider configuration error",
-            );
-        }
-        Err(CloudCodeError::ResponseTooLarge) => {
-            let elapsed_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-            tracing::warn!(
-                provider = "antigravity",
-                model = "cloudcode-metadata",
-                error_kind = "response_too_large",
-                elapsed_ms,
-                retried = false,
-                wake_epoch = state.wake_epoch(),
-                "upstream cloudcode response exceeded maximum allowed size"
-            );
-            return json_error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "upstream cloudcode response too large",
-            );
-        }
-        Err(CloudCodeError::Upstream(_)) => {
-            return json_error_response(
-                StatusCode::SERVICE_UNAVAILABLE,
-                "upstream provider temporarily unavailable",
-            );
+        Err(err) => {
+            let err_detail = err.to_string();
+            let (status, client_msg) = match err {
+                CloudCodeError::InvalidPath(_) => (StatusCode::BAD_REQUEST, "invalid request path"),
+                CloudCodeError::InvalidConfig(_) => (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "provider configuration error",
+                ),
+                CloudCodeError::ResponseTooLarge => {
+                    let elapsed_ms =
+                        u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    tracing::warn!(
+                        provider = "antigravity",
+                        model = "cloudcode-metadata",
+                        error_kind = "response_too_large",
+                        elapsed_ms,
+                        retried = false,
+                        wake_epoch = state.wake_epoch(),
+                        "upstream cloudcode response exceeded maximum allowed size"
+                    );
+                    (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        "upstream cloudcode response too large",
+                    )
+                }
+                CloudCodeError::Upstream(_) => (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    "upstream provider temporarily unavailable",
+                ),
+            };
+            #[cfg(feature = "dev-debug")]
+            if let Some(session) = debug_session {
+                session.recorder().record_error(&err_detail);
+                session.emit_early_json_error(status, client_msg, &err_detail);
+            }
+            let _ = err_detail;
+            return json_error_response(status, client_msg);
         }
     };
 
@@ -220,12 +284,20 @@ pub(super) async fn fetch_available_models_handler(
         for (name, value) in &upstream.headers {
             builder = builder.header(name, value);
         }
-        return builder.body(Body::from(upstream.body)).unwrap_or_else(|_| {
-            json_error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "failed to build proxy response",
-            )
-        });
+        let body_bytes = upstream.body;
+        let resp = builder
+            .body(Body::from(body_bytes.clone()))
+            .unwrap_or_else(|_| {
+                json_error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "failed to build proxy response",
+                )
+            });
+        #[cfg(feature = "dev-debug")]
+        if let Some(session) = debug_session {
+            session.emit_buffered_response(resp.status(), resp.headers(), &body_bytes, None);
+        }
+        return resp;
     }
 
     let inputs = PickerInputs::from_active(&active).await;
@@ -245,12 +317,20 @@ pub(super) async fn fetch_available_models_handler(
         for (name, value) in &upstream.headers {
             builder = builder.header(name, value);
         }
-        return builder.body(Body::from(upstream.body)).unwrap_or_else(|_| {
-            json_error_response(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "failed to build proxy response",
-            )
-        });
+        let body_bytes = upstream.body;
+        let resp = builder
+            .body(Body::from(body_bytes.clone()))
+            .unwrap_or_else(|_| {
+                json_error_response(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "failed to build proxy response",
+                )
+            });
+        #[cfg(feature = "dev-debug")]
+        if let Some(session) = debug_session {
+            session.emit_buffered_response(resp.status(), resp.headers(), &body_bytes, None);
+        }
+        return resp;
     }
 
     if !inputs.ollama_local.is_empty()
@@ -306,12 +386,20 @@ pub(super) async fn fetch_available_models_handler(
             builder = builder.header(name, value);
         }
     }
-    builder.body(Body::from(final_body)).unwrap_or_else(|_| {
-        json_error_response(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "failed to build proxy response",
-        )
-    })
+    let body_bytes = final_body;
+    let resp = builder
+        .body(Body::from(body_bytes.clone()))
+        .unwrap_or_else(|_| {
+            json_error_response(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "failed to build proxy response",
+            )
+        });
+    #[cfg(feature = "dev-debug")]
+    if let Some(session) = debug_session {
+        session.emit_buffered_response(resp.status(), resp.headers(), &body_bytes, None);
+    }
+    resp
 }
 
 pub(super) async fn cloudcode_or_not_found_handler(
@@ -371,30 +459,26 @@ pub(super) async fn cloudcode_or_not_found_handler(
     let active = state.active_provider().await;
 
     #[cfg(feature = "dev-debug")]
-    let debug_session = if should_tee_request && state.dev_debug_enabled().await {
+    let debug_session = if state.dev_debug_enabled().await {
         state.dev_debug_controller().map(|controller| {
+            let model_label = if should_tee_request {
+                builtin_model.clone()
+            } else {
+                Some(cloudcode_rpc_label(path_only))
+            };
             let mut session = crate::dev_debug::DebugRequestSession::new(
                 Arc::clone(controller),
                 "antigravity",
-                builtin_model.clone(),
+                model_label,
                 method.as_str(),
                 &path_and_query,
                 &headers,
                 &body_bytes,
             );
+            if !should_tee_request {
+                session.set_metadata(true);
+            }
             session.set_conversation_id(conversation_id.clone());
-            let upstream_url = format!("{}{path_and_query}", active.cloudcode.base_url());
-            let ct = headers
-                .get(header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok());
-            session.recorder().record_request(
-                "antigravity",
-                method.as_str(),
-                &upstream_url,
-                companion_providers::dev_debug::header_map_pairs(&headers),
-                &body_bytes,
-                ct,
-            );
             session
         })
     } else {
@@ -480,20 +564,26 @@ pub(super) async fn cloudcode_or_not_found_handler(
 
     #[cfg(feature = "dev-debug")]
     if let Some(ref session) = debug_session {
-        if upstream_uncompressed {
-            upstream.stream = companion_providers::dev_debug::tee_upstream_stream_with_recorder(
-                Arc::clone(session.recorder()),
-                upstream.status.as_u16(),
-                &upstream.headers,
-                upstream.stream,
-            );
-        } else {
-            session.recorder().record_omitted_response(
-                upstream.status.as_u16(),
-                companion_providers::dev_debug::header_map_pairs(&upstream.headers),
-                "compressed upstream response",
-                0,
-            );
+        let client_records_buffered_response = matches!(
+            path_only,
+            "/v1internal:loadCodeAssist" | "/v1internal:listExperiments"
+        );
+        if !client_records_buffered_response {
+            if upstream_uncompressed {
+                upstream.stream = companion_providers::dev_debug::tee_upstream_stream_with_recorder(
+                    Arc::clone(session.recorder()),
+                    upstream.status.as_u16(),
+                    &upstream.headers,
+                    upstream.stream,
+                );
+            } else {
+                session.recorder().record_omitted_response(
+                    upstream.status.as_u16(),
+                    companion_providers::dev_debug::header_map_pairs(&upstream.headers),
+                    "compressed upstream response",
+                    0,
+                );
+            }
         }
     }
 

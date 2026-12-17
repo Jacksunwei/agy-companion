@@ -32,4 +32,4 @@ Shared domain types, config/auth persistence, quota stores, usage accounting, an
 | `src/ollama_quota/` | Ollama Cloud balance/quota DTOs and optional `0600` `ollama-quota.db` cache with poll cooldowns |
 | `src/openrouter_quota/` | OpenRouter key status, model price, and per-call cost DTOs plus optional `0600` `openrouter-quota.db` store |
 | `src/integration/` | Modular zero-`eval` shell hooks (`mod`, `templates`, `markers`, `fs_inspect`, `lifecycle`, `enable`, `disable`, `strip`) |
-| `src/dev_debug/` | Optional (`dev-debug`) `DebugConfig`, secret redaction, `0700`/`0600` `DebugCacheStore`, and TTL sweeper |
+| `src/dev_debug/` | Optional (`dev-debug`) `DebugConfig`, secret redaction, `0700`/`0600` `DebugCacheStore` (per-conversation captures + daily `_metadata/*.jsonl`), and TTL sweeper |

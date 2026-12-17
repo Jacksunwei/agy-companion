@@ -16,7 +16,7 @@ mod tests;
 
 pub use cache::{
     DebugCacheStore, cleanup_expired, cleanup_expired_now, encode_base64, is_capture_filename,
-    purge_all, sanitize_session_dir_slug,
+    is_metadata_capture_filename, purge_all, sanitize_session_dir_slug,
 };
 pub use redact::{redact_headers, redact_json_value, redact_secret_patterns, redact_url_or_path};
 
@@ -25,6 +25,7 @@ pub const DEBUG_CAPTURE_SCHEMA_VERSION: u32 = 1;
 pub const DEBUG_CONFIG_FILENAME: &str = "debug.json";
 pub const DEBUG_CACHE_DIR_NAME: &str = "debug";
 pub const DEBUG_UNATTRIBUTED_SESSION_DIR: &str = "_unattributed";
+pub const DEBUG_METADATA_DIR_NAME: &str = "_metadata";
 pub const DEBUG_FILE_PREFIX: &str = "llm-debug-";
 pub const DEFAULT_DEBUG_TTL_SECS: u64 = 24 * 60 * 60;
 pub const MAX_DEBUG_TTL_SECS: u64 = 365 * 24 * 60 * 60;
