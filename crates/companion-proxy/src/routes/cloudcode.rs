@@ -11,7 +11,7 @@ use http::{HeaderMap, Method, StatusCode, header};
 use crate::ProxyState;
 use crate::cloudcode::{
     CloudCodeError, is_cloudcode_path, is_uncompressed_content_encoding,
-    merge_available_models_with_opencode_go_and_metadata, validate_cloudcode_path,
+    merge_available_models_with_ollama_local, validate_cloudcode_path,
 };
 
 use super::middleware::{
@@ -72,6 +72,7 @@ struct PickerInputs {
     gemini: Vec<String>,
     codex: Vec<String>,
     ollama: Vec<String>,
+    ollama_local: Vec<String>,
     openrouter: Vec<String>,
     opencode_go: Vec<String>,
 }
@@ -81,6 +82,8 @@ impl PickerInputs {
         let gemini_ready = active.has_configured_api_key && !active.enabled_models.is_empty();
         let codex_ready = active.codex_authenticated && !active.codex_enabled_models.is_empty();
         let ollama_ready = active.ollama_authenticated && !active.ollama_enabled_models.is_empty();
+        let ollama_local_ready =
+            active.ollama_local_enabled && !active.ollama_local_enabled_models.is_empty();
         let openrouter_ready =
             active.openrouter_authenticated && !active.openrouter_enabled_models.is_empty();
         let opencode_go = match active.opencode_go_provider.as_ref() {
@@ -106,6 +109,7 @@ impl PickerInputs {
             gemini: pick(gemini_ready, &active.enabled_models),
             codex: pick(codex_ready, &active.codex_enabled_models),
             ollama: pick(ollama_ready, &active.ollama_enabled_models),
+            ollama_local: pick(ollama_local_ready, &active.ollama_local_enabled_models),
             openrouter: pick(openrouter_ready, &active.openrouter_enabled_models),
             opencode_go,
         }
@@ -115,6 +119,7 @@ impl PickerInputs {
         self.gemini.is_empty()
             && self.codex.is_empty()
             && self.ollama.is_empty()
+            && self.ollama_local.is_empty()
             && self.openrouter.is_empty()
             && self.opencode_go.is_empty()
     }
@@ -127,8 +132,12 @@ impl PickerInputs {
             String,
             companion_core::OpenRouterModelPriceRecord,
         >,
+        ollama_local_metadata: &std::collections::HashMap<
+            String,
+            companion_core::LocalOllamaModelInfo,
+        >,
     ) -> Result<Vec<u8>, serde_json::Error> {
-        merge_available_models_with_opencode_go_and_metadata(
+        merge_available_models_with_ollama_local(
             upstream_body,
             &self.gemini,
             &active.default_model,
@@ -139,6 +148,9 @@ impl PickerInputs {
             &self.openrouter,
             openrouter_metadata,
             &self.opencode_go,
+            &self.ollama_local,
+            ollama_local_metadata,
+            active.ollama_local_num_ctx,
         )
     }
 }
@@ -241,11 +253,24 @@ pub(super) async fn fetch_available_models_handler(
         });
     }
 
+    if !inputs.ollama_local.is_empty()
+        && let Some(ref client) = active.ollama_local_client
+    {
+        let snap = state.local_ollama_catalog().snapshot();
+        if !snap.fetched && snap.last_error.is_none() {
+            let _ = client
+                .discover_local_models(std::time::Duration::from_secs(2))
+                .await;
+        }
+    }
+
     let openrouter_metadata = state.snapshot_openrouter_metadata(&inputs.openrouter).await;
+    let ollama_local_metadata = state.snapshot_ollama_local_metadata(&inputs.ollama_local);
     let (final_body, was_merged) = match inputs.merge_into(
         &active,
         &upstream.body,
         &openrouter_metadata,
+        &ollama_local_metadata,
     ) {
         Ok(merged) => (Bytes::from(merged), true),
         Err(err) => {

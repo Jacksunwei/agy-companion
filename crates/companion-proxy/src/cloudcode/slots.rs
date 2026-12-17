@@ -1,12 +1,12 @@
 use std::collections::{HashMap, HashSet};
 
 use companion_core::{
-    CURATED_CODEX_MODELS, CURATED_OLLAMA_MODELS, CURATED_OPENROUTER_MODELS, OllamaThinkingSupport,
-    OpenRouterReasoningEffort, find_curated_ollama_model, find_curated_openrouter_model,
-    is_codex_model, is_ollama_model, is_opencode_go_model, is_supported_gemini_model,
-    model_capability_sort_key, normalize_ollama_config_model_id,
+    CURATED_CODEX_MODELS, CURATED_OLLAMA_MODELS, CURATED_OPENROUTER_MODELS, LocalOllamaModelInfo,
+    OllamaThinkingSupport, OpenRouterReasoningEffort, find_curated_ollama_model,
+    find_curated_openrouter_model, is_codex_model, is_ollama_model, is_opencode_go_model,
+    is_supported_gemini_model, model_capability_sort_key, normalize_ollama_config_model_id,
     normalize_openrouter_config_model_id, opencode_go_picker_efforts, opencode_go_upstream_model,
-    validate_openrouter_config_model_id,
+    validate_ollama_local_model_id, validate_openrouter_config_model_id,
 };
 use serde_json::{Map, Value};
 
@@ -35,6 +35,13 @@ const OPENROUTER_DYNAMIC_SPAN: u32 = OPENROUTER_ENUM_END - OPENROUTER_DYNAMIC_ST
 pub(super) const OPENCODE_GO_ENUM_START: u32 = 800;
 pub(super) const OPENCODE_GO_ENUM_END: u32 = 899;
 const OPENCODE_GO_ENUM_SPAN: u32 = OPENCODE_GO_ENUM_END - OPENCODE_GO_ENUM_START + 1;
+
+// Disjoint Local Ollama placeholder enum band (MODEL_PLACEHOLDER_M900..=M999, 100 slots),
+// immediately above OpenCode Go (`M800..=M899`). Keeps existing Gemini/Codex/Ollama Cloud
+// (`M334..=M399`), OpenRouter (`M700..=M799`), and OpenCode Go (`M800..=M899`) bindings immutable.
+pub(super) const OLLAMA_LOCAL_ENUM_START: u32 = 900;
+pub(super) const OLLAMA_LOCAL_ENUM_END: u32 = 999;
+const OLLAMA_LOCAL_ENUM_SPAN: u32 = OLLAMA_LOCAL_ENUM_END - OLLAMA_LOCAL_ENUM_START + 1;
 
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ThinkingVariant {
@@ -301,7 +308,29 @@ pub(super) fn ollama_variants_for_model(model_id: &str) -> &'static [ThinkingVar
 
 pub(super) fn ollama_default_thinking_suffix(model_id: &str) -> Option<&'static str> {
     let curated = find_curated_ollama_model(model_id)?;
-    match curated.thinking {
+    ollama_default_thinking_suffix_for_support(curated.thinking)
+}
+
+fn ollama_variants_for_thinking_support(
+    support: OllamaThinkingSupport,
+) -> &'static [ThinkingVariant] {
+    match support {
+        OllamaThinkingSupport::Levels { values, .. } => match values {
+            ["low", "medium", "high", "max"] => OLLAMA_LOW_MED_HIGH_MAX_LEVELS,
+            ["low", "high", "max"] => OLLAMA_LOW_HIGH_MAX_LEVELS,
+            ["low", "medium", "high", "xhigh"] => XHIGH_GEMINI_LEVELS,
+            ["low", "medium", "high"] => STANDARD_GEMINI_LEVELS,
+            _ => &[],
+        },
+        OllamaThinkingSupport::Bool { .. } => OLLAMA_OFF_ON_LEVELS,
+        OllamaThinkingSupport::None => &[],
+    }
+}
+
+fn ollama_default_thinking_suffix_for_support(
+    support: OllamaThinkingSupport,
+) -> Option<&'static str> {
+    match support {
         OllamaThinkingSupport::Levels { values, .. } => Some(if values.contains(&"medium") {
             "medium"
         } else {
@@ -310,6 +339,98 @@ pub(super) fn ollama_default_thinking_suffix(model_id: &str) -> Option<&'static 
         OllamaThinkingSupport::Bool { .. } => Some("on"),
         OllamaThinkingSupport::None => None,
     }
+}
+
+pub(super) fn ollama_local_variants_for_model(
+    meta: Option<&LocalOllamaModelInfo>,
+) -> &'static [ThinkingVariant] {
+    let Some(info) = meta else {
+        return &[];
+    };
+    ollama_variants_for_thinking_support(info.thinking_support())
+}
+
+pub(super) fn ollama_local_default_thinking_suffix(
+    meta: Option<&LocalOllamaModelInfo>,
+) -> Option<&'static str> {
+    let info = meta?;
+    ollama_default_thinking_suffix_for_support(info.thinking_support())
+}
+
+pub(super) fn select_ollama_local_models(ollama_local_models: &[String]) -> Vec<String> {
+    let mut seen: HashSet<String> = HashSet::new();
+    let mut selected: Vec<String> = Vec::new();
+    for raw in ollama_local_models {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty()
+            && validate_ollama_local_model_id(trimmed).is_ok()
+            && seen.insert(trimmed.to_string())
+        {
+            selected.push(trimmed.to_string());
+        }
+    }
+    selected
+}
+
+fn ollama_local_slot_keys(
+    model_id: &str,
+    local_metadata: &HashMap<String, LocalOllamaModelInfo>,
+) -> Vec<String> {
+    let variants = ollama_local_variants_for_model(local_metadata.get(model_id));
+    if variants.is_empty() {
+        vec![model_id.to_string()]
+    } else {
+        variants
+            .iter()
+            .map(|variant| format!("{model_id}-{}", variant.suffix))
+            .collect()
+    }
+}
+
+/// Assigns deterministic placeholder enums for Local Ollama models inside `M900..=M999`:
+/// - Models are admitted atomically in configured order (all effort variants or none).
+/// - Each slot key hashes via FNV-1a with linear probing over `M900..=M999`, never colliding
+///   with any enum already present in `used_enums`.
+pub(super) fn assign_ollama_local_placeholder_enums(
+    selected_models: &[String],
+    local_metadata: &HashMap<String, LocalOllamaModelInfo>,
+    used_enums: &HashSet<String>,
+) -> HashMap<String, String> {
+    let mut remaining_slots = (OLLAMA_LOCAL_ENUM_START..=OLLAMA_LOCAL_ENUM_END)
+        .filter(|n| !used_enums.contains(&format!("MODEL_PLACEHOLDER_M{n}")))
+        .count();
+    let mut admitted_keys: Vec<String> = Vec::new();
+    for model_id in selected_models {
+        let keys = ollama_local_slot_keys(model_id, local_metadata);
+        if keys.len() <= remaining_slots {
+            remaining_slots -= keys.len();
+            admitted_keys.extend(keys);
+        } else {
+            tracing::warn!(
+                model = %model_id,
+                needed_slots = keys.len(),
+                free_slots = remaining_slots,
+                "Local Ollama picker slot band is full; model not shown"
+            );
+        }
+    }
+    admitted_keys.sort();
+    admitted_keys.dedup();
+
+    let mut used = used_enums.clone();
+    let mut assigned = HashMap::with_capacity(admitted_keys.len());
+    for key in admitted_keys {
+        let preferred = (fnv1a_64(key.as_bytes()) % u64::from(OLLAMA_LOCAL_ENUM_SPAN)) as u32;
+        if let Some(slot) = claim_range_slot(
+            OLLAMA_LOCAL_ENUM_START,
+            OLLAMA_LOCAL_ENUM_SPAN,
+            preferred,
+            &mut used,
+        ) {
+            assigned.insert(key, slot);
+        }
+    }
+    assigned
 }
 
 pub(super) fn codex_model_sort_key(model_id: &str) -> (usize, &str) {

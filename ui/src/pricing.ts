@@ -8,6 +8,7 @@ import {
   OPENCODE_GO_MODEL_PREFIX,
 } from "./catalogs.ts";
 import type {
+  LocalOllamaModelInfo,
   ModelPreset,
   ModelSessionStats,
   OpenRouterModelInfo,
@@ -228,11 +229,67 @@ export function getLiveOpenRouterPriceRevision(): number {
   return liveOpenRouterPriceRevision;
 }
 
+const DEFAULT_OLLAMA_LOCAL_CONTEXT_WINDOW = 32_768;
+const liveOllamaLocalMetadata = new Map<
+  string,
+  { displayName: string; contextWindow: number | null }
+>();
+let liveOllamaLocalNumCtxOverride: number | null = null;
+
+export function setLiveOllamaLocalModels(
+  models: ReadonlyArray<LocalOllamaModelInfo>,
+  numCtxOverride?: number | null,
+): void {
+  liveOllamaLocalMetadata.clear();
+  for (const model of models) {
+    const id = normalizeModelId(model.id);
+    if (!id) continue;
+    const ctx =
+      model.context_window != null &&
+      Number.isFinite(model.context_window) &&
+      model.context_window > 0
+        ? Math.trunc(model.context_window)
+        : null;
+    liveOllamaLocalMetadata.set(id, {
+      displayName: model.display_name.trim() || model.id,
+      contextWindow: ctx,
+    });
+  }
+  if (numCtxOverride !== undefined) {
+    liveOllamaLocalNumCtxOverride =
+      numCtxOverride !== null && Number.isFinite(numCtxOverride) && numCtxOverride > 0
+        ? Math.trunc(numCtxOverride)
+        : null;
+  }
+}
+
+export function setLiveOllamaLocalNumCtxOverride(numCtx: number | null): void {
+  liveOllamaLocalNumCtxOverride =
+    numCtx !== null && Number.isFinite(numCtx) && numCtx > 0 ? Math.trunc(numCtx) : null;
+}
+
+export function resetLiveOllamaLocalModels(): void {
+  liveOllamaLocalMetadata.clear();
+  liveOllamaLocalNumCtxOverride = null;
+}
+
+function resolveOllamaLocalContextWindow(upstream: string): number {
+  if (liveOllamaLocalNumCtxOverride !== null) {
+    return liveOllamaLocalNumCtxOverride;
+  }
+  const meta = liveOllamaLocalMetadata.get(upstream);
+  if (meta?.contextWindow) {
+    return meta.contextWindow;
+  }
+  return DEFAULT_OLLAMA_LOCAL_CONTEXT_WINDOW;
+}
+
 
 const ROUTING_WIRE_PREFIXES: ReadonlyArray<readonly [string, string]> = [
   ["gemini--", "gemini"],
   ["codex--", "openai-codex"],
   ["ollama--", "ollama"],
+  ["olocal--", "ollama-local"],
   ["or--", "openrouter"],
   ["ocgo--", "opencode-go"],
 ];
@@ -316,16 +373,22 @@ function openCodeGoUpstreamId(norm: string): string | null {
 function resolveModelContext(
   modelId: string,
   provider?: string,
-): { isOpenCodeGo: boolean; effectiveProvider: string; upstream: string } {
+): {
+  isOpenCodeGo: boolean;
+  isOllamaLocal: boolean;
+  effectiveProvider: string;
+  upstream: string;
+} {
   const { providerFromSlug, upstream: slugUpstream } = unwrapRoutingSlug(modelId);
   const normProvider = provider?.trim().toLowerCase() ?? "";
   const effectiveProvider = normProvider || providerFromSlug || "";
-  const legacyOcgo = openCodeGoUpstreamId(slugUpstream);
+  const isOllamaLocal = effectiveProvider === "ollama-local";
+  const legacyOcgo = isOllamaLocal ? null : openCodeGoUpstreamId(slugUpstream);
   const isOpenCodeGo =
-    effectiveProvider === "opencode-go" ||
-    legacyOcgo !== null;
+    !isOllamaLocal && (effectiveProvider === "opencode-go" || legacyOcgo !== null);
   return {
     isOpenCodeGo,
+    isOllamaLocal,
     effectiveProvider,
     upstream: isOpenCodeGo ? (legacyOcgo ?? slugUpstream) : slugUpstream,
   };
@@ -351,8 +414,19 @@ function canonicalizeForPricing(norm: string): string {
 }
 
 export function getModelListPrice(modelId: string, provider?: string): ModelListPrice | null {
-  const { isOpenCodeGo, effectiveProvider, upstream } = resolveModelContext(modelId, provider);
+  const { isOpenCodeGo, isOllamaLocal, effectiveProvider, upstream } = resolveModelContext(
+    modelId,
+    provider,
+  );
   if (!upstream) return null;
+  if (isOllamaLocal) {
+    return {
+      inputPerM: 0,
+      cachedPerM: 0,
+      outputPerM: 0,
+      contextWindow: resolveOllamaLocalContextWindow(upstream),
+    };
+  }
   if (isOpenCodeGo) {
     const liveExact = liveOpenCodeGoPrices.get(upstream);
     if (liveExact) return liveExact;
@@ -698,7 +772,16 @@ export function formatModelLabel(
   displayName?: string | null,
   provider?: string,
 ): string {
-  const { isOpenCodeGo, upstream } = resolveModelContext(modelId, provider);
+  const { isOpenCodeGo, isOllamaLocal, upstream } = resolveModelContext(modelId, provider);
+  if (isOllamaLocal) {
+    const cleanDisplay = stripPickerProviderSuffix(displayName ?? "");
+    if (cleanDisplay) return cleanDisplay;
+    const liveDisplay = stripPickerProviderSuffix(
+      liveOllamaLocalMetadata.get(upstream)?.displayName ?? "",
+    );
+    if (liveDisplay) return liveDisplay;
+    return upstream || modelId.trim() || "Unknown model";
+  }
   if (isOpenCodeGo) {
     const cleanDisplay = stripPickerProviderSuffix(displayName ?? "");
     const rawLabel =
@@ -745,6 +828,7 @@ export function formatProviderBadge(provider: string, source: string | null): st
   if (p === "gemini") return "AI Studio";
   if (p === "openai-codex" || p === "codex") return "OpenAI Codex";
   if (p === "ollama") return "Ollama";
+  if (p === "ollama-local") return "Ollama Local";
   if (p === "openrouter") return "OpenRouter";
   if (p === "opencode-go") return "OpenCode Go";
   if (!p) return "Antigravity";
@@ -770,6 +854,7 @@ export function formatProviderFullName(provider: string, source?: string | null)
   if (p === "gemini") return "Google AI Studio";
   if (p === "openai-codex" || p === "codex") return "OpenAI Codex";
   if (p === "ollama") return "Ollama Cloud";
+  if (p === "ollama-local") return "Ollama Local";
   if (p === "openrouter") return "OpenRouter";
   if (p === "opencode-go") return "OpenCode Go";
   if (!p) return "Antigravity";

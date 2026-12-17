@@ -23,6 +23,7 @@ export const PICKER_PROVIDER_SUFFIXES: ReadonlyArray<string> = [
   " (AI Studio)",
   " (Codex)",
   " (Ollama)",
+  " (Ollama Local)",
   " (OpenRouter)",
   " (OpenCode Go)",
 ];

@@ -1183,14 +1183,20 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
         has_stored_gemini_key || matches!(env.gemini_api_key, EnvKeyState::Set);
     let has_codex_configured = has_valid_codex_auth;
     let has_ollama_configured = has_valid_ollama_auth;
+    let has_ollama_local_configured = loaded_config
+        .as_ref()
+        .is_some_and(|c| c.providers.ollama_local.enabled);
     let has_openrouter_configured = has_valid_openrouter_auth;
     let has_opencode_go_configured = has_valid_opencode_go_auth;
-    let mut alt_parts: Vec<&str> = Vec::with_capacity(4);
+    let mut alt_parts: Vec<&str> = Vec::with_capacity(5);
     if has_codex_configured {
         alt_parts.push("OpenAI Codex in auth/codex.json");
     }
     if has_ollama_configured {
         alt_parts.push("Ollama in auth/ollama.json");
+    }
+    if has_ollama_local_configured {
+        alt_parts.push("Ollama Local in config.json");
     }
     if has_openrouter_configured {
         alt_parts.push("OpenRouter in auth/openrouter.json");
@@ -1250,7 +1256,7 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
         message: api_key_message,
     });
 
-    let mut active_providers = Vec::with_capacity(5);
+    let mut active_providers = Vec::with_capacity(6);
     if has_gemini_configured {
         active_providers.push("Google AI Studio (Gemini)");
     }
@@ -1259,6 +1265,9 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
     }
     if has_ollama_configured {
         active_providers.push("Ollama");
+    }
+    if has_ollama_local_configured {
+        active_providers.push("Ollama Local");
     }
     if has_openrouter_configured {
         active_providers.push("OpenRouter");

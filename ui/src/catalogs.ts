@@ -9,6 +9,7 @@ import type {
   RedactedCodexConfig,
   RedactedConfig,
   RedactedOllamaConfig,
+  RedactedOllamaLocalConfig,
   RedactedOpenCodeGoConfig,
   RedactedOpenRouterConfig,
 } from "./types.ts";
@@ -404,6 +405,14 @@ export const DEFAULT_OPENCODE_GO_CONFIG: RedactedOpenCodeGoConfig = {
   timeout_secs: 900,
 };
 
+export const DEFAULT_OLLAMA_LOCAL_CONFIG: RedactedOllamaLocalConfig = {
+  enabled: false,
+  base_url: "http://127.0.0.1:11434",
+  enabled_models: [],
+  timeout_secs: 900,
+  num_ctx: null,
+};
+
 export const DEFAULT_CONFIG: RedactedConfig = {
   schema_version: 1,
   proxy: {
@@ -426,6 +435,10 @@ export const DEFAULT_CONFIG: RedactedConfig = {
     ollama: {
       ...DEFAULT_OLLAMA_CONFIG,
       enabled_models: [...DEFAULT_ENABLED_OLLAMA_MODELS],
+    },
+    ollama_local: {
+      ...DEFAULT_OLLAMA_LOCAL_CONFIG,
+      enabled_models: [],
     },
     openrouter: {
       ...DEFAULT_OPENROUTER_CONFIG,

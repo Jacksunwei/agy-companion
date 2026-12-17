@@ -8,6 +8,7 @@ Shared domain types, config/auth persistence, quota stores, usage accounting, an
 | --- | --- |
 | `src/lib.rs` | Crate re-exports and `#![forbid(unsafe_code)]` enforcement |
 | `src/config/mod.rs` | Nested v1 non-secret `Config`, `apply_patch`, XDG/Windows paths (`S6`), and atomic `0600` persistence (`S2`) |
+| `src/config/ollama_local.rs` | `OllamaLocalConfig`, `OllamaLocalConfigPatch`, and default-omitted Local Ollama config schema |
 | `src/config/tests.rs` | Unit tests for `Config` schema v1, transactional `apply_patch`, XDG/Windows path precedence, and `0600` I/O |
 | `src/auth/mod.rs` | `AuthStore` (`auth/{gemini,codex,ollama,openrouter,opencode-go}.json`), `SecretString`, `0700`/`0600` writes, and locks |
 | `src/auth/openrouter.rs` | `OpenRouterCredentials`, API key validation/quarantine, and `<auth_dir>/openrouter.json` path helpers |
@@ -16,7 +17,8 @@ Shared domain types, config/auth persistence, quota stores, usage accounting, an
 | `src/protocol.rs` | Shared compiled wire DTOs (`HealthResponse`, `StatsSnapshot`, `ProxyHealthSummary`, `CloudCodeStatus`) |
 | `src/validation.rs` | Placeholder key constant, redacted `ApiKey`/`CsrfToken`, loopback `LsEndpoint`, and RFC 3986 URL validators |
 | `src/models/mod.rs` | Curated Gemini 3.8+/4+, Codex, Ollama, and OpenRouter catalogs, compaction windows, and model canonicalization |
-| `src/models/routing/` | `ProviderId`, `CanonicalModelRef`, `RoutingEffort`, bijective `<provider_code>--<escaped>[~e<effort>]` slug codec |
+| `src/models/routing/` | `ProviderId` (+ `OllamaLocal`), `CanonicalModelRef`, `RoutingEffort`, `<code->--<escaped>` slug codec |
+| `src/models/ollama_local.rs` | `LocalOllamaModelInfo`, `num_ctx` / tag validation (incl. Hugging Face `/` & `:`), and `(Ollama Local)` labels |
 | `src/models/openrouter.rs` | OpenRouter ID validation, `or--` proxy slug helpers (delegating to `models/routing/`), and curated starter catalog |
 | `src/models/tests.rs` | Unit tests for curated provider catalogs, model validation, static placeholders, and canonicalization |
 | `src/redaction.rs` | `RedactedConfig` projections and `mask_api_key` / `api_key_hint` / `mask_account_id` helpers |

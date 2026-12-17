@@ -338,6 +338,7 @@ fn apply_patch_is_transactional_trims_host_and_rolls_back_on_error() {
             }),
             codex: None,
             ollama: None,
+            ollama_local: None,
             openrouter: None,
         }),
         launcher_auto_start: None,
@@ -371,6 +372,7 @@ fn apply_patch_is_transactional_trims_host_and_rolls_back_on_error() {
                 }),
                 codex: None,
                 ollama: None,
+                ollama_local: None,
                 openrouter: None,
             }),
             launcher_auto_start: None,
@@ -1578,6 +1580,7 @@ fn apply_patch_updates_enabled_models_and_launcher_auto_start_transactionally() 
             }),
             codex: None,
             ollama: None,
+            ollama_local: None,
             openrouter: None,
         }),
         launcher_auto_start: Some(Some(false)),
@@ -1600,6 +1603,7 @@ fn apply_patch_updates_enabled_models_and_launcher_auto_start_transactionally() 
             }),
             codex: None,
             ollama: None,
+            ollama_local: None,
             openrouter: None,
         }),
         launcher_auto_start: None,
@@ -1621,6 +1625,7 @@ fn apply_patch_updates_enabled_models_and_launcher_auto_start_transactionally() 
                 }),
                 codex: None,
                 ollama: None,
+                ollama_local: None,
                 openrouter: None,
             }),
             launcher_auto_start: Some(Some(true)),
@@ -1711,6 +1716,7 @@ fn codex_config_defaults_additive_v1_load_validation_and_transactional_patch() {
                 timeout_secs: Some(120),
             }),
             ollama: None,
+            ollama_local: None,
             openrouter: None,
         }),
         ..Default::default()
@@ -1738,6 +1744,7 @@ fn codex_config_defaults_additive_v1_load_validation_and_transactional_patch() {
                     ..Default::default()
                 }),
                 ollama: None,
+                ollama_local: None,
                 openrouter: None,
             }),
             ..Default::default()
@@ -1852,6 +1859,7 @@ fn ollama_config_defaults_additive_v1_load_validation_and_transactional_patch() 
                 ]),
                 timeout_secs: Some(120),
             }),
+            ollama_local: None,
             openrouter: None,
         }),
         ..Default::default()
@@ -1879,6 +1887,7 @@ fn ollama_config_defaults_additive_v1_load_validation_and_transactional_patch() 
                     enabled_models: Some(vec!["gemini-4-carbon".to_string()]),
                     ..Default::default()
                 }),
+                ollama_local: None,
                 openrouter: None,
             }),
             ..Default::default()
@@ -2336,4 +2345,154 @@ fn deepseek_v4_1_flash_migrates_legacy_snapshots_on_load_patch_and_detects_migra
             "deepseek/deepseek-v4.1-flash:tee".to_string()
         ]
     );
+}
+
+#[test]
+fn ollama_local_config_defaults_omission_validation_and_transactional_patch() {
+    let default_cfg = Config::default();
+    assert!(!default_cfg.providers.ollama_local.enabled);
+    assert_eq!(
+        default_cfg.providers.ollama_local.base_url,
+        DEFAULT_OLLAMA_LOCAL_BASE_URL
+    );
+    assert!(default_cfg.providers.ollama_local.enabled_models.is_empty());
+    assert_eq!(
+        default_cfg.providers.ollama_local.timeout_secs,
+        DEFAULT_TIMEOUT_SECS
+    );
+    assert_eq!(default_cfg.providers.ollama_local.num_ctx, None);
+    assert!(default_cfg.providers.ollama_local.is_default());
+
+    // Default ollama_local is omitted from both config.json and RedactedConfig.
+    let serialized = serde_json::to_value(&default_cfg).expect("serialize default config");
+    assert!(serialized["providers"].get("ollama_local").is_none());
+    let redacted = default_cfg.redacted_with_all_auth(None, None, None, None);
+    let redacted_val = serde_json::to_value(&redacted).expect("serialize default redacted config");
+    assert!(redacted_val["providers"].get("ollama_local").is_none());
+
+    // Round-trip non-default config including HF/namespaced tags and num_ctx.
+    let raw = r#"{
+        "schema_version": 1,
+        "providers": {
+            "ollama_local": {
+                "enabled": true,
+                "base_url": "http://localhost:11435",
+                "enabled_models": [
+                    "qwen3:32b",
+                    "hf.co/bartowski/Llama-3.3-70B-Instruct-GGUF:Q4_K_M",
+                    "qwen3:32b"
+                ],
+                "timeout_secs": 600,
+                "num_ctx": 32768
+            }
+        }
+    }"#;
+    let parsed = Config::from_json_str(raw, Path::new("config.json")).expect("parse ollama_local");
+    assert!(parsed.providers.ollama_local.enabled);
+    assert_eq!(
+        parsed.providers.ollama_local.base_url,
+        "http://localhost:11435"
+    );
+    assert_eq!(
+        parsed.providers.ollama_local.enabled_models,
+        vec![
+            "qwen3:32b".to_string(),
+            "hf.co/bartowski/Llama-3.3-70B-Instruct-GGUF:Q4_K_M".to_string()
+        ]
+    );
+    assert_eq!(parsed.providers.ollama_local.timeout_secs, 600);
+    assert_eq!(parsed.providers.ollama_local.num_ctx, Some(32_768));
+
+    let redacted_active = parsed.redacted_with_all_auth(None, None, None, None);
+    let redacted_active_val =
+        serde_json::to_value(&redacted_active).expect("serialize active redacted config");
+    assert_eq!(
+        redacted_active_val["providers"]["ollama_local"]["enabled"],
+        true
+    );
+    assert_eq!(
+        redacted_active_val["providers"]["ollama_local"]["num_ctx"],
+        32_768
+    );
+
+    // Charter C3 validation: reject remote plaintext HTTP, allow HTTPS and loopback HTTP.
+    let mut bad_url = Config::default();
+    bad_url.providers.ollama_local.base_url = "http://192.168.1.50:11434".to_string();
+    assert!(matches!(
+        bad_url.validate(),
+        Err(CoreError::InvalidBaseUrl { .. })
+    ));
+
+    let mut https_url = Config::default();
+    https_url.providers.ollama_local.base_url = "https://ollama.example.com".to_string();
+    https_url.validate().expect("remote HTTPS allowed");
+
+    let mut bad_num_ctx = Config::default();
+    bad_num_ctx.providers.ollama_local.num_ctx = Some(128);
+    assert!(matches!(
+        bad_num_ctx.validate(),
+        Err(CoreError::InvalidField { .. })
+    ));
+
+    let mut bad_timeout = Config::default();
+    bad_timeout.providers.ollama_local.timeout_secs = 0;
+    assert!(matches!(
+        bad_timeout.validate(),
+        Err(CoreError::InvalidTimeout)
+    ));
+
+    // Transactional patch trims fields, updates num_ctx, and rolls back on failure.
+    let mut cfg = Config::default();
+    cfg.apply_patch(ConfigPatch {
+        providers: Some(ProvidersConfigPatch {
+            ollama_local: Some(OllamaLocalConfigPatch {
+                enabled: Some(true),
+                base_url: Some("  http://127.0.0.1:11434  ".to_string()),
+                enabled_models: Some(vec!["  qwen3:32b  ".to_string(), "qwen3:32b".to_string()]),
+                timeout_secs: Some(300),
+                num_ctx: Some(Some(65_536)),
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+    .expect("valid ollama_local patch succeeds");
+    assert!(cfg.providers.ollama_local.enabled);
+    assert_eq!(
+        cfg.providers.ollama_local.enabled_models,
+        vec!["qwen3:32b".to_string()]
+    );
+    assert_eq!(cfg.providers.ollama_local.num_ctx, Some(65_536));
+
+    // Clearing num_ctx via Some(None) succeeds.
+    cfg.apply_patch(ConfigPatch {
+        providers: Some(ProvidersConfigPatch {
+            ollama_local: Some(OllamaLocalConfigPatch {
+                num_ctx: Some(None),
+                ..Default::default()
+            }),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+    .expect("clearing num_ctx succeeds");
+    assert_eq!(cfg.providers.ollama_local.num_ctx, None);
+
+    // Invalid patch rolls back cleanly.
+    let before = cfg.clone();
+    let err = cfg
+        .apply_patch(ConfigPatch {
+            providers: Some(ProvidersConfigPatch {
+                ollama_local: Some(OllamaLocalConfigPatch {
+                    enabled: Some(false),
+                    base_url: Some("http://evil.example.com:11434".to_string()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .expect_err("non-loopback HTTP must fail");
+    assert!(matches!(err, CoreError::InvalidBaseUrl { .. }));
+    assert_eq!(cfg, before, "failed patch must roll back completely");
 }

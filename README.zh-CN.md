@@ -109,9 +109,9 @@ Antigravity 默认走 Gemini API 协议。Antigravity Companion 作为 Antigravi
 | **OpenRouter** | 填入 OpenRouter API Key | 8 款精选前沿模型 + 实时编程模型搜索（`Vision`、`ZDR`、`:free`），带实时单价与可选**零数据留存（ZDR）**限制 | **可用** |
 | **OpenCode Go** | 填入 OpenCode Go API Key | 订阅包含的全部对话模型（实时目录：DeepSeek、GLM、Kimi、Qwen、Grok 等），通过 Chat Completions、Responses 与 Anthropic Messages 三种 API 服务（含 Prompt 缓存与缓存写入统计）、思考强度调节及 5 小时 / 每周 / 每月额度统计 | **可用** |
 | **Gemini API** | 填入 API Key | `Gemini 4 Carbon`、`Gemini 4 Neon`、`Gemini 4 Hydrogen`、`Gemini 4 Argon`、`Gemini 3.8 Flash` | **可用** |
+| **本地 Ollama** | 本地服务（`http://127.0.0.1:11434`，无需 API Key） | 本机 Ollama 已拉取的任意对话模型（实时发现、思考开关、可选 `num_ctx`、`$0.00` 计费） | **可用** |
 | **Microsoft Copilot** | 订阅登录 | 直接在 Antigravity 里用 Copilot 模型 | **计划中** — 欢迎 PR |
 | **OpenAI 兼容接口** | Base URL + API Key | vLLM、LM Studio、OpenAI API 等 | **计划中** — 欢迎 PR |
-| **本地 Ollama** | 本地服务（`localhost:11434`） | 本机 Ollama 跑的模型 | **计划中** — 欢迎 PR |
 
 Ollama Cloud 精选目录包含 **DeepSeek V4 Pro**、**DeepSeek V4.1 Flash**、**Gemma 4 31B**、**GLM-5.3**、**GLM-5.3 Flash**、**GPT-OSS 120B**、**Hunyuan 4**、**Kimi K3.1 Pro**、**MiMo V2.6 Pro**、**MiniMax M3.1 Flash**、**Mistral Large 4** 和 **Muse Spark Open**，默认开启其中 4 款。在模型选择器里它们都带 `(Ollama)` 后缀，标明了发布方、上下文大小和实际支持的思考强度（如 `low`/`medium`/`high`/`max` 或开关），鼠标悬停还能看到每百万 Token 的参考单价。
 
@@ -174,6 +174,7 @@ uvx --refresh agy-companion install
    - **OpenRouter：** 填入你的 [OpenRouter API Key](https://openrouter.ai/keys)，点 **Save** 和 **Test**。可以直接勾选精选模型，或在实时目录里按 `Coding-ready`、`Vision`、`ZDR`、`:free` 过滤并查看每百万 Token 单价，也可以开启 **Zero Data Retention (ZDR)** 强制只走零数据留存节点。
    - **OpenCode Go：** 填入你的 [OpenCode Go API Key](https://opencode.ai/console/go)，点 **Save** 再点 **Test**。可在实时目录中勾选任意模型（默认开启 `Kimi K3.1 Pro` 和 `DeepSeek V4.1 Flash`），并在卡片内查看 5 小时、每周和每月的额度使用情况。
    - **Gemini API：** 填入你的 [Gemini API Key](https://aistudio.google.com/api-keys) 并点 **Save**，启用的 Gemini 模型就会出现在 Antigravity 内置模型旁边。
+   - **本地 Ollama（Ollama Local）：** 启动本地 Ollama（`ollama serve`），在 **Settings → Ollama Local** 打开开关（无需 API Key，默认连接 `http://127.0.0.1:11434`，也支持远程 `https://` 服务），可按需设置上下文覆盖值（`num_ctx`），并勾选自动发现的本地模型，它们会带 `(Ollama Local)` 后缀出现在选择器中。
 4. **选模型开干** — 打开模型选择器挑任意已启用的插件模型，也可以在同一个对话里随时切回 Antigravity 内置模型。
 
 ---
@@ -181,6 +182,8 @@ uvx --refresh agy-companion install
 ## 隐私与安全
 
 Antigravity Companion 完全在本地运行：插件本地服务只绑定 `127.0.0.1`，并在启动监听后再次校验绑定地址。各服务商的 API Key 单独保存在主配置之外、仅当前用户可读写的权限文件中；本地用量统计只记录 Token 数、模型与服务商归属、延迟及请求关联 ID，**绝不记录任何 Prompt 或回复内容**；你与模型服务商之间没有任何云端中转。漏洞上报与安全设计细节见 [`SECURITY.md`](https://github.com/Jacksunwei/agy-companion/blob/main/SECURITY.md)。
+
+> **本地 Ollama 隐私边界说明：** 使用 `(Ollama Local)` 模型时，所有 Prompt、代码片段、工具调用与回复均仅在 `127.0.0.1` 本机回环内流转（`Antigravity → agy-companion → Local Ollama`），Companion 遵循宪章 `C1` 绝不留存内容。在 Antigravity 桌面端中，插件通过合并 Google 的模型目录响应（`/v1internal:fetchAvailableModels`，仅元数据）注入本地模型条目，并透传宿主发起的其他 `/v1internal` 请求；Antigravity 自身也可能产生不经过代理的直连网络请求（如登录认证、遥测或内置辅助调用）。如需严格断网隔离，建议使用 `agy` CLI（`agy-companion models --json` 配合 `GOOGLE_GEMINI_BASE_URL`）并结合操作系统级网络隔离。
 
 ---
 
@@ -201,6 +204,7 @@ Antigravity Companion 将外部**第三方 AI 订阅与 API Key** 直接接入 G
 ### 如何连接 Ollama Cloud 或 OpenCode Go？
 
 - **Ollama Cloud：** 从 [`ollama.com/settings/keys`](https://ollama.com/settings/keys) 获取 API Key，点击 **Save** 和 **Test**，即可启用 12 款精选 `(Ollama)` 模型（含 `DeepSeek V4.1 Flash`、`Gemma 4 31B`、`GLM-5.3`、`Kimi K3.1 Pro` 等），支持思考强度设置、单价悬停提示以及套餐内额度与额外余额显示。
+- **本地 Ollama（Ollama Local）：** 本地运行 `ollama serve` 后在 **Settings → Ollama Local** 打开开关即可连接 `http://127.0.0.1:11434`（或远程 `https://` Ollama 服务），无需 API Key。插件通过 `/api/tags` 与 `/api/show` 实时发现已拉取的对话模型、自动过滤纯 Embedding 模型、支持思考控制与可选 `num_ctx` 上下文覆盖，并以 `$0.00` 独立记录用量，可与 Ollama Cloud 同时共存。
 - **OpenCode Go：** 从 [`opencode.ai/console/go`](https://opencode.ai/console/go) 获取 API Key，点击 **Save** 和 **Test**，即可从每 6 小时自动刷新的实时目录中勾选模型。OpenCode Go 同时适配 OpenAI Chat Completions、OpenAI Responses 与 Anthropic Messages API，支持 Prompt 缓存、`cache_write_tokens` 计费统计以及 5 小时 / 每周 / 每月额度显示。
 
 ### Antigravity Companion 如何统计 Token 用量、Prompt 缓存命中和费用？
@@ -215,7 +219,7 @@ Antigravity Companion 将外部**第三方 AI 订阅与 API Key** 直接接入 G
 
 ## 参与贡献
 
-欢迎各种 PR——尤其是新服务商适配（通用 OpenAI 兼容接口、本地 Ollama、Microsoft Copilot）、交互体验优化以及多平台兼容改进。OpenRouter（基于可复用的 `ChatCompletionAdapter`）和 Ollama Cloud 是很好的参考模板。开发环境搭建、架构说明和贡献规范见 [`CONTRIBUTING.md`](https://github.com/Jacksunwei/agy-companion/blob/main/CONTRIBUTING.md)，也可以直接开一个 [Provider Adapter 提案](https://github.com/Jacksunwei/agy-companion/issues/new?template=provider_adapter.yml)。
+欢迎各种 PR——尤其是新服务商适配（通用 OpenAI 兼容接口、Microsoft Copilot）、交互体验优化以及多平台兼容改进。OpenRouter（基于可复用的 `ChatCompletionAdapter`）和 Ollama Cloud / Local 是很好的参考模板。开发环境搭建、架构说明和贡献规范见 [`CONTRIBUTING.md`](https://github.com/Jacksunwei/agy-companion/blob/main/CONTRIBUTING.md)，也可以直接开一个 [Provider Adapter 提案](https://github.com/Jacksunwei/agy-companion/issues/new?template=provider_adapter.yml)。
 
 ---
 

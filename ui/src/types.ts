@@ -98,6 +98,37 @@ export interface RedactedOpenCodeGoConfig {
   timeout_secs: number;
 }
 
+export interface RedactedOllamaLocalConfig {
+  enabled: boolean;
+  base_url: string;
+  enabled_models: string[];
+  timeout_secs: number;
+  num_ctx: number | null;
+}
+
+export interface LocalOllamaModelInfo {
+  id: string;
+  display_name: string;
+  context_window: number | null;
+  size_bytes: number | null;
+  parameter_size: string | null;
+  quantization_level: string | null;
+  family: string | null;
+  supports_tools: boolean;
+  supports_vision: boolean;
+  supports_thinking: boolean;
+  thinking_levels: string[];
+  thinking_default: string | null;
+  thinking_allow_disable: boolean;
+}
+
+export interface GetOllamaLocalModelsResult {
+  reachable: boolean;
+  models: LocalOllamaModelInfo[];
+  cached: boolean;
+  error: string | null;
+}
+
 export interface RedactedConfig {
   schema_version: number;
   proxy: ProxyConfig;
@@ -105,6 +136,7 @@ export interface RedactedConfig {
     gemini: RedactedGeminiConfig;
     codex: RedactedCodexConfig;
     ollama: RedactedOllamaConfig;
+    ollama_local?: RedactedOllamaLocalConfig;
     openrouter: RedactedOpenRouterConfig;
     opencode_go?: RedactedOpenCodeGoConfig;
   };
@@ -465,7 +497,7 @@ export type UsageCache = Partial<Record<UsageRange, CachedUsageEntry>>;
 
 export type ApiKeyPatch = "clear" | { set: string };
 
-export type TestConnectionProvider = "gemini" | "codex" | "ollama" | "openrouter";
+export type TestConnectionProvider = "gemini" | "codex" | "ollama" | "ollama_local" | "openrouter";
 
 export interface CodexSettingsPatch {
   base_url?: string;
@@ -476,6 +508,14 @@ export interface CodexSettingsPatch {
 export interface OllamaSettingsPatch {
   api_key?: ApiKeyPatch;
   enabled_models?: string[];
+}
+
+export interface OllamaLocalSettingsPatch {
+  enabled?: boolean;
+  base_url?: string;
+  enabled_models?: string[];
+  timeout_secs?: number;
+  num_ctx?: number | null;
 }
 
 export interface OpenRouterSettingsPatch {
@@ -494,6 +534,7 @@ export interface SaveSettingsArgs {
     };
     codex?: CodexSettingsPatch;
     ollama?: OllamaSettingsPatch;
+    ollama_local?: OllamaLocalSettingsPatch;
     openrouter?: OpenRouterSettingsPatch;
   };
   account_plan?: AccountPlanChoice;
@@ -616,6 +657,16 @@ export interface AppState {
   openCodeGoUsage?: OpenCodeGoUsage | null;
   openCodeGoUsageError?: string | null;
   openCodeGoUsageLoading?: boolean;
+
+  ollamaLocalBusy?: boolean;
+  ollamaLocalTesting?: boolean;
+  ollamaLocalCatalogLoading?: boolean;
+  ollamaLocalCatalogFetched?: boolean;
+  ollamaLocalReachable?: boolean | null;
+  ollamaLocalModels?: LocalOllamaModelInfo[] | null;
+  ollamaLocalCatalogError?: string | null;
+  ollamaLocalFeedback?: InlineFeedback | null;
+  ollamaLocalModelFeedback?: InlineFeedback | null;
 
   usageRange: UsageRange;
   usageUnit: UsageUnit;

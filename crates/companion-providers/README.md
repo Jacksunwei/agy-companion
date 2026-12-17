@@ -30,8 +30,10 @@ Upstream LLM provider adapters, translators, Language Server RPC client, and loo
 | `src/codex/translate/tests.rs` | Unit tests for Codex request/schema/reasoning translation, SSE/unary streaming, and error sanitization |
 | `src/codex/provider/mod.rs` | `CodexDialect`, `CodexQuotaPublisher`, `CodexProvider` (`ResponsesAdapter` + `parse_routing_slug()` + 401 retry) |
 | `src/codex/provider/tests.rs` | Unit tests for `CodexProvider`/`CodexDialect` URL guards, 401 refresh, quota capture, and health checks |
-| `src/ollama/mod.rs` & `provider.rs` | `OllamaProvider` (`ProviderAdapter`, `/api/chat`, `parse_routing_slug()` + `RoutingEffort`, Bearer auth, `/api/*`) |
-| `src/ollama/translate.rs` | Direct `Gemini GenerateContent <-> Ollama /api/chat` translator, tool `CallIdCorrelator`, and thinking mapping |
+| `src/ollama/mod.rs` & `provider.rs` | `OllamaProvider` (`OllamaMode::{Cloud,Local}`, `/api/chat`, `parse_routing_slug()`, Cloud Bearer / Local keyless) |
+| `src/ollama/local_catalog.rs` | In-memory `LocalOllamaCatalogCache`, `/api/tags` + `/api/show` parser, embedding filter, and `thinking` extraction |
+| `src/ollama/local_tests.rs` | Wiremock tests for keyless Local Ollama discovery, `num_ctx`, local `format`, HF tags, and `C3` URL rejection |
+| `src/ollama/translate.rs` | `Gemini GenerateContent <-> Ollama /api/chat` translator, `CallIdCorrelator`, `num_ctx`, `format`, thinking |
 | `src/ollama/ndjson.rs` | Bounded `NdjsonLineDecoder` (`2 MiB` cap) and `NdjsonToGeminiSseStream` with sanitized mid-stream error frames |
 | `src/ollama/quota.rs` | `OllamaQuotaClient` (`GET /api/balance`, `GET /api/usage`) and RFC 7231 `429 Retry-After` extraction |
 | `src/opencode_go/dialect.rs` | `OpenCodeGoDialect`, `OpenCodeGoResponsesDialect`, `OpenCodeGoMessagesDialect` (`ocgo--` & legacy `ocgo-*`) |

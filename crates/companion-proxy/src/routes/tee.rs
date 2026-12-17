@@ -19,6 +19,7 @@ pub(super) enum UsageOrigin {
     GeminiProxy,
     CodexProxy,
     OllamaProxy,
+    OllamaLocalProxy,
     OpenRouterProxy,
     OpenCodeGoProxy,
     AntigravityBuiltin,
@@ -30,6 +31,7 @@ impl UsageOrigin {
             Self::GeminiProxy => "gemini",
             Self::CodexProxy => "openai-codex",
             Self::OllamaProxy => "ollama",
+            Self::OllamaLocalProxy => "ollama-local",
             Self::OpenRouterProxy => "openrouter",
             Self::OpenCodeGoProxy => "opencode-go",
             Self::AntigravityBuiltin => "antigravity",
@@ -41,6 +43,7 @@ impl UsageOrigin {
             Self::GeminiProxy
             | Self::CodexProxy
             | Self::OllamaProxy
+            | Self::OllamaLocalProxy
             | Self::OpenRouterProxy
             | Self::OpenCodeGoProxy => "proxy",
             Self::AntigravityBuiltin => "builtin",
@@ -278,6 +281,9 @@ impl Stream for UsageTeeStream {
                             }
                             UsageOrigin::OllamaProxy => {
                                 UsageEvent::from_ollama(&this.model, &usage, latency_ms)
+                            }
+                            UsageOrigin::OllamaLocalProxy => {
+                                UsageEvent::from_ollama_local(&this.model, &usage, latency_ms)
                             }
                             UsageOrigin::OpenRouterProxy => {
                                 UsageEvent::from_openrouter(&this.model, &usage, latency_ms)

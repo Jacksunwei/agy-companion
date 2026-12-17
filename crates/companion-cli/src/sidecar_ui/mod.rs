@@ -9,8 +9,11 @@ use axum::extract::{DefaultBodyLimit, State};
 use axum::response::Response;
 use axum::routing::{get, post};
 use companion_core::{AuthStore, CheckTrigger, Config, HostPlatform, InstallChannel, UsageRange};
-use companion_providers::CodexAuthManager;
-use companion_ui::types::{GetOpenRouterKeyArgs, GetOpenRouterModelsArgs, OpenRouterMetadataCache};
+use companion_providers::{CodexAuthManager, LocalOllamaCatalogCache};
+use companion_ui::types::{
+    GetOllamaLocalModelsArgs, GetOpenRouterKeyArgs, GetOpenRouterModelsArgs,
+    OpenRouterMetadataCache,
+};
 use companion_ui::{
     CompanionUiServer, GetUsageArgs, SaveSettingsArgs, SettingsSnapshot, TestConnectionArgs,
     TestConnectionProvider, UiServerOptions, UpdateLifecycleState, UpdateStatusSnapshot,
@@ -148,6 +151,7 @@ fn save_settings_affects_catalog(settings: &SaveSettingsArgs) -> bool {
             p.gemini.is_some()
                 || p.codex.is_some()
                 || p.ollama.is_some()
+                || p.ollama_local.is_some()
                 || p.openrouter.as_ref().is_some_and(|o| {
                     o.api_key.is_some() || o.base_url.is_some() || o.enabled_models.is_some()
                 })
@@ -560,6 +564,30 @@ async fn test_connection_handler(
         state.ollama_balance.invalidate();
     }
     match state.ui.test_connection_payload(args.provider).await {
+        Ok(payload) => api_ok(&payload),
+        Err(msg) => api_error(StatusCode::BAD_REQUEST, msg),
+    }
+}
+
+async fn get_ollama_local_models_handler(
+    State(state): State<SidecarUiState>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Response {
+    if let Some(resp) = reject_invalid_api_request(&state, &headers) {
+        return resp;
+    }
+    let args: GetOllamaLocalModelsArgs = if body.is_empty() {
+        GetOllamaLocalModelsArgs::default()
+    } else {
+        match serde_json::from_slice(&body) {
+            Ok(parsed) => parsed,
+            Err(err) => {
+                return api_error(StatusCode::BAD_REQUEST, format!("invalid request: {err}"));
+            }
+        }
+    };
+    match state.ui.get_ollama_local_models(args).await {
         Ok(payload) => api_ok(&payload),
         Err(msg) => api_error(StatusCode::BAD_REQUEST, msg),
     }
@@ -987,6 +1015,10 @@ fn build_sidecar_ui_router_inner(
         .route("/_api/save_settings", post(save_settings_handler))
         .route("/_api/test_connection", post(test_connection_handler))
         .route(
+            "/_api/get_ollama_local_models",
+            post(get_ollama_local_models_handler),
+        )
+        .route(
             "/_api/get_openrouter_models",
             post(get_openrouter_models_handler),
         )
@@ -1098,6 +1130,33 @@ pub async fn bind_and_spawn_sidecar_ui_with_auth_ls_and_openrouter_cache<F>(
 where
     F: Future<Output = ()> + Send + 'static,
 {
+    bind_and_spawn_sidecar_ui_with_caches(
+        config_path,
+        sidecar_cfg,
+        auth_store,
+        codex_auth,
+        ls_collector,
+        openrouter_metadata_cache,
+        None,
+        shutdown,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+pub async fn bind_and_spawn_sidecar_ui_with_caches<F>(
+    config_path: PathBuf,
+    sidecar_cfg: SidecarUiConfig,
+    auth_store: Option<Arc<dyn AuthStore>>,
+    codex_auth: Option<Arc<CodexAuthManager>>,
+    ls_collector: Option<LsCollectorHandle>,
+    openrouter_metadata_cache: Option<OpenRouterMetadataCache>,
+    local_ollama_catalog: Option<Arc<LocalOllamaCatalogCache>>,
+    shutdown: F,
+) -> Result<(SocketAddr, tokio::task::JoinHandle<()>), CliError>
+where
+    F: Future<Output = ()> + Send + 'static,
+{
     let (update_manager, reopen_manager) = {
         let cfg = Config::load_or_default(&config_path).unwrap_or_default();
         match resolve_runtime_data_dir(&cfg) {
@@ -1149,6 +1208,9 @@ where
     }
     if let Some(cache) = openrouter_metadata_cache {
         ui_options = ui_options.with_openrouter_metadata_cache(cache);
+    }
+    if let Some(cache) = local_ollama_catalog {
+        ui_options = ui_options.with_local_ollama_catalog(cache);
     }
     let ui = Arc::new(CompanionUiServer::with_options(config_path, ui_options)?);
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), sidecar_cfg.port);

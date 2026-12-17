@@ -31,6 +31,8 @@ pub struct OllamaOptions {
     pub top_k: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub num_predict: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub num_ctx: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stop: Vec<String>,
 }
@@ -41,6 +43,7 @@ impl OllamaOptions {
             && self.top_p.is_none()
             && self.top_k.is_none()
             && self.num_predict.is_none()
+            && self.num_ctx.is_none()
             && self.stop.is_empty()
     }
 }
@@ -117,6 +120,8 @@ pub struct OllamaChatRequest {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub think: Option<OllamaThinkValue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub options: Option<OllamaOptions>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub tools: Vec<OllamaTool>,
@@ -183,6 +188,14 @@ pub(crate) fn sanitized_502_sse_error_frame() -> Result<Bytes, ProviderError> {
     format_gemini_sse_frame(&err_json)
 }
 
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct OllamaRequestTranslateOptions {
+    pub(crate) effort: Option<RoutingEffort>,
+    pub(crate) thinking_override: Option<OllamaThinkingSupport>,
+    pub(crate) num_ctx: Option<u64>,
+    pub(crate) allow_structured_outputs: bool,
+}
+
 pub fn translate_gemini_to_ollama_request(
     model: &str,
     gemini_body: &[u8],
@@ -197,6 +210,23 @@ pub(crate) fn translate_gemini_to_ollama_request_with_effort(
     stream: bool,
     effort: Option<RoutingEffort>,
 ) -> Result<Value, ProviderError> {
+    translate_gemini_to_ollama_request_with_options(
+        model,
+        gemini_body,
+        stream,
+        OllamaRequestTranslateOptions {
+            effort,
+            ..Default::default()
+        },
+    )
+}
+
+pub(crate) fn translate_gemini_to_ollama_request_with_options(
+    model: &str,
+    gemini_body: &[u8],
+    stream: bool,
+    translate_opts: OllamaRequestTranslateOptions,
+) -> Result<Value, ProviderError> {
     let parsed: Value = serde_json::from_slice(gemini_body).map_err(|_| {
         ProviderError::InvalidRequest("request body must be valid JSON".to_string())
     })?;
@@ -204,7 +234,12 @@ pub(crate) fn translate_gemini_to_ollama_request_with_effort(
         ProviderError::InvalidRequest("request body must be a JSON object".to_string())
     })?;
 
-    reject_cloud_structured_outputs(root)?;
+    let format = if translate_opts.allow_structured_outputs {
+        extract_local_structured_format(root)?
+    } else {
+        reject_cloud_structured_outputs(root)?;
+        None
+    };
 
     let mut messages = Vec::new();
     if let Some(sys_text) = extract_developer_instructions(root) {
@@ -220,14 +255,24 @@ pub(crate) fn translate_gemini_to_ollama_request_with_effort(
         translate_tools(root, allowed_names.as_ref())?
     };
 
-    let think = extract_ollama_think_value(model, root, effort);
-    let options = extract_ollama_options(root);
+    let think = extract_ollama_think_value(
+        model,
+        root,
+        translate_opts.effort,
+        translate_opts.thinking_override,
+    );
+    let mut options = extract_ollama_options(root);
+    if let Some(num_ctx) = translate_opts.num_ctx {
+        let opts = options.get_or_insert_with(OllamaOptions::default);
+        opts.num_ctx = Some(num_ctx);
+    }
 
     let req = OllamaChatRequest {
         model: model.to_string(),
         messages,
         stream,
         think,
+        format,
         options,
         tools,
     };
@@ -235,6 +280,56 @@ pub(crate) fn translate_gemini_to_ollama_request_with_effort(
     serde_json::to_value(req).map_err(|_| {
         ProviderError::InvalidRequest("failed to serialize translated Ollama request".to_string())
     })
+}
+
+fn extract_local_structured_format(
+    root: &Map<String, Value>,
+) -> Result<Option<Value>, ProviderError> {
+    let Some(gen_cfg) = root
+        .get("generationConfig")
+        .or_else(|| root.get("generation_config"))
+        .and_then(Value::as_object)
+    else {
+        return Ok(None);
+    };
+
+    for key in [
+        "responseSchema",
+        "response_schema",
+        "responseJsonSchema",
+        "response_json_schema",
+    ] {
+        if let Some(val) = gen_cfg.get(key)
+            && !val.is_null()
+        {
+            if !val.is_object() {
+                return Err(ProviderError::InvalidRequest(
+                    "structured output schema (responseSchema) must be a JSON object".to_string(),
+                ));
+            }
+            let mut normalized = val.clone();
+            normalize_gemini_schema(&mut normalized);
+            return Ok(Some(normalized));
+        }
+    }
+
+    if let Some(mime_raw) = gen_cfg
+        .get("responseMimeType")
+        .or_else(|| gen_cfg.get("response_mime_type"))
+        .and_then(Value::as_str)
+    {
+        let media_type = mime_raw.split(';').next().unwrap_or("").trim();
+        if media_type.eq_ignore_ascii_case("application/json") {
+            return Ok(Some(Value::String("json".to_string())));
+        }
+        if media_type.eq_ignore_ascii_case("text/x.enum") {
+            return Err(ProviderError::InvalidRequest(
+                "Ollama Local does not support text/x.enum responseMimeType".to_string(),
+            ));
+        }
+    }
+
+    Ok(None)
 }
 
 fn reject_cloud_structured_outputs(root: &Map<String, Value>) -> Result<(), ProviderError> {
@@ -809,10 +904,13 @@ fn extract_ollama_think_value(
     model: &str,
     root: &Map<String, Value>,
     effort_override: Option<RoutingEffort>,
+    thinking_override: Option<OllamaThinkingSupport>,
 ) -> Option<OllamaThinkValue> {
-    let support = find_curated_ollama_model(model)
-        .map(|m| m.thinking)
-        .unwrap_or(OllamaThinkingSupport::None);
+    let support = thinking_override.unwrap_or_else(|| {
+        find_curated_ollama_model(model)
+            .map(|m| m.thinking)
+            .unwrap_or(OllamaThinkingSupport::None)
+    });
     if support == OllamaThinkingSupport::None {
         return None;
     }
@@ -996,6 +1094,7 @@ fn extract_ollama_options(root: &Map<String, Value>) -> Option<OllamaOptions> {
         top_p,
         top_k,
         num_predict,
+        num_ctx: None,
         stop,
     };
 
@@ -1203,7 +1302,16 @@ pub fn translate_ollama_unary_response(
     Ok((200, payload))
 }
 
-pub fn sanitize_ollama_error_json(status: u16, _upstream_body: &[u8]) -> (u16, Value) {
+fn is_ollama_context_length_error(upstream_body: &[u8]) -> bool {
+    let Ok(Value::Object(obj)) = serde_json::from_slice::<Value>(upstream_body) else {
+        return false;
+    };
+    obj.get("error")
+        .and_then(Value::as_str)
+        .is_some_and(|msg| msg.to_ascii_lowercase().contains("context length"))
+}
+
+pub fn sanitize_ollama_error_json(status: u16, upstream_body: &[u8]) -> (u16, Value) {
     let (mapped_status, grpc_status, message) = match status {
         401 => (
             401,
@@ -1229,6 +1337,11 @@ pub fn sanitize_ollama_error_json(status: u16, _upstream_body: &[u8]) -> (u16, V
             429,
             "RESOURCE_EXHAUSTED",
             "Ollama Cloud rate limit or usage quota reached",
+        ),
+        400 if is_ollama_context_length_error(upstream_body) => (
+            400,
+            "INVALID_ARGUMENT",
+            "Prompt exceeds Ollama's context length — increase Context override (num_ctx) in Antigravity Companion settings",
         ),
         400 => (
             400,

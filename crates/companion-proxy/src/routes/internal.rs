@@ -4,11 +4,12 @@ use axum::Json;
 use axum::extract::{Query, State};
 use axum::response::{IntoResponse, Response};
 use companion_core::{
-    FALLBACK_OLLAMA_CONTEXT_WINDOW, FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS,
+    CanonicalModelRef, FALLBACK_OLLAMA_CONTEXT_WINDOW, FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS,
     FALLBACK_OPENROUTER_CONTEXT_WINDOW, FALLBACK_OPENROUTER_MAX_OUTPUT_TOKENS, HealthResponse,
-    OllamaThinkingSupport, find_curated_ollama_model, find_curated_openrouter_model,
-    is_ollama_model, normalize_ollama_config_model_id, normalize_openrouter_config_model_id,
-    openrouter_display_name, openrouter_to_proxy_slug, validate_openrouter_config_model_id,
+    OllamaThinkingSupport, ProviderId, encode_routing_slug, find_curated_ollama_model,
+    find_curated_openrouter_model, is_ollama_model, normalize_ollama_config_model_id,
+    normalize_openrouter_config_model_id, ollama_local_display_name, openrouter_display_name,
+    openrouter_to_proxy_slug, validate_ollama_local_model_id, validate_openrouter_config_model_id,
 };
 use companion_providers::{GeminiModelInfo, curated_gemini_models, filter_and_order_models};
 use http::{HeaderMap, StatusCode};
@@ -127,6 +128,42 @@ pub(super) async fn list_models_handler(
                 }
             };
             catalog.models.push(info);
+        }
+    }
+
+    if active.ollama_local_enabled && !active.ollama_local_enabled_models.is_empty() {
+        let mut seen: HashSet<String> = catalog.models.iter().map(|m| m.name.clone()).collect();
+        let meta_map = state.snapshot_ollama_local_metadata(&active.ollama_local_enabled_models);
+        for raw_id in &active.ollama_local_enabled_models {
+            let trimmed = raw_id.trim();
+            if validate_ollama_local_model_id(trimmed).is_err() {
+                continue;
+            }
+            let slug = encode_routing_slug(
+                &CanonicalModelRef {
+                    provider: ProviderId::OllamaLocal,
+                    upstream_model: trimmed.to_string(),
+                },
+                None,
+            );
+            let name = format!("models/{slug}");
+            if !seen.insert(name.clone()) {
+                continue;
+            }
+            let meta = meta_map.get(trimmed);
+            let input_limit = active
+                .ollama_local_num_ctx
+                .or_else(|| meta.and_then(|m| m.context_window))
+                .unwrap_or(FALLBACK_OLLAMA_CONTEXT_WINDOW);
+            catalog.models.push(GeminiModelInfo {
+                name,
+                display_name: Some(ollama_local_display_name(trimmed)),
+                description: None,
+                input_token_limit: Some(input_limit),
+                output_token_limit: Some(FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS),
+                supported_generation_methods: vec!["generateContent".to_string()],
+                thinking: Some(meta.is_some_and(|m| m.supports_thinking)),
+            });
         }
     }
 

@@ -21,16 +21,20 @@ import {
 import { formatCaughtError } from "../src/decoder_primitives.ts";
 import {
   normalizeHostPlatform,
+  parseGetOllamaLocalModelsResult,
   parseGetOpenRouterKeyResult,
   parseGetOpenRouterModelsResult,
   parseOllamaBalanceStatus,
   parseOpenRouterKeyStatusSnapshot,
+  parseRedactedOllamaLocalConfig,
   parseRedactedOpenRouterConfig,
   parseSettingsSnapshot,
   parseStartCodexLoginPayload,
   parseTestConnectionPayload,
   parseUpdateStatusSnapshot,
   validateApiKey,
+  validateOllamaLocalBaseUrl,
+  validateOllamaLocalNumCtx,
 } from "../src/decoders.ts";
 import { type InstallChannel } from "../src/types.ts";
 
@@ -1457,5 +1461,73 @@ describe("formatCaughtError, normalizeHostPlatform & validateApiKey", () => {
     assert.equal(keyErrParsed.stale, true);
     assert.equal(keyErrParsed.key_status?.label, "dev-coding-key");
     assert.equal(keyErrParsed.last_error, "OpenRouter key poll rate-limited (HTTP 429)");
+  });
+
+  it("parses ollama_local_models.json golden fixture, defaults omitted providers.ollama_local, and validates URL/num_ctx", () => {
+    const rawModels = loadFixture("ollama_local_models.json");
+    const parsedModels = parseGetOllamaLocalModelsResult(rawModels);
+    assert.ok(parsedModels !== null);
+    assert.equal(parsedModels.reachable, true);
+    assert.equal(parsedModels.cached, false);
+    assert.equal(parsedModels.error, null);
+    assert.equal(parsedModels.models.length, 2);
+    assert.deepEqual(parsedModels.models[0], {
+      id: "qwen3:8b",
+      display_name: "qwen3:8b",
+      context_window: 40_960,
+      size_bytes: 5_225_388_164,
+      parameter_size: "8.2B",
+      quantization_level: "Q4_K_M",
+      family: "qwen3",
+      supports_tools: true,
+      supports_vision: false,
+      supports_thinking: true,
+      thinking_levels: ["low", "medium", "high"],
+      thinking_default: "medium",
+      thinking_allow_disable: true,
+    });
+    assert.equal(parsedModels.models[1].supports_tools, false);
+    assert.equal(parsedModels.models[1].supports_vision, true);
+    assert.deepEqual(parsedModels.models[1].thinking_levels, []);
+
+    const active = cloneJson(loadFixture("settings_snapshot_active.json")) as Record<string, unknown> & {
+      config: { providers: Record<string, unknown> };
+    };
+    const defaultParsed = parseSettingsSnapshot(active);
+    assert.deepEqual(defaultParsed?.config.providers.ollama_local, {
+      enabled: false,
+      base_url: "http://127.0.0.1:11434",
+      enabled_models: [],
+      timeout_secs: 900,
+      num_ctx: null,
+    });
+
+    active.config.providers.ollama_local = {
+      enabled: true,
+      base_url: "https://gpu.lan.example:11434",
+      enabled_models: ["qwen3:8b", "hf.co/unsloth/Qwen3-8B-GGUF:Q4_K_M"],
+      timeout_secs: 900,
+      num_ctx: 65_536,
+    };
+    const enabledParsed = parseSettingsSnapshot(active);
+    assert.deepEqual(enabledParsed?.config.providers.ollama_local, {
+      enabled: true,
+      base_url: "https://gpu.lan.example:11434",
+      enabled_models: ["qwen3:8b", "hf.co/unsloth/Qwen3-8B-GGUF:Q4_K_M"],
+      timeout_secs: 900,
+      num_ctx: 65_536,
+    });
+    assert.equal(parseRedactedOllamaLocalConfig({ enabled: true, base_url: "http://127.0.0.1:11434", timeout_secs: 900, num_ctx: 100 }), null);
+
+    // Client-side URL + num_ctx validation mirrors server policy
+    assert.equal(validateOllamaLocalBaseUrl("http://127.0.0.1:11434"), null);
+    assert.equal(validateOllamaLocalBaseUrl("http://localhost:11434"), null);
+    assert.equal(validateOllamaLocalBaseUrl("https://ollama.internal.example"), null);
+    assert.ok(validateOllamaLocalBaseUrl("http://192.168.1.25:11434")?.includes("https://"));
+    assert.ok(validateOllamaLocalBaseUrl("https://user:pass@ollama.internal.example")?.includes("credentials"));
+    assert.deepEqual(validateOllamaLocalNumCtx(""), { ok: true, value: null });
+    assert.deepEqual(validateOllamaLocalNumCtx("32768"), { ok: true, value: 32_768 });
+    assert.equal(validateOllamaLocalNumCtx("256").ok, false);
+    assert.equal(validateOllamaLocalNumCtx("abc").ok, false);
   });
 });

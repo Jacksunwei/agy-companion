@@ -19,6 +19,7 @@ export type AllowedSidecarTool =
   | "test_connection"
   | "get_openrouter_models"
   | "get_openrouter_key"
+  | "get_ollama_local_models"
   | "set_launcher_integration"
   | "start_codex_login"
   | "cancel_codex_login"
@@ -45,6 +46,7 @@ export interface SidecarToolArgsMap {
     force_refresh?: boolean;
   };
   get_openrouter_key: { force_refresh?: boolean };
+  get_ollama_local_models: { force_refresh?: boolean };
   set_launcher_integration: { enabled: boolean };
   start_codex_login: Record<string, never>;
   cancel_codex_login: Record<string, never>;
@@ -67,6 +69,7 @@ const ALLOWED_SIDECAR_TOOLS: ReadonlySet<string> = new Set<string>([
   "test_connection",
   "get_openrouter_models",
   "get_openrouter_key",
+  "get_ollama_local_models",
   "set_launcher_integration",
   "start_codex_login",
   "cancel_codex_login",

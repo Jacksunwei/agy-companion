@@ -4,6 +4,9 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Local Ollama provider (`Ollama Local`)** — Toggle **Settings → Ollama Local** on to use models served by a local Ollama daemon (`http://127.0.0.1:11434`, no API key required) or a remote `https://` Ollama host independently alongside Ollama Cloud. Installed chat models are discovered live via `/api/tags` + `/api/show` (excluding embedding-only models), expose thinking controls, structured JSON outputs, and an optional `num_ctx` context override, appear in Antigravity's model picker with an `(Ollama Local)` suffix, and track tokens in Monitor and Usage & Costs at `$0.00`.
+
 ## [0.4.6] - 2026-12-16
 
 ### Added

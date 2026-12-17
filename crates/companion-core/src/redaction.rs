@@ -5,8 +5,8 @@ use crate::config::{
     DEFAULT_TIMEOUT_SECS, ProxyConfig,
 };
 use crate::models::{
-    DEFAULT_CODEX_MODEL, DEFAULT_OLLAMA_MODEL, default_enabled_codex_models,
-    default_enabled_gemini_models, default_enabled_ollama_models,
+    DEFAULT_CODEX_MODEL, DEFAULT_OLLAMA_LOCAL_BASE_URL, DEFAULT_OLLAMA_MODEL,
+    default_enabled_codex_models, default_enabled_gemini_models, default_enabled_ollama_models,
     default_enabled_openrouter_models,
 };
 use crate::validation::is_placeholder_api_key;
@@ -130,12 +130,43 @@ impl Default for RedactedOpenCodeGoConfig {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RedactedOllamaLocalConfig {
+    pub enabled: bool,
+    pub base_url: String,
+    #[serde(default)]
+    pub enabled_models: Vec<String>,
+    pub timeout_secs: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub num_ctx: Option<u64>,
+}
+
+impl Default for RedactedOllamaLocalConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            base_url: DEFAULT_OLLAMA_LOCAL_BASE_URL.to_string(),
+            enabled_models: Vec::new(),
+            timeout_secs: DEFAULT_TIMEOUT_SECS,
+            num_ctx: None,
+        }
+    }
+}
+
+impl RedactedOllamaLocalConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RedactedProvidersConfig {
     pub gemini: RedactedGeminiConfig,
     #[serde(default)]
     pub codex: RedactedCodexConfig,
     #[serde(default)]
     pub ollama: RedactedOllamaConfig,
+    #[serde(default, skip_serializing_if = "RedactedOllamaLocalConfig::is_default")]
+    pub ollama_local: RedactedOllamaLocalConfig,
     #[serde(default, skip_serializing_if = "RedactedOpenRouterConfig::is_default")]
     pub openrouter: RedactedOpenRouterConfig,
     #[serde(default)]

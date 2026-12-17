@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 
 use companion_core::{AuthStore, FileAuthStore, SqliteUsageSink, UsageSink, WakeDetector};
 use companion_providers::{
-    CodexAuth, CodexAuthManager, CodexAuthOptions, CodexQuotaPublisher, LoopbackProxyClient,
-    OpenRouterCatalogPriceObserver, UsageCostObserver,
+    CodexAuth, CodexAuthManager, CodexAuthOptions, CodexQuotaPublisher,
+    DEFAULT_LOCAL_OLLAMA_DISCOVERY_TIMEOUT, LocalOllamaCatalogCache, LoopbackProxyClient,
+    OllamaProvider, OpenRouterCatalogPriceObserver, UsageCostObserver,
 };
 use companion_proxy::{
     OpenRouterMetadataCache, OpenRouterMetadataLoader, ProxyError, ProxyState, ProxyStateOptions,
@@ -719,6 +720,7 @@ fn build_serve_proxy_state(
     openrouter_tx: tokio::sync::mpsc::Sender<openrouter_quota::OpenRouterQuotaEvent>,
     openrouter_metadata_cache: OpenRouterMetadataCache,
     openrouter_metadata_loader: OpenRouterMetadataLoader,
+    local_ollama_catalog: Arc<LocalOllamaCatalogCache>,
     codex_auth: Arc<CodexAuthManager>,
     wake_detector: Arc<WakeDetector>,
     #[cfg(feature = "dev-debug")] debug_paths: (PathBuf, PathBuf),
@@ -743,6 +745,7 @@ fn build_serve_proxy_state(
         ),
         openrouter_metadata_cache: Some(openrouter_metadata_cache),
         openrouter_metadata_loader: Some(openrouter_metadata_loader),
+        local_ollama_catalog: Some(local_ollama_catalog),
         wake_detector: Some(wake_detector),
         ..Default::default()
     };
@@ -1019,6 +1022,23 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
     let mut sidecar_shutdown_guard = Some(SidecarShutdownGuard(sidecar_shutdown_tx));
     let upstream_catalog = Arc::new(companion_core::UpstreamModelCatalog::new());
     let openrouter_metadata_cache: OpenRouterMetadataCache = Arc::new(RwLock::new(HashMap::new()));
+    let local_ollama_catalog = Arc::new(LocalOllamaCatalogCache::new(
+        config.providers.ollama_local.base_url.clone(),
+    ));
+    if config.providers.ollama_local.enabled {
+        let warm_cfg = config.providers.ollama_local.clone();
+        let warm_catalog = Arc::clone(&local_ollama_catalog);
+        let warm_wake = Arc::clone(&wake_detector);
+        tokio::spawn(async move {
+            if let Ok(provider) =
+                OllamaProvider::from_local_config_with_catalog(&warm_cfg, warm_wake, warm_catalog)
+            {
+                let _ = provider
+                    .discover_local_models(DEFAULT_LOCAL_OLLAMA_DISCOVERY_TIMEOUT)
+                    .await;
+            }
+        });
+    }
     let ls_collector = crate::ls_collector::spawn_ls_collector_from_env_with_catalog(
         Arc::clone(&sqlite_sink),
         Some(Arc::clone(&upstream_catalog)),
@@ -1027,13 +1047,14 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
     #[allow(unused_mut, unused_variables)]
     let mut sidecar_ui_handle =
         if let Some(sidecar_cfg) = crate::sidecar_ui::SidecarUiConfig::from_env() {
-            match crate::sidecar_ui::bind_and_spawn_sidecar_ui_with_auth_ls_and_openrouter_cache(
+            match crate::sidecar_ui::bind_and_spawn_sidecar_ui_with_caches(
                 config_path.clone(),
                 sidecar_cfg,
                 Some(Arc::clone(&auth_store)),
                 Some(Arc::clone(&codex_auth)),
                 ls_collector.clone(),
                 Some(Arc::clone(&openrouter_metadata_cache)),
+                Some(Arc::clone(&local_ollama_catalog)),
                 async move {
                     let _ = sidecar_shutdown_rx.wait_for(|&stopped| stopped).await;
                 },
@@ -1243,6 +1264,7 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
                 .expect("openrouter_tx must be available for replace_stale prebuild"),
             Arc::clone(&openrouter_metadata_cache),
             Arc::clone(&openrouter_metadata_loader),
+            Arc::clone(&local_ollama_catalog),
             Arc::clone(&codex_auth),
             Arc::clone(&wake_detector),
             #[cfg(feature = "dev-debug")]
@@ -1466,6 +1488,7 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
                 .expect("openrouter_tx must be available for post-bind ProxyState"),
             openrouter_metadata_cache,
             openrouter_metadata_loader,
+            local_ollama_catalog,
             codex_auth,
             wake_detector,
             #[cfg(feature = "dev-debug")]

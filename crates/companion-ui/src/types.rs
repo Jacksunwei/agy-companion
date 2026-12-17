@@ -6,13 +6,13 @@ use std::time::Duration;
 
 use companion_core::config::{
     CloudCodeConfigPatch, CodexConfigPatch, ConfigPatch, GeminiConfigPatch, OllamaConfigPatch,
-    OpenRouterConfigPatch, ProvidersConfigPatch, ProxyConfigPatch,
+    OllamaLocalConfigPatch, OpenRouterConfigPatch, ProvidersConfigPatch, ProxyConfigPatch,
 };
 use companion_core::integration::{IntegrationOptions, IntegrationStatus};
 use companion_core::{
     AuthStore, CLOUDCODE_DAILY_UPSTREAM_URL, CLOUDCODE_PROD_UPSTREAM_URL, CloudCodeStatsSnapshot,
     CloudCodeStatus, CloudCodeUpstream, Config, DEFAULT_CLOUDCODE_UPSTREAM_URL, HostPlatform,
-    InstallChannel, ModelPreset, OllamaBalanceSnapshot, OllamaQuotaRecord,
+    InstallChannel, LocalOllamaModelInfo, ModelPreset, OllamaBalanceSnapshot, OllamaQuotaRecord,
     OpenRouterKeyStatusRecord, OpenRouterModelPriceRecord, ProxyHealthSummary, RedactedConfig,
     SessionUsage, StatsSnapshot, UsageRange, api_key_hint, curated_codex_model_presets,
     curated_model_presets, curated_ollama_model_presets,
@@ -20,8 +20,8 @@ use companion_core::{
 #[cfg(not(test))]
 use companion_providers::DEFAULT_PROBE_TIMEOUT;
 use companion_providers::{
-    CodexAuthManager, LsQuotaBucket, LsUserQuotaSummary, LsUserStatus, OpenRouterKeyInfo,
-    OpenRouterModelInfo,
+    CodexAuthManager, LocalOllamaCatalogCache, LsQuotaBucket, LsUserQuotaSummary, LsUserStatus,
+    OpenRouterKeyInfo, OpenRouterModelInfo,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -101,6 +101,7 @@ pub struct UiServerOptions {
     pub update_status_provider: Option<UpdateStatusProvider>,
     pub agy_projects_dir: Option<PathBuf>,
     pub openrouter_metadata_cache: Option<OpenRouterMetadataCache>,
+    pub local_ollama_catalog: Option<Arc<LocalOllamaCatalogCache>>,
     #[cfg(all(test, feature = "sqlite"))]
     pub(crate) trust_loopback_codex_quota_fixture: bool,
 }
@@ -143,6 +144,10 @@ impl fmt::Debug for UiServerOptions {
                 "has_openrouter_metadata_cache",
                 &self.openrouter_metadata_cache.is_some(),
             )
+            .field(
+                "has_local_ollama_catalog",
+                &self.local_ollama_catalog.is_some(),
+            )
             .finish()
     }
 }
@@ -162,6 +167,7 @@ impl Default for UiServerOptions {
             update_status_provider: None,
             agy_projects_dir: None,
             openrouter_metadata_cache: None,
+            local_ollama_catalog: None,
             #[cfg(all(test, feature = "sqlite"))]
             trust_loopback_codex_quota_fixture: false,
         }
@@ -201,6 +207,11 @@ impl UiServerOptions {
 
     pub fn with_openrouter_metadata_cache(mut self, cache: OpenRouterMetadataCache) -> Self {
         self.openrouter_metadata_cache = Some(cache);
+        self
+    }
+
+    pub fn with_local_ollama_catalog(mut self, cache: Arc<LocalOllamaCatalogCache>) -> Self {
+        self.local_ollama_catalog = Some(cache);
         self
     }
 }
@@ -651,6 +662,24 @@ pub struct OllamaSettingsPatch {
     pub enabled_models: Option<Vec<String>>,
 }
 
+fn deserialize_double_option_u64<'de, D>(deserializer: D) -> Result<Option<Option<u64>>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(Some(Option::<u64>::deserialize(deserializer)?))
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct OllamaLocalSettingsPatch {
+    pub enabled: Option<bool>,
+    pub base_url: Option<String>,
+    pub enabled_models: Option<Vec<String>>,
+    pub timeout_secs: Option<u64>,
+    #[serde(default, deserialize_with = "deserialize_double_option_u64")]
+    pub num_ctx: Option<Option<u64>>,
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct OpenRouterSettingsPatch {
@@ -667,6 +696,7 @@ pub struct ProvidersSettingsPatch {
     pub gemini: Option<GeminiSettingsPatch>,
     pub codex: Option<CodexSettingsPatch>,
     pub ollama: Option<OllamaSettingsPatch>,
+    pub ollama_local: Option<OllamaLocalSettingsPatch>,
     pub openrouter: Option<OpenRouterSettingsPatch>,
 }
 
@@ -727,6 +757,18 @@ impl From<OllamaSettingsPatch> for OllamaConfigPatch {
             default_model: patch.default_model,
             enabled_models: patch.enabled_models,
             timeout_secs: None,
+        }
+    }
+}
+
+impl From<OllamaLocalSettingsPatch> for OllamaLocalConfigPatch {
+    fn from(patch: OllamaLocalSettingsPatch) -> Self {
+        Self {
+            enabled: patch.enabled,
+            base_url: patch.base_url,
+            enabled_models: patch.enabled_models,
+            timeout_secs: patch.timeout_secs,
+            num_ctx: patch.num_ctx,
         }
     }
 }
@@ -801,6 +843,17 @@ impl SaveSettingsArgs {
             || self
                 .providers
                 .as_ref()
+                .and_then(|p| p.ollama_local.as_ref())
+                .is_some_and(|o| {
+                    o.enabled.is_some()
+                        || o.base_url.is_some()
+                        || o.enabled_models.is_some()
+                        || o.timeout_secs.is_some()
+                        || o.num_ctx.is_some()
+                })
+            || self
+                .providers
+                .as_ref()
                 .and_then(|p| p.openrouter.as_ref())
                 .is_some_and(|o| {
                     o.base_url.is_some()
@@ -827,6 +880,7 @@ impl From<ProvidersSettingsPatch> for ProvidersConfigPatch {
             gemini: patch.gemini.map(Into::into),
             codex: patch.codex.map(Into::into),
             ollama: patch.ollama.map(Into::into),
+            ollama_local: patch.ollama_local.map(Into::into),
             openrouter: patch.openrouter.map(Into::into),
             opencode_go: None,
         }
@@ -870,8 +924,25 @@ pub enum TestConnectionProvider {
     Gemini,
     Codex,
     Ollama,
+    OllamaLocal,
     #[serde(rename = "openrouter")]
     OpenRouter,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct GetOllamaLocalModelsArgs {
+    pub force_refresh: Option<bool>,
+    pub base_url: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GetOllamaLocalModelsResult {
+    pub reachable: bool,
+    pub models: Vec<LocalOllamaModelInfo>,
+    pub cached: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
