@@ -15,7 +15,7 @@ Loopback-only Axum HTTP proxy routing multi-provider requests and bridging Antig
 | `src/sse.rs` | Zero-buffering SSE/JSON stream tee extracting `usageMetadata` without mutating forwarded bytes (`S4`) |
 | `src/stats.rs` | In-memory atomic telemetry counters and CloudCode/catalog status backing `/api/stats` |
 | `src/cloudcode/mod.rs` | `MAX_CLOUDCODE_CATALOG_BYTES` (`16 MiB`), `CloudCodeError`, response types, and CloudCode re-exports |
-| `src/cloudcode/routing.rs` | `AccountRoute`, 8-entry SipHash-1-3 routing LRU, header allowlists, and `validate_cloudcode_path` |
+| `src/cloudcode/routing.rs` | `AccountRoute`, 8-entry SipHash-1-3 routing LRU, host-scoped request header policy (official CloudCode filtered passthrough + custom-upstream allowlist), and `validate_cloudcode_path` |
 | `src/cloudcode/client.rs` | `CloudCodeClient` (`auto`/`fixed`, `RotatingHttpClient`, `.http1_only()`, `>=600s` stream timeout, `forward_raw`) |
 | `src/cloudcode/metadata.rs` | Unified `execute_buffered_metadata_rpc` with daily/prod fallback and Enterprise `403` header-strip retry |
 | `src/cloudcode/slots.rs` | `ThinkingVariant`, `M334..=M399` Gemini/Codex/Ollama, `M700..=M799` OR, `M800..=M899` OCGo, `M900..=M999` Local |

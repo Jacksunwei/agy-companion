@@ -15,8 +15,8 @@ use http::header::HeaderMap;
 use http::{Method, StatusCode};
 
 use super::routing::{
-    AccountRoute, CloudCodeRoutingCache, RequestHeaderPolicy, build_request_headers,
-    copy_safe_response_headers, detect_auth_method_from_headers, inspect_dropped_request_headers,
+    AccountRoute, CloudCodeRoutingCache, DroppedRequestHeaders, RequestHeaderPolicy,
+    build_request_headers, copy_safe_response_headers, detect_auth_method_from_headers,
     is_loopback_url, is_uncompressed_content_encoding, request_header_policy_for_base_url,
     validate_cloudcode_path,
 };
@@ -48,6 +48,7 @@ pub struct CloudCodeClient {
     pub(super) inner: Arc<CloudCodeClientInner>,
     pub(super) http: RotatingHttpClient,
     pub(super) buffered_timeout: Duration,
+    pub(super) header_policy_override: Option<RequestHeaderPolicy>,
 }
 
 impl CloudCodeClient {
@@ -78,6 +79,7 @@ impl CloudCodeClient {
             }),
             http,
             buffered_timeout: Duration::from_secs(BUFFERED_REQUEST_TIMEOUT_SECS),
+            header_policy_override: None,
         })
     }
 
@@ -114,6 +116,7 @@ impl CloudCodeClient {
             }),
             http,
             buffered_timeout: Duration::from_secs(BUFFERED_REQUEST_TIMEOUT_SECS),
+            header_policy_override: None,
         })
     }
 
@@ -125,6 +128,17 @@ impl CloudCodeClient {
     pub(super) fn with_buffered_timeout(mut self, timeout: Duration) -> Self {
         self.buffered_timeout = timeout;
         self
+    }
+
+    #[cfg(test)]
+    pub(super) fn with_header_policy_override(mut self, policy: RequestHeaderPolicy) -> Self {
+        self.header_policy_override = Some(policy);
+        self
+    }
+
+    fn effective_header_policy(&self, base_url: &str) -> RequestHeaderPolicy {
+        self.header_policy_override
+            .unwrap_or_else(|| request_header_policy_for_base_url(base_url))
     }
 
     #[cfg(test)]
@@ -261,18 +275,12 @@ impl CloudCodeClient {
         };
 
         let target_url = format!("{target_base}{path_and_query}");
-        let header_policy = request_header_policy_for_base_url(target_base);
-        log_dropped_request_headers(
-            path_only,
-            inbound_headers,
-            header_policy,
-            false,
-            strip_user_project,
-        );
+        let header_policy = self.effective_header_policy(target_base);
+        let built =
+            build_request_headers(inbound_headers, header_policy, false, strip_user_project);
+        log_dropped_request_headers(path_and_query, header_policy, &built.dropped);
         let mut req_builder = self.http.client().request(method, target_url);
-        for (name, value) in
-            build_request_headers(inbound_headers, header_policy, false, strip_user_project)
-        {
+        for (name, value) in built.headers {
             req_builder = req_builder.header(name, value);
         }
         if !body.is_empty() {
@@ -391,21 +399,16 @@ impl CloudCodeClient {
         opts: BufferedRequestOptions,
     ) -> Result<CloudCodeBufferedResponse, CloudCodeError> {
         let target_url = format!("{base_url}{path_and_query}");
-        let header_policy = request_header_policy_for_base_url(base_url);
-        log_dropped_request_headers(
-            path_and_query,
+        let header_policy = self.effective_header_policy(base_url);
+        let built = build_request_headers(
             inbound_headers,
             header_policy,
             opts.force_identity_encoding,
             opts.strip_user_project,
         );
+        log_dropped_request_headers(path_and_query, header_policy, &built.dropped);
         let mut req_builder = self.http.client().request(method, target_url);
-        for (name, value) in build_request_headers(
-            inbound_headers,
-            header_policy,
-            opts.force_identity_encoding,
-            opts.strip_user_project,
-        ) {
+        for (name, value) in built.headers {
             req_builder = req_builder.header(name, value);
         }
         if !body.is_empty() {
@@ -491,21 +494,16 @@ impl CloudCodeClient {
 }
 
 fn log_dropped_request_headers(
-    path_only: &str,
-    inbound_headers: &HeaderMap,
+    path_and_query: &str,
     policy: RequestHeaderPolicy,
-    force_identity_encoding: bool,
-    strip_user_project: bool,
+    dropped: &DroppedRequestHeaders,
 ) {
-    let dropped = inspect_dropped_request_headers(
-        inbound_headers,
-        policy,
-        force_identity_encoding,
-        strip_user_project,
-    );
     if dropped.is_empty() {
         return;
     }
+    let path_only = path_and_query
+        .split_once('?')
+        .map_or(path_and_query, |(p, _)| p);
     tracing::warn!(
         rpc = %path_only,
         header_policy = policy.label(),
