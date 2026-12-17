@@ -15,8 +15,9 @@ use http::header::HeaderMap;
 use http::{Method, StatusCode};
 
 use super::routing::{
-    AccountRoute, CloudCodeRoutingCache, copy_safe_request_headers, copy_safe_response_headers,
-    detect_auth_method_from_headers, is_loopback_url, is_uncompressed_content_encoding,
+    AccountRoute, CloudCodeRoutingCache, RequestHeaderPolicy, build_request_headers,
+    copy_safe_response_headers, detect_auth_method_from_headers, inspect_dropped_request_headers,
+    is_loopback_url, is_uncompressed_content_encoding, request_header_policy_for_base_url,
     validate_cloudcode_path,
 };
 use super::{
@@ -260,8 +261,18 @@ impl CloudCodeClient {
         };
 
         let target_url = format!("{target_base}{path_and_query}");
+        let header_policy = request_header_policy_for_base_url(target_base);
+        log_dropped_request_headers(
+            path_only,
+            inbound_headers,
+            header_policy,
+            false,
+            strip_user_project,
+        );
         let mut req_builder = self.http.client().request(method, target_url);
-        for (name, value) in copy_safe_request_headers(inbound_headers, false, strip_user_project) {
+        for (name, value) in
+            build_request_headers(inbound_headers, header_policy, false, strip_user_project)
+        {
             req_builder = req_builder.header(name, value);
         }
         if !body.is_empty() {
@@ -380,9 +391,18 @@ impl CloudCodeClient {
         opts: BufferedRequestOptions,
     ) -> Result<CloudCodeBufferedResponse, CloudCodeError> {
         let target_url = format!("{base_url}{path_and_query}");
-        let mut req_builder = self.http.client().request(method, target_url);
-        for (name, value) in copy_safe_request_headers(
+        let header_policy = request_header_policy_for_base_url(base_url);
+        log_dropped_request_headers(
+            path_and_query,
             inbound_headers,
+            header_policy,
+            opts.force_identity_encoding,
+            opts.strip_user_project,
+        );
+        let mut req_builder = self.http.client().request(method, target_url);
+        for (name, value) in build_request_headers(
+            inbound_headers,
+            header_policy,
             opts.force_identity_encoding,
             opts.strip_user_project,
         ) {
@@ -468,6 +488,31 @@ impl CloudCodeClient {
             ))
         })?
     }
+}
+
+fn log_dropped_request_headers(
+    path_only: &str,
+    inbound_headers: &HeaderMap,
+    policy: RequestHeaderPolicy,
+    force_identity_encoding: bool,
+    strip_user_project: bool,
+) {
+    let dropped = inspect_dropped_request_headers(
+        inbound_headers,
+        policy,
+        force_identity_encoding,
+        strip_user_project,
+    );
+    if dropped.is_empty() {
+        return;
+    }
+    tracing::warn!(
+        rpc = %path_only,
+        header_policy = policy.label(),
+        unallowlisted = ?dropped.unallowlisted,
+        invalid_value = ?dropped.invalid_value,
+        "cloudcode request headers dropped"
+    );
 }
 
 fn safe_cloudcode_model_label(path_and_query: &str, default_label: &'static str) -> String {

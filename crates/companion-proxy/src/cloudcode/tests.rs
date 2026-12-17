@@ -2548,6 +2548,164 @@ fn merge_available_models_default_three_enabled_models_use_11_of_32_slots_in_cap
 }
 
 #[test]
+fn inspect_dropped_request_headers_reports_unknown_names_and_invalid_values_only() {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::AUTHORIZATION,
+        HeaderValue::from_static("Bearer test"),
+    );
+    headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:24141"));
+    headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("2"));
+    headers.insert(
+        HeaderName::from_static("connection"),
+        HeaderValue::from_static("keep-alive"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-aicode-account-track"),
+        HeaderValue::from_static("consumer"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-future-required-header"),
+        HeaderValue::from_static("value"),
+    );
+    headers.insert(
+        header::USER_AGENT,
+        HeaderValue::from_bytes(b"\x80bad").expect("raw header bytes"),
+    );
+
+    let dropped = super::routing::inspect_dropped_request_headers(
+        &headers,
+        super::routing::RequestHeaderPolicy::Allowlist,
+        false,
+        false,
+    );
+    assert_eq!(
+        dropped.unallowlisted,
+        vec![HeaderName::from_static("x-future-required-header")]
+    );
+    assert_eq!(dropped.invalid_value, vec![header::USER_AGENT]);
+    assert!(!dropped.is_empty());
+
+    let mut benign = HeaderMap::new();
+    benign.insert(header::HOST, HeaderValue::from_static("127.0.0.1:24141"));
+    benign.insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
+    benign.insert(
+        header::AUTHORIZATION,
+        HeaderValue::from_static("Bearer test"),
+    );
+    assert!(
+        super::routing::inspect_dropped_request_headers(
+            &benign,
+            super::routing::RequestHeaderPolicy::Allowlist,
+            false,
+            false,
+        )
+        .is_empty(),
+        "expected transport-only headers must not produce a dropped-header warning"
+    );
+}
+
+#[test]
+fn request_header_policy_uses_passthrough_only_for_official_cloudcode_hosts() {
+    assert_eq!(
+        super::routing::request_header_policy_for_base_url(
+            companion_core::CLOUDCODE_DAILY_UPSTREAM_URL
+        ),
+        super::routing::RequestHeaderPolicy::OfficialFilteredPassthrough
+    );
+    assert_eq!(
+        super::routing::request_header_policy_for_base_url("https://cloudcode-pa.googleapis.com/"),
+        super::routing::RequestHeaderPolicy::OfficialFilteredPassthrough
+    );
+    assert_eq!(
+        super::routing::request_header_policy_for_base_url("http://127.0.0.1:9999"),
+        super::routing::RequestHeaderPolicy::Allowlist
+    );
+    assert_eq!(
+        super::routing::request_header_policy_for_base_url("https://proxy.example.com"),
+        super::routing::RequestHeaderPolicy::Allowlist
+    );
+}
+
+#[test]
+fn official_cloudcode_policy_passes_through_unknown_headers_and_strips_hop_by_hop() {
+    use super::routing::{RequestHeaderPolicy, build_request_headers};
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::AUTHORIZATION,
+        HeaderValue::from_static("Bearer test"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-aicode-account-track"),
+        HeaderValue::from_static("consumer"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-future-required-header"),
+        HeaderValue::from_static("future"),
+    );
+    headers.insert(header::ACCEPT_LANGUAGE, HeaderValue::from_static("en"));
+    headers.append(header::ACCEPT_LANGUAGE, HeaderValue::from_static("zh"));
+    headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:24141"));
+    headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("2"));
+    headers.insert(
+        header::CONNECTION,
+        HeaderValue::from_static("keep-alive, x-hop-only"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-hop-only"),
+        HeaderValue::from_static("hop"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-sidecar-token"),
+        HeaderValue::from_static("secret"),
+    );
+    headers.insert(
+        header::ACCEPT_ENCODING,
+        HeaderValue::from_static("gzip, br"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-goog-user-project"),
+        HeaderValue::from_static("billing-proj"),
+    );
+
+    let forwarded = build_request_headers(
+        &headers,
+        RequestHeaderPolicy::OfficialFilteredPassthrough,
+        true,
+        true,
+    );
+    let names: Vec<&str> = forwarded.iter().map(|(n, _)| n.as_str()).collect();
+    assert!(names.contains(&"x-future-required-header"));
+    assert!(names.contains(&"x-aicode-account-track"));
+    assert!(!names.contains(&"host"));
+    assert!(!names.contains(&"content-length"));
+    assert!(!names.contains(&"connection"));
+    assert!(!names.contains(&"x-hop-only"));
+    assert!(!names.contains(&"x-sidecar-token"));
+    assert!(!names.contains(&"x-goog-user-project"));
+    let accept_encoding: Vec<&str> = forwarded
+        .iter()
+        .filter(|(n, _)| n.as_str() == "accept-encoding")
+        .map(|(_, v)| v.to_str().expect("ascii"))
+        .collect();
+    assert_eq!(accept_encoding, vec!["identity"]);
+    let langs: Vec<&str> = forwarded
+        .iter()
+        .filter(|(n, _)| n.as_str() == "accept-language")
+        .map(|(_, v)| v.to_str().expect("ascii"))
+        .collect();
+    assert_eq!(langs, vec!["en", "zh"]);
+
+    let allowlisted = build_request_headers(&headers, RequestHeaderPolicy::Allowlist, false, false);
+    let names: Vec<&str> = allowlisted.iter().map(|(n, _)| n.as_str()).collect();
+    assert!(names.contains(&"x-aicode-account-track"));
+    assert!(!names.contains(&"x-future-required-header"));
+    assert!(!names.contains(&"x-hop-only"));
+    assert!(names.contains(&"x-goog-user-project"));
+}
+
+#[test]
 fn copy_safe_response_headers_preserves_multiple_content_encoding_headers() {
     let mut upstream = HeaderMap::new();
     upstream.append(
