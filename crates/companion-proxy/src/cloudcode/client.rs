@@ -414,7 +414,7 @@ impl CloudCodeClient {
         );
         log_dropped_request_headers(path_and_query, header_policy, &built.dropped);
         #[cfg(feature = "dev-debug")]
-        record_outbound_request(&method, &target_url, &built.headers, &body);
+        record_outbound_request_omitted(&method, &target_url, &built.headers, body.len() as u64);
         let mut req_builder = self.http.client().request(method, target_url);
         for (name, value) in built.headers {
             req_builder = req_builder.header(name, value);
@@ -453,12 +453,6 @@ impl CloudCodeClient {
 
             #[cfg(feature = "dev-debug")]
             let debug_response_headers = resp.headers().clone();
-            #[cfg(feature = "dev-debug")]
-            let debug_response_content_type = resp
-                .headers()
-                .get(http::header::CONTENT_TYPE)
-                .and_then(|v| v.to_str().ok())
-                .map(str::to_owned);
 
             let mut collected = Vec::new();
             while let Some(chunk) = resp.chunk().await.map_err(|err| {
@@ -492,11 +486,10 @@ impl CloudCodeClient {
             }
 
             #[cfg(feature = "dev-debug")]
-            companion_providers::dev_debug::record_upstream_response(
+            companion_providers::dev_debug::record_upstream_response_omitted(
                 status.as_u16(),
                 companion_providers::dev_debug::header_map_pairs(&debug_response_headers),
-                &collected,
-                debug_response_content_type.as_deref(),
+                collected.len() as u64,
             );
 
             Ok(CloudCodeBufferedResponse {
@@ -532,6 +525,14 @@ impl CloudCodeClient {
 }
 
 #[cfg(feature = "dev-debug")]
+fn outbound_header_pairs(headers: &[(HeaderName, HeaderValue)]) -> Vec<(&str, &str)> {
+    headers
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.to_str().unwrap_or("<non-utf8>")))
+        .collect()
+}
+
+#[cfg(feature = "dev-debug")]
 fn record_outbound_request(
     method: &Method,
     target_url: &str,
@@ -541,10 +542,7 @@ fn record_outbound_request(
     if !companion_providers::dev_debug::is_recording() {
         return;
     }
-    let pairs: Vec<(&str, &str)> = headers
-        .iter()
-        .map(|(name, value)| (name.as_str(), value.to_str().unwrap_or("<non-utf8>")))
-        .collect();
+    let pairs = outbound_header_pairs(headers);
     let content_type = headers
         .iter()
         .find(|(name, _)| name.as_str().eq_ignore_ascii_case("content-type"))
@@ -556,6 +554,26 @@ fn record_outbound_request(
         pairs,
         body,
         content_type,
+    );
+}
+
+#[cfg(feature = "dev-debug")]
+fn record_outbound_request_omitted(
+    method: &Method,
+    target_url: &str,
+    headers: &[(HeaderName, HeaderValue)],
+    body_len: u64,
+) {
+    if !companion_providers::dev_debug::is_recording() {
+        return;
+    }
+    let pairs = outbound_header_pairs(headers);
+    companion_providers::dev_debug::record_upstream_request_omitted(
+        "antigravity",
+        method.as_str(),
+        target_url,
+        pairs,
+        body_len,
     );
 }
 

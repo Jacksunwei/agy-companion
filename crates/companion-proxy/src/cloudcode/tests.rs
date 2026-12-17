@@ -1414,6 +1414,73 @@ async fn send_buffered_enforces_metadata_timeout() {
     srv.abort();
 }
 
+#[cfg(feature = "dev-debug")]
+#[tokio::test]
+async fn metadata_timeout_preserves_specific_attempt_error() {
+    use axum::Router;
+    use companion_core::dev_debug::CapturedBodyFormat;
+    use companion_providers::dev_debug::{ACTIVE_DEBUG_RECORDER, UpstreamDebugRecorder};
+    use tokio::net::TcpListener;
+
+    let mock = Router::new().route(
+        "/v1internal:fetchAvailableModels",
+        axum::routing::post(|| async {
+            tokio::time::sleep(Duration::from_secs(5)).await;
+            (StatusCode::OK, r#"{"models":{}}"#)
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock).await;
+    });
+
+    let client = CloudCodeClient::new(&format!("http://{addr}"), 30)
+        .unwrap()
+        .with_buffered_timeout(Duration::from_millis(100));
+    let recorder = Arc::new(UpstreamDebugRecorder::new());
+    let err = ACTIVE_DEBUG_RECORDER
+        .scope(Arc::clone(&recorder), async {
+            client
+                .forward_fetch_available_models(
+                    "/v1internal:fetchAvailableModels",
+                    &HeaderMap::new(),
+                    Bytes::from_static(b"{}"),
+                )
+                .await
+        })
+        .await
+        .err()
+        .expect("slow metadata call must time out");
+    assert!(
+        matches!(err, CloudCodeError::Upstream(ref msg) if msg.contains("timed out")),
+        "unexpected error: {err:?}"
+    );
+
+    let attempts = recorder.snapshot_attempts();
+    assert_eq!(attempts.len(), 1);
+    assert!(
+        attempts[0]
+            .request
+            .url
+            .ends_with("/v1internal:fetchAvailableModels")
+    );
+    assert_eq!(
+        attempts[0].request.body.as_ref().unwrap().format,
+        CapturedBodyFormat::Omitted
+    );
+    assert!(
+        attempts[0]
+            .error
+            .as_deref()
+            .is_some_and(|msg| msg.contains("cloudcode metadata request timed out after 100ms")),
+        "specific per-attempt timeout error must be preserved, got {:?}",
+        attempts[0].error
+    );
+
+    srv.abort();
+}
+
 #[test]
 fn is_loopback_url_distinguishes_loopback_from_remote_https() {
     assert!(is_loopback_url("http://127.0.0.1:4141"));

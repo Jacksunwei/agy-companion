@@ -271,7 +271,6 @@ pub(super) async fn fetch_available_models_handler(
             };
             #[cfg(feature = "dev-debug")]
             if let Some(session) = debug_session {
-                session.recorder().record_error(&err_detail);
                 session.emit_early_json_error(status, client_msg, &err_detail);
             }
             let _ = err_detail;
@@ -295,7 +294,7 @@ pub(super) async fn fetch_available_models_handler(
             });
         #[cfg(feature = "dev-debug")]
         if let Some(session) = debug_session {
-            session.emit_buffered_response(resp.status(), resp.headers(), &body_bytes, None);
+            session.emit_buffered_response(resp.status(), resp.headers(), &body_bytes);
         }
         return resp;
     }
@@ -328,7 +327,7 @@ pub(super) async fn fetch_available_models_handler(
             });
         #[cfg(feature = "dev-debug")]
         if let Some(session) = debug_session {
-            session.emit_buffered_response(resp.status(), resp.headers(), &body_bytes, None);
+            session.emit_buffered_response(resp.status(), resp.headers(), &body_bytes);
         }
         return resp;
     }
@@ -397,7 +396,7 @@ pub(super) async fn fetch_available_models_handler(
         });
     #[cfg(feature = "dev-debug")]
     if let Some(session) = debug_session {
-        session.emit_buffered_response(resp.status(), resp.headers(), &body_bytes, None);
+        session.emit_buffered_response(resp.status(), resp.headers(), &body_bytes);
     }
     resp
 }
@@ -546,7 +545,6 @@ pub(super) async fn cloudcode_or_not_found_handler(
             };
             #[cfg(feature = "dev-debug")]
             if let Some(session) = debug_session {
-                session.recorder().record_error(&err_detail);
                 session.emit_early_json_error(status, client_msg, &err_detail);
             }
             let _ = err_detail;

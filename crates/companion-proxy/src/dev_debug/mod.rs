@@ -24,6 +24,7 @@ pub const DEFAULT_DEBUG_SWEEP_INTERVAL: Duration = Duration::from_secs(900);
 pub const DEBUG_CAPTURE_CHANNEL_CAPACITY: usize = 64;
 const WRITE_CLEANUP_THROTTLE: Duration = Duration::from_secs(60);
 const RACY_CLEAN_WINDOW: Duration = Duration::from_secs(1);
+const METADATA_BODY_OMITTED_REASON: &str = "metadata RPC body not stored";
 
 #[derive(Clone)]
 struct WatchedDebugState {
@@ -851,26 +852,26 @@ impl DebugRequestSession {
         status: StatusCode,
         headers: &HeaderMap,
         body_bytes: &[u8],
-        omitted_reason: Option<&str>,
     ) {
-        let content_type = headers
-            .get(header::CONTENT_TYPE)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_owned);
+        let metadata = self.metadata;
         let redacted_headers = redact_headers(header_map_pairs(headers));
-        let body = match omitted_reason {
-            Some(reason) => CapturedHttpBody::omitted(reason, body_bytes.len() as u64),
-            None => CapturedHttpBody::from_bytes(
+        let body = if metadata {
+            CapturedHttpBody::omitted(METADATA_BODY_OMITTED_REASON, body_bytes.len() as u64)
+        } else {
+            let content_type = headers
+                .get(header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .map(str::to_owned);
+            CapturedHttpBody::from_bytes(
                 body_bytes,
                 content_type.as_deref(),
                 body_bytes.len() as u64,
                 false,
-            ),
+            )
         };
         let duration_ms = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
         let upstream_attempts = self.recorder.snapshot_attempts();
         let server = self.controller.server_metadata();
-        let metadata = self.metadata;
         let mut record = DebugCaptureRecord {
             schema_version: DEBUG_CAPTURE_SCHEMA_VERSION,
             captured_at: self.captured_at,
@@ -939,16 +940,18 @@ fn omit_capture_body(body: &mut Option<CapturedHttpBody>, reason: &str) {
 }
 
 fn compact_metadata_record(record: &mut DebugCaptureRecord) {
-    const REASON: &str = "metadata RPC body not stored";
-    omit_capture_body(&mut record.inbound_request.body, REASON);
+    omit_capture_body(
+        &mut record.inbound_request.body,
+        METADATA_BODY_OMITTED_REASON,
+    );
     for attempt in &mut record.upstream_attempts {
-        omit_capture_body(&mut attempt.request.body, REASON);
+        omit_capture_body(&mut attempt.request.body, METADATA_BODY_OMITTED_REASON);
         if let Some(response) = attempt.response.as_mut() {
-            omit_capture_body(&mut response.body, REASON);
+            omit_capture_body(&mut response.body, METADATA_BODY_OMITTED_REASON);
         }
     }
     if let Some(response) = record.client_response.as_mut() {
-        omit_capture_body(&mut response.body, REASON);
+        omit_capture_body(&mut response.body, METADATA_BODY_OMITTED_REASON);
     }
 }
 

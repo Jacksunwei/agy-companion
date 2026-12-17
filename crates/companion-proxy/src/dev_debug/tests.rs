@@ -668,6 +668,10 @@ async fn cloudcode_builtin_captures_uncompressed_and_omits_compressed() {
             header::AUTHORIZATION,
             "Bearer builtin_oauth_secret_1234567890",
         )
+        .header(header::HOST, "127.0.0.1:24141")
+        .header("x-sidecar-token", "sidecar-secret")
+        .header(header::COOKIE, "session=localhost-secret")
+        .header("x-aicode-account-track", "consumer")
         .body(Body::from(r#"{"model":"gemini-3.5","request":{}}"#))
         .unwrap();
     let resp_sse = router.clone().oneshot(req_sse).await.unwrap();
@@ -693,7 +697,56 @@ async fn cloudcode_builtin_captures_uncompressed_and_omits_compressed() {
 
     let (_p0, raw0, rec0) = &records[0];
     assert!(!raw0.contains("builtin_oauth_secret_1234567890"));
+    assert!(!raw0.contains("sidecar-secret"));
+    assert!(!raw0.contains("localhost-secret"));
     assert_eq!(rec0.provider, "antigravity");
+    assert_eq!(
+        rec0.inbound_request
+            .headers
+            .get("authorization")
+            .map(String::as_str),
+        Some("Bearer <redacted>")
+    );
+    assert_eq!(
+        rec0.inbound_request
+            .headers
+            .get("x-sidecar-token")
+            .map(String::as_str),
+        Some("<redacted>")
+    );
+    assert_eq!(
+        rec0.inbound_request
+            .headers
+            .get("cookie")
+            .map(String::as_str),
+        Some("<redacted>")
+    );
+    let attempt_req = &rec0.upstream_attempts[0].request;
+    assert_eq!(
+        attempt_req.url,
+        format!("{upstream_url}/v1internal:streamGenerateContent?alt=sse")
+    );
+    assert!(!attempt_req.url.contains("127.0.0.1:24141"));
+    assert_eq!(
+        attempt_req.headers.get("authorization").map(String::as_str),
+        Some("Bearer <redacted>")
+    );
+    assert_eq!(
+        attempt_req
+            .headers
+            .get("x-aicode-account-track")
+            .map(String::as_str),
+        Some("consumer")
+    );
+    assert!(!attempt_req.headers.contains_key("host"));
+    assert!(!attempt_req.headers.contains_key("x-sidecar-token"));
+    assert!(!attempt_req.headers.contains_key("cookie"));
+    for value in attempt_req.headers.values() {
+        assert!(
+            !value.contains("127.0.0.1:24141"),
+            "outbound generation capture must not carry loopback host value"
+        );
+    }
     assert_eq!(
         rec0.upstream_attempts[0]
             .response
@@ -744,7 +797,7 @@ async fn cloudcode_builtin_captures_uncompressed_and_omits_compressed() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn cloudcode_metadata_captures_daily_jsonl_with_actual_outbound_headers_only_when_enabled() {
+async fn cloudcode_metadata_captures_hourly_jsonl_with_actual_outbound_headers_only_when_enabled() {
     use axum::extract::OriginalUri;
     use http::HeaderMap;
 
@@ -864,18 +917,26 @@ async fn cloudcode_metadata_captures_daily_jsonl_with_actual_outbound_headers_on
     upstream_handle.abort();
 
     let metadata_dir = debug_cache_dir.join("_metadata");
-    let files: Vec<PathBuf> = fs::read_dir(&metadata_dir)
+    let mut files: Vec<PathBuf> = fs::read_dir(&metadata_dir)
         .expect("metadata dir")
         .filter_map(Result::ok)
         .map(|e| e.path())
         .collect();
-    assert_eq!(files.len(), 1, "expected one daily metadata jsonl file");
-    let fname = files[0].file_name().and_then(|n| n.to_str()).unwrap();
-    assert!(
-        companion_core::dev_debug::is_metadata_capture_filename(fname),
-        "unexpected metadata filename: {fname}"
-    );
-    let raw = fs::read_to_string(&files[0]).expect("read metadata jsonl");
+    files.retain(|p| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(companion_core::dev_debug::is_metadata_capture_filename)
+    });
+    assert!(!files.is_empty(), "expected hourly metadata jsonl file(s)");
+    let mut raw = String::new();
+    for path in &files {
+        let fname = path.file_name().and_then(|n| n.to_str()).unwrap();
+        assert!(
+            companion_core::dev_debug::is_metadata_capture_filename(fname),
+            "unexpected metadata filename: {fname}"
+        );
+        raw.push_str(&fs::read_to_string(path).expect("read metadata jsonl"));
+    }
     assert!(!raw.contains("metadata_oauth_secret_1234567890"));
     assert!(!raw.contains("localhost-secret"));
     assert!(!raw.contains("csrf-secret"));

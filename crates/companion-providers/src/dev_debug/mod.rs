@@ -150,7 +150,31 @@ impl UpstreamDebugRecorder {
             false,
         ));
         let request = CapturedHttpRequest::new(method, url, headers, body);
+        self.push_request(provider, request)
+    }
 
+    pub fn record_request_omitted<I, K, V>(
+        &self,
+        provider: &str,
+        method: &str,
+        url: &str,
+        headers: I,
+        body_len: u64,
+    ) -> usize
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: AsRef<str>,
+        V: AsRef<str>,
+    {
+        let body = Some(CapturedHttpBody::omitted(
+            "metadata RPC body not stored",
+            body_len,
+        ));
+        let request = CapturedHttpRequest::new(method, url, headers, body);
+        self.push_request(provider, request)
+    }
+
+    fn push_request(&self, provider: &str, request: CapturedHttpRequest) -> usize {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         let attempt_num = u32::try_from(guard.attempts.len() + 1).unwrap_or(u32::MAX);
         let idx = guard.attempts.len();
@@ -185,7 +209,24 @@ impl UpstreamDebugRecorder {
             false,
         ));
         let response = CapturedHttpResponse::new(status, headers, body, None);
+        self.attach_response(response);
+    }
 
+    pub fn record_response_omitted<I, K, V>(&self, status: u16, headers: I, body_len: u64)
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: AsRef<str>,
+        V: AsRef<str>,
+    {
+        let body = Some(CapturedHttpBody::omitted(
+            "metadata RPC body not stored",
+            body_len,
+        ));
+        let response = CapturedHttpResponse::new(status, headers, body, None);
+        self.attach_response(response);
+    }
+
+    fn attach_response(&self, response: CapturedHttpResponse) {
         let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if let Some(last) = guard.attempts.last_mut() {
             last.duration_ms = Some(last.elapsed_ms());
@@ -322,6 +363,22 @@ pub fn record_upstream_request<I, K, V>(
     });
 }
 
+pub fn record_upstream_request_omitted<I, K, V>(
+    provider: &str,
+    method: &str,
+    url: &str,
+    headers: I,
+    body_len: u64,
+) where
+    I: IntoIterator<Item = (K, V)>,
+    K: AsRef<str>,
+    V: AsRef<str>,
+{
+    let _ = ACTIVE_DEBUG_RECORDER.try_with(|recorder| {
+        recorder.record_request_omitted(provider, method, url, headers, body_len);
+    });
+}
+
 pub fn record_upstream_response<I, K, V>(
     status: u16,
     headers: I,
@@ -334,6 +391,17 @@ pub fn record_upstream_response<I, K, V>(
 {
     let _ = ACTIVE_DEBUG_RECORDER.try_with(|recorder| {
         recorder.record_response(status, headers, body_bytes, content_type);
+    });
+}
+
+pub fn record_upstream_response_omitted<I, K, V>(status: u16, headers: I, body_len: u64)
+where
+    I: IntoIterator<Item = (K, V)>,
+    K: AsRef<str>,
+    V: AsRef<str>,
+{
+    let _ = ACTIVE_DEBUG_RECORDER.try_with(|recorder| {
+        recorder.record_response_omitted(status, headers, body_len);
     });
 }
 

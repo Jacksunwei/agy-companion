@@ -470,7 +470,8 @@ impl DebugCacheStore {
     }
 
     /// Appends one compact metadata/control-plane capture record as a JSON line to
-    /// `<debug>/_metadata/<YYYY-MM-DD>.jsonl` (0700 dir, 0600 file, fail-closed regular-file open).
+    /// `<debug>/_metadata/<YYYY-MM-DD_HH>.jsonl` (0700 dir, 0600 file, fail-closed regular-file
+    /// open). Hourly buckets bound retention to at most `ttl_secs + 1h`.
     pub fn write_metadata_capture(
         &self,
         record: &DebugCaptureRecord,
@@ -482,7 +483,8 @@ impl DebugCacheStore {
         let captured_local = chrono::DateTime::parse_from_rfc3339(&record.captured_at)
             .map(|dt| dt.with_timezone(&chrono::Local))
             .unwrap_or_else(|_| chrono::Local::now());
-        let file_path = metadata_dir.join(format!("{}.jsonl", captured_local.format("%Y-%m-%d")));
+        let file_path =
+            metadata_dir.join(format!("{}.jsonl", captured_local.format("%Y-%m-%d_%H")));
         let mut line = serde_json::to_string(record).map_err(|err| CoreError::SerializeConfig {
             reason: err.to_string(),
         })?;
@@ -544,18 +546,21 @@ pub fn is_capture_filename(name: &str) -> bool {
         || is_timestamped_capture_json(name)
 }
 
-/// Returns `true` for compact daily metadata JSONL files (`YYYY-MM-DD.jsonl`) under `_metadata/`.
+/// Returns `true` for compact hourly metadata JSONL files (`YYYY-MM-DD_HH.jsonl`) under
+/// `_metadata/`.
 pub fn is_metadata_capture_filename(name: &str) -> bool {
     let Some(stem) = name.strip_suffix(".jsonl") else {
         return false;
     };
     let bytes = stem.as_bytes();
-    bytes.len() == 10
+    bytes.len() == 13
         && bytes[0..4].iter().all(u8::is_ascii_digit)
         && bytes[4] == b'-'
         && bytes[5..7].iter().all(u8::is_ascii_digit)
         && bytes[7] == b'-'
         && bytes[8..10].iter().all(u8::is_ascii_digit)
+        && bytes[10] == b'_'
+        && bytes[11..13].iter().all(u8::is_ascii_digit)
 }
 
 fn classify_cache_filename(name: &str) -> Option<CacheEntryKind> {

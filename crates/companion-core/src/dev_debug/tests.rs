@@ -545,7 +545,7 @@ fn debug_cache_store_writes_atomic_0600_files_in_0700_dir_and_redacts_secrets() 
 }
 
 #[test]
-fn metadata_capture_writes_daily_jsonl_0600_and_cleans_up_by_ttl() {
+fn metadata_capture_writes_hourly_jsonl_0600_and_cleans_up_by_ttl() {
     let tmp = TempDir::new().expect("tempdir");
     let cache_dir = tmp.path().join("debug");
     let store = DebugCacheStore::new(cache_dir.clone()).expect("store");
@@ -588,10 +588,19 @@ fn metadata_capture_writes_daily_jsonl_0600_and_cleans_up_by_ttl() {
             .and_then(|n| n.to_str()),
         Some(DEBUG_METADATA_DIR_NAME)
     );
+    let local_stem = |captured_at: &str| {
+        chrono::DateTime::parse_from_rfc3339(captured_at)
+            .unwrap()
+            .with_timezone(&chrono::Local)
+            .format("%Y-%m-%d_%H")
+            .to_string()
+    };
     let fname = path.file_name().unwrap().to_str().unwrap();
-    assert_eq!(fname, "2026-12-16.jsonl");
+    assert_eq!(fname, format!("{}.jsonl", local_stem(&record.captured_at)));
     assert!(is_metadata_capture_filename(fname));
     assert!(!is_capture_filename(fname));
+    assert!(is_metadata_capture_filename("2026-12-16_21.jsonl"));
+    assert!(!is_metadata_capture_filename("2026-12-16.jsonl"));
 
     store
         .write_metadata_capture(&record)
@@ -628,13 +637,31 @@ fn metadata_capture_writes_daily_jsonl_0600_and_cleans_up_by_ttl() {
         );
     }
 
-    // Expired metadata JSONL files are removed by the existing TTL cleanup and empty dir pruned.
+    // Previous-hour bucket expires by mtime; current-hour bucket is kept during the same sweep.
+    let mut prev = record.clone();
+    prev.captured_at = "2026-12-16T20:30:00.000-08:00".to_string();
+    let prev_path = store
+        .write_metadata_capture(&prev)
+        .expect("write previous-hour metadata capture");
+    assert_ne!(prev_path, path);
+    assert!(prev_path.exists());
+
     let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
     let ttl_secs = 600_u64;
-    let f = fs::OpenOptions::new().write(true).open(&path).unwrap();
-    f.set_times(FileTimes::new().set_modified(now - Duration::from_secs(ttl_secs)))
-        .unwrap();
+    let set_mtime = |p: &Path, mtime: SystemTime| {
+        let f = fs::OpenOptions::new().write(true).open(p).unwrap();
+        f.set_times(FileTimes::new().set_modified(mtime)).unwrap();
+    };
+    set_mtime(&prev_path, now - Duration::from_secs(ttl_secs));
+    set_mtime(&path, now);
     let stats = cleanup_expired(&cache_dir, ttl_secs, now).expect("cleanup");
+    assert_eq!(stats.deleted, 1);
+    assert!(!prev_path.exists());
+    assert!(path.exists(), "current hourly bucket must be kept");
+    assert!(cache_dir.join(DEBUG_METADATA_DIR_NAME).exists());
+
+    set_mtime(&path, now - Duration::from_secs(ttl_secs));
+    let stats = cleanup_expired(&cache_dir, ttl_secs, now).expect("cleanup current");
     assert_eq!(stats.deleted, 1);
     assert!(!path.exists());
     assert!(!cache_dir.join(DEBUG_METADATA_DIR_NAME).exists());
