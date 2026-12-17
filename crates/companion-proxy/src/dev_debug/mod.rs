@@ -8,8 +8,9 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use companion_core::dev_debug::{
     CapturedHttpBody, CapturedHttpRequest, CapturedHttpResponse, DEBUG_CAPTURE_SCHEMA_VERSION,
-    DEFAULT_DEBUG_TTL_SECS, DebugCacheStore, DebugCaptureRecord, DebugConfig, DebugServerMetadata,
-    MAX_DEBUG_CONFIG_FILE_BYTES, cleanup_expired_now, redact_headers, redact_secret_patterns,
+    DEBUG_METADATA_BODY_OMITTED_REASON, DEFAULT_DEBUG_TTL_SECS, DebugCacheStore,
+    DebugCaptureRecord, DebugConfig, DebugServerMetadata, MAX_DEBUG_CONFIG_FILE_BYTES,
+    cleanup_expired_now, redact_headers, redact_secret_patterns,
 };
 use companion_core::fs_safe::{inspect_file_stamp, read_verified_bytes_for_stamp};
 use companion_core::{CoreError, FileStamp, FsError, RejectedReason, validate_path};
@@ -24,7 +25,6 @@ pub const DEFAULT_DEBUG_SWEEP_INTERVAL: Duration = Duration::from_secs(900);
 pub const DEBUG_CAPTURE_CHANNEL_CAPACITY: usize = 64;
 const WRITE_CLEANUP_THROTTLE: Duration = Duration::from_secs(60);
 const RACY_CLEAN_WINDOW: Duration = Duration::from_secs(1);
-const METADATA_BODY_OMITTED_REASON: &str = "metadata RPC body not stored";
 
 #[derive(Clone)]
 struct WatchedDebugState {
@@ -856,7 +856,7 @@ impl DebugRequestSession {
         let metadata = self.metadata;
         let redacted_headers = redact_headers(header_map_pairs(headers));
         let body = if metadata {
-            CapturedHttpBody::omitted(METADATA_BODY_OMITTED_REASON, body_bytes.len() as u64)
+            CapturedHttpBody::omitted(DEBUG_METADATA_BODY_OMITTED_REASON, body_bytes.len() as u64)
         } else {
             let content_type = headers
                 .get(header::CONTENT_TYPE)
@@ -942,16 +942,19 @@ fn omit_capture_body(body: &mut Option<CapturedHttpBody>, reason: &str) {
 fn compact_metadata_record(record: &mut DebugCaptureRecord) {
     omit_capture_body(
         &mut record.inbound_request.body,
-        METADATA_BODY_OMITTED_REASON,
+        DEBUG_METADATA_BODY_OMITTED_REASON,
     );
     for attempt in &mut record.upstream_attempts {
-        omit_capture_body(&mut attempt.request.body, METADATA_BODY_OMITTED_REASON);
+        omit_capture_body(
+            &mut attempt.request.body,
+            DEBUG_METADATA_BODY_OMITTED_REASON,
+        );
         if let Some(response) = attempt.response.as_mut() {
-            omit_capture_body(&mut response.body, METADATA_BODY_OMITTED_REASON);
+            omit_capture_body(&mut response.body, DEBUG_METADATA_BODY_OMITTED_REASON);
         }
     }
     if let Some(response) = record.client_response.as_mut() {
-        omit_capture_body(&mut response.body, METADATA_BODY_OMITTED_REASON);
+        omit_capture_body(&mut response.body, DEBUG_METADATA_BODY_OMITTED_REASON);
     }
 }
 

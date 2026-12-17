@@ -572,7 +572,10 @@ fn metadata_capture_writes_hourly_jsonl_0600_and_cleans_up_by_ttl() {
                 ("Authorization", "Bearer metadata-secret-token"),
                 ("X-Goog-User-Project", "billing-project-id"),
             ],
-            Some(CapturedHttpBody::omitted("metadata RPC body not stored", 2)),
+            Some(CapturedHttpBody::omitted(
+                DEBUG_METADATA_BODY_OMITTED_REASON,
+                2,
+            )),
         ),
         upstream_attempts: vec![],
         client_response: None,

@@ -26,6 +26,7 @@ pub const DEBUG_CONFIG_FILENAME: &str = "debug.json";
 pub const DEBUG_CACHE_DIR_NAME: &str = "debug";
 pub const DEBUG_UNATTRIBUTED_SESSION_DIR: &str = "_unattributed";
 pub const DEBUG_METADATA_DIR_NAME: &str = "_metadata";
+pub const DEBUG_METADATA_BODY_OMITTED_REASON: &str = "metadata RPC body not stored";
 pub const DEBUG_FILE_PREFIX: &str = "llm-debug-";
 pub const DEFAULT_DEBUG_TTL_SECS: u64 = 24 * 60 * 60;
 pub const MAX_DEBUG_TTL_SECS: u64 = 365 * 24 * 60 * 60;

@@ -6,8 +6,9 @@ use std::time::Instant;
 
 use bytes::Bytes;
 use companion_core::dev_debug::{
-    CapturedHttpBody, CapturedHttpRequest, CapturedHttpResponse, DebugAttemptCapture,
-    redact_headers, redact_secret_patterns,
+    CapturedHttpBody, CapturedHttpRequest, CapturedHttpResponse,
+    DEBUG_METADATA_BODY_OMITTED_REASON, DebugAttemptCapture, redact_headers,
+    redact_secret_patterns,
 };
 use futures_util::Stream;
 use http::HeaderMap;
@@ -167,7 +168,7 @@ impl UpstreamDebugRecorder {
         V: AsRef<str>,
     {
         let body = Some(CapturedHttpBody::omitted(
-            "metadata RPC body not stored",
+            DEBUG_METADATA_BODY_OMITTED_REASON,
             body_len,
         ));
         let request = CapturedHttpRequest::new(method, url, headers, body);
@@ -219,7 +220,7 @@ impl UpstreamDebugRecorder {
         V: AsRef<str>,
     {
         let body = Some(CapturedHttpBody::omitted(
-            "metadata RPC body not stored",
+            DEBUG_METADATA_BODY_OMITTED_REASON,
             body_len,
         ));
         let response = CapturedHttpResponse::new(status, headers, body, None);
