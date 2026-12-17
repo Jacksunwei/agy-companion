@@ -4,7 +4,8 @@ use std::hash::BuildHasher;
 use std::sync::Mutex;
 
 use companion_core::{
-    CoreError, decode_ascii_hex_nibble, is_printable_ascii_with_space, validate_url_path,
+    CLOUDCODE_DAILY_UPSTREAM_URL, CLOUDCODE_PROD_UPSTREAM_URL, CoreError, decode_ascii_hex_nibble,
+    is_printable_ascii_with_space, validate_url_path,
 };
 use http::header::{self, HeaderMap, HeaderName, HeaderValue};
 use serde_json::Value;
@@ -38,6 +39,81 @@ const ALLOWED_RESPONSE_HEADERS: &[&str] = &[
     "x-goog-sherlog-link",
     "retry-after",
 ];
+
+/// Transport/framing headers that `reqwest`/`hyper` regenerate for the upstream leg and that
+/// are intentionally never copied from the loopback inbound request.
+const EXPECTED_TRANSPORT_REQUEST_HEADERS: &[&str] = &[
+    "host",
+    "content-length",
+    "connection",
+    "keep-alive",
+    "proxy-authenticate",
+    "proxy-authorization",
+    "proxy-connection",
+    "te",
+    "trailer",
+    "transfer-encoding",
+    "upgrade",
+    "expect",
+    "http2-settings",
+];
+
+/// Local-only credentials/headers from the loopback UI, browser cookie jar, and language
+/// server that must never be forwarded upstream, even on filtered passthrough targets.
+const PROXY_INTERNAL_REQUEST_HEADERS: &[&str] = &[
+    "x-sidecar-token",
+    "x-antigravity-csrf-token",
+    "x-codeium-csrf-token",
+    "cookie",
+];
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum RequestHeaderPolicy {
+    /// Official Google CloudCode hosts: forward all end-to-end inbound headers except
+    /// hop-by-hop, framing, `Connection`-nominated, and proxy-internal headers, then apply
+    /// route overrides (`accept-encoding: identity`, `strip_user_project`).
+    OfficialFilteredPassthrough,
+    /// Custom/non-official CloudCode upstreams: strict `ALLOWED_REQUEST_HEADERS` allowlist.
+    Allowlist,
+}
+
+impl RequestHeaderPolicy {
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::OfficialFilteredPassthrough => "official_filtered_passthrough",
+            Self::Allowlist => "allowlist",
+        }
+    }
+}
+
+pub(super) fn request_header_policy_for_base_url(base_url: &str) -> RequestHeaderPolicy {
+    let Ok(parsed) = Url::parse(base_url) else {
+        return RequestHeaderPolicy::Allowlist;
+    };
+    if parsed.scheme() != "https"
+        || parsed.port_or_known_default() != Some(443)
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.query().is_some()
+        || parsed.fragment().is_some()
+        || !parsed.path().trim_end_matches('/').is_empty()
+    {
+        return RequestHeaderPolicy::Allowlist;
+    }
+    let Some(host) = parsed.host_str() else {
+        return RequestHeaderPolicy::Allowlist;
+    };
+    let is_official_host = [CLOUDCODE_DAILY_UPSTREAM_URL, CLOUDCODE_PROD_UPSTREAM_URL]
+        .into_iter()
+        .filter_map(|raw| Url::parse(raw).ok())
+        .filter_map(|url| url.host_str().map(str::to_owned))
+        .any(|official| host.eq_ignore_ascii_case(&official));
+    if is_official_host {
+        RequestHeaderPolicy::OfficialFilteredPassthrough
+    } else {
+        RequestHeaderPolicy::Allowlist
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct AccountRoute {
@@ -340,35 +416,147 @@ fn validate_cloudcode_query(query: &str) -> Result<(), CloudCodeError> {
     Ok(())
 }
 
-pub(super) fn copy_safe_request_headers(
-    inbound: &HeaderMap,
-    force_identity_encoding: bool,
-    strip_user_project: bool,
-) -> Vec<(HeaderName, HeaderValue)> {
-    let mut out = Vec::new();
-    for &allowed in ALLOWED_REQUEST_HEADERS {
-        if force_identity_encoding && allowed == "accept-encoding" {
-            continue;
-        }
-        if strip_user_project && allowed == "x-goog-user-project" {
-            continue;
-        }
-        let Ok(name) = HeaderName::from_bytes(allowed.as_bytes()) else {
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct DroppedRequestHeaders {
+    pub(super) unallowlisted: Vec<HeaderName>,
+    pub(super) invalid_value: Vec<HeaderName>,
+}
+
+impl DroppedRequestHeaders {
+    pub(super) fn is_empty(&self) -> bool {
+        self.unallowlisted.is_empty() && self.invalid_value.is_empty()
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct BuiltRequestHeaders {
+    pub(super) headers: Vec<(HeaderName, HeaderValue)>,
+    pub(super) dropped: DroppedRequestHeaders,
+}
+
+fn connection_header_tokens(inbound: &HeaderMap) -> Vec<String> {
+    let mut tokens = Vec::new();
+    for value in inbound.get_all(header::CONNECTION) {
+        let Ok(raw) = value.to_str() else {
             continue;
         };
-        if let Some(value) = inbound.get(&name)
-            && is_printable_ascii_with_space(value.as_bytes())
-        {
-            out.push((name, value.clone()));
+        for token in raw.split(',') {
+            let token = token.trim();
+            if !token.is_empty() {
+                tokens.push(token.to_ascii_lowercase());
+            }
         }
     }
-    if force_identity_encoding {
-        out.push((
-            header::ACCEPT_ENCODING,
-            HeaderValue::from_static("identity"),
-        ));
+    tokens
+}
+
+fn is_never_forwarded_request_header(name: &HeaderName, connection_tokens: &[String]) -> bool {
+    let name_str = name.as_str();
+    EXPECTED_TRANSPORT_REQUEST_HEADERS
+        .iter()
+        .any(|expected| name_str.eq_ignore_ascii_case(expected))
+        || PROXY_INTERNAL_REQUEST_HEADERS
+            .iter()
+            .any(|internal| name_str.eq_ignore_ascii_case(internal))
+        || connection_tokens
+            .iter()
+            .any(|token| name_str.eq_ignore_ascii_case(token))
+}
+
+fn is_route_override_header(
+    name: &HeaderName,
+    force_identity_encoding: bool,
+    strip_user_project: bool,
+) -> bool {
+    (force_identity_encoding && name.as_str().eq_ignore_ascii_case("accept-encoding"))
+        || (strip_user_project && name.as_str().eq_ignore_ascii_case("x-goog-user-project"))
+}
+
+fn finalize_dropped(mut dropped: DroppedRequestHeaders) -> DroppedRequestHeaders {
+    dropped
+        .unallowlisted
+        .sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    dropped.unallowlisted.dedup();
+    dropped
+        .invalid_value
+        .sort_by(|a, b| a.as_str().cmp(b.as_str()));
+    dropped.invalid_value.dedup();
+    dropped
+}
+
+/// Builds the outbound CloudCode request header list and the matching dropped-header report
+/// from one pass so diagnostics can never diverge from what is actually forwarded. Header names
+/// only are reported — values are never captured or logged.
+pub(super) fn build_request_headers(
+    inbound: &HeaderMap,
+    policy: RequestHeaderPolicy,
+    force_identity_encoding: bool,
+    strip_user_project: bool,
+) -> BuiltRequestHeaders {
+    let connection_tokens = connection_header_tokens(inbound);
+    let mut headers = Vec::new();
+    let mut dropped = DroppedRequestHeaders::default();
+
+    match policy {
+        RequestHeaderPolicy::OfficialFilteredPassthrough => {
+            for (name, value) in inbound.iter() {
+                if is_route_override_header(name, force_identity_encoding, strip_user_project)
+                    || is_never_forwarded_request_header(name, &connection_tokens)
+                {
+                    continue;
+                }
+                if is_printable_ascii_with_space(value.as_bytes()) {
+                    headers.push((name.clone(), value.clone()));
+                } else {
+                    dropped.invalid_value.push(name.clone());
+                }
+            }
+            if force_identity_encoding {
+                headers.push((
+                    header::ACCEPT_ENCODING,
+                    HeaderValue::from_static("identity"),
+                ));
+            }
+        }
+        RequestHeaderPolicy::Allowlist => {
+            for name in inbound.keys() {
+                let is_allowed = ALLOWED_REQUEST_HEADERS
+                    .iter()
+                    .any(|allowed| name.as_str().eq_ignore_ascii_case(allowed));
+                if !is_allowed && !is_never_forwarded_request_header(name, &connection_tokens) {
+                    dropped.unallowlisted.push(name.clone());
+                }
+            }
+            for &allowed in ALLOWED_REQUEST_HEADERS {
+                let Ok(name) = HeaderName::from_bytes(allowed.as_bytes()) else {
+                    continue;
+                };
+                if is_route_override_header(&name, force_identity_encoding, strip_user_project)
+                    || is_never_forwarded_request_header(&name, &connection_tokens)
+                {
+                    continue;
+                }
+                if let Some(value) = inbound.get(&name) {
+                    if is_printable_ascii_with_space(value.as_bytes()) {
+                        headers.push((name, value.clone()));
+                    } else {
+                        dropped.invalid_value.push(name);
+                    }
+                }
+            }
+            if force_identity_encoding {
+                headers.push((
+                    header::ACCEPT_ENCODING,
+                    HeaderValue::from_static("identity"),
+                ));
+            }
+        }
     }
-    out
+
+    BuiltRequestHeaders {
+        headers,
+        dropped: finalize_dropped(dropped),
+    }
 }
 
 /// Returns `true` ONLY when `Content-Encoding` is absent, empty/whitespace, or strictly

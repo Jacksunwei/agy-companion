@@ -251,3 +251,11 @@ All outbound provider and helper HTTP clients in `companion-providers` share `OU
 | **OpenAI Codex** | `User-Agent` | `originator`, `version`, `OpenAI-Beta`, `ChatGPT-Account-Id`, `session_id` |
 | **Ollama** | `User-Agent` | `Authorization: Bearer` (when API key configured) |
 | **OpenCode Go** | `User-Agent` | `Authorization: Bearer` / `x-api-key`, `anthropic-version` (Messages API), `x-opencode-session` |
+
+### CloudCode Request Header Policy
+
+For CloudCode `/v1internal:*` pass-through traffic, the proxy selects the request header policy by target host:
+
+- **Official Google CloudCode hosts (`https://daily-cloudcode-pa.googleapis.com`, `https://cloudcode-pa.googleapis.com`)**: filtered passthrough. All inbound end-to-end headers are forwarded (preserving multiple values) after stripping hop-by-hop headers, RFC `Connection`-nominated tokens, `Host`/`Content-Length` framing headers, browser `cookie`, local CSRF tokens (`x-antigravity-csrf-token`, `x-codeium-csrf-token`), and proxy-internal headers (`x-sidecar-token`). Route overrides still apply: metadata RPCs force `accept-encoding: identity`, and `strip_user_project` removes `x-goog-user-project` for Enterprise accounts. New Antigravity headers therefore forward automatically without allowlist churn.
+- **Custom/non-official `cloudcode.upstream` targets**: strict `ALLOWED_REQUEST_HEADERS` allowlist (only first value per allowlisted header, printable ASCII only).
+- Dropped header names (never values) are emitted as structured warning diagnostics for both policies.

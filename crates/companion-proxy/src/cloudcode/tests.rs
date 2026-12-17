@@ -2548,6 +2548,503 @@ fn merge_available_models_default_three_enabled_models_use_11_of_32_slots_in_cap
 }
 
 #[test]
+fn build_request_headers_reports_sorted_dropped_names_and_respects_overrides() {
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::AUTHORIZATION,
+        HeaderValue::from_static("Bearer test"),
+    );
+    headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:24141"));
+    headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("999"));
+    headers.insert(
+        header::CONNECTION,
+        HeaderValue::from_static("keep-alive, x-hop-only"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-hop-only"),
+        HeaderValue::from_static("hop"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-sidecar-token"),
+        HeaderValue::from_static("sidecar"),
+    );
+    headers.insert(header::COOKIE, HeaderValue::from_static("session=secret"));
+    headers.insert(
+        HeaderName::from_static("x-antigravity-csrf-token"),
+        HeaderValue::from_static("csrf-ag"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-codeium-csrf-token"),
+        HeaderValue::from_static("csrf-codeium"),
+    );
+    headers.insert(
+        HeaderName::from_static("http2-settings"),
+        HeaderValue::from_static("AAMAAABkAAQAAP__"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-aicode-account-track"),
+        HeaderValue::from_static("consumer"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-z-future-header"),
+        HeaderValue::from_static("z"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-a-future-header"),
+        HeaderValue::from_static("a"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-m-future-header"),
+        HeaderValue::from_static("m"),
+    );
+    headers.insert(
+        header::ACCEPT_ENCODING,
+        HeaderValue::from_bytes(b"\x80bad").expect("raw header bytes"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-goog-user-project"),
+        HeaderValue::from_bytes(b"\x80bad").expect("raw header bytes"),
+    );
+    headers.insert(
+        header::USER_AGENT,
+        HeaderValue::from_bytes(b"\x80bad").expect("raw header bytes"),
+    );
+
+    let built = super::routing::build_request_headers(
+        &headers,
+        super::routing::RequestHeaderPolicy::Allowlist,
+        true,
+        true,
+    );
+    assert_eq!(
+        built.dropped.unallowlisted,
+        vec![
+            HeaderName::from_static("x-a-future-header"),
+            HeaderName::from_static("x-m-future-header"),
+            HeaderName::from_static("x-z-future-header"),
+        ],
+        "unknown headers must be sorted deterministically and never-forwarded headers excluded"
+    );
+    assert_eq!(
+        built.dropped.invalid_value,
+        vec![header::USER_AGENT],
+        "overridden/stripped headers must not be reported as invalid-value drops"
+    );
+    let forwarded_names: Vec<&str> = built.headers.iter().map(|(n, _)| n.as_str()).collect();
+    assert!(forwarded_names.contains(&"x-aicode-account-track"));
+    assert!(!forwarded_names.contains(&"x-goog-user-project"));
+    assert!(!forwarded_names.contains(&"x-hop-only"));
+    assert!(!forwarded_names.contains(&"cookie"));
+    assert!(!forwarded_names.contains(&"x-sidecar-token"));
+    assert!(!forwarded_names.contains(&"x-antigravity-csrf-token"));
+    assert!(!forwarded_names.contains(&"x-codeium-csrf-token"));
+    assert!(!forwarded_names.contains(&"http2-settings"));
+    let accept_encoding: Vec<&str> = built
+        .headers
+        .iter()
+        .filter(|(n, _)| n.as_str() == "accept-encoding")
+        .map(|(_, v)| v.to_str().expect("ascii"))
+        .collect();
+    assert_eq!(accept_encoding, vec!["identity"]);
+
+    let mut benign = HeaderMap::new();
+    benign.insert(header::HOST, HeaderValue::from_static("127.0.0.1:24141"));
+    benign.insert(header::CONTENT_LENGTH, HeaderValue::from_static("0"));
+    benign.insert(header::COOKIE, HeaderValue::from_static("session=secret"));
+    benign.insert(
+        HeaderName::from_static("x-codeium-csrf-token"),
+        HeaderValue::from_static("csrf"),
+    );
+    benign.insert(
+        header::AUTHORIZATION,
+        HeaderValue::from_static("Bearer test"),
+    );
+    assert!(
+        super::routing::build_request_headers(
+            &benign,
+            super::routing::RequestHeaderPolicy::Allowlist,
+            false,
+            false,
+        )
+        .dropped
+        .is_empty(),
+        "expected transport/local-only headers must not produce a dropped-header warning"
+    );
+}
+
+#[test]
+fn request_header_policy_uses_passthrough_only_for_official_cloudcode_hosts() {
+    let official = super::routing::RequestHeaderPolicy::OfficialFilteredPassthrough;
+    let allowlist = super::routing::RequestHeaderPolicy::Allowlist;
+    for url in [
+        companion_core::CLOUDCODE_DAILY_UPSTREAM_URL,
+        companion_core::CLOUDCODE_PROD_UPSTREAM_URL,
+        "https://cloudcode-pa.googleapis.com/",
+        "https://cloudcode-pa.googleapis.com:443",
+        "https://daily-cloudcode-pa.googleapis.com:443/",
+    ] {
+        assert_eq!(
+            super::routing::request_header_policy_for_base_url(url),
+            official,
+            "expected official CloudCode target {url:?} to use filtered passthrough"
+        );
+    }
+    for url in [
+        "http://127.0.0.1:9999",
+        "http://cloudcode-pa.googleapis.com",
+        "https://cloudcode-pa.googleapis.com:8443",
+        "https://cloudcode-pa.googleapis.com/extra",
+        "https://daily-cloudcode-pa.googleapis.com.evil.com",
+        "https://user@cloudcode-pa.googleapis.com",
+        "https://cloudcode-pa.googleapis.com?key=1",
+        "https://cloudcode-pa.googleapis.com#frag",
+        "https://proxy.example.com",
+        "not a url",
+    ] {
+        assert_eq!(
+            super::routing::request_header_policy_for_base_url(url),
+            allowlist,
+            "expected non-official CloudCode target {url:?} to stay on allowlist"
+        );
+    }
+}
+
+#[test]
+fn official_cloudcode_policy_passes_through_unknown_headers_and_strips_hop_by_hop() {
+    use super::routing::{RequestHeaderPolicy, build_request_headers};
+
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::AUTHORIZATION,
+        HeaderValue::from_static("Bearer test"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-aicode-account-track"),
+        HeaderValue::from_static("consumer"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-future-required-header"),
+        HeaderValue::from_static("future"),
+    );
+    headers.insert(header::ACCEPT_LANGUAGE, HeaderValue::from_static("en"));
+    headers.append(header::ACCEPT_LANGUAGE, HeaderValue::from_static("zh"));
+    headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:24141"));
+    headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("2"));
+    headers.insert(
+        header::CONNECTION,
+        HeaderValue::from_static("keep-alive, x-hop-only"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-hop-only"),
+        HeaderValue::from_static("hop"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-sidecar-token"),
+        HeaderValue::from_static("secret"),
+    );
+    headers.insert(header::COOKIE, HeaderValue::from_static("session=secret"));
+    headers.insert(
+        HeaderName::from_static("x-antigravity-csrf-token"),
+        HeaderValue::from_static("csrf-ag"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-codeium-csrf-token"),
+        HeaderValue::from_static("csrf-codeium"),
+    );
+    headers.insert(
+        HeaderName::from_static("http2-settings"),
+        HeaderValue::from_static("AAMAAABkAAQAAP__"),
+    );
+    headers.insert(
+        header::ACCEPT_ENCODING,
+        HeaderValue::from_static("gzip, br"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-goog-user-project"),
+        HeaderValue::from_static("billing-proj"),
+    );
+
+    let built = build_request_headers(
+        &headers,
+        RequestHeaderPolicy::OfficialFilteredPassthrough,
+        true,
+        true,
+    );
+    assert!(built.dropped.is_empty());
+    let names: Vec<&str> = built.headers.iter().map(|(n, _)| n.as_str()).collect();
+    assert!(names.contains(&"x-future-required-header"));
+    assert!(names.contains(&"x-aicode-account-track"));
+    assert!(!names.contains(&"host"));
+    assert!(!names.contains(&"content-length"));
+    assert!(!names.contains(&"connection"));
+    assert!(!names.contains(&"x-hop-only"));
+    assert!(!names.contains(&"x-sidecar-token"));
+    assert!(!names.contains(&"cookie"));
+    assert!(!names.contains(&"x-antigravity-csrf-token"));
+    assert!(!names.contains(&"x-codeium-csrf-token"));
+    assert!(!names.contains(&"http2-settings"));
+    assert!(!names.contains(&"x-goog-user-project"));
+    let accept_encoding: Vec<&str> = built
+        .headers
+        .iter()
+        .filter(|(n, _)| n.as_str() == "accept-encoding")
+        .map(|(_, v)| v.to_str().expect("ascii"))
+        .collect();
+    assert_eq!(accept_encoding, vec!["identity"]);
+    let langs: Vec<&str> = built
+        .headers
+        .iter()
+        .filter(|(n, _)| n.as_str() == "accept-language")
+        .map(|(_, v)| v.to_str().expect("ascii"))
+        .collect();
+    assert_eq!(langs, vec!["en", "zh"]);
+
+    let allowlisted = build_request_headers(&headers, RequestHeaderPolicy::Allowlist, false, false);
+    let names: Vec<&str> = allowlisted
+        .headers
+        .iter()
+        .map(|(n, _)| n.as_str())
+        .collect();
+    assert!(names.contains(&"x-aicode-account-track"));
+    assert!(!names.contains(&"x-future-required-header"));
+    assert!(!names.contains(&"x-hop-only"));
+    assert!(names.contains(&"x-goog-user-project"));
+}
+
+#[tokio::test]
+async fn official_filtered_passthrough_wire_forwards_unknown_and_multi_value_headers() {
+    use axum::Router;
+    use axum::extract::OriginalUri;
+    use axum::routing::post;
+    use tokio::net::TcpListener;
+
+    let captured: Arc<Mutex<Vec<String>>> = Arc::new(Mutex::new(Vec::new()));
+    let captured_headers: Arc<Mutex<Vec<HeaderMap>>> = Arc::new(Mutex::new(Vec::new()));
+    let fetch_uri = Arc::clone(&captured);
+    let fetch_headers = Arc::clone(&captured_headers);
+    let stream_uri = Arc::clone(&captured);
+    let stream_headers = Arc::clone(&captured_headers);
+    let mock = Router::new()
+        .route(
+            "/v1internal:fetchAvailableModels",
+            post(move |OriginalUri(uri): OriginalUri, headers: HeaderMap| {
+                let uri_sink = Arc::clone(&fetch_uri);
+                let headers_sink = Arc::clone(&fetch_headers);
+                async move {
+                    uri_sink.lock().unwrap().push(uri.to_string());
+                    headers_sink.lock().unwrap().push(headers);
+                    (
+                        StatusCode::OK,
+                        [(header::CONTENT_TYPE, "application/json")],
+                        r#"{"models":{"gemini-4-neon":{"displayName":"Gemini 4 Neon","model":"gemini-4-neon"}}}"#,
+                    )
+                }
+            }),
+        )
+        .route(
+            "/v1internal:streamGenerateContent",
+            post(move |OriginalUri(uri): OriginalUri, headers: HeaderMap| {
+                let uri_sink = Arc::clone(&stream_uri);
+                let headers_sink = Arc::clone(&stream_headers);
+                async move {
+                    uri_sink.lock().unwrap().push(uri.to_string());
+                    headers_sink.lock().unwrap().push(headers);
+                    (
+                        StatusCode::OK,
+                        [(header::CONTENT_TYPE, "text/event-stream")],
+                        "data: {}\n\n",
+                    )
+                }
+            }),
+        );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock).await;
+    });
+
+    let base = format!("http://{addr}");
+    let client = CloudCodeClient::new_auto_with_urls(&base, &base, 30)
+        .unwrap()
+        .with_header_policy_override(
+            super::routing::RequestHeaderPolicy::OfficialFilteredPassthrough,
+        );
+    let mut headers = HeaderMap::new();
+    headers.insert(
+        header::AUTHORIZATION,
+        HeaderValue::from_static("Bearer enterprise-acct"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-future-required-header"),
+        HeaderValue::from_static("future"),
+    );
+    headers.insert(header::ACCEPT_LANGUAGE, HeaderValue::from_static("en"));
+    headers.append(header::ACCEPT_LANGUAGE, HeaderValue::from_static("zh"));
+    headers.insert(header::HOST, HeaderValue::from_static("127.0.0.1:24141"));
+    headers.insert(header::CONTENT_LENGTH, HeaderValue::from_static("999"));
+    headers.insert(
+        header::CONNECTION,
+        HeaderValue::from_static("keep-alive, x-hop-only"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-hop-only"),
+        HeaderValue::from_static("hop"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-sidecar-token"),
+        HeaderValue::from_static("sidecar-secret"),
+    );
+    headers.insert(header::COOKIE, HeaderValue::from_static("session=secret"));
+    headers.insert(
+        HeaderName::from_static("x-antigravity-csrf-token"),
+        HeaderValue::from_static("csrf-ag"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-codeium-csrf-token"),
+        HeaderValue::from_static("csrf-codeium"),
+    );
+    headers.insert(
+        HeaderName::from_static("http2-settings"),
+        HeaderValue::from_static("AAMAAABkAAQAAP__"),
+    );
+    headers.insert(
+        header::ACCEPT_ENCODING,
+        HeaderValue::from_static("gzip, br"),
+    );
+    headers.insert(
+        HeaderName::from_static("x-goog-user-project"),
+        HeaderValue::from_static("billing-proj"),
+    );
+
+    let fetch = client
+        .forward_fetch_available_models(
+            "/v1internal:fetchAvailableModels",
+            &headers,
+            Bytes::from_static(br#"{"entitlement":{"userTier":"STANDARD"}}"#),
+        )
+        .await
+        .expect("fetchAvailableModels succeeds");
+    assert_eq!(fetch.status, StatusCode::OK);
+
+    let stream = client
+        .forward_raw(
+            Method::POST,
+            "/v1internal:streamGenerateContent?alt=sse",
+            &headers,
+            Bytes::from_static(br#"{"a":1}"#),
+        )
+        .await
+        .expect("streamGenerateContent succeeds");
+    assert_eq!(stream.status, StatusCode::OK);
+
+    let headers_seen = captured_headers.lock().unwrap().clone();
+    let uris_seen = captured.lock().unwrap().clone();
+    assert_eq!(headers_seen.len(), 2, "uris: {uris_seen:?}");
+    assert!(uris_seen[0].starts_with("/v1internal:fetchAvailableModels"));
+    assert!(uris_seen[1].starts_with("/v1internal:streamGenerateContent"));
+
+    let fetch_seen = &headers_seen[0];
+    assert_eq!(
+        fetch_seen
+            .get("x-future-required-header")
+            .and_then(|v| v.to_str().ok()),
+        Some("future")
+    );
+    let langs: Vec<&str> = fetch_seen
+        .get_all("accept-language")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .collect();
+    assert_eq!(
+        langs,
+        vec!["en", "zh"],
+        "reqwest must append multi-value headers"
+    );
+    assert_eq!(
+        fetch_seen
+            .get("accept-encoding")
+            .and_then(|v| v.to_str().ok()),
+        Some("identity"),
+        "metadata RPC must force identity encoding"
+    );
+    for name in [
+        "x-goog-user-project",
+        "cookie",
+        "x-sidecar-token",
+        "x-antigravity-csrf-token",
+        "x-codeium-csrf-token",
+        "x-hop-only",
+        "http2-settings",
+    ] {
+        assert!(
+            !fetch_seen.contains_key(name),
+            "fetchAvailableModels wire request must not carry {name}"
+        );
+    }
+    assert_ne!(
+        fetch_seen.get("host").and_then(|v| v.to_str().ok()),
+        Some("127.0.0.1:24141")
+    );
+    assert_ne!(
+        fetch_seen
+            .get("content-length")
+            .and_then(|v| v.to_str().ok()),
+        Some("999")
+    );
+
+    let stream_seen = &headers_seen[1];
+    assert_eq!(
+        stream_seen
+            .get("x-future-required-header")
+            .and_then(|v| v.to_str().ok()),
+        Some("future")
+    );
+    let langs: Vec<&str> = stream_seen
+        .get_all("accept-language")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .collect();
+    assert_eq!(
+        langs,
+        vec!["en", "zh"],
+        "reqwest must append multi-value headers"
+    );
+    assert_eq!(
+        stream_seen
+            .get("accept-encoding")
+            .and_then(|v| v.to_str().ok()),
+        Some("gzip, br"),
+        "generation RPC should forward accept-encoding"
+    );
+    for name in [
+        "x-goog-user-project",
+        "cookie",
+        "x-sidecar-token",
+        "x-antigravity-csrf-token",
+        "x-codeium-csrf-token",
+        "x-hop-only",
+        "http2-settings",
+    ] {
+        assert!(
+            !stream_seen.contains_key(name),
+            "streamGenerateContent wire request must not carry {name}"
+        );
+    }
+    assert_ne!(
+        stream_seen.get("host").and_then(|v| v.to_str().ok()),
+        Some("127.0.0.1:24141")
+    );
+    assert_ne!(
+        stream_seen
+            .get("content-length")
+            .and_then(|v| v.to_str().ok()),
+        Some("999")
+    );
+
+    srv.abort();
+}
+
+#[test]
 fn copy_safe_response_headers_preserves_multiple_content_encoding_headers() {
     let mut upstream = HeaderMap::new();
     upstream.append(
