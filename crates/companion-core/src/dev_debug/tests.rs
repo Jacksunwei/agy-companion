@@ -216,6 +216,7 @@ fn redact_headers_masks_all_sensitive_headers_and_preserves_bearer_prefix() {
         ("Cookie", "session=abc"),
         ("Set-Cookie", "session=xyz; HttpOnly"),
         ("X-Goog-AuthUser", "0"),
+        ("X-Goog-User-Project", "billing-project-id"),
         ("Content-Type", "application/json"),
         ("X-Custom-Trace", custom_trace.as_str()),
     ];
@@ -263,6 +264,10 @@ fn redact_headers_masks_all_sensitive_headers_and_preserves_bearer_prefix() {
     );
     assert_eq!(
         redacted.get("x-goog-authuser").map(String::as_str),
+        Some("<redacted>")
+    );
+    assert_eq!(
+        redacted.get("x-goog-user-project").map(String::as_str),
         Some("<redacted>")
     );
     assert_eq!(
@@ -537,6 +542,132 @@ fn debug_cache_store_writes_atomic_0600_files_in_0700_dir_and_redacts_secrets() 
             .unwrap()
             .ends_with("_p4242_opencode-go_unknown.json")
     );
+}
+
+#[test]
+fn metadata_capture_writes_hourly_jsonl_0600_and_cleans_up_by_ttl() {
+    let tmp = TempDir::new().expect("tempdir");
+    let cache_dir = tmp.path().join("debug");
+    let store = DebugCacheStore::new(cache_dir.clone()).expect("store");
+    let record = DebugCaptureRecord {
+        schema_version: DEBUG_CAPTURE_SCHEMA_VERSION,
+        captured_at: "2026-12-16T21:30:00.000-08:00".to_string(),
+        conversation_id: None,
+        provider: "antigravity".to_string(),
+        model: Some("loadCodeAssist".to_string()),
+        duration_ms: Some(5),
+        server: DebugServerMetadata {
+            version: "0.5.1-dev.0".to_string(),
+            pid: 4242,
+            started_at: "2026-12-16T20:00:00.000-08:00".to_string(),
+            listen_addr: "127.0.0.1:24141".to_string(),
+            os: "macos".to_string(),
+            arch: "aarch64".to_string(),
+            debug_ttl_secs: 86_400,
+        },
+        inbound_request: CapturedHttpRequest::new(
+            "POST",
+            "/v1internal:loadCodeAssist",
+            [
+                ("Authorization", "Bearer metadata-secret-token"),
+                ("X-Goog-User-Project", "billing-project-id"),
+            ],
+            Some(CapturedHttpBody::omitted(
+                DEBUG_METADATA_BODY_OMITTED_REASON,
+                2,
+            )),
+        ),
+        upstream_attempts: vec![],
+        client_response: None,
+        error: None,
+    };
+
+    let path = store
+        .write_metadata_capture(&record)
+        .expect("write metadata capture");
+    assert_eq!(
+        path.parent()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str()),
+        Some(DEBUG_METADATA_DIR_NAME)
+    );
+    let local_stem = |captured_at: &str| {
+        chrono::DateTime::parse_from_rfc3339(captured_at)
+            .unwrap()
+            .with_timezone(&chrono::Local)
+            .format("%Y-%m-%d_%H")
+            .to_string()
+    };
+    let fname = path.file_name().unwrap().to_str().unwrap();
+    assert_eq!(fname, format!("{}.jsonl", local_stem(&record.captured_at)));
+    assert!(is_metadata_capture_filename(fname));
+    assert!(!is_capture_filename(fname));
+    assert!(is_metadata_capture_filename("2026-12-16_21.jsonl"));
+    assert!(!is_metadata_capture_filename("2026-12-16.jsonl"));
+
+    store
+        .write_metadata_capture(&record)
+        .expect("append metadata capture");
+    let raw = fs::read_to_string(&path).expect("read metadata jsonl");
+    let lines: Vec<&str> = raw.lines().collect();
+    assert_eq!(
+        lines.len(),
+        2,
+        "metadata captures must append one JSON line per record"
+    );
+    assert!(!raw.contains("metadata-secret-token"));
+    let parsed: DebugCaptureRecord = serde_json::from_str(lines[0]).expect("parse line");
+    assert_eq!(
+        parsed
+            .inbound_request
+            .headers
+            .get("authorization")
+            .map(String::as_str),
+        Some("Bearer <redacted>")
+    );
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let metadata_dir = cache_dir.join(DEBUG_METADATA_DIR_NAME);
+        assert_eq!(
+            fs::metadata(&metadata_dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    // Previous-hour bucket expires by mtime; current-hour bucket is kept during the same sweep.
+    let mut prev = record.clone();
+    prev.captured_at = "2026-12-16T20:30:00.000-08:00".to_string();
+    let prev_path = store
+        .write_metadata_capture(&prev)
+        .expect("write previous-hour metadata capture");
+    assert_ne!(prev_path, path);
+    assert!(prev_path.exists());
+
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let ttl_secs = 600_u64;
+    let set_mtime = |p: &Path, mtime: SystemTime| {
+        let f = fs::OpenOptions::new().write(true).open(p).unwrap();
+        f.set_times(FileTimes::new().set_modified(mtime)).unwrap();
+    };
+    set_mtime(&prev_path, now - Duration::from_secs(ttl_secs));
+    set_mtime(&path, now);
+    let stats = cleanup_expired(&cache_dir, ttl_secs, now).expect("cleanup");
+    assert_eq!(stats.deleted, 1);
+    assert!(!prev_path.exists());
+    assert!(path.exists(), "current hourly bucket must be kept");
+    assert!(cache_dir.join(DEBUG_METADATA_DIR_NAME).exists());
+
+    set_mtime(&path, now - Duration::from_secs(ttl_secs));
+    let stats = cleanup_expired(&cache_dir, ttl_secs, now).expect("cleanup current");
+    assert_eq!(stats.deleted, 1);
+    assert!(!path.exists());
+    assert!(!cache_dir.join(DEBUG_METADATA_DIR_NAME).exists());
 }
 
 #[test]

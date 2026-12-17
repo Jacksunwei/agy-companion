@@ -12,6 +12,8 @@ use companion_providers::{
 };
 use futures_util::TryStreamExt;
 use http::header::HeaderMap;
+#[cfg(feature = "dev-debug")]
+use http::header::{HeaderName, HeaderValue};
 use http::{Method, StatusCode};
 
 use super::routing::{
@@ -279,6 +281,8 @@ impl CloudCodeClient {
         let built =
             build_request_headers(inbound_headers, header_policy, false, strip_user_project);
         log_dropped_request_headers(path_and_query, header_policy, &built.dropped);
+        #[cfg(feature = "dev-debug")]
+        record_outbound_request(&method, &target_url, &built.headers, &body);
         let mut req_builder = self.http.client().request(method, target_url);
         for (name, value) in built.headers {
             req_builder = req_builder.header(name, value);
@@ -294,6 +298,8 @@ impl CloudCodeClient {
             let error_detail = companion_providers::format_sanitized_reqwest_error(&err);
             let elapsed_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
             let model = safe_cloudcode_model_label(path_only, "antigravity-builtin");
+            #[cfg(feature = "dev-debug")]
+            companion_providers::dev_debug::record_upstream_error(&error_detail);
             tracing::warn!(
                 provider = "antigravity",
                 model = %model,
@@ -407,6 +413,8 @@ impl CloudCodeClient {
             opts.strip_user_project,
         );
         log_dropped_request_headers(path_and_query, header_policy, &built.dropped);
+        #[cfg(feature = "dev-debug")]
+        record_outbound_request_omitted(&method, &target_url, &built.headers, body.len() as u64);
         let mut req_builder = self.http.client().request(method, target_url);
         for (name, value) in built.headers {
             req_builder = req_builder.header(name, value);
@@ -425,6 +433,8 @@ impl CloudCodeClient {
                 let error_detail = companion_providers::format_sanitized_reqwest_error(&err);
                 let elapsed_ms =
                     u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+                #[cfg(feature = "dev-debug")]
+                companion_providers::dev_debug::record_upstream_error(&error_detail);
                 tracing::warn!(
                     provider = "antigravity",
                     model = %model,
@@ -441,6 +451,9 @@ impl CloudCodeClient {
             let response_is_uncompressed = is_uncompressed_content_encoding(resp.headers());
             let headers = copy_safe_response_headers(resp.headers());
 
+            #[cfg(feature = "dev-debug")]
+            let debug_response_headers = resp.headers().clone();
+
             let mut collected = Vec::new();
             while let Some(chunk) = resp.chunk().await.map_err(|err| {
                 let error_kind = companion_providers::classify_reqwest_error_kind(&err);
@@ -448,6 +461,8 @@ impl CloudCodeClient {
                 let error_detail = companion_providers::format_sanitized_reqwest_error(&err);
                 let elapsed_ms =
                     u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+                #[cfg(feature = "dev-debug")]
+                companion_providers::dev_debug::record_upstream_error(&error_detail);
                 tracing::warn!(
                     provider = "antigravity",
                     model = %model,
@@ -461,10 +476,21 @@ impl CloudCodeClient {
                 sanitize_reqwest_error(err)
             })? {
                 if collected.len().saturating_add(chunk.len()) > MAX_CLOUDCODE_CATALOG_BYTES {
+                    #[cfg(feature = "dev-debug")]
+                    companion_providers::dev_debug::record_upstream_error(
+                        "cloudcode metadata response exceeded maximum allowed bytes",
+                    );
                     return Err(CloudCodeError::ResponseTooLarge);
                 }
                 collected.extend_from_slice(&chunk);
             }
+
+            #[cfg(feature = "dev-debug")]
+            companion_providers::dev_debug::record_upstream_response_omitted(
+                status.as_u16(),
+                companion_providers::dev_debug::header_map_pairs(&debug_response_headers),
+                collected.len() as u64,
+            );
 
             Ok(CloudCodeBufferedResponse {
                 status,
@@ -476,6 +502,11 @@ impl CloudCodeClient {
         .await
         .map_err(|_| {
             let elapsed_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
+            #[cfg(feature = "dev-debug")]
+            companion_providers::dev_debug::record_upstream_error(&format!(
+                "cloudcode metadata request timed out after {}ms",
+                timeout.as_millis()
+            ));
             tracing::warn!(
                 provider = "antigravity",
                 model = %model,
@@ -491,6 +522,59 @@ impl CloudCodeClient {
             ))
         })?
     }
+}
+
+#[cfg(feature = "dev-debug")]
+fn outbound_header_pairs(headers: &[(HeaderName, HeaderValue)]) -> Vec<(&str, &str)> {
+    headers
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.to_str().unwrap_or("<non-utf8>")))
+        .collect()
+}
+
+#[cfg(feature = "dev-debug")]
+fn record_outbound_request(
+    method: &Method,
+    target_url: &str,
+    headers: &[(HeaderName, HeaderValue)],
+    body: &[u8],
+) {
+    if !companion_providers::dev_debug::is_recording() {
+        return;
+    }
+    let pairs = outbound_header_pairs(headers);
+    let content_type = headers
+        .iter()
+        .find(|(name, _)| name.as_str().eq_ignore_ascii_case("content-type"))
+        .and_then(|(_, value)| value.to_str().ok());
+    companion_providers::dev_debug::record_upstream_request(
+        "antigravity",
+        method.as_str(),
+        target_url,
+        pairs,
+        body,
+        content_type,
+    );
+}
+
+#[cfg(feature = "dev-debug")]
+fn record_outbound_request_omitted(
+    method: &Method,
+    target_url: &str,
+    headers: &[(HeaderName, HeaderValue)],
+    body_len: u64,
+) {
+    if !companion_providers::dev_debug::is_recording() {
+        return;
+    }
+    let pairs = outbound_header_pairs(headers);
+    companion_providers::dev_debug::record_upstream_request_omitted(
+        "antigravity",
+        method.as_str(),
+        target_url,
+        pairs,
+        body_len,
+    );
 }
 
 fn log_dropped_request_headers(

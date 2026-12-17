@@ -668,6 +668,10 @@ async fn cloudcode_builtin_captures_uncompressed_and_omits_compressed() {
             header::AUTHORIZATION,
             "Bearer builtin_oauth_secret_1234567890",
         )
+        .header(header::HOST, "127.0.0.1:24141")
+        .header("x-sidecar-token", "sidecar-secret")
+        .header(header::COOKIE, "session=localhost-secret")
+        .header("x-aicode-account-track", "consumer")
         .body(Body::from(r#"{"model":"gemini-3.5","request":{}}"#))
         .unwrap();
     let resp_sse = router.clone().oneshot(req_sse).await.unwrap();
@@ -693,7 +697,56 @@ async fn cloudcode_builtin_captures_uncompressed_and_omits_compressed() {
 
     let (_p0, raw0, rec0) = &records[0];
     assert!(!raw0.contains("builtin_oauth_secret_1234567890"));
+    assert!(!raw0.contains("sidecar-secret"));
+    assert!(!raw0.contains("localhost-secret"));
     assert_eq!(rec0.provider, "antigravity");
+    assert_eq!(
+        rec0.inbound_request
+            .headers
+            .get("authorization")
+            .map(String::as_str),
+        Some("Bearer <redacted>")
+    );
+    assert_eq!(
+        rec0.inbound_request
+            .headers
+            .get("x-sidecar-token")
+            .map(String::as_str),
+        Some("<redacted>")
+    );
+    assert_eq!(
+        rec0.inbound_request
+            .headers
+            .get("cookie")
+            .map(String::as_str),
+        Some("<redacted>")
+    );
+    let attempt_req = &rec0.upstream_attempts[0].request;
+    assert_eq!(
+        attempt_req.url,
+        format!("{upstream_url}/v1internal:streamGenerateContent?alt=sse")
+    );
+    assert!(!attempt_req.url.contains("127.0.0.1:24141"));
+    assert_eq!(
+        attempt_req.headers.get("authorization").map(String::as_str),
+        Some("Bearer <redacted>")
+    );
+    assert_eq!(
+        attempt_req
+            .headers
+            .get("x-aicode-account-track")
+            .map(String::as_str),
+        Some("consumer")
+    );
+    assert!(!attempt_req.headers.contains_key("host"));
+    assert!(!attempt_req.headers.contains_key("x-sidecar-token"));
+    assert!(!attempt_req.headers.contains_key("cookie"));
+    for value in attempt_req.headers.values() {
+        assert!(
+            !value.contains("127.0.0.1:24141"),
+            "outbound generation capture must not carry loopback host value"
+        );
+    }
     assert_eq!(
         rec0.upstream_attempts[0]
             .response
@@ -740,6 +793,355 @@ async fn cloudcode_builtin_captures_uncompressed_and_omits_compressed() {
     assert_eq!(
         cli_body1.omitted_reason.as_deref(),
         Some("compressed upstream response")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cloudcode_metadata_captures_hourly_jsonl_with_actual_outbound_headers_only_when_enabled() {
+    use axum::extract::OriginalUri;
+    use http::HeaderMap;
+
+    let tmp = TempDir::new().unwrap();
+    let config_path = tmp.path().join("config.json");
+    let debug_config_path = tmp.path().join("debug.json");
+    let debug_cache_dir = tmp.path().join("debug");
+    DebugConfig {
+        schema_version: 1,
+        enabled: true,
+        ttl_secs: 3600,
+    }
+    .save_secure(&debug_config_path)
+    .unwrap();
+
+    let seen: Arc<Mutex<Vec<(String, HeaderMap)>>> = Arc::new(Mutex::new(Vec::new()));
+    let seen_la = Arc::clone(&seen);
+    let seen_fetch = Arc::clone(&seen);
+    let upstream_app = Router::new()
+        .route(
+            "/v1internal:loadCodeAssist",
+            post(
+                move |OriginalUri(uri): OriginalUri, headers: HeaderMap| {
+                    let seen = Arc::clone(&seen_la);
+                    async move {
+                        seen.lock().unwrap().push((uri.to_string(), headers));
+                        (
+                            StatusCode::OK,
+                            [(header::CONTENT_TYPE, "application/json")],
+                            r#"{"paidTier":{"id":"g1-pro-tier","usesGcpTos":false}}"#,
+                        )
+                    }
+                },
+            ),
+        )
+        .route(
+            "/v1internal:fetchAvailableModels",
+            post(
+                move |OriginalUri(uri): OriginalUri, headers: HeaderMap| {
+                    let seen = Arc::clone(&seen_fetch);
+                    async move {
+                        seen.lock().unwrap().push((uri.to_string(), headers));
+                        (
+                            StatusCode::OK,
+                            [(header::CONTENT_TYPE, "application/json")],
+                            r#"{"models":{"gemini-4-neon":{"displayName":"Gemini 4 Neon","model":"gemini-4-neon"}}}"#,
+                        )
+                    }
+                },
+            ),
+        );
+    let (upstream_url, upstream_handle) = spawn_axum_upstream(upstream_app).await;
+
+    let mut cfg = Config::default();
+    cfg.cloudcode.upstream = CloudCodeUpstream::parse(&upstream_url).unwrap();
+    cfg.save_secure(&config_path).unwrap();
+    let state = ProxyState::from_config_with_options(
+        cfg,
+        Arc::new(NoopUsageSink),
+        ProxyStateOptions {
+            config_path: Some(config_path),
+            env_fallback: false,
+            debug_config_path: Some(debug_config_path),
+            debug_cache_dir: Some(debug_cache_dir.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    state.start_debug_background_tasks();
+    let router = build_router(state.clone());
+
+    let fetch_body = r#"{"entitlement":{"userTier":"STANDARD"}}"#;
+    let req_fetch = Request::builder()
+        .method("POST")
+        .uri("/v1internal:fetchAvailableModels")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(
+            header::AUTHORIZATION,
+            "Bearer metadata_oauth_secret_1234567890",
+        )
+        .header(header::HOST, "127.0.0.1:24141")
+        .header(header::CONTENT_LENGTH, fetch_body.len().to_string())
+        .header(header::COOKIE, "session=localhost-secret")
+        .header("x-antigravity-csrf-token", "csrf-secret")
+        .header("x-aicode-account-track", "consumer")
+        .header("x-future-required-header", "future")
+        .header("x-goog-user-project", "billing-project-id")
+        .header(header::ACCEPT_ENCODING, "gzip, br")
+        .body(Body::from(fetch_body))
+        .unwrap();
+    let resp_fetch = router.clone().oneshot(req_fetch).await.unwrap();
+    assert_eq!(resp_fetch.status(), StatusCode::OK);
+    let _ = resp_fetch.into_body().collect().await.unwrap();
+
+    let req_la = Request::builder()
+        .method("POST")
+        .uri("/v1internal:loadCodeAssist")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(
+            header::AUTHORIZATION,
+            "Bearer metadata_oauth_secret_1234567890",
+        )
+        .header(header::HOST, "127.0.0.1:24141")
+        .header(header::CONTENT_LENGTH, "2")
+        .header(header::COOKIE, "session=localhost-secret")
+        .header("x-antigravity-csrf-token", "csrf-secret")
+        .header("x-aicode-account-track", "consumer")
+        .header("x-future-required-header", "future")
+        .header(header::ACCEPT_ENCODING, "gzip, br")
+        .body(Body::from("{}"))
+        .unwrap();
+    let resp_la = router.oneshot(req_la).await.unwrap();
+    assert_eq!(resp_la.status(), StatusCode::OK);
+    let _ = resp_la.into_body().collect().await.unwrap();
+
+    state.shutdown_debug(Duration::from_secs(2)).await;
+    upstream_handle.abort();
+
+    let metadata_dir = debug_cache_dir.join("_metadata");
+    let mut files: Vec<PathBuf> = fs::read_dir(&metadata_dir)
+        .expect("metadata dir")
+        .filter_map(Result::ok)
+        .map(|e| e.path())
+        .collect();
+    files.retain(|p| {
+        p.file_name()
+            .and_then(|n| n.to_str())
+            .is_some_and(companion_core::dev_debug::is_metadata_capture_filename)
+    });
+    assert!(!files.is_empty(), "expected hourly metadata jsonl file(s)");
+    let mut raw = String::new();
+    for path in &files {
+        let fname = path.file_name().and_then(|n| n.to_str()).unwrap();
+        assert!(
+            companion_core::dev_debug::is_metadata_capture_filename(fname),
+            "unexpected metadata filename: {fname}"
+        );
+        raw.push_str(&fs::read_to_string(path).expect("read metadata jsonl"));
+    }
+    assert!(!raw.contains("metadata_oauth_secret_1234567890"));
+    assert!(!raw.contains("localhost-secret"));
+    assert!(!raw.contains("csrf-secret"));
+    assert!(!raw.contains("billing-project-id"));
+    let mut records: Vec<DebugCaptureRecord> = raw
+        .lines()
+        .map(|line| serde_json::from_str(line).expect("parse metadata line"))
+        .collect();
+    assert_eq!(
+        records.len(),
+        2,
+        "loadCodeAssist + fetchAvailableModels captures"
+    );
+    records.sort_by_key(|r| r.model.clone());
+    let fetch_rec = records
+        .iter()
+        .find(|r| r.model.as_deref() == Some("fetchAvailableModels"))
+        .expect("fetchAvailableModels capture");
+    let la_rec = records
+        .iter()
+        .find(|r| r.model.as_deref() == Some("loadCodeAssist"))
+        .expect("loadCodeAssist capture");
+
+    for rec in [fetch_rec, la_rec] {
+        assert_eq!(rec.provider, "antigravity");
+        assert_eq!(
+            rec.inbound_request.body.as_ref().unwrap().format,
+            CapturedBodyFormat::Omitted
+        );
+        assert_eq!(rec.upstream_attempts.len(), 1);
+        assert_eq!(
+            rec.upstream_attempts[0]
+                .request
+                .body
+                .as_ref()
+                .unwrap()
+                .format,
+            CapturedBodyFormat::Omitted
+        );
+        assert_eq!(
+            rec.upstream_attempts[0]
+                .response
+                .as_ref()
+                .unwrap()
+                .body
+                .as_ref()
+                .unwrap()
+                .format,
+            CapturedBodyFormat::Omitted
+        );
+        assert_eq!(
+            rec.client_response
+                .as_ref()
+                .unwrap()
+                .body
+                .as_ref()
+                .unwrap()
+                .format,
+            CapturedBodyFormat::Omitted
+        );
+        let req_headers = &rec.upstream_attempts[0].request.headers;
+        assert_eq!(
+            req_headers.get("authorization").map(String::as_str),
+            Some("Bearer <redacted>")
+        );
+        assert_eq!(
+            req_headers
+                .get("x-aicode-account-track")
+                .map(String::as_str),
+            Some("consumer")
+        );
+        assert!(
+            !req_headers.contains_key("x-future-required-header"),
+            "custom upstream allowlist must drop unknown headers from the recorded outbound attempt"
+        );
+        assert_eq!(
+            req_headers.get("accept-encoding").map(String::as_str),
+            Some("identity")
+        );
+        for absent in [
+            "host",
+            "content-length",
+            "cookie",
+            "x-antigravity-csrf-token",
+        ] {
+            assert!(
+                !req_headers.contains_key(absent),
+                "outbound capture must not carry {absent}"
+            );
+        }
+    }
+    assert!(
+        !fetch_rec.upstream_attempts[0]
+            .request
+            .headers
+            .contains_key("x-goog-user-project"),
+        "enterprise fetchAvailableModels must strip x-goog-user-project"
+    );
+    assert_eq!(
+        fetch_rec.upstream_attempts[0].request.url,
+        format!("{upstream_url}/v1internal:fetchAvailableModels")
+    );
+    assert_eq!(
+        la_rec.upstream_attempts[0].request.url,
+        format!("{upstream_url}/v1internal:loadCodeAssist")
+    );
+
+    // Wire-level check on what actually reached the mock upstream.
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    for (uri, headers) in seen.iter() {
+        assert!(uri.starts_with("/v1internal:"));
+        assert_eq!(
+            headers
+                .get(header::ACCEPT_ENCODING)
+                .and_then(|v| v.to_str().ok()),
+            Some("identity")
+        );
+        assert_eq!(
+            headers
+                .get("x-aicode-account-track")
+                .and_then(|v| v.to_str().ok()),
+            Some("consumer")
+        );
+        assert!(!headers.contains_key("x-future-required-header"));
+        for absent in ["cookie", "x-antigravity-csrf-token", "x-goog-user-project"] {
+            assert!(
+                !headers.contains_key(absent),
+                "wire request must not carry {absent}"
+            );
+        }
+        assert_ne!(
+            headers.get(header::HOST).and_then(|v| v.to_str().ok()),
+            Some("127.0.0.1:24141")
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cloudcode_metadata_not_captured_when_debug_disabled() {
+    use http::HeaderMap;
+
+    let tmp = TempDir::new().unwrap();
+    let config_path = tmp.path().join("config.json");
+    let debug_config_path = tmp.path().join("debug.json");
+    let debug_cache_dir = tmp.path().join("debug");
+    // debug.json exists but enabled=false -> no capture directory or metadata file may be written.
+    DebugConfig {
+        schema_version: 1,
+        enabled: false,
+        ttl_secs: 3600,
+    }
+    .save_secure(&debug_config_path)
+    .unwrap();
+
+    let seen = Arc::new(AtomicUsize::new(0));
+    let seen_clone = Arc::clone(&seen);
+    let upstream_app = Router::new().route(
+        "/v1internal:loadCodeAssist",
+        post(move |_: HeaderMap| {
+            let seen = Arc::clone(&seen_clone);
+            async move {
+                seen.fetch_add(1, AtomicOrdering::SeqCst);
+                (
+                    StatusCode::OK,
+                    [(header::CONTENT_TYPE, "application/json")],
+                    r#"{"paidTier":{"id":"g1-pro-tier","usesGcpTos":false}}"#,
+                )
+            }
+        }),
+    );
+    let (upstream_url, upstream_handle) = spawn_axum_upstream(upstream_app).await;
+    let mut cfg = Config::default();
+    cfg.cloudcode.upstream = CloudCodeUpstream::parse(&upstream_url).unwrap();
+    cfg.save_secure(&config_path).unwrap();
+    let state = ProxyState::from_config_with_options(
+        cfg,
+        Arc::new(NoopUsageSink),
+        ProxyStateOptions {
+            config_path: Some(config_path),
+            env_fallback: false,
+            debug_config_path: Some(debug_config_path),
+            debug_cache_dir: Some(debug_cache_dir.clone()),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    state.start_debug_background_tasks();
+    let router = build_router(state.clone());
+    let req = Request::builder()
+        .method("POST")
+        .uri("/v1internal:loadCodeAssist")
+        .header(header::CONTENT_TYPE, "application/json")
+        .header(header::CONTENT_LENGTH, "2")
+        .body(Body::from("{}"))
+        .unwrap();
+    let resp = router.oneshot(req).await.unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let _ = resp.into_body().collect().await.unwrap();
+    assert_eq!(seen.load(AtomicOrdering::SeqCst), 1);
+    state.shutdown_debug(Duration::from_secs(2)).await;
+    upstream_handle.abort();
+    assert!(
+        !debug_cache_dir.join("_metadata").exists(),
+        "debug disabled must not create metadata capture files"
     );
 }
 
