@@ -4,6 +4,14 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+## [0.5.1] - 2026-12-17
+
+### Added
+- **Dev-debug CloudCode request capture** — Dev-debug builds now record every CloudCode request—including metadata requests—using the actual post-filter headers sent upstream, with metadata stored in compact hourly logs (bodies omitted) and bounded retention. Per-attempt upstream errors are preserved for easier diagnosis.
+
+### Fixed
+- **Official CloudCode header forwarding** — The local proxy now forwards all end-to-end client headers to Google's official CloudCode backend instead of relying on a fixed allowlist, while still stripping hop-by-hop, transport, cookie, and proxy-internal headers. Newer Antigravity client headers are forwarded automatically without manual allowlist updates, while custom CloudCode upstream targets retain the strict allowlist.
+
 ## [0.5.0] - 2026-12-16
 
 ### Added
@@ -256,7 +264,8 @@ Initial public release.
 - **Monitor, Usage & Settings panel** — Native side panel showing live context window fill, prompt cache hit rate, session spend, and 7-day usage breakdowns, including automatic tracking for built-in Antigravity models with zero setup.
 - **One-command install & uninstall** — Install via `npx -y agy-companion@latest install` or `uvx --refresh agy-companion install` on macOS, Linux, and Windows, with automatic upgrades and clean uninstall (`uninstall [--purge]`).
 
-[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.5.0...HEAD
+[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.5.1...HEAD
+[0.5.1]: https://github.com/Jacksunwei/agy-companion/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.6...v0.5.0
 [0.4.6]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.5...v0.4.6
 [0.4.5]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.4...v0.4.5
