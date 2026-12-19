@@ -5,8 +5,9 @@ use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use companion_core::config::{
-    CloudCodeConfigPatch, CodexConfigPatch, ConfigPatch, GeminiConfigPatch, OllamaConfigPatch,
-    OllamaLocalConfigPatch, OpenRouterConfigPatch, ProvidersConfigPatch, ProxyConfigPatch,
+    AgentProvidersConfigPatch, CloudCodeConfigPatch, CodexConfigPatch, ConfigPatch,
+    GeminiConfigPatch, OllamaConfigPatch, OllamaLocalConfigPatch, OpenRouterConfigPatch,
+    ProvidersConfigPatch, ProxyConfigPatch,
 };
 use companion_core::integration::{IntegrationOptions, IntegrationStatus};
 use companion_core::{
@@ -19,12 +20,15 @@ use companion_core::{
 };
 #[cfg(not(test))]
 use companion_providers::DEFAULT_PROBE_TIMEOUT;
+use companion_providers::agents::AgentProvidersStatus;
 use companion_providers::{
     CodexAuthManager, LocalOllamaCatalogCache, LsQuotaBucket, LsUserQuotaSummary, LsUserStatus,
     OpenRouterKeyInfo, OpenRouterModelInfo,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
+
+use crate::agents::AgentProvidersSettingsPatch;
 
 #[derive(Debug, Error)]
 pub enum UiError {
@@ -450,6 +454,8 @@ pub struct SettingsSnapshot {
     pub antigravity_subscription: Option<AntigravitySubscription>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub antigravity_subscription_state: Option<AntigravitySubscriptionState>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_providers_status: Option<AgentProvidersStatus>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -706,6 +712,7 @@ pub struct SaveSettingsArgs {
     pub proxy: Option<ProxySettingsPatch>,
     pub cloudcode: Option<CloudCodeSettingsPatch>,
     pub providers: Option<ProvidersSettingsPatch>,
+    pub agent_providers: Option<AgentProvidersSettingsPatch>,
     pub account_plan: Option<AccountPlan>,
     #[serde(default)]
     pub check_for_updates: Option<bool>,
@@ -786,9 +793,11 @@ impl From<OpenRouterSettingsPatch> for OpenRouterConfigPatch {
 
 pub(crate) struct SplitSettingsPatch {
     pub config_patch: ConfigPatch,
+    pub agent_providers_patch: Option<AgentProvidersConfigPatch>,
     pub gemini_api_key: Option<ApiKeyPatch>,
     pub ollama_api_key: Option<ApiKeyPatch>,
     pub openrouter_api_key: Option<ApiKeyPatch>,
+    pub grok_build_api_key: Option<ApiKeyPatch>,
     pub has_config_changes: bool,
 }
 
@@ -809,6 +818,11 @@ impl SaveSettingsArgs {
             .as_mut()
             .and_then(|p| p.openrouter.as_mut())
             .and_then(|o| o.api_key.take());
+        let (agent_providers_patch, grok_build_api_key, has_agent_config_changes) =
+            match self.agent_providers.take() {
+                Some(patch) => patch.into_config_and_key(),
+                None => (None, None, false),
+            };
 
         let has_config_changes = self
             .proxy
@@ -861,14 +875,17 @@ impl SaveSettingsArgs {
                         || o.timeout_secs.is_some()
                         || o.zdr_only.is_some()
                 })
+            || has_agent_config_changes
             || self.check_for_updates.is_some();
 
         let config_patch = ConfigPatch::try_from(self)?;
         Ok(SplitSettingsPatch {
             config_patch,
+            agent_providers_patch,
             gemini_api_key,
             ollama_api_key,
             openrouter_api_key,
+            grok_build_api_key,
             has_config_changes,
         })
     }

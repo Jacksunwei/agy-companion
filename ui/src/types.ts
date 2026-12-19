@@ -129,6 +129,75 @@ export interface GetOllamaLocalModelsResult {
   error: string | null;
 }
 
+export type AgentProviderId = "codex" | "claude" | "grok-build";
+export type AgentMode = "plan" | "agent";
+
+export interface RedactedAgentHarnessConfig {
+  enabled: boolean;
+  default_mode: AgentMode;
+  default_model: string | null;
+  default_effort: string | null;
+}
+
+export interface RedactedGrokBuildConfig extends RedactedAgentHarnessConfig {
+  api_key_configured: boolean;
+  api_key_hint: string | null;
+}
+
+export interface RedactedAgentProvidersConfig {
+  codex: RedactedAgentHarnessConfig;
+  claude: RedactedAgentHarnessConfig;
+  grok_build: RedactedGrokBuildConfig;
+}
+
+export interface AgentHarnessRuntimeStatus {
+  cli_found: boolean;
+  cli_version: string | null;
+  authenticated: boolean;
+  auth_source: string | null;
+  account_hint: string | null;
+  plan_hint: string | null;
+  runtime_ready: boolean;
+  error: string | null;
+}
+
+export interface AgentProvidersStatus {
+  codex: AgentHarnessRuntimeStatus;
+  claude: AgentHarnessRuntimeStatus;
+  grok_build: AgentHarnessRuntimeStatus;
+  checked_at_ms: number;
+}
+
+export interface AgentHarnessSettingsPatch {
+  enabled?: boolean;
+  default_mode?: AgentMode;
+  default_model?: string | null;
+  default_effort?: string | null;
+}
+
+export interface GrokBuildSettingsPatch extends AgentHarnessSettingsPatch {
+  api_key?: ApiKeyPatch;
+}
+
+export interface AgentProvidersSettingsPatch {
+  codex?: AgentHarnessSettingsPatch;
+  claude?: AgentHarnessSettingsPatch;
+  grok_build?: GrokBuildSettingsPatch;
+}
+
+export interface TestAgentProviderPayload {
+  ok: boolean;
+  message: string;
+  provider: AgentProviderId;
+  status: AgentHarnessRuntimeStatus;
+}
+
+export interface SetupGrokBuildRuntimePayload {
+  ok: boolean;
+  message: string;
+  status: AgentHarnessRuntimeStatus;
+}
+
 export interface RedactedConfig {
   schema_version: number;
   proxy: ProxyConfig;
@@ -140,6 +209,7 @@ export interface RedactedConfig {
     openrouter: RedactedOpenRouterConfig;
     opencode_go?: RedactedOpenCodeGoConfig;
   };
+  agent_providers?: RedactedAgentProvidersConfig;
   launcher_auto_start: boolean | null;
   check_for_updates?: boolean | null;
 }
@@ -425,6 +495,7 @@ export interface SettingsSnapshot {
   openrouter_key_status?: OpenRouterKeyStatusSnapshot | null;
   antigravity_subscription: AntigravitySubscription | null;
   antigravity_subscription_state?: AntigravitySubscriptionState | null;
+  agent_providers_status?: AgentProvidersStatus | null;
   platform: HostPlatform;
   account_plan: AccountPlanStatus;
   proxy_rss_bytes: number | null;
@@ -537,6 +608,7 @@ export interface SaveSettingsArgs {
     ollama_local?: OllamaLocalSettingsPatch;
     openrouter?: OpenRouterSettingsPatch;
   };
+  agent_providers?: AgentProvidersSettingsPatch;
   account_plan?: AccountPlanChoice;
   check_for_updates?: boolean;
 }
@@ -667,6 +739,16 @@ export interface AppState {
   ollamaLocalCatalogError?: string | null;
   ollamaLocalFeedback?: InlineFeedback | null;
   ollamaLocalModelFeedback?: InlineFeedback | null;
+
+  agentProviderBusy?: boolean;
+  agentProviderTesting?: AgentProviderId | null;
+  agentProviderLoggingIn?: AgentProviderId | null;
+  grokBuildRuntimeInstalling?: boolean;
+  grokBuildApiKeyDraft?: string;
+  grokBuildKeyEditOpen?: boolean;
+  grokBuildClearConfirmOpen?: boolean;
+  agentProviderFeedback?: Partial<Record<AgentProviderId, InlineFeedback | null>>;
+  agentStatusOverrides?: Partial<Record<AgentProviderId, AgentHarnessRuntimeStatus>>;
 
   usageRange: UsageRange;
   usageUnit: UsageUnit;

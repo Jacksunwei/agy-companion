@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod agents;
 #[cfg(feature = "dev-debug")]
 pub mod dev_debug;
 mod opencode_go;
@@ -12,9 +13,15 @@ mod ui_resource;
 #[cfg(test)]
 mod tests;
 
+pub use agents::{
+    AgentHarnessSettingsPatch, AgentProvidersSettingsPatch, GrokBuildSettingsPatch,
+    LoginAgentProviderArgs, LoginAgentProviderPayload, SetupGrokBuildRuntimeArgs,
+    SetupGrokBuildRuntimePayload, TestAgentProviderArgs, TestAgentProviderPayload,
+};
 pub use companion_core::protocol::{
     CloudCodeStatus, HostPlatform, ProxyHealthSummary, StatsSnapshot,
 };
+pub use companion_providers::agents::{AgentHarnessRuntimeStatus, AgentProvidersStatus};
 pub use opencode_go::{OpenCodeGoStatus, OpenCodeGoTestPayload, SaveOpenCodeGoArgs};
 pub use server::{CompanionUiServer, DEFAULT_PROBE_TIMEOUT_SECS};
 pub use types::{

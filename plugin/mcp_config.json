@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "agent": {
+      "command": "bash",
+      "args": [
+        "scripts/run-companion.sh",
+        "mcp"
+      ],
+      "timeoutSeconds": 1800,
+      "tools": {
+        "delegate": {
+          "eager": true
+        }
+      }
+    }
+  }
+}

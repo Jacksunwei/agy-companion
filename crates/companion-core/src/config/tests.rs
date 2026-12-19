@@ -2502,3 +2502,165 @@ fn ollama_local_config_defaults_omission_validation_and_transactional_patch() {
     assert!(matches!(err, CoreError::InvalidBaseUrl { .. }));
     assert_eq!(cfg, before, "failed patch must roll back completely");
 }
+
+#[test]
+fn agent_providers_config_defaults_omission_validation_and_transactional_patch() {
+    let default_cfg = Config::default();
+    assert!(default_cfg.agent_providers.is_default());
+    assert!(!default_cfg.agent_providers.codex.enabled);
+    assert_eq!(
+        default_cfg.agent_providers.codex.default_mode,
+        AgentMode::Plan
+    );
+    assert_eq!(default_cfg.agent_providers.codex.default_model, None);
+    assert_eq!(default_cfg.agent_providers.codex.default_effort, None);
+    assert!(!default_cfg.agent_providers.claude.enabled);
+    assert!(!default_cfg.agent_providers.grok_build.enabled);
+
+    // Default agent_providers MUST be omitted from config.json so existing configs stay byte-identical.
+    let default_val = serde_json::to_value(&default_cfg).expect("serialize default config");
+    assert!(
+        default_val.get("agent_providers").is_none(),
+        "default agent_providers must be omitted: {default_val}"
+    );
+    let default_without_field = Config {
+        usage_dir: None,
+        ..Config::default()
+    };
+    assert_eq!(
+        serde_json::to_string(&default_cfg).unwrap(),
+        serde_json::to_string(&default_without_field).unwrap()
+    );
+
+    // AgentProviderId & AgentMode kebab-case / lowercase serde & FromStr
+    assert_eq!(
+        serde_json::to_string(&AgentProviderId::GrokBuild).unwrap(),
+        "\"grok-build\""
+    );
+    assert_eq!(
+        "grok-build".parse::<AgentProviderId>().unwrap(),
+        AgentProviderId::GrokBuild
+    );
+    assert_eq!(
+        "codex".parse::<AgentProviderId>().unwrap(),
+        AgentProviderId::Codex
+    );
+    assert_eq!(
+        "claude".parse::<AgentProviderId>().unwrap(),
+        AgentProviderId::Claude
+    );
+    assert!("xai".parse::<AgentProviderId>().is_err());
+
+    assert_eq!(serde_json::to_string(&AgentMode::Plan).unwrap(), "\"plan\"");
+    assert_eq!(
+        serde_json::to_string(&AgentMode::Agent).unwrap(),
+        "\"agent\""
+    );
+    assert_eq!("agent".parse::<AgentMode>().unwrap(), AgentMode::Agent);
+
+    // Round-trip customized agent_providers (while still omitting untouched harnesses).
+    let raw = r#"{
+        "schema_version": 1,
+        "agent_providers": {
+            "codex": {
+                "enabled": true,
+                "default_mode": "agent",
+                "default_model": "gpt-5.4",
+                "default_effort": "high"
+            },
+            "grok_build": {
+                "enabled": true,
+                "default_mode": "plan"
+            }
+        }
+    }"#;
+    let parsed =
+        Config::from_json_str(raw, Path::new("config.json")).expect("parse agent_providers");
+    assert!(parsed.agent_providers.codex.enabled);
+    assert_eq!(parsed.agent_providers.codex.default_mode, AgentMode::Agent);
+    assert_eq!(
+        parsed.agent_providers.codex.default_model.as_deref(),
+        Some("gpt-5.4")
+    );
+    assert_eq!(
+        parsed.agent_providers.codex.default_effort.as_deref(),
+        Some("high")
+    );
+    assert!(parsed.agent_providers.claude.is_default());
+    assert!(parsed.agent_providers.grok_build.enabled);
+    assert_eq!(
+        parsed.agent_providers.grok_build.default_mode,
+        AgentMode::Plan
+    );
+
+    let parsed_val = serde_json::to_value(&parsed).expect("serialize parsed");
+    assert!(
+        parsed_val["agent_providers"].get("claude").is_none(),
+        "untouched claude harness should be omitted: {parsed_val}"
+    );
+    assert_eq!(parsed_val["agent_providers"]["codex"]["enabled"], true);
+    assert_eq!(
+        parsed_val["agent_providers"]["codex"]["default_mode"],
+        "agent"
+    );
+
+    // Validation rejects flag-injection, control chars, whitespace, and empty strings.
+    for bad_token in ["", "   ", "--danger", "gpt 5", "gpt\n5"] {
+        let mut bad = Config::default();
+        bad.agent_providers.claude.default_model = Some(bad_token.to_string());
+        assert!(
+            matches!(bad.validate(), Err(CoreError::InvalidField { .. })),
+            "expected InvalidField for model '{bad_token}'"
+        );
+    }
+
+    // Transactional apply_agent_providers_patch trims/updates and rolls back on error.
+    let mut cfg = Config::default();
+    cfg.apply_agent_providers_patch(AgentProvidersConfigPatch {
+        claude: Some(AgentHarnessConfigPatch {
+            enabled: Some(true),
+            default_mode: Some(AgentMode::Agent),
+            default_model: Some(Some("  claude-sonnet-4-6  ".to_string())),
+            default_effort: Some(Some("  high  ".to_string())),
+        }),
+        ..Default::default()
+    })
+    .expect("patch claude");
+    assert!(cfg.agent_providers.claude.enabled);
+    assert_eq!(cfg.agent_providers.claude.default_mode, AgentMode::Agent);
+    assert_eq!(
+        cfg.agent_providers.claude.default_model.as_deref(),
+        Some("claude-sonnet-4-6")
+    );
+    assert_eq!(
+        cfg.agent_providers.claude.default_effort.as_deref(),
+        Some("high")
+    );
+
+    // Clearing default_model via Some(Some("")) or Some(None) works.
+    cfg.apply_agent_providers_patch(AgentProvidersConfigPatch {
+        claude: Some(AgentHarnessConfigPatch {
+            default_model: Some(Some("   ".to_string())),
+            default_effort: Some(None),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+    .expect("clear claude model/effort");
+    assert_eq!(cfg.agent_providers.claude.default_model, None);
+    assert_eq!(cfg.agent_providers.claude.default_effort, None);
+
+    let before = cfg.clone();
+    let err = cfg
+        .apply_agent_providers_patch(AgentProvidersConfigPatch {
+            codex: Some(AgentHarnessConfigPatch {
+                enabled: Some(true),
+                default_model: Some(Some("--exec-flag".to_string())),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .expect_err("flag-like model must fail");
+    assert!(matches!(err, CoreError::InvalidField { .. }));
+    assert_eq!(cfg, before, "failed patch must roll back");
+}

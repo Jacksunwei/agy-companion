@@ -75,6 +75,14 @@ import type {
 } from "./types.ts";
 import { parseByModel, parseSessionUsage } from "./usage_decoders.ts";
 import {
+  parseAgentHarnessRuntimeStatus,
+  parseAgentProvidersStatus,
+  parseRedactedAgentProvidersConfig,
+  parseSetupGrokBuildRuntimePayload,
+  parseTestAgentProviderPayload,
+  validateGrokBuildApiKey,
+} from "./agent_providers_decoders.ts";
+import {
   parseGetOllamaLocalModelsResult,
   parseLocalOllamaModelInfo,
   parseRedactedOllamaLocalConfig,
@@ -83,9 +91,15 @@ import {
 } from "./ollama_local_decoders.ts";
 
 export {
+  parseAgentHarnessRuntimeStatus,
+  parseAgentProvidersStatus,
   parseGetOllamaLocalModelsResult,
   parseLocalOllamaModelInfo,
+  parseRedactedAgentProvidersConfig,
   parseRedactedOllamaLocalConfig,
+  parseSetupGrokBuildRuntimePayload,
+  parseTestAgentProviderPayload,
+  validateGrokBuildApiKey,
   validateOllamaLocalBaseUrl,
   validateOllamaLocalNumCtx,
 };
@@ -322,6 +336,9 @@ export function parseRedactedConfig(raw: unknown): RedactedConfig | null {
   const opencodeGo = parseRedactedOpenCodeGoConfig(raw.providers.opencode_go);
   if (opencodeGo === null) return null;
 
+  const agentProviders = parseRedactedAgentProvidersConfig(raw.agent_providers);
+  if (agentProviders === null) return null;
+
   const schemaVersion = asFiniteNumber(raw.schema_version) ?? 1;
   const host = asString(raw.proxy.host);
   const port = asFiniteNumber(raw.proxy.port);
@@ -365,6 +382,7 @@ export function parseRedactedConfig(raw: unknown): RedactedConfig | null {
       openrouter,
       opencode_go: opencodeGo,
     },
+    agent_providers: agentProviders,
     launcher_auto_start: lenientOptionalBoolean(raw.launcher_auto_start),
     check_for_updates: lenientOptionalBoolean(raw.check_for_updates),
   };
@@ -959,6 +977,7 @@ export function parseSettingsSnapshot(raw: unknown): SettingsSnapshot | null {
       : null,
     antigravity_subscription: parseAntigravitySubscription(raw.antigravity_subscription),
     antigravity_subscription_state: asAntigravitySubscriptionState(raw.antigravity_subscription_state),
+    agent_providers_status: parseAgentProvidersStatus(raw.agent_providers_status),
     platform,
     account_plan: accountPlan,
     proxy_rss_bytes: proxyRssBytes,

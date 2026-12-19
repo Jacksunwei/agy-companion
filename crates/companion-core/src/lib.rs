@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+pub mod agent_sessions;
 pub mod auth;
 pub mod codex_quota;
 pub mod config;
@@ -19,26 +20,37 @@ pub mod usage;
 pub mod validation;
 pub mod wake;
 
+pub use agent_sessions::{
+    AGENT_SESSIONS_FILENAME, AGENT_SESSIONS_LOCK_FILENAME, AGENT_SESSIONS_SCHEMA_VERSION,
+    AgentSessionEntry, AgentSessionStore, AgentSessionsIndex, AgentSessionsLock,
+    MAX_AGENT_CWD_BYTES, MAX_AGENT_SESSION_KEY_BYTES, MAX_AGENT_SESSIONS_ENTRIES,
+    MAX_AGENT_SESSIONS_FILE_BYTES, MAX_EXTERNAL_SESSION_ID_BYTES, agent_sessions_lock_path,
+    agent_sessions_path,
+};
 pub use auth::OpenCodeGoCredentials;
 pub use auth::{
     AUTH_DIR_NAME, AUTH_SCHEMA_VERSION, AuthStore, CODEX_AUTH_FILENAME,
     CODEX_REFRESH_LOCK_FILENAME, CodexAuthMode, CodexCredentials, CodexRefreshLock, FileAuthStore,
-    GEMINI_AUTH_FILENAME, GeminiCredentials, MAX_AUTH_FILE_BYTES, MAX_OPENROUTER_API_KEY_BYTES,
-    MemoryAuthStore, OLLAMA_AUTH_FILENAME, OPENROUTER_AUTH_FILENAME,
+    GEMINI_AUTH_FILENAME, GROK_BUILD_AUTH_FILENAME, GROK_BUILD_CREDENTIALS_SCHEMA_VERSION,
+    GeminiCredentials, GrokBuildCredentials, MAX_AUTH_FILE_BYTES, MAX_GROK_BUILD_API_KEY_BYTES,
+    MAX_OPENROUTER_API_KEY_BYTES, MemoryAuthStore, OLLAMA_AUTH_FILENAME, OPENROUTER_AUTH_FILENAME,
     OPENROUTER_CREDENTIALS_SCHEMA_VERSION, OllamaCredentials, OpenRouterCredentials, SecretString,
-    auth_dir_for_config_path, inspect_auth_file_stamp, openrouter_auth_path,
-    read_verified_auth_bytes_for_stamp, validate_openrouter_api_key,
+    XAI_API_KEY_WRONG_HARNESS_MSG, auth_dir_for_config_path, grok_build_auth_path,
+    inspect_auth_file_stamp, openrouter_auth_path, read_verified_auth_bytes_for_stamp,
+    validate_grok_build_api_key, validate_openrouter_api_key,
 };
 pub use codex_quota::{
     CodexRateLimitObservation, CodexRateLimitWindow, CodexRateLimitsSnapshot, CodexSignInBinding,
 };
 pub use config::{
-    ApiKeyPatch, CLOUDCODE_DAILY_UPSTREAM_URL, CLOUDCODE_PROD_UPSTREAM_URL, CONFIG_PATH_ENV_VAR,
-    CURRENT_SCHEMA_VERSION, CloudCodeConfig, CloudCodeConfigPatch, CloudCodeUpstream, CodexConfig,
-    CodexConfigPatch, Config, ConfigPatch, CoreError, DEFAULT_CLOUDCODE_UPSTREAM_URL,
-    DEFAULT_CODEX_BASE_URL, DEFAULT_GEMINI_BASE_URL, DEFAULT_LISTEN_HOST, DEFAULT_LISTEN_PORT,
-    DEFAULT_LISTEN_PORT_NONZERO, DEFAULT_OLLAMA_BASE_URL, DEFAULT_OPENROUTER_BASE_URL,
-    DEFAULT_TIMEOUT_SECS, GeminiConfig, GeminiConfigPatch, LoopbackHost, MAX_CONFIG_FILE_BYTES,
+    AgentHarnessConfig, AgentHarnessConfigPatch, AgentMode, AgentProviderId, AgentProvidersConfig,
+    AgentProvidersConfigPatch, ApiKeyPatch, CLOUDCODE_DAILY_UPSTREAM_URL,
+    CLOUDCODE_PROD_UPSTREAM_URL, CONFIG_PATH_ENV_VAR, CURRENT_SCHEMA_VERSION, CloudCodeConfig,
+    CloudCodeConfigPatch, CloudCodeUpstream, CodexConfig, CodexConfigPatch, Config, ConfigPatch,
+    CoreError, DEFAULT_CLOUDCODE_UPSTREAM_URL, DEFAULT_CODEX_BASE_URL, DEFAULT_GEMINI_BASE_URL,
+    DEFAULT_LISTEN_HOST, DEFAULT_LISTEN_PORT, DEFAULT_LISTEN_PORT_NONZERO, DEFAULT_OLLAMA_BASE_URL,
+    DEFAULT_OPENROUTER_BASE_URL, DEFAULT_TIMEOUT_SECS, GeminiConfig, GeminiConfigPatch,
+    LoopbackHost, MAX_AGENT_EFFORT_LEN, MAX_AGENT_MODEL_LEN, MAX_CONFIG_FILE_BYTES,
     MAX_OPENROUTER_ENABLED_MODELS, OllamaConfig, OllamaConfigPatch, OllamaLocalConfig,
     OllamaLocalConfigPatch, OpenRouterConfig, OpenRouterConfigPatch, ProvidersConfig,
     ProvidersConfigPatch, ProxyConfig, ProxyConfigPatch, default_config_path, default_data_dir,
@@ -130,9 +142,9 @@ pub use protocol::{
 };
 pub use redaction::RedactedOpenCodeGoConfig;
 pub use redaction::{
-    RedactedCodexConfig, RedactedConfig, RedactedGeminiConfig, RedactedOllamaConfig,
-    RedactedOllamaLocalConfig, RedactedOpenRouterConfig, RedactedProvidersConfig, api_key_hint,
-    mask_account_id, mask_api_key,
+    RedactedAgentHarnessConfig, RedactedAgentProvidersConfig, RedactedCodexConfig, RedactedConfig,
+    RedactedGeminiConfig, RedactedGrokBuildConfig, RedactedOllamaConfig, RedactedOllamaLocalConfig,
+    RedactedOpenRouterConfig, RedactedProvidersConfig, api_key_hint, mask_account_id, mask_api_key,
 };
 pub use update::{
     CheckBackoffKind, INSTALL_CHANNEL_ENV_VAR, InstallChannel, LastUpgradeRecord, MAX_ETAG_BYTES,

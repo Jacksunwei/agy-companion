@@ -16,8 +16,14 @@ use crate::fs_safe::{
 use crate::redaction::mask_account_id;
 use crate::validation::{ApiKey, is_placeholder_api_key, is_printable_ascii_with_space};
 
+mod grok_build;
 mod openrouter;
 
+pub use grok_build::{
+    GROK_BUILD_AUTH_FILENAME, GROK_BUILD_CREDENTIALS_SCHEMA_VERSION, GrokBuildCredentials,
+    MAX_GROK_BUILD_API_KEY_BYTES, XAI_API_KEY_WRONG_HARNESS_MSG, grok_build_auth_path,
+    validate_grok_build_api_key,
+};
 pub use openrouter::{
     MAX_OPENROUTER_API_KEY_BYTES, OPENROUTER_AUTH_FILENAME, OPENROUTER_CREDENTIALS_SCHEMA_VERSION,
     OpenRouterCredentials, openrouter_auth_path, validate_openrouter_api_key,
@@ -876,6 +882,17 @@ pub trait AuthStore: Send + Sync {
     fn clear_opencode_go(&self) -> Result<(), CoreError> {
         Ok(())
     }
+    fn load_grok_build(&self) -> Result<Option<GrokBuildCredentials>, CoreError> {
+        Ok(None)
+    }
+    fn save_grok_build(&self, _creds: &GrokBuildCredentials) -> Result<(), CoreError> {
+        Err(CoreError::InvalidAuthCredentials {
+            reason: "this credential store does not support Grok Build keys".to_string(),
+        })
+    }
+    fn clear_grok_build(&self) -> Result<(), CoreError> {
+        Ok(())
+    }
 }
 
 /// Filesystem-backed `AuthStore` persisting provider secrets under `<config_dir>/auth/`
@@ -917,6 +934,10 @@ impl FileAuthStore {
             .join(crate::opencode_go::OPENCODE_GO_AUTH_FILENAME)
     }
 
+    pub fn grok_build_path(&self) -> PathBuf {
+        self.auth_dir.join(GROK_BUILD_AUTH_FILENAME)
+    }
+
     pub fn inspect_opencode_go_stamp(&self) -> FileStamp {
         inspect_auth_file_stamp(
             &self.auth_dir,
@@ -952,6 +973,10 @@ impl FileAuthStore {
 
     pub fn inspect_openrouter_stamp(&self) -> FileStamp {
         inspect_auth_file_stamp(&self.auth_dir, OPENROUTER_AUTH_FILENAME)
+    }
+
+    pub fn inspect_grok_build_stamp(&self) -> FileStamp {
+        inspect_auth_file_stamp(&self.auth_dir, GROK_BUILD_AUTH_FILENAME)
     }
 
     pub fn load_gemini_with_stamp(
@@ -1019,6 +1044,23 @@ impl FileAuthStore {
             return Ok((FileStamp::Missing, None));
         };
         let creds = OpenRouterCredentials::from_json_bytes(&bytes, &path)?;
+        Ok((stamp, creds))
+    }
+
+    pub fn load_grok_build_with_stamp(
+        &self,
+    ) -> Result<(FileStamp, Option<GrokBuildCredentials>), CoreError> {
+        if fs_safe::inspect_existing_dir(&self.auth_dir)?.is_none() {
+            return Ok((FileStamp::Missing, None));
+        }
+        let path = self.grok_build_path();
+        let stamp = fs_safe::inspect_file_stamp(&path);
+        let Some(bytes) =
+            fs_safe::read_verified_bytes_for_stamp(&path, &stamp, MAX_AUTH_FILE_BYTES)?
+        else {
+            return Ok((FileStamp::Missing, None));
+        };
+        let creds = GrokBuildCredentials::from_json_bytes(&bytes, &path)?;
         Ok((stamp, creds))
     }
 }
@@ -1272,6 +1314,55 @@ impl AuthStore for FileAuthStore {
             Err(source) => Err(CoreError::Io { path, source }),
         }
     }
+
+    fn load_grok_build(&self) -> Result<Option<GrokBuildCredentials>, CoreError> {
+        if fs_safe::inspect_existing_dir(&self.auth_dir)?.is_none() {
+            return Ok(None);
+        }
+        let path = self.grok_build_path();
+        let Some((raw, _meta)) = fs_safe::read_regular_file_utf8_bounded(
+            &path,
+            MAX_AUTH_FILE_BYTES,
+            SymlinkPolicy::Reject,
+        )?
+        else {
+            return Ok(None);
+        };
+        GrokBuildCredentials::from_json_str(&raw, &path)
+    }
+
+    fn save_grok_build(&self, creds: &GrokBuildCredentials) -> Result<(), CoreError> {
+        creds.validate()?;
+        fs_safe::inspect_existing_dir(&self.auth_dir)?;
+
+        let mut payload =
+            serde_json::to_string_pretty(creds).map_err(|err| CoreError::SerializeAuth {
+                reason: err.to_string(),
+            })?;
+        payload.push('\n');
+
+        fs_safe::write_atomic(
+            &self.grok_build_path(),
+            payload.as_bytes(),
+            AUTH_WRITE_OPTIONS,
+        )?;
+        Ok(())
+    }
+
+    fn clear_grok_build(&self) -> Result<(), CoreError> {
+        if fs_safe::inspect_existing_dir(&self.auth_dir)?.is_none() {
+            return Ok(());
+        }
+        let path = self.grok_build_path();
+        if fs_safe::inspect_regular_file_if_exists(&path, None)?.is_none() {
+            return Ok(());
+        }
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(CoreError::Io { path, source }),
+        }
+    }
 }
 
 /// In-memory `AuthStore` for fast hermetic unit tests.
@@ -1282,6 +1373,7 @@ pub struct MemoryAuthStore {
     ollama: RwLock<Option<OllamaCredentials>>,
     openrouter: RwLock<Option<OpenRouterCredentials>>,
     opencode_go: RwLock<Option<OpenCodeGoCredentials>>,
+    grok_build: RwLock<Option<GrokBuildCredentials>>,
 }
 
 impl MemoryAuthStore {
@@ -1292,60 +1384,56 @@ impl MemoryAuthStore {
     pub fn with_gemini_key(api_key: ApiKey) -> Self {
         Self {
             gemini: RwLock::new(Some(GeminiCredentials::new(api_key))),
-            codex: RwLock::new(None),
-            ollama: RwLock::new(None),
-            openrouter: RwLock::new(None),
-            opencode_go: RwLock::new(None),
+            ..Self::default()
         }
     }
 
     pub fn with_codex_credentials(creds: CodexCredentials) -> Self {
         Self {
-            gemini: RwLock::new(None),
             codex: RwLock::new(Some(creds)),
-            ollama: RwLock::new(None),
-            openrouter: RwLock::new(None),
-            opencode_go: RwLock::new(None),
+            ..Self::default()
         }
     }
 
     pub fn with_ollama_key(api_key: SecretString) -> Self {
         Self {
-            gemini: RwLock::new(None),
-            codex: RwLock::new(None),
             ollama: RwLock::new(Some(OllamaCredentials::new(api_key))),
-            openrouter: RwLock::new(None),
-            opencode_go: RwLock::new(None),
+            ..Self::default()
         }
     }
 
     pub fn with_ollama_credentials(creds: OllamaCredentials) -> Self {
         Self {
-            gemini: RwLock::new(None),
-            codex: RwLock::new(None),
             ollama: RwLock::new(Some(creds)),
-            openrouter: RwLock::new(None),
-            opencode_go: RwLock::new(None),
+            ..Self::default()
         }
     }
 
     pub fn with_openrouter_key(api_key: SecretString) -> Self {
         Self {
-            gemini: RwLock::new(None),
-            codex: RwLock::new(None),
-            ollama: RwLock::new(None),
             openrouter: RwLock::new(Some(OpenRouterCredentials::new(api_key))),
-            opencode_go: RwLock::new(None),
+            ..Self::default()
         }
     }
 
     pub fn with_openrouter_credentials(creds: OpenRouterCredentials) -> Self {
         Self {
-            gemini: RwLock::new(None),
-            codex: RwLock::new(None),
-            ollama: RwLock::new(None),
             openrouter: RwLock::new(Some(creds)),
-            opencode_go: RwLock::new(None),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_grok_build_key(api_key: SecretString) -> Self {
+        Self {
+            grok_build: RwLock::new(Some(GrokBuildCredentials::new(api_key))),
+            ..Self::default()
+        }
+    }
+
+    pub fn with_grok_build_credentials(creds: GrokBuildCredentials) -> Self {
+        Self {
+            grok_build: RwLock::new(Some(creds)),
+            ..Self::default()
         }
     }
 }
@@ -1455,6 +1543,24 @@ impl AuthStore for MemoryAuthStore {
 
     fn clear_opencode_go(&self) -> Result<(), CoreError> {
         let mut guard = self.opencode_go.write().unwrap_or_else(|e| e.into_inner());
+        *guard = None;
+        Ok(())
+    }
+
+    fn load_grok_build(&self) -> Result<Option<GrokBuildCredentials>, CoreError> {
+        let guard = self.grok_build.read().unwrap_or_else(|e| e.into_inner());
+        Ok(guard.clone())
+    }
+
+    fn save_grok_build(&self, creds: &GrokBuildCredentials) -> Result<(), CoreError> {
+        creds.validate()?;
+        let mut guard = self.grok_build.write().unwrap_or_else(|e| e.into_inner());
+        *guard = Some(creds.clone());
+        Ok(())
+    }
+
+    fn clear_grok_build(&self) -> Result<(), CoreError> {
+        let mut guard = self.grok_build.write().unwrap_or_else(|e| e.into_inner());
         *guard = None;
         Ok(())
     }

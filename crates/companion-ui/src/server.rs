@@ -15,9 +15,9 @@ use companion_core::openrouter_quota::OpenRouterQuotaStore;
 use companion_core::protocol::PROTOCOL_VERSION;
 use companion_core::{
     AuthStore, CloudCodeStatus, CodexCredentials, CodexRateLimitsSnapshot, Config, CoreError,
-    FileAuthStore, GeminiCredentials, HostPlatform, OllamaCredentials, OpenRouterCredentials,
-    ProxyHealthSummary, SecretString, StatsSnapshot, curated_codex_model_presets,
-    curated_model_presets, curated_ollama_model_presets,
+    FileAuthStore, GeminiCredentials, GrokBuildCredentials, HostPlatform, OllamaCredentials,
+    OpenRouterCredentials, ProxyHealthSummary, SecretString, StatsSnapshot,
+    curated_codex_model_presets, curated_model_presets, curated_ollama_model_presets,
 };
 #[cfg(feature = "sqlite")]
 use companion_core::{CODEX_AUTH_FILENAME, inspect_auth_file_stamp};
@@ -67,6 +67,7 @@ pub(crate) struct LoadedConfigAndAuth {
     pub(crate) codex_auth: LoadedCodexAuth,
     pub(crate) ollama_creds: Option<OllamaCredentials>,
     pub(crate) openrouter_creds: Option<OpenRouterCredentials>,
+    pub(crate) grok_build_creds: Option<GrokBuildCredentials>,
 }
 
 pub(crate) struct OpenRouterCatalogSlot {
@@ -185,12 +186,14 @@ impl CompanionUiServer {
             let codex_auth = LoadedCodexAuth::load(auth_store.as_ref())?;
             let ollama_creds = auth_store.load_ollama()?;
             let openrouter_creds = auth_store.load_openrouter()?;
+            let grok_build_creds = auth_store.load_grok_build()?;
             Ok::<_, CoreError>(LoadedConfigAndAuth {
                 cfg,
                 gemini_creds,
                 codex_auth,
                 ollama_creds,
                 openrouter_creds,
+                grok_build_creds,
             })
         })
         .await
@@ -428,6 +431,7 @@ impl CompanionUiServer {
         codex_auth: Option<&LoadedCodexAuth>,
         ollama_creds: Option<&OllamaCredentials>,
         openrouter_creds: Option<&OpenRouterCredentials>,
+        grok_build_creds: Option<&GrokBuildCredentials>,
         integration_override: Option<IntegrationStatus>,
         conversation_id: Option<&str>,
     ) -> SettingsSnapshot {
@@ -523,11 +527,12 @@ impl CompanionUiServer {
         let codex_creds = codex_auth.and_then(|auth| auth.credentials.as_ref());
 
         SettingsSnapshot {
-            config: cfg.redacted_with_all_auth(
+            config: cfg.redacted_with_agent_auth(
                 gemini_creds,
                 codex_creds,
                 ollama_creds,
                 openrouter_creds,
+                grok_build_creds,
             ),
             binary_version,
             proxy,
@@ -553,6 +558,7 @@ impl CompanionUiServer {
             update,
             antigravity_subscription: None,
             antigravity_subscription_state: None,
+            agent_providers_status: None,
         }
     }
 }

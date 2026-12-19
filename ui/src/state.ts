@@ -179,6 +179,7 @@ export function isWriteInFlight(state: AppState, excludeOpenCodeGo = false): boo
     state.openrouterSaving === true ||
     state.openrouterClearing === true ||
     state.openrouterZdrSaving === true ||
+    state.agentProviderBusy === true ||
     (!excludeOpenCodeGo && state.opencodeGoBusy === true)
   );
 }
@@ -506,6 +507,16 @@ export function createInitialAppState(): AppState {
     ollamaLocalCatalogError: null,
     ollamaLocalFeedback: null,
     ollamaLocalModelFeedback: null,
+
+    agentProviderBusy: false,
+    agentProviderTesting: null,
+    agentProviderLoggingIn: null,
+    grokBuildRuntimeInstalling: false,
+    grokBuildApiKeyDraft: "",
+    grokBuildKeyEditOpen: false,
+    grokBuildClearConfirmOpen: false,
+    agentProviderFeedback: {},
+    agentStatusOverrides: {},
 
     usageRange: "7d",
     usageUnit: "usd",

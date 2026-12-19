@@ -2,6 +2,8 @@ import {
   createAdvancedSettingsSection,
   type AdvancedSettingsActions,
 } from "./advanced_settings.ts";
+import type { AgentProvidersSettingsActions } from "./agent_providers_actions.ts";
+import { createAgentProvidersSection } from "./agent_providers_settings.ts";
 import { createAntigravityCard } from "./antigravity_quota.ts";
 import {
   CURATED_OLLAMA_MODEL_CATALOG,
@@ -33,6 +35,7 @@ export type SettingsViewActions = AdvancedSettingsActions;
 export interface SettingsViewDeps {
   advanced: SettingsViewActions;
   providers: ProviderActionSet;
+  agentProviders: AgentProvidersSettingsActions;
   openCodeGo: OpenCodeGoCardDeps;
   tooltip: TooltipController;
 }
@@ -49,6 +52,8 @@ export interface SettingsViewController {
   focusOllamaKeyInput: () => void;
   clearOpenRouterKeyInputDom: () => void;
   focusOpenRouterKeyInput: () => void;
+  clearGrokBuildKeyInputDom: () => void;
+  focusGrokBuildKeyInput: () => void;
   closeOpenRouterTray: () => void;
   destroy: () => void;
 }
@@ -57,7 +62,7 @@ const OLLAMA_KEY_PORTAL_URL = "https://ollama.com/settings/keys";
 const OLLAMA_KEY_PORTAL_DISPLAY = "ollama.com/settings/keys";
 
 export function createSettingsView(deps: SettingsViewDeps): SettingsViewController {
-  const { advanced, providers, openCodeGo, tooltip } = deps;
+  const { advanced, providers, agentProviders, openCodeGo, tooltip } = deps;
   const root = el("div", "settings-panel");
 
   // Section A: Model providers
@@ -153,7 +158,11 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
 
   root.append(providerStack);
 
-  // Section B: Collapsed Advanced Disclosure
+  // Section B: Agent providers (peer section right below Model providers, above Advanced)
+  const agentSection = createAgentProvidersSection(agentProviders);
+  root.append(agentSection.kicker, agentSection.description, agentSection.stack);
+
+  // Section C: Collapsed Advanced Disclosure
   const advSection = createAdvancedSettingsSection(advanced);
   root.append(advSection.root);
 
@@ -233,6 +242,7 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
     openRouterCard.update(state, writeBusy);
     openCodeGoCard.update(isWriteInFlight(state, true));
     ollamaLocalCard.update(state, writeBusy);
+    agentSection.update(state, writeBusy);
     advSection.update(state, writeBusy);
   };
 
@@ -248,6 +258,8 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
     focusOllamaKeyInput: () => ollamaKeySection.focusKeyInput(),
     clearOpenRouterKeyInputDom: () => openRouterCard.clearKeyInputDom(),
     focusOpenRouterKeyInput: () => openRouterCard.focusKeyInput(),
+    clearGrokBuildKeyInputDom: () => agentSection.clearGrokBuildKeyInputDom(),
+    focusGrokBuildKeyInput: () => agentSection.focusGrokBuildKeyInput(),
     closeOpenRouterTray: () => openRouterCard.closeTray(),
     destroy: () => {
       antigravityCard.destroy();
@@ -258,6 +270,7 @@ export function createSettingsView(deps: SettingsViewDeps): SettingsViewControll
       openRouterCard.destroy();
       openCodeGoCard.destroy();
       ollamaLocalCard.destroy();
+      agentSection.destroy();
     },
   };
 }

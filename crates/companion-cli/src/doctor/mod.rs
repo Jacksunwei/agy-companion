@@ -5,13 +5,19 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use companion_core::fs_safe::{self, FsError};
 use companion_core::{
-    AuthStore, CODEX_AUTH_FILENAME, CODEX_REFRESH_LOCK_FILENAME, Config, DEFAULT_LISTEN_PORT,
-    FileAuthStore, GEMINI_AUTH_FILENAME, InstallChannel, MAX_AUTH_FILE_BYTES, OLLAMA_AUTH_FILENAME,
-    OPENCODE_GO_AUTH_FILENAME, OPENROUTER_AUTH_FILENAME, PROTOCOL_VERSION, ProxyHealthSummary,
-    SemVer, auth_dir_for_config_path, is_placeholder_api_key, load_update_state, sanitize_base_url,
+    AgentProviderId, AuthStore, CODEX_AUTH_FILENAME, CODEX_REFRESH_LOCK_FILENAME, Config,
+    DEFAULT_LISTEN_PORT, FileAuthStore, GEMINI_AUTH_FILENAME, GROK_BUILD_AUTH_FILENAME,
+    InstallChannel, MAX_AUTH_FILE_BYTES, OLLAMA_AUTH_FILENAME, OPENCODE_GO_AUTH_FILENAME,
+    OPENROUTER_AUTH_FILENAME, PROTOCOL_VERSION, ProxyHealthSummary, SemVer,
+    auth_dir_for_config_path, is_placeholder_api_key, load_update_state, sanitize_base_url,
     sanitize_check_error, update_state_path,
 };
 use companion_providers::LoopbackProxyClient;
+use companion_providers::agents::claude::resolve_claude_binary;
+use companion_providers::agents::codex::resolve_codex_binary;
+use companion_providers::agents::grok_build::{resolve_grok_sdk, resolve_node_binary};
+use companion_providers::agents::probe::probe_agent_with_env;
+use companion_providers::agents::{AgentHarnessRuntimeStatus, AgentRuntimeEnv};
 use serde::{Deserialize, Serialize};
 
 use crate::daemon::resolve_runtime_data_dir;
@@ -243,6 +249,18 @@ fn current_utc_epoch_ms() -> u64 {
 }
 
 pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<DoctorReport, CliError> {
+    let agent_env = AgentRuntimeEnv {
+        timeout_override: Some(Duration::from_secs(2)),
+        ..AgentRuntimeEnv::from_process()
+    };
+    run_doctor_with_agent_env(options, env, agent_env).await
+}
+
+pub async fn run_doctor_with_agent_env(
+    options: DoctorOptions,
+    env: DoctorEnv,
+    agent_env: AgentRuntimeEnv,
+) -> Result<DoctorReport, CliError> {
     if options.port_override == Some(0) {
         return Err(CliError::InvalidPort(0));
     }
@@ -432,6 +450,7 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
     let mut has_valid_ollama_auth = false;
     let mut has_valid_openrouter_auth = false;
     let mut has_valid_opencode_go_auth = false;
+    let mut has_valid_grok_build_auth = false;
     match resolved_config_path.as_deref() {
         None => {
             checks.push(DoctorCheck {
@@ -466,6 +485,12 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
             });
             checks.push(DoctorCheck {
                 name: "auth_openrouter".to_string(),
+                status: CheckStatus::Skip,
+                critical: true,
+                message: "skipped because config path is invalid".to_string(),
+            });
+            checks.push(DoctorCheck {
+                name: "auth_grok_build".to_string(),
                 status: CheckStatus::Skip,
                 critical: true,
                 message: "skipped because config path is invalid".to_string(),
@@ -506,6 +531,12 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                 });
                 checks.push(DoctorCheck {
                     name: "auth_openrouter".to_string(),
+                    status: CheckStatus::Fail,
+                    critical: true,
+                    message: msg.clone(),
+                });
+                checks.push(DoctorCheck {
+                    name: "auth_grok_build".to_string(),
                     status: CheckStatus::Fail,
                     critical: true,
                     message: msg,
@@ -549,6 +580,12 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                         status: CheckStatus::Pass,
                         critical: true,
                         message: "OpenRouter credentials file not present".to_string(),
+                    });
+                    checks.push(DoctorCheck {
+                        name: "auth_grok_build".to_string(),
+                        status: CheckStatus::Pass,
+                        critical: true,
+                        message: "Grok Build credentials file not present".to_string(),
                     });
                 }
                 Err(FsError::SymlinkRejected { .. }) => {
@@ -596,6 +633,14 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                             "refused to load OpenRouter credentials from symlinked auth directory"
                                 .to_string(),
                     });
+                    checks.push(DoctorCheck {
+                        name: "auth_grok_build".to_string(),
+                        status: CheckStatus::Fail,
+                        critical: true,
+                        message:
+                            "refused to load Grok Build credentials from symlinked auth directory"
+                                .to_string(),
+                    });
                 }
                 Err(FsError::NotDirectory { .. }) => {
                     checks.push(DoctorCheck {
@@ -633,6 +678,12 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                         status: CheckStatus::Fail,
                         critical: true,
                         message: "refused to load OpenRouter credentials because auth path is not a directory".to_string(),
+                    });
+                    checks.push(DoctorCheck {
+                        name: "auth_grok_build".to_string(),
+                        status: CheckStatus::Fail,
+                        critical: true,
+                        message: "refused to load Grok Build credentials because auth path is not a directory".to_string(),
                     });
                 }
                 Err(FsError::Io { source, .. }) => {
@@ -675,6 +726,12 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                         critical: true,
                         message: "auth directory metadata unreadable".to_string(),
                     });
+                    checks.push(DoctorCheck {
+                        name: "auth_grok_build".to_string(),
+                        status: CheckStatus::Fail,
+                        critical: true,
+                        message: "auth directory metadata unreadable".to_string(),
+                    });
                 }
                 Err(err) => {
                     let msg = err.to_string();
@@ -710,6 +767,12 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                     });
                     checks.push(DoctorCheck {
                         name: "auth_openrouter".to_string(),
+                        status: CheckStatus::Fail,
+                        critical: true,
+                        message: msg.clone(),
+                    });
+                    checks.push(DoctorCheck {
+                        name: "auth_grok_build".to_string(),
                         status: CheckStatus::Fail,
                         critical: true,
                         message: msg,
@@ -753,6 +816,11 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                         OPENCODE_GO_AUTH_FILENAME,
                         "auth/opencode-go.json",
                     );
+                    let grok_build_insp = inspect_auth_file(
+                        &auth_dir,
+                        GROK_BUILD_AUTH_FILENAME,
+                        "auth/grok-build.json",
+                    );
 
                     #[cfg(unix)]
                     let mut ok_parts: Vec<String> =
@@ -765,6 +833,7 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                         ("auth/ollama.json", &ollama_insp),
                         ("auth/openrouter.json", &openrouter_insp),
                         ("auth/opencode-go.json", &opencode_go_insp),
+                        ("auth/grok-build.json", &grok_build_insp),
                     ] {
                         match insp {
                             AuthFileInspection::Missing => {}
@@ -1107,6 +1176,61 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
                             }
                         }
                     }
+
+                    // Grok Build credentials check
+                    match grok_build_insp {
+                        AuthFileInspection::Missing => {
+                            checks.push(DoctorCheck {
+                                name: "auth_grok_build".to_string(),
+                                status: CheckStatus::Pass,
+                                critical: true,
+                                message: "Grok Build credentials file not present".to_string(),
+                            });
+                        }
+                        AuthFileInspection::Rejected { file_err, .. } => {
+                            checks.push(DoctorCheck {
+                                name: "auth_grok_build".to_string(),
+                                status: CheckStatus::Fail,
+                                critical: true,
+                                message: file_err,
+                            });
+                        }
+                        AuthFileInspection::Present { .. } => {
+                            match FileAuthStore::for_config_path(config_path)
+                                .and_then(|store| store.load_grok_build())
+                            {
+                                Ok(Some(_)) => {
+                                    has_valid_grok_build_auth = true;
+                                    checks.push(DoctorCheck {
+                                        name: "auth_grok_build".to_string(),
+                                        status: CheckStatus::Pass,
+                                        critical: true,
+                                        message:
+                                            "Grok Build credentials valid (stored in auth/grok-build.json)"
+                                                .to_string(),
+                                    });
+                                }
+                                Ok(None) => {
+                                    checks.push(DoctorCheck {
+                                        name: "auth_grok_build".to_string(),
+                                        status: CheckStatus::Pass,
+                                        critical: true,
+                                        message:
+                                            "Grok Build credentials file contains no active API key"
+                                                .to_string(),
+                                    });
+                                }
+                                Err(err) => {
+                                    checks.push(DoctorCheck {
+                                        name: "auth_grok_build".to_string(),
+                                        status: CheckStatus::Fail,
+                                        critical: true,
+                                        message: err.to_string(),
+                                    });
+                                }
+                            }
+                        }
+                    }
                 }
             },
         },
@@ -1430,6 +1554,14 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
         message: update_status_message,
     });
 
+    let agent_providers_check = evaluate_agent_providers_check(
+        loaded_config.as_ref(),
+        has_valid_grok_build_auth,
+        &agent_env,
+    )
+    .await;
+    checks.push(agent_providers_check);
+
     let ok = !checks
         .iter()
         .any(|check| check.critical && check.status == CheckStatus::Fail);
@@ -1450,6 +1582,168 @@ pub async fn run_doctor(options: DoctorOptions, env: DoctorEnv) -> Result<Doctor
         },
         checks,
     })
+}
+
+fn format_agent_provider_summary(
+    id: AgentProviderId,
+    enabled: bool,
+    status: &AgentHarnessRuntimeStatus,
+) -> (bool, String) {
+    let state_label = if enabled { "enabled" } else { "disabled" };
+    let ready = if id == AgentProviderId::GrokBuild {
+        status.runtime_ready && status.authenticated
+    } else {
+        status.runtime_ready
+    };
+
+    let detail = if ready {
+        match status.cli_version.as_deref() {
+            Some(ver) if !ver.trim().is_empty() => format!("ready {ver}"),
+            _ => "ready".to_string(),
+        }
+    } else if !status.cli_found {
+        match id {
+            AgentProviderId::GrokBuild => "node missing".to_string(),
+            AgentProviderId::Codex | AgentProviderId::Claude => "CLI not found".to_string(),
+        }
+    } else if id == AgentProviderId::GrokBuild && !status.runtime_ready {
+        "runtime missing".to_string()
+    } else if !status.authenticated {
+        match id {
+            AgentProviderId::GrokBuild => "API key missing".to_string(),
+            AgentProviderId::Codex | AgentProviderId::Claude => "not signed in".to_string(),
+        }
+    } else {
+        "not ready".to_string()
+    };
+
+    (ready, format!("{}: {state_label} ({detail})", id.as_str()))
+}
+
+fn format_disabled_agent_summary(
+    id: AgentProviderId,
+    runtime_dir: &Path,
+    has_valid_grok_build_auth: bool,
+    agent_env: &AgentRuntimeEnv,
+) -> String {
+    let detail = match id {
+        AgentProviderId::Codex => {
+            if resolve_codex_binary(agent_env).is_some() {
+                "CLI found"
+            } else {
+                "CLI not found"
+            }
+        }
+        AgentProviderId::Claude => {
+            if resolve_claude_binary(agent_env).is_some() {
+                "CLI found"
+            } else {
+                "CLI not found"
+            }
+        }
+        AgentProviderId::GrokBuild => {
+            let has_node = resolve_node_binary(agent_env).is_some();
+            let has_sdk = resolve_grok_sdk(runtime_dir, agent_env).is_some();
+            match (has_node, has_sdk, has_valid_grok_build_auth) {
+                (false, _, _) => "node missing",
+                (true, false, _) => "runtime missing",
+                (true, true, false) => "API key missing",
+                (true, true, true) => "ready",
+            }
+        }
+    };
+    format!("{}: disabled ({detail})", id.as_str())
+}
+
+async fn evaluate_agent_providers_check(
+    loaded_config: Option<&Config>,
+    has_valid_grok_build_auth: bool,
+    agent_env: &AgentRuntimeEnv,
+) -> DoctorCheck {
+    let default_cfg = Config::default();
+    let cfg_ref = loaded_config.unwrap_or(&default_cfg);
+    let runtime_dir = resolve_runtime_data_dir(cfg_ref).unwrap_or_default();
+
+    let codex_enabled = cfg_ref.agent_providers.codex.enabled;
+    let claude_enabled = cfg_ref.agent_providers.claude.enabled;
+    let grok_enabled = cfg_ref.agent_providers.grok_build.enabled;
+
+    let (codex_status, claude_status, grok_status) = tokio::join!(
+        async {
+            if codex_enabled {
+                Some(
+                    probe_agent_with_env(AgentProviderId::Codex, None, &runtime_dir, agent_env)
+                        .await,
+                )
+            } else {
+                None
+            }
+        },
+        async {
+            if claude_enabled {
+                Some(
+                    probe_agent_with_env(AgentProviderId::Claude, None, &runtime_dir, agent_env)
+                        .await,
+                )
+            } else {
+                None
+            }
+        },
+        async {
+            if grok_enabled {
+                let mut status =
+                    probe_agent_with_env(AgentProviderId::GrokBuild, None, &runtime_dir, agent_env)
+                        .await;
+                status.authenticated = has_valid_grok_build_auth;
+                Some(status)
+            } else {
+                None
+            }
+        }
+    );
+
+    let mut any_enabled = false;
+    let mut any_enabled_unready = false;
+    let mut summaries = Vec::with_capacity(AgentProviderId::ALL.len());
+
+    for (id, enabled, opt_status) in [
+        (AgentProviderId::Codex, codex_enabled, codex_status),
+        (AgentProviderId::Claude, claude_enabled, claude_status),
+        (AgentProviderId::GrokBuild, grok_enabled, grok_status),
+    ] {
+        if enabled {
+            any_enabled = true;
+            if let Some(ref status) = opt_status {
+                let (ready, summary) = format_agent_provider_summary(id, true, status);
+                if !ready {
+                    any_enabled_unready = true;
+                }
+                summaries.push(summary);
+            }
+        } else {
+            summaries.push(format_disabled_agent_summary(
+                id,
+                &runtime_dir,
+                has_valid_grok_build_auth,
+                agent_env,
+            ));
+        }
+    }
+
+    let check_status = if any_enabled_unready {
+        CheckStatus::Warn
+    } else if any_enabled {
+        CheckStatus::Pass
+    } else {
+        CheckStatus::Info
+    };
+
+    DoctorCheck {
+        name: "agent_providers".to_string(),
+        status: check_status,
+        critical: false,
+        message: summaries.join("; "),
+    }
 }
 
 fn format_checked_age(checked_at_ms: Option<u64>, now_ms: u64) -> String {

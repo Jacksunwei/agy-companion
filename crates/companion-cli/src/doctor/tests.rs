@@ -1974,3 +1974,302 @@ async fn doctor_checks_opencode_go_auth_and_lists_provider() {
     );
     handle.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn doctor_checks_grok_build_auth_and_agent_providers_readiness() {
+    use companion_core::{
+        AgentProviderId, GROK_BUILD_AUTH_FILENAME, GrokBuildCredentials,
+        XAI_API_KEY_WRONG_HARNESS_MSG,
+    };
+    use companion_providers::agents::AgentRuntimeEnv;
+
+    use super::run_doctor_with_agent_env;
+
+    let (port, handle) = spawn_mock_health_router(healthy_router()).await;
+    let temp = TempDir::new().expect("tempdir");
+
+    // Empty PATH AgentRuntimeEnv so host binaries never flake unit tests.
+    let empty_agent_env = AgentRuntimeEnv {
+        path_env: Some(std::ffi::OsString::new()),
+        home_dir: Some(temp.path().join("empty_home")),
+        ..AgentRuntimeEnv::default()
+    };
+
+    // 1. Absent auth/grok-build.json -> Pass ("Grok Build credentials file not present")
+    //    and disabled agent providers -> Info.
+    let absent_cfg = temp.path().join("grok_absent").join("config.json");
+    Config::default().save_secure(&absent_cfg).unwrap();
+    let rep_absent = run_doctor_with_agent_env(
+        DoctorOptions {
+            config_override: Some(absent_cfg),
+            port_override: Some(port),
+            ..DoctorOptions::default()
+        },
+        DoctorEnv::from_raw_values(None, None),
+        empty_agent_env.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(rep_absent.ok);
+    let gb_absent = rep_absent
+        .checks
+        .iter()
+        .find(|c| c.name == "auth_grok_build")
+        .expect("auth_grok_build check");
+    assert_eq!(gb_absent.status, CheckStatus::Pass);
+    assert_eq!(gb_absent.message, "Grok Build credentials file not present");
+    let ap_absent = rep_absent
+        .checks
+        .iter()
+        .find(|c| c.name == "agent_providers")
+        .expect("agent_providers check");
+    assert_eq!(ap_absent.status, CheckStatus::Info);
+    assert!(!ap_absent.critical);
+
+    // 2. Valid auth/grok-build.json + enabled codex (not signed in) -> ok == true,
+    //    auth_grok_build == Pass, agent_providers == Warn, zero raw key leak.
+    #[cfg(unix)]
+    let unauth_codex = {
+        use std::os::unix::fs::PermissionsExt;
+        let p = temp.path().join("codex_unauth");
+        fs::write(
+            &p,
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"--version\" ]; then echo 'codex-cli 0.149.1'; exit 0; fi\n\
+             echo 'Not logged in' >&2; exit 1\n",
+        )
+        .unwrap();
+        fs::set_permissions(&p, fs::Permissions::from_mode(0o755)).unwrap();
+        Some(p)
+    };
+    #[cfg(not(unix))]
+    let unauth_codex = None;
+
+    let gb_cfg = temp.path().join("grok_valid").join("config.json");
+    let mut cfg = Config::default();
+    cfg.agent_providers.get_mut(AgentProviderId::Codex).enabled = true;
+    cfg.save_secure(&gb_cfg).unwrap();
+    let store = FileAuthStore::for_config_path(&gb_cfg).unwrap();
+    store
+        .save_grok_build(&GrokBuildCredentials::parse("grok_doctor_secret_key_9876").unwrap())
+        .unwrap();
+    let rep_gb = run_doctor_with_agent_env(
+        DoctorOptions {
+            config_override: Some(gb_cfg),
+            port_override: Some(port),
+            ..DoctorOptions::default()
+        },
+        DoctorEnv::from_raw_values(None, None),
+        AgentRuntimeEnv {
+            codex_bin: unauth_codex,
+            ..empty_agent_env.clone()
+        },
+    )
+    .await
+    .unwrap();
+    assert!(rep_gb.ok);
+    let gb_chk = rep_gb
+        .checks
+        .iter()
+        .find(|c| c.name == "auth_grok_build")
+        .expect("auth_grok_build");
+    assert_eq!(gb_chk.status, CheckStatus::Pass);
+    assert!(gb_chk.message.contains("auth/grok-build.json"));
+    let ap_warn = rep_gb
+        .checks
+        .iter()
+        .find(|c| c.name == "agent_providers")
+        .expect("agent_providers");
+    assert_eq!(ap_warn.status, CheckStatus::Warn);
+    assert!(ap_warn.message.contains("codex: enabled"));
+    let json = format_doctor_json(&rep_gb).unwrap();
+    let human = format_doctor_human(&rep_gb);
+    assert!(!json.contains("grok_doctor_secret_key_9876"));
+    assert!(!human.contains("grok_doctor_secret_key_9876"));
+
+    // 3. Enabled codex with ready fake CLI -> agent_providers == Pass.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let bin_dir = temp.path().join("fake_bin");
+        fs::create_dir_all(&bin_dir).unwrap();
+        let fake_codex = bin_dir.join("codex");
+        fs::write(
+            &fake_codex,
+            "#!/bin/sh\n\
+             if [ \"$1\" = \"--version\" ]; then echo 'codex-cli 0.149.1'; exit 0; fi\n\
+             if [ \"$1\" = \"login\" ] && [ \"$2\" = \"status\" ]; then echo 'Logged in using ChatGPT'; exit 0; fi\n\
+             exit 1\n",
+        )
+        .unwrap();
+        fs::set_permissions(&fake_codex, fs::Permissions::from_mode(0o755)).unwrap();
+
+        let ready_cfg = temp.path().join("codex_ready").join("config.json");
+        let mut rcfg = Config::default();
+        rcfg.agent_providers.codex.enabled = true;
+        rcfg.save_secure(&ready_cfg).unwrap();
+        let ready_env = AgentRuntimeEnv {
+            codex_bin: Some(fake_codex),
+            path_env: Some(std::ffi::OsString::new()),
+            home_dir: Some(temp.path().join("empty_home")),
+            ..AgentRuntimeEnv::default()
+        };
+        let rep_ready = run_doctor_with_agent_env(
+            DoctorOptions {
+                config_override: Some(ready_cfg),
+                port_override: Some(port),
+                ..DoctorOptions::default()
+            },
+            DoctorEnv::from_raw_values(None, None),
+            ready_env,
+        )
+        .await
+        .unwrap();
+        let ap_pass = rep_ready
+            .checks
+            .iter()
+            .find(|c| c.name == "agent_providers")
+            .expect("agent_providers");
+        assert_eq!(ap_pass.status, CheckStatus::Pass, "{}", ap_pass.message);
+        assert!(ap_pass.message.contains("codex: enabled (ready 0.149.1)"));
+    }
+
+    // 4. Invalid xai- key, corrupt JSON, and oversized auth/grok-build.json -> Fail without leak.
+    for (case, bytes, expected_sub) in [
+        (
+            "xai_key",
+            br#"{"schema_version":1,"api_key":"xai-never-leak-doc-123"}"#.to_vec(),
+            Some(XAI_API_KEY_WRONG_HARNESS_MSG),
+        ),
+        (
+            "corrupt",
+            br#"{"schema_version":1,"api_key":"grok_never_leak_doc", broken"#.to_vec(),
+            None,
+        ),
+        (
+            "oversized",
+            vec![b' '; (MAX_AUTH_FILE_BYTES as usize) + 1],
+            None,
+        ),
+    ] {
+        let cfg_p = temp.path().join(format!("gb_{case}")).join("config.json");
+        Config::default().save_secure(&cfg_p).unwrap();
+        let adir = auth_dir_for_config_path(&cfg_p).unwrap();
+        fs::create_dir_all(&adir).unwrap();
+        let gfile = adir.join(GROK_BUILD_AUTH_FILENAME);
+        fs::write(&gfile, bytes).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&adir, fs::Permissions::from_mode(0o700)).unwrap();
+            fs::set_permissions(&gfile, fs::Permissions::from_mode(0o600)).unwrap();
+        }
+        let rep = run_doctor_with_agent_env(
+            DoctorOptions {
+                config_override: Some(cfg_p),
+                port_override: Some(port),
+                ..DoctorOptions::default()
+            },
+            DoctorEnv::from_raw_values(None, None),
+            empty_agent_env.clone(),
+        )
+        .await
+        .unwrap();
+        assert!(!rep.ok, "{case}: doctor must fail");
+        let chk = rep
+            .checks
+            .iter()
+            .find(|c| c.name == "auth_grok_build")
+            .unwrap();
+        assert_eq!(chk.status, CheckStatus::Fail);
+        if let Some(sub) = expected_sub {
+            assert!(chk.message.contains(sub), "{}", chk.message);
+        }
+        let json = format_doctor_json(&rep).unwrap();
+        assert!(!json.contains("grok_never_leak_doc"));
+        assert!(!json.contains("xai-never-leak-doc-123"));
+    }
+
+    // 5. Unix 0644 permissions + symlink + dangling symlink on auth/grok-build.json.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        let perm_cfg = temp.path().join("gb_0644").join("config.json");
+        Config::default().save_secure(&perm_cfg).unwrap();
+        let perm_store = FileAuthStore::for_config_path(&perm_cfg).unwrap();
+        perm_store
+            .save_grok_build(&GrokBuildCredentials::parse("grok_perm_key_0644").unwrap())
+            .unwrap();
+        fs::set_permissions(
+            perm_store.grok_build_path(),
+            fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        let rep_perm = run_doctor_with_agent_env(
+            DoctorOptions {
+                config_override: Some(perm_cfg),
+                port_override: Some(port),
+                ..DoctorOptions::default()
+            },
+            DoctorEnv::from_raw_values(None, None),
+            empty_agent_env.clone(),
+        )
+        .await
+        .unwrap();
+        assert!(!rep_perm.ok);
+        let perm_chk = rep_perm
+            .checks
+            .iter()
+            .find(|c| c.name == "auth_permissions")
+            .unwrap();
+        assert_eq!(perm_chk.status, CheckStatus::Fail);
+        assert!(perm_chk.message.contains("chmod 600"));
+
+        let victim = temp.path().join("gb_victim.json");
+        fs::write(&victim, "keep-gb-victim").unwrap();
+        for (case, target) in [
+            ("sym_gb", victim.clone()),
+            ("dangling_gb", temp.path().join("does-not-exist")),
+        ] {
+            let cfg_p = temp.path().join(case).join("config.json");
+            Config::default().save_secure(&cfg_p).unwrap();
+            let adir = auth_dir_for_config_path(&cfg_p).unwrap();
+            fs::create_dir_all(&adir).unwrap();
+            fs::set_permissions(&adir, fs::Permissions::from_mode(0o700)).unwrap();
+            symlink(&target, adir.join(GROK_BUILD_AUTH_FILENAME)).unwrap();
+            let rep = run_doctor_with_agent_env(
+                DoctorOptions {
+                    config_override: Some(cfg_p),
+                    port_override: Some(port),
+                    ..DoctorOptions::default()
+                },
+                DoctorEnv::from_raw_values(None, None),
+                empty_agent_env.clone(),
+            )
+            .await
+            .unwrap();
+            assert!(!rep.ok, "{case}: doctor must fail");
+            assert_eq!(
+                rep.checks
+                    .iter()
+                    .find(|c| c.name == "auth_permissions")
+                    .unwrap()
+                    .status,
+                CheckStatus::Fail
+            );
+            assert_eq!(
+                rep.checks
+                    .iter()
+                    .find(|c| c.name == "auth_grok_build")
+                    .unwrap()
+                    .status,
+                CheckStatus::Fail
+            );
+        }
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "keep-gb-victim");
+    }
+
+    handle.abort();
+}

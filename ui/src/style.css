@@ -950,7 +950,8 @@ input {
   margin: 0 0 -3px 2px;
 }
 
-.provider-stack {
+.provider-stack,
+.agent-provider-stack {
   display: flex;
   flex-direction: column;
   gap: 8px;
@@ -3891,6 +3892,71 @@ legend.field-lbl {
 .olocal-form .inp[aria-invalid="true"],
 .olocal-form .inp:user-invalid {
   border-color: var(--err);
+}
+
+/* =====================================================================
+ * Agent Providers Section
+ * ===================================================================== */
+.agent-sec-sub {
+  margin: -1px 0 0 2px;
+}
+
+.agent-sub {
+  margin-top: 4px;
+}
+
+.agent-runtime-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 6px;
+}
+
+.agent-runtime-sub {
+  min-width: 0;
+  flex: 1 1 160px;
+}
+
+.agent-ctrl-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+}
+
+.agent-mode-wrap,
+.agent-model-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.agent-model-wrap {
+  flex: 1 1 170px;
+}
+
+.agent-ctrl-lbl {
+  font-size: 0.71875rem;
+  font-weight: 500;
+  color: var(--fg-2);
+  white-space: nowrap;
+}
+
+.agent-model-inp {
+  flex: 1 1 110px;
+  min-width: 90px;
+  height: 26px;
+  padding: 0 7px;
+  font-size: 0.75rem;
+}
+
+.agent-ctrl-row .btn-sm {
+  height: 26px;
+  padding: 0 9px;
 }
 
 @media (prefers-reduced-motion: reduce) {

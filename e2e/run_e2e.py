@@ -2,7 +2,7 @@
 """Opaque-box intent-named parallel E2E test runner for agy-companion (pure Python 3 stdlib).
 
 Usage:
-  python3 -B e2e/run_e2e.py --suite cuj|boundary|shims|ui-smoke|all
+  python3 -B e2e/run_e2e.py --suite cuj|boundary|shims|agent_providers|ui-smoke|all
                             [--workers N] [--binary PATH] [--repo-root PATH]
                             [--self-test] [--list] [--filter SUBSTR] [--json]
                             [-x|--fail-fast] [--timeout SECS] [-v|--verbose]
@@ -58,15 +58,17 @@ SUITE_MODULES: dict[str, tuple[str, ...]] = {
     ),
     "boundary": ("test_boundary_security",),
     "shims": ("test_shims_packaging",),
+    "agent_providers": ("test_agent_providers",),
     "ui-smoke": ("test_ui_smoke",),
 }
-ALL_DEFAULT_SUITES: tuple[str, ...] = ("cuj", "boundary", "shims")
+ALL_DEFAULT_SUITES: tuple[str, ...] = ("cuj", "boundary", "shims", "agent_providers")
 SUITE_ORDER: dict[str, int] = {
     "self": 0,
     "cuj": 1,
     "boundary": 2,
     "shims": 3,
-    "ui-smoke": 4,
+    "agent_providers": 4,
+    "ui-smoke": 5,
 }
 TIER_TO_SUITES: dict[str, tuple[str, ...]] = {
     "1": ("cuj",),
@@ -225,9 +227,9 @@ def _parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     selector = parser.add_mutually_exclusive_group()
     selector.add_argument(
         "--suite",
-        choices=("cuj", "boundary", "shims", "ui-smoke", "all"),
+        choices=("cuj", "boundary", "shims", "agent_providers", "ui-smoke", "all"),
         default=None,
-        help="Select intent-named E2E suite (default: all = cuj + boundary + shims).",
+        help="Select intent-named E2E suite (default: all = cuj + boundary + shims + agent_providers).",
     )
     selector.add_argument(
         "--tier",

@@ -1,8 +1,8 @@
 use serde::{Deserialize, Serialize};
 
 use crate::config::{
-    CloudCodeConfig, DEFAULT_CODEX_BASE_URL, DEFAULT_OLLAMA_BASE_URL, DEFAULT_OPENROUTER_BASE_URL,
-    DEFAULT_TIMEOUT_SECS, ProxyConfig,
+    AgentHarnessConfig, AgentMode, CloudCodeConfig, DEFAULT_CODEX_BASE_URL,
+    DEFAULT_OLLAMA_BASE_URL, DEFAULT_OPENROUTER_BASE_URL, DEFAULT_TIMEOUT_SECS, ProxyConfig,
 };
 use crate::models::{
     DEFAULT_CODEX_MODEL, DEFAULT_OLLAMA_LOCAL_BASE_URL, DEFAULT_OLLAMA_MODEL,
@@ -173,12 +173,84 @@ pub struct RedactedProvidersConfig {
     pub opencode_go: RedactedOpenCodeGoConfig,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RedactedAgentHarnessConfig {
+    pub enabled: bool,
+    pub default_mode: AgentMode,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_effort: Option<String>,
+}
+
+impl RedactedAgentHarnessConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+impl From<&AgentHarnessConfig> for RedactedAgentHarnessConfig {
+    fn from(cfg: &AgentHarnessConfig) -> Self {
+        Self {
+            enabled: cfg.enabled,
+            default_mode: cfg.default_mode,
+            default_model: cfg.default_model.clone(),
+            default_effort: cfg.default_effort.clone(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RedactedGrokBuildConfig {
+    #[serde(flatten)]
+    pub harness: RedactedAgentHarnessConfig,
+    pub api_key_configured: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub api_key_hint: Option<String>,
+}
+
+impl RedactedGrokBuildConfig {
+    pub fn is_default(&self) -> bool {
+        self.harness.is_default() && !self.api_key_configured && self.api_key_hint.is_none()
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RedactedAgentProvidersConfig {
+    #[serde(
+        default,
+        skip_serializing_if = "RedactedAgentHarnessConfig::is_default"
+    )]
+    pub codex: RedactedAgentHarnessConfig,
+    #[serde(
+        default,
+        skip_serializing_if = "RedactedAgentHarnessConfig::is_default"
+    )]
+    pub claude: RedactedAgentHarnessConfig,
+    #[serde(default, skip_serializing_if = "RedactedGrokBuildConfig::is_default")]
+    pub grok_build: RedactedGrokBuildConfig,
+}
+
+impl RedactedAgentProvidersConfig {
+    pub fn is_default(&self) -> bool {
+        self.codex.is_default() && self.claude.is_default() && self.grok_build.is_default()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RedactedConfig {
     pub schema_version: u32,
     pub proxy: ProxyConfig,
     pub cloudcode: CloudCodeConfig,
     pub providers: RedactedProvidersConfig,
+    #[serde(
+        default,
+        skip_serializing_if = "RedactedAgentProvidersConfig::is_default"
+    )]
+    pub agent_providers: RedactedAgentProvidersConfig,
     #[serde(default)]
     pub launcher_auto_start: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -538,5 +610,92 @@ mod tests {
         let zdr_roundtrip: RedactedConfig =
             serde_json::from_value(zdr_val).expect("deserialize zdr_only");
         assert_eq!(zdr_roundtrip, zdr_redacted);
+    }
+
+    #[test]
+    fn redacted_agent_providers_omits_when_default_and_redacts_grok_build_key() {
+        let cfg = Config::default();
+        let default_redacted = cfg.redacted_with_agent_auth(None, None, None, None, None);
+        assert!(default_redacted.agent_providers.is_default());
+        assert_eq!(
+            default_redacted,
+            cfg.redacted_with_all_auth(None, None, None, None)
+        );
+
+        let default_val = serde_json::to_value(&default_redacted).expect("serialize default");
+        assert!(
+            default_val.get("agent_providers").is_none(),
+            "default agent_providers must be omitted from RedactedConfig JSON: {default_val}"
+        );
+        let roundtrip: RedactedConfig =
+            serde_json::from_value(default_val).expect("roundtrip without agent_providers");
+        assert_eq!(roundtrip, default_redacted);
+
+        // Configured Grok Build key serializes api_key_configured + masked hint with zero plaintext leak
+        let secret = "grok_super_secret_agent_key_3581";
+        let creds = crate::GrokBuildCredentials::parse(secret).unwrap();
+        let configured = cfg.redacted_with_agent_auth(None, None, None, None, Some(&creds));
+        assert!(!configured.agent_providers.is_default());
+        assert!(!configured.agent_providers.grok_build.is_default());
+        assert!(configured.agent_providers.grok_build.api_key_configured);
+        assert_eq!(
+            configured
+                .agent_providers
+                .grok_build
+                .api_key_hint
+                .as_deref(),
+            Some("grok...3581")
+        );
+
+        let configured_json = serde_json::to_string(&configured).expect("serialize configured");
+        assert!(!configured_json.contains(secret));
+        assert!(!configured_json.contains("super_secret_agent_key"));
+
+        let configured_val: serde_json::Value = serde_json::from_str(&configured_json).unwrap();
+        assert!(configured_val["agent_providers"].get("codex").is_none());
+        assert!(configured_val["agent_providers"].get("claude").is_none());
+        assert_eq!(
+            configured_val["agent_providers"]["grok_build"]["api_key_configured"],
+            true
+        );
+        assert_eq!(
+            configured_val["agent_providers"]["grok_build"]["api_key_hint"],
+            "grok...3581"
+        );
+        assert_eq!(
+            configured_val["agent_providers"]["grok_build"]["enabled"],
+            false
+        );
+
+        let configured_roundtrip: RedactedConfig =
+            serde_json::from_str(&configured_json).expect("roundtrip configured");
+        assert_eq!(configured_roundtrip, configured);
+
+        // Enabled codex harness with model & effort serializes and omits untouched harnesses
+        let mut custom_cfg = Config::default();
+        custom_cfg.agent_providers.codex.enabled = true;
+        custom_cfg.agent_providers.codex.default_mode = AgentMode::Agent;
+        custom_cfg.agent_providers.codex.default_model = Some("gpt-5.4".to_string());
+        custom_cfg.agent_providers.codex.default_effort = Some("high".to_string());
+        let custom_redacted =
+            custom_cfg.redacted_with_agent_auth(None, None, None, None, Some(&creds));
+        let custom_val = serde_json::to_value(&custom_redacted).expect("serialize custom");
+        assert_eq!(custom_val["agent_providers"]["codex"]["enabled"], true);
+        assert_eq!(
+            custom_val["agent_providers"]["codex"]["default_mode"],
+            "agent"
+        );
+        assert_eq!(
+            custom_val["agent_providers"]["codex"]["default_model"],
+            "gpt-5.4"
+        );
+        assert_eq!(
+            custom_val["agent_providers"]["codex"]["default_effort"],
+            "high"
+        );
+        assert!(custom_val["agent_providers"].get("claude").is_none());
+        let custom_roundtrip: RedactedConfig =
+            serde_json::from_value(custom_val).expect("roundtrip custom");
+        assert_eq!(custom_roundtrip, custom_redacted);
     }
 }

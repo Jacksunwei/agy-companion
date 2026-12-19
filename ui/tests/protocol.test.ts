@@ -22,18 +22,23 @@ import {
 import { formatCaughtError } from "../src/decoder_primitives.ts";
 import {
   normalizeHostPlatform,
+  parseAgentProvidersStatus,
   parseGetOllamaLocalModelsResult,
   parseGetOpenRouterKeyResult,
   parseGetOpenRouterModelsResult,
   parseOllamaBalanceStatus,
   parseOpenRouterKeyStatusSnapshot,
+  parseRedactedAgentProvidersConfig,
   parseRedactedOllamaLocalConfig,
   parseRedactedOpenRouterConfig,
   parseSettingsSnapshot,
+  parseSetupGrokBuildRuntimePayload,
   parseStartCodexLoginPayload,
+  parseTestAgentProviderPayload,
   parseTestConnectionPayload,
   parseUpdateStatusSnapshot,
   validateApiKey,
+  validateGrokBuildApiKey,
   validateOllamaLocalBaseUrl,
   validateOllamaLocalNumCtx,
 } from "../src/decoders.ts";
@@ -1529,5 +1534,89 @@ describe("formatCaughtError, normalizeHostPlatform & validateApiKey", () => {
     assert.deepEqual(validateOllamaLocalNumCtx("32768"), { ok: true, value: 32_768 });
     assert.equal(validateOllamaLocalNumCtx("256").ok, false);
     assert.equal(validateOllamaLocalNumCtx("abc").ok, false);
+  });
+
+  it("parses agent_providers.json golden wire fixture and validates Grok Build keys", () => {
+    const fixture = loadFixture("agent_providers.json") as Record<string, unknown>;
+    const active = cloneJson(loadFixture("settings_snapshot_active.json")) as Record<string, unknown> & {
+      config: Record<string, unknown>;
+    };
+
+    // Omitted agent_providers defaults cleanly and leaves agent_providers_status null
+    const defaultParsed = parseSettingsSnapshot(active);
+    assert.deepEqual(defaultParsed?.config.agent_providers, {
+      codex: { enabled: false, default_mode: "plan", default_model: null, default_effort: null },
+      claude: { enabled: false, default_mode: "plan", default_model: null, default_effort: null },
+      grok_build: {
+        enabled: false,
+        default_mode: "plan",
+        default_model: null,
+        default_effort: null,
+        api_key_configured: false,
+        api_key_hint: null,
+      },
+    });
+    assert.equal(defaultParsed?.agent_providers_status, null);
+
+    // Populated golden fixture matches exact Rust serialization
+    active.config.agent_providers = fixture.agent_providers;
+    active.agent_providers_status = fixture.agent_providers_status;
+    const populated = parseSettingsSnapshot(active);
+    assert.ok(populated !== null);
+    assert.deepEqual(populated.config.agent_providers, {
+      codex: { enabled: true, default_mode: "agent", default_model: "gpt-5.4", default_effort: "high" },
+      claude: { enabled: true, default_mode: "plan", default_model: null, default_effort: null },
+      grok_build: {
+        enabled: true,
+        default_mode: "agent",
+        default_model: "grok-4.7",
+        default_effort: null,
+        api_key_configured: true,
+        api_key_hint: "grok...3581",
+      },
+    });
+    assert.equal(populated.agent_providers_status?.codex.cli_version, "0.149.1");
+    assert.equal(populated.agent_providers_status?.claude.plan_hint, "max");
+    assert.equal(populated.agent_providers_status?.grok_build.runtime_ready, true);
+
+    assert.deepEqual(parseTestAgentProviderPayload(fixture.test_payload), {
+      ok: true,
+      message: "Ready \u00b7 Codex CLI 0.149.1",
+      provider: "codex",
+      status: {
+        cli_found: true,
+        cli_version: "0.149.1",
+        authenticated: true,
+        auth_source: "chatgpt_oauth",
+        account_hint: "j***@example.com",
+        plan_hint: "pro",
+        runtime_ready: true,
+        error: null,
+      },
+    });
+    assert.deepEqual(parseSetupGrokBuildRuntimePayload(fixture.setup_payload), {
+      ok: true,
+      message: "Grok Build runtime ready (node 24.16.0 \u00b7 @cursor/sdk)",
+      status: {
+        cli_found: true,
+        cli_version: "node 24.16.0",
+        authenticated: false,
+        auth_source: null,
+        account_hint: null,
+        plan_hint: null,
+        runtime_ready: true,
+        error: null,
+      },
+    });
+
+    // Malformed agent_providers fails closed; malformed agent_providers_status degrades to null
+    assert.equal(parseRedactedAgentProvidersConfig({ codex: { default_mode: "bogus" } }), null);
+    assert.equal(parseAgentProvidersStatus({ codex: { cli_found: true } }), null);
+
+    // Client-side Grok Build key validation rejects xai- and placeholder keys
+    assert.equal(validateGrokBuildApiKey("grok_valid_key_1234"), null);
+    assert.ok(validateGrokBuildApiKey("")?.includes("Paste"));
+    assert.ok(validateGrokBuildApiKey(PLACEHOLDER_API_KEY)?.includes("Placeholder"));
+    assert.ok(validateGrokBuildApiKey("xai-wrong-harness")?.includes("grok.com/dashboard/api-keys"));
   });
 });

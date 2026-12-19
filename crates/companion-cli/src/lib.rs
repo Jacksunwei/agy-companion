@@ -8,6 +8,7 @@ pub mod install;
 pub mod integration;
 pub mod launch;
 pub mod ls_collector;
+pub mod mcp;
 pub mod models;
 pub mod plugin_upgrade;
 pub mod process;
@@ -142,6 +143,7 @@ pub fn precheck_existing_auth_dir(config_path: &Path) -> Result<(), CliError> {
         companion_core::CODEX_AUTH_FILENAME,
         companion_core::CODEX_REFRESH_LOCK_FILENAME,
         companion_core::OLLAMA_AUTH_FILENAME,
+        companion_core::GROK_BUILD_AUTH_FILENAME,
     ] {
         let candidate = auth_dir.join(filename);
         match fs_safe::inspect_regular_file_if_exists(
@@ -190,7 +192,9 @@ mod tests {
     use companion_core::{CoreError, FsError};
     use tempfile::TempDir;
 
-    use crate::{CliError, precheck_existing_data_dir, resolve_cli_config_path};
+    use crate::{
+        CliError, precheck_existing_auth_dir, precheck_existing_data_dir, resolve_cli_config_path,
+    };
 
     #[test]
     fn cli_rejects_path_traversal_in_config() {
@@ -245,6 +249,59 @@ mod tests {
             assert!(matches!(
                 precheck_existing_data_dir(&dangling_link),
                 Err(CliError::InvalidDataDir { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn precheck_existing_auth_dir_checks_grok_build_auth_file() {
+        let temp = TempDir::new().expect("tempdir");
+        let cfg_path = temp.path().join("config.json");
+        let auth_dir = companion_core::auth_dir_for_config_path(&cfg_path).expect("auth_dir");
+
+        // Missing auth/ is allowed.
+        precheck_existing_auth_dir(&cfg_path).expect("missing auth dir allowed");
+
+        // Regular grok-build.json within size limit is allowed.
+        fs::create_dir_all(&auth_dir).expect("mkdir auth");
+        let grok_path = auth_dir.join(companion_core::GROK_BUILD_AUTH_FILENAME);
+        fs::write(
+            &grok_path,
+            br#"{"schema_version":1,"api_key":"grok_ok_1234"}"#,
+        )
+        .expect("write");
+        precheck_existing_auth_dir(&cfg_path).expect("valid grok-build.json allowed");
+
+        // Oversized grok-build.json is rejected.
+        fs::write(
+            &grok_path,
+            vec![b' '; (companion_core::MAX_AUTH_FILE_BYTES + 1) as usize],
+        )
+        .expect("oversize");
+        assert!(matches!(
+            precheck_existing_auth_dir(&cfg_path),
+            Err(CliError::InvalidAuthPath { .. })
+        ));
+        fs::remove_file(&grok_path).expect("cleanup");
+
+        // Directory at grok-build.json path is rejected.
+        fs::create_dir(&grok_path).expect("mkdir");
+        assert!(matches!(
+            precheck_existing_auth_dir(&cfg_path),
+            Err(CliError::InvalidAuthPath { .. })
+        ));
+        fs::remove_dir(&grok_path).expect("cleanup");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+
+            let target = temp.path().join("target.json");
+            fs::write(&target, b"{}").expect("write target");
+            symlink(&target, &grok_path).expect("symlink");
+            assert!(matches!(
+                precheck_existing_auth_dir(&cfg_path),
+                Err(CliError::InvalidAuthPath { .. })
             ));
         }
     }

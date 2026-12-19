@@ -24,6 +24,7 @@ use tokio::net::TcpListener;
 
 use crate::*;
 
+mod agents;
 mod codex;
 mod ollama;
 mod ollama_local;

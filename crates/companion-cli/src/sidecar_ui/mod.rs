@@ -28,9 +28,11 @@ use crate::ls_collector::LsCollectorHandle;
 use crate::reopen::{REOPEN_UNSUPPORTED_MESSAGE, ReopenManager};
 use crate::update_manager::{UpdateManager, UpdateManagerOptions};
 
+mod agents;
 mod caches;
 #[cfg(feature = "dev-debug")]
 mod dev_debug;
+use agents::AgentProvidersStatusCache;
 use caches::{AntigravitySubscriptionCache, OllamaBalanceCache, SessionUsageCache};
 
 pub const SIDECAR_WEB_PORT_ENV: &str = "ANTIGRAVITY_SIDECAR_WEB_PORT";
@@ -58,13 +60,14 @@ impl SidecarUiConfig {
 }
 
 #[derive(Clone)]
-struct SidecarUiState {
-    ui: Arc<CompanionUiServer>,
+pub(super) struct SidecarUiState {
+    pub(super) ui: Arc<CompanionUiServer>,
     token: Option<Arc<String>>,
     ls_collector: Option<LsCollectorHandle>,
     antigravity_subscription: Option<Arc<AntigravitySubscriptionCache>>,
     ollama_balance: Arc<OllamaBalanceCache>,
     session_usage: Arc<SessionUsageCache>,
+    pub(super) agent_providers_status: Arc<AgentProvidersStatusCache>,
     update_manager: Option<Arc<UpdateManager>>,
     reopen_manager: Option<Arc<ReopenManager>>,
     #[cfg(test)]
@@ -129,6 +132,7 @@ async fn apply_sidecar_overlays(
 ) -> SettingsSnapshot {
     let mut snapshot = apply_ls_telemetry_overlay(state, snapshot, conversation_id).await;
     state.ollama_balance.overlay(&mut snapshot);
+    state.agent_providers_status.overlay(&mut snapshot).await;
     // DB-backed totals, attached whatever the LS collector state is: the value comes from
     // `usage.db` alone, so an inactive or unauthenticated LS must not blank it. Unscoped
     // requests leave the field `None` rather than reporting some other conversation.
@@ -325,7 +329,7 @@ fn json_response(status: StatusCode, body: serde_json::Value) -> Response {
     resp
 }
 
-fn api_error(status: StatusCode, message: impl Into<String>) -> Response {
+pub(super) fn api_error(status: StatusCode, message: impl Into<String>) -> Response {
     json_response(
         status,
         serde_json::json!({
@@ -335,7 +339,7 @@ fn api_error(status: StatusCode, message: impl Into<String>) -> Response {
     )
 }
 
-fn api_ok<T: serde::Serialize>(payload: &T) -> Response {
+pub(super) fn api_ok<T: serde::Serialize>(payload: &T) -> Response {
     match serde_json::to_value(payload) {
         Ok(value) => json_response(StatusCode::OK, value),
         Err(err) => api_error(
@@ -373,7 +377,10 @@ async fn index_handler(State(state): State<SidecarUiState>) -> Response {
     }
 }
 
-fn reject_invalid_api_request(state: &SidecarUiState, headers: &HeaderMap) -> Option<Response> {
+pub(super) fn reject_invalid_api_request(
+    state: &SidecarUiState,
+    headers: &HeaderMap,
+) -> Option<Response> {
     if !verify_token(state, headers) {
         return Some(api_error(StatusCode::UNAUTHORIZED, "unauthorized"));
     }
@@ -459,6 +466,12 @@ async fn save_settings_handler(
     };
     let check_for_updates = settings.check_for_updates;
     let affects_catalog = save_settings_affects_catalog(&settings);
+    let agent_providers_mutated = settings.agent_providers.is_some();
+    let grok_key_mutated = settings
+        .agent_providers
+        .as_ref()
+        .and_then(|a| a.grok_build.as_ref())
+        .is_some_and(|g| g.api_key.is_some());
     let ollama_mutated = settings
         .providers
         .as_ref()
@@ -472,6 +485,9 @@ async fn save_settings_handler(
         Ok(mut snapshot) => {
             if ollama_mutated {
                 state.ollama_balance.invalidate();
+            }
+            if agent_providers_mutated {
+                state.agent_providers_status.invalidate(grok_key_mutated);
             }
             // Notify UpdateManager only after config.json persisted cleanly so rejected saves
             // never mutate in-memory state and re-enabled background checks never race stale disk.
@@ -963,12 +979,14 @@ pub(crate) fn build_sidecar_ui_router_with_reopen(
     update_manager: Option<Arc<UpdateManager>>,
     reopen_manager: Option<Arc<ReopenManager>>,
 ) -> Router {
+    let agent_providers_status = Arc::new(AgentProvidersStatusCache::new(Arc::clone(&ui)));
     build_sidecar_ui_router_inner(
         ui,
         token,
         ls_collector,
         update_manager,
         reopen_manager,
+        agent_providers_status,
         #[cfg(test)]
         None,
     )
@@ -981,7 +999,25 @@ pub(crate) fn build_sidecar_ui_router_with_ls_platform_override(
     ls_collector: Option<LsCollectorHandle>,
     platform_override: Option<HostPlatform>,
 ) -> Router {
-    build_sidecar_ui_router_inner(ui, token, ls_collector, None, None, platform_override)
+    let agent_providers_status = Arc::new(AgentProvidersStatusCache::new(Arc::clone(&ui)));
+    build_sidecar_ui_router_inner(
+        ui,
+        token,
+        ls_collector,
+        None,
+        None,
+        agent_providers_status,
+        platform_override,
+    )
+}
+
+#[cfg(test)]
+pub(super) fn build_sidecar_ui_router_with_agent_cache(
+    ui: Arc<CompanionUiServer>,
+    token: Option<String>,
+    agent_providers_status: Arc<AgentProvidersStatusCache>,
+) -> Router {
+    build_sidecar_ui_router_inner(ui, token, None, None, None, agent_providers_status, None)
 }
 
 fn build_sidecar_ui_router_inner(
@@ -990,6 +1026,7 @@ fn build_sidecar_ui_router_inner(
     ls_collector: Option<LsCollectorHandle>,
     update_manager: Option<Arc<UpdateManager>>,
     reopen_manager: Option<Arc<ReopenManager>>,
+    agent_providers_status: Arc<AgentProvidersStatusCache>,
     #[cfg(test)] ls_refresh_platform_override: Option<HostPlatform>,
 ) -> Router {
     let ollama_balance = Arc::new(OllamaBalanceCache::new(Arc::clone(&ui)));
@@ -1002,6 +1039,7 @@ fn build_sidecar_ui_router_inner(
             .map(|c| Arc::new(AntigravitySubscriptionCache::new(c.ls_client().clone()))),
         ollama_balance,
         session_usage,
+        agent_providers_status,
         ls_collector,
         update_manager,
         reopen_manager,
@@ -1047,6 +1085,18 @@ fn build_sidecar_ui_router_inner(
         .route(
             "/_api/cancel_reopen_with_companion",
             post(cancel_reopen_with_companion_handler),
+        )
+        .route(
+            "/_api/test_agent_provider",
+            post(agents::test_agent_provider_handler),
+        )
+        .route(
+            "/_api/login_agent_provider",
+            post(agents::login_agent_provider_handler),
+        )
+        .route(
+            "/_api/setup_grok_build_runtime",
+            post(agents::setup_grok_build_runtime_handler),
         );
     #[cfg(feature = "dev-debug")]
     let router = router

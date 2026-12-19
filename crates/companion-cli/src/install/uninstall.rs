@@ -43,10 +43,14 @@ const PURGED_RUNTIME_FILENAMES: &[&str] = &[
     companion_core::UPDATE_STATE_FILENAME,
     companion_core::UPDATE_STATE_LOCK_FILENAME,
     companion_core::UPDATE_CHECK_LOCK_FILENAME,
+    companion_core::AGENT_SESSIONS_FILENAME,
+    companion_core::AGENT_SESSIONS_LOCK_FILENAME,
     crate::update_manager::UPGRADE_LOCK_FILENAME,
     crate::update_manager::UPGRADE_LOG_FILENAME,
     crate::reopen::REOPEN_LOCK_FILENAME,
 ];
+
+const PURGED_RUNTIME_DIRNAMES: &[&str] = &["agent-runtimes"];
 
 fn safe_runtime_dir_candidates(
     runtime_data_dir: &Path,
@@ -88,6 +92,23 @@ fn purge_runtime_files_in_dirs(
             let state_or_log_path = dir.join(fname);
             if remove_regular_file_if_present(&state_or_log_path, dry_run, warnings)? {
                 purged_paths.push(state_or_log_path);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn purge_runtime_dirs_in_dirs(
+    dirs: &[PathBuf],
+    dry_run: bool,
+    warnings: &mut Vec<String>,
+    purged_paths: &mut Vec<PathBuf>,
+) -> Result<(), CliError> {
+    for dir in dirs {
+        for dname in PURGED_RUNTIME_DIRNAMES {
+            let runtime_subdir = dir.join(dname);
+            if remove_dir_if_non_symlink(&runtime_subdir, dry_run, warnings)? {
+                purged_paths.push(runtime_subdir);
             }
         }
     }
@@ -478,6 +499,7 @@ pub async fn run_uninstall<W: Write>(opts: UninstallOptions, out: &mut W) -> Res
             data_dir_safety,
         );
         purge_runtime_files_in_dirs(&log_dirs, opts.dry_run, &mut warnings, &mut purged_paths)?;
+        purge_runtime_dirs_in_dirs(&log_dirs, opts.dry_run, &mut warnings, &mut purged_paths)?;
         if data_dir_safety == ExistingDirSafety::SafeDir {
             let lock_path = data_dir.join(companion_core::integration::INTEGRATION_LOCK_FILENAME);
             if remove_regular_file_if_present(&lock_path, opts.dry_run, &mut warnings)? {
@@ -652,5 +674,78 @@ mod tests {
         purge_runtime_files_in_dirs(&dirs, false, &mut warnings, &mut purged).unwrap();
         assert_eq!(purged, vec![lock_path.clone()]);
         assert!(!lock_path.exists());
+    }
+
+    #[test]
+    fn purge_runtime_helpers_remove_agent_sessions_and_runtimes_and_reject_symlinks() {
+        let tmp = TempDir::new().unwrap();
+        let runtime_dir = tmp.path().join("runtime");
+        let data_dir = tmp.path().join("data");
+        fs::create_dir_all(&runtime_dir).unwrap();
+        fs::create_dir_all(&data_dir).unwrap();
+
+        let sess_runtime = runtime_dir.join(companion_core::AGENT_SESSIONS_FILENAME);
+        let lock_runtime = runtime_dir.join(companion_core::AGENT_SESSIONS_LOCK_FILENAME);
+        let runtimes_runtime = runtime_dir.join("agent-runtimes");
+        fs::write(&sess_runtime, b"{}").unwrap();
+        fs::write(&lock_runtime, b"").unwrap();
+        fs::create_dir_all(runtimes_runtime.join("grok-build/node_modules")).unwrap();
+        fs::write(runtimes_runtime.join("grok-build/runner.mjs"), b"// runner").unwrap();
+
+        let sess_data = data_dir.join(companion_core::AGENT_SESSIONS_FILENAME);
+        let runtimes_data = data_dir.join("agent-runtimes");
+        fs::write(&sess_data, b"{}").unwrap();
+        fs::create_dir_all(runtimes_data.join("grok-build")).unwrap();
+
+        let dirs = vec![runtime_dir.clone(), data_dir.clone()];
+
+        // 1. Dry run reports every target without deleting.
+        let mut dry_warnings = Vec::new();
+        let mut dry_purged = Vec::new();
+        purge_runtime_files_in_dirs(&dirs, true, &mut dry_warnings, &mut dry_purged).unwrap();
+        purge_runtime_dirs_in_dirs(&dirs, true, &mut dry_warnings, &mut dry_purged).unwrap();
+        assert!(dry_warnings.is_empty());
+        assert!(dry_purged.contains(&sess_runtime));
+        assert!(dry_purged.contains(&lock_runtime));
+        assert!(dry_purged.contains(&runtimes_runtime));
+        assert!(dry_purged.contains(&sess_data));
+        assert!(dry_purged.contains(&runtimes_data));
+        assert!(sess_runtime.exists() && runtimes_runtime.exists() && runtimes_data.exists());
+
+        // 2. Real purge removes files and agent-runtimes/ cleanly.
+        let mut warnings = Vec::new();
+        let mut purged = Vec::new();
+        purge_runtime_files_in_dirs(&dirs, false, &mut warnings, &mut purged).unwrap();
+        purge_runtime_dirs_in_dirs(&dirs, false, &mut warnings, &mut purged).unwrap();
+        assert!(warnings.is_empty());
+        assert!(!sess_runtime.exists());
+        assert!(!lock_runtime.exists());
+        assert!(!runtimes_runtime.exists());
+        assert!(!sess_data.exists());
+        assert!(!runtimes_data.exists());
+
+        // 3. Symlinked agent-runtimes/ must be skipped with warning, leaving target intact.
+        #[cfg(unix)]
+        {
+            let victim = tmp.path().join("victim");
+            fs::create_dir_all(&victim).unwrap();
+            fs::write(victim.join("keep.txt"), b"keep").unwrap();
+            let sym_runtimes = runtime_dir.join("agent-runtimes");
+            std::os::unix::fs::symlink(&victim, &sym_runtimes).unwrap();
+
+            let mut sym_warnings = Vec::new();
+            let mut sym_purged = Vec::new();
+            purge_runtime_dirs_in_dirs(
+                std::slice::from_ref(&runtime_dir),
+                false,
+                &mut sym_warnings,
+                &mut sym_purged,
+            )
+            .unwrap();
+            assert!(sym_purged.is_empty());
+            assert_eq!(sym_warnings.len(), 1);
+            assert!(sym_warnings[0].contains("symlinked directory"));
+            assert!(victim.join("keep.txt").is_file());
+        }
     }
 }
