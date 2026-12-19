@@ -32,7 +32,10 @@ Unified `agy-companion` binary wiring together the loopback proxy, Sidecar Web U
 | `src/update_manager/tests.rs` | Unit tests for version fetchers, runner resolution, scheduler timing, multi-window locking, and detached upgrades |
 | `src/daemon.rs` | Detached daemon spawning with env scrubbing, `wait_for_daemon_healthy`, `proxy.<port>.lock`, and `proxy.pid` |
 | `src/process.rs` | Zero-unsafe 4-layer PID verification, OS process inspection, graceful `SIGTERM`, and Antigravity ancestor walk |
-| `src/doctor/mod.rs` | Local diagnostics for config, `auth/*.json`, `/health`, 6-provider auth (incl. Ollama Local), updates |
+| `src/doctor/mod.rs` | Doctor options/report types, public formatting re-exports, and `run_doctor`/`execute_doctor` orchestration |
+| `src/doctor/checks_auth.rs` | S6 permission/symlink/size inspection for `auth/*.json` and multi-provider credential validation |
+| `src/doctor/checks_runtime.rs` | Config, `/health` probe, `GEMINI_API_KEY`/`GOOGLE_GEMINI_BASE_URL` env, and update-cache checks |
+| `src/doctor/format.rs` | Human-readable and JSON report formatters plus update-check age formatting |
 | `src/doctor/tests.rs` | Unit tests for `doctor` permissions, symlink/size guards, key redaction, multi-provider auth, and health probes |
 | `src/models.rs` | `customModelsConfig` generator emitting canonical `<provider_code>--<escaped>` slugs for enabled providers |
 | `src/launch.rs` | `agy-companion launch` Hybrid Mode launcher with MCP env restoration |
