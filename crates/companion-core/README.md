@@ -7,7 +7,9 @@ Shared domain types, config/auth persistence, quota stores, usage accounting, an
 | File | Responsibility |
 | --- | --- |
 | `src/lib.rs` | Crate re-exports and `#![forbid(unsafe_code)]` enforcement |
-| `src/config/mod.rs` | Nested v1 non-secret `Config`, `apply_patch`, XDG/Windows paths (`S6`), and atomic `0600` persistence (`S2`) |
+| `src/config/mod.rs` | Nested v1 non-secret `Config`, `apply_patch`, validation, and atomic `0600` persistence (`S2`) |
+| `src/config/paths.rs` | XDG/Windows config, data, usage, and plugin path resolution with `S6` traversal/NUL validation |
+| `src/config/raw.rs` | Raw JSON deserialization DTOs (`RawConfig`, `RawProxyConfig`, provider raw structs) for domain error mapping |
 | `src/config/ollama_local.rs` | `OllamaLocalConfig`, `OllamaLocalConfigPatch`, and default-omitted Local Ollama config schema |
 | `src/config/tests.rs` | Unit tests for `Config` schema v1, transactional `apply_patch`, XDG/Windows path precedence, and `0600` I/O |
 | `src/auth/mod.rs` | `AuthStore` (`auth/{gemini,codex,ollama,openrouter,opencode-go}.json`), `SecretString`, `0700`/`0600` writes, and locks |
