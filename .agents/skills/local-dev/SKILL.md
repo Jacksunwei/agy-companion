@@ -1,6 +1,6 @@
 ---
 name: local-dev
-description: Build and deploy agy-companion locally via scripts/dev-install.sh (with dev-debug LLM cache enabled by default), live-reload Sidecar Web UI with AGY_COMPANION_UI_HTML, capture highlighted Before/After PR screenshots with scripts/pr_screenshots.py, take over stale proxy PIDs, inspect logs and dev-debug captures, and run live agy CLI tests.
+description: Build/deploy locally via scripts/dev-install.sh (dev-debug enabled), live-reload UI with AGY_COMPANION_UI_HTML, capture PR screenshots via scripts/pr_screenshots.py, take over stale proxy PIDs, inspect logs/captures, and run live agy CLI tests.
 ---
 
 # Local Antigravity App Development & Testing Runbook
