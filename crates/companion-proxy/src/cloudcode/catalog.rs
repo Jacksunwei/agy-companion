@@ -20,7 +20,8 @@ use super::icons::{
 use super::ollama_local_meta::{build_injected_ollama_local_details, ollama_local_base_id};
 use super::openrouter_meta::build_injected_openrouter_variant_details;
 use super::slots::{
-    ThinkingVariant, assign_deterministic_placeholder_enums, assign_ollama_local_placeholder_enums,
+    ThinkingVariant, assign_deterministic_placeholder_enums,
+    assign_gemini_helium_placeholder_enums, assign_ollama_local_placeholder_enums,
     assign_opencode_go_placeholder_enums, assign_openrouter_placeholder_enums,
     available_placeholder_slots, collect_used_model_enums, ollama_default_thinking_suffix,
     ollama_local_default_thinking_suffix, ollama_local_variants_for_model,
@@ -891,7 +892,7 @@ pub fn merge_available_models(
 
 /// Merge proxy-backed Gemini and/or OpenAI Codex models into an upstream Cloud Code
 /// `FetchAvailableModelsResponse` JSON payload with collision-free placeholder slots
-/// (`M334..=M350` Gemini, `M351..=M364` Codex).
+/// (`M334..=M350` Gemini, `M1000..=M1003` Gemini Helium, `M351..=M364` Codex).
 pub fn merge_available_models_multi_provider(
     upstream_body: &[u8],
     gemini_models: &[String],
@@ -912,7 +913,8 @@ pub fn merge_available_models_multi_provider(
 
 /// Merge proxy-backed Gemini, OpenAI Codex, and/or Ollama Cloud models into an upstream Cloud Code
 /// `FetchAvailableModelsResponse` JSON payload with collision-free placeholder slots
-/// (`M334..=M350` Gemini, `M351..=M364` Codex, `M365..=M395` curated Ollama / `M396..=M399` dynamic Ollama).
+/// (`M334..=M350` Gemini, `M1000..=M1003` Gemini Helium, `M351..=M364` Codex, `M365..=M395` curated
+/// Ollama / `M396..=M399` dynamic Ollama).
 pub fn merge_available_models_all_providers(
     upstream_body: &[u8],
     gemini_models: &[String],
@@ -936,7 +938,8 @@ pub fn merge_available_models_all_providers(
 
 /// Merge proxy-backed Gemini, OpenAI Codex, Ollama Cloud, and/or OpenRouter models into an
 /// upstream Cloud Code `FetchAvailableModelsResponse` JSON payload with collision-free
-/// placeholder slots (`M334..=M399` Gemini/Codex/Ollama, disjoint `M700..=M799` OpenRouter).
+/// placeholder slots (`M334..=M399` Gemini/Codex/Ollama, `M1000..=M1003` Gemini Helium, disjoint
+/// `M700..=M799` OpenRouter).
 #[allow(clippy::too_many_arguments)]
 pub fn merge_available_models_with_openrouter(
     upstream_body: &[u8],
@@ -991,8 +994,8 @@ pub fn merge_available_models_with_openrouter_and_metadata(
 }
 
 /// Merge every companion provider into an upstream `FetchAvailableModelsResponse`: Gemini, Codex
-/// and Ollama in `M334..=M399`, OpenRouter in `M700..=M799`, and OpenCode Go (`ocgo-*` picker
-/// IDs) in `M800..=M899`.
+/// and Ollama in `M334..=M399`, Gemini Helium in `M1000..=M1003`, OpenRouter in `M700..=M799`, and
+/// OpenCode Go (`ocgo-*` picker IDs) in `M800..=M899`.
 #[allow(clippy::too_many_arguments)]
 pub fn merge_available_models_with_opencode_go(
     upstream_body: &[u8],
@@ -1051,8 +1054,8 @@ pub fn merge_available_models_with_opencode_go_and_metadata(
     )
 }
 
-/// Merge every companion provider — including Local Ollama in disjoint `M900..=M999` — into an
-/// upstream `FetchAvailableModelsResponse`.
+/// Merge every companion provider — including Gemini Helium in disjoint `M1000..=M1003` and Local
+/// Ollama in disjoint `M900..=M999` — into an upstream `FetchAvailableModelsResponse`.
 #[allow(clippy::too_many_arguments)]
 pub fn merge_available_models_with_ollama_local(
     upstream_body: &[u8],
@@ -1127,6 +1130,11 @@ pub fn merge_available_models_with_ollama_local(
     } else {
         assign_deterministic_placeholder_enums(&all_selected, &used_enums)
     };
+    let mut slot_map = slot_map;
+    slot_map.extend(assign_gemini_helium_placeholder_enums(
+        &selected_gemini,
+        &used_enums,
+    ));
     let openrouter_slot_map = if selected_openrouter.is_empty() {
         std::collections::HashMap::new()
     } else {

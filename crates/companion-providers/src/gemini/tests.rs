@@ -1740,8 +1740,8 @@ async fn list_models_filters_to_chat_gemini_3_and_4_and_preserves_metadata() {
                             "supportedGenerationMethods": ["generateContent"]
                         },
                         {
-                            "name": "models/gemini-4-hydrogen",
-                            "displayName": "Gemini 4 Hydrogen",
+                            "name": "models/gemini-helium",
+                            "displayName": "Gemini Helium",
                             "inputTokenLimit": 1048576,
                             "outputTokenLimit": 65536,
                             "supportedGenerationMethods": ["generateContent"]
@@ -1795,7 +1795,7 @@ async fn list_models_filters_to_chat_gemini_3_and_4_and_preserves_metadata() {
     let names: Vec<&str> = list.models.iter().map(|m| m.name.as_str()).collect();
     assert_eq!(
         names,
-        vec!["models/gemini-4-hydrogen", "models/gemini-3.8-flash"]
+        vec!["models/gemini-helium", "models/gemini-3.8-flash"]
     );
     assert_eq!(list.models[0].input_token_limit, Some(1_048_576));
     assert_eq!(list.models[0].output_token_limit, Some(65_536));

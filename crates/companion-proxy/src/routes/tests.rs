@@ -1561,7 +1561,7 @@ async fn get_v1beta_models_returns_curated_fallback_and_live_filtered_catalog_wi
         .unwrap();
     let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
     let models = parsed["models"].as_array().expect("models array");
-    assert_eq!(models[0]["name"], "models/gemini-4-hydrogen");
+    assert_eq!(models[0]["name"], "models/gemini-helium");
     assert_eq!(models[0]["thinking"], true);
     assert!(
         models
@@ -1764,7 +1764,7 @@ async fn cloudcode_fetch_available_models_merges_and_v1internal_streams_passthro
     let mut cfg = companion_core::Config::default();
     cfg.cloudcode.upstream = CloudCodeUpstream::Fixed(format!("http://{ccpa_addr}"));
     cfg.providers.gemini.base_url = format!("http://{ccpa_addr}");
-    cfg.providers.gemini.default_model = "gemini-4-hydrogen".to_string();
+    cfg.providers.gemini.default_model = "gemini-helium".to_string();
     let auth_store = Arc::new(companion_core::MemoryAuthStore::with_gemini_key(
         ApiKey::parse_strict("AIzaSyCloudCodeMergeKey1").unwrap(),
     ));
@@ -1806,24 +1806,24 @@ async fn cloudcode_fetch_available_models_merges_and_v1internal_streams_passthro
         "Gemini 4 Carbon (High)"
     );
     assert_eq!(
-        parsed["models"]["companion/gemini-4-hydrogen-xhigh"]["modelUrl"],
-        "gemini-api://gemini--gemini-4-hydrogen~exhigh"
+        parsed["models"]["companion/gemini-helium-xhigh"]["modelUrl"],
+        "gemini-api://gemini--gemini-helium~exhigh"
     );
     assert_eq!(
-        parsed["models"]["companion/gemini-4-hydrogen-xhigh"]["thinkingLevel"],
+        parsed["models"]["companion/gemini-helium-xhigh"]["thinkingLevel"],
         7
     );
     assert_eq!(
-        parsed["models"]["companion/gemini-4-hydrogen-xhigh"]["displayName"],
-        "Gemini 4 Hydrogen (AI Studio) (XHigh)"
+        parsed["models"]["companion/gemini-helium-xhigh"]["displayName"],
+        "Gemini Helium (AI Studio) (XHigh)"
     );
     assert_eq!(
         parsed["groupedModels"]["gemini-4-carbon"]["displayName"],
         "Gemini 4 Carbon"
     );
     assert_eq!(
-        parsed["groupedModels"]["companion/gemini-4-hydrogen"]["displayName"],
-        "Gemini 4 Hydrogen (AI Studio)"
+        parsed["groupedModels"]["companion/gemini-helium"]["displayName"],
+        "Gemini Helium (AI Studio)"
     );
     let group0_ids: Vec<&str> = parsed["agentModelSorts"][0]["groups"][0]["modelIds"]
         .as_array()
@@ -1832,7 +1832,7 @@ async fn cloudcode_fetch_available_models_merges_and_v1internal_streams_passthro
         .filter_map(serde_json::Value::as_str)
         .collect();
     assert_eq!(group0_ids[0], "gemini-4-carbon-high");
-    assert!(group0_ids.contains(&"companion/gemini-4-hydrogen-xhigh"));
+    assert!(group0_ids.contains(&"companion/gemini-helium-xhigh"));
 
     // Verify /api/stats reports catalog refresh & CloudCode metadata.
     let stats_resp = app
@@ -3100,7 +3100,7 @@ async fn cloudcode_fetch_available_models_injects_strictly_enabled_models_only()
     let mut cfg = companion_core::Config::default();
     cfg.cloudcode.upstream = companion_core::CloudCodeUpstream::Fixed(format!("http://{addr}"));
     cfg.providers.gemini.base_url = format!("http://{addr}");
-    cfg.providers.gemini.default_model = "gemini-4-hydrogen".to_string();
+    cfg.providers.gemini.default_model = "gemini-helium".to_string();
     cfg.providers.gemini.enabled_models = vec!["gemini-4-argon".to_string()];
     let auth_store = Arc::new(companion_core::MemoryAuthStore::with_gemini_key(
         companion_core::ApiKey::parse_strict("AIzaSyStrictEnabledOnly1").unwrap(),
@@ -4360,7 +4360,7 @@ async fn cloudcode_fetch_available_models_gates_day0_codex_only_and_both_provide
     )
     .unwrap();
     let both_models = both_json["models"].as_object().unwrap();
-    assert!(both_models.contains_key("companion/gemini-4-hydrogen-high"));
+    assert!(both_models.contains_key("companion/gemini-helium-high"));
     assert!(both_models.contains_key("companion/gpt-6.2-sol-high"));
 
     cc_handle.abort();
@@ -4705,7 +4705,7 @@ async fn cloudcode_fetch_available_models_gates_ollama_only_and_all_providers_wi
     )
     .unwrap();
     let all_models = all_json["models"].as_object().unwrap();
-    assert!(all_models.contains_key("companion/gemini-4-hydrogen-high"));
+    assert!(all_models.contains_key("companion/gemini-helium-high"));
     assert!(all_models.contains_key("companion/gpt-6.2-sol-high"));
     assert!(all_models.contains_key("companion/gemma4:31b-on"));
     assert!(all_models.contains_key("companion/gemma4:31b-off"));
@@ -4753,7 +4753,7 @@ async fn get_v1beta_models_includes_enabled_ollama_models_when_authenticated_and
         .iter()
         .filter_map(|m| m["name"].as_str())
         .collect();
-    assert_eq!(unauth_names[0], "models/gemini-4-hydrogen");
+    assert_eq!(unauth_names[0], "models/gemini-helium");
     assert!(
         !unauth_names
             .iter()
@@ -4804,7 +4804,7 @@ async fn get_v1beta_models_includes_enabled_ollama_models_when_authenticated_and
         .iter()
         .filter_map(|m| m["name"].as_str())
         .collect();
-    assert_eq!(auth_names[0], "models/gemini-4-hydrogen");
+    assert_eq!(auth_names[0], "models/gemini-helium");
     let ollama_tail = &auth_names[auth_names.len() - 3..];
     assert_eq!(
         ollama_tail,

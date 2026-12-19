@@ -40,7 +40,7 @@ pub use routing::{
     try_encode_routing_slug,
 };
 
-pub const DEFAULT_GEMINI_MODEL: &str = "gemini-4-hydrogen";
+pub const DEFAULT_GEMINI_MODEL: &str = "gemini-helium";
 pub const MAX_GEMINI_MODEL_LEN: usize = 128;
 
 /// Percentage of available input context (`context_window - max_output_tokens`) allocated to the
@@ -61,9 +61,9 @@ pub const fn compute_compaction_window(context_window: u64, max_output_tokens: u
     ((max_input as u128) * (COMPACTION_WINDOW_PERCENT as u128) / 100) as u64
 }
 
-/// Default enabled Gemini models injected into Antigravity's model picker (11/32 placeholder slots).
-pub const DEFAULT_ENABLED_GEMINI_MODELS: &[&str] =
-    &["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"];
+/// Default enabled Gemini models injected into Antigravity's model picker (4/100 placeholder
+/// slots in the disjoint `M1000..=M1099` Helium band).
+pub const DEFAULT_ENABLED_GEMINI_MODELS: &[&str] = &["gemini-helium"];
 
 pub fn default_enabled_gemini_models() -> Vec<String> {
     DEFAULT_ENABLED_GEMINI_MODELS
@@ -113,6 +113,17 @@ pub const CURATED_GEMINI_MODELS: &[CuratedGeminiModel] = &[
         id: "gemini-4-neon",
         display_name: "Gemini 4 Neon",
         short_label: "4 Neon",
+        context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
+        max_output_tokens: DEFAULT_GEMINI_MAX_OUTPUT_TOKENS,
+        compaction_window: compute_compaction_window(
+            DEFAULT_GEMINI_CONTEXT_WINDOW,
+            DEFAULT_GEMINI_MAX_OUTPUT_TOKENS,
+        ),
+    },
+    CuratedGeminiModel {
+        id: "gemini-helium",
+        display_name: "Gemini Helium",
+        short_label: "Helium",
         context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
         max_output_tokens: DEFAULT_GEMINI_MAX_OUTPUT_TOKENS,
         compaction_window: compute_compaction_window(
@@ -173,7 +184,9 @@ pub fn curated_model_presets() -> Vec<ModelPreset> {
         .collect()
 }
 
-/// Returns `true` if `model` is Gemini 3.8+ or Gemini 4+ (including Gemini 3.9, 3.10+, 4+, 5+):
+/// Returns `true` if `model` is Gemini 3.8+ or Gemini 4+ (including `gemini-helium`, Gemini 3.9,
+/// 3.10+, 4+, 5+):
+/// - `gemini-helium` and `gemini-helium-<non-empty>` are supported.
 /// - `major >= 4`: requires `-<non-empty>` or `.<non-empty>` suffix (rejects bare `gemini-4`, `gemini-5`, `gemini-5-`, `gemini-5.`, `gemini-5pro`).
 /// - `major == 3`: requires `.<minor>` with `minor >= 8`, followed by end-of-string or `-<non-empty>` / `.<non-empty>`.
 pub fn is_supported_gemini_model(model: &str) -> bool {
@@ -183,6 +196,12 @@ pub fn is_supported_gemini_model(model: &str) -> bool {
     let Some(rest) = model.strip_prefix("gemini-") else {
         return false;
     };
+    if rest == "helium" {
+        return true;
+    }
+    if let Some(suffix) = rest.strip_prefix("helium-") {
+        return !suffix.is_empty();
+    }
     let major_end = rest.bytes().take_while(|b| b.is_ascii_digit()).count();
     if major_end == 0 {
         return false;
@@ -221,7 +240,8 @@ pub fn is_supported_gemini_model(model: &str) -> bool {
     false
 }
 
-/// Validates a Gemini model identifier for syntax safety and Gemini 3.8+ / Gemini 4+ membership.
+/// Validates a Gemini model identifier for syntax safety and Gemini 3.8+ / Gemini 4+ /
+/// `gemini-helium` membership.
 pub fn validate_gemini_model(model: &str) -> Result<(), CoreError> {
     if model.len() > MAX_GEMINI_MODEL_LEN {
         return Err(CoreError::InvalidModel {
@@ -243,7 +263,7 @@ pub fn validate_gemini_model(model: &str) -> Result<(), CoreError> {
     if !is_supported_gemini_model(model) {
         return Err(CoreError::InvalidModel {
             reason:
-                "only Gemini 3.8+ and Gemini 4+ models are supported (e.g. gemini-4-hydrogen, gemini-4-argon, gemini-3.8-flash)"
+                "only Gemini 3.8+ and Gemini 4+ models are supported (e.g. gemini-4-hydrogen, gemini-helium, gemini-4-argon, gemini-3.8-flash)"
                     .to_string(),
         });
     }
@@ -270,27 +290,29 @@ pub fn parse_gemini_version_pair(model_id: &str) -> (u32, u32) {
 }
 
 /// Orders Gemini models from most capable to least capable, matching Antigravity's native picker:
-/// Carbon (0) -> Neon (1) -> Hydrogen (2) -> Argon (3) -> other Gemini 4+ (4, newest version first)
-/// -> Gemini 3.9+ (5) -> Gemini 3.8 Flash (6) -> other Gemini 3.8 (7) -> fallback (8).
+/// Carbon (0) -> Neon (1) -> Helium (2) -> Hydrogen (3) -> Argon (4) -> other Gemini 4+ (5, newest
+/// version first) -> Gemini 3.9+ (6) -> Gemini 3.8 Flash (7) -> other Gemini 3.8 (8) -> fallback (9).
 pub fn model_capability_sort_key(model_id: &str) -> (u8, Reverse<(u32, u32)>, &str) {
     let clean = model_id.strip_prefix("models/").unwrap_or(model_id);
     let version = parse_gemini_version_pair(clean);
     let tier = match clean {
         "gemini-4-carbon" => 0,
         "gemini-4-neon" => 1,
-        "gemini-4-hydrogen" => 2,
-        "gemini-4-argon" => 3,
-        "gemini-3.8-flash" => 6,
+        "gemini-helium" => 2,
+        "gemini-4-hydrogen" => 3,
+        "gemini-4-argon" => 4,
+        "gemini-3.8-flash" => 7,
+        clean if clean.starts_with("gemini-helium-") => 5,
         _ => {
             let (major, minor) = version;
             if major >= 4 {
-                4
-            } else if major == 3 && minor >= 9 {
                 5
+            } else if major == 3 && minor >= 9 {
+                6
             } else if major == 3 && minor == 8 {
-                7
-            } else {
                 8
+            } else {
+                9
             }
         }
     };
@@ -984,6 +1006,11 @@ pub fn lookup_static_placeholder(raw: &str) -> Option<StaticPlaceholderMapping> 
         .parse()
         .ok()?;
     match num {
+        561 | 567 => Some(StaticPlaceholderMapping {
+            provider: "antigravity",
+            model_id: "gemini-helium",
+            display_name: "Gemini Helium",
+        }),
         525..=531 | 432..=434 | 669 => Some(StaticPlaceholderMapping {
             provider: "antigravity",
             model_id: "gemini-4-hydrogen",

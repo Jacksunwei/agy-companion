@@ -2,13 +2,14 @@ use super::*;
 
 #[test]
 fn curated_catalog_order_labels_and_presets_roundtrip() {
-    assert_eq!(CURATED_GEMINI_MODELS.len(), 5);
+    assert_eq!(CURATED_GEMINI_MODELS.len(), 6);
     let ids: Vec<&str> = CURATED_GEMINI_MODELS.iter().map(|m| m.id).collect();
     assert_eq!(
         ids,
         vec![
             "gemini-4-carbon",
             "gemini-4-neon",
+            "gemini-helium",
             "gemini-4-hydrogen",
             "gemini-4-argon",
             "gemini-3.8-flash",
@@ -20,8 +21,26 @@ fn curated_catalog_order_labels_and_presets_roundtrip() {
         .collect();
     assert_eq!(
         labels,
-        vec!["4 Carbon", "4 Neon", "4 Hydrogen", "4 Argon", "3.8 Flash"]
+        vec![
+            "4 Carbon",
+            "4 Neon",
+            "Helium",
+            "4 Hydrogen",
+            "4 Argon",
+            "3.8 Flash"
+        ]
     );
+    let helium = CURATED_GEMINI_MODELS
+        .iter()
+        .find(|m| m.id == "gemini-helium")
+        .expect("helium entry");
+    assert_eq!(helium.display_name, "Gemini Helium");
+    let hydrogen = CURATED_GEMINI_MODELS
+        .iter()
+        .find(|m| m.id == "gemini-4-hydrogen")
+        .expect("hydrogen entry");
+    assert_eq!(hydrogen.display_name, "Gemini 4 Hydrogen");
+    assert_eq!(DEFAULT_GEMINI_MODEL, "gemini-helium");
     assert!(ids.contains(&DEFAULT_GEMINI_MODEL));
     assert!(validate_gemini_model(DEFAULT_GEMINI_MODEL).is_ok());
 
@@ -33,7 +52,7 @@ fn curated_catalog_order_labels_and_presets_roundtrip() {
     }
 
     let presets = curated_model_presets();
-    assert_eq!(presets.len(), 5);
+    assert_eq!(presets.len(), 6);
     let json = serde_json::to_string(&presets).expect("serialize presets");
     let parsed: Vec<ModelPreset> = serde_json::from_str(&json).expect("deserialize presets");
     assert_eq!(parsed, presets);
@@ -44,6 +63,8 @@ fn is_supported_gemini_model_accepts_3_8_plus_and_4_plus_and_rejects_legacy_or_m
     for ok in [
         "gemini-4-carbon",
         "gemini-4-neon",
+        "gemini-helium",
+        "gemini-helium-preview",
         "gemini-4-hydrogen",
         "gemini-4-argon",
         "gemini-4.1-pro",
@@ -73,6 +94,10 @@ fn is_supported_gemini_model_accepts_3_8_plus_and_4_plus_and_rejects_legacy_or_m
         "gemini-4.",
         "gemini-5-",
         "gemini-5.",
+        "gemini-helium-",
+        "gemini-helium.",
+        "gemini-heliumx",
+        "gemini-pro",
         "gemini-4hydrogen",
         "gemini-5pro",
         "gemini-3.8-",
@@ -93,7 +118,14 @@ fn is_supported_gemini_model_accepts_3_8_plus_and_4_plus_and_rejects_legacy_or_m
 
 #[test]
 fn validate_gemini_model_rejects_syntax_and_unsupported_accepts_5_and_3_9() {
-    for ok in ["gemini-5-pro", "gemini-5.0-flash", "gemini-3.9-pro"] {
+    for ok in [
+        "gemini-helium",
+        "gemini-helium-preview",
+        "gemini-4-hydrogen",
+        "gemini-5-pro",
+        "gemini-5.0-flash",
+        "gemini-3.9-pro",
+    ] {
         assert!(validate_gemini_model(ok).is_ok(), "expected ok for '{ok}'");
     }
 
@@ -111,6 +143,9 @@ fn validate_gemini_model_rejects_syntax_and_unsupported_accepts_5_and_3_9() {
         "gemini-5-",
         "gemini-5.",
         "gemini-5pro",
+        "gemini-helium-",
+        "gemini-helium.",
+        "gemini-heliumx",
     ] {
         assert!(
             matches!(
@@ -146,9 +181,11 @@ fn model_capability_sort_key_orders_by_capability_and_prefix_invariance() {
         "gemini-4.1-pro",
         "gemini-5-pro",
         "gemini-4-argon",
+        "gemini-helium",
         "gemini-4-hydrogen",
         "gemini-4-neon",
         "gemini-4-carbon",
+        "gemini-helium-preview",
     ];
     models.sort_by_key(|m| model_capability_sort_key(m));
     assert_eq!(
@@ -156,11 +193,13 @@ fn model_capability_sort_key_orders_by_capability_and_prefix_invariance() {
         vec![
             "gemini-4-carbon",
             "gemini-4-neon",
+            "gemini-helium",
             "gemini-4-hydrogen",
             "gemini-4-argon",
             "gemini-5-pro",
             "gemini-4.1-pro",
             "gemini-4-alpha",
+            "gemini-helium-preview",
             "gemini-3.10-pro",
             "gemini-3.9-pro",
             "gemini-3.8-flash",
@@ -170,14 +209,30 @@ fn model_capability_sort_key_orders_by_capability_and_prefix_invariance() {
     );
 
     assert_eq!(
-        model_capability_sort_key("models/gemini-4-hydrogen"),
-        model_capability_sort_key("gemini-4-hydrogen")
+        model_capability_sort_key("models/gemini-helium"),
+        model_capability_sort_key("gemini-helium")
+    );
+    assert_eq!(model_capability_sort_key("gemini-helium").0, 2);
+    assert_eq!(model_capability_sort_key("gemini-4-hydrogen").0, 3);
+    assert_eq!(model_capability_sort_key("gemini-helium-preview").0, 5);
+    assert!(
+        model_capability_sort_key("gemini-helium-preview")
+            > model_capability_sort_key("gemini-4-argon")
+    );
+    assert!(
+        model_capability_sort_key("gemini-helium-preview")
+            < model_capability_sort_key("gemini-3.9-pro")
+    );
+    assert!(
+        model_capability_sort_key("gemini-helium-preview")
+            < model_capability_sort_key("gemini-3.8-flash")
     );
 }
 
 #[test]
 fn is_discoverable_chat_model_filters_non_chat_and_legacy() {
     for ok in [
+        "gemini-helium",
         "gemini-4-hydrogen",
         "gemini-5-pro",
         "gemini-3.9-pro",
@@ -267,6 +322,8 @@ fn accepts_valid_default_models_and_rejects_pre_38_models_without_false_positive
     use crate::config::Config;
 
     let valid_models = [
+        "gemini-helium",
+        "gemini-helium-preview",
         "gemini-4-hydrogen",
         "gemini-4-argon",
         "gemini-4-neon",
@@ -306,6 +363,9 @@ fn accepts_valid_default_models_and_rejects_pre_38_models_without_false_positive
         "gemini-2.5-pro",
         "gemini-3.8-",
         "gemini-3.8flash",
+        "gemini-helium-",
+        "gemini-helium.",
+        "gemini-heliumx",
     ];
 
     for old_model in pre_38_models {
@@ -327,12 +387,9 @@ fn accepts_valid_default_models_and_rejects_pre_38_models_without_false_positive
 
 #[test]
 fn default_enabled_gemini_models_and_normalization_preserve_order_and_reject_invalid() {
-    assert_eq!(
-        DEFAULT_ENABLED_GEMINI_MODELS,
-        &["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"]
-    );
+    assert_eq!(DEFAULT_ENABLED_GEMINI_MODELS, &["gemini-helium"]);
     let defaults = default_enabled_gemini_models();
-    assert_eq!(defaults.len(), 3);
+    assert_eq!(defaults.len(), 1);
     for model in &defaults {
         assert!(validate_gemini_model(model).is_ok());
     }
@@ -618,6 +675,19 @@ fn normalize_enabled_codex_models_supports_empty_pause_dedup_and_fail_closed() {
 
 #[test]
 fn static_placeholder_lookup_maps_known_enums_and_numeric_aliases() {
+    assert_eq!(
+        lookup_static_placeholder("MODEL_PLACEHOLDER_M561"),
+        Some(StaticPlaceholderMapping {
+            provider: "antigravity",
+            model_id: "gemini-helium",
+            display_name: "Gemini Helium",
+        })
+    );
+    assert_eq!(
+        lookup_static_placeholder("MODEL_PLACEHOLDER_M567"),
+        lookup_static_placeholder("MODEL_PLACEHOLDER_M561")
+    );
+    // Historical Hydrogen mappings remain intact for older rows.
     assert_eq!(
         lookup_static_placeholder("MODEL_PLACEHOLDER_M530"),
         Some(StaticPlaceholderMapping {

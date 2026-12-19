@@ -785,6 +785,7 @@ class TestCujOllama(E2ETestCase):
                 base_url=mock_gemini.base_url,
                 cloudcode_upstream_url=mock_gemini.base_url,
                 ollama_base_url=mock_ollama.base_url,
+                enabled_models=["gemini-helium", "gemini-4-hydrogen"],
             )
         )
         env.write_gemini_auth(gemini_key, config_path=cfg)
@@ -914,7 +915,8 @@ class TestCujOllama(E2ETestCase):
             return uri_val
 
         self.assertEqual(models_map["companion/gemini-4-hydrogen-low"]["model"], "MODEL_PLACEHOLDER_M334")
-        gemini_icon = models_map["companion/gemini-4-hydrogen-low"]["iconDetails"]
+        self.assertEqual(models_map["companion/gemini-helium-low"]["model"], "MODEL_PLACEHOLDER_M1000")
+        gemini_icon = models_map["companion/gemini-helium-low"]["iconDetails"]
         _assert_svg_data_uri(gemini_icon["uri"])
         self.assertNotIn("darkUri", gemini_icon)
 

@@ -6,6 +6,7 @@ import {
   CURATED_OPENROUTER_MODEL_CATALOG,
   DEFAULT_CODEX_CONFIG,
   DEFAULT_CODEX_MODEL_PRESETS,
+  DEFAULT_CONFIG,
   DEFAULT_ENABLED_CODEX_MODELS,
   DEFAULT_ENABLED_MODELS,
   DEFAULT_ENABLED_OLLAMA_MODELS,
@@ -200,11 +201,10 @@ describe("golden wire fixtures (Rust <-> TS parity)", () => {
     assert.equal(parsed.config.launcher_auto_start, true);
     assert.equal(parsed.config.providers.gemini.api_key_configured, true);
     assert.equal(parsed.config.providers.gemini.api_key_hint, "AIza...1234");
-    assert.deepEqual(parsed.config.providers.gemini.enabled_models, [
-      "gemini-4-carbon",
-      "gemini-4-neon",
-      "gemini-4-hydrogen",
-    ]);
+    assert.equal(parsed.config.providers.gemini.default_model, "gemini-helium");
+    assert.deepEqual(parsed.config.providers.gemini.enabled_models, ["gemini-helium"]);
+    assert.deepEqual(DEFAULT_ENABLED_MODELS, ["gemini-helium"]);
+    assert.equal(DEFAULT_CONFIG.providers.gemini.default_model, "gemini-helium");
     assert.deepEqual(parsed.config.providers.codex, DEFAULT_CODEX_CONFIG);
     assert.deepEqual(parsed.config.providers.ollama, DEFAULT_OLLAMA_CONFIG);
     assert.deepEqual(DEFAULT_ENABLED_OPENCODE_GO_MODELS, [
@@ -238,7 +238,7 @@ describe("golden wire fixtures (Rust <-> TS parity)", () => {
     assert.equal(parsed.launcher_integration?.hybrid_active, true);
     assert.equal(parsed.launcher_integration?.shell, "zsh");
 
-    assert.equal(parsed.supported_models.length, 5);
+    assert.equal(parsed.supported_models.length, 6);
     assert.deepEqual(parsed.supported_models, DEFAULT_MODEL_PRESETS);
     assert.equal(parsed.supported_codex_models.length, 4);
     assert.deepEqual(parsed.supported_codex_models, DEFAULT_CODEX_MODEL_PRESETS);

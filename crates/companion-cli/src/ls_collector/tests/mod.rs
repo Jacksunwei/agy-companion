@@ -3946,6 +3946,29 @@ fn resolve_attribution_prioritizes_dynamic_sources_then_static_fallback_then_dis
         Some("Gemini 4 Hydrogen")
     );
 
+    let m561_static = resolve_attribution(
+        &LsStepMetadata {
+            generator_model: Some("MODEL_PLACEHOLDER_M561".to_string()),
+            ..Default::default()
+        },
+        &LsModelUsage {
+            api_provider: Some("API_PROVIDER_GOOGLE_GEMINI".to_string()),
+            response_header: Some(LsResponseHeaderFingerprint {
+                session_id_upper: Some("builtin-hel-sess".to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
+        &catalog,
+    );
+    assert_eq!(m561_static.provider, "antigravity");
+    assert_eq!(m561_static.source, "builtin");
+    assert_eq!(m561_static.model, "gemini-helium");
+    assert_eq!(
+        m561_static.model_display_name.as_deref(),
+        Some("Gemini Helium")
+    );
+
     let m400_static = resolve_attribution(
         &LsStepMetadata {
             generator_model: Some("MODEL_PLACEHOLDER_M400".to_string()),

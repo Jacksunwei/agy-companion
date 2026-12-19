@@ -321,7 +321,7 @@ class TestCujUxV2(E2ETestCase):
             self.assertEqual(len(usage["by_model"]), 2)
 
     def test_cuj_ux_enabled_models_hot_reload_and_empty_pause(self) -> None:
-        """`save_settings(enabled_models=...)` hot-reloads proxy catalog slots (`11 -> 3 -> 17 -> 0`) with zero restart."""
+        """`save_settings(enabled_models=...)` hot-reloads proxy catalog slots (`4 -> 3 -> 21 -> 0`) with zero restart."""
         env = self.make_env()
         mock = self.start_mock_gemini()
         mock.set_handler(lambda _req: JsonAction(200, _sample_catalog()))
@@ -338,11 +338,12 @@ class TestCujUxV2(E2ETestCase):
         proxy = self.start_proxy(env, config_path=cfg, port=port)
         ui = self.start_sidecar_ui(env, config_path=cfg)
 
-        # Default 3 models (carbon=3, neon=4, hydrogen=4) -> 11 companion slots.
+        # Default enabled model is Helium only -> 4 companion slots in M1000..=M1003.
         default_keys = _companion_model_keys(self._fetch_catalog(proxy.port, "ux2-def"))
-        self.assertEqual(len(default_keys), 11, f"unexpected default keys: {default_keys}")
+        self.assertEqual(len(default_keys), 4, f"unexpected default keys: {default_keys}")
+        self.assertTrue(all("companion/gemini-helium-" in k for k in default_keys))
 
-        # Single model ["gemini-4-argon"] -> 3 slots (default_model hydrogen NOT injected).
+        # Single model ["gemini-4-argon"] -> 3 slots (default_model helium NOT injected).
         r1 = ui.save_settings_smart(enabled_models=["gemini-4-argon"], raw=False)
         self.assertEqual(
             r1["structuredContent"]["config"]["providers"]["gemini"]["enabled_models"],
@@ -353,18 +354,21 @@ class TestCujUxV2(E2ETestCase):
         self.assertEqual(len(one_keys), 3, f"unexpected single-model keys: {one_keys}")
         self.assertTrue(all("gemini-4-argon-" in k for k in one_keys))
 
-        # All 5 curated models -> 17 slots (3+4+4+3+3).
-        all_five = [
+        # All 6 curated models -> 21 slots (3+4+4+4+3+3).
+        all_six = [
             "gemini-4-carbon",
             "gemini-4-neon",
+            "gemini-helium",
             "gemini-4-hydrogen",
             "gemini-4-argon",
             "gemini-3.8-flash",
         ]
-        ui.save_settings_smart(enabled_models=all_five, raw=False)
+        ui.save_settings_smart(enabled_models=all_six, raw=False)
         env.bump_mtime(cfg, delta=2.0)
-        five_keys = _companion_model_keys(self._fetch_catalog(proxy.port, "ux2-five"))
-        self.assertEqual(len(five_keys), 17, f"unexpected 5-model keys: {five_keys}")
+        six_keys = _companion_model_keys(self._fetch_catalog(proxy.port, "ux2-six"))
+        self.assertEqual(len(six_keys), 21, f"unexpected 6-model keys: {six_keys}")
+        self.assertIn("companion/gemini-4-hydrogen-low", six_keys)
+        self.assertIn("companion/gemini-helium-low", six_keys)
 
         # Empty pause [] -> 0 companion slots, upstream models untouched, stats flag false.
         ui.save_settings_smart(enabled_models=[], raw=False)

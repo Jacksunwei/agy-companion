@@ -642,6 +642,15 @@ describe("Provider catalog formatting, Monitor/Usage rendering & tooltips", () =
       ["out", "$20.00"],
     ]);
 
+    const helium = CURATED_MODEL_CATALOG.find((m) => m.id === "gemini-helium");
+    assert.ok(helium);
+    tooltip.show(chip as unknown as HTMLElement, helium);
+    assert.deepEqual(cells(), [
+      ["in", "$1.50"],
+      ["cached", "$0.08"],
+      ["out", "$7.50"],
+    ]);
+
     // A model with no list price drops the block entirely (custom base_url endpoints).
     tooltip.show(chip as unknown as HTMLElement, {
       id: "custom-endpoint-model",

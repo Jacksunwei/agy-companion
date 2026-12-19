@@ -50,7 +50,7 @@ No file in `auth/` is created or read for Local Ollama. `RedactedProvidersConfig
 
 ### 2.3 Disjoint Placeholder Enum Band (`crates/companion-proxy/src/cloudcode/slots.rs`)
 
-- Claims **`MODEL_PLACEHOLDER_M900..=M999`** (`OLLAMA_LOCAL_ENUM_START = 900`, `OLLAMA_LOCAL_ENUM_END = 999`, 100 slots), immediately above OpenCode Go (`M800..=M899`) and leaving `M1000..=M1099` clean for future providers.
+- Claims **`MODEL_PLACEHOLDER_M900..=M999`** (`OLLAMA_LOCAL_ENUM_START = 900`, `OLLAMA_LOCAL_ENUM_END = 999`, 100 slots), immediately above OpenCode Go (`M800..=M899`); Gemini Helium occupies its own disjoint `M1000..=M1099` band above it.
 - Uses atomic FNV-1a + linear probing (`assign_ollama_local_placeholder_enums`) so each enabled model's full thinking-variant set is admitted atomically without shifting `M334..=M899` or colliding with upstream `used_enums`.
 
 ---

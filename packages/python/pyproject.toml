@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "agy-companion"
-version = "0.5.1"
+version = "0.5.2-dev.0"
 description = "A tiny, blazing-fast Rust plugin for Google Antigravity (agy) that connects ChatGPT Codex, Ollama Cloud, Local Ollama, OpenRouter, OpenCode Go, and Gemini API — with live context, prompt-cache, and cost tracking."
 readme = "../../README.md"
 license = { text = "Apache-2.0" }

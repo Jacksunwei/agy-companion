@@ -27,6 +27,13 @@ export const MODEL_LIST_PRICES: Readonly<Record<string, ModelListPrice>> = {
     outputPerM: 15.0,
     contextWindow: 1_000_000,
   },
+  "gemini-helium": {
+    inputPerM: 1.5,
+    cachedPerM: 0.075,
+    outputPerM: 7.5,
+    contextWindow: 1_000_000,
+  },
+  // Gemini 4 Hydrogen (curated + historical rows)
   "gemini-4-hydrogen": {
     inputPerM: 1.5,
     cachedPerM: 0.075,
