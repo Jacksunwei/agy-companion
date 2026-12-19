@@ -7,7 +7,11 @@ pub mod translate;
 #[cfg(test)]
 mod local_tests;
 #[cfg(test)]
+mod provider_tests;
+#[cfg(test)]
 mod resilience_tests;
+#[cfg(test)]
+mod translate_tests;
 
 pub use local_catalog::{
     DEFAULT_LOCAL_OLLAMA_CATALOG_TTL, DEFAULT_LOCAL_OLLAMA_DISCOVERY_TIMEOUT,
