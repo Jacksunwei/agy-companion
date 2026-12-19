@@ -9,10 +9,13 @@ Unified `agy-companion` binary wiring together the loopback proxy, Sidecar Web U
 | `src/main.rs` | Binary entrypoint, `init_tracing<W>` setup (capping HTTP crates at `INFO`), and exit-code handling |
 | `src/lib.rs` | Crate root (`#![forbid(unsafe_code)]`), `CliError`, config/auth/data-dir prechecks, and public re-exports |
 | `src/cli.rs` | `clap` CLI subcommands, arguments, and flag definitions |
-| `src/serve.rs` | `run_serve` orchestration, `--adopt-running`, `--replace-stale`, `--watch-pid`, and startup locks |
+| `src/serve/mod.rs` | `run_serve` orchestration, `--adopt-running`, `--replace-stale`, `--watch-pid`, and Sidecar UI wiring |
+| `src/serve/adopt.rs` | `AdoptUpgradeController`, recovery backoff, and Unix self-exec upgrade for `--adopt-running` |
+| `src/serve/startup_lock.rs` | Port startup lock acquisition and `--replace-stale` `/health` probe retries |
 | `src/serve/parent_watch.rs` | Parent (`getppid()` / Windows handle) and Antigravity ancestor liveness watcher for `--adopt-running` |
 | `src/serve/codex_quota.rs` | Async `CodexQuotaStore` background writer draining rate-limit observations on shutdown |
 | `src/serve/openrouter_quota.rs` | Lazy `OpenRouterQuotaStore` background writer draining call costs and catalog prices on shutdown |
+| `src/serve/tests.rs` | Unit tests for proxy role resolution, recovery backoff, startup locks, and stale `/health` probes |
 | `src/plugin_upgrade.rs` | S6-validated plugin directory resolution, `plugin.json` reader, and cached `--version` probing |
 | `src/ls_collector/mod.rs` | Public `LsCollectorHandle`, `LsCollectorConfig`, `PerPortCollectorLock`, `spawn_ls_collector*`, and re-exports |
 | `src/ls_collector/catalog.rs` | `ModelCatalog` alias resolution, `parse_routing_slug()` `model_url` attribution, and legacy/metadata fallback |
