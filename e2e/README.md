@@ -10,7 +10,7 @@ Pure Python 3 standard-library opaque-box E2E suite for `agy-companion`. Exercis
 | File | Role |
 | --- | --- |
 | `run_e2e.py` | Parallel intent-named CLI runner (`--suite`, `--workers`, `--binary`, `--repo-root`, `--filter`, `--list`, `--json`, `-x/--fail-fast`, `--timeout`, `-v/--verbose`, `--self-test`, deprecated `--tier` alias) |
-| `harness.py` | `E2ETestCase`, `IsolatedEnv`, `CompanionProcess`, `SidecarUiClient`, `MockConnectProxy`, `reap_pidfile_daemon`, `run_cli`, `http_raw_request`, `http_stream_request`, `poll_usage_events`, `poll_stats`, `find_free_port` |
+| `harness/` | Package split (`reaper.py`, `env.py`, `http_client.py`, `process.py`, `ui_client.py`, `__init__.py` re-exports) |
 | `mock_gemini.py` | Ephemeral loopback HTTP/1.1 `MockGeminiServer` (request capture, chunked SSE, raw bytes, fault queues, TCP RST) & `MockHealthServer` |
 | `mock_ls.py` | Ephemeral loopback HTTP/1.1 `MockLsServer` implementing dual-CSRF validation, unary RPCs (`GetCascadeModelConfigData`, `GetCascadeTrajectorySteps`, `GetAllCascadeTrajectories`), and Connect `JetboxSubscribeToSummaries` streaming |
 | `cdp_smoke.py` | Pure-stdlib headless Chrome CDP harness (RFC 6455 WebSocket, WCAG 2.1 contrast math, hermetic `ChromeBrowser`, loopback mock Sidecar Web UI host) |
