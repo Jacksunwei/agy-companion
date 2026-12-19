@@ -103,7 +103,7 @@ Antigravity speaks the Gemini API. Antigravity Companion runs as a local Antigra
 
 | Provider | How You Connect | Models You Unlock | Status |
 | --- | --- | --- | --- |
-| **Built-in Antigravity Models** | Automatic (zero setup) | All your existing Antigravity models (including built-in `Gemini Helium`) + live **Monitor** & **Usage** tracking | **Ready** |
+| **Built-in Antigravity Models** | Automatic (zero setup) | All your existing Antigravity models + live **Monitor** & **Usage** tracking | **Ready** |
 | **ChatGPT (OpenAI Codex)** | One-click ChatGPT sign-in | `GPT-6.3 Astra`, `GPT-6.2 Sol`, `GPT-6.1 Terra`, `GPT-6 Luna` (`Low`–`XHigh` reasoning) | **Ready** |
 | **Ollama Cloud** | Paste your Ollama API key | 12 curated models with context windows and list prices; most expose thinking-effort levels | **Ready** |
 | **OpenRouter** | Paste your OpenRouter API key | 8 curated frontier models + live coding-ready search (`Vision`, `ZDR`, `:free`) with live pricing and optional **Zero Data Retention (ZDR)** enforcement | **Ready** |
