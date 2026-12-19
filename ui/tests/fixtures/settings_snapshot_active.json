@@ -11,11 +11,9 @@
     "providers": {
       "gemini": {
         "base_url": "https://generativelanguage.googleapis.com",
-        "default_model": "gemini-4-hydrogen",
+        "default_model": "gemini-helium",
         "enabled_models": [
-          "gemini-4-carbon",
-          "gemini-4-neon",
-          "gemini-4-hydrogen"
+          "gemini-helium"
         ],
         "timeout_secs": 900,
         "api_key_configured": true,
@@ -164,6 +162,11 @@
       "id": "gemini-4-neon",
       "display_name": "Gemini 4 Neon",
       "short_label": "4 Neon"
+    },
+    {
+      "id": "gemini-helium",
+      "display_name": "Gemini Helium",
+      "short_label": "Helium"
     },
     {
       "id": "gemini-4-hydrogen",

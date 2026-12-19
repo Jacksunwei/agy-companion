@@ -237,10 +237,11 @@ All four models are available on ChatGPT Plus, Pro, Team, and Enterprise plans (
 
 In `crates/companion-proxy/src/cloudcode/slots.rs`, Antigravity provides **66 deterministic placeholder slots** (`MODEL_PLACEHOLDER_M334..=M399`, below Antigravity's `M400` built-in floor):
 
-- **Gemini curated range (`0..=16` → `M334..=M350`, 17 slots):** Unchanged—existing Gemini conversations never shift enum bindings.
+- **Gemini curated range (`0..=16` → `M334..=M350`, 17 slots):** Unchanged—existing Gemini conversations never shift enum bindings (Hydrogen `M334..=M337`, Argon `M338..=M340`, Neon `M341..=M344`, Carbon `M345..=M347`, 3.8 Flash `M348..=M350`).
+- **Gemini Helium disjoint band (`M1000..=M1099`, curated `M1000..=M1003`):** Low/Medium/High/XHigh variants occupy `M1000..=M1003` in their own `M1000..=M1099` band above Local Ollama (`M900..=M999`), admitted atomically and independently of the `M334..=M399` budget.
 - **Codex curated range (`17..=30` → `M351..=M364`, 14 slots):**
   - Default 2 Codex models (`gpt-6.3-astra`, `gpt-6.2-sol`) use **8 slots** (`M351..=M358`).
-  - All 4 curated GPT-6.x Codex models enabled use **14 slots** (`M351..=M364`), alongside **all 5 Gemini models** (`M334..=M350`) and **Ollama slots (`M365..=M399`)** without collision (see [ADR 0001](../decisions/0001-ollama-native-adapter.md)).
+  - All 4 curated GPT-6.x Codex models enabled use **14 slots** (`M351..=M364`), alongside the **5 `M334..=M350` Gemini models** and **Ollama slots (`M365..=M399`)** without collision; Gemini Helium uses its separate `M1000..=M1099` band (see [ADR 0001](../decisions/0001-ollama-native-adapter.md)).
 - **Slot injection condition:** Codex models are merged into `POST /v1internal:fetchAvailableModels` **only when** `codex_authenticated && !codex.enabled_models.is_empty()` (mirroring Gemini's `has_configured_api_key && !gemini.enabled_models.is_empty()` gate).
 - **Important Antigravity metadata differences for Codex models (`catalog.rs`):**
   - `modelUrl`: `"gemini-api://codex--<escaped>[~e<effort>]"` (e.g., `"gemini-api://codex--gpt-6.3-astra~ehigh"`, routing exclusively through `GOOGLE_GEMINI_BASE_URL` → `http://127.0.0.1:<port>/v1beta/models/codex--gpt-6.3-astra~ehigh:streamGenerateContent?alt=sse`, while `groupedModels` keys remain `companion/<id>` and `M351..=M364` slots remain unchanged).

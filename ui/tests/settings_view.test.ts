@@ -177,7 +177,7 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     tooltip.destroy();
   });
 
-  it("renders 5 enabled_models checkboxes, [] pause notice hiding modelFeedback, and Restore defaults", () => {
+  it("renders 6 enabled_models checkboxes, [] pause notice hiding modelFeedback, and Restore defaults", () => {
     const { view, root, calls, tooltip } = makeHarness();
     const active = loadActiveSnapshot();
 
@@ -189,13 +189,15 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     );
     const geminiCard = root.querySelector('[data-provider="gemini"]')!;
     const chips = geminiCard.querySelectorAll(".m-chip");
-    assert.equal(chips.length, 5);
+    assert.equal(chips.length, 6);
     assert.equal(chips[0].getAttribute("role"), "checkbox");
-    assert.equal(chips[0].getAttribute("aria-checked"), "true");
+    assert.equal(chips[0].getAttribute("aria-checked"), "false");
     assert.equal(chips[0].getAttribute("aria-describedby"), null);
+    assert.equal(chips[2].getAttribute("aria-checked"), "true");
     assert.equal(chips[3].getAttribute("aria-checked"), "false");
-    assert.equal(chips[3].getAttribute("aria-describedby"), null);
-    chips[3].click();
+    assert.equal(chips[4].getAttribute("aria-checked"), "false");
+    assert.equal(chips[4].getAttribute("aria-describedby"), null);
+    chips[4].click();
     assert.equal(calls.at(-1), "toggleModel:gemini-4-argon");
 
     const zeroBox = geminiCard.querySelector(".zero-models-note")!;

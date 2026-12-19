@@ -109,6 +109,9 @@ export function canonicalizeDisplayModelId(modelId: string, provider: string): s
 export const STATIC_PLACEHOLDER_MAP: Readonly<
   Record<number, { id: string; displayName: string }>
 > = {
+  // Gemini Helium (built-in autorun placeholders M561 / M567)
+  561: { id: "gemini-helium", displayName: "Gemini Helium" },
+  567: { id: "gemini-helium", displayName: "Gemini Helium" },
   // Gemini 4 Hydrogen
   432: { id: "gemini-4-hydrogen", displayName: "Gemini 4 Hydrogen" },
   433: { id: "gemini-4-hydrogen", displayName: "Gemini 4 Hydrogen" },
@@ -164,6 +167,9 @@ export const STATIC_PLACEHOLDER_MAP: Readonly<
 };
 
 export const EXTRA_MODEL_DISPLAY_NAMES: Readonly<Record<string, string>> = {
+  "gemini-helium": "Gemini Helium",
+  // Gemini 4 Hydrogen (curated + historical rows)
+  "gemini-4-hydrogen": "Gemini 4 Hydrogen",
   "claude-opus-5-5": "Claude Opus 5.5",
   "claude-sonnet-5-5": "Claude Sonnet 5.5",
   "gpt-6.2-astra": "GPT-6.2 Astra",

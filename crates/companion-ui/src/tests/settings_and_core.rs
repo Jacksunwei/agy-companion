@@ -657,7 +657,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
                 opencode_go: Default::default(),
                 gemini: RedactedGeminiConfig {
                     base_url: "https://generativelanguage.googleapis.com".to_string(),
-                    default_model: "gemini-4-hydrogen".to_string(),
+                    default_model: "gemini-helium".to_string(),
                     enabled_models: default_enabled_gemini_models(),
                     timeout_secs: 900,
                     api_key_configured: true,

@@ -375,6 +375,8 @@ describe("OpenCode Go usage labels & pricing", () => {
       assert.equal(getModelContextWindow(slug), 1_000_000);
       assert.equal(formatModelLabel(slug, []), "DeepSeek V4.1 Flash");
     }
+    assert.deepEqual(getModelListPrice("gemini--gemini-helium~ehigh"), MODEL_LIST_PRICES["gemini-helium"]);
+    assert.equal(formatModelLabel("gemini--gemini-helium~ehigh", []), "Gemini Helium");
     assert.deepEqual(getModelListPrice("gemini--gemini-4-hydrogen~ehigh"), MODEL_LIST_PRICES["gemini-4-hydrogen"]);
     assert.deepEqual(getModelListPrice("codex--gpt-6.2-sol~exhigh"), MODEL_LIST_PRICES["gpt-6.2-sol"]);
     assert.deepEqual(getModelListPrice("or--anthropic~sclaude-opus-5.5~ehigh"), MODEL_LIST_PRICES["anthropic/claude-opus-5.5"]);

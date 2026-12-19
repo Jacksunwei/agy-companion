@@ -40,7 +40,7 @@ fn validates_cloudcode_paths_and_rejects_traversal() {
 
 #[test]
 fn pretty_model_name_formats_gemini_ids_cleanly() {
-    assert_eq!(pretty_model_name("gemini-4-hydrogen"), "Gemini 4 Hydrogen");
+    assert_eq!(pretty_model_name("gemini-helium"), "Gemini Helium");
     assert_eq!(pretty_model_name("gemini-3.8-flash"), "Gemini 3.8 Flash");
     assert_eq!(
         pretty_model_name("gemini-3.1-pro-preview"),
@@ -120,14 +120,14 @@ fn merge_available_models_appends_to_recommended_group0_with_ai_studio_suffix_an
 
     let proxy_models = vec![
         "models/gemini-3.8-flash".to_string(),
-        "gemini-4-hydrogen".to_string(),
+        "gemini-helium".to_string(),
         "gemini-2.5-pro".to_string(), // unsupported legacy model must be skipped
     ];
 
     let merged_bytes = merge_available_models(
         &serde_json::to_vec(&upstream).expect("serialize upstream"),
         &proxy_models,
-        "gemini-4-hydrogen",
+        "gemini-helium",
     )
     .expect("merge succeeds");
     let merged: Value = serde_json::from_slice(&merged_bytes).expect("parse merged");
@@ -145,26 +145,29 @@ fn merge_available_models_appends_to_recommended_group0_with_ai_studio_suffix_an
 
     // Google AI Studio models use "(AI Studio) (Low|Medium|High|XHigh)" labels so Antigravity's
     // parseLabelSlug collapses them into one "(AI Studio)" row with Thinking effort submenu.
-    let h_low = &merged["models"]["companion/gemini-4-hydrogen-low"];
-    let h_xhigh = &merged["models"]["companion/gemini-4-hydrogen-xhigh"];
-    assert_eq!(
-        h_low["modelUrl"],
-        "gemini-api://gemini--gemini-4-hydrogen~elow"
-    );
+    let h_low = &merged["models"]["companion/gemini-helium-low"];
+    let h_xhigh = &merged["models"]["companion/gemini-helium-xhigh"];
+    assert_eq!(h_low["modelUrl"], "gemini-api://gemini--gemini-helium~elow");
     assert_eq!(h_low["thinkingLevel"], 1);
-    assert_eq!(h_low["displayName"], "Gemini 4 Hydrogen (AI Studio) (Low)");
+    assert_eq!(h_low["displayName"], "Gemini Helium (AI Studio) (Low)");
     assert_eq!(
         h_xhigh["modelUrl"],
-        "gemini-api://gemini--gemini-4-hydrogen~exhigh"
+        "gemini-api://gemini--gemini-helium~exhigh"
     );
     assert_eq!(h_xhigh["thinkingLevel"], 7);
-    assert_eq!(
-        h_xhigh["displayName"],
-        "Gemini 4 Hydrogen (AI Studio) (XHigh)"
-    );
+    assert_eq!(h_xhigh["displayName"], "Gemini Helium (AI Studio) (XHigh)");
 
-    // Existing MODEL_PLACEHOLDER_M334 in upstream must NOT be reused.
-    assert_eq!(h_low["model"], "MODEL_PLACEHOLDER_M335");
+    // Helium occupies its dedicated disjoint band M1000..=M1003 regardless of upstream M334.
+    assert_eq!(h_low["model"], "MODEL_PLACEHOLDER_M1000");
+    assert_eq!(
+        merged["models"]["companion/gemini-helium-medium"]["model"],
+        "MODEL_PLACEHOLDER_M1001"
+    );
+    assert_eq!(
+        merged["models"]["companion/gemini-helium-high"]["model"],
+        "MODEL_PLACEHOLDER_M1002"
+    );
+    assert_eq!(h_xhigh["model"], "MODEL_PLACEHOLDER_M1003");
 
     // Legacy 2.5 model must not be injected.
     assert!(
@@ -174,8 +177,8 @@ fn merge_available_models_appends_to_recommended_group0_with_ai_studio_suffix_an
     );
 
     // groupedModels stays in sync with "(AI Studio)" base name and "Extra" display label.
-    let h_group = &merged["groupedModels"]["companion/gemini-4-hydrogen"];
-    assert_eq!(h_group["displayName"], "Gemini 4 Hydrogen (AI Studio)");
+    let h_group = &merged["groupedModels"]["companion/gemini-helium"];
+    assert_eq!(h_group["displayName"], "Gemini Helium (AI Studio)");
     assert_eq!(
         h_group["supportedThinkingLevels"][0]["thinkingSuffix"],
         "low"
@@ -215,10 +218,10 @@ fn merge_available_models_appends_to_recommended_group0_with_ai_studio_suffix_an
         vec![
             "gemini-4-carbon-low",
             "gemini-4-carbon-high",
-            "companion/gemini-4-hydrogen-low",
-            "companion/gemini-4-hydrogen-medium",
-            "companion/gemini-4-hydrogen-high",
-            "companion/gemini-4-hydrogen-xhigh",
+            "companion/gemini-helium-low",
+            "companion/gemini-helium-medium",
+            "companion/gemini-helium-high",
+            "companion/gemini-helium-xhigh",
             "companion/gemini-3.8-flash-low",
             "companion/gemini-3.8-flash-medium",
             "companion/gemini-3.8-flash-high",
@@ -324,8 +327,8 @@ fn merge_available_models_synthesizes_grouped_models_when_upstream_omits_or_empt
     ] {
         let merged_bytes = merge_available_models_all_providers(
             &serde_json::to_vec(&upstream).unwrap(),
-            &["gemini-4-hydrogen".to_string()],
-            "gemini-4-hydrogen",
+            &["gemini-helium".to_string()],
+            "gemini-helium",
             &[],
             "",
             &["gemma4:31b".to_string(), "glm-5.3".to_string()],
@@ -355,8 +358,8 @@ fn merge_available_models_synthesizes_grouped_models_when_upstream_omits_or_empt
 
         // Injected Gemini + Ollama Bool (Off/On) + Ollama Levels (High default) groups are emitted.
         assert_eq!(
-            grouped["companion/gemini-4-hydrogen"]["displayName"],
-            "Gemini 4 Hydrogen (AI Studio)"
+            grouped["companion/gemini-helium"]["displayName"],
+            "Gemini Helium (AI Studio)"
         );
         assert_eq!(
             grouped["companion/gemma4:31b"],
@@ -378,11 +381,7 @@ fn merge_available_models_synthesizes_grouped_models_when_upstream_omits_or_empt
             .as_array()
             .unwrap();
         assert_eq!(group0[0], "gemini-4-neon-low");
-        assert!(
-            group0
-                .iter()
-                .any(|v| v == "companion/gemini-4-hydrogen-xhigh")
-        );
+        assert!(group0.iter().any(|v| v == "companion/gemini-helium-xhigh"));
     }
 }
 
@@ -404,8 +403,8 @@ fn merge_available_models_omits_grouped_models_when_upstream_ids_do_not_match_ef
 
     let merged_bytes = merge_available_models_all_providers(
         &serde_json::to_vec(&upstream).unwrap(),
-        &["gemini-4-hydrogen".to_string()],
-        "gemini-4-hydrogen",
+        &["gemini-helium".to_string()],
+        "gemini-helium",
         &[],
         "",
         &["gemma4:31b".to_string()],
@@ -1511,6 +1510,7 @@ fn merge_available_models_assigns_deterministic_slots_independent_of_default_mod
     });
     let upstream_bytes = serde_json::to_vec(&upstream).unwrap();
     let proxy_models = vec![
+        "gemini-helium".to_string(),
         "gemini-4-hydrogen".to_string(),
         "gemini-4-argon".to_string(),
         "gemini-4-neon".to_string(),
@@ -1532,29 +1532,35 @@ fn merge_available_models_assigns_deterministic_slots_independent_of_default_mod
         (merged, map)
     };
 
-    let (m_hydrogen, slots_hydrogen) = extract_slots("gemini-4-hydrogen");
+    let (m_helium, slots_helium) = extract_slots("gemini-helium");
     let (_, slots_neon) = extract_slots("gemini-4-neon");
     let (_, slots_flash) = extract_slots("gemini-3.8-flash");
     let (_, slots_discovered) = extract_slots("gemini-4-discovered-zeta");
 
     // All slots must remain 100% identical regardless of default_model ordering!
-    assert_eq!(slots_hydrogen, slots_neon);
-    assert_eq!(slots_hydrogen, slots_flash);
-    assert_eq!(slots_hydrogen, slots_discovered);
+    assert_eq!(slots_helium, slots_neon);
+    assert_eq!(slots_helium, slots_flash);
+    assert_eq!(slots_helium, slots_discovered);
 
     // Every assigned slot must be unique and never reuse upstream M334.
-    let unique: HashSet<&String> = slots_hydrogen.values().collect();
-    assert_eq!(unique.len(), slots_hydrogen.len());
+    let unique: HashSet<&String> = slots_helium.values().collect();
+    assert_eq!(unique.len(), slots_helium.len());
     assert!(!unique.contains(&"MODEL_PLACEHOLDER_M334".to_string()));
     assert_eq!(
-        slots_hydrogen
+        slots_helium
+            .get("companion/gemini-helium-low")
+            .map(String::as_str),
+        Some("MODEL_PLACEHOLDER_M1000")
+    );
+    assert_eq!(
+        slots_helium
             .get("companion/gemini-4-hydrogen-low")
             .map(String::as_str),
         Some("MODEL_PLACEHOLDER_M335")
     );
 
     // gemini-4-neon must include XHigh (thinkingLevel: 7).
-    let neon_xhigh = &m_hydrogen["models"]["companion/gemini-4-neon-xhigh"];
+    let neon_xhigh = &m_helium["models"]["companion/gemini-4-neon-xhigh"];
     assert_eq!(neon_xhigh["thinkingLevel"], 7);
     assert_eq!(
         neon_xhigh["displayName"],
@@ -1864,11 +1870,12 @@ fn merge_available_models_orders_proxy_models_from_most_to_least_capable() {
         &[
             "gemini-3.8-flash".to_string(),
             "gemini-4-argon".to_string(),
+            "gemini-helium".to_string(),
             "gemini-4-hydrogen".to_string(),
             "gemini-4-neon".to_string(),
             "gemini-4-carbon".to_string(),
         ],
-        "gemini-4-hydrogen",
+        "gemini-helium",
     )
     .expect("merge succeeds");
     let merged: Value = serde_json::from_slice(&merged_bytes).unwrap();
@@ -1897,6 +1904,7 @@ fn merge_available_models_orders_proxy_models_from_most_to_least_capable() {
         vec![
             "gemini-4-carbon",
             "gemini-4-neon",
+            "gemini-helium",
             "gemini-4-hydrogen",
             "gemini-4-argon",
             "gemini-3.8-flash",
@@ -2227,23 +2235,48 @@ fn merge_available_models_reserves_default_model_under_slot_pressure_and_sorts_d
     let proxy_models = vec![
         "gemini-4-carbon".to_string(),
         "gemini-4-neon".to_string(),
+        "gemini-helium".to_string(),
         "gemini-4-hydrogen".to_string(),
         "gemini-4-argon".to_string(),
         "gemini-3.8-flash".to_string(),
     ];
 
+    let assert_helium_slots = |models: &serde_json::Map<String, Value>| {
+        for (suffix, slot) in [
+            ("low", "MODEL_PLACEHOLDER_M1000"),
+            ("medium", "MODEL_PLACEHOLDER_M1001"),
+            ("high", "MODEL_PLACEHOLDER_M1002"),
+            ("xhigh", "MODEL_PLACEHOLDER_M1003"),
+        ] {
+            let key = format!("companion/gemini-helium-{suffix}");
+            assert_eq!(
+                models
+                    .get(&key)
+                    .and_then(|v| v.get("model"))
+                    .and_then(Value::as_str),
+                Some(slot),
+                "expected {key} in dedicated Helium band"
+            );
+        }
+    };
+
     // Subcase 1: 60 occupied slots (M334..=M393, 6 free out of 66), default_model = gemini-3.8-flash.
-    // default_model must be reserved first, then gemini-4-carbon fills remaining 3 slots,
-    // and picker display order still places gemini-4-carbon before gemini-3.8-flash.
+    // default_model must be reserved first, then gemini-4-carbon fills remaining 3 slots;
+    // gemini-helium is admitted independently in M1000..=M1003.
     let upstream_26 = make_upstream_with_occupied(393);
     let merged_bytes =
         merge_available_models(&upstream_26, &proxy_models, "gemini-3.8-flash").unwrap();
     let merged: Value = serde_json::from_slice(&merged_bytes).unwrap();
     let models = merged["models"].as_object().expect("models object");
+    assert_helium_slots(models);
     let expected_subcase1 = [
         "companion/gemini-4-carbon-low",
         "companion/gemini-4-carbon-medium",
         "companion/gemini-4-carbon-high",
+        "companion/gemini-helium-low",
+        "companion/gemini-helium-medium",
+        "companion/gemini-helium-high",
+        "companion/gemini-helium-xhigh",
         "companion/gemini-3.8-flash-low",
         "companion/gemini-3.8-flash-medium",
         "companion/gemini-3.8-flash-high",
@@ -2255,14 +2288,21 @@ fn merge_available_models_reserves_default_model_under_slot_pressure_and_sorts_d
             .and_then(|v| v.get("model"))
             .and_then(Value::as_str)
             .unwrap_or_else(|| panic!("expected {key} to be injected"));
-        assert!(
-            (394..=399).any(|n| enum_val == format!("MODEL_PLACEHOLDER_M{n}")),
-            "unexpected enum {enum_val} for {key}"
-        );
-        assert!(
-            assigned_enums.insert(enum_val.to_string()),
-            "duplicate enum {enum_val}"
-        );
+        if key.contains("gemini-helium") {
+            assert!(
+                (1000..=1003).any(|n| enum_val == format!("MODEL_PLACEHOLDER_M{n}")),
+                "unexpected helium enum {enum_val} for {key}"
+            );
+        } else {
+            assert!(
+                (394..=399).any(|n| enum_val == format!("MODEL_PLACEHOLDER_M{n}")),
+                "unexpected enum {enum_val} for {key}"
+            );
+            assert!(
+                assigned_enums.insert(enum_val.to_string()),
+                "duplicate enum {enum_val}"
+            );
+        }
     }
     assert_eq!(assigned_enums.len(), 6);
     assert!(!models.contains_key("companion/gemini-4-neon-low"));
@@ -2283,15 +2323,20 @@ fn merge_available_models_reserves_default_model_under_slot_pressure_and_sorts_d
 
     // Subcase 2: 26 occupied slots (6 free), default_model = gemini-4-carbon.
     // 4-variant neon/hydrogen must be skipped via `continue` so 3-variant argon fills
-    // the remaining 3 slots, with display order carbon -> argon.
+    // the remaining 3 slots, with display order carbon -> helium -> argon.
     let merged2_bytes =
         merge_available_models(&upstream_26, &proxy_models, "gemini-4-carbon").unwrap();
     let merged2: Value = serde_json::from_slice(&merged2_bytes).unwrap();
     let models2 = merged2["models"].as_object().expect("models object");
+    assert_helium_slots(models2);
     let expected_subcase2 = [
         "companion/gemini-4-carbon-low",
         "companion/gemini-4-carbon-medium",
         "companion/gemini-4-carbon-high",
+        "companion/gemini-helium-low",
+        "companion/gemini-helium-medium",
+        "companion/gemini-helium-high",
+        "companion/gemini-helium-xhigh",
         "companion/gemini-4-argon-low",
         "companion/gemini-4-argon-medium",
         "companion/gemini-4-argon-high",
@@ -2315,18 +2360,19 @@ fn merge_available_models_reserves_default_model_under_slot_pressure_and_sorts_d
     assert_eq!(injected_order2, expected_subcase2);
 
     // Subcase 3: 63 occupied slots (M334..=M396, 3 free out of 66), default_model = gemini-3.8-flash.
-    // Only gemini-3.8-flash-{low,medium,high} should be injected using M397..=M399.
+    // Only gemini-3.8-flash-{low,medium,high} fit in M397..=M399; Helium remains M1000..=M1003.
     let upstream_29 = make_upstream_with_occupied(396);
     let merged3_bytes =
         merge_available_models(&upstream_29, &proxy_models, "gemini-3.8-flash").unwrap();
     let merged3: Value = serde_json::from_slice(&merged3_bytes).unwrap();
     let models3 = merged3["models"].as_object().expect("models object");
+    assert_helium_slots(models3);
     let injected_keys3: Vec<&str> = models3
         .keys()
         .map(String::as_str)
         .filter(|k| k.starts_with("companion/"))
         .collect();
-    assert_eq!(injected_keys3.len(), 3);
+    assert_eq!(injected_keys3.len(), 7);
     let mut enums3 = HashSet::new();
     for suffix in ["low", "medium", "high"] {
         let key = format!("companion/gemini-3.8-flash-{suffix}");
@@ -2481,7 +2527,7 @@ fn merge_available_models_empty_proxy_models_injects_zero_models_even_with_valid
     }))
     .unwrap();
 
-    let merged = merge_available_models(&upstream, &[], "gemini-4-hydrogen").unwrap();
+    let merged = merge_available_models(&upstream, &[], "gemini-helium").unwrap();
     let parsed: Value = serde_json::from_slice(&merged).unwrap();
     let models = parsed["models"].as_object().unwrap();
     assert!(
@@ -2506,12 +2552,9 @@ fn merge_available_models_does_not_force_default_model_when_omitted_from_enabled
     }))
     .unwrap();
 
-    let merged = merge_available_models(
-        &upstream,
-        &["gemini-4-carbon".to_string()],
-        "gemini-4-hydrogen",
-    )
-    .unwrap();
+    let merged =
+        merge_available_models(&upstream, &["gemini-4-carbon".to_string()], "gemini-helium")
+            .unwrap();
     let parsed: Value = serde_json::from_slice(&merged).unwrap();
     let injected: Vec<&String> = parsed["models"]
         .as_object()
@@ -2533,13 +2576,13 @@ fn merge_available_models_does_not_force_default_model_when_omitted_from_enabled
         );
     }
     assert!(
-        !injected.iter().any(|k| k.contains("gemini-4-hydrogen")),
+        !injected.iter().any(|k| k.contains("gemini-helium")),
         "default_model omitted from enabled_models must not be injected: {injected:?}"
     );
 }
 
 #[test]
-fn merge_available_models_default_three_enabled_models_use_11_of_32_slots_in_capability_order() {
+fn merge_available_models_default_enabled_model_uses_4_slots_in_helium_band() {
     let upstream = serde_json::to_vec(&json!({
         "models": {
             "gemini-4-carbon-high": {
@@ -2557,7 +2600,7 @@ fn merge_available_models_default_three_enabled_models_use_11_of_32_slots_in_cap
     .unwrap();
 
     let enabled = companion_core::default_enabled_gemini_models();
-    let merged = merge_available_models(&upstream, &enabled, "gemini-4-hydrogen").unwrap();
+    let merged = merge_available_models(&upstream, &enabled, "gemini-helium").unwrap();
     let parsed: Value = serde_json::from_slice(&merged).unwrap();
     let models = parsed["models"].as_object().unwrap();
 
@@ -2568,29 +2611,28 @@ fn merge_available_models_default_three_enabled_models_use_11_of_32_slots_in_cap
         .collect();
     assigned_slots.sort();
 
-    assert_eq!(assigned_slots.len(), 11, "default 3 models use 11/32 slots");
+    assert_eq!(
+        assigned_slots.len(),
+        4,
+        "default enabled Helium uses 4 slots"
+    );
     assert_eq!(
         assigned_slots,
         vec![
-            "MODEL_PLACEHOLDER_M334",
-            "MODEL_PLACEHOLDER_M335",
-            "MODEL_PLACEHOLDER_M336",
-            "MODEL_PLACEHOLDER_M337",
-            "MODEL_PLACEHOLDER_M341",
-            "MODEL_PLACEHOLDER_M342",
-            "MODEL_PLACEHOLDER_M343",
-            "MODEL_PLACEHOLDER_M344",
-            "MODEL_PLACEHOLDER_M345",
-            "MODEL_PLACEHOLDER_M346",
-            "MODEL_PLACEHOLDER_M347",
+            "MODEL_PLACEHOLDER_M1000",
+            "MODEL_PLACEHOLDER_M1001",
+            "MODEL_PLACEHOLDER_M1002",
+            "MODEL_PLACEHOLDER_M1003",
         ]
     );
-    assert!(
-        !models
-            .keys()
-            .any(|k| k.contains("argon") || k.contains("3.8-flash")),
-        "disabled curated models must not be injected"
-    );
+    for disabled in ["carbon", "neon", "hydrogen", "argon", "3.8-flash"] {
+        assert!(
+            !models
+                .keys()
+                .any(|k| k.starts_with("companion/") && k.contains(disabled)),
+            "disabled curated model {disabled} must not be injected"
+        );
+    }
 
     let sort_ids: Vec<&str> = parsed["agentModelSorts"][0]["groups"][0]["modelIds"]
         .as_array()
@@ -2599,18 +2641,14 @@ fn merge_available_models_default_three_enabled_models_use_11_of_32_slots_in_cap
         .filter_map(Value::as_str)
         .filter(|id| id.starts_with("companion/"))
         .collect();
-    let first_carbon = sort_ids
-        .iter()
-        .position(|id| id.contains("carbon"))
-        .unwrap();
-    let first_neon = sort_ids.iter().position(|id| id.contains("neon")).unwrap();
-    let first_hydrogen = sort_ids
-        .iter()
-        .position(|id| id.contains("hydrogen"))
-        .unwrap();
-    assert!(
-        first_carbon < first_neon && first_neon < first_hydrogen,
-        "expected Carbon -> Neon -> Hydrogen order, got {sort_ids:?}"
+    assert_eq!(
+        sort_ids,
+        vec![
+            "companion/gemini-helium-low",
+            "companion/gemini-helium-medium",
+            "companion/gemini-helium-high",
+            "companion/gemini-helium-xhigh",
+        ]
     );
 }
 
@@ -3179,7 +3217,7 @@ fn copy_safe_response_headers_preserves_multiple_content_encoding_headers() {
 }
 
 #[test]
-fn merge_available_models_multi_provider_allocates_31_of_32_slots_with_explicit_codex_metadata() {
+fn merge_available_models_multi_provider_allocates_35_slots_with_explicit_codex_metadata() {
     let upstream = json!({
         "models": {
             "gemini-4-carbon-high": {
@@ -3219,15 +3257,15 @@ fn merge_available_models_multi_provider_allocates_31_of_32_slots_with_explicit_
     let merged_bytes = merge_available_models_multi_provider(
         &serde_json::to_vec(&upstream).unwrap(),
         &all_gemini,
-        "gemini-4-hydrogen",
+        "gemini-helium",
         &all_codex,
         "gpt-6.2-sol",
     )
-    .expect("merge all 5 gemini + 4 codex");
+    .expect("merge all 6 gemini + 4 codex");
     let merged: Value = serde_json::from_slice(&merged_bytes).expect("valid json");
     let models = merged["models"].as_object().expect("models");
 
-    // Verify exact slot partition: 17 Gemini (M334..=M350) + 14 Codex (M351..=M364) = 31 unique slots.
+    // Verify exact slot partition: 17 Gemini (M334..=M350) + 4 Helium (M1000..=M1003) + 14 Codex (M351..=M364) = 35 unique slots.
     let expected_codex_slots = [
         (
             "companion/gpt-6.3-astra-low",
@@ -3339,7 +3377,23 @@ fn merge_available_models_multi_provider_allocates_31_of_32_slots_with_explicit_
             );
         }
     }
-    assert_eq!(seen_enums.len(), 31, "17 Gemini + 14 Codex = 31 slots");
+    assert_eq!(
+        seen_enums.len(),
+        35,
+        "17 Gemini + 4 Helium + 14 Codex = 35 slots"
+    );
+    assert_eq!(
+        models["companion/gemini-4-hydrogen-low"]["model"],
+        "MODEL_PLACEHOLDER_M334"
+    );
+    assert_eq!(
+        models["companion/gemini-helium-low"]["model"],
+        "MODEL_PLACEHOLDER_M1000"
+    );
+    assert_eq!(
+        models["companion/gemini-helium-xhigh"]["model"],
+        "MODEL_PLACEHOLDER_M1003"
+    );
     assert!(
         !seen_enums.contains("MODEL_PLACEHOLDER_M365"),
         "M365 remains spare"
@@ -3453,20 +3507,17 @@ fn merge_available_models_multi_provider_codex_only_and_slot_pressure_default_re
     });
     let tight_bytes = merge_available_models_multi_provider(
         &serde_json::to_vec(&tight_upstream).unwrap(),
-        &[
-            "gemini-4-carbon".to_string(),
-            "gemini-4-hydrogen".to_string(),
-        ],
-        "gemini-4-hydrogen",
+        &["gemini-4-carbon".to_string(), "gemini-helium".to_string()],
+        "gemini-helium",
         &["gpt-6.2-astra".to_string(), "gpt-6.2-sol".to_string()],
         "gpt-6.2-sol",
     )
     .expect("tight merge");
     let tight: Value = serde_json::from_slice(&tight_bytes).unwrap();
     let models = tight["models"].as_object().unwrap();
-    assert!(models.contains_key("companion/gemini-4-hydrogen-high"));
+    assert!(models.contains_key("companion/gemini-helium-high"));
     assert!(models.contains_key("companion/gpt-6.2-sol-high"));
-    assert!(!models.contains_key("companion/gemini-4-carbon-high"));
+    assert!(models.contains_key("companion/gemini-4-carbon-high"));
     assert!(!models.contains_key("companion/gpt-6.2-astra-high"));
 }
 
@@ -3789,13 +3840,13 @@ fn merge_available_models_all_providers_pins_ollama_effort_variants_m365_to_m392
     let merged_bytes = merge_available_models_all_providers(
         &serde_json::to_vec(&upstream).unwrap(),
         &all_gemini,
-        "gemini-4-hydrogen",
+        "gemini-helium",
         &all_codex,
         "gpt-6.2-sol",
         &all_ollama,
         "kimi-k3.1-pro",
     )
-    .expect("merge all 5 gemini + 4 codex + 12 ollama");
+    .expect("merge all 6 gemini + 4 codex + 12 ollama");
     let merged: Value = serde_json::from_slice(&merged_bytes).expect("valid json");
     let models = merged["models"].as_object().expect("models");
 
@@ -3811,14 +3862,22 @@ fn merge_available_models_all_providers_pins_ollama_effort_variants_m365_to_m392
     }
     assert_eq!(
         seen_enums.len(),
-        62,
-        "17 Gemini + 14 Codex + 12 Ollama base/default + 16 Ollama extra effort + 3 Ollama Bool Off = 62 slots"
+        66,
+        "17 Gemini + 4 Helium + 14 Codex + 12 Ollama base/default + 16 Ollama extra effort + 3 Ollama Bool Off = 66 slots"
     );
 
-    // Gemini M334..=M350 and Codex M351..=M364 remain untouched.
+    // Gemini M334..=M350, Helium M1000..=M1003, and Codex M351..=M364 remain untouched.
     assert_eq!(
         models["companion/gemini-4-hydrogen-low"]["model"],
         "MODEL_PLACEHOLDER_M334"
+    );
+    assert_eq!(
+        models["companion/gemini-helium-low"]["model"],
+        "MODEL_PLACEHOLDER_M1000"
+    );
+    assert_eq!(
+        models["companion/gemini-helium-xhigh"]["model"],
+        "MODEL_PLACEHOLDER_M1003"
     );
     assert_eq!(
         models["companion/gpt-6.3-astra-low"]["model"],
@@ -4750,7 +4809,7 @@ fn ollama_icon_family_maps_all_curated_and_dynamic_slugs_deterministically() {
 }
 
 #[test]
-fn merge_available_models_all_providers_injects_icons_preserves_builtins_and_bounds_66_slot_size() {
+fn merge_available_models_all_providers_injects_icons_preserves_builtins_and_bounds_70_slot_size() {
     use super::icons::{ModelIconFamily, model_icon_details_json};
 
     // 1. Upstream preservation vs fallback on Gemini (AI Studio), untouched built-ins & groupedModels,
@@ -4770,9 +4829,9 @@ fn merge_available_models_all_providers_injects_icons_preserves_builtins_and_bou
                 "model": "MODEL_PLACEHOLDER_M428",
                 "displayName": "Gemini 4 Neon (High)"
             },
-            "gemini-4-hydrogen-high": {
+            "gemini-helium-high": {
                 "model": "MODEL_PLACEHOLDER_M429",
-                "displayName": "Gemini 4 Hydrogen (High)",
+                "displayName": "Gemini Helium (High)",
                 "iconDetails": null
             },
             "gemini-4-argon-high": {
@@ -4815,7 +4874,7 @@ fn merge_available_models_all_providers_injects_icons_preserves_builtins_and_bou
     let gemini_models = vec![
         "gemini-4-carbon".to_string(),
         "gemini-4-neon".to_string(),
-        "gemini-4-hydrogen".to_string(),
+        "gemini-helium".to_string(),
         "gemini-4-argon".to_string(),
         "gemini-3.8-flash".to_string(),
     ];
@@ -4841,7 +4900,7 @@ fn merge_available_models_all_providers_injects_icons_preserves_builtins_and_bou
     let merged_bytes = merge_available_models_all_providers(
         &serde_json::to_vec(&upstream).unwrap(),
         &gemini_models,
-        "gemini-4-hydrogen",
+        "gemini-helium",
         &codex_models,
         "gpt-6.2-astra",
         &ollama_models,
@@ -4863,8 +4922,8 @@ fn merge_available_models_all_providers_injects_icons_preserves_builtins_and_bou
     let expected_gemini_fallback = model_icon_details_json(ModelIconFamily::Gemini);
     for fallback_key in [
         "companion/gemini-4-neon-high",
-        "companion/gemini-4-hydrogen-low",
-        "companion/gemini-4-hydrogen-xhigh",
+        "companion/gemini-helium-low",
+        "companion/gemini-helium-xhigh",
         "companion/gemini-4-argon-high",
         "companion/gemini-3.8-flash-high",
     ] {
@@ -4956,9 +5015,10 @@ fn merge_available_models_all_providers_injects_icons_preserves_builtins_and_bou
         );
     }
 
-    // 2. Full 66-slot (M334..=M399) multi-provider catalog size bounds (all 5 curated Gemini +
+    // 2. Full 70-slot multi-provider catalog size bounds (all 6 curated Gemini +
     //    all 4 curated Codex M351..=M364 + all 12 curated Ollama M365..=M395 + 4 dynamic dual-URI
-    //    Ollama M396..=M399, with empty upstream so Gemini also embeds full SVG data URIs).
+    //    Ollama M396..=M399 + 4 Helium M1000..=M1003, with empty upstream so Gemini also embeds
+    //    full SVG data URIs).
     let all_gemini: Vec<String> = companion_core::CURATED_GEMINI_MODELS
         .iter()
         .map(|m| m.id.to_string())
@@ -4985,16 +5045,32 @@ fn merge_available_models_all_providers_injects_icons_preserves_builtins_and_bou
     let full_bytes = merge_available_models_all_providers(
         &serde_json::to_vec(&empty_upstream).unwrap(),
         &all_gemini,
-        "gemini-4-hydrogen",
+        "gemini-helium",
         &all_codex,
         "gpt-6.2-sol",
         &all_ollama,
         "kimi-k3.1-pro",
     )
-    .expect("full 66-slot merge");
+    .expect("full 70-slot merge");
     let mut full_val: Value = serde_json::from_slice(&full_bytes).unwrap();
     let full_models = full_val["models"].as_object_mut().unwrap();
-    assert_eq!(full_models.len(), 66, "expected all 66 M334..=M399 slots");
+    assert_eq!(
+        full_models.len(),
+        70,
+        "expected all 70 slots incl Helium M1000..=M1003"
+    );
+    assert_eq!(
+        full_models["companion/gemini-4-hydrogen-low"]["model"],
+        "MODEL_PLACEHOLDER_M334"
+    );
+    assert_eq!(
+        full_models["companion/gemini-helium-low"]["model"],
+        "MODEL_PLACEHOLDER_M1000"
+    );
+    assert_eq!(
+        full_models["companion/gemini-helium-xhigh"]["model"],
+        "MODEL_PLACEHOLDER_M1003"
+    );
 
     // Verify all 14 curated Codex variants M351..=M364 carry OpenAi {uri, darkUri} before stripping.
     for (key, entry) in full_models.iter() {
@@ -5053,7 +5129,7 @@ async fn wake_rotation_advances_epoch_while_preserving_routing_cache() {
                         (
                             StatusCode::OK,
                             [(header::CONTENT_TYPE, "application/json")],
-                            r#"{"models":{"gemini-4-hydrogen":{"model":"MODEL_PLACEHOLDER_M334"}}}"#,
+                            r#"{"models":{"gemini-helium":{"model":"MODEL_PLACEHOLDER_M334"}}}"#,
                         )
                     }
                 }
@@ -5316,7 +5392,7 @@ fn merge_available_models_with_openrouter_uses_disjoint_m700_band_decoupled_keys
     let merged_bytes = merge_available_models_with_openrouter(
         &serde_json::to_vec(&upstream).unwrap(),
         &all_gemini,
-        "gemini-4-hydrogen",
+        "gemini-helium",
         &all_codex,
         "gpt-6.3-astra",
         &all_ollama,
@@ -5338,6 +5414,10 @@ fn merge_available_models_with_openrouter_uses_disjoint_m700_band_decoupled_keys
     assert_eq!(
         models["companion/gemini-4-hydrogen-low"]["model"],
         "MODEL_PLACEHOLDER_M334"
+    );
+    assert_eq!(
+        models["companion/gemini-helium-low"]["model"],
+        "MODEL_PLACEHOLDER_M1000"
     );
     assert_eq!(
         models["companion/gpt-6.3-astra-low"]["model"],
@@ -6484,4 +6564,145 @@ async fn load_code_assist_forwards_aicode_account_track_header() {
     );
 
     srv.abort();
+}
+
+#[test]
+fn merge_available_models_accepts_hydrogen_on_explicit_enabled_list() {
+    let upstream = serde_json::to_vec(&json!({
+        "models": {},
+        "agentModelSorts": [{
+            "displayName": "Recommended",
+            "groups": [{ "displayName": "Models", "modelIds": [] }]
+        }]
+    }))
+    .unwrap();
+
+    let merged = merge_available_models(
+        &upstream,
+        &["gemini-4-hydrogen".to_string()],
+        "gemini-4-hydrogen",
+    )
+    .expect("hydrogen merge succeeds");
+    let parsed: Value = serde_json::from_slice(&merged).unwrap();
+    let models = parsed["models"].as_object().expect("models object");
+
+    let mut slots = HashSet::new();
+    for (suffix, effort) in [
+        ("low", "Low"),
+        ("medium", "Medium"),
+        ("high", "High"),
+        ("xhigh", "XHigh"),
+    ] {
+        let key = format!("companion/gemini-4-hydrogen-{suffix}");
+        let entry = models
+            .get(&key)
+            .unwrap_or_else(|| panic!("hydrogen variant {key} must be injected"));
+        assert_eq!(
+            entry["modelUrl"],
+            format!("gemini-api://gemini--gemini-4-hydrogen~e{suffix}")
+        );
+        assert_eq!(
+            entry["displayName"],
+            format!("Gemini 4 Hydrogen (AI Studio) ({effort})")
+        );
+        let slot = entry["model"].as_str().expect("slot string").to_string();
+        assert!(
+            (334..=399).any(|n| slot == format!("MODEL_PLACEHOLDER_M{n}")),
+            "hydrogen slot {slot} must stay inside M334..=M399"
+        );
+        assert!(slots.insert(slot), "duplicate hydrogen slot");
+    }
+    assert_eq!(slots.len(), 4);
+}
+
+fn catalog_with_occupied_slots(slots: impl IntoIterator<Item = u32>) -> Vec<u8> {
+    let mut models = Map::new();
+    for slot in slots {
+        models.insert(
+            format!("occupied-{slot}"),
+            json!({
+                "model": format!("MODEL_PLACEHOLDER_M{slot}"),
+                "displayName": format!("Occupied {slot}")
+            }),
+        );
+    }
+    serde_json::to_vec(&json!({
+        "models": Value::Object(models),
+        "agentModelSorts": [{
+            "displayName": "Recommended",
+            "groups": [{ "displayName": "Models", "modelIds": [] }]
+        }]
+    }))
+    .unwrap()
+}
+
+#[test]
+fn merge_available_models_helium_band_probes_past_occupied_m1000() {
+    let upstream = catalog_with_occupied_slots([1000]);
+    let merged = merge_available_models(&upstream, &["gemini-helium".to_string()], "gemini-helium")
+        .expect("helium merge succeeds");
+    let parsed: Value = serde_json::from_slice(&merged).unwrap();
+    let models = parsed["models"].as_object().expect("models object");
+
+    assert_eq!(models["occupied-1000"]["model"], "MODEL_PLACEHOLDER_M1000");
+    for (suffix, slot) in [
+        ("low", "MODEL_PLACEHOLDER_M1001"),
+        ("medium", "MODEL_PLACEHOLDER_M1002"),
+        ("high", "MODEL_PLACEHOLDER_M1003"),
+        ("xhigh", "MODEL_PLACEHOLDER_M1004"),
+    ] {
+        let key = format!("companion/gemini-helium-{suffix}");
+        assert_eq!(
+            models.get(&key).and_then(|v| v["model"].as_str()),
+            Some(slot),
+            "expected {key} to probe within Helium band"
+        );
+    }
+}
+
+#[test]
+fn merge_available_models_helium_band_omits_atomically_when_fewer_than_four_slots_free() {
+    // 97 occupied slots in M1000..=M1099 leaves only 3 free -> Helium must be omitted atomically.
+    let upstream = catalog_with_occupied_slots(1000..=1096);
+    let merged = merge_available_models(&upstream, &["gemini-helium".to_string()], "gemini-helium")
+        .expect("helium merge succeeds");
+    let parsed: Value = serde_json::from_slice(&merged).unwrap();
+    let models = parsed["models"].as_object().expect("models object");
+    assert!(
+        !models.keys().any(|k| k.starts_with("companion/")),
+        "Helium must not be partially injected when the band lacks 4 slots: {models:?}"
+    );
+    assert!(
+        parsed
+            .get("groupedModels")
+            .and_then(Value::as_object)
+            .is_none_or(|g| !g.contains_key("companion/gemini-helium")),
+        "partial Helium group must not be emitted"
+    );
+}
+
+#[test]
+fn merge_available_models_admits_helium_when_m334_to_m399_are_full() {
+    let upstream = catalog_with_occupied_slots(334..=399);
+    let merged = merge_available_models(&upstream, &["gemini-helium".to_string()], "gemini-helium")
+        .expect("helium merge succeeds");
+    let parsed: Value = serde_json::from_slice(&merged).unwrap();
+    let models = parsed["models"].as_object().expect("models object");
+    for (suffix, slot) in [
+        ("low", "MODEL_PLACEHOLDER_M1000"),
+        ("medium", "MODEL_PLACEHOLDER_M1001"),
+        ("high", "MODEL_PLACEHOLDER_M1002"),
+        ("xhigh", "MODEL_PLACEHOLDER_M1003"),
+    ] {
+        let key = format!("companion/gemini-helium-{suffix}");
+        assert_eq!(
+            models.get(&key).and_then(|v| v["model"].as_str()),
+            Some(slot),
+            "Helium must stay admitted in its own band when M334..=M399 is full"
+        );
+    }
+    assert_eq!(
+        parsed["groupedModels"]["companion/gemini-helium"]["displayName"],
+        "Gemini Helium (AI Studio)"
+    );
 }

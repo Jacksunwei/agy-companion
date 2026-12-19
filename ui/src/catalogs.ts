@@ -17,9 +17,7 @@ import type {
 export const PLACEHOLDER_API_KEY = "agy-companion-local";
 
 export const DEFAULT_ENABLED_MODELS: ReadonlyArray<string> = [
-  "gemini-4-carbon",
-  "gemini-4-neon",
-  "gemini-4-hydrogen",
+  "gemini-helium",
 ];
 
 export const CURATED_MODEL_CATALOG: ReadonlyArray<CuratedModelInfo> = [
@@ -27,7 +25,7 @@ export const CURATED_MODEL_CATALOG: ReadonlyArray<CuratedModelInfo> = [
     id: "gemini-4-carbon",
     label: "4 Carbon",
     displayName: "Gemini 4 Carbon",
-    defaultOn: true,
+    defaultOn: false,
     desc: "Best for deep verification, hard debugging, security audits, and long-horizon tasks.",
     meta: "Strongest reasoning \u00b7 Deliberate \u00b7 Paid API tier",
   },
@@ -35,15 +33,23 @@ export const CURATED_MODEL_CATALOG: ReadonlyArray<CuratedModelInfo> = [
     id: "gemini-4-neon",
     label: "4 Neon",
     displayName: "Gemini 4 Neon",
-    defaultOn: true,
+    defaultOn: false,
     desc: "Best for complex multi-file coding, refactoring, and analysis with faster turnaround than Carbon.",
     meta: "Frontier quality \u00b7 Balanced speed \u00b7 Paid API tier",
+  },
+  {
+    id: "gemini-helium",
+    label: "Helium",
+    displayName: "Gemini Helium",
+    defaultOn: true,
+    desc: "Best for fast everyday coding, high-volume tasks, parallel subagent workflows, and scoped edits with high token efficiency.",
+    meta: "Fast & efficient \u00b7 Free & Paid API tiers",
   },
   {
     id: "gemini-4-hydrogen",
     label: "4 Hydrogen",
     displayName: "Gemini 4 Hydrogen",
-    defaultOn: true,
+    defaultOn: false,
     desc: "Best for fast everyday coding, routine edits, and parallel agent workflows at lower cost.",
     meta: "Fast & efficient \u00b7 Free & Paid API tiers",
   },
@@ -422,7 +428,7 @@ export const DEFAULT_CONFIG: RedactedConfig = {
   providers: {
     gemini: {
       base_url: "https://generativelanguage.googleapis.com",
-      default_model: "gemini-4-hydrogen",
+      default_model: "gemini-helium",
       enabled_models: [...DEFAULT_ENABLED_MODELS],
       timeout_secs: 900,
       api_key_configured: false,

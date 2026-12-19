@@ -39,7 +39,7 @@ import {
   type ThemeMediaQueryListLike,
 } from "../src/dom.ts";
 import { installFakeDom } from "./fake_dom.ts";
-import { CURATED_MODEL_CATALOG, CURATED_OLLAMA_MODEL_CATALOG } from "../src/catalogs.ts";
+import { CURATED_MODEL_CATALOG, CURATED_OLLAMA_MODEL_CATALOG, DEFAULT_ENABLED_MODELS } from "../src/catalogs.ts";
 import { parseSettingsSnapshot } from "../src/decoders.ts";
 import {
   type SettingsSnapshot,
@@ -265,12 +265,12 @@ describe("ui/src/state.ts pure state helpers", () => {
   });
 
   it("toggleEnabledModel preserves catalog ordering, supports [] pause, preserves extras, and does not mutate input", () => {
-    const input = ["gemini-4-hydrogen", "gemini-4-carbon"];
+    const input = ["gemini-helium", "gemini-4-carbon"];
     const snapshotBefore = [...input];
 
     // Adding a model sorts curated items in catalog order
     const added = toggleEnabledModel(input, "gemini-4-neon");
-    assert.deepEqual(added, ["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"]);
+    assert.deepEqual(added, ["gemini-4-carbon", "gemini-4-neon", "gemini-helium"]);
     assert.deepEqual(input, snapshotBefore);
 
     // Toggling off the last remaining model produces [] (0-model pause)
@@ -282,15 +282,40 @@ describe("ui/src/state.ts pure state helpers", () => {
     assert.deepEqual(restored, ["gemini-3.8-flash"]);
 
     // Extra/custom persisted IDs stay after curated catalog entries
-    const withExtra = toggleEnabledModel(["custom-model", "gemini-4-hydrogen"], "gemini-4-carbon");
-    assert.deepEqual(withExtra, ["gemini-4-carbon", "gemini-4-hydrogen", "custom-model"]);
+    const withExtra = toggleEnabledModel(["custom-model", "gemini-helium"], "gemini-4-carbon");
+    assert.deepEqual(withExtra, ["gemini-4-carbon", "gemini-helium", "custom-model"]);
     assert.deepEqual(toggleEnabledModel(withExtra, "custom-model"), [
       "gemini-4-carbon",
-      "gemini-4-hydrogen",
+      "gemini-helium",
     ]);
 
+    // Both Helium and Hydrogen stay curated in catalog order
+    assert.deepEqual(
+      toggleEnabledModel(["gemini-4-hydrogen", "gemini-4-carbon"], "gemini-4-neon"),
+      ["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"],
+    );
+    assert.deepEqual(
+      toggleEnabledModel(["gemini-4-hydrogen", "gemini-4-carbon"], "gemini-helium"),
+      ["gemini-4-carbon", "gemini-helium", "gemini-4-hydrogen"],
+    );
+
     // Catalog invariant check
-    assert.equal(CURATED_MODEL_CATALOG[0].id, "gemini-4-carbon");
+    assert.deepEqual(DEFAULT_ENABLED_MODELS, ["gemini-helium"]);
+    assert.deepEqual(
+      CURATED_MODEL_CATALOG.filter((m) => m.defaultOn).map((m) => m.id),
+      ["gemini-helium"],
+    );
+    assert.deepEqual(
+      CURATED_MODEL_CATALOG.map((m) => m.id),
+      [
+        "gemini-4-carbon",
+        "gemini-4-neon",
+        "gemini-helium",
+        "gemini-4-hydrogen",
+        "gemini-4-argon",
+        "gemini-3.8-flash",
+      ],
+    );
 
     // Ollama catalog ordering & :tag ID preservation
     const ollamaAdded = toggleEnabledModel(

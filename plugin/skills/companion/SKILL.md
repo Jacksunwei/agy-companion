@@ -22,8 +22,8 @@ Open the bundled Sidecar Web UI in Antigravity's auxiliary pane with `[Antigravi
 - **Settings** — subscription quotas, multi-provider model configuration, and advanced controls:
   - **Antigravity subscription quota card:** Displays your active plan tier and 5-hour / weekly quota limits when signed in to Antigravity.
   - **Google AI Studio (`auth/gemini.json`):** Paste a write-only key (**`Get API key ↗`** at `https://aistudio.google.com/api-keys`), **Save**, **Test**, or **Clear**, and toggle **`Enabled models`** chips:
-    - Default ON: **`4 Carbon`** (`gemini-4-carbon`), **`4 Neon`** (`gemini-4-neon`), **`4 Hydrogen`** (`gemini-4-hydrogen`).
-    - Optional OFF: **`4 Argon`** (`gemini-4-argon`), **`3.8 Flash`** (`gemini-3.8-flash`).
+    - Default ON: **`Helium`** (`gemini-helium`).
+    - Optional OFF: **`4 Carbon`** (`gemini-4-carbon`), **`4 Neon`** (`gemini-4-neon`), **`4 Hydrogen`** (`gemini-4-hydrogen`), **`4 Argon`** (`gemini-4-argon`), **`3.8 Flash`** (`gemini-3.8-flash`).
   - **OpenAI Codex (`auth/codex.json`):** One-click **`Sign in with ChatGPT ↗`** OAuth (with inline callback fallback), **Test**, **Sign out**, live **5-hour / Weekly** quota bars, and **`Enabled models`**:
     - Default ON: **`6.3 Astra`** (`gpt-6.3-astra`), **`6.2 Sol`** (`gpt-6.2-sol`).
     - Optional OFF: **`6.1 Terra`** (`gpt-6.1-terra`), **`6 Luna`** (`gpt-6-luna`).

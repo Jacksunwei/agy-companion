@@ -16,7 +16,7 @@ fn defaults_to_schema_version_1_nested_layout() {
         cfg.providers.gemini.base_url,
         "https://generativelanguage.googleapis.com"
     );
-    assert_eq!(cfg.providers.gemini.default_model, "gemini-4-hydrogen");
+    assert_eq!(cfg.providers.gemini.default_model, "gemini-helium");
     assert_eq!(cfg.providers.gemini.timeout_secs, 900);
     assert!(cfg.usage_dir.is_none());
     assert!(cfg.validate().is_ok());
@@ -105,6 +105,10 @@ fn rejects_zero_timeout_bad_schema_and_bad_model_including_bug4_cases() {
         "gemini-5-",
         "gemini-5.",
         "gemini-5pro",
+        "gemini-helium-",
+        "gemini-helium.",
+        "gemini-heliumx",
+        "gemini-pro",
         "gemma3:4b",
         "gpt-4o",
     ] {
@@ -117,6 +121,8 @@ fn rejects_zero_timeout_bad_schema_and_bad_model_including_bug4_cases() {
     }
 
     for good_model in [
+        "gemini-helium",
+        "gemini-helium-preview",
         "gemini-4-hydrogen",
         "gemini-4-argon",
         "gemini-4-neon",

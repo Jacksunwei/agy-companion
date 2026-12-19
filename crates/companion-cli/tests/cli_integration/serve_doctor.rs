@@ -40,7 +40,7 @@ fn serve_rejects_non_loopback_config_and_port_zero() {
     let bad_host = temp.path().join("bad_host.json");
     fs::write(
         &bad_host,
-        r#"{"schema_version":1,"proxy":{"host":"0.0.0.0","port":4141},"providers":{"gemini":{"base_url":"https://generativelanguage.googleapis.com","api_key":"AIzaSyServeBadHostSecret111","default_model":"gemini-4-hydrogen","timeout_secs":900}}}"#,
+        r#"{"schema_version":1,"proxy":{"host":"0.0.0.0","port":4141},"providers":{"gemini":{"base_url":"https://generativelanguage.googleapis.com","api_key":"AIzaSyServeBadHostSecret111","default_model":"gemini-helium","timeout_secs":900}}}"#,
     )
     .expect("write bad_host");
     let out = isolated_cli_command(temp.path())
@@ -69,7 +69,7 @@ fn serve_rejects_non_loopback_config_and_port_zero() {
     let bad_url = temp.path().join("bad_url.json");
     fs::write(
         &bad_url,
-        r#"{"schema_version":1,"proxy":{"host":"127.0.0.1","port":4141},"providers":{"gemini":{"base_url":"http://evil.com","api_key":"AIzaSyServeBadUrlSecret222","default_model":"gemini-4-hydrogen","timeout_secs":900}}}"#,
+        r#"{"schema_version":1,"proxy":{"host":"127.0.0.1","port":4141},"providers":{"gemini":{"base_url":"http://evil.com","api_key":"AIzaSyServeBadUrlSecret222","default_model":"gemini-helium","timeout_secs":900}}}"#,
     )
     .expect("write bad_url");
     let out = isolated_cli_command(temp.path())
@@ -396,7 +396,7 @@ fn models_json_flag_emits_valid_custom_models_config_for_custom_port() {
     let models = parsed["customModelsConfig"]["customModels"]
         .as_array()
         .expect("customModels array");
-    assert_eq!(models.len(), 5);
+    assert_eq!(models.len(), 6);
     assert_eq!(
         models[0]["modelName"],
         "gemini-api://http://127.0.0.1:5252/models/gemini--gemini-3.8-flash"
@@ -420,17 +420,22 @@ fn models_json_flag_emits_valid_custom_models_config_for_custom_port() {
     assert_eq!(models[2]["label"], "Antigravity Companion (gemini-4-neon)");
     assert_eq!(
         models[3]["modelName"],
+        "gemini-api://http://127.0.0.1:5252/models/gemini--gemini-helium"
+    );
+    assert_eq!(models[3]["label"], "Antigravity Companion (gemini-helium)");
+    assert_eq!(
+        models[4]["modelName"],
         "gemini-api://http://127.0.0.1:5252/models/gemini--gemini-4-hydrogen"
     );
     assert_eq!(
-        models[3]["label"],
+        models[4]["label"],
         "Antigravity Companion (gemini-4-hydrogen)"
     );
     assert_eq!(
-        models[4]["modelName"],
+        models[5]["modelName"],
         "gemini-api://http://127.0.0.1:5252/models/gemini--gemini-4-argon"
     );
-    assert_eq!(models[4]["label"], "Antigravity Companion (gemini-4-argon)");
+    assert_eq!(models[5]["label"], "Antigravity Companion (gemini-4-argon)");
     assert!(!stdout.contains("AIzaSyModelsSecret4444"));
     assert!(!stderr.contains("AIzaSyModelsSecret4444"));
 
@@ -481,7 +486,7 @@ fn config_env_precedence_and_eager_path_traversal_rejection() {
         serde_json::from_str(&String::from_utf8_lossy(&out.stdout)).expect("valid json");
     assert_eq!(
         parsed["customModelsConfig"]["customModels"][0]["modelName"],
-        "gemini-api://http://127.0.0.1:5454/models/gemini--gemini-4-hydrogen"
+        "gemini-api://http://127.0.0.1:5454/models/gemini--gemini-helium"
     );
 
     // serve eagerly rejects path traversal in XDG_DATA_HOME with zero stdout
@@ -1118,7 +1123,7 @@ fn models_json_appends_ollama_models_only_when_auth_ollama_exists() {
     ];
     cfg.save_secure(&cfg_path).expect("save_secure");
 
-    // 1. Without auth/ollama.json -> only 5 Gemini models.
+    // 1. Without auth/ollama.json -> only 6 Gemini models.
     let before = isolated_cli_command(temp.path())
         .args(["models", "--json", "--port", "5252", "--config"])
         .arg(&cfg_path)
@@ -1129,7 +1134,7 @@ fn models_json_appends_ollama_models_only_when_auth_ollama_exists() {
     let before_models = before_json["customModelsConfig"]["customModels"]
         .as_array()
         .unwrap();
-    assert_eq!(before_models.len(), 5);
+    assert_eq!(before_models.len(), 6);
 
     // 2. With auth/ollama.json -> appends enabled Ollama models after Gemini models.
     FileAuthStore::for_config_path(&cfg_path)
@@ -1151,21 +1156,21 @@ fn models_json_appends_ollama_models_only_when_auth_ollama_exists() {
     let after_models = after_json["customModelsConfig"]["customModels"]
         .as_array()
         .unwrap();
-    assert_eq!(after_models.len(), 8);
+    assert_eq!(after_models.len(), 9);
     assert_eq!(
         after_models[0]["modelName"],
-        "gemini-api://http://127.0.0.1:5252/models/gemini--gemini-4-hydrogen"
-    );
-    assert_eq!(
-        after_models[5]["modelName"],
-        "gemini-api://http://127.0.0.1:5252/models/ollama--gemma4~c31b"
+        "gemini-api://http://127.0.0.1:5252/models/gemini--gemini-helium"
     );
     assert_eq!(
         after_models[6]["modelName"],
-        "gemini-api://http://127.0.0.1:5252/models/ollama--kimi-k3.1-pro"
+        "gemini-api://http://127.0.0.1:5252/models/ollama--gemma4~c31b"
     );
     assert_eq!(
         after_models[7]["modelName"],
+        "gemini-api://http://127.0.0.1:5252/models/ollama--kimi-k3.1-pro"
+    );
+    assert_eq!(
+        after_models[8]["modelName"],
         "gemini-api://http://127.0.0.1:5252/models/ollama--deepseek-v4-pro~c0813"
     );
 }
@@ -1220,6 +1225,10 @@ fn models_json_emits_canonical_or_and_ocgo_routing_slugs_with_bare_labels() {
         })
         .collect();
 
+    assert!(pairs.contains(&(
+        "gemini-api://http://127.0.0.1:5252/models/gemini--gemini-helium",
+        "Antigravity Companion (gemini-helium)",
+    )));
     assert!(pairs.contains(&(
         "gemini-api://http://127.0.0.1:5252/models/gemini--gemini-4-hydrogen",
         "Antigravity Companion (gemini-4-hydrogen)",

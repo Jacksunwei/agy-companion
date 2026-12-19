@@ -101,7 +101,7 @@ Consumer Google AI Pro accounts populate a non-empty managed `cloudaicompanionPr
 - Conditional `.no_proxy()` on `CloudCodeClient` (only for loopback upstream URLs) preserves corporate `HTTPS_PROXY`/`HTTP_PROXY`/`ALL_PROXY`.
 - `.http1_only()` + `.read_timeout(>=600s)` for long streaming turns, plus `tokio::time::timeout(60s)` on buffered metadata calls.
 - Forwards `x-goog-request-reason` and `content-encoding`; preserves upstream `Content-Encoding` verbatim on raw fallback and Day-0 pass-through (S4).
-- Deterministic placeholder enum slot assignment across `MODEL_PLACEHOLDER_M334..=M399` (independent of `default_model` ordering; see [ADR 0001](../decisions/0001-ollama-native-adapter.md)) and `XHigh` (`thinkingLevel: 7`) support.
+- Deterministic placeholder enum slot assignment across `MODEL_PLACEHOLDER_M334..=M399` plus Gemini Helium's disjoint `M1000..=M1099` band (`M1000..=M1003` curated, independent of `default_model` ordering; see [ADR 0001](../decisions/0001-ollama-native-adapter.md)) and `XHigh` (`thinkingLevel: 7`) support.
 
 ### 2.2 Day-0 UX, Sentinel Quarantine & Managed On-Demand Daemon
 

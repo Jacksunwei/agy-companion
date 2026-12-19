@@ -51,6 +51,7 @@ function loadFixture(name: string): unknown {
 describe("pricing.ts list prices, token cost math & rollups", () => {
   it("resolves Gemini, Vertex Claude, and Vertex OpenAI models with suffix stripping, family fallback, and accurate context windows", () => {
     const geminiIds = [
+      "gemini-helium",
       "gemini-4-carbon",
       "gemini-4-neon",
       "gemini-4-hydrogen",
@@ -87,6 +88,13 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
       assert.equal(rate.contextWindow, 200_000);
       assert.equal(getModelContextWindow(id), 200_000);
     }
+    assert.equal(MODEL_LIST_PRICES["gemini-helium"].inputPerM, 1.5);
+    assert.equal(MODEL_LIST_PRICES["gemini-helium"].cachedPerM, 0.075);
+    assert.equal(MODEL_LIST_PRICES["gemini-helium"].outputPerM, 7.5);
+    assert.equal(MODEL_LIST_PRICES["gemini-helium"].contextWindow, 1_000_000);
+    assert.equal(MODEL_LIST_PRICES["gemini-4-hydrogen"].inputPerM, 1.5);
+    assert.equal(MODEL_LIST_PRICES["gemini-4-hydrogen"].cachedPerM, 0.075);
+    assert.equal(MODEL_LIST_PRICES["gemini-4-hydrogen"].outputPerM, 7.5);
     assert.equal(MODEL_LIST_PRICES["gemini-3.8-flash"].inputPerM, 0.75);
     assert.equal(MODEL_LIST_PRICES["gemini-3.8-flash"].cachedPerM, 0.075);
     assert.equal(MODEL_LIST_PRICES["gemini-3.8-flash"].outputPerM, 3.75);
@@ -897,6 +905,7 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     ];
     assert.equal(formatModelLabel("models/GEMINI-4-CARBON", customPresets), "Carbon Override");
     assert.equal(formatModelLabel("gemini-4-neon", []), "Gemini 4 Neon");
+    assert.equal(formatModelLabel("gemini-helium", DEFAULT_MODEL_PRESETS), "Gemini Helium");
     assert.equal(formatModelLabel("gemini-4-hydrogen", DEFAULT_MODEL_PRESETS), "Gemini 4 Hydrogen");
     assert.equal(formatModelLabel("gpt-6.3-astra", []), "GPT-6.3 Astra");
     assert.equal(formatModelLabel("gpt-6.2-astra", []), "GPT-6.2 Astra");
@@ -904,7 +913,10 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.equal(formatModelLabel("gpt-6.1-terra", []), "GPT-6.1 Terra");
     assert.equal(formatModelLabel("gpt-6-luna", []), "GPT-6 Luna");
     assert.equal(formatModelLabel("gemini-4-hydrogen-tiered-high", DEFAULT_MODEL_PRESETS), "Gemini 4 Hydrogen");
+    assert.equal(formatModelLabel("gemini-helium-tiered-high", DEFAULT_MODEL_PRESETS), "Gemini Helium");
     assert.equal(formatModelLabel("MODEL_PLACEHOLDER_M530", DEFAULT_MODEL_PRESETS), "Gemini 4 Hydrogen");
+    assert.equal(formatModelLabel("MODEL_PLACEHOLDER_M561", DEFAULT_MODEL_PRESETS), "Gemini Helium");
+    assert.equal(formatModelLabel("MODEL_PLACEHOLDER_M567", DEFAULT_MODEL_PRESETS), "Gemini Helium");
     assert.equal(formatModelLabel("MODEL_PLACEHOLDER_M400", []), "Claude Opus 5.5");
     assert.equal(formatModelLabel("gemini-5-nova", [], "Gemini 5 Nova (High)"), "Gemini 5 Nova (High)");
     assert.equal(formatModelLabel("antigravity-builtin", []), "Antigravity Built-in");
@@ -960,7 +972,10 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     }
 
     assert.ok(getModelListPrice("gemini-4-hydrogen-tiered-high") !== null);
+    assert.ok(getModelListPrice("gemini-helium-tiered-high") !== null);
     assert.ok(getModelListPrice("MODEL_PLACEHOLDER_M530") !== null);
+    assert.deepEqual(getModelListPrice("MODEL_PLACEHOLDER_M561"), MODEL_LIST_PRICES["gemini-helium"]);
+    assert.deepEqual(getModelListPrice("MODEL_PLACEHOLDER_M567"), MODEL_LIST_PRICES["gemini-helium"]);
 
     assert.equal(formatProviderBadge("vertex_claude", "builtin"), "Antigravity");
     assert.equal(formatProviderBadge("vertex_claude", null), "Antigravity");

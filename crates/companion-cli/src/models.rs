@@ -265,7 +265,7 @@ mod tests {
 
     #[test]
     fn models_command_emits_valid_custom_models_config_json() {
-        let snippet = build_custom_models_config(4141, "gemini-4-hydrogen")
+        let snippet = build_custom_models_config(4141, "gemini-helium")
             .expect("default port and model should succeed");
         let rendered =
             format_models_output(&snippet, 4141, true).expect("json formatting should succeed");
@@ -277,15 +277,12 @@ mod tests {
         let models = parsed["customModelsConfig"]["customModels"]
             .as_array()
             .expect("customModels must be an array");
-        assert_eq!(models.len(), 5);
+        assert_eq!(models.len(), 6);
         assert_eq!(
             models[0]["modelName"],
-            "gemini-api://http://127.0.0.1:4141/models/gemini--gemini-4-hydrogen"
+            "gemini-api://http://127.0.0.1:4141/models/gemini--gemini-helium"
         );
-        assert_eq!(
-            models[0]["label"],
-            "Antigravity Companion (gemini-4-hydrogen)"
-        );
+        assert_eq!(models[0]["label"], "Antigravity Companion (gemini-helium)");
         assert_eq!(
             models[1]["modelName"],
             "gemini-api://http://127.0.0.1:4141/models/gemini--gemini-4-carbon"
@@ -295,11 +292,15 @@ mod tests {
             "Antigravity Companion (gemini-4-carbon)"
         );
         assert_eq!(
-            models[4]["modelName"],
+            models[3]["modelName"],
+            "gemini-api://http://127.0.0.1:4141/models/gemini--gemini-4-hydrogen"
+        );
+        assert_eq!(
+            models[5]["modelName"],
             "gemini-api://http://127.0.0.1:4141/models/gemini--gemini-3.8-flash"
         );
         assert_eq!(
-            models[4]["label"],
+            models[5]["label"],
             "Antigravity Companion (gemini-3.8-flash)"
         );
         assert!(!rendered.contains("AIza"));
@@ -307,26 +308,32 @@ mod tests {
         let human =
             format_models_output(&snippet, 4141, false).expect("human formatting should succeed");
         assert!(human.contains("~/.gemini/antigravity-cli/settings.json"));
-        assert!(
-            human.contains("gemini-api://http://127.0.0.1:4141/models/gemini--gemini-4-hydrogen")
-        );
+        assert!(human.contains("gemini-api://http://127.0.0.1:4141/models/gemini--gemini-helium"));
     }
 
     #[test]
     fn models_includes_custom_default_model_and_deduplicates_curated_models() {
+        let helium = build_custom_models_config(4141, "gemini-helium").expect("helium");
+        assert_eq!(helium.custom_models_config.custom_models.len(), 6);
+        assert_eq!(
+            helium.custom_models_config.custom_models[0].model_name,
+            "gemini-api://http://127.0.0.1:4141/models/gemini--gemini-helium"
+        );
+        assert_eq!(
+            helium.custom_models_config.custom_models[1].model_name,
+            "gemini-api://http://127.0.0.1:4141/models/gemini--gemini-4-carbon"
+        );
+
+        // Hydrogen is an optional curated model; configuring it as default prepends it.
         let hydrogen = build_custom_models_config(4141, "gemini-4-hydrogen").expect("hydrogen");
-        assert_eq!(hydrogen.custom_models_config.custom_models.len(), 5);
+        assert_eq!(hydrogen.custom_models_config.custom_models.len(), 6);
         assert_eq!(
             hydrogen.custom_models_config.custom_models[0].model_name,
             "gemini-api://http://127.0.0.1:4141/models/gemini--gemini-4-hydrogen"
         );
-        assert_eq!(
-            hydrogen.custom_models_config.custom_models[1].model_name,
-            "gemini-api://http://127.0.0.1:4141/models/gemini--gemini-4-carbon"
-        );
 
         let flash = build_custom_models_config(4141, "gemini-3.8-flash").expect("flash");
-        assert_eq!(flash.custom_models_config.custom_models.len(), 5);
+        assert_eq!(flash.custom_models_config.custom_models.len(), 6);
         assert_eq!(
             flash.custom_models_config.custom_models[0].model_name,
             "gemini-api://http://127.0.0.1:4141/models/gemini--gemini-3.8-flash"
@@ -337,7 +344,7 @@ mod tests {
         );
 
         let custom = build_custom_models_config(5151, "gemini-3.9-pro").expect("custom");
-        assert_eq!(custom.custom_models_config.custom_models.len(), 6);
+        assert_eq!(custom.custom_models_config.custom_models.len(), 7);
         assert_eq!(
             custom.custom_models_config.custom_models[0].model_name,
             "gemini-api://http://127.0.0.1:5151/models/gemini--gemini-3.9-pro"
@@ -351,15 +358,15 @@ mod tests {
             "gemini-api://http://127.0.0.1:5151/models/gemini--gemini-4-carbon"
         );
         assert_eq!(
-            custom.custom_models_config.custom_models[5].model_name,
+            custom.custom_models_config.custom_models[6].model_name,
             "gemini-api://http://127.0.0.1:5151/models/gemini--gemini-3.8-flash"
         );
     }
 
     #[test]
     fn models_rejects_port_zero() {
-        let err = build_custom_models_config(0, "gemini-4-hydrogen")
-            .expect_err("port 0 must be rejected");
+        let err =
+            build_custom_models_config(0, "gemini-helium").expect_err("port 0 must be rejected");
         assert!(matches!(err, CliError::InvalidPort(0)));
     }
 
@@ -367,7 +374,7 @@ mod tests {
     fn models_appends_authenticated_ollama_colon_models_after_gemini_and_omits_when_paused() {
         let snippet = build_custom_models_config_with_providers(
             4141,
-            "gemini-4-hydrogen",
+            "gemini-helium",
             &[
                 "kimi-k3.1-pro".to_string(),
                 "gemma4:31b".to_string(),
@@ -377,36 +384,32 @@ mod tests {
         )
         .expect("build multi-provider custom models");
         let entries = &snippet.custom_models_config.custom_models;
-        assert_eq!(entries.len(), 8);
-        assert_eq!(
-            entries[0].model_name,
-            "gemini-api://http://127.0.0.1:4141/models/gemini--gemini-4-hydrogen"
-        );
-        assert_eq!(
-            entries[5].model_name,
-            "gemini-api://http://127.0.0.1:4141/models/ollama--gemma4~c31b"
-        );
-        assert_eq!(entries[5].label, "Antigravity Companion (gemma4:31b)");
+        assert_eq!(entries.len(), 9);
         assert_eq!(
             entries[6].model_name,
+            "gemini-api://http://127.0.0.1:4141/models/ollama--gemma4~c31b"
+        );
+        assert_eq!(entries[6].label, "Antigravity Companion (gemma4:31b)");
+        assert_eq!(
+            entries[7].model_name,
             "gemini-api://http://127.0.0.1:4141/models/ollama--kimi-k3.1-pro"
         );
         assert_eq!(
-            entries[7].model_name,
+            entries[8].model_name,
             "gemini-api://http://127.0.0.1:4141/models/ollama--deepseek-v4-pro~c0813"
         );
 
         let paused =
-            build_custom_models_config_with_providers(4141, "gemini-4-hydrogen", &[], "gemma4:31b")
+            build_custom_models_config_with_providers(4141, "gemini-helium", &[], "gemma4:31b")
                 .expect("paused ollama omits ollama entries");
-        assert_eq!(paused.custom_models_config.custom_models.len(), 5);
+        assert_eq!(paused.custom_models_config.custom_models.len(), 6);
     }
 
     #[test]
     fn models_appends_authenticated_openrouter_slugs_and_omits_when_paused() {
         let snippet = build_custom_models_config_with_all_providers(
             4141,
-            "gemini-4-hydrogen",
+            "gemini-helium",
             &[],
             "",
             &[
@@ -418,41 +421,35 @@ mod tests {
         )
         .expect("build openrouter custom models");
         let entries = &snippet.custom_models_config.custom_models;
-        assert_eq!(entries.len(), 7);
+        assert_eq!(entries.len(), 8);
         assert_eq!(
-            entries[5].model_name,
+            entries[6].model_name,
             "gemini-api://http://127.0.0.1:4141/models/or--anthropic~sclaude-sonnet-4.6"
         );
         assert_eq!(
-            entries[5].label,
+            entries[6].label,
             "Antigravity Companion (anthropic/claude-sonnet-4.6)"
         );
         assert_eq!(
-            entries[6].model_name,
+            entries[7].model_name,
             "gemini-api://http://127.0.0.1:4141/models/or--meta-llama~sllama-4-maverick~cfree"
         );
         assert_eq!(
-            entries[6].label,
+            entries[7].label,
             "Antigravity Companion (meta-llama/llama-4-maverick:free)"
         );
 
-        let unconfigured = build_custom_models_config_with_all_providers(
-            4141,
-            "gemini-4-hydrogen",
-            &[],
-            "",
-            &[],
-            &[],
-        )
-        .expect("unconfigured openrouter omits openrouter entries");
-        assert_eq!(unconfigured.custom_models_config.custom_models.len(), 5);
+        let unconfigured =
+            build_custom_models_config_with_all_providers(4141, "gemini-helium", &[], "", &[], &[])
+                .expect("unconfigured openrouter omits openrouter entries");
+        assert_eq!(unconfigured.custom_models_config.custom_models.len(), 6);
     }
 
     #[test]
     fn models_appends_canonical_opencode_go_models_after_other_providers() {
         let snippet = super::build_custom_models_config_with_all_providers(
             4141,
-            "gemini-4-hydrogen",
+            "gemini-helium",
             &["glm-5.3".to_string()],
             "",
             &[],
@@ -466,37 +463,37 @@ mod tests {
         )
         .expect("build with OpenCode Go models");
         let entries = &snippet.custom_models_config.custom_models;
-        assert_eq!(entries.len(), 9);
-        assert_eq!(
-            entries[5].model_name,
-            "gemini-api://http://127.0.0.1:4141/models/ollama--glm-5.3"
-        );
-        assert_eq!(entries[5].label, "Antigravity Companion (glm-5.3)");
+        assert_eq!(entries.len(), 10);
         assert_eq!(
             entries[6].model_name,
+            "gemini-api://http://127.0.0.1:4141/models/ollama--glm-5.3"
+        );
+        assert_eq!(entries[6].label, "Antigravity Companion (glm-5.3)");
+        assert_eq!(
+            entries[7].model_name,
             "gemini-api://http://127.0.0.1:4141/models/ocgo--deepseek-v4.1-flash"
         );
         assert_eq!(
-            entries[6].label,
+            entries[7].label,
             "Antigravity Companion (deepseek-v4.1-flash)"
         );
         assert_eq!(
-            entries[7].model_name,
+            entries[8].model_name,
             "gemini-api://http://127.0.0.1:4141/models/ocgo--glm-5.3"
         );
-        assert_eq!(entries[7].label, "Antigravity Companion (glm-5.3)");
+        assert_eq!(entries[8].label, "Antigravity Companion (glm-5.3)");
         assert_eq!(
-            entries[8].model_name,
+            entries[9].model_name,
             "gemini-api://http://127.0.0.1:4141/models/ocgo--grok-4.7"
         );
-        assert_eq!(entries[8].label, "Antigravity Companion (grok-4.7)");
+        assert_eq!(entries[9].label, "Antigravity Companion (grok-4.7)");
     }
 
     #[test]
     fn models_emits_canonical_deepseek_v4_1_flash_for_ollama_and_openrouter_and_dedups_legacy() {
         let snippet = build_custom_models_config_with_all_providers(
             4141,
-            "gemini-4-hydrogen",
+            "gemini-helium",
             &[
                 "deepseek-v4.1-flash:1017".to_string(),
                 "deepseek-v4.1-flash:1214".to_string(),
@@ -512,18 +509,10 @@ mod tests {
         )
         .expect("canonical deepseek models should build");
         let entries = &snippet.custom_models_config.custom_models;
-        assert_eq!(entries.len(), 8);
-        assert_eq!(
-            entries[5].model_name,
-            "gemini-api://http://127.0.0.1:4141/models/ollama--deepseek-v4.1-flash"
-        );
-        assert_eq!(
-            entries[5].label,
-            "Antigravity Companion (deepseek-v4.1-flash)"
-        );
+        assert_eq!(entries.len(), 9);
         assert_eq!(
             entries[6].model_name,
-            "gemini-api://http://127.0.0.1:4141/models/or--deepseek-v4.1-flash"
+            "gemini-api://http://127.0.0.1:4141/models/ollama--deepseek-v4.1-flash"
         );
         assert_eq!(
             entries[6].label,
@@ -531,6 +520,14 @@ mod tests {
         );
         assert_eq!(
             entries[7].model_name,
+            "gemini-api://http://127.0.0.1:4141/models/or--deepseek-v4.1-flash"
+        );
+        assert_eq!(
+            entries[7].label,
+            "Antigravity Companion (deepseek-v4.1-flash)"
+        );
+        assert_eq!(
+            entries[8].model_name,
             "gemini-api://http://127.0.0.1:4141/models/or--deepseek~sdeepseek-v4.1-flash~ctee"
         );
     }
@@ -539,7 +536,7 @@ mod tests {
     fn models_appends_canonical_ollama_local_models_including_hf_tags() {
         let snippet = super::build_custom_models_config_with_all_providers_and_local(
             4141,
-            "gemini-4-hydrogen",
+            "gemini-helium",
             &[],
             "",
             &[
@@ -552,14 +549,14 @@ mod tests {
         )
         .expect("build with Local Ollama models");
         let entries = &snippet.custom_models_config.custom_models;
-        assert_eq!(entries.len(), 7);
-        assert_eq!(
-            entries[5].model_name,
-            "gemini-api://http://127.0.0.1:4141/models/olocal--qwen3~c32b"
-        );
-        assert_eq!(entries[5].label, "Antigravity Companion (qwen3:32b)");
+        assert_eq!(entries.len(), 8);
         assert_eq!(
             entries[6].model_name,
+            "gemini-api://http://127.0.0.1:4141/models/olocal--qwen3~c32b"
+        );
+        assert_eq!(entries[6].label, "Antigravity Companion (qwen3:32b)");
+        assert_eq!(
+            entries[7].model_name,
             "gemini-api://http://127.0.0.1:4141/models/olocal--hf.co~sbartowski~sLlama-3.3~cQ4_K_M"
         );
     }

@@ -1500,6 +1500,14 @@ mod tests {
     fn usage_event_constructors_canonicalize_model_ids() {
         let usage = GeminiUsageMetadata::default();
         assert_eq!(
+            UsageEvent::from_antigravity_builtin("gemini-helium-tiered-high", &usage, 10).model,
+            "gemini-helium"
+        );
+        assert_eq!(
+            UsageEvent::from_gemini("companion/gemini-helium-xhigh", &usage, 10).model,
+            "gemini-helium"
+        );
+        assert_eq!(
             UsageEvent::from_antigravity_builtin("gemini-4-hydrogen-tiered-high", &usage, 10).model,
             "gemini-4-hydrogen"
         );

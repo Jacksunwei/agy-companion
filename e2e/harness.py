@@ -943,7 +943,7 @@ class IsolatedEnv:
         listen_host: str = "127.0.0.1",
         listen_port: int | None = None,
         base_url: str = "https://generativelanguage.googleapis.com",
-        default_model: str = "gemini-4-hydrogen",
+        default_model: str = "gemini-helium",
         enabled_models: list[str] | None = None,
         timeout_secs: int = 900,
         usage_dir: str | Path | None = None,

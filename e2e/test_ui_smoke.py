@@ -41,6 +41,7 @@ _FORBIDDEN_COPY_TOKENS: tuple[str, ...] = (
 _SUPPORTED_MODELS: list[dict[str, str]] = [
     {"id": "gemini-4-carbon", "display_name": "Gemini 4 Carbon", "short_label": "4 Carbon"},
     {"id": "gemini-4-neon", "display_name": "Gemini 4 Neon", "short_label": "4 Neon"},
+    {"id": "gemini-helium", "display_name": "Gemini Helium", "short_label": "Helium"},
     {"id": "gemini-4-hydrogen", "display_name": "Gemini 4 Hydrogen", "short_label": "4 Hydrogen"},
     {"id": "gemini-4-argon", "display_name": "Gemini 4 Argon", "short_label": "4 Argon"},
     {"id": "gemini-3.8-flash", "display_name": "Gemini 3.8 Flash", "short_label": "3.8 Flash"},
@@ -141,8 +142,8 @@ def _make_snapshot(
             "providers": {
                 "gemini": {
                     "base_url": "https://generativelanguage.googleapis.com",
-                    "default_model": "gemini-4-hydrogen",
-                    "enabled_models": ["gemini-4-carbon", "gemini-4-neon", "gemini-4-hydrogen"],
+                    "default_model": "gemini-helium",
+                    "enabled_models": ["gemini-helium"],
                     "timeout_secs": 900,
                     "api_key_configured": True,
                     "api_key_hint": "test...1234",

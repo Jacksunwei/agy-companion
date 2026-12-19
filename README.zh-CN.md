@@ -103,12 +103,12 @@ Antigravity 默认走 Gemini API 协议。Antigravity Companion 作为 Antigravi
 
 | 服务商 | 接入方式 | 支持的模型 | 状态 |
 | --- | --- | --- | --- |
-| **Antigravity 内置模型** | 自动接入（无需配置） | 全部现有 Antigravity 模型 + 实时 **Monitor** 与 **Usage** 统计 | **可用** |
+| **Antigravity 内置模型** | 自动接入（无需配置） | 全部现有 Antigravity 模型（含内置 `Gemini Helium`）+ 实时 **Monitor** 与 **Usage** 统计 | **可用** |
 | **ChatGPT (OpenAI Codex)** | 一键登录 ChatGPT | `GPT-6.3 Astra`、`GPT-6.2 Sol`、`GPT-6.1 Terra`、`GPT-6 Luna`（支持 `Low`–`XHigh` 推理强度） | **可用** |
 | **Ollama Cloud** | 填入 Ollama API Key | 12 款精选模型，带上下文长度与官方参考单价；多数支持调节思考强度 | **可用** |
 | **OpenRouter** | 填入 OpenRouter API Key | 8 款精选前沿模型 + 实时编程模型搜索（`Vision`、`ZDR`、`:free`），带实时单价与可选**零数据留存（ZDR）**限制 | **可用** |
 | **OpenCode Go** | 填入 OpenCode Go API Key | 订阅包含的全部对话模型（实时目录：DeepSeek、GLM、Kimi、Qwen、Grok 等），通过 Chat Completions、Responses 与 Anthropic Messages 三种 API 服务（含 Prompt 缓存与缓存写入统计）、思考强度调节及 5 小时 / 每周 / 每月额度统计 | **可用** |
-| **Gemini API** | 填入 API Key | `Gemini 4 Carbon`、`Gemini 4 Neon`、`Gemini 4 Hydrogen`、`Gemini 4 Argon`、`Gemini 3.8 Flash` | **可用** |
+| **Gemini API** | 填入 API Key | `Gemini 4 Carbon`、`Gemini 4 Neon`、`Gemini Helium`、`Gemini 4 Hydrogen`、`Gemini 4 Argon`、`Gemini 3.8 Flash` | **可用** |
 | **本地 Ollama** | 本地服务（`http://127.0.0.1:11434`，无需 API Key） | 本机 Ollama 已拉取的任意对话模型（实时发现、思考开关、可选 `num_ctx`、`$0.00` 计费） | **可用** |
 | **Microsoft Copilot** | 订阅登录 | 直接在 Antigravity 里用 Copilot 模型 | **计划中** — 欢迎 PR |
 | **OpenAI 兼容接口** | Base URL + API Key | vLLM、LM Studio、OpenAI API 等 | **计划中** — 欢迎 PR |

@@ -43,6 +43,20 @@ pub(super) const OLLAMA_LOCAL_ENUM_START: u32 = 900;
 pub(super) const OLLAMA_LOCAL_ENUM_END: u32 = 999;
 const OLLAMA_LOCAL_ENUM_SPAN: u32 = OLLAMA_LOCAL_ENUM_END - OLLAMA_LOCAL_ENUM_START + 1;
 
+// Disjoint Gemini Helium placeholder enum band (MODEL_PLACEHOLDER_M1000..=M1099, 100 slots),
+// immediately above Local Ollama (`M900..=M999`). Pinned preferred offsets 0..=3 place curated
+// Helium variants at M1000..=M1003 when free while staying clear of built-ins (`M400..=M681`),
+// the safety buffer (`M682..=M699`), and the unchanged `M334..=M399` budget.
+const GEMINI_HELIUM_ENUM_START: u32 = 1000;
+const GEMINI_HELIUM_ENUM_END: u32 = 1099;
+const GEMINI_HELIUM_ENUM_SPAN: u32 = GEMINI_HELIUM_ENUM_END - GEMINI_HELIUM_ENUM_START + 1;
+const GEMINI_HELIUM_SLOT_TABLE: &[(&str, u32)] = &[
+    ("gemini-helium-low", 0),
+    ("gemini-helium-medium", 1),
+    ("gemini-helium-high", 2),
+    ("gemini-helium-xhigh", 3),
+];
+
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ThinkingVariant {
     pub(super) suffix: &'static str,
@@ -283,10 +297,14 @@ const CURATED_SLOT_TABLE: &[(&str, u32)] = &[
 
 pub(super) fn variants_for_model(model_id: &str) -> &'static [ThinkingVariant] {
     match model_id {
-        "gemini-4-hydrogen" | "gemini-4-neon" | "gpt-6.3-astra" | "gpt-6.2-astra"
-        | "gpt-6.2-sol" => XHIGH_GEMINI_LEVELS,
+        "gemini-helium" | "gemini-4-hydrogen" | "gemini-4-neon" | "gpt-6.3-astra"
+        | "gpt-6.2-astra" | "gpt-6.2-sol" => XHIGH_GEMINI_LEVELS,
         _ => STANDARD_GEMINI_LEVELS,
     }
+}
+
+pub(super) fn is_gemini_helium_model(model_id: &str) -> bool {
+    model_id == "gemini-helium"
 }
 
 pub(super) fn ollama_variants_for_model(model_id: &str) -> &'static [ThinkingVariant] {
@@ -643,11 +661,16 @@ pub(super) fn select_all_provider_models_for_available_slots(
 ) -> (Vec<String>, Vec<String>, Vec<String>) {
     let mut seen_gemini: HashSet<String> = HashSet::new();
     let mut gemini_candidates: Vec<String> = Vec::new();
+    let mut helium_candidates: Vec<String> = Vec::new();
     for raw in gemini_models {
         let norm = normalize_model_id(raw);
         if !norm.is_empty() && is_supported_gemini_model(&norm) && seen_gemini.insert(norm.clone())
         {
-            gemini_candidates.push(norm);
+            if is_gemini_helium_model(&norm) {
+                helium_candidates.push(norm);
+            } else {
+                gemini_candidates.push(norm);
+            }
         }
     }
 
@@ -679,7 +702,11 @@ pub(super) fn select_all_provider_models_for_available_slots(
         }
     }
 
-    if gemini_candidates.is_empty() && codex_candidates.is_empty() && ollama_candidates.is_empty() {
+    if gemini_candidates.is_empty()
+        && helium_candidates.is_empty()
+        && codex_candidates.is_empty()
+        && ollama_candidates.is_empty()
+    {
         return (Vec::new(), Vec::new(), Vec::new());
     }
 
@@ -772,6 +799,10 @@ pub(super) fn select_all_provider_models_for_available_slots(
         selected_ollama.push(raw_id);
     }
 
+    // Gemini Helium lives in its own M1000..=M1099 band, so it is admitted independently
+    // of the M334..=M399 slot budget.
+    selected_gemini.extend(helium_candidates);
+
     selected_gemini.sort_by(|a, b| model_capability_sort_key(a).cmp(&model_capability_sort_key(b)));
     selected_codex.sort_by(|a, b| codex_model_sort_key(a).cmp(&codex_model_sort_key(b)));
     selected_ollama.sort_by(|a, b| ollama_model_sort_key(a).cmp(&ollama_model_sort_key(b)));
@@ -828,6 +859,9 @@ pub(super) fn assign_deterministic_placeholder_enums(
     let mut used = used_enums.clone();
     let mut needed: HashSet<String> = HashSet::new();
     for raw_id in selected_models {
+        if is_gemini_helium_model(raw_id) {
+            continue;
+        }
         if is_ollama_model(raw_id) {
             let variants = ollama_variants_for_model(raw_id);
             if variants.is_empty() {
@@ -856,7 +890,10 @@ pub(super) fn assign_deterministic_placeholder_enums(
     }
 
     // Pass 2: Discovered non-curated models in canonical lexicographical order.
-    let mut remaining_models: Vec<&String> = selected_models.iter().collect();
+    let mut remaining_models: Vec<&String> = selected_models
+        .iter()
+        .filter(|raw_id| !is_gemini_helium_model(raw_id))
+        .collect();
     remaining_models.sort();
     for raw_id in remaining_models {
         let keys: Vec<String> = if is_ollama_model(raw_id) {
@@ -888,6 +925,55 @@ pub(super) fn assign_deterministic_placeholder_enums(
         }
     }
 
+    assigned
+}
+
+/// Assigns deterministic placeholder enums for curated Gemini Helium variants in the disjoint
+/// `M1000..=M1099` band. Admission is atomic: if the band lacks free slots or the variant set
+/// does not match the pinned table, no Helium variants are assigned (avoiding partial groups).
+pub(super) fn assign_gemini_helium_placeholder_enums(
+    selected_models: &[String],
+    used_enums: &HashSet<String>,
+) -> HashMap<String, String> {
+    if !selected_models.iter().any(|m| is_gemini_helium_model(m)) {
+        return HashMap::new();
+    }
+
+    let mut needed: HashSet<String> = HashSet::new();
+    for variant in variants_for_model("gemini-helium") {
+        needed.insert(format!("gemini-helium-{}", variant.suffix));
+    }
+
+    let available_in_band = (GEMINI_HELIUM_ENUM_START..=GEMINI_HELIUM_ENUM_END)
+        .filter(|n| !used_enums.contains(&format!("MODEL_PLACEHOLDER_M{n}")))
+        .count();
+    if available_in_band < needed.len() {
+        tracing::warn!(
+            needed_slots = needed.len(),
+            free_slots = available_in_band,
+            "Gemini Helium placeholder band M1000..=M1099 lacks free slots; Helium not shown"
+        );
+        return HashMap::new();
+    }
+
+    let mut used = used_enums.clone();
+    let mut assigned = HashMap::with_capacity(needed.len());
+    for &(slot_key, preferred_offset) in GEMINI_HELIUM_SLOT_TABLE {
+        if needed.remove(slot_key) {
+            let Some(slot) = claim_range_slot(
+                GEMINI_HELIUM_ENUM_START,
+                GEMINI_HELIUM_ENUM_SPAN,
+                preferred_offset,
+                &mut used,
+            ) else {
+                return HashMap::new();
+            };
+            assigned.insert(slot_key.to_string(), slot);
+        }
+    }
+    if !needed.is_empty() {
+        return HashMap::new();
+    }
     assigned
 }
 

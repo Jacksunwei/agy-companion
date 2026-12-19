@@ -140,6 +140,8 @@ fn roundtrip_bijectivity_across_all_providers_and_efforts() {
     ];
 
     let models = [
+        (ProviderId::Gemini, "gemini-helium"),
+        (ProviderId::Gemini, "gemini-helium-preview"),
         (ProviderId::Gemini, "gemini-4-hydrogen"),
         (ProviderId::Gemini, "gemini-3.8-flash:preview"),
         (ProviderId::Gemini, "foo~bar"),
@@ -212,6 +214,12 @@ fn roundtrip_bijectivity_across_all_providers_and_efforts() {
             "gpt-6.2-sol",
             Some(RoutingEffort::XHigh),
             "codex--gpt-6.2-sol~exhigh",
+        ),
+        (
+            ProviderId::Gemini,
+            "gemini-helium",
+            Some(RoutingEffort::High),
+            "gemini--gemini-helium~ehigh",
         ),
         (
             ProviderId::Gemini,
@@ -507,6 +515,13 @@ fn parse_routing_slug_fail_closed_and_cross_provider_acceptance() {
 #[test]
 fn parse_legacy_slug_compatibility_and_error_trait() {
     let legacy_cases = [
+        ("gemini-helium", ProviderId::Gemini, "gemini-helium", None),
+        (
+            "gemini-helium-preview",
+            ProviderId::Gemini,
+            "gemini-helium-preview",
+            None,
+        ),
         (
             "gemini-4-hydrogen",
             ProviderId::Gemini,

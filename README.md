@@ -103,12 +103,12 @@ Antigravity speaks the Gemini API. Antigravity Companion runs as a local Antigra
 
 | Provider | How You Connect | Models You Unlock | Status |
 | --- | --- | --- | --- |
-| **Built-in Antigravity Models** | Automatic (zero setup) | All your existing Antigravity models + live **Monitor** & **Usage** tracking | **Ready** |
+| **Built-in Antigravity Models** | Automatic (zero setup) | All your existing Antigravity models (including built-in `Gemini Helium`) + live **Monitor** & **Usage** tracking | **Ready** |
 | **ChatGPT (OpenAI Codex)** | One-click ChatGPT sign-in | `GPT-6.3 Astra`, `GPT-6.2 Sol`, `GPT-6.1 Terra`, `GPT-6 Luna` (`Low`–`XHigh` reasoning) | **Ready** |
 | **Ollama Cloud** | Paste your Ollama API key | 12 curated models with context windows and list prices; most expose thinking-effort levels | **Ready** |
 | **OpenRouter** | Paste your OpenRouter API key | 8 curated frontier models + live coding-ready search (`Vision`, `ZDR`, `:free`) with live pricing and optional **Zero Data Retention (ZDR)** enforcement | **Ready** |
 | **OpenCode Go** | Paste your OpenCode Go API key | Every chat model your subscription serves (live catalog: DeepSeek, GLM, Kimi, Qwen, Grok, and more) over Chat Completions, Responses, and the Anthropic Messages API (with prompt caching and cache-write tracking), thinking-effort levels where offered, plus 5-hour / weekly / monthly usage limits | **Ready** |
-| **Gemini API** | Paste your API key | `Gemini 4 Carbon`, `Gemini 4 Neon`, `Gemini 4 Hydrogen`, `Gemini 4 Argon`, `Gemini 3.8 Flash` | **Ready** |
+| **Gemini API** | Paste your API key | `Gemini 4 Carbon`, `Gemini 4 Neon`, `Gemini Helium`, `Gemini 4 Hydrogen`, `Gemini 4 Argon`, `Gemini 3.8 Flash` | **Ready** |
 | **Local Ollama** | Local daemon (`http://127.0.0.1:11434`, no API key) | Any chat model pulled in your local Ollama daemon (live discovery, thinking controls, optional `num_ctx`, `$0.00` cost) | **Ready** |
 | **Microsoft Copilot** | Subscription | Copilot models directly inside Antigravity | **Coming Soon** — Contributors Welcome |
 | **OpenAI-Compatible Endpoints** | Base URL + API key | vLLM, LM Studio, OpenAI API | **Coming Soon** — Contributors Welcome |
