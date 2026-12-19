@@ -10,8 +10,8 @@ use companion_core::{
 use companion_providers::agents::probe::probe_all_agents_with_env;
 use companion_providers::agents::process_tree::read_bounded_line;
 use companion_providers::agents::{
-    AgentProgressEvent, AgentRunRequest, AgentRuntimeEnv, AgentUsageMetrics, run_agent_with_env,
-    validate_agent_cwd, workspace_session_key,
+    AgentProgressEvent, AgentRunRequest, AgentRuntimeEnv, AgentUsageMetrics,
+    conversation_session_key, run_agent_with_env, validate_agent_cwd, workspace_session_key,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -44,6 +44,8 @@ struct DelegateArgs {
     model: Option<String>,
     #[serde(default)]
     reasoning_effort: Option<String>,
+    #[serde(default)]
+    conversation_id: Option<String>,
     #[serde(default)]
     session_id: Option<String>,
     #[serde(default)]
@@ -108,18 +110,18 @@ fn canonical_request_id_key(id: &Value) -> String {
     serde_json::to_string(id).unwrap_or_else(|_| "null".to_string())
 }
 
-fn validate_explicit_session_id(raw: &str) -> Result<String, String> {
+fn validate_session_token(field_name: &str, raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() || trimmed.len() > 128 {
-        return Err("session_id must be between 1 and 128 characters".to_string());
+        return Err(format!("{field_name} must be between 1 and 128 characters"));
     }
     if !trimmed
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b':' | b'-'))
     {
-        return Err(
-            "session_id must contain only ASCII letters, digits, '.', '_', ':', or '-'".to_string(),
-        );
+        return Err(format!(
+            "{field_name} must contain only ASCII letters, digits, '.', '_', ':', or '-'"
+        ));
     }
     Ok(trimmed.to_string())
 }
@@ -533,12 +535,31 @@ async fn execute_delegate(
         Err(err) => return protocol::tool_text_result(err.to_string(), true),
     };
 
-    let session_key = match args.session_id {
-        Some(ref raw_sid) => match validate_explicit_session_id(raw_sid) {
-            Ok(valid) => valid,
+    let validated_conv_id = match args.conversation_id {
+        Some(ref raw_cid) => match validate_session_token("conversation_id", raw_cid) {
+            Ok(valid) => Some(valid),
             Err(msg) => return protocol::tool_text_result(msg, true),
         },
-        None => workspace_session_key(&canonical_cwd),
+        None => None,
+    };
+    let validated_session_id = match args.session_id {
+        Some(ref raw_sid) => match validate_session_token("session_id", raw_sid) {
+            Ok(valid) => Some(valid),
+            Err(msg) => return protocol::tool_text_result(msg, true),
+        },
+        None => None,
+    };
+
+    let session_key = match (
+        validated_conv_id.as_deref(),
+        validated_session_id.as_deref(),
+    ) {
+        (Some(cid), Some(sid)) => {
+            format!("{}-{sid}", conversation_session_key(cid, &canonical_cwd))
+        }
+        (Some(cid), None) => conversation_session_key(cid, &canonical_cwd),
+        (None, Some(sid)) => sid.to_string(),
+        (None, None) => workspace_session_key(&canonical_cwd),
     };
 
     let _flight_guard = match SessionFlightGuard::try_acquire(
@@ -548,13 +569,19 @@ async fn execute_delegate(
     ) {
         Some(g) => g,
         None => {
-            return protocol::tool_text_result(
-                format!(
-                    "{} session '{session_key}' is already running. Wait for it to finish or pass a different session_id.",
-                    args.agent.display_name()
+            let name = args.agent.display_name();
+            let message = match (validated_conv_id.is_some(), validated_session_id.is_some()) {
+                (true, _) => format!(
+                    "{name} cannot start right now: a {name} task is already running for this conversation (session '{session_key}'). Wait for it to finish, or pass a distinct session_id to run an independent parallel thread."
                 ),
-                true,
-            );
+                (false, false) => format!(
+                    "{name} cannot start right now: another {name} task is already running in this workspace (shared session '{session_key}'). Wait for the active run to finish, or pass conversation_id (from <user_information>) or a distinct session_id to run an independent session."
+                ),
+                (false, true) => format!(
+                    "{name} cannot start right now: session '{session_key}' is already running. Wait for it to finish or pass a different session_id."
+                ),
+            };
+            return protocol::tool_text_result(message, true);
         }
     };
 

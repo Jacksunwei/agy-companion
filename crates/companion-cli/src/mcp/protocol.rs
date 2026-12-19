@@ -112,7 +112,7 @@ pub fn initialize_result(requested_protocol_version: Option<&str>) -> Value {
             "name": "agy-companion-agent",
             "version": env!("CARGO_PKG_VERSION")
         },
-        "instructions": "Delegate coding tasks to enabled local sub-agent harnesses (codex, claude, grok-build) using `delegate`, or inspect availability with `agents_status`. Follow-up calls reuse the per-workspace session automatically unless `new_session=true`."
+        "instructions": "Delegate coding tasks to enabled local sub-agent harnesses (codex, claude, grok-build) using `delegate`, or inspect availability with `agents_status`. Always pass `conversation_id` (from `<user_information>`) when available so each session gets an isolated sub-agent thread; pass `session_id` for independent parallel threads within the same conversation."
     })
 }
 
@@ -122,7 +122,7 @@ pub fn tools_list_result() -> Value {
             {
                 "name": "delegate",
                 "title": "Delegate to Sub-Agent",
-                "description": "Run a task with an enabled local sub-agent harness (codex, claude, or grok-build) in a workspace. Follow-up calls reuse the workspace session automatically unless new_session=true. Use mode='plan' for read-only analysis and mode='agent' when edits or commands are allowed.",
+                "description": "Run a task with an enabled local sub-agent harness (codex, claude, or grok-build) in a workspace. Pass conversation_id (from <user_information>) when available to isolate sessions per conversation/sub-agent; follow-up calls reuse that session automatically unless new_session=true. Use mode='plan' for read-only analysis and mode='agent' when edits or commands are allowed.",
                 "annotations": {
                     "readOnlyHint": false,
                     "destructiveHint": true,
@@ -162,12 +162,19 @@ pub fn tools_list_result() -> Value {
                             "enum": ["low", "medium", "high", "xhigh", "max"],
                             "description": "Optional reasoning effort override."
                         },
+                        "conversation_id": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 128,
+                            "pattern": "^[A-Za-z0-9._:-]+$",
+                            "description": "Optional Antigravity conversation ID (from <user_information>) to isolate the sub-agent session per conversation or sub-agent. Omit only if the host does not provide one."
+                        },
                         "session_id": {
                             "type": "string",
                             "minLength": 1,
                             "maxLength": 128,
                             "pattern": "^[A-Za-z0-9._:-]+$",
-                            "description": "Optional explicit session handle. Omit to reuse the persistent per-workspace session."
+                            "description": "Optional explicit session handle for an independent parallel thread. Combined with conversation_id when both are provided."
                         },
                         "new_session": {
                             "type": "boolean",

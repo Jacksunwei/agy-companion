@@ -658,3 +658,201 @@ sleep 30
     drop(tx);
     server_handle.await.expect("join").expect("clean exit");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn mcp_conversation_id_isolates_sessions_and_clarifies_flight_collisions() {
+    let tmp = TempDir::new().expect("temp");
+    let repo = tmp.path().join("repo");
+    fs::create_dir_all(&repo).expect("repo");
+    let cfg_path = write_test_config(&tmp, |cfg| {
+        cfg.agent_providers.codex.enabled = true;
+    });
+    let started_flag = tmp.path().join("codex-started");
+    let release_flag = tmp.path().join("codex-release");
+
+    let codex_bin = write_executable_script(
+        tmp.path(),
+        "fake-codex-conv",
+        &format!(
+            r#"#!/bin/sh
+cat >/dev/null
+tid="tid-$(date +%s%N)-$$"
+if [ "$2" = "resume" ]; then
+  echo '{{"type":"thread.started","thread_id":"resumed"}}'
+  echo '{{"type":"item.completed","item":{{"type":"agent_message","text":"resumed-ok"}}}}'
+  exit 0
+fi
+: > "{started}"
+i=0
+while [ ! -f "{release}" ] && [ "$i" -lt 100 ]; do
+  sleep 0.02
+  i=$((i + 1))
+done
+echo '{{"type":"thread.started","thread_id":"'"$tid"'"}}'
+echo '{{"type":"item.completed","item":{{"type":"agent_message","text":"fresh-ok"}}}}'
+"#,
+            started = started_flag.display(),
+            release = release_flag.display(),
+        ),
+    );
+
+    let (client_in, server_in) = tokio::io::duplex(64 * 1024);
+    let (server_out, client_out) = tokio::io::duplex(64 * 1024);
+    let server_handle = tokio::spawn(run_mcp_server(
+        BufReader::new(server_in),
+        server_out,
+        Some(cfg_path),
+        AgentRuntimeEnv {
+            codex_bin: Some(codex_bin),
+            home_dir: Some(tmp.path().to_path_buf()),
+            ..Default::default()
+        },
+    ));
+    let mut tx = client_in;
+    let mut rx = BufReader::new(client_out);
+
+    // 1. Start call in conv-alpha (blocks until release_flag is created)
+    send_msg(
+        &mut tx,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "delegate",
+                "arguments": {
+                    "agent": "codex",
+                    "prompt": "task A",
+                    "cwd": repo.to_string_lossy(),
+                    "conversation_id": "conv-alpha"
+                }
+            }
+        }),
+    )
+    .await;
+    for _ in 0..100 {
+        if started_flag.exists() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert!(started_flag.exists());
+
+    // 2. Concurrent call in same conv-alpha collides with clear conversation-scoped message
+    send_msg(
+        &mut tx,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "delegate",
+                "arguments": {
+                    "agent": "codex",
+                    "prompt": "task A2",
+                    "cwd": repo.to_string_lossy(),
+                    "conversation_id": "conv-alpha"
+                }
+            }
+        }),
+    )
+    .await;
+    let collision = read_msg(&mut rx).await;
+    assert_eq!(collision["id"], 2);
+    assert_eq!(collision["result"]["isError"], true);
+    let collision_text = collision["result"]["content"][0]["text"].as_str().unwrap();
+    assert!(
+        collision_text.contains("cannot start right now")
+            && collision_text.contains("already running for this conversation"),
+        "{collision_text}"
+    );
+
+    // 3. Concurrent call in conv-beta (different conversation_id, same cwd) succeeds in parallel
+    send_msg(
+        &mut tx,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "delegate",
+                "arguments": {
+                    "agent": "codex",
+                    "prompt": "task B",
+                    "cwd": repo.to_string_lossy(),
+                    "conversation_id": "conv-beta"
+                }
+            }
+        }),
+    )
+    .await;
+    fs::write(&release_flag, b"go").expect("release");
+
+    let r_a = read_msg(&mut rx).await;
+    let r_b = read_msg(&mut rx).await;
+    assert_ne!(r_a["result"]["isError"], true, "{r_a}");
+    assert_ne!(r_b["result"]["isError"], true, "{r_b}");
+
+    // 4. Follow-up in conv-alpha resumes cleanly
+    send_msg(
+        &mut tx,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 4,
+            "method": "tools/call",
+            "params": {
+                "name": "delegate",
+                "arguments": {
+                    "agent": "codex",
+                    "prompt": "follow up A",
+                    "cwd": repo.to_string_lossy(),
+                    "conversation_id": "conv-alpha"
+                }
+            }
+        }),
+    )
+    .await;
+    let r_resume = read_msg(&mut rx).await;
+    assert_eq!(r_resume["id"], 4);
+    assert!(
+        r_resume["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("resumed-ok"),
+        "{r_resume}"
+    );
+
+    // 5. Same conv-alpha + explicit session_id starts a distinct parallel thread (fresh-ok)
+    send_msg(
+        &mut tx,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 5,
+            "method": "tools/call",
+            "params": {
+                "name": "delegate",
+                "arguments": {
+                    "agent": "codex",
+                    "prompt": "parallel A",
+                    "cwd": repo.to_string_lossy(),
+                    "conversation_id": "conv-alpha",
+                    "session_id": "worker-1"
+                }
+            }
+        }),
+    )
+    .await;
+    let r_parallel = read_msg(&mut rx).await;
+    assert_eq!(r_parallel["id"], 5);
+    assert!(
+        r_parallel["result"]["content"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("fresh-ok"),
+        "{r_parallel}"
+    );
+
+    drop(tx);
+    server_handle.await.expect("join").expect("clean exit");
+}

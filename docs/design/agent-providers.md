@@ -54,9 +54,10 @@ MCP Server (`agy-companion mcp` over stdio via `plugin/mcp_config.json`)
 2. **Slash Command Delegation (`/codex`, `/claude`, `/grok-build`):**
    - Every skill lives statically under `plugin/skills/<name>/SKILL.md` (`< 16 KiB`) and invokes `mcp_agy-companion_agent_delegate` (server `"agent"` + tool `"delegate"`, 32 chars `<= 64`-char Antigravity plugin limit).
    - If the requested provider is disabled in Companion Settings, `delegate` fails closed with an actionable pointer to **Settings → Agent providers**.
-3. **Workspace Session Continuity:**
-   - Default `session_key` is `workspace-<sha256_prefix_12>` derived from canonical `cwd`, stored in `0600` `<runtime_data_dir>/agent-sessions.json` under advisory `.agent-sessions.lock`.
-   - Follow-up invocations in the same workspace automatically resume (`codex exec resume`, `claude -p --resume`, `Agent.resume`). Pass `new_session: true` to start fresh or an explicit `session_id` for isolated parallel threads.
+3. **Conversation & Workspace Session Continuity:**
+   - When `conversation_id` is passed (instructed in all 3 `SKILL.md` files from `<user_information>`), `session_key` is `conv-<sha256_prefix_12>` derived from `conversation_id + "\0" + canonical_cwd` (or `conv-<hash>-<session_id>` when combined with an explicit `session_id`). If no `conversation_id` is provided, it falls back to `workspace-<sha256_prefix_12>` derived from canonical `cwd`.
+   - Bindings are stored in `0600` `<runtime_data_dir>/agent-sessions.json` under advisory `.agent-sessions.lock`. Concurrent calls sharing the same `(agent, session_key)` fail closed with an explicit reason stating whether the collision is on the current conversation or the shared workspace session, so Antigravity can relay the exact cause back to the user.
+   - Follow-up invocations automatically resume (`codex exec resume`, `claude -p --resume`, `Agent.resume`). Pass `new_session: true` to start fresh or an explicit `session_id` for isolated parallel threads.
 
 ---
 
@@ -74,7 +75,7 @@ MCP Server (`agy-companion mcp` over stdio via `plugin/mcp_config.json`)
 
 - **CLI entrypoint:** `agy-companion mcp [--config <PATH>]` (`tracing` logs strictly to `stderr`; `stdout` emits newline-delimited JSON-RPC 2.0 only).
 - **Tools:**
-  - `delegate` (eager): `agent`, `prompt`, `cwd`, optional `mode`, `model`, `reasoning_effort`, `session_id`, `new_session`.
+  - `delegate` (eager): `agent`, `prompt`, `cwd`, optional `conversation_id`, `mode`, `model`, `reasoning_effort`, `session_id`, `new_session`.
   - `agents_status` (lazy, read-only): returns enabled flags, defaults, and `AgentHarnessRuntimeStatus` per provider (zero secrets).
 - **Timeout & cancellation:** Default `timeoutSeconds: 1800` (`plugin/mcp_config.json`). `notifications/cancelled` or MCP stdin EOF cancels active runs and tears down child process trees cleanly.
 

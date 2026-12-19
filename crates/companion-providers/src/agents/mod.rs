@@ -392,6 +392,21 @@ pub fn workspace_session_key(canonical_cwd: &Path) -> String {
     format!("workspace-{hex}")
 }
 
+/// Computes the deterministic per-conversation, per-workspace session key `conv-<sha256_prefix_12>`.
+pub fn conversation_session_key(conversation_id: &str, canonical_cwd: &Path) -> String {
+    let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
+    ctx.update(conversation_id.as_bytes());
+    ctx.update(b"\0");
+    ctx.update(canonical_cwd.to_string_lossy().as_bytes());
+    let digest = ctx.finish();
+    let mut hex = String::with_capacity(12);
+    for byte in &digest.as_ref()[..6] {
+        use std::fmt::Write;
+        let _ = write!(hex, "{byte:02x}");
+    }
+    format!("conv-{hex}")
+}
+
 /// Scrubs Companion proxy overrides and Companion/Antigravity internal env vars from
 /// every spawned child process (`codex`, `claude`, `node`, `npm`).
 pub fn scrub_child_env(cmd: &mut tokio::process::Command, env: &AgentRuntimeEnv) {
