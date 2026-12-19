@@ -1,6 +1,7 @@
 import { formatCaughtError } from "./decoder_primitives.ts";
 import { DEV_DEBUG_TOOLS } from "./dev_debug/bridge.ts";
 import type {
+  AgentProviderId,
   ApiKeyPatch,
   SaveSettingsArgs,
   TestConnectionProvider,
@@ -32,7 +33,10 @@ export type AllowedSidecarTool =
   | "cancel_reopen_with_companion"
   | "get_opencode_go"
   | "save_opencode_go"
-  | "test_opencode_go";
+  | "test_opencode_go"
+  | "test_agent_provider"
+  | "login_agent_provider"
+  | "setup_grok_build_runtime";
 
 export interface SidecarToolArgsMap {
   get_settings: { wake?: boolean; online?: boolean };
@@ -60,6 +64,9 @@ export interface SidecarToolArgsMap {
   get_opencode_go: Record<string, never>;
   save_opencode_go: { api_key?: ApiKeyPatch; enabled_models?: string[] };
   test_opencode_go: Record<string, never>;
+  test_agent_provider: { provider: AgentProviderId };
+  login_agent_provider: { provider: AgentProviderId };
+  setup_grok_build_runtime: Record<string, never>;
 }
 
 const ALLOWED_SIDECAR_TOOLS: ReadonlySet<string> = new Set<string>([
@@ -83,6 +90,9 @@ const ALLOWED_SIDECAR_TOOLS: ReadonlySet<string> = new Set<string>([
   "get_opencode_go",
   "save_opencode_go",
   "test_opencode_go",
+  "test_agent_provider",
+  "login_agent_provider",
+  "setup_grok_build_runtime",
   ...DEV_DEBUG_TOOLS,
 ]);
 

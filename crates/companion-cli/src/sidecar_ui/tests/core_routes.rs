@@ -1128,6 +1128,12 @@ async fn overlays_attach_session_usage_only_for_a_scoped_request() {
         antigravity_subscription: None,
         ollama_balance: Arc::new(OllamaBalanceCache::new(Arc::clone(&ui))),
         session_usage: Arc::new(SessionUsageCache::new(Arc::clone(&ui))),
+        agent_providers_status: Arc::new(AgentProvidersStatusCache::with_ttl_and_env(
+            Arc::clone(&ui),
+            Duration::from_secs(60),
+            Duration::ZERO,
+            companion_providers::agents::AgentRuntimeEnv::default(),
+        )),
         update_manager: None,
         reopen_manager: None,
         ls_refresh_platform_override: None,

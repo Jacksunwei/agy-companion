@@ -668,6 +668,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
                 ollama_local: companion_core::RedactedOllamaLocalConfig::default(),
                 openrouter: companion_core::RedactedOpenRouterConfig::default(),
             },
+            agent_providers: companion_core::RedactedAgentProvidersConfig::default(),
             launcher_auto_start: Some(true),
             check_for_updates: None,
         },
@@ -791,6 +792,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
         openrouter_key_status: None,
         antigravity_subscription: None,
         antigravity_subscription_state: None,
+        agent_providers_status: None,
         platform: HostPlatform::Macos,
         account_plan: AccountPlanStatus {
             mode: AccountPlanMode::Auto,
@@ -920,6 +922,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
         openrouter_key_status: None,
         antigravity_subscription: None,
         antigravity_subscription_state: None,
+        agent_providers_status: None,
         platform: HostPlatform::Macos,
         account_plan: AccountPlanStatus::from_config_and_stats(&CloudCodeUpstream::Auto, None),
         proxy_rss_bytes: None,
@@ -1693,6 +1696,7 @@ async fn get_settings_latches_hybrid_active_in_production_and_respects_override(
             None,
             None,
             None,
+            None,
             Some(make_non_hybrid_enabled()),
             None,
         )
@@ -1704,6 +1708,7 @@ async fn get_settings_latches_hybrid_active_in_production_and_respects_override(
     let snap2 = prod_server
         .build_snapshot_with_session(
             &cfg,
+            None,
             None,
             None,
             None,
@@ -1731,6 +1736,7 @@ async fn get_settings_latches_hybrid_active_in_production_and_respects_override(
             None,
             None,
             None,
+            None,
             Some(make_non_hybrid_enabled()),
             None,
         )
@@ -1742,6 +1748,7 @@ async fn get_settings_latches_hybrid_active_in_production_and_respects_override(
     let ov2 = override_server
         .build_snapshot_with_session(
             &cfg,
+            None,
             None,
             None,
             None,

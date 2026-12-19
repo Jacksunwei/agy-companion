@@ -6,12 +6,21 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+mod agents;
 mod ollama_local;
 
+pub(crate) use agents::validate_agent_token;
+pub use agents::{
+    AgentHarnessConfig, AgentHarnessConfigPatch, AgentMode, AgentProviderId, AgentProvidersConfig,
+    AgentProvidersConfigPatch, MAX_AGENT_EFFORT_LEN, MAX_AGENT_MODEL_LEN,
+};
 use ollama_local::RawOllamaLocalConfig;
 pub use ollama_local::{OllamaLocalConfig, OllamaLocalConfigPatch};
 
-use crate::auth::{CodexCredentials, GeminiCredentials, OllamaCredentials, OpenRouterCredentials};
+use crate::auth::{
+    CodexCredentials, GeminiCredentials, GrokBuildCredentials, OllamaCredentials,
+    OpenRouterCredentials,
+};
 use crate::fs_safe::{self, FsError, SymlinkPolicy};
 pub use crate::models::DEFAULT_OLLAMA_LOCAL_BASE_URL;
 use crate::models::{
@@ -25,9 +34,9 @@ use crate::models::{
     validate_ollama_model, validate_openrouter_config_model_id,
 };
 use crate::redaction::{
-    RedactedCodexConfig, RedactedConfig, RedactedGeminiConfig, RedactedOllamaConfig,
-    RedactedOllamaLocalConfig, RedactedOpenCodeGoConfig, RedactedOpenRouterConfig,
-    RedactedProvidersConfig, api_key_hint,
+    RedactedAgentHarnessConfig, RedactedAgentProvidersConfig, RedactedCodexConfig, RedactedConfig,
+    RedactedGeminiConfig, RedactedGrokBuildConfig, RedactedOllamaConfig, RedactedOllamaLocalConfig,
+    RedactedOpenCodeGoConfig, RedactedOpenRouterConfig, RedactedProvidersConfig, api_key_hint,
 };
 use crate::validation::{validate_trimmed_ascii_field, validate_upstream_url};
 
@@ -435,6 +444,8 @@ pub struct Config {
     pub proxy: ProxyConfig,
     pub cloudcode: CloudCodeConfig,
     pub providers: ProvidersConfig,
+    #[serde(default, skip_serializing_if = "AgentProvidersConfig::is_default")]
+    pub agent_providers: AgentProvidersConfig,
     pub usage_dir: Option<PathBuf>,
     #[serde(default)]
     pub launcher_auto_start: Option<bool>,
@@ -449,6 +460,7 @@ impl Default for Config {
             proxy: ProxyConfig::default(),
             cloudcode: CloudCodeConfig::default(),
             providers: ProvidersConfig::default(),
+            agent_providers: AgentProvidersConfig::default(),
             usage_dir: None,
             launcher_auto_start: None,
             check_for_updates: None,
@@ -672,6 +684,7 @@ struct RawConfig {
     proxy: RawProxyConfig,
     cloudcode: RawCloudCodeConfig,
     providers: RawProvidersConfig,
+    agent_providers: AgentProvidersConfig,
     usage_dir: Option<PathBuf>,
     launcher_auto_start: Option<bool>,
     check_for_updates: Option<bool>,
@@ -684,6 +697,7 @@ impl Default for RawConfig {
             proxy: RawProxyConfig::default(),
             cloudcode: RawCloudCodeConfig::default(),
             providers: RawProvidersConfig::default(),
+            agent_providers: AgentProvidersConfig::default(),
             usage_dir: None,
             launcher_auto_start: None,
             check_for_updates: None,
@@ -1078,6 +1092,8 @@ impl Config {
             fs_safe::validate_path(usage_dir)?;
         }
 
+        self.agent_providers.validate()?;
+
         Ok(())
     }
 
@@ -1110,9 +1126,27 @@ impl Config {
         ollama_creds: Option<&OllamaCredentials>,
         openrouter_creds: Option<&OpenRouterCredentials>,
     ) -> RedactedConfig {
+        self.redacted_with_agent_auth(
+            gemini_creds,
+            codex_creds,
+            ollama_creds,
+            openrouter_creds,
+            None,
+        )
+    }
+
+    pub fn redacted_with_agent_auth(
+        &self,
+        gemini_creds: Option<&GeminiCredentials>,
+        codex_creds: Option<&CodexCredentials>,
+        ollama_creds: Option<&OllamaCredentials>,
+        openrouter_creds: Option<&OpenRouterCredentials>,
+        grok_build_creds: Option<&GrokBuildCredentials>,
+    ) -> RedactedConfig {
         let hint = gemini_creds.map(|creds| creds.api_key.hint());
         let ollama_hint = ollama_creds.and_then(OllamaCredentials::api_key_hint);
         let openrouter_hint = openrouter_creds.and_then(OpenRouterCredentials::api_key_hint);
+        let grok_build_hint = grok_build_creds.and_then(GrokBuildCredentials::api_key_hint);
         let (codex_authenticated, codex_account_hint, codex_plan_type, codex_expires_at_ms) =
             match codex_creds {
                 Some(creds) => (
@@ -1173,6 +1207,15 @@ impl Config {
                     base_url: self.providers.opencode_go.base_url.clone(),
                     enabled_models: self.providers.opencode_go.enabled_models.clone(),
                     timeout_secs: self.providers.opencode_go.timeout_secs,
+                },
+            },
+            agent_providers: RedactedAgentProvidersConfig {
+                codex: RedactedAgentHarnessConfig::from(&self.agent_providers.codex),
+                claude: RedactedAgentHarnessConfig::from(&self.agent_providers.claude),
+                grok_build: RedactedGrokBuildConfig {
+                    harness: RedactedAgentHarnessConfig::from(&self.agent_providers.grok_build),
+                    api_key_configured: grok_build_hint.is_some(),
+                    api_key_hint: grok_build_hint,
                 },
             },
             launcher_auto_start: self.launcher_auto_start,
@@ -1265,6 +1308,7 @@ impl Config {
                 },
                 opencode_go,
             },
+            agent_providers: raw_cfg.agent_providers,
             usage_dir: raw_cfg.usage_dir,
             launcher_auto_start: raw_cfg.launcher_auto_start,
             check_for_updates: raw_cfg.check_for_updates,
@@ -1310,6 +1354,19 @@ impl Config {
         payload.push('\n');
 
         fs_safe::write_atomic_secure(path, payload.as_bytes())?;
+        Ok(())
+    }
+
+    /// Transactionally applies a validated patch to `self.agent_providers`. On any validation
+    /// error, `self` remains completely unmodified.
+    pub fn apply_agent_providers_patch(
+        &mut self,
+        patch: AgentProvidersConfigPatch,
+    ) -> Result<(), CoreError> {
+        let mut next = self.clone();
+        agents::apply_agent_providers_patch(&mut next.agent_providers, patch)?;
+        next.validate()?;
+        *self = next;
         Ok(())
     }
 

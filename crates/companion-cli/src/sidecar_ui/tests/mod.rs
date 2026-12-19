@@ -5,6 +5,7 @@ use companion_core::integration::IntegrationOptions;
 use companion_ui::{SettingsSnapshot, UiHtmlSource};
 use tempfile::TempDir;
 
+mod agents;
 mod core_routes;
 mod ls_refresh_and_opencode_go;
 mod ollama_local;

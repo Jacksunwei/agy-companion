@@ -153,6 +153,12 @@ pub enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Run the JSON-RPC 2.0 stdio MCP server for sub-agent delegation (`codex`, `claude`, `grok-build`).
+    Mcp {
+        /// Path to config.json (overrides AGY_COMPANION_CONFIG).
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
 }
 
 #[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]
@@ -551,6 +557,21 @@ mod tests {
                 dry_run: true,
                 json: true,
             }
+        );
+
+        assert_eq!(
+            Cli::try_parse_from(["agy-companion", "mcp", "--config=/tmp/c.json"])
+                .expect("mcp equals form")
+                .command,
+            Commands::Mcp {
+                config: Some(PathBuf::from("/tmp/c.json")),
+            }
+        );
+        assert_eq!(
+            Cli::try_parse_from(["agy-companion", "mcp"])
+                .expect("mcp bare form")
+                .command,
+            Commands::Mcp { config: None }
         );
     }
 

@@ -15,7 +15,7 @@ use companion_core::fs_safe::{
 #[cfg(test)]
 use super::bundle::PLUGIN_DIR_NAME;
 use super::bundle::{EMBEDDED_PLUGIN_FILES, swap_plugin_dir_two_step, write_staged_plugin_dir};
-use super::windows::render_windows_sidecar_config;
+use super::windows::{render_windows_mcp_config, render_windows_sidecar_config};
 use crate::CliError;
 
 pub(crate) const WINDOWS_PLUGIN_OP_BACKOFFS: [Duration; 5] = [
@@ -119,6 +119,7 @@ pub(crate) fn render_windows_plugin_bundle(
             "sidecars/proxy/sidecar.json" => {
                 render_windows_sidecar_config(stable_bin)?.into_bytes()
             }
+            "mcp_config.json" => render_windows_mcp_config(stable_bin)?.into_bytes(),
             _ => entry.content.as_bytes().to_vec(),
         };
         files.push(RenderedPluginFile {
@@ -988,10 +989,19 @@ fn uninstall_plugin_dir_windows_inner(
     let mut saw_lock = false;
     let mut root_child_locked = false;
 
-    // Delete plugin.json and sidecars/proxy/sidecar.json first so SidecarManager cannot respawn.
+    // Delete plugin.json, mcp_config.json, and sidecars/proxy/sidecar.json first so
+    // SidecarManager / MCP cannot respawn.
     let manifest_path = plugin_target.join("plugin.json");
     remove_leaf_for_uninstall(
         &manifest_path,
+        backoffs,
+        &mut saw_lock,
+        &mut root_child_locked,
+    )?;
+
+    let mcp_config_path = plugin_target.join("mcp_config.json");
+    remove_leaf_for_uninstall(
+        &mcp_config_path,
         backoffs,
         &mut saw_lock,
         &mut root_child_locked,

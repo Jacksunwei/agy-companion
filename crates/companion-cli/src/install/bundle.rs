@@ -13,7 +13,7 @@ use companion_core::fs_safe::{
 use companion_providers::LoopbackProxyClient;
 
 #[cfg(windows)]
-use super::windows::render_windows_sidecar_config;
+use super::windows::{render_windows_mcp_config, render_windows_sidecar_config};
 use crate::process::FRESH_PORT_PROBE_TIMEOUT;
 use crate::{BINARY_NAME, CliError, normalized_metadata_path};
 
@@ -31,8 +31,8 @@ pub struct EmbeddedPluginFile {
     pub executable: bool,
 }
 
-/// All 6 bundled plugin files, ordered with `plugin.json` LAST so staging writes the
-/// manifest only after scripts, assets, docs, and sidecar config are already on disk.
+/// All 10 bundled plugin files, ordered with `plugin.json` LAST so staging writes the
+/// manifest only after scripts, assets, docs, skills, MCP config, and sidecar config are already on disk.
 pub const EMBEDDED_PLUGIN_FILES: &[EmbeddedPluginFile] = &[
     EmbeddedPluginFile {
         rel_path: "README.md",
@@ -45,6 +45,11 @@ pub const EMBEDDED_PLUGIN_FILES: &[EmbeddedPluginFile] = &[
         executable: false,
     },
     EmbeddedPluginFile {
+        rel_path: "mcp_config.json",
+        content: include_str!("../../../../plugin/mcp_config.json"),
+        executable: false,
+    },
+    EmbeddedPluginFile {
         rel_path: "sidecars/proxy/sidecar.json",
         content: include_str!("../../../../plugin/sidecars/proxy/sidecar.json"),
         executable: false,
@@ -52,6 +57,21 @@ pub const EMBEDDED_PLUGIN_FILES: &[EmbeddedPluginFile] = &[
     EmbeddedPluginFile {
         rel_path: "skills/companion/SKILL.md",
         content: include_str!("../../../../plugin/skills/companion/SKILL.md"),
+        executable: false,
+    },
+    EmbeddedPluginFile {
+        rel_path: "skills/codex/SKILL.md",
+        content: include_str!("../../../../plugin/skills/codex/SKILL.md"),
+        executable: false,
+    },
+    EmbeddedPluginFile {
+        rel_path: "skills/claude/SKILL.md",
+        content: include_str!("../../../../plugin/skills/claude/SKILL.md"),
+        executable: false,
+    },
+    EmbeddedPluginFile {
+        rel_path: "skills/grok-build/SKILL.md",
+        content: include_str!("../../../../plugin/skills/grok-build/SKILL.md"),
         executable: false,
     },
     EmbeddedPluginFile {
@@ -297,6 +317,7 @@ pub(crate) fn write_staged_plugin_dir(
         #[cfg(windows)]
         let rendered_override: Option<String> = match entry.rel_path {
             "sidecars/proxy/sidecar.json" => Some(render_windows_sidecar_config(stable_bin)?),
+            "mcp_config.json" => Some(render_windows_mcp_config(stable_bin)?),
             _ => None,
         };
         #[cfg(not(windows))]

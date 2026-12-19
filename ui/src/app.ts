@@ -1,4 +1,5 @@
 /// <reference path="./vite-env.d.ts" />
+import { createAgentProvidersActions } from "./agent_providers_actions.ts";
 import { buildBannerNode, computeBannerSignature } from "./banners.ts";
 import { destroyQuotaPopover, hideQuotaPopover } from "./codex_limits.ts";
 import {
@@ -214,6 +215,19 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       else settingsView.focusOpenRouterKeyInput();
     },
   });
+  const agentProviderActions = createAgentProvidersActions({
+    state,
+    isDestroyed: () => lifecycle.isDestroyed(),
+    callTool,
+    applySnapshot,
+    recordSidecarSuccess,
+    recordSidecarFailure,
+    updateSettingsViews,
+    renderAll,
+    openExternalUrl: (url, displayUrl) => providerActions.openExternalUrl(url, displayUrl),
+    clearGrokKeyInputDom: () => settingsView.clearGrokBuildKeyInputDom(),
+    focusGrokKeyInput: () => settingsView.focusGrokBuildKeyInput(),
+  });
   const settingsView = createSettingsView({
     advanced: {
       onSelectAccountPlan: (plan) => {
@@ -244,6 +258,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       },
     },
     providers: providerActions,
+    agentProviders: agentProviderActions,
     openCodeGo: {
       callTool: (name, args, parser) => callTool(name, args, parser),
       onOpenExternalUrl: (url, displayUrl) => {
@@ -562,6 +577,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       state.ollamaLocalCatalogError = null;
       state.ollamaLocalReachable = null;
     }
+    agentProviderActions.onSnapshotApplied(prevSnap, snap);
     if (snap.proxy.reachable) {
       state.unhealthyStreak = 0;
     } else {
@@ -992,6 +1008,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       usageLoader.destroy();
       upgradePoller.destroy();
       providerActions.clearTimers();
+      agentProviderActions.clearTimers();
       scroll.removeEventListener("scroll", hideTooltipOnViewportChange);
       if (typeof window.removeEventListener === "function") {
         window.removeEventListener("resize", hideTooltipOnViewportChange);

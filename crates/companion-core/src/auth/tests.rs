@@ -1616,3 +1616,167 @@ fn file_and_memory_auth_store_openrouter_roundtrip_0600_and_symlink_guards() {
         "sk-or-v1-seeded-1234"
     );
 }
+
+#[test]
+fn grok_build_credentials_validation_rejects_xai_and_preserves_zero_secret_leaks() {
+    assert_eq!(
+        grok_build_auth_path(Path::new("/tmp/agy-companion/config.json")).unwrap(),
+        PathBuf::from("/tmp/agy-companion/auth/grok-build.json")
+    );
+    assert!(grok_build_auth_path(Path::new("../config.json")).is_err());
+
+    let parsed = GrokBuildCredentials::parse("  grok_valid_secret_key_3581  ").unwrap();
+    assert_eq!(parsed.schema_version, 1);
+    assert_eq!(parsed.api_key.expose(), "grok_valid_secret_key_3581");
+    assert_eq!(parsed.api_key_hint().as_deref(), Some("grok...3581"));
+    assert!(!format!("{parsed:?}").contains("grok_valid_secret_key_3581"));
+
+    // Rejects xai- inference keys with explicit guidance pointing to grok.com/dashboard/api-keys
+    let xai_err = GrokBuildCredentials::parse("xai-wrong-model-api-key-123456").unwrap_err();
+    assert!(matches!(
+        xai_err,
+        CoreError::InvalidAuthCredentials { ref reason }
+            if reason == XAI_API_KEY_WRONG_HARNESS_MSG
+    ));
+
+    // Rejects placeholder, empty, control chars, internal spaces, and > 512 bytes without leaking secret
+    let too_long = format!("grok_{}", "a".repeat(MAX_GROK_BUILD_API_KEY_BYTES));
+    for bad in [
+        "",
+        "   ",
+        PROXY_PLACEHOLDER_API_KEY,
+        "grok_bad\nsecret",
+        "grok_bad secret",
+        "grok_bad\u{00A0}secret",
+        &too_long,
+    ] {
+        let err = GrokBuildCredentials::parse(bad).unwrap_err();
+        assert!(matches!(err, CoreError::InvalidAuthCredentials { .. }));
+        assert!(!err.to_string().contains("grok_bad"));
+    }
+
+    let path = Path::new("grok-build.json");
+    for none_json in [
+        r#"{}"#,
+        r#"{"schema_version": 1}"#,
+        r#"{"schema_version": 1, "api_key": null}"#,
+        r#"{"schema_version": 1, "api_key": ""}"#,
+        r#"{"schema_version": 1, "api_key": "   "}"#,
+        &format!(r#"{{"schema_version": 1, "api_key": "{PROXY_PLACEHOLDER_API_KEY}"}}"#),
+        &format!(r#"{{"schema_version": 1, "api_key": "  {PROXY_PLACEHOLDER_API_KEY}  "}}"#),
+    ] {
+        assert_eq!(
+            GrokBuildCredentials::from_json_str(none_json, path).unwrap(),
+            None
+        );
+    }
+
+    // Disk load also rejects xai- keys
+    let xai_disk_err = GrokBuildCredentials::from_json_str(
+        r#"{"schema_version": 1, "api_key": "xai-should-not-load-1234"}"#,
+        path,
+    )
+    .unwrap_err();
+    assert!(matches!(
+        xai_disk_err,
+        CoreError::InvalidAuthCredentials { ref reason }
+            if reason == XAI_API_KEY_WRONG_HARNESS_MSG
+    ));
+
+    assert!(matches!(
+        GrokBuildCredentials::from_json_str(
+            r#"{"schema_version": 2, "api_key": "grok_valid_123456"}"#,
+            path
+        ),
+        Err(CoreError::UnsupportedAuthSchemaVersion {
+            found: 2,
+            supported: 1
+        })
+    ));
+
+    let parse_err =
+        GrokBuildCredentials::from_json_str(r#"{"api_key": "grok_never_leak_corrupt"#, path)
+            .unwrap_err();
+    assert!(matches!(parse_err, CoreError::ParseAuth { .. }));
+    assert!(!parse_err.to_string().contains("grok_never_leak_corrupt"));
+}
+
+#[test]
+fn file_and_memory_auth_store_grok_build_roundtrip_0600_and_symlink_guards() {
+    let tmp = TempDir::new().unwrap();
+    let cfg_path = tmp.path().join("config.json");
+    let store = FileAuthStore::for_config_path(&cfg_path).unwrap();
+
+    assert_eq!(store.load_grok_build().unwrap(), None);
+    assert_eq!(store.inspect_grok_build_stamp(), FileStamp::Missing);
+    let (stamp, creds_opt) = store.load_grok_build_with_stamp().unwrap();
+    assert_eq!(stamp, FileStamp::Missing);
+    assert_eq!(creds_opt, None);
+    store.clear_grok_build().unwrap();
+
+    let creds = GrokBuildCredentials::parse("grok_file_roundtrip_8888").unwrap();
+    store.save_grok_build(&creds).unwrap();
+    assert_eq!(store.load_grok_build().unwrap(), Some(creds.clone()));
+    let (present_stamp, loaded_opt) = store.load_grok_build_with_stamp().unwrap();
+    assert!(matches!(present_stamp, FileStamp::Present { .. }));
+    assert_eq!(loaded_opt, Some(creds.clone()));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let auth_mode = fs::metadata(store.auth_dir().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        let file_mode = fs::metadata(store.grok_build_path())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(auth_mode, 0o700);
+        assert_eq!(file_mode, 0o600);
+
+        let victim = tmp.path().join("victim.txt");
+        fs::write(&victim, b"untouched").unwrap();
+        fs::remove_file(store.grok_build_path()).unwrap();
+        symlink(&victim, store.grok_build_path()).unwrap();
+        assert!(matches!(
+            store.load_grok_build(),
+            Err(CoreError::Fs(FsError::SymlinkRejected { .. }))
+        ));
+        assert!(matches!(
+            store.save_grok_build(&creds),
+            Err(CoreError::Fs(FsError::SymlinkRejected { .. }))
+        ));
+        assert!(matches!(
+            store.clear_grok_build(),
+            Err(CoreError::Fs(FsError::SymlinkRejected { .. }))
+        ));
+        assert_eq!(fs::read(&victim).unwrap(), b"untouched");
+        fs::remove_file(store.grok_build_path()).unwrap();
+    }
+
+    store.save_grok_build(&creds).unwrap();
+    store.clear_grok_build().unwrap();
+    assert_eq!(store.load_grok_build().unwrap(), None);
+
+    let mem = MemoryAuthStore::new();
+    assert_eq!(mem.load_grok_build().unwrap(), None);
+    mem.save_grok_build(&creds).unwrap();
+    assert_eq!(mem.load_grok_build().unwrap(), Some(creds.clone()));
+    let mut bad = creds;
+    bad.api_key = SecretString::new("xai-wrong-key-123456");
+    assert!(matches!(
+        mem.save_grok_build(&bad),
+        Err(CoreError::InvalidAuthCredentials { .. })
+    ));
+    mem.clear_grok_build().unwrap();
+    assert_eq!(mem.load_grok_build().unwrap(), None);
+
+    let seeded = MemoryAuthStore::with_grok_build_key(SecretString::new("grok_seeded_1234"));
+    assert_eq!(
+        seeded.load_grok_build().unwrap().unwrap().api_key.expose(),
+        "grok_seeded_1234"
+    );
+}

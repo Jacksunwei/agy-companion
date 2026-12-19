@@ -11,9 +11,9 @@ use companion_core::ollama_quota::OllamaQuotaStore;
 #[cfg(feature = "sqlite")]
 use companion_core::openrouter_quota::OpenRouterQuotaStore;
 use companion_core::{
-    ApiKey, AuthStore, Config, CoreError, GeminiCredentials, OllamaCredentials,
-    OpenRouterCredentials, SecretString, SessionUsage, UsageRange, UsageSummary, WakeDetector,
-    validate_openrouter_api_key, validate_trimmed_ascii_field, validate_upstream_url,
+    ApiKey, AuthStore, Config, CoreError, GeminiCredentials, GrokBuildCredentials,
+    OllamaCredentials, OpenRouterCredentials, SecretString, SessionUsage, UsageRange, UsageSummary,
+    WakeDetector, validate_openrouter_api_key, validate_trimmed_ascii_field, validate_upstream_url,
 };
 use companion_providers::{
     CodexAuth, CodexProvider, DEFAULT_LOCAL_OLLAMA_CATALOG_TTL,
@@ -88,6 +88,22 @@ fn restore_openrouter_creds(
     }
 }
 
+fn restore_grok_build_creds(
+    auth_store: &dyn AuthStore,
+    prev: Option<Option<GrokBuildCredentials>>,
+) {
+    if let Some(prev_creds) = prev {
+        match prev_creds {
+            Some(creds) => {
+                let _ = auth_store.save_grok_build(&creds);
+            }
+            None => {
+                let _ = auth_store.clear_grok_build();
+            }
+        }
+    }
+}
+
 #[cfg(feature = "sqlite")]
 fn persist_ollama_balance_outcome(
     config_path: &std::path::Path,
@@ -144,6 +160,7 @@ impl CompanionUiServer {
                 Some(&loaded.codex_auth),
                 loaded.ollama_creds.as_ref(),
                 loaded.openrouter_creds.as_ref(),
+                loaded.grok_build_creds.as_ref(),
                 None,
                 conversation_id,
             )
@@ -167,12 +184,18 @@ impl CompanionUiServer {
             Clear,
             Set(OpenRouterCredentials),
         }
+        enum ValidatedGrokBuildKeyOp {
+            Clear,
+            Set(GrokBuildCredentials),
+        }
 
         let SplitSettingsPatch {
             config_patch,
+            agent_providers_patch,
             gemini_api_key,
             ollama_api_key,
             openrouter_api_key,
+            grok_build_api_key,
             has_config_changes,
         } = args.into_config_and_auth_patches()?;
 
@@ -200,6 +223,13 @@ impl CompanionUiServer {
             }
             None => None,
         };
+        let grok_build_key_op = match grok_build_api_key {
+            Some(ApiKeyPatch::Clear) => Some(ValidatedGrokBuildKeyOp::Clear),
+            Some(ApiKeyPatch::Set(raw)) => Some(ValidatedGrokBuildKeyOp::Set(
+                GrokBuildCredentials::parse(&raw).map_err(|err| err.to_string())?,
+            )),
+            None => None,
+        };
 
         let write_guard = self.config_write_lock.lock().await;
         let config_path = self.config_path.clone();
@@ -212,6 +242,10 @@ impl CompanionUiServer {
                 let prev_openrouter_base_url = cfg.providers.openrouter.base_url.clone();
                 cfg.apply_patch(config_patch)
                     .map_err(|err| err.to_string())?;
+                if let Some(agent_patch) = agent_providers_patch {
+                    cfg.apply_agent_providers_patch(agent_patch)
+                        .map_err(|err| err.to_string())?;
+                }
                 let ollama_base_url_changed = cfg.providers.ollama.base_url != prev_ollama_base_url;
                 let openrouter_base_url_changed =
                     cfg.providers.openrouter.base_url != prev_openrouter_base_url;
@@ -239,11 +273,21 @@ impl CompanionUiServer {
                 } else {
                     None
                 };
+                let existing_grok_build = if grok_build_key_op.is_none() {
+                    Some(
+                        auth_store
+                            .load_grok_build()
+                            .map_err(|err| err.to_string())?,
+                    )
+                } else {
+                    None
+                };
 
                 let prev_gemini_for_rollback: Option<Option<GeminiCredentials>> = if gemini_key_op
                     .is_some()
                     && (ollama_key_op.is_some()
                         || openrouter_key_op.is_some()
+                        || grok_build_key_op.is_some()
                         || has_config_changes
                         || migrated)
                 {
@@ -260,6 +304,12 @@ impl CompanionUiServer {
                 let prev_openrouter_loaded: Option<Option<OpenRouterCredentials>> =
                     if openrouter_key_op.is_some() {
                         auth_store.load_openrouter().ok()
+                    } else {
+                        None
+                    };
+                let prev_grok_build_loaded: Option<Option<GrokBuildCredentials>> =
+                    if grok_build_key_op.is_some() {
+                        auth_store.load_grok_build().ok()
                     } else {
                         None
                     };
@@ -332,12 +382,35 @@ impl CompanionUiServer {
                     None => existing_openrouter.flatten(),
                 };
 
+                let grok_build_creds = match grok_build_key_op {
+                    Some(ValidatedGrokBuildKeyOp::Set(creds)) => {
+                        if let Err(err) = auth_store.save_grok_build(&creds) {
+                            restore_gemini_creds(auth_store.as_ref(), prev_gemini_for_rollback);
+                            restore_ollama_creds(auth_store.as_ref(), prev_ollama_loaded);
+                            restore_openrouter_creds(auth_store.as_ref(), prev_openrouter_loaded);
+                            return Err(err.to_string());
+                        }
+                        Some(creds)
+                    }
+                    Some(ValidatedGrokBuildKeyOp::Clear) => {
+                        if let Err(err) = auth_store.clear_grok_build() {
+                            restore_gemini_creds(auth_store.as_ref(), prev_gemini_for_rollback);
+                            restore_ollama_creds(auth_store.as_ref(), prev_ollama_loaded);
+                            restore_openrouter_creds(auth_store.as_ref(), prev_openrouter_loaded);
+                            return Err(err.to_string());
+                        }
+                        None
+                    }
+                    None => existing_grok_build.flatten(),
+                };
+
                 if (has_config_changes || migrated)
                     && let Err(err) = cfg.save_secure(&config_path)
                 {
                     restore_gemini_creds(auth_store.as_ref(), prev_gemini_for_rollback);
                     restore_ollama_creds(auth_store.as_ref(), prev_ollama_loaded);
                     restore_openrouter_creds(auth_store.as_ref(), prev_openrouter_loaded);
+                    restore_grok_build_creds(auth_store.as_ref(), prev_grok_build_loaded);
                     return Err(err.to_string());
                 }
 
@@ -376,6 +449,7 @@ impl CompanionUiServer {
                         codex_auth,
                         ollama_creds,
                         openrouter_creds,
+                        grok_build_creds,
                     },
                     openrouter_endpoint_changed,
                 ))
@@ -399,6 +473,7 @@ impl CompanionUiServer {
                 Some(&loaded.codex_auth),
                 loaded.ollama_creds.as_ref(),
                 loaded.openrouter_creds.as_ref(),
+                loaded.grok_build_creds.as_ref(),
                 None,
                 conversation_id,
             )
@@ -415,6 +490,7 @@ impl CompanionUiServer {
             codex_auth: _codex_creds,
             ollama_creds,
             openrouter_creds,
+            grok_build_creds: _grok_build_creds,
         } = self.load_config_and_auth_blocking().await?;
 
         match provider {
@@ -864,6 +940,7 @@ impl CompanionUiServer {
             codex_auth: LoadedCodexAuth,
             ollama_creds: Option<OllamaCredentials>,
             openrouter_creds: Option<OpenRouterCredentials>,
+            grok_build_creds: Option<GrokBuildCredentials>,
             status: companion_core::integration::IntegrationStatus,
         }
         let outcome = tokio::task::spawn_blocking(
@@ -875,6 +952,7 @@ impl CompanionUiServer {
                 let codex_auth = LoadedCodexAuth::load(auth_store.as_ref())?;
                 let ollama_creds = auth_store.load_ollama()?;
                 let openrouter_creds = auth_store.load_openrouter()?;
+                let grok_build_creds = auth_store.load_grok_build()?;
                 let status = if enabled {
                     companion_core::integration::enable_and_persist_with_hybrid_active(
                         &config_path,
@@ -895,6 +973,7 @@ impl CompanionUiServer {
                     codex_auth,
                     ollama_creds,
                     openrouter_creds,
+                    grok_build_creds,
                     status,
                 })
             },
@@ -910,6 +989,7 @@ impl CompanionUiServer {
             codex_auth,
             ollama_creds,
             openrouter_creds,
+            grok_build_creds,
             status,
         } = outcome.map_err(|err| err.to_string())?;
         Ok(self
@@ -919,6 +999,7 @@ impl CompanionUiServer {
                 Some(&codex_auth),
                 ollama_creds.as_ref(),
                 openrouter_creds.as_ref(),
+                grok_build_creds.as_ref(),
                 Some(status),
                 conversation_id,
             )

@@ -24,8 +24,9 @@ use super::safety::{
 #[cfg(unix)]
 use super::safety::{ensure_non_symlink_dir, inspect_non_symlink_rel_chain};
 use super::windows::{
-    WINDOWS_SHORTCUT_NAME, patch_windows_sidecar_config_from_str, ps_single_quote,
-    reject_ps_path_newlines, render_windows_shortcut_ps_script, render_windows_sidecar_config,
+    WINDOWS_SHORTCUT_NAME, patch_windows_mcp_config_from_str,
+    patch_windows_sidecar_config_from_str, ps_single_quote, reject_ps_path_newlines,
+    render_windows_mcp_config, render_windows_shortcut_ps_script, render_windows_sidecar_config,
     resolve_windows_shortcut_path,
 };
 use crate::CliError;
@@ -75,8 +76,8 @@ fn embedded_plugin_bundle_matches_repo_plugin_dir_byte_for_byte() {
 
     assert_eq!(
         EMBEDDED_PLUGIN_FILES.len(),
-        6,
-        "expected exactly 6 embedded plugin files"
+        10,
+        "expected exactly 10 embedded plugin files"
     );
     assert_eq!(
         EMBEDDED_PLUGIN_FILES.last().expect("non-empty").rel_path,
@@ -142,7 +143,11 @@ fn embedded_plugin_docs_enforce_open_source_copy_hygiene_and_ux_v2_contracts() {
     for rel_path in [
         "README.md",
         "skills/companion/SKILL.md",
+        "skills/codex/SKILL.md",
+        "skills/claude/SKILL.md",
+        "skills/grok-build/SKILL.md",
         "plugin.json",
+        "mcp_config.json",
         "sidecars/proxy/sidecar.json",
     ] {
         let lower = find_embedded(rel_path).to_lowercase();
@@ -154,7 +159,13 @@ fn embedded_plugin_docs_enforce_open_source_copy_hygiene_and_ux_v2_contracts() {
         }
     }
 
-    for doc_path in ["README.md", "skills/companion/SKILL.md"] {
+    for doc_path in [
+        "README.md",
+        "skills/companion/SKILL.md",
+        "skills/codex/SKILL.md",
+        "skills/claude/SKILL.md",
+        "skills/grok-build/SKILL.md",
+    ] {
         let lower = find_embedded(doc_path).to_lowercase();
         for token in [
             "0.0.3",
@@ -168,6 +179,55 @@ fn embedded_plugin_docs_enforce_open_source_copy_hygiene_and_ux_v2_contracts() {
             assert!(
                 !lower.contains(token),
                 "stale legacy/internal token `{token}` found in embedded plugin/{doc_path}"
+            );
+        }
+    }
+
+    // 1b. Sub-agent slash-command skills structural & delegation contract.
+    for (skill_name, rel_path, slash_cmd) in [
+        ("codex", "skills/codex/SKILL.md", "/codex"),
+        ("claude", "skills/claude/SKILL.md", "/claude"),
+        ("grok-build", "skills/grok-build/SKILL.md", "/grok-build"),
+    ] {
+        let sub_skill = find_embedded(rel_path);
+        assert!(
+            sub_skill.len() < 16_384,
+            "embedded {rel_path} must be < 16 KiB ({} bytes)",
+            sub_skill.len()
+        );
+        assert!(
+            sub_skill.starts_with("---\n") || sub_skill.starts_with("---\r\n"),
+            "embedded {rel_path} must start with YAML frontmatter"
+        );
+        let mut fm_parts = sub_skill.splitn(3, "---");
+        let _ = fm_parts.next();
+        let fm = fm_parts.next().expect("frontmatter block");
+        let expected_name_line = format!("name: {skill_name}");
+        assert!(
+            fm.lines().any(|l| l.trim() == expected_name_line),
+            "{rel_path} frontmatter must declare `{expected_name_line}`"
+        );
+        let desc_line = fm
+            .lines()
+            .find(|l| l.trim_start().starts_with("description:"))
+            .unwrap_or_else(|| panic!("{rel_path} frontmatter must declare `description:`"));
+        assert!(
+            desc_line.contains(slash_cmd),
+            "{rel_path} description should mention `{slash_cmd}`: {desc_line}"
+        );
+        assert!(
+            sub_skill.contains("mcp_agy-companion_agent_delegate"),
+            "{rel_path} must reference `mcp_agy-companion_agent_delegate`"
+        );
+        assert!(
+            sub_skill.contains(&format!("`agent: \"{skill_name}\"`"))
+                || sub_skill.contains(&format!("agent: \"{skill_name}\"")),
+            "{rel_path} must specify agent `{skill_name}`"
+        );
+        for required_term in ["cwd", "mode", "plan", "agent", "new_session"] {
+            assert!(
+                sub_skill.contains(required_term),
+                "{rel_path} missing delegation parameter `{required_term}`"
             );
         }
     }
@@ -293,6 +353,61 @@ fn windows_manifest_generators_emit_direct_exe_json_without_bash() {
     assert_eq!(
         sidecar_json["description"],
         "Local loopback Gemini pass-through proxy with live session monitoring, usage analytics, and BYOM settings."
+    );
+
+    let mcp_raw = render_windows_mcp_config(bin_path).expect("render windows mcp config");
+    assert!(
+        !mcp_raw.contains("bash") && !mcp_raw.contains("run-companion.sh"),
+        "Windows mcp_config.json must not reference bash: {mcp_raw}"
+    );
+    let mcp_json: serde_json::Value =
+        serde_json::from_str(&mcp_raw).expect("parse windows mcp_config.json");
+    let agent_srv = &mcp_json["mcpServers"]["agent"];
+    assert_eq!(agent_srv["command"], bin_path.to_string_lossy().as_ref());
+    assert_eq!(agent_srv["args"], serde_json::json!(["mcp"]));
+    assert_eq!(agent_srv["timeoutSeconds"], serde_json::json!(1800));
+    assert_eq!(
+        agent_srv["tools"]["delegate"]["eager"],
+        serde_json::json!(true)
+    );
+}
+
+#[test]
+fn windows_mcp_config_generator_preserves_extra_fields_and_fails_closed() {
+    let bin_path = Path::new(r"C:\Users\alice\AppData\Local\agy-companion\bin\agy-companion.exe");
+    let synthetic = r#"{
+      "mcpServers": {
+        "agent": {
+          "command": "bash",
+          "args": ["scripts/run-companion.sh", "mcp", "--extra"],
+          "timeoutSeconds": 2400,
+          "tools": {
+            "delegate": { "eager": true },
+            "agents_status": { "eager": false }
+          },
+          "env": { "CUSTOM": "1" }
+        }
+      }
+    }"#;
+    let patched: serde_json::Value = serde_json::from_str(
+        &patch_windows_mcp_config_from_str(synthetic, bin_path).expect("patch synthetic mcp"),
+    )
+    .expect("parse patched mcp");
+    let agent = &patched["mcpServers"]["agent"];
+    assert_eq!(agent["command"], bin_path.to_string_lossy().as_ref());
+    assert_eq!(agent["args"], serde_json::json!(["mcp", "--extra"]));
+    assert_eq!(agent["timeoutSeconds"], 2400);
+    assert_eq!(agent["tools"]["agents_status"]["eager"], false);
+    assert_eq!(agent["env"]["CUSTOM"], "1");
+
+    // Missing mcpServers.agent or missing wrapper fails closed.
+    assert!(patch_windows_mcp_config_from_str(r#"{"mcpServers":{}}"#, bin_path).is_err());
+    assert!(
+        patch_windows_mcp_config_from_str(
+            r#"{"mcpServers":{"agent":{"command":"bash","args":["mcp"]}}}"#,
+            bin_path
+        )
+        .is_err()
     );
 }
 
@@ -2423,6 +2538,7 @@ mod windows_plugin_tests {
 
         let proxy_dir = plugin_target.join("sidecars").join("proxy");
         let manifest_path = plugin_target.join("plugin.json");
+        let mcp_config_path = plugin_target.join("mcp_config.json");
         let sidecar_path = proxy_dir.join("sidecar.json");
 
         {
@@ -2439,6 +2555,10 @@ mod windows_plugin_tests {
             assert!(
                 !manifest_path.exists(),
                 "plugin.json must be removed in Step 3"
+            );
+            assert!(
+                !mcp_config_path.exists(),
+                "mcp_config.json must be removed in Step 3"
             );
             assert!(
                 !sidecar_path.exists(),
