@@ -130,7 +130,12 @@
       {
         "kind": "new",
         "title": "Usage limits on Monitor",
-        "detail": "5-hour, weekly, and monthly quota windows right on Monitor, synced with Settings."
+        "detail": "5-hour, weekly, and monthly windows on Monitor."
+      },
+      {
+        "kind": "new",
+        "title": "/lead-worker & /worker skills",
+        "detail": "Pair a frontier Lead with an audited low-cost Worker."
       },
       {
         "kind": "improved",
