@@ -1,12 +1,12 @@
 ---
 name: lead-worker
-description: Pair a frontier Lead session with a fast, low-cost Worker session via @[conversation:...] or CreateConversation to save frontier quota, with clear task handoffs, independent code review, and quota failover.
+description: Pair a frontier Lead session with one or more fast, low-cost Worker sessions via @[conversation:...] or CreateConversation to save frontier quota, with clear task handoffs, independent code review, and quota failover.
 disable-model-invocation: true
 ---
 
 # Lead–Worker Collaboration (`/lead-worker`)
 
-Use a **Frontier Lead** for planning, task breakdown, and final review, and a **Fast/Cheap Worker** for coding, running tests, and retries.
+Use a **Frontier Lead** for planning, task breakdown, and final review, and one or more **Fast/Cheap Workers** for coding, running tests, and retries.
 
 ## 1. When Not to Split
 
@@ -23,8 +23,8 @@ Stay in **one session** when any of these apply:
 
 | Setup | When to Use | Tools |
 | --- | --- | --- |
-| **A — Existing Worker Session** | User already opened or tagged a Worker (`@[conversation:"..."]` or UUID) | `ListConversations` + `GetConversation` + `send_message` (optional `/swarm` inside Worker) |
-| **B — New Persistent Worker Session** | No Worker tagged yet and a project workspace is open (`$ANTIGRAVITY_LS_ADDRESS` & `$ANTIGRAVITY_PROJECT_ID` set) | `GetCascadeModelConfigData` → `CreateConversation` + `send_message` (optional `/swarm` inside Worker) |
+| **A — Existing Worker Session** | User already opened or tagged one or more Workers (`@[conversation:"..."]` or UUID) | `ListConversations` + `GetConversation` + `send_message` (optional `/swarm` inside Worker) |
+| **B — New Persistent Worker Session** | No Worker tagged yet (or adding another Worker) and a project workspace is open (`$ANTIGRAVITY_LS_ADDRESS` & `$ANTIGRAVITY_PROJECT_ID` set) | `GetCascadeModelConfigData` → `CreateConversation` + `send_message` (optional `/swarm` inside Worker) |
 
 **Examples:**
 - *"Build retry backoff with tests using a cheap worker while you review"* → **Setup B**: pick first available cheap model (`DeepSeek V4.1 Flash`, etc.) → `CreateConversation` → show Kickoff Summary.
@@ -34,7 +34,7 @@ Stay in **one session** when any of these apply:
 
 ### Setup A: Existing Worker
 1. If given a title (`@[conversation:"..."]`), look up its UUID with `ListConversations` filtered by `projectId` (ask the user if multiple match).
-2. Call `GetConversation` and confirm `metadata.projectId == $ANTIGRAVITY_PROJECT_ID` before sending `[TASK T-001]`. Stop and tell the user if they differ.
+2. Call `GetConversation` and confirm `metadata.projectId == $ANTIGRAVITY_PROJECT_ID` before sending `[TASK <ID>]`. Stop and tell the user if they differ.
 
 ### Setup B: New Persistent Worker Session
 - **Require a project:** Both `$ANTIGRAVITY_LS_ADDRESS` and `$ANTIGRAVITY_PROJECT_ID` must be non-empty (never pass `"projectId": ""` — if unset, tell the user to open a project workspace or stay in one session).
@@ -47,10 +47,10 @@ Stay in **one session** when any of these apply:
   - Query `GetCascadeModelConfigData` first. Skip models where `quotaInfo.remainingFraction == 0`, or where `quotaInfo.resetTime` is set without `remainingFraction`.
   - Allow enabled `companion/*` or `gemini-api://*` entries when `quotaInfo` is omitted.
   - Default preference order (unless user specifies one): `deepseek-v4.1-flash` → `glm-5.` → `kimi-k3.1` → `ollama` → `helium` → `flash`.
-  - Pass `{"projectId": "$ANTIGRAVITY_PROJECT_ID", "title": "Worker: <short task>", "tags": ["lead-worker"], "model": "<resolved modelId or modelOrAlias.model>", "prompt": [{"text": "/worker\n[TASK T-001] ..."}]}` to `CreateConversation`. Never pass a display `label` (`400`) or unverified slug (silently falls back to `flash`).
+  - Pass `{"projectId": "$ANTIGRAVITY_PROJECT_ID", "title": "Worker: <short task>", "tags": ["lead-worker"], "model": "<resolved modelId or modelOrAlias.model>", "prompt": [{"text": "/worker\n[TASK <ID>] ..."}]}` to `CreateConversation`. Never pass a display `label` (`400`) or unverified slug (silently falls back to `flash`).
 - **Sandbox & startup notes:**
   - If the shell sandbox blocks localhost HTTP (`"Port ... not allowed for HTTP"`, `403`, or refused), rerun **only** that RPC command outside the sandbox.
-  - If `CreateConversation` returns `RUN_STATE_IDLE` immediately without running `[TASK T-001]`, resend `[TASK T-001]` via `send_message`.
+  - If `CreateConversation` returns `RUN_STATE_IDLE` immediately without running `[TASK <ID>]`, resend `[TASK <ID>]` via `send_message`.
 
 ## 3. Model Roles
 
@@ -60,10 +60,14 @@ Discover models dynamically instead of hardcoding one vendor:
 
 ## 4. Task & Report Format
 
+### Task IDs
+- **Single Worker:** Use `T-001`, `T-002`, ...
+- **Multiple Workers:** Assign each Worker a distinct prefix and track its task sequence separately (e.g., `W1-001`, `W1-002` for Worker 1; `W2-001`, `W2-002` for Worker 2 — or short role prefixes like `API-001`, `UI-001`). Never share or reuse the same task ID across workers. Give each parallel Worker a disjoint `Workspace/Branch` (separate worktree) and `Scope Boundary`, and coordinate shared resources with `Exclusive Locks`.
+
 ### Task Message (Lead → Worker)
-On `T-001`, start the prompt with `/worker` (and for Setup A `send_message`, also instruct the Worker to read `~/.gemini/config/plugins/agy-companion/skills/worker/SKILL.md` — or `%USERPROFILE%\.gemini\config\plugins\agy-companion\skills\worker\SKILL.md` on Windows) so it loads the reply protocol.
+On each Worker's first task (e.g., `T-001` or `W1-001`), start the prompt with `/worker` (and for Setup A `send_message`, also instruct the Worker to read `~/.gemini/config/plugins/agy-companion/skills/worker/SKILL.md` — or `%USERPROFILE%\.gemini\config\plugins\agy-companion\skills\worker\SKILL.md` on Windows) so it loads the reply protocol.
 ```markdown
-[TASK T-001] <short title>
+[TASK <ID>] <short title>
 Reply To: <Lead conversation ID ($ANTIGRAVITY_CONVERSATION_ID)>
 Goal & Non-Goals: <what to deliver + what not to touch>
 Workspace/Branch: <abs worktree path> | branch <name> (base <SHA>)
@@ -76,46 +80,47 @@ Details:
 ```
 
 ### Messaging Rules
-- **Wait for `[ACK T-XXX]`:** Worker must reply `[ACK T-XXX]` repeating `Workspace/Branch`, `Scope Boundary`, and `Exclusive Locks` before Lead sends follow-ups. If Worker gets a follow-up for an unknown ID, it replies `[MISSING T-XXX]`.
+- **Track Workers separately:** When driving multiple Workers, track each Worker's conversation ID, task ID prefix, worktree/branch, and active `<ID>` independently.
+- **Wait for `[ACK <ID>]`:** Worker must reply `[ACK <ID>]` repeating `Workspace/Branch`, `Scope Boundary`, and `Exclusive Locks` before Lead sends follow-ups. If Worker gets a follow-up for an unknown ID, it replies `[MISSING <ID>]`.
 - **No `swarm_wait` on user replies:** Never call `swarm_wait` in a turn replying to the user.
 - **Don't poll:** Never loop-read `transcript.jsonl` while Worker is active; wait for `send_message`. Check `GetConversation` + `transcript.jsonl` tail only if Worker stalls or the server restarts.
-- **Progress updates:** Worker sends a 2-line `[PROGRESS T-XXX]` update (`step`, `elapsed`, `next check`) for any step taking over `2 min`.
+- **Progress updates:** Worker sends a 2-line `[PROGRESS <ID>]` update (`step`, `elapsed`, `next check`) for any step taking over `2 min`.
 
 ### Completion Report (Worker → Lead)
-Worker sends `[REPORT T-XXX]` via `send_message` using the template in `skills/worker/SKILL.md` (status, workspace/branch/base/head/dirty, modified files, commands & raw counts, artifacts/metrics if applicable, caveats, and details).
+Worker sends `[REPORT <ID>]` via `send_message` using the template in `skills/worker/SKILL.md` (status, workspace/branch/base/head/dirty, modified files, commands & raw counts, artifacts/metrics if applicable, caveats, and details).
 
 ## 5. Independent Review (`[HOLD]` / `[PASS]`)
 
 Lead verifies Worker output independently before accepting:
 1. **Inspect read-only:** Never edit the Worker's active worktree during review. Use `git -C <worktree> status`, `git -C <worktree> diff <base>..HEAD`, `git -C <worktree> archive`, or a separate snapshot copy (`cp -R` / PowerShell `Copy-Item`; `rsync` optional on Unix).
-2. **Verify artifact hashes:** Recompute SHA-256 and match `[REPORT T-XXX]` byte-for-byte (`shasum -a 256` on macOS, `sha256sum` on Linux, `Get-FileHash -Algorithm SHA256` on Windows PowerShell).
+2. **Verify artifact hashes:** Recompute SHA-256 and match `[REPORT <ID>]` byte-for-byte (`shasum -a 256` on macOS, `sha256sum` on Linux, `Get-FileHash -Algorithm SHA256` on Windows PowerShell).
 3. **Audit test changes:** Check test diffs for `Assert.Pass()` / early returns, loosened tolerances, empty/trivial inputs, or skipped/deleted assertions.
 4. **Spot-check & recompute:** Run a small independent check and recompute summary metrics over 100% of raw CSV/log rows instead of trusting sampled averages.
 5. **Verdict:**
-   - `[HOLD T-XXX]` — numbered defects, failing evidence, and what proof is needed to pass.
-   - `[PASS T-XXX]` — confirm checks passed and state the next step.
+   - `[HOLD <ID>]` — numbered defects, failing evidence, and what proof is needed to pass.
+   - `[PASS <ID>]` — confirm checks passed and state the next step.
 
 ## 6. Quota Failover & Restart Recovery
 
-- **Worker hits `429` / quota limit:** Notify the user and let them switch the Worker's model in the UI picker (or point you to a new Worker session); do not auto-spawn a replacement. Once switched, resend `[TASK T-XXX]` to resume.
+- **Worker hits `429` / quota limit:** Notify the user and let them switch the Worker's model in the UI picker (or point you to a new Worker session); do not auto-spawn a replacement. Once switched, resend `[TASK <ID>]` to resume.
 - **Lead hits `429` / context limit (`HANDOFF.md`):**
   - Keep a short handoff file outside the repo (`~/.gemini/antigravity/brain/$ANTIGRAVITY_CONVERSATION_ID/HANDOFF.md` on macOS/Linux, `%USERPROFILE%\.gemini\antigravity\brain\%ANTIGRAVITY_CONVERSATION_ID%\HANDOFF.md` on Windows — never inside a repo worktree).
-  - Record only Worker ID, `projectId`, worktree/branch/base/HEAD, active `T-XXX`, lock holders, and next action (no secrets or raw prompts).
-- **After a server restart:** Check `GetConversation`, `git -C <worktree> status`, and `@monitor resume` (if used), then confirm the Worker's last `[ACK T-XXX]` / `[PROGRESS T-XXX]` before sending new tasks.
+  - Record each Worker's ID, `projectId`, worktree/branch/base/HEAD, task ID prefix & active `<ID>`, lock holders, and next action (no secrets or raw prompts).
+- **After a server restart:** Check `GetConversation`, `git -C <worktree> status`, and `@monitor resume` (if used), then confirm each Worker's last `[ACK <ID>]` / `[PROGRESS <ID>]` before sending new tasks.
 
 ## 7. What to Show the User
 
 ### Kickoff Summary (right after starting)
 - **Setup:** `<Setup A / Setup B>` *(let the user know they can switch setups or models anytime)*
-- **Worker:** title & conversation ID
+- **Worker(s):** title, conversation ID, and task ID prefix (e.g., `T-*` for one Worker; `W1-*`, `W2-*` for multiple)
 - **Model & Provider:** resolved model ID and provider
 - **Project:** `projectId` match confirmed
-- **Workspace:** worktree path & branch
+- **Workspace(s):** worktree path & branch per Worker
 - **Cost tracking:** Open `[Antigravity Companion](sidecar://agy-companion/proxy/)` — check **Monitor** on each active session and **Usage** (`Provider` / `Project` / `Model`) for total spend. *(Setup B `CreateConversation` sessions do not roll up automatically into **Monitor → Overall usage**.)*
 
 ### "Where to Review" Footer (on completion or handoff)
 - **Main workspace:** `<path>` (e.g., clean on `main`)
-- **Active worktree:** `<path>` | branch `<name>`
+- **Active worktree(s):** `<path>` | branch `<name>` *(one per Worker when multiple)*
 - **Commits / Diff:** `<base>..<head>` + `git diff --stat`
 - **PR URL:** `<url>` *(only if authorized by user)*
 - **Artifacts:** `<paths + SHA-256>`

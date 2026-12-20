@@ -266,7 +266,14 @@ fn embedded_plugin_docs_enforce_open_source_copy_hygiene_and_ux_v2_contracts() {
             "embedded lead-worker SKILL.md must reference `{worker_ref}`"
         );
     }
-    for invariant in ["[ACK ", "[REPORT", "[HOLD]", "[PASS]", "Publish Policy"] {
+    for invariant in [
+        "[ACK ",
+        "[REPORT",
+        "[HOLD]",
+        "[PASS]",
+        "Publish Policy",
+        "W2-001",
+    ] {
         assert!(
             lead_worker_skill.contains(invariant),
             "embedded lead-worker SKILL.md missing core protocol invariant `{invariant}`"
@@ -310,11 +317,18 @@ fn embedded_plugin_docs_enforce_open_source_copy_hygiene_and_ux_v2_contracts() {
         );
     }
     for shared in [
+        "[TASK <ID>]",
+        "[ACK <ID>]",
+        "[PROGRESS <ID>]",
+        "[REPORT <ID>]",
+        "[HOLD <ID>]",
+        "[PASS <ID>]",
         "[ACK ",
         "[PROGRESS ",
         "[REPORT",
         "[HOLD ",
         "[PASS ",
+        "W1-001",
         "Scope Boundary",
         "Exclusive Locks",
         "Publish Policy",
