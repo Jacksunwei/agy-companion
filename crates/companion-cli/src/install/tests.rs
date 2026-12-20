@@ -273,6 +273,10 @@ fn embedded_plugin_docs_enforce_open_source_copy_hygiene_and_ux_v2_contracts() {
         "[PASS]",
         "Publish Policy",
         "W2-001",
+        "HANDOFF.md",
+        "transcript.jsonl",
+        "conversationId",
+        "Replaces Lead:",
     ] {
         assert!(
             lead_worker_skill.contains(invariant),
@@ -323,6 +327,8 @@ fn embedded_plugin_docs_enforce_open_source_copy_hygiene_and_ux_v2_contracts() {
         "[REPORT <ID>]",
         "[HOLD <ID>]",
         "[PASS <ID>]",
+        "[TAKEOVER]",
+        "Reply To:",
         "[ACK ",
         "[PROGRESS ",
         "[REPORT",

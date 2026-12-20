@@ -29,12 +29,12 @@ Stay in **one session** when any of these apply:
 **Examples:**
 - *"Build retry backoff with tests using a cheap worker while you review"* → **Setup B**: pick first available cheap model (`DeepSeek V4.1 Flash`, etc.) → `CreateConversation` → show Kickoff Summary.
 - *"Drive `@[conversation:"app dev"]` to add dark mode and audit it"* → **Setup A**: confirm same `projectId` → `send_message` `[TASK T-001]` → wait for `[ACK]`.
-- *"Take over from `@[conversation:"lead (astra)"]` and keep driving dev"* → Read prior `HANDOFF.md` → send Lead takeover to Worker (**Setup A**) → resume review.
+- *"Take over from `@[conversation:"lead (astra)"]` and keep driving dev"* → Follow **§6 Lead Takeover** (recover prior state → verify Workers → send `[TAKEOVER]` via **Setup A**) → resume review.
 - *"Fix the typo on line 42 of `foo.ts`"* → Briefly push back that one session is faster (§1); only spawn a Worker if the user still wants to split.
 
 ### Setup A: Existing Worker
 1. If given a title (`@[conversation:"..."]`), look up its UUID with `ListConversations` filtered by `projectId` (ask the user if multiple match).
-2. Call `GetConversation` and confirm `metadata.projectId == $ANTIGRAVITY_PROJECT_ID` before sending `[TASK <ID>]`. Stop and tell the user if they differ.
+2. Call `GetConversation` with `{"conversationId": "<worker-id>"}` and confirm `metadata.projectId == $ANTIGRAVITY_PROJECT_ID` before sending `[TASK <ID>]`. Stop and tell the user if they differ.
 
 ### Setup B: New Persistent Worker Session
 - **Require a project:** Both `$ANTIGRAVITY_LS_ADDRESS` and `$ANTIGRAVITY_PROJECT_ID` must be non-empty (never pass `"projectId": ""` — if unset, tell the user to open a project workspace or stay in one session).
@@ -107,6 +107,26 @@ Lead verifies Worker output independently before accepting:
   - Keep a short handoff file outside the repo (`~/.gemini/antigravity/brain/$ANTIGRAVITY_CONVERSATION_ID/HANDOFF.md` on macOS/Linux, `%USERPROFILE%\.gemini\antigravity\brain\%ANTIGRAVITY_CONVERSATION_ID%\HANDOFF.md` on Windows — never inside a repo worktree).
   - Record each Worker's ID, `projectId`, worktree/branch/base/HEAD, task ID prefix & active `<ID>`, lock holders, and next action (no secrets or raw prompts).
 - **After a server restart:** Check `GetConversation`, `git -C <worktree> status`, and `@monitor resume` (if used), then confirm each Worker's last `[ACK <ID>]` / `[PROGRESS <ID>]` before sending new tasks.
+
+### Lead Takeover (Replacing a Prior Lead)
+1. **Recover prior state (read-only):**
+   - Read `<prior-brain>/HANDOFF.md` first (`~/.gemini/antigravity/brain/<prior-lead-id>/HANDOFF.md` on macOS/Linux; `%USERPROFILE%\.gemini\antigravity\brain\<prior-lead-id>\HANDOFF.md` on Windows).
+   - If `HANDOFF.md` is missing or stale (common after an abrupt `429`), read the tail of `<prior-brain>/.system_generated/logs/transcript.jsonl` (check `transcript_full.jsonl` only for truncated lines) to recover each Worker's conversation ID, worktree/branch/base SHA, task ID prefix & active `<ID>`, exclusive locks, and locked decisions. Fallback: `ListConversations` with `{"projectId": "$ANTIGRAVITY_PROJECT_ID", "tags": ["lead-worker"]}`.
+2. **Verify each Worker & catch missed reports:**
+   - Call `GetConversation` with `{"conversationId": "<worker-id>"}` (never `{"id": ...}`) to confirm `metadata.projectId == $ANTIGRAVITY_PROJECT_ID` and inspect `state.runState` (`RUN_STATE_IDLE` vs `RUN_STATE_RUNNING`).
+   - **Missed-report check:** A Worker may have finished and sent `[REPORT <ID>]` to the dead Lead after it hit `429`. If a Worker is `RUN_STATE_IDLE` and its latest report is missing from the prior Lead's transcript, read the tail of `<worker-brain>/.system_generated/logs/transcript_full.jsonl` for its last `[REPORT <ID>]` / `send_message`.
+   - Inspect each Worker's worktree read-only (`git -C <worktree> status -sb` and `git -C <worktree> log -n 2 --oneline`) and run independent review (§5) on any unreviewed `[REPORT <ID>]`.
+3. **Re-bind every Worker via `send_message` (`[TAKEOVER]`):**
+   - Send `[TAKEOVER]` to each Worker (standalone if running or idle between tasks, or combined with `[PASS <ID>]`, `[HOLD <ID>]`, or the next `[TASK <ID>]`) so all future replies route to `$ANTIGRAVITY_CONVERSATION_ID`:
+     ```markdown
+     [TAKEOVER]
+     Reply To: <new Lead conversation ID ($ANTIGRAVITY_CONVERSATION_ID)>
+     Replaces Lead: <prior Lead conversation ID>
+     Status: <e.g., [PASS <ID>] — hold until next [TASK] | [HOLD <ID>] — fix defects | resuming review of <ID>>
+     ```
+4. **Write fresh `HANDOFF.md` & report Takeover Summary:**
+   - Write `~/.gemini/antigravity/brain/$ANTIGRAVITY_CONVERSATION_ID/HANDOFF.md` (outside the repo) with the recovered Worker table, locks, locked decisions, and next action.
+   - Present the Kickoff Summary (§7) showing `Setup A (Lead Takeover)`, prior Lead → new Lead ID, each Worker's verified state, and the next step.
 
 ## 7. What to Show the User
 
