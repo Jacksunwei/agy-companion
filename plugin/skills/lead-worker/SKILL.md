@@ -107,10 +107,9 @@ Lead verifies Worker output independently before accepting:
 
 ## 6. Quota Failover & Restart Recovery
 
-- **Worker hits `429` / quota limit (fastest first):**
-  1. Inside `/swarm`: run `swarm(action="models")` → `swarm(action="model", ...)` to switch models in place.
-  2. Switch the Worker's model in the UI picker and resend `[TASK T-XXX]`.
-  3. Spawn a replacement Worker via `CreateConversation` on the **same** worktree/branch with `[TASK T-XXX]` + current `HEAD` SHA.
+- **Worker hits `429` / quota limit (Lead actions):**
+  1. **Auto-replace:** Spawn a replacement Worker via `CreateConversation` on another available cheap model pointed at the **same** worktree/branch with `[TASK T-XXX]` + current `HEAD` SHA.
+  2. **Switch in place:** Ask the user to switch the Worker's model in the UI picker, then resend `[TASK T-XXX]`.
 - **Lead hits `429` / context limit (`HANDOFF.md`):**
   - Keep a short handoff file outside the repo at:
     - macOS/Linux: `~/.gemini/antigravity/brain/$ANTIGRAVITY_CONVERSATION_ID/HANDOFF.md`
