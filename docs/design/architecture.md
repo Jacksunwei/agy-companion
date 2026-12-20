@@ -40,7 +40,7 @@ Follows the Antigravity CLI community convention (`agy-resume`, `agy-export`, `a
 | **Sidecar & Web UI** | `plugin/sidecars/proxy/sidecar.json` | Launches `agy-companion serve` (`has_web_ui: true`) on `127.0.0.1:<port>` with automatic restart and logs under `~/.gemini/antigravity/sidecar_data/`. Serves both the local proxy and the embedded single-file Sidecar Web UI (`sidecar_ui.rs`) with `X-Sidecar-Token`-gated `/_api/*` endpoints. |
 | **Skill (`companion`)** | `plugin/skills/companion/SKILL.md` | Guides `customModelsConfig` setup, opens the Settings panel, runs health checks (`agy-companion doctor`), and inspects status/usage. |
 | **Skill (`lead-worker`)** | `plugin/skills/lead-worker/SKILL.md` | Slash-command-only cross-session Lead delegation & independent review skill (pairs a frontier Lead session with a fast/cheap Worker session). |
-| **Skill (`worker`)** | `plugin/skills/worker/SKILL.md` | Companion slash-command-only Worker protocol skill loaded by the Worker on `T-001` (`[ACK]`, `[PROGRESS]`, `NO-PUBLISH`, `[EVIDENCE]`, review verdicts). |
+| **Skill (`worker`)** | `plugin/skills/worker/SKILL.md` | Companion slash-command-only Worker protocol skill loaded by the Worker on `T-001` (`[ACK]`, `[PROGRESS]`, `NO-PUBLISH`, `[REPORT]`, review verdicts). |
 
 ---
 

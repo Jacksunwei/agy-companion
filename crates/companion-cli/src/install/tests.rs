@@ -254,7 +254,19 @@ fn embedded_plugin_docs_enforce_open_source_copy_hygiene_and_ux_v2_contracts() {
             .any(|l| l.trim_start().starts_with("description:")),
         "lead-worker SKILL.md frontmatter must declare `description:`"
     );
-    for invariant in ["[ACK ", "[EVIDENCE", "[HOLD]", "[PASS]", "NO-PUBLISH"] {
+    assert!(
+        lw_frontmatter
+            .lines()
+            .any(|l| l.trim() == "disable-model-invocation: true"),
+        "lead-worker SKILL.md frontmatter must declare `disable-model-invocation: true`"
+    );
+    for worker_ref in ["/worker", "skills/worker/SKILL.md"] {
+        assert!(
+            lead_worker_skill.contains(worker_ref),
+            "embedded lead-worker SKILL.md must reference `{worker_ref}`"
+        );
+    }
+    for invariant in ["[ACK ", "[REPORT", "[HOLD]", "[PASS]", "Publish Policy"] {
         assert!(
             lead_worker_skill.contains(invariant),
             "embedded lead-worker SKILL.md missing core protocol invariant `{invariant}`"
@@ -291,10 +303,26 @@ fn embedded_plugin_docs_enforce_open_source_copy_hygiene_and_ux_v2_contracts() {
             .any(|l| l.trim() == "disable-model-invocation: true"),
         "worker SKILL.md frontmatter must declare `disable-model-invocation: true`"
     );
-    for invariant in ["[ACK ", "[EVIDENCE", "NO-PUBLISH", "send_message"] {
+    for invariant in ["[ACK ", "[REPORT", "Publish Policy", "send_message"] {
         assert!(
             worker_skill.contains(invariant),
             "embedded worker SKILL.md missing core protocol invariant `{invariant}`"
+        );
+    }
+    for shared in [
+        "[ACK ",
+        "[PROGRESS ",
+        "[REPORT",
+        "[HOLD ",
+        "[PASS ",
+        "Scope Boundary",
+        "Exclusive Locks",
+        "Publish Policy",
+        "send_message",
+    ] {
+        assert!(
+            lead_worker_skill.contains(shared) && worker_skill.contains(shared),
+            "lead-worker and worker SKILL.md drifted on shared protocol token `{shared}`"
         );
     }
 

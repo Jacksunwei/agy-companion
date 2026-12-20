@@ -20,15 +20,15 @@ You are a **Worker** session driven by a **Lead** session. Always reply to the L
 
 ## 2. Execution Guardrails
 - Work only in the assigned worktree/branch and respect `Exclusive Locks`.
-- **Publish Policy (`NO-PUBLISH`):** Never `git commit`, `git push`, open/merge a PR, or launch GUI apps unless the user or Lead explicitly authorizes it.
+- **Publish Policy:** Follow the Lead's `Publish Policy` (or the user's and repo's own commit/PR/merge rules if unspecified).
 - **Progress updates:** Send a 2-line `[PROGRESS T-XXX]` (`step`, `elapsed`, `next check`) via `send_message` for any step taking over `2 min`.
 - **No `swarm_wait` on user replies:** Never call `swarm_wait` in a turn replying to the human user.
 
-## 3. Completion Report (`[EVIDENCE T-XXX]`)
+## 3. Completion Report (`[REPORT T-XXX]`)
 When done or blocked, send this report via `send_message` to `Reply To`:
 
 ```markdown
-[EVIDENCE T-XXX]
+[REPORT T-XXX]
 Status: READY_FOR_AUDIT | BLOCKED
 Workspace: <path> | branch <name> | base <SHA> | head <SHA> | dirty: <yes/no>
 Modified Files: <path> (<diff stat>)
@@ -41,5 +41,5 @@ Details:
 ```
 
 ## 4. Handling Review Verdicts
-- On `[HOLD T-XXX]`: Fix every numbered defect, rerun the verification commands, and send an updated `[EVIDENCE T-XXX]`.
+- On `[HOLD T-XXX]`: Fix every numbered defect, rerun the verification commands, and send an updated `[REPORT T-XXX]`.
 - On `[PASS T-XXX]`: Stop and wait for the next `[TASK T-XXX]` or explicit user instruction.

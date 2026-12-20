@@ -67,10 +67,10 @@ On `T-001`, start the prompt with `/worker` (and for Setup A `send_message`, als
 Reply To: <Lead conversation ID ($ANTIGRAVITY_CONVERSATION_ID)>
 Goal & Non-Goals: <what to deliver + what not to touch>
 Workspace/Branch: <abs worktree path> | branch <name> (base <SHA>)
-Scope Boundary: <expected area/paths and any do-not-touch files; explain any extra files in [EVIDENCE]>
+Scope Boundary: <expected area/paths and any do-not-touch files; explain any extra files in [REPORT]>
 Exclusive Locks: <e.g., LOCK:cargo-target, LOCK:unity-editor, or none>
 Acceptance Criteria: <exact build/test commands + expected pass output>
-Publish Policy: NO-PUBLISH (never commit, push, open PR, or launch GUI apps without approval)
+Publish Policy: <follow user/repo rules, or specify e.g. hold before commit/PR/merge>
 Details:
 <full requirements, design decisions, relevant files/symbols, edge cases, or spec doc path>
 ```
@@ -82,13 +82,13 @@ Details:
 - **Progress updates:** Worker sends a 2-line `[PROGRESS T-XXX]` update (`step`, `elapsed`, `next check`) for any step taking over `2 min`.
 
 ### Completion Report (Worker → Lead)
-Worker sends `[EVIDENCE T-XXX]` via `send_message` using the template in `skills/worker/SKILL.md` (status, workspace/branch/base/head/dirty, modified files, commands & raw counts, artifacts/metrics if applicable, caveats, and details).
+Worker sends `[REPORT T-XXX]` via `send_message` using the template in `skills/worker/SKILL.md` (status, workspace/branch/base/head/dirty, modified files, commands & raw counts, artifacts/metrics if applicable, caveats, and details).
 
 ## 5. Independent Review (`[HOLD]` / `[PASS]`)
 
 Lead verifies Worker output independently before accepting:
 1. **Inspect read-only:** Never edit the Worker's active worktree during review. Use `git -C <worktree> status`, `git -C <worktree> diff <base>..HEAD`, `git -C <worktree> archive`, or a separate snapshot copy (`cp -R` / PowerShell `Copy-Item`; `rsync` optional on Unix).
-2. **Verify artifact hashes:** Recompute SHA-256 and match `[EVIDENCE T-XXX]` byte-for-byte (`shasum -a 256` on macOS, `sha256sum` on Linux, `Get-FileHash -Algorithm SHA256` on Windows PowerShell).
+2. **Verify artifact hashes:** Recompute SHA-256 and match `[REPORT T-XXX]` byte-for-byte (`shasum -a 256` on macOS, `sha256sum` on Linux, `Get-FileHash -Algorithm SHA256` on Windows PowerShell).
 3. **Audit test changes:** Check test diffs for `Assert.Pass()` / early returns, loosened tolerances, empty/trivial inputs, or skipped/deleted assertions.
 4. **Spot-check & recompute:** Run a small independent check and recompute summary metrics over 100% of raw CSV/log rows instead of trusting sampled averages.
 5. **Verdict:**
@@ -110,7 +110,7 @@ Lead verifies Worker output independently before accepting:
 - **Worker:** title & conversation ID
 - **Model & Provider:** resolved model ID and provider
 - **Project:** `projectId` match confirmed
-- **Workspace:** worktree path & branch (`NO-PUBLISH`)
+- **Workspace:** worktree path & branch
 - **Cost tracking:** Open `[Antigravity Companion](sidecar://agy-companion/proxy/)` — check **Monitor** on each active session and **Usage** (`Provider` / `Project` / `Model`) for total spend. *(Setup B `CreateConversation` sessions do not roll up automatically into **Monitor → Overall usage**.)*
 
 ### "Where to Review" Footer (on completion or handoff)
