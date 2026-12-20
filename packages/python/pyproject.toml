@@ -50,7 +50,7 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/Jacksunwei/agy-companion"
+Homepage = "https://jacksunwei.github.io/agy-companion/"
 Documentation = "https://github.com/Jacksunwei/agy-companion/blob/main/docs/README.md"
 Repository = "https://github.com/Jacksunwei/agy-companion"
 Changelog = "https://github.com/Jacksunwei/agy-companion/releases"

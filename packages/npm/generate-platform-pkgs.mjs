@@ -93,7 +93,7 @@ export function buildPlatformManifest(platform, version) {
       url: 'git+https://github.com/Jacksunwei/agy-companion.git',
       directory: 'packages/npm',
     },
-    homepage: 'https://github.com/Jacksunwei/agy-companion#readme',
+    homepage: 'https://jacksunwei.github.io/agy-companion/',
     bugs: {
       url: 'https://github.com/Jacksunwei/agy-companion/issues',
     },
