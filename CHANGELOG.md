@@ -4,6 +4,11 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+## [0.5.3] - 2026-12-19
+
+### Changed
+- **Internal refactoring only** — This release reorganizes internal modules and tests to keep them focused and maintainable. No runtime or panel behavior changed.
+
 ## [0.5.2] - 2026-12-18
 
 ### Added
@@ -269,7 +274,8 @@ Initial public release.
 - **Monitor, Usage & Settings panel** — Native side panel showing live context window fill, prompt cache hit rate, session spend, and 7-day usage breakdowns, including automatic tracking for built-in Antigravity models with zero setup.
 - **One-command install & uninstall** — Install via `npx -y agy-companion@latest install` or `uvx --refresh agy-companion install` on macOS, Linux, and Windows, with automatic upgrades and clean uninstall (`uninstall [--purge]`).
 
-[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.5.2...HEAD
+[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.5.3...HEAD
+[0.5.3]: https://github.com/Jacksunwei/agy-companion/compare/v0.5.2...v0.5.3
 [0.5.2]: https://github.com/Jacksunwei/agy-companion/compare/v0.5.1...v0.5.2
 [0.5.1]: https://github.com/Jacksunwei/agy-companion/compare/v0.5.0...v0.5.1
 [0.5.0]: https://github.com/Jacksunwei/agy-companion/compare/v0.4.6...v0.5.0
