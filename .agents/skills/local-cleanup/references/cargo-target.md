@@ -5,15 +5,16 @@ Reclaim disk storage by removing leftover Cargo `target/` directories from linke
 ## Safety Rules
 
 - **Never clean the main checkout.** Identify it dynamically as the first `worktree ` entry from `git worktree list --porcelain` and exclude it.
-- **Skip active worktrees.** Do not clean any worktree with a live `cargo`/`rustc` process or uncommitted changes unless explicitly confirmed.
+- **Skip active and dirty worktrees.** Exclude any worktree with a live `cargo`/`rustc` process, uncommitted changes (`dirty > 0`), or an unreadable `git status` (`dirty=?`) from Batch A.
+- **Deduplicate against Batch B.** If a clean merged worktree is already slated for removal in Batch B, omit it from Batch A's reclaimable total so disk savings are not double-counted.
 
 ## 1. Read-Only Audit
 
-Run this portable check (works on macOS BSD and Linux GNU `stat`/`date`):
+Run this portable check (works on macOS and Linux, including GNU coreutils):
 
 ```bash
 main_wt=""
-git worktree list --porcelain | awk '/^worktree /{sub(/^worktree /,""); print}' | while IFS= read -r wt; do
+while IFS= read -r wt; do
   if [ -z "$main_wt" ]; then
     main_wt="$wt"
     if [ -d "$wt/target" ]; then
@@ -27,37 +28,64 @@ git worktree list --porcelain | awk '/^worktree /{sub(/^worktree /,""); print}' 
 
   if [ -d "$wt/target" ]; then
     sz=$(du -sh "$wt/target" 2>/dev/null | awk '{print $1}')
-    if stat -f '%m' "$wt/target" >/dev/null 2>&1; then
-      last=$(find "$wt/target" -maxdepth 1 -mindepth 1 -exec stat -f '%m' {} + 2>/dev/null | sort -nr | head -1)
-      ts=$(date -r "${last:-0}" '+%Y-%m-%d %H:%M' 2>/dev/null || echo "unknown")
+    ts=$(python3 - "$wt/target" <<'PY'
+import datetime, os, sys
+target = sys.argv[1]
+mtimes = []
+try:
+    with os.scandir(target) as it:
+        for entry in it:
+            try:
+                mtimes.append(entry.stat(follow_symlinks=False).st_mtime)
+            except OSError:
+                pass
+    if not mtimes:
+        mtimes.append(os.stat(target).st_mtime)
+    print(datetime.datetime.fromtimestamp(max(mtimes)).strftime("%Y-%m-%d %H:%M"))
+except OSError:
+    print("unknown")
+PY
+    )
+    if st_out=$(git -C "$wt" status --porcelain 2>/dev/null); then
+      if [ -z "$st_out" ]; then
+        dirt=0
+      else
+        dirt=$(printf '%s\n' "$st_out" | wc -l | tr -d ' ')
+      fi
     else
-      last=$(find "$wt/target" -maxdepth 1 -mindepth 1 -exec stat -c '%Y' {} + 2>/dev/null | sort -nr | head -1)
-      ts=$(date -d "@${last:-0}" '+%Y-%m-%d %H:%M' 2>/dev/null || echo "unknown")
+      dirt="?"
     fi
-    dirt=$(git -C "$wt" status --porcelain 2>/dev/null | wc -l | tr -d ' ')
     echo "HAS_TARGET | $sz | last_modified=$ts | dirty_files=$dirt | $wt"
   else
     echo "CLEAN | - | $wt"
   fi
-done
+done < <(git worktree list --porcelain | awk '/^worktree /{sub(/^worktree /,""); print}')
+
 echo "---running cargo/rustc---"
-pgrep -fl 'cargo|rustc' | grep -v pgrep || echo "none"
+pids=$(pgrep -x 'cargo|rustc' 2>/dev/null || true)
+if [ -n "$pids" ]; then
+  ps -o pid=,command= -p "$(printf '%s\n' "$pids" | paste -sd, -)"
+else
+  echo "none"
+fi
 ```
 
 Include in **Batch A**:
 
 - Table sorted by `target/` size descending: `| Worktree | target/ size | Last touched | Dirty files |`
-- Approximate total reclaimable disk space across linked worktrees (`du -sh`)
+- Approximate total reclaimable disk space across Batch A worktrees (`du -sh`), excluding main, dirty/error worktrees, and any worktrees already counted in Batch B
 - Main checkout size noted as intentionally excluded
 - Count and names of already-clean linked worktrees
 - Any active `cargo`/`rustc` processes
 
 ## 2. Execute (After Batch Approval)
 
-For each approved linked worktree (never the main checkout):
+For each approved linked worktree (never the main checkout; unset `CARGO_TARGET_DIR` so cleaning targets `<wt>/target` rather than an external build dir):
 
 ```bash
-cargo clean --manifest-path "<wt>/Cargo.toml"
+for wt in "/path/to/worktree-one" "/path/to/worktree-two"; do
+  env -u CARGO_TARGET_DIR cargo clean --manifest-path "$wt/Cargo.toml"
+done
 ```
 
 Large `target/` directories can take 10–30 seconds each. `cargo clean` reports the exact file count and GiB freed per worktree.
@@ -65,7 +93,7 @@ Large `target/` directories can take 10–30 seconds each. `cargo clean` reports
 ## 3. Verify
 
 ```bash
-for wt in <approved-worktree-paths>; do
+for wt in "/path/to/worktree-one" "/path/to/worktree-two"; do
   if [ -d "$wt/target" ]; then
     echo "STILL PRESENT: $wt/target ($(du -sh "$wt/target" 2>/dev/null | awk '{print $1}'))"
   else
