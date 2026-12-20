@@ -49,7 +49,7 @@ Classify findings into batches:
   - Clean linked worktrees (`dirty=0`) whose branch is directly merged (`ahead=0`) or maps to a `MERGED` PR.
   - Directly merged local branches (`git branch --merged origin/main`, excluding `main`).
   - `ahead > 0` local branches confirmed `MERGED` in GitHub PR history.
-- **Batch C (Opt-in / Risky — keep separate):**
+- **Batch D (Opt-in / Risky — keep separate):**
   - Closed-not-merged PR branches (note whether a superseding PR merged into `main`).
   - No-PR branches with unmerged commits (`git diff --stat origin/main...<branch>`).
   - Any stale remote branches on `origin`.
@@ -73,9 +73,9 @@ git branch -d <directly-merged-branches>
 # 3. Delete PR-confirmed squash-merged local branches
 git branch -D <squash-merged-branches>
 
-# 4. ONLY if Batch C remote cleanup was explicitly approved
+# 4. ONLY if Batch D remote cleanup was explicitly approved
 git push origin --delete <approved-remote-branches>
-git branch -D <approved-batch-c-local-branches>
+git branch -D <approved-batch-d-local-branches>
 git fetch --prune origin
 ```
 
@@ -87,4 +87,4 @@ git branch -vv
 git ls-remote --heads origin
 ```
 
-Report counts removed per category (worktrees, `-d` branches, `-D` squash-merged branches, any Batch C branches) and list what was intentionally kept.
+Report counts removed per category (worktrees, `-d` branches, `-D` squash-merged branches, any Batch D branches) and list what was intentionally kept.

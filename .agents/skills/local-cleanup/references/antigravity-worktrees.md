@@ -63,7 +63,7 @@ for p, data in matches:
 PY
 ```
 
-Include in **Batch D**:
+Include in **Batch C**:
 
 - Project name and matched file path
 - `total` entries, `existing` folders on disk, and `missing` stale entries (plus any Batch B worktrees that will become missing after removal)
