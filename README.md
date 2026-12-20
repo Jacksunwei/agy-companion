@@ -90,7 +90,7 @@
 - **Byte-for-byte on the path that matters** — Gemini API requests are forwarded untouched, so implicit prompt caching keeps working and cache discounts still apply. Connected third-party models are translated in one hop and metered for input, cached, and output tokens.
 - **Live context, cache, and spend** — A native **Monitor | Usage | Settings** panel shows context-window fill, prompt-cache savings, per-model breakdowns, and daily/monthly cost. It records traffic for built-in Antigravity models even before you connect an account.
 - **No middleman** — Requests go straight from your machine to the provider you configured, through a local plugin sidecar that binds `127.0.0.1` only. Credentials stay in local owner-only files.
-- **Save frontier quota with `/lead-worker`** — Use the bundled [`lead-worker`](https://github.com/Jacksunwei/agy-companion/blob/main/plugin/skills/lead-worker/SKILL.md) skill to pair a frontier Lead session with a fast, low-cost Worker session (such as `DeepSeek V4.1 Flash` via OpenCode Go, Ollama Cloud, or OpenRouter) for long coding and test loops—complete with independent adversarial audit and automatic quota failover.
+- **Save frontier quota with `/lead-worker`** — Use the bundled [`lead-worker`](https://github.com/Jacksunwei/agy-companion/blob/main/plugin/skills/lead-worker/SKILL.md) skill (and companion [`worker`](https://github.com/Jacksunwei/agy-companion/blob/main/plugin/skills/worker/SKILL.md) skill) to pair a frontier Lead session with a fast, low-cost Worker session (such as `DeepSeek V4.1 Flash` via OpenCode Go, Ollama Cloud, or OpenRouter) for coding and test loops, with structured handoffs and independent read-only review.
 
 ---
 

@@ -488,7 +488,7 @@ class TestShimDevInstall(E2ETestCase):
         self.assertIs(r_env_uninst.json_stdout().get("plugin_dir_removed"), True)
         self.assertFalse(env_deployed.exists() or env_deployed.is_symlink())
 
-        # (c) Explicit --plugins-dir deploy writes 7 real files + stable_bin + .version, and deployed run-companion.sh uses stable_bin.
+        # (c) Explicit --plugins-dir deploy writes 8 real files + stable_bin + .version, and deployed run-companion.sh uses stable_bin.
         r_inst = run_cli(
             [
                 str(script),
@@ -505,7 +505,7 @@ class TestShimDevInstall(E2ETestCase):
         self.assertIs(r_inst.json_stdout().get("ok"), True)
         self.assertTrue(deployed.is_dir() and not deployed.is_symlink())
         deployed_files = [p for p in deployed.rglob("*") if p.is_file() and not p.is_symlink()]
-        self.assertEqual(len(deployed_files), 7, f"Expected 7 real plugin files, got {deployed_files}")
+        self.assertEqual(len(deployed_files), 8, f"Expected 8 real plugin files, got {deployed_files}")
         self.assertTrue(stable_bin.is_file() and os.access(stable_bin, os.X_OK))
         self.assertTrue((env.data_dir / "bin" / ".version").is_file())
 

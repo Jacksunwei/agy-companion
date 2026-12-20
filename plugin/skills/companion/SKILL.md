@@ -7,7 +7,7 @@ description: Open Antigravity Companion (Monitor, Usage, Settings), configure Ge
 
 Use this skill when the user wants to open the Antigravity Companion panel (**Monitor**, **Usage**, and **Settings**), install or uninstall the plugin, configure **Google AI Studio**, **OpenAI Codex**, **Ollama Cloud**, **Local Ollama**, **OpenRouter**, or **OpenCode Go** providers, inspect live context/cache or multi-day usage and quotas, generate `customModelsConfig` for `agy` CLI, or troubleshoot setup with `agy-companion doctor`.
 
-- **Cross-session Lead–Worker collaboration:** Use `/lead-worker` (`plugin/skills/lead-worker/SKILL.md`) to pair a frontier Lead session with a cheaper/faster Worker session to save frontier quota and tokens with structured task/evidence contracts and read-only audits.
+- **Cross-session Lead–Worker collaboration:** Use `/lead-worker` (`plugin/skills/lead-worker/SKILL.md`, paired with `/worker` at `plugin/skills/worker/SKILL.md`) to pair a frontier Lead session with a cheaper/faster Worker session to save frontier quota and tokens with structured task/evidence handoffs and independent read-only review.
 
 ## 1. Open Antigravity Companion (3-Tab Sidecar Web UI)
 

@@ -31,7 +31,7 @@ pub struct EmbeddedPluginFile {
     pub executable: bool,
 }
 
-/// All 7 bundled plugin files, ordered with `plugin.json` LAST so staging writes the
+/// All 8 bundled plugin files, ordered with `plugin.json` LAST so staging writes the
 /// manifest only after scripts, assets, docs, and sidecar config are already on disk.
 pub const EMBEDDED_PLUGIN_FILES: &[EmbeddedPluginFile] = &[
     EmbeddedPluginFile {
@@ -57,6 +57,11 @@ pub const EMBEDDED_PLUGIN_FILES: &[EmbeddedPluginFile] = &[
     EmbeddedPluginFile {
         rel_path: "skills/lead-worker/SKILL.md",
         content: include_str!("../../../../plugin/skills/lead-worker/SKILL.md"),
+        executable: false,
+    },
+    EmbeddedPluginFile {
+        rel_path: "skills/worker/SKILL.md",
+        content: include_str!("../../../../plugin/skills/worker/SKILL.md"),
         executable: false,
     },
     EmbeddedPluginFile {

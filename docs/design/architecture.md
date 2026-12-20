@@ -39,7 +39,8 @@ Follows the Antigravity CLI community convention (`agy-resume`, `agy-export`, `a
 | --- | --- | --- |
 | **Sidecar & Web UI** | `plugin/sidecars/proxy/sidecar.json` | Launches `agy-companion serve` (`has_web_ui: true`) on `127.0.0.1:<port>` with automatic restart and logs under `~/.gemini/antigravity/sidecar_data/`. Serves both the local proxy and the embedded single-file Sidecar Web UI (`sidecar_ui.rs`) with `X-Sidecar-Token`-gated `/_api/*` endpoints. |
 | **Skill (`companion`)** | `plugin/skills/companion/SKILL.md` | Guides `customModelsConfig` setup, opens the Settings panel, runs health checks (`agy-companion doctor`), and inspects status/usage. |
-| **Skill (`lead-worker`)** | `plugin/skills/lead-worker/SKILL.md` | Lead-worker cross-session delegation & adversarial audit skill (pairs a frontier Lead session with a fast/cheap Worker session, with quota failover and restart recovery). |
+| **Skill (`lead-worker`)** | `plugin/skills/lead-worker/SKILL.md` | Slash-command-only cross-session Lead delegation & independent review skill (pairs a frontier Lead session with a fast/cheap Worker session). |
+| **Skill (`worker`)** | `plugin/skills/worker/SKILL.md` | Companion slash-command-only Worker protocol skill loaded by the Worker on `T-001` (`[ACK]`, `[PROGRESS]`, `NO-PUBLISH`, `[EVIDENCE]`, review verdicts). |
 
 ---
 
@@ -109,8 +110,10 @@ agy-companion/
 │   └── skills/
 │       ├── companion/
 │       │   └── SKILL.md              # Open settings panel, configure customModelsConfig, run doctor
-│       └── lead-worker/
-│           └── SKILL.md              # Lead-worker cross-session delegation & adversarial audit skill
+│       ├── lead-worker/
+│       │   └── SKILL.md              # Cross-session Lead delegation & independent review skill
+│       └── worker/
+│           └── SKILL.md              # Companion Worker reply & evidence protocol skill
 ├── docs/
 │   ├── design/                       # Canonical design specs
 │   ├── proposals/                    # Active feature proposals

@@ -4,7 +4,7 @@ Bring your own **Google AI Studio**, **OpenAI Codex**, **Ollama Cloud**, **Local
 
 ## Features (`v0.5.x`)
 
-- **One-Command Install, Upgrade & Clean Uninstall:** Install the embedded 7-file plugin, native binary, Dock/Launcher integration, and background proxy via `npx -y agy-companion@latest install`, upgrade by re-running the same command or clicking **Update** in the panel header, and remove cleanly with `npx -y agy-companion@latest uninstall [--purge]`.
+- **One-Command Install, Upgrade & Clean Uninstall:** Install the embedded 8-file plugin, native binary, Dock/Launcher integration, and background proxy via `npx -y agy-companion@latest install`, upgrade by re-running the same command or clicking **Update** in the panel header, and remove cleanly with `npx -y agy-companion@latest uninstall [--purge]`.
 - **Multi-Provider Model Picker & Live Quotas (`Settings`):**
   - **Antigravity Subscription Quotas:** Displays your active Antigravity plan tier and 5-hour / weekly quota limits when signed in.
   - **Google AI Studio (`auth/gemini.json`):** Write-only API key (**Save** / **Test** / **Clear**) and **`Enabled models`** chips — default ON: **`Helium`**; optional OFF: **`4 Carbon`**, **`4 Neon`**, **`4 Hydrogen`**, **`4 Argon`**, **`3.8 Flash`**.
@@ -22,7 +22,7 @@ Bring your own **Google AI Studio**, **OpenAI Codex**, **Ollama Cloud**, **Local
 - **Multi-Day Historical Analytics (`Usage` / `Usage & Costs`):** Backed by local WAL-mode SQLite (`usage.db`) with **`Today`** | **`7 days`** | **`30 days`** filters, **`$`** | **`Tokens`** toggle, hero total + estimated cache savings, stacked daily/hourly chart with sparse 1D/30D value labels, and **`Provider`** | **`Project`** | **`Model`** breakdowns.
 - **Full-Width Aux Panel, Header Updates & Pinned Footer:** Renders a responsive full-width single-column layout (`sidecar://agy-companion/proxy/`) with visibility-aware automatic background sync, a header version pill (**Check for updates**, **`What's New`**, one-click **`Update`**), and a pinned footer (**`Live`** health popover + `XX MB RAM` readout).
 - **First-Run Local Proxy Hook & Loopback Proxy (`127.0.0.1`):** On macOS/Linux, `serve --auto-enable-launcher` configures an owned `0600` zero-`eval` `env.sh` + 1-line login-shell hook (`~/.zlogin`, `~/.profile` / existing Bash login profile, or `fish/conf.d/agy-companion.fish`) serialized via `integration.lock`, isolating MCP servers and integrated terminals while respecting symlinked dotfiles and explicit opt-outs. On Windows, `install` writes direct-`.exe` manifests and creates a Start Menu shortcut (`Antigravity (Companion).lnk`).
-- **Bundled Agent Skills (`skills/companion/SKILL.md`, `skills/lead-worker/SKILL.md`):** Includes `/companion` for panel, provider, quota, and `agy-companion doctor` workflows, plus `/lead-worker` (`skills/lead-worker/SKILL.md`) for cross-session Frontier Lead + cheap/fast Worker collaboration (`@[conversation:...]`, `CreateConversation`, `invoke_subagent`) with strict task/evidence contracts, read-only adversarial audits, and quota failover.
+- **Bundled Agent Skills (`skills/companion/SKILL.md`, `skills/lead-worker/SKILL.md`, `skills/worker/SKILL.md`):** Includes `/companion` for panel, provider, quota, and `agy-companion doctor` workflows, plus slash-command-only `/lead-worker` (`skills/lead-worker/SKILL.md`) paired with `/worker` (`skills/worker/SKILL.md`) for cross-session Frontier Lead + fast/cheap Worker collaboration (`@[conversation:...]` or `CreateConversation`) with structured task/evidence handoffs and independent read-only review.
 
 ## Installation & Quick Setup
 
@@ -101,7 +101,7 @@ On macOS/Linux, Antigravity's sidecar launcher (`plugin/scripts/run-companion.sh
 
 | Command | Description |
 | --- | --- |
-| `agy-companion install [--config <CONFIG>] [--plugins-dir <DIR>] [--no-launcher-hook] [--no-start-proxy] [--force] [--channel <npx\|uvx\|direct\|local>] [--json]` | Install embedded 7-file plugin, stable binary, Dock/Launcher hook (or Windows `.lnk`), and local proxy |
+| `agy-companion install [--config <CONFIG>] [--plugins-dir <DIR>] [--no-launcher-hook] [--no-start-proxy] [--force] [--channel <npx\|uvx\|direct\|local>] [--json]` | Install embedded 8-file plugin, stable binary, Dock/Launcher hook (or Windows `.lnk`), and local proxy |
 | `agy-companion uninstall [--config <CONFIG>] [--plugins-dir <DIR>] [--purge] [--dry-run] [--json]` | Strip shell hooks, remove plugin & binary, stop verified proxy, preserve config/usage unless `--purge` |
 | `agy-companion integration enable\|disable\|status [--shell <zsh\|bash\|fish>] [--rc-file <PATH>] [--binary <PATH>] [--follow-rc-symlink] [--config <CONFIG>] [--json]` | Manage macOS/Linux login-shell Dock/Launcher integration under `integration.lock` |
 | `agy-companion hook-env --ensure-running --print-port [--port <PORT>] [--config <CONFIG>] [--plugins-dir <DIR>]` | Fail-open login-shell helper ensuring daemon health and printing only the validated `u16` port |

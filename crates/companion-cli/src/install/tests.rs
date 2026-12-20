@@ -75,8 +75,8 @@ fn embedded_plugin_bundle_matches_repo_plugin_dir_byte_for_byte() {
 
     assert_eq!(
         EMBEDDED_PLUGIN_FILES.len(),
-        7,
-        "expected exactly 7 embedded plugin files"
+        8,
+        "expected exactly 8 embedded plugin files"
     );
     assert_eq!(
         EMBEDDED_PLUGIN_FILES.last().expect("non-empty").rel_path,
@@ -143,6 +143,7 @@ fn embedded_plugin_docs_enforce_open_source_copy_hygiene_and_ux_v2_contracts() {
         "README.md",
         "skills/companion/SKILL.md",
         "skills/lead-worker/SKILL.md",
+        "skills/worker/SKILL.md",
         "plugin.json",
         "sidecars/proxy/sidecar.json",
     ] {
@@ -159,6 +160,7 @@ fn embedded_plugin_docs_enforce_open_source_copy_hygiene_and_ux_v2_contracts() {
         "README.md",
         "skills/companion/SKILL.md",
         "skills/lead-worker/SKILL.md",
+        "skills/worker/SKILL.md",
     ] {
         let lower = find_embedded(doc_path).to_lowercase();
         for token in [
@@ -256,6 +258,43 @@ fn embedded_plugin_docs_enforce_open_source_copy_hygiene_and_ux_v2_contracts() {
         assert!(
             lead_worker_skill.contains(invariant),
             "embedded lead-worker SKILL.md missing core protocol invariant `{invariant}`"
+        );
+    }
+
+    // 2c. worker SKILL.md structural & protocol contract.
+    let worker_skill = find_embedded("skills/worker/SKILL.md");
+    assert!(
+        worker_skill.len() <= 24_000,
+        "embedded worker SKILL.md exceeds 24,000-byte budget ({} bytes)",
+        worker_skill.len()
+    );
+    assert!(
+        worker_skill.starts_with("---\n") || worker_skill.starts_with("---\r\n"),
+        "embedded worker SKILL.md must start with YAML frontmatter"
+    );
+    let mut w_parts = worker_skill.splitn(3, "---");
+    let _ = w_parts.next();
+    let w_frontmatter = w_parts.next().expect("worker SKILL.md frontmatter block");
+    assert!(
+        w_frontmatter.lines().any(|l| l.trim() == "name: worker"),
+        "worker SKILL.md frontmatter must declare `name: worker`"
+    );
+    assert!(
+        w_frontmatter
+            .lines()
+            .any(|l| l.trim_start().starts_with("description:")),
+        "worker SKILL.md frontmatter must declare `description:`"
+    );
+    assert!(
+        w_frontmatter
+            .lines()
+            .any(|l| l.trim() == "disable-model-invocation: true"),
+        "worker SKILL.md frontmatter must declare `disable-model-invocation: true`"
+    );
+    for invariant in ["[ACK ", "[EVIDENCE", "NO-PUBLISH", "send_message"] {
+        assert!(
+            worker_skill.contains(invariant),
+            "embedded worker SKILL.md missing core protocol invariant `{invariant}`"
         );
     }
 

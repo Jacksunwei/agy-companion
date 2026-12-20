@@ -47,7 +47,7 @@ Stay in **one session** when any of these apply:
   - Query `GetCascadeModelConfigData` first. Skip models where `quotaInfo.remainingFraction == 0`, or where `quotaInfo.resetTime` is set without `remainingFraction`.
   - Allow enabled `companion/*` or `gemini-api://*` entries when `quotaInfo` is omitted.
   - Default preference order (unless user specifies one): `deepseek-v4.1-flash` → `glm-5.` → `kimi-k3.1` → `ollama` → `helium` → `flash`.
-  - Pass `{"projectId": "$ANTIGRAVITY_PROJECT_ID", "title": "Worker: <short task>", "tags": ["lead-worker"], "model": "<resolved modelId or modelOrAlias.model>", "prompt": [{"text": "[TASK T-001] ..."}]}` to `CreateConversation`. Never pass a display `label` (`400`) or unverified slug (silently falls back to `flash`).
+  - Pass `{"projectId": "$ANTIGRAVITY_PROJECT_ID", "title": "Worker: <short task>", "tags": ["lead-worker"], "model": "<resolved modelId or modelOrAlias.model>", "prompt": [{"text": "/worker\n[TASK T-001] ..."}]}` to `CreateConversation`. Never pass a display `label` (`400`) or unverified slug (silently falls back to `flash`).
 - **Sandbox & startup notes:**
   - If the shell sandbox blocks localhost HTTP (`"Port ... not allowed for HTTP"`, `403`, or refused), rerun **only** that RPC command outside the sandbox.
   - If `CreateConversation` returns `RUN_STATE_IDLE` immediately without running `[TASK T-001]`, resend `[TASK T-001]` via `send_message`.
@@ -61,6 +61,7 @@ Discover models dynamically instead of hardcoding one vendor:
 ## 4. Task & Report Format
 
 ### Task Message (Lead → Worker)
+On `T-001`, start the prompt with `/worker` (and for Setup A `send_message`, also instruct the Worker to read `~/.gemini/config/plugins/agy-companion/skills/worker/SKILL.md` — or `%USERPROFILE%\.gemini\config\plugins\agy-companion\skills\worker\SKILL.md` on Windows) so it loads the reply protocol.
 ```markdown
 [TASK T-001] <short title>
 Reply To: <Lead conversation ID ($ANTIGRAVITY_CONVERSATION_ID)>
@@ -81,18 +82,7 @@ Details:
 - **Progress updates:** Worker sends a 2-line `[PROGRESS T-XXX]` update (`step`, `elapsed`, `next check`) for any step taking over `2 min`.
 
 ### Completion Report (Worker → Lead)
-```markdown
-[EVIDENCE T-XXX]
-Status: READY_FOR_AUDIT | BLOCKED
-Workspace: <path> | branch <name> | base <SHA> | head <SHA> | dirty: <yes/no>
-Modified Files: <path> (<diff stat>)
-Commands & Raw Counts: `<exact cmd>` -> exit <N>, passed=<P> failed=<F> skipped=<S>
-Artifacts & SHA-256: <abs path — 64-hex SHA-256, or "none">
-Metrics: <if applicable: 100% of rows/cases checked, min/max/p95>
-Caveats: <known gaps, lock state, or "none">
-Details:
-<what was implemented, key decisions, and why any files outside Scope Boundary were touched>
-```
+Worker sends `[EVIDENCE T-XXX]` via `send_message` using the template in `skills/worker/SKILL.md` (status, workspace/branch/base/head/dirty, modified files, commands & raw counts, artifacts/metrics if applicable, caveats, and details).
 
 ## 5. Independent Review (`[HOLD]` / `[PASS]`)
 

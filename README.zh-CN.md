@@ -90,7 +90,7 @@
 - **Gemini 请求原样转发** — 发往 Gemini API 的请求逐字节透传不做改动，隐式 Prompt 缓存和缓存折扣都能正常生效。接入的其他第三方模型则在单跳内完成协议转换，并统计输入、缓存和输出 Token。
 - **实时看上下文、缓存和费用** — 原生 **Monitor | Usage | Settings** 面板会实时显示上下文窗口占用、Prompt 缓存省下的费用、各模型明细以及按日/按月开销。就算暂时不绑任何外部账号，也会记录内置 Antigravity 模型的用量。
 - **纯本地运行，无云端中转** — 请求从本机直连你配置的服务商，插件本地服务只绑定 `127.0.0.1`。所有凭据都保存在仅当前用户可读写的本地文件里。
-- **用 `/lead-worker` 节省前沿模型额度** — 内置 [`lead-worker`](https://github.com/Jacksunwei/agy-companion/blob/main/plugin/skills/lead-worker/SKILL.md) 技能可将前沿模型主会话（Lead）与高性价比、高吞吐的 Worker 会话（如通过 OpenCode Go、Ollama Cloud 或 OpenRouter 接入的 `DeepSeek V4.1 Flash`）配对，承接长耗时编码与测试循环，并配合独立对抗式审计与额度耗尽自动切换，显著节省前沿模型 Token 与额度。
+- **用 `/lead-worker` 节省前沿模型额度** — 内置 [`lead-worker`](https://github.com/Jacksunwei/agy-companion/blob/main/plugin/skills/lead-worker/SKILL.md) 技能（配套 [`worker`](https://github.com/Jacksunwei/agy-companion/blob/main/plugin/skills/worker/SKILL.md) 技能）可将前沿模型主会话（Lead）与高性价比、高吞吐的 Worker 会话（如通过 OpenCode Go、Ollama Cloud 或 OpenRouter 接入的 `DeepSeek V4.1 Flash`）配对，承接编码与测试循环，并配合结构化交接与独立只读审查，节省前沿模型 Token 与额度。
 
 ---
 
