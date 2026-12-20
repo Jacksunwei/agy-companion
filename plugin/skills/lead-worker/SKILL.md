@@ -28,7 +28,7 @@ Choose the lightest path that matches the runtime and task duration:
 | --- | --- | --- |
 | **A — Paired Persistent Worker** | User already tagged/opened a Worker (`@[conversation:"..."]` or UUID) | `ListConversations` + `GetConversation` + `send_message` (optional `/swarm` inside Worker) |
 | **B — Auto-Spawned Persistent Worker** | Antigravity Desktop (`$ANTIGRAVITY_LS_ADDRESS` & `$ANTIGRAVITY_PROJECT_ID` non-empty); multi-hour / heavy-test work | `GetCascadeModelConfigData` → `CreateConversation` + `send_message` (optional `/swarm` inside Worker) |
-| **C — Bounded Subagent / `agy` CLI** | Bounded (`< ~1h`) single-workspace task, folderless chat, or `agy` CLI without Desktop LS | `invoke_subagent` + `send_message`, or git-worktree + `HANDOFF.md` pairing via `agy-companion models --json` |
+| **C — Bounded Subagent** | Bounded (`< ~1h`) single-workspace task or folderless chat | `invoke_subagent` + `send_message` |
 
 ### Path A: Paired Persistent Worker
 1. If given a title via `@[conversation:"..."]`, resolve title → UUID with `ListConversations` (filtered by `projectId`; ask the user if multiple matches are ambiguous).
@@ -124,10 +124,8 @@ Invoke-RestMethod -Method Post `
   -Body $body
 ```
 
-### Path C: Bounded Subagent & `agy` CLI Fallback
-- Launch `invoke_subagent` with an explicit `Role`, `Workspace` (`branch`/`share` when parallel edits must not collide), and `[TASK T-001]`, then coordinate via `send_message`.
-- Inside `agy` CLI (where Desktop LS `ConversationService` and cross-session `send_message` are unavailable), use `invoke_subagent` or git-worktree + `HANDOFF.md` pairing.
-- `agy-companion models --json` emits Gemini, Ollama Cloud, Local Ollama, OpenRouter, and OpenCode Go (**not** OpenAI Codex, which is Desktop-only). When `modelProvider` is `"gemini"`, `agy` CLI requires non-empty `GEMINI_API_KEY` + `GOOGLE_GEMINI_BASE_URL` or `customModelsConfig`.
+### Path C: Bounded Subagent Fallback
+- Launch `invoke_subagent` with an explicit `Role`, `Model` (cheap/fast worker model), `Workspace` (`branch`/`share` when parallel edits must not collide), and `[TASK T-001]`, then coordinate via `send_message`.
 
 ---
 
@@ -139,7 +137,6 @@ Never hardcode a single vendor model across environments. Resolve tiers dynamica
   1. `GetCascadeModelConfigData` (`clientModelConfigs`) for Path B.
   2. `invoke_subagent` `Model` enum for Path C.
   3. `swarm(action="models")` inside `/swarm`-capable Workers.
-  4. `agy-companion models --json` in `agy` CLI workflows.
 
 ---
 
