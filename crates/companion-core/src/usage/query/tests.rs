@@ -1511,3 +1511,448 @@ fn query_usage_summary_handles_dst_fall_back_spring_forward_and_midnight_transit
     assert_eq!(sf_today.buckets[2].requests, 0);
     assert_eq!(sf_today.buckets[3].requests, 1);
 }
+
+#[test]
+fn timestamp_byte_and_calendar_boundaries_match_sql_window_filter() {
+    // 1. Valid edge timestamps (leap day 2024-02-29, 00:00:00Z, 23:59:59Z, .123Z, +00:00).
+    let leap_tmp = TempDir::new().expect("tempdir");
+    let leap_dir = leap_tmp.path().join("leap");
+    let sink = SqliteUsageSink::new(&leap_dir).expect("sink");
+    sink.record(make_event(
+        "2024-02-29T12:00:00Z",
+        "v-leap",
+        "gemini",
+        "proxy",
+        "gemini-4-neon",
+        100,
+        0,
+        10,
+        0,
+        50,
+    ));
+    drop(sink);
+    {
+        let conn = Connection::open(leap_dir.join(USAGE_DB_FILENAME)).expect("open leap db");
+        let valid_ts = [
+            ("v-start", "2024-02-29T00:00:00Z"),
+            ("v-end", "2024-02-29T23:59:59Z"),
+            ("v-frac", "2024-02-29T08:15:30.123Z"),
+            ("v-plus0", "2024-02-29T18:45:00+00:00"),
+        ];
+        for (id, ts) in valid_ts {
+            conn.execute(
+                "INSERT INTO usage_events (timestamp_utc, request_id, provider, model, input_tokens, output_tokens, cached_tokens, reasoning_tokens, latency_ms, source)
+                 VALUES (?1, ?2, 'gemini', 'gemini-4-neon', 100, 10, 0, 0, 50, 'proxy')",
+                params![ts, id],
+            )
+            .expect("insert valid ts");
+        }
+    }
+    let leap_now = parse_utc("2024-02-29T23:59:59Z");
+    let leap_summary =
+        query_usage_summary_at(&leap_dir, UsageRange::Today, leap_now).expect("leap summary");
+    assert_eq!(leap_summary.totals.requests, 5);
+    assert_eq!(leap_summary.totals.input_tokens, 500);
+    assert_eq!(leap_summary.buckets[0].requests, 1);
+    assert_eq!(leap_summary.buckets[8].requests, 1);
+    assert_eq!(leap_summary.buckets[12].requests, 1);
+    assert_eq!(leap_summary.buckets[18].requests, 1);
+    assert_eq!(leap_summary.buckets[23].requests, 1);
+
+    // 2. Invalid calendar dates & times inside lexicographic bounds + non-TEXT timestamp_utc.
+    let bad_tmp = TempDir::new().expect("tempdir");
+    let bad_dir = bad_tmp.path().join("bad-ts");
+    fs::create_dir_all(&bad_dir).expect("mkdir");
+    let bad_db = bad_dir.join(USAGE_DB_FILENAME);
+    {
+        let conn = Connection::open(&bad_db).expect("open bad db");
+        conn.execute_batch(
+            "PRAGMA user_version = 4;
+             CREATE TABLE usage_events (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 timestamp_utc BLOB,
+                 request_id TEXT NOT NULL UNIQUE,
+                 provider TEXT NOT NULL,
+                 model TEXT NOT NULL,
+                 input_tokens INTEGER NOT NULL,
+                 output_tokens INTEGER NOT NULL,
+                 cached_tokens INTEGER NOT NULL,
+                 reasoning_tokens INTEGER NOT NULL,
+                 latency_ms INTEGER NOT NULL,
+                 source TEXT NOT NULL,
+                 cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+                 model_display_name TEXT,
+                 project TEXT
+             );",
+        )
+        .expect("create permissive table");
+
+        // All invalid dates/times fall lexicographically inside [2026-02-01T00:00:00Z, 2026-05-02T00:00:00Z).
+        let invalid_text_ts = [
+            "2026-02-29T12:00:00Z",        // non-leap Feb 29
+            "2026-02-30T12:00:00Z",        // Feb 30
+            "2026-04-31T12:00:00Z",        // Apr 31
+            "2026-13-01T12:00:00Z", // month 13 (note: >= 2026-04-01? let's test in 2026-12 window too)
+            "2026-00-10T12:00:00Z", // month 00
+            "2026-05-00T12:00:00Z", // day 00
+            "2026-04-15T24:00:00Z", // hour 24
+            "2026-04-15T23:60:00Z", // minute 60
+            "2026-04-15T23:59:60Z", // second 60
+            "2026-04-15T12:00",     // short (<19 bytes)
+            "2026-04-15 12:00:00Z", // space instead of 'T'
+            "2026-04-15T12:00:0\u{00e9}Z", // non-ASCII in timestamp prefix
+        ];
+        for (idx, ts) in invalid_text_ts.iter().enumerate() {
+            conn.execute(
+                "INSERT INTO usage_events (timestamp_utc, request_id, provider, model, input_tokens, output_tokens, cached_tokens, reasoning_tokens, latency_ms, source, project)
+                 VALUES (?1, ?2, 'gemini', 'gemini-4-neon', 999, 99, 0, 0, 99, 'proxy', '/workspace/bad')",
+                params![ts, format!("bad-txt-{idx}")],
+            )
+            .expect("insert invalid text ts");
+        }
+        // Non-TEXT timestamp values (Integer, Blob, Null) that might match or sit in table.
+        conn.execute(
+            "INSERT INTO usage_events (timestamp_utc, request_id, provider, model, input_tokens, output_tokens, cached_tokens, reasoning_tokens, latency_ms, source)
+             VALUES (20260415, 'bad-int', 'gemini', 'gemini-4-neon', 999, 99, 0, 0, 99, 'proxy')",
+            [],
+        )
+        .expect("insert int ts");
+        conn.execute(
+            "INSERT INTO usage_events (timestamp_utc, request_id, provider, model, input_tokens, output_tokens, cached_tokens, reasoning_tokens, latency_ms, source)
+             VALUES (X'32303236', 'bad-blob', 'gemini', 'gemini-4-neon', 999, 99, 0, 0, 99, 'proxy')",
+            [],
+        )
+        .expect("insert blob ts");
+        conn.execute(
+            "INSERT INTO usage_events (timestamp_utc, request_id, provider, model, input_tokens, output_tokens, cached_tokens, reasoning_tokens, latency_ms, source)
+             VALUES (NULL, 'bad-null', 'gemini', 'gemini-4-neon', 999, 99, 0, 0, 99, 'proxy')",
+            [],
+        )
+        .expect("insert null ts");
+    }
+
+    // All rows invalid in 30d window -> returns empty_at (empty buckets, zero totals, empty breakdowns).
+    let now_may = parse_utc("2026-05-01T12:00:00Z");
+    let empty_may =
+        query_usage_summary_at(&bad_dir, UsageRange::Days30, now_may).expect("empty may");
+    assert_eq!(
+        empty_may,
+        UsageSummary::empty_at(UsageRange::Days30, now_may)
+    );
+    assert!(empty_may.buckets.is_empty());
+
+    // Also test 2026-02-01..2026-03-02 window (contains 2026-02-29 & 2026-02-30) and 2026-12..2027-01 (2026-13-01).
+    let now_mar = parse_utc("2026-03-02T12:00:00Z");
+    assert_eq!(
+        query_usage_summary_at(&bad_dir, UsageRange::Days30, now_mar).expect("empty mar"),
+        UsageSummary::empty_at(UsageRange::Days30, now_mar)
+    );
+    let now_jan = parse_utc("2027-01-05T12:00:00Z");
+    assert_eq!(
+        query_usage_summary_at(&bad_dir, UsageRange::Days30, now_jan).expect("empty jan"),
+        UsageSummary::empty_at(UsageRange::Days30, now_jan)
+    );
+}
+
+#[test]
+fn schema_v3_and_v4_null_display_name_rounding_and_opencode_go_canonicalization() {
+    let tmp = TempDir::new().expect("tempdir");
+    let now = parse_utc("2026-05-15T18:00:00Z");
+
+    // 1. Real v3 DB (has cache_write_tokens + model_display_name, lacks project column).
+    let v3_dir = tmp.path().join("v3");
+    fs::create_dir_all(&v3_dir).expect("mkdir v3");
+    {
+        let conn = Connection::open(v3_dir.join(USAGE_DB_FILENAME)).expect("open v3");
+        conn.execute_batch(
+            "PRAGMA user_version = 3;
+             CREATE TABLE usage_events (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 timestamp_utc TEXT NOT NULL,
+                 request_id TEXT NOT NULL UNIQUE,
+                 provider TEXT NOT NULL,
+                 model TEXT NOT NULL,
+                 input_tokens INTEGER NOT NULL,
+                 output_tokens INTEGER NOT NULL,
+                 cached_tokens INTEGER NOT NULL,
+                 reasoning_tokens INTEGER NOT NULL,
+                 latency_ms INTEGER NOT NULL,
+                 source TEXT NOT NULL,
+                 cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+                 model_display_name TEXT
+             );
+             INSERT INTO usage_events (
+                 timestamp_utc, request_id, provider, model, input_tokens, output_tokens,
+                 cached_tokens, reasoning_tokens, latency_ms, source, cache_write_tokens, model_display_name
+             ) VALUES
+                 ('2026-05-15T10:00:00Z', 'v3-1', 'opencode-go', 'ocgo-glm-5.4-high', 100, 10, 5, 1, 10, 'proxy', 20, 'GLM-5.4 Alpha'),
+                 ('2026-05-15T10:01:00Z', 'v3-2', 'opencode-go', 'glm-5.4', 200, 20, 10, 2, 11, 'proxy', 30, 'GLM-5.4 Zeta'),
+                 ('2026-05-15T10:02:00Z', 'v3-3', 'opencode-go', 'ocgo--glm-5.4~emax', 300, 30, 15, 3, 12, 'proxy', 40, NULL);",
+        )
+        .expect("seed v3");
+    }
+    let v3_sum = query_usage_summary_at(&v3_dir, UsageRange::Today, now).expect("query v3");
+    assert_eq!(v3_sum.totals.requests, 3);
+    assert_eq!(v3_sum.totals.cache_write_tokens, 90);
+    assert_eq!(v3_sum.by_model.len(), 1);
+    assert_eq!(v3_sum.by_model[0].key, "glm-5.4");
+    // UTF-8 byte MAX('GLM-5.4 Alpha', 'GLM-5.4 Zeta', NULL) == 'GLM-5.4 Zeta'
+    assert_eq!(
+        v3_sum.by_model[0].model_display_name.as_deref(),
+        Some("GLM-5.4 Zeta")
+    );
+    // (10 + 11 + 12) / 3 = 11
+    assert_eq!(v3_sum.by_model[0].avg_latency_ms, 11);
+    assert_eq!(v3_sum.by_provider.len(), 1);
+    assert_eq!(v3_sum.by_provider[0].model_count, Some(1));
+    assert_eq!(v3_sum.by_project.len(), 1);
+    assert_eq!(v3_sum.by_project[0].key, "");
+    assert_eq!(v3_sum.by_project[0].model_count, Some(1));
+    assert_eq!(v3_sum.by_project_models.len(), 1);
+    assert_eq!(v3_sum.by_project_models[0].model, "glm-5.4");
+
+    // 2. v4 DB testing NULL tokens/latency, avg_f64_to_u64 half-up rounding, and UTF-8 MAX(model_display_name).
+    let v4_dir = tmp.path().join("v4-nulls");
+    fs::create_dir_all(&v4_dir).expect("mkdir v4");
+    {
+        let conn = Connection::open(v4_dir.join(USAGE_DB_FILENAME)).expect("open v4");
+        conn.execute_batch(
+            "PRAGMA user_version = 4;
+             CREATE TABLE usage_events (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 timestamp_utc TEXT NOT NULL,
+                 request_id TEXT NOT NULL UNIQUE,
+                 provider TEXT NOT NULL,
+                 model TEXT NOT NULL,
+                 input_tokens INTEGER,
+                 output_tokens INTEGER,
+                 cached_tokens INTEGER,
+                 reasoning_tokens INTEGER,
+                 latency_ms INTEGER,
+                 source TEXT NOT NULL,
+                 cache_write_tokens INTEGER,
+                 model_display_name TEXT,
+                 project TEXT
+             );
+             INSERT INTO usage_events (
+                 timestamp_utc, request_id, provider, model, input_tokens, output_tokens,
+                 cached_tokens, reasoning_tokens, latency_ms, source, cache_write_tokens, model_display_name, project
+             ) VALUES
+                 -- model A: latencies 10, 11, NULL -> avg 10.5 -> rounds to 11; NULL tokens -> 0
+                 ('2026-05-15T10:00:00Z', 'r-a1', 'gemini', 'm-round-up', 100, NULL, NULL, NULL, 10, 'proxy', NULL, 'Model \u{00e9}', NULL),
+                 ('2026-05-15T10:01:00Z', 'r-a2', 'gemini', 'm-round-up', NULL, 20, 5, 1, 11, 'proxy', 3, 'Model Z', NULL),
+                 ('2026-05-15T10:02:00Z', 'r-a3', 'gemini', 'm-round-up', 50, 5, 0, 0, NULL, 'proxy', 0, NULL, ''),
+                 -- model B: latencies 10, 10, 11 -> avg 10.333... -> rounds to 10
+                 ('2026-05-15T10:03:00Z', 'r-b1', 'gemini', 'm-round-dn', 10, 1, 0, 0, 10, 'proxy', 0, NULL, '/workspace/p1'),
+                 ('2026-05-15T10:04:00Z', 'r-b2', 'gemini', 'm-round-dn', 10, 1, 0, 0, 10, 'proxy', 0, NULL, '/workspace/p1'),
+                 ('2026-05-15T10:05:00Z', 'r-b3', 'gemini', 'm-round-dn', 10, 1, 0, 0, 11, 'proxy', 0, NULL, '/workspace/p1');",
+        )
+        .expect("seed v4 nulls");
+    }
+    let v4_sum = query_usage_summary_at(&v4_dir, UsageRange::Today, now).expect("query v4");
+    assert_eq!(v4_sum.totals.requests, 6);
+    assert_eq!(v4_sum.totals.input_tokens, 180);
+    assert_eq!(v4_sum.totals.output_tokens, 28);
+    assert_eq!(v4_sum.totals.cached_tokens, 5);
+    assert_eq!(v4_sum.totals.cache_write_tokens, 3);
+    assert_eq!(v4_sum.by_model[0].key, "m-round-up");
+    // UTF-8 byte order: 'Model \xc3\xa9' (0xc3 > 'Z' 0x5a) > 'Model Z'
+    assert_eq!(
+        v4_sum.by_model[0].model_display_name.as_deref(),
+        Some("Model \u{00e9}")
+    );
+    assert_eq!(v4_sum.by_model[0].avg_latency_ms, 11);
+    assert_eq!(v4_sum.by_model[1].key, "m-round-dn");
+    assert_eq!(v4_sum.by_model[1].model_display_name, None);
+    assert_eq!(v4_sum.by_model[1].avg_latency_ms, 10);
+    // by_provider avg across (10, 11, 10, 10, 11) = 52 / 5 = 10.4 -> 10
+    assert_eq!(v4_sum.by_provider[0].avg_latency_ms, 10);
+    assert_eq!(v4_sum.by_project.len(), 2);
+    assert_eq!(v4_sum.by_project[0].key, "");
+    assert_eq!(v4_sum.by_project[0].avg_latency_ms, 11);
+}
+
+#[test]
+fn breakdown_truncation_and_deterministic_tie_breaking() {
+    let tmp = TempDir::new().expect("tempdir");
+    let sink = SqliteUsageSink::new(tmp.path()).expect("sink");
+    let now = parse_utc("2026-05-15T18:00:00Z");
+
+    let mut events = Vec::new();
+    // 1. Seed 35 providers (> MAX_BREAKDOWN_PROVIDERS = 32), with tied top tokens/requests.
+    for i in 0..35usize {
+        let provider = format!("prov-{i:02}");
+        let (input_per_req, reqs) = if i < 2 {
+            // Ties on total input=100_000, requests=2 -> tie-break by provider ASC ('prov-00', 'prov-01')
+            (50_000, 2)
+        } else if i == 2 {
+            // Same total input=100_000, fewer requests=1 -> ranks after prov-00 & prov-01
+            (100_000, 1)
+        } else {
+            (1000 - i as u64, 1)
+        };
+        for r in 0..reqs {
+            let mut ev = make_event(
+                "2026-05-15T10:00:00Z",
+                &format!("p-{i}-{r}"),
+                &provider,
+                "proxy",
+                "model-a",
+                input_per_req,
+                0,
+                10,
+                0,
+                50,
+            );
+            ev.project = Some(format!("/ws/proj-{i:02}"));
+            events.push(ev);
+        }
+    }
+
+    // 2. Seed enough distinct models (>64), projects (>64), and project_models (>512).
+    // 70 projects x 8 models = 560 project_models, 70 projects, 70 models.
+    // Keep gemini's total input_tokens below 100_000 so prov-00..02 stay top-3 providers.
+    for p in 0..70usize {
+        for m in 0..8usize {
+            let model_idx = (p + m) % 70;
+            let mut ev = make_event(
+                "2026-05-15T11:00:00Z",
+                &format!("pm-{p}-{m}"),
+                "gemini",
+                if m % 2 == 0 { "proxy" } else { "builtin" },
+                &format!("mdl-{model_idx:02}"),
+                10 + (70 - p) as u64,
+                0,
+                1,
+                0,
+                20,
+            );
+            ev.project = Some(format!("/ws/big-{p:02}"));
+            events.push(ev);
+        }
+    }
+
+    sink.record_batch_checked(&events, None)
+        .expect("record batch");
+
+    let summary = query_usage_summary_at(tmp.path(), UsageRange::Today, now).expect("summary");
+    assert_eq!(summary.by_provider.len(), 32);
+    assert_eq!(summary.by_provider[0].provider, "prov-00");
+    assert_eq!(summary.by_provider[1].provider, "prov-01");
+    assert_eq!(summary.by_provider[2].provider, "prov-02");
+    assert_eq!(summary.by_provider[2].requests, 1);
+
+    assert_eq!(summary.by_model.len(), 64);
+    assert_eq!(summary.by_project.len(), 64);
+    assert_eq!(summary.by_project_models.len(), 512);
+
+    // Verify monotonic non-increasing sort keys across truncated outputs.
+    for w in summary.by_model.windows(2) {
+        let ord = w[1]
+            .input_tokens
+            .cmp(&w[0].input_tokens)
+            .then_with(|| w[1].requests.cmp(&w[0].requests))
+            .then_with(|| w[0].key.cmp(&w[1].key))
+            .then_with(|| w[0].provider.cmp(&w[1].provider))
+            .then_with(|| w[0].source.cmp(&w[1].source));
+        assert!(
+            ord.is_le(),
+            "by_model out of order: {:?} vs {:?}",
+            w[0],
+            w[1]
+        );
+    }
+    for w in summary.by_project.windows(2) {
+        let a_tot = w[0].input_tokens.saturating_add(w[0].output_tokens);
+        let b_tot = w[1].input_tokens.saturating_add(w[1].output_tokens);
+        let ord = b_tot
+            .cmp(&a_tot)
+            .then_with(|| w[1].requests.cmp(&w[0].requests))
+            .then_with(|| w[0].key.cmp(&w[1].key));
+        assert!(
+            ord.is_le(),
+            "by_project out of order: {:?} vs {:?}",
+            w[0],
+            w[1]
+        );
+    }
+    for w in summary.by_project_models.windows(2) {
+        let a_tot = w[0].input_tokens.saturating_add(w[0].output_tokens);
+        let b_tot = w[1].input_tokens.saturating_add(w[1].output_tokens);
+        let ord = b_tot
+            .cmp(&a_tot)
+            .then_with(|| w[0].project.cmp(&w[1].project))
+            .then_with(|| w[0].provider.cmp(&w[1].provider))
+            .then_with(|| w[0].source.cmp(&w[1].source))
+            .then_with(|| w[0].model.cmp(&w[1].model));
+        assert!(
+            ord.is_le(),
+            "by_project_models out of order: {:?} vs {:?}",
+            w[0],
+            w[1]
+        );
+    }
+}
+
+#[test]
+fn unexpected_sqlite_column_types_fail_closed_with_usage_database_error() {
+    let now = parse_utc("2026-05-15T12:00:00Z");
+
+    // Table without strict column affinity/NOT NULL constraints to inject mismatched dynamic types.
+    let ddl = "PRAGMA user_version = 4;
+        CREATE TABLE usage_events (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            timestamp_utc TEXT NOT NULL,
+            request_id TEXT NOT NULL UNIQUE,
+            provider BLOB,
+            model BLOB,
+            input_tokens BLOB,
+            output_tokens BLOB,
+            cached_tokens BLOB,
+            reasoning_tokens BLOB,
+            latency_ms BLOB,
+            source BLOB,
+            cache_write_tokens BLOB,
+            model_display_name BLOB,
+            project BLOB
+        );";
+
+    let bad_rows = [
+        // Numeric columns holding TEXT / REAL / BLOB must fail closed (never coerce to 0).
+        "INSERT INTO usage_events (timestamp_utc, request_id, provider, model, input_tokens, output_tokens, cached_tokens, reasoning_tokens, latency_ms, source, cache_write_tokens)
+         VALUES ('2026-05-15T10:00:00Z', 'bad-in-text', 'gemini', 'm', 'not-a-num', 0, 0, 0, 10, 'proxy', 0)",
+        "INSERT INTO usage_events (timestamp_utc, request_id, provider, model, input_tokens, output_tokens, cached_tokens, reasoning_tokens, latency_ms, source, cache_write_tokens)
+         VALUES ('2026-05-15T10:00:00Z', 'bad-lat-real', 'gemini', 'm', 10, 0, 0, 0, 12.5, 'proxy', 0)",
+        "INSERT INTO usage_events (timestamp_utc, request_id, provider, model, input_tokens, output_tokens, cached_tokens, reasoning_tokens, latency_ms, source, cache_write_tokens)
+         VALUES ('2026-05-15T10:00:00Z', 'bad-cw-blob', 'gemini', 'm', 10, 0, 0, 0, 10, 'proxy', X'0102')",
+        // Required NOT NULL text columns (provider, model, source) holding INTEGER or NULL.
+        "INSERT INTO usage_events (timestamp_utc, request_id, provider, model, input_tokens, output_tokens, cached_tokens, reasoning_tokens, latency_ms, source, cache_write_tokens)
+         VALUES ('2026-05-15T10:00:00Z', 'bad-prov-int', 123, 'm', 10, 0, 0, 0, 10, 'proxy', 0)",
+        "INSERT INTO usage_events (timestamp_utc, request_id, provider, model, input_tokens, output_tokens, cached_tokens, reasoning_tokens, latency_ms, source, cache_write_tokens)
+         VALUES ('2026-05-15T10:00:00Z', 'bad-model-null', 'gemini', NULL, 10, 0, 0, 0, 10, 'proxy', 0)",
+        "INSERT INTO usage_events (timestamp_utc, request_id, provider, model, input_tokens, output_tokens, cached_tokens, reasoning_tokens, latency_ms, source, cache_write_tokens)
+         VALUES ('2026-05-15T10:00:00Z', 'bad-src-blob', 'gemini', 'm', 10, 0, 0, 0, 10, X'deadbeef', 0)",
+        // Optional text columns (model_display_name, project) holding INTEGER or BLOB.
+        "INSERT INTO usage_events (timestamp_utc, request_id, provider, model, input_tokens, output_tokens, cached_tokens, reasoning_tokens, latency_ms, source, cache_write_tokens, model_display_name)
+         VALUES ('2026-05-15T10:00:00Z', 'bad-disp-int', 'gemini', 'm', 10, 0, 0, 0, 10, 'proxy', 0, 42)",
+        "INSERT INTO usage_events (timestamp_utc, request_id, provider, model, input_tokens, output_tokens, cached_tokens, reasoning_tokens, latency_ms, source, cache_write_tokens, project)
+         VALUES ('2026-05-15T10:00:00Z', 'bad-proj-blob', 'gemini', 'm', 10, 0, 0, 0, 10, 'proxy', 0, X'cafe')",
+    ];
+
+    for (idx, insert_sql) in bad_rows.iter().enumerate() {
+        let tmp = TempDir::new().expect("tempdir");
+        let dir = tmp.path().join(format!("case-{idx}"));
+        fs::create_dir_all(&dir).expect("mkdir");
+        let conn = Connection::open(dir.join(USAGE_DB_FILENAME)).expect("open");
+        conn.execute_batch(ddl).expect("ddl");
+        conn.execute(insert_sql, []).expect("insert bad row");
+        drop(conn);
+
+        let err = query_usage_summary_at(&dir, UsageRange::Today, now)
+            .expect_err("mismatched column type must fail closed");
+        assert!(
+            matches!(err, CoreError::UsageDatabase { .. }),
+            "case {idx} ({insert_sql}) returned unexpected error: {err:?}"
+        );
+    }
+}

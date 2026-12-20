@@ -279,7 +279,7 @@ test("cold-miss error clears stale previous-range summary and allows active-pill
   assert.ok(app.usagePanel.textContent.includes("8 calls"));
 });
 
-test("invalidates sibling cache on active totals change, snapshot request delta, and companion-refresh", async (t) => {
+test("serves stale sibling cache with 0ms SWR on active totals change & snapshot request delta while companion-refresh hard-evicts", async (t) => {
   const snapshotCopy = structuredClone(baseSnapshot);
   const app = await mountUsageApp(t, {
     getSettingsResponse: () => Response.json(structuredClone(snapshotCopy)),
@@ -287,45 +287,118 @@ test("invalidates sibling cache on active totals change, snapshot request delta,
 
   // Populate 7d and 1d in cache
   app.root.querySelector("#tab-usage")!.click();
-  await app.resolveNextUsage("7d", Response.json(makeUsagePayload("7d", 3, 3500)));
+  await app.resolveNextUsage("7d", Response.json(makeUsagePayload("7d", 23, 23_000)));
   rangeBtn(app.usagePanel, "1d").click();
-  await app.resolveNextUsage("1d", Response.json(makeUsagePayload("1d", 1, 1000)));
+  await app.resolveNextUsage("1d", Response.json(makeUsagePayload("1d", 11, 11_000)));
 
-  // 1) Switch to 7d (warm hit), silent revalidation returns changed totals -> invalidates 1d sibling
+  // 1) Switch to 7d (warm hit), silent revalidation returns changed totals -> marks 1d sibling stale (SWR)
   rangeBtn(app.usagePanel, "7d").click();
-  await app.resolveNextUsage("7d", Response.json(makeUsagePayload("7d", 4, 4500)));
-  assert.ok(app.usagePanel.textContent.includes("4 calls"));
+  await app.resolveNextUsage("7d", Response.json(makeUsagePayload("7d", 24, 24_000)));
+  assert.ok(app.usagePanel.textContent.includes("24 calls"));
 
-  // Switching to 1d must now be a cold miss (because 1d was invalidated)
+  // Switching to 1d renders stale 11 calls immediately (0ms, zero 150ms dim timer) and silently refreshes
+  app.resetUsageRenders();
   rangeBtn(app.usagePanel, "1d").click();
-  assert.equal(app.pendingDelays().includes(150), true, "1d should be cold miss after sibling invalidation");
-  await app.resolveNextUsage("1d", Response.json(makeUsagePayload("1d", 2, 2000)));
+  assert.equal(app.getUsageRenders(), 1);
+  assert.ok(app.usagePanel.textContent.includes("11 calls"), "stale 1d should render immediately");
+  assert.equal(app.pendingDelays().includes(150), false, "SWR stale hit must not schedule 150ms dim timer");
+  assert.equal(app.usagePanel.classList.contains("is-refreshing"), false);
+  await app.resolveNextUsage("1d", Response.json(makeUsagePayload("1d", 12, 12_000)));
+  assert.ok(app.usagePanel.textContent.includes("12 calls"));
 
-  // 2) Snapshot poll sees stats.usage.requests increment -> invalidates cache
+  // 2) Snapshot poll sees stats.usage.requests increment -> marks sibling caches stale (SWR)
   snapshotCopy.stats.usage.requests += 1;
   app.flushTimersByDelay(10_000);
   await setImmediate();
   await setImmediate();
   // Active 1d silent refresh starts from refreshSettings
-  await app.resolveNextUsage("1d", Response.json(makeUsagePayload("1d", 3, 3000)));
+  await app.resolveNextUsage("1d", Response.json(makeUsagePayload("1d", 13, 13_000)));
 
-  // 7d was invalidated by applySnapshot -> clicking 7d is a cold miss
+  // Clicking 7d renders stale 24 calls immediately (zero 150ms dim timer) and silently refreshes
+  app.resetUsageRenders();
   rangeBtn(app.usagePanel, "7d").click();
-  assert.equal(app.pendingDelays().includes(150), true, "7d should be cold miss after snapshot delta");
-  await app.resolveNextUsage("7d", Response.json(makeUsagePayload("7d", 5, 5500)));
+  assert.equal(app.getUsageRenders(), 1);
+  assert.ok(app.usagePanel.textContent.includes("24 calls"), "stale 7d should render immediately after snapshot delta");
+  assert.equal(app.pendingDelays().includes(150), false, "snapshot delta SWR must not schedule 150ms dim timer");
+  await app.resolveNextUsage("7d", Response.json(makeUsagePayload("7d", 25, 25_000)));
+  assert.ok(app.usagePanel.textContent.includes("25 calls"));
 
-  // 3) companion-refresh message invalidates cache
+  // 3) companion-refresh message still hard-evicts cache
   app.hostEvents.dispatchEvent(
     Object.assign(new FakeEvent("message"), { data: { type: "companion-refresh" } }),
   );
   await setImmediate();
   await setImmediate();
-  await app.resolveNextUsage("7d", Response.json(makeUsagePayload("7d", 5, 5500)));
+  await app.resolveNextUsage("7d", Response.json(makeUsagePayload("7d", 25, 25_000)));
 
-  // 1d was invalidated by companion-refresh -> cold miss
+  // 1d was hard-evicted by companion-refresh -> cold miss
   rangeBtn(app.usagePanel, "1d").click();
   assert.equal(app.pendingDelays().includes(150), true, "1d should be cold miss after companion-refresh");
-  await app.resolveNextUsage("1d", Response.json(makeUsagePayload("1d", 3, 3000)));
+  await app.resolveNextUsage("1d", Response.json(makeUsagePayload("1d", 13, 13_000)));
+});
+
+test("stale sibling preserves summary if silent background refresh fails and cold-misses on local-date rollover", async (t) => {
+  const app = await mountUsageApp(t, {
+    initialNowMs: new Date(2026, 4, 15, 23, 59, 30).getTime(),
+  });
+  app.root.querySelector("#tab-usage")!.click();
+  await app.resolveNextUsage("7d", Response.json(makeUsagePayload("7d", 23, 23_000)));
+  rangeBtn(app.usagePanel, "1d").click();
+  await app.resolveNextUsage("1d", Response.json(makeUsagePayload("1d", 11, 11_000)));
+
+  // 7d totals delta marks 1d stale
+  rangeBtn(app.usagePanel, "7d").click();
+  await app.resolveNextUsage("7d", Response.json(makeUsagePayload("7d", 24, 24_000)));
+
+  // Switch to stale 1d -> renders immediately without dim timer; silent revalidation fails -> summary kept, no error card
+  rangeBtn(app.usagePanel, "1d").click();
+  assert.equal(app.pendingDelays().includes(150), false);
+  assert.ok(app.usagePanel.textContent.includes("11 calls"));
+  await app.resolveNextUsage("1d", new Response("boom", { status: 500 }));
+  assert.ok(app.usagePanel.textContent.includes("11 calls"), "stale summary must remain visible on failed silent refresh");
+  assert.equal(app.usagePanel.textContent.includes("Unable to load usage history"), false);
+
+  // Switch back to 7d (mark 1d stale again via delta), then roll past local midnight within 60s TTL
+  rangeBtn(app.usagePanel, "7d").click();
+  await app.resolveNextUsage("7d", Response.json(makeUsagePayload("7d", 25, 25_000)));
+  app.advanceNow(35_000); // 23:59:30 -> 00:00:05 next local day (< 60_000ms TTL)
+  rangeBtn(app.usagePanel, "1d").click();
+  assert.equal(app.pendingDelays().includes(150), true, "local-date rollover must force cold miss even when stale: true");
+  await app.resolveNextUsage("1d", Response.json(makeUsagePayload("1d", 12, 12_000)));
+});
+
+test("401 session_expired clears usage cache and blocks stale reuse and usage fetches", async (t) => {
+  let force401 = false;
+  const app = await mountUsageApp(t, {
+    getSettingsResponse: () =>
+      force401
+        ? new Response("unauthorized", { status: 401 })
+        : Response.json(structuredClone(baseSnapshot)),
+  });
+  app.root.querySelector("#tab-usage")!.click();
+  await app.resolveNextUsage("7d", Response.json(makeUsagePayload("7d", 13, 13_000)));
+  rangeBtn(app.usagePanel, "1d").click();
+  await app.resolveNextUsage("1d", Response.json(makeUsagePayload("1d", 9, 9000)));
+  rangeBtn(app.usagePanel, "7d").click();
+  await app.resolveNextUsage("7d", Response.json(makeUsagePayload("7d", 13, 13_000)));
+
+  // Expire session on 10s poll
+  force401 = true;
+  app.flushTimersByDelay(10_000);
+  await setImmediate();
+  await setImmediate();
+
+  const callsBefore = app.usageCalls.length;
+  // Clicking cached sibling 1d must NOT reuse stale cache or trigger get_usage
+  rangeBtn(app.usagePanel, "1d").click();
+  assert.equal(app.usageCalls.length, callsBefore, "session_expired must block get_usage on range switch");
+  assert.equal(rangeBtn(app.usagePanel, "7d").getAttribute("aria-pressed"), "true");
+  assert.equal(app.usagePanel.textContent.includes("9 calls"), false, "session_expired must clear/block sibling cache reuse");
+
+  // Switching away and back to Usage must NOT reuse cache or trigger get_usage
+  app.root.querySelector("#tab-monitor")!.click();
+  app.root.querySelector("#tab-usage")!.click();
+  assert.equal(app.usageCalls.length, callsBefore, "session_expired must block get_usage on tab re-entry");
 });
 
 test("Guardrail 5: poll skips while usageLoading, minCacheEpoch/rangeEpoch prevent stale cache writes, and dim timer cancels on hit/tab/401/pagehide", async (t) => {

@@ -22,6 +22,7 @@ import {
   getValidCachedUsage,
   hasConfiguredByomProvider,
   invalidateUsageCacheEntries,
+  markUsageCacheStale,
   needsSettingsAttention,
   nextPollDelayMs,
   nextSidecarFailureState,
@@ -1013,6 +1014,56 @@ describe("usage SWR cache helpers & cross-range invalidation", () => {
     assert.equal(mixedCache["1d"], undefined, "epoch-less sibling must be deleted when beforeEpoch is set");
     assert.ok(mixedCache["7d"], "sibling at boundary (epoch 3 >= 3) must be preserved");
     assert.ok(mixedCache["30d"], "keepRange must be preserved");
+  });
+
+  it("markUsageCacheStale marks older/epoch-less siblings stale without deleting, and getValidCachedUsage accepts stale entries until TTL, rollover, or monotonicity failure", () => {
+    const t0 = new Date(2026, 4, 15, 23, 59, 30).getTime();
+    const cache: UsageCache = {
+      "1d": { summary: makeSummary("1d", { requests: 1 }), fetchedAtMs: t0, localDate: "2026-05-15", epoch: 4 },
+      "7d": { summary: makeSummary("7d", { requests: 5 }), fetchedAtMs: t0, localDate: "2026-05-15", epoch: 2 },
+      "30d": { summary: makeSummary("30d", { requests: 10 }), fetchedAtMs: t0, localDate: "2026-05-15", epoch: 3 },
+    };
+
+    // With beforeEpoch=3: only older sibling (epoch 2) becomes stale; fresher (epoch 4) & keepRange stay fresh; zero deletions
+    markUsageCacheStale(cache, "30d", 3);
+    assert.equal(cache["1d"]?.stale, undefined);
+    assert.equal(cache["7d"]?.stale, true);
+    assert.equal(cache["30d"]?.stale, undefined);
+
+    // Without beforeEpoch: all non-keepRange siblings marked stale, zero deletions
+    markUsageCacheStale(cache, "30d");
+    assert.equal(cache["1d"]?.stale, true);
+    assert.equal(cache["7d"]?.stale, true);
+    assert.equal(cache["30d"]?.stale, undefined);
+
+    // Epoch-less sibling also marked stale when beforeEpoch is set
+    const epochLessCache: UsageCache = {
+      "1d": { summary: makeSummary("1d", { requests: 1 }), fetchedAtMs: t0, localDate: "2026-05-15" },
+      "7d": { summary: makeSummary("7d", { requests: 5 }), fetchedAtMs: t0, localDate: "2026-05-15", epoch: 3 },
+    };
+    markUsageCacheStale(epochLessCache, "7d", 3);
+    assert.equal(epochLessCache["1d"]?.stale, true);
+    assert.equal(epochLessCache["7d"]?.stale, undefined);
+
+    // getValidCachedUsage returns stale: true entry within TTL & same localDate
+    assert.equal(getValidCachedUsage(cache, "7d", t0 + 10_000)?.stale, true);
+    assert.equal(getValidCachedUsage(cache, "7d", t0 + 10_000)?.summary.totals.requests, 5);
+
+    // Rejects stale: true on TTL expiry (> 60_000 ms)
+    assert.equal(getValidCachedUsage(cache, "7d", t0 + 60_001), null);
+
+    // Rejects stale: true on local-date rollover even within TTL (23:59:30 -> 00:00:05)
+    const nextDay = new Date(2026, 4, 16, 0, 0, 5).getTime();
+    assert.equal(getValidCachedUsage(cache, "7d", nextDay), null);
+
+    // Rejects stale: true when fresher narrower entry strictly exceeds it (1d > 7d)
+    cache["1d"] = {
+      summary: makeSummary("1d", { requests: 8 }),
+      fetchedAtMs: t0 + 5_000,
+      localDate: "2026-05-15",
+      epoch: 5,
+    };
+    assert.equal(getValidCachedUsage(cache, "7d", t0 + 6_000), null);
   });
 });
 

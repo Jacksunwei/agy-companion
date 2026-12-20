@@ -511,7 +511,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
   function applySnapshot(snap: SettingsSnapshot): void {
     const prevSnap = state.snapshot;
     if (shouldInvalidateUsageOnSnapshot(prevSnap, snap)) {
-      usageLoader.invalidateCache();
+      usageLoader.markCacheStale();
     }
     const wasGeminiConfigured =
       prevSnap?.config.providers.gemini.api_key_configured === true;
@@ -652,6 +652,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     if (state.sidecarStatus === "session_expired") {
       lifecycle.clearPollTimer();
       usageLoader.clearRefreshDim();
+      usageLoader.invalidateCache();
       upgradePoller.destroy();
     }
   }
