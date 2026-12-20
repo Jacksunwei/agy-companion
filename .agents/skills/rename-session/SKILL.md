@@ -1,11 +1,11 @@
 ---
 name: rename-session
-description: Rename the current Antigravity Desktop session via UpdateConversation when asked or when task scope shifts. Desktop-only (Jetski CLI uses jetski-rename-session).
+description: Rename the current Antigravity Desktop session via UpdateConversation when starting a new session or when asked. Desktop-only (Jetski CLI uses jetski-rename-session).
 ---
 
 # Rename Session
 
-Keep the current Antigravity conversation title aligned with the actual work in progress (for example, when a session opens with `/companion` and then pivots into a design or bug fix).
+Set the current Antigravity conversation title once when starting a new session (or when explicitly asked). Do not auto-rename an existing session mid-conversation.
 
 ## Title Format
 
@@ -20,7 +20,7 @@ Use `agyc: <3-4 words describing the work>` (plain text, no trailing period):
 | PR review | `agyc: Review PR #123 overflow` |
 | Chore / docs / release | `agyc: Add session rename rule` |
 
-Rename once the concrete task is clear (or again if the session pivots to a different topic). The call is idempotent.
+Rename once when starting a new session on a concrete task; do not auto-rename later unless the user asks. The call is idempotent.
 
 ## RPC Call
 
