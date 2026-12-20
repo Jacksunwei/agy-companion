@@ -1,6 +1,6 @@
 {
   "name": "agy-companion",
-  "version": "0.5.3-dev.5",
+  "version": "0.5.3",
   "description": "A tiny, blazing-fast Rust plugin for Google Antigravity (agy) that connects ChatGPT Codex, Ollama Cloud, Local Ollama, OpenRouter, OpenCode Go, and Gemini API \u2014 with live context, prompt-cache, and cost tracking.",
   "license": "Apache-2.0",
   "repository": {
@@ -46,11 +46,11 @@
     "bin/"
   ],
   "optionalDependencies": {
-    "@agy-companion/darwin-arm64": "0.5.3-dev.5",
-    "@agy-companion/darwin-x64": "0.5.3-dev.5",
-    "@agy-companion/linux-x64": "0.5.3-dev.5",
-    "@agy-companion/linux-arm64": "0.5.3-dev.5",
-    "@agy-companion/win32-x64": "0.5.3-dev.5"
+    "@agy-companion/darwin-arm64": "0.5.3",
+    "@agy-companion/darwin-x64": "0.5.3",
+    "@agy-companion/linux-x64": "0.5.3",
+    "@agy-companion/linux-arm64": "0.5.3",
+    "@agy-companion/win32-x64": "0.5.3"
   },
   "publishConfig": {
     "registry": "https://registry.npmjs.org/",
