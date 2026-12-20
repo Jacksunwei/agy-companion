@@ -9,7 +9,7 @@ This repo uses **Antigravity customization conventions** (`AGENTS.md` + `.agents
 | `AGENTS.md` | Canonical repo contract (single root entrypoint). |
 | `README.md` | User overview, quickstarts, paths, security summary. |
 | `.agents/rules/` | Rules: `charter.md`, `workflow.md`, `engineering-craft.md` (`always_on`); `product-ux.md` (`model_decision`). |
-| `.agents/skills/` | On-demand skills: `cuj-testing`, `local-dev`, `release`, `root-cause-engineering`, `repo-hygiene`, `rust-craft`, `rename-session`. |
+| `.agents/skills/` | On-demand skills: `cuj-testing`, `local-dev`, `release`, `root-cause-engineering`, `repo-hygiene`, `rust-craft`, `rename-session`, `local-cleanup`. |
 | `Cargo.toml`, `Cargo.lock` | Rust workspace root (`edition = "2024"`, single SemVer source, Apache-2.0). |
 | `crates/` | 5 `#![forbid(unsafe_code)]` Rust crates (`companion-{core,providers,proxy,ui,cli}`). |
 | `ui/` | Vite + TS singlefile Aux Panel UI (`ui/src/app.ts` `mountApp()`, `tsconfig.tests.json`), built to `ui/dist/index.html` (`< 512,000` B). |
