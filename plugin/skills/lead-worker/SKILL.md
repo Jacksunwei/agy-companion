@@ -107,15 +107,10 @@ Lead verifies Worker output independently before accepting:
 
 ## 6. Quota Failover & Restart Recovery
 
-- **Worker hits `429` / quota limit (Lead actions):**
-  1. **Auto-replace:** Spawn a replacement Worker via `CreateConversation` on another available cheap model pointed at the **same** worktree/branch with `[TASK T-XXX]` + current `HEAD` SHA.
-  2. **Switch in place:** Ask the user to switch the Worker's model in the UI picker, then resend `[TASK T-XXX]`.
+- **Worker hits `429` / quota limit:** Notify the user and let them switch the Worker's model in the UI picker (or point you to a new Worker session); do not auto-spawn a replacement. Once switched, resend `[TASK T-XXX]` to resume.
 - **Lead hits `429` / context limit (`HANDOFF.md`):**
-  - Keep a short handoff file outside the repo at:
-    - macOS/Linux: `~/.gemini/antigravity/brain/$ANTIGRAVITY_CONVERSATION_ID/HANDOFF.md`
-    - Windows: `%USERPROFILE%\.gemini\antigravity\brain\%ANTIGRAVITY_CONVERSATION_ID%\HANDOFF.md`
-  - Never write a `brain/` folder inside a repo worktree.
-  - **No secrets:** Include zero API keys, OAuth tokens, `$ANTIGRAVITY_CSRF_TOKEN`, or raw prompt logs. Record only Worker ID, `projectId`, worktree/branch/base/HEAD, active `T-XXX`, lock holders, and next action.
+  - Keep a short handoff file outside the repo (`~/.gemini/antigravity/brain/$ANTIGRAVITY_CONVERSATION_ID/HANDOFF.md` on macOS/Linux, `%USERPROFILE%\.gemini\antigravity\brain\%ANTIGRAVITY_CONVERSATION_ID%\HANDOFF.md` on Windows — never inside a repo worktree).
+  - Record only Worker ID, `projectId`, worktree/branch/base/HEAD, active `T-XXX`, lock holders, and next action (no secrets or raw prompts).
 - **After a server restart:** Check `GetConversation`, `git -C <worktree> status`, and `@monitor resume` (if used), then confirm the Worker's last `[ACK T-XXX]` / `[PROGRESS T-XXX]` before sending new tasks.
 
 ## 7. What to Show the User
