@@ -1,6 +1,6 @@
 ---
 name: lead-worker
-description: Pair a frontier Lead session with a fast, low-cost Worker session via @[conversation:...], CreateConversation, or invoke_subagent to save frontier quota, with clear task handoffs, independent code review, and quota failover.
+description: Pair a frontier Lead session with a fast, low-cost Worker session via @[conversation:...] or CreateConversation to save frontier quota, with clear task handoffs, independent code review, and quota failover.
 disable-model-invocation: true
 ---
 
@@ -26,9 +26,7 @@ Stay in **one session** when any of these apply:
 | **A — Existing Worker Session** | User already opened or tagged a Worker (`@[conversation:"..."]` or UUID) | `ListConversations` + `GetConversation` + `send_message` (optional `/swarm` inside Worker) |
 | **B — New Persistent Worker Session** | No Worker tagged yet and a project workspace is open (`$ANTIGRAVITY_LS_ADDRESS` & `$ANTIGRAVITY_PROJECT_ID` set) | `GetCascadeModelConfigData` → `CreateConversation` + `send_message` (optional `/swarm` inside Worker) |
 
-*(Fallback: if `$ANTIGRAVITY_PROJECT_ID` is unset in a folderless chat, never pass `"projectId": ""` to `CreateConversation` — call `invoke_subagent` with a cheap/fast `Model`, `Role`, and `Workspace` instead.)*
-
-**Examples (start immediately, zero setup questions):**
+**Examples:**
 - *"Build retry backoff with tests using a cheap worker while you review"* → **Setup B**: pick first available cheap model (`DeepSeek V4.1 Flash`, etc.) → `CreateConversation` → show Kickoff Summary.
 - *"Drive `@[conversation:"app dev"]` to add dark mode and audit it"* → **Setup A**: confirm same `projectId` → `send_message` `[TASK T-001]` → wait for `[ACK]`.
 - *"Take over from `@[conversation:"lead (astra)"]` and keep driving dev"* → Read prior `HANDOFF.md` → send Lead takeover to Worker (**Setup A**) → resume review.
@@ -39,7 +37,7 @@ Stay in **one session** when any of these apply:
 2. Call `GetConversation` and confirm `metadata.projectId == $ANTIGRAVITY_PROJECT_ID` before sending `[TASK T-001]`. Stop and tell the user if they differ.
 
 ### Setup B: New Persistent Worker Session
-- **Require a project:** Both `$ANTIGRAVITY_LS_ADDRESS` and `$ANTIGRAVITY_PROJECT_ID` must be non-empty (otherwise use the `invoke_subagent` fallback above).
+- **Require a project:** Both `$ANTIGRAVITY_LS_ADDRESS` and `$ANTIGRAVITY_PROJECT_ID` must be non-empty (never pass `"projectId": ""` — if unset, tell the user to open a project workspace or stay in one session).
 - **LS RPC endpoints & headers:**
   - Model list: `POST http://$ANTIGRAVITY_LS_ADDRESS/exa.language_server_pb.LanguageServerService/GetCascadeModelConfigData`
     Headers: `Content-Type: application/json`, `x-codeium-csrf-token: $ANTIGRAVITY_CSRF_TOKEN`
@@ -126,7 +124,7 @@ Invoke-RestMethod -Method Post `
 
 Discover models dynamically instead of hardcoding one vendor:
 - **Lead:** Current frontier model (`GPT-6.3 Astra`, `Claude Opus 5.5` / `Sonnet 5.5`, `Gemini 4 Neon` / `Hydrogen` / `Carbon`, etc.).
-- **Worker:** Configured fast/cheap model (`DeepSeek V4.1 Flash`, `GLM-5.3` / `5.4`, `Kimi K3.1 Pro`, `Local Ollama`, or `Helium` / `flash`), found via `GetCascadeModelConfigData` (Setup B), `swarm(action="models")` (inside `/swarm`), or `invoke_subagent` `Model` list (folderless fallback).
+- **Worker:** Configured fast/cheap model (`DeepSeek V4.1 Flash`, `GLM-5.3` / `5.4`, `Kimi K3.1 Pro`, `Local Ollama`, or `Helium` / `flash`), found via `GetCascadeModelConfigData` (Setup B) or `swarm(action="models")` (inside `/swarm`).
 
 ## 4. Task & Report Format
 
@@ -188,9 +186,9 @@ Lead verifies Worker output independently before accepting:
 
 ### Kickoff Summary (right after starting)
 - **Setup:** `<Setup A / Setup B>` *(let the user know they can switch setups or models anytime)*
-- **Worker:** title & conversation ID (or subagent role/ID)
+- **Worker:** title & conversation ID
 - **Model & Provider:** resolved model ID and provider
-- **Project:** `projectId` match confirmed (Setup A/B) or subagent workspace mode (folderless fallback)
+- **Project:** `projectId` match confirmed
 - **Workspace:** worktree path & branch (`NO-PUBLISH`)
 - **Cost tracking:** Open `[Antigravity Companion](sidecar://agy-companion/proxy/)` — check **Monitor** on each active session and **Usage** (`Provider` / `Project` / `Model`) for total spend. *(Setup B `CreateConversation` sessions do not roll up automatically into **Monitor → Overall usage**.)*
 
