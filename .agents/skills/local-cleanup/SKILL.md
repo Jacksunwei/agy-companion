@@ -1,9 +1,9 @@
 ---
-name: worktree-cargo-clean
-description: Audit linked git worktrees for leftover Cargo target/ dirs and reclaim disk space with cargo clean; never cleans the main checkout.
+name: local-cleanup
+description: Daily local dev cleanup: audit linked git worktrees for leftover Cargo target/ dirs and run cargo clean; never cleans main.
 ---
 
-# Worktree Cargo Clean
+# Local Cleanup
 
 Reclaim disk storage by finding and cleaning leftover Cargo `target/` directories across linked git worktrees.
 
