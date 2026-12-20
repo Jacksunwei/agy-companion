@@ -423,6 +423,23 @@ export function invalidateUsageCacheEntries(
   }
 }
 
+export function markUsageCacheStale(
+  cache: UsageCache,
+  keepRange?: UsageRange,
+  beforeEpoch?: number,
+): void {
+  for (const range of USAGE_RANGE_ORDER) {
+    if (range === keepRange) continue;
+    const entry = cache[range];
+    if (
+      entry &&
+      (beforeEpoch === undefined || entry.epoch === undefined || entry.epoch < beforeEpoch)
+    ) {
+      entry.stale = true;
+    }
+  }
+}
+
 export function createInitialAppState(): AppState {
   return {
     connected: false,

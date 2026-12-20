@@ -491,6 +491,7 @@ export interface CachedUsageEntry {
   fetchedAtMs: number;
   localDate: string;
   epoch?: number;
+  stale?: boolean;
 }
 
 export type UsageCache = Partial<Record<UsageRange, CachedUsageEntry>>;

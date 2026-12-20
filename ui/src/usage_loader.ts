@@ -3,6 +3,7 @@ import {
   createAutoDismissTimer,
   getValidCachedUsage,
   invalidateUsageCacheEntries,
+  markUsageCacheStale,
   usageTotalsEqual,
   localDateKey,
 } from "./state.ts";
@@ -30,6 +31,7 @@ export interface UsageLoader {
   actions: UsageViewActions;
   clearRefreshDim: () => void;
   invalidateCache: (keepRange?: UsageRange, maxBlockedEpoch?: number) => void;
+  markCacheStale: (keepRange?: UsageRange, maxBlockedEpoch?: number) => void;
   applyCachedIfValid: () => void;
   load: (range: UsageRange, silent: boolean) => Promise<void>;
   destroy: () => void;
@@ -48,6 +50,10 @@ export function createUsageLoader(deps: UsageLoaderDeps): UsageLoader {
     return destroyed || deps.isDestroyed();
   }
 
+  function isSessionExpired(): boolean {
+    return state.sidecarStatus === "session_expired";
+  }
+
   function clearRefreshDim(): void {
     usageRefreshDimTimer.cancel();
     usagePanel.classList.remove("is-refreshing");
@@ -64,8 +70,18 @@ export function createUsageLoader(deps: UsageLoaderDeps): UsageLoader {
     invalidateUsageCacheEntries(usageCache, keepRange, siblingBeforeEpoch);
   }
 
+  function markCacheStale(keepRange?: UsageRange, maxBlockedEpoch?: number): void {
+    const threshold = maxBlockedEpoch ?? state.usageEpoch;
+    usageInvalidatedBeforeEpoch = Math.max(usageInvalidatedBeforeEpoch, threshold);
+    const siblingBeforeEpoch =
+      keepRange !== undefined && maxBlockedEpoch !== undefined
+        ? maxBlockedEpoch + 1
+        : undefined;
+    markUsageCacheStale(usageCache, keepRange, siblingBeforeEpoch);
+  }
+
   function applyCachedIfValid(): void {
-    if (isGone()) return;
+    if (isGone() || isSessionExpired()) return;
     const cached = getValidCachedUsage(usageCache, state.usageRange, nowMs());
     if (cached) {
       clearRefreshDim();
@@ -76,7 +92,14 @@ export function createUsageLoader(deps: UsageLoaderDeps): UsageLoader {
   }
 
   async function load(range: UsageRange, silent: boolean): Promise<void> {
-    if (!state.connected || state.standalone || isGone()) return;
+    if (
+      !state.connected ||
+      state.standalone ||
+      isSessionExpired() ||
+      isGone()
+    ) {
+      return;
+    }
     state.usageEpoch += 1;
     const epoch = state.usageEpoch;
     usageRangeEpochs[range] += 1;
@@ -94,7 +117,7 @@ export function createUsageLoader(deps: UsageLoaderDeps): UsageLoader {
         usageRefreshDimTimer.schedule(USAGE_REFRESH_DIM_DELAY_MS, () => {
           if (
             !isGone() &&
-            state.sidecarStatus !== "session_expired" &&
+            !isSessionExpired() &&
             state.usageEpoch === epoch &&
             state.usageLoading &&
             state.activeTab === "usage"
@@ -121,13 +144,13 @@ export function createUsageLoader(deps: UsageLoaderDeps): UsageLoader {
 
     if (
       outcome.ok &&
-      state.sidecarStatus !== "session_expired" &&
+      !isSessionExpired() &&
       epoch > usageInvalidatedBeforeEpoch &&
       rangeEpoch === usageRangeEpochs[range]
     ) {
       const prevCached = usageCache[range];
       if (prevCached && !usageTotalsEqual(prevCached.summary.totals, outcome.data.totals)) {
-        invalidateCache(range, epoch - 1);
+        markCacheStale(range, epoch - 1);
       }
       usageCache[range] = {
         summary: outcome.data,
@@ -160,7 +183,7 @@ export function createUsageLoader(deps: UsageLoaderDeps): UsageLoader {
 
   const actions: UsageViewActions = {
     onSelectRange: (range: UsageRange) => {
-      if (isGone()) return;
+      if (isGone() || isSessionExpired()) return;
       const retryActiveError =
         state.usageRange === range && state.usageError !== null && !state.usageLoading;
       if (state.usageRange === range && !retryActiveError) {
@@ -198,6 +221,7 @@ export function createUsageLoader(deps: UsageLoaderDeps): UsageLoader {
     actions,
     clearRefreshDim,
     invalidateCache,
+    markCacheStale,
     applyCachedIfValid,
     load,
     destroy: () => {
