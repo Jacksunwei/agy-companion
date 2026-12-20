@@ -18,13 +18,19 @@ Stay in **one session** when any of these apply:
 
 ## 2. Choosing a Setup
 
-Pick the lightest option that fits the task:
+**Auto-pick — never ask the user to choose a setup or model.** Match the first row that fits and start immediately:
 
 | Setup | When to Use | Tools |
 | --- | --- | --- |
 | **A — Existing Worker** | User already opened or tagged a Worker (`@[conversation:"..."]` or UUID) | `ListConversations` + `GetConversation` + `send_message` (optional `/swarm` inside Worker) |
 | **B — New Persistent Worker** | Antigravity Desktop (`$ANTIGRAVITY_LS_ADDRESS` & `$ANTIGRAVITY_PROJECT_ID` set); multi-hour or test-heavy work | `GetCascadeModelConfigData` → `CreateConversation` + `send_message` (optional `/swarm` inside Worker) |
 | **C — Subagent** | Short (`< ~1h`) single-workspace task or chat without a project | `invoke_subagent` + `send_message` |
+
+**Examples (start immediately, zero setup questions):**
+- *"Build retry backoff with tests using a cheap worker while you review"* → **Setup B**: pick first available cheap model (`DeepSeek V4.1 Flash`, etc.) → `CreateConversation` → show Kickoff Summary.
+- *"Drive `@[conversation:"app dev"]` to add dark mode and audit it"* → **Setup A**: confirm same `projectId` → `send_message` `[TASK T-001]` → wait for `[ACK]`.
+- *"Take over from `@[conversation:"lead (astra)"]` and keep driving dev"* → Read prior `HANDOFF.md` → send Lead takeover to Worker (**Setup A**) → resume review.
+- *"Fix the typo on line 42 of `foo.ts`"* → **Stay in one session** (§1); edit directly.
 
 ### Setup A: Existing Worker
 1. If given a title (`@[conversation:"..."]`), look up its UUID with `ListConversations` filtered by `projectId` (ask the user if multiple match).
