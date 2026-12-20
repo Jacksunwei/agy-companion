@@ -15,6 +15,7 @@ Stay in **one session** when any of these apply:
 - **Unclear or untestable goal:** Exploration, Q&A, subjective copy, or unaligned requirements — align on a clear, verifiable spec in the Lead session first.
 - **Different project:** Target workspace has a different `metadata.projectId`.
 - **Secrets or host config:** API keys, tokens, or `~/.gemini/config/config.json` — handle directly in-session; never pass secrets between sessions.
+- **Already using `/swarm` here:** `/swarm` already picks models for its own workers — use `/lead-worker` only for cross-session Lead ↔ Worker work (or to have a cheap Worker run `/swarm` in a separate session).
 
 ## 2. Choosing a Setup
 
@@ -22,9 +23,10 @@ Stay in **one session** when any of these apply:
 
 | Setup | When to Use | Tools |
 | --- | --- | --- |
-| **A — Existing Worker** | User already opened or tagged a Worker (`@[conversation:"..."]` or UUID) | `ListConversations` + `GetConversation` + `send_message` (optional `/swarm` inside Worker) |
-| **B — New Persistent Worker Session** | Project workspace open (`$ANTIGRAVITY_LS_ADDRESS` & `$ANTIGRAVITY_PROJECT_ID` set); multi-hour or test-heavy work | `GetCascadeModelConfigData` → `CreateConversation` + `send_message` (optional `/swarm` inside Worker) |
-| **C — Subagent** | Short (`< ~1h`) single-workspace task or chat without a project | `invoke_subagent` + `send_message` |
+| **A — Existing Worker Session** | User already opened or tagged a Worker (`@[conversation:"..."]` or UUID) | `ListConversations` + `GetConversation` + `send_message` (optional `/swarm` inside Worker) |
+| **B — New Persistent Worker Session** | No Worker tagged yet and a project workspace is open (`$ANTIGRAVITY_LS_ADDRESS` & `$ANTIGRAVITY_PROJECT_ID` set) | `GetCascadeModelConfigData` → `CreateConversation` + `send_message` (optional `/swarm` inside Worker) |
+
+*(Fallback: if `$ANTIGRAVITY_PROJECT_ID` is unset in a folderless chat, never pass `"projectId": ""` to `CreateConversation` — call `invoke_subagent` with a cheap/fast `Model`, `Role`, and `Workspace` instead.)*
 
 **Examples (start immediately, zero setup questions):**
 - *"Build retry backoff with tests using a cheap worker while you review"* → **Setup B**: pick first available cheap model (`DeepSeek V4.1 Flash`, etc.) → `CreateConversation` → show Kickoff Summary.
@@ -37,7 +39,7 @@ Stay in **one session** when any of these apply:
 2. Call `GetConversation` and confirm `metadata.projectId == $ANTIGRAVITY_PROJECT_ID` before sending `[TASK T-001]`. Stop and tell the user if they differ.
 
 ### Setup B: New Persistent Worker Session
-- **Require a project:** Both `$ANTIGRAVITY_LS_ADDRESS` and `$ANTIGRAVITY_PROJECT_ID` must be non-empty. If `$ANTIGRAVITY_PROJECT_ID` is unset, never pass `"projectId": ""` — fall back to **Setup C** (`invoke_subagent`).
+- **Require a project:** Both `$ANTIGRAVITY_LS_ADDRESS` and `$ANTIGRAVITY_PROJECT_ID` must be non-empty (otherwise use the `invoke_subagent` fallback above).
 - **LS RPC endpoints & headers:**
   - Model list: `POST http://$ANTIGRAVITY_LS_ADDRESS/exa.language_server_pb.LanguageServerService/GetCascadeModelConfigData`
     Headers: `Content-Type: application/json`, `x-codeium-csrf-token: $ANTIGRAVITY_CSRF_TOKEN`
@@ -120,14 +122,11 @@ Invoke-RestMethod -Method Post `
   -Body $body
 ```
 
-### Setup C: Subagent Fallback
-- Call `invoke_subagent` with an explicit `Role`, cheap/fast `Model`, `Workspace` (`branch`/`share` for isolated edits), and `[TASK T-001]`, then coordinate via `send_message`.
-
 ## 3. Model Roles
 
 Discover models dynamically instead of hardcoding one vendor:
 - **Lead:** Current frontier model (`GPT-6.3 Astra`, `Claude Opus 5.5` / `Sonnet 5.5`, `Gemini 4 Neon` / `Hydrogen` / `Carbon`, etc.).
-- **Worker:** Configured fast/cheap model (`DeepSeek V4.1 Flash`, `GLM-5.3` / `5.4`, `Kimi K3.1 Pro`, `Local Ollama`, or `Helium` / `flash`), found via `GetCascadeModelConfigData` (Setup B), `invoke_subagent` `Model` list (Setup C), or `swarm(action="models")` (inside `/swarm`).
+- **Worker:** Configured fast/cheap model (`DeepSeek V4.1 Flash`, `GLM-5.3` / `5.4`, `Kimi K3.1 Pro`, `Local Ollama`, or `Helium` / `flash`), found via `GetCascadeModelConfigData` (Setup B), `swarm(action="models")` (inside `/swarm`), or `invoke_subagent` `Model` list (folderless fallback).
 
 ## 4. Task & Report Format
 
@@ -188,10 +187,10 @@ Lead verifies Worker output independently before accepting:
 ## 7. What to Show the User
 
 ### Kickoff Summary (right after starting)
-- **Setup:** `<Setup A / B / C>` *(let the user know they can switch setups or models anytime)*
+- **Setup:** `<Setup A / Setup B>` *(let the user know they can switch setups or models anytime)*
 - **Worker:** title & conversation ID (or subagent role/ID)
 - **Model & Provider:** resolved model ID and provider
-- **Project:** `projectId` match confirmed (Setup A/B) or workspace mode (Setup C)
+- **Project:** `projectId` match confirmed (Setup A/B) or subagent workspace mode (folderless fallback)
 - **Workspace:** worktree path & branch (`NO-PUBLISH`)
 - **Cost tracking:** Open `[Antigravity Companion](sidecar://agy-companion/proxy/)` — check **Monitor** on each active session and **Usage** (`Provider` / `Project` / `Model`) for total spend. *(Setup B `CreateConversation` sessions do not roll up automatically into **Monitor → Overall usage**.)*
 
