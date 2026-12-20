@@ -23,7 +23,7 @@ Stay in **one session** when any of these apply:
 | Setup | When to Use | Tools |
 | --- | --- | --- |
 | **A — Existing Worker** | User already opened or tagged a Worker (`@[conversation:"..."]` or UUID) | `ListConversations` + `GetConversation` + `send_message` (optional `/swarm` inside Worker) |
-| **B — New Persistent Worker** | Antigravity Desktop (`$ANTIGRAVITY_LS_ADDRESS` & `$ANTIGRAVITY_PROJECT_ID` set); multi-hour or test-heavy work | `GetCascadeModelConfigData` → `CreateConversation` + `send_message` (optional `/swarm` inside Worker) |
+| **B — New Persistent Worker Session** | Project workspace open (`$ANTIGRAVITY_LS_ADDRESS` & `$ANTIGRAVITY_PROJECT_ID` set); multi-hour or test-heavy work | `GetCascadeModelConfigData` → `CreateConversation` + `send_message` (optional `/swarm` inside Worker) |
 | **C — Subagent** | Short (`< ~1h`) single-workspace task or chat without a project | `invoke_subagent` + `send_message` |
 
 **Examples (start immediately, zero setup questions):**
@@ -36,7 +36,7 @@ Stay in **one session** when any of these apply:
 1. If given a title (`@[conversation:"..."]`), look up its UUID with `ListConversations` filtered by `projectId` (ask the user if multiple match).
 2. Call `GetConversation` and confirm `metadata.projectId == $ANTIGRAVITY_PROJECT_ID` before sending `[TASK T-001]`. Stop and tell the user if they differ.
 
-### Setup B: New Persistent Worker (Desktop App)
+### Setup B: New Persistent Worker Session
 - **Require a project:** Both `$ANTIGRAVITY_LS_ADDRESS` and `$ANTIGRAVITY_PROJECT_ID` must be non-empty. If `$ANTIGRAVITY_PROJECT_ID` is unset, never pass `"projectId": ""` — fall back to **Setup C** (`invoke_subagent`).
 - **LS RPC endpoints & headers:**
   - Model list: `POST http://$ANTIGRAVITY_LS_ADDRESS/exa.language_server_pb.LanguageServerService/GetCascadeModelConfigData`
