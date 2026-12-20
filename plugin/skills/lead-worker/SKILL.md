@@ -11,11 +11,10 @@ Use a **Frontier Lead** for planning, task breakdown, and final review, and a **
 ## 1. When Not to Split
 
 Stay in **one session** when any of these apply:
-- The task takes `< ~15–20` turns or edits `1–3` known files.
-- No automated check exists (pure exploration, open-ended Q&A, subjective copy).
-- Requirements are still unclear — align with the user in the Lead session first, then delegate.
-- The target workspace is in a different project (`metadata.projectId` mismatch).
-- The task sets up API keys, tokens, or `~/.gemini/config/config.json` — handle it directly in-session and never pass secrets between sessions.
+- **Tiny edit (push back lightly):** Quick, localized edit (`1–3` known files, no build/test loop) — briefly note one session is faster, and still delegate if the user confirms.
+- **Unclear or untestable goal:** Exploration, Q&A, subjective copy, or unaligned requirements — align on a clear, verifiable spec in the Lead session first.
+- **Different project:** Target workspace has a different `metadata.projectId`.
+- **Secrets or host config:** API keys, tokens, or `~/.gemini/config/config.json` — handle directly in-session; never pass secrets between sessions.
 
 ## 2. Choosing a Setup
 
@@ -31,7 +30,7 @@ Stay in **one session** when any of these apply:
 - *"Build retry backoff with tests using a cheap worker while you review"* → **Setup B**: pick first available cheap model (`DeepSeek V4.1 Flash`, etc.) → `CreateConversation` → show Kickoff Summary.
 - *"Drive `@[conversation:"app dev"]` to add dark mode and audit it"* → **Setup A**: confirm same `projectId` → `send_message` `[TASK T-001]` → wait for `[ACK]`.
 - *"Take over from `@[conversation:"lead (astra)"]` and keep driving dev"* → Read prior `HANDOFF.md` → send Lead takeover to Worker (**Setup A**) → resume review.
-- *"Fix the typo on line 42 of `foo.ts`"* → **Stay in one session** (§1); edit directly.
+- *"Fix the typo on line 42 of `foo.ts`"* → Briefly push back that one session is faster (§1); only spawn a Worker if the user still wants to split.
 
 ### Setup A: Existing Worker
 1. If given a title (`@[conversation:"..."]`), look up its UUID with `ListConversations` filtered by `projectId` (ask the user if multiple match).
