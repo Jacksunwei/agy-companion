@@ -4,6 +4,9 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Cross-session `/lead-worker` collaboration skill** — Bundled `lead-worker` plugin skill for pairing a frontier Lead session with a fast, low-cost Worker session (such as `DeepSeek V4.1 Flash`) across Antigravity Desktop and `agy` CLI workflows, complete with structured task contracts, zero-poll progress tracking, independent adversarial audit, concurrency locks, and quota/restart failover.
+
 ## [0.5.3] - 2026-12-19
 
 ### Changed

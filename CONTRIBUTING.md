@@ -71,7 +71,7 @@ flowchart LR
 | [`crates/companion-ui/`](crates/companion-ui/README.md) | Embedded UI asset loader and settings, OAuth, health, and usage backend service |
 | [`crates/companion-cli/`](crates/companion-cli/README.md) | Unified `agy-companion` binary (`install`, `uninstall`, `serve`, `doctor`, `launch`, `integration`) |
 | `ui/` | Zero-dependency Vite + TypeScript Sidecar Web UI compiled to `ui/dist/index.html` |
-| [`plugin/`](plugin/README.md) | 6-file Antigravity plugin bundle embedded into `companion-cli` |
+| [`plugin/`](plugin/README.md) | 7-file Antigravity plugin bundle embedded into `companion-cli` |
 | `packages/` | npm (`agy-companion` / `agyc`) and Python (`maturin`) distribution wrappers |
 | [`e2e/`](e2e/README.md) | Python 3 stdlib parallel opaque-box E2E and headless Chrome UI smoke tests |
 | [`docs/`](docs/README.md) | Design specs and architecture decision records |

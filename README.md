@@ -90,6 +90,7 @@
 - **Byte-for-byte on the path that matters** — Gemini API requests are forwarded untouched, so implicit prompt caching keeps working and cache discounts still apply. Connected third-party models are translated in one hop and metered for input, cached, and output tokens.
 - **Live context, cache, and spend** — A native **Monitor | Usage | Settings** panel shows context-window fill, prompt-cache savings, per-model breakdowns, and daily/monthly cost. It records traffic for built-in Antigravity models even before you connect an account.
 - **No middleman** — Requests go straight from your machine to the provider you configured, through a local plugin sidecar that binds `127.0.0.1` only. Credentials stay in local owner-only files.
+- **Save frontier quota with `/lead-worker`** — Use the bundled [`lead-worker`](https://github.com/Jacksunwei/agy-companion/blob/main/plugin/skills/lead-worker/SKILL.md) skill to pair a frontier Lead session with a fast, low-cost Worker session (such as `DeepSeek V4.1 Flash` via OpenCode Go, Ollama Cloud, or OpenRouter) for long coding and test loops—complete with independent adversarial audit and automatic quota failover.
 
 ---
 
@@ -177,7 +178,7 @@ See [`docs/design/dock-launcher-and-install.md`](https://github.com/Jacksunwei/a
    - **OpenCode Go:** Paste your [OpenCode Go API key](https://opencode.ai/console/go), click **Save**, then **Test**. Toggle any model from the live OpenCode Go catalog (`Kimi K3.1 Pro` and `DeepSeek V4.1 Flash` are on by default) and monitor your 5-hour, weekly, and monthly usage limits in the card.
    - **Gemini API:** Paste your [Gemini API key](https://aistudio.google.com/api-keys) and click **Save** — your enabled Gemini models appear right alongside Antigravity's built-in models.
    - **Ollama Local:** Start Ollama locally (`ollama serve`), toggle **Settings → Ollama Local** on (no API key needed; defaults to `http://127.0.0.1:11434`, or point to a remote `https://` Ollama server), optionally set a context-window override (`num_ctx`), and enable any discovered local model to appear with an `(Ollama Local)` suffix.
-4. **Pick a model and work** — open the model picker and choose any enabled plugin model, or switch back to a built-in Antigravity model mid-conversation.
+4. **Pick a model and work** — open the model picker and choose any enabled plugin model, or switch back to a built-in Antigravity model mid-conversation. For large multi-step tasks, run `/lead-worker` to delegate implementation and test loops from a frontier Lead session to a fast Worker session while keeping independent audit control.
 
 ---
 
