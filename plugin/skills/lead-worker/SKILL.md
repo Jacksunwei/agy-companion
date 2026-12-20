@@ -1,6 +1,7 @@
 ---
 name: lead-worker
 description: Pair a frontier Lead session with a fast, low-cost Worker session via @[conversation:...], CreateConversation, or invoke_subagent to save frontier quota, with clear task handoffs, independent code review, and quota failover.
+disable-model-invocation: true
 ---
 
 # Lead–Worker Collaboration (`/lead-worker`)
@@ -18,7 +19,7 @@ Stay in **one session** when any of these apply:
 
 ## 2. Choosing a Setup
 
-**Auto-pick — never ask the user to choose a setup or model.** Match the first row that fits and start immediately:
+**Auto-pick — never ask the user to choose a setup or model.** Match the first row that fits, start immediately, tell the user which setup you chose in the Kickoff Summary, and let them know they can switch anytime:
 
 | Setup | When to Use | Tools |
 | --- | --- | --- |
@@ -188,6 +189,7 @@ Lead verifies Worker output independently before accepting:
 ## 7. What to Show the User
 
 ### Kickoff Summary (right after starting)
+- **Setup:** `<Setup A / B / C>` *(let the user know they can switch setups or models anytime)*
 - **Worker:** title & conversation ID (or subagent role/ID)
 - **Model & Provider:** resolved model ID and provider
 - **Project:** `projectId` match confirmed (Setup A/B) or workspace mode (Setup C)
