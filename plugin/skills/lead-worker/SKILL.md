@@ -86,10 +86,12 @@ Details:
 Status: READY_FOR_AUDIT | BLOCKED
 Workspace: <path> | branch <name> | base <SHA> | head <SHA> | dirty: <yes/no>
 Modified Files: <path> (<diff stat>)
-Artifacts & SHA-256: <abs path> — <64-hex SHA-256>
 Commands & Raw Counts: `<exact cmd>` -> exit <N>, passed=<P> failed=<F> skipped=<S>
-Full-Dataset Metrics: <100% of rows/cases checked, min/max/p95>
+Artifacts & SHA-256: <abs path — 64-hex SHA-256, or "none">
+Metrics: <if applicable: 100% of rows/cases checked, min/max/p95>
 Caveats: <known gaps, lock state, or "none">
+Details:
+<what was implemented, key decisions, and why any files outside Scope Boundary were touched>
 ```
 
 ## 5. Independent Review (`[HOLD]` / `[PASS]`)
