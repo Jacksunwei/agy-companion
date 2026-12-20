@@ -7,7 +7,7 @@
   "description": "A tiny, blazing-fast Rust plugin for Google Antigravity (agy) that connects ChatGPT Codex, Ollama Cloud, Local Ollama, OpenRouter, OpenCode Go, and Gemini API \u2014 with live context, prompt-cache, and cost tracking.",
   "suggestedPrompts": [
     "Open the Antigravity Companion settings panel",
-    "/lead-worker Drive a fast worker session on this task while you review",
+    "/lead-worker Save frontier quota: plan the work here, delegate coding and tests to a cheaper worker session, and independently review its diff before I approve",
     "Run agy-companion doctor and troubleshoot my local proxy setup"
   ],
   "repository": "https://github.com/Jacksunwei/agy-companion",
