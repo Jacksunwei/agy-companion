@@ -9,16 +9,16 @@ Keep the current Antigravity conversation title aligned with the actual work in 
 
 ## Title Format
 
-Use a short, scannable `<Kind>: <topic>` title (roughly 4–8 words, plain text, no trailing period):
+Use `agyc: <3-4 words describing the work>` (plain text, no trailing period):
 
 | Work type | Example title |
 | --- | --- |
-| Design | `Design: Companion call-strip hover & overflow` |
-| Feature | `Feat: Monitor subagent bar` |
-| Bug fix | `Fix: Codex context window limit` |
-| Debug / investigation | `Debug: Proxy port takeover hang` |
-| PR review | `Review: #123 - call-strip overflow` |
-| Chore / docs / release | `Chore: Add rename-session skill` |
+| Design | `agyc: Call-strip hover overflow` |
+| Feature | `agyc: Monitor subagent bar` |
+| Bug fix | `agyc: Codex context window fix` |
+| Debug / investigation | `agyc: Proxy port takeover hang` |
+| PR review | `agyc: Review PR #123 overflow` |
+| Chore / docs / release | `agyc: Add session rename rule` |
 
 Rename once the concrete task is clear (or again if the session pivots to a different topic). The call is idempotent.
 
