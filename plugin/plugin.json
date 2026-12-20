@@ -3,11 +3,11 @@
   "name": "agy-companion",
   "displayName": "Antigravity Companion",
   "logo": "assets/logo.svg",
-  "version": "0.5.3",
+  "version": "0.5.4-dev.0",
   "description": "A tiny, blazing-fast Rust plugin for Google Antigravity (agy) that connects ChatGPT Codex, Ollama Cloud, Local Ollama, OpenRouter, OpenCode Go, and Gemini API \u2014 with live context, prompt-cache, and cost tracking.",
   "suggestedPrompts": [
     "Open the Antigravity Companion settings panel",
-    "Generate customModelsConfig JSON for my local Antigravity Companion proxy",
+    "/lead-worker Save frontier quota: plan the work here, delegate coding and tests to a cheaper worker session, and independently review its diff before I approve",
     "Run agy-companion doctor and troubleshoot my local proxy setup"
   ],
   "repository": "https://github.com/Jacksunwei/agy-companion",
@@ -27,6 +27,8 @@
     "gemini",
     "proxy",
     "usage",
-    "cost"
+    "cost",
+    "collaboration",
+    "delegation"
   ]
 }

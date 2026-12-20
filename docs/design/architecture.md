@@ -1,6 +1,6 @@
 ---
 status: canonical
-last_verified: 2026-12-15
+last_verified: 2026-12-20
 ---
 
 # `agy-companion` Architecture Specification
@@ -38,7 +38,9 @@ Follows the Antigravity CLI community convention (`agy-resume`, `agy-export`, `a
 | Component | Path | Role |
 | --- | --- | --- |
 | **Sidecar & Web UI** | `plugin/sidecars/proxy/sidecar.json` | Launches `agy-companion serve` (`has_web_ui: true`) on `127.0.0.1:<port>` with automatic restart and logs under `~/.gemini/antigravity/sidecar_data/`. Serves both the local proxy and the embedded single-file Sidecar Web UI (`sidecar_ui.rs`) with `X-Sidecar-Token`-gated `/_api/*` endpoints. |
-| **Skill** | `plugin/skills/companion/SKILL.md` | Guides `customModelsConfig` setup, opens the Settings panel, runs health checks (`agy-companion doctor`), and inspects status/usage. |
+| **Skill (`companion`)** | `plugin/skills/companion/SKILL.md` | Guides `customModelsConfig` setup, opens the Settings panel, runs health checks (`agy-companion doctor`), and inspects status/usage. |
+| **Skill (`lead-worker`)** | `plugin/skills/lead-worker/SKILL.md` | Slash-command-only cross-session Lead delegation & independent review skill (pairs a frontier Lead session with a fast/cheap Worker session). |
+| **Skill (`worker`)** | `plugin/skills/worker/SKILL.md` | Companion slash-command-only Worker protocol skill loaded by the Worker on `T-001` (`[ACK]`, `[PROGRESS]`, `NO-PUBLISH`, `[REPORT]`, review verdicts). |
 
 ---
 
@@ -106,8 +108,12 @@ agy-companion/
 │   │   └── proxy/
 │   │       └── sidecar.json          # Launches `run-companion.sh serve` (`has_web_ui: true`) managed by Antigravity App
 │   └── skills/
-│       └── companion/
-│           └── SKILL.md              # Open settings panel, configure customModelsConfig, run doctor
+│       ├── companion/
+│       │   └── SKILL.md              # Open settings panel, configure customModelsConfig, run doctor
+│       ├── lead-worker/
+│       │   └── SKILL.md              # Cross-session Lead delegation & independent review skill
+│       └── worker/
+│           └── SKILL.md              # Companion Worker reply & evidence protocol skill
 ├── docs/
 │   ├── design/                       # Canonical design specs
 │   ├── proposals/                    # Active feature proposals

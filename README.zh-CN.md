@@ -90,6 +90,7 @@
 - **Gemini 请求原样转发** — 发往 Gemini API 的请求逐字节透传不做改动，隐式 Prompt 缓存和缓存折扣都能正常生效。接入的其他第三方模型则在单跳内完成协议转换，并统计输入、缓存和输出 Token。
 - **实时看上下文、缓存和费用** — 原生 **Monitor | Usage | Settings** 面板会实时显示上下文窗口占用、Prompt 缓存省下的费用、各模型明细以及按日/按月开销。就算暂时不绑任何外部账号，也会记录内置 Antigravity 模型的用量。
 - **纯本地运行，无云端中转** — 请求从本机直连你配置的服务商，插件本地服务只绑定 `127.0.0.1`。所有凭据都保存在仅当前用户可读写的本地文件里。
+- **用 `/lead-worker` 节省前沿模型额度** — 内置 [`lead-worker`](https://github.com/Jacksunwei/agy-companion/blob/main/plugin/skills/lead-worker/SKILL.md) 技能（配套 [`worker`](https://github.com/Jacksunwei/agy-companion/blob/main/plugin/skills/worker/SKILL.md) 技能）可将前沿模型主会话（Lead）与高性价比、高吞吐的 Worker 会话（如通过 OpenCode Go、Ollama Cloud 或 OpenRouter 接入的 `DeepSeek V4.1 Flash`）配对，承接编码与测试循环，并配合结构化交接与独立只读审查，节省前沿模型 Token 与额度。
 
 ---
 
@@ -177,7 +178,7 @@ uvx --refresh agy-companion install
    - **OpenCode Go：** 填入你的 [OpenCode Go API Key](https://opencode.ai/console/go)，点 **Save** 再点 **Test**。可在实时目录中勾选任意模型（默认开启 `Kimi K3.1 Pro` 和 `DeepSeek V4.1 Flash`），并在卡片内查看 5 小时、每周和每月的额度使用情况。
    - **Gemini API：** 填入你的 [Gemini API Key](https://aistudio.google.com/api-keys) 并点 **Save**，启用的 Gemini 模型就会出现在 Antigravity 内置模型旁边。
    - **本地 Ollama（Ollama Local）：** 启动本地 Ollama（`ollama serve`），在 **Settings → Ollama Local** 打开开关（无需 API Key，默认连接 `http://127.0.0.1:11434`，也支持远程 `https://` 服务），可按需设置上下文覆盖值（`num_ctx`），并勾选自动发现的本地模型，它们会带 `(Ollama Local)` 后缀出现在选择器中。
-4. **选模型开干** — 打开模型选择器挑任意已启用的插件模型，也可以在同一个对话里随时切回 Antigravity 内置模型。
+4. **选模型开干** — 打开模型选择器挑任意已启用的插件模型，也可以在同一个对话里随时切回 Antigravity 内置模型。遇到多步骤大任务时，可运行 `/lead-worker` 让前沿模型 Lead 会话把实现与测试循环委派给快速 Worker 会话，同时保留独立的审计验收控制。
 
 ---
 

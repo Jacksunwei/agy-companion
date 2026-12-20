@@ -4,6 +4,9 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+### Added
+- **Cross-session `/lead-worker` and companion `/worker` skills** — Bundled slash-command-only `lead-worker` and `worker` plugin skills for pairing a frontier Lead session with a fast, low-cost Worker session (such as `DeepSeek V4.1 Flash`), complete with structured task/evidence handoffs, zero-poll progress updates, independent read-only review, and Lead `HANDOFF.md` rotation.
+
 ## [0.5.3] - 2026-12-19
 
 ### Changed

@@ -75,8 +75,8 @@ fn embedded_plugin_bundle_matches_repo_plugin_dir_byte_for_byte() {
 
     assert_eq!(
         EMBEDDED_PLUGIN_FILES.len(),
-        6,
-        "expected exactly 6 embedded plugin files"
+        8,
+        "expected exactly 8 embedded plugin files"
     );
     assert_eq!(
         EMBEDDED_PLUGIN_FILES.last().expect("non-empty").rel_path,
@@ -142,6 +142,8 @@ fn embedded_plugin_docs_enforce_open_source_copy_hygiene_and_ux_v2_contracts() {
     for rel_path in [
         "README.md",
         "skills/companion/SKILL.md",
+        "skills/lead-worker/SKILL.md",
+        "skills/worker/SKILL.md",
         "plugin.json",
         "sidecars/proxy/sidecar.json",
     ] {
@@ -154,7 +156,12 @@ fn embedded_plugin_docs_enforce_open_source_copy_hygiene_and_ux_v2_contracts() {
         }
     }
 
-    for doc_path in ["README.md", "skills/companion/SKILL.md"] {
+    for doc_path in [
+        "README.md",
+        "skills/companion/SKILL.md",
+        "skills/lead-worker/SKILL.md",
+        "skills/worker/SKILL.md",
+    ] {
         let lower = find_embedded(doc_path).to_lowercase();
         for token in [
             "0.0.3",
@@ -216,6 +223,106 @@ fn embedded_plugin_docs_enforce_open_source_copy_hygiene_and_ux_v2_contracts() {
         assert!(
             skill_lower.contains(capability),
             "embedded SKILL.md missing v0.2.x capability `{capability}`"
+        );
+    }
+
+    // 2b. lead-worker SKILL.md structural & protocol contract.
+    let lead_worker_skill = find_embedded("skills/lead-worker/SKILL.md");
+    assert!(
+        lead_worker_skill.len() <= 24_000,
+        "embedded lead-worker SKILL.md exceeds 24,000-byte budget ({} bytes)",
+        lead_worker_skill.len()
+    );
+    assert!(
+        lead_worker_skill.starts_with("---\n") || lead_worker_skill.starts_with("---\r\n"),
+        "embedded lead-worker SKILL.md must start with YAML frontmatter"
+    );
+    let mut lw_parts = lead_worker_skill.splitn(3, "---");
+    let _ = lw_parts.next();
+    let lw_frontmatter = lw_parts
+        .next()
+        .expect("lead-worker SKILL.md frontmatter block");
+    assert!(
+        lw_frontmatter
+            .lines()
+            .any(|l| l.trim() == "name: lead-worker"),
+        "lead-worker SKILL.md frontmatter must declare `name: lead-worker`"
+    );
+    assert!(
+        lw_frontmatter
+            .lines()
+            .any(|l| l.trim_start().starts_with("description:")),
+        "lead-worker SKILL.md frontmatter must declare `description:`"
+    );
+    assert!(
+        lw_frontmatter
+            .lines()
+            .any(|l| l.trim() == "disable-model-invocation: true"),
+        "lead-worker SKILL.md frontmatter must declare `disable-model-invocation: true`"
+    );
+    for worker_ref in ["/worker", "skills/worker/SKILL.md"] {
+        assert!(
+            lead_worker_skill.contains(worker_ref),
+            "embedded lead-worker SKILL.md must reference `{worker_ref}`"
+        );
+    }
+    for invariant in ["[ACK ", "[REPORT", "[HOLD]", "[PASS]", "Publish Policy"] {
+        assert!(
+            lead_worker_skill.contains(invariant),
+            "embedded lead-worker SKILL.md missing core protocol invariant `{invariant}`"
+        );
+    }
+
+    // 2c. worker SKILL.md structural & protocol contract.
+    let worker_skill = find_embedded("skills/worker/SKILL.md");
+    assert!(
+        worker_skill.len() <= 24_000,
+        "embedded worker SKILL.md exceeds 24,000-byte budget ({} bytes)",
+        worker_skill.len()
+    );
+    assert!(
+        worker_skill.starts_with("---\n") || worker_skill.starts_with("---\r\n"),
+        "embedded worker SKILL.md must start with YAML frontmatter"
+    );
+    let mut w_parts = worker_skill.splitn(3, "---");
+    let _ = w_parts.next();
+    let w_frontmatter = w_parts.next().expect("worker SKILL.md frontmatter block");
+    assert!(
+        w_frontmatter.lines().any(|l| l.trim() == "name: worker"),
+        "worker SKILL.md frontmatter must declare `name: worker`"
+    );
+    assert!(
+        w_frontmatter
+            .lines()
+            .any(|l| l.trim_start().starts_with("description:")),
+        "worker SKILL.md frontmatter must declare `description:`"
+    );
+    assert!(
+        w_frontmatter
+            .lines()
+            .any(|l| l.trim() == "disable-model-invocation: true"),
+        "worker SKILL.md frontmatter must declare `disable-model-invocation: true`"
+    );
+    for invariant in ["[ACK ", "[REPORT", "Publish Policy", "send_message"] {
+        assert!(
+            worker_skill.contains(invariant),
+            "embedded worker SKILL.md missing core protocol invariant `{invariant}`"
+        );
+    }
+    for shared in [
+        "[ACK ",
+        "[PROGRESS ",
+        "[REPORT",
+        "[HOLD ",
+        "[PASS ",
+        "Scope Boundary",
+        "Exclusive Locks",
+        "Publish Policy",
+        "send_message",
+    ] {
+        assert!(
+            lead_worker_skill.contains(shared) && worker_skill.contains(shared),
+            "lead-worker and worker SKILL.md drifted on shared protocol token `{shared}`"
         );
     }
 

@@ -1,6 +1,6 @@
 ---
 status: canonical
-last_verified: 2026-12-05
+last_verified: 2026-12-20
 ---
 
 # Native Dock/Launcher Integration, CloudCode Transparency, Install & Upgrade Lifecycle
@@ -152,13 +152,13 @@ Across macOS, Linux, and Windows, distribution leads exclusively with package-ma
 
 Standalone web bootstrap scripts are intentionally omitted to avoid duplicate downloader maintenance, pipe-to-shell trust friction, and platform script drift.
 
-### 4.2 Embedded 6-File Plugin Bundle & Race-Free `install`
+### 4.2 Embedded 7-File Plugin Bundle & Race-Free `install`
 
-- All 6 files in `plugin/` (`README.md`, `assets/logo.svg`, `sidecars/proxy/sidecar.json`, `skills/companion/SKILL.md`, `scripts/run-companion.sh`, and `plugin.json` **last**) are embedded into `crates/companion-cli/src/install/bundle.rs` via `include_str!` and enforced by a byte-for-byte Rust unit test against `./plugin/`.
+- All 8 files in `plugin/` (`README.md`, `assets/logo.svg`, `sidecars/proxy/sidecar.json`, `skills/companion/SKILL.md`, `skills/lead-worker/SKILL.md`, `skills/worker/SKILL.md`, `scripts/run-companion.sh`, and `plugin.json` **last**) are embedded into `crates/companion-cli/src/install/bundle.rs` via `include_str!` and enforced by a byte-for-byte Rust unit test against `./plugin/`.
 - `agy-companion install [--plugins-dir <PATH>] [--no-launcher-hook] [--no-start-proxy] [--force] [--channel <npx|uvx|direct|local>] [--json]`:
   1. Validates `--plugins-dir` (S6 fail-closed) and enforces a **dev-symlink guard** refusing to overwrite symlinked plugin checkouts unless `--force` is passed (which unlinks only the symlink, never its target).
   2. On fresh install (when `config.json` does not exist), probes `127.0.0.1:24141..=24150` (even with `--no-start-proxy`) and persists an auto-selected free port to `0600` `config.json` if `24141` is occupied by a non-companion process.
-  3. Stages the stable binary (`<data_dir>/bin/agy-companion[.exe]`), `.version`, and 6-file plugin directory (`.agy-companion.stage.<uuid>`, writing `plugin.json` last) with RAII cleanup guards. On Windows, staging uses the verified parent of `--plugins-dir` outside watched `plugins/` (falling back to direct creation if unavailable).
+  3. Stages the stable binary (`<data_dir>/bin/agy-companion[.exe]`), `.version`, and 8-file plugin directory (`.agy-companion.stage.<uuid>`, writing `plugin.json` last) with RAII cleanup guards. On Windows, staging uses the verified parent of `--plugins-dir` outside watched `plugins/` (falling back to direct creation if unavailable).
   4. Executes a tight atomic swap for the binary + `.version`, creates an optional `~/.local/bin/agy-companion` symlink (never overwriting existing regular files or foreign symlinks), and performs a 2-step same-filesystem plugin swap (`.backup.<uuid>` with rollback on rename failure and zero leftover staging/backup dirs). On Windows upgrades, `plugin_target` is updated *before* `stable_bin` / `.version` so a locked manifest never leaves the binary ahead of `plugin.json`; if the 2-step directory move hits a Windows handle lock (`os error 5 | 32 | 33`), it falls back to an S6-validated, bounded-snapshot in-place sync (`plugin.json` last, skipping identical bytes, warning on locked empty stale subdirectories, and rolling back on file lock errors).
   5. Starts the detached daemon from the permanent `stable_bin` path (not an ephemeral `npx` cache path), or replaces a version-skewed running proxy using **4-layer zero-`unsafe` PID verification** (PID sanity -> optional `/health` -> OS `argv[0]`/`serve` identity check via `/proc`, `/bin/ps`, or `Get-CimInstance` -> graceful stop + re-verified escalation).
   6. Configures the login-shell hook on Unix (or reversible Start Menu `Antigravity (Companion).lnk` on Windows) and prints `$PATH`-aware uninstall guidance plus explicit `Cmd+Q` / full-quit instructions.
