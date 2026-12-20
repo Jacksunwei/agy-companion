@@ -63,7 +63,9 @@ Discover models dynamically instead of hardcoding one vendor:
 ### Task Message (Lead → Worker)
 ```markdown
 [TASK T-001] <short title>
-Scope: <deliverable + out-of-scope items>
+Reply To: <Lead conversation ID ($ANTIGRAVITY_CONVERSATION_ID)>
+Goal & Non-Goals: <what to deliver + what not to touch>
+Details: <full requirements, design decisions, relevant files/symbols, edge cases, or spec doc path>
 Workspace/Branch: <abs worktree path> | branch <name> (base <SHA>)
 Owned Files: <paths/globs this worker owns — edit nothing else>
 Exclusive Locks: <e.g., LOCK:cargo-target, LOCK:unity-editor, or none>
