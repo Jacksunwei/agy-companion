@@ -40,6 +40,7 @@ Details:
 <what was implemented, key decisions, and why any files outside Scope Boundary were touched>
 ```
 
-## 4. Handling Review Verdicts
+## 4. Handling Review Verdicts & Lead Takeover
 - On `[HOLD <ID>]`: Fix every numbered defect, rerun the verification commands, and send an updated `[REPORT <ID>]`.
 - On `[PASS <ID>]`: Stop and wait for the next `[TASK <ID>]` or explicit user instruction.
+- On `[TAKEOVER]`: Switch your `Reply To:` target to the new Lead conversation ID and send all future `[ACK <ID>]`, `[PROGRESS <ID>]`, and `[REPORT <ID>]` there (never to the replaced Lead). Reply `[ACK TAKEOVER]` if idle with no attached `[TASK <ID>]`, or acknowledge in your next update.
