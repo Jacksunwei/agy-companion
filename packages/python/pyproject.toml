@@ -4,7 +4,7 @@ build-backend = "maturin"
 
 [project]
 name = "agy-companion"
-version = "0.5.4-dev.0"
+version = "0.5.4"
 description = "A tiny, blazing-fast Rust plugin for Google Antigravity (agy) that connects ChatGPT Codex, Ollama Cloud, Local Ollama, OpenRouter, OpenCode Go, and Gemini API — with live context, prompt-cache, and cost tracking."
 readme = "../../README.md"
 license = { text = "Apache-2.0" }
@@ -50,7 +50,7 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/Jacksunwei/agy-companion"
+Homepage = "https://jacksunwei.github.io/agy-companion/"
 Documentation = "https://github.com/Jacksunwei/agy-companion/blob/main/docs/README.md"
 Repository = "https://github.com/Jacksunwei/agy-companion"
 Changelog = "https://github.com/Jacksunwei/agy-companion/releases"
