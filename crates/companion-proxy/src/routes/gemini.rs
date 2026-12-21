@@ -18,12 +18,6 @@ use super::middleware::{
     unwrap_bytes_body, validate_inbound_api_key, validate_inbound_content_type,
 };
 use super::tee::{TrackedStream, UsageCollector, UsageOrigin, UsageTeeStream, select_tee_mode};
-use super::thought_sig::{
-    SniffedErrorPrefix, THOUGHT_SIG_ERROR_SNIFF_MAX_BYTES, body_contains_function_call,
-    body_contains_thought_signature, heal_thought_signatures_for_retry,
-    is_invalid_thought_signature_error, is_missing_thought_signature_error, replay_buffered_stream,
-    sniff_error_prefix,
-};
 
 const GEMINI_MODELS_PREFIX: &str = "/v1beta/models/";
 
@@ -59,7 +53,7 @@ pub(super) async fn proxy_gemini_handler(
         None
     };
 
-    let Some(route_parts) = parse_gemini_route_parts(path_and_query) else {
+    let Some(raw_slug) = parse_gemini_route_parts(path_and_query) else {
         #[cfg(feature = "dev-debug")]
         if let Some(session) = debug_session {
             session.emit_early_json_error(
@@ -71,7 +65,7 @@ pub(super) async fn proxy_gemini_handler(
         return json_error_response(StatusCode::BAD_REQUEST, "invalid request path");
     };
 
-    let routed = match companion_core::parse_routing_slug(route_parts.raw_slug) {
+    let routed = match companion_core::parse_routing_slug(raw_slug) {
         Ok(routed) => routed,
         Err(
             RoutingSlugError::Empty
@@ -118,7 +112,6 @@ pub(super) async fn proxy_gemini_handler(
     };
 
     let active = state.active_provider().await;
-    let is_gemini = routed.target.provider == ProviderId::Gemini;
     let (target_provider, origin, api_key_override, forward_path_and_query) = match routed
         .target
         .provider
@@ -135,15 +128,11 @@ pub(super) async fn proxy_gemini_handler(
                         return json_error_response(StatusCode::BAD_REQUEST, msg);
                     }
                 };
-            let upstream_path_and_query = format!(
-                "{GEMINI_MODELS_PREFIX}{}:{}{}",
-                routed.target.upstream_model, route_parts.action, route_parts.query_with_q
-            );
             (
                 Arc::clone(&active.provider),
                 UsageOrigin::GeminiProxy,
                 api_key_override,
-                upstream_path_and_query,
+                path_and_query.to_string(),
             )
         }
         ProviderId::OpenAiCodex => {
@@ -276,8 +265,6 @@ pub(super) async fn proxy_gemini_handler(
     }
 
     let started_at = Instant::now();
-    let has_thought_sig = is_gemini && body_contains_thought_signature(&body);
-    let has_function_call = is_gemini && body_contains_function_call(&body);
     let session_ctx = crate::session::extract_request_session_context(&body);
     let conversation_id = session_ctx.conversation_id;
     let project = session_ctx.project;
@@ -308,7 +295,7 @@ pub(super) async fn proxy_gemini_handler(
     #[cfg(not(feature = "dev-debug"))]
     let forward_res = target_provider.forward_gemini(forward_req).await;
 
-    let mut upstream = match forward_res {
+    let upstream = match forward_res {
         Ok(resp) => resp,
         Err(err) => {
             let err_detail = err.to_string();
@@ -377,66 +364,6 @@ pub(super) async fn proxy_gemini_handler(
             return json_error_response(status, &client_msg);
         }
     };
-
-    // Mid-conversation switching from Vertex/CloudCode, Codex, or unsigned Ollama turns to
-    // Gemini Developer API can carry foreign thoughtSignature tokens or unsigned functionCall
-    // turns that generativelanguage.googleapis.com rejects with 400. Keep byte-for-byte
-    // pass-through on the normal path (S4), and heal once on an explicit 400.
-    if is_gemini
-        && upstream.status == StatusCode::BAD_REQUEST.as_u16()
-        && (has_thought_sig || has_function_call)
-    {
-        let SniffedErrorPrefix {
-            sniffed,
-            leftover,
-            stream_err,
-            remainder,
-        } = sniff_error_prefix(upstream.stream, THOUGHT_SIG_ERROR_SNIFF_MAX_BYTES).await;
-        if (is_invalid_thought_signature_error(&sniffed)
-            || is_missing_thought_signature_error(&sniffed))
-            && let Some(healed_body) = heal_thought_signatures_for_retry(&body)
-        {
-            tracing::info!(
-                model = %routed.target.upstream_model,
-                "retrying Gemini request once with healed thoughtSignature / sentinel fields"
-            );
-            let retry_req = ForwardRequest {
-                path_and_query: forward_path_and_query.clone(),
-                body: healed_body,
-                content_type,
-                api_key_override,
-                conversation_id: conversation_id.clone(),
-            };
-            #[cfg(feature = "dev-debug")]
-            let retry_res = match debug_session.as_ref() {
-                Some(session) => {
-                    companion_providers::dev_debug::ACTIVE_DEBUG_RECORDER
-                        .scope(
-                            Arc::clone(session.recorder()),
-                            target_provider.forward_gemini(retry_req),
-                        )
-                        .await
-                }
-                None => target_provider.forward_gemini(retry_req).await,
-            };
-            #[cfg(not(feature = "dev-debug"))]
-            let retry_res = target_provider.forward_gemini(retry_req).await;
-
-            match retry_res {
-                Ok(retry_resp) => {
-                    upstream = retry_resp;
-                }
-                Err(_) => {
-                    let prefix = Bytes::from(sniffed);
-                    upstream.stream =
-                        replay_buffered_stream(prefix, leftover, stream_err, remainder);
-                }
-            }
-        } else {
-            let prefix = Bytes::from(sniffed);
-            upstream.stream = replay_buffered_stream(prefix, leftover, stream_err, remainder);
-        }
-    }
 
     let status = StatusCode::from_u16(upstream.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
     let mut response_builder = Response::builder().status(status);
@@ -512,16 +439,10 @@ pub(super) async fn proxy_gemini_handler(
     }
 }
 
-struct GeminiRouteParts<'a> {
-    raw_slug: &'a str,
-    action: &'a str,
-    query_with_q: &'a str,
-}
-
-fn parse_gemini_route_parts(path_and_query: &str) -> Option<GeminiRouteParts<'_>> {
-    let (path, query_with_q) = match path_and_query.split_once('?') {
-        Some((p, _)) => (p, &path_and_query[p.len()..]),
-        None => (path_and_query, ""),
+fn parse_gemini_route_parts(path_and_query: &str) -> Option<&str> {
+    let path = match path_and_query.split_once('?') {
+        Some((p, _)) => p,
+        None => path_and_query,
     };
     let after_prefix = path.strip_prefix(GEMINI_MODELS_PREFIX)?;
     let after_optional_models = after_prefix.strip_prefix("models/").unwrap_or(after_prefix);
@@ -529,9 +450,5 @@ fn parse_gemini_route_parts(path_and_query: &str) -> Option<GeminiRouteParts<'_>
     if !matches!(action, "streamGenerateContent" | "generateContent") {
         return None;
     }
-    Some(GeminiRouteParts {
-        raw_slug,
-        action,
-        query_with_q,
-    })
+    Some(raw_slug)
 }

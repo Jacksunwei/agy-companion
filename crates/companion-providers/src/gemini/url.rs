@@ -171,7 +171,7 @@ fn parse_and_verify_url(
     Ok(parsed)
 }
 
-fn validate_model_path_rest(raw_path: &str, rest: &str) -> Result<(), ProviderError> {
+pub(super) fn validate_model_path_rest(raw_path: &str, rest: &str) -> Result<(), ProviderError> {
     if rest.is_empty() {
         return Err(ProviderError::InvalidPath(
             "request path must include a model target after '/v1beta/models/'".to_string(),

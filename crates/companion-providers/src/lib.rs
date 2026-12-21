@@ -72,16 +72,19 @@ pub use codex::translate::{
     normalize_gemini_schema, sanitize_codex_error_json, translate_gemini_to_codex_request,
     translate_gemini_to_codex_request_with_cache_key,
 };
-pub use gemini::{GEMINI_API_KEY_ENV_VAR, GeminiProvider};
+pub use gemini::{
+    AISTUDIO_THOUGHT_SIGNATURE_PREFIX, AiStudioDialect, GEMINI_API_KEY_ENV_VAR, GeminiAdapter,
+    GeminiDialect, GeminiProvider, ResolvedGeminiModel,
+};
 pub use http_client::{
     CODEX_H2_KEEPALIVE_INTERVAL, CODEX_H2_KEEPALIVE_TIMEOUT, ConnectRetryError,
     MAX_ERROR_CHAIN_DEPTH, MAX_RETRY_AFTER_HEADER_BYTES, MAX_RETRY_INFO_DELAY_SECS,
-    MAX_SANITIZED_ERROR_BYTES, OUTBOUND_MAX_CONNECT_TIMEOUT, OUTBOUND_POOL_IDLE_TIMEOUT,
-    OUTBOUND_TCP_KEEPALIVE, OUTBOUND_USER_AGENT, PRECOMMIT_CONNECT_RETRY_DELAY,
-    PRECOMMIT_CONNECT_RETRY_MAX_ELAPSED, RotatingHttpClient, attach_retry_info,
-    classify_reqwest_error_kind, format_sanitized_error_chain, format_sanitized_reqwest_error,
-    is_precommit_connect_retryable, parse_retry_after_ms, send_with_connect_retry,
-    validate_retry_after_header,
+    MAX_SANITIZED_ERROR_BYTES, OUTBOUND_H2_KEEPALIVE_INTERVAL, OUTBOUND_H2_KEEPALIVE_TIMEOUT,
+    OUTBOUND_MAX_CONNECT_TIMEOUT, OUTBOUND_POOL_IDLE_TIMEOUT, OUTBOUND_TCP_KEEPALIVE,
+    OUTBOUND_USER_AGENT, PRECOMMIT_CONNECT_RETRY_DELAY, PRECOMMIT_CONNECT_RETRY_MAX_ELAPSED,
+    RotatingHttpClient, attach_retry_info, classify_reqwest_error_kind,
+    format_sanitized_error_chain, format_sanitized_reqwest_error, is_precommit_connect_retryable,
+    parse_retry_after_ms, send_with_connect_retry, validate_retry_after_header,
 };
 pub use ls_client::{
     ANTIGRAVITY_CSRF_TOKEN_ENV_VAR, ANTIGRAVITY_LS_ADDRESS_ENV_VAR, DEFAULT_LS_CONNECT_TIMEOUT,

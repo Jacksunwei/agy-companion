@@ -26,8 +26,8 @@ Loopback-only Axum HTTP proxy routing multi-provider requests and bridging Antig
 | `src/routes/mod.rs` | `MAX_PROXY_BODY_BYTES` (`64 MiB`), `build_router`, `google_rpc_status`, `json_error_response`, `S7` headers |
 | `src/routes/middleware.rs` | `GET`/`POST` guard (`405`), upfront/streaming `64 MiB` body limits (`413`), and inbound key/content-type checks |
 | `src/routes/internal.rs` | `GET /health`, `GET /api/stats`, and `GET /v1beta/models` (Gemini + enabled Ollama, Local, OpenRouter & OCGo) |
-| `src/routes/gemini.rs` | `POST /v1beta/models/{*rest}` `parse_routing_slug()` + `ProviderId` dispatch, path rewrite, `401` handling, usage tee |
-| `src/routes/cloudcode.rs` | `POST /v1internal:fetchAvailableModels` multi-provider merging and `/v1internal:*` raw streaming fallback |
-| `src/routes/thought_sig.rs` | Tier 2 `400 INVALID_THOUGHT_SIGNATURE` healing and sentinel injection with zero-copy byte replay |
+| `src/routes/gemini.rs` | `POST /v1beta/models/{*rest}` `parse_routing_slug()` + `ProviderId` dispatch, full-slug forward, `401` + tee |
+| `src/routes/cloudcode.rs` | `POST /v1internal:fetchAvailableModels` merging and `/v1internal:*` raw stream with `agyc:*` sig sanitization |
+| `src/routes/thought_sig.rs` | CloudCode `agyc:*` foreign-signature sanitizer (`sanitize_cloudcode_agyc_thought_signatures`) with fast-path |
 | `src/routes/tee.rs` | `UsageTeeMode`, `UsageCollector` (`8 MiB` JSON cap), `TrackedStream`, and `UsageTeeStream` abort logging |
 | `src/*tests.rs` | Unit tests for `ProxyState`, hot-reload, `ActivityTracker`, CloudCode slots/icons/catalog, and route guards |

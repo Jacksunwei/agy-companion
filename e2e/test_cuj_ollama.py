@@ -721,7 +721,7 @@ class TestCujOllama(E2ETestCase):
         self.assertIn("Trailing instruction", msgs[4]["content"])
 
     def test_cuj_ollama_tier2_midchat_switch_and_discovery(self) -> None:
-        """Tier 2 unsigned Ollama->Gemini retry injects skip_thought_signature_validator; fetchAvailableModels pins M365+, and v1beta/models + models --json + doctor --json report Ollama."""
+        """Tier 2 unsigned Ollama->Gemini proactive normalization injects skip_thought_signature_validator on first attempt; fetchAvailableModels pins M365+, and v1beta/models + models --json + doctor --json report Ollama."""
         binary = self.require_binary()
         env = self.make_env()
         gemini_key = "test-gemini-e2e-key-01"
@@ -792,7 +792,7 @@ class TestCujOllama(E2ETestCase):
         env.write_ollama_auth(ol_key, config_path=cfg)
         proxy = self.start_proxy(env, config_path=cfg, port=port)
 
-        # 1. Tier 2 mid-chat Ollama -> Gemini unsigned tool turn triggers 400 sentinel retry.
+        # 1. Tier 2 mid-chat Ollama -> Gemini unsigned tool turn injects sentinel proactively on Attempt 1.
         switch_resp = http_raw_request(
             "127.0.0.1",
             proxy.port,
@@ -839,11 +839,10 @@ class TestCujOllama(E2ETestCase):
             for r in mock_gemini.requests
             if r.path.startswith("/v1beta/models/gemini-4-hydrogen:streamGenerateContent")
         ]
-        self.assertEqual(len(gemini_stream_reqs), 2)
-        self.assertNotIn("skip_thought_signature_validator", gemini_stream_reqs[0].body.decode("utf-8"))
-        retry_json = json.loads(gemini_stream_reqs[1].body.decode("utf-8"))
+        self.assertEqual(len(gemini_stream_reqs), 1)
+        attempt1_json = json.loads(gemini_stream_reqs[0].body.decode("utf-8"))
         self.assertEqual(
-            retry_json["contents"][1]["parts"][0].get("thoughtSignature"),
+            attempt1_json["contents"][1]["parts"][0].get("thoughtSignature"),
             "skip_thought_signature_validator",
         )
         self.assertEqual(mock_ollama.requests, [])

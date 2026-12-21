@@ -29,11 +29,17 @@ pub const OUTBOUND_TCP_KEEPALIVE: Duration = Duration::from_secs(15);
 /// Canonical `User-Agent` header sent by all outbound provider and helper HTTP clients.
 pub const OUTBOUND_USER_AGENT: &str = concat!("agy-companion/", env!("CARGO_PKG_VERSION"));
 
-/// HTTP/2 PING keepalive interval for Codex ALPN clients.
-pub const CODEX_H2_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
+/// HTTP/2 PING keepalive interval for outbound ALPN clients (Gemini AI Studio & Codex).
+pub const OUTBOUND_H2_KEEPALIVE_INTERVAL: Duration = Duration::from_secs(15);
 
-/// HTTP/2 PING keepalive response timeout for Codex ALPN clients.
-pub const CODEX_H2_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(10);
+/// HTTP/2 PING keepalive response timeout for outbound ALPN clients (Gemini AI Studio & Codex).
+pub const OUTBOUND_H2_KEEPALIVE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Backward-compatible alias for [`OUTBOUND_H2_KEEPALIVE_INTERVAL`].
+pub const CODEX_H2_KEEPALIVE_INTERVAL: Duration = OUTBOUND_H2_KEEPALIVE_INTERVAL;
+
+/// Backward-compatible alias for [`OUTBOUND_H2_KEEPALIVE_TIMEOUT`].
+pub const CODEX_H2_KEEPALIVE_TIMEOUT: Duration = OUTBOUND_H2_KEEPALIVE_TIMEOUT;
 
 /// Maximum Attempt 1 elapsed duration eligible for a bounded pre-commit connect retry.
 pub const PRECOMMIT_CONNECT_RETRY_MAX_ELAPSED: Duration = Duration::from_secs(2);

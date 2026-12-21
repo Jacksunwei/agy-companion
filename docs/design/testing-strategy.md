@@ -1,6 +1,6 @@
 ---
 status: canonical
-last_verified: 2026-12-14
+last_verified: 2026-12-20
 ---
 
 # Antigravity Companion — Testing Strategy & CUJ Verification Guide
@@ -49,8 +49,8 @@ Tests guarantee **critical user journeys (CUJs)**, **public boundary contracts**
 | `ui/src/` & `ui/dist/index.html` S5 XSS/CSP scan + `< 512,000` B cap + **5 static hermeticity & S3/S4 guards** | **Layer 1:** `scripts/check.py --profile repo` (`scripts/agent_check.sh`) | `< 1s` | `companion-ui`, `e2e/` |
 | Plugin manifests, Expat SVG logo allowlist (`scripts/check_plugin_logo.py`), `agy plugin validate --strict ./plugin` | **Layer 1:** `scripts/check.py` (`repo` + `os`) | `< 1s` | Multi-fork `e2e/` loops |
 | Pure domain & security primitives (`fs_safe`, `auth`, `redaction`, `validation`, `models`, XDG/Windows paths, SQLite `usage.db`/`{codex,ollama}-quota.db`, `update_policy`, `integration`) | **Layer 2:** `cargo test -p companion-core` (`--lib`) | `< 1.5s` | `e2e/` loops, consumer crates |
-| Upstream adapters (`GeminiProvider`, `CodexProvider`, `OllamaProvider`, `OpenCodeGoProvider`, `LsClient`, `LoopbackProxyClient`) | **Layer 2:** `cargo test -p companion-providers` (`--lib`) | `< 1.5s` | `doctor/` copies, `e2e/` |
-| Proxy HTTP wire (`S1`/`S3`/`S4`/`S7`), SSE tee, `thoughtSignature` retry, CloudCode `auto`/LRU/`M334..=M399`/icons, `rss.rs`, hot-reload, idle shutdown | **Layer 2:** `cargo test -p companion-proxy` (`--lib`) | `< 1.5s` | `e2e/` header duplication |
+| Upstream adapters (`GeminiAdapter<AiStudioDialect>` / `GeminiProvider`, `CodexProvider`, `OllamaProvider`, `OpenCodeGoProvider`, `LsClient`, `LoopbackProxyClient`) | **Layer 2:** `cargo test -p companion-providers` (`--lib`) | `< 1.5s` | `doctor/` copies, `e2e/` |
+| Proxy HTTP wire (`S1`/`S3`/`S4`/`S7`), SSE tee, CloudCode `agyc:*` `thoughtSignature` sanitizer, CloudCode `auto`/LRU/`M334..=M399`/icons, `rss.rs`, hot-reload, idle shutdown | **Layer 2:** `cargo test -p companion-proxy` (`--lib`) | `< 1.5s` | `e2e/` header duplication |
 | Sidecar UI API contracts (`/_api/*`, `deny_unknown_fields`, concurrency locks, Rust↔TS golden JSON fixtures) | **Layer 2:** `cargo test -p companion-ui` (`--lib`) | `< 1.5s` | `e2e/` redaction matrices |
 | CLI subcommands (`install`/`uninstall`, `integration`, `hook-env`, `serve`, `launch`, `doctor`, `models`), `sidecar_ui`, `update_manager`, symlink wiring, Windows parity | **Layer 2:** `cargo test -p companion-cli` (`--lib` & `cli_integration`) + Windows CI | `< 1.5s` lib / `< 2.5s` int | `e2e/` `.rs` greps |
 | UI wire parsing, banners, Day-0/N landing, `enabled_models`, `snapshotEpoch`, backoff, Monitor/Usage/Settings, quota threshold colors, footer, WCAG contrast | **Layer 3:** `npm --prefix ui test` (`ui/tests/*.test.ts`) | `< 1.0s` | `e2e/` regexes on `ui/src/` |
@@ -83,7 +83,7 @@ Tests guarantee **critical user journeys (CUJs)**, **public boundary contracts**
 | --- | --- | --- | --- |
 | **CUJ 0 — Install, Upgrade & Uninstall** | One-command install, safe upgrade, clean uninstall | `install` / `uninstall [--purge]` → `plugin/` + `bin/` + `env.sh` + RC + `update-state.json` / `upgrade.lock` | `24141..=24150` port probe, version-skew handoff, dev-symlink guard, plugin removed before proxy stop, preserve vs `--purge`, `~/.gemini/config/config.json` untouched |
 | **CUJ 1 — Day-0 & Dock Auto-Start** | Launch from Dock, configure provider, load models | `env.sh` → `hook-env --ensure-running` → `serve --adopt-running` → `get_settings`/`save_settings` → `/v1internal:fetchAvailableModels` | Day-0 untouched native catalog, placeholder key quarantined, `None → Some(true)` auto-enable, `0600` credential save + hot-reload, `JETSKI_MCP_ENV_RESTORE_*`, `hook-env` exit `0` |
-| **CUJ 2 — Models & Multi-Provider** | Toggle Gemini/Codex/Ollama models with caching & thinking | `save_settings` → `/v1internal:fetchAvailableModels` + `/v1beta/models*` + `models --json` | `enabled_models` filter (`[]` pause), `M334..=M399` slots + `iconDetails`, S4 Gemini pass-through, Codex/Ollama 1-hop translation, `thoughtSignature` strip-retry, `400` hint |
+| **CUJ 2 — Models & Multi-Provider** | Toggle Gemini/Codex/Ollama models with caching & thinking | `save_settings` → `/v1internal:fetchAvailableModels` + `/v1beta/models*` + `models --json` | `enabled_models` filter (`[]` pause), `M334..=M399` slots + `iconDetails`, S4 canonical Gemini dialect, Codex/Ollama 1-hop translation, proactive `agyc:aistudio:v1:` thought isolation, `400` hint |
 | **CUJ 3 — Live Session Monitor & Health** | Track cache hits, prompt size, main vs whole-tree cost, RAM | SSE tee + `ls_collector` → `/api/stats`, `/health` → `get_settings` → **Monitor** & footer | Streaming/unary `usageMetadata` → `SessionUsage`, `proxy_rss_bytes`, `/health` skew, Day-N Monitor landing, backoff + `snapshotEpoch` + write lockout, `doctor --json` |
 | **CUJ 4 — Multi-Day Usage & Costs** | Inspect spend/tokens over `Today` / `7d` / `30d` | `SqliteUsageSink` (`usage.db` `v4`) + `agy_projects.rs` → `get_usage` → **Usage** | Durable WAL writes, zero prompt/response text stored, local-time day/hour/model/provider/project rollups, `$` vs `Tokens`, symlink/FIFO rejection |
 | **CUJ 5 — Multi-Backend & Quotas** | Configure AI Studio, Codex, and Ollama Cloud with live quotas | `auth/{gemini,codex,ollama,openrouter,opencode-go}.json` + `ProviderAdapter` + `{codex,ollama}-quota.db` → `.provider-stack` | Config round-trip & `deny_unknown_fields`, auth/error contract, SSRF URL checks (`https://` remote, loopback `http://`, no redirects), quota threshold colors |

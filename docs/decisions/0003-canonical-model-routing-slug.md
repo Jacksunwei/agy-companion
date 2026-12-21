@@ -1,12 +1,14 @@
 ---
 status: accepted
-last_verified: 2026-12-13
+last_verified: 2026-12-20
 ---
 
 # ADR 0003: Unified Canonical Model ID & Bijective Wire Routing Slug
 
 - **Status:** Accepted & Implemented (PRs #304–#307; cleanup & docs sync in PR 5; amends [`docs/design/architecture.md`](../design/architecture.md) & generalizes the `or--` bijective slug from [ADR 0002](0002-chat-completions-adapter-and-openrouter.md))
 - **Scope:** Canonical routing types (`ProviderId`, `CanonicalModelRef`, `RoutedModel`) and bijective wire slug codec in `companion-core`, single-point proxy dispatch and AI Studio path rewriting in `companion-proxy`, `companion-providers` boundary cleanup, `ls_collector` and `companion-cli models --json` alignment, zero stored-data migration guarantees (`config.json`, `usage.db`, `openrouter-quota.db`, `MODEL_PLACEHOLDER_M*` slots), and OpenCode Go read-side normalization / UI pricing alignment.
+
+> **Update (2026-12):** `GeminiAdapter<AiStudioDialect>` later replaced AI Studio byte-for-byte pass-through and reactive `routes/thought_sig.rs` `400` retry with proactive canonical normalization and `agyc:aistudio:v1:` thought-signature isolation (while `routes/thought_sig.rs` now sanitizes foreign `agyc:*` signatures on CloudCode generation ingress). Historical context below is preserved verbatim.
 
 ---
 

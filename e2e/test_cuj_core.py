@@ -12,6 +12,7 @@ Exercises the compiled `agy-companion` binary end-to-end across:
 
 from __future__ import annotations
 
+import base64
 import concurrent.futures
 import hashlib
 import http.client
@@ -150,7 +151,7 @@ class TestCujGeminiProxy(E2ETestCase):
     FEATURE = "PROXY"
 
     def test_cuj_gemini_unary_and_sse_passthrough_and_usage_tee(self) -> None:
-        """Unary + split-UTF-8 CRLF SSE forward byte-for-byte with ?key= scrubbed, accurate /api/stats & SQLite WAL usage."""
+        """Canonical JSON normalization + N->N+1 prefix stability, ?key= scrub, split-UTF-8 SSE, agyc:aistudio:v1: round-trip, ~exhigh clamping, & SQLite WAL telemetry."""
         env = self.make_env()
         mock = self.start_mock_gemini()
         api_key = "AIzaSyCujUnaryKey1234"
@@ -163,11 +164,32 @@ class TestCujGeminiProxy(E2ETestCase):
         env.write_gemini_auth(api_key, config_path=cfg)
         proxy = self.start_proxy(env, config_path=cfg)
 
-        # (a) Unary request with non-canonical whitespace & ?key=LEAKED.
-        unary_body = (
-            b'{\n  "contents": [  { "role": "user", "parts": [ { "text": "preserve exact bytes" } ] } ]\n}\n'
-        )
-        unary_sha = hashlib.sha256(unary_body).hexdigest()
+        # (a) Unary request with non-canonical whitespace, unsorted keys, cachedContent, tools schema, & ?key=LEAKED.
+        unary_payload = {
+            "tools": [
+                {
+                    "functionDeclarations": [
+                        {
+                            "name": "lookup",
+                            "parameters": {
+                                "type": "object",
+                                "properties": {
+                                    "z": {"type": "string"},
+                                    "a": {"type": "string"},
+                                },
+                            },
+                        }
+                    ]
+                }
+            ],
+            "cachedContent": "cachedContents/test-cache-1",
+            "contents": [{"role": "user", "parts": [{"text": "preserve canonical json"}]}],
+        }
+        unary_body = (json.dumps(unary_payload, indent=2) + "\n").encode("utf-8")
+        canonical_unary = json.dumps(
+            unary_payload, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+        ).encode("utf-8")
+        canonical_unary_sha = hashlib.sha256(canonical_unary).hexdigest()
         unary_usage = {
             "promptTokenCount": 120,
             "candidatesTokenCount": 30,
@@ -186,11 +208,12 @@ class TestCujGeminiProxy(E2ETestCase):
         self.assertEqual(resp.status, 200, resp.text)
         self.assertIn("application/json", (resp.header("content-type") or "").lower())
         unary_json = resp.json()
-        self.assertEqual(unary_json["echo"]["sha256"], unary_sha)
-        self.assertEqual(unary_json["echo"]["length"], len(unary_body))
+        self.assertEqual(unary_json["echo"]["sha256"], canonical_unary_sha)
+        self.assertEqual(unary_json["echo"]["length"], len(canonical_unary))
 
         up_unary = mock.requests[-1]
-        self.assertEqual(up_unary.body_sha256, unary_sha)
+        self.assertEqual(up_unary.body, canonical_unary)
+        self.assertEqual(json.loads(up_unary.body), unary_payload)
         self.assertEqual(up_unary.header("x-goog-api-key"), api_key)
         self.assertNotIn("key", up_unary.query_params)
         self.assertNotIn("LEAKED_QUERY_KEY", up_unary.raw_target)
@@ -294,6 +317,147 @@ class TestCujGeminiProxy(E2ETestCase):
             for sf in usage_storage_files(env.usage_dir):
                 self.assertEqual(stat.S_IMODE(os.lstat(sf).st_mode), 0o600, f"Bad mode on {sf}")
 
+        # (e) agyc:aistudio:v1: thought-signature round-trip (wrap outbound, unwrap inbound, strip foreign sigs)
+        #     + N -> N+1 byte-prefix stability across shuffled multi-turn payloads.
+        raw_sig_bytes = b"aistudio-raw-thought-sig-v1"
+        raw_sig_b64 = base64.b64encode(raw_sig_bytes).decode("ascii")
+        expected_wrapped_sig = base64.b64encode(b"agyc:aistudio:v1:" + raw_sig_bytes).decode("ascii")
+        foreign_codex_sig = base64.b64encode(b"agyc:codex:v1:foreign-sig").decode("ascii")
+
+        sse_with_sig = build_sse_events(
+            [
+                {
+                    "candidates": [
+                        {
+                            "content": {
+                                "role": "model",
+                                "parts": [
+                                    {"thought": True, "text": "reasoning step", "thoughtSignature": raw_sig_b64},
+                                    {"functionCall": {"name": "read_file", "args": {"path": "a.txt"}}, "thoughtSignature": raw_sig_b64},
+                                ],
+                            }
+                        }
+                    ],
+                    "usageMetadata": {
+                        "promptTokenCount": 40,
+                        "candidatesTokenCount": 10,
+                        "cachedContentTokenCount": 0,
+                        "thoughtsTokenCount": 5,
+                    },
+                }
+            ]
+        )
+        mock.enqueue(SseStreamAction(chunks=[sse_with_sig]))
+        turn_n_resp = http_raw_request(
+            "127.0.0.1",
+            proxy.port,
+            "POST",
+            "/v1beta/models/gemini-4-hydrogen:streamGenerateContent?alt=sse",
+            headers={"Content-Type": "application/json"},
+            body=json.dumps(
+                {
+                    "sessionId": "sess-prefix-test",
+                    "contents": [{"role": "user", "parts": [{"text": "Turn 1"}]}],
+                }
+            ).encode("utf-8"),
+        )
+        self.assertEqual(turn_n_resp.status, 200, turn_n_resp.text)
+        self.assertIn(expected_wrapped_sig, turn_n_resp.text)
+        self.assertNotIn(raw_sig_b64, turn_n_resp.text)
+        up_turn_n = mock.requests[-1]
+        self.assertNotIn("sessionId", json.loads(up_turn_n.body))
+
+        # Turn N+1 replays wrapped signature + foreign Codex carrier; adapter unwraps AI Studio sig, strips foreign sig,
+        # and keeps contents[0..] byte-identical to Turn N's contents prefix.
+        mock.enqueue(EchoChecksumAction(usage={"promptTokenCount": 60, "candidatesTokenCount": 10, "cachedContentTokenCount": 20, "thoughtsTokenCount": 0}))
+        turn_n1_payload = {
+            "sessionId": "sess-prefix-test",
+            "contents": [
+                {"parts": [{"text": "Turn 1"}], "role": "user"},
+                {
+                    "role": "model",
+                    "parts": [
+                        {"thought": True, "text": "", "thoughtSignature": foreign_codex_sig},
+                        {"thought": True, "text": "reasoning step", "thoughtSignature": expected_wrapped_sig},
+                        {"functionCall": {"args": {"path": "a.txt"}, "name": "read_file"}, "thoughtSignature": expected_wrapped_sig},
+                    ],
+                },
+                {
+                    "role": "user",
+                    "parts": [{"functionResponse": {"name": "read_file", "response": {"content": "ok"}}}],
+                },
+            ],
+        }
+        r_n1 = http_raw_request(
+            "127.0.0.1",
+            proxy.port,
+            "POST",
+            "/v1beta/models/gemini-4-hydrogen:generateContent",
+            headers={"Content-Type": "application/json"},
+            body=json.dumps(turn_n1_payload).encode("utf-8"),
+        )
+        self.assertEqual(r_n1.status, 200, r_n1.text)
+        up_n1 = mock.requests[-1]
+        up_n1_json = json.loads(up_n1.body)
+        self.assertNotIn("sessionId", up_n1_json)
+        n1_model_parts = up_n1_json["contents"][1]["parts"]
+        self.assertEqual(len(n1_model_parts), 2)
+        self.assertEqual(n1_model_parts[0]["thoughtSignature"], raw_sig_b64)
+        self.assertEqual(n1_model_parts[1]["thoughtSignature"], raw_sig_b64)
+        self.assertNotIn(foreign_codex_sig, up_n1.body.decode("utf-8"))
+        # Turn N's contents[0] bytes match Turn N+1's contents[0] bytes (prefix stability).
+        turn_n_prefix = up_turn_n.body[:-2]  # `{"contents":[<turn0>`
+        self.assertTrue(up_n1.body.startswith(turn_n_prefix), f"{up_n1.body!r} did not start with {turn_n_prefix!r}")
+
+        # Turn N+2 appends another user turn with shuffled key order -> entire Turn N+1 contents prefix stays byte-identical.
+        mock.enqueue(EchoChecksumAction(usage={"promptTokenCount": 80, "candidatesTokenCount": 10, "cachedContentTokenCount": 60, "thoughtsTokenCount": 0}))
+        turn_n2_payload = {
+            "contents": turn_n1_payload["contents"] + [{"parts": [{"text": "Follow-up"}], "role": "user"}],
+            "sessionId": "sess-prefix-test",
+        }
+        r_n2 = http_raw_request(
+            "127.0.0.1",
+            proxy.port,
+            "POST",
+            "/v1beta/models/gemini-4-hydrogen:generateContent",
+            headers={"Content-Type": "application/json"},
+            body=json.dumps(turn_n2_payload).encode("utf-8"),
+        )
+        self.assertEqual(r_n2.status, 200, r_n2.text)
+        up_n2 = mock.requests[-1]
+        turn_n1_prefix = up_n1.body[:-2]
+        self.assertTrue(up_n2.body.startswith(turn_n1_prefix), f"{up_n2.body!r} did not start with {turn_n1_prefix!r}")
+
+        # (f) ~exhigh clamping: gemini-4-carbon clamps XHIGH -> HIGH; gemini-helium preserves XHIGH.
+        for slug, expected_upstream, expected_level in (
+            ("gemini--gemini-4-carbon~exhigh", "/v1beta/models/gemini-4-carbon:generateContent", "HIGH"),
+            ("gemini--gemini-helium~exhigh", "/v1beta/models/gemini-helium:generateContent", "XHIGH"),
+        ):
+            mock.enqueue(EchoChecksumAction(usage={"promptTokenCount": 10, "candidatesTokenCount": 5, "cachedContentTokenCount": 0, "thoughtsTokenCount": 0}))
+            r_effort = http_raw_request(
+                "127.0.0.1",
+                proxy.port,
+                "POST",
+                f"/v1beta/models/{slug}:generateContent",
+                headers={"Content-Type": "application/json"},
+                body=b'{"contents":[{"role":"user","parts":[{"text":"effort check"}]}]}',
+            )
+            self.assertEqual(r_effort.status, 200, r_effort.text)
+            up_eff = mock.requests[-1]
+            self.assertEqual(up_eff.path, expected_upstream)
+            up_eff_json = json.loads(up_eff.body)
+            self.assertEqual(
+                up_eff_json["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+                expected_level,
+                up_eff_json,
+            )
+
+        # Final stats & usage.db reflect all 7 requests accurately.
+        final_stats = poll_stats(proxy.port, min_requests=7, timeout=3.0)
+        self.assertEqual(final_stats["usage"]["requests"], 7, final_stats)
+        _, final_events = poll_usage_events(env.usage_dir, min_count=7, timeout=3.0)
+        self.assertEqual(len(final_events), 7)
+
     def test_cuj_gemini_upstream_fault_recovery_and_concurrency(self) -> None:
         """Proxy propagates 400/429/500 verbatim, returns 503 UNAVAILABLE on TCP RST, recovers, and isolates 4 concurrent calls."""
         env = self.make_env()
@@ -383,7 +547,7 @@ class TestCujGeminiProxy(E2ETestCase):
         def _worker(idx: int) -> tuple[int, str]:
             is_sse = idx % 2 == 1
             marker = f"concurrent-req-{idx}"
-            body = json.dumps({"marker": marker}).encode("utf-8")
+            body = json.dumps({"marker": marker}, separators=(",", ":"), sort_keys=True).encode("utf-8")
             path = (
                 f"/v1beta/models/gemini-4-hydrogen:streamGenerateContent?alt=sse&key=LEAK_{idx}"
                 if is_sse

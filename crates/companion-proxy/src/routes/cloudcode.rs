@@ -484,6 +484,13 @@ pub(super) async fn cloudcode_or_not_found_handler(
         None
     };
 
+    let body_bytes = if should_tee_request {
+        crate::routes::thought_sig::sanitize_cloudcode_agyc_thought_signatures(&body_bytes)
+            .unwrap_or(body_bytes)
+    } else {
+        body_bytes
+    };
+
     #[cfg(feature = "dev-debug")]
     let forward_res = match debug_session.as_ref() {
         Some(session) => {

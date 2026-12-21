@@ -24,10 +24,6 @@ use tower::ServiceExt;
 use super::middleware::{
     BodyReadError, X_GOOG_API_KEY_HEADER, read_bounded_request_body, validate_inbound_api_key,
 };
-use super::thought_sig::{
-    SniffedErrorPrefix, THOUGHT_SIG_ERROR_SNIFF_MAX_BYTES, replay_buffered_stream,
-    sniff_error_prefix,
-};
 use super::{
     DEFAULT_MAX_JSON_TEE_BYTES, MAX_PROXY_BODY_BYTES, build_router, google_rpc_status,
     json_error_response,
@@ -2200,69 +2196,141 @@ async fn validate_inbound_api_key_quarantines_placeholder_sentinel() {
     assert_eq!(seen[0].api_key_override, None);
 }
 
-#[tokio::test]
-async fn retries_once_without_thought_signature_on_400_invalid_thought_signature() {
-    struct ThoughtSigFallbackProvider {
-        seen: std::sync::Mutex<Vec<Bytes>>,
-    }
-
-    impl ProviderAdapter for ThoughtSigFallbackProvider {
-        fn name(&self) -> &'static str {
-            "thought-sig-test"
-        }
-
-        fn forward_gemini(
-            &self,
-            req: ForwardRequest,
-        ) -> BoxFuture<'_, Result<ForwardResponse, ProviderError>> {
-            let attempt = {
-                let mut guard = self.seen.lock().unwrap();
-                guard.push(req.body.clone());
-                guard.len()
-            };
-            Box::pin(async move {
-                if attempt == 1 {
-                    let err_body = Bytes::from_static(
-                        br#"{"error":{"code":400,"message":"Corrupted thought signature.","status":"INVALID_ARGUMENT","details":[{"reason":"INVALID_THOUGHT_SIGNATURE"}]}}"#,
-                    );
-                    Ok(ForwardResponse {
-                        status: 400,
-                        content_type: Some("application/json".to_string()),
-                        retry_after: None,
-                        stream: Box::pin(futures_util::stream::once(async move { Ok(err_body) })),
-                        extra_usage: None,
-                    })
-                } else {
-                    let ok_body = Bytes::from_static(
-                        br#"{"candidates":[],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":5,"totalTokenCount":17}}"#,
-                    );
-                    Ok(ForwardResponse {
-                        status: 200,
-                        content_type: Some("application/json".to_string()),
-                        retry_after: None,
-                        stream: Box::pin(futures_util::stream::once(async move { Ok(ok_body) })),
-                        extra_usage: None,
-                    })
-                }
-            })
-        }
-
-        fn health_check(&self) -> BoxFuture<'_, Result<(), ProviderError>> {
-            Box::pin(async { Ok(()) })
-        }
-    }
-
-    let provider = Arc::new(ThoughtSigFallbackProvider {
-        seen: std::sync::Mutex::new(Vec::new()),
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gemini_route_proactively_strips_foreign_and_unwraps_aistudio_thought_signatures_in_single_attempt()
+ {
+    let seen = Arc::new(Mutex::new(Vec::<Bytes>::new()));
+    let seen_srv = Arc::clone(&seen);
+    let mock_upstream = Router::new().route(
+        "/v1beta/models/{*rest}",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen_srv);
+            async move {
+                seen.lock().unwrap().push(body);
+                (
+                    StatusCode::OK,
+                    [(header::CONTENT_TYPE, "application/json")],
+                    r#"{"candidates":[],"usageMetadata":{"promptTokenCount":12,"candidatesTokenCount":5,"totalTokenCount":17}}"#,
+                )
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_upstream).await;
     });
+    tokio::task::yield_now().await;
+
+    let provider = Arc::new(
+        GeminiProvider::new(
+            format!("http://{addr}"),
+            Some("AIzaSyTestKey1234567890".into()),
+            30,
+        )
+        .unwrap(),
+    );
     let sink = Arc::new(RecordingSink::default());
     let app = build_router(test_proxy_state(
-        Arc::clone(&provider) as Arc<dyn companion_providers::ProviderAdapter>,
+        provider as Arc<dyn ProviderAdapter>,
         Arc::clone(&sink) as Arc<dyn UsageSink>,
         true,
     ));
 
-    let payload = br#"{"contents":[{"role":"model","parts":[{"text":"hi","thoughtSignature":"vertex-sig-abc"},{"thought":true,"text":"plan","thought_signature":"vertex-sig-xyz"}]}]}"#;
+    let raw_aistudio_sig = "AQIDBAUG";
+    let wrapped_aistudio_sig = companion_providers::gemini::encode_aistudio_thought_signature(
+        companion_providers::AISTUDIO_THOUGHT_SIGNATURE_PREFIX,
+        raw_aistudio_sig,
+    )
+    .unwrap();
+    let payload = serde_json::json!({
+        "contents": [{
+            "role": "model",
+            "parts": [
+                { "text": "hi", "thoughtSignature": "vertex-sig-abc" },
+                { "thought": true, "text": "plan", "thought_signature": "vertex-sig-xyz" },
+                { "text": "aistudio", "thoughtSignature": wrapped_aistudio_sig }
+            ]
+        }]
+    });
+    let resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1beta/models/gemini-4-neon:generateContent")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status(), StatusCode::OK);
+    let resp_bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+    assert!(resp_bytes.windows(13).any(|w| w == b"usageMetadata"));
+
+    let seen_guard = seen.lock().unwrap();
+    assert_eq!(
+        seen_guard.len(),
+        1,
+        "proactive normalization must succeed in a single upstream attempt"
+    );
+    let forwarded: serde_json::Value = serde_json::from_slice(&seen_guard[0]).unwrap();
+    let parts = forwarded["contents"][0]["parts"].as_array().unwrap();
+    assert_eq!(parts.len(), 2, "foreign thought:true part must be pruned");
+    assert!(parts[0].get("thoughtSignature").is_none());
+    assert_eq!(parts[0]["text"], "hi");
+    assert_eq!(parts[1]["text"], "aistudio");
+    assert_eq!(parts[1]["thoughtSignature"], raw_aistudio_sig);
+
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn gemini_route_proactively_strips_codex_thought_signatures_and_empty_carrier_parts_on_switch()
+ {
+    let seen = Arc::new(Mutex::new(Vec::<Bytes>::new()));
+    let seen_srv = Arc::clone(&seen);
+    let mock_upstream = Router::new().route(
+        "/v1beta/models/{*rest}",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen_srv);
+            async move {
+                seen.lock().unwrap().push(body);
+                (
+                    StatusCode::OK,
+                    [(header::CONTENT_TYPE, "application/json")],
+                    r#"{"candidates":[{"content":{"role":"model","parts":[{"text":"continued"}]}}],"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":6,"totalTokenCount":26}}"#,
+                )
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_upstream).await;
+    });
+    tokio::task::yield_now().await;
+
+    let provider = Arc::new(
+        GeminiProvider::new(
+            format!("http://{addr}"),
+            Some("AIzaSyTestKey1234567890".into()),
+            30,
+        )
+        .unwrap(),
+    );
+    let sink = Arc::new(RecordingSink::default());
+    let app = build_router(test_proxy_state(
+        provider as Arc<dyn ProviderAdapter>,
+        Arc::clone(&sink) as Arc<dyn UsageSink>,
+        true,
+    ));
+
+    let payload = br#"{"contents":[{"role":"model","parts":[{"thought":true,"text":"reasoning summary","thoughtSignature":"agyc:codex:v1:eyJpZCI6InJzXzAifQ"},{"text":"","thought":true,"thoughtSignature":"agyc:codex:v1:eyJpZCI6InJzXzEifQ"},{"thought":true,"thought_signature":"agyc:codex:v1:eyJpZCI6InJzXzIifQ"},{"thoughtSignature":"agyc:codex:v1:eyJpZCI6InJzXzMifQ"},{"text":"final answer"}]},{"role":"user","parts":[{"text":"follow up"}]}]}"#;
+
     let resp = app
         .oneshot(
             Request::builder()
@@ -2276,140 +2344,24 @@ async fn retries_once_without_thought_signature_on_400_invalid_thought_signature
         .unwrap();
 
     assert_eq!(resp.status(), StatusCode::OK);
-    let resp_bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
-        .await
-        .unwrap();
-    assert!(resp_bytes.windows(13).any(|w| w == b"usageMetadata"));
-
-    let seen = provider.seen.lock().unwrap();
-    assert_eq!(seen.len(), 2, "expected initial attempt + 1 stripped retry");
+    let seen_guard = seen.lock().unwrap();
     assert_eq!(
-        seen[0].as_ref(),
-        payload,
-        "first attempt must be byte-for-byte untouched"
+        seen_guard.len(),
+        1,
+        "expected single proactive attempt with zero 400 RTT"
     );
-    let retried: serde_json::Value = serde_json::from_slice(&seen[1]).unwrap();
-    let parts = retried["contents"][0]["parts"].as_array().unwrap();
-    assert!(parts[0].get("thoughtSignature").is_none());
-    assert_eq!(parts[0]["text"], "hi");
-    assert!(parts[1].get("thought_signature").is_none());
-    assert_eq!(parts[1]["text"], "plan");
-}
 
-#[tokio::test]
-async fn retries_once_stripping_codex_thought_signatures_and_empty_thought_only_parts_on_codex_to_gemini_switch()
- {
-    struct CodexToGeminiSwitchProvider {
-        first_error: Bytes,
-        seen: std::sync::Mutex<Vec<Bytes>>,
-    }
+    let forwarded: serde_json::Value = serde_json::from_slice(&seen_guard[0]).unwrap();
+    let model_parts = forwarded["contents"][0]["parts"].as_array().unwrap();
+    assert_eq!(
+        model_parts.len(),
+        1,
+        "foreign thought/carrier parts must be pruned proactively, got: {model_parts:?}"
+    );
+    assert_eq!(model_parts[0]["text"], "final answer");
+    assert_eq!(forwarded["contents"][1]["parts"][0]["text"], "follow up");
 
-    impl ProviderAdapter for CodexToGeminiSwitchProvider {
-        fn name(&self) -> &'static str {
-            "codex-to-gemini-switch-test"
-        }
-
-        fn forward_gemini(
-            &self,
-            req: ForwardRequest,
-        ) -> BoxFuture<'_, Result<ForwardResponse, ProviderError>> {
-            let attempt = {
-                let mut guard = self.seen.lock().unwrap();
-                guard.push(req.body.clone());
-                guard.len()
-            };
-            let first_error = self.first_error.clone();
-            Box::pin(async move {
-                if attempt == 1 {
-                    Ok(ForwardResponse {
-                        status: 400,
-                        content_type: Some("application/json".to_string()),
-                        retry_after: None,
-                        stream: Box::pin(futures_util::stream::once(
-                            async move { Ok(first_error) },
-                        )),
-                        extra_usage: None,
-                    })
-                } else {
-                    let ok_body = Bytes::from_static(
-                        br#"{"candidates":[{"content":{"role":"model","parts":[{"text":"continued"}]}}],"usageMetadata":{"promptTokenCount":20,"candidatesTokenCount":6,"totalTokenCount":26}}"#,
-                    );
-                    Ok(ForwardResponse {
-                        status: 200,
-                        content_type: Some("application/json".to_string()),
-                        retry_after: None,
-                        stream: Box::pin(futures_util::stream::once(async move { Ok(ok_body) })),
-                        extra_usage: None,
-                    })
-                }
-            })
-        }
-
-        fn health_check(&self) -> BoxFuture<'_, Result<(), ProviderError>> {
-            Box::pin(async { Ok(()) })
-        }
-    }
-
-    // Both Gemini backend INVALID_THOUGHT_SIGNATURE and Google OnePlatform proto3 JSON
-    // TYPE_BYTES / Base64 decoding failed errors (triggered by `agyc:codex:v1:...` colons)
-    // must recover cleanly on a single stripped retry.
-    let error_cases = [
-        Bytes::from_static(
-            br#"{"error":{"code":400,"message":"Corrupted thought signature.","status":"INVALID_ARGUMENT","details":[{"reason":"INVALID_THOUGHT_SIGNATURE"}]}}"#,
-        ),
-        Bytes::from_static(
-            br#"{"error":{"code":400,"message":"Invalid value at 'contents[0].parts[1].thought_signature' (TYPE_BYTES), Base64 decoding failed for \"agyc:codex:v1:eyJpZCI6InJzXzEifQ\"","status":"INVALID_ARGUMENT"}}"#,
-        ),
-    ];
-
-    let payload = br#"{"contents":[{"role":"model","parts":[{"thought":true,"text":"reasoning summary","thoughtSignature":"agyc:codex:v1:eyJpZCI6InJzXzAifQ"},{"text":"","thought":true,"thoughtSignature":"agyc:codex:v1:eyJpZCI6InJzXzEifQ"},{"thought":true,"thought_signature":"agyc:codex:v1:eyJpZCI6InJzXzIifQ"},{"thoughtSignature":"agyc:codex:v1:eyJpZCI6InJzXzMifQ"},{"text":"final answer"}]},{"role":"user","parts":[{"text":"follow up"}]}]}"#;
-
-    for err_body in error_cases {
-        let provider = Arc::new(CodexToGeminiSwitchProvider {
-            first_error: err_body,
-            seen: std::sync::Mutex::new(Vec::new()),
-        });
-        let sink = Arc::new(RecordingSink::default());
-        let app = build_router(test_proxy_state(
-            Arc::clone(&provider) as Arc<dyn companion_providers::ProviderAdapter>,
-            Arc::clone(&sink) as Arc<dyn UsageSink>,
-            true,
-        ));
-
-        let resp = app
-            .oneshot(
-                Request::builder()
-                    .method("POST")
-                    .uri("/v1beta/models/gemini-4-neon:generateContent")
-                    .header(header::CONTENT_TYPE, "application/json")
-                    .body(Body::from(Bytes::from_static(payload)))
-                    .unwrap(),
-            )
-            .await
-            .unwrap();
-
-        assert_eq!(resp.status(), StatusCode::OK);
-        let seen = provider.seen.lock().unwrap();
-        assert_eq!(seen.len(), 2, "expected initial attempt + 1 stripped retry");
-        assert_eq!(
-            seen[0].as_ref(),
-            payload,
-            "first attempt must be byte-for-byte untouched (S4)"
-        );
-
-        let retried: serde_json::Value = serde_json::from_slice(&seen[1]).unwrap();
-        let model_parts = retried["contents"][0]["parts"].as_array().unwrap();
-        assert_eq!(
-            model_parts.len(),
-            2,
-            "empty / thought-only carrier parts must be pruned after stripping signatures, got: {model_parts:?}"
-        );
-        assert_eq!(model_parts[0]["thought"], true);
-        assert_eq!(model_parts[0]["text"], "reasoning summary");
-        assert!(model_parts[0].get("thoughtSignature").is_none());
-        assert_eq!(model_parts[1]["text"], "final answer");
-        assert_eq!(retried["contents"][1]["parts"][0]["text"], "follow up");
-    }
+    server.abort();
 }
 
 #[tokio::test]
@@ -2450,64 +2402,21 @@ async fn does_not_retry_unrelated_400_even_when_thought_signature_present() {
 }
 
 #[tokio::test]
-async fn thought_sig_400_marker_past_64kib_does_not_retry_and_replays_256kib_intact() {
-    struct Large400Provider {
-        hits: AtomicUsize,
-        err_body: Bytes,
-    }
-
-    impl ProviderAdapter for Large400Provider {
-        fn name(&self) -> &'static str {
-            "large-400-thought-sig-test"
-        }
-
-        fn forward_gemini(
-            &self,
-            _req: ForwardRequest,
-        ) -> BoxFuture<'_, Result<ForwardResponse, ProviderError>> {
-            let attempt = self.hits.fetch_add(1, Ordering::SeqCst) + 1;
-            let err_body = self.err_body.clone();
-            Box::pin(async move {
-                if attempt == 1 {
-                    Ok(ForwardResponse {
-                        status: 400,
-                        content_type: Some("application/json".to_string()),
-                        retry_after: None,
-                        stream: Box::pin(futures_util::stream::once(async move { Ok(err_body) })),
-                        extra_usage: None,
-                    })
-                } else {
-                    Ok(ForwardResponse {
-                        status: 200,
-                        content_type: Some("application/json".to_string()),
-                        retry_after: None,
-                        stream: Box::pin(futures_util::stream::once(async {
-                            Ok(Bytes::from_static(b"{\"candidates\":[]}"))
-                        })),
-                        extra_usage: None,
-                    })
-                }
-            })
-        }
-
-        fn health_check(&self) -> BoxFuture<'_, Result<(), ProviderError>> {
-            Box::pin(async { Ok(()) })
-        }
-    }
-
+async fn gemini_route_forwards_256kib_400_verbatim_in_single_attempt() {
     let mut payload = vec![b'A'; 256 * 1024];
     let marker = b"INVALID_THOUGHT_SIGNATURE";
     let offset = 100 * 1024;
     payload[offset..offset + marker.len()].copy_from_slice(marker);
     let expected_err_body = Bytes::from(payload);
 
-    let provider = Arc::new(Large400Provider {
-        hits: AtomicUsize::new(0),
-        err_body: expected_err_body.clone(),
-    });
+    let stub = Arc::new(StubProvider::with_status(
+        400,
+        Some("application/json"),
+        expected_err_body.clone(),
+    ));
     let sink = Arc::new(RecordingSink::default());
     let app = build_router(test_proxy_state(
-        Arc::clone(&provider) as Arc<dyn companion_providers::ProviderAdapter>,
+        Arc::clone(&stub) as Arc<dyn companion_providers::ProviderAdapter>,
         Arc::clone(&sink) as Arc<dyn UsageSink>,
         true,
     ));
@@ -2526,12 +2435,8 @@ async fn thought_sig_400_marker_past_64kib_does_not_retry_and_replays_256kib_int
         .await
         .unwrap();
 
-    assert_eq!(
-        resp.status(),
-        StatusCode::BAD_REQUEST,
-        "marker past 64 KiB must NOT trigger a retry"
-    );
-    assert_eq!(provider.hits.load(Ordering::SeqCst), 1);
+    assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
+    assert_eq!(stub.hit_count(), 1);
     let body = axum::body::to_bytes(resp.into_body(), 512 * 1024)
         .await
         .unwrap();
@@ -2632,8 +2537,8 @@ async fn cloudcode_fallback_maps_client_disconnect_to_400_and_streaming_overflow
 }
 
 #[tokio::test]
-async fn thought_sig_non_matching_256kib_400_and_retry_failure_replay_byte_for_byte() {
-    // (a) Single 256 KiB non-thought-sig chunk + trailing 8 KiB chunk -> 400, 1 hit, exact 264 KiB match.
+async fn gemini_route_forwards_multichunk_and_thought_sig_400_verbatim_without_retry() {
+    // (a) Single 256 KiB chunk + trailing 8 KiB chunk -> 400, 1 hit, exact 264 KiB match.
     let chunk1: Vec<u8> = (0usize..(256 * 1024))
         .map(|i| ((i.wrapping_mul(31).wrapping_add(7)) % 251) as u8)
         .collect();
@@ -2678,50 +2583,17 @@ async fn thought_sig_non_matching_256kib_400_and_retry_failure_replay_byte_for_b
         .unwrap();
     assert_eq!(body.as_ref(), expected_264k.as_slice());
 
-    // (b) Single 128 KiB chunk with INVALID_THOUGHT_SIGNATURE at offset 100 where retry fails ->
-    // 400, 2 hits, exact 128 KiB byte-for-byte replay (leftover preserved on retry failure).
-    struct FailingRetryProvider {
-        hits: AtomicUsize,
-        err_body: Bytes,
-    }
-    impl ProviderAdapter for FailingRetryProvider {
-        fn name(&self) -> &'static str {
-            "failing-retry-test"
-        }
-        fn forward_gemini(
-            &self,
-            _req: ForwardRequest,
-        ) -> BoxFuture<'_, Result<ForwardResponse, ProviderError>> {
-            let attempt = self.hits.fetch_add(1, Ordering::SeqCst) + 1;
-            let err_body = self.err_body.clone();
-            Box::pin(async move {
-                if attempt == 1 {
-                    Ok(ForwardResponse {
-                        status: 400,
-                        content_type: Some("application/json".to_string()),
-                        retry_after: None,
-                        stream: Box::pin(stream::once(async move { Ok(err_body) })),
-                        extra_usage: None,
-                    })
-                } else {
-                    Err(ProviderError::Upstream("retry fail".to_string()))
-                }
-            })
-        }
-        fn health_check(&self) -> BoxFuture<'_, Result<(), ProviderError>> {
-            Box::pin(async { Ok(()) })
-        }
-    }
-
-    let mut payload_128k: Vec<u8> = (0..(128 * 1024)).map(|i| b'a' + (i % 26) as u8).collect();
+    // (b) 256 KiB chunk with INVALID_THOUGHT_SIGNATURE at offset 100 -> 400, 1 hit, no 64 KiB sniff/retry.
+    let mut payload_256k: Vec<u8> = (0..(256 * 1024)).map(|i| b'a' + (i % 26) as u8).collect();
     let marker = b"INVALID_THOUGHT_SIGNATURE";
-    payload_128k[100..100 + marker.len()].copy_from_slice(marker);
-    let expected_128k = Bytes::from(payload_128k);
+    payload_256k[100..100 + marker.len()].copy_from_slice(marker);
+    let expected_256k = Bytes::from(payload_256k);
 
-    let provider = Arc::new(FailingRetryProvider {
-        hits: AtomicUsize::new(0),
-        err_body: expected_128k.clone(),
-    });
+    let provider = Arc::new(StubProvider::with_status(
+        400,
+        Some("application/json"),
+        expected_256k.clone(),
+    ));
     let app = build_router(test_proxy_state(
         Arc::clone(&provider) as Arc<dyn ProviderAdapter>,
         Arc::new(NoopUsageSink),
@@ -2741,163 +2613,11 @@ async fn thought_sig_non_matching_256kib_400_and_retry_failure_replay_byte_for_b
         .await
         .unwrap();
     assert_eq!(resp.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(provider.hits.load(Ordering::SeqCst), 2);
-    let body = axum::body::to_bytes(resp.into_body(), 256 * 1024)
+    assert_eq!(provider.hit_count(), 1);
+    let body = axum::body::to_bytes(resp.into_body(), 512 * 1024)
         .await
         .unwrap();
-    assert_eq!(body, expected_128k);
-}
-
-#[tokio::test]
-async fn sniff_error_prefix_handles_exact_64kib_plus_one_multichunk_empty_and_midstream_errors() {
-    let max = THOUGHT_SIG_ERROR_SNIFF_MAX_BYTES;
-
-    // 1. Exact 64 KiB chunk + trailing 1 KiB chunk: trailing chunk must NOT be polled during sniff.
-    let polled_chunks = Arc::new(AtomicUsize::new(0));
-    let polled_clone = Arc::clone(&polled_chunks);
-    let exact_64k = Bytes::from(vec![b'E'; max]);
-    let tail_1k = Bytes::from(vec![b'T'; 1024]);
-    let items: Vec<Result<Bytes, ProviderError>> = vec![Ok(exact_64k.clone()), Ok(tail_1k.clone())];
-    let tracked = Box::pin(stream::iter(items).inspect(move |_| {
-        polled_clone.fetch_add(1, Ordering::SeqCst);
-    }));
-    let SniffedErrorPrefix {
-        sniffed,
-        leftover,
-        stream_err,
-        remainder,
-    } = sniff_error_prefix(tracked, max).await;
-    assert_eq!(sniffed.len(), max);
-    assert!(leftover.is_none());
-    assert!(stream_err.is_none());
-    assert_eq!(
-        polled_chunks.load(Ordering::SeqCst),
-        1,
-        "trailing chunk must remain unpolled after hitting exact 64 KiB"
-    );
-    let mut replayed =
-        replay_buffered_stream(Bytes::from(sniffed), leftover, stream_err, remainder);
-    let mut out = Vec::new();
-    while let Some(item) = replayed.next().await {
-        out.extend_from_slice(&item.unwrap());
-    }
-    assert_eq!(out.len(), max + 1024);
-    assert_eq!(&out[..max], exact_64k.as_ref());
-    assert_eq!(&out[max..], tail_1k.as_ref());
-
-    // 2. 64 KiB + 1 single chunk -> 64 KiB sniffed + 1 byte leftover, exact 65_537 bytes replayed.
-    let mut plus_one = vec![b'P'; max];
-    plus_one.push(b'Z');
-    let plus_one_chunk = Bytes::from(plus_one.clone());
-    let SniffedErrorPrefix {
-        sniffed,
-        leftover,
-        stream_err,
-        remainder,
-    } = sniff_error_prefix(
-        Box::pin(stream::once(async move { Ok(plus_one_chunk) })),
-        max,
-    )
-    .await;
-    assert_eq!(sniffed.len(), max);
-    assert_eq!(leftover.as_ref().map(Bytes::len), Some(1));
-    assert_eq!(leftover.as_deref(), Some(&b"Z"[..]));
-    assert!(stream_err.is_none());
-    let mut replayed =
-        replay_buffered_stream(Bytes::from(sniffed), leftover, stream_err, remainder);
-    let mut out = Vec::new();
-    while let Some(item) = replayed.next().await {
-        out.extend_from_slice(&item.unwrap());
-    }
-    assert_eq!(out, plus_one);
-
-    // 3. Multi-chunk [empty, 40 KiB, empty, 40 KiB, 16 KiB] -> 64 KiB sniffed + 16 KiB leftover, 96 KiB total.
-    let c1 = Bytes::from(vec![b'1'; 40 * 1024]);
-    let c2 = Bytes::from(vec![b'2'; 40 * 1024]);
-    let c3 = Bytes::from(vec![b'3'; 16 * 1024]);
-    let SniffedErrorPrefix {
-        sniffed,
-        leftover,
-        stream_err,
-        remainder,
-    } = sniff_error_prefix(
-        Box::pin(stream::iter(vec![
-            Ok(Bytes::new()),
-            Ok(c1.clone()),
-            Ok(Bytes::new()),
-            Ok(c2.clone()),
-            Ok(c3.clone()),
-        ])),
-        max,
-    )
-    .await;
-    assert_eq!(sniffed.len(), max);
-    assert_eq!(leftover.as_ref().map(Bytes::len), Some(16 * 1024));
-    assert!(stream_err.is_none());
-    let mut replayed =
-        replay_buffered_stream(Bytes::from(sniffed), leftover, stream_err, remainder);
-    let mut out = Vec::new();
-    while let Some(item) = replayed.next().await {
-        out.extend_from_slice(&item.unwrap());
-    }
-    assert_eq!(out.len(), 96 * 1024);
-    assert_eq!(&out[..40 * 1024], c1.as_ref());
-    assert_eq!(&out[40 * 1024..80 * 1024], c2.as_ref());
-    assert_eq!(&out[80 * 1024..], c3.as_ref());
-
-    // 4. 80 KiB chunk followed by Err("after-leftover") -> Ok(64 KiB) -> Ok(16 KiB) -> Err.
-    let chunk_80k = Bytes::from(vec![b'8'; 80 * 1024]);
-    let SniffedErrorPrefix {
-        sniffed,
-        leftover,
-        stream_err,
-        remainder,
-    } = sniff_error_prefix(
-        Box::pin(stream::iter(vec![
-            Ok(chunk_80k),
-            Err(ProviderError::Upstream("after-leftover".to_string())),
-        ])),
-        max,
-    )
-    .await;
-    assert_eq!(sniffed.len(), max);
-    assert_eq!(leftover.as_ref().map(Bytes::len), Some(16 * 1024));
-    assert!(stream_err.is_none());
-    let mut replayed =
-        replay_buffered_stream(Bytes::from(sniffed), leftover, stream_err, remainder);
-    assert_eq!(replayed.next().await.unwrap().unwrap().len(), max);
-    assert_eq!(replayed.next().await.unwrap().unwrap().len(), 16 * 1024);
-    match replayed.next().await.unwrap() {
-        Err(ProviderError::Upstream(msg)) => assert_eq!(msg, "after-leftover"),
-        other => panic!("expected upstream error after leftover, got {other:?}"),
-    }
-
-    // 5. 10 KiB chunk followed by Err("before-cap") -> Ok(10 KiB) -> Err -> None.
-    let chunk_10k = Bytes::from(vec![b'B'; 10 * 1024]);
-    let SniffedErrorPrefix {
-        sniffed,
-        leftover,
-        stream_err,
-        remainder,
-    } = sniff_error_prefix(
-        Box::pin(stream::iter(vec![
-            Ok(chunk_10k),
-            Err(ProviderError::Upstream("before-cap".to_string())),
-        ])),
-        max,
-    )
-    .await;
-    assert_eq!(sniffed.len(), 10 * 1024);
-    assert!(leftover.is_none());
-    assert!(stream_err.is_some());
-    let mut replayed =
-        replay_buffered_stream(Bytes::from(sniffed), leftover, stream_err, remainder);
-    assert_eq!(replayed.next().await.unwrap().unwrap().len(), 10 * 1024);
-    match replayed.next().await.unwrap() {
-        Err(ProviderError::Upstream(msg)) => assert_eq!(msg, "before-cap"),
-        other => panic!("expected upstream error before cap, got {other:?}"),
-    }
-    assert!(replayed.next().await.is_none());
+    assert_eq!(body, expected_256k);
 }
 
 #[tokio::test]
@@ -5449,75 +5169,50 @@ async fn provider_401_propagates_sanitized_provider_specific_message() {
     assert!(String::from_utf8_lossy(&codex_body).contains("OpenAI Codex is not signed in"));
 }
 
-#[tokio::test]
-async fn tier2_heals_unsigned_ollama_and_foreign_fc_turns_with_sentinel_and_preserves_parallel_and_casing()
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tier2_proactively_heals_unsigned_ollama_and_foreign_fc_turns_with_sentinel_in_single_attempt()
  {
-    struct Tier2SentinelProvider {
-        first_error: Bytes,
-        seen: std::sync::Mutex<Vec<Bytes>>,
-    }
-
-    impl ProviderAdapter for Tier2SentinelProvider {
-        fn name(&self) -> &'static str {
-            "tier2-sentinel-test"
-        }
-
-        fn forward_gemini(
-            &self,
-            req: ForwardRequest,
-        ) -> BoxFuture<'_, Result<ForwardResponse, ProviderError>> {
-            let attempt = {
-                let mut guard = self.seen.lock().unwrap();
-                guard.push(req.body.clone());
-                guard.len()
-            };
-            let first_error = self.first_error.clone();
-            Box::pin(async move {
-                if attempt == 1 {
-                    Ok(ForwardResponse {
-                        status: 400,
-                        content_type: Some("application/json".to_string()),
-                        retry_after: None,
-                        stream: Box::pin(futures_util::stream::once(
-                            async move { Ok(first_error) },
-                        )),
-                        extra_usage: None,
-                    })
-                } else {
-                    let ok_body = Bytes::from_static(
-                        br#"{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]}}],"usageMetadata":{"promptTokenCount":15,"candidatesTokenCount":4,"totalTokenCount":19}}"#,
-                    );
-                    Ok(ForwardResponse {
-                        status: 200,
-                        content_type: Some("application/json".to_string()),
-                        retry_after: None,
-                        stream: Box::pin(futures_util::stream::once(async move { Ok(ok_body) })),
-                        extra_usage: None,
-                    })
-                }
-            })
-        }
-
-        fn health_check(&self) -> BoxFuture<'_, Result<(), ProviderError>> {
-            Box::pin(async { Ok(()) })
-        }
-    }
-
-    // 1. Ollama -> Gemini 4 unsigned parallel functionCalls (camelCase) + missing thought_signature 400
-    let missing_sig_err = Bytes::from_static(
-        br#"{"error":{"code":400,"message":"Function call is missing a thought_signature in functionCall parts.","status":"INVALID_ARGUMENT"}}"#,
+    let seen = Arc::new(Mutex::new(Vec::<Bytes>::new()));
+    let seen_srv = Arc::clone(&seen);
+    let mock_upstream = Router::new().route(
+        "/v1beta/models/{*rest}",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen_srv);
+            async move {
+                seen.lock().unwrap().push(body);
+                (
+                    StatusCode::OK,
+                    [(header::CONTENT_TYPE, "application/json")],
+                    r#"{"candidates":[{"content":{"role":"model","parts":[{"text":"ok"}]}}],"usageMetadata":{"promptTokenCount":15,"candidatesTokenCount":4,"totalTokenCount":19}}"#,
+                )
+            }
+        }),
     );
-    let p1 = Arc::new(Tier2SentinelProvider {
-        first_error: missing_sig_err.clone(),
-        seen: std::sync::Mutex::new(Vec::new()),
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_upstream).await;
     });
-    let app1 = build_router(test_proxy_state(
-        Arc::clone(&p1) as Arc<dyn companion_providers::ProviderAdapter>,
+    tokio::task::yield_now().await;
+
+    let provider = Arc::new(
+        GeminiProvider::new(
+            format!("http://{addr}"),
+            Some("AIzaSyTestKey1234567890".into()),
+            30,
+        )
+        .unwrap(),
+    );
+    let app = build_router(test_proxy_state(
+        provider as Arc<dyn ProviderAdapter>,
         Arc::new(RecordingSink::default()),
         true,
     ));
+
+    // 1. Ollama -> Gemini 4 unsigned parallel functionCalls -> single attempt with sentinel on 1st FC.
     let unsigned_ollama_payload = br#"{"contents":[{"role":"user","parts":[{"text":"run tools"}]},{"role":"model","parts":[{"text":"Calling tools"},{"functionCall":{"name":"read_file","args":{"path":"a"}}},{"functionCall":{"name":"read_file","args":{"path":"b"}}}]},{"role":"user","parts":[{"functionResponse":{"name":"read_file","response":{"ok":true}}}]}]}"#;
-    let resp1 = app1
+    let resp1 = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -5530,15 +5225,14 @@ async fn tier2_heals_unsigned_ollama_and_foreign_fc_turns_with_sentinel_and_pres
         .unwrap();
     assert_eq!(resp1.status(), StatusCode::OK);
     {
-        let seen1 = p1.seen.lock().unwrap();
+        let guard = seen.lock().unwrap();
         assert_eq!(
-            seen1.len(),
-            2,
-            "unsigned FC turn must retry once on missing-sig 400"
+            guard.len(),
+            1,
+            "unsigned FC turn must be healed proactively on attempt 1"
         );
-        assert_eq!(seen1[0].as_ref(), unsigned_ollama_payload);
-        let retried1: serde_json::Value = serde_json::from_slice(&seen1[1]).unwrap();
-        let model_parts1 = retried1["contents"][1]["parts"].as_array().unwrap();
+        let req1: serde_json::Value = serde_json::from_slice(&guard[0]).unwrap();
+        let model_parts1 = req1["contents"][1]["parts"].as_array().unwrap();
         assert!(model_parts1[0].get("thoughtSignature").is_none());
         assert_eq!(
             model_parts1[1]["thoughtSignature"],
@@ -5551,20 +5245,10 @@ async fn tier2_heals_unsigned_ollama_and_foreign_fc_turns_with_sentinel_and_pres
     }
 
     // 2. Snake_case function_call + foreign thought_signature + empty thought-only turn pruning
-    let invalid_sig_err = Bytes::from_static(
-        br#"{"error":{"code":400,"message":"Corrupted thought signature.","status":"INVALID_ARGUMENT","details":[{"reason":"INVALID_THOUGHT_SIGNATURE"}]}}"#,
-    );
-    let p2 = Arc::new(Tier2SentinelProvider {
-        first_error: invalid_sig_err,
-        seen: std::sync::Mutex::new(Vec::new()),
-    });
-    let app2 = build_router(test_proxy_state(
-        Arc::clone(&p2) as Arc<dyn companion_providers::ProviderAdapter>,
-        Arc::new(RecordingSink::default()),
-        true,
-    ));
+    seen.lock().unwrap().clear();
     let snake_payload = br#"{"contents":[{"role":"model","parts":[{"thought":true,"thought_signature":"agyc:codex:v1:carrier_only"}]},{"role":"model","parts":[{"function_call":{"name":"tool_a","args":{}},"thought_signature":"agyc:codex:v1:fc_sig"},{"function_call":{"name":"tool_b","args":{}}}]}]}"#;
-    let resp2 = app2
+    let resp2 = app
+        .clone()
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -5577,10 +5261,10 @@ async fn tier2_heals_unsigned_ollama_and_foreign_fc_turns_with_sentinel_and_pres
         .unwrap();
     assert_eq!(resp2.status(), StatusCode::OK);
     {
-        let seen2 = p2.seen.lock().unwrap();
-        assert_eq!(seen2.len(), 2);
-        let retried2: serde_json::Value = serde_json::from_slice(&seen2[1]).unwrap();
-        let contents2 = retried2["contents"].as_array().unwrap();
+        let guard = seen.lock().unwrap();
+        assert_eq!(guard.len(), 1);
+        let req2: serde_json::Value = serde_json::from_slice(&guard[0]).unwrap();
+        let contents2 = req2["contents"].as_array().unwrap();
         assert_eq!(
             contents2.len(),
             1,
@@ -5588,25 +5272,19 @@ async fn tier2_heals_unsigned_ollama_and_foreign_fc_turns_with_sentinel_and_pres
         );
         let parts2 = contents2[0]["parts"].as_array().unwrap();
         assert_eq!(
-            parts2[0]["thought_signature"],
+            parts2[0]["thoughtSignature"],
             "skip_thought_signature_validator"
         );
-        assert!(parts2[0].get("thoughtSignature").is_none());
+        assert!(parts2[0].get("thought_signature").is_none());
+        assert!(parts2[0].get("functionCall").is_some());
+        assert!(parts2[1].get("thoughtSignature").is_none());
         assert!(parts2[1].get("thought_signature").is_none());
     }
 
-    // 3. Already-healed request (sentinel already present, no foreign sigs) -> zero edits, no retry!
-    let p3 = Arc::new(Tier2SentinelProvider {
-        first_error: missing_sig_err,
-        seen: std::sync::Mutex::new(Vec::new()),
-    });
-    let app3 = build_router(test_proxy_state(
-        Arc::clone(&p3) as Arc<dyn companion_providers::ProviderAdapter>,
-        Arc::new(RecordingSink::default()),
-        true,
-    ));
+    // 3. Already-healed request (sentinel already present, no foreign sigs) -> single attempt, sentinel preserved.
+    seen.lock().unwrap().clear();
     let already_healed = br#"{"contents":[{"role":"model","parts":[{"functionCall":{"name":"read_file","args":{}},"thoughtSignature":"skip_thought_signature_validator"},{"functionCall":{"name":"read_file","args":{}}}]}]}"#;
-    let resp3 = app3
+    let resp3 = app
         .oneshot(
             Request::builder()
                 .method("POST")
@@ -5617,12 +5295,20 @@ async fn tier2_heals_unsigned_ollama_and_foreign_fc_turns_with_sentinel_and_pres
         )
         .await
         .unwrap();
-    assert_eq!(resp3.status(), StatusCode::BAD_REQUEST);
-    assert_eq!(
-        p3.seen.lock().unwrap().len(),
-        1,
-        "already-healed turn must NOT waste a retry when no edits are made"
-    );
+    assert_eq!(resp3.status(), StatusCode::OK);
+    {
+        let guard = seen.lock().unwrap();
+        assert_eq!(guard.len(), 1);
+        let req3: serde_json::Value = serde_json::from_slice(&guard[0]).unwrap();
+        let parts3 = req3["contents"][0]["parts"].as_array().unwrap();
+        assert_eq!(
+            parts3[0]["thoughtSignature"],
+            "skip_thought_signature_validator"
+        );
+        assert!(parts3[1].get("thoughtSignature").is_none());
+    }
+
+    server.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -6743,100 +6429,117 @@ async fn fetch_available_models_hydrates_dynamic_openrouter_via_cache_and_cross_
     cc_handle.abort();
 }
 
-#[tokio::test]
-async fn canonical_gemini_slug_rewrites_upstream_path_on_initial_and_thought_sig_retry() {
-    struct PathCaptureThoughtSigProvider {
-        seen: Mutex<Vec<(String, Bytes)>>,
-    }
-
-    impl ProviderAdapter for PathCaptureThoughtSigProvider {
-        fn name(&self) -> &'static str {
-            "gemini"
-        }
-
-        fn forward_gemini(
-            &self,
-            req: ForwardRequest,
-        ) -> BoxFuture<'_, Result<ForwardResponse, ProviderError>> {
-            let attempt = {
-                let mut guard = self.seen.lock().unwrap();
-                guard.push((req.path_and_query.clone(), req.body.clone()));
-                guard.len()
-            };
-            Box::pin(async move {
-                if attempt == 1 {
-                    let err_body = Bytes::from_static(
-                        br#"{"error":{"code":400,"message":"Corrupted thought signature.","status":"INVALID_ARGUMENT","details":[{"reason":"INVALID_THOUGHT_SIGNATURE"}]}}"#,
-                    );
-                    Ok(ForwardResponse {
-                        status: 400,
-                        content_type: Some("application/json".to_string()),
-                        retry_after: None,
-                        stream: Box::pin(stream::once(async move { Ok(err_body) })),
-                        extra_usage: None,
-                    })
-                } else {
-                    let sse = Bytes::from_static(
-                        b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]}}],\"usageMetadata\":{\"promptTokenCount\":14,\"candidatesTokenCount\":6,\"totalTokenCount\":20}}\n\n",
-                    );
-                    Ok(ForwardResponse {
-                        status: 200,
-                        content_type: Some("text/event-stream".to_string()),
-                        retry_after: None,
-                        stream: Box::pin(stream::once(async move { Ok(sse) })),
-                        extra_usage: None,
-                    })
-                }
-            })
-        }
-
-        fn health_check(&self) -> BoxFuture<'_, Result<(), ProviderError>> {
-            Box::pin(async { Ok(()) })
-        }
-    }
-
-    let provider = Arc::new(PathCaptureThoughtSigProvider {
-        seen: Mutex::new(Vec::new()),
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn canonical_gemini_slug_rewrites_upstream_path_applies_effort_and_roundtrips_aistudio_sig_in_single_attempt()
+ {
+    let seen = Arc::new(Mutex::new(Vec::<(String, Bytes)>::new()));
+    let seen_srv = Arc::clone(&seen);
+    let mock_upstream = Router::new().route(
+        "/v1beta/models/{*rest}",
+        post(move |OriginalUri(uri): OriginalUri, body: Bytes| {
+            let seen = Arc::clone(&seen_srv);
+            async move {
+                let pq = uri
+                    .path_and_query()
+                    .map(|p| p.as_str())
+                    .unwrap_or_else(|| uri.path())
+                    .to_string();
+                seen.lock().unwrap().push((pq, body));
+                let sse = "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\",\"thoughtSignature\":\"AQIDBA==\"}]}}],\"usageMetadata\":{\"promptTokenCount\":14,\"candidatesTokenCount\":6,\"totalTokenCount\":20}}\n\n";
+                (
+                    StatusCode::OK,
+                    [(header::CONTENT_TYPE, "text/event-stream")],
+                    sse,
+                )
+            }
+        }),
+    );
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_upstream).await;
     });
+    tokio::task::yield_now().await;
+
+    let provider = Arc::new(
+        GeminiProvider::new(
+            format!("http://{addr}"),
+            Some("AIzaSyTestKey1234567890".into()),
+            30,
+        )
+        .unwrap(),
+    );
     let sink = Arc::new(RecordingSink::default());
     let app = build_router(test_proxy_state(
-        Arc::clone(&provider) as Arc<dyn ProviderAdapter>,
+        provider as Arc<dyn ProviderAdapter>,
         Arc::clone(&sink) as Arc<dyn UsageSink>,
         true,
     ));
 
-    let payload =
-        br#"{"contents":[{"role":"model","parts":[{"text":"hi","thoughtSignature":"sig-1"}]}]}"#;
+    let raw_prev_sig = "BQYHCA==";
+    let wrapped_prev_sig = companion_providers::gemini::encode_aistudio_thought_signature(
+        companion_providers::AISTUDIO_THOUGHT_SIGNATURE_PREFIX,
+        raw_prev_sig,
+    )
+    .unwrap();
+    let expected_resp_wrapped = companion_providers::gemini::encode_aistudio_thought_signature(
+        companion_providers::AISTUDIO_THOUGHT_SIGNATURE_PREFIX,
+        "AQIDBA==",
+    )
+    .unwrap();
+
+    let payload = serde_json::json!({
+        "contents": [{
+            "role": "model",
+            "parts": [
+                { "text": "prev", "thoughtSignature": wrapped_prev_sig },
+                { "text": "foreign", "thoughtSignature": "sig-1" }
+            ]
+        }]
+    });
     let resp = app
         .oneshot(
             Request::builder()
                 .method("POST")
                 .uri("/v1beta/models/gemini--gemini-4-hydrogen~ehigh:streamGenerateContent?alt=sse")
                 .header(header::CONTENT_TYPE, "application/json")
-                .body(Body::from(Bytes::from_static(payload)))
+                .body(Body::from(payload.to_string()))
                 .unwrap(),
         )
         .await
         .unwrap();
 
     assert_eq!(resp.status(), StatusCode::OK);
-    let _ = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+    let client_bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
         .await
         .unwrap();
-
-    let seen = provider.seen.lock().unwrap();
-    assert_eq!(seen.len(), 2, "expected initial attempt + 1 stripped retry");
-    assert_eq!(
-        seen[0].0,
-        "/v1beta/models/gemini-4-hydrogen:streamGenerateContent?alt=sse"
-    );
-    assert_eq!(
-        seen[1].0,
-        "/v1beta/models/gemini-4-hydrogen:streamGenerateContent?alt=sse"
-    );
-    let retried: serde_json::Value = serde_json::from_slice(&seen[1].1).unwrap();
+    let client_text = String::from_utf8(client_bytes.to_vec()).unwrap();
     assert!(
-        retried["contents"][0]["parts"][0]
+        client_text.contains(&expected_resp_wrapped),
+        "client SSE response must wrap AI Studio thoughtSignature in agyc:aistudio:v1:, got: {client_text}"
+    );
+
+    let seen_guard = seen.lock().unwrap();
+    assert_eq!(
+        seen_guard.len(),
+        1,
+        "expected single proactive attempt with zero 400 RTT"
+    );
+    assert_eq!(
+        seen_guard[0].0,
+        "/v1beta/models/gemini-4-hydrogen:streamGenerateContent?alt=sse"
+    );
+    let forwarded: serde_json::Value = serde_json::from_slice(&seen_guard[0].1).unwrap();
+    assert_eq!(
+        forwarded["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+        "HIGH"
+    );
+    assert_eq!(
+        forwarded["contents"][0]["parts"][0]["thoughtSignature"],
+        raw_prev_sig
+    );
+    assert!(
+        forwarded["contents"][0]["parts"][1]
             .get("thoughtSignature")
             .is_none()
     );
@@ -6845,6 +6548,8 @@ async fn canonical_gemini_slug_rewrites_upstream_path_on_initial_and_thought_sig
     assert_eq!(events.len(), 1);
     assert_eq!(events[0].provider, "gemini");
     assert_eq!(events[0].model, "gemini-4-hydrogen");
+
+    server.abort();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -7524,4 +7229,278 @@ async fn canonical_deepseek_v4_1_flash_routes_to_concrete_upstreams_and_records_
 
     ollama_handle.abort();
     or_handle.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cloudcode_builtin_fast_path_forwards_native_and_nosig_requests_untouched() {
+    let captured = Arc::new(Mutex::new(Vec::<Bytes>::new()));
+    let captured_srv = Arc::clone(&captured);
+    let mock_ccpa = Router::new().route(
+        "/v1internal:streamGenerateContent",
+        post(move |body: Bytes| {
+            let captured = Arc::clone(&captured_srv);
+            async move {
+                captured.lock().unwrap().push(body);
+                (
+                    StatusCode::OK,
+                    [(header::CONTENT_TYPE, "text/event-stream")],
+                    "data: {\"response\":{\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"ok\"}]}}],\"usageMetadata\":{\"promptTokenCount\":5,\"candidatesTokenCount\":2,\"totalTokenCount\":7}}}\n\n",
+                )
+            }
+        }),
+    );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_ccpa).await;
+    });
+    tokio::task::yield_now().await;
+
+    let mut cfg = companion_core::Config::default();
+    cfg.cloudcode.upstream = CloudCodeUpstream::Fixed(format!("http://{addr}"));
+    let state = ProxyState::from_config_with_options(
+        cfg,
+        Arc::new(NoopUsageSink),
+        ProxyStateOptions {
+            config_path: None,
+            auth_store: None,
+            env_fallback: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let app = build_router(state);
+
+    // Non-sorted keys + whitespace intentionally preserved when no `agyc:*` signature exists.
+    let no_sig_body = Bytes::from_static(
+        br#"{"model":"gemini-4-neon","request":{ "contents":[{"role":"user","parts":[{"text":"hello thoughtSignature literal"}]}] }}"#,
+    );
+    let native_sig_body = Bytes::from_static(
+        br#"{"model":"gemini-4-neon","request":{ "contents":[{"role":"model","parts":[{"thought":true,"text":"native","thoughtSignature":"nativeCloudCodeSig+/=="},{"functionCall":{"name":"read_file","args":{}},"thoughtSignature":"skip_thought_signature_validator"}]}] }}"#,
+    );
+
+    for raw in [&no_sig_body, &native_sig_body] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1internal:streamGenerateContent?alt=sse")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(raw.clone()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let _ = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+    }
+
+    let seen = captured.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(
+        seen[0], no_sig_body,
+        "no-sig CloudCode payload must bypass JSON re-serialization"
+    );
+    assert_eq!(
+        seen[1], native_sig_body,
+        "native CloudCode signature payload must bypass JSON re-serialization"
+    );
+
+    server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cloudcode_builtin_sanitizes_agyc_signatures_preserves_native_and_injects_sentinel() {
+    let captured = Arc::new(Mutex::new(Vec::<(String, Bytes)>::new()));
+    let captured_srv = Arc::clone(&captured);
+    let mock_ccpa = Router::new()
+        .route(
+            "/v1internal:generateContent",
+            post({
+                let captured = Arc::clone(&captured_srv);
+                move |OriginalUri(uri): OriginalUri, body: Bytes| {
+                    let captured = Arc::clone(&captured);
+                    async move {
+                        captured.lock().unwrap().push((uri.path().to_string(), body));
+                        (
+                            StatusCode::OK,
+                            [(header::CONTENT_TYPE, "application/json")],
+                            r#"{"response":{"candidates":[{"content":{"parts":[{"text":"ok"}]}}],"usageMetadata":{"promptTokenCount":8,"candidatesTokenCount":3,"totalTokenCount":11}}}"#,
+                        )
+                    }
+                }
+            }),
+        )
+        .route(
+            "/v1internal:loadCodeAssist",
+            post(move |OriginalUri(uri): OriginalUri, body: Bytes| {
+                let captured = Arc::clone(&captured_srv);
+                async move {
+                    captured.lock().unwrap().push((uri.path().to_string(), body));
+                    (
+                        StatusCode::OK,
+                        [(header::CONTENT_TYPE, "application/json")],
+                        r#"{"cloudaicompanionProject":"sample-project"}"#,
+                    )
+                }
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let server = tokio::spawn(async move {
+        let _ = axum::serve(listener, mock_ccpa).await;
+    });
+    tokio::task::yield_now().await;
+
+    let mut cfg = companion_core::Config::default();
+    cfg.cloudcode.upstream = CloudCodeUpstream::Fixed(format!("http://{addr}"));
+    let state = ProxyState::from_config_with_options(
+        cfg,
+        Arc::new(NoopUsageSink),
+        ProxyStateOptions {
+            config_path: None,
+            auth_store: None,
+            env_fallback: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let app = build_router(state);
+
+    let aistudio_sig = companion_providers::gemini::encode_aistudio_thought_signature(
+        companion_providers::AISTUDIO_THOUGHT_SIGNATURE_PREFIX,
+        "AQIDBA==",
+    )
+    .unwrap();
+    let anthropic_sig = companion_providers::encode_anthropic_thinking_signature(
+        companion_providers::ANTHROPIC_THOUGHT_SIGNATURE_PREFIX,
+        &[companion_providers::AnthropicThinkingBlock::Thinking {
+            thinking: "thought text".to_string(),
+            signature: "anth_sig_1".to_string(),
+        }],
+    )
+    .unwrap();
+
+    let mixed_payload = serde_json::json!({
+        "model": "gemini-4-neon",
+        "stray": { "thoughtSignature": aistudio_sig },
+        "request": {
+            "contents": [
+                {
+                    "role": "model",
+                    "parts": [
+                        { "thought": true, "text": "native thought", "thoughtSignature": "native_sig_1" },
+                        { "functionCall": { "name": "native_tool", "args": {} }, "thoughtSignature": "native_sig_2" }
+                    ]
+                },
+                {
+                    "role": "model",
+                    "parts": [
+                        { "thought": true, "text": "codex reasoning", "thoughtSignature": "agyc:codex:v1:abc" },
+                        { "thoughtSignature": aistudio_sig },
+                        { "text": "", "thought_signature": anthropic_sig },
+                        { "text": "kept text", "thoughtSignature": "agyc:chat:v1:xyz" },
+                        { "functionCall": { "name": "switched_tool_a", "args": {} }, "thoughtSignature": aistudio_sig },
+                        { "functionCall": { "name": "switched_tool_b", "args": {} } }
+                    ]
+                },
+                {
+                    "role": "model",
+                    "parts": [
+                        { "thought": true, "thoughtSignature": aistudio_sig }
+                    ]
+                },
+                {
+                    "role": "model",
+                    "parts": [
+                        { "function_call": { "name": "snake_tool", "args": {} }, "thought_signature": "agyc:codex:v1:snake", "thoughtSignature": "agyc:codex:v1:camel" }
+                    ]
+                }
+            ]
+        }
+    });
+
+    let resp = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1internal:generateContent")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(mixed_payload.to_string()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), StatusCode::OK);
+    let _ = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+
+    // Non-generation CloudCode RPC must NOT be mutated even if `agyc:` appears.
+    let metadata_body =
+        Bytes::from_static(br#"{"metadata":{"thoughtSignature":"agyc:codex:v1:do-not-touch"}}"#);
+    let meta_resp = app
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1internal:loadCodeAssist")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(metadata_body.clone()))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(meta_resp.status(), StatusCode::OK);
+    let _ = axum::body::to_bytes(meta_resp.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+
+    let seen = captured.lock().unwrap();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(seen[0].0, "/v1internal:generateContent");
+    let sanitized: serde_json::Value = serde_json::from_slice(&seen[0].1).unwrap();
+    assert!(sanitized["stray"].get("thoughtSignature").is_none());
+
+    let contents = sanitized["request"]["contents"].as_array().unwrap();
+    assert_eq!(
+        contents.len(),
+        3,
+        "emptied carrier-only turn must be dropped; got: {contents:?}"
+    );
+
+    // Turn 0: native signatures and native thought:true part preserved untouched.
+    assert_eq!(contents[0]["parts"][0]["thought"], true);
+    assert_eq!(contents[0]["parts"][0]["thoughtSignature"], "native_sig_1");
+    assert_eq!(contents[0]["parts"][1]["thoughtSignature"], "native_sig_2");
+
+    // Turn 1: agyc:* thought/standalone/empty carrier parts dropped; kept text stripped;
+    // sentinel injected on first unsigned functionCall only.
+    let t1_parts = contents[1]["parts"].as_array().unwrap();
+    assert_eq!(t1_parts.len(), 3, "got: {t1_parts:?}");
+    assert_eq!(t1_parts[0], serde_json::json!({ "text": "kept text" }));
+    assert_eq!(
+        t1_parts[1]["thoughtSignature"],
+        "skip_thought_signature_validator"
+    );
+    assert!(t1_parts[2].get("thoughtSignature").is_none());
+
+    // Turn 2 (was index 3): snake_case function_call injects thought_signature and removes camelCase key.
+    let t2_part = &contents[2]["parts"][0];
+    assert_eq!(
+        t2_part["thought_signature"],
+        "skip_thought_signature_validator"
+    );
+    assert!(t2_part.get("thoughtSignature").is_none());
+
+    // Non-generation metadata RPC left byte-for-byte untouched.
+    assert_eq!(seen[1].0, "/v1internal:loadCodeAssist");
+    assert_eq!(seen[1].1, metadata_body);
+
+    server.abort();
 }

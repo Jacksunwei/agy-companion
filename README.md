@@ -87,7 +87,7 @@
 
 - **One model picker for every subscription** — Your **ChatGPT** plan, **Ollama Cloud** account, local **Ollama** models, **OpenRouter** key, **OpenCode Go** subscription, and **Gemini API** key appear in Antigravity's native model picker, right beside the built-in Antigravity models. Switch between them mid-project instead of leaving your editor. *(Microsoft Copilot and other OpenAI-compatible endpoints are next.)*
 - **Tiny and fast by construction** — One static Rust executable, with the entire side-panel UI compiled into the binary. Nothing else to install — no Node, Python, or Electron at runtime. It starts with Antigravity and answers on loopback.
-- **Byte-for-byte on the path that matters** — Gemini API requests are forwarded untouched, so implicit prompt caching keeps working and cache discounts still apply. Connected third-party models are translated in one hop and metered for input, cached, and output tokens.
+- **Cache-preserving Gemini & direct adapters** — Gemini API requests use deterministic canonical normalization and isolated thought signatures (with a zero-copy streaming fast-path when no signature is attached), so implicit prompt caching keeps working across turns and cache discounts still apply. Connected third-party models are translated in one hop and metered for input, cached, and output tokens.
 - **Live context, cache, and spend** — A native **Monitor | Usage | Settings** panel shows context-window fill, prompt-cache savings, per-model breakdowns, and daily/monthly cost. It records traffic for built-in Antigravity models even before you connect an account.
 - **No middleman** — Requests go straight from your machine to the provider you configured, through a local plugin sidecar that binds `127.0.0.1` only. Credentials stay in local owner-only files.
 - **Save frontier quota with `/lead-worker`** — Use the bundled [`lead-worker`](https://github.com/Jacksunwei/agy-companion/blob/main/plugin/skills/lead-worker/SKILL.md) skill (and companion [`worker`](https://github.com/Jacksunwei/agy-companion/blob/main/plugin/skills/worker/SKILL.md) skill) to pair a frontier Lead session with a fast, low-cost Worker session (such as `DeepSeek V4.1 Flash` via OpenCode Go, Ollama Cloud, or OpenRouter) for coding and test loops, with structured handoffs and independent read-only review.
@@ -96,7 +96,7 @@
 
 ## How it works
 
-Antigravity speaks the Gemini API. Antigravity Companion runs as a local Antigravity plugin sidecar on loopback: Gemini API traffic is passed through byte-for-byte, and OpenAI Codex, Ollama Cloud, Local Ollama, OpenRouter, and OpenCode Go turns are translated in one hop. The same stream feeds the side panel, which is how model picker entries, token usage, prompt-cache hits, and cost stay in sync. One Rust process, one loopback port, no cloud service in the middle.
+Antigravity speaks the Gemini API. Antigravity Companion runs as a local Antigravity plugin sidecar on loopback: Gemini API traffic runs through a deterministic canonical Gemini dialect with isolated thought signatures and a zero-copy streaming fast-path (preserving implicit prompt caching), while OpenAI Codex, Ollama Cloud, Local Ollama, OpenRouter, and OpenCode Go turns are translated in one hop. The same stream feeds the side panel, which is how model picker entries, token usage, prompt-cache hits, and cost stay in sync. One Rust process, one loopback port, no cloud service in the middle.
 
 ---
 

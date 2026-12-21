@@ -1,12 +1,14 @@
 ---
 status: accepted
-last_verified: 2026-12-08
+last_verified: 2026-12-20
 ---
 
 # ADR 0002: Reusable `ChatCompletionAdapter` & OpenRouter Backend Integration
 
 - **Status:** Accepted (amends [`docs/design/architecture.md`](../design/architecture.md) Milestone 4 & complements [ADR 0001](0001-ollama-native-adapter.md))
 - **Scope:** Outbound OpenRouter wire schema, composition-based `ChatCompletionAdapter` + `ChatCompletionDialect`, polymorphic `reasoning_details[]` round-tripping via base64 `thoughtSignature`, disjoint `M700..=M799` slot allocation, bijective `or--` proxy slugs, `usage.db` (`v4`) preservation with sibling `openrouter-quota.db`, and dark/dormant backend-first rollout.
+
+> **Update (2026-12):** `GeminiAdapter<AiStudioDialect>` later replaced AI Studio byte-for-byte pass-through and reactive `routes/thought_sig.rs` `400` retry with proactive canonical normalization and `agyc:aistudio:v1:` thought-signature isolation (while `routes/thought_sig.rs` now sanitizes foreign `agyc:*` signatures on CloudCode generation ingress). Historical context below is preserved verbatim.
 
 ---
 

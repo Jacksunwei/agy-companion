@@ -1,6 +1,6 @@
 ---
 status: canonical
-last_verified: 2026-12-14
+last_verified: 2026-12-20
 ---
 
 # Opt-In Local LLM Debug Cache (`dev-debug` Build-Only)
@@ -18,7 +18,7 @@ This subsystem adheres to [`docs/CHARTER.md`](../CHARTER.md) (`C1`, `C3`, `C5`) 
 | --- | --- |
 | **`C1 / S9` (Zero prompt/response retention in releases & defaults)** | 1. **Compile-time excluded from releases:** All Rust debug capture, `debug.json` handling, `/_api/{get,set}_debug_config` endpoints, and frontend debug toggle code sit behind Cargo feature `dev-debug` (off in `default = []`, release CI, and `--release`) and Vite `--mode dev-debug` module aliasing.<br>2. **Off by default in `dev-debug` builds:** Missing `debug.json` evaluates to `enabled: false` without creating files on disk; when disabled, no inference or CloudCode metadata captures are created.<br>3. **Isolated from durable stores:** Captured payloads never enter `usage.db`, quota DBs, `config.json`, or `proxy.log`; they write solely to `<runtime_data_dir>/debug/<conversation_id>/<YYYY-MM-DD_HH-MM-SS.mmm>_p<pid>_<provider>_<model>.json` (inference) or `<runtime_data_dir>/debug/_metadata/<YYYY-MM-DD_HH>.jsonl` (compact hourly metadata/control-plane requests, bodies omitted; retention at most `ttl_secs + 1h`) and expire automatically. |
 | **`C3 / S2 / S3` (Secret isolation & redaction)** | `redact.rs` strips/masks sensitive headers (`authorization`, `proxy-authorization`, `x-goog-api-key`, `x-api-key`, `api-key`, `x-sidecar-token`, `x-codeium-csrf-token`, `x-antigravity-csrf-token`, `cookie`, `set-cookie`, `x-goog-authuser`, `x-goog-user-project`), sensitive URL query parameters (`key`, `api_key`, `apikey`, `token`, `access_token`, `refresh_token`, `auth`, `secret`, `code`, `client_secret`), and literal `AIza...` / `Bearer ...` tokens in text, JSON strings, SSE/NDJSON frames, and error details. |
-| **`S4` (Pass-through & zero buffering delay)** | `DebugCaptureStream` and `tee_upstream_stream` tee bytes directly on `Poll::Ready(Some(Ok(bytes)))` without altering or delaying forwarded chunks. |
+| **`S4` (Canonical Gemini dialect, zero compression & zero buffering delay)** | `DebugCaptureStream` and `tee_upstream_stream` tee bytes directly on `Poll::Ready(Some(Ok(bytes)))` without altering or delaying forwarded chunks. |
 | **`C5 / S5` (Safe UI & `#![forbid(unsafe_code)]`)** | All 5 Rust crates enforce `#![forbid(unsafe_code)]`. Frontend debug code uses safe DOM helpers (`el()`, `textContent`), routes `/_api/*` exclusively through `ui/src/transport.ts`, and compiles cleanly within the single-file bundle limit. |
 | **`S6` (Fail-closed local I/O)** | `debug.json` and `debug/` cache files use `companion_core::fs_safe` (`0700` directory, `0600` atomic temp+rename files, symlink/FIFO/traversal rejection). |
 
@@ -59,7 +59,7 @@ flowchart LR
     end
 ```
 
-- **Zero-Breakage Provider Hooks (`tokio::task_local!`):** `companion-providers::dev_debug::ACTIVE_DEBUG_RECORDER` scopes an `Arc<UpstreamDebugRecorder>` around `forward_gemini` / `forward_raw` / CloudCode metadata (`forward_fetch_available_models`, `loadCodeAssist`, `listExperiments`) when `debug_config.enabled == true`. Adapters (`GeminiProvider`, `ResponsesAdapter`, `ChatCompletionAdapter`, `AnthropicMessagesAdapter`, `OllamaProvider`) and `CloudCodeClient` record translated upstream requests (including post-policy outbound headers) and raw upstream responses (streaming, unary, and non-2xx) across retries without modifying `ForwardRequest`.
+- **Zero-Breakage Provider Hooks (`tokio::task_local!`):** `companion-providers::dev_debug::ACTIVE_DEBUG_RECORDER` scopes an `Arc<UpstreamDebugRecorder>` around `forward_gemini` / `forward_raw` / CloudCode metadata (`forward_fetch_available_models`, `loadCodeAssist`, `listExperiments`) when `debug_config.enabled == true`. `routes/gemini.rs` and `routes/cloudcode.rs` capture raw inbound requests prior to normalization or `agyc:*` sanitization, while adapters (`GeminiProvider` / `GeminiAdapter<AiStudioDialect>`, `ResponsesAdapter`, `ChatCompletionAdapter`, `AnthropicMessagesAdapter`, `OllamaProvider`) and `CloudCodeClient` record normalized/translated outbound upstream requests (including post-policy outbound headers) and raw upstream responses (streaming, unary, and non-2xx) across retries without modifying `ForwardRequest`.
 - **Drop-Order Finalization:** `DebugCaptureStream<S>` drops `inner` (upstream translators and tees) before snapshotting `UpstreamDebugRecorder` and queueing `DebugCaptureRecord` onto a bounded `mpsc::channel(64)` via `try_send`.
 
 ---

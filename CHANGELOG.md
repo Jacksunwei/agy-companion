@@ -4,6 +4,10 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+### Changed
+- **Canonical Google AI Studio Gemini dialect & preserved implicit prompt caching** — Gemini API requests now use deterministic JSON normalization, isolated `agyc:aistudio:v1:` thought signatures, and a zero-copy non-signature streaming fast-path, preserving stable prompt prefixes and implicit cache hits across turns without reactive retry overhead; switching back to built-in Antigravity models strips foreign companion signatures automatically.
+- **Google AI Studio thinking effort routing & HTTP/2 keepalive** — Forwarded picker thinking-effort selections (`~e<effort>`) with per-model `XHigh` clamping (clamping `Gemini 4 Carbon`, `Gemini 4 Argon`, and Gemini 3 models to `High` while keeping `XHigh` for `Gemini Helium`, `Gemini 4 Neon`, and `Gemini 4 Hydrogen`), and enabled ALPN HTTP/2 with background keepalive probes.
+
 ## [0.5.5] - 2026-12-20
 
 ### Added

@@ -5,9 +5,11 @@ use std::time::{Duration, Instant};
 use axum::Router;
 use axum::body::Body;
 use axum::extract::OriginalUri;
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, HeaderValue, StatusCode};
 use axum::response::Response;
 use axum::routing::{any, get, post};
+use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use bytes::Bytes;
 use companion_core::{ApiKey, DEFAULT_TIMEOUT_SECS, GeminiConfig};
 use futures_util::{StreamExt, stream};
@@ -75,17 +77,17 @@ struct CapturedRequest {
     body: Bytes,
 }
 
-// 1. Task 2 Core: byte-for-byte forwarding + x-goog-api-key header + ?key= strip
+// 1. Task 2 Core: deterministic BTreeMap canonical JSON + N->N+1 prefix stability + cachedContent/tools untouched + x-goog-api-key + ?key= strip
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn forwards_exact_request_bytes_and_sets_x_goog_api_key_header() {
-    let captured = Arc::new(Mutex::new(None::<CapturedRequest>));
-    let captured_clone = Arc::clone(&captured);
+    let seen_requests = Arc::new(Mutex::new(Vec::<CapturedRequest>::new()));
+    let seen_clone = Arc::clone(&seen_requests);
 
     let router = Router::new().route(
         "/v1beta/models/{*rest}",
         post(
             move |OriginalUri(uri): OriginalUri, headers: HeaderMap, body: Bytes| {
-                let captured = Arc::clone(&captured_clone);
+                let seen_requests = Arc::clone(&seen_clone);
                 async move {
                     let api_key_header = headers
                         .get("x-goog-api-key")
@@ -95,7 +97,7 @@ async fn forwards_exact_request_bytes_and_sets_x_goog_api_key_header() {
                         .get(http::header::CONTENT_TYPE)
                         .and_then(|v| v.to_str().ok())
                         .map(str::to_owned);
-                    *captured.lock().await = Some(CapturedRequest {
+                    seen_requests.lock().await.push(CapturedRequest {
                         uri: uri.to_string(),
                         api_key_header,
                         content_type,
@@ -118,21 +120,22 @@ async fn forwards_exact_request_bytes_and_sets_x_goog_api_key_header() {
     let server = spawn_mock_server(router).await;
     let provider = provider_for(&server.base_url, Some("AIzaSyTestConfigured1234"), None);
 
-    let raw_payload = Bytes::from_static(
-        b"{\n  \"z_first\": 1,\n  \"contents\": [{\"parts\": [{\"text\": \"hello \xF0\x9F\x8C\x8D\"}]}]\n}\n",
+    // Turn 1: unsorted keys + cachedContent + tools[].parameters with Gemini OBJECT/nullable/propertyOrdering
+    let turn1_payload = Bytes::from_static(
+        b"{\n  \"z_first\": 1,\n  \"cachedContent\": \"cachedContents/abc-123\",\n  \"tools\": [{\"functionDeclarations\": [{\"name\": \"lookup\", \"parameters\": {\"type\": \"OBJECT\", \"nullable\": true, \"propertyOrdering\": [\"b\", \"a\"], \"properties\": {\"b\": {\"type\": \"STRING\"}, \"a\": {\"type\": \"INTEGER\"}}}}]}],\n  \"contents\": [{\"role\": \"user\", \"parts\": [{\"text\": \"hello \xF0\x9F\x8C\x8D\"}]}]\n}\n",
     );
 
     let resp = provider
         .forward_gemini(ForwardRequest {
             path_and_query: "/v1beta/models/gemini-4-hydrogen:generateContent?key=LEAK_ME&alt=json"
                 .to_string(),
-            body: raw_payload.clone(),
+            body: turn1_payload,
             content_type: Some("application/json; charset=utf-8".to_string()),
             api_key_override: None,
             conversation_id: None,
         })
         .await
-        .expect("forward_gemini should succeed");
+        .expect("forward_gemini turn 1 should succeed");
 
     assert_eq!(resp.status, 200);
     assert_eq!(
@@ -145,26 +148,59 @@ async fn forwards_exact_request_bytes_and_sets_x_goog_api_key_header() {
         br#"{"candidates":[{"content":{"parts":[{"text":"ok"}]}}]}"#
     );
 
-    let seen = captured
-        .lock()
+    // Turn 2 (N -> N+1): different whitespace & key order on prefix, plus appended turn
+    let turn2_payload = Bytes::from_static(
+        b"{\"tools\":[{\"function_declarations\":[{\"parameters\":{\"propertyOrdering\":[\"b\",\"a\"],\"nullable\":true,\"properties\":{\"a\":{\"type\":\"INTEGER\"},\"b\":{\"type\":\"STRING\"}},\"type\":\"OBJECT\"},\"name\":\"lookup\"}]}],\"contents\":[{\"parts\":[{\"text\":\"hello \xF0\x9F\x8C\x8D\"}],\"role\":\"user\"},{\"role\":\"assistant\",\"parts\":[{\"text\":\"ok\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"next\"}]}],\"cached_content\":\"cachedContents/abc-123\",\"z_first\":1}",
+    );
+    let resp2 = provider
+        .forward_gemini(ForwardRequest {
+            path_and_query: "/v1beta/models/gemini-4-hydrogen:generateContent?alt=json".to_string(),
+            body: turn2_payload,
+            content_type: Some("application/json; charset=utf-8".to_string()),
+            api_key_override: None,
+            conversation_id: None,
+        })
         .await
-        .clone()
-        .expect("upstream should have received request");
-    assert_eq!(seen.body, raw_payload);
+        .expect("forward_gemini turn 2 should succeed");
+    assert_eq!(resp2.status, 200);
+    let _ = collect_stream(resp2).await;
+
+    let captured = seen_requests.lock().await;
+    assert_eq!(captured.len(), 2);
+    let seen1 = &captured[0];
+    let seen2 = &captured[1];
+
+    // Deterministic sorted BTreeMap JSON with cachedContent & tools[].parameters untouched
+    let expected_turn1 = concat!(
+        r#"{"cachedContent":"cachedContents/abc-123","#,
+        r#""contents":[{"parts":[{"text":"hello 🌍"}],"role":"user"}],"#,
+        r#""tools":[{"functionDeclarations":[{"name":"lookup","parameters":{"nullable":true,"properties":{"a":{"type":"INTEGER"},"b":{"type":"STRING"}},"propertyOrdering":["b","a"],"type":"OBJECT"}}]}],"#,
+        r#""z_first":1}"#
+    );
+    assert_eq!(std::str::from_utf8(&seen1.body).unwrap(), expected_turn1);
+
+    // N -> N+1 prefix byte-stability: everything before the newly appended turn in `contents` matches!
+    let turn1_prefix_marker = r#"{"parts":[{"text":"hello 🌍"}],"role":"user"}"#;
+    let body1_str = std::str::from_utf8(&seen1.body).unwrap();
+    let body2_str = std::str::from_utf8(&seen2.body).unwrap();
+    let prefix_end = body1_str.find(turn1_prefix_marker).unwrap() + turn1_prefix_marker.len();
+    assert_eq!(&body1_str[..prefix_end], &body2_str[..prefix_end]);
+    assert!(body2_str.contains(r#"{"parts":[{"text":"ok"}],"role":"model"}"#));
+
     assert_eq!(
-        seen.api_key_header.as_deref(),
+        seen1.api_key_header.as_deref(),
         Some("AIzaSyTestConfigured1234")
     );
     assert_eq!(
-        seen.content_type.as_deref(),
+        seen1.content_type.as_deref(),
         Some("application/json; charset=utf-8")
     );
     assert_eq!(
-        seen.uri,
+        seen1.uri,
         "/v1beta/models/gemini-4-hydrogen:generateContent?alt=json"
     );
-    assert!(!seen.uri.contains("LEAK_ME"));
-    assert!(!seen.uri.to_ascii_lowercase().contains("key="));
+    assert!(!seen1.uri.contains("LEAK_ME"));
+    assert!(!seen1.uri.to_ascii_lowercase().contains("key="));
 }
 
 // 2. Task 2 Core: true unbuffered SSE streaming proof before EOF
@@ -2000,9 +2036,16 @@ async fn forwards_validated_retry_after_and_preserves_status_and_bytes_untouched
     let router = Router::new().route(
         "/v1beta/models/{*rest}",
         post(|body: Bytes| async move {
-            let mode = std::str::from_utf8(&body).unwrap_or("");
+            let mode = serde_json::from_slice::<serde_json::Value>(&body)
+                .ok()
+                .and_then(|v| {
+                    v.get("mode")
+                        .and_then(serde_json::Value::as_str)
+                        .map(str::to_owned)
+                })
+                .unwrap_or_default();
             let (status, retry_after, payload): (StatusCode, Option<HeaderValue>, &'static [u8]) =
-                match mode {
+                match mode.as_str() {
                     "429-delta" => (
                         StatusCode::TOO_MANY_REQUESTS,
                         Some(HeaderValue::from_static("30")),
@@ -2046,10 +2089,11 @@ async fn forwards_validated_retry_after_and_preserves_status_and_bytes_untouched
     let call = |mode: &'static str| {
         let provider = provider.clone();
         async move {
+            let body = Bytes::from(serde_json::json!({ "mode": mode }).to_string());
             let resp = provider
                 .forward_gemini(ForwardRequest {
                     path_and_query: "/v1beta/models/gemini-4-hydrogen:generateContent".to_string(),
-                    body: Bytes::from_static(mode.as_bytes()),
+                    body,
                     content_type: Some("application/json".to_string()),
                     api_key_override: None,
                     conversation_id: None,
@@ -2269,5 +2313,879 @@ async fn forward_gemini_unwraps_canonical_gemini_slug_and_rejects_malformed() {
             "/v1beta/models/gemini-4-hydrogen:generateContent",
             "/v1beta/models/gemini-4-hydrogen:streamGenerateContent?alt=sse",
         ]
+    );
+}
+
+// 18. Per-model supports_xhigh_thinking matrix (live Gemini 4 lab finding)
+#[test]
+fn supports_xhigh_thinking_matches_only_helium_neon_and_hydrogen() {
+    let dialect = AiStudioDialect::new(None).unwrap();
+    let expected_true = [
+        "gemini-helium",
+        "gemini-helium-preview",
+        "gemini-helium.1",
+        "models/gemini-helium",
+        "gemini-4-neon",
+        "gemini-4-neon-001",
+        "gemini-4-neon.v2",
+        "gemini-4-hydrogen",
+        "gemini-4-hydrogen-preview",
+        "models/GEMINI-4-HYDROGEN",
+    ];
+    for model in expected_true {
+        assert!(
+            supports_xhigh_thinking(model) && dialect.supports_xhigh_thinking(model),
+            "expected supports_xhigh_thinking=true for {model}"
+        );
+    }
+
+    let expected_false = [
+        "gemini-4-carbon",
+        "gemini-4-carbon-preview",
+        "gemini-4-argon",
+        "gemini-4-argon-001",
+        "models/gemini-4-carbon",
+        "models/gemini-4-argon",
+        "gemini-3.8-flash",
+        "gemini-3-flash-preview",
+        "gemini-3.1-pro-preview",
+        "gemini-2.5-pro",
+        "gemini-flash-latest",
+        "gemini-pro-latest",
+        "gemini-heliumx",
+        "gemini-4-neonate",
+        "unknown-model",
+    ];
+    for model in expected_false {
+        assert!(
+            !supports_xhigh_thinking(model) && !dialect.supports_xhigh_thinking(model),
+            "expected supports_xhigh_thinking=false for {model}"
+        );
+    }
+}
+
+// 19. thinkingConfig precedence, numeric ordinals, string forms, XHIGH clamping, and mutual exclusion
+#[test]
+fn normalize_thinking_config_enforces_precedence_and_xhigh_clamping() {
+    use companion_core::RoutingEffort;
+    use serde_json::json;
+
+    // 1. routed.effort overrides body thinkingLevel & thinkingBudget
+    let mut root = json!({
+        "generation_config": {
+            "thinking_config": {
+                "thinkingLevel": "LOW",
+                "thinking_budget": 4096,
+                "include_thoughts": true
+            },
+            "max_output_tokens": 1024
+        }
+    });
+    normalize_thinking_config(
+        root.as_object_mut().unwrap(),
+        Some(RoutingEffort::XHigh),
+        true,
+    );
+    assert_eq!(
+        root["generationConfig"],
+        json!({
+            "maxOutputTokens": 1024,
+            "thinkingConfig": {
+                "thinkingLevel": "XHIGH",
+                "includeThoughts": true
+            }
+        })
+    );
+    assert!(root.get("generation_config").is_none());
+
+    // Non-XHigh model clamps XHigh & Max -> "HIGH"
+    for effort in [RoutingEffort::XHigh, RoutingEffort::Max] {
+        let mut r = json!({"generationConfig": {"thinkingConfig": {"thinkingBudget": 2048}}});
+        normalize_thinking_config(r.as_object_mut().unwrap(), Some(effort), false);
+        assert_eq!(
+            r["generationConfig"]["thinkingConfig"],
+            json!({ "thinkingLevel": "HIGH" })
+        );
+    }
+
+    // Minimal / Low / Medium / High / Off / On
+    for (effort, expected) in [
+        (RoutingEffort::Minimal, json!({"thinkingLevel": "MINIMAL"})),
+        (RoutingEffort::Low, json!({"thinkingLevel": "LOW"})),
+        (RoutingEffort::Medium, json!({"thinkingLevel": "MEDIUM"})),
+        (RoutingEffort::High, json!({"thinkingLevel": "HIGH"})),
+        (
+            RoutingEffort::Off,
+            json!({"thinkingBudget": 0, "includeThoughts": false}),
+        ),
+    ] {
+        let mut r = json!({"generationConfig": {"thinkingConfig": {"thinkingLevel": "HIGH", "thinkingBudget": 123}}});
+        normalize_thinking_config(r.as_object_mut().unwrap(), Some(effort), true);
+        assert_eq!(r["generationConfig"]["thinkingConfig"], expected);
+    }
+
+    // RoutingEffort::On falls through to body thinkingConfig
+    let mut on_root = json!({"generationConfig": {"thinkingConfig": {"thinkingLevel": 5}}});
+    normalize_thinking_config(
+        on_root.as_object_mut().unwrap(),
+        Some(RoutingEffort::On),
+        false,
+    );
+    assert_eq!(
+        on_root["generationConfig"]["thinkingConfig"],
+        json!({ "thinkingLevel": "HIGH" })
+    );
+
+    // 2. Numeric ordinals 1..=7, 100, 200, and 0
+    for (num, supports_xhigh, expected_level) in [
+        (1, true, Some("LOW")),
+        (2, true, Some("MEDIUM")),
+        (3, true, Some("HIGH")),
+        (4, true, Some("MEDIUM")),
+        (5, true, Some("XHIGH")),
+        (6, true, Some("XHIGH")),
+        (7, true, Some("XHIGH")),
+        (100, true, Some("XHIGH")),
+        (200, true, Some("XHIGH")),
+        (5, false, Some("HIGH")),
+        (7, false, Some("HIGH")),
+        (200, false, Some("HIGH")),
+        (0, true, None),
+        (99, true, None),
+    ] {
+        let mut r = json!({"generationConfig": {"thinkingConfig": {"thinkingLevel": num, "thinkingBudget": 500}}});
+        normalize_thinking_config(r.as_object_mut().unwrap(), None, supports_xhigh);
+        match expected_level {
+            Some(lvl) => assert_eq!(
+                r["generationConfig"]["thinkingConfig"],
+                json!({ "thinkingLevel": lvl }),
+                "ordinal={num} xhigh={supports_xhigh}"
+            ),
+            None => assert_eq!(
+                r["generationConfig"]["thinkingConfig"],
+                json!({ "thinkingBudget": 500 }),
+                "ordinal={num}"
+            ),
+        }
+    }
+
+    // 3. String forms + empty thinkingConfig cleanup
+    for (raw, supports_xhigh, expected) in [
+        (
+            "THINKING_LEVEL_EXTRA_HIGH",
+            true,
+            Some(json!({"thinkingLevel": "XHIGH"})),
+        ),
+        (
+            "  very_high ",
+            false,
+            Some(json!({"thinkingLevel": "HIGH"})),
+        ),
+        (
+            "thinking_level_max",
+            false,
+            Some(json!({"thinkingLevel": "HIGH"})),
+        ),
+        (
+            "THINKING_LEVEL_OFF",
+            true,
+            Some(json!({"thinkingBudget": 0, "includeThoughts": false})),
+        ),
+        (
+            "none",
+            true,
+            Some(json!({"thinkingBudget": 0, "includeThoughts": false})),
+        ),
+        ("MODEL_DEFAULT", true, None),
+        ("UNSPECIFIED", true, None),
+        ("", true, None),
+    ] {
+        let mut r = json!({"generationConfig": {"thinkingConfig": {"thinkingLevel": raw}}});
+        normalize_thinking_config(r.as_object_mut().unwrap(), None, supports_xhigh);
+        assert_eq!(
+            r["generationConfig"].get("thinkingConfig").cloned(),
+            expected,
+            "raw={raw:?}"
+        );
+    }
+}
+
+// 20. agyc:aistudio:v1: decode-before-prefix encode/decode & foreign isolation
+#[test]
+fn aistudio_thought_signature_encode_decode_and_foreign_isolation() {
+    let raw_bytes = b"\x08\x01\x12\x20opaque-aistudio-sig-bytes";
+    let raw_b64 = STANDARD.encode(raw_bytes);
+    let url_safe_no_pad = URL_SAFE_NO_PAD.encode(raw_bytes);
+
+    let wrapped = encode_aistudio_thought_signature(AISTUDIO_THOUGHT_SIGNATURE_PREFIX, &raw_b64)
+        .expect("wrap standard b64");
+    assert_eq!(
+        encode_aistudio_thought_signature(AISTUDIO_THOUGHT_SIGNATURE_PREFIX, &url_safe_no_pad)
+            .as_deref(),
+        Some(wrapped.as_str())
+    );
+    // Idempotent if already wrapped
+    assert_eq!(
+        encode_aistudio_thought_signature(AISTUDIO_THOUGHT_SIGNATURE_PREFIX, &wrapped).as_deref(),
+        Some(wrapped.as_str())
+    );
+    // Sentinel and empty never wrapped
+    assert_eq!(
+        encode_aistudio_thought_signature(
+            AISTUDIO_THOUGHT_SIGNATURE_PREFIX,
+            SKIP_THOUGHT_SIGNATURE_VALIDATOR
+        ),
+        None
+    );
+
+    // Unwrap returns exact raw standard base64
+    let decoded = decode_aistudio_thought_signature(AISTUDIO_THOUGHT_SIGNATURE_PREFIX, &wrapped)
+        .expect("decode wrapped sig");
+    assert_eq!(decoded, raw_b64);
+
+    // Foreign prefixes, raw unprefixed bytes, and invalid base64 fail closed
+    for foreign in [
+        STANDARD.encode(b"agyc:codex:v1:{\"encrypted_content\":\"x\"}"),
+        STANDARD.encode(b"agyc:chat:v1:abc"),
+        STANDARD.encode(b"agyc:ocgo:v1:abc"),
+        STANDARD.encode(b"agyc:anthropic:v1:[]"),
+        STANDARD.encode(b"agyc:resp:v1:{}"),
+        raw_b64,
+        "!!!not-base64!!!".to_string(),
+        String::new(),
+    ] {
+        assert_eq!(
+            decode_aistudio_thought_signature(AISTUDIO_THOUGHT_SIGNATURE_PREFIX, &foreign),
+            None,
+            "must reject foreign/raw sig: {foreign}"
+        );
+    }
+}
+
+// 21. Comprehensive request normalization: envelope unwrap, role merge, carrier pruning, sentinel injection
+#[test]
+fn normalize_gemini_request_body_handles_envelope_roles_carriers_and_sentinels() {
+    use companion_core::RoutingEffort;
+    use serde_json::json;
+
+    let raw_sig = STANDARD.encode(b"native-aistudio-signature");
+    let wrapped_sig =
+        encode_aistudio_thought_signature(AISTUDIO_THOUGHT_SIGNATURE_PREFIX, &raw_sig).unwrap();
+    let foreign_codex_sig = STANDARD.encode(b"agyc:codex:v1:{\"encrypted_content\":\"x\"}");
+    let raw_cloudcode_sig = STANDARD.encode(b"cloudcode-vertex-opaque");
+
+    let resolved = ResolvedGeminiModel {
+        upstream_model: "gemini-4-carbon".to_string(),
+        canonical_model: "gemini-4-carbon".to_string(),
+        effort_override: Some(RoutingEffort::XHigh), // must clamp -> HIGH on carbon
+    };
+
+    let inbound = json!({
+        "project": "proj-1",
+        "model": "gemini-4-carbon",
+        "sessionId": "sess-123",
+        "request": {
+            "session_id": "sess-inner",
+            "metadata": {"trace": 1},
+            "requestType": "agent",
+            "project": "inner-proj",
+            "model": "inner-model",
+            "systemInstruction": "Initial string system prompt.",
+            "cachedContent": "cachedContents/keep-me",
+            "tools": [{
+                "function_declarations": [{
+                    "name": "do_thing",
+                    "parameters": {
+                        "type": "OBJECT",
+                        "nullable": true,
+                        "propertyOrdering": ["b", "a"],
+                        "properties": {"b": {"type": "STRING"}}
+                    }
+                }]
+            }],
+            "tool_config": {
+                "function_calling_config": {
+                    "mode": "ANY",
+                    "allowed_function_names": ["do_thing"]
+                }
+            },
+            "contents": [
+                {
+                    "role": "system",
+                    "parts": [
+                        {"text": "Thought ignored", "thought": true},
+                        {"text": "Appended system rule."}
+                    ]
+                },
+                {
+                    "role": "developer",
+                    "parts": [
+                        {"text": "Keep as user because functionCall"},
+                        {"function_call": {"name": "dev_fn", "args": {}}}
+                    ]
+                },
+                {
+                    "role": "user",
+                    "parts": [
+                        {"text": "hi"},
+                        {"text": "", "thoughtSignature": wrapped_sig},
+                        {"thoughtSignature": "stray"}
+                    ]
+                },
+                {
+                    "role": "user",
+                    "parts": [{"text": "", "thoughtSignature": "only-carrier"}]
+                },
+                {
+                    "role": "assistant",
+                    "parts": [
+                        {"text": "", "thought": true, "thought_signature": wrapped_sig},
+                        {"functionCall": {"name": "fn_one", "args": {}}, "thoughtSignature": wrapped_sig},
+                        {"functionCall": {"name": "fn_two", "args": {}}}
+                    ]
+                },
+                {
+                    "role": "model",
+                    "parts": [
+                        {"text": "Foreign CoT", "thought": true, "thoughtSignature": foreign_codex_sig},
+                        {"text": "", "thought": true},
+                        {"function_call": {"name": "fn_foreign_1", "args": {}}, "thoughtSignature": raw_cloudcode_sig},
+                        {"function_call": {"name": "fn_foreign_2", "args": {}}}
+                    ]
+                },
+                {
+                    "role": "tool",
+                    "parts": [{"function_response": {"name": "fn_foreign_1", "response": {"ok": true}}}]
+                }
+            ]
+        }
+    });
+
+    let out_bytes = request::normalize_gemini_request_body(
+        serde_json::to_string(&inbound).unwrap().as_bytes(),
+        &resolved,
+        AISTUDIO_THOUGHT_SIGNATURE_PREFIX,
+        false,
+        true,
+    )
+    .expect("normalization succeeds");
+
+    let out: serde_json::Value = serde_json::from_slice(&out_bytes).unwrap();
+
+    // Stripped wrapper fields
+    for stripped in [
+        "request",
+        "sessionId",
+        "session_id",
+        "metadata",
+        "requestType",
+        "project",
+        "model",
+    ] {
+        assert!(out.get(stripped).is_none(), "{stripped} should be stripped");
+    }
+
+    // systemInstruction string -> parts + merged system turn
+    assert_eq!(
+        out["systemInstruction"],
+        json!({
+            "parts": [
+                {"text": "Initial string system prompt."},
+                {"text": "Appended system rule."}
+            ]
+        })
+    );
+
+    // tools[].parameters & cachedContent untouched
+    assert_eq!(out["cachedContent"], json!("cachedContents/keep-me"));
+    assert_eq!(
+        out["tools"][0]["functionDeclarations"][0]["parameters"],
+        json!({
+            "type": "OBJECT",
+            "nullable": true,
+            "propertyOrdering": ["b", "a"],
+            "properties": {"b": {"type": "STRING"}}
+        })
+    );
+    assert_eq!(
+        out["toolConfig"]["functionCallingConfig"]["allowedFunctionNames"],
+        json!(["do_thing"])
+    );
+
+    // XHigh clamped to HIGH on carbon
+    assert_eq!(
+        out["generationConfig"]["thinkingConfig"],
+        json!({"thinkingLevel": "HIGH"})
+    );
+
+    let contents = out["contents"].as_array().unwrap();
+    // Turns: developer-with-fc -> user, user ("hi"), assistant -> model (unwrapped sigs),
+    // model (foreign stripped + sentinel on fn_foreign_1), tool -> user. Empty user carrier turn dropped!
+    assert_eq!(contents.len(), 5);
+    assert_eq!(contents[0]["role"], "user");
+    assert_eq!(
+        contents[0]["parts"],
+        json!([
+            {"text": "Keep as user because functionCall"},
+            {"functionCall": {"name": "dev_fn", "args": {}}}
+        ])
+    );
+    assert_eq!(contents[1]["role"], "user");
+    assert_eq!(contents[1]["parts"], json!([{"text": "hi"}]));
+
+    // Assistant turn unwrapped AI Studio sig, parallel 2nd functionCall left unsigned
+    assert_eq!(contents[2]["role"], "model");
+    assert_eq!(
+        contents[2]["parts"],
+        json!([
+            {"text": "", "thought": true, "thoughtSignature": raw_sig},
+            {"functionCall": {"name": "fn_one", "args": {}}, "thoughtSignature": raw_sig},
+            {"functionCall": {"name": "fn_two", "args": {}}}
+        ])
+    );
+
+    // Foreign model turn: foreign CoT & empty thought dropped; sentinel injected ONLY on 1st functionCall
+    assert_eq!(contents[3]["role"], "model");
+    assert_eq!(
+        contents[3]["parts"],
+        json!([
+            {"functionCall": {"name": "fn_foreign_1", "args": {}}, "thoughtSignature": SKIP_THOUGHT_SIGNATURE_VALIDATOR},
+            {"functionCall": {"name": "fn_foreign_2", "args": {}}}
+        ])
+    );
+
+    // Tool turn -> user
+    assert_eq!(contents[4]["role"], "user");
+    assert_eq!(
+        contents[4]["parts"],
+        json!([{"functionResponse": {"name": "fn_foreign_1", "response": {"ok": true}}}])
+    );
+}
+
+// 22. Fail-closed request validation (>64 MiB, invalid JSON, non-object JSON, non-gen :countTokens)
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn request_validation_fails_closed_locally_and_preserves_count_tokens() {
+    let seen_bodies = Arc::new(Mutex::new(Vec::<Bytes>::new()));
+    let seen_clone = Arc::clone(&seen_bodies);
+    let router = Router::new().route(
+        "/v1beta/models/{*rest}",
+        post(move |body: Bytes| {
+            let seen = Arc::clone(&seen_clone);
+            async move {
+                seen.lock().await.push(body);
+                (
+                    StatusCode::OK,
+                    [(header::CONTENT_TYPE, "application/json")],
+                    r#"{"totalTokens":42}"#,
+                )
+            }
+        }),
+    );
+    let server = spawn_mock_server(router).await;
+    let provider = provider_for(&server.base_url, Some("AIzaSyReqCapKey12345"), None);
+
+    // Invalid JSON and non-object JSON fail locally with 0 upstream hits
+    for bad in [
+        b"not-json".as_slice(),
+        b"[1,2,3]".as_slice(),
+        b"\"str\"".as_slice(),
+    ] {
+        let err = provider
+            .forward_gemini(ForwardRequest {
+                path_and_query: "/v1beta/models/gemini-4-hydrogen:generateContent".to_string(),
+                body: Bytes::copy_from_slice(bad),
+                content_type: None,
+                api_key_override: None,
+                conversation_id: None,
+            })
+            .await
+            .expect_err("must reject invalid JSON locally");
+        assert!(matches!(err, ProviderError::InvalidRequest(_)));
+    }
+
+    // > 64 MiB rejected locally with 0 upstream hits
+    let oversized = vec![b' '; MAX_GEMINI_REQUEST_BYTES + 1];
+    let err = provider
+        .forward_gemini(ForwardRequest {
+            path_and_query: "/v1beta/models/gemini-4-hydrogen:generateContent".to_string(),
+            body: Bytes::from(oversized),
+            content_type: None,
+            api_key_override: None,
+            conversation_id: None,
+        })
+        .await
+        .expect_err("must reject >64 MiB body");
+    assert!(matches!(err, ProviderError::InvalidRequest(_)));
+    assert!(seen_bodies.lock().await.is_empty());
+
+    // :countTokens preserves payload structure (deterministic BTreeMap) without injecting thinkingConfig
+    let resp = provider
+        .forward_gemini(ForwardRequest {
+            path_and_query: "/v1beta/models/gemini--gemini-4-hydrogen~ehigh:countTokens"
+                .to_string(),
+            body: Bytes::from_static(br#"{"z":1,"contents":[{"parts":[{"text":"hi"}]}]}"#),
+            content_type: None,
+            api_key_override: None,
+            conversation_id: None,
+        })
+        .await
+        .expect(":countTokens succeeds");
+    assert_eq!(resp.status, 200);
+    let recorded = seen_bodies.lock().await;
+    assert_eq!(
+        recorded.as_slice(),
+        &[Bytes::from_static(
+            br#"{"contents":[{"parts":[{"text":"hi"}]}],"z":1}"#
+        )]
+    );
+}
+
+// 23. Selective-mutation SSE translator: wrapping, BOM/CRLF/UTF-8 split, >1 MiB usage split, >16 MiB passthru
+#[test]
+fn gemini_sse_translator_wraps_signatures_splits_large_usage_and_passes_through_oversized() {
+    let raw_sig = STANDARD.encode(b"sse-raw-sig-bytes");
+    let wrapped_sig =
+        encode_aistudio_thought_signature(AISTUDIO_THOUGHT_SIGNATURE_PREFIX, &raw_sig).unwrap();
+
+    // (a) Non-sig fast-path preserves BOM, comments, CRLF, and split multi-byte UTF-8 untouched
+    let mut t_fast = GeminiSseTranslator::new(AISTUDIO_THOUGHT_SIGNATURE_PREFIX);
+    let raw_stream_bytes = b"\xEF\xBB\xBF: keepalive\r\ndata: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"hello \xF0\x9F\x8C\x8D\"}]}}]}\r\n\r\n";
+    let mut out_fast = Vec::new();
+    for chunk in raw_stream_bytes.chunks(5) {
+        for frame in t_fast.push_chunk(chunk).unwrap() {
+            out_fast.extend_from_slice(&frame);
+        }
+    }
+    for frame in t_fast.finish().unwrap() {
+        out_fast.extend_from_slice(&frame);
+    }
+    assert_eq!(out_fast.as_slice(), raw_stream_bytes);
+
+    // (b) Signature wrapping + false-positive text preservation + sentinel preservation
+    let mut t_wrap = GeminiSseTranslator::new(AISTUDIO_THOUGHT_SIGNATURE_PREFIX);
+    let false_positive_raw = b"data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"literal thoughtSignature word\"}]}}]}\r\n\r\n";
+    let fp_out = t_wrap.push_chunk(false_positive_raw).unwrap();
+    assert_eq!(fp_out.len(), 1);
+    assert_eq!(fp_out[0].as_ref(), false_positive_raw);
+
+    let sig_event = format!(
+        "data: {{\"candidates\":[{{\"content\":{{\"parts\":[{{\"thought\":true,\"text\":\"\",\"thought_signature\":\"{raw_sig}\"}},{{\"functionCall\":{{\"name\":\"f\"}},\"thoughtSignature\":\"{SKIP_THOUGHT_SIGNATURE_VALIDATOR}\"}}]}}}}]}}\n\n"
+    );
+    let wrapped_frames = t_wrap.push_chunk(sig_event.as_bytes()).unwrap();
+    assert_eq!(wrapped_frames.len(), 1);
+    let parsed: serde_json::Value = serde_json::from_slice(
+        wrapped_frames[0]
+            .as_ref()
+            .strip_prefix(b"data: ")
+            .unwrap()
+            .strip_suffix(b"\n\n")
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        parsed["candidates"][0]["content"]["parts"][0]["thoughtSignature"],
+        wrapped_sig
+    );
+    assert!(
+        parsed["candidates"][0]["content"]["parts"][0]
+            .get("thought_signature")
+            .is_none()
+    );
+    assert_eq!(
+        parsed["candidates"][0]["content"]["parts"][1]["thoughtSignature"],
+        SKIP_THOUGHT_SIGNATURE_VALIDATOR
+    );
+
+    // (c) > 1 MiB event with thoughtSignature + usageMetadata splits into 2 frames
+    let mut t_split = GeminiSseTranslator::with_limits(
+        AISTUDIO_THOUGHT_SIGNATURE_PREFIX,
+        MAX_GEMINI_SSE_PARSE_BYTES,
+        256,
+    );
+    let big_pad = "x".repeat(400);
+    let split_event = format!(
+        "data: {{\"responseId\":\"resp-split-1\",\"candidates\":[{{\"content\":{{\"parts\":[{{\"text\":\"{big_pad}\",\"thoughtSignature\":\"{raw_sig}\"}}]}}}}],\"usageMetadata\":{{\"promptTokenCount\":10,\"candidatesTokenCount\":20}}}}\n\n"
+    );
+    let split_frames = t_split.push_chunk(split_event.as_bytes()).unwrap();
+    assert_eq!(split_frames.len(), 2);
+    let f1: serde_json::Value = serde_json::from_slice(
+        split_frames[0]
+            .as_ref()
+            .strip_prefix(b"data: ")
+            .unwrap()
+            .strip_suffix(b"\n\n")
+            .unwrap(),
+    )
+    .unwrap();
+    let f2: serde_json::Value = serde_json::from_slice(
+        split_frames[1]
+            .as_ref()
+            .strip_prefix(b"data: ")
+            .unwrap()
+            .strip_suffix(b"\n\n")
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(f1.get("usageMetadata").is_none());
+    assert_eq!(f1["responseId"], "resp-split-1");
+    assert_eq!(
+        f1["candidates"][0]["content"]["parts"][0]["thoughtSignature"],
+        wrapped_sig
+    );
+    assert_eq!(
+        f2,
+        serde_json::json!({
+            "responseId": "resp-split-1",
+            "usageMetadata": {"promptTokenCount": 10, "candidatesTokenCount": 20}
+        })
+    );
+
+    // (d) > max_parse_bytes without thoughtSignature transitions to passthru until blank line, then resets!
+    let mut t_big = GeminiSseTranslator::with_limits(AISTUDIO_THOUGHT_SIGNATURE_PREFIX, 256, 1024);
+    let oversized_no_sig = format!(
+        "data: {{\"blob\":\"{}\",\"tail\":\"thoughtSignature\"}}\r\n\r\ndata: {{\"candidates\":[{{\"content\":{{\"parts\":[{{\"text\":\"next\",\"thoughtSignature\":\"{raw_sig}\"}}]}}}}]}}\n\n",
+        "A".repeat(400)
+    );
+    let mut out_big = Vec::new();
+    for chunk in oversized_no_sig.as_bytes().chunks(23) {
+        out_big.extend(t_big.push_chunk(chunk).unwrap());
+    }
+    out_big.extend(t_big.finish().unwrap());
+    let combined =
+        String::from_utf8(out_big.iter().flat_map(|b| b.iter().copied()).collect()).unwrap();
+    assert!(combined.contains(&"A".repeat(400)));
+    assert!(combined.contains(&wrapped_sig));
+
+    // (e) > max_parse_bytes WITH thoughtSignature before limit fails with ProviderError::Upstream
+    let mut t_fail = GeminiSseTranslator::with_limits(AISTUDIO_THOUGHT_SIGNATURE_PREFIX, 64, 1024);
+    let oversized_with_sig = format!(
+        "data: {{\"thoughtSignature\":\"{raw_sig}\",\"blob\":\"{}\"}}\n\n",
+        "B".repeat(128)
+    );
+    let err = t_fail
+        .push_chunk(oversized_with_sig.as_bytes())
+        .expect_err("oversized event with thoughtSignature before limit must fail");
+    assert!(matches!(err, ProviderError::Upstream(_)));
+}
+
+// 24. Unary, non-SSE JSON array wrapping, custom GeminiDialect, H2 keepalive, and end-to-end XHIGH clamping
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn custom_dialect_end_to_end_roundtrip_xhigh_clamping_and_array_wrapping() {
+    use crate::http_client::{OUTBOUND_H2_KEEPALIVE_INTERVAL, OUTBOUND_H2_KEEPALIVE_TIMEOUT};
+    use crate::responses::PreparedRequestAuth;
+    use companion_core::WakeDetector;
+
+    // Verify AiStudioDialect H2 keepalive uses shared 15s/10s constants
+    let ai_dialect = AiStudioDialect::new(None).unwrap();
+    assert_eq!(
+        ai_dialect.http2_keep_alive(),
+        Some((
+            OUTBOUND_H2_KEEPALIVE_INTERVAL,
+            OUTBOUND_H2_KEEPALIVE_TIMEOUT
+        ))
+    );
+    assert_eq!(OUTBOUND_H2_KEEPALIVE_INTERVAL, Duration::from_secs(15));
+    assert_eq!(OUTBOUND_H2_KEEPALIVE_TIMEOUT, Duration::from_secs(10));
+
+    let raw_sig = STANDARD.encode(b"upstream-gemini-sig");
+    let expected_wrapped =
+        encode_aistudio_thought_signature(AISTUDIO_THOUGHT_SIGNATURE_PREFIX, &raw_sig).unwrap();
+
+    let seen_requests = Arc::new(Mutex::new(Vec::<(String, serde_json::Value)>::new()));
+    let seen_clone = Arc::clone(&seen_requests);
+    let raw_sig_resp = raw_sig.clone();
+
+    let router = Router::new().route(
+        "/v1beta/models/{*rest}",
+        post(move |OriginalUri(uri): OriginalUri, body: Bytes| {
+            let seen = Arc::clone(&seen_clone);
+            let raw_sig_resp = raw_sig_resp.clone();
+            async move {
+                let parsed: serde_json::Value = serde_json::from_slice(&body).unwrap();
+                seen.lock().await.push((uri.to_string(), parsed));
+                if uri.to_string().contains("streamGenerateContent") {
+                    // Non-SSE JSON array response (:streamGenerateContent without alt=sse)
+                    let array_resp = serde_json::json!([
+                        {"candidates":[{"content":{"parts":[{"text":"part1"}]}}]},
+                        {"candidates":[{"content":{"parts":[{"text":"","thought":true,"thoughtSignature":raw_sig_resp}]}}]}
+                    ]);
+                    (
+                        StatusCode::OK,
+                        [(header::CONTENT_TYPE, "application/json")],
+                        array_resp.to_string(),
+                    )
+                } else {
+                    let unary_resp = serde_json::json!({
+                        "candidates":[{"content":{"parts":[{"functionCall":{"name":"tool"},"thoughtSignature":raw_sig_resp}]}}]
+                    });
+                    (
+                        StatusCode::OK,
+                        [(header::CONTENT_TYPE, "application/json")],
+                        unary_resp.to_string(),
+                    )
+                }
+            }
+        }),
+    );
+    let server = spawn_mock_server(router).await;
+    let provider = provider_for(&server.base_url, Some("AIzaSyRoundTrip12345"), None);
+
+    // 1. ~exhigh on gemini-4-carbon clamps to HIGH & wraps JSON array thoughtSignature
+    let resp1 = provider
+        .forward_gemini(ForwardRequest {
+            path_and_query: "/v1beta/models/gemini--gemini-4-carbon~exhigh:streamGenerateContent"
+                .to_string(),
+            body: Bytes::from_static(br#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#),
+            content_type: None,
+            api_key_override: None,
+            conversation_id: None,
+        })
+        .await
+        .expect("carbon array response ok");
+    let body1: serde_json::Value = serde_json::from_slice(&collect_stream(resp1).await).unwrap();
+    assert_eq!(
+        body1[1]["candidates"][0]["content"]["parts"][0]["thoughtSignature"],
+        expected_wrapped
+    );
+
+    // 2. ~exhigh on gemini-4-hydrogen emits XHIGH & unwraps Turn 1 agyc:aistudio:v1: back to raw_sig
+    let turn2_body = serde_json::json!({
+        "contents": [
+            {"role":"user","parts":[{"text":"hi"}]},
+            {"role":"model","parts":[{"text":"","thought":true,"thoughtSignature":expected_wrapped}]},
+            {"role":"user","parts":[{"text":"next"}]}
+        ]
+    });
+    let resp2 = provider
+        .forward_gemini(ForwardRequest {
+            path_and_query: "/v1beta/models/gemini--gemini-4-hydrogen~exhigh:generateContent"
+                .to_string(),
+            body: Bytes::from(turn2_body.to_string()),
+            content_type: None,
+            api_key_override: None,
+            conversation_id: None,
+        })
+        .await
+        .expect("hydrogen unary response ok");
+    let body2: serde_json::Value = serde_json::from_slice(&collect_stream(resp2).await).unwrap();
+    assert_eq!(
+        body2["candidates"][0]["content"]["parts"][0]["thoughtSignature"],
+        expected_wrapped
+    );
+
+    {
+        let captured = seen_requests.lock().await;
+        assert_eq!(captured.len(), 2);
+        assert_eq!(
+            captured[0].1["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+            "HIGH"
+        );
+        assert_eq!(
+            captured[1].1["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+            "XHIGH"
+        );
+        assert_eq!(
+            captured[1].1["contents"][1]["parts"][0]["thoughtSignature"],
+            raw_sig
+        );
+    }
+
+    // 3. Verify custom GeminiDialect works via GeminiAdapter::with_dialect
+    #[derive(Clone, Debug)]
+    struct TestCustomDialect;
+    impl GeminiDialect for TestCustomDialect {
+        type AuthContext = ();
+        fn provider_name(&self) -> &'static str {
+            "custom-gemini"
+        }
+        fn provider_display_name(&self) -> &'static str {
+            "Custom Gemini"
+        }
+        fn supports_xhigh_thinking(&self, _upstream_model: &str) -> bool {
+            false
+        }
+        fn resolve_model(&self, slug_or_model: &str) -> Result<ResolvedGeminiModel, ProviderError> {
+            Ok(ResolvedGeminiModel {
+                upstream_model: slug_or_model.to_string(),
+                canonical_model: slug_or_model.to_string(),
+                effort_override: None,
+            })
+        }
+        fn prepare_auth<'a>(
+            &'a self,
+            _api_key_override: Option<&'a str>,
+        ) -> crate::BoxFuture<'a, Result<PreparedRequestAuth<Self::AuthContext>, ProviderError>>
+        {
+            Box::pin(async {
+                Ok(PreparedRequestAuth {
+                    headers: vec![(
+                        GEMINI_API_KEY_HEADER,
+                        HeaderValue::from_static("custom-dialect-key"),
+                    )],
+                    context: (),
+                })
+            })
+        }
+    }
+
+    let custom_adapter = GeminiAdapter::with_dialect(
+        &server.base_url,
+        TestCustomDialect,
+        Duration::from_secs(30),
+        Arc::new(WakeDetector::new()),
+    )
+    .expect("construct custom GeminiAdapter");
+    assert_eq!(custom_adapter.name(), "custom-gemini");
+    assert_eq!(
+        custom_adapter.dialect().provider_display_name(),
+        "Custom Gemini"
+    );
+    let custom_resp = custom_adapter
+        .forward_gemini(ForwardRequest {
+            path_and_query: "/v1beta/models/custom-model:generateContent".to_string(),
+            body: Bytes::from_static(br#"{"contents":[]}"#),
+            content_type: None,
+            api_key_override: None,
+            conversation_id: None,
+        })
+        .await
+        .expect("custom dialect forward ok");
+    assert_eq!(custom_resp.status, 200);
+}
+
+// 25. Regression: gemini-4-helium supports XHIGH thinking per live Gemini 4 lab finding
+#[test]
+fn supports_xhigh_thinking_allows_gemini_4_helium_and_request_preserves_xhigh() {
+    use companion_core::RoutingEffort;
+
+    let dialect = AiStudioDialect::new(None).unwrap();
+    for model in [
+        "gemini-4-helium",
+        "models/gemini-4-helium",
+        "gemini-4-helium-preview",
+        "gemini-4-helium.1",
+    ] {
+        assert!(
+            supports_xhigh_thinking(model) && dialect.supports_xhigh_thinking(model),
+            "expected supports_xhigh_thinking=true for {model}"
+        );
+    }
+
+    let resolved = dialect
+        .resolve_model("gemini--gemini-4-helium~exhigh")
+        .expect("resolve gemini-4-helium~exhigh");
+    let out = request::normalize_gemini_request_body(
+        br#"{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}"#,
+        &resolved,
+        AISTUDIO_THOUGHT_SIGNATURE_PREFIX,
+        dialect.supports_xhigh_thinking(&resolved.upstream_model),
+        true,
+    )
+    .expect("normalize gemini-4-helium request");
+    let parsed: serde_json::Value = serde_json::from_slice(&out).unwrap();
+    assert_eq!(resolved.effort_override, Some(RoutingEffort::XHigh));
+    assert_eq!(
+        parsed["generationConfig"]["thinkingConfig"]["thinkingLevel"],
+        "XHIGH"
     );
 }
