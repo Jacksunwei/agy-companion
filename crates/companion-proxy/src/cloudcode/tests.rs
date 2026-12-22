@@ -369,12 +369,12 @@ fn merge_available_models_synthesizes_grouped_models_when_upstream_omits_or_empt
                     { "thinkingSuffix": "off", "thinkingDisplayName": "Off" },
                     { "thinkingSuffix": "on", "thinkingDisplayName": "On" }
                 ],
-                "defaultThinkingSuffix": "on"
+                "defaultThinkingSuffix": "off"
             })
         );
         assert_eq!(
             grouped["companion/glm-5.3"]["defaultThinkingSuffix"],
-            json!("high")
+            json!("max")
         );
 
         let group0 = merged["agentModelSorts"][0]["groups"][0]["modelIds"]
@@ -3870,8 +3870,8 @@ fn merge_available_models_all_providers_pins_ollama_effort_variants_m365_to_m392
     }
     assert_eq!(
         seen_enums.len(),
-        66,
-        "17 Gemini + 4 Helium + 14 Codex + 12 Ollama base/default + 16 Ollama extra effort + 3 Ollama Bool Off = 66 slots"
+        70,
+        "17 Gemini + 4 Helium + 14 Codex + 12 Ollama base/default + 16 Ollama extra effort + 3 Ollama Bool Off + 4 Ollama Levels Off = 70 slots"
     );
 
     // Gemini M334..=M350, Helium M1000..=M1003, and Codex M351..=M364 remain untouched.
@@ -3965,13 +3965,40 @@ fn merge_available_models_all_providers_pins_ollama_effort_variants_m365_to_m392
         );
     }
 
-    let effort_label_for = |suffix: &str| -> (&'static str, &'static str, i32) {
+    // M1100..=M1103 pin the 4 curated Ollama Cloud Levels { allow_disable: true } Off variants.
+    let expected_m1100_to_m1103 = [
+        ("companion/kimi-k3.1-pro-off", "MODEL_PLACEHOLDER_M1100"),
+        (
+            "companion/deepseek-v4.1-flash-off",
+            "MODEL_PLACEHOLDER_M1101",
+        ),
+        (
+            "companion/deepseek-v4-pro:0813-off",
+            "MODEL_PLACEHOLDER_M1102",
+        ),
+        ("companion/muse-spark-open-off", "MODEL_PLACEHOLDER_M1103"),
+    ];
+    for (key, slot) in expected_m1100_to_m1103 {
+        assert_eq!(
+            models[key]["model"], slot,
+            "Ollama Levels Off slot shifted for {key}"
+        );
+        assert_eq!(models[key]["supportsThinking"], false, "{key}");
+        assert!(models[key].get("thinkingLevel").is_none(), "{key}");
+        assert!(
+            models[key].get("supportsThoughtCirculation").is_none(),
+            "{key}"
+        );
+    }
+
+    let effort_label_for = |suffix: &str| -> (&'static str, &'static str, Option<i32>) {
         match suffix {
-            "low" => ("Low", "Low", 1),
-            "medium" => ("Medium", "Medium", 2),
-            "high" => ("High", "High", 3),
-            "max" => ("Max", "Max", 6),
-            "xhigh" => ("XHigh", "Extra", 7),
+            "off" => ("Off", "Off", None),
+            "low" => ("Low", "Low", Some(1)),
+            "medium" => ("Medium", "Medium", Some(2)),
+            "high" => ("High", "High", Some(3)),
+            "max" => ("Max", "Max", Some(6)),
+            "xhigh" => ("XHigh", "Extra", Some(7)),
             other => panic!("unexpected effort suffix {other}"),
         }
     };
@@ -3979,13 +4006,24 @@ fn merge_available_models_all_providers_pins_ollama_effort_variants_m365_to_m392
     for curated in companion_core::CURATED_OLLAMA_MODELS {
         let base_key = format!("companion/{}", curated.id);
         match curated.thinking {
-            companion_core::OllamaThinkingSupport::Levels { values, .. } => {
+            companion_core::OllamaThinkingSupport::Levels {
+                values,
+                default,
+                allow_disable,
+            } => {
                 assert!(
                     !models.contains_key(&base_key),
                     "Levels model {base_key} must emit effort variants instead of bare key"
                 );
+                let expected_suffixes: Vec<&str> = if allow_disable {
+                    std::iter::once("off")
+                        .chain(values.iter().copied())
+                        .collect()
+                } else {
+                    values.to_vec()
+                };
                 let variants = ollama_variants_for_model(curated.id);
-                assert_eq!(variants.len(), values.len());
+                assert_eq!(variants.len(), expected_suffixes.len());
                 let group = merged["groupedModels"]
                     .get(&base_key)
                     .unwrap_or_else(|| panic!("missing groupedModels entry for {base_key}"));
@@ -3993,21 +4031,16 @@ fn merge_available_models_all_providers_pins_ollama_effort_variants_m365_to_m392
                     group["displayName"],
                     format!("{} (Ollama)", curated.display_name)
                 );
-                let expected_default = if values.contains(&"medium") {
-                    "medium"
-                } else {
-                    "high"
-                };
                 assert_eq!(
-                    group["defaultThinkingSuffix"], expected_default,
+                    group["defaultThinkingSuffix"], default,
                     "unexpected defaultThinkingSuffix for {base_key}"
                 );
                 let supported_levels = group["supportedThinkingLevels"]
                     .as_array()
                     .expect("supportedThinkingLevels");
-                assert_eq!(supported_levels.len(), values.len());
+                assert_eq!(supported_levels.len(), expected_suffixes.len());
 
-                for (idx, suffix) in values.iter().enumerate() {
+                for (idx, suffix) in expected_suffixes.iter().enumerate() {
                     let (label_effort, grouped_name, thinking_level) = effort_label_for(suffix);
                     assert_eq!(variants[idx].suffix, *suffix);
                     assert_eq!(
@@ -4034,9 +4067,17 @@ fn merge_available_models_all_providers_pins_ollama_effort_variants_m365_to_m392
                     );
                     assert_eq!(entry["maxTokens"], curated.context_window);
                     assert_eq!(entry["maxOutputTokens"], curated.max_output_tokens);
-                    assert_eq!(entry["supportsThinking"], true);
-                    assert_eq!(entry["thinkingLevel"], thinking_level);
-                    assert_eq!(entry["supportsThoughtCirculation"], true);
+                    let expected_thinking = *suffix != "off";
+                    assert_eq!(entry["supportsThinking"], expected_thinking);
+                    assert_eq!(
+                        entry.get("thinkingLevel").and_then(Value::as_i64),
+                        thinking_level.map(i64::from)
+                    );
+                    if expected_thinking {
+                        assert_eq!(entry["supportsThoughtCirculation"], true);
+                    } else {
+                        assert!(entry.get("supportsThoughtCirculation").is_none());
+                    }
                     assert_eq!(entry["supportsImages"], curated.supports_vision);
                     assert_eq!(entry["supportsVideo"], false);
                     assert_eq!(entry["supportsPdf"], false);
@@ -4053,7 +4094,7 @@ fn merge_available_models_all_providers_pins_ollama_effort_variants_m365_to_m392
                     assert_eq!(checkpointer["maxTokenLimit"], curated.compaction_window);
                 }
             }
-            companion_core::OllamaThinkingSupport::Bool { .. } => {
+            companion_core::OllamaThinkingSupport::Bool { default } => {
                 assert!(
                     !models.contains_key(&base_key),
                     "Bool model {base_key} must emit -off/-on variants instead of bare key"
@@ -4067,7 +4108,10 @@ fn merge_available_models_all_providers_pins_ollama_effort_variants_m365_to_m392
                     group["displayName"],
                     format!("{} (Ollama)", curated.display_name)
                 );
-                assert_eq!(group["defaultThinkingSuffix"], "on");
+                assert_eq!(
+                    group["defaultThinkingSuffix"],
+                    if default { "on" } else { "off" }
+                );
                 assert_eq!(
                     group["supportedThinkingLevels"],
                     json!([
@@ -5064,8 +5108,8 @@ fn merge_available_models_all_providers_injects_icons_preserves_builtins_and_bou
     let full_models = full_val["models"].as_object_mut().unwrap();
     assert_eq!(
         full_models.len(),
-        70,
-        "expected all 70 slots incl Helium M1000..=M1003"
+        74,
+        "expected all 74 slots incl Helium M1000..=M1003 and Ollama Levels Off M1100..=M1103"
     );
     assert_eq!(
         full_models["companion/gemini-4-hydrogen-low"]["model"],

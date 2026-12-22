@@ -95,6 +95,14 @@ describe("OpenCode Go usage labels & pricing", () => {
     assert.equal(getModelListPrice("gemini-helium-on", "gemini"), null);
     assert.equal(formatModelLabel("gemini-helium-on", [], null, "gemini"), "gemini-helium-on");
     assert.deepEqual(getModelListPrice("hy4-off", "ollama"), MODEL_LIST_PRICES["hy4"]);
+    assert.deepEqual(getModelListPrice("companion/kimi-k3.1-pro-off"), getModelListPrice("kimi-k3.1-pro"));
+    assert.equal(formatModelLabel("companion/kimi-k3.1-pro-off", []), "Kimi K3.1 Pro");
+    assert.deepEqual(getModelListPrice("deepseek-v4.1-flash-off", "ollama"), getModelListPrice("deepseek-v4.1-flash", "ollama"));
+    assert.equal(formatModelLabel("deepseek-v4.1-flash-off", [], null, "ollama"), "DeepSeek V4.1 Flash");
+    assert.deepEqual(getModelListPrice("muse-spark-open-off", "ollama"), getModelListPrice("muse-spark-open", "ollama"));
+    assert.equal(formatModelLabel("muse-spark-open-off", [], null, "ollama"), "Muse Spark Open");
+    assert.deepEqual(getModelListPrice("deepseek-v4-pro:0813-off", "ollama"), getModelListPrice("deepseek-v4-pro:0813", "ollama"));
+    assert.equal(formatModelLabel("deepseek-v4-pro:0813-off", [], null, "ollama"), "DeepSeek V4 Pro");
 
     // Messages toggle/effort `-off` and `-on` variants for OpenCode Go must also strip suffixes.
     assert.deepEqual(getModelListPrice("companion/ocgo-minimax-m3-off"), getModelListPrice("minimax-m3", "opencode-go"));

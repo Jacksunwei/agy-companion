@@ -358,3 +358,79 @@ fn num_ctx_65536_reserves_quarter_output_and_preserves_headroom_above_32k_prompt
         41_779
     );
 }
+
+#[test]
+fn ollama_local_levels_allow_disable_emits_off_and_honors_declared_default() {
+    let upstream = br#"{
+        "models": {},
+        "defaultAgentModelId": "MODEL_PLACEHOLDER_M427",
+        "agentModelSorts": []
+    }"#;
+    let mut local_meta = HashMap::new();
+    local_meta.insert(
+        "kimi-local:latest".to_string(),
+        LocalOllamaModelInfo {
+            id: "kimi-local:latest".to_string(),
+            display_name: "Kimi Local".to_string(),
+            context_window: Some(131_072),
+            size_bytes: None,
+            parameter_size: None,
+            quantization_level: None,
+            family: Some("kimi".to_string()),
+            supports_tools: true,
+            supports_vision: false,
+            supports_thinking: true,
+            thinking_levels: vec!["low".into(), "high".into(), "max".into()],
+            thinking_default: Some("max".into()),
+            thinking_allow_disable: true,
+        },
+    );
+    let merged = crate::cloudcode::merge_available_models_with_ollama_local(
+        upstream,
+        &[],
+        "",
+        &[],
+        "",
+        &[],
+        "",
+        &[],
+        &HashMap::new(),
+        &[],
+        &["kimi-local:latest".to_string()],
+        &local_meta,
+        Some(32_768),
+    )
+    .expect("merge catalog");
+    let root: serde_json::Value = serde_json::from_slice(&merged).expect("json");
+    let base_key = "companion/olocal--kimi-local~clatest";
+    assert_eq!(
+        root["groupedModels"][base_key],
+        json!({
+            "displayName": "kimi-local (Ollama Local)",
+            "defaultThinkingSuffix": "max",
+            "supportedThinkingLevels": [
+                { "thinkingSuffix": "off", "thinkingDisplayName": "Off" },
+                { "thinkingSuffix": "low", "thinkingDisplayName": "Low" },
+                { "thinkingSuffix": "high", "thinkingDisplayName": "High" },
+                { "thinkingSuffix": "max", "thinkingDisplayName": "Max" }
+            ]
+        })
+    );
+    let off_entry = &root["models"][format!("{base_key}-off")];
+    assert_eq!(
+        off_entry["modelUrl"],
+        "gemini-api://olocal--kimi-local~clatest~eoff"
+    );
+    assert_eq!(off_entry["supportsThinking"], false);
+    assert!(off_entry.get("thinkingLevel").is_none());
+    let slot = off_entry["model"].as_str().unwrap();
+    let num: u32 = slot
+        .strip_prefix("MODEL_PLACEHOLDER_M")
+        .unwrap()
+        .parse()
+        .unwrap();
+    assert!(
+        (900..=999).contains(&num),
+        "expected M900..=M999, got {slot}"
+    );
+}
