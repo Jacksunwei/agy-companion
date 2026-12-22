@@ -499,6 +499,8 @@ pub(super) fn opencode_go_variants_for_model(picker_id: &str) -> Vec<&'static Th
     opencode_go_picker_efforts(upstream)
         .into_iter()
         .filter_map(|effort| match effort {
+            "off" => Some(&OFF_VARIANT),
+            "on" => Some(&ON_VARIANT),
             "low" => Some(&LOW_VARIANT),
             "medium" => Some(&MEDIUM_VARIANT),
             "high" => Some(&HIGH_VARIANT),

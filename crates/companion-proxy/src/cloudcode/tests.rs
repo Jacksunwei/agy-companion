@@ -6050,6 +6050,154 @@ fn opencode_go_effort_variants_form_one_thinking_group() {
     assert!(merged["groupedModels"].get("builtin").is_some());
 }
 
+#[test]
+fn opencode_go_none_and_high_models_emit_off_and_high_thinking_variants() {
+    let upstream = json!({
+        "models": { "builtin": { "model": "MODEL_PLACEHOLDER_M10", "displayName": "Builtin" } },
+        "groupedModels": { "builtin": { "displayName": "Builtin" } },
+        "agentModelSorts": [{
+            "displayName": "Recommended",
+            "groups": [{ "displayName": "Models", "modelIds": ["builtin"] }]
+        }]
+    });
+    let merged = merge_opencode_go_only(&upstream, &["ocgo-hy4", "ocgo-hy4-flash"]);
+    let models = merged["models"].as_object().unwrap();
+    let grouped = merged["groupedModels"].as_object().unwrap();
+
+    for (slug, label) in [("hy4", "Hy4"), ("hy4-flash", "Hy4 Flash")] {
+        let base_key = format!("companion/ocgo-{slug}");
+        assert!(
+            !models.contains_key(&base_key),
+            "grouped model {base_key} should not emit a flat entry"
+        );
+        assert_eq!(
+            grouped[&base_key],
+            json!({
+                "displayName": format!("{label} (OpenCode Go)"),
+                "defaultThinkingSuffix": "high",
+                "supportedThinkingLevels": [
+                    { "thinkingSuffix": "off", "thinkingDisplayName": "Off" },
+                    { "thinkingSuffix": "high", "thinkingDisplayName": "High" }
+                ]
+            })
+        );
+
+        let off_entry = &models[&format!("{base_key}-off")];
+        assert_eq!(
+            off_entry["displayName"],
+            format!("{label} (OpenCode Go) (Off)")
+        );
+        assert_eq!(
+            off_entry["modelUrl"],
+            format!("gemini-api://ocgo--{slug}~eoff")
+        );
+        assert_eq!(off_entry["supportsThinking"], false);
+        assert!(off_entry.get("thinkingLevel").is_none());
+        assert!(off_entry.get("supportsThoughtCirculation").is_none());
+
+        let high_entry = &models[&format!("{base_key}-high")];
+        assert_eq!(
+            high_entry["displayName"],
+            format!("{label} (OpenCode Go) (High)")
+        );
+        assert_eq!(
+            high_entry["modelUrl"],
+            format!("gemini-api://ocgo--{slug}~ehigh")
+        );
+        assert_eq!(high_entry["supportsThinking"], true);
+        assert_eq!(high_entry["thinkingLevel"], 3);
+        assert_eq!(high_entry["supportsThoughtCirculation"], true);
+    }
+}
+
+#[test]
+fn opencode_go_messages_toggle_models_emit_off_and_on_or_prepend_off() {
+    let upstream = json!({
+        "models": { "builtin": { "model": "MODEL_PLACEHOLDER_M10", "displayName": "Builtin" } },
+        "groupedModels": { "builtin": { "displayName": "Builtin" } },
+        "agentModelSorts": [{
+            "displayName": "Recommended",
+            "groups": [{ "displayName": "Models", "modelIds": ["builtin"] }]
+        }]
+    });
+    let merged = merge_opencode_go_only(
+        &upstream,
+        &[
+            "ocgo-minimax-m3",
+            "ocgo-qwen3.7-plus",
+            "ocgo-claude-haiku-5-5",
+            "ocgo-qwen4-max",
+        ],
+    );
+    let models = merged["models"].as_object().unwrap();
+    let grouped = merged["groupedModels"].as_object().unwrap();
+
+    for (slug, label) in [
+        ("minimax-m3", "MiniMax-M3"),
+        ("qwen3.7-plus", "Qwen3.7 Plus"),
+    ] {
+        let base_key = format!("companion/ocgo-{slug}");
+        assert!(
+            !models.contains_key(&base_key),
+            "grouped toggle model {base_key} should not emit a flat entry"
+        );
+        assert_eq!(
+            grouped[&base_key],
+            json!({
+                "displayName": format!("{label} (OpenCode Go)"),
+                "defaultThinkingSuffix": "on",
+                "supportedThinkingLevels": [
+                    { "thinkingSuffix": "off", "thinkingDisplayName": "Off" },
+                    { "thinkingSuffix": "on", "thinkingDisplayName": "On" }
+                ]
+            })
+        );
+
+        let off_entry = &models[&format!("{base_key}-off")];
+        assert_eq!(
+            off_entry["modelUrl"],
+            format!("gemini-api://ocgo--{slug}~eoff")
+        );
+        assert_eq!(off_entry["supportsThinking"], false);
+        assert!(off_entry.get("thinkingLevel").is_none());
+
+        let on_entry = &models[&format!("{base_key}-on")];
+        assert_eq!(
+            on_entry["modelUrl"],
+            format!("gemini-api://ocgo--{slug}~eon")
+        );
+        assert_eq!(on_entry["supportsThinking"], true);
+        assert!(on_entry.get("thinkingLevel").is_none());
+        assert_eq!(on_entry["supportsThoughtCirculation"], true);
+    }
+
+    for (slug, expected_default, expected_suffixes) in [
+        (
+            "claude-haiku-5-5",
+            "medium",
+            vec!["off", "low", "medium", "high", "xhigh", "max"],
+        ),
+        ("qwen4-max", "high", vec!["off", "low", "high", "xhigh"]),
+    ] {
+        let base_key = format!("companion/ocgo-{slug}");
+        let group = &grouped[&base_key];
+        assert_eq!(group["defaultThinkingSuffix"], expected_default);
+        let suffixes: Vec<&str> = group["supportedThinkingLevels"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["thinkingSuffix"].as_str().unwrap())
+            .collect();
+        assert_eq!(suffixes, expected_suffixes);
+        let off_entry = &models[&format!("{base_key}-off")];
+        assert_eq!(
+            off_entry["modelUrl"],
+            format!("gemini-api://ocgo--{slug}~eoff")
+        );
+        assert_eq!(off_entry["supportsThinking"], false);
+    }
+}
+
 #[derive(Clone, Default)]
 struct CapturingWarnSubscriber {
     events: Arc<Mutex<Vec<String>>>,

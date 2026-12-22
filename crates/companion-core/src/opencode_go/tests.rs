@@ -58,9 +58,15 @@ fn reasoning_efforts_drive_picker_variants_defaults_and_clamping() {
         opencode_go_picker_efforts("kimi-k3").is_empty(),
         "single effort"
     );
-    assert!(
-        opencode_go_picker_efforts("hy4").is_empty(),
-        "none/high only"
+    assert_eq!(
+        opencode_go_picker_efforts("hy4"),
+        vec!["off", "high"],
+        "none maps to off"
+    );
+    assert_eq!(opencode_go_picker_efforts("hy4-flash"), vec!["off", "high"]);
+    assert_eq!(
+        opencode_go_picker_efforts("gpt-6-luna"),
+        vec!["off", "low", "medium", "high", "xhigh", "max"]
     );
     assert!(opencode_go_picker_efforts("longcat-2.5").is_empty());
     assert!(opencode_go_picker_efforts("unknown-model").is_empty());
@@ -69,6 +75,8 @@ fn reasoning_efforts_drive_picker_variants_defaults_and_clamping() {
         opencode_go_default_effort("deepseek-v4.1-flash"),
         Some("high")
     );
+    assert_eq!(opencode_go_default_effort("hy4"), Some("high"));
+    assert_eq!(opencode_go_default_effort("hy4-flash"), Some("high"));
     assert_eq!(opencode_go_default_effort("grok-4.7"), Some("medium"));
     assert_eq!(opencode_go_default_effort("kimi-k3"), None);
 
@@ -107,6 +115,41 @@ fn reasoning_efforts_drive_picker_variants_defaults_and_clamping() {
         split_opencode_go_effort_suffix("deepseek-v4.1-flash-medium"),
         ("deepseek-v4.1-flash-medium", None),
         "unsupported effort suffix stays part of the ID"
+    );
+    assert_eq!(
+        split_opencode_go_effort_suffix("hy4-flash-off"),
+        ("hy4-flash", Some("off"))
+    );
+    assert_eq!(
+        split_opencode_go_effort_suffix("deepseek-v4.1-flash-off"),
+        ("deepseek-v4.1-flash-off", None),
+        "off suffix only splits when base model supports off/none"
+    );
+
+    // Single-effort "none"-only model is not a picker choice.
+    let none_only = OpenCodeGoCatalog::from_models_json(
+        br#"{"object":"list","data":[{"id":"none-only","type":"chat","capabilities":{"reasoning":{"supported":true,"effort":["none"]}},"api":{"chat-completions":{}}}]}"#,
+    )
+    .unwrap();
+    assert!(none_only.picker_efforts("none-only").is_empty());
+}
+
+#[test]
+fn live_catalog_none_default_effort_maps_to_off_picker_default() {
+    let _guard = LiveCatalogGuard::acquire();
+    let json = br#"{"object":"list","data":[
+      {"id":"hy4-live","type":"chat",
+       "capabilities":{"reasoning":{"supported":true,"effort":["none","high"],"default":{"type":"effort","value":"none"}}},
+       "api":{"chat-completions":{}}}
+    ]}"#;
+    let catalog = OpenCodeGoCatalog::from_models_json(json).unwrap();
+    install_opencode_go_catalog(catalog);
+
+    assert_eq!(opencode_go_picker_efforts("hy4-live"), vec!["off", "high"]);
+    assert_eq!(opencode_go_default_effort("hy4-live"), Some("off"));
+    assert_eq!(
+        split_opencode_go_effort_suffix("hy4-live-off"),
+        ("hy4-live", Some("off"))
     );
 }
 
@@ -1431,4 +1474,99 @@ fn curated_messages_models_seed_matches_live_catalog_capabilities() {
     );
     assert_eq!(opencode_go_default_effort("qwen4-max"), Some("high"));
     assert_eq!(opencode_go_default_effort("qwen3.8-max"), Some("medium"));
+}
+
+#[test]
+fn messages_reasoning_toggle_exposes_off_and_on_picker_efforts_only_on_messages() {
+    let _guard = LiveCatalogGuard::acquire();
+    // Seed OpenCode Go models across all thinking profiles.
+    assert_eq!(opencode_go_picker_efforts("hy4"), vec!["off", "high"]);
+    assert_eq!(opencode_go_default_effort("hy4"), Some("high"));
+    assert_eq!(opencode_go_picker_efforts("hy4-flash"), vec!["off", "high"]);
+    assert_eq!(opencode_go_default_effort("hy4-flash"), Some("high"));
+    assert_eq!(
+        opencode_go_picker_efforts("gpt-6-luna"),
+        vec!["off", "low", "medium", "high", "xhigh", "max"]
+    );
+    assert_eq!(opencode_go_default_effort("gpt-6-luna"), Some("medium"));
+    assert_eq!(
+        opencode_go_picker_efforts("gpt-5.6-luna"),
+        vec!["off", "low", "medium", "high", "xhigh", "max"]
+    );
+    assert_eq!(opencode_go_default_effort("gpt-5.6-luna"), Some("medium"));
+    assert_eq!(
+        opencode_go_picker_efforts("claude-haiku-5-5"),
+        vec!["off", "low", "medium", "high", "xhigh", "max"]
+    );
+    assert_eq!(
+        opencode_go_default_effort("claude-haiku-5-5"),
+        Some("medium")
+    );
+    assert_eq!(
+        opencode_go_picker_efforts("qwen4-max"),
+        vec!["off", "low", "high", "xhigh"]
+    );
+    assert_eq!(opencode_go_default_effort("qwen4-max"), Some("high"));
+    assert_eq!(
+        opencode_go_picker_efforts("qwen3.8-max"),
+        vec!["off", "low", "medium", "xhigh"]
+    );
+    assert_eq!(opencode_go_default_effort("qwen3.8-max"), Some("medium"));
+    assert_eq!(
+        opencode_go_picker_efforts("qwen3.8-flash"),
+        vec!["off", "low", "medium", "xhigh"]
+    );
+    assert_eq!(opencode_go_default_effort("qwen3.8-flash"), Some("medium"));
+    assert_eq!(opencode_go_picker_efforts("minimax-m3"), vec!["off", "on"]);
+    assert_eq!(opencode_go_default_effort("minimax-m3"), Some("on"));
+    assert_eq!(
+        opencode_go_picker_efforts("qwen3.7-plus"),
+        vec!["off", "on"]
+    );
+    assert_eq!(opencode_go_default_effort("qwen3.7-plus"), Some("on"));
+
+    assert_eq!(
+        split_opencode_go_effort_suffix("minimax-m3-on"),
+        ("minimax-m3", Some("on"))
+    );
+    assert_eq!(
+        split_opencode_go_effort_suffix("minimax-m3-off"),
+        ("minimax-m3", Some("off"))
+    );
+    assert_eq!(
+        split_opencode_go_effort_suffix("qwen3.7-plus-on"),
+        ("qwen3.7-plus", Some("on"))
+    );
+    assert_eq!(
+        split_opencode_go_effort_suffix("qwen3.7-plus-off"),
+        ("qwen3.7-plus", Some("off"))
+    );
+    assert_eq!(
+        split_opencode_go_effort_suffix("claude-haiku-5-5-off"),
+        ("claude-haiku-5-5", Some("off"))
+    );
+    assert_eq!(
+        split_opencode_go_effort_suffix("hy4-on"),
+        ("hy4-on", None),
+        "on suffix only splits for toggle-only models"
+    );
+
+    // Non-Messages chat-completions models with `toggle: true` must NOT synthesize off/on
+    // without an explicit `"none"` in `capabilities.reasoning.effort`.
+    let live = OpenCodeGoCatalog::from_models_json(
+        br#"{"object":"list","data":[
+          {"id":"longcat-2.5","type":"chat",
+           "capabilities":{"reasoning":{"supported":true,"toggle":true}},
+           "api":{"chat-completions":{}}},
+          {"id":"deepseek-v4.1-flash-fast","type":"chat",
+           "capabilities":{"reasoning":{"supported":true,"toggle":true,"effort":["low","high","max"]}},
+           "api":{"chat-completions":{}}}
+        ]}"#,
+    )
+    .unwrap();
+    assert!(live.picker_efforts("longcat-2.5").is_empty());
+    assert_eq!(
+        live.picker_efforts("deepseek-v4.1-flash-fast"),
+        vec!["low", "high", "max"]
+    );
 }

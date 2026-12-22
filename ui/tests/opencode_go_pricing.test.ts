@@ -77,6 +77,40 @@ describe("OpenCode Go usage labels & pricing", () => {
     assert.equal(getModelContextWindow("ocgo-grok-4.7-high"), 500_000);
     assert.equal(formatModelLabel("qwen4-max-high", [], null, "opencode-go"), "Qwen4 Max");
 
+    // Picker/legacy `-off` variants for OpenCode Go `"none"`-capable models (hy4-flash, gpt-6-luna, gpt-5.6-luna)
+    // must strip `-off` for pricing, context window, and display label just like `-high` variants.
+    assert.deepEqual(getModelListPrice("companion/ocgo-hy4-flash-off"), getModelListPrice("ocgo-hy4-flash-high"));
+    assert.equal(getModelContextWindow("companion/ocgo-hy4-flash-off"), 1_048_576);
+    assert.equal(formatModelLabel("companion/ocgo-hy4-flash-off", []), "Hy4 Flash");
+    assert.deepEqual(getModelListPrice("ocgo-hy4-flash-off"), getModelListPrice("hy4-flash", "opencode-go"));
+    assert.equal(formatModelLabel("hy4-flash-off", [], null, "opencode-go"), "Hy4 Flash");
+    assert.deepEqual(getModelListPrice("ocgo-gpt-6-luna-off"), getModelListPrice("gpt-6-luna", "opencode-go"));
+    assert.equal(formatModelLabel("companion/ocgo-gpt-6-luna-off", []), "GPT-6 Luna");
+    assert.deepEqual(getModelListPrice("ocgo-gpt-5.6-luna-off"), getModelListPrice("gpt-5.6-luna", "opencode-go"));
+    assert.equal(getModelContextWindow("companion/ocgo-gpt-5.6-luna-off"), 1_050_000);
+    assert.equal(formatModelLabel("companion/ocgo-gpt-5.6-luna-off", []), "GPT-5.6 Luna");
+    // Non-OpenCode-Go, non-curated `-off`/`-on` IDs must remain unaffected, while curated Ollama bool IDs still strip `-off`.
+    assert.equal(getModelListPrice("gemini-helium-off", "gemini"), null);
+    assert.equal(formatModelLabel("gemini-helium-off", [], null, "gemini"), "gemini-helium-off");
+    assert.equal(getModelListPrice("gemini-helium-on", "gemini"), null);
+    assert.equal(formatModelLabel("gemini-helium-on", [], null, "gemini"), "gemini-helium-on");
+    assert.deepEqual(getModelListPrice("hy4-off", "ollama"), MODEL_LIST_PRICES["hy4"]);
+
+    // Messages toggle/effort `-off` and `-on` variants for OpenCode Go must also strip suffixes.
+    assert.deepEqual(getModelListPrice("companion/ocgo-minimax-m3-off"), getModelListPrice("minimax-m3", "opencode-go"));
+    assert.deepEqual(getModelListPrice("companion/ocgo-minimax-m3-on"), getModelListPrice("minimax-m3", "opencode-go"));
+    assert.equal(getModelContextWindow("companion/ocgo-minimax-m3-off"), 1_000_000);
+    assert.equal(getModelContextWindow("companion/ocgo-minimax-m3-on"), 1_000_000);
+    assert.equal(formatModelLabel("companion/ocgo-minimax-m3-off", []), "MiniMax-M3");
+    assert.equal(formatModelLabel("companion/ocgo-minimax-m3-on", []), "MiniMax-M3");
+    assert.deepEqual(getModelListPrice("companion/ocgo-qwen3.7-plus-off"), getModelListPrice("qwen3.7-plus", "opencode-go"));
+    assert.deepEqual(getModelListPrice("companion/ocgo-qwen3.7-plus-on"), getModelListPrice("qwen3.7-plus", "opencode-go"));
+    assert.equal(formatModelLabel("companion/ocgo-qwen3.7-plus-off", []), "Qwen3.7 Plus");
+    assert.equal(formatModelLabel("companion/ocgo-qwen3.7-plus-on", []), "Qwen3.7 Plus");
+    assert.deepEqual(getModelListPrice("companion/ocgo-claude-haiku-5-5-off"), getModelListPrice("claude-haiku-5-5", "opencode-go"));
+    assert.equal(getModelContextWindow("companion/ocgo-claude-haiku-5-5-off"), 1_000_000);
+    assert.equal(formatModelLabel("companion/ocgo-claude-haiku-5-5-off", []), "Claude Haiku 5.5");
+
     // Live probe: haiku cold (20 + 5983 written) and warm (5983 read) costs.
     const probeCold = estimateTokensCost("ocgo-claude-haiku-5-5", {
       inputTokens: 6003,

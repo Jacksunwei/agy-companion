@@ -127,7 +127,6 @@ impl ChatCompletionDialect for OpenCodeGoDialect {
         gemini_root: &Map<String, Value>,
     ) {
         let effort = match resolved.effort_override {
-            Some(RoutingEffort::Off) => None,
             Some(RoutingEffort::On) | None => requested_effort_from_gemini_root(gemini_root)
                 .and_then(|wanted| resolve_opencode_go_effort(&resolved.upstream_model, wanted)),
             Some(eff) => routing_effort_to_opencode_go(eff)
@@ -191,7 +190,15 @@ impl ResponsesDialect for OpenCodeGoResponsesDialect {
         }
         let (disable_reasoning, effort_override) = match routed.effort {
             None | Some(RoutingEffort::On) => (false, None),
-            Some(RoutingEffort::Off) => (true, None),
+            Some(RoutingEffort::Off) => {
+                if resolve_opencode_go_effort(&routed.target.upstream_model, OpenCodeGoEffort::Off)
+                    .is_some()
+                {
+                    (false, Some("off".to_string()))
+                } else {
+                    (true, None)
+                }
+            }
             Some(eff) => (false, Some(eff.as_str().to_string())),
         };
         Ok(ResolvedResponsesModel {

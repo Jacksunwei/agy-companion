@@ -749,7 +749,8 @@ impl OpenCodeGoEffort {
 }
 
 /// Effort levels Antigravity's picker can label (`EFFORT_LABEL_RE`), in display order.
-const PICKER_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+/// Upstream `"none"` is mapped to picker suffix `"off"`.
+const PICKER_EFFORTS: [&str; 6] = ["off", "low", "medium", "high", "xhigh", "max"];
 
 /// Upstream `reasoning_effort` (or `output_config.effort` on Messages) values a model accepts, from the catalog in effect. Empty means
 /// the model takes no effort parameter (or is unknown).
@@ -763,17 +764,18 @@ pub fn opencode_go_picker_efforts(upstream_id: &str) -> Vec<&'static str> {
     opencode_go_catalog().picker_efforts(upstream_id)
 }
 
-/// Picker effort preselected for a model: the upstream default when it is a picker effort,
-/// else `medium`, else `high`, else the first.
+/// Picker effort preselected for a model: the upstream default (mapping `"none"` to `"off"`)
+/// when it is a picker effort, else `medium`, else `high`, else the first.
 pub fn opencode_go_default_effort(upstream_id: &str) -> Option<&'static str> {
     let efforts = opencode_go_picker_efforts(upstream_id);
     if let Some(upstream_default) = find_opencode_go_model(upstream_id)
         .and_then(|m| m.default_effort)
+        .map(|e| if e == "none" { "off" } else { e })
         .filter(|e| efforts.contains(e))
     {
         return Some(upstream_default);
     }
-    ["medium", "high"]
+    ["medium", "high", "on"]
         .into_iter()
         .find(|e| efforts.contains(e))
         .or_else(|| efforts.first().copied())
@@ -816,10 +818,25 @@ impl OpenCodeGoCatalog {
         let Some(model) = self.find(upstream_id) else {
             return Vec::new();
         };
-        let efforts: Vec<&'static str> = PICKER_EFFORTS
+        let mut efforts: Vec<&'static str> = PICKER_EFFORTS
             .into_iter()
-            .filter(|e| model.efforts.contains(e))
+            .filter(|&picker_effort| {
+                let upstream_effort = if picker_effort == "off" {
+                    "none"
+                } else {
+                    picker_effort
+                };
+                model.efforts.contains(&upstream_effort)
+            })
             .collect();
+        if model.api == OpenCodeGoApi::Messages && model.reasoning_toggle {
+            if efforts.is_empty() {
+                return vec!["off", "on"];
+            }
+            if !efforts.contains(&"off") {
+                efforts.insert(0, "off");
+            }
+        }
         if efforts.len() >= 2 {
             efforts
         } else {
@@ -832,7 +849,7 @@ impl OpenCodeGoCatalog {
         if self.find(upstream_id).is_some() {
             return (upstream_id, None);
         }
-        for effort in PICKER_EFFORTS {
+        for effort in PICKER_EFFORTS.into_iter().chain(["on"]) {
             if let Some(base) = upstream_id
                 .strip_suffix(effort)
                 .and_then(|rest| rest.strip_suffix('-'))

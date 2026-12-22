@@ -400,13 +400,16 @@ const CURATED_BOOL_OLLAMA_IDS: ReadonlySet<string> = new Set([
   "gemma4:31b",
 ]);
 
-function canonicalizeForPricing(norm: string): string {
+function canonicalizeForPricing(norm: string, isOpenCodeGo = false): string {
   let s = norm.replace(/@\d{8}$/, "");
   const boolOllama = /^(.+)-(?:on|off)$/.exec(s);
   if (boolOllama && CURATED_BOOL_OLLAMA_IDS.has(boolOllama[1])) {
     return boolOllama[1];
   }
-  s = s.replace(/-(?:low|medium|high|max|xhigh)$/, "");
+  s = s.replace(
+    isOpenCodeGo ? /-(?:off|on|low|medium|high|max|xhigh)$/ : /-(?:low|medium|high|max|xhigh)$/,
+    "",
+  );
   s = s.replace(/-tiered$/, "");
   s = s.replace(/-(?:\d{8}|\d{4}-\d{2}-\d{2})$/, "");
   s = s.replace(/-(?:preview|latest|thinking)$/, "");
@@ -432,7 +435,7 @@ export function getModelListPrice(modelId: string, provider?: string): ModelList
     if (liveExact) return liveExact;
     const exact = OPENCODE_GO_LIST_PRICES[upstream];
     if (exact) return exact;
-    const canonical = canonicalizeForPricing(upstream);
+    const canonical = canonicalizeForPricing(upstream, true);
     const liveCanonical = liveOpenCodeGoPrices.get(canonical);
     if (liveCanonical) return liveCanonical;
     const canonicalMatch = OPENCODE_GO_LIST_PRICES[canonical];
@@ -491,7 +494,7 @@ export function getModelContextWindow(modelId: string, provider?: string): numbe
   if (isOpenCodeGo) {
     const curatedCtx =
       CURATED_OPENCODE_GO_MODELS[upstream]?.contextWindow ??
-      CURATED_OPENCODE_GO_MODELS[canonicalizeForPricing(upstream)]?.contextWindow;
+      CURATED_OPENCODE_GO_MODELS[canonicalizeForPricing(upstream, true)]?.contextWindow;
     if (curatedCtx !== undefined) return curatedCtx;
   }
   const norm = lookupStaticPlaceholder(upstream)?.id ?? upstream;
@@ -786,7 +789,7 @@ export function formatModelLabel(
     const cleanDisplay = stripPickerProviderSuffix(displayName ?? "");
     const rawLabel =
       CURATED_OPENCODE_GO_MODELS[upstream]?.displayName ??
-      CURATED_OPENCODE_GO_MODELS[canonicalizeForPricing(upstream)]?.displayName ??
+      CURATED_OPENCODE_GO_MODELS[canonicalizeForPricing(upstream, true)]?.displayName ??
       (cleanDisplay || upstream || "Unknown model");
     return stripPickerProviderSuffix(rawLabel) || "Unknown model";
   }

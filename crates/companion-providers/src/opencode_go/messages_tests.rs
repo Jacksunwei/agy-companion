@@ -856,3 +856,90 @@ async fn session_switching_between_qwen_and_claude_isolates_signatures_and_retai
     assert_eq!(haiku_assistant_blocks[0]["signature"], "sig_sse_1");
     assert_eq!(sent_haiku["thinking"]["type"], "adaptive");
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn opencode_go_messages_off_and_on_suffixes_map_to_disabled_or_enabled_thinking() {
+    let _guard = LiveCatalogGuard::acquire().await;
+    let seen: Seen = Arc::default();
+    let p = provider(spawn_messages_mock(Arc::clone(&seen)).await);
+
+    let with_high_cfg = json!({
+        "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }],
+        "generationConfig": { "thinkingConfig": { "thinkingLevel": "HIGH" } }
+    })
+    .to_string();
+    let plain = json!({
+        "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }]
+    })
+    .to_string();
+
+    // `~eoff` on Messages models with `reasoning_toggle` emits `thinking: {"type":"disabled"}`
+    // and no `output_config`, even when the inbound request carries `thinkingLevel: "HIGH"`.
+    for (slug, expected_model) in [
+        ("ocgo--claude-haiku-5-5~eoff", "claude-haiku-5-5"),
+        ("ocgo--qwen4-max~eoff", "qwen4-max"),
+        ("ocgo--qwen3.7-plus~eoff", "qwen3.7-plus"),
+        ("ocgo--minimax-m3~eoff", "minimax-m3"),
+    ] {
+        let resp = p
+            .forward_gemini(ForwardRequest {
+                path_and_query: format!("/v1beta/models/{slug}:generateContent"),
+                body: Bytes::from(with_high_cfg.clone()),
+                content_type: Some("application/json".into()),
+                api_key_override: None,
+                conversation_id: Some("conv-toggle-off".into()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(resp.status, 200, "{slug}");
+        let _ = resp.stream.next_body().await;
+        let (_, _, sent) = seen.lock().unwrap().pop().unwrap();
+        assert_eq!(sent["model"], expected_model, "{slug}");
+        assert_eq!(
+            sent["thinking"],
+            json!({ "type": "disabled" }),
+            "{slug}: {sent}"
+        );
+        assert!(sent.get("output_config").is_none(), "{slug}: {sent}");
+    }
+
+    // `~eon` on toggle-only / budget+toggle Messages models does not disable thinking.
+    for (slug, expected_model) in [
+        ("ocgo--minimax-m3~eon", "minimax-m3"),
+        ("ocgo--qwen3.7-plus~eon", "qwen3.7-plus"),
+    ] {
+        let resp = p
+            .forward_gemini(ForwardRequest {
+                path_and_query: format!("/v1beta/models/{slug}:generateContent"),
+                body: Bytes::from(plain.clone()),
+                content_type: Some("application/json".into()),
+                api_key_override: None,
+                conversation_id: Some("conv-toggle-on-plain".into()),
+            })
+            .await
+            .unwrap();
+        assert_eq!(resp.status, 200, "{slug}");
+        let _ = resp.stream.next_body().await;
+        let (_, _, sent) = seen.lock().unwrap().pop().unwrap();
+        assert_eq!(sent["model"], expected_model, "{slug}");
+        assert!(sent.get("thinking").is_none(), "{slug}: {sent}");
+    }
+
+    // `ocgo--qwen3.7-plus~eon` with inbound `thinkingLevel: "HIGH"` enables budget thinking.
+    let resp = p
+        .forward_gemini(ForwardRequest {
+            path_and_query: "/v1beta/models/ocgo--qwen3.7-plus~eon:generateContent".into(),
+            body: Bytes::from(with_high_cfg),
+            content_type: Some("application/json".into()),
+            api_key_override: None,
+            conversation_id: Some("conv-toggle-on-budget".into()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(resp.status, 200);
+    let _ = resp.stream.next_body().await;
+    let (_, _, sent) = seen.lock().unwrap().pop().unwrap();
+    assert_eq!(sent["model"], "qwen3.7-plus");
+    assert_eq!(sent["thinking"]["type"], "enabled");
+    assert!(sent["thinking"]["budget_tokens"].as_u64().unwrap() >= 1024);
+}
