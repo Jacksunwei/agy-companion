@@ -17,6 +17,7 @@ import type {
 export const PLACEHOLDER_API_KEY = "agy-companion-local";
 
 export const DEFAULT_ENABLED_MODELS: ReadonlyArray<string> = [
+  "gemini-4-neon",
   "gemini-helium",
 ];
 
@@ -33,7 +34,7 @@ export const CURATED_MODEL_CATALOG: ReadonlyArray<CuratedModelInfo> = [
     id: "gemini-4-neon",
     label: "4 Neon",
     displayName: "Gemini 4 Neon",
-    defaultOn: false,
+    defaultOn: true,
     desc: "Best for complex multi-file coding, refactoring, and analysis with faster turnaround than Carbon.",
     meta: "Frontier quality \u00b7 Balanced speed \u00b7 Paid API tier",
   },

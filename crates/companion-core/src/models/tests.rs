@@ -387,9 +387,12 @@ fn accepts_valid_default_models_and_rejects_pre_38_models_without_false_positive
 
 #[test]
 fn default_enabled_gemini_models_and_normalization_preserve_order_and_reject_invalid() {
-    assert_eq!(DEFAULT_ENABLED_GEMINI_MODELS, &["gemini-helium"]);
+    assert_eq!(
+        DEFAULT_ENABLED_GEMINI_MODELS,
+        &["gemini-4-neon", "gemini-helium"]
+    );
     let defaults = default_enabled_gemini_models();
-    assert_eq!(defaults.len(), 1);
+    assert_eq!(defaults.len(), 2);
     for model in &defaults {
         assert!(validate_gemini_model(model).is_ok());
     }

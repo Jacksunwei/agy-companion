@@ -321,7 +321,7 @@ class TestCujUxV2(E2ETestCase):
             self.assertEqual(len(usage["by_model"]), 2)
 
     def test_cuj_ux_enabled_models_hot_reload_and_empty_pause(self) -> None:
-        """`save_settings(enabled_models=...)` hot-reloads proxy catalog slots (`4 -> 3 -> 21 -> 0`) with zero restart."""
+        """`save_settings(enabled_models=...)` hot-reloads proxy catalog slots (`8 -> 3 -> 21 -> 0`) with zero restart."""
         env = self.make_env()
         mock = self.start_mock_gemini()
         mock.set_handler(lambda _req: JsonAction(200, _sample_catalog()))
@@ -338,10 +338,16 @@ class TestCujUxV2(E2ETestCase):
         proxy = self.start_proxy(env, config_path=cfg, port=port)
         ui = self.start_sidecar_ui(env, config_path=cfg)
 
-        # Default enabled model is Helium only -> 4 companion slots in M1000..=M1003.
+        # Default enabled models are Neon (M341..=M344) and Helium (M1000..=M1003) -> 8 companion slots.
         default_keys = _companion_model_keys(self._fetch_catalog(proxy.port, "ux2-def"))
-        self.assertEqual(len(default_keys), 4, f"unexpected default keys: {default_keys}")
-        self.assertTrue(all("companion/gemini-helium-" in k for k in default_keys))
+        self.assertEqual(len(default_keys), 8, f"unexpected default keys: {default_keys}")
+        self.assertTrue(
+            all(
+                k.startswith("companion/gemini-4-neon-")
+                or k.startswith("companion/gemini-helium-")
+                for k in default_keys
+            )
+        )
 
         # Single model ["gemini-4-argon"] -> 3 slots (default_model helium NOT injected).
         r1 = ui.save_settings_smart(enabled_models=["gemini-4-argon"], raw=False)

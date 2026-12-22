@@ -193,6 +193,7 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     assert.equal(chips[0].getAttribute("role"), "checkbox");
     assert.equal(chips[0].getAttribute("aria-checked"), "false");
     assert.equal(chips[0].getAttribute("aria-describedby"), null);
+    assert.equal(chips[1].getAttribute("aria-checked"), "true");
     assert.equal(chips[2].getAttribute("aria-checked"), "true");
     assert.equal(chips[3].getAttribute("aria-checked"), "false");
     assert.equal(chips[4].getAttribute("aria-checked"), "false");

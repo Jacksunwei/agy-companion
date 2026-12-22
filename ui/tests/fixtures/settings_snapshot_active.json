@@ -13,6 +13,7 @@
         "base_url": "https://generativelanguage.googleapis.com",
         "default_model": "gemini-helium",
         "enabled_models": [
+          "gemini-4-neon",
           "gemini-helium"
         ],
         "timeout_secs": 900,

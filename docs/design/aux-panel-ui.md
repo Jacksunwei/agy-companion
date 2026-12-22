@@ -23,7 +23,7 @@ last_verified: 2026-12-20
 
 | CUJ | User Goal | Flow in Sidecar Web UI |
 | --- | --- | --- |
-| **CUJ 1 — Day-0 First Run** | Install plugin, configure a provider, and start using models with minimal steps | Plugin auto-enables the local proxy launch hook once on first start (respecting symlinked dotfiles and explicit opt-outs). UI opens on **Settings** with a top platform-aware banner (`Quit (⌘Q) and reopen Antigravity` on macOS). On Google AI Studio, **`Helium`** is enabled by default. |
+| **CUJ 1 — Day-0 First Run** | Install plugin, configure a provider, and start using models with minimal steps | Plugin auto-enables the local proxy launch hook once on first start (respecting symlinked dotfiles and explicit opt-outs). UI opens on **Settings** with a top platform-aware banner (`Quit (⌘Q) and reopen Antigravity` on macOS). On Google AI Studio, **`4 Neon`** and **`Helium`** are enabled by default. |
 | **CUJ 2 — Model Selection** | Control which proxy models appear in Antigravity's model picker and know which to pick | Inside each configured provider card (**Google AI Studio**, **OpenAI Codex**, **Ollama Cloud**, **OpenRouter**, **OpenCode Go**), multi-select **`Enabled models`** chips toggle individual models ON/OFF with instant persistence and clamped hover/focus tooltips; **OpenRouter** adds an inline **Option A+** search tray with Coding-ready/All scope, `[Vision]`/`[ZDR]`/`[:free]` pills, and custom `<org>/<model>` pinning. |
 | **CUJ 3 — Live Session Monitoring** | Verify cache hits, prompt size, call health, and session cost while coding | Once Hybrid Mode or any provider is active, UI defaults to **Monitor**: live active-model card with latest prompt context/cache bar (`ls_collector` gauges), call health dot strip (`Last N calls · no breaks`), 3 recessed `.tile` cells (`Session cache`, `Input`, `Output`), two-scope SQLite totals (**`Main session`** in the top card foot and **`Overall usage`** / whole tree in **Usage by model**). |
 | **CUJ 4 — Multi-Day Usage & Cost Tracking** | Inspect spend and token trends across days, models, providers, and projects | **Usage & Costs** tab (backed by local SQLite `usage.db`) provides `Today` \| `7 days` \| `30 days` filters, `$` \| `Tokens` toggle, hero total + cache savings, stacked daily bar chart, and **`Provider`** \| **`Project`** \| **`Model`** ranked breakdowns. |
@@ -142,7 +142,7 @@ All six provider cards share the symmetric compact `.prov-card` anatomy (`.prov-
 
 1. **`Google AI Studio` (`auth/gemini.json`):**
    - Write-only `#gemini-api-key` input + **`Get API key ↗`** + **`Save`** / **`Test`** / **`Replace`** / **`Clear`**.
-   - **Curated `Enabled models`:** **`4 Carbon`** (OFF), **`4 Neon`** (OFF), **`Helium`** (ON), **`4 Hydrogen`** (OFF), **`4 Argon`** (OFF), **`3.8 Flash`** (OFF).
+   - **Curated `Enabled models`:** **`4 Carbon`** (OFF), **`4 Neon`** (ON), **`Helium`** (ON), **`4 Hydrogen`** (OFF), **`4 Argon`** (OFF), **`3.8 Flash`** (OFF).
 2. **`OpenAI Codex` (`auth/codex.json`):**
    - One-click **`Sign in with ChatGPT ↗`** (loopback PKCE `127.0.0.1:1455` + inline copy/paste callback fallback), **`Test`**, **`Sign out`**, live **5-hour / Weekly** quota tiles (`codex-quota.db`), and **Curated `Enabled models`:** **`6.3 Astra`** (ON), **`6.2 Sol`** (ON), **`6.1 Terra`** (OFF), **`6 Luna`** (OFF).
 3. **`Ollama Cloud` (`auth/ollama.json`):**
