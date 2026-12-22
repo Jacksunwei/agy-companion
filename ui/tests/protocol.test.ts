@@ -202,8 +202,14 @@ describe("golden wire fixtures (Rust <-> TS parity)", () => {
     assert.equal(parsed.config.providers.gemini.api_key_configured, true);
     assert.equal(parsed.config.providers.gemini.api_key_hint, "AIza...1234");
     assert.equal(parsed.config.providers.gemini.default_model, "gemini-helium");
-    assert.deepEqual(parsed.config.providers.gemini.enabled_models, ["gemini-helium"]);
-    assert.deepEqual(DEFAULT_ENABLED_MODELS, ["gemini-helium"]);
+    assert.deepEqual(parsed.config.providers.gemini.enabled_models, [
+      "gemini-4-neon",
+      "gemini-helium",
+    ]);
+    assert.deepEqual(DEFAULT_ENABLED_MODELS, [
+      "gemini-4-neon",
+      "gemini-helium",
+    ]);
     assert.equal(DEFAULT_CONFIG.providers.gemini.default_model, "gemini-helium");
     assert.deepEqual(parsed.config.providers.codex, DEFAULT_CODEX_CONFIG);
     assert.deepEqual(parsed.config.providers.ollama, DEFAULT_OLLAMA_CONFIG);

@@ -143,7 +143,7 @@ def _make_snapshot(
                 "gemini": {
                     "base_url": "https://generativelanguage.googleapis.com",
                     "default_model": "gemini-helium",
-                    "enabled_models": ["gemini-helium"],
+                    "enabled_models": ["gemini-4-neon", "gemini-helium"],
                     "timeout_secs": 900,
                     "api_key_configured": True,
                     "api_key_hint": "test...1234",

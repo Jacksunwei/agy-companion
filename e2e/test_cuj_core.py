@@ -1441,23 +1441,27 @@ class TestCujDaemonAndCloudCode(E2ETestCase):
         self.assertIsNone(r_day1.header("content-encoding"))
 
         models = r_day1.json()["models"]
+        self.assertIn("companion/gemini-4-neon-xhigh", models)
+        self.assertEqual(models["companion/gemini-4-neon-xhigh"]["thinkingLevel"], 7)
         self.assertIn("companion/gemini-helium-xhigh", models)
         self.assertEqual(models["companion/gemini-helium-xhigh"]["thinkingLevel"], 7)
         companion_slots = []
         for mid, entry in models.items():
             if mid.startswith("companion/"):
                 self.assertTrue(
-                    mid.startswith("companion/gemini-helium-"),
+                    mid.startswith("companion/gemini-4-neon-")
+                    or mid.startswith("companion/gemini-helium-"),
                     f"unexpected default companion model: {mid}",
                 )
                 m = _PLACEHOLDER_SLOT_RE.match(entry["model"])
                 self.assertIsNotNone(m, f"Bad slot for {mid}: {entry}")
                 assert m is not None
                 slot_num = int(m.group(1))
-                self.assertGreaterEqual(slot_num, 1000)
-                self.assertLessEqual(slot_num, 1003)
                 companion_slots.append(slot_num)
-        self.assertEqual(sorted(companion_slots), [1000, 1001, 1002, 1003])
+        self.assertEqual(
+            sorted(companion_slots),
+            [341, 342, 343, 344, 1000, 1001, 1002, 1003],
+        )
         self.assertEqual(models["existing-m334"]["model"], "MODEL_PLACEHOLDER_M334")
 
         st1 = http_raw_request("127.0.0.1", proxy.port, "GET", "/api/stats").json()

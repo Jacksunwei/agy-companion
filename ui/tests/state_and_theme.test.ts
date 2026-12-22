@@ -301,10 +301,10 @@ describe("ui/src/state.ts pure state helpers", () => {
     );
 
     // Catalog invariant check
-    assert.deepEqual(DEFAULT_ENABLED_MODELS, ["gemini-helium"]);
+    assert.deepEqual(DEFAULT_ENABLED_MODELS, ["gemini-4-neon", "gemini-helium"]);
     assert.deepEqual(
       CURATED_MODEL_CATALOG.filter((m) => m.defaultOn).map((m) => m.id),
-      ["gemini-helium"],
+      ["gemini-4-neon", "gemini-helium"],
     );
     assert.deepEqual(
       CURATED_MODEL_CATALOG.map((m) => m.id),

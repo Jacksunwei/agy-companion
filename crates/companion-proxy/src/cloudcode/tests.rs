@@ -2582,7 +2582,7 @@ fn merge_available_models_does_not_force_default_model_when_omitted_from_enabled
 }
 
 #[test]
-fn merge_available_models_default_enabled_model_uses_4_slots_in_helium_band() {
+fn merge_available_models_default_enabled_models_use_neon_and_helium_slots() {
     let upstream = serde_json::to_vec(&json!({
         "models": {
             "gemini-4-carbon-high": {
@@ -2613,8 +2613,8 @@ fn merge_available_models_default_enabled_model_uses_4_slots_in_helium_band() {
 
     assert_eq!(
         assigned_slots.len(),
-        4,
-        "default enabled Helium uses 4 slots"
+        8,
+        "default enabled Neon and Helium use 8 slots"
     );
     assert_eq!(
         assigned_slots,
@@ -2623,9 +2623,13 @@ fn merge_available_models_default_enabled_model_uses_4_slots_in_helium_band() {
             "MODEL_PLACEHOLDER_M1001",
             "MODEL_PLACEHOLDER_M1002",
             "MODEL_PLACEHOLDER_M1003",
+            "MODEL_PLACEHOLDER_M341",
+            "MODEL_PLACEHOLDER_M342",
+            "MODEL_PLACEHOLDER_M343",
+            "MODEL_PLACEHOLDER_M344",
         ]
     );
-    for disabled in ["carbon", "neon", "hydrogen", "argon", "3.8-flash"] {
+    for disabled in ["carbon", "hydrogen", "argon", "3.8-flash"] {
         assert!(
             !models
                 .keys()
@@ -2644,6 +2648,10 @@ fn merge_available_models_default_enabled_model_uses_4_slots_in_helium_band() {
     assert_eq!(
         sort_ids,
         vec![
+            "companion/gemini-4-neon-low",
+            "companion/gemini-4-neon-medium",
+            "companion/gemini-4-neon-high",
+            "companion/gemini-4-neon-xhigh",
             "companion/gemini-helium-low",
             "companion/gemini-helium-medium",
             "companion/gemini-helium-high",

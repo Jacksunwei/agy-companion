@@ -61,9 +61,9 @@ pub const fn compute_compaction_window(context_window: u64, max_output_tokens: u
     ((max_input as u128) * (COMPACTION_WINDOW_PERCENT as u128) / 100) as u64
 }
 
-/// Default enabled Gemini models injected into Antigravity's model picker (4/100 placeholder
-/// slots in the disjoint `M1000..=M1099` Helium band).
-pub const DEFAULT_ENABLED_GEMINI_MODELS: &[&str] = &["gemini-helium"];
+/// Default enabled Gemini models injected into Antigravity's model picker (8 slots: 4 Neon slots
+/// in `M334..=M399` + 4 Helium slots in the disjoint `M1000..=M1099` band).
+pub const DEFAULT_ENABLED_GEMINI_MODELS: &[&str] = &["gemini-4-neon", "gemini-helium"];
 
 pub fn default_enabled_gemini_models() -> Vec<String> {
     DEFAULT_ENABLED_GEMINI_MODELS
