@@ -1384,3 +1384,114 @@ fn canonical_ocgo_slugs_resolve_efforts_and_suppress_reasoning_on_off() {
     assert_eq!(out_legacy_max["model"], "deepseek-v4.1-flash");
     assert_eq!(out_legacy_max["reasoning_effort"], "max");
 }
+
+#[test]
+fn hy4_flash_and_none_capable_responses_models_resolve_off_to_none() {
+    use companion_core::RoutingEffort;
+
+    let chat_dialect = test_opencode_go_dialect();
+    let resp_dialect = test_opencode_go_responses_dialect();
+
+    let plain = serde_json::to_vec(&json!({
+        "contents": [{ "role": "user", "parts": [{ "text": "x" }] }]
+    }))
+    .unwrap();
+    let with_high_cfg = serde_json::to_vec(&json!({
+        "contents": [{ "role": "user", "parts": [{ "text": "x" }] }],
+        "generationConfig": { "thinkingConfig": { "thinkingLevel": "HIGH" } }
+    }))
+    .unwrap();
+    let with_none_cfg = serde_json::to_vec(&json!({
+        "contents": [{ "role": "user", "parts": [{ "text": "x" }] }],
+        "generationConfig": { "thinkingConfig": { "thinkingLevel": "NONE" } }
+    }))
+    .unwrap();
+    let with_zero_budget = serde_json::to_vec(&json!({
+        "contents": [{ "role": "user", "parts": [{ "text": "x" }] }],
+        "generationConfig": { "thinkingConfig": { "thinkingBudget": 0 } }
+    }))
+    .unwrap();
+    let with_low_cfg = serde_json::to_vec(&json!({
+        "contents": [{ "role": "user", "parts": [{ "text": "x" }] }],
+        "generationConfig": { "thinkingConfig": { "thinkingLevel": "LOW" } }
+    }))
+    .unwrap();
+
+    // `hy4-flash` (`["none", "high"]`): `~eoff` and legacy `-off` emit `"reasoning_effort": "none"`.
+    for slug in ["ocgo--hy4-flash~eoff", "ocgo-hy4-flash-off"] {
+        let resolved = chat_dialect.resolve_model(slug).unwrap();
+        assert_eq!(resolved.upstream_model, "hy4-flash", "{slug}");
+        assert_eq!(resolved.effort_override, Some(RoutingEffort::Off), "{slug}");
+        let out = translate_gemini_to_chat_completions_request(
+            &chat_dialect,
+            &resolved,
+            &with_high_cfg,
+            false,
+        )
+        .unwrap();
+        assert_eq!(out["model"], "hy4-flash", "{slug}");
+        assert_eq!(out["reasoning_effort"], "none", "{slug}");
+    }
+
+    // `hy4-flash` with `~ehigh` / `-high` emits `"reasoning_effort": "high"`.
+    for slug in ["ocgo--hy4-flash~ehigh", "ocgo-hy4-flash-high"] {
+        let resolved = chat_dialect.resolve_model(slug).unwrap();
+        assert_eq!(resolved.upstream_model, "hy4-flash", "{slug}");
+        assert_eq!(
+            resolved.effort_override,
+            Some(RoutingEffort::High),
+            "{slug}"
+        );
+        let out =
+            translate_gemini_to_chat_completions_request(&chat_dialect, &resolved, &plain, false)
+                .unwrap();
+        assert_eq!(out["model"], "hy4-flash", "{slug}");
+        assert_eq!(out["reasoning_effort"], "high", "{slug}");
+    }
+
+    // `hy4-flash` without suffix maps `thinkingLevel: "NONE"` / `thinkingBudget: 0` -> `"none"`
+    // and clamps `thinkingLevel: "LOW"` up to `"high"`.
+    let hy4_base = chat_dialect.resolve_model("ocgo--hy4-flash").unwrap();
+    let out_none = translate_gemini_to_chat_completions_request(
+        &chat_dialect,
+        &hy4_base,
+        &with_none_cfg,
+        false,
+    )
+    .unwrap();
+    assert_eq!(out_none["reasoning_effort"], "none");
+
+    let out_zero = translate_gemini_to_chat_completions_request(
+        &chat_dialect,
+        &hy4_base,
+        &with_zero_budget,
+        false,
+    )
+    .unwrap();
+    assert_eq!(out_zero["reasoning_effort"], "none");
+
+    let out_low = translate_gemini_to_chat_completions_request(
+        &chat_dialect,
+        &hy4_base,
+        &with_low_cfg,
+        false,
+    )
+    .unwrap();
+    assert_eq!(out_low["reasoning_effort"], "high");
+
+    // Responses API `"none"`-capable model (`gpt-6-luna`): `~eoff` keeps `disable_reasoning == false`
+    // and emits `"reasoning": { "effort": "none" }`.
+    let luna_off = resp_dialect.resolve_model("ocgo--gpt-6-luna~eoff").unwrap();
+    assert_eq!(luna_off.upstream_model, "gpt-6-luna");
+    assert!(!luna_off.disable_reasoning);
+    let out_luna_off = translate_gemini_to_responses_request(
+        &resp_dialect,
+        &luna_off,
+        &with_high_cfg,
+        false,
+        None,
+    )
+    .unwrap();
+    assert_eq!(out_luna_off["model"], "gpt-6-luna");
+    assert_eq!(out_luna_off["reasoning"], json!({ "effort": "none" }));
+}
