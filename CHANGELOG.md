@@ -4,9 +4,14 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+## [0.5.6] - 2026-12-21
+
+### Added
+- **Gemini 4 Neon enabled by default for Google AI Studio** — New setups now enable **Gemini 4 Neon** alongside **Gemini Helium** by default (ordered Neon then Helium), while keeping `Gemini Helium` as the default model.
+
 ### Changed
-- **Canonical Google AI Studio Gemini dialect & preserved implicit prompt caching** — Gemini API requests now use deterministic JSON normalization, isolated `agyc:aistudio:v1:` thought signatures, and a zero-copy non-signature streaming fast-path, preserving stable prompt prefixes and implicit cache hits across turns without reactive retry overhead; switching back to built-in Antigravity models strips foreign companion signatures automatically.
-- **Google AI Studio thinking effort routing & HTTP/2 keepalive** — Forwarded picker thinking-effort selections (`~e<effort>`) with per-model `XHigh` clamping (clamping `Gemini 4 Carbon`, `Gemini 4 Argon`, and Gemini 3 models to `High` while keeping `XHigh` for `Gemini Helium`, `Gemini 4 Neon`, and `Gemini 4 Hydrogen`), and enabled ALPN HTTP/2 with background keepalive probes.
+- **Google AI Studio dialect & implicit prompt caching** — Gemini API requests now normalize deterministically with isolated thought signatures and a zero-copy streaming fast-path for non-signature responses, preserving prompt prefixes and implicit cache hits across turns without 400 retry loops. Switching back to built-in Antigravity models strips foreign companion signatures automatically.
+- **Google AI Studio thinking effort routing & HTTP/2 keepalive** — Picker thinking-effort selections now forward cleanly with per-model `XHigh` clamping (`Gemini 4 Carbon`, `Gemini 4 Argon`, and Gemini 3 models clamp to `High`; `Gemini Helium`, `Gemini 4 Neon`, and `Gemini 4 Hydrogen` keep `XHigh`), alongside ALPN HTTP/2 with background keepalive probes.
 
 ## [0.5.5] - 2026-12-20
 
@@ -292,7 +297,8 @@ Initial public release.
 - **Monitor, Usage & Settings panel** — Native side panel showing live context window fill, prompt cache hit rate, session spend, and 7-day usage breakdowns, including automatic tracking for built-in Antigravity models with zero setup.
 - **One-command install & uninstall** — Install via `npx -y agy-companion@latest install` or `uvx --refresh agy-companion install` on macOS, Linux, and Windows, with automatic upgrades and clean uninstall (`uninstall [--purge]`).
 
-[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.5.5...HEAD
+[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.5.6...HEAD
+[0.5.6]: https://github.com/Jacksunwei/agy-companion/compare/v0.5.5...v0.5.6
 [0.5.5]: https://github.com/Jacksunwei/agy-companion/compare/v0.5.4...v0.5.5
 [0.5.4]: https://github.com/Jacksunwei/agy-companion/compare/v0.5.3...v0.5.4
 [0.5.3]: https://github.com/Jacksunwei/agy-companion/compare/v0.5.2...v0.5.3
