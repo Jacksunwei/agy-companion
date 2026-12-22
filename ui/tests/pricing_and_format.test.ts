@@ -921,9 +921,9 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.equal(formatModelLabel("gemini-5-nova", [], "Gemini 5 Nova (High)"), "Gemini 5 Nova (High)");
     assert.equal(formatModelLabel("antigravity-builtin", []), "Antigravity Built-in");
     assert.equal(formatModelLabel("gemma4:31b", []), "Gemma 4 31B");
-    assert.equal(formatModelLabel("hy4", []), "Hunyuan 4");
-    assert.equal(formatModelLabel("hy4-on", []), "Hunyuan 4");
-    assert.equal(formatModelLabel("companion/hy4-off", []), "Hunyuan 4");
+    assert.equal(formatModelLabel("hy4", []), "Hy4");
+    assert.equal(formatModelLabel("hy4-on", []), "Hy4");
+    assert.equal(formatModelLabel("companion/hy4-off", []), "Hy4");
     assert.equal(formatModelLabel("gemini-api://mimo-v2.6-pro-off", []), "MiMo V2.6 Pro");
     assert.equal(formatModelLabel("gemma4:31b-off", []), "Gemma 4 31B");
     assert.equal(formatModelLabel("custom-model-on", []), "custom-model-on");

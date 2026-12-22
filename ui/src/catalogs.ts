@@ -217,8 +217,8 @@ export const CURATED_OLLAMA_MODEL_CATALOG: ReadonlyArray<CuratedModelInfo> = [
   },
   {
     id: "hy4",
-    label: "HY4",
-    displayName: "Hunyuan 4",
+    label: "Hy4",
+    displayName: "Hy4",
     defaultOn: false,
     publisher: "Tencent",
     provider: "ollama",

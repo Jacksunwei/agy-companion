@@ -232,7 +232,9 @@ describe("OpenCode Go usage labels & pricing", () => {
     });
     assert.equal(formatModelLabel("deepseek-v4.1-flash", [], null, "opencode-go"), "DeepSeek V4.1 Flash");
     assert.equal(formatModelLabel("hy4", [], null, "opencode-go"), "Hy4");
-    assert.equal(formatModelLabel("hy4", [], null, "ollama"), "Hunyuan 4");
+    assert.equal(formatModelLabel("hy4", [], null, "ollama"), "Hy4");
+    assert.equal(formatModelLabel("mimo-v2.6-pro", [], null, "opencode-go"), "MiMo-V2.6 Pro");
+    assert.equal(formatModelLabel("mimo-v2.6-pro", [], null, "ollama"), "MiMo V2.6 Pro");
     assert.equal(formatModelLabel("future-ocgo-live", [], "Future Ocgo Live", "opencode-go"), "Future Ocgo Live");
     assert.equal(formatModelLabel("future-ocgo-live", [], null, "opencode-go"), "future-ocgo-live");
     assert.equal(getModelContextWindow("iceman-contributor-free", "opencode-go"), 262_144);

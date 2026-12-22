@@ -686,8 +686,8 @@ pub const CURATED_OLLAMA_MODELS: &[CuratedOllamaModel] = &[
     CuratedOllamaModel {
         id: "hy4",
         upstream_id: None,
-        display_name: "Hunyuan 4",
-        short_label: "HY4",
+        display_name: "Hy4",
+        short_label: "Hy4",
         backend_label: OLLAMA_BACKEND_LABEL,
         publisher: "Tencent",
         context_window: DEFAULT_GEMINI_CONTEXT_WINDOW,
