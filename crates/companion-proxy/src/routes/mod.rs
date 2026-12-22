@@ -1,7 +1,7 @@
 mod cloudcode;
 mod gemini;
 mod internal;
-mod middleware;
+pub(crate) mod middleware;
 mod tee;
 #[cfg(test)]
 mod tests;
@@ -18,6 +18,7 @@ use http::header::{self, HeaderValue};
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::ProxyState;
+use crate::bridge::{MAX_BRIDGE_BODY_BYTES, bridge_mcp_handler};
 
 use cloudcode::{cloudcode_or_not_found_handler, fetch_available_models_handler};
 use gemini::proxy_gemini_handler;
@@ -67,6 +68,11 @@ pub fn build_router(state: ProxyState) -> Router {
                 .layer(DefaultBodyLimit::max(MAX_PROXY_BODY_BYTES))
                 .layer(axum_middleware::from_fn(enforce_content_length_limit)),
         )
+        .route(
+            "/_bridge/v1/mcp",
+            on(MethodFilter::POST, bridge_mcp_handler)
+                .layer(DefaultBodyLimit::max(MAX_BRIDGE_BODY_BYTES)),
+        )
         .method_not_allowed_fallback(method_not_allowed_handler)
         .route_layer(axum_middleware::from_fn(enforce_get_post_only))
         .fallback(cloudcode_or_not_found_handler)
@@ -92,7 +98,7 @@ pub(super) const fn google_rpc_status(status: StatusCode) -> &'static str {
     }
 }
 
-pub(super) fn json_error_response(status: StatusCode, message: &str) -> Response {
+pub(crate) fn json_error_response(status: StatusCode, message: &str) -> Response {
     let payload = serde_json::json!({
         "error": {
             "code": status.as_u16(),

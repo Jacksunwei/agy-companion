@@ -1319,3 +1319,45 @@ fn openrouter_dialect_maps_routing_efforts_off_on_max_and_rejects_foreign_prefix
         "deepseek/deepseek-v4.1-flash:tee"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn catalog_cache_exposes_observed_at_utc_and_handles_wall_clock_backward_jump() {
+    let app = Router::new().route(
+        "/api/v1/models",
+        get(|| async {
+            (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "application/json")],
+                r#"{"data":[{"id":"anthropic/claude-sonnet-4.6","name":"Claude Sonnet 4.6","context_length":200000,"pricing":{"prompt":"0.000003","completion":"0.000015"},"supported_parameters":["tools"]}]}"#,
+            )
+        }),
+    );
+    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .unwrap();
+    let addr = listener.local_addr().unwrap();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    tokio::task::yield_now().await;
+
+    let provider = OpenRouterProvider::new(format!("http://{addr}/api/v1"), None, 5).unwrap();
+    let cache = provider.catalog_cache();
+    assert_eq!(cache.cached_observed_at_utc(), None);
+    assert_eq!(cache.cached_fetched_at_ms(), None);
+    assert!(!cache.is_fresh());
+
+    let snap = cache.get_or_refresh_snapshot().await.unwrap();
+    assert_eq!(snap.models.len(), 1);
+    let fetched_ms = cache.cached_fetched_at_ms().expect("fetched_at_ms");
+    assert_eq!(cache.cached_observed_at_utc(), Some(fetched_ms / 1_000));
+    assert!(cache.is_fresh_at(fetched_ms));
+    assert!(cache.is_fresh_at(fetched_ms + DEFAULT_OPENROUTER_CATALOG_TTL.as_millis() as u64 - 1));
+    assert!(!cache.is_fresh_at(fetched_ms + DEFAULT_OPENROUTER_CATALOG_TTL.as_millis() as u64));
+    assert!(
+        !cache.is_fresh_at(fetched_ms.saturating_sub(1)),
+        "backward clock jump must mark catalog stale"
+    );
+
+    handle.abort();
+}

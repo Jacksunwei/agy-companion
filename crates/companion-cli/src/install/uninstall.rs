@@ -28,11 +28,21 @@ use super::windows_plugin::{
     WindowsPluginUninstallStep3, finalize_plugin_dir_cleanup_windows,
     uninstall_plugin_dir_step3_windows,
 };
-use super::{INSTALL_HEALTH_PROBE_TIMEOUT, UninstallOptions, UninstallReport};
+use super::{
+    INSTALL_HEALTH_PROBE_TIMEOUT, UninstallOptions, UninstallReport, is_versioned_bin_subdir_name,
+    remove_versioned_bin_subdir_best_effort,
+};
 use crate::daemon::{
     PROXY_LOG_FILENAME, PROXY_LOG_ROTATED_FILENAME, PROXY_PID_FILENAME, resolve_runtime_data_dir,
 };
-use crate::process::stop_proxy_from_pid_files;
+use crate::process::{
+    parse_mcp_pid_filename, snapshot_watched_process, stop_mcp_from_pid_dirs,
+    stop_proxy_from_pid_files,
+};
+use crate::serve::bridge_ro::{BRIDGE_RO_FILENAME, read_bridge_ro};
+use crate::sidecar_ui::ro_snapshot::{
+    cleanup_stale_sidecar_ro_files, parse_sidecar_ro_filename_pid,
+};
 use crate::{
     BINARY_NAME, CliError, load_config_checked, normalized_metadata_path, resolve_cli_config_path,
 };
@@ -40,6 +50,7 @@ use crate::{
 const PURGED_RUNTIME_FILENAMES: &[&str] = &[
     PROXY_LOG_FILENAME,
     PROXY_LOG_ROTATED_FILENAME,
+    BRIDGE_RO_FILENAME,
     companion_core::UPDATE_STATE_FILENAME,
     companion_core::UPDATE_STATE_LOCK_FILENAME,
     companion_core::UPDATE_CHECK_LOCK_FILENAME,
@@ -90,8 +101,86 @@ fn purge_runtime_files_in_dirs(
                 purged_paths.push(state_or_log_path);
             }
         }
+        if let Ok(entries) = fs::read_dir(dir) {
+            let mut dynamic_paths: Vec<PathBuf> = Vec::new();
+            for entry in entries.flatten() {
+                let file_name = entry.file_name();
+                let Some(name_str) = file_name.to_str() else {
+                    continue;
+                };
+                if parse_sidecar_ro_filename_pid(name_str).is_some()
+                    || parse_mcp_pid_filename(name_str).is_some()
+                {
+                    dynamic_paths.push(entry.path());
+                }
+            }
+            dynamic_paths.sort();
+            for path in dynamic_paths {
+                if remove_regular_file_if_present(&path, dry_run, warnings)? {
+                    purged_paths.push(path);
+                }
+            }
+        }
     }
     Ok(())
+}
+
+fn cleanup_stale_discovery_files_in_dirs(
+    dirs: &[PathBuf],
+    proxy_stopped: bool,
+    warnings: &mut Vec<String>,
+) -> Result<(), CliError> {
+    for dir in dirs {
+        let bridge_path = dir.join(BRIDGE_RO_FILENAME);
+        let should_remove_bridge = match read_bridge_ro(&bridge_path) {
+            Ok(Some(info)) => proxy_stopped || snapshot_watched_process(info.pid).is_none(),
+            Ok(None) => false,
+            Err(_) => false,
+        };
+        if should_remove_bridge {
+            let _ = remove_regular_file_if_present(&bridge_path, false, warnings)?;
+        }
+        cleanup_stale_sidecar_ro_files(dir);
+    }
+    Ok(())
+}
+
+fn cleanup_versioned_bin_dirs(bin_dir: &Path, dry_run: bool, warnings: &mut Vec<String>) {
+    let Ok(entries) = fs::read_dir(bin_dir) else {
+        return;
+    };
+    let mut subdirs: Vec<PathBuf> = Vec::new();
+    let mut old_bins: Vec<PathBuf> = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            continue;
+        }
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        if meta.file_type().is_dir() && is_versioned_bin_subdir_name(name) {
+            subdirs.push(path);
+        } else if meta.file_type().is_file()
+            && (name.starts_with(&format!(".{BINARY_NAME}.old."))
+                || name.starts_with(&format!("{BINARY_NAME}.old.")))
+        {
+            old_bins.push(path);
+        }
+    }
+    subdirs.sort();
+    for subdir in subdirs {
+        remove_versioned_bin_subdir_best_effort(&subdir, dry_run, warnings);
+    }
+    if !dry_run {
+        for old_bin in old_bins {
+            let _ = fs::remove_file(old_bin);
+        }
+    }
 }
 
 pub async fn run_uninstall<W: Write>(opts: UninstallOptions, out: &mut W) -> Result<(), CliError> {
@@ -277,6 +366,12 @@ pub async fn run_uninstall<W: Write>(opts: UninstallOptions, out: &mut W) -> Res
         &data_dir,
         data_dir_safety,
     );
+    if !reopen_dirs.is_empty() {
+        let _ = stop_mcp_from_pid_dirs(&reopen_dirs, opts.dry_run, &mut warnings).await;
+        if !opts.dry_run && !opts.purge {
+            cleanup_stale_discovery_files_in_dirs(&reopen_dirs, proxy_stopped, &mut warnings)?;
+        }
+    }
     if !opts.dry_run && !reopen_dirs.is_empty() {
         let _ = tokio::task::spawn_blocking(move || {
             cancel_pending_reopen_in_dirs(&reopen_dirs, false, |dir| {
@@ -396,6 +491,7 @@ pub async fn run_uninstall<W: Write>(opts: UninstallOptions, out: &mut W) -> Res
     };
     if bin_dir_safety == ExistingDirSafety::SafeDir {
         let _ = remove_regular_file_if_present(&version_file, opts.dry_run, &mut warnings)?;
+        cleanup_versioned_bin_dirs(&bin_dir, opts.dry_run, &mut warnings);
         if !opts.dry_run {
             let _ = fs::remove_dir(&bin_dir);
         }
@@ -639,18 +735,56 @@ mod tests {
     fn purge_runtime_files_in_dirs_includes_reopen_lock_and_honors_dry_run() {
         let tmp = TempDir::new().unwrap();
         let lock_path = tmp.path().join(crate::reopen::REOPEN_LOCK_FILENAME);
+        let bridge_path = tmp.path().join(BRIDGE_RO_FILENAME);
+        let sidecar_path = tmp.path().join("sidecar-ro-99999.json");
+        let mcp_pid_path = tmp.path().join("mcp-99999.pid");
         fs::write(&lock_path, b"{}").unwrap();
+        fs::write(&bridge_path, b"{}").unwrap();
+        fs::write(&sidecar_path, b"{}").unwrap();
+        fs::write(&mcp_pid_path, b"{}").unwrap();
         let dirs = vec![tmp.path().to_path_buf()];
 
         let mut warnings = Vec::new();
         let mut dry_purged = Vec::new();
         purge_runtime_files_in_dirs(&dirs, true, &mut warnings, &mut dry_purged).unwrap();
-        assert_eq!(dry_purged, vec![lock_path.clone()]);
+        assert!(dry_purged.contains(&lock_path));
+        assert!(dry_purged.contains(&bridge_path));
+        assert!(dry_purged.contains(&sidecar_path));
+        assert!(dry_purged.contains(&mcp_pid_path));
         assert!(lock_path.exists());
+        assert!(bridge_path.exists());
 
         let mut purged = Vec::new();
         purge_runtime_files_in_dirs(&dirs, false, &mut warnings, &mut purged).unwrap();
-        assert_eq!(purged, vec![lock_path.clone()]);
+        assert!(purged.contains(&lock_path));
+        assert!(purged.contains(&bridge_path));
+        assert!(purged.contains(&sidecar_path));
+        assert!(purged.contains(&mcp_pid_path));
         assert!(!lock_path.exists());
+        assert!(!bridge_path.exists());
+        assert!(!sidecar_path.exists());
+        assert!(!mcp_pid_path.exists());
+    }
+
+    #[test]
+    fn cleanup_versioned_bin_dirs_removes_version_subdirs_and_preserves_symlinks() {
+        let tmp = TempDir::new().unwrap();
+        let bin_dir = tmp.path().join("bin");
+        let ver_dir = bin_dir.join("0.5.7-dev.0");
+        fs::create_dir_all(&ver_dir).unwrap();
+        fs::write(ver_dir.join(STABLE_BIN_NAME), b"exe").unwrap();
+
+        let foreign_dir = bin_dir.join("custom-tools");
+        fs::create_dir_all(&foreign_dir).unwrap();
+        fs::write(foreign_dir.join("keep.txt"), b"keep").unwrap();
+
+        let mut warnings = Vec::new();
+        cleanup_versioned_bin_dirs(&bin_dir, true, &mut warnings);
+        assert!(ver_dir.exists(), "dry_run must preserve versioned dir");
+
+        cleanup_versioned_bin_dirs(&bin_dir, false, &mut warnings);
+        assert!(!ver_dir.exists(), "versioned dir must be removed");
+        assert!(foreign_dir.exists(), "non-version dir must be preserved");
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
     }
 }

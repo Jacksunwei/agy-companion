@@ -16,7 +16,7 @@ use super::{MAX_PROXY_BODY_BYTES, json_error_response};
 pub(super) static X_GOOG_API_KEY_HEADER: HeaderName = HeaderName::from_static("x-goog-api-key");
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum BodyReadError {
+pub(crate) enum BodyReadError {
     TooLarge,
     ReadFailed,
 }
@@ -28,7 +28,10 @@ pub(super) async fn track_request_activity(
 ) -> Response {
     // Passive liveness/telemetry probes (including `serve --adopt-running`'s 500ms `/health` poll)
     // must not reset `idle_duration()` or starve `--idle-shutdown-secs`.
-    if matches!(req.uri().path(), "/health" | "/api/stats") {
+    if matches!(
+        req.uri().path(),
+        "/health" | "/api/stats" | "/_bridge/v1/mcp"
+    ) {
         return next.run(req).await;
     }
     let _guard = state.enter_request();
@@ -113,7 +116,7 @@ pub(super) async fn not_found_handler() -> Response {
     json_error_response(StatusCode::NOT_FOUND, "not found")
 }
 
-pub(super) async fn read_bounded_request_body(
+pub(crate) async fn read_bounded_request_body(
     body: Body,
     max_bytes: usize,
 ) -> Result<Bytes, BodyReadError> {
@@ -158,7 +161,7 @@ pub(super) async fn read_bounded_request_body(
     })
 }
 
-pub(super) fn body_read_error_response(err: BodyReadError) -> Response {
+pub(crate) fn body_read_error_response(err: BodyReadError) -> Response {
     match err {
         BodyReadError::TooLarge => json_error_response(
             StatusCode::PAYLOAD_TOO_LARGE,
@@ -182,7 +185,7 @@ pub(super) fn unwrap_bytes_body(
     }
 }
 
-pub(super) fn validate_inbound_content_type(
+pub(crate) fn validate_inbound_content_type(
     headers: &HeaderMap,
 ) -> Result<Option<String>, &'static str> {
     let mut iter = headers.get_all(header::CONTENT_TYPE).iter();

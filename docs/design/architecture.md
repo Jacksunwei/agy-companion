@@ -1,6 +1,6 @@
 ---
 status: canonical
-last_verified: 2026-12-20
+last_verified: 2026-12-22
 ---
 
 # `agy-companion` Architecture Specification
@@ -37,10 +37,11 @@ Follows the Antigravity CLI community convention (`agy-resume`, `agy-export`, `a
 
 | Component | Path | Role |
 | --- | --- | --- |
-| **Sidecar & Web UI** | `plugin/sidecars/proxy/sidecar.json` | Launches `agy-companion serve` (`has_web_ui: true`) on `127.0.0.1:<port>` with automatic restart and logs under `~/.gemini/antigravity/sidecar_data/`. Serves both the local proxy and the embedded single-file Sidecar Web UI (`sidecar_ui.rs`) with `X-Sidecar-Token`-gated `/_api/*` endpoints. |
+| **Sidecar & Web UI** | `plugin/sidecars/proxy/sidecar.json` | Launches `agy-companion serve` (`has_web_ui: true`) on `127.0.0.1:<port>` with automatic restart and logs under `~/.gemini/antigravity/sidecar_data/`. Serves both the local proxy and the embedded single-file Sidecar Web UI (`sidecar_ui/mod.rs`) with `X-Sidecar-Token`-gated `/_api/*` endpoints and `ro_token`-gated `GET /_ro/v1/ls-snapshot`. |
+| **MCP Swarm Routing Server** | `plugin/mcp_config.json` | Launches `agy-companion mcp` over `stdio` (forwarding to `:24141` `POST /_bridge/v1/mcp` via `0600` `bridge-ro.json`, with dormant-DB-safe RO SQLite fallback). Exposes strictly two read-only tools (`provider_status` and `find_models` under `agy-companion_mcp`). |
 | **Skill (`companion`)** | `plugin/skills/companion/SKILL.md` | Guides `customModelsConfig` setup, opens the Settings panel, runs health checks (`agy-companion doctor`), and inspects status/usage. |
-| **Skill (`lead-worker`)** | `plugin/skills/lead-worker/SKILL.md` | Slash-command-only cross-session Lead delegation & independent review skill (pairs a frontier Lead session with a fast/cheap Worker session). |
-| **Skill (`worker`)** | `plugin/skills/worker/SKILL.md` | Companion slash-command-only Worker protocol skill loaded by the Worker on `T-001` (`[ACK]`, `[PROGRESS]`, `NO-PUBLISH`, `[REPORT]`, review verdicts). |
+| **Skill (`lead-worker`)** | `plugin/skills/lead-worker/SKILL.md` | Slash-command-only cross-session Lead delegation & independent review skill; queries `provider_status` / `find_models` first for quotas, concurrency, and verbatim model IDs before falling back to `GetCascadeModelConfigData`. |
+| **Skill (`worker`)** | `plugin/skills/worker/SKILL.md` | Companion slash-command-only Worker protocol skill loaded by the Worker on `T-001` (`[ACK]`, `[PROGRESS]`, `Publish Policy`, `[REPORT]`, review verdicts, Lead-only provider routing). |
 
 ---
 
@@ -82,10 +83,11 @@ agy-companion/
 │   │                                 #   openrouter (OpenRouterProvider composing ChatCompletionAdapter + /models & /key)
 │   │                                 #   opencode_go (OpenCodeGoProvider: ChatCompletionAdapter + ResponsesAdapter + AnthropicMessagesAdapter dialects, live catalog)
 │   │                                 #   ls_client (Antigravity Language Server RPC client)
-│   ├── companion-proxy/              # Axum/Hyper local HTTP server, parse_routing_slug() dispatch, SSE tee, CloudCode catalog, /api/stats
+│   ├── companion-proxy/              # Axum/Hyper local HTTP server, parse_routing_slug() dispatch, SSE tee, CloudCode catalog, /api/stats,
+│   │                                 #   per-provider in_flight/429 cooldowns, and stateless POST /_bridge/v1/mcp bridge
 │   ├── companion-ui/                 # Embedded Sidecar Web UI (`ui/dist/index.html` via include_str!,
 │   │                                 #   SettingsSnapshot/UsageSummary DTOs, redacted settings read/write handlers)
-│   └── companion-cli/                # Single binary `agy-companion` (`serve` [proxy + sidecar_ui.rs], `install`,
+│   └── companion-cli/                # Single binary `agy-companion` (`serve` [proxy + sidecar_ui], `mcp`, `install`,
 │                                     #   `uninstall`, `integration`, `hook-env`, `launch`, `models`, `doctor`)
 ├── ui/                               # Sidecar Web UI frontend (zero-runtime-dep Vite + TypeScript + vite-plugin-singlefile)
 │   ├── package.json                  # Build-time only; outputs single HTML file embedded into companion-ui
@@ -99,11 +101,12 @@ agy-companion/
 │       └── python/agy_companion/     # Thin Python launcher shim
 ├── plugin/                           # Distributable Antigravity plugin (`agy plugin validate --strict ./plugin`)
 │   ├── plugin.json                   # Manifest (version synced from Cargo.toml, `"logo": "assets/logo.svg"`)
+│   ├── mcp_config.json               # Read-only MCP server (`mcpServers.mcp` -> `bash scripts/run-companion.sh mcp`)
 │   ├── assets/
 │   │   └── logo.svg                  # Bundled standalone SVG plugin icon (128x128, light/dark legible)
 │   ├── README.md                     # Pre-install / Marketplace docs
 │   ├── scripts/
-│   │   └── run-companion.sh          # Zero-prereq binary resolver & launcher (used by sidecar.json)
+│   │   └── run-companion.sh          # Zero-prereq binary resolver & launcher (used by sidecar.json and mcp_config.json)
 │   ├── sidecars/
 │   │   └── proxy/
 │   │       └── sidecar.json          # Launches `run-companion.sh serve` (`has_web_ui: true`) managed by Antigravity App
@@ -245,7 +248,7 @@ All Milestone 1 components enforce the following boundaries:
 4. **Upstream URL & Path Validation:**
    - Upstream remote base URLs must use `https://` (allow `http://127.0.0.1` / `http://localhost` only for local providers or tests).
    - Validate all explicit config/data paths (`--config`, `AGY_COMPANION_CONFIG`, `config.usage_dir`, `--data-dir`) and `XDG_CONFIG_HOME` / `XDG_DATA_HOME` values against traversal (`..`) and NUL bytes (fail-closed, including relative traversal payloads), while ignoring unset, empty/whitespace, or benign relative XDG env vars per the XDG Base Directory Specification; verify SHA-256 checksums before executing any binary downloaded by `plugin/scripts/run-companion.sh`.
-5. **Minimal HTTP Method Surface & Headers:** Proxy exposes only required methods (`GET`, `POST`) and sets `X-Content-Type-Options: nosniff` and `Cache-Control: no-store` on internal `/health` and `/api/stats` endpoints.
+5. **Minimal HTTP Method Surface & Headers:** Proxy exposes only required methods (`GET`, `POST`) and sets `X-Content-Type-Options: nosniff` and `Cache-Control: no-store` on internal `/health`, `/api/stats`, and `/_bridge/v1/mcp` endpoints. `POST /_bridge/v1/mcp` and `GET /_ro/v1/ls-snapshot` enforce separate `0600` random 32-byte hex `ro_token` Bearer secrets (strictly isolated from `X-Sidecar-Token` and `ANTIGRAVITY_CSRF_TOKEN`) and cap MCP requests at `64 KiB` (`16 KiB` tool outputs).
 6. **Zero Prompt, Response, or Conversation Content Retention (`C1`/`S9`):** Never persist, trace, retain beyond request flight, or log user prompts, completions, tool payloads, or conversation summaries in `usage.db`, quota DBs, `config.json`, in-memory DTOs/caches, or default diagnostics. See [`docs/CHARTER.md`](../CHARTER.md).
 
 ## 8. Outbound Provider Header Contract

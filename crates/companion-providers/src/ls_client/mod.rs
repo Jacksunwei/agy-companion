@@ -310,7 +310,25 @@ pub struct LsContextWindowOption {
     pub expensive: bool,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LsModelQuotaInfo {
+    #[serde(default)]
+    pub remaining_fraction: Option<f64>,
+    #[serde(default)]
+    pub reset_time: Option<String>,
+}
+
+impl LsModelQuotaInfo {
+    /// Parses the RFC 3339 `resetTime` into Unix epoch milliseconds.
+    pub fn reset_time_ms(&self) -> Option<u64> {
+        let raw = self.reset_time.as_deref()?.trim();
+        let parsed = chrono::DateTime::parse_from_rfc3339(raw).ok()?;
+        u64::try_from(parsed.timestamp_millis()).ok()
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct LsModelConfig {
     #[serde(default)]
@@ -325,6 +343,50 @@ pub struct LsModelConfig {
     pub model_id: Option<String>,
     #[serde(default)]
     pub context_window_options: Vec<LsContextWindowOption>,
+    #[serde(default)]
+    pub quota_info: Option<LsModelQuotaInfo>,
+    #[serde(default)]
+    pub disabled: bool,
+    #[serde(skip)]
+    pub in_client_configs: bool,
+}
+
+impl LsModelConfig {
+    /// Returns the effective remaining quota fraction in `[0.0, 1.0]` for built-in
+    /// Antigravity models, ignoring synthetic `1.0` values injected on proxy/companion
+    /// models (`gemini-api://*` or `companion/*`).
+    ///
+    /// Proto3 JSON omits default `0.0` floats, so when `resetTime` is present with
+    /// `remainingFraction` omitted, returns `Some(0.0)`.
+    pub fn effective_quota_fraction(&self) -> Option<f64> {
+        let is_proxy_url = self
+            .model_url
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|u| u.starts_with("gemini-api://"));
+        let is_companion_id = self
+            .model_id
+            .as_deref()
+            .map(str::trim)
+            .is_some_and(|id| id.starts_with("companion/"));
+        let is_companion_alias_model = self
+            .model_or_alias
+            .as_ref()
+            .and_then(|m| m.model.as_deref())
+            .map(str::trim)
+            .is_some_and(|m| m.starts_with("companion/"));
+        if is_proxy_url || is_companion_id || is_companion_alias_model {
+            return None;
+        }
+        let qi = self.quota_info.as_ref()?;
+        if let Some(fraction) = qi.remaining_fraction.filter(|f| f.is_finite()) {
+            Some(fraction.clamp(0.0, 1.0))
+        } else if qi.reset_time.is_some() {
+            Some(0.0)
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -899,8 +961,9 @@ impl LsClient {
             companion_core::normalize_placeholder_enum_key(trimmed)
                 .unwrap_or_else(|| trimmed.to_string())
         };
-        let mut push_or_merge = |configs: Vec<LsModelConfig>| {
-            for cfg in configs {
+        let mut push_or_merge = |configs: Vec<LsModelConfig>, from_client: bool| {
+            for mut cfg in configs {
+                cfg.in_client_configs = from_client;
                 let model_key = cfg
                     .model_or_alias
                     .as_ref()
@@ -944,9 +1007,9 @@ impl LsClient {
         };
         // clientModelConfigs takes precedence over cached and battle-mode configs,
         // while backfilling any missing/empty fields from lower-precedence sections.
-        push_or_merge(resp.client_model_configs);
-        push_or_merge(resp.cached_cascade_model_configs);
-        push_or_merge(resp.battle_mode_model_configs);
+        push_or_merge(resp.client_model_configs, true);
+        push_or_merge(resp.cached_cascade_model_configs, false);
+        push_or_merge(resp.battle_mode_model_configs, false);
         Ok(merged)
     }
 
@@ -1283,6 +1346,13 @@ fn merge_ls_model_config(existing: &mut LsModelConfig, fallback: LsModelConfig) 
     if existing.context_window_options.is_empty() && !fallback.context_window_options.is_empty() {
         existing.context_window_options = fallback.context_window_options;
     }
+
+    if existing.quota_info.is_none() {
+        existing.quota_info = fallback.quota_info;
+    }
+
+    existing.disabled |= fallback.disabled;
+    existing.in_client_configs |= fallback.in_client_configs;
 }
 
 /// Incremental Connect HTTP/1.1 (`application/connect+json`) 5-byte envelope frame stream for

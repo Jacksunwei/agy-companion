@@ -384,3 +384,301 @@ async fn probe_stale_companion_health_retries_only_transient_timeout_or_connect(
     let _ = trigger.await;
     assert!(matches!(outcome, ReplaceStaleHealthProbe::Shutdown));
 }
+
+#[test]
+fn bridge_ro_file_0600_and_pid_started_at_ms_guard_semantics() {
+    let temp = tempfile::TempDir::new().expect("tempdir");
+    let runtime_dir = temp.path().join("runtime");
+    let path = runtime_dir.join(bridge_ro::BRIDGE_RO_FILENAME);
+    let port = 31_417;
+
+    let info1 = bridge_ro::BridgeRoInfo {
+        schema_version: 1,
+        pid: std::process::id(),
+        port,
+        ro_token: "b".repeat(64),
+        version: "0.5.7-dev.0".to_string(),
+        started_at_ms: 1_000,
+        role: "bootstrap".to_string(),
+    };
+    let guard1 = bridge_ro::write_bridge_ro(&path, &info1).expect("write bridge-ro 1");
+    assert_eq!(guard1.path(), path.as_path());
+    assert!(path.is_file());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = std::fs::metadata(&path).expect("meta").permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600);
+    }
+
+    // Newer daemon writes matching port/pid with newer started_at_ms -> guard1 drop must NOT unlink!
+    let info2 = bridge_ro::BridgeRoInfo {
+        started_at_ms: 2_000,
+        ro_token: "c".repeat(64),
+        ..info1.clone()
+    };
+    let guard2 = bridge_ro::write_bridge_ro(&path, &info2).expect("write bridge-ro 2");
+    drop(guard1);
+    assert!(
+        path.is_file(),
+        "stale bridge_ro guard must not unlink replacement daemon bridge-ro.json"
+    );
+    assert_eq!(
+        bridge_ro::read_bridge_ro(&path).expect("read").as_ref(),
+        Some(&info2)
+    );
+
+    drop(guard2);
+    assert!(
+        !path.exists(),
+        "matching bridge_ro guard drop must remove bridge-ro.json"
+    );
+
+    // Symlink rejection.
+    #[cfg(unix)]
+    {
+        let victim = temp.path().join("victim.json");
+        std::fs::write(&victim, "keep").expect("victim");
+        std::os::unix::fs::symlink(&victim, &path).expect("symlink");
+        assert!(
+            bridge_ro::write_bridge_ro(&path, &info1).is_err(),
+            "write_bridge_ro must reject symlinks"
+        );
+        assert_eq!(std::fs::read_to_string(&victim).unwrap(), "keep");
+    }
+}
+
+#[test]
+fn sidecar_snapshot_discovery_prefers_matching_ls_address_else_newest_and_rejects_symlinks() {
+    use crate::sidecar_ui::ro_snapshot::{SidecarRoDiscoveryInfo, sidecar_ro_path};
+
+    let temp = tempfile::TempDir::new().expect("tempdir");
+    let dir = temp.path().join("runtime");
+    std::fs::create_dir_all(&dir).expect("mkdir");
+
+    let mk_file = |pid: u32, port: u16, started_at_ms: u64, ls_address: Option<&str>| {
+        let info = SidecarRoDiscoveryInfo {
+            schema_version: 1,
+            pid,
+            port,
+            ro_token: format!("{pid:0>64}"),
+            ls_address: ls_address.map(str::to_string),
+            started_at_ms,
+            version: "0.5.7-dev.0".to_string(),
+        };
+        std::fs::write(
+            sidecar_ro_path(&dir, pid),
+            serde_json::to_vec(&info).unwrap(),
+        )
+        .unwrap();
+    };
+
+    mk_file(100, 40_100, 1_000, Some("127.0.0.1:50001"));
+    mk_file(200, 40_200, 5_000, Some("127.0.0.1:50002"));
+    mk_file(300, 40_300, 9_000, Some("127.0.0.1:50003")); // dead PID
+
+    #[cfg(unix)]
+    {
+        let target = temp.path().join("sym-target.json");
+        std::fs::write(
+            &target,
+            r#"{"schema_version":1,"pid":400,"port":40400,"ro_token":"tok","started_at_ms":99999,"version":"0.5.7"}"#,
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(&target, sidecar_ro_path(&dir, 400)).unwrap();
+    }
+
+    let is_alive = |pid: u32| matches!(pid, 100 | 200 | 400);
+
+    // Without client_ls_address: newest live PID (200) comes first; dead (300) and symlink (400) excluded.
+    let newest = bridge_ro::discover_live_sidecar_candidates_with_liveness(&dir, None, is_alive);
+    assert_eq!(
+        newest.iter().map(|c| c.pid).collect::<Vec<_>>(),
+        vec![200, 100]
+    );
+
+    // With matching client_ls_address (127.0.0.1:50001): older window 100 is preferred first!
+    let target_ls = companion_core::LsEndpoint::parse("http://127.0.0.1:50001").unwrap();
+    let matched =
+        bridge_ro::discover_live_sidecar_candidates_with_liveness(&dir, Some(&target_ls), is_alive);
+    assert_eq!(
+        matched.iter().map(|c| c.pid).collect::<Vec<_>>(),
+        vec![100, 200]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sidecar_snapshot_fetcher_fetches_live_sidecar_ro_snapshot() {
+    use crate::sidecar_ui::ro_snapshot::{SidecarRoDiscoveryInfo, write_sidecar_ro_file};
+    use axum::{Router, http::HeaderMap, response::IntoResponse, routing::get};
+    use companion_proxy::bridge::SidecarRoSnapshot;
+
+    let temp = tempfile::TempDir::new().expect("tempdir");
+    let dir = temp.path().join("runtime");
+    let ro_token = "f".repeat(64);
+    let expected_token = ro_token.clone();
+
+    let app = Router::new().route(
+        "/_ro/v1/ls-snapshot",
+        get(move |headers: HeaderMap| {
+            let expected = format!("Bearer {expected_token}");
+            async move {
+                let auth = headers
+                    .get(axum::http::header::AUTHORIZATION)
+                    .and_then(|v| v.to_str().ok());
+                if auth != Some(expected.as_str()) {
+                    return axum::http::StatusCode::UNAUTHORIZED.into_response();
+                }
+                axum::Json(SidecarRoSnapshot {
+                    schema_version: 1,
+                    pid: std::process::id(),
+                    started_at_ms: 42_000,
+                    ls_connected: true,
+                    ls_hydrated: true,
+                    hybrid_active: true,
+                    antigravity_subscription: None,
+                    antigravity_subscription_state: None,
+                    opencode_go_usage: None,
+                    models: Vec::new(),
+                })
+                .into_response()
+            }
+        }),
+    );
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    tokio::task::yield_now().await;
+
+    let _guard = write_sidecar_ro_file(
+        &dir,
+        &SidecarRoDiscoveryInfo {
+            schema_version: 1,
+            pid: std::process::id(),
+            port,
+            ro_token,
+            ls_address: Some("127.0.0.1:50001".to_string()),
+            started_at_ms: 42_000,
+            version: "0.5.7-dev.0".to_string(),
+        },
+    )
+    .expect("write sidecar-ro");
+
+    let fetcher = bridge_ro::build_sidecar_snapshot_fetcher(dir).expect("fetcher");
+    let snap = fetcher(Some("127.0.0.1:50001"))
+        .await
+        .expect("fetched snapshot");
+    assert_eq!(snap.started_at_ms, 42_000);
+    assert!(snap.ls_connected);
+    assert!(snap.hybrid_active);
+
+    srv.abort();
+}
+
+#[test]
+fn quota_loaders_are_dormant_db_safe_when_usage_dir_missing_and_read_when_present() {
+    use companion_core::codex_quota::CodexQuotaStore;
+    use companion_core::ollama_quota::OllamaQuotaStore;
+    use companion_core::openrouter_quota::OpenRouterQuotaStore;
+    use companion_core::{
+        CodexRateLimitObservation, CodexRateLimitWindow, CodexRateLimitsSnapshot,
+        CodexSignInBinding, OllamaBalanceSnapshot, OpenRouterKeyStatusRecord,
+    };
+
+    let temp = tempfile::TempDir::new().expect("tempdir");
+    let usage_dir = temp.path().join("usage");
+
+    let codex_loader = bridge_ro::build_codex_quota_loader(usage_dir.clone());
+    let ollama_loader = bridge_ro::build_ollama_quota_loader(usage_dir.clone());
+    let openrouter_loader = bridge_ro::build_openrouter_key_status_loader(usage_dir.clone());
+
+    let binding = CodexSignInBinding::new_random();
+    assert!(codex_loader(&binding).is_none());
+    assert!(ollama_loader().is_none());
+    assert!(openrouter_loader().is_none());
+    assert!(
+        !usage_dir.exists(),
+        "dormant quota loaders must never create usage_dir or *-quota.db files"
+    );
+
+    // Populate each store and verify loaders return the persisted records.
+    let codex_store = CodexQuotaStore::new(&usage_dir).expect("codex store");
+    let codex_writer = codex_store.start_writer().expect("codex writer");
+    codex_writer
+        .record(&CodexRateLimitObservation {
+            binding,
+            dispatch_seq: 1,
+            limits: CodexRateLimitsSnapshot {
+                five_hour: Some(CodexRateLimitWindow {
+                    used_percent: 12.5,
+                    resets_at: Some(1_800_000_100),
+                    observed_at_ms: 1_800_000_000_000,
+                }),
+                weekly: None,
+            },
+        })
+        .expect("record codex");
+    assert_eq!(
+        codex_loader(&binding)
+            .and_then(|l| l.five_hour)
+            .map(|w| w.used_percent),
+        Some(12.5)
+    );
+
+    let ollama_store = OllamaQuotaStore::new(&usage_dir).expect("ollama store");
+    ollama_store
+        .record_success(
+            &OllamaBalanceSnapshot {
+                included: None,
+                purchased_balance_usd: Some(25.0),
+                session: None,
+                weekly: None,
+                plan_tier: Some("pro".to_string()),
+            },
+            1_800_000_000_000,
+            1_800_000_060_000,
+        )
+        .expect("record ollama");
+    assert_eq!(
+        ollama_loader()
+            .and_then(|r| r.snapshot)
+            .and_then(|s| s.purchased_balance_usd),
+        Some(25.0)
+    );
+
+    let or_store = OpenRouterQuotaStore::new(&usage_dir).expect("or store");
+    or_store
+        .upsert_key_status(&OpenRouterKeyStatusRecord {
+            label: Some("sk-or-test".to_string()),
+            limit_usd: Some(50.0),
+            limit_remaining_usd: Some(40.0),
+            limit_reset: None,
+            include_byok_in_limit: false,
+            usage_usd: 10.0,
+            usage_daily_usd: 1.0,
+            usage_weekly_usd: 3.0,
+            usage_monthly_usd: 10.0,
+            byok_usage_usd: 0.0,
+            byok_usage_daily_usd: 0.0,
+            byok_usage_weekly_usd: 0.0,
+            byok_usage_monthly_usd: 0.0,
+            is_free_tier: false,
+            rate_limit_requests: Some(100),
+            rate_limit_interval: Some("10s".to_string()),
+            free_model_daily_requests: None,
+            fetched_at_ms: 1_800_000_000_000,
+            next_allowed_poll_at_ms: 1_800_000_060_000,
+            last_error: None,
+        })
+        .expect("upsert or");
+    assert_eq!(
+        openrouter_loader().and_then(|r| r.limit_remaining_usd),
+        Some(40.0)
+    );
+}

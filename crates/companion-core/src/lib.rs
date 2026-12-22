@@ -13,6 +13,7 @@ pub mod opencode_go;
 pub mod openrouter_quota;
 pub mod protocol;
 pub mod redaction;
+pub mod token;
 pub mod update;
 pub mod update_policy;
 pub mod usage;
@@ -134,6 +135,7 @@ pub use redaction::{
     RedactedOllamaLocalConfig, RedactedOpenRouterConfig, RedactedProvidersConfig, api_key_hint,
     mask_account_id, mask_api_key,
 };
+pub use token::generate_ro_token;
 pub use update::{
     CheckBackoffKind, INSTALL_CHANNEL_ENV_VAR, InstallChannel, LastUpgradeRecord, MAX_ETAG_BYTES,
     MAX_UPDATE_STATE_BYTES, PrereleaseIdent, SemVer, UPDATE_CHECK_LOCK_FILENAME,

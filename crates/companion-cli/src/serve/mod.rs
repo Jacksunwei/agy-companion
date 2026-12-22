@@ -9,10 +9,11 @@ use companion_core::{AuthStore, FileAuthStore, SqliteUsageSink, UsageSink, WakeD
 use companion_providers::{
     CodexAuth, CodexAuthManager, CodexAuthOptions, CodexQuotaPublisher,
     DEFAULT_LOCAL_OLLAMA_DISCOVERY_TIMEOUT, LocalOllamaCatalogCache, LoopbackProxyClient,
-    OllamaProvider, OpenRouterCatalogPriceObserver, UsageCostObserver,
+    OllamaProvider, OpenCodeGoUsageCache, OpenRouterCatalogPriceObserver, UsageCostObserver,
 };
 use companion_proxy::{
     OpenRouterMetadataCache, OpenRouterMetadataLoader, ProxyError, ProxyState, ProxyStateOptions,
+    SidecarSnapshotFetcher,
 };
 
 #[cfg(test)]
@@ -28,9 +29,10 @@ use crate::{CliError, load_config_checked, precheck_existing_data_dir, resolve_c
 mod adopt;
 #[cfg(all(test, unix))]
 mod adopt_tests;
+pub(crate) mod bridge_ro;
 mod codex_quota;
 mod openrouter_quota;
-mod parent_watch;
+pub(crate) mod parent_watch;
 mod startup_lock;
 #[cfg(test)]
 mod tests;
@@ -94,6 +96,7 @@ fn codex_auth_options_from_env() -> Result<CodexAuthOptions, CliError> {
 fn build_serve_proxy_state(
     config: companion_core::Config,
     usage_sink: Arc<dyn UsageSink>,
+    usage_dir: PathBuf,
     config_path: PathBuf,
     auth_store: Arc<dyn AuthStore>,
     proxy_role: &str,
@@ -105,6 +108,9 @@ fn build_serve_proxy_state(
     local_ollama_catalog: Arc<LocalOllamaCatalogCache>,
     codex_auth: Arc<CodexAuthManager>,
     wake_detector: Arc<WakeDetector>,
+    bridge_ro_token: String,
+    sidecar_snapshot_fetcher: SidecarSnapshotFetcher,
+    opencode_go_usage_cache: Arc<OpenCodeGoUsageCache>,
     #[cfg(feature = "dev-debug")] debug_paths: (PathBuf, PathBuf),
     #[cfg(debug_assertions)] health_version_override: Option<String>,
 ) -> Result<ProxyState, CliError> {
@@ -129,6 +135,14 @@ fn build_serve_proxy_state(
         openrouter_metadata_loader: Some(openrouter_metadata_loader),
         local_ollama_catalog: Some(local_ollama_catalog),
         wake_detector: Some(wake_detector),
+        bridge_ro_token: Some(bridge_ro_token),
+        sidecar_snapshot_fetcher: Some(sidecar_snapshot_fetcher),
+        codex_quota_loader: Some(bridge_ro::build_codex_quota_loader(usage_dir.clone())),
+        ollama_quota_loader: Some(bridge_ro::build_ollama_quota_loader(usage_dir.clone())),
+        openrouter_key_status_loader: Some(bridge_ro::build_openrouter_key_status_loader(
+            usage_dir,
+        )),
+        opencode_go_usage_cache: Some(opencode_go_usage_cache),
         ..Default::default()
     };
     #[cfg(feature = "dev-debug")]
@@ -613,13 +627,20 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
     }
 
     let proxy_role = resolve_proxy_role(&options);
+    let usage_dir = sqlite_sink.usage_dir().to_path_buf();
+    let bridge_ro_token = companion_core::generate_ro_token()
+        .map_err(|err| CliError::Io(std::io::Error::other(err.to_string())))?;
+    let bridge_started_at_ms = bridge_ro::current_epoch_ms();
+    let sidecar_snapshot_fetcher =
+        bridge_ro::build_sidecar_snapshot_fetcher(runtime_data_dir.clone())?;
+    let opencode_go_usage_cache = Arc::new(OpenCodeGoUsageCache::new());
     openrouter_quota::seed_metadata_cache_if_db_exists(
-        sqlite_sink.usage_dir().to_path_buf(),
+        usage_dir.clone(),
         Arc::clone(&openrouter_metadata_cache),
     )
     .await;
     let openrouter_metadata_loader =
-        openrouter_quota::build_mtime_gated_metadata_loader(sqlite_sink.usage_dir().to_path_buf());
+        openrouter_quota::build_mtime_gated_metadata_loader(usage_dir.clone());
     let bind_config = config.clone();
     let (quota_tx, quota_rx) = tokio::sync::mpsc::channel(codex_quota::QUEUE_CAPACITY);
     let mut pending_quota_tx = Some(quota_tx);
@@ -634,6 +655,7 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
         Some(build_serve_proxy_state(
             config.clone(),
             Arc::clone(&usage_sink),
+            usage_dir.clone(),
             config_path.clone(),
             Arc::clone(&auth_store),
             proxy_role,
@@ -649,6 +671,9 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
             Arc::clone(&local_ollama_catalog),
             Arc::clone(&codex_auth),
             Arc::clone(&wake_detector),
+            bridge_ro_token.clone(),
+            Arc::clone(&sidecar_snapshot_fetcher),
+            Arc::clone(&opencode_go_usage_cache),
             #[cfg(feature = "dev-debug")]
             debug_paths.clone(),
             #[cfg(debug_assertions)]
@@ -674,9 +699,10 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
     };
     let listen_addr = companion_proxy::loopback_socket_addr(&bind_config)?;
 
-    // Declare `pid_guard` BEFORE `port_startup_lock` so reverse drop order releases
-    // `proxy.<port>.lock` before `ProxyPidGuard::drop` acquires it on unwind/early return.
+    // Declare `pid_guard` and `bridge_ro_guard` BEFORE `port_startup_lock` so reverse drop order
+    // releases `proxy.<port>.lock` before their `Drop` guards acquire it on unwind/early return.
     let mut pid_guard: Option<ProxyPidGuard> = None;
+    let mut bridge_ro_guard: Option<bridge_ro::BridgeRoGuard> = None;
     let port_startup_lock = match acquire_port_startup_lock(
         &runtime_data_dir,
         listen_port,
@@ -858,6 +884,7 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
         None => build_serve_proxy_state(
             config,
             usage_sink,
+            usage_dir,
             config_path,
             auth_store,
             proxy_role,
@@ -873,6 +900,9 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
             local_ollama_catalog,
             codex_auth,
             wake_detector,
+            bridge_ro_token.clone(),
+            sidecar_snapshot_fetcher,
+            opencode_go_usage_cache,
             #[cfg(feature = "dev-debug")]
             debug_paths,
             #[cfg(debug_assertions)]
@@ -893,6 +923,18 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
             bound_addr.port(),
             expected_version.clone(),
         ),
+    )?);
+    bridge_ro_guard.replace(bridge_ro::write_bridge_ro(
+        &runtime_data_dir.join(bridge_ro::BRIDGE_RO_FILENAME),
+        &bridge_ro::BridgeRoInfo {
+            schema_version: 1,
+            pid: std::process::id(),
+            port: bound_addr.port(),
+            ro_token: bridge_ro_token,
+            version: expected_version.clone(),
+            started_at_ms: bridge_started_at_ms,
+            role: proxy_role.to_string(),
+        },
     )?);
 
     tracing::info!(
@@ -980,6 +1022,7 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
     let debug_state = state.clone();
     drop(port_startup_lock);
     let proxy_result = companion_proxy::serve_on_listener(listener, state, graceful_shutdown).await;
+    drop(bridge_ro_guard);
     drop(pid_guard);
     drop(sidecar_shutdown_guard.take());
     #[cfg(feature = "dev-debug")]

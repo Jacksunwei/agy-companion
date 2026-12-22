@@ -4,7 +4,7 @@ Bring your own **Google AI Studio**, **OpenAI Codex**, **Ollama Cloud**, **Local
 
 ## Features (`v0.5.x`)
 
-- **One-Command Install, Upgrade & Clean Uninstall:** Install the embedded 8-file plugin, native binary, Dock/Launcher integration, and background proxy via `npx -y agy-companion@latest install`, upgrade by re-running the same command or clicking **Update** in the panel header, and remove cleanly with `npx -y agy-companion@latest uninstall [--purge]`.
+- **One-Command Install, Upgrade & Clean Uninstall:** Install the embedded 9-file plugin, native binary, Dock/Launcher integration, and background proxy via `npx -y agy-companion@latest install`, upgrade by re-running the same command or clicking **Update** in the panel header, and remove cleanly with `npx -y agy-companion@latest uninstall [--purge]`.
 - **Multi-Provider Model Picker & Live Quotas (`Settings`):**
   - **Antigravity Subscription Quotas:** Displays your active Antigravity plan tier and 5-hour / weekly quota limits when signed in.
   - **Google AI Studio (`auth/gemini.json`):** Write-only API key (**Save** / **Test** / **Clear**) and **`Enabled models`** chips — default ON: **`4 Neon`**, **`Helium`**; optional OFF: **`4 Carbon`**, **`4 Hydrogen`**, **`4 Argon`**, **`3.8 Flash`**.
@@ -22,7 +22,7 @@ Bring your own **Google AI Studio**, **OpenAI Codex**, **Ollama Cloud**, **Local
 - **Multi-Day Historical Analytics (`Usage` / `Usage & Costs`):** Backed by local WAL-mode SQLite (`usage.db`) with **`Today`** | **`7 days`** | **`30 days`** filters, **`$`** | **`Tokens`** toggle, hero total + estimated cache savings, stacked daily/hourly chart with sparse 1D/30D value labels, and **`Provider`** | **`Project`** | **`Model`** breakdowns.
 - **Full-Width Aux Panel, Header Updates & Pinned Footer:** Renders a responsive full-width single-column layout (`sidecar://agy-companion/proxy/`) with visibility-aware automatic background sync, a header version pill (**Check for updates**, **`What's New`**, one-click **`Update`**), and a pinned footer (**`Live`** health popover + `XX MB RAM` readout).
 - **First-Run Local Proxy Hook & Loopback Proxy (`127.0.0.1`):** On macOS/Linux, `serve --auto-enable-launcher` configures an owned `0600` zero-`eval` `env.sh` + 1-line login-shell hook (`~/.zlogin`, `~/.profile` / existing Bash login profile, or `fish/conf.d/agy-companion.fish`) serialized via `integration.lock`, isolating MCP servers and integrated terminals while respecting symlinked dotfiles and explicit opt-outs. On Windows, `install` writes direct-`.exe` manifests and creates a Start Menu shortcut (`Antigravity (Companion).lnk`).
-- **Bundled Agent Skills (`skills/companion/SKILL.md`, `skills/lead-worker/SKILL.md`, `skills/worker/SKILL.md`):** Includes `/companion` for panel, provider, quota, and `agy-companion doctor` workflows, plus slash-command-only `/lead-worker` (`skills/lead-worker/SKILL.md`) paired with `/worker` (`skills/worker/SKILL.md`) for cross-session Frontier Lead + fast/cheap Worker collaboration (`@[conversation:...]` or `CreateConversation`) with structured task/evidence handoffs and independent read-only review.
+- **Bundled Agent Skills & Read-Only MCP Swarm Routing (`agy-companion mcp`):** Exposes two read-only MCP tools (`provider_status` and `find_models` under `agy-companion_mcp`) for live provider quotas, in-flight concurrency, cooldowns, ZDR/local filtering, and verbatim model IDs (with read-only SQLite fallback when the proxy is offline). Includes `/companion` (`skills/companion/SKILL.md`) plus slash-command-only `/lead-worker` (`skills/lead-worker/SKILL.md`) paired with `/worker` (`skills/worker/SKILL.md`) for cross-session Frontier Lead + fast/cheap Worker collaboration with structured task/evidence handoffs and independent read-only review.
 
 ## Installation & Quick Setup
 
@@ -87,9 +87,9 @@ When `modelProvider` is `"gemini"`, `agy` CLI requires `GEMINI_API_KEY` to be no
 
 Per the XDG Base Directory Specification, `XDG_CONFIG_HOME` and `XDG_DATA_HOME` are applied only when set, non-empty, and absolute; symlinks, FIFOs, NUL bytes, and `..` traversal are rejected fail-closed.
 
-## Sidecar Binary Resolution (`plugin/scripts/run-companion.sh`)
+## Sidecar & MCP Binary Resolution (`plugin/scripts/run-companion.sh`)
 
-On macOS/Linux, Antigravity's sidecar launcher (`plugin/scripts/run-companion.sh`) resolves the native binary in 5 strict steps and scrubs injected proxy environment variables before `exec`ing `serve`:
+On macOS/Linux, Antigravity's sidecar and MCP launcher (`plugin/scripts/run-companion.sh`) resolves the native binary in 5 strict steps, keeps `stdout` pure for `mcp` stdio framing, and scrubs injected proxy environment variables before `exec`ing `serve` or `mcp`:
 
 1. **`AGY_COMPANION_BIN` override:** Uses the explicit executable file path if set (fails fast if invalid or self-referential).
 2. **Linked dev checkout:** If `./plugin` is symlinked into a local build tree, selects the newer of `target/debug/agy-companion` and `target/release/agy-companion`.
@@ -101,11 +101,12 @@ On macOS/Linux, Antigravity's sidecar launcher (`plugin/scripts/run-companion.sh
 
 | Command | Description |
 | --- | --- |
-| `agy-companion install [--config <CONFIG>] [--plugins-dir <DIR>] [--no-launcher-hook] [--no-start-proxy] [--force] [--channel <npx\|uvx\|direct\|local>] [--json]` | Install embedded 8-file plugin, stable binary, Dock/Launcher hook (or Windows `.lnk`), and local proxy |
-| `agy-companion uninstall [--config <CONFIG>] [--plugins-dir <DIR>] [--purge] [--dry-run] [--json]` | Strip shell hooks, remove plugin & binary, stop verified proxy, preserve config/usage unless `--purge` |
+| `agy-companion install [--config <CONFIG>] [--plugins-dir <DIR>] [--no-launcher-hook] [--no-start-proxy] [--force] [--channel <npx\|uvx\|direct\|local>] [--json]` | Install embedded 9-file plugin, stable binary, Dock/Launcher hook (or Windows `.lnk`), and local proxy |
+| `agy-companion uninstall [--config <CONFIG>] [--plugins-dir <DIR>] [--purge] [--dry-run] [--json]` | Strip shell hooks, remove plugin & binary, stop verified proxy/MCP processes, preserve config/usage unless `--purge` |
 | `agy-companion integration enable\|disable\|status [--shell <zsh\|bash\|fish>] [--rc-file <PATH>] [--binary <PATH>] [--follow-rc-symlink] [--config <CONFIG>] [--json]` | Manage macOS/Linux login-shell Dock/Launcher integration under `integration.lock` |
 | `agy-companion hook-env --ensure-running --print-port [--port <PORT>] [--config <CONFIG>] [--plugins-dir <DIR>]` | Fail-open login-shell helper ensuring daemon health and printing only the validated `u16` port |
 | `agy-companion serve [--port <PORT>] [--config <CONFIG>] [--adopt-running] [--auto-enable-launcher] [--idle-shutdown-secs <SECS>] [--watch-pid <PID>] [--replace-stale]` | Run loopback proxy (`127.0.0.1:<port>`) or Sidecar Web UI standby (`--adopt-running`) |
+| `agy-companion mcp [--config <CONFIG>]` | Run read-only stdio MCP server (`provider_status`, `find_models`) forwarding to the local proxy with RO SQLite fallback |
 | `agy-companion launch [--port <PORT>] [--config <CONFIG>] [--app <PATH>] [--print-env]` | Ensure proxy is running and launch Antigravity App in Hybrid Mode |
 | `agy-companion doctor [--config <CONFIG>] [--port <PORT>] [--json]` | Check config/auth permissions, config schema, proxy `/health`, version/protocol skew, and env vars |
 | `agy-companion models [--json] [--port <PORT>] [--config <CONFIG>]` | Print `customModelsConfig` JSON for `~/.gemini/antigravity-cli/settings.json` |
@@ -127,5 +128,6 @@ On macOS/Linux, Antigravity's sidecar launcher (`plugin/scripts/run-companion.sh
 ## Security & Privacy
 
 - Proxy binds strictly to loopback (`127.0.0.1` / `localhost`); remote upstreams require `https://` (plaintext `http://` is allowed only for loopback, including Local Ollama).
-- Credentials are stored strictly outside `config.json` in `0700`/`0600` `auth/{gemini,codex,ollama,openrouter,opencode-go}.json` (Windows user-profile ACLs), never returned in plaintext by the Sidecar Web UI, and never written to logs or SQLite databases.
+- Credentials are stored strictly outside `config.json` in `0700`/`0600` `auth/{gemini,codex,ollama,openrouter,opencode-go}.json` (Windows user-profile ACLs), never returned in plaintext by the Sidecar Web UI or MCP tools, and never written to logs or SQLite databases.
+- Read-only MCP discovery/snapshot tokens live in `0600` runtime files, are strictly isolated from write tokens, and expose zero write/settings endpoints or prompt text (`C1`).
 - Release binaries downloaded by `plugin/scripts/run-companion.sh` are verified against SHA-256 checksums before execution.

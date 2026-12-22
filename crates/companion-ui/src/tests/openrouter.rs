@@ -898,3 +898,27 @@ fn openrouter_golden_fixtures_round_trip() {
     assert!(!parsed_key.stale);
     assert!(parsed_key.key_status.is_some());
 }
+
+#[test]
+fn openrouter_catalog_slot_uses_wall_clock_ttl_and_handles_backward_jump() {
+    use companion_providers::{DEFAULT_OPENROUTER_CATALOG_TTL, OpenRouterProvider};
+
+    let provider = OpenRouterProvider::new("http://127.0.0.1:9/api/v1", None, 5).unwrap();
+    let mut slot = crate::server::OpenRouterCatalogSlot {
+        base_url: "http://127.0.0.1:9/api/v1".to_string(),
+        api_key: None,
+        cache: provider.catalog_cache().clone(),
+        fetched_at_ms: None,
+    };
+    assert!(!slot.is_fresh_at(100_000, DEFAULT_OPENROUTER_CATALOG_TTL));
+
+    slot.fetched_at_ms = Some(100_000);
+    let ttl_ms = u64::try_from(DEFAULT_OPENROUTER_CATALOG_TTL.as_millis()).unwrap();
+    assert!(slot.is_fresh_at(100_000, DEFAULT_OPENROUTER_CATALOG_TTL));
+    assert!(slot.is_fresh_at(100_000 + ttl_ms - 1, DEFAULT_OPENROUTER_CATALOG_TTL));
+    assert!(!slot.is_fresh_at(100_000 + ttl_ms, DEFAULT_OPENROUTER_CATALOG_TTL));
+    assert!(
+        !slot.is_fresh_at(99_999, DEFAULT_OPENROUTER_CATALOG_TTL),
+        "backward clock jump must mark OpenRouterCatalogSlot stale"
+    );
+}

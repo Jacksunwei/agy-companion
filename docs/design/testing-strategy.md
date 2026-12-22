@@ -1,6 +1,6 @@
 ---
 status: canonical
-last_verified: 2026-12-20
+last_verified: 2026-12-22
 ---
 
 # Antigravity Companion — Testing Strategy & CUJ Verification Guide
@@ -50,11 +50,11 @@ Tests guarantee **critical user journeys (CUJs)**, **public boundary contracts**
 | Plugin manifests, Expat SVG logo allowlist (`scripts/check_plugin_logo.py`), `agy plugin validate --strict ./plugin` | **Layer 1:** `scripts/check.py` (`repo` + `os`) | `< 1s` | Multi-fork `e2e/` loops |
 | Pure domain & security primitives (`fs_safe`, `auth`, `redaction`, `validation`, `models`, XDG/Windows paths, SQLite `usage.db`/`{codex,ollama}-quota.db`, `update_policy`, `integration`) | **Layer 2:** `cargo test -p companion-core` (`--lib`) | `< 1.5s` | `e2e/` loops, consumer crates |
 | Upstream adapters (`GeminiAdapter<AiStudioDialect>` / `GeminiProvider`, `CodexProvider`, `OllamaProvider`, `OpenCodeGoProvider`, `LsClient`, `LoopbackProxyClient`) | **Layer 2:** `cargo test -p companion-providers` (`--lib`) | `< 1.5s` | `doctor/` copies, `e2e/` |
-| Proxy HTTP wire (`S1`/`S3`/`S4`/`S7`), SSE tee, CloudCode `agyc:*` `thoughtSignature` sanitizer, CloudCode `auto`/LRU/`M334..=M399`/icons, `rss.rs`, hot-reload, idle shutdown | **Layer 2:** `cargo test -p companion-proxy` (`--lib`) | `< 1.5s` | `e2e/` header duplication |
+| Proxy HTTP wire (`S1`/`S3`/`S4`/`S7`), SSE tee, CloudCode `agyc:*` `thoughtSignature` sanitizer, CloudCode `auto`/LRU/`M334..=M399`/icons, `rss.rs`, hot-reload, idle shutdown, `POST /_bridge/v1/mcp` (`provider_status`, `find_models`), per-provider `in_flight` & `429` cooldowns | **Layer 2:** `cargo test -p companion-proxy` (`--lib`) | `< 1.5s` | `e2e/` header duplication |
 | Sidecar UI API contracts (`/_api/*`, `deny_unknown_fields`, concurrency locks, Rust↔TS golden JSON fixtures) | **Layer 2:** `cargo test -p companion-ui` (`--lib`) | `< 1.5s` | `e2e/` redaction matrices |
-| CLI subcommands (`install`/`uninstall`, `integration`, `hook-env`, `serve`, `launch`, `doctor`, `models`), `sidecar_ui`, `update_manager`, symlink wiring, Windows parity | **Layer 2:** `cargo test -p companion-cli` (`--lib` & `cli_integration`) + Windows CI | `< 1.5s` lib / `< 2.5s` int | `e2e/` `.rs` greps |
+| CLI subcommands (`install`/`uninstall`, `integration`, `hook-env`, `serve`, `mcp`, `launch`, `doctor`, `models`), `sidecar_ui` (`/_ro/v1/ls-snapshot`), `mcp/` forwarder & RO SQLite fallback, `update_manager`, symlink wiring, Windows parity | **Layer 2:** `cargo test -p companion-cli` (`--lib` & `cli_integration`) + Windows CI | `< 1.5s` lib / `< 2.5s` int | `e2e/` `.rs` greps |
 | UI wire parsing, banners, Day-0/N landing, `enabled_models`, `snapshotEpoch`, backoff, Monitor/Usage/Settings, quota threshold colors, footer, WCAG contrast | **Layer 3:** `npm --prefix ui test` (`ui/tests/*.test.ts`) | `< 1.0s` | `e2e/` regexes on `ui/src/` |
-| Multi-process CUJ lifecycles (CUJ 0–6, Codex, Ollama, LS telemetry, upgrade), binary `S1–S7` canaries, `env.sh`, shims, Chrome CDP smoke (`--suite ui-smoke`) | **Layer 4:** `e2e/` (`--suite all\|cuj\|boundary\|shims\|ui-smoke`) | `< 12.0s` (`--workers 4`) | Static lints, pure-fn fuzzing |
+| Multi-process CUJ lifecycles (CUJ 0–6, Codex, Ollama, LS telemetry, MCP bridge + fallback, upgrade), binary `S1–S7` canaries, `env.sh`, shims, Chrome CDP smoke (`--suite ui-smoke`) | **Layer 4:** `e2e/` (`--suite all\|cuj\|boundary\|shims\|ui-smoke`) | `< 12.0s` (`--workers 4`) | Static lints, pure-fn fuzzing |
 | Opt-in pre-release live upstream wire verification (5 providers, 7 adapters, `P0–P5a`, Rings 1–3a `CreateConversation` smoke, `C1`/`C4` audit) | **Opt-In Release Gate:** `python3 -B e2e/live_gate.py` | `15s – 140s` *(maintainer-decided)* | Offline CI (`agent_check.sh`, `run_e2e.py`) |
 
 ### Non-Negotiable Security Red Lines (`S1–S8`)
@@ -93,10 +93,10 @@ Tests guarantee **critical user journeys (CUJs)**, **public boundary contracts**
 
 | # | Interface | Contract Surface | Authoritative Layer + E2E Canary |
 | --- | --- | --- | --- |
-| 1 | **Proxy HTTP Wire** | `/health`, `/api/stats`, `/v1beta/models*`, `/v1internal:fetchAvailableModels`, `/v1internal:*` (`S1`/`S3`/`S4`/`S7`) | `companion-proxy` tests + 1-per-invariant E2E canaries |
-| 2 | **Sidecar Web UI API** | `GET /` (`AGY_COMPANION_UI_HTML`), `X-Sidecar-Token` `POST /_api/{get_settings,get_usage,save_settings,test_connection,set_launcher_integration,start_codex_login,cancel_codex_login,complete_codex_login,disconnect_codex,get_opencode_go,save_opencode_go,test_opencode_go,get_update_status,check_update,start_upgrade}` | `companion-ui` + `sidecar_ui` tests + token/CSP/method E2E |
-| 3 | **CLI Subcommands** | `install`, `uninstall`, `integration`, `hook-env`, `serve`, `launch`, `doctor`, `models`, `--version` | `companion-cli` integration + daemon/install/upgrade E2E |
-| 4 | **Persistence & Host** | `config.json`, `0700`/`0600` `auth/{gemini,codex,ollama,openrouter,opencode-go}.json`, `usage.db` (`v4`), `{codex,ollama}-quota.db`, `update-state.json`, `upgrade.lock`, `env.sh`, RC markers, `proxy.pid`, `integration.lock` | `companion-core` tests + real `sh`/`zsh` `env.sh` E2E |
+| 1 | **Proxy HTTP Wire** | `/health`, `/api/stats`, `/_bridge/v1/mcp`, `/v1beta/models*`, `/v1internal:fetchAvailableModels`, `/v1internal:*` (`S1`/`S3`/`S4`/`S7`) | `companion-proxy` tests + 1-per-invariant E2E canaries |
+| 2 | **Sidecar Web UI API** | `GET /` (`AGY_COMPANION_UI_HTML`), `GET /_ro/v1/ls-snapshot` (`ro_token`), `X-Sidecar-Token` `POST /_api/{get_settings,get_usage,save_settings,test_connection,set_launcher_integration,start_codex_login,cancel_codex_login,complete_codex_login,disconnect_codex,get_opencode_go,save_opencode_go,test_opencode_go,get_update_status,check_update,start_upgrade}` | `companion-ui` + `sidecar_ui` tests + token/CSP/method E2E |
+| 3 | **CLI Subcommands** | `install`, `uninstall`, `integration`, `hook-env`, `serve`, `mcp`, `launch`, `doctor`, `models`, `--version` | `companion-cli` integration + daemon/MCP/install/upgrade E2E |
+| 4 | **Persistence & Host** | `config.json`, `0700`/`0600` `auth/{gemini,codex,ollama,openrouter,opencode-go}.json`, `usage.db` (`v4`), `{codex,ollama,openrouter}-quota.db`, `update-state.json`, `upgrade.lock`, `bridge-ro.json`, `sidecar-ro-<pid>.json`, `mcp-<pid>.pid`, `env.sh`, RC markers, `proxy.pid`, `integration.lock` | `companion-core` tests + real `sh`/`zsh` `env.sh` E2E |
 | 5 | **Embedded UI** | S5 CSP/XSS/bundle gate + `ui/tests/*.test.ts` (`ui/tests/fixtures/*.json` Rust↔TS parity) + CDP smoke | `agent_check.sh` `[repo 6/7]` + `npm --prefix ui test` + `--suite ui-smoke` |
 | 6 | **Plugin & Packaging** | `plugin/*`, `plugin/scripts/run-companion.sh`, `scripts/dev-install.sh`, `packages/{npm,python}/*` | `agent_check.sh` + runtime shim E2E |
 

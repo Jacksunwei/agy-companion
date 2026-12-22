@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use companion_core::{
     MAX_MODEL_ID_LEN, OPENCODE_GO_MODEL_PREFIX, ProviderId, RoutedModel, StaticPlaceholderMapping,
@@ -9,6 +9,7 @@ use companion_core::{
     sanitize_model_display_name, sanitize_model_id,
 };
 use companion_providers::{LsGeneratorMetadata, LsModelConfig, LsModelUsage, LsStepMetadata};
+use companion_proxy::bridge::SidecarRoModelEntry;
 
 #[derive(Debug, Clone, Default)]
 pub struct CatalogEntry {
@@ -113,11 +114,62 @@ fn merge_catalog_entry(base: Option<CatalogEntry>, fallback: &CatalogEntry) -> C
     }
 }
 
+pub(super) fn current_epoch_ms() -> u64 {
+    u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+    )
+    .unwrap_or(u64::MAX)
+}
+
+fn non_empty_trimmed(raw: Option<&str>) -> Option<String> {
+    raw.map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+}
+
+pub fn ls_model_config_to_ro_entry(cfg: &LsModelConfig) -> Option<SidecarRoModelEntry> {
+    let label = non_empty_trimmed(cfg.label.as_deref())?;
+    let model_id = non_empty_trimmed(cfg.model_id.as_deref()).or_else(|| {
+        cfg.model_or_alias
+            .as_ref()
+            .and_then(|moa| non_empty_trimmed(moa.model.as_deref()))
+    });
+    let alias = cfg
+        .model_or_alias
+        .as_ref()
+        .and_then(|moa| non_empty_trimmed(moa.alias.as_deref()));
+    let model_url = non_empty_trimmed(cfg.model_url.as_deref());
+    let provider_enum = non_empty_trimmed(cfg.provider.as_deref());
+    let quota_remaining_fraction = cfg.effective_quota_fraction();
+    let quota_resets_at_utc = quota_remaining_fraction.and_then(|_| {
+        cfg.quota_info
+            .as_ref()
+            .and_then(|qi| qi.reset_time_ms())
+            .map(|ms| ms / 1_000)
+    });
+    Some(SidecarRoModelEntry {
+        label,
+        model_id,
+        alias,
+        model_url,
+        provider_enum,
+        in_client_configs: cfg.in_client_configs,
+        disabled: cfg.disabled,
+        quota_remaining_fraction,
+        quota_resets_at_utc,
+    })
+}
+
 #[derive(Debug, Default)]
 pub struct ModelCatalog {
     entries: HashMap<String, CatalogEntry>,
     upstream_entries: HashMap<String, CatalogEntry>,
     learned_entries: HashMap<String, CatalogEntry>,
+    latest_ls_models: Vec<SidecarRoModelEntry>,
+    models_fetched_at_ms: Option<u64>,
     upstream_catalog: Option<Arc<UpstreamModelCatalog>>,
     upstream_version: u64,
     last_refreshed: Option<Instant>,
@@ -157,6 +209,21 @@ impl ModelCatalog {
     }
 
     pub fn update(&mut self, configs: Vec<LsModelConfig>, now: Instant) {
+        self.update_at_epoch_ms(configs, now, current_epoch_ms());
+    }
+
+    pub(crate) fn update_at_epoch_ms(
+        &mut self,
+        configs: Vec<LsModelConfig>,
+        now: Instant,
+        epoch_ms: u64,
+    ) {
+        self.latest_ls_models = configs
+            .iter()
+            .filter_map(ls_model_config_to_ro_entry)
+            .collect();
+        self.models_fetched_at_ms = Some(epoch_ms);
+
         // Merge/upsert into self.entries (preserving previously seen session models even if
         // removed from a subsequent GetCascadeModelConfigData response).
         // Iterate in reverse so earlier configs (clientModelConfigs) take precedence over
@@ -266,6 +333,20 @@ impl ModelCatalog {
 
     pub fn has_loaded(&self) -> bool {
         self.last_refreshed.is_some()
+    }
+
+    pub fn latest_ls_models(&self) -> &[SidecarRoModelEntry] {
+        &self.latest_ls_models
+    }
+
+    pub fn models_fetched_at_ms(&self) -> Option<u64> {
+        self.models_fetched_at_ms
+    }
+
+    pub fn models_snapshot_is_fresh(&self, ttl: Duration, now_ms: u64) -> bool {
+        let ttl_ms = u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX);
+        self.models_fetched_at_ms
+            .is_some_and(|at_ms| now_ms >= at_ms && (now_ms - at_ms) < ttl_ms)
     }
 
     pub fn can_refresh(&self, min_interval: Duration, now: Instant) -> bool {

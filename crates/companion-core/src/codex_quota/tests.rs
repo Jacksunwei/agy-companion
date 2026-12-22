@@ -286,3 +286,32 @@ fn record_probe_updates_active_window_without_fencing_proxy_writer() {
         Some(window(75.0, 4_500))
     );
 }
+
+#[test]
+fn busy_timeout_survives_lock_contention_over_150ms() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let temp = TempDir::new().unwrap();
+    let store = CodexQuotaStore::new(temp.path()).unwrap();
+    let binding = CodexSignInBinding::new_random();
+    let initial = CodexRateLimitsSnapshot {
+        five_hour: Some(window(20.0, 1_000)),
+        weekly: None,
+    };
+    store.record_probe(binding, &initial).unwrap();
+
+    let db_path = temp.path().join("codex-quota.db");
+    let (locked_tx, locked_rx) = mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let conn = rusqlite::Connection::open(&db_path).unwrap();
+        conn.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+        locked_tx.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(220));
+        conn.execute_batch("COMMIT;").unwrap();
+    });
+
+    locked_rx.recv().unwrap();
+    assert_eq!(store.read(binding).unwrap(), Some(initial));
+    holder.join().unwrap();
+}

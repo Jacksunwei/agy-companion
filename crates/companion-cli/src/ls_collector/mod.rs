@@ -9,6 +9,7 @@ use companion_core::{
     SqliteUsageSink, StatsSnapshot, UpstreamModelCatalog, sanitize_conversation_id,
 };
 use companion_providers::{LsClient, LsError};
+use companion_proxy::bridge::SidecarRoModelEntry;
 use tokio::sync::{Mutex, Notify, Semaphore, watch};
 
 mod catalog;
@@ -44,6 +45,8 @@ pub const DEFAULT_MAX_IN_FLIGHT_STEPS: usize = 2;
 pub const DEFAULT_MAX_CASCADES_PER_TICK: usize = 8;
 pub const DEFAULT_WATERMARK_RETENTION_DAYS: i64 = 90;
 pub const DEFAULT_BOOT_NEW_CASCADE_GRACE_SECS: i64 = 5;
+pub const LS_SNAPSHOT_MODELS_TTL: Duration = Duration::from_secs(30);
+pub const LS_SNAPSHOT_HYDRATE_TIMEOUT: Duration = Duration::from_millis(800);
 
 #[derive(Debug, Clone)]
 pub struct LsCollectorConfig {
@@ -129,6 +132,7 @@ struct LsCollectorInner {
     sqlite_sink: Arc<SqliteUsageSink>,
     config: LsCollectorConfig,
     state: Mutex<CollectorState>,
+    models_refresh_lock: Mutex<()>,
     step_semaphore: Arc<Semaphore>,
     dirty_notify: Notify,
 }
@@ -275,6 +279,7 @@ pub fn spawn_ls_collector_with_catalog(
             initial_observed_models,
             upstream_catalog,
         )),
+        models_refresh_lock: Mutex::new(()),
         dirty_notify: Notify::new(),
     });
 
@@ -312,6 +317,49 @@ impl LsCollectorHandle {
     pub async fn is_active(&self) -> bool {
         let guard = self.inner.state.lock().await;
         guard.is_active(Instant::now())
+    }
+
+    /// Returns `(ls_connected, latest_ls_models)`, hydrating cold or `> 30s`-stale
+    /// `GetCascadeModelConfigData` catalogs under a single-flight lock bounded by `timeout`.
+    pub async fn ro_models_snapshot(&self, timeout: Duration) -> (bool, Vec<SidecarRoModelEntry>) {
+        {
+            let guard = self.inner.state.lock().await;
+            if !guard.is_active(Instant::now()) {
+                return (false, Vec::new());
+            }
+            let now_ms = catalog::current_epoch_ms();
+            if guard
+                .catalog
+                .models_snapshot_is_fresh(LS_SNAPSHOT_MODELS_TTL, now_ms)
+            {
+                return (true, guard.catalog.latest_ls_models().to_vec());
+            }
+        }
+
+        let inner = &self.inner;
+        let _ = tokio::time::timeout(timeout, async {
+            let _flight = inner.models_refresh_lock.lock().await;
+            let should_refresh = {
+                let guard = inner.state.lock().await;
+                if !guard.is_active(Instant::now()) {
+                    return;
+                }
+                let now_ms = catalog::current_epoch_ms();
+                !guard
+                    .catalog
+                    .models_snapshot_is_fresh(LS_SNAPSHOT_MODELS_TTL, now_ms)
+            };
+            if should_refresh {
+                let _ = refresh_catalog(inner, false).await;
+            }
+        })
+        .await;
+
+        let guard = self.inner.state.lock().await;
+        if !guard.is_active(Instant::now()) {
+            return (false, Vec::new());
+        }
+        (true, guard.catalog.latest_ls_models().to_vec())
     }
 
     /// Builds a unified `StatsSnapshot` for the focused `conversation_id` (plus up to 32

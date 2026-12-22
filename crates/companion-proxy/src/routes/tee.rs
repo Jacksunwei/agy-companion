@@ -8,9 +8,9 @@ use companion_core::{GeminiUsageMetadata, UsageEvent, UsageSink, is_printable_as
 use companion_providers::{ByteStream, ExtraUsageSlot, ProviderError};
 use futures_util::Stream;
 
-use crate::InFlightGuard;
 use crate::sse::SseUsageTracker;
 use crate::stats::ProxyStats;
+use crate::{InFlightGuard, ProviderInFlightGuard};
 
 pub const DEFAULT_MAX_JSON_TEE_BYTES: usize = 8 * 1024 * 1024;
 
@@ -172,6 +172,8 @@ impl UsageCollector {
 pub(super) struct TrackedStream {
     pub(super) inner: ByteStream,
     pub(super) guard: InFlightGuard,
+    #[allow(dead_code)]
+    pub(super) provider_guard: Option<ProviderInFlightGuard>,
 }
 
 impl Stream for TrackedStream {
@@ -205,6 +207,8 @@ pub(super) struct UsageTeeStream {
     pub(super) finalized: bool,
     pub(super) errored: bool,
     pub(super) guard: InFlightGuard,
+    #[allow(dead_code)]
+    pub(super) provider_guard: Option<ProviderInFlightGuard>,
 }
 
 impl Stream for UsageTeeStream {

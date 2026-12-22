@@ -10,7 +10,7 @@ use companion_core::{
     ApiKeyPatch, Config, ConfigPatch, OpenCodeGoConfigPatch, OpenCodeGoCredentials,
     OpenCodeGoModelInfo, ProvidersConfigPatch, api_key_hint, opencode_go_catalog,
 };
-use companion_providers::{OpenCodeGoProvider, OpenCodeGoUsage};
+use companion_providers::{OpenCodeGoProvider, OpenCodeGoUsage, ProviderError};
 use serde::{Deserialize, Serialize};
 
 use crate::server::CompanionUiServer;
@@ -140,11 +140,12 @@ impl CompanionUiServer {
             None => None,
         };
         let models_patch = args.enabled_models;
+        let key_changed = key_op.is_some();
 
         let _write_guard = self.config_write_lock.lock().await;
         let config_path = self.config_path.clone();
         let auth_store = Arc::clone(&self.auth_store);
-        tokio::task::spawn_blocking(move || {
+        let status = tokio::task::spawn_blocking(move || {
             // Validate everything before writing anything, then write the key before the
             // config and roll the key back if the config write fails: a failed save never
             // leaves half of the change behind.
@@ -197,7 +198,11 @@ impl CompanionUiServer {
             Ok(status_from(&cfg, creds.as_ref()))
         })
         .await
-        .map_err(|err| format!("save opencode go task failed: {err}"))?
+        .map_err(|err| format!("save opencode go task failed: {err}"))??;
+        if key_changed {
+            self.opencode_go_usage_cache.invalidate();
+        }
+        Ok(status)
     }
 
     pub async fn test_opencode_go(&self) -> Result<OpenCodeGoTestPayload, String> {
@@ -214,6 +219,7 @@ impl CompanionUiServer {
         .map_err(|err| format!("test opencode go task failed: {err}"))??;
 
         if creds.is_none() {
+            self.opencode_go_usage_cache.invalidate();
             return Ok(OpenCodeGoTestPayload {
                 ok: false,
                 message: "Add an OpenCode Go API key first".to_string(),
@@ -227,16 +233,32 @@ impl CompanionUiServer {
         )
         .map_err(|e| e.to_string())?;
         Ok(match provider.fetch_usage().await {
-            Ok(usage) => OpenCodeGoTestPayload {
-                ok: true,
-                message: "Connected \u{00b7} OpenCode Go".to_string(),
-                usage: Some(usage),
-            },
-            Err(err) => OpenCodeGoTestPayload {
-                ok: false,
-                message: err.to_string(),
-                usage: None,
-            },
+            Ok(usage) => {
+                self.opencode_go_usage_cache.record_success(usage.clone());
+                OpenCodeGoTestPayload {
+                    ok: true,
+                    message: "Connected \u{00b7} OpenCode Go".to_string(),
+                    usage: Some(usage),
+                }
+            }
+            Err(err) => {
+                match &err {
+                    ProviderError::AuthExpired(_) => {
+                        self.opencode_go_usage_cache.record_auth_expired();
+                    }
+                    ProviderError::NotAuthenticated(_) => {
+                        self.opencode_go_usage_cache.invalidate();
+                    }
+                    _ => {
+                        self.opencode_go_usage_cache.record_error();
+                    }
+                }
+                OpenCodeGoTestPayload {
+                    ok: false,
+                    message: err.to_string(),
+                    usage: None,
+                }
+            }
         })
     }
 }

@@ -16,6 +16,15 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug, PartialEq, Eq)]
 pub enum Commands {
+    /// Run the read-only MCP stdio server forwarding to the local proxy bridge.
+    Mcp {
+        /// Path to config.json (overrides AGY_COMPANION_CONFIG).
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Internal flag used after Unix execve self-upgrade to resume an already-initialized session.
+        #[arg(long = "resume-initialized", hide = true)]
+        resume_initialized: bool,
+    },
     /// Run the loopback Gemini pass-through HTTP proxy and optional Sidecar Web UI.
     Serve {
         /// Loopback listen port (1-65535; overrides config.proxy.port).
@@ -368,6 +377,25 @@ mod tests {
 
     #[test]
     fn cli_supports_equals_form_and_key_flag_contracts() {
+        assert_eq!(
+            Cli::try_parse_from(["agy-companion", "mcp", "--config=/tmp/c.json"])
+                .expect("mcp equals form")
+                .command,
+            Commands::Mcp {
+                config: Some(PathBuf::from("/tmp/c.json")),
+                resume_initialized: false,
+            }
+        );
+        assert_eq!(
+            Cli::try_parse_from(["agy-companion", "mcp", "--resume-initialized"])
+                .expect("mcp resume-initialized")
+                .command,
+            Commands::Mcp {
+                config: None,
+                resume_initialized: true,
+            }
+        );
+
         assert_eq!(
             Cli::try_parse_from([
                 "agy-companion",

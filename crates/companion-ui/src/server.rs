@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::Duration;
 
 #[cfg(feature = "sqlite")]
 use companion_core::codex_quota::CodexQuotaStore;
@@ -25,7 +25,7 @@ use companion_core::{CODEX_AUTH_FILENAME, inspect_auth_file_stamp};
 use companion_providers::CodexProvider;
 use companion_providers::{
     CodexAuthManager, DEFAULT_PROBE_TIMEOUT, LocalOllamaCatalogCache, LoopbackProxyClient,
-    OpenRouterCatalogCache, evaluate_health,
+    OpenCodeGoUsageCache, OpenRouterCatalogCache, evaluate_health,
 };
 
 use crate::types::{
@@ -73,8 +73,15 @@ pub(crate) struct OpenRouterCatalogSlot {
     pub(crate) base_url: String,
     pub(crate) api_key: Option<SecretString>,
     pub(crate) cache: OpenRouterCatalogCache,
-    pub(crate) fetched_at: Option<Instant>,
     pub(crate) fetched_at_ms: Option<u64>,
+}
+
+impl OpenRouterCatalogSlot {
+    pub(crate) fn is_fresh_at(&self, now_ms: u64, ttl: Duration) -> bool {
+        let ttl_ms = u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX);
+        self.fetched_at_ms
+            .is_some_and(|at_ms| now_ms >= at_ms && (now_ms - at_ms) < ttl_ms)
+    }
 }
 
 #[derive(Clone)]
@@ -91,6 +98,7 @@ pub struct CompanionUiServer {
     pub(crate) openrouter_catalog: Arc<Mutex<Option<OpenRouterCatalogSlot>>>,
     pub(crate) openrouter_key_error_streak: Arc<AtomicU32>,
     pub(crate) local_ollama_catalog: Arc<LocalOllamaCatalogCache>,
+    pub(crate) opencode_go_usage_cache: Arc<OpenCodeGoUsageCache>,
     pub(crate) options: UiServerOptions,
 }
 
@@ -150,12 +158,17 @@ impl CompanionUiServer {
             openrouter_catalog: Arc::new(Mutex::new(None)),
             openrouter_key_error_streak: Arc::new(AtomicU32::new(0)),
             local_ollama_catalog,
+            opencode_go_usage_cache: Arc::new(OpenCodeGoUsageCache::new()),
             options,
         })
     }
 
     pub fn config_path(&self) -> &Path {
         &self.config_path
+    }
+
+    pub fn opencode_go_usage_cache(&self) -> &Arc<OpenCodeGoUsageCache> {
+        &self.opencode_go_usage_cache
     }
 
     pub async fn load_ui_html(&self) -> Result<String, String> {

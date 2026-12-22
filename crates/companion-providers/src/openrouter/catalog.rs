@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, RwLock};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use companion_core::{
     MAX_MODEL_DISPLAY_NAME_LEN, OpenRouterModelPriceRecord, validate_openrouter_model_id,
@@ -282,7 +282,12 @@ struct CachedCatalog {
     zdr_map: Option<HashMap<String, OpenRouterZdrStatus>>,
     zdr_fetched: bool,
     zdr_error: Option<String>,
-    fetched_at: Instant,
+    fetched_at_ms: u64,
+}
+
+fn is_epoch_fresh(fetched_at_ms: u64, now_ms: u64, ttl: Duration) -> bool {
+    let ttl_ms = u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX);
+    now_ms >= fetched_at_ms && (now_ms - fetched_at_ms) < ttl_ms
 }
 
 impl CachedCatalog {
@@ -382,16 +387,41 @@ impl OpenRouterCatalogCache {
         self.cached_snapshot().map(|snap| snap.models)
     }
 
+    /// Returns the Unix epoch timestamp in seconds of the cached catalog snapshot, if any.
+    pub fn cached_observed_at_utc(&self) -> Option<u64> {
+        let guard = self.cache.read().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().map(|entry| entry.fetched_at_ms / 1_000)
+    }
+
+    /// Returns the Unix epoch timestamp in milliseconds of the cached catalog snapshot, if any.
+    pub fn cached_fetched_at_ms(&self) -> Option<u64> {
+        let guard = self.cache.read().unwrap_or_else(|e| e.into_inner());
+        guard.as_ref().map(|entry| entry.fetched_at_ms)
+    }
+
+    /// Returns `true` when a cached catalog snapshot exists and is fresh under `self.ttl`.
+    pub fn is_fresh(&self) -> bool {
+        self.is_fresh_at(current_epoch_ms())
+    }
+
+    pub(crate) fn is_fresh_at(&self, now_ms: u64) -> bool {
+        let guard = self.cache.read().unwrap_or_else(|e| e.into_inner());
+        guard
+            .as_ref()
+            .is_some_and(|entry| is_epoch_fresh(entry.fetched_at_ms, now_ms, self.ttl))
+    }
+
     /// Returns a cached snapshot when fresh (`< ttl`), otherwise refreshes from
     /// `GET <base_url>/models` (plus parallel best-effort `GET <base_url>/endpoints/zdr`) with
     /// stale-while-error fallback if an older snapshot is already cached.
     pub async fn get_or_refresh_snapshot(
         &self,
     ) -> Result<OpenRouterCatalogSnapshot, ProviderError> {
+        let now_ms = current_epoch_ms();
         let stale_fallback = {
             let guard = self.cache.read().unwrap_or_else(|e| e.into_inner());
             if let Some(ref entry) = *guard {
-                if entry.fetched_at.elapsed() < self.ttl {
+                if is_epoch_fresh(entry.fetched_at_ms, now_ms, self.ttl) {
                     return Ok(entry.to_snapshot());
                 }
                 Some(entry.to_snapshot())
@@ -591,7 +621,7 @@ impl OpenRouterCatalogCache {
                 zdr_map,
                 zdr_fetched,
                 zdr_error,
-                fetched_at: Instant::now(),
+                fetched_at_ms: now_ms,
             };
             let snap = entry.to_snapshot();
             *guard = Some(entry);
