@@ -156,28 +156,18 @@ async fn gemini_passthrough_and_thought_signature_retry_capture_and_redaction() 
             let attempts = Arc::clone(&attempts_clone);
             let bodies = Arc::clone(&bodies_clone);
             async move {
-                let n = attempts.fetch_add(1, AtomicOrdering::SeqCst);
+                attempts.fetch_add(1, AtomicOrdering::SeqCst);
                 bodies
                     .lock()
                     .unwrap()
                     .push(String::from_utf8_lossy(&body).to_string());
-                if n == 0 {
-                    axum::response::Response::builder()
-                        .status(StatusCode::BAD_REQUEST)
-                        .header(header::CONTENT_TYPE, "application/json")
-                        .body(Body::from(
-                            r#"{"error":{"code":400,"message":"INVALID_THOUGHT_SIGNATURE","status":"INVALID_ARGUMENT"}}"#,
-                        ))
-                        .unwrap()
-                } else {
-                    axum::response::Response::builder()
-                        .status(StatusCode::OK)
-                        .header(header::CONTENT_TYPE, "text/event-stream")
-                        .body(Body::from(
-                            "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"healed ok\"}]}}],\"usageMetadata\":{\"promptTokenCount\":10,\"candidatesTokenCount\":5,\"totalTokenCount\":15}}\n\n",
-                        ))
-                        .unwrap()
-                }
+                axum::response::Response::builder()
+                    .status(StatusCode::OK)
+                    .header(header::CONTENT_TYPE, "text/event-stream")
+                    .body(Body::from(
+                        "data: {\"candidates\":[{\"content\":{\"parts\":[{\"text\":\"healed ok\"}]}}],\"usageMetadata\":{\"promptTokenCount\":10,\"candidatesTokenCount\":5,\"totalTokenCount\":15}}\n\n",
+                    ))
+                    .unwrap()
             }
         }),
     );
@@ -239,7 +229,7 @@ async fn gemini_passthrough_and_thought_signature_retry_capture_and_redaction() 
     state.shutdown_debug(Duration::from_secs(2)).await;
     upstream_handle.abort();
 
-    assert_eq!(attempts_seen.load(AtomicOrdering::SeqCst), 2);
+    assert_eq!(attempts_seen.load(AtomicOrdering::SeqCst), 1);
     let records = read_capture_records(&debug_cache_dir);
     assert_eq!(records.len(), 1);
     let (path, raw_json, rec) = &records[0];
@@ -257,18 +247,13 @@ async fn gemini_passthrough_and_thought_signature_retry_capture_and_redaction() 
         Some("<redacted>")
     );
 
-    assert_eq!(rec.upstream_attempts.len(), 2);
+    assert_eq!(rec.upstream_attempts.len(), 1);
     assert_eq!(rec.upstream_attempts[0].attempt, 1);
     assert_eq!(
         rec.upstream_attempts[0].response.as_ref().unwrap().status,
-        400
-    );
-    assert_eq!(rec.upstream_attempts[1].attempt, 2);
-    assert_eq!(
-        rec.upstream_attempts[1].response.as_ref().unwrap().status,
         200
     );
-    let attempt2_req_json = rec.upstream_attempts[1]
+    let attempt1_req_json = rec.upstream_attempts[0]
         .request
         .body
         .as_ref()
@@ -277,8 +262,8 @@ async fn gemini_passthrough_and_thought_signature_retry_capture_and_redaction() 
         .as_ref()
         .unwrap()
         .to_string();
-    assert!(attempt2_req_json.contains("skip_thought_signature_validator"));
-    assert!(!attempt2_req_json.contains("agyc:codex:v1:foreign"));
+    assert!(attempt1_req_json.contains("skip_thought_signature_validator"));
+    assert!(!attempt1_req_json.contains("agyc:codex:v1:foreign"));
 
     let client_resp = rec.client_response.as_ref().unwrap();
     assert_eq!(client_resp.status, 200);

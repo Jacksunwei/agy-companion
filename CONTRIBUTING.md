@@ -52,7 +52,7 @@ python3 -B e2e/run_e2e.py --suite all --workers 4 --binary target/debug/agy-comp
 flowchart LR
     Client["Antigravity App"]
     Proxy["Local Loopback Proxy & Sidecar Web UI<br/>127.0.0.1:24141 + Monitor / Usage / Settings"]
-    Adapter["ProviderAdapter<br/>Gemini pass-through · Codex Responses · Ollama Native<br/>(planned: OpenAI-compatible · Microsoft Copilot · local Ollama)"]
+    Adapter["ProviderAdapter<br/>Gemini canonical dialect · Codex Responses · Ollama Native<br/>(planned: OpenAI-compatible · Microsoft Copilot · local Ollama)"]
     Upstream["Upstream Model APIs<br/>Gemini API · OpenAI Codex · Ollama Cloud · CloudCode"]
     Usage["Local SQLite usage.db (v4)<br/>Token, cache & latency metrics only"]
 

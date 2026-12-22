@@ -1,6 +1,6 @@
 ---
 status: canonical
-last_verified: 2026-12-13
+last_verified: 2026-12-20
 ---
 
 # Sleep/Wake & Lid-Close Resilience
@@ -75,7 +75,7 @@ sequenceDiagram
 3. **Translated Provider Normalization, `Retry-After` Forwarding & Bounded `RetryInfo`:**
    - Shared helpers live in `crates/companion-providers/src/http_client/mod.rs`: `parse_retry_after_ms` (delta-seconds and HTTP-date), `validate_retry_after_header` (printable ASCII, `<= 128` bytes, no CRLF/control chars), and `attach_retry_info` (emits `type.googleapis.com/google.rpc.RetryInfo` with `retryDelay: "<N>s"` **only when `0 < delay <= 120s`**, omitting `details` above `120s` so `language_server`'s `> 240s` cutoff never disables retries).
    - `ForwardResponse` (`crates/companion-providers/src/lib.rs`) carries `retry_after: Option<String>`, re-validated at proxy egress by `sanitize_outbound_retry_after` (`crates/companion-proxy/src/routes/middleware.rs`).
-   - **Gemini (`crates/companion-providers/src/gemini/mod.rs`):** preserves upstream status and bytes untouched (**S4**), forwarding validated `Retry-After`.
+   - **Gemini (`crates/companion-providers/src/gemini/mod.rs`):** preserves upstream non-2xx status and error bytes verbatim (**S4**), forwarding validated `Retry-After`.
    - **Ollama (`crates/companion-providers/src/ollama/{translate,provider}.rs`):** normalizes `500` (and `505..600`) -> `503 UNAVAILABLE`, `504` -> `504 DEADLINE_EXCEEDED`, `501` -> `501 UNIMPLEMENTED`, preserves `502`/`_` -> `502 UNAVAILABLE`, and attaches bounded `RetryInfo` + `Retry-After` on `429`/`503`.
    - **Responses / Codex (`crates/companion-providers/src/responses/{response,adapter}.rs`, `codex/provider/mod.rs`):** normalizes `500`/`502`/`503`/`505..600`/`_` -> `503 UNAVAILABLE`, `504` -> `504 DEADLINE_EXCEEDED`, `501` -> `501 UNIMPLEMENTED`, and attaches bounded `RetryInfo` + `Retry-After` on `429`/`503`.
    - **Anthropic Messages (`crates/companion-providers/src/anthropic_messages/{response,adapter}.rs`):** maps Anthropic error slugs (`permission_error` -> `403`, `not_found_error` -> `404`, `request_too_large` -> `413`, `rate_limit_error` -> `429`, `overloaded_error`/`api_error` and HTTP `529` -> `503 UNAVAILABLE`) alongside `504` -> `504 DEADLINE_EXCEEDED` and `501` -> `501 UNIMPLEMENTED`, attaching bounded `RetryInfo` + `Retry-After` on `429`/`503`.
@@ -103,12 +103,12 @@ sequenceDiagram
 
 3. **Outbound Clients Configuration Matrix:**
 
-> The matrix lists **8** client rows covering **9** outbound adapter instances: each adapter instance owns its own `RotatingHttpClient` (constructed via `Arc::clone(&wake_detector)` into its constructor) while sharing the single `Arc<WakeDetector>`. The wiring covers `CloudCodeClient`, `GeminiProvider`, `OllamaClientCore`/`OllamaQuotaClient`, `OpenCodeGoProvider` (`ChatCompletionAdapter`, `ResponsesAdapter`, and `AnthropicMessagesAdapter` — three instances, each with its own `RotatingHttpClient`), `OpenRouterProvider` (`ChatCompletionAdapter`), `CodexProvider` (`ResponsesAdapter<CodexDialect>`), and `CodexAuthManager`.
+> The matrix lists **8** client rows covering **9** outbound adapter instances: each adapter instance owns its own `RotatingHttpClient` (constructed via `Arc::clone(&wake_detector)` into its constructor) while sharing the single `Arc<WakeDetector>`. The wiring covers `CloudCodeClient`, `GeminiAdapter<AiStudioDialect>` (`GeminiProvider`), `OllamaClientCore`/`OllamaQuotaClient`, `OpenCodeGoProvider` (`ChatCompletionAdapter`, `ResponsesAdapter`, and `AnthropicMessagesAdapter` — three instances, each with its own `RotatingHttpClient`), `OpenRouterProvider` (`ChatCompletionAdapter`), `CodexProvider` (`ResponsesAdapter<CodexDialect>`), and `CodexAuthManager`.
 
 | Client | Location | `RotatingHttpClient` | Total `.timeout()` | `.read_timeout()` | `.connect_timeout()` | `.pool_idle_timeout()` | `.tcp_keepalive()` | HTTP Version / H2 Keepalive |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `CloudCodeClient` | `companion-proxy/src/cloudcode/client.rs` | Yes (preserves `CloudCodeRoutingCache`) | None (metadata uses `tokio::time::timeout(60s)`) | `timeout.max(600s)` | `timeout.min(10s)` | `30s` | `15s` | `.http1_only()` |
-| `GeminiProvider` | `companion-providers/src/gemini/mod.rs` | Yes | Per-request `.timeout(timeout.min(10s))` on `health_check()` & `list_models()` | `timeout` | `timeout.min(10s)` | `30s` | `15s` | `.http1_only()` |
+| `GeminiAdapter<AiStudioDialect>` (`GeminiProvider`) | `companion-providers/src/gemini/mod.rs` | Yes | Per-request `.timeout(timeout.min(10s))` on `health_check()` & `list_models()` | `timeout` | `timeout.min(10s)` | `30s` | `15s` | ALPN + H2 keepalive (`15s` interval / `10s` timeout / while idle) |
 | `OllamaClientCore` | `companion-providers/src/ollama/provider.rs` | Yes | Per-request `.timeout(timeout.min(10s))` on `list_models()` | `timeout` | `timeout.min(10s)` | `30s` | `15s` | `.http1_only()` |
 | `OllamaQuotaClient` | `companion-providers/src/ollama/quota.rs` | Shared with `OllamaClientCore` | Per-request `.timeout(timeout.min(10s))` | `timeout` | `timeout.min(10s)` | `30s` | `15s` | `.http1_only()` |
 | `OpenCodeGoProvider` (`ChatCompletionAdapter` + `ResponsesAdapter` + `AnthropicMessagesAdapter`) | `companion-providers/src/opencode_go/provider.rs` & `anthropic_messages/adapter.rs` | Yes — each of the three adapters owns its own `RotatingHttpClient` (sibling clones of the shared `Arc<WakeDetector>`; `Arc::clone(&wake_detector)` passed to chat, responses, and messages constructors) | Per-request `.timeout(timeout.min(15s))` on `fetch_usage()` and `.timeout(timeout.min(10s))` on `fetch_catalog()` | `timeout` | `timeout.min(10s)` | `30s` | `15s` | Default (ALPN) |
@@ -155,5 +155,5 @@ Each failed request emits **at most one** authoritative redacted `tracing::warn!
 | **S1** Loopback-only | Zero new sockets, ports, or external OS wake listeners; `WakeDetector` and `RotatingHttpClient` are strictly in-process. |
 | **S2** Secret redaction & `0600` | Every `tracing::warn!` uses `format_sanitized_reqwest_error` (`err.without_url()` + bounded, redacted `err.source()`) and safe fixed/canonicalized labels; error JSON omits URLs, keys, and raw upstream payloads. |
 | **S3** Upstream auth & SSRF | Every `RotatingHttpClient` builder preserves `Policy::none()`, loopback `.no_proxy()`, HTTPS remote guards, and header-only auth; Layer 3 retries the exact same endpoint; `CloudCodeClient::forward_raw` remains single-attempt. |
-| **S4** Zero compression & pass-through | Workspace `reqwest` features remain uncompressed; Gemini `500` pass-through is preserved; Layer 3 reuses untouched `Bytes`; `UsageTeeStream` suppresses partial usage on `errored = true`. |
+| **S4** Canonical Gemini dialect & zero compression | Workspace `reqwest` features remain uncompressed; Gemini non-2xx pass-through is preserved; Layer 3 reuses untouched normalized `Bytes`; `UsageTeeStream` suppresses partial usage on `errored = true`. |
 | **S5–S8** UI / Paths / Launcher | Zero UI/CSP, `fs_safe`, launcher, or new `Cargo.toml` dependencies (`std::sync::RwLock` + existing `Clock` trait). |

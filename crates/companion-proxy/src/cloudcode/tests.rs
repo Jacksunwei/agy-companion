@@ -6706,3 +6706,58 @@ fn merge_available_models_admits_helium_when_m334_to_m399_are_full() {
         "Gemini Helium (AI Studio)"
     );
 }
+
+#[test]
+fn merge_available_models_sets_supports_thought_circulation_when_upstream_models_empty_or_omitted()
+{
+    let empty_upstream = json!({
+        "models": {},
+        "agentModelSorts": [{
+            "displayName": "Recommended",
+            "groups": [{ "displayName": "Models", "modelIds": [] }]
+        }]
+    });
+    let merged_empty = merge_available_models(
+        &serde_json::to_vec(&empty_upstream).unwrap(),
+        &[
+            "gemini-helium".to_string(),
+            "gemini-4-neon".to_string(),
+            "gemini-4-carbon".to_string(),
+        ],
+        "gemini-helium",
+    )
+    .expect("merge with empty upstream models");
+    let parsed_empty: Value = serde_json::from_slice(&merged_empty).unwrap();
+    for (id, entry) in parsed_empty["models"].as_object().unwrap() {
+        assert_eq!(
+            entry["supportsThoughtCirculation"], true,
+            "expected supportsThoughtCirculation: true for {id} with empty upstream models"
+        );
+    }
+
+    let template_without_circulation = json!({
+        "models": {
+            "gemini-4-neon-high": {
+                "model": "MODEL_PLACEHOLDER_M467",
+                "displayName": "Gemini 4 Neon (High)",
+                "maxTokens": 1_048_576,
+                "maxOutputTokens": 65_536
+            }
+        },
+        "agentModelSorts": [{
+            "displayName": "Recommended",
+            "groups": [{ "displayName": "Models", "modelIds": ["gemini-4-neon-high"] }]
+        }]
+    });
+    let merged_omitted = merge_available_models(
+        &serde_json::to_vec(&template_without_circulation).unwrap(),
+        &["gemini-4-neon".to_string()],
+        "gemini-4-neon",
+    )
+    .expect("merge when upstream template omits supportsThoughtCirculation");
+    let parsed_omitted: Value = serde_json::from_slice(&merged_omitted).unwrap();
+    assert_eq!(
+        parsed_omitted["models"]["companion/gemini-4-neon-high"]["supportsThoughtCirculation"],
+        true
+    );
+}

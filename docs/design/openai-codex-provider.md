@@ -1,6 +1,6 @@
 ---
 status: canonical
-last_verified: 2026-12-13
+last_verified: 2026-12-20
 ---
 
 # OpenAI Codex Provider & Unified `auth/` Storage Design
@@ -250,7 +250,7 @@ In `crates/companion-proxy/src/cloudcode/slots.rs`, Antigravity provides **66 de
     - `maxTokens`: `1_050_000` for all four curated models (`272_000` fallback for uncurated custom Codex slugs)
     - `maxOutputTokens`: `128_000`
     - `modelExperiments`: Injects `experiments.CASCADE_USE_EXPERIMENT_CHECKPOINTER.stringValue = "{\"maxTokenLimit\":<compaction_window>}"` (guarded on `compaction_window > 0`) so Antigravity uses each model's catalog compaction window instead of falling back to its default `256K` limit. Each model's compaction window is derived via `companion_core::compute_compaction_window(context_window, max_output_tokens)` to satisfy `compaction_window + overflow + compact_prompt <= maxTokens - maxOutputTokens` (`922K` for curated `1.05M / 128K` Codex models, `144K` for `272K / 128K` fallback): taking `85%` of `maxTokens - maxOutputTokens` yields `783,700` for curated Codex models and `122,400` for fallback models, leaving `15%` headroom for turn overflow, the compaction summary prompt, and tokenizer variance.
-    - `supportsThinking`: `true`, `thinkingLevel`: `1 | 2 | 3 | 7`, `supportsThoughtCirculation`: `true` *(circulates standard-base64 `agyc:codex:v1:<json>` encrypted reasoning envelopes — valid proto3 `bytes` — across turns; foreign Gemini signatures are ignored by Codex and Codex signatures are stripped on Gemini retry if switching providers mid-conversation)*
+    - `supportsThinking`: `true`, `thinkingLevel`: `1 | 2 | 3 | 7`, `supportsThoughtCirculation`: `true` *(circulates standard-base64 `agyc:codex:v1:<json>` encrypted reasoning envelopes — valid proto3 `bytes` — across turns; foreign Gemini signatures are ignored by Codex and foreign Codex signatures are stripped proactively by `GeminiAdapter<AiStudioDialect>` on ingress when switching to Google AI Studio mid-conversation)*
     - `supportsImages`: `true`, `supportsVideo`: `false`, `supportsPdf`: `false`
     - `supportedMimeTypes`: `text/plain`, `image/png`, `image/jpeg`, `image/webp`
     - `iconDetails`: `{ "uri": "data:image/svg+xml;utf8,...", "darkUri": "data:image/svg+xml;utf8,..." }` *(self-contained light/dark OpenAI mark on injected `models["companion/..."]` entries; omitted from `groupedModels`)*
@@ -263,7 +263,7 @@ In `crates/companion-proxy/src/cloudcode/slots.rs`, Antigravity provides **66 de
 ```mermaid
 flowchart LR
     AGY["Antigravity App / CLI<br/>POST /v1beta/models/{slug}:streamGenerateContent?alt=sse"] --> Route["companion-proxy/src/routes/gemini.rs<br/>parse_routing_slug() -> match ProviderId"]
-    Route -->|"ProviderId::Gemini<br/>(rewrite /v1beta/models/&lt;upstream&gt;:&lt;action&gt;)"| Gem["GeminiProvider<br/>Byte-for-byte pass-through (S4)"]
+    Route -->|"ProviderId::Gemini<br/>(forward full gemini--&lt;upstream&gt;[~e&lt;effort&gt;] slug)"| Gem["GeminiAdapter&lt;AiStudioDialect&gt;<br/>Canonical Gemini dialect (S4)"]
     Route -->|"ProviderId::OpenAiCodex<br/>(codex--&lt;escaped&gt;[~e&lt;effort&gt;] or legacy bare ID)"| Codex["CodexProvider<br/>Direct 1-hop Gemini ↔ Responses"]
     Gem --> GemAPI["generativelanguage.googleapis.com"]
     Codex --> CodexAPI["chatgpt.com/backend-api/codex/responses"]
@@ -358,7 +358,7 @@ The listening proxy queues numeric observations off the inference path and keeps
 | **S1 (Loopback only)** | Proxy remains `127.0.0.1` only; OAuth PKCE callback listener binds strictly to `127.0.0.1:1455` (never `0.0.0.0`). |
 | **S2 (Secret redaction & atomic `0600`)** | All secrets leave `config.json` and live in `0700` `auth/{gemini,codex,ollama,openrouter,opencode-go}.json` (`0600` atomic writes, `RejectSymlinkAndTighten` / `RejectSymlinkAndNonRegular`), with passive quota headers stored separately in `0600` `codex-quota.db`. `SecretString` redacts `Debug`; `RedactedConfig` never includes plaintext keys or tokens; `hyper`/`hyper_util`/`h2`/`reqwest` tracing stays capped at `INFO`. |
 | **S3 (SSRF & upstream auth)** | `auth.openai.com` and `chatgpt.com` require `https://` (`http://127.0.0.1`/`localhost` only for tests); `Policy::none()` on redirects; Bearer token only in `Authorization` header (never query string). |
-| **S4 (Zero compression & streaming)** | `reqwest` keeps zero compression features; Gemini fast-path stays byte-for-byte untouched; Codex SSE translates token-by-token without buffering full responses. |
+| **S4 (Canonical Gemini dialect & zero compression)** | `reqwest` keeps zero compression features; `GeminiAdapter<AiStudioDialect>` uses deterministic canonical normalization with `agyc:aistudio:v1:` isolation and a zero-copy non-signature SSE fast-path; Codex SSE translates token-by-token without buffering full responses. |
 | **S5 (Pure DOM & strict CSP)** | Codex UI card uses `document.createElement` / `textContent` and safe external navigation — zero `innerHTML`, `fetch()` restricted to same-origin `/_api/*` in `ui/src/transport.ts`, zero CSP relaxation, bundle stays `< 512 KiB`. |
 | **S6 (XDG + Windows paths & fail-closed)** | `auth/` derives from resolved `config_path` parent (`--config` → `AGY_COMPANION_CONFIG` → `XDG_CONFIG_HOME` → platform default); `fs_safe` rejects symlinks, FIFOs, `..`, NUL bytes, and oversized files (`> 64 KiB`). |
 | **S7 (HTTP surface & limits)** | No new proxy HTTP methods or endpoints needed for inference (reuses `/v1beta/models/{*rest}` and `/v1internal:fetchAvailableModels` under existing `64 MiB` limit and headers). |

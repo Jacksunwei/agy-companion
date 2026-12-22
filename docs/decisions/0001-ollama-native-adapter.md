@@ -1,12 +1,14 @@
 ---
 status: accepted
-last_verified: 2026-12-04
+last_verified: 2026-12-20
 ---
 
 # ADR 0001: Ollama Native Adapter, Cloud-Only v1 Scope & Pinned `M365+` Slots
 
 - **Status:** Accepted (amends [`docs/design/architecture.md`](../design/architecture.md) Milestone 4)
 - **Scope:** `OllamaProvider` outbound wire schema, Cloud-only v1 boundary, Antigravity `MODEL_PLACEHOLDER_M*` slot allocation, cross-provider mid-chat switching, and model-ID / attribution safeguards.
+
+> **Update (2026-12):** `GeminiAdapter<AiStudioDialect>` later replaced AI Studio byte-for-byte pass-through and reactive `routes/thought_sig.rs` `400` retry with proactive canonical normalization and `agyc:aistudio:v1:` thought-signature isolation (while `routes/thought_sig.rs` now sanitizes foreign `agyc:*` signatures on CloudCode generation ingress). Historical context below is preserved verbatim.
 
 ---
 

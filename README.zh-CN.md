@@ -87,7 +87,7 @@
 
 - **一个模型列表用所有订阅** — 你的 **ChatGPT** 订阅、**Ollama Cloud** 账号、**本地 Ollama** 模型、**OpenRouter** Key、**OpenCode Go** 订阅和 **Gemini API** Key 都会直接出现在 Antigravity 原生模型选择器里，和内置模型放在一起。开发途中随时切模型，不用切出编辑器。*（Microsoft Copilot 以及其他 OpenAI 兼容接口正在计划中。）*
 - **单文件、零运行时依赖** — 编译成一个静态 Rust 可执行文件，整个侧边栏 UI 也打包在二进制里。运行时不需要装 Node、Python 或 Electron，随 Antigravity 自动启动，只监听本机回环地址。
-- **Gemini 请求原样转发** — 发往 Gemini API 的请求逐字节透传不做改动，隐式 Prompt 缓存和缓存折扣都能正常生效。接入的其他第三方模型则在单跳内完成协议转换，并统计输入、缓存和输出 Token。
+- **保持隐式缓存的 Gemini 与直连适配** — 发往 Gemini API 的请求采用确定性规范化与隔离的思考签名（无签名分片走零拷贝流式快速通道），确保跨轮次隐式 Prompt 缓存和缓存折扣稳定生效。接入的其他第三方模型则在单跳内完成协议转换，并统计输入、缓存和输出 Token。
 - **实时看上下文、缓存和费用** — 原生 **Monitor | Usage | Settings** 面板会实时显示上下文窗口占用、Prompt 缓存省下的费用、各模型明细以及按日/按月开销。就算暂时不绑任何外部账号，也会记录内置 Antigravity 模型的用量。
 - **纯本地运行，无云端中转** — 请求从本机直连你配置的服务商，插件本地服务只绑定 `127.0.0.1`。所有凭据都保存在仅当前用户可读写的本地文件里。
 - **用 `/lead-worker` 节省前沿模型额度** — 内置 [`lead-worker`](https://github.com/Jacksunwei/agy-companion/blob/main/plugin/skills/lead-worker/SKILL.md) 技能（配套 [`worker`](https://github.com/Jacksunwei/agy-companion/blob/main/plugin/skills/worker/SKILL.md) 技能）可将前沿模型主会话（Lead）与高性价比、高吞吐的 Worker 会话（如通过 OpenCode Go、Ollama Cloud 或 OpenRouter 接入的 `DeepSeek V4.1 Flash`）配对，承接编码与测试循环，并配合结构化交接与独立只读审查，节省前沿模型 Token 与额度。
@@ -96,7 +96,7 @@
 
 ## 工作原理
 
-Antigravity 默认走 Gemini API 协议。Antigravity Companion 作为 Antigravity 的本地插件伴随进程运行在本机回环端口上：Gemini API 流量逐字节原样透传，OpenAI Codex、Ollama Cloud、本地 Ollama、OpenRouter 和 OpenCode Go 的对话则在一跳内完成协议转换。同一条数据流同时驱动侧边栏面板，保证模型列表、Token 用量、Prompt 缓存命中率和费用始终同步。整个过程只有一个 Rust 进程、一个本机回环端口，没有中间云服务。
+Antigravity 默认走 Gemini API 协议。Antigravity Companion 作为 Antigravity 的本地插件伴随进程运行在本机回环端口上：Gemini API 流量通过确定性规范化的 Gemini 方言、隔离思考签名与零拷贝流式快速通道转发（保持隐式 Prompt 缓存稳定命中），而 OpenAI Codex、Ollama Cloud、本地 Ollama、OpenRouter 和 OpenCode Go 的对话则在一跳内完成协议转换。同一条数据流同时驱动侧边栏面板，保证模型列表、Token 用量、Prompt 缓存命中率和费用始终同步。整个过程只有一个 Rust 进程、一个本机回环端口，没有中间云服务。
 
 ---
 

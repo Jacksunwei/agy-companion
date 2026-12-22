@@ -634,6 +634,7 @@ fn build_injected_variant_details(
     if let Some(level) = variant.thinking_level {
         details_map.insert("thinkingLevel".to_string(), json!(level));
     }
+    details_map.insert("supportsThoughtCirculation".to_string(), json!(true));
     details_map.insert("supportsImages".to_string(), json!(true));
     details_map.insert("supportsVideo".to_string(), json!(true));
     details_map.insert("supportsPdf".to_string(), json!(true));

@@ -18,9 +18,14 @@ Upstream LLM provider adapters, translators, Language Server RPC client, and loo
 | `src/http_client/` | `RotatingHttpClient`, outbound timeouts/keepalives, `Retry-After`/`RetryInfo`, and pre-commit connect retry |
 | `src/ls_client/mod.rs` | Loopback zero-DNS Antigravity LS RPC client (`LsClient`, `LsSummaryStream`, quota & user-status lookups) |
 | `src/ls_client/tests.rs` | Unit tests for `LsClient` CSRF headers, IPv6 latch, size/redirect guards, Connect streams, and quota DTOs |
-| `src/gemini/mod.rs` | Raw `reqwest` `GeminiProvider` (zero compression `S4`, canonical `gemini--` unwrap, `x-goog-api-key`, sanitized errors) |
+| `src/gemini/mod.rs` | `GeminiAdapter<D>` (`GeminiProvider`), ALPN H2 keepalive, path rewrite, non-2xx pass-through, health/models |
+| `src/gemini/dialect.rs` | `GeminiDialect` trait, `ResolvedGeminiModel`, and `AiStudioDialect` (`x-goog-api-key`, `gemini--` resolution) |
+| `src/gemini/reasoning.rs` | `agyc:aistudio:v1:` signature codec, per-model `supports_xhigh_thinking`, and `thinkingConfig` normalization |
+| `src/gemini/request.rs` | `normalize_gemini_request_body` (`64 MiB` cap, envelope/sig isolation, `BTreeMap` determinism, `cachedContent` safe) |
+| `src/gemini/response.rs` | `rewrite_gemini_unary_or_array_body` (zero-copy fast-path or `agyc:aistudio:v1:` wrap on unary/array bodies) |
+| `src/gemini/sse.rs` | `GeminiSseTranslator` & `GeminiSseByteStream` (zero-copy fast-path, `agyc:aistudio:v1:` wrap, `> 1 MiB` usage split) |
 | `src/gemini/url.rs` | `EnvKeySource`, upstream URL normalization, SSRF/HTTPS/no-redirect guards (`S3`), and `?key=` stripping |
-| `src/gemini/tests.rs` | Unit tests for `GeminiProvider` URL/header validation, auth, streaming pass-through, and model discovery |
+| `src/gemini/tests.rs` | Unit & mock-HTTP tests for `GeminiAdapter<AiStudioDialect>`, dialect, reasoning, request, SSE/unary, and URLs |
 | `src/codex/mod.rs` | Codex module facade wiring `auth`, `provider`, `translate`, and `resilience_tests` |
 | `src/codex/auth/mod.rs` | `CodexAuthManager` OAuth 2.0 + PKCE S256 login, S3 issuer checks, token exchange, and cross-process refresh lock |
 | `src/codex/auth/callback.rs` | Loopback `127.0.0.1` callback listener (`S1`), static HTML responses, teardown, and 4-form manual paste parser |

@@ -1,6 +1,6 @@
 ---
 status: canonical
-last_verified: 2026-12-15
+last_verified: 2026-12-20
 ---
 
 # Antigravity Companion — Aux Panel UI Design Spec
@@ -186,7 +186,7 @@ Closed by default; contains:
 
 - **Transport (`ui/src/transport.ts` → `crates/companion-cli/src/sidecar_ui/`):** Same-origin `POST /_api/*` with `X-Sidecar-Token` (`401` on mismatch) and `Content-Type: application/json` (`415` otherwise): `get_settings`, `get_usage`, `save_settings`, `test_connection`, `set_launcher_integration`, `reopen_with_companion`, `cancel_reopen_with_companion`, `start_codex_login`, `cancel_codex_login`, `complete_codex_login`, `disconnect_codex`, `get_openrouter_models`, `get_openrouter_key`, `get_opencode_go`, `save_opencode_go`, `test_opencode_go`, `get_update_status`, `check_update`, and `start_upgrade`.
 - **S5 Pure DOM & Strict CSP:** Zero `innerHTML`, `outerHTML`, `document.write`, `eval`, `localStorage`, `window.confirm`, or external CDN tags; bundle (`ui/dist/index.html`) stays `< 512,000` bytes; UI tests live outside `ui/src/` in `ui/tests/`.
-- **S1–S4, S6–S8:** Loopback `127.0.0.1` binding only, redacted `SettingsSnapshot` (zero plaintext secrets), `#[serde(deny_unknown_fields)]` on mutations, `AuthStore` `0600` atomic writes, `fs_safe` symlink/FIFO guards, and zero-compression proxy pass-through.
+- **S1–S4, S6–S8:** Loopback `127.0.0.1` binding only, redacted `SettingsSnapshot` (zero plaintext secrets), `#[serde(deny_unknown_fields)]` on mutations, `AuthStore` `0600` atomic writes, `fs_safe` symlink/FIFO guards, and zero-compression canonical Gemini proxy streaming.
 
 ---
 
