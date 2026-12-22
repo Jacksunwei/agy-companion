@@ -150,7 +150,7 @@ async fn forwards_exact_request_bytes_and_sets_x_goog_api_key_header() {
 
     // Turn 2 (N -> N+1): different whitespace & key order on prefix, plus appended turn
     let turn2_payload = Bytes::from_static(
-        b"{\"tools\":[{\"function_declarations\":[{\"parameters\":{\"propertyOrdering\":[\"b\",\"a\"],\"nullable\":true,\"properties\":{\"a\":{\"type\":\"INTEGER\"},\"b\":{\"type\":\"STRING\"}},\"type\":\"OBJECT\"},\"name\":\"lookup\"}]}],\"contents\":[{\"parts\":[{\"text\":\"hello \xF0\x9F\x8C\x8D\"}],\"role\":\"user\"},{\"role\":\"assistant\",\"parts\":[{\"text\":\"ok\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"next\"}]}],\"cached_content\":\"cachedContents/abc-123\",\"z_first\":1}",
+        b"{\"tools\":[{\"function_declarations\":[{\"parameters\":{\"propertyOrdering\":[\"b\",\"a\"],\"nullable\":true,\"properties\":{\"a\":{\"type\":\"INTEGER\"},\"b\":{\"type\":\"STRING\"}},\"type\":\"OBJECT\"},\"name\":\"lookup\"}]}],\"contents\":[{\"parts\":[{\"text\":\"hello \xF0\x9F\x8C\x8D\"}],\"role\":\"user\"},{\"role\":\"model\",\"parts\":[{\"text\":\"ok\"}]},{\"role\":\"user\",\"parts\":[{\"text\":\"next\"}]}],\"cached_content\":\"cachedContents/abc-123\",\"z_first\":1}",
     );
     let resp2 = provider
         .forward_gemini(ForwardRequest {
@@ -2562,9 +2562,9 @@ fn aistudio_thought_signature_encode_decode_and_foreign_isolation() {
     }
 }
 
-// 21. Comprehensive request normalization: envelope unwrap, role merge, carrier pruning, sentinel injection
+// 21. Comprehensive request normalization: envelope unwrap, carrier pruning, sentinel injection
 #[test]
-fn normalize_gemini_request_body_handles_envelope_roles_carriers_and_sentinels() {
+fn normalize_gemini_request_body_handles_envelope_carriers_and_sentinels() {
     use companion_core::RoutingEffort;
     use serde_json::json;
 
@@ -2611,20 +2611,6 @@ fn normalize_gemini_request_body_handles_envelope_roles_carriers_and_sentinels()
             },
             "contents": [
                 {
-                    "role": "system",
-                    "parts": [
-                        {"text": "Thought ignored", "thought": true},
-                        {"text": "Appended system rule."}
-                    ]
-                },
-                {
-                    "role": "developer",
-                    "parts": [
-                        {"text": "Keep as user because functionCall"},
-                        {"function_call": {"name": "dev_fn", "args": {}}}
-                    ]
-                },
-                {
                     "role": "user",
                     "parts": [
                         {"text": "hi"},
@@ -2637,7 +2623,7 @@ fn normalize_gemini_request_body_handles_envelope_roles_carriers_and_sentinels()
                     "parts": [{"text": "", "thoughtSignature": "only-carrier"}]
                 },
                 {
-                    "role": "assistant",
+                    "role": "model",
                     "parts": [
                         {"text": "", "thought": true, "thought_signature": wrapped_sig},
                         {"functionCall": {"name": "fn_one", "args": {}}, "thoughtSignature": wrapped_sig},
@@ -2654,7 +2640,7 @@ fn normalize_gemini_request_body_handles_envelope_roles_carriers_and_sentinels()
                     ]
                 },
                 {
-                    "role": "tool",
+                    "role": "user",
                     "parts": [{"function_response": {"name": "fn_foreign_1", "response": {"ok": true}}}]
                 }
             ]
@@ -2685,15 +2671,10 @@ fn normalize_gemini_request_body_handles_envelope_roles_carriers_and_sentinels()
         assert!(out.get(stripped).is_none(), "{stripped} should be stripped");
     }
 
-    // systemInstruction string -> parts + merged system turn
+    // systemInstruction preserved untouched
     assert_eq!(
         out["systemInstruction"],
-        json!({
-            "parts": [
-                {"text": "Initial string system prompt."},
-                {"text": "Appended system rule."}
-            ]
-        })
+        json!("Initial string system prompt.")
     );
 
     // tools[].parameters & cachedContent untouched
@@ -2719,24 +2700,16 @@ fn normalize_gemini_request_body_handles_envelope_roles_carriers_and_sentinels()
     );
 
     let contents = out["contents"].as_array().unwrap();
-    // Turns: developer-with-fc -> user, user ("hi"), assistant -> model (unwrapped sigs),
-    // model (foreign stripped + sentinel on fn_foreign_1), tool -> user. Empty user carrier turn dropped!
-    assert_eq!(contents.len(), 5);
+    // Turns: user ("hi"), model (unwrapped sigs), model (foreign stripped + sentinel on fn_foreign_1),
+    // user (functionResponse). Empty user carrier turn dropped!
+    assert_eq!(contents.len(), 4);
     assert_eq!(contents[0]["role"], "user");
-    assert_eq!(
-        contents[0]["parts"],
-        json!([
-            {"text": "Keep as user because functionCall"},
-            {"functionCall": {"name": "dev_fn", "args": {}}}
-        ])
-    );
-    assert_eq!(contents[1]["role"], "user");
-    assert_eq!(contents[1]["parts"], json!([{"text": "hi"}]));
+    assert_eq!(contents[0]["parts"], json!([{"text": "hi"}]));
 
-    // Assistant turn unwrapped AI Studio sig, parallel 2nd functionCall left unsigned
-    assert_eq!(contents[2]["role"], "model");
+    // Model turn unwrapped AI Studio sig, parallel 2nd functionCall left unsigned
+    assert_eq!(contents[1]["role"], "model");
     assert_eq!(
-        contents[2]["parts"],
+        contents[1]["parts"],
         json!([
             {"text": "", "thought": true, "thoughtSignature": raw_sig},
             {"functionCall": {"name": "fn_one", "args": {}}, "thoughtSignature": raw_sig},
@@ -2745,19 +2718,19 @@ fn normalize_gemini_request_body_handles_envelope_roles_carriers_and_sentinels()
     );
 
     // Foreign model turn: foreign CoT & empty thought dropped; sentinel injected ONLY on 1st functionCall
-    assert_eq!(contents[3]["role"], "model");
+    assert_eq!(contents[2]["role"], "model");
     assert_eq!(
-        contents[3]["parts"],
+        contents[2]["parts"],
         json!([
             {"functionCall": {"name": "fn_foreign_1", "args": {}}, "thoughtSignature": SKIP_THOUGHT_SIGNATURE_VALIDATOR},
             {"functionCall": {"name": "fn_foreign_2", "args": {}}}
         ])
     );
 
-    // Tool turn -> user
-    assert_eq!(contents[4]["role"], "user");
+    // User turn with canonicalized functionResponse
+    assert_eq!(contents[3]["role"], "user");
     assert_eq!(
-        contents[4]["parts"],
+        contents[3]["parts"],
         json!([{"functionResponse": {"name": "fn_foreign_1", "response": {"ok": true}}}])
     );
 }

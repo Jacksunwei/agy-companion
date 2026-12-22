@@ -21,7 +21,7 @@ Upstream LLM provider adapters, translators, Language Server RPC client, and loo
 | `src/gemini/mod.rs` | `GeminiAdapter<D>` (`GeminiProvider`), ALPN H2 keepalive, path rewrite, non-2xx pass-through, health/models |
 | `src/gemini/dialect.rs` | `GeminiDialect` trait, `ResolvedGeminiModel`, and `AiStudioDialect` (`x-goog-api-key`, `gemini--` resolution) |
 | `src/gemini/reasoning.rs` | `agyc:aistudio:v1:` signature codec, per-model `supports_xhigh_thinking`, and `thinkingConfig` normalization |
-| `src/gemini/request.rs` | `normalize_gemini_request_body` (`64 MiB` cap, role/sig isolation, `BTreeMap` determinism, `cachedContent` safe) |
+| `src/gemini/request.rs` | `normalize_gemini_request_body` (`64 MiB` cap, envelope/sig isolation, `BTreeMap` determinism, `cachedContent` safe) |
 | `src/gemini/response.rs` | `rewrite_gemini_unary_or_array_body` (zero-copy fast-path or `agyc:aistudio:v1:` wrap on unary/array bodies) |
 | `src/gemini/sse.rs` | `GeminiSseTranslator` & `GeminiSseByteStream` (zero-copy fast-path, `agyc:aistudio:v1:` wrap, `> 1 MiB` usage split) |
 | `src/gemini/url.rs` | `EnvKeySource`, upstream URL normalization, SSRF/HTTPS/no-redirect guards (`S3`), and `?key=` stripping |

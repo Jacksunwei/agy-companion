@@ -1,5 +1,5 @@
 use bytes::Bytes;
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 use super::dialect::ResolvedGeminiModel;
 use super::reasoning::{
@@ -19,21 +19,6 @@ const STRIPPED_WRAPPER_FIELDS: &[&str] = &[
     "request_type",
     "project",
     "model",
-];
-
-const NON_TEXT_PART_KEYS: &[&str] = &[
-    "functionCall",
-    "function_call",
-    "functionResponse",
-    "function_response",
-    "inlineData",
-    "inline_data",
-    "fileData",
-    "file_data",
-    "executableCode",
-    "executable_code",
-    "codeExecutionResult",
-    "code_execution_result",
 ];
 
 /// Validates, normalizes, and deterministically serializes an inbound Gemini request body for
@@ -107,34 +92,10 @@ pub(crate) fn normalize_gemini_request_body(
         }
     }
 
-    // Step 4: Normalize contents[].role and merge pure-text system/developer turns into systemInstruction.
-    let mut extracted_system_texts: Vec<String> = Vec::new();
-    if let Some(Value::Array(contents)) = root.get_mut("contents") {
-        let mut retained = Vec::with_capacity(contents.len());
-        for mut turn in std::mem::take(contents) {
-            let mut drop_turn = false;
-            if let Some(turn_obj) = turn.as_object_mut() {
-                normalize_turn_role_and_extract_system(
-                    turn_obj,
-                    &mut extracted_system_texts,
-                    &mut drop_turn,
-                );
-            }
-            if !drop_turn {
-                retained.push(turn);
-            }
-        }
-        *contents = retained;
-    }
-
-    if !extracted_system_texts.is_empty() {
-        merge_system_texts(root, extracted_system_texts);
-    }
-
-    // Step 5: Normalize thinkingConfig and sibling generationConfig keys.
+    // Step 4: Normalize thinkingConfig and sibling generationConfig keys.
     normalize_thinking_config(root, resolved.effort_override, supports_xhigh);
 
-    // Step 6: Deduplicate part keys, isolate/unwrap thoughtSignature, prune empty carrier parts,
+    // Step 5: Deduplicate part keys, isolate/unwrap thoughtSignature, prune empty carrier parts,
     // and inject skip_thought_signature_validator sentinel on first unsigned model functionCall.
     if let Some(Value::Array(contents)) = root.get_mut("contents") {
         let mut retained_turns = Vec::with_capacity(contents.len());
@@ -156,97 +117,11 @@ pub(crate) fn normalize_gemini_request_body(
         }
     }
 
-    // Step 7: Deterministic BTreeMap serialization.
+    // Step 6: Deterministic BTreeMap serialization.
     let serialized = serde_json::to_vec(&value).map_err(|_| {
         ProviderError::InvalidRequest("failed to serialize Gemini JSON request body".to_string())
     })?;
     Ok(Bytes::from(serialized))
-}
-
-fn normalize_turn_role_and_extract_system(
-    turn_obj: &mut Map<String, Value>,
-    extracted_system_texts: &mut Vec<String>,
-    drop_turn: &mut bool,
-) {
-    let Some(raw_role) = turn_obj.get("role").and_then(Value::as_str) else {
-        return;
-    };
-
-    if raw_role.eq_ignore_ascii_case("assistant") || raw_role.eq_ignore_ascii_case("model") {
-        turn_obj.insert("role".to_string(), Value::String("model".to_string()));
-    } else if raw_role.eq_ignore_ascii_case("tool")
-        || raw_role.eq_ignore_ascii_case("function")
-        || raw_role.eq_ignore_ascii_case("user")
-    {
-        turn_obj.insert("role".to_string(), Value::String("user".to_string()));
-    } else if raw_role.eq_ignore_ascii_case("system") || raw_role.eq_ignore_ascii_case("developer")
-    {
-        let text_only = turn_obj
-            .get("parts")
-            .and_then(Value::as_array)
-            .is_none_or(|parts| {
-                parts.iter().all(|part| {
-                    part.as_object()
-                        .is_none_or(|obj| !NON_TEXT_PART_KEYS.iter().any(|k| obj.contains_key(*k)))
-                })
-            });
-
-        if text_only {
-            if let Some(parts) = turn_obj.get("parts").and_then(Value::as_array) {
-                for part in parts {
-                    if let Some(obj) = part.as_object()
-                        && obj.get("thought").and_then(Value::as_bool) != Some(true)
-                        && let Some(text) = obj.get("text").and_then(Value::as_str)
-                        && !text.is_empty()
-                    {
-                        extracted_system_texts.push(text.to_string());
-                    }
-                }
-            }
-            *drop_turn = true;
-        } else {
-            turn_obj.insert("role".to_string(), Value::String("user".to_string()));
-        }
-    }
-}
-
-fn merge_system_texts(root: &mut Map<String, Value>, texts: Vec<String>) {
-    match root.get_mut("systemInstruction") {
-        Some(Value::String(existing)) => {
-            let mut parts = Vec::new();
-            if !existing.is_empty() {
-                parts.push(json!({ "text": existing }));
-            }
-            root.insert(
-                "systemInstruction".to_string(),
-                Value::Object({
-                    let mut map = Map::new();
-                    map.insert("parts".to_string(), Value::Array(parts));
-                    map
-                }),
-            );
-        }
-        Some(Value::Object(obj)) => {
-            if !obj.get("parts").is_some_and(Value::is_array) {
-                obj.insert("parts".to_string(), Value::Array(Vec::new()));
-            }
-        }
-        _ => {
-            let mut map = Map::new();
-            map.insert("parts".to_string(), Value::Array(Vec::new()));
-            root.insert("systemInstruction".to_string(), Value::Object(map));
-        }
-    }
-
-    if let Some(Value::Array(parts)) = root
-        .get_mut("systemInstruction")
-        .and_then(Value::as_object_mut)
-        .and_then(|obj| obj.get_mut("parts"))
-    {
-        for text in texts {
-            parts.push(json!({ "text": text }));
-        }
-    }
 }
 
 fn normalize_turn_parts(
