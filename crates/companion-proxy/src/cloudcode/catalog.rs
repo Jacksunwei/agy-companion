@@ -22,13 +22,13 @@ use super::openrouter_meta::build_injected_openrouter_variant_details;
 use super::slots::{
     ThinkingVariant, assign_deterministic_placeholder_enums,
     assign_gemini_helium_placeholder_enums, assign_ollama_local_placeholder_enums,
-    assign_opencode_go_placeholder_enums, assign_openrouter_placeholder_enums,
-    available_placeholder_slots, collect_used_model_enums, ollama_default_thinking_suffix,
-    ollama_local_default_thinking_suffix, ollama_local_variants_for_model,
-    ollama_variants_for_model, opencode_go_variants_for_model, openrouter_default_thinking_suffix,
-    openrouter_variants_for_model, select_all_provider_models_for_available_slots,
-    select_ollama_local_models, select_opencode_go_models, select_openrouter_models,
-    variants_for_model,
+    assign_ollama_off_placeholder_enums, assign_opencode_go_placeholder_enums,
+    assign_openrouter_placeholder_enums, available_placeholder_slots, collect_used_model_enums,
+    ollama_default_thinking_suffix, ollama_local_default_thinking_suffix,
+    ollama_local_variants_for_model, ollama_variants_for_model, opencode_go_variants_for_model,
+    openrouter_default_thinking_suffix, openrouter_variants_for_model,
+    select_all_provider_models_for_available_slots, select_ollama_local_models,
+    select_opencode_go_models, select_openrouter_models, variants_for_model,
 };
 
 const GEMINI_BACKEND_LABEL: &str = "AI Studio";
@@ -915,7 +915,7 @@ pub fn merge_available_models_multi_provider(
 /// Merge proxy-backed Gemini, OpenAI Codex, and/or Ollama Cloud models into an upstream Cloud Code
 /// `FetchAvailableModelsResponse` JSON payload with collision-free placeholder slots
 /// (`M334..=M350` Gemini, `M1000..=M1003` Gemini Helium, `M351..=M364` Codex, `M365..=M395` curated
-/// Ollama / `M396..=M399` dynamic Ollama).
+/// Ollama / `M396..=M399` dynamic Ollama, `M1100..=M1103` curated Ollama `Levels` Off).
 pub fn merge_available_models_all_providers(
     upstream_body: &[u8],
     gemini_models: &[String],
@@ -1136,6 +1136,10 @@ pub fn merge_available_models_with_ollama_local(
         &selected_gemini,
         &used_enums,
     ));
+    slot_map.extend(assign_ollama_off_placeholder_enums(
+        &selected_ollama,
+        &used_enums,
+    ));
     let openrouter_slot_map = if selected_openrouter.is_empty() {
         std::collections::HashMap::new()
     } else {
@@ -1179,7 +1183,7 @@ pub fn merge_available_models_with_ollama_local(
         for variant in variants {
             let variant_key = format!("{raw_id}-{}", variant.suffix);
             let Some(enum_name) = slot_map.get(&variant_key) else {
-                break;
+                continue;
             };
 
             let variant_id = format!("{base_id}-{}", variant.suffix);
@@ -1224,7 +1228,7 @@ pub fn merge_available_models_with_ollama_local(
         for variant in variants {
             let variant_key = format!("{raw_id}-{}", variant.suffix);
             let Some(enum_name) = slot_map.get(&variant_key) else {
-                break;
+                continue;
             };
 
             let variant_id = format!("{base_id}-{}", variant.suffix);
@@ -1270,7 +1274,7 @@ pub fn merge_available_models_with_ollama_local(
         for variant in variants {
             let variant_key = format!("{raw_id}-{}", variant.suffix);
             let Some(enum_name) = slot_map.get(&variant_key) else {
-                break;
+                continue;
             };
 
             let variant_id = format!("{base_id}-{}", variant.suffix);

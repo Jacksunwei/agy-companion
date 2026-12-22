@@ -400,14 +400,25 @@ const CURATED_BOOL_OLLAMA_IDS: ReadonlySet<string> = new Set([
   "gemma4:31b",
 ]);
 
-function canonicalizeForPricing(norm: string, isOpenCodeGo = false): string {
+const CURATED_LEVELS_OFF_OLLAMA_IDS: ReadonlySet<string> = new Set([
+  "kimi-k3.1-pro",
+  "deepseek-v4.1-flash",
+  "deepseek-v4-pro:0813",
+  "muse-spark-open",
+]);
+
+function canonicalizeForPricing(norm: string, allowOffOn = false): string {
   let s = norm.replace(/@\d{8}$/, "");
   const boolOllama = /^(.+)-(?:on|off)$/.exec(s);
   if (boolOllama && CURATED_BOOL_OLLAMA_IDS.has(boolOllama[1])) {
     return boolOllama[1];
   }
+  const levelsOffOllama = /^(.+)-off$/.exec(s);
+  if (levelsOffOllama && CURATED_LEVELS_OFF_OLLAMA_IDS.has(levelsOffOllama[1])) {
+    return levelsOffOllama[1];
+  }
   s = s.replace(
-    isOpenCodeGo ? /-(?:off|on|low|medium|high|max|xhigh)$/ : /-(?:low|medium|high|max|xhigh)$/,
+    allowOffOn ? /-(?:off|on|low|medium|high|max|xhigh)$/ : /-(?:low|medium|high|max|xhigh)$/,
     "",
   );
   s = s.replace(/-tiered$/, "");
@@ -427,7 +438,7 @@ export function getModelListPrice(modelId: string, provider?: string): ModelList
       inputPerM: 0,
       cachedPerM: 0,
       outputPerM: 0,
-      contextWindow: resolveOllamaLocalContextWindow(upstream),
+      contextWindow: resolveOllamaLocalContextWindow(canonicalizeForPricing(upstream, true)),
     };
   }
   if (isOpenCodeGo) {
@@ -451,7 +462,9 @@ export function getModelListPrice(modelId: string, provider?: string): ModelList
   const exact = MODEL_LIST_PRICES[norm];
   if (exact) return exact;
 
-  const canonical = canonicalizeForPricing(norm);
+  const strippedCanonical = canonicalizeForPricing(norm, effectiveProvider === "ollama");
+  const canonical =
+    resolveDeepSeekV41FlashPricingId(strippedCanonical, effectiveProvider) ?? strippedCanonical;
   const liveCanonical = liveOpenRouterPrices.get(canonical);
   if (liveCanonical) return liveCanonical;
 
@@ -490,7 +503,7 @@ export function getModelContextWindow(modelId: string, provider?: string): numbe
   const priced = getModelListPrice(modelId, provider);
   if (priced) return priced.contextWindow;
 
-  const { isOpenCodeGo, upstream } = resolveModelContext(modelId, provider);
+  const { isOpenCodeGo, effectiveProvider, upstream } = resolveModelContext(modelId, provider);
   if (isOpenCodeGo) {
     const curatedCtx =
       CURATED_OPENCODE_GO_MODELS[upstream]?.contextWindow ??
@@ -498,7 +511,9 @@ export function getModelContextWindow(modelId: string, provider?: string): numbe
     if (curatedCtx !== undefined) return curatedCtx;
   }
   const norm = lookupStaticPlaceholder(upstream)?.id ?? upstream;
-  const canonical = canonicalizeForPricing(norm);
+  const strippedCanonical = canonicalizeForPricing(norm, effectiveProvider === "ollama");
+  const canonical =
+    resolveDeepSeekV41FlashPricingId(strippedCanonical, effectiveProvider) ?? strippedCanonical;
 
   if (canonical.startsWith("gpt-oss")) {
     return 131_072;
@@ -775,12 +790,17 @@ export function formatModelLabel(
   displayName?: string | null,
   provider?: string,
 ): string {
-  const { isOpenCodeGo, isOllamaLocal, upstream } = resolveModelContext(modelId, provider);
+  const { isOpenCodeGo, isOllamaLocal, effectiveProvider, upstream } = resolveModelContext(
+    modelId,
+    provider,
+  );
   if (isOllamaLocal) {
     const cleanDisplay = stripPickerProviderSuffix(displayName ?? "");
     if (cleanDisplay) return cleanDisplay;
     const liveDisplay = stripPickerProviderSuffix(
-      liveOllamaLocalMetadata.get(upstream)?.displayName ?? "",
+      liveOllamaLocalMetadata.get(upstream)?.displayName ??
+        liveOllamaLocalMetadata.get(canonicalizeForPricing(upstream, true))?.displayName ??
+        "",
     );
     if (liveDisplay) return liveDisplay;
     return upstream || modelId.trim() || "Unknown model";
@@ -800,7 +820,9 @@ export function formatModelLabel(
     if (clean) return clean;
   }
 
-  const canonical = canonicalizeForPricing(norm);
+  const strippedCanonical = canonicalizeForPricing(norm, effectiveProvider === "ollama");
+  const canonical =
+    resolveDeepSeekV41FlashPricingId(strippedCanonical, effectiveProvider) ?? strippedCanonical;
   if (canonical !== norm) {
     const canonicalKnown = findKnownModelDisplayName(canonical, presets);
     if (canonicalKnown) {

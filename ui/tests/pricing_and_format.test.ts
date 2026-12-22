@@ -342,9 +342,9 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.equal(getModelContextWindow("mimo-v2.6-pro-off"), 1_048_576);
     assert.equal(getModelContextWindow("gemma4:31b-on"), 262_144);
     assert.equal(getModelContextWindow("gemma4:31b-off"), 262_144);
-    // Uncurated -on/-off names must not be stripped into unrelated priced models
+    // Curated Levels { allow_disable: true } models strip -off (never -on)
     assert.equal(getModelListPrice("kimi-k3.1-pro-on"), null);
-    assert.equal(getModelListPrice("kimi-k3.1-pro-off"), null);
+    assert.deepEqual(getModelListPrice("kimi-k3.1-pro-off"), getModelListPrice("kimi-k3.1-pro"));
     assert.equal(getModelListPrice("gemini-4-hydrogen-on"), null);
   });
 

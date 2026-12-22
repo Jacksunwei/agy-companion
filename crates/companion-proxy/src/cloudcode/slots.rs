@@ -57,6 +57,39 @@ const GEMINI_HELIUM_SLOT_TABLE: &[(&str, u32)] = &[
     ("gemini-helium-xhigh", 3),
 ];
 
+// Disjoint Ollama Cloud `Levels { allow_disable: true }` Off placeholder band
+// (`MODEL_PLACEHOLDER_M1100..=M1199`, 100 slots), immediately above Gemini Helium
+// (`M1000..=M1099`). Keeps every existing `M334..=M395` curated slot and all 4 `M396..=M399`
+// dynamic Ollama Cloud slots completely unshifted.
+const OLLAMA_OFF_ENUM_START: u32 = 1100;
+const OLLAMA_OFF_ENUM_END: u32 = 1199;
+const OLLAMA_OFF_ENUM_SPAN: u32 = OLLAMA_OFF_ENUM_END - OLLAMA_OFF_ENUM_START + 1;
+const OLLAMA_OFF_SLOT_TABLE: &[(&str, u32)] = &[
+    ("kimi-k3.1-pro-off", 0),
+    ("deepseek-v4.1-flash-off", 1),
+    ("deepseek-v4-pro:0813-off", 2),
+    ("muse-spark-open-off", 3),
+];
+
+fn is_ollama_off_band_key(variant_key: &str) -> bool {
+    OLLAMA_OFF_SLOT_TABLE
+        .iter()
+        .any(|(key, _)| *key == variant_key)
+}
+
+fn ollama_main_band_slot_count(model_id: &str) -> usize {
+    let variants = ollama_variants_for_model(model_id);
+    if variants.is_empty() {
+        1
+    } else {
+        variants
+            .iter()
+            .filter(|v| !is_ollama_off_band_key(&format!("{model_id}-{}", v.suffix)))
+            .count()
+            .max(1)
+    }
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(super) struct ThinkingVariant {
     pub(super) suffix: &'static str,
@@ -135,7 +168,29 @@ const XHIGH_GEMINI_LEVELS: &[ThinkingVariant] =
 const OLLAMA_LOW_MED_HIGH_MAX_LEVELS: &[ThinkingVariant] =
     &[LOW_VARIANT, MEDIUM_VARIANT, HIGH_VARIANT, MAX_VARIANT];
 
+const OLLAMA_OFF_LOW_MED_HIGH_MAX_LEVELS: &[ThinkingVariant] = &[
+    OFF_VARIANT,
+    LOW_VARIANT,
+    MEDIUM_VARIANT,
+    HIGH_VARIANT,
+    MAX_VARIANT,
+];
+
 const OLLAMA_LOW_HIGH_MAX_LEVELS: &[ThinkingVariant] = &[LOW_VARIANT, HIGH_VARIANT, MAX_VARIANT];
+
+const OLLAMA_OFF_LOW_HIGH_MAX_LEVELS: &[ThinkingVariant] =
+    &[OFF_VARIANT, LOW_VARIANT, HIGH_VARIANT, MAX_VARIANT];
+
+const OLLAMA_OFF_XHIGH_GEMINI_LEVELS: &[ThinkingVariant] = &[
+    OFF_VARIANT,
+    LOW_VARIANT,
+    MEDIUM_VARIANT,
+    HIGH_VARIANT,
+    XHIGH_VARIANT,
+];
+
+const OLLAMA_OFF_STANDARD_GEMINI_LEVELS: &[ThinkingVariant] =
+    &[OFF_VARIANT, LOW_VARIANT, MEDIUM_VARIANT, HIGH_VARIANT];
 
 const OLLAMA_OFF_ON_LEVELS: &[ThinkingVariant] = &[OFF_VARIANT, ON_VARIANT];
 
@@ -311,17 +366,7 @@ pub(super) fn ollama_variants_for_model(model_id: &str) -> &'static [ThinkingVar
     let Some(curated) = find_curated_ollama_model(model_id) else {
         return &[];
     };
-    match curated.thinking {
-        OllamaThinkingSupport::Levels { values, .. } => match values {
-            ["low", "medium", "high", "max"] => OLLAMA_LOW_MED_HIGH_MAX_LEVELS,
-            ["low", "high", "max"] => OLLAMA_LOW_HIGH_MAX_LEVELS,
-            ["low", "medium", "high", "xhigh"] => XHIGH_GEMINI_LEVELS,
-            ["low", "medium", "high"] => STANDARD_GEMINI_LEVELS,
-            _ => &[],
-        },
-        OllamaThinkingSupport::Bool { .. } => OLLAMA_OFF_ON_LEVELS,
-        OllamaThinkingSupport::None => &[],
-    }
+    ollama_variants_for_thinking_support(curated.thinking)
 }
 
 pub(super) fn ollama_default_thinking_suffix(model_id: &str) -> Option<&'static str> {
@@ -333,11 +378,19 @@ fn ollama_variants_for_thinking_support(
     support: OllamaThinkingSupport,
 ) -> &'static [ThinkingVariant] {
     match support {
-        OllamaThinkingSupport::Levels { values, .. } => match values {
-            ["low", "medium", "high", "max"] => OLLAMA_LOW_MED_HIGH_MAX_LEVELS,
-            ["low", "high", "max"] => OLLAMA_LOW_HIGH_MAX_LEVELS,
-            ["low", "medium", "high", "xhigh"] => XHIGH_GEMINI_LEVELS,
-            ["low", "medium", "high"] => STANDARD_GEMINI_LEVELS,
+        OllamaThinkingSupport::Levels {
+            values,
+            allow_disable,
+            ..
+        } => match (values, allow_disable) {
+            (["low", "medium", "high", "max"], true) => OLLAMA_OFF_LOW_MED_HIGH_MAX_LEVELS,
+            (["low", "medium", "high", "max"], false) => OLLAMA_LOW_MED_HIGH_MAX_LEVELS,
+            (["low", "high", "max"], true) => OLLAMA_OFF_LOW_HIGH_MAX_LEVELS,
+            (["low", "high", "max"], false) => OLLAMA_LOW_HIGH_MAX_LEVELS,
+            (["low", "medium", "high", "xhigh"], true) => OLLAMA_OFF_XHIGH_GEMINI_LEVELS,
+            (["low", "medium", "high", "xhigh"], false) => XHIGH_GEMINI_LEVELS,
+            (["low", "medium", "high"], true) => OLLAMA_OFF_STANDARD_GEMINI_LEVELS,
+            (["low", "medium", "high"], false) => STANDARD_GEMINI_LEVELS,
             _ => &[],
         },
         OllamaThinkingSupport::Bool { .. } => OLLAMA_OFF_ON_LEVELS,
@@ -349,12 +402,20 @@ fn ollama_default_thinking_suffix_for_support(
     support: OllamaThinkingSupport,
 ) -> Option<&'static str> {
     match support {
-        OllamaThinkingSupport::Levels { values, .. } => Some(if values.contains(&"medium") {
-            "medium"
-        } else {
-            "high"
-        }),
-        OllamaThinkingSupport::Bool { .. } => Some("on"),
+        OllamaThinkingSupport::Levels {
+            values, default, ..
+        } => {
+            if values.contains(&default) {
+                Some(default)
+            } else if values.contains(&"medium") {
+                Some("medium")
+            } else if values.contains(&"high") {
+                Some("high")
+            } else {
+                values.first().copied()
+            }
+        }
+        OllamaThinkingSupport::Bool { default } => Some(if default { "on" } else { "off" }),
         OllamaThinkingSupport::None => None,
     }
 }
@@ -758,7 +819,7 @@ pub(super) fn select_all_provider_models_for_available_slots(
     }
 
     if let Some(def) = valid_ollama_default {
-        let needed = ollama_variants_for_model(&def).len().max(1);
+        let needed = ollama_main_band_slot_count(&def);
         if remaining_slots >= needed {
             remaining_slots -= needed;
             selected_ollama.push(def);
@@ -793,7 +854,7 @@ pub(super) fn select_all_provider_models_for_available_slots(
         if remaining_slots == 0 {
             break;
         }
-        let needed = ollama_variants_for_model(&raw_id).len().max(1);
+        let needed = ollama_main_band_slot_count(&raw_id);
         if remaining_slots < needed {
             continue;
         }
@@ -870,7 +931,10 @@ pub(super) fn assign_deterministic_placeholder_enums(
                 needed.insert(raw_id.clone());
             } else {
                 for variant in variants {
-                    needed.insert(format!("{raw_id}-{}", variant.suffix));
+                    let key = format!("{raw_id}-{}", variant.suffix);
+                    if !is_ollama_off_band_key(&key) {
+                        needed.insert(key);
+                    }
                 }
             }
         } else {
@@ -927,6 +991,35 @@ pub(super) fn assign_deterministic_placeholder_enums(
         }
     }
 
+    assigned
+}
+
+/// Assigns deterministic placeholder enums for curated Ollama Cloud `Levels` Off variants in
+/// the disjoint `M1100..=M1199` band (`M1100..=M1103`). Leaves `M334..=M395` curated bindings
+/// and `M396..=M399` dynamic Ollama Cloud slots completely unshifted.
+pub(super) fn assign_ollama_off_placeholder_enums(
+    selected_ollama: &[String],
+    used_enums: &HashSet<String>,
+) -> HashMap<String, String> {
+    let mut used = used_enums.clone();
+    let mut assigned = HashMap::new();
+    for raw_id in selected_ollama {
+        let variants = ollama_variants_for_model(raw_id);
+        for variant in variants {
+            let key = format!("{raw_id}-{}", variant.suffix);
+            if let Some((_, preferred_offset)) =
+                OLLAMA_OFF_SLOT_TABLE.iter().find(|(k, _)| *k == key)
+                && let Some(slot) = claim_range_slot(
+                    OLLAMA_OFF_ENUM_START,
+                    OLLAMA_OFF_ENUM_SPAN,
+                    *preferred_offset,
+                    &mut used,
+                )
+            {
+                assigned.insert(key, slot);
+            }
+        }
+    }
     assigned
 }
 

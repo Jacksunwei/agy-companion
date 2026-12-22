@@ -888,9 +888,11 @@ class TestCujOllama(E2ETestCase):
         self.assertNotIn("thinkingLevel", models_map["companion/gemma4:31b-off"])
 
         grouped = cat["groupedModels"]
-        self.assertEqual(grouped["companion/kimi-k3.1-pro"]["defaultThinkingSuffix"], "medium")
-        self.assertEqual(grouped["companion/glm-5.3"]["defaultThinkingSuffix"], "high")
-        self.assertEqual(grouped["companion/gemma4:31b"]["defaultThinkingSuffix"], "on")
+        self.assertEqual(grouped["companion/kimi-k3.1-pro"]["defaultThinkingSuffix"], "max")
+        self.assertEqual(grouped["companion/glm-5.3"]["defaultThinkingSuffix"], "max")
+        self.assertEqual(grouped["companion/gemma4:31b"]["defaultThinkingSuffix"], "off")
+        self.assertEqual(models_map["companion/kimi-k3.1-pro-off"]["model"], "MODEL_PLACEHOLDER_M1100")
+        self.assertEqual(models_map["companion/deepseek-v4.1-flash-off"]["model"], "MODEL_PLACEHOLDER_M1101")
         self.assertEqual(
             grouped["companion/gemma4:31b"]["supportedThinkingLevels"],
             [
