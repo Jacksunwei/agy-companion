@@ -54,6 +54,8 @@ class MockLsServer:
         initial_snapshot_frames: list[dict[str, Any]] | None = None,
         initial_frame_delay_s: float = 0.015,
         summaries_unimplemented: bool = False,
+        user_status: dict[str, Any] | None = None,
+        quota_summary: dict[str, Any] | None = None,
         host: str = "127.0.0.1",
         port: int = 0,
     ) -> None:
@@ -67,6 +69,12 @@ class MockLsServer:
         self._closed = False
         self._model_configs: list[dict[str, Any]] = list(model_configs or [])
         self._initial_snapshot_frames: list[dict[str, Any]] = list(initial_snapshot_frames or [])
+        self._user_status: dict[str, Any] | None = (
+            dict(user_status) if user_status is not None else None
+        )
+        self._quota_summary: dict[str, Any] | None = (
+            dict(quota_summary) if quota_summary is not None else None
+        )
         self._steps_by_cascade: dict[str, list[dict[str, Any]]] = {}
         self._generator_metadata_by_cascade: dict[str, list[dict[str, Any]]] = {}
         self._summaries_by_cascade: dict[str, dict[str, Any]] = {}
@@ -193,6 +201,26 @@ class MockLsServer:
                     with parent._lock:
                         summaries = {k: dict(v) for k, v in parent._summaries_by_cascade.items()}
                     self._send_json(200, {"trajectorySummaries": summaries})
+                    return
+
+                if method == "GetUserStatus":
+                    with parent._lock:
+                        user_status = dict(parent._user_status) if parent._user_status is not None else None
+                    if user_status is None:
+                        self._send_json(404, {"code": "unimplemented"})
+                    else:
+                        self._send_json(200, user_status)
+                    return
+
+                if method == "RetrieveUserQuotaSummary":
+                    with parent._lock:
+                        quota_summary = (
+                            dict(parent._quota_summary) if parent._quota_summary is not None else None
+                        )
+                    if quota_summary is None:
+                        self._send_json(404, {"code": "unimplemented"})
+                    else:
+                        self._send_json(200, quota_summary)
                     return
 
                 self._send_json(404, {"code": "unimplemented"})

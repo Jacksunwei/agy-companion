@@ -15,7 +15,7 @@ use companion_core::fs_safe::{
 #[cfg(test)]
 use super::bundle::PLUGIN_DIR_NAME;
 use super::bundle::{EMBEDDED_PLUGIN_FILES, swap_plugin_dir_two_step, write_staged_plugin_dir};
-use super::windows::render_windows_sidecar_config;
+use super::windows::{render_windows_mcp_config, render_windows_sidecar_config};
 use crate::CliError;
 
 pub(crate) const WINDOWS_PLUGIN_OP_BACKOFFS: [Duration; 5] = [
@@ -112,6 +112,7 @@ pub(crate) struct RenderedPluginFile {
 
 pub(crate) fn render_windows_plugin_bundle(
     stable_bin: &Path,
+    versioned_bin: &Path,
 ) -> Result<Vec<RenderedPluginFile>, CliError> {
     let mut files = Vec::with_capacity(EMBEDDED_PLUGIN_FILES.len());
     for entry in EMBEDDED_PLUGIN_FILES {
@@ -119,6 +120,7 @@ pub(crate) fn render_windows_plugin_bundle(
             "sidecars/proxy/sidecar.json" => {
                 render_windows_sidecar_config(stable_bin)?.into_bytes()
             }
+            "mcp_config.json" => render_windows_mcp_config(versioned_bin)?.into_bytes(),
             _ => entry.content.as_bytes().to_vec(),
         };
         files.push(RenderedPluginFile {
@@ -209,12 +211,13 @@ fn resolve_sibling_root(plugins_root: &Path) -> Result<Option<PathBuf>, CliError
 pub(crate) fn prepare_windows_plugin_install(
     plugins_root: &Path,
     stable_bin: &Path,
+    versioned_bin: &Path,
 ) -> Result<WindowsPreparedPlugin, CliError> {
-    let files = render_windows_plugin_bundle(stable_bin)?;
+    let files = render_windows_plugin_bundle(stable_bin, versioned_bin)?;
     let mut sibling_root = resolve_sibling_root(plugins_root)?;
     let mut staged = None;
     if let Some(ref root) = sibling_root {
-        match write_staged_plugin_dir(root, stable_bin) {
+        match write_staged_plugin_dir(root, stable_bin, versioned_bin) {
             Ok(stage) => staged = Some(stage),
             Err(err) if is_cli_lock_error(&err) => {
                 sibling_root = None;
@@ -988,10 +991,19 @@ fn uninstall_plugin_dir_windows_inner(
     let mut saw_lock = false;
     let mut root_child_locked = false;
 
-    // Delete plugin.json and sidecars/proxy/sidecar.json first so SidecarManager cannot respawn.
+    // Delete plugin.json, mcp_config.json, and sidecars/proxy/sidecar.json first so
+    // Antigravity cannot respawn MCP or SidecarManager during teardown.
     let manifest_path = plugin_target.join("plugin.json");
     remove_leaf_for_uninstall(
         &manifest_path,
+        backoffs,
+        &mut saw_lock,
+        &mut root_child_locked,
+    )?;
+
+    let mcp_config_path = plugin_target.join("mcp_config.json");
+    remove_leaf_for_uninstall(
+        &mcp_config_path,
         backoffs,
         &mut saw_lock,
         &mut root_child_locked,

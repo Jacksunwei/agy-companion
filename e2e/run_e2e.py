@@ -55,6 +55,7 @@ SUITE_MODULES: dict[str, tuple[str, ...]] = {
         "test_cuj_ollama_local",
         "test_cuj_openrouter",
         "test_cuj_upgrade",
+        "test_cuj_mcp",
     ),
     "boundary": ("test_boundary_security",),
     "shims": ("test_shims_packaging",),

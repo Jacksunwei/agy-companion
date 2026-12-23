@@ -24,10 +24,10 @@ Stay in **one session** when any of these apply:
 | Setup | When to Use | Tools |
 | --- | --- | --- |
 | **A — Existing Worker Session** | User already opened or tagged one or more Workers (`@[conversation:"..."]` or UUID) | `ListConversations` + `GetConversation` + `send_message` (optional `/swarm` inside Worker) |
-| **B — New Persistent Worker Session** | No Worker tagged yet (or adding another Worker) and a project workspace is open (`$ANTIGRAVITY_LS_ADDRESS` & `$ANTIGRAVITY_PROJECT_ID` set) | `GetCascadeModelConfigData` → `CreateConversation` + `send_message` (optional `/swarm` inside Worker) |
+| **B — New Persistent Worker Session** | No Worker tagged yet (or adding another Worker) and a project workspace is open (`$ANTIGRAVITY_LS_ADDRESS` & `$ANTIGRAVITY_PROJECT_ID` set) | `provider_status` → `GetCascadeModelConfigData` → `CreateConversation` + `send_message` (optional `/swarm` inside Worker) |
 
 **Examples:**
-- *"Build retry backoff with tests using a cheap worker while you review"* → **Setup B**: pick first available cheap model (`DeepSeek V4.1 Flash`, etc.) → `CreateConversation` → show Kickoff Summary.
+- *"Build retry backoff with tests using a cheap worker while you review"* → **Setup B**: check `provider_status` → pick first available cheap model (`DeepSeek V4.1 Flash`, etc.) → `CreateConversation` → show Kickoff Summary.
 - *"Drive `@[conversation:"app dev"]` to add dark mode and audit it"* → **Setup A**: confirm same `projectId` → `send_message` `[TASK T-001]` → wait for `[ACK]`.
 - *"Take over from `@[conversation:"lead (astra)"]` and keep driving dev"* → Follow **§6 Lead Takeover** (recover prior state → verify Workers → send `[TAKEOVER]` via **Setup A**) → resume review.
 - *"Fix the typo on line 42 of `foo.ts`"* → Briefly push back that one session is faster (§1); only spawn a Worker if the user still wants to split.
@@ -38,25 +38,26 @@ Stay in **one session** when any of these apply:
 
 ### Setup B: New Persistent Worker Session
 - **Require a project:** Both `$ANTIGRAVITY_LS_ADDRESS` and `$ANTIGRAVITY_PROJECT_ID` must be non-empty (never pass `"projectId": ""` — if unset, tell the user to open a project workspace or stay in one session).
-- **LS RPC endpoints & headers:**
+- **1. Check live provider readiness & quotas (`agy-companion_mcp`):**
+  - Call `provider_status` (`agy-companion_mcp` / `provider_status`) first to check live `ready`, quota windows (`w5h_pct`, `weekly_pct`, `monthly_pct`, `groups`), credit balances (`limit_remaining_usd`, `included_remaining_usd`, `purchased_balance_usd`), reset times (`resets_5h_utc`, `resets_weekly_utc`), and rate-limit cooldowns (`cooldown_until_utc`).
+  - Skip providers with `ready: false` or an active `cooldown_until_utc`.
+- **2. Query `GetCascadeModelConfigData` & pick the Worker model (`clientModelConfigs`):**
   - Model list: `POST http://$ANTIGRAVITY_LS_ADDRESS/exa.language_server_pb.LanguageServerService/GetCascadeModelConfigData`
     Headers: `Content-Type: application/json`, `x-codeium-csrf-token: $ANTIGRAVITY_CSRF_TOKEN`
   - Conversations: `POST http://$ANTIGRAVITY_LS_ADDRESS/product.v1.ConversationService/{CreateConversation,GetConversation,ListConversations}`
     Headers: `Content-Type: application/json`, `Connect-Protocol-Version: 1`, `x-antigravity-csrf-token: $ANTIGRAVITY_CSRF_TOKEN`
-- **Picking the Worker model (`clientModelConfigs`):**
-  - Query `GetCascadeModelConfigData` first. Skip models where `quotaInfo.remainingFraction == 0`, or where `quotaInfo.resetTime` is set without `remainingFraction`.
-  - Allow enabled `companion/*` or `gemini-api://*` entries when `quotaInfo` is omitted.
+  - From `clientModelConfigs` on the selected ready provider, skip models where `quotaInfo.remainingFraction == 0`, or where `quotaInfo.resetTime` is set without `remainingFraction`; allow enabled `companion/*` or `gemini-api://*` entries when `quotaInfo` is omitted.
   - Default preference order (unless user specifies one): `deepseek-v4.1-flash` → `glm-5.` → `kimi-k3.1` → `ollama` → `helium` → `flash`.
   - Pass `{"projectId": "$ANTIGRAVITY_PROJECT_ID", "title": "Worker: <short task>", "tags": ["lead-worker"], "model": "<resolved modelId or modelOrAlias.model>", "prompt": [{"text": "/worker\n[TASK <ID>] ..."}]}` to `CreateConversation`. Never pass a display `label` (`400`) or unverified slug (silently falls back to `flash`).
 - **Sandbox & startup notes:**
-  - If the shell sandbox blocks localhost HTTP (`"Port ... not allowed for HTTP"`, `403`, or refused), rerun **only** that RPC command outside the sandbox.
+  - If the shell sandbox blocks localhost HTTP (`"Port ... not allowed for HTTP"`, `403`, or refused) on `GetCascadeModelConfigData` or `CreateConversation`, rerun **only** that RPC command outside the sandbox.
   - If `CreateConversation` returns `RUN_STATE_IDLE` immediately without running `[TASK <ID>]`, resend `[TASK <ID>]` via `send_message`.
 
 ## 3. Model Roles
 
 Discover models dynamically instead of hardcoding one vendor:
 - **Lead:** Current frontier model (`GPT-6.3 Astra`, `Claude Opus 5.5` / `Sonnet 5.5`, `Gemini 4 Neon` / `Hydrogen` / `Carbon`, etc.).
-- **Worker:** Configured fast/cheap model (`DeepSeek V4.1 Flash`, `GLM-5.3` / `5.4`, `Kimi K3.1 Pro`, `Local Ollama`, or `Helium` / `flash`), found via `GetCascadeModelConfigData` (Setup B) or `swarm(action="models")` (inside `/swarm`).
+- **Worker:** Configured fast/cheap model (`DeepSeek V4.1 Flash`, `GLM-5.3` / `5.4`, `Kimi K3.1 Pro`, `Local Ollama`, or `Helium` / `flash`), checked for live provider readiness/quotas via `provider_status` (`agy-companion_mcp`) and resolved via `GetCascadeModelConfigData` (`clientModelConfigs`) in Setup B (or `swarm(action="models")` inside `/swarm`).
 
 ## 4. Task & Report Format
 

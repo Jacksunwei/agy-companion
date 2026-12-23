@@ -16,6 +16,12 @@ pub struct Cli {
 
 #[derive(Subcommand, Debug, PartialEq, Eq)]
 pub enum Commands {
+    /// Run the read-only MCP stdio server forwarding to the local proxy bridge.
+    Mcp {
+        /// Path to config.json (overrides AGY_COMPANION_CONFIG).
+        #[arg(long)]
+        config: Option<PathBuf>,
+    },
     /// Run the loopback Gemini pass-through HTTP proxy and optional Sidecar Web UI.
     Serve {
         /// Loopback listen port (1-65535; overrides config.proxy.port).
@@ -364,10 +370,23 @@ mod tests {
             Cli::try_parse_from(["agy-companion", "install", "--channel", "brew"]).is_err(),
             "unsupported --channel must fail"
         );
+        assert!(
+            Cli::try_parse_from(["agy-companion", "mcp", "--resume-initialized"]).is_err(),
+            "removed --resume-initialized flag must fail"
+        );
     }
 
     #[test]
     fn cli_supports_equals_form_and_key_flag_contracts() {
+        assert_eq!(
+            Cli::try_parse_from(["agy-companion", "mcp", "--config=/tmp/c.json"])
+                .expect("mcp equals form")
+                .command,
+            Commands::Mcp {
+                config: Some(PathBuf::from("/tmp/c.json")),
+            }
+        );
+
         assert_eq!(
             Cli::try_parse_from([
                 "agy-companion",

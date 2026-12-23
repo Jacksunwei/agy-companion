@@ -1490,7 +1490,7 @@ class TestCujInstallUninstallLifecycle(E2ETestCase):
     FEATURE = "INSTALL"
 
     def test_cuj_install_upgrade_and_default_uninstall_preserving_data(self) -> None:
-        """install deploys binary/8-file plugin/env.sh/RC/proxy; upgrade is idempotent; default uninstall keeps config & usage."""
+        """install deploys binary/9-file plugin/env.sh/RC/proxy; upgrade is idempotent; default uninstall keeps config & usage."""
         binary = self.require_binary()
         env = self.make_env()
         self.register_pidfile_cleanup(env=env)
@@ -1520,8 +1520,8 @@ class TestCujInstallUninstallLifecycle(E2ETestCase):
         self.assertTrue((env.data_dir / "bin" / ".version").is_file())
         installed = plugins_dir / "agy-companion"
         installed_files = [p for p in installed.rglob("*") if p.is_file() and not p.is_symlink()]
-        self.assertEqual(len(installed_files), 8, f"Expected 8 regular plugin files, got {installed_files}")
-        for rel in ("plugin.json", "sidecars/proxy/sidecar.json"):
+        self.assertEqual(len(installed_files), 9, f"Expected 9 regular plugin files, got {installed_files}")
+        for rel in ("plugin.json", "mcp_config.json", "sidecars/proxy/sidecar.json"):
             self.assertIsInstance(json.loads((installed / rel).read_text(encoding="utf-8")), dict)
         if os.name != "nt":
             self.assertEqual(stat.S_IMODE(os.lstat(env.data_dir / "env.sh").st_mode), 0o600)

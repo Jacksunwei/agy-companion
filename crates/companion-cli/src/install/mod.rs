@@ -10,11 +10,15 @@ mod windows_plugin;
 #[cfg(test)]
 mod tests;
 
+#[cfg(windows)]
+use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use companion_core::fs_safe::{self, FsError, PathLeafKind, inspect_leaf_kind};
+use companion_core::fs_safe::{
+    self, FsError, PathLeafKind, inspect_leaf_kind, rename_with_retry, unique_temp_suffix,
+};
 use companion_core::integration::{IntegrationOptions, IntegrationStatus};
 use companion_core::{
     CoreError, DEFAULT_LISTEN_PORT, INSTALL_CHANNEL_ENV_VAR, InstallChannel,
@@ -270,9 +274,9 @@ pub async fn run_install<W: Write>(opts: InstallOptions, out: &mut W) -> Result<
     precheck_existing_data_dir(&data_dir)?;
     if data_dir_safety == ExistingDirSafety::SafeDir {
         let bin_dir = data_dir.join("bin");
-        if inspect_existing_dir(&bin_dir, "bin directory", &mut data_dir_warnings)?
-            == ExistingDirSafety::Unsafe
-        {
+        let bin_dir_safety =
+            inspect_existing_dir(&bin_dir, "bin directory", &mut data_dir_warnings)?;
+        if bin_dir_safety == ExistingDirSafety::Unsafe {
             return Err(CliError::Install(
                 data_dir_warnings.into_iter().next().unwrap_or_else(|| {
                     format!(
@@ -281,6 +285,25 @@ pub async fn run_install<W: Write>(opts: InstallOptions, out: &mut W) -> Result<
                     )
                 }),
             ));
+        }
+        #[cfg(windows)]
+        if bin_dir_safety == ExistingDirSafety::SafeDir {
+            let version_dir = bin_dir.join(&version);
+            if inspect_existing_dir(
+                &version_dir,
+                "versioned bin directory",
+                &mut data_dir_warnings,
+            )? == ExistingDirSafety::Unsafe
+            {
+                return Err(CliError::Install(
+                    data_dir_warnings.into_iter().next().unwrap_or_else(|| {
+                        format!(
+                            "refusing to traverse symlinked/non-directory versioned bin directory '{}'",
+                            version_dir.display()
+                        )
+                    }),
+                ));
+            }
         }
         let lock_path = data_dir.join(companion_core::integration::INTEGRATION_LOCK_FILENAME);
         fs_safe::inspect_regular_file_if_exists(&lock_path, None)?;
@@ -393,12 +416,13 @@ pub async fn run_install<W: Write>(opts: InstallOptions, out: &mut W) -> Result<
         }
     };
 
-    // 2. Stage binary, .version, and 8-file plugin directory BEFORE swapping anything.
+    // 2. Stage binary, .version, and 9-file plugin directory BEFORE swapping anything.
     ensure_non_symlink_dir(&plugins_root, 0o755)?;
     ensure_non_symlink_dir(&data_dir, 0o700)?;
     let bin_dir = data_dir.join("bin");
     ensure_non_symlink_dir(&bin_dir, 0o755)?;
     let stable_bin = bin_dir.join(STABLE_BIN_NAME);
+    let versioned_bin = bin_dir.join(&version).join(STABLE_BIN_NAME);
     let version_file = bin_dir.join(".version");
 
     let current_exe = std::env::current_exe()?;
@@ -425,12 +449,26 @@ pub async fn run_install<W: Write>(opts: InstallOptions, out: &mut W) -> Result<
     } else {
         Some(stage_binary_copy(&current_exe, &bin_dir)?)
     };
+    #[cfg(windows)]
+    let staged_versioned_bin = {
+        let version_dir = bin_dir.join(&version);
+        ensure_non_symlink_dir(&version_dir, 0o755)?;
+        let versioned_changed = !files_have_identical_bytes(&current_exe, &versioned_bin);
+        let skip_versioned_rewrite = is_same_file_path(&current_exe, &versioned_bin)
+            || (!versioned_changed && is_stable_bin_ready_exact(&versioned_bin));
+        if skip_versioned_rewrite {
+            None
+        } else {
+            Some(stage_binary_copy(&current_exe, &version_dir)?)
+        }
+    };
     let staged_ver = stage_version_file(&bin_dir, &version)?;
     #[cfg(not(windows))]
-    let (stage_dir, stage_guard) = write_staged_plugin_dir(&plugins_root, &stable_bin)?;
+    let (stage_dir, stage_guard) =
+        write_staged_plugin_dir(&plugins_root, &stable_bin, &versioned_bin)?;
     #[cfg(windows)]
     let prepared_plugin =
-        windows_plugin::prepare_windows_plugin_install(&plugins_root, &stable_bin)?;
+        windows_plugin::prepare_windows_plugin_install(&plugins_root, &stable_bin, &versioned_bin)?;
 
     // 3. Tight atomic swap: binary + .version, optional ~/.local/bin symlink, 2-step plugin swap,
     //    and deferred config.json persistence if fresh-install port fallback was selected.
@@ -459,6 +497,9 @@ pub async fn run_install<W: Write>(opts: InstallOptions, out: &mut W) -> Result<
     #[cfg(windows)]
     let local_bin_symlink: Option<PathBuf> = {
         let _ = &home;
+        // Commit <bin_dir>\<version>\agy-companion.exe BEFORE applying plugin files on BOTH fresh
+        // installs and upgrades so mcp_config.json never references a missing versioned binary.
+        commit_windows_versioned_binary(staged_versioned_bin, &versioned_bin)?;
         if is_plugin_upgrade {
             // Decision 5: update plugin_target BEFORE stable_bin/.version on Windows upgrades
             // so a plugin lock failure never leaves agy-companion.exe / .version ahead of plugin.json.
@@ -479,6 +520,7 @@ pub async fn run_install<W: Write>(opts: InstallOptions, out: &mut W) -> Result<
                 &mut warnings,
             )?;
         }
+        prune_old_versioned_bin_dirs(&bin_dir, &version, &mut warnings);
         None
     };
 
@@ -593,4 +635,136 @@ pub async fn run_install<W: Write>(opts: InstallOptions, out: &mut W) -> Result<
     };
 
     format_install_report(&report, opts.json, out)
+}
+
+#[cfg(windows)]
+fn commit_windows_versioned_binary(
+    staged_versioned_bin: Option<(PathBuf, fs_safe::TempPathGuard)>,
+    versioned_bin: &Path,
+) -> Result<(), CliError> {
+    let Some((tmp_bin, mut bin_guard)) = staged_versioned_bin else {
+        return Ok(());
+    };
+    match rename_with_retry(&tmp_bin, versioned_bin) {
+        Ok(()) => bin_guard.disarm(),
+        Err(_) => {
+            let old_bin = versioned_bin
+                .parent()
+                .unwrap_or_else(|| Path::new("."))
+                .join(format!(".{BINARY_NAME}.old.{}.exe", unique_temp_suffix()));
+            if versioned_bin.exists() {
+                rename_with_retry(versioned_bin, &old_bin)?;
+            }
+            if let Err(err) = rename_with_retry(&tmp_bin, versioned_bin) {
+                let _ = rename_with_retry(&old_bin, versioned_bin);
+                return Err(CliError::from(err));
+            }
+            bin_guard.disarm();
+            let _ = fs::remove_file(&old_bin);
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn is_versioned_bin_subdir_name(name: &str) -> bool {
+    let mut parts = name.split(['.', '-']);
+    matches!(
+        (parts.next(), parts.next(), parts.next()),
+        (Some(a), Some(b), Some(c))
+            if !a.is_empty()
+                && a.bytes().all(|ch| ch.is_ascii_digit())
+                && !b.is_empty()
+                && b.bytes().all(|ch| ch.is_ascii_digit())
+                && !c.is_empty()
+                && c.bytes().all(|ch| ch.is_ascii_digit())
+    )
+}
+
+pub(crate) fn remove_versioned_bin_subdir_best_effort(
+    subdir: &Path,
+    dry_run: bool,
+    warnings: &mut Vec<String>,
+) {
+    let Ok(entries) = std::fs::read_dir(subdir) else {
+        return;
+    };
+    let mut had_locked_entry = false;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() {
+            warnings.push(format!(
+                "refusing to delete symlinked entry '{}' inside versioned bin directory",
+                path.display()
+            ));
+            had_locked_entry = true;
+            continue;
+        }
+        if !meta.file_type().is_file() {
+            had_locked_entry = true;
+            continue;
+        }
+        if dry_run {
+            continue;
+        }
+        if let Err(err) = std::fs::remove_file(&path) {
+            let renamed = subdir.join(format!(".{BINARY_NAME}.old.{}.exe", unique_temp_suffix()));
+            if rename_with_retry(&path, &renamed).is_ok() {
+                if std::fs::remove_file(&renamed).is_err() {
+                    had_locked_entry = true;
+                    warnings.push(format!(
+                        "could not delete locked binary '{}' in '{}'; it will be pruned on a later install/uninstall",
+                        path.display(),
+                        subdir.display()
+                    ));
+                }
+            } else {
+                had_locked_entry = true;
+                warnings.push(format!(
+                    "could not remove locked binary '{}': {err}",
+                    path.display()
+                ));
+            }
+        }
+    }
+    if !dry_run
+        && !had_locked_entry
+        && let Err(err) = std::fs::remove_dir(subdir)
+        && err.kind() != std::io::ErrorKind::NotFound
+    {
+        warnings.push(format!(
+            "could not remove old versioned bin directory '{}': {err}",
+            subdir.display()
+        ));
+    }
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn prune_old_versioned_bin_dirs(
+    bin_dir: &Path,
+    current_version: &str,
+    warnings: &mut Vec<String>,
+) {
+    let Ok(entries) = std::fs::read_dir(bin_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(meta) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            continue;
+        }
+        let file_name = entry.file_name();
+        let Some(name) = file_name.to_str() else {
+            continue;
+        };
+        if name == current_version || !is_versioned_bin_subdir_name(name) {
+            continue;
+        }
+        remove_versioned_bin_subdir_best_effort(&path, false, warnings);
+    }
 }

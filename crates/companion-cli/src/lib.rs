@@ -8,6 +8,7 @@ pub mod install;
 pub mod integration;
 pub mod launch;
 pub mod ls_collector;
+pub mod mcp;
 pub mod models;
 pub mod plugin_upgrade;
 pub mod process;

@@ -13,7 +13,7 @@ This repo uses **Antigravity customization conventions** (`AGENTS.md` + `.agents
 | `Cargo.toml`, `Cargo.lock` | Rust workspace root (`edition = "2024"`, single SemVer source, Apache-2.0). |
 | `crates/` | 5 `#![forbid(unsafe_code)]` Rust crates (`companion-{core,providers,proxy,ui,cli}`). |
 | `ui/` | Vite + TS singlefile Aux Panel UI (`ui/src/app.ts` `mountApp()`, `tsconfig.tests.json`), built to `ui/dist/index.html` (`< 512,000` B). |
-| `plugin/` | 8-file Antigravity plugin bundle (manifest, logo, sidecar, launcher, 3 skills, README), embedded in `companion-cli`. |
+| `plugin/` | 9-file Antigravity plugin bundle (manifest, logo, MCP config, sidecar, launcher, 3 skills, README), embedded in `companion-cli`. |
 | `packages/` | npm (`packages/npm/agy-companion/` + 5-target generator) and Python (`packages/python/` `maturin` bin) shims. |
 | `e2e/` | Stdlib-only opaque-box Python 3 E2E & Chrome CDP UI smoke suite (never read repo source/docs inside `e2e/`). |
 | `scripts/` | Checks (`check.py`, `agent_check.sh`), versioning/release, screenshots (`pr_screenshots.py`), dev install, unit tests. |

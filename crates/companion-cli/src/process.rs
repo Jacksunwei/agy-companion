@@ -10,6 +10,7 @@ use std::time::{Duration, Instant};
 use companion_providers::LoopbackProxyClient;
 
 use crate::daemon::{ProxyPidInfo, read_proxy_pid};
+use crate::mcp::pid::{McpPidInfo, read_mcp_pid, remove_mcp_pid_if_matches};
 use crate::{BINARY_NAME, CliError};
 
 pub(crate) const FRESH_PORT_PROBE_TIMEOUT: Duration = Duration::from_millis(250);
@@ -49,11 +50,12 @@ fn is_companion_exec_basename(base: &str) -> bool {
 /// 1. The executable basename (`argv[0]` / OS executable path) is `agy-companion`
 ///    (or a Windows rename-aside `.agy-companion.old.*` binary), AND
 /// 2. The first command-line argument (`argv[1]`) after the executable is the exact
-///    `serve` subcommand (`Cli` defines no top-level global flags before the subcommand).
-pub(crate) fn is_companion_serve_process(
+///    `expected_subcommand` (`Cli` defines no top-level global flags before the subcommand).
+pub(crate) fn is_companion_subcommand_process(
     argv0: &str,
     full_cmdline: &str,
     expected_bin: &str,
+    expected_subcommand: &str,
 ) -> bool {
     let base = extract_exec_basename(argv0);
     let base_is_companion = is_companion_exec_basename(base)
@@ -66,7 +68,8 @@ pub(crate) fn is_companion_serve_process(
 
     if full_cmdline.contains('\0') {
         let parts: Vec<&str> = full_cmdline.split('\0').collect();
-        return parts.first().is_some_and(|p| !p.is_empty()) && parts.get(1) == Some(&"serve");
+        return parts.first().is_some_and(|p| !p.is_empty())
+            && parts.get(1) == Some(&expected_subcommand);
     }
 
     let trimmed_cmd = full_cmdline.trim();
@@ -104,7 +107,25 @@ pub(crate) fn is_companion_serve_process(
         }
     };
 
-    rest.split_ascii_whitespace().next() == Some("serve")
+    rest.split_ascii_whitespace().next() == Some(expected_subcommand)
+}
+
+#[cfg(test)]
+pub(crate) fn is_companion_serve_process(
+    argv0: &str,
+    full_cmdline: &str,
+    expected_bin: &str,
+) -> bool {
+    is_companion_subcommand_process(argv0, full_cmdline, expected_bin, "serve")
+}
+
+#[cfg(test)]
+pub(crate) fn is_companion_mcp_process(
+    argv0: &str,
+    full_cmdline: &str,
+    expected_bin: &str,
+) -> bool {
+    is_companion_subcommand_process(argv0, full_cmdline, expected_bin, "mcp")
 }
 
 #[cfg(target_os = "linux")]
@@ -245,32 +266,51 @@ fn inspect_os_process(pid: u32) -> Result<Option<(String, String)>, CliError> {
     Ok(Some((exe, cmd)))
 }
 
-pub(crate) fn verify_proxy_pid_process(info: &ProxyPidInfo) -> Result<PidVerifyResult, CliError> {
+fn verify_companion_subcommand_pid(
+    pid: u32,
+    expected_bin: &str,
+    expected_subcommand: &str,
+) -> Result<PidVerifyResult, CliError> {
     // Layer 1: strict PID sanity guard (never signal PID 0, PID 1, overflow, or self).
-    if info.pid <= 1 || info.pid > i32::MAX as u32 || info.pid == std::process::id() {
+    if pid <= 1 || pid > i32::MAX as u32 || pid == std::process::id() {
         return Ok(PidVerifyResult::UnrelatedProcess {
-            reason: format!("PID {} failed sanity checks", info.pid),
+            reason: format!("PID {pid} failed sanity checks"),
         });
     }
 
     // Layer 3: OS process identity check (pure safe std::fs / std::process::Command).
-    let Some((argv0, full_cmdline)) = inspect_os_process(info.pid)? else {
+    let Some((argv0, full_cmdline)) = inspect_os_process(pid)? else {
         return Ok(PidVerifyResult::AlreadyDead);
     };
 
-    if is_companion_serve_process(&argv0, &full_cmdline, &info.binary_path) {
+    if is_companion_subcommand_process(&argv0, &full_cmdline, expected_bin, expected_subcommand) {
         Ok(PidVerifyResult::VerifiedCompanion {
             cmdline: full_cmdline,
         })
     } else {
         Ok(PidVerifyResult::UnrelatedProcess {
             reason: format!(
-                "PID {} is '{}' (not agy-companion serve)",
-                info.pid,
+                "PID {pid} is '{}' (not agy-companion {expected_subcommand})",
                 extract_exec_basename(&argv0)
             ),
         })
     }
+}
+
+pub(crate) fn verify_proxy_pid_process(info: &ProxyPidInfo) -> Result<PidVerifyResult, CliError> {
+    verify_companion_subcommand_pid(info.pid, &info.binary_path, "serve")
+}
+
+pub(crate) fn verify_mcp_pid_process(info: &McpPidInfo) -> Result<PidVerifyResult, CliError> {
+    verify_companion_subcommand_pid(info.pid, "", "mcp")
+}
+
+pub(crate) fn parse_mcp_pid_filename(name: &str) -> Option<u32> {
+    let mid = name.strip_prefix("mcp-")?.strip_suffix(".pid")?;
+    if mid.is_empty() || !mid.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    mid.parse::<u32>().ok().filter(|&pid| pid > 0)
 }
 
 #[cfg(unix)]
@@ -310,24 +350,67 @@ fn signal_process_stop(pid: u32, force: bool) -> Result<(), CliError> {
     Ok(())
 }
 
-async fn wait_until_companion_stopped(
-    info: &ProxyPidInfo,
+async fn wait_until_subcommand_stopped(
+    pid: u32,
+    expected_bin: &str,
+    expected_subcommand: &str,
     timeout: Duration,
 ) -> Result<bool, CliError> {
     let deadline = Instant::now() + timeout;
     while Instant::now() < deadline {
         tokio::time::sleep(PROXY_STOP_POLL_INTERVAL).await;
         if !matches!(
-            verify_proxy_pid_process(info)?,
+            verify_companion_subcommand_pid(pid, expected_bin, expected_subcommand)?,
             PidVerifyResult::VerifiedCompanion { .. }
         ) {
             return Ok(true);
         }
     }
     Ok(!matches!(
-        verify_proxy_pid_process(info)?,
+        verify_companion_subcommand_pid(pid, expected_bin, expected_subcommand)?,
         PidVerifyResult::VerifiedCompanion { .. }
     ))
+}
+
+async fn stop_verified_subcommand_pid(
+    pid: u32,
+    expected_bin: &str,
+    expected_subcommand: &str,
+) -> Result<bool, CliError> {
+    // Layer 3 check before sending any signal.
+    match verify_companion_subcommand_pid(pid, expected_bin, expected_subcommand)? {
+        PidVerifyResult::VerifiedCompanion { .. } => {}
+        PidVerifyResult::AlreadyDead => return Ok(true),
+        PidVerifyResult::UnrelatedProcess { .. } => return Ok(false),
+    }
+
+    // Layer 4: graceful termination -> bounded poll -> re-verified force termination.
+    signal_process_stop(pid, false)?;
+    if wait_until_subcommand_stopped(
+        pid,
+        expected_bin,
+        expected_subcommand,
+        PROXY_STOP_TERM_TIMEOUT,
+    )
+    .await?
+    {
+        return Ok(true);
+    }
+    // Re-verify immediately before escalating to forced termination.
+    if matches!(
+        verify_companion_subcommand_pid(pid, expected_bin, expected_subcommand)?,
+        PidVerifyResult::VerifiedCompanion { .. }
+    ) {
+        signal_process_stop(pid, true)?;
+        return wait_until_subcommand_stopped(
+            pid,
+            expected_bin,
+            expected_subcommand,
+            PROXY_STOP_KILL_TIMEOUT,
+        )
+        .await;
+    }
+    Ok(true)
 }
 
 async fn stop_verified_companion_pid(
@@ -339,27 +422,7 @@ async fn stop_verified_companion_pid(
         .probe_healthy_companion(info.port, Some(FRESH_PORT_PROBE_TIMEOUT))
         .await;
 
-    // Layer 3 check before sending any signal.
-    match verify_proxy_pid_process(info)? {
-        PidVerifyResult::VerifiedCompanion { .. } => {}
-        PidVerifyResult::AlreadyDead => return Ok(true),
-        PidVerifyResult::UnrelatedProcess { .. } => return Ok(false),
-    }
-
-    // Layer 4: graceful termination -> bounded poll -> re-verified force termination.
-    signal_process_stop(info.pid, false)?;
-    if wait_until_companion_stopped(info, PROXY_STOP_TERM_TIMEOUT).await? {
-        return Ok(true);
-    }
-    // Re-verify immediately before escalating to forced termination.
-    if matches!(
-        verify_proxy_pid_process(info)?,
-        PidVerifyResult::VerifiedCompanion { .. }
-    ) {
-        signal_process_stop(info.pid, true)?;
-        return wait_until_companion_stopped(info, PROXY_STOP_KILL_TIMEOUT).await;
-    }
-    Ok(true)
+    stop_verified_subcommand_pid(info.pid, &info.binary_path, "serve").await
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -898,6 +961,111 @@ pub(crate) async fn stop_proxy_from_pid_files(
     (stopped_any, stopped_pid)
 }
 
+pub(crate) async fn stop_mcp_from_pid_dirs(
+    dirs: &[PathBuf],
+    dry_run: bool,
+    warnings: &mut Vec<String>,
+) -> (usize, Vec<u32>) {
+    let mut stopped_count = 0usize;
+    let mut stopped_pids = Vec::new();
+
+    for dir in dirs {
+        let entries = match fs::read_dir(dir) {
+            Ok(rd) => rd,
+            Err(_) => continue,
+        };
+        let mut pid_files: Vec<(u32, PathBuf)> = Vec::new();
+        for entry in entries.flatten() {
+            let file_name = entry.file_name();
+            let Some(name_str) = file_name.to_str() else {
+                continue;
+            };
+            let Some(filename_pid) = parse_mcp_pid_filename(name_str) else {
+                continue;
+            };
+            pid_files.push((filename_pid, entry.path()));
+        }
+        pid_files.sort_by(|a, b| a.0.cmp(&b.0).then_with(|| a.1.cmp(&b.1)));
+
+        for (filename_pid, pid_path) in pid_files {
+            let info = match read_mcp_pid(&pid_path) {
+                Ok(Some(info)) => info,
+                Ok(None) => continue,
+                Err(err) => {
+                    warnings.push(format!(
+                        "skipping unreadable MCP PID file '{}': {err}",
+                        pid_path.display()
+                    ));
+                    continue;
+                }
+            };
+
+            // Layer 2: corroborating filename/JSON PID consistency check.
+            if info.pid != filename_pid {
+                warnings.push(format!(
+                    "refusing to signal PID {} from '{}': filename PID {filename_pid} does not match JSON PID {}",
+                    info.pid,
+                    pid_path.display(),
+                    info.pid
+                ));
+                continue;
+            }
+
+            match verify_mcp_pid_process(&info) {
+                Ok(PidVerifyResult::VerifiedCompanion { .. }) => {
+                    if dry_run {
+                        stopped_count += 1;
+                        stopped_pids.push(info.pid);
+                    } else {
+                        match stop_verified_subcommand_pid(info.pid, "", "mcp").await {
+                            Ok(true) => {
+                                stopped_count += 1;
+                                stopped_pids.push(info.pid);
+                                remove_mcp_pid_if_matches(&pid_path, info.pid, info.started_at_ms);
+                            }
+                            Ok(false) => {
+                                warnings.push(format!(
+                                    "MCP PID {} from '{}' did not exit cleanly",
+                                    info.pid,
+                                    pid_path.display()
+                                ));
+                            }
+                            Err(err) => {
+                                warnings.push(format!(
+                                    "failed stopping MCP PID {} from '{}': {err}",
+                                    info.pid,
+                                    pid_path.display()
+                                ));
+                            }
+                        }
+                    }
+                }
+                Ok(PidVerifyResult::AlreadyDead) => {
+                    if !dry_run {
+                        remove_mcp_pid_if_matches(&pid_path, info.pid, info.started_at_ms);
+                    }
+                }
+                Ok(PidVerifyResult::UnrelatedProcess { reason }) => {
+                    warnings.push(format!(
+                        "refusing to signal MCP PID {} from '{}': {reason}",
+                        info.pid,
+                        pid_path.display()
+                    ));
+                }
+                Err(err) => {
+                    warnings.push(format!(
+                        "failed inspecting MCP PID {} from '{}': {err}",
+                        info.pid,
+                        pid_path.display()
+                    ));
+                }
+            }
+        }
+    }
+
+    (stopped_count, stopped_pids)
+}
+
 pub(crate) fn is_binary_on_path(binary_name: &str) -> bool {
     let Some(path_var) = std::env::var_os("PATH") else {
         return false;
@@ -1244,5 +1412,105 @@ mod tests {
             !pid_path.exists(),
             "async locked PID cleanup must remove matching proxy.pid once lock is free"
         );
+    }
+
+    #[test]
+    fn mcp_process_identity_and_pid_filename_verification_behave_fail_closed() {
+        assert_eq!(parse_mcp_pid_filename("mcp-1234.pid"), Some(1234));
+        assert_eq!(parse_mcp_pid_filename("mcp-0.pid"), None);
+        assert_eq!(parse_mcp_pid_filename("mcp-abc.pid"), None);
+        assert_eq!(parse_mcp_pid_filename("mcp-.pid"), None);
+        assert_eq!(parse_mcp_pid_filename("proxy.pid"), None);
+
+        assert!(is_companion_mcp_process(
+            "/Users/alice/.local/share/agy-companion/bin/agy-companion",
+            "/Users/alice/.local/share/agy-companion/bin/agy-companion mcp",
+            ""
+        ));
+        assert!(is_companion_mcp_process(
+            r"C:\Users\alice\AppData\Local\agy-companion\bin\0.5.7-dev.0\agy-companion.exe",
+            r#""C:\Users\alice\AppData\Local\agy-companion\bin\0.5.7-dev.0\agy-companion.exe" mcp"#,
+            ""
+        ));
+        assert!(!is_companion_mcp_process(
+            "/Users/alice/.local/share/agy-companion/bin/agy-companion",
+            "/Users/alice/.local/share/agy-companion/bin/agy-companion serve",
+            ""
+        ));
+        assert!(!is_companion_mcp_process(
+            "/usr/bin/python3",
+            "/usr/bin/python3 -c 'agy-companion mcp'",
+            ""
+        ));
+
+        for bad_pid in [0u32, 1u32, std::process::id(), (i32::MAX as u32) + 1] {
+            let info = McpPidInfo {
+                pid: bad_pid,
+                started_at_ms: 0,
+                version: "0.5.7-dev.0".to_string(),
+            };
+            assert!(
+                matches!(
+                    verify_mcp_pid_process(&info).expect("verify mcp pid"),
+                    PidVerifyResult::UnrelatedProcess { .. }
+                ),
+                "bad MCP PID {bad_pid} must be rejected as UnrelatedProcess"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn stop_mcp_from_pid_dirs_rejects_mismatched_filename_pid_and_preserves_symlink() {
+        let temp = tempfile::TempDir::new().expect("tempdir");
+        let bad_pid_path = temp.path().join("mcp-1001.pid");
+        let mismatched = McpPidInfo {
+            pid: 1002,
+            started_at_ms: 1_000,
+            version: "0.5.7-dev.0".to_string(),
+        };
+        fs::write(
+            &bad_pid_path,
+            serde_json::to_string_pretty(&mismatched).expect("json"),
+        )
+        .expect("write mismatched pid");
+
+        let mut warnings = Vec::new();
+        let (stopped, pids) =
+            stop_mcp_from_pid_dirs(&[temp.path().to_path_buf()], false, &mut warnings).await;
+        assert_eq!(stopped, 0);
+        assert!(pids.is_empty());
+        assert!(bad_pid_path.exists());
+        assert!(
+            warnings
+                .iter()
+                .any(|w| w.contains("filename PID 1001 does not match JSON PID 1002")),
+            "expected filename mismatch warning, got: {warnings:?}"
+        );
+
+        #[cfg(unix)]
+        {
+            let sym_path = temp.path().join("mcp-2002.pid");
+            let target = temp.path().join("real_mcp.pid");
+            let valid = McpPidInfo {
+                pid: 2002,
+                started_at_ms: 1_000,
+                version: "0.5.7-dev.0".to_string(),
+            };
+            fs::write(&target, serde_json::to_string_pretty(&valid).expect("json"))
+                .expect("write target");
+            std::os::unix::fs::symlink(&target, &sym_path).expect("symlink mcp pid");
+
+            let mut sym_warnings = Vec::new();
+            let _ = stop_mcp_from_pid_dirs(&[temp.path().to_path_buf()], false, &mut sym_warnings)
+                .await;
+            assert!(
+                fs::symlink_metadata(&sym_path)
+                    .expect("symlink metadata")
+                    .file_type()
+                    .is_symlink(),
+                "symlinked mcp-*.pid must remain untouched"
+            );
+            assert!(target.is_file(), "symlink target must remain untouched");
+        }
     }
 }
