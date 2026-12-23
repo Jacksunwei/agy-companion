@@ -13,7 +13,7 @@ use crate::fs_safe::{self, FsError, OpenRegularMode};
 use crate::usage::sqlite::{db_error, validate_sqlite_paths};
 
 const SCHEMA_VERSION: u32 = 1;
-const BUSY_TIMEOUT: Duration = Duration::from_millis(150);
+const BUSY_TIMEOUT: Duration = Duration::from_millis(5_000);
 const MAX_ERROR_CHARS: usize = 256;
 
 const SCHEMA: &str = "

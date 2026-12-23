@@ -296,8 +296,6 @@ impl OpenRouterQuotaStore {
             )
             .optional()
             .map_err(|e| db_error(&self.db_path, e))?;
-        drop(conn);
-        self.tighten_sqlite_permissions()?;
         Ok(result)
     }
 
@@ -437,8 +435,6 @@ impl OpenRouterQuotaStore {
             )
             .optional()
             .map_err(|e| db_error(&self.db_path, e))?;
-        drop(conn);
-        self.tighten_sqlite_permissions()?;
         Ok(result)
     }
 
@@ -468,8 +464,6 @@ impl OpenRouterQuotaStore {
             rows.collect::<rusqlite::Result<Vec<_>>>()
                 .map_err(|e| db_error(&self.db_path, e))?
         };
-        drop(conn);
-        self.tighten_sqlite_permissions()?;
         Ok(result)
     }
 
@@ -543,8 +537,6 @@ impl OpenRouterQuotaStore {
             )
             .optional()
             .map_err(|e| db_error(&self.db_path, e))?;
-        drop(conn);
-        self.tighten_sqlite_permissions()?;
         Ok(result)
     }
 
@@ -578,8 +570,6 @@ impl OpenRouterQuotaStore {
             rows.collect::<rusqlite::Result<Vec<_>>>()
                 .map_err(|e| db_error(&self.db_path, e))?
         };
-        drop(conn);
-        self.tighten_sqlite_permissions()?;
         Ok(result)
     }
 
@@ -615,8 +605,6 @@ impl OpenRouterQuotaStore {
                 },
             )
             .map_err(|e| db_error(&self.db_path, e))?;
-        drop(conn);
-        self.tighten_sqlite_permissions()?;
         Ok(totals)
     }
 

@@ -91,11 +91,11 @@ pub use ls_client::{
     DEFAULT_LS_UNARY_TIMEOUT, HEADER_ANTIGRAVITY_CSRF_TOKEN, HEADER_CODEIUM_CSRF_TOKEN,
     LsChatModelMetadata, LsChatStartMetadata, LsClient, LsContextWindowMetadata,
     LsContextWindowOption, LsError, LsGeneratorMetadata, LsModelConfig, LsModelInfo,
-    LsModelOrAlias, LsModelUsage, LsPlanInfo, LsPlanStatus, LsQuotaBucket, LsQuotaGroup,
-    LsResponseHeaderFingerprint, LsRetryInfo, LsStepMetadata, LsSummaryDelta, LsSummaryStream,
-    LsTrajectoryMetadata, LsTrajectoryStep, LsTrajectorySummary, LsUserQuotaSummary, LsUserStatus,
-    LsUserTier, LsWorkspace, LsWorkspaceRepository, MAX_LS_MODEL_CONFIG_BYTES,
-    MAX_LS_RESPONSE_BYTES, TRAJECTORY_VERBOSITY_PROD_UI,
+    LsModelOrAlias, LsModelQuotaInfo, LsModelUsage, LsPlanInfo, LsPlanStatus, LsQuotaBucket,
+    LsQuotaGroup, LsResponseHeaderFingerprint, LsRetryInfo, LsStepMetadata, LsSummaryDelta,
+    LsSummaryStream, LsTrajectoryMetadata, LsTrajectoryStep, LsTrajectorySummary,
+    LsUserQuotaSummary, LsUserStatus, LsUserTier, LsWorkspace, LsWorkspaceRepository,
+    MAX_LS_MODEL_CONFIG_BYTES, MAX_LS_RESPONSE_BYTES, TRAJECTORY_VERBOSITY_PROD_UI,
 };
 pub use ollama::{
     DEFAULT_LOCAL_OLLAMA_CATALOG_TTL, DEFAULT_LOCAL_OLLAMA_DISCOVERY_TIMEOUT,
@@ -114,8 +114,9 @@ pub use ollama::{
     translate_ollama_unary_response,
 };
 pub use opencode_go::{
-    OPENCODE_GO_NOT_AUTHENTICATED_MSG, OpenCodeGoProvider, OpenCodeGoUsage, OpenCodeGoUsageWindow,
-    enable_opencode_go_catalog_refresh, opencode_go_models_list,
+    OPENCODE_GO_NOT_AUTHENTICATED_MSG, OPENCODE_GO_USAGE_ERROR_TTL, OPENCODE_GO_USAGE_TTL,
+    OpenCodeGoProvider, OpenCodeGoUsage, OpenCodeGoUsageCache, OpenCodeGoUsageSnapshot,
+    OpenCodeGoUsageWindow, enable_opencode_go_catalog_refresh, opencode_go_models_list,
 };
 pub use openrouter::{
     CodingFilterReason, DEFAULT_OPENROUTER_CATALOG_TTL, DEFAULT_OPENROUTER_METADATA_TIMEOUT,

@@ -1800,3 +1800,137 @@ async fn live_ls_subscription_probe() {
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ls_model_config_parses_quota_info_and_disabled_merges_and_strips_synthetic_proxy_quota() {
+    let app = Router::new().route(
+        RPC_GET_CASCADE_MODEL_CONFIG_DATA,
+        post(|| async {
+            (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "application/json")],
+                r#"{
+                    "clientModelConfigs": [
+                        {
+                            "label": "Gemini 4 Neon (High)",
+                            "modelOrAlias": { "model": "MODEL_PLACEHOLDER_M467" },
+                            "modelId": "gemini-4-neon-high"
+                        },
+                        {
+                            "label": "Companion Proxy Model",
+                            "modelOrAlias": { "model": "MODEL_PLACEHOLDER_M335" },
+                            "modelUrl": "gemini-api://or--anthropic~sclaude-sonnet-4.6",
+                            "modelId": "companion/or--anthropic~sclaude-sonnet-4.6",
+                            "quotaInfo": { "remainingFraction": 1.0, "resetTime": "2026-12-22T12:00:00Z" }
+                        },
+                        {
+                            "label": "Exhausted Builtin",
+                            "modelOrAlias": { "model": "MODEL_PLACEHOLDER_M501" },
+                            "modelId": "claude-opus-5-5-high",
+                            "quotaInfo": { "resetTime": "2026-12-22T15:00:00Z" }
+                        }
+                    ],
+                    "cachedCascadeModelConfigs": [
+                        {
+                            "label": "Gemini 4 Neon (High)",
+                            "modelOrAlias": { "model": "MODEL_PLACEHOLDER_M467" },
+                            "disabled": true,
+                            "quotaInfo": { "remainingFraction": 0.75, "resetTime": "2026-12-22T18:00:00Z" }
+                        },
+                        {
+                            "label": "Exhausted Builtin",
+                            "modelOrAlias": { "model": "MODEL_PLACEHOLDER_M501" },
+                            "quotaInfo": { "remainingFraction": 0.75, "resetTime": "2026-12-22T15:00:00Z" }
+                        },
+                        {
+                            "label": "Cached Only Model",
+                            "modelOrAlias": { "model": "MODEL_PLACEHOLDER_M990" },
+                            "modelId": "cached-only-model"
+                        }
+                    ],
+                    "battleModeModelConfigs": [
+                        {
+                            "label": "Battle Only Model",
+                            "modelOrAlias": { "model": "MODEL_PLACEHOLDER_M991" },
+                            "modelId": "battle-only-model"
+                        }
+                    ]
+                }"#,
+            )
+        }),
+    );
+
+    let (port, handle) = spawn_ipv4_router(app).await;
+    let client = LsClient::new(
+        LsEndpoint::parse(&format!("127.0.0.1:{port}")).unwrap(),
+        CsrfToken::parse(TEST_CSRF_SECRET).unwrap(),
+    )
+    .unwrap();
+
+    let configs = client.get_cascade_model_config_data().await.unwrap();
+    handle.abort();
+    assert_eq!(configs.len(), 5);
+
+    // Merged client + cached entry gets backfilled quotaInfo, propagated disabled=true, and in_client_configs=true.
+    let neon = &configs[0];
+    assert!(neon.in_client_configs);
+    assert!(neon.disabled);
+    assert_eq!(neon.effective_quota_fraction(), Some(0.75));
+    assert_eq!(
+        neon.quota_info.as_ref().and_then(|q| q.reset_time_ms()),
+        Some(1_797_962_400_000)
+    );
+
+    // Synthetic quotaInfo on gemini-api:// / companion/* is strictly ignored.
+    let proxy_model = &configs[1];
+    assert!(proxy_model.in_client_configs);
+    assert_eq!(proxy_model.effective_quota_fraction(), None);
+
+    // Proto3 omitted remainingFraction with resetTime present -> Some(0.0).
+    let exhausted = &configs[2];
+    assert!(exhausted.in_client_configs);
+    assert_eq!(exhausted.effective_quota_fraction(), Some(0.0));
+
+    // Cached-only and battle-mode-only entries must have in_client_configs == false.
+    let cached_only = &configs[3];
+    assert_eq!(cached_only.model_id.as_deref(), Some("cached-only-model"));
+    assert!(!cached_only.in_client_configs);
+
+    let battle_only = &configs[4];
+    assert_eq!(battle_only.model_id.as_deref(), Some("battle-only-model"));
+    assert!(!battle_only.in_client_configs);
+
+    // Direct unit checks for companion/* via model_id or model_or_alias.model, and clamping.
+    let companion_id_only = LsModelConfig {
+        model_id: Some("companion/custom-slug".to_string()),
+        quota_info: Some(LsModelQuotaInfo {
+            remaining_fraction: Some(1.0),
+            reset_time: None,
+        }),
+        ..LsModelConfig::default()
+    };
+    assert_eq!(companion_id_only.effective_quota_fraction(), None);
+
+    let companion_alias_only = LsModelConfig {
+        model_or_alias: Some(LsModelOrAlias {
+            model: Some("companion/alias-slug".to_string()),
+            alias: None,
+        }),
+        quota_info: Some(LsModelQuotaInfo {
+            remaining_fraction: Some(1.0),
+            reset_time: None,
+        }),
+        ..LsModelConfig::default()
+    };
+    assert_eq!(companion_alias_only.effective_quota_fraction(), None);
+
+    let clamped = LsModelConfig {
+        model_id: Some("gemini-4-flash".to_string()),
+        quota_info: Some(LsModelQuotaInfo {
+            remaining_fraction: Some(1.5),
+            reset_time: None,
+        }),
+        ..LsModelConfig::default()
+    };
+    assert_eq!(clamped.effective_quota_fraction(), Some(1.0));
+}

@@ -255,3 +255,29 @@ fn clear_removes_snapshot_lazily() {
     store.clear().unwrap();
     assert_eq!(store.read().unwrap(), None);
 }
+
+#[test]
+fn busy_timeout_survives_lock_contention_over_150ms() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+
+    let temp = TempDir::new().unwrap();
+    let store = OllamaQuotaStore::new(temp.path()).unwrap();
+    let usd = sample_usd_snapshot();
+    store.record_success(&usd, 1_000, 61_000).unwrap();
+
+    let db_path = temp.path().join(OLLAMA_QUOTA_DB_FILENAME);
+    let (locked_tx, locked_rx) = mpsc::channel();
+    let holder = std::thread::spawn(move || {
+        let conn = Connection::open(&db_path).unwrap();
+        conn.execute_batch("BEGIN EXCLUSIVE;").unwrap();
+        locked_tx.send(()).unwrap();
+        std::thread::sleep(Duration::from_millis(220));
+        conn.execute_batch("COMMIT;").unwrap();
+    });
+
+    locked_rx.recv().unwrap();
+    let rec = store.read().unwrap().expect("record present");
+    assert_eq!(rec.snapshot, Some(usd));
+    holder.join().unwrap();
+}

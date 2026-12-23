@@ -141,6 +141,11 @@ fn current_epoch_ms() -> u64 {
     .unwrap_or(u64::MAX)
 }
 
+fn is_epoch_fresh(fetched_at_ms: u64, now_ms: u64, ttl: Duration) -> bool {
+    let ttl_ms = u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX);
+    now_ms >= fetched_at_ms && (now_ms - fetched_at_ms) < ttl_ms
+}
+
 impl OllamaBalanceCache {
     pub(super) fn new(ui: Arc<CompanionUiServer>) -> Self {
         Self {
@@ -220,8 +225,8 @@ enum SubscriptionLookupError {
 }
 
 /// Stale-while-revalidate TTL cache for the LS subscription lookup. Readers never wait on the
-/// LS: they get the last value + state (or `(None, Some(Loading))` when cold) while at most one
-/// background refresh runs per TTL. Transient errors preserve a previously loaded value;
+/// LS in `get()`: they get the last value + state (or `(None, Some(Loading))` when cold) while
+/// at most one background refresh runs per TTL. Transient errors preserve a previously loaded value;
 /// unauthenticated responses clear it and surface `Unavailable` for `error_ttl`.
 pub(super) struct AntigravitySubscriptionCache {
     client: LsClient,
@@ -233,7 +238,7 @@ pub(super) struct AntigravitySubscriptionCache {
 #[derive(Default)]
 struct SubscriptionCacheState {
     value: Option<AntigravitySubscription>,
-    fetched_at: Option<Instant>,
+    fetched_at_ms: Option<u64>,
     last_failed: bool,
     refreshing: bool,
 }
@@ -295,64 +300,92 @@ impl AntigravitySubscriptionCache {
         SubscriptionRefreshResetGuard::new(Arc::clone(self))
     }
 
+    fn is_stale_at(&self, state: &SubscriptionCacheState, now_ms: u64) -> bool {
+        let active_ttl = if state.last_failed {
+            self.error_ttl
+        } else {
+            self.ttl
+        };
+        !state
+            .fetched_at_ms
+            .is_some_and(|at_ms| is_epoch_fresh(at_ms, now_ms, active_ttl))
+    }
+
+    fn current_from_state(
+        state: &SubscriptionCacheState,
+    ) -> (
+        Option<AntigravitySubscription>,
+        Option<AntigravitySubscriptionState>,
+    ) {
+        match state.value.clone() {
+            Some(sub) => (Some(sub), Some(AntigravitySubscriptionState::Ready)),
+            None if state.fetched_at_ms.is_none() => {
+                (None, Some(AntigravitySubscriptionState::Loading))
+            }
+            None if state.last_failed => (None, Some(AntigravitySubscriptionState::Unavailable)),
+            None => (None, None),
+        }
+    }
+
+    fn apply_fetch_result(
+        &self,
+        fresh: Result<Option<AntigravitySubscription>, SubscriptionLookupError>,
+        guard: &mut SubscriptionRefreshResetGuard,
+    ) -> (
+        Option<AntigravitySubscription>,
+        Option<AntigravitySubscriptionState>,
+    ) {
+        let finish_ms = current_epoch_ms();
+        let mut state = self.lock_state();
+        match fresh {
+            Ok(Some(sub)) => {
+                state.value = Some(sub);
+                state.last_failed = false;
+            }
+            Ok(None) => {
+                state.value = None;
+                state.last_failed = false;
+            }
+            Err(SubscriptionLookupError::Unauthenticated) => {
+                state.value = None;
+                state.last_failed = true;
+            }
+            Err(SubscriptionLookupError::Transient) => {
+                state.last_failed = true;
+            }
+        }
+        state.fetched_at_ms = Some(finish_ms);
+        state.refreshing = false;
+        guard.disarm();
+        let snapshot = Self::current_from_state(&state);
+        drop(state);
+        snapshot
+    }
+
     pub(super) fn get(
         self: &Arc<Self>,
     ) -> (
         Option<AntigravitySubscription>,
         Option<AntigravitySubscriptionState>,
     ) {
+        let now_ms = current_epoch_ms();
         let (spawn_guard, current) = {
             let mut state = self.lock_state();
-            let active_ttl = if state.last_failed {
-                self.error_ttl
-            } else {
-                self.ttl
-            };
-            let stale = state.fetched_at.is_none_or(|at| at.elapsed() >= active_ttl);
+            let stale = self.is_stale_at(&state, now_ms);
             let spawn_guard = if stale && !state.refreshing {
                 state.refreshing = true;
                 Some(SubscriptionRefreshResetGuard::new(Arc::clone(self)))
             } else {
                 None
             };
-            let current = match state.value.clone() {
-                Some(sub) => (Some(sub), Some(AntigravitySubscriptionState::Ready)),
-                None if state.fetched_at.is_none() => {
-                    (None, Some(AntigravitySubscriptionState::Loading))
-                }
-                None if state.last_failed => {
-                    (None, Some(AntigravitySubscriptionState::Unavailable))
-                }
-                None => (None, None),
-            };
+            let current = Self::current_from_state(&state);
             (spawn_guard, current)
         };
-        if let Some(guard) = spawn_guard {
+        if let Some(mut guard) = spawn_guard {
             let cache = Arc::clone(self);
             tokio::spawn(async move {
-                let mut guard = guard;
                 let fresh = cache.fetch().await;
-                let mut state = cache.lock_state();
-                match fresh {
-                    Ok(Some(sub)) => {
-                        state.value = Some(sub);
-                        state.last_failed = false;
-                    }
-                    Ok(None) => {
-                        state.value = None;
-                        state.last_failed = false;
-                    }
-                    Err(SubscriptionLookupError::Unauthenticated) => {
-                        state.value = None;
-                        state.last_failed = true;
-                    }
-                    Err(SubscriptionLookupError::Transient) => {
-                        state.last_failed = true;
-                    }
-                }
-                state.fetched_at = Some(Instant::now());
-                state.refreshing = false;
-                guard.disarm();
+                let _ = cache.apply_fetch_result(fresh, &mut guard);
             });
         }
         current
