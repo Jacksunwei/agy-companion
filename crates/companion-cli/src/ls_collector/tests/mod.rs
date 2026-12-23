@@ -5987,3 +5987,150 @@ fn resolve_attribution_resolves_canonical_deepseek_v4_1_flash_with_and_without_m
         assert_eq!(attr.model, expected_model, "{enum_id}");
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ls_collector_ls_models_snapshot_retains_entries_respects_30s_ttl_and_bounds_timeout() {
+    let hits = Arc::new(AtomicUsize::new(0));
+    let delay_ms = Arc::new(AtomicUsize::new(0));
+    let hits_srv = Arc::clone(&hits);
+    let delay_srv = Arc::clone(&delay_ms);
+
+    let router = Router::new()
+        .route(
+            "/exa.language_server_pb.LanguageServerService/GetCascadeModelConfigData",
+            post(move || {
+                let hits = Arc::clone(&hits_srv);
+                let delay = Arc::clone(&delay_srv);
+                async move {
+                    hits.fetch_add(1, Ordering::SeqCst);
+                    let d = delay.load(Ordering::SeqCst) as u64;
+                    if d > 0 {
+                        tokio::time::sleep(Duration::from_millis(d)).await;
+                    }
+                    axum::Json(serde_json::json!({
+                        "clientModelConfigs": [
+                            {
+                                "label": "Claude Opus 5.5 (High)",
+                                "modelOrAlias": { "model": "MODEL_PLACEHOLDER_M501" },
+                                "provider": "MODEL_PROVIDER_ANTHROPIC",
+                                "modelId": "claude-opus-5-5-high",
+                                "quotaInfo": { "remainingFraction": 0.45 },
+                                "disabled": false
+                            },
+                            {
+                                "label": "Gemini 4 Hydrogen (High)",
+                                "modelOrAlias": { "model": "MODEL_PLACEHOLDER_M336" },
+                                "provider": "MODEL_PROVIDER_GOOGLE",
+                                "modelUrl": "gemini-api://gemini--gemini-4-hydrogen~ehigh",
+                                "modelId": "companion/gemini-4-hydrogen-high",
+                                "quotaInfo": { "remainingFraction": 1.0 },
+                                "disabled": false
+                            }
+                        ],
+                        "cachedCascadeModelConfigs": [
+                            {
+                                "label": "Cached Battle Model",
+                                "modelOrAlias": { "model": "MODEL_PLACEHOLDER_M599" },
+                                "modelId": "cached-battle-model",
+                                "disabled": false
+                            }
+                        ]
+                    }))
+                }
+            }),
+        )
+        .route(
+            "/exa.language_server_pb.LanguageServerService/JetboxSubscribeToSummaries",
+            post(|| async {
+                let mut resp = Response::new(Body::from(encode_connect_frame(0x00, b"{}")));
+                *resp.status_mut() = StatusCode::OK;
+                resp.headers_mut().insert(
+                    header::CONTENT_TYPE,
+                    HeaderValue::from_static("application/connect+json"),
+                );
+                resp
+            }),
+        );
+
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let port = listener.local_addr().expect("addr").port();
+    let srv = tokio::spawn(async move {
+        let _ = axum::serve(listener, router).await;
+    });
+    tokio::task::yield_now().await;
+
+    let tmp = TempDir::new().expect("tmp");
+    let sink = Arc::new(SqliteUsageSink::new(tmp.path().join("usage")).expect("sink"));
+    let client = LsClient::new(
+        LsEndpoint::parse(&format!("127.0.0.1:{port}")).expect("ep"),
+        CsrfToken::parse(TEST_CSRF).expect("csrf"),
+    )
+    .expect("client");
+    let (tx, rx) = watch::channel(false);
+    let handle = spawn_ls_collector(client, sink, LsCollectorConfig::default(), rx);
+
+    let (connected, models) = handle.ls_models_snapshot(Duration::from_millis(500)).await;
+    assert!(connected);
+    assert_eq!(models.len(), 3);
+    let builtin = models
+        .iter()
+        .find(|m| m.label == "Claude Opus 5.5 (High)")
+        .expect("builtin");
+    assert!(builtin.in_client_configs);
+    assert_eq!(builtin.quota_remaining_fraction, Some(0.45));
+
+    let proxy = models
+        .iter()
+        .find(|m| m.label == "Gemini 4 Hydrogen (High)")
+        .expect("proxy");
+    assert!(proxy.in_client_configs);
+    assert_eq!(proxy.quota_remaining_fraction, None);
+
+    let cached = models
+        .iter()
+        .find(|m| m.label == "Cached Battle Model")
+        .expect("cached");
+    assert!(!cached.in_client_configs);
+
+    // Subsequent call within 30s TTL must not trigger a second RPC.
+    let hits_after_first = hits.load(Ordering::SeqCst);
+    let (connected2, models2) = handle.ls_models_snapshot(Duration::from_millis(500)).await;
+    assert!(connected2);
+    assert_eq!(models2.len(), 3);
+    assert_eq!(hits.load(Ordering::SeqCst), hits_after_first);
+
+    // Wall-clock TTL helper rejects backward clock jump.
+    let mut pure_cat = ModelCatalog::default();
+    pure_cat.update_at_epoch_ms(Vec::new(), Instant::now(), 100_000);
+    assert!(pure_cat.models_snapshot_is_fresh(Duration::from_secs(30), 129_999));
+    assert!(!pure_cat.models_snapshot_is_fresh(Duration::from_secs(30), 130_000));
+    assert!(!pure_cat.models_snapshot_is_fresh(Duration::from_secs(30), 99_000));
+
+    // Bounded cold hydration timeout on a slow LS returns promptly.
+    let (tx_slow, rx_slow) = watch::channel(false);
+    let slow_client = LsClient::new(
+        LsEndpoint::parse(&format!("127.0.0.1:{port}")).expect("ep"),
+        CsrfToken::parse(TEST_CSRF).expect("csrf"),
+    )
+    .expect("client");
+    delay_ms.store(300, Ordering::SeqCst);
+    let tmp_slow = TempDir::new().expect("tmp slow");
+    let sink_slow = Arc::new(SqliteUsageSink::new(tmp_slow.path().join("usage")).expect("sink"));
+    let slow_handle = spawn_ls_collector(
+        slow_client,
+        sink_slow,
+        LsCollectorConfig::default(),
+        rx_slow,
+    );
+    let started = Instant::now();
+    let (slow_conn, slow_models) = slow_handle
+        .ls_models_snapshot(Duration::from_millis(40))
+        .await;
+    assert!(slow_conn);
+    assert!(slow_models.is_empty());
+    assert!(started.elapsed() < Duration::from_millis(200));
+
+    let _ = tx.send(true);
+    let _ = tx_slow.send(true);
+    srv.abort();
+}

@@ -7,8 +7,109 @@ use companion_core::{
     ModelSessionStats, RecentCallSnapshot, StatsSnapshot, UsageStatsSnapshot,
 };
 
+use crate::activity::TelemetryProvider;
+
 const MAX_TRACKED_MODELS: usize = 128;
 const MAX_TRACKED_SESSIONS: usize = 64;
+const RECENT_429_WINDOW_MS: u64 = 300_000;
+const MAX_RECENT_429_TIMESTAMPS: usize = 256;
+const TRANSIENT_ERROR_TTL_MS: u64 = 60_000;
+const BACKWARD_CLOCK_TOLERANCE_MS: u64 = 60_000;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ProviderErrorSnapshot {
+    pub(crate) recent_429s: u32,
+    pub(crate) cooldown_until_utc: Option<u64>,
+    pub(crate) last_error_status: Option<u16>,
+}
+
+#[derive(Debug, Default)]
+struct ProviderErrorEntry {
+    recent_429_timestamps_ms: VecDeque<u64>,
+    cooldown_until_ms: Option<u64>,
+    last_error_status: Option<u16>,
+    last_error_at_ms: Option<u64>,
+}
+
+impl ProviderErrorEntry {
+    fn prune_429s(&mut self, now_ms: u64) {
+        while let Some(&front) = self.recent_429_timestamps_ms.front() {
+            if front > now_ms.saturating_add(BACKWARD_CLOCK_TOLERANCE_MS)
+                || now_ms.saturating_sub(front) >= RECENT_429_WINDOW_MS
+            {
+                self.recent_429_timestamps_ms.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+
+    fn record_error_at(&mut self, status: u16, retry_after_ms: Option<u64>, now_ms: u64) {
+        self.prune_429s(now_ms);
+        if status == 429 {
+            if self.recent_429_timestamps_ms.len() >= MAX_RECENT_429_TIMESTAMPS {
+                self.recent_429_timestamps_ms.pop_front();
+            }
+            self.recent_429_timestamps_ms.push_back(now_ms);
+            let delay_ms = retry_after_ms.unwrap_or(15_000).clamp(1_000, 300_000);
+            let until = now_ms.saturating_add(delay_ms);
+            self.cooldown_until_ms = Some(
+                self.cooldown_until_ms
+                    .map_or(until, |existing| existing.max(until)),
+            );
+            self.last_error_status = Some(429);
+            self.last_error_at_ms = Some(now_ms);
+        } else if status >= 500 {
+            self.last_error_status = Some(status);
+            self.last_error_at_ms = Some(now_ms);
+            if let Some(ra_ms) = retry_after_ms {
+                let delay_ms = ra_ms.clamp(1_000, 60_000);
+                let until = now_ms.saturating_add(delay_ms);
+                self.cooldown_until_ms = Some(
+                    self.cooldown_until_ms
+                        .map_or(until, |existing| existing.max(until)),
+                );
+            }
+        } else if matches!(status, 401 | 403) {
+            self.last_error_status = Some(status);
+            self.last_error_at_ms = Some(now_ms);
+        }
+    }
+
+    fn record_success(&mut self) {
+        self.cooldown_until_ms = None;
+        self.last_error_status = None;
+        self.last_error_at_ms = None;
+    }
+
+    fn snapshot_at(&mut self, now_ms: u64) -> ProviderErrorSnapshot {
+        self.prune_429s(now_ms);
+        if let Some(until) = self.cooldown_until_ms
+            && (until <= now_ms || until > now_ms.saturating_add(360_000))
+        {
+            self.cooldown_until_ms = None;
+        }
+        if self.cooldown_until_ms.is_none()
+            && self.last_error_at_ms.is_none_or(|at| {
+                at > now_ms.saturating_add(BACKWARD_CLOCK_TOLERANCE_MS)
+                    || now_ms.saturating_sub(at) >= TRANSIENT_ERROR_TTL_MS
+            })
+        {
+            self.last_error_status = None;
+            self.last_error_at_ms = None;
+        }
+        ProviderErrorSnapshot {
+            recent_429s: u32::try_from(self.recent_429_timestamps_ms.len()).unwrap_or(u32::MAX),
+            cooldown_until_utc: self.cooldown_until_ms.map(|ms| ms.div_ceil(1_000)),
+            last_error_status: self.last_error_status,
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+struct ProviderErrorTracker {
+    entries: [ProviderErrorEntry; TelemetryProvider::COUNT],
+}
 
 fn unix_timestamp_ms() -> u64 {
     SystemTime::now()
@@ -184,6 +285,7 @@ struct StatsState {
 #[derive(Debug, Default)]
 pub struct ProxyStats {
     state: Mutex<StatsState>,
+    errors: Mutex<ProviderErrorTracker>,
 }
 
 impl ProxyStats {
@@ -287,6 +389,49 @@ impl ProxyStats {
                 s.sessions.insert(conv_id, (seq, bucket));
             }
         }
+        drop(s);
+
+        if let Some(tp) = TelemetryProvider::from_str_name(provider) {
+            let mut errors = self.errors.lock().unwrap_or_else(|e| e.into_inner());
+            errors.entries[tp.index()].record_success();
+        }
+    }
+
+    pub fn record_provider_error(
+        &self,
+        provider: TelemetryProvider,
+        status: u16,
+        retry_after_ms: Option<u64>,
+    ) {
+        self.record_provider_error_at(provider, status, retry_after_ms, unix_timestamp_ms());
+    }
+
+    pub(crate) fn record_provider_error_at(
+        &self,
+        provider: TelemetryProvider,
+        status: u16,
+        retry_after_ms: Option<u64>,
+        now_ms: u64,
+    ) {
+        let mut errors = self.errors.lock().unwrap_or_else(|e| e.into_inner());
+        errors.entries[provider.index()].record_error_at(status, retry_after_ms, now_ms);
+    }
+
+    #[cfg(test)]
+    pub(crate) fn provider_error_snapshot(
+        &self,
+        provider: TelemetryProvider,
+    ) -> ProviderErrorSnapshot {
+        self.provider_error_snapshot_at(provider, unix_timestamp_ms())
+    }
+
+    pub(crate) fn provider_error_snapshot_at(
+        &self,
+        provider: TelemetryProvider,
+        now_ms: u64,
+    ) -> ProviderErrorSnapshot {
+        let mut errors = self.errors.lock().unwrap_or_else(|e| e.into_inner());
+        errors.entries[provider.index()].snapshot_at(now_ms)
     }
 
     pub fn record_catalog_refresh(&self, timestamp_ms: u64, included_proxy_models: bool) {

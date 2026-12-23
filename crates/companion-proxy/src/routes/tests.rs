@@ -6982,6 +6982,7 @@ async fn usage_tee_stream_clamps_oversized_cache_write_tokens_to_prompt_minus_ca
         finalized: false,
         errored: false,
         guard: state.enter_request(),
+        provider_guard: None,
     };
     while let Some(item) = tee_a.next().await {
         item.expect("stream chunk");
@@ -7009,6 +7010,7 @@ async fn usage_tee_stream_clamps_oversized_cache_write_tokens_to_prompt_minus_ca
         finalized: false,
         errored: false,
         guard: state.enter_request(),
+        provider_guard: None,
     };
     while let Some(item) = tee_b.next().await {
         item.expect("unary chunk");

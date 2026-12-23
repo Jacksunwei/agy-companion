@@ -1,6 +1,7 @@
 #![forbid(unsafe_code)]
 
 mod activity;
+pub mod bridge;
 pub mod cloudcode;
 #[cfg(feature = "dev-debug")]
 pub mod dev_debug;
@@ -23,7 +24,7 @@ use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, RwLock};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use companion_core::{
     ApiKey, AuthStore, CloudCodeUpstream, Config, CoreError, DEFAULT_CLOUDCODE_UPSTREAM_URL,
@@ -37,14 +38,19 @@ use companion_core::{
 use companion_providers::{
     CodexAuth, CodexAuthManager, CodexAuthOptions, CodexProvider, CodexQuotaPublisher,
     GeminiProvider, LocalOllamaCatalogCache, OllamaProvider, OpenCodeGoProvider,
-    OpenRouterCatalogPriceObserver, OpenRouterProvider, ProviderAdapter, ProviderError,
-    UsageCostObserver,
+    OpenCodeGoUsageCache, OpenRouterCatalogPriceObserver, OpenRouterProvider, ProviderAdapter,
+    ProviderError, UsageCostObserver,
 };
 use thiserror::Error;
 use tokio::net::TcpListener;
 
 use activity::ActivityTracker;
-pub(crate) use activity::InFlightGuard;
+pub use activity::TelemetryProvider;
+pub(crate) use activity::{InFlightGuard, ProviderInFlightGuard, ProviderInFlightMap};
+use bridge::SidecarLsSnapshot;
+pub use bridge::{
+    CodexQuotaLoader, OllamaQuotaLoader, OpenRouterKeyStatusLoader, SidecarSnapshotFetcher,
+};
 use hot_reload::HotReloadProvider;
 
 pub use cloudcode::{
@@ -155,6 +161,12 @@ pub struct ProxyStateOptions {
     pub openrouter_metadata_loader: Option<OpenRouterMetadataLoader>,
     pub local_ollama_catalog: Option<Arc<LocalOllamaCatalogCache>>,
     pub wake_detector: Option<Arc<WakeDetector>>,
+    pub mcp_bridge_token: Option<String>,
+    pub sidecar_snapshot_fetcher: Option<SidecarSnapshotFetcher>,
+    pub codex_quota_loader: Option<CodexQuotaLoader>,
+    pub ollama_quota_loader: Option<OllamaQuotaLoader>,
+    pub openrouter_key_status_loader: Option<OpenRouterKeyStatusLoader>,
+    pub opencode_go_usage_cache: Option<Arc<OpenCodeGoUsageCache>>,
     #[cfg(feature = "dev-debug")]
     pub debug_config_path: Option<PathBuf>,
     #[cfg(feature = "dev-debug")]
@@ -196,7 +208,25 @@ impl fmt::Debug for ProxyStateOptions {
                 "has_local_ollama_catalog",
                 &self.local_ollama_catalog.is_some(),
             )
-            .field("has_wake_detector", &self.wake_detector.is_some());
+            .field("has_wake_detector", &self.wake_detector.is_some())
+            .field("has_mcp_bridge_token", &self.mcp_bridge_token.is_some())
+            .field(
+                "has_sidecar_snapshot_fetcher",
+                &self.sidecar_snapshot_fetcher.is_some(),
+            )
+            .field("has_codex_quota_loader", &self.codex_quota_loader.is_some())
+            .field(
+                "has_ollama_quota_loader",
+                &self.ollama_quota_loader.is_some(),
+            )
+            .field(
+                "has_openrouter_key_status_loader",
+                &self.openrouter_key_status_loader.is_some(),
+            )
+            .field(
+                "has_opencode_go_usage_cache",
+                &self.opencode_go_usage_cache.is_some(),
+            );
         #[cfg(feature = "dev-debug")]
         s.field("debug_config_path", &self.debug_config_path)
             .field("debug_cache_dir", &self.debug_cache_dir)
@@ -222,6 +252,12 @@ impl Default for ProxyStateOptions {
             openrouter_metadata_loader: None,
             local_ollama_catalog: None,
             wake_detector: None,
+            mcp_bridge_token: None,
+            sidecar_snapshot_fetcher: None,
+            codex_quota_loader: None,
+            ollama_quota_loader: None,
+            openrouter_key_status_loader: None,
+            opencode_go_usage_cache: None,
             #[cfg(feature = "dev-debug")]
             debug_config_path: None,
             #[cfg(feature = "dev-debug")]
@@ -234,8 +270,18 @@ impl Default for ProxyStateOptions {
     }
 }
 
+const SIDECAR_SNAPSHOT_CACHE_TTL_MS: u64 = 2_000;
+const SIDECAR_SNAPSHOT_FETCH_TIMEOUT: Duration = Duration::from_millis(1_000);
+
+struct CachedSidecarSnapshot {
+    client_ls_address: Option<String>,
+    fetched_at_ms: u64,
+    snapshot: Option<SidecarLsSnapshot>,
+}
+
 struct ProxyStateInner {
     source: ProviderSource,
+    auth_store: Arc<dyn AuthStore>,
     stats: Arc<ProxyStats>,
     usage_sink: Arc<dyn UsageSink>,
     upstream_catalog: Arc<UpstreamModelCatalog>,
@@ -244,9 +290,17 @@ struct ProxyStateInner {
     last_openrouter_metadata_reload: Mutex<Option<Instant>>,
     local_ollama_catalog: Arc<LocalOllamaCatalogCache>,
     activity: Arc<ActivityTracker>,
+    provider_in_flight: Arc<ProviderInFlightMap>,
     wake_detector: Arc<WakeDetector>,
     rss: rss::RssSampler,
     role: Option<String>,
+    mcp_bridge_token: Option<String>,
+    sidecar_snapshot_fetcher: Option<SidecarSnapshotFetcher>,
+    sidecar_snapshot_cache: Mutex<Option<CachedSidecarSnapshot>>,
+    codex_quota_loader: Option<CodexQuotaLoader>,
+    ollama_quota_loader: Option<OllamaQuotaLoader>,
+    openrouter_key_status_loader: Option<OpenRouterKeyStatusLoader>,
+    opencode_go_usage_cache: Arc<OpenCodeGoUsageCache>,
     #[cfg(feature = "dev-debug")]
     debug: Option<Arc<dev_debug::DebugController>>,
     #[cfg(debug_assertions)]
@@ -326,6 +380,7 @@ impl ProxyState {
                     opencode_go_timeout_secs: DEFAULT_TIMEOUT_SECS,
                     opencode_go_enabled_models: Vec::new(),
                 })),
+                auth_store: Arc::new(MemoryAuthStore::new()),
                 stats: Arc::new(ProxyStats::new()),
                 usage_sink,
                 upstream_catalog: Arc::new(UpstreamModelCatalog::new()),
@@ -334,9 +389,17 @@ impl ProxyState {
                 last_openrouter_metadata_reload: Mutex::new(None),
                 local_ollama_catalog: Arc::new(LocalOllamaCatalogCache::default()),
                 activity: Arc::new(ActivityTracker::new()),
+                provider_in_flight: Arc::new(ProviderInFlightMap::new()),
                 wake_detector,
                 rss: rss::RssSampler::new(),
                 role: None,
+                mcp_bridge_token: None,
+                sidecar_snapshot_fetcher: None,
+                sidecar_snapshot_cache: Mutex::new(None),
+                codex_quota_loader: None,
+                ollama_quota_loader: None,
+                openrouter_key_status_loader: None,
+                opencode_go_usage_cache: Arc::new(OpenCodeGoUsageCache::new()),
                 #[cfg(feature = "dev-debug")]
                 debug: None,
                 #[cfg(debug_assertions)]
@@ -437,7 +500,7 @@ impl ProxyState {
         let source = match options.config_path {
             Some(path) => ProviderSource::HotReload(Box::new(HotReloadProvider::new(
                 path,
-                auth_store,
+                Arc::clone(&auth_store),
                 codex_auth,
                 config,
                 initial_gemini_creds,
@@ -458,6 +521,7 @@ impl ProxyState {
         Ok(Self {
             inner: Arc::new(ProxyStateInner {
                 source,
+                auth_store,
                 stats: Arc::new(ProxyStats::new()),
                 usage_sink,
                 upstream_catalog: options
@@ -470,9 +534,22 @@ impl ProxyState {
                 last_openrouter_metadata_reload: Mutex::new(None),
                 local_ollama_catalog,
                 activity: Arc::new(ActivityTracker::new()),
+                provider_in_flight: Arc::new(ProviderInFlightMap::new()),
                 wake_detector,
                 rss: rss::RssSampler::new(),
                 role: options.role,
+                mcp_bridge_token: options
+                    .mcp_bridge_token
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty()),
+                sidecar_snapshot_fetcher: options.sidecar_snapshot_fetcher,
+                sidecar_snapshot_cache: Mutex::new(None),
+                codex_quota_loader: options.codex_quota_loader,
+                ollama_quota_loader: options.ollama_quota_loader,
+                openrouter_key_status_loader: options.openrouter_key_status_loader,
+                opencode_go_usage_cache: options
+                    .opencode_go_usage_cache
+                    .unwrap_or_else(|| Arc::new(OpenCodeGoUsageCache::new())),
                 #[cfg(feature = "dev-debug")]
                 debug,
                 #[cfg(debug_assertions)]
@@ -499,6 +576,96 @@ impl ProxyState {
 
     pub fn local_ollama_catalog(&self) -> &Arc<LocalOllamaCatalogCache> {
         &self.inner.local_ollama_catalog
+    }
+
+    pub fn opencode_go_usage_cache(&self) -> &Arc<OpenCodeGoUsageCache> {
+        &self.inner.opencode_go_usage_cache
+    }
+
+    pub fn mcp_bridge_token(&self) -> Option<&str> {
+        self.inner.mcp_bridge_token.as_deref()
+    }
+
+    pub(crate) fn auth_store(&self) -> &Arc<dyn AuthStore> {
+        &self.inner.auth_store
+    }
+
+    pub(crate) fn codex_quota_loader(&self) -> Option<&CodexQuotaLoader> {
+        self.inner.codex_quota_loader.as_ref()
+    }
+
+    pub(crate) fn ollama_quota_loader(&self) -> Option<&OllamaQuotaLoader> {
+        self.inner.ollama_quota_loader.as_ref()
+    }
+
+    pub(crate) fn openrouter_key_status_loader(&self) -> Option<&OpenRouterKeyStatusLoader> {
+        self.inner.openrouter_key_status_loader.as_ref()
+    }
+
+    pub(crate) fn enter_provider_request(
+        &self,
+        provider: TelemetryProvider,
+    ) -> ProviderInFlightGuard {
+        self.inner.provider_in_flight.enter(provider)
+    }
+
+    pub(crate) fn provider_in_flight_count(&self, provider: TelemetryProvider) -> usize {
+        self.inner.provider_in_flight.count(provider)
+    }
+
+    pub(crate) async fn fetch_sidecar_snapshot_bounded(
+        &self,
+        client_ls_address: Option<&str>,
+    ) -> Option<SidecarLsSnapshot> {
+        let fetcher = self
+            .inner
+            .sidecar_snapshot_fetcher
+            .as_ref()
+            .map(Arc::clone)?;
+        let now_ms = u64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis(),
+        )
+        .unwrap_or(u64::MAX);
+        {
+            let guard = self
+                .inner
+                .sidecar_snapshot_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if let Some(ref cached) = *guard
+                && cached.client_ls_address.as_deref() == client_ls_address
+                && now_ms >= cached.fetched_at_ms
+                && (now_ms - cached.fetched_at_ms) < SIDECAR_SNAPSHOT_CACHE_TTL_MS
+            {
+                return cached.snapshot.clone();
+            }
+        }
+        let fetched =
+            tokio::time::timeout(SIDECAR_SNAPSHOT_FETCH_TIMEOUT, fetcher(client_ls_address))
+                .await
+                .ok()
+                .flatten();
+        let finish_ms = u64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_millis(),
+        )
+        .unwrap_or(u64::MAX);
+        let mut guard = self
+            .inner
+            .sidecar_snapshot_cache
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = Some(CachedSidecarSnapshot {
+            client_ls_address: client_ls_address.map(str::to_string),
+            fetched_at_ms: finish_ms,
+            snapshot: fetched.clone(),
+        });
+        fetched
     }
 
     pub(crate) fn snapshot_ollama_local_metadata(
