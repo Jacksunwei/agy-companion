@@ -2,6 +2,68 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum TelemetryProvider {
+    Antigravity,
+    Gemini,
+    OpenAiCodex,
+    Ollama,
+    OllamaLocal,
+    OpenRouter,
+    OpenCodeGo,
+}
+
+impl TelemetryProvider {
+    pub const COUNT: usize = 7;
+
+    pub const ALL: [Self; Self::COUNT] = [
+        Self::Antigravity,
+        Self::Gemini,
+        Self::OpenAiCodex,
+        Self::Ollama,
+        Self::OllamaLocal,
+        Self::OpenRouter,
+        Self::OpenCodeGo,
+    ];
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Antigravity => 0,
+            Self::Gemini => 1,
+            Self::OpenAiCodex => 2,
+            Self::Ollama => 3,
+            Self::OllamaLocal => 4,
+            Self::OpenRouter => 5,
+            Self::OpenCodeGo => 6,
+        }
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Antigravity => "antigravity",
+            Self::Gemini => "gemini",
+            Self::OpenAiCodex => "openai-codex",
+            Self::Ollama => "ollama",
+            Self::OllamaLocal => "ollama-local",
+            Self::OpenRouter => "openrouter",
+            Self::OpenCodeGo => "opencode-go",
+        }
+    }
+
+    pub fn from_str_name(raw: &str) -> Option<Self> {
+        match raw {
+            "antigravity" => Some(Self::Antigravity),
+            "gemini" => Some(Self::Gemini),
+            "openai-codex" => Some(Self::OpenAiCodex),
+            "ollama" => Some(Self::Ollama),
+            "ollama-local" => Some(Self::OllamaLocal),
+            "openrouter" => Some(Self::OpenRouter),
+            "opencode-go" => Some(Self::OpenCodeGo),
+            _ => None,
+        }
+    }
+}
+
 pub(crate) struct ActivityTracker {
     in_flight: AtomicUsize,
     started_at: Instant,

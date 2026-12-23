@@ -226,12 +226,14 @@ enum SubscriptionLookupError {
 
 /// Stale-while-revalidate TTL cache for the LS subscription lookup. Readers never wait on the
 /// LS in `get()`: they get the last value + state (or `(None, Some(Loading))` when cold) while
-/// at most one background refresh runs per TTL. Transient errors preserve a previously loaded value;
+/// at most one background refresh runs per TTL. `get_or_refresh_bounded()` allows bounded cold
+/// hydration for `GET /_bridge/v1/ls-snapshot`. Transient errors preserve a previously loaded value;
 /// unauthenticated responses clear it and surface `Unavailable` for `error_ttl`.
 pub(super) struct AntigravitySubscriptionCache {
     client: LsClient,
     ttl: Duration,
     error_ttl: Duration,
+    notify: Arc<tokio::sync::Notify>,
     state: Mutex<SubscriptionCacheState>,
 }
 
@@ -263,6 +265,8 @@ impl Drop for SubscriptionRefreshResetGuard {
         if self.armed {
             let mut state = self.cache.lock_state();
             state.refreshing = false;
+            drop(state);
+            self.cache.notify.notify_waiters();
         }
     }
 }
@@ -281,12 +285,23 @@ impl AntigravitySubscriptionCache {
             client,
             ttl,
             error_ttl,
+            notify: Arc::new(tokio::sync::Notify::new()),
             state: Mutex::new(SubscriptionCacheState::default()),
         }
     }
 
     fn lock_state(&self) -> MutexGuard<'_, SubscriptionCacheState> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    #[cfg(test)]
+    pub(super) fn fetched_at_ms(&self) -> Option<u64> {
+        self.lock_state().fetched_at_ms
+    }
+
+    #[cfg(test)]
+    pub(super) fn set_fetched_at_ms_for_test(&self, ms: Option<u64>) {
+        self.lock_state().fetched_at_ms = ms;
     }
 
     #[cfg(test)]
@@ -359,6 +374,7 @@ impl AntigravitySubscriptionCache {
         guard.disarm();
         let snapshot = Self::current_from_state(&state);
         drop(state);
+        self.notify.notify_waiters();
         snapshot
     }
 
@@ -389,6 +405,57 @@ impl AntigravitySubscriptionCache {
             });
         }
         current
+    }
+
+    pub(super) async fn get_or_refresh_bounded(
+        self: &Arc<Self>,
+        timeout: Duration,
+    ) -> (
+        Option<AntigravitySubscription>,
+        Option<AntigravitySubscriptionState>,
+    ) {
+        let now_ms = current_epoch_ms();
+        enum Action {
+            Fresh(
+                (
+                    Option<AntigravitySubscription>,
+                    Option<AntigravitySubscriptionState>,
+                ),
+            ),
+            Fetch(SubscriptionRefreshResetGuard),
+            WaitInFlight,
+        }
+
+        let notified = self.notify.notified();
+        tokio::pin!(notified);
+
+        let action = {
+            let mut state = self.lock_state();
+            if !self.is_stale_at(&state, now_ms) {
+                Action::Fresh(Self::current_from_state(&state))
+            } else if !state.refreshing {
+                state.refreshing = true;
+                Action::Fetch(SubscriptionRefreshResetGuard::new(Arc::clone(self)))
+            } else {
+                notified.as_mut().enable();
+                Action::WaitInFlight
+            }
+        };
+
+        match action {
+            Action::Fresh(snapshot) => snapshot,
+            Action::Fetch(mut guard) => match tokio::time::timeout(timeout, self.fetch()).await {
+                Ok(fresh) => self.apply_fetch_result(fresh, &mut guard),
+                Err(_) => {
+                    drop(guard);
+                    Self::current_from_state(&self.lock_state())
+                }
+            },
+            Action::WaitInFlight => {
+                let _ = tokio::time::timeout(timeout, notified).await;
+                Self::current_from_state(&self.lock_state())
+            }
+        }
     }
 
     async fn fetch(&self) -> Result<Option<AntigravitySubscription>, SubscriptionLookupError> {
