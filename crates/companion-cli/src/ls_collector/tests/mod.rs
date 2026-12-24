@@ -64,6 +64,7 @@ pub(super) fn make_catalog() -> ModelCatalog {
                 model_url: Some("gemini-api://gemini-4-hydrogen".to_string()),
                 model_id: Some("companion/gemini-4-hydrogen-medium".to_string()),
                 context_window_options: Vec::new(),
+                ..LsModelConfig::default()
             },
             LsModelConfig {
                 label: Some("Gemini 4 Hydrogen (High)".to_string()),
@@ -75,6 +76,7 @@ pub(super) fn make_catalog() -> ModelCatalog {
                 model_url: Some("gemini-api://gemini-4-hydrogen".to_string()),
                 model_id: Some("companion/gemini-4-hydrogen-high".to_string()),
                 context_window_options: Vec::new(),
+                ..LsModelConfig::default()
             },
             LsModelConfig {
                 label: Some("Gemini 4 Neon (High)".to_string()),
@@ -86,6 +88,7 @@ pub(super) fn make_catalog() -> ModelCatalog {
                 model_url: None,
                 model_id: Some("gemini-4-neon-high".to_string()),
                 context_window_options: Vec::new(),
+                ..LsModelConfig::default()
             },
             LsModelConfig {
                 label: Some("Claude Opus 5.5 (High)".to_string()),
@@ -97,6 +100,7 @@ pub(super) fn make_catalog() -> ModelCatalog {
                 model_url: None,
                 model_id: Some("claude-opus-5-5-high".to_string()),
                 context_window_options: Vec::new(),
+                ..LsModelConfig::default()
             },
             LsModelConfig {
                 label: Some("GPT-5.2 (High)".to_string()),
@@ -108,6 +112,7 @@ pub(super) fn make_catalog() -> ModelCatalog {
                 model_url: None,
                 model_id: Some("gpt-5.2-high".to_string()),
                 context_window_options: Vec::new(),
+                ..LsModelConfig::default()
             },
         ],
         Instant::now(),
@@ -834,6 +839,7 @@ fn merge_cascade_folds_tracks_root_only_subagent_only_and_mixed_subagent_stats()
                 }),
                 model_url: None,
                 context_window_options: Vec::new(),
+                ..LsModelConfig::default()
             },
             LsModelConfig {
                 label: Some("Gemini 4 Neon".to_string()),
@@ -845,6 +851,7 @@ fn merge_cascade_folds_tracks_root_only_subagent_only_and_mixed_subagent_stats()
                 }),
                 model_url: None,
                 context_window_options: Vec::new(),
+                ..LsModelConfig::default()
             },
             LsModelConfig {
                 label: Some("Gemini 4 Carbon".to_string()),
@@ -856,6 +863,7 @@ fn merge_cascade_folds_tracks_root_only_subagent_only_and_mixed_subagent_stats()
                 }),
                 model_url: None,
                 context_window_options: Vec::new(),
+                ..LsModelConfig::default()
             },
         ],
         Instant::now(),
@@ -3644,6 +3652,7 @@ fn resolve_attribution_classifies_codex_companion_and_uncatalogued_codex_as_open
             model_url: Some("gemini-api://gpt-6.2-sol".to_string()),
             model_id: Some("companion/gpt-6.2-sol-medium".to_string()),
             context_window_options: Vec::new(),
+            ..LsModelConfig::default()
         }],
         Instant::now(),
     );
@@ -3728,6 +3737,7 @@ fn resolve_attribution_classifies_ollama_and_gpt_oss_as_ollama_not_codex_or_gemi
                 model_url: Some("gemini-api://gemma4:31b".to_string()),
                 model_id: Some("companion/gemma4:31b".to_string()),
                 context_window_options: Vec::new(),
+                ..LsModelConfig::default()
             },
             LsModelConfig {
                 label: Some("GPT-OSS 120B (Ollama)".to_string()),
@@ -3739,6 +3749,7 @@ fn resolve_attribution_classifies_ollama_and_gpt_oss_as_ollama_not_codex_or_gemi
                 model_url: Some("gemini-api://gpt-oss:120b".to_string()),
                 model_id: Some("companion/gpt-oss:120b".to_string()),
                 context_window_options: Vec::new(),
+                ..LsModelConfig::default()
             },
         ],
         Instant::now(),
@@ -3860,6 +3871,7 @@ fn model_catalog_normalizes_numeric_preserves_learned_across_updates_and_merges_
             model_url: None,
             model_id: Some("gemini-4-hydrogen-high".to_string()),
             context_window_options: Vec::new(),
+            ..LsModelConfig::default()
         }],
         Instant::now(),
     );
@@ -3895,6 +3907,7 @@ fn model_catalog_normalizes_numeric_preserves_learned_across_updates_and_merges_
             model_url: None,
             model_id: Some("gemini-4-carbon-high".to_string()),
             context_window_options: Vec::new(),
+            ..LsModelConfig::default()
         }],
         Instant::now(),
     );
@@ -3992,6 +4005,7 @@ fn resolve_attribution_prioritizes_dynamic_sources_then_static_fallback_then_dis
             model_url: None,
             model_id: Some("gemini-4-neon-tiered-high".to_string()),
             context_window_options: Vec::new(),
+            ..LsModelConfig::default()
         }],
         Instant::now(),
     );
@@ -4027,6 +4041,7 @@ fn resolve_attribution_prioritizes_dynamic_sources_then_static_fallback_then_dis
             model_url: None,
             model_id: Some("MODEL_PLACEHOLDER_M999".to_string()),
             context_window_options: Vec::new(),
+            ..LsModelConfig::default()
         }],
         Instant::now(),
     );
@@ -4171,6 +4186,7 @@ fn model_catalog_update_preserves_existing_fields_when_subsequent_entry_has_none
             model_url: Some("https://example.invalid/m901".to_string()),
             model_id: Some("gemini-5-alpha-high".to_string()),
             context_window_options: Vec::new(),
+            ..LsModelConfig::default()
         }],
         Instant::now(),
     );
@@ -4187,6 +4203,7 @@ fn model_catalog_update_preserves_existing_fields_when_subsequent_entry_has_none
             model_url: None,
             model_id: None,
             context_window_options: Vec::new(),
+            ..LsModelConfig::default()
         }],
         Instant::now(),
     );
@@ -4214,6 +4231,7 @@ fn model_catalog_update_preserves_existing_fields_when_subsequent_entry_has_none
             model_url: None,
             model_id: None,
             context_window_options: Vec::new(),
+            ..LsModelConfig::default()
         }],
         Instant::now(),
     );
@@ -5447,6 +5465,7 @@ fn openrouter_models_classify_before_ollama_codex_and_gemini_without_regressing_
                 model_url: Some("gemini-api://or--openai~sgpt-5.4~ehigh".to_string()),
                 model_id: Some("companion/or--openai~sgpt-5.4-high".to_string()),
                 context_window_options: Vec::new(),
+                ..LsModelConfig::default()
             },
             LsModelConfig {
                 label: Some("DeepSeek R1 (OpenRouter)".to_string()),
@@ -5458,6 +5477,7 @@ fn openrouter_models_classify_before_ollama_codex_and_gemini_without_regressing_
                 model_url: Some("gemini-api://or--deepseek~sdeepseek-r1~ehigh".to_string()),
                 model_id: Some("companion/or--deepseek~sdeepseek-r1-high".to_string()),
                 context_window_options: Vec::new(),
+                ..LsModelConfig::default()
             },
             LsModelConfig {
                 label: Some("Gemini 3.1 Pro (OpenRouter)".to_string()),
@@ -5471,6 +5491,7 @@ fn openrouter_models_classify_before_ollama_codex_and_gemini_without_regressing_
                 ),
                 model_id: Some("companion/or--google~sgemini-3.1-pro-preview-high".to_string()),
                 context_window_options: Vec::new(),
+                ..LsModelConfig::default()
             },
             LsModelConfig {
                 label: Some("Claude Sonnet 4.6 (OpenRouter)".to_string()),
@@ -5482,6 +5503,7 @@ fn openrouter_models_classify_before_ollama_codex_and_gemini_without_regressing_
                 model_url: Some("gemini-api://or--anthropic~sclaude-sonnet-4.6".to_string()),
                 model_id: Some("companion/or--anthropic~sclaude-sonnet-4.6".to_string()),
                 context_window_options: Vec::new(),
+                ..LsModelConfig::default()
             },
             // Sibling providers that must stay unchanged.
             LsModelConfig {
@@ -5494,6 +5516,7 @@ fn openrouter_models_classify_before_ollama_codex_and_gemini_without_regressing_
                 model_url: Some("gemini-api://gpt-5.4".to_string()),
                 model_id: Some("companion/gpt-5.4-high".to_string()),
                 context_window_options: Vec::new(),
+                ..LsModelConfig::default()
             },
             LsModelConfig {
                 label: Some("DeepSeek V4 Pro (Ollama)".to_string()),
@@ -5505,6 +5528,7 @@ fn openrouter_models_classify_before_ollama_codex_and_gemini_without_regressing_
                 model_url: Some("gemini-api://deepseek-v4-pro:0813".to_string()),
                 model_id: Some("companion/deepseek-v4-pro:0813".to_string()),
                 context_window_options: Vec::new(),
+                ..LsModelConfig::default()
             },
         ],
         Instant::now(),
@@ -5655,6 +5679,7 @@ fn resolve_attribution_decodes_canonical_routing_slug_model_urls_without_strippi
                 model_url: Some("gemini-api://gemini--gemini-4-hydrogen~ehigh".to_string()),
                 model_id: Some("companion/gemini-4-hydrogen-high".to_string()),
                 context_window_options: Vec::new(),
+                ..LsModelConfig::default()
             },
             LsModelConfig {
                 label: Some("o3-mini-high (Codex) (High)".to_string()),
@@ -5666,6 +5691,7 @@ fn resolve_attribution_decodes_canonical_routing_slug_model_urls_without_strippi
                 model_url: Some("gemini-api://codex--o3-mini-high~ehigh".to_string()),
                 model_id: Some("companion/o3-mini-high-high".to_string()),
                 context_window_options: Vec::new(),
+                ..LsModelConfig::default()
             },
             LsModelConfig {
                 label: Some("Gemma 4 31B (Ollama) (Thinking On)".to_string()),
@@ -5677,6 +5703,7 @@ fn resolve_attribution_decodes_canonical_routing_slug_model_urls_without_strippi
                 model_url: Some("gemini-api://ollama--gemma4~c31b~eon".to_string()),
                 model_id: Some("companion/gemma4:31b-on".to_string()),
                 context_window_options: Vec::new(),
+                ..LsModelConfig::default()
             },
             LsModelConfig {
                 label: Some("Llama 4 Maverick Free (OpenRouter) (Extra High)".to_string()),
@@ -5692,6 +5719,7 @@ fn resolve_attribution_decodes_canonical_routing_slug_model_urls_without_strippi
                     "companion/or--meta-llama~sllama-4-maverick~cfree-xhigh".to_string(),
                 ),
                 context_window_options: Vec::new(),
+                ..LsModelConfig::default()
             },
             LsModelConfig {
                 label: Some("Qwen4 Max (OpenCode Go) (Max)".to_string()),
@@ -5703,6 +5731,7 @@ fn resolve_attribution_decodes_canonical_routing_slug_model_urls_without_strippi
                 model_url: Some("gemini-api://ocgo--qwen4-max~emax".to_string()),
                 model_id: Some("companion/ocgo-qwen4-max-max".to_string()),
                 context_window_options: Vec::new(),
+                ..LsModelConfig::default()
             },
         ],
         Instant::now(),
@@ -5793,6 +5822,7 @@ fn resolve_attribution_decodes_canonical_routing_slug_model_urls_without_strippi
             model_url: Some("gemini-api://gemini--gemini-4-hydrogen".to_string()),
             model_id: None,
             context_window_options: Vec::new(),
+            ..LsModelConfig::default()
         }],
         Instant::now(),
     );
@@ -5870,6 +5900,7 @@ fn resolve_attribution_resolves_canonical_deepseek_v4_1_flash_with_and_without_m
                 model_url: Some("gemini-api://ollama--deepseek-v4.1-flash~ehigh".to_string()),
                 model_id: Some("companion/deepseek-v4.1-flash-high".to_string()),
                 context_window_options: Vec::new(),
+                ..LsModelConfig::default()
             },
             LsModelConfig {
                 label: Some("DeepSeek V4.1 Flash (OpenRouter) (High)".to_string()),
@@ -5881,6 +5912,7 @@ fn resolve_attribution_resolves_canonical_deepseek_v4_1_flash_with_and_without_m
                 model_url: Some("gemini-api://or--deepseek-v4.1-flash~ehigh".to_string()),
                 model_id: Some("companion/or--deepseek-v4.1-flash-high".to_string()),
                 context_window_options: Vec::new(),
+                ..LsModelConfig::default()
             },
             // Fallback entries WITHOUT model_url and WITHOUT display label:
             LsModelConfig {
@@ -5893,6 +5925,7 @@ fn resolve_attribution_resolves_canonical_deepseek_v4_1_flash_with_and_without_m
                 model_url: None,
                 model_id: Some("companion/deepseek-v4.1-flash-low".to_string()),
                 context_window_options: Vec::new(),
+                ..LsModelConfig::default()
             },
             LsModelConfig {
                 label: None,
@@ -5904,6 +5937,7 @@ fn resolve_attribution_resolves_canonical_deepseek_v4_1_flash_with_and_without_m
                 model_url: None,
                 model_id: Some("companion/or--deepseek-v4.1-flash-medium".to_string()),
                 context_window_options: Vec::new(),
+                ..LsModelConfig::default()
             },
         ],
         Instant::now(),

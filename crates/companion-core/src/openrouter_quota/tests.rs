@@ -422,3 +422,111 @@ fn enforces_0600_permissions_and_rejects_symlinks_on_db_and_sidecars() {
     );
     assert_eq!(fs::read(&sentinel).unwrap(), b"keep");
 }
+
+#[test]
+fn ro_queries_succeed_without_modifying_permissions_and_under_concurrent_writes() {
+    let temp = TempDir::new().unwrap();
+    let store = OpenRouterQuotaStore::new(temp.path()).unwrap();
+
+    let status = sample_key_status(1_000, 61_000);
+    let price = sample_price("anthropic/claude-sonnet-4.6", Some(0.000003));
+    let cost = sample_call_cost(
+        "gen-ro-1",
+        "2026-12-01T10:00:00Z",
+        "anthropic/claude-sonnet-4.6",
+        Some(0.01),
+        None,
+        false,
+    );
+    store.upsert_key_status(&status).unwrap();
+    store
+        .upsert_model_prices(std::slice::from_ref(&price))
+        .unwrap();
+    store.insert_call_cost(&cost).unwrap();
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+
+        let db_path = store.db_path().to_path_buf();
+        fs::set_permissions(&db_path, fs::Permissions::from_mode(0o440)).unwrap();
+
+        assert_eq!(store.load_key_status().unwrap(), Some(status.clone()));
+        assert_eq!(
+            store
+                .load_model_price("anthropic/claude-sonnet-4.6")
+                .unwrap(),
+            Some(price.clone())
+        );
+        assert_eq!(store.load_all_model_prices().unwrap().len(), 1);
+        assert_eq!(
+            store.load_call_cost_by_response_id("gen-ro-1").unwrap(),
+            Some(cost.clone())
+        );
+        assert_eq!(
+            store
+                .load_call_costs_since("2026-12-01T00:00:00Z")
+                .unwrap()
+                .len(),
+            1
+        );
+        assert_eq!(
+            store
+                .sum_call_costs_since("2026-12-01T00:00:00Z")
+                .unwrap()
+                .calls,
+            1
+        );
+        assert_eq!(
+            fs::metadata(&db_path).unwrap().permissions().mode() & 0o777,
+            0o440,
+            "RO queries must never mutate SQLite file permissions"
+        );
+    }
+
+    let concurrent_temp = TempDir::new().unwrap();
+    let concurrent_store = OpenRouterQuotaStore::new(concurrent_temp.path()).unwrap();
+    concurrent_store.upsert_key_status(&status).unwrap();
+    concurrent_store.upsert_model_prices(&[price]).unwrap();
+    concurrent_store.insert_call_cost(&cost).unwrap();
+
+    std::thread::scope(|scope| {
+        let writer = scope.spawn(|| {
+            for i in 0..8u64 {
+                let mut next = sample_key_status(2_000 + i, 62_000 + i);
+                next.usage_usd = 20.0 + i as f64;
+                concurrent_store.upsert_key_status(&next).unwrap();
+                concurrent_store
+                    .insert_call_cost(&sample_call_cost(
+                        &format!("gen-concurrent-{i}"),
+                        "2026-12-02T00:00:00Z",
+                        "anthropic/claude-sonnet-4.6",
+                        Some(0.005),
+                        None,
+                        false,
+                    ))
+                    .unwrap();
+            }
+        });
+        let reader = scope.spawn(|| {
+            for _ in 0..16 {
+                let _ = concurrent_store.load_key_status().unwrap();
+                let _ = concurrent_store
+                    .load_model_price("anthropic/claude-sonnet-4.6")
+                    .unwrap();
+                let _ = concurrent_store.load_all_model_prices().unwrap();
+                let _ = concurrent_store
+                    .load_call_cost_by_response_id("gen-ro-1")
+                    .unwrap();
+                let _ = concurrent_store
+                    .load_call_costs_since("2026-12-01T00:00:00Z")
+                    .unwrap();
+                let _ = concurrent_store
+                    .sum_call_costs_since("2026-12-01T00:00:00Z")
+                    .unwrap();
+            }
+        });
+        writer.join().unwrap();
+        reader.join().unwrap();
+    });
+}

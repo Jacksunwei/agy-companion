@@ -261,3 +261,85 @@ fn model_item_from_info_propagates_reasoning_supported_false_and_cache_write_per
     assert!(!item.thinking);
     assert_eq!(item.cache_write_per_m, Some(1.875));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_opencode_go_updates_usage_cache_and_save_invalidates_on_key_change() {
+    use std::net::{Ipv4Addr, SocketAddr};
+
+    use axum::Router;
+    use axum::http::StatusCode;
+    use axum::routing::get;
+    use tokio::net::TcpListener;
+
+    let app = Router::new().route(
+        "/v1/usage",
+        get(|| async {
+            (
+                StatusCode::OK,
+                r#"{"usage":{"rolling":{"status":"ok","percent":12}}}"#,
+            )
+        }),
+    );
+    let listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .expect("bind mock opencode-go");
+    let port = listener.local_addr().expect("local addr").port();
+    let handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    tokio::task::yield_now().await;
+
+    let tmp = TempDir::new().expect("tmp");
+    let cfg_path = tmp.path().join("config.json");
+    let mut cfg = Config::default();
+    cfg.providers.opencode_go.base_url = format!("http://127.0.0.1:{port}");
+    cfg.save_secure(&cfg_path).expect("save config");
+    let server = isolated_ui_server(&tmp, cfg_path);
+
+    server
+        .save_opencode_go(SaveOpenCodeGoArgs {
+            api_key: Some(ApiKeyPatch::Set(KEY.to_string())),
+            enabled_models: None,
+        })
+        .await
+        .expect("save key");
+
+    let payload = server.test_opencode_go().await.expect("test opencode go");
+    assert!(payload.ok);
+
+    let cached = server.opencode_go_usage_cache().snapshot();
+    assert!(!cached.stale);
+    assert!(!cached.last_failed);
+    assert_eq!(
+        cached
+            .usage
+            .as_ref()
+            .and_then(|u| u.rolling.as_ref())
+            .map(|w| w.percent),
+        Some(12)
+    );
+
+    // Changing enabled_models alone keeps valid usage cached.
+    server
+        .save_opencode_go(SaveOpenCodeGoArgs {
+            api_key: None,
+            enabled_models: Some(vec!["glm-5.4".to_string()]),
+        })
+        .await
+        .expect("save models");
+    assert!(server.opencode_go_usage_cache().snapshot().usage.is_some());
+
+    // Clearing/changing key invalidates usage cache.
+    server
+        .save_opencode_go(SaveOpenCodeGoArgs {
+            api_key: Some(ApiKeyPatch::Clear),
+            enabled_models: None,
+        })
+        .await
+        .expect("clear key");
+    let cleared = server.opencode_go_usage_cache().snapshot();
+    assert_eq!(cleared.usage, None);
+    assert!(cleared.stale);
+
+    handle.abort();
+}

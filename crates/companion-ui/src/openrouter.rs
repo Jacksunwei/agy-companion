@@ -1,7 +1,7 @@
 #[cfg(feature = "sqlite")]
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 #[cfg(feature = "sqlite")]
 use companion_core::openrouter_quota::OpenRouterQuotaStore;
@@ -226,6 +226,7 @@ impl CompanionUiServer {
             .min(DEFAULT_OPENROUTER_METADATA_TIMEOUT);
         let base_url = cfg.providers.openrouter.base_url.clone();
         let api_key_opt = openrouter_creds.as_ref().map(|c| c.api_key.clone());
+        let check_ms = current_epoch_ms();
 
         let existing_slot = {
             let guard = self
@@ -239,9 +240,7 @@ impl CompanionUiServer {
                         && same_optional_secret(slot.api_key.as_ref(), api_key_opt.as_ref())
                 })
                 .map(|slot| {
-                    let fresh = slot
-                        .fetched_at
-                        .is_some_and(|ts| ts.elapsed() < DEFAULT_OPENROUTER_CATALOG_TTL);
+                    let fresh = slot.is_fresh_at(check_ms, DEFAULT_OPENROUTER_CATALOG_TTL);
                     (slot.cache.clone(), slot.fetched_at_ms, fresh)
                 })
         };
@@ -270,16 +269,13 @@ impl CompanionUiServer {
                         base_url: base_url.clone(),
                         api_key: api_key_opt.clone(),
                         cache: new_cache,
-                        fetched_at: None,
                         fetched_at_ms: None,
                     });
                 }
                 let slot = guard
                     .as_ref()
                     .expect("openrouter_catalog slot initialized above");
-                let fresh = slot
-                    .fetched_at
-                    .is_some_and(|ts| ts.elapsed() < DEFAULT_OPENROUTER_CATALOG_TTL);
+                let fresh = slot.is_fresh_at(check_ms, DEFAULT_OPENROUTER_CATALOG_TTL);
                 (slot.cache.clone(), slot.fetched_at_ms, fresh)
             }
         };
@@ -308,7 +304,6 @@ impl CompanionUiServer {
                         && slot.base_url == base_url
                         && same_optional_secret(slot.api_key.as_ref(), api_key_opt.as_ref())
                     {
-                        slot.fetched_at = Some(Instant::now());
                         slot.fetched_at_ms = Some(now_ms);
                     }
                 }

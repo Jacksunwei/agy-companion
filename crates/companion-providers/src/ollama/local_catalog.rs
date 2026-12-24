@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::RwLock;
-use std::time::{Duration, Instant};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use companion_core::{
     LocalOllamaModelInfo, OllamaThinkingSupport, ollama_local_display_name,
@@ -52,8 +52,23 @@ struct LocalOllamaCatalogState {
     base_url: String,
     models: Vec<LocalOllamaModelInfo>,
     by_id: HashMap<String, LocalOllamaModelInfo>,
-    fetched_at: Option<Instant>,
+    fetched_at_ms: Option<u64>,
     last_error: Option<String>,
+}
+
+fn current_epoch_ms() -> u64 {
+    u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+    )
+    .unwrap_or(u64::MAX)
+}
+
+fn is_epoch_fresh(fetched_at_ms: u64, now_ms: u64, ttl: Duration) -> bool {
+    let ttl_ms = u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX);
+    now_ms >= fetched_at_ms && (now_ms - fetched_at_ms) < ttl_ms
 }
 
 /// Thread-safe in-memory metadata cache for locally pulled Ollama models (`/api/tags` + `/api/show`).
@@ -79,9 +94,17 @@ impl LocalOllamaCatalogCache {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         LocalOllamaCatalogSnapshot {
             models: guard.models.clone(),
-            fetched: guard.fetched_at.is_some(),
+            fetched: guard.fetched_at_ms.is_some(),
             last_error: guard.last_error.clone(),
         }
+    }
+
+    pub fn fetched_at_ms(&self) -> Option<u64> {
+        let guard = self
+            .state
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        guard.fetched_at_ms
     }
 
     pub fn get_model(&self, id: &str) -> Option<LocalOllamaModelInfo> {
@@ -113,14 +136,25 @@ impl LocalOllamaCatalogCache {
     }
 
     pub fn is_fresh(&self, base_url: &str, ttl: Duration) -> bool {
+        self.is_fresh_at(base_url, ttl, current_epoch_ms())
+    }
+
+    pub(crate) fn is_fresh_at(&self, base_url: &str, ttl: Duration, now_ms: u64) -> bool {
         let guard = self
             .state
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        guard.base_url == base_url && guard.fetched_at.is_some_and(|at| at.elapsed() < ttl)
+        guard.base_url == base_url
+            && guard
+                .fetched_at_ms
+                .is_some_and(|at_ms| is_epoch_fresh(at_ms, now_ms, ttl))
     }
 
     pub fn update(&self, base_url: &str, models: Vec<LocalOllamaModelInfo>) {
+        self.update_at(base_url, models, current_epoch_ms());
+    }
+
+    pub(crate) fn update_at(&self, base_url: &str, models: Vec<LocalOllamaModelInfo>, now_ms: u64) {
         let mut by_id = HashMap::with_capacity(models.len());
         for model in &models {
             by_id.insert(model.id.clone(), model.clone());
@@ -132,7 +166,7 @@ impl LocalOllamaCatalogCache {
         guard.base_url = base_url.to_string();
         guard.models = models;
         guard.by_id = by_id;
-        guard.fetched_at = Some(Instant::now());
+        guard.fetched_at_ms = Some(now_ms);
         guard.last_error = None;
     }
 
@@ -145,7 +179,7 @@ impl LocalOllamaCatalogCache {
             guard.base_url = base_url.to_string();
             guard.models.clear();
             guard.by_id.clear();
-            guard.fetched_at = None;
+            guard.fetched_at_ms = None;
         }
         guard.last_error = Some(error);
     }
@@ -541,5 +575,22 @@ mod tests {
         };
         assert!(merge_tag_and_show(&embed_tag, Some(&meta_embed)).is_none());
         assert!(merge_tag_and_show(&embed_tag, None).is_none());
+    }
+
+    #[test]
+    fn wall_clock_ttl_cache_tracks_fetched_at_ms_and_handles_backward_clock_jump() {
+        let cache = LocalOllamaCatalogCache::new("http://127.0.0.1:11434");
+        assert_eq!(cache.fetched_at_ms(), None);
+        assert!(!cache.is_fresh_at("http://127.0.0.1:11434", Duration::from_secs(30), 10_000));
+
+        cache.update_at("http://127.0.0.1:11434", Vec::new(), 100_000);
+        assert_eq!(cache.fetched_at_ms(), Some(100_000));
+        assert!(cache.is_fresh_at("http://127.0.0.1:11434", Duration::from_secs(30), 100_000));
+        assert!(cache.is_fresh_at("http://127.0.0.1:11434", Duration::from_secs(30), 129_999));
+        assert!(!cache.is_fresh_at("http://127.0.0.1:11434", Duration::from_secs(30), 130_000));
+        assert!(
+            !cache.is_fresh_at("http://127.0.0.1:11434", Duration::from_secs(30), 99_999),
+            "backward clock jump must mark cache stale rather than freezing TTL"
+        );
     }
 }

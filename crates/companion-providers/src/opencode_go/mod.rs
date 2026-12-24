@@ -4,6 +4,7 @@
 pub mod dialect;
 pub mod provider;
 pub mod translate;
+pub mod usage_cache;
 
 #[cfg(test)]
 mod messages_tests;
@@ -23,4 +24,8 @@ pub use provider::{
 pub use translate::{
     requested_effort_from_gemini, requested_effort_from_gemini_root,
     sanitize_opencode_go_error_json,
+};
+pub use usage_cache::{
+    OPENCODE_GO_USAGE_ERROR_TTL, OPENCODE_GO_USAGE_TTL, OpenCodeGoUsageCache,
+    OpenCodeGoUsageSnapshot,
 };

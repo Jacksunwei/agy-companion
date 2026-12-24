@@ -14,7 +14,7 @@ use crate::usage::sqlite::{db_error, validate_sqlite_paths};
 
 const DB_NAME: &str = "codex-quota.db";
 const SCHEMA_VERSION: u32 = 1;
-const BUSY_TIMEOUT: Duration = Duration::from_millis(150);
+const BUSY_TIMEOUT: Duration = Duration::from_millis(5_000);
 const RETAINED_BINDINGS: u32 = 32;
 const FIVE_HOUR: i64 = 0;
 const WEEKLY: i64 = 1;
