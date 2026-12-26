@@ -498,8 +498,6 @@ export function createInitialAppState(): AppState {
     openrouterClearing: false,
     openrouterKeyFeedback: null,
     openrouterModelFeedback: null,
-    openrouterKeyStatus: null,
-    openrouterKeyStaleError: null,
     openrouterCatalog: null,
     openrouterCatalogTotalCount: 0,
     openrouterCatalogCodingReadyCount: 0,

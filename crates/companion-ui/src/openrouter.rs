@@ -18,6 +18,10 @@ use companion_providers::{
 use companion_providers::{OpenRouterKeyInfo, ProviderError};
 
 use crate::server::{CompanionUiServer, OpenRouterCatalogSlot};
+#[cfg(feature = "sqlite")]
+use crate::swr_quota::{compute_binding_fingerprint, normalize_binding_base_url};
+#[cfg(feature = "sqlite")]
+use crate::tools::classify_core_error_kind;
 use crate::tools::{MAX_TEST_CONNECTION_TIMEOUT_SECS, current_epoch_ms};
 use crate::types::{
     GetOpenRouterKeyArgs, GetOpenRouterKeyResult, GetOpenRouterModelsArgs,
@@ -93,24 +97,32 @@ fn persist_openrouter_key_outcome(
     tested_key: &str,
     tested_base_url: &str,
     next_allowed_poll_at_ms: u64,
+    is_auth_error: bool,
     outcome: Result<&OpenRouterKeyInfo, &str>,
-) -> Result<(), CoreError> {
+) -> Result<bool, CoreError> {
     let current_cfg = Config::load_or_default(config_path)?;
     let Some(current_creds) = auth_store.load_openrouter()? else {
-        return Ok(());
+        return Ok(false);
     };
     if current_creds.api_key.expose() != tested_key
-        || current_cfg.providers.openrouter.base_url != tested_base_url
+        || normalize_binding_base_url(&current_cfg.providers.openrouter.base_url)
+            != normalize_binding_base_url(tested_base_url)
         || current_creds.validate().is_err()
     {
-        return Ok(());
+        return Ok(false);
     }
     let usage_dir = current_cfg.effective_usage_dir()?;
     let store = OpenRouterQuotaStore::new(usage_dir)?;
     match outcome {
-        Ok(info) => store.upsert_key_status(&info.to_status_record(next_allowed_poll_at_ms)),
-        Err(err_msg) => store.record_poll_error(next_allowed_poll_at_ms, err_msg),
+        Ok(info) => store.upsert_key_status(&info.to_status_record(next_allowed_poll_at_ms))?,
+        Err(err_msg) => {
+            if is_auth_error {
+                store.clear_key_status()?;
+            }
+            store.record_poll_error(next_allowed_poll_at_ms, err_msg)?;
+        }
     }
+    Ok(true)
 }
 
 #[cfg(feature = "sqlite")]
@@ -177,38 +189,89 @@ impl CompanionUiServer {
         &self,
         creds: &OpenRouterCredentials,
         base_url: &str,
+        observed_at_ms: u64,
         next_allowed: u64,
+        is_auth_error: bool,
         outcome: Result<OpenRouterKeyInfo, String>,
-        context: &'static str,
     ) {
         let tested_key = creds.api_key.expose().to_string();
         let tested_base_url = base_url.to_string();
+        let fingerprint =
+            compute_binding_fingerprint(&tested_key, normalize_binding_base_url(&tested_base_url));
         let write_guard = self.config_write_lock.lock().await;
         let config_path = self.config_path.clone();
         let auth_store = Arc::clone(&self.auth_store);
-        let persist_res = tokio::task::spawn_blocking(move || {
+        let slot = Arc::clone(&self.openrouter_key_status);
+        let persist_res = tokio::task::spawn_blocking(move || -> Result<(), CoreError> {
             let outcome_ref = match &outcome {
                 Ok(info) => Ok(info),
                 Err(msg) => Err(msg.as_str()),
             };
-            persist_openrouter_key_outcome(
+            let current_cfg = Config::load_or_default(&config_path)?;
+            let Some(current_creds) = auth_store.load_openrouter()? else {
+                return Ok(());
+            };
+            if current_creds.api_key.expose() != tested_key
+                || normalize_binding_base_url(&current_cfg.providers.openrouter.base_url)
+                    != normalize_binding_base_url(&tested_base_url)
+                || current_creds.validate().is_err()
+            {
+                return Ok(());
+            }
+            let _ = slot.ensure_binding(fingerprint);
+            match &outcome {
+                Ok(info) => {
+                    let record = info.to_status_record(next_allowed);
+                    let _ = slot.apply_success(
+                        fingerprint,
+                        None,
+                        record,
+                        info.fetched_at_ms.max(observed_at_ms),
+                        next_allowed,
+                    );
+                }
+                Err(msg) if is_auth_error => {
+                    let _ = slot.clear_on_auth_error(
+                        fingerprint,
+                        None,
+                        observed_at_ms,
+                        next_allowed,
+                        msg,
+                        true,
+                    );
+                }
+                Err(msg) => {
+                    let _ = slot.apply_transient_error(
+                        fingerprint,
+                        None,
+                        observed_at_ms,
+                        next_allowed,
+                        msg,
+                    );
+                }
+            }
+            let _ = persist_openrouter_key_outcome(
                 &config_path,
                 auth_store.as_ref(),
                 &tested_key,
                 &tested_base_url,
                 next_allowed,
+                is_auth_error,
                 outcome_ref,
-            )
+            )?;
+            Ok(())
         })
         .await;
         drop(write_guard);
         match persist_res {
             Ok(Ok(())) => {}
             Ok(Err(err)) => {
-                tracing::debug!(error = %err, context, "OpenRouter key status not cached");
+                self.openrouter_key_status
+                    .log_error_transition("openrouter", classify_core_error_kind(&err));
             }
-            Err(err) => {
-                tracing::warn!(error = %err, context, "OpenRouter key status persistence task failed");
+            Err(_) => {
+                self.openrouter_key_status
+                    .log_error_transition("openrouter", "task_join_error");
             }
         }
     }
@@ -379,6 +442,8 @@ impl CompanionUiServer {
     ) -> Result<GetOpenRouterKeyResult, String> {
         let (cfg, openrouter_creds) = self.load_openrouter_config_and_auth_blocking().await?;
         let Some(creds) = openrouter_creds else {
+            #[cfg(feature = "sqlite")]
+            self.openrouter_key_status.invalidate_and_clear();
             return Ok(GetOpenRouterKeyResult {
                 configured: false,
                 key_status: None,
@@ -387,6 +452,8 @@ impl CompanionUiServer {
             });
         };
         if creds.validate().is_err() {
+            #[cfg(feature = "sqlite")]
+            self.openrouter_key_status.invalidate_and_clear();
             return Ok(GetOpenRouterKeyResult {
                 configured: false,
                 key_status: None,
@@ -399,19 +466,25 @@ impl CompanionUiServer {
         let now_ms = current_epoch_ms();
 
         #[cfg(feature = "sqlite")]
-        let existing: Option<OpenRouterKeyStatusRecord> = {
-            let cfg_for_read = cfg.clone();
-            tokio::task::spawn_blocking(
-                move || -> Result<Option<OpenRouterKeyStatusRecord>, CoreError> {
-                    let usage_dir = cfg_for_read.effective_usage_dir()?;
-                    OpenRouterQuotaStore::new(usage_dir)?.load_key_status()
-                },
-            )
+        let existing: Option<OpenRouterKeyStatusRecord> = self
+            .load_openrouter_key_status_slot(&cfg, &creds)
             .await
-            .ok()
-            .and_then(Result::ok)
-            .flatten()
-        };
+            .and_then(|s| {
+                if let Some(mut record) = s.value {
+                    record.next_allowed_poll_at_ms = s.next_allowed_poll_at_ms;
+                    record.last_error = s.last_error;
+                    Some(record)
+                } else if s.last_error.is_some() || s.next_allowed_poll_at_ms > 0 {
+                    Some(OpenRouterKeyStatusRecord {
+                        fetched_at_ms: 0,
+                        next_allowed_poll_at_ms: s.next_allowed_poll_at_ms,
+                        last_error: s.last_error,
+                        ..OpenRouterKeyStatusRecord::default()
+                    })
+                } else {
+                    None
+                }
+            });
         #[cfg(not(feature = "sqlite"))]
         let existing: Option<OpenRouterKeyStatusSnapshot> = None;
 
@@ -464,9 +537,10 @@ impl CompanionUiServer {
                 self.persist_openrouter_key_result(
                     &creds,
                     &cfg.providers.openrouter.base_url,
+                    finish_ms,
                     next_allowed,
+                    false,
                     Ok(info),
-                    "get_openrouter_key",
                 )
                 .await;
 
@@ -479,6 +553,7 @@ impl CompanionUiServer {
             }
             Err(err) => {
                 let err_msg = err.to_string();
+                let is_auth_error = matches!(err, ProviderError::NotAuthenticated(_));
                 let streak = self
                     .openrouter_key_error_streak
                     .fetch_add(1, Ordering::Relaxed)
@@ -495,20 +570,25 @@ impl CompanionUiServer {
                 self.persist_openrouter_key_result(
                     &creds,
                     &cfg.providers.openrouter.base_url,
+                    finish_ms,
                     next_allowed,
+                    is_auth_error,
                     Err(err_msg.clone()),
-                    "get_openrouter_key",
                 )
                 .await;
 
                 #[cfg(feature = "sqlite")]
-                let stale_snapshot = existing.filter(|r| r.fetched_at_ms > 0).map(|mut r| {
-                    r.next_allowed_poll_at_ms = r.next_allowed_poll_at_ms.max(next_allowed);
-                    r.last_error = Some(err_msg.clone());
-                    OpenRouterKeyStatusSnapshot::from(r)
-                });
+                let stale_snapshot = if is_auth_error {
+                    None
+                } else {
+                    existing.filter(|r| r.fetched_at_ms > 0).map(|mut r| {
+                        r.next_allowed_poll_at_ms = r.next_allowed_poll_at_ms.max(next_allowed);
+                        r.last_error = Some(err_msg.clone());
+                        OpenRouterKeyStatusSnapshot::from(r)
+                    })
+                };
                 #[cfg(not(feature = "sqlite"))]
-                let stale_snapshot = existing;
+                let stale_snapshot = if is_auth_error { None } else { existing };
 
                 Ok(GetOpenRouterKeyResult {
                     configured: true,

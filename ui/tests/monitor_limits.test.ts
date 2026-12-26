@@ -133,7 +133,7 @@ describe("Monitor Usage limits card", () => {
     assert.equal(buildMonitorLimitsCard(suppressedState, FIXED_NOW), null);
 
     // Enabled models without quota payloads: header-driven Codex stays hidden, while
-    // poll-backed Ollama keeps its row visible as "Unavailable" so layout never jumps.
+    // poll-backed Ollama and OpenRouter keep their rows visible as "Unavailable".
     const emptyQuotaState = makeLimitsState({
       snapshot: baseSnapshot({
         config: {
@@ -162,9 +162,11 @@ describe("Monitor Usage limits card", () => {
     const emptyCard = buildMonitorLimitsCard(emptyQuotaState, FIXED_NOW) as unknown as FakeElement | null;
     assert.ok(emptyCard !== null);
     const emptyRows = emptyCard.querySelectorAll(".monitor-limit-row");
-    assert.equal(emptyRows.length, 1);
+    assert.equal(emptyRows.length, 2);
     assert.equal(emptyRows[0].querySelector(".monitor-limit-label")?.textContent, "Ollama");
     assert.equal(emptyRows[0].querySelector(".monitor-limit-note")?.textContent, "Unavailable");
+    assert.equal(emptyRows[1].querySelector(".monitor-limit-label")?.textContent, "OpenRouter");
+    assert.equal(emptyRows[1].querySelector(".monitor-limit-note")?.textContent, "Unavailable");
   });
 
   it("renders uncapped OpenRouter spend cells (1d, 7d, 30d) when limit_usd is null", () => {
@@ -992,6 +994,75 @@ describe("Monitor Usage limits card", () => {
     assert.equal(
       JSON.stringify(monitorLimitsSignature(staleState, FIXED_NOW_MS)),
       JSON.stringify(monitorLimitsSignature(staleTickState, FIXED_NOW_MS)),
+    );
+  });
+
+  it("renders OpenRouter stale tiles with .is-stale (distinct from .is-disabled) and popover detail", () => {
+    const base = baseSnapshot();
+    const state = makeLimitsState({
+      snapshot: baseSnapshot({
+        config: {
+          ...base.config,
+          providers: {
+            ...base.config.providers,
+            openrouter: {
+              ...base.config.providers.openrouter,
+              api_key_configured: true,
+              enabled_models: ["anthropic/claude-sonnet-4"],
+            },
+          },
+        },
+        openrouter_key_status: {
+          label: null,
+          limit_usd: 20,
+          limit_remaining_usd: 15,
+          limit_reset: "monthly",
+          include_byok_in_limit: false,
+          usage_usd: 5,
+          usage_daily_usd: 1.5,
+          usage_weekly_usd: 3,
+          usage_monthly_usd: 5,
+          byok_usage_usd: 0,
+          byok_usage_daily_usd: 0,
+          byok_usage_weekly_usd: 0,
+          byok_usage_monthly_usd: 0,
+          is_free_tier: false,
+          rate_limit_requests: null,
+          rate_limit_interval: null,
+          free_model_daily_requests: null,
+          fetched_at_ms: FIXED_NOW_MS - 3 * 60_000,
+          next_allowed_poll_at_ms: FIXED_NOW_MS + 60_000,
+          last_error: "503 upstream",
+        },
+      }),
+    });
+    const card = buildMonitorLimitsCard(state, FIXED_NOW) as unknown as FakeElement;
+    const cells = card.querySelectorAll(".monitor-limit-cell");
+    assert.equal(cells.length, 2);
+    assert.equal(cells[0].classList.contains("is-stale"), true);
+    assert.equal(cells[0].classList.contains("is-disabled"), false);
+    assert.equal(cells[1].classList.contains("is-stale"), true);
+
+    env.document.body.append(card);
+    cells[0].focus();
+    const pop = env.document.getElementById("quota-popover") as FakeElement | null;
+    assert.ok(pop !== null && pop.classList.contains("visible"));
+    assert.match(pop.textContent, /Cached 3m ago \u00b7 503 upstream/);
+    cells[0].blur();
+
+    // Volatile next_allowed_poll_at_ms ticks must not change monitorLimitsSignature
+    const tickState = makeLimitsState({
+      snapshot: baseSnapshot({
+        ...state.snapshot!,
+        openrouter_key_status: {
+          ...state.snapshot!.openrouter_key_status!,
+          next_allowed_poll_at_ms: FIXED_NOW_MS + 120_000,
+        },
+      }),
+    });
+    assert.equal(
+      JSON.stringify(monitorLimitsSignature(state, FIXED_NOW_MS)),
+      JSON.stringify(monitorLimitsSignature(tickState, FIXED_NOW_MS)),
     );
   });
 });

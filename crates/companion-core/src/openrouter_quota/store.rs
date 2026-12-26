@@ -1,21 +1,19 @@
-use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use rusqlite::{Connection, ErrorCode, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, ErrorCode, OptionalExtension, TransactionBehavior, params};
 
 use super::{
     OPENROUTER_QUOTA_DB_FILENAME, OPENROUTER_QUOTA_DB_SCHEMA_VERSION, OpenRouterCallCostRecord,
     OpenRouterCallCostTotals, OpenRouterKeyStatusRecord, OpenRouterModelPriceRecord,
 };
 use crate::config::CoreError;
-use crate::fs_safe::{self, FsError, OpenRegularMode};
+use crate::fs_safe::{self, FsError};
+use crate::sqlite_guard::{self, sanitize_error_message};
 use crate::usage::normalize_utc_timestamp;
-use crate::usage::sqlite::{db_error, validate_sqlite_paths};
+use crate::usage::sqlite::db_error;
 
-const BUSY_TIMEOUT: Duration = Duration::from_millis(5_000);
 const SQLITE_INIT_BUSY_RETRIES: u32 = 16;
-const MAX_ERROR_CHARS: usize = 256;
 
 const SCHEMA_V1_DDL: &str = "
 CREATE TABLE IF NOT EXISTS openrouter_key_status (
@@ -609,55 +607,22 @@ impl OpenRouterQuotaStore {
     }
 
     fn open_ro_if_exists(&self) -> Result<Option<Connection>, CoreError> {
-        if fs_safe::inspect_existing_dir(&self.usage_dir)?.is_none() {
-            return Ok(None);
-        }
-        let Some(identity) = validate_sqlite_paths(&self.db_path)? else {
-            return Ok(None);
-        };
-        let conn = self.open(&identity, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-        Ok(Some(conn))
+        sqlite_guard::open_ro_if_exists(
+            &self.usage_dir,
+            &self.db_path,
+            OPENROUTER_QUOTA_DB_FILENAME,
+        )
     }
 
     fn open_or_init_rw(&self) -> Result<Connection, CoreError> {
-        fs_safe::ensure_dir_no_symlink(&self.usage_dir, 0o700)?;
-        validate_sqlite_paths(&self.db_path)?;
-        let (_, identity) = fs_safe::open_verified_regular_file_0600(
+        let (conn, _identity) = sqlite_guard::open_or_init_rw(
+            &self.usage_dir,
             &self.db_path,
-            OpenRegularMode::ReadWriteCreate,
+            OPENROUTER_QUOTA_DB_FILENAME,
         )?;
-        let conn = self.open(&identity, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
         // Validate user_version BEFORE executing mutating WAL PRAGMA so future-version DBs fail closed without mutation.
         let _ = schema_version(&self.db_path, &conn)?;
         configure_wal_with_busy_retry(&self.db_path, &conn)?;
-        Ok(conn)
-    }
-
-    fn open(&self, expected: &Metadata, access: OpenFlags) -> Result<Connection, CoreError> {
-        #[cfg(unix)]
-        let path = self
-            .usage_dir
-            .canonicalize()
-            .map_err(|source| FsError::Io {
-                path: self.usage_dir.clone(),
-                source,
-            })?
-            .join(OPENROUTER_QUOTA_DB_FILENAME);
-        #[cfg(not(unix))]
-        let path = self.db_path.clone();
-
-        if path != self.db_path {
-            verify_identity(&path, expected)?;
-        }
-        let flags = access | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-        let conn = Connection::open_with_flags(&path, flags)
-            .map_err(|err| db_error(&self.db_path, err))?;
-        verify_identity(&self.db_path, expected)?;
-        if path != self.db_path {
-            verify_identity(&path, expected)?;
-        }
-        conn.busy_timeout(BUSY_TIMEOUT)
-            .map_err(|err| db_error(&self.db_path, err))?;
         Ok(conn)
     }
 
@@ -776,28 +741,6 @@ fn schema_version(path: &Path, conn: &Connection) -> Result<u32, CoreError> {
     Ok(version)
 }
 
-fn verify_identity(path: &Path, expected: &Metadata) -> Result<(), CoreError> {
-    let Some(actual) = validate_sqlite_paths(path)? else {
-        return Err(FsError::ConcurrentModification {
-            path: path.to_path_buf(),
-        }
-        .into());
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if (actual.dev(), actual.ino()) != (expected.dev(), expected.ino()) {
-            return Err(FsError::ConcurrentModification {
-                path: path.to_path_buf(),
-            }
-            .into());
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = (expected, actual);
-    Ok(())
-}
-
 fn u64_to_i64(path: &Path, value: u64, field: &str) -> Result<i64, CoreError> {
     i64::try_from(value).map_err(|_| db_error(path, format!("{field} out of i64 range")))
 }
@@ -818,20 +761,4 @@ fn sanitize_opt_f64(value: Option<f64>) -> Option<f64> {
             None
         }
     })
-}
-
-fn sanitize_error_message(raw: &str) -> String {
-    let cleaned: String = raw
-        .chars()
-        .filter_map(|c| {
-            if matches!(c, '\r' | '\n' | '\t') {
-                Some(' ')
-            } else if c.is_control() {
-                None
-            } else {
-                Some(c)
-            }
-        })
-        .collect();
-    cleaned.trim().chars().take(MAX_ERROR_CHARS).collect()
 }

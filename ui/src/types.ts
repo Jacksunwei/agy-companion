@@ -640,8 +640,6 @@ export interface AppState {
   openrouterClearing?: boolean;
   openrouterKeyFeedback?: InlineFeedback | null;
   openrouterModelFeedback?: InlineFeedback | null;
-  openrouterKeyStatus?: OpenRouterKeyStatusSnapshot | null;
-  openrouterKeyStaleError?: string | null;
   openrouterCatalog?: OpenRouterModelInfo[] | null;
   openrouterCatalogTotalCount?: number;
   openrouterCatalogCodingReadyCount?: number;

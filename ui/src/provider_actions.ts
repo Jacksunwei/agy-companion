@@ -317,24 +317,55 @@ export function createProviderActions(deps: ProviderActionsDeps): ProviderAction
     if (deps.isDestroyed() || reqId !== openrouterKeyReqId) return;
 
     const stillConfigured = state.snapshot?.config.providers.openrouter.api_key_configured === true;
-    if (!stillConfigured) {
-      state.openrouterKeyStatus = null;
-      state.openrouterKeyStaleError = null;
+    if (!stillConfigured || !state.snapshot) {
       deps.updateSettingsViews();
       return;
     }
 
     if (outcome.ok) {
       if (!outcome.data.configured) {
-        state.openrouterKeyStatus = null;
-        state.openrouterKeyStaleError = null;
+        state.snapshot = { ...state.snapshot, openrouter_key_status: null };
       } else {
-        state.openrouterKeyStatus = outcome.data.key_status;
-        state.openrouterKeyStaleError =
-          outcome.data.last_error ?? outcome.data.key_status?.last_error ?? null;
+        const nextStatus = outcome.data.key_status;
+        const nextErr = outcome.data.last_error ?? nextStatus?.last_error ?? null;
+        state.snapshot = {
+          ...state.snapshot,
+          openrouter_key_status: nextStatus
+            ? { ...nextStatus, last_error: nextErr }
+            : nextErr
+              ? {
+                  label: null,
+                  limit_usd: null,
+                  limit_remaining_usd: null,
+                  limit_reset: null,
+                  include_byok_in_limit: false,
+                  usage_usd: 0,
+                  usage_daily_usd: 0,
+                  usage_weekly_usd: 0,
+                  usage_monthly_usd: 0,
+                  byok_usage_usd: 0,
+                  byok_usage_daily_usd: 0,
+                  byok_usage_weekly_usd: 0,
+                  byok_usage_monthly_usd: 0,
+                  is_free_tier: false,
+                  rate_limit_requests: null,
+                  rate_limit_interval: null,
+                  free_model_daily_requests: null,
+                  fetched_at_ms: 0,
+                  next_allowed_poll_at_ms: 0,
+                  last_error: nextErr,
+                }
+              : null,
+        };
       }
-    } else {
-      state.openrouterKeyStaleError = outcome.error;
+    } else if (state.snapshot.openrouter_key_status) {
+      state.snapshot = {
+        ...state.snapshot,
+        openrouter_key_status: {
+          ...state.snapshot.openrouter_key_status,
+          last_error: outcome.error,
+        },
+      };
     }
     deps.updateSettingsViews();
   }
@@ -370,8 +401,6 @@ export function createProviderActions(deps: ProviderActionsDeps): ProviderAction
         state.snapshotEpoch += 1;
         if (desc.id === "openrouter") {
           openrouterKeyReqId += 1;
-          state.openrouterKeyStatus = null;
-          state.openrouterKeyStaleError = null;
         }
         desc.setDraft("");
         desc.setEditOpen(false);
@@ -407,8 +436,6 @@ export function createProviderActions(deps: ProviderActionsDeps): ProviderAction
         state.snapshot = { ...state.snapshot, ollama_balance: null };
       } else if (desc.id === "openrouter") {
         openrouterKeyReqId += 1;
-        state.openrouterKeyStatus = null;
-        state.openrouterKeyStaleError = null;
         if (state.snapshot?.openrouter_key_status) {
           state.snapshot = { ...state.snapshot, openrouter_key_status: null };
         }
@@ -428,10 +455,6 @@ export function createProviderActions(deps: ProviderActionsDeps): ProviderAction
         desc.setDraft("");
         desc.setEditOpen(false);
         desc.setClearConfirmOpen(false);
-        if (desc.id === "openrouter") {
-          state.openrouterKeyStatus = null;
-          state.openrouterKeyStaleError = null;
-        }
         deps.clearKeyInputDom(desc.id);
         desc.setFeedback({ tone: "warn", text: "Key cleared" }, FEEDBACK_AUTO_DISMISS_MS);
         state.catalogRefreshReminder = createCatalogRefreshReminder(

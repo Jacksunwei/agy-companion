@@ -309,7 +309,9 @@ pub fn build_openrouter_status(
         .map(|k| k.fetched_at_ms)
         .filter(|&ms| ms > 0)
         .or(catalog_fetched_at_ms);
-    let stale = observed_ms.is_none_or(|ms| now_ms < ms || (now_ms - ms) >= QUOTA_STALE_AGE_MS);
+    let has_poll_error = key_status.is_some_and(|k| k.last_error.is_some());
+    let stale = has_poll_error
+        || observed_ms.is_none_or(|ms| now_ms < ms || (now_ms - ms) >= QUOTA_STALE_AGE_MS);
     let err_label = error_label_from_stats(err);
     let ready = authenticated
         && err.cooldown_until_utc.is_none()
@@ -369,7 +371,9 @@ pub fn build_ollama_status(
     };
 
     let observed_ms = record.and_then(|r| r.fetched_at_ms);
-    let stale = observed_ms.is_none_or(|ms| now_ms < ms || (now_ms - ms) >= QUOTA_STALE_AGE_MS);
+    let has_poll_error = record.is_some_and(|r| r.last_error.is_some());
+    let stale = has_poll_error
+        || observed_ms.is_none_or(|ms| now_ms < ms || (now_ms - ms) >= QUOTA_STALE_AGE_MS);
     let err_label = error_label_from_stats(err);
     let ready = authenticated
         && err.cooldown_until_utc.is_none()

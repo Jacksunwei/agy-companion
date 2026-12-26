@@ -20,7 +20,9 @@ use companion_core::{
     curated_codex_model_presets, curated_model_presets, curated_ollama_model_presets,
 };
 #[cfg(feature = "sqlite")]
-use companion_core::{CODEX_AUTH_FILENAME, inspect_auth_file_stamp};
+use companion_core::{
+    CODEX_AUTH_FILENAME, CodexSignInBinding, OpenRouterKeyStatusRecord, inspect_auth_file_stamp,
+};
 #[cfg(feature = "sqlite")]
 use companion_providers::CodexProvider;
 use companion_providers::{
@@ -88,6 +90,14 @@ impl OpenRouterCatalogSlot {
     }
 }
 
+#[cfg(feature = "sqlite")]
+#[derive(Default)]
+pub(crate) struct LastKnownCodexQuota {
+    pub(crate) binding: Option<CodexSignInBinding>,
+    pub(crate) limits: Option<CodexRateLimitsSnapshot>,
+    pub(crate) last_logged_error_kind: Option<&'static str>,
+}
+
 #[derive(Clone)]
 pub struct CompanionUiServer {
     pub(crate) config_path: PathBuf,
@@ -101,6 +111,10 @@ pub struct CompanionUiServer {
     pub(crate) latched_hybrid_active: Arc<AtomicBool>,
     pub(crate) openrouter_catalog: Arc<Mutex<Option<OpenRouterCatalogSlot>>>,
     pub(crate) openrouter_key_error_streak: Arc<AtomicU32>,
+    #[cfg(feature = "sqlite")]
+    pub(crate) openrouter_key_status: Arc<SwrQuotaSlot<OpenRouterKeyStatusRecord>>,
+    #[cfg(feature = "sqlite")]
+    pub(crate) codex_quota_fallback: Arc<Mutex<LastKnownCodexQuota>>,
     #[cfg(feature = "sqlite")]
     pub(crate) ollama_balance: Arc<SwrQuotaSlot<OllamaBalanceSnapshot>>,
     pub(crate) local_ollama_catalog: Arc<LocalOllamaCatalogCache>,
@@ -163,6 +177,10 @@ impl CompanionUiServer {
             latched_hybrid_active: Arc::new(AtomicBool::new(false)),
             openrouter_catalog: Arc::new(Mutex::new(None)),
             openrouter_key_error_streak: Arc::new(AtomicU32::new(0)),
+            #[cfg(feature = "sqlite")]
+            openrouter_key_status: Arc::new(SwrQuotaSlot::new()),
+            #[cfg(feature = "sqlite")]
+            codex_quota_fallback: Arc::new(Mutex::new(LastKnownCodexQuota::default())),
             #[cfg(feature = "sqlite")]
             ollama_balance: Arc::new(SwrQuotaSlot::new()),
             local_ollama_catalog,
@@ -351,33 +369,134 @@ impl CompanionUiServer {
     }
 
     #[cfg(feature = "sqlite")]
+    fn clear_codex_quota_fallback(&self) {
+        let mut guard = self
+            .codex_quota_fallback
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        *guard = LastKnownCodexQuota::default();
+    }
+
+    #[cfg(feature = "sqlite")]
     async fn read_codex_usage_limits(
         &self,
         cfg: &Config,
         auth: Option<&LoadedCodexAuth>,
     ) -> Option<CodexRateLimitsSnapshot> {
         if !self.trusts_codex_quota_backend(&cfg.providers.codex.base_url) {
+            self.clear_codex_quota_fallback();
             return None;
         }
-        let auth = auth?;
-        let creds = auth.credentials.as_ref()?;
-        let binding = creds.quota_binding?;
+        let Some(auth) = auth else {
+            self.clear_codex_quota_fallback();
+            return None;
+        };
+        let Some(creds) = auth.credentials.as_ref() else {
+            self.clear_codex_quota_fallback();
+            return None;
+        };
+        let Some(binding) = creds.quota_binding else {
+            self.clear_codex_quota_fallback();
+            return None;
+        };
         if creds.validate().is_err() {
+            self.clear_codex_quota_fallback();
             return None;
         }
         let cfg = cfg.clone();
         let stamp = auth.stamp.clone();
         let store = Arc::clone(&self.auth_store);
-        tokio::task::spawn_blocking(move || {
-            let cache = CodexQuotaStore::new(cfg.effective_usage_dir().ok()?).ok()?;
-            let limits = cache.read(binding).ok().flatten()?;
-            // The proxy probe and cache read can overlap a credential replacement in another process.
-            // Do not serve limits for the previously loaded sign-in after the auth file changes.
-            (codex_auth_stamp(store.as_ref()) == stamp).then_some(limits)
-        })
-        .await
-        .ok()
-        .flatten()
+        let read_res = tokio::task::spawn_blocking(
+            move || -> Result<(bool, Option<CodexRateLimitsSnapshot>), CoreError> {
+                let cache = CodexQuotaStore::new(cfg.effective_usage_dir()?)?;
+                let limits = cache.read(binding)?;
+                // The proxy probe and cache read can overlap a credential replacement in another process.
+                // Do not serve limits for the previously loaded sign-in after the auth file changes.
+                let stamp_ok = codex_auth_stamp(store.as_ref()) == stamp;
+                Ok((stamp_ok, limits))
+            },
+        )
+        .await;
+
+        match read_res {
+            Ok(Ok((false, _))) => {
+                self.clear_codex_quota_fallback();
+                None
+            }
+            Ok(Ok((true, Some(limits)))) => {
+                let mut guard = self
+                    .codex_quota_fallback
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                guard.binding = Some(binding);
+                guard.limits = Some(limits.clone());
+                guard.last_logged_error_kind = None;
+                Some(limits)
+            }
+            // Never mask Ok(None): clear cached fallback limits cleanly.
+            Ok(Ok((true, None))) => {
+                let mut guard = self
+                    .codex_quota_fallback
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                guard.binding = Some(binding);
+                guard.limits = None;
+                guard.last_logged_error_kind = None;
+                None
+            }
+            Ok(Err(err)) => {
+                let error_kind = crate::tools::classify_core_error_kind(&err);
+                let (cached, is_transition) = {
+                    let mut guard = self
+                        .codex_quota_fallback
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let is_transition = guard.last_logged_error_kind != Some(error_kind);
+                    guard.last_logged_error_kind = Some(error_kind);
+                    let cached = (guard.binding == Some(binding))
+                        .then(|| guard.limits.clone())
+                        .flatten();
+                    (cached, is_transition)
+                };
+                if is_transition {
+                    tracing::warn!(
+                        provider = "codex",
+                        error_kind,
+                        "failed to read codex-quota.db; using last-known L1 fallback if available"
+                    );
+                } else {
+                    tracing::debug!(
+                        provider = "codex",
+                        error_kind,
+                        "failed to read codex-quota.db; using last-known L1 fallback if available"
+                    );
+                }
+                cached
+            }
+            Err(_) => {
+                let error_kind = "task_join_error";
+                let (cached, is_transition) = {
+                    let mut guard = self
+                        .codex_quota_fallback
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    let is_transition = guard.last_logged_error_kind != Some(error_kind);
+                    guard.last_logged_error_kind = Some(error_kind);
+                    let cached = (guard.binding == Some(binding))
+                        .then(|| guard.limits.clone())
+                        .flatten();
+                    (cached, is_transition)
+                };
+                if is_transition {
+                    tracing::warn!(
+                        provider = "codex",
+                        error_kind,
+                        "codex quota read task failed"
+                    );
+                }
+                cached
+            }
+        }
     }
 
     #[cfg(feature = "sqlite")]
@@ -491,35 +610,118 @@ impl CompanionUiServer {
     }
 
     #[cfg(feature = "sqlite")]
+    pub(crate) async fn load_openrouter_key_status_slot(
+        &self,
+        cfg: &Config,
+        creds: &OpenRouterCredentials,
+    ) -> Option<crate::swr_quota::SwrQuotaSnapshot<OpenRouterKeyStatusRecord>> {
+        let expected_key = creds.api_key.expose().to_string();
+        let base_url = cfg.providers.openrouter.base_url.clone();
+        let fingerprint =
+            compute_binding_fingerprint(&expected_key, normalize_binding_base_url(&base_url));
+        let (binding_changed, needs_l2_hydration) =
+            self.openrouter_key_status.ensure_binding(fingerprint);
+
+        if binding_changed {
+            let cfg_for_clear = cfg.clone();
+            let clear_res = tokio::task::spawn_blocking(move || -> Result<(), CoreError> {
+                let usage_dir = cfg_for_clear.effective_usage_dir()?;
+                OpenRouterQuotaStore::new(usage_dir)?.clear_key_status()
+            })
+            .await;
+            match clear_res {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    self.openrouter_key_status.log_error_transition(
+                        "openrouter",
+                        crate::tools::classify_core_error_kind(&err),
+                    );
+                }
+                Err(_) => {
+                    self.openrouter_key_status
+                        .log_error_transition("openrouter", "task_join_error");
+                }
+            }
+        }
+
+        if needs_l2_hydration {
+            let cfg_for_read = cfg.clone();
+            let store = Arc::clone(&self.auth_store);
+            let expected_key_for_read = expected_key.clone();
+            let read_res = tokio::task::spawn_blocking(
+                move || -> Result<Option<SwrQuotaL2Record<OpenRouterKeyStatusRecord>>, CoreError> {
+                    let current = store.load_openrouter()?;
+                    if current.as_ref().map(|c| c.api_key.expose())
+                        != Some(expected_key_for_read.as_str())
+                    {
+                        return Ok(None);
+                    }
+                    let usage_dir = cfg_for_read.effective_usage_dir()?;
+                    let cache = OpenRouterQuotaStore::new(usage_dir)?;
+                    let Some(record) = cache.load_key_status()? else {
+                        return Ok(None);
+                    };
+                    let after = store.load_openrouter()?;
+                    if after.as_ref().map(|c| c.api_key.expose())
+                        != Some(expected_key_for_read.as_str())
+                    {
+                        return Ok(None);
+                    }
+                    let has_snapshot = record.fetched_at_ms > 0;
+                    Ok(Some(SwrQuotaL2Record {
+                        fetched_at_ms: has_snapshot.then_some(record.fetched_at_ms),
+                        next_allowed_poll_at_ms: record.next_allowed_poll_at_ms,
+                        last_error: record.last_error.clone(),
+                        last_attempt_at_ms: has_snapshot.then_some(record.fetched_at_ms),
+                        value: has_snapshot.then_some(record),
+                    }))
+                },
+            )
+            .await;
+            match read_res {
+                Ok(Ok(record)) => {
+                    self.openrouter_key_status
+                        .hydrate_from_l2(fingerprint, record);
+                }
+                Ok(Err(err)) => {
+                    self.openrouter_key_status.log_error_transition(
+                        "openrouter",
+                        crate::tools::classify_core_error_kind(&err),
+                    );
+                }
+                Err(_) => {
+                    self.openrouter_key_status
+                        .log_error_transition("openrouter", "task_join_error");
+                }
+            }
+        }
+
+        self.openrouter_key_status.snapshot(fingerprint)
+    }
+
+    #[cfg(feature = "sqlite")]
     async fn read_openrouter_key_status(
         &self,
         cfg: &Config,
         openrouter_creds: Option<&OpenRouterCredentials>,
     ) -> Option<OpenRouterKeyStatusSnapshot> {
-        let creds = openrouter_creds?;
+        let Some(creds) = openrouter_creds else {
+            self.openrouter_key_status.invalidate_and_clear();
+            return None;
+        };
         if creds.validate().is_err() {
+            self.openrouter_key_status.invalidate_and_clear();
             return None;
         }
-        let expected_key = creds.api_key.expose().to_string();
-        let cfg = cfg.clone();
-        let store = Arc::clone(&self.auth_store);
-        tokio::task::spawn_blocking(move || {
-            let current = store.load_openrouter().ok().flatten()?;
-            if current.api_key.expose() != expected_key {
-                return None;
-            }
-            let cache = OpenRouterQuotaStore::new(cfg.effective_usage_dir().ok()?).ok()?;
-            let record = cache.load_key_status().ok().flatten()?;
-            if record.fetched_at_ms == 0 {
-                return None;
-            }
-            let after = store.load_openrouter().ok().flatten()?;
-            (after.api_key.expose() == expected_key)
-                .then(|| OpenRouterKeyStatusSnapshot::from(record))
-        })
-        .await
-        .ok()
-        .flatten()
+        let snap = self.load_openrouter_key_status_slot(cfg, creds).await?;
+        let record = snap.value?;
+        if record.fetched_at_ms == 0 {
+            return None;
+        }
+        let mut out = OpenRouterKeyStatusSnapshot::from(record);
+        out.next_allowed_poll_at_ms = snap.next_allowed_poll_at_ms;
+        out.last_error = snap.last_error;
+        Some(out)
     }
 
     #[allow(clippy::too_many_arguments)]

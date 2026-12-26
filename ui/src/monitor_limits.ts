@@ -71,10 +71,13 @@ export function monitorLimitsSignature(state: AppState, nowMs = Date.now()): unk
     snap?.config.providers.openrouter.api_key_configured === true &&
     snap.config.providers.openrouter.enabled_models.length > 0;
   const openrouterStatus = openrouterEnabled
-    ? (state.openrouterKeyStatus ?? snap?.openrouter_key_status ?? null)
+    ? (snap?.openrouter_key_status ?? null)
     : null;
   const openrouterError = openrouterEnabled
-    ? ((state.openrouterKeyStaleError ?? openrouterStatus?.last_error ?? "").trim() || null)
+    ? ((openrouterStatus?.last_error ?? "").trim() || null)
+    : null;
+  const openrouterSig = openrouterStatus
+    ? { ...openrouterStatus, next_allowed_poll_at_ms: 0 }
     : null;
 
   // Exclude volatile poll timestamps (last_attempt_at_ms, next_allowed_poll_at_ms) so
@@ -96,7 +99,7 @@ export function monitorLimitsSignature(state: AppState, nowMs = Date.now()): unk
     ollamaRefreshing,
     ollamaResets,
     openrouterEnabled,
-    openrouterStatus,
+    openrouterSig,
     openrouterError,
     localDayKey(now),
   ];
@@ -195,15 +198,13 @@ export function buildMonitorLimitsCard(
     snap?.config.providers.openrouter.api_key_configured === true &&
     snap.config.providers.openrouter.enabled_models.length > 0
   ) {
-    const openrouterStatus = state.openrouterKeyStatus ?? snap.openrouter_key_status ?? null;
-    const openrouterError =
-      (state.openrouterKeyStaleError ?? openrouterStatus?.last_error ?? "").trim() || null;
+    const openrouterStatus = snap.openrouter_key_status ?? null;
+    const openrouterError = (openrouterStatus?.last_error ?? "").trim() || null;
     const pills = openrouterStatus
-      ? buildOpenRouterMonitorTiles(openrouterStatus, state.openrouterKeyStaleError)
+      ? buildOpenRouterMonitorTiles(openrouterStatus, openrouterError, now.getTime())
       : [];
-    if (pills.length > 0 || openrouterError) {
-      rows.push(buildLimitRowStrip("OpenRouter", true, pills, openrouterError));
-    }
+    const note = pills.length > 0 ? null : (openrouterError ?? "Unavailable");
+    rows.push(buildLimitRowStrip("OpenRouter", true, pills, note));
   }
 
   if (state.openCodeGoConfigured === true && state.openCodeGoEnabled === true) {

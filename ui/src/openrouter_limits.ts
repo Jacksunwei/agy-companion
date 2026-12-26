@@ -1,11 +1,12 @@
 import {
   attachFloatingPopoverEvents,
   createDeferredQuotaRenderer,
+  formatStaleDetail,
 } from "./codex_limits.ts";
 import { el } from "./dom.ts";
 import type { OpenRouterKeyStatusSnapshot } from "./types.ts";
 
-type SpendToneClass = "" | "is-warn" | "is-danger" | "is-disabled";
+type SpendToneClass = "" | "is-warn" | "is-danger" | "is-disabled" | "is-stale";
 
 export interface OpenRouterLimitsView {
   root: HTMLElement;
@@ -138,12 +139,15 @@ function buildMonitorSpendCell(spec: {
   ariaLabel: string;
   fillPct?: number | null;
   tone: SpendToneClass;
+  stale?: boolean;
+  staleDetail?: string | null;
   popoverTitle: string;
   popoverBadge: string;
   popoverLines: ReadonlyArray<string>;
 }): HTMLElement {
   const clsParts = ["monitor-limit-cell"];
   if (spec.tone) clsParts.push(spec.tone);
+  if (spec.stale && spec.tone !== "is-stale") clsParts.push("is-stale");
   const cell = el("div", clsParts.join(" "));
   cell.setAttribute("tabindex", "0");
 
@@ -171,24 +175,35 @@ function buildMonitorSpendCell(spec: {
     cell.setAttribute("aria-label", spec.ariaLabel);
   }
 
-  attachFloatingPopoverEvents(cell, () =>
-    buildPopoverNodes(
+  attachFloatingPopoverEvents(cell, () => {
+    const nodes = buildPopoverNodes(
       spec.popoverTitle,
       spec.popoverBadge,
       spec.tone,
       spec.popoverLines,
-    ),
-  );
+    );
+    if (spec.stale && spec.staleDetail) {
+      nodes.push(el("p", "quota-pop-note is-stale", spec.staleDetail));
+    }
+    return nodes;
+  });
   return cell;
 }
 
 export function buildOpenRouterMonitorTiles(
   status: OpenRouterKeyStatusSnapshot,
   staleError?: string | null,
+  nowMs = Date.now(),
 ): HTMLElement[] {
+  if (!Number.isFinite(status.fetched_at_ms) || status.fetched_at_ms <= 0) {
+    return [];
+  }
   const effectiveError = (staleError ?? "").trim() || (status.last_error ?? "").trim() || null;
   const isStale = effectiveError !== null;
-  const staleTone: SpendToneClass = isStale ? "is-disabled" : "";
+  const staleTone: SpendToneClass = isStale ? "is-stale" : "";
+  const staleDetail = effectiveError
+    ? formatStaleDetail(status.fetched_at_ms, effectiveError, nowMs)
+    : null;
   const hasLimit = status.limit_usd !== null && Number.isFinite(status.limit_usd);
   const byokPolicyLine = status.include_byok_in_limit
     ? "include_byok_in_limit = true: BYOK inference counts toward Key Limit."
@@ -207,12 +222,10 @@ export function buildOpenRouterMonitorTiles(
     const rounded = Math.round(remainingPct);
 
     let limitTone: SpendToneClass = staleTone;
-    if (!isStale) {
-      if (limitUsd <= 0 || remainingPct <= 0 || rounded <= 5) {
-        limitTone = "is-danger";
-      } else if (rounded <= 20) {
-        limitTone = "is-warn";
-      }
+    if (limitUsd <= 0 || remainingPct <= 0 || rounded <= 5) {
+      limitTone = "is-danger";
+    } else if (rounded <= 20) {
+      limitTone = "is-warn";
     }
 
     const cadenceDesc = status.limit_reset
@@ -226,6 +239,8 @@ export function buildOpenRouterMonitorTiles(
         ariaLabel: `Today's OpenRouter spend ${formatExactUsd(status.usage_daily_usd)}`,
         fillPct: null,
         tone: staleTone,
+        stale: isStale,
+        staleDetail,
         popoverTitle: "Today's spend (UTC)",
         popoverBadge: formatExactUsd(status.usage_daily_usd),
         popoverLines: [
@@ -241,6 +256,8 @@ export function buildOpenRouterMonitorTiles(
         ariaLabel: "OpenRouter key credit limit remaining",
         fillPct: remainingPct,
         tone: limitTone,
+        stale: isStale,
+        staleDetail,
         popoverTitle: "Key credit limit",
         popoverBadge: `${rounded}% left`,
         popoverLines: [
@@ -258,6 +275,8 @@ export function buildOpenRouterMonitorTiles(
       ariaLabel: `Today's OpenRouter spend ${formatExactUsd(status.usage_daily_usd)}`,
       fillPct: null,
       tone: staleTone,
+      stale: isStale,
+      staleDetail,
       popoverTitle: "Today's spend (UTC)",
       popoverBadge: formatExactUsd(status.usage_daily_usd),
       popoverLines: [
@@ -271,6 +290,8 @@ export function buildOpenRouterMonitorTiles(
       ariaLabel: `7-day OpenRouter spend ${formatExactUsd(status.usage_weekly_usd)}`,
       fillPct: null,
       tone: staleTone,
+      stale: isStale,
+      staleDetail,
       popoverTitle: "7-day spend",
       popoverBadge: formatExactUsd(status.usage_weekly_usd),
       popoverLines: ["OpenRouter weekly spend window (Mon 00:00 UTC)."],
@@ -281,6 +302,8 @@ export function buildOpenRouterMonitorTiles(
       ariaLabel: `30-day OpenRouter spend ${formatExactUsd(status.usage_monthly_usd)}`,
       fillPct: null,
       tone: staleTone,
+      stale: isStale,
+      staleDetail,
       popoverTitle: "30-day spend",
       popoverBadge: formatExactUsd(status.usage_monthly_usd),
       popoverLines: [
@@ -317,7 +340,7 @@ export function createOpenRouterLimitsView(): OpenRouterLimitsView {
       cadenceEl.hidden = true;
     },
     onRender: ({ status, effectiveError, cachedAge }) => {
-      if (!status) {
+      if (!status || !Number.isFinite(status.fetched_at_ms) || status.fetched_at_ms <= 0) {
         cadenceEl.textContent = "";
         cadenceEl.hidden = true;
         body.append(el("p", "codex-limit-note", effectiveError));

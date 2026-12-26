@@ -239,8 +239,8 @@ export function createOpenRouterSettingsCard(
     const zdrSaving = state.openrouterZdrSaving === true;
     const keyFeedback = state.openrouterKeyFeedback ?? null;
     const modelFeedback = state.openrouterModelFeedback ?? null;
-    const keyStatus = state.openrouterKeyStatus ?? snap?.openrouter_key_status ?? null;
-    const keyStaleError = state.openrouterKeyStaleError ?? null;
+    const keyStatus = snap?.openrouter_key_status ?? null;
+    const keyStaleError = keyStatus?.last_error ?? null;
     const catalog: ReadonlyArray<OpenRouterModelInfo> | null = state.openrouterCatalog ?? null;
     const catalogLoading = state.openrouterCatalogLoading === true;
     const catalogError = state.openrouterCatalogError ?? null;

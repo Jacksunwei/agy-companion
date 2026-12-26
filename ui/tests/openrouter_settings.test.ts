@@ -302,8 +302,6 @@ function makeState(overrides: Partial<AppState> = {}): AppState {
     openrouterClearing: false,
     openrouterKeyFeedback: null,
     openrouterModelFeedback: null,
-    openrouterKeyStatus: null,
-    openrouterKeyStaleError: null,
     openrouterCatalog: SAMPLE_CATALOG,
     openrouterCatalogTotalCount: SAMPLE_CATALOG.length,
     openrouterCatalogCodingReadyCount: SAMPLE_CATALOG.filter((m) => m.coding_ready).length,
@@ -680,7 +678,7 @@ describe("createOpenRouterSettingsCard ZDR switch, non-destructive warnings & Op
       },
       freeKeyStatus,
     );
-    ctrl.update(makeState({ snapshot: snapOff, openrouterKeyStatus: freeKeyStatus }), false);
+    ctrl.update(makeState({ snapshot: { ...snapOff, openrouter_key_status: freeKeyStatus } }), false);
 
     assert.ok(root.textContent.includes("sk-o...abcd"));
     assert.ok(root.textContent.includes("Free tier \u00b7 50/day"));
