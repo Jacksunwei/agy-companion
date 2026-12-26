@@ -615,31 +615,32 @@ async fn ollama_balance_lifecycle_clears_on_key_change_and_persists_on_test_conn
     assert!(snap_429.last_error.is_some());
     assert!(snap_429.next_allowed_poll_at_ms >= t429_before + 300_000);
 
-    // 4. 401 records last_error while preserving stale snapshot.
+    // 4. 401 is a terminal auth error: clears L1 + L2 snapshot, bumps generation, and sets last_error.
+    let gen_before_401 = server.ollama_balance.generation();
     *mode.lock().unwrap() = "401";
     let unauth_401 = server
         .test_connection_payload(TestConnectionProvider::Ollama)
         .await
         .expect("401 payload");
     assert!(!unauth_401.ok);
+    assert!(server.ollama_balance.generation() > gen_before_401);
     let snap_401 = server
         .get_settings_snapshot(None)
         .await
         .expect("snap after 401")
         .ollama_balance
-        .expect("stale preserved on 401");
-    assert_eq!(
-        snap_401
-            .snapshot
-            .as_ref()
-            .unwrap()
-            .included
-            .as_ref()
-            .unwrap()
-            .balance_usd,
-        18.5
-    );
+        .expect("401 status retained with error");
+    assert!(snap_401.snapshot.is_none());
     assert!(snap_401.last_error.is_some());
+    assert!(
+        OllamaQuotaStore::new(&usage_dir)
+            .unwrap()
+            .read()
+            .unwrap()
+            .and_then(|r| r.snapshot)
+            .is_none(),
+        "401 must clear persisted L2 snapshot so bridge readers never serve revoked-key data"
+    );
 
     // 5. Same key + unchanged base_url preserves ollama-quota.db; failed save preserves ollama-quota.db.
     server
@@ -847,5 +848,260 @@ async fn ollama_balance_lifecycle_clears_on_key_change_and_persists_on_test_conn
     );
 
     let _ = auth_store;
+    mock_handle.abort();
+}
+
+#[test]
+fn swr_quota_slot_fingerprint_preserves_l1_on_transient_error_and_clears_on_binding_change() {
+    use crate::swr_quota::{SwrQuotaSlot, compute_binding_fingerprint, sanitize_quota_error};
+
+    let slot: SwrQuotaSlot<u32> = SwrQuotaSlot::new();
+    let fp1 = compute_binding_fingerprint("ollama_secret_alpha", "https://ollama.com");
+    let fp2 = compute_binding_fingerprint("ollama_secret_beta", "https://ollama.com");
+    assert_ne!(fp1, fp2);
+    assert_eq!(
+        fp1,
+        compute_binding_fingerprint("ollama_secret_alpha", "https://ollama.com")
+    );
+
+    let (changed, needs_l2) = slot.ensure_binding(fp1);
+    assert!(!changed);
+    assert!(needs_l2);
+    let gen0 = slot.generation();
+
+    assert!(slot.apply_success(fp1, Some(gen0), 42, 1_000, 121_000));
+    let snap = slot.snapshot(fp1).expect("bound snapshot");
+    assert_eq!(snap.value, Some(42));
+    assert_eq!(snap.fetched_at_ms, Some(1_000));
+    assert_eq!(snap.last_error, None);
+
+    // Transient error preserves value and fetched_at_ms, stores sanitized error.
+    let long_err = format!("timeout\n{}\t", "x".repeat(300));
+    assert!(slot.apply_transient_error(fp1, Some(gen0), 122_000, 137_000, &long_err));
+    let stale = slot.snapshot(fp1).expect("stale snapshot");
+    assert_eq!(stale.value, Some(42));
+    assert_eq!(stale.fetched_at_ms, Some(1_000));
+    assert_eq!(stale.next_allowed_poll_at_ms, 137_000);
+    assert_eq!(
+        stale.last_error.as_deref(),
+        Some(sanitize_quota_error(&long_err).as_str())
+    );
+    assert!(stale.last_error.unwrap().len() <= 256);
+
+    // Binding change clears L1 and bumps generation.
+    let (changed, needs_l2) = slot.ensure_binding(fp2);
+    assert!(changed);
+    assert!(needs_l2);
+    assert!(slot.generation() > gen0);
+    assert!(slot.snapshot(fp1).is_none());
+    let fresh = slot.snapshot(fp2).expect("new binding snapshot");
+    assert_eq!(fresh.value, None);
+    assert_eq!(fresh.last_error, None);
+
+    // Stale generation write for old binding is rejected.
+    assert!(!slot.apply_success(fp1, Some(gen0), 99, 200_000, 320_000));
+    assert_eq!(slot.snapshot(fp2).unwrap().value, None);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn ollama_l1_survives_l2_failure_and_uses_short_backoff_on_500() {
+    let mode = Arc::new(std::sync::Mutex::new("ok"));
+    let mode_ref = Arc::clone(&mode);
+    let app = axum::Router::new().route(
+        "/api/balance",
+        axum::routing::get(move || {
+            let mode_ref = Arc::clone(&mode_ref);
+            async move {
+                match *mode_ref.lock().unwrap() {
+                    "ok" => (
+                        axum::http::StatusCode::OK,
+                        r#"{"included":{"balance_usd":12.5,"allowance_usd":20.0}}"#,
+                    ),
+                    _ => (
+                        axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+                        r#"{"error":"boom"}"#,
+                    ),
+                }
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let mock_port = listener.local_addr().unwrap().port();
+    let mock_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    tokio::task::yield_now().await;
+
+    let tmp = TempDir::new().expect("temp dir");
+    let config_path = tmp.path().join("config.json");
+    let usage_dir = tmp.path().join("usage");
+    let mut cfg = config_with_port(free_closed_port().await);
+    cfg.usage_dir = Some(usage_dir.clone());
+    cfg.providers.ollama.base_url = format!("http://127.0.0.1:{mock_port}");
+    cfg.save_secure(&config_path).expect("save config");
+    let auth_store = FileAuthStore::for_config_path(&config_path).expect("auth store");
+    auth_store
+        .save_ollama(&companion_core::OllamaCredentials::parse("ol_test_l1_key_1234").expect("key"))
+        .expect("save ollama key");
+
+    let server = isolated_ui_server(&tmp, config_path);
+
+    // Populate L1 + L2 via test_connection.
+    let res = server
+        .test_connection_payload(TestConnectionProvider::Ollama)
+        .await
+        .expect("test ok");
+    assert!(res.ok);
+
+    // Delete L2 DB to prove subsequent reads serve L1 without disappearing.
+    let db_path = companion_core::ollama_quota::OllamaQuotaStore::new(&usage_dir)
+        .expect("store")
+        .db_path()
+        .to_path_buf();
+    std::fs::remove_file(&db_path).expect("remove db");
+    let from_l1 = server
+        .get_settings_snapshot(None)
+        .await
+        .expect("snap from l1")
+        .ollama_balance
+        .expect("l1 balance");
+    assert_eq!(
+        from_l1
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .included
+            .as_ref()
+            .unwrap()
+            .balance_usd,
+        12.5
+    );
+
+    // Transient 500 preserves L1 snapshot and uses short 15s backoff (not 120s).
+    *mode.lock().unwrap() = "500";
+    let before_500 = crate::tools::current_epoch_ms();
+    let res_500 = server
+        .test_connection_payload(TestConnectionProvider::Ollama)
+        .await
+        .expect("test 500");
+    assert!(!res_500.ok);
+    let after_500 = server
+        .get_settings_snapshot(None)
+        .await
+        .expect("snap after 500")
+        .ollama_balance
+        .expect("stale l1 balance");
+    assert_eq!(
+        after_500
+            .snapshot
+            .as_ref()
+            .unwrap()
+            .included
+            .as_ref()
+            .unwrap()
+            .balance_usd,
+        12.5
+    );
+    assert!(after_500.last_error.is_some());
+    assert!(after_500.next_allowed_poll_at_ms >= before_500 + 15_000);
+    assert!(after_500.next_allowed_poll_at_ms < before_500 + 60_000);
+
+    mock_handle.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn background_ollama_401_clears_l1_and_l2_without_self_abort() {
+    let app = axum::Router::new().route(
+        "/api/balance",
+        axum::routing::get(|| async {
+            (
+                axum::http::StatusCode::UNAUTHORIZED,
+                r#"{"error":"revoked key"}"#,
+            )
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let mock_port = listener.local_addr().unwrap().port();
+    let mock_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    tokio::task::yield_now().await;
+
+    let tmp = TempDir::new().expect("temp dir");
+    let config_path = tmp.path().join("config.json");
+    let usage_dir = tmp.path().join("usage");
+    let mut cfg = config_with_port(free_closed_port().await);
+    cfg.usage_dir = Some(usage_dir.clone());
+    cfg.providers.ollama.base_url = format!("http://127.0.0.1:{mock_port}");
+    cfg.save_secure(&config_path).expect("save config");
+    let auth_store = FileAuthStore::for_config_path(&config_path).expect("auth store");
+    auth_store
+        .save_ollama(&companion_core::OllamaCredentials::parse("ol_bg_401_key_1234").expect("key"))
+        .expect("save key");
+
+    // Seed an expired balance snapshot into L2 so background refresh fires immediately.
+    use companion_core::ollama_quota::OllamaQuotaStore;
+    use companion_core::{OllamaBalanceSnapshot, OllamaIncludedUsdBalance};
+    let now_ms = crate::tools::current_epoch_ms();
+    OllamaQuotaStore::new(&usage_dir)
+        .expect("store")
+        .record_success(
+            &OllamaBalanceSnapshot {
+                included: Some(OllamaIncludedUsdBalance {
+                    balance_usd: 19.0,
+                    allowance_usd: 20.0,
+                    period_from: None,
+                    period_until: None,
+                }),
+                ..Default::default()
+            },
+            now_ms.saturating_sub(200_000),
+            now_ms.saturating_sub(1_000),
+        )
+        .expect("seed expired L2");
+
+    let server = Arc::new(isolated_ui_server(&tmp, config_path));
+    let mut snap = server
+        .get_settings_snapshot(None)
+        .await
+        .expect("initial snap");
+    assert!(snap.ollama_balance.as_ref().unwrap().snapshot.is_some());
+    let gen_before = server.ollama_balance.generation();
+
+    server.schedule_ollama_balance_refresh(&mut snap);
+    assert!(snap.ollama_balance.as_ref().unwrap().refreshing);
+
+    let mut settled = None;
+    for _ in 0..100 {
+        let s = server.get_settings_snapshot(None).await.expect("poll snap");
+        if let Some(bal) = s.ollama_balance
+            && !bal.refreshing
+            && bal.last_error.is_some()
+        {
+            settled = Some(bal);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let settled = settled.expect("background 401 should finish without self-abort");
+    assert!(server.ollama_balance.generation() > gen_before);
+    assert!(
+        settled.snapshot.is_none(),
+        "L1 snapshot must be cleared on 401"
+    );
+    assert!(
+        OllamaQuotaStore::new(&usage_dir)
+            .expect("store")
+            .read()
+            .expect("read")
+            .and_then(|r| r.snapshot)
+            .is_none(),
+        "L2 snapshot must be cleared on background 401"
+    );
+
     mock_handle.abort();
 }

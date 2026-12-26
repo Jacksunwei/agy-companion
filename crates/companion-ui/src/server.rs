@@ -15,9 +15,9 @@ use companion_core::openrouter_quota::OpenRouterQuotaStore;
 use companion_core::protocol::PROTOCOL_VERSION;
 use companion_core::{
     AuthStore, CloudCodeStatus, CodexCredentials, CodexRateLimitsSnapshot, Config, CoreError,
-    FileAuthStore, GeminiCredentials, HostPlatform, OllamaCredentials, OpenRouterCredentials,
-    ProxyHealthSummary, SecretString, StatsSnapshot, curated_codex_model_presets,
-    curated_model_presets, curated_ollama_model_presets,
+    FileAuthStore, GeminiCredentials, HostPlatform, OllamaBalanceSnapshot, OllamaCredentials,
+    OpenRouterCredentials, ProxyHealthSummary, SecretString, StatsSnapshot,
+    curated_codex_model_presets, curated_model_presets, curated_ollama_model_presets,
 };
 #[cfg(feature = "sqlite")]
 use companion_core::{CODEX_AUTH_FILENAME, inspect_auth_file_stamp};
@@ -28,6 +28,10 @@ use companion_providers::{
     OpenCodeGoUsageCache, OpenRouterCatalogCache, evaluate_health,
 };
 
+#[cfg(feature = "sqlite")]
+use crate::swr_quota::{
+    SwrQuotaL2Record, SwrQuotaSlot, compute_binding_fingerprint, normalize_binding_base_url,
+};
 use crate::types::{
     AccountPlanStatus, OllamaBalanceStatus, OpenRouterKeyStatusSnapshot, SettingsSnapshot, UiError,
     UiServerOptions,
@@ -97,6 +101,8 @@ pub struct CompanionUiServer {
     pub(crate) latched_hybrid_active: Arc<AtomicBool>,
     pub(crate) openrouter_catalog: Arc<Mutex<Option<OpenRouterCatalogSlot>>>,
     pub(crate) openrouter_key_error_streak: Arc<AtomicU32>,
+    #[cfg(feature = "sqlite")]
+    pub(crate) ollama_balance: Arc<SwrQuotaSlot<OllamaBalanceSnapshot>>,
     pub(crate) local_ollama_catalog: Arc<LocalOllamaCatalogCache>,
     pub(crate) opencode_go_usage_cache: Arc<OpenCodeGoUsageCache>,
     pub(crate) options: UiServerOptions,
@@ -157,6 +163,8 @@ impl CompanionUiServer {
             latched_hybrid_active: Arc::new(AtomicBool::new(false)),
             openrouter_catalog: Arc::new(Mutex::new(None)),
             openrouter_key_error_streak: Arc::new(AtomicU32::new(0)),
+            #[cfg(feature = "sqlite")]
+            ollama_balance: Arc::new(SwrQuotaSlot::new()),
             local_ollama_catalog,
             opencode_go_usage_cache: Arc::new(OpenCodeGoUsageCache::new()),
             options,
@@ -378,27 +386,108 @@ impl CompanionUiServer {
         cfg: &Config,
         ollama_creds: Option<&OllamaCredentials>,
     ) -> Option<OllamaBalanceStatus> {
-        let creds = ollama_creds?;
+        let Some(creds) = ollama_creds else {
+            self.ollama_balance.invalidate_and_clear();
+            return None;
+        };
         if creds.validate().is_err() {
+            self.ollama_balance.invalidate_and_clear();
             return None;
         }
         let expected_key = creds.api_key.expose().to_string();
-        let cfg = cfg.clone();
-        let store = Arc::clone(&self.auth_store);
-        tokio::task::spawn_blocking(move || {
-            let current = store.load_ollama().ok().flatten()?;
-            if current.api_key.expose() != expected_key {
-                return None;
+        let base_url = cfg.providers.ollama.base_url.clone();
+        let fingerprint =
+            compute_binding_fingerprint(&expected_key, normalize_binding_base_url(&base_url));
+        let (binding_changed, needs_l2_hydration) = self.ollama_balance.ensure_binding(fingerprint);
+
+        if binding_changed {
+            let cfg_for_clear = cfg.clone();
+            let clear_res = tokio::task::spawn_blocking(move || -> Result<(), CoreError> {
+                let usage_dir = cfg_for_clear.effective_usage_dir()?;
+                OllamaQuotaStore::new(usage_dir)?.clear()
+            })
+            .await;
+            match clear_res {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => {
+                    self.ollama_balance.log_error_transition(
+                        "ollama",
+                        crate::tools::classify_core_error_kind(&err),
+                    );
+                }
+                Err(_) => {
+                    self.ollama_balance
+                        .log_error_transition("ollama", "task_join_error");
+                }
             }
-            let cache = OllamaQuotaStore::new(cfg.effective_usage_dir().ok()?).ok()?;
-            let record = cache.read().ok().flatten()?;
-            let after = store.load_ollama().ok().flatten()?;
-            (after.api_key.expose() == expected_key)
-                .then(|| OllamaBalanceStatus::from_record(record, false))
+        }
+
+        if needs_l2_hydration {
+            let cfg_for_read = cfg.clone();
+            let store = Arc::clone(&self.auth_store);
+            let expected_key_for_read = expected_key.clone();
+            let read_res = tokio::task::spawn_blocking(
+                move || -> Result<Option<SwrQuotaL2Record<OllamaBalanceSnapshot>>, CoreError> {
+                    let current = store.load_ollama()?;
+                    if current.as_ref().map(|c| c.api_key.expose())
+                        != Some(expected_key_for_read.as_str())
+                    {
+                        return Ok(None);
+                    }
+                    let usage_dir = cfg_for_read.effective_usage_dir()?;
+                    let cache = OllamaQuotaStore::new(usage_dir)?;
+                    let Some(record) = cache.read()? else {
+                        return Ok(None);
+                    };
+                    let after = store.load_ollama()?;
+                    if after.as_ref().map(|c| c.api_key.expose())
+                        != Some(expected_key_for_read.as_str())
+                    {
+                        return Ok(None);
+                    }
+                    Ok(Some(SwrQuotaL2Record {
+                        value: record.snapshot,
+                        fetched_at_ms: record.fetched_at_ms,
+                        next_allowed_poll_at_ms: record.next_allowed_poll_at_ms,
+                        last_error: record.last_error,
+                        last_attempt_at_ms: record.last_attempt_at_ms,
+                    }))
+                },
+            )
+            .await;
+            match read_res {
+                Ok(Ok(record)) => {
+                    self.ollama_balance.hydrate_from_l2(fingerprint, record);
+                }
+                Ok(Err(err)) => {
+                    self.ollama_balance.log_error_transition(
+                        "ollama",
+                        crate::tools::classify_core_error_kind(&err),
+                    );
+                }
+                Err(_) => {
+                    self.ollama_balance
+                        .log_error_transition("ollama", "task_join_error");
+                }
+            }
+        }
+
+        let snap = self.ollama_balance.snapshot(fingerprint)?;
+        if snap.value.is_none()
+            && !snap.refreshing
+            && snap.last_error.is_none()
+            && snap.next_allowed_poll_at_ms == 0
+        {
+            return None;
+        }
+        Some(OllamaBalanceStatus {
+            snapshot: snap.value,
+            fetched_at_ms: snap.fetched_at_ms,
+            next_allowed_poll_at_ms: snap.next_allowed_poll_at_ms,
+            last_error: snap.last_error,
+            last_attempt_at_ms: snap.last_attempt_at_ms,
+            refreshing: snap.refreshing,
         })
-        .await
-        .ok()
-        .flatten()
     }
 
     #[cfg(feature = "sqlite")]

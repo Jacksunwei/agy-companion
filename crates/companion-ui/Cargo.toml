@@ -16,6 +16,7 @@ dev-debug = ["companion-core/dev-debug", "companion-providers/dev-debug"]
 [dependencies]
 companion-core.workspace = true
 companion-providers.workspace = true
+ring.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

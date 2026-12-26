@@ -24,17 +24,37 @@ use companion_providers::{
 use companion_providers::{CodexQuotaPublisher, OllamaQuotaError};
 
 use crate::server::{CompanionUiServer, LoadedCodexAuth, LoadedConfigAndAuth};
+#[cfg(feature = "sqlite")]
+use crate::swr_quota::{SwrQuotaSlot, compute_binding_fingerprint, normalize_binding_base_url};
 use crate::types::{
-    ApiKeyPatch, GetOllamaLocalModelsArgs, GetOllamaLocalModelsResult, SaveSettingsArgs,
-    SettingsSnapshot, SplitSettingsPatch, StartCodexLoginPayload, TestConnectionPayload,
-    TestConnectionProvider,
+    ApiKeyPatch, GetOllamaLocalModelsArgs, GetOllamaLocalModelsResult, OllamaBalanceStatus,
+    SaveSettingsArgs, SettingsSnapshot, SplitSettingsPatch, StartCodexLoginPayload,
+    TestConnectionPayload, TestConnectionProvider,
 };
 
 pub(crate) const MAX_TEST_CONNECTION_TIMEOUT_SECS: u64 = 15;
 #[cfg(feature = "sqlite")]
 pub const DEFAULT_OLLAMA_BALANCE_TTL_MS: u64 = 120_000;
 #[cfg(feature = "sqlite")]
+pub const OLLAMA_TRANSIENT_ERROR_BACKOFF_MS: u64 = 15_000;
+#[cfg(feature = "sqlite")]
 const MAX_OLLAMA_RETRY_AFTER_MS: u64 = 86_400_000;
+
+#[cfg(feature = "sqlite")]
+pub(crate) fn classify_core_error_kind(err: &CoreError) -> &'static str {
+    match err {
+        CoreError::Fs(fs_err) => match fs_err {
+            companion_core::FsError::SymlinkRejected { .. } => "symlink_rejected",
+            companion_core::FsError::NotRegularFile { .. } => "not_regular_file",
+            companion_core::FsError::ConcurrentModification { .. } => "concurrent_modification",
+            companion_core::FsError::NotDirectory { .. } => "not_directory",
+            companion_core::FsError::SizeLimitExceeded { .. } => "size_limit_exceeded",
+            _ => "fs_error",
+        },
+        CoreError::UsageDatabase { .. } => "sqlite_error",
+        _ => "io_error",
+    }
+}
 
 pub(crate) fn current_epoch_ms() -> u64 {
     u64::try_from(
@@ -89,12 +109,68 @@ fn restore_openrouter_creds(
 }
 
 #[cfg(feature = "sqlite")]
+fn ollama_next_poll_ms(
+    observed_at_ms: u64,
+    result: &Result<OllamaBalanceSnapshot, OllamaQuotaError>,
+) -> u64 {
+    match result {
+        Ok(_) => observed_at_ms.saturating_add(DEFAULT_OLLAMA_BALANCE_TTL_MS),
+        Err(OllamaQuotaError::RateLimited { retry_after_ms, .. }) => {
+            let cooldown_ms = retry_after_ms
+                .unwrap_or(OLLAMA_TRANSIENT_ERROR_BACKOFF_MS)
+                .clamp(OLLAMA_TRANSIENT_ERROR_BACKOFF_MS, MAX_OLLAMA_RETRY_AFTER_MS);
+            observed_at_ms.saturating_add(cooldown_ms)
+        }
+        Err(_) => observed_at_ms.saturating_add(OLLAMA_TRANSIENT_ERROR_BACKOFF_MS),
+    }
+}
+
+#[cfg(feature = "sqlite")]
+fn apply_ollama_outcome_to_l1(
+    slot: &SwrQuotaSlot<OllamaBalanceSnapshot>,
+    fingerprint: [u8; 32],
+    generation: Option<u64>,
+    observed_at_ms: u64,
+    next_allowed_ms: u64,
+    result: &Result<OllamaBalanceSnapshot, OllamaQuotaError>,
+    abort_in_flight: bool,
+) -> bool {
+    match result {
+        Ok(snapshot) => slot.apply_success(
+            fingerprint,
+            generation,
+            snapshot.clone(),
+            observed_at_ms,
+            next_allowed_ms,
+        ),
+        // Terminal auth error (HTTP 401): clear L1 snapshot and bump generation.
+        Err(OllamaQuotaError::NotAuthenticated(msg)) => slot.clear_on_auth_error(
+            fingerprint,
+            generation,
+            observed_at_ms,
+            next_allowed_ms,
+            msg,
+            abort_in_flight,
+        ),
+        // Transient errors (network/DNS/wake/429/5xx/403/invalid payload): preserve L1 snapshot.
+        Err(err) => slot.apply_transient_error(
+            fingerprint,
+            generation,
+            observed_at_ms,
+            next_allowed_ms,
+            &err.to_string(),
+        ),
+    }
+}
+
+#[cfg(feature = "sqlite")]
 fn persist_ollama_balance_outcome(
     config_path: &std::path::Path,
     auth_store: &dyn AuthStore,
     tested_key: &str,
     tested_base_url: &str,
     observed_at_ms: u64,
+    next_allowed_ms: u64,
     result: &Result<OllamaBalanceSnapshot, OllamaQuotaError>,
 ) -> Result<(), CoreError> {
     let current_cfg = Config::load_or_default(config_path)?;
@@ -102,7 +178,8 @@ fn persist_ollama_balance_outcome(
         return Ok(());
     };
     if current_creds.api_key.expose() != tested_key
-        || current_cfg.providers.ollama.base_url != tested_base_url
+        || normalize_binding_base_url(&current_cfg.providers.ollama.base_url)
+            != normalize_binding_base_url(tested_base_url)
         || current_creds.validate().is_err()
     {
         return Ok(());
@@ -110,24 +187,17 @@ fn persist_ollama_balance_outcome(
     let usage_dir = current_cfg.effective_usage_dir()?;
     let store = OllamaQuotaStore::new(usage_dir)?;
     match result {
-        Ok(snapshot) => {
-            let next_allowed = observed_at_ms.saturating_add(DEFAULT_OLLAMA_BALANCE_TTL_MS);
-            store.record_success(snapshot, observed_at_ms, next_allowed)
+        Ok(snapshot) => store.record_success(snapshot, observed_at_ms, next_allowed_ms),
+        Err(OllamaQuotaError::NotAuthenticated(msg)) => {
+            // Clear persisted balance immediately so cross-process bridge readers never serve a
+            // revoked key's stale balance as ready.
+            store.clear()?;
+            store.record_error_cooldown(observed_at_ms, next_allowed_ms, msg)
         }
-        Err(OllamaQuotaError::RateLimited {
-            retry_after_ms,
-            message,
-        }) => {
-            let cooldown_ms = retry_after_ms
-                .unwrap_or(DEFAULT_OLLAMA_BALANCE_TTL_MS)
-                .clamp(DEFAULT_OLLAMA_BALANCE_TTL_MS, MAX_OLLAMA_RETRY_AFTER_MS);
-            let next_allowed = observed_at_ms.saturating_add(cooldown_ms);
-            store.record_error_cooldown(observed_at_ms, next_allowed, message)
+        Err(OllamaQuotaError::RateLimited { message, .. }) => {
+            store.record_error_cooldown(observed_at_ms, next_allowed_ms, message)
         }
-        Err(err) => {
-            let next_allowed = observed_at_ms.saturating_add(DEFAULT_OLLAMA_BALANCE_TTL_MS);
-            store.record_error_cooldown(observed_at_ms, next_allowed, &err.to_string())
-        }
+        Err(err) => store.record_error_cooldown(observed_at_ms, next_allowed_ms, &err.to_string()),
     }
 }
 
@@ -204,8 +274,8 @@ impl CompanionUiServer {
         let write_guard = self.config_write_lock.lock().await;
         let config_path = self.config_path.clone();
         let auth_store = Arc::clone(&self.auth_store);
-        let save_outcome =
-            tokio::task::spawn_blocking(move || -> Result<(LoadedConfigAndAuth, bool), String> {
+        let save_outcome = tokio::task::spawn_blocking(
+            move || -> Result<(LoadedConfigAndAuth, bool, bool), String> {
                 let (mut cfg, migrated) = Config::load_or_default_with_migrated(&config_path)
                     .map_err(|err| err.to_string())?;
                 let prev_ollama_base_url = cfg.providers.ollama.base_url.clone();
@@ -341,19 +411,19 @@ impl CompanionUiServer {
                     return Err(err.to_string());
                 }
 
+                let ollama_endpoint_changed = ollama_key_changed || ollama_base_url_changed;
                 #[cfg(feature = "sqlite")]
-                if (ollama_key_changed || ollama_base_url_changed)
+                if ollama_endpoint_changed
                     && let Ok(usage_dir) = cfg.effective_usage_dir()
                     && let Ok(store) = OllamaQuotaStore::new(usage_dir)
                     && let Err(err) = store.clear()
                 {
-                    tracing::debug!(
-                        error = %err,
+                    tracing::warn!(
+                        provider = "ollama",
+                        error_kind = classify_core_error_kind(&err),
                         "failed to clear ollama-quota.db after settings change"
                     );
                 }
-                #[cfg(not(feature = "sqlite"))]
-                let _ = (ollama_key_changed, ollama_base_url_changed);
 
                 let openrouter_endpoint_changed =
                     openrouter_key_changed || openrouter_base_url_changed;
@@ -377,14 +447,29 @@ impl CompanionUiServer {
                         ollama_creds,
                         openrouter_creds,
                     },
+                    ollama_endpoint_changed,
                     openrouter_endpoint_changed,
                 ))
-            })
-            .await
-            .map_err(|err| format!("save_settings task failed: {err}"))?;
-        drop(write_guard);
-
-        let (loaded, openrouter_endpoint_changed) = save_outcome?;
+            },
+        )
+        .await
+        .map_err(|err| format!("save_settings task failed: {err}"))?;
+        let (loaded, _ollama_endpoint_changed, openrouter_endpoint_changed) = match save_outcome {
+            Ok(val) => {
+                #[cfg(feature = "sqlite")]
+                if val.1 {
+                    self.ollama_balance.invalidate_and_clear();
+                }
+                drop(write_guard);
+                val
+            }
+            Err(err) => {
+                drop(write_guard);
+                return Err(err);
+            }
+        };
+        #[cfg(not(feature = "sqlite"))]
+        let _ = _ollama_endpoint_changed;
         if openrouter_endpoint_changed {
             self.openrouter_key_error_streak.store(0, Ordering::Relaxed);
             *self
@@ -602,34 +687,62 @@ impl CompanionUiServer {
                     let finish_ms = current_epoch_ms().max(now_ms);
                     let tested_key = creds.api_key.expose().to_string();
                     let tested_base_url = cfg.providers.ollama.base_url.clone();
+                    let fingerprint = compute_binding_fingerprint(
+                        &tested_key,
+                        normalize_binding_base_url(&tested_base_url),
+                    );
+                    let next_allowed_ms = ollama_next_poll_ms(finish_ms, &balance_result);
                     let write_guard = self.config_write_lock.lock().await;
                     let config_path = self.config_path.clone();
                     let auth_store = Arc::clone(&self.auth_store);
-                    let persist_res = tokio::task::spawn_blocking(move || {
-                        persist_ollama_balance_outcome(
-                            &config_path,
-                            auth_store.as_ref(),
-                            &tested_key,
-                            &tested_base_url,
-                            finish_ms,
-                            &balance_result,
-                        )
-                    })
-                    .await;
+                    let slot = Arc::clone(&self.ollama_balance);
+                    let persist_res =
+                        tokio::task::spawn_blocking(move || -> Result<(), CoreError> {
+                            // Verify persisted (key, base_url) still matches before mutating L1 or L2
+                            // so a stale test_connection probe cannot overwrite a newer binding.
+                            let current_cfg = Config::load_or_default(&config_path)?;
+                            let Some(current_creds) = auth_store.load_ollama()? else {
+                                return Ok(());
+                            };
+                            if current_creds.api_key.expose() != tested_key
+                                || normalize_binding_base_url(
+                                    &current_cfg.providers.ollama.base_url,
+                                ) != normalize_binding_base_url(&tested_base_url)
+                                || current_creds.validate().is_err()
+                            {
+                                return Ok(());
+                            }
+                            let _ = slot.ensure_binding(fingerprint);
+                            let _ = apply_ollama_outcome_to_l1(
+                                &slot,
+                                fingerprint,
+                                None,
+                                finish_ms,
+                                next_allowed_ms,
+                                &balance_result,
+                                true,
+                            );
+                            persist_ollama_balance_outcome(
+                                &config_path,
+                                auth_store.as_ref(),
+                                &tested_key,
+                                &tested_base_url,
+                                finish_ms,
+                                next_allowed_ms,
+                                &balance_result,
+                            )
+                        })
+                        .await;
                     drop(write_guard);
                     match persist_res {
                         Ok(Ok(())) => {}
                         Ok(Err(err)) => {
-                            tracing::debug!(
-                                error = %err,
-                                "Ollama balance observation from test_connection not cached"
-                            );
+                            self.ollama_balance
+                                .log_error_transition("ollama", classify_core_error_kind(&err));
                         }
-                        Err(err) => {
-                            tracing::warn!(
-                                error = %err,
-                                "Ollama balance persistence task failed"
-                            );
+                        Err(_) => {
+                            self.ollama_balance
+                                .log_error_transition("ollama", "task_join_error");
                         }
                     }
                 }
@@ -722,8 +835,59 @@ impl CompanionUiServer {
         }
     }
 
+    /// Triggers a non-blocking single-flight background refresh for Ollama balance when the
+    /// current L1 slot is due. Owned by `CompanionUiServer` so all callers share one L1 slot.
+    pub fn schedule_ollama_balance_refresh(self: &Arc<Self>, snapshot: &mut SettingsSnapshot) {
+        #[cfg(not(feature = "sqlite"))]
+        {
+            let _ = snapshot;
+        }
+        #[cfg(feature = "sqlite")]
+        {
+            if !snapshot.config.providers.ollama.api_key_configured {
+                self.ollama_balance.invalidate_and_clear();
+                snapshot.ollama_balance = None;
+                return;
+            }
+            let now_ms = current_epoch_ms();
+            if let Some((fingerprint, generation)) =
+                self.ollama_balance.begin_refresh_current(now_ms)
+            {
+                let ui = Arc::clone(self);
+                let slot = Arc::clone(&self.ollama_balance);
+                let handle = tokio::spawn(async move {
+                    let _guard = slot.refresh_reset_guard(generation);
+                    let _flight = slot.single_flight().lock().await;
+                    if !slot.is_generation_current(fingerprint, generation) {
+                        return;
+                    }
+                    ui.poll_ollama_balance_inner(Some((fingerprint, generation)))
+                        .await;
+                });
+                self.ollama_balance
+                    .attach_abort_handle(generation, handle.abort_handle());
+            }
+            if self.ollama_balance.is_refreshing() {
+                match snapshot.ollama_balance.as_mut() {
+                    Some(bal) => bal.refreshing = true,
+                    None => {
+                        snapshot.ollama_balance = Some(OllamaBalanceStatus {
+                            refreshing: true,
+                            ..Default::default()
+                        });
+                    }
+                }
+            }
+        }
+    }
+
     #[cfg(feature = "sqlite")]
     pub async fn poll_ollama_balance_if_due(&self) {
+        self.poll_ollama_balance_inner(None).await;
+    }
+
+    #[cfg(feature = "sqlite")]
+    async fn poll_ollama_balance_inner(&self, expected_binding: Option<([u8; 32], u64)>) {
         let Ok(LoadedConfigAndAuth {
             cfg, ollama_creds, ..
         }) = self.load_config_and_auth_blocking().await
@@ -731,26 +895,68 @@ impl CompanionUiServer {
             return;
         };
         let Some(creds) = ollama_creds else {
+            self.ollama_balance.invalidate_and_clear();
             return;
         };
         if creds.validate().is_err() {
+            self.ollama_balance.invalidate_and_clear();
             return;
         }
 
+        let tested_key = creds.api_key.expose().to_string();
+        let tested_base_url = cfg.providers.ollama.base_url.clone();
+        let fingerprint =
+            compute_binding_fingerprint(&tested_key, normalize_binding_base_url(&tested_base_url));
+        let expected_gen = match expected_binding {
+            Some((expected_fp, expected_gen)) => {
+                if expected_fp != fingerprint
+                    || !self
+                        .ollama_balance
+                        .is_generation_current(expected_fp, expected_gen)
+                {
+                    return;
+                }
+                Some(expected_gen)
+            }
+            None => {
+                let _ = self.ollama_balance.ensure_binding(fingerprint);
+                None
+            }
+        };
+
         let now_ms = current_epoch_ms();
-        let cfg_for_due = cfg.clone();
-        let due = tokio::task::spawn_blocking(move || -> Result<bool, CoreError> {
-            let usage_dir = cfg_for_due.effective_usage_dir()?;
-            let store = OllamaQuotaStore::new(usage_dir)?;
-            let Some(existing) = store.read()? else {
-                return Ok(true);
-            };
-            Ok(now_ms >= existing.next_allowed_poll_at_ms)
-        })
-        .await;
-        match due {
-            Ok(Ok(true)) => {}
-            _ => return,
+        let l1_due = self
+            .ollama_balance
+            .snapshot(fingerprint)
+            .is_none_or(|s| now_ms >= s.next_allowed_poll_at_ms);
+        if !l1_due {
+            return;
+        }
+
+        // Cross-process guard: respect an L2 cooldown written by another process.
+        if expected_binding.is_none() {
+            let cfg_for_due = cfg.clone();
+            let due = tokio::task::spawn_blocking(move || -> Result<bool, CoreError> {
+                let usage_dir = cfg_for_due.effective_usage_dir()?;
+                let store = OllamaQuotaStore::new(usage_dir)?;
+                let Some(existing) = store.read()? else {
+                    return Ok(true);
+                };
+                Ok(now_ms >= existing.next_allowed_poll_at_ms)
+            })
+            .await;
+            match due {
+                Ok(Ok(true)) => {}
+                Ok(Ok(false)) => return,
+                Ok(Err(err)) => {
+                    self.ollama_balance
+                        .log_error_transition("ollama", classify_core_error_kind(&err));
+                }
+                Err(_) => {
+                    self.ollama_balance
+                        .log_error_transition("ollama", "task_join_error");
+                }
+            }
         }
 
         let timeout = self
@@ -777,26 +983,57 @@ impl CompanionUiServer {
             .fetch_balance_at(fetch_start_ms)
             .await;
         let finish_ms = current_epoch_ms().max(fetch_start_ms);
+        let next_allowed_ms = ollama_next_poll_ms(finish_ms, &balance_result);
 
-        let tested_key = creds.api_key.expose().to_string();
-        let tested_base_url = cfg.providers.ollama.base_url.clone();
         let write_guard = self.config_write_lock.lock().await;
+        if let Some(generation) = expected_gen
+            && !self
+                .ollama_balance
+                .is_generation_current(fingerprint, generation)
+        {
+            drop(write_guard);
+            return;
+        }
+        // Persist L2 before clearing L1's `refreshing` flag so observers never see a settled
+        // 401/success in L1 before L2 write-through has committed.
         let config_path = self.config_path.clone();
         let auth_store = Arc::clone(&self.auth_store);
+        let tested_key_c = tested_key.clone();
+        let tested_base_url_c = tested_base_url.clone();
+        let result_for_l2 = balance_result.clone();
         let persist_res = tokio::task::spawn_blocking(move || {
             persist_ollama_balance_outcome(
                 &config_path,
                 auth_store.as_ref(),
-                &tested_key,
-                &tested_base_url,
+                &tested_key_c,
+                &tested_base_url_c,
                 finish_ms,
-                &balance_result,
+                next_allowed_ms,
+                &result_for_l2,
             )
         })
         .await;
+        let abort_in_flight = expected_binding.is_none();
+        let _applied_l1 = apply_ollama_outcome_to_l1(
+            &self.ollama_balance,
+            fingerprint,
+            expected_gen,
+            finish_ms,
+            next_allowed_ms,
+            &balance_result,
+            abort_in_flight,
+        );
         drop(write_guard);
-        if let Ok(Err(err)) = persist_res {
-            tracing::debug!(error = %err, "background Ollama balance poll not cached");
+        match persist_res {
+            Ok(Ok(())) => {}
+            Ok(Err(err)) => {
+                self.ollama_balance
+                    .log_error_transition("ollama", classify_core_error_kind(&err));
+            }
+            Err(_) => {
+                self.ollama_balance
+                    .log_error_transition("ollama", "task_join_error");
+            }
         }
     }
 

@@ -63,11 +63,46 @@ pub(super) fn sqlite_related_paths(db_path: &Path) -> [PathBuf; 4] {
     ]
 }
 
+fn validate_sidecar_with_retry<F, S>(
+    path: &Path,
+    mut inspect_fn: F,
+    mut sleep_fn: S,
+) -> Result<(), CoreError>
+where
+    F: FnMut(&Path, Option<u64>) -> Result<Option<fs::Metadata>, FsError>,
+    S: FnMut(Duration),
+{
+    for attempt in 1..=SIDECAR_TIGHTEN_MAX_ATTEMPTS {
+        match inspect_fn(path, None) {
+            Ok(_) => return Ok(()),
+            Err(FsError::ConcurrentModification { .. })
+                if attempt < SIDECAR_TIGHTEN_MAX_ATTEMPTS =>
+            {
+                sleep_fn(SIDECAR_TIGHTEN_RETRY_DELAY);
+            }
+            Err(FsError::Io { ref source, .. })
+                if source.kind() == std::io::ErrorKind::NotFound
+                    && attempt < SIDECAR_TIGHTEN_MAX_ATTEMPTS =>
+            {
+                sleep_fn(SIDECAR_TIGHTEN_RETRY_DELAY);
+            }
+            Err(err) => return Err(err.into()),
+        }
+    }
+    unreachable!("SIDECAR_TIGHTEN_MAX_ATTEMPTS >= 1 always returns inside loop")
+}
+
 pub(crate) fn validate_sqlite_paths(db_path: &Path) -> Result<Option<fs::Metadata>, CoreError> {
     let paths = sqlite_related_paths(db_path);
+    // Keep the main `.db` file strict 1-shot fail-closed; retry only ephemeral sidecars
+    // (`-wal`, `-shm`, `-journal`) on ConcurrentModification or transient NotFound.
     let db_meta = fs_safe::inspect_regular_file_if_exists(&paths[0], None)?;
     for sidecar in &paths[1..] {
-        let _ = fs_safe::inspect_regular_file_if_exists(sidecar, None)?;
+        validate_sidecar_with_retry(
+            sidecar,
+            fs_safe::inspect_regular_file_if_exists,
+            std::thread::sleep,
+        )?;
     }
     Ok(db_meta)
 }

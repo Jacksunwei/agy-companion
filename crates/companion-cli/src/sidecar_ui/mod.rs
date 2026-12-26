@@ -16,7 +16,7 @@ use companion_ui::types::{
 };
 use companion_ui::{
     CompanionUiServer, GetUsageArgs, SaveSettingsArgs, SettingsSnapshot, TestConnectionArgs,
-    TestConnectionProvider, UiServerOptions, UpdateLifecycleState, UpdateStatusSnapshot,
+    UiServerOptions, UpdateLifecycleState, UpdateStatusSnapshot,
 };
 use http::{HeaderMap, HeaderValue, StatusCode, header};
 use serde::Deserialize;
@@ -32,7 +32,7 @@ mod caches;
 #[cfg(feature = "dev-debug")]
 mod dev_debug;
 pub(crate) mod ls_snapshot;
-use caches::{AntigravitySubscriptionCache, OllamaBalanceCache, SessionUsageCache};
+use caches::{AntigravitySubscriptionCache, SessionUsageCache};
 
 pub const SIDECAR_WEB_PORT_ENV: &str = "ANTIGRAVITY_SIDECAR_WEB_PORT";
 pub const SIDECAR_UI_TOKEN_ENV: &str = "ANTIGRAVITY_SIDECAR_UI_TOKEN";
@@ -67,7 +67,6 @@ struct SidecarUiState {
     auth_store: Option<Arc<dyn AuthStore>>,
     ls_collector: Option<LsCollectorHandle>,
     antigravity_subscription: Option<Arc<AntigravitySubscriptionCache>>,
-    ollama_balance: Arc<OllamaBalanceCache>,
     session_usage: Arc<SessionUsageCache>,
     update_manager: Option<Arc<UpdateManager>>,
     reopen_manager: Option<Arc<ReopenManager>>,
@@ -132,7 +131,7 @@ async fn apply_sidecar_overlays(
     conversation_id: Option<&str>,
 ) -> SettingsSnapshot {
     let mut snapshot = apply_ls_telemetry_overlay(state, snapshot, conversation_id).await;
-    state.ollama_balance.overlay(&mut snapshot);
+    state.ui.schedule_ollama_balance_refresh(&mut snapshot);
     // DB-backed totals, attached whatever the LS collector state is: the value comes from
     // `usage.db` alone, so an inactive or unauthenticated LS must not blank it. Unscoped
     // requests leave the field `None` rather than reporting some other conversation.
@@ -463,20 +462,12 @@ async fn save_settings_handler(
     };
     let check_for_updates = settings.check_for_updates;
     let affects_catalog = save_settings_affects_catalog(&settings);
-    let ollama_mutated = settings
-        .providers
-        .as_ref()
-        .and_then(|p| p.ollama.as_ref())
-        .is_some_and(|o| o.api_key.is_some() || o.base_url.is_some());
     match state
         .ui
         .save_settings_snapshot(settings, conversation_id.as_deref())
         .await
     {
         Ok(mut snapshot) => {
-            if ollama_mutated {
-                state.ollama_balance.invalidate();
-            }
             // Notify UpdateManager only after config.json persisted cleanly so rejected saves
             // never mutate in-memory state and re-enabled background checks never race stale disk.
             if let (Some(enabled), Some(manager)) =
@@ -564,9 +555,6 @@ async fn test_connection_handler(
             }
         }
     };
-    if args.provider == TestConnectionProvider::Ollama {
-        state.ollama_balance.invalidate();
-    }
     match state.ui.test_connection_payload(args.provider).await {
         Ok(payload) => api_ok(&payload),
         Err(msg) => api_error(StatusCode::BAD_REQUEST, msg),
@@ -1035,7 +1023,6 @@ fn build_sidecar_ui_router_inner(
     reopen_manager: Option<Arc<ReopenManager>>,
     #[cfg(test)] ls_refresh_platform_override: Option<HostPlatform>,
 ) -> Router {
-    let ollama_balance = Arc::new(OllamaBalanceCache::new(Arc::clone(&ui)));
     let session_usage = Arc::new(SessionUsageCache::new(Arc::clone(&ui)));
     let state = SidecarUiState {
         ui,
@@ -1049,7 +1036,6 @@ fn build_sidecar_ui_router_inner(
         antigravity_subscription: ls_collector
             .as_ref()
             .map(|c| Arc::new(AntigravitySubscriptionCache::new(c.ls_client().clone()))),
-        ollama_balance,
         session_usage,
         ls_collector,
         update_manager,

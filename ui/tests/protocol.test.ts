@@ -1216,6 +1216,24 @@ describe("formatCaughtError, normalizeHostPlatform & validateApiKey", () => {
       refreshing: true,
     });
 
+    // Malformed snapshot preserves refreshing / last_error metadata instead of dropping status
+    assert.deepEqual(
+      parseOllamaBalanceStatus({
+        snapshot: { included: { balance_usd: -1, allowance_usd: 10 } },
+        refreshing: true,
+        last_error: "temporary error",
+        next_allowed_poll_at_ms: 5000,
+      }),
+      {
+        snapshot: null,
+        fetched_at_ms: null,
+        next_allowed_poll_at_ms: 5000,
+        last_error: "temporary error",
+        last_attempt_at_ms: null,
+        refreshing: true,
+      },
+    );
+
     // Malformed ollama_balance fails safe to null without invalidating SettingsSnapshot
     for (const bad of ["bad", 123, [], { snapshot: { included: { balance_usd: -1, allowance_usd: 10 } } }]) {
       const snap = parseSettingsSnapshot({ ...active, ollama_balance: bad });

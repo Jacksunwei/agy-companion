@@ -4,11 +4,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use companion_core::SessionUsage;
 use companion_providers::{LsClient, LsError};
-use companion_ui::{
-    AntigravitySubscription, AntigravitySubscriptionState, CompanionUiServer, OllamaBalanceStatus,
-    SettingsSnapshot,
-};
-use tokio::task::AbortHandle;
+use companion_ui::{AntigravitySubscription, AntigravitySubscriptionState, CompanionUiServer};
 
 /// Short-lived cache for the DB-backed session totals.
 ///
@@ -103,34 +99,6 @@ impl SessionUsageCache {
     }
 }
 
-pub(super) struct OllamaBalanceCache {
-    ui: Arc<CompanionUiServer>,
-    single_flight: Arc<tokio::sync::Mutex<()>>,
-    state: Mutex<OllamaBalanceCacheState>,
-}
-
-#[derive(Default)]
-struct OllamaBalanceCacheState {
-    generation: u64,
-    refreshing: bool,
-    in_flight: Option<AbortHandle>,
-}
-
-struct RefreshResetGuard {
-    cache: Arc<OllamaBalanceCache>,
-    generation: u64,
-}
-
-impl Drop for RefreshResetGuard {
-    fn drop(&mut self) {
-        let mut state = self.cache.lock_state();
-        if state.generation == self.generation {
-            state.refreshing = false;
-            state.in_flight = None;
-        }
-    }
-}
-
 fn current_epoch_ms() -> u64 {
     u64::try_from(
         SystemTime::now()
@@ -144,73 +112,6 @@ fn current_epoch_ms() -> u64 {
 fn is_epoch_fresh(fetched_at_ms: u64, now_ms: u64, ttl: Duration) -> bool {
     let ttl_ms = u64::try_from(ttl.as_millis()).unwrap_or(u64::MAX);
     now_ms >= fetched_at_ms && (now_ms - fetched_at_ms) < ttl_ms
-}
-
-impl OllamaBalanceCache {
-    pub(super) fn new(ui: Arc<CompanionUiServer>) -> Self {
-        Self {
-            ui,
-            single_flight: Arc::new(tokio::sync::Mutex::new(())),
-            state: Mutex::new(OllamaBalanceCacheState::default()),
-        }
-    }
-
-    fn lock_state(&self) -> MutexGuard<'_, OllamaBalanceCacheState> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
-    }
-
-    pub(super) fn invalidate(&self) {
-        let mut state = self.lock_state();
-        state.generation = state.generation.wrapping_add(1);
-        state.refreshing = false;
-        if let Some(handle) = state.in_flight.take() {
-            handle.abort();
-        }
-    }
-
-    pub(super) fn overlay(self: &Arc<Self>, snapshot: &mut SettingsSnapshot) {
-        if !snapshot.config.providers.ollama.api_key_configured {
-            snapshot.ollama_balance = None;
-            return;
-        }
-        let now_ms = current_epoch_ms();
-        let due = match snapshot.ollama_balance.as_ref() {
-            Some(status) => now_ms >= status.next_allowed_poll_at_ms,
-            None => true,
-        };
-
-        let mut state = self.lock_state();
-        if !state.refreshing && due {
-            state.refreshing = true;
-            let generation = state.generation;
-            let cache = Arc::clone(self);
-            let handle = tokio::spawn(async move {
-                let _guard = RefreshResetGuard {
-                    cache: Arc::clone(&cache),
-                    generation,
-                };
-                let _flight = cache.single_flight.lock().await;
-                let still_current = cache.lock_state().generation == generation;
-                if !still_current {
-                    return;
-                }
-                cache.ui.poll_ollama_balance_if_due().await;
-            });
-            state.in_flight = Some(handle.abort_handle());
-        }
-
-        if state.refreshing {
-            match snapshot.ollama_balance.as_mut() {
-                Some(bal) => bal.refreshing = true,
-                None => {
-                    snapshot.ollama_balance = Some(OllamaBalanceStatus {
-                        refreshing: true,
-                        ..Default::default()
-                    });
-                }
-            }
-        }
-    }
 }
 
 /// Panel polls `get_settings` every few seconds; quota buckets move on 5h/weekly windows,

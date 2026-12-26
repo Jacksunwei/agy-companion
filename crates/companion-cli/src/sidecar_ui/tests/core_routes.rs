@@ -1129,7 +1129,6 @@ async fn overlays_attach_session_usage_only_for_a_scoped_request() {
         auth_store: None,
         ls_collector: None,
         antigravity_subscription: None,
-        ollama_balance: Arc::new(OllamaBalanceCache::new(Arc::clone(&ui))),
         session_usage: Arc::new(SessionUsageCache::new(Arc::clone(&ui))),
         update_manager: None,
         reopen_manager: None,

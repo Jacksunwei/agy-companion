@@ -132,7 +132,8 @@ describe("Monitor Usage limits card", () => {
     });
     assert.equal(buildMonitorLimitsCard(suppressedState, FIXED_NOW), null);
 
-    // Enabled models without quota payloads also render nothing.
+    // Enabled models without quota payloads: header-driven Codex stays hidden, while
+    // poll-backed Ollama keeps its row visible as "Unavailable" so layout never jumps.
     const emptyQuotaState = makeLimitsState({
       snapshot: baseSnapshot({
         config: {
@@ -158,7 +159,12 @@ describe("Monitor Usage limits card", () => {
         },
       }),
     });
-    assert.equal(buildMonitorLimitsCard(emptyQuotaState, FIXED_NOW), null);
+    const emptyCard = buildMonitorLimitsCard(emptyQuotaState, FIXED_NOW) as unknown as FakeElement | null;
+    assert.ok(emptyCard !== null);
+    const emptyRows = emptyCard.querySelectorAll(".monitor-limit-row");
+    assert.equal(emptyRows.length, 1);
+    assert.equal(emptyRows[0].querySelector(".monitor-limit-label")?.textContent, "Ollama");
+    assert.equal(emptyRows[0].querySelector(".monitor-limit-note")?.textContent, "Unavailable");
   });
 
   it("renders uncapped OpenRouter spend cells (1d, 7d, 30d) when limit_usd is null", () => {
@@ -880,5 +886,112 @@ describe("Monitor Usage limits card", () => {
 
     assert.match(css, /@media\s*\(prefers-contrast:\s*more\)[\s\S]*\.monitor-limit-cell\s*\{/);
     assert.match(css, /@media\s*\(prefers-reduced-motion:\s*reduce\)[\s\S]*\.monitor-limit-cell\b/);
+  });
+
+  it("keeps Ollama row visible across loading, stale-on-error (.is-stale + popover), zero-tile ($0/$0), and ignores volatile poll timestamps in signature", () => {
+    const base = baseSnapshot();
+    const ollamaEnabledCfg = {
+      ...base.config,
+      providers: {
+        ...base.config.providers,
+        ollama: {
+          ...base.config.providers.ollama,
+          api_key_configured: true,
+          enabled_models: ["kimi-k3.1-pro"],
+        },
+      },
+    };
+
+    // 1. Cold-start loading -> "Loading…"
+    const loadingState = makeLimitsState({
+      snapshot: baseSnapshot({
+        config: ollamaEnabledCfg,
+        ollama_balance: {
+          snapshot: null,
+          fetched_at_ms: null,
+          next_allowed_poll_at_ms: 0,
+          last_attempt_at_ms: null,
+          refreshing: true,
+          last_error: null,
+        },
+      }),
+    });
+    const loadingCard = buildMonitorLimitsCard(loadingState, FIXED_NOW) as unknown as FakeElement;
+    assert.equal(loadingCard.querySelector(".monitor-limit-label")?.textContent, "Ollama");
+    assert.equal(loadingCard.querySelector(".monitor-limit-note")?.textContent, "Loading\u2026");
+
+    // 2. Zero-tile ($0/$0) payload -> stays visible as "Unavailable" (or last_error)
+    const zeroTileState = makeLimitsState({
+      snapshot: baseSnapshot({
+        config: ollamaEnabledCfg,
+        ollama_balance: {
+          snapshot: {
+            included: { balance_usd: 0, allowance_usd: 0, period_until: FUTURE_ISO },
+            purchased_balance_usd: 0,
+            session: null,
+            weekly: null,
+            plan_tier: "free",
+          },
+          fetched_at_ms: FIXED_NOW_MS - 60_000,
+          next_allowed_poll_at_ms: FIXED_NOW_MS + 60_000,
+          last_attempt_at_ms: FIXED_NOW_MS - 60_000,
+          refreshing: false,
+          last_error: null,
+        },
+      }),
+    });
+    const zeroCard = buildMonitorLimitsCard(zeroTileState, FIXED_NOW) as unknown as FakeElement;
+    assert.equal(zeroCard.querySelector(".monitor-limit-label")?.textContent, "Ollama");
+    assert.equal(zeroCard.querySelector(".monitor-limit-note")?.textContent, "Unavailable");
+
+    // 3. Stale cached tiles + transient error -> .is-stale (distinct from .is-disabled) + popover detail
+    const staleState = makeLimitsState({
+      snapshot: baseSnapshot({
+        config: ollamaEnabledCfg,
+        ollama_balance: {
+          snapshot: {
+            included: { balance_usd: 15, allowance_usd: 20, period_until: FUTURE_ISO },
+            purchased_balance_usd: 5,
+            session: null,
+            weekly: null,
+            plan_tier: "pro",
+          },
+          fetched_at_ms: FIXED_NOW_MS - 5 * 60_000,
+          next_allowed_poll_at_ms: FIXED_NOW_MS + 15_000,
+          last_attempt_at_ms: FIXED_NOW_MS - 5_000,
+          refreshing: false,
+          last_error: "network timeout",
+        },
+      }),
+    });
+    const staleCard = buildMonitorLimitsCard(staleState, FIXED_NOW) as unknown as FakeElement;
+    const staleCells = staleCard.querySelectorAll(".monitor-limit-cell");
+    assert.equal(staleCells.length, 2);
+    assert.equal(staleCells[0].classList.contains("is-stale"), true);
+    assert.equal(staleCells[0].classList.contains("is-disabled"), false);
+    assert.equal(staleCells[1].classList.contains("is-stale"), true);
+
+    env.document.body.append(staleCard);
+    staleCells[0].focus();
+    const pop = env.document.getElementById("quota-popover") as FakeElement | null;
+    assert.ok(pop !== null && pop.classList.contains("visible"));
+    assert.match(pop.textContent, /Cached 5m ago \u00b7 network timeout/);
+    staleCells[0].blur();
+
+    // 4. Volatile timestamps (last_attempt_at_ms, next_allowed_poll_at_ms) do NOT change signature
+    const staleTickState = makeLimitsState({
+      snapshot: baseSnapshot({
+        config: ollamaEnabledCfg,
+        ollama_balance: {
+          ...staleState.snapshot!.ollama_balance!,
+          last_attempt_at_ms: FIXED_NOW_MS - 1_000,
+          next_allowed_poll_at_ms: FIXED_NOW_MS + 30_000,
+        },
+      }),
+    });
+    assert.equal(
+      JSON.stringify(monitorLimitsSignature(staleState, FIXED_NOW_MS)),
+      JSON.stringify(monitorLimitsSignature(staleTickState, FIXED_NOW_MS)),
+    );
   });
 });

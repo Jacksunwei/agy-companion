@@ -73,8 +73,40 @@ export interface QuotaRowInput {
   remainingPercent: number;
   resetsAtMs: number | null;
   disabled?: boolean;
+  stale?: boolean;
+  staleDetail?: string | null;
   subtext?: string | null;
   detailLines?: ReadonlyArray<string>;
+}
+
+export interface StaleTileOptions {
+  stale?: boolean;
+  staleDetail?: string | null;
+}
+
+export function formatStaleDetail(
+  fetchedAtMs: number | null | undefined,
+  error: string,
+  nowMs: number,
+): string {
+  const cleanErr = error.trim();
+  if (
+    fetchedAtMs == null ||
+    !Number.isFinite(fetchedAtMs) ||
+    nowMs < fetchedAtMs
+  ) {
+    return cleanErr;
+  }
+  const diffMs = nowMs - fetchedAtMs;
+  const age =
+    diffMs < 60_000
+      ? "just now"
+      : diffMs < 3_600_000
+        ? `${Math.floor(diffMs / 60_000)}m ago`
+        : diffMs < 86_400_000
+          ? `${Math.floor(diffMs / 3_600_000)}h ago`
+          : `${Math.floor(diffMs / 86_400_000)}d ago`;
+  return cleanErr ? `Cached ${age} \u00b7 ${cleanErr}` : `Cached ${age}`;
 }
 
 export function formatRemainingPercent(remaining: number): string {
@@ -463,6 +495,8 @@ function showQuotaPopover(
   }
   if (input.disabled) {
     nodes.push(el("p", "quota-pop-note", "Blocked by weekly limit"));
+  } else if (input.stale && input.staleDetail) {
+    nodes.push(el("p", "quota-pop-note is-stale", input.staleDetail));
   }
   positionAndShowPopover(tile, nodes);
 }
@@ -473,6 +507,7 @@ export function buildQuotaRow(input: QuotaRowInput, now: Date): HTMLElement {
     Math.min(100, Number.isFinite(input.remainingPercent) ? input.remainingPercent : 0),
   );
   const toneCls = quotaToneClass(clampedPct, input.disabled);
+  const staleCls = input.stale && !input.disabled ? "is-stale" : "";
   const pctText = `${formatRemainingPercent(clampedPct)}%`;
   const labelText = input.shortLabel ?? compactLimitLabel(input.label, input.compact);
   const reset = input.resetsAtMs == null ? null : new Date(input.resetsAtMs);
@@ -481,16 +516,19 @@ export function buildQuotaRow(input: QuotaRowInput, now: Date): HTMLElement {
 
   let tile: HTMLElement;
   if (input.compact) {
-    tile = el("div", toneCls ? `monitor-limit-cell ${toneCls}` : "monitor-limit-cell");
+    tile = el(
+      "div",
+      ["monitor-limit-cell", toneCls, staleCls].filter(Boolean).join(" "),
+    );
     const top = el("div", "mlim-top");
     top.append(el("span", "mlim-label", labelText), el("span", "mlim-pct num", pctText));
     const track = el("div", "mlim-track");
-    const fill = el("div", toneCls ? `mlim-fill ${toneCls}` : "mlim-fill");
+    const fill = el("div", ["mlim-fill", toneCls, staleCls].filter(Boolean).join(" "));
     fill.style.width = `${clampedPct}%`;
     track.append(fill);
     tile.append(top, track);
   } else {
-    tile = el("div", toneCls ? `codex-limit ${toneCls}` : "codex-limit");
+    tile = el("div", ["codex-limit", toneCls, staleCls].filter(Boolean).join(" "));
     const fill = el("div", "quota-fill");
     fill.style.width = `${clampedPct}%`;
 
@@ -645,8 +683,14 @@ function parseIsoTimestampMs(raw: string | null | undefined): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
-function buildPurchasedCreditsTile(purchasedUsd: number, compact = false): HTMLElement {
-  const tile = el("div", compact ? "monitor-limit-cell is-balance" : "codex-limit");
+function buildPurchasedCreditsTile(
+  purchasedUsd: number,
+  compact = false,
+  opts?: StaleTileOptions,
+): HTMLElement {
+  const isStale = opts?.stale === true;
+  const baseCls = compact ? "monitor-limit-cell is-balance" : "codex-limit";
+  const tile = el("div", isStale ? `${baseCls} is-stale` : baseCls);
   tile.setAttribute("aria-label", "Purchased credits balance");
   tile.setAttribute("tabindex", "0");
 
@@ -668,14 +712,20 @@ function buildPurchasedCreditsTile(purchasedUsd: number, compact = false): HTMLE
     const hdr = el("div", "quota-pop-hdr");
     hdr.append(
       el("span", null, "Purchased credits"),
-      el("span", "quota-pop-pct", formatted),
+      el("span", isStale ? "quota-pop-pct is-stale" : "quota-pop-pct", formatted),
     );
-    const detail = el(
-      "p",
-      "quota-pop-detail",
-      "Purchased credits drain after monthly included credits.",
-    );
-    positionAndShowPopover(tile, [hdr, detail]);
+    const nodes: HTMLElement[] = [
+      hdr,
+      el(
+        "p",
+        "quota-pop-detail",
+        "Purchased credits drain after monthly included credits.",
+      ),
+    ];
+    if (isStale && opts?.staleDetail) {
+      nodes.push(el("p", "quota-pop-note is-stale", opts.staleDetail));
+    }
+    positionAndShowPopover(tile, nodes);
   });
 
   return tile;
@@ -690,6 +740,7 @@ export function buildOllamaLimitTiles(
   snap: OllamaBalanceSnapshot,
   now: Date,
   compact = false,
+  opts?: StaleTileOptions,
 ): HTMLElement[] {
   const tiles: HTMLElement[] = [];
 
@@ -708,6 +759,8 @@ export function buildOllamaLimitTiles(
           ariaLabel: "Included credits remaining",
           remainingPercent,
           resetsAtMs,
+          stale: opts?.stale,
+          staleDetail: opts?.staleDetail,
           subtext,
           detailLines: [`${subtext} remaining`],
         },
@@ -717,7 +770,7 @@ export function buildOllamaLimitTiles(
   }
 
   if (snap.purchased_balance_usd != null && snap.purchased_balance_usd > 0) {
-    tiles.push(buildPurchasedCreditsTile(snap.purchased_balance_usd, compact));
+    tiles.push(buildPurchasedCreditsTile(snap.purchased_balance_usd, compact, opts));
   }
 
   if (snap.session) {
@@ -730,6 +783,8 @@ export function buildOllamaLimitTiles(
           ariaLabel: "Session remaining",
           remainingPercent: snap.session.remaining_percent,
           resetsAtMs: parseIsoTimestampMs(snap.session.resets_at),
+          stale: opts?.stale,
+          staleDetail: opts?.staleDetail,
         },
         now,
       ),
@@ -746,6 +801,8 @@ export function buildOllamaLimitTiles(
           ariaLabel: "Weekly remaining",
           remainingPercent: snap.weekly.remaining_percent,
           resetsAtMs: parseIsoTimestampMs(snap.weekly.resets_at),
+          stale: opts?.stale,
+          staleDetail: opts?.staleDetail,
         },
         now,
       ),
@@ -786,18 +843,26 @@ export function createOllamaLimitsView() {
         return;
       }
 
-      const tiles = buildOllamaLimitTiles(snap, now);
+      const lastError = status?.last_error?.trim() || null;
+      const staleDetail = lastError
+        ? formatStaleDetail(status?.fetched_at_ms, lastError, now.getTime())
+        : null;
+      const tiles = buildOllamaLimitTiles(
+        snap,
+        now,
+        false,
+        lastError ? { stale: true, staleDetail } : undefined,
+      );
 
       if (tiles.length > 0) {
         const grid = el("div", "quota-grid");
         grid.append(...tiles);
         body.append(grid);
+        if (lastError) {
+          body.append(el("p", "codex-limit-note", lastError));
+        }
       } else {
-        body.append(el("p", "codex-limit-note", "Usage limits unavailable"));
-      }
-
-      if (status?.last_error) {
-        body.append(el("p", "codex-limit-note", status.last_error));
+        body.append(el("p", "codex-limit-note", lastError ?? "Usage limits unavailable"));
       }
     },
   });

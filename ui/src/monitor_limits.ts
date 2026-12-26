@@ -2,6 +2,7 @@ import { buildAntigravityGroupTiles } from "./antigravity_quota.ts";
 import {
   buildCodexLimitTiles,
   buildOllamaLimitTiles,
+  formatStaleDetail,
   localDayKey,
 } from "./codex_limits.ts";
 import { el } from "./dom.ts";
@@ -54,7 +55,10 @@ export function monitorLimitsSignature(state: AppState, nowMs = Date.now()): unk
   const ollamaEnabled =
     snap?.config.providers.ollama.api_key_configured === true &&
     snap.config.providers.ollama.enabled_models.length > 0;
-  const ollamaSnap = ollamaEnabled ? (snap?.ollama_balance?.snapshot ?? null) : null;
+  const ollamaStatus = ollamaEnabled ? (snap?.ollama_balance ?? null) : null;
+  const ollamaSnap = ollamaStatus?.snapshot ?? null;
+  const ollamaError = ollamaStatus?.last_error?.trim() || null;
+  const ollamaRefreshing = ollamaStatus?.refreshing === true;
   const ollamaResets = ollamaSnap
     ? [
         ollamaSnap.included ? isIsoElapsed(ollamaSnap.included.period_until, nowMs) : null,
@@ -73,6 +77,8 @@ export function monitorLimitsSignature(state: AppState, nowMs = Date.now()): unk
     ? ((state.openrouterKeyStaleError ?? openrouterStatus?.last_error ?? "").trim() || null)
     : null;
 
+  // Exclude volatile poll timestamps (last_attempt_at_ms, next_allowed_poll_at_ms) so
+  // background poll ticks never trigger unnecessary DOM rebuilds.
   return [
     agy,
     agyResets,
@@ -86,6 +92,8 @@ export function monitorLimitsSignature(state: AppState, nowMs = Date.now()): unk
     codexResets,
     ollamaEnabled,
     ollamaSnap,
+    ollamaError,
+    ollamaRefreshing,
     ollamaResets,
     openrouterEnabled,
     openrouterStatus,
@@ -158,13 +166,29 @@ export function buildMonitorLimitsCard(
 
   if (
     snap?.config.providers.ollama.api_key_configured === true &&
-    snap.config.providers.ollama.enabled_models.length > 0 &&
-    snap.ollama_balance?.snapshot
+    snap.config.providers.ollama.enabled_models.length > 0
   ) {
-    const pills = buildOllamaLimitTiles(snap.ollama_balance.snapshot, now, true);
-    if (pills.length > 0) {
-      rows.push(buildLimitRowStrip("Ollama", true, pills));
-    }
+    const ollamaStatus = snap.ollama_balance ?? null;
+    const ollamaSnap = ollamaStatus?.snapshot ?? null;
+    const ollamaError = ollamaStatus?.last_error?.trim() || null;
+    const staleDetail = ollamaError
+      ? formatStaleDetail(ollamaStatus?.fetched_at_ms, ollamaError, now.getTime())
+      : null;
+    const pills = ollamaSnap
+      ? buildOllamaLimitTiles(
+          ollamaSnap,
+          now,
+          true,
+          ollamaError ? { stale: true, staleDetail } : undefined,
+        )
+      : [];
+    const note =
+      pills.length > 0
+        ? null
+        : ollamaStatus?.refreshing
+          ? "Loading\u2026"
+          : (ollamaError ?? "Unavailable");
+    rows.push(buildLimitRowStrip("Ollama", true, pills, note));
   }
 
   if (
