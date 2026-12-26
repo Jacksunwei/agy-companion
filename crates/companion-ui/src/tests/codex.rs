@@ -632,10 +632,10 @@ async fn save_settings_codex_patch_persists_and_rejects_invalid_atomically() {
         )
         .await
         .expect("save codex settings");
-    assert_eq!(saved.config.providers.codex.default_model, "gpt-6.2-astra");
+    assert_eq!(saved.config.providers.codex.default_model, "gpt-6.3-astra");
     assert_eq!(
         saved.config.providers.codex.enabled_models,
-        vec!["gpt-6.2-astra", "gpt-6.1-terra"]
+        vec!["gpt-6.3-astra", "gpt-6.1-terra"]
     );
 
     let paused = server

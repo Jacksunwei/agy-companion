@@ -33,11 +33,12 @@ use crate::models::{
     DEFAULT_CODEX_MODEL, DEFAULT_GEMINI_MODEL, DEFAULT_OLLAMA_MODEL,
     MAX_OLLAMA_LOCAL_ENABLED_MODELS, default_enabled_codex_models, default_enabled_gemini_models,
     default_enabled_ollama_models, default_enabled_openrouter_models,
-    normalize_enabled_codex_models, normalize_enabled_gemini_models,
-    normalize_enabled_ollama_local_models, normalize_enabled_ollama_models,
-    normalize_enabled_openrouter_models, normalize_ollama_config_model_id, validate_codex_model,
-    validate_gemini_model, validate_ollama_local_model_id, validate_ollama_local_num_ctx,
-    validate_ollama_model, validate_openrouter_config_model_id,
+    normalize_codex_config_model_id, normalize_enabled_codex_models,
+    normalize_enabled_gemini_models, normalize_enabled_ollama_local_models,
+    normalize_enabled_ollama_models, normalize_enabled_openrouter_models,
+    normalize_ollama_config_model_id, validate_codex_model, validate_gemini_model,
+    validate_ollama_local_model_id, validate_ollama_local_num_ctx, validate_ollama_model,
+    validate_openrouter_config_model_id,
 };
 use crate::redaction::{
     RedactedCodexConfig, RedactedConfig, RedactedGeminiConfig, RedactedOllamaConfig,
@@ -760,8 +761,10 @@ impl Config {
         let upstream = CloudCodeUpstream::parse(&raw_cfg.cloudcode.upstream)?;
         let enabled_models =
             normalize_enabled_gemini_models(raw_cfg.providers.gemini.enabled_models)?;
-        let codex_enabled_models =
-            normalize_enabled_codex_models(raw_cfg.providers.codex.enabled_models)?;
+        let raw_codex_default = raw_cfg.providers.codex.default_model;
+        let codex_default_model = normalize_codex_config_model_id(&raw_codex_default).into_owned();
+        let raw_codex_enabled = raw_cfg.providers.codex.enabled_models;
+        let codex_enabled_models = normalize_enabled_codex_models(raw_codex_enabled.clone())?;
         let raw_ollama_default = raw_cfg.providers.ollama.default_model;
         let ollama_default_model =
             normalize_ollama_config_model_id(&raw_ollama_default).into_owned();
@@ -776,7 +779,9 @@ impl Config {
         opencode_go.enabled_models =
             crate::opencode_go::normalize_enabled_opencode_go_models(opencode_go.enabled_models)?;
 
-        let migrated = raw_ollama_default != ollama_default_model
+        let migrated = raw_codex_default != codex_default_model
+            || raw_codex_enabled != codex_enabled_models
+            || raw_ollama_default != ollama_default_model
             || raw_ollama_enabled != ollama_enabled_models
             || raw_openrouter_enabled != openrouter_enabled_models;
 
@@ -793,7 +798,7 @@ impl Config {
                 },
                 codex: CodexConfig {
                     base_url: raw_cfg.providers.codex.base_url,
-                    default_model: raw_cfg.providers.codex.default_model,
+                    default_model: codex_default_model,
                     enabled_models: codex_enabled_models,
                     timeout_secs: raw_cfg.providers.codex.timeout_secs,
                 },
@@ -903,7 +908,8 @@ impl Config {
                 if let Some(raw_model) = codex.default_model {
                     let trimmed = validate_trimmed_ascii_field(&raw_model, "codex.default_model")?;
                     validate_codex_model(&trimmed)?;
-                    next.providers.codex.default_model = trimmed;
+                    next.providers.codex.default_model =
+                        normalize_codex_config_model_id(&trimmed).into_owned();
                 }
                 if let Some(raw_models) = codex.enabled_models {
                     let mut trimmed_models = Vec::with_capacity(raw_models.len());

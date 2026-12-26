@@ -654,18 +654,24 @@ fn normalize_enabled_codex_models_supports_empty_pause_dedup_and_fail_closed() {
 
     let deduped = normalize_enabled_codex_models(vec![
         "gpt-6.2-sol".to_string(),
-        "gpt-6.2-astra".to_string(),
+        "gpt-6.3-astra".to_string(),
         "gpt-6.2-sol".to_string(),
         "gpt-6-luna".to_string(),
+        "gpt-6.2-astra".to_string(),
     ])
     .unwrap();
     assert_eq!(
         deduped,
         vec![
             "gpt-6.2-sol".to_string(),
-            "gpt-6.2-astra".to_string(),
+            "gpt-6.3-astra".to_string(),
             "gpt-6-luna".to_string(),
         ]
+    );
+
+    assert_eq!(
+        normalize_enabled_codex_models(vec!["gpt-6.2-astra".to_string()]).unwrap(),
+        vec!["gpt-6.3-astra".to_string()]
     );
 
     for bad in ["gemini-4-hydrogen", "../evil", "", "gpt-6..bad"] {
