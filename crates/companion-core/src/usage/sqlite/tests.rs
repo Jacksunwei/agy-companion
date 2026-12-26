@@ -1270,6 +1270,90 @@ fn sqlite_sidecar_tighten_retries_concurrent_modification_and_rejects_symlinks_i
 }
 
 #[test]
+fn validate_sidecar_with_retry_retries_ephemeral_races_only() {
+    let dummy_path = Path::new("/tmp/usage.db-journal");
+
+    // 1. Retries ConcurrentModification and transient NotFound, succeeding on attempt 3.
+    let mut attempts = 0usize;
+    let mut sleeps = Vec::new();
+    validate_sidecar_with_retry(
+        dummy_path,
+        |path, _| {
+            attempts += 1;
+            match attempts {
+                1 => Err(FsError::ConcurrentModification {
+                    path: path.to_path_buf(),
+                }),
+                2 => Err(FsError::Io {
+                    path: path.to_path_buf(),
+                    source: std::io::Error::from(std::io::ErrorKind::NotFound),
+                }),
+                _ => Ok(None),
+            }
+        },
+        |d| sleeps.push(d),
+    )
+    .expect("transient sidecar race should succeed on retry");
+    assert_eq!(attempts, 3);
+    assert_eq!(sleeps.len(), 2);
+
+    // 2. Exhausted ConcurrentModification fails closed.
+    let mut attempts = 0usize;
+    let err = validate_sidecar_with_retry(
+        dummy_path,
+        |path, _| {
+            attempts += 1;
+            Err(FsError::ConcurrentModification {
+                path: path.to_path_buf(),
+            })
+        },
+        |_| {},
+    )
+    .expect_err("exhausted ConcurrentModification must fail closed");
+    assert_eq!(attempts, 3);
+    assert!(matches!(
+        err,
+        CoreError::Fs(FsError::ConcurrentModification { .. })
+    ));
+
+    // 3. SymlinkRejected and NotRegularFile fail closed on attempt 1 with ZERO retries.
+    for fatal in [
+        FsError::SymlinkRejected {
+            path: dummy_path.to_path_buf(),
+        },
+        FsError::NotRegularFile {
+            path: dummy_path.to_path_buf(),
+        },
+    ] {
+        let mut attempts = 0usize;
+        let mut sleeps = Vec::new();
+        let err = validate_sidecar_with_retry(
+            dummy_path,
+            |_, _| {
+                attempts += 1;
+                match &fatal {
+                    FsError::SymlinkRejected { path } => {
+                        Err(FsError::SymlinkRejected { path: path.clone() })
+                    }
+                    FsError::NotRegularFile { path } => {
+                        Err(FsError::NotRegularFile { path: path.clone() })
+                    }
+                    _ => unreachable!(),
+                }
+            },
+            |d| sleeps.push(d),
+        )
+        .expect_err("symlink / FIFO must never be retried");
+        assert_eq!(attempts, 1);
+        assert!(sleeps.is_empty());
+        assert!(matches!(
+            err,
+            CoreError::Fs(FsError::SymlinkRejected { .. } | FsError::NotRegularFile { .. })
+        ));
+    }
+}
+
+#[test]
 fn sqlite_watermarks_monotonic_upsert_revert_reset_prune_and_conversation_query() {
     let tmp = TempDir::new().expect("temp dir");
     let sink = SqliteUsageSink::new(tmp.path()).expect("sink init");

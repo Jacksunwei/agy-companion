@@ -5,6 +5,7 @@ pub mod dev_debug;
 mod opencode_go;
 mod openrouter;
 pub mod server;
+mod swr_quota;
 mod tools;
 pub mod types;
 mod ui_resource;

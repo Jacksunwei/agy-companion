@@ -1064,8 +1064,10 @@ async fn sidecar_ui_ollama_balance_nonblocking_single_flight_and_stale_while_rev
     assert!(!cached.ollama_balance.unwrap().refreshing);
     assert_eq!(hits.load(Ordering::SeqCst), 1);
 
-    // 3. Stale while revalidating: seed expired next_allowed_poll_at_ms -> returns stale snapshot
-    //    immediately with refreshing=true while gated, then updates on release.
+    // 3. Stale while revalidating: seed expired next_allowed_poll_at_ms in L2 and restart the
+    //    sidecar router so it hydrates from L2 -> returns stale snapshot immediately with
+    //    refreshing=true while gated, then updates on release.
+    ui_srv.abort();
     let now_ms = u64::try_from(
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -1089,6 +1091,49 @@ async fn sidecar_ui_ollama_balance_nonblocking_single_flight_and_stale_while_rev
             now_ms.saturating_sub(1_000),
         )
         .expect("seed expired");
+
+    let ui_restarted = Arc::new(
+        CompanionUiServer::with_options(
+            cfg_path.clone(),
+            UiServerOptions {
+                probe_timeout: Duration::from_millis(250),
+                test_connection_timeout_override: Some(Duration::from_secs(5)),
+                env_api_key_fallback: false,
+                integration_options_override: Some(IntegrationOptions {
+                    shell: None,
+                    rc_file: Some(tmp.path().join(".zlogin")),
+                    binary_path: Some(tmp.path().join("agy-companion")),
+                    data_dir: Some(tmp.path().join("data")),
+                    follow_rc_symlink: false,
+                }),
+                hybrid_active_override: Some(true),
+                ..UiServerOptions::default()
+            },
+        )
+        .expect("restarted ui server"),
+    );
+    let restarted_router = build_sidecar_ui_router(ui_restarted, Some("tok-ollama-1".to_string()));
+    let ui_listener = TcpListener::bind("127.0.0.1:0").await.expect("bind ui 2");
+    let ui_addr = ui_listener.local_addr().expect("ui addr 2");
+    let ui_srv = tokio::spawn(async move {
+        let _ = axum::serve(ui_listener, restarted_router).await;
+    });
+    let get_snap = || async {
+        let resp = tokio::time::timeout(
+            Duration::from_secs(3),
+            client
+                .post(format!("http://{ui_addr}/_api/get_settings"))
+                .header(SIDECAR_TOKEN_HEADER, "tok-ollama-1")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body("{}")
+                .send(),
+        )
+        .await
+        .expect("get_settings must not block on Ollama /api/balance")
+        .expect("get_settings resp");
+        assert_eq!(resp.status(), StatusCode::OK);
+        resp.json::<SettingsSnapshot>().await.expect("snapshot")
+    };
 
     *amount.lock().unwrap() = 8.5;
     let stale_snap = get_snap().await;

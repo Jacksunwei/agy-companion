@@ -2441,6 +2441,16 @@ input {
   color: var(--fg-3);
 }
 
+.monitor-limit-cell.is-stale {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--warn) 48%, transparent);
+  opacity: 0.88;
+}
+
+.monitor-limit-cell.is-stale .mlim-pct {
+  color: var(--warn);
+}
+
 .mlim-track {
   height: 3px;
   border-radius: 999px;
@@ -2465,6 +2475,10 @@ input {
 
 .monitor-limit-cell.is-disabled .mlim-fill {
   background: color-mix(in srgb, var(--fg-3) 45%, transparent);
+}
+
+.monitor-limit-cell.is-stale .mlim-fill {
+  background: color-mix(in srgb, var(--warn) 65%, transparent);
 }
 
 @container companion (max-width: 344px) {
@@ -2524,6 +2538,20 @@ input {
   color: var(--fg-3);
 }
 
+.codex-limit.is-stale {
+  border-style: dashed;
+  border-color: color-mix(in srgb, var(--warn) 48%, transparent);
+  opacity: 0.9;
+}
+
+.codex-limit.is-stale .quota-fill {
+  background: color-mix(in srgb, var(--warn) 16%, transparent);
+}
+
+.codex-limit.is-stale .quota-pct {
+  color: var(--warn);
+}
+
 /* Instant styled hover/focus popover (matches .footer-popover tokens) */
 .quota-popover {
   position: fixed;
@@ -2580,6 +2608,14 @@ input {
 
 .quota-pop-pct.is-disabled {
   color: var(--fg-3);
+}
+
+.quota-pop-pct.is-stale {
+  color: var(--warn);
+}
+
+.quota-pop-note.is-stale {
+  color: var(--warn);
 }
 
 .quota-pop-detail {

@@ -619,12 +619,10 @@ export function parseOllamaBalanceSnapshot(raw: unknown): OllamaBalanceSnapshot 
 export function parseOllamaBalanceStatus(raw: unknown): OllamaBalanceStatus | null {
   if (!isRecord(raw)) return null;
 
+  // Fail-safe: preserve status metadata (refreshing / last_error) even if snapshot fails parsing.
   let snapshot: OllamaBalanceSnapshot | null = null;
   if (raw.snapshot !== undefined && raw.snapshot !== null) {
     snapshot = parseOllamaBalanceSnapshot(raw.snapshot);
-    if (snapshot === null) {
-      return null;
-    }
   }
 
   const fetchedAtMs = lenientOptionalNumber(raw.fetched_at_ms);
