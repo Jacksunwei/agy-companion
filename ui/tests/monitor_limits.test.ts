@@ -1065,4 +1065,57 @@ describe("Monitor Usage limits card", () => {
       JSON.stringify(monitorLimitsSignature(tickState, FIXED_NOW_MS)),
     );
   });
+
+  it("renders OpenCode Go Monitor row from snap.opencode_go_usage with .is-stale and popover detail on last_failed", () => {
+    // 1. Cached usage + last_failed=true directly from SettingsSnapshot (no Settings card callback state)
+    const staleState = makeLimitsState({
+      openCodeGoConfigured: undefined,
+      openCodeGoEnabled: undefined,
+      openCodeGoUsage: undefined,
+      openCodeGoUsageError: undefined,
+      snapshot: baseSnapshot({
+        opencode_go_usage: {
+          usage: {
+            rolling: { status: "ok", percent: 40, resets_at: FUTURE_ISO },
+            weekly: { status: "ok", percent: 25, resets_at: FUTURE_ISO },
+            monthly: { status: "ok", percent: 10, resets_at: FUTURE_ISO },
+          },
+          observed_at_utc: Math.floor((FIXED_NOW_MS - 4 * 60_000) / 1_000),
+          stale: true,
+          last_failed: true,
+        },
+      }),
+    });
+    const staleCard = buildMonitorLimitsCard(staleState, FIXED_NOW) as unknown as FakeElement;
+    const cells = staleCard.querySelectorAll(".monitor-limit-cell");
+    assert.equal(cells.length, 3);
+    assert.equal(cells[0].classList.contains("is-stale"), true);
+    assert.equal(cells[0].classList.contains("is-disabled"), false);
+
+    env.document.body.append(staleCard);
+    cells[0].focus();
+    const pop = env.document.getElementById("quota-popover") as FakeElement | null;
+    assert.ok(pop !== null && pop.classList.contains("visible"));
+    assert.match(pop.textContent, /Cached 4m ago \u00b7 Usage unavailable/);
+    cells[0].blur();
+
+    // 2. last_failed=true with no cached usage -> visible row with error note
+    const errOnlyState = makeLimitsState({
+      openCodeGoConfigured: undefined,
+      openCodeGoEnabled: undefined,
+      openCodeGoUsage: undefined,
+      openCodeGoUsageError: undefined,
+      snapshot: baseSnapshot({
+        opencode_go_usage: {
+          usage: null,
+          observed_at_utc: null,
+          stale: true,
+          last_failed: true,
+        },
+      }),
+    });
+    const errCard = buildMonitorLimitsCard(errOnlyState, FIXED_NOW) as unknown as FakeElement;
+    assert.equal(errCard.querySelector(".monitor-limit-label")?.textContent, "OpenCode Go");
+    assert.equal(errCard.querySelector(".monitor-limit-note")?.textContent, "Usage unavailable");
+  });
 });

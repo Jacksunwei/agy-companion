@@ -55,6 +55,9 @@ import type {
   OllamaBalanceStatus,
   OllamaIncludedUsdBalance,
   OllamaLegacyQuotaWindow,
+  OpenCodeGoUsage,
+  OpenCodeGoUsageSnapshot,
+  OpenCodeGoUsageWindow,
   OpenRouterKeyStatusSnapshot,
   OpenRouterModelInfo,
   OpenRouterModelPricing,
@@ -616,6 +619,42 @@ export function parseOllamaBalanceSnapshot(raw: unknown): OllamaBalanceSnapshot 
   };
 }
 
+function parseOpenCodeGoUsageWindow(raw: unknown): OpenCodeGoUsageWindow | null {
+  if (!isRecord(raw)) return null;
+  const status = asNonEmptyString(raw.status);
+  const percent = asFiniteNumber(raw.percent);
+  if (status === null || percent === null || percent < 0 || percent > 100) return null;
+  return {
+    status,
+    percent,
+    resets_at: asNonEmptyString(raw.resets_at),
+  };
+}
+
+export function parseOpenCodeGoUsageSnapshot(raw: unknown): OpenCodeGoUsageSnapshot | null {
+  if (!isRecord(raw)) return null;
+  let usage: OpenCodeGoUsage | null = null;
+  if (isRecord(raw.usage)) {
+    const rolling = parseOpenCodeGoUsageWindow(raw.usage.rolling);
+    const weekly = parseOpenCodeGoUsageWindow(raw.usage.weekly);
+    const monthly = parseOpenCodeGoUsageWindow(raw.usage.monthly);
+    if (rolling !== null || weekly !== null || monthly !== null) {
+      usage = { rolling, weekly, monthly };
+    }
+  }
+  const observedRaw = asFiniteNumber(raw.observed_at_utc);
+  const observedAtUtc = observedRaw !== null && observedRaw >= 0 ? Math.trunc(observedRaw) : null;
+  const stale = raw.stale === true;
+  const lastFailed = raw.last_failed === true;
+  if (usage === null && !lastFailed) return null;
+  return {
+    usage,
+    observed_at_utc: observedAtUtc,
+    stale,
+    last_failed: lastFailed,
+  };
+}
+
 export function parseOllamaBalanceStatus(raw: unknown): OllamaBalanceStatus | null {
   if (!isRecord(raw)) return null;
 
@@ -955,6 +994,7 @@ export function parseSettingsSnapshot(raw: unknown): SettingsSnapshot | null {
     openrouter_key_status: config.providers.openrouter.api_key_configured
       ? parseOpenRouterKeyStatusSnapshot(raw.openrouter_key_status)
       : null,
+    opencode_go_usage: parseOpenCodeGoUsageSnapshot(raw.opencode_go_usage),
     antigravity_subscription: parseAntigravitySubscription(raw.antigravity_subscription),
     antigravity_subscription_state: asAntigravitySubscriptionState(raw.antigravity_subscription_state),
     platform,

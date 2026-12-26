@@ -328,6 +328,18 @@ async fn test_opencode_go_updates_usage_cache_and_save_invalidates_on_key_change
         .await
         .expect("save models");
     assert!(server.opencode_go_usage_cache().snapshot().usage.is_some());
+    let snap_with_ocgo = server
+        .get_settings_snapshot(None)
+        .await
+        .expect("settings snapshot with ocgo usage");
+    assert!(
+        snap_with_ocgo
+            .opencode_go_usage
+            .as_ref()
+            .and_then(|u| u.usage.as_ref())
+            .is_some(),
+        "SettingsSnapshot must surface cached opencode_go_usage non-blockingly"
+    );
 
     // Clearing/changing key invalidates usage cache.
     server
@@ -340,6 +352,14 @@ async fn test_opencode_go_updates_usage_cache_and_save_invalidates_on_key_change
     let cleared = server.opencode_go_usage_cache().snapshot();
     assert_eq!(cleared.usage, None);
     assert!(cleared.stale);
+    let snap_cleared = server
+        .get_settings_snapshot(None)
+        .await
+        .expect("settings snapshot after clear");
+    assert!(
+        snap_cleared.opencode_go_usage.is_none(),
+        "SettingsSnapshot must omit opencode_go_usage when empty and not failed"
+    );
 
     handle.abort();
 }

@@ -31,8 +31,15 @@ export function monitorLimitsSignature(state: AppState, nowMs = Date.now()): unk
     ? agy.groups.map((g) => g.buckets.map((b) => b.resets_at_ms !== null && b.resets_at_ms <= nowMs))
     : null;
 
-  const ocgoEnabled = state.openCodeGoConfigured === true && state.openCodeGoEnabled === true;
-  const ocgoUsage = ocgoEnabled ? (state.openCodeGoUsage ?? null) : null;
+  const ocgoSnap = snap?.opencode_go_usage ?? null;
+  const ocgoEnabled =
+    (state.openCodeGoConfigured === true && state.openCodeGoEnabled === true) ||
+    (state.openCodeGoConfigured === undefined && ocgoSnap !== null);
+  const ocgoUsage = ocgoEnabled ? (ocgoSnap?.usage ?? state.openCodeGoUsage ?? null) : null;
+  const ocgoError = ocgoEnabled
+    ? ((state.openCodeGoUsageError ?? (ocgoSnap?.last_failed ? "Usage unavailable" : null))?.trim() ||
+      null)
+    : null;
   const ocgoResets = ocgoUsage
     ? [
         isIsoElapsed(ocgoUsage.rolling?.resets_at, nowMs),
@@ -87,7 +94,7 @@ export function monitorLimitsSignature(state: AppState, nowMs = Date.now()): unk
     agyResets,
     ocgoEnabled,
     ocgoUsage,
-    ocgoEnabled ? (state.openCodeGoUsageError ?? null) : null,
+    ocgoError,
     ocgoEnabled ? state.openCodeGoUsageLoading === true : false,
     ocgoResets,
     codexEnabled,
@@ -207,19 +214,35 @@ export function buildMonitorLimitsCard(
     rows.push(buildLimitRowStrip("OpenRouter", true, pills, note));
   }
 
-  if (state.openCodeGoConfigured === true && state.openCodeGoEnabled === true) {
-    const ocgoUsage = state.openCodeGoUsage ?? null;
-    const pills = ocgoUsage ? buildOpenCodeGoLimitTiles(ocgoUsage, now, true) : [];
+  const ocgoSnap = snap?.opencode_go_usage ?? null;
+  const ocgoRowVisible =
+    (state.openCodeGoConfigured === true && state.openCodeGoEnabled === true) ||
+    (state.openCodeGoConfigured === undefined && ocgoSnap !== null);
+  if (ocgoRowVisible) {
+    const ocgoUsage = ocgoSnap?.usage ?? state.openCodeGoUsage ?? null;
+    const ocgoError =
+      (state.openCodeGoUsageError ?? (ocgoSnap?.last_failed ? "Usage unavailable" : null))?.trim() ||
+      null;
+    const observedMs =
+      ocgoSnap?.observed_at_utc != null ? ocgoSnap.observed_at_utc * 1_000 : null;
+    const staleDetail = ocgoError
+      ? formatStaleDetail(observedMs, ocgoError, now.getTime())
+      : null;
+    const pills = ocgoUsage
+      ? buildOpenCodeGoLimitTiles(
+          ocgoUsage,
+          now,
+          true,
+          ocgoError ? { stale: true, staleDetail } : undefined,
+        )
+      : [];
     const note =
-      state.openCodeGoUsageError ??
-      (pills.length > 0
+      pills.length > 0
         ? null
         : state.openCodeGoUsageLoading
           ? "Loading\u2026"
-          : "Unavailable");
-    if (pills.length > 0 || note) {
-      rows.push(buildLimitRowStrip("OpenCode Go", true, pills, note));
-    }
+          : (ocgoError ?? "Unavailable");
+    rows.push(buildLimitRowStrip("OpenCode Go", true, pills, note));
   }
 
   if (rows.length === 0) {

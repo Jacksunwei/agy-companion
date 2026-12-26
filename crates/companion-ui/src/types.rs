@@ -429,6 +429,8 @@ pub struct SettingsSnapshot {
     pub ollama_balance: Option<OllamaBalanceStatus>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub openrouter_key_status: Option<OpenRouterKeyStatusSnapshot>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub opencode_go_usage: Option<companion_providers::OpenCodeGoUsageSnapshot>,
     #[serde(default)]
     pub platform: HostPlatform,
     #[serde(default)]
