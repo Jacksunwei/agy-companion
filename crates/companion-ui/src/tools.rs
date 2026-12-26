@@ -460,6 +460,10 @@ impl CompanionUiServer {
                 if val.1 {
                     self.ollama_balance.invalidate_and_clear();
                 }
+                #[cfg(feature = "sqlite")]
+                if val.2 {
+                    self.openrouter_key_status.invalidate_and_clear();
+                }
                 drop(write_guard);
                 val
             }
@@ -818,12 +822,17 @@ impl CompanionUiServer {
                 if let Some(ref creds) = openrouter_creds {
                     let finish_ms = current_epoch_ms().max(now_ms);
                     let next_allowed = self.next_openrouter_poll_at_ms(finish_ms, &key_result);
+                    let is_auth_error = matches!(
+                        key_result,
+                        Err(companion_providers::ProviderError::NotAuthenticated(_))
+                    );
                     self.persist_openrouter_key_result(
                         creds,
                         &cfg.providers.openrouter.base_url,
+                        finish_ms,
                         next_allowed,
+                        is_auth_error,
                         key_result.map_err(|e| e.to_string()),
-                        "test_connection",
                     )
                     .await;
                 }

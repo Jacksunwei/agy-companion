@@ -854,3 +854,80 @@ async fn codex_oauth_lifecycle_and_test_connection_via_ui_server() {
 
     mock_handle.abort();
 }
+
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn codex_l1_fallback_survives_transient_db_err_without_masking_ok_none() {
+    use companion_core::codex_quota::CodexQuotaStore;
+    use companion_core::{
+        AUTH_SCHEMA_VERSION, CodexAuthMode, CodexCredentials, CodexRateLimitObservation,
+        CodexRateLimitsSnapshot, CodexSignInBinding, SecretString,
+    };
+
+    let tmp = TempDir::new().expect("tmp");
+    let cfg_path = tmp.path().join("config.json");
+    let usage_dir = tmp.path().join("usage");
+    let mut cfg = config_with_port(free_closed_port().await);
+    cfg.usage_dir = Some(usage_dir.clone());
+    cfg.save_secure(&cfg_path).expect("save config");
+    let auth_store: Arc<dyn AuthStore> =
+        Arc::new(FileAuthStore::for_config_path(&cfg_path).expect("auth store"));
+    let server = isolated_ui_server_with(&tmp, cfg_path, |opts| {
+        opts.auth_store_override = Some(Arc::clone(&auth_store));
+    });
+
+    let binding = CodexSignInBinding::new_random();
+    let creds = CodexCredentials {
+        schema_version: AUTH_SCHEMA_VERSION,
+        auth_mode: CodexAuthMode::ChatGptOAuth,
+        access_token: SecretString::new("synthetic-access"),
+        refresh_token: SecretString::new("synthetic-refresh"),
+        id_token: None,
+        account_id: "synthetic-account".to_string(),
+        expires_at_ms: 4_102_444_800_000,
+        plan_type: None,
+        email_hint: None,
+        last_refresh_utc: "2025-05-15T12:00:00Z".to_string(),
+        quota_binding: Some(binding),
+    };
+    auth_store.save_codex(&creds).expect("save codex");
+
+    let expected: Value = serde_json::from_str(include_str!(
+        "../../../../ui/tests/fixtures/settings_codex_usage_limits.json"
+    ))
+    .expect("fixture");
+    let limits: CodexRateLimitsSnapshot = serde_json::from_value(expected.clone()).expect("limits");
+    CodexQuotaStore::new(&usage_dir)
+        .expect("store")
+        .start_writer()
+        .expect("writer")
+        .record(&CodexRateLimitObservation {
+            binding,
+            dispatch_seq: 1,
+            limits,
+        })
+        .expect("seed");
+
+    // 1. Healthy DB read populates L1 fallback.
+    let s1 = server.get_settings_snapshot(None).await.expect("snap 1");
+    assert!(s1.codex_usage_limits.is_some());
+
+    // 2. Replace codex-quota.db with a directory to force a deterministic DB read Err -> L1 served.
+    let db_path = usage_dir.join("codex-quota.db");
+    let backup_path = usage_dir.join("codex-quota.db.bak");
+    std::fs::rename(&db_path, &backup_path).expect("move db");
+    std::fs::create_dir(&db_path).expect("create dir at db path");
+    let s_err = server.get_settings_snapshot(None).await.expect("snap err");
+    assert!(
+        s_err.codex_usage_limits.is_some(),
+        "L1 fallback must survive transient DB read Err"
+    );
+
+    // 3. Remove bogus dir (missing DB => Ok(None)) -> L1 MUST NOT mask Ok(None).
+    std::fs::remove_dir(&db_path).expect("remove dir");
+    let s_none = server.get_settings_snapshot(None).await.expect("snap none");
+    assert!(
+        s_none.codex_usage_limits.is_none(),
+        "L1 fallback must never mask Ok(None)"
+    );
+}

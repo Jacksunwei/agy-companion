@@ -1786,3 +1786,177 @@ async fn bridge_ls_address_validation_cooldowns_and_payload_limit() {
     );
     assert_security_headers(over_payload_resp.headers());
 }
+
+#[test]
+fn build_ollama_and_openrouter_status_mark_stale_when_last_error_present() {
+    let now_ms = 1_790_000_000_000;
+    let empty_err = ProviderErrorSnapshot::default();
+
+    let ollama_ok = OllamaQuotaRecord {
+        snapshot: Some(OllamaBalanceSnapshot {
+            included: Some(OllamaIncludedUsdBalance {
+                balance_usd: 15.0,
+                allowance_usd: 20.0,
+                period_from: None,
+                period_until: None,
+            }),
+            purchased_balance_usd: None,
+            session: None,
+            weekly: None,
+            plan_tier: Some("pro".to_string()),
+        }),
+        fetched_at_ms: Some(now_ms - 1_000),
+        next_allowed_poll_at_ms: now_ms + 60_000,
+        last_error: Some("timeout".to_string()),
+        last_attempt_at_ms: Some(now_ms - 500),
+    };
+    let ollama_entry = build_ollama_status(true, Some(&ollama_ok), &empty_err, now_ms);
+    assert!(
+        ollama_entry.stale,
+        "fresh fetched_at_ms with last_error must mark Ollama stale"
+    );
+
+    let or_record = OpenRouterKeyStatusRecord {
+        label: None,
+        limit_usd: Some(20.0),
+        limit_remaining_usd: Some(10.0),
+        limit_reset: None,
+        include_byok_in_limit: false,
+        usage_usd: 10.0,
+        usage_daily_usd: 1.0,
+        usage_weekly_usd: 5.0,
+        usage_monthly_usd: 10.0,
+        byok_usage_usd: 0.0,
+        byok_usage_daily_usd: 0.0,
+        byok_usage_weekly_usd: 0.0,
+        byok_usage_monthly_usd: 0.0,
+        is_free_tier: false,
+        rate_limit_requests: None,
+        rate_limit_interval: None,
+        free_model_daily_requests: None,
+        fetched_at_ms: now_ms - 1_000,
+        next_allowed_poll_at_ms: now_ms + 60_000,
+        last_error: Some("503 upstream".to_string()),
+    };
+    let or_entry = build_openrouter_status(
+        true,
+        false,
+        true,
+        Some(&or_record),
+        Some(now_ms - 1_000),
+        &empty_err,
+        now_ms,
+    );
+    assert!(
+        or_entry.stale,
+        "fresh fetched_at_ms with last_error must mark OpenRouter stale"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn bridge_collect_isolates_slow_codex_db_from_ollama_and_openrouter() {
+    use companion_core::{
+        AUTH_SCHEMA_VERSION, CodexAuthMode, CodexCredentials, CodexSignInBinding,
+        OllamaCredentials, OpenRouterCredentials, SecretString,
+    };
+
+    let now_ms = crate::bridge::status::current_epoch_ms();
+    let auth_store = Arc::new(MemoryAuthStore::new());
+    let binding = CodexSignInBinding::new_random();
+    auth_store
+        .save_codex(&CodexCredentials {
+            schema_version: AUTH_SCHEMA_VERSION,
+            auth_mode: CodexAuthMode::ChatGptOAuth,
+            access_token: SecretString::new("tok"),
+            refresh_token: SecretString::new("ref"),
+            id_token: None,
+            account_id: "acct".to_string(),
+            expires_at_ms: 4_102_444_800_000,
+            plan_type: Some("pro".to_string()),
+            email_hint: None,
+            last_refresh_utc: "2025-05-15T12:00:00Z".to_string(),
+            quota_binding: Some(binding),
+        })
+        .unwrap();
+    auth_store
+        .save_ollama(&OllamaCredentials::parse("ol_bridge_iso_1234").unwrap())
+        .unwrap();
+    auth_store
+        .save_openrouter(&OpenRouterCredentials::new(SecretString::new(
+            "sk-or-v1-bridge-iso-1234",
+        )))
+        .unwrap();
+
+    // Codex DB blocks longer than SUBFETCH_TIMEOUT (1s); Ollama & OpenRouter must still populate!
+    let slow_codex: CodexQuotaLoader = Arc::new(|_| {
+        std::thread::sleep(Duration::from_millis(1_300));
+        None
+    });
+    let fast_ollama: OllamaQuotaLoader = Arc::new(move || {
+        Some(OllamaQuotaRecord {
+            snapshot: Some(OllamaBalanceSnapshot {
+                included: Some(OllamaIncludedUsdBalance {
+                    balance_usd: 12.0,
+                    allowance_usd: 20.0,
+                    period_from: None,
+                    period_until: None,
+                }),
+                purchased_balance_usd: None,
+                session: None,
+                weekly: None,
+                plan_tier: Some("pro".to_string()),
+            }),
+            fetched_at_ms: Some(now_ms),
+            next_allowed_poll_at_ms: now_ms + 60_000,
+            last_error: None,
+            last_attempt_at_ms: Some(now_ms),
+        })
+    });
+    let fast_or: OpenRouterKeyStatusLoader = Arc::new(move || {
+        Some(OpenRouterKeyStatusRecord {
+            label: None,
+            limit_usd: Some(50.0),
+            limit_remaining_usd: Some(40.0),
+            limit_reset: None,
+            include_byok_in_limit: false,
+            usage_usd: 10.0,
+            usage_daily_usd: 1.0,
+            usage_weekly_usd: 4.0,
+            usage_monthly_usd: 10.0,
+            byok_usage_usd: 0.0,
+            byok_usage_daily_usd: 0.0,
+            byok_usage_weekly_usd: 0.0,
+            byok_usage_monthly_usd: 0.0,
+            is_free_tier: false,
+            rate_limit_requests: None,
+            rate_limit_interval: None,
+            free_model_daily_requests: None,
+            fetched_at_ms: now_ms,
+            next_allowed_poll_at_ms: now_ms + 60_000,
+            last_error: None,
+        })
+    });
+
+    let state = ProxyState::from_config_with_options(
+        Config::default(),
+        Arc::new(NoopUsageSink),
+        ProxyStateOptions {
+            auth_store: Some(auth_store),
+            env_fallback: false,
+            mcp_bridge_token: Some(TEST_BRIDGE_TOKEN.to_string()),
+            codex_quota_loader: Some(slow_codex),
+            ollama_quota_loader: Some(fast_ollama),
+            openrouter_key_status_loader: Some(fast_or),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let app = build_router(state);
+    let json = fetch_provider_status_json(&app, TEST_BRIDGE_TOKEN, None, None).await;
+    assert_eq!(json["providers"]["ollama"]["included_remaining_usd"], 12.0);
+    assert_eq!(json["providers"]["openrouter"]["limit_remaining_usd"], 40.0);
+    assert_eq!(
+        json["providers"]["openai-codex"]["quota_source"],
+        "unavailable"
+    );
+}

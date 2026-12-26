@@ -100,6 +100,8 @@ pub(crate) async fn collect_providers(
         }
     };
 
+    // Isolate the 3 quota DB reads into independent bounded tasks so one busy DB cannot
+    // stall past SUBFETCH_TIMEOUT and blank the other two providers.
     let auth_store = std::sync::Arc::clone(state.auth_store());
     let codex_loader = state.codex_quota_loader().cloned();
     let ollama_loader = state.ollama_quota_loader().cloned();
@@ -107,37 +109,69 @@ pub(crate) async fn collect_providers(
     let codex_auth = active.codex_authenticated;
     let ollama_auth = active.ollama_authenticated;
     let openrouter_auth = active.openrouter_authenticated;
-    let blocking_fut = async {
+    let codex_db_fut = async {
+        if !codex_auth {
+            return (None, None);
+        }
         let handle = tokio::task::spawn_blocking(move || {
-            let mut loads = BlockingQuotaLoads::default();
-            if codex_auth && let Ok(Some(creds)) = auth_store.load_codex() {
-                loads.codex_plan = creds.plan_type.clone();
+            let mut plan = None;
+            let mut limits = None;
+            if let Ok(Some(creds)) = auth_store.load_codex() {
+                plan = creds.plan_type.clone();
                 if let (Some(binding), Some(loader)) = (creds.quota_binding, codex_loader) {
-                    loads.codex_limits = loader(&binding);
+                    limits = loader(&binding);
                 }
             }
-            if ollama_auth && let Some(loader) = ollama_loader {
-                loads.ollama_quota = loader();
-            }
-            if openrouter_auth && let Some(loader) = openrouter_loader {
-                loads.openrouter_key_status = loader();
-            }
-            loads
+            (plan, limits)
         });
         tokio::time::timeout(SUBFETCH_TIMEOUT, handle)
             .await
             .ok()
             .and_then(Result::ok)
-            .unwrap_or_default()
+            .unwrap_or((None, None))
+    };
+    let ollama_db_fut = async {
+        let loader = ollama_loader.filter(|_| ollama_auth)?;
+        let handle = tokio::task::spawn_blocking(move || loader());
+        tokio::time::timeout(SUBFETCH_TIMEOUT, handle)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .flatten()
+    };
+    let openrouter_db_fut = async {
+        let loader = openrouter_loader.filter(|_| openrouter_auth)?;
+        let handle = tokio::task::spawn_blocking(move || loader());
+        tokio::time::timeout(SUBFETCH_TIMEOUT, handle)
+            .await
+            .ok()
+            .and_then(Result::ok)
+            .flatten()
     };
 
-    let (sidecar, openrouter_catalog, opencode_go_usage_opt, _, blocking_loads) = tokio::join!(
+    let (
+        sidecar,
+        openrouter_catalog,
+        opencode_go_usage_opt,
+        _,
+        (codex_plan, codex_limits),
+        ollama_quota,
+        openrouter_key_status,
+    ) = tokio::join!(
         sidecar_fut,
         openrouter_fut,
         opencode_go_fut,
         local_ollama_fut,
-        blocking_fut
+        codex_db_fut,
+        ollama_db_fut,
+        openrouter_db_fut
     );
+    let blocking_loads = BlockingQuotaLoads {
+        codex_plan,
+        codex_limits,
+        ollama_quota,
+        openrouter_key_status,
+    };
 
     let now_ms = current_epoch_ms();
     let now_utc_s = now_ms / 1_000;

@@ -1,20 +1,18 @@
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags, OptionalExtension, TransactionBehavior, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use super::{
     OLLAMA_QUOTA_DB_FILENAME, OllamaBalanceSnapshot, OllamaIncludedUsdBalance,
     OllamaLegacyQuotaWindow, OllamaQuotaRecord,
 };
 use crate::config::CoreError;
-use crate::fs_safe::{self, FsError, OpenRegularMode};
+use crate::fs_safe;
+use crate::sqlite_guard::{self, sanitize_error_message};
 use crate::usage::sqlite::{db_error, validate_sqlite_paths};
 
 const SCHEMA_VERSION: u32 = 1;
-const BUSY_TIMEOUT: Duration = Duration::from_millis(5_000);
-const MAX_ERROR_CHARS: usize = 256;
 
 const SCHEMA: &str = "
     CREATE TABLE ollama_quota (
@@ -105,13 +103,14 @@ impl OllamaQuotaStore {
     }
 
     pub fn read(&self) -> Result<Option<OllamaQuotaRecord>, CoreError> {
-        if fs_safe::inspect_existing_dir(&self.usage_dir)?.is_none() {
-            return Ok(None);
-        }
-        let Some(identity) = validate_sqlite_paths(&self.db_path)? else {
+        let Some(conn) = sqlite_guard::open_ro_if_exists(
+            &self.usage_dir,
+            &self.db_path,
+            OLLAMA_QUOTA_DB_FILENAME,
+        )?
+        else {
             return Ok(None);
         };
-        let conn = self.open(&identity, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         if schema_version(&self.db_path, &conn)? == 0 {
             return Ok(None);
         }
@@ -315,46 +314,7 @@ impl OllamaQuotaStore {
     }
 
     fn open_or_init_rw(&self) -> Result<(Connection, Metadata), CoreError> {
-        fs_safe::ensure_dir_no_symlink(&self.usage_dir, 0o700)?;
-        validate_sqlite_paths(&self.db_path)?;
-        let (_, identity) = fs_safe::open_verified_regular_file_0600(
-            &self.db_path,
-            OpenRegularMode::ReadWriteCreate,
-        )?;
-        // Keep SQLite's default rollback journal: read-only opens don't need to create WAL/SHM.
-        let conn = self.open(&identity, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        Ok((conn, identity))
-    }
-
-    fn open(&self, expected: &Metadata, access: OpenFlags) -> Result<Connection, CoreError> {
-        // SQLite NOFOLLOW includes ancestors on Unix. Resolve only the guarded directory so
-        // standard aliases such as macOS /var work without accepting a symlinked database leaf.
-        #[cfg(unix)]
-        let path = self
-            .usage_dir
-            .canonicalize()
-            .map_err(|source| FsError::Io {
-                path: self.usage_dir.clone(),
-                source,
-            })?
-            .join(OLLAMA_QUOTA_DB_FILENAME);
-        #[cfg(not(unix))]
-        let path = self.db_path.clone();
-
-        if path != self.db_path {
-            verify_identity(&path, expected)?;
-        }
-        // No CREATE or URI flags: SQLite only opens an already guarded literal path.
-        let flags = access | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-        let conn = Connection::open_with_flags(&path, flags)
-            .map_err(|err| db_error(&self.db_path, err))?;
-        verify_identity(&self.db_path, expected)?;
-        if path != self.db_path {
-            verify_identity(&path, expected)?;
-        }
-        conn.busy_timeout(BUSY_TIMEOUT)
-            .map_err(|err| db_error(&self.db_path, err))?;
-        Ok(conn)
+        sqlite_guard::open_or_init_rw(&self.usage_dir, &self.db_path, OLLAMA_QUOTA_DB_FILENAME)
     }
 }
 
@@ -365,28 +325,6 @@ fn ensure_schema(path: &Path, tx: &rusqlite::Transaction<'_>) -> Result<(), Core
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)
             .map_err(err)?;
     }
-    Ok(())
-}
-
-fn verify_identity(path: &Path, expected: &Metadata) -> Result<(), CoreError> {
-    let Some(actual) = validate_sqlite_paths(path)? else {
-        return Err(FsError::ConcurrentModification {
-            path: path.to_path_buf(),
-        }
-        .into());
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if (actual.dev(), actual.ino()) != (expected.dev(), expected.ino()) {
-            return Err(FsError::ConcurrentModification {
-                path: path.to_path_buf(),
-            }
-            .into());
-        }
-    }
-    #[cfg(not(unix))]
-    let _ = (expected, actual);
     Ok(())
 }
 
@@ -430,20 +368,4 @@ fn validate_snapshot(path: &Path, snapshot: &OllamaBalanceSnapshot) -> Result<()
         return Err(db_error(path, "invalid weekly.remaining_percent"));
     }
     Ok(())
-}
-
-fn sanitize_error_message(raw: &str) -> String {
-    let cleaned: String = raw
-        .chars()
-        .filter_map(|c| {
-            if matches!(c, '\r' | '\n' | '\t') {
-                Some(' ')
-            } else if c.is_control() {
-                None
-            } else {
-                Some(c)
-            }
-        })
-        .collect();
-    cleaned.trim().chars().take(MAX_ERROR_CHARS).collect()
 }

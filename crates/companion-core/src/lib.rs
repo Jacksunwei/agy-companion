@@ -13,6 +13,8 @@ pub mod opencode_go;
 pub mod openrouter_quota;
 pub mod protocol;
 pub mod redaction;
+#[cfg(feature = "sqlite")]
+pub mod sqlite_guard;
 pub mod token;
 pub mod update;
 pub mod update_policy;

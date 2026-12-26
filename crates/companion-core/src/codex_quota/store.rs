@@ -1,20 +1,19 @@
 use std::fs::Metadata;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
-use std::time::Duration;
 
-use rusqlite::{Connection, OpenFlags, TransactionBehavior, params};
+use rusqlite::{Connection, TransactionBehavior, params};
 
 use super::{
     CodexRateLimitObservation, CodexRateLimitWindow, CodexRateLimitsSnapshot, CodexSignInBinding,
 };
 use crate::config::CoreError;
-use crate::fs_safe::{self, FsError, OpenRegularMode};
-use crate::usage::sqlite::{db_error, validate_sqlite_paths};
+use crate::fs_safe;
+use crate::sqlite_guard;
+use crate::usage::sqlite::db_error;
 
 const DB_NAME: &str = "codex-quota.db";
 const SCHEMA_VERSION: u32 = 1;
-const BUSY_TIMEOUT: Duration = Duration::from_millis(5_000);
 const RETAINED_BINDINGS: u32 = 32;
 const FIVE_HOUR: i64 = 0;
 const WEEKLY: i64 = 1;
@@ -113,13 +112,10 @@ impl CodexQuotaStore {
         &self,
         binding: CodexSignInBinding,
     ) -> Result<Option<CodexRateLimitsSnapshot>, CoreError> {
-        if fs_safe::inspect_existing_dir(&self.usage_dir)?.is_none() {
-            return Ok(None);
-        }
-        let Some(identity) = validate_sqlite_paths(&self.db_path)? else {
+        let Some(conn) = sqlite_guard::open_ro_if_exists(&self.usage_dir, &self.db_path, DB_NAME)?
+        else {
             return Ok(None);
         };
-        let conn = self.open(&identity, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         if schema_version(&self.db_path, &conn)? == 0 {
             return Ok(None);
         }
@@ -243,46 +239,7 @@ impl CodexQuotaStore {
     }
 
     fn open_or_init_rw(&self) -> Result<(Connection, Metadata), CoreError> {
-        fs_safe::ensure_dir_no_symlink(&self.usage_dir, 0o700)?;
-        validate_sqlite_paths(&self.db_path)?;
-        let (_, identity) = fs_safe::open_verified_regular_file_0600(
-            &self.db_path,
-            OpenRegularMode::ReadWriteCreate,
-        )?;
-        // Keep SQLite's default rollback journal: read-only opens don't need to create WAL/SHM.
-        let conn = self.open(&identity, OpenFlags::SQLITE_OPEN_READ_WRITE)?;
-        Ok((conn, identity))
-    }
-
-    fn open(&self, expected: &Metadata, access: OpenFlags) -> Result<Connection, CoreError> {
-        // SQLite NOFOLLOW includes ancestors on Unix. Resolve only the guarded directory so
-        // standard aliases such as macOS /var work without accepting a symlinked database leaf.
-        #[cfg(unix)]
-        let path = self
-            .usage_dir
-            .canonicalize()
-            .map_err(|source| FsError::Io {
-                path: self.usage_dir.clone(),
-                source,
-            })?
-            .join(DB_NAME);
-        #[cfg(not(unix))]
-        let path = self.db_path.clone();
-
-        if path != self.db_path {
-            verify_identity(&path, expected)?;
-        }
-        // No CREATE or URI flags: SQLite only opens an already guarded literal path.
-        let flags = access | OpenFlags::SQLITE_OPEN_NO_MUTEX | OpenFlags::SQLITE_OPEN_NOFOLLOW;
-        let conn = Connection::open_with_flags(&path, flags)
-            .map_err(|err| db_error(&self.db_path, err))?;
-        verify_identity(&self.db_path, expected)?;
-        if path != self.db_path {
-            verify_identity(&path, expected)?;
-        }
-        conn.busy_timeout(BUSY_TIMEOUT)
-            .map_err(|err| db_error(&self.db_path, err))?;
-        Ok(conn)
+        sqlite_guard::open_or_init_rw(&self.usage_dir, &self.db_path, DB_NAME)
     }
 }
 
@@ -315,7 +272,7 @@ impl CodexQuotaWriter {
             .lock()
             .map_err(|_| db_error(&self.db_path, "quota writer poisoned"))?;
         fs_safe::inspect_existing_dir(&self.usage_dir)?;
-        verify_identity(&self.db_path, &self.identity)?;
+        sqlite_guard::verify_identity(&self.db_path, &self.identity)?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(err)?;
@@ -344,30 +301,6 @@ impl CodexQuotaWriter {
         }
         tx.commit().map_err(err)
     }
-}
-
-fn verify_identity(path: &Path, expected: &Metadata) -> Result<(), CoreError> {
-    let Some(actual) = validate_sqlite_paths(path)? else {
-        return Err(FsError::ConcurrentModification {
-            path: path.to_path_buf(),
-        }
-        .into());
-    };
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if (actual.dev(), actual.ino()) != (expected.dev(), expected.ino()) {
-            return Err(FsError::ConcurrentModification {
-                path: path.to_path_buf(),
-            }
-            .into());
-        }
-    }
-    // On platforms without stable file identity in std, the path guards and SQLite's own
-    // handle/locking semantics are still enforced.
-    #[cfg(not(unix))]
-    let _ = (expected, actual);
-    Ok(())
 }
 
 fn schema_version(path: &Path, conn: &Connection) -> Result<u32, CoreError> {

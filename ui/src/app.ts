@@ -546,15 +546,10 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     if (!isOpenRouterConfigured) {
       state.openrouterKeyEditOpen = false;
       state.openrouterClearConfirmOpen = false;
-      state.openrouterKeyStatus = null;
-      state.openrouterKeyStaleError = null;
       if (wasOpenRouterConfigured) {
         state.openrouterApiKeyDraft = "";
         settingsView.clearOpenRouterKeyInputDom();
       }
-    } else if (snap.openrouter_key_status !== undefined && snap.openrouter_key_status !== null) {
-      state.openrouterKeyStatus = snap.openrouter_key_status;
-      state.openrouterKeyStaleError = snap.openrouter_key_status.last_error ?? null;
     }
     const isOllamaLocalEnabled = snap.config.providers.ollama_local?.enabled === true;
     setLiveOllamaLocalNumCtxOverride(snap.config.providers.ollama_local?.num_ctx ?? null);

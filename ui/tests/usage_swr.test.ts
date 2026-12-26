@@ -1342,8 +1342,6 @@ test("UsageLoader.destroy() skips post-destroy state/cache mutations and renderA
       openrouterClearing: false,
       openrouterKeyFeedback: null,
       openrouterModelFeedback: null,
-      openrouterKeyStatus: null,
-      openrouterKeyStaleError: null,
       openrouterCatalog: null,
       openrouterCatalogTotalCount: 0,
       openrouterCatalogCodingReadyCount: 0,

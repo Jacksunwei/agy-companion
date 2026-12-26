@@ -311,13 +311,48 @@ fn usage_dir_and_db_exist(usage_dir: &Path, db_filename: &str) -> bool {
         )
 }
 
+fn classify_quota_error_kind(err: &companion_core::CoreError) -> &'static str {
+    match err {
+        companion_core::CoreError::Fs(fs_err) => match fs_err {
+            companion_core::FsError::SymlinkRejected { .. } => "symlink_rejected",
+            companion_core::FsError::NotRegularFile { .. } => "not_regular_file",
+            companion_core::FsError::ConcurrentModification { .. } => "concurrent_modification",
+            companion_core::FsError::NotDirectory { .. } => "not_directory",
+            companion_core::FsError::SizeLimitExceeded { .. } => "size_limit_exceeded",
+            _ => "fs_error",
+        },
+        companion_core::CoreError::UsageDatabase { .. } => "sqlite_error",
+        _ => "io_error",
+    }
+}
+
 pub(crate) fn build_codex_quota_loader(usage_dir: PathBuf) -> CodexQuotaLoader {
     Arc::new(move |binding| {
         if !usage_dir_and_db_exist(&usage_dir, CODEX_QUOTA_DB_FILENAME) {
             return None;
         }
-        let store = CodexQuotaStore::new(&usage_dir).ok()?;
-        store.read(*binding).ok().flatten()
+        let store = match CodexQuotaStore::new(&usage_dir) {
+            Ok(store) => store,
+            Err(err) => {
+                tracing::warn!(
+                    provider = "codex",
+                    error_kind = classify_quota_error_kind(&err),
+                    "failed to open codex-quota.db"
+                );
+                return None;
+            }
+        };
+        match store.read(*binding) {
+            Ok(val) => val,
+            Err(err) => {
+                tracing::warn!(
+                    provider = "codex",
+                    error_kind = classify_quota_error_kind(&err),
+                    "failed to read codex-quota.db"
+                );
+                None
+            }
+        }
     })
 }
 
@@ -326,8 +361,28 @@ pub(crate) fn build_ollama_quota_loader(usage_dir: PathBuf) -> OllamaQuotaLoader
         if !usage_dir_and_db_exist(&usage_dir, OLLAMA_QUOTA_DB_FILENAME) {
             return None;
         }
-        let store = OllamaQuotaStore::new(&usage_dir).ok()?;
-        store.read().ok().flatten()
+        let store = match OllamaQuotaStore::new(&usage_dir) {
+            Ok(store) => store,
+            Err(err) => {
+                tracing::warn!(
+                    provider = "ollama",
+                    error_kind = classify_quota_error_kind(&err),
+                    "failed to open ollama-quota.db"
+                );
+                return None;
+            }
+        };
+        match store.read() {
+            Ok(val) => val,
+            Err(err) => {
+                tracing::warn!(
+                    provider = "ollama",
+                    error_kind = classify_quota_error_kind(&err),
+                    "failed to read ollama-quota.db"
+                );
+                None
+            }
+        }
     })
 }
 
@@ -336,7 +391,27 @@ pub(crate) fn build_openrouter_key_status_loader(usage_dir: PathBuf) -> OpenRout
         if !usage_dir_and_db_exist(&usage_dir, OPENROUTER_QUOTA_DB_FILENAME) {
             return None;
         }
-        let store = OpenRouterQuotaStore::new(&usage_dir).ok()?;
-        store.load_key_status().ok().flatten()
+        let store = match OpenRouterQuotaStore::new(&usage_dir) {
+            Ok(store) => store,
+            Err(err) => {
+                tracing::warn!(
+                    provider = "openrouter",
+                    error_kind = classify_quota_error_kind(&err),
+                    "failed to open openrouter-quota.db"
+                );
+                return None;
+            }
+        };
+        match store.load_key_status() {
+            Ok(val) => val,
+            Err(err) => {
+                tracing::warn!(
+                    provider = "openrouter",
+                    error_kind = classify_quota_error_kind(&err),
+                    "failed to read openrouter-quota.db"
+                );
+                None
+            }
+        }
     })
 }
