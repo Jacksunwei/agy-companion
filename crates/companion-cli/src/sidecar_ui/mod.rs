@@ -173,13 +173,17 @@ fn effective_ls_refresh_platform(state: &SidecarUiState, platform: HostPlatform)
     }
 }
 
+fn supports_ls_catalog_refresh(platform: HostPlatform) -> bool {
+    matches!(platform, HostPlatform::Macos | HostPlatform::Linux)
+}
+
 async fn force_refresh_ls_catalog_if_ready(
     state: &SidecarUiState,
     platform: HostPlatform,
     proxy_reachable: bool,
     hybrid_active: bool,
 ) -> bool {
-    if effective_ls_refresh_platform(state, platform) != HostPlatform::Macos {
+    if !supports_ls_catalog_refresh(effective_ls_refresh_platform(state, platform)) {
         return false;
     }
     if !proxy_reachable || !hybrid_active {
@@ -620,8 +624,10 @@ async fn save_opencode_go_handler(
     match state.ui.save_opencode_go(args).await {
         Ok(mut payload) => {
             if catalog_mutated
-                && effective_ls_refresh_platform(&state, HostPlatform::current())
-                    == HostPlatform::Macos
+                && supports_ls_catalog_refresh(effective_ls_refresh_platform(
+                    &state,
+                    HostPlatform::current(),
+                ))
                 && state.ls_collector.is_some()
             {
                 let (platform, proxy_reachable, hybrid_active) =

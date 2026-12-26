@@ -467,12 +467,35 @@ async fn sidecar_ui_ls_catalog_refresh_fails_open_and_gates_on_platform_hybrid_a
         json
     }
 
-    // 1. Non-macOS platforms (Linux, Windows) skip LS RPC and omit ls_catalog_refreshed.
-    for platform in [HostPlatform::Linux, HostPlatform::Windows] {
-        let json = run_save_case(&client, token, proxy_port, true, platform, Some(ls_port)).await;
-        assert!(json.get("ls_catalog_refreshed").is_none());
-    }
-    assert_eq!(ls_hits.load(Ordering::SeqCst), 0);
+    // 1. Linux triggers LS RPC and sets ls_catalog_refreshed=true; Windows skips and omits it.
+    let linux_json = run_save_case(
+        &client,
+        token,
+        proxy_port,
+        true,
+        HostPlatform::Linux,
+        Some(ls_port),
+    )
+    .await;
+    assert_eq!(
+        linux_json
+            .get("ls_catalog_refreshed")
+            .and_then(|v| v.as_bool()),
+        Some(true)
+    );
+    assert_eq!(ls_hits.load(Ordering::SeqCst), 1);
+
+    let windows_json = run_save_case(
+        &client,
+        token,
+        proxy_port,
+        true,
+        HostPlatform::Windows,
+        Some(ls_port),
+    )
+    .await;
+    assert!(windows_json.get("ls_catalog_refreshed").is_none());
+    assert_eq!(ls_hits.load(Ordering::SeqCst), 1);
 
     // 2. macOS with !hybrid_active skips LS RPC and omits ls_catalog_refreshed.
     let not_hybrid = run_save_case(
@@ -485,7 +508,7 @@ async fn sidecar_ui_ls_catalog_refresh_fails_open_and_gates_on_platform_hybrid_a
     )
     .await;
     assert!(not_hybrid.get("ls_catalog_refreshed").is_none());
-    assert_eq!(ls_hits.load(Ordering::SeqCst), 0);
+    assert_eq!(ls_hits.load(Ordering::SeqCst), 1);
 
     // 3. macOS with unreachable proxy skips LS RPC and omits ls_catalog_refreshed.
     let offline = run_save_case(
@@ -498,12 +521,12 @@ async fn sidecar_ui_ls_catalog_refresh_fails_open_and_gates_on_platform_hybrid_a
     )
     .await;
     assert!(offline.get("ls_catalog_refreshed").is_none());
-    assert_eq!(ls_hits.load(Ordering::SeqCst), 0);
+    assert_eq!(ls_hits.load(Ordering::SeqCst), 1);
 
     // 4. macOS with missing ls_collector succeeds and omits ls_catalog_refreshed.
     let no_ls = run_save_case(&client, token, proxy_port, true, HostPlatform::Macos, None).await;
     assert!(no_ls.get("ls_catalog_refreshed").is_none());
-    assert_eq!(ls_hits.load(Ordering::SeqCst), 0);
+    assert_eq!(ls_hits.load(Ordering::SeqCst), 1);
 
     // 5. macOS with LS returning HTTP 500 is non-fatal: save returns 200 OK and omits ls_catalog_refreshed.
     ls_fail.store(true, Ordering::SeqCst);
@@ -517,7 +540,7 @@ async fn sidecar_ui_ls_catalog_refresh_fails_open_and_gates_on_platform_hybrid_a
     )
     .await;
     assert!(ls_err.get("ls_catalog_refreshed").is_none());
-    assert_eq!(ls_hits.load(Ordering::SeqCst), 1);
+    assert_eq!(ls_hits.load(Ordering::SeqCst), 2);
 
     ls_srv.abort();
     proxy_srv.abort();
@@ -801,7 +824,37 @@ async fn sidecar_ui_opencode_go_endpoints_enforce_auth_ct_unknown_fields_and_ls_
     let _ = ready_tx.send(true);
     ready_srv.abort();
 
-    // C. Gating negative cases: hybrid_active=false, unreachable proxy, non-macOS (Linux, Windows).
+    // B2. Linux + hybrid_active=true + reachable proxy -> refreshes LS catalog & sets ls_catalog_refreshed=true.
+    let (linux_addr, _linux_tmp, linux_tx, linux_srv) =
+        spawn_ocgo_ui(token, proxy_port, true, HostPlatform::Linux, Some(ls_port)).await;
+    let linux_resp = client
+        .post(format!("http://{linux_addr}/_api/save_opencode_go"))
+        .header(SIDECAR_TOKEN_HEADER, token)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(r#"{"enabled_models":["glm-5.4"]}"#)
+        .send()
+        .await
+        .expect("linux save");
+    assert_eq!(linux_resp.status(), StatusCode::OK);
+    let linux_json: serde_json::Value = linux_resp.json().await.expect("linux json");
+    assert_eq!(
+        linux_json
+            .get("ls_catalog_refreshed")
+            .and_then(|v| v.as_bool()),
+        Some(true)
+    );
+    assert_eq!(ls_hits.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        ls_bodies.lock().await.as_slice(),
+        &[
+            r#"{"forceRefresh":true}"#.to_string(),
+            r#"{"forceRefresh":true}"#.to_string(),
+        ]
+    );
+    let _ = linux_tx.send(true);
+    linux_srv.abort();
+
+    // C. Gating negative cases: hybrid_active=false, unreachable proxy, Windows.
     for (label, p_port, hybrid, platform) in [
         (
             "macos hybrid_active=false",
@@ -815,7 +868,6 @@ async fn sidecar_ui_opencode_go_endpoints_enforce_auth_ct_unknown_fields_and_ls_
             true,
             HostPlatform::Macos,
         ),
-        ("linux", proxy_port, true, HostPlatform::Linux),
         ("windows", proxy_port, true, HostPlatform::Windows),
     ] {
         let (addr, _tmp, tx, srv) =
@@ -839,7 +891,7 @@ async fn sidecar_ui_opencode_go_endpoints_enforce_auth_ct_unknown_fields_and_ls_
     }
     assert_eq!(
         ls_hits.load(Ordering::SeqCst),
-        1,
+        2,
         "gated cases must not call LS GetAvailableModels"
     );
 

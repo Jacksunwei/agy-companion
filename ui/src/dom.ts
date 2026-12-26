@@ -246,8 +246,11 @@ export function formatCatalogRefreshCopy(
   waitHint: string,
   lsCacheWarmed = false,
 ): string {
-  if (platform === "macos" && lsCacheWarmed) {
+  if (lsCacheWarmed && platform === "macos") {
     return "Reload Antigravity (\u2318R or View \u2192 Reload) to update the model list.";
+  }
+  if (lsCacheWarmed && platform === "linux") {
+    return "Reload Antigravity (Ctrl+R or View \u2192 Reload) to update the model list.";
   }
   if (platform === "macos") {
     return `Quit (\u2318Q) & reopen Antigravity, or wait ${waitHint} for the model list to update.`;

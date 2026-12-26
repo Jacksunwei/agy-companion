@@ -10,6 +10,7 @@ import {
   formatCatalogRefreshWaitHint,
   hasConfiguredByomProvider,
   isWriteInFlight,
+  supportsLsFastReload,
 } from "./state.ts";
 import type { AppState } from "./types.ts";
 
@@ -100,7 +101,8 @@ export function computeBannerSignature(
   }
 
   if (hybridActive && state.catalogRefreshReminder) {
-    const lsWarmed = platform === "macos" && state.catalogRefreshReminder.lsCacheWarmed;
+    const lsWarmed =
+      supportsLsFastReload(platform) && state.catalogRefreshReminder.lsCacheWarmed;
     if (lsWarmed) {
       return JSON.stringify(["catalog_refresh", platform, "ls_warmed"]);
     }
@@ -369,7 +371,8 @@ export function buildBannerNode(
     b.setAttribute("role", "status");
     const ic = el("span", "ic");
     ic.append(createIcon("info"));
-    const lsWarmed = platform === "macos" && state.catalogRefreshReminder.lsCacheWarmed;
+    const lsWarmed =
+      supportsLsFastReload(platform) && state.catalogRefreshReminder.lsCacheWarmed;
     const waitHint = formatCatalogRefreshWaitHint(snap.last_catalog_refresh_at_ms, nowMs);
     const txt = el("div", "txt");
     txt.append(

@@ -681,7 +681,7 @@ describe("ui/src/state.ts pure state helpers", () => {
     );
     assert.equal(
       formatCatalogRefreshCopy("linux", "<1m", true),
-      "Quit & reopen Antigravity, or wait <1m for the model list to update.",
+      "Reload Antigravity (Ctrl+R or View \u2192 Reload) to update the model list.",
     );
     assert.equal(
       formatCatalogRefreshCopy("windows", "up to ~5m"),
@@ -692,7 +692,7 @@ describe("ui/src/state.ts pure state helpers", () => {
       "Quit & reopen Antigravity, or wait up to ~5m for the model list to update.",
     );
 
-    // macOS LS force-warm reminder: lsCacheWarmed=true only on macOS + ls_catalog_refreshed=true
+    // macOS & Linux LS force-warm reminder: lsCacheWarmed=true on macOS/Linux + ls_catalog_refreshed=true
     const warmedSnap: SettingsSnapshot = { ...active, platform: "macos", ls_catalog_refreshed: true };
     const warmedRem = createCatalogRefreshReminder(active, warmedSnap, 1_747_300_060_000);
     assert.deepEqual(warmedRem, {
@@ -701,15 +701,20 @@ describe("ui/src/state.ts pure state helpers", () => {
       lsCacheWarmed: true,
     });
 
-    // Non-macOS never sets lsCacheWarmed even if ls_catalog_refreshed is true
-    for (const platform of ["linux", "windows"] as const) {
-      const nonMacWarmed = createCatalogRefreshReminder(
-        active,
-        { ...active, platform, ls_catalog_refreshed: true },
-        1_747_300_060_000,
-      );
-      assert.equal(nonMacWarmed?.lsCacheWarmed, false);
-    }
+    const linuxWarmed = createCatalogRefreshReminder(
+      active,
+      { ...active, platform: "linux", ls_catalog_refreshed: true },
+      1_747_300_060_000,
+    );
+    assert.equal(linuxWarmed?.lsCacheWarmed, true);
+
+    // Windows never sets lsCacheWarmed even if ls_catalog_refreshed is true
+    const winWarmed = createCatalogRefreshReminder(
+      active,
+      { ...active, platform: "windows", ls_catalog_refreshed: true },
+      1_747_300_060_000,
+    );
+    assert.equal(winWarmed?.lsCacheWarmed, false);
 
     // Sequential saves transition lsCacheWarmed accurately: true -> false (downgrade) and false -> true (upgrade)
     const downgraded = createCatalogRefreshReminder(

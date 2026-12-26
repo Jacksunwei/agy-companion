@@ -618,24 +618,48 @@ describe("buildBannerNode priority queue & interactions", () => {
     warmedDismissBtn.click();
     assert.equal(calls.dismissCatalog, 2);
 
-    // Non-macOS falls back to Quit & reopen copy even if lsCacheWarmed is defensively true
-    for (const platform of ["linux", "windows"] as const) {
-      const nonMacNode = buildBannerNode(
-        makeState({
-          snapshot: { ...base, platform, last_catalog_refresh_at_ms: null },
-          catalogRefreshReminder: warmedReminder,
-        }),
-        actions,
-        1_747_300_100_000,
-      ) as unknown as FakeElement;
-      assert.ok(nonMacNode);
-      assert.ok(
-        nonMacNode.textContent.includes(
-          "Quit & reopen Antigravity, or wait up to ~5m for the model list to update.",
-        ),
-      );
-      assert.equal(nonMacNode.textContent.includes("\u2318R"), false);
-    }
+    // Linux lsCacheWarmed=true prompts Ctrl+R / View → Reload with Dismiss button
+    const linuxWarmedNode = buildBannerNode(
+      makeState({
+        snapshot: { ...base, platform: "linux", last_catalog_refresh_at_ms: null },
+        catalogRefreshReminder: warmedReminder,
+      }),
+      actions,
+      1_747_300_100_000,
+    ) as unknown as FakeElement;
+    assert.ok(linuxWarmedNode);
+    assert.equal(linuxWarmedNode.className, "banner info banner-dismissible");
+    assert.equal(linuxWarmedNode.getAttribute("role"), "status");
+    assert.ok(linuxWarmedNode.textContent.includes("Model list updated"));
+    assert.ok(
+      linuxWarmedNode.textContent.includes(
+        "Reload Antigravity (Ctrl+R or View \u2192 Reload) to update the model list.",
+      ),
+    );
+    assert.equal(linuxWarmedNode.textContent.includes("\u2318R"), false);
+    const linuxDismissBtn = linuxWarmedNode.querySelector("button.banner-dismiss")!;
+    assert.ok(linuxDismissBtn);
+    assert.equal(linuxDismissBtn.getAttribute("aria-label"), "Dismiss");
+    linuxDismissBtn.click();
+    assert.equal(calls.dismissCatalog, 3);
+
+    // Windows falls back to Quit & reopen copy even if lsCacheWarmed is defensively true
+    const winNode = buildBannerNode(
+      makeState({
+        snapshot: { ...base, platform: "windows", last_catalog_refresh_at_ms: null },
+        catalogRefreshReminder: warmedReminder,
+      }),
+      actions,
+      1_747_300_100_000,
+    ) as unknown as FakeElement;
+    assert.ok(winNode);
+    assert.ok(
+      winNode.textContent.includes(
+        "Quit & reopen Antigravity, or wait up to ~5m for the model list to update.",
+      ),
+    );
+    assert.equal(winNode.textContent.includes("\u2318R"), false);
+    assert.equal(winNode.textContent.includes("Ctrl+R"), false);
 
     // Priority 1–4 still preempt lsCacheWarmed=true
     const p1OverWarmed = buildBannerNode(
@@ -730,19 +754,25 @@ describe("buildBannerNode priority queue & interactions", () => {
       computeBannerSignature(remState, tLaterBucket),
     );
 
-    // lsCacheWarmed=true on macOS stays stable across time ticks and flips when toggling lsCacheWarmed
-    const warmedState = makeState({
-      snapshot: { ...active, platform: "macos" },
-      catalogRefreshReminder: { ...reminder, lsCacheWarmed: true },
-    });
-    assert.equal(
-      computeBannerSignature(warmedState, t0),
-      computeBannerSignature(warmedState, tLaterBucket),
-    );
-    assert.notEqual(
-      computeBannerSignature(warmedState, t0),
-      computeBannerSignature(remState, t0),
-    );
+    // lsCacheWarmed=true on macOS and Linux stays stable across time ticks and flips when toggling lsCacheWarmed
+    for (const platform of ["macos", "linux"] as const) {
+      const warmedState = makeState({
+        snapshot: { ...active, platform },
+        catalogRefreshReminder: { ...reminder, lsCacheWarmed: true },
+      });
+      const platformRemState = makeState({
+        snapshot: { ...active, platform },
+        catalogRefreshReminder: reminder,
+      });
+      assert.equal(
+        computeBannerSignature(warmedState, t0),
+        computeBannerSignature(warmedState, tLaterBucket),
+      );
+      assert.notEqual(
+        computeBannerSignature(warmedState, t0),
+        computeBannerSignature(platformRemState, t0),
+      );
+    }
 
     // Priority 3 signature flips between Journey 4a (hybrid_active=true) and 4b (hybrid_active=false)
     const disabledHybrid: SettingsSnapshot = {
