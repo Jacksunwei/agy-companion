@@ -24,10 +24,12 @@ use super::safety::{
 #[cfg(unix)]
 use super::safety::{ensure_non_symlink_dir, inspect_non_symlink_rel_chain};
 use super::windows::{
-    WINDOWS_SHORTCUT_NAME, patch_windows_sidecar_config_from_str, ps_single_quote,
-    reject_ps_path_newlines, render_windows_shortcut_ps_script, render_windows_sidecar_config,
+    WINDOWS_SHORTCUT_NAME, patch_windows_mcp_config_from_str,
+    patch_windows_sidecar_config_from_str, ps_single_quote, reject_ps_path_newlines,
+    render_windows_mcp_config, render_windows_shortcut_ps_script, render_windows_sidecar_config,
     resolve_windows_shortcut_path,
 };
+use super::{is_versioned_bin_subdir_name, prune_old_versioned_bin_dirs};
 use crate::CliError;
 use crate::daemon::{PROXY_PID_FILENAME, ProxyPidInfo, read_proxy_pid};
 use crate::process::{
@@ -75,13 +77,21 @@ fn embedded_plugin_bundle_matches_repo_plugin_dir_byte_for_byte() {
 
     assert_eq!(
         EMBEDDED_PLUGIN_FILES.len(),
-        8,
-        "expected exactly 8 embedded plugin files"
+        9,
+        "expected exactly 9 embedded plugin files"
     );
     assert_eq!(
         EMBEDDED_PLUGIN_FILES.last().expect("non-empty").rel_path,
         "plugin.json",
         "plugin.json must be written last during staging"
+    );
+    assert!(
+        EMBEDDED_PLUGIN_FILES
+            .iter()
+            .position(|f| f.rel_path == "mcp_config.json")
+            .expect("mcp_config.json")
+            < EMBEDDED_PLUGIN_FILES.len() - 1,
+        "mcp_config.json must be written before plugin.json"
     );
     assert_eq!(
         disk_files.len(),
@@ -345,6 +355,27 @@ fn embedded_plugin_docs_enforce_open_source_copy_hygiene_and_ux_v2_contracts() {
             "lead-worker and worker SKILL.md drifted on shared protocol token `{shared}`"
         );
     }
+    for (skill_name, skill_text) in [
+        ("skills/lead-worker/SKILL.md", lead_worker_skill),
+        ("skills/worker/SKILL.md", worker_skill),
+    ] {
+        assert!(
+            skill_text.contains("provider_status"),
+            "embedded {skill_name} must reference `provider_status`"
+        );
+        for removed in [
+            "find_models",
+            "recommended_max_concurrency",
+            "invoke_subagent_model",
+            "create_conversation_model_id",
+            "dispatch.ls_hydrated",
+        ] {
+            assert!(
+                !skill_text.contains(removed),
+                "removed MCP field/tool `{removed}` must not appear in embedded {skill_name}"
+            );
+        }
+    }
 
     // 3. plugin/README.md v0.2.x & install essentials.
     let readme = find_embedded("README.md");
@@ -421,6 +452,23 @@ fn windows_manifest_generators_emit_direct_exe_json_without_bash() {
         sidecar_json["description"],
         "Local loopback Gemini pass-through proxy with live session monitoring, usage analytics, and BYOM settings."
     );
+
+    let versioned_bin_path =
+        Path::new(r"C:\Users\alice\AppData\Local\agy-companion\bin\0.5.7-dev.0\agy-companion.exe");
+    let mcp_raw = render_windows_mcp_config(versioned_bin_path).expect("render windows mcp config");
+    assert!(
+        !mcp_raw.contains("bash") && !mcp_raw.contains("run-companion.sh"),
+        "Windows mcp_config.json must not reference bash: {mcp_raw}"
+    );
+    let mcp_json: serde_json::Value = serde_json::from_str(&mcp_raw).expect("parse mcp json");
+    assert_eq!(
+        mcp_json["mcpServers"]["mcp"]["command"],
+        versioned_bin_path.to_string_lossy().as_ref()
+    );
+    assert_eq!(
+        mcp_json["mcpServers"]["mcp"]["args"],
+        serde_json::json!(["mcp"])
+    );
 }
 
 #[test]
@@ -495,6 +543,66 @@ fn windows_manifest_generators_derive_from_embedded_json_and_preserve_future_fie
     assert!(
         patch_windows_sidecar_config_from_str(missing_wrapper, bin_path).is_err(),
         "sidecar manifest without leading run-companion.sh wrapper must fail closed"
+    );
+
+    // 4. Live embedded mcp_config.json + synthetic future fields + fail-closed wrapper check.
+    let versioned_bin =
+        Path::new(r"C:\Users\alice\AppData\Local\agy-companion\bin\0.5.7-dev.0\agy-companion.exe");
+    let embedded_mcp: serde_json::Value = serde_json::from_str(
+        EMBEDDED_PLUGIN_FILES
+            .iter()
+            .find(|f| f.rel_path == "mcp_config.json")
+            .expect("embedded mcp_config.json")
+            .content,
+    )
+    .expect("parse embedded mcp_config.json");
+    let rendered_mcp: serde_json::Value =
+        serde_json::from_str(&render_windows_mcp_config(versioned_bin).expect("render mcp"))
+            .expect("parse rendered mcp");
+    let expected_mcp_args: Vec<serde_json::Value> = embedded_mcp["mcpServers"]["mcp"]["args"]
+        .as_array()
+        .expect("embedded mcp args")
+        .iter()
+        .skip(1)
+        .cloned()
+        .collect();
+    assert_eq!(
+        rendered_mcp["mcpServers"]["mcp"]["args"],
+        serde_json::Value::Array(expected_mcp_args)
+    );
+    assert_eq!(
+        rendered_mcp["mcpServers"]["mcp"]["command"],
+        versioned_bin.to_string_lossy().as_ref()
+    );
+
+    let synthetic_mcp = r#"{
+      "mcpServers": {
+        "mcp": {
+          "command": "bash",
+          "args": ["scripts/run-companion.sh", "mcp", "--extra-flag"],
+          "disabled": false
+        }
+      }
+    }"#;
+    let patched_mcp: serde_json::Value = serde_json::from_str(
+        &patch_windows_mcp_config_from_str(synthetic_mcp, versioned_bin)
+            .expect("patch synthetic mcp"),
+    )
+    .expect("parse patched synthetic mcp");
+    assert_eq!(
+        patched_mcp["mcpServers"]["mcp"]["command"],
+        versioned_bin.to_string_lossy().as_ref()
+    );
+    assert_eq!(
+        patched_mcp["mcpServers"]["mcp"]["args"],
+        serde_json::json!(["mcp", "--extra-flag"])
+    );
+    assert_eq!(patched_mcp["mcpServers"]["mcp"]["disabled"], false);
+
+    let missing_mcp_wrapper = r#"{"mcpServers":{"mcp":{"command":"bash","args":["mcp"]}}}"#;
+    assert!(
+        patch_windows_mcp_config_from_str(missing_mcp_wrapper, versioned_bin).is_err(),
+        "mcp manifest without leading run-companion.sh wrapper must fail closed"
     );
 }
 
@@ -752,9 +860,15 @@ fn two_step_plugin_swap_writes_all_files_replaces_existing_and_leaves_zero_temp_
     fs::create_dir_all(&plugins_root).expect("mkdir plugins");
     let plugin_target = plugins_root.join(PLUGIN_DIR_NAME);
     let stable_bin = tmp.path().join("bin").join(STABLE_BIN_NAME);
+    let versioned_bin = tmp
+        .path()
+        .join("bin")
+        .join(env!("CARGO_PKG_VERSION"))
+        .join(STABLE_BIN_NAME);
 
     // Fresh swap
-    let (stage1, guard1) = write_staged_plugin_dir(&plugins_root, &stable_bin).expect("stage1");
+    let (stage1, guard1) =
+        write_staged_plugin_dir(&plugins_root, &stable_bin, &versioned_bin).expect("stage1");
     let mut warnings = Vec::new();
     swap_plugin_dir_two_step(
         &plugins_root,
@@ -770,7 +884,8 @@ fn two_step_plugin_swap_writes_all_files_replaces_existing_and_leaves_zero_temp_
     // Upgrade swap over existing dir with extra old file -> old file gone, zero .stage./.backup leftovers
     let old_marker = plugin_target.join("stale_marker.txt");
     fs::write(&old_marker, "old").expect("write stale");
-    let (stage2, guard2) = write_staged_plugin_dir(&plugins_root, &stable_bin).expect("stage2");
+    let (stage2, guard2) =
+        write_staged_plugin_dir(&plugins_root, &stable_bin, &versioned_bin).expect("stage2");
     swap_plugin_dir_two_step(
         &plugins_root,
         &plugin_target,
@@ -1008,8 +1123,13 @@ fn swap_plugin_dir_two_step_rolls_back_on_directory_and_symlink_failure_and_reje
         fs::write(&plugin_target, "NOT_A_DIR\n").expect("write file");
 
         let stable_bin = tmp.path().join("bin").join(STABLE_BIN_NAME);
+        let versioned_bin = tmp
+            .path()
+            .join("bin")
+            .join(env!("CARGO_PKG_VERSION"))
+            .join(STABLE_BIN_NAME);
         let (stage_dir, stage_guard) =
-            write_staged_plugin_dir(&plugins_root, &stable_bin).expect("stage");
+            write_staged_plugin_dir(&plugins_root, &stable_bin, &versioned_bin).expect("stage");
         let mut warnings = Vec::new();
         let err = swap_plugin_dir_two_step(
             &plugins_root,
@@ -1922,6 +2042,124 @@ fn run_companion_sh_preserves_parent_hybrid_active_across_env_scrub() {
     }
 }
 
+#[cfg(unix)]
+#[test]
+fn run_companion_sh_mcp_subcommand_emits_zero_stdout_before_exec() {
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::Command;
+
+    let tmp = TempDir::new().expect("tempdir");
+    let fake_bin = tmp.path().join("fake-agy-companion");
+    fs::write(
+        &fake_bin,
+        "#!/usr/bin/env bash\nprintf '{\"jsonrpc\":\"2.0\",\"id\":1,\"args\":\"%s\"}\\n' \"$*\"\n",
+    )
+    .expect("write fake bin");
+    fs::set_permissions(&fake_bin, fs::Permissions::from_mode(0o755)).expect("chmod fake bin");
+
+    // Create a staged plugin copy outside the repo checkout so Step 2 (target/{debug,release})
+    // is bypassed and Step 3 (cached .version mismatch log_info) + Step 4 ($PATH) are exercised too.
+    let staged_plugin = tmp.path().join("plugin");
+    fs::create_dir_all(staged_plugin.join("scripts")).expect("mkdir scripts");
+    let launcher_src =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin/scripts/run-companion.sh");
+    let manifest_src = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugin/plugin.json");
+    let staged_launcher = staged_plugin.join("scripts").join("run-companion.sh");
+    fs::copy(&launcher_src, &staged_launcher).expect("copy launcher");
+    fs::copy(&manifest_src, staged_plugin.join("plugin.json")).expect("copy plugin.json");
+    fs::set_permissions(&staged_launcher, fs::Permissions::from_mode(0o755))
+        .expect("chmod staged launcher");
+
+    // Case 1: direct AGY_COMPANION_BIN override
+    let out1 = Command::new("bash")
+        .arg(&staged_launcher)
+        .arg("mcp")
+        .env("AGY_COMPANION_BIN", &fake_bin)
+        .output()
+        .expect("run launcher override");
+    assert!(out1.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out1.stdout),
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"args\":\"mcp\"}\n",
+        "run-companion.sh must emit 0 bytes to stdout before exec"
+    );
+
+    // Case 2: stale cached .version triggers log_info (must go to stderr) + $PATH fallback
+    let xdg_data = tmp.path().join("xdg_data");
+    let cache_bin_dir = xdg_data.join("agy-companion").join("bin");
+    let path_dir = tmp.path().join("path_bin");
+    fs::create_dir_all(&cache_bin_dir).expect("mkdir cache_bin");
+    fs::create_dir_all(&path_dir).expect("mkdir path_dir");
+    fs::copy(&fake_bin, cache_bin_dir.join("agy-companion")).expect("copy cached bin");
+    fs::set_permissions(
+        cache_bin_dir.join("agy-companion"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .expect("chmod cached bin");
+    fs::write(cache_bin_dir.join(".version"), "0.0.1-stale\n").expect("write stale .version");
+    fs::copy(&fake_bin, path_dir.join("agy-companion")).expect("copy path bin");
+    fs::set_permissions(
+        path_dir.join("agy-companion"),
+        fs::Permissions::from_mode(0o755),
+    )
+    .expect("chmod path bin");
+
+    let out2 = Command::new("bash")
+        .arg(&staged_launcher)
+        .arg("mcp")
+        .env_remove("AGY_COMPANION_BIN")
+        .env_remove("ANTIGRAVITY_EXECUTABLE_DATA_DIR")
+        .env("HOME", tmp.path())
+        .env("XDG_DATA_HOME", &xdg_data)
+        .env("PATH", format!("{}:/usr/bin:/bin", path_dir.display()))
+        .output()
+        .expect("run launcher fallback");
+    assert!(out2.status.success());
+    assert_eq!(
+        String::from_utf8_lossy(&out2.stdout),
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"args\":\"mcp\"}\n",
+        "stale cache log_info must go to stderr, leaving stdout strictly pure"
+    );
+    assert!(
+        String::from_utf8_lossy(&out2.stderr).contains("differs from plugin manifest"),
+        "expected log_info on stderr, got: {}",
+        String::from_utf8_lossy(&out2.stderr)
+    );
+}
+
+#[test]
+fn prune_old_versioned_bin_dirs_removes_old_versions_and_skips_current_and_non_version_dirs() {
+    let tmp = TempDir::new().expect("tempdir");
+    let bin_dir = tmp.path().join("bin");
+    let old_dir = bin_dir.join("0.5.6");
+    let cur_dir = bin_dir.join("0.5.7-dev.0");
+    let foreign_dir = bin_dir.join("custom");
+    fs::create_dir_all(&old_dir).expect("mkdir old_dir");
+    fs::create_dir_all(&cur_dir).expect("mkdir cur_dir");
+    fs::create_dir_all(&foreign_dir).expect("mkdir foreign_dir");
+    fs::write(old_dir.join(STABLE_BIN_NAME), b"old").expect("write old");
+    fs::write(cur_dir.join(STABLE_BIN_NAME), b"cur").expect("write cur");
+    fs::write(foreign_dir.join("keep.txt"), b"keep").expect("write keep");
+
+    assert!(is_versioned_bin_subdir_name("0.5.6"));
+    assert!(is_versioned_bin_subdir_name("0.5.7-dev.0"));
+    assert!(!is_versioned_bin_subdir_name("custom"));
+    assert!(!is_versioned_bin_subdir_name(".version"));
+
+    let mut warnings = Vec::new();
+    prune_old_versioned_bin_dirs(&bin_dir, "0.5.7-dev.0", &mut warnings);
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    assert!(!old_dir.exists(), "old version dir must be pruned");
+    assert!(
+        cur_dir.join(STABLE_BIN_NAME).is_file(),
+        "current version dir must be kept"
+    );
+    assert!(
+        foreign_dir.join("keep.txt").is_file(),
+        "non-version dir must be preserved"
+    );
+}
+
 #[cfg(windows)]
 mod windows_plugin_tests {
     use std::fs::{self, File, OpenOptions};
@@ -2389,11 +2627,17 @@ mod windows_plugin_tests {
             fs::create_dir_all(&plugins_root).expect("mkdir plugins_root");
             let plugin_target = plugins_root.join(PLUGIN_DIR_NAME);
             let stable_bin = tmp.path().join("bin").join(STABLE_BIN_NAME);
+            let versioned_bin = tmp
+                .path()
+                .join("bin")
+                .join(env!("CARGO_PKG_VERSION"))
+                .join(STABLE_BIN_NAME);
 
             let _plugins_root_lock =
                 open_locked_dir_handle(&plugins_root, FILE_SHARE_READ | FILE_SHARE_WRITE);
             let prepared =
-                prepare_windows_plugin_install(&plugins_root, &stable_bin).expect("prepare fresh");
+                prepare_windows_plugin_install(&plugins_root, &stable_bin, &versioned_bin)
+                    .expect("prepare fresh");
             assert!(prepared.staged.is_some(), "should stage in sibling parent");
             let mut warnings = Vec::new();
             apply_windows_plugin_install(prepared, &plugins_root, &plugin_target, &mut warnings)
@@ -2537,8 +2781,14 @@ mod windows_plugin_tests {
         fs::create_dir_all(&plugins_root).expect("mkdir plugins");
         let plugin_target = plugins_root.join(PLUGIN_DIR_NAME);
         let stable_bin = tmp.path().join("bin").join(STABLE_BIN_NAME);
+        let versioned_bin = tmp
+            .path()
+            .join("bin")
+            .join(env!("CARGO_PKG_VERSION"))
+            .join(STABLE_BIN_NAME);
 
-        let prepared = prepare_windows_plugin_install(&plugins_root, &stable_bin).expect("prepare");
+        let prepared = prepare_windows_plugin_install(&plugins_root, &stable_bin, &versioned_bin)
+            .expect("prepare");
         let mut install_warnings = Vec::new();
         apply_windows_plugin_install(
             prepared,
@@ -2550,6 +2800,7 @@ mod windows_plugin_tests {
 
         let proxy_dir = plugin_target.join("sidecars").join("proxy");
         let manifest_path = plugin_target.join("plugin.json");
+        let mcp_config_path = plugin_target.join("mcp_config.json");
         let sidecar_path = proxy_dir.join("sidecar.json");
 
         {
@@ -2566,6 +2817,10 @@ mod windows_plugin_tests {
             assert!(
                 !manifest_path.exists(),
                 "plugin.json must be removed in Step 3"
+            );
+            assert!(
+                !mcp_config_path.exists(),
+                "mcp_config.json must be removed in Step 3"
             );
             assert!(
                 !sidecar_path.exists(),

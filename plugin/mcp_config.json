@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "mcp": {
+      "command": "bash",
+      "args": [
+        "scripts/run-companion.sh",
+        "mcp"
+      ]
+    }
+  }
+}

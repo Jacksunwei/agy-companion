@@ -13,7 +13,7 @@ use companion_core::fs_safe::{
 use companion_providers::LoopbackProxyClient;
 
 #[cfg(windows)]
-use super::windows::render_windows_sidecar_config;
+use super::windows::{render_windows_mcp_config, render_windows_sidecar_config};
 use crate::process::FRESH_PORT_PROBE_TIMEOUT;
 use crate::{BINARY_NAME, CliError, normalized_metadata_path};
 
@@ -31,8 +31,8 @@ pub struct EmbeddedPluginFile {
     pub executable: bool,
 }
 
-/// All 8 bundled plugin files, ordered with `plugin.json` LAST so staging writes the
-/// manifest only after scripts, assets, docs, and sidecar config are already on disk.
+/// All 9 bundled plugin files, ordered with `plugin.json` LAST so staging writes the
+/// manifest only after scripts, assets, docs, sidecar config, and MCP config are already on disk.
 pub const EMBEDDED_PLUGIN_FILES: &[EmbeddedPluginFile] = &[
     EmbeddedPluginFile {
         rel_path: "README.md",
@@ -68,6 +68,11 @@ pub const EMBEDDED_PLUGIN_FILES: &[EmbeddedPluginFile] = &[
         rel_path: "scripts/run-companion.sh",
         content: include_str!("../../../../plugin/scripts/run-companion.sh"),
         executable: true,
+    },
+    EmbeddedPluginFile {
+        rel_path: "mcp_config.json",
+        content: include_str!("../../../../plugin/mcp_config.json"),
+        executable: false,
     },
     EmbeddedPluginFile {
         rel_path: "plugin.json",
@@ -293,6 +298,7 @@ pub(crate) fn stage_version_file(
 pub(crate) fn write_staged_plugin_dir(
     plugins_root: &Path,
     #[allow(unused_variables)] stable_bin: &Path,
+    #[allow(unused_variables)] versioned_bin: &Path,
 ) -> Result<(PathBuf, TempPathGuard), CliError> {
     let stage_dir = plugins_root.join(format!(".{PLUGIN_DIR_NAME}.stage.{}", unique_temp_suffix()));
     fs::create_dir(&stage_dir)?;
@@ -307,6 +313,7 @@ pub(crate) fn write_staged_plugin_dir(
         #[cfg(windows)]
         let rendered_override: Option<String> = match entry.rel_path {
             "sidecars/proxy/sidecar.json" => Some(render_windows_sidecar_config(stable_bin)?),
+            "mcp_config.json" => Some(render_windows_mcp_config(versioned_bin)?),
             _ => None,
         };
         #[cfg(not(windows))]

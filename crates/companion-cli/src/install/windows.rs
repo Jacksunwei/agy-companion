@@ -86,6 +86,49 @@ pub(crate) fn render_windows_sidecar_config(binary_path: &Path) -> Result<String
 }
 
 #[cfg(any(windows, test))]
+pub(crate) fn patch_windows_mcp_config_from_str(
+    embedded_json: &str,
+    versioned_bin_path: &Path,
+) -> Result<String, CliError> {
+    let mut payload: serde_json::Value =
+        serde_json::from_str(embedded_json).map_err(|e| CliError::Serialization(e.to_string()))?;
+    let root = payload.as_object_mut().ok_or_else(|| {
+        CliError::Install("embedded mcp_config.json is not a JSON object".to_string())
+    })?;
+    let servers = root
+        .get_mut("mcpServers")
+        .and_then(|v| v.as_object_mut())
+        .ok_or_else(|| {
+            CliError::Install("embedded mcp_config.json missing 'mcpServers' object".to_string())
+        })?;
+    let mcp = servers
+        .get_mut("mcp")
+        .and_then(|v| v.as_object_mut())
+        .ok_or_else(|| {
+            CliError::Install(
+                "embedded mcp_config.json missing 'mcpServers.mcp' object".to_string(),
+            )
+        })?;
+    mcp.insert(
+        "command".to_string(),
+        serde_json::Value::String(versioned_bin_path.to_string_lossy().into_owned()),
+    );
+    strip_run_companion_wrapper_arg(mcp.get_mut("args"), "mcp_config.json")?;
+    let mut rendered = serde_json::to_string_pretty(&payload)
+        .map_err(|e| CliError::Serialization(e.to_string()))?;
+    rendered.push('\n');
+    Ok(rendered)
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn render_windows_mcp_config(versioned_bin_path: &Path) -> Result<String, CliError> {
+    patch_windows_mcp_config_from_str(
+        embedded_plugin_content("mcp_config.json")?,
+        versioned_bin_path,
+    )
+}
+
+#[cfg(any(windows, test))]
 pub(crate) fn resolve_windows_shortcut_path(app_data: &Path) -> PathBuf {
     app_data
         .join("Microsoft")

@@ -47,6 +47,14 @@ async fn main() -> ExitCode {
     let cli = Cli::parse();
 
     match cli.command {
+        Commands::Mcp { config } => {
+            init_tracing("warn", std::io::stderr);
+            if let Err(err) = companion_cli::mcp::run_mcp(config).await {
+                eprintln!("error: {err}");
+                return ExitCode::FAILURE;
+            }
+            ExitCode::SUCCESS
+        }
         Commands::Serve {
             port,
             config,
