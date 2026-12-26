@@ -1676,10 +1676,10 @@ fn codex_config_defaults_additive_v1_load_validation_and_transactional_patch() {
         }
     }"#;
     let parsed = Config::from_json_str(with_codex, Path::new("codex.json")).unwrap();
-    assert_eq!(parsed.providers.codex.default_model, "gpt-6.2-astra");
+    assert_eq!(parsed.providers.codex.default_model, "gpt-6.3-astra");
     assert_eq!(
         parsed.providers.codex.enabled_models,
-        vec!["gpt-6.2-sol".to_string(), "gpt-6.2-astra".to_string()]
+        vec!["gpt-6.2-sol".to_string(), "gpt-6.3-astra".to_string()]
     );
     assert_eq!(parsed.providers.codex.timeout_secs, 300);
 
@@ -1729,10 +1729,10 @@ fn codex_config_defaults_additive_v1_load_validation_and_transactional_patch() {
     })
     .expect("valid codex patch succeeds");
     assert_eq!(cfg.providers.codex.base_url, "http://127.0.0.1:18080/codex");
-    assert_eq!(cfg.providers.codex.default_model, "gpt-6.2-astra");
+    assert_eq!(cfg.providers.codex.default_model, "gpt-6.3-astra");
     assert_eq!(
         cfg.providers.codex.enabled_models,
-        vec!["gpt-6-luna".to_string(), "gpt-6.2-astra".to_string()]
+        vec!["gpt-6-luna".to_string(), "gpt-6.3-astra".to_string()]
     );
     assert_eq!(cfg.providers.codex.timeout_secs, 120);
 
@@ -2256,6 +2256,14 @@ fn deepseek_v4_1_flash_migrates_legacy_snapshots_on_load_patch_and_detects_migra
     let legacy_json = r#"{
         "schema_version": 1,
         "providers": {
+            "codex": {
+                "default_model": "gpt-6.2-astra",
+                "enabled_models": [
+                    "gpt-6.3-astra",
+                    "gpt-6.2-sol",
+                    "gpt-6.2-astra"
+                ]
+            },
             "ollama": {
                 "default_model": "deepseek-v4.1-flash:1017",
                 "enabled_models": [
@@ -2279,6 +2287,11 @@ fn deepseek_v4_1_flash_migrates_legacy_snapshots_on_load_patch_and_detects_migra
     let (legacy_cfg, legacy_migrated) =
         Config::load_or_default_with_migrated(&legacy_path).unwrap();
     assert!(legacy_migrated);
+    assert_eq!(legacy_cfg.providers.codex.default_model, "gpt-6.3-astra");
+    assert_eq!(
+        legacy_cfg.providers.codex.enabled_models,
+        vec!["gpt-6.3-astra".to_string(), "gpt-6.2-sol".to_string()]
+    );
     assert_eq!(
         legacy_cfg.providers.ollama.default_model,
         "deepseek-v4.1-flash"

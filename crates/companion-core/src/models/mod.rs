@@ -485,15 +485,26 @@ pub fn is_codex_model(model: &str) -> bool {
         })
 }
 
-/// Validates every model ID in `models` via [`validate_codex_model`] and deduplicates entries
-/// while preserving first-seen order. An empty list is valid (non-destructive pause).
+/// Normalizes legacy superseded Codex config model IDs (`gpt-6.2-astra` -> `gpt-6.3-astra`).
+/// Historical slug parsing (`is_codex_model`, `parse_routing_slug`) intentionally keeps old IDs.
+pub fn normalize_codex_config_model_id(model: &str) -> Cow<'_, str> {
+    match model {
+        "gpt-6.2-astra" => Cow::Borrowed("gpt-6.3-astra"),
+        _ => Cow::Borrowed(model),
+    }
+}
+
+/// Validates every model ID in `models` via [`validate_codex_model`], migrates superseded legacy
+/// config IDs via [`normalize_codex_config_model_id`], and deduplicates entries while preserving
+/// first-seen order. An empty list is valid (non-destructive pause).
 pub fn normalize_enabled_codex_models(models: Vec<String>) -> Result<Vec<String>, CoreError> {
     let mut seen = HashSet::with_capacity(models.len());
     let mut normalized = Vec::with_capacity(models.len());
     for model in models {
         validate_codex_model(&model)?;
-        if seen.insert(model.clone()) {
-            normalized.push(model);
+        let canonical = normalize_codex_config_model_id(&model).into_owned();
+        if seen.insert(canonical.clone()) {
+            normalized.push(canonical);
         }
     }
     Ok(normalized)
