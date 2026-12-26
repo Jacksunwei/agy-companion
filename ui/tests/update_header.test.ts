@@ -1338,7 +1338,7 @@ describe("resolveWhatsNew minor-version comparison and #version-popover renderin
     assert.equal(launch010.diffLabel, "Launch");
 
     const customEntries: ReadonlyArray<WhatsNewEntry> = [
-      ...WHATS_NEW_ENTRIES,
+      ...WHATS_NEW_ENTRIES.filter((entry) => entry.minor !== "0.3" && entry.minor !== "1.0"),
       {
         // A minor that is deliberately not in the curated manifest yet, so this fixture keeps
         // testing "future release" resolution even after 0.2 became a real entry.

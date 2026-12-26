@@ -148,5 +148,37 @@
         "detail": "OpenCode Go Anthropic Messages API prompt caching and cache-write cost tracking."
       }
     ]
+  },
+  {
+    "minor": "1.0",
+    "prevLabel": "0.5",
+    "compareUrl": "https://github.com/Jacksunwei/agy-companion/blob/main/CHANGELOG.md",
+    "highlights": [
+      {
+        "kind": "new",
+        "title": "Read-only MCP provider_status",
+        "detail": "Agents and /lead-worker sessions can check live provider quotas, balances, and cooldowns via MCP."
+      },
+      {
+        "kind": "new",
+        "title": "Fast Ctrl+R model reload on Linux",
+        "detail": "Refresh the Antigravity model picker quickly on Linux without a full app restart."
+      },
+      {
+        "kind": "new",
+        "title": "OpenCode Go limits on Monitor",
+        "detail": "See 5-hour, weekly, and monthly OpenCode Go usage windows right alongside other providers on Monitor."
+      },
+      {
+        "kind": "improved",
+        "title": "Resilient quota & stale indicators",
+        "detail": "Stale-while-revalidate quota caching keeps usage limits visible with clear refresh states during hiccups."
+      },
+      {
+        "kind": "improved",
+        "title": "Automatic Codex config migration",
+        "detail": "Legacy gpt-6.2-astra Codex settings migrate cleanly to gpt-6.3-astra on startup."
+      }
+    ]
   }
 ]

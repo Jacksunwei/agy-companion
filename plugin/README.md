@@ -2,7 +2,7 @@
 
 Bring your own **Google AI Studio**, **OpenAI Codex**, **Ollama Cloud**, **Local Ollama**, **OpenRouter**, and **OpenCode Go** models into Google Antigravity (`agy`) and track live context occupancy, cache hit health, subscription quotas, and multi-day token/cost trends — across both built-in Antigravity models and your own providers — via a loopback-only Rust proxy sidecar and a full-width single-column 3-tab Sidecar Web UI (**Monitor** | **Usage** | **Settings**).
 
-## Features (`v0.5.x`)
+## Features (`v1.0.x`)
 
 - **One-Command Install, Upgrade & Clean Uninstall:** Install the embedded 9-file plugin, native binary, Dock/Launcher integration, and background proxy via `npx -y agy-companion@latest install`, upgrade by re-running the same command or clicking **Update** in the panel header, and remove cleanly with `npx -y agy-companion@latest uninstall [--purge]`.
 - **Multi-Provider Model Picker & Live Quotas (`Settings`):**

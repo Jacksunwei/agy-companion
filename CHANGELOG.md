@@ -4,6 +4,21 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+## [1.0.0] - 2026-12-26
+
+First stable `1.0` release of Antigravity Companion — connecting six providers (**ChatGPT Codex**, **Ollama Cloud**, **Local Ollama**, **OpenRouter**, **OpenCode Go**, and **Google AI Studio / Gemini API**) with live **Monitor | Usage | Settings** sidecar tracking, `/lead-worker` delegation, and read-only MCP quota tooling.
+
+### Added
+- **Read-only MCP server (`agy-companion_mcp`) & `provider_status` tool** — Bundled a read-only stdio MCP server and stateless local bridge so Antigravity agents and `/lead-worker` / swarm sessions can inspect live provider availability, quota windows, balances, reset times, and cooldown status before delegating work.
+- **Fast model-picker refresh on Linux (`Ctrl+R`)** — Enabled fast LS catalog refresh and `Ctrl+R` reload guidance on Linux so newly enabled or toggled models appear without a full Antigravity restart.
+- **OpenCode Go usage limits on Monitor** — OpenCode Go quota windows now appear alongside Antigravity, Codex, Ollama Cloud, and OpenRouter in the Monitor usage limits card, kept in sync with Settings.
+
+### Changed
+- **Resilient quota caching & unified Monitor stale states** — Unified in-memory stale-while-revalidate quota caching and hardened SQLite cache locking across Antigravity, Codex, Ollama Cloud, OpenRouter, and OpenCode Go so usage limits stay visible with clear stale/refresh indicators during transient upstream errors.
+
+### Fixed
+- **Legacy Codex `gpt-6.2-astra` config migration** — Saved Codex configurations referencing `gpt-6.2-astra` now migrate automatically to `gpt-6.3-astra`.
+
 ## [0.5.7] - 2026-12-22
 
 ### Fixed
@@ -304,7 +319,8 @@ Initial public release.
 - **Monitor, Usage & Settings panel** — Native side panel showing live context window fill, prompt cache hit rate, session spend, and 7-day usage breakdowns, including automatic tracking for built-in Antigravity models with zero setup.
 - **One-command install & uninstall** — Install via `npx -y agy-companion@latest install` or `uvx --refresh agy-companion install` on macOS, Linux, and Windows, with automatic upgrades and clean uninstall (`uninstall [--purge]`).
 
-[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v0.5.7...HEAD
+[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v1.0.0...HEAD
+[1.0.0]: https://github.com/Jacksunwei/agy-companion/compare/v0.5.7...v1.0.0
 [0.5.7]: https://github.com/Jacksunwei/agy-companion/compare/v0.5.6...v0.5.7
 [0.5.6]: https://github.com/Jacksunwei/agy-companion/compare/v0.5.5...v0.5.6
 [0.5.5]: https://github.com/Jacksunwei/agy-companion/compare/v0.5.4...v0.5.5
