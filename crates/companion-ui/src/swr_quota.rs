@@ -326,6 +326,8 @@ impl<T> SwrQuotaSlot<T> {
 
     /// Clears L1 cached value on terminal auth error (HTTP `401`), bumps `generation`, and
     /// records the sanitized auth error + cooldown so UI polls don't hammer the revoked key.
+    /// Pass `abort_in_flight = false` when called from the in-flight refresh task itself so it
+    /// does not self-abort before finishing L2 write-through.
     pub(crate) fn clear_on_auth_error(
         &self,
         fingerprint: [u8; 32],
@@ -333,6 +335,7 @@ impl<T> SwrQuotaSlot<T> {
         attempt_at_ms: u64,
         next_allowed_poll_at_ms: u64,
         error: &str,
+        abort_in_flight: bool,
     ) -> bool {
         let mut state = self.lock_state();
         if state.binding_fingerprint != Some(fingerprint) {
@@ -343,7 +346,13 @@ impl<T> SwrQuotaSlot<T> {
         {
             return false;
         }
-        Self::bump_generation_and_abort(&mut state);
+        if abort_in_flight {
+            Self::bump_generation_and_abort(&mut state);
+        } else {
+            state.generation = state.generation.wrapping_add(1);
+            state.refreshing = false;
+            state.in_flight = None;
+        }
         state.value = None;
         state.fetched_at_ms = None;
         state.last_error = Some(sanitize_quota_error(error));

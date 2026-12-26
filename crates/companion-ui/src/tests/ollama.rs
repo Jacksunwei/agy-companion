@@ -1010,3 +1010,98 @@ async fn ollama_l1_survives_l2_failure_and_uses_short_backoff_on_500() {
 
     mock_handle.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn background_ollama_401_clears_l1_and_l2_without_self_abort() {
+    let app = axum::Router::new().route(
+        "/api/balance",
+        axum::routing::get(|| async {
+            (
+                axum::http::StatusCode::UNAUTHORIZED,
+                r#"{"error":"revoked key"}"#,
+            )
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let mock_port = listener.local_addr().unwrap().port();
+    let mock_handle = tokio::spawn(async move {
+        let _ = axum::serve(listener, app).await;
+    });
+    tokio::task::yield_now().await;
+
+    let tmp = TempDir::new().expect("temp dir");
+    let config_path = tmp.path().join("config.json");
+    let usage_dir = tmp.path().join("usage");
+    let mut cfg = config_with_port(free_closed_port().await);
+    cfg.usage_dir = Some(usage_dir.clone());
+    cfg.providers.ollama.base_url = format!("http://127.0.0.1:{mock_port}");
+    cfg.save_secure(&config_path).expect("save config");
+    let auth_store = FileAuthStore::for_config_path(&config_path).expect("auth store");
+    auth_store
+        .save_ollama(&companion_core::OllamaCredentials::parse("ol_bg_401_key_1234").expect("key"))
+        .expect("save key");
+
+    // Seed an expired balance snapshot into L2 so background refresh fires immediately.
+    use companion_core::ollama_quota::OllamaQuotaStore;
+    use companion_core::{OllamaBalanceSnapshot, OllamaIncludedUsdBalance};
+    let now_ms = crate::tools::current_epoch_ms();
+    OllamaQuotaStore::new(&usage_dir)
+        .expect("store")
+        .record_success(
+            &OllamaBalanceSnapshot {
+                included: Some(OllamaIncludedUsdBalance {
+                    balance_usd: 19.0,
+                    allowance_usd: 20.0,
+                    period_from: None,
+                    period_until: None,
+                }),
+                ..Default::default()
+            },
+            now_ms.saturating_sub(200_000),
+            now_ms.saturating_sub(1_000),
+        )
+        .expect("seed expired L2");
+
+    let server = Arc::new(isolated_ui_server(&tmp, config_path));
+    let mut snap = server
+        .get_settings_snapshot(None)
+        .await
+        .expect("initial snap");
+    assert!(snap.ollama_balance.as_ref().unwrap().snapshot.is_some());
+    let gen_before = server.ollama_balance.generation();
+
+    server.schedule_ollama_balance_refresh(&mut snap);
+    assert!(snap.ollama_balance.as_ref().unwrap().refreshing);
+
+    let mut settled = None;
+    for _ in 0..100 {
+        let s = server.get_settings_snapshot(None).await.expect("poll snap");
+        if let Some(bal) = s.ollama_balance
+            && !bal.refreshing
+            && bal.last_error.is_some()
+        {
+            settled = Some(bal);
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let settled = settled.expect("background 401 should finish without self-abort");
+    assert!(server.ollama_balance.generation() > gen_before);
+    assert!(
+        settled.snapshot.is_none(),
+        "L1 snapshot must be cleared on 401"
+    );
+    assert!(
+        OllamaQuotaStore::new(&usage_dir)
+            .expect("store")
+            .read()
+            .expect("read")
+            .and_then(|r| r.snapshot)
+            .is_none(),
+        "L2 snapshot must be cleared on background 401"
+    );
+
+    mock_handle.abort();
+}

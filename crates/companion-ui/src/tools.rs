@@ -133,6 +133,7 @@ fn apply_ollama_outcome_to_l1(
     observed_at_ms: u64,
     next_allowed_ms: u64,
     result: &Result<OllamaBalanceSnapshot, OllamaQuotaError>,
+    abort_in_flight: bool,
 ) -> bool {
     match result {
         Ok(snapshot) => slot.apply_success(
@@ -149,6 +150,7 @@ fn apply_ollama_outcome_to_l1(
             observed_at_ms,
             next_allowed_ms,
             msg,
+            abort_in_flight,
         ),
         // Transient errors (network/DNS/wake/429/5xx/403/invalid payload): preserve L1 snapshot.
         Err(err) => slot.apply_transient_error(
@@ -452,15 +454,22 @@ impl CompanionUiServer {
         )
         .await
         .map_err(|err| format!("save_settings task failed: {err}"))?;
-        drop(write_guard);
-
-        let (loaded, ollama_endpoint_changed, openrouter_endpoint_changed) = save_outcome?;
-        #[cfg(feature = "sqlite")]
-        if ollama_endpoint_changed {
-            self.ollama_balance.invalidate_and_clear();
-        }
+        let (loaded, _ollama_endpoint_changed, openrouter_endpoint_changed) = match save_outcome {
+            Ok(val) => {
+                #[cfg(feature = "sqlite")]
+                if val.1 {
+                    self.ollama_balance.invalidate_and_clear();
+                }
+                drop(write_guard);
+                val
+            }
+            Err(err) => {
+                drop(write_guard);
+                return Err(err);
+            }
+        };
         #[cfg(not(feature = "sqlite"))]
-        let _ = ollama_endpoint_changed;
+        let _ = _ollama_endpoint_changed;
         if openrouter_endpoint_changed {
             self.openrouter_key_error_streak.store(0, Ordering::Relaxed);
             *self
@@ -684,37 +693,52 @@ impl CompanionUiServer {
                     );
                     let next_allowed_ms = ollama_next_poll_ms(finish_ms, &balance_result);
                     let write_guard = self.config_write_lock.lock().await;
-                    let _ = self.ollama_balance.ensure_binding(fingerprint);
-                    let applied_l1 = apply_ollama_outcome_to_l1(
-                        &self.ollama_balance,
-                        fingerprint,
-                        None,
-                        finish_ms,
-                        next_allowed_ms,
-                        &balance_result,
-                    );
                     let config_path = self.config_path.clone();
                     let auth_store = Arc::clone(&self.auth_store);
-                    let persist_res = tokio::task::spawn_blocking(move || {
-                        persist_ollama_balance_outcome(
-                            &config_path,
-                            auth_store.as_ref(),
-                            &tested_key,
-                            &tested_base_url,
-                            finish_ms,
-                            next_allowed_ms,
-                            &balance_result,
-                        )
-                    })
-                    .await;
+                    let slot = Arc::clone(&self.ollama_balance);
+                    let persist_res =
+                        tokio::task::spawn_blocking(move || -> Result<(), CoreError> {
+                            // Verify persisted (key, base_url) still matches before mutating L1 or L2
+                            // so a stale test_connection probe cannot overwrite a newer binding.
+                            let current_cfg = Config::load_or_default(&config_path)?;
+                            let Some(current_creds) = auth_store.load_ollama()? else {
+                                return Ok(());
+                            };
+                            if current_creds.api_key.expose() != tested_key
+                                || normalize_binding_base_url(
+                                    &current_cfg.providers.ollama.base_url,
+                                ) != normalize_binding_base_url(&tested_base_url)
+                                || current_creds.validate().is_err()
+                            {
+                                return Ok(());
+                            }
+                            let _ = slot.ensure_binding(fingerprint);
+                            let _ = apply_ollama_outcome_to_l1(
+                                &slot,
+                                fingerprint,
+                                None,
+                                finish_ms,
+                                next_allowed_ms,
+                                &balance_result,
+                                true,
+                            );
+                            persist_ollama_balance_outcome(
+                                &config_path,
+                                auth_store.as_ref(),
+                                &tested_key,
+                                &tested_base_url,
+                                finish_ms,
+                                next_allowed_ms,
+                                &balance_result,
+                            )
+                        })
+                        .await;
                     drop(write_guard);
                     match persist_res {
                         Ok(Ok(())) => {}
                         Ok(Err(err)) => {
-                            if applied_l1 {
-                                self.ollama_balance
-                                    .log_error_transition("ollama", classify_core_error_kind(&err));
-                            }
+                            self.ollama_balance
+                                .log_error_transition("ollama", classify_core_error_kind(&err));
                         }
                         Err(_) => {
                             self.ollama_balance
@@ -962,32 +986,43 @@ impl CompanionUiServer {
         let next_allowed_ms = ollama_next_poll_ms(finish_ms, &balance_result);
 
         let write_guard = self.config_write_lock.lock().await;
-        let applied_l1 = apply_ollama_outcome_to_l1(
+        if let Some(generation) = expected_gen
+            && !self
+                .ollama_balance
+                .is_generation_current(fingerprint, generation)
+        {
+            drop(write_guard);
+            return;
+        }
+        // Persist L2 before clearing L1's `refreshing` flag so observers never see a settled
+        // 401/success in L1 before L2 write-through has committed.
+        let config_path = self.config_path.clone();
+        let auth_store = Arc::clone(&self.auth_store);
+        let tested_key_c = tested_key.clone();
+        let tested_base_url_c = tested_base_url.clone();
+        let result_for_l2 = balance_result.clone();
+        let persist_res = tokio::task::spawn_blocking(move || {
+            persist_ollama_balance_outcome(
+                &config_path,
+                auth_store.as_ref(),
+                &tested_key_c,
+                &tested_base_url_c,
+                finish_ms,
+                next_allowed_ms,
+                &result_for_l2,
+            )
+        })
+        .await;
+        let abort_in_flight = expected_binding.is_none();
+        let _applied_l1 = apply_ollama_outcome_to_l1(
             &self.ollama_balance,
             fingerprint,
             expected_gen,
             finish_ms,
             next_allowed_ms,
             &balance_result,
+            abort_in_flight,
         );
-        if !applied_l1 {
-            drop(write_guard);
-            return;
-        }
-        let config_path = self.config_path.clone();
-        let auth_store = Arc::clone(&self.auth_store);
-        let persist_res = tokio::task::spawn_blocking(move || {
-            persist_ollama_balance_outcome(
-                &config_path,
-                auth_store.as_ref(),
-                &tested_key,
-                &tested_base_url,
-                finish_ms,
-                next_allowed_ms,
-                &balance_result,
-            )
-        })
-        .await;
         drop(write_guard);
         match persist_res {
             Ok(Ok(())) => {}
