@@ -23,9 +23,10 @@ All four synced manifests (`Cargo.toml`, `plugin/plugin.json`, `packages/npm/agy
 
 | Scenario | Transition | Command |
 | --- | --- | --- |
-| First dev PR after public release | `X.Y.Z` → `X.Y.(Z+1)-dev.0` (patch only) | `python3 -B scripts/bump_version.py` |
+| First dev PR after public release | `X.Y.Z` → `X.Y.(Z+1)-dev.0` (reserves quick patch bugfixes from `main`) | `python3 -B scripts/bump_version.py` |
 | Subsequent daily dev PR | `X.Y.Z-dev.N` → `X.Y.Z-dev.(N+1)` | `python3 -B scripts/bump_version.py` |
-| Release-prep PR (patch / minor / major) | `X.Y.Z-dev.N` → `X.Y.Z` / `X.(Y+1).0` / `(X+1).0.0` | `python3 -B scripts/bump_version.py --release` \| `--part minor\|major` |
+| Standard release-prep PR (default minor) | `X.Y.Z-dev.N` → `X.(Y+1).0` | `python3 -B scripts/bump_version.py --part minor` |
+| Quick bugfix / major release-prep PR | `X.Y.Z-dev.N` → `X.Y.Z` (patch bugfix) / `(X+1).0.0` (major) | `python3 -B scripts/bump_version.py --release` \| `--part major` |
 | Explicit override | Explicit `X.Y.Z` or `X.Y.Z-dev.N` | `python3 -B scripts/bump_version.py --set <ver>` |
 
 Key invariants:
@@ -69,10 +70,11 @@ Expected positive signal: `verify`, all 5 `build` jobs, and `package-verify` suc
    ```
 2. Promote the version across all 4 manifests + `Cargo.lock`:
    ```bash
-   python3 -B scripts/bump_version.py --release      # patch release
-   # or: python3 -B scripts/bump_version.py --part minor
+   python3 -B scripts/bump_version.py --part minor   # standard release (default)
+   # quick bugfix patch from main: python3 -B scripts/bump_version.py --release
+   # major release: python3 -B scripts/bump_version.py --part major
    ```
-   - Before cutting a `--part minor` release, run `python3 -B scripts/check.py --audit` (or `repo-hygiene` if asked) as a non-blocking doc/budget/monolith hygiene check.
+   - Before cutting a `--part minor` or `--part major` release, run `python3 -B scripts/check.py --audit` (or `repo-hygiene` if asked) as a non-blocking doc/budget/monolith hygiene check.
 3. Curate `CHANGELOG.md` from `git log "$(git describe --tags --abbrev=0)..HEAD" --oneline`: move `## [Unreleased]` items into `## [X.Y.Z] - YYYY-MM-DD` (user-facing copy only, no crate/CI jargon) and update the bottom `[Unreleased]` / `[X.Y.Z]` compare links.
    - **Credit external contributors:** Sweep merged commits/PRs for non-maintainer authors — since the previous tag for patch releases, and **always since the previous minor version (`vX.(Y-1).0..HEAD`) for minor/major bumps** (`git log vX.(Y-1).0..HEAD --format="%an | %ae | %s"` and `gh pr list --state merged`). Credit contributors inline on their change bullet(s) and list them in a `### Contributors` section under `## [X.Y.Z]`.
 4. Curate `ui/src/whats_new.json` (required for `--part minor`/`--part major` or missing/stale `X.Y`: explicit `prevLabel`, `compareUrl` pointing to `https://github.com/Jacksunwei/agy-companion/blob/main/CHANGELOG.md`, `3–5` crisp `"new"`/`"improved"` highlights that fit inside `#version-popover` without clipping) and rebuild the UI bundle:

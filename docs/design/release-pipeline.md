@@ -1,6 +1,6 @@
 ---
 status: canonical
-last_verified: 2026-12-04
+last_verified: 2026-12-26
 ---
 
 # Release Pipeline (GitHub Releases, npm & PyPI)
@@ -110,9 +110,9 @@ No `PYPI_API_TOKEN` secret is needed; PEP 740 attestations are uploaded automati
 
 ## Cutting a Release
 
-Daily dev PRs bump `X.Y.Z-dev.N` via `python3 -B scripts/bump_version.py` without triggering a live release. For final releases:
+Daily dev PRs stay on `X.Y.(Z+1)-dev.N` via `python3 -B scripts/bump_version.py` (reserving quick bugfix patch releases directly from `main`) without triggering a live release. For final releases:
 
-1. Open a release-prep PR via `python3 -B scripts/bump_version.py --release` (patch) or `--part minor`, curate [`CHANGELOG.md`](../../CHANGELOG.md) and `ui/src/whats_new.json`, rebuild `ui/dist/index.html`, pass `./scripts/agent_check.sh` and CI, and squash-merge to `main`.
+1. Open a release-prep PR via `python3 -B scripts/bump_version.py --part minor` (standard default; use `--release` only for quick patch bugfixes, or `--part major` for major bumps), curate [`CHANGELOG.md`](../../CHANGELOG.md) and `ui/src/whats_new.json`, rebuild `ui/dist/index.html`, pass `./scripts/agent_check.sh` and CI, and squash-merge to `main`.
 2. Push an annotated tag `vX.Y.Z` matching all 4 synced manifests to trigger `.github/workflows/release.yml`.
 
 See [`.agents/skills/release/SKILL.md`](../../.agents/skills/release/SKILL.md) for the exact step-by-step release runbook, optional `dry_run: true` dispatch, OIDC verification, and post-release smoke checks.
