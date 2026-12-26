@@ -551,7 +551,9 @@ class TestCujMcp(E2ETestCase):
 
         # Restart serve on the same port -> rotates mcp-bridge.json pid + token.
         proxy1.stop()
-        _wait_for_file_removed(mcp_bridge_path)
+        if os.name != "nt":
+            # Windows stop() uses TerminateProcess, bypassing graceful shutdown unlink.
+            _wait_for_file_removed(mcp_bridge_path)
         proxy2 = self.start_proxy(env, port=proxy_port)
         bridge2 = _wait_for_json_file(mcp_bridge_path)
         self.assertNotEqual(bridge2["pid"], bridge1["pid"])
@@ -567,7 +569,9 @@ class TestCujMcp(E2ETestCase):
 
         # Stop proxy -> mcp returns a clean isError tool result without creating any new DB files.
         proxy2.stop()
-        _wait_for_file_removed(mcp_bridge_path)
+        if os.name != "nt":
+            # Windows stop() uses TerminateProcess, bypassing graceful shutdown unlink.
+            _wait_for_file_removed(mcp_bridge_path)
         before_usage_entries = {p.name for p in env.usage_dir.iterdir()}
 
         _, resp_fb = mcp.call_tool(4, "provider_status", {}, expect_error=True)
