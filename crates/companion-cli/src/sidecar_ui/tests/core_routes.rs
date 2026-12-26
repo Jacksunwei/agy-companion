@@ -1124,6 +1124,9 @@ async fn overlays_attach_session_usage_only_for_a_scoped_request() {
     let state = SidecarUiState {
         ui: Arc::clone(&ui),
         token: None,
+        bridge_token: None,
+        started_at_ms: 0,
+        auth_store: None,
         ls_collector: None,
         antigravity_subscription: None,
         ollama_balance: Arc::new(OllamaBalanceCache::new(Arc::clone(&ui))),

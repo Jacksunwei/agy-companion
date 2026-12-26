@@ -21,6 +21,7 @@ CloudCode servers:
 from __future__ import annotations
 
 import json
+import time
 from typing import Any
 
 from harness import (
@@ -263,6 +264,18 @@ class TestCujOllamaLocal(E2ETestCase):
         self.assertNotIn("nomic-embed-text:latest", disc_ids)
 
         # 2. Verify hot-reloaded proxy serves /v1beta/models, streaming chat, usage.db, and M900+ catalog.
+        deadline = time.monotonic() + 10.0
+        while True:
+            try:
+                health = http_raw_request("127.0.0.1", proxy_port, "GET", "/health")
+                if health.status == 200:
+                    break
+            except OSError:
+                pass
+            if time.monotonic() >= deadline:
+                self.fail(f"proxy on port {proxy_port} did not become healthy within 10s")
+            time.sleep(0.05)
+
         v1_models = http_raw_request("127.0.0.1", proxy_port, "GET", "/v1beta/models")
         self.assertEqual(v1_models.status, 200, v1_models.text)
         v1_names = {m["name"] for m in v1_models.json().get("models", [])}

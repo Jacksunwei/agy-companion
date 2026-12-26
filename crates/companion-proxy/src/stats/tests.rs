@@ -602,3 +602,59 @@ fn records_cache_write_tokens_in_usage_recent_calls_and_by_model() {
     assert_eq!(val["by_model"][0]["model"], "claude-haiku-5-5");
     assert_eq!(val["by_model"][0]["cache_write_tokens"], 5983 * 3);
 }
+
+#[test]
+fn tracks_provider_429_5xx_cooldowns_and_clears_on_success() {
+    let stats = ProxyStats::new();
+    let t0 = 1_700_000_000_000u64;
+
+    // 429 without Retry-After defaults to 15s cooldown.
+    stats.record_provider_error_at(TelemetryProvider::Gemini, 429, None, t0);
+    let snap = stats.provider_error_snapshot_at(TelemetryProvider::Gemini, t0 + 1_000);
+    assert_eq!(snap.cooldown_until_utc, Some((t0 + 15_000).div_ceil(1_000)));
+    assert_eq!(snap.last_error_status, Some(429));
+
+    // 429 with huge Retry-After clamps to 300s (5m).
+    stats.record_provider_error_at(TelemetryProvider::OpenRouter, 429, Some(999_000), t0);
+    let or_snap = stats.provider_error_snapshot_at(TelemetryProvider::OpenRouter, t0 + 1_000);
+    assert_eq!(
+        or_snap.cooldown_until_utc,
+        Some((t0 + 300_000).div_ceil(1_000))
+    );
+
+    // 503 with Retry-After clamps to 1s..=60s; 500 without Retry-After records status with no cooldown.
+    stats.record_provider_error_at(TelemetryProvider::Ollama, 503, Some(120_000), t0);
+    let ol_snap = stats.provider_error_snapshot_at(TelemetryProvider::Ollama, t0 + 1_000);
+    assert_eq!(
+        ol_snap.cooldown_until_utc,
+        Some((t0 + 60_000).div_ceil(1_000))
+    );
+    assert_eq!(ol_snap.last_error_status, Some(503));
+
+    stats.record_provider_error_at(TelemetryProvider::Antigravity, 500, None, t0);
+    let agy_active = stats.provider_error_snapshot_at(TelemetryProvider::Antigravity, t0 + 10_000);
+    assert_eq!(agy_active.cooldown_until_utc, None);
+    assert_eq!(agy_active.last_error_status, Some(500));
+    // Transient 5xx clears after 60s TTL.
+    let agy_expired = stats.provider_error_snapshot_at(TelemetryProvider::Antigravity, t0 + 61_000);
+    assert_eq!(agy_expired.last_error_status, None);
+
+    // Successful call clears cooldown and last_error_status for that provider.
+    stats.record_provider_error_at(TelemetryProvider::OpenAiCodex, 429, Some(30_000), t0);
+    assert!(
+        stats
+            .provider_error_snapshot_at(TelemetryProvider::OpenAiCodex, t0 + 1_000)
+            .cooldown_until_utc
+            .is_some()
+    );
+    stats.record_call(
+        "openai-codex",
+        "proxy",
+        "gpt-6.3-astra",
+        &GeminiUsageMetadata::default(),
+        10,
+    );
+    let cleared = stats.provider_error_snapshot_at(TelemetryProvider::OpenAiCodex, t0 + 1_000);
+    assert_eq!(cleared.cooldown_until_utc, None);
+    assert_eq!(cleared.last_error_status, None);
+}

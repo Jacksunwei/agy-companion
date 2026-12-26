@@ -6,13 +6,14 @@ use axum::extract::rejection::BytesRejection;
 use axum::extract::{OriginalUri, Request, State};
 use axum::response::Response;
 use bytes::Bytes;
+use companion_providers::parse_retry_after_ms;
 use http::{HeaderMap, Method, StatusCode, header};
 
-use crate::ProxyState;
 use crate::cloudcode::{
     CloudCodeError, is_cloudcode_path, is_uncompressed_content_encoding,
     merge_available_models_with_ollama_local, validate_cloudcode_path,
 };
+use crate::{ProxyState, TelemetryProvider};
 
 use super::middleware::{
     body_read_error_response, not_found_handler, read_bounded_request_body, unwrap_bytes_body,
@@ -520,6 +521,11 @@ pub(super) async fn cloudcode_or_not_found_handler(
     let mut upstream = match forward_res {
         Ok(resp) => resp,
         Err(err) => {
+            if should_tee_request && matches!(err, CloudCodeError::Upstream(_)) {
+                state
+                    .stats()
+                    .record_provider_error(TelemetryProvider::Antigravity, 503, None);
+            }
             let err_detail = err.to_string();
             let (status, client_msg) = match err {
                 CloudCodeError::InvalidPath(_) => (StatusCode::BAD_REQUEST, "invalid request path"),
@@ -558,6 +564,26 @@ pub(super) async fn cloudcode_or_not_found_handler(
             return json_error_response(status, client_msg);
         }
     };
+
+    if should_tee_request
+        && (upstream.status.as_u16() == 429
+            || upstream.status.is_server_error()
+            || upstream.status == StatusCode::UNAUTHORIZED
+            || upstream.status == StatusCode::FORBIDDEN)
+    {
+        let retry_after_ms = parse_retry_after_ms(
+            upstream
+                .headers
+                .get(header::RETRY_AFTER)
+                .and_then(|v| v.to_str().ok()),
+            unix_timestamp_ms(),
+        );
+        state.stats().record_provider_error(
+            TelemetryProvider::Antigravity,
+            upstream.status.as_u16(),
+            retry_after_ms,
+        );
+    }
 
     let mut builder = Response::builder().status(upstream.status);
     for (name, value) in &upstream.headers {

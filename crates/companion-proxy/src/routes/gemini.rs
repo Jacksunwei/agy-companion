@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use axum::body::Body;
 use axum::extract::rejection::BytesRejection;
@@ -7,10 +7,10 @@ use axum::extract::{OriginalUri, State};
 use axum::response::Response;
 use bytes::Bytes;
 use companion_core::{ProviderId, RoutingSlugError};
-use companion_providers::{ForwardRequest, ProviderError};
+use companion_providers::{ForwardRequest, ProviderError, parse_retry_after_ms};
 use http::{HeaderMap, StatusCode, header};
 
-use crate::ProxyState;
+use crate::{ProxyState, TelemetryProvider};
 
 use super::json_error_response;
 use super::middleware::{
@@ -244,6 +244,14 @@ pub(super) async fn proxy_gemini_handler(
             )
         }
     };
+    let telemetry_provider = match routed.target.provider {
+        ProviderId::Gemini => TelemetryProvider::Gemini,
+        ProviderId::OpenAiCodex => TelemetryProvider::OpenAiCodex,
+        ProviderId::Ollama => TelemetryProvider::Ollama,
+        ProviderId::OllamaLocal => TelemetryProvider::OllamaLocal,
+        ProviderId::OpenRouter => TelemetryProvider::OpenRouter,
+        ProviderId::OpenCodeGo => TelemetryProvider::OpenCodeGo,
+    };
 
     let concrete_upstream = companion_core::resolve_upstream_model(
         routed.target.provider,
@@ -298,6 +306,11 @@ pub(super) async fn proxy_gemini_handler(
     let upstream = match forward_res {
         Ok(resp) => resp,
         Err(err) => {
+            if matches!(err, ProviderError::Upstream(_)) {
+                state
+                    .stats()
+                    .record_provider_error(telemetry_provider, 503, None);
+            }
             let err_detail = err.to_string();
             let (status, client_msg): (StatusCode, String) = match err {
                 ProviderError::InvalidPath(_) => {
@@ -366,6 +379,23 @@ pub(super) async fn proxy_gemini_handler(
     };
 
     let status = StatusCode::from_u16(upstream.status).unwrap_or(StatusCode::SERVICE_UNAVAILABLE);
+    if status.as_u16() == 429
+        || status.is_server_error()
+        || status == StatusCode::UNAUTHORIZED
+        || status == StatusCode::FORBIDDEN
+    {
+        let now_ms = u64::try_from(
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .ok()
+                .map_or(0, |d| d.as_millis()),
+        )
+        .unwrap_or(u64::MAX);
+        let retry_after_ms = parse_retry_after_ms(upstream.retry_after.as_deref(), now_ms);
+        state
+            .stats()
+            .record_provider_error(telemetry_provider, status.as_u16(), retry_after_ms);
+    }
     let mut response_builder = Response::builder().status(status);
     if let Some(ct_header) = sanitize_outbound_content_type(upstream.content_type.as_deref()) {
         response_builder = response_builder.header(header::CONTENT_TYPE, ct_header);

@@ -28,7 +28,10 @@ pub(super) async fn track_request_activity(
 ) -> Response {
     // Passive liveness/telemetry probes (including `serve --adopt-running`'s 500ms `/health` poll)
     // must not reset `idle_duration()` or starve `--idle-shutdown-secs`.
-    if matches!(req.uri().path(), "/health" | "/api/stats") {
+    if matches!(
+        req.uri().path(),
+        "/health" | "/api/stats" | "/_bridge/v1/provider-status"
+    ) {
         return next.run(req).await;
     }
     let _guard = state.enter_request();

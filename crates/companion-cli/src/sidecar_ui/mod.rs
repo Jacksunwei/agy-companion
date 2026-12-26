@@ -31,6 +31,7 @@ use crate::update_manager::{UpdateManager, UpdateManagerOptions};
 mod caches;
 #[cfg(feature = "dev-debug")]
 mod dev_debug;
+pub(crate) mod ls_snapshot;
 use caches::{AntigravitySubscriptionCache, OllamaBalanceCache, SessionUsageCache};
 
 pub const SIDECAR_WEB_PORT_ENV: &str = "ANTIGRAVITY_SIDECAR_WEB_PORT";
@@ -61,6 +62,9 @@ impl SidecarUiConfig {
 struct SidecarUiState {
     ui: Arc<CompanionUiServer>,
     token: Option<Arc<String>>,
+    bridge_token: Option<Arc<String>>,
+    started_at_ms: u64,
+    auth_store: Option<Arc<dyn AuthStore>>,
     ls_collector: Option<LsCollectorHandle>,
     antigravity_subscription: Option<Arc<AntigravitySubscriptionCache>>,
     ollama_balance: Arc<OllamaBalanceCache>,
@@ -285,7 +289,7 @@ struct SetLauncherHttpArgs {
     conversation_id: Option<String>,
 }
 
-fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+pub(super) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
     }
@@ -309,7 +313,7 @@ fn verify_token(state: &SidecarUiState, headers: &HeaderMap) -> bool {
     constant_time_eq(provided.as_bytes(), expected.as_bytes())
 }
 
-fn json_response(status: StatusCode, body: serde_json::Value) -> Response {
+pub(super) fn json_response(status: StatusCode, body: serde_json::Value) -> Response {
     let mut resp = Response::new(Body::from(body.to_string()));
     *resp.status_mut() = status;
     let headers = resp.headers_mut();
@@ -325,7 +329,7 @@ fn json_response(status: StatusCode, body: serde_json::Value) -> Response {
     resp
 }
 
-fn api_error(status: StatusCode, message: impl Into<String>) -> Response {
+pub(super) fn api_error(status: StatusCode, message: impl Into<String>) -> Response {
     json_response(
         status,
         serde_json::json!({
@@ -335,7 +339,7 @@ fn api_error(status: StatusCode, message: impl Into<String>) -> Response {
     )
 }
 
-fn api_ok<T: serde::Serialize>(payload: &T) -> Response {
+pub(super) fn api_ok<T: serde::Serialize>(payload: &T) -> Response {
     match serde_json::to_value(payload) {
         Ok(value) => json_response(StatusCode::OK, value),
         Err(err) => api_error(
@@ -966,10 +970,35 @@ pub(crate) fn build_sidecar_ui_router_with_reopen(
     build_sidecar_ui_router_inner(
         ui,
         token,
+        None,
+        ls_snapshot::current_epoch_ms(),
+        None,
         ls_collector,
         update_manager,
         reopen_manager,
         #[cfg(test)]
+        None,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn build_sidecar_ui_router_with_token(
+    ui: Arc<CompanionUiServer>,
+    token: Option<String>,
+    bridge_token: Option<String>,
+    started_at_ms: u64,
+    auth_store: Option<Arc<dyn AuthStore>>,
+    ls_collector: Option<LsCollectorHandle>,
+) -> Router {
+    build_sidecar_ui_router_inner(
+        ui,
+        token,
+        bridge_token,
+        started_at_ms,
+        auth_store,
+        ls_collector,
+        None,
+        None,
         None,
     )
 }
@@ -981,12 +1010,26 @@ pub(crate) fn build_sidecar_ui_router_with_ls_platform_override(
     ls_collector: Option<LsCollectorHandle>,
     platform_override: Option<HostPlatform>,
 ) -> Router {
-    build_sidecar_ui_router_inner(ui, token, ls_collector, None, None, platform_override)
+    build_sidecar_ui_router_inner(
+        ui,
+        token,
+        None,
+        ls_snapshot::current_epoch_ms(),
+        None,
+        ls_collector,
+        None,
+        None,
+        platform_override,
+    )
 }
 
+#[allow(clippy::too_many_arguments)]
 fn build_sidecar_ui_router_inner(
     ui: Arc<CompanionUiServer>,
     token: Option<String>,
+    bridge_token: Option<String>,
+    started_at_ms: u64,
+    auth_store: Option<Arc<dyn AuthStore>>,
     ls_collector: Option<LsCollectorHandle>,
     update_manager: Option<Arc<UpdateManager>>,
     reopen_manager: Option<Arc<ReopenManager>>,
@@ -997,6 +1040,12 @@ fn build_sidecar_ui_router_inner(
     let state = SidecarUiState {
         ui,
         token: token.map(Arc::new),
+        bridge_token: bridge_token
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty())
+            .map(Arc::new),
+        started_at_ms,
+        auth_store,
         antigravity_subscription: ls_collector
             .as_ref()
             .map(|c| Arc::new(AntigravitySubscriptionCache::new(c.ls_client().clone()))),
@@ -1010,6 +1059,10 @@ fn build_sidecar_ui_router_inner(
     };
     let router = Router::new()
         .route("/", get(index_handler))
+        .route(
+            "/_bridge/v1/ls-snapshot",
+            get(ls_snapshot::ls_snapshot_handler),
+        )
         .route("/_api/get_settings", post(get_settings_handler))
         .route("/_api/get_usage", post(get_usage_handler))
         .route("/_api/save_settings", post(save_settings_handler))
@@ -1157,7 +1210,7 @@ pub async fn bind_and_spawn_sidecar_ui_with_caches<F>(
 where
     F: Future<Output = ()> + Send + 'static,
 {
-    let (update_manager, reopen_manager) = {
+    let (runtime_data_dir, update_manager, reopen_manager) = {
         let cfg = Config::load_or_default(&config_path).unwrap_or_default();
         match resolve_runtime_data_dir(&cfg) {
             Ok(runtime_data_dir) => {
@@ -1176,14 +1229,14 @@ where
                 if reopen_manager.is_none() {
                     tracing::debug!("failed to initialize ReopenManager");
                 }
-                (update_manager, reopen_manager)
+                (Some(runtime_data_dir), update_manager, reopen_manager)
             }
             Err(err) => {
                 tracing::debug!(
                     error = %err,
                     "failed to resolve runtime data dir for sidecar managers"
                 );
-                (None, None)
+                (None, None, None)
             }
         }
     };
@@ -1191,8 +1244,8 @@ where
     // The Settings card lists the live OpenCode Go catalog.
     companion_providers::enable_opencode_go_catalog_refresh();
     let mut ui_options = UiServerOptions::default();
-    if let Some(store) = auth_store {
-        ui_options = ui_options.with_auth_store_override(store);
+    if let Some(ref store) = auth_store {
+        ui_options = ui_options.with_auth_store_override(Arc::clone(store));
     }
     if let Some(manager) = codex_auth {
         ui_options = ui_options.with_codex_auth_override(manager);
@@ -1213,6 +1266,13 @@ where
         ui_options = ui_options.with_local_ollama_catalog(cache);
     }
     let ui = Arc::new(CompanionUiServer::with_options(config_path, ui_options)?);
+    let bridge_token = companion_core::generate_bearer_token()
+        .map_err(|err| CliError::Io(std::io::Error::other(err.to_string())))?;
+    let started_at_ms = ls_snapshot::current_epoch_ms();
+    let ls_address = ls_collector
+        .as_ref()
+        .map(|c| ls_snapshot::format_ls_endpoint(c.ls_client().endpoint()));
+
     let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), sidecar_cfg.port);
     let listener = TcpListener::bind(addr).await?;
     let bound_addr = listener.local_addr()?;
@@ -1222,23 +1282,68 @@ where
             "sidecar UI listener must bind to 127.0.0.1",
         )));
     }
+
+    let snapshot_guard = if let Some(dir) = runtime_data_dir {
+        let snapshot_info = ls_snapshot::SidecarSnapshotDiscoveryInfo {
+            schema_version: 1,
+            pid: std::process::id(),
+            port: bound_addr.port(),
+            token: bridge_token.clone(),
+            ls_address,
+            started_at_ms,
+            version: env!("CARGO_PKG_VERSION").to_string(),
+        };
+        match tokio::task::spawn_blocking(
+            move || -> Result<ls_snapshot::SidecarSnapshotGuard, CliError> {
+                ls_snapshot::cleanup_stale_sidecar_snapshot_files(&dir);
+                ls_snapshot::write_sidecar_snapshot_file(&dir, &snapshot_info)
+            },
+        )
+        .await
+        {
+            Ok(Ok(guard)) => Some(guard),
+            Ok(Err(err)) => {
+                tracing::warn!(
+                    error = %err,
+                    "failed to write sidecar snapshot discovery file; continuing sidecar startup"
+                );
+                None
+            }
+            Err(err) => {
+                tracing::warn!(
+                    error = %err,
+                    "sidecar snapshot discovery file task panicked; continuing sidecar startup"
+                );
+                None
+            }
+        }
+    } else {
+        None
+    };
+
     let (update_shutdown_tx, update_shutdown_rx) = tokio::sync::watch::channel(false);
     let update_loop_handle = update_manager
         .as_ref()
         .map(|mgr| mgr.spawn_background_loop(update_shutdown_rx));
 
-    let router = build_sidecar_ui_router_with_reopen(
+    let router = build_sidecar_ui_router_inner(
         ui,
         sidecar_cfg.token,
+        Some(bridge_token),
+        started_at_ms,
+        auth_store,
         ls_collector,
         update_manager,
         reopen_manager,
+        #[cfg(test)]
+        None,
     );
     tracing::info!(
         addr = %bound_addr,
         "agy-companion sidecar Web UI listening"
     );
     let handle = tokio::spawn(async move {
+        let _snapshot_guard = snapshot_guard;
         let shutdown_with_notify = async move {
             shutdown.await;
             let _ = update_shutdown_tx.send(true);
