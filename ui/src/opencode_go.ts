@@ -3,6 +3,7 @@ import {
   createDeferredQuotaRenderer,
   hideQuotaPopoverIfInside,
   localDayKey,
+  type StaleTileOptions,
 } from "./codex_limits.ts";
 import {
   el,
@@ -171,6 +172,7 @@ export function buildOpenCodeGoLimitTiles(
   usage: OpenCodeGoUsage,
   now: Date,
   compact = false,
+  opts?: StaleTileOptions,
 ): HTMLElement[] {
   const windows: Array<[string, string, OpenCodeGoUsageWindow | null | undefined]> = [
     ["5-hour limit", "5h", usage.rolling],
@@ -189,6 +191,8 @@ export function buildOpenCodeGoLimitTiles(
           ariaLabel: `${label} remaining`,
           remainingPercent: 100 - window.percent,
           resetsAtMs: parseIsoMs(window.resets_at),
+          stale: opts?.stale,
+          staleDetail: opts?.staleDetail,
           detailLines: [`${Math.round(window.percent)}% used`],
         },
         now,

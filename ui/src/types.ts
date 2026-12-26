@@ -293,6 +293,13 @@ export interface OpenCodeGoUsage {
   monthly?: OpenCodeGoUsageWindow | null;
 }
 
+export interface OpenCodeGoUsageSnapshot {
+  usage?: OpenCodeGoUsage | null;
+  observed_at_utc?: number | null;
+  stale: boolean;
+  last_failed: boolean;
+}
+
 export interface OllamaBalanceStatus {
   snapshot: OllamaBalanceSnapshot | null;
   fetched_at_ms: number | null;
@@ -423,6 +430,7 @@ export interface SettingsSnapshot {
   codex_usage_limits?: CodexUsageLimits | null;
   ollama_balance?: OllamaBalanceStatus | null;
   openrouter_key_status?: OpenRouterKeyStatusSnapshot | null;
+  opencode_go_usage?: OpenCodeGoUsageSnapshot | null;
   antigravity_subscription: AntigravitySubscription | null;
   antigravity_subscription_state?: AntigravitySubscriptionState | null;
   platform: HostPlatform;

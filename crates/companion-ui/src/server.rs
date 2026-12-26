@@ -825,6 +825,9 @@ impl CompanionUiServer {
         #[cfg(not(feature = "sqlite"))]
         let openrouter_key_status: Option<OpenRouterKeyStatusSnapshot> = None;
         let codex_creds = codex_auth.and_then(|auth| auth.credentials.as_ref());
+        let ocgo_snap = self.opencode_go_usage_cache.snapshot();
+        let opencode_go_usage =
+            (ocgo_snap.usage.is_some() || ocgo_snap.last_failed).then_some(ocgo_snap);
 
         SettingsSnapshot {
             config: cfg.redacted_with_all_auth(
@@ -848,6 +851,7 @@ impl CompanionUiServer {
             codex_usage_limits,
             ollama_balance,
             openrouter_key_status,
+            opencode_go_usage,
             platform: HostPlatform::current(),
             account_plan,
             proxy_rss_bytes,
