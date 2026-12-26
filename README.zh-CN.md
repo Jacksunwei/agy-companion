@@ -37,7 +37,7 @@
 </p>
 
 <p align="center">
-  <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/demo.webp" width="840" alt="Antigravity Companion 演示动图：10 秒安装、连接 Gemini API、ChatGPT Codex、Ollama Cloud、OpenCode Go 与 OpenRouter（含 ZDR 开关）、在原生模型选择器中切换模型，以及查看实时上下文、缓存命中率与费用统计" />
+  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/cbd78c3233375ed4df5ef4547b96543a86e3a0dc/demo.webp" width="840" alt="Antigravity Companion v1.0.0 演示动图：10 秒安装、连接 Gemini API、ChatGPT Codex、Ollama Cloud、本地 Ollama、OpenCode Go 与 OpenRouter（含 ZDR 开关）、在原生模型选择器中切换模型，以及查看实时上下文、用量额度、缓存命中率与费用统计" />
 </p>
 
 <table>
@@ -57,7 +57,7 @@
         <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/model-picker.png" width="370" alt="Antigravity 原生模型选择器，将内置 Gemini 和 Claude 模型与 AI Studio、OpenAI Codex、Ollama Cloud 模型放在一起" />
       </td>
       <td align="center" width="50%">
-        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/settings.png" width="420" alt="Settings 标签页 — 连接 ChatGPT、Ollama Cloud、本地 Ollama、OpenRouter、OpenCode Go 和 Gemini API，查看额度与消费上限并勾选启用的模型" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c952356136b50ea5674384b12193600f2cdb2b64/settings.png" width="420" alt="Settings 标签页 — 连接 ChatGPT、Ollama Cloud、本地 Ollama、OpenRouter、OpenCode Go 和 Gemini API，查看额度与消费上限并勾选启用的模型" />
       </td>
     </tr>
     <tr valign="top">
@@ -72,10 +72,10 @@
     </tr>
     <tr valign="middle">
       <td align="center" width="50%">
-        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/monitor.png" width="420" alt="Monitor 标签页 — 实时上下文占用、Prompt 缓存命中率、调用状态、服务商用量额度与各模型明细" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c952356136b50ea5674384b12193600f2cdb2b64/monitor.png" width="420" alt="Monitor 标签页 — 实时上下文占用、Prompt 缓存命中率、调用状态、服务商用量额度与各模型明细" />
       </td>
       <td align="center" width="50%">
-        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/usage.png" width="420" alt="Usage 标签页 — 7 天 Token 与费用柱状图，支持按模型、服务商和项目拆分" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c952356136b50ea5674384b12193600f2cdb2b64/usage.png" width="420" alt="Usage 标签页 — 7 天 Token 与费用柱状图，支持按模型、服务商和项目拆分" />
       </td>
     </tr>
   </tbody>
