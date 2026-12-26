@@ -156,28 +156,23 @@
     "highlights": [
       {
         "kind": "new",
-        "title": "Read-only MCP provider_status",
-        "detail": "Agents and /lead-worker sessions can check live provider quotas, balances, and cooldowns via MCP."
+        "title": "Live quota checks for agents",
+        "detail": "Agents and /lead-worker check live quotas and cooldowns before delegating."
       },
       {
         "kind": "new",
         "title": "Fast Ctrl+R model reload on Linux",
-        "detail": "Refresh the Antigravity model picker quickly on Linux without a full app restart."
+        "detail": "Refresh the model picker right after Settings changes on Linux."
       },
       {
         "kind": "new",
         "title": "OpenCode Go limits on Monitor",
-        "detail": "See 5-hour, weekly, and monthly OpenCode Go usage windows right alongside other providers on Monitor."
+        "detail": "See 5-hour, weekly, and monthly OpenCode Go windows right on Monitor."
       },
       {
         "kind": "improved",
-        "title": "Resilient quota & stale indicators",
-        "detail": "Stale-while-revalidate quota caching keeps usage limits visible with clear refresh states during hiccups."
-      },
-      {
-        "kind": "improved",
-        "title": "Automatic Codex config migration",
-        "detail": "Legacy gpt-6.2-astra Codex settings migrate cleanly to gpt-6.3-astra on startup."
+        "title": "Usage limits stay visible",
+        "detail": "Last-known quotas stay visible with refresh states during hiccups."
       }
     ]
   }
