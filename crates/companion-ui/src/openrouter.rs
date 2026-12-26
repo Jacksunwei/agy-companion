@@ -19,7 +19,7 @@ use companion_providers::{OpenRouterKeyInfo, ProviderError};
 
 use crate::server::{CompanionUiServer, OpenRouterCatalogSlot};
 #[cfg(feature = "sqlite")]
-use crate::swr_quota::{SwrQuotaL2Record, compute_binding_fingerprint, normalize_binding_base_url};
+use crate::swr_quota::{compute_binding_fingerprint, normalize_binding_base_url};
 #[cfg(feature = "sqlite")]
 use crate::tools::classify_core_error_kind;
 use crate::tools::{MAX_TEST_CONNECTION_TIMEOUT_SECS, current_epoch_ms};
@@ -466,69 +466,25 @@ impl CompanionUiServer {
         let now_ms = current_epoch_ms();
 
         #[cfg(feature = "sqlite")]
-        let fingerprint = compute_binding_fingerprint(
-            creds.api_key.expose(),
-            normalize_binding_base_url(&cfg.providers.openrouter.base_url),
-        );
-        #[cfg(feature = "sqlite")]
-        let existing: Option<OpenRouterKeyStatusRecord> = {
-            let (_changed, needs_l2_hydration) =
-                self.openrouter_key_status.ensure_binding(fingerprint);
-            if needs_l2_hydration {
-                let cfg_for_read = cfg.clone();
-                let read_res = tokio::task::spawn_blocking(
-                    move || -> Result<Option<SwrQuotaL2Record<OpenRouterKeyStatusRecord>>, CoreError> {
-                        let usage_dir = cfg_for_read.effective_usage_dir()?;
-                        let Some(record) =
-                            OpenRouterQuotaStore::new(usage_dir)?.load_key_status()?
-                        else {
-                            return Ok(None);
-                        };
-                        let has_snapshot = record.fetched_at_ms > 0;
-                        Ok(Some(SwrQuotaL2Record {
-                            fetched_at_ms: has_snapshot.then_some(record.fetched_at_ms),
-                            next_allowed_poll_at_ms: record.next_allowed_poll_at_ms,
-                            last_error: record.last_error.clone(),
-                            last_attempt_at_ms: has_snapshot.then_some(record.fetched_at_ms),
-                            value: has_snapshot.then_some(record),
-                        }))
-                    },
-                )
-                .await;
-                match read_res {
-                    Ok(Ok(record)) => {
-                        self.openrouter_key_status
-                            .hydrate_from_l2(fingerprint, record);
-                    }
-                    Ok(Err(err)) => {
-                        self.openrouter_key_status
-                            .log_error_transition("openrouter", classify_core_error_kind(&err));
-                    }
-                    Err(_) => {
-                        self.openrouter_key_status
-                            .log_error_transition("openrouter", "task_join_error");
-                    }
+        let existing: Option<OpenRouterKeyStatusRecord> = self
+            .load_openrouter_key_status_slot(&cfg, &creds)
+            .await
+            .and_then(|s| {
+                if let Some(mut record) = s.value {
+                    record.next_allowed_poll_at_ms = s.next_allowed_poll_at_ms;
+                    record.last_error = s.last_error;
+                    Some(record)
+                } else if s.last_error.is_some() || s.next_allowed_poll_at_ms > 0 {
+                    Some(OpenRouterKeyStatusRecord {
+                        fetched_at_ms: 0,
+                        next_allowed_poll_at_ms: s.next_allowed_poll_at_ms,
+                        last_error: s.last_error,
+                        ..OpenRouterKeyStatusRecord::default()
+                    })
+                } else {
+                    None
                 }
-            }
-            self.openrouter_key_status
-                .snapshot(fingerprint)
-                .and_then(|s| {
-                    if let Some(mut record) = s.value {
-                        record.next_allowed_poll_at_ms = s.next_allowed_poll_at_ms;
-                        record.last_error = s.last_error;
-                        Some(record)
-                    } else if s.last_error.is_some() || s.next_allowed_poll_at_ms > 0 {
-                        Some(OpenRouterKeyStatusRecord {
-                            fetched_at_ms: 0,
-                            next_allowed_poll_at_ms: s.next_allowed_poll_at_ms,
-                            last_error: s.last_error,
-                            ..OpenRouterKeyStatusRecord::default()
-                        })
-                    } else {
-                        None
-                    }
-                })
-        };
+            });
         #[cfg(not(feature = "sqlite"))]
         let existing: Option<OpenRouterKeyStatusSnapshot> = None;
 

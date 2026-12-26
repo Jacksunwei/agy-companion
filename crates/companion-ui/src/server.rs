@@ -610,19 +610,11 @@ impl CompanionUiServer {
     }
 
     #[cfg(feature = "sqlite")]
-    async fn read_openrouter_key_status(
+    pub(crate) async fn load_openrouter_key_status_slot(
         &self,
         cfg: &Config,
-        openrouter_creds: Option<&OpenRouterCredentials>,
-    ) -> Option<OpenRouterKeyStatusSnapshot> {
-        let Some(creds) = openrouter_creds else {
-            self.openrouter_key_status.invalidate_and_clear();
-            return None;
-        };
-        if creds.validate().is_err() {
-            self.openrouter_key_status.invalidate_and_clear();
-            return None;
-        }
+        creds: &OpenRouterCredentials,
+    ) -> Option<crate::swr_quota::SwrQuotaSnapshot<OpenRouterKeyStatusRecord>> {
         let expected_key = creds.api_key.expose().to_string();
         let base_url = cfg.providers.openrouter.base_url.clone();
         let fingerprint =
@@ -704,7 +696,24 @@ impl CompanionUiServer {
             }
         }
 
-        let snap = self.openrouter_key_status.snapshot(fingerprint)?;
+        self.openrouter_key_status.snapshot(fingerprint)
+    }
+
+    #[cfg(feature = "sqlite")]
+    async fn read_openrouter_key_status(
+        &self,
+        cfg: &Config,
+        openrouter_creds: Option<&OpenRouterCredentials>,
+    ) -> Option<OpenRouterKeyStatusSnapshot> {
+        let Some(creds) = openrouter_creds else {
+            self.openrouter_key_status.invalidate_and_clear();
+            return None;
+        };
+        if creds.validate().is_err() {
+            self.openrouter_key_status.invalidate_and_clear();
+            return None;
+        }
+        let snap = self.load_openrouter_key_status_slot(cfg, creds).await?;
         let record = snap.value?;
         if record.fetched_at_ms == 0 {
             return None;
