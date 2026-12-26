@@ -5,8 +5,8 @@
 <h1 align="center">Antigravity Companion</h1>
 
 <p align="center">
-  <strong>A tiny, Rust-implemented Google Antigravity (<code>agy</code>) plugin for third-party AI subscriptions and BYOM/BYOK models.</strong><br />
-  Connect your existing <strong>ChatGPT</strong> (OpenAI Codex) plan, <strong>Ollama Cloud</strong> account, <strong>OpenRouter</strong> key, <strong>OpenCode Go</strong> subscription, <strong>Google AI Studio / Gemini API</strong> key, and <strong>Local Ollama</strong> models in <strong>Google Antigravity</strong>'s native model picker — alongside your built-in Antigravity models — with live context, prompt-cache, and cost tracking.
+  <strong>A lightweight, local Rust plugin that makes Google Antigravity (<code>agy</code>) go further — more models, longer quota runway, and live visibility from day one.</strong><br />
+  Use your existing <strong>ChatGPT</strong> (OpenAI Codex) plan, <strong>Ollama Cloud</strong>, <strong>Local Ollama</strong>, <strong>OpenRouter</strong>, <strong>OpenCode Go</strong>, and <strong>Gemini API</strong> right inside Antigravity's native model picker alongside built-in models, stretch frontier quota with <code>/lead-worker</code> and live MCP quota checks (<code>provider_status</code>), and track context fill, prompt-cache hits, limits, and cost in real time.
 </p>
 
 <p align="center">
