@@ -382,10 +382,10 @@ async fn mcp_rest_401_retry_query_ls_address_and_overflow_errors() {
         serde_json::from_str(call2["result"]["content"][0]["text"].as_str().unwrap()).unwrap();
     assert!(out2.providers.contains_key("antigravity"));
 
-    // 3. include_unconfigured: true appends ?include_unconfigured=true.
+    // 3. include_unconfigured: true appends ?include_unconfigured=true; standard MCP _meta envelope field is allowed.
     stdin_tx
         .write_all(
-            b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"provider_status\",\"arguments\":{\"include_unconfigured\":true}}}\n",
+            b"{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"provider_status\",\"arguments\":{\"include_unconfigured\":true},\"_meta\":{\"progressToken\":1}}}\n",
         )
         .await
         .unwrap();

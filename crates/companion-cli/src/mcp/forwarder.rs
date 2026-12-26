@@ -292,7 +292,6 @@ fn validated_client_ls_address_from_env() -> Option<String> {
 }
 
 #[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
 struct ToolCallParams {
     name: String,
     #[serde(default)]
