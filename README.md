@@ -99,11 +99,11 @@
   <tbody>
     <tr valign="middle">
       <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/3c9fccc6a5f19b4e61f439515a6a306d69851955/demo-5-usage.webp" width="580" alt="Animated demo: opening the Usage tab to inspect 7-day and 30-day nominal cost, cache savings, and per-model breakdown" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/b198bc3d8a0e448d82810a4f82e216f84012565b/demo-5-usage.webp" width="580" alt="Animated demo: opening the Usage tab to inspect 7-day and 30-day nominal cost, cache savings, Provider/Project/Model breakdowns, and token usage view" />
       </td>
       <td width="34%">
-        <h3>Track nominal cost in Usage</h3>
-        <p>Review 7d / 30d nominal cost, cache savings, and per-model / provider spend.</p>
+        <h3>Track nominal cost &amp; tokens in Usage</h3>
+        <p>7d / 30d nominal cost, token usage, cache savings, and Provider / Project / Model breakdowns.</p>
       </td>
     </tr>
   </tbody>

@@ -99,11 +99,11 @@
   <tbody>
     <tr valign="middle">
       <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/3c9fccc6a5f19b4e61f439515a6a306d69851955/demo-5-usage.webp" width="580" alt="动态演示：打开 Usage 标签页查看 7 天 / 30 天名义费用（Nominal Cost）、缓存节省与按模型 / 服务商拆分" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/b198bc3d8a0e448d82810a4f82e216f84012565b/demo-5-usage.webp" width="580" alt="动态演示：打开 Usage 标签页查看 7 天 / 30 天名义费用、缓存节省、服务商 / 项目 / 模型拆分，以及切换 Token 用量视图" />
       </td>
       <td width="34%">
-        <h3>在 Usage 查看名义费用</h3>
-        <p>按 7 天 / 30 天查看名义费用（Nominal Cost）、缓存节省与按模型 / 服务商明细。</p>
+        <h3>在 Usage 查看名义费用与 Token</h3>
+        <p>支持 7 天 / 30 天名义费用与 Token 切换、缓存节省，以及按服务商 / 项目 / 模型拆分。</p>
       </td>
     </tr>
   </tbody>
