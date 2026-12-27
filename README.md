@@ -36,42 +36,46 @@
   <a href="#contributing">Contributing</a>
 </p>
 
+<p align="center">
+  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/cbd78c3233375ed4df5ef4547b96543a86e3a0dc/demo.webp" width="840" alt="Animated walkthrough of Antigravity Companion v1.0.0: 10-second install, connecting Gemini API, ChatGPT Codex, Ollama Cloud, Local Ollama, OpenCode Go, and OpenRouter with ZDR, switching models in Antigravity's native picker, and watching live context, limits, prompt-cache, and cost tracking" />
+</p>
+
 <table>
   <tbody>
-    <tr valign="top">
-      <td align="center" width="50%">
-        <strong>Sign in with ChatGPT (OpenAI Codex)</strong><br />
-        <sub>One-click OAuth → ⌘R reload → Codex models in picker</sub>
+    <tr valign="middle">
+      <td width="62%">
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/402d4208c86949a1abb1c0118fb1e234c3a19b32/demo-1-chatgpt.webp" width="540" alt="Animated demo: signing in with ChatGPT (OpenAI Codex) via browser OAuth, reloading Antigravity with Command+R, and unlocking Codex models in the native model picker" />
       </td>
-      <td align="center" width="50%">
-        <strong>Connect OpenCode Go</strong><br />
-        <sub>Paste API key → live limits → ⌘R reload → models unlocked</sub>
+      <td width="38%">
+        <h3>Sign in with ChatGPT (OpenAI Codex)</h3>
+        <p>One-click browser OAuth sign-in, live 5h/weekly usage limits, <code>⌘R</code> reload, and Codex models (<code>GPT-6.3 Astra</code>, <code>GPT-6.2 Sol</code>) right inside Antigravity's native picker.</p>
       </td>
     </tr>
     <tr valign="middle">
-      <td align="center" width="50%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/402d4208c86949a1abb1c0118fb1e234c3a19b32/demo-1-chatgpt.webp" width="420" alt="Animated demo: signing in with ChatGPT (OpenAI Codex) via browser OAuth, reloading Antigravity with Command+R, and unlocking Codex models in the native model picker" />
+      <td width="38%">
+        <h3>Connect OpenCode Go</h3>
+        <p>Paste your OpenCode Go API key to pull the live catalog (<code>DeepSeek V4.1 Flash</code>, <code>Kimi K3.1 Pro</code>, and more), monitor 5h/weekly/monthly limits, and unlock models after <code>⌘R</code>.</p>
       </td>
-      <td align="center" width="50%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/402d4208c86949a1abb1c0118fb1e234c3a19b32/demo-2-opencode-go.webp" width="420" alt="Animated demo: connecting an OpenCode Go API key in Settings, verifying 5h/weekly/monthly usage limits, reloading Antigravity with Command+R, and unlocking OpenCode Go models in the native model picker" />
-      </td>
-    </tr>
-    <tr valign="top">
-      <td align="center" width="50%">
-        <strong>Connect Ollama Cloud</strong><br />
-        <sub>Paste API key → 4 default models → ⌘R reload → ready</sub>
-      </td>
-      <td align="center" width="50%">
-        <strong>Delegate with <code>/lead-worker</code></strong><br />
-        <sub>Check live quotas → spawn UI &amp; backend Worker sessions</sub>
+      <td width="62%">
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/402d4208c86949a1abb1c0118fb1e234c3a19b32/demo-2-opencode-go.webp" width="540" alt="Animated demo: connecting an OpenCode Go API key in Settings, verifying 5h/weekly/monthly usage limits, reloading Antigravity with Command+R, and unlocking OpenCode Go models in the native model picker" />
       </td>
     </tr>
     <tr valign="middle">
-      <td align="center" width="50%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/402d4208c86949a1abb1c0118fb1e234c3a19b32/demo-3-ollama.webp" width="420" alt="Animated demo: connecting an Ollama Cloud API key in Settings, viewing balance and 4 default enabled models, reloading Antigravity with Command+R, and unlocking all 4 Ollama Cloud models in the native model picker" />
+      <td width="62%">
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/402d4208c86949a1abb1c0118fb1e234c3a19b32/demo-3-ollama.webp" width="540" alt="Animated demo: connecting an Ollama Cloud API key in Settings, viewing balance and 4 default enabled models, reloading Antigravity with Command+R, and unlocking all 4 Ollama Cloud models in the native model picker" />
       </td>
-      <td align="center" width="50%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/402d4208c86949a1abb1c0118fb1e234c3a19b32/demo-4-lead-worker.webp" width="420" alt="Animated demo: running the /lead-worker skill to check live provider quotas, assign UI and backend tasks to cost-effective models, and spawn two persistent Worker sessions in the sidebar" />
+      <td width="38%">
+        <h3>Connect Ollama Cloud</h3>
+        <p>Paste your Ollama API key to check included allowance &amp; top-up balance, enable 4 curated models out of the box (<code>DeepSeek V4.1 Flash</code>, <code>Gemma 4 31B</code>, <code>GLM-5.3</code>, <code>Kimi K3.1 Pro</code>), and unlock them in the picker.</p>
+      </td>
+    </tr>
+    <tr valign="middle">
+      <td width="38%">
+        <h3>Delegate with <code>/lead-worker</code></h3>
+        <p>One <code>/lead-worker</code> prompt checks live provider quotas via <code>provider_status</code>, assigns UI and backend work to cost-effective models, and spawns two persistent Worker sessions in the sidebar.</p>
+      </td>
+      <td width="62%">
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/402d4208c86949a1abb1c0118fb1e234c3a19b32/demo-4-lead-worker.webp" width="540" alt="Animated demo: running the /lead-worker skill to check live provider quotas, assign UI and backend tasks to cost-effective models, and spawn two persistent Worker sessions in the sidebar" />
       </td>
     </tr>
   </tbody>
