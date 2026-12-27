@@ -51,6 +51,11 @@
         <p>浏览器一键 OAuth 登录，实时查看 5 小时 / 每周额度，按 <code>⌘R</code> 重载后即可在原生模型选择器里直接使用 <code>GPT-6.3 Astra</code>、<code>GPT-6.2 Sol</code>。</p>
       </td>
     </tr>
+  </tbody>
+</table>
+
+<table>
+  <tbody>
     <tr valign="middle">
       <td width="38%">
         <h3>接入 OpenCode Go</h3>
@@ -60,6 +65,11 @@
         <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/402d4208c86949a1abb1c0118fb1e234c3a19b32/demo-2-opencode-go.webp" width="540" alt="动态演示：在 Settings 填入 OpenCode Go API Key，查看 5 小时 / 每周 / 每月额度，按 Command+R 重载 Antigravity，在原生模型选择器里解锁 OpenCode Go 模型" />
       </td>
     </tr>
+  </tbody>
+</table>
+
+<table>
+  <tbody>
     <tr valign="middle">
       <td width="62%">
         <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/402d4208c86949a1abb1c0118fb1e234c3a19b32/demo-3-ollama.webp" width="540" alt="动态演示：在 Settings 填入 Ollama Cloud API Key，查看余额与默认开启的 4 款模型，按 Command+R 重载 Antigravity，在原生模型选择器里直接使用全部 4 款 Ollama Cloud 模型" />
@@ -69,6 +79,11 @@
         <p>粘贴 Ollama API Key 查看套餐余额与充值余额，默认开启 4 款精选模型（<code>DeepSeek V4.1 Flash</code>、<code>Gemma 4 31B</code>、<code>GLM-5.3</code>、<code>Kimi K3.1 Pro</code>），<code>⌘R</code> 重载后同步到选择器。</p>
       </td>
     </tr>
+  </tbody>
+</table>
+
+<table>
+  <tbody>
     <tr valign="middle">
       <td width="38%">
         <h3>用 <code>/lead-worker</code> 拆分多会话</h3>

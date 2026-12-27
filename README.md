@@ -51,6 +51,11 @@
         <p>One-click browser OAuth sign-in, live 5h/weekly usage limits, <code>⌘R</code> reload, and Codex models (<code>GPT-6.3 Astra</code>, <code>GPT-6.2 Sol</code>) right inside Antigravity's native picker.</p>
       </td>
     </tr>
+  </tbody>
+</table>
+
+<table>
+  <tbody>
     <tr valign="middle">
       <td width="38%">
         <h3>Connect OpenCode Go</h3>
@@ -60,6 +65,11 @@
         <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/402d4208c86949a1abb1c0118fb1e234c3a19b32/demo-2-opencode-go.webp" width="540" alt="Animated demo: connecting an OpenCode Go API key in Settings, verifying 5h/weekly/monthly usage limits, reloading Antigravity with Command+R, and unlocking OpenCode Go models in the native model picker" />
       </td>
     </tr>
+  </tbody>
+</table>
+
+<table>
+  <tbody>
     <tr valign="middle">
       <td width="62%">
         <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/402d4208c86949a1abb1c0118fb1e234c3a19b32/demo-3-ollama.webp" width="540" alt="Animated demo: connecting an Ollama Cloud API key in Settings, viewing balance and 4 default enabled models, reloading Antigravity with Command+R, and unlocking all 4 Ollama Cloud models in the native model picker" />
@@ -69,6 +79,11 @@
         <p>Paste your Ollama API key to check included allowance &amp; top-up balance, enable 4 curated models out of the box (<code>DeepSeek V4.1 Flash</code>, <code>Gemma 4 31B</code>, <code>GLM-5.3</code>, <code>Kimi K3.1 Pro</code>), and unlock them in the picker.</p>
       </td>
     </tr>
+  </tbody>
+</table>
+
+<table>
+  <tbody>
     <tr valign="middle">
       <td width="38%">
         <h3>Delegate with <code>/lead-worker</code></h3>
