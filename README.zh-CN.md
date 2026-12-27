@@ -40,61 +40,37 @@
   <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/cbd78c3233375ed4df5ef4547b96543a86e3a0dc/demo.webp" width="840" alt="Antigravity Companion v1.0.0 演示动图：10 秒安装、连接 Gemini API、ChatGPT Codex、Ollama Cloud、本地 Ollama、OpenCode Go 与 OpenRouter（含 ZDR 开关）、在原生模型选择器中切换模型，以及查看实时上下文、用量额度、缓存命中率与费用统计" />
 </p>
 
-<table>
-  <tbody>
-    <tr valign="middle">
-      <td width="62%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/402d4208c86949a1abb1c0118fb1e234c3a19b32/demo-1-chatgpt.webp" width="540" alt="动态演示：通过浏览器 OAuth 登录 ChatGPT（OpenAI Codex），按 Command+R 重载 Antigravity，在原生模型选择器里直接使用 Codex 模型" />
-      </td>
-      <td width="38%">
-        <h3>一键登录 ChatGPT（OpenAI Codex）</h3>
-        <p>浏览器一键 OAuth 登录，实时查看 5 小时 / 每周额度，按 <code>⌘R</code> 重载后即可在原生模型选择器里直接使用 <code>GPT-6.3 Astra</code>、<code>GPT-6.2 Sol</code>。</p>
-      </td>
-    </tr>
-  </tbody>
-</table>
+### 一键登录 ChatGPT（OpenAI Codex）
 
-<table>
-  <tbody>
-    <tr valign="middle">
-      <td width="38%">
-        <h3>接入 OpenCode Go</h3>
-        <p>粘贴 OpenCode Go API Key 自动拉取实时目录（<code>DeepSeek V4.1 Flash</code>、<code>Kimi K3.1 Pro</code> 等），同步展示 5 小时 / 每周 / 每月额度，<code>⌘R</code> 重载即用。</p>
-      </td>
-      <td width="62%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/402d4208c86949a1abb1c0118fb1e234c3a19b32/demo-2-opencode-go.webp" width="540" alt="动态演示：在 Settings 填入 OpenCode Go API Key，查看 5 小时 / 每周 / 每月额度，按 Command+R 重载 Antigravity，在原生模型选择器里解锁 OpenCode Go 模型" />
-      </td>
-    </tr>
-  </tbody>
-</table>
+浏览器一键 OAuth 登录，实时查看 5 小时 / 每周额度，按 `⌘R` 重载后即可在原生模型选择器里直接使用 `GPT-6.3 Astra`、`GPT-6.2 Sol`。
 
-<table>
-  <tbody>
-    <tr valign="middle">
-      <td width="62%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/402d4208c86949a1abb1c0118fb1e234c3a19b32/demo-3-ollama.webp" width="540" alt="动态演示：在 Settings 填入 Ollama Cloud API Key，查看余额与默认开启的 4 款模型，按 Command+R 重载 Antigravity，在原生模型选择器里直接使用全部 4 款 Ollama Cloud 模型" />
-      </td>
-      <td width="38%">
-        <h3>接入 Ollama Cloud</h3>
-        <p>粘贴 Ollama API Key 查看套餐余额与充值余额，默认开启 4 款精选模型（<code>DeepSeek V4.1 Flash</code>、<code>Gemma 4 31B</code>、<code>GLM-5.3</code>、<code>Kimi K3.1 Pro</code>），<code>⌘R</code> 重载后同步到选择器。</p>
-      </td>
-    </tr>
-  </tbody>
-</table>
+<p align="center">
+  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/95bed5f75eca311d3d16364c87f3a44aeb1d24c8/demo-1-chatgpt.webp" width="840" alt="动态演示：通过浏览器 OAuth 登录 ChatGPT（OpenAI Codex），按 Command+R 重载 Antigravity，在原生模型选择器里直接使用 Codex 模型" />
+</p>
 
-<table>
-  <tbody>
-    <tr valign="middle">
-      <td width="38%">
-        <h3>用 <code>/lead-worker</code> 拆分多会话</h3>
-        <p>一条 <code>/lead-worker</code> 指令自动通过 <code>provider_status</code> 查额度、按成本分配模型，并在左侧栏并发拉起 UI 和后端两个持久化 Worker 会话，省下主模型额度。</p>
-      </td>
-      <td width="62%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/402d4208c86949a1abb1c0118fb1e234c3a19b32/demo-4-lead-worker.webp" width="540" alt="动态演示：使用 /lead-worker 技能实时查询服务商额度，把 UI 和后端任务分给高性价比模型，并在左侧栏并发拉起两个持久化 Worker 会话" />
-      </td>
-    </tr>
-  </tbody>
-</table>
+### 接入 OpenCode Go
+
+粘贴 OpenCode Go API Key 自动拉取实时目录（`DeepSeek V4.1 Flash`、`Kimi K3.1 Pro` 等），同步展示 5 小时 / 每周 / 每月额度，`⌘R` 重载即用。
+
+<p align="center">
+  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/95bed5f75eca311d3d16364c87f3a44aeb1d24c8/demo-2-opencode-go.webp" width="840" alt="动态演示：在 Settings 填入 OpenCode Go API Key，查看 5 小时 / 每周 / 每月额度，按 Command+R 重载 Antigravity，在原生模型选择器里解锁 OpenCode Go 模型" />
+</p>
+
+### 接入 Ollama Cloud
+
+粘贴 Ollama API Key 查看套餐余额与充值余额，默认开启 4 款精选模型（`DeepSeek V4.1 Flash`、`Gemma 4 31B`、`GLM-5.3`、`Kimi K3.1 Pro`），`⌘R` 重载后同步到选择器。
+
+<p align="center">
+  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/95bed5f75eca311d3d16364c87f3a44aeb1d24c8/demo-3-ollama.webp" width="840" alt="动态演示：在 Settings 填入 Ollama Cloud API Key，查看余额与默认开启的 4 款模型，按 Command+R 重载 Antigravity，在原生模型选择器里直接使用全部 4 款 Ollama Cloud 模型" />
+</p>
+
+### 用 `/lead-worker` 拆分多会话
+
+一条 `/lead-worker` 指令自动通过 `provider_status` 查额度、按成本分配模型，并在左侧栏并发拉起 UI 和后端两个持久化 Worker 会话，省下主模型额度。
+
+<p align="center">
+  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/95bed5f75eca311d3d16364c87f3a44aeb1d24c8/demo-4-lead-worker.webp" width="840" alt="动态演示：使用 /lead-worker 技能实时查询服务商额度，把 UI 和后端任务分给高性价比模型，并在左侧栏并发拉起两个持久化 Worker 会话" />
+</p>
 
 ---
 
