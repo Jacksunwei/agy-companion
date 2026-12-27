@@ -44,7 +44,7 @@ Tests guarantee **critical user journeys (CUJs)**, **public boundary contracts**
 
 | Concern / Invariant | Authoritative Owning Layer | Target Runtime | Never Duplicate Here |
 | --- | --- | --- | --- |
-| Governance (no `GEMINI.md`, `.agents/` frontmatter, relative Markdown links), hygiene, `AIza...` secret scan, zero AI attribution | **Layer 1:** `scripts/check.py --profile repo` (`scripts/agent_check.sh`) | `< 1s` | `e2e/`, Rust tests |
+| Governance (no `GEMINI.md`, `.agents/` frontmatter, relative Markdown links), hygiene, `AIza...` secret scan | **Layer 1:** `scripts/check.py --profile repo` (`scripts/agent_check.sh`) | `< 1s` | `e2e/`, Rust tests |
 | Shell syntax (`bash -n`), `-x` bits, `dev-install.sh`, 4-way version sync + PR bump, npm/Python syntax & script unit tests | **Layer 1:** `scripts/check.py --profile repo` (`scripts/agent_check.sh`) | `< 2s` | `e2e/` static readers |
 | `ui/src/` & `ui/dist/index.html` S5 XSS/CSP scan + `< 512,000` B cap + **5 static hermeticity & S3/S4 guards** | **Layer 1:** `scripts/check.py --profile repo` (`scripts/agent_check.sh`) | `< 1s` | `companion-ui`, `e2e/` |
 | Plugin manifests, Expat SVG logo allowlist (`scripts/check_plugin_logo.py`), `agy plugin validate --strict ./plugin` | **Layer 1:** `scripts/check.py` (`repo` + `os`) | `< 1s` | Multi-fork `e2e/` loops |
@@ -71,7 +71,7 @@ Tests guarantee **critical user journeys (CUJs)**, **public boundary contracts**
 | `sidecar_ui` (`ui_resource`, `tools`) | Blocking on FIFO `AGY_COMPANION_UI_HTML`, or following RC symlink | 2 tests (FIFO rejection; `follow_rc_symlink = false`) |
 | `doctor` (`companion-cli`) | Reporting symlinked `config.json` as healthy | 1 test verifying fail-closed error status |
 
-- **SVG Logo Red Line (`S5`/`S8`):** `plugin/assets/logo.svg` allows static SVG geometry/gradients/filters only (`0 <use>`, `0 href`/`xlink:href`, `0 style`, `0 transform`), enforced in `[repo 7/7]` via Expat allowlist (`scripts/check_plugin_logo.py`) and verified by `scripts/test_check_plugin_logo.py`.
+- **SVG Logo Red Line (`S5`/`S8`):** `plugin/assets/logo.svg` allows static SVG geometry/gradients/filters only (`0 <use>`, `0 href`/`xlink:href`, `0 style`, `0 transform`), enforced in `[repo 6/6]` via Expat allowlist (`scripts/check_plugin_logo.py`) and verified by `scripts/test_check_plugin_logo.py`.
 
 ---
 
@@ -97,7 +97,7 @@ Tests guarantee **critical user journeys (CUJs)**, **public boundary contracts**
 | 2 | **Sidecar Web UI API** | `GET /` (`AGY_COMPANION_UI_HTML`), `GET /_bridge/v1/ls-snapshot` (`token`), `X-Sidecar-Token` `POST /_api/{get_settings,get_usage,save_settings,test_connection,set_launcher_integration,start_codex_login,cancel_codex_login,complete_codex_login,disconnect_codex,get_opencode_go,save_opencode_go,test_opencode_go,get_update_status,check_update,start_upgrade}` | `companion-ui` + `sidecar_ui` tests + token/CSP/method E2E |
 | 3 | **CLI Subcommands** | `install`, `uninstall`, `integration`, `hook-env`, `serve`, `mcp`, `launch`, `doctor`, `models`, `--version` | `companion-cli` integration + daemon/MCP/install/upgrade E2E |
 | 4 | **Persistence & Host** | `config.json`, `0700`/`0600` `auth/{gemini,codex,ollama,openrouter,opencode-go}.json`, `usage.db` (`v4`), `{codex,ollama,openrouter}-quota.db`, `update-state.json`, `upgrade.lock`, `mcp-bridge.json`, `sidecar-snapshot-<pid>.json`, `mcp-<pid>.pid`, `env.sh`, RC markers, `proxy.pid`, `integration.lock` | `companion-core` tests + real `sh`/`zsh` `env.sh` E2E |
-| 5 | **Embedded UI** | S5 CSP/XSS/bundle gate + `ui/tests/*.test.ts` (`ui/tests/fixtures/*.json` Rust↔TS parity) + CDP smoke | `agent_check.sh` `[repo 6/7]` + `npm --prefix ui test` + `--suite ui-smoke` |
+| 5 | **Embedded UI** | S5 CSP/XSS/bundle gate + `ui/tests/*.test.ts` (`ui/tests/fixtures/*.json` Rust↔TS parity) + CDP smoke | `agent_check.sh` `[repo 5/6]` + `npm --prefix ui test` + `--suite ui-smoke` |
 | 6 | **Plugin & Packaging** | `plugin/*`, `plugin/scripts/run-companion.sh`, `scripts/dev-install.sh`, `packages/{npm,python}/*` | `agent_check.sh` + runtime shim E2E |
 
 ---

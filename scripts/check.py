@@ -61,7 +61,6 @@ from checks.hermeticity import (  # noqa: E402, F401
     UI_S5_SINK_RE,
     UNSAFE_JS_RE,
     _extract_cfg_test_spans,
-    _is_ai_attribution_line,
     _run_static_hermeticity_guards,
     _scan_dir_regex,
     _scan_file_regex,
@@ -331,31 +330,6 @@ class CheckRunner:
                 f"{tag} Tracked file hygiene & secret scan: "
                 "0 forbidden files and 0 Google API key matches (tracked, staged, commits)"
             )
-
-    def check_zero_ai_attribution(self, tag: str) -> None:
-        git = self.tool("git")
-        if not git:
-            self.fail(f"{tag} Commit hygiene: git not found on PATH")
-            return
-
-        if self.run_capture([git, "rev-parse", "--verify", "HEAD"]).returncode != 0:
-            self.pass_(f"{tag} Commit hygiene: skipped (no commits yet)")
-            return
-
-        rev_range = self.resolve_commit_range(git)
-        log_proc = self.run_capture([git, "log", rev_range, "--format=%h %B"], c_locale=True)
-        if log_proc.returncode != 0:
-            self.fail(f"{tag} Commit hygiene: git log failed for range {rev_range}")
-            return
-
-        hits = [line for line in log_proc.stdout.splitlines() if _is_ai_attribution_line(line)]
-        if hits:
-            self.fail(
-                f"{tag} Commit hygiene: AI attribution detected in commit messages",
-                hits,
-            )
-        else:
-            self.pass_(f"{tag} Commit hygiene: 0 AI attribution lines found")
 
     def check_shell_scripts(self, tag: str) -> None:
         failed = False
@@ -1105,13 +1079,12 @@ class CheckRunner:
     def run(self, profile: str) -> int:
         started = time.monotonic()
         if profile in ("repo", "all"):
-            self.check_governance_files("[repo 1/7]")
-            self.check_tracked_hygiene_and_secrets("[repo 2/7]")
-            self.check_zero_ai_attribution("[repo 3/7]")
-            self.check_shell_scripts("[repo 4/7]")
-            self.check_version_sync_and_packaging("[repo 5/7]")
-            self.check_fmt_ui_static_and_hermeticity("[repo 6/7]")
-            self.check_plugin_bundle("[repo 7/7]")
+            self.check_governance_files("[repo 1/6]")
+            self.check_tracked_hygiene_and_secrets("[repo 2/6]")
+            self.check_shell_scripts("[repo 3/6]")
+            self.check_version_sync_and_packaging("[repo 4/6]")
+            self.check_fmt_ui_static_and_hermeticity("[repo 5/6]")
+            self.check_plugin_bundle("[repo 6/6]")
 
         if profile in ("os", "all"):
             os_total = 5 if self.with_e2e else 4

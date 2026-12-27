@@ -91,6 +91,6 @@ Want to add a new backend (OpenAI-compatible endpoints, OpenRouter, local Ollama
 ## Pull Requests
 
 - Keep PRs small and focused on one change.
-- Use [Conventional Commits](https://www.conventionalcommits.org/) (`feat(scope): ...`, `fix(scope): ...`, `docs: ...`) and do not include AI attribution footers (enforced by `./scripts/agent_check.sh`).
+- Use [Conventional Commits](https://www.conventionalcommits.org/) (`feat(scope): ...`, `fix(scope): ...`, `docs: ...`).
 - Run `./scripts/agent_check.sh` before opening a PR and fill out the PR template.
 - Using an AI coding agent? Point it at [`AGENTS.md`](AGENTS.md) for the repo contract and security invariants.

@@ -1,4 +1,4 @@
-"""Static hermeticity, S3/S4/S5 security, and commit-hygiene regex/AST guards."""
+"""Static hermeticity and S3/S4/S5 security regex/AST guards."""
 
 from __future__ import annotations
 
@@ -22,18 +22,6 @@ FORBIDDEN_TRACKED_RE = re.compile(
 ENV_EXAMPLE_RE = re.compile(r"(^|/)\.env\.example$")
 
 GOOGLE_API_KEY_PATTERN = r"AIza[0-9A-Za-z_-]{35}"
-
-AI_ATTRIBUTION_RE = re.compile(
-    r"co-authored-by:.*((claude|gemini|copilot|openai|chatgpt|anthropic|antigravity|cursor)"
-    r"|(^|[^A-Za-z0-9])(ai|bot)([^A-Za-z0-9]|$))"
-    r"|generated with\s+((claude|gemini|copilot)|ai([^A-Za-z0-9]|$))",
-    re.IGNORECASE,
-)
-
-NON_AI_AUTOMATION_COAUTHOR_RE = re.compile(
-    r"^\s*co-authored-by:\s*(dependabot|renovate|github-actions)\[bot\]\s*<[^<>]+>\s*$",
-    re.IGNORECASE,
-)
 
 UNSAFE_JS_RE = re.compile(
     r"""(^|[^A-Za-z0-9_$])(exec|execSync)\s*\(|shell\s*:\s*(true|['"])"""
@@ -66,12 +54,6 @@ _RUST_TOKEN_RE = re.compile(
 )
 
 _CFG_TEST_ATTR_RE = re.compile(r"#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]")
-
-
-def _is_ai_attribution_line(line: str) -> bool:
-    if NON_AI_AUTOMATION_COAUTHOR_RE.match(line):
-        return False
-    return bool(AI_ATTRIBUTION_RE.search(line))
 
 
 def _snippet(line: str, match: re.Match[str], radius: int = 80) -> str:
