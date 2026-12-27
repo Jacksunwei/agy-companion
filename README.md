@@ -180,9 +180,16 @@ Local Ollama models are discovered live from your local Ollama daemon at `http:/
 
 ## Privacy & Security
 
-Antigravity Companion runs strictly locally — the plugin sidecar binds `127.0.0.1` only and re-checks its bound address before serving. Provider API keys are stored outside your main config in owner-only files, local usage tracking records token counts, model and provider attribution, latency, and identifiers for correlating requests — never prompt or response text — and there is no companion cloud service between you and the provider. See [`SECURITY.md`](https://github.com/Jacksunwei/agy-companion/blob/main/SECURITY.md) for vulnerability reporting and security details.
+- **Local-only sidecar** — Binds `127.0.0.1` only with no cloud middleman; requests go straight to your configured providers.
+- **Owner-only credentials** — API keys and tokens live in separate `0600` local files outside your main config.
+- **Zero prompt/response retention** — Local usage logs record only token counts, model/provider attribution, and latency — never prompt or completion text. See [`SECURITY.md`](https://github.com/Jacksunwei/agy-companion/blob/main/SECURITY.md).
 
-> **Local Ollama privacy boundary:** When you chat with an `(Ollama Local)` model, every prompt, code snippet, tool call/output, and model completion stays strictly on `127.0.0.1` (`Antigravity → agy-companion → Local Ollama`) with zero content retention in Companion. Note that in Antigravity Desktop, Companion injects model-picker entries by merging into Google's model-catalog response (`/v1internal:fetchAvailableModels`, metadata only) and passes other host-initiated `/v1internal` calls through; Antigravity itself may also make direct non-proxied network calls (authentication, telemetry, or built-in helper calls). If you need strict air-gapped isolation, pair `agy` CLI (`agy-companion models --json` + `GOOGLE_GEMINI_BASE_URL`) with OS-level network isolation.
+<details>
+<summary>Local Ollama privacy boundary</summary>
+
+When chatting with an `(Ollama Local)` model, every prompt, tool call, and completion stays on `127.0.0.1` (`Antigravity → agy-companion → Local Ollama`) with zero content retention in Companion. In Antigravity Desktop, Companion merges model-picker metadata into `/v1internal:fetchAvailableModels` and passes other host calls through; Antigravity itself may still make direct network calls (auth, telemetry, built-in helpers). For strict air-gapped isolation, pair `agy` CLI (`agy-companion models --json` + `GOOGLE_GEMINI_BASE_URL`) with OS-level network isolation.
+
+</details>
 
 ---
 

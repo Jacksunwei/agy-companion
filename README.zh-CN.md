@@ -180,9 +180,16 @@ OpenCode Go 的模型列表直接拉取自 OpenCode 公开目录，每隔几小�
 
 ## 隐私与安全
 
-Antigravity Companion 完全在本地运行：插件本地服务只绑定 `127.0.0.1`，并在启动监听后再次校验绑定地址。各服务商的 API Key 单独保存在主配置之外、仅当前用户可读写的权限文件中；本地用量统计只记录 Token 数、模型与服务商归属、延迟及请求关联 ID，**绝不记录任何 Prompt 或回复内容**；你与模型服务商之间没有任何云端中转。漏洞上报与安全设计细节见 [`SECURITY.md`](https://github.com/Jacksunwei/agy-companion/blob/main/SECURITY.md)。
+- **纯本地运行** — 插件仅监听 `127.0.0.1`，无任何云端中转，请求直连你配置的服务商。
+- **独立权限凭据** — API Key 和令牌保存在主配置之外的仅当前用户可读写（`0600`）本地文件中。
+- **绝不留存对话内容** — 本地用量日志只记录 Token 数、模型归属和延迟，绝不记录 Prompt 或回复文本。详见 [`SECURITY.md`](https://github.com/Jacksunwei/agy-companion/blob/main/SECURITY.md)。
 
-> **本地 Ollama 隐私边界说明：** 使用 `(Ollama Local)` 模型时，所有 Prompt、代码片段、工具调用与回复均仅在 `127.0.0.1` 本机回环内流转（`Antigravity → agy-companion → Local Ollama`），Companion 遵循宪章 `C1` 绝不留存内容。在 Antigravity 桌面端中，插件通过合并 Google 的模型目录响应（`/v1internal:fetchAvailableModels`，仅元数据）注入本地模型条目，并透传宿主发起的其他 `/v1internal` 请求；Antigravity 自身也可能产生不经过代理的直连网络请求（如登录认证、遥测或内置辅助调用）。如需严格断网隔离，建议使用 `agy` CLI（`agy-companion models --json` 配合 `GOOGLE_GEMINI_BASE_URL`）并结合操作系统级网络隔离。
+<details>
+<summary>本地 Ollama 隐私边界说明</summary>
+
+使用 `(Ollama Local)` 模型时，所有 Prompt、工具调用与回复均只在 `127.0.0.1` 本机回环内流转（`Antigravity → agy-companion → Local Ollama`），Companion 绝不留存内容。在 Antigravity 桌面端中，插件仅合并模型目录元数据（`/v1internal:fetchAvailableModels`）并透传宿主其他调用；Antigravity 自身仍可能发起直连请求（认证、遥测等）。如需严格断网隔离，建议使用 `agy` CLI（`agy-companion models --json` 配合 `GOOGLE_GEMINI_BASE_URL`）加系统级网络隔离。
+
+</details>
 
 ---
 
