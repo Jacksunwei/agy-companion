@@ -129,7 +129,7 @@
 
 - **Strictly validated Antigravity plugin** — Passes `agy plugin validate --strict` and integrates cleanly through Antigravity's plugin contract.
 - **Brings subscriptions *in*, never extracts Antigravity *out*** — Routes your own accounts (ChatGPT, Ollama, OpenRouter, OpenCode Go, Gemini API) into Antigravity's native picker. It **never** exposes, relays, or uses Google Antigravity's backend as an external model or API for other tools.
-- **Built with Google's ToS in mind** — Your accounts come in; Antigravity's models are never made available to other tools. See item 6 of [Antigravity's terms](https://antigravity.google/terms).
+- **One-way by design** — Your accounts come in; Antigravity's models are never made available to other tools. See item 6 of [Antigravity's terms](https://antigravity.google/terms).
 
 ---
 

@@ -129,7 +129,7 @@
 
 - **符合原生插件规范** — 通过 `agy plugin validate --strict` 严格校验，严格按 Antigravity 官方插件协议接入。
 - **只把外部订阅「接进来」，绝不把 Antigravity「导出去」** — 只负责把你自己的 ChatGPT、Ollama、OpenRouter、OpenCode Go 和 Gemini API 接进 Antigravity 原生选择器，**绝不**把 Google Antigravity 后端转出去给第三方工具当 API 用。
-- **设计时充分考虑 Google ToS** — 只把你自己的账号接进来，不把 Antigravity 的模型提供给其他工具。详见 [Antigravity 条款](https://antigravity.google/terms)第 6 条。
+- **单向接入设计** — 只把你自己的账号接进来，不把 Antigravity 的模型提供给其他工具。详见 [Antigravity 条款](https://antigravity.google/terms)第 6 条。
 
 ---
 
