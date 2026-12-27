@@ -99,11 +99,25 @@
   <tbody>
     <tr valign="middle">
       <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/b198bc3d8a0e448d82810a4f82e216f84012565b/demo-5-usage.webp" width="580" alt="动态演示：打开 Usage 标签页查看 7 天 / 30 天名义费用、缓存节省、服务商 / 项目 / 模型拆分，以及切换 Token 用量视图" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/e199c82e952dc4a1a3bfa036d663d05992373d2b/demo-5-usage.webp" width="580" alt="动态演示：打开 Usage 标签页，通过高亮框依次查看 7 天 / 30 天名义费用、缓存节省，以及按服务商 / 项目 / 模型拆分" />
       </td>
       <td width="34%">
-        <h3>在 Usage 查看名义费用与 Token</h3>
-        <p>支持 7 天 / 30 天名义费用与 Token 切换、缓存节省，以及按服务商 / 项目 / 模型拆分。</p>
+        <h3>在 Usage 查看名义费用</h3>
+        <p>7 天 / 30 天名义费用、缓存节省，以及按服务商 / 项目 / 模型拆分。</p>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <tbody>
+    <tr valign="middle">
+      <td width="34%">
+        <h3>查看 Token 用量与缓存命中</h3>
+        <p>7 天 / 30 天 Token 总量、缓存命中率与分模型统计。</p>
+      </td>
+      <td width="66%">
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/e199c82e952dc4a1a3bfa036d663d05992373d2b/demo-6-tokens.webp" width="580" alt="动态演示：在 Usage 标签页切换到 Token 用量视图，通过高亮框查看 7 天 / 30 天 Token 总量、89% 缓存命中率与分模型统计" />
       </td>
     </tr>
   </tbody>

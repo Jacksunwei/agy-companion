@@ -99,11 +99,25 @@
   <tbody>
     <tr valign="middle">
       <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/b198bc3d8a0e448d82810a4f82e216f84012565b/demo-5-usage.webp" width="580" alt="Animated demo: opening the Usage tab to inspect 7-day and 30-day nominal cost, cache savings, Provider/Project/Model breakdowns, and token usage view" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/e199c82e952dc4a1a3bfa036d663d05992373d2b/demo-5-usage.webp" width="580" alt="Animated demo: opening the Usage tab to inspect 7-day and 30-day nominal cost, cache savings, and Provider, Project, and Model breakdowns with highlighted cards" />
       </td>
       <td width="34%">
-        <h3>Track nominal cost &amp; tokens in Usage</h3>
-        <p>7d / 30d nominal cost, token usage, cache savings, and Provider / Project / Model breakdowns.</p>
+        <h3>Track nominal cost in Usage</h3>
+        <p>7d / 30d nominal cost, cache savings, and Provider / Project / Model breakdowns.</p>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <tbody>
+    <tr valign="middle">
+      <td width="34%">
+        <h3>Inspect token usage &amp; cache hits</h3>
+        <p>7d / 30d token volume, prompt-cache hit rate, and per-model breakdown.</p>
+      </td>
+      <td width="66%">
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/e199c82e952dc4a1a3bfa036d663d05992373d2b/demo-6-tokens.webp" width="580" alt="Animated demo: switching to Token usage inside the Usage tab to inspect 7-day and 30-day token volume, 89% cache hits, and per-model token breakdown" />
       </td>
     </tr>
   </tbody>
