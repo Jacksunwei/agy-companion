@@ -214,10 +214,9 @@ OpenCode Go 的模型列表直接拉取自 OpenCode 公开目录，每隔几小�
 
 ---
 
-<p align="center">
-  <strong>觉得 Antigravity Companion 有帮助？</strong><br />
-  <a href="https://github.com/Jacksunwei/agy-companion"><strong>★ 点个 Star</strong></a> 关注后续更新与发版。
-</p>
+## 觉得 Antigravity Companion 有帮助？
+
+[**★ 点个 Star**](https://github.com/Jacksunwei/agy-companion) 关注后续更新与发版。
 
 ---
 

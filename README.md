@@ -214,10 +214,9 @@ Contributions are welcome — especially new provider adapters (generic OpenAI-c
 
 ---
 
-<p align="center">
-  <strong>Finding Antigravity Companion useful?</strong><br />
-  <a href="https://github.com/Jacksunwei/agy-companion"><strong>★ Star the repo</strong></a> to follow future changes and releases.
-</p>
+## Finding Antigravity Companion useful?
+
+[**★ Star the repo**](https://github.com/Jacksunwei/agy-companion) to follow future changes and releases.
 
 ---
 
