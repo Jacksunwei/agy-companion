@@ -36,46 +36,42 @@
   <a href="#contributing">Contributing</a>
 </p>
 
-<p align="center">
-  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/cbd78c3233375ed4df5ef4547b96543a86e3a0dc/demo.webp" width="840" alt="Animated walkthrough of Antigravity Companion v1.0.0: 10-second install, connecting Gemini API, ChatGPT Codex, Ollama Cloud, Local Ollama, OpenCode Go, and OpenRouter with ZDR, switching models in Antigravity's native picker, and watching live context, limits, prompt-cache, and cost tracking" />
-</p>
-
 <table>
   <tbody>
     <tr valign="top">
       <td align="center" width="50%">
-        <strong>Model Picker</strong><br />
-        <sub>Built-in, AI Studio, Codex, Ollama &amp; OpenRouter</sub>
+        <strong>Sign in with ChatGPT (OpenAI Codex)</strong><br />
+        <sub>One-click OAuth → ⌘R reload → Codex models in picker</sub>
       </td>
       <td align="center" width="50%">
-        <strong>Settings</strong><br />
-        <sub>Connect ChatGPT, Ollama, OpenRouter, OpenCode Go &amp; Gemini</sub>
+        <strong>Connect OpenCode Go</strong><br />
+        <sub>Paste API key → live limits → ⌘R reload → models unlocked</sub>
       </td>
     </tr>
     <tr valign="middle">
       <td align="center" width="50%">
-        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/model-picker.png" width="370" alt="Antigravity's native model picker showing built-in Gemini and Claude models alongside AI Studio, OpenAI Codex, and Ollama Cloud models with provider icons and a checkmark on the selected Ollama Cloud model" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/402d4208c86949a1abb1c0118fb1e234c3a19b32/demo-1-chatgpt.webp" width="420" alt="Animated demo: signing in with ChatGPT (OpenAI Codex) via browser OAuth, reloading Antigravity with Command+R, and unlocking Codex models in the native model picker" />
       </td>
       <td align="center" width="50%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c952356136b50ea5674384b12193600f2cdb2b64/settings.png" width="420" alt="Settings tab — connect ChatGPT, Ollama Cloud, Local Ollama, OpenRouter, OpenCode Go, and Gemini API, check your usage allowance and spend limits, and choose enabled models" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/402d4208c86949a1abb1c0118fb1e234c3a19b32/demo-2-opencode-go.webp" width="420" alt="Animated demo: connecting an OpenCode Go API key in Settings, verifying 5h/weekly/monthly usage limits, reloading Antigravity with Command+R, and unlocking OpenCode Go models in the native model picker" />
       </td>
     </tr>
     <tr valign="top">
       <td align="center" width="50%">
-        <strong>Monitor</strong><br />
-        <sub>Live context, cache hits &amp; cost</sub>
+        <strong>Connect Ollama Cloud</strong><br />
+        <sub>Paste API key → 4 default models → ⌘R reload → ready</sub>
       </td>
       <td align="center" width="50%">
-        <strong>Usage</strong><br />
-        <sub>Multi-day spend &amp; cache savings</sub>
+        <strong>Delegate with <code>/lead-worker</code></strong><br />
+        <sub>Check live quotas → spawn UI &amp; backend Worker sessions</sub>
       </td>
     </tr>
     <tr valign="middle">
       <td align="center" width="50%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c952356136b50ea5674384b12193600f2cdb2b64/monitor.png" width="420" alt="Monitor tab — live context fill, prompt cache hit rate, call health, provider usage limits, and per-model breakdown" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/402d4208c86949a1abb1c0118fb1e234c3a19b32/demo-3-ollama.webp" width="420" alt="Animated demo: connecting an Ollama Cloud API key in Settings, viewing balance and 4 default enabled models, reloading Antigravity with Command+R, and unlocking all 4 Ollama Cloud models in the native model picker" />
       </td>
       <td align="center" width="50%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c952356136b50ea5674384b12193600f2cdb2b64/usage.png" width="420" alt="Usage tab — 7-day token and cost chart with model and provider breakdown" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/402d4208c86949a1abb1c0118fb1e234c3a19b32/demo-4-lead-worker.webp" width="420" alt="Animated demo: running the /lead-worker skill to check live provider quotas, assign UI and backend tasks to cost-effective models, and spawn two persistent Worker sessions in the sidebar" />
       </td>
     </tr>
   </tbody>

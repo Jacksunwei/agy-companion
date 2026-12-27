@@ -36,46 +36,42 @@
   <a href="#参与贡献">贡献</a>
 </p>
 
-<p align="center">
-  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/cbd78c3233375ed4df5ef4547b96543a86e3a0dc/demo.webp" width="840" alt="Antigravity Companion v1.0.0 演示动图：10 秒安装、连接 Gemini API、ChatGPT Codex、Ollama Cloud、本地 Ollama、OpenCode Go 与 OpenRouter（含 ZDR 开关）、在原生模型选择器中切换模型，以及查看实时上下文、用量额度、缓存命中率与费用统计" />
-</p>
-
 <table>
   <tbody>
     <tr valign="top">
       <td align="center" width="50%">
-        <strong>模型选择器</strong><br />
-        <sub>内置模型、AI Studio、Codex、Ollama 与 OpenRouter</sub>
+        <strong>一键登录 ChatGPT（OpenAI Codex）</strong><br />
+        <sub>浏览器 OAuth 授权 → ⌘R 重载 → 模型选择器直接可用</sub>
       </td>
       <td align="center" width="50%">
-        <strong>设置（Settings）</strong><br />
-        <sub>连接 ChatGPT、Ollama、OpenRouter、OpenCode Go 与 Gemini</sub>
+        <strong>接入 OpenCode Go</strong><br />
+        <sub>粘贴 API Key → 实时额度 → ⌘R 重载 → 解锁目录模型</sub>
       </td>
     </tr>
     <tr valign="middle">
       <td align="center" width="50%">
-        <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/model-picker.png" width="370" alt="Antigravity 原生模型选择器，将内置 Gemini 和 Claude 模型与 AI Studio、OpenAI Codex、Ollama Cloud 模型放在一起" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/402d4208c86949a1abb1c0118fb1e234c3a19b32/demo-1-chatgpt.webp" width="420" alt="动态演示：通过浏览器 OAuth 登录 ChatGPT（OpenAI Codex），按 Command+R 重载 Antigravity，在原生模型选择器里直接使用 Codex 模型" />
       </td>
       <td align="center" width="50%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c952356136b50ea5674384b12193600f2cdb2b64/settings.png" width="420" alt="Settings 标签页 — 连接 ChatGPT、Ollama Cloud、本地 Ollama、OpenRouter、OpenCode Go 和 Gemini API，查看额度与消费上限并勾选启用的模型" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/402d4208c86949a1abb1c0118fb1e234c3a19b32/demo-2-opencode-go.webp" width="420" alt="动态演示：在 Settings 填入 OpenCode Go API Key，查看 5 小时 / 每周 / 每月额度，按 Command+R 重载 Antigravity，在原生模型选择器里解锁 OpenCode Go 模型" />
       </td>
     </tr>
     <tr valign="top">
       <td align="center" width="50%">
-        <strong>监控（Monitor）</strong><br />
-        <sub>实时上下文、缓存命中与费用</sub>
+        <strong>接入 Ollama Cloud</strong><br />
+        <sub>粘贴 API Key → 默认开启 4 款模型 → ⌘R 重载即用</sub>
       </td>
       <td align="center" width="50%">
-        <strong>用量（Usage）</strong><br />
-        <sub>多日开销与缓存节省统计</sub>
+        <strong>用 <code>/lead-worker</code> 拆分多会话</strong><br />
+        <sub>自动查额度分配模型 → 并发拉起 UI / 后端两个 Worker</sub>
       </td>
     </tr>
     <tr valign="middle">
       <td align="center" width="50%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c952356136b50ea5674384b12193600f2cdb2b64/monitor.png" width="420" alt="Monitor 标签页 — 实时上下文占用、Prompt 缓存命中率、调用状态、服务商用量额度与各模型明细" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/402d4208c86949a1abb1c0118fb1e234c3a19b32/demo-3-ollama.webp" width="420" alt="动态演示：在 Settings 填入 Ollama Cloud API Key，查看余额与默认开启的 4 款模型，按 Command+R 重载 Antigravity，在原生模型选择器里直接使用全部 4 款 Ollama Cloud 模型" />
       </td>
       <td align="center" width="50%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c952356136b50ea5674384b12193600f2cdb2b64/usage.png" width="420" alt="Usage 标签页 — 7 天 Token 与费用柱状图，支持按模型、服务商和项目拆分" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/402d4208c86949a1abb1c0118fb1e234c3a19b32/demo-4-lead-worker.webp" width="420" alt="动态演示：使用 /lead-worker 技能实时查询服务商额度，把 UI 和后端任务分给高性价比模型，并在左侧栏并发拉起两个持久化 Worker 会话" />
       </td>
     </tr>
   </tbody>
