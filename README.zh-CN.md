@@ -97,9 +97,11 @@
 
 ---
 
-## 工作原理
+## 原生规范插件，放心使用
 
-Antigravity 默认走 Gemini API 协议。Antigravity Companion 作为本地插件进程（sidecar）运行在本机回环端口上：Gemini API 流量经确定性规范化并隔离思考签名后转发（无签名分片走零拷贝流式直通，不破坏隐式 Prompt 缓存），而 OpenAI Codex、Ollama Cloud、本地 Ollama、OpenRouter 和 OpenCode Go 的对话在一跳内完成协议转换。同一条数据流同时驱动侧边栏面板，保证模型列表、Token 用量、Prompt 缓存命中率和费用始终同步。整个过程只有一个 Rust 进程、一个本机回环端口，没有中间云服务。
+- **通过严格插件校验** — 通过 `agy plugin validate --strict` 校验，遵循 Antigravity 原生插件规范接入。
+- **只把外部订阅「接进来」，绝不把 Antigravity「导出去」** — 把你自己的 ChatGPT、Ollama、OpenRouter、OpenCode Go 和 Gemini API 接入 Antigravity 原生模型选择器；**绝不**把 Google Antigravity 后端暴露、转发或当成外部模型提供给第三方工具。
+- **远离 ToS 封号风险** — 内置模型始终只在 Antigravity 内正常使用，不做逆向代理或后端抽离，避免触发 Google Antigravity 使用条款（ToS）封号。
 
 ---
 

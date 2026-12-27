@@ -97,9 +97,11 @@
 
 ---
 
-## How it works
+## Built for Antigravity, Safe to Use
 
-Antigravity speaks the Gemini API. Antigravity Companion runs as a local Antigravity plugin sidecar on loopback: Gemini API traffic runs through a deterministic canonical Gemini dialect with isolated thought signatures and a zero-copy streaming fast-path (preserving implicit prompt caching), while OpenAI Codex, Ollama Cloud, Local Ollama, OpenRouter, and OpenCode Go turns are translated in one hop. The same stream feeds the side panel, which is how model picker entries, token usage, prompt-cache hits, and cost stay in sync. One Rust process, one loopback port, no cloud service in the middle.
+- **Strictly validated Antigravity plugin** — Passes `agy plugin validate --strict` and integrates cleanly through Antigravity's plugin contract.
+- **Brings subscriptions *in*, never extracts Antigravity *out*** — Routes your own accounts (ChatGPT, Ollama, OpenRouter, OpenCode Go, Gemini API) into Antigravity's native picker. It **never** exposes, relays, or uses Google Antigravity's backend as an external model or API for other tools.
+- **ToS-safe by direction** — Built-in Antigravity models stay strictly inside Antigravity, avoiding the reverse-proxy / backend-extraction pattern that triggers Google Antigravity ToS account bans.
 
 ---
 
