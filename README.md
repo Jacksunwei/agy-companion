@@ -195,31 +195,17 @@ When chatting with an `(Ollama Local)` model, every prompt, tool call, and compl
 
 ## FAQ
 
-### How do I bring my own model or third-party AI subscription into Google Antigravity?
+### Does it replace my built-in Google Antigravity plan?
 
-Antigravity Companion connects external **third-party AI subscriptions and API keys** directly inside Google Antigravity's native model picker, right next to your built-in Antigravity models. It is separate from Google's built-in Google AI Pro / Ultra plans and does not replace them — you choose per turn whether to run a built-in model or an external provider. Install it in about 10 seconds with `npx -y agy-companion@latest install` (or `uvx --refresh agy-companion install`), then reopen Antigravity.
+No. Your built-in Antigravity models stay untouched — you choose per turn whether to use a built-in model or one of your connected external subscriptions.
 
-### Can I use my ChatGPT Plus or Pro (OpenAI Codex) subscription in Google Antigravity?
+### Does usage tracking work for built-in models before I connect any external account?
 
-Yes. Open **Plugins → Antigravity Companion → Settings**, click **Sign in with ChatGPT** to complete the local OAuth PKCE flow (`127.0.0.1`), and toggle the `GPT-6.x` Codex models (`GPT-6.3 Astra`, `GPT-6.2 Sol`, `GPT-6.1 Terra`, `GPT-6 Luna`) with `Low`–`XHigh` reasoning effort. The OpenAI Codex card also displays your remaining 5-hour and weekly quotas and reset times when reported.
+Yes. **Monitor** tracks live context fill, prompt-cache hits, and sub-agent trees automatically from day one, and **Usage** stores local SQLite history across `Today`, `7 days`, and `30 days` with cache savings and per-model / project breakdowns.
 
-### How do I use OpenRouter (including Zero Data Retention / ZDR) in Google Antigravity?
+### Why don't newly enabled models appear in the picker immediately?
 
-Create a key at [`openrouter.ai/keys`](https://openrouter.ai/keys), paste it into **Settings → OpenRouter**, and click **Save** then **Test**. You can enable curated frontier models or search OpenRouter's live catalog (`Coding-ready`, `All`, `Vision`, `ZDR`, `:free`) with live `$/1M` pricing and key spend/limit status. Turning on **Zero Data Retention (ZDR)** sends strict ZDR routing (`provider: { zdr: true, data_collection: "deny" }`) and fails closed (`404`) if no eligible ZDR endpoint is available.
-
-### How do I connect Ollama Cloud or OpenCode Go in Google Antigravity?
-
-- **Ollama Cloud:** Paste an API key from [`ollama.com/settings/keys`](https://ollama.com/settings/keys), click **Save** and **Test**, and enable any of the 12 curated `(Ollama)` models (including `DeepSeek V4.1 Flash`, `Gemma 4 31B`, `GLM-5.3`, and `Kimi K3.1 Pro`) with thinking-effort controls, rate tooltips, and included allowance / credit balance tracking.
-- **Ollama Local:** Toggle **Settings → Ollama Local** on with your local Ollama daemon running at `http://127.0.0.1:11434` (or a remote `https://` Ollama endpoint) — no API key required. Companion discovers installed chat models live via `/api/tags` + `/api/show`, filters out embedding-only models, surfaces thinking controls and optional `num_ctx` overrides, and tracks local usage at `$0.00` independently alongside Ollama Cloud.
-- **OpenCode Go:** Paste your API key from [`opencode.ai/console/go`](https://opencode.ai/console/go), click **Save** and **Test**, and pick models from the live catalog (refreshed every 6 hours). OpenCode Go routes across OpenAI Chat Completions, OpenAI Responses, and Anthropic Messages APIs with prompt caching, `cache_write_tokens` accounting, and 5-hour / weekly / monthly usage limits.
-
-### How does Antigravity Companion track token usage, prompt-cache hits, and costs?
-
-Tracking works automatically from day one — including for **built-in Antigravity models** before you connect any external account. The **Monitor** tab shows live context-window fill, prompt-cache hit rates, call health dots, `Main session` list-price estimates, and `Overall usage` across sub-agent trees. The **Usage** tab aggregates local SQLite (`usage.db`) history over `Today`, `7 days`, and `30 days` with `$` / `Tokens` toggles, estimated cache savings, and `Provider` / `Project` / `Model` breakdowns.
-
-### Does Antigravity Companion read or store my prompts or send traffic through a third-party cloud?
-
-No. The Rust sidecar binds `127.0.0.1` loopback only and routes requests directly from your machine to the provider you configured — there is no companion cloud relay. Credentials live in owner-only (`0700`/`0600`) files under `auth/` outside Antigravity's `config.json`, and under Project Charter rule `C1`, Antigravity Companion never logs, caches, or persists prompts, responses, thinking text, or tool payloads.
+Press `⌘R` (`Ctrl+R` on Linux/Windows) to reload Antigravity so it refreshes its cached model picker list.
 
 ---
 
