@@ -2,10 +2,7 @@
 
 ## Supported Versions
 
-| Version | Supported |
-| --- | --- |
-| `0.2.x` | Yes (current release series) |
-| `< 0.2.0` | No (superseded pre-release / earlier series) |
+Only the [latest release](https://github.com/Jacksunwei/agy-companion/releases/latest) receives security fixes. Please upgrade before reporting an issue.
 
 ## Reporting a Vulnerability
 

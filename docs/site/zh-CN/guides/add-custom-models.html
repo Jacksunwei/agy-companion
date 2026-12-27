@@ -129,7 +129,7 @@
         "name": "把第三方订阅接进 Antigravity 会违反 ToS 或封号吗？",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Antigravity Companion 通过 agy plugin validate --strict 严格校验，而且是单向接入：只把你自己的外部订阅接进 Antigravity 原生选择器，绝不把 Antigravity 后端转出去给第三方工具当 API 用，不碰 ToS 红线。"
+          "text": "Antigravity Companion 通过 agy plugin validate --strict 严格校验，而且是单向接入：只把你自己的外部订阅接进 Antigravity 原生选择器，绝不把 Antigravity 后端转出去给第三方工具当 API 用。内置模型的请求会经过本机代理，再发给 Google。Antigravity 条款第 6 条允许使用插件，但没有直接提到这种代理，最终由 Google 判断。"
         }
       }
     ]
@@ -259,7 +259,7 @@ uvx --refresh agy-companion install</code></pre>
         </details>
         <details>
           <summary>把第三方订阅接进 Antigravity 会违反 ToS 或封号吗？</summary>
-          <p>Antigravity Companion 通过 <code>agy plugin validate --strict</code> 严格校验，而且是单向接入：只把你自己的外部订阅接进 Antigravity 原生选择器，绝不把 Antigravity 后端转出去给第三方工具当 API 用，不碰 ToS 红线。</p>
+          <p>Antigravity Companion 通过 <code>agy plugin validate --strict</code> 严格校验，而且是单向接入：只把你自己的外部订阅接进 Antigravity 原生选择器，绝不把 Antigravity 后端转出去给第三方工具当 API 用。内置模型的请求会经过本机代理，再发给 Google。<a href="https://antigravity.google/terms">Antigravity 条款</a>第 6 条允许使用插件，但没有直接提到这种代理，最终由 Google 判断。</p>
         </details>
       </div>
 

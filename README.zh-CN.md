@@ -26,7 +26,7 @@
 </p>
 
 <p align="center">
-  <a href="#原生规范插件放心使用">安全合规</a> ·
+  <a href="#原生规范插件放心使用">安全说明</a> ·
   <a href="#安装">安装</a> ·
   <a href="#使用方法">使用</a> ·
   <a href="#目前支持的功能与服务商">功能与服务商</a> ·
@@ -129,7 +129,7 @@
 
 - **符合原生插件规范** — 通过 `agy plugin validate --strict` 严格校验，严格按 Antigravity 官方插件协议接入。
 - **只把外部订阅「接进来」，绝不把 Antigravity「导出去」** — 只负责把你自己的 ChatGPT、Ollama、OpenRouter、OpenCode Go 和 Gemini API 接进 Antigravity 原生选择器，**绝不**把 Google Antigravity 后端转出去给第三方工具当 API 用。
-- **不碰 ToS 红线，远离封号风险** — 内置模型始终只在 Antigravity 里正常使用，不做逆向代理或后端抽离，不会踩 Google Antigravity 使用条款（ToS）的红线。
+- **设计时充分考虑 Google ToS** — 只把你自己的账号接进来，不把 Antigravity 的模型提供给其他工具。详见 [Antigravity 条款](https://antigravity.google/terms)第 6 条。
 
 ---
 

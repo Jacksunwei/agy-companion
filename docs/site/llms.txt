@@ -40,7 +40,7 @@ Antigravity Companion (`agy-companion`) is **not** Google's official Google AI P
 - [Bring Your Own Model (BYOM): How to Add Custom Models & Third-Party Subscriptions](https://jacksunwei.github.io/agy-companion/guides/add-custom-models.html): Pillar guide comparing Antigravity Companion vs `config.json` gateway mode and VS Code extensions, with 4-step BYOM setup and FAQ.
 - [如何在 Google Antigravity 添加自定义模型与第三方订阅（简体中文）](https://jacksunwei.github.io/agy-companion/zh-CN/guides/add-custom-models.html): 简体中文完整接入指南，对比单网关模式与插件方案，含 4 步上手与常见问题。
 - [Home — Antigravity Companion](https://jacksunwei.github.io/agy-companion/): Overview, 10-second install, provider matrix, architecture, screenshots, and FAQ.
-- [首页（简体中文） — Antigravity Companion](https://jacksunwei.github.io/agy-companion/zh-CN/): 简体中文首页，包含 6 个交互演示、安全合规说明、服务商列表与常见问题。
+- [首页（简体中文） — Antigravity Companion](https://jacksunwei.github.io/agy-companion/zh-CN/): 简体中文首页，包含 6 个交互演示、安全说明、服务商列表与常见问题。
 - [ChatGPT / OpenAI Codex Guide](https://jacksunwei.github.io/agy-companion/guides/chatgpt-codex.html): OAuth PKCE setup, `GPT-6.x` reasoning effort, and 5h/weekly quota bars.
 - [OpenRouter & ZDR Guide](https://jacksunwei.github.io/agy-companion/guides/openrouter-zdr.html): Live model catalog search, Tier 3 Zero Data Retention routing, and spend limits.
 - [Ollama Cloud Guide](https://jacksunwei.github.io/agy-companion/guides/ollama-cloud.html): 12 curated models, thinking-effort controls, rate cards, and usage allowance.

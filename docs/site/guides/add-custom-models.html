@@ -137,7 +137,7 @@
         "name": "Is adding third-party models safe under Google Antigravity ToS?",
         "acceptedAnswer": {
           "@type": "Answer",
-          "text": "Antigravity Companion passes agy plugin validate --strict and routes subscriptions strictly in one direction: your external accounts go into Antigravity's native picker. It never exposes, relays, or extracts Google Antigravity's backend for external tools."
+          "text": "Antigravity Companion passes agy plugin validate --strict and routes subscriptions strictly in one direction: your external accounts go into Antigravity's native picker. It never exposes, relays, or extracts Google Antigravity's backend for external tools. Requests to built-in models pass through a local proxy on your machine on their way to Google. Item 6 of Antigravity's terms allows plugins but does not address this kind of proxy directly, so the final call is Google's."
         }
       }
     ]
@@ -271,7 +271,7 @@ uvx --refresh agy-companion install</code></pre>
         </details>
         <details>
           <summary>Is adding third-party models safe under Google Antigravity ToS?</summary>
-          <p>Antigravity Companion passes <code>agy plugin validate --strict</code> and routes subscriptions strictly in one direction: your external accounts go <em>into</em> Antigravity’s native picker. It never exposes, relays, or extracts Google Antigravity’s backend for external tools.</p>
+          <p>Antigravity Companion passes <code>agy plugin validate --strict</code> and routes subscriptions strictly in one direction: your external accounts go <em>into</em> Antigravity’s native picker. It never exposes, relays, or extracts Google Antigravity’s backend for external tools. Requests to built-in models pass through a local proxy on your machine on their way to Google. Item 6 of <a href="https://antigravity.google/terms">Antigravity’s terms</a> allows plugins but does not address this kind of proxy directly, so the final call is Google’s.</p>
         </details>
       </div>
 
