@@ -27,7 +27,6 @@
 </p>
 
 <p align="center">
-  <a href="#为什么用-antigravity-companion">特性</a> ·
   <a href="#目前支持的服务商">服务商</a> ·
   <a href="#安装">安装</a> ·
   <a href="#使用方法">使用</a> ·
@@ -95,17 +94,6 @@
     </tr>
   </tbody>
 </table>
-
----
-
-## 为什么用 Antigravity Companion
-
-- **一个模型列表用所有订阅** — 你的 **ChatGPT** 订阅、**Ollama Cloud** 账号、**本地 Ollama** 模型、**OpenRouter** Key、**OpenCode Go** 订阅和 **Gemini API** Key 都会直接出现在 Antigravity 原生模型选择器里，和内置模型放在一起。开发途中随时切模型，不用切出编辑器。*（Microsoft Copilot 以及其他 OpenAI 兼容接口正在计划中。）*
-- **单文件、零运行时依赖** — 编译成一个静态 Rust 可执行文件，整个侧边栏 UI 也打包在二进制里。运行时不需要装 Node、Python 或 Electron，随 Antigravity 自动启动，只监听本机回环地址。
-- **不破坏 Gemini 隐式缓存，第三方模型一跳直连** — 发往 Gemini API 的请求会做确定性规范化并隔离思考签名（无签名分片走零拷贝流式直通），保证跨轮次隐式 Prompt 缓存和缓存折扣稳定生效。接入的其他第三方模型在一跳内完成协议转换，并统计输入、缓存和输出 Token。
-- **实时看上下文、缓存和费用** — 原生 **Monitor | Usage | Settings** 面板会实时显示上下文窗口占用、Prompt 缓存省下的费用、各模型明细以及按日/按月开销。就算暂时不绑任何外部账号，也会记录内置 Antigravity 模型的用量。
-- **纯本地运行，无云端中转** — 请求从本机直连你配置的服务商，插件本地服务只绑定 `127.0.0.1`。所有凭据都保存在仅当前用户可读写的本地文件里。
-- **用 `/lead-worker` + 只读 MCP 省下主模型额度** — 内置 [`lead-worker`](https://github.com/Jacksunwei/agy-companion/blob/main/plugin/skills/lead-worker/SKILL.md)（配套 [`worker`](https://github.com/Jacksunwei/agy-companion/blob/main/plugin/skills/worker/SKILL.md) 技能）和只读 MCP 服务（`agy-companion_mcp`，提供 `provider_status` 工具）。Lead 会话在派活前先查各服务商的可用性、额度窗口、余额、重置时间和冷却状态，再把编码、跑测试这类重复活交给低成本 Worker。
 
 ---
 

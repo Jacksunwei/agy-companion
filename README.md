@@ -27,7 +27,6 @@
 </p>
 
 <p align="center">
-  <a href="#why-antigravity-companion">Why</a> ·
   <a href="#what-works-today">Providers</a> ·
   <a href="#install">Install</a> ·
   <a href="#usage">Usage</a> ·
@@ -95,17 +94,6 @@
     </tr>
   </tbody>
 </table>
-
----
-
-## Why Antigravity Companion?
-
-- **One model picker for every subscription** — Your **ChatGPT** plan, **Ollama Cloud** account, local **Ollama** models, **OpenRouter** key, **OpenCode Go** subscription, and **Gemini API** key appear in Antigravity's native model picker, right beside the built-in Antigravity models. Switch between them mid-project instead of leaving your editor. *(Microsoft Copilot and other OpenAI-compatible endpoints are next.)*
-- **Tiny and fast by construction** — One static Rust executable, with the entire side-panel UI compiled into the binary. Nothing else to install — no Node, Python, or Electron at runtime. It starts with Antigravity and answers on loopback.
-- **Cache-preserving Gemini & direct adapters** — Gemini API requests use deterministic canonical normalization and isolated thought signatures (with a zero-copy streaming fast-path when no signature is attached), so implicit prompt caching keeps working across turns and cache discounts still apply. Connected third-party models are translated in one hop and metered for input, cached, and output tokens.
-- **Live context, cache, and spend** — A native **Monitor | Usage | Settings** panel shows context-window fill, prompt-cache savings, per-model breakdowns, and daily/monthly cost. It records traffic for built-in Antigravity models even before you connect an account.
-- **No middleman** — Requests go straight from your machine to the provider you configured, through a local plugin sidecar that binds `127.0.0.1` only. Credentials stay in local owner-only files.
-- **Save frontier quota with `/lead-worker` & live MCP quota status** — Use the bundled [`lead-worker`](https://github.com/Jacksunwei/agy-companion/blob/main/plugin/skills/lead-worker/SKILL.md) skill (paired with [`worker`](https://github.com/Jacksunwei/agy-companion/blob/main/plugin/skills/worker/SKILL.md)) and read-only MCP server (`agy-companion_mcp` exposing `provider_status`) so Lead sessions check live readiness, quota windows, credit balances, reset times, and cooldowns before delegating coding and test loops to fast, low-cost Workers.
 
 ---
 
