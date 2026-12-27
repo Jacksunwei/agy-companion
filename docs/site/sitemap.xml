@@ -1,12 +1,19 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9"
+        xmlns:xhtml="http://www.w3.org/1999/xhtml">
   <url>
     <loc>https://jacksunwei.github.io/agy-companion/</loc>
     <lastmod>2026-12-27</lastmod>
+    <xhtml:link rel="alternate" hreflang="en" href="https://jacksunwei.github.io/agy-companion/" />
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://jacksunwei.github.io/agy-companion/zh-CN/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://jacksunwei.github.io/agy-companion/" />
   </url>
   <url>
     <loc>https://jacksunwei.github.io/agy-companion/zh-CN/</loc>
     <lastmod>2026-12-27</lastmod>
+    <xhtml:link rel="alternate" hreflang="en" href="https://jacksunwei.github.io/agy-companion/" />
+    <xhtml:link rel="alternate" hreflang="zh-CN" href="https://jacksunwei.github.io/agy-companion/zh-CN/" />
+    <xhtml:link rel="alternate" hreflang="x-default" href="https://jacksunwei.github.io/agy-companion/" />
   </url>
   <url>
     <loc>https://jacksunwei.github.io/agy-companion/guides/chatgpt-codex.html</loc>

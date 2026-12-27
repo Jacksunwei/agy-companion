@@ -21,6 +21,7 @@ DOCS_SITE_DIR = REPO_ROOT / "docs" / "site"
 BEACON_SRC = "https://static.cloudflareinsights.com/beacon.min.js"
 EXPECTED_SITE_HTML_FILES = (
     "index.html",
+    "zh-CN/index.html",
     "guides/chatgpt-codex.html",
     "guides/ollama-cloud.html",
     "guides/opencode-go.html",
@@ -142,7 +143,7 @@ class TestInjectWebAnalytics(unittest.TestCase):
                 proc = _run_injector(site_dir, raw_token)
 
                 self.assertEqual(proc.returncode, 0, msg=proc.stderr)
-                self.assertIn("6", proc.stdout)
+                self.assertIn(str(len(EXPECTED_SITE_HTML_FILES)), proc.stdout)
                 self.assertNotIn(expected_token, proc.stdout)
                 self.assertNotIn(expected_token, proc.stderr)
 

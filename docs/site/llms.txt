@@ -38,6 +38,7 @@ Antigravity Companion (`agy-companion`) is **not** Google's official Google AI P
 ## Guides & Links
 
 - [Home — Antigravity Companion](https://jacksunwei.github.io/agy-companion/): Overview, 10-second install, provider matrix, architecture, screenshots, and FAQ.
+- [首页（简体中文） — Antigravity Companion](https://jacksunwei.github.io/agy-companion/zh-CN/): 简体中文首页，包含 6 个交互演示、安全合规说明、服务商列表与常见问题。
 - [ChatGPT / OpenAI Codex Guide](https://jacksunwei.github.io/agy-companion/guides/chatgpt-codex.html): OAuth PKCE setup, `GPT-6.x` reasoning effort, and 5h/weekly quota bars.
 - [OpenRouter & ZDR Guide](https://jacksunwei.github.io/agy-companion/guides/openrouter-zdr.html): Live model catalog search, Tier 3 Zero Data Retention routing, and spend limits.
 - [Ollama Cloud Guide](https://jacksunwei.github.io/agy-companion/guides/ollama-cloud.html): 12 curated models, thinking-effort controls, rate cards, and usage allowance.
@@ -45,6 +46,7 @@ Antigravity Companion (`agy-companion`) is **not** Google's official Google AI P
 - [Usage, Context & Cost Tracking Guide](https://jacksunwei.github.io/agy-companion/guides/usage-and-cost-tracking.html): Live Monitor context bar, call health dots, sub-agent rollups, multi-day Usage & Costs charts, and C1 privacy.
 - [GitHub Repository](https://github.com/Jacksunwei/agy-companion): Source code, issue tracker, and releases.
 - [README](https://github.com/Jacksunwei/agy-companion/blob/main/README.md): Full installation and configuration reference.
+- [简体中文 README](https://github.com/Jacksunwei/agy-companion/blob/main/README.zh-CN.md): 完整的简体中文安装、演示与配置说明。
 - [Project Charter](https://github.com/Jacksunwei/agy-companion/blob/main/docs/CHARTER.md): Non-negotiable privacy and security rules (`C1`–`C5`).
 - [npm Package](https://www.npmjs.com/package/agy-companion): `npx -y agy-companion@latest install`
 - [PyPI Package](https://pypi.org/project/agy-companion/): `uvx --refresh agy-companion install`
