@@ -26,9 +26,10 @@
 </p>
 
 <p align="center">
+  <a href="#built-for-antigravity-safe-to-use">Safe to Use</a> ·
   <a href="#install">Install</a> ·
   <a href="#usage">Usage</a> ·
-  <a href="#what-works-today">Providers</a> ·
+  <a href="#what-works-today">Features</a> ·
   <a href="#privacy--security">Security</a> ·
   <a href="#faq">FAQ</a> ·
   <a href="#contributing">Contributing</a>
@@ -89,6 +90,20 @@
       </td>
       <td width="66%">
         <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-4-lead-worker.webp" width="580" alt="Animated demo: running the /lead-worker skill to check live provider quotas, assign UI and backend tasks to cost-effective models, and spawn two persistent Worker sessions in the sidebar" />
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <tbody>
+    <tr valign="middle">
+      <td width="66%">
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/3c9fccc6a5f19b4e61f439515a6a306d69851955/demo-5-usage.webp" width="580" alt="Animated demo: opening the Usage tab to inspect 7-day and 30-day nominal cost, cache savings, and per-model breakdown" />
+      </td>
+      <td width="34%">
+        <h3>Track nominal cost in Usage</h3>
+        <p>Review 7d / 30d nominal cost, cache savings, and per-model / provider spend.</p>
       </td>
     </tr>
   </tbody>

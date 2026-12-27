@@ -26,10 +26,11 @@
 </p>
 
 <p align="center">
+  <a href="#原生规范插件放心使用">安全合规</a> ·
   <a href="#安装">安装</a> ·
   <a href="#使用方法">使用</a> ·
-  <a href="#目前支持的功能与服务商">服务商</a> ·
-  <a href="#隐私与安全">安全</a> ·
+  <a href="#目前支持的功能与服务商">功能与服务商</a> ·
+  <a href="#隐私与安全">隐私与安全</a> ·
   <a href="#常见问题">FAQ</a> ·
   <a href="#参与贡献">贡献</a>
 </p>
@@ -89,6 +90,20 @@
       </td>
       <td width="66%">
         <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-4-lead-worker.webp" width="580" alt="动态演示：使用 /lead-worker 技能实时查询服务商额度，把 UI 和后端任务分给高性价比模型，并在左侧栏并发拉起两个持久化 Worker 会话" />
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <tbody>
+    <tr valign="middle">
+      <td width="66%">
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/3c9fccc6a5f19b4e61f439515a6a306d69851955/demo-5-usage.webp" width="580" alt="动态演示：打开 Usage 标签页查看 7 天 / 30 天名义费用（Nominal Cost）、缓存节省与按模型 / 服务商拆分" />
+      </td>
+      <td width="34%">
+        <h3>在 Usage 查看名义费用</h3>
+        <p>按 7 天 / 30 天查看名义费用（Nominal Cost）、缓存节省与按模型 / 服务商明细。</p>
       </td>
     </tr>
   </tbody>
