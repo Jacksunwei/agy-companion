@@ -27,9 +27,9 @@
 </p>
 
 <p align="center">
-  <a href="#目前支持的功能与服务商">服务商</a> ·
   <a href="#安装">安装</a> ·
   <a href="#使用方法">使用</a> ·
+  <a href="#目前支持的功能与服务商">服务商</a> ·
   <a href="#隐私与安全">安全</a> ·
   <a href="#常见问题">FAQ</a> ·
   <a href="#参与贡献">贡献</a>
@@ -97,29 +97,11 @@
 
 ---
 
-## 目前支持的功能与服务商
+## 原生规范插件，放心使用
 
-| 功能 / 服务商 | 接入方式 | 支持的能力与模型 |
-| --- | --- | --- |
-| **Antigravity 内置模型** | 自动接入（无需配置） | 全部现有 Antigravity 模型 + 实时 **Monitor** 与 **Usage** 统计 |
-| **ChatGPT (OpenAI Codex)** | 一键登录 ChatGPT | `GPT-6.3 Astra`、`GPT-6.2 Sol`、`GPT-6.1 Terra`、`GPT-6 Luna`（`Low`–`XHigh`）+ 5h / 每周额度 |
-| **OpenCode Go** | 填入 API Key | 实时订阅目录（DeepSeek、GLM、Kimi、Qwen、Claude Haiku 等），支持 Prompt 缓存与 5h / 周 / 月额度 |
-| **Ollama Cloud** | 填入 API Key | 12 款精选模型（默认开启 4 款），支持思考强度、参考单价与套餐/充值余额 |
-| **OpenRouter** | 填入 API Key | 8 款精选前沿模型 + 实时编程搜索（`Vision`、`ZDR`、`:free`），实时单价与可选 **ZDR** |
-| **Gemini API** | 填入 API Key | `Gemini 4 Carbon`、`4 Neon`、`Helium`、`4 Hydrogen`、`4 Argon`、`3.8 Flash`，保持隐式缓存 |
-| **本地 Ollama** | 本地服务（无需 Key） | 自动发现本地模型，支持思考开关、可选 `num_ctx` 与 `$0.00` 计费 |
-| **`/lead-worker` 与 `provider_status` MCP** | 内置技能 + MCP | 派活前查实时额度与余额，并发拉起低成本 Worker 会话 |
-
-<details>
-<summary>模型目录与协议细节</summary>
-
-Ollama Cloud 精选目录包含 **DeepSeek V4 Pro**、**DeepSeek V4.1 Flash**、**Gemma 4 31B**、**GLM-5.3**、**GLM-5.3 Flash**、**GPT-OSS 120B**、**Hy4**、**Kimi K3.1 Pro**、**MiMo V2.6 Pro**、**MiniMax M3.1 Flash**、**Mistral Large 4** 和 **Muse Spark Open**，默认开启其中 4 款。在模型选择器里它们都带 `(Ollama)` 后缀，标明了发布方、上下文大小和实际支持的思考强度（如 `low`/`medium`/`high`/`max` 或开关），鼠标悬停还能看到每百万 Token 的参考单价。
-
-OpenCode Go 的模型列表直接拉取自 OpenCode 公开目录，每隔几小时自动刷新，新增模型不用等插件发版就能看到。它们在选择器里带 `(OpenCode Go)` 后缀；默认开启 **Kimi K3.1 Pro** 和 **DeepSeek V4.1 Flash**，其余模型可以在 **Settings** 里按需开启。OpenCode Go 模型同时支持 OpenAI Chat Completions、OpenAI Responses 和 Anthropic Messages API——包括仅通过 Messages API 提供的 **Claude Haiku 5.5**、**Qwen4 Max** 和 **MiniMax-M3** 等模型——支持的模型会启用 Prompt 缓存，缓存写入 Token 也会在 Monitor 和 Usage & Costs 里单独统计，使缓存轮次的费用按实际价格计算，而不会混入普通输入单价。
-
-本地 Ollama 模型通过本机 Ollama 服务（`http://127.0.0.1:11434`，无需 API Key）或远程 `https://` Ollama 主机实时发现，在模型选择器中带 `(Ollama Local)` 后缀出现，支持思考控制、结构化 JSON 输出与可选的 `num_ctx` 上下文覆盖，并在 Monitor 和 Usage & Costs 中以 `$0.00` 独立记录用量，可与 Ollama Cloud 同时共存。
-
-</details>
+- **通过严格插件校验** — 通过 `agy plugin validate --strict` 校验，遵循 Antigravity 原生插件规范接入。
+- **只把外部订阅「接进来」，绝不把 Antigravity「导出去」** — 把你自己的 ChatGPT、Ollama、OpenRouter、OpenCode Go 和 Gemini API 接入 Antigravity 原生模型选择器；**绝不**把 Google Antigravity 后端暴露、转发或当成外部模型提供给第三方工具。
+- **远离 ToS 封号风险** — 内置模型始终只在 Antigravity 内正常使用，不做逆向代理或后端抽离，避免触发 Google Antigravity 使用条款（ToS）封号。
 
 ---
 
@@ -183,11 +165,29 @@ uvx --refresh agy-companion install
 
 ---
 
-## 原生规范插件，放心使用
+## 目前支持的功能与服务商
 
-- **通过严格插件校验** — 通过 `agy plugin validate --strict` 校验，遵循 Antigravity 原生插件规范接入。
-- **只把外部订阅「接进来」，绝不把 Antigravity「导出去」** — 把你自己的 ChatGPT、Ollama、OpenRouter、OpenCode Go 和 Gemini API 接入 Antigravity 原生模型选择器；**绝不**把 Google Antigravity 后端暴露、转发或当成外部模型提供给第三方工具。
-- **远离 ToS 封号风险** — 内置模型始终只在 Antigravity 内正常使用，不做逆向代理或后端抽离，避免触发 Google Antigravity 使用条款（ToS）封号。
+| 功能 / 服务商 | 接入方式 | 支持的能力与模型 |
+| --- | --- | --- |
+| **Antigravity 内置模型** | 自动接入（无需配置） | 全部现有 Antigravity 模型 + 实时 **Monitor** 与 **Usage** 统计 |
+| **ChatGPT (OpenAI Codex)** | 一键登录 ChatGPT | `GPT-6.3 Astra`、`GPT-6.2 Sol`、`GPT-6.1 Terra`、`GPT-6 Luna`（`Low`–`XHigh`）+ 5h / 每周额度 |
+| **OpenCode Go** | 填入 API Key | 实时订阅目录（DeepSeek、GLM、Kimi、Qwen、Claude Haiku 等），支持 Prompt 缓存与 5h / 周 / 月额度 |
+| **Ollama Cloud** | 填入 API Key | 12 款精选模型（默认开启 4 款），支持思考强度、参考单价与套餐/充值余额 |
+| **OpenRouter** | 填入 API Key | 8 款精选前沿模型 + 实时编程搜索（`Vision`、`ZDR`、`:free`），实时单价与可选 **ZDR** |
+| **Gemini API** | 填入 API Key | `Gemini 4 Carbon`、`4 Neon`、`Helium`、`4 Hydrogen`、`4 Argon`、`3.8 Flash`，保持隐式缓存 |
+| **本地 Ollama** | 本地服务（无需 Key） | 自动发现本地模型，支持思考开关、可选 `num_ctx` 与 `$0.00` 计费 |
+| **`/lead-worker` 与 `provider_status` MCP** | 内置技能 + MCP | 派活前查实时额度与余额，并发拉起低成本 Worker 会话 |
+
+<details>
+<summary>模型目录与协议细节</summary>
+
+Ollama Cloud 精选目录包含 **DeepSeek V4 Pro**、**DeepSeek V4.1 Flash**、**Gemma 4 31B**、**GLM-5.3**、**GLM-5.3 Flash**、**GPT-OSS 120B**、**Hy4**、**Kimi K3.1 Pro**、**MiMo V2.6 Pro**、**MiniMax M3.1 Flash**、**Mistral Large 4** 和 **Muse Spark Open**，默认开启其中 4 款。在模型选择器里它们都带 `(Ollama)` 后缀，标明了发布方、上下文大小和实际支持的思考强度（如 `low`/`medium`/`high`/`max` 或开关），鼠标悬停还能看到每百万 Token 的参考单价。
+
+OpenCode Go 的模型列表直接拉取自 OpenCode 公开目录，每隔几小时自动刷新，新增模型不用等插件发版就能看到。它们在选择器里带 `(OpenCode Go)` 后缀；默认开启 **Kimi K3.1 Pro** 和 **DeepSeek V4.1 Flash**，其余模型可以在 **Settings** 里按需开启。OpenCode Go 模型同时支持 OpenAI Chat Completions、OpenAI Responses 和 Anthropic Messages API——包括仅通过 Messages API 提供的 **Claude Haiku 5.5**、**Qwen4 Max** 和 **MiniMax-M3** 等模型——支持的模型会启用 Prompt 缓存，缓存写入 Token 也会在 Monitor 和 Usage & Costs 里单独统计，使缓存轮次的费用按实际价格计算，而不会混入普通输入单价。
+
+本地 Ollama 模型通过本机 Ollama 服务（`http://127.0.0.1:11434`，无需 API Key）或远程 `https://` Ollama 主机实时发现，在模型选择器中带 `(Ollama Local)` 后缀出现，支持思考控制、结构化 JSON 输出与可选的 `num_ctx` 上下文覆盖，并在 Monitor 和 Usage & Costs 中以 `$0.00` 独立记录用量，可与 Ollama Cloud 同时共存。
+
+</details>
 
 ---
 
