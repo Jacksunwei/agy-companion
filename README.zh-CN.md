@@ -11,7 +11,6 @@
 
 <p align="center">
   <a href="https://github.com/Jacksunwei/agy-companion/blob/main/LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue.svg" alt="License: Apache-2.0" /></a>
-  <a href="https://github.com/Jacksunwei/agy-companion/stargazers"><img src="https://img.shields.io/github/stars/Jacksunwei/agy-companion.svg" alt="GitHub stars" /></a>
   <a href="https://www.npmjs.com/package/agy-companion"><img src="https://img.shields.io/npm/v/agy-companion.svg" alt="npm version" /></a>
   <a href="https://pypi.org/project/agy-companion/"><img src="https://img.shields.io/pypi/v/agy-companion.svg" alt="PyPI version" /></a>
   <a href="https://github.com/Jacksunwei/agy-companion/blob/main/Cargo.toml"><img src="https://img.shields.io/badge/Rust-2024%20%7C%20forbid%28unsafe__code%29-orange.svg" alt="Rust 2024 forbid(unsafe_code)" /></a>
@@ -212,14 +211,6 @@ OpenCode Go 的模型列表直接拉取自 OpenCode 公开目录，每隔几小�
 ## 参与贡献
 
 欢迎各种 PR——尤其是新服务商适配（通用 OpenAI 兼容接口、Microsoft Copilot）、交互体验优化以及多平台兼容改进。OpenRouter（基于可复用的 `ChatCompletionAdapter`）和 Ollama Cloud / Local 是很好的参考模板。开发环境搭建、架构说明和贡献规范见 [`CONTRIBUTING.md`](https://github.com/Jacksunwei/agy-companion/blob/main/CONTRIBUTING.md)，也可以直接开一个 [Provider Adapter 提案](https://github.com/Jacksunwei/agy-companion/issues/new?template=provider_adapter.yml)。
-
----
-
-<p align="center">
-  <strong>觉得 Antigravity Companion 有帮助？</strong><br />
-  <a href="https://github.com/Jacksunwei/agy-companion"><strong>★ 点个 Star</strong></a> 关注后续更新与发版。<br /><br />
-  <a href="https://github.com/Jacksunwei/agy-companion/stargazers"><img src="https://img.shields.io/github/stars/Jacksunwei/agy-companion.svg?style=social" alt="Star Jacksunwei/agy-companion on GitHub" /></a>
-</p>
 
 ---
 
