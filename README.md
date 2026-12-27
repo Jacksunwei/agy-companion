@@ -40,37 +40,61 @@
   <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/cbd78c3233375ed4df5ef4547b96543a86e3a0dc/demo.webp" width="840" alt="Animated walkthrough of Antigravity Companion v1.0.0: 10-second install, connecting Gemini API, ChatGPT Codex, Ollama Cloud, Local Ollama, OpenCode Go, and OpenRouter with ZDR, switching models in Antigravity's native picker, and watching live context, limits, prompt-cache, and cost tracking" />
 </p>
 
-### Sign in with ChatGPT (OpenAI Codex)
+<table>
+  <tbody>
+    <tr valign="middle">
+      <td width="66%">
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-1-chatgpt.webp" width="580" alt="Animated demo: signing in with ChatGPT (OpenAI Codex) via browser OAuth, reloading Antigravity with Command+R, and unlocking Codex models in the native model picker" />
+      </td>
+      <td width="34%">
+        <h3>Sign in with ChatGPT (OpenAI Codex)</h3>
+        <p>One-click browser OAuth sign-in, live 5h/weekly usage limits, <code>⌘R</code> reload, and Codex models (<code>GPT-6.3 Astra</code>, <code>GPT-6.2 Sol</code>) right inside Antigravity's native picker.</p>
+      </td>
+    </tr>
+  </tbody>
+</table>
 
-One-click browser OAuth sign-in, live 5h/weekly usage limits, `⌘R` reload, and Codex models (`GPT-6.3 Astra`, `GPT-6.2 Sol`) right inside Antigravity's native picker.
+<table>
+  <tbody>
+    <tr valign="middle">
+      <td width="34%">
+        <h3>Connect OpenCode Go</h3>
+        <p>Paste your OpenCode Go API key to pull the live catalog (<code>DeepSeek V4.1 Flash</code>, <code>Kimi K3.1 Pro</code>, and more), monitor 5h/weekly/monthly limits, and unlock models after <code>⌘R</code>.</p>
+      </td>
+      <td width="66%">
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-2-opencode-go.webp" width="580" alt="Animated demo: connecting an OpenCode Go API key in Settings, verifying 5h/weekly/monthly usage limits, reloading Antigravity with Command+R, and unlocking OpenCode Go models in the native model picker" />
+      </td>
+    </tr>
+  </tbody>
+</table>
 
-<p align="center">
-  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-1-chatgpt.webp" width="840" alt="Animated demo: signing in with ChatGPT (OpenAI Codex) via browser OAuth, reloading Antigravity with Command+R, and unlocking Codex models in the native model picker" />
-</p>
+<table>
+  <tbody>
+    <tr valign="middle">
+      <td width="66%">
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-3-ollama.webp" width="580" alt="Animated demo: connecting an Ollama Cloud API key in Settings, viewing balance and 4 default enabled models, reloading Antigravity with Command+R, and unlocking all 4 Ollama Cloud models in the native model picker" />
+      </td>
+      <td width="34%">
+        <h3>Connect Ollama Cloud</h3>
+        <p>Paste your Ollama API key to check included allowance &amp; top-up balance, enable 4 curated models out of the box (<code>DeepSeek V4.1 Flash</code>, <code>Gemma 4 31B</code>, <code>GLM-5.3</code>, <code>Kimi K3.1 Pro</code>), and unlock them in the picker.</p>
+      </td>
+    </tr>
+  </tbody>
+</table>
 
-### Connect OpenCode Go
-
-Paste your OpenCode Go API key to pull the live catalog (`DeepSeek V4.1 Flash`, `Kimi K3.1 Pro`, and more), monitor 5h/weekly/monthly limits, and unlock models after `⌘R`.
-
-<p align="center">
-  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-2-opencode-go.webp" width="840" alt="Animated demo: connecting an OpenCode Go API key in Settings, verifying 5h/weekly/monthly usage limits, reloading Antigravity with Command+R, and unlocking OpenCode Go models in the native model picker" />
-</p>
-
-### Connect Ollama Cloud
-
-Paste your Ollama API key to check included allowance & top-up balance, enable 4 curated models out of the box (`DeepSeek V4.1 Flash`, `Gemma 4 31B`, `GLM-5.3`, `Kimi K3.1 Pro`), and unlock them in the picker.
-
-<p align="center">
-  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-3-ollama.webp" width="840" alt="Animated demo: connecting an Ollama Cloud API key in Settings, viewing balance and 4 default enabled models, reloading Antigravity with Command+R, and unlocking all 4 Ollama Cloud models in the native model picker" />
-</p>
-
-### Delegate with `/lead-worker`
-
-One `/lead-worker` prompt checks live provider quotas via `provider_status`, assigns UI and backend work to cost-effective models, and spawns two persistent Worker sessions in the sidebar.
-
-<p align="center">
-  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-4-lead-worker.webp" width="840" alt="Animated demo: running the /lead-worker skill to check live provider quotas, assign UI and backend tasks to cost-effective models, and spawn two persistent Worker sessions in the sidebar" />
-</p>
+<table>
+  <tbody>
+    <tr valign="middle">
+      <td width="34%">
+        <h3>Delegate with <code>/lead-worker</code></h3>
+        <p>One <code>/lead-worker</code> prompt checks live provider quotas via <code>provider_status</code>, assigns UI and backend work to cost-effective models, and spawns two persistent Worker sessions in the sidebar.</p>
+      </td>
+      <td width="66%">
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-4-lead-worker.webp" width="580" alt="Animated demo: running the /lead-worker skill to check live provider quotas, assign UI and backend tasks to cost-effective models, and spawn two persistent Worker sessions in the sidebar" />
+      </td>
+    </tr>
+  </tbody>
+</table>
 
 ---
 
