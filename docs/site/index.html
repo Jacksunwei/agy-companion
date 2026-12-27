@@ -4,8 +4,8 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="color-scheme" content="dark light" />
-  <title>Antigravity Companion — Use ChatGPT, OpenRouter &amp; Ollama in Google Antigravity</title>
-  <meta name="description" content="Make Google Antigravity go further: use ChatGPT Codex, OpenRouter, Ollama, OpenCode Go, and Gemini API in the native picker, stretch quota with /lead-worker, and track live context, cache, and cost." />
+  <title>Antigravity Companion — Add Custom Models &amp; Third-Party Subscriptions to Google Antigravity</title>
+  <meta name="description" content="Add custom models and third-party AI subscriptions (ChatGPT Codex, Claude via OpenRouter, DeepSeek, Ollama Cloud, Local Ollama, OpenCode Go, and Gemini API) to Google Antigravity's native picker alongside built-in Google models, stretch quota with /lead-worker, and track live context, cache, and cost." />
   <link rel="canonical" href="https://jacksunwei.github.io/agy-companion/" />
   <link rel="alternate" hreflang="en" href="https://jacksunwei.github.io/agy-companion/" />
   <link rel="alternate" hreflang="zh-CN" href="https://jacksunwei.github.io/agy-companion/zh-CN/" />
@@ -14,13 +14,13 @@
   <meta property="og:site_name" content="Antigravity Companion" />
   <meta property="og:locale" content="en_US" />
   <meta property="og:locale:alternate" content="zh_CN" />
-  <meta property="og:title" content="Antigravity Companion — Use ChatGPT, OpenRouter &amp; Ollama in Google Antigravity" />
-  <meta property="og:description" content="Make Google Antigravity go further: use ChatGPT Codex, OpenRouter, Ollama, OpenCode Go, and Gemini API in the native picker, stretch quota with /lead-worker, and track live context, cache, and cost." />
+  <meta property="og:title" content="Antigravity Companion — Add Custom Models &amp; Third-Party Subscriptions to Google Antigravity" />
+  <meta property="og:description" content="Add custom models and third-party AI subscriptions (ChatGPT Codex, Claude via OpenRouter, DeepSeek, Ollama Cloud, Local Ollama, OpenCode Go, and Gemini API) to Google Antigravity's native picker alongside built-in Google models, stretch quota with /lead-worker, and track live context, cache, and cost." />
   <meta property="og:url" content="https://jacksunwei.github.io/agy-companion/" />
   <meta property="og:image" content="https://jacksunwei.github.io/agy-companion/assets/settings.png" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="Antigravity Companion — Use ChatGPT, OpenRouter &amp; Ollama in Google Antigravity" />
-  <meta name="twitter:description" content="Make Google Antigravity go further: use ChatGPT Codex, OpenRouter, Ollama, OpenCode Go, and Gemini API in the native picker, stretch quota with /lead-worker, and track live context, cache, and cost." />
+  <meta name="twitter:title" content="Antigravity Companion — Add Custom Models &amp; Third-Party Subscriptions to Google Antigravity" />
+  <meta name="twitter:description" content="Add custom models and third-party AI subscriptions (ChatGPT Codex, Claude via OpenRouter, DeepSeek, Ollama Cloud, Local Ollama, OpenCode Go, and Gemini API) to Google Antigravity's native picker alongside built-in Google models, stretch quota with /lead-worker, and track live context, cache, and cost." />
   <meta name="twitter:image" content="https://jacksunwei.github.io/agy-companion/assets/settings.png" />
   <link rel="icon" type="image/svg+xml" href="./assets/logo.svg" />
   <link rel="preload" as="image" href="./assets/demo-poster.webp" fetchpriority="high" />
@@ -50,6 +50,14 @@
     "@context": "https://schema.org",
     "@type": "FAQPage",
     "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "How do I add custom models or another AI subscription to Google Antigravity?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Install Antigravity Companion with npx -y agy-companion@latest install, restart Antigravity, sign in with ChatGPT or paste your API key (OpenRouter, Ollama Cloud, OpenCode Go, Gemini API) or toggle Local Ollama on, then press Cmd+R (Ctrl+R on Linux/Windows). Built-in Google models stay signed in alongside your external models."
+        }
+      },
       {
         "@type": "Question",
         "name": "Does this replace Google AI Pro or Ultra?",
@@ -168,9 +176,18 @@
     </section>
 
     <section id="demos" class="section">
-      <div class="container demo-showcase">
-        <article class="demo-row">
-          <figure class="demo-media">
+      <div class="container demo-slideshow" data-demo-slideshow>
+        <div class="shot-tabs" role="tablist" aria-label="Feature walkthrough demos">
+          <button type="button" role="tab" id="demo-tab-0" aria-selected="true" aria-controls="demo-slide-0" data-slide-tab="0" class="shot-tab is-active">ChatGPT</button>
+          <button type="button" role="tab" id="demo-tab-1" aria-selected="false" aria-controls="demo-slide-1" data-slide-tab="1" class="shot-tab">OpenCode Go</button>
+          <button type="button" role="tab" id="demo-tab-2" aria-selected="false" aria-controls="demo-slide-2" data-slide-tab="2" class="shot-tab">Ollama Cloud</button>
+          <button type="button" role="tab" id="demo-tab-3" aria-selected="false" aria-controls="demo-slide-3" data-slide-tab="3" class="shot-tab">/lead-worker</button>
+          <button type="button" role="tab" id="demo-tab-4" aria-selected="false" aria-controls="demo-slide-4" data-slide-tab="4" class="shot-tab">Nominal Cost</button>
+          <button type="button" role="tab" id="demo-tab-5" aria-selected="false" aria-controls="demo-slide-5" data-slide-tab="5" class="shot-tab">Token Usage</button>
+        </div>
+
+        <div class="demo-slide-frame">
+          <figure id="demo-slide-0" role="tabpanel" aria-labelledby="demo-tab-0" class="demo-slide" data-slide-title="Sign in with ChatGPT" data-slide-desc="One-click OAuth, live limits, and Codex models in your picker.">
             <img
               src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-1-chatgpt.webp"
               width="1080"
@@ -180,96 +197,74 @@
               alt="Animated demo: signing in with ChatGPT (OpenAI Codex) via browser OAuth, reloading Antigravity with Command+R, and unlocking Codex models in the native model picker"
             />
           </figure>
-          <div class="demo-copy">
-            <h3>Sign in with ChatGPT</h3>
-            <p>One-click OAuth, live limits, and Codex models in your picker.</p>
-          </div>
-        </article>
-
-        <article class="demo-row demo-row-rev">
-          <figure class="demo-media">
+          <figure id="demo-slide-1" role="tabpanel" aria-labelledby="demo-tab-1" class="demo-slide" hidden data-slide-title="Connect OpenCode Go" data-slide-desc="Paste your API key for the live catalog and rolling limits.">
             <img
               src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-2-opencode-go.webp"
               width="1080"
               height="660"
               loading="lazy"
+              fetchpriority="low"
               decoding="async"
               alt="Animated demo: connecting an OpenCode Go API key in Settings, verifying 5h/weekly/monthly usage limits, reloading Antigravity with Command+R, and unlocking OpenCode Go models in the native model picker"
             />
           </figure>
-          <div class="demo-copy">
-            <h3>Connect OpenCode Go</h3>
-            <p>Paste your API key for the live catalog and rolling limits.</p>
-          </div>
-        </article>
-
-        <article class="demo-row">
-          <figure class="demo-media">
+          <figure id="demo-slide-2" role="tabpanel" aria-labelledby="demo-tab-2" class="demo-slide" hidden data-slide-title="Connect Ollama Cloud" data-slide-desc="Paste your API key to unlock 4 curated models and live balance.">
             <img
               src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-3-ollama.webp"
               width="1080"
               height="660"
               loading="lazy"
+              fetchpriority="low"
               decoding="async"
               alt="Animated demo: connecting an Ollama Cloud API key in Settings, viewing balance and 4 default enabled models, reloading Antigravity with Command+R, and unlocking all 4 Ollama Cloud models in the native model picker"
             />
           </figure>
-          <div class="demo-copy">
-            <h3>Connect Ollama Cloud</h3>
-            <p>Paste your API key to unlock 4 curated models and live balance.</p>
-          </div>
-        </article>
-
-        <article class="demo-row demo-row-rev">
-          <figure class="demo-media">
+          <figure id="demo-slide-3" role="tabpanel" aria-labelledby="demo-tab-3" class="demo-slide" hidden data-slide-title="Delegate with /lead-worker" data-slide-desc="Check live quotas and spawn parallel UI &amp; backend Worker sessions.">
             <img
               src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-4-lead-worker.webp"
               width="1080"
               height="660"
               loading="lazy"
+              fetchpriority="low"
               decoding="async"
               alt="Animated demo: running the /lead-worker skill to check live provider quotas, assign UI and backend tasks to cost-effective models, and spawn two persistent Worker sessions in the sidebar"
             />
           </figure>
-          <div class="demo-copy">
-            <h3>Delegate with <code>/lead-worker</code></h3>
-            <p>Check live quotas and spawn parallel UI &amp; backend Worker sessions.</p>
-          </div>
-        </article>
-
-        <article class="demo-row">
-          <figure class="demo-media">
+          <figure id="demo-slide-4" role="tabpanel" aria-labelledby="demo-tab-4" class="demo-slide" hidden data-slide-title="Track nominal cost in Usage" data-slide-desc="7d / 30d nominal cost, cache savings, and Provider / Project / Model breakdowns.">
             <img
               src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/e199c82e952dc4a1a3bfa036d663d05992373d2b/demo-5-usage.webp"
               width="1080"
               height="660"
               loading="lazy"
+              fetchpriority="low"
               decoding="async"
               alt="Animated demo: opening the Usage tab to inspect 7-day and 30-day nominal cost, cache savings, and Provider, Project, and Model breakdowns with highlighted cards"
             />
           </figure>
-          <div class="demo-copy">
-            <h3>Track nominal cost in Usage</h3>
-            <p>7d / 30d nominal cost, cache savings, and Provider / Project / Model breakdowns.</p>
-          </div>
-        </article>
-
-        <article class="demo-row demo-row-rev">
-          <figure class="demo-media">
+          <figure id="demo-slide-5" role="tabpanel" aria-labelledby="demo-tab-5" class="demo-slide" hidden data-slide-title="Inspect token usage &amp; cache hits" data-slide-desc="7d / 30d token volume, prompt-cache hit rate, and per-model breakdown.">
             <img
               src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/e199c82e952dc4a1a3bfa036d663d05992373d2b/demo-6-tokens.webp"
               width="1080"
               height="660"
               loading="lazy"
+              fetchpriority="low"
               decoding="async"
               alt="Animated demo: switching to Token usage inside the Usage tab to inspect 7-day and 30-day token volume, 89% cache hits, and per-model token breakdown"
             />
           </figure>
-          <div class="demo-copy">
-            <h3>Inspect token usage &amp; cache hits</h3>
-            <p>7d / 30d token volume, prompt-cache hit rate, and per-model breakdown.</p>
+
+          <div class="demo-slide-bar">
+            <div class="demo-slide-caption">
+              <h3 data-slide-caption-title>Sign in with ChatGPT</h3>
+              <p data-slide-caption-desc>One-click OAuth, live limits, and Codex models in your picker.</p>
+            </div>
+            <div class="demo-slide-nav">
+              <button type="button" class="slide-btn" data-slide-prev aria-label="Previous demo">‹</button>
+              <span class="slide-counter" data-slide-counter aria-live="polite">1 / 6</span>
+              <button type="button" class="slide-btn" data-slide-next aria-label="Next demo">›</button>
+            </div>
           </div>
-        </article>
+        </div>
       </div>
     </section>
 
@@ -388,6 +383,10 @@
         <h2>FAQ</h2>
         <div class="faq-list">
           <details>
+            <summary>How do I add custom models or another AI subscription to Google Antigravity?</summary>
+            <p>Install Antigravity Companion with <code>npx -y agy-companion@latest install</code>, restart Antigravity, sign in with ChatGPT or paste your API key (OpenRouter, Ollama Cloud, OpenCode Go, Gemini API) or toggle Local Ollama on, then press <code>⌘R</code> (<code>Ctrl+R</code> on Linux/Windows). See the full <a href="./guides/add-custom-models.html">Add Custom Models &amp; Subscriptions guide</a>.</p>
+          </details>
+          <details>
             <summary>Does this replace Google AI Pro or Ultra?</summary>
             <p>No. Built-in Google Antigravity models stay untouched; external providers appear alongside them, and built-in usage appears in Monitor and Usage automatically.</p>
           </details>
@@ -408,6 +407,8 @@
     <div class="container footer-grid">
       <div class="footer-meta">
         <span>Antigravity Companion · Apache-2.0</span>
+        <span aria-hidden="true">·</span>
+        <a href="./guides/add-custom-models.html">Guides</a>
         <span aria-hidden="true">·</span>
         <a href="https://github.com/Jacksunwei/agy-companion/blob/main/docs/CHARTER.md" rel="noopener">Privacy</a>
       </div>
@@ -487,6 +488,47 @@
             setTimeout(() => { copyBtn.textContent = "Copy"; }, 1400);
           }
         });
+      }
+
+      const slideshow = document.querySelector("[data-demo-slideshow]");
+      if (slideshow) {
+        const tabs = Array.from(slideshow.querySelectorAll("[data-slide-tab]"));
+        const slides = Array.from(slideshow.querySelectorAll(".demo-slide"));
+        const titleEl = slideshow.querySelector("[data-slide-caption-title]");
+        const descEl = slideshow.querySelector("[data-slide-caption-desc]");
+        const counterEl = slideshow.querySelector("[data-slide-counter]");
+        const prevBtn = slideshow.querySelector("[data-slide-prev]");
+        const nextBtn = slideshow.querySelector("[data-slide-next]");
+        let current = 0;
+
+        const showSlide = (idx) => {
+          current = (idx + slides.length) % slides.length;
+          tabs.forEach((tab, i) => {
+            const on = i === current;
+            tab.classList.toggle("is-active", on);
+            tab.setAttribute("aria-selected", String(on));
+          });
+          slides.forEach((slide, i) => {
+            slide.hidden = i !== current;
+          });
+          const active = slides[current];
+          if (titleEl) titleEl.textContent = active.dataset.slideTitle || "";
+          if (descEl) descEl.textContent = active.dataset.slideDesc || "";
+          if (counterEl) counterEl.textContent = (current + 1) + " / " + slides.length;
+        };
+
+        tabs.forEach((tab, idx) => {
+          tab.addEventListener("click", () => showSlide(idx));
+          tab.addEventListener("keydown", (e) => {
+            if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+              e.preventDefault();
+              showSlide(idx + (e.key === "ArrowRight" ? 1 : -1));
+              tabs[current].focus();
+            }
+          });
+        });
+        if (prevBtn) prevBtn.addEventListener("click", () => showSlide(current - 1));
+        if (nextBtn) nextBtn.addEventListener("click", () => showSlide(current + 1));
       }
 
       const reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");

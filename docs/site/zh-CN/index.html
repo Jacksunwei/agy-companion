@@ -4,8 +4,8 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="color-scheme" content="dark light" />
-  <title>Antigravity Companion — 在 Google Antigravity 中接入 ChatGPT、OpenRouter 与 Ollama</title>
-  <meta name="description" content="给 Google Antigravity（agy）装上外挂：直接在原生选择器接入 ChatGPT Codex、OpenRouter、Ollama、OpenCode Go 和 Gemini API，用 /lead-worker 省下主力额度，实时追踪上下文、缓存命中与估算费用。" />
+  <title>Antigravity Companion — 在 Google Antigravity 添加自定义模型与第三方 AI 订阅</title>
+  <meta name="description" content="在 Google Antigravity（agy）原生模型选择器中添加自定义模型与第三方 AI 订阅（ChatGPT Codex、OpenRouter 上的 Claude、DeepSeek、Ollama Cloud、本地 Ollama、OpenCode Go 与 Gemini API），保留 Google 登录与内置模型，并实时追踪上下文、缓存命中与费用。" />
   <link rel="canonical" href="https://jacksunwei.github.io/agy-companion/zh-CN/" />
   <link rel="alternate" hreflang="en" href="https://jacksunwei.github.io/agy-companion/" />
   <link rel="alternate" hreflang="zh-CN" href="https://jacksunwei.github.io/agy-companion/zh-CN/" />
@@ -14,13 +14,13 @@
   <meta property="og:site_name" content="Antigravity Companion" />
   <meta property="og:locale" content="zh_CN" />
   <meta property="og:locale:alternate" content="en_US" />
-  <meta property="og:title" content="Antigravity Companion — 在 Google Antigravity 中接入 ChatGPT、OpenRouter 与 Ollama" />
-  <meta property="og:description" content="给 Google Antigravity（agy）装上外挂：直接在原生选择器接入 ChatGPT Codex、OpenRouter、Ollama、OpenCode Go 和 Gemini API，用 /lead-worker 省下主力额度，实时追踪上下文、缓存命中与估算费用。" />
+  <meta property="og:title" content="Antigravity Companion — 在 Google Antigravity 添加自定义模型与第三方 AI 订阅" />
+  <meta property="og:description" content="在 Google Antigravity（agy）原生模型选择器中添加自定义模型与第三方 AI 订阅（ChatGPT Codex、OpenRouter 上的 Claude、DeepSeek、Ollama Cloud、本地 Ollama、OpenCode Go 与 Gemini API），保留 Google 登录与内置模型，并实时追踪上下文、缓存命中与费用。" />
   <meta property="og:url" content="https://jacksunwei.github.io/agy-companion/zh-CN/" />
   <meta property="og:image" content="https://jacksunwei.github.io/agy-companion/assets/settings.png" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="Antigravity Companion — 在 Google Antigravity 中接入 ChatGPT、OpenRouter 与 Ollama" />
-  <meta name="twitter:description" content="给 Google Antigravity（agy）装上外挂：直接在原生选择器接入 ChatGPT Codex、OpenRouter、Ollama、OpenCode Go 和 Gemini API，用 /lead-worker 省下主力额度，实时追踪上下文、缓存命中与估算费用。" />
+  <meta name="twitter:title" content="Antigravity Companion — 在 Google Antigravity 添加自定义模型与第三方 AI 订阅" />
+  <meta name="twitter:description" content="在 Google Antigravity（agy）原生模型选择器中添加自定义模型与第三方 AI 订阅（ChatGPT Codex、OpenRouter 上的 Claude、DeepSeek、Ollama Cloud、本地 Ollama、OpenCode Go 与 Gemini API），保留 Google 登录与内置模型，并实时追踪上下文、缓存命中与费用。" />
   <meta name="twitter:image" content="https://jacksunwei.github.io/agy-companion/assets/settings.png" />
   <link rel="icon" type="image/svg+xml" href="../assets/logo.svg" />
   <link rel="preload" as="image" href="../assets/demo-poster.webp" fetchpriority="high" />
@@ -51,6 +51,14 @@
     "@context": "https://schema.org",
     "@type": "FAQPage",
     "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "怎么在 Google Antigravity 里添加自定义模型或其他 AI 订阅？",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "运行 npx -y agy-companion@latest install 装好插件，重启 Antigravity 后在侧边面板登录 ChatGPT 或填入 OpenRouter、Ollama Cloud、OpenCode Go、Gemini API 的 Key（本地 Ollama 免 Key），再按 Cmd+R（Ctrl+R）刷新即可。内置 Google 模型照常保留。"
+        }
+      },
       {
         "@type": "Question",
         "name": "会顶掉我原有的 Google Antigravity 内置模型套餐吗？",
@@ -169,9 +177,18 @@
     </section>
 
     <section id="demos" class="section">
-      <div class="container demo-showcase">
-        <article class="demo-row">
-          <figure class="demo-media">
+      <div class="container demo-slideshow" data-demo-slideshow>
+        <div class="shot-tabs" role="tablist" aria-label="功能演示切换">
+          <button type="button" role="tab" id="demo-tab-0" aria-selected="true" aria-controls="demo-slide-0" data-slide-tab="0" class="shot-tab is-active">ChatGPT</button>
+          <button type="button" role="tab" id="demo-tab-1" aria-selected="false" aria-controls="demo-slide-1" data-slide-tab="1" class="shot-tab">OpenCode Go</button>
+          <button type="button" role="tab" id="demo-tab-2" aria-selected="false" aria-controls="demo-slide-2" data-slide-tab="2" class="shot-tab">Ollama Cloud</button>
+          <button type="button" role="tab" id="demo-tab-3" aria-selected="false" aria-controls="demo-slide-3" data-slide-tab="3" class="shot-tab">/lead-worker</button>
+          <button type="button" role="tab" id="demo-tab-4" aria-selected="false" aria-controls="demo-slide-4" data-slide-tab="4" class="shot-tab">估算费用</button>
+          <button type="button" role="tab" id="demo-tab-5" aria-selected="false" aria-controls="demo-slide-5" data-slide-tab="5" class="shot-tab">Token 用量</button>
+        </div>
+
+        <div class="demo-slide-frame">
+          <figure id="demo-slide-0" role="tabpanel" aria-labelledby="demo-tab-0" class="demo-slide" data-slide-title="一键登录 ChatGPT" data-slide-desc="浏览器一键授权，Codex 模型和实时额度直接出现在原生选择器里。">
             <img
               src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-1-chatgpt.webp"
               width="1080"
@@ -181,96 +198,74 @@
               alt="演示动图：通过浏览器 OAuth 登录 ChatGPT（OpenAI Codex），按 Command+R 刷新 Antigravity 后，在原生模型选择器里直接选到 Codex 模型"
             />
           </figure>
-          <div class="demo-copy">
-            <h3>一键登录 ChatGPT</h3>
-            <p>浏览器一键授权，Codex 模型和实时额度直接出现在原生选择器里。</p>
-          </div>
-        </article>
-
-        <article class="demo-row demo-row-rev">
-          <figure class="demo-media">
+          <figure id="demo-slide-1" role="tabpanel" aria-labelledby="demo-tab-1" class="demo-slide" hidden data-slide-title="接入 OpenCode Go" data-slide-desc="填入 API Key，自动拉取最新模型列表，实时追踪 5h / 周 / 月额度。">
             <img
               src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-2-opencode-go.webp"
               width="1080"
               height="660"
               loading="lazy"
+              fetchpriority="low"
               decoding="async"
               alt="演示动图：在 Settings 填入 OpenCode Go API Key，看到 5 小时 / 周 / 月额度，按 Command+R 刷新后即可在原生模型选择器里选用 OpenCode Go 模型"
             />
           </figure>
-          <div class="demo-copy">
-            <h3>接入 OpenCode Go</h3>
-            <p>填入 API Key，自动拉取最新模型列表，实时追踪 5h / 周 / 月额度。</p>
-          </div>
-        </article>
-
-        <article class="demo-row">
-          <figure class="demo-media">
+          <figure id="demo-slide-2" role="tabpanel" aria-labelledby="demo-tab-2" class="demo-slide" hidden data-slide-title="接入 Ollama Cloud" data-slide-desc="填入 API Key，实时看套餐与充值余额，开箱即用 4 款精选模型。">
             <img
               src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-3-ollama.webp"
               width="1080"
               height="660"
               loading="lazy"
+              fetchpriority="low"
               decoding="async"
               alt="演示动图：在 Settings 填入 Ollama Cloud API Key，查看套餐与充值余额以及默认开启的 4 款精选模型，按 Command+R 刷新后全部出现在原生模型选择器里"
             />
           </figure>
-          <div class="demo-copy">
-            <h3>接入 Ollama Cloud</h3>
-            <p>填入 API Key，实时看套餐与充值余额，开箱即用 4 款精选模型。</p>
-          </div>
-        </article>
-
-        <article class="demo-row demo-row-rev">
-          <figure class="demo-media">
+          <figure id="demo-slide-3" role="tabpanel" aria-labelledby="demo-tab-3" class="demo-slide" hidden data-slide-title="用 /lead-worker 拆任务" data-slide-desc="先查实时额度再派活，同时拉起前端和后端两个 Worker 并行开发。">
             <img
               src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-4-lead-worker.webp"
               width="1080"
               height="660"
               loading="lazy"
+              fetchpriority="low"
               decoding="async"
               alt="演示动图：输入 /lead-worker 自动查询各服务商实时额度，把 UI 和后端任务分给高性价比模型，并在左侧栏拉起两个独立的 Worker 会话"
             />
           </figure>
-          <div class="demo-copy">
-            <h3>用 <code>/lead-worker</code> 拆任务</h3>
-            <p>先查实时额度再派活，同时拉起前端和后端两个 Worker 并行开发。</p>
-          </div>
-        </article>
-
-        <article class="demo-row">
-          <figure class="demo-media">
+          <figure id="demo-slide-4" role="tabpanel" aria-labelledby="demo-tab-4" class="demo-slide" hidden data-slide-title="在 Usage 看估算费用与省了多少" data-slide-desc="按 7 天 / 30 天查看按官网价折算的费用、缓存省下的开销，并按服务商 / 项目 / 模型拆解。">
             <img
               src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/e199c82e952dc4a1a3bfa036d663d05992373d2b/demo-5-usage.webp"
               width="1080"
               height="660"
               loading="lazy"
+              fetchpriority="low"
               decoding="async"
               alt="演示动图：打开 Usage 标签页，高亮展示 7 天 / 30 天按官网价折算的费用、缓存省下的开销，以及按服务商 / 项目 / 模型拆解"
             />
           </figure>
-          <div class="demo-copy">
-            <h3>在 Usage 看估算费用与省了多少</h3>
-            <p>按 7 天 / 30 天查看按官网价折算的费用、缓存省下的开销，并按服务商 / 项目 / 模型拆解。</p>
-          </div>
-        </article>
-
-        <article class="demo-row demo-row-rev">
-          <figure class="demo-media">
+          <figure id="demo-slide-5" role="tabpanel" aria-labelledby="demo-tab-5" class="demo-slide" hidden data-slide-title="看清 Token 消耗与缓存命中" data-slide-desc="按 7 天 / 30 天查看 Token 总量、Prompt 缓存命中率，以及各模型占比。">
             <img
               src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/e199c82e952dc4a1a3bfa036d663d05992373d2b/demo-6-tokens.webp"
               width="1080"
               height="660"
               loading="lazy"
+              fetchpriority="low"
               decoding="async"
               alt="演示动图：切换到 Token 用量视图，高亮展示 7 天 / 30 天 Token 总量、89% 缓存命中率以及各模型消耗占比"
             />
           </figure>
-          <div class="demo-copy">
-            <h3>看清 Token 消耗与缓存命中</h3>
-            <p>按 7 天 / 30 天查看 Token 总量、Prompt 缓存命中率，以及各模型占比。</p>
+
+          <div class="demo-slide-bar">
+            <div class="demo-slide-caption">
+              <h3 data-slide-caption-title>一键登录 ChatGPT</h3>
+              <p data-slide-caption-desc>浏览器一键授权，Codex 模型和实时额度直接出现在原生选择器里。</p>
+            </div>
+            <div class="demo-slide-nav">
+              <button type="button" class="slide-btn" data-slide-prev aria-label="上一个演示">‹</button>
+              <span class="slide-counter" data-slide-counter aria-live="polite">1 / 6</span>
+              <button type="button" class="slide-btn" data-slide-next aria-label="下一个演示">›</button>
+            </div>
           </div>
-        </article>
+        </div>
       </div>
     </section>
 
@@ -389,6 +384,10 @@
         <h2>常见问题</h2>
         <div class="faq-list">
           <details>
+            <summary>怎么在 Google Antigravity 里添加自定义模型或其他 AI 订阅？</summary>
+            <p>运行 <code>npx -y agy-companion@latest install</code> 装好插件，重启 Antigravity 后在侧边面板登录 ChatGPT 或填入 OpenRouter、Ollama Cloud、OpenCode Go、Gemini API 的 Key（本地 Ollama 免 Key），再按 <code>⌘R</code>（<code>Ctrl+R</code>）刷新即可。详见<a href="./guides/add-custom-models.html">添加自定义模型与第三方订阅指南</a>。</p>
+          </details>
+          <details>
             <summary>会顶掉我原有的 Google Antigravity 内置模型套餐吗？</summary>
             <p>完全不会。内置模型照常保留，每一轮对话你都可以自由选内置模型，或者切到自己接进来的外部订阅。</p>
           </details>
@@ -409,6 +408,8 @@
     <div class="container footer-grid">
       <div class="footer-meta">
         <span>Antigravity Companion · Apache-2.0</span>
+        <span aria-hidden="true">·</span>
+        <a href="./guides/add-custom-models.html">使用指南</a>
         <span aria-hidden="true">·</span>
         <a href="https://github.com/Jacksunwei/agy-companion/blob/main/docs/CHARTER.md" rel="noopener">隐私与安全</a>
       </div>
@@ -488,6 +489,47 @@
             setTimeout(() => { copyBtn.textContent = "复制"; }, 1400);
           }
         });
+      }
+
+      const slideshow = document.querySelector("[data-demo-slideshow]");
+      if (slideshow) {
+        const tabs = Array.from(slideshow.querySelectorAll("[data-slide-tab]"));
+        const slides = Array.from(slideshow.querySelectorAll(".demo-slide"));
+        const titleEl = slideshow.querySelector("[data-slide-caption-title]");
+        const descEl = slideshow.querySelector("[data-slide-caption-desc]");
+        const counterEl = slideshow.querySelector("[data-slide-counter]");
+        const prevBtn = slideshow.querySelector("[data-slide-prev]");
+        const nextBtn = slideshow.querySelector("[data-slide-next]");
+        let current = 0;
+
+        const showSlide = (idx) => {
+          current = (idx + slides.length) % slides.length;
+          tabs.forEach((tab, i) => {
+            const on = i === current;
+            tab.classList.toggle("is-active", on);
+            tab.setAttribute("aria-selected", String(on));
+          });
+          slides.forEach((slide, i) => {
+            slide.hidden = i !== current;
+          });
+          const active = slides[current];
+          if (titleEl) titleEl.textContent = active.dataset.slideTitle || "";
+          if (descEl) descEl.textContent = active.dataset.slideDesc || "";
+          if (counterEl) counterEl.textContent = (current + 1) + " / " + slides.length;
+        };
+
+        tabs.forEach((tab, idx) => {
+          tab.addEventListener("click", () => showSlide(idx));
+          tab.addEventListener("keydown", (e) => {
+            if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
+              e.preventDefault();
+              showSlide(idx + (e.key === "ArrowRight" ? 1 : -1));
+              tabs[current].focus();
+            }
+          });
+        });
+        if (prevBtn) prevBtn.addEventListener("click", () => showSlide(current - 1));
+        if (nextBtn) nextBtn.addEventListener("click", () => showSlide(current + 1));
       }
 
       const reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");

@@ -22,6 +22,8 @@ BEACON_SRC = "https://static.cloudflareinsights.com/beacon.min.js"
 EXPECTED_SITE_HTML_FILES = (
     "index.html",
     "zh-CN/index.html",
+    "guides/add-custom-models.html",
+    "zh-CN/guides/add-custom-models.html",
     "guides/chatgpt-codex.html",
     "guides/ollama-cloud.html",
     "guides/opencode-go.html",

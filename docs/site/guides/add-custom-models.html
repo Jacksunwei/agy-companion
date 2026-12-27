@@ -1,0 +1,306 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark light" />
+  <title>How to Add Custom Models &amp; Third-Party Subscriptions to Google Antigravity — Antigravity Companion</title>
+  <meta name="description" content="Add custom models and third-party AI subscriptions (ChatGPT Codex, Claude via OpenRouter, DeepSeek, Ollama Cloud, Local Ollama, OpenCode Go, and Gemini API) to Google Antigravity's native picker without losing Google sign-in or built-in models." />
+  <link rel="canonical" href="https://jacksunwei.github.io/agy-companion/guides/add-custom-models.html" />
+  <link rel="alternate" hreflang="en" href="https://jacksunwei.github.io/agy-companion/guides/add-custom-models.html" />
+  <link rel="alternate" hreflang="zh-CN" href="https://jacksunwei.github.io/agy-companion/zh-CN/guides/add-custom-models.html" />
+  <link rel="alternate" hreflang="x-default" href="https://jacksunwei.github.io/agy-companion/guides/add-custom-models.html" />
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="Antigravity Companion" />
+  <meta property="og:locale" content="en_US" />
+  <meta property="og:locale:alternate" content="zh_CN" />
+  <meta property="og:title" content="How to Add Custom Models &amp; Third-Party Subscriptions to Google Antigravity" />
+  <meta property="og:description" content="Add custom models and third-party AI subscriptions (ChatGPT Codex, Claude via OpenRouter, DeepSeek, Ollama Cloud, Local Ollama, OpenCode Go, and Gemini API) to Google Antigravity's native picker without losing Google sign-in or built-in models." />
+  <meta property="og:url" content="https://jacksunwei.github.io/agy-companion/guides/add-custom-models.html" />
+  <meta property="og:image" content="https://jacksunwei.github.io/agy-companion/assets/settings.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="How to Add Custom Models &amp; Third-Party Subscriptions to Google Antigravity" />
+  <meta name="twitter:description" content="Add custom models and third-party AI subscriptions (ChatGPT Codex, Claude via OpenRouter, DeepSeek, Ollama Cloud, Local Ollama, OpenCode Go, and Gemini API) to Google Antigravity's native picker without losing Google sign-in or built-in models." />
+  <meta name="twitter:image" content="https://jacksunwei.github.io/agy-companion/assets/settings.png" />
+  <link rel="icon" type="image/svg+xml" href="../assets/logo.svg" />
+  <link rel="stylesheet" href="../styles.css" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    "itemListElement": [
+      {
+        "@type": "ListItem",
+        "position": 1,
+        "name": "Antigravity Companion",
+        "item": "https://jacksunwei.github.io/agy-companion/"
+      },
+      {
+        "@type": "ListItem",
+        "position": 2,
+        "name": "Add Custom Models & Subscriptions",
+        "item": "https://jacksunwei.github.io/agy-companion/guides/add-custom-models.html"
+      }
+    ]
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "headline": "How to Add Custom Models and Third-Party Subscriptions to Google Antigravity",
+    "description": "Use ChatGPT Codex, Claude via OpenRouter, DeepSeek, Ollama Cloud, Local Ollama, OpenCode Go, and Gemini API right inside Google Antigravity's native model picker alongside built-in Google models.",
+    "url": "https://jacksunwei.github.io/agy-companion/guides/add-custom-models.html",
+    "datePublished": "2026-12-27",
+    "dateModified": "2026-12-27",
+    "inLanguage": "en",
+    "author": {
+      "@type": "Organization",
+      "name": "Antigravity Companion Contributors"
+    },
+    "publisher": {
+      "@type": "Organization",
+      "name": "Antigravity Companion",
+      "url": "https://jacksunwei.github.io/agy-companion/"
+    },
+    "about": {
+      "@type": "SoftwareApplication",
+      "name": "Antigravity Companion"
+    }
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "HowTo",
+    "name": "How to add custom models and third-party AI subscriptions to Google Antigravity",
+    "description": "Install Antigravity Companion to use ChatGPT Codex, OpenRouter, Ollama Cloud, Local Ollama, OpenCode Go, and Gemini API inside Antigravity's native model picker while keeping built-in Google models.",
+    "step": [
+      {
+        "@type": "HowToStep",
+        "position": 1,
+        "name": "Install Antigravity Companion",
+        "text": "Run npx -y agy-companion@latest install (or uvx --refresh agy-companion install) in your terminal."
+      },
+      {
+        "@type": "HowToStep",
+        "position": 2,
+        "name": "Restart Antigravity and open the side panel",
+        "text": "Quit Antigravity completely (Cmd+Q on macOS) and reopen it, then open Page menu -> Plugins -> Antigravity Companion."
+      },
+      {
+        "@type": "HowToStep",
+        "position": 3,
+        "name": "Connect your subscriptions or API keys",
+        "text": "Sign in with ChatGPT via browser OAuth, paste an API key for OpenCode Go, Ollama Cloud, OpenRouter, or Gemini API, or toggle Local Ollama on with no key."
+      },
+      {
+        "@type": "HowToStep",
+        "position": 4,
+        "name": "Reload and pick any model",
+        "text": "Press Cmd+R (Ctrl+R on Linux/Windows) to refresh Antigravity's native model picker and switch between built-in Google models and your connected providers."
+      }
+    ]
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "How do I add another model or custom model in Google Antigravity?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Install Antigravity Companion with npx -y agy-companion@latest install, restart Antigravity, connect your ChatGPT account or paste an API key (OpenRouter, Ollama Cloud, OpenCode Go, Gemini API) or enable Local Ollama in the side panel, then press Cmd+R (Ctrl+R on Linux/Windows). Every enabled model appears directly inside Antigravity's native model picker alongside built-in Google models."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Can Antigravity use different models (GPT, Claude, DeepSeek, Ollama) alongside built-in Google models?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Yes. Unlike single-provider gateway mode in config.json (which disables Google sign-in), Antigravity Companion keeps your Google AI Pro or Ultra subscription signed in and merges multiple third-party and local providers directly into the native model picker."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "How do I add another AI subscription (ChatGPT Plus/Pro, OpenCode Go, Ollama Cloud) to Antigravity?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Open the Antigravity Companion panel in Settings, click Sign in with ChatGPT for OpenAI Codex OAuth, or paste your OpenCode Go or Ollama Cloud API key. You get live 5-hour, weekly, and monthly quota bars inside Antigravity without leaving the native agent loop."
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "Is adding third-party models safe under Google Antigravity ToS?",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Antigravity Companion passes agy plugin validate --strict and routes subscriptions strictly in one direction: your external accounts go into Antigravity's native picker. It never exposes, relays, or extracts Google Antigravity's backend for external tools."
+        }
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-bar">
+      <a class="brand-link" href="../">
+        <img class="brand-logo" src="../assets/logo.svg" width="32" height="32" alt="Antigravity Companion logo" />
+        <span>Antigravity Companion</span>
+      </a>
+      <nav class="nav-links" aria-label="Primary navigation">
+        <a class="nav-anchor" href="../#demos">Walkthroughs</a>
+        <a class="nav-anchor" href="../#providers">Providers</a>
+        <a class="nav-anchor" href="../#faq">FAQ</a>
+        <a class="lang-switch" href="../zh-CN/guides/add-custom-models.html" lang="zh-CN" hreflang="zh-CN">中文</a>
+        <a class="nav-icon-link" href="https://github.com/Jacksunwei/agy-companion" rel="noopener" aria-label="GitHub" title="GitHub">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 0.3C5.37 0.3 0 5.67 0 12.3c0 5.3 3.44 9.8 8.21 11.39.6.11.82-.26.82-.58 0-.29-.01-1.05-.02-2.06-3.34.73-4.04-1.61-4.04-1.61-.55-1.39-1.33-1.76-1.33-1.76-1.09-.74.08-.73.08-.73 1.2.09 1.84 1.24 1.84 1.24 1.07 1.83 2.81 1.3 3.49.99.11-.78.42-1.3.76-1.6-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.3-.54-1.52.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6.01 0c2.29-1.55 3.3-1.23 3.3-1.23.66 1.66.24 2.88.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.63-5.48 5.92.43.37.81 1.1.81 2.22 0 1.6-.01 2.9-.01 3.29 0 .32.22.7.83.58C20.57 22.1 24 17.6 24 12.3 24 5.67 18.63 0.3 12 0.3z" />
+          </svg>
+        </a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container article-layout">
+    <article class="article-body">
+      <ol class="breadcrumb" aria-label="Breadcrumb">
+        <li><a href="../">Home</a></li>
+        <li>Add Custom Models &amp; Third-Party Subscriptions</li>
+      </ol>
+
+      <h1>How to Add Custom Models &amp; Third-Party Subscriptions to Google Antigravity</h1>
+      <p class="lead">
+        To use <strong>ChatGPT (OpenAI Codex)</strong>, <strong>Claude via OpenRouter</strong>, <strong>DeepSeek</strong>, <strong>Ollama Cloud</strong>, <strong>Local Ollama</strong>, <strong>OpenCode Go</strong>, or your own <strong>Gemini API</strong> key inside Google Antigravity <em>without</em> losing Google sign-in or built-in models, install the open-source <a href="../">Antigravity Companion</a> plugin. Every connected model shows up directly inside Antigravity’s native model picker.
+      </p>
+
+      <div class="callout">
+        <strong>Short answer:</strong> Run <code>npx -y agy-companion@latest install</code>, restart Antigravity, connect your ChatGPT account or API keys in the side panel, and press <code>⌘R</code> (<code>Ctrl+R</code> on Linux/Windows). Your built-in Google AI Pro or Ultra subscription stays signed in and untouched.
+      </div>
+
+      <h2>Why not just edit <code>config.json</code> or install VS Code extensions?</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>Capability</th>
+              <th>Antigravity Companion</th>
+              <th>Built-in Gateway Mode (<code>config.json</code>)</th>
+              <th>VS Code Extensions</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>Keeps Google sign-in &amp; built-in models</td>
+              <td><span class="status status-ready">Yes</span></td>
+              <td>No (disables Google sign-in)</td>
+              <td>Yes</td>
+            </tr>
+            <tr>
+              <td>Native Antigravity picker &amp; agent loop</td>
+              <td><span class="status status-ready">Yes</span></td>
+              <td>Yes</td>
+              <td>No (separate sidebar UI)</td>
+            </tr>
+            <tr>
+              <td>Multiple providers at the same time</td>
+              <td><span class="status status-ready">Yes (6 external + built-in)</span></td>
+              <td>No (single endpoint)</td>
+              <td>Depends on extension</td>
+            </tr>
+            <tr>
+              <td>Live context, cache hits, quotas &amp; cost tracking</td>
+              <td><span class="status status-ready">Yes (Monitor + Usage)</span></td>
+              <td>No</td>
+              <td>Limited</td>
+            </tr>
+            <tr>
+              <td>Passes <code>agy plugin validate --strict</code></td>
+              <td><span class="status status-ready">Yes</span></td>
+              <td>N/A</td>
+              <td>N/A</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>4-step setup</h2>
+      <ol>
+        <li>
+          <strong>Install Antigravity Companion:</strong>
+          <pre><code>npx -y agy-companion@latest install
+# Or via uv:
+uvx --refresh agy-companion install</code></pre>
+        </li>
+        <li>
+          <strong>Restart Antigravity and open the panel:</strong> Quit completely (<code>Cmd+Q</code> on macOS) and reopen it (on Windows, launch <strong>Antigravity (Companion)</strong> from the Start Menu). Then click <strong>Page menu → Plugins → Antigravity Companion</strong>.
+        </li>
+        <li>
+          <strong>Connect your subscriptions or API keys:</strong> Sign in with <strong>ChatGPT</strong> via browser OAuth, paste an API key for <strong>OpenCode Go</strong>, <strong>Ollama Cloud</strong>, <strong>OpenRouter</strong>, or <strong>Gemini API</strong>, or toggle <strong>Ollama Local</strong> on with no key.
+        </li>
+        <li>
+          <strong>Reload and pick a model:</strong> Press <code>⌘R</code> (<code>Ctrl+R</code> on Linux/Windows) to refresh Antigravity’s cached model list. Switch between built-in Google models and your connected providers per turn, or run <code>/lead-worker</code> to delegate coding and test loops to parallel Worker sessions.
+        </li>
+      </ol>
+
+      <h2>Provider setup guides</h2>
+      <ul>
+        <li><a href="./chatgpt-codex.html">ChatGPT / OpenAI Codex Guide</a> — One-click OAuth, <code>GPT-6.x</code> reasoning effort, and 5-hour / weekly quotas.</li>
+        <li><a href="./openrouter-zdr.html">OpenRouter &amp; ZDR Guide</a> — Claude Opus/Sonnet, live coding catalog search, and fail-closed Zero Data Retention.</li>
+        <li><a href="./ollama-cloud.html">Ollama Cloud Guide</a> — 12 curated models (DeepSeek, Gemma, GLM, Kimi, and more), thinking controls, and balance tracking.</li>
+        <li><a href="./opencode-go.html">OpenCode Go Guide</a> — Live catalog sync, multi-API routing, prompt caching, and rolling limits.</li>
+        <li><a href="./usage-and-cost-tracking.html">Usage, Context &amp; Cost Tracking Guide</a> — Live Monitor bar, prompt-cache savings, and 7d / 30d breakdowns.</li>
+      </ul>
+
+      <h2>Frequently asked questions</h2>
+      <div class="faq-list">
+        <details open>
+          <summary>How do I add another model or custom model in Google Antigravity?</summary>
+          <p>Install Antigravity Companion with <code>npx -y agy-companion@latest install</code>, restart Antigravity, connect your ChatGPT account or paste an API key (OpenRouter, Ollama Cloud, OpenCode Go, Gemini API) or enable Local Ollama in the side panel, then press <code>⌘R</code> (<code>Ctrl+R</code> on Linux/Windows). Every enabled model appears directly inside Antigravity’s native model picker alongside built-in Google models.</p>
+        </details>
+        <details>
+          <summary>Can Antigravity use different models (GPT, Claude, DeepSeek, Ollama) alongside built-in Google models?</summary>
+          <p>Yes. Unlike single-provider gateway mode in <code>config.json</code> (which disables Google sign-in), Antigravity Companion keeps your Google AI Pro or Ultra subscription signed in and merges multiple third-party and local providers directly into the native model picker.</p>
+        </details>
+        <details>
+          <summary>How do I add another AI subscription (ChatGPT Plus/Pro, OpenCode Go, Ollama Cloud) to Antigravity?</summary>
+          <p>Open the Antigravity Companion panel in Settings, click <strong>Sign in with ChatGPT</strong> for OpenAI Codex OAuth, or paste your OpenCode Go or Ollama Cloud API key. You get live 5-hour, weekly, and monthly quota bars inside Antigravity without leaving the native agent loop.</p>
+        </details>
+        <details>
+          <summary>Is adding third-party models safe under Google Antigravity ToS?</summary>
+          <p>Antigravity Companion passes <code>agy plugin validate --strict</code> and routes subscriptions strictly in one direction: your external accounts go <em>into</em> Antigravity’s native picker. It never exposes, relays, or extracts Google Antigravity’s backend for external tools.</p>
+        </details>
+      </div>
+
+      <nav class="guide-footer-nav" aria-label="Guide navigation">
+        <a href="../">← Back to Antigravity Companion home</a>
+      </nav>
+    </article>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div class="footer-meta">
+        <span>Antigravity Companion · Apache-2.0</span>
+        <span aria-hidden="true">·</span>
+        <a href="https://github.com/Jacksunwei/agy-companion/blob/main/docs/CHARTER.md" rel="noopener">Privacy</a>
+      </div>
+      <div class="footer-links">
+        <a class="footer-pkg-link" href="https://github.com/Jacksunwei/agy-companion" rel="noopener" title="GitHub" aria-label="GitHub">
+          <span class="footer-ver" data-pkg-ver="github">GitHub</span>
+        </a>
+        <a class="footer-pkg-link" href="https://www.npmjs.com/package/agy-companion" rel="noopener" title="npm" aria-label="npm">
+          <span class="footer-ver" data-pkg-ver="npm">npm</span>
+        </a>
+        <a class="footer-pkg-link" href="https://pypi.org/project/agy-companion/" rel="noopener" title="PyPI" aria-label="PyPI">
+          <span class="footer-ver" data-pkg-ver="pypi">PyPI</span>
+        </a>
+      </div>
+    </div>
+  </footer>
+  <script defer src="../versions.js"></script>
+</body>
+</html>

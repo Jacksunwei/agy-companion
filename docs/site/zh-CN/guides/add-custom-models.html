@@ -1,0 +1,294 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <meta name="color-scheme" content="dark light" />
+  <title>如何在 Google Antigravity 中添加自定义模型与第三方 AI 订阅 — Antigravity Companion</title>
+  <meta name="description" content="在 Google Antigravity 原生模型选择器中添加自定义模型与第三方订阅（ChatGPT Codex、OpenRouter 上的 Claude、DeepSeek、Ollama Cloud、本地 Ollama、OpenCode Go 与 Gemini API），保留 Google 登录与内置模型。" />
+  <link rel="canonical" href="https://jacksunwei.github.io/agy-companion/zh-CN/guides/add-custom-models.html" />
+  <link rel="alternate" hreflang="en" href="https://jacksunwei.github.io/agy-companion/guides/add-custom-models.html" />
+  <link rel="alternate" hreflang="zh-CN" href="https://jacksunwei.github.io/agy-companion/zh-CN/guides/add-custom-models.html" />
+  <link rel="alternate" hreflang="x-default" href="https://jacksunwei.github.io/agy-companion/guides/add-custom-models.html" />
+  <meta property="og:type" content="article" />
+  <meta property="og:site_name" content="Antigravity Companion" />
+  <meta property="og:locale" content="zh_CN" />
+  <meta property="og:locale:alternate" content="en_US" />
+  <meta property="og:title" content="如何在 Google Antigravity 中添加自定义模型与第三方 AI 订阅" />
+  <meta property="og:description" content="在 Google Antigravity 原生模型选择器中添加自定义模型与第三方订阅（ChatGPT Codex、OpenRouter 上的 Claude、DeepSeek、Ollama Cloud、本地 Ollama、OpenCode Go 与 Gemini API），保留 Google 登录与内置模型。" />
+  <meta property="og:url" content="https://jacksunwei.github.io/agy-companion/zh-CN/guides/add-custom-models.html" />
+  <meta property="og:image" content="https://jacksunwei.github.io/agy-companion/assets/settings.png" />
+  <meta name="twitter:card" content="summary_large_image" />
+  <meta name="twitter:title" content="如何在 Google Antigravity 中添加自定义模型与第三方 AI 订阅" />
+  <meta name="twitter:description" content="在 Google Antigravity 原生模型选择器中添加自定义模型与第三方订阅（ChatGPT Codex、OpenRouter 上的 Claude、DeepSeek、Ollama Cloud、本地 Ollama、OpenCode Go 与 Gemini API），保留 Google 登录与内置模型。" />
+  <meta name="twitter:image" content="https://jacksunwei.github.io/agy-companion/assets/settings.png" />
+  <link rel="icon" type="image/svg+xml" href="../../assets/logo.svg" />
+  <link rel="stylesheet" href="../../styles.css" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "BreadcrumbList",
+    "itemListElement": [
+      {
+        "@type": "ListItem",
+        "position": 1,
+        "name": "Antigravity Companion",
+        "item": "https://jacksunwei.github.io/agy-companion/zh-CN/"
+      },
+      {
+        "@type": "ListItem",
+        "position": 2,
+        "name": "添加自定义模型与第三方订阅",
+        "item": "https://jacksunwei.github.io/agy-companion/zh-CN/guides/add-custom-models.html"
+      }
+    ]
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "TechArticle",
+    "headline": "如何在 Google Antigravity 中添加自定义模型与第三方 AI 订阅",
+    "description": "使用 Antigravity Companion 在 Google Antigravity 原生模型选择器里同时接入 ChatGPT Codex、Claude（OpenRouter）、DeepSeek、Ollama Cloud、本地 Ollama、OpenCode Go 与 Gemini API。",
+    "url": "https://jacksunwei.github.io/agy-companion/zh-CN/guides/add-custom-models.html",
+    "datePublished": "2026-12-27",
+    "dateModified": "2026-12-27",
+    "inLanguage": "zh-CN",
+    "author": {
+      "@type": "Organization",
+      "name": "Antigravity Companion Contributors"
+    },
+    "publisher": {
+      "@type": "Organization",
+      "name": "Antigravity Companion",
+      "url": "https://jacksunwei.github.io/agy-companion/zh-CN/"
+    },
+    "about": {
+      "@type": "SoftwareApplication",
+      "name": "Antigravity Companion"
+    }
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "HowTo",
+    "name": "在 Google Antigravity 添加自定义模型和第三方 AI 订阅的步骤",
+    "description": "通过 Antigravity Companion 把 ChatGPT、OpenRouter、Ollama Cloud、本地 Ollama、OpenCode Go 和 Gemini API 接进原生模型选择器，同时保留内置 Google 模型。",
+    "step": [
+      {
+        "@type": "HowToStep",
+        "position": 1,
+        "name": "安装 Antigravity Companion",
+        "text": "在终端运行 npx -y agy-companion@latest install（或 uvx --refresh agy-companion install）。"
+      },
+      {
+        "@type": "HowToStep",
+        "position": 2,
+        "name": "重启 Antigravity 并打开侧边面板",
+        "text": "彻底退出 Antigravity（macOS 按 Cmd+Q）后重新打开，点顶部 页面菜单 → Plugins → Antigravity Companion。"
+      },
+      {
+        "@type": "HowToStep",
+        "position": 3,
+        "name": "接入你的订阅或 API Key",
+        "text": "一键登录 ChatGPT（OpenAI Codex），填入 OpenCode Go / Ollama Cloud / OpenRouter / Gemini API 的 Key，或者直接打开本地 Ollama 开关（免 Key）。"
+      },
+      {
+        "@type": "HowToStep",
+        "position": 4,
+        "name": "刷新选择器即可切换",
+        "text": "按 Cmd+R（Linux/Windows 按 Ctrl+R）刷新模型选择器，即可和内置 Google 模型混用、随时切换。"
+      }
+    ]
+  }
+  </script>
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@type": "FAQPage",
+    "mainEntity": [
+      {
+        "@type": "Question",
+        "name": "怎么在 Google Antigravity 里添加自定义模型或其他 AI 订阅？",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "运行 npx -y agy-companion@latest install 装好插件，重启 Antigravity 后在侧边面板登录 ChatGPT 或填入 OpenRouter、Ollama Cloud、OpenCode Go、Gemini API 的 Key（本地 Ollama 免 Key），再按 Cmd+R（Ctrl+R）刷新即可。所有已启用的模型都会直接出现在原生模型选择器里。"
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "能同时用 GPT、Claude、DeepSeek、Ollama 和内置 Google 模型吗？",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "可以。和手动改 config.json 启用单一网关（会禁用 Google 登录）不同，Antigravity Companion 会完整保留你的 Google AI Pro / Ultra 登录和内置模型，并把多家外部和本地模型合并进同一个原生选择器。"
+        }
+      },
+      {
+        "@type": "Question",
+        "name": "把第三方订阅接进 Antigravity 会违反 ToS 或封号吗？",
+        "acceptedAnswer": {
+          "@type": "Answer",
+          "text": "Antigravity Companion 通过 agy plugin validate --strict 严格校验，而且是单向接入：只把你自己的外部订阅接进 Antigravity 原生选择器，绝不把 Antigravity 后端转出去给第三方工具当 API 用，不碰 ToS 红线。"
+        }
+      }
+    ]
+  }
+  </script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="container nav-bar">
+      <a class="brand-link" href="../">
+        <img class="brand-logo" src="../../assets/logo.svg" width="32" height="32" alt="Antigravity Companion logo" />
+        <span>Antigravity Companion</span>
+      </a>
+      <nav class="nav-links" aria-label="主导航">
+        <a class="nav-anchor" href="../#demos">演示</a>
+        <a class="nav-anchor" href="../#providers">服务商</a>
+        <a class="nav-anchor" href="../#faq">FAQ</a>
+        <a class="lang-switch" href="../../guides/add-custom-models.html" lang="en" hreflang="en">English</a>
+        <a class="nav-icon-link" href="https://github.com/Jacksunwei/agy-companion" rel="noopener" aria-label="GitHub" title="GitHub">
+          <svg width="20" height="20" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true">
+            <path d="M12 0.3C5.37 0.3 0 5.67 0 12.3c0 5.3 3.44 9.8 8.21 11.39.6.11.82-.26.82-.58 0-.29-.01-1.05-.02-2.06-3.34.73-4.04-1.61-4.04-1.61-.55-1.39-1.33-1.76-1.33-1.76-1.09-.74.08-.73.08-.73 1.2.09 1.84 1.24 1.84 1.24 1.07 1.83 2.81 1.3 3.49.99.11-.78.42-1.3.76-1.6-2.67-.3-5.47-1.33-5.47-5.93 0-1.31.47-2.38 1.24-3.22-.12-.3-.54-1.52.12-3.18 0 0 1.01-.32 3.3 1.23a11.5 11.5 0 0 1 6.01 0c2.29-1.55 3.3-1.23 3.3-1.23.66 1.66.24 2.88.12 3.18.77.84 1.24 1.91 1.24 3.22 0 4.61-2.81 5.63-5.48 5.92.43.37.81 1.1.81 2.22 0 1.6-.01 2.9-.01 3.29 0 .32.22.7.83.58C20.57 22.1 24 17.6 24 12.3 24 5.67 18.63 0.3 12 0.3z" />
+          </svg>
+        </a>
+      </nav>
+    </div>
+  </header>
+
+  <main class="container article-layout">
+    <article class="article-body">
+      <ol class="breadcrumb" aria-label="面包屑导航">
+        <li><a href="../">首页</a></li>
+        <li>添加自定义模型与第三方订阅</li>
+      </ol>
+
+      <h1>如何在 Google Antigravity 中添加自定义模型与第三方 AI 订阅</h1>
+      <p class="lead">
+        想在 Google Antigravity 里直接用上 <strong>ChatGPT（OpenAI Codex）</strong>、<strong>OpenRouter 上的 Claude</strong>、<strong>DeepSeek</strong>、<strong>Ollama Cloud</strong>、<strong>本地 Ollama</strong>、<strong>OpenCode Go</strong> 或你自己的 <strong>Gemini API</strong> Key，而且<strong>不想丢掉 Google 登录和内置模型</strong>？安装开源的 <a href="../">Antigravity Companion</a> 就能把这些模型全部合并进 Antigravity 原生选择器。
+      </p>
+
+      <div class="callout">
+        <strong>一句话方案：</strong> 终端跑 <code>npx -y agy-companion@latest install</code>，重启 Antigravity，在侧边面板登录 ChatGPT 或填入 API Key，再按 <code>⌘R</code>（Linux/Windows 按 <code>Ctrl+R</code>）刷新即可。你原有的 Google AI Pro / Ultra 套餐不受任何影响。
+      </div>
+
+      <h2>为什么不用手动改 <code>config.json</code> 或装 VS Code 插件？</h2>
+      <div class="table-wrap">
+        <table>
+          <thead>
+            <tr>
+              <th>对比维度</th>
+              <th>Antigravity Companion</th>
+              <th>自带网关模式（改 <code>config.json</code>）</th>
+              <th>VS Code 扩展</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td>保留 Google 登录和内置模型</td>
+              <td><span class="status status-ready">支持</span></td>
+              <td>不支持（会禁用 Google 登录）</td>
+              <td>支持</td>
+            </tr>
+            <tr>
+              <td>走 Antigravity 原生选择器与 Agent 工作流</td>
+              <td><span class="status status-ready">支持</span></td>
+              <td>支持</td>
+              <td>不支持（独立侧边栏界面）</td>
+            </tr>
+            <tr>
+              <td>同时接入多家服务商</td>
+              <td><span class="status status-ready">支持（6 家外部 + 内置）</span></td>
+              <td>不支持（只能填一个地址）</td>
+              <td>取决于扩展本身</td>
+            </tr>
+            <tr>
+              <td>实时上下文、缓存命中、额度与费用统计</td>
+              <td><span class="status status-ready">支持（Monitor + Usage）</span></td>
+              <td>不支持</td>
+              <td>有限</td>
+            </tr>
+            <tr>
+              <td>通过 <code>agy plugin validate --strict</code></td>
+              <td><span class="status status-ready">通过</span></td>
+              <td>不适用</td>
+              <td>不适用</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+
+      <h2>4 步快速接入</h2>
+      <ol>
+        <li>
+          <strong>安装插件：</strong>
+          <pre><code>npx -y agy-companion@latest install
+# 或通过 uv：
+uvx --refresh agy-companion install</code></pre>
+        </li>
+        <li>
+          <strong>重启 Antigravity 并打开侧边面板：</strong> 彻底退出（macOS 按 <code>Cmd+Q</code>）后重新打开（Windows 从开始菜单启动 <strong>Antigravity (Companion)</strong>），然后点顶部 <strong>页面菜单 → Plugins → Antigravity Companion</strong>。
+        </li>
+        <li>
+          <strong>按需接入订阅或 Key：</strong> 一键登录 <strong>ChatGPT</strong>，或填入 <strong>OpenCode Go</strong>、<strong>Ollama Cloud</strong>、<strong>OpenRouter</strong>、<strong>Gemini API</strong> 的 Key；<strong>本地 Ollama</strong> 打开开关就能直接用，不用 Key。
+        </li>
+        <li>
+          <strong>刷新选择器开用：</strong> 按 <code>⌘R</code>（Linux/Windows 按 <code>Ctrl+R</code>）刷新模型列表即可自由切换；想省主力额度，还可以输入 <code>/lead-worker</code> 拉起并发 Worker 写代码、跑测试。
+        </li>
+      </ol>
+
+      <h2>各服务商配置指南（英文原文）</h2>
+      <ul>
+        <li><a href="../../guides/chatgpt-codex.html">ChatGPT / OpenAI Codex 指南</a> — 一键 OAuth、<code>GPT-6.x</code> 思考强度与 5h / 周额度。</li>
+        <li><a href="../../guides/openrouter-zdr.html">OpenRouter 与 ZDR 指南</a> — Claude Opus/Sonnet、实时搜编程模型与严格零数据留存（ZDR）。</li>
+        <li><a href="../../guides/ollama-cloud.html">Ollama Cloud 指南</a> — 12 款精选模型（DeepSeek、Gemma、GLM、Kimi 等）、思考控制与余额。</li>
+        <li><a href="../../guides/opencode-go.html">OpenCode Go 指南</a> — 自动同步目录、多协议路由、Prompt 缓存与滚动额度。</li>
+        <li><a href="../../guides/usage-and-cost-tracking.html">Monitor 与 Usage 费用追踪指南</a> — 实时上下文占用、缓存省下的开销与 7d / 30d 拆解。</li>
+      </ul>
+
+      <h2>常见问题</h2>
+      <div class="faq-list">
+        <details open>
+          <summary>怎么在 Google Antigravity 里添加自定义模型或其他 AI 订阅？</summary>
+          <p>运行 <code>npx -y agy-companion@latest install</code> 装好插件，重启 Antigravity 后在侧边面板登录 ChatGPT 或填入 OpenRouter、Ollama Cloud、OpenCode Go、Gemini API 的 Key（本地 Ollama 免 Key），再按 <code>⌘R</code>（<code>Ctrl+R</code>）刷新即可。所有已启用的模型都会直接出现在原生模型选择器里。</p>
+        </details>
+        <details>
+          <summary>能同时用 GPT、Claude、DeepSeek、Ollama 和内置 Google 模型吗？</summary>
+          <p>可以。和手动改 <code>config.json</code> 启用单一网关（会禁用 Google 登录）不同，Antigravity Companion 会完整保留你的 Google AI Pro / Ultra 登录和内置模型，并把多家外部和本地模型合并进同一个原生选择器。</p>
+        </details>
+        <details>
+          <summary>把第三方订阅接进 Antigravity 会违反 ToS 或封号吗？</summary>
+          <p>Antigravity Companion 通过 <code>agy plugin validate --strict</code> 严格校验，而且是单向接入：只把你自己的外部订阅接进 Antigravity 原生选择器，绝不把 Antigravity 后端转出去给第三方工具当 API 用，不碰 ToS 红线。</p>
+        </details>
+      </div>
+
+      <nav class="guide-footer-nav" aria-label="指南导航">
+        <a href="../">← 返回 Antigravity Companion 首页</a>
+      </nav>
+    </article>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-grid">
+      <div class="footer-meta">
+        <span>Antigravity Companion · Apache-2.0</span>
+        <span aria-hidden="true">·</span>
+        <a href="https://github.com/Jacksunwei/agy-companion/blob/main/docs/CHARTER.md" rel="noopener">隐私与安全</a>
+      </div>
+      <div class="footer-links">
+        <a class="footer-pkg-link" href="https://github.com/Jacksunwei/agy-companion" rel="noopener" title="GitHub" aria-label="GitHub">
+          <span class="footer-ver" data-pkg-ver="github">GitHub</span>
+        </a>
+        <a class="footer-pkg-link" href="https://www.npmjs.com/package/agy-companion" rel="noopener" title="npm" aria-label="npm">
+          <span class="footer-ver" data-pkg-ver="npm">npm</span>
+        </a>
+        <a class="footer-pkg-link" href="https://pypi.org/project/agy-companion/" rel="noopener" title="PyPI" aria-label="PyPI">
+          <span class="footer-ver" data-pkg-ver="pypi">PyPI</span>
+        </a>
+      </div>
+    </div>
+  </footer>
+  <script defer src="../../versions.js"></script>
+</body>
+</html>
