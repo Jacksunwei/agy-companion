@@ -4,8 +4,8 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="color-scheme" content="dark light" />
-  <title>如何在 Google Antigravity 中添加自定义模型与第三方 AI 订阅 — Antigravity Companion</title>
-  <meta name="description" content="在 Google Antigravity 原生模型选择器中添加自定义模型与第三方订阅（ChatGPT Codex、OpenRouter 上的 Claude、DeepSeek、Ollama Cloud、本地 Ollama、OpenCode Go 与 Gemini API），保留 Google 登录与内置模型。" />
+  <title>BYOM（Bring Your Own Model / 自带模型）：如何在 Google Antigravity 中添加自定义模型与第三方 AI 订阅 — Antigravity Companion</title>
+  <meta name="description" content="在 Google Antigravity 实现 BYOM（Bring Your Own Model / 自带模型）：在原生模型选择器中添加自定义模型与第三方订阅（ChatGPT Codex、OpenRouter 上的 Claude、DeepSeek、Ollama Cloud、本地 Ollama、OpenCode Go 与 Gemini API），保留 Google 登录与内置模型。" />
   <link rel="canonical" href="https://jacksunwei.github.io/agy-companion/zh-CN/guides/add-custom-models.html" />
   <link rel="alternate" hreflang="en" href="https://jacksunwei.github.io/agy-companion/guides/add-custom-models.html" />
   <link rel="alternate" hreflang="zh-CN" href="https://jacksunwei.github.io/agy-companion/zh-CN/guides/add-custom-models.html" />
@@ -14,13 +14,13 @@
   <meta property="og:site_name" content="Antigravity Companion" />
   <meta property="og:locale" content="zh_CN" />
   <meta property="og:locale:alternate" content="en_US" />
-  <meta property="og:title" content="如何在 Google Antigravity 中添加自定义模型与第三方 AI 订阅" />
-  <meta property="og:description" content="在 Google Antigravity 原生模型选择器中添加自定义模型与第三方订阅（ChatGPT Codex、OpenRouter 上的 Claude、DeepSeek、Ollama Cloud、本地 Ollama、OpenCode Go 与 Gemini API），保留 Google 登录与内置模型。" />
+  <meta property="og:title" content="BYOM（Bring Your Own Model / 自带模型）：如何在 Google Antigravity 中添加自定义模型与第三方 AI 订阅" />
+  <meta property="og:description" content="在 Google Antigravity 实现 BYOM（Bring Your Own Model / 自带模型）：在原生模型选择器中添加自定义模型与第三方订阅（ChatGPT Codex、OpenRouter 上的 Claude、DeepSeek、Ollama Cloud、本地 Ollama、OpenCode Go 与 Gemini API），保留 Google 登录与内置模型。" />
   <meta property="og:url" content="https://jacksunwei.github.io/agy-companion/zh-CN/guides/add-custom-models.html" />
   <meta property="og:image" content="https://jacksunwei.github.io/agy-companion/assets/settings.png" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="如何在 Google Antigravity 中添加自定义模型与第三方 AI 订阅" />
-  <meta name="twitter:description" content="在 Google Antigravity 原生模型选择器中添加自定义模型与第三方订阅（ChatGPT Codex、OpenRouter 上的 Claude、DeepSeek、Ollama Cloud、本地 Ollama、OpenCode Go 与 Gemini API），保留 Google 登录与内置模型。" />
+  <meta name="twitter:title" content="BYOM（Bring Your Own Model / 自带模型）：如何在 Google Antigravity 中添加自定义模型与第三方 AI 订阅" />
+  <meta name="twitter:description" content="在 Google Antigravity 实现 BYOM（Bring Your Own Model / 自带模型）：在原生模型选择器中添加自定义模型与第三方订阅（ChatGPT Codex、OpenRouter 上的 Claude、DeepSeek、Ollama Cloud、本地 Ollama、OpenCode Go 与 Gemini API），保留 Google 登录与内置模型。" />
   <meta name="twitter:image" content="https://jacksunwei.github.io/agy-companion/assets/settings.png" />
   <link rel="icon" type="image/svg+xml" href="../../assets/logo.svg" />
   <link rel="stylesheet" href="../../styles.css" />
@@ -48,7 +48,7 @@
   {
     "@context": "https://schema.org",
     "@type": "TechArticle",
-    "headline": "如何在 Google Antigravity 中添加自定义模型与第三方 AI 订阅",
+    "headline": "BYOM（Bring Your Own Model / 自带模型）：如何在 Google Antigravity 中添加自定义模型与第三方 AI 订阅",
     "description": "使用 Antigravity Companion 在 Google Antigravity 原生模型选择器里同时接入 ChatGPT Codex、Claude（OpenRouter）、DeepSeek、Ollama Cloud、本地 Ollama、OpenCode Go 与 Gemini API。",
     "url": "https://jacksunwei.github.io/agy-companion/zh-CN/guides/add-custom-models.html",
     "datePublished": "2026-12-27",
@@ -110,7 +110,7 @@
     "mainEntity": [
       {
         "@type": "Question",
-        "name": "怎么在 Google Antigravity 里添加自定义模型或其他 AI 订阅？",
+        "name": "怎么在 Google Antigravity 里实现 BYOM（Bring Your Own Model / 自带模型）或添加其他 AI 订阅？",
         "acceptedAnswer": {
           "@type": "Answer",
           "text": "运行 npx -y agy-companion@latest install 装好插件，重启 Antigravity 后在侧边面板登录 ChatGPT 或填入 OpenRouter、Ollama Cloud、OpenCode Go、Gemini API 的 Key（本地 Ollama 免 Key），再按 Cmd+R（Ctrl+R）刷新即可。所有已启用的模型都会直接出现在原生模型选择器里。"
@@ -164,7 +164,7 @@
         <li>添加自定义模型与第三方订阅</li>
       </ol>
 
-      <h1>如何在 Google Antigravity 中添加自定义模型与第三方 AI 订阅</h1>
+      <h1>BYOM（Bring Your Own Model / 自带模型）：如何在 Google Antigravity 中添加自定义模型与第三方 AI 订阅</h1>
       <p class="lead">
         想在 Google Antigravity 里直接用上 <strong>ChatGPT（OpenAI Codex）</strong>、<strong>OpenRouter 上的 Claude</strong>、<strong>DeepSeek</strong>、<strong>Ollama Cloud</strong>、<strong>本地 Ollama</strong>、<strong>OpenCode Go</strong> 或你自己的 <strong>Gemini API</strong> Key，而且<strong>不想丢掉 Google 登录和内置模型</strong>？安装开源的 <a href="../">Antigravity Companion</a> 就能把这些模型全部合并进 Antigravity 原生选择器。
       </p>
@@ -250,7 +250,7 @@ uvx --refresh agy-companion install</code></pre>
       <h2>常见问题</h2>
       <div class="faq-list">
         <details open>
-          <summary>怎么在 Google Antigravity 里添加自定义模型或其他 AI 订阅？</summary>
+          <summary>怎么在 Google Antigravity 里实现 BYOM（Bring Your Own Model / 自带模型）或添加其他 AI 订阅？</summary>
           <p>运行 <code>npx -y agy-companion@latest install</code> 装好插件，重启 Antigravity 后在侧边面板登录 ChatGPT 或填入 OpenRouter、Ollama Cloud、OpenCode Go、Gemini API 的 Key（本地 Ollama 免 Key），再按 <code>⌘R</code>（<code>Ctrl+R</code>）刷新即可。所有已启用的模型都会直接出现在原生模型选择器里。</p>
         </details>
         <details>

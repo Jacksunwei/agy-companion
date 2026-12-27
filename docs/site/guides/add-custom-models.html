@@ -4,8 +4,8 @@
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <meta name="color-scheme" content="dark light" />
-  <title>How to Add Custom Models &amp; Third-Party Subscriptions to Google Antigravity — Antigravity Companion</title>
-  <meta name="description" content="Add custom models and third-party AI subscriptions (ChatGPT Codex, Claude via OpenRouter, DeepSeek, Ollama Cloud, Local Ollama, OpenCode Go, and Gemini API) to Google Antigravity's native picker without losing Google sign-in or built-in models." />
+  <title>Bring Your Own Model (BYOM): How to Add Custom Models &amp; Third-Party Subscriptions to Google Antigravity — Antigravity Companion</title>
+  <meta name="description" content="Bring Your Own Model (BYOM) to Google Antigravity: add custom models and third-party AI subscriptions (ChatGPT Codex, Claude via OpenRouter, DeepSeek, Ollama Cloud, Local Ollama, OpenCode Go, and Gemini API) to the native picker without losing Google sign-in or built-in models." />
   <link rel="canonical" href="https://jacksunwei.github.io/agy-companion/guides/add-custom-models.html" />
   <link rel="alternate" hreflang="en" href="https://jacksunwei.github.io/agy-companion/guides/add-custom-models.html" />
   <link rel="alternate" hreflang="zh-CN" href="https://jacksunwei.github.io/agy-companion/zh-CN/guides/add-custom-models.html" />
@@ -14,13 +14,13 @@
   <meta property="og:site_name" content="Antigravity Companion" />
   <meta property="og:locale" content="en_US" />
   <meta property="og:locale:alternate" content="zh_CN" />
-  <meta property="og:title" content="How to Add Custom Models &amp; Third-Party Subscriptions to Google Antigravity" />
-  <meta property="og:description" content="Add custom models and third-party AI subscriptions (ChatGPT Codex, Claude via OpenRouter, DeepSeek, Ollama Cloud, Local Ollama, OpenCode Go, and Gemini API) to Google Antigravity's native picker without losing Google sign-in or built-in models." />
+  <meta property="og:title" content="Bring Your Own Model (BYOM): How to Add Custom Models &amp; Third-Party Subscriptions to Google Antigravity" />
+  <meta property="og:description" content="Bring Your Own Model (BYOM) to Google Antigravity: add custom models and third-party AI subscriptions (ChatGPT Codex, Claude via OpenRouter, DeepSeek, Ollama Cloud, Local Ollama, OpenCode Go, and Gemini API) to the native picker without losing Google sign-in or built-in models." />
   <meta property="og:url" content="https://jacksunwei.github.io/agy-companion/guides/add-custom-models.html" />
   <meta property="og:image" content="https://jacksunwei.github.io/agy-companion/assets/settings.png" />
   <meta name="twitter:card" content="summary_large_image" />
-  <meta name="twitter:title" content="How to Add Custom Models &amp; Third-Party Subscriptions to Google Antigravity" />
-  <meta name="twitter:description" content="Add custom models and third-party AI subscriptions (ChatGPT Codex, Claude via OpenRouter, DeepSeek, Ollama Cloud, Local Ollama, OpenCode Go, and Gemini API) to Google Antigravity's native picker without losing Google sign-in or built-in models." />
+  <meta name="twitter:title" content="Bring Your Own Model (BYOM): How to Add Custom Models &amp; Third-Party Subscriptions to Google Antigravity" />
+  <meta name="twitter:description" content="Bring Your Own Model (BYOM) to Google Antigravity: add custom models and third-party AI subscriptions (ChatGPT Codex, Claude via OpenRouter, DeepSeek, Ollama Cloud, Local Ollama, OpenCode Go, and Gemini API) to the native picker without losing Google sign-in or built-in models." />
   <meta name="twitter:image" content="https://jacksunwei.github.io/agy-companion/assets/settings.png" />
   <link rel="icon" type="image/svg+xml" href="../assets/logo.svg" />
   <link rel="stylesheet" href="../styles.css" />
@@ -48,7 +48,7 @@
   {
     "@context": "https://schema.org",
     "@type": "TechArticle",
-    "headline": "How to Add Custom Models and Third-Party Subscriptions to Google Antigravity",
+    "headline": "Bring Your Own Model (BYOM): How to Add Custom Models and Third-Party Subscriptions to Google Antigravity",
     "description": "Use ChatGPT Codex, Claude via OpenRouter, DeepSeek, Ollama Cloud, Local Ollama, OpenCode Go, and Gemini API right inside Google Antigravity's native model picker alongside built-in Google models.",
     "url": "https://jacksunwei.github.io/agy-companion/guides/add-custom-models.html",
     "datePublished": "2026-12-27",
@@ -110,7 +110,7 @@
     "mainEntity": [
       {
         "@type": "Question",
-        "name": "How do I add another model or custom model in Google Antigravity?",
+        "name": "How do I bring my own model (BYOM) or add a custom model in Google Antigravity?",
         "acceptedAnswer": {
           "@type": "Answer",
           "text": "Install Antigravity Companion with npx -y agy-companion@latest install, restart Antigravity, connect your ChatGPT account or paste an API key (OpenRouter, Ollama Cloud, OpenCode Go, Gemini API) or enable Local Ollama in the side panel, then press Cmd+R (Ctrl+R on Linux/Windows). Every enabled model appears directly inside Antigravity's native model picker alongside built-in Google models."
@@ -172,7 +172,7 @@
         <li>Add Custom Models &amp; Third-Party Subscriptions</li>
       </ol>
 
-      <h1>How to Add Custom Models &amp; Third-Party Subscriptions to Google Antigravity</h1>
+      <h1>Bring Your Own Model (BYOM): How to Add Custom Models &amp; Third-Party Subscriptions to Google Antigravity</h1>
       <p class="lead">
         To use <strong>ChatGPT (OpenAI Codex)</strong>, <strong>Claude via OpenRouter</strong>, <strong>DeepSeek</strong>, <strong>Ollama Cloud</strong>, <strong>Local Ollama</strong>, <strong>OpenCode Go</strong>, or your own <strong>Gemini API</strong> key inside Google Antigravity <em>without</em> losing Google sign-in or built-in models, install the open-source <a href="../">Antigravity Companion</a> plugin. Every connected model shows up directly inside Antigravity’s native model picker.
       </p>
@@ -258,7 +258,7 @@ uvx --refresh agy-companion install</code></pre>
       <h2>Frequently asked questions</h2>
       <div class="faq-list">
         <details open>
-          <summary>How do I add another model or custom model in Google Antigravity?</summary>
+          <summary>How do I bring my own model (BYOM) or add a custom model in Google Antigravity?</summary>
           <p>Install Antigravity Companion with <code>npx -y agy-companion@latest install</code>, restart Antigravity, connect your ChatGPT account or paste an API key (OpenRouter, Ollama Cloud, OpenCode Go, Gemini API) or enable Local Ollama in the side panel, then press <code>⌘R</code> (<code>Ctrl+R</code> on Linux/Windows). Every enabled model appears directly inside Antigravity’s native model picker alongside built-in Google models.</p>
         </details>
         <details>
