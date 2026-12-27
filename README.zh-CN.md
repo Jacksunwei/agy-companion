@@ -145,23 +145,10 @@ uvx --refresh agy-companion install
 
 ## 使用方法
 
-1. **打开 Antigravity** — 从 Dock、Spotlight 或应用启动器打开*（如果本来就在运行，请先彻底退出——macOS 按 `Cmd+Q`——再重开；Windows 请从开始菜单打开 **Antigravity (Companion)**）*。
-2. **打开插件面板** — 点击**页面按钮**打开页面菜单，选 **Plugins → Antigravity Companion**（或者在左侧边栏点 **Plugins** 打开全屏视图）。也可以直接在对话框里让 Antigravity 帮你打开：*"Open the Antigravity Companion settings panel"*。
-
-   <p align="center">
-     <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/open-panel.png" width="420" alt="Antigravity 页面菜单 → Plugins → Antigravity Companion" />
-     <br />
-     <sub><strong>通过页面菜单 → Plugins → Antigravity Companion 打开面板</strong></sub>
-   </p>
-
-3. **连接你的账号或 Key**（暂时不连也可以直接在 **Monitor** 和 **Usage** 里看内置模型的实时统计）：
-   - **ChatGPT (OpenAI Codex)：** 点击 **Sign in with ChatGPT** 完成登录，然后勾选要在选择器里显示的 `GPT-6.x` 模型。Codex 返回额度数据时，**Settings → OpenAI Codex** 会显示 5 小时和每周剩余额度及重置时间。
-   - **Ollama Cloud：** 填入你的 [Ollama API Key](https://ollama.com/settings/keys)，点 **Save** 再点 **Test** 验证连通性，按需勾选精选模型。卡片里会同时显示套餐内剩余额度和重置时间，以及额外购买的余额（如有）。
-   - **OpenRouter：** 填入你的 [OpenRouter API Key](https://openrouter.ai/keys)，点 **Save** 和 **Test**。可以直接勾选精选模型，或在实时目录里按 `Coding-ready`、`Vision`、`ZDR`、`:free` 过滤并查看每百万 Token 单价，也可以开启 **Zero Data Retention (ZDR)** 强制只走零数据留存节点。
-   - **OpenCode Go：** 填入你的 [OpenCode Go API Key](https://opencode.ai/console/go)，点 **Save** 再点 **Test**。可在实时目录中勾选任意模型（默认开启 `Kimi K3.1 Pro` 和 `DeepSeek V4.1 Flash`），并在卡片内查看 5 小时、每周和每月的额度使用情况。
-   - **Gemini API：** 填入你的 [Gemini API Key](https://aistudio.google.com/api-keys) 并点 **Save**，启用的 Gemini 模型就会出现在 Antigravity 内置模型旁边。
-   - **本地 Ollama（Ollama Local）：** 启动本地 Ollama（`ollama serve`），在 **Settings → Ollama Local** 打开开关（无需 API Key，默认连接 `http://127.0.0.1:11434`，也支持远程 `https://` 服务），可按需设置上下文覆盖值（`num_ctx`），并勾选自动发现的本地模型，它们会带 `(Ollama Local)` 后缀出现在选择器中。
-4. **选模型开干** — 打开模型选择器挑任意已启用的插件模型，也可以在同一个对话里随时切回 Antigravity 内置模型。遇到多步骤大任务时，跑 `/lead-worker` 让高阶模型当 Lead，把写代码、跑测试交给更快的 Worker，自己只管验收把关。
+1. **重启 Antigravity** — 彻底退出（macOS 按 `Cmd+Q`）后重新打开以加载本地插件（Windows 从开始菜单打开 **Antigravity (Companion)**）。
+2. **打开面板** — 点击 **页面菜单 → Plugins → Antigravity Companion**（或在左侧栏点 **Plugins**）。
+3. **连接服务商** — 一键登录 **ChatGPT**，或填入 **OpenCode Go**、**Ollama Cloud**、**OpenRouter**、**Gemini API** 的 Key（**本地 Ollama** 打开开关即可，无需 Key）；Antigravity 内置模型会自动记录在 **Monitor** 与 **Usage** 中。
+4. **重载并选模型** — 按 `⌘R`（Linux/Windows 按 `Ctrl+R`）刷新模型选择器即可切换任意已启用模型，也可用 `/lead-worker` 并发拉起 Worker 会话分担编码与测试。
 
 ---
 

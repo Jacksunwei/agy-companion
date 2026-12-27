@@ -145,23 +145,10 @@ See [`docs/design/dock-launcher-and-install.md`](https://github.com/Jacksunwei/a
 
 ## Usage
 
-1. **Open Antigravity** from your Dock, Spotlight, or launcher *(if it's already running, quit completely first — `Cmd+Q` on macOS — and reopen it; on Windows, launch **Antigravity (Companion)** from the Start Menu)*.
-2. **Open the panel** — click the **page button** to open the page menu, then **Plugins → Antigravity Companion** (or open **Plugins** in the left sidebar for the full-page view). You can also just ask Antigravity: *"Open the Antigravity Companion settings panel"*.
-
-   <p align="center">
-     <img src="https://raw.githubusercontent.com/Jacksunwei/agy-companion/main/docs/assets/open-panel.png" width="420" alt="Antigravity page menu → Plugins → Antigravity Companion" />
-     <br />
-     <sub><strong>Open it from the page menu → Plugins → Antigravity Companion</strong></sub>
-   </p>
-
-3. **Connect your subscriptions** (or watch live **Monitor** & **Usage** stats for your built-in models right away):
-   - **ChatGPT (OpenAI Codex):** Click **Sign in with ChatGPT** and pick the `GPT-6.x` models you want in your model picker. **Settings → OpenAI Codex** shows your remaining 5-hour and weekly usage and when each limit resets, when reported by Codex.
-   - **Ollama Cloud:** Paste your [Ollama API key](https://ollama.com/settings/keys), click **Save**, then **Test** to confirm the connection. Toggle the curated models you want in your picker. The same card shows how much of your included usage allowance is left and when it resets, plus a purchased-credit balance only when your account has one.
-   - **OpenRouter:** Paste your [OpenRouter API key](https://openrouter.ai/keys), click **Save**, then **Test**. Toggle curated frontier models or search OpenRouter's live catalog (`Coding-ready`, `Vision`, `ZDR`, `:free`) with live `$/1M` pricing, and optionally turn on **Zero Data Retention (ZDR)** to enforce zero-retention routing.
-   - **OpenCode Go:** Paste your [OpenCode Go API key](https://opencode.ai/console/go), click **Save**, then **Test**. Toggle any model from the live OpenCode Go catalog (`Kimi K3.1 Pro` and `DeepSeek V4.1 Flash` are on by default) and monitor your 5-hour, weekly, and monthly usage limits in the card.
-   - **Gemini API:** Paste your [Gemini API key](https://aistudio.google.com/api-keys) and click **Save** — your enabled Gemini models appear right alongside Antigravity's built-in models.
-   - **Ollama Local:** Start Ollama locally (`ollama serve`), toggle **Settings → Ollama Local** on (no API key needed; defaults to `http://127.0.0.1:11434`, or point to a remote `https://` Ollama server), optionally set a context-window override (`num_ctx`), and enable any discovered local model to appear with an `(Ollama Local)` suffix.
-4. **Pick a model and work** — open the model picker and choose any enabled plugin model, or switch back to a built-in Antigravity model mid-conversation. For large multi-step tasks, run `/lead-worker` to delegate implementation and test loops from a frontier Lead session to a fast Worker session while keeping independent audit control.
+1. **Restart Antigravity** — Quit completely (`Cmd+Q` on macOS) and reopen it so the local plugin sidecar loads (on Windows, launch **Antigravity (Companion)** from the Start Menu).
+2. **Open the panel** — Click **Page menu → Plugins → Antigravity Companion** (or open **Plugins** in the left sidebar).
+3. **Connect a provider** — Sign in with **ChatGPT** or paste an API key for **OpenCode Go**, **Ollama Cloud**, **OpenRouter**, or **Gemini API** (or toggle **Ollama Local** with no key). Built-in Antigravity models are tracked automatically in **Monitor** & **Usage**.
+4. **Reload & pick a model** — Press `⌘R` (`Ctrl+R` on Linux/Windows) to refresh the model picker, choose any enabled model, or run `/lead-worker` to delegate coding/test loops to parallel Worker sessions.
 
 ---
 
