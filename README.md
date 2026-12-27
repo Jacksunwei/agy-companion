@@ -45,7 +45,7 @@
 One-click browser OAuth sign-in, live 5h/weekly usage limits, `⌘R` reload, and Codex models (`GPT-6.3 Astra`, `GPT-6.2 Sol`) right inside Antigravity's native picker.
 
 <p align="center">
-  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/95bed5f75eca311d3d16364c87f3a44aeb1d24c8/demo-1-chatgpt.webp" width="840" alt="Animated demo: signing in with ChatGPT (OpenAI Codex) via browser OAuth, reloading Antigravity with Command+R, and unlocking Codex models in the native model picker" />
+  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-1-chatgpt.webp" width="840" alt="Animated demo: signing in with ChatGPT (OpenAI Codex) via browser OAuth, reloading Antigravity with Command+R, and unlocking Codex models in the native model picker" />
 </p>
 
 ### Connect OpenCode Go
@@ -53,7 +53,7 @@ One-click browser OAuth sign-in, live 5h/weekly usage limits, `⌘R` reload, and
 Paste your OpenCode Go API key to pull the live catalog (`DeepSeek V4.1 Flash`, `Kimi K3.1 Pro`, and more), monitor 5h/weekly/monthly limits, and unlock models after `⌘R`.
 
 <p align="center">
-  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/95bed5f75eca311d3d16364c87f3a44aeb1d24c8/demo-2-opencode-go.webp" width="840" alt="Animated demo: connecting an OpenCode Go API key in Settings, verifying 5h/weekly/monthly usage limits, reloading Antigravity with Command+R, and unlocking OpenCode Go models in the native model picker" />
+  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-2-opencode-go.webp" width="840" alt="Animated demo: connecting an OpenCode Go API key in Settings, verifying 5h/weekly/monthly usage limits, reloading Antigravity with Command+R, and unlocking OpenCode Go models in the native model picker" />
 </p>
 
 ### Connect Ollama Cloud
@@ -61,7 +61,7 @@ Paste your OpenCode Go API key to pull the live catalog (`DeepSeek V4.1 Flash`, 
 Paste your Ollama API key to check included allowance & top-up balance, enable 4 curated models out of the box (`DeepSeek V4.1 Flash`, `Gemma 4 31B`, `GLM-5.3`, `Kimi K3.1 Pro`), and unlock them in the picker.
 
 <p align="center">
-  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/95bed5f75eca311d3d16364c87f3a44aeb1d24c8/demo-3-ollama.webp" width="840" alt="Animated demo: connecting an Ollama Cloud API key in Settings, viewing balance and 4 default enabled models, reloading Antigravity with Command+R, and unlocking all 4 Ollama Cloud models in the native model picker" />
+  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-3-ollama.webp" width="840" alt="Animated demo: connecting an Ollama Cloud API key in Settings, viewing balance and 4 default enabled models, reloading Antigravity with Command+R, and unlocking all 4 Ollama Cloud models in the native model picker" />
 </p>
 
 ### Delegate with `/lead-worker`
@@ -69,7 +69,7 @@ Paste your Ollama API key to check included allowance & top-up balance, enable 4
 One `/lead-worker` prompt checks live provider quotas via `provider_status`, assigns UI and backend work to cost-effective models, and spawns two persistent Worker sessions in the sidebar.
 
 <p align="center">
-  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/95bed5f75eca311d3d16364c87f3a44aeb1d24c8/demo-4-lead-worker.webp" width="840" alt="Animated demo: running the /lead-worker skill to check live provider quotas, assign UI and backend tasks to cost-effective models, and spawn two persistent Worker sessions in the sidebar" />
+  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-4-lead-worker.webp" width="840" alt="Animated demo: running the /lead-worker skill to check live provider quotas, assign UI and backend tasks to cost-effective models, and spawn two persistent Worker sessions in the sidebar" />
 </p>
 
 ---
