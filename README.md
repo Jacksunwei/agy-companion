@@ -47,8 +47,8 @@
         <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-1-chatgpt.webp" width="580" alt="Animated demo: signing in with ChatGPT (OpenAI Codex) via browser OAuth, reloading Antigravity with Command+R, and unlocking Codex models in the native model picker" />
       </td>
       <td width="34%">
-        <h3>Sign in with ChatGPT (OpenAI Codex)</h3>
-        <p>One-click browser OAuth sign-in, live 5h/weekly usage limits, <code>⌘R</code> reload, and Codex models (<code>GPT-6.3 Astra</code>, <code>GPT-6.2 Sol</code>) right inside Antigravity's native picker.</p>
+        <h3>Sign in with ChatGPT</h3>
+        <p>One-click OAuth, live limits, and Codex models in your picker.</p>
       </td>
     </tr>
   </tbody>
@@ -59,7 +59,7 @@
     <tr valign="middle">
       <td width="34%">
         <h3>Connect OpenCode Go</h3>
-        <p>Paste your OpenCode Go API key to pull the live catalog (<code>DeepSeek V4.1 Flash</code>, <code>Kimi K3.1 Pro</code>, and more), monitor 5h/weekly/monthly limits, and unlock models after <code>⌘R</code>.</p>
+        <p>Paste your API key for the live catalog and rolling limits.</p>
       </td>
       <td width="66%">
         <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-2-opencode-go.webp" width="580" alt="Animated demo: connecting an OpenCode Go API key in Settings, verifying 5h/weekly/monthly usage limits, reloading Antigravity with Command+R, and unlocking OpenCode Go models in the native model picker" />
@@ -76,7 +76,7 @@
       </td>
       <td width="34%">
         <h3>Connect Ollama Cloud</h3>
-        <p>Paste your Ollama API key to check included allowance &amp; top-up balance, enable 4 curated models out of the box (<code>DeepSeek V4.1 Flash</code>, <code>Gemma 4 31B</code>, <code>GLM-5.3</code>, <code>Kimi K3.1 Pro</code>), and unlock them in the picker.</p>
+        <p>Paste your API key to unlock 4 curated models and live balance.</p>
       </td>
     </tr>
   </tbody>
@@ -87,7 +87,7 @@
     <tr valign="middle">
       <td width="34%">
         <h3>Delegate with <code>/lead-worker</code></h3>
-        <p>One <code>/lead-worker</code> prompt checks live provider quotas via <code>provider_status</code>, assigns UI and backend work to cost-effective models, and spawns two persistent Worker sessions in the sidebar.</p>
+        <p>Check live quotas and spawn parallel UI &amp; backend Worker sessions.</p>
       </td>
       <td width="66%">
         <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-4-lead-worker.webp" width="580" alt="Animated demo: running the /lead-worker skill to check live provider quotas, assign UI and backend tasks to cost-effective models, and spawn two persistent Worker sessions in the sidebar" />
