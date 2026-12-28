@@ -39,7 +39,7 @@ Screenshots referenced by user-facing documentation (new/updated showcase images
 
 - [`docs/assets/demo.mp4`](assets/demo.mp4) — Legacy H.264 MP4 walkthrough video kept for reference; live English and `zh-CN` animated demos (`demo.webp`, `demo-zh.webp`) are served from the Gist.
 - [`docs/assets/demo-poster.webp`](assets/demo-poster.webp) — Legacy static first-frame poster image.
-- [`docs/assets/og-image.png`](assets/og-image.png) — 1200×630 Open Graph / social share preview image derived from the hero demo poster.
+- [`docs/assets/og-image.png`](assets/og-image.png) — Legacy 1200×630 Open Graph preview image kept for reference; live 2400×1260 (2× Retina) `og-image.png` is served from the Gist.
 - [`docs/assets/open-panel.png`](assets/open-panel.png) — Opening the Antigravity Companion side panel.
 - [`docs/assets/model-picker.png`](assets/model-picker.png) — Antigravity native model picker across built-in and proxy-connected providers.
 - [`docs/assets/monitor.png`](assets/monitor.png) — Monitor tab live session view.
