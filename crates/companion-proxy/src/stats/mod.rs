@@ -254,6 +254,7 @@ impl StatsBucket {
 struct StatsState {
     global: StatsBucket,
     sessions: HashMap<String, (u64, StatsBucket)>,
+    active_conversation_id: Option<String>,
     touch_seq: u64,
     last_catalog_refresh_at_ms: Option<u64>,
     last_catalog_included_proxy_models: Option<bool>,
@@ -329,7 +330,9 @@ impl ProxyStats {
             timestamp_ms,
         );
 
-        if let Some(conv_id) = conversation_id.and_then(crate::session::sanitize_conversation_id) {
+        let sanitized_conv = conversation_id.and_then(crate::session::sanitize_conversation_id);
+        s.active_conversation_id = sanitized_conv.clone();
+        if let Some(conv_id) = sanitized_conv {
             s.touch_seq = s.touch_seq.saturating_add(1);
             let seq = s.touch_seq;
             if let Some((last_seq, bucket)) = s.sessions.get_mut(&conv_id) {
@@ -450,15 +453,43 @@ impl ProxyStats {
         cloudcode_resolved_upstream: Option<String>,
         proxy_rss_bytes: Option<u64>,
     ) -> StatsSnapshot {
+        self.snapshot_for_scope(
+            conversation_id,
+            None,
+            cloudcode_mode,
+            cloudcode_resolved_upstream,
+            proxy_rss_bytes,
+        )
+    }
+
+    pub fn snapshot_for_scope(
+        &self,
+        conversation_id: Option<&str>,
+        scope: Option<&str>,
+        cloudcode_mode: &str,
+        cloudcode_resolved_upstream: Option<String>,
+        proxy_rss_bytes: Option<u64>,
+    ) -> StatsSnapshot {
         let s = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        let (usage, recent_calls, by_model) =
-            match conversation_id.and_then(crate::session::sanitize_conversation_id) {
+        let (usage, recent_calls, by_model) = if let Some(conv_raw) = conversation_id {
+            match crate::session::sanitize_conversation_id(conv_raw) {
                 Some(conv_id) => match s.sessions.get(&conv_id) {
                     Some((_, bucket)) => bucket.to_usage_and_rows(),
                     None => (UsageStatsSnapshot::default(), Vec::new(), Vec::new()),
                 },
                 None => s.global.to_usage_and_rows(),
-            };
+            }
+        } else if scope == Some("active") {
+            match s.active_conversation_id.as_deref() {
+                Some(active_cid) => match s.sessions.get(active_cid) {
+                    Some((_, bucket)) => bucket.to_usage_and_rows(),
+                    None => (UsageStatsSnapshot::default(), Vec::new(), Vec::new()),
+                },
+                None => s.global.to_usage_and_rows(),
+            }
+        } else {
+            s.global.to_usage_and_rows()
+        };
 
         StatsSnapshot {
             usage,
@@ -472,6 +503,7 @@ impl ProxyStats {
             max_context_tokens: None,
             recent_calls,
             by_model,
+            active_conversation_id: s.active_conversation_id.clone(),
         }
     }
 }

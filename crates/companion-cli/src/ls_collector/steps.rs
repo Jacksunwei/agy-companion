@@ -944,5 +944,6 @@ pub fn merge_cascade_folds(folds: &[&CascadeFoldState]) -> StatsSnapshot {
         max_context_tokens: folds.first().and_then(|f| f.max_context_tokens),
         recent_calls: all_recent,
         by_model,
+        active_conversation_id: None,
     }
 }

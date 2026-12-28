@@ -169,6 +169,29 @@ pub enum Commands {
         #[arg(long)]
         json: bool,
     },
+    /// Open the standalone Companion Web UI in a browser.
+    Ui {
+        /// Loopback listen port (1-65535; defaults to an ephemeral port).
+        #[arg(long, value_parser = parse_nonzero_port)]
+        port: Option<u16>,
+        /// Path to config.json (overrides AGY_COMPANION_CONFIG).
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Print the authenticated URL without opening a browser.
+        #[arg(long = "no-open")]
+        no_open: bool,
+        /// Do not auto-start the local proxy daemon if it is offline.
+        #[arg(long = "no-start-proxy")]
+        no_start_proxy: bool,
+        /// Detach the UI server in the background (defaults --idle-shutdown-secs to 1800).
+        #[arg(long)]
+        detach: bool,
+        /// Automatically exit cleanly after this many seconds with zero authenticated API calls (0 disables).
+        #[arg(long = "idle-shutdown-secs")]
+        idle_shutdown_secs: Option<u64>,
+        #[arg(long = "internal-detach-child", hide = true, conflicts_with = "detach")]
+        internal_detach_child: bool,
+    },
 }
 
 #[derive(clap::ValueEnum, Debug, Clone, Copy, PartialEq, Eq)]

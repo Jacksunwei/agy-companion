@@ -164,6 +164,7 @@ async fn sidecar_ui_overlays_ls_stats_preserving_proxy_cloudcode_and_rss_and_fai
                     max_context_tokens: None,
                     recent_calls: Vec::new(),
                     by_model: Vec::new(),
+                    active_conversation_id: None,
                 })
             }),
         );
@@ -1133,6 +1134,8 @@ async fn overlays_attach_session_usage_only_for_a_scoped_request() {
         update_manager: None,
         reopen_manager: None,
         host_surface: companion_ui::types::HostSurface::DesktopSidecar,
+        browser_auth: None,
+        activity: Arc::new(ActivityTracker::new()),
         ls_refresh_platform_override: None,
     };
 

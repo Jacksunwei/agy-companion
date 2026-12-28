@@ -24,6 +24,8 @@ use super::middleware::validate_inbound_api_key;
 pub(super) struct StatsQuery {
     #[serde(default)]
     pub(super) conversation_id: Option<String>,
+    #[serde(default)]
+    pub(super) scope: Option<String>,
 }
 
 pub(super) async fn health_handler(State(state): State<ProxyState>) -> Json<HealthResponse> {
@@ -39,8 +41,9 @@ pub(super) async fn stats_handler(
 ) -> impl IntoResponse {
     let active = state.active_provider().await;
     let proxy_rss_bytes = state.sample_rss_bytes().await;
-    Json(state.stats().snapshot_for_session(
+    Json(state.stats().snapshot_for_scope(
         query.conversation_id.as_deref(),
+        query.scope.as_deref(),
         active.cloudcode.mode_label(),
         active.cloudcode.resolved_upstream_url(),
         proxy_rss_bytes,

@@ -758,6 +758,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
                     subagent: None,
                 },
             ],
+            active_conversation_id: None,
         }),
         session_usage: None,
         launcher_integration: IntegrationStatus {
@@ -2463,5 +2464,74 @@ async fn save_settings_rolls_back_gemini_auth_when_migration_save_fails_on_read_
             .api_key
             .expose(),
         original_key
+    );
+}
+
+#[tokio::test]
+async fn probe_proxy_sends_scope_active_when_unscoped_and_conversation_id_when_scoped() {
+    use axum::extract::RawQuery;
+
+    let tmp = TempDir::new().expect("tmp");
+    let cfg_path = tmp.path().join("config.json");
+    let seen_queries = Arc::new(std::sync::Mutex::new(Vec::<Option<String>>::new()));
+    let seen_clone = Arc::clone(&seen_queries);
+
+    let router = Router::new()
+        .route(
+            "/health",
+            get(|| async {
+                axum::Json(json!({
+                    "status": "ok",
+                    "version": env!("CARGO_PKG_VERSION"),
+                    "protocol_version": 1
+                }))
+            }),
+        )
+        .route(
+            "/api/stats",
+            get(move |RawQuery(q): RawQuery| {
+                let queries = Arc::clone(&seen_clone);
+                async move {
+                    queries.lock().unwrap().push(q);
+                    axum::Json(json!({
+                        "usage": {
+                            "requests": 1,
+                            "prompt_tokens": 100,
+                            "cached_tokens": 50,
+                            "output_tokens": 10,
+                            "reasoning_tokens": 0,
+                            "cache_hit_ratio": 0.5
+                        },
+                        "active_conversation_id": "conv-active-probe-1"
+                    }))
+                }
+            }),
+        );
+    let (port, handle) = spawn_mock_http(router).await;
+    config_with_port(port).save_secure(&cfg_path).expect("save");
+
+    let server = isolated_ui_server(&tmp, cfg_path);
+    let unscoped = server.get_settings_snapshot(None).await.expect("unscoped");
+    assert_eq!(
+        unscoped
+            .stats
+            .as_ref()
+            .and_then(|s| s.active_conversation_id.as_deref()),
+        Some("conv-active-probe-1")
+    );
+    let _scoped = server
+        .get_settings_snapshot(Some("conv-scoped-probe-2"))
+        .await
+        .expect("scoped");
+
+    handle.abort();
+
+    let queries = seen_queries.lock().unwrap().clone();
+    assert_eq!(
+        queries,
+        vec![
+            Some("scope=active".to_string()),
+            Some("conversation_id=conv-scoped-probe-2".to_string()),
+        ]
     );
 }

@@ -26,7 +26,7 @@ from cdp_smoke import (
     require_chrome_or_skip,
     wcag_contrast_ratio,
 )
-from harness import E2ETestCase, find_free_port, http_raw_request
+from harness import CompanionProcess, E2ETestCase, find_free_port, http_raw_request
 from mock_gemini import JsonAction
 
 
@@ -3021,3 +3021,108 @@ class TestUiSmoke(E2ETestCase):
             self.assertIn("tee", settings_chips["orTeeText"].lower())
 
             session.assert_no_console_errors()
+
+    def test_ui_smoke_standalone_browser_ui_auth_reload_and_monitor(self) -> None:
+        """Standalone `agy-companion ui` exchanges ?code=, strips URL query, renders Monitor+Settings, and survives reload via refresh cookie."""
+        chrome_bin = require_chrome_or_skip(self)
+        binary = self.require_binary()
+        env = self.make_env()
+
+        proxy_port = find_free_port()
+        ui_port = find_free_port()
+        while ui_port == proxy_port:
+            ui_port = find_free_port()
+        cfg = env.write_config(env.make_config_dict(listen_port=proxy_port))
+
+        ui_proc = CompanionProcess(
+            binary=None,
+            custom_cmd=[
+                str(binary),
+                "ui",
+                "--no-open",
+                "--no-start-proxy",
+                "--port",
+                str(ui_port),
+                "--config",
+                str(cfg),
+            ],
+            env=env.build_env(extra={"AGY_COMPANION_UI_NO_BROWSER": "1"}),
+            port=ui_port,
+            ready_path="/",
+            pass_port_flag=False,
+            pass_config_flag=False,
+        )
+        self.stack.callback(ui_proc.stop)
+        ui_proc.start(wait_for_ready=True)
+
+        url_match = None
+        deadline = time.monotonic() + 5.0
+        pattern = re.compile(rf"http://127\.0\.0\.1:{ui_port}/\?code=([0-9a-zA-Z_-]+)")
+        while time.monotonic() < deadline:
+            m = pattern.search(ui_proc.stdout_text)
+            if m:
+                url_match = m
+                break
+            time.sleep(0.02)
+        self.assertIsNotNone(
+            url_match,
+            f"Expected http://127.0.0.1:{ui_port}/?code=... in stdout:\n{ui_proc.stdout_text}",
+        )
+        assert url_match is not None
+        bootstrap_url = url_match.group(0)
+
+        browser = ChromeBrowser(
+            chrome_bin, env.root / "chrome-standalone-profile", startup_timeout=15.0
+        ).start()
+        self.stack.callback(browser.stop)
+        cdp = browser.open_page_client(timeout=15.0)
+        self.stack.callback(cdp.close)
+        cdp.call("Page.enable")
+        cdp.call("Runtime.enable")
+        cdp.call("Log.enable")
+        cdp.set_viewport(460, 760)
+
+        def wait_expr(expr: str, timeout: float = 8.0) -> Any:
+            wait_deadline = time.monotonic() + timeout
+            last: Any = None
+            while time.monotonic() < wait_deadline:
+                last = cdp.evaluate(expr)
+                if last:
+                    return last
+                time.sleep(0.03)
+            self.fail(f"Timed out waiting for {expr!r} (last={last!r})")
+
+        cdp.call("Page.navigate", {"url": bootstrap_url})
+        wait_expr(
+            "Boolean(document.body && document.querySelector('footer.status-bar') && !document.getElementById('panel-settings')?.hidden && window.location.search === '')"
+        )
+        settings_text = cdp.evaluate("document.body.innerText || ''")
+        self.assertNotIn("Preview mode", settings_text)
+        self.assertNotIn("Session expired", settings_text)
+        self.assertRegex(settings_text, r"Google AI Studio|OpenRouter|OpenAI Codex")
+
+        # Monitor tab renders cleanly as standalone_browser.
+        cdp.evaluate("document.getElementById('tab-monitor').click()")
+        wait_expr(
+            "Boolean(document.getElementById('panel-monitor') && !document.getElementById('panel-monitor').hidden)"
+        )
+        mon_text = cdp.evaluate("document.getElementById('panel-monitor').innerText || ''")
+        self.assertNotIn("Preview mode", mon_text)
+        self.assertTrue(len(mon_text.strip()) > 0)
+
+        # Reload page without ?code=: auth must recover seamlessly via HttpOnly /_api/refresh_token cookie.
+        cdp.call("Page.reload", {"ignoreCache": False})
+        wait_expr(
+            "Boolean(document.body && document.querySelector('footer.status-bar') && !document.getElementById('panel-settings')?.hidden && window.location.search === '')"
+        )
+        reloaded_text = cdp.evaluate("document.body.innerText || ''")
+        self.assertNotIn("Preview mode", reloaded_text)
+        self.assertNotIn("Session expired", reloaded_text)
+        cdp.evaluate("document.getElementById('tab-monitor').click()")
+        wait_expr(
+            "Boolean(document.getElementById('panel-monitor') && !document.getElementById('panel-monitor').hidden)"
+        )
+
+        cdp.pump_events(0.05)
+        self.assertEqual(cdp.console_errors, [], f"Console errors: {cdp.console_errors}")
+        self.assertEqual(cdp.exceptions, [], f"JS exceptions: {cdp.exceptions}")

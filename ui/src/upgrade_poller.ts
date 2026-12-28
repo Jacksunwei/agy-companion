@@ -1,5 +1,6 @@
 import type {
   HostPlatform,
+  HostSurface,
   SettingsSnapshot,
   UpdateStatusSnapshot,
 } from "./types.ts";
@@ -14,6 +15,7 @@ export interface UpgradePollerDeps {
     { ok: true; data: UpdateStatusSnapshot } | { ok: false; error: string }
   >;
   getPlatform: () => HostPlatform;
+  getHostSurface?: () => HostSurface;
   onUpdateStatus: (status: UpdateStatusSnapshot) => void;
   onHoldingChange: (holding: boolean) => void;
   onDisconnectTimeout: () => void;
@@ -73,8 +75,11 @@ export function createUpgradePoller(deps: UpgradePollerDeps): UpgradePoller {
     consecutiveDisconnects = 0;
   };
 
+  const isNonAutoReloadSurface = (): boolean =>
+    deps.getPlatform() === "windows" || deps.getHostSurface?.() === "standalone_browser";
+
   const triggerAutoReloadOnce = (): boolean => {
-    if (reloadedOnce || deps.getPlatform() === "windows") return false;
+    if (reloadedOnce || isNonAutoReloadSurface()) return false;
     reloadedOnce = true;
     stopTimer();
     resetDisconnectCounters();
@@ -87,7 +92,7 @@ export function createUpgradePoller(deps: UpgradePollerDeps): UpgradePoller {
     currentVersion: string,
     updateState: UpdateStatusSnapshot["state"] | null,
   ): boolean => {
-    if (!initiatedFromThisTab || reloadedOnce || deps.getPlatform() === "windows") {
+    if (!initiatedFromThisTab || reloadedOnce || isNonAutoReloadSurface()) {
       return false;
     }
     if (updateState === "upgraded") {

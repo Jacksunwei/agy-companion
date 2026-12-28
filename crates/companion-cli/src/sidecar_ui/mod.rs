@@ -1,14 +1,13 @@
 use std::future::Future;
-use std::net::{IpAddr, Ipv4Addr, SocketAddr};
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::Router;
-use axum::body::Body;
 use axum::extract::{DefaultBodyLimit, State};
 use axum::response::Response;
 use axum::routing::{get, post};
-use companion_core::{AuthStore, CheckTrigger, Config, HostPlatform, InstallChannel, UsageRange};
+use companion_core::{AuthStore, Config, HostPlatform, InstallChannel, UsageRange};
 use companion_providers::{CodexAuthManager, LocalOllamaCatalogCache};
 use companion_ui::types::{
     GetOllamaLocalModelsArgs, GetOpenRouterKeyArgs, GetOpenRouterModelsArgs, HostSurface,
@@ -18,9 +17,7 @@ use companion_ui::{
     CompanionUiServer, GetUsageArgs, SaveSettingsArgs, SettingsSnapshot, TestConnectionArgs,
     UiServerOptions, UpdateLifecycleState, UpdateStatusSnapshot,
 };
-use http::{HeaderMap, HeaderValue, StatusCode, header};
-use serde::Deserialize;
-use tokio::net::TcpListener;
+use http::{HeaderMap, StatusCode};
 
 use crate::CliError;
 use crate::daemon::resolve_runtime_data_dir;
@@ -28,18 +25,32 @@ use crate::ls_collector::LsCollectorHandle;
 use crate::reopen::{REOPEN_UNSUPPORTED_MESSAGE, ReopenManager};
 use crate::update_manager::{UpdateManager, UpdateManagerOptions};
 
+mod auth;
 mod caches;
 #[cfg(feature = "dev-debug")]
 mod dev_debug;
 pub(crate) mod ls_snapshot;
 pub mod surface;
+#[cfg(feature = "dev-debug")]
+pub(in crate::sidecar_ui) use auth::EmptyHttpArgs;
+pub use auth::{
+    ActivityTracker, BROWSER_AUTH_COOKIE_NAME, SIDECAR_TOKEN_HEADER, StandaloneUiSpawned,
+    bind_and_spawn_standalone_ui,
+};
+use auth::{
+    BrowserAuthState, CompleteCodexLoginHttpArgs, ConversationIdHttpArgs, GetSettingsHttpArgs,
+    GetUpdateStatusHttpArgs, SetLauncherHttpArgs, bind_loopback_ui_listener, exchange_handler,
+    index_handler, parse_optional_json, parse_required_json, parse_save_settings_http_args,
+    refresh_token_handler, reject_non_empty_json, track_api_in_flight, ui_poll_trigger,
+};
+pub(in crate::sidecar_ui) use auth::{
+    api_error, api_ok, constant_time_eq, reject_invalid_api_request,
+};
 use caches::{AntigravitySubscriptionCache, SessionUsageCache};
 
 pub const SIDECAR_WEB_PORT_ENV: &str = "ANTIGRAVITY_SIDECAR_WEB_PORT";
 pub const SIDECAR_UI_TOKEN_ENV: &str = "ANTIGRAVITY_SIDECAR_UI_TOKEN";
 const MAX_SIDECAR_API_BODY_BYTES: usize = 64 * 1024;
-const SIDECAR_TOKEN_HEADER: &str = "x-sidecar-token";
-const SIDECAR_UI_CSP: &str = "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; font-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SidecarUiConfig {
@@ -72,6 +83,8 @@ struct SidecarUiState {
     update_manager: Option<Arc<UpdateManager>>,
     reopen_manager: Option<Arc<ReopenManager>>,
     host_surface: HostSurface,
+    browser_auth: Option<BrowserAuthState>,
+    activity: Arc<ActivityTracker>,
     #[cfg(test)]
     ls_refresh_platform_override: Option<HostPlatform>,
 }
@@ -137,9 +150,17 @@ async fn apply_sidecar_overlays(
     state.ui.schedule_ollama_balance_refresh(&mut snapshot);
     // DB-backed totals, attached whatever the LS collector state is: the value comes from
     // `usage.db` alone, so an inactive or unauthenticated LS must not blank it. Unscoped
-    // requests leave the field `None` rather than reporting some other conversation.
+    // requests resolve the proxy's `active_conversation_id` when LS telemetry is inactive,
+    // or remain `None` when idle/unscoped so no unrelated conversation leaks.
     if let Some(conversation_id) = conversation_id {
         snapshot.session_usage = state.session_usage.get(conversation_id).await;
+    } else if !snapshot.ls_telemetry_active
+        && let Some(active_cid) = snapshot
+            .stats
+            .as_ref()
+            .and_then(|s| s.active_conversation_id.as_deref())
+    {
+        snapshot.session_usage = state.session_usage.get(active_cid).await;
     }
     if let Some(ref manager) = state.reopen_manager {
         let manager = Arc::clone(manager);
@@ -227,184 +248,6 @@ async fn try_force_refresh_ls_catalog(state: &SidecarUiState, snapshot: &mut Set
     }
 }
 
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct EmptyHttpArgs {}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ConversationIdHttpArgs {
-    #[serde(default)]
-    conversation_id: Option<String>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct GetSettingsHttpArgs {
-    #[serde(default)]
-    conversation_id: Option<String>,
-    #[serde(default)]
-    wake: Option<bool>,
-    #[serde(default)]
-    online: Option<bool>,
-}
-
-#[derive(Debug, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct GetUpdateStatusHttpArgs {
-    #[serde(default)]
-    wake: Option<bool>,
-    #[serde(default)]
-    online: Option<bool>,
-}
-
-fn ui_poll_trigger(wake: Option<bool>, online: Option<bool>) -> CheckTrigger {
-    if online == Some(true) {
-        CheckTrigger::UiOnline
-    } else if wake == Some(true) {
-        CheckTrigger::UiWake
-    } else {
-        CheckTrigger::UiActivity
-    }
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct CompleteCodexLoginHttpArgs {
-    callback_input: String,
-    #[serde(default)]
-    conversation_id: Option<String>,
-}
-
-fn parse_save_settings_http_args(
-    body: &[u8],
-) -> Result<(Option<String>, SaveSettingsArgs), String> {
-    let mut map: serde_json::Map<String, serde_json::Value> =
-        serde_json::from_slice(body).map_err(|err| format!("invalid request: {err}"))?;
-    let conversation_id = match map.remove("conversation_id") {
-        None | Some(serde_json::Value::Null) => None,
-        Some(serde_json::Value::String(s)) => Some(s),
-        Some(_) => return Err("invalid request: conversation_id must be a string".to_string()),
-    };
-    let settings: SaveSettingsArgs = serde_json::from_value(serde_json::Value::Object(map))
-        .map_err(|err| format!("invalid request: {err}"))?;
-    Ok((conversation_id, settings))
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SetLauncherHttpArgs {
-    enabled: bool,
-    #[serde(default)]
-    conversation_id: Option<String>,
-}
-
-pub(super) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
-    if a.len() != b.len() {
-        return false;
-    }
-    let mut diff = 0u8;
-    for (&x, &y) in a.iter().zip(b.iter()) {
-        diff |= x ^ y;
-    }
-    diff == 0
-}
-
-fn verify_token(state: &SidecarUiState, headers: &HeaderMap) -> bool {
-    let Some(expected) = state.token.as_deref() else {
-        return true;
-    };
-    let Some(provided) = headers
-        .get(SIDECAR_TOKEN_HEADER)
-        .and_then(|v| v.to_str().ok())
-    else {
-        return false;
-    };
-    constant_time_eq(provided.as_bytes(), expected.as_bytes())
-}
-
-pub(super) fn json_response(status: StatusCode, body: serde_json::Value) -> Response {
-    let mut resp = Response::new(Body::from(body.to_string()));
-    *resp.status_mut() = status;
-    let headers = resp.headers_mut();
-    headers.insert(
-        header::CONTENT_TYPE,
-        HeaderValue::from_static("application/json"),
-    );
-    headers.insert(
-        header::X_CONTENT_TYPE_OPTIONS,
-        HeaderValue::from_static("nosniff"),
-    );
-    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-    resp
-}
-
-pub(super) fn api_error(status: StatusCode, message: impl Into<String>) -> Response {
-    json_response(
-        status,
-        serde_json::json!({
-            "ok": false,
-            "error": message.into(),
-        }),
-    )
-}
-
-pub(super) fn api_ok<T: serde::Serialize>(payload: &T) -> Response {
-    match serde_json::to_value(payload) {
-        Ok(value) => json_response(StatusCode::OK, value),
-        Err(err) => api_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("failed to serialize response: {err}"),
-        ),
-    }
-}
-
-async fn index_handler(State(state): State<SidecarUiState>) -> Response {
-    match state.ui.load_ui_html().await {
-        Ok(html) => {
-            if let Some(ref manager) = state.update_manager {
-                manager.acknowledge_panel_loaded();
-            }
-            let mut resp = Response::new(Body::from(html));
-            *resp.status_mut() = StatusCode::OK;
-            let headers = resp.headers_mut();
-            headers.insert(
-                header::CONTENT_TYPE,
-                HeaderValue::from_static("text/html; charset=utf-8"),
-            );
-            headers.insert(
-                header::X_CONTENT_TYPE_OPTIONS,
-                HeaderValue::from_static("nosniff"),
-            );
-            headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
-            headers.insert(
-                header::CONTENT_SECURITY_POLICY,
-                HeaderValue::from_static(SIDECAR_UI_CSP),
-            );
-            resp
-        }
-        Err(err) => api_error(StatusCode::INTERNAL_SERVER_ERROR, err),
-    }
-}
-
-fn reject_invalid_api_request(state: &SidecarUiState, headers: &HeaderMap) -> Option<Response> {
-    if !verify_token(state, headers) {
-        return Some(api_error(StatusCode::UNAUTHORIZED, "unauthorized"));
-    }
-    let is_json = headers
-        .get(header::CONTENT_TYPE)
-        .and_then(|v| v.to_str().ok())
-        .and_then(|ct| ct.split(';').next())
-        .is_some_and(|mime| mime.trim().eq_ignore_ascii_case("application/json"));
-    if !is_json {
-        return Some(api_error(
-            StatusCode::UNSUPPORTED_MEDIA_TYPE,
-            "content-type must be application/json",
-        ));
-    }
-    None
-}
-
 async fn get_settings_handler(
     State(state): State<SidecarUiState>,
     headers: HeaderMap,
@@ -413,15 +256,9 @@ async fn get_settings_handler(
     if let Some(resp) = reject_invalid_api_request(&state, &headers) {
         return resp;
     }
-    let args: GetSettingsHttpArgs = if body.is_empty() {
-        GetSettingsHttpArgs::default()
-    } else {
-        match serde_json::from_slice(&body) {
-            Ok(parsed) => parsed,
-            Err(err) => {
-                return api_error(StatusCode::BAD_REQUEST, format!("invalid request: {err}"));
-            }
-        }
+    let args: GetSettingsHttpArgs = match parse_optional_json(&body) {
+        Ok(parsed) => parsed,
+        Err(resp) => return *resp,
     };
     if let Some(ref manager) = state.update_manager {
         manager.nudge_if_due(ui_poll_trigger(args.wake, args.online));
@@ -448,9 +285,9 @@ async fn get_usage_handler(
     if let Some(resp) = reject_invalid_api_request(&state, &headers) {
         return resp;
     }
-    let args: GetUsageArgs = match serde_json::from_slice(&body) {
+    let args: GetUsageArgs = match parse_required_json(&body) {
         Ok(parsed) => parsed,
-        Err(err) => return api_error(StatusCode::BAD_REQUEST, format!("invalid request: {err}")),
+        Err(resp) => return *resp,
     };
     let range: UsageRange = args.range.into();
     match state.ui.get_usage_summary(range).await {
@@ -508,15 +345,9 @@ async fn get_openrouter_models_handler(
     if let Some(resp) = reject_invalid_api_request(&state, &headers) {
         return resp;
     }
-    let args: GetOpenRouterModelsArgs = if body.is_empty() {
-        GetOpenRouterModelsArgs::default()
-    } else {
-        match serde_json::from_slice(&body) {
-            Ok(parsed) => parsed,
-            Err(err) => {
-                return api_error(StatusCode::BAD_REQUEST, format!("invalid request: {err}"));
-            }
-        }
+    let args: GetOpenRouterModelsArgs = match parse_optional_json(&body) {
+        Ok(parsed) => parsed,
+        Err(resp) => return *resp,
     };
     match state.ui.get_openrouter_models(args).await {
         Ok(result) => api_ok(&result),
@@ -532,15 +363,9 @@ async fn get_openrouter_key_handler(
     if let Some(resp) = reject_invalid_api_request(&state, &headers) {
         return resp;
     }
-    let args: GetOpenRouterKeyArgs = if body.is_empty() {
-        GetOpenRouterKeyArgs::default()
-    } else {
-        match serde_json::from_slice(&body) {
-            Ok(parsed) => parsed,
-            Err(err) => {
-                return api_error(StatusCode::BAD_REQUEST, format!("invalid request: {err}"));
-            }
-        }
+    let args: GetOpenRouterKeyArgs = match parse_optional_json(&body) {
+        Ok(parsed) => parsed,
+        Err(resp) => return *resp,
     };
     match state.ui.get_openrouter_key(args).await {
         Ok(result) => api_ok(&result),
@@ -556,15 +381,9 @@ async fn test_connection_handler(
     if let Some(resp) = reject_invalid_api_request(&state, &headers) {
         return resp;
     }
-    let args: TestConnectionArgs = if body.is_empty() {
-        TestConnectionArgs::default()
-    } else {
-        match serde_json::from_slice(&body) {
-            Ok(parsed) => parsed,
-            Err(err) => {
-                return api_error(StatusCode::BAD_REQUEST, format!("invalid request: {err}"));
-            }
-        }
+    let args: TestConnectionArgs = match parse_optional_json(&body) {
+        Ok(parsed) => parsed,
+        Err(resp) => return *resp,
     };
     match state.ui.test_connection_payload(args.provider).await {
         Ok(payload) => api_ok(&payload),
@@ -580,15 +399,9 @@ async fn get_ollama_local_models_handler(
     if let Some(resp) = reject_invalid_api_request(&state, &headers) {
         return resp;
     }
-    let args: GetOllamaLocalModelsArgs = if body.is_empty() {
-        GetOllamaLocalModelsArgs::default()
-    } else {
-        match serde_json::from_slice(&body) {
-            Ok(parsed) => parsed,
-            Err(err) => {
-                return api_error(StatusCode::BAD_REQUEST, format!("invalid request: {err}"));
-            }
-        }
+    let args: GetOllamaLocalModelsArgs = match parse_optional_json(&body) {
+        Ok(parsed) => parsed,
+        Err(resp) => return *resp,
     };
     match state.ui.get_ollama_local_models(args).await {
         Ok(payload) => api_ok(&payload),
@@ -604,10 +417,8 @@ async fn get_opencode_go_handler(
     if let Some(resp) = reject_invalid_api_request(&state, &headers) {
         return resp;
     }
-    if !body.is_empty()
-        && let Err(err) = serde_json::from_slice::<EmptyHttpArgs>(&body)
-    {
-        return api_error(StatusCode::BAD_REQUEST, format!("invalid request: {err}"));
+    if let Some(resp) = reject_non_empty_json(&body) {
+        return resp;
     }
     match state.ui.get_opencode_go_status().await {
         Ok(payload) => api_ok(&payload),
@@ -623,9 +434,9 @@ async fn save_opencode_go_handler(
     if let Some(resp) = reject_invalid_api_request(&state, &headers) {
         return resp;
     }
-    let args: companion_ui::SaveOpenCodeGoArgs = match serde_json::from_slice(&body) {
+    let args: companion_ui::SaveOpenCodeGoArgs = match parse_required_json(&body) {
         Ok(parsed) => parsed,
-        Err(err) => return api_error(StatusCode::BAD_REQUEST, format!("invalid request: {err}")),
+        Err(resp) => return *resp,
     };
     let catalog_mutated = args.api_key.is_some() || args.enabled_models.is_some();
     match state.ui.save_opencode_go(args).await {
@@ -655,10 +466,8 @@ async fn test_opencode_go_handler(
     if let Some(resp) = reject_invalid_api_request(&state, &headers) {
         return resp;
     }
-    if !body.is_empty()
-        && let Err(err) = serde_json::from_slice::<EmptyHttpArgs>(&body)
-    {
-        return api_error(StatusCode::BAD_REQUEST, format!("invalid request: {err}"));
+    if let Some(resp) = reject_non_empty_json(&body) {
+        return resp;
     }
     match state.ui.test_opencode_go().await {
         Ok(payload) => api_ok(&payload),
@@ -674,10 +483,8 @@ async fn start_codex_login_handler(
     if let Some(resp) = reject_invalid_api_request(&state, &headers) {
         return resp;
     }
-    if !body.is_empty()
-        && let Err(err) = serde_json::from_slice::<EmptyHttpArgs>(&body)
-    {
-        return api_error(StatusCode::BAD_REQUEST, format!("invalid request: {err}"));
+    if let Some(resp) = reject_non_empty_json(&body) {
+        return resp;
     }
     match state.ui.start_codex_login().await {
         Ok(payload) => api_ok(&payload),
@@ -693,15 +500,9 @@ async fn cancel_codex_login_handler(
     if let Some(resp) = reject_invalid_api_request(&state, &headers) {
         return resp;
     }
-    let args: ConversationIdHttpArgs = if body.is_empty() {
-        ConversationIdHttpArgs::default()
-    } else {
-        match serde_json::from_slice(&body) {
-            Ok(parsed) => parsed,
-            Err(err) => {
-                return api_error(StatusCode::BAD_REQUEST, format!("invalid request: {err}"));
-            }
-        }
+    let args: ConversationIdHttpArgs = match parse_optional_json(&body) {
+        Ok(parsed) => parsed,
+        Err(resp) => return *resp,
     };
     match state
         .ui
@@ -725,9 +526,9 @@ async fn complete_codex_login_handler(
     if let Some(resp) = reject_invalid_api_request(&state, &headers) {
         return resp;
     }
-    let args: CompleteCodexLoginHttpArgs = match serde_json::from_slice(&body) {
+    let args: CompleteCodexLoginHttpArgs = match parse_required_json(&body) {
         Ok(parsed) => parsed,
-        Err(err) => return api_error(StatusCode::BAD_REQUEST, format!("invalid request: {err}")),
+        Err(resp) => return *resp,
     };
     match state
         .ui
@@ -752,15 +553,9 @@ async fn disconnect_codex_handler(
     if let Some(resp) = reject_invalid_api_request(&state, &headers) {
         return resp;
     }
-    let args: ConversationIdHttpArgs = if body.is_empty() {
-        ConversationIdHttpArgs::default()
-    } else {
-        match serde_json::from_slice(&body) {
-            Ok(parsed) => parsed,
-            Err(err) => {
-                return api_error(StatusCode::BAD_REQUEST, format!("invalid request: {err}"));
-            }
-        }
+    let args: ConversationIdHttpArgs = match parse_optional_json(&body) {
+        Ok(parsed) => parsed,
+        Err(resp) => return *resp,
     };
     match state
         .ui
@@ -785,9 +580,9 @@ async fn set_launcher_integration_handler(
     if let Some(resp) = reject_invalid_api_request(&state, &headers) {
         return resp;
     }
-    let args: SetLauncherHttpArgs = match serde_json::from_slice(&body) {
+    let args: SetLauncherHttpArgs = match parse_required_json(&body) {
         Ok(parsed) => parsed,
-        Err(err) => return api_error(StatusCode::BAD_REQUEST, format!("invalid request: {err}")),
+        Err(resp) => return *resp,
     };
     match state
         .ui
@@ -811,15 +606,9 @@ async fn get_update_status_handler(
     if let Some(resp) = reject_invalid_api_request(&state, &headers) {
         return resp;
     }
-    let args: GetUpdateStatusHttpArgs = if body.is_empty() {
-        GetUpdateStatusHttpArgs::default()
-    } else {
-        match serde_json::from_slice(&body) {
-            Ok(parsed) => parsed,
-            Err(err) => {
-                return api_error(StatusCode::BAD_REQUEST, format!("invalid request: {err}"));
-            }
-        }
+    let args: GetUpdateStatusHttpArgs = match parse_optional_json(&body) {
+        Ok(parsed) => parsed,
+        Err(resp) => return *resp,
     };
     let snapshot = match state.update_manager.as_ref() {
         Some(manager) => {
@@ -839,10 +628,8 @@ async fn check_update_handler(
     if let Some(resp) = reject_invalid_api_request(&state, &headers) {
         return resp;
     }
-    if !body.is_empty()
-        && let Err(err) = serde_json::from_slice::<EmptyHttpArgs>(&body)
-    {
-        return api_error(StatusCode::BAD_REQUEST, format!("invalid request: {err}"));
+    if let Some(resp) = reject_non_empty_json(&body) {
+        return resp;
     }
     let snapshot = match state.update_manager.as_ref() {
         Some(manager) => manager.check_update_manual().await,
@@ -859,10 +646,8 @@ async fn start_upgrade_handler(
     if let Some(resp) = reject_invalid_api_request(&state, &headers) {
         return resp;
     }
-    if !body.is_empty()
-        && let Err(err) = serde_json::from_slice::<EmptyHttpArgs>(&body)
-    {
-        return api_error(StatusCode::BAD_REQUEST, format!("invalid request: {err}"));
+    if let Some(resp) = reject_non_empty_json(&body) {
+        return resp;
     }
     let snapshot = match state.update_manager.as_ref() {
         Some(manager) => manager.start_upgrade().await,
@@ -880,15 +665,9 @@ async fn handle_reopen_action(
     if let Some(resp) = reject_invalid_api_request(&state, &headers) {
         return resp;
     }
-    let args: ConversationIdHttpArgs = if body.is_empty() {
-        ConversationIdHttpArgs::default()
-    } else {
-        match serde_json::from_slice(&body) {
-            Ok(parsed) => parsed,
-            Err(err) => {
-                return api_error(StatusCode::BAD_REQUEST, format!("invalid request: {err}"));
-            }
-        }
+    let args: ConversationIdHttpArgs = match parse_optional_json(&body) {
+        Ok(parsed) => parsed,
+        Err(resp) => return *resp,
     };
     let Some(ref manager) = state.reopen_manager else {
         return api_error(StatusCode::BAD_REQUEST, REOPEN_UNSUPPORTED_MESSAGE);
@@ -990,6 +769,8 @@ pub(crate) fn build_sidecar_ui_router_with_surface(
         update_manager,
         reopen_manager,
         host_surface,
+        None,
+        Arc::new(ActivityTracker::new()),
         #[cfg(test)]
         None,
     )
@@ -1014,6 +795,8 @@ pub(crate) fn build_sidecar_ui_router_with_token(
         None,
         None,
         HostSurface::DesktopSidecar,
+        None,
+        Arc::new(ActivityTracker::new()),
         None,
     )
 }
@@ -1052,12 +835,38 @@ pub(crate) fn build_sidecar_ui_router_with_ls_platform_and_surface(
         None,
         None,
         host_surface,
+        None,
+        Arc::new(ActivityTracker::new()),
         platform_override,
     )
 }
 
+#[cfg(test)]
+pub(crate) fn build_standalone_ui_router_for_test(
+    ui: Arc<CompanionUiServer>,
+    browser_auth: BrowserAuthState,
+    update_manager: Option<Arc<UpdateManager>>,
+    activity: Arc<ActivityTracker>,
+) -> Router {
+    let token = (*browser_auth.sidecar_token()).clone();
+    build_sidecar_ui_router_inner(
+        ui,
+        Some(token),
+        None,
+        ls_snapshot::current_epoch_ms(),
+        None,
+        None,
+        update_manager,
+        None,
+        HostSurface::StandaloneBrowser,
+        Some(browser_auth),
+        activity,
+        None,
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
-fn build_sidecar_ui_router_inner(
+pub(super) fn build_sidecar_ui_router_inner(
     ui: Arc<CompanionUiServer>,
     token: Option<String>,
     bridge_token: Option<String>,
@@ -1067,6 +876,8 @@ fn build_sidecar_ui_router_inner(
     update_manager: Option<Arc<UpdateManager>>,
     reopen_manager: Option<Arc<ReopenManager>>,
     host_surface: HostSurface,
+    browser_auth: Option<BrowserAuthState>,
+    activity: Arc<ActivityTracker>,
     #[cfg(test)] ls_refresh_platform_override: Option<HostPlatform>,
 ) -> Router {
     let session_usage = Arc::new(SessionUsageCache::new(Arc::clone(&ui)));
@@ -1087,6 +898,8 @@ fn build_sidecar_ui_router_inner(
         update_manager,
         reopen_manager: reopen_manager.filter(|_| host_surface == HostSurface::DesktopSidecar),
         host_surface,
+        browser_auth,
+        activity: Arc::clone(&activity),
         #[cfg(test)]
         ls_refresh_platform_override,
     };
@@ -1096,6 +909,8 @@ fn build_sidecar_ui_router_inner(
             "/_bridge/v1/ls-snapshot",
             get(ls_snapshot::ls_snapshot_handler),
         )
+        .route("/_api/exchange", post(exchange_handler))
+        .route("/_api/refresh_token", post(refresh_token_handler))
         .route("/_api/get_settings", post(get_settings_handler))
         .route("/_api/get_usage", post(get_usage_handler))
         .route("/_api/save_settings", post(save_settings_handler))
@@ -1145,8 +960,45 @@ fn build_sidecar_ui_router_inner(
             post(dev_debug::set_debug_config_handler),
         );
     router
+        .layer(axum::middleware::from_fn_with_state(
+            activity,
+            track_api_in_flight,
+        ))
         .layer(DefaultBodyLimit::max(MAX_SIDECAR_API_BODY_BYTES))
         .with_state(state)
+}
+
+pub(super) fn build_ui_options(
+    auth_store: Option<&Arc<dyn AuthStore>>,
+    codex_auth: Option<Arc<CodexAuthManager>>,
+    update_manager: Option<&Arc<UpdateManager>>,
+    openrouter_metadata_cache: Option<OpenRouterMetadataCache>,
+    local_ollama_catalog: Option<Arc<LocalOllamaCatalogCache>>,
+) -> UiServerOptions {
+    companion_providers::enable_opencode_go_catalog_refresh();
+    let mut ui_options = UiServerOptions::default();
+    if let Some(store) = auth_store {
+        ui_options = ui_options.with_auth_store_override(Arc::clone(store));
+    }
+    if let Some(manager) = codex_auth {
+        ui_options = ui_options.with_codex_auth_override(manager);
+    }
+    if let Some(upd) = update_manager {
+        let upd_for_snapshot = Arc::clone(upd);
+        ui_options = ui_options.with_update_status_provider(Arc::new(move |cfg| {
+            Some(upd_for_snapshot.snapshot_for_config(cfg))
+        }));
+    }
+    if let Some(agy_projects_dir) = companion_core::default_agy_projects_dir() {
+        ui_options = ui_options.with_agy_projects_dir(agy_projects_dir);
+    }
+    if let Some(cache) = openrouter_metadata_cache {
+        ui_options = ui_options.with_openrouter_metadata_cache(cache);
+    }
+    if let Some(cache) = local_ollama_catalog {
+        ui_options = ui_options.with_local_ollama_catalog(cache);
+    }
+    ui_options
 }
 
 pub async fn bind_and_spawn_sidecar_ui<F>(
@@ -1283,30 +1135,13 @@ where
         }
     };
 
-    // The Settings card lists the live OpenCode Go catalog.
-    companion_providers::enable_opencode_go_catalog_refresh();
-    let mut ui_options = UiServerOptions::default();
-    if let Some(ref store) = auth_store {
-        ui_options = ui_options.with_auth_store_override(Arc::clone(store));
-    }
-    if let Some(manager) = codex_auth {
-        ui_options = ui_options.with_codex_auth_override(manager);
-    }
-    if let Some(ref upd) = update_manager {
-        let upd_for_snapshot = Arc::clone(upd);
-        ui_options = ui_options.with_update_status_provider(Arc::new(move |cfg| {
-            Some(upd_for_snapshot.snapshot_for_config(cfg))
-        }));
-    }
-    if let Some(agy_projects_dir) = companion_core::default_agy_projects_dir() {
-        ui_options = ui_options.with_agy_projects_dir(agy_projects_dir);
-    }
-    if let Some(cache) = openrouter_metadata_cache {
-        ui_options = ui_options.with_openrouter_metadata_cache(cache);
-    }
-    if let Some(cache) = local_ollama_catalog {
-        ui_options = ui_options.with_local_ollama_catalog(cache);
-    }
+    let ui_options = build_ui_options(
+        auth_store.as_ref(),
+        codex_auth,
+        update_manager.as_ref(),
+        openrouter_metadata_cache,
+        local_ollama_catalog,
+    );
     let ui = Arc::new(CompanionUiServer::with_options(config_path, ui_options)?);
     let bridge_token = companion_core::generate_bearer_token()
         .map_err(|err| CliError::Io(std::io::Error::other(err.to_string())))?;
@@ -1315,15 +1150,7 @@ where
         .as_ref()
         .map(|c| ls_snapshot::format_ls_endpoint(c.ls_client().endpoint()));
 
-    let addr = SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), sidecar_cfg.port);
-    let listener = TcpListener::bind(addr).await?;
-    let bound_addr = listener.local_addr()?;
-    if bound_addr.ip() != IpAddr::V4(Ipv4Addr::LOCALHOST) {
-        return Err(CliError::Io(std::io::Error::new(
-            std::io::ErrorKind::InvalidInput,
-            "sidecar UI listener must bind to 127.0.0.1",
-        )));
-    }
+    let (listener, bound_addr) = bind_loopback_ui_listener(sidecar_cfg.port, "sidecar UI").await?;
 
     let snapshot_guard = if let Some(dir) = runtime_data_dir {
         let snapshot_info = ls_snapshot::SidecarSnapshotDiscoveryInfo {
@@ -1378,6 +1205,8 @@ where
         update_manager,
         reopen_manager,
         host_surface,
+        None,
+        Arc::new(ActivityTracker::new()),
         #[cfg(test)]
         None,
     );

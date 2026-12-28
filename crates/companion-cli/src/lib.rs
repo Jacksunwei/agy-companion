@@ -15,6 +15,7 @@ pub mod process;
 pub mod reopen;
 pub mod serve;
 pub mod sidecar_ui;
+pub mod ui_cmd;
 pub mod update_manager;
 
 use std::path::{Path, PathBuf};
