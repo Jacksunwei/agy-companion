@@ -12,7 +12,9 @@ use companion_cli::install::{
     InstallOptions, OutputStyle, UninstallOptions, run_install, run_uninstall,
 };
 use companion_cli::integration::run_integration;
-use companion_cli::launch::run_launch;
+use companion_cli::launch::{
+    AGY_COMPANION_FORCE_SUBCOMMAND_ENV, is_agyc_argv0, run_agyc_argv0, run_launch, run_launch_cli,
+};
 use companion_cli::models::run_models;
 use companion_cli::reopen::run_launch_after_exit;
 use companion_cli::{ServeOptions, run_serve_configured};
@@ -45,14 +47,32 @@ where
     let _ = tracing_subscriber::registry().with(fmt_layer).try_init();
 }
 
-#[tokio::main]
-async fn main() -> ExitCode {
+fn build_tokio_runtime() -> Result<tokio::runtime::Runtime, ExitCode> {
+    tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .map_err(|err| {
+            eprintln!("error: failed to initialize async runtime: {err}");
+            ExitCode::FAILURE
+        })
+}
+
+fn main() -> ExitCode {
+    if std::env::var_os(AGY_COMPANION_FORCE_SUBCOMMAND_ENV).is_none()
+        && is_agyc_argv0(std::env::args_os().next().as_deref())
+    {
+        return run_agyc_argv0(std::env::args_os().skip(1));
+    }
+
     let cli = Cli::parse();
 
     match cli.command {
         Commands::Mcp { config } => {
             init_tracing("warn", std::io::stderr);
-            if let Err(err) = companion_cli::mcp::run_mcp(config).await {
+            let Ok(rt) = build_tokio_runtime() else {
+                return ExitCode::FAILURE;
+            };
+            if let Err(err) = rt.block_on(companion_cli::mcp::run_mcp(config)) {
                 eprintln!("error: {err}");
                 return ExitCode::FAILURE;
             }
@@ -69,7 +89,10 @@ async fn main() -> ExitCode {
         } => {
             let log_target = ServeLogTarget::default();
             init_tracing("info", log_target.clone());
-            if let Err(err) = run_serve_configured(ServeOptions {
+            let Ok(rt) = build_tokio_runtime() else {
+                return ExitCode::FAILURE;
+            };
+            if let Err(err) = rt.block_on(run_serve_configured(ServeOptions {
                 port_override: port,
                 config_override: config,
                 adopt_running,
@@ -78,9 +101,7 @@ async fn main() -> ExitCode {
                 watch_pid,
                 replace_stale,
                 log_target: Some(log_target),
-            })
-            .await
-            {
+            })) {
                 eprintln!("error: {err}");
                 return ExitCode::FAILURE;
             }
@@ -88,8 +109,11 @@ async fn main() -> ExitCode {
         }
         Commands::Doctor { config, port, json } => {
             init_tracing("warn", std::io::stderr);
+            let Ok(rt) = build_tokio_runtime() else {
+                return ExitCode::FAILURE;
+            };
             let mut stdout = std::io::stdout().lock();
-            match execute_doctor(config, port, json, &mut stdout).await {
+            match rt.block_on(execute_doctor(config, port, json, &mut stdout)) {
                 Ok(true) => ExitCode::SUCCESS,
                 Ok(false) => ExitCode::FAILURE,
                 Err(err) => {
@@ -113,13 +137,42 @@ async fn main() -> ExitCode {
             app,
             print_env,
             after_exit,
+            cli,
+            args,
         } => {
+            if cli {
+                let mut stdout = std::io::stdout().lock();
+                let mut stderr = std::io::stderr().lock();
+                return match run_launch_cli(
+                    port,
+                    config,
+                    app,
+                    print_env,
+                    &args,
+                    &mut stdout,
+                    &mut stderr,
+                ) {
+                    Ok(code) => code,
+                    Err(err) => {
+                        let _ = std::io::Write::write_all(
+                            &mut stderr,
+                            format!("error: {err}\n").as_bytes(),
+                        );
+                        ExitCode::FAILURE
+                    }
+                };
+            }
             init_tracing("warn", std::io::stderr);
-            let mut stdout = std::io::stdout().lock();
-            let res = match after_exit {
-                Some(pid) => run_launch_after_exit(pid, port, config, app, &mut stdout).await,
-                None => run_launch(port, config, app, print_env, &mut stdout).await,
+            let Ok(rt) = build_tokio_runtime() else {
+                return ExitCode::FAILURE;
             };
+            let mut stdout = std::io::stdout().lock();
+            let res = rt.block_on(async {
+                match after_exit {
+                    Some(pid) => run_launch_after_exit(pid, port, config, app, &mut stdout).await,
+                    None => run_launch(port, config, app, print_env, &mut stdout).await,
+                }
+            });
             if let Err(err) = res {
                 eprintln!("error: {err}");
                 return ExitCode::FAILURE;
@@ -134,9 +187,12 @@ async fn main() -> ExitCode {
             plugins_dir,
         } => {
             init_tracing("warn", std::io::stderr);
+            let Ok(rt) = build_tokio_runtime() else {
+                return ExitCode::FAILURE;
+            };
             let mut stdout = std::io::stdout().lock();
             let mut stderr = std::io::stderr().lock();
-            run_hook_env(
+            rt.block_on(run_hook_env(
                 HookEnvOptions {
                     ensure_running,
                     print_port,
@@ -146,8 +202,7 @@ async fn main() -> ExitCode {
                 },
                 &mut stdout,
                 &mut stderr,
-            )
-            .await;
+            ));
             ExitCode::SUCCESS
         }
         Commands::Integration { action } => {
@@ -169,9 +224,12 @@ async fn main() -> ExitCode {
             json,
         } => {
             init_tracing("warn", std::io::stderr);
+            let Ok(rt) = build_tokio_runtime() else {
+                return ExitCode::FAILURE;
+            };
             let mut stdout = std::io::stdout().lock();
             let output_style = Some(OutputStyle::detect(stdout.is_terminal()));
-            if let Err(err) = run_install(
+            if let Err(err) = rt.block_on(run_install(
                 InstallOptions {
                     config,
                     plugins_dir,
@@ -183,9 +241,7 @@ async fn main() -> ExitCode {
                     output_style,
                 },
                 &mut stdout,
-            )
-            .await
-            {
+            )) {
                 eprintln!("error: {err}");
                 return ExitCode::FAILURE;
             }
@@ -199,9 +255,12 @@ async fn main() -> ExitCode {
             json,
         } => {
             init_tracing("warn", std::io::stderr);
+            let Ok(rt) = build_tokio_runtime() else {
+                return ExitCode::FAILURE;
+            };
             let mut stdout = std::io::stdout().lock();
             let output_style = Some(OutputStyle::detect(stdout.is_terminal()));
-            if let Err(err) = run_uninstall(
+            if let Err(err) = rt.block_on(run_uninstall(
                 UninstallOptions {
                     config,
                     plugins_dir,
@@ -211,9 +270,7 @@ async fn main() -> ExitCode {
                     output_style,
                 },
                 &mut stdout,
-            )
-            .await
-            {
+            )) {
                 eprintln!("error: {err}");
                 return ExitCode::FAILURE;
             }

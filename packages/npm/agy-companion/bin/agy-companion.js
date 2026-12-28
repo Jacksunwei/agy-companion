@@ -308,10 +308,29 @@ function buildChildEnv(env = process.env, dir = __dirname) {
   return env;
 }
 
+function isAgycInvocation(argv1 = process.argv[1]) {
+  if (typeof argv1 !== 'string' || argv1.length === 0) {
+    return false;
+  }
+  const base = path.basename(argv1.replace(/\\/g, '/'));
+  return /^agyc(?:\.exe)?$/i.test(base);
+}
+
+function buildNativeArgs(argv = [], argv1 = process.argv[1]) {
+  if (isAgycInvocation(argv1)) {
+    return ['launch', '--cli', '--', ...argv];
+  }
+  return argv;
+}
+
 function run(argv = process.argv.slice(2), deps = {}) {
   const platform = deps.platform || process.platform;
   const arch = deps.arch || process.arch;
   const env = deps.env || process.env;
+  const argv1 = Object.prototype.hasOwnProperty.call(deps, 'argv1')
+    ? deps.argv1
+    : process.argv[1];
+  const execFile = deps.execFileSync || execFileSync;
 
   let binaryPath;
   try {
@@ -333,7 +352,7 @@ function run(argv = process.argv.slice(2), deps = {}) {
   }
 
   try {
-    execFileSync(binaryPath, argv, {
+    execFile(binaryPath, buildNativeArgs(argv, argv1), {
       stdio: 'inherit',
       shell: false,
       env: buildChildEnv(env),
@@ -371,5 +390,7 @@ module.exports = {
   npmInvocation,
   isNpxInvocation,
   buildChildEnv,
+  isAgycInvocation,
+  buildNativeArgs,
   run,
 };

@@ -1,25 +1,36 @@
-#[cfg(windows)]
-use std::fs;
+#[cfg(any(windows, test))]
+use std::fs::{self, File};
+#[cfg(any(windows, test))]
+use std::io::{self, Read, Write};
 #[cfg(any(windows, test))]
 use std::path::{Path, PathBuf};
 #[cfg(windows)]
 use std::process::Command;
 
 #[cfg(windows)]
+use companion_core::fs_safe::default_platform_config_dir;
+#[cfg(any(windows, test))]
 use companion_core::fs_safe::{
-    FsError, default_platform_config_dir, inspect_regular_file_if_exists,
+    FsError, PathLeafKind, TempPathGuard, inspect_leaf_kind, inspect_regular_file_if_exists,
+    rename_with_retry, unique_temp_suffix,
 };
 
 #[cfg(any(windows, test))]
-use super::bundle::EMBEDDED_PLUGIN_FILES;
+use super::bundle::{EMBEDDED_PLUGIN_FILES, files_have_identical_bytes};
 #[cfg(windows)]
-use super::safety::{ExistingDirSafety, ensure_non_symlink_dir, inspect_non_symlink_rel_chain};
+use super::safety::ensure_non_symlink_dir;
+#[cfg(windows)]
+use super::safety::inspect_non_symlink_rel_chain;
+#[cfg(any(windows, test))]
+use super::safety::{ExistingDirSafety, inspect_existing_dir};
 #[cfg(any(windows, test))]
 use crate::CliError;
 #[cfg(windows)]
 use crate::process::CREATE_NO_WINDOW;
 
 pub const WINDOWS_SHORTCUT_NAME: &str = "Antigravity (Companion).lnk";
+#[cfg(any(windows, test))]
+pub(crate) const WINDOWS_AGYC_BIN_NAME: &str = "agyc.exe";
 
 #[cfg(any(windows, test))]
 fn embedded_plugin_content(rel_path: &str) -> Result<&'static str, CliError> {
@@ -314,5 +325,196 @@ pub(crate) fn remove_windows_start_menu_shortcut(
         }
         Err(FsError::Io { source, .. }) => Err(CliError::Io(source)),
         Err(err) => Err(CliError::from(err)),
+    }
+}
+
+#[cfg(any(windows, test))]
+fn is_cross_device_link_error(err: &io::Error) -> bool {
+    if err.kind() == io::ErrorKind::CrossesDevices {
+        return true;
+    }
+    #[cfg(unix)]
+    if err.raw_os_error() == Some(18) {
+        return true;
+    }
+    #[cfg(windows)]
+    if err.raw_os_error() == Some(17) {
+        return true;
+    }
+    false
+}
+
+#[cfg(any(windows, test))]
+fn is_same_hardlink_or_identical_bytes(stable_bin: &Path, target: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if let (Ok(Some(meta_a)), Ok(Some(meta_b))) = (
+            inspect_regular_file_if_exists(stable_bin, None),
+            inspect_regular_file_if_exists(target, None),
+        ) && meta_a.dev() == meta_b.dev()
+            && meta_a.ino() == meta_b.ino()
+        {
+            return true;
+        }
+    }
+    files_have_identical_bytes(stable_bin, target)
+}
+
+#[cfg(any(windows, test))]
+fn stage_agyc_copy_fallback(stable_bin: &Path, tmp_path: &Path) -> io::Result<()> {
+    let mut reader = File::open(stable_bin)?;
+    let mut open_opts = fs::OpenOptions::new();
+    open_opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open_opts.mode(0o755);
+    }
+    let mut writer = open_opts.open(tmp_path)?;
+    let mut buf = vec![0u8; 256 * 1024];
+    loop {
+        let n = reader.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        writer.write_all(&buf[..n])?;
+    }
+    writer.sync_all()?;
+    drop(writer);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(tmp_path, fs::Permissions::from_mode(0o755))?;
+    }
+    Ok(())
+}
+
+#[cfg(any(windows, test))]
+pub(crate) fn install_windows_agyc_hardlink(
+    bin_dir: &Path,
+    stable_bin: &Path,
+    warnings: &mut Vec<String>,
+) -> Option<PathBuf> {
+    let target = bin_dir.join(WINDOWS_AGYC_BIN_NAME);
+
+    match inspect_existing_dir(bin_dir, "bin directory", warnings) {
+        Ok(ExistingDirSafety::SafeDir) => {}
+        Ok(ExistingDirSafety::NotFound) => {
+            warnings.push(format!(
+                "skipping {} hardlink because bin directory '{}' does not exist",
+                target.display(),
+                bin_dir.display()
+            ));
+            return None;
+        }
+        Ok(ExistingDirSafety::Unsafe) => return None,
+        Err(err) => {
+            warnings.push(format!(
+                "failed to inspect bin directory '{}': {err}",
+                bin_dir.display()
+            ));
+            return None;
+        }
+    }
+
+    match inspect_regular_file_if_exists(stable_bin, None) {
+        Ok(Some(_)) => {}
+        Ok(None) | Err(FsError::SymlinkRejected { .. } | FsError::NotRegularFile { .. }) => {
+            warnings.push(format!(
+                "skipping {} hardlink because '{}' is not a regular file",
+                target.display(),
+                stable_bin.display()
+            ));
+            return None;
+        }
+        Err(err) => {
+            warnings.push(format!(
+                "failed to inspect '{}': {err}",
+                stable_bin.display()
+            ));
+            return None;
+        }
+    }
+
+    match inspect_leaf_kind(&target) {
+        Ok(PathLeafKind::Missing) => {}
+        Ok(PathLeafKind::RegularFile) => {
+            if let Err(err) = inspect_regular_file_if_exists(&target, None) {
+                warnings.push(format!(
+                    "leaving existing '{}' untouched: {err}",
+                    target.display()
+                ));
+                return None;
+            }
+            if is_same_hardlink_or_identical_bytes(stable_bin, &target) {
+                return Some(target);
+            }
+        }
+        Ok(PathLeafKind::Symlink) => {
+            warnings.push(format!(
+                "leaving existing symlink '{}' untouched",
+                target.display()
+            ));
+            return None;
+        }
+        Ok(PathLeafKind::Directory | PathLeafKind::Other) => {
+            warnings.push(format!(
+                "leaving existing non-regular '{}' untouched",
+                target.display()
+            ));
+            return None;
+        }
+        Err(err) => {
+            warnings.push(format!("failed to inspect '{}': {err}", target.display()));
+            return None;
+        }
+    }
+
+    let tmp_path = bin_dir.join(format!(".agyc.new.{}.exe", unique_temp_suffix()));
+    let mut tmp_guard = TempPathGuard::file(tmp_path.clone());
+    if let Err(link_err) = fs::hard_link(stable_bin, &tmp_path) {
+        if is_cross_device_link_error(&link_err) {
+            if let Err(copy_err) = stage_agyc_copy_fallback(stable_bin, &tmp_path) {
+                warnings.push(format!(
+                    "failed to copy '{}' after cross-volume link error ({link_err}): {copy_err}",
+                    target.display()
+                ));
+                return None;
+            }
+        } else {
+            warnings.push(format!(
+                "failed to hardlink '{}' to '{}': {link_err}",
+                target.display(),
+                stable_bin.display()
+            ));
+            return None;
+        }
+    }
+
+    match rename_with_retry(&tmp_path, &target) {
+        Ok(()) => {
+            tmp_guard.disarm();
+            Some(target)
+        }
+        Err(ren_err) => {
+            #[cfg(windows)]
+            if target.exists() {
+                let old_bin = bin_dir.join(format!(".agyc.old.{}.exe", unique_temp_suffix()));
+                if rename_with_retry(&target, &old_bin).is_ok() {
+                    if rename_with_retry(&tmp_path, &target).is_ok() {
+                        tmp_guard.disarm();
+                        let _ = fs::remove_file(&old_bin);
+                        return Some(target);
+                    }
+                    let _ = rename_with_retry(&old_bin, &target);
+                }
+            }
+            warnings.push(format!(
+                "failed to install '{}': {ren_err}",
+                target.display()
+            ));
+            None
+        }
     }
 }

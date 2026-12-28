@@ -328,6 +328,14 @@ fn detached_daemon_command_builds_flags_and_scrubs_sidecar_and_ls_env() {
         ]
     );
 
+    assert!(
+        cmd.get_envs().any(|(k, v)| {
+            k == crate::launch::AGY_COMPANION_FORCE_SUBCOMMAND_ENV
+                && v == Some(std::ffi::OsStr::new("1"))
+        }),
+        "detached daemon command must set AGY_COMPANION_FORCE_SUBCOMMAND=1"
+    );
+
     let removed_envs: Vec<String> = cmd
         .get_envs()
         .filter(|&(_, v)| v.is_none())
