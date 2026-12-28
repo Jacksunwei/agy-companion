@@ -1,5 +1,5 @@
 use std::path::{Path, PathBuf};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use companion_cli::daemon::{PROXY_PID_FILENAME, read_proxy_pid};
 use companion_core::HealthResponse;
@@ -59,6 +59,7 @@ fn read_control_token(pid_path: &Path) -> String {
     tok.expose().to_string()
 }
 
+#[cfg(unix)]
 async fn poll_health(client: &reqwest::Client, port: u16) -> Option<HealthResponse> {
     let resp = client
         .get(format!("http://127.0.0.1:{port}/health"))
@@ -245,8 +246,13 @@ async fn standalone_mode_stays_alive_after_watched_pid_exits() {
     proxy_guard.kill_and_wait().expect("cleanup standalone");
 }
 
+// Graceful `--replace-stale` retirement uses Unix SIGTERM (`signal_verified_companion_graceful_stop`),
+// matching the Unix-only handoff tests in `proxy_lifecycle.rs`.
+#[cfg(unix)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn replace_stale_transfers_watch_registry_and_retires_old_proxy() {
+    use std::time::Instant;
+
     let client = loopback_http_client();
     let (_p1_temp, p1_guard, p1_pid) = spawn_sacrificial_process(client).await;
     let (_p2_temp, p2_guard, p2_pid) = spawn_sacrificial_process(client).await;
