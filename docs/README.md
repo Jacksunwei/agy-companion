@@ -39,6 +39,7 @@ Screenshots referenced by user-facing documentation:
 
 - [`docs/assets/demo.mp4`](assets/demo.mp4) — H.264 MP4 walkthrough video used on the GitHub Pages landing page (README animated `demo.webp` is hosted externally via GitHub Gist).
 - [`docs/assets/demo-poster.webp`](assets/demo-poster.webp) — Static first-frame poster image for instant LCP on the landing page.
+- [`docs/assets/og-image.png`](assets/og-image.png) — 1200×630 Open Graph / social share preview image derived from the hero demo poster.
 - [`docs/assets/open-panel.png`](assets/open-panel.png) — Opening the Antigravity Companion side panel.
 - [`docs/assets/model-picker.png`](assets/model-picker.png) — Antigravity native model picker across built-in and proxy-connected providers.
 - [`docs/assets/monitor.png`](assets/monitor.png) — Monitor tab live session view.
