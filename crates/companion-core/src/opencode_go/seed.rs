@@ -197,8 +197,15 @@ pub const CURATED_OPENCODE_GO_MODELS: &[CuratedOpenCodeGoModel] = &[
         OpenCodeGoReasoningField::ReasoningContent,
     ),
     r(
-        "subq-savant-1.4-free",
-        "SubQ Savant 1.4 (Free)",
+        "subq-savant-1.5",
+        "SubQ Savant 1.5",
+        4_194_304,
+        131_072,
+        true,
+    ),
+    r(
+        "subq-savant-1.4",
+        "SubQ Savant 1.4",
         4_194_304,
         131_072,
         true,
@@ -335,9 +342,9 @@ pub(super) fn seed_model_metadata(
             Some("OpenAI"),
             Some("Cost-efficient GPT-5.6 reasoning model for fast, high-volume workloads."),
         ),
-        "subq-savant-1.4-free" => (
+        "subq-savant-1.5" | "subq-savant-1.4" => (
             Some("Subquadratic"),
-            Some("Ultra-long-context multimodal reasoning model (free tier)."),
+            Some("Long-context multimodal reasoning model supporting up to 4M tokens."),
         ),
         "iceman-contributor-free" => (
             None,
@@ -384,7 +391,8 @@ pub(super) fn seed_reasoning_efforts(upstream_id: &str) -> &'static [&'static st
         | "deepseek-v4.1-flash"
         | "glm-5.3"
         | "glm-5.3-flash"
-        | "subq-savant-1.4-free" => &["low", "high", "max"],
+        | "subq-savant-1.5"
+        | "subq-savant-1.4" => &["low", "high", "max"],
         "deepseek-v4-pro" => &["high", "max"],
         "minimax-m4" | "minimax-m3.1-flash" | "step-5" | "beam-contributor"
         | "claude-haiku-5-5" => &["low", "medium", "high", "xhigh", "max"],
@@ -402,7 +410,7 @@ pub(super) fn seed_reasoning_efforts(upstream_id: &str) -> &'static [&'static st
 pub(super) fn seed_default_effort(upstream_id: &str) -> Option<&'static str> {
     match upstream_id.to_ascii_lowercase().as_str() {
         "kimi-k3.1-pro" | "minimax-m4" => Some("max"),
-        "subq-savant-1.4-free" => Some("high"),
+        "subq-savant-1.5" | "subq-savant-1.4" => Some("high"),
         _ => None,
     }
 }
@@ -421,7 +429,7 @@ pub(super) fn seed_tool_choices(upstream_id: &str) -> Option<&'static [&'static 
             Some(&["auto", "none", "tool"])
         }
         "kimi-k3.1-pro" | "kimi-k3" => Some(&["auto", "none", "required"]),
-        "subq-savant-1.4-free" => Some(&["auto", "none"]),
+        "subq-savant-1.5" | "subq-savant-1.4" => Some(&["auto", "none"]),
         "glm-5.4" | "glm-5.3" | "glm-5.3-flash" | "minimax-m4" | "minimax-m3.1-flash"
         | "minimax-m3" | "mimo-v2.6-pro" | "mimo-v2.6-flash" => Some(&["auto"]),
         _ => None,
@@ -472,6 +480,12 @@ pub(super) fn seed_capabilities(upstream_id: &str) -> SeedCapabilities {
             reasoning_budget_supported: true,
             reasoning_budget_max: None,
             supports_explicit_cache: true,
+            ..default
+        },
+        "subq-savant-1.5" | "subq-savant-1.4" => SeedCapabilities {
+            supports_temperature: false,
+            supports_top_k: false,
+            supports_pdf: true,
             ..default
         },
         "minimax-m3" => SeedCapabilities {

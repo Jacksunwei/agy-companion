@@ -1057,9 +1057,9 @@ fn chat_completions_clamps_tool_choice_per_model_and_history() {
 #[test]
 fn responses_dialect_clamps_tool_choice_end_to_end_and_for_auto_only_history() {
     let dialect = test_opencode_go_responses_dialect();
-    let subq_resolved = dialect.resolve_model("ocgo-subq-savant-1.4-free").unwrap();
+    let subq_resolved = dialect.resolve_model("ocgo-subq-savant-1.5").unwrap();
 
-    // `subq-savant-1.4-free` supports `["auto", "none"]`: `required` -> `"auto"`, `none` -> `"none"`.
+    // `subq-savant-1.5` supports `["auto", "none"]`: `required` -> `"auto"`, `none` -> `"none"`.
     let req_body = json!({
         "contents": [{ "role": "user", "parts": [{ "text": "run" }] }],
         "tools": [{ "functionDeclarations": [{ "name": "lookup", "parameters": { "type": "object" } }] }],
@@ -1092,10 +1092,8 @@ fn responses_dialect_clamps_tool_choice_end_to_end_and_for_auto_only_history() {
     assert!(out_none.get("tools").is_some());
     assert_eq!(out_none["tool_choice"], "none");
 
-    // Effort-suffixed Responses picker ID (`ocgo-subq-savant-1.4-free-high`) resolves base upstream model for clamping.
-    let subq_high_resolved = dialect
-        .resolve_model("ocgo-subq-savant-1.4-free-high")
-        .unwrap();
+    // Effort-suffixed Responses picker ID (`ocgo-subq-savant-1.5-high`) resolves base upstream model for clamping.
+    let subq_high_resolved = dialect.resolve_model("ocgo-subq-savant-1.5-high").unwrap();
     let out_req_high = translate_gemini_to_responses_request(
         &dialect,
         &subq_high_resolved,
@@ -1104,7 +1102,7 @@ fn responses_dialect_clamps_tool_choice_end_to_end_and_for_auto_only_history() {
         None,
     )
     .unwrap();
-    assert_eq!(out_req_high["model"], "subq-savant-1.4-free");
+    assert_eq!(out_req_high["model"], "subq-savant-1.5");
     assert_eq!(out_req_high["reasoning"], json!({ "effort": "high" }));
     assert_eq!(out_req_high["tool_choice"], "auto");
     assert!(out_req_high.get("tools").is_some());
@@ -1117,12 +1115,12 @@ fn responses_dialect_clamps_tool_choice_end_to_end_and_for_auto_only_history() {
         None,
     )
     .unwrap();
-    assert_eq!(out_none_high["model"], "subq-savant-1.4-free");
+    assert_eq!(out_none_high["model"], "subq-savant-1.5");
     assert_eq!(out_none_high["tool_choice"], "none");
     assert!(out_none_high.get("tools").is_some());
 
     // Synthetic `["auto"]`-only Responses clamping tests avoid mutating global `LIVE_CATALOG`,
-    // while `subq-savant-1.4-free` / `subq-savant-1.4-free-high` cover `OpenCodeGoResponsesDialect` end-to-end.
+    // while `subq-savant-1.5` / `subq-savant-1.5-high` cover `OpenCodeGoResponsesDialect` end-to-end.
     // `["auto"]`-only Responses model: `none` without tool history removes `tools` + `tool_choice`.
     let mut no_hist = translate_gemini_to_responses_request(
         &dialect,

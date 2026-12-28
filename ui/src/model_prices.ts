@@ -398,6 +398,8 @@ export const OPENCODE_GO_LIST_PRICES: Readonly<Record<string, ModelListPrice>> =
   "muse-spark-1.2-contributor": { inputPerM: 0.1, cachedPerM: 0.002, outputPerM: 0.2, contextWindow: 1_048_576 },
   "muse-ember-1.1-free": { inputPerM: 0, cachedPerM: 0, outputPerM: 0, contextWindow: 1_048_576 },
   "subq-savant-1.4-free": { inputPerM: 0, cachedPerM: 0, outputPerM: 0, contextWindow: 4_194_304 },
+  "subq-savant-1.5": { inputPerM: 0.1, cachedPerM: 0.01, outputPerM: 0.5, contextWindow: 4_194_304 },
+  "subq-savant-1.4": { inputPerM: 0.1, cachedPerM: 0.01, outputPerM: 0.5, contextWindow: 4_194_304 },
   "iceman-contributor-free": { inputPerM: 0, cachedPerM: 0, outputPerM: 0, contextWindow: 262_144 },
   "beam-contributor": { inputPerM: 0, cachedPerM: 0, outputPerM: 0, contextWindow: 1_048_576 },
 };
