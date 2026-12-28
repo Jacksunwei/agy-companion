@@ -4,6 +4,11 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+## [1.0.1] - 2026-12-27
+
+### Fixed
+- **OpenAI reasoning token double-counting in Monitor & Usage** — Chat Completions and Responses models (Codex, OpenRouter, and OpenCode Go) no longer double-count reasoning tokens on top of output tokens in live Monitor stats or Usage & Costs spend. An automatic one-time migration corrects historical local usage records on upgrade.
+
 ## [1.0.0] - 2026-12-26
 
 First stable `1.0` release of Antigravity Companion — connecting six providers (**ChatGPT Codex**, **Ollama Cloud**, **Local Ollama**, **OpenRouter**, **OpenCode Go**, and **Google AI Studio / Gemini API**) with live **Monitor | Usage | Settings** sidecar tracking, `/lead-worker` delegation, and read-only MCP quota tooling.
@@ -319,7 +324,8 @@ Initial public release.
 - **Monitor, Usage & Settings panel** — Native side panel showing live context window fill, prompt cache hit rate, session spend, and 7-day usage breakdowns, including automatic tracking for built-in Antigravity models with zero setup.
 - **One-command install & uninstall** — Install via `npx -y agy-companion@latest install` or `uvx --refresh agy-companion install` on macOS, Linux, and Windows, with automatic upgrades and clean uninstall (`uninstall [--purge]`).
 
-[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v1.0.0...HEAD
+[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v1.0.1...HEAD
+[1.0.1]: https://github.com/Jacksunwei/agy-companion/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/Jacksunwei/agy-companion/compare/v0.5.7...v1.0.0
 [0.5.7]: https://github.com/Jacksunwei/agy-companion/compare/v0.5.6...v0.5.7
 [0.5.6]: https://github.com/Jacksunwei/agy-companion/compare/v0.5.5...v0.5.6
