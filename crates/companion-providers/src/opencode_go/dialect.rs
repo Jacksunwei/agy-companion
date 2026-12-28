@@ -266,11 +266,39 @@ impl ResponsesDialect for OpenCodeGoResponsesDialect {
                 body.insert("reasoning".to_string(), json!({ "effort": effort }));
             }
         }
+        strip_unsupported_sampling_params(
+            body,
+            &resolved.upstream_model,
+            find_opencode_go_model(&resolved.upstream_model).as_ref(),
+        );
         clamp_tool_choice(body, &resolved.upstream_model, true);
     }
 
     fn sanitize_error_json(&self, status: u16, body: &[u8]) -> Option<(u16, Value)> {
         Some(sanitize_opencode_go_error_json(status, body))
+    }
+}
+
+pub(super) fn strip_unsupported_sampling_params(
+    body: &mut Map<String, Value>,
+    upstream_model: &str,
+    model_info: Option<&companion_core::opencode_go::OpenCodeGoModelInfo>,
+) {
+    if let Some(info) = model_info {
+        if !info.supports_temperature {
+            body.remove("temperature");
+        }
+        if !info.supports_top_p {
+            body.remove("top_p");
+        }
+    }
+    let reasoning_effort = body
+        .get("reasoning")
+        .and_then(|r| r.get("effort"))
+        .and_then(Value::as_str);
+    if upstream_model.starts_with("gpt-") && reasoning_effort != Some("none") {
+        body.remove("temperature");
+        body.remove("top_p");
     }
 }
 

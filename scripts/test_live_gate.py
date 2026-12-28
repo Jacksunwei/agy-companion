@@ -115,6 +115,31 @@ class LiveGateUnitTests(unittest.TestCase):
         for expected_id in ("CDX-2", "OLL-4", "OLL-5", "OR-2"):
             self.assertIn(expected_id, full_ids)
 
+    def test_opencode_go_responses_target_skips_retired_subq_1_4_free(self) -> None:
+        seed_like = {
+            "opencode_go_models": [
+                {"id": "deepseek-v4.1-flash", "training": False},
+                {"id": "subq-savant-1.4-free", "training": False},
+                {"id": "gpt-6-luna", "training": False},
+                {"id": "grok-4.7", "training": False},
+            ],
+        }
+        seed_targets = select_provider_targets("standard", seed_like, {"opencode-go"})
+        ocgo4_seed = next(t for t in seed_targets if t.case_id == "OCGO-4")
+        self.assertEqual(ocgo4_seed.slug, "ocgo--gpt-6-luna")
+
+        live_like = {
+            "opencode_go_models": [
+                {"id": "deepseek-v4.1-flash", "training": False},
+                {"id": "subq-savant-1.4", "training": False},
+                {"id": "subq-savant-1.5", "training": False},
+                {"id": "gpt-6-luna", "training": False},
+            ],
+        }
+        live_targets = select_provider_targets("standard", live_like, {"opencode-go"})
+        ocgo4_live = next(t for t in live_targets if t.case_id == "OCGO-4")
+        self.assertEqual(ocgo4_live.slug, "ocgo--subq-savant-1.5")
+
     def test_ring3a_desktop_smoke_missing_env_skips(self) -> None:
         res = run_ring3a_desktop_smoke(Path("/nonexistent"), ls_address="", csrf_token="")
         self.assertEqual(len(res), 1)

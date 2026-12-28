@@ -169,7 +169,7 @@ def _pick_opencode_go_models(
     chat_primary = "deepseek-v4.1-flash" if "deepseek-v4.1-flash" in ids else (ids[0] if ids else "deepseek-v4.1-flash")
     chat_clamp = next((i for i in ("glm-5.3", "glm-5.4") if i in ids), chat_primary)
     responses_pick = next(
-        (i for i in ("subq-savant-1.4-free", "gpt-6-luna", "grok-4.7") if i in ids),
+        (i for i in ("subq-savant-1.5", "subq-savant-1.4", "gpt-6-luna", "gpt-5.6-luna", "grok-4.7") if i in ids),
         next((i for i in ids if "gpt" in i or "grok" in i), chat_primary),
     )
     messages_pick = next(
