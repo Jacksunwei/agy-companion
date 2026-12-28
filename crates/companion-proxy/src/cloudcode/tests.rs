@@ -6442,7 +6442,7 @@ fn cloudcode_transport_errors_log_sanitized_source_chain_without_secrets() {
 #[test]
 fn opencode_go_seed_catalog_fits_within_100_band_slots_without_drops() {
     let seed = companion_core::OpenCodeGoCatalog::seed();
-    assert_eq!(seed.models.len(), 27);
+    assert_eq!(seed.models.len(), 28);
     let enabled: Vec<String> = seed
         .models
         .iter()
