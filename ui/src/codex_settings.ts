@@ -1,11 +1,21 @@
 import {
+  CODEX_COMPACTION_OPTIONS,
   CURATED_CODEX_MODEL_CATALOG,
+  DEFAULT_CODEX_COMPACTION_WINDOW,
   DEFAULT_ENABLED_CODEX_MODELS,
+  formatCodexCompactionLabel,
 } from "./catalogs.ts";
 import { createCodexLimitsView } from "./codex_limits.ts";
-import { el, type TooltipController } from "./dom.ts";
+import { createIcon, el, type TooltipContent, type TooltipController } from "./dom.ts";
 import { createModelChipStrip, type ModelChipItem } from "./provider_card.ts";
 import type { AppState } from "./types.ts";
+
+const CODEX_CTX_TOOLTIP: TooltipContent = {
+  title: "Codex compaction window",
+  badge: "1.05M model window",
+  desc: "Sets when Antigravity compacts Codex conversations. Official Codex defaults to 258k (under the >272k long-context tier); larger windows keep more context before compacting but may use ChatGPT quota or higher-tier capacity faster.",
+  meta: "Applies to curated GPT-6.x Codex models",
+};
 
 export interface CodexSettingsActions {
   onStartCodexLogin: () => void;
@@ -21,6 +31,7 @@ export interface CodexSettingsActions {
   onDisconnectCodex: () => void;
   onToggleCodexModel: (modelId: string) => void;
   onRestoreDefaultCodexModels: () => void;
+  onSelectCodexCompactionWindow: (tokens: number) => void;
 }
 
 export interface CodexSettingsController {
@@ -194,8 +205,87 @@ export function createCodexSettingsCard(
   });
   codexChipStrip.root.hidden = true;
 
+  // Codex Context (compaction) window selector (visible when signed in)
+  const codexCtxSec = el("section", "divider codex-ctx-sec");
+  codexCtxSec.hidden = true;
+  const codexCtxHdr = el("div", "sec-h");
+  const codexCtxHead = el("span", "codex-ctx-head");
+  const codexCtxTitle = el("h4", "sec-t", "Context window");
+  codexCtxTitle.id = "codex-ctx-label";
+  const codexCtxInfoBtn = el("button", "ctx-info-btn codex-ctx-info-btn");
+  codexCtxInfoBtn.type = "button";
+  codexCtxInfoBtn.setAttribute("aria-label", "Codex context window details");
+  codexCtxInfoBtn.append(createIcon("info"));
+  codexCtxInfoBtn.addEventListener("mouseenter", () => {
+    tooltip.showInfo(codexCtxInfoBtn, CODEX_CTX_TOOLTIP);
+  });
+  codexCtxInfoBtn.addEventListener("mouseleave", () => tooltip.scheduleHide());
+  codexCtxInfoBtn.addEventListener("focus", () => {
+    tooltip.showInfo(codexCtxInfoBtn, CODEX_CTX_TOOLTIP);
+  });
+  codexCtxInfoBtn.addEventListener("blur", (e) => {
+    tooltip.hideNow((e as { relatedTarget?: EventTarget | null }).relatedTarget ?? null);
+  });
+  codexCtxHead.append(codexCtxTitle, codexCtxInfoBtn);
+
+  const codexCtxStatusEl = el(
+    "span",
+    "sec-right sec-count num",
+    `Compacts at ${formatCodexCompactionLabel(DEFAULT_CODEX_COMPACTION_WINDOW)}`,
+  );
+  codexCtxStatusEl.setAttribute("role", "status");
+  codexCtxHdr.append(codexCtxHead, codexCtxStatusEl);
+  codexCtxSec.append(codexCtxHdr);
+
+  const codexCtxGrid = el("div", "codex-ctx-grid");
+  codexCtxGrid.setAttribute("role", "radiogroup");
+  codexCtxGrid.setAttribute("aria-labelledby", "codex-ctx-label");
+
+  const codexCtxButtons: Array<{ tokens: number; btn: HTMLButtonElement }> = [];
+  for (const opt of CODEX_COMPACTION_OPTIONS) {
+    const btn = el("button", "codex-ctx-opt");
+    btn.type = "button";
+    btn.setAttribute("role", "radio");
+    btn.setAttribute("aria-checked", String(opt.tokens === DEFAULT_CODEX_COMPACTION_WINDOW));
+    btn.dataset.codexCtx = String(opt.tokens);
+    btn.append(el("span", "codex-ctx-val num", opt.label));
+    if (opt.recommended) {
+      btn.append(el("span", "tag tag-brand tag-xs", opt.sublabel));
+    } else {
+      btn.append(el("span", "codex-ctx-sub", opt.sublabel));
+    }
+    btn.addEventListener("click", () => {
+      tooltip.hideNow();
+      actions.onSelectCodexCompactionWindow(opt.tokens);
+    });
+    codexCtxButtons.push({ tokens: opt.tokens, btn });
+    codexCtxGrid.append(btn);
+  }
+  codexCtxGrid.addEventListener("keydown", (event: KeyboardEvent) => {
+    if (event.altKey || event.ctrlKey || event.metaKey) return;
+    let delta = 0;
+    if (event.key === "ArrowRight" || event.key === "ArrowDown") delta = 1;
+    else if (event.key === "ArrowLeft" || event.key === "ArrowUp") delta = -1;
+    else return;
+    const idx = codexCtxButtons.findIndex((entry) => entry.btn === document.activeElement);
+    if (idx === -1) return;
+    event.preventDefault();
+    const next = codexCtxButtons[(idx + delta + codexCtxButtons.length) % codexCtxButtons.length];
+    if (next && !next.btn.disabled) {
+      next.btn.focus();
+      tooltip.hideNow();
+      actions.onSelectCodexCompactionWindow(next.tokens);
+    }
+  });
+  codexCtxSec.append(codexCtxGrid);
+
+  const codexCtxErrorEl = el("div", "status-line err");
+  codexCtxErrorEl.setAttribute("role", "status");
+  codexCtxErrorEl.hidden = true;
+  codexCtxSec.append(codexCtxErrorEl);
+
   const codexLimitsView = createCodexLimitsView();
-  codexCard.append(codexChipStrip.root, codexLimitsView.root);
+  codexCard.append(codexChipStrip.root, codexCtxSec, codexLimitsView.root);
 
   const update = (state: AppState, writeBusy: boolean): void => {
     const snap = state.snapshot;
@@ -297,6 +387,30 @@ export function createCodexSettingsCard(
       writeBusy,
       feedback: state.codexModelFeedback,
     });
+    const showCtx = codexAuthenticated && !codexPending;
+    codexCtxSec.hidden = !showCtx;
+    if (!showCtx) {
+      tooltip.hideIfInside(codexCtxSec);
+    } else {
+      const effectiveWindow = codex?.compaction_window ?? DEFAULT_CODEX_COMPACTION_WINDOW;
+      const ctxFeedback = state.codexCompactionFeedback;
+      const showCtxOk = ctxFeedback?.tone === "ok";
+      codexCtxStatusEl.classList.toggle("ok", showCtxOk);
+      codexCtxStatusEl.textContent = showCtxOk
+        ? ctxFeedback.text
+        : `Compacts at ${formatCodexCompactionLabel(effectiveWindow)}`;
+      for (const entry of codexCtxButtons) {
+        entry.btn.setAttribute("aria-checked", String(effectiveWindow === entry.tokens));
+        entry.btn.disabled = !canCall || writeBusy;
+      }
+      if (ctxFeedback?.tone === "err") {
+        codexCtxErrorEl.textContent = ctxFeedback.text;
+        codexCtxErrorEl.hidden = false;
+      } else {
+        codexCtxErrorEl.hidden = true;
+      }
+    }
+
     codexLimitsView.update(
       codexAuthenticated && !codexPending &&
         state.sidecarStatus !== "session_expired" && state.sidecarStatus !== "disconnected",
@@ -311,6 +425,7 @@ export function createCodexSettingsCard(
       codexManualInput.value = "";
     },
     destroy: () => {
+      tooltip.hideIfInside(codexCard);
       codexChipStrip.destroy();
       codexLimitsView.destroy();
     },

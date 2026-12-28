@@ -805,6 +805,12 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
     };
     let expected_active: Value =
         serde_json::from_str(ACTIVE_FIXTURE).expect("parse active fixture");
+    assert!(
+        expected_active["config"]["providers"]["codex"]
+            .get("compaction_window")
+            .is_none(),
+        "active fixture must omit default codex compaction_window"
+    );
     assert_eq!(
         serde_json::to_value(&active_snapshot).expect("serialize active snapshot"),
         expected_active
@@ -931,6 +937,12 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
         update: None,
     };
     let expected_day0: Value = serde_json::from_str(DAY0_FIXTURE).expect("parse day0 fixture");
+    assert!(
+        expected_day0["config"]["providers"]["codex"]
+            .get("compaction_window")
+            .is_none(),
+        "day0 fixture must omit default codex compaction_window"
+    );
     assert_eq!(
         serde_json::to_value(&day0_snapshot).expect("serialize day0 snapshot"),
         expected_day0

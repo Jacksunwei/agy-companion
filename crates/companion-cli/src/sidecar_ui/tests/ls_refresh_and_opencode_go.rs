@@ -201,6 +201,7 @@ async fn sidecar_ui_macos_force_refreshes_ls_catalog_on_catalog_mutations_and_sk
         r#"{"providers":{"gemini":{"default_model":"gemini-4-neon"}}}"#,
         r#"{"account_plan":"personal"}"#,
         r#"{"providers":{"openrouter":{"enabled_models":["anthropic/claude-sonnet-4.6"]}}}"#,
+        r#"{"providers":{"codex":{"compaction_window":500000}}}"#,
     ]
     .into_iter()
     .enumerate()
@@ -244,7 +245,7 @@ async fn sidecar_ui_macos_force_refreshes_ls_catalog_on_catalog_mutations_and_sk
             "non-catalog save must omit ls_catalog_refreshed: {payload}"
         );
     }
-    assert_eq!(ls_refresh_hits.load(Ordering::SeqCst), 3);
+    assert_eq!(ls_refresh_hits.load(Ordering::SeqCst), 4);
 
     // 4. complete_codex_login and disconnect_codex trigger LS refresh and set ls_catalog_refreshed=true.
     let start_json: serde_json::Value = client
@@ -286,7 +287,7 @@ async fn sidecar_ui_macos_force_refreshes_ls_catalog_on_catalog_mutations_and_sk
             .and_then(|v| v.as_bool()),
         Some(true)
     );
-    assert_eq!(ls_refresh_hits.load(Ordering::SeqCst), 4);
+    assert_eq!(ls_refresh_hits.load(Ordering::SeqCst), 5);
 
     let disconnect_resp = client
         .post(format!("http://{ui_addr}/_api/disconnect_codex"))
@@ -304,11 +305,81 @@ async fn sidecar_ui_macos_force_refreshes_ls_catalog_on_catalog_mutations_and_sk
             .and_then(|v| v.as_bool()),
         Some(true)
     );
-    assert_eq!(ls_refresh_hits.load(Ordering::SeqCst), 5);
+    assert_eq!(ls_refresh_hits.load(Ordering::SeqCst), 6);
 
     let bodies = ls_refresh_bodies.lock().await;
-    assert_eq!(bodies.len(), 5);
+    assert_eq!(bodies.len(), 6);
     assert!(bodies.iter().all(|b| b == r#"{"forceRefresh":true}"#));
+    drop(bodies);
+
+    // 5. Boundary & null-reset checks on /_api/save_settings for codex.compaction_window:
+    //    64000 (min) and 783700 (max) and null (reset to None) succeed & trigger LS refresh;
+    //    0, 783701, and "258k" reject with 400 Bad Request without triggering LS refresh.
+    let mut expected_ls_hits = 6usize;
+    for (payload, expected_window) in [
+        (
+            r#"{"providers":{"codex":{"compaction_window":64000}}}"#,
+            Some(64_000u64),
+        ),
+        (
+            r#"{"providers":{"codex":{"compaction_window":783700}}}"#,
+            Some(783_700u64),
+        ),
+        (
+            r#"{"providers":{"codex":{"compaction_window":null}}}"#,
+            None,
+        ),
+    ] {
+        let resp = client
+            .post(format!("http://{ui_addr}/_api/save_settings"))
+            .header(SIDECAR_TOKEN_HEADER, token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(payload)
+            .send()
+            .await
+            .expect("boundary compaction save");
+        assert_eq!(resp.status(), StatusCode::OK, "expected 200 for {payload}");
+        let json: serde_json::Value = resp.json().await.expect("boundary save json");
+        assert_eq!(
+            json["config"]["providers"]["codex"]
+                .get("compaction_window")
+                .and_then(|v| v.as_u64()),
+            expected_window,
+            "unexpected compaction_window for {payload}"
+        );
+        assert_eq!(
+            json.get("ls_catalog_refreshed").and_then(|v| v.as_bool()),
+            Some(true),
+            "compaction save/reset {payload} must trigger LS refresh"
+        );
+        expected_ls_hits += 1;
+        assert_eq!(ls_refresh_hits.load(Ordering::SeqCst), expected_ls_hits);
+    }
+
+    for invalid_payload in [
+        r#"{"providers":{"codex":{"compaction_window":0}}}"#,
+        r#"{"providers":{"codex":{"compaction_window":783701}}}"#,
+        r#"{"providers":{"codex":{"compaction_window":"258k"}}}"#,
+    ] {
+        let resp = client
+            .post(format!("http://{ui_addr}/_api/save_settings"))
+            .header(SIDECAR_TOKEN_HEADER, token)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(invalid_payload)
+            .send()
+            .await
+            .expect("invalid compaction save");
+        assert_eq!(
+            resp.status(),
+            StatusCode::BAD_REQUEST,
+            "expected 400 for {invalid_payload}"
+        );
+        assert_eq!(
+            ls_refresh_hits.load(Ordering::SeqCst),
+            expected_ls_hits,
+            "rejected save {invalid_payload} must not trigger LS refresh"
+        );
+    }
 
     let _ = shutdown_tx.send(true);
     ui_srv.abort();

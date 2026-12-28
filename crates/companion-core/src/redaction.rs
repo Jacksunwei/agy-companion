@@ -33,6 +33,8 @@ pub struct RedactedCodexConfig {
     pub account_hint: Option<String>,
     pub plan_type: Option<String>,
     pub expires_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction_window: Option<u64>,
 }
 
 impl Default for RedactedCodexConfig {
@@ -46,6 +48,7 @@ impl Default for RedactedCodexConfig {
             account_hint: None,
             plan_type: None,
             expires_at_ms: None,
+            compaction_window: None,
         }
     }
 }
@@ -354,6 +357,33 @@ mod tests {
         assert_eq!(
             redacted_fallback.providers.codex.account_hint.as_deref(),
             Some("...wxyz")
+        );
+    }
+
+    #[test]
+    fn redacted_codex_config_omits_default_compaction_window_and_includes_override() {
+        let default_cfg = Config::default();
+        let default_redacted = default_cfg.redacted_with_all_auth(None, None, None, None);
+        assert_eq!(default_redacted.providers.codex.compaction_window, None);
+        let default_val = serde_json::to_value(&default_redacted).expect("serialize default");
+        assert!(
+            default_val["providers"]["codex"]
+                .get("compaction_window")
+                .is_none(),
+            "compaction_window must be omitted when None: {default_val}"
+        );
+
+        let mut custom_cfg = Config::default();
+        custom_cfg.providers.codex.compaction_window = Some(500_000);
+        let custom_redacted = custom_cfg.redacted_with_all_auth(None, None, None, None);
+        assert_eq!(
+            custom_redacted.providers.codex.compaction_window,
+            Some(500_000)
+        );
+        let custom_val = serde_json::to_value(&custom_redacted).expect("serialize custom");
+        assert_eq!(
+            custom_val["providers"]["codex"]["compaction_window"],
+            serde_json::json!(500_000)
         );
     }
 

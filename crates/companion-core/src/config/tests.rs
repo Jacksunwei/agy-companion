@@ -1720,6 +1720,7 @@ fn codex_config_defaults_additive_v1_load_validation_and_transactional_patch() {
                     "gpt-6-luna".to_string(),
                 ]),
                 timeout_secs: Some(120),
+                compaction_window: None,
             }),
             ollama: None,
             ollama_local: None,
@@ -1758,6 +1759,130 @@ fn codex_config_defaults_additive_v1_load_validation_and_transactional_patch() {
         .expect_err("gemini collision in codex patch must fail");
     assert!(matches!(err, CoreError::InvalidModel { .. }));
     assert_eq!(cfg, before, "failed codex patch must roll back completely");
+}
+
+#[test]
+fn codex_compaction_window_config_defaults_serialize_validate_and_transactional_patch() {
+    let def = Config::default();
+    assert_eq!(def.providers.codex.compaction_window, None);
+    assert_eq!(
+        def.providers.codex.effective_compaction_window(),
+        DEFAULT_CODEX_COMPACTION_WINDOW
+    );
+    assert_eq!(def.providers.codex.effective_compaction_window(), 258_000);
+    let def_json = serde_json::to_value(&def).expect("serialize default config");
+    assert!(
+        def_json["providers"]["codex"]
+            .get("compaction_window")
+            .is_none(),
+        "default config must omit compaction_window: {def_json}"
+    );
+
+    // from_json_str propagates valid compaction_window and rejects out-of-range values.
+    let valid_json = r#"{
+        "schema_version": 1,
+        "providers": {
+            "codex": {
+                "compaction_window": 500000
+            }
+        }
+    }"#;
+    let parsed = Config::from_json_str(valid_json, Path::new("codex-ctx.json"))
+        .expect("valid compaction_window loads");
+    assert_eq!(parsed.providers.codex.compaction_window, Some(500_000));
+    assert_eq!(
+        parsed.providers.codex.effective_compaction_window(),
+        500_000
+    );
+
+    for bad_val in [0_u64, 1_000_u64, 63_999_u64, 783_701_u64, 2_000_000_u64] {
+        let bad_json = format!(
+            r#"{{"schema_version":1,"providers":{{"codex":{{"compaction_window":{bad_val}}}}}}}"#
+        );
+        assert!(
+            matches!(
+                Config::from_json_str(&bad_json, Path::new("bad-ctx.json")),
+                Err(CoreError::InvalidField { ref field, .. }) if field == "codex.compaction_window"
+            ),
+            "expected InvalidField from from_json_str for {bad_val}"
+        );
+
+        let mut direct = Config::default();
+        direct.providers.codex.compaction_window = Some(bad_val);
+        assert!(
+            matches!(
+                direct.validate(),
+                Err(CoreError::InvalidField { ref field, .. }) if field == "codex.compaction_window"
+            ),
+            "expected InvalidField from Config::validate for {bad_val}"
+        );
+    }
+
+    for malformed in ["-1", r#""258k""#] {
+        let bad_json = format!(
+            r#"{{"schema_version":1,"providers":{{"codex":{{"compaction_window":{malformed}}}}}}}"#
+        );
+        assert!(
+            matches!(
+                Config::from_json_str(&bad_json, Path::new("malformed-ctx.json")),
+                Err(CoreError::ParseConfig { .. })
+            ),
+            "expected ParseConfig from from_json_str for {malformed}"
+        );
+    }
+
+    // apply_patch persists Some(500_000), Some(783_700), None, and rolls back on invalid.
+    let mut cfg = Config::default();
+    for (patch_val, expected_opt, expected_eff) in [
+        (Some(500_000), Some(500_000), 500_000),
+        (Some(783_700), Some(783_700), 783_700),
+        (None, None, 258_000),
+    ] {
+        cfg.apply_patch(ConfigPatch {
+            providers: Some(ProvidersConfigPatch {
+                codex: Some(CodexConfigPatch {
+                    compaction_window: Some(patch_val),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .expect("valid compaction_window patch succeeds");
+        assert_eq!(cfg.providers.codex.compaction_window, expected_opt);
+        assert_eq!(
+            cfg.providers.codex.effective_compaction_window(),
+            expected_eff
+        );
+    }
+
+    let before = cfg.clone();
+    for invalid in [63_999_u64, 783_701_u64] {
+        let err = cfg
+            .apply_patch(ConfigPatch {
+                providers: Some(ProvidersConfigPatch {
+                    gemini: Some(GeminiConfigPatch {
+                        timeout_secs: Some(300),
+                        ..Default::default()
+                    }),
+                    codex: Some(CodexConfigPatch {
+                        compaction_window: Some(Some(invalid)),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            })
+            .expect_err("out-of-range compaction_window patch must fail");
+        assert!(matches!(
+            err,
+            CoreError::InvalidField { ref field, .. } if field == "codex.compaction_window"
+        ));
+        assert_eq!(
+            cfg, before,
+            "failed compaction_window patch must roll back completely"
+        );
+    }
 }
 
 #[test]

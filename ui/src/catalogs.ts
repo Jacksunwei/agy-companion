@@ -136,6 +136,27 @@ export const DEFAULT_CODEX_MODEL_PRESETS: ReadonlyArray<ModelPreset> =
     short_label: m.label,
   }));
 
+export const DEFAULT_CODEX_COMPACTION_WINDOW = 258_000;
+
+export interface CodexCompactionOption {
+  tokens: number;
+  label: string;
+  sublabel: string;
+  recommended: boolean;
+}
+
+export const CODEX_COMPACTION_OPTIONS: ReadonlyArray<CodexCompactionOption> = [
+  { tokens: 258_000, label: "258k", sublabel: "Recommended", recommended: true },
+  { tokens: 500_000, label: "500k", sublabel: "Medium", recommended: false },
+  { tokens: 783_700, label: "784k", sublabel: "Max", recommended: false },
+];
+
+export function formatCodexCompactionLabel(tokens: number): string {
+  const preset = CODEX_COMPACTION_OPTIONS.find((opt) => opt.tokens === tokens);
+  if (preset) return preset.label;
+  return `${Math.round(tokens / 1000)}k`;
+}
+
 export const DEFAULT_CODEX_CONFIG: RedactedCodexConfig = {
   base_url: "https://chatgpt.com/backend-api/codex",
   default_model: "gpt-6.2-sol",

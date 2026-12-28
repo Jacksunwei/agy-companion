@@ -30,13 +30,14 @@ use crate::auth::{CodexCredentials, GeminiCredentials, OllamaCredentials, OpenRo
 use crate::fs_safe::{self, FsError, SymlinkPolicy};
 pub use crate::models::DEFAULT_OLLAMA_LOCAL_BASE_URL;
 use crate::models::{
-    DEFAULT_CODEX_MODEL, DEFAULT_GEMINI_MODEL, DEFAULT_OLLAMA_MODEL,
-    MAX_OLLAMA_LOCAL_ENABLED_MODELS, default_enabled_codex_models, default_enabled_gemini_models,
-    default_enabled_ollama_models, default_enabled_openrouter_models,
-    normalize_codex_config_model_id, normalize_enabled_codex_models,
-    normalize_enabled_gemini_models, normalize_enabled_ollama_local_models,
-    normalize_enabled_ollama_models, normalize_enabled_openrouter_models,
-    normalize_ollama_config_model_id, validate_codex_model, validate_gemini_model,
+    DEFAULT_CODEX_COMPACTION_WINDOW, DEFAULT_CODEX_MODEL, DEFAULT_GEMINI_MODEL,
+    DEFAULT_OLLAMA_MODEL, MAX_OLLAMA_LOCAL_ENABLED_MODELS, default_enabled_codex_models,
+    default_enabled_gemini_models, default_enabled_ollama_models,
+    default_enabled_openrouter_models, normalize_codex_config_model_id,
+    normalize_enabled_codex_models, normalize_enabled_gemini_models,
+    normalize_enabled_ollama_local_models, normalize_enabled_ollama_models,
+    normalize_enabled_openrouter_models, normalize_ollama_config_model_id,
+    validate_codex_compaction_window, validate_codex_model, validate_gemini_model,
     validate_ollama_local_model_id, validate_ollama_local_num_ctx, validate_ollama_model,
     validate_openrouter_config_model_id,
 };
@@ -302,6 +303,8 @@ pub struct CodexConfig {
     #[serde(default = "default_enabled_codex_models")]
     pub enabled_models: Vec<String>,
     pub timeout_secs: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction_window: Option<u64>,
 }
 
 impl Default for CodexConfig {
@@ -311,7 +314,15 @@ impl Default for CodexConfig {
             default_model: DEFAULT_CODEX_MODEL.to_string(),
             enabled_models: default_enabled_codex_models(),
             timeout_secs: DEFAULT_TIMEOUT_SECS,
+            compaction_window: None,
         }
+    }
+}
+
+impl CodexConfig {
+    pub fn effective_compaction_window(&self) -> u64 {
+        self.compaction_window
+            .unwrap_or(DEFAULT_CODEX_COMPACTION_WINDOW)
     }
 }
 
@@ -513,6 +524,7 @@ pub struct CodexConfigPatch {
     pub default_model: Option<String>,
     pub enabled_models: Option<Vec<String>>,
     pub timeout_secs: Option<u64>,
+    pub compaction_window: Option<Option<u64>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -586,6 +598,9 @@ impl Config {
             validate_codex_model(model)?;
         }
         validate_upstream_url(&self.providers.codex.base_url)?;
+        if let Some(compaction_window) = self.providers.codex.compaction_window {
+            validate_codex_compaction_window(compaction_window)?;
+        }
 
         validate_ollama_model(&self.providers.ollama.default_model)?;
         for model in &self.providers.ollama.enabled_models {
@@ -699,6 +714,7 @@ impl Config {
                     account_hint: codex_account_hint,
                     plan_type: codex_plan_type,
                     expires_at_ms: codex_expires_at_ms,
+                    compaction_window: self.providers.codex.compaction_window,
                 },
                 ollama: RedactedOllamaConfig {
                     base_url: self.providers.ollama.base_url.clone(),
@@ -801,6 +817,7 @@ impl Config {
                     default_model: codex_default_model,
                     enabled_models: codex_enabled_models,
                     timeout_secs: raw_cfg.providers.codex.timeout_secs,
+                    compaction_window: raw_cfg.providers.codex.compaction_window,
                 },
                 ollama: OllamaConfig {
                     base_url: raw_cfg.providers.ollama.base_url,
@@ -931,6 +948,12 @@ impl Config {
                         return Err(CoreError::InvalidTimeout);
                     }
                     next.providers.codex.timeout_secs = secs;
+                }
+                if let Some(window_opt) = codex.compaction_window {
+                    if let Some(tokens) = window_opt {
+                        validate_codex_compaction_window(tokens)?;
+                    }
+                    next.providers.codex.compaction_window = window_opt;
                 }
             }
             if let Some(opencode_go) = providers.opencode_go {

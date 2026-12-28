@@ -72,6 +72,7 @@ pub(super) struct RawCodexConfig {
     pub(super) default_model: String,
     pub(super) enabled_models: Vec<String>,
     pub(super) timeout_secs: u64,
+    pub(super) compaction_window: Option<u64>,
 }
 
 impl Default for RawCodexConfig {
@@ -81,6 +82,7 @@ impl Default for RawCodexConfig {
             default_model: DEFAULT_CODEX_MODEL.to_string(),
             enabled_models: default_enabled_codex_models(),
             timeout_secs: DEFAULT_TIMEOUT_SECS,
+            compaction_window: None,
         }
     }
 }

@@ -623,6 +623,7 @@ async fn save_settings_codex_patch_persists_and_rejects_invalid_atomically() {
                             "gpt-6.1-terra".to_string(),
                         ]),
                         base_url: None,
+                        compaction_window: None,
                     }),
                     ..Default::default()
                 }),
@@ -655,6 +656,75 @@ async fn save_settings_codex_patch_persists_and_rejects_invalid_atomically() {
         .await
         .expect("pause codex models");
     assert!(paused.config.providers.codex.enabled_models.is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn save_settings_codex_compaction_window_persists_clears_and_rejects_invalid_and_unknown() {
+    assert!(
+        serde_json::from_str::<SaveSettingsArgs>(
+            r#"{"providers":{"codex":{"compaction_window":500000,"unknown_codex_field":1}}}"#
+        )
+        .is_err(),
+        "SaveSettingsArgs must deny unknown fields inside providers.codex"
+    );
+
+    let tmp = TempDir::new().expect("tempdir");
+    let cfg_path = tmp.path().join("config.json");
+    let server = isolated_ui_server(&tmp, cfg_path.clone());
+
+    // Patch containing ONLY `{ "providers": { "codex": { "compaction_window": 500000 } } }`.
+    let args: SaveSettingsArgs =
+        serde_json::from_str(r#"{"providers":{"codex":{"compaction_window":500000}}}"#)
+            .expect("deserialize compaction_window patch");
+    let saved = server
+        .save_settings_snapshot(args, None)
+        .await
+        .expect("save compaction_window 500000");
+    assert_eq!(
+        saved.config.providers.codex.compaction_window,
+        Some(500_000)
+    );
+    let on_disk_raw = fs::read_to_string(&cfg_path).expect("read config.json");
+    let on_disk: Value = serde_json::from_str(&on_disk_raw).expect("parse config.json");
+    assert_eq!(on_disk["providers"]["codex"]["compaction_window"], 500_000);
+
+    // Out-of-range values fail without mutating config.json.
+    for invalid in [63_999_u64, 783_701_u64] {
+        let invalid_args: SaveSettingsArgs = serde_json::from_str(&format!(
+            r#"{{"providers":{{"codex":{{"compaction_window":{invalid}}}}}}}"#
+        ))
+        .expect("deserialize invalid compaction_window");
+        assert!(
+            server
+                .save_settings_snapshot(invalid_args, None)
+                .await
+                .is_err(),
+            "out-of-range compaction_window {invalid} must fail"
+        );
+        assert_eq!(
+            fs::read_to_string(&cfg_path).expect("re-read config.json"),
+            on_disk_raw,
+            "failed save must not mutate config.json"
+        );
+    }
+
+    // Explicit JSON null clears compaction_window back to None and omits it from config.json.
+    let clear_args: SaveSettingsArgs =
+        serde_json::from_str(r#"{"providers":{"codex":{"compaction_window":null}}}"#)
+            .expect("deserialize null compaction_window");
+    let cleared = server
+        .save_settings_snapshot(clear_args, None)
+        .await
+        .expect("clear compaction_window");
+    assert_eq!(cleared.config.providers.codex.compaction_window, None);
+    let cleared_disk: Value =
+        serde_json::from_str(&fs::read_to_string(&cfg_path).expect("read cleared config.json"))
+            .expect("parse cleared config.json");
+    assert!(
+        cleared_disk["providers"]["codex"]
+            .get("compaction_window")
+            .is_none()
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

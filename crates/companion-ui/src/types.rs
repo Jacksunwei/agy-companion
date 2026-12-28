@@ -653,6 +653,8 @@ pub struct CodexSettingsPatch {
     pub base_url: Option<String>,
     pub default_model: Option<String>,
     pub enabled_models: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "deserialize_double_option_u64")]
+    pub compaction_window: Option<Option<u64>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -748,6 +750,7 @@ impl From<CodexSettingsPatch> for CodexConfigPatch {
             default_model: patch.default_model,
             enabled_models: patch.enabled_models,
             timeout_secs: None,
+            compaction_window: patch.compaction_window,
         }
     }
 }
@@ -833,7 +836,10 @@ impl SaveSettingsArgs {
                 .as_ref()
                 .and_then(|p| p.codex.as_ref())
                 .is_some_and(|c| {
-                    c.base_url.is_some() || c.default_model.is_some() || c.enabled_models.is_some()
+                    c.base_url.is_some()
+                        || c.default_model.is_some()
+                        || c.enabled_models.is_some()
+                        || c.compaction_window.is_some()
                 })
             || self
                 .providers

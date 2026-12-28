@@ -3,10 +3,12 @@ import {
   CURATED_MODEL_CATALOG,
   CURATED_OLLAMA_MODEL_CATALOG,
   CURATED_OPENROUTER_MODEL_CATALOG,
+  DEFAULT_CODEX_COMPACTION_WINDOW,
   DEFAULT_ENABLED_CODEX_MODELS,
   DEFAULT_ENABLED_MODELS,
   DEFAULT_ENABLED_OLLAMA_MODELS,
   DEFAULT_ENABLED_OPENROUTER_MODELS,
+  formatCodexCompactionLabel,
 } from "./catalogs.ts";
 import type { CodexSettingsActions } from "./codex_settings.ts";
 import {
@@ -46,6 +48,7 @@ import type {
 } from "./transport.ts";
 import type {
   AppState,
+  CodexSettingsPatch,
   CuratedModelInfo,
   InlineFeedback,
   SaveSettingsArgs,
@@ -97,6 +100,7 @@ type KeyProviderId = "gemini" | "ollama" | "openrouter";
 type ModelFeedbackField =
   | "modelFeedback"
   | "codexModelFeedback"
+  | "codexCompactionFeedback"
   | "ollamaModelFeedback"
   | "openrouterModelFeedback";
 
@@ -131,6 +135,7 @@ export function createProviderActions(deps: ProviderActionsDeps): ProviderAction
   const modelFeedbackTimers: Record<ModelFeedbackField, ReturnType<typeof createAutoDismissTimer>> = {
     modelFeedback: createAutoDismissTimer(),
     codexModelFeedback: createAutoDismissTimer(),
+    codexCompactionFeedback: createAutoDismissTimer(),
     ollamaModelFeedback: createAutoDismissTimer(),
     openrouterModelFeedback: createAutoDismissTimer(),
   };
@@ -157,27 +162,15 @@ export function createProviderActions(deps: ProviderActionsDeps): ProviderAction
     };
   }
 
-  const setKeyFeedback = makeFeedbackSetter(
-    keyFeedbackTimer,
-    () => state.keyFeedback,
-    (v) => {
-      state.keyFeedback = v;
-    },
-  );
-  const setCodexFeedback = makeFeedbackSetter(
-    codexFeedbackTimer,
-    () => state.codexFeedback,
-    (v) => {
-      state.codexFeedback = v;
-    },
-  );
-  const setOllamaKeyFeedback = makeFeedbackSetter(
-    ollamaKeyFeedbackTimer,
-    () => state.ollamaKeyFeedback,
-    (v) => {
-      state.ollamaKeyFeedback = v;
-    },
-  );
+  const setKeyFeedback = makeFeedbackSetter(keyFeedbackTimer, () => state.keyFeedback, (v) => {
+    state.keyFeedback = v;
+  });
+  const setCodexFeedback = makeFeedbackSetter(codexFeedbackTimer, () => state.codexFeedback, (v) => {
+    state.codexFeedback = v;
+  });
+  const setOllamaKeyFeedback = makeFeedbackSetter(ollamaKeyFeedbackTimer, () => state.ollamaKeyFeedback, (v) => {
+    state.ollamaKeyFeedback = v;
+  });
   const setOpenRouterKeyFeedback = makeFeedbackSetter(
     openrouterKeyFeedbackTimer,
     () => state.openrouterKeyFeedback ?? null,
@@ -744,33 +737,24 @@ export function createProviderActions(deps: ProviderActionsDeps): ProviderAction
     },
   };
 
-  async function saveCodexModels(nextModels: string[], successText: string | null): Promise<void> {
+  async function saveCodexPatch(
+    patch: CodexSettingsPatch,
+    feedbackField: "codexModelFeedback" | "codexCompactionFeedback",
+    successFeedback: (snap: SettingsSnapshot) => InlineFeedback | null,
+  ): Promise<void> {
     if (!state.connected || state.standalone || isWriteInFlight(state)) return;
     state.snapshotEpoch += 1;
     state.codexBusy = true;
     deps.updateSettingsViews();
 
-    const args: SaveSettingsArgs = {
-      providers: { codex: { enabled_models: nextModels } },
-    };
+    const args: SaveSettingsArgs = { providers: { codex: patch } };
     const outcome = await deps.callTool("save_settings", args, parseSettingsSnapshot);
     state.codexBusy = false;
     if (deps.isDestroyed()) return;
 
     if (outcome.ok) {
       state.snapshotEpoch += 1;
-      const count = outcome.data.config.providers.codex.enabled_models.length;
-      setModelFeedback(
-        "codexModelFeedback",
-        count > 0
-          ? {
-              tone: "ok",
-              text:
-                successText ??
-                `Saved \u00b7 ${count} ${count === 1 ? "model" : "models"} enabled`,
-            }
-          : null,
-      );
+      setModelFeedback(feedbackField, successFeedback(outcome.data));
       if (outcome.data.config.providers.codex.authenticated) {
         state.catalogRefreshReminder = createCatalogRefreshReminder(
           state.snapshot,
@@ -780,7 +764,7 @@ export function createProviderActions(deps: ProviderActionsDeps): ProviderAction
       }
       deps.applySnapshot(outcome.data);
     } else {
-      setModelFeedback("codexModelFeedback", { tone: "err", text: outcome.error });
+      setModelFeedback(feedbackField, { tone: "err", text: outcome.error });
       deps.renderAll();
     }
   }
@@ -989,6 +973,7 @@ export function createProviderActions(deps: ProviderActionsDeps): ProviderAction
           state.snapshot = { ...state.snapshot, codex_usage_limits: null };
         }
         setCodexFeedback(null);
+        setModelFeedback("codexCompactionFeedback", null);
         deps.updateSettingsViews();
 
         const outcome = await deps.callTool("disconnect_codex", {}, parseSettingsSnapshot);
@@ -1017,19 +1002,30 @@ export function createProviderActions(deps: ProviderActionsDeps): ProviderAction
       })();
     },
     onToggleCodexModel: (modelId) => {
-      const current = state.snapshot?.config.providers.codex.enabled_models ?? [
-        ...DEFAULT_ENABLED_CODEX_MODELS,
-      ];
-      void saveCodexModels(
-        toggleEnabledModel(current, modelId, CURATED_CODEX_MODEL_CATALOG),
-        null,
+      const current = state.snapshot?.config.providers.codex.enabled_models ?? [...DEFAULT_ENABLED_CODEX_MODELS];
+      void saveCodexPatch(
+        { enabled_models: toggleEnabledModel(current, modelId, CURATED_CODEX_MODEL_CATALOG) },
+        "codexModelFeedback",
+        (snap) => {
+          const count = snap.config.providers.codex.enabled_models.length;
+          return count > 0 ? { tone: "ok", text: `Saved \u00b7 ${count} ${count === 1 ? "model" : "models"} enabled` } : null;
+        },
       );
     },
     onRestoreDefaultCodexModels: () => {
-      void saveCodexModels(
-        [...DEFAULT_ENABLED_CODEX_MODELS],
-        `Restored default Codex models (${DEFAULT_ENABLED_CODEX_MODELS.length} enabled)`,
+      void saveCodexPatch({ enabled_models: [...DEFAULT_ENABLED_CODEX_MODELS] }, "codexModelFeedback", (snap) =>
+        snap.config.providers.codex.enabled_models.length > 0
+          ? { tone: "ok", text: `Restored default Codex models (${DEFAULT_ENABLED_CODEX_MODELS.length} enabled)` }
+          : null,
       );
+    },
+    onSelectCodexCompactionWindow: (tokens) => {
+      const current = state.snapshot?.config.providers.codex.compaction_window ?? DEFAULT_CODEX_COMPACTION_WINDOW;
+      if (tokens === current) return;
+      void saveCodexPatch({ compaction_window: tokens }, "codexCompactionFeedback", (snap) => {
+        const saved = snap.config.providers.codex.compaction_window ?? DEFAULT_CODEX_COMPACTION_WINDOW;
+        return { tone: "ok", text: `Saved \u00b7 ${formatCodexCompactionLabel(saved)}` };
+      });
     },
   };
 

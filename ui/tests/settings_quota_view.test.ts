@@ -65,6 +65,7 @@ describe("Quota views & Antigravity subscription", () => {
       assert.ok(limits && !limits.hidden);
       assert.deepEqual(card.querySelectorAll("h4").map((heading) => heading.textContent), [
         "Enabled models",
+        "Context window",
         "Usage limits",
       ]);
       const grid = limits.querySelector(".quota-grid");

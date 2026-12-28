@@ -568,6 +568,9 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       snap,
     );
 
+    if (!snap.config.providers.codex.authenticated) {
+      state.codexCompactionFeedback = null;
+    }
     if (!snap.codex_login_pending) {
       if (state.codexAuthorizeUrl !== null) {
         state.codexAuthorizeUrl = null;

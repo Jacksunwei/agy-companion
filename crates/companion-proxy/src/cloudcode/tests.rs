@@ -3449,7 +3449,7 @@ fn merge_available_models_multi_provider_allocates_35_slots_with_explicit_codex_
             .expect("codex checkpointer stringValue");
         let checkpointer: Value =
             serde_json::from_str(checkpointer_raw).expect("valid checkpointer JSON");
-        assert_eq!(checkpointer["maxTokenLimit"], 783_700);
+        assert_eq!(checkpointer["maxTokenLimit"], 258_000);
     }
 
     // Grouped models include Codex base entries with proper display names.
@@ -3561,6 +3561,65 @@ fn merge_available_models_multi_provider_fallback_codex_sets_computed_compaction
     let checkpointer: Value =
         serde_json::from_str(checkpointer_raw).expect("valid fallback checkpointer JSON");
     assert_eq!(checkpointer["maxTokenLimit"], 122_400);
+}
+
+#[test]
+fn merge_available_models_with_codex_compaction_applies_presets_and_clamps_fallback() {
+    let upstream = json!({
+        "models": {},
+        "agentModelSorts": [{
+            "displayName": "Recommended",
+            "groups": [{ "displayName": "Models", "modelIds": [] }]
+        }]
+    });
+    let upstream_bytes = serde_json::to_vec(&upstream).unwrap();
+    let codex_models = vec!["gpt-6.2-sol".to_string(), "gpt-6.3-preview".to_string()];
+
+    for (configured, expected_curated) in [
+        (None, 258_000u64),
+        (Some(258_000), 258_000),
+        (Some(500_000), 500_000),
+        (Some(783_700), 783_700),
+    ] {
+        let merged_bytes = merge_available_models_with_codex_compaction(
+            &upstream_bytes,
+            &[],
+            "",
+            &codex_models,
+            "gpt-6.2-sol",
+            &[],
+            "",
+            &[],
+            &HashMap::new(),
+            &[],
+            &[],
+            &HashMap::new(),
+            None,
+            configured,
+        )
+        .expect("merge with codex compaction succeeds");
+        let merged: Value = serde_json::from_slice(&merged_bytes).unwrap();
+
+        let curated_raw = merged["models"]["companion/gpt-6.2-sol-high"]["modelExperiments"]
+            ["experiments"]["CASCADE_USE_EXPERIMENT_CHECKPOINTER"]["stringValue"]
+            .as_str()
+            .expect("curated codex checkpointer");
+        let curated_ckpt: Value = serde_json::from_str(curated_raw).unwrap();
+        assert_eq!(
+            curated_ckpt["maxTokenLimit"], expected_curated,
+            "curated gpt-6.2-sol maxTokenLimit for configured={configured:?}"
+        );
+
+        let fallback_raw = merged["models"]["companion/gpt-6.3-preview-high"]["modelExperiments"]
+            ["experiments"]["CASCADE_USE_EXPERIMENT_CHECKPOINTER"]["stringValue"]
+            .as_str()
+            .expect("fallback codex checkpointer");
+        let fallback_ckpt: Value = serde_json::from_str(fallback_raw).unwrap();
+        assert_eq!(
+            fallback_ckpt["maxTokenLimit"], 122_400,
+            "fallback uncurated codex model must remain clamped to 122_400 for configured={configured:?}"
+        );
+    }
 }
 
 #[test]
