@@ -484,6 +484,11 @@ mod tests {
 
     use super::*;
 
+    fn tilde_path(parts: &[&str]) -> String {
+        let sep = std::path::MAIN_SEPARATOR.to_string();
+        format!("~{sep}{}", parts.join(&sep))
+    }
+
     fn sample_install_report() -> InstallReport {
         InstallReport {
             ok: true,
@@ -792,8 +797,11 @@ mod tests {
         assert!(!plain.contains("\x1b["));
         assert!(plain.contains("OK Antigravity Companion v1.1.0 installed"));
         assert!(plain.contains("Proxy      * running at http://127.0.0.1:24141"));
-        assert!(plain.contains("Launcher   enabled (~/.zshrc)"));
-        assert!(plain.contains("Plugin     ~/.gemini/config/plugins/agy-companion"));
+        assert!(plain.contains(&format!("Launcher   enabled ({})", tilde_path(&[".zshrc"]))));
+        assert!(plain.contains(&format!(
+            "Plugin     {}",
+            tilde_path(&[".gemini", "config", "plugins", "agy-companion"])
+        )));
         assert!(plain.contains("> Next step"));
         assert!(plain.contains("Uninstall anytime: agy-companion uninstall"));
 
@@ -860,7 +868,10 @@ mod tests {
         let out = String::from_utf8(buf).unwrap();
         assert!(out.contains("upgraded & running at http://127.0.0.1:24142"));
         assert!(out.contains("(auto-selected; default 24141 in use)"));
-        assert!(out.contains("manual setup required (~/.zshrc)"));
+        assert!(out.contains(&format!(
+            "manual setup required ({})",
+            tilde_path(&[".zshrc"])
+        )));
         assert!(!out.contains("ManualRequired"));
         assert!(out.contains("source ~/.local/share/agy-companion/env.sh"));
         assert!(out.contains("! warning: sample warning"));
@@ -915,9 +926,15 @@ mod tests {
         assert!(out.contains("> Dry run (no files modified, no processes stopped)"));
         assert!(out.contains("Plugin removed   yes"));
         assert!(out.contains("Proxy stopped    no"));
-        assert!(out.contains("- ~/.config/agy-companion/config.json"));
-        assert!(out.contains("- ~/.local/share/agy-companion/proxy.log"));
-        assert!(out.contains("- ~/.zshrc"));
+        assert!(out.contains(&format!(
+            "- {}",
+            tilde_path(&[".config", "agy-companion", "config.json"])
+        )));
+        assert!(out.contains(&format!(
+            "- {}",
+            tilde_path(&[".local", "share", "agy-companion", "proxy.log"])
+        )));
+        assert!(out.contains(&format!("- {}", tilde_path(&[".zshrc"]))));
         assert!(out.contains("! warning: could not stop pid"));
 
         let mut color_buf = Vec::new();
