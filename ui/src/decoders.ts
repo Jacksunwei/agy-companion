@@ -49,6 +49,7 @@ import type {
   GetOpenRouterKeyResult,
   GetOpenRouterModelsResult,
   HostPlatform,
+  HostSurface,
   InstallChannel,
   IntegrationState,
   LauncherIntegrationStatus,
@@ -105,6 +106,13 @@ export function normalizeHostPlatform(raw: unknown): HostPlatform {
   if (/Windows/i.test(ua)) return "windows";
   if (/Mac|Darwin/i.test(ua)) return "macos";
   return "linux";
+}
+
+export function normalizeHostSurface(raw: unknown): HostSurface {
+  if (raw === "desktop_sidecar" || raw === "hub_sidecar" || raw === "standalone_browser") {
+    return raw;
+  }
+  return "desktop_sidecar";
 }
 
 function asIntegrationState(raw: unknown): IntegrationState | null {
@@ -893,6 +901,7 @@ export function parseSettingsSnapshot(raw: unknown): SettingsSnapshot | null {
     codexLoginPending = parsedPending;
   }
   const platform = normalizeHostPlatform(raw.platform);
+  const hostSurface = normalizeHostSurface(raw.host_surface);
   const accountPlan = parseAccountPlanStatus(raw.account_plan);
   const topRss = lenientOptionalNumber(raw.proxy_rss_bytes);
   const proxyRssBytes = topRss !== null ? topRss : (stats?.proxy_rss_bytes ?? null);
@@ -932,6 +941,7 @@ export function parseSettingsSnapshot(raw: unknown): SettingsSnapshot | null {
     antigravity_subscription: parseAntigravitySubscription(raw.antigravity_subscription),
     antigravity_subscription_state: asAntigravitySubscriptionState(raw.antigravity_subscription_state),
     platform,
+    host_surface: hostSurface,
     account_plan: accountPlan,
     proxy_rss_bytes: proxyRssBytes,
     ls_telemetry_active: lsTelemetryActive,

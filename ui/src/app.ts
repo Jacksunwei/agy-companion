@@ -377,6 +377,9 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     root,
     typeof window.matchMedia === "function" ? (q) => window.matchMedia(q) : null,
   );
+  if (sidecarCtx?.initialTheme) {
+    themeCtrl.applyHostTheme(sidecarCtx.initialTheme);
+  }
 
   /* =========================================================================
    * RENDERERS (IN-PLACE FOR HEADER, SETTINGS & FOOTER; REBUILD MONITOR/USAGE)
@@ -932,7 +935,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       state.snapshotEpoch += 1;
       state.disableProxyConfirmOpen = false;
       const platform = outcome.data.platform;
-      const reopen = quitReopenSentence(platform);
+      const reopen = quitReopenSentence(platform, outcome.data.host_surface ?? "desktop_sidecar");
       state.advFeedback = enabled
         ? { tone: "warn", text: `Proxy re-enabled \u2014 ${reopen}` }
         : {

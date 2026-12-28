@@ -3,7 +3,7 @@ use std::sync::Arc;
 use tokio::sync::watch;
 
 use crate::process::{
-    WatchedProcessIdentity, current_parent_pid, find_antigravity_ancestor_pid,
+    HostAncestor, HostKind, WatchedProcessIdentity, current_parent_pid, find_host_ancestor,
     is_watched_process_alive, snapshot_watched_process,
 };
 
@@ -41,7 +41,8 @@ pub(crate) enum ParentHandleOutcome {
 
 pub(crate) trait ParentWatchPlatform: Send + Sync {
     fn current_ppid(&self) -> Option<u32>;
-    fn find_antigravity_ancestor_pid(&self) -> Option<u32>;
+    fn find_host_ancestor(&self) -> Option<HostAncestor>;
+    fn sidecar_fallback_host_kind(&self) -> Option<HostKind>;
     fn snapshot_process(&self, pid: u32) -> Option<WatchedProcessIdentity>;
     fn is_process_alive(&self, id: &WatchedProcessIdentity) -> bool;
     fn open_parent_handle(&self, ppid: u32) -> ParentHandleOutcome;
@@ -54,8 +55,20 @@ impl ParentWatchPlatform for RealParentWatchPlatform {
         current_parent_pid()
     }
 
-    fn find_antigravity_ancestor_pid(&self) -> Option<u32> {
-        find_antigravity_ancestor_pid()
+    fn find_host_ancestor(&self) -> Option<HostAncestor> {
+        find_host_ancestor()
+    }
+
+    fn sidecar_fallback_host_kind(&self) -> Option<HostKind> {
+        crate::sidecar_ui::SidecarUiConfig::from_env()?;
+        let kind = if crate::sidecar_ui::surface::detect_sidecar_host_surface()
+            == companion_ui::types::HostSurface::HubSidecar
+        {
+            HostKind::Hub
+        } else {
+            HostKind::Desktop
+        };
+        Some(kind)
     }
 
     fn snapshot_process(&self, pid: u32) -> Option<WatchedProcessIdentity> {
@@ -102,7 +115,7 @@ pub(crate) struct AdoptParentWatcher {
     initial_ppid: Option<u32>,
     watch_rx: Option<watch::Receiver<bool>>,
     fallback_parent_identity: Option<WatchedProcessIdentity>,
-    antigravity_ancestor_pid: Option<u32>,
+    host_ancestor: Option<HostAncestor>,
     antigravity_ancestor: Option<WatchedProcessIdentity>,
     tick_count: u32,
 }
@@ -124,7 +137,7 @@ impl AdoptParentWatcher {
                     initial_ppid: None,
                     watch_rx: None,
                     fallback_parent_identity: None,
-                    antigravity_ancestor_pid: None,
+                    host_ancestor: None,
                     antigravity_ancestor: None,
                     tick_count: 0,
                 })
@@ -152,16 +165,24 @@ impl AdoptParentWatcher {
             None => (None, None),
         };
 
-        let antigravity_ancestor_pid = platform.find_antigravity_ancestor_pid();
-        let antigravity_ancestor = match antigravity_ancestor_pid {
-            Some(apid) if Some(apid) != initial_ppid => match platform.snapshot_process(apid) {
-                Some(identity) => Some(identity),
-                None => {
-                    return StartupParentCheck::AlreadyOrphaned(
-                        ParentExitReason::AntigravityAncestorExited { ancestor_pid: apid },
-                    );
+        let host_ancestor = platform.find_host_ancestor().or_else(|| {
+            platform
+                .sidecar_fallback_host_kind()
+                .and_then(|kind| initial_ppid.map(|pid| HostAncestor { pid, kind }))
+        });
+        let antigravity_ancestor = match host_ancestor {
+            Some(ancestor) if Some(ancestor.pid) != initial_ppid => {
+                match platform.snapshot_process(ancestor.pid) {
+                    Some(identity) => Some(identity),
+                    None => {
+                        return StartupParentCheck::AlreadyOrphaned(
+                            ParentExitReason::AntigravityAncestorExited {
+                                ancestor_pid: ancestor.pid,
+                            },
+                        );
+                    }
                 }
-            },
+            }
             _ => None,
         };
 
@@ -170,14 +191,14 @@ impl AdoptParentWatcher {
             initial_ppid,
             watch_rx,
             fallback_parent_identity,
-            antigravity_ancestor_pid,
+            host_ancestor,
             antigravity_ancestor,
             tick_count: 0,
         })
     }
 
-    pub(crate) fn antigravity_ancestor_pid(&self) -> Option<u32> {
-        self.antigravity_ancestor_pid
+    pub(crate) fn host_ancestor(&self) -> Option<HostAncestor> {
+        self.host_ancestor
     }
 
     pub(crate) fn has_parent_exited_fast(&self) -> Option<ParentExitReason> {
@@ -264,7 +285,8 @@ mod tests {
 
     struct MockPlatform {
         ppid: AtomicU32,
-        ancestor_pid: Option<u32>,
+        host_ancestor: Option<HostAncestor>,
+        sidecar_fallback_host_kind: Option<HostKind>,
         ancestor_alive: AtomicBool,
         alive_checks: AtomicU32,
         handle_mode: u8, // 0 = NotApplicable, 1 = Attached, 2 = Unavailable
@@ -273,10 +295,28 @@ mod tests {
 
     impl MockPlatform {
         fn new(ppid: u32, ancestor_pid: Option<u32>, handle_mode: u8) -> Arc<Self> {
+            Self::with_host(
+                ppid,
+                ancestor_pid.map(|pid| HostAncestor {
+                    pid,
+                    kind: HostKind::Desktop,
+                }),
+                None,
+                handle_mode,
+            )
+        }
+
+        fn with_host(
+            ppid: u32,
+            host_ancestor: Option<HostAncestor>,
+            sidecar_fallback_host_kind: Option<HostKind>,
+            handle_mode: u8,
+        ) -> Arc<Self> {
             let (watch_tx, _) = watch::channel(false);
             Arc::new(Self {
                 ppid: AtomicU32::new(ppid),
-                ancestor_pid,
+                host_ancestor,
+                sidecar_fallback_host_kind,
                 ancestor_alive: AtomicBool::new(true),
                 alive_checks: AtomicU32::new(0),
                 handle_mode,
@@ -296,8 +336,11 @@ mod tests {
         fn current_ppid(&self) -> Option<u32> {
             Some(self.ppid.load(Ordering::SeqCst))
         }
-        fn find_antigravity_ancestor_pid(&self) -> Option<u32> {
-            self.ancestor_pid
+        fn find_host_ancestor(&self) -> Option<HostAncestor> {
+            self.host_ancestor
+        }
+        fn sidecar_fallback_host_kind(&self) -> Option<HostKind> {
+            self.sidecar_fallback_host_kind
         }
         fn snapshot_process(&self, pid: u32) -> Option<WatchedProcessIdentity> {
             Some(WatchedProcessIdentity {
@@ -331,7 +374,66 @@ mod tests {
         // Normal post-exec_self_upgrade inherits live PPID 500 -> stays Live.
         let watcher = MockPlatform::new(500, Some(500), 0).capture_live().await;
         assert_eq!(watcher.has_parent_exited_fast(), None);
-        assert_eq!(watcher.antigravity_ancestor_pid(), Some(500));
+        assert_eq!(
+            watcher.host_ancestor(),
+            Some(HostAncestor {
+                pid: 500,
+                kind: HostKind::Desktop
+            })
+        );
+    }
+
+    #[tokio::test]
+    async fn sidecar_fallback_distinguishes_hub_and_desktop_only_when_ancestor_missing() {
+        // Ancestor lookup None + Hub fallback -> HostKind::Hub.
+        let hub_fallback = MockPlatform::with_host(777, None, Some(HostKind::Hub), 0)
+            .capture_live()
+            .await;
+        assert_eq!(
+            hub_fallback.host_ancestor(),
+            Some(HostAncestor {
+                pid: 777,
+                kind: HostKind::Hub
+            })
+        );
+
+        // Ancestor lookup None + Desktop fallback (e.g. Windows Desktop sidecar) -> HostKind::Desktop.
+        let desktop_fallback = MockPlatform::with_host(777, None, Some(HostKind::Desktop), 0)
+            .capture_live()
+            .await;
+        assert_eq!(
+            desktop_fallback.host_ancestor(),
+            Some(HostAncestor {
+                pid: 777,
+                kind: HostKind::Desktop
+            })
+        );
+
+        // Ancestor lookup None + no sidecar fallback -> None.
+        let no_port_watcher = MockPlatform::with_host(777, None, None, 0)
+            .capture_live()
+            .await;
+        assert_eq!(no_port_watcher.host_ancestor(), None);
+
+        // Explicit Desktop ancestor wins even when fallback says Hub.
+        let explicit_desktop = MockPlatform::with_host(
+            777,
+            Some(HostAncestor {
+                pid: 200,
+                kind: HostKind::Desktop,
+            }),
+            Some(HostKind::Hub),
+            0,
+        )
+        .capture_live()
+        .await;
+        assert_eq!(
+            explicit_desktop.host_ancestor(),
+            Some(HostAncestor {
+                pid: 200,
+                kind: HostKind::Desktop
+            })
+        );
     }
 
     #[cfg(unix)]
@@ -375,7 +477,13 @@ mod tests {
     async fn distinct_ancestor_polls_on_cadence_and_same_ppid_ancestor_skips_poll() {
         let mock = MockPlatform::new(500, Some(200), 0);
         let mut watcher = mock.capture_live().await;
-        assert_eq!(watcher.antigravity_ancestor_pid(), Some(200));
+        assert_eq!(
+            watcher.host_ancestor(),
+            Some(HostAncestor {
+                pid: 200,
+                kind: HostKind::Desktop
+            })
+        );
         mock.ancestor_alive.store(false, Ordering::SeqCst);
         for _ in 0..(ANCESTOR_POLL_EVERY_TICKS - 1) {
             assert_eq!(watcher.check_exit_on_tick().await, None);

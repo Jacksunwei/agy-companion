@@ -168,13 +168,12 @@ export function createAdvancedSettingsSection(
   // Inline 2-click Disable proxy confirm row
   const disableConfirmRow = el("div", "confirm-row");
   disableConfirmRow.hidden = true;
-  disableConfirmRow.append(
-    el(
-      "span",
-      null,
-      "Disable local proxy? Models won't load after you reopen Antigravity.",
-    ),
+  const disableConfirmText = el(
+    "span",
+    null,
+    "Disable local proxy? Models won't load after you reopen Antigravity.",
   );
+  disableConfirmRow.append(disableConfirmText);
   const confirmDisableBtn = el("button", "btn btn-danger-solid btn-sm", "Confirm disable");
   confirmDisableBtn.type = "button";
   confirmDisableBtn.addEventListener("click", () => actions.onDisableProxy());
@@ -196,6 +195,7 @@ export function createAdvancedSettingsSection(
   const update = (state: AppState, writeBusy: boolean): void => {
     const snap = state.snapshot;
     const platform = snap?.platform ?? "macos";
+    const hostSurface = snap?.host_surface ?? "desktop_sidecar";
     const canCall = state.connected && !state.standalone;
 
     if (advDetails.open !== state.advOpen) {
@@ -258,6 +258,13 @@ export function createAdvancedSettingsSection(
       const isEnabled = li?.enabled === true;
       const isHybrid = li?.hybrid_active === true;
 
+      disableConfirmText.textContent =
+        hostSurface === "hub_sidecar"
+          ? "Disable local proxy? Models won't load after you restart agy --hub."
+          : hostSurface === "standalone_browser"
+            ? "Disable local proxy? Models won't load in your next agy session."
+            : "Disable local proxy? Models won't load after you reopen Antigravity.";
+
       if (isManual) {
         proxyBadge.className = "tag tag-warn";
         proxyBadge.textContent = "Manual";
@@ -270,9 +277,19 @@ export function createAdvancedSettingsSection(
         disableConfirmRow.hidden = true;
       } else if (isEnabled) {
         proxyBadge.className = isHybrid ? "tag tag-ok" : "tag tag-warn";
-        proxyBadge.textContent = isHybrid ? "Active" : "Reopen Antigravity";
+        proxyBadge.textContent = isHybrid
+          ? "Active"
+          : hostSurface === "hub_sidecar"
+            ? "Restart agy --hub"
+            : hostSurface === "standalone_browser"
+              ? "Start new agy session"
+              : "Reopen Antigravity";
         proxySub.textContent =
-          "Not recommended to disable \u2014 Antigravity needs the local proxy to load your enabled models.";
+          hostSurface === "hub_sidecar"
+            ? "Not recommended to disable \u2014 agy --hub needs the local proxy to load your enabled models."
+            : hostSurface === "standalone_browser"
+              ? "Not recommended to disable \u2014 agy and Antigravity need the local proxy to load your enabled models."
+              : "Not recommended to disable \u2014 Antigravity needs the local proxy to load your enabled models.";
         recheckProxyBtn.hidden = true;
         disableProxyBtn.hidden = state.disableProxyConfirmOpen;
         disableProxyBtn.disabled = !canCall || writeBusy;
@@ -286,9 +303,15 @@ export function createAdvancedSettingsSection(
       } else {
         proxyBadge.className = "tag tag-warn";
         proxyBadge.textContent = "Disabled";
+        const disabledHybridSub =
+          hostSurface === "hub_sidecar"
+            ? "Enabled models still work in this session, but won't load after you restart agy --hub."
+            : hostSurface === "standalone_browser"
+              ? "Enabled models still work in this session, but won't load in your next agy session."
+              : "Enabled models still work in this session, but won't load after you reopen Antigravity.";
         proxySub.textContent = isHybrid
-          ? "Enabled models still work in this session, but won't load after you reopen Antigravity."
-          : `Local proxy is disabled. Re-enable it, then ${quitReopenSentence(platform)} to use your models.`;
+          ? disabledHybridSub
+          : `Local proxy is disabled. Re-enable it, then ${quitReopenSentence(platform, hostSurface)} to use your models.`;
         recheckProxyBtn.hidden = true;
         disableProxyBtn.hidden = true;
         enableProxyBtn.hidden = false;
