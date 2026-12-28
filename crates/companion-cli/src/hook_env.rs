@@ -467,7 +467,7 @@ mod tests {
         let cfg_path = tmp.path().join("config.json");
         fs::write(
             &cfg_path,
-            format!(r#"{{"usage_dir":"{}"}}"#, usage_dir.display()),
+            serde_json::json!({ "usage_dir": usage_dir }).to_string(),
         )
         .unwrap();
 
