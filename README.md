@@ -36,7 +36,7 @@
 </p>
 
 <p align="center">
-  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/cbd78c3233375ed4df5ef4547b96543a86e3a0dc/demo.webp" width="840" alt="Animated walkthrough of Antigravity Companion v1.0.0: 10-second install, connecting Gemini API, ChatGPT Codex, Ollama Cloud, Local Ollama, OpenCode Go, and OpenRouter with ZDR, switching models in Antigravity's native picker, and watching live context, limits, prompt-cache, and cost tracking" />
+  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo.webp" width="840" alt="Animated walkthrough of Antigravity Companion v1.0.0: 10-second install, connecting Gemini API, ChatGPT Codex, Ollama Cloud, Local Ollama, OpenCode Go, and OpenRouter with ZDR, switching models in Antigravity's native picker, and watching live context, limits, prompt-cache, and cost tracking" />
 </p>
 
 <table>
@@ -89,7 +89,7 @@
         <p>Check live quotas and spawn parallel UI &amp; backend Worker sessions.</p>
       </td>
       <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/d71d7f5dab18822b23a11baeec9f7a94dc22ffea/demo-4-lead-worker.webp" width="580" alt="Animated demo: running the /lead-worker skill to check live provider quotas, assign UI and backend tasks to cost-effective models, and spawn two persistent Worker sessions in the sidebar" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-4-lead-worker.webp" width="580" alt="Animated demo: running the /lead-worker skill to check live provider quotas, assign UI and backend tasks to cost-effective models, and spawn two persistent Worker sessions in the sidebar" />
       </td>
     </tr>
   </tbody>
@@ -99,7 +99,7 @@
   <tbody>
     <tr valign="middle">
       <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/e199c82e952dc4a1a3bfa036d663d05992373d2b/demo-5-usage.webp" width="580" alt="Animated demo: opening the Usage tab to inspect 7-day and 30-day nominal cost, cache savings, and Provider, Project, and Model breakdowns with highlighted cards" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-5-usage.webp" width="580" alt="Animated demo: opening the Usage tab to inspect 7-day and 30-day nominal cost, cache savings, and Provider, Project, and Model breakdowns with highlighted cards" />
       </td>
       <td width="34%">
         <h3>Track nominal cost in Usage</h3>
@@ -117,7 +117,7 @@
         <p>7d / 30d token volume, prompt-cache hit rate, and per-model breakdown.</p>
       </td>
       <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/e199c82e952dc4a1a3bfa036d663d05992373d2b/demo-6-tokens.webp" width="580" alt="Animated demo: switching to Token usage inside the Usage tab to inspect 7-day and 30-day token volume, 89% cache hits, and per-model token breakdown" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-6-tokens.webp" width="580" alt="Animated demo: switching to Token usage inside the Usage tab to inspect 7-day and 30-day token volume, 89% cache hits, and per-model token breakdown" />
       </td>
     </tr>
   </tbody>

@@ -28,7 +28,7 @@
   <meta name="twitter:image" content="https://jacksunwei.github.io/agy-companion/assets/og-image.png" />
   <meta name="twitter:image:alt" content="Antigravity Companion — 将你的 AI 订阅与本地模型接入 Google Antigravity" />
   <link rel="icon" type="image/svg+xml" href="../assets/logo.svg" />
-  <link rel="preload" as="image" href="../assets/demo-poster.webp" fetchpriority="high" />
+  <link rel="preload" as="image" href="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c27038fa87a0c7ea8ff678fcb4ca23c543dde431/demo-zh.webp" fetchpriority="high" />
   <link rel="stylesheet" href="../styles.css" />
   <script type="application/ld+json">
   {
@@ -158,25 +158,14 @@
     <section id="demo" class="section-tight">
       <div class="container demo-shell">
         <figure class="demo-frame">
-          <video
+          <img
+            src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c27038fa87a0c7ea8ff678fcb4ca23c543dde431/demo-zh.webp"
             width="1280"
             height="760"
-            autoplay
-            loop
-            muted
-            playsinline
-            preload="metadata"
-            poster="../assets/demo-poster.webp"
-            aria-label="Antigravity Companion 安装、接入多服务商、切换模型与查看实时用量完整演示"
-          >
-            <source src="../assets/demo.mp4" type="video/mp4" />
-            <img
-              src="../assets/demo-poster.webp"
-              width="1280"
-              height="760"
-              alt="Antigravity Companion 安装、接入多服务商、切换模型与查看实时用量完整演示"
-            />
-          </video>
+            decoding="async"
+            fetchpriority="high"
+            alt="Antigravity Companion 安装、接入多服务商、切换模型与查看实时用量完整演示"
+          />
         </figure>
       </div>
     </section>
@@ -195,7 +184,7 @@
         <div class="demo-slide-frame">
           <figure id="demo-slide-0" role="tabpanel" aria-labelledby="demo-tab-0" class="demo-slide" data-slide-title="一键登录 ChatGPT" data-slide-desc="浏览器一键授权，Codex 模型和实时额度直接出现在原生选择器里。">
             <img
-              src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-1-chatgpt.webp"
+              src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-1-chatgpt-zh.webp"
               width="1080"
               height="660"
               loading="lazy"
@@ -205,7 +194,7 @@
           </figure>
           <figure id="demo-slide-1" role="tabpanel" aria-labelledby="demo-tab-1" class="demo-slide" hidden data-slide-title="接入 OpenCode Go" data-slide-desc="填入 API Key，自动拉取最新模型列表，实时追踪 5h / 周 / 月额度。">
             <img
-              src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-2-opencode-go.webp"
+              src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-2-opencode-go-zh.webp"
               width="1080"
               height="660"
               loading="lazy"
@@ -216,7 +205,7 @@
           </figure>
           <figure id="demo-slide-2" role="tabpanel" aria-labelledby="demo-tab-2" class="demo-slide" hidden data-slide-title="接入 Ollama Cloud" data-slide-desc="填入 API Key，实时看套餐与充值余额，开箱即用 4 款精选模型。">
             <img
-              src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-3-ollama.webp"
+              src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-3-ollama-zh.webp"
               width="1080"
               height="660"
               loading="lazy"
@@ -227,7 +216,7 @@
           </figure>
           <figure id="demo-slide-3" role="tabpanel" aria-labelledby="demo-tab-3" class="demo-slide" hidden data-slide-title="用 /lead-worker 拆任务" data-slide-desc="先查实时额度再派活，同时拉起前端和后端两个 Worker 并行开发。">
             <img
-              src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/d71d7f5dab18822b23a11baeec9f7a94dc22ffea/demo-4-lead-worker.webp"
+              src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-4-lead-worker-zh.webp"
               width="1080"
               height="660"
               loading="lazy"
@@ -238,7 +227,7 @@
           </figure>
           <figure id="demo-slide-4" role="tabpanel" aria-labelledby="demo-tab-4" class="demo-slide" hidden data-slide-title="在 Usage 看估算费用与省了多少" data-slide-desc="按 7 天 / 30 天查看按官网价折算的费用、缓存省下的开销，并按服务商 / 项目 / 模型拆解。">
             <img
-              src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/e199c82e952dc4a1a3bfa036d663d05992373d2b/demo-5-usage.webp"
+              src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-5-usage-zh.webp"
               width="1080"
               height="660"
               loading="lazy"
@@ -249,7 +238,7 @@
           </figure>
           <figure id="demo-slide-5" role="tabpanel" aria-labelledby="demo-tab-5" class="demo-slide" hidden data-slide-title="看清 Token 消耗与缓存命中" data-slide-desc="按 7 天 / 30 天查看 Token 总量、Prompt 缓存命中率，以及各模型占比。">
             <img
-              src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/e199c82e952dc4a1a3bfa036d663d05992373d2b/demo-6-tokens.webp"
+              src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-6-tokens-zh.webp"
               width="1080"
               height="660"
               loading="lazy"

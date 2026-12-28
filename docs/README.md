@@ -35,10 +35,10 @@ Record significant trade-offs and why chosen approaches beat alternatives as the
 
 ## Visual Assets (`docs/assets/`)
 
-Screenshots referenced by user-facing documentation:
+Screenshots referenced by user-facing documentation (new/updated showcase images and animated demos are hosted in commit-pinned GitHub Gist [`5e0ef92a5aebfdec922aaa49573536eb`](https://gist.github.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb) with backlinks to where each asset is used, rather than committed to `docs/assets/`):
 
-- [`docs/assets/demo.mp4`](assets/demo.mp4) — H.264 MP4 walkthrough video used on the GitHub Pages landing page (README animated `demo.webp` is hosted externally via GitHub Gist).
-- [`docs/assets/demo-poster.webp`](assets/demo-poster.webp) — Static first-frame poster image for instant LCP on the landing page.
+- [`docs/assets/demo.mp4`](assets/demo.mp4) — Legacy H.264 MP4 walkthrough video kept for reference; live English and `zh-CN` animated demos (`demo.webp`, `demo-zh.webp`) are served from the Gist.
+- [`docs/assets/demo-poster.webp`](assets/demo-poster.webp) — Legacy static first-frame poster image.
 - [`docs/assets/og-image.png`](assets/og-image.png) — 1200×630 Open Graph / social share preview image derived from the hero demo poster.
 - [`docs/assets/open-panel.png`](assets/open-panel.png) — Opening the Antigravity Companion side panel.
 - [`docs/assets/model-picker.png`](assets/model-picker.png) — Antigravity native model picker across built-in and proxy-connected providers.

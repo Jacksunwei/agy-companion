@@ -36,14 +36,14 @@
 </p>
 
 <p align="center">
-  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/cbd78c3233375ed4df5ef4547b96543a86e3a0dc/demo.webp" width="840" alt="Antigravity Companion v1.0.0 演示动图：10 秒装好插件，依次接入 Gemini API、ChatGPT Codex、Ollama Cloud、本地 Ollama、OpenCode Go 和 OpenRouter（支持 ZDR 开关），在原生模型选择器里直接切换模型，并实时查看上下文占用、剩余额度、缓存命中和费用估算" />
+  <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-zh.webp" width="840" alt="Antigravity Companion v1.0.0 演示动图：10 秒装好插件，依次接入 Gemini API、ChatGPT Codex、Ollama Cloud、本地 Ollama、OpenCode Go 和 OpenRouter（支持 ZDR 开关），在原生模型选择器里直接切换模型，并实时查看上下文占用、剩余额度、缓存命中和费用估算" />
 </p>
 
 <table>
   <tbody>
     <tr valign="middle">
       <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-1-chatgpt.webp" width="580" alt="演示动图：通过浏览器 OAuth 登录 ChatGPT（OpenAI Codex），按 Command+R 刷新 Antigravity 后，在原生模型选择器里直接选到 Codex 模型" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-1-chatgpt-zh.webp" width="580" alt="演示动图：通过浏览器 OAuth 登录 ChatGPT（OpenAI Codex），按 Command+R 刷新 Antigravity 后，在原生模型选择器里直接选到 Codex 模型" />
       </td>
       <td width="34%">
         <h3>一键登录 ChatGPT</h3>
@@ -61,7 +61,7 @@
         <p>填入 API Key，自动拉取最新模型列表，实时追踪 5h / 周 / 月额度。</p>
       </td>
       <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-2-opencode-go.webp" width="580" alt="演示动图：在 Settings 填入 OpenCode Go API Key，看到 5 小时 / 周 / 月额度，按 Command+R 刷新后即可在原生模型选择器里选用 OpenCode Go 模型" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-2-opencode-go-zh.webp" width="580" alt="演示动图：在 Settings 填入 OpenCode Go API Key，看到 5 小时 / 周 / 月额度，按 Command+R 刷新后即可在原生模型选择器里选用 OpenCode Go 模型" />
       </td>
     </tr>
   </tbody>
@@ -71,7 +71,7 @@
   <tbody>
     <tr valign="middle">
       <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/c00aa482e9cf5ab7ce9bcdf1034ecc6f3fd95637/demo-3-ollama.webp" width="580" alt="演示动图：在 Settings 填入 Ollama Cloud API Key，查看套餐与充值余额以及默认开启的 4 款精选模型，按 Command+R 刷新后全部出现在原生模型选择器里" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-3-ollama-zh.webp" width="580" alt="演示动图：在 Settings 填入 Ollama Cloud API Key，查看套餐与充值余额以及默认开启的 4 款精选模型，按 Command+R 刷新后全部出现在原生模型选择器里" />
       </td>
       <td width="34%">
         <h3>接入 Ollama Cloud</h3>
@@ -89,7 +89,7 @@
         <p>先查实时额度再派活，同时拉起前端和后端两个 Worker 并行开发。</p>
       </td>
       <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/d71d7f5dab18822b23a11baeec9f7a94dc22ffea/demo-4-lead-worker.webp" width="580" alt="演示动图：输入 /lead-worker 自动查询各服务商实时额度，把 UI 和后端任务分给高性价比模型，并在左侧栏拉起两个独立的 Worker 会话" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-4-lead-worker-zh.webp" width="580" alt="演示动图：输入 /lead-worker 自动查询各服务商实时额度，把 UI 和后端任务分给高性价比模型，并在左侧栏拉起两个独立的 Worker 会话" />
       </td>
     </tr>
   </tbody>
@@ -99,7 +99,7 @@
   <tbody>
     <tr valign="middle">
       <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/e199c82e952dc4a1a3bfa036d663d05992373d2b/demo-5-usage.webp" width="580" alt="演示动图：打开 Usage 标签页，高亮展示 7 天 / 30 天按官网价折算的费用、缓存省下的开销，以及按服务商 / 项目 / 模型拆解" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-5-usage-zh.webp" width="580" alt="演示动图：打开 Usage 标签页，高亮展示 7 天 / 30 天按官网价折算的费用、缓存省下的开销，以及按服务商 / 项目 / 模型拆解" />
       </td>
       <td width="34%">
         <h3>在 Usage 看估算费用与省了多少</h3>
@@ -117,7 +117,7 @@
         <p>按 7 天 / 30 天查看 Token 总量、Prompt 缓存命中率，以及各模型占比。</p>
       </td>
       <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/e199c82e952dc4a1a3bfa036d663d05992373d2b/demo-6-tokens.webp" width="580" alt="演示动图：切换到 Token 用量视图，高亮展示 7 天 / 30 天 Token 总量、89% 缓存命中率以及各模型消耗占比" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/2e77a4b65c99e7dadefd3aba8fbe32808296b225/demo-6-tokens-zh.webp" width="580" alt="演示动图：切换到 Token 用量视图，高亮展示 7 天 / 30 天 Token 总量、89% 缓存命中率以及各模型消耗占比" />
       </td>
     </tr>
   </tbody>
