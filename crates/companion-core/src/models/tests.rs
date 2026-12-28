@@ -563,6 +563,32 @@ fn compute_compaction_window_handles_curated_fallback_underflow_zero_and_u64_max
 }
 
 #[test]
+fn codex_compaction_window_constants_and_validation_boundaries() {
+    assert_eq!(DEFAULT_CODEX_COMPACTION_WINDOW, 258_000);
+    assert_eq!(CODEX_COMPACTION_WINDOW_MEDIUM, 500_000);
+    assert_eq!(CODEX_COMPACTION_WINDOW_MAX, 783_700);
+    assert_eq!(MIN_CODEX_COMPACTION_WINDOW, 64_000);
+    assert_eq!(MAX_CODEX_COMPACTION_WINDOW, 783_700);
+
+    for valid in [64_000, 258_000, 500_000, 783_700] {
+        assert!(
+            validate_codex_compaction_window(valid).is_ok(),
+            "expected valid compaction window: {valid}"
+        );
+    }
+
+    for invalid in [0, 63_999, 783_701, u64::MAX] {
+        assert!(
+            matches!(
+                validate_codex_compaction_window(invalid),
+                Err(CoreError::InvalidField { ref field, .. }) if field == "codex.compaction_window"
+            ),
+            "expected InvalidField for compaction window {invalid}"
+        );
+    }
+}
+
+#[test]
 fn validate_and_classify_codex_models_enforce_slug_bounds_and_reject_gemini_collision() {
     for ok in [
         "gpt-6.2-astra",

@@ -1,15 +1,16 @@
 use std::collections::HashMap;
 
 use companion_core::{
-    CanonicalModelRef, DEFAULT_GEMINI_CONTEXT_WINDOW, DEFAULT_GEMINI_MAX_OUTPUT_TOKENS,
-    FALLBACK_CODEX_CONTEXT_WINDOW, FALLBACK_CODEX_MAX_OUTPUT_TOKENS,
-    FALLBACK_OLLAMA_CONTEXT_WINDOW, FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS, LocalOllamaModelInfo,
-    OllamaThinkingSupport, OpenRouterModelPriceRecord, ProviderId, RoutingEffort,
-    compute_compaction_window, encode_routing_slug, find_curated_codex_model,
-    find_curated_ollama_model, find_opencode_go_model, is_supported_gemini_model,
-    ollama_local_picker_display_name, ollama_picker_display_name, opencode_go_display_name,
-    opencode_go_model_limits, opencode_go_upstream_model, openrouter_display_name,
-    openrouter_to_proxy_slug, split_opencode_go_effort_suffix,
+    CanonicalModelRef, DEFAULT_CODEX_COMPACTION_WINDOW, DEFAULT_GEMINI_CONTEXT_WINDOW,
+    DEFAULT_GEMINI_MAX_OUTPUT_TOKENS, FALLBACK_CODEX_CONTEXT_WINDOW,
+    FALLBACK_CODEX_MAX_OUTPUT_TOKENS, FALLBACK_OLLAMA_CONTEXT_WINDOW,
+    FALLBACK_OLLAMA_MAX_OUTPUT_TOKENS, LocalOllamaModelInfo, OllamaThinkingSupport,
+    OpenRouterModelPriceRecord, ProviderId, RoutingEffort, compute_compaction_window,
+    encode_routing_slug, find_curated_codex_model, find_curated_ollama_model,
+    find_opencode_go_model, is_supported_gemini_model, ollama_local_picker_display_name,
+    ollama_picker_display_name, opencode_go_display_name, opencode_go_model_limits,
+    opencode_go_upstream_model, openrouter_display_name, openrouter_to_proxy_slug,
+    split_opencode_go_effort_suffix,
 };
 use serde_json::{Map, Value, json};
 
@@ -227,15 +228,19 @@ fn build_injected_codex_variant_details(
     variant: &ThinkingVariant,
     enum_name: &str,
     display_name: &str,
+    codex_compaction_window: Option<u64>,
 ) -> Value {
     let curated = find_curated_codex_model(raw_id);
     let max_tokens = curated.map_or(FALLBACK_CODEX_CONTEXT_WINDOW, |m| m.context_window);
     let max_output_tokens =
         curated.map_or(FALLBACK_CODEX_MAX_OUTPUT_TOKENS, |m| m.max_output_tokens);
-    let compaction_window = curated.map_or_else(
+    let model_max_compaction = curated.map_or_else(
         || compute_compaction_window(max_tokens, max_output_tokens),
         |m| m.compaction_window,
     );
+    let compaction_window = codex_compaction_window
+        .unwrap_or(DEFAULT_CODEX_COMPACTION_WINDOW)
+        .min(model_max_compaction);
 
     // Explicit Codex metadata: NEVER copy Gemini upstream templates or `modelExperimentIds`.
     // Enable `supportsThoughtCirculation: true` so Antigravity circulates Codex's namespaced
@@ -1073,6 +1078,43 @@ pub fn merge_available_models_with_ollama_local(
     ollama_local_metadata: &HashMap<String, LocalOllamaModelInfo>,
     ollama_local_num_ctx: Option<u64>,
 ) -> Result<Vec<u8>, serde_json::Error> {
+    merge_available_models_with_codex_compaction(
+        upstream_body,
+        gemini_models,
+        gemini_default_model,
+        codex_models,
+        codex_default_model,
+        ollama_models,
+        ollama_default_model,
+        openrouter_models,
+        openrouter_metadata,
+        opencode_go_models,
+        ollama_local_models,
+        ollama_local_metadata,
+        ollama_local_num_ctx,
+        None,
+    )
+}
+
+/// Merge every companion provider into an upstream `FetchAvailableModelsResponse`, applying an
+/// optional Codex compaction window ceiling (`codex_compaction_window`).
+#[allow(clippy::too_many_arguments)]
+pub fn merge_available_models_with_codex_compaction(
+    upstream_body: &[u8],
+    gemini_models: &[String],
+    gemini_default_model: &str,
+    codex_models: &[String],
+    codex_default_model: &str,
+    ollama_models: &[String],
+    ollama_default_model: &str,
+    openrouter_models: &[String],
+    openrouter_metadata: &HashMap<String, OpenRouterModelPriceRecord>,
+    opencode_go_models: &[String],
+    ollama_local_models: &[String],
+    ollama_local_metadata: &HashMap<String, LocalOllamaModelInfo>,
+    ollama_local_num_ctx: Option<u64>,
+    codex_compaction_window: Option<u64>,
+) -> Result<Vec<u8>, serde_json::Error> {
     let mut root: Value = serde_json::from_slice(upstream_body)?;
     let Some(root_obj) = root.as_object_mut() else {
         return serde_json::to_vec(&root);
@@ -1233,8 +1275,13 @@ pub fn merge_available_models_with_ollama_local(
 
             let variant_id = format!("{base_id}-{}", variant.suffix);
             let display_name = format!("{display_base} ({})", variant.label_effort);
-            let details =
-                build_injected_codex_variant_details(raw_id, variant, enum_name, &display_name);
+            let details = build_injected_codex_variant_details(
+                raw_id,
+                variant,
+                enum_name,
+                &display_name,
+                codex_compaction_window,
+            );
 
             injected_model_ids.push(variant_id.clone());
             injected_details.push((variant_id, details));

@@ -56,9 +56,9 @@ use hot_reload::HotReloadProvider;
 pub use cloudcode::{
     CloudCodeClient, CloudCodeError, MAX_CLOUDCODE_CATALOG_BYTES, is_cloudcode_path,
     merge_available_models, merge_available_models_all_providers,
-    merge_available_models_multi_provider, merge_available_models_with_ollama_local,
-    merge_available_models_with_openrouter, merge_available_models_with_openrouter_and_metadata,
-    validate_cloudcode_path,
+    merge_available_models_multi_provider, merge_available_models_with_codex_compaction,
+    merge_available_models_with_ollama_local, merge_available_models_with_openrouter,
+    merge_available_models_with_openrouter_and_metadata, validate_cloudcode_path,
 };
 
 /// SQLite-free in-memory cache of `/api/v1/models` metadata used to hydrate dynamic OpenRouter
@@ -121,6 +121,7 @@ pub(crate) struct ActiveProvider {
     pub(crate) codex_timeout_secs: u64,
     pub(crate) codex_default_model: String,
     pub(crate) codex_enabled_models: Vec<String>,
+    pub(crate) codex_compaction_window: Option<u64>,
     pub(crate) ollama_authenticated: bool,
     pub(crate) ollama_base_url: String,
     pub(crate) ollama_timeout_secs: u64,
@@ -359,6 +360,7 @@ impl ProxyState {
                     codex_timeout_secs: DEFAULT_TIMEOUT_SECS,
                     codex_default_model: DEFAULT_CODEX_MODEL.to_string(),
                     codex_enabled_models: Vec::new(),
+                    codex_compaction_window: None,
                     ollama_authenticated: false,
                     ollama_base_url: DEFAULT_OLLAMA_BASE_URL.to_string(),
                     ollama_timeout_secs: DEFAULT_TIMEOUT_SECS,
@@ -1016,6 +1018,7 @@ pub(crate) fn build_active_provider(
         codex_timeout_secs: config.providers.codex.timeout_secs,
         codex_default_model: config.providers.codex.default_model.clone(),
         codex_enabled_models: config.providers.codex.enabled_models.clone(),
+        codex_compaction_window: config.providers.codex.compaction_window,
         ollama_authenticated,
         ollama_base_url: config.providers.ollama.base_url.clone(),
         ollama_timeout_secs: config.providers.ollama.timeout_secs,

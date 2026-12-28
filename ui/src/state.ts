@@ -486,6 +486,7 @@ export function createInitialAppState(): AppState {
     codexSignOutConfirmOpen: false,
     codexFeedback: null,
     codexModelFeedback: null,
+    codexCompactionFeedback: null,
 
     ollamaApiKeyDraft: "",
     ollamaKeyEditOpen: false,

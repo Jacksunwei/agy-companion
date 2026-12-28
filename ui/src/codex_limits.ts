@@ -591,14 +591,7 @@ function buildLimitRow(
   cappedByWeekly = false,
   compact = false,
 ): HTMLElement | null {
-  if (!window) {
-    if (compact) return null;
-    const tile = el("div", "codex-limit is-disabled");
-    const top = el("div", "quota-top");
-    top.append(el("span", "quota-label", compactLimitLabel(label)));
-    tile.append(top, el("span", "quota-reset", "Unavailable"));
-    return tile;
-  }
+  if (!window) return null;
 
   const effective = effectiveCodexWindow(window, now);
   return buildQuotaRow({

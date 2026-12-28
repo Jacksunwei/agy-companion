@@ -55,8 +55,8 @@ Every viewport renders the exact same full-width single-column DOM structure —
 |  [Settings tab] Antigravity quota card (when signed in)       |
 |                 MODEL PROVIDERS (.provider-stack)             |
 |                 - Google AI Studio (key + Enabled models)     |
-|                 - OpenAI Codex (OAuth + 5h/weekly quotas +    |
-|                   Enabled models)                             |
+|                 - OpenAI Codex (OAuth + Enabled models +      |
+|                   Context window + 5h/weekly quotas)          |
 |                 - Ollama Cloud (key + allowance/balance +     |
 |                   Enabled models)                             |
 |                 - OpenRouter (key + spend/limit strip + ZDR   |
@@ -143,8 +143,8 @@ All six provider cards share the symmetric compact `.prov-card` anatomy (`.prov-
 1. **`Google AI Studio` (`auth/gemini.json`):**
    - Write-only `#gemini-api-key` input + **`Get API key ↗`** + **`Save`** / **`Test`** / **`Replace`** / **`Clear`**.
    - **Curated `Enabled models`:** **`4 Carbon`** (OFF), **`4 Neon`** (ON), **`Helium`** (ON), **`4 Hydrogen`** (OFF), **`4 Argon`** (OFF), **`3.8 Flash`** (OFF).
-2. **`OpenAI Codex` (`auth/codex.json`):**
-   - One-click **`Sign in with ChatGPT ↗`** (loopback PKCE `127.0.0.1:1455` + inline copy/paste callback fallback), **`Test`**, **`Sign out`**, live **5-hour / Weekly** quota tiles (`codex-quota.db`), and **Curated `Enabled models`:** **`6.3 Astra`** (ON), **`6.2 Sol`** (ON), **`6.1 Terra`** (OFF), **`6 Luna`** (OFF).
+2. **`OpenAI Codex` (`auth/codex.json`, `ui/src/codex_settings.ts`):**
+   - One-click **`Sign in with ChatGPT ↗`** (loopback PKCE `127.0.0.1:1455` + inline copy/paste callback fallback), **`Test`**, **`Sign out`**, **Curated `Enabled models`:** **`6.3 Astra`** (ON), **`6.2 Sol`** (ON), **`6.1 Terra`** (OFF), **`6 Luna`** (OFF), a **`Context window`** selector (`258k` Recommended / `500k` Medium / `784k` Max with an `(i)` tooltip explaining the `>272k` long-context tier, `"Compacts at ..."` / `"Saved · ..."` status, and the Priority 5 catalog refresh reminder banner via `ls_catalog_refreshed` on save), and live **5-hour / Weekly** quota tiles (`codex-quota.db`).
 3. **`Ollama Cloud` (`auth/ollama.json`):**
    - Write-only API key input + **`Get API key ↗`** + **`Save`** / **`Test`** / **`Replace`** / **`Clear`**, live **Included credits / Purchased balance** quota card (`ollama-quota.db`), and **12 Curated `Enabled models`:** **`DeepSeek V4.1 Flash`** (ON), **`Gemma 4 31B`** (ON), **`GLM-5.3`** (ON), **`Kimi K3.1 Pro`** (ON), plus optional `DeepSeek V4 Pro`, `GLM-5.3 Flash`, `GPT-OSS 120B`, `Hy4`, `MiMo V2.6 Pro`, `MiniMax M3.1 Flash`, `Mistral Large 4`, and `Muse Spark`.
 4. **`OpenRouter` (`auth/openrouter.json`, `ui/src/openrouter_settings.ts`, `ui/src/openrouter_limits.ts`):**

@@ -11,7 +11,7 @@ use http::{HeaderMap, Method, StatusCode, header};
 
 use crate::cloudcode::{
     CloudCodeError, is_cloudcode_path, is_uncompressed_content_encoding,
-    merge_available_models_with_ollama_local, validate_cloudcode_path,
+    merge_available_models_with_codex_compaction, validate_cloudcode_path,
 };
 use crate::{ProxyState, TelemetryProvider};
 
@@ -154,7 +154,7 @@ impl PickerInputs {
             companion_core::LocalOllamaModelInfo,
         >,
     ) -> Result<Vec<u8>, serde_json::Error> {
-        merge_available_models_with_ollama_local(
+        merge_available_models_with_codex_compaction(
             upstream_body,
             &self.gemini,
             &active.default_model,
@@ -168,6 +168,7 @@ impl PickerInputs {
             &self.ollama_local,
             ollama_local_metadata,
             active.ollama_local_num_ctx,
+            active.codex_compaction_window,
         )
     }
 }
@@ -352,7 +353,19 @@ pub(super) async fn fetch_available_models_handler(
         &openrouter_metadata,
         &ollama_local_metadata,
     ) {
-        Ok(merged) => (Bytes::from(merged), true),
+        Ok(merged) => {
+            if !inputs.codex.is_empty() {
+                tracing::info!(
+                    codex_models = inputs.codex.len(),
+                    codex_compaction_window = active
+                        .codex_compaction_window
+                        .unwrap_or(companion_core::DEFAULT_CODEX_COMPACTION_WINDOW),
+                    codex_compaction_override = active.codex_compaction_window.is_some(),
+                    "injected codex models into fetchAvailableModels"
+                );
+            }
+            (Bytes::from(merged), true)
+        }
         Err(err) => {
             tracing::warn!(
                 error = %err,

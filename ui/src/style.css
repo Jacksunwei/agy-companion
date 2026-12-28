@@ -2122,6 +2122,75 @@ input {
   white-space: nowrap;
 }
 
+.codex-ctx-head {
+  display: inline-flex;
+  align-items: center;
+  white-space: nowrap;
+  min-width: 0;
+}
+
+.codex-ctx-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+}
+
+.codex-ctx-opt {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 3px;
+  min-width: 0;
+  min-height: 44px;
+  padding: 6px 8px;
+  border-radius: var(--radius-s);
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--fg-2);
+  cursor: pointer;
+  text-align: center;
+  transition: background 0.12s, border-color 0.12s, color 0.12s;
+}
+
+.codex-ctx-opt:hover:not(:disabled) {
+  color: var(--fg);
+  border-color: var(--fg-3);
+}
+
+.codex-ctx-opt:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.codex-ctx-opt[aria-checked="true"] {
+  color: var(--brand);
+  background: color-mix(in srgb, var(--brand) 15%, transparent);
+  border-color: color-mix(in srgb, var(--brand) 48%, transparent);
+}
+
+.codex-ctx-val {
+  font-size: 0.78125rem;
+  font-weight: 650;
+  line-height: 1.2;
+  color: var(--fg);
+}
+
+.codex-ctx-opt[aria-checked="true"] .codex-ctx-val {
+  color: var(--brand);
+}
+
+.codex-ctx-sub {
+  font-size: 0.65625rem;
+  font-weight: 500;
+  line-height: 1.2;
+  color: var(--fg-3);
+}
+
+.codex-ctx-opt[aria-checked="true"] .codex-ctx-sub {
+  color: color-mix(in srgb, var(--brand) 85%, var(--fg-2));
+}
+
 .codex-limit-note {
   color: var(--fg-2);
   font-size: 0.71875rem;
@@ -2157,7 +2226,8 @@ input {
 
 @container companion (max-width: 319px) {
   .quota-grid,
-  .quota-grid.cols-3 {
+  .quota-grid.cols-3,
+  .codex-ctx-grid {
     grid-template-columns: 1fr;
   }
 
@@ -3946,6 +4016,7 @@ legend.field-lbl {
   .inp,
   .btn,
   .m-chip,
+  .codex-ctx-opt,
   .adv-chev,
   .pr-row,
   .status-trigger,

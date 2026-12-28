@@ -105,6 +105,7 @@ export function makeState(overrides: Partial<AppState> = {}): AppState {
     codexSignOutConfirmOpen: false,
     codexFeedback: null,
     codexModelFeedback: null,
+    codexCompactionFeedback: null,
 
     ollamaApiKeyDraft: "",
     ollamaKeyEditOpen: false,
@@ -177,6 +178,7 @@ export function createSettingsHarness(env: FakeDomEnv) {
           onDisconnectCodex: () => calls.push("codexDisconnect"),
           onToggleCodexModel: (id) => calls.push(`codexToggleModel:${id}`),
           onRestoreDefaultCodexModels: () => calls.push("codexRestoreDefaults"),
+          onSelectCodexCompactionWindow: (tokens) => calls.push(`codexCompaction:${tokens}`),
         },
         ollama: {
           onOpenExternalUrl: (url) => calls.push(`open:${url}`),

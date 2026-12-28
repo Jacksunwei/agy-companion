@@ -118,10 +118,12 @@ pub trait AuthStore: Send + Sync {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct CodexConfig {
-    pub base_url: String,            // default: "https://chatgpt.com/backend-api/codex"
-    pub default_model: String,       // default: "gpt-6.2-sol"
-    pub enabled_models: Vec<String>, // default: ["gpt-6.3-astra", "gpt-6.2-sol"]
-    pub timeout_secs: u64,           // default: 900
+    pub base_url: String,                     // default: "https://chatgpt.com/backend-api/codex"
+    pub default_model: String,                // default: "gpt-6.2-sol"
+    pub enabled_models: Vec<String>,          // default: ["gpt-6.3-astra", "gpt-6.2-sol"]
+    pub timeout_secs: u64,                    // default: 900
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction_window: Option<u64>,       // omitted when None; effective_compaction_window() -> 258_000
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -132,6 +134,8 @@ pub struct ProvidersConfig {
     pub ollama: OllamaConfig,
 }
 ```
+
+`providers.codex.compaction_window` (`Option<u64>`, omitted from `config.json` when `None`) overrides Antigravity's checkpointer compaction ceiling for Codex models (`DEFAULT_CODEX_COMPACTION_WINDOW = 258_000`; validated range `64_000..=783_700` via `validate_codex_compaction_window` in `models/codex.rs`). Exposed presets are **`258k`** (Recommended, `258_000`), **`500k`** (Medium, `500_000`), and **`784k`** (Max, `783_700`).
 
 ### 3.2 `RedactedConfig` (`companion-core/src/redaction.rs`)
 
@@ -146,6 +150,8 @@ pub struct RedactedCodexConfig {
     pub account_hint: Option<String>, // masked email or short account suffix, never raw JWT/token
     pub plan_type: Option<String>,    // "pro" | "plus" | "team" | "enterprise"
     pub expires_at_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub compaction_window: Option<u64>, // omitted when None
 }
 ```
 
@@ -249,7 +255,7 @@ In `crates/companion-proxy/src/cloudcode/slots.rs`, Antigravity provides **66 de
   - **Do NOT blindly copy Gemini `modelExperimentIds`** from upstream Gemini templates. Set explicit Codex metadata:
     - `maxTokens`: `1_050_000` for all four curated models (`272_000` fallback for uncurated custom Codex slugs)
     - `maxOutputTokens`: `128_000`
-    - `modelExperiments`: Injects `experiments.CASCADE_USE_EXPERIMENT_CHECKPOINTER.stringValue = "{\"maxTokenLimit\":<compaction_window>}"` (guarded on `compaction_window > 0`) so Antigravity uses each model's catalog compaction window instead of falling back to its default `256K` limit. Each model's compaction window is derived via `companion_core::compute_compaction_window(context_window, max_output_tokens)` to satisfy `compaction_window + overflow + compact_prompt <= maxTokens - maxOutputTokens` (`922K` for curated `1.05M / 128K` Codex models, `144K` for `272K / 128K` fallback): taking `85%` of `maxTokens - maxOutputTokens` yields `783,700` for curated Codex models and `122,400` for fallback models, leaving `15%` headroom for turn overflow, the compaction summary prompt, and tokenizer variance.
+    - `modelExperiments`: Injects `experiments.CASCADE_USE_EXPERIMENT_CHECKPOINTER.stringValue = "{\"maxTokenLimit\":<compaction_window>}"` (guarded on `compaction_window > 0`) so Antigravity uses the configured Codex compaction ceiling instead of falling back to its built-in default. Each model's ceiling is `compute_compaction_window(context_window, max_output_tokens)` (`85%` of `maxTokens - maxOutputTokens`, leaving `15%` headroom for turn overflow, compaction summary prompt, and tokenizer variance: `783,700` for curated `1.05M / 128K` Codex models and `122,400` for `272K / 128K` fallback slugs). In `fetchAvailableModels`, `build_injected_codex_variant_details` clamps per-model as `codex_compaction_window.unwrap_or(DEFAULT_CODEX_COMPACTION_WINDOW).min(model_max_compaction)` (default `258_000`; uncurated fallback slugs clamp safely to `122_400`). Changes to `providers.codex.compaction_window` hot-reload into `ActiveProvider.codex_compaction_window` on the next `fetchAvailableModels` call with zero proxy restart.
     - `supportsThinking`: `true`, `thinkingLevel`: `1 | 2 | 3 | 7`, `supportsThoughtCirculation`: `true` *(circulates standard-base64 `agyc:codex:v1:<json>` encrypted reasoning envelopes — valid proto3 `bytes` — across turns; foreign Gemini signatures are ignored by Codex and foreign Codex signatures are stripped proactively by `GeminiAdapter<AiStudioDialect>` on ingress when switching to Google AI Studio mid-conversation)*
     - `supportsImages`: `true`, `supportsVideo`: `false`, `supportsPdf`: `false`
     - `supportedMimeTypes`: `text/plain`, `image/png`, `image/jpeg`, `image/webp`
@@ -324,7 +330,7 @@ Because the translated stream emits standard Gemini `usageMetadata`, **`UsageTee
 ## 7. Aux Panel UX, Sidecar Web UI APIs & Diagnostics
 
 ### 7.1 Sidecar Web UI APIs (`companion-ui` + `sidecar_ui.rs` `/_api/*`)
-- Extend `save_settings` with `providers.codex: Option<CodexSettingsPatch>` (`enabled_models`, `default_model`).
+- Extend `save_settings` with `providers.codex: Option<CodexSettingsPatch>` (`enabled_models`, `default_model`, `compaction_window`). Because `save_settings_affects_catalog` treats any `providers.codex` patch as catalog-affecting, saving `compaction_window` hot-reloads `ActiveProvider.codex_compaction_window` without restarting the proxy and automatically calls `LsClient::refresh_available_models()` (`GetAvailableModels { forceRefresh: true }`) on macOS/Linux in Hybrid Mode so Antigravity immediately fetches the updated `fetchAvailableModels` metadata.
 - Extend `test_connection` with optional `provider: Option<"gemini" | "codex">` (defaults to `"gemini"` for backward compatibility).
 - Add OAuth lifecycle endpoints under `POST /_api/*` (authenticated with `X-Sidecar-Token` + `application/json`, strict `#[serde(deny_unknown_fields)]`):
   - `start_codex_login` → starts (or replaces) the bounded loopback PKCE listener on `127.0.0.1:1455` (5-min TTL) and returns `{ authorize_url, callback_listening, manual_fallback }` so the Aux Panel opens `authorize_url` in the system browser (with inline copy/paste fallback).
@@ -337,7 +343,7 @@ Because the translated stream emits standard Gemini `usageMetadata`, **`UsageTee
 - Plugs directly into UX v2's `.provider-stack` below **`Google AI Studio`**:
   - **Signed-out state:** Header **`OpenAI Codex`** + muted `Not signed in` pill + primary **`Sign in with ChatGPT ↗`** button (calls `/_api/start_codex_login` and opens `authorize_url` in the system browser).
   - **Pending sign-in state:** Inline `"Complete sign-in in your browser…"` indicator (2s `get_settings` poll) + **`Cancel`** + secondary **`Copy link`** / collapsible `"Having trouble? Paste callback URL"` fallback (still zero terminal).
-  - **Signed-in state:** Status pill (`● Pro · j***@…` or `● Plus`), **`Test`** button, right-aligned **`Sign out`** (inline 2-click confirm, zero `window.confirm()`), and **`Enabled models`** checkbox chips (`6.2 Astra`, `6.2 Sol`, `6.1 Terra`, `6 Luna`) with clamped `"Best for ..."` tooltips.
+  - **Signed-in state:** Status pill (`● Pro · j***@…` or `● Plus`), **`Test`** button, right-aligned **`Sign out`** (inline 2-click confirm, zero `window.confirm()`), **`Enabled models`** checkbox chips (`6.3 Astra`, `6.2 Sol`, `6.1 Terra`, `6 Luna`) with clamped `"Best for ..."` tooltips, and a **`Context window`** selector (`258k` Recommended / `500k` Medium / `784k` Max (`783_700`)) with an `(i)` tooltip explaining the `>272k` long-context tier and `"Compacts at ..."` / `"Saved · ..."` status.
 
 ### 7.3 Usage limits
 

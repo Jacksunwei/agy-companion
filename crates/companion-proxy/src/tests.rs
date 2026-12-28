@@ -2130,3 +2130,160 @@ async fn hot_reload_rebuilds_openrouter_provider_when_zdr_only_toggles() {
 
     handle.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hot_reload_codex_compaction_window_same_second_twice_and_fails_closed_on_invalid() {
+    use companion_core::{AUTH_SCHEMA_VERSION, CodexAuthMode, CodexCredentials, SecretString};
+    use serde_json::{Value, json};
+
+    let tmp = TempDir::new().unwrap();
+    let config_path = tmp.path().join("config.json");
+    let auth_store = FileAuthStore::for_config_path(&config_path).unwrap();
+    auth_store
+        .save_codex(&CodexCredentials {
+            schema_version: AUTH_SCHEMA_VERSION,
+            auth_mode: CodexAuthMode::ChatGptOAuth,
+            access_token: SecretString::new("codex_hot_ctx_tok"),
+            refresh_token: SecretString::new("codex_hot_ctx_ref"),
+            id_token: None,
+            account_id: "acct_hot_ctx".to_string(),
+            expires_at_ms: 4_102_444_800_000,
+            quota_binding: None,
+            plan_type: Some("pro".to_string()),
+            email_hint: None,
+            last_refresh_utc: "2026-12-28T00:00:00Z".to_string(),
+        })
+        .unwrap();
+
+    // Mock CloudCode upstream returning empty models + sorts so Codex catalog injection runs.
+    let cloudcode_app = Router::new().route(
+        "/v1internal:fetchAvailableModels",
+        post(|| async {
+            (
+                StatusCode::OK,
+                [(header::CONTENT_TYPE, "application/json")],
+                r#"{"models":{},"agentModelSorts":[{"displayName":"Recommended","groups":[{"displayName":"Models","modelIds":[]}]}]}"#,
+            )
+        }),
+    );
+    let cc_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let cc_addr = cc_listener.local_addr().unwrap();
+    let cc_srv = tokio::spawn(async move {
+        let _ = axum::serve(cc_listener, cloudcode_app).await;
+    });
+
+    let make_cfg_json = |win_field: &str| {
+        format!(
+            r#"{{"schema_version":1,"proxy":{{"host":"127.0.0.1","port":{}}},"cloudcode":{{"upstream":"http://{cc_addr}"}},"providers":{{"codex":{{{win_field}}}}}}}"#,
+            companion_core::DEFAULT_LISTEN_PORT
+        )
+    };
+    let json_258 = make_cfg_json(r#""compaction_window":258000"#);
+    let json_500 = make_cfg_json(r#""compaction_window":500000"#);
+    let json_784 = make_cfg_json(r#""compaction_window":783700"#);
+    assert_eq!(json_258.len(), json_500.len());
+    assert_eq!(json_500.len(), json_784.len());
+    fs::write(&config_path, &json_258).unwrap();
+
+    let cfg_v1 = Config::from_json_str(&json_258, &config_path).unwrap();
+    let state = ProxyState::from_config_with_options(
+        cfg_v1,
+        Arc::new(NoopUsageSink),
+        ProxyStateOptions {
+            config_path: Some(config_path.clone()),
+            auth_store: None,
+            env_fallback: false,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+
+    let state_for_server = state.clone();
+    let proxy_listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let proxy_addr = proxy_listener.local_addr().unwrap();
+    let (tx_shutdown, rx_shutdown) = oneshot::channel::<()>();
+    let proxy_srv = tokio::spawn(async move {
+        serve_on_listener(proxy_listener, state_for_server, async move {
+            let _ = rx_shutdown.await;
+        })
+        .await
+        .unwrap();
+    });
+    tokio::task::yield_now().await;
+
+    let client = test_http_client();
+    let fetch_codex_limit = || async {
+        let resp = client
+            .post(format!(
+                "http://{proxy_addr}/v1internal:fetchAvailableModels"
+            ))
+            .header(header::AUTHORIZATION, "Bearer cloudcode-acct")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body("{}")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let root: Value = resp.json().await.unwrap();
+        let raw = root["models"]["companion/gpt-6.2-sol-high"]["modelExperiments"]["experiments"]
+            ["CASCADE_USE_EXPERIMENT_CHECKPOINTER"]["stringValue"]
+            .as_str()
+            .unwrap();
+        let ckpt: Value = serde_json::from_str(raw).unwrap();
+        ckpt["maxTokenLimit"].as_u64().unwrap()
+    };
+
+    assert_eq!(
+        state.active_provider().await.codex_compaction_window,
+        Some(258_000)
+    );
+    assert_eq!(fetch_codex_limit().await, 258_000);
+
+    // Same-second in-place edit #1 (identical byte length): 258_000 -> 500_000.
+    fs::write(&config_path, &json_500).unwrap();
+    assert_eq!(
+        state.active_provider().await.codex_compaction_window,
+        Some(500_000)
+    );
+    assert_eq!(fetch_codex_limit().await, 500_000);
+
+    // Same-second in-place edit #2 (identical byte length): 500_000 -> 783_700.
+    fs::write(&config_path, &json_784).unwrap();
+    assert_eq!(
+        state.active_provider().await.codex_compaction_window,
+        Some(783_700)
+    );
+    assert_eq!(fetch_codex_limit().await, 783_700);
+
+    // Out-of-range and malformed values in config.json must fail closed, retaining 783_700.
+    for bad_field in [
+        r#""compaction_window":1000"#,
+        r#""compaction_window":2000000"#,
+        r#""compaction_window":-1"#,
+        r#""compaction_window":"258k""#,
+    ] {
+        fs::write(&config_path, make_cfg_json(bad_field)).unwrap();
+        assert_eq!(
+            state.active_provider().await.codex_compaction_window,
+            Some(783_700),
+            "invalid config ({bad_field}) must fail closed"
+        );
+        assert_eq!(fetch_codex_limit().await, 783_700);
+    }
+
+    // Explicit null / reset recovers immediately back to None (effective 258_000).
+    let json_null = serde_json::to_string(&json!({
+        "schema_version": 1,
+        "proxy": { "host": "127.0.0.1", "port": companion_core::DEFAULT_LISTEN_PORT },
+        "cloudcode": { "upstream": format!("http://{cc_addr}") },
+        "providers": { "codex": { "compaction_window": null } }
+    }))
+    .unwrap();
+    fs::write(&config_path, json_null).unwrap();
+    assert_eq!(state.active_provider().await.codex_compaction_window, None);
+    assert_eq!(fetch_codex_limit().await, 258_000);
+
+    let _ = tx_shutdown.send(());
+    proxy_srv.await.unwrap();
+    cc_srv.abort();
+}

@@ -72,6 +72,7 @@ export interface RedactedCodexConfig {
   account_hint: string | null;
   plan_type: string | null;
   expires_at_ms: number | null;
+  compaction_window?: number;
 }
 
 export interface RedactedOllamaConfig {
@@ -512,6 +513,7 @@ export interface CodexSettingsPatch {
   base_url?: string;
   default_model?: string;
   enabled_models?: string[];
+  compaction_window?: number | null;
 }
 
 export interface OllamaSettingsPatch {
@@ -630,6 +632,7 @@ export interface AppState {
   codexSignOutConfirmOpen: boolean;
   codexFeedback: InlineFeedback | null;
   codexModelFeedback: InlineFeedback | null;
+  codexCompactionFeedback?: InlineFeedback | null;
 
   ollamaApiKeyDraft: string;
   ollamaKeyEditOpen: boolean;

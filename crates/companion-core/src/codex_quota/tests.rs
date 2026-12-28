@@ -315,3 +315,127 @@ fn busy_timeout_survives_lock_contention_over_150ms() {
     assert_eq!(store.read(binding).unwrap(), Some(initial));
     holder.join().unwrap();
 }
+
+#[test]
+fn weekly_only_record_and_probe_clear_stale_five_hour_window() {
+    let temp = TempDir::new().unwrap();
+    let store = CodexQuotaStore::new(temp.path()).unwrap();
+    let writer = store.start_writer().unwrap();
+    let binding = CodexSignInBinding::new_random();
+
+    // Seed both 5h and weekly (Plus plan).
+    record(
+        &writer,
+        binding,
+        1,
+        Some(window(20.0, 1_000)),
+        Some(window(5.0, 1_000)),
+    );
+    assert_eq!(
+        store.read(binding).unwrap(),
+        Some(CodexRateLimitsSnapshot {
+            five_hour: Some(window(20.0, 1_000)),
+            weekly: Some(window(5.0, 1_000)),
+        })
+    );
+
+    // Newer weekly-only observation via record() clears stale 5h row.
+    let weekly_only = window(8.0, 2_000);
+    record(&writer, binding, 2, None, Some(weekly_only));
+    assert_eq!(
+        store.read(binding).unwrap(),
+        Some(CodexRateLimitsSnapshot {
+            five_hour: None,
+            weekly: Some(weekly_only),
+        })
+    );
+
+    // Re-seed both, then confirm newer weekly-only record_probe() clears stale 5h row.
+    record(
+        &writer,
+        binding,
+        3,
+        Some(window(30.0, 3_000)),
+        Some(window(10.0, 3_000)),
+    );
+    let probe_weekly = window(12.0, 4_000);
+    store
+        .record_probe(
+            binding,
+            &CodexRateLimitsSnapshot {
+                five_hour: None,
+                weekly: Some(probe_weekly),
+            },
+        )
+        .unwrap();
+    assert_eq!(
+        store.read(binding).unwrap(),
+        Some(CodexRateLimitsSnapshot {
+            five_hour: None,
+            weekly: Some(probe_weekly),
+        })
+    );
+}
+
+#[test]
+fn read_omits_preexisting_stale_five_hour_row_behind_newer_weekly_row() {
+    let temp = TempDir::new().unwrap();
+    let store = CodexQuotaStore::new(temp.path()).unwrap();
+    let writer = store.start_writer().unwrap();
+    let binding = CodexSignInBinding::new_random();
+
+    // Create schema via record(), then simulate a pre-existing DB containing a stale 5h row
+    // from an earlier (generation, dispatch_seq) and earlier observed_at_ms than weekly.
+    record(
+        &writer,
+        binding,
+        1,
+        Some(window(44.0, 1_000)),
+        Some(window(2.0, 2_000)),
+    );
+    let db_path = temp.path().join("codex-quota.db");
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    conn.execute(
+        "UPDATE quota_windows SET generation = 10, dispatch_seq = 1 WHERE window = 0",
+        [],
+    )
+    .unwrap();
+    conn.execute(
+        "UPDATE quota_windows SET generation = 20, dispatch_seq = 2 WHERE window = 1",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+
+    assert_eq!(
+        store.read(binding).unwrap(),
+        Some(CodexRateLimitsSnapshot {
+            five_hour: None,
+            weekly: Some(window(2.0, 2_000)),
+        })
+    );
+
+    // Same-generation/dispatch observation from a newer writer preserves both windows (Plus plan).
+    let conn = rusqlite::Connection::open(&db_path).unwrap();
+    conn.execute(
+        "UPDATE writer_generation SET generation = 20 WHERE id = 1",
+        [],
+    )
+    .unwrap();
+    drop(conn);
+    let newer_writer = store.start_writer().unwrap();
+    record(
+        &newer_writer,
+        binding,
+        1,
+        Some(window(15.0, 3_000)),
+        Some(window(6.0, 3_000)),
+    );
+    assert_eq!(
+        store.read(binding).unwrap(),
+        Some(CodexRateLimitsSnapshot {
+            five_hour: Some(window(15.0, 3_000)),
+            weekly: Some(window(6.0, 3_000)),
+        })
+    );
+}

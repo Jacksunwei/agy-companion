@@ -1,7 +1,5 @@
 import {
-  DEFAULT_CODEX_CONFIG,
   DEFAULT_CODEX_MODEL_PRESETS,
-  DEFAULT_ENABLED_CODEX_MODELS,
   DEFAULT_ENABLED_MODELS,
   DEFAULT_ENABLED_OLLAMA_MODELS,
   DEFAULT_ENABLED_OPENCODE_GO_MODELS,
@@ -14,6 +12,12 @@ import {
   DEFAULT_OPENROUTER_MODEL_PRESETS,
   PLACEHOLDER_API_KEY,
 } from "./catalogs.ts";
+import {
+  parseCodexUsageLimits,
+  parseCodexUsageWindow,
+  parseRedactedCodexConfig,
+  parseStartCodexLoginPayload,
+} from "./codex_decoders.ts";
 import {
   asBoolean,
   asFiniteNumber,
@@ -41,8 +45,6 @@ import type {
   AntigravityQuotaWindow,
   AntigravitySubscription,
   AntigravitySubscriptionState,
-  CodexUsageLimits,
-  CodexUsageWindow,
   CodingFilterReason,
   GetOpenRouterKeyResult,
   GetOpenRouterModelsResult,
@@ -63,14 +65,12 @@ import type {
   OpenRouterModelPricing,
   ProxyHealthSummary,
   RecentCallSnapshot,
-  RedactedCodexConfig,
   RedactedConfig,
   RedactedOllamaConfig,
   RedactedOpenCodeGoConfig,
   RedactedOpenRouterConfig,
   ResolvedAccountPlan,
   SettingsSnapshot,
-  StartCodexLoginPayload,
   StatsSnapshot,
   TestConnectionPayload,
   UpdateLifecycleState,
@@ -86,9 +86,13 @@ import {
 } from "./ollama_local_decoders.ts";
 
 export {
+  parseCodexUsageLimits,
+  parseCodexUsageWindow,
   parseGetOllamaLocalModelsResult,
   parseLocalOllamaModelInfo,
+  parseRedactedCodexConfig,
   parseRedactedOllamaLocalConfig,
+  parseStartCodexLoginPayload,
   validateOllamaLocalBaseUrl,
   validateOllamaLocalNumCtx,
 };
@@ -148,50 +152,6 @@ function parseEnabledModelsArray(
     .filter((item): item is string => typeof item === "string")
     .map((s) => s.trim())
     .filter((s) => s.length > 0);
-}
-
-function parseRedactedCodexConfig(raw: unknown): RedactedCodexConfig | null {
-  if (raw === undefined) {
-    return {
-      ...DEFAULT_CODEX_CONFIG,
-      enabled_models: [...DEFAULT_ENABLED_CODEX_MODELS],
-    };
-  }
-  if (!isRecord(raw)) return null;
-
-  const baseUrl = asString(raw.base_url);
-  const defaultModel = asString(raw.default_model);
-  const timeoutSecs = asFiniteNumber(raw.timeout_secs);
-  const authenticated = asBoolean(raw.authenticated);
-  const accountHint = asNullableString(raw.account_hint);
-  const planType = asNullableString(raw.plan_type);
-  const expiresAtMs = asNullableNumber(raw.expires_at_ms);
-
-  if (
-    baseUrl === null ||
-    defaultModel === null ||
-    timeoutSecs === null ||
-    authenticated === null ||
-    accountHint === undefined ||
-    planType === undefined ||
-    expiresAtMs === undefined
-  ) {
-    return null;
-  }
-
-  const enabledModels = parseEnabledModelsArray(raw.enabled_models, DEFAULT_ENABLED_CODEX_MODELS);
-  if (enabledModels === null) return null;
-
-  return {
-    base_url: baseUrl,
-    default_model: defaultModel,
-    enabled_models: enabledModels,
-    timeout_secs: timeoutSecs,
-    authenticated,
-    account_hint: accountHint,
-    plan_type: planType,
-    expires_at_ms: expiresAtMs,
-  };
 }
 
 function parseRedactedOllamaConfig(raw: unknown): RedactedOllamaConfig | null {
@@ -530,32 +490,6 @@ function parseModelPresetsWithFallback(
     }
   }
   return presets.length > 0 ? presets : [...fallback];
-}
-
-function parseCodexUsageWindow(raw: unknown): CodexUsageWindow | null {
-  if (!isRecord(raw)) return null;
-  const usedPercent = asFiniteNumber(raw.used_percent);
-  const observedAtMs = asFiniteNumber(raw.observed_at_ms);
-  if (
-    usedPercent === null || usedPercent < 0 || usedPercent > 100 ||
-    observedAtMs === null || !Number.isSafeInteger(observedAtMs) || observedAtMs <= 0
-  ) {
-    return null;
-  }
-  const resetsAt = asFiniteNumber(raw.resets_at);
-  return {
-    used_percent: usedPercent,
-    observed_at_ms: observedAtMs,
-    resets_at: resetsAt !== null && Number.isSafeInteger(resetsAt) && resetsAt > 0 &&
-      Number.isFinite(new Date(resetsAt * 1000).getTime()) ? resetsAt : null,
-  };
-}
-
-function parseCodexUsageLimits(raw: unknown): CodexUsageLimits | null {
-  if (!isRecord(raw)) return null;
-  const fiveHour = parseCodexUsageWindow(raw.five_hour);
-  const weekly = parseCodexUsageWindow(raw.weekly);
-  return fiveHour || weekly ? { five_hour: fiveHour, weekly } : null;
 }
 
 function parseOllamaLegacyWindow(raw: unknown): OllamaLegacyQuotaWindow | null {
@@ -1071,19 +1005,6 @@ export function parseTestConnectionPayload(raw: unknown): TestConnectionPayload 
   const message = asString(raw.message);
   if (ok === null || message === null) return null;
   return { ok, message };
-}
-
-export function parseStartCodexLoginPayload(raw: unknown): StartCodexLoginPayload | null {
-  if (!isRecord(raw)) return null;
-  const authorizeUrl = asNonEmptyString(raw.authorize_url);
-  const callbackListening = asBoolean(raw.callback_listening);
-  const manualFallback = asBoolean(raw.manual_fallback);
-  if (!authorizeUrl || callbackListening === null || manualFallback === null) return null;
-  return {
-    authorize_url: authorizeUrl,
-    callback_listening: callbackListening,
-    manual_fallback: manualFallback,
-  };
 }
 
 export function validateApiKey(

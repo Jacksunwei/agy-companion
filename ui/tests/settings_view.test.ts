@@ -253,7 +253,7 @@ describe("createSettingsView API key lifecycle, enabled_models, Advanced plan & 
     const planFieldset = root.querySelector("fieldset.plan-fieldset")!;
     assert.ok(planFieldset);
     assert.equal(planFieldset.querySelector("legend.field-lbl")?.textContent, "Antigravity plan");
-    assert.equal(root.querySelector('[role="radiogroup"]'), null);
+    assert.equal(planFieldset.querySelector('[role="radiogroup"]'), null);
     const planLabels = planFieldset.querySelectorAll("label.pr-row");
     assert.equal(planLabels.length, 3);
     for (const lbl of planLabels) {
