@@ -132,6 +132,9 @@ export function chooseInitialTab(
   snapshot: SettingsSnapshot,
   openCodeGoConfigured = false,
 ): ActiveTab {
+  if (snapshot.host_surface === "standalone_browser") {
+    return "settings";
+  }
   const lsTelemetryActive = snapshot.ls_telemetry_active === true;
   const hybridActive = snapshot.launcher_integration?.hybrid_active === true;
   const byomConfigured = hasConfiguredByomProvider(snapshot, openCodeGoConfigured);

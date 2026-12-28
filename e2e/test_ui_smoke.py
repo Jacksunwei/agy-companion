@@ -3096,6 +3096,8 @@ class TestUiSmoke(E2ETestCase):
         wait_expr(
             "Boolean(document.body && document.querySelector('footer.status-bar') && !document.getElementById('panel-settings')?.hidden && window.location.search === '')"
         )
+        initial_theme = cdp.evaluate("document.documentElement.dataset.theme")
+        self.assertEqual(initial_theme, "dark")
         settings_text = cdp.evaluate("document.body.innerText || ''")
         self.assertNotIn("Preview mode", settings_text)
         self.assertNotIn("Session expired", settings_text)
