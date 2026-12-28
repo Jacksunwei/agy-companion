@@ -61,6 +61,8 @@ use crate::{
     precheck_existing_config_file, precheck_existing_data_dir, resolve_cli_config_path,
 };
 
+#[cfg(unix)]
+pub(crate) use bundle::symlink_points_to_path;
 pub use bundle::{AGYC_BINARY_NAME, EMBEDDED_PLUGIN_FILES, EmbeddedPluginFile, PLUGIN_DIR_NAME};
 pub use format::OutputStyle;
 pub use uninstall::run_uninstall;

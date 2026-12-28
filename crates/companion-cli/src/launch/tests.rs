@@ -708,6 +708,7 @@ fn resolve_agy_cli_binary_respects_precedence_pathext_and_self_recursion_guard()
         path_env: Some(path_env.clone()),
         path_ext: None,
         self_exe: Some(self_bin.clone()),
+        ..Default::default()
     };
     assert_eq!(
         resolve_agy_cli_binary_with(Some(&app_override), &env, TargetOs::Linux).unwrap(),
@@ -728,6 +729,7 @@ fn resolve_agy_cli_binary_respects_precedence_pathext_and_self_recursion_guard()
         path_env: Some(path_env),
         path_ext: None,
         self_exe: Some(self_bin.clone()),
+        ..Default::default()
     };
     // Note: on Linux dev hosts `/usr/bin/agy` doesn't exist in test, or if it does on a real
     // machine, check only if not present on host.

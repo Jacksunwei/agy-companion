@@ -1,6 +1,6 @@
 ---
 name: companion
-description: Open Antigravity Companion (Monitor, Usage, Settings), configure Gemini/Codex/Ollama/Ollama Local/OpenRouter/OpenCode Go providers and quotas, manage install/uninstall and local proxy hooks, generate customModelsConfig with models, and diagnose setup with doctor.
+description: Open Antigravity Companion (Monitor, Usage, Settings) in Desktop, agy --hub, or standalone browser UI (`agy-companion ui`), run `agyc` / `agyc --hub`, configure providers and quotas, generate `customModelsConfig` with `models`, and diagnose setup with `doctor`.
 ---
 
 # Antigravity Companion (`agy-companion`)
@@ -63,19 +63,23 @@ Open the bundled Sidecar Web UI in Antigravity's auxiliary pane with `[Antigravi
   - On macOS/Linux, the sidecar auto-enables the login-shell hook once on first run (`~/.zlogin`, `~/.profile` / existing Bash login profile, or `fish/conf.d/agy-companion.fish`) while isolating MCP servers and integrated terminals. Explicit opt-outs (`Disable proxy`, `install --no-launcher-hook`, `integration disable`) are always respected.
   - On Windows, `install` writes direct-`.exe` manifests and creates the Start Menu shortcut **`Antigravity (Companion)`**.
   - After installing or re-enabling the proxy hook, quit and reopen Antigravity completely (**macOS:** `⌘Q` and reopen; **Linux:** quit and reopen; **Windows:** close and launch **Antigravity (Companion)** from the Start Menu), or run `agy-companion launch` directly.
-- **Antigravity CLI (`agy`) configuration:**
-  Run `agy-companion models --json` (optionally `--port <PORT>` or `--config <CONFIG>`) to print ready-to-paste `customModelsConfig` JSON for `~/.gemini/antigravity-cli/settings.json` (Gemini + Ollama Cloud, Local Ollama, and OpenCode Go models), or export `GOOGLE_GEMINI_BASE_URL="http://127.0.0.1:24141"`. When `modelProvider` is `"gemini"`, `agy` CLI requires `GEMINI_API_KEY` to be non-empty in the shell environment; if an API key is already saved in **Settings**, the proxy authenticates upstream with your saved key.
+- **Antigravity CLI (`agy`) & `agy --hub` Hybrid Mode:**
+  - **Recommended (`agyc`):** `install` creates `~/.local/bin/agyc` (Unix symlink) or `<LOCALAPPDATA>\agy-companion\bin\agyc.exe` (Windows NTFS hardlink) without modifying `.bashrc`, `.zshrc`, or PowerShell profiles. Run `agyc`, `agyc --hub`, or `agyc -p "..."` (or `agy-companion launch --cli -- ...`) to auto-start/reuse the shared `:24141` proxy, register the CLI PID in `WatchRegistry`, inject `CLOUD_CODE_URL` + `GOOGLE_GEMINI_BASE_URL`, and exec `agy`. Stock `agy` stays untouched.
+  - **Standalone dashboard (`agy-companion ui`):** Opens the full **Monitor | Usage | Settings** UI in a local browser tab over isolated `127.0.0.1` auth (`?code=` exchanged into an `HttpOnly; SameSite=Strict` cookie); pass `--port <P> --no-open` (or run over SSH) for `ssh -L` forwarding guidance, or `--detach` for background idle shutdown.
+  - **Manual settings (`models`):** Run `agy-companion models --json` (optionally `--port <PORT>` or `--config <CONFIG>`) to print ready-to-paste `customModelsConfig` JSON for `~/.gemini/antigravity-cli/settings.json` (Gemini + Ollama Cloud, Local Ollama, OpenRouter, and OpenCode Go models). When `modelProvider` is `"gemini"`, `agy` CLI requires `GEMINI_API_KEY` to be non-empty in the shell environment; if an API key is already saved in **Settings**, the proxy authenticates upstream with your saved key.
 
 ## 3. Essential CLI Commands & Troubleshooting
 
 | Command | Purpose |
 | --- | --- |
-| `npx -y agy-companion@latest install` | Install or upgrade plugin bundle, native binary, proxy hook, and background daemon |
-| `npx -y agy-companion@latest uninstall [--purge]` | Remove hooks, plugin, binary, and daemon (`--purge` also deletes config, `auth/`, and DBs) |
-| `agy-companion doctor [--json]` | Validate config permissions, schema, proxy `/health`, version match, and environment |
+| `npx -y agy-companion@latest install` | Install or upgrade plugin bundle, native binary, `agyc` launcher, proxy hook, and daemon |
+| `npx -y agy-companion@latest uninstall [--purge]` | Remove hooks, plugin, `agyc` launcher, binary, and daemon (`--purge` also deletes config, `auth/`, DBs, and `sidecar_data/`) |
+| `agyc [args...]` / `agyc --hub` | Launch `agy` CLI or `agy --hub` in Hybrid Mode sharing the `:24141` proxy |
+| `agy-companion ui [--port P] [--no-open] [--detach]` | Open the standalone browser dashboard (`ssh -L` guidance printed when `--no-open` or SSH) |
+| `agy-companion doctor [--json]` | Validate config permissions, schema, proxy `/health`, CLI/Hybrid Mode readiness, and active watch clients |
 | `agy-companion models --json` | Print `customModelsConfig` JSON for `~/.gemini/antigravity-cli/settings.json` |
 | `agy-companion integration status` | Inspect macOS/Linux login-shell hook state (`enable` / `disable` / `status`) |
-| `agy-companion launch` | Ensure local proxy is healthy and launch Antigravity App in Hybrid Mode |
+| `agy-companion launch [--cli -- ...]` | Ensure local proxy is healthy and launch Antigravity App or `agy` CLI in Hybrid Mode |
 
 - **Config & data locations:**
   - **Config & `auth/`:** `~/.config/agy-companion/` on macOS/Linux (`$XDG_CONFIG_HOME/agy-companion/`) or `%APPDATA%\agy-companion\` on Windows (`config.json` + `0700`/`0600` `auth/{gemini,codex,ollama,openrouter,opencode-go}.json`; keyless Ollama Local settings live in `config.json`).

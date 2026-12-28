@@ -194,7 +194,8 @@ pub fn format_models_output(
         Ok(format!("{pretty}\n"))
     } else {
         Ok(format!(
-            "Paste the following into ~/.gemini/antigravity-cli/settings.json\n\
+            "Tip: Run `agyc` or `agyc --hub` to use Hybrid Mode without editing settings.json.\n\
+             Or paste the following into ~/.gemini/antigravity-cli/settings.json\n\
              (local proxy endpoint: http://127.0.0.1:{port}):\n\n\
              {pretty}\n"
         ))
@@ -307,6 +308,7 @@ mod tests {
 
         let human =
             format_models_output(&snippet, 4141, false).expect("human formatting should succeed");
+        assert!(human.contains("agyc --hub"));
         assert!(human.contains("~/.gemini/antigravity-cli/settings.json"));
         assert!(human.contains("gemini-api://http://127.0.0.1:4141/models/gemini--gemini-helium"));
     }
