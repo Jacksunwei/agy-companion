@@ -1,11 +1,11 @@
 ---
-status: proposed
+status: canonical
 last_verified: 2026-12-28
 ---
 
-# Proposal: Supporting `agy` CLI & `agy --hub` in `agy-companion`
+# Supporting `agy` CLI & `agy --hub` in `agy-companion`
 
-> **Status:** Proposal (design for review — baseline `1.1.1-dev.0` @ `a5ac8d4`)
+> **Status:** Canonical Design Spec (implemented across the `agyc` / `WatchRegistry` / `hub_sidecar` / `standalone_browser` / CLI data & diagnostics stack)
 > **Scope:** Non-invasive `agyc` launcher (`launch --cli` + `argv[0]` dispatch), single shared `:24141` multi-PID `WatchRegistry`, dual-mode UI (`hub_sidecar` + standalone `agy-companion ui`), and `~/.gemini/antigravity-cli/` data/diagnostics parity.
 > **Non-goal:** Modifying user `.bashrc` / `.zshrc` / shell RC files for CLI interception (deferred as an optional future opt-in).
 
@@ -303,15 +303,15 @@ sequenceDiagram
 
 ---
 
-## 7. Incremental 6-PR Stacked Implementation Plan (`PR 1 -> PR 2 -> PR 3a -> PR 3b -> PR 4 -> PR 5`)
+## 7. Implementation Breakdown (`PR 1 -> PR 2 -> PR 3a -> PR 3b -> PR 4 -> PR 5`)
 
-| PR | Branch & Version | Scope | Core Crates / Files | Depends On |
+| PR | Branch | Scope | Core Crates / Files | Depends On |
 | --- | --- | --- | --- | --- |
-| **PR 1** | `feat/watch-registry-control-plane` (`1.1.1-dev.1`) | Multi-PID `WatchRegistry`, `0600` `proxy.pid` `RedactedControlToken`, `/_internal/{watch-pid,watch-pids,prepare-handoff}`, `probe_client` methods, Windows `GetProcessTimes` `start_token`, Desktop + CLI handoff, `daemon/` & `process/` splits | `companion-core` (`token.rs`), `companion-proxy` (`watch.rs`, `routes/watch.rs`, `middleware.rs`), `companion-providers` (`probe_client.rs`), `companion-cli` (`daemon/`, `process/`, `serve/{mod,adopt}.rs`, `hook_env.rs`, `launch.rs`, `install/proxy.rs`) | `origin/main` (`1.1.1-dev.0`) |
-| **PR 2** | `feat/agyc-cli-launcher` (`1.1.1-dev.2`) | Non-invasive `agyc` launcher (`launch --cli` + `argv[0]` dispatch + `classify_agy_args()` + Unix `execve` / Windows `PATHEXT` child spawn + Day-0 zero-provider stderr hint), `~/.local/bin/agyc` Unix symlink + `<data_dir>\bin\agyc.exe` Windows NTFS hardlink in `install`/`uninstall`, npm shim forwarding | `companion-cli` (`main.rs`, `cli.rs`, `launch.rs`, `hook_env.rs`, `install/{mod,bundle,windows,uninstall}.rs`), `packages/npm/agy-companion/bin/agy-companion.js` | PR 1 |
-| **PR 3a** | `feat/hub-sidecar-surface` (`1.1.1-dev.3`) | Native `agy --hub` Sidecar (`HostSurface`, `find_host_ancestor()`, cross-platform LS refresh, `Unimplemented` subscription omission, `DesktopSidecar`-only `ReopenManager`, surface-aware UI copy, zero host badges) | `companion-cli` (`process/`, `serve/{parent_watch,adopt}.rs`, `sidecar_ui/{mod,surface,caches}.rs`, `reopen/mod.rs`, `install/format.rs`), `companion-ui` (`types.rs`, `server.rs`), `ui/src/{types,decoders,dom,banners,monitor,state,advanced_settings,provider_card,transport}.ts` | PR 2 |
-| **PR 3b** | `feat/standalone-ui` (`1.1.1-dev.4`) | Standalone Web UI (`agy-companion ui [--port <P>] [--no-open] [--no-start-proxy] [--detach] [--idle-shutdown-secs <N>]`, `ssh -L` guidance, `?code=` → `/_api/exchange` → `HttpOnly; SameSite=Strict` cookie + `Sec-Fetch-Site: same-origin` / exact `Origin` & `Host`, `UpgradePoller` standalone mode, calm Priority 4 banner, unscoped Monitor `scope=active` + `monitor_fallback.ts`) | `companion-core` (`protocol.rs`), `companion-proxy` (`stats/mod.rs`, `routes/internal.rs`), `companion-cli` (`cli.rs`, `main.rs`, `ui_cmd.rs`, `sidecar_ui/{mod,auth}.rs`), `ui/src/{transport,app,monitor,monitor_fallback,upgrade_poller,update_header,banners}.ts` | PR 3a |
-| **PR 4** | `feat/cli-conv-db` (`1.1.1-dev.5`) | CLI Data Parity: `C1`-compliant `(conversation_id, project_id)` attribution via `default_agy_summaries_dbs()`, `backfill_agy_projects_from_summaries_dbs`, cached `root_conversation_id` + `conversation_id` attribution (`schema_version >= 2`) | `companion-core` (`usage/{agy_projects.rs, query/mod.rs, sqlite/maintenance.rs}`), `companion-proxy` (`session.rs`), `companion-cli` (`ls_collector/mod.rs`, `sidecar_ui/mod.rs`, `ui_cmd.rs`), `companion-ui` (`server.rs`, `types.rs`) | PR 3b |
-| **PR 5** | `feat/cli-hub-polish-docs` (`1.1.1-dev.6`) | `doctor` (6 checks + WSL warning), `models` Hybrid Mode note, `uninstall --purge` `antigravity-cli/sidecar_data`, `SKILL.md`, & docs graduation | `companion-cli` (`doctor/*`, `models.rs`, `install/uninstall.rs`), `plugin/skills/companion/SKILL.md`, `docs/` | PR 4 |
+| **PR 1** | `feat/watch-registry-control-plane` | Multi-PID `WatchRegistry`, `0600` `proxy.pid` `RedactedControlToken`, `/_internal/{watch-pid,watch-pids,prepare-handoff}`, `probe_client` methods, Windows `GetProcessTimes` `start_token`, Desktop + CLI handoff, `daemon/` & `process/` splits | `companion-core` (`token.rs`), `companion-proxy` (`watch.rs`, `routes/watch.rs`, `middleware.rs`), `companion-providers` (`probe_client.rs`), `companion-cli` (`daemon/`, `process/`, `serve/{mod,adopt}.rs`, `hook_env.rs`, `launch/`, `install/proxy.rs`) | `main` |
+| **PR 2** | `feat/agyc-cli-launcher` | Non-invasive `agyc` launcher (`launch --cli` + `argv[0]` dispatch + `classify_agy_args()` + Unix `execve` / Windows `PATHEXT` child spawn + Day-0 zero-provider stderr hint), `~/.local/bin/agyc` Unix symlink + `<data_dir>\bin\agyc.exe` Windows NTFS hardlink in `install`/`uninstall`, npm shim forwarding | `companion-cli` (`main.rs`, `cli/`, `launch/`, `hook_env.rs`, `install/{mod,bundle,windows,uninstall}.rs`), `packages/npm/agy-companion/bin/agy-companion.js` | PR 1 |
+| **PR 3a** | `feat/hub-sidecar-surface` | Native `agy --hub` Sidecar (`HostSurface`, `find_host_ancestor()`, cross-platform LS refresh, `Unimplemented` subscription omission, `DesktopSidecar`-only `ReopenManager`, surface-aware UI copy, zero host badges) | `companion-cli` (`process/`, `serve/{parent_watch,adopt}.rs`, `sidecar_ui/{mod,surface,caches}.rs`, `reopen/mod.rs`, `install/format.rs`), `companion-ui` (`types.rs`, `server.rs`), `ui/src/{types,decoders,dom,banners,monitor,state,advanced_settings,provider_card,transport}.ts` | PR 2 |
+| **PR 3b** | `feat/standalone-ui` | Standalone Web UI (`agy-companion ui [--port <P>] [--no-open] [--no-start-proxy] [--detach] [--idle-shutdown-secs <N>]`, `ssh -L` guidance, `?code=` → `/_api/exchange` → `HttpOnly; SameSite=Strict` cookie + `Sec-Fetch-Site: same-origin` / exact `Origin` & `Host`, `UpgradePoller` standalone mode, calm Priority 4 banner, unscoped Monitor `scope=active` + `monitor_fallback.ts`) | `companion-core` (`protocol.rs`), `companion-proxy` (`stats/mod.rs`, `routes/internal.rs`), `companion-cli` (`cli/`, `main.rs`, `ui_cmd.rs`, `sidecar_ui/{mod,auth}.rs`), `ui/src/{transport,app,monitor,monitor_fallback,upgrade_poller,update_header,banners}.ts` | PR 3a |
+| **PR 4** | `feat/cli-conv-db` | CLI Data Parity: `C1`-compliant `(conversation_id, project_id)` attribution via `default_agy_summaries_dbs()`, `backfill_agy_projects_from_summaries_dbs`, cached `root_conversation_id` + `conversation_id` attribution (`schema_version >= 2`), async proxy backfill | `companion-core` (`fs_safe.rs`, `usage/{agy_projects.rs, query/mod.rs, sqlite/maintenance.rs}`), `companion-proxy` (`session.rs`), `companion-cli` (`ls_collector/mod.rs`, `sidecar_ui/mod.rs`, `serve/mod.rs`), `companion-ui` (`server.rs`, `tools.rs`, `types.rs`) | PR 3b |
+| **PR 5** | `feat/cli-hub-doctor-docs` | `doctor` (6 checks + WSL warning), `models` Hybrid Mode note, `uninstall --purge` `antigravity-cli/sidecar_data`, `SKILL.md`, & docs graduation | `companion-cli` (`doctor/*`, `models.rs`, `install/uninstall.rs`), `plugin/skills/companion/SKILL.md`, `docs/` | PR 4 |
 
-Each PR will follow strict Red → Green → Refactor TDD in its single owning layer and pass `./scripts/agent_check.sh`.
+Each PR follows strict Red → Green → Refactor TDD in its single owning layer and passes `./scripts/agent_check.sh`.

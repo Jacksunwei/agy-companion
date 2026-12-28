@@ -25,10 +25,12 @@ pub mod cli;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use cli::resolve_companion_daemon_binary;
 pub use cli::{
     AGY_CLI_BIN_ENV, AGY_COMPANION_FORCE_SUBCOMMAND_ENV, AgyArgClass, DAY_ZERO_NO_PROVIDERS_HINT,
     classify_agy_args, is_agyc_argv0, resolve_agy_cli_binary, run_agyc_argv0, run_launch_cli,
+};
+pub(crate) use cli::{
+    CliBinaryDiscoveryEnv, TargetOs, resolve_agy_cli_binary_with, resolve_companion_daemon_binary,
 };
 
 pub(crate) const HEALTH_POLL_TIMEOUT: Duration = Duration::from_secs(5);

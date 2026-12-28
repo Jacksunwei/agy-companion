@@ -25,7 +25,10 @@ Unified `agy-companion` binary wiring together the loopback proxy, Sidecar Web U
 | `src/ls_collector/hydrate.rs` | Catalog refresh, discovery error handling, generator-metadata tail-seeking, and Monitor cascade hydration |
 | `src/ls_collector/worker.rs` | Background summary stream/poll loop, dirty cascade ingestion, and async project backfill/root repair tasks |
 | `src/ls_collector/tests.rs` | Unit tests for LS catalog attribution, step folding, state transitions, hydration, and background ingestion |
-| `src/sidecar_ui/mod.rs` | Token-gated Sidecar Web UI Axum server (`GET /`, `POST /_api/*`, `GET /_bridge/v1/ls-snapshot`) |
+| `src/sidecar_ui/mod.rs` | Token-gated Sidecar & standalone UI Axum server (`GET /`, `POST /_api/*`, `GET /_bridge/v1/ls-snapshot`) |
+| `src/sidecar_ui/auth.rs` | Browser `?code=` exchange, `HttpOnly; SameSite=Strict` refresh cookie, and `Sec-Fetch-Site` CSRF defense |
+| `src/sidecar_ui/surface.rs` | `HostSurface` (`desktop_sidecar`, `hub_sidecar`, `standalone_browser`) detection and ancestor lookup |
+| `src/ui_cmd.rs` | `agy-companion ui` standalone browser dashboard (`--port`, `--no-open`, `--detach`, `ssh -L`) |
 | `src/sidecar_ui/caches.rs` | Wall-clock `SystemTime` TTL `AntigravitySubscriptionCache` and `OpenCodeGoUsageCache` wiring |
 | `src/sidecar_ui/ls_snapshot.rs` | `0600` `sidecar-snapshot-<pid>.json` lifecycle and `token`-gated `GET /_bridge/v1/ls-snapshot` handler |
 | `src/sidecar_ui/dev_debug.rs` | `dev-debug`-only `POST /_api/{get,set}_debug_config` Sidecar UI handlers |
@@ -45,10 +48,11 @@ Unified `agy-companion` binary wiring together the loopback proxy, Sidecar Web U
 | `src/doctor/mod.rs` | Doctor options/report types, public formatting re-exports, and `run_doctor`/`execute_doctor` orchestration |
 | `src/doctor/checks_auth.rs` | S6 permission/symlink/size inspection for `auth/*.json` and multi-provider credential validation |
 | `src/doctor/checks_runtime.rs` | Config, `/health` probe, `GEMINI_API_KEY`/`GOOGLE_GEMINI_BASE_URL` env, and update-cache checks |
+| `src/doctor/checks_cli_hub.rs` | Non-critical `agy` CLI, `agyc` launcher, `antigravity-cli/` C5 data, watch-clients, and Hybrid Mode checks |
 | `src/doctor/format.rs` | Human-readable and JSON report formatters plus update-check age formatting |
 | `src/doctor/tests.rs` | Unit tests for `doctor` permissions, symlink/size guards, key redaction, multi-provider auth, and health probes |
 | `src/models.rs` | `customModelsConfig` generator emitting canonical `<provider_code>--<escaped>` slugs for enabled providers |
-| `src/launch.rs` | `agy-companion launch` Hybrid Mode launcher with MCP env restoration |
+| `src/launch/{mod,cli}.rs` | `agy-companion launch` Desktop & `agyc` / `--cli` Hybrid Mode launcher with MCP env restoration |
 | `src/reopen/mod.rs` | Windows "Reopen with Companion" (`ReopenManager`, `reopen.lock`, ancestor walk, `launch --after-exit`) |
 | `src/reopen/windows.rs` | Native process-handle exit wait; hidden PowerShell for WMI discovery, helper creation and token-verified cancellation |
 | `src/reopen/tests.rs` | Unit tests for ancestor filtering, path quoting, `reopen.lock` lifecycle, and exit-wait behavior |

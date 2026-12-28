@@ -643,20 +643,22 @@ pub async fn run_uninstall<W: Write>(opts: UninstallOptions, out: &mut W) -> Res
                 purged_paths.push(lock_path);
             }
         }
-        let sidecar_data_dir = home
-            .join(".gemini")
-            .join("antigravity")
-            .join("sidecar_data")
-            .join(PLUGIN_DIR_NAME);
-        if inspect_gemini_subpath_chain(
-            &home,
-            &["antigravity", "sidecar_data"],
-            "sidecar data directory",
-            &mut warnings,
-        )? == ExistingDirSafety::SafeDir
-            && remove_dir_if_non_symlink(&sidecar_data_dir, opts.dry_run, &mut warnings)?
-        {
-            purged_paths.push(sidecar_data_dir);
+        for host_subdir in ["antigravity", "antigravity-cli"] {
+            let sidecar_data_dir = home
+                .join(".gemini")
+                .join(host_subdir)
+                .join("sidecar_data")
+                .join(PLUGIN_DIR_NAME);
+            if inspect_gemini_subpath_chain(
+                &home,
+                &[host_subdir, "sidecar_data"],
+                "sidecar data directory",
+                &mut warnings,
+            )? == ExistingDirSafety::SafeDir
+                && remove_dir_if_non_symlink(&sidecar_data_dir, opts.dry_run, &mut warnings)?
+            {
+                purged_paths.push(sidecar_data_dir);
+            }
         }
 
         if !opts.dry_run {

@@ -163,6 +163,7 @@ uvx --refresh agy-companion install
   npx -y agy-companion@latest uninstall --purge
   ```
 - **One-shot launch (without shell hook):** `agy-companion launch`
+- **Antigravity CLI & `agy --hub` (`agyc`):** Run `agyc`, `agyc --hub`, or `agyc -p "..."` (installed without touching `.bashrc`/`.zshrc`) to share the `:24141` proxy with Desktop App, or run `agy-companion ui` to open the standalone browser dashboard (`--no-open` / SSH prints `ssh -L` forwarding steps).
 - **Diagnostics:** `agy-companion doctor`
 
 See [`docs/design/dock-launcher-and-install.md`](https://github.com/Jacksunwei/agy-companion/blob/main/docs/design/dock-launcher-and-install.md) and [`plugin/README.md`](https://github.com/Jacksunwei/agy-companion/blob/main/plugin/README.md) for lifecycle details and troubleshooting.
@@ -173,8 +174,8 @@ See [`docs/design/dock-launcher-and-install.md`](https://github.com/Jacksunwei/a
 
 ## Usage
 
-1. **Restart Antigravity** — Quit completely (`Cmd+Q` on macOS) and reopen it so the local plugin sidecar loads (on Windows, launch **Antigravity (Companion)** from the Start Menu).
-2. **Open the panel** — Click **Page menu → Plugins → Antigravity Companion** (or open **Plugins** in the left sidebar).
+1. **Restart Antigravity** — Quit completely (`Cmd+Q` on macOS) and reopen it so the local plugin sidecar loads (on Windows, launch **Antigravity (Companion)** from the Start Menu). For terminal workflows, run `agyc` / `agyc --hub` directly and manage providers via `agy-companion ui`.
+2. **Open the panel** — Click **Page menu → Plugins → Antigravity Companion** (or open **Plugins** in the left sidebar), or run `agy-companion ui` in a browser.
 3. **Connect a provider** — Sign in with **ChatGPT** or paste an API key for **OpenCode Go**, **Ollama Cloud**, **OpenRouter**, or **Gemini API** (or toggle **Ollama Local** with no key). Built-in Antigravity models are tracked automatically in **Monitor** & **Usage**.
 4. **Reload & pick a model** — Press `⌘R` (`Ctrl+R` on Linux/Windows) to refresh the model picker, choose any enabled model, or run `/lead-worker` to delegate coding/test loops to parallel Worker sessions.
 

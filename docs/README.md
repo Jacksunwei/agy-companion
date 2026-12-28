@@ -20,6 +20,7 @@ Keep the project charter, canonical design specs, architecture decisions, and ac
 - [Release Pipeline (GitHub Releases, npm & PyPI)](design/release-pipeline.md) — Hermetic 5-target build-once release automation, `X.Y.Z-dev.N` vs final `X.Y.Z` SemVer lifecycle, SHA-pinned GitHub Actions, SLSA Build Provenance (`actions/attest`), npm publish gate & runtime self-healing, OIDC Trusted Publishing, and `.agents/skills/release/SKILL.md`.
 - [Sleep/Wake & Lid-Close Resilience](design/sleep-wake-resilience.md) — 4-layer sleep/wake resilience (`503 UNAVAILABLE` Google `APIError` contract, bounded `RetryInfo`, `CodexSseTranslator` EOF abort, dual-clock `WakeDetector` + `RotatingHttpClient` pool eviction, bounded pre-commit connect retry, and single-owner redacted `tracing::warn!` logging).
 - [Opt-In Local LLM Debug Cache (`dev-debug`)](design/dev-debug-mode.md) — Build-time–isolated (`dev-debug` Cargo feature + Vite `--mode dev-debug`) local LLM request/response cache (`debug.json` + `0700`/`0600` `debug/<conversation_id>/` per-session JSON captures), secret redaction, 24h TTL auto-cleanup, bottom-bar UI toggle, and strict release exclusion.
+- [Antigravity CLI & `agy --hub` Support](design/agy-cli-and-hub-support.md) — Non-invasive `agyc` launcher (`launch --cli` + `argv[0]` dispatch, zero `.bashrc`/`.zshrc` edits), single shared `:24141` multi-PID `WatchRegistry` (`POST /_internal/watch-pid`), dual-mode UI (`hub_sidecar` + standalone `agy-companion ui`), and `~/.gemini/antigravity-cli/` data/diagnostics parity.
 
 ## Architecture Decisions (`docs/decisions/`)
 
@@ -31,7 +32,7 @@ Record significant trade-offs and why chosen approaches beat alternatives as the
 
 ## Active Proposals (`docs/proposals/`)
 
-- [Antigravity CLI & `agy --hub` Support](proposals/agy-cli-and-hub-support.md) — Non-invasive `agyc` launcher (`launch --cli` + `argv[0]` dispatch, zero `.bashrc`/`.zshrc` edits), single shared `:24141` multi-PID `WatchRegistry` (`POST /_internal/watch-pid`), dual-mode UI (`hub_sidecar` + standalone `agy-companion ui`), and `~/.gemini/antigravity-cli/` data/diagnostics parity.
+*(No active proposals — recently implemented specs have been graduated into `docs/design/`.)*
 
 ## Visual Assets (`docs/assets/`)
 

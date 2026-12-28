@@ -203,6 +203,7 @@ pub(crate) struct CliBinaryDiscoveryEnv {
     pub path_env: Option<OsString>,
     pub path_ext: Option<OsString>,
     pub self_exe: Option<PathBuf>,
+    pub skip_system_defaults: bool,
 }
 
 impl CliBinaryDiscoveryEnv {
@@ -220,6 +221,7 @@ impl CliBinaryDiscoveryEnv {
             path_env: std::env::var_os("PATH"),
             path_ext: std::env::var_os("PATHEXT"),
             self_exe: std::env::current_exe().ok(),
+            skip_system_defaults: false,
         }
     }
 }
@@ -304,9 +306,11 @@ fn platform_default_agy_candidates(env: &CliBinaryDiscoveryEnv, os: TargetOs) ->
     let mut candidates = Vec::new();
     match os {
         TargetOs::Macos => {
-            candidates.push(PathBuf::from(
-                "/Applications/Antigravity.app/Contents/Resources/app/bin/agy",
-            ));
+            if !env.skip_system_defaults {
+                candidates.push(PathBuf::from(
+                    "/Applications/Antigravity.app/Contents/Resources/app/bin/agy",
+                ));
+            }
             if let Some(ref home) = env.home_dir
                 && companion_core::validate_path(home).is_ok()
             {
@@ -322,8 +326,10 @@ fn platform_default_agy_candidates(env: &CliBinaryDiscoveryEnv, os: TargetOs) ->
             }
         }
         TargetOs::Linux => {
-            candidates.push(PathBuf::from("/usr/bin/agy"));
-            candidates.push(PathBuf::from("/usr/local/bin/agy"));
+            if !env.skip_system_defaults {
+                candidates.push(PathBuf::from("/usr/bin/agy"));
+                candidates.push(PathBuf::from("/usr/local/bin/agy"));
+            }
             if let Some(ref home) = env.home_dir
                 && companion_core::validate_path(home).is_ok()
             {
