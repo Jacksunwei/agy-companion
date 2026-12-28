@@ -869,3 +869,61 @@ async fn adopt_controller_maps_host_kind_and_caches_host_ancestor() {
     controller.set_cached_host_ancestor(Some(hub));
     assert_eq!(controller.resolve_watch_host().await, Some(hub));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn proxy_summaries_backfill_task_attributes_usage_rows_and_exits_on_shutdown() {
+    use companion_core::usage::{GeminiUsageMetadata, SqliteUsageSink, UsageEvent};
+    use rusqlite::Connection;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let usage_dir = tmp.path().join("usage");
+    let sink = Arc::new(SqliteUsageSink::new(&usage_dir).expect("sink"));
+
+    let mut ev = UsageEvent::from_gemini(
+        "gemini-4-neon",
+        &GeminiUsageMetadata {
+            prompt_token_count: 100,
+            candidates_token_count: 10,
+            cached_content_token_count: 0,
+            thoughts_token_count: 0,
+        },
+        50,
+    );
+    ev.conversation_id = Some("conv_proxy_bf_01".to_string());
+    sink.record_checked(&ev).expect("seed event");
+
+    let summaries_db = tmp.path().join("cli_summaries.db");
+    {
+        let conn = Connection::open(&summaries_db).expect("open summaries");
+        conn.execute_batch(
+            "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, project_id TEXT NOT NULL);
+             INSERT INTO conversation_summaries VALUES ('conv_proxy_bf_01', 'proj-cli-backfill');",
+        )
+        .expect("seed summaries");
+    }
+
+    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
+    let handle = spawn_proxy_summaries_backfill_task(
+        Arc::clone(&sink),
+        vec![summaries_db],
+        Duration::from_secs(60),
+        shutdown_rx,
+    )
+    .expect("spawned");
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        let rows = sink.read_all_events().expect("read events");
+        if rows[0].project.as_deref() == Some("agy:proj-cli-backfill") {
+            break;
+        }
+        assert!(Instant::now() < deadline, "timed out waiting for backfill");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    let _ = shutdown_tx.send(true);
+    tokio::time::timeout(Duration::from_secs(1), handle)
+        .await
+        .expect("backfill task shuts down promptly")
+        .expect("task join");
+}

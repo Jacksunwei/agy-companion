@@ -2509,6 +2509,51 @@ fn backfill_agy_projects_from_summaries_db_upgrades_historical_rows() {
 }
 
 #[test]
+fn backfill_agy_projects_from_summaries_dbs_merges_multiple_sources_in_priority_order() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sink = SqliteUsageSink::new(dir.path().to_path_buf()).expect("sink");
+
+    let mut ev_both = sample_event("2026-11-26T12:00:00Z", "multi:1");
+    ev_both.conversation_id = Some("conv_both".to_string());
+    ev_both.project = None;
+
+    let mut ev_cli_wt = sample_event("2026-11-26T12:00:01Z", "multi:2");
+    ev_cli_wt.conversation_id = Some("conv_desk_only".to_string());
+    ev_cli_wt.project =
+        Some("/home/dev/.gemini/antigravity-cli/worktrees/acme-web/feat-1".to_string());
+
+    sink.record_batch_checked(&[ev_both, ev_cli_wt], None)
+        .expect("seed events");
+
+    let db_cli = dir.path().join("cli_summaries.db");
+    let c1 = Connection::open(&db_cli).expect("open cli db");
+    c1.execute_batch(
+        "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, project_id TEXT NOT NULL);
+         INSERT INTO conversation_summaries VALUES ('conv_both', 'proj-cli-wins');",
+    )
+    .expect("seed cli db");
+
+    let db_desk = dir.path().join("desk_summaries.db");
+    let c2 = Connection::open(&db_desk).expect("open desk db");
+    c2.execute_batch(
+        "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, project_id TEXT NOT NULL);
+         INSERT INTO conversation_summaries VALUES
+             ('conv_both', 'proj-desk-loses'),
+             ('conv_desk_only', 'proj-desk-app');",
+    )
+    .expect("seed desk db");
+
+    let updated = sink
+        .backfill_agy_projects_from_summaries_dbs(&[dir.path().join("missing.db"), db_cli, db_desk])
+        .expect("multi-db backfill");
+    assert_eq!(updated, 2);
+
+    let all = sink.read_all_events().expect("read all");
+    assert_eq!(all[0].project.as_deref(), Some("agy:proj-cli-wins"));
+    assert_eq!(all[1].project.as_deref(), Some("agy:proj-desk-app"));
+}
+
+#[test]
 fn historical_db_normalization_never_reclassifies_gpt_oss_as_codex() {
     let tmp = TempDir::new().expect("temp dir");
     let db_dir = tmp.path().join("usage");

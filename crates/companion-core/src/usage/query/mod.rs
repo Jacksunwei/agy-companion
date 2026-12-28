@@ -1,5 +1,5 @@
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, SecondsFormat, TimeZone, Timelike};
@@ -384,6 +384,109 @@ pub fn query_usage_summary_with_projects_dir<Tz: TimeZone>(
     now: DateTime<Tz>,
     agy_projects_dir: Option<&Path>,
 ) -> Result<UsageSummary, CoreError> {
+    query_usage_summary_inner(usage_dir, range, now, agy_projects_dir, &[], None)
+}
+
+pub fn query_usage_summary_now_with_projects_and_summaries(
+    usage_dir: &Path,
+    range: UsageRange,
+    agy_projects_dir: Option<&Path>,
+    agy_summaries_dbs: &[PathBuf],
+) -> Result<UsageSummary, CoreError> {
+    query_usage_summary_with_projects_and_summaries(
+        usage_dir,
+        range,
+        Local::now(),
+        agy_projects_dir,
+        agy_summaries_dbs,
+    )
+}
+
+pub fn query_usage_summary_with_projects_and_summaries<Tz: TimeZone>(
+    usage_dir: &Path,
+    range: UsageRange,
+    now: DateTime<Tz>,
+    agy_projects_dir: Option<&Path>,
+    agy_summaries_dbs: &[PathBuf],
+) -> Result<UsageSummary, CoreError> {
+    query_usage_summary_inner(
+        usage_dir,
+        range,
+        now,
+        agy_projects_dir,
+        agy_summaries_dbs,
+        None,
+    )
+}
+
+pub fn query_usage_summary_now_with_projects_and_resolved_cids(
+    usage_dir: &Path,
+    range: UsageRange,
+    agy_projects_dir: Option<&Path>,
+    resolved_cid_projects: &HashMap<String, String>,
+) -> Result<UsageSummary, CoreError> {
+    query_usage_summary_with_projects_and_resolved_cids(
+        usage_dir,
+        range,
+        Local::now(),
+        agy_projects_dir,
+        resolved_cid_projects,
+    )
+}
+
+pub fn query_usage_summary_with_projects_and_resolved_cids<Tz: TimeZone>(
+    usage_dir: &Path,
+    range: UsageRange,
+    now: DateTime<Tz>,
+    agy_projects_dir: Option<&Path>,
+    resolved_cid_projects: &HashMap<String, String>,
+) -> Result<UsageSummary, CoreError> {
+    query_usage_summary_inner(
+        usage_dir,
+        range,
+        now,
+        agy_projects_dir,
+        &[],
+        Some(resolved_cid_projects),
+    )
+}
+
+fn resolve_effective_project_owned<'a>(
+    row_project: &'a str,
+    conv_id: Option<&str>,
+    root_conv_id: Option<&str>,
+    resolved: &'a HashMap<String, String>,
+) -> &'a str {
+    if is_agy_project_key(row_project) {
+        return row_project;
+    }
+    if let Some(mapped) = conv_id
+        .and_then(|id| resolved.get(id))
+        .or_else(|| root_conv_id.and_then(|id| resolved.get(id)))
+    {
+        return mapped.as_str();
+    }
+    row_project
+}
+
+struct DeferredProjectRow {
+    raw_project_id: u32,
+    provider_id: u32,
+    source_id: u32,
+    canonical_model_id: u32,
+    metrics: RowMetrics,
+    conv_id: Option<String>,
+    root_conv_id: Option<String>,
+}
+
+fn query_usage_summary_inner<Tz: TimeZone>(
+    usage_dir: &Path,
+    range: UsageRange,
+    now: DateTime<Tz>,
+    agy_projects_dir: Option<&Path>,
+    agy_summaries_dbs: &[PathBuf],
+    pre_resolved_cids: Option<&HashMap<String, String>>,
+) -> Result<UsageSummary, CoreError> {
     if fs_safe::inspect_existing_dir(usage_dir)?.is_none() {
         return Ok(UsageSummary::empty_at(range, now));
     }
@@ -424,11 +527,46 @@ pub fn query_usage_summary_with_projects_dir<Tz: TimeZone>(
         "NULL"
     };
     let project_expr = if has_project_col { "project" } else { "''" };
+    let (has_conv_id_col, has_root_conv_id_col) = if has_v2_cols
+        && (!agy_summaries_dbs.is_empty() || pre_resolved_cids.is_some_and(|m| !m.is_empty()))
+    {
+        let mut info_stmt = conn
+            .prepare("PRAGMA table_info(usage_events)")
+            .map_err(|err| db_error(&db_path, err))?;
+        let mut info_rows = info_stmt.query([]).map_err(|err| db_error(&db_path, err))?;
+        let mut has_cid = false;
+        let mut has_rcid = false;
+        while let Some(info_row) = info_rows.next().map_err(|err| db_error(&db_path, err))? {
+            if let Ok(col_name) = required_text(info_row, 1) {
+                if col_name == "conversation_id" {
+                    has_cid = true;
+                } else if col_name == "root_conversation_id" {
+                    has_rcid = true;
+                }
+            }
+        }
+        (has_cid, has_rcid)
+    } else {
+        (false, false)
+    };
+    let conv_expr = if has_conv_id_col {
+        "conversation_id"
+    } else {
+        "NULL"
+    };
+    let root_conv_expr = if has_root_conv_id_col {
+        "root_conversation_id"
+    } else {
+        "NULL"
+    };
+
+    let defer_project_resolution =
+        has_v2_cols && (has_conv_id_col || has_root_conv_id_col) && !agy_summaries_dbs.is_empty();
 
     let sql = format!(
         "SELECT timestamp_utc, provider, model, source, \
          input_tokens, cached_tokens, {cache_write_expr}, output_tokens, reasoning_tokens, \
-         latency_ms, {model_display_expr}, {project_expr} \
+         latency_ms, {model_display_expr}, {project_expr}, {conv_expr}, {root_conv_expr} \
          FROM usage_events \
          WHERE timestamp_utc >= ?1 AND timestamp_utc < ?2"
     );
@@ -447,6 +585,8 @@ pub fn query_usage_summary_with_projects_dir<Tz: TimeZone>(
     let mut by_provider_map: HashMap<u32, DistinctAggAcc> = HashMap::new();
     let mut by_project_map: HashMap<u32, DistinctAggAcc> = HashMap::new();
     let mut by_project_models_map: HashMap<(u32, u32, u32, u32), ProjectModelAcc> = HashMap::new();
+    let mut deferred_rows: Vec<DeferredProjectRow> = Vec::new();
+    let mut candidate_cid_set: HashSet<String> = HashSet::new();
 
     while let Some(row) = rows.next().map_err(|err| db_error(&db_path, err))? {
         let ts_ref = row.get_ref(0).map_err(|err| db_error(&db_path, err))?;
@@ -457,7 +597,16 @@ pub fn query_usage_summary_with_projects_dir<Tz: TimeZone>(
             continue;
         };
 
-        let (provider, raw_model, source, metrics, model_display_name, project) = (
+        let (
+            provider,
+            raw_model,
+            source,
+            metrics,
+            model_display_name,
+            raw_project,
+            conv_id,
+            root_conv_id,
+        ) = (
             required_text(row, 1).map_err(|err| db_error(&db_path, err))?,
             required_text(row, 2).map_err(|err| db_error(&db_path, err))?,
             required_text(row, 3).map_err(|err| db_error(&db_path, err))?,
@@ -483,11 +632,20 @@ pub fn query_usage_summary_with_projects_dir<Tz: TimeZone>(
             optional_text(row, 11)
                 .map_err(|err| db_error(&db_path, err))?
                 .unwrap_or(""),
+            if has_v2_cols {
+                optional_text(row, 12).map_err(|err| db_error(&db_path, err))?
+            } else {
+                None
+            },
+            if has_v2_cols {
+                optional_text(row, 13).map_err(|err| db_error(&db_path, err))?
+            } else {
+                None
+            },
         );
 
         let provider_id = interner.intern(provider);
         let source_id = interner.intern(source);
-        let project_id = interner.intern(project);
         let canonical_model_id = if provider == "opencode-go" {
             if let Some(&cached_id) = ocgo_model_cache.get(raw_model) {
                 cached_id
@@ -522,18 +680,86 @@ pub fn query_usage_summary_with_projects_dir<Tz: TimeZone>(
         prov_entry.counters.record(metrics);
         prov_entry.distinct_models.insert(canonical_model_id);
 
-        let proj_entry = by_project_map.entry(project_id).or_default();
-        proj_entry.counters.record(metrics);
-        proj_entry.distinct_models.insert(canonical_model_id);
+        if defer_project_resolution {
+            let raw_project_id = interner.intern(raw_project);
+            let need_lookup = !is_agy_project_key(raw_project);
+            if need_lookup {
+                if let Some(cid) = conv_id {
+                    candidate_cid_set.insert(cid.to_owned());
+                }
+                if let Some(rcid) = root_conv_id {
+                    candidate_cid_set.insert(rcid.to_owned());
+                }
+            }
+            deferred_rows.push(DeferredProjectRow {
+                raw_project_id,
+                provider_id,
+                source_id,
+                canonical_model_id,
+                metrics,
+                conv_id: need_lookup.then(|| conv_id.map(str::to_owned)).flatten(),
+                root_conv_id: need_lookup
+                    .then(|| root_conv_id.map(str::to_owned))
+                    .flatten(),
+            });
+        } else {
+            let effective_project = match pre_resolved_cids {
+                Some(resolved) if has_v2_cols && !resolved.is_empty() => {
+                    resolve_effective_project_owned(raw_project, conv_id, root_conv_id, resolved)
+                }
+                _ => raw_project,
+            };
+            let project_id = interner.intern(effective_project);
+            let proj_entry = by_project_map.entry(project_id).or_default();
+            proj_entry.counters.record(metrics);
+            proj_entry.distinct_models.insert(canonical_model_id);
 
-        let pm_entry = by_project_models_map
-            .entry((project_id, provider_id, source_id, canonical_model_id))
-            .or_default();
-        pm_entry.record(metrics);
+            let pm_entry = by_project_models_map
+                .entry((project_id, provider_id, source_id, canonical_model_id))
+                .or_default();
+            pm_entry.record(metrics);
+        }
     }
 
     if totals.requests == 0 {
         return Ok(UsageSummary::empty_at(range, now));
+    }
+
+    if defer_project_resolution {
+        let resolved = if candidate_cid_set.is_empty() {
+            HashMap::new()
+        } else {
+            let candidate_ids: Vec<String> = candidate_cid_set.into_iter().collect();
+            super::agy_projects::load_conversation_agy_projects_from_dbs(
+                agy_summaries_dbs,
+                &candidate_ids,
+            )
+        };
+        for drow in deferred_rows {
+            let mapped = drow
+                .conv_id
+                .as_deref()
+                .and_then(|id| resolved.get(id))
+                .or_else(|| drow.root_conv_id.as_deref().and_then(|id| resolved.get(id)))
+                .cloned();
+            let project_id = match mapped {
+                Some(agy_key) => interner.intern(&agy_key),
+                None => drow.raw_project_id,
+            };
+            let proj_entry = by_project_map.entry(project_id).or_default();
+            proj_entry.counters.record(drow.metrics);
+            proj_entry.distinct_models.insert(drow.canonical_model_id);
+
+            let pm_entry = by_project_models_map
+                .entry((
+                    project_id,
+                    drow.provider_id,
+                    drow.source_id,
+                    drow.canonical_model_id,
+                ))
+                .or_default();
+            pm_entry.record(drow.metrics);
+        }
     }
 
     let buckets = bucket_acc.into_buckets(&now);

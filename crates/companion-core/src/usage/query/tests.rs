@@ -1956,3 +1956,171 @@ fn unexpected_sqlite_column_types_fail_closed_with_usage_database_error() {
         );
     }
 }
+
+#[test]
+fn query_usage_summary_with_projects_and_summaries_attributes_via_conv_and_root_when_v2_or_higher()
+{
+    let tmp = TempDir::new().expect("tempdir");
+    let now = parse_utc("2026-05-15T18:00:00Z");
+
+    // 1. v4 DB: unattributed row (conversation_id), sub-agent row (root_conversation_id),
+    // raw-path row upgraded to agy:, existing agy: preserved, and unmapped row kept raw.
+    let v4_dir = tmp.path().join("v4");
+    let sink = SqliteUsageSink::new(&v4_dir).expect("sink");
+
+    let mut ev_conv = make_event(
+        "2026-05-15T10:00:00Z",
+        "req-conv",
+        "gemini",
+        "proxy",
+        "m1",
+        100,
+        0,
+        10,
+        0,
+        20,
+    );
+    ev_conv.conversation_id = Some("conv_cli_main".to_string());
+    ev_conv.project = None;
+
+    let mut ev_root = make_event(
+        "2026-05-15T10:01:00Z",
+        "req-root",
+        "gemini",
+        "proxy",
+        "m1",
+        200,
+        0,
+        20,
+        0,
+        30,
+    );
+    ev_root.conversation_id = Some("conv_cli_sub".to_string());
+    ev_root.root_conversation_id = Some("conv_cli_main".to_string());
+    ev_root.project = Some("/workspace/cli-repo".to_string());
+
+    let mut ev_keep = make_event(
+        "2026-05-15T10:02:00Z",
+        "req-keep",
+        "gemini",
+        "proxy",
+        "m1",
+        50,
+        0,
+        5,
+        0,
+        10,
+    );
+    ev_keep.conversation_id = Some("conv_cli_main".to_string());
+    ev_keep.project = Some("agy:proj-explicit".to_string());
+
+    let mut ev_other = make_event(
+        "2026-05-15T10:03:00Z",
+        "req-other",
+        "gemini",
+        "proxy",
+        "m1",
+        25,
+        0,
+        5,
+        0,
+        10,
+    );
+    ev_other.conversation_id = Some("conv_unmapped".to_string());
+    ev_other.project = Some("/workspace/unmapped".to_string());
+
+    sink.record_batch_checked(&[ev_conv, ev_root, ev_keep, ev_other], None)
+        .expect("record v4");
+
+    let projects_dir = tmp.path().join("projects");
+    fs::create_dir_all(&projects_dir).expect("mkdir projects");
+    fs::write(
+        projects_dir.join("proj-cli-app.json"),
+        r#"{"id":"proj-cli-app","name":"CLI App"}"#,
+    )
+    .expect("write project json");
+
+    let summaries_cli = tmp.path().join("cli_summaries.db");
+    {
+        let conn = Connection::open(&summaries_cli).expect("open cli summaries");
+        conn.execute_batch(
+            "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, project_id TEXT NOT NULL);
+             INSERT INTO conversation_summaries VALUES ('conv_cli_main', 'proj-cli-app');",
+        )
+        .expect("seed cli summaries");
+    }
+
+    let summary = super::query_usage_summary_with_projects_and_summaries(
+        &v4_dir,
+        UsageRange::Today,
+        now,
+        Some(&projects_dir),
+        std::slice::from_ref(&summaries_cli),
+    )
+    .expect("query with summaries");
+
+    let find_proj = |key: &str| {
+        summary
+            .by_project
+            .iter()
+            .find(|r| r.key == key)
+            .expect("missing project row")
+    };
+    let cli_row = find_proj("agy:proj-cli-app");
+    assert_eq!(cli_row.requests, 2);
+    assert_eq!(cli_row.input_tokens, 300);
+    assert_eq!(cli_row.project_display_name.as_deref(), Some("CLI App"));
+    assert_eq!(find_proj("agy:proj-explicit").requests, 1);
+    assert_eq!(find_proj("/workspace/unmapped").requests, 1);
+    assert!(
+        summary
+            .by_project
+            .iter()
+            .all(|r| r.key != "/workspace/cli-repo")
+    );
+    assert!(
+        summary
+            .by_project_models
+            .iter()
+            .any(|pm| pm.project == "agy:proj-cli-app" && pm.input_tokens == 300)
+    );
+
+    // 2. v1 DB (< schema_version 2) has no conversation_id / root_conversation_id columns and skips summaries DBs.
+    let v1_dir = tmp.path().join("v1");
+    fs::create_dir_all(&v1_dir).expect("mkdir v1");
+    {
+        let conn = Connection::open(v1_dir.join(USAGE_DB_FILENAME)).expect("open v1");
+        conn.execute_batch(
+            "PRAGMA user_version = 1;
+             CREATE TABLE usage_events (
+                 id INTEGER PRIMARY KEY AUTOINCREMENT,
+                 timestamp_utc TEXT NOT NULL,
+                 request_id TEXT NOT NULL UNIQUE,
+                 provider TEXT NOT NULL,
+                 model TEXT NOT NULL,
+                 input_tokens INTEGER NOT NULL,
+                 output_tokens INTEGER NOT NULL,
+                 cached_tokens INTEGER NOT NULL,
+                 reasoning_tokens INTEGER NOT NULL,
+                 latency_ms INTEGER NOT NULL,
+                 source TEXT NOT NULL
+             );
+             INSERT INTO usage_events (
+                 timestamp_utc, request_id, provider, model, input_tokens, output_tokens,
+                 cached_tokens, reasoning_tokens, latency_ms, source
+             ) VALUES ('2026-05-15T10:00:00Z', 'v1-1', 'gemini', 'm1', 100, 10, 0, 0, 10, 'proxy');",
+        )
+        .expect("seed v1");
+    }
+    let v1_sum = super::query_usage_summary_with_projects_and_summaries(
+        &v1_dir,
+        UsageRange::Today,
+        now,
+        Some(&projects_dir),
+        &[summaries_cli],
+    )
+    .expect("v1 query succeeds without conversation_id columns");
+    assert_eq!(v1_sum.totals.requests, 1);
+    assert_eq!(v1_sum.by_project.len(), 1);
+    assert_eq!(v1_sum.by_project[0].key, "");
+}

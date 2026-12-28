@@ -4943,7 +4943,7 @@ async fn spawn_ls_collector_fails_open_when_agy_summaries_db_is_missing() {
     .expect("client");
     let (shutdown_tx, shutdown_rx) = watch::channel(false);
     let cfg = LsCollectorConfig {
-        agy_summaries_db: Some(tmp.path().join("missing_conversation_summaries.db")),
+        agy_summaries_dbs: vec![tmp.path().join("missing_conversation_summaries.db")],
         ..LsCollectorConfig::default()
     };
     let handle = spawn_ls_collector(client, Arc::clone(&sink), cfg, shutdown_rx);

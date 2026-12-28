@@ -100,10 +100,13 @@ pub struct UiServerOptions {
     pub codex_auth_override: Option<Arc<CodexAuthManager>>,
     pub update_status_provider: Option<UpdateStatusProvider>,
     pub agy_projects_dir: Option<PathBuf>,
+    pub agy_summaries_dbs: Vec<PathBuf>,
     pub openrouter_metadata_cache: Option<OpenRouterMetadataCache>,
     pub local_ollama_catalog: Option<Arc<LocalOllamaCatalogCache>>,
     #[cfg(all(test, feature = "sqlite"))]
     pub(crate) trust_loopback_codex_quota_fixture: bool,
+    #[cfg(test)]
+    pub(crate) agy_summaries_cache_ttl_override: Option<Duration>,
 }
 
 impl fmt::Debug for UiServerOptions {
@@ -140,6 +143,7 @@ impl fmt::Debug for UiServerOptions {
                     .map(|_| "<UpdateStatusProvider>"),
             )
             .field("agy_projects_dir", &self.agy_projects_dir)
+            .field("agy_summaries_dbs_len", &self.agy_summaries_dbs.len())
             .field(
                 "has_openrouter_metadata_cache",
                 &self.openrouter_metadata_cache.is_some(),
@@ -166,10 +170,13 @@ impl Default for UiServerOptions {
             codex_auth_override: None,
             update_status_provider: None,
             agy_projects_dir: None,
+            agy_summaries_dbs: Vec::new(),
             openrouter_metadata_cache: None,
             local_ollama_catalog: None,
             #[cfg(all(test, feature = "sqlite"))]
             trust_loopback_codex_quota_fixture: false,
+            #[cfg(test)]
+            agy_summaries_cache_ttl_override: None,
         }
     }
 }
@@ -202,6 +209,11 @@ impl UiServerOptions {
 
     pub fn with_agy_projects_dir(mut self, dir: impl Into<PathBuf>) -> Self {
         self.agy_projects_dir = Some(dir.into());
+        self
+    }
+
+    pub fn with_agy_summaries_dbs(mut self, dbs: Vec<PathBuf>) -> Self {
+        self.agy_summaries_dbs = dbs;
         self
     }
 
