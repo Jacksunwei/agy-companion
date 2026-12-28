@@ -1057,9 +1057,9 @@ fn chat_completions_clamps_tool_choice_per_model_and_history() {
 #[test]
 fn responses_dialect_clamps_tool_choice_end_to_end_and_for_auto_only_history() {
     let dialect = test_opencode_go_responses_dialect();
-    let subq_resolved = dialect.resolve_model("ocgo-subq-savant-1.4-free").unwrap();
+    let subq_resolved = dialect.resolve_model("ocgo-subq-savant-1.5").unwrap();
 
-    // `subq-savant-1.4-free` supports `["auto", "none"]`: `required` -> `"auto"`, `none` -> `"none"`.
+    // `subq-savant-1.5` supports `["auto", "none"]`: `required` -> `"auto"`, `none` -> `"none"`.
     let req_body = json!({
         "contents": [{ "role": "user", "parts": [{ "text": "run" }] }],
         "tools": [{ "functionDeclarations": [{ "name": "lookup", "parameters": { "type": "object" } }] }],
@@ -1092,10 +1092,8 @@ fn responses_dialect_clamps_tool_choice_end_to_end_and_for_auto_only_history() {
     assert!(out_none.get("tools").is_some());
     assert_eq!(out_none["tool_choice"], "none");
 
-    // Effort-suffixed Responses picker ID (`ocgo-subq-savant-1.4-free-high`) resolves base upstream model for clamping.
-    let subq_high_resolved = dialect
-        .resolve_model("ocgo-subq-savant-1.4-free-high")
-        .unwrap();
+    // Effort-suffixed Responses picker ID (`ocgo-subq-savant-1.5-high`) resolves base upstream model for clamping.
+    let subq_high_resolved = dialect.resolve_model("ocgo-subq-savant-1.5-high").unwrap();
     let out_req_high = translate_gemini_to_responses_request(
         &dialect,
         &subq_high_resolved,
@@ -1104,7 +1102,7 @@ fn responses_dialect_clamps_tool_choice_end_to_end_and_for_auto_only_history() {
         None,
     )
     .unwrap();
-    assert_eq!(out_req_high["model"], "subq-savant-1.4-free");
+    assert_eq!(out_req_high["model"], "subq-savant-1.5");
     assert_eq!(out_req_high["reasoning"], json!({ "effort": "high" }));
     assert_eq!(out_req_high["tool_choice"], "auto");
     assert!(out_req_high.get("tools").is_some());
@@ -1117,12 +1115,12 @@ fn responses_dialect_clamps_tool_choice_end_to_end_and_for_auto_only_history() {
         None,
     )
     .unwrap();
-    assert_eq!(out_none_high["model"], "subq-savant-1.4-free");
+    assert_eq!(out_none_high["model"], "subq-savant-1.5");
     assert_eq!(out_none_high["tool_choice"], "none");
     assert!(out_none_high.get("tools").is_some());
 
     // Synthetic `["auto"]`-only Responses clamping tests avoid mutating global `LIVE_CATALOG`,
-    // while `subq-savant-1.4-free` / `subq-savant-1.4-free-high` cover `OpenCodeGoResponsesDialect` end-to-end.
+    // while `subq-savant-1.5` / `subq-savant-1.5-high` cover `OpenCodeGoResponsesDialect` end-to-end.
     // `["auto"]`-only Responses model: `none` without tool history removes `tools` + `tool_choice`.
     let mut no_hist = translate_gemini_to_responses_request(
         &dialect,
@@ -1494,4 +1492,105 @@ fn hy4_flash_and_none_capable_responses_models_resolve_off_to_none() {
     .unwrap();
     assert_eq!(out_luna_off["model"], "gpt-6-luna");
     assert_eq!(out_luna_off["reasoning"], json!({ "effort": "none" }));
+}
+
+#[test]
+fn responses_dialect_strips_sampling_params_on_gpt_reasoning_and_unsupported_models() {
+    let resp_dialect = test_opencode_go_responses_dialect();
+    let req_with_sampling = serde_json::to_vec(&json!({
+        "contents": [{"role": "user", "parts": [{"text": "hello"}]}],
+        "generationConfig": {"temperature": 0.0, "topP": 0.9}
+    }))
+    .unwrap();
+
+    // `gpt-6-luna` without explicit effort (default reasoning active) strips temperature and top_p.
+    let luna_default = resp_dialect.resolve_model("ocgo--gpt-6-luna").unwrap();
+    let out_default = translate_gemini_to_responses_request(
+        &resp_dialect,
+        &luna_default,
+        &req_with_sampling,
+        false,
+        None,
+    )
+    .unwrap();
+    assert!(out_default.get("temperature").is_none(), "{out_default}");
+    assert!(out_default.get("top_p").is_none(), "{out_default}");
+
+    // `gpt-6-luna~ehigh` strips temperature and top_p.
+    let luna_high = resp_dialect
+        .resolve_model("ocgo--gpt-6-luna~ehigh")
+        .unwrap();
+    let out_high = translate_gemini_to_responses_request(
+        &resp_dialect,
+        &luna_high,
+        &req_with_sampling,
+        false,
+        None,
+    )
+    .unwrap();
+    assert!(out_high.get("temperature").is_none(), "{out_high}");
+    assert!(out_high.get("top_p").is_none(), "{out_high}");
+
+    // `gpt-6-luna~eoff` sets `reasoning.effort == "none"`, so sampling params are preserved.
+    let luna_off = resp_dialect.resolve_model("ocgo--gpt-6-luna~eoff").unwrap();
+    let out_off = translate_gemini_to_responses_request(
+        &resp_dialect,
+        &luna_off,
+        &req_with_sampling,
+        false,
+        None,
+    )
+    .unwrap();
+    assert_eq!(out_off["reasoning"], json!({ "effort": "none" }));
+    assert_eq!(out_off["temperature"], json!(0.0));
+    assert_eq!(out_off["top_p"], json!(0.9));
+
+    // Non-GPT Responses model (`grok-4.7`) preserves sampling params.
+    let grok = resp_dialect.resolve_model("ocgo--grok-4.7").unwrap();
+    let out_grok = translate_gemini_to_responses_request(
+        &resp_dialect,
+        &grok,
+        &req_with_sampling,
+        false,
+        None,
+    )
+    .unwrap();
+    assert_eq!(out_grok["temperature"], json!(0.0));
+    assert_eq!(out_grok["top_p"], json!(0.9));
+}
+
+#[test]
+fn responses_dialect_honors_catalog_sampling_capabilities() {
+    let mut base = companion_core::opencode_go::opencode_go_catalog()
+        .find("grok-4.7")
+        .expect("grok-4.7 in seed")
+        .clone();
+    base.id = "test-no-sampling-responses".to_string();
+    let body = json!({
+        "model": "test-no-sampling-responses",
+        "temperature": 0.0,
+        "top_p": 0.8
+    });
+
+    base.supports_temperature = false;
+    base.supports_top_p = true;
+    let mut out_map = body.as_object().unwrap().clone();
+    super::dialect::strip_unsupported_sampling_params(
+        &mut out_map,
+        "test-no-sampling-responses",
+        Some(&base),
+    );
+    assert!(out_map.get("temperature").is_none(), "{out_map:?}");
+    assert_eq!(out_map.get("top_p"), Some(&json!(0.8)));
+
+    base.supports_temperature = true;
+    base.supports_top_p = false;
+    let mut out_map2 = body.as_object().unwrap().clone();
+    super::dialect::strip_unsupported_sampling_params(
+        &mut out_map2,
+        "test-no-sampling-responses",
+        Some(&base),
+    );
+    assert_eq!(out_map2.get("temperature"), Some(&json!(0.0)));
+    assert!(out_map2.get("top_p").is_none(), "{out_map2:?}");
 }

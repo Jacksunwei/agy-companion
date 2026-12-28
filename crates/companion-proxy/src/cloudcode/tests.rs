@@ -6442,7 +6442,7 @@ fn cloudcode_transport_errors_log_sanitized_source_chain_without_secrets() {
 #[test]
 fn opencode_go_seed_catalog_fits_within_100_band_slots_without_drops() {
     let seed = companion_core::OpenCodeGoCatalog::seed();
-    assert_eq!(seed.models.len(), 27);
+    assert_eq!(seed.models.len(), 28);
     let enabled: Vec<String> = seed
         .models
         .iter()
@@ -6578,7 +6578,8 @@ fn opencode_go_icon_family_maps_all_curated_live_and_fallback_slugs_deterministi
         ("longcat-2.5", ModelIconFamily::LongCat),
         ("step-5", ModelIconFamily::StepFun),
         ("beam-contributor", ModelIconFamily::Reflection),
-        ("subq-savant-1.4-free", ModelIconFamily::OpenCode),
+        ("subq-savant-1.5", ModelIconFamily::OpenCode),
+        ("subq-savant-1.4", ModelIconFamily::OpenCode),
         ("iceman-contributor-free", ModelIconFamily::OpenCode),
         ("claude-haiku-5-5", ModelIconFamily::Claude),
         ("qwen4-max", ModelIconFamily::Qwen),

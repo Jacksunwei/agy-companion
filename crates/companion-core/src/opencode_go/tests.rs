@@ -423,17 +423,19 @@ fn installed_live_catalog_drives_lookups() {
 #[test]
 fn subq_savant_is_a_responses_model_with_effort_variants() {
     let _guard = LiveCatalogGuard::acquire();
-    let m = find_opencode_go_model("subq-savant-1.4-free").expect("curated");
-    assert_eq!(m.api, OpenCodeGoApi::Responses);
-    assert!(m.supports_vision);
-    assert_eq!(m.context_window, 4_194_304);
-    assert_eq!(
-        opencode_go_picker_efforts("subq-savant-1.4-free"),
-        vec!["low", "high", "max"]
-    );
-    assert_eq!(
-        opencode_go_default_effort("subq-savant-1.4-free"),
-        Some("high")
+    for id in ["subq-savant-1.5", "subq-savant-1.4"] {
+        let m = find_opencode_go_model(id).expect("curated");
+        assert_eq!(m.api, OpenCodeGoApi::Responses);
+        assert!(m.supports_vision);
+        assert!(!m.supports_temperature, "{id} disables temperature");
+        assert!(m.supports_pdf, "{id} supports PDF");
+        assert_eq!(m.context_window, 4_194_304);
+        assert_eq!(opencode_go_picker_efforts(id), vec!["low", "high", "max"]);
+        assert_eq!(opencode_go_default_effort(id), Some("high"));
+    }
+    assert!(
+        find_opencode_go_model("subq-savant-1.4-free").is_none(),
+        "retired subq-savant-1.4-free should be removed from seed catalog"
     );
 }
 
@@ -809,7 +811,7 @@ fn seed_catalog_preserves_model_count_capabilities_and_invariants() {
     assert_copy::<OpenCodeGoReasoningField>();
 
     let seed = OpenCodeGoCatalog::seed();
-    assert_eq!(seed.models.len(), 27);
+    assert_eq!(seed.models.len(), 28);
 
     for retired in [
         "hy4-preview",
@@ -817,6 +819,7 @@ fn seed_catalog_preserves_model_count_capabilities_and_invariants() {
         "muse-spark-1.3-contributor",
         "muse-spark-1.2-contributor",
         "muse-ember-1.1-free",
+        "subq-savant-1.4-free",
     ] {
         assert!(
             seed.find(retired).is_none(),
@@ -827,7 +830,7 @@ fn seed_catalog_preserves_model_count_capabilities_and_invariants() {
     for model in &seed.models {
         assert!(
             model.reasoning_supported,
-            "all 27 seed models support reasoning: {}",
+            "all 28 seed models support reasoning: {}",
             model.id
         );
         let expected_tool_choices: Option<&[&str]> = match model.id.as_str() {
@@ -842,7 +845,7 @@ fn seed_catalog_preserves_model_count_capabilities_and_invariants() {
                 Some(&["auto", "none", "tool"])
             }
             "kimi-k3.1-pro" | "kimi-k3" => Some(&["auto", "none", "required"]),
-            "subq-savant-1.4-free" => Some(&["auto", "none"]),
+            "subq-savant-1.5" | "subq-savant-1.4" => Some(&["auto", "none"]),
             "glm-5.4" | "glm-5.3" | "glm-5.3-flash" | "minimax-m4" | "minimax-m3.1-flash"
             | "minimax-m3" | "mimo-v2.6-pro" | "mimo-v2.6-flash" => Some(&["auto"]),
             "hy4" | "hy4-flash" | "longcat-2.5" | "step-5" | "iceman-contributor-free" => None,
@@ -963,13 +966,14 @@ fn seed_catalog_preserves_model_count_capabilities_and_invariants() {
         Some(["auto"].as_slice())
     );
 
-    let subq = seed.find("subq-savant-1.4-free").unwrap();
+    let subq = seed.find("subq-savant-1.5").unwrap();
     assert_eq!(subq.default_effort, Some("high"));
     assert_eq!(subq.publisher.as_deref(), Some("Subquadratic"));
     assert_eq!(
         subq.tool_choices.as_deref(),
         Some(["auto", "none"].as_slice())
     );
+    assert!(!subq.supports_temperature);
 
     let beam = seed.find("beam-contributor").unwrap();
     assert_eq!(beam.publisher.as_deref(), Some("Reflection"));

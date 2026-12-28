@@ -47,6 +47,10 @@ describe("OpenCode Go usage labels & pricing", () => {
     assert.equal(CURATED_OPENCODE_GO_MODELS["muse-spark-1.3-contributor"], undefined);
     assert.equal(formatModelLabel("ocgo-subq-savant-1.4-free", []), "SubQ Savant 1.4 (Free)");
     assert.equal(getModelContextWindow("ocgo-subq-savant-1.4-free"), 4_194_304);
+    assert.equal(formatModelLabel("ocgo-subq-savant-1.5", []), "SubQ Savant 1.5");
+    assert.equal(getModelContextWindow("ocgo-subq-savant-1.5"), 4_194_304);
+    assert.equal(formatModelLabel("ocgo-subq-savant-1.4", []), "SubQ Savant 1.4");
+    assert.equal(getModelContextWindow("ocgo-subq-savant-1.4"), 4_194_304);
     assert.equal(getModelContextWindow("ocgo-claude-haiku-5-5"), 1_000_000);
     assert.equal(formatModelLabel("ocgo-qwen4-max", []), "Qwen4 Max");
     assert.equal(formatModelLabel("ocgo-minimax-m3", []), "MiniMax-M3");
@@ -281,6 +285,14 @@ describe("OpenCode Go usage labels & pricing", () => {
     assert.equal(formatModelLabel("future-ocgo-live", [], null, "opencode-go"), "future-ocgo-live");
     assert.equal(getModelContextWindow("iceman-contributor-free", "opencode-go"), 262_144);
     assert.equal(getModelContextWindow("subq-savant-1.4-free", "opencode-go"), 4_194_304);
+    assert.equal(getModelContextWindow("subq-savant-1.5", "opencode-go"), 4_194_304);
+    assert.equal(getModelContextWindow("subq-savant-1.4", "opencode-go"), 4_194_304);
+    assert.deepEqual(getModelListPrice("subq-savant-1.5", "opencode-go"), {
+      inputPerM: 0.1,
+      cachedPerM: 0.01,
+      outputPerM: 0.5,
+      contextWindow: 4_194_304,
+    });
 
     // C2-2: Unpriced OpenCode Go IDs must never fall through to MODEL_LIST_PRICES or Claude family fallback.
     assert.equal(getModelListPrice("claude-opus-5-5", "opencode-go"), null);
