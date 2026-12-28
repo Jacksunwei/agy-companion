@@ -93,6 +93,16 @@ const PRUNE_BINDINGS_KEEPING: &str = "
         LIMIT -1 OFFSET ?2
     )";
 
+const DELETE_STALE_FIVE_HOUR: &str = "
+    DELETE FROM quota_windows
+    WHERE binding = ?1 AND window = 0
+        AND (generation, dispatch_seq) < (?2, ?3)";
+
+const DELETE_STALE_PROBE_FIVE_HOUR: &str = "
+    DELETE FROM quota_windows
+    WHERE binding = ?1 AND window = 0
+        AND observed_at_ms <= ?2";
+
 /// A disposable cache beside `usage.db`. Reading never creates the directory or database.
 #[derive(Debug)]
 pub struct CodexQuotaStore {
@@ -121,21 +131,25 @@ impl CodexQuotaStore {
         }
         let query = || -> rusqlite::Result<Option<CodexRateLimitsSnapshot>> {
             let mut stmt = conn.prepare(
-                "SELECT window, used_percent, resets_at, observed_at_ms
+                "SELECT window, generation, dispatch_seq, used_percent, resets_at, observed_at_ms
                  FROM quota_windows WHERE binding = ?1",
             )?;
             let mut rows = stmt.query([binding.0.as_slice()])?;
             let mut snapshot = CodexRateLimitsSnapshot::default();
+            let mut five_hour_order: Option<(i64, i64)> = None;
+            let mut weekly_order: Option<(i64, i64)> = None;
             while let Some(row) = rows.next()? {
-                let used_percent = row.get(1)?;
-                let Ok(observed_at_ms) = u64::try_from(row.get::<_, i64>(3)?) else {
+                let kind: i64 = row.get(0)?;
+                let order = (row.get::<_, i64>(1)?, row.get::<_, i64>(2)?);
+                let used_percent = row.get(3)?;
+                let Ok(observed_at_ms) = u64::try_from(row.get::<_, i64>(5)?) else {
                     continue;
                 };
                 if !(0.0..=100.0).contains(&used_percent) {
                     continue;
                 }
                 let resets_at = row
-                    .get::<_, Option<i64>>(2)?
+                    .get::<_, Option<i64>>(4)?
                     .filter(|&value| value > 0)
                     .map(|value| value as u64);
                 let window = CodexRateLimitWindow {
@@ -143,11 +157,27 @@ impl CodexQuotaStore {
                     resets_at,
                     observed_at_ms,
                 };
-                match row.get(0)? {
-                    FIVE_HOUR => snapshot.five_hour = Some(window),
-                    WEEKLY => snapshot.weekly = Some(window),
+                match kind {
+                    FIVE_HOUR => {
+                        snapshot.five_hour = Some(window);
+                        five_hour_order = Some(order);
+                    }
+                    WEEKLY => {
+                        snapshot.weekly = Some(window);
+                        weekly_order = Some(order);
+                    }
                     _ => continue,
                 }
+            }
+            if let (Some(five_hour), Some(weekly), Some(fh_ord), Some(wk_ord)) = (
+                snapshot.five_hour,
+                snapshot.weekly,
+                five_hour_order,
+                weekly_order,
+            ) && fh_ord < wk_ord
+                && five_hour.observed_at_ms < weekly.observed_at_ms
+            {
+                snapshot.five_hour = None;
             }
             Ok((snapshot.five_hour.is_some() || snapshot.weekly.is_some()).then_some(snapshot))
         };
@@ -212,6 +242,10 @@ impl CodexQuotaStore {
                 |row| row.get(0),
             )
             .map_err(err)?;
+        let weekly_observed_at_ms = windows
+            .iter()
+            .find(|(kind, ..)| *kind == WEEKLY)
+            .map(|(_, _, _, observed_at_ms)| *observed_at_ms);
         let mut changed = 0;
         for (kind, used_percent, resets_at, observed_at_ms) in windows {
             changed += tx
@@ -227,6 +261,15 @@ impl CodexQuotaStore {
                     ],
                 )
                 .map_err(err)?;
+        }
+        if limits.five_hour.is_none()
+            && let Some(observed_at_ms) = weekly_observed_at_ms
+        {
+            tx.execute(
+                DELETE_STALE_PROBE_FIVE_HOUR,
+                params![binding.0.as_slice(), observed_at_ms],
+            )
+            .map_err(err)?;
         }
         if changed > 0 {
             tx.execute(
@@ -292,6 +335,13 @@ impl CodexQuotaWriter {
                     ],
                 )
                 .map_err(err)?;
+        }
+        if limits.weekly.is_some() && limits.five_hour.is_none() {
+            tx.execute(
+                DELETE_STALE_FIVE_HOUR,
+                params![binding.0.as_slice(), self.generation, dispatch_seq],
+            )
+            .map_err(err)?;
         }
         if changed > 0 {
             // Eviction uses the same ordering so a delayed, superseded writer cannot bump newer

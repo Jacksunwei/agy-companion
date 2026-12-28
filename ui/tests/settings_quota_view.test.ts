@@ -114,7 +114,8 @@ describe("Quota views & Antigravity subscription", () => {
         limits.querySelectorAll('[role="progressbar"]').map((tile) => tile.getAttribute("aria-label")),
         ["Weekly limit remaining"],
       );
-      assert.match(limits.textContent, /5h limit.*Unavailable/);
+      assert.doesNotMatch(limits.textContent, /5h limit/);
+      assert.equal(limits.querySelectorAll(".codex-limit").length, 1);
       assert.match(limits.textContent, /100%/);
       const weeklyTile = limits.querySelector('[role="progressbar"]')!;
       assert.equal(weeklyTile.querySelector(".quota-reset"), null, "Must omit reset line with no em-dash placeholder");

@@ -353,7 +353,19 @@ pub(super) async fn fetch_available_models_handler(
         &openrouter_metadata,
         &ollama_local_metadata,
     ) {
-        Ok(merged) => (Bytes::from(merged), true),
+        Ok(merged) => {
+            if !inputs.codex.is_empty() {
+                tracing::info!(
+                    codex_models = inputs.codex.len(),
+                    codex_compaction_window = active
+                        .codex_compaction_window
+                        .unwrap_or(companion_core::DEFAULT_CODEX_COMPACTION_WINDOW),
+                    codex_compaction_override = active.codex_compaction_window.is_some(),
+                    "injected codex models into fetchAvailableModels"
+                );
+            }
+            (Bytes::from(merged), true)
+        }
         Err(err) => {
             tracing::warn!(
                 error = %err,

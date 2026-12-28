@@ -11,10 +11,10 @@ import { createModelChipStrip, type ModelChipItem } from "./provider_card.ts";
 import type { AppState } from "./types.ts";
 
 const CODEX_CTX_TOOLTIP: TooltipContent = {
-  title: "Codex compaction window",
-  badge: "1.05M model window",
-  desc: "Sets when Antigravity compacts Codex conversations. Official Codex defaults to 258k (under the >272k long-context tier); larger windows keep more context before compacting but may use ChatGPT quota or higher-tier capacity faster.",
-  meta: "Applies to curated GPT-6.x Codex models",
+  title: "Compaction window",
+  badge: "1.05M max",
+  desc: "When Codex chats auto-compact. 258k matches official Codex and stays under the 272k long-context tier; larger windows use quota faster.",
+  meta: "GPT-6.x Codex models",
 };
 
 export interface CodexSettingsActions {

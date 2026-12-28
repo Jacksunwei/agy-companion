@@ -194,11 +194,11 @@ async fn force_refresh_ls_catalog_if_ready(
     };
     match collector.ls_client().refresh_available_models().await {
         Ok(()) => {
-            tracing::debug!("force-refreshed Antigravity LS model catalog");
+            tracing::info!("force-refreshed Antigravity LS model catalog");
             true
         }
         Err(err) => {
-            tracing::debug!(
+            tracing::info!(
                 error = %err,
                 "failed to force-refresh Antigravity LS model catalog; falling back to standard reminder"
             );

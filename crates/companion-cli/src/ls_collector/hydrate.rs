@@ -497,7 +497,15 @@ pub(super) async fn hydrate_cascade_for_monitor(
                         for (provider, model, tokens) in observed_updates {
                             let key = (provider.clone(), model.clone());
                             if guard.observed_compaction_limits.get(&key).copied() != Some(tokens) {
-                                guard.observed_compaction_limits.insert(key.clone(), tokens);
+                                let prev =
+                                    guard.observed_compaction_limits.insert(key.clone(), tokens);
+                                tracing::info!(
+                                    provider = %provider,
+                                    model = %model,
+                                    prev_compaction_limit = ?prev,
+                                    compaction_limit_tokens = tokens,
+                                    "observed model compaction limit updated"
+                                );
                                 dirty_observed.insert(key, tokens);
                             }
                         }
