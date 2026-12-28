@@ -175,5 +175,22 @@
         "detail": "Last-known quotas stay visible with refresh states during hiccups."
       }
     ]
+  },
+  {
+    "minor": "1.1",
+    "prevLabel": "1.0",
+    "compareUrl": "https://github.com/Jacksunwei/agy-companion/blob/main/CHANGELOG.md",
+    "highlights": [
+      {
+        "kind": "new",
+        "title": "Codex context compaction window",
+        "detail": "Defaults to 258k (Recommended) with 500k and 784k presets in Settings and zero-restart hot-reload."
+      },
+      {
+        "kind": "improved",
+        "title": "Accurate OpenAI reasoning token counts",
+        "detail": "Monitor and Usage no longer double-count reasoning tokens, with automatic history migration."
+      }
+    ]
   }
 ]
