@@ -367,6 +367,7 @@ pub fn stale_proxy_pid_info(port: u16) -> companion_cli::daemon::ProxyPidInfo {
         version: env!("CARGO_PKG_VERSION").to_string(),
         started_at_ms: 1,
         binary_path: BIN.to_string(),
+        control_token: None,
     }
 }
 

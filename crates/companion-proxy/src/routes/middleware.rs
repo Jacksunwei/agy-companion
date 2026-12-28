@@ -28,6 +28,10 @@ pub(super) async fn track_request_activity(
 ) -> Response {
     // Passive liveness/telemetry probes (including `serve --adopt-running`'s 500ms `/health` poll)
     // must not reset `idle_duration()` or starve `--idle-shutdown-secs`.
+    if req.uri().path().starts_with("/_internal/") {
+        let _guard = state.enter_passive_request();
+        return next.run(req).await;
+    }
     if matches!(
         req.uri().path(),
         "/health" | "/api/stats" | "/_bridge/v1/provider-status"
@@ -40,6 +44,13 @@ pub(super) async fn track_request_activity(
 
 pub(super) fn validate_content_length_headers(
     headers: &HeaderMap,
+) -> Result<(), (StatusCode, &'static str)> {
+    validate_content_length_headers_with_limit(headers, MAX_PROXY_BODY_BYTES)
+}
+
+pub(super) fn validate_content_length_headers_with_limit(
+    headers: &HeaderMap,
+    max_bytes: usize,
 ) -> Result<(), (StatusCode, &'static str)> {
     let mut expected_len: Option<u64> = None;
     let mut saw_overflow = false;
@@ -81,7 +92,7 @@ pub(super) fn validate_content_length_headers(
         }
     }
 
-    if saw_overflow || expected_len.is_some_and(|len| len > MAX_PROXY_BODY_BYTES as u64) {
+    if saw_overflow || expected_len.is_some_and(|len| len > max_bytes as u64) {
         return Err((
             StatusCode::PAYLOAD_TOO_LARGE,
             "request body exceeds maximum allowed size",
@@ -96,6 +107,19 @@ pub(super) async fn enforce_content_length_limit(req: Request, next: Next) -> Re
         return next.run(req).await;
     }
     if let Err((status, message)) = validate_content_length_headers(req.headers()) {
+        return json_error_response(status, message);
+    }
+    next.run(req).await
+}
+
+pub(super) async fn enforce_internal_content_length_limit(req: Request, next: Next) -> Response {
+    if *req.method() != Method::POST {
+        return next.run(req).await;
+    }
+    if let Err((status, message)) = validate_content_length_headers_with_limit(
+        req.headers(),
+        super::watch::MAX_INTERNAL_BODY_BYTES,
+    ) {
         return json_error_response(status, message);
     }
     next.run(req).await

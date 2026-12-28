@@ -6,6 +6,7 @@ mod tee;
 #[cfg(test)]
 mod tests;
 mod thought_sig;
+mod watch;
 
 use axum::Router;
 use axum::body::Body;
@@ -24,8 +25,11 @@ use cloudcode::{cloudcode_or_not_found_handler, fetch_available_models_handler};
 use gemini::proxy_gemini_handler;
 use internal::{health_handler, list_models_handler, stats_handler};
 use middleware::{
-    enforce_content_length_limit, enforce_get_post_only, method_not_allowed_handler,
-    track_request_activity,
+    enforce_content_length_limit, enforce_get_post_only, enforce_internal_content_length_limit,
+    method_not_allowed_handler, track_request_activity,
+};
+use watch::{
+    MAX_INTERNAL_BODY_BYTES, list_watch_pids_handler, prepare_handoff_handler, watch_pid_handler,
 };
 
 pub const MAX_PROXY_BODY_BYTES: usize = 64 * 1024 * 1024;
@@ -43,6 +47,29 @@ pub fn build_router(state: ProxyState) -> Router {
         ),
     );
 
+    let internal_watch_router = Router::new()
+        .route(
+            "/_internal/watch-pid",
+            on(MethodFilter::POST, watch_pid_handler)
+                .layer(DefaultBodyLimit::max(MAX_INTERNAL_BODY_BYTES))
+                .layer(axum_middleware::from_fn(
+                    enforce_internal_content_length_limit,
+                )),
+        )
+        .route(
+            "/_internal/watch-pids",
+            on(MethodFilter::GET, list_watch_pids_handler),
+        )
+        .route(
+            "/_internal/prepare-handoff",
+            on(MethodFilter::POST, prepare_handoff_handler)
+                .layer(DefaultBodyLimit::max(MAX_INTERNAL_BODY_BYTES))
+                .layer(axum_middleware::from_fn(
+                    enforce_internal_content_length_limit,
+                )),
+        )
+        .route_layer(internal_security_headers.clone());
+
     Router::new()
         .route(
             "/health",
@@ -56,6 +83,7 @@ pub fn build_router(state: ProxyState) -> Router {
             "/v1beta/models",
             on(MethodFilter::GET, list_models_handler).layer(internal_security_headers),
         )
+        .merge(internal_watch_router)
         .route(
             "/v1beta/models/{*rest}",
             on(MethodFilter::POST, proxy_gemini_handler)

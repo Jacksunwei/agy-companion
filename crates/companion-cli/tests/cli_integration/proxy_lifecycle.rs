@@ -1506,6 +1506,7 @@ async fn serve_replace_stale_against_unrelated_listener_fails_closed_without_sig
         version: "0.0.1-stale".to_string(),
         started_at_ms: 1,
         binary_path: "/nonexistent/unrelated".to_string(),
+        control_token: None,
     };
     std::fs::write(
         &pid_path,

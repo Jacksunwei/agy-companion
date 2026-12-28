@@ -4,6 +4,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 
 use companion_core::fs_safe::inspect_regular_file_if_exists;
 use companion_providers::LoopbackProxyClient;
+use companion_providers::probe_client::WatchEntry;
 
 use super::INSTALL_HEALTH_PROBE_TIMEOUT;
 use super::bundle::is_same_file_path;
@@ -11,7 +12,8 @@ use super::safety::{ExistingDirSafety, deduplicate_paths, inspect_existing_dir};
 use crate::CliError;
 use crate::daemon::{
     DEFAULT_IDLE_SHUTDOWN_SECS, PROXY_PID_FILENAME, WaitHealthyOptions, WaitHealthyOutcome,
-    read_proxy_pid, spawn_detached_proxy_daemon_with_exe, wait_for_daemon_healthy,
+    read_proxy_pid, register_watch_pid_identity_with_retry, spawn_detached_proxy_daemon_with_exe,
+    wait_for_daemon_healthy,
 };
 use crate::normalized_metadata_path;
 use crate::process::{PROXY_STOP_POLL_INTERVAL, stop_proxy_from_pid_files};
@@ -133,6 +135,52 @@ pub(super) fn verify_same_version_replacement_owner(
     )
 }
 
+pub(super) async fn capture_surviving_watch_entries(
+    probe: &LoopbackProxyClient,
+    pid_candidates: &[PathBuf],
+    listen_port: u16,
+) -> Vec<WatchEntry> {
+    for pid_path in pid_candidates {
+        let Ok(Some(info)) = read_proxy_pid(pid_path) else {
+            continue;
+        };
+        if info.port != listen_port {
+            continue;
+        }
+        if let Some(ref tok) = info.control_token
+            && let Ok(watch_pids) = probe
+                .list_watch_pids(
+                    listen_port,
+                    tok.expose(),
+                    Some(INSTALL_HEALTH_PROBE_TIMEOUT),
+                )
+                .await
+        {
+            return watch_pids.entries;
+        }
+        break;
+    }
+    Vec::new()
+}
+
+pub(super) async fn reregister_surviving_watch_entries(
+    probe: &LoopbackProxyClient,
+    runtime_pid_path: &Path,
+    listen_port: u16,
+    entries: &[WatchEntry],
+) {
+    for entry in entries {
+        let _ = register_watch_pid_identity_with_retry(
+            probe,
+            runtime_pid_path,
+            listen_port,
+            &entry.identity(),
+            entry.kind,
+        )
+        .await;
+    }
+}
+
 pub(super) async fn ensure_installed_proxy_running(
     ctx: &InstallProxyContext<'_>,
     warnings: &mut Vec<String>,
@@ -179,6 +227,9 @@ pub(super) async fn ensure_installed_proxy_running(
                 outcome.version = Some(existing_health.version);
                 return Ok(outcome);
             };
+
+            let surviving_entries =
+                capture_surviving_watch_entries(probe, &pid_candidates, listen_port).await;
 
             let (stopped, _) = stop_proxy_from_pid_files(
                 probe,
@@ -243,6 +294,15 @@ pub(super) async fn ensure_installed_proxy_running(
                                 } else {
                                     runtime_data_dir_safety == ExistingDirSafety::SafeDir
                                 };
+                            if !surviving_entries.is_empty() && runtime_pid_safe {
+                                reregister_surviving_watch_entries(
+                                    probe,
+                                    &runtime_data_dir.join(PROXY_PID_FILENAME),
+                                    listen_port,
+                                    &surviving_entries,
+                                )
+                                .await;
+                            }
                             let verified_owner = replace_reason
                                 == ProxyReplaceReason::VersionMismatch
                                 || (runtime_pid_safe
