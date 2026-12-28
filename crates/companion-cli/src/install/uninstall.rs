@@ -13,7 +13,7 @@ use companion_providers::LoopbackProxyClient;
 #[cfg(unix)]
 use super::bundle::symlink_points_to_path;
 use super::bundle::{PLUGIN_DIR_NAME, STABLE_BIN_NAME, is_companion_plugin_dir};
-use super::format::format_uninstall_report;
+use super::format::{OutputStyle, format_uninstall_report};
 #[cfg(unix)]
 use super::safety::inspect_non_symlink_rel_chain;
 use super::safety::{
@@ -674,7 +674,8 @@ pub async fn run_uninstall<W: Write>(opts: UninstallOptions, out: &mut W) -> Res
         warnings,
     };
 
-    format_uninstall_report(&report, opts.json, out)
+    let style = opts.output_style.unwrap_or_else(OutputStyle::plain);
+    format_uninstall_report(&report, opts.json, style, Some(home.as_path()), out)
 }
 
 #[cfg(test)]

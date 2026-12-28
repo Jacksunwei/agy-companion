@@ -1,5 +1,6 @@
 #![forbid(unsafe_code)]
 
+use std::io::IsTerminal;
 use std::process::ExitCode;
 
 use clap::Parser;
@@ -7,7 +8,9 @@ use companion_cli::cli::{Cli, Commands};
 use companion_cli::daemon::ServeLogTarget;
 use companion_cli::doctor::execute_doctor;
 use companion_cli::hook_env::{HookEnvOptions, run_hook_env};
-use companion_cli::install::{InstallOptions, UninstallOptions, run_install, run_uninstall};
+use companion_cli::install::{
+    InstallOptions, OutputStyle, UninstallOptions, run_install, run_uninstall,
+};
 use companion_cli::integration::run_integration;
 use companion_cli::launch::run_launch;
 use companion_cli::models::run_models;
@@ -167,6 +170,7 @@ async fn main() -> ExitCode {
         } => {
             init_tracing("warn", std::io::stderr);
             let mut stdout = std::io::stdout().lock();
+            let output_style = Some(OutputStyle::detect(stdout.is_terminal()));
             if let Err(err) = run_install(
                 InstallOptions {
                     config,
@@ -176,6 +180,7 @@ async fn main() -> ExitCode {
                     force,
                     channel: channel.map(Into::into),
                     json,
+                    output_style,
                 },
                 &mut stdout,
             )
@@ -195,6 +200,7 @@ async fn main() -> ExitCode {
         } => {
             init_tracing("warn", std::io::stderr);
             let mut stdout = std::io::stdout().lock();
+            let output_style = Some(OutputStyle::detect(stdout.is_terminal()));
             if let Err(err) = run_uninstall(
                 UninstallOptions {
                     config,
@@ -202,6 +208,7 @@ async fn main() -> ExitCode {
                     purge,
                     dry_run,
                     json,
+                    output_style,
                 },
                 &mut stdout,
             )
