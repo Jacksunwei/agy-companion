@@ -10,6 +10,7 @@ import type {
 export type SidecarContext = {
   token: string;
   conversationId: string | null;
+  initialTheme?: "dark" | "light" | null;
 };
 
 export type AllowedSidecarTool =
@@ -128,9 +129,12 @@ export function detectSidecarContext(
   if (!normalizedProtocol && !params.has("token") && !params.has("conversationId")) {
     return null;
   }
+  const rawTheme = (params.get("theme") ?? "").trim().toLowerCase();
+  const initialTheme = rawTheme === "dark" || rawTheme === "light" ? rawTheme : undefined;
   return {
     token: (params.get("token") ?? "").trim(),
     conversationId: sanitizeConversationId(params.get("conversationId")),
+    ...(initialTheme ? { initialTheme } : {}),
   };
 }
 
@@ -175,7 +179,10 @@ export function inferThemeFromCssVars(
     vars["--background"] ??
     vars["--color-background-primary"] ??
     vars["--vscode-sideBar-background"] ??
-    vars["--vscode-editor-background"];
+    vars["--vscode-editor-background"] ??
+    vars["--bg-primary"] ??
+    vars["--surface-primary"] ??
+    vars["--color-bg"];
   if (!bg) return null;
   const lum = parseCssColorLuminance(bg);
   if (lum === null) return null;

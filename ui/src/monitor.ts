@@ -242,6 +242,7 @@ export function computeMonitorSignature(state: AppState, scoped = true): string 
   const stats = snap?.stats ?? null;
   return JSON.stringify([
     snap?.platform ?? "macos",
+    snap?.host_surface ?? "desktop_sidecar",
     snap?.ls_telemetry_active === true,
     snap?.launcher_integration?.hybrid_active === true,
     snap?.supported_models ?? null,
@@ -1021,10 +1022,16 @@ export function buildMonitorView(
   const frag = document.createDocumentFragment();
   const snap = state.snapshot;
   const platform = snap?.platform ?? "macos";
+  const hostSurface = snap?.host_surface ?? "desktop_sidecar";
   const telemetryConnected =
     snap?.ls_telemetry_active === true || snap?.launcher_integration?.hybrid_active === true;
   const stats = snap?.stats ?? null;
   const session = snap?.session_usage ?? null;
+  const waitingTitle =
+    hostSurface === "hub_sidecar" ? "Waiting for agy --hub to connect"
+    : hostSurface === "standalone_browser" ? "Waiting for a request"
+    : "Waiting for Antigravity to connect";
+  const waitingBody = `${quitReopenCapitalized(platform, hostSurface)} so requests route through the local proxy. Live monitoring works for built-in ${hostSurface === "desktop_sidecar" ? "Antigravity " : ""}models even without an API key.`;
 
   const appendLimits = (target: DocumentFragment): DocumentFragment => {
     const limitsCard = buildMonitorLimitsCard(state);
@@ -1036,11 +1043,7 @@ export function buildMonitorView(
   // cause decides the copy: no scope or no telemetry is not "the log is broken".
   if (!session || !session.totals) {
     if (!telemetryConnected) {
-      const card = statusCard(
-        "Waiting for Antigravity to connect",
-        `${quitReopenCapitalized(platform)} so requests route through the local proxy. Live monitoring works for built-in Antigravity models even without an API key.`,
-        "",
-      );
+      const card = statusCard(waitingTitle, waitingBody, "");
       const live = buildLiveCard(stats, modelPresets(snap), false, tooltip);
       if (live.childNodes.length > 0) card.append(live);
       frag.append(card);
@@ -1063,10 +1066,14 @@ export function buildMonitorView(
   }
 
   if (safeNonNeg(session.totals.requests) <= 0) {
-    const title = telemetryConnected ? NO_CALLS_COPY : "Waiting for Antigravity to connect";
+    const title = telemetryConnected ? NO_CALLS_COPY : waitingTitle;
+    const sendPrefix =
+      hostSurface === "hub_sidecar" ? "Send a message"
+      : hostSurface === "standalone_browser" ? "Send a message in agy or Antigravity"
+      : "Send a message in Antigravity";
     const body = telemetryConnected
-      ? "Send a message in Antigravity to see live context usage, cache hit health, and cost estimates \u2014 works for built-in models as well as your own API keys."
-      : `${quitReopenCapitalized(platform)} so requests route through the local proxy. Live monitoring works for built-in Antigravity models even without an API key.`;
+      ? `${sendPrefix} to see live context usage, cache hit health, and cost estimates \u2014 works for built-in models as well as your own API keys.`
+      : waitingBody;
     const card = statusCard(title, body, "");
     if (telemetryConnected) {
       const live = buildLiveCard(stats, modelPresets(snap), false, tooltip);

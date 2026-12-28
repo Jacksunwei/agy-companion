@@ -35,8 +35,8 @@ use crate::swr_quota::{
     SwrQuotaL2Record, SwrQuotaSlot, compute_binding_fingerprint, normalize_binding_base_url,
 };
 use crate::types::{
-    AccountPlanStatus, OllamaBalanceStatus, OpenRouterKeyStatusSnapshot, SettingsSnapshot, UiError,
-    UiServerOptions,
+    AccountPlanStatus, HostSurface, OllamaBalanceStatus, OpenRouterKeyStatusSnapshot,
+    SettingsSnapshot, UiError, UiServerOptions,
 };
 use crate::ui_resource::{EMBEDDED_UI_HTML, load_ui_html_override, resolve_ui_html_override_path};
 
@@ -853,6 +853,7 @@ impl CompanionUiServer {
             openrouter_key_status,
             opencode_go_usage,
             platform: HostPlatform::current(),
+            host_surface: HostSurface::DesktopSidecar,
             account_plan,
             proxy_rss_bytes,
             ls_telemetry_active: false,

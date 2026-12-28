@@ -551,7 +551,7 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
             expected_version.clone(),
             startup_exe,
         );
-        adopt_controller.set_cached_ancestor_pid(parent_watcher.antigravity_ancestor_pid());
+        adopt_controller.set_cached_host_ancestor(parent_watcher.host_ancestor());
         let mut logged_adopt = false;
         let mut last_adopted_version: Option<String> = None;
 
@@ -589,14 +589,14 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
                         );
                         logged_adopt = true;
                     }
-                    if let Some(desktop_pid) = adopt_controller.resolve_watch_pid().await {
+                    if let Some(host) = adopt_controller.resolve_watch_host().await {
                         let runtime_pid_path = runtime_data_dir.join(PROXY_PID_FILENAME);
                         let _ = crate::daemon::register_watch_pid_with_retry(
                             &probe,
                             &runtime_pid_path,
                             listen_port,
-                            desktop_pid,
-                            WatchClientKind::Desktop,
+                            host.pid,
+                            AdoptUpgradeController::watch_client_kind(host.kind),
                         )
                         .await;
                     }

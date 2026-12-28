@@ -9,6 +9,7 @@ mod core_routes;
 mod ls_refresh_and_opencode_go;
 mod ls_snapshot;
 mod ollama_local;
+mod surface;
 mod update_and_ollama;
 
 fn isolated_ui_server(tmp: &TempDir) -> Arc<CompanionUiServer> {

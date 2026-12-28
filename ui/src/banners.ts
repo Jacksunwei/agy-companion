@@ -51,6 +51,7 @@ export function computeBannerSignature(
   if (!snap) return "none";
 
   const platform = snap.platform;
+  const hostSurface = snap.host_surface ?? "desktop_sidecar";
   const li = snap.launcher_integration;
   const writeBusy = isWriteInFlight(state);
 
@@ -59,13 +60,14 @@ export function computeBannerSignature(
     return JSON.stringify([
       "manual_required",
       platform,
+      hostSurface,
       snippet,
       state.refreshing || writeBusy,
     ]);
   }
 
   if (!snap.proxy.reachable) {
-    return JSON.stringify(["proxy_offline", platform]);
+    return JSON.stringify(["proxy_offline", platform, hostSurface]);
   }
 
   const byomConfigured = hasConfiguredByomProvider(snap, state.openCodeGoConfigured === true);
@@ -82,13 +84,19 @@ export function computeBannerSignature(
     return JSON.stringify([
       "proxy_disabled",
       platform,
+      hostSurface,
       hybridActive,
       state.updatingIntegration,
       !state.connected || writeBusy,
     ]);
   }
 
-  if (!suppressProxySetupNags && platform === "windows" && !hybridActive) {
+  if (
+    !suppressProxySetupNags &&
+    platform === "windows" &&
+    hostSurface === "desktop_sidecar" &&
+    !hybridActive
+  ) {
     return JSON.stringify([
       "reopen_windows",
       snap.reopen_pending,
@@ -96,18 +104,22 @@ export function computeBannerSignature(
     ]);
   }
 
+  if (!suppressProxySetupNags && hostSurface === "hub_sidecar" && !hybridActive) {
+    return JSON.stringify(["reopen_hub", platform]);
+  }
+
   if (!suppressProxySetupNags && platform !== "windows" && li && li.enabled && !hybridActive) {
-    return JSON.stringify(["reopen_unix", platform]);
+    return JSON.stringify(["reopen_unix", platform, hostSurface]);
   }
 
   if (hybridActive && state.catalogRefreshReminder) {
     const lsWarmed =
-      supportsLsFastReload(platform) && state.catalogRefreshReminder.lsCacheWarmed;
+      supportsLsFastReload(platform, hostSurface) && state.catalogRefreshReminder.lsCacheWarmed;
     if (lsWarmed) {
-      return JSON.stringify(["catalog_refresh", platform, "ls_warmed"]);
+      return JSON.stringify(["catalog_refresh", platform, hostSurface, "ls_warmed"]);
     }
     const waitHint = formatCatalogRefreshWaitHint(snap.last_catalog_refresh_at_ms, nowMs);
-    return JSON.stringify(["catalog_refresh", platform, waitHint]);
+    return JSON.stringify(["catalog_refresh", platform, hostSurface, waitHint]);
   }
 
   return "none";
@@ -217,6 +229,7 @@ export function buildBannerNode(
   if (!snap) return null;
 
   const platform = snap.platform;
+  const hostSurface = snap.host_surface ?? "desktop_sidecar";
   const li = snap.launcher_integration;
   const writeBusy = isWriteInFlight(state);
 
@@ -232,7 +245,7 @@ export function buildBannerNode(
       el(
         "span",
         "sub",
-        `Your shell profile is symlinked. Add this line, then ${quitReopenSentence(platform)}:`,
+        `Your shell profile is symlinked. Add this line, then ${quitReopenSentence(platform, hostSurface)}:`,
       ),
     );
 
@@ -281,7 +294,7 @@ export function buildBannerNode(
       el(
         "span",
         "sub",
-        `Retrying automatically in background. If this persists, ${quitReopenSentence(platform)}.`,
+        `Retrying automatically in background. If this persists, ${quitReopenSentence(platform, hostSurface)}.`,
       ),
     );
     b.append(ic, txt);
@@ -308,19 +321,25 @@ export function buildBannerNode(
     const ic = el("span", "ic");
     ic.append(createIcon("warn"));
     const txt = el("div", "txt");
+    const disabledHybridCopy =
+      hostSurface === "hub_sidecar"
+        ? "Enabled models still work in this session, but won't load after you restart agy --hub."
+        : hostSurface === "standalone_browser"
+          ? "Enabled models still work in this session, but won't load in your next agy session."
+          : "Enabled models still work in this session, but won't load after you reopen Antigravity.";
+    const disabledCopy =
+      hostSurface === "hub_sidecar"
+        ? "Your enabled models won't appear in agy --hub. Re-enable the proxy, then restart agy --hub."
+        : hostSurface === "standalone_browser"
+          ? "Your enabled models won't load automatically. Re-enable the proxy, then start a new agy session."
+          : `Your enabled models won't appear in Antigravity. Re-enable the proxy, then ${quitReopenSentence(platform)}.`;
     txt.append(
       el(
         "b",
         null,
         hybridActive ? "Local proxy disabled for next launch" : "Local proxy is disabled",
       ),
-      el(
-        "span",
-        "sub",
-        hybridActive
-          ? "Enabled models still work in this session, but won't load after you reopen Antigravity."
-          : `Your enabled models won't appear in Antigravity. Re-enable the proxy, then ${quitReopenSentence(platform)}.`,
-      ),
+      el("span", "sub", hybridActive ? disabledHybridCopy : disabledCopy),
     );
     const act = el("div", "b-act");
     const row = el("div", "b-act-row");
@@ -338,8 +357,13 @@ export function buildBannerNode(
     return b;
   }
 
-  // Priority 4: Enabled (or Windows) but Antigravity has not reconnected yet
-  if (!suppressProxySetupNags && platform === "windows" && !hybridActive) {
+  // Priority 4: Enabled (or Windows) but Antigravity / agy --hub has not reconnected yet
+  if (
+    !suppressProxySetupNags &&
+    platform === "windows" &&
+    hostSurface === "desktop_sidecar" &&
+    !hybridActive
+  ) {
     return buildWindowsReopenBanner(
       snap.reopen_pending,
       !state.connected || writeBusy,
@@ -347,18 +371,37 @@ export function buildBannerNode(
     );
   }
 
-  if (!suppressProxySetupNags && platform !== "windows" && li && li.enabled && !hybridActive) {
+  if (!suppressProxySetupNags && hostSurface === "hub_sidecar" && !hybridActive) {
     const b = el("aside", "banner warn");
-    b.setAttribute("aria-label", "Reopen Antigravity");
+    b.setAttribute("aria-label", "Restart agy --hub");
     const ic = el("span", "ic");
     ic.append(createIcon("warn"));
     const txt = el("div", "txt");
     txt.append(
-      el("b", null, quitReopenCapitalized(platform)),
+      el("b", null, "Restart agy --hub"),
       el(
         "span",
         "sub",
-        `The local proxy is enabled. ${quitReopenCapitalized(platform)} to use your enabled models.`,
+        "The local proxy is enabled. Restart agy --hub to load your enabled models.",
+      ),
+    );
+    b.append(ic, txt);
+    return b;
+  }
+
+  if (!suppressProxySetupNags && platform !== "windows" && li && li.enabled && !hybridActive) {
+    const b = el("aside", "banner warn");
+    const title = quitReopenCapitalized(platform, hostSurface);
+    b.setAttribute("aria-label", hostSurface === "desktop_sidecar" ? "Reopen Antigravity" : title);
+    const ic = el("span", "ic");
+    ic.append(createIcon("warn"));
+    const txt = el("div", "txt");
+    txt.append(
+      el("b", null, title),
+      el(
+        "span",
+        "sub",
+        `The local proxy is enabled. ${title} to use your enabled models.`,
       ),
     );
     b.append(ic, txt);
@@ -372,12 +415,12 @@ export function buildBannerNode(
     const ic = el("span", "ic");
     ic.append(createIcon("info"));
     const lsWarmed =
-      supportsLsFastReload(platform) && state.catalogRefreshReminder.lsCacheWarmed;
+      supportsLsFastReload(platform, hostSurface) && state.catalogRefreshReminder.lsCacheWarmed;
     const waitHint = formatCatalogRefreshWaitHint(snap.last_catalog_refresh_at_ms, nowMs);
     const txt = el("div", "txt");
     txt.append(
       el("b", null, "Model list updated"),
-      el("span", "sub", formatCatalogRefreshCopy(platform, waitHint, lsWarmed)),
+      el("span", "sub", formatCatalogRefreshCopy(platform, waitHint, lsWarmed, hostSurface)),
     );
     const dismissBtn = el("button", "banner-dismiss");
     dismissBtn.type = "button";

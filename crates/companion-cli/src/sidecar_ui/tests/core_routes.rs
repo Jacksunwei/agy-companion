@@ -1132,6 +1132,7 @@ async fn overlays_attach_session_usage_only_for_a_scoped_request() {
         session_usage: Arc::new(SessionUsageCache::new(Arc::clone(&ui))),
         update_manager: None,
         reopen_manager: None,
+        host_surface: companion_ui::types::HostSurface::DesktopSidecar,
         ls_refresh_platform_override: None,
     };
 

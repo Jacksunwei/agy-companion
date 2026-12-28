@@ -414,7 +414,7 @@ export function createFooterController(
     } else if (snap && versionSkew) {
       const runningVer = pVer ? `v${pVer}` : "unknown";
       const target = binVer ? ` to use v${binVer}` : "";
-      issueText = `Running ${runningVer} \u2014 ${quitReopenSentence(platform)}${target}.`;
+      issueText = `Running ${runningVer} \u2014 ${quitReopenSentence(platform, snap.host_surface ?? "desktop_sidecar")}${target}.`;
     } else if (snap && snap.proxy.error?.trim()) {
       issueText = snap.proxy.error.trim();
     }

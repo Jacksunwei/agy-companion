@@ -1,6 +1,6 @@
 import { BRAND_LOGO_CHILDREN, type SvgNodeSpec } from "./brand_logo.ts";
 import { formatListRatePerM, getModelListPrice } from "./pricing.ts";
-import type { AccountPlanStatus, CuratedModelInfo, HostPlatform } from "./types.ts";
+import type { AccountPlanStatus, CuratedModelInfo, HostPlatform, HostSurface } from "./types.ts";
 
 const SVG_NS = "http://www.w3.org/2000/svg";
 
@@ -221,7 +221,16 @@ export function formatTimeHHMM(timestampMs: number): string {
   return `${hh}:${mm}`;
 }
 
-export function quitReopenSentence(platform: HostPlatform): string {
+export function quitReopenSentence(
+  platform: HostPlatform,
+  hostSurface: HostSurface = "desktop_sidecar",
+): string {
+  if (hostSurface === "hub_sidecar") {
+    return "restart agy --hub";
+  }
+  if (hostSurface === "standalone_browser") {
+    return "start a new agy session (or reopen Antigravity)";
+  }
   if (platform === "macos") {
     return "quit (\u2318Q) and reopen Antigravity";
   }
@@ -231,7 +240,16 @@ export function quitReopenSentence(platform: HostPlatform): string {
   return "quit and reopen Antigravity";
 }
 
-export function quitReopenCapitalized(platform: HostPlatform): string {
+export function quitReopenCapitalized(
+  platform: HostPlatform,
+  hostSurface: HostSurface = "desktop_sidecar",
+): string {
+  if (hostSurface === "hub_sidecar") {
+    return "Restart agy --hub";
+  }
+  if (hostSurface === "standalone_browser") {
+    return "Start a new agy session (or reopen Antigravity)";
+  }
   if (platform === "macos") {
     return "Quit (\u2318Q) and reopen Antigravity";
   }
@@ -245,7 +263,16 @@ export function formatCatalogRefreshCopy(
   platform: HostPlatform,
   waitHint: string,
   lsCacheWarmed = false,
+  hostSurface: HostSurface = "desktop_sidecar",
 ): string {
+  if (hostSurface === "hub_sidecar") {
+    return lsCacheWarmed
+      ? "Reload this tab (\u2318R / Ctrl+R) to update the model list."
+      : `Restart agy --hub, or wait ${waitHint} for the model list to update.`;
+  }
+  if (hostSurface === "standalone_browser") {
+    return `Start a new agy session, or wait ${waitHint} for the model list to update.`;
+  }
   if (lsCacheWarmed && platform === "macos") {
     return "Reload Antigravity (\u2318R or View \u2192 Reload) to update the model list.";
   }

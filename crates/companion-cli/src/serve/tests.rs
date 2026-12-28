@@ -841,3 +841,31 @@ async fn verify_stale_proxy_before_handoff_rejects_unrelated_pid_and_handles_dea
     .expect("dead PID returns Ok(false)");
     assert!(!alive);
 }
+
+#[tokio::test]
+async fn adopt_controller_maps_host_kind_and_caches_host_ancestor() {
+    use crate::process::{HostAncestor, HostKind};
+
+    assert_eq!(
+        AdoptUpgradeController::watch_client_kind(HostKind::Desktop),
+        WatchClientKind::Desktop
+    );
+    assert_eq!(
+        AdoptUpgradeController::watch_client_kind(HostKind::Hub),
+        WatchClientKind::CliHub
+    );
+
+    let tmp = tempfile::TempDir::new().expect("tempdir");
+    let mut controller = AdoptUpgradeController::new(
+        tmp.path().join("config.json"),
+        24141,
+        "1.0.0".to_string(),
+        None,
+    );
+    let hub = HostAncestor {
+        pid: 4242,
+        kind: HostKind::Hub,
+    };
+    controller.set_cached_host_ancestor(Some(hub));
+    assert_eq!(controller.resolve_watch_host().await, Some(hub));
+}

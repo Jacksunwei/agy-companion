@@ -793,6 +793,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
         antigravity_subscription: None,
         antigravity_subscription_state: None,
         platform: HostPlatform::Macos,
+        host_surface: crate::types::HostSurface::DesktopSidecar,
         account_plan: AccountPlanStatus {
             mode: AccountPlanMode::Auto,
             resolved: Some(ResolvedAccountPlan::Organization),
@@ -929,6 +930,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
         antigravity_subscription: None,
         antigravity_subscription_state: None,
         platform: HostPlatform::Macos,
+        host_surface: crate::types::HostSurface::DesktopSidecar,
         account_plan: AccountPlanStatus::from_config_and_stats(&CloudCodeUpstream::Auto, None),
         proxy_rss_bytes: None,
         ls_telemetry_active: false,
@@ -2036,6 +2038,42 @@ fn antigravity_subscription_state_round_trips_and_omits_when_none() {
         let round_tripped: SettingsSnapshot =
             serde_json::from_value(serialized).expect("deserialize state");
         assert_eq!(round_tripped.antigravity_subscription_state, Some(variant));
+    }
+}
+
+#[test]
+fn host_surface_round_trips_and_omits_desktop_sidecar_default() {
+    use crate::types::HostSurface;
+
+    const ACTIVE_FIXTURE: &str =
+        include_str!("../../../../ui/tests/fixtures/settings_snapshot_active.json");
+    let base: SettingsSnapshot = serde_json::from_str(ACTIVE_FIXTURE).expect("deserialize fixture");
+    assert_eq!(base.host_surface, HostSurface::DesktopSidecar);
+
+    let base_json = serde_json::to_value(&base).expect("serialize base");
+    assert!(
+        base_json.get("host_surface").is_none(),
+        "host_surface must be omitted when desktop_sidecar for golden parity: {base_json}"
+    );
+
+    let round_tripped_default: SettingsSnapshot =
+        serde_json::from_value(base_json).expect("deserialize omitted host_surface");
+    assert_eq!(
+        round_tripped_default.host_surface,
+        HostSurface::DesktopSidecar
+    );
+
+    for (variant, wire) in [
+        (HostSurface::HubSidecar, "hub_sidecar"),
+        (HostSurface::StandaloneBrowser, "standalone_browser"),
+    ] {
+        let mut snap = base.clone();
+        snap.host_surface = variant;
+        let serialized = serde_json::to_value(&snap).expect("serialize host_surface");
+        assert_eq!(serialized["host_surface"], json!(wire));
+        let round_tripped: SettingsSnapshot =
+            serde_json::from_value(serialized).expect("deserialize host_surface");
+        assert_eq!(round_tripped.host_surface, variant);
     }
 }
 

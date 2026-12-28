@@ -2,6 +2,8 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use companion_proxy::WatchClientKind;
+
 use crate::daemon::{
     DEFAULT_IDLE_SHUTDOWN_SECS, DetachedDaemonOptions,
     spawn_detached_proxy_daemon_with_exe_configured,
@@ -13,6 +15,7 @@ use crate::plugin_upgrade::{
     read_plugin_manifest_version, resolve_desired_version, resolve_plugin_dir,
     resolve_plugin_poll_interval,
 };
+use crate::process::{HostAncestor, HostKind};
 
 pub(super) const ADOPT_REPLACE_COOLDOWN: Duration = Duration::from_secs(10);
 pub(super) const ADOPT_RECOVERY_INITIAL_BACKOFF: Duration = Duration::from_secs(2);
@@ -96,7 +99,7 @@ pub(super) struct AdoptUpgradeController {
     #[cfg(unix)]
     startup_exe_fingerprint: Option<BinaryFingerprint>,
     plugin_poll_interval: Duration,
-    cached_ancestor_pid: Option<Option<u32>>,
+    cached_host_ancestor: Option<Option<HostAncestor>>,
     last_plugin_poll: Option<Instant>,
     cached_manifest: PluginManifestRead,
     has_seen_valid_manifest: bool,
@@ -144,7 +147,7 @@ impl AdoptUpgradeController {
             #[cfg(unix)]
             startup_exe_fingerprint,
             plugin_poll_interval,
-            cached_ancestor_pid: None,
+            cached_host_ancestor: None,
             last_plugin_poll: None,
             cached_manifest: PluginManifestRead::Absent,
             has_seen_valid_manifest: false,
@@ -176,8 +179,8 @@ impl AdoptUpgradeController {
         )
     }
 
-    pub(super) fn set_cached_ancestor_pid(&mut self, pid: Option<u32>) {
-        self.cached_ancestor_pid = Some(pid);
+    pub(super) fn set_cached_host_ancestor(&mut self, ancestor: Option<HostAncestor>) {
+        self.cached_host_ancestor = Some(ancestor);
     }
 
     pub(super) fn reap_children(&mut self) {
@@ -189,18 +192,24 @@ impl AdoptUpgradeController {
         self.recovery_backoff.reset();
     }
 
-    pub(super) async fn resolve_watch_pid(&mut self) -> Option<u32> {
-        match self.cached_ancestor_pid {
-            Some(pid) => pid,
+    pub(super) async fn resolve_watch_host(&mut self) -> Option<HostAncestor> {
+        match self.cached_host_ancestor {
+            Some(ancestor) => ancestor,
             None => {
-                let found =
-                    tokio::task::spawn_blocking(crate::process::find_antigravity_ancestor_pid)
-                        .await
-                        .ok()
-                        .flatten();
-                self.cached_ancestor_pid = Some(found);
+                let found = tokio::task::spawn_blocking(crate::process::find_host_ancestor)
+                    .await
+                    .ok()
+                    .flatten();
+                self.cached_host_ancestor = Some(found);
                 found
             }
+        }
+    }
+
+    pub(super) fn watch_client_kind(kind: HostKind) -> WatchClientKind {
+        match kind {
+            HostKind::Desktop => WatchClientKind::Desktop,
+            HostKind::Hub => WatchClientKind::CliHub,
         }
     }
 
@@ -297,7 +306,7 @@ impl AdoptUpgradeController {
             return;
         };
 
-        let watch_pid = self.resolve_watch_pid().await;
+        let watch_pid = self.resolve_watch_host().await.map(|h| h.pid);
         if should_abort() {
             return;
         }
@@ -428,7 +437,7 @@ impl AdoptUpgradeController {
             self.find_matching_exe(&desired_version).await
         }?;
 
-        let watch_pid = self.resolve_watch_pid().await;
+        let watch_pid = self.resolve_watch_host().await.map(|h| h.pid);
         if should_abort() {
             return None;
         }

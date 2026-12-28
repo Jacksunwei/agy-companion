@@ -6,6 +6,7 @@ import type {
   CatalogRefreshReminder,
   CuratedModelInfo,
   HostPlatform,
+  HostSurface,
   SettingsSnapshot,
   SidecarConnectionStatus,
   UsageBucket,
@@ -250,8 +251,11 @@ export function needsSettingsAttention(
   );
 }
 
-export function supportsLsFastReload(platform: HostPlatform): boolean {
-  return platform === "macos" || platform === "linux";
+export function supportsLsFastReload(
+  platform: HostPlatform,
+  hostSurface: HostSurface = "desktop_sidecar",
+): boolean {
+  return platform === "macos" || platform === "linux" || hostSurface === "hub_sidecar";
 }
 
 export function createCatalogRefreshReminder(
@@ -265,7 +269,8 @@ export function createCatalogRefreshReminder(
   const baselineCatalogRefreshAtMs =
     nextSnap.last_catalog_refresh_at_ms ?? prevSnap?.last_catalog_refresh_at_ms ?? null;
   const lsCacheWarmed =
-    supportsLsFastReload(nextSnap.platform) && nextSnap.ls_catalog_refreshed === true;
+    supportsLsFastReload(nextSnap.platform, nextSnap.host_surface) &&
+    nextSnap.ls_catalog_refreshed === true;
   return {
     baselineCatalogRefreshAtMs,
     changedAtMs: nowMs,

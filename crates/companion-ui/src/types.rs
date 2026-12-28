@@ -396,6 +396,21 @@ impl OpenRouterKeyStatusSnapshot {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HostSurface {
+    #[default]
+    DesktopSidecar,
+    HubSidecar,
+    StandaloneBrowser,
+}
+
+impl HostSurface {
+    pub fn is_desktop_sidecar(&self) -> bool {
+        matches!(self, Self::DesktopSidecar)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SettingsSnapshot {
     pub config: RedactedConfig,
@@ -433,6 +448,8 @@ pub struct SettingsSnapshot {
     pub opencode_go_usage: Option<companion_providers::OpenCodeGoUsageSnapshot>,
     #[serde(default)]
     pub platform: HostPlatform,
+    #[serde(default, skip_serializing_if = "HostSurface::is_desktop_sidecar")]
+    pub host_surface: HostSurface,
     #[serde(default)]
     pub account_plan: AccountPlanStatus,
     #[serde(default)]

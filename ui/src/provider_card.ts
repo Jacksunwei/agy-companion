@@ -397,7 +397,7 @@ export function createModelChipStrip(config: ModelChipStripConfig): ModelChipStr
   const zeroModelsBox = el("div", "zero-models-note");
   zeroModelsBox.hidden = true;
   zeroModelsBox.append(
-    el("span", null, "No models enabled \u2014 none will appear in Antigravity's selector."),
+    el("span", null, "No models enabled \u2014 none will appear in the model selector."),
   );
   const restoreDefaultsBtn = el("button", "lnk", "Restore defaults");
   restoreDefaultsBtn.type = "button";
