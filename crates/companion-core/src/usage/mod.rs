@@ -7,15 +7,23 @@ pub mod session_types;
 #[cfg(feature = "sqlite")]
 pub mod sqlite;
 
-#[cfg(feature = "sqlite")]
-pub use agy_projects::load_conversation_agy_projects;
 pub use agy_projects::{
-    default_agy_projects_dir, default_agy_summaries_db, load_agy_project_names,
+    AGY_SUMMARIES_DB_FILENAME, ANTIGRAVITY_APP_DATA_DIR_ENV, default_agy_projects_dir,
+    default_agy_summaries_db, default_agy_summaries_dbs, default_agy_summaries_dbs_from,
+    load_agy_project_names,
+};
+#[cfg(feature = "sqlite")]
+pub use agy_projects::{
+    load_all_conversation_agy_projects_from_dbs, load_conversation_agy_projects,
+    load_conversation_agy_projects_from_dbs,
 };
 #[cfg(feature = "sqlite")]
 pub use query::{
-    query_usage_summary, query_usage_summary_at, query_usage_summary_now_with_projects_dir,
-    query_usage_summary_with_projects_dir,
+    query_usage_summary, query_usage_summary_at,
+    query_usage_summary_now_with_projects_and_resolved_cids,
+    query_usage_summary_now_with_projects_and_summaries, query_usage_summary_now_with_projects_dir,
+    query_usage_summary_with_projects_and_resolved_cids,
+    query_usage_summary_with_projects_and_summaries, query_usage_summary_with_projects_dir,
 };
 #[cfg(feature = "sqlite")]
 pub use session::{query_session_usage, query_session_usage_at};
@@ -242,7 +250,10 @@ pub fn sanitize_project_path(raw: &str) -> Option<String> {
     }
 }
 
-const AGY_WORKTREES_MARKER: &str = "/.gemini/antigravity/worktrees/";
+const AGY_WORKTREES_MARKERS: &[&str] = &[
+    "/.gemini/antigravity/worktrees/",
+    "/.gemini/antigravity-cli/worktrees/",
+];
 const MAX_GIT_FILE_BYTES: u64 = 4096;
 
 fn extract_agy_worktree_seg1(path: &str) -> Option<String> {
@@ -251,7 +262,9 @@ fn extract_agy_worktree_seg1(path: &str) -> Option<String> {
     } else {
         std::borrow::Cow::Borrowed(path)
     };
-    let (_, after) = normalized.split_once(AGY_WORKTREES_MARKER)?;
+    let after = AGY_WORKTREES_MARKERS
+        .iter()
+        .find_map(|marker| normalized.split_once(marker).map(|(_, tail)| tail))?;
     let mut parts = after.split('/');
     let seg1 = parts.next()?;
     let seg2 = parts.next()?;

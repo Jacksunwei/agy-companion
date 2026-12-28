@@ -59,7 +59,7 @@ pub struct LsCollectorConfig {
     pub max_cascades_per_tick: usize,
     pub watermark_retention_days: i64,
     pub boot_new_cascade_grace_secs: i64,
-    pub agy_summaries_db: Option<PathBuf>,
+    pub agy_summaries_dbs: Vec<PathBuf>,
 }
 
 impl Default for LsCollectorConfig {
@@ -77,7 +77,7 @@ impl Default for LsCollectorConfig {
             max_cascades_per_tick: DEFAULT_MAX_CASCADES_PER_TICK,
             watermark_retention_days: DEFAULT_WATERMARK_RETENTION_DAYS,
             boot_new_cascade_grace_secs: DEFAULT_BOOT_NEW_CASCADE_GRACE_SECS,
-            agy_summaries_db: None,
+            agy_summaries_dbs: Vec::new(),
         }
     }
 }
@@ -169,7 +169,7 @@ pub fn spawn_ls_collector_from_env_with_catalog(
             client,
             sqlite_sink,
             LsCollectorConfig {
-                agy_summaries_db: companion_core::default_agy_summaries_db(),
+                agy_summaries_dbs: companion_core::default_agy_summaries_dbs(),
                 ..LsCollectorConfig::default()
             },
             upstream_catalog,
@@ -246,8 +246,8 @@ pub fn spawn_ls_collector_with_catalog(
         tracing::debug!(error = %err, "failed to prune stale LS watermarks at startup");
     }
 
-    if holds_writer_lock && let Some(ref summaries_db) = config.agy_summaries_db {
-        match sqlite_sink.backfill_agy_projects_from_summaries_db(summaries_db) {
+    if holds_writer_lock && !config.agy_summaries_dbs.is_empty() {
+        match sqlite_sink.backfill_agy_projects_from_summaries_dbs(&config.agy_summaries_dbs) {
             Ok(updated) if updated > 0 => {
                 tracing::info!(
                     updated,

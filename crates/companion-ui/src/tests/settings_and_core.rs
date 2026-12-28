@@ -629,6 +629,122 @@ async fn get_usage_queries_empty_and_seeded_sqlite() {
     }
 }
 
+#[cfg(feature = "sqlite")]
+#[tokio::test]
+async fn get_usage_summary_caches_summaries_db_attribution_within_ttl_and_refreshes_on_expiry() {
+    use companion_core::usage::{GeminiUsageMetadata, SqliteUsageSink, UsageEvent};
+    use rusqlite::Connection;
+
+    let tmp = TempDir::new().expect("tempdir");
+    let cfg_path = tmp.path().join("config.json");
+    let usage_dir = tmp.path().join("usage");
+    let projects_dir = tmp.path().join("projects");
+    fs::create_dir_all(&projects_dir).expect("mkdir projects");
+    fs::write(
+        projects_dir.join("proj-one.json"),
+        r#"{"id":"proj-one","name":"Project One"}"#,
+    )
+    .expect("write p1");
+    fs::write(
+        projects_dir.join("proj-two.json"),
+        r#"{"id":"proj-two","name":"Project Two"}"#,
+    )
+    .expect("write p2");
+
+    let summaries_db = tmp.path().join("cli_summaries.db");
+    {
+        let conn = Connection::open(&summaries_db).expect("open summaries");
+        conn.execute_batch(
+            "CREATE TABLE conversation_summaries (conversation_id TEXT PRIMARY KEY, project_id TEXT NOT NULL);
+             INSERT INTO conversation_summaries VALUES ('conv_cached_01', 'proj-one');",
+        )
+        .expect("seed summaries");
+    }
+
+    let sink = SqliteUsageSink::new(&usage_dir).expect("open sink");
+    let mut ev1 = UsageEvent::from_gemini(
+        "gemini-4-neon",
+        &GeminiUsageMetadata {
+            prompt_token_count: 100,
+            candidates_token_count: 20,
+            cached_content_token_count: 0,
+            thoughts_token_count: 0,
+        },
+        100,
+    );
+    ev1.conversation_id = Some("conv_cached_01".to_string());
+    let mut ev2 = UsageEvent::from_gemini(
+        "gemini-4-neon",
+        &GeminiUsageMetadata {
+            prompt_token_count: 200,
+            candidates_token_count: 30,
+            cached_content_token_count: 0,
+            thoughts_token_count: 0,
+        },
+        100,
+    );
+    ev2.conversation_id = Some("conv_sub_02".to_string());
+    ev2.root_conversation_id = Some("conv_root_02".to_string());
+    sink.record_batch_checked(&[ev1, ev2], None)
+        .expect("record events");
+    drop(sink);
+
+    let mut cfg = config_with_port(free_closed_port().await);
+    cfg.usage_dir = Some(usage_dir.clone());
+    cfg.save_secure(&cfg_path).expect("save");
+
+    let server = isolated_ui_server_with(&tmp, cfg_path, |opts| {
+        opts.agy_projects_dir = Some(projects_dir.clone());
+        opts.agy_summaries_dbs = vec![summaries_db.clone()];
+        opts.agy_summaries_cache_ttl_override = Some(Duration::from_millis(60));
+    });
+
+    // 1. Cold read loads summaries_db and attributes conv_cached_01 -> agy:proj-one.
+    let first = server
+        .get_usage_summary(companion_core::UsageRange::Today)
+        .await
+        .expect("first query");
+    assert_eq!(
+        first
+            .by_project
+            .iter()
+            .find(|r| r.key == "agy:proj-one")
+            .and_then(|r| r.project_display_name.as_deref()),
+        Some("Project One")
+    );
+    assert!(first.by_project.iter().all(|r| r.key != "agy:proj-two"));
+
+    // 2. Add conv_root_02 -> proj-two to summaries_db; immediate poll stays cached (zero DB contention).
+    {
+        let conn = Connection::open(&summaries_db).expect("reopen summaries");
+        conn.execute(
+            "INSERT INTO conversation_summaries VALUES ('conv_root_02', 'proj-two')",
+            [],
+        )
+        .expect("insert second mapping");
+    }
+    let second = server
+        .get_usage_summary(companion_core::UsageRange::Today)
+        .await
+        .expect("cached query");
+    assert!(second.by_project.iter().all(|r| r.key != "agy:proj-two"));
+
+    // 3. After TTL expires, next poll refreshes and resolves conv_root_02 via root_conversation_id.
+    tokio::time::sleep(Duration::from_millis(75)).await;
+    let third = server
+        .get_usage_summary(companion_core::UsageRange::Today)
+        .await
+        .expect("refreshed query");
+    assert_eq!(
+        third
+            .by_project
+            .iter()
+            .find(|r| r.key == "agy:proj-two")
+            .and_then(|r| r.project_display_name.as_deref()),
+        Some("Project Two")
+    );
+}
+
 #[test]
 fn golden_wire_fixtures_match_rust_serialization_verbatim() {
     use companion_core::{

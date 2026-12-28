@@ -43,6 +43,60 @@ use startup_lock::*;
 
 pub const ADOPT_RUNNING_POLL_INTERVAL: Duration = Duration::from_millis(500);
 pub const WATCH_PID_POLL_INTERVAL: Duration = Duration::from_millis(500);
+const PROXY_SUMMARIES_BACKFILL_INTERVAL: Duration = Duration::from_secs(60);
+
+fn spawn_proxy_summaries_backfill_task(
+    sqlite_sink: Arc<SqliteUsageSink>,
+    summaries_dbs: Vec<PathBuf>,
+    interval: Duration,
+    mut shutdown_rx: tokio::sync::watch::Receiver<bool>,
+) -> Option<tokio::task::JoinHandle<()>> {
+    if summaries_dbs.is_empty() {
+        return None;
+    }
+    Some(tokio::spawn(async move {
+        loop {
+            if *shutdown_rx.borrow() {
+                return;
+            }
+            let sink = Arc::clone(&sqlite_sink);
+            let dbs = summaries_dbs.clone();
+            match tokio::task::spawn_blocking(move || {
+                sink.backfill_agy_projects_from_summaries_dbs(&dbs)
+            })
+            .await
+            {
+                Ok(Ok(updated)) if updated > 0 => {
+                    tracing::debug!(
+                        updated,
+                        "proxy-side backfill attributed historical Antigravity projects"
+                    );
+                }
+                Ok(Ok(_)) => {}
+                Ok(Err(err)) => {
+                    tracing::debug!(
+                        error = %err,
+                        "proxy-side Antigravity project backfill failed; continuing"
+                    );
+                }
+                Err(err) => {
+                    tracing::debug!(
+                        error = %err,
+                        "proxy-side Antigravity project backfill task panicked"
+                    );
+                }
+            }
+            tokio::select! {
+                _ = tokio::time::sleep(interval) => {}
+                changed = shutdown_rx.changed() => {
+                    if changed.is_err() || *shutdown_rx.borrow() {
+                        return;
+                    }
+                }
+            }
+        }
+    }))
+}
 
 pub const CODEX_OAUTH_ISSUER_ENV: &str = "AGY_COMPANION_CODEX_OAUTH_ISSUER";
 pub const CODEX_CALLBACK_PORT_ENV: &str = "AGY_COMPANION_CODEX_CALLBACK_PORT";
@@ -469,8 +523,9 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
         }
     });
 
-    let (sidecar_shutdown_tx, mut sidecar_shutdown_rx) = tokio::sync::watch::channel(false);
+    let (sidecar_shutdown_tx, sidecar_shutdown_rx) = tokio::sync::watch::channel(false);
     let mut sidecar_shutdown_guard = Some(SidecarShutdownGuard(sidecar_shutdown_tx));
+    let mut proxy_backfill_handle: Option<tokio::task::JoinHandle<()>> = None;
     let upstream_catalog = Arc::new(companion_core::UpstreamModelCatalog::new());
     let openrouter_metadata_cache: OpenRouterMetadataCache = Arc::new(RwLock::new(HashMap::new()));
     let local_ollama_catalog = Arc::new(LocalOllamaCatalogCache::new(
@@ -498,6 +553,7 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
     #[allow(unused_mut, unused_variables)]
     let mut sidecar_ui_handle =
         if let Some(sidecar_cfg) = crate::sidecar_ui::SidecarUiConfig::from_env() {
+            let mut ui_shutdown_rx = sidecar_shutdown_rx.clone();
             match crate::sidecar_ui::bind_and_spawn_sidecar_ui_with_caches(
                 config_path.clone(),
                 sidecar_cfg,
@@ -507,7 +563,7 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
                 Some(Arc::clone(&openrouter_metadata_cache)),
                 Some(Arc::clone(&local_ollama_catalog)),
                 async move {
-                    let _ = sidecar_shutdown_rx.wait_for(|&stopped| stopped).await;
+                    let _ = ui_shutdown_rx.wait_for(|&stopped| stopped).await;
                 },
             )
             .await
@@ -1148,6 +1204,14 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
         codex_quota::start_writer(sqlite_sink.usage_dir().to_path_buf(), quota_rx).await;
     let mut openrouter_writer =
         openrouter_quota::start_writer(sqlite_sink.usage_dir().to_path_buf(), openrouter_rx);
+    if ls_collector.is_none() {
+        proxy_backfill_handle = spawn_proxy_summaries_backfill_task(
+            Arc::clone(&sqlite_sink),
+            companion_core::default_agy_summaries_dbs(),
+            PROXY_SUMMARIES_BACKFILL_INTERVAL,
+            sidecar_shutdown_rx.clone(),
+        );
+    }
     #[cfg(feature = "dev-debug")]
     state.start_debug_background_tasks();
     #[cfg(feature = "dev-debug")]
@@ -1157,6 +1221,13 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
     drop(mcp_bridge_guard);
     drop(pid_guard);
     drop(sidecar_shutdown_guard.take());
+    if let Some(mut handle) = proxy_backfill_handle.take()
+        && tokio::time::timeout(Duration::from_secs(2), &mut handle)
+            .await
+            .is_err()
+    {
+        handle.abort();
+    }
     #[cfg(feature = "dev-debug")]
     debug_state.shutdown_debug(Duration::from_secs(2)).await;
     if let Some(mut writer) = quota_writer

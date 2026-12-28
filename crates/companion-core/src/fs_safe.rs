@@ -596,6 +596,102 @@ pub fn inspect_dir_chain(root: &Path, rel_dirs: &[&str]) -> Result<DirChainStatu
     Ok(DirChainStatus::SafeDir)
 }
 
+fn is_symlink_loop_error(err: &io::Error) -> bool {
+    #[cfg(target_os = "linux")]
+    const ELOOP: i32 = 40;
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    const ELOOP: i32 = 62;
+    #[cfg(windows)]
+    const ELOOP: i32 = 1921; // ERROR_CANT_RESOLVE_FILENAME
+
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        windows
+    ))]
+    {
+        err.raw_os_error() == Some(ELOOP)
+    }
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly",
+        windows
+    )))]
+    {
+        let _ = err;
+        false
+    }
+}
+
+/// Inspects a relative directory chain beneath `$HOME/.gemini` under Charter `C5`:
+/// `$HOME/.gemini` itself may be a symlink or Windows directory junction resolving to an existing
+/// real directory, while dangling links, symlink loops, non-directories, and any symlinked/non-dir
+/// component beneath `$HOME/.gemini` fail closed.
+pub fn inspect_gemini_dir_chain(home: &Path, rel_dirs: &[&str]) -> Result<DirChainStatus, FsError> {
+    validate_path(home)?;
+    let gemini_dir = home.join(".gemini");
+    validate_path(&gemini_dir)?;
+    let check_gemini = normalize_path(&gemini_dir);
+    match fs::symlink_metadata(&check_gemini) {
+        Ok(meta) => {
+            let file_type = meta.file_type();
+            if file_type.is_symlink() {
+                match fs::metadata(&check_gemini) {
+                    Ok(target_meta) if target_meta.is_dir() => {}
+                    Ok(_) => {
+                        return Ok(DirChainStatus::NotDirectory { path: gemini_dir });
+                    }
+                    Err(err)
+                        if matches!(err.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+                            || is_symlink_loop_error(&err) =>
+                    {
+                        return Ok(DirChainStatus::Symlink {
+                            path: gemini_dir,
+                            link_target: fs::read_link(&check_gemini).ok(),
+                        });
+                    }
+                    Err(source) => {
+                        return Err(FsError::Io {
+                            path: gemini_dir,
+                            source,
+                        });
+                    }
+                }
+            } else if !file_type.is_dir() {
+                return Ok(DirChainStatus::NotDirectory { path: gemini_dir });
+            }
+        }
+        Err(err) if err.kind() == ErrorKind::NotFound => {
+            return Ok(DirChainStatus::Missing);
+        }
+        Err(source) => {
+            return Err(FsError::Io {
+                path: gemini_dir,
+                source,
+            });
+        }
+    }
+
+    inspect_dir_chain(&gemini_dir, rel_dirs)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SymlinkPolicy {
     Reject,
@@ -1921,6 +2017,56 @@ mod tests {
             assert!(matches!(
                 inspect_leaf_kind(&file.join("child")),
                 Err(FsError::Io { .. })
+            ));
+        }
+    }
+
+    #[test]
+    fn inspect_gemini_dir_chain_enforces_c5_root_and_subpath_rules() {
+        let tmp = TempDir::new().expect("temp dir");
+        let home = tmp.path().join("home");
+        fs::create_dir_all(&home).expect("mkdir home");
+        assert_eq!(
+            inspect_gemini_dir_chain(&home, &["antigravity-cli"]).unwrap(),
+            DirChainStatus::Missing
+        );
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            // Relocated real .gemini target with safe antigravity-cli dir.
+            let real_gemini = tmp.path().join("relocated-gemini");
+            fs::create_dir_all(real_gemini.join("antigravity-cli")).expect("mkdir real");
+            symlink(&real_gemini, home.join(".gemini")).expect("symlink .gemini");
+            assert_eq!(
+                inspect_gemini_dir_chain(&home, &["antigravity-cli"]).unwrap(),
+                DirChainStatus::SafeDir
+            );
+            assert_eq!(
+                inspect_gemini_dir_chain(&home, &["antigravity"]).unwrap(),
+                DirChainStatus::Missing
+            );
+
+            // Symlinked subdir under .gemini is rejected.
+            let outside_sub = tmp.path().join("outside-sub");
+            fs::create_dir_all(&outside_sub).expect("mkdir outside");
+            symlink(&outside_sub, real_gemini.join("antigravity")).expect("symlink subdir");
+            assert!(matches!(
+                inspect_gemini_dir_chain(&home, &["antigravity"]).unwrap(),
+                DirChainStatus::Symlink { .. }
+            ));
+
+            // Dangling .gemini symlink fails closed.
+            let home_dangling = tmp.path().join("home-dangling");
+            fs::create_dir_all(&home_dangling).expect("mkdir home-dangling");
+            symlink(
+                tmp.path().join("missing-target"),
+                home_dangling.join(".gemini"),
+            )
+            .expect("dangling .gemini");
+            assert!(matches!(
+                inspect_gemini_dir_chain(&home_dangling, &["antigravity-cli"]).unwrap(),
+                DirChainStatus::Symlink { .. }
             ));
         }
     }

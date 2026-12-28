@@ -411,5 +411,37 @@ mod tests {
         let ctx = extract_request_session_context(&body_bytes);
         assert_eq!(ctx.conversation_id.as_deref(), Some("conv_wt_proxy_01"));
         assert_eq!(ctx.project.as_deref(), Some(main_norm.as_str()));
+
+        // CLI brain artifact path fallback and antigravity-cli worktree path are extracted cleanly.
+        let cli_wt = tmp
+            .path()
+            .join(".gemini")
+            .join("antigravity-cli")
+            .join("worktrees")
+            .join("acme-web")
+            .join("feat-cli");
+        std::fs::create_dir_all(&cli_wt).expect("cli wt dir");
+        std::fs::write(
+            cli_wt.join(".git"),
+            format!("gitdir: {main_norm}/.git/worktrees/feat-cli\n"),
+        )
+        .expect("cli wt .git");
+        let cli_body = serde_json::json!({
+            "systemInstruction": {
+                "parts": [{
+                    "text": format!(
+                        "<user_information>\nActive Workspaces:\n- {}\nArtifact Directory Path: /home/u/.gemini/antigravity-cli/brain/conv-cli-brain-01\n</user_information>",
+                        cli_wt.to_string_lossy()
+                    )
+                }]
+            }
+        });
+        let cli_bytes = serde_json::to_vec(&cli_body).expect("serialize cli body");
+        let cli_ctx = extract_request_session_context(&cli_bytes);
+        assert_eq!(
+            cli_ctx.conversation_id.as_deref(),
+            Some("conv-cli-brain-01")
+        );
+        assert_eq!(cli_ctx.project.as_deref(), Some(main_norm.as_str()));
     }
 }

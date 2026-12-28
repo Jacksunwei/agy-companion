@@ -53,10 +53,13 @@ fn isolated_ui_server_options(tmp: &TempDir) -> UiServerOptions {
         codex_auth_override: None,
         update_status_provider: None,
         agy_projects_dir: None,
+        agy_summaries_dbs: Vec::new(),
         openrouter_metadata_cache: None,
         local_ollama_catalog: None,
         #[cfg(feature = "sqlite")]
         trust_loopback_codex_quota_fixture: false,
+        #[cfg(test)]
+        agy_summaries_cache_ttl_override: None,
     }
 }
 

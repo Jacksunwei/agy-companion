@@ -41,6 +41,7 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 futures-util.workspace = true
 reqwest.workspace = true
+rusqlite.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 

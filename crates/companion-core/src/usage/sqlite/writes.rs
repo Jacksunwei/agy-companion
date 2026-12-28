@@ -75,15 +75,23 @@ ON CONFLICT(response_id) WHERE response_id IS NOT NULL DO UPDATE SET
             THEN usage_events.project
         WHEN excluded.project LIKE 'agy:%'
             THEN excluded.project
-        WHEN usage_events.project LIKE '%/.gemini/antigravity/worktrees/%'
+        WHEN (
+            usage_events.project LIKE '%/.gemini/antigravity/worktrees/%'
+            OR usage_events.project LIKE '%/.gemini/antigravity-cli/worktrees/%'
+        )
             AND excluded.project IS NOT NULL
             AND excluded.project NOT LIKE '%/.gemini/antigravity/worktrees/%'
+            AND excluded.project NOT LIKE '%/.gemini/antigravity-cli/worktrees/%'
             THEN excluded.project
         WHEN usage_events.telemetry_source = 'proxy' AND excluded.telemetry_source = 'ls'
             THEN CASE
                 WHEN usage_events.project IS NOT NULL
                     AND usage_events.project NOT LIKE '%/.gemini/antigravity/worktrees/%'
-                    AND excluded.project LIKE '%/.gemini/antigravity/worktrees/%'
+                    AND usage_events.project NOT LIKE '%/.gemini/antigravity-cli/worktrees/%'
+                    AND (
+                        excluded.project LIKE '%/.gemini/antigravity/worktrees/%'
+                        OR excluded.project LIKE '%/.gemini/antigravity-cli/worktrees/%'
+                    )
                     THEN usage_events.project
                 ELSE COALESCE(excluded.project, usage_events.project)
             END
@@ -175,9 +183,13 @@ WHERE
         AND excluded.project LIKE 'agy:%'
     )
     OR (
-        usage_events.project LIKE '%/.gemini/antigravity/worktrees/%'
+        (
+            usage_events.project LIKE '%/.gemini/antigravity/worktrees/%'
+            OR usage_events.project LIKE '%/.gemini/antigravity-cli/worktrees/%'
+        )
         AND excluded.project IS NOT NULL
         AND excluded.project NOT LIKE '%/.gemini/antigravity/worktrees/%'
+        AND excluded.project NOT LIKE '%/.gemini/antigravity-cli/worktrees/%'
     )
 ";
 

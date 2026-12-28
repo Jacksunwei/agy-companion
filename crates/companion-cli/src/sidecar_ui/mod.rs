@@ -992,6 +992,10 @@ pub(super) fn build_ui_options(
     if let Some(agy_projects_dir) = companion_core::default_agy_projects_dir() {
         ui_options = ui_options.with_agy_projects_dir(agy_projects_dir);
     }
+    let agy_summaries_dbs = companion_core::default_agy_summaries_dbs();
+    if !agy_summaries_dbs.is_empty() {
+        ui_options = ui_options.with_agy_summaries_dbs(agy_summaries_dbs);
+    }
     if let Some(cache) = openrouter_metadata_cache {
         ui_options = ui_options.with_openrouter_metadata_cache(cache);
     }
