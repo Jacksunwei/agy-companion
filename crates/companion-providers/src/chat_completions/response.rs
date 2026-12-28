@@ -108,6 +108,10 @@ pub(crate) fn extract_usage_and_cost(
         .and_then(|d| d.get("reasoning_tokens"))
         .and_then(Value::as_u64)
         .unwrap_or(0);
+    // OpenAI Chat Completions `completion_tokens` includes `reasoning_tokens`, while canonical
+    // `candidatesTokenCount` must exclude `thoughtsTokenCount` so downstream pricing does not
+    // double-bill reasoning tokens.
+    let candidates_tokens = completion_tokens.saturating_sub(reasoning_tokens);
 
     let cost_usd = parse_finite_non_negative_f64(usage.get("cost"));
     let upstream_inference_cost_usd = usage
@@ -122,7 +126,7 @@ pub(crate) fn extract_usage_and_cost(
     let gemini_usage = json!({
         "promptTokenCount": prompt_tokens,
         "cachedContentTokenCount": cached_tokens,
-        "candidatesTokenCount": completion_tokens,
+        "candidatesTokenCount": candidates_tokens,
         "thoughtsTokenCount": reasoning_tokens,
         "totalTokenCount": total_tokens,
     });

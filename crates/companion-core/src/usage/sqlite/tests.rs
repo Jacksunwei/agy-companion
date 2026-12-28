@@ -2891,7 +2891,11 @@ fn opencode_go_mixed_legacy_and_bare_rows_fold_on_read_without_disk_mutation() {
     assert_eq!(summary.by_model[0].key, "glm-5.4");
     assert_eq!(summary.by_model[0].requests, 2);
     assert_eq!(summary.by_model[0].input_tokens, 3000);
-    assert_eq!(summary.by_model[0].output_tokens, 400);
+    // Historical pre-fix `opencode-go` `glm-5.4` rows included reasoning tokens in `output_tokens`
+    // (`100` with `reasoning=10`, `300` with `reasoning=20`). On RW open (`normalize_historical_rows`),
+    // `fix_openai_reasoning_double_count_v1` subtracts reasoning so output excludes reasoning:
+    // `(100 - 10) + (300 - 20) = 370`.
+    assert_eq!(summary.by_model[0].output_tokens, 370);
     assert_eq!(summary.by_model[0].cached_tokens, 600);
     assert_eq!(summary.by_model[0].reasoning_tokens, 30);
     assert_eq!(summary.by_model[0].avg_latency_ms, 200); // (100 + 300) / 2
@@ -3071,4 +3075,560 @@ fn opencode_go_effort_suffixed_legacy_rows_fold_into_provider_and_project_model_
             .cache_write_tokens,
         220
     );
+}
+
+#[test]
+fn fix_openai_reasoning_double_count_migrates_affected_rows_and_preserves_excluded() {
+    let tmp = TempDir::new().expect("tempdir");
+    let db_dir = tmp.path().join("usage");
+    fs::create_dir_all(&db_dir).expect("mkdir");
+    let db_path = db_dir.join(USAGE_DB_FILENAME);
+
+    let insert_row = |conn: &Connection,
+                      req_id: &str,
+                      provider: &str,
+                      model: &str,
+                      output_tokens: i64,
+                      reasoning_tokens: i64,
+                      telemetry_source: &str| {
+        conn.execute(
+            "INSERT INTO usage_events (
+                timestamp_utc, request_id, provider, model,
+                input_tokens, output_tokens, cached_tokens, reasoning_tokens,
+                latency_ms, source, telemetry_source
+            ) VALUES (
+                '2026-12-08T10:00:00Z', ?1, ?2, ?3,
+                1000, ?4, 0, ?5,
+                100, 'proxy', ?6
+            )",
+            params![
+                req_id,
+                provider,
+                model,
+                output_tokens,
+                reasoning_tokens,
+                telemetry_source
+            ],
+        )
+        .expect("insert seed row");
+    };
+
+    {
+        let conn = Connection::open(&db_path).expect("open raw db");
+        conn.execute_batch(SCHEMA_V4_DDL).expect("schema v4");
+
+        // Affected: openai-codex and openrouter across all telemetry sources.
+        insert_row(
+            &conn,
+            "codex-proxy",
+            "openai-codex",
+            "gpt-6.3-astra",
+            100,
+            40,
+            "proxy",
+        );
+        insert_row(
+            &conn,
+            "codex-reconciled",
+            "openai-codex",
+            "gpt-6.2-sol",
+            250,
+            80,
+            "reconciled",
+        );
+        insert_row(
+            &conn,
+            "codex-ls",
+            "openai-codex",
+            "gpt-6.3-astra",
+            60,
+            60,
+            "ls",
+        );
+        insert_row(
+            &conn,
+            "or-proxy",
+            "openrouter",
+            "openai/gpt-6.3-astra",
+            200,
+            50,
+            "proxy",
+        );
+        insert_row(
+            &conn,
+            "or-reconciled",
+            "openrouter",
+            "deepseek/deepseek-r1",
+            120,
+            30,
+            "reconciled",
+        );
+        insert_row(&conn, "or-ls", "openrouter", "openai/o3", 90, 25, "ls");
+
+        // Affected: opencode-go ChatCompletions / Responses models across all telemetry sources.
+        insert_row(
+            &conn,
+            "ocgo-ds-proxy",
+            "opencode-go",
+            "deepseek-v4.1-flash",
+            100,
+            35,
+            "proxy",
+        );
+        insert_row(
+            &conn,
+            "ocgo-glm-rec",
+            "opencode-go",
+            "ocgo-glm-5.4",
+            300,
+            120,
+            "reconciled",
+        );
+        insert_row(
+            &conn,
+            "ocgo-kimi-ls",
+            "opencode-go",
+            "ocgo-kimi-k3.1-pro",
+            180,
+            70,
+            "ls",
+        );
+        insert_row(
+            &conn,
+            "ocgo-luna-proxy",
+            "opencode-go",
+            "gpt-6-luna",
+            140,
+            45,
+            "proxy",
+        );
+        insert_row(
+            &conn,
+            "ocgo-mm31-rec",
+            "opencode-go",
+            "minimax-m3.1-flash",
+            95,
+            20,
+            "reconciled",
+        );
+
+        // Excluded: opencode-go Anthropic Messages models (bare, ocgo-, ocgo--, effort-suffixed,
+        // wrapper-prefixed, and mixed-case variants).
+        let excluded_messages_models = [
+            "claude-haiku-5-5",
+            "ocgo-claude-haiku-5-5",
+            "companion/ocgo-claude-haiku-5-5",
+            "ocgo-claude",
+            "ocgo--claude~ehigh",
+            "qwen4-max",
+            "ocgo-qwen4-max",
+            "ocgo--qwen4-max",
+            "qwen3.8-max",
+            "gemini-api://ocgo--qwen3.8-max~ehigh",
+            "qwen3.8-flash",
+            "qwen3.7-plus",
+            "minimax-m3",
+            "ocgo-minimax-m3",
+            "OCGO--qwen4-max~ehigh",
+            "ocgo--Qwen4-Max~eHIGH",
+            "models/OCGO--claude-haiku-5-5~ehigh",
+            "ocgo-qwen4-max-HIGH",
+            "qwen4-max-HIGH",
+            "minimax-m3-ON",
+        ];
+        for (idx, model) in excluded_messages_models.iter().enumerate() {
+            insert_row(
+                &conn,
+                &format!("ocgo-msg-{idx}"),
+                "opencode-go",
+                model,
+                150,
+                50,
+                "proxy",
+            );
+        }
+
+        // Excluded: unaffected providers.
+        insert_row(
+            &conn,
+            "unaff-gemini",
+            "gemini",
+            "gemini-4-neon",
+            200,
+            60,
+            "proxy",
+        );
+        insert_row(
+            &conn,
+            "unaff-agy",
+            "antigravity",
+            "claude-sonnet-4-6",
+            200,
+            60,
+            "ls",
+        );
+        insert_row(
+            &conn,
+            "unaff-ollama",
+            "ollama",
+            "deepseek-r1",
+            200,
+            60,
+            "proxy",
+        );
+        insert_row(
+            &conn,
+            "unaff-olocal",
+            "ollama-local",
+            "qwen3:32b",
+            200,
+            60,
+            "proxy",
+        );
+
+        // Edge cases: reasoning_tokens == 0, and malformed reasoning_tokens > output_tokens (no clamping/underflow).
+        insert_row(
+            &conn,
+            "zero-reasoning",
+            "openai-codex",
+            "gpt-6.3-astra",
+            110,
+            0,
+            "proxy",
+        );
+        insert_row(
+            &conn,
+            "malformed-lt",
+            "openai-codex",
+            "gpt-6.3-astra",
+            30,
+            80,
+            "proxy",
+        );
+        insert_row(
+            &conn,
+            "malformed-ocgo",
+            "opencode-go",
+            "deepseek-v4.1-flash",
+            10,
+            40,
+            "ls",
+        );
+    }
+
+    let sink = SqliteUsageSink::new(&db_dir).expect("sink init");
+    // First RW operation runs the migration.
+    let mut fresh_post_mig = sample_event("2026-12-08T11:00:00Z", "post-mig-codex");
+    fresh_post_mig.provider = "openai-codex".to_string();
+    fresh_post_mig.model = "gpt-6.3-astra".to_string();
+    fresh_post_mig.output_tokens = 100;
+    fresh_post_mig.reasoning_tokens = 40;
+    sink.record_checked(&fresh_post_mig)
+        .expect("record post-migration event");
+
+    let events = sink.read_all_events().expect("read migrated events");
+    let by_id = |id: &str| {
+        events
+            .iter()
+            .find(|e| e.request_id == id)
+            .unwrap_or_else(|| panic!("missing event {id}"))
+    };
+
+    // Affected openai-codex & openrouter subtracted once.
+    assert_eq!(by_id("codex-proxy").output_tokens, 60);
+    assert_eq!(by_id("codex-proxy").reasoning_tokens, 40);
+    assert_eq!(by_id("codex-reconciled").output_tokens, 170);
+    assert_eq!(by_id("codex-ls").output_tokens, 0);
+    assert_eq!(by_id("or-proxy").output_tokens, 150);
+    assert_eq!(by_id("or-reconciled").output_tokens, 90);
+    assert_eq!(by_id("or-ls").output_tokens, 65);
+
+    // Affected opencode-go ChatCompletions / Responses subtracted once.
+    assert_eq!(by_id("ocgo-ds-proxy").output_tokens, 65);
+    assert_eq!(by_id("ocgo-glm-rec").output_tokens, 180);
+    assert_eq!(by_id("ocgo-kimi-ls").output_tokens, 110);
+    assert_eq!(by_id("ocgo-luna-proxy").output_tokens, 95);
+    assert_eq!(by_id("ocgo-mm31-rec").output_tokens, 75);
+
+    // Excluded opencode-go Messages models preserved untouched.
+    for idx in 0..20 {
+        let ev = by_id(&format!("ocgo-msg-{idx}"));
+        assert_eq!(
+            ev.output_tokens, 150,
+            "Messages model {} must not be modified",
+            ev.model
+        );
+        assert_eq!(ev.reasoning_tokens, 50);
+    }
+
+    // Unaffected providers preserved untouched.
+    for id in ["unaff-gemini", "unaff-agy", "unaff-ollama", "unaff-olocal"] {
+        assert_eq!(by_id(id).output_tokens, 200, "{id} must stay untouched");
+    }
+
+    // Edge cases untouched.
+    assert_eq!(by_id("zero-reasoning").output_tokens, 110);
+    assert_eq!(by_id("malformed-lt").output_tokens, 30);
+    assert_eq!(by_id("malformed-lt").reasoning_tokens, 80);
+    assert_eq!(by_id("malformed-ocgo").output_tokens, 10);
+    assert_eq!(by_id("malformed-ocgo").reasoning_tokens, 40);
+
+    // Newly written event after migration was not touched by migration.
+    assert_eq!(by_id("post-mig-codex").output_tokens, 100);
+    assert_eq!(by_id("post-mig-codex").reasoning_tokens, 40);
+}
+
+#[test]
+fn fix_openai_reasoning_double_count_reclassifies_legacy_gpt_and_is_idempotent() {
+    let tmp = TempDir::new().expect("tempdir");
+    let db_dir = tmp.path().join("usage");
+    fs::create_dir_all(&db_dir).expect("mkdir");
+    let db_path = db_dir.join(USAGE_DB_FILENAME);
+
+    {
+        let conn = Connection::open(&db_path).expect("open raw db");
+        conn.execute_batch(SCHEMA_V4_DDL).expect("schema v4");
+        conn.execute(
+            "INSERT INTO usage_events (
+                timestamp_utc, request_id, provider, model,
+                input_tokens, output_tokens, cached_tokens, reasoning_tokens,
+                latency_ms, source, telemetry_source
+            ) VALUES (
+                '2026-12-08T10:00:00Z', 'ls:legacy-gpt', 'gemini', 'gpt-6.2-sol',
+                500, 140, 0, 50, 120, 'proxy', 'ls'
+            )",
+            [],
+        )
+        .expect("insert legacy gemini/gpt-6.2-sol ls row");
+    }
+
+    // First RW open: reclassifies gemini -> openai-codex AND runs migration on it in same RW open.
+    // Legacy normalizer return count only counts the 1 reclassified row, not the migration.
+    let sink1 = SqliteUsageSink::new(&db_dir).expect("sink1");
+    let norm_count = sink1.normalize_historical_rows().expect("normalize1");
+    assert_eq!(norm_count, 1);
+
+    let ev1 = &sink1.read_all_events().expect("read1")[0];
+    assert_eq!(ev1.provider, "openai-codex");
+    assert_eq!(ev1.output_tokens, 90);
+    assert_eq!(ev1.reasoning_tokens, 50);
+
+    // Re-opening RW and writing new rows is idempotent (does not subtract twice).
+    let sink2 = SqliteUsageSink::new(&db_dir).expect("sink2");
+    assert_eq!(sink2.normalize_historical_rows().expect("normalize2"), 0);
+    let mut new_ev = sample_event("2026-12-08T12:00:00Z", "new-codex-write");
+    new_ev.provider = "openai-codex".to_string();
+    new_ev.model = "gpt-6.3-astra".to_string();
+    new_ev.output_tokens = 90;
+    new_ev.reasoning_tokens = 50;
+    sink2.record_checked(&new_ev).expect("record new");
+
+    let sink3 = SqliteUsageSink::new(&db_dir).expect("sink3");
+    let all = sink3.read_all_events().expect("read3");
+    assert_eq!(all.len(), 2);
+    assert_eq!(all[0].output_tokens, 90);
+    assert_eq!(all[1].output_tokens, 90);
+}
+
+#[test]
+fn fix_openai_reasoning_double_count_fresh_db_read_only_and_v1_to_v4_upgrade() {
+    use chrono::{DateTime, Utc};
+
+    // 1. Fresh DB records migration immediately so future openai-codex inserts are never subtracted.
+    let fresh_tmp = TempDir::new().expect("fresh tempdir");
+    let fresh_sink = SqliteUsageSink::new(fresh_tmp.path()).expect("fresh sink");
+    let mut fresh_ev = sample_event("2026-12-08T10:00:00Z", "fresh-codex");
+    fresh_ev.provider = "openai-codex".to_string();
+    fresh_ev.model = "gpt-6.3-astra".to_string();
+    fresh_ev.output_tokens = 120;
+    fresh_ev.reasoning_tokens = 45;
+    fresh_sink.record_checked(&fresh_ev).expect("write fresh");
+
+    // Re-open in a brand-new sink; output_tokens must remain 120.
+    let fresh_sink2 = SqliteUsageSink::new(fresh_tmp.path()).expect("fresh sink2");
+    let _ = fresh_sink2.normalize_historical_rows().expect("norm fresh");
+    let read_fresh = fresh_sink2.read_all_events().expect("read fresh");
+    assert_eq!(read_fresh[0].output_tokens, 120);
+    {
+        let conn = Connection::open(fresh_sink.db_path()).expect("open fresh db");
+        let version: u32 = conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .expect("user_version");
+        assert_eq!(version, 4);
+        let applied: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM usage_migrations WHERE name = 'fix_openai_reasoning_double_count_v1'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("query usage_migrations");
+        assert_eq!(applied, 1);
+    }
+
+    // 2. Read-only queries on pre-migration DB (no usage_migrations table) succeed without mutating disk.
+    let ro_tmp = TempDir::new().expect("ro tempdir");
+    let ro_db_path = ro_tmp.path().join(USAGE_DB_FILENAME);
+    let cid = "00000000-0000-0000-0000-000000000901";
+    {
+        // Older v4 schema without usage_migrations table.
+        let conn = Connection::open(&ro_db_path).expect("open ro db");
+        conn.execute_batch(
+            "CREATE TABLE usage_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp_utc TEXT NOT NULL,
+                request_id TEXT NOT NULL UNIQUE,
+                provider TEXT NOT NULL,
+                model TEXT NOT NULL,
+                input_tokens INTEGER NOT NULL,
+                output_tokens INTEGER NOT NULL,
+                cached_tokens INTEGER NOT NULL,
+                reasoning_tokens INTEGER NOT NULL,
+                latency_ms INTEGER NOT NULL,
+                source TEXT NOT NULL,
+                response_id TEXT,
+                conversation_id TEXT,
+                root_conversation_id TEXT,
+                parent_conversation_id TEXT,
+                cache_write_tokens INTEGER NOT NULL DEFAULT 0,
+                ttft_ms INTEGER,
+                model_display_name TEXT,
+                telemetry_source TEXT NOT NULL DEFAULT 'proxy',
+                cascade_step_index INTEGER,
+                project TEXT
+            );
+            INSERT INTO usage_events (
+                timestamp_utc, request_id, provider, model,
+                input_tokens, output_tokens, cached_tokens, reasoning_tokens,
+                latency_ms, source, conversation_id, telemetry_source
+            ) VALUES (
+                '2026-12-08T10:00:00Z', 'ro-req-1', 'openai-codex', 'gpt-6.3-astra',
+                1000, 100, 0, 40, 100, 'proxy', '00000000-0000-0000-0000-000000000901', 'proxy'
+            );
+            PRAGMA user_version = 4;",
+        )
+        .expect("seed old v4 db without usage_migrations");
+    }
+    let now = DateTime::parse_from_rfc3339("2026-12-08T12:00:00Z")
+        .unwrap()
+        .with_timezone(&Utc);
+    let summary = crate::usage::query_usage_summary_at(ro_tmp.path(), UsageRange::Days7, now)
+        .expect("ro summary");
+    assert_eq!(summary.totals.output_tokens, 100);
+    let session =
+        crate::usage::query_session_usage_at(ro_tmp.path(), cid, now).expect("ro session");
+    assert_eq!(session.totals.output, 100);
+    {
+        let conn = Connection::open_with_flags(&ro_db_path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .expect("reopen ro");
+        let has_migrations_table: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'usage_migrations'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("check sqlite_master");
+        assert_eq!(
+            has_migrations_table, 0,
+            "read-only query must not create usage_migrations"
+        );
+    }
+
+    // 3. v1 -> v4 upgrade also creates usage_migrations and migrates historical pre-fix rows.
+    let v1_tmp = TempDir::new().expect("v1 tempdir");
+    let v1_db_path = v1_tmp.path().join(USAGE_DB_FILENAME);
+    {
+        let conn = Connection::open(&v1_db_path).expect("open v1");
+        conn.execute_batch(
+            "CREATE TABLE usage_events (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                timestamp_utc TEXT NOT NULL,
+                request_id TEXT NOT NULL UNIQUE,
+                provider TEXT NOT NULL,
+                model TEXT NOT NULL,
+                input_tokens INTEGER NOT NULL,
+                output_tokens INTEGER NOT NULL,
+                cached_tokens INTEGER NOT NULL,
+                reasoning_tokens INTEGER NOT NULL,
+                latency_ms INTEGER NOT NULL,
+                source TEXT NOT NULL
+            );
+            INSERT INTO usage_events (
+                timestamp_utc, request_id, provider, model,
+                input_tokens, output_tokens, cached_tokens, reasoning_tokens,
+                latency_ms, source
+            ) VALUES (
+                '2026-11-20T10:00:00Z', 'v1-or-req', 'openrouter', 'openai/o3',
+                800, 150, 0, 60, 200, 'proxy'
+            );
+            PRAGMA user_version = 1;",
+        )
+        .expect("seed v1");
+    }
+    let v1_sink = SqliteUsageSink::new(v1_tmp.path()).expect("v1 sink");
+    let mut trigger_rw = sample_event("2026-12-08T10:05:00Z", "v1-post-mig");
+    trigger_rw.provider = "openrouter".to_string();
+    trigger_rw.model = "openai/o3".to_string();
+    trigger_rw.output_tokens = 150;
+    trigger_rw.reasoning_tokens = 60;
+    v1_sink.record_checked(&trigger_rw).expect("upgrade v1->v4");
+
+    let v1_events = v1_sink.read_all_events().expect("read upgraded v1");
+    assert_eq!(v1_events[0].output_tokens, 90);
+    assert_eq!(v1_events[1].output_tokens, 150);
+}
+
+#[test]
+fn sqlite_reconciliation_preserves_non_zero_output_and_reasoning_tokens_both_orders() {
+    let tmp = TempDir::new().expect("tempdir");
+    let sink = SqliteUsageSink::new(tmp.path()).expect("sink init");
+
+    let make_pair = |resp_id: &str, provider: &str, model: &str, conv: &str| {
+        let mut proxy_ev = sample_event("2026-12-08T10:00:00Z", &format!("proxy:{resp_id}"));
+        proxy_ev.provider = provider.to_string();
+        proxy_ev.model = model.to_string();
+        proxy_ev.source = "proxy".to_string();
+        proxy_ev.output_tokens = 60; // already excludes reasoning (raw 100 - 40)
+        proxy_ev.reasoning_tokens = 40;
+        proxy_ev.response_id = Some(resp_id.to_string());
+        proxy_ev.telemetry_source = TelemetrySource::Proxy;
+
+        let mut ls_ev = sample_event("2026-12-08T10:00:01Z", &format!("ls:{conv}:1:0"));
+        ls_ev.provider = provider.to_string();
+        ls_ev.model = model.to_string();
+        ls_ev.source = "proxy".to_string();
+        ls_ev.output_tokens = 60;
+        ls_ev.reasoning_tokens = 40;
+        ls_ev.response_id = Some(resp_id.to_string());
+        ls_ev.conversation_id = Some(conv.to_string());
+        ls_ev.telemetry_source = TelemetrySource::Ls;
+        (proxy_ev, ls_ev)
+    };
+
+    // Order 1: Proxy first -> LS second.
+    let (p1, ls1) = make_pair(
+        "resp-codex-1",
+        "openai-codex",
+        "gpt-6.3-astra",
+        "conv_rec_1",
+    );
+    sink.record_checked(&p1).expect("p1");
+    sink.record_checked(&ls1).expect("ls1");
+
+    // Order 2: LS first -> Proxy second.
+    let (p2, ls2) = make_pair(
+        "resp-or-2",
+        "openrouter",
+        "openai/gpt-6.3-astra",
+        "conv_rec_2",
+    );
+    sink.record_checked(&ls2).expect("ls2");
+    sink.record_checked(&p2).expect("p2");
+
+    let all = sink.read_all_events().expect("read reconciled");
+    assert_eq!(all.len(), 2);
+    for row in &all {
+        assert_eq!(row.telemetry_source, TelemetrySource::Reconciled);
+        assert_eq!(row.output_tokens, 60);
+        assert_eq!(row.reasoning_tokens, 40);
+    }
 }

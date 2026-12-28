@@ -764,7 +764,8 @@ class TestCujOpenRouter(E2ETestCase):
         self.assertTrue(usage_frames, f"Expected usageMetadata in {frames1}")
         last_usage = usage_frames[-1]
         self.assertEqual(last_usage["promptTokenCount"], 120)
-        self.assertEqual(last_usage["candidatesTokenCount"], 35)
+        # Mock upstream completion_tokens=35 includes reasoning_tokens=12, so candidatesTokenCount==23.
+        self.assertEqual(last_usage["candidatesTokenCount"], 23)
         self.assertEqual(last_usage["cachedContentTokenCount"], 40)
         self.assertEqual(last_usage["thoughtsTokenCount"], 12)
         self.assertTrue(

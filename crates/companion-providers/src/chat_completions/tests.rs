@@ -572,7 +572,9 @@ fn sse_translator_handles_keepalives_post_finish_usage_and_byok_cost_once() {
     assert!(chunks[4].get("candidates").is_none());
     assert_eq!(chunks[4]["usageMetadata"]["promptTokenCount"], 100);
     assert_eq!(chunks[4]["usageMetadata"]["cachedContentTokenCount"], 40);
-    assert_eq!(chunks[4]["usageMetadata"]["candidatesTokenCount"], 25);
+    // OpenAI `completion_tokens` (25) already includes `reasoning_tokens` (15); previous
+    // assertion of `25` double-counted reasoning tokens against `thoughtsTokenCount`.
+    assert_eq!(chunks[4]["usageMetadata"]["candidatesTokenCount"], 10);
     assert_eq!(chunks[4]["usageMetadata"]["thoughtsTokenCount"], 15);
     assert_eq!(chunks[4]["usageMetadata"]["totalTokenCount"], 125);
     for c in &chunks {
@@ -1440,7 +1442,9 @@ fn sse_translator_splits_compact_usage_from_oversized_terminal_thought_signature
     assert!(usage_chunk.get("candidates").is_none());
     assert_eq!(usage_chunk["responseId"], "gen-think-max");
     assert_eq!(usage_chunk["usageMetadata"]["promptTokenCount"], 100);
-    assert_eq!(usage_chunk["usageMetadata"]["candidatesTokenCount"], 200);
+    // OpenAI `completion_tokens` (200) already includes `reasoning_tokens` (200); previous
+    // assertion of `200` double-counted reasoning tokens against `thoughtsTokenCount`.
+    assert_eq!(usage_chunk["usageMetadata"]["candidatesTokenCount"], 0);
     assert_eq!(usage_chunk["usageMetadata"]["thoughtsTokenCount"], 200);
     assert_eq!(usage_chunk["usageMetadata"]["totalTokenCount"], 300);
     assert!(serde_json::to_vec(usage_chunk).unwrap().len() < 2048);
@@ -1496,4 +1500,152 @@ fn sse_translator_splits_compact_usage_from_oversized_terminal_thought_signature
     assert_eq!(observed[0].response_id.as_deref(), Some("gen-think-max"));
     assert_eq!(observed[0].cost_usd, Some(0.0025));
     assert_eq!(observed[1].response_id.as_deref(), Some("gen-enc-tool"));
+}
+
+#[test]
+fn usage_metadata_subtracts_reasoning_tokens_without_underflow_unary_and_sse() {
+    struct Case {
+        name: &'static str,
+        completion_tokens: u64,
+        details: Option<Value>,
+        total_tokens: u64,
+        expected_candidates: u64,
+        expected_thoughts: u64,
+    }
+
+    let cases = [
+        Case {
+            name: "reasoning_present",
+            completion_tokens: 100,
+            details: Some(json!({ "reasoning_tokens": 40 })),
+            total_tokens: 200,
+            expected_candidates: 60,
+            expected_thoughts: 40,
+        },
+        Case {
+            name: "reasoning_zero",
+            completion_tokens: 50,
+            details: Some(json!({ "reasoning_tokens": 0 })),
+            total_tokens: 150,
+            expected_candidates: 50,
+            expected_thoughts: 0,
+        },
+        Case {
+            name: "details_omitted",
+            completion_tokens: 50,
+            details: None,
+            total_tokens: 150,
+            expected_candidates: 50,
+            expected_thoughts: 0,
+        },
+        Case {
+            name: "malformed_reasoning_exceeds_output",
+            completion_tokens: 10,
+            details: Some(json!({ "reasoning_tokens": 25 })),
+            total_tokens: 110,
+            expected_candidates: 0,
+            expected_thoughts: 25,
+        },
+    ];
+
+    for case in cases {
+        let mut usage = Map::new();
+        usage.insert("prompt_tokens".to_string(), json!(100));
+        usage.insert(
+            "completion_tokens".to_string(),
+            json!(case.completion_tokens),
+        );
+        usage.insert("total_tokens".to_string(), json!(case.total_tokens));
+        if let Some(details) = case.details {
+            usage.insert("completion_tokens_details".to_string(), details);
+        }
+        let usage_val = Value::Object(usage);
+
+        // 1. Unary response path
+        let observer = Arc::new(RecordingObserver::default());
+        let dialect = TestDialect {
+            observer: Some(observer.clone()),
+            ..TestDialect::default()
+        };
+        let unary_body = serde_json::to_vec(&json!({
+            "id": format!("gen-unary-{}", case.name),
+            "choices": [{
+                "index": 0,
+                "finish_reason": "stop",
+                "message": { "role": "assistant", "content": "ok" }
+            }],
+            "usage": usage_val
+        }))
+        .unwrap();
+        let (status, unary_out) = translate_chat_completion_unary_response(
+            &dialect,
+            &resolved("openai/gpt-5.4", None),
+            &unary_body,
+        )
+        .unwrap();
+        assert_eq!(status, 200, "unary status for {}", case.name);
+        assert_eq!(
+            unary_out["usageMetadata"],
+            json!({
+                "promptTokenCount": 100,
+                "cachedContentTokenCount": 0,
+                "candidatesTokenCount": case.expected_candidates,
+                "thoughtsTokenCount": case.expected_thoughts,
+                "totalTokenCount": case.total_tokens,
+            }),
+            "unary usageMetadata mismatch for {}",
+            case.name
+        );
+        let unary_observed = observer.snapshot();
+        assert_eq!(unary_observed.len(), 1, "unary observer for {}", case.name);
+        assert_eq!(
+            unary_observed[0].completion_tokens, case.completion_tokens,
+            "ObservedCallCost.completion_tokens must remain raw for unary {}",
+            case.name
+        );
+
+        // 2. Streaming SSE path
+        let sse_observer = Arc::new(RecordingObserver::default());
+        let sse_dialect = TestDialect {
+            observer: Some(sse_observer.clone()),
+            ..TestDialect::default()
+        };
+        let mut tx = ChatCompletionSseTranslator::from_dialect(
+            &sse_dialect,
+            &resolved("openai/gpt-5.4", None),
+        );
+        let sse = format!(
+            "data: {{\"id\":\"gen-sse-{name}\",\"choices\":[{{\"index\":0,\"delta\":{{\"content\":\"ok\"}}}}]}}\n\n\
+             data: {{\"id\":\"gen-sse-{name}\",\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}]}}\n\n\
+             data: {{\"id\":\"gen-sse-{name}\",\"choices\":[],\"usage\":{usage}}}\n\n\
+             data: [DONE]\n\n",
+            name = case.name,
+            usage = serde_json::to_string(&usage_val).unwrap(),
+        );
+        let mut chunks = tx.push_chunk(sse.as_bytes()).unwrap();
+        chunks.extend(tx.finish().unwrap());
+        let usage_chunk = chunks
+            .iter()
+            .find(|c| c.get("usageMetadata").is_some())
+            .expect("SSE stream must emit usageMetadata chunk");
+        assert_eq!(
+            usage_chunk["usageMetadata"],
+            json!({
+                "promptTokenCount": 100,
+                "cachedContentTokenCount": 0,
+                "candidatesTokenCount": case.expected_candidates,
+                "thoughtsTokenCount": case.expected_thoughts,
+                "totalTokenCount": case.total_tokens,
+            }),
+            "SSE usageMetadata mismatch for {}",
+            case.name
+        );
+        let sse_observed = sse_observer.snapshot();
+        assert_eq!(sse_observed.len(), 1, "SSE observer for {}", case.name);
+        assert_eq!(
+            sse_observed[0].completion_tokens, case.completion_tokens,
+            "ObservedCallCost.completion_tokens must remain raw for SSE {}",
+            case.name
+        );
+    }
 }

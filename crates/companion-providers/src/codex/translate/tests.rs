@@ -452,7 +452,9 @@ fn translates_codex_sse_split_utf8_reasoning_text_tools_and_usage() {
         json!({
             "promptTokenCount": 1000,
             "cachedContentTokenCount": 600,
-            "candidatesTokenCount": 250,
+            // OpenAI `output_tokens` (250) already includes `reasoning_tokens` (80); previous
+            // assertion of `250` double-counted reasoning tokens against `thoughtsTokenCount`.
+            "candidatesTokenCount": 170,
             "thoughtsTokenCount": 80,
             "totalTokenCount": 1250
         })

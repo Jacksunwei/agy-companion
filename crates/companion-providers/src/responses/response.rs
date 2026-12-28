@@ -193,11 +193,15 @@ pub(super) fn extract_responses_usage_metadata(usage: &Map<String, Value>) -> Va
         .get("total_tokens")
         .and_then(Value::as_u64)
         .unwrap_or_else(|| input_tokens.saturating_add(output_tokens));
+    // OpenAI Responses `output_tokens` includes `reasoning_tokens`, while canonical
+    // `candidatesTokenCount` must exclude `thoughtsTokenCount` so downstream pricing does not
+    // double-bill reasoning tokens.
+    let candidates_tokens = output_tokens.saturating_sub(reasoning_tokens);
 
     json!({
         "promptTokenCount": input_tokens,
         "cachedContentTokenCount": cached_tokens,
-        "candidatesTokenCount": output_tokens,
+        "candidatesTokenCount": candidates_tokens,
         "thoughtsTokenCount": reasoning_tokens,
         "totalTokenCount": total_tokens
     })

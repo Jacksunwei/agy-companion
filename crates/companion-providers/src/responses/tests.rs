@@ -413,7 +413,9 @@ fn unary_json_translates_text_reasoning_tool_calls_usage_and_incomplete() {
         json!({
             "promptTokenCount": 100,
             "cachedContentTokenCount": 40,
-            "candidatesTokenCount": 25,
+            // OpenAI `output_tokens` (25) already includes `reasoning_tokens` (10); previous
+            // assertion of `25` double-counted reasoning tokens against `thoughtsTokenCount`.
+            "candidatesTokenCount": 15,
             "thoughtsTokenCount": 10,
             "totalTokenCount": 125
         })
@@ -1201,4 +1203,118 @@ fn reasoning_signature_codec_round_trips_large_encrypted_content_and_many_summar
             .is_none()
     );
     assert!(decode_responses_reasoning_signature("agyc:codex:v1:", &sig).is_none());
+}
+
+#[test]
+fn usage_metadata_subtracts_reasoning_tokens_without_underflow_unary_and_sse() {
+    struct Case {
+        name: &'static str,
+        output_tokens: u64,
+        details: Option<Value>,
+        total_tokens: u64,
+        expected_candidates: u64,
+        expected_thoughts: u64,
+    }
+
+    let cases = [
+        Case {
+            name: "reasoning_present",
+            output_tokens: 100,
+            details: Some(json!({ "reasoning_tokens": 40 })),
+            total_tokens: 200,
+            expected_candidates: 60,
+            expected_thoughts: 40,
+        },
+        Case {
+            name: "reasoning_zero",
+            output_tokens: 50,
+            details: Some(json!({ "reasoning_tokens": 0 })),
+            total_tokens: 150,
+            expected_candidates: 50,
+            expected_thoughts: 0,
+        },
+        Case {
+            name: "details_omitted",
+            output_tokens: 50,
+            details: None,
+            total_tokens: 150,
+            expected_candidates: 50,
+            expected_thoughts: 0,
+        },
+        Case {
+            name: "malformed_reasoning_exceeds_output",
+            output_tokens: 10,
+            details: Some(json!({ "reasoning_tokens": 25 })),
+            total_tokens: 110,
+            expected_candidates: 0,
+            expected_thoughts: 25,
+        },
+    ];
+
+    let cfg = ResponsesTranslatorConfig::standard("OpenAI");
+
+    for case in cases {
+        let mut usage = Map::new();
+        usage.insert("input_tokens".to_string(), json!(100));
+        usage.insert("output_tokens".to_string(), json!(case.output_tokens));
+        usage.insert("total_tokens".to_string(), json!(case.total_tokens));
+        if let Some(details) = case.details {
+            usage.insert("output_tokens_details".to_string(), details);
+        }
+        let usage_val = Value::Object(usage);
+
+        // 1. Unary response path
+        let unary_payload = serde_json::to_vec(&json!({
+            "id": format!("resp_unary_{}", case.name),
+            "status": "completed",
+            "output": [{
+                "type": "message",
+                "role": "assistant",
+                "content": [{ "type": "output_text", "text": "ok" }]
+            }],
+            "usage": usage_val
+        }))
+        .unwrap();
+        let (status, unary_out) = translate_responses_unary_json(&cfg, &unary_payload).unwrap();
+        assert_eq!(status, 200, "unary status for {}", case.name);
+        assert_eq!(
+            unary_out["usageMetadata"],
+            json!({
+                "promptTokenCount": 100,
+                "cachedContentTokenCount": 0,
+                "candidatesTokenCount": case.expected_candidates,
+                "thoughtsTokenCount": case.expected_thoughts,
+                "totalTokenCount": case.total_tokens,
+            }),
+            "unary usageMetadata mismatch for {}",
+            case.name
+        );
+
+        // 2. Streaming SSE path
+        let mut translator = ResponsesSseTranslator::with_config(cfg.clone());
+        let sse = format!(
+            "data: {{\"type\":\"response.output_text.delta\",\"delta\":\"ok\"}}\n\n\
+             data: {{\"type\":\"response.completed\",\"response\":{{\"id\":\"resp_sse_{name}\",\"usage\":{usage}}}}}\n\n",
+            name = case.name,
+            usage = serde_json::to_string(&usage_val).unwrap(),
+        );
+        let mut chunks = translator.push_chunk(sse.as_bytes()).unwrap();
+        chunks.extend(translator.finish().unwrap());
+        let usage_chunk = chunks
+            .iter()
+            .find(|c| c.get("usageMetadata").is_some())
+            .expect("SSE stream must emit usageMetadata chunk");
+        assert_eq!(
+            usage_chunk["usageMetadata"],
+            json!({
+                "promptTokenCount": 100,
+                "cachedContentTokenCount": 0,
+                "candidatesTokenCount": case.expected_candidates,
+                "thoughtsTokenCount": case.expected_thoughts,
+                "totalTokenCount": case.total_tokens,
+            }),
+            "SSE usageMetadata mismatch for {}",
+            case.name
+        );
+    }
 }

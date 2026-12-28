@@ -1,4 +1,5 @@
 mod maintenance;
+mod migrations;
 mod normalize;
 mod reads;
 mod schema;
@@ -288,6 +289,7 @@ impl SqliteUsageSink {
             Connection::open_with_flags(&self.db_path, flags).map_err(|err| self.db_error(err))?;
         self.configure_and_migrate(&mut conn)?;
         let updated = self.normalize_historical_rows_on_connection(&mut conn)?;
+        self.apply_usage_migrations_on_connection(&mut conn)?;
         self.tighten_sqlite_file_permissions(false)?;
         Ok((conn, updated))
     }

@@ -41,7 +41,7 @@ import {
 } from "../src/catalogs.ts";
 import { parseSettingsSnapshot } from "../src/decoders.ts";
 import { type OpenRouterModelInfo, type UsageSummary } from "../src/types.ts";
-import { parseUsageSummary } from "../src/usage_decoders.ts";
+import { parseSessionUsage, parseUsageSummary } from "../src/usage_decoders.ts";
 
 function loadFixture(name: string): unknown {
   const url = new URL(`./fixtures/${name}`, import.meta.url);
@@ -897,6 +897,56 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.equal(zeroCacheCosts.hasPricedModels, true);
     assert.equal(zeroCacheCosts.cacheSavingsUsd, 0);
     assert.equal(zeroCacheCosts.bucketCosts[0]?.cacheSavingsUsd, 0);
+  });
+
+  it("bills OpenAI-style reasoning tokens once across decoded UsageSummary and SessionUsage", () => {
+    const cases: ReadonlyArray<[string, string]> = [
+      ["openai-codex", "gpt-6.3-astra"],
+      ["openrouter", "openai/gpt-6.3-astra"],
+    ];
+    const summary = parseUsageSummary({
+      range: "1d",
+      since_utc: "2026-12-28T00:00:00Z",
+      totals: { label: "", requests: 2, input_tokens: 2_000_000, cached_tokens: 0, output_tokens: 120_000, reasoning_tokens: 80_000 },
+      buckets: [{ label: "00:00", requests: 2, input_tokens: 2_000_000, cached_tokens: 0, output_tokens: 120_000, reasoning_tokens: 80_000 }],
+      by_model: cases.map(([provider, key]) => ({
+        key, provider, source: "proxy", model_count: null, requests: 1,
+        input_tokens: 1_000_000, cached_tokens: 0, output_tokens: 60_000, reasoning_tokens: 40_000, avg_latency_ms: 100,
+      })),
+      by_provider: cases.map(([provider]) => ({
+        key: provider, provider, source: null, model_count: 1, requests: 1,
+        input_tokens: 1_000_000, cached_tokens: 0, output_tokens: 60_000, reasoning_tokens: 40_000, avg_latency_ms: 100,
+      })),
+      by_project: [],
+      by_project_models: [],
+    });
+    const session = parseSessionUsage({
+      scope: { conversation_id: "conv-billing-e2e-01", root_conversation_id: "conv-billing-e2e-01", is_subagent: false, conversation_count: 1 },
+      totals: { requests: 2, input: 2_000_000, cached: 0, output: 120_000, reasoning: 80_000, cache_hit_ratio: 0 },
+      by_model: cases.map(([provider, model]) => ({
+        provider, source: "proxy", model, requests: 1,
+        input_tokens: 1_000_000, cached_tokens: 0, output_tokens: 60_000, reasoning_tokens: 40_000, total_latency_ms: 100,
+      })),
+      generated_at_utc: "2026-12-28T00:00:00Z",
+    });
+    assert.ok(summary !== null && session !== null);
+
+    const usageCosts = estimateUsageSummaryCosts(summary);
+    const sessionCosts = estimateSessionSummary(session.by_model);
+    assert.ok(Math.abs(usageCosts.outputUsd - 8.0) < 1e-12);
+    assert.ok(Math.abs(usageCosts.totalUsd - 24.0) < 1e-12);
+    assert.ok(Math.abs(sessionCosts.outputUsd - 8.0) < 1e-12);
+    assert.ok(Math.abs(sessionCosts.totalUsd - 24.0) < 1e-12);
+    for (const [provider, model] of cases) {
+      const u = usageCosts.byModelKey.get(`${provider}:proxy:${model}`);
+      const s = sessionCosts.byModelKey.get(`${provider}:proxy:${model}`);
+      assert.ok(u && s);
+      // $8/M input + (60K visible + 40K reasoning) * $40/M output = $8 + $4 = $12 (not $13.60)
+      assert.ok(Math.abs(u.outputUsd - 4.0) < 1e-12);
+      assert.ok(Math.abs(u.totalUsd - 12.0) < 1e-12);
+      assert.ok(Math.abs(s.outputUsd - 4.0) < 1e-12);
+      assert.ok(Math.abs(s.totalUsd - 12.0) < 1e-12);
+    }
   });
 
   it("formats model labels and provider names/badges accurately", () => {

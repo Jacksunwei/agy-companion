@@ -437,7 +437,8 @@ class TestCujCodex(E2ETestCase):
         self.assertEqual(resp_ids, {"resp_codex_e2e_1", "resp_codex_e2e_2"})
         self.assertEqual(int(codex_events[0]["input_tokens"]), 1500)
         self.assertEqual(int(codex_events[0]["cached_tokens"]), 900)
-        self.assertEqual(int(codex_events[0]["output_tokens"]), 240)
+        # Mock upstream output_tokens=240 includes reasoning_tokens=60, so visible output_tokens==180.
+        self.assertEqual(int(codex_events[0]["output_tokens"]), 180)
         self.assertEqual(int(codex_events[0]["reasoning_tokens"]), 60)
 
         stats_resp = http_raw_request(

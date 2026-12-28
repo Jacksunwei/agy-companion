@@ -3864,7 +3864,9 @@ async fn codex_proxy_dispatches_sse_and_unary_records_codex_usage_and_conversati
         assert_eq!(ev.source, "proxy");
         assert_eq!(ev.input_tokens, 400);
         assert_eq!(ev.cached_tokens, 250);
-        assert_eq!(ev.output_tokens, 60);
+        // Previously asserted 60 (old double-counted value): mock upstream reports
+        // output_tokens=60 inclusive of reasoning_tokens=20, so visible output is 40.
+        assert_eq!(ev.output_tokens, 40);
         assert_eq!(ev.reasoning_tokens, 20);
     }
     assert_eq!(events[0].model, "gpt-6.2-astra");
@@ -7503,4 +7505,194 @@ async fn cloudcode_builtin_sanitizes_agyc_signatures_preserves_native_and_inject
     assert_eq!(seen[1].1, metadata_body);
 
     server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn proxy_to_sqlite_openai_codex_and_openrouter_do_not_double_count_reasoning_tokens() {
+    use axum::routing::post;
+    use chrono::{Local, Utc};
+    use companion_core::usage::{UsageRange, query_session_usage_at, query_usage_summary_at};
+    use companion_core::{
+        AuthStore, Config, MemoryAuthStore, OpenRouterCredentials, SecretString, SqliteUsageSink,
+    };
+    use std::net::{Ipv4Addr, SocketAddr};
+    use tokio::net::TcpListener;
+
+    let mock_codex = axum::Router::new().route(
+        "/backend-api/codex/responses",
+        post(|| async {
+            let sse = concat!(
+                "data: {\"type\":\"response.reasoning_summary_text.delta\",\"delta\":\"Thinking...\"}\n\n",
+                "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Codex done\"}\n\n",
+                "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_codex_bill_1\",\"usage\":{\"input_tokens\":1000000,\"input_tokens_details\":{\"cached_tokens\":0},\"output_tokens\":100000,\"output_tokens_details\":{\"reasoning_tokens\":40000},\"total_tokens\":1100000}}}\n\n",
+                "data: [DONE]\n\n"
+            );
+            axum::response::Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "text/event-stream")
+                .body(Body::from(sse))
+                .unwrap()
+        }),
+    );
+    let codex_listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .expect("bind mock codex");
+    let codex_port = codex_listener.local_addr().unwrap().port();
+    let codex_handle = tokio::spawn(async move {
+        let _ = axum::serve(codex_listener, mock_codex).await;
+    });
+
+    let mock_openrouter = axum::Router::new().route(
+        "/chat/completions",
+        post(|| async {
+            let sse = concat!(
+                "data: {\"id\":\"gen-or-bill-1\",\"model\":\"openai/gpt-6.3-astra\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"OR done\"}}]}\n\n",
+                "data: {\"id\":\"gen-or-bill-1\",\"model\":\"openai/gpt-6.3-astra\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+                "data: {\"id\":\"gen-or-bill-1\",\"model\":\"openai/gpt-6.3-astra\",\"choices\":[],\"usage\":{\"prompt_tokens\":1000000,\"completion_tokens\":100000,\"total_tokens\":1100000,\"prompt_tokens_details\":{\"cached_tokens\":0},\"completion_tokens_details\":{\"reasoning_tokens\":40000}}}\n\n",
+                "data: [DONE]\n\n"
+            );
+            axum::response::Response::builder()
+                .status(StatusCode::OK)
+                .header(header::CONTENT_TYPE, "text/event-stream")
+                .body(Body::from(sse))
+                .unwrap()
+        }),
+    );
+    let or_listener = TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
+        .await
+        .expect("bind mock openrouter");
+    let or_port = or_listener.local_addr().unwrap().port();
+    let or_handle = tokio::spawn(async move {
+        let _ = axum::serve(or_listener, mock_openrouter).await;
+    });
+    tokio::task::yield_now().await;
+
+    let tmp = tempfile::TempDir::new().unwrap();
+    let usage_dir = tmp.path().join("usage");
+    let sqlite_sink = Arc::new(SqliteUsageSink::new(usage_dir.clone()).unwrap());
+
+    let auth_store = Arc::new(MemoryAuthStore::with_codex_credentials(
+        sample_codex_creds_for_route_test("codex_billing_tok"),
+    ));
+    auth_store
+        .save_openrouter(&OpenRouterCredentials::new(SecretString::new(
+            "sk-or-v1-test-billing-key",
+        )))
+        .unwrap();
+
+    let mut cfg = Config::default();
+    cfg.providers.codex.base_url = format!("http://127.0.0.1:{codex_port}/backend-api/codex");
+    cfg.providers.openrouter.base_url = format!("http://127.0.0.1:{or_port}");
+    cfg.providers.openrouter.enabled_models = vec!["openai/gpt-6.3-astra".to_string()];
+
+    let state = ProxyState::from_config_with_options(
+        cfg,
+        sqlite_sink.clone(),
+        ProxyStateOptions {
+            config_path: None,
+            auth_store: Some(auth_store),
+            env_fallback: false,
+            ..Default::default()
+        },
+    )
+    .expect("proxy state");
+    let app = build_router(state);
+
+    let conv_id = "conv-billing-e2e-01";
+    let req_body = serde_json::json!({
+        "systemInstruction": {
+            "parts": [{ "text": format!("Conversation ID: {conv_id}\nBe concise.") }]
+        },
+        "contents": [{ "role": "user", "parts": [{ "text": "hello" }] }]
+    });
+
+    for uri in [
+        "/v1beta/models/codex--gpt-6.3-astra:streamGenerateContent?alt=sse",
+        "/v1beta/models/or--openai~sgpt-6.3-astra:streamGenerateContent?alt=sse",
+    ] {
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri(uri)
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(req_body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK, "failed route {uri}");
+        let _ = axum::body::to_bytes(resp.into_body(), 1024 * 1024)
+            .await
+            .unwrap();
+    }
+
+    // 1. Verify persisted SQLite UsageEvents exclude reasoning from output_tokens.
+    let events = sqlite_sink.read_all_events().expect("read sqlite events");
+    assert_eq!(events.len(), 2);
+    for (ev, expected_provider, expected_model) in [
+        (&events[0], "openai-codex", "gpt-6.3-astra"),
+        (&events[1], "openrouter", "openai/gpt-6.3-astra"),
+    ] {
+        assert_eq!(ev.provider, expected_provider);
+        assert_eq!(ev.model, expected_model);
+        assert_eq!(ev.source, "proxy");
+        assert_eq!(ev.conversation_id.as_deref(), Some(conv_id));
+        assert_eq!(ev.input_tokens, 1_000_000);
+        assert_eq!(ev.cached_tokens, 0);
+        assert_eq!(ev.output_tokens, 60_000);
+        assert_eq!(ev.reasoning_tokens, 40_000);
+    }
+
+    // 2. Verify query_usage_summary_at matches persisted non-double-counted tokens.
+    let summary = query_usage_summary_at(&usage_dir, UsageRange::Today, Local::now())
+        .expect("query_usage_summary_at");
+    assert_eq!(summary.totals.requests, 2);
+    assert_eq!(summary.totals.input_tokens, 2_000_000);
+    assert_eq!(summary.totals.cached_tokens, 0);
+    assert_eq!(summary.totals.output_tokens, 120_000);
+    assert_eq!(summary.totals.reasoning_tokens, 80_000);
+    assert_eq!(summary.by_model.len(), 2);
+    for (provider, model_key) in [
+        ("openai-codex", "gpt-6.3-astra"),
+        ("openrouter", "openai/gpt-6.3-astra"),
+    ] {
+        let row = summary
+            .by_model
+            .iter()
+            .find(|r| r.provider == provider && r.key == model_key)
+            .expect("missing model row in UsageSummary");
+        assert_eq!(row.input_tokens, 1_000_000);
+        assert_eq!(row.cached_tokens, 0);
+        assert_eq!(row.output_tokens, 60_000);
+        assert_eq!(row.reasoning_tokens, 40_000);
+    }
+
+    // 3. Verify query_session_usage_at matches persisted non-double-counted tokens.
+    let session =
+        query_session_usage_at(&usage_dir, conv_id, Utc::now()).expect("query_session_usage_at");
+    assert_eq!(session.totals.requests, 2);
+    assert_eq!(session.totals.input, 2_000_000);
+    assert_eq!(session.totals.cached, 0);
+    assert_eq!(session.totals.output, 120_000);
+    assert_eq!(session.totals.reasoning, 80_000);
+    assert_eq!(session.by_model.len(), 2);
+    for (provider, model) in [
+        ("openai-codex", "gpt-6.3-astra"),
+        ("openrouter", "openai/gpt-6.3-astra"),
+    ] {
+        let row = session
+            .by_model
+            .iter()
+            .find(|r| r.provider == provider && r.model == model)
+            .expect("missing model row in SessionUsage");
+        assert_eq!(row.input_tokens, 1_000_000);
+        assert_eq!(row.cached_tokens, 0);
+        assert_eq!(row.output_tokens, 60_000);
+        assert_eq!(row.reasoning_tokens, 40_000);
+    }
+
+    codex_handle.abort();
+    or_handle.abort();
 }

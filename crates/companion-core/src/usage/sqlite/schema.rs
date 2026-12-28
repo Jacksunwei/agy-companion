@@ -1,7 +1,9 @@
 use std::time::Duration;
 
-use rusqlite::{Connection, TransactionBehavior};
+use chrono::{SecondsFormat, Utc};
+use rusqlite::{Connection, TransactionBehavior, params};
 
+use super::migrations::FIX_OPENAI_REASONING_DOUBLE_COUNT_V1;
 use super::{SQLITE_BUSY_TIMEOUT_MS, SQLITE_INIT_BUSY_RETRIES, SqliteUsageSink, is_busy_or_locked};
 use crate::config::CoreError;
 use crate::usage::USAGE_DB_SCHEMA_VERSION;
@@ -72,6 +74,11 @@ CREATE TABLE IF NOT EXISTS observed_models (
     compaction_limit_tokens INTEGER CHECK (compaction_limit_tokens IS NULL OR compaction_limit_tokens > 0),
     updated_at_utc          TEXT    NOT NULL,
     PRIMARY KEY (provider, model)
+);
+
+CREATE TABLE IF NOT EXISTS usage_migrations (
+    name            TEXT    PRIMARY KEY,
+    applied_at_utc  TEXT    NOT NULL
 );
 
 PRAGMA user_version = 4;
@@ -153,6 +160,16 @@ CREATE INDEX IF NOT EXISTS idx_usage_events_parent_conv
     WHERE parent_conversation_id IS NOT NULL;
 ";
 
+/// Tracking table for one-time idempotent data migrations (such as
+/// `fix_openai_reasoning_double_count_v1`) applied on existing DBs without bumping
+/// `USAGE_DB_SCHEMA_VERSION`.
+const USAGE_MIGRATIONS_TABLE_DDL: &str = "
+CREATE TABLE IF NOT EXISTS usage_migrations (
+    name            TEXT    PRIMARY KEY,
+    applied_at_utc  TEXT    NOT NULL
+);
+";
+
 impl SqliteUsageSink {
     pub(super) fn configure_and_migrate(&self, conn: &mut Connection) -> Result<(), CoreError> {
         conn.busy_timeout(Duration::from_millis(SQLITE_BUSY_TIMEOUT_MS))
@@ -201,6 +218,12 @@ impl SqliteUsageSink {
             if tx_version == 0 {
                 tx.execute_batch(SCHEMA_V4_DDL)
                     .map_err(|err| self.db_error(err))?;
+                let now_utc = Utc::now().to_rfc3339_opts(SecondsFormat::Secs, true);
+                tx.execute(
+                    "INSERT OR IGNORE INTO usage_migrations (name, applied_at_utc) VALUES (?1, ?2)",
+                    params![FIX_OPENAI_REASONING_DOUBLE_COUNT_V1, now_utc],
+                )
+                .map_err(|err| self.db_error(err))?;
             } else {
                 while tx_version < USAGE_DB_SCHEMA_VERSION {
                     let Some((_, ddl)) = SCHEMA_MIGRATIONS
@@ -228,6 +251,8 @@ impl SqliteUsageSink {
         // Also reached by databases already at `USAGE_DB_SCHEMA_VERSION`, which run no
         // migration step above and therefore never see the DDL in `SCHEMA_V4_DDL`.
         conn.execute_batch(INDEX_USAGE_EVENTS_PARENT_CONV_DDL)
+            .map_err(|err| self.db_error(err))?;
+        conn.execute_batch(USAGE_MIGRATIONS_TABLE_DDL)
             .map_err(|err| self.db_error(err))?;
 
         Ok(())
