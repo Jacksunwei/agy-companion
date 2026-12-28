@@ -155,6 +155,7 @@ async fn apply_sidecar_overlays(
     if let Some(conversation_id) = conversation_id {
         snapshot.session_usage = state.session_usage.get(conversation_id).await;
     } else if !snapshot.ls_telemetry_active
+        && state.host_surface != HostSurface::DesktopSidecar
         && let Some(active_cid) = snapshot
             .stats
             .as_ref()

@@ -1,5 +1,5 @@
 use std::ffi::{OsStr, OsString};
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::{Path, PathBuf};
 #[cfg(not(unix))]
 use std::process::Stdio;
@@ -443,10 +443,18 @@ pub(crate) fn resolve_agy_cli_binary_with(
     )))
 }
 
-pub(crate) fn has_any_configured_provider(config_path: &Path, config: &Config) -> bool {
-    let Ok(auth_store) = FileAuthStore::for_config_path(config_path) else {
-        return true;
-    };
+const ANSI_RESET: &str = "\x1b[0m";
+const ANSI_DIM: &str = "\x1b[2m";
+const ANSI_GREEN: &str = "\x1b[32m";
+const ANSI_YELLOW: &str = "\x1b[33m";
+const ANSI_CYAN: &str = "\x1b[36m";
+const ANSI_BOLD_CYAN: &str = "\x1b[1;36m";
+
+pub(crate) fn configured_provider_names(
+    config_path: &Path,
+    config: &Config,
+) -> Option<Vec<&'static str>> {
+    let auth_store = FileAuthStore::for_config_path(config_path).ok()?;
     let gemini_creds = auth_store.load_gemini().ok().flatten();
     let codex_creds = auth_store.load_codex().ok().flatten();
     let ollama_creds = auth_store.load_ollama().ok().flatten();
@@ -460,12 +468,72 @@ pub(crate) fn has_any_configured_provider(config_path: &Path, config: &Config) -
         openrouter_creds.as_ref(),
     );
     let providers = &redacted.providers;
-    providers.gemini.api_key_configured
-        || providers.codex.authenticated
-        || providers.ollama.api_key_configured
-        || providers.openrouter.api_key_configured
-        || opencode_go_configured
-        || (providers.ollama_local.enabled && !providers.ollama_local.enabled_models.is_empty())
+    let mut names = Vec::with_capacity(6);
+    if providers.gemini.api_key_configured {
+        names.push("Gemini");
+    }
+    if providers.codex.authenticated {
+        names.push("Codex");
+    }
+    if providers.ollama.api_key_configured {
+        names.push("Ollama");
+    }
+    if providers.openrouter.api_key_configured {
+        names.push("OpenRouter");
+    }
+    if opencode_go_configured {
+        names.push("OpenCode Go");
+    }
+    if providers.ollama_local.enabled && !providers.ollama_local.enabled_models.is_empty() {
+        names.push("Ollama Local");
+    }
+    Some(names)
+}
+
+#[cfg(test)]
+pub(crate) fn has_any_configured_provider(config_path: &Path, config: &Config) -> bool {
+    configured_provider_names(config_path, config).is_none_or(|names| !names.is_empty())
+}
+
+pub(crate) fn format_hub_startup_banner(
+    version: &str,
+    port: u16,
+    providers: Option<&[&str]>,
+    use_color: bool,
+) -> String {
+    let url = format!("http://127.0.0.1:{port}");
+    let provider_suffix = match providers {
+        Some([]) => {
+            if use_color {
+                format!(
+                    " {ANSI_DIM}({ANSI_RESET}{ANSI_YELLOW}no providers configured yet{ANSI_RESET}{ANSI_DIM}){ANSI_RESET}"
+                )
+            } else {
+                " (no providers configured yet)".to_string()
+            }
+        }
+        Some(list) => {
+            let joined = list.join(", ");
+            if use_color {
+                format!(
+                    " {ANSI_DIM}({ANSI_RESET}{ANSI_GREEN}{joined}{ANSI_RESET}{ANSI_DIM}){ANSI_RESET}"
+                )
+            } else {
+                format!(" ({joined})")
+            }
+        }
+        None => String::new(),
+    };
+
+    if use_color {
+        format!(
+            "\n  {ANSI_BOLD_CYAN}Antigravity Companion{ANSI_RESET} {ANSI_DIM}v{version}{ANSI_RESET}\n  {ANSI_DIM}Proxy:    {ANSI_RESET}  {ANSI_CYAN}{url}{ANSI_RESET}{provider_suffix}\n  {ANSI_DIM}Dashboard:{ANSI_RESET}  Run {ANSI_BOLD_CYAN}`agy-companion ui`{ANSI_RESET} to configure models and providers.\n\n"
+        )
+    } else {
+        format!(
+            "\n  Antigravity Companion v{version}\n  Proxy:      {url}{provider_suffix}\n  Dashboard:  Run `agy-companion ui` to configure models and providers.\n\n"
+        )
+    }
 }
 
 pub(crate) fn build_agy_command(
@@ -760,7 +828,17 @@ pub(crate) fn run_launch_cli_inner<W: Write, E: Write>(
         return Ok(ExitCode::SUCCESS);
     }
 
-    if !has_any_configured_provider(&config_path, &config) {
+    let provider_names = configured_provider_names(&config_path, &config);
+    if class == AgyArgClass::Watch(WatchClientKind::CliHub) {
+        let use_color = crate::install::OutputStyle::detect(std::io::stderr().is_terminal()).color;
+        let banner = format_hub_startup_banner(
+            env!("CARGO_PKG_VERSION"),
+            port,
+            provider_names.as_deref(),
+            use_color,
+        );
+        let _ = write!(err_out, "{banner}");
+    } else if provider_names.as_deref().is_some_and(|v| v.is_empty()) {
         let _ = writeln!(err_out, "{DAY_ZERO_NO_PROVIDERS_HINT}");
     }
 

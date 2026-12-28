@@ -417,7 +417,7 @@ export function buildBannerNode(
     const txt = el("div", "txt");
     txt.append(
       el("b", null, "Local proxy is ready"),
-      el("span", "sub", "Start agyc or agy --hub to load your enabled models."),
+      el("span", "sub", "Start agyc or agyc --hub to load your enabled models."),
     );
     b.append(ic, txt);
     return b;

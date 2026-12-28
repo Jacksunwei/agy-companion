@@ -7,7 +7,7 @@ import { DEFAULT_MODEL_PRESETS } from "../src/catalogs.ts";
 import { createTooltipController } from "../src/dom.ts";
 import { buildMonitorView, computeMonitorSignature } from "../src/monitor.ts";
 import { buildProxySessionFallbackCard } from "../src/monitor_fallback.ts";
-import { needsSettingsAttention } from "../src/state.ts";
+import { chooseInitialTab, needsSettingsAttention } from "../src/state.ts";
 import { bootstrapBrowserAuth, isBrowserAuthMode } from "../src/transport.ts";
 import type { SettingsSnapshot, StatsSnapshot, UpdateStatusSnapshot } from "../src/types.ts";
 import { createUpdateHeaderController } from "../src/update_header.ts";
@@ -434,11 +434,75 @@ describe("needsSettingsAttention, UpgradePoller, update_header & banners in stan
     assert.equal(p4Node.querySelector("b")?.textContent, "Local proxy is ready");
     assert.equal(
       p4Node.querySelector(".sub")?.textContent,
-      "Start agyc or agy --hub to load your enabled models.",
+      "Start agyc or agyc --hub to load your enabled models.",
     );
     assert.ok(
       computeBannerSignature(makeState({ snapshot: p4ReadySnap }), 1000).includes("standalone_browser"),
     );
+  });
+
+  it("defaults standalone_browser to settings tab even when providers and hybrid mode are active", () => {
+    const base = loadActiveSnapshot();
+    const standaloneActive: SettingsSnapshot = {
+      ...base,
+      host_surface: "standalone_browser",
+      ls_telemetry_active: true,
+      launcher_integration: base.launcher_integration
+        ? { ...base.launcher_integration, state: "enabled", enabled: true, hybrid_active: true }
+        : null,
+    };
+    assert.equal(chooseInitialTab(standaloneActive, true), "settings");
+    assert.equal(
+      chooseInitialTab({ ...standaloneActive, host_surface: "desktop_sidecar" }, true),
+      "monitor",
+    );
+    assert.equal(
+      chooseInitialTab({ ...standaloneActive, host_surface: "hub_sidecar" }, true),
+      "monitor",
+    );
+  });
+
+  it("defaults standalone browser auth mode to dark theme and settings tab even under OS light preference", async (t) => {
+    installBrowserAuthMeta();
+    const hostEvents = env.document.createElement("div");
+    const win = env.window as unknown as Record<string, unknown>;
+    const origMatchMedia = win.matchMedia;
+    const origLocation = win.location;
+    const origHistory = win.history;
+    const origAdd = win.addEventListener;
+    const origRemove = win.removeEventListener;
+    Object.assign(env.window, {
+      location: new URL("http://127.0.0.1:4141/"),
+      history: { replaceState: () => {} },
+      addEventListener: hostEvents.addEventListener.bind(hostEvents),
+      removeEventListener: hostEvents.removeEventListener.bind(hostEvents),
+      matchMedia: () => ({
+        matches: true,
+        addEventListener: () => {},
+        removeEventListener: () => {},
+      }),
+    });
+    t.mock.method(globalThis, "fetch", async () =>
+      Response.json({ ok: false, error: "expired" }, { status: 401 }),
+    );
+    const root = env.document.createElement("div");
+    env.document.body.append(root);
+    const mounted = mountApp({ root: root as unknown as HTMLElement });
+    assert.ok(mounted);
+    try {
+      assert.equal(env.document.documentElement.dataset.theme, "dark");
+      assert.equal(root.getAttribute("data-theme"), "dark");
+      assert.equal(root.querySelector("#tab-settings")?.getAttribute("aria-selected"), "true");
+      assert.equal(root.querySelector("#tab-monitor")?.getAttribute("aria-selected"), "false");
+      await setImmediate();
+    } finally {
+      mounted.destroy();
+      win.matchMedia = origMatchMedia;
+      win.location = origLocation;
+      win.history = origHistory;
+      win.addEventListener = origAdd;
+      win.removeEventListener = origRemove;
+    }
   });
 });
 
