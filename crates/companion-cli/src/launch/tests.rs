@@ -428,7 +428,7 @@ async fn run_launch_registers_spawned_desktop_pid_via_watch_pid() {
     let cfg_path = tmp.path().join("config.json");
     std::fs::write(
         &cfg_path,
-        format!(r#"{{"usage_dir":"{}"}}"#, usage_dir.display()),
+        serde_json::json!({ "usage_dir": usage_dir }).to_string(),
     )
     .expect("write config");
 
