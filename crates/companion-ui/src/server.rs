@@ -268,8 +268,9 @@ impl CompanionUiServer {
                     proxy.error = Some(eval.version_message);
                 }
                 let stats = if eval.status_ok {
+                    let scope = conversation_id.is_none().then_some("active");
                     self.proxy_client
-                        .probe_stats_for_session(listen_port, conversation_id, None)
+                        .probe_stats_with_scope(listen_port, conversation_id, scope, None)
                         .await
                         .ok()
                 } else {

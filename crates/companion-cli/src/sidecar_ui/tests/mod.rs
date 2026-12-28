@@ -1,10 +1,18 @@
 use std::time::Duration;
 
+#[allow(unused_imports)]
+use axum::body::Body;
+#[allow(unused_imports)]
+use http::{HeaderValue, header};
+#[allow(unused_imports)]
+use tokio::net::TcpListener;
+
 use super::*;
 use companion_core::integration::IntegrationOptions;
 use companion_ui::{SettingsSnapshot, UiHtmlSource};
 use tempfile::TempDir;
 
+mod auth;
 mod core_routes;
 mod ls_refresh_and_opencode_go;
 mod ls_snapshot;

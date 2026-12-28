@@ -7696,3 +7696,126 @@ async fn proxy_to_sqlite_openai_codex_and_openrouter_do_not_double_count_reasoni
     codex_handle.abort();
     or_handle.abort();
 }
+
+#[tokio::test]
+async fn stats_route_scope_active_returns_latest_session_and_clears_on_unscoped_call() {
+    let provider = Arc::new(StubProvider::ok_stream(
+        Some("application/json"),
+        vec![Bytes::from_static(
+            br#"{"usageMetadata":{"promptTokenCount":100,"candidatesTokenCount":20,"cachedContentTokenCount":50,"thoughtsTokenCount":5}}"#,
+        )],
+    ));
+    let state = test_proxy_state(provider, Arc::new(NoopUsageSink), true);
+    let app = build_router(state);
+
+    // 1. Before any calls, /api/stats?scope=active returns global (0 requests) and active_conversation_id = None.
+    let resp0 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/stats?scope=active")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp0.status(), StatusCode::OK);
+    let snap0: StatsSnapshot = serde_json::from_slice(
+        &axum::body::to_bytes(resp0.into_body(), 64 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(snap0.usage.requests, 0);
+    assert_eq!(snap0.active_conversation_id, None);
+
+    // 2. Call scoped to conv-route-a-1111, then conv-route-b-2222.
+    for conv in ["conv-route-a-1111", "conv-route-b-2222"] {
+        let body = serde_json::json!({
+            "systemInstruction": { "parts": [{ "text": format!("Conversation ID: {conv}") }] },
+            "contents": [{ "role": "user", "parts": [{ "text": "hi" }] }]
+        });
+        let resp = app
+            .clone()
+            .oneshot(
+                Request::builder()
+                    .method("POST")
+                    .uri("/v1beta/models/gemini-4-hydrogen:generateContent")
+                    .header(header::CONTENT_TYPE, "application/json")
+                    .body(Body::from(body.to_string()))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), StatusCode::OK);
+        let _ = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+    }
+
+    // /api/stats?scope=active returns only conv-route-b-2222 (1 request, not 2!).
+    let resp_b = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/stats?scope=active")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_b.status(), StatusCode::OK);
+    let snap_b: StatsSnapshot = serde_json::from_slice(
+        &axum::body::to_bytes(resp_b.into_body(), 64 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        snap_b.active_conversation_id.as_deref(),
+        Some("conv-route-b-2222")
+    );
+    assert_eq!(snap_b.usage.requests, 1);
+
+    // 3. Unscoped call (like `agyc -p`) clears active_conversation_id; scope=active falls back to global (3 requests).
+    let resp_call3 = app
+        .clone()
+        .oneshot(
+            Request::builder()
+                .method("POST")
+                .uri("/v1beta/models/gemini-4-hydrogen:generateContent")
+                .header(header::CONTENT_TYPE, "application/json")
+                .body(Body::from(
+                    r#"{"contents":[{"role":"user","parts":[{"text":"one-shot"}]}]}"#,
+                ))
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_call3.status(), StatusCode::OK);
+    let _ = axum::body::to_bytes(resp_call3.into_body(), 64 * 1024)
+        .await
+        .unwrap();
+
+    let resp_unscoped = app
+        .oneshot(
+            Request::builder()
+                .method("GET")
+                .uri("/api/stats?scope=active")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp_unscoped.status(), StatusCode::OK);
+    let snap_unscoped: StatsSnapshot = serde_json::from_slice(
+        &axum::body::to_bytes(resp_unscoped.into_body(), 64 * 1024)
+            .await
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(snap_unscoped.active_conversation_id, None);
+    assert_eq!(snap_unscoped.usage.requests, 3);
+}

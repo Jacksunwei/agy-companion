@@ -8,6 +8,7 @@ import { createAutoDismissTimer } from "./state.ts";
 import type {
   AppState,
   HostPlatform,
+  HostSurface,
   InstallChannel,
   SettingsSnapshot,
   UpdateStatusSnapshot,
@@ -91,6 +92,7 @@ interface VersionPopoverCopy {
 function formatVersionPopoverCopy(
   effective: UpdateStatusSnapshot | null,
   platform: HostPlatform,
+  hostSurface: HostSurface,
   convergedOnUnix: boolean,
   manualChecking: boolean,
   nowMs: number,
@@ -157,9 +159,11 @@ function formatVersionPopoverCopy(
         : "Updated",
       statusTone: "ok",
       subText:
-        platform === "windows"
-          ? `${quitReopenCapitalized(platform)} to use the new version.`
-          : "Reload panel to load the updated version.",
+        hostSurface === "standalone_browser"
+          ? "Restart 'agy-companion ui' to load the new UI."
+          : platform === "windows"
+            ? `${quitReopenCapitalized(platform)} to use the new version.`
+            : "Reload panel to load the updated version.",
     };
   }
 
@@ -570,10 +574,12 @@ export function createUpdateHeaderController(
     }
 
     const platform: HostPlatform = latestRenderState.snapshot?.platform ?? "macos";
+    const hostSurface: HostSurface = latestRenderState.snapshot?.host_surface ?? "desktop_sidecar";
     const verText =
       latestRenderState.snapshot?.binary_version || effective.current_version || "";
     const convergedOnUnix =
       platform !== "windows" &&
+      hostSurface !== "standalone_browser" &&
       effective.state === "upgraded" &&
       verText.length > 0 &&
       initialBinaryVersion === verText &&
@@ -592,7 +598,7 @@ export function createUpdateHeaderController(
     }
 
     if (effective.state === "upgraded" && !convergedOnUnix && !reloadPillDismissed) {
-      if (platform !== "windows") {
+      if (platform !== "windows" && hostSurface !== "standalone_browser") {
         verPopHandle.close();
         upgPopHandle.close();
         actions.onReloadPanel();
@@ -620,6 +626,7 @@ export function createUpdateHeaderController(
   function renderUpgradePopover(
     effective: UpdateStatusSnapshot | null,
     platform: HostPlatform,
+    hostSurface: HostSurface,
     canInteract: boolean,
   ): void {
     if (!effective) {
@@ -637,6 +644,7 @@ export function createUpdateHeaderController(
       effective.fallback_command,
       effective.error,
       platform,
+      hostSurface,
       canInteract,
     ]);
     if (sig === lastUpgradePopoverSig) return;
@@ -665,15 +673,18 @@ export function createUpdateHeaderController(
       return;
     }
 
-    if (effective.state === "upgraded" && platform === "windows") {
+    if (
+      effective.state === "upgraded" &&
+      (platform === "windows" || hostSurface === "standalone_browser")
+    ) {
       const ver = effective.latest_version
         ? `v${effective.latest_version}`
         : "the latest version";
-      const msg = el(
-        "p",
-        "hdr-pop-msg",
-        `Proxy updated to ${ver}. ${quitReopenCapitalized(platform)} to use the new version.`,
-      );
+      const detail =
+        hostSurface === "standalone_browser"
+          ? `Updated to ${ver}. Restart 'agy-companion ui' to load the new UI.`
+          : `Proxy updated to ${ver}. ${quitReopenCapitalized(platform)} to use the new version.`;
+      const msg = el("p", "hdr-pop-msg", detail);
       upgradePopover.replaceChildren(msg);
       return;
     }
@@ -706,23 +717,22 @@ export function createUpdateHeaderController(
     upgradePopover.replaceChildren();
   }
 
-  function hideActionPill(platform: HostPlatform, canInteract: boolean): void {
+  function closeUpgradePopover(): void {
+    setUpgradePillPopoverAria(false);
+    upgPopHandle.close();
+    renderUpgradePopover(null, "macos", "desktop_sidecar", false);
+  }
+
+  function hideActionPill(): void {
     upgradeBtn.hidden = true;
     upgradeBtn.className = "hdr-action-pill";
     upgradeBtn.replaceChildren();
     upgradeBtn.title = "";
-    setUpgradePillPopoverAria(false);
-    upgPopHandle.close();
-    renderUpgradePopover(null, platform, canInteract);
+    closeUpgradePopover();
   }
 
-  function renderIdleOrFreshPill(
-    platform: HostPlatform,
-    canInteract: boolean,
-  ): void {
-    setUpgradePillPopoverAria(false);
-    upgPopHandle.close();
-    renderUpgradePopover(null, platform, canInteract);
+  function renderIdleOrFreshPill(canInteract: boolean): void {
+    closeUpgradePopover();
 
     upgradeBtn.hidden = false;
     if (freshConfirmActive) {
@@ -759,6 +769,7 @@ export function createUpdateHeaderController(
     latestRenderState = renderState;
     const snap = renderState.snapshot;
     const platform: HostPlatform = snap?.platform ?? "macos";
+    const hostSurface: HostSurface = snap?.host_surface ?? "desktop_sidecar";
     const effective = resolveEffectiveUpdate(renderState);
     const canInteract = renderState.connected && !renderState.standalone;
     const now = nowMsFn();
@@ -781,6 +792,7 @@ export function createUpdateHeaderController(
 
     const convergedOnUnix =
       platform !== "windows" &&
+      hostSurface !== "standalone_browser" &&
       effective?.state === "upgraded" &&
       verText.length > 0 &&
       initialBinaryVersion === verText &&
@@ -800,6 +812,7 @@ export function createUpdateHeaderController(
     const popCopy = formatVersionPopoverCopy(
       effective,
       platform,
+      hostSurface,
       convergedOnUnix,
       renderState.checkingUpdate,
       now,
@@ -869,6 +882,7 @@ export function createUpdateHeaderController(
       !effective ||
       effective.state !== "upgraded" ||
       platform === "windows" ||
+      hostSurface === "standalone_browser" ||
       convergedOnUnix
     ) {
       resetReloadDismissState();
@@ -882,15 +896,13 @@ export function createUpdateHeaderController(
     }
 
     if (!effective || !verText || envDisabled) {
-      hideActionPill(platform, canInteract);
+      hideActionPill();
       return;
     }
 
     // Active upgrading takes priority over checking
     if (effective.state === "upgrading") {
-      setUpgradePillPopoverAria(false);
-      upgPopHandle.close();
-      renderUpgradePopover(null, platform, canInteract);
+      closeUpgradePopover();
 
       upgradeBtn.hidden = false;
       upgradeBtn.className = "hdr-action-pill is-upgrading is-active";
@@ -904,9 +916,7 @@ export function createUpdateHeaderController(
 
     // Manual check in-flight (silent hourly checks do NOT flash header spinner)
     if (renderState.checkingUpdate) {
-      setUpgradePillPopoverAria(false);
-      upgPopHandle.close();
-      renderUpgradePopover(null, platform, canInteract);
+      closeUpgradePopover();
 
       upgradeBtn.hidden = false;
       upgradeBtn.className = "hdr-action-pill is-checking is-active";
@@ -926,9 +936,7 @@ export function createUpdateHeaderController(
       compactLbl.setAttribute("aria-hidden", "true");
       upgradeBtn.replaceChildren(el("span", "lbl-full", "Update Available"), compactLbl);
       if (effective.can_one_click_upgrade) {
-        setUpgradePillPopoverAria(false);
-        upgPopHandle.close();
-        renderUpgradePopover(null, platform, canInteract);
+        closeUpgradePopover();
         upgradeBtn.title = effective.latest_version
           ? `Click to upgrade to v${effective.latest_version} via ${formatChannelLabel(effective.channel)}`
           : `Click to upgrade via ${formatChannelLabel(effective.channel)}`;
@@ -937,33 +945,32 @@ export function createUpdateHeaderController(
         upgradeBtn.title = effective.latest_version
           ? `v${effective.latest_version} available \u2014 click for update command`
           : "Update available \u2014 click for update command";
-        renderUpgradePopover(effective, platform, canInteract);
+        renderUpgradePopover(effective, platform, hostSurface, canInteract);
       }
       return;
     }
 
     if (effective.state === "upgraded" && !convergedOnUnix) {
-      if (platform === "windows") {
+      if (platform === "windows" || hostSurface === "standalone_browser") {
         upgradeBtn.hidden = false;
         upgradeBtn.className = "hdr-action-pill is-upgraded is-active";
         upgradeBtn.disabled = !canInteract;
         upgradeBtn.textContent = "\u2713 Updated";
+        const verPrefix = hostSurface === "standalone_browser" ? "Updated" : "Proxy updated";
         upgradeBtn.title = effective.latest_version
-          ? `Proxy updated to v${effective.latest_version}`
-          : "Proxy updated";
+          ? `${verPrefix} to v${effective.latest_version}`
+          : verPrefix;
         setUpgradePillPopoverAria(true);
-        renderUpgradePopover(effective, platform, canInteract);
+        renderUpgradePopover(effective, platform, hostSurface, canInteract);
         return;
       }
 
       if (reloadPillDismissed) {
-        renderIdleOrFreshPill(platform, canInteract);
+        renderIdleOrFreshPill(canInteract);
         return;
       }
 
-      setUpgradePillPopoverAria(false);
-      upgPopHandle.close();
-      renderUpgradePopover(null, platform, canInteract);
+      closeUpgradePopover();
 
       upgradeBtn.hidden = false;
       upgradeBtn.className = "hdr-action-pill is-upgraded is-active";
@@ -1001,7 +1008,7 @@ export function createUpdateHeaderController(
       );
       upgradeBtn.title = effective.error?.trim() || "Upgrade failed";
       setUpgradePillPopoverAria(true);
-      renderUpgradePopover(effective, platform, canInteract);
+      renderUpgradePopover(effective, platform, hostSurface, canInteract);
       // Auto-open ONLY on live transition upgrading -> failed, never on panel mount/reopen
       if (prevEffectiveState === "upgrading") {
         verPopHandle.close();
@@ -1011,7 +1018,7 @@ export function createUpdateHeaderController(
     }
 
     // Idle / up_to_date / convergedOnUnix
-    renderIdleOrFreshPill(platform, canInteract);
+    renderIdleOrFreshPill(canInteract);
   }
 
   const notifyManualCheckUpToDate = () => {

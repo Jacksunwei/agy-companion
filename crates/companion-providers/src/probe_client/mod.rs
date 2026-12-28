@@ -336,15 +336,28 @@ impl LoopbackProxyClient {
         conversation_id: Option<&str>,
         timeout_override: Option<Duration>,
     ) -> Result<StatsSnapshot, ProbeError> {
+        self.probe_stats_with_scope(port, conversation_id, None, timeout_override)
+            .await
+    }
+
+    pub async fn probe_stats_with_scope(
+        &self,
+        port: u16,
+        conversation_id: Option<&str>,
+        scope: Option<&str>,
+        timeout_override: Option<Duration>,
+    ) -> Result<StatsSnapshot, ProbeError> {
         let safe_conv = conversation_id.map(str::trim).filter(|id| {
             (6..=64).contains(&id.len())
                 && id
                     .bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
         });
-        let path_and_query = match safe_conv {
-            Some(id) => format!("/api/stats?conversation_id={id}"),
-            None => "/api/stats".to_string(),
+        let safe_scope = scope.map(str::trim).filter(|s| *s == "active");
+        let path_and_query = match (safe_conv, safe_scope) {
+            (Some(id), _) => format!("/api/stats?conversation_id={id}"),
+            (None, Some(scope)) => format!("/api/stats?scope={scope}"),
+            (None, None) => "/api/stats".to_string(),
         };
         self.read_bounded_json_path(port, "/api/stats", &path_and_query, timeout_override)
             .await

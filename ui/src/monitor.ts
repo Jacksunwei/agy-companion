@@ -1,9 +1,16 @@
-import { mergeSessionModelRows, rankBreakdownRows, safeNonNeg, safeNonNegSum } from "./breakdown.ts";
+import { safeNonNeg } from "./breakdown.ts";
 import {
   hideQuotaPopoverIfInside,
   isQuotaPopoverOpenInside,
   onQuotaPopoverHide,
 } from "./codex_limits.ts";
+import {
+  buildOverallUsageCard,
+  buildProxySessionFallbackCard,
+  buildSessionTilesAndCost,
+  latestCallCachePct,
+  setSegmentWidth,
+} from "./monitor_fallback.ts";
 import { buildMonitorLimitsCard, monitorLimitsSignature } from "./monitor_limits.ts";
 import {
   createIcon,
@@ -11,24 +18,18 @@ import {
   formatCompactTokens,
   formatLatencyMs,
   formatTimeHHMM,
-  formatUsd,
-  formatUsdTerm,
   quitReopenCapitalized,
   type TooltipContent,
   type TooltipController,
   type TooltipTitleTone,
 } from "./dom.ts";
 import {
-  estimateSessionSummary,
-  estimateTokensCost,
   formatModelLabel,
   formatProviderBadge,
   getLiveOpenCodeGoPriceRevision,
   getLiveOpenRouterPriceRevision,
   getModelContextWindow,
-  getModelListPrice,
   isBuiltinProvider,
-  sessionModelKey,
 } from "./pricing.ts";
 import {
   DEFAULT_CODEX_MODEL_PRESETS,
@@ -222,13 +223,6 @@ export function createMonitorController(
       unsubscribeQuotaHide();
     },
   };
-}
-
-function setSegmentWidth(node: HTMLElement, value: number, total: number): void {
-  const pct = total > 0 && Number.isFinite(value) && value > 0
-    ? Math.max(0, Math.min(100, (value / total) * 100))
-    : 0;
-  node.style.width = `${pct.toFixed(1)}%`;
 }
 
 /** The pixel-affecting part of a session payload: everything except the timestamps. */
@@ -610,18 +604,6 @@ function buildCallStrip(
   return stripRow;
 }
 
-/** Cache-hit rate of the most recent call: a live gauge, not a session total. `null` when
- * the fold has no call to report, so the tile omits the line rather than showing "latest —". */
-function latestCallCachePct(stats: StatsSnapshot | null): number | null {
-  const calls = stats?.recent_calls ?? [];
-  const latest = calls.length > 0 ? calls[calls.length - 1] : null;
-  if (!latest) return null;
-  const input = safeNonNeg(latest.input_tokens);
-  if (input <= 0) return null;
-  const cached = Math.min(input, safeNonNeg(latest.cached_tokens));
-  return Math.min(100, Math.round((cached / input) * 100));
-}
-
 /** Main-thread rows: each row minus its sub-agent slice. Rows that are pure sub-agent
  * spend drop out, so the top card answers "what did this conversation itself spend?".
  * Derived from the log rows only — never from the fold. */
@@ -683,37 +665,16 @@ function sumRows(rows: ReadonlyArray<ModelSessionStats>): {
   return { requests, input, cached: Math.min(cached, input), output, reasoning };
 }
 
-/** Cost text for one scope: a bound when any contributing row has no list price. */
-function scopedCostText(rows: ReadonlyArray<ModelSessionStats>): {
-  text: string;
-  unpriced: number;
-  costs: ReturnType<typeof estimateSessionSummary>;
-} {
-  const costs = estimateSessionSummary(rows);
-  const unpriced = rows.filter((row) => getModelListPrice(row.model, row.provider) === null).length;
-  const usdText = formatUsd(costs.totalUsd);
-  const text = !costs.hasPricedModels
-    ? "\u2014"
-    : unpriced > 0
-      ? `\u2265 ${usdText.replace(/^\u2248\s*/, "")}`
-      : usdText;
-  return { text, unpriced, costs };
-}
-
 /** The conversation (top) card: the **main thread only**, from the log payload. */
 export function buildConversationCard(
   session: SessionUsage,
   latestCachePct: number | null,
   tooltip?: TooltipController,
+  titleOverride?: string,
 ): DocumentFragment {
-  const frag = document.createDocumentFragment();
   const mainRows = mainThreadRows(session.by_model ?? []);
   const totals = sumRows(mainRows);
   const requests = totals.requests;
-  const input = totals.input;
-  const cached = totals.cached;
-  const output = totals.output;
-  const reasoning = totals.reasoning;
   const conversationId = session.scope?.conversation_id ?? "";
 
   // A total that falls is a scope bug: render it as-is and mark it, never clamp it. Both
@@ -730,102 +691,29 @@ export function buildConversationCard(
   const decreasing =
     (previous !== undefined && requests < previous) ||
     (previousTree !== undefined && treeRequests < previousTree);
-
-  const cachedPct = Math.min(100, Math.round((cached / Math.max(1, input)) * 100));
-  const tiles = el("div", "tile-grid");
-  const addTile = (k: string, v: string, s?: string) => {
-    const t = el("div", "tile");
-    t.append(el("div", "tile-k", k), el("div", "tile-v num", v));
-    if (s) t.append(el("div", "tile-s num", s));
-    tiles.append(t);
-  };
-  addTile(
-    "Session cache",
-    input > 0 ? `${cachedPct}%` : "\u2014",
-    latestCachePct === null ? undefined : `latest ${latestCachePct}%`,
-  );
-  addTile("Input", formatCompactTokens(input), requests === 1 ? "1 call" : `${requests} calls`);
-  addTile("Output", formatCompactTokens(output), reasoning > 0 ? `incl. ${formatCompactTokens(reasoning)} think` : "0 think");
-  frag.append(tiles);
-
-  const { text: costText, unpriced, costs } = scopedCostText(mainRows);
-
-  const costFoot = el("div", decreasing ? "cost-foot is-decreasing" : "cost-foot");
   if (decreasing) {
-    costFoot.setAttribute("data-decreasing", "true");
     console.warn(
-      `session totals for ${conversationId} fell (main ${previous ?? "?"}→${requests}, tree ${previousTree ?? "?"}→${treeRequests}); rendering as-is`,
+      `session totals for ${conversationId} fell (main ${previous ?? "?"}\u2192${requests}, tree ${previousTree ?? "?"}\u2192${treeRequests}); rendering as-is`,
     );
   }
-  const costHdr = el("div", "cost-foot-hdr");
-  const label = session.scope?.is_subagent
+
+  const costLabel = session.scope?.is_subagent
     ? `Sub-agent of ${(session.scope?.root_conversation_id ?? "").slice(0, 8)} \u00b7 est. cost`
     : "Est. cost";
-  const labelWrap = el("span", "cost-foot-label");
-  labelWrap.append(el("span", null, label));
-  const costInfoBtn = el("button", "cost-info-btn");
-  costInfoBtn.type = "button";
-  costInfoBtn.setAttribute("aria-label", "How estimated session cost is calculated");
-  costInfoBtn.append(createIcon("info"));
-  if (tooltip) {
-    const tipContent = {
-      title: "Estimated cost",
-      desc: "Priced at public API list rates. Actual plan or subscription billing may differ.",
-    };
-    costInfoBtn.addEventListener("mouseenter", () => tooltip.showInfo(costInfoBtn, tipContent));
-    costInfoBtn.addEventListener("mouseleave", () => tooltip.scheduleHide());
-    costInfoBtn.addEventListener("focus", () => tooltip.showInfo(costInfoBtn, tipContent));
-    costInfoBtn.addEventListener("blur", (e) => tooltip.hideNow((e as { relatedTarget?: EventTarget | null }).relatedTarget ?? null));
-  }
-  labelWrap.append(costInfoBtn);
-  costHdr.append(labelWrap, el("span", "cost-foot-val num", costText));
-  if (unpriced > 0) {
-    costHdr.append(el("span", "cost-foot-unpriced", `${unpriced} unpriced ${unpriced === 1 ? "model" : "models"}`));
-  }
-  const newInput = Math.max(0, input - cached);
-  const totalTok = cached + newInput + output;
-  const costBar = el("div", "prop-bar");
-  const cCache = el("div", "prop-seg seg-cache");
-  const cNew = el("div", "prop-seg seg-new");
-  const cOut = el("div", "prop-seg seg-out");
-  if (costs.hasPricedModels && costs.totalUsd > 0) {
-    const uncachedInputUsd = costs.newInputUsd + costs.cacheWriteUsd;
-    setSegmentWidth(cCache, costs.cachedReadUsd, costs.totalUsd);
-    setSegmentWidth(cNew, uncachedInputUsd, costs.totalUsd);
-    setSegmentWidth(cOut, costs.outputUsd, costs.totalUsd);
-  } else {
-    setSegmentWidth(cCache, cached, totalTok);
-    setSegmentWidth(cNew, newInput, totalTok);
-    setSegmentWidth(cOut, output, totalTok);
-  }
-  costBar.append(cCache, cNew, cOut);
-  costFoot.append(costHdr, costBar);
-
-  if (costs.hasPricedModels || totalTok > 0) {
-    const costLegend = el("div", "legend-row cost-foot-legend num");
-    const items: ReadonlyArray<readonly [string, string]> = costs.hasPricedModels
-      ? [
-          ["seg-cache", `${formatUsdTerm(costs.cachedReadUsd)} cache`],
-          ["seg-new", `${formatUsdTerm(costs.newInputUsd + costs.cacheWriteUsd)} new`],
-          ["seg-out", `${formatUsdTerm(costs.outputUsd)} output`],
-        ]
-      : [
-          ["seg-cache", `${formatCompactTokens(cached)} cache`],
-          ["seg-new", `${formatCompactTokens(newInput)} new`],
-          ["seg-out", `${formatCompactTokens(output)} output`],
-        ];
-    for (const [cls, text] of items) {
-      const item = el("span", "legend-item");
-      const dot = el("span", `ldot ${cls}`);
-      dot.setAttribute("aria-hidden", "true");
-      item.append(dot, el("span", null, text));
-      costLegend.append(item);
-    }
-    costFoot.append(costLegend);
-  }
-
-  frag.append(costFoot);
-  return frag;
+  return buildSessionTilesAndCost({
+    requests,
+    input: totals.input,
+    cached: totals.cached,
+    output: totals.output,
+    reasoning: totals.reasoning,
+    latestCachePct,
+    rows: mainRows,
+    costLabel,
+    title: titleOverride,
+    titleDivider: Boolean(titleOverride),
+    decreasing,
+    tooltip,
+  });
 }
 
 /** Per-model rows for the conversation scope. The main/sub split is already in each row
@@ -834,184 +722,7 @@ function buildByModelCard(
   session: SessionUsage,
   presets: ReturnType<typeof modelPresets>,
 ): HTMLElement | null {
-  const byModel = session.by_model ?? [];
-  if (byModel.length === 0) return null;
-
-  const byModelCard = el("section", "card");
-  const bmHdr = el("div", "sec-h");
-  const hasAnySubagents = byModel.some((r) => safeNonNeg(r.subagent?.requests ?? 0) > 0);
-
-  // The card's one figure: the whole tree's estimate, in the header, where it summarises
-  // the rows beneath it. The unpriced count cannot fit beside the legend at 420 px, so it
-  // lives in the element's title/aria-label and the `\u2265` glyph carries the same signal.
-  const { text: overallCostText, unpriced: overallUnpriced, costs } = scopedCostText(byModel);
-  const totalEl = el("span", "sec-total num", overallCostText);
-  if (overallUnpriced > 0) {
-    const unpricedLabel = `${overallUnpriced} unpriced ${overallUnpriced === 1 ? "model" : "models"}`;
-    totalEl.setAttribute("title", unpricedLabel);
-    totalEl.setAttribute("aria-label", `${unpricedLabel}; this total is a lower bound`);
-  }
-  bmHdr.append(el("h2", "sec-t", "Overall usage"));
-
-  if (hasAnySubagents) {
-    const bmLegend = el("span", "bk-legend");
-    const mainLeg = el("span", "bk-legend-item");
-    const mainDot = el("span", "bk-legend-dot is-main");
-    mainDot.setAttribute("aria-hidden", "true");
-    mainLeg.append(mainDot, el("span", null, "Main"));
-    const subLeg = el("span", "bk-legend-item");
-    const subDot = el("span", "bk-legend-dot is-sub");
-    subDot.setAttribute("aria-hidden", "true");
-    subLeg.append(subDot, el("span", null, "Sub-agents"));
-    bmLegend.append(mainLeg, subLeg);
-    bmHdr.append(bmLegend);
-  }
-  bmHdr.append(totalEl);
-  byModelCard.append(bmHdr);
-
-  const fmtCalls = (n: number): string => (n === 1 ? "1 call" : `${n} calls`);
-
-  const rankedModels = rankBreakdownRows(
-    mergeSessionModelRows(
-      byModel,
-      (row) => costs.byModelKey.get(sessionModelKey(row))?.totalUsd ?? null,
-    ).map(({ row, costUsd }) => {
-      const label = formatModelLabel(row.model, presets, row.model_display_name, row.provider);
-      return {
-        row: { row, label },
-        costUsd,
-        inputTokens: row.input_tokens,
-        outputTokens: row.output_tokens,
-        requests: row.requests,
-        tieBreakKeys: [label.toLowerCase(), row.model, row.provider, row.source],
-      };
-    }),
-    { sortBy: "usd", scale: "share" },
-  );
-
-  const list = el("div", "breakdown-list");
-  for (const ranked of rankedModels) {
-    const { row, label } = ranked.row;
-    const costUsd = ranked.costUsd;
-    const rowTokens = ranked.totalTokens;
-    const clampedPct = ranked.barPct;
-
-    const rightVal =
-      costUsd !== null
-        ? `${formatUsd(costUsd)} \u00b7 ${clampedPct}%`
-        : ranked.usesCostScale
-          ? formatCompactTokens(rowTokens)
-          : `${formatCompactTokens(rowTokens)} \u00b7 ${clampedPct}%`;
-
-    const sub = row.subagent && safeNonNeg(row.subagent.requests) > 0 ? row.subagent : null;
-    const subRequests = sub ? Math.min(ranked.requests, safeNonNeg(sub.requests)) : 0;
-    const mainRequests = Math.max(0, ranked.requests - subRequests);
-
-    const safeIn = safeNonNeg(row.input_tokens);
-    const safeCached = Math.min(safeIn, safeNonNeg(row.cached_tokens));
-    const rowCachePct = safeIn > 0 ? Math.min(100, Math.round((safeCached / safeIn) * 100)) : 0;
-    let callsTxt: string;
-    if (!sub) {
-      callsTxt = fmtCalls(ranked.requests);
-    } else if (mainRequests === 0) {
-      callsTxt = subRequests === 1 ? "1 sub-agent call" : `${subRequests} sub-agent calls`;
-    } else {
-      const subPart = subRequests === 1 ? "1 sub-agent" : `${subRequests} sub-agents`;
-      callsTxt = `${ranked.requests} calls (${mainRequests} main \u00b7 ${subPart})`;
-    }
-    const metaText = `${callsTxt} \u00b7 ${formatCompactTokens(row.input_tokens)} in (${rowCachePct}% cache) \u00b7 ${formatCompactTokens(row.output_tokens)} out`;
-
-    const item = el("div");
-    const top = el("div", "bk-row-top");
-    const left = el("span", "bk-name");
-    const rowBadgeCls = isBuiltinProvider(row.provider, row.source) ? "tag" : "tag tag-brand";
-    left.append(
-      el("span", rowBadgeCls, formatProviderBadge(row.provider, row.source)),
-      el("span", "bk-name-text", label),
-    );
-    top.append(left, el("span", "bk-val num", rightVal));
-
-    const bbar = el("div", "bk-bar");
-    if (!sub) {
-      const fill = el("div", "bk-bar-fill");
-      fill.style.width = `${clampedPct}%`;
-      fill.title =
-        costUsd !== null
-          ? `Main: ${formatUsd(costUsd)} (${fmtCalls(ranked.requests)})`
-          : `Main: ${formatCompactTokens(rowTokens)} tokens (${fmtCalls(ranked.requests)})`;
-      bbar.append(fill);
-    } else {
-      const subTokens = Math.min(rowTokens, safeNonNegSum(sub.input_tokens, sub.output_tokens));
-      const mainTokens = Math.max(0, rowTokens - subTokens);
-      const subCost =
-        costUsd !== null
-          ? estimateTokensCost(
-              row.model,
-              {
-                inputTokens: sub.input_tokens,
-                cachedTokens: sub.cached_tokens,
-                cacheWriteTokens: sub.cache_write_tokens,
-                outputTokens: sub.output_tokens,
-                reasoningTokens: sub.reasoning_tokens,
-              },
-              row.provider,
-            )
-          : null;
-      const subUsd = costUsd !== null ? Math.min(costUsd, safeNonNeg(subCost?.totalUsd ?? 0)) : 0;
-      const mainUsd = costUsd !== null ? Math.max(0, costUsd - subUsd) : 0;
-
-      if (mainRequests === 0) {
-        const subFill = el("div", "bk-bar-sub");
-        subFill.style.width = `${clampedPct}%`;
-        subFill.title =
-          costUsd !== null
-            ? `Sub-agents: ${formatUsd(costUsd)} (${fmtCalls(subRequests)})`
-            : `Sub-agents: ${formatCompactTokens(rowTokens)} tokens (${fmtCalls(subRequests)})`;
-        bbar.append(subFill);
-      } else {
-        let mainPct = 0;
-        let subPct = 0;
-        if (costUsd !== null && costUsd > 0) {
-          mainPct = (mainUsd / costUsd) * clampedPct;
-          subPct = (subUsd / costUsd) * clampedPct;
-        } else if (rowTokens > 0) {
-          mainPct = (mainTokens / rowTokens) * clampedPct;
-          subPct = (subTokens / rowTokens) * clampedPct;
-        } else if (ranked.requests > 0) {
-          mainPct = (mainRequests / ranked.requests) * clampedPct;
-          subPct = (subRequests / ranked.requests) * clampedPct;
-        }
-
-        if (mainPct > 0) {
-          const mainFill = el("div", "bk-bar-fill");
-          mainFill.style.width = `${mainPct.toFixed(1)}%`;
-          mainFill.title =
-            costUsd !== null
-              ? `Main: ${formatUsd(mainUsd)} (${fmtCalls(mainRequests)})`
-              : `Main: ${formatCompactTokens(mainTokens)} tokens (${fmtCalls(mainRequests)})`;
-          bbar.append(mainFill);
-        }
-        if (mainPct > 0 && subPct > 0) {
-          bbar.append(el("div", "bk-bar-gap"));
-        }
-        if (subPct > 0) {
-          const subFill = el("div", "bk-bar-sub");
-          subFill.style.width = `${subPct.toFixed(1)}%`;
-          subFill.title =
-            costUsd !== null
-              ? `Sub-agents: ${formatUsd(subUsd)} (${fmtCalls(subRequests)})`
-              : `Sub-agents: ${formatCompactTokens(subTokens)} tokens (${fmtCalls(subRequests)})`;
-          bbar.append(subFill);
-        }
-      }
-    }
-
-    item.append(top, bbar, el("div", "bk-meta num", metaText));
-    list.append(item);
-  }
-
-  byModelCard.append(list);
-  return byModelCard;
+  return buildOverallUsageCard(session.by_model ?? [], presets);
 }
 
 export function buildMonitorView(
@@ -1039,9 +750,19 @@ export function buildMonitorView(
     return target;
   };
 
+  const hasLiveStatsFallback =
+    !scoped && stats !== null && safeNonNeg(stats.usage?.requests ?? 0) > 0;
+
   // The log is the only source of a session number, so its states come first — but the
   // cause decides the copy: no scope or no telemetry is not "the log is broken".
   if (!session || !session.totals) {
+    if (hasLiveStatsFallback && stats) {
+      const presets = modelPresets(snap);
+      const card = el("section", "card");
+      card.append(buildLiveCard(stats, presets, false, tooltip));
+      frag.append(card, buildProxySessionFallbackCard(stats, presets, tooltip));
+      return appendLimits(frag);
+    }
     if (!telemetryConnected) {
       const card = statusCard(waitingTitle, waitingBody, "");
       const live = buildLiveCard(stats, modelPresets(snap), false, tooltip);
@@ -1066,6 +787,13 @@ export function buildMonitorView(
   }
 
   if (safeNonNeg(session.totals.requests) <= 0) {
+    if (hasLiveStatsFallback && stats) {
+      const presets = modelPresets(snap);
+      const card = el("section", "card");
+      card.append(buildLiveCard(stats, presets, false, tooltip));
+      frag.append(card, buildProxySessionFallbackCard(stats, presets, tooltip));
+      return appendLimits(frag);
+    }
     const title = telemetryConnected ? NO_CALLS_COPY : waitingTitle;
     const sendPrefix =
       hostSurface === "hub_sidecar" ? "Send a message"
@@ -1086,7 +814,9 @@ export function buildMonitorView(
   const presets = modelPresets(snap);
   const card = el("section", "card");
   card.append(buildLiveCard(stats, presets, session.scope?.is_subagent === true, tooltip));
-  card.append(buildConversationCard(session, latestCallCachePct(stats), tooltip));
+  const sessionTitle =
+    !scoped && hostSurface !== "desktop_sidecar" ? "Latest session" : undefined;
+  card.append(buildConversationCard(session, latestCallCachePct(stats), tooltip, sessionTitle));
   frag.append(card);
 
   const byModelCard = buildByModelCard(session, presets);

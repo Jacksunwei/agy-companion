@@ -658,3 +658,60 @@ fn tracks_provider_429_5xx_cooldowns_and_clears_on_success() {
     assert_eq!(cleared.cooldown_until_utc, None);
     assert_eq!(cleared.last_error_status, None);
 }
+
+#[test]
+fn active_conversation_id_tracks_latest_call_clears_on_none_and_scopes_active_snapshot() {
+    let stats = ProxyStats::new();
+    let usage = GeminiUsageMetadata {
+        prompt_token_count: 100,
+        candidates_token_count: 20,
+        cached_content_token_count: 40,
+        thoughts_token_count: 5,
+    };
+
+    // Initially None: scope=active falls back to global.
+    let initial = stats.snapshot_for_scope(None, Some("active"), "auto", None, None);
+    assert_eq!(initial.active_conversation_id, None);
+    assert_eq!(initial.usage.requests, 0);
+
+    // Call with session A sets active_conversation_id = A.
+    stats.record_call_for_session(
+        "gemini",
+        "proxy",
+        "gemini-4-neon",
+        &usage,
+        10,
+        Some("conv-active-aaaaaa"),
+    );
+    // Call with session B switches active_conversation_id = B.
+    stats.record_call_for_session(
+        "gemini",
+        "proxy",
+        "gemini-4-carbon",
+        &usage,
+        20,
+        Some("conv-active-bbbbbb"),
+    );
+
+    let active_b = stats.snapshot_for_scope(None, Some("active"), "auto", None, None);
+    assert_eq!(
+        active_b.active_conversation_id.as_deref(),
+        Some("conv-active-bbbbbb")
+    );
+    assert_eq!(active_b.usage.requests, 1);
+    assert_eq!(active_b.by_model[0].model, "gemini-4-carbon");
+
+    // Global snapshot still reports active_conversation_id while returning global totals.
+    let global = stats.snapshot();
+    assert_eq!(
+        global.active_conversation_id.as_deref(),
+        Some("conv-active-bbbbbb")
+    );
+    assert_eq!(global.usage.requests, 2);
+
+    // Unscoped call (e.g. `agyc -p`) clears active_conversation_id to None and scope=active falls back to global!
+    stats.record_call_for_session("gemini", "proxy", "gemini-4-helium", &usage, 30, None);
+    let after_unscoped = stats.snapshot_for_scope(None, Some("active"), "auto", None, None);
+    assert_eq!(after_unscoped.active_conversation_id, None);
+    assert_eq!(after_unscoped.usage.requests, 3);
+}
