@@ -25,6 +25,11 @@ pub(crate) const STABLE_BIN_NAME: &str = "agy-companion.exe";
 #[cfg(not(windows))]
 pub(crate) const STABLE_BIN_NAME: &str = "agy-companion";
 
+#[cfg(windows)]
+pub const AGYC_BINARY_NAME: &str = "agyc.exe";
+#[cfg(not(windows))]
+pub const AGYC_BINARY_NAME: &str = "agyc";
+
 pub struct EmbeddedPluginFile {
     pub rel_path: &'static str,
     pub content: &'static str,
@@ -377,11 +382,21 @@ pub(crate) fn install_local_bin_symlink(
     stable_bin: &Path,
     warnings: &mut Vec<String>,
 ) -> Option<PathBuf> {
+    install_local_bin_symlink_named(home, stable_bin, BINARY_NAME, warnings)
+}
+
+#[cfg(unix)]
+pub(crate) fn install_local_bin_symlink_named(
+    home: &Path,
+    stable_bin: &Path,
+    link_name: &str,
+    warnings: &mut Vec<String>,
+) -> Option<PathBuf> {
     use std::os::unix::fs::symlink;
 
     let dot_local_dir = home.join(".local");
     let local_bin_dir = dot_local_dir.join("bin");
-    let local_bin_link = local_bin_dir.join(BINARY_NAME);
+    let local_bin_link = local_bin_dir.join(link_name);
 
     // Ensure ~/.local and ~/.local/bin are non-symlink directories (or create them).
     match inspect_dir_chain(home, &[".local", "bin"]) {
@@ -446,7 +461,7 @@ pub(crate) fn install_local_bin_symlink(
                 return None;
             }
             let tmp_link =
-                local_bin_dir.join(format!(".{BINARY_NAME}.link.{}", unique_temp_suffix()));
+                local_bin_dir.join(format!(".{link_name}.link.{}", unique_temp_suffix()));
             let mut tmp_guard = TempPathGuard::file(tmp_link.clone());
             if let Err(sym_err) = symlink(stable_bin, &tmp_link) {
                 warnings.push(format!(

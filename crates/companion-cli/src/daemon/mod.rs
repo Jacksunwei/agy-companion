@@ -654,7 +654,8 @@ pub(crate) fn build_detached_proxy_daemon_command(
     config_path: &Path,
     opts: DetachedDaemonOptions,
 ) -> std::process::Command {
-    let mut cmd = std::process::Command::new(exe);
+    let resolved_exe = crate::launch::resolve_companion_daemon_binary(exe);
+    let mut cmd = std::process::Command::new(&resolved_exe);
     // Detached daemons intentionally omit `--adopt-running` so bind-race losers exit
     // immediately on AddrInUse instead of parking as unsupervised standbys (`--adopt-running`
     // is reserved for SidecarManager-supervised sidecar processes).
@@ -671,6 +672,9 @@ pub(crate) fn build_detached_proxy_daemon_command(
     if opts.replace_stale {
         cmd.arg("--replace-stale");
     }
+    // Ensure symlinked (`agyc -> agy-companion`) or Windows NTFS hardlinked (`agyc.exe`)
+    // daemons always enter `Commands::Serve` rather than `argv[0]` `agyc` passthrough.
+    cmd.env(crate::launch::AGY_COMPANION_FORCE_SUBCOMMAND_ENV, "1");
     cmd.stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null());
