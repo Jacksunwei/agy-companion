@@ -990,7 +990,7 @@ fn install_channel_precedence_persistence_and_output_contract() {
     let state_path = update_state_path(&xdg_data.join("agy-companion"));
 
     // 1. Fresh cargo-target binary defaults via runtime inference to `local` (human output prints
-    //    `  Channel:  local` and persists update-state.json).
+    //    `  Channel    local` and persists update-state.json).
     let out_default = isolated_cli_command(&home)
         .env("XDG_CONFIG_HOME", &xdg_config)
         .env("XDG_DATA_HOME", &xdg_data)
@@ -1013,7 +1013,7 @@ fn install_channel_precedence_persistence_and_output_contract() {
     );
     let stdout_default = String::from_utf8_lossy(&out_default.stdout);
     assert!(
-        stdout_default.contains("  Channel:  local"),
+        stdout_default.contains("  Channel    local"),
         "expected human channel line, got:\n{stdout_default}"
     );
     let saved_default = load_update_state(&state_path)

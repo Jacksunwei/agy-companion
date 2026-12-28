@@ -59,6 +59,7 @@ use crate::{
 };
 
 pub use bundle::{EMBEDDED_PLUGIN_FILES, EmbeddedPluginFile, PLUGIN_DIR_NAME};
+pub use format::OutputStyle;
 pub use uninstall::run_uninstall;
 pub use windows::WINDOWS_SHORTCUT_NAME;
 
@@ -74,6 +75,7 @@ pub struct InstallOptions {
     pub force: bool,
     pub channel: Option<InstallChannel>,
     pub json: bool,
+    pub output_style: Option<OutputStyle>,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -83,6 +85,7 @@ pub struct UninstallOptions {
     pub purge: bool,
     pub dry_run: bool,
     pub json: bool,
+    pub output_style: Option<OutputStyle>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -634,7 +637,8 @@ pub async fn run_install<W: Write>(opts: InstallOptions, out: &mut W) -> Result<
         warnings,
     };
 
-    format_install_report(&report, opts.json, out)
+    let style = opts.output_style.unwrap_or_else(OutputStyle::plain);
+    format_install_report(&report, opts.json, style, Some(home.as_path()), out)
 }
 
 #[cfg(windows)]
