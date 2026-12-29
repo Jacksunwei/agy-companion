@@ -297,7 +297,7 @@ dependencies = [
 
 [[package]]
 name = "companion-cli"
-version = "1.2.2"
+version = "1.2.3-dev.0"
 dependencies = [
  "axum",
  "chrono",
@@ -322,7 +322,7 @@ dependencies = [
 
 [[package]]
 name = "companion-core"
-version = "1.2.2"
+version = "1.2.3-dev.0"
 dependencies = [
  "chrono",
  "dirs",
@@ -339,7 +339,7 @@ dependencies = [
 
 [[package]]
 name = "companion-providers"
-version = "1.2.2"
+version = "1.2.3-dev.0"
 dependencies = [
  "axum",
  "base64",
@@ -363,7 +363,7 @@ dependencies = [
 
 [[package]]
 name = "companion-proxy"
-version = "1.2.2"
+version = "1.2.3-dev.0"
 dependencies = [
  "axum",
  "bytes",
@@ -388,7 +388,7 @@ dependencies = [
 
 [[package]]
 name = "companion-ui"
-version = "1.2.2"
+version = "1.2.3-dev.0"
 dependencies = [
  "axum",
  "companion-core",

@@ -127,52 +127,98 @@ def run_p5a_catalog_hybrid(sandbox: LiveSandbox) -> dict[str, Any]:
     }
 
 
-def run_ring1_agy_cli(sandbox: LiveSandbox) -> dict[str, Any]:
-    """Run headless `agy -p` against the isolated sandbox proxy if `agy` is installed."""
-    agy_bin = shutil.which("agy")
-    if not agy_bin:
+def run_ring1_agy_cli(
+    sandbox: LiveSandbox,
+    *,
+    timeout_s: float = 60.0,
+    auth_timeout_s: float = 10.0,
+) -> dict[str, Any]:
+    """Run headless `agy -p` against the isolated sandbox proxy if `agy` is installed and signed in."""
+    t0 = time.monotonic()
+
+    def _result(
+        status: str,
+        http_status: int,
+        checks: dict[str, bool],
+        error_category: str | None,
+    ) -> dict[str, Any]:
         return {
             "case_id": "RING1-AGY-CLI",
             "provider": "agy-cli",
             "adapter": "AgyCli",
             "model": "default",
             "effort": None,
-            "status": "SKIPPED_UNCONFIGURED",
-            "http_status": 0,
+            "status": status,
+            "http_status": http_status,
             "retried": False,
-            "latency_ms": 0,
+            "latency_ms": 0 if error_category == "agy_cli_missing" else int((time.monotonic() - t0) * 1000),
             "usage_recorded": {},
-            "checks": {},
-            "error_category": "agy_cli_missing",
+            "checks": checks,
+            "error_category": error_category,
         }
 
-    t0 = time.monotonic()
+    path_env = sandbox.env.get("PATH")
+    agy_bin = shutil.which("agy", path=path_env) if path_env else shutil.which("agy")
+    if not agy_bin:
+        return _result("SKIPPED_UNCONFIGURED", 0, {}, "agy_cli_missing")
+
     env = dict(sandbox.env)
     env["GOOGLE_GEMINI_BASE_URL"] = sandbox.proxy_base_url
     env["GEMINI_API_KEY"] = "agy-companion-local"
-    proc = subprocess.run(
-        [agy_bin, "-p", "Reply with OK"],
-        env=env,
-        capture_output=True,
-        text=True,
-        timeout=60,
-        check=False,
-    )
+
+    # Check auth non-interactively first: in an empty sandbox HOME, `agy -p`
+    # triggers a browser OAuth login popup and blocks waiting for callback.
+    try:
+        auth_proc = subprocess.run(
+            [agy_bin, "login", "--status"],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=auth_timeout_s,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return _result(
+            "FAIL",
+            504,
+            {"agy_cli_authenticated": False, "agy_cli_ok": False, "timed_out": True},
+            "agy_cli_timeout",
+        )
+
+    if auth_proc.returncode != 0:
+        return _result(
+            "SKIPPED_UNCONFIGURED",
+            0,
+            {"agy_cli_authenticated": False},
+            "agy_cli_unauthenticated",
+        )
+
+    try:
+        proc = subprocess.run(
+            [agy_bin, "-p", "Reply with OK"],
+            env=env,
+            stdin=subprocess.DEVNULL,
+            capture_output=True,
+            text=True,
+            timeout=timeout_s,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return _result(
+            "FAIL",
+            504,
+            {"agy_cli_authenticated": True, "agy_cli_ok": False, "timed_out": True},
+            "agy_cli_timeout",
+        )
+
     ok = proc.returncode == 0 and bool(proc.stdout.strip())
-    return {
-        "case_id": "RING1-AGY-CLI",
-        "provider": "agy-cli",
-        "adapter": "AgyCli",
-        "model": "default",
-        "effort": None,
-        "status": "PASS" if ok else "FAIL",
-        "http_status": 200 if ok else 500,
-        "retried": False,
-        "latency_ms": int((time.monotonic() - t0) * 1000),
-        "usage_recorded": {},
-        "checks": {"agy_cli_ok": ok},
-        "error_category": None if ok else "agy_cli_failed",
-    }
+    return _result(
+        "PASS" if ok else "FAIL",
+        200 if ok else 500,
+        {"agy_cli_authenticated": True, "agy_cli_ok": ok},
+        None if ok else "agy_cli_failed",
+    )
 
 
 def run_ring2_ui_live_smoke(sandbox: LiveSandbox) -> dict[str, Any]:

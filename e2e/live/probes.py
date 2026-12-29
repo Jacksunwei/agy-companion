@@ -34,6 +34,44 @@ class ProbeTarget:
     expect_tool_dict_args: bool = False
     expect_thinking: bool = False
     omit_think_expected: bool = False
+    tool_calling_mode: str = "ANY"
+
+
+def tool_calling_mode_for_target(target: ProbeTarget) -> str:
+    """Return Gemini functionCallingConfig.mode for a probe target.
+
+    Anthropic rejects forced tool_choice ("required" / "ANY") when extended
+    thinking / reasoning is enabled, so reasoning-enabled Anthropic/OpenRouter
+    probes must use "AUTO" while non-reasoning probes keep "ANY".
+    """
+    if target.tool_calling_mode != "ANY":
+        return target.tool_calling_mode
+    if (
+        target.provider == "openrouter"
+        and "anthropic" in target.slug.lower()
+        and target.effort not in (None, "off", "none")
+    ):
+        return "AUTO"
+    return "ANY"
+
+
+def _build_tool_roundtrip_turn1_body(
+    target: ProbeTarget,
+    tool_decl: list[dict[str, Any]],
+) -> dict[str, Any]:
+    return {
+        "contents": [
+            {
+                "role": "user",
+                "parts": [{"text": 'Call get_status with target="proxy" and nested={"env":"dev"}.'}],
+            }
+        ],
+        "tools": tool_decl,
+        "toolConfig": {
+            "functionCallingConfig": {"mode": tool_calling_mode_for_target(target)}
+        },
+        "generationConfig": {"maxOutputTokens": target.max_tokens, "temperature": 0},
+    }
 
 
 def classify_http_outcome(
@@ -374,6 +412,7 @@ def select_provider_targets(
                     effort="low",
                     mode="tool_roundtrip",
                     max_tokens=256,
+                    tool_calling_mode="AUTO",
                 )
             )
 
@@ -640,17 +679,7 @@ def _execute_single_target(sandbox: LiveSandbox, target: ProbeTarget) -> dict[st
                 ]
             }
         ]
-        t1_body = {
-            "contents": [
-                {
-                    "role": "user",
-                    "parts": [{"text": "Call get_status with target=\"proxy\" and nested={\"env\":\"dev\"}."}],
-                }
-            ],
-            "tools": tool_decl,
-            "toolConfig": {"functionCallingConfig": {"mode": "ANY"}},
-            "generationConfig": {"maxOutputTokens": target.max_tokens, "temperature": 0},
-        }
+        t1_body = _build_tool_roundtrip_turn1_body(target, tool_decl)
         st1, _, raw1, retried1, err1 = _invoke_with_retry(
             f"{sandbox.proxy_base_url}/v1beta/models/{target.slug}:streamGenerateContent?alt=sse",
             t1_body,
