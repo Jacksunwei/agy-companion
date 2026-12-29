@@ -324,10 +324,13 @@ jobs:
           npm --prefix "${smoke_dir}/app" install --no-audit --no-fund --omit=optional \
             "${smoke_dir}/${plat_tgz}" "${smoke_dir}/${meta_tgz}"
           actual_ver="$("${smoke_dir}/app/node_modules/.bin/agy-companion" --version)"
-          actual_alias="$("${smoke_dir}/app/node_modules/.bin/agyc" --version)"
           test "${actual_ver}" = "agy-companion ${VERSION}"
-          test "${actual_alias}" = "agy-companion ${VERSION}"
-          echo "Verified npm install smoke test: ${actual_ver} (agyc: ${actual_alias})"
+          if agyc_out="$("${smoke_dir}/app/node_modules/.bin/agyc" --version 2>&1)"; then
+            echo "Expected agyc --version to fail without agy installed, got: ${agyc_out}" >&2
+            exit 1
+          fi
+          echo "${agyc_out}" | grep -q "Antigravity CLI ('agy') was not found"
+          echo "Verified npm install smoke test: ${actual_ver} (agyc launcher dispatch OK)"
           rm -rf "${smoke_dir}"
 
       - name: Verify Python wheels (twine check + local linux-x64 venv install smoke test)
