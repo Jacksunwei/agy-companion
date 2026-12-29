@@ -2329,6 +2329,420 @@ fn prune_old_versioned_bin_dirs_removes_old_versions_and_skips_current_and_non_v
     );
 }
 
+#[test]
+fn agyc_binary_name_and_report_serde_preserve_backward_compatibility() {
+    use companion_core::InstallChannel;
+
+    use super::{AGYC_BINARY_NAME, InstallReport, UninstallReport};
+
+    #[cfg(windows)]
+    assert_eq!(AGYC_BINARY_NAME, "agyc.exe");
+    #[cfg(not(windows))]
+    assert_eq!(AGYC_BINARY_NAME, "agyc");
+
+    let mut report = InstallReport {
+        ok: true,
+        version: "1.1.1-dev.2".to_string(),
+        install_channel: InstallChannel::Local,
+        binary_path: PathBuf::from("/tmp/bin/agy-companion"),
+        local_bin_symlink: Some(PathBuf::from("/tmp/.local/bin/agy-companion")),
+        agyc_launcher: None,
+        plugin_dir: PathBuf::from("/tmp/plugins/agy-companion"),
+        listen_port: 24141,
+        port_auto_selected: false,
+        launcher_integration: None,
+        windows_shortcut: None,
+        proxy_started: false,
+        proxy_replaced: false,
+        proxy_version: None,
+        antigravity_running: false,
+        uninstall_command: "agy-companion uninstall".to_string(),
+        warnings: Vec::new(),
+    };
+    let without_agyc = serde_json::to_value(&report).expect("serialize without agyc_launcher");
+    assert!(
+        without_agyc.get("agyc_launcher").is_none(),
+        "None agyc_launcher should be omitted from JSON"
+    );
+    let legacy_install: InstallReport =
+        serde_json::from_value(without_agyc).expect("deserialize legacy InstallReport");
+    assert_eq!(legacy_install.agyc_launcher, None);
+
+    report.agyc_launcher = Some(PathBuf::from("/tmp/.local/bin/agyc"));
+    let with_agyc = serde_json::to_value(&report).expect("serialize with agyc_launcher");
+    assert_eq!(with_agyc["agyc_launcher"], "/tmp/.local/bin/agyc");
+
+    let legacy_uninstall_json = serde_json::json!({
+        "ok": true,
+        "dry_run": false,
+        "purge": false,
+        "rc_modified": [],
+        "rc_deleted": [],
+        "rc_manual_remaining": [],
+        "env_script_removed": false,
+        "plugin_dir_removed": true,
+        "proxy_stopped": false,
+        "proxy_pid": null,
+        "binary_removed": true,
+        "local_bin_symlink_removed": true,
+        "windows_shortcut_removed": false,
+        "purged_paths": [],
+        "preserved_paths": [],
+        "warnings": []
+    });
+    let legacy_uninstall: UninstallReport =
+        serde_json::from_value(legacy_uninstall_json).expect("deserialize legacy UninstallReport");
+    assert!(!legacy_uninstall.agyc_launcher_removed);
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_agyc_local_bin_symlink_install_preserves_foreign_entries_and_never_touches_shell_rcs() {
+    use std::os::unix::fs::symlink;
+
+    use super::AGYC_BINARY_NAME;
+    use super::bundle::{
+        install_local_bin_symlink, install_local_bin_symlink_named, symlink_points_to_path,
+    };
+
+    let tmp = TempDir::new().expect("tempdir");
+    let home = tmp.path().join("home");
+    let bin_dir = tmp.path().join("data/bin");
+    fs::create_dir_all(&home).expect("mkdir home");
+    fs::create_dir_all(&bin_dir).expect("mkdir bin_dir");
+    let stable_bin = bin_dir.join(STABLE_BIN_NAME);
+    fs::write(&stable_bin, b"companion-bin").expect("write stable_bin");
+
+    // Pre-populate shell RC files and verify install_local_bin_symlink_named never modifies them.
+    let rc_files = [
+        (home.join(".bashrc"), "# user bashrc\n"),
+        (home.join(".zshrc"), "# user zshrc\n"),
+        (home.join(".zlogin"), "# user zlogin\n"),
+        (home.join(".profile"), "# user profile\n"),
+        (home.join(".config/fish/config.fish"), "# user fish\n"),
+    ];
+    for (rc_path, content) in &rc_files {
+        if let Some(parent) = rc_path.parent() {
+            fs::create_dir_all(parent).expect("mkdir rc parent");
+        }
+        fs::write(rc_path, content).expect("write rc sentinel");
+    }
+
+    let mut warnings = Vec::new();
+    let companion_link =
+        install_local_bin_symlink(&home, &stable_bin, &mut warnings).expect("companion symlink");
+    let agyc_link =
+        install_local_bin_symlink_named(&home, &stable_bin, AGYC_BINARY_NAME, &mut warnings)
+            .expect("agyc symlink");
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    assert_eq!(companion_link, home.join(".local/bin/agy-companion"));
+    assert_eq!(agyc_link, home.join(".local/bin/agyc"));
+    assert!(symlink_points_to_path(&companion_link, &stable_bin));
+    assert!(symlink_points_to_path(&agyc_link, &stable_bin));
+
+    // Refreshing an owned agyc symlink succeeds with zero warnings.
+    let refreshed =
+        install_local_bin_symlink_named(&home, &stable_bin, AGYC_BINARY_NAME, &mut warnings)
+            .expect("refresh owned agyc symlink");
+    assert_eq!(refreshed, agyc_link);
+    assert!(
+        warnings.is_empty(),
+        "unexpected warnings on refresh: {warnings:?}"
+    );
+
+    for (rc_path, content) in &rc_files {
+        assert_eq!(
+            fs::read_to_string(rc_path).expect("read rc sentinel"),
+            *content,
+            "shell RC '{}' must never be modified for agyc",
+            rc_path.display()
+        );
+    }
+
+    // Existing regular file at ~/.local/bin/agyc must NOT be overwritten.
+    fs::remove_file(&agyc_link).expect("remove owned agyc symlink");
+    fs::write(&agyc_link, b"foreign-regular-agyc").expect("write regular file");
+    let mut reg_warnings = Vec::new();
+    assert_eq!(
+        install_local_bin_symlink_named(&home, &stable_bin, AGYC_BINARY_NAME, &mut reg_warnings),
+        None
+    );
+    assert_eq!(
+        fs::read(&agyc_link).expect("read regular file"),
+        b"foreign-regular-agyc"
+    );
+    assert!(
+        reg_warnings
+            .iter()
+            .any(|w| w.contains("leaving existing non-symlink")),
+        "expected non-symlink warning, got: {reg_warnings:?}"
+    );
+
+    // Existing foreign symlink at ~/.local/bin/agyc must NOT be overwritten.
+    fs::remove_file(&agyc_link).expect("remove regular file");
+    let foreign_target = tmp.path().join("other-cli");
+    fs::write(&foreign_target, b"other").expect("write foreign target");
+    symlink(&foreign_target, &agyc_link).expect("create foreign symlink");
+    let mut sym_warnings = Vec::new();
+    assert_eq!(
+        install_local_bin_symlink_named(&home, &stable_bin, AGYC_BINARY_NAME, &mut sym_warnings),
+        None
+    );
+    assert_eq!(
+        fs::read_link(&agyc_link).expect("read foreign symlink"),
+        foreign_target
+    );
+    assert!(
+        sym_warnings
+            .iter()
+            .any(|w| w.contains("leaving existing foreign symlink")),
+        "expected foreign symlink warning, got: {sym_warnings:?}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_agyc_uninstall_verifies_ownership_before_deleting_stable_bin_and_preserves_foreign() {
+    use std::os::unix::fs::symlink;
+
+    use super::AGYC_BINARY_NAME;
+    use super::bundle::{install_local_bin_symlink, install_local_bin_symlink_named};
+    use super::uninstall::remove_owned_local_bin_symlinks;
+
+    let tmp = TempDir::new().expect("tempdir");
+    let home = tmp.path().join("home");
+    let bin_dir = tmp.path().join("data/bin");
+    fs::create_dir_all(&home).expect("mkdir home");
+    fs::create_dir_all(&bin_dir).expect("mkdir bin_dir");
+    let stable_bin = bin_dir.join(STABLE_BIN_NAME);
+    fs::write(&stable_bin, b"companion-bin").expect("write stable_bin");
+
+    let mut warnings = Vec::new();
+    let companion_link =
+        install_local_bin_symlink(&home, &stable_bin, &mut warnings).expect("companion link");
+    let agyc_link =
+        install_local_bin_symlink_named(&home, &stable_bin, AGYC_BINARY_NAME, &mut warnings)
+            .expect("agyc link");
+    assert!(warnings.is_empty());
+
+    // Dry run reports removal without deleting either symlink.
+    let dry_res = remove_owned_local_bin_symlinks(&home, &stable_bin, true, &mut warnings)
+        .expect("dry run remove symlinks");
+    assert_eq!(dry_res, (true, true));
+    assert!(fs::symlink_metadata(&companion_link).is_ok());
+    assert!(fs::symlink_metadata(&agyc_link).is_ok());
+    assert!(warnings.is_empty());
+
+    // Real uninstall removes both owned symlinks while stable_bin is still on disk.
+    let real_res = remove_owned_local_bin_symlinks(&home, &stable_bin, false, &mut warnings)
+        .expect("real remove symlinks");
+    assert_eq!(real_res, (true, true));
+    assert!(fs::symlink_metadata(&companion_link).is_err());
+    assert!(fs::symlink_metadata(&agyc_link).is_err());
+    assert!(stable_bin.is_file());
+    assert!(warnings.is_empty());
+
+    // Foreign symlink at ~/.local/bin/agyc is preserved on both dry-run and real uninstall.
+    let companion_link =
+        install_local_bin_symlink(&home, &stable_bin, &mut warnings).expect("companion link 2");
+    let foreign_target = tmp.path().join("foreign-agyc");
+    fs::write(&foreign_target, b"foreign").expect("write foreign");
+    symlink(&foreign_target, &agyc_link).expect("symlink foreign");
+
+    let mut dry_foreign_warnings = Vec::new();
+    let dry_foreign =
+        remove_owned_local_bin_symlinks(&home, &stable_bin, true, &mut dry_foreign_warnings)
+            .expect("dry foreign");
+    assert_eq!(dry_foreign, (true, false));
+    assert!(fs::symlink_metadata(&agyc_link).is_ok());
+    assert!(
+        dry_foreign_warnings
+            .iter()
+            .any(|w| w.contains("preserving foreign symlink")),
+        "expected foreign warning on dry run: {dry_foreign_warnings:?}"
+    );
+
+    let mut real_foreign_warnings = Vec::new();
+    let real_foreign =
+        remove_owned_local_bin_symlinks(&home, &stable_bin, false, &mut real_foreign_warnings)
+            .expect("real foreign");
+    assert_eq!(real_foreign, (true, false));
+    assert!(fs::symlink_metadata(&companion_link).is_err());
+    assert_eq!(
+        fs::read_link(&agyc_link).expect("foreign link preserved"),
+        foreign_target
+    );
+    assert!(
+        real_foreign_warnings
+            .iter()
+            .any(|w| w.contains("preserving foreign symlink")),
+        "expected foreign warning on real run: {real_foreign_warnings:?}"
+    );
+
+    // Non-symlink regular file at ~/.local/bin/agyc is also preserved with warning.
+    fs::remove_file(&agyc_link).expect("rm foreign symlink");
+    fs::write(&agyc_link, b"regular-user-file").expect("write regular agyc");
+    let mut file_warnings = Vec::new();
+    let file_res = remove_owned_local_bin_symlinks(&home, &stable_bin, false, &mut file_warnings)
+        .expect("regular file agyc");
+    assert_eq!(file_res, (false, false));
+    assert_eq!(
+        fs::read(&agyc_link).expect("regular file preserved"),
+        b"regular-user-file"
+    );
+    assert!(
+        file_warnings
+            .iter()
+            .any(|w| w.contains("preserving non-symlink file")),
+        "expected non-symlink warning: {file_warnings:?}"
+    );
+}
+
+#[test]
+fn windows_agyc_hardlink_helper_creates_updates_preserves_and_rejects_symlinks() {
+    use super::uninstall::remove_windows_bin_with_locked_fallback;
+    use super::windows::{WINDOWS_AGYC_BIN_NAME, install_windows_agyc_hardlink};
+
+    let tmp = TempDir::new().expect("tempdir");
+    let bin_dir = tmp.path().join("bin");
+    fs::create_dir_all(&bin_dir).expect("mkdir bin_dir");
+    let stable_bin = bin_dir.join(STABLE_BIN_NAME);
+    fs::write(&stable_bin, b"companion-v1").expect("write stable_bin v1");
+
+    // 1. Fresh install creates hardlinked agyc.exe in bin_dir.
+    let mut warnings = Vec::new();
+    let agyc_exe = install_windows_agyc_hardlink(&bin_dir, &stable_bin, false, &mut warnings)
+        .expect("create agyc.exe hardlink");
+    assert_eq!(agyc_exe, bin_dir.join(WINDOWS_AGYC_BIN_NAME));
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    assert_eq!(fs::read(&agyc_exe).expect("read agyc"), b"companion-v1");
+    assert!(files_have_identical_bytes(&stable_bin, &agyc_exe));
+
+    #[cfg(unix)]
+    let initial_ino = {
+        use std::os::unix::fs::MetadataExt;
+        let stable_meta = fs::symlink_metadata(&stable_bin).expect("stable meta");
+        let agyc_meta = fs::symlink_metadata(&agyc_exe).expect("agyc meta");
+        assert_eq!(
+            stable_meta.ino(),
+            agyc_meta.ino(),
+            "agyc.exe must share the same inode as stable_bin via hardlink"
+        );
+        agyc_meta.ino()
+    };
+
+    // 2. Re-running when already hardlinked preserves existing entry without rewriting.
+    let preserved = install_windows_agyc_hardlink(&bin_dir, &stable_bin, true, &mut warnings)
+        .expect("preserve existing hardlink");
+    assert_eq!(preserved, agyc_exe);
+    assert!(warnings.is_empty());
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        assert_eq!(
+            fs::symlink_metadata(&agyc_exe).expect("meta").ino(),
+            initial_ino
+        );
+    }
+
+    // 3. When stable_bin is replaced with a new inode/bytes, agyc.exe is updated to the new link.
+    let new_stable = bin_dir.join("new_stable_tmp");
+    fs::write(&new_stable, b"companion-v2-longer").expect("write stable_bin v2");
+    fs::rename(&new_stable, &stable_bin).expect("swap stable_bin");
+    let updated = install_windows_agyc_hardlink(&bin_dir, &stable_bin, true, &mut warnings)
+        .expect("update agyc.exe hardlink");
+    assert_eq!(updated, agyc_exe);
+    assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+    assert_eq!(
+        fs::read(&agyc_exe).expect("read updated agyc"),
+        b"companion-v2-longer"
+    );
+
+    // 4. Uninstall helper respects dry_run and removes regular agyc.exe cleanly.
+    let mut uninst_warnings = Vec::new();
+    assert!(
+        remove_windows_bin_with_locked_fallback(
+            &bin_dir,
+            &agyc_exe,
+            "agyc",
+            true,
+            &mut uninst_warnings
+        )
+        .expect("dry run remove")
+    );
+    assert!(agyc_exe.is_file());
+    assert!(
+        remove_windows_bin_with_locked_fallback(
+            &bin_dir,
+            &agyc_exe,
+            "agyc",
+            false,
+            &mut uninst_warnings
+        )
+        .expect("real remove")
+    );
+    assert!(!agyc_exe.exists());
+    assert!(uninst_warnings.is_empty());
+
+    // 5. Rejects symlinks and directories at agyc.exe fail-closed.
+    fs::create_dir_all(&agyc_exe).expect("mkdir dir at agyc.exe");
+    let mut dir_warnings = Vec::new();
+    assert_eq!(
+        install_windows_agyc_hardlink(&bin_dir, &stable_bin, false, &mut dir_warnings),
+        None
+    );
+    assert!(
+        dir_warnings
+            .iter()
+            .any(|w| w.contains("leaving existing non-regular")),
+        "expected non-regular warning: {dir_warnings:?}"
+    );
+    assert!(
+        !remove_windows_bin_with_locked_fallback(
+            &bin_dir,
+            &agyc_exe,
+            "agyc",
+            false,
+            &mut dir_warnings
+        )
+        .expect("directory not removed")
+    );
+    fs::remove_dir(&agyc_exe).expect("rmdir agyc.exe");
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(&stable_bin, &agyc_exe).expect("symlink agyc.exe");
+        let mut sym_warnings = Vec::new();
+        assert_eq!(
+            install_windows_agyc_hardlink(&bin_dir, &stable_bin, false, &mut sym_warnings),
+            None
+        );
+        assert!(
+            sym_warnings
+                .iter()
+                .any(|w| w.contains("leaving existing symlink")),
+            "expected symlink warning: {sym_warnings:?}"
+        );
+        assert!(
+            !remove_windows_bin_with_locked_fallback(
+                &bin_dir,
+                &agyc_exe,
+                "agyc",
+                false,
+                &mut sym_warnings
+            )
+            .expect("symlink not removed")
+        );
+        assert!(
+            fs::symlink_metadata(&agyc_exe)
+                .expect("symlink intact")
+                .file_type()
+                .is_symlink()
+        );
+    }
+}
+
 #[cfg(windows)]
 mod windows_plugin_tests {
     use std::fs::{self, File, OpenOptions};

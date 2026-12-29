@@ -205,3 +205,53 @@ test('a candidate resolved outside the temp prefix is rejected', () => {
   assert.equal(out.failure, 'outside prefix');
   assert.ok(!String(out.binaryPath).includes('node_modules'), 'must never return an outside path');
 });
+
+test('agyc argv[1] forwards arguments to launch --cli -- without shell', () => {
+  for (const argv1 of [
+    'agyc',
+    '/usr/local/bin/agyc',
+    '/Users/demo/.local/bin/AGYC',
+    'C:\\Users\\demo\\bin\\agyc.exe',
+    'AGYC.EXE',
+  ]) {
+    assert.equal(shim.isAgycInvocation(argv1), true, `expected ${argv1} to match agyc`);
+    assert.deepEqual(
+      shim.buildNativeArgs(['--hub', '-p', '--help'], argv1),
+      ['launch', '--cli', '--', '--hub', '-p', '--help']
+    );
+  }
+
+  for (const argv1 of [
+    '',
+    null,
+    undefined,
+    '/usr/local/bin/agy-companion',
+    'C:\\bin\\agy-companion.exe',
+    '/usr/local/bin/agyc-other',
+  ]) {
+    assert.equal(shim.isAgycInvocation(argv1), false, `expected ${String(argv1)} not to match agyc`);
+    assert.deepEqual(shim.buildNativeArgs(['doctor', '--json'], argv1), ['doctor', '--json']);
+  }
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agyc-shim-test-'));
+  try {
+    const fakeBin = path.join(tmp, 'agy-companion');
+    fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n', 'utf8');
+    fs.chmodSync(fakeBin, 0o755);
+
+    let seenCall = null;
+    shim.run(['--help', '--hub'], {
+      argv1: '/usr/local/bin/agyc',
+      env: { AGY_COMPANION_BIN: fakeBin },
+      execFileSync: (bin, args, opts) => {
+        seenCall = { bin, args, opts };
+      },
+    });
+    assert.equal(seenCall.bin, fakeBin);
+    assert.deepEqual(seenCall.args, ['launch', '--cli', '--', '--help', '--hub']);
+    assert.equal(seenCall.opts.shell, false);
+    assert.equal(seenCall.opts.stdio, 'inherit');
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

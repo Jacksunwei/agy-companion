@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 
 use companion_core::Config;
 use companion_core::fs_safe::{FsError, PathLeafKind, inspect_leaf_kind, unlink_symlink};
-#[cfg(windows)]
+#[cfg(any(windows, test))]
 use companion_core::fs_safe::{
     inspect_regular_file_if_exists, rename_with_retry, unique_temp_suffix,
 };
@@ -12,7 +12,7 @@ use companion_providers::LoopbackProxyClient;
 
 #[cfg(unix)]
 use super::bundle::symlink_points_to_path;
-use super::bundle::{PLUGIN_DIR_NAME, STABLE_BIN_NAME, is_companion_plugin_dir};
+use super::bundle::{AGYC_BINARY_NAME, PLUGIN_DIR_NAME, STABLE_BIN_NAME, is_companion_plugin_dir};
 use super::format::{OutputStyle, format_uninstall_report};
 #[cfg(unix)]
 use super::safety::inspect_non_symlink_rel_chain;
@@ -167,7 +167,9 @@ fn cleanup_versioned_bin_dirs(bin_dir: &Path, dry_run: bool, warnings: &mut Vec<
             subdirs.push(path);
         } else if meta.file_type().is_file()
             && (name.starts_with(&format!(".{BINARY_NAME}.old."))
-                || name.starts_with(&format!("{BINARY_NAME}.old.")))
+                || name.starts_with(&format!("{BINARY_NAME}.old."))
+                || name.starts_with(".agyc.old.")
+                || name.starts_with("agyc.old."))
         {
             old_bins.push(path);
         }
@@ -180,6 +182,108 @@ fn cleanup_versioned_bin_dirs(bin_dir: &Path, dry_run: bool, warnings: &mut Vec<
         for old_bin in old_bins {
             let _ = fs::remove_file(old_bin);
         }
+    }
+}
+
+#[cfg(unix)]
+fn remove_owned_local_bin_symlink(
+    local_bin_dir: &Path,
+    link_name: &str,
+    stable_bin: &Path,
+    dry_run: bool,
+    warnings: &mut Vec<String>,
+) -> Result<bool, CliError> {
+    let local_bin_link = local_bin_dir.join(link_name);
+    match inspect_leaf_kind(&local_bin_link) {
+        Ok(PathLeafKind::Symlink) => {
+            if symlink_points_to_path(&local_bin_link, stable_bin) {
+                if !dry_run {
+                    fs::remove_file(&local_bin_link)?;
+                }
+                Ok(true)
+            } else {
+                warnings.push(format!(
+                    "preserving foreign symlink '{}'",
+                    local_bin_link.display()
+                ));
+                Ok(false)
+            }
+        }
+        Ok(PathLeafKind::RegularFile | PathLeafKind::Directory | PathLeafKind::Other) => {
+            warnings.push(format!(
+                "preserving non-symlink file '{}'",
+                local_bin_link.display()
+            ));
+            Ok(false)
+        }
+        Ok(PathLeafKind::Missing) => Ok(false),
+        Err(err) => {
+            warnings.push(format!(
+                "failed inspecting '{}': {err}",
+                local_bin_link.display()
+            ));
+            Ok(false)
+        }
+    }
+}
+
+#[cfg(unix)]
+pub(super) fn remove_owned_local_bin_symlinks(
+    home: &Path,
+    stable_bin: &Path,
+    dry_run: bool,
+    warnings: &mut Vec<String>,
+) -> Result<(bool, bool), CliError> {
+    if inspect_non_symlink_rel_chain(home, &[".local", "bin"], "local bin directory", warnings)?
+        != ExistingDirSafety::SafeDir
+    {
+        return Ok((false, false));
+    }
+    let local_bin_dir = home.join(".local").join("bin");
+    let companion_removed =
+        remove_owned_local_bin_symlink(&local_bin_dir, BINARY_NAME, stable_bin, dry_run, warnings)?;
+    let agyc_removed = remove_owned_local_bin_symlink(
+        &local_bin_dir,
+        AGYC_BINARY_NAME,
+        stable_bin,
+        dry_run,
+        warnings,
+    )?;
+    Ok((companion_removed, agyc_removed))
+}
+
+#[cfg(any(windows, test))]
+pub(super) fn remove_windows_bin_with_locked_fallback(
+    bin_dir: &Path,
+    target_bin: &Path,
+    old_stem: &str,
+    dry_run: bool,
+    warnings: &mut Vec<String>,
+) -> Result<bool, CliError> {
+    match inspect_regular_file_if_exists(target_bin, None) {
+        Ok(Some(_)) => {
+            if dry_run {
+                Ok(true)
+            } else if let Err(rm_err) = fs::remove_file(target_bin) {
+                let renamed = bin_dir.join(format!(".{old_stem}.old.{}.exe", unique_temp_suffix()));
+                if rename_with_retry(target_bin, &renamed).is_ok() {
+                    Ok(true)
+                } else {
+                    warnings.push(format!(
+                        "could not remove running binary '{}': {rm_err}",
+                        target_bin.display()
+                    ));
+                    Ok(false)
+                }
+            } else {
+                Ok(true)
+            }
+        }
+        Ok(None) | Err(FsError::SymlinkRejected { .. } | FsError::NotRegularFile { .. }) => {
+            Ok(false)
+        }
+        Err(FsError::Io { source, .. }) => Err(CliError::Io(source)),
+        Err(err) => Err(CliError::from(err)),
     }
 }
 
@@ -406,88 +510,53 @@ pub async fn run_uninstall<W: Write>(opts: UninstallOptions, out: &mut W) -> Res
     };
 
     #[cfg(unix)]
-    let local_bin_symlink_removed = if bin_dir_safety == ExistingDirSafety::Unsafe {
-        false
-    } else if inspect_non_symlink_rel_chain(
-        &home,
-        &[".local", "bin"],
-        "local bin directory",
-        &mut warnings,
-    )? == ExistingDirSafety::SafeDir
-    {
-        let local_bin_link = home.join(".local").join("bin").join(BINARY_NAME);
-        match inspect_leaf_kind(&local_bin_link) {
-            Ok(PathLeafKind::Symlink) => {
-                if symlink_points_to_path(&local_bin_link, &stable_bin) {
-                    if !opts.dry_run {
-                        fs::remove_file(&local_bin_link)?;
-                    }
-                    true
-                } else {
-                    warnings.push(format!(
-                        "preserving foreign symlink '{}'",
-                        local_bin_link.display()
-                    ));
-                    false
-                }
-            }
-            Ok(PathLeafKind::RegularFile | PathLeafKind::Directory | PathLeafKind::Other) => {
-                warnings.push(format!(
-                    "preserving non-symlink file '{}'",
-                    local_bin_link.display()
-                ));
-                false
-            }
-            Ok(PathLeafKind::Missing) => false,
-            Err(err) => {
-                warnings.push(format!(
-                    "failed inspecting '{}': {err}",
-                    local_bin_link.display()
-                ));
-                false
-            }
-        }
-    } else {
-        false
-    };
+    let (local_bin_symlink_removed, unix_agyc_removed) =
+        if bin_dir_safety == ExistingDirSafety::Unsafe {
+            (false, false)
+        } else {
+            remove_owned_local_bin_symlinks(&home, &stable_bin, opts.dry_run, &mut warnings)?
+        };
     #[cfg(not(unix))]
-    let local_bin_symlink_removed = false;
+    let (local_bin_symlink_removed, unix_agyc_removed) = (false, false);
 
-    let binary_removed = if bin_dir_safety == ExistingDirSafety::SafeDir {
-        #[cfg(not(windows))]
-        {
+    #[cfg(not(windows))]
+    let (binary_removed, agyc_launcher_removed) = {
+        let bin_removed = if bin_dir_safety == ExistingDirSafety::SafeDir {
             remove_regular_file_if_present(&stable_bin, opts.dry_run, &mut warnings)?
+        } else {
+            false
+        };
+        (bin_removed, unix_agyc_removed)
+    };
+    #[cfg(windows)]
+    let (binary_removed, agyc_launcher_removed) = {
+        let _ = unix_agyc_removed;
+        if bin_dir_safety == ExistingDirSafety::SafeDir {
+            let agyc_bin = bin_dir.join(AGYC_BINARY_NAME);
+            let agyc_owned =
+                super::windows::is_same_hardlink_or_identical_bytes(&stable_bin, &agyc_bin);
+            let bin_removed = remove_windows_bin_with_locked_fallback(
+                &bin_dir,
+                &stable_bin,
+                BINARY_NAME,
+                opts.dry_run,
+                &mut warnings,
+            )?;
+            let agyc_removed = if agyc_owned {
+                remove_windows_bin_with_locked_fallback(
+                    &bin_dir,
+                    &agyc_bin,
+                    "agyc",
+                    opts.dry_run,
+                    &mut warnings,
+                )?
+            } else {
+                false
+            };
+            (bin_removed, agyc_removed)
+        } else {
+            (false, false)
         }
-        #[cfg(windows)]
-        {
-            match inspect_regular_file_if_exists(&stable_bin, None) {
-                Ok(Some(_)) => {
-                    if opts.dry_run {
-                        true
-                    } else if let Err(rm_err) = fs::remove_file(&stable_bin) {
-                        let renamed = bin_dir
-                            .join(format!(".{BINARY_NAME}.old.{}.exe", unique_temp_suffix()));
-                        if rename_with_retry(&stable_bin, &renamed).is_ok() {
-                            true
-                        } else {
-                            warnings.push(format!(
-                                "could not remove running binary '{}': {rm_err}",
-                                stable_bin.display()
-                            ));
-                            false
-                        }
-                    } else {
-                        true
-                    }
-                }
-                Ok(None)
-                | Err(FsError::SymlinkRejected { .. } | FsError::NotRegularFile { .. }) => false,
-                Err(FsError::Io { source, .. }) => return Err(CliError::Io(source)),
-                Err(err) => return Err(CliError::from(err)),
-            }
-        }
-    } else {
-        false
     };
     if bin_dir_safety == ExistingDirSafety::SafeDir {
         let _ = remove_regular_file_if_present(&version_file, opts.dry_run, &mut warnings)?;
@@ -668,6 +737,7 @@ pub async fn run_uninstall<W: Write>(opts: UninstallOptions, out: &mut W) -> Res
         proxy_pid,
         binary_removed,
         local_bin_symlink_removed,
+        agyc_launcher_removed,
         windows_shortcut_removed,
         purged_paths,
         preserved_paths,

@@ -28,8 +28,6 @@ use companion_core::{
 use companion_providers::LoopbackProxyClient;
 use serde::{Deserialize, Serialize};
 
-#[cfg(unix)]
-use bundle::install_local_bin_symlink;
 #[cfg(not(windows))]
 use bundle::{
     STABLE_BIN_NAME, files_have_identical_bytes, is_companion_plugin_dir, is_same_file_path,
@@ -42,6 +40,8 @@ use bundle::{
     is_stable_bin_ready_exact, select_fresh_install_port, stage_binary_copy, stage_version_file,
     swap_staged_binary_and_version,
 };
+#[cfg(unix)]
+use bundle::{install_local_bin_symlink, install_local_bin_symlink_named};
 use format::format_install_report;
 use proxy::{InstallProxyContext, InstallProxyOutcome, ensure_installed_proxy_running};
 use safety::{
@@ -49,7 +49,10 @@ use safety::{
     inspect_existing_dir, inspect_gemini_subpath_chain, resolve_home_dir, resolve_plugins_root,
 };
 #[cfg(windows)]
-use windows::create_windows_start_menu_shortcut;
+use windows::{
+    WINDOWS_AGYC_BIN_NAME, create_windows_start_menu_shortcut, install_windows_agyc_hardlink,
+    is_same_hardlink_or_identical_bytes,
+};
 
 use crate::daemon::resolve_runtime_data_dir;
 use crate::process::{detect_antigravity_running, is_binary_on_path};
@@ -58,7 +61,7 @@ use crate::{
     precheck_existing_config_file, precheck_existing_data_dir, resolve_cli_config_path,
 };
 
-pub use bundle::{EMBEDDED_PLUGIN_FILES, EmbeddedPluginFile, PLUGIN_DIR_NAME};
+pub use bundle::{AGYC_BINARY_NAME, EMBEDDED_PLUGIN_FILES, EmbeddedPluginFile, PLUGIN_DIR_NAME};
 pub use format::OutputStyle;
 pub use uninstall::run_uninstall;
 pub use windows::WINDOWS_SHORTCUT_NAME;
@@ -95,6 +98,8 @@ pub struct InstallReport {
     pub install_channel: InstallChannel,
     pub binary_path: PathBuf,
     pub local_bin_symlink: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agyc_launcher: Option<PathBuf>,
     pub plugin_dir: PathBuf,
     pub listen_port: u16,
     pub port_auto_selected: bool,
@@ -122,6 +127,8 @@ pub struct UninstallReport {
     pub proxy_pid: Option<u32>,
     pub binary_removed: bool,
     pub local_bin_symlink_removed: bool,
+    #[serde(default)]
+    pub agyc_launcher_removed: bool,
     pub windows_shortcut_removed: bool,
     pub purged_paths: Vec<PathBuf>,
     pub preserved_paths: Vec<PathBuf>,
@@ -473,18 +480,21 @@ pub async fn run_install<W: Write>(opts: InstallOptions, out: &mut W) -> Result<
     let prepared_plugin =
         windows_plugin::prepare_windows_plugin_install(&plugins_root, &stable_bin, &versioned_bin)?;
 
-    // 3. Tight atomic swap: binary + .version, optional ~/.local/bin symlink, 2-step plugin swap,
+    // 3. Tight atomic swap: binary + .version, optional ~/.local/bin symlinks, 2-step plugin swap,
     //    and deferred config.json persistence if fresh-install port fallback was selected.
     #[cfg(not(windows))]
-    let local_bin_symlink = {
+    let (local_bin_symlink, agyc_launcher) = {
         swap_staged_binary_and_version(staged_bin, &stable_bin, staged_ver, &version_file)?;
 
         #[cfg(unix)]
         let local_bin_symlink = install_local_bin_symlink(&home, &stable_bin, &mut warnings);
+        #[cfg(unix)]
+        let agyc_launcher =
+            install_local_bin_symlink_named(&home, &stable_bin, AGYC_BINARY_NAME, &mut warnings);
         #[cfg(not(unix))]
-        let local_bin_symlink: Option<PathBuf> = {
+        let (local_bin_symlink, agyc_launcher): (Option<PathBuf>, Option<PathBuf>) = {
             let _ = &home;
-            None
+            (None, None)
         };
 
         swap_plugin_dir_two_step(
@@ -494,12 +504,14 @@ pub async fn run_install<W: Write>(opts: InstallOptions, out: &mut W) -> Result<
             stage_guard,
             &mut warnings,
         )?;
-        local_bin_symlink
+        (local_bin_symlink, agyc_launcher)
     };
 
     #[cfg(windows)]
-    let local_bin_symlink: Option<PathBuf> = {
+    let (local_bin_symlink, agyc_launcher): (Option<PathBuf>, Option<PathBuf>) = {
         let _ = &home;
+        let prev_agyc_owned =
+            is_same_hardlink_or_identical_bytes(&stable_bin, &bin_dir.join(WINDOWS_AGYC_BIN_NAME));
         // Commit <bin_dir>\<version>\agy-companion.exe BEFORE applying plugin files on BOTH fresh
         // installs and upgrades so mcp_config.json never references a missing versioned binary.
         commit_windows_versioned_binary(staged_versioned_bin, &versioned_bin)?;
@@ -523,8 +535,10 @@ pub async fn run_install<W: Write>(opts: InstallOptions, out: &mut W) -> Result<
                 &mut warnings,
             )?;
         }
+        let agyc_launcher =
+            install_windows_agyc_hardlink(&bin_dir, &stable_bin, prev_agyc_owned, &mut warnings);
         prune_old_versioned_bin_dirs(&bin_dir, &version, &mut warnings);
-        None
+        (None, agyc_launcher)
     };
 
     if port_auto_selected {
@@ -624,6 +638,7 @@ pub async fn run_install<W: Write>(opts: InstallOptions, out: &mut W) -> Result<
         install_channel,
         binary_path: stable_bin,
         local_bin_symlink,
+        agyc_launcher,
         plugin_dir: plugin_target,
         listen_port,
         port_auto_selected,

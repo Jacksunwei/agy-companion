@@ -2,6 +2,8 @@
 
 mod common;
 
+#[path = "cli_integration/agyc_launcher.rs"]
+mod agyc_launcher;
 #[path = "cli_integration/cli_idle_shutdown.rs"]
 mod cli_idle_shutdown;
 #[path = "cli_integration/daemon_integration.rs"]
