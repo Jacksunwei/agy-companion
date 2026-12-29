@@ -192,5 +192,32 @@
         "detail": "Monitor and Usage no longer double-count reasoning tokens, with automatic history migration."
       }
     ]
+  },
+  {
+    "minor": "1.2",
+    "prevLabel": "1.1",
+    "compareUrl": "https://github.com/Jacksunwei/agy-companion/blob/main/CHANGELOG.md",
+    "highlights": [
+      {
+        "kind": "new",
+        "title": "Full Antigravity CLI (agy) & --hub support",
+        "detail": "Run agyc or agyc --hub instead of agy to share the local proxy with zero shell config changes."
+      },
+      {
+        "kind": "new",
+        "title": "Standalone browser dashboard (agy-companion ui)",
+        "detail": "Since agy CLI doesn't support plugin sidecars yet, run agy-companion ui to configure models & providers."
+      },
+      {
+        "kind": "new",
+        "title": "CLI usage attribution & doctor checks",
+        "detail": "Track per-project spend for agy CLI sessions and check your CLI setup with agy-companion doctor."
+      },
+      {
+        "kind": "improved",
+        "title": "Styled terminal output & --hub banner",
+        "detail": "Cleaner install/uninstall status, colored agyc --hub startup banner, and dark Settings defaults."
+      }
+    ]
   }
 ]

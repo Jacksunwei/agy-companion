@@ -4,10 +4,20 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-28
+
+Full **Antigravity CLI (`agy`) and Web UI (`agy --hub`)** support — use all your Companion models, providers, and live usage tracking from the terminal or browser with zero shell config edits.
+
 ### Added
-- **Non-invasive `agyc` CLI launcher & `agy --hub` support** — `install` now installs the `agyc` launcher (`~/.local/bin/agyc` on Unix, NTFS hardlink `agyc.exe` on Windows) without touching shell RC files (`agy` stays stock). Run `agyc`, `agyc --hub`, or `agyc -p "..."` to auto-start/reuse the shared `:24141` multi-PID `WatchRegistry` proxy and keep it alive until the last Desktop or CLI client exits.
-- **Standalone browser dashboard (`agy-companion ui`)** — Open Monitor, Usage, and Settings in any local or SSH-forwarded browser tab (`--port`, `--no-open`, `--no-start-proxy`, `--detach`, `--idle-shutdown-secs`) using one-time `?code=` exchange into `HttpOnly; SameSite=Strict` cookies and unscoped proxy Monitor fallback.
-- **Native `agy --hub` sidecar, CLI project attribution & `doctor` checks** — Added `HostSurface` adaptation for native `--hub` sidecars, multi-source `~/.gemini/antigravity-cli/conversation_summaries.db` attribution and backfill, `doctor` CLI/Hybrid Mode readiness checks (including WSL `.exe` warnings and active watch-client counts), and `uninstall --purge` cleanup for `antigravity-cli/sidecar_data/`.
+- **Full Antigravity CLI (`agy`) & `--hub` support via `agyc`** — `agy-companion install` now installs the `agyc` command without modifying your `.bashrc`/`.zshrc` (so stock `agy` stays untouched). Run `agyc`, `agyc --hub`, or `agyc -p "..."` to unlock all your connected providers right inside Antigravity CLI and Web UI, sharing one background proxy seamlessly with the Antigravity Desktop app and shutting down cleanly when your last session exits. Running `agyc --hub` also prints a clear startup status banner with a quick tip for opening the dashboard.
+- **Standalone browser dashboard (`agy-companion ui`)** — Because `agy` CLI and `agy --hub` do not support plugin sidecars yet, `agyc` users need a dedicated UI to manage providers and models. Run `agy-companion ui` to open Settings, Monitor, and Usage in your local browser (or over SSH port forwarding with `--no-open --port <port>`), defaulting to dark mode and the Settings tab so you can add providers, toggle models, and watch live session usage right away.
+- **CLI project spend tracking & diagnostics** — Usage & Costs now attributes spend from your `agyc` / `agy --hub` sessions to their projects automatically, `agy-companion doctor` checks your CLI and proxy setup (including WSL warnings), and `agy-companion uninstall --purge` cleans up CLI sidecar data cleanly.
+
+### Changed
+- **Cleaner `install` and `uninstall` terminal output** — Redesigned with crisp, scannable formatting, `~`-shortened paths, and automatic plain-text fallback when `NO_COLOR` or `TERM=dumb` is set (`--json` output is unchanged).
+
+### Fixed
+- **OpenCode Go request compatibility** — Removed unsupported sampling parameters that could cause upstream request rejections.
 
 ## [1.1.0] - 2026-12-27
 
@@ -334,7 +344,8 @@ Initial public release.
 - **Monitor, Usage & Settings panel** — Native side panel showing live context window fill, prompt cache hit rate, session spend, and 7-day usage breakdowns, including automatic tracking for built-in Antigravity models with zero setup.
 - **One-command install & uninstall** — Install via `npx -y agy-companion@latest install` or `uvx --refresh agy-companion install` on macOS, Linux, and Windows, with automatic upgrades and clean uninstall (`uninstall [--purge]`).
 
-[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/Jacksunwei/agy-companion/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Jacksunwei/agy-companion/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/Jacksunwei/agy-companion/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/Jacksunwei/agy-companion/compare/v0.5.7...v1.0.0
