@@ -37,3 +37,12 @@ for wt in "/path/one" "/path/two"; do
   env -u CARGO_TARGET_DIR cargo clean --manifest-path "$wt/Cargo.toml" && [ ! -d "$wt/target" ] && echo "cleaned: $wt"
 done
 ```
+
+## 3. Optional: Prune Stale Version Hashes (`cargo-sweep`)
+
+Each `-dev.N` version bump changes workspace crate metadata hashes in `target/debug/{build,incremental}`, and Cargo never deletes superseded hash directories on its own. To prune old hashes in an active checkout (including the main checkout) without wiping warm incremental caches, install `cargo-sweep` and run an age-based sweep:
+
+```bash
+cargo install cargo-sweep   # one-time
+cargo sweep --time 7        # delete artifacts not touched in 7 days
+```
