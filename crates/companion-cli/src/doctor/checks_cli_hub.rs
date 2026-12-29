@@ -5,8 +5,10 @@ use companion_core::fs_safe::{self, DirChainStatus, PathLeafKind};
 use companion_core::{AGY_SUMMARIES_DB_FILENAME, Config, ProxyHealthSummary, sanitize_base_url};
 use companion_providers::LoopbackProxyClient;
 
+#[cfg(unix)]
 use crate::BINARY_NAME;
 use crate::daemon::{PROXY_PID_FILENAME, read_proxy_pid, resolve_runtime_data_dir};
+#[cfg(unix)]
 use crate::install::AGYC_BINARY_NAME;
 use crate::launch::{TargetOs, resolve_agy_cli_binary_with};
 
