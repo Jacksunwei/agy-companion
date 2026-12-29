@@ -1,14 +1,16 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, Instant};
 
 use companion_core::fs_safe::{inspect_file_stamp, read_verified_bytes_for_stamp};
 use companion_core::{
-    AuthStore, CODEX_AUTH_FILENAME, CodexCredentials, Config, CoreError, FileStamp, FsError,
-    GEMINI_AUTH_FILENAME, GeminiCredentials, MAX_AUTH_FILE_BYTES, MAX_CONFIG_FILE_BYTES,
-    OLLAMA_AUTH_FILENAME, OPENCODE_GO_AUTH_FILENAME, OPENROUTER_AUTH_FILENAME, OllamaCredentials,
-    OpenRouterCredentials, RejectedReason, WakeDetector, inspect_auth_file_stamp,
-    read_verified_auth_bytes_for_stamp, validate_path,
+    AuthStore, CODEX_AUTH_FILENAME, CodexCredentials, Config, CoreError, CustomEndpointCredentials,
+    CustomEndpointsCredentials, FileStamp, FsError, GEMINI_AUTH_FILENAME, GeminiCredentials,
+    MAX_AUTH_FILE_BYTES, MAX_CONFIG_FILE_BYTES, OLLAMA_AUTH_FILENAME, OPENCODE_GO_AUTH_FILENAME,
+    OPENROUTER_AUTH_FILENAME, OllamaCredentials, OpenRouterCredentials, RejectedReason,
+    WakeDetector, custom_endpoint_auth_filename, inspect_auth_file_stamp,
+    parse_custom_endpoint_auth_filename, read_verified_auth_bytes_for_stamp, validate_path,
 };
 use companion_providers::{
     CodexAuth, CodexQuotaPublisher, DEFAULT_LOCAL_OLLAMA_DISCOVERY_TIMEOUT,
@@ -230,6 +232,111 @@ impl<T: Clone> WatchedFileState<T> {
     }
 }
 
+struct WatchedCustomEndpointsDir {
+    value: Option<CustomEndpointsCredentials>,
+    stamps: BTreeMap<String, FileStamp>,
+    raw_bytes: BTreeMap<String, Vec<u8>>,
+    checked_at: Instant,
+}
+
+impl WatchedCustomEndpointsDir {
+    fn new(
+        value: Option<CustomEndpointsCredentials>,
+        stamps: BTreeMap<String, FileStamp>,
+        raw_bytes: BTreeMap<String, Vec<u8>>,
+    ) -> Self {
+        Self {
+            value,
+            stamps,
+            raw_bytes,
+            checked_at: Instant::now(),
+        }
+    }
+
+    fn needs_reload(&self, current_stamps: &BTreeMap<String, FileStamp>) -> bool {
+        if current_stamps
+            .values()
+            .any(|s| matches!(s, FileStamp::Rejected(_)))
+        {
+            return true;
+        }
+        if *current_stamps != self.stamps {
+            return true;
+        }
+        // Within the racy-clean window, re-verify bytes to catch same-second same-length edits.
+        self.checked_at.elapsed() < RACY_CLEAN_WINDOW && !current_stamps.is_empty()
+    }
+}
+
+fn inspect_custom_endpoints_dir_stamps(dir: &Path) -> BTreeMap<String, FileStamp> {
+    let mut out = BTreeMap::new();
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return out;
+    };
+    for entry in entries.flatten() {
+        let Some(name) = entry.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        let Some(endpoint_id) = parse_custom_endpoint_auth_filename(&name) else {
+            continue;
+        };
+        out.insert(endpoint_id.to_string(), inspect_auth_file_stamp(dir, &name));
+    }
+    out
+}
+
+type CustomEndpointStampsMap = BTreeMap<String, FileStamp>;
+type CustomEndpointRawBytesMap = BTreeMap<String, Vec<u8>>;
+type CustomEndpointsDirParsed = (
+    CustomEndpointRawBytesMap,
+    Option<CustomEndpointsCredentials>,
+);
+
+struct CustomEndpointsDirBaseline {
+    stamps: CustomEndpointStampsMap,
+    raw_bytes: CustomEndpointRawBytesMap,
+}
+
+struct CustomEndpointsDirOutcome {
+    changed: bool,
+    stamps: CustomEndpointStampsMap,
+    raw_bytes: CustomEndpointRawBytesMap,
+    creds: Option<CustomEndpointsCredentials>,
+}
+
+fn read_custom_endpoints_dir_raw_and_parse(
+    dir: &Path,
+    stamps: &CustomEndpointStampsMap,
+) -> Result<CustomEndpointsDirParsed, CoreError> {
+    let mut raw_map = BTreeMap::new();
+    let mut keys = BTreeMap::new();
+    for (endpoint_id, stamp) in stamps {
+        let filename = custom_endpoint_auth_filename(endpoint_id)?;
+        let full_path = dir.join(&filename);
+        if let FileStamp::Rejected(reason) = stamp {
+            return Err(match reason {
+                RejectedReason::Symlink => FsError::SymlinkRejected { path: full_path }.into(),
+                RejectedReason::NotRegularFile => {
+                    FsError::NotRegularFile { path: full_path }.into()
+                }
+            });
+        }
+        let Some(bytes) = read_verified_auth_bytes_for_stamp(dir, &filename, stamp)? else {
+            continue;
+        };
+        if let Some(creds) = CustomEndpointCredentials::from_json_bytes(&bytes, &full_path)? {
+            keys.insert(endpoint_id.clone(), creds.api_key);
+        }
+        raw_map.insert(endpoint_id.clone(), bytes);
+    }
+    let aggregated = if keys.is_empty() {
+        None
+    } else {
+        Some(CustomEndpointsCredentials::new(keys))
+    };
+    Ok((raw_map, aggregated))
+}
+
 struct HotReloadInner {
     active: ActiveProvider,
     config_state: WatchedFileState<Config>,
@@ -237,6 +344,7 @@ struct HotReloadInner {
     codex_auth_state: Option<WatchedFileState<Option<CodexCredentials>>>,
     ollama_auth_state: Option<WatchedFileState<Option<OllamaCredentials>>>,
     openrouter_auth_state: Option<WatchedFileState<Option<OpenRouterCredentials>>>,
+    custom_endpoints_auth_state: Option<WatchedCustomEndpointsDir>,
 }
 
 pub(crate) struct HotReloadProvider {
@@ -261,6 +369,7 @@ struct ReloadBaseline {
     codex_auth: Option<WatchedFileBaseline<Option<CodexCredentials>>>,
     ollama_auth: Option<WatchedFileBaseline<Option<OllamaCredentials>>>,
     openrouter_auth: Option<WatchedFileBaseline<Option<OpenRouterCredentials>>>,
+    custom_endpoints_auth: Option<CustomEndpointsDirBaseline>,
 }
 
 struct CombinedReloadOutcome {
@@ -269,6 +378,7 @@ struct CombinedReloadOutcome {
     codex_auth_outcome: Option<FileEvalOutcome<Option<CodexCredentials>>>,
     ollama_auth_outcome: Option<FileEvalOutcome<Option<OllamaCredentials>>>,
     openrouter_auth_outcome: Option<FileEvalOutcome<Option<OpenRouterCredentials>>>,
+    custom_endpoints_auth_outcome: Option<CustomEndpointsDirOutcome>,
     new_active: Option<ActiveProvider>,
 }
 
@@ -283,6 +393,7 @@ impl HotReloadProvider {
         initial_codex_creds: Option<CodexCredentials>,
         initial_ollama_creds: Option<OllamaCredentials>,
         initial_openrouter_creds: Option<OpenRouterCredentials>,
+        initial_custom_endpoints_creds: Option<CustomEndpointsCredentials>,
         active: ActiveProvider,
         env_fallback: bool,
         codex_quota_publisher: Option<CodexQuotaPublisher>,
@@ -316,122 +427,132 @@ impl HotReloadProvider {
         }
 
         let auth_dir = auth_store.auth_dir().map(Path::to_path_buf);
-        let (auth_state, codex_auth_state, ollama_auth_state, openrouter_auth_state) =
-            if let Some(ref dir) = auth_dir {
-                validate_path(dir)?;
-                let auth_stamp = inspect_auth_file_stamp(dir, GEMINI_AUTH_FILENAME);
-                if let FileStamp::Rejected(reason) = auth_stamp {
-                    let auth_path = dir.join(GEMINI_AUTH_FILENAME);
-                    return Err(match reason {
-                        RejectedReason::Symlink => {
-                            FsError::SymlinkRejected { path: auth_path }.into()
-                        }
-                        RejectedReason::NotRegularFile => {
-                            FsError::NotRegularFile { path: auth_path }.into()
-                        }
-                    });
-                }
-                let auth_raw_bytes =
-                    read_verified_auth_bytes_for_stamp(dir, GEMINI_AUTH_FILENAME, &auth_stamp)
-                        .ok()
-                        .flatten();
+        let (
+            auth_state,
+            codex_auth_state,
+            ollama_auth_state,
+            openrouter_auth_state,
+            custom_endpoints_auth_state,
+        ) = if let Some(ref dir) = auth_dir {
+            validate_path(dir)?;
+            let auth_stamp = inspect_auth_file_stamp(dir, GEMINI_AUTH_FILENAME);
+            if let FileStamp::Rejected(reason) = auth_stamp {
+                let auth_path = dir.join(GEMINI_AUTH_FILENAME);
+                return Err(match reason {
+                    RejectedReason::Symlink => FsError::SymlinkRejected { path: auth_path }.into(),
+                    RejectedReason::NotRegularFile => {
+                        FsError::NotRegularFile { path: auth_path }.into()
+                    }
+                });
+            }
+            let auth_raw_bytes =
+                read_verified_auth_bytes_for_stamp(dir, GEMINI_AUTH_FILENAME, &auth_stamp)
+                    .ok()
+                    .flatten();
 
-                let codex_stamp = inspect_auth_file_stamp(dir, CODEX_AUTH_FILENAME);
-                if let FileStamp::Rejected(reason) = codex_stamp {
-                    let codex_path = dir.join(CODEX_AUTH_FILENAME);
-                    return Err(match reason {
-                        RejectedReason::Symlink => {
-                            FsError::SymlinkRejected { path: codex_path }.into()
-                        }
-                        RejectedReason::NotRegularFile => {
-                            FsError::NotRegularFile { path: codex_path }.into()
-                        }
-                    });
-                }
-                let codex_raw_bytes =
-                    read_verified_auth_bytes_for_stamp(dir, CODEX_AUTH_FILENAME, &codex_stamp)
-                        .ok()
-                        .flatten();
+            let codex_stamp = inspect_auth_file_stamp(dir, CODEX_AUTH_FILENAME);
+            if let FileStamp::Rejected(reason) = codex_stamp {
+                let codex_path = dir.join(CODEX_AUTH_FILENAME);
+                return Err(match reason {
+                    RejectedReason::Symlink => FsError::SymlinkRejected { path: codex_path }.into(),
+                    RejectedReason::NotRegularFile => {
+                        FsError::NotRegularFile { path: codex_path }.into()
+                    }
+                });
+            }
+            let codex_raw_bytes =
+                read_verified_auth_bytes_for_stamp(dir, CODEX_AUTH_FILENAME, &codex_stamp)
+                    .ok()
+                    .flatten();
 
-                let ollama_stamp = inspect_auth_file_stamp(dir, OLLAMA_AUTH_FILENAME);
-                if let FileStamp::Rejected(reason) = ollama_stamp {
-                    let ollama_path = dir.join(OLLAMA_AUTH_FILENAME);
-                    return Err(match reason {
-                        RejectedReason::Symlink => {
-                            FsError::SymlinkRejected { path: ollama_path }.into()
-                        }
-                        RejectedReason::NotRegularFile => {
-                            FsError::NotRegularFile { path: ollama_path }.into()
-                        }
-                    });
-                }
-                let ollama_raw_bytes =
-                    read_verified_auth_bytes_for_stamp(dir, OLLAMA_AUTH_FILENAME, &ollama_stamp)
-                        .ok()
-                        .flatten();
+            let ollama_stamp = inspect_auth_file_stamp(dir, OLLAMA_AUTH_FILENAME);
+            if let FileStamp::Rejected(reason) = ollama_stamp {
+                let ollama_path = dir.join(OLLAMA_AUTH_FILENAME);
+                return Err(match reason {
+                    RejectedReason::Symlink => {
+                        FsError::SymlinkRejected { path: ollama_path }.into()
+                    }
+                    RejectedReason::NotRegularFile => {
+                        FsError::NotRegularFile { path: ollama_path }.into()
+                    }
+                });
+            }
+            let ollama_raw_bytes =
+                read_verified_auth_bytes_for_stamp(dir, OLLAMA_AUTH_FILENAME, &ollama_stamp)
+                    .ok()
+                    .flatten();
 
-                let openrouter_stamp = inspect_auth_file_stamp(dir, OPENROUTER_AUTH_FILENAME);
-                if let FileStamp::Rejected(reason) = openrouter_stamp {
-                    let openrouter_path = dir.join(OPENROUTER_AUTH_FILENAME);
-                    return Err(match reason {
-                        RejectedReason::Symlink => FsError::SymlinkRejected {
-                            path: openrouter_path,
-                        }
-                        .into(),
-                        RejectedReason::NotRegularFile => FsError::NotRegularFile {
-                            path: openrouter_path,
-                        }
-                        .into(),
-                    });
-                }
-                let openrouter_raw_bytes = read_verified_auth_bytes_for_stamp(
-                    dir,
-                    OPENROUTER_AUTH_FILENAME,
-                    &openrouter_stamp,
-                )
-                .ok()
-                .flatten();
+            let openrouter_stamp = inspect_auth_file_stamp(dir, OPENROUTER_AUTH_FILENAME);
+            if let FileStamp::Rejected(reason) = openrouter_stamp {
+                let openrouter_path = dir.join(OPENROUTER_AUTH_FILENAME);
+                return Err(match reason {
+                    RejectedReason::Symlink => FsError::SymlinkRejected {
+                        path: openrouter_path,
+                    }
+                    .into(),
+                    RejectedReason::NotRegularFile => FsError::NotRegularFile {
+                        path: openrouter_path,
+                    }
+                    .into(),
+                });
+            }
+            let openrouter_raw_bytes = read_verified_auth_bytes_for_stamp(
+                dir,
+                OPENROUTER_AUTH_FILENAME,
+                &openrouter_stamp,
+            )
+            .ok()
+            .flatten();
 
-                let opencode_go_stamp = inspect_auth_file_stamp(dir, OPENCODE_GO_AUTH_FILENAME);
-                if let FileStamp::Rejected(reason) = opencode_go_stamp {
-                    let opencode_go_path = dir.join(OPENCODE_GO_AUTH_FILENAME);
-                    return Err(match reason {
-                        RejectedReason::Symlink => FsError::SymlinkRejected {
-                            path: opencode_go_path,
-                        }
-                        .into(),
-                        RejectedReason::NotRegularFile => FsError::NotRegularFile {
-                            path: opencode_go_path,
-                        }
-                        .into(),
-                    });
-                }
+            let custom_endpoints_stamps = inspect_custom_endpoints_dir_stamps(dir);
+            let (custom_endpoints_raw_bytes, _) =
+                read_custom_endpoints_dir_raw_and_parse(dir, &custom_endpoints_stamps)?;
 
-                (
-                    Some(WatchedFileState::new(
-                        initial_gemini_creds,
-                        auth_stamp,
-                        auth_raw_bytes,
-                    )),
-                    Some(WatchedFileState::new(
-                        initial_codex_creds,
-                        codex_stamp,
-                        codex_raw_bytes,
-                    )),
-                    Some(WatchedFileState::new(
-                        initial_ollama_creds,
-                        ollama_stamp,
-                        ollama_raw_bytes,
-                    )),
-                    Some(WatchedFileState::new(
-                        initial_openrouter_creds,
-                        openrouter_stamp,
-                        openrouter_raw_bytes,
-                    )),
-                )
-            } else {
-                (None, None, None, None)
-            };
+            let opencode_go_stamp = inspect_auth_file_stamp(dir, OPENCODE_GO_AUTH_FILENAME);
+            if let FileStamp::Rejected(reason) = opencode_go_stamp {
+                let opencode_go_path = dir.join(OPENCODE_GO_AUTH_FILENAME);
+                return Err(match reason {
+                    RejectedReason::Symlink => FsError::SymlinkRejected {
+                        path: opencode_go_path,
+                    }
+                    .into(),
+                    RejectedReason::NotRegularFile => FsError::NotRegularFile {
+                        path: opencode_go_path,
+                    }
+                    .into(),
+                });
+            }
+
+            (
+                Some(WatchedFileState::new(
+                    initial_gemini_creds,
+                    auth_stamp,
+                    auth_raw_bytes,
+                )),
+                Some(WatchedFileState::new(
+                    initial_codex_creds,
+                    codex_stamp,
+                    codex_raw_bytes,
+                )),
+                Some(WatchedFileState::new(
+                    initial_ollama_creds,
+                    ollama_stamp,
+                    ollama_raw_bytes,
+                )),
+                Some(WatchedFileState::new(
+                    initial_openrouter_creds,
+                    openrouter_stamp,
+                    openrouter_raw_bytes,
+                )),
+                Some(WatchedCustomEndpointsDir::new(
+                    initial_custom_endpoints_creds,
+                    custom_endpoints_stamps,
+                    custom_endpoints_raw_bytes,
+                )),
+            )
+        } else {
+            (None, None, None, None, None)
+        };
 
         Ok(Self {
             config_path,
@@ -451,18 +572,19 @@ impl HotReloadProvider {
                 codex_auth_state,
                 ollama_auth_state,
                 openrouter_auth_state,
+                custom_endpoints_auth_state,
             }),
             reload_lock: tokio::sync::Mutex::new(()),
         })
     }
 
     pub(crate) async fn active_provider(&self) -> ActiveProvider {
-        // Immediate off-thread stat of config.json + sibling auth/{gemini,codex,ollama,openrouter}.json
+        // Immediate off-thread stat of config.json + sibling auth/{gemini,codex,ollama,openrouter,custom-endpoints}.json
         // in one blocking call so config or credential changes are observed instantaneously without
         // holding locks.
         let stat_config_path = self.config_path.clone();
         let stat_auth_dir = self.auth_dir.clone();
-        let (cfg_stamp, auth_stamp, codex_stamp, ollama_stamp, openrouter_stamp) =
+        let (cfg_stamp, auth_stamp, codex_stamp, ollama_stamp, openrouter_stamp, custom_stamp) =
             match tokio::task::spawn_blocking(move || {
                 let cfg = inspect_file_stamp(&stat_config_path);
                 let auth = stat_auth_dir
@@ -477,7 +599,10 @@ impl HotReloadProvider {
                 let openrouter = stat_auth_dir
                     .as_deref()
                     .map(|dir| inspect_auth_file_stamp(dir, OPENROUTER_AUTH_FILENAME));
-                (cfg, auth, codex, ollama, openrouter)
+                let custom = stat_auth_dir
+                    .as_deref()
+                    .map(inspect_custom_endpoints_dir_stamps);
+                (cfg, auth, codex, ollama, openrouter, custom)
             })
             .await
             {
@@ -491,7 +616,7 @@ impl HotReloadProvider {
                 }
             };
 
-        let (cfg_dec, auth_dec, codex_dec, ollama_dec, openrouter_dec) = {
+        let (cfg_dec, auth_dec, codex_dec, ollama_dec, openrouter_dec, custom_dec) = {
             let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
             let cfg_dec = guard.config_state.fast_check(&cfg_stamp);
             let auth_dec = match (&guard.auth_state, &auth_stamp) {
@@ -510,15 +635,33 @@ impl HotReloadProvider {
                 (Some(st), Some(stamp)) => st.fast_check(stamp),
                 _ => FileFastDecision::Cached,
             };
+            let custom_dec = match (&guard.custom_endpoints_auth_state, &custom_stamp) {
+                (Some(st), Some(stamps)) => {
+                    if st.needs_reload(stamps) {
+                        FileFastDecision::NeedsReload
+                    } else {
+                        FileFastDecision::Cached
+                    }
+                }
+                _ => FileFastDecision::Cached,
+            };
             if cfg_dec == FileFastDecision::Cached
                 && auth_dec == FileFastDecision::Cached
                 && codex_dec == FileFastDecision::Cached
                 && ollama_dec == FileFastDecision::Cached
                 && openrouter_dec == FileFastDecision::Cached
+                && custom_dec == FileFastDecision::Cached
             {
                 return guard.active.clone();
             }
-            (cfg_dec, auth_dec, codex_dec, ollama_dec, openrouter_dec)
+            (
+                cfg_dec,
+                auth_dec,
+                codex_dec,
+                ollama_dec,
+                openrouter_dec,
+                custom_dec,
+            )
         };
 
         if cfg_dec != FileFastDecision::NeedsReload
@@ -526,6 +669,7 @@ impl HotReloadProvider {
             && codex_dec != FileFastDecision::NeedsReload
             && ollama_dec != FileFastDecision::NeedsReload
             && openrouter_dec != FileFastDecision::NeedsReload
+            && custom_dec != FileFastDecision::NeedsReload
         {
             let verify_cfg = matches!(cfg_dec, FileFastDecision::VerifySameStampBytes { .. })
                 .then(|| (self.config_path.clone(), cfg_stamp.clone()));
@@ -544,6 +688,7 @@ impl HotReloadProvider {
             )
             .then(|| self.auth_dir.clone().zip(openrouter_stamp.clone()))
             .flatten();
+            let verify_custom: Option<(PathBuf, BTreeMap<String, FileStamp>)> = None;
 
             let verify_res = tokio::task::spawn_blocking(move || {
                 let cfg_bytes = verify_cfg.map(|(path, stamp)| {
@@ -561,12 +706,15 @@ impl HotReloadProvider {
                 let openrouter_bytes = verify_openrouter.map(|(dir, stamp)| {
                     read_verified_auth_bytes_for_stamp(&dir, OPENROUTER_AUTH_FILENAME, &stamp)
                 });
+                let custom_bytes: Option<Result<Option<Vec<u8>>, CoreError>> =
+                    verify_custom.map(|_| Ok(None));
                 (
                     cfg_bytes,
                     auth_bytes,
                     codex_bytes,
                     ollama_bytes,
                     openrouter_bytes,
+                    custom_bytes,
                 )
             })
             .await;
@@ -578,6 +726,7 @@ impl HotReloadProvider {
                     codex_bytes_opt,
                     ollama_bytes_opt,
                     openrouter_bytes_opt,
+                    custom_bytes_opt,
                 )) => {
                     let guard = self.inner.read().unwrap_or_else(|e| e.into_inner());
                     let cfg_ok = match (cfg_dec, cfg_bytes_opt) {
@@ -647,7 +796,9 @@ impl HotReloadProvider {
                         ) => st.matches_cached_bytes(stamp, &bytes, match_failed_bytes),
                         _ => false,
                     };
-                    if cfg_ok && auth_ok && codex_ok && ollama_ok && openrouter_ok {
+                    let custom_ok = matches!(custom_dec, FileFastDecision::Cached);
+                    let _ = custom_bytes_opt;
+                    if cfg_ok && auth_ok && codex_ok && ollama_ok && openrouter_ok && custom_ok {
                         return guard.active.clone();
                     }
                 }
@@ -743,6 +894,12 @@ impl HotReloadProvider {
                 .openrouter_auth_state
                 .as_ref()
                 .map(WatchedFileState::snapshot_baseline),
+            custom_endpoints_auth: guard.custom_endpoints_auth_state.as_ref().map(|st| {
+                CustomEndpointsDirBaseline {
+                    stamps: st.stamps.clone(),
+                    raw_bytes: st.raw_bytes.clone(),
+                }
+            }),
         }
     }
 
@@ -769,6 +926,17 @@ impl HotReloadProvider {
             outcome.openrouter_auth_outcome,
         ) {
             openrouter_state.apply_outcome(openrouter_outcome);
+        }
+        if let (Some(custom_state), Some(outcome)) = (
+            &mut guard.custom_endpoints_auth_state,
+            outcome.custom_endpoints_auth_outcome,
+        ) {
+            custom_state.checked_at = Instant::now();
+            if outcome.changed {
+                custom_state.stamps = outcome.stamps;
+                custom_state.raw_bytes = outcome.raw_bytes;
+                custom_state.value = outcome.creds;
+            }
         }
         if let Some(new_active) = outcome.new_active {
             guard.active = new_active;
@@ -1028,6 +1196,39 @@ fn evaluate_reload(
         _ => None,
     };
 
+    let mut custom_endpoints_auth_outcome = match (
+        auth_dir.as_deref(),
+        baseline.custom_endpoints_auth.as_ref(),
+    ) {
+        (Some(dir), Some(prev)) => {
+            let stamps = inspect_custom_endpoints_dir_stamps(dir);
+            match read_custom_endpoints_dir_raw_and_parse(dir, &stamps) {
+                Ok((raw_bytes, creds)) => {
+                    let changed = stamps != prev.stamps || raw_bytes != prev.raw_bytes;
+                    Some(CustomEndpointsDirOutcome {
+                        changed,
+                        stamps,
+                        raw_bytes,
+                        creds,
+                    })
+                }
+                Err(err) => {
+                    tracing::warn!(
+                        error = %err,
+                        "custom endpoint auth file reload rejected; retaining previous credentials"
+                    );
+                    Some(CustomEndpointsDirOutcome {
+                        changed: false,
+                        stamps: prev.stamps.clone(),
+                        raw_bytes: prev.raw_bytes.clone(),
+                        creds: None,
+                    })
+                }
+            }
+        }
+        _ => None,
+    };
+
     let cfg_changed = config_outcome.changed_value();
     let auth_changed = auth_outcome
         .as_ref()
@@ -1041,12 +1242,16 @@ fn evaluate_reload(
     let openrouter_changed = openrouter_auth_outcome
         .as_ref()
         .is_some_and(FileEvalOutcome::changed_value);
+    let custom_endpoints_changed = custom_endpoints_auth_outcome
+        .as_ref()
+        .is_some_and(|o| o.changed);
 
     let new_active = if cfg_changed
         || auth_changed
         || codex_changed
         || ollama_changed
         || openrouter_changed
+        || custom_endpoints_changed
     {
         let effective_config = config_outcome.effective_value(&baseline.config.value);
         let fallback_memory_creds;
@@ -1105,6 +1310,7 @@ fn evaluate_reload(
             ollama_changed || baseline.ollama_auth.is_none(),
             effective_openrouter_creds.as_ref(),
             openrouter_changed || baseline.openrouter_auth.is_none(),
+            custom_endpoints_changed || baseline.custom_endpoints_auth.is_none(),
             env_fallback,
             codex_quota_publisher,
             openrouter_cost_observer,
@@ -1138,6 +1344,11 @@ fn evaluate_reload(
                     openrouter_auth_outcome = openrouter_auth_outcome
                         .map(FileEvalOutcome::into_failed_after_rebuild_error);
                 }
+                if custom_endpoints_changed
+                    && let Some(outcome) = custom_endpoints_auth_outcome.as_mut()
+                {
+                    outcome.changed = false;
+                }
                 None
             }
         }
@@ -1151,6 +1362,7 @@ fn evaluate_reload(
         codex_auth_outcome,
         ollama_auth_outcome,
         openrouter_auth_outcome,
+        custom_endpoints_auth_outcome,
         new_active,
     }
 }

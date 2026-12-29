@@ -4604,11 +4604,12 @@ fn model_icon_families_enforce_svg_allowlist_encoding_caps_and_wcag_contrast() {
         (ModelIconFamily::Xai, ("#18181B", "#F4F4F5")),
         (ModelIconFamily::LongCat, ("#18181B", "#F4F4F5")),
         (ModelIconFamily::Reflection, ("#1E3207", "#84CC16")),
+        (ModelIconFamily::Custom, ("#18181B", "#F4F4F5")),
     ]);
 
-    assert_eq!(ModelIconFamily::ALL.len(), 21);
+    assert_eq!(ModelIconFamily::ALL.len(), 22);
     let unique_families: HashSet<ModelIconFamily> = ModelIconFamily::ALL.into_iter().collect();
-    assert_eq!(unique_families.len(), 21);
+    assert_eq!(unique_families.len(), 22);
 
     for family in ModelIconFamily::ALL {
         assert_eq!(
@@ -7020,4 +7021,539 @@ fn merge_available_models_sets_supports_thought_circulation_when_upstream_models
         parsed_omitted["models"]["companion/gemini-4-neon-high"]["supportsThoughtCirculation"],
         true
     );
+}
+
+#[test]
+fn custom_openai_catalog_uses_m1200_band_with_zero_drift_to_existing_providers() {
+    use companion_core::{CustomEndpointConfig, LocalOllamaModelInfo};
+
+    let mut busy_models = Map::new();
+    for m in [334, 700, 800, 900, 1000, 1100, 1200] {
+        busy_models.insert(
+            format!("occupied-{m}"),
+            json!({
+                "model": format!("MODEL_PLACEHOLDER_M{m}"),
+                "displayName": format!("Occupied {m}")
+            }),
+        );
+    }
+    let upstream = json!({
+        "models": Value::Object(busy_models),
+        "groupedModels": {},
+        "agentModelSorts": [{
+            "displayName": "Recommended",
+            "groups": [{ "displayName": "Models", "modelIds": ["occupied-334"] }]
+        }]
+    });
+    let upstream_bytes = serde_json::to_vec(&upstream).unwrap();
+
+    let gemini = vec!["gemini-4-carbon".to_string()];
+    let ollama = vec!["gemma4:31b".to_string()];
+    let openrouter = vec!["anthropic/claude-sonnet-5.5".to_string()];
+    let opencode_go = vec!["ocgo-deepseek-v4.1-flash".to_string()];
+    let local_models = vec!["qwen3:32b".to_string()];
+    let mut local_meta = HashMap::new();
+    local_meta.insert(
+        "qwen3:32b".to_string(),
+        LocalOllamaModelInfo {
+            id: "qwen3:32b".to_string(),
+            display_name: "qwen3:32b".to_string(),
+            context_window: Some(40_960),
+            size_bytes: None,
+            parameter_size: None,
+            quantization_level: None,
+            family: Some("qwen3".to_string()),
+            supports_tools: true,
+            supports_vision: false,
+            supports_thinking: true,
+            thinking_levels: Vec::new(),
+            thinking_default: Some("on".to_string()),
+            thinking_allow_disable: true,
+        },
+    );
+
+    let baseline_bytes = merge_available_models_with_ollama_local(
+        &upstream_bytes,
+        &gemini,
+        "gemini-4-carbon",
+        &[],
+        "gpt-6.2-sol",
+        &ollama,
+        "gemma4:31b",
+        &openrouter,
+        &HashMap::new(),
+        &opencode_go,
+        &local_models,
+        &local_meta,
+        None,
+    )
+    .expect("baseline merge");
+    let baseline: Value = serde_json::from_slice(&baseline_bytes).unwrap();
+
+    let custom_endpoints = vec![
+        CustomEndpointConfig {
+            id: "deepseek".to_string(),
+            name: "DeepSeek".to_string(),
+            base_url: "https://api.deepseek.com/v1".to_string(),
+            enabled: true,
+            preset: Some("deepseek".to_string()),
+            enabled_models: vec!["deepseek-reasoner".to_string(), "deepseek-chat".to_string()],
+            manual_models: Vec::new(),
+            model_metadata: Default::default(),
+            session_id_header: companion_core::DEFAULT_CUSTOM_SESSION_ID_HEADER.to_string(),
+            timeout_secs: 600,
+            capabilities: None,
+        },
+        CustomEndpointConfig {
+            id: "vllm".to_string(),
+            name: "Local vLLM".to_string(),
+            base_url: "http://127.0.0.1:8000/v1".to_string(),
+            enabled: true,
+            preset: None,
+            enabled_models: vec!["meta-llama/Llama-3.3:70b".to_string()],
+            manual_models: Vec::new(),
+            model_metadata: Default::default(),
+            session_id_header: companion_core::DEFAULT_CUSTOM_SESSION_ID_HEADER.to_string(),
+            timeout_secs: 600,
+            capabilities: None,
+        },
+    ];
+
+    let merged_bytes = merge_available_models_with_custom_endpoints(
+        &upstream_bytes,
+        &gemini,
+        "gemini-4-carbon",
+        &[],
+        "gpt-6.2-sol",
+        &ollama,
+        "gemma4:31b",
+        &openrouter,
+        &HashMap::new(),
+        &opencode_go,
+        &local_models,
+        &local_meta,
+        None,
+        None,
+        &custom_endpoints,
+    )
+    .expect("custom merge");
+    let merged: Value = serde_json::from_slice(&merged_bytes).unwrap();
+
+    // Every existing provider's model entry and slot assignment must be 100% immutable.
+    let baseline_models = baseline["models"].as_object().unwrap();
+    let merged_models = merged["models"].as_object().unwrap();
+    for (key, val) in baseline_models {
+        assert_eq!(
+            merged_models.get(key),
+            Some(val),
+            "existing model {key} shifted when custom endpoints were injected"
+        );
+    }
+
+    // Custom models must land strictly in M1201..=M1299 (avoiding occupied M1200) with unique slots.
+    let custom_keys = [
+        "companion/custom--deepseek--deepseek-reasoner",
+        "companion/custom--deepseek--deepseek-chat",
+        "companion/custom--vllm--meta-llama~sLlama-3.3~c70b",
+    ];
+    let mut custom_slots = HashSet::new();
+    for key in custom_keys {
+        let slot = merged_models[key]["model"].as_str().expect("custom slot");
+        let n = placeholder_number(slot);
+        assert!(
+            (1201..=1299).contains(&n),
+            "custom model {key} got slot M{n} outside M1201..=M1299"
+        );
+        assert!(custom_slots.insert(n), "duplicate custom slot M{n}");
+    }
+
+    // Reordering endpoints keeps identical deterministic slot assignments.
+    let reversed = vec![custom_endpoints[1].clone(), custom_endpoints[0].clone()];
+    let reversed_bytes = merge_available_models_with_custom_endpoints(
+        &upstream_bytes,
+        &[],
+        "",
+        &[],
+        "",
+        &[],
+        "",
+        &[],
+        &HashMap::new(),
+        &[],
+        &[],
+        &HashMap::new(),
+        None,
+        None,
+        &reversed,
+    )
+    .expect("reversed merge");
+    let reversed_val: Value = serde_json::from_slice(&reversed_bytes).unwrap();
+    for key in custom_keys {
+        assert_eq!(
+            reversed_val["models"][key]["model"], merged_models[key]["model"],
+            "slot assignment for {key} must be independent of endpoint order"
+        );
+    }
+
+    // Band exhaustion: fill 99 slots in M1200..=M1299 (leaving only M1299), admit 1 model, skip excess cleanly.
+    let full_upstream = catalog_with_occupied_slots(1200..=1298);
+    let partial_bytes = merge_available_models_with_custom_endpoints(
+        &full_upstream,
+        &[],
+        "",
+        &[],
+        "",
+        &[],
+        "",
+        &[],
+        &HashMap::new(),
+        &[],
+        &[],
+        &HashMap::new(),
+        None,
+        None,
+        &custom_endpoints,
+    )
+    .expect("band full merge");
+    let partial: Value = serde_json::from_slice(&partial_bytes).unwrap();
+    let admitted: Vec<_> = partial["models"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(k, _)| k.starts_with("companion/custom--"))
+        .collect();
+    assert_eq!(admitted.len(), 1);
+    assert_eq!(
+        admitted[0].0,
+        "companion/custom--deepseek--deepseek-reasoner"
+    );
+    assert_eq!(admitted[0].1["model"], "MODEL_PLACEHOLDER_M1299");
+}
+
+#[test]
+fn custom_openai_catalog_emits_full_model_details_parity_and_respects_capabilities() {
+    use companion_core::{
+        ChatCompletionCapabilities, CustomEndpointConfig, CustomManualModelConfig,
+        CustomMaxTokensField, CustomReasoningEchoField, CustomReasoningRequestFormat,
+    };
+
+    let upstream = json!({
+        "models": {},
+        "agentModelSorts": [{
+            "displayName": "Recommended",
+            "groups": [{ "displayName": "Models", "modelIds": [] }]
+        }]
+    });
+    let upstream_bytes = serde_json::to_vec(&upstream).unwrap();
+
+    let endpoints = vec![
+        CustomEndpointConfig {
+            id: "deepseek".to_string(),
+            name: "DeepSeek".to_string(),
+            base_url: "https://api.deepseek.com/v1".to_string(),
+            enabled: true,
+            preset: Some("deepseek".to_string()),
+            enabled_models: vec!["deepseek-reasoner".to_string(), "deepseek-chat".to_string()],
+            manual_models: vec![CustomManualModelConfig {
+                id: "deepseek-reasoner".to_string(),
+                display_name: Some("DeepSeek R1".to_string()),
+            }],
+            model_metadata: Default::default(),
+            session_id_header: companion_core::DEFAULT_CUSTOM_SESSION_ID_HEADER.to_string(),
+            timeout_secs: 600,
+            capabilities: None,
+        },
+        CustomEndpointConfig {
+            id: "vllm".to_string(),
+            name: "vLLM Gateway".to_string(),
+            base_url: "http://127.0.0.1:8000/v1".to_string(),
+            enabled: true,
+            preset: None,
+            enabled_models: vec!["org/custom--model:v1".to_string()],
+            manual_models: Vec::new(),
+            model_metadata: Default::default(),
+            session_id_header: companion_core::DEFAULT_CUSTOM_SESSION_ID_HEADER.to_string(),
+            timeout_secs: 300,
+            capabilities: Some(ChatCompletionCapabilities {
+                reasoning_text_echo_field: None,
+                reasoning_request_format: CustomReasoningRequestFormat::None,
+                max_tokens_field: CustomMaxTokensField::MaxTokens,
+                send_stream_options_include_usage: true,
+                repair_stringified_tool_args: false,
+            }),
+        },
+        CustomEndpointConfig {
+            id: "disabled-ep".to_string(),
+            name: "Disabled".to_string(),
+            base_url: "https://example.com/v1".to_string(),
+            enabled: false,
+            preset: None,
+            enabled_models: vec!["hidden-model".to_string()],
+            manual_models: Vec::new(),
+            model_metadata: Default::default(),
+            session_id_header: companion_core::DEFAULT_CUSTOM_SESSION_ID_HEADER.to_string(),
+            timeout_secs: 600,
+            capabilities: Some(ChatCompletionCapabilities {
+                reasoning_text_echo_field: Some(CustomReasoningEchoField::Reasoning),
+                ..ChatCompletionCapabilities::default()
+            }),
+        },
+    ];
+
+    let merged_bytes = merge_available_models_with_custom_endpoints(
+        &upstream_bytes,
+        &[],
+        "",
+        &[],
+        "",
+        &[],
+        "",
+        &[],
+        &HashMap::new(),
+        &[],
+        &[],
+        &HashMap::new(),
+        None,
+        None,
+        &endpoints,
+    )
+    .expect("merge custom endpoints");
+    let merged: Value = serde_json::from_slice(&merged_bytes).unwrap();
+    let models = merged["models"].as_object().unwrap();
+
+    // Disabled endpoint must be omitted completely.
+    assert!(!models.contains_key("companion/custom--disabled-ep--hidden-model"));
+
+    let reasoner = &models["companion/custom--deepseek--deepseek-reasoner"];
+    assert_eq!(reasoner["displayName"], "DeepSeek R1 (DeepSeek)");
+    assert_eq!(
+        reasoner["modelUrl"],
+        "gemini-api://custom--deepseek--deepseek-reasoner"
+    );
+    assert_eq!(reasoner["maxTokens"], 128_000);
+    assert_eq!(reasoner["maxOutputTokens"], 32_768);
+    assert_eq!(reasoner["supportsThinking"], true);
+    assert_eq!(reasoner["supportsThoughtCirculation"], true);
+    assert_eq!(reasoner["supportsImages"], false);
+    assert_eq!(reasoner["supportsVideo"], false);
+    assert_eq!(reasoner["supportsPdf"], false);
+    assert_eq!(
+        reasoner["supportedMimeTypes"],
+        json!({ "text/plain": true })
+    );
+    assert_eq!(reasoner["apiProvider"], "API_PROVIDER_GOOGLE_GEMINI");
+    assert_eq!(reasoner["modelProvider"], "MODEL_PROVIDER_GOOGLE");
+    assert_eq!(reasoner["toolFormatterType"], "TOOL_FORMATTER_TYPE_NONE");
+    assert_eq!(reasoner["quotaInfo"], json!({ "remainingFraction": 1.0 }));
+    assert_eq!(
+        reasoner["iconDetails"],
+        super::icons::model_icon_details_json(super::icons::ModelIconFamily::DeepSeek)
+    );
+    let checkpointer_raw = reasoner["modelExperiments"]["experiments"]
+        ["CASCADE_USE_EXPERIMENT_CHECKPOINTER"]["stringValue"]
+        .as_str()
+        .expect("checkpointer stringValue");
+    let checkpointer: Value = serde_json::from_str(checkpointer_raw).unwrap();
+    assert_eq!(
+        checkpointer["maxTokenLimit"],
+        companion_core::compute_compaction_window(128_000, 32_768)
+    );
+
+    let chat = &models["companion/custom--deepseek--deepseek-chat"];
+    assert_eq!(chat["displayName"], "deepseek-chat (DeepSeek)");
+
+    let vllm = &models["companion/custom--vllm--org~scustom--model~cv1"];
+    assert_eq!(vllm["displayName"], "org/custom--model:v1 (vLLM Gateway)");
+    assert_eq!(
+        vllm["modelUrl"],
+        "gemini-api://custom--vllm--org~scustom--model~cv1"
+    );
+    assert_eq!(vllm["supportsThinking"], false);
+    assert!(vllm.get("supportsThoughtCirculation").is_none());
+    assert_eq!(
+        vllm["iconDetails"],
+        super::icons::model_icon_details_json(super::icons::ModelIconFamily::Custom)
+    );
+
+    let sort_ids: Vec<&str> = merged["agentModelSorts"][0]["groups"][0]["modelIds"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(Value::as_str)
+        .collect();
+    assert_eq!(
+        sort_ids,
+        vec![
+            "companion/custom--deepseek--deepseek-reasoner",
+            "companion/custom--deepseek--deepseek-chat",
+            "companion/custom--vllm--org~scustom--model~cv1",
+        ]
+    );
+}
+
+#[test]
+fn custom_openai_catalog_emits_grouped_thinking_levels_and_metadata_only_when_reported() {
+    let mut model_metadata = std::collections::BTreeMap::new();
+    model_metadata.insert(
+        "deepseek-flash".to_string(),
+        companion_core::CustomModelMetadata {
+            display_name: Some("DeepSeek-V4.1-Flash".to_string()),
+            context_window: Some(1_048_576),
+            max_output_tokens: Some(393_216),
+            supports_images: Some(true),
+            effort_levels: vec![
+                companion_core::RoutingEffort::Low,
+                companion_core::RoutingEffort::High,
+                companion_core::RoutingEffort::Max,
+            ],
+            default_effort: Some(companion_core::RoutingEffort::High),
+        },
+    );
+    let custom_endpoints = vec![companion_core::CustomEndpointConfig {
+        id: "deepseek".to_string(),
+        name: "DeepSeek".to_string(),
+        base_url: "https://api.deepseek.com/v1".to_string(),
+        enabled: true,
+        preset: Some("deepseek".to_string()),
+        enabled_models: vec!["deepseek-flash".to_string(), "deepseek-flat".to_string()],
+        manual_models: Vec::new(),
+        model_metadata,
+        timeout_secs: 600,
+        session_id_header: companion_core::DEFAULT_CUSTOM_SESSION_ID_HEADER.to_string(),
+        capabilities: None,
+    }];
+
+    let upstream = json!({
+        "models": {},
+        "groupedModels": {},
+        "agentModelSorts": [{
+            "groups": [{ "modelIds": [] }]
+        }]
+    });
+    let merged_bytes = merge_available_models_with_custom_endpoints(
+        &serde_json::to_vec(&upstream).unwrap(),
+        &[],
+        "",
+        &[],
+        "",
+        &[],
+        "",
+        &[],
+        &HashMap::new(),
+        &[],
+        &[],
+        &HashMap::new(),
+        None,
+        None,
+        &custom_endpoints,
+    )
+    .unwrap();
+    let merged: Value = serde_json::from_slice(&merged_bytes).unwrap();
+    let models = merged["models"].as_object().unwrap();
+    let grouped = merged["groupedModels"].as_object().unwrap();
+
+    // Effort-bearing model expands into 3 variants inside M1200..=M1299 and groupedModels.
+    let base_id = "companion/custom--deepseek--deepseek-flash";
+    assert!(!models.contains_key(base_id));
+    let group = grouped.get(base_id).expect("groupedModels entry");
+    assert_eq!(group["displayName"], "DeepSeek-V4.1-Flash (DeepSeek)");
+    assert_eq!(group["defaultThinkingSuffix"], "high");
+    assert_eq!(
+        group["supportedThinkingLevels"],
+        json!([
+            { "thinkingSuffix": "low", "thinkingDisplayName": "Low" },
+            { "thinkingSuffix": "high", "thinkingDisplayName": "High" },
+            { "thinkingSuffix": "max", "thinkingDisplayName": "Max" }
+        ])
+    );
+
+    for (suffix, slug_eff, level) in [("low", "elow", 1), ("high", "ehigh", 3), ("max", "emax", 6)]
+    {
+        let variant = &models[&format!("{base_id}-{suffix}")];
+        assert_eq!(
+            variant["modelUrl"],
+            format!("gemini-api://custom--deepseek--deepseek-flash~{slug_eff}")
+        );
+        assert_eq!(variant["thinkingLevel"], level);
+        assert_eq!(variant["maxTokens"], 1_048_576);
+        assert_eq!(variant["maxOutputTokens"], 128_000);
+        assert_eq!(variant["supportsImages"], true);
+        assert_eq!(variant["supportedMimeTypes"]["image/png"], true);
+        let enum_num: u32 = variant["model"]
+            .as_str()
+            .unwrap()
+            .strip_prefix("MODEL_PLACEHOLDER_M")
+            .unwrap()
+            .parse()
+            .unwrap();
+        assert!((1200..=1299).contains(&enum_num));
+    }
+
+    // Flat model without reported effort_levels stays a single ungrouped entry.
+    let flat_id = "companion/custom--deepseek--deepseek-flat";
+    assert!(models.contains_key(flat_id));
+    assert!(!grouped.contains_key(flat_id));
+    assert_eq!(models[flat_id]["supportsImages"], false);
+    assert_eq!(models[flat_id]["maxTokens"], 128_000);
+    assert_eq!(models[flat_id]["maxOutputTokens"], 32_768);
+}
+
+#[test]
+fn custom_openai_icon_family_maps_vendors_and_falls_back_to_custom() {
+    use super::icons::{ModelIconFamily, custom_openai_icon_family};
+
+    let cases = [
+        ("deepseek-reasoner", ModelIconFamily::DeepSeek),
+        ("deepseek-ai/DeepSeek-V3", ModelIconFamily::DeepSeek),
+        ("gpt-4o", ModelIconFamily::OpenAi),
+        ("openai/gpt-4.1-mini", ModelIconFamily::OpenAi),
+        ("o1", ModelIconFamily::OpenAi),
+        ("o3-mini", ModelIconFamily::OpenAi),
+        ("o4-mini", ModelIconFamily::OpenAi),
+        ("claude-sonnet-4-5", ModelIconFamily::Claude),
+        ("anthropic/claude-3.7-sonnet", ModelIconFamily::Claude),
+        ("qwen-max", ModelIconFamily::Qwen),
+        ("Qwen/Qwen2.5-72B-Instruct", ModelIconFamily::Qwen),
+        ("llama-3.3-70b-instruct", ModelIconFamily::Meta),
+        ("meta-llama/Llama-3.3-70B", ModelIconFamily::Meta),
+        ("meta-llama-3-8b", ModelIconFamily::Meta),
+        ("mistral-large-latest", ModelIconFamily::Mistral),
+        ("mistralai/Mistral-Small", ModelIconFamily::Mistral),
+        ("kimi-k2", ModelIconFamily::Kimi),
+        ("moonshot-v1-8k", ModelIconFamily::Kimi),
+        ("moonshotai/kimi-k2-0905", ModelIconFamily::Kimi),
+        ("glm-4.5", ModelIconFamily::Zai),
+        ("z-ai/glm-5", ModelIconFamily::Zai),
+        ("zai-org/chat-4", ModelIconFamily::Zai),
+        ("MiniMax-M2.5", ModelIconFamily::MiniMax),
+        ("grok-3", ModelIconFamily::Xai),
+        ("x-ai/grok-4", ModelIconFamily::Xai),
+        ("gemma-3-27b", ModelIconFamily::Gemma),
+        ("gemini-2.5-pro", ModelIconFamily::Gemini),
+        (
+            "companion/custom--deepseek--deepseek-reasoner",
+            ModelIconFamily::DeepSeek,
+        ),
+        (
+            "models/custom--vllm--meta-llama~sLlama-3.3~c70b",
+            ModelIconFamily::Meta,
+        ),
+        ("my-private-model", ModelIconFamily::Custom),
+        ("acme/internal-70b", ModelIconFamily::Custom),
+        ("gptx", ModelIconFamily::Custom),
+        ("o3x", ModelIconFamily::Custom),
+        ("claudette", ModelIconFamily::Custom),
+        ("grokked", ModelIconFamily::Custom),
+        ("glmx", ModelIconFamily::Custom),
+    ];
+
+    for (input, expected) in cases {
+        let actual = custom_openai_icon_family(input);
+        assert_ne!(
+            actual,
+            ModelIconFamily::OpenCode,
+            "custom icon family must never fall back to OpenCode for {input:?}"
+        );
+        assert_eq!(actual, expected, "unexpected icon family for {input:?}");
+    }
 }

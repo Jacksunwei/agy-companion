@@ -1,12 +1,14 @@
 use std::collections::{HashMap, HashSet};
 
 use companion_core::{
-    CURATED_CODEX_MODELS, CURATED_OLLAMA_MODELS, CURATED_OPENROUTER_MODELS, LocalOllamaModelInfo,
-    OllamaThinkingSupport, OpenRouterReasoningEffort, find_curated_ollama_model,
-    find_curated_openrouter_model, is_codex_model, is_ollama_model, is_opencode_go_model,
-    is_supported_gemini_model, model_capability_sort_key, normalize_ollama_config_model_id,
-    normalize_openrouter_config_model_id, opencode_go_picker_efforts, opencode_go_upstream_model,
-    validate_ollama_local_model_id, validate_openrouter_config_model_id,
+    CURATED_CODEX_MODELS, CURATED_OLLAMA_MODELS, CURATED_OPENROUTER_MODELS, CustomEndpointConfig,
+    LocalOllamaModelInfo, OllamaThinkingSupport, OpenRouterReasoningEffort, RoutingEffort,
+    find_curated_ollama_model, find_curated_openrouter_model, is_codex_model, is_ollama_model,
+    is_opencode_go_model, is_supported_gemini_model, model_capability_sort_key,
+    normalize_ollama_config_model_id, normalize_openrouter_config_model_id,
+    opencode_go_picker_efforts, opencode_go_upstream_model, validate_custom_endpoint_id,
+    validate_custom_endpoint_model_slug, validate_custom_model_id, validate_ollama_local_model_id,
+    validate_openrouter_config_model_id,
 };
 use serde_json::{Map, Value};
 
@@ -71,6 +73,13 @@ const OLLAMA_OFF_SLOT_TABLE: &[(&str, u32)] = &[
     ("muse-spark-open-off", 3),
 ];
 
+// Disjoint Custom OpenAI-compatible placeholder enum band (`MODEL_PLACEHOLDER_M1200..=M1299`,
+// 100 slots), immediately above Ollama Off (`M1100..=M1199`). Keeps every existing band
+// `M334..=M1199` 100% immutable.
+pub(super) const CUSTOM_OPENAI_ENUM_START: u32 = 1200;
+pub(super) const CUSTOM_OPENAI_ENUM_END: u32 = 1299;
+const CUSTOM_OPENAI_ENUM_SPAN: u32 = CUSTOM_OPENAI_ENUM_END - CUSTOM_OPENAI_ENUM_START + 1;
+
 fn is_ollama_off_band_key(variant_key: &str) -> bool {
     OLLAMA_OFF_SLOT_TABLE
         .iter()
@@ -104,6 +113,14 @@ pub(super) struct ThinkingVariant {
 
 // Values match Antigravity defaultmodels/gemini_models.go & genaisdk.toGenaiThinkingLevel:
 // Low = 1, Medium = 2, High = 3, Max = 6, XHigh = 7.
+const MINIMAL_VARIANT: ThinkingVariant = ThinkingVariant {
+    suffix: "minimal",
+    label_effort: "Minimal",
+    grouped_display_name: "Minimal",
+    supports_thinking: true,
+    thinking_level: Some(1),
+};
+
 const LOW_VARIANT: ThinkingVariant = ThinkingVariant {
     suffix: "low",
     label_effort: "Low",
@@ -503,6 +520,135 @@ pub(super) fn assign_ollama_local_placeholder_enums(
         if let Some(slot) = claim_range_slot(
             OLLAMA_LOCAL_ENUM_START,
             OLLAMA_LOCAL_ENUM_SPAN,
+            preferred,
+            &mut used,
+        ) {
+            assigned.insert(key, slot);
+        }
+    }
+    assigned
+}
+
+pub(super) struct SelectedCustomModel<'a> {
+    pub(super) endpoint: &'a CustomEndpointConfig,
+    pub(super) model_id: String,
+    pub(super) slot_key: String,
+}
+
+pub(super) fn select_custom_openai_models<'a>(
+    custom_endpoints: &'a [CustomEndpointConfig],
+) -> Vec<SelectedCustomModel<'a>> {
+    let mut selected = Vec::new();
+    let mut seen_endpoints: HashSet<&str> = HashSet::new();
+    for endpoint in custom_endpoints {
+        if !endpoint.enabled || validate_custom_endpoint_id(&endpoint.id).is_err() {
+            continue;
+        }
+        if !seen_endpoints.insert(endpoint.id.as_str()) {
+            continue;
+        }
+        let mut seen_models: HashSet<String> =
+            HashSet::with_capacity(endpoint.enabled_models.len());
+        for raw in &endpoint.enabled_models {
+            let Ok(clean_id) = validate_custom_model_id(raw) else {
+                continue;
+            };
+            if validate_custom_endpoint_model_slug(&endpoint.id, &clean_id).is_err() {
+                continue;
+            }
+            if !seen_models.insert(clean_id.clone()) {
+                continue;
+            }
+            let slot_key = format!("custom--{}--{clean_id}", endpoint.id);
+            selected.push(SelectedCustomModel {
+                endpoint,
+                model_id: clean_id,
+                slot_key,
+            });
+        }
+    }
+    selected
+}
+
+pub(super) fn custom_openai_variants_for_model(
+    endpoint: &CustomEndpointConfig,
+    model_id: &str,
+) -> Vec<&'static ThinkingVariant> {
+    let Some(meta) = endpoint.model_metadata.get(model_id) else {
+        return Vec::new();
+    };
+    let mut out = Vec::with_capacity(meta.effort_levels.len());
+    for effort in &meta.effort_levels {
+        let variant = match effort {
+            RoutingEffort::Off => &OFF_VARIANT,
+            RoutingEffort::On => &ON_VARIANT,
+            RoutingEffort::Minimal => &MINIMAL_VARIANT,
+            RoutingEffort::Low => &LOW_VARIANT,
+            RoutingEffort::Medium => &MEDIUM_VARIANT,
+            RoutingEffort::High => &HIGH_VARIANT,
+            RoutingEffort::XHigh => &XHIGH_VARIANT,
+            RoutingEffort::Max => &MAX_VARIANT,
+        };
+        out.push(variant);
+    }
+    out
+}
+
+pub(super) fn custom_openai_slot_keys(
+    endpoint: &CustomEndpointConfig,
+    model_id: &str,
+    slot_key: &str,
+) -> Vec<String> {
+    let variants = custom_openai_variants_for_model(endpoint, model_id);
+    if variants.is_empty() {
+        vec![slot_key.to_string()]
+    } else {
+        variants
+            .iter()
+            .map(|variant| format!("{slot_key}-{}", variant.suffix))
+            .collect()
+    }
+}
+
+/// Assigns deterministic placeholder enums for Custom OpenAI-compatible models inside
+/// `M1200..=M1299`:
+/// - Models are admitted atomically (all effort variants or none) in configured order up to the
+///   remaining free slots in `M1200..=M1299`.
+/// - Each slot key hashes via FNV-1a with linear probing over `M1200..=M1299`, never colliding
+///   with any enum already present in `used_enums`.
+pub(super) fn assign_custom_openai_placeholder_enums(
+    selected_models: &[SelectedCustomModel<'_>],
+    used_enums: &HashSet<String>,
+) -> HashMap<String, String> {
+    let mut remaining_slots = (CUSTOM_OPENAI_ENUM_START..=CUSTOM_OPENAI_ENUM_END)
+        .filter(|n| !used_enums.contains(&format!("MODEL_PLACEHOLDER_M{n}")))
+        .count();
+    let mut admitted_keys: Vec<String> = Vec::with_capacity(selected_models.len());
+    for item in selected_models {
+        let keys = custom_openai_slot_keys(item.endpoint, &item.model_id, &item.slot_key);
+        if keys.len() <= remaining_slots {
+            remaining_slots -= keys.len();
+            admitted_keys.extend(keys);
+        } else {
+            tracing::warn!(
+                endpoint_id = %item.endpoint.id,
+                model = %item.model_id,
+                needed_slots = keys.len(),
+                free_slots = remaining_slots,
+                "Custom OpenAI picker slot band M1200..=M1299 is full; model not shown"
+            );
+        }
+    }
+    admitted_keys.sort();
+    admitted_keys.dedup();
+
+    let mut used = used_enums.clone();
+    let mut assigned = HashMap::with_capacity(admitted_keys.len());
+    for key in admitted_keys {
+        let preferred = (fnv1a_64(key.as_bytes()) % u64::from(CUSTOM_OPENAI_ENUM_SPAN)) as u32;
+        if let Some(slot) = claim_range_slot(
+            CUSTOM_OPENAI_ENUM_START,
+            CUSTOM_OPENAI_ENUM_SPAN,
             preferred,
             &mut used,
         ) {

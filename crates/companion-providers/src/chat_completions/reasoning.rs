@@ -333,11 +333,12 @@ pub(super) fn apply_reasoning_config<D: ChatCompletionDialect>(
             let effort_str = match intent {
                 ParsedReasoningIntent::Disabled
                 | ParsedReasoningIntent::Effort(RoutingEffort::Off | RoutingEffort::On) => return,
-                ParsedReasoningIntent::Effort(RoutingEffort::Minimal | RoutingEffort::Low) => "low",
+                ParsedReasoningIntent::Effort(RoutingEffort::Minimal) => "minimal",
+                ParsedReasoningIntent::Effort(RoutingEffort::Low) => "low",
                 ParsedReasoningIntent::Effort(RoutingEffort::Medium) => "medium",
-                ParsedReasoningIntent::Effort(
-                    RoutingEffort::High | RoutingEffort::XHigh | RoutingEffort::Max,
-                ) => "high",
+                ParsedReasoningIntent::Effort(RoutingEffort::High) => "high",
+                ParsedReasoningIntent::Effort(RoutingEffort::XHigh) => "xhigh",
+                ParsedReasoningIntent::Effort(RoutingEffort::Max) => "max",
                 ParsedReasoningIntent::MaxTokens(budget) => {
                     if budget <= 2048 {
                         "low"
@@ -402,7 +403,8 @@ fn parse_thinking_config_intent(
                     "LOW" => return Some(ParsedReasoningIntent::Effort(RoutingEffort::Low)),
                     "MEDIUM" => return Some(ParsedReasoningIntent::Effort(RoutingEffort::Medium)),
                     "HIGH" => return Some(ParsedReasoningIntent::Effort(RoutingEffort::High)),
-                    "XHIGH" | "EXTRA_HIGH" | "VERY_HIGH" | "EXTRA" | "MAX" => {
+                    "MAX" => return Some(ParsedReasoningIntent::Effort(RoutingEffort::Max)),
+                    "XHIGH" | "EXTRA_HIGH" | "VERY_HIGH" | "EXTRA" => {
                         return Some(ParsedReasoningIntent::Effort(RoutingEffort::XHigh));
                     }
                     _ => {}
@@ -412,6 +414,7 @@ fn parse_thinking_config_intent(
                 Some(1) => return Some(ParsedReasoningIntent::Effort(RoutingEffort::Low)),
                 Some(2) => return Some(ParsedReasoningIntent::Effort(RoutingEffort::Medium)),
                 Some(3) => return Some(ParsedReasoningIntent::Effort(RoutingEffort::High)),
+                Some(6) => return Some(ParsedReasoningIntent::Effort(RoutingEffort::Max)),
                 Some(7) => return Some(ParsedReasoningIntent::Effort(RoutingEffort::XHigh)),
                 _ => {}
             },
