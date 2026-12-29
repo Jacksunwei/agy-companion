@@ -11,7 +11,7 @@ use axum::routing::{get, post};
 use companion_core::{AuthStore, CheckTrigger, Config, HostPlatform, InstallChannel, UsageRange};
 use companion_providers::{CodexAuthManager, LocalOllamaCatalogCache};
 use companion_ui::types::{
-    GetOllamaLocalModelsArgs, GetOpenRouterKeyArgs, GetOpenRouterModelsArgs,
+    GetOllamaLocalModelsArgs, GetOpenRouterKeyArgs, GetOpenRouterModelsArgs, HostSurface,
     OpenRouterMetadataCache,
 };
 use companion_ui::{
@@ -32,6 +32,7 @@ mod caches;
 #[cfg(feature = "dev-debug")]
 mod dev_debug;
 pub(crate) mod ls_snapshot;
+pub mod surface;
 use caches::{AntigravitySubscriptionCache, SessionUsageCache};
 
 pub const SIDECAR_WEB_PORT_ENV: &str = "ANTIGRAVITY_SIDECAR_WEB_PORT";
@@ -70,6 +71,7 @@ struct SidecarUiState {
     session_usage: Arc<SessionUsageCache>,
     update_manager: Option<Arc<UpdateManager>>,
     reopen_manager: Option<Arc<ReopenManager>>,
+    host_surface: HostSurface,
     #[cfg(test)]
     ls_refresh_platform_override: Option<HostPlatform>,
 }
@@ -131,6 +133,7 @@ async fn apply_sidecar_overlays(
     conversation_id: Option<&str>,
 ) -> SettingsSnapshot {
     let mut snapshot = apply_ls_telemetry_overlay(state, snapshot, conversation_id).await;
+    snapshot.host_surface = state.host_surface;
     state.ui.schedule_ollama_balance_refresh(&mut snapshot);
     // DB-backed totals, attached whatever the LS collector state is: the value comes from
     // `usage.db` alone, so an inactive or unauthenticated LS must not blank it. Unscoped
@@ -173,8 +176,9 @@ fn effective_ls_refresh_platform(state: &SidecarUiState, platform: HostPlatform)
     }
 }
 
-fn supports_ls_catalog_refresh(platform: HostPlatform) -> bool {
+fn supports_ls_catalog_refresh(platform: HostPlatform, host_surface: HostSurface) -> bool {
     matches!(platform, HostPlatform::Macos | HostPlatform::Linux)
+        || host_surface == HostSurface::HubSidecar
 }
 
 async fn force_refresh_ls_catalog_if_ready(
@@ -183,7 +187,10 @@ async fn force_refresh_ls_catalog_if_ready(
     proxy_reachable: bool,
     hybrid_active: bool,
 ) -> bool {
-    if !supports_ls_catalog_refresh(effective_ls_refresh_platform(state, platform)) {
+    if !supports_ls_catalog_refresh(
+        effective_ls_refresh_platform(state, platform),
+        state.host_surface,
+    ) {
         return false;
     }
     if !proxy_reachable || !hybrid_active {
@@ -623,13 +630,7 @@ async fn save_opencode_go_handler(
     let catalog_mutated = args.api_key.is_some() || args.enabled_models.is_some();
     match state.ui.save_opencode_go(args).await {
         Ok(mut payload) => {
-            if catalog_mutated
-                && supports_ls_catalog_refresh(effective_ls_refresh_platform(
-                    &state,
-                    HostPlatform::current(),
-                ))
-                && state.ls_collector.is_some()
-            {
+            if catalog_mutated && state.ls_collector.is_some() {
                 let (platform, proxy_reachable, hybrid_active) =
                     state.ui.ls_refresh_readiness().await;
                 payload.ls_catalog_refreshed = force_refresh_ls_catalog_if_ready(
@@ -961,6 +962,24 @@ pub(crate) fn build_sidecar_ui_router_with_reopen(
     update_manager: Option<Arc<UpdateManager>>,
     reopen_manager: Option<Arc<ReopenManager>>,
 ) -> Router {
+    build_sidecar_ui_router_with_surface(
+        ui,
+        token,
+        ls_collector,
+        update_manager,
+        reopen_manager,
+        HostSurface::DesktopSidecar,
+    )
+}
+
+pub(crate) fn build_sidecar_ui_router_with_surface(
+    ui: Arc<CompanionUiServer>,
+    token: Option<String>,
+    ls_collector: Option<LsCollectorHandle>,
+    update_manager: Option<Arc<UpdateManager>>,
+    reopen_manager: Option<Arc<ReopenManager>>,
+    host_surface: HostSurface,
+) -> Router {
     build_sidecar_ui_router_inner(
         ui,
         token,
@@ -970,6 +989,7 @@ pub(crate) fn build_sidecar_ui_router_with_reopen(
         ls_collector,
         update_manager,
         reopen_manager,
+        host_surface,
         #[cfg(test)]
         None,
     )
@@ -993,6 +1013,7 @@ pub(crate) fn build_sidecar_ui_router_with_token(
         ls_collector,
         None,
         None,
+        HostSurface::DesktopSidecar,
         None,
     )
 }
@@ -1004,6 +1025,23 @@ pub(crate) fn build_sidecar_ui_router_with_ls_platform_override(
     ls_collector: Option<LsCollectorHandle>,
     platform_override: Option<HostPlatform>,
 ) -> Router {
+    build_sidecar_ui_router_with_ls_platform_and_surface(
+        ui,
+        token,
+        ls_collector,
+        platform_override,
+        HostSurface::DesktopSidecar,
+    )
+}
+
+#[cfg(test)]
+pub(crate) fn build_sidecar_ui_router_with_ls_platform_and_surface(
+    ui: Arc<CompanionUiServer>,
+    token: Option<String>,
+    ls_collector: Option<LsCollectorHandle>,
+    platform_override: Option<HostPlatform>,
+    host_surface: HostSurface,
+) -> Router {
     build_sidecar_ui_router_inner(
         ui,
         token,
@@ -1013,6 +1051,7 @@ pub(crate) fn build_sidecar_ui_router_with_ls_platform_override(
         ls_collector,
         None,
         None,
+        host_surface,
         platform_override,
     )
 }
@@ -1027,6 +1066,7 @@ fn build_sidecar_ui_router_inner(
     ls_collector: Option<LsCollectorHandle>,
     update_manager: Option<Arc<UpdateManager>>,
     reopen_manager: Option<Arc<ReopenManager>>,
+    host_surface: HostSurface,
     #[cfg(test)] ls_refresh_platform_override: Option<HostPlatform>,
 ) -> Router {
     let session_usage = Arc::new(SessionUsageCache::new(Arc::clone(&ui)));
@@ -1045,7 +1085,8 @@ fn build_sidecar_ui_router_inner(
         session_usage,
         ls_collector,
         update_manager,
-        reopen_manager,
+        reopen_manager: reopen_manager.filter(|_| host_surface == HostSurface::DesktopSidecar),
+        host_surface,
         #[cfg(test)]
         ls_refresh_platform_override,
     };
@@ -1202,6 +1243,10 @@ pub async fn bind_and_spawn_sidecar_ui_with_caches<F>(
 where
     F: Future<Output = ()> + Send + 'static,
 {
+    let host_surface = tokio::task::spawn_blocking(surface::detect_sidecar_host_surface)
+        .await
+        .unwrap_or(HostSurface::DesktopSidecar);
+
     let (runtime_data_dir, update_manager, reopen_manager) = {
         let cfg = Config::load_or_default(&config_path).unwrap_or_default();
         match resolve_runtime_data_dir(&cfg) {
@@ -1215,12 +1260,17 @@ where
                         None
                     }
                 };
-                let reopen_manager =
-                    ReopenManager::for_current_process(&runtime_data_dir, config_path.clone())
-                        .map(Arc::new);
-                if reopen_manager.is_none() {
-                    tracing::debug!("failed to initialize ReopenManager");
-                }
+                let reopen_manager = if host_surface == HostSurface::DesktopSidecar {
+                    let mgr =
+                        ReopenManager::for_current_process(&runtime_data_dir, config_path.clone())
+                            .map(Arc::new);
+                    if mgr.is_none() {
+                        tracing::debug!("failed to initialize ReopenManager");
+                    }
+                    mgr
+                } else {
+                    None
+                };
                 (Some(runtime_data_dir), update_manager, reopen_manager)
             }
             Err(err) => {
@@ -1327,6 +1377,7 @@ where
         ls_collector,
         update_manager,
         reopen_manager,
+        host_surface,
         #[cfg(test)]
         None,
     );

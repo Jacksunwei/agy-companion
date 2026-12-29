@@ -461,12 +461,31 @@ pub(crate) struct WatchedProcessIdentity {
     pub start_token: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum HostKind {
+    Desktop,
+    Hub,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HostAncestor {
+    pub pid: u32,
+    pub kind: HostKind,
+}
+
 #[cfg(any(unix, test))]
 pub(crate) const MAX_ANCESTOR_HOPS: usize = 6;
 
 #[cfg(any(unix, test))]
-pub(crate) fn is_antigravity_main_basename(raw: &str) -> bool {
-    extract_exec_basename(raw).eq_ignore_ascii_case("antigravity")
+pub(crate) fn classify_host_ancestor_basename(raw: &str) -> Option<HostKind> {
+    let base = extract_exec_basename(raw);
+    if base.eq_ignore_ascii_case("antigravity") {
+        Some(HostKind::Desktop)
+    } else if base.eq_ignore_ascii_case("agy") {
+        Some(HostKind::Hub)
+    } else {
+        None
+    }
 }
 
 #[cfg(any(target_os = "linux", test))]
@@ -674,11 +693,11 @@ impl companion_proxy::ProcessLivenessChecker for OsProcessLivenessChecker {
 }
 
 #[cfg(any(unix, test))]
-pub(crate) fn find_matching_ancestor_pid_with<F>(
+pub(crate) fn find_matching_host_ancestor_with<F>(
     start_pid: u32,
     max_hops: usize,
     mut inspect_parent_and_name: F,
-) -> Option<u32>
+) -> Option<HostAncestor>
 where
     F: FnMut(u32) -> Option<(u32, String)>,
 {
@@ -694,18 +713,18 @@ where
             return None;
         }
         let (next_ppid, name) = inspect_parent_and_name(ppid)?;
-        if is_antigravity_main_basename(&name) {
-            return Some(ppid);
+        if let Some(kind) = classify_host_ancestor_basename(&name) {
+            return Some(HostAncestor { pid: ppid, kind });
         }
         ppid = next_ppid;
     }
     None
 }
 
-pub(crate) fn find_antigravity_ancestor_pid() -> Option<u32> {
+pub(crate) fn find_host_ancestor() -> Option<HostAncestor> {
     #[cfg(target_os = "linux")]
     {
-        find_matching_ancestor_pid_with(std::process::id(), MAX_ANCESTOR_HOPS, |pid| {
+        find_matching_host_ancestor_with(std::process::id(), MAX_ANCESTOR_HOPS, |pid| {
             let raw = fs::read_to_string(format!("/proc/{pid}/stat")).ok()?;
             let (_state, ppid, _starttime) = parse_linux_proc_stat_state_ppid_starttime(&raw)?;
             let name = fs::read_link(format!("/proc/{pid}/exe"))
@@ -721,7 +740,7 @@ pub(crate) fn find_antigravity_ancestor_pid() -> Option<u32> {
 
     #[cfg(all(unix, not(target_os = "linux")))]
     {
-        find_matching_ancestor_pid_with(std::process::id(), MAX_ANCESTOR_HOPS, |pid| {
+        find_matching_host_ancestor_with(std::process::id(), MAX_ANCESTOR_HOPS, |pid| {
             let pid_str = pid.to_string();
             let out = run_ps(&["-o", "ppid=,comm=", "-p", &pid_str]).ok()?;
             if !out.status.success() {
@@ -737,6 +756,12 @@ pub(crate) fn find_antigravity_ancestor_pid() -> Option<u32> {
     {
         None
     }
+}
+
+pub(crate) fn find_antigravity_ancestor_pid() -> Option<u32> {
+    find_host_ancestor()
+        .filter(|h| h.kind == HostKind::Desktop)
+        .map(|h| h.pid)
 }
 
 pub(crate) fn current_parent_pid() -> Option<u32> {

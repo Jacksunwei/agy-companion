@@ -256,6 +256,8 @@ class IsolatedEnv:
                     env.pop(key, None)
                 else:
                     env[key] = val
+        if not (extra and "AGY_HOST_SURFACE" in extra):
+            env.setdefault("AGY_HOST_SURFACE", "desktop")
         return env
 
     def make_config_dict(

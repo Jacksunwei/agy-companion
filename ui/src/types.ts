@@ -1,4 +1,5 @@
 export type HostPlatform = "macos" | "linux" | "windows";
+export type HostSurface = "desktop_sidecar" | "hub_sidecar" | "standalone_browser";
 export type ActiveTab = "monitor" | "usage" | "settings";
 export type UsageRange = "1d" | "7d" | "30d";
 export type UsageUnit = "usd" | "tok";
@@ -435,6 +436,7 @@ export interface SettingsSnapshot {
   antigravity_subscription: AntigravitySubscription | null;
   antigravity_subscription_state?: AntigravitySubscriptionState | null;
   platform: HostPlatform;
+  host_surface?: HostSurface;
   account_plan: AccountPlanStatus;
   proxy_rss_bytes: number | null;
   ls_telemetry_active: boolean;

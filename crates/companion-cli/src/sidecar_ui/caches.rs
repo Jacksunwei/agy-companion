@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use companion_core::SessionUsage;
-use companion_providers::{LsClient, LsError};
+use companion_providers::{LsClient, LsError, LsUserQuotaSummary, LsUserStatus};
 use companion_ui::{AntigravitySubscription, AntigravitySubscriptionState, CompanionUiServer};
 
 /// Short-lived cache for the DB-backed session totals.
@@ -120,7 +120,8 @@ const ANTIGRAVITY_SUBSCRIPTION_TTL: Duration = Duration::from_secs(60);
 /// Shorter retry window after transient LS outages or unauthenticated responses.
 const ANTIGRAVITY_SUBSCRIPTION_ERROR_TTL: Duration = Duration::from_secs(15);
 
-enum SubscriptionLookupError {
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SubscriptionLookupError {
     Unauthenticated,
     Transient,
 }
@@ -359,13 +360,24 @@ impl AntigravitySubscriptionCache {
         }
     }
 
-    async fn fetch(&self) -> Result<Option<AntigravitySubscription>, SubscriptionLookupError> {
-        let (status, quota) = tokio::join!(
-            self.client.get_user_status(),
-            self.client.retrieve_user_quota_summary()
-        );
+    pub(super) fn map_fetch_result(
+        status: Result<LsUserStatus, LsError>,
+        quota: Result<LsUserQuotaSummary, LsError>,
+    ) -> Result<Option<AntigravitySubscription>, SubscriptionLookupError> {
         match (status, quota) {
             (Ok(status), Ok(quota)) => Ok(AntigravitySubscription::from_ls(&status, &quota)),
+            // `--hub` LS builds that lack `RetrieveUserQuotaSummary` omit the subscription card cleanly.
+            (Err(LsError::Unimplemented { .. }), _) | (_, Err(LsError::Unimplemented { .. })) => {
+                tracing::debug!("Antigravity subscription RPC unimplemented; omitting card");
+                Ok(None)
+            }
+            (Err(LsError::ConnectError { code, .. }), _)
+            | (_, Err(LsError::ConnectError { code, .. }))
+                if code.eq_ignore_ascii_case("unimplemented") =>
+            {
+                tracing::debug!("Antigravity subscription RPC unimplemented; omitting card");
+                Ok(None)
+            }
             // Fixed messages keep any LS-derived detail, emails, or tokens out of logs.
             (Err(LsError::Unauthenticated { .. }), _)
             | (_, Err(LsError::Unauthenticated { .. })) => {
@@ -377,5 +389,13 @@ impl AntigravitySubscriptionCache {
                 Err(SubscriptionLookupError::Transient)
             }
         }
+    }
+
+    async fn fetch(&self) -> Result<Option<AntigravitySubscription>, SubscriptionLookupError> {
+        let (status, quota) = tokio::join!(
+            self.client.get_user_status(),
+            self.client.retrieve_user_quota_summary()
+        );
+        Self::map_fetch_result(status, quota)
     }
 }

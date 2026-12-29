@@ -79,14 +79,38 @@ fn parse_windows_tasklist_csv_matches_exact_pid() {
 }
 
 #[test]
-fn find_matching_ancestor_pid_walks_hops_skips_helpers_and_guards_cycles() {
-    assert!(is_antigravity_main_basename(
-        "/Applications/Antigravity.app/Contents/MacOS/Antigravity"
-    ));
-    assert!(is_antigravity_main_basename("antigravity"));
-    assert!(!is_antigravity_main_basename(
-        "/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper.app/Contents/MacOS/Antigravity Helper"
-    ));
+fn find_matching_host_ancestor_walks_hops_skips_helpers_and_guards_cycles() {
+    assert_eq!(
+        classify_host_ancestor_basename("/Applications/Antigravity.app/Contents/MacOS/Antigravity"),
+        Some(HostKind::Desktop)
+    );
+    assert_eq!(
+        classify_host_ancestor_basename("antigravity"),
+        Some(HostKind::Desktop)
+    );
+    assert_eq!(
+        classify_host_ancestor_basename(r"C:\Program Files\Antigravity\Antigravity.exe"),
+        Some(HostKind::Desktop)
+    );
+    assert_eq!(
+        classify_host_ancestor_basename("/usr/local/bin/agy"),
+        Some(HostKind::Hub)
+    );
+    assert_eq!(
+        classify_host_ancestor_basename("agy.exe"),
+        Some(HostKind::Hub)
+    );
+    assert_eq!(
+        classify_host_ancestor_basename(
+            "/Applications/Antigravity.app/Contents/Frameworks/Antigravity Helper.app/Contents/MacOS/Antigravity Helper"
+        ),
+        None
+    );
+    assert_eq!(
+        classify_host_ancestor_basename("/usr/local/bin/agy-companion"),
+        None
+    );
+    assert_eq!(classify_host_ancestor_basename("agy-companion.exe"), None);
 
     // 3-hop chain: hook-env (500) -> zsh (400) -> Antigravity Helper (300) -> Antigravity (200) -> launchd (1)
     let tree: HashMap<u32, (u32, &str)> = HashMap::from([
@@ -107,13 +131,36 @@ fn find_matching_ancestor_pid_walks_hops_skips_helpers_and_guards_cycles() {
             ),
         ),
     ]);
-    let found = find_matching_ancestor_pid_with(500, MAX_ANCESTOR_HOPS, |pid| {
+    let found = find_matching_host_ancestor_with(500, MAX_ANCESTOR_HOPS, |pid| {
         tree.get(&pid).map(|(p, n)| (*p, (*n).to_string()))
     });
-    assert_eq!(found, Some(200));
+    assert_eq!(
+        found,
+        Some(HostAncestor {
+            pid: 200,
+            kind: HostKind::Desktop
+        })
+    );
+
+    // Hub chain: sidecar (600) -> agy-companion (500) -> agy (250) -> init (1)
+    let hub_tree: HashMap<u32, (u32, &str)> = HashMap::from([
+        (600, (500, "/usr/local/bin/agy-companion")),
+        (500, (250, "/usr/local/bin/agy-companion")),
+        (250, (1, "/usr/local/bin/agy")),
+    ]);
+    let hub_found = find_matching_host_ancestor_with(600, MAX_ANCESTOR_HOPS, |pid| {
+        hub_tree.get(&pid).map(|(p, n)| (*p, (*n).to_string()))
+    });
+    assert_eq!(
+        hub_found,
+        Some(HostAncestor {
+            pid: 250,
+            kind: HostKind::Hub
+        })
+    );
 
     // Respects max_hops bound (2 hops stops at Antigravity Helper, never reaches 200).
-    let bounded = find_matching_ancestor_pid_with(500, 2, |pid| {
+    let bounded = find_matching_host_ancestor_with(500, 2, |pid| {
         tree.get(&pid).map(|(p, n)| (*p, (*n).to_string()))
     });
     assert_eq!(bounded, None);
@@ -124,7 +171,7 @@ fn find_matching_ancestor_pid_walks_hops_skips_helpers_and_guards_cycles() {
         (20, (30, "zsh")),
         (30, (20, "sh")),
     ]);
-    let cycle_res = find_matching_ancestor_pid_with(10, MAX_ANCESTOR_HOPS, |pid| {
+    let cycle_res = find_matching_host_ancestor_with(10, MAX_ANCESTOR_HOPS, |pid| {
         cycle.get(&pid).map(|(p, n)| (*p, (*n).to_string()))
     });
     assert_eq!(cycle_res, None);
