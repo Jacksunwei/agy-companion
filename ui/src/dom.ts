@@ -681,6 +681,8 @@ export function createThemeController(
     if (typeof mql.addEventListener === "function") {
       mql.addEventListener("change", onOsThemeChange);
     }
+  } else {
+    applyTheme("dark");
   }
 
   return {

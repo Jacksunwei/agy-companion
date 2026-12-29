@@ -1031,3 +1031,50 @@ fn cli_proxy_daemon_command_resolves_symlink_sets_force_subcommand_and_agy_scrub
         Some(&None)
     );
 }
+
+#[test]
+fn format_hub_startup_banner_renders_plain_and_colored_variants() {
+    let plain =
+        super::cli::format_hub_startup_banner("1.2.3", 24141, Some(&["Gemini", "Codex"]), false);
+    assert!(plain.contains("Antigravity Companion v1.2.3"));
+    assert!(plain.contains("http://127.0.0.1:24141 (Gemini, Codex)"));
+    assert!(plain.contains("Run `agy-companion ui` to configure models and providers."));
+    assert!(!plain.contains("\x1b["));
+
+    let plain_day0 = super::cli::format_hub_startup_banner("1.2.3", 24141, Some(&[]), false);
+    assert!(plain_day0.contains("http://127.0.0.1:24141 (no providers configured yet)"));
+    assert!(!plain_day0.contains("\x1b["));
+
+    let colored =
+        super::cli::format_hub_startup_banner("1.2.3", 24141, Some(&["OpenRouter"]), true);
+    assert!(colored.contains("\x1b[1;36mAntigravity Companion\x1b[0m"));
+    assert!(colored.contains("\x1b[32mOpenRouter\x1b[0m"));
+    assert!(colored.contains("\x1b[1;36m`agy-companion ui`\x1b[0m"));
+
+    let colored_day0 = super::cli::format_hub_startup_banner("1.2.3", 24141, Some(&[]), true);
+    assert!(colored_day0.contains("\x1b[33mno providers configured yet\x1b[0m"));
+
+    let unknown = super::cli::format_hub_startup_banner("1.2.3", 24141, None, false);
+    assert!(unknown.contains("Proxy:      http://127.0.0.1:24141\n"));
+}
+
+#[test]
+fn configured_provider_names_reports_empty_for_day0_config() {
+    let tmp = tempfile::TempDir::new().unwrap();
+    let usage_dir = tmp.path().join("usage");
+    std::fs::create_dir_all(&usage_dir).unwrap();
+    let cfg_path = tmp.path().join("config.json");
+    std::fs::write(
+        &cfg_path,
+        serde_json::json!({ "usage_dir": usage_dir }).to_string(),
+    )
+    .unwrap();
+
+    let cfg: companion_core::Config =
+        serde_json::from_str(&std::fs::read_to_string(&cfg_path).unwrap()).unwrap();
+    assert_eq!(
+        super::cli::configured_provider_names(&cfg_path, &cfg),
+        Some(vec![])
+    );
+    assert!(!super::cli::has_any_configured_provider(&cfg_path, &cfg));
+}

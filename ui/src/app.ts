@@ -88,6 +88,9 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     options?.devDebug ?? (typeof __AGY_DEV_DEBUG__ !== "undefined" && __AGY_DEV_DEBUG__);
 
   const state = createInitialAppState();
+  if (browserAuth) {
+    state.activeTab = "settings";
+  }
   let lastBannerSig: string | null = null;
   let checkingUpdate = false;
   let optimisticUpdate: UpdateStatusSnapshot | null = null;
@@ -380,7 +383,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
   const themeCtrl = createThemeController(
     document.documentElement,
     root,
-    typeof window.matchMedia === "function" ? (q) => window.matchMedia(q) : null,
+    !browserAuth && typeof window.matchMedia === "function" ? (q) => window.matchMedia(q) : null,
   );
   if (urlCtx?.initialTheme) {
     themeCtrl.applyHostTheme(urlCtx.initialTheme);
