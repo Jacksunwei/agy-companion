@@ -961,10 +961,13 @@ mod symlink_matrix {
         );
         assert_victim_intact(&unrelated, "install with symlinked .gemini");
 
-        // Create companion sidecar_data under the relocated ~/.gemini and verify uninstall --purge.
+        // Create companion sidecar_data under the relocated ~/.gemini (Desktop and CLI) and verify uninstall --purge.
         let sidecar_dir = relocated_gemini.join("antigravity/sidecar_data/agy-companion");
         fs::create_dir_all(&sidecar_dir).expect("mkdir sidecar_data");
         fs::write(sidecar_dir.join("proxy.log"), "ok\n").expect("write sidecar log");
+        let cli_sidecar_dir = relocated_gemini.join("antigravity-cli/sidecar_data/agy-companion");
+        fs::create_dir_all(&cli_sidecar_dir).expect("mkdir cli sidecar_data");
+        fs::write(cli_sidecar_dir.join("proxy.log"), "ok\n").expect("write cli sidecar log");
 
         let uninst = isolated_cli_command(&home)
             .env("XDG_CONFIG_HOME", &xdg_config)
@@ -991,6 +994,10 @@ mod symlink_matrix {
         assert!(
             !sidecar_dir.exists(),
             "sidecar_data/agy-companion must be purged"
+        );
+        assert!(
+            !cli_sidecar_dir.exists(),
+            "antigravity-cli/sidecar_data/agy-companion must be purged"
         );
         assert!(
             fs::symlink_metadata(home.join(".gemini"))

@@ -163,6 +163,7 @@ uvx --refresh agy-companion install
   npx -y agy-companion@latest uninstall --purge
   ```
 - **临时启动一次（不改 Shell 配置）：** `agy-companion launch`
+- **Antigravity CLI 与 `agy --hub`（`agyc`）：** 安装后直接运行 `agyc`、`agyc --hub` 或 `agyc -p "..."`（不改动 `.bashrc`/`.zshrc`），与桌面端共享 `:24141` 代理；运行 `agy-companion ui` 可在浏览器打开独立监控与设置面板（`--no-open` 或 SSH 下会自动打印 `ssh -L` 端口转发指令）。
 - **环境排查：** `agy-companion doctor`
 
 安装和生命周期细节见 [`docs/design/dock-launcher-and-install.md`](https://github.com/Jacksunwei/agy-companion/blob/main/docs/design/dock-launcher-and-install.md) 和 [`plugin/README.md`](https://github.com/Jacksunwei/agy-companion/blob/main/plugin/README.md)。
@@ -173,8 +174,8 @@ uvx --refresh agy-companion install
 
 ## 使用方法
 
-1. **重启 Antigravity** — 彻底退出（macOS 按 `Cmd+Q`）再重新打开，让本地插件加载起来（Windows 从开始菜单打开 **Antigravity (Companion)**）。
-2. **打开侧边面板** — 点顶部 **页面菜单 → Plugins → Antigravity Companion**（或在左侧栏进 **Plugins**）。
+1. **重启 Antigravity** — 彻底退出（macOS 按 `Cmd+Q`）再重新打开，让本地插件加载起来（Windows 从开始菜单打开 **Antigravity (Companion)**）。使用命令行或 Web 面板时，直接运行 `agyc` / `agyc --hub` 并用 `agy-companion ui` 打开浏览器面板即可。
+2. **打开侧边面板** — 点顶部 **页面菜单 → Plugins → Antigravity Companion**（或在左侧栏进 **Plugins**），或在终端运行 `agy-companion ui`。
 3. **按需接入账号** — 一键登录 **ChatGPT**，或者填入 **OpenCode Go**、**Ollama Cloud**、**OpenRouter**、**Gemini API** 的 Key（**本地 Ollama** 直接开开关就行，不用 Key）。Antigravity 内置模型不用配置，装上就会自动出现在 **Monitor** 和 **Usage** 里。
 4. **刷新开用** — 按 `⌘R`（Linux/Windows 按 `Ctrl+R`）刷新模型选择器就能切换任意已开启的模型；想省主模型额度，输入 `/lead-worker` 就能拉起 Worker 会话并行写代码、跑测试。
 

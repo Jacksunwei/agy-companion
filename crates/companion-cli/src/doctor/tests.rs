@@ -499,6 +499,7 @@ async fn doctor_redacts_gemini_api_key_and_sanitizes_base_url_env() {
     let non_utf8_env = DoctorEnv {
         gemini_api_key: EnvKeyState::SetInvalidUtf8,
         google_gemini_base_url: EnvUrlState::SetInvalidUtf8,
+        ..DoctorEnv::default()
     };
     let rep3 = run_doctor(
         DoctorOptions {
@@ -1972,5 +1973,190 @@ async fn doctor_checks_opencode_go_auth_and_lists_provider() {
         "{}",
         bad.message
     );
+    handle.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn doctor_runs_cli_hub_checks_with_wsl_warning_c5_safety_and_watch_pids() {
+    use axum::response::IntoResponse;
+    use companion_providers::probe_client::{
+        PROXY_CONTROL_TOKEN_HEADER, WatchClientKind, WatchEntry, WatchPidsResponse,
+    };
+    use std::path::PathBuf;
+
+    let expected_tok = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    let router = healthy_router().route(
+        "/_internal/watch-pids",
+        axum::routing::get(move |headers: axum::http::HeaderMap| async move {
+            let tok = headers
+                .get(PROXY_CONTROL_TOKEN_HEADER)
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or_default();
+            if tok != expected_tok {
+                return (axum::http::StatusCode::UNAUTHORIZED, "unauthorized").into_response();
+            }
+            axum::Json(WatchPidsResponse {
+                ok: true,
+                port: 0,
+                proxy_version: env!("CARGO_PKG_VERSION").to_string(),
+                ever_watched: true,
+                entries: vec![WatchEntry {
+                    pid: 4242,
+                    start_token: Some("99".to_string()),
+                    kind: WatchClientKind::CliHub,
+                    registered_at_ms: 1,
+                }],
+            })
+            .into_response()
+        }),
+    );
+    let (port, handle) = spawn_mock_health_router(router).await;
+
+    let temp = TempDir::new().expect("tempdir");
+    let home = temp.path().join("home");
+    let data_dir = temp.path().join("data");
+    let cfg = temp.path().join("cfg").join("config.json");
+    Config::default().save_secure(&cfg).unwrap();
+    fs::create_dir_all(&data_dir).unwrap();
+    fs::create_dir_all(home.join(".gemini").join("antigravity-cli")).unwrap();
+    fs::write(
+        home.join(".gemini")
+            .join("antigravity-cli")
+            .join(companion_core::AGY_SUMMARIES_DB_FILENAME),
+        b"",
+    )
+    .unwrap();
+
+    // Seed 0600 proxy.pid with matching control_token.
+    let pid_info = crate::daemon::ProxyPidInfo::for_current_process(port)
+        .with_control_token(crate::daemon::RedactedControlToken::new(expected_tok));
+    let _pid_guard = crate::daemon::write_proxy_pid(
+        &data_dir.join(crate::daemon::PROXY_PID_FILENAME),
+        &pid_info,
+    )
+    .expect("write proxy.pid");
+
+    // Seed fake /mnt/c/.../agy.exe to verify WSL warning (non-critical).
+    let wsl_mnt = temp.path().join("mnt").join("c").join("agy.exe");
+    fs::create_dir_all(wsl_mnt.parent().unwrap()).unwrap();
+    fs::write(&wsl_mnt, b"exe").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&wsl_mnt, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::create_dir_all(home.join(".local").join("bin")).unwrap();
+        fs::create_dir_all(data_dir.join("bin")).unwrap();
+        let stable_bin = data_dir.join("bin").join(crate::BINARY_NAME);
+        fs::write(&stable_bin, b"bin").unwrap();
+        std::os::unix::fs::symlink(
+            &stable_bin,
+            home.join(".local")
+                .join("bin")
+                .join(crate::install::AGYC_BINARY_NAME),
+        )
+        .unwrap();
+    }
+
+    // 1. Both CLOUD_CODE_URL and GOOGLE_GEMINI_BASE_URL match target_port -> Hybrid Mode Pass,
+    //    and proxy_watch_clients lists CliHub client without leaking control_token.
+    let mut env = DoctorEnv::from_raw_values(None, Some(&format!("http://127.0.0.1:{port}")));
+    env.cloud_code_url = EnvUrlState::Set(format!("http://127.0.0.1:{port}"));
+    env.home_dir = Some(home.clone());
+    env.data_dir_override = Some(data_dir.clone());
+    env.cli_discovery.agy_cli_bin = Some(wsl_mnt.clone());
+    env.target_os = crate::launch::TargetOs::Linux;
+    env.is_wsl = true;
+
+    let rep = run_doctor(
+        DoctorOptions {
+            config_override: Some(cfg.clone()),
+            port_override: Some(port),
+            ..DoctorOptions::default()
+        },
+        env.clone(),
+    )
+    .await
+    .unwrap();
+    assert!(rep.ok, "all 6 new checks must be non-critical");
+    let find = |name: &str| rep.checks.iter().find(|c| c.name == name).unwrap();
+    for name in [
+        "env_cloud_code_url",
+        "cli_agy_binary",
+        "cli_data_dir",
+        "agyc_launcher",
+        "proxy_watch_clients",
+        "hybrid_mode_readiness",
+    ] {
+        assert!(!find(name).critical, "{name} must have critical: false");
+    }
+    assert_eq!(find("env_cloud_code_url").status, CheckStatus::Pass);
+    assert_eq!(find("cli_data_dir").status, CheckStatus::Pass);
+    assert_eq!(find("proxy_watch_clients").status, CheckStatus::Pass);
+    assert!(
+        find("proxy_watch_clients").message.contains("cli_hub:1"),
+        "{}",
+        find("proxy_watch_clients").message
+    );
+    assert_eq!(find("hybrid_mode_readiness").status, CheckStatus::Pass);
+    #[cfg(unix)]
+    assert_eq!(find("agyc_launcher").status, CheckStatus::Pass);
+
+    let json = format_doctor_json(&rep).unwrap();
+    assert!(!json.contains(expected_tok));
+
+    // 2. Partial env mismatch (CLOUD_CODE_URL set without GOOGLE_GEMINI_BASE_URL) -> Warn;
+    //    WSL /mnt/c/.../agy.exe check warns when path starts with /mnt/.
+    let mut env_partial = DoctorEnv::from_raw_values(None, None);
+    env_partial.cloud_code_url = EnvUrlState::Set(format!("http://127.0.0.1:{port}"));
+    env_partial.home_dir = Some(home.clone());
+    env_partial.data_dir_override = Some(data_dir.clone());
+    env_partial.cli_discovery.agy_cli_bin = Some(PathBuf::from("/mnt/c/Users/dev/agy.exe"));
+    env_partial.target_os = crate::launch::TargetOs::Linux;
+    env_partial.is_wsl = true;
+    let rep_partial = run_doctor(
+        DoctorOptions {
+            config_override: Some(cfg.clone()),
+            port_override: Some(port),
+            ..DoctorOptions::default()
+        },
+        env_partial,
+    )
+    .await
+    .unwrap();
+    assert!(rep_partial.ok);
+    let find_p = |name: &str| rep_partial.checks.iter().find(|c| c.name == name).unwrap();
+    assert_eq!(find_p("hybrid_mode_readiness").status, CheckStatus::Warn);
+
+    // 3. C5 symlinked ~/.gemini/antigravity-cli triggers cli_data_dir Warn (still non-critical).
+    #[cfg(unix)]
+    {
+        let sym_home = temp.path().join("sym_home");
+        let outside = temp.path().join("outside_cli_data");
+        fs::create_dir_all(&outside).unwrap();
+        fs::create_dir_all(sym_home.join(".gemini")).unwrap();
+        std::os::unix::fs::symlink(&outside, sym_home.join(".gemini").join("antigravity-cli"))
+            .unwrap();
+        let mut sym_env = DoctorEnv::from_raw_values(None, None);
+        sym_env.home_dir = Some(sym_home);
+        let rep_sym = run_doctor(
+            DoctorOptions {
+                config_override: Some(cfg),
+                port_override: Some(port),
+                ..DoctorOptions::default()
+            },
+            sym_env,
+        )
+        .await
+        .unwrap();
+        assert!(rep_sym.ok);
+        let cli_chk = rep_sym
+            .checks
+            .iter()
+            .find(|c| c.name == "cli_data_dir")
+            .unwrap();
+        assert_eq!(cli_chk.status, CheckStatus::Warn);
+        assert!(cli_chk.message.contains("C5"));
+    }
+
     handle.abort();
 }
