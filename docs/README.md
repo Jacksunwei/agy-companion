@@ -31,7 +31,7 @@ Record significant trade-offs and why chosen approaches beat alternatives as the
 
 ## Active Proposals (`docs/proposals/`)
 
-*(No active proposals currently in flight.)*
+- [Antigravity CLI & `agy --hub` Support](proposals/agy-cli-and-hub-support.md) — Non-invasive `agyc` launcher (`launch --cli` + `argv[0]` dispatch, zero `.bashrc`/`.zshrc` edits), single shared `:24141` multi-PID `WatchRegistry` (`POST /_internal/watch-pid`), dual-mode UI (`hub_sidecar` + standalone `agy-companion ui`), and `~/.gemini/antigravity-cli/` data/diagnostics parity.
 
 ## Visual Assets (`docs/assets/`)
 

@@ -17,12 +17,14 @@ pub mod sse;
 pub mod stats;
 #[cfg(test)]
 mod tests;
+pub mod watch;
 
 use std::collections::HashMap;
 use std::fmt;
 use std::future::Future;
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU16, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -76,6 +78,11 @@ pub use routes::{DEFAULT_MAX_JSON_TEE_BYTES, MAX_PROXY_BODY_BYTES, build_router}
 pub use session::{extract_conversation_id, sanitize_conversation_id};
 pub use sse::{DEFAULT_MAX_SSE_EVENT_BYTES, SseUsageTracker};
 pub use stats::ProxyStats;
+pub use watch::{
+    MAX_WATCHED_PIDS, ProcessLivenessChecker, RegisterError, RegistrationGuard,
+    WATCH_PID_MAX_START_TOKEN_LEN, WATCH_PID_POLL_INTERVAL, WatchClientKind, WatchEntry,
+    WatchRegistry, WatchRegistrySnapshot, WatchedProcessIdentity,
+};
 
 #[derive(Debug, Error)]
 pub enum ProxyError {
@@ -168,6 +175,11 @@ pub struct ProxyStateOptions {
     pub ollama_quota_loader: Option<OllamaQuotaLoader>,
     pub openrouter_key_status_loader: Option<OpenRouterKeyStatusLoader>,
     pub opencode_go_usage_cache: Option<Arc<OpenCodeGoUsageCache>>,
+    pub port: Option<u16>,
+    pub control_token: Option<String>,
+    pub watch_registry: Option<Arc<WatchRegistry>>,
+    pub liveness_checker: Option<Arc<dyn ProcessLivenessChecker>>,
+    pub watch_shutdown_enabled: bool,
     #[cfg(feature = "dev-debug")]
     pub debug_config_path: Option<PathBuf>,
     #[cfg(feature = "dev-debug")]
@@ -227,7 +239,12 @@ impl fmt::Debug for ProxyStateOptions {
             .field(
                 "has_opencode_go_usage_cache",
                 &self.opencode_go_usage_cache.is_some(),
-            );
+            )
+            .field("port", &self.port)
+            .field("has_control_token", &self.control_token.is_some())
+            .field("has_watch_registry", &self.watch_registry.is_some())
+            .field("has_liveness_checker", &self.liveness_checker.is_some())
+            .field("watch_shutdown_enabled", &self.watch_shutdown_enabled);
         #[cfg(feature = "dev-debug")]
         s.field("debug_config_path", &self.debug_config_path)
             .field("debug_cache_dir", &self.debug_cache_dir)
@@ -259,6 +276,11 @@ impl Default for ProxyStateOptions {
             ollama_quota_loader: None,
             openrouter_key_status_loader: None,
             opencode_go_usage_cache: None,
+            port: None,
+            control_token: None,
+            watch_registry: None,
+            liveness_checker: None,
+            watch_shutdown_enabled: false,
             #[cfg(feature = "dev-debug")]
             debug_config_path: None,
             #[cfg(feature = "dev-debug")]
@@ -291,9 +313,15 @@ struct ProxyStateInner {
     last_openrouter_metadata_reload: Mutex<Option<Instant>>,
     local_ollama_catalog: Arc<LocalOllamaCatalogCache>,
     activity: Arc<ActivityTracker>,
+    passive_in_flight: Arc<AtomicUsize>,
     wake_detector: Arc<WakeDetector>,
     rss: rss::RssSampler,
     role: Option<String>,
+    bound_port: AtomicU16,
+    control_token: Option<String>,
+    watch_registry: Arc<WatchRegistry>,
+    liveness_checker: Option<Arc<dyn ProcessLivenessChecker>>,
+    watch_shutdown_enabled: bool,
     mcp_bridge_token: Option<String>,
     sidecar_snapshot_fetcher: Option<SidecarSnapshotFetcher>,
     sidecar_snapshot_cache: Mutex<Option<CachedSidecarSnapshot>>,
@@ -390,9 +418,15 @@ impl ProxyState {
                 last_openrouter_metadata_reload: Mutex::new(None),
                 local_ollama_catalog: Arc::new(LocalOllamaCatalogCache::default()),
                 activity: Arc::new(ActivityTracker::new()),
+                passive_in_flight: Arc::new(AtomicUsize::new(0)),
                 wake_detector,
                 rss: rss::RssSampler::new(),
                 role: None,
+                bound_port: AtomicU16::new(0),
+                control_token: None,
+                watch_registry: Arc::new(WatchRegistry::new()),
+                liveness_checker: None,
+                watch_shutdown_enabled: false,
                 mcp_bridge_token: None,
                 sidecar_snapshot_fetcher: None,
                 sidecar_snapshot_cache: Mutex::new(None),
@@ -497,6 +531,7 @@ impl ProxyState {
             _ => None,
         };
 
+        let initial_bound_port = options.port.unwrap_or_else(|| config.proxy.port.get());
         let source = match options.config_path {
             Some(path) => ProviderSource::HotReload(Box::new(HotReloadProvider::new(
                 path,
@@ -534,9 +569,20 @@ impl ProxyState {
                 last_openrouter_metadata_reload: Mutex::new(None),
                 local_ollama_catalog,
                 activity: Arc::new(ActivityTracker::new()),
+                passive_in_flight: Arc::new(AtomicUsize::new(0)),
                 wake_detector,
                 rss: rss::RssSampler::new(),
                 role: options.role,
+                bound_port: AtomicU16::new(initial_bound_port),
+                control_token: options
+                    .control_token
+                    .map(|t| t.trim().to_string())
+                    .filter(|t| !t.is_empty()),
+                watch_registry: options
+                    .watch_registry
+                    .unwrap_or_else(|| Arc::new(WatchRegistry::new())),
+                liveness_checker: options.liveness_checker,
+                watch_shutdown_enabled: options.watch_shutdown_enabled,
                 mcp_bridge_token: options
                     .mcp_bridge_token
                     .map(|t| t.trim().to_string())
@@ -583,6 +629,30 @@ impl ProxyState {
 
     pub fn mcp_bridge_token(&self) -> Option<&str> {
         self.inner.mcp_bridge_token.as_deref()
+    }
+
+    pub fn control_token(&self) -> Option<&str> {
+        self.inner.control_token.as_deref()
+    }
+
+    pub fn watch_registry(&self) -> &Arc<WatchRegistry> {
+        &self.inner.watch_registry
+    }
+
+    pub fn liveness_checker(&self) -> Option<&Arc<dyn ProcessLivenessChecker>> {
+        self.inner.liveness_checker.as_ref()
+    }
+
+    pub fn watch_shutdown_enabled(&self) -> bool {
+        self.inner.watch_shutdown_enabled
+    }
+
+    pub fn bound_port(&self) -> u16 {
+        self.inner.bound_port.load(Ordering::Acquire)
+    }
+
+    pub fn set_bound_port(&self, port: u16) {
+        self.inner.bound_port.store(port, Ordering::Release);
     }
 
     pub(crate) fn auth_store(&self) -> &Arc<dyn AuthStore> {
@@ -746,7 +816,10 @@ impl ProxyState {
     }
 
     pub fn in_flight_requests(&self) -> usize {
-        self.inner.activity.in_flight_requests()
+        self.inner
+            .activity
+            .in_flight_requests()
+            .saturating_add(self.inner.passive_in_flight.load(Ordering::Acquire))
     }
 
     pub fn idle_duration(&self) -> Duration {
@@ -781,6 +854,13 @@ impl ProxyState {
 
     pub(crate) fn enter_request(&self) -> InFlightGuard {
         self.inner.activity.enter()
+    }
+
+    pub(crate) fn enter_passive_request(&self) -> PassiveInFlightGuard {
+        self.inner.passive_in_flight.fetch_add(1, Ordering::AcqRel);
+        PassiveInFlightGuard {
+            in_flight: Arc::clone(&self.inner.passive_in_flight),
+        }
     }
 
     pub(crate) fn mark_serving_started(&self) {
@@ -823,6 +903,16 @@ impl ProxyState {
         if let Some(controller) = &self.inner.debug {
             controller.shutdown_and_drain(timeout).await;
         }
+    }
+}
+
+pub(crate) struct PassiveInFlightGuard {
+    in_flight: Arc<AtomicUsize>,
+}
+
+impl Drop for PassiveInFlightGuard {
+    fn drop(&mut self) {
+        self.in_flight.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -1071,6 +1161,7 @@ where
         }));
     }
 
+    state.set_bound_port(local_addr.port());
     state.mark_serving_started();
     let router = build_router(state);
     axum::serve(listener, router)

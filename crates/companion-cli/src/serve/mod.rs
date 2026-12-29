@@ -12,8 +12,9 @@ use companion_providers::{
     OllamaProvider, OpenCodeGoUsageCache, OpenRouterCatalogPriceObserver, UsageCostObserver,
 };
 use companion_proxy::{
-    OpenRouterMetadataCache, OpenRouterMetadataLoader, ProxyError, ProxyState, ProxyStateOptions,
-    SidecarSnapshotFetcher,
+    OpenRouterMetadataCache, OpenRouterMetadataLoader, ProcessLivenessChecker, ProxyError,
+    ProxyState, ProxyStateOptions, SidecarSnapshotFetcher, WatchClientKind, WatchEntry,
+    WatchRegistry,
 };
 
 #[cfg(test)]
@@ -23,7 +24,7 @@ use crate::daemon::{
     ProxyPidGuard, ProxyPidInfo, RotatingFileWriter, ServeLogTarget, read_proxy_pid,
     reject_non_regular_target, resolve_runtime_data_dir, write_proxy_pid,
 };
-use crate::process::GracefulStopOutcome;
+use crate::process::{GracefulStopOutcome, OsProcessLivenessChecker, PidVerifyResult};
 use crate::{CliError, load_config_checked, precheck_existing_data_dir, resolve_cli_config_path};
 
 mod adopt;
@@ -111,6 +112,9 @@ fn build_serve_proxy_state(
     mcp_bridge_token: String,
     sidecar_snapshot_fetcher: SidecarSnapshotFetcher,
     opencode_go_usage_cache: Arc<OpenCodeGoUsageCache>,
+    control_token: String,
+    watch_registry: Arc<WatchRegistry>,
+    liveness_checker: Arc<dyn ProcessLivenessChecker>,
     #[cfg(feature = "dev-debug")] debug_paths: (PathBuf, PathBuf),
     #[cfg(debug_assertions)] health_version_override: Option<String>,
 ) -> Result<ProxyState, CliError> {
@@ -143,6 +147,10 @@ fn build_serve_proxy_state(
             usage_dir,
         )),
         opencode_go_usage_cache: Some(opencode_go_usage_cache),
+        control_token: Some(control_token),
+        watch_registry: Some(watch_registry),
+        liveness_checker: Some(liveness_checker),
+        watch_shutdown_enabled: proxy_role == "bootstrap",
         ..Default::default()
     };
     #[cfg(feature = "dev-debug")]
@@ -178,6 +186,53 @@ async fn shutdown_sidecar_ui(
     drop(sidecar_shutdown_guard);
     if let Some(handle) = sidecar_ui_handle.take() {
         let _ = tokio::time::timeout(Duration::from_secs(2), handle).await;
+    }
+}
+
+async fn verify_stale_proxy_before_handoff(
+    pid_info: &ProxyPidInfo,
+    addr: std::net::SocketAddr,
+    source: std::io::Error,
+) -> Result<bool, CliError> {
+    let target_pid = pid_info.pid;
+    let verify_info = pid_info.clone();
+    match tokio::task::spawn_blocking(move || {
+        crate::process::verify_proxy_pid_process(&verify_info)
+    })
+    .await
+    {
+        Ok(Ok(PidVerifyResult::VerifiedCompanion { .. })) => Ok(true),
+        Ok(Ok(PidVerifyResult::AlreadyDead)) => {
+            tracing::debug!(
+                stale_pid = target_pid,
+                "stale agy-companion proxy already exited before handoff"
+            );
+            Ok(false)
+        }
+        Ok(Ok(PidVerifyResult::UnrelatedProcess { reason })) => {
+            tracing::warn!(
+                pid = target_pid,
+                reason = %reason,
+                "refusing --replace-stale handoff: PID verification rejected target"
+            );
+            Err(CliError::Proxy(ProxyError::Bind { addr, source }))
+        }
+        Ok(Err(err)) => {
+            tracing::warn!(
+                error = %err,
+                pid = target_pid,
+                "failed to verify stale agy-companion proxy PID"
+            );
+            Err(CliError::Proxy(ProxyError::Bind { addr, source }))
+        }
+        Err(err) => {
+            tracing::warn!(
+                error = %err,
+                pid = target_pid,
+                "blocking PID verification task panicked"
+            );
+            Err(CliError::Proxy(ProxyError::Bind { addr, source }))
+        }
     }
 }
 
@@ -498,6 +553,7 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
         );
         adopt_controller.set_cached_ancestor_pid(parent_watcher.antigravity_ancestor_pid());
         let mut logged_adopt = false;
+        let mut last_adopted_version: Option<String> = None;
 
         loop {
             adopt_controller.reap_children();
@@ -521,14 +577,30 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
                     return Ok(());
                 }
                 adopt_controller.on_healthy();
-                if !logged_adopt {
-                    tracing::info!(
-                        port = listen_port,
-                        running_version = %health.version,
-                        role = ?health.role,
-                        "detected running agy-companion proxy; supervising in adopt mode"
-                    );
-                    logged_adopt = true;
+                let version_changed =
+                    last_adopted_version.as_deref() != Some(health.version.as_str());
+                if !logged_adopt || version_changed {
+                    if !logged_adopt {
+                        tracing::info!(
+                            port = listen_port,
+                            running_version = %health.version,
+                            role = ?health.role,
+                            "detected running agy-companion proxy; supervising in adopt mode"
+                        );
+                        logged_adopt = true;
+                    }
+                    if let Some(desktop_pid) = adopt_controller.resolve_watch_pid().await {
+                        let runtime_pid_path = runtime_data_dir.join(PROXY_PID_FILENAME);
+                        let _ = crate::daemon::register_watch_pid_with_retry(
+                            &probe,
+                            &runtime_pid_path,
+                            listen_port,
+                            desktop_pid,
+                            WatchClientKind::Desktop,
+                        )
+                        .await;
+                    }
+                    last_adopted_version = Some(health.version.clone());
                 }
                 if let Some(target) = adopt_controller
                     .tick_guarded(&health.version, || {
@@ -583,6 +655,7 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
                 }
             } else {
                 logged_adopt = false;
+                last_adopted_version = None;
                 if let Some(reason) = parent_watcher.has_parent_exited_fast() {
                     tracing::info!(
                         ?reason,
@@ -630,6 +703,9 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
     let usage_dir = sqlite_sink.usage_dir().to_path_buf();
     let mcp_bridge_token = companion_core::generate_bearer_token()
         .map_err(|err| CliError::Io(std::io::Error::other(err.to_string())))?;
+    let control_token = crate::daemon::generate_control_token()?;
+    let watch_registry = Arc::new(WatchRegistry::new());
+    let liveness_checker: Arc<dyn ProcessLivenessChecker> = Arc::new(OsProcessLivenessChecker);
     let bridge_started_at_ms = mcp_bridge::current_epoch_ms();
     let sidecar_snapshot_fetcher =
         mcp_bridge::build_sidecar_snapshot_fetcher(runtime_data_dir.clone())?;
@@ -674,6 +750,9 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
             mcp_bridge_token.clone(),
             Arc::clone(&sidecar_snapshot_fetcher),
             Arc::clone(&opencode_go_usage_cache),
+            control_token.expose().to_string(),
+            Arc::clone(&watch_registry),
+            Arc::clone(&liveness_checker),
             #[cfg(feature = "dev-debug")]
             debug_paths.clone(),
             #[cfg(debug_assertions)]
@@ -747,21 +826,6 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
                         return Ok(());
                     }
                     ReplaceStaleHealthProbe::Companion(stale_health) => {
-                        if let Ok(stale_stats) = probe
-                            .probe_stats(listen_port, Some(REPLACE_STALE_PROBE_TIMEOUT))
-                            .await
-                            && let Some(ts) = stale_stats.cloudcode.last_catalog_refresh_at_ms
-                            && let Some(ref prebuilt) = prebuilt_state
-                        {
-                            prebuilt.stats().record_catalog_refresh(
-                                ts,
-                                stale_stats
-                                    .cloudcode
-                                    .last_catalog_included_proxy_models
-                                    .unwrap_or(false),
-                            );
-                        }
-
                         let pid_path = runtime_data_dir.join(PROXY_PID_FILENAME);
                         let pid_info = match read_proxy_pid(&pid_path) {
                             Ok(Some(info)) if info.port == listen_port => info,
@@ -792,48 +856,100 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
                         };
 
                         let target_pid = pid_info.pid;
-                        match tokio::task::spawn_blocking(move || {
-                            crate::process::signal_verified_companion_graceful_stop(&pid_info)
-                        })
+                        let is_verified_companion = match verify_stale_proxy_before_handoff(
+                            &pid_info,
+                            addr,
+                            std::io::Error::new(source.kind(), source.to_string()),
+                        )
                         .await
                         {
-                            Ok(Ok(GracefulStopOutcome::Signaled)) => {
-                                tracing::info!(
-                                    stale_pid = target_pid,
-                                    stale_version = %stale_health.version,
-                                    expected_version = %expected_version,
-                                    "signaled stale agy-companion proxy for graceful handoff"
+                            Ok(verified) => verified,
+                            Err(err) => return Err(err),
+                        };
+
+                        if is_verified_companion {
+                            let mut handoff_seeded_stats = false;
+                            if let Some(ref tok) = pid_info.control_token
+                                && let Ok(handoff) = probe
+                                    .prepare_handoff(
+                                        listen_port,
+                                        tok.expose(),
+                                        Some(REPLACE_STALE_PROBE_TIMEOUT),
+                                    )
+                                    .await
+                                && let Some(ref prebuilt) = prebuilt_state
+                            {
+                                prebuilt
+                                    .watch_registry()
+                                    .seed_handoff(handoff.entries, handoff.ever_watched);
+                                if let Some(ts) = handoff.last_catalog_refresh_at_ms {
+                                    prebuilt.stats().record_catalog_refresh(
+                                        ts,
+                                        handoff.last_catalog_included_proxy_models.unwrap_or(false),
+                                    );
+                                    handoff_seeded_stats = true;
+                                }
+                            }
+
+                            if !handoff_seeded_stats
+                                && let Ok(stale_stats) = probe
+                                    .probe_stats(listen_port, Some(REPLACE_STALE_PROBE_TIMEOUT))
+                                    .await
+                                && let Some(ts) = stale_stats.cloudcode.last_catalog_refresh_at_ms
+                                && let Some(ref prebuilt) = prebuilt_state
+                            {
+                                prebuilt.stats().record_catalog_refresh(
+                                    ts,
+                                    stale_stats
+                                        .cloudcode
+                                        .last_catalog_included_proxy_models
+                                        .unwrap_or(false),
                                 );
                             }
-                            Ok(Ok(GracefulStopOutcome::AlreadyDead)) => {
-                                tracing::debug!(
-                                    stale_pid = target_pid,
-                                    "stale agy-companion proxy already exited before signal"
-                                );
-                            }
-                            Ok(Ok(GracefulStopOutcome::UnrelatedProcess { reason })) => {
-                                tracing::warn!(
-                                    pid = target_pid,
-                                    reason = %reason,
-                                    "refusing --replace-stale signal: PID verification rejected target"
-                                );
-                                return Err(CliError::Proxy(ProxyError::Bind { addr, source }));
-                            }
-                            Ok(Err(err)) => {
-                                tracing::warn!(
-                                    error = %err,
-                                    pid = target_pid,
-                                    "failed to signal stale agy-companion proxy"
-                                );
-                                return Err(CliError::Proxy(ProxyError::Bind { addr, source }));
-                            }
-                            Err(err) => {
-                                tracing::warn!(
-                                    error = %err,
-                                    pid = target_pid,
-                                    "blocking graceful stop task panicked"
-                                );
-                                return Err(CliError::Proxy(ProxyError::Bind { addr, source }));
+
+                            match tokio::task::spawn_blocking(move || {
+                                crate::process::signal_verified_companion_graceful_stop(&pid_info)
+                            })
+                            .await
+                            {
+                                Ok(Ok(GracefulStopOutcome::Signaled)) => {
+                                    tracing::info!(
+                                        stale_pid = target_pid,
+                                        stale_version = %stale_health.version,
+                                        expected_version = %expected_version,
+                                        "signaled stale agy-companion proxy for graceful handoff"
+                                    );
+                                }
+                                Ok(Ok(GracefulStopOutcome::AlreadyDead)) => {
+                                    tracing::debug!(
+                                        stale_pid = target_pid,
+                                        "stale agy-companion proxy already exited before signal"
+                                    );
+                                }
+                                Ok(Ok(GracefulStopOutcome::UnrelatedProcess { reason })) => {
+                                    tracing::warn!(
+                                        pid = target_pid,
+                                        reason = %reason,
+                                        "refusing --replace-stale signal: PID verification rejected target"
+                                    );
+                                    return Err(CliError::Proxy(ProxyError::Bind { addr, source }));
+                                }
+                                Ok(Err(err)) => {
+                                    tracing::warn!(
+                                        error = %err,
+                                        pid = target_pid,
+                                        "failed to signal stale agy-companion proxy"
+                                    );
+                                    return Err(CliError::Proxy(ProxyError::Bind { addr, source }));
+                                }
+                                Err(err) => {
+                                    tracing::warn!(
+                                        error = %err,
+                                        pid = target_pid,
+                                        "blocking graceful stop task panicked"
+                                    );
+                                    return Err(CliError::Proxy(ProxyError::Bind { addr, source }));
+                                }
                             }
                         }
 
@@ -903,12 +1019,30 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
             mcp_bridge_token.clone(),
             sidecar_snapshot_fetcher,
             opencode_go_usage_cache,
+            control_token.expose().to_string(),
+            watch_registry,
+            liveness_checker,
             #[cfg(feature = "dev-debug")]
             debug_paths,
             #[cfg(debug_assertions)]
             health_version_override,
         )?,
     };
+    state.set_bound_port(bound_addr.port());
+    if options.watch_pid.is_some() {
+        if let Some(id) = initial_watched_identity {
+            state.watch_registry().seed([WatchEntry {
+                pid: id.pid,
+                start_token: id.start_token,
+                kind: WatchClientKind::Desktop,
+                registered_at_ms: companion_proxy::watch::now_unix_ms(),
+            }]);
+        } else {
+            state
+                .watch_registry()
+                .seed_handoff(std::iter::empty(), true);
+        }
+    }
     let log_writer = RotatingFileWriter::open(
         runtime_data_dir.join(PROXY_LOG_FILENAME),
         MAX_PROXY_LOG_BYTES,
@@ -922,7 +1056,8 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
         &ProxyPidInfo::for_current_process_with_version(
             bound_addr.port(),
             expected_version.clone(),
-        ),
+        )
+        .with_control_token(control_token),
     )?);
     mcp_bridge_guard.replace(mcp_bridge::write_mcp_bridge(
         &runtime_data_dir.join(mcp_bridge::MCP_BRIDGE_FILENAME),
@@ -952,7 +1087,6 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
 
     let idle_state = state.clone();
     let watch_state = state.clone();
-    let watched_pid_opt = options.watch_pid;
     let graceful_shutdown = async move {
         let idle_fut = async move {
             match idle_timeout {
@@ -977,30 +1111,28 @@ pub async fn run_serve_configured(options: ServeOptions) -> Result<(), CliError>
         };
 
         let watch_fut = async move {
-            let Some(watched_pid) = watched_pid_opt else {
+            if !watch_state.watch_shutdown_enabled() {
                 std::future::pending::<()>().await;
                 return;
-            };
-            if let Some(identity) = initial_watched_identity {
-                loop {
-                    tokio::time::sleep(WATCH_PID_POLL_INTERVAL).await;
-                    let id_clone = identity.clone();
-                    let alive = tokio::task::spawn_blocking(move || {
-                        crate::process::is_watched_process_alive(&id_clone)
+            }
+            loop {
+                if watch_state.watch_registry().try_begin_shutdown(true) {
+                    break;
+                }
+                tokio::time::sleep(WATCH_PID_POLL_INTERVAL).await;
+                if let Some(checker) = watch_state.liveness_checker().cloned() {
+                    let registry = Arc::clone(watch_state.watch_registry());
+                    let _ = tokio::task::spawn_blocking(move || {
+                        registry.prune_dead(checker.as_ref());
                     })
-                    .await
-                    .unwrap_or(false);
-                    if !alive {
-                        break;
-                    }
+                    .await;
                 }
             }
             while watch_state.in_flight_requests() > 0 {
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
             tracing::info!(
-                watch_pid = watched_pid,
-                "watched parent PID exited and in-flight requests drained; shutting down proxy"
+                "all watched clients exited and in-flight requests drained; shutting down proxy"
             );
         };
 

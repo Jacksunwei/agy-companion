@@ -789,6 +789,7 @@ fn is_companion_serve_process_accepts_companion_and_rejects_unrelated_processes(
             version: "0.1.0".to_string(),
             started_at_ms: 0,
             binary_path: String::new(),
+            control_token: None,
         };
         assert!(
             matches!(
@@ -949,6 +950,7 @@ async fn stop_proxy_from_pid_files_refuses_mismatched_port_and_preserves_pid_fil
         version: "0.0.9".to_string(),
         started_at_ms: 1_700_000_000_000,
         binary_path: "/usr/local/bin/agy-companion".to_string(),
+        control_token: None,
     };
     let encoded = serde_json::to_string_pretty(&pid_info).expect("serialize pid");
     fs::write(&pid_path, encoded).expect("write pid file");
@@ -989,6 +991,7 @@ fn remove_pid_file_if_matches_respects_expected_pid_and_preserves_symlink() {
             version: "0.1.0".to_string(),
             started_at_ms: 1_700_000_000_000,
             binary_path: "/usr/local/bin/agy-companion".to_string(),
+            control_token: None,
         };
         fs::write(path, serde_json::to_string_pretty(&info).expect("json")).expect("write pid");
     };
@@ -1539,6 +1542,7 @@ fn classify_proxy_replacement_and_owner_verification_cover_same_version_paths() 
         version: "0.1.1".to_string(),
         started_at_ms: u64::MAX,
         binary_path: stable_bin.display().to_string(),
+        control_token: None,
     };
     write_pid_json(&fresh_pid);
     assert_eq!(
@@ -1606,6 +1610,7 @@ fn classify_proxy_replacement_and_owner_verification_cover_same_version_paths() 
             version: "0.1.1".to_string(),
             started_at_ms: u64::MAX,
             binary_path: stable_bin.display().to_string(),
+            control_token: None,
         };
         write_pid_json(&hijacked);
         assert!(
@@ -1681,6 +1686,7 @@ async fn ensure_installed_proxy_running_skips_up_to_date_and_warns_accurately_on
         version: version.to_string(),
         started_at_ms: u64::MAX,
         binary_path: stable_bin.display().to_string(),
+        control_token: None,
     });
     let mut warnings = Vec::new();
     let outcome = ensure_installed_proxy_running(
@@ -1734,6 +1740,7 @@ async fn ensure_installed_proxy_running_skips_up_to_date_and_warns_accurately_on
         version: version.to_string(),
         started_at_ms: u64::MAX,
         binary_path: legacy_bin.display().to_string(),
+        control_token: None,
     });
     let mut warnings_relocated = Vec::new();
     let _ = ensure_installed_proxy_running(
@@ -1759,6 +1766,168 @@ async fn ensure_installed_proxy_running_skips_up_to_date_and_warns_accurately_on
     );
 
     server.abort();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn install_proxy_handoff_captures_and_reregisters_live_entries_skipping_dead() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex};
+
+    use axum::Router;
+    use axum::http::{HeaderMap, StatusCode};
+    use axum::routing::{get, post};
+    use companion_providers::probe_client::{
+        PROXY_CONTROL_TOKEN_HEADER, WatchClientKind, WatchEntry, WatchPidRequest, WatchPidResponse,
+        WatchPidsResponse,
+    };
+
+    let tmp = TempDir::new().expect("tempdir");
+    let pid_path = tmp.path().join(PROXY_PID_FILENAME);
+    let self_pid = std::process::id();
+    let self_identity = crate::process::snapshot_watched_process(self_pid).expect("snapshot self");
+    let dead_pid = u32::MAX - 1;
+
+    let old_tok = crate::daemon::generate_control_token().expect("old tok");
+    let old_tok_expected = old_tok.expose().to_string();
+    let old_listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .expect("bind old proxy");
+    let port = old_listener.local_addr().expect("old addr").port();
+
+    let prepare_handoff_called = Arc::new(AtomicBool::new(false));
+    let prepare_handoff_flag = Arc::clone(&prepare_handoff_called);
+    let old_tok_handler = old_tok_expected.clone();
+    let expected_start_token = self_identity.start_token.clone();
+    let old_app = Router::new()
+        .route(
+            "/_internal/watch-pids",
+            get(move |headers: HeaderMap| {
+                let tok = old_tok_handler.clone();
+                let start_token = expected_start_token.clone();
+                async move {
+                    let got = headers
+                        .get(PROXY_CONTROL_TOKEN_HEADER)
+                        .and_then(|v| v.to_str().ok());
+                    assert_eq!(got, Some(tok.as_str()));
+                    axum::Json(WatchPidsResponse {
+                        ok: true,
+                        proxy_version: "0.1.0".to_string(),
+                        port,
+                        ever_watched: true,
+                        entries: vec![
+                            WatchEntry {
+                                pid: dead_pid,
+                                start_token: Some("dead-tok".to_string()),
+                                kind: WatchClientKind::Cli,
+                                registered_at_ms: 1,
+                            },
+                            WatchEntry {
+                                pid: self_pid,
+                                start_token: Some("recycled-mismatched-tok".to_string()),
+                                kind: WatchClientKind::Cli,
+                                registered_at_ms: 2,
+                            },
+                            WatchEntry {
+                                pid: self_pid,
+                                start_token,
+                                kind: WatchClientKind::CliHub,
+                                registered_at_ms: 3,
+                            },
+                        ],
+                    })
+                }
+            }),
+        )
+        .route(
+            "/_internal/prepare-handoff",
+            post(move || {
+                let flag = Arc::clone(&prepare_handoff_flag);
+                async move {
+                    flag.store(true, Ordering::SeqCst);
+                    StatusCode::SERVICE_UNAVAILABLE
+                }
+            }),
+        );
+    let old_server = tokio::spawn(async move {
+        let _ = axum::serve(old_listener, old_app).await;
+    });
+    tokio::task::yield_now().await;
+
+    let _old_guard = crate::daemon::write_proxy_pid(
+        &pid_path,
+        &ProxyPidInfo::for_current_process(port).with_control_token(old_tok),
+    )
+    .expect("write old pid");
+
+    let probe = LoopbackProxyClient::with_default_timeouts().expect("probe");
+    let captured = super::proxy::capture_surviving_watch_entries(
+        &probe,
+        std::slice::from_ref(&pid_path),
+        port,
+    )
+    .await;
+    assert!(
+        !prepare_handoff_called.load(Ordering::SeqCst),
+        "install proxy capture must use GET /_internal/watch-pids, never freeze via prepare-handoff"
+    );
+    assert_eq!(captured.len(), 3);
+    old_server.abort();
+
+    // Simulate replacement proxy listening on a port with a fresh control token.
+    let new_tok = crate::daemon::generate_control_token().expect("new tok");
+    let new_tok_expected = new_tok.expose().to_string();
+    let new_listener = tokio::net::TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
+        .await
+        .expect("bind new proxy");
+    let new_port = new_listener.local_addr().expect("new addr").port();
+    let registered: Arc<Mutex<Vec<(String, WatchPidRequest)>>> = Arc::new(Mutex::new(Vec::new()));
+    let registered_clone = Arc::clone(&registered);
+    let new_app = Router::new().route(
+        "/_internal/watch-pid",
+        post(move |headers: HeaderMap, body: String| {
+            let reg = Arc::clone(&registered_clone);
+            async move {
+                let tok = headers
+                    .get(PROXY_CONTROL_TOKEN_HEADER)
+                    .and_then(|v| v.to_str().ok())
+                    .unwrap_or_default()
+                    .to_string();
+                let parsed: WatchPidRequest = serde_json::from_str(&body).unwrap();
+                let pid = parsed.pid;
+                reg.lock().unwrap().push((tok, parsed));
+                axum::Json(WatchPidResponse {
+                    ok: true,
+                    pid,
+                    watched_count: 1,
+                    proxy_version: "0.2.0".to_string(),
+                    port: new_port,
+                })
+            }
+        }),
+    );
+    let new_server = tokio::spawn(async move {
+        let _ = axum::serve(new_listener, new_app).await;
+    });
+    tokio::task::yield_now().await;
+
+    let _new_guard = crate::daemon::write_proxy_pid(
+        &pid_path,
+        &ProxyPidInfo::for_current_process(new_port).with_control_token(new_tok),
+    )
+    .expect("write new pid");
+
+    super::proxy::reregister_surviving_watch_entries(&probe, &pid_path, new_port, &captured).await;
+    let items = registered.lock().unwrap().clone();
+    assert_eq!(
+        items.len(),
+        1,
+        "dead PID and recycled start_token mismatch must be skipped cleanly"
+    );
+    assert_eq!(items[0].0, new_tok_expected);
+    assert_eq!(items[0].1.pid, self_pid);
+    assert_eq!(items[0].1.kind, Some(WatchClientKind::CliHub));
+    assert_eq!(items[0].1.start_token, self_identity.start_token);
+    new_server.abort();
 }
 
 #[test]

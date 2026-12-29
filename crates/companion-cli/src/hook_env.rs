@@ -4,9 +4,11 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use companion_providers::LoopbackProxyClient;
+use companion_providers::probe_client::WatchClientKind;
 
 use crate::daemon::{
-    DEFAULT_IDLE_SHUTDOWN_SECS, DetachedDaemonOptions, WaitHealthyOptions, WaitHealthyOutcome,
+    DEFAULT_IDLE_SHUTDOWN_SECS, DetachedDaemonOptions, PROXY_PID_FILENAME, WaitHealthyOptions,
+    WaitHealthyOutcome, read_proxy_pid, register_watch_pid_with_retry, resolve_runtime_data_dir,
     spawn_detached_proxy_daemon_configured, wait_for_daemon_healthy,
 };
 use crate::{CliError, load_config_checked, resolve_cli_config_path};
@@ -55,6 +57,22 @@ pub async fn run_hook_env<W: Write, E: Write>(opts: HookEnvOptions, out: &mut W,
 }
 
 async fn try_hook_env(opts: &HookEnvOptions) -> Result<Option<u16>, String> {
+    let resolving_desktop_pid =
+        if std::env::var("ANTIGRAVITY_RESOLVING_ENVIRONMENT").as_deref() == Ok("1") {
+            tokio::task::spawn_blocking(crate::process::find_antigravity_ancestor_pid)
+                .await
+                .ok()
+                .flatten()
+        } else {
+            None
+        };
+    try_hook_env_with_watch_pid(opts, resolving_desktop_pid).await
+}
+
+async fn try_hook_env_with_watch_pid(
+    opts: &HookEnvOptions,
+    watch_pid: Option<u32>,
+) -> Result<Option<u16>, String> {
     if opts.port_override == Some(0) {
         return Err(CliError::InvalidPort(0).to_string());
     }
@@ -86,6 +104,9 @@ async fn try_hook_env(opts: &HookEnvOptions) -> Result<Option<u16>, String> {
     }
     config.validate().map_err(|e| e.to_string())?;
     let port = config.proxy.port.get();
+    let runtime_pid_path = resolve_runtime_data_dir(&config)
+        .ok()
+        .map(|dir| dir.join(PROXY_PID_FILENAME));
 
     let probe = LoopbackProxyClient::new(HOOK_ENV_WAIT_PROBE_TIMEOUT, HOOK_ENV_CONNECT_TIMEOUT)
         .map_err(|e| e.to_string())?;
@@ -95,21 +116,22 @@ async fn try_hook_env(opts: &HookEnvOptions) -> Result<Option<u16>, String> {
         .await
         .is_some()
     {
+        if let (Some(pid), Some(pid_path)) = (watch_pid, runtime_pid_path.as_ref()) {
+            let _ = register_watch_pid_with_retry(
+                &probe,
+                pid_path,
+                port,
+                pid,
+                WatchClientKind::Desktop,
+            )
+            .await;
+        }
         return Ok(Some(port));
     }
 
     if !opts.ensure_running {
         return Ok(None);
     }
-
-    let watch_pid = if std::env::var("ANTIGRAVITY_RESOLVING_ENVIRONMENT").as_deref() == Ok("1") {
-        tokio::task::spawn_blocking(crate::process::find_antigravity_ancestor_pid)
-            .await
-            .ok()
-            .flatten()
-    } else {
-        None
-    };
 
     let mut child = spawn_detached_proxy_daemon_configured(
         &config_path,
@@ -135,7 +157,25 @@ async fn try_hook_env(opts: &HookEnvOptions) -> Result<Option<u16>, String> {
     )
     .await
     {
-        WaitHealthyOutcome::Ready(_) => Ok(Some(port)),
+        WaitHealthyOutcome::Ready(_) => {
+            if let (Some(pid), Some(pid_path)) = (watch_pid, runtime_pid_path.as_ref()) {
+                let child_won_bind = matches!(
+                    read_proxy_pid(pid_path),
+                    Ok(Some(info)) if info.pid == child.id()
+                );
+                if !child_won_bind {
+                    let _ = register_watch_pid_with_retry(
+                        &probe,
+                        pid_path,
+                        port,
+                        pid,
+                        WatchClientKind::Desktop,
+                    )
+                    .await;
+                }
+            }
+            Ok(Some(port))
+        }
         WaitHealthyOutcome::ExitedEarly { .. } => Err(format!(
             "detached proxy daemon exited before becoming healthy on 127.0.0.1:{port}"
         )),
@@ -407,5 +447,102 @@ mod tests {
                 assert_eq!(HOOK_ENV_STARTUP_TIMEOUT, Duration::from_millis(2000));
             }
         }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn hook_env_registers_watch_pid_when_proxy_is_already_healthy() {
+        use std::sync::{Arc, Mutex};
+
+        use axum::http::HeaderMap;
+        use axum::routing::post;
+        use companion_providers::probe_client::{
+            PROXY_CONTROL_TOKEN_HEADER, WatchPidRequest, WatchPidResponse,
+        };
+        use companion_proxy::HealthResponse;
+
+        let tmp = TempDir::new().unwrap();
+        let plugins_dir = setup_plugin_dir(&tmp);
+        let usage_dir = tmp.path().join("usage");
+        fs::create_dir_all(&usage_dir).unwrap();
+        let cfg_path = tmp.path().join("config.json");
+        fs::write(
+            &cfg_path,
+            serde_json::json!({ "usage_dir": usage_dir }).to_string(),
+        )
+        .unwrap();
+
+        let recorded: Arc<Mutex<Option<(String, WatchPidRequest)>>> = Arc::new(Mutex::new(None));
+        let recorded_clone = Arc::clone(&recorded);
+        let router = axum::Router::new()
+            .route(
+                "/health",
+                get(|| async {
+                    axum::Json(HealthResponse {
+                        status: "ok".to_string(),
+                        version: env!("CARGO_PKG_VERSION").to_string(),
+                        protocol_version: 1,
+                        role: Some("bootstrap".to_string()),
+                    })
+                }),
+            )
+            .route(
+                "/_internal/watch-pid",
+                post(move |headers: HeaderMap, body: String| {
+                    let rec = Arc::clone(&recorded_clone);
+                    async move {
+                        let tok = headers
+                            .get(PROXY_CONTROL_TOKEN_HEADER)
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or_default()
+                            .to_string();
+                        let parsed: WatchPidRequest = serde_json::from_str(&body).unwrap();
+                        let pid = parsed.pid;
+                        *rec.lock().unwrap() = Some((tok, parsed));
+                        axum::Json(WatchPidResponse {
+                            ok: true,
+                            pid,
+                            watched_count: 1,
+                            proxy_version: env!("CARGO_PKG_VERSION").to_string(),
+                            port: 0,
+                        })
+                    }
+                }),
+            );
+        let (port, handle) = spawn_mock_router(router).await;
+
+        let tok = crate::daemon::generate_control_token().unwrap();
+        let expected_tok = tok.expose().to_string();
+        let pid_path = tmp.path().join(PROXY_PID_FILENAME);
+        let _pid_guard = crate::daemon::write_proxy_pid(
+            &pid_path,
+            &crate::daemon::ProxyPidInfo::for_current_process(port).with_control_token(tok),
+        )
+        .unwrap();
+
+        let self_pid = std::process::id();
+        let got = try_hook_env_with_watch_pid(
+            &HookEnvOptions {
+                ensure_running: true,
+                print_port: true,
+                port_override: Some(port),
+                config_override: Some(cfg_path),
+                plugins_dir_override: Some(plugins_dir),
+            },
+            Some(self_pid),
+        )
+        .await
+        .expect("try_hook_env_with_watch_pid");
+        assert_eq!(got, Some(port));
+
+        let (seen_tok, seen_req) = recorded
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("watch-pid must be registered");
+        assert_eq!(seen_tok, expected_tok);
+        assert_eq!(seen_req.pid, self_pid);
+        assert_eq!(seen_req.kind, Some(WatchClientKind::Desktop));
+        assert!(seen_req.start_token.is_some());
+        handle.abort();
     }
 }

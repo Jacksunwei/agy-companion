@@ -189,7 +189,7 @@ impl AdoptUpgradeController {
         self.recovery_backoff.reset();
     }
 
-    async fn resolve_watch_pid(&mut self) -> Option<u32> {
+    pub(super) async fn resolve_watch_pid(&mut self) -> Option<u32> {
         match self.cached_ancestor_pid {
             Some(pid) => pid,
             None => {

@@ -802,3 +802,42 @@ fn quota_loaders_are_dormant_db_safe_when_usage_dir_missing_and_read_when_presen
         Some(40.0)
     );
 }
+
+#[tokio::test]
+async fn verify_stale_proxy_before_handoff_rejects_unrelated_pid_and_handles_dead_pid() {
+    let addr: std::net::SocketAddr = ([127, 0, 0, 1], 4141).into();
+    let tok = crate::daemon::generate_control_token().expect("tok");
+
+    // Self PID fails Layer 1/3 identity check as UnrelatedProcess -> Bind error before prepare_handoff.
+    let self_info = ProxyPidInfo::for_current_process(4141).with_control_token(tok.clone());
+    let err = verify_stale_proxy_before_handoff(
+        &self_info,
+        addr,
+        std::io::Error::new(ErrorKind::AddrInUse, "in use"),
+    )
+    .await
+    .expect_err("unrelated PID must be rejected before prepare_handoff");
+    assert!(matches!(
+        err,
+        CliError::Proxy(ProxyError::Bind { addr: err_addr, source })
+            if err_addr == addr && source.kind() == ErrorKind::AddrInUse
+    ));
+
+    // Dead PID returns Ok(false) so handoff/signal are skipped cleanly.
+    let dead_info = ProxyPidInfo {
+        pid: i32::MAX as u32,
+        port: 4141,
+        version: "0.1.0".to_string(),
+        started_at_ms: 1,
+        binary_path: "/usr/local/bin/agy-companion".to_string(),
+        control_token: Some(tok),
+    };
+    let alive = verify_stale_proxy_before_handoff(
+        &dead_info,
+        addr,
+        std::io::Error::new(ErrorKind::AddrInUse, "in use"),
+    )
+    .await
+    .expect("dead PID returns Ok(false)");
+    assert!(!alive);
+}

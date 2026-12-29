@@ -5,11 +5,13 @@ use std::time::Duration;
 
 use companion_core::HealthResponse;
 use companion_core::integration::{DEFAULT_RESTORE_PREFIX, is_valid_restore_prefix};
+use companion_providers::probe_client::WatchClientKind;
 use companion_providers::{DEFAULT_PROBE_TIMEOUT, LoopbackProxyClient};
 
 use crate::daemon::{
-    DEFAULT_IDLE_SHUTDOWN_SECS, WaitHealthyOptions, WaitHealthyOutcome,
-    spawn_detached_proxy_daemon, wait_for_daemon_healthy,
+    DEFAULT_IDLE_SHUTDOWN_SECS, PROXY_PID_FILENAME, WaitHealthyOptions, WaitHealthyOutcome,
+    register_watch_pid_with_retry, resolve_runtime_data_dir, spawn_detached_proxy_daemon,
+    wait_for_daemon_healthy,
 };
 use crate::{CliError, load_config_checked, resolve_cli_config_path};
 
@@ -414,7 +416,18 @@ pub async fn run_launch_with_env<W: Write>(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
-    app_cmd.spawn()?;
+    let child = app_cmd.spawn()?;
+    if let Ok(runtime_data_dir) = resolve_runtime_data_dir(&config) {
+        let runtime_pid_path = runtime_data_dir.join(PROXY_PID_FILENAME);
+        let _ = register_watch_pid_with_retry(
+            &probe,
+            &runtime_pid_path,
+            port,
+            child.id(),
+            WatchClientKind::Desktop,
+        )
+        .await;
+    }
 
     writeln!(
         out,
@@ -832,5 +845,108 @@ mod tests {
                 "symlinked Antigravity.exe must be rejected"
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn run_launch_registers_spawned_desktop_pid_via_watch_pid() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::{Arc, Mutex};
+
+        use axum::http::HeaderMap;
+        use axum::routing::{get, post};
+        use companion_providers::probe_client::{
+            PROXY_CONTROL_TOKEN_HEADER, WatchPidRequest, WatchPidResponse,
+        };
+
+        let tmp = tempfile::TempDir::new().expect("tempdir");
+        let usage_dir = tmp.path().join("usage");
+        std::fs::create_dir_all(&usage_dir).expect("mkdir usage");
+        let cfg_path = tmp.path().join("config.json");
+        std::fs::write(
+            &cfg_path,
+            format!(r#"{{"usage_dir":"{}"}}"#, usage_dir.display()),
+        )
+        .expect("write config");
+
+        let fake_app = tmp.path().join("fake-antigravity");
+        std::fs::write(&fake_app, "#!/bin/sh\nsleep 2\n").expect("write fake app");
+        std::fs::set_permissions(&fake_app, std::fs::Permissions::from_mode(0o755))
+            .expect("chmod fake app");
+
+        let recorded: Arc<Mutex<Option<(String, WatchPidRequest)>>> = Arc::new(Mutex::new(None));
+        let recorded_clone = Arc::clone(&recorded);
+        let router = axum::Router::new()
+            .route(
+                "/health",
+                get(|| async {
+                    axum::Json(HealthResponse {
+                        status: "ok".to_string(),
+                        version: env!("CARGO_PKG_VERSION").to_string(),
+                        protocol_version: 1,
+                        role: Some("bootstrap".to_string()),
+                    })
+                }),
+            )
+            .route(
+                "/_internal/watch-pid",
+                post(move |headers: HeaderMap, body: String| {
+                    let rec = Arc::clone(&recorded_clone);
+                    async move {
+                        let tok = headers
+                            .get(PROXY_CONTROL_TOKEN_HEADER)
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or_default()
+                            .to_string();
+                        let parsed: WatchPidRequest = serde_json::from_str(&body).unwrap();
+                        let pid = parsed.pid;
+                        *rec.lock().unwrap() = Some((tok, parsed));
+                        axum::Json(WatchPidResponse {
+                            ok: true,
+                            pid,
+                            watched_count: 1,
+                            proxy_version: env!("CARGO_PKG_VERSION").to_string(),
+                            port: 0,
+                        })
+                    }
+                }),
+            );
+        let (port, handle) = spawn_mock_router(router).await;
+
+        let tok = crate::daemon::generate_control_token().expect("tok");
+        let expected_tok = tok.expose().to_string();
+        let pid_path = tmp.path().join(PROXY_PID_FILENAME);
+        let _pid_guard = crate::daemon::write_proxy_pid(
+            &pid_path,
+            &crate::daemon::ProxyPidInfo::for_current_process(port).with_control_token(tok),
+        )
+        .expect("write pid");
+
+        let mut out = Vec::new();
+        run_launch_with_env(
+            Some(port),
+            Some(cfg_path),
+            Some(fake_app),
+            false,
+            &LaunchEnvSnapshot::default(),
+            &mut out,
+        )
+        .await
+        .expect("launch succeeds");
+
+        let (seen_tok, seen_req) = recorded
+            .lock()
+            .unwrap()
+            .clone()
+            .expect("watch-pid must be registered");
+        assert_eq!(seen_tok, expected_tok);
+        assert!(seen_req.pid > 1);
+        assert_eq!(seen_req.kind, Some(WatchClientKind::Desktop));
+        assert!(seen_req.start_token.is_some());
+        // Terminate fake app cleanly so no orphan sleep lingers.
+        let _ = Command::new("/bin/kill")
+            .args(["-TERM", &seen_req.pid.to_string()])
+            .output();
+        handle.abort();
     }
 }
