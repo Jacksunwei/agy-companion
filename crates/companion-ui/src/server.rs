@@ -1,7 +1,11 @@
+#[cfg(feature = "sqlite")]
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
+#[cfg(feature = "sqlite")]
+use std::time::Instant;
 
 #[cfg(feature = "sqlite")]
 use companion_core::codex_quota::CodexQuotaStore;
@@ -41,6 +45,7 @@ use crate::types::{
 use crate::ui_resource::{EMBEDDED_UI_HTML, load_ui_html_override, resolve_ui_html_override_path};
 
 pub const DEFAULT_PROBE_TIMEOUT_SECS: u64 = DEFAULT_PROBE_TIMEOUT.as_secs();
+pub const AGY_SUMMARIES_CACHE_TTL: Duration = Duration::from_secs(60);
 
 pub(crate) struct LoadedCodexAuth {
     credentials: Option<CodexCredentials>,
@@ -98,6 +103,12 @@ pub(crate) struct LastKnownCodexQuota {
     pub(crate) last_logged_error_kind: Option<&'static str>,
 }
 
+#[cfg(feature = "sqlite")]
+pub(crate) struct CachedAgySummaries {
+    pub(crate) fetched_at: Instant,
+    pub(crate) by_conv: HashMap<String, String>,
+}
+
 #[derive(Clone)]
 pub struct CompanionUiServer {
     pub(crate) config_path: PathBuf,
@@ -119,6 +130,8 @@ pub struct CompanionUiServer {
     pub(crate) ollama_balance: Arc<SwrQuotaSlot<OllamaBalanceSnapshot>>,
     pub(crate) local_ollama_catalog: Arc<LocalOllamaCatalogCache>,
     pub(crate) opencode_go_usage_cache: Arc<OpenCodeGoUsageCache>,
+    #[cfg(feature = "sqlite")]
+    pub(crate) agy_summaries_cache: Arc<Mutex<Option<CachedAgySummaries>>>,
     pub(crate) options: UiServerOptions,
 }
 
@@ -185,6 +198,8 @@ impl CompanionUiServer {
             ollama_balance: Arc::new(SwrQuotaSlot::new()),
             local_ollama_catalog,
             opencode_go_usage_cache: Arc::new(OpenCodeGoUsageCache::new()),
+            #[cfg(feature = "sqlite")]
+            agy_summaries_cache: Arc::new(Mutex::new(None)),
             options,
         })
     }

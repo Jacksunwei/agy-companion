@@ -1237,14 +1237,60 @@ impl CompanionUiServer {
     pub async fn get_usage_summary(&self, range: UsageRange) -> Result<UsageSummary, String> {
         let cfg = self.load_config_blocking().await?;
         let agy_projects_dir = self.options.agy_projects_dir.clone();
+        #[cfg(feature = "sqlite")]
+        let agy_summaries_dbs = self.options.agy_summaries_dbs.clone();
+        #[cfg(feature = "sqlite")]
+        let agy_summaries_cache = std::sync::Arc::clone(&self.agy_summaries_cache);
+        #[cfg(all(feature = "sqlite", test))]
+        let ttl = self
+            .options
+            .agy_summaries_cache_ttl_override
+            .unwrap_or(crate::server::AGY_SUMMARIES_CACHE_TTL);
+        #[cfg(all(feature = "sqlite", not(test)))]
+        let ttl = crate::server::AGY_SUMMARIES_CACHE_TTL;
+
         let outcome = tokio::task::spawn_blocking(move || -> Result<UsageSummary, CoreError> {
             let usage_dir = cfg.effective_usage_dir()?;
             #[cfg(feature = "sqlite")]
             {
-                companion_core::usage::query_usage_summary_now_with_projects_dir(
+                if agy_summaries_dbs.is_empty() {
+                    return companion_core::usage::query_usage_summary_now_with_projects_dir(
+                        &usage_dir,
+                        range,
+                        agy_projects_dir.as_deref(),
+                    );
+                }
+
+                let cached_map = {
+                    let guard = agy_summaries_cache
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner());
+                    guard
+                        .as_ref()
+                        .filter(|entry| entry.fetched_at.elapsed() < ttl)
+                        .map(|entry| entry.by_conv.clone())
+                };
+                let resolved_map = match cached_map {
+                    Some(map) => map,
+                    None => {
+                        let fresh = companion_core::load_all_conversation_agy_projects_from_dbs(
+                            &agy_summaries_dbs,
+                        );
+                        let mut guard = agy_summaries_cache
+                            .lock()
+                            .unwrap_or_else(|poisoned| poisoned.into_inner());
+                        *guard = Some(crate::server::CachedAgySummaries {
+                            fetched_at: std::time::Instant::now(),
+                            by_conv: fresh.clone(),
+                        });
+                        fresh
+                    }
+                };
+                companion_core::usage::query_usage_summary_now_with_projects_and_resolved_cids(
                     &usage_dir,
                     range,
                     agy_projects_dir.as_deref(),
+                    &resolved_map,
                 )
             }
             #[cfg(not(feature = "sqlite"))]

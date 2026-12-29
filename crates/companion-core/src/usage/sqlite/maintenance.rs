@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use rusqlite::{TransactionBehavior, params};
 
@@ -115,7 +115,9 @@ impl SqliteUsageSink {
                 } else if upgrade_worktree {
                     "UPDATE usage_events SET project = ?1 \
                      WHERE (conversation_id = ?2 OR root_conversation_id = ?2) \
-                       AND (project IS NULL OR project LIKE '%/.gemini/antigravity/worktrees/%')"
+                       AND (project IS NULL \
+                            OR project LIKE '%/.gemini/antigravity/worktrees/%' \
+                            OR project LIKE '%/.gemini/antigravity-cli/worktrees/%')"
                 } else {
                     "UPDATE usage_events SET project = ?1 \
                      WHERE project IS NULL AND (conversation_id = ?2 OR root_conversation_id = ?2)"
@@ -223,14 +225,18 @@ impl SqliteUsageSink {
 
     /// Batch-backfills historical `usage_events` rows whose `project` is `NULL` or not yet an
     /// authoritative `agy:<project_id>` key using Antigravity's read-only
-    /// `conversation_summaries.db`.
+    /// `conversation_summaries.db` files in priority order.
     ///
-    /// Lazy & fail-open: returns `Ok(0)` without creating files if `usage.db` or `summaries_db`
-    /// does not exist or has no matching rows.
-    pub fn backfill_agy_projects_from_summaries_db(
+    /// Lazy & fail-open: returns `Ok(0)` without creating files if `usage.db` or all `summaries_dbs`
+    /// are missing or have no matching rows.
+    pub fn backfill_agy_projects_from_summaries_dbs(
         &self,
-        summaries_db: &Path,
+        summaries_dbs: &[PathBuf],
     ) -> Result<usize, CoreError> {
+        if summaries_dbs.is_empty() {
+            return Ok(0);
+        }
+
         let candidate_ids: Vec<String> = {
             let mut conn_guard = self
                 .conn
@@ -277,8 +283,8 @@ impl SqliteUsageSink {
             return Ok(0);
         }
 
-        let resolved = crate::usage::agy_projects::load_conversation_agy_projects(
-            summaries_db,
+        let resolved = crate::usage::agy_projects::load_conversation_agy_projects_from_dbs(
+            summaries_dbs,
             &candidate_ids,
         );
         if resolved.is_empty() {
@@ -345,5 +351,13 @@ impl SqliteUsageSink {
         }
 
         Ok(updated)
+    }
+
+    /// Batch-backfills historical `usage_events` rows from a single `conversation_summaries.db`.
+    pub fn backfill_agy_projects_from_summaries_db(
+        &self,
+        summaries_db: &Path,
+    ) -> Result<usize, CoreError> {
+        self.backfill_agy_projects_from_summaries_dbs(&[summaries_db.to_path_buf()])
     }
 }
