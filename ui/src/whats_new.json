@@ -206,7 +206,7 @@
       {
         "kind": "new",
         "title": "Standalone browser dashboard (agy-companion ui)",
-        "detail": "Run agy-companion ui to configure models, providers, and monitor live usage from any browser tab."
+        "detail": "Since agy CLI doesn't support plugin sidecars yet, run agy-companion ui to configure models & providers."
       },
       {
         "kind": "new",
