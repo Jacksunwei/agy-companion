@@ -637,7 +637,7 @@ class TestCheckPrVersionBump(unittest.TestCase):
             npm_data["publishConfig"] = {"registry": "https://registry.npmjs.org/", "access": "public"}
             npm_data["bin"] = {
                 "agy-companion": "bin/agy-companion.js",
-                "agyc": "bin/agy-companion.js",
+                "agyc": "bin/agyc.js",
             }
             npm_pkg.write_text(json.dumps(npm_data, indent=2) + "\n", encoding="utf-8")
 

@@ -312,9 +312,10 @@ jobs:
 
           mkdir -p dist/npm/meta
           cp -R packages/npm/agy-companion/. dist/npm/meta/
-          chmod 0755 dist/npm/meta/bin/agy-companion.js
+          chmod 0755 dist/npm/meta/bin/agy-companion.js dist/npm/meta/bin/agyc.js
           cp README.md LICENSE dist/npm/meta/
-          assert_pack_includes dist/npm/meta "LICENSE" "README.md" "bin/agy-companion.js"
+          assert_pack_includes dist/npm/meta "LICENSE" "README.md" "bin/agy-companion.js" "bin/agyc.js"
+          node -e "const b = require('./dist/npm/meta/package.json').bin; if (new Set(Object.values(b)).size !== Object.keys(b).length) { console.error('duplicate npm bin targets:', b); process.exit(1); }"
 
           # End-to-end smoke test installing packed linux-x64 + meta tarballs offline.
           smoke_dir="$(mktemp -d)"

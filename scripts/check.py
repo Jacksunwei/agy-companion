@@ -456,6 +456,26 @@ class CheckRunner:
                 )
                 failed = True
 
+        npm_agyc_shim = self.repo_root / "packages" / "npm" / "agy-companion" / "bin" / "agyc.js"
+        if not npm_agyc_shim.is_file():
+            self.fail(
+                f"{tag} Version sync & packaging: "
+                "missing packages/npm/agy-companion/bin/agyc.js"
+            )
+            failed = True
+        else:
+            if not self.is_executable(npm_agyc_shim):
+                self.fail(
+                    f"{tag} Version sync & packaging: "
+                    "packages/npm/agy-companion/bin/agyc.js is not executable (expected 0755)"
+                )
+                failed = True
+            if self.run_capture([node_bin, "--check", str(npm_agyc_shim)]).returncode != 0:
+                self.fail(
+                    f"{tag} Version sync & packaging: node --check failed on bin/agyc.js"
+                )
+                failed = True
+
         if not npm_gen.is_file():
             self.fail(
                 f"{tag} Version sync & packaging: missing packages/npm/generate-platform-pkgs.mjs"

@@ -53,6 +53,7 @@ def _make_fake_repo(root: pathlib.Path, version: str = "0.2.0") -> None:
         encoding="utf-8",
     )
     (npm_pkg / "bin" / "agy-companion.js").write_text("#!/usr/bin/env node\n", encoding="utf-8")
+    (npm_pkg / "bin" / "agyc.js").write_text("#!/usr/bin/env node\n", encoding="utf-8")
     (npm_pkg / "test" / "shim.test.js").write_text("// should not be staged\n", encoding="utf-8")
 
     # Copy real generate-platform-pkgs.mjs so staging tests exercise the real generator.
@@ -302,10 +303,11 @@ class StagingTests(unittest.TestCase):
             self.assertTrue((out_dir / "package.json").is_file())
             self.assertTrue((out_dir / "README.md").is_file())
             self.assertTrue((out_dir / "LICENSE").is_file())
-            js_bin = out_dir / "bin" / "agy-companion.js"
-            self.assertTrue(js_bin.is_file())
-            if os.name != "nt":
-                self.assertEqual(stat.S_IMODE(js_bin.stat().st_mode), 0o755)
+            for name in ("agy-companion.js", "agyc.js"):
+                js_bin = out_dir / "bin" / name
+                self.assertTrue(js_bin.is_file())
+                if os.name != "nt":
+                    self.assertEqual(stat.S_IMODE(js_bin.stat().st_mode), 0o755)
             self.assertFalse((out_dir / "test").exists())
 
 

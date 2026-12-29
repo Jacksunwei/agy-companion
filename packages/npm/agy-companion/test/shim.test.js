@@ -255,3 +255,28 @@ test('agyc argv[1] forwards arguments to launch --cli -- without shell', () => {
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test('package.json bin entries use distinct files so npx agy-companion never dispatches agyc', () => {
+  const pkg = require('../package.json');
+  const values = Object.values(pkg.bin || {});
+  assert.equal(new Set(values).size, Object.keys(pkg.bin || {}).length);
+  assert.equal(pkg.bin['agy-companion'], 'bin/agy-companion.js');
+  assert.equal(pkg.bin.agyc, 'bin/agyc.js');
+
+  const { spawnSync } = require('node:child_process');
+  const agycEntry = path.resolve(__dirname, '..', 'bin', 'agyc.js');
+  const wrapperCheck = `
+    const shim = require(${JSON.stringify(path.resolve(__dirname, '..', 'bin', 'agy-companion.js'))});
+    let seen = null;
+    shim.run = (argv, deps) => { seen = { argv, deps }; };
+    process.argv = [process.execPath, ${JSON.stringify(agycEntry)}, '--version'];
+    require(${JSON.stringify(agycEntry)});
+    console.log(JSON.stringify(seen));
+  `;
+  const proc = spawnSync(process.execPath, ['-e', wrapperCheck], { encoding: 'utf8' });
+  assert.equal(proc.status, 0, proc.stderr);
+  assert.deepEqual(JSON.parse(proc.stdout.trim()), {
+    argv: ['--version'],
+    deps: { argv1: 'agyc' },
+  });
+});
