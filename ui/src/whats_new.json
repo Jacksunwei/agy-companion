@@ -192,5 +192,32 @@
         "detail": "Monitor and Usage no longer double-count reasoning tokens, with automatic history migration."
       }
     ]
+  },
+  {
+    "minor": "1.2",
+    "prevLabel": "1.1",
+    "compareUrl": "https://github.com/Jacksunwei/agy-companion/blob/main/CHANGELOG.md",
+    "highlights": [
+      {
+        "kind": "new",
+        "title": "Non-invasive agyc CLI & --hub launcher",
+        "detail": "Run agyc or agyc --hub sharing one local proxy with zero shell RC edits."
+      },
+      {
+        "kind": "new",
+        "title": "Standalone browser dashboard (agy-companion ui)",
+        "detail": "Configure models, providers, and monitor live usage from any local or SSH browser tab."
+      },
+      {
+        "kind": "new",
+        "title": "CLI project attribution & doctor checks",
+        "detail": "Per-project spend for agy CLI sessions, Hybrid Mode diagnostics, and clean purge."
+      },
+      {
+        "kind": "improved",
+        "title": "Styled install & uninstall output",
+        "detail": "Cleaner terminal status with colored agyc --hub banner and dark Settings defaults."
+      }
+    ]
   }
 ]

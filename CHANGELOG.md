@@ -4,10 +4,18 @@ All notable changes to Antigravity Companion are documented in this file.
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-28
+
 ### Added
-- **Non-invasive `agyc` CLI launcher & `agy --hub` support** — `install` now installs the `agyc` launcher (`~/.local/bin/agyc` on Unix, NTFS hardlink `agyc.exe` on Windows) without touching shell RC files (`agy` stays stock). Run `agyc`, `agyc --hub`, or `agyc -p "..."` to auto-start/reuse the shared `:24141` multi-PID `WatchRegistry` proxy and keep it alive until the last Desktop or CLI client exits.
-- **Standalone browser dashboard (`agy-companion ui`)** — Open Monitor, Usage, and Settings in any local or SSH-forwarded browser tab (`--port`, `--no-open`, `--no-start-proxy`, `--detach`, `--idle-shutdown-secs`) using one-time `?code=` exchange into `HttpOnly; SameSite=Strict` cookies and unscoped proxy Monitor fallback.
-- **Native `agy --hub` sidecar, CLI project attribution & `doctor` checks** — Added `HostSurface` adaptation for native `--hub` sidecars, multi-source `~/.gemini/antigravity-cli/conversation_summaries.db` attribution and backfill, `doctor` CLI/Hybrid Mode readiness checks (including WSL `.exe` warnings and active watch-client counts), and `uninstall --purge` cleanup for `antigravity-cli/sidecar_data/`.
+- **Non-invasive `agyc` CLI launcher & `agy --hub` support** — `install` now installs the `agyc` launcher (`~/.local/bin/agyc` on Unix, NTFS hardlink `agyc.exe` on Windows) without touching shell RC files (`agy` stays stock). Run `agyc`, `agyc --hub`, or `agyc -p "..."` to auto-start/reuse the shared `:24141` multi-PID `WatchRegistry` proxy and keep it alive until the last Desktop or CLI client exits, with a colored startup status banner on `agyc --hub`.
+- **Standalone browser dashboard (`agy-companion ui`)** — Open Monitor, Usage, and Settings in any local or SSH-forwarded browser tab (defaulting to dark theme and the Settings tab) using one-time `?code=` exchange into `HttpOnly; SameSite=Strict` cookies and unscoped proxy Monitor fallback (`--port`, `--no-open`, `--no-start-proxy`, `--detach`, `--idle-shutdown-secs`).
+- **Native `agy --hub` sidecar readiness, CLI project attribution & `doctor` checks** — Added `HostSurface` adaptation for native `--hub` sidecars, multi-source `~/.gemini/antigravity-cli/conversation_summaries.db` attribution and backfill, `doctor` CLI/Hybrid Mode readiness checks (including WSL `.exe` warnings and active watch-client counts), and `uninstall --purge` cleanup for `antigravity-cli/sidecar_data/`.
+
+### Changed
+- **Styled `install` and `uninstall` terminal output** — Hierarchical ANSI-16 formatting with `~`-shortened paths, human-readable launcher states, and automatic `NO_COLOR`/`TERM=dumb` degradation while keeping `--json` unchanged.
+
+### Fixed
+- **OpenCode Go sampling parameters** — Omitted unsupported sampling parameters that caused upstream rejections.
 
 ## [1.1.0] - 2026-12-27
 
@@ -334,7 +342,8 @@ Initial public release.
 - **Monitor, Usage & Settings panel** — Native side panel showing live context window fill, prompt cache hit rate, session spend, and 7-day usage breakdowns, including automatic tracking for built-in Antigravity models with zero setup.
 - **One-command install & uninstall** — Install via `npx -y agy-companion@latest install` or `uvx --refresh agy-companion install` on macOS, Linux, and Windows, with automatic upgrades and clean uninstall (`uninstall [--purge]`).
 
-[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v1.1.0...HEAD
+[Unreleased]: https://github.com/Jacksunwei/agy-companion/compare/v1.2.0...HEAD
+[1.2.0]: https://github.com/Jacksunwei/agy-companion/compare/v1.1.0...v1.2.0
 [1.1.0]: https://github.com/Jacksunwei/agy-companion/compare/v1.0.1...v1.1.0
 [1.0.1]: https://github.com/Jacksunwei/agy-companion/compare/v1.0.0...v1.0.1
 [1.0.0]: https://github.com/Jacksunwei/agy-companion/compare/v0.5.7...v1.0.0
