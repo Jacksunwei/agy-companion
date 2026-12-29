@@ -201,7 +201,7 @@ def _validate_manifests_and_py_compile(root: pathlib.Path) -> tuple[str | None, 
 
     expected_bin = {
         "agy-companion": "bin/agy-companion.js",
-        "agyc": "bin/agy-companion.js",
+        "agyc": "bin/agyc.js",
     }
     if npm_data.get("bin") != expected_bin:
         errors.append(

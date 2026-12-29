@@ -375,10 +375,11 @@ def stage_meta(
     pkg_src_dir = repo_root / "packages" / "npm" / "agy-companion"
     manifest_src = pkg_src_dir / "package.json"
     js_src = pkg_src_dir / "bin" / "agy-companion.js"
+    agyc_js_src = pkg_src_dir / "bin" / "agyc.js"
     readme_src = repo_root / "README.md"
     license_src = repo_root / "LICENSE"
 
-    for path in (manifest_src, js_src, readme_src, license_src):
+    for path in (manifest_src, js_src, agyc_js_src, readme_src, license_src):
         if path.is_symlink():
             raise NpmPublishError(f"Refusing symlink meta input: {path}")
         if not path.is_file():
@@ -386,9 +387,10 @@ def stage_meta(
 
     (out_dir / "bin").mkdir(parents=True, exist_ok=True)
     shutil.copyfile(manifest_src, out_dir / "package.json")
-    js_dst = out_dir / "bin" / "agy-companion.js"
-    shutil.copyfile(js_src, js_dst)
-    os.chmod(js_dst, 0o755)
+    for src_file, name in ((js_src, "agy-companion.js"), (agyc_js_src, "agyc.js")):
+        dst_file = out_dir / "bin" / name
+        shutil.copyfile(src_file, dst_file)
+        os.chmod(dst_file, 0o755)
     shutil.copyfile(readme_src, out_dir / "README.md")
     shutil.copyfile(license_src, out_dir / "LICENSE")
     return out_dir
