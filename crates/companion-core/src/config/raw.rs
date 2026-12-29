@@ -10,9 +10,9 @@ use crate::models::{
 
 use super::ollama_local::RawOllamaLocalConfig;
 use super::{
-    CURRENT_SCHEMA_VERSION, DEFAULT_CLOUDCODE_UPSTREAM_URL, DEFAULT_CODEX_BASE_URL,
-    DEFAULT_GEMINI_BASE_URL, DEFAULT_LISTEN_HOST, DEFAULT_LISTEN_PORT, DEFAULT_OLLAMA_BASE_URL,
-    DEFAULT_OPENROUTER_BASE_URL, DEFAULT_TIMEOUT_SECS, OpenCodeGoConfig,
+    CURRENT_SCHEMA_VERSION, CustomEndpointConfig, DEFAULT_CLOUDCODE_UPSTREAM_URL,
+    DEFAULT_CODEX_BASE_URL, DEFAULT_GEMINI_BASE_URL, DEFAULT_LISTEN_HOST, DEFAULT_LISTEN_PORT,
+    DEFAULT_OLLAMA_BASE_URL, DEFAULT_OPENROUTER_BASE_URL, DEFAULT_TIMEOUT_SECS, OpenCodeGoConfig,
 };
 
 #[derive(Deserialize)]
@@ -136,6 +136,7 @@ pub(super) struct RawProvidersConfig {
     pub(super) ollama_local: RawOllamaLocalConfig,
     pub(super) openrouter: RawOpenRouterConfig,
     pub(super) opencode_go: OpenCodeGoConfig,
+    pub(super) custom_endpoints: Vec<CustomEndpointConfig>,
 }
 
 #[derive(Deserialize)]

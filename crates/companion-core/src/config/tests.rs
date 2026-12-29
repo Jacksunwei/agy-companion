@@ -346,6 +346,7 @@ fn apply_patch_is_transactional_trims_host_and_rolls_back_on_error() {
             ollama: None,
             ollama_local: None,
             openrouter: None,
+            custom_endpoints: None,
         }),
         launcher_auto_start: None,
         check_for_updates: None,
@@ -380,6 +381,7 @@ fn apply_patch_is_transactional_trims_host_and_rolls_back_on_error() {
                 ollama: None,
                 ollama_local: None,
                 openrouter: None,
+                custom_endpoints: None,
             }),
             launcher_auto_start: None,
             check_for_updates: None,
@@ -1588,6 +1590,7 @@ fn apply_patch_updates_enabled_models_and_launcher_auto_start_transactionally() 
             ollama: None,
             ollama_local: None,
             openrouter: None,
+            custom_endpoints: None,
         }),
         launcher_auto_start: Some(Some(false)),
         ..Default::default()
@@ -1611,6 +1614,7 @@ fn apply_patch_updates_enabled_models_and_launcher_auto_start_transactionally() 
             ollama: None,
             ollama_local: None,
             openrouter: None,
+            custom_endpoints: None,
         }),
         launcher_auto_start: None,
         ..Default::default()
@@ -1633,6 +1637,7 @@ fn apply_patch_updates_enabled_models_and_launcher_auto_start_transactionally() 
                 ollama: None,
                 ollama_local: None,
                 openrouter: None,
+                custom_endpoints: None,
             }),
             launcher_auto_start: Some(Some(true)),
             ..Default::default()
@@ -1725,6 +1730,7 @@ fn codex_config_defaults_additive_v1_load_validation_and_transactional_patch() {
             ollama: None,
             ollama_local: None,
             openrouter: None,
+            custom_endpoints: None,
         }),
         ..Default::default()
     })
@@ -1753,6 +1759,7 @@ fn codex_config_defaults_additive_v1_load_validation_and_transactional_patch() {
                 ollama: None,
                 ollama_local: None,
                 openrouter: None,
+                custom_endpoints: None,
             }),
             ..Default::default()
         })
@@ -1992,6 +1999,7 @@ fn ollama_config_defaults_additive_v1_load_validation_and_transactional_patch() 
             }),
             ollama_local: None,
             openrouter: None,
+            custom_endpoints: None,
         }),
         ..Default::default()
     })
@@ -2020,6 +2028,7 @@ fn ollama_config_defaults_additive_v1_load_validation_and_transactional_patch() 
                 }),
                 ollama_local: None,
                 openrouter: None,
+                custom_endpoints: None,
             }),
             ..Default::default()
         })

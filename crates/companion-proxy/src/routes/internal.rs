@@ -143,10 +143,7 @@ pub(super) async fn list_models_handler(
                 continue;
             }
             let slug = encode_routing_slug(
-                &CanonicalModelRef {
-                    provider: ProviderId::OllamaLocal,
-                    upstream_model: trimmed.to_string(),
-                },
+                &CanonicalModelRef::new(ProviderId::OllamaLocal, trimmed),
                 None,
             );
             let name = format!("models/{slug}");

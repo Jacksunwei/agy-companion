@@ -464,10 +464,10 @@ pub fn openrouter_to_proxy_slug(
     canonical_id: &str,
     effort: Option<OpenRouterReasoningEffort>,
 ) -> String {
-    let target = super::routing::CanonicalModelRef {
-        provider: super::routing::ProviderId::OpenRouter,
-        upstream_model: canonical_id.to_string(),
-    };
+    let target = super::routing::CanonicalModelRef::new(
+        super::routing::ProviderId::OpenRouter,
+        canonical_id,
+    );
     super::routing::encode_routing_slug(&target, effort.map(Into::into))
 }
 

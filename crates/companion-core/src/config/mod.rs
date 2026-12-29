@@ -6,10 +6,12 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
 
+mod custom_endpoints;
 mod ollama_local;
 mod paths;
 mod raw;
 
+pub use custom_endpoints::{CustomEndpointConfig, CustomManualModelConfig, CustomModelMetadata};
 pub use ollama_local::{OllamaLocalConfig, OllamaLocalConfigPatch};
 pub use paths::{
     CONFIG_PATH_ENV_VAR, default_config_path, default_data_dir, default_plugins_dir,
@@ -26,7 +28,10 @@ use paths::{
 };
 use raw::RawConfig;
 
-use crate::auth::{CodexCredentials, GeminiCredentials, OllamaCredentials, OpenRouterCredentials};
+use crate::auth::{
+    CodexCredentials, CustomEndpointsCredentials, GeminiCredentials, OllamaCredentials,
+    OpenRouterCredentials,
+};
 use crate::fs_safe::{self, FsError, SymlinkPolicy};
 pub use crate::models::DEFAULT_OLLAMA_LOCAL_BASE_URL;
 use crate::models::{
@@ -42,9 +47,9 @@ use crate::models::{
     validate_openrouter_config_model_id,
 };
 use crate::redaction::{
-    RedactedCodexConfig, RedactedConfig, RedactedGeminiConfig, RedactedOllamaConfig,
-    RedactedOllamaLocalConfig, RedactedOpenCodeGoConfig, RedactedOpenRouterConfig,
-    RedactedProvidersConfig, api_key_hint,
+    RedactedCodexConfig, RedactedConfig, RedactedCustomEndpointConfig, RedactedGeminiConfig,
+    RedactedOllamaConfig, RedactedOllamaLocalConfig, RedactedOpenCodeGoConfig,
+    RedactedOpenRouterConfig, RedactedProvidersConfig, api_key_hint,
 };
 use crate::validation::{validate_trimmed_ascii_field, validate_upstream_url};
 
@@ -450,6 +455,14 @@ pub struct ProvidersConfig {
     pub openrouter: OpenRouterConfig,
     #[serde(default, skip_serializing_if = "OpenCodeGoConfig::is_default")]
     pub opencode_go: OpenCodeGoConfig,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_endpoints: Vec<CustomEndpointConfig>,
+}
+
+impl ProvidersConfig {
+    pub fn is_default(&self) -> bool {
+        *self == Self::default() && self.custom_endpoints.is_empty()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -551,6 +564,7 @@ pub struct ProvidersConfigPatch {
     pub ollama_local: Option<OllamaLocalConfigPatch>,
     pub openrouter: Option<OpenRouterConfigPatch>,
     pub opencode_go: Option<OpenCodeGoConfigPatch>,
+    pub custom_endpoints: Option<Vec<CustomEndpointConfig>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -640,6 +654,8 @@ impl Config {
         }
         validate_upstream_url(&self.providers.opencode_go.base_url)?;
 
+        custom_endpoints::validate_custom_endpoints(&self.providers.custom_endpoints)?;
+
         if let CloudCodeUpstream::Fixed(ref url) = self.cloudcode.upstream {
             validate_upstream_url(url)?;
         }
@@ -679,6 +695,23 @@ impl Config {
         ollama_creds: Option<&OllamaCredentials>,
         openrouter_creds: Option<&OpenRouterCredentials>,
     ) -> RedactedConfig {
+        self.redacted_with_all_auth_and_custom(
+            gemini_creds,
+            codex_creds,
+            ollama_creds,
+            openrouter_creds,
+            None,
+        )
+    }
+
+    pub fn redacted_with_all_auth_and_custom(
+        &self,
+        gemini_creds: Option<&GeminiCredentials>,
+        codex_creds: Option<&CodexCredentials>,
+        ollama_creds: Option<&OllamaCredentials>,
+        openrouter_creds: Option<&OpenRouterCredentials>,
+        custom_endpoints_creds: Option<&CustomEndpointsCredentials>,
+    ) -> RedactedConfig {
         let hint = gemini_creds.map(|creds| creds.api_key.hint());
         let ollama_hint = ollama_creds.and_then(OllamaCredentials::api_key_hint);
         let openrouter_hint = openrouter_creds.and_then(OpenRouterCredentials::api_key_hint);
@@ -692,6 +725,31 @@ impl Config {
                 ),
                 None => (false, None, None, None),
             };
+        let custom_endpoints = self
+            .providers
+            .custom_endpoints
+            .iter()
+            .map(|ep| {
+                let ep_hint = custom_endpoints_creds
+                    .and_then(|creds| creds.get(&ep.id))
+                    .and_then(|secret| api_key_hint(Some(secret.expose())));
+                RedactedCustomEndpointConfig {
+                    id: ep.id.clone(),
+                    name: ep.name.clone(),
+                    base_url: ep.base_url.clone(),
+                    enabled: ep.enabled,
+                    preset: ep.preset.clone(),
+                    enabled_models: ep.enabled_models.clone(),
+                    manual_models: ep.manual_models.clone(),
+                    model_metadata: ep.model_metadata.clone(),
+                    timeout_secs: ep.timeout_secs,
+                    session_id_header: ep.session_id_header.clone(),
+                    capabilities: ep.capabilities,
+                    api_key_configured: ep_hint.is_some(),
+                    api_key_hint: ep_hint,
+                }
+            })
+            .collect();
         RedactedConfig {
             schema_version: self.schema_version,
             proxy: self.proxy,
@@ -744,6 +802,7 @@ impl Config {
                     enabled_models: self.providers.opencode_go.enabled_models.clone(),
                     timeout_secs: self.providers.opencode_go.timeout_secs,
                 },
+                custom_endpoints,
             },
             launcher_auto_start: self.launcher_auto_start,
             check_for_updates: self.check_for_updates,
@@ -794,6 +853,8 @@ impl Config {
         let mut opencode_go = raw_cfg.providers.opencode_go;
         opencode_go.enabled_models =
             crate::opencode_go::normalize_enabled_opencode_go_models(opencode_go.enabled_models)?;
+        let custom_endpoints =
+            custom_endpoints::normalize_custom_endpoints(raw_cfg.providers.custom_endpoints)?;
 
         let migrated = raw_codex_default != codex_default_model
             || raw_codex_enabled != codex_enabled_models
@@ -839,6 +900,7 @@ impl Config {
                     zdr_only: raw_cfg.providers.openrouter.zdr_only,
                 },
                 opencode_go,
+                custom_endpoints,
             },
             usage_dir: raw_cfg.usage_dir,
             launcher_auto_start: raw_cfg.launcher_auto_start,
@@ -1072,6 +1134,10 @@ impl Config {
                     next.providers.openrouter.zdr_only = zdr_only;
                 }
             }
+            if let Some(custom_endpoints) = providers.custom_endpoints {
+                next.providers.custom_endpoints =
+                    custom_endpoints::normalize_custom_endpoints(custom_endpoints)?;
+            }
         }
 
         if let Some(cloudcode) = patch.cloudcode
@@ -1106,3 +1172,5 @@ impl Config {
 
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod tests_custom_endpoints;
