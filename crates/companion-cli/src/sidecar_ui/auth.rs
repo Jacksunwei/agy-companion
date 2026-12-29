@@ -68,6 +68,11 @@ impl ActivityTracker {
         self.in_flight.load(Ordering::Relaxed)
     }
 
+    #[cfg(test)]
+    pub(super) fn last_activity_ms(&self) -> u64 {
+        self.last_activity_ms.load(Ordering::Relaxed)
+    }
+
     pub(super) fn enter(&self) -> ActivityInFlightGuard<'_> {
         self.in_flight.fetch_add(1, Ordering::Relaxed);
         ActivityInFlightGuard(self)

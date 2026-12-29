@@ -268,9 +268,9 @@ async fn browser_auth_exchange_single_use_cookie_refresh_and_csrf_guards() {
         .expect("unknown field");
     assert_eq!(unknown_field.status(), StatusCode::BAD_REQUEST);
 
-    // Sleep slightly to verify activity tracker resets on valid exchange.
+    // Sleep slightly to verify activity tracker advances on valid exchange.
     tokio::time::sleep(Duration::from_millis(25)).await;
-    assert!(activity.idle_duration() >= Duration::from_millis(20));
+    let before_exchange_ms = activity.last_activity_ms();
 
     // 3. Valid /_api/exchange -> 200 { ok: true, token } + HttpOnly; SameSite=Strict; Path=/_api/refresh_token cookie.
     let ok_exchange = client
@@ -284,9 +284,10 @@ async fn browser_auth_exchange_single_use_cookie_refresh_and_csrf_guards() {
         .await
         .expect("ok exchange");
     assert_eq!(ok_exchange.status(), StatusCode::OK);
+    let after_exchange_ms = activity.last_activity_ms();
     assert!(
-        activity.idle_duration() < Duration::from_millis(20),
-        "valid /_api/exchange must reset idle_duration"
+        after_exchange_ms > before_exchange_ms,
+        "valid /_api/exchange must advance last_activity_ms ({after_exchange_ms} <= {before_exchange_ms})"
     );
     assert_eq!(
         ok_exchange
@@ -367,6 +368,8 @@ async fn browser_auth_exchange_single_use_cookie_refresh_and_csrf_guards() {
     assert_eq!(refresh_dup_cookie.status(), StatusCode::UNAUTHORIZED);
 
     tokio::time::sleep(Duration::from_millis(25)).await;
+    let before_refresh_ms = activity.last_activity_ms();
+    tokio::time::sleep(Duration::from_millis(25)).await;
     let refresh_ok = client
         .post(format!("http://{addr}/_api/refresh_token"))
         .header(header::HOST, &host_header)
@@ -382,16 +385,18 @@ async fn browser_auth_exchange_single_use_cookie_refresh_and_csrf_guards() {
         .await
         .expect("refresh ok");
     assert_eq!(refresh_ok.status(), StatusCode::OK);
+    let after_refresh_ms = activity.last_activity_ms();
     assert!(
-        activity.idle_duration() < Duration::from_millis(20),
-        "valid /_api/refresh_token must reset idle_duration"
+        after_refresh_ms > before_refresh_ms,
+        "valid /_api/refresh_token must advance last_activity_ms ({after_refresh_ms} <= {before_refresh_ms})"
     );
     let refresh_json: serde_json::Value = refresh_ok.json().await.expect("refresh json");
     assert_eq!(refresh_json["ok"], true);
     assert_eq!(refresh_json["token"].as_str(), Some(token.as_str()));
 
     // 6. Exchanged token authenticates /_api/get_settings, reports host_surface: "standalone_browser",
-    //    and updates last_activity_at while 401 does NOT update last_activity_at.
+    //    and updates last_activity_ms while 401 does NOT update last_activity_ms.
+    let before_settings_ms = activity.last_activity_ms();
     tokio::time::sleep(Duration::from_millis(25)).await;
     let unauth_settings = client
         .post(format!("http://{addr}/_api/get_settings"))
@@ -401,9 +406,10 @@ async fn browser_auth_exchange_single_use_cookie_refresh_and_csrf_guards() {
         .await
         .expect("unauth settings");
     assert_eq!(unauth_settings.status(), StatusCode::UNAUTHORIZED);
-    assert!(
-        activity.idle_duration() >= Duration::from_millis(20),
-        "rejected 401 must not reset idle_duration"
+    assert_eq!(
+        activity.last_activity_ms(),
+        before_settings_ms,
+        "rejected 401 must not advance last_activity_ms"
     );
 
     let settings_ok = client
@@ -415,9 +421,10 @@ async fn browser_auth_exchange_single_use_cookie_refresh_and_csrf_guards() {
         .await
         .expect("settings ok");
     assert_eq!(settings_ok.status(), StatusCode::OK);
+    let after_settings_ms = activity.last_activity_ms();
     assert!(
-        activity.idle_duration() < Duration::from_millis(20),
-        "authenticated /_api/get_settings must reset idle_duration"
+        after_settings_ms > before_settings_ms,
+        "authenticated /_api/get_settings must advance last_activity_ms ({after_settings_ms} <= {before_settings_ms})"
     );
     let settings_json: serde_json::Value = settings_ok.json().await.expect("settings json");
     assert_eq!(settings_json["host_surface"], "standalone_browser");
