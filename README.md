@@ -123,6 +123,34 @@
   </tbody>
 </table>
 
+<table>
+  <tbody>
+    <tr valign="middle">
+      <td width="66%">
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/9ef7c39b3b8f2251a6f6df4ccd7ba4a9fe8e70ad/demo-7-agyc-cli.webp" width="580" alt="Animated demo: running agyc in the terminal, selecting DeepSeek V4.1 Flash (OpenCode Go) (High) with /model, and chatting over the shared local proxy with zero shell RC edits" />
+      </td>
+      <td width="34%">
+        <h3>Use <code>agyc</code> in your terminal</h3>
+        <p>Run <code>agyc</code> instead of <code>agy</code> to pick OpenCode Go's DeepSeek V4.1 Flash right in the CLI — zero shell config edits.</p>
+      </td>
+    </tr>
+  </tbody>
+</table>
+
+<table>
+  <tbody>
+    <tr valign="middle">
+      <td width="34%">
+        <h3>Launch Web UI with <code>agyc --hub</code></h3>
+        <p>Start the browser UI with OpenCode Go's DeepSeek V4.1 Flash, and run <code>agy-companion ui</code> to configure models and providers.</p>
+      </td>
+      <td width="66%">
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/9ef7c39b3b8f2251a6f6df4ccd7ba4a9fe8e70ad/demo-8-agyc-hub.webp" width="580" alt="Animated demo: running agyc --hub with the colored startup banner, chatting in the browser Web UI with DeepSeek V4.1 Flash (OpenCode Go) High, and previewing agy-companion ui settings" />
+      </td>
+    </tr>
+  </tbody>
+</table>
+
 ---
 
 ## Built for Antigravity, Safe to Use
