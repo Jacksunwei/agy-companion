@@ -9,6 +9,7 @@ use super::cli::{
 };
 use super::cli::{has_any_configured_provider, is_agyc_basename};
 use super::*;
+#[cfg(unix)]
 use crate::daemon::{DetachedDaemonOptions, build_detached_proxy_daemon_command};
 
 #[test]

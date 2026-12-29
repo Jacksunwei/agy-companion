@@ -532,6 +532,9 @@ pub async fn run_uninstall<W: Write>(opts: UninstallOptions, out: &mut W) -> Res
     let (binary_removed, agyc_launcher_removed) = {
         let _ = unix_agyc_removed;
         if bin_dir_safety == ExistingDirSafety::SafeDir {
+            let agyc_bin = bin_dir.join(AGYC_BINARY_NAME);
+            let agyc_owned =
+                super::windows::is_same_hardlink_or_identical_bytes(&stable_bin, &agyc_bin);
             let bin_removed = remove_windows_bin_with_locked_fallback(
                 &bin_dir,
                 &stable_bin,
@@ -539,14 +542,17 @@ pub async fn run_uninstall<W: Write>(opts: UninstallOptions, out: &mut W) -> Res
                 opts.dry_run,
                 &mut warnings,
             )?;
-            let agyc_bin = bin_dir.join(AGYC_BINARY_NAME);
-            let agyc_removed = remove_windows_bin_with_locked_fallback(
-                &bin_dir,
-                &agyc_bin,
-                "agyc",
-                opts.dry_run,
-                &mut warnings,
-            )?;
+            let agyc_removed = if agyc_owned {
+                remove_windows_bin_with_locked_fallback(
+                    &bin_dir,
+                    &agyc_bin,
+                    "agyc",
+                    opts.dry_run,
+                    &mut warnings,
+                )?
+            } else {
+                false
+            };
             (bin_removed, agyc_removed)
         } else {
             (false, false)
