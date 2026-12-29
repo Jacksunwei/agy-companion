@@ -20,5 +20,7 @@ mod mcp;
 mod proxy_lifecycle;
 #[path = "cli_integration/serve_doctor.rs"]
 mod serve_doctor;
+#[path = "cli_integration/standalone_ui.rs"]
+mod standalone_ui;
 #[path = "cli_integration/watch_registry.rs"]
 mod watch_registry;

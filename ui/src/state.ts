@@ -243,6 +243,14 @@ export function needsSettingsAttention(
     li !== null &&
     !li.enabled &&
     li.state !== "unsupported";
+  if (
+    snapshot.host_surface === "standalone_browser" &&
+    byomConfigured &&
+    li?.enabled === true &&
+    li.state !== "manual_required"
+  ) {
+    return false;
+  }
   return (
     !byomConfigured ||
     unixDisabled ||

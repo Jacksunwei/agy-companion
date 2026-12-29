@@ -29,8 +29,8 @@ fn cli_rejects_forbidden_host_zero_ports_and_invalid_arguments() {
         "integration without action must fail"
     );
 
-    // Custom parse_nonzero_port rejects 0, non-numeric, and >65535 across all 5 port-taking subcommands.
-    for subcmd in ["serve", "doctor", "models", "launch", "hook-env"] {
+    // Custom parse_nonzero_port rejects 0, non-numeric, and >65535 across all port-taking subcommands.
+    for subcmd in ["serve", "doctor", "models", "launch", "hook-env", "ui"] {
         for bad_port in ["0", "abc", "65536"] {
             assert!(
                 Cli::try_parse_from(["agy-companion", subcmd, "--port", bad_port]).is_err(),
@@ -39,11 +39,20 @@ fn cli_rejects_forbidden_host_zero_ports_and_invalid_arguments() {
         }
     }
 
+    assert!(
+        Cli::try_parse_from(["agy-companion", "ui", "--host", "0.0.0.0"]).is_err(),
+        "S1: non-loopback --host flag must not exist on ui"
+    );
+
     for bad_idle in ["abc", "-1"] {
         assert!(
             Cli::try_parse_from(["agy-companion", "serve", "--idle-shutdown-secs", bad_idle])
                 .is_err(),
             "invalid --idle-shutdown-secs '{bad_idle}' must fail"
+        );
+        assert!(
+            Cli::try_parse_from(["agy-companion", "ui", "--idle-shutdown-secs", bad_idle]).is_err(),
+            "invalid ui --idle-shutdown-secs '{bad_idle}' must fail"
         );
     }
     for bad_pid in ["0", "1", "abc", "-5", "2147483648"] {
@@ -351,5 +360,53 @@ fn launch_cli_forwards_trailing_args_and_rejects_conflicts() {
     assert!(
         Cli::try_parse_from(["agy-companion", "launch", "--", "--help"]).is_err(),
         "trailing args without --cli must be rejected"
+    );
+}
+
+#[test]
+fn ui_command_parses_flags_and_equals_forms() {
+    assert_eq!(
+        Cli::try_parse_from(["agy-companion", "ui"])
+            .expect("bare ui")
+            .command,
+        Commands::Ui {
+            port: None,
+            config: None,
+            no_open: false,
+            no_start_proxy: false,
+            detach: false,
+            idle_shutdown_secs: None,
+            internal_detach_child: false,
+        }
+    );
+
+    assert_eq!(
+        Cli::try_parse_from([
+            "agy-companion",
+            "ui",
+            "--port=4567",
+            "--config=/tmp/ui.json",
+            "--no-open",
+            "--no-start-proxy",
+            "--detach",
+            "--idle-shutdown-secs=900",
+        ])
+        .expect("ui full flags")
+        .command,
+        Commands::Ui {
+            port: Some(4567),
+            config: Some(PathBuf::from("/tmp/ui.json")),
+            no_open: true,
+            no_start_proxy: true,
+            detach: true,
+            idle_shutdown_secs: Some(900),
+            internal_detach_child: false,
+        }
+    );
+
+    assert!(
+        Cli::try_parse_from(["agy-companion", "ui", "--detach", "--internal-detach-child"])
+            .is_err(),
+        "--detach and --internal-detach-child must conflict"
     );
 }

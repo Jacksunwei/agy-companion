@@ -876,5 +876,17 @@ class TestCujUxV2(E2ETestCase):
         if os.name != "nt":
             self.assertIsNotNone(snap_empty["proxy_rss_bytes"])
 
-        snap_global = fetch_scoped(None)
-        self.assertEqual(snap_global["stats"]["usage"]["requests"], 2)
+        snap_active = fetch_scoped(None)
+        self.assertEqual(snap_active["stats"]["usage"]["requests"], 1)
+        self.assertEqual(
+            snap_active["stats"]["active_conversation_id"],
+            "conv-beta-222222",
+        )
+        self.assertEqual(
+            snap_active["stats"]["recent_calls"][0]["model"],
+            "gemini-4-carbon",
+        )
+
+        raw_global = http_raw_request("127.0.0.1", proxy_port, "GET", "/api/stats")
+        self.assertEqual(raw_global.status, 200)
+        self.assertEqual(raw_global.json()["usage"]["requests"], 2)

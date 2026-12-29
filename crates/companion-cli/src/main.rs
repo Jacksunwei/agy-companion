@@ -17,6 +17,7 @@ use companion_cli::launch::{
 };
 use companion_cli::models::run_models;
 use companion_cli::reopen::run_launch_after_exit;
+use companion_cli::ui_cmd::{UiCommandOptions, run_ui};
 use companion_cli::{ServeOptions, run_serve_configured};
 use tracing_subscriber::filter::{FilterExt, filter_fn};
 use tracing_subscriber::layer::SubscriberExt;
@@ -271,6 +272,33 @@ fn main() -> ExitCode {
                 },
                 &mut stdout,
             )) {
+                eprintln!("error: {err}");
+                return ExitCode::FAILURE;
+            }
+            ExitCode::SUCCESS
+        }
+        Commands::Ui {
+            port,
+            config,
+            no_open,
+            no_start_proxy,
+            detach,
+            idle_shutdown_secs,
+            internal_detach_child,
+        } => {
+            init_tracing("warn", std::io::stderr);
+            let Ok(rt) = build_tokio_runtime() else {
+                return ExitCode::FAILURE;
+            };
+            if let Err(err) = rt.block_on(run_ui(UiCommandOptions {
+                port,
+                config,
+                no_open,
+                no_start_proxy,
+                detach,
+                idle_shutdown_secs,
+                internal_detach_child,
+            })) {
                 eprintln!("error: {err}");
                 return ExitCode::FAILURE;
             }

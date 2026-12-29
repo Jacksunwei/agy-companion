@@ -117,6 +117,128 @@ export function isPluginHostProtocol(protocol: string | null | undefined): boole
   return (protocol ?? "").trim().toLowerCase() === "plugin:";
 }
 
+export function isBrowserAuthMode(doc?: Document | null): boolean {
+  const targetDoc =
+    doc === undefined ? (typeof document !== "undefined" ? document : null) : doc;
+  return (
+    (targetDoc?.querySelector('meta[name="agyc-auth-mode"][content="browser"]') ?? null) !== null
+  );
+}
+
+export type BrowserAuthOutcome =
+  | { ok: true; token: string }
+  | { ok: false; expired: boolean; error: string };
+
+async function postBrowserAuth(
+  endpoint: "/_api/exchange" | "/_api/refresh_token",
+  bodyObj: Record<string, unknown>,
+  fetchImpl?: typeof fetch,
+): Promise<{ status: number; token: string | null; error: string | null; networkError: boolean }> {
+  const init: RequestInit = {
+    method: "POST",
+    credentials: "same-origin",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(bodyObj),
+  };
+  try {
+    const resp = fetchImpl
+      ? await fetchImpl(endpoint, init)
+      : endpoint === "/_api/exchange"
+        ? await fetch("/_api/exchange", init)
+        : await fetch("/_api/refresh_token", init);
+    let rawJson: unknown = null;
+    try {
+      rawJson = await resp.json();
+    } catch {
+      rawJson = null;
+    }
+    const token =
+      resp.ok &&
+      rawJson &&
+      typeof rawJson === "object" &&
+      "token" in rawJson &&
+      typeof (rawJson as { token?: unknown }).token === "string" &&
+      (rawJson as { token: string }).token.trim().length > 0
+        ? (rawJson as { token: string }).token.trim()
+        : null;
+    const error =
+      rawJson &&
+      typeof rawJson === "object" &&
+      "error" in rawJson &&
+      typeof (rawJson as { error?: unknown }).error === "string"
+        ? (rawJson as { error: string }).error
+        : null;
+    return { status: resp.status, token, error, networkError: false };
+  } catch (err) {
+    return { status: 0, token: null, error: formatCaughtError(err), networkError: true };
+  }
+}
+
+export async function bootstrapBrowserAuth(opts?: {
+  search?: string;
+  pathname?: string;
+  hash?: string;
+  replaceState?: (url: string) => void;
+  fetchImpl?: typeof fetch;
+}): Promise<BrowserAuthOutcome> {
+  const search =
+    opts?.search ?? (typeof window !== "undefined" && window.location ? window.location.search : "");
+  const pathname =
+    opts?.pathname ??
+    (typeof window !== "undefined" && window.location ? window.location.pathname : "/");
+  const hash =
+    opts?.hash ?? (typeof window !== "undefined" && window.location ? window.location.hash : "");
+  const replaceState =
+    opts?.replaceState ??
+    ((url: string) => {
+      if (
+        typeof window !== "undefined" &&
+        window.history &&
+        typeof window.history.replaceState === "function"
+      ) {
+        window.history.replaceState(null, "", url);
+      }
+    });
+
+  const params = new URLSearchParams(search || "");
+  const hasCode = params.has("code");
+  const code = (params.get("code") ?? "").trim();
+  if (hasCode) {
+    const targetUrl = `${pathname || "/"}${hash || ""}` || "/";
+    replaceState(targetUrl);
+  }
+
+  if (code.length > 0) {
+    const exchanged = await postBrowserAuth("/_api/exchange", { code }, opts?.fetchImpl);
+    if (exchanged.token) {
+      return { ok: true, token: exchanged.token };
+    }
+    if (exchanged.networkError) {
+      return { ok: false, expired: false, error: exchanged.error ?? "Network error." };
+    }
+    if (exchanged.status !== 401) {
+      return {
+        ok: false,
+        expired: exchanged.status === 403 || exchanged.status === 200,
+        error: exchanged.error ?? `Session exchange failed (HTTP ${exchanged.status})`,
+      };
+    }
+  }
+
+  const refreshed = await postBrowserAuth("/_api/refresh_token", {}, opts?.fetchImpl);
+  if (refreshed.token) {
+    return { ok: true, token: refreshed.token };
+  }
+  if (refreshed.networkError) {
+    return { ok: false, expired: false, error: refreshed.error ?? "Network error." };
+  }
+  return {
+    ok: false,
+    expired: true,
+    error: refreshed.error ?? `Session expired (HTTP ${refreshed.status})`,
+  };
+}
+
 export function detectSidecarContext(
   search: string,
   protocol?: string,

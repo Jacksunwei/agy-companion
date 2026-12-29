@@ -696,3 +696,58 @@ async fn internal_watch_control_methods_send_token_and_content_type_and_map_stat
 
     handle.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn probe_stats_with_scope_sends_active_scope_when_unscoped_and_ignores_invalid_scope() {
+    use axum::extract::RawQuery;
+
+    let client = LoopbackProxyClient::with_default_timeouts().expect("build probe client");
+    let seen_queries = Arc::new(std::sync::Mutex::new(Vec::<Option<String>>::new()));
+    let seen_clone = Arc::clone(&seen_queries);
+
+    let (port, handle) = spawn_router(Router::new().route(
+        "/api/stats",
+        get(move |RawQuery(q): RawQuery| {
+            let queries = Arc::clone(&seen_clone);
+            async move {
+                queries.lock().unwrap().push(q);
+                axum::Json(StatsSnapshot {
+                    active_conversation_id: Some("conv-active-777".to_string()),
+                    ..Default::default()
+                })
+            }
+        }),
+    ))
+    .await;
+
+    let snap_active = client
+        .probe_stats_with_scope(port, None, Some("active"), None)
+        .await
+        .expect("scope=active");
+    assert_eq!(
+        snap_active.active_conversation_id.as_deref(),
+        Some("conv-active-777")
+    );
+
+    client
+        .probe_stats_with_scope(port, Some("conv-explicit-888"), Some("active"), None)
+        .await
+        .expect("explicit conversation_id overrides scope");
+
+    client
+        .probe_stats_with_scope(port, None, Some("bad&evil=1"), None)
+        .await
+        .expect("invalid scope ignored");
+
+    let queries = seen_queries.lock().unwrap().clone();
+    assert_eq!(
+        queries,
+        vec![
+            Some("scope=active".to_string()),
+            Some("conversation_id=conv-explicit-888".to_string()),
+            None,
+        ]
+    );
+
+    handle.abort();
+}

@@ -131,6 +131,8 @@ pub struct StatsSnapshot {
     pub recent_calls: Vec<RecentCallSnapshot>,
     #[serde(default)]
     pub by_model: Vec<ModelSessionStats>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_conversation_id: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -357,11 +359,13 @@ mod tests {
                 total_latency_ms: 2100,
                 subagent: None,
             }],
+            active_conversation_id: None,
         };
 
         let val = serde_json::to_value(&snap).expect("to_value");
         let root = val.as_object().expect("root object");
         assert_eq!(root.len(), 6);
+        assert!(root.get("active_conversation_id").is_none());
         for k in [
             "usage",
             "cloudcode",
@@ -475,6 +479,7 @@ mod tests {
                     }),
                 })
                 .collect(),
+            active_conversation_id: Some("c".repeat(64)),
         };
 
         let bytes = serde_json::to_vec(&snap).expect("serialize worst-case StatsSnapshot");
@@ -761,5 +766,29 @@ mod tests {
         let parsed_row: ModelSessionStats =
             serde_json::from_value(row_val).expect("deserialize row");
         assert_eq!(parsed_row, row);
+    }
+
+    #[test]
+    fn stats_snapshot_active_conversation_id_roundtrips_and_omits_when_none() {
+        let none_snap = StatsSnapshot::default();
+        let none_val = serde_json::to_value(&none_snap).expect("serialize none");
+        assert!(none_val.get("active_conversation_id").is_none());
+
+        let some_snap = StatsSnapshot {
+            active_conversation_id: Some("conv-active-123456".to_string()),
+            ..Default::default()
+        };
+        let some_val = serde_json::to_value(&some_snap).expect("serialize some");
+        assert_eq!(
+            some_val
+                .get("active_conversation_id")
+                .and_then(|v| v.as_str()),
+            Some("conv-active-123456")
+        );
+        let parsed: StatsSnapshot = serde_json::from_value(some_val).expect("deserialize");
+        assert_eq!(
+            parsed.active_conversation_id.as_deref(),
+            Some("conv-active-123456")
+        );
     }
 }

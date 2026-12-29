@@ -47,9 +47,11 @@ import type {
 } from "./types.ts";
 import { parseUsageSummary } from "./usage_decoders.ts";
 import {
+  bootstrapBrowserAuth,
   callSidecarApi,
   callSidecarDynamic,
   detectSidecarContext,
+  isBrowserAuthMode,
   isPluginHostProtocol,
   type AllowedSidecarTool,
   type SidecarApiOutcome,
@@ -78,7 +80,9 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
   const root = options?.root === undefined ? document.getElementById("app") : options.root;
   if (!root) return null;
 
-  const sidecarCtx = detectSidecarContext(window.location.search, window.location.protocol);
+  const browserAuth = isBrowserAuthMode(document);
+  const urlCtx = detectSidecarContext(window.location.search, window.location.protocol);
+  let sidecarCtx = browserAuth ? null : urlCtx;
   const isPluginHost = isPluginHostProtocol(window.location.protocol);
   const devDebug =
     options?.devDebug ?? (typeof __AGY_DEV_DEBUG__ !== "undefined" && __AGY_DEV_DEBUG__);
@@ -358,6 +362,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
   const upgradePoller = createUpgradePoller({
     pollUpdateStatus: () => callTool("get_update_status", {}, parseUpdateStatusSnapshot),
     getPlatform: () => state.snapshot?.platform ?? "macos",
+    getHostSurface: () => state.snapshot?.host_surface ?? "desktop_sidecar",
     onUpdateStatus: (status) => {
       applyUpdateStatus(status);
     },
@@ -377,8 +382,8 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     root,
     typeof window.matchMedia === "function" ? (q) => window.matchMedia(q) : null,
   );
-  if (sidecarCtx?.initialTheme) {
-    themeCtrl.applyHostTheme(sidecarCtx.initialTheme);
+  if (urlCtx?.initialTheme) {
+    themeCtrl.applyHostTheme(urlCtx.initialTheme);
   }
 
   /* =========================================================================
@@ -416,7 +421,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
 
   function renderBanner(): void {
     const nowMs = Date.now();
-    const sig = computeBannerSignature(state, nowMs);
+    const sig = computeBannerSignature(state, nowMs, browserAuth);
     if (sig === lastBannerSig) return;
     lastBannerSig = sig;
     const node = buildBannerNode(
@@ -444,6 +449,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
         },
       },
       nowMs,
+      browserAuth,
     );
     if (node) {
       bannerSlot.replaceChildren(node);
@@ -1037,7 +1043,33 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
   /* =========================================================================
    * CONNECT TO SIDECAR WEB UI HOST
    * ========================================================================= */
-  if (!sidecarCtx) {
+  if (browserAuth) {
+    state.connected = false;
+    state.standalone = false;
+    renderAll();
+    void (async () => {
+      const auth = await bootstrapBrowserAuth();
+      if (lifecycle.isDestroyed()) return;
+      if (auth.ok) {
+        sidecarCtx = {
+          token: auth.token,
+          conversationId: null,
+          initialTheme: urlCtx?.initialTheme ?? null,
+        };
+        state.connected = true;
+        state.sidecarStatus = "connected";
+        renderAll();
+        void refreshSettings(false);
+        void devDebugCtrl?.refresh();
+      } else {
+        state.connected = false;
+        state.standalone = false;
+        state.sidecarStatus = "session_expired";
+        state.loadError = auth.error;
+        renderAll();
+      }
+    })();
+  } else if (!sidecarCtx) {
     state.connected = false;
     state.standalone = true;
     renderAll();
