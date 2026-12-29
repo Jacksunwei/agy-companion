@@ -179,6 +179,8 @@
           <button type="button" role="tab" id="demo-tab-3" aria-selected="false" aria-controls="demo-slide-3" data-slide-tab="3" class="shot-tab">/lead-worker</button>
           <button type="button" role="tab" id="demo-tab-4" aria-selected="false" aria-controls="demo-slide-4" data-slide-tab="4" class="shot-tab">估算费用</button>
           <button type="button" role="tab" id="demo-tab-5" aria-selected="false" aria-controls="demo-slide-5" data-slide-tab="5" class="shot-tab">Token 用量</button>
+          <button type="button" role="tab" id="demo-tab-6" aria-selected="false" aria-controls="demo-slide-6" data-slide-tab="6" class="shot-tab">agyc CLI</button>
+          <button type="button" role="tab" id="demo-tab-7" aria-selected="false" aria-controls="demo-slide-7" data-slide-tab="7" class="shot-tab">agyc --hub</button>
         </div>
 
         <div class="demo-slide-frame">
@@ -247,6 +249,28 @@
               alt="演示动图：切换到 Token 用量视图，高亮展示 7 天 / 30 天 Token 总量、89% 缓存命中率以及各模型消耗占比"
             />
           </figure>
+          <figure id="demo-slide-6" role="tabpanel" aria-labelledby="demo-tab-6" class="demo-slide" hidden data-slide-title="在终端直接使用 agyc" data-slide-desc="用 agyc 代替 agy，直接在 CLI 里选用 OpenCode Go 的 DeepSeek V4.1 Flash，无需修改 shell 配置。">
+            <img
+              src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/bdd541b8c8a2f65feb5b61cb7fca70627cb9a784/demo-7-agyc-cli.webp"
+              width="960"
+              height="600"
+              loading="lazy"
+              fetchpriority="low"
+              decoding="async"
+              alt="演示动图：在终端运行 agyc，通过 /model 选择 DeepSeek V4.1 Flash (OpenCode Go) (High)，共享本地代理直接对话且无需修改 shell 配置"
+            />
+          </figure>
+          <figure id="demo-slide-7" role="tabpanel" aria-labelledby="demo-tab-7" class="demo-slide" hidden data-slide-title="用 agyc --hub 启动浏览器 Web UI" data-slide-desc="在浏览器里直接用 OpenCode Go 的 DeepSeek V4.1 Flash 对话；配合 agy-companion ui 管理模型与服务商。">
+            <img
+              src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/bdd541b8c8a2f65feb5b61cb7fca70627cb9a784/demo-8-agyc-hub.webp"
+              width="1140"
+              height="810"
+              loading="lazy"
+              fetchpriority="low"
+              decoding="async"
+              alt="演示动图：在 agyc --hub 浏览器 Web UI 的原生模型选择器中选用 DeepSeek V4.1 Flash (OpenCode Go) High 并实时流式对话"
+            />
+          </figure>
 
           <div class="demo-slide-bar">
             <div class="demo-slide-caption">
@@ -255,7 +279,7 @@
             </div>
             <div class="demo-slide-nav">
               <button type="button" class="slide-btn" data-slide-prev aria-label="上一个演示">‹</button>
-              <span class="slide-counter" data-slide-counter aria-live="polite">1 / 6</span>
+              <span class="slide-counter" data-slide-counter aria-live="polite">1 / 8</span>
               <button type="button" class="slide-btn" data-slide-next aria-label="下一个演示">›</button>
             </div>
           </div>
