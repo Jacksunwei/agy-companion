@@ -200,23 +200,23 @@
     "highlights": [
       {
         "kind": "new",
-        "title": "Non-invasive agyc CLI & --hub launcher",
-        "detail": "Run agyc or agyc --hub sharing one local proxy with zero shell RC edits."
+        "title": "Full Antigravity CLI (agy) & --hub support",
+        "detail": "Run agyc or agyc --hub instead of agy to share the local proxy with zero shell config changes."
       },
       {
         "kind": "new",
         "title": "Standalone browser dashboard (agy-companion ui)",
-        "detail": "Configure models, providers, and monitor live usage from any local or SSH browser tab."
+        "detail": "Run agy-companion ui to configure models, providers, and monitor live usage from any browser tab."
       },
       {
         "kind": "new",
-        "title": "CLI project attribution & doctor checks",
-        "detail": "Per-project spend for agy CLI sessions, Hybrid Mode diagnostics, and clean purge."
+        "title": "CLI usage attribution & doctor checks",
+        "detail": "Track per-project spend for agy CLI sessions and verify Hybrid Mode with agy-companion doctor."
       },
       {
         "kind": "improved",
-        "title": "Styled install & uninstall output",
-        "detail": "Cleaner terminal status with colored agyc --hub banner and dark Settings defaults."
+        "title": "Styled terminal output & --hub banner",
+        "detail": "Cleaner install/uninstall status, colored agyc --hub startup banner, and dark Settings defaults."
       }
     ]
   }
