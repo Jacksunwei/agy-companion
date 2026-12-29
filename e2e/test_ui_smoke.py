@@ -469,6 +469,8 @@ class TestUiSmoke(E2ETestCase):
                         if tab_label == "Settings":
                             self.assertIn("OpenAI Codex", metrics["bodyText"], f"OpenAI Codex card missing ({ctx})")
                             self.assertIn("Sign in with ChatGPT", metrics["bodyText"], f"Codex sign-in CTA missing ({ctx})")
+                            self.assertIn("Custom Endpoints", metrics["bodyText"], f"Custom Endpoints card missing ({ctx})")
+                            self.assertIn("Add OpenAI-Compatible Endpoint", metrics["bodyText"], f"Custom Endpoints CTA missing ({ctx})")
 
                         # Primary text WCAG AA >= 4.5:1 in both Dark and Light.
                         brand_ratio = wcag_contrast_ratio(
@@ -596,6 +598,64 @@ class TestUiSmoke(E2ETestCase):
                     self.assertEqual(compact["codexActions"], ["Test", "Sign out"], ctx)
                     self.assertTrue(compact["geminiKeyHidden"], ctx)
                     self.assertEqual(compact["refreshBtns"], 0, ctx)
+
+            # Verify Custom Endpoints card renders cleanly in configured state as well (zero overflow/errors).
+            with_custom = _make_snapshot(reachable=True, rss_bytes=25_165_824)
+            with_custom["config"]["providers"]["custom_endpoints"] = [
+                {
+                    "id": "deepseek",
+                    "name": "DeepSeek",
+                    "base_url": "https://api.deepseek.com/v1",
+                    "enabled": True,
+                    "preset": "deepseek",
+                    "enabled_models": ["deepseek-reasoner"],
+                    "manual_models": [],
+                    "timeout_secs": 600,
+                    "api_key_configured": True,
+                    "api_key_hint": "sk-...9a2f",
+                }
+            ]
+            session.set_snapshot(with_custom)
+            session.wait_for(
+                """(() => {
+                  const card = document.querySelector('[data-custom-endpoint-id="deepseek"]');
+                  return Boolean(card && !card.hidden && /DeepSeek/.test(card.textContent || ''));
+                })()""",
+                timeout=5.0,
+            )
+            ce_check = session.eval_app(
+                """(() => {
+                  const docEl = document.documentElement;
+                  const card = document.querySelector('[data-custom-endpoint-id="deepseek"]');
+                  const chip = card ? card.querySelector('button.m-chip[data-model-id="deepseek-reasoner"]') : null;
+                  const metaRow = card ? card.querySelector('.ce-meta-row') : null;
+                  const statusTag = card ? card.querySelector('button.ce-status-tag') : null;
+                  if (statusTag) {
+                    statusTag.focus();
+                    statusTag.dispatchEvent(new Event('focus'));
+                  }
+                  const tip = document.querySelector('.model-tooltip, [role="tooltip"]');
+                  const tipText = tip ? (tip.innerText || tip.textContent || '') : '';
+                  const tagBorderWidth = statusTag ? getComputedStyle(statusTag).borderTopWidth : null;
+                  if (statusTag) {
+                    statusTag.dispatchEvent(new Event('blur'));
+                  }
+                  return {
+                    overflow: docEl.scrollWidth - docEl.clientWidth,
+                    hasMetaRow: metaRow !== null,
+                    hasStatusTag: statusTag !== null,
+                    tagBorderWidth,
+                    tipText,
+                    chipChecked: chip ? chip.getAttribute('aria-checked') : null,
+                  };
+                })()"""
+            )
+            self.assertLessEqual(ce_check["overflow"], 1)
+            self.assertFalse(ce_check["hasMetaRow"])
+            self.assertTrue(ce_check["hasStatusTag"])
+            self.assertEqual(ce_check["tagBorderWidth"], "0px")
+            self.assertIn("https://api.deepseek.com/v1", ce_check["tipText"])
+            self.assertEqual(ce_check["chipChecked"], "true")
 
             session.assert_no_console_errors()
 
