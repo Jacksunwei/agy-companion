@@ -224,5 +224,19 @@ pub(super) async fn list_models_handler(
         }
     }
 
+    if !active.custom_endpoints_meta.is_empty() {
+        let mut seen: HashSet<String> = catalog.models.iter().map(|m| m.name.clone()).collect();
+        for endpoint in &active.custom_endpoints_meta {
+            if !endpoint.enabled || endpoint.enabled_models.is_empty() {
+                continue;
+            }
+            for info in companion_providers::custom_endpoint_models_list(endpoint).models {
+                if seen.insert(info.name.clone()) {
+                    catalog.models.push(info);
+                }
+            }
+        }
+    }
+
     Json(catalog).into_response()
 }

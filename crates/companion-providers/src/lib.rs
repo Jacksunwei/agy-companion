@@ -3,6 +3,7 @@
 pub mod anthropic_messages;
 pub mod chat_completions;
 pub mod codex;
+pub mod custom_openai;
 #[cfg(feature = "dev-debug")]
 pub mod dev_debug;
 pub mod gemini;
@@ -71,6 +72,13 @@ pub use codex::translate::{
     MAX_CODEX_CACHE_KEY_LEN, MAX_CODEX_CALL_ID_LEN, MAX_CONCURRENT_TOOL_CALLS,
     normalize_gemini_schema, sanitize_codex_error_json, translate_gemini_to_codex_request,
     translate_gemini_to_codex_request_with_cache_key,
+};
+pub use custom_openai::{
+    CustomEndpointTestOutcome, CustomModelsDiscoveryOutcome, CustomOpenAiDialect,
+    CustomOpenAiProvider, DEFAULT_CUSTOM_DISCOVERY_TIMEOUT, DiscoveredCustomModel,
+    MAX_CUSTOM_DISCOVERY_BODY_BYTES, MAX_DISCOVERED_CUSTOM_MODELS, custom_endpoint_models_list,
+    discover_custom_endpoint_models, normalize_custom_openai_base_url,
+    normalize_custom_openai_base_url_str, test_custom_endpoint_connection,
 };
 pub use gemini::{
     AISTUDIO_THOUGHT_SIGNATURE_PREFIX, AiStudioDialect, GEMINI_API_KEY_ENV_VAR, GeminiAdapter,

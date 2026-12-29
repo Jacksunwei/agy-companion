@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::pin::Pin;
 use std::sync::Arc;
 use std::task::{Context, Poll};
@@ -14,7 +15,7 @@ use crate::stats::ProxyStats;
 
 pub const DEFAULT_MAX_JSON_TEE_BYTES: usize = 8 * 1024 * 1024;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum UsageOrigin {
     GeminiProxy,
     CodexProxy,
@@ -22,30 +23,33 @@ pub(super) enum UsageOrigin {
     OllamaLocalProxy,
     OpenRouterProxy,
     OpenCodeGoProxy,
+    CustomOpenAiProxy(Arc<str>),
     AntigravityBuiltin,
 }
 
 impl UsageOrigin {
-    pub(super) const fn provider(self) -> &'static str {
+    pub(super) fn provider(&self) -> Cow<'static, str> {
         match self {
-            Self::GeminiProxy => "gemini",
-            Self::CodexProxy => "openai-codex",
-            Self::OllamaProxy => "ollama",
-            Self::OllamaLocalProxy => "ollama-local",
-            Self::OpenRouterProxy => "openrouter",
-            Self::OpenCodeGoProxy => "opencode-go",
-            Self::AntigravityBuiltin => "antigravity",
+            Self::GeminiProxy => Cow::Borrowed("gemini"),
+            Self::CodexProxy => Cow::Borrowed("openai-codex"),
+            Self::OllamaProxy => Cow::Borrowed("ollama"),
+            Self::OllamaLocalProxy => Cow::Borrowed("ollama-local"),
+            Self::OpenRouterProxy => Cow::Borrowed("openrouter"),
+            Self::OpenCodeGoProxy => Cow::Borrowed("opencode-go"),
+            Self::CustomOpenAiProxy(eid) => Cow::Owned(format!("custom:{eid}")),
+            Self::AntigravityBuiltin => Cow::Borrowed("antigravity"),
         }
     }
 
-    pub(super) const fn source(self) -> &'static str {
+    pub(super) const fn source(&self) -> &'static str {
         match self {
             Self::GeminiProxy
             | Self::CodexProxy
             | Self::OllamaProxy
             | Self::OllamaLocalProxy
             | Self::OpenRouterProxy
-            | Self::OpenCodeGoProxy => "proxy",
+            | Self::OpenCodeGoProxy
+            | Self::CustomOpenAiProxy(_) => "proxy",
             Self::AntigravityBuiltin => "builtin",
         }
     }
@@ -238,7 +242,7 @@ impl Stream for UsageTeeStream {
                     ProviderError::InvalidConfig(_) => "invalid_config",
                 };
                 tracing::warn!(
-                    provider = this.origin.provider(),
+                    provider = this.origin.provider().as_ref(),
                     model = %this.model,
                     bytes_forwarded = this.bytes_forwarded,
                     error_kind,
@@ -263,8 +267,9 @@ impl Stream for UsageTeeStream {
                             );
                         let latency_ms = u64::try_from(this.started_at.elapsed().as_millis())
                             .unwrap_or(u64::MAX);
+                        let provider_str = this.origin.provider();
                         this.stats.record_call_for_session_with_cache_write(
-                            this.origin.provider(),
+                            provider_str.as_ref(),
                             this.origin.source(),
                             &this.model,
                             &usage,
@@ -272,7 +277,7 @@ impl Stream for UsageTeeStream {
                             latency_ms,
                             this.conversation_id.as_deref(),
                         );
-                        let event = match this.origin {
+                        let event = match &this.origin {
                             UsageOrigin::GeminiProxy => {
                                 UsageEvent::from_gemini(&this.model, &usage, latency_ms)
                             }
@@ -290,6 +295,9 @@ impl Stream for UsageTeeStream {
                             }
                             UsageOrigin::OpenCodeGoProxy => {
                                 UsageEvent::from_opencode_go(&this.model, &usage, latency_ms)
+                            }
+                            UsageOrigin::CustomOpenAiProxy(eid) => {
+                                UsageEvent::from_custom_openai(eid, &this.model, &usage, latency_ms)
                             }
                             UsageOrigin::AntigravityBuiltin => {
                                 UsageEvent::from_antigravity_builtin(

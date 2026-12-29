@@ -7,7 +7,9 @@ use axum::body::{Body, Bytes};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::post;
-use companion_core::{RoutingEffort, SecretString, WakeDetector};
+use companion_core::{
+    CustomMaxTokensField, CustomReasoningRequestFormat, RoutingEffort, SecretString, WakeDetector,
+};
 use futures_util::StreamExt;
 use http::header::{HeaderName, HeaderValue};
 use serde_json::{Map, Value, json};
@@ -294,7 +296,7 @@ fn request_handles_images_rejects_file_data_and_supports_reasoning_formats() {
     .unwrap();
     assert_eq!(out_override["reasoning"]["effort"], "xhigh");
 
-    // OpenAiEffort maps Off (omit), On (thinkingConfig fallback), Minimal -> "low", Max -> "high".
+    // OpenAiEffort maps Off (omit), On (thinkingConfig fallback), Minimal/XHigh/Max verbatim.
     dialect.reasoning_format = ReasoningRequestFormat::OpenAiEffort;
     let out_oai_off = translate_gemini_to_chat_completions_request(
         &dialect,
@@ -319,7 +321,15 @@ fn request_handles_images_rejects_file_data_and_supports_reasoning_formats() {
         false,
     )
     .unwrap();
-    assert_eq!(out_oai_min["reasoning_effort"], "low");
+    assert_eq!(out_oai_min["reasoning_effort"], "minimal");
+    let out_oai_xhigh = translate_gemini_to_chat_completions_request(
+        &dialect,
+        &resolved("openai/o3", Some(RoutingEffort::XHigh)),
+        &image_req,
+        false,
+    )
+    .unwrap();
+    assert_eq!(out_oai_xhigh["reasoning_effort"], "xhigh");
     let out_oai_max = translate_gemini_to_chat_completions_request(
         &dialect,
         &resolved("openai/o3", Some(RoutingEffort::Max)),
@@ -327,7 +337,7 @@ fn request_handles_images_rejects_file_data_and_supports_reasoning_formats() {
         false,
     )
     .unwrap();
-    assert_eq!(out_oai_max["reasoning_effort"], "high");
+    assert_eq!(out_oai_max["reasoning_effort"], "max");
     dialect.reasoning_format = ReasoningRequestFormat::OpenRouterObject;
 
     // Disabled thinking (`thinkingBudget: 0` or `thinkingLevel: "NONE"`) omits `reasoning`
@@ -1646,6 +1656,239 @@ fn usage_metadata_subtracts_reasoning_tokens_without_underflow_unary_and_sse() {
             sse_observed[0].completion_tokens, case.completion_tokens,
             "ObservedCallCost.completion_tokens must remain raw for SSE {}",
             case.name
+        );
+    }
+}
+
+#[derive(Clone, Default)]
+struct DeepSeekReasonerTestDialect {
+    echo_field: Option<&'static str>,
+    effort_override: Option<RoutingEffort>,
+}
+
+impl ChatCompletionDialect for DeepSeekReasonerTestDialect {
+    fn provider_name(&self) -> &'static str {
+        "custom"
+    }
+
+    fn provider_display_name(&self) -> &'static str {
+        "Custom OpenAI"
+    }
+
+    fn synthetic_response_id_prefix(&self) -> &'static str {
+        "agyc-custom-"
+    }
+
+    fn resolve_model(&self, url_model: &str) -> Result<ResolvedChatModel, ProviderError> {
+        Ok(ResolvedChatModel {
+            upstream_model: url_model.to_string(),
+            canonical_model: url_model.to_string(),
+            effort_override: self.effort_override,
+        })
+    }
+
+    fn bearer_token(&self) -> Result<Option<SecretString>, ProviderError> {
+        Ok(None)
+    }
+
+    fn reasoning_request_format(&self, _upstream_model: &str) -> ReasoningRequestFormat {
+        ReasoningRequestFormat::OpenAiEffort
+    }
+
+    fn reasoning_text_echo_field(&self, _upstream_model: &str) -> Option<&'static str> {
+        self.echo_field
+    }
+}
+
+#[test]
+fn custom_capability_enum_conversions_map_all_variants() {
+    assert_eq!(
+        MaxTokensField::from(CustomMaxTokensField::MaxTokens),
+        MaxTokensField::MaxTokens
+    );
+    assert_eq!(
+        MaxTokensField::from(CustomMaxTokensField::MaxCompletionTokens),
+        MaxTokensField::MaxCompletionTokens
+    );
+    assert_eq!(
+        ReasoningRequestFormat::from(CustomReasoningRequestFormat::None),
+        ReasoningRequestFormat::None
+    );
+    assert_eq!(
+        ReasoningRequestFormat::from(CustomReasoningRequestFormat::OpenAiEffort),
+        ReasoningRequestFormat::OpenAiEffort
+    );
+    assert_eq!(
+        ReasoningRequestFormat::from(CustomReasoningRequestFormat::OpenRouterObject),
+        ReasoningRequestFormat::OpenRouterObject
+    );
+}
+
+#[test]
+fn deepseek_reasoner_multi_turn_reasoning_content_and_tool_calls_roundtrip_end_to_end() {
+    let dialect = DeepSeekReasonerTestDialect {
+        echo_field: Some("reasoning_content"),
+        effort_override: None,
+    };
+    let model = resolved("deepseek-reasoner", None);
+
+    // 1. Streaming SSE parse: `delta.reasoning_content` + `delta.tool_calls` -> Gemini parts.
+    let mut sse_tx = ChatCompletionSseTranslator::from_dialect(&dialect, &model);
+    let sse_payload = concat!(
+        "data: {\"id\":\"ds-chat-1\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"reasoning_content\":\"Let me check \"}}]}\n\n",
+        "data: {\"id\":\"ds-chat-1\",\"choices\":[{\"index\":0,\"delta\":{\"reasoning_content\":\"the weather first.\"}}]}\n\n",
+        "data: {\"id\":\"ds-chat-1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_ds_1\",\"type\":\"function\",\"function\":{\"name\":\"get_weather\",\"arguments\":\"{\\\"city\\\":\"}}]}}]}\n\n",
+        "data: {\"id\":\"ds-chat-1\",\"choices\":[{\"index\":0,\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"\\\"Tokyo\\\"}\"}}]}}]}\n\n",
+        "data: {\"id\":\"ds-chat-1\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}],\"usage\":{\"prompt_tokens\":20,\"completion_tokens\":15,\"total_tokens\":35,\"completion_tokens_details\":{\"reasoning_tokens\":7}}}\n\n",
+        "data: [DONE]\n\n"
+    );
+    let mut sse_frames = sse_tx.push_chunk(sse_payload.as_bytes()).unwrap();
+    sse_frames.extend(sse_tx.finish().unwrap());
+
+    let mut collected_model_parts: Vec<Value> = Vec::new();
+    for frame in &sse_frames {
+        if let Some(parts) = frame
+            .pointer("/candidates/0/content/parts")
+            .and_then(Value::as_array)
+        {
+            collected_model_parts.extend(parts.iter().cloned());
+        }
+    }
+    assert_eq!(
+        collected_model_parts,
+        vec![
+            json!({ "text": "Let me check ", "thought": true }),
+            json!({ "text": "the weather first.", "thought": true }),
+            json!({
+                "functionCall": {
+                    "id": "call_ds_1",
+                    "name": "get_weather",
+                    "args": { "city": "Tokyo" }
+                }
+            }),
+        ]
+    );
+
+    // 2. Unary parse produces equivalent `thought: true` + `functionCall` parts.
+    let unary_body = serde_json::to_vec(&json!({
+        "id": "ds-chat-unary-1",
+        "choices": [{
+            "index": 0,
+            "finish_reason": "tool_calls",
+            "message": {
+                "role": "assistant",
+                "content": null,
+                "reasoning_content": "Let me check the weather first.",
+                "tool_calls": [{
+                    "id": "call_ds_1",
+                    "type": "function",
+                    "function": {
+                        "name": "get_weather",
+                        "arguments": "{\"city\":\"Tokyo\"}"
+                    }
+                }]
+            }
+        }],
+        "usage": {
+            "prompt_tokens": 20,
+            "completion_tokens": 15,
+            "total_tokens": 35,
+            "completion_tokens_details": { "reasoning_tokens": 7 }
+        }
+    }))
+    .unwrap();
+    let (status, unary_gemini) =
+        translate_chat_completion_unary_response(&dialect, &model, &unary_body).unwrap();
+    assert_eq!(status, 200);
+    assert_eq!(
+        unary_gemini["candidates"][0]["content"]["parts"],
+        json!([
+            { "text": "Let me check the weather first.", "thought": true },
+            {
+                "functionCall": {
+                    "id": "call_ds_1",
+                    "name": "get_weather",
+                    "args": { "city": "Tokyo" }
+                }
+            }
+        ])
+    );
+
+    // 3. Multi-turn outbound request echoes concatenated `reasoning_content` onto the
+    //    assistant `tool_calls` message, followed immediately by `role: "tool"`.
+    let turn2_gemini_req = serde_json::to_vec(&json!({
+        "contents": [
+            { "role": "user", "parts": [{ "text": "What is the weather in Tokyo?" }] },
+            { "role": "model", "parts": collected_model_parts },
+            {
+                "role": "user",
+                "parts": [{
+                    "functionResponse": {
+                        "id": "call_ds_1",
+                        "name": "get_weather",
+                        "response": { "temp_c": 22 }
+                    }
+                }]
+            }
+        ]
+    }))
+    .unwrap();
+
+    let outbound =
+        translate_gemini_to_chat_completions_request(&dialect, &model, &turn2_gemini_req, true)
+            .unwrap();
+    let msgs = outbound["messages"].as_array().unwrap();
+    assert_eq!(msgs.len(), 3);
+    assert_eq!(
+        msgs[0],
+        json!({ "role": "user", "content": "What is the weather in Tokyo?" })
+    );
+    assert_eq!(
+        msgs[1],
+        json!({
+            "role": "assistant",
+            "content": null,
+            "reasoning_content": "Let me check the weather first.",
+            "tool_calls": [{
+                "id": "call_ds_1",
+                "type": "function",
+                "function": {
+                    "name": "get_weather",
+                    "arguments": "{\"city\":\"Tokyo\"}"
+                }
+            }]
+        })
+    );
+    assert_eq!(
+        msgs[2],
+        json!({
+            "role": "tool",
+            "tool_call_id": "call_ds_1",
+            "content": "{\"temp_c\":22}"
+        })
+    );
+
+    // 4. Verify OpenAiEffort omits `reasoning_effort` for Off/On and emits verbatim for Low/Medium/High/XHigh/Max.
+    for (eff, expected) in [
+        (Some(RoutingEffort::Off), None),
+        (Some(RoutingEffort::On), None),
+        (Some(RoutingEffort::Low), Some("low")),
+        (Some(RoutingEffort::Medium), Some("medium")),
+        (Some(RoutingEffort::High), Some("high")),
+        (Some(RoutingEffort::XHigh), Some("xhigh")),
+        (Some(RoutingEffort::Max), Some("max")),
+    ] {
+        let out = translate_gemini_to_chat_completions_request(
+            &dialect,
+            &resolved("deepseek-reasoner", eff),
+            &turn2_gemini_req,
+            false,
+        )
+        .unwrap();
+        assert_eq!(
+            out.get("reasoning_effort").and_then(Value::as_str),
+            expected,
+            "reasoning_effort mismatch for {eff:?}"
         );
     }
 }
