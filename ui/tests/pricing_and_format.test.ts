@@ -968,7 +968,7 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     assert.equal(formatModelLabel("MODEL_PLACEHOLDER_M561", DEFAULT_MODEL_PRESETS), "Gemini Helium");
     assert.equal(formatModelLabel("MODEL_PLACEHOLDER_M567", DEFAULT_MODEL_PRESETS), "Gemini Helium");
     assert.equal(formatModelLabel("MODEL_PLACEHOLDER_M400", []), "Claude Opus 5.5");
-    assert.equal(formatModelLabel("gemini-5-nova", [], "Gemini 5 Nova (High)"), "Gemini 5 Nova (High)");
+    assert.equal(formatModelLabel("gemini-5-nova", [], "Gemini 5 Nova (High)"), "Gemini 5 Nova");
     assert.equal(formatModelLabel("antigravity-builtin", []), "Antigravity Built-in");
     assert.equal(formatModelLabel("gemma4:31b", []), "Gemma 4 31B");
     assert.equal(formatModelLabel("hy4", []), "Hy4");
@@ -987,6 +987,17 @@ describe("pricing.ts list prices, token cost math & rollups", () => {
     // Picker provider suffix stripping across every formatModelLabel return path while preserving variants
     for (const suffix of [" (AI Studio)", " (Codex)", " (Ollama)", " (OpenRouter)", " (OpenCode Go)"]) {
       assert.equal(stripPickerProviderSuffix(`DeepSeek V4.1 Flash${suffix}`), "DeepSeek V4.1 Flash");
+    }
+    for (const effort of [" (Off)", " (On)", " (Minimal)", " (Low)", " (Medium)", " (High)", " (XHigh)", " (Max)"]) {
+      assert.equal(
+        stripPickerProviderSuffix(`DeepSeek V4.1 Flash (OpenRouter)${effort}`),
+        "DeepSeek V4.1 Flash",
+      );
+      assert.equal(
+        stripPickerProviderSuffix(`Custom Model (TEE) (OpenRouter)${effort}`),
+        "Custom Model (TEE)",
+      );
+      assert.equal(stripPickerProviderSuffix(`Gemini 5 Nova${effort}`), "Gemini 5 Nova");
     }
     assert.equal(stripPickerProviderSuffix("DeepSeek V4.1 Flash (TEE)"), "DeepSeek V4.1 Flash (TEE)");
     assert.equal(stripPickerProviderSuffix("Custom (free)"), "Custom (free)");

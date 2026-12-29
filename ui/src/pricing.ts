@@ -12,6 +12,7 @@ import type {
   ModelPreset,
   ModelSessionStats,
   OpenRouterModelInfo,
+  RedactedCustomEndpointConfig,
   UsageBreakdownRow,
   UsageBucket,
   UsageSummary,
@@ -284,6 +285,50 @@ function resolveOllamaLocalContextWindow(upstream: string): number {
   return DEFAULT_OLLAMA_LOCAL_CONTEXT_WINDOW;
 }
 
+interface LiveCustomEndpointMeta {
+  id: string;
+  name: string;
+  manualModels: Map<string, string>;
+}
+
+const liveCustomEndpointsMeta = new Map<string, LiveCustomEndpointMeta>();
+
+export function setLiveCustomEndpointsMeta(
+  endpoints: ReadonlyArray<RedactedCustomEndpointConfig>,
+): void {
+  liveCustomEndpointsMeta.clear();
+  for (const ep of endpoints) {
+    const id = ep.id.trim().toLowerCase();
+    if (!id) continue;
+    const manualModels = new Map<string, string>();
+    for (const [mIdRaw, meta] of Object.entries(ep.model_metadata ?? {})) {
+      const mId = mIdRaw.trim();
+      const display = meta?.display_name?.trim();
+      if (mId && display) {
+        manualModels.set(mId, display);
+        manualModels.set(mId.toLowerCase(), display);
+      }
+    }
+    for (const m of ep.manual_models ?? []) {
+      const mId = m.id.trim();
+      const display = m.display_name?.trim();
+      if (mId && display) {
+        manualModels.set(mId, display);
+        manualModels.set(mId.toLowerCase(), display);
+      }
+    }
+    liveCustomEndpointsMeta.set(id, {
+      id,
+      name: ep.name.trim() || "Custom",
+      manualModels,
+    });
+  }
+}
+
+export function resetLiveCustomEndpointsMeta(): void {
+  liveCustomEndpointsMeta.clear();
+}
+
 
 const ROUTING_WIRE_PREFIXES: ReadonlyArray<readonly [string, string]> = [
   ["gemini--", "gemini"],
@@ -323,7 +368,7 @@ function decodeCanonicalBody(rest: string): string | null {
         decoded += ":";
         i += 2;
       } else if (next === "e") {
-        const eff = rest.slice(i + 2);
+        const eff = rest.slice(i + 2).toLowerCase();
         if (!VALID_ROUTING_EFFORTS.has(eff)) return null;
         break;
       } else {
@@ -337,15 +382,39 @@ function decodeCanonicalBody(rest: string): string | null {
   return decoded.length > 0 ? decoded : null;
 }
 
-function unwrapRoutingSlug(modelId: string): {
+function stripRoutingWrappers(rawInput: string): string {
+  let out = rawInput.trim();
+  while (true) {
+    const next = out.replace(/^(?:gemini-api:\/\/|companion\/|models\/)\/*/i, "");
+    if (next === out) break;
+    out = next;
+  }
+  return out;
+}
+
+export function unwrapRoutingSlug(modelId: string): {
   providerFromSlug: string | null;
   upstream: string;
 } {
-  let norm = modelId.trim().toLowerCase();
-  while (true) {
-    const next = norm.replace(/^(?:gemini-api:\/\/|companion\/|models\/)\/*/, "");
-    if (next === norm) break;
-    norm = next;
+  const raw = stripRoutingWrappers(modelId);
+  const norm = raw.toLowerCase();
+  if (norm.startsWith("custom--")) {
+    const rest = raw.slice("custom--".length);
+    const sepIdx = rest.indexOf("--");
+    if (sepIdx > 0) {
+      const endpointId = rest.slice(0, sepIdx).toLowerCase();
+      if (
+        endpointId.length <= 32 &&
+        /^[a-z0-9](?:[a-z0-9-]*[a-z0-9])?$/.test(endpointId) &&
+        !endpointId.includes("--")
+      ) {
+        const decoded = decodeCanonicalBody(rest.slice(sepIdx + 2));
+        if (decoded !== null) {
+          return { providerFromSlug: `custom:${endpointId}`, upstream: decoded };
+        }
+      }
+    }
+    return { providerFromSlug: null, upstream: norm };
   }
   for (const [prefix, provider] of ROUTING_WIRE_PREFIXES) {
     if (norm.startsWith(prefix)) {
@@ -360,7 +429,7 @@ function unwrapRoutingSlug(modelId: string): {
 }
 
 function normalizeModelId(modelId: string): string {
-  return unwrapRoutingSlug(modelId).upstream;
+  return unwrapRoutingSlug(modelId).upstream.toLowerCase();
 }
 
 /** Bare upstream ID of a namespaced OpenCode Go model (`ocgo-<id>`), else `null`. */
@@ -370,12 +439,18 @@ function openCodeGoUpstreamId(norm: string): string | null {
     : null;
 }
 
+function isCustomProviderId(provider: string): boolean {
+  return provider === "custom" || provider.startsWith("custom:");
+}
+
 function resolveModelContext(
   modelId: string,
   provider?: string,
 ): {
   isOpenCodeGo: boolean;
   isOllamaLocal: boolean;
+  isCustom: boolean;
+  providerFromSlug: string | null;
   effectiveProvider: string;
   upstream: string;
 } {
@@ -383,12 +458,17 @@ function resolveModelContext(
   const normProvider = provider?.trim().toLowerCase() ?? "";
   const effectiveProvider = normProvider || providerFromSlug || "";
   const isOllamaLocal = effectiveProvider === "ollama-local";
-  const legacyOcgo = isOllamaLocal ? null : openCodeGoUpstreamId(slugUpstream);
+  const isCustom = isCustomProviderId(effectiveProvider);
+  const legacyOcgo = isOllamaLocal || isCustom ? null : openCodeGoUpstreamId(slugUpstream);
   const isOpenCodeGo =
-    !isOllamaLocal && (effectiveProvider === "opencode-go" || legacyOcgo !== null);
+    !isOllamaLocal &&
+    !isCustom &&
+    (effectiveProvider === "opencode-go" || legacyOcgo !== null);
   return {
     isOpenCodeGo,
     isOllamaLocal,
+    isCustom,
+    providerFromSlug,
     effectiveProvider,
     upstream: isOpenCodeGo ? (legacyOcgo ?? slugUpstream) : slugUpstream,
   };
@@ -428,32 +508,34 @@ function canonicalizeForPricing(norm: string, allowOffOn = false): string {
 }
 
 export function getModelListPrice(modelId: string, provider?: string): ModelListPrice | null {
-  const { isOpenCodeGo, isOllamaLocal, effectiveProvider, upstream } = resolveModelContext(
+  const { isOpenCodeGo, isOllamaLocal, isCustom, effectiveProvider, upstream } = resolveModelContext(
     modelId,
     provider,
   );
-  if (!upstream) return null;
+  const lowerUpstream = upstream.toLowerCase();
+  if (!lowerUpstream) return null;
+  if (isCustom) return null;
   if (isOllamaLocal) {
     return {
       inputPerM: 0,
       cachedPerM: 0,
       outputPerM: 0,
-      contextWindow: resolveOllamaLocalContextWindow(canonicalizeForPricing(upstream, true)),
+      contextWindow: resolveOllamaLocalContextWindow(canonicalizeForPricing(lowerUpstream, true)),
     };
   }
   if (isOpenCodeGo) {
-    const liveExact = liveOpenCodeGoPrices.get(upstream);
+    const liveExact = liveOpenCodeGoPrices.get(lowerUpstream);
     if (liveExact) return liveExact;
-    const exact = OPENCODE_GO_LIST_PRICES[upstream];
+    const exact = OPENCODE_GO_LIST_PRICES[lowerUpstream];
     if (exact) return exact;
-    const canonical = canonicalizeForPricing(upstream, true);
+    const canonical = canonicalizeForPricing(lowerUpstream, true);
     const liveCanonical = liveOpenCodeGoPrices.get(canonical);
     if (liveCanonical) return liveCanonical;
     const canonicalMatch = OPENCODE_GO_LIST_PRICES[canonical];
     if (canonicalMatch) return canonicalMatch;
     return null;
   }
-  const placeholderNorm = lookupStaticPlaceholder(upstream)?.id ?? upstream;
+  const placeholderNorm = lookupStaticPlaceholder(lowerUpstream)?.id ?? lowerUpstream;
   const norm = resolveDeepSeekV41FlashPricingId(placeholderNorm, effectiveProvider) ?? placeholderNorm;
 
   const liveExact = liveOpenRouterPrices.get(norm);
@@ -504,13 +586,14 @@ export function getModelContextWindow(modelId: string, provider?: string): numbe
   if (priced) return priced.contextWindow;
 
   const { isOpenCodeGo, effectiveProvider, upstream } = resolveModelContext(modelId, provider);
+  const lowerUpstream = upstream.toLowerCase();
   if (isOpenCodeGo) {
     const curatedCtx =
-      CURATED_OPENCODE_GO_MODELS[upstream]?.contextWindow ??
-      CURATED_OPENCODE_GO_MODELS[canonicalizeForPricing(upstream, true)]?.contextWindow;
+      CURATED_OPENCODE_GO_MODELS[lowerUpstream]?.contextWindow ??
+      CURATED_OPENCODE_GO_MODELS[canonicalizeForPricing(lowerUpstream, true)]?.contextWindow;
     if (curatedCtx !== undefined) return curatedCtx;
   }
-  const norm = lookupStaticPlaceholder(upstream)?.id ?? upstream;
+  const norm = lookupStaticPlaceholder(lowerUpstream)?.id ?? lowerUpstream;
   const strippedCanonical = canonicalizeForPricing(norm, effectiveProvider === "ollama");
   const canonical =
     resolveDeepSeekV41FlashPricingId(strippedCanonical, effectiveProvider) ?? strippedCanonical;
@@ -784,16 +867,45 @@ function findKnownModelDisplayName(
   return EXTRA_MODEL_DISPLAY_NAMES[candidate] ?? null;
 }
 
+function stripCustomEndpointSuffix(raw: string, endpointName?: string): string {
+  const clean = stripPickerProviderSuffix(raw);
+  if (!clean || !endpointName) return clean;
+  const suffix = ` (${endpointName})`;
+  if (clean.toLowerCase().endsWith(suffix.toLowerCase())) {
+    return clean.slice(0, -suffix.length).trimEnd();
+  }
+  if (clean.toLowerCase() === suffix.trimStart().toLowerCase()) {
+    return "";
+  }
+  return clean;
+}
+
 export function formatModelLabel(
   modelId: string,
   presets: ReadonlyArray<ModelPreset>,
   displayName?: string | null,
   provider?: string,
 ): string {
-  const { isOpenCodeGo, isOllamaLocal, effectiveProvider, upstream } = resolveModelContext(
-    modelId,
-    provider,
-  );
+  const { isOpenCodeGo, isOllamaLocal, isCustom, providerFromSlug, effectiveProvider, upstream } =
+    resolveModelContext(modelId, provider);
+  if (isCustom) {
+    const endpointId = effectiveProvider.startsWith("custom:")
+      ? effectiveProvider.slice("custom:".length)
+      : "";
+    const endpointMeta = endpointId ? liveCustomEndpointsMeta.get(endpointId) : undefined;
+    const rawUpstream =
+      providerFromSlug !== null ? upstream : stripRoutingWrappers(modelId);
+    const cleanDisplay = stripCustomEndpointSuffix(displayName ?? "", endpointMeta?.name);
+    if (cleanDisplay) return cleanDisplay;
+    const manualDisplay =
+      endpointMeta?.manualModels.get(rawUpstream) ??
+      endpointMeta?.manualModels.get(rawUpstream.toLowerCase());
+    if (manualDisplay) {
+      const cleanManual = stripCustomEndpointSuffix(manualDisplay, endpointMeta?.name);
+      if (cleanManual) return cleanManual;
+    }
+    return rawUpstream || stripCustomEndpointSuffix(modelId, endpointMeta?.name) || "Unknown model";
+  }
   if (isOllamaLocal) {
     const cleanDisplay = stripPickerProviderSuffix(displayName ?? "");
     if (cleanDisplay) return cleanDisplay;
@@ -856,6 +968,10 @@ export function formatProviderBadge(provider: string, source: string | null): st
   if (p === "ollama-local") return "Ollama Local";
   if (p === "openrouter") return "OpenRouter";
   if (p === "opencode-go") return "OpenCode Go";
+  if (p === "custom" || p.startsWith("custom:")) {
+    const endpointId = p.startsWith("custom:") ? p.slice("custom:".length) : "";
+    return (endpointId && liveCustomEndpointsMeta.get(endpointId)?.name) || "Custom";
+  }
   if (!p) return "Antigravity";
   return p.charAt(0).toUpperCase() + p.slice(1);
 }
@@ -882,6 +998,10 @@ export function formatProviderFullName(provider: string, source?: string | null)
   if (p === "ollama-local") return "Ollama Local";
   if (p === "openrouter") return "OpenRouter";
   if (p === "opencode-go") return "OpenCode Go";
+  if (p === "custom" || p.startsWith("custom:")) {
+    const endpointId = p.startsWith("custom:") ? p.slice("custom:".length) : "";
+    return (endpointId && liveCustomEndpointsMeta.get(endpointId)?.name) || "Custom";
+  }
   if (!p) return "Antigravity";
   return p.charAt(0).toUpperCase() + p.slice(1);
 }

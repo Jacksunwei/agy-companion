@@ -905,6 +905,30 @@ fn has_any_configured_provider_checks_all_providers_and_day0_hint() {
     assert!(has_any_configured_provider(&cfg_path, &cfg));
     auth.clear_opencode_go().unwrap();
     assert!(!has_any_configured_provider(&cfg_path, &cfg));
+
+    // Custom Endpoints: disabled -> unconfigured, enabled -> configured with endpoint name
+    cfg.providers
+        .custom_endpoints
+        .push(companion_core::CustomEndpointConfig {
+            id: "deepseek".to_string(),
+            name: "DeepSeek".to_string(),
+            base_url: "https://api.deepseek.com/v1".to_string(),
+            enabled: false,
+            preset: Some("deepseek".to_string()),
+            enabled_models: vec!["deepseek-chat".to_string()],
+            manual_models: vec![],
+            model_metadata: Default::default(),
+            session_id_header: companion_core::DEFAULT_CUSTOM_SESSION_ID_HEADER.to_string(),
+            timeout_secs: 600,
+            capabilities: None,
+        });
+    assert!(!has_any_configured_provider(&cfg_path, &cfg));
+    cfg.providers.custom_endpoints[0].enabled = true;
+    assert!(has_any_configured_provider(&cfg_path, &cfg));
+    assert_eq!(
+        super::cli::configured_provider_names(&cfg_path, &cfg),
+        Some(vec!["DeepSeek".to_string()])
+    );
 }
 
 #[cfg(unix)]

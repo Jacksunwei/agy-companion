@@ -286,7 +286,9 @@ pub(super) fn check_env_checks(
         loaded_config.is_some_and(|c| c.providers.ollama_local.enabled);
     let has_openrouter_configured = auth.has_valid_openrouter_auth;
     let has_opencode_go_configured = auth.has_valid_opencode_go_auth;
-    let mut alt_parts: Vec<&str> = Vec::with_capacity(5);
+    let has_custom_endpoints_configured =
+        loaded_config.is_some_and(|c| c.providers.custom_endpoints.iter().any(|e| e.enabled));
+    let mut alt_parts: Vec<&str> = Vec::with_capacity(6);
     if has_codex_configured {
         alt_parts.push("OpenAI Codex in auth/codex.json");
     }
@@ -301,6 +303,9 @@ pub(super) fn check_env_checks(
     }
     if has_opencode_go_configured {
         alt_parts.push("OpenCode Go in auth/opencode-go.json");
+    }
+    if has_custom_endpoints_configured {
+        alt_parts.push("Custom Endpoints in config.json");
     }
     let alt_provider_summary: Option<String> = match alt_parts.as_slice() {
         [] => None,
@@ -354,7 +359,7 @@ pub(super) fn check_env_checks(
         message: api_key_message,
     });
 
-    let mut active_providers = Vec::with_capacity(6);
+    let mut active_providers = Vec::with_capacity(7);
     if has_gemini_configured {
         active_providers.push("Google AI Studio (Gemini)");
     }
@@ -372,6 +377,9 @@ pub(super) fn check_env_checks(
     }
     if has_opencode_go_configured {
         active_providers.push("OpenCode Go");
+    }
+    if has_custom_endpoints_configured {
+        active_providers.push("Custom Endpoints");
     }
     let (provider_auth_status, provider_auth_message) = if active_providers.is_empty() {
         (

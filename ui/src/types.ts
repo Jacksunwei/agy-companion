@@ -131,6 +131,159 @@ export interface GetOllamaLocalModelsResult {
   error: string | null;
 }
 
+export type CustomMaxTokensField = "max_tokens" | "max_completion_tokens";
+export type CustomReasoningRequestFormat = "none" | "open_ai_effort" | "open_router_object";
+export type CustomReasoningEchoField = "reasoning_content" | "reasoning";
+
+export interface ChatCompletionCapabilities {
+  reasoning_text_echo_field?: CustomReasoningEchoField | null;
+  reasoning_request_format: CustomReasoningRequestFormat;
+  max_tokens_field: CustomMaxTokensField;
+  send_stream_options_include_usage: boolean;
+  repair_stringified_tool_args: boolean;
+}
+
+export type CustomRoutingEffort =
+  | "off"
+  | "on"
+  | "minimal"
+  | "low"
+  | "medium"
+  | "high"
+  | "xhigh"
+  | "max";
+
+export interface CustomModelMetadata {
+  display_name?: string;
+  context_window?: number;
+  max_output_tokens?: number;
+  supports_images?: boolean;
+  effort_levels?: CustomRoutingEffort[];
+  default_effort?: CustomRoutingEffort;
+}
+
+export interface CustomManualModelConfig {
+  id: string;
+  display_name?: string | null;
+}
+
+export interface RedactedCustomEndpointConfig {
+  id: string;
+  name: string;
+  base_url: string;
+  enabled: boolean;
+  preset?: string | null;
+  enabled_models: string[];
+  manual_models: CustomManualModelConfig[];
+  model_metadata?: Record<string, CustomModelMetadata>;
+  timeout_secs: number;
+  session_id_header?: string;
+  capabilities?: ChatCompletionCapabilities | null;
+  api_key_configured: boolean;
+  api_key_hint: string | null;
+}
+
+export interface CustomEndpointPresetDto {
+  id: string;
+  name: string;
+  default_base_url: string;
+  key_portal_url?: string | null;
+  key_portal_display?: string | null;
+  default_capabilities: ChatCompletionCapabilities;
+}
+
+export interface DiscoveredCustomModel {
+  id: string;
+  display_name?: string | null;
+  context_window?: number | null;
+  max_output_tokens?: number | null;
+  supports_images?: boolean | null;
+  effort_levels?: CustomRoutingEffort[];
+  default_effort?: CustomRoutingEffort | null;
+}
+
+export interface DiscoverCustomModelsResult {
+  supported: boolean;
+  normalized_base_url: string;
+  models: DiscoveredCustomModel[];
+  message?: string | null;
+}
+
+export interface TestCustomEndpointResult {
+  ok: boolean;
+  discovery_supported: boolean;
+  normalized_base_url: string;
+  latency_ms?: number | null;
+  models_found: number;
+  message: string;
+}
+
+export interface SaveCustomEndpointArgs {
+  id: string;
+  name: string;
+  base_url: string;
+  enabled: boolean;
+  preset?: string;
+  enabled_models: string[];
+  manual_models: CustomManualModelConfig[];
+  model_metadata?: Record<string, CustomModelMetadata>;
+  timeout_secs: number;
+  session_id_header?: string;
+  capabilities?: ChatCompletionCapabilities;
+  api_key?: ApiKeyPatch;
+}
+
+export interface DeleteCustomEndpointArgs {
+  id: string;
+}
+
+export interface DiscoverCustomModelsArgs {
+  id?: string;
+  base_url: string;
+  api_key?: ApiKeyPatch;
+  timeout_secs?: number;
+}
+
+export interface TestCustomEndpointArgs {
+  id?: string;
+  base_url: string;
+  api_key?: ApiKeyPatch;
+  probe_model?: string;
+  timeout_secs?: number;
+}
+
+export interface CustomEndpointDraftState {
+  mode: "add" | "edit";
+  editingId: string | null;
+  preset: string | null;
+  name: string;
+  baseUrl: string;
+  apiKey: string;
+  clearApiKey: boolean;
+  timeoutSecs: number;
+  sessionIdHeader: string;
+  reasoningEchoEnabled: boolean;
+  reasoningEffortEnabled: boolean;
+  advancedOpen: boolean;
+  testing: boolean;
+  feedback: InlineFeedback | null;
+}
+
+export interface CustomEndpointRuntimeState {
+  discoveredModels: DiscoveredCustomModel[] | null;
+  discoverySupported: boolean | null;
+  discoveryMessage: string | null;
+  discovering: boolean;
+  testing: boolean;
+  feedback: InlineFeedback | null;
+  searchQuery: string;
+  addModelOpen: boolean;
+  manualIdDraft: string;
+  manualDisplayDraft: string;
+  manualError: string | null;
+  removeConfirmOpen: boolean;
+}
+
 export interface RedactedConfig {
   schema_version: number;
   proxy: ProxyConfig;
@@ -141,6 +294,7 @@ export interface RedactedConfig {
     ollama_local?: RedactedOllamaLocalConfig;
     openrouter: RedactedOpenRouterConfig;
     opencode_go?: RedactedOpenCodeGoConfig;
+    custom_endpoints?: RedactedCustomEndpointConfig[];
   };
   launcher_auto_start: boolean | null;
   check_for_updates?: boolean | null;
@@ -428,6 +582,7 @@ export interface SettingsSnapshot {
   supported_models: ModelPreset[];
   supported_codex_models: ModelPreset[];
   supported_ollama_models: ModelPreset[];
+  custom_endpoint_presets?: CustomEndpointPresetDto[];
   codex_login_pending: boolean;
   codex_usage_limits?: CodexUsageLimits | null;
   ollama_balance?: OllamaBalanceStatus | null;
@@ -679,6 +834,11 @@ export interface AppState {
   ollamaLocalCatalogError?: string | null;
   ollamaLocalFeedback?: InlineFeedback | null;
   ollamaLocalModelFeedback?: InlineFeedback | null;
+
+  customEndpointBusy?: boolean;
+  customEndpointForm?: CustomEndpointDraftState | null;
+  customEndpointResults?: Record<string, CustomEndpointRuntimeState>;
+  customEndpointListFeedback?: InlineFeedback | null;
 
   usageRange: UsageRange;
   usageUnit: UsageUnit;

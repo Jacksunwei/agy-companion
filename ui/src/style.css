@@ -995,6 +995,7 @@ input {
   overflow: hidden;
   text-overflow: ellipsis;
   min-width: 0;
+  max-width: 100%;
 }
 
 .prov-inline-status.ok {
@@ -3997,6 +3998,238 @@ legend.field-lbl {
 .olocal-form .inp[aria-invalid="true"],
 .olocal-form .inp:user-invalid {
   border-color: var(--err);
+}
+
+/* =====================================================================
+ * Custom OpenAI-Compatible Endpoints
+ * ===================================================================== */
+.ce-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ce-presets-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 8px;
+}
+
+.ce-preset-btn[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--brand) 16%, var(--surface-2));
+  border-color: color-mix(in srgb, var(--brand) 48%, transparent);
+  color: var(--brand);
+  font-weight: 600;
+}
+
+.ce-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.ce-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+
+.ce-label-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.ce-label {
+  font-size: 0.71875rem;
+  font-weight: 500;
+  color: var(--fg-2);
+}
+
+.ce-hint {
+  font-size: 0.6875rem;
+  color: var(--fg-3);
+  overflow-wrap: anywhere;
+}
+
+.ce-hint.is-err {
+  color: var(--err);
+}
+
+.ce-form .inp[aria-invalid="true"] {
+  border-color: var(--err);
+}
+
+.ce-check-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.71875rem;
+  color: var(--fg-2);
+  cursor: pointer;
+}
+
+.ce-adv-details {
+  border-top: 1px solid var(--line);
+  padding-top: 6px;
+}
+
+.ce-adv-summary {
+  font-size: 0.71875rem;
+  font-weight: 500;
+  color: var(--fg-2);
+  cursor: pointer;
+}
+
+.ce-adv-body {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  margin-top: 6px;
+}
+
+.ce-form-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 2px;
+}
+
+.ce-status-tag {
+  border: 0;
+  font-family: inherit;
+  cursor: pointer;
+  appearance: none;
+  -webkit-appearance: none;
+}
+
+.ce-status-tag:focus-visible {
+  outline: 2px solid var(--brand);
+  outline-offset: 2px;
+}
+
+.ce-fallback-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px;
+  margin-bottom: 7px;
+  border-radius: var(--radius-s);
+  border: 1px solid color-mix(in srgb, var(--warn) 44%, transparent);
+  background: color-mix(in srgb, var(--warn) 9%, transparent);
+  color: var(--warn);
+  font-size: 0.71875rem;
+}
+
+.ce-search-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-bottom: 7px;
+}
+
+.ce-search-inp {
+  width: 100%;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 0.75rem;
+}
+
+.ce-filter-note {
+  font-size: 0.6875rem;
+  color: var(--fg-3);
+}
+
+.ce-chip-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+
+.ce-chip-remove {
+  border: 1px solid var(--line);
+  background: var(--surface-2);
+  color: var(--fg-3);
+  border-radius: 999px;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  line-height: 1;
+  font-size: 0.75rem;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+
+.ce-chip-remove:hover:not(:disabled) {
+  color: var(--err);
+  border-color: var(--err);
+}
+
+.ce-chip-remove:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.ce-empty-models {
+  font-size: 0.71875rem;
+  color: var(--fg-3);
+}
+
+.ce-manual-form {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 7px;
+}
+
+.ce-manual-id {
+  flex: 1.2 1 150px;
+  min-width: 140px;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 0.75rem;
+}
+
+.ce-manual-display {
+  flex: 1 1 120px;
+  min-width: 120px;
+  height: 28px;
+  padding: 0 8px;
+  font-size: 0.75rem;
+}
+
+.ce-manual-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+}
+
+.ce-manual-error {
+  margin-top: 4px;
+}
+
+.ce-add-another-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 2px 0;
+}
+
+.ce-list-feedback-row {
+  padding: 0 2px;
 }
 
 @media (prefers-reduced-motion: reduce) {

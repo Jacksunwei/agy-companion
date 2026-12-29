@@ -2160,3 +2160,229 @@ async fn doctor_runs_cli_hub_checks_with_wsl_warning_c5_safety_and_watch_pids() 
 
     handle.abort();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn doctor_checks_custom_endpoints_auth_perms_symlinks_keyless_loopback_and_remote_warning() {
+    use companion_core::{CustomEndpointConfig, SecretString, custom_endpoint_auth_filename};
+
+    let (port, handle) = spawn_mock_health_router(healthy_router()).await;
+    let temp = TempDir::new().expect("tempdir");
+
+    // 1. Keyless loopback endpoint -> auth_custom_endpoints Pass, provider_auth Pass, zero warning.
+    let local_cfg_path = temp.path().join("local").join("config.json");
+    let mut local_cfg = Config::default();
+    local_cfg.providers.custom_endpoints = vec![CustomEndpointConfig {
+        id: "local-vllm".to_string(),
+        name: "Local vLLM".to_string(),
+        base_url: "http://127.0.0.1:4000/v1".to_string(),
+        enabled: true,
+        preset: None,
+        enabled_models: vec!["qwen3".to_string()],
+        manual_models: vec![],
+        model_metadata: Default::default(),
+        session_id_header: companion_core::DEFAULT_CUSTOM_SESSION_ID_HEADER.to_string(),
+        timeout_secs: 600,
+        capabilities: None,
+    }];
+    local_cfg.save_secure(&local_cfg_path).unwrap();
+
+    let rep_local = run_doctor(
+        DoctorOptions {
+            config_override: Some(local_cfg_path),
+            port_override: Some(port),
+            ..DoctorOptions::default()
+        },
+        DoctorEnv::from_raw_values(None, None),
+    )
+    .await
+    .unwrap();
+    assert!(rep_local.ok);
+    let find_local = |name: &str| rep_local.checks.iter().find(|c| c.name == name).unwrap();
+    assert_eq!(
+        find_local("auth_custom_endpoints").status,
+        CheckStatus::Pass
+    );
+    assert_eq!(find_local("provider_auth").status, CheckStatus::Pass);
+    assert!(
+        find_local("provider_auth")
+            .message
+            .contains("Custom Endpoints")
+    );
+    assert_eq!(find_local("env_gemini_api_key").status, CheckStatus::Info);
+
+    // 2. Enabled remote https:// endpoint without API key -> Warn (non-critical, ok == true).
+    let remote_cfg_path = temp.path().join("remote").join("config.json");
+    let mut remote_cfg = Config::default();
+    remote_cfg.providers.custom_endpoints = vec![CustomEndpointConfig {
+        id: "deepseek".to_string(),
+        name: "DeepSeek".to_string(),
+        base_url: "https://api.deepseek.com/v1".to_string(),
+        enabled: true,
+        preset: Some("deepseek".to_string()),
+        enabled_models: vec!["deepseek-chat".to_string()],
+        manual_models: vec![],
+        model_metadata: Default::default(),
+        session_id_header: companion_core::DEFAULT_CUSTOM_SESSION_ID_HEADER.to_string(),
+        timeout_secs: 600,
+        capabilities: None,
+    }];
+    remote_cfg.save_secure(&remote_cfg_path).unwrap();
+    let rep_missing_key = run_doctor(
+        DoctorOptions {
+            config_override: Some(remote_cfg_path.clone()),
+            port_override: Some(port),
+            ..DoctorOptions::default()
+        },
+        DoctorEnv::from_raw_values(None, None),
+    )
+    .await
+    .unwrap();
+    assert!(rep_missing_key.ok);
+    let missing_chk = rep_missing_key
+        .checks
+        .iter()
+        .find(|c| c.name == "auth_custom_endpoints")
+        .unwrap();
+    assert_eq!(missing_chk.status, CheckStatus::Warn);
+    assert!(!missing_chk.critical);
+    assert!(missing_chk.message.contains("deepseek"));
+
+    // 3. Adding key in auth/custom-endpoints.json (0600) turns auth_custom_endpoints to Pass without leaking key.
+    let store = FileAuthStore::for_config_path(&remote_cfg_path).unwrap();
+    let secret = "sk-custom-doctor-secret-1234";
+    store
+        .set_custom_endpoint_api_key("deepseek", SecretString::new(secret))
+        .unwrap();
+    let rep_with_key = run_doctor(
+        DoctorOptions {
+            config_override: Some(remote_cfg_path.clone()),
+            port_override: Some(port),
+            ..DoctorOptions::default()
+        },
+        DoctorEnv::from_raw_values(None, None),
+    )
+    .await
+    .unwrap();
+    assert!(rep_with_key.ok);
+    assert_eq!(
+        rep_with_key
+            .checks
+            .iter()
+            .find(|c| c.name == "auth_custom_endpoints")
+            .unwrap()
+            .status,
+        CheckStatus::Pass
+    );
+    assert!(!format_doctor_json(&rep_with_key).unwrap().contains(secret));
+
+    // 4. Corrupt JSON in auth/custom-endpoints.json -> critical Fail, zero secret leak.
+    let corrupt_cfg = temp.path().join("corrupt_custom").join("config.json");
+    Config::default().save_secure(&corrupt_cfg).unwrap();
+    let corrupt_adir = auth_dir_for_config_path(&corrupt_cfg).unwrap();
+    fs::create_dir_all(&corrupt_adir).unwrap();
+    let corrupt_file = corrupt_adir.join(custom_endpoint_auth_filename("deepseek").unwrap());
+    fs::write(
+        &corrupt_file,
+        br#"{"schema_version":1,"api_key":"sk-never-leak-doc", broken"#,
+    )
+    .unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&corrupt_adir, fs::Permissions::from_mode(0o700)).unwrap();
+        fs::set_permissions(&corrupt_file, fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    let rep_corrupt = run_doctor(
+        DoctorOptions {
+            config_override: Some(corrupt_cfg),
+            port_override: Some(port),
+            ..DoctorOptions::default()
+        },
+        DoctorEnv::from_raw_values(None, None),
+    )
+    .await
+    .unwrap();
+    assert!(!rep_corrupt.ok);
+    assert_eq!(
+        rep_corrupt
+            .checks
+            .iter()
+            .find(|c| c.name == "auth_custom_endpoints")
+            .unwrap()
+            .status,
+        CheckStatus::Fail
+    );
+    assert!(
+        !format_doctor_json(&rep_corrupt)
+            .unwrap()
+            .contains("sk-never-leak-doc")
+    );
+
+    // 5. Unix 0644 permissions and symlink on auth/custom-endpoints.json fail critically.
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+
+        fs::set_permissions(
+            store.custom_endpoint_path("deepseek").unwrap(),
+            fs::Permissions::from_mode(0o644),
+        )
+        .unwrap();
+        let rep_perm = run_doctor(
+            DoctorOptions {
+                config_override: Some(remote_cfg_path),
+                port_override: Some(port),
+                ..DoctorOptions::default()
+            },
+            DoctorEnv::from_raw_values(None, None),
+        )
+        .await
+        .unwrap();
+        assert!(!rep_perm.ok);
+        assert_eq!(
+            rep_perm
+                .checks
+                .iter()
+                .find(|c| c.name == "auth_permissions")
+                .unwrap()
+                .status,
+            CheckStatus::Fail
+        );
+
+        let sym_cfg = temp.path().join("sym_custom").join("config.json");
+        Config::default().save_secure(&sym_cfg).unwrap();
+        let sym_adir = auth_dir_for_config_path(&sym_cfg).unwrap();
+        fs::create_dir_all(&sym_adir).unwrap();
+        fs::set_permissions(&sym_adir, fs::Permissions::from_mode(0o700)).unwrap();
+        let victim = temp.path().join("custom_victim.json");
+        fs::write(&victim, "keep-victim").unwrap();
+        symlink(
+            &victim,
+            sym_adir.join(custom_endpoint_auth_filename("deepseek").unwrap()),
+        )
+        .unwrap();
+        let rep_sym = run_doctor(
+            DoctorOptions {
+                config_override: Some(sym_cfg),
+                port_override: Some(port),
+                ..DoctorOptions::default()
+            },
+            DoctorEnv::from_raw_values(None, None),
+        )
+        .await
+        .unwrap();
+        assert!(!rep_sym.ok);
+        assert_eq!(
+            rep_sym
+                .checks
+                .iter()
+                .find(|c| c.name == "auth_custom_endpoints")
+                .unwrap()
+                .status,
+            CheckStatus::Fail
+        );
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "keep-victim");
+    }
+
+    handle.abort();
+}

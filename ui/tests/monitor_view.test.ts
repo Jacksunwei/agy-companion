@@ -353,7 +353,7 @@ describe("buildMonitorView empty states & active mixed session", () => {
       "Gemini 4 Neon",
       "Gemini 4 Hydrogen",
       "GPT-6.2 Sol",
-      "Gemini 5 Nova (High)",
+      "Gemini 5 Nova",
     ]);
     assert.deepEqual(rowVals, [
       "\u2248 $7.95 \u00b7 83%",
