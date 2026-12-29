@@ -860,4 +860,26 @@ mod tests {
         assert!(foreign_dir.exists(), "non-version dir must be preserved");
         assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
     }
+
+    #[test]
+    fn uninstall_purge_removes_auth_dir_with_custom_endpoints_json() {
+        use companion_core::{AuthStore, FileAuthStore, SecretString};
+
+        let tmp = TempDir::new().unwrap();
+        let cfg_path = tmp.path().join("agy-companion").join("config.json");
+        Config::default().save_secure(&cfg_path).unwrap();
+        let auth_store = FileAuthStore::for_config_path(&cfg_path).unwrap();
+        auth_store
+            .set_custom_endpoint_api_key("deepseek", SecretString::new("sk-purge-test-key"))
+            .unwrap();
+        let custom_auth_path = auth_store.custom_endpoint_path("deepseek").unwrap();
+        assert!(custom_auth_path.is_file());
+
+        let auth_dir = auth_store.auth_dir().unwrap().to_path_buf();
+        let mut warnings = Vec::new();
+        assert!(remove_dir_if_non_symlink(&auth_dir, false, &mut warnings).unwrap());
+        assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
+        assert!(!custom_auth_path.exists());
+        assert!(!auth_dir.exists());
+    }
 }

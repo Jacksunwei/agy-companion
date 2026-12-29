@@ -28,10 +28,14 @@ export const PICKER_PROVIDER_SUFFIXES: ReadonlyArray<string> = [
   " (OpenCode Go)",
 ];
 
-/** Strips a single trailing Antigravity picker backend suffix (e.g. ` (OpenRouter)`), while
- * preserving model variant labels like ` (TEE)`, ` (Free)`, ` (free)`, or `~v1`. */
+const PICKER_EFFORT_SUFFIX_RE =
+  /\s*\((?:off|on|minimal|low|medium|high|xhigh|max)\)$/i;
+
+/** Strips a single trailing Antigravity picker effort suffix (e.g. ` (High)`) and/or backend
+ * suffix (e.g. ` (OpenRouter)`), while preserving model variant labels like ` (TEE)`, ` (Free)`,
+ * ` (free)`, or `~v1`. */
 export function stripPickerProviderSuffix(label: string): string {
-  const trimmed = label.trim();
+  const trimmed = label.trim().replace(PICKER_EFFORT_SUFFIX_RE, "").trimEnd();
   for (const suffix of PICKER_PROVIDER_SUFFIXES) {
     if (trimmed.endsWith(suffix)) {
       return trimmed.slice(0, -suffix.length).trimEnd();

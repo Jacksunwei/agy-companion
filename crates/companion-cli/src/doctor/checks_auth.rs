@@ -1,8 +1,9 @@
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use companion_core::fs_safe::{self, FsError};
 use companion_core::{
-    AuthStore, CODEX_AUTH_FILENAME, CODEX_REFRESH_LOCK_FILENAME, FileAuthStore,
+    AuthStore, CODEX_AUTH_FILENAME, CODEX_REFRESH_LOCK_FILENAME, Config, FileAuthStore,
     GEMINI_AUTH_FILENAME, MAX_AUTH_FILE_BYTES, OLLAMA_AUTH_FILENAME, OPENCODE_GO_AUTH_FILENAME,
     OPENROUTER_AUTH_FILENAME, auth_dir_for_config_path,
 };
@@ -15,6 +16,34 @@ pub(super) struct AuthSummary {
     pub(super) has_valid_ollama_auth: bool,
     pub(super) has_valid_openrouter_auth: bool,
     pub(super) has_valid_opencode_go_auth: bool,
+}
+
+fn is_remote_https_custom_endpoint(base_url: &str) -> bool {
+    let Ok(parsed) = reqwest::Url::parse(base_url) else {
+        return false;
+    };
+    parsed.scheme().eq_ignore_ascii_case("https")
+        && !matches!(
+            parsed.host_str(),
+            Some("127.0.0.1") | Some("localhost") | Some("[::1]")
+        )
+}
+
+fn missing_remote_custom_endpoint_keys(
+    loaded_config: Option<&Config>,
+    key_ids: &BTreeSet<String>,
+) -> Vec<String> {
+    let Some(cfg) = loaded_config else {
+        return Vec::new();
+    };
+    cfg.providers
+        .custom_endpoints
+        .iter()
+        .filter(|ep| {
+            ep.enabled && is_remote_https_custom_endpoint(&ep.base_url) && !key_ids.contains(&ep.id)
+        })
+        .map(|ep| ep.id.clone())
+        .collect()
 }
 
 enum AuthFileInspection {
@@ -85,6 +114,7 @@ fn inspect_auth_file(auth_dir: &Path, filename: &str, rel_label: &str) -> AuthFi
 
 pub(super) fn check_auth_checks(
     resolved_config_path: Option<&Path>,
+    loaded_config: Option<&Config>,
     checks: &mut Vec<DoctorCheck>,
 ) -> AuthSummary {
     let mut has_stored_gemini_key = false;
@@ -92,6 +122,8 @@ pub(super) fn check_auth_checks(
     let mut has_valid_ollama_auth = false;
     let mut has_valid_openrouter_auth = false;
     let mut has_valid_opencode_go_auth = false;
+    let mut custom_endpoint_key_ids = BTreeSet::new();
+    let mut custom_endpoints_file_checked_ok = false;
 
     match resolved_config_path {
         None => {
@@ -127,6 +159,12 @@ pub(super) fn check_auth_checks(
             });
             checks.push(DoctorCheck {
                 name: "auth_openrouter".to_string(),
+                status: CheckStatus::Skip,
+                critical: true,
+                message: "skipped because config path is invalid".to_string(),
+            });
+            checks.push(DoctorCheck {
+                name: "auth_custom_endpoints".to_string(),
                 status: CheckStatus::Skip,
                 critical: true,
                 message: "skipped because config path is invalid".to_string(),
@@ -167,6 +205,12 @@ pub(super) fn check_auth_checks(
                 });
                 checks.push(DoctorCheck {
                     name: "auth_openrouter".to_string(),
+                    status: CheckStatus::Fail,
+                    critical: true,
+                    message: msg.clone(),
+                });
+                checks.push(DoctorCheck {
+                    name: "auth_custom_endpoints".to_string(),
                     status: CheckStatus::Fail,
                     critical: true,
                     message: msg,
@@ -210,6 +254,13 @@ pub(super) fn check_auth_checks(
                         status: CheckStatus::Pass,
                         critical: true,
                         message: "OpenRouter credentials file not present".to_string(),
+                    });
+                    custom_endpoints_file_checked_ok = true;
+                    checks.push(DoctorCheck {
+                        name: "auth_custom_endpoints".to_string(),
+                        status: CheckStatus::Pass,
+                        critical: true,
+                        message: "Custom endpoints credentials file not present".to_string(),
                     });
                 }
                 Err(FsError::SymlinkRejected { .. }) => {
@@ -257,6 +308,14 @@ pub(super) fn check_auth_checks(
                             "refused to load OpenRouter credentials from symlinked auth directory"
                                 .to_string(),
                     });
+                    checks.push(DoctorCheck {
+                        name: "auth_custom_endpoints".to_string(),
+                        status: CheckStatus::Fail,
+                        critical: true,
+                        message:
+                            "refused to load custom endpoint credentials from symlinked auth directory"
+                                .to_string(),
+                    });
                 }
                 Err(FsError::NotDirectory { .. }) => {
                     checks.push(DoctorCheck {
@@ -294,6 +353,12 @@ pub(super) fn check_auth_checks(
                         status: CheckStatus::Fail,
                         critical: true,
                         message: "refused to load OpenRouter credentials because auth path is not a directory".to_string(),
+                    });
+                    checks.push(DoctorCheck {
+                        name: "auth_custom_endpoints".to_string(),
+                        status: CheckStatus::Fail,
+                        critical: true,
+                        message: "refused to load custom endpoint credentials because auth path is not a directory".to_string(),
                     });
                 }
                 Err(FsError::Io { source, .. }) => {
@@ -336,6 +401,12 @@ pub(super) fn check_auth_checks(
                         critical: true,
                         message: "auth directory metadata unreadable".to_string(),
                     });
+                    checks.push(DoctorCheck {
+                        name: "auth_custom_endpoints".to_string(),
+                        status: CheckStatus::Fail,
+                        critical: true,
+                        message: "auth directory metadata unreadable".to_string(),
+                    });
                 }
                 Err(err) => {
                     let msg = err.to_string();
@@ -371,6 +442,12 @@ pub(super) fn check_auth_checks(
                     });
                     checks.push(DoctorCheck {
                         name: "auth_openrouter".to_string(),
+                        status: CheckStatus::Fail,
+                        critical: true,
+                        message: msg.clone(),
+                    });
+                    checks.push(DoctorCheck {
+                        name: "auth_custom_endpoints".to_string(),
                         status: CheckStatus::Fail,
                         critical: true,
                         message: msg,
@@ -414,19 +491,44 @@ pub(super) fn check_auth_checks(
                         OPENCODE_GO_AUTH_FILENAME,
                         "auth/opencode-go.json",
                     );
+                    let custom_auth_files: Vec<(String, AuthFileInspection)> = {
+                        let mut found = Vec::new();
+                        if let Ok(entries) = std::fs::read_dir(&auth_dir) {
+                            let mut names: Vec<String> = entries
+                                .flatten()
+                                .filter_map(|e| e.file_name().to_str().map(str::to_string))
+                                .filter(|name| {
+                                    companion_core::parse_custom_endpoint_auth_filename(name)
+                                        .is_some()
+                                })
+                                .collect();
+                            names.sort();
+                            for name in names {
+                                let label = format!("auth/{name}");
+                                let insp = inspect_auth_file(&auth_dir, &name, &label);
+                                found.push((label, insp));
+                            }
+                        }
+                        found
+                    };
 
                     #[cfg(unix)]
                     let mut ok_parts: Vec<String> =
                         vec![format!("auth directory ({dir_mode:04o})")];
 
-                    for (label, insp) in [
-                        ("auth/gemini.json", &gemini_insp),
-                        ("auth/codex.json", &codex_insp),
-                        ("auth/.codex-refresh.lock", &lock_insp),
-                        ("auth/ollama.json", &ollama_insp),
-                        ("auth/openrouter.json", &openrouter_insp),
-                        ("auth/opencode-go.json", &opencode_go_insp),
-                    ] {
+                    let mut all_auth_checks: Vec<(String, &AuthFileInspection)> = vec![
+                        ("auth/gemini.json".to_string(), &gemini_insp),
+                        ("auth/codex.json".to_string(), &codex_insp),
+                        ("auth/.codex-refresh.lock".to_string(), &lock_insp),
+                        ("auth/ollama.json".to_string(), &ollama_insp),
+                        ("auth/openrouter.json".to_string(), &openrouter_insp),
+                        ("auth/opencode-go.json".to_string(), &opencode_go_insp),
+                    ];
+                    for (label, insp) in &custom_auth_files {
+                        all_auth_checks.push((label.clone(), insp));
+                    }
+
+                    for (label, insp) in all_auth_checks {
                         match insp {
                             AuthFileInspection::Missing => {}
                             AuthFileInspection::Present {
@@ -768,9 +870,91 @@ pub(super) fn check_auth_checks(
                             }
                         }
                     }
+
+                    // Custom endpoints credentials check (per-endpoint auth/custom-<id>.json files)
+                    let rejected_custom: Vec<&str> = custom_auth_files
+                        .iter()
+                        .filter_map(|(_, insp)| match insp {
+                            AuthFileInspection::Rejected { file_err, .. } => {
+                                Some(file_err.as_str())
+                            }
+                            _ => None,
+                        })
+                        .collect();
+                    if !rejected_custom.is_empty() {
+                        checks.push(DoctorCheck {
+                            name: "auth_custom_endpoints".to_string(),
+                            status: CheckStatus::Fail,
+                            critical: true,
+                            message: rejected_custom.join("; "),
+                        });
+                    } else if custom_auth_files.is_empty() {
+                        custom_endpoints_file_checked_ok = true;
+                        checks.push(DoctorCheck {
+                            name: "auth_custom_endpoints".to_string(),
+                            status: CheckStatus::Pass,
+                            critical: true,
+                            message: "No custom endpoint credential files present".to_string(),
+                        });
+                    } else {
+                        match FileAuthStore::for_config_path(config_path)
+                            .and_then(|store| store.load_custom_endpoints_credentials())
+                        {
+                            Ok(Some(creds)) => {
+                                custom_endpoints_file_checked_ok = true;
+                                custom_endpoint_key_ids.extend(creds.keys.keys().cloned());
+                                let count = creds.keys.len();
+                                let noun = if count == 1 { "key" } else { "keys" };
+                                checks.push(DoctorCheck {
+                                    name: "auth_custom_endpoints".to_string(),
+                                    status: CheckStatus::Pass,
+                                    critical: true,
+                                    message: format!(
+                                        "Custom endpoint credentials valid ({count} {noun} stored in auth/custom-*.json)"
+                                    ),
+                                });
+                            }
+                            Ok(None) => {
+                                custom_endpoints_file_checked_ok = true;
+                                checks.push(DoctorCheck {
+                                    name: "auth_custom_endpoints".to_string(),
+                                    status: CheckStatus::Pass,
+                                    critical: true,
+                                    message:
+                                        "Custom endpoint credential files contain no active API keys"
+                                            .to_string(),
+                                });
+                            }
+                            Err(err) => {
+                                checks.push(DoctorCheck {
+                                    name: "auth_custom_endpoints".to_string(),
+                                    status: CheckStatus::Fail,
+                                    critical: true,
+                                    message: err.to_string(),
+                                });
+                            }
+                        }
+                    }
                 }
             },
         },
+    }
+
+    if custom_endpoints_file_checked_ok {
+        let missing_remote =
+            missing_remote_custom_endpoint_keys(loaded_config, &custom_endpoint_key_ids);
+        if !missing_remote.is_empty()
+            && let Some(check) = checks
+                .iter_mut()
+                .find(|c| c.name == "auth_custom_endpoints")
+        {
+            check.status = CheckStatus::Warn;
+            check.critical = false;
+            check.message = format!(
+                "enabled remote https:// custom endpoint(s) without an API key in auth/custom-<id>.json: {}",
+                missing_remote.join(", ")
+            );
+        }
     }
 
     AuthSummary {

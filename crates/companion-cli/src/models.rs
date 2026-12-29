@@ -2,9 +2,10 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use companion_core::{
-    AuthStore, CURATED_GEMINI_MODELS, CanonicalModelRef, FileAuthStore, ProviderId,
-    encode_routing_slug, normalize_ollama_config_model_id, normalize_openrouter_config_model_id,
-    validate_ollama_local_model_id, validate_opencode_go_model,
+    AuthStore, CURATED_GEMINI_MODELS, CanonicalModelRef, CustomEndpointConfig, FileAuthStore,
+    ProviderId, encode_routing_slug, normalize_ollama_config_model_id,
+    normalize_openrouter_config_model_id, try_encode_routing_slug, validate_custom_endpoint_id,
+    validate_custom_model_id, validate_ollama_local_model_id, validate_opencode_go_model,
     validate_openrouter_config_model_id,
 };
 use serde::{Deserialize, Serialize};
@@ -88,6 +89,7 @@ pub fn build_custom_models_config_with_all_providers(
     )
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn build_custom_models_config_with_all_providers_and_local(
     port: u16,
     default_model: &str,
@@ -96,6 +98,29 @@ pub fn build_custom_models_config_with_all_providers_and_local(
     ollama_local_enabled_models: &[String],
     openrouter_enabled_models: &[String],
     opencode_go_enabled_models: &[String],
+) -> Result<ModelsConfigSnippet, CliError> {
+    build_custom_models_config_with_custom_endpoints(
+        port,
+        default_model,
+        ollama_enabled_models,
+        ollama_default_model,
+        ollama_local_enabled_models,
+        openrouter_enabled_models,
+        opencode_go_enabled_models,
+        &[],
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn build_custom_models_config_with_custom_endpoints(
+    port: u16,
+    default_model: &str,
+    ollama_enabled_models: &[String],
+    ollama_default_model: &str,
+    ollama_local_enabled_models: &[String],
+    openrouter_enabled_models: &[String],
+    opencode_go_enabled_models: &[String],
+    custom_endpoints: &[CustomEndpointConfig],
 ) -> Result<ModelsConfigSnippet, CliError> {
     if port == 0 {
         return Err(CliError::InvalidPort(0));
@@ -159,7 +184,7 @@ pub fn build_custom_models_config_with_all_providers_and_local(
         }
     }
 
-    let custom_models: Vec<CustomModelEntry> = ordered_models
+    let mut custom_models: Vec<CustomModelEntry> = ordered_models
         .into_iter()
         .map(|(provider, upstream_model)| {
             let label = format!("Antigravity Companion ({upstream_model})");
@@ -171,6 +196,42 @@ pub fn build_custom_models_config_with_all_providers_and_local(
             }
         })
         .collect();
+
+    let mut seen_custom: Vec<(String, String)> = Vec::new();
+    for endpoint in custom_endpoints {
+        if !endpoint.enabled || validate_custom_endpoint_id(&endpoint.id).is_err() {
+            continue;
+        }
+        let ep_name = endpoint.name.trim();
+        for raw_model in &endpoint.enabled_models {
+            let Ok(clean_model) = validate_custom_model_id(raw_model) else {
+                continue;
+            };
+            if seen_custom
+                .iter()
+                .any(|(eid, mid)| eid == &endpoint.id && mid == &clean_model)
+            {
+                continue;
+            }
+            let Ok(slug) = try_encode_routing_slug(
+                &CanonicalModelRef::custom(&endpoint.id, &clean_model),
+                None,
+            ) else {
+                continue;
+            };
+            seen_custom.push((endpoint.id.clone(), clean_model.clone()));
+            let base_label = endpoint.resolve_model_display_name(&clean_model);
+            let label = if ep_name.is_empty() {
+                base_label
+            } else {
+                format!("{base_label} ({ep_name})")
+            };
+            custom_models.push(CustomModelEntry {
+                model_name: format!("gemini-api://http://127.0.0.1:{port}/models/{slug}"),
+                label,
+            });
+        }
+    }
 
     Ok(ModelsConfigSnippet {
         model_provider: "gemini".to_string(),
@@ -233,7 +294,7 @@ pub fn run_models(
     } else {
         &[]
     };
-    let snippet = build_custom_models_config_with_all_providers_and_local(
+    let snippet = build_custom_models_config_with_custom_endpoints(
         port,
         &config.providers.gemini.default_model,
         ollama_enabled,
@@ -241,6 +302,7 @@ pub fn run_models(
         ollama_local_enabled,
         openrouter_enabled,
         opencode_go_enabled,
+        &config.providers.custom_endpoints,
     )?;
     let formatted = format_models_output(&snippet, port, json_only)?;
 
@@ -556,5 +618,107 @@ mod tests {
             entries[7].model_name,
             "gemini-api://http://127.0.0.1:4141/models/olocal--hf.co~sbartowski~sLlama-3.3~cQ4_K_M"
         );
+    }
+
+    #[test]
+    fn models_appends_enabled_custom_endpoints_and_runs_json_command() {
+        use companion_core::{Config, CustomEndpointConfig, CustomManualModelConfig};
+
+        let endpoints = vec![
+            CustomEndpointConfig {
+                id: "deepseek".to_string(),
+                name: "DeepSeek".to_string(),
+                base_url: "https://api.deepseek.com/v1".to_string(),
+                enabled: true,
+                preset: Some("deepseek".to_string()),
+                enabled_models: vec![
+                    "deepseek-reasoner".to_string(),
+                    "deepseek-chat".to_string(),
+                    "deepseek-reasoner".to_string(),
+                ],
+                manual_models: vec![CustomManualModelConfig {
+                    id: "deepseek-reasoner".to_string(),
+                    display_name: Some("DeepSeek R1".to_string()),
+                }],
+                model_metadata: Default::default(),
+                session_id_header: companion_core::DEFAULT_CUSTOM_SESSION_ID_HEADER.to_string(),
+                timeout_secs: 600,
+                capabilities: None,
+            },
+            CustomEndpointConfig {
+                id: "my-vllm".to_string(),
+                name: "Local vLLM".to_string(),
+                base_url: "http://127.0.0.1:4000/v1".to_string(),
+                enabled: true,
+                preset: None,
+                enabled_models: vec!["meta-llama/Llama-3.3:70b".to_string()],
+                manual_models: vec![],
+                model_metadata: Default::default(),
+                session_id_header: companion_core::DEFAULT_CUSTOM_SESSION_ID_HEADER.to_string(),
+                timeout_secs: 600,
+                capabilities: None,
+            },
+            CustomEndpointConfig {
+                id: "disabled-gw".to_string(),
+                name: "Disabled".to_string(),
+                base_url: "https://disabled.example/v1".to_string(),
+                enabled: false,
+                preset: None,
+                enabled_models: vec!["hidden-model".to_string()],
+                manual_models: vec![],
+                model_metadata: Default::default(),
+                session_id_header: companion_core::DEFAULT_CUSTOM_SESSION_ID_HEADER.to_string(),
+                timeout_secs: 600,
+                capabilities: None,
+            },
+        ];
+
+        let snippet = super::build_custom_models_config_with_custom_endpoints(
+            4141,
+            "gemini-helium",
+            &[],
+            "",
+            &[],
+            &[],
+            &[],
+            &endpoints,
+        )
+        .expect("build with custom endpoints");
+        let entries = &snippet.custom_models_config.custom_models;
+        assert_eq!(entries.len(), 9);
+        assert_eq!(
+            entries[6].model_name,
+            "gemini-api://http://127.0.0.1:4141/models/custom--deepseek--deepseek-reasoner"
+        );
+        assert_eq!(entries[6].label, "DeepSeek R1 (DeepSeek)");
+        assert_eq!(
+            entries[7].model_name,
+            "gemini-api://http://127.0.0.1:4141/models/custom--deepseek--deepseek-chat"
+        );
+        assert_eq!(entries[7].label, "deepseek-chat (DeepSeek)");
+        assert_eq!(
+            entries[8].model_name,
+            "gemini-api://http://127.0.0.1:4141/models/custom--my-vllm--meta-llama~sLlama-3.3~c70b"
+        );
+        assert_eq!(entries[8].label, "meta-llama/Llama-3.3:70b (Local vLLM)");
+
+        let tmp = tempfile::TempDir::new().expect("tmp");
+        let cfg_path = tmp.path().join("config.json");
+        let mut cfg = Config::default();
+        let mut valid_endpoints = endpoints;
+        valid_endpoints[0].enabled_models.pop();
+        cfg.providers.custom_endpoints = valid_endpoints;
+        cfg.save_secure(&cfg_path).expect("save config");
+        let mut out = Vec::new();
+        super::run_models(true, Some(5252), Some(cfg_path), &mut out).expect("run_models");
+        let parsed: Value = serde_json::from_slice(&out).expect("json");
+        let list = parsed["customModelsConfig"]["customModels"]
+            .as_array()
+            .expect("array");
+        assert!(list.iter().any(|m| {
+            m["modelName"]
+                == "gemini-api://http://127.0.0.1:5252/models/custom--deepseek--deepseek-reasoner"
+                && m["label"] == "DeepSeek R1 (DeepSeek)"
+        }));
     }
 }

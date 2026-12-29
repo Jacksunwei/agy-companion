@@ -19,6 +19,10 @@ import {
   parseStartCodexLoginPayload,
 } from "./codex_decoders.ts";
 import {
+  decodeCustomEndpointPresets,
+  decodeCustomEndpoints,
+} from "./custom_endpoints_decoders.ts";
+import {
   asBoolean,
   asFiniteNumber,
   asNonEmptyString,
@@ -293,6 +297,9 @@ export function parseRedactedConfig(raw: unknown): RedactedConfig | null {
   const opencodeGo = parseRedactedOpenCodeGoConfig(raw.providers.opencode_go);
   if (opencodeGo === null) return null;
 
+  const customEndpoints = decodeCustomEndpoints(raw.providers.custom_endpoints);
+  if (customEndpoints === null) return null;
+
   const schemaVersion = asFiniteNumber(raw.schema_version) ?? 1;
   const host = asString(raw.proxy.host);
   const port = asFiniteNumber(raw.proxy.port);
@@ -335,6 +342,7 @@ export function parseRedactedConfig(raw: unknown): RedactedConfig | null {
       ollama_local: ollamaLocal,
       openrouter,
       opencode_go: opencodeGo,
+      custom_endpoints: customEndpoints,
     },
     launcher_auto_start: lenientOptionalBoolean(raw.launcher_auto_start),
     check_for_updates: lenientOptionalBoolean(raw.check_for_updates),
@@ -927,6 +935,7 @@ export function parseSettingsSnapshot(raw: unknown): SettingsSnapshot | null {
     supported_models: supportedModels,
     supported_codex_models: supportedCodexModels,
     supported_ollama_models: supportedOllamaModels,
+    custom_endpoint_presets: decodeCustomEndpointPresets(raw.custom_endpoint_presets),
     codex_login_pending: codexLoginPending,
     codex_usage_limits: config.providers.codex.authenticated && !codexLoginPending
       ? parseCodexUsageLimits(raw.codex_usage_limits)

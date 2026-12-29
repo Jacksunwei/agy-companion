@@ -10,18 +10,20 @@ use companion_core::config::{
 };
 use companion_core::integration::{IntegrationOptions, IntegrationStatus};
 use companion_core::{
-    AuthStore, CLOUDCODE_DAILY_UPSTREAM_URL, CLOUDCODE_PROD_UPSTREAM_URL, CloudCodeStatsSnapshot,
-    CloudCodeStatus, CloudCodeUpstream, Config, DEFAULT_CLOUDCODE_UPSTREAM_URL, HostPlatform,
-    InstallChannel, LocalOllamaModelInfo, ModelPreset, OllamaBalanceSnapshot, OllamaQuotaRecord,
-    OpenRouterKeyStatusRecord, OpenRouterModelPriceRecord, ProxyHealthSummary, RedactedConfig,
-    SessionUsage, StatsSnapshot, UsageRange, api_key_hint, curated_codex_model_presets,
-    curated_model_presets, curated_ollama_model_presets,
+    AuthStore, BUILTIN_CUSTOM_ENDPOINT_PRESETS, CLOUDCODE_DAILY_UPSTREAM_URL,
+    CLOUDCODE_PROD_UPSTREAM_URL, ChatCompletionCapabilities, CloudCodeStatsSnapshot,
+    CloudCodeStatus, CloudCodeUpstream, Config, CustomEndpointConfig, CustomEndpointPresetInfo,
+    CustomManualModelConfig, DEFAULT_CLOUDCODE_UPSTREAM_URL, DEFAULT_CUSTOM_ENDPOINT_TIMEOUT_SECS,
+    HostPlatform, InstallChannel, LocalOllamaModelInfo, ModelPreset, OllamaBalanceSnapshot,
+    OllamaQuotaRecord, OpenRouterKeyStatusRecord, OpenRouterModelPriceRecord, ProxyHealthSummary,
+    RedactedConfig, SessionUsage, StatsSnapshot, UsageRange, api_key_hint,
+    curated_codex_model_presets, curated_model_presets, curated_ollama_model_presets,
 };
 #[cfg(not(test))]
 use companion_providers::DEFAULT_PROBE_TIMEOUT;
 use companion_providers::{
-    CodexAuthManager, LocalOllamaCatalogCache, LsQuotaBucket, LsUserQuotaSummary, LsUserStatus,
-    OpenRouterKeyInfo, OpenRouterModelInfo,
+    CodexAuthManager, DiscoveredCustomModel, LocalOllamaCatalogCache, LsQuotaBucket,
+    LsUserQuotaSummary, LsUserStatus, OpenRouterKeyInfo, OpenRouterModelInfo,
 };
 use serde::{Deserialize, Serialize};
 use thiserror::Error;
@@ -423,6 +425,38 @@ impl HostSurface {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CustomEndpointPresetDto {
+    pub id: String,
+    pub name: String,
+    pub default_base_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_portal_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_portal_display: Option<String>,
+    pub default_capabilities: ChatCompletionCapabilities,
+}
+
+impl From<&CustomEndpointPresetInfo> for CustomEndpointPresetDto {
+    fn from(preset: &CustomEndpointPresetInfo) -> Self {
+        Self {
+            id: preset.id.to_string(),
+            name: preset.name.to_string(),
+            default_base_url: preset.default_base_url.to_string(),
+            key_portal_url: preset.key_portal_url.map(str::to_string),
+            key_portal_display: preset.key_portal_display.map(str::to_string),
+            default_capabilities: preset.default_capabilities,
+        }
+    }
+}
+
+pub fn builtin_custom_endpoint_preset_dtos() -> Vec<CustomEndpointPresetDto> {
+    BUILTIN_CUSTOM_ENDPOINT_PRESETS
+        .iter()
+        .map(CustomEndpointPresetDto::from)
+        .collect()
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SettingsSnapshot {
     pub config: RedactedConfig,
@@ -444,6 +478,8 @@ pub struct SettingsSnapshot {
     pub supported_codex_models: Vec<ModelPreset>,
     #[serde(default = "curated_ollama_model_presets")]
     pub supported_ollama_models: Vec<ModelPreset>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub custom_endpoint_presets: Vec<CustomEndpointPresetDto>,
     #[serde(default)]
     pub codex_login_pending: bool,
     /// True while a live Windows "Reopen with Companion" helper (`agy-companion launch
@@ -731,6 +767,7 @@ pub struct ProvidersSettingsPatch {
     pub ollama: Option<OllamaSettingsPatch>,
     pub ollama_local: Option<OllamaLocalSettingsPatch>,
     pub openrouter: Option<OpenRouterSettingsPatch>,
+    pub custom_endpoints: Option<Vec<CustomEndpointConfig>>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
@@ -898,6 +935,10 @@ impl SaveSettingsArgs {
                         || o.timeout_secs.is_some()
                         || o.zdr_only.is_some()
                 })
+            || self
+                .providers
+                .as_ref()
+                .is_some_and(|p| p.custom_endpoints.is_some())
             || self.check_for_updates.is_some();
 
         let config_patch = ConfigPatch::try_from(self)?;
@@ -920,7 +961,7 @@ impl From<ProvidersSettingsPatch> for ProvidersConfigPatch {
             ollama_local: patch.ollama_local.map(Into::into),
             openrouter: patch.openrouter.map(Into::into),
             opencode_go: None,
-            custom_endpoints: None,
+            custom_endpoints: patch.custom_endpoints,
         }
     }
 }
@@ -1053,4 +1094,91 @@ pub struct StartCodexLoginPayload {
 #[serde(deny_unknown_fields)]
 pub struct CompleteCodexLoginArgs {
     pub callback_input: String,
+}
+
+fn default_custom_endpoint_timeout_secs() -> u64 {
+    DEFAULT_CUSTOM_ENDPOINT_TIMEOUT_SECS
+}
+
+fn default_custom_session_id_header() -> String {
+    companion_core::DEFAULT_CUSTOM_SESSION_ID_HEADER.to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaveCustomEndpointArgs {
+    pub id: String,
+    pub name: String,
+    pub base_url: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub preset: Option<String>,
+    #[serde(default)]
+    pub enabled_models: Vec<String>,
+    #[serde(default)]
+    pub manual_models: Vec<CustomManualModelConfig>,
+    #[serde(default)]
+    pub model_metadata: std::collections::BTreeMap<String, companion_core::CustomModelMetadata>,
+    #[serde(default = "default_custom_endpoint_timeout_secs")]
+    pub timeout_secs: u64,
+    #[serde(default = "default_custom_session_id_header")]
+    pub session_id_header: String,
+    #[serde(default)]
+    pub capabilities: Option<ChatCompletionCapabilities>,
+    #[serde(default)]
+    pub api_key: Option<ApiKeyPatch>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DeleteCustomEndpointArgs {
+    pub id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoverCustomModelsArgs {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key: Option<ApiKeyPatch>,
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DiscoverCustomModelsResult {
+    pub supported: bool,
+    pub normalized_base_url: String,
+    #[serde(default)]
+    pub models: Vec<DiscoveredCustomModel>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TestCustomEndpointArgs {
+    #[serde(default)]
+    pub id: Option<String>,
+    pub base_url: String,
+    #[serde(default)]
+    pub api_key: Option<ApiKeyPatch>,
+    #[serde(default)]
+    pub probe_model: Option<String>,
+    #[serde(default)]
+    pub timeout_secs: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TestCustomEndpointResult {
+    pub ok: bool,
+    pub discovery_supported: bool,
+    pub normalized_base_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latency_ms: Option<u64>,
+    pub models_found: usize,
+    pub message: String,
 }

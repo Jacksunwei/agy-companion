@@ -470,6 +470,77 @@ pub(super) struct SetLauncherHttpArgs {
     pub(super) conversation_id: Option<String>,
 }
 
+fn default_true() -> bool {
+    true
+}
+
+fn default_custom_endpoint_timeout_secs() -> u64 {
+    companion_core::DEFAULT_CUSTOM_ENDPOINT_TIMEOUT_SECS
+}
+
+fn default_custom_session_id_header() -> String {
+    companion_core::DEFAULT_CUSTOM_SESSION_ID_HEADER.to_string()
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct SaveCustomEndpointHttpArgs {
+    pub(super) id: String,
+    pub(super) name: String,
+    pub(super) base_url: String,
+    #[serde(default = "default_true")]
+    pub(super) enabled: bool,
+    #[serde(default)]
+    pub(super) preset: Option<String>,
+    #[serde(default)]
+    pub(super) enabled_models: Vec<String>,
+    #[serde(default)]
+    pub(super) manual_models: Vec<companion_core::CustomManualModelConfig>,
+    #[serde(default)]
+    pub(super) model_metadata:
+        std::collections::BTreeMap<String, companion_core::CustomModelMetadata>,
+    #[serde(default = "default_custom_endpoint_timeout_secs")]
+    pub(super) timeout_secs: u64,
+    #[serde(default = "default_custom_session_id_header")]
+    pub(super) session_id_header: String,
+    #[serde(default)]
+    pub(super) capabilities: Option<companion_core::ChatCompletionCapabilities>,
+    #[serde(default)]
+    pub(super) api_key: Option<companion_ui::ApiKeyPatch>,
+    #[serde(default)]
+    pub(super) conversation_id: Option<String>,
+}
+
+impl SaveCustomEndpointHttpArgs {
+    pub(super) fn into_parts(self) -> (Option<String>, companion_ui::SaveCustomEndpointArgs) {
+        (
+            self.conversation_id,
+            companion_ui::SaveCustomEndpointArgs {
+                id: self.id,
+                name: self.name,
+                base_url: self.base_url,
+                enabled: self.enabled,
+                preset: self.preset,
+                enabled_models: self.enabled_models,
+                manual_models: self.manual_models,
+                model_metadata: self.model_metadata,
+                timeout_secs: self.timeout_secs,
+                session_id_header: self.session_id_header,
+                capabilities: self.capabilities,
+                api_key: self.api_key,
+            },
+        )
+    }
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct DeleteCustomEndpointHttpArgs {
+    pub(super) id: String,
+    #[serde(default)]
+    pub(super) conversation_id: Option<String>,
+}
+
 pub(super) async fn bind_loopback_ui_listener(
     port: u16,
     label: &str,

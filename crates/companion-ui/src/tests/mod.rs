@@ -25,6 +25,7 @@ use tokio::net::TcpListener;
 use crate::*;
 
 mod codex;
+mod custom_endpoints;
 mod ollama;
 mod ollama_local;
 mod openrouter;

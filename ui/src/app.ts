@@ -17,7 +17,10 @@ import {
 import { createFooterController } from "./footer.ts";
 import { createLifecycleController } from "./lifecycle.ts";
 import { createMonitorController } from "./monitor.ts";
-import { setLiveOllamaLocalNumCtxOverride } from "./pricing.ts";
+import {
+  setLiveCustomEndpointsMeta,
+  setLiveOllamaLocalNumCtxOverride,
+} from "./pricing.ts";
 import { createProviderActions } from "./provider_actions.ts";
 import { createSettingsView } from "./settings.ts";
 import {
@@ -565,6 +568,18 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     }
     const isOllamaLocalEnabled = snap.config.providers.ollama_local?.enabled === true;
     setLiveOllamaLocalNumCtxOverride(snap.config.providers.ollama_local?.num_ctx ?? null);
+    const customEndpoints = snap.config.providers.custom_endpoints ?? [];
+    setLiveCustomEndpointsMeta(customEndpoints);
+    if (
+      state.customEndpointForm?.mode === "edit" &&
+      state.customEndpointForm.editingId &&
+      !customEndpoints.some((ep) => ep.id === state.customEndpointForm?.editingId)
+    ) {
+      // C3: wipe secret draft and close edit form if endpoint was removed externally.
+      state.customEndpointForm.apiKey = "";
+      state.customEndpointForm = null;
+      settingsView.clearCustomEndpointKeyInputDom();
+    }
     if (!isOllamaLocalEnabled) {
       state.ollamaLocalCatalogError = null;
       state.ollamaLocalReachable = null;
@@ -638,6 +653,14 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
     }
     if (!wasOllamaLocalEnabled && isOllamaLocalEnabled && state.connected && !state.standalone) {
       void providerActions.loadOllamaLocalModels(false);
+    }
+    if (
+      customEndpoints.some((ep) => ep.enabled) &&
+      state.connected &&
+      !state.standalone &&
+      state.sidecarStatus !== "session_expired"
+    ) {
+      settingsView.hydrateCustomEndpoints(state);
     }
   }
 
@@ -1022,6 +1045,7 @@ export function mountApp(options?: MountAppOptions): MountedApp | null {
       tooltip.hideNow();
       hideQuotaPopover();
       settingsView.closeOpenRouterTray();
+      settingsView.handleCustomEndpointsEscape();
       if (updateHeaderCtrl.isAnyPopoverOpen()) {
         updateHeaderCtrl.closePopovers();
       }
