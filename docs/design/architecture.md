@@ -125,6 +125,11 @@ agy-companion/
     └── agent_check.sh                # Local Gate 1: repo checks + cargo test + version sync + agy plugin validate --strict ./plugin
 ```
 
+### Cargo Profiles (`Cargo.toml`)
+
+- **`[profile.dev]`**: Sets `debug = "line-tables-only"` for workspace crates and `[profile.dev.package."*"] debug = false` for external dependencies. This keeps local `target/debug/` artifacts smaller and link times faster while preserving full `file:line` panic and test backtraces. For `lldb` sessions that need local variable inspection, override per invocation with `CARGO_PROFILE_DEV_DEBUG=2`.
+- **`[profile.release]`**: Uses `lto = "thin"` and `strip = "symbols"`.
+
 ---
 
 ## 4. Core Proxy Pipeline: Single Inbound Schema, Unified Routing Slug & Direct Adapters

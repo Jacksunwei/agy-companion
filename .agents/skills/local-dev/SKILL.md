@@ -10,6 +10,7 @@ Use this skill when building and deploying `agy-companion` locally into Antigrav
 ## 1. Prerequisites & Local Build
 
 - Toolchains: Rust (`cargo`, `rustc`, `clippy`, `rustfmt`), Node.js (`node`, `npm`), Python 3 (`python3`), and `agy` CLI.
+- Workspace `[profile.dev]` uses `debug = "line-tables-only"` for workspace crates and `debug = false` for external dependencies to keep `target/debug/` smaller and link times faster while preserving `file:line` panic/test backtraces. When inspecting local variables in `lldb`, override per command with `CARGO_PROFILE_DEV_DEBUG=2 cargo build -p companion-cli`.
 - `ui/.npmrc` pins `registry=https://registry.npmjs.org/`. Rebuild `ui/` before `cargo build` whenever baking UI changes into `companion-ui`'s embedded `ui/dist/index.html`:
 
 ```bash
