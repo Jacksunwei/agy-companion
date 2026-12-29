@@ -211,7 +211,7 @@
       {
         "kind": "new",
         "title": "CLI usage attribution & doctor checks",
-        "detail": "Track per-project spend for agy CLI sessions and verify Hybrid Mode with agy-companion doctor."
+        "detail": "Track per-project spend for agy CLI sessions and check your CLI setup with agy-companion doctor."
       },
       {
         "kind": "improved",
