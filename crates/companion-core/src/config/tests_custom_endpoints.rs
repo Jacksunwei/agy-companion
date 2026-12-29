@@ -1,0 +1,291 @@
+use std::path::Path;
+
+use crate::{
+    ChatCompletionCapabilities, Config, ConfigPatch, CoreError, CustomEndpointConfig,
+    CustomManualModelConfig, CustomMaxTokensField, CustomReasoningEchoField,
+    CustomReasoningRequestFormat, MAX_CUSTOM_ENDPOINT_NAME_LEN, MAX_CUSTOM_ENDPOINT_TIMEOUT_SECS,
+    MAX_CUSTOM_ENDPOINTS, MAX_CUSTOM_MODELS_PER_ENDPOINT, ProvidersConfigPatch,
+};
+
+fn sample_endpoint(id: &str) -> CustomEndpointConfig {
+    CustomEndpointConfig {
+        id: id.to_string(),
+        name: "DeepSeek".to_string(),
+        base_url: "https://api.deepseek.com/v1".to_string(),
+        enabled: true,
+        preset: Some("deepseek".to_string()),
+        enabled_models: vec!["deepseek-chat".to_string(), "deepseek-reasoner".to_string()],
+        manual_models: vec![CustomManualModelConfig {
+            id: "deepseek-reasoner".to_string(),
+            display_name: Some("DeepSeek R1".to_string()),
+        }],
+        timeout_secs: 600,
+        capabilities: None,
+    }
+}
+
+#[test]
+fn custom_endpoints_default_omission_load_and_unknown_preset_resilience() {
+    let def = Config::default();
+    assert!(def.providers.custom_endpoints.is_empty());
+    assert!(def.providers.is_default());
+    def.validate().expect("default validates");
+
+    // Empty custom_endpoints is omitted from serialized config.json
+    let def_val = serde_json::to_value(&def).expect("serialize default");
+    assert!(def_val["providers"].get("custom_endpoints").is_none());
+
+    // Unknown preset string on disk MUST load cleanly and resolve to generic defaults
+    let future_json = r#"{
+        "schema_version": 1,
+        "providers": {
+            "custom_endpoints": [
+                {
+                    "id": "future-gw",
+                    "name": "Future Gateway",
+                    "base_url": "https://api.future.example/v1",
+                    "preset": "some-future-preset",
+                    "enabled_models": ["future-model-max"]
+                }
+            ]
+        }
+    }"#;
+    let loaded =
+        Config::from_json_str(future_json, Path::new("future.json")).expect("unknown preset loads");
+    assert!(!loaded.providers.is_default());
+    let ep = &loaded.providers.custom_endpoints[0];
+    assert_eq!(ep.preset.as_deref(), Some("some-future-preset"));
+    assert_eq!(ep.timeout_secs, 600);
+    assert!(ep.enabled);
+    assert_eq!(
+        ep.effective_capabilities(),
+        ChatCompletionCapabilities::generic_defaults()
+    );
+
+    // Known preset resolves preset capabilities unless overridden explicitly
+    let mut ds = sample_endpoint("deepseek");
+    assert_eq!(
+        ds.effective_capabilities().reasoning_text_echo_field,
+        Some(CustomReasoningEchoField::ReasoningContent)
+    );
+    let override_caps = ChatCompletionCapabilities {
+        reasoning_text_echo_field: Some(CustomReasoningEchoField::Reasoning),
+        reasoning_request_format: CustomReasoningRequestFormat::OpenRouterObject,
+        max_tokens_field: CustomMaxTokensField::MaxCompletionTokens,
+        send_stream_options_include_usage: false,
+        repair_stringified_tool_args: false,
+    };
+    ds.capabilities = Some(override_caps);
+    assert_eq!(ds.effective_capabilities(), override_caps);
+}
+
+#[test]
+fn custom_endpoints_validation_enforces_limits_ssrf_and_uniqueness() {
+    // 1. 16 endpoints accepted, 17 rejected (MAX_CUSTOM_ENDPOINTS = 16)
+    let mut exact_max_endpoints = Config::default();
+    exact_max_endpoints.providers.custom_endpoints = (0..MAX_CUSTOM_ENDPOINTS)
+        .map(|i| sample_endpoint(&format!("ep-{i}")))
+        .collect();
+    exact_max_endpoints
+        .validate()
+        .expect("MAX_CUSTOM_ENDPOINTS (16) must validate");
+
+    let mut too_many = Config::default();
+    too_many.providers.custom_endpoints = (0..=MAX_CUSTOM_ENDPOINTS)
+        .map(|i| sample_endpoint(&format!("ep-{i}")))
+        .collect();
+    assert!(matches!(
+        too_many.validate(),
+        Err(CoreError::InvalidField { .. })
+    ));
+
+    // 2. Duplicate endpoint ID rejected
+    let mut dup_id = Config::default();
+    dup_id.providers.custom_endpoints =
+        vec![sample_endpoint("deepseek"), sample_endpoint("deepseek")];
+    assert!(matches!(
+        dup_id.validate(),
+        Err(CoreError::InvalidField { .. })
+    ));
+
+    // 3. Name bounds and control chars rejected
+    for bad_name in [
+        "",
+        "   ",
+        "bad\nname",
+        &"n".repeat(MAX_CUSTOM_ENDPOINT_NAME_LEN + 1),
+    ] {
+        let mut cfg = Config::default();
+        let mut ep = sample_endpoint("ep");
+        ep.name = bad_name.to_string();
+        cfg.providers.custom_endpoints = vec![ep];
+        assert!(
+            matches!(cfg.validate(), Err(CoreError::InvalidField { .. })),
+            "expected InvalidField for name '{bad_name}'"
+        );
+    }
+
+    // 4. Remote HTTP and IPv6 [::1] rejected, IPv4/localhost loopback HTTP allowed (S3)
+    for forbidden_http in [
+        "http://api.deepseek.com/v1",
+        "http://[::1]:8000/v1",
+        "http://[::1]:8000",
+    ] {
+        let mut bad_http = Config::default();
+        let mut ep = sample_endpoint("remote");
+        ep.base_url = forbidden_http.to_string();
+        bad_http.providers.custom_endpoints = vec![ep];
+        assert!(
+            matches!(bad_http.validate(), Err(CoreError::InvalidBaseUrl { .. })),
+            "expected InvalidBaseUrl for '{forbidden_http}'"
+        );
+    }
+
+    for loopback in ["http://127.0.0.1:4000/v1", "http://localhost:8000"] {
+        let mut ok_local = Config::default();
+        let mut ep = sample_endpoint("local");
+        ep.base_url = loopback.to_string();
+        ok_local.providers.custom_endpoints = vec![ep];
+        ok_local.validate().expect("loopback HTTP allowed");
+    }
+
+    // 5. Timeout bounds 1..=3600
+    let mut zero_to = Config::default();
+    let mut ep = sample_endpoint("ep");
+    ep.timeout_secs = 0;
+    zero_to.providers.custom_endpoints = vec![ep];
+    assert!(matches!(zero_to.validate(), Err(CoreError::InvalidTimeout)));
+
+    let mut over_to = Config::default();
+    let mut ep = sample_endpoint("ep");
+    ep.timeout_secs = MAX_CUSTOM_ENDPOINT_TIMEOUT_SECS + 1;
+    over_to.providers.custom_endpoints = vec![ep];
+    assert!(matches!(
+        over_to.validate(),
+        Err(CoreError::InvalidField { .. })
+    ));
+
+    // 6. Duplicate enabled_models, 128 ok / 129 rejected for enabled_models & manual_models, and slug > 256 rejected
+    let mut dup_enabled = Config::default();
+    let mut ep = sample_endpoint("ep");
+    ep.enabled_models = vec!["m1".to_string(), "m1".to_string()];
+    dup_enabled.providers.custom_endpoints = vec![ep];
+    assert!(matches!(
+        dup_enabled.validate(),
+        Err(CoreError::InvalidModel { .. })
+    ));
+
+    let mut max_models_ok = Config::default();
+    let mut ep = sample_endpoint("ep");
+    ep.enabled_models = (0..MAX_CUSTOM_MODELS_PER_ENDPOINT)
+        .map(|i| format!("model-{i}"))
+        .collect();
+    ep.manual_models = (0..MAX_CUSTOM_MODELS_PER_ENDPOINT)
+        .map(|i| CustomManualModelConfig {
+            id: format!("manual-{i}"),
+            display_name: Some(format!("Manual {i}")),
+        })
+        .collect();
+    max_models_ok.providers.custom_endpoints = vec![ep];
+    max_models_ok
+        .validate()
+        .expect("MAX_CUSTOM_MODELS_PER_ENDPOINT (128) must validate");
+
+    let mut too_many_models = Config::default();
+    let mut ep = sample_endpoint("ep");
+    ep.enabled_models = (0..=MAX_CUSTOM_MODELS_PER_ENDPOINT)
+        .map(|i| format!("model-{i}"))
+        .collect();
+    too_many_models.providers.custom_endpoints = vec![ep];
+    assert!(matches!(
+        too_many_models.validate(),
+        Err(CoreError::InvalidModel { .. })
+    ));
+
+    let mut too_many_manual = Config::default();
+    let mut ep = sample_endpoint("ep");
+    ep.manual_models = (0..=MAX_CUSTOM_MODELS_PER_ENDPOINT)
+        .map(|i| CustomManualModelConfig {
+            id: format!("manual-{i}"),
+            display_name: None,
+        })
+        .collect();
+    too_many_manual.providers.custom_endpoints = vec![ep];
+    assert!(matches!(
+        too_many_manual.validate(),
+        Err(CoreError::InvalidModel { .. })
+    ));
+
+    let mut dup_manual = Config::default();
+    let mut ep = sample_endpoint("ep");
+    ep.manual_models = vec![
+        CustomManualModelConfig {
+            id: "m1".to_string(),
+            display_name: None,
+        },
+        CustomManualModelConfig {
+            id: "m1".to_string(),
+            display_name: Some("M1".to_string()),
+        },
+    ];
+    dup_manual.providers.custom_endpoints = vec![ep];
+    assert!(matches!(
+        dup_manual.validate(),
+        Err(CoreError::InvalidModel { .. })
+    ));
+
+    // Endpoint ID length 32 + ~-heavy model <= 128 can exceed 256 encoded slug
+    let mut slug_overflow = Config::default();
+    let mut ep = sample_endpoint(&"a".repeat(32));
+    ep.enabled_models = vec!["~".repeat(110)];
+    slug_overflow.providers.custom_endpoints = vec![ep];
+    assert!(matches!(
+        slug_overflow.validate(),
+        Err(CoreError::InvalidModel { .. })
+    ));
+}
+
+#[test]
+fn custom_endpoints_transactional_patch_normalizes_and_rolls_back() {
+    let mut cfg = Config::default();
+    let mut ep = sample_endpoint("deepseek");
+    ep.name = "  DeepSeek API  ".to_string();
+    ep.base_url = "  https://api.deepseek.com/v1  ".to_string();
+    ep.manual_models = vec![CustomManualModelConfig {
+        id: "  deepseek-reasoner  ".to_string(),
+        display_name: Some("  DeepSeek\x07 R1  ".to_string()),
+    }];
+
+    cfg.apply_patch(ConfigPatch {
+        providers: Some(ProvidersConfigPatch {
+            custom_endpoints: Some(vec![ep]),
+            ..Default::default()
+        }),
+        ..Default::default()
+    })
+    .expect("valid custom_endpoints patch succeeds");
+
+    let saved = &cfg.providers.custom_endpoints[0];
+    assert_eq!(saved.name, "DeepSeek API");
+    assert_eq!(saved.base_url, "https://api.deepseek.com/v1");
+    assert_eq!(saved.manual_models[0].id, "deepseek-reasoner");
+    assert_eq!(
+        saved.manual_models[0].display_name.as_deref(),
+        Some("DeepSeek R1")
+    );
+
+    let before = cfg.clone();
+    let mut bad_ep = sample_endpoint("bad");
+    bad_ep.base_url = "http://evil.example.com/v1".to_string();
+    let err = cfg
+        .apply_patch(ConfigPatch {
+            providers: Some(ProvidersConfigPatch {
+                custom_endpoints: Some(vec![bad_ep]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+        .expect_err("non-loopback http must roll back");
+    assert!(matches!(err, CoreError::InvalidBaseUrl { .. }));
+    assert_eq!(cfg, before);
+}

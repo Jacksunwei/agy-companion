@@ -4,7 +4,9 @@ use super::SqliteUsageSink;
 use crate::config::CoreError;
 use crate::fs_safe;
 use crate::models::lookup_static_placeholder;
-use crate::usage::{canonicalize_project_path, canonicalize_usage_model_or_display};
+use crate::usage::{
+    canonicalize_project_path, canonicalize_usage_model_or_display, is_custom_provider_key,
+};
 
 fn canonicalize_persisted_model(raw: &str) -> Option<String> {
     let canonical = canonicalize_usage_model_or_display(raw);
@@ -60,7 +62,7 @@ impl SqliteUsageSink {
                 let mut rewrites = Vec::new();
                 for row in rows {
                     let (provider, raw_model) = row.map_err(|err| self.db_error(err))?;
-                    if provider == "opencode-go" {
+                    if provider == "opencode-go" || is_custom_provider_key(&provider) {
                         continue;
                     }
                     if let Some(canonical) = canonicalize_persisted_model(&raw_model) {

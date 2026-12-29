@@ -783,6 +783,7 @@ fn golden_wire_fixtures_match_rust_serialization_verbatim() {
                 ollama: RedactedOllamaConfig::default(),
                 ollama_local: companion_core::RedactedOllamaLocalConfig::default(),
                 openrouter: companion_core::RedactedOpenRouterConfig::default(),
+                custom_endpoints: Vec::new(),
             },
             launcher_auto_start: Some(true),
             check_for_updates: None,

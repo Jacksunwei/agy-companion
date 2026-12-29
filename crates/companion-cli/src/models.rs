@@ -163,13 +163,8 @@ pub fn build_custom_models_config_with_all_providers_and_local(
         .into_iter()
         .map(|(provider, upstream_model)| {
             let label = format!("Antigravity Companion ({upstream_model})");
-            let slug = encode_routing_slug(
-                &CanonicalModelRef {
-                    provider,
-                    upstream_model,
-                },
-                None,
-            );
+            let slug =
+                encode_routing_slug(&CanonicalModelRef::new(provider, &upstream_model), None);
             CustomModelEntry {
                 model_name: format!("gemini-api://http://127.0.0.1:{port}/models/{slug}"),
                 label,

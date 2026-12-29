@@ -1616,3 +1616,229 @@ fn file_and_memory_auth_store_openrouter_roundtrip_0600_and_symlink_guards() {
         "sk-or-v1-seeded-1234"
     );
 }
+
+#[test]
+fn custom_endpoints_credentials_validation_redaction_and_disk_parsing() {
+    use std::collections::BTreeMap;
+
+    assert_eq!(
+        custom_endpoints_auth_path(Path::new("/tmp/agy-companion/config.json")).unwrap(),
+        PathBuf::from("/tmp/agy-companion/auth/custom-endpoints.json")
+    );
+    assert!(custom_endpoints_auth_path(Path::new("../config.json")).is_err());
+
+    assert_eq!(
+        validate_custom_endpoint_api_key("  sk-ds-1234567890abcd  ").unwrap(),
+        "sk-ds-1234567890abcd"
+    );
+    for bad in [
+        "",
+        "   ",
+        "sk bad key",
+        "sk\nkey",
+        "sk\r\nkey",
+        "sk\tkey",
+        "sk\0key",
+        "sk-émoji",
+        PROXY_PLACEHOLDER_API_KEY,
+        &"k".repeat(MAX_OPENROUTER_API_KEY_BYTES + 1),
+    ] {
+        let err = validate_custom_endpoint_api_key(bad).unwrap_err();
+        assert!(matches!(err, CoreError::InvalidAuthCredentials { .. }));
+        assert!(!err.to_string().contains("sk-"));
+    }
+
+    let mut keys = BTreeMap::new();
+    keys.insert(
+        "deepseek".to_string(),
+        SecretString::new("sk-deepseek-super-secret-value-9999"),
+    );
+    let creds = CustomEndpointsCredentials::new(keys);
+    assert_eq!(creds.schema_version, 1);
+    assert_eq!(
+        creds.api_key_hint("deepseek").as_deref(),
+        Some("sk-d...9999")
+    );
+    assert_eq!(creds.api_key_hint("missing"), None);
+    let dbg = format!("{creds:?}");
+    assert!(dbg.contains("deepseek"));
+    assert!(dbg.contains("[REDACTED]"));
+    assert!(!dbg.contains("super-secret-value"));
+
+    let path = Path::new("custom-endpoints.json");
+    for none_json in [
+        r#"{}"#,
+        r#"{"schema_version": 1, "keys": {}}"#,
+        r#"{"schema_version": 1, "keys": {"deepseek": null, "vllm": "  "}}"#,
+        &format!(
+            r#"{{"schema_version": 1, "keys": {{"deepseek": "{PROXY_PLACEHOLDER_API_KEY}"}}}}"#
+        ),
+    ] {
+        assert_eq!(
+            CustomEndpointsCredentials::from_json_str(none_json, path).unwrap(),
+            None
+        );
+    }
+
+    assert!(matches!(
+        CustomEndpointsCredentials::from_json_str(
+            r#"{"schema_version": 2, "keys": {"deepseek": "sk-123"}}"#,
+            path
+        ),
+        Err(CoreError::UnsupportedAuthSchemaVersion {
+            found: 2,
+            supported: 1
+        })
+    ));
+
+    let parse_err =
+        CustomEndpointsCredentials::from_json_str(r#"{"keys": {"deepseek": "sk-secret-bad"#, path)
+            .unwrap_err();
+    assert!(matches!(parse_err, CoreError::ParseAuth { .. }));
+    assert!(!parse_err.to_string().contains("sk-secret-bad"));
+
+    // Invalid endpoint ID inside keys map fails closed
+    assert!(matches!(
+        CustomEndpointsCredentials::from_json_str(
+            r#"{"schema_version": 1, "keys": {"bad--id": "sk-valid"}}"#,
+            path
+        ),
+        Err(CoreError::InvalidField { .. })
+    ));
+}
+
+#[test]
+fn file_and_memory_auth_store_custom_endpoints_roundtrip_0600_concurrency_and_symlink_guards() {
+    let tmp = TempDir::new().unwrap();
+    let cfg_path = tmp.path().join("config.json");
+    let store = FileAuthStore::for_config_path(&cfg_path).unwrap();
+
+    assert_eq!(store.load_custom_endpoints_credentials().unwrap(), None);
+    assert_eq!(store.inspect_custom_endpoints_stamp(), FileStamp::Missing);
+    let (stamp, creds_opt) = store.load_custom_endpoints_with_stamp().unwrap();
+    assert_eq!(stamp, FileStamp::Missing);
+    assert_eq!(creds_opt, None);
+    store.clear_custom_endpoints_credentials().unwrap();
+
+    store
+        .set_custom_endpoint_api_key("deepseek", SecretString::new("sk-ds-secret-1111"))
+        .unwrap();
+    store
+        .set_custom_endpoint_api_key("my-vllm", SecretString::new("sk-vllm-secret-2222"))
+        .unwrap();
+    let loaded = store
+        .load_custom_endpoints_credentials()
+        .unwrap()
+        .expect("saved");
+    assert_eq!(loaded.keys.len(), 2);
+    assert_eq!(
+        loaded.get("deepseek").unwrap().expose(),
+        "sk-ds-secret-1111"
+    );
+    assert_eq!(
+        loaded.get("my-vllm").unwrap().expose(),
+        "sk-vllm-secret-2222"
+    );
+    let (present_stamp, _) = store.load_custom_endpoints_with_stamp().unwrap();
+    assert!(matches!(present_stamp, FileStamp::Present { .. }));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let auth_mode = fs::metadata(store.auth_dir().unwrap())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        let file_mode = fs::metadata(store.custom_endpoints_path())
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(auth_mode, 0o700);
+        assert_eq!(file_mode, 0o600);
+    }
+
+    // Removing one key keeps the sibling; removing the last deletes the file
+    store.remove_custom_endpoint_api_key("deepseek").unwrap();
+    let after_one = store
+        .load_custom_endpoints_credentials()
+        .unwrap()
+        .expect("one remaining");
+    assert_eq!(after_one.keys.len(), 1);
+    assert_eq!(
+        after_one.get("my-vllm").unwrap().expose(),
+        "sk-vllm-secret-2222"
+    );
+    store.remove_custom_endpoint_api_key("my-vllm").unwrap();
+    assert_eq!(store.load_custom_endpoints_credentials().unwrap(), None);
+    assert!(!store.custom_endpoints_path().exists());
+
+    // Concurrent multi-thread set_custom_endpoint_api_key preserves all sibling keys under lock
+    let handles: Vec<_> = (0..8)
+        .map(|i| {
+            let s = store.clone();
+            std::thread::spawn(move || {
+                s.set_custom_endpoint_api_key(
+                    &format!("ep-{i}"),
+                    SecretString::new(format!("sk-concurrent-{i}-0000")),
+                )
+                .unwrap();
+            })
+        })
+        .collect();
+    for h in handles {
+        h.join().unwrap();
+    }
+    let concurrent = store
+        .load_custom_endpoints_credentials()
+        .unwrap()
+        .expect("concurrent keys");
+    assert_eq!(concurrent.keys.len(), 8);
+    for i in 0..8 {
+        assert_eq!(
+            concurrent.get(&format!("ep-{i}")).unwrap().expose(),
+            format!("sk-concurrent-{i}-0000")
+        );
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let victim = tmp.path().join("victim-custom.json");
+        fs::write(&victim, b"untouched").unwrap();
+        fs::remove_file(store.custom_endpoints_path()).unwrap();
+        symlink(&victim, store.custom_endpoints_path()).unwrap();
+        assert!(matches!(
+            store.load_custom_endpoints_credentials(),
+            Err(CoreError::Fs(FsError::SymlinkRejected { .. }))
+        ));
+        assert!(matches!(
+            store.set_custom_endpoint_api_key("deepseek", SecretString::new("sk-fail")),
+            Err(CoreError::Fs(FsError::SymlinkRejected { .. }))
+        ));
+        assert!(matches!(
+            store.clear_custom_endpoints_credentials(),
+            Err(CoreError::Fs(FsError::SymlinkRejected { .. }))
+        ));
+        assert_eq!(fs::read(&victim).unwrap(), b"untouched");
+        fs::remove_file(store.custom_endpoints_path()).unwrap();
+    }
+
+    // MemoryAuthStore roundtrip
+    let mem = MemoryAuthStore::new();
+    assert_eq!(mem.load_custom_endpoints_credentials().unwrap(), None);
+    mem.set_custom_endpoint_api_key("deepseek", SecretString::new("sk-mem-1234"))
+        .unwrap();
+    assert_eq!(
+        mem.load_custom_endpoints_credentials()
+            .unwrap()
+            .unwrap()
+            .get("deepseek")
+            .unwrap()
+            .expose(),
+        "sk-mem-1234"
+    );
+    mem.remove_custom_endpoint_api_key("deepseek").unwrap();
+    assert_eq!(mem.load_custom_endpoints_credentials().unwrap(), None);
+}

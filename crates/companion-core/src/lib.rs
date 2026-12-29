@@ -3,6 +3,7 @@
 pub mod auth;
 pub mod codex_quota;
 pub mod config;
+pub mod custom_endpoints;
 #[cfg(feature = "dev-debug")]
 pub mod dev_debug;
 pub mod fs_safe;
@@ -32,6 +33,9 @@ pub use auth::{
     auth_dir_for_config_path, inspect_auth_file_stamp, openrouter_auth_path,
     read_verified_auth_bytes_for_stamp, validate_openrouter_api_key,
 };
+pub use auth::{
+    CustomEndpointsCredentials, custom_endpoints_auth_path, validate_custom_endpoint_api_key,
+};
 pub use codex_quota::{
     CodexRateLimitObservation, CodexRateLimitWindow, CodexRateLimitsSnapshot, CodexSignInBinding,
 };
@@ -47,7 +51,18 @@ pub use config::{
     ProvidersConfigPatch, ProxyConfig, ProxyConfigPatch, default_config_path, default_data_dir,
     default_plugins_dir, default_usage_dir,
 };
-pub use config::{OpenCodeGoConfig, OpenCodeGoConfigPatch};
+pub use config::{
+    CustomEndpointConfig, CustomManualModelConfig, OpenCodeGoConfig, OpenCodeGoConfigPatch,
+};
+pub use custom_endpoints::{
+    BUILTIN_CUSTOM_ENDPOINT_PRESETS, CUSTOM_ENDPOINTS_AUTH_FILENAME,
+    CUSTOM_ENDPOINTS_CREDENTIALS_SCHEMA_VERSION, ChatCompletionCapabilities,
+    CustomEndpointPresetInfo, CustomMaxTokensField, CustomReasoningEchoField,
+    CustomReasoningRequestFormat, DEFAULT_CUSTOM_ENDPOINT_TIMEOUT_SECS, MAX_CUSTOM_ENDPOINT_ID_LEN,
+    MAX_CUSTOM_ENDPOINT_NAME_LEN, MAX_CUSTOM_ENDPOINT_TIMEOUT_SECS, MAX_CUSTOM_ENDPOINTS,
+    MAX_CUSTOM_MODEL_ID_LEN, MAX_CUSTOM_MODELS_PER_ENDPOINT, find_custom_endpoint_preset,
+    validate_custom_endpoint_id, validate_custom_endpoint_model_slug, validate_custom_model_id,
+};
 pub use fs_safe::{
     AtomicWriteOptions, BoundedReadResult, DirChainStatus, FileStamp, FsError, OpenRegularMode,
     ParentDirPolicy, PathLeafKind, RejectedReason, SymlinkPolicy, TargetFilePolicy, TempPathGuard,
@@ -135,9 +150,9 @@ pub use protocol::{
 };
 pub use redaction::RedactedOpenCodeGoConfig;
 pub use redaction::{
-    RedactedCodexConfig, RedactedConfig, RedactedGeminiConfig, RedactedOllamaConfig,
-    RedactedOllamaLocalConfig, RedactedOpenRouterConfig, RedactedProvidersConfig, api_key_hint,
-    mask_account_id, mask_api_key,
+    RedactedCodexConfig, RedactedConfig, RedactedCustomEndpointConfig, RedactedGeminiConfig,
+    RedactedOllamaConfig, RedactedOllamaLocalConfig, RedactedOpenRouterConfig,
+    RedactedProvidersConfig, api_key_hint, mask_account_id, mask_api_key,
 };
 pub use token::generate_bearer_token;
 pub use update::{
@@ -172,9 +187,9 @@ pub use usage::{
     UsageSummary, canonicalize_project_path, canonicalize_usage_model_for_provider,
     default_agy_projects_dir, default_agy_summaries_db, default_agy_summaries_dbs,
     default_agy_summaries_dbs_from, fallback_agy_worktree_project_name, format_agy_project_key,
-    is_agy_project_key, is_agy_worktree_path, load_agy_project_names, normalize_utc_timestamp,
-    sanitize_conversation_id, sanitize_model_display_name, sanitize_project_path,
-    sanitize_response_id,
+    is_agy_project_key, is_agy_worktree_path, is_custom_provider_key, load_agy_project_names,
+    normalize_utc_timestamp, sanitize_conversation_id, sanitize_model_display_name,
+    sanitize_project_path, sanitize_response_id,
 };
 #[cfg(feature = "sqlite")]
 pub use usage::{

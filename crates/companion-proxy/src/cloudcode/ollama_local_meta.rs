@@ -32,10 +32,7 @@ fn cap_local_output_tokens(max_tokens: u64) -> u64 {
 /// `:` in local or Hugging Face model tags never collide with upstream keys or split submenus.
 pub(super) fn ollama_local_base_id(model_id: &str) -> String {
     let base_slug = encode_routing_slug(
-        &CanonicalModelRef {
-            provider: ProviderId::OllamaLocal,
-            upstream_model: model_id.to_string(),
-        },
+        &CanonicalModelRef::new(ProviderId::OllamaLocal, model_id),
         None,
     );
     format!("companion/{base_slug}")
@@ -84,10 +81,7 @@ pub(super) fn build_injected_ollama_local_details(
     };
     let effort = variant.and_then(|v| RoutingEffort::parse_wire(v.suffix));
     let url_slug = encode_routing_slug(
-        &CanonicalModelRef {
-            provider: ProviderId::OllamaLocal,
-            upstream_model: model_id.to_string(),
-        },
+        &CanonicalModelRef::new(ProviderId::OllamaLocal, model_id),
         effort,
     );
 

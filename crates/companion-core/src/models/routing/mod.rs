@@ -1,5 +1,7 @@
+use std::borrow::Cow;
 use std::fmt;
 
+use crate::custom_endpoints::{validate_custom_endpoint_id, validate_custom_model_syntax};
 use crate::opencode_go::{
     opencode_go_upstream_model, split_opencode_go_effort_suffix, validate_opencode_go_model,
 };
@@ -20,6 +22,7 @@ pub enum ProviderId {
     OllamaLocal,
     OpenRouter,
     OpenCodeGo,
+    CustomOpenAi,
 }
 
 impl ProviderId {
@@ -31,6 +34,7 @@ impl ProviderId {
             Self::OllamaLocal => "olocal",
             Self::OpenRouter => "or",
             Self::OpenCodeGo => "ocgo",
+            Self::CustomOpenAi => "custom",
         }
     }
 
@@ -42,6 +46,7 @@ impl ProviderId {
             "olocal" => Some(Self::OllamaLocal),
             "or" => Some(Self::OpenRouter),
             "ocgo" => Some(Self::OpenCodeGo),
+            "custom" => Some(Self::CustomOpenAi),
             _ => None,
         }
     }
@@ -54,6 +59,7 @@ impl ProviderId {
             Self::OllamaLocal => "ollama-local",
             Self::OpenRouter => "openrouter",
             Self::OpenCodeGo => "opencode-go",
+            Self::CustomOpenAi => "custom",
         }
     }
 
@@ -65,6 +71,7 @@ impl ProviderId {
             "ollama-local" => Some(Self::OllamaLocal),
             "openrouter" => Some(Self::OpenRouter),
             "opencode-go" => Some(Self::OpenCodeGo),
+            p if p == "custom" || p.starts_with("custom:") => Some(Self::CustomOpenAi),
             _ => None,
         }
     }
@@ -74,6 +81,32 @@ impl ProviderId {
 pub struct CanonicalModelRef {
     pub provider: ProviderId,
     pub upstream_model: String,
+    pub endpoint_id: Option<String>,
+}
+
+impl CanonicalModelRef {
+    pub fn new(provider: ProviderId, upstream_model: impl Into<String>) -> Self {
+        Self {
+            provider,
+            upstream_model: upstream_model.into(),
+            endpoint_id: None,
+        }
+    }
+
+    pub fn custom(endpoint_id: impl Into<String>, upstream_model: impl Into<String>) -> Self {
+        Self {
+            provider: ProviderId::CustomOpenAi,
+            upstream_model: upstream_model.into(),
+            endpoint_id: Some(endpoint_id.into()),
+        }
+    }
+
+    pub fn db_provider_key(&self) -> Cow<'static, str> {
+        match (self.provider, self.endpoint_id.as_deref()) {
+            (ProviderId::CustomOpenAi, Some(id)) => Cow::Owned(format!("custom:{id}")),
+            _ => Cow::Borrowed(self.provider.db_provider()),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -286,16 +319,30 @@ fn validate_routing_upstream(provider: ProviderId, upstream: &str) -> Result<(),
             }
             Ok(())
         }
+        ProviderId::CustomOpenAi => validate_custom_model_syntax(upstream)
+            .map(|_| ())
+            .map_err(|e| RoutingSlugError::InvalidUpstreamModel(e.to_string())),
     }
 }
 
 pub fn encode_routing_slug(target: &CanonicalModelRef, effort: Option<RoutingEffort>) -> String {
     let prefix = target.provider.wire_prefix();
+    let eid_extra = match (target.provider, target.endpoint_id.as_deref()) {
+        (ProviderId::CustomOpenAi, Some(eid)) => eid.len() + 2,
+        _ => 0,
+    };
     let effort_len = effort.map_or(0, |e| 2 + e.as_str().len());
-    let mut slug =
-        String::with_capacity(prefix.len() + 2 + target.upstream_model.len() + 4 + effort_len);
+    let mut slug = String::with_capacity(
+        prefix.len() + 2 + eid_extra + target.upstream_model.len() + 4 + effort_len,
+    );
     slug.push_str(prefix);
     slug.push_str("--");
+    if target.provider == ProviderId::CustomOpenAi
+        && let Some(eid) = target.endpoint_id.as_deref()
+    {
+        slug.push_str(eid);
+        slug.push_str("--");
+    }
     for ch in target.upstream_model.chars() {
         match ch {
             '~' => slug.push_str("~0"),
@@ -315,6 +362,19 @@ pub fn try_encode_routing_slug(
     target: &CanonicalModelRef,
     effort: Option<RoutingEffort>,
 ) -> Result<String, RoutingSlugError> {
+    if target.provider == ProviderId::CustomOpenAi {
+        let Some(eid) = target.endpoint_id.as_deref() else {
+            return Err(RoutingSlugError::InvalidUpstreamModel(
+                "custom endpoint routing ref requires endpoint_id".to_string(),
+            ));
+        };
+        validate_custom_endpoint_id(eid)
+            .map_err(|e| RoutingSlugError::InvalidUpstreamModel(e.to_string()))?;
+    } else if target.endpoint_id.is_some() {
+        return Err(RoutingSlugError::InvalidUpstreamModel(
+            "endpoint_id is only valid for custom endpoints".to_string(),
+        ));
+    }
     validate_routing_upstream(target.provider, &target.upstream_model)?;
     let encoded = encode_routing_slug(target, effort);
     if encoded.len() > MAX_ROUTING_SLUG_LEN {
@@ -394,13 +454,25 @@ pub fn parse_routing_slug(slug: &str) -> Result<RoutedModel, RoutingSlugError> {
     if let Some((prefix, rest)) = slug.split_once("--")
         && let Some(provider) = ProviderId::from_wire_prefix(prefix)
     {
+        if provider == ProviderId::CustomOpenAi {
+            let Some((endpoint_id, model_rest)) = rest.split_once("--") else {
+                return Err(RoutingSlugError::InvalidUpstreamModel(
+                    "custom routing slug must include '<endpoint_id>--<model>'".to_string(),
+                ));
+            };
+            validate_custom_endpoint_id(endpoint_id)
+                .map_err(|e| RoutingSlugError::InvalidUpstreamModel(e.to_string()))?;
+            let (upstream_model, effort) = decode_canonical_body(model_rest)?;
+            validate_routing_upstream(provider, &upstream_model)?;
+            return Ok(RoutedModel {
+                target: CanonicalModelRef::custom(endpoint_id, upstream_model),
+                effort,
+            });
+        }
         let (upstream_model, effort) = decode_canonical_body(rest)?;
         validate_routing_upstream(provider, &upstream_model)?;
         return Ok(RoutedModel {
-            target: CanonicalModelRef {
-                provider,
-                upstream_model,
-            },
+            target: CanonicalModelRef::new(provider, upstream_model),
             effort,
         });
     }
@@ -413,10 +485,7 @@ pub fn parse_legacy_slug(slug: &str) -> Result<RoutedModel, RoutingSlugError> {
 
     if is_supported_gemini_model(slug) {
         return Ok(RoutedModel {
-            target: CanonicalModelRef {
-                provider: ProviderId::Gemini,
-                upstream_model: slug.to_string(),
-            },
+            target: CanonicalModelRef::new(ProviderId::Gemini, slug),
             effort: None,
         });
     }
@@ -424,30 +493,21 @@ pub fn parse_legacy_slug(slug: &str) -> Result<RoutedModel, RoutingSlugError> {
     if let Some(requested) = opencode_go_upstream_model(slug) {
         let (upstream, suffix) = split_opencode_go_effort_suffix(requested);
         return Ok(RoutedModel {
-            target: CanonicalModelRef {
-                provider: ProviderId::OpenCodeGo,
-                upstream_model: upstream.to_string(),
-            },
+            target: CanonicalModelRef::new(ProviderId::OpenCodeGo, upstream),
             effort: suffix.and_then(RoutingEffort::parse_wire),
         });
     }
 
     if is_ollama_model(slug) {
         return Ok(RoutedModel {
-            target: CanonicalModelRef {
-                provider: ProviderId::Ollama,
-                upstream_model: slug.to_string(),
-            },
+            target: CanonicalModelRef::new(ProviderId::Ollama, slug),
             effort: None,
         });
     }
 
     if is_codex_model(slug) {
         return Ok(RoutedModel {
-            target: CanonicalModelRef {
-                provider: ProviderId::OpenAiCodex,
-                upstream_model: slug.to_string(),
-            },
+            target: CanonicalModelRef::new(ProviderId::OpenAiCodex, slug),
             effort: None,
         });
     }

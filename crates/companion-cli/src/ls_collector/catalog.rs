@@ -651,10 +651,13 @@ pub fn resolve_attribution(
         } else {
             None
         }
+        .or_else(|| routed_from_id.as_ref().and_then(model_from_routed))
         .or_else(|| catalog_model_id.and_then(non_placeholder_canonical))
     } else {
-        catalog_model_id
-            .and_then(non_placeholder_canonical)
+        routed_from_id
+            .as_ref()
+            .and_then(model_from_routed)
+            .or_else(|| catalog_model_id.and_then(non_placeholder_canonical))
             .or_else(|| {
                 if catalog_model_url.is_some_and(|u| u.starts_with("gemini-api://")) {
                     routed_from_url.as_ref().and_then(model_from_routed)
@@ -731,7 +734,7 @@ pub fn resolve_attribution(
     let provider = if let Some(routed) = routed_canonical
         && source == "proxy"
     {
-        routed.target.provider.db_provider().to_string()
+        routed.target.db_provider_key().into_owned()
     } else if is_companion_catalog {
         let candidate = legacy_proxy_provider_from_candidates(
             raw_model_url,

@@ -12,7 +12,8 @@ use super::sqlite::{
 };
 use super::{
     USAGE_DB_FILENAME, UsageBreakdownRow, UsageBucket, UsageProjectModelRow, UsageRange,
-    UsageSummary, canonicalize_usage_model_for_provider, is_agy_project_key, local_midnight_to_utc,
+    UsageSummary, canonicalize_usage_model_for_provider, is_agy_project_key,
+    is_custom_provider_key, local_midnight_to_utc,
 };
 use crate::config::CoreError;
 use crate::fs_safe;
@@ -581,6 +582,7 @@ fn query_usage_summary_inner<Tz: TimeZone>(
     let mut bucket_acc = BucketAccumulator::new(range, &now);
     let mut interner = StringInterner::new();
     let mut ocgo_model_cache: HashMap<String, u32> = HashMap::new();
+    let mut custom_model_cache: HashMap<u32, HashMap<String, u32>> = HashMap::new();
     let mut by_model_map: HashMap<(u32, u32, u32), ModelAcc> = HashMap::new();
     let mut by_provider_map: HashMap<u32, DistinctAggAcc> = HashMap::new();
     let mut by_project_map: HashMap<u32, DistinctAggAcc> = HashMap::new();
@@ -653,6 +655,16 @@ fn query_usage_summary_inner<Tz: TimeZone>(
                 let canonical = canonicalize_usage_model_for_provider(provider, raw_model);
                 let id = interner.intern(&canonical);
                 ocgo_model_cache.insert(raw_model.to_owned(), id);
+                id
+            }
+        } else if is_custom_provider_key(provider) {
+            let scoped_cache = custom_model_cache.entry(provider_id).or_default();
+            if let Some(&cached_id) = scoped_cache.get(raw_model) {
+                cached_id
+            } else {
+                let canonical = canonicalize_usage_model_for_provider(provider, raw_model);
+                let id = interner.intern(&canonical);
+                scoped_cache.insert(raw_model.to_owned(), id);
                 id
             }
         } else {

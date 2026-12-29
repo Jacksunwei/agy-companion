@@ -9,7 +9,7 @@ use crate::config::CoreError;
 use crate::fs_safe;
 use crate::usage::{
     LsSyncWatermark, ObservedModel, TelemetrySource, UsageEvent, UsageRange, UsageSummary,
-    canonicalize_usage_model_for_provider,
+    canonicalize_usage_model_for_provider, is_custom_provider_key,
 };
 
 const SELECT_USAGE_EVENTS_V2_COLS: &str = "timestamp_utc, request_id, provider, model, \
@@ -26,7 +26,7 @@ const SELECT_USAGE_EVENTS_V4_COLS: &str = "timestamp_utc, request_id, provider, 
      project";
 
 fn normalize_read_model(provider: &str, raw_model: String) -> String {
-    if provider == "opencode-go" {
+    if provider == "opencode-go" || is_custom_provider_key(provider) {
         canonicalize_usage_model_for_provider(provider, &raw_model)
     } else {
         raw_model
