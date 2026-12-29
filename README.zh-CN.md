@@ -127,7 +127,7 @@
   <tbody>
     <tr valign="middle">
       <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/9ef7c39b3b8f2251a6f6df4ccd7ba4a9fe8e70ad/demo-7-agyc-cli.webp" width="580" alt="演示动图：在终端运行 agyc，通过 /model 选择 DeepSeek V4.1 Flash (OpenCode Go) (High)，共享本地代理直接对话且无需修改 shell 配置" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/bdd541b8c8a2f65feb5b61cb7fca70627cb9a784/demo-7-agyc-cli.webp" width="580" alt="演示动图：在终端运行 agyc，通过 /model 选择 DeepSeek V4.1 Flash (OpenCode Go) (High)，共享本地代理直接对话且无需修改 shell 配置" />
       </td>
       <td width="34%">
         <h3>在终端直接使用 <code>agyc</code></h3>
@@ -145,7 +145,7 @@
         <p>在浏览器里直接用 OpenCode Go 的 DeepSeek V4.1 Flash 对话；配合 <code>agy-companion ui</code> 管理模型与服务商。</p>
       </td>
       <td width="66%">
-        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/9ef7c39b3b8f2251a6f6df4ccd7ba4a9fe8e70ad/demo-8-agyc-hub.webp" width="580" alt="演示动图：运行 agyc --hub 展示彩色启动横幅，在浏览器 Web UI 中选用 DeepSeek V4.1 Flash (OpenCode Go) High 对话，并展示 agy-companion ui 配置界面" />
+        <img src="https://gist.githubusercontent.com/Jacksunwei/5e0ef92a5aebfdec922aaa49573536eb/raw/bdd541b8c8a2f65feb5b61cb7fca70627cb9a784/demo-8-agyc-hub.webp" width="580" alt="演示动图：在 agyc --hub 浏览器 Web UI 的原生模型选择器中选用 DeepSeek V4.1 Flash (OpenCode Go) High 并实时流式对话" />
       </td>
     </tr>
   </tbody>
