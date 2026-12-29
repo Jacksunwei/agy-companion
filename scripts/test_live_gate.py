@@ -14,9 +14,14 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from e2e.live.probes import classify_http_outcome, select_provider_targets  # noqa: E402
+from e2e.live.probes import (  # noqa: E402
+    _build_tool_roundtrip_turn1_body,
+    classify_http_outcome,
+    select_provider_targets,
+    tool_calling_mode_for_target,
+)
 from e2e.live.report import build_scorecard, render_summary_markdown  # noqa: E402
-from e2e.live.rings import run_ring3a_desktop_smoke  # noqa: E402
+from e2e.live.rings import run_ring1_agy_cli, run_ring3a_desktop_smoke  # noqa: E402
 from e2e.live.sandbox import (  # noqa: E402
     SANDBOX_REFRESH_SENTINEL,
     CodexOAuthTrapServer,
@@ -249,6 +254,126 @@ class LiveGateUnitTests(unittest.TestCase):
         md = render_summary_markdown(sc)
         self.assertIn("GEM-1", md)
         self.assertIn("PASS", md)
+
+    def test_or2_uses_auto_tool_choice_while_non_reasoning_retains_any(self) -> None:
+        catalogs = {
+            "openrouter_models": [
+                {"id": "deepseek/deepseek-v4.1-flash-1214", "prompt_per_m": 0.1, "coding_ready": True, "supports_tools": True},
+                {"id": "google/gemma-4-31b-it:free", "is_free": True, "coding_ready": True, "supports_tools": True},
+            ],
+            "opencode_go_models": [
+                {"id": "deepseek-v4.1-flash", "training": False},
+                {"id": "gpt-6-luna", "training": False},
+                {"id": "claude-sonnet-4-6", "training": False, "cache_write_per_m": 3.75},
+            ],
+        }
+        all_provs = {"gemini", "openai-codex", "ollama", "openrouter", "opencode-go"}
+        targets = {
+            t.case_id: t
+            for t in select_provider_targets("full", catalogs, all_provs)
+        }
+        or2 = targets["OR-2"]
+        self.assertEqual(tool_calling_mode_for_target(or2), "AUTO")
+        or2_body = _build_tool_roundtrip_turn1_body(or2, [])
+        self.assertEqual(
+            or2_body["toolConfig"]["functionCallingConfig"]["mode"],
+            "AUTO",
+        )
+
+        for non_anthropic_case in ("GEM-1", "CDX-1", "OLL-3", "OR-1", "OCGO-1", "OCGO-4", "OCGO-5"):
+            tgt = targets[non_anthropic_case]
+            self.assertEqual(tool_calling_mode_for_target(tgt), "ANY", non_anthropic_case)
+            body = _build_tool_roundtrip_turn1_body(tgt, [])
+            self.assertEqual(
+                body["toolConfig"]["functionCallingConfig"]["mode"],
+                "ANY",
+                non_anthropic_case,
+            )
+
+    def test_ring1_agy_cli_skips_unauthenticated_and_catches_timeout(self) -> None:
+        import os
+        import stat
+        import tempfile
+        from types import SimpleNamespace
+
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            bin_dir = tmp_path / "bin"
+            bin_dir.mkdir()
+            marker = tmp_path / "prompt_invoked.flag"
+            helper_py = bin_dir / "_fake_agy.py"
+
+            def _write_fake_agy(body: str) -> None:
+                helper_py.write_text(body, encoding="utf-8")
+                if os.name == "nt":
+                    agy_script = bin_dir / "agy.cmd"
+                    agy_script.write_text(
+                        f'@echo off\r\n"{sys.executable}" "{helper_py}" %*\r\n',
+                        encoding="utf-8",
+                    )
+                else:
+                    agy_script = bin_dir / "agy"
+                    agy_script.write_text(
+                        f'#!/bin/sh\nexec "{sys.executable}" "{helper_py}" "$@"\n',
+                        encoding="utf-8",
+                    )
+                    agy_script.chmod(agy_script.stat().st_mode | stat.S_IXUSR)
+
+            sandbox_env = os.environ.copy()
+            sandbox_env["HOME"] = str(tmp_path / "empty_home")
+            sandbox_env["USERPROFILE"] = str(tmp_path / "empty_home")
+            sandbox_env["PATH"] = f"{bin_dir}{os.pathsep}{os.environ.get('PATH', '')}"
+            sandbox = SimpleNamespace(
+                proxy_base_url="http://127.0.0.1:24141",
+                env=sandbox_env,
+            )
+
+            # 1. Unauthenticated sandbox HOME: `agy login --status` exits 1; `-p` must never run.
+            _write_fake_agy(
+                "import sys\n"
+                f"from pathlib import Path\n"
+                "if sys.argv[1:3] == ['login', '--status']:\n"
+                "    raise SystemExit(1)\n"
+                f"Path({str(marker)!r}).write_text('called', encoding='utf-8')\n"
+                "raise SystemExit(0)\n"
+            )
+            res_unauth = run_ring1_agy_cli(sandbox)  # type: ignore[arg-type]
+            self.assertEqual(res_unauth["status"], "SKIPPED_UNCONFIGURED")
+            self.assertEqual(res_unauth["error_category"], "agy_cli_unauthenticated")
+            self.assertFalse(marker.exists())
+
+            # 2. Authenticated + healthy `-p` response -> PASS.
+            _write_fake_agy(
+                "import sys\n"
+                "if sys.argv[1:3] == ['login', '--status']:\n"
+                "    raise SystemExit(0)\n"
+                "print('OK')\n"
+            )
+            res_ok = run_ring1_agy_cli(sandbox)  # type: ignore[arg-type]
+            self.assertEqual(res_ok["status"], "PASS")
+            self.assertEqual(res_ok["http_status"], 200)
+            self.assertIsNone(res_ok["error_category"])
+
+            # 3. Authenticated + hanging `-p` -> structured FAIL (never uncaught TimeoutExpired).
+            _write_fake_agy(
+                "import sys, time\n"
+                "if sys.argv[1:3] == ['login', '--status']:\n"
+                "    raise SystemExit(0)\n"
+                "time.sleep(5)\n"
+            )
+            res_timeout = run_ring1_agy_cli(sandbox, timeout_s=0.5)  # type: ignore[arg-type]
+            self.assertEqual(res_timeout["status"], "FAIL")
+            self.assertEqual(res_timeout["error_category"], "agy_cli_timeout")
+            self.assertEqual(res_timeout["http_status"], 504)
+            self.assertIs(res_timeout["checks"]["timed_out"], True)
+
+            # 4. Hanging `agy login --status` -> structured FAIL (never uncaught TimeoutExpired).
+            _write_fake_agy("import time\ntime.sleep(5)\n")
+            res_auth_timeout = run_ring1_agy_cli(sandbox, auth_timeout_s=0.5)  # type: ignore[arg-type]
+            self.assertEqual(res_auth_timeout["status"], "FAIL")
+            self.assertEqual(res_auth_timeout["error_category"], "agy_cli_timeout")
+            self.assertEqual(res_auth_timeout["http_status"], 504)
+            self.assertIs(res_auth_timeout["checks"]["timed_out"], True)
 
 
 if __name__ == "__main__":
