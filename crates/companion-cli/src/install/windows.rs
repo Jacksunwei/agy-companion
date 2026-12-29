@@ -345,7 +345,7 @@ fn is_cross_device_link_error(err: &io::Error) -> bool {
 }
 
 #[cfg(any(windows, test))]
-fn is_same_hardlink_or_identical_bytes(stable_bin: &Path, target: &Path) -> bool {
+pub(crate) fn is_same_hardlink_or_identical_bytes(stable_bin: &Path, target: &Path) -> bool {
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
@@ -394,6 +394,7 @@ fn stage_agyc_copy_fallback(stable_bin: &Path, tmp_path: &Path) -> io::Result<()
 pub(crate) fn install_windows_agyc_hardlink(
     bin_dir: &Path,
     stable_bin: &Path,
+    prev_agyc_owned: bool,
     warnings: &mut Vec<String>,
 ) -> Option<PathBuf> {
     let target = bin_dir.join(WINDOWS_AGYC_BIN_NAME);
@@ -449,6 +450,13 @@ pub(crate) fn install_windows_agyc_hardlink(
             }
             if is_same_hardlink_or_identical_bytes(stable_bin, &target) {
                 return Some(target);
+            }
+            if !prev_agyc_owned {
+                warnings.push(format!(
+                    "leaving existing '{}' untouched (not owned by agy-companion)",
+                    target.display()
+                ));
+                return None;
             }
         }
         Ok(PathLeafKind::Symlink) => {

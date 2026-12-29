@@ -519,13 +519,18 @@ fn format_install_report_shows_agyc_cli_next_step_and_path_hint_when_missing() {
     assert!(out_missing.contains("Add ") && out_missing.contains("User PATH"));
 
     // 2. Launcher dir already on PATH -> keeps CLI row and agyc guidance, omits PATH hint.
+    let on_path = std::env::join_paths([
+        home.join(".local").join("bin"),
+        std::path::PathBuf::from("/usr/bin"),
+    ])
+    .unwrap();
     let mut on_path_buf = Vec::new();
     format_install_report_with_path(
         &report,
         false,
         OutputStyle::plain(),
         Some(home),
-        Some(OsStr::new("/Users/alex/.local/bin:/usr/bin")),
+        Some(on_path.as_os_str()),
         &mut on_path_buf,
     )
     .unwrap();

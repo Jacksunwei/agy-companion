@@ -231,17 +231,14 @@ fn is_executable_file(path: &Path) -> bool {
     let Ok(meta) = std::fs::metadata(path) else {
         return false;
     };
-    if !meta.is_file() {
-        return false;
-    }
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        meta.permissions().mode() & 0o111 != 0
+        meta.is_file() && meta.permissions().mode() & 0o111 != 0
     }
     #[cfg(not(unix))]
     {
-        true
+        meta.is_file()
     }
 }
 
@@ -788,16 +785,9 @@ pub(crate) fn run_launch_cli_inner<W: Write, E: Write>(
             .stdout(Stdio::inherit())
             .stderr(Stdio::inherit());
         let mut child = cmd.spawn()?;
-        if proxy_ready {
-            if let Some(kind) = watch_kind {
-                #[cfg(windows)]
-                register_windows_child_watch_pid(
-                    port,
-                    runtime_pid_path.as_deref(),
-                    child.id(),
-                    kind,
-                );
-            }
+        if proxy_ready && let Some(kind) = watch_kind {
+            #[cfg(windows)]
+            register_windows_child_watch_pid(port, runtime_pid_path.as_deref(), child.id(), kind);
         }
         let status = child.wait()?;
         Ok(exit_code_from_status(status))

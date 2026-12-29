@@ -2611,7 +2611,7 @@ fn windows_agyc_hardlink_helper_creates_updates_preserves_and_rejects_symlinks()
 
     // 1. Fresh install creates hardlinked agyc.exe in bin_dir.
     let mut warnings = Vec::new();
-    let agyc_exe = install_windows_agyc_hardlink(&bin_dir, &stable_bin, &mut warnings)
+    let agyc_exe = install_windows_agyc_hardlink(&bin_dir, &stable_bin, false, &mut warnings)
         .expect("create agyc.exe hardlink");
     assert_eq!(agyc_exe, bin_dir.join(WINDOWS_AGYC_BIN_NAME));
     assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
@@ -2632,7 +2632,7 @@ fn windows_agyc_hardlink_helper_creates_updates_preserves_and_rejects_symlinks()
     };
 
     // 2. Re-running when already hardlinked preserves existing entry without rewriting.
-    let preserved = install_windows_agyc_hardlink(&bin_dir, &stable_bin, &mut warnings)
+    let preserved = install_windows_agyc_hardlink(&bin_dir, &stable_bin, true, &mut warnings)
         .expect("preserve existing hardlink");
     assert_eq!(preserved, agyc_exe);
     assert!(warnings.is_empty());
@@ -2649,7 +2649,7 @@ fn windows_agyc_hardlink_helper_creates_updates_preserves_and_rejects_symlinks()
     let new_stable = bin_dir.join("new_stable_tmp");
     fs::write(&new_stable, b"companion-v2-longer").expect("write stable_bin v2");
     fs::rename(&new_stable, &stable_bin).expect("swap stable_bin");
-    let updated = install_windows_agyc_hardlink(&bin_dir, &stable_bin, &mut warnings)
+    let updated = install_windows_agyc_hardlink(&bin_dir, &stable_bin, true, &mut warnings)
         .expect("update agyc.exe hardlink");
     assert_eq!(updated, agyc_exe);
     assert!(warnings.is_empty(), "unexpected warnings: {warnings:?}");
@@ -2688,7 +2688,7 @@ fn windows_agyc_hardlink_helper_creates_updates_preserves_and_rejects_symlinks()
     fs::create_dir_all(&agyc_exe).expect("mkdir dir at agyc.exe");
     let mut dir_warnings = Vec::new();
     assert_eq!(
-        install_windows_agyc_hardlink(&bin_dir, &stable_bin, &mut dir_warnings),
+        install_windows_agyc_hardlink(&bin_dir, &stable_bin, false, &mut dir_warnings),
         None
     );
     assert!(
@@ -2715,7 +2715,7 @@ fn windows_agyc_hardlink_helper_creates_updates_preserves_and_rejects_symlinks()
         symlink(&stable_bin, &agyc_exe).expect("symlink agyc.exe");
         let mut sym_warnings = Vec::new();
         assert_eq!(
-            install_windows_agyc_hardlink(&bin_dir, &stable_bin, &mut sym_warnings),
+            install_windows_agyc_hardlink(&bin_dir, &stable_bin, false, &mut sym_warnings),
             None
         );
         assert!(

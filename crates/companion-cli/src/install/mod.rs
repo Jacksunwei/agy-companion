@@ -49,7 +49,10 @@ use safety::{
     inspect_existing_dir, inspect_gemini_subpath_chain, resolve_home_dir, resolve_plugins_root,
 };
 #[cfg(windows)]
-use windows::{create_windows_start_menu_shortcut, install_windows_agyc_hardlink};
+use windows::{
+    WINDOWS_AGYC_BIN_NAME, create_windows_start_menu_shortcut, install_windows_agyc_hardlink,
+    is_same_hardlink_or_identical_bytes,
+};
 
 use crate::daemon::resolve_runtime_data_dir;
 use crate::process::{detect_antigravity_running, is_binary_on_path};
@@ -507,6 +510,8 @@ pub async fn run_install<W: Write>(opts: InstallOptions, out: &mut W) -> Result<
     #[cfg(windows)]
     let (local_bin_symlink, agyc_launcher): (Option<PathBuf>, Option<PathBuf>) = {
         let _ = &home;
+        let prev_agyc_owned =
+            is_same_hardlink_or_identical_bytes(&stable_bin, &bin_dir.join(WINDOWS_AGYC_BIN_NAME));
         // Commit <bin_dir>\<version>\agy-companion.exe BEFORE applying plugin files on BOTH fresh
         // installs and upgrades so mcp_config.json never references a missing versioned binary.
         commit_windows_versioned_binary(staged_versioned_bin, &versioned_bin)?;
@@ -530,7 +535,8 @@ pub async fn run_install<W: Write>(opts: InstallOptions, out: &mut W) -> Result<
                 &mut warnings,
             )?;
         }
-        let agyc_launcher = install_windows_agyc_hardlink(&bin_dir, &stable_bin, &mut warnings);
+        let agyc_launcher =
+            install_windows_agyc_hardlink(&bin_dir, &stable_bin, prev_agyc_owned, &mut warnings);
         prune_old_versioned_bin_dirs(&bin_dir, &version, &mut warnings);
         (None, agyc_launcher)
     };
