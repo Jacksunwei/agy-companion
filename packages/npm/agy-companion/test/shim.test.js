@@ -263,25 +263,20 @@ test('package.json bin entries use distinct files so npx agy-companion never dis
   assert.equal(pkg.bin['agy-companion'], 'bin/agy-companion.js');
   assert.equal(pkg.bin.agyc, 'bin/agyc.js');
 
-  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'agyc-bin-entry-'));
-  try {
-    const fakeBin = path.join(tmp, 'agy-companion');
-    fs.writeFileSync(
-      fakeBin,
-      '#!/usr/bin/env node\nconsole.log(JSON.stringify(process.argv.slice(2)));\n',
-      'utf8',
-    );
-    fs.chmodSync(fakeBin, 0o755);
-
-    const { spawnSync } = require('node:child_process');
-    const agycEntry = path.resolve(__dirname, '..', 'bin', 'agyc.js');
-    const proc = spawnSync(process.execPath, [agycEntry, '--version'], {
-      env: { ...process.env, AGY_COMPANION_BIN: fakeBin },
-      encoding: 'utf8',
-    });
-    assert.equal(proc.status, 0, proc.stderr);
-    assert.deepEqual(JSON.parse(proc.stdout.trim()), ['launch', '--cli', '--', '--version']);
-  } finally {
-    fs.rmSync(tmp, { recursive: true, force: true });
-  }
+  const { spawnSync } = require('node:child_process');
+  const agycEntry = path.resolve(__dirname, '..', 'bin', 'agyc.js');
+  const wrapperCheck = `
+    const shim = require(${JSON.stringify(path.resolve(__dirname, '..', 'bin', 'agy-companion.js'))});
+    let seen = null;
+    shim.run = (argv, deps) => { seen = { argv, deps }; };
+    process.argv = [process.execPath, ${JSON.stringify(agycEntry)}, '--version'];
+    require(${JSON.stringify(agycEntry)});
+    console.log(JSON.stringify(seen));
+  `;
+  const proc = spawnSync(process.execPath, ['-e', wrapperCheck], { encoding: 'utf8' });
+  assert.equal(proc.status, 0, proc.stderr);
+  assert.deepEqual(JSON.parse(proc.stdout.trim()), {
+    argv: ['--version'],
+    deps: { argv1: 'agyc' },
+  });
 });
