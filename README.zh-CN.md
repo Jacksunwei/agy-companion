@@ -150,7 +150,7 @@
         <h3>在 Orca 中使用 <code>agyc</code></h3>
         <ul>
           <li>把 Antigravity Command 设为<br /><code>~/.local/bin/agyc</code></li>
-          <li>实时筛选并选用 OpenCode Go 模型</li>
+          <li>直接选用在 <code>agy-companion ui</code><br />里配置的任意模型</li>
           <li>多 worktree 共享同一个本地代理</li>
         </ul>
       </td>

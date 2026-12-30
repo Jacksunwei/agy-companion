@@ -150,7 +150,7 @@
         <h3>Use <code>agyc</code> inside Orca</h3>
         <ul>
           <li>Set Antigravity Command to<br /><code>~/.local/bin/agyc</code></li>
-          <li>Filter &amp; pick OpenCode Go models live</li>
+          <li>Pick any model configured in<br /><code>agy-companion ui</code></li>
           <li>Shares local proxy across worktrees</li>
         </ul>
       </td>
