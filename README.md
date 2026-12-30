@@ -147,7 +147,7 @@
     </tr>
     <tr valign="middle">
       <td width="34%">
-        <h3>Use <code>agyc</code> inside<br />Orca</h3>
+        <h3>Use <code>agyc</code> inside Orca</h3>
         <ul>
           <li>Set Antigravity Command to<br /><code>~/.local/bin/agyc</code></li>
           <li>Filter &amp; pick OpenCode Go models live</li>
